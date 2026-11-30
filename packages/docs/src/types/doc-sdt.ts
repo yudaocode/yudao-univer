@@ -20,6 +20,7 @@ export type DocSdtControlKind =
   | 'text'
   | 'richText'
   | 'date'
+  | 'dateRange'
   | 'dropDownList'
   | 'comboBox'
   | 'checkbox'
@@ -33,6 +34,26 @@ export type DocSdtLockPolicy =
   | 'sdtLocked'
   | 'contentLocked'
   | 'sdtContentLocked';
+
+/**
+ * Visual chrome rendering mode for SDT controls (`canvas-editor` & Chinese contract parity):
+ * - `'highlight'`: colored background box (default)
+ * - `'underline'`: classic Chinese contract fill-in-the-blank bottom border `_______` without colored background box
+ * - `'brackets'`: wraps display text with `prefix` / `postfix` (e.g. `【...】` or `{...}`) without background fill
+ * - `'clean'`: hides control chrome on print/export
+ */
+export type DocSdtVisualChrome = 'highlight' | 'underline' | 'brackets' | 'clean';
+
+/**
+ * Built-in Chinese & standard format validator presets enforced during `validateDocForm`.
+ */
+export type DocSdtValidatorPreset =
+  | 'idCard'
+  | 'mobile'
+  | 'creditCode'
+  | 'email'
+  | 'postalCode'
+  | 'regex';
 
 /**
  * Automatic risk/alert keyword highlighting rule (`canvas-editor` control highlight rule parity).
@@ -70,6 +91,20 @@ export interface IDocSdtControlSpec {
   max?: number;
   /** Zone protection tag (`canvas-editor` Area parity) */
   zoneLock?: 'editableZone' | 'lockedZone';
+  /** Visual chrome rendering mode (`highlight | underline | brackets | clean`) */
+  visualChrome?: DocSdtVisualChrome;
+  /** Optional prefix prepended to control display text (e.g. `¥` or `【`) */
+  prefix?: string;
+  /** Optional postfix appended to control display text (e.g. `元` or `】`) */
+  postfix?: string;
+  /** Built-in format validator preset (`idCard | mobile | creditCode | email | postalCode | regex`) */
+  validatorPreset?: DocSdtValidatorPreset;
+  /** Custom regular expression pattern when `validatorPreset === 'regex'` or custom regex validation is needed */
+  validatorPattern?: string;
+  /** Custom validation failure message */
+  validatorMessage?: string;
+  /** Multi-party co-signing allowed role IDs (e.g. `['partyA']` vs `['partyB']` vs `['lawyer']`) */
+  editableRoles?: string[];
 }
 
 export type IDocSdtControlMeta = IDocSdtControlSpec;
@@ -237,6 +272,116 @@ export interface IDocAiCopilotAdapter {
   draftClause?: (prompt: string, ctx: IDocAiCopilotContext) => Promise<string>;
 }
 
+export type DocMedicalFormulaKind =
+  | 'dentalQuadrant'
+  | 'menstrualHistory'
+  | 'pupilLightReflex'
+  | 'visualAcuity'
+  | 'mathFraction';
+
+export interface IDocMedicalFormulaSpec {
+  id?: string;
+  kind: DocMedicalFormulaKind;
+  // 1) Dental quadrant (`dentalQuadrant`) & general 4-quadrant fields
+  upperLeft?: string;
+  upperRight?: string;
+  lowerLeft?: string;
+  lowerRight?: string;
+  // 2) Menstrual history (`menstrualHistory`)
+  menarcheAge?: string | number;
+  durationDays?: string | number;
+  cycleDays?: string | number;
+  lastPeriodOrMenopause?: string | number;
+  // 3) Pupil light reflex / visual acuity (`pupilLightReflex` / `visualAcuity`)
+  rightEye?: string;
+  leftEye?: string;
+  od?: string;
+  os?: string;
+  intraocularPressureRight?: string;
+  intraocularPressureLeft?: string;
+  lightReflexRight?: string;
+  lightReflexLeft?: string;
+  // 4) Mathematical fraction & script (`mathFraction`)
+  numerator?: string;
+  denominator?: string;
+  prefix?: string;
+  superscript?: string;
+  subscript?: string;
+  /** Optional accent stroke/text color (hex) */
+  color?: string;
+}
+
+export interface IDocEmbeddedMedicalFormulaEntry {
+  blockId: string;
+  spec: IDocMedicalFormulaSpec;
+  widthPt: number;
+  heightPt: number;
+  plainSummary: string;
+}
+
+export interface IDocCodeBlockSpec {
+  id?: string;
+  code: string;
+  language?: string;
+}
+
+export interface IDocEmbeddedCodeBlockEntry {
+  id: string;
+  language: string;
+  code: string;
+  startIndex: number;
+  endIndex: number;
+}
+
+export type DocBarcodeBlockKind = 'qrcode' | 'barcode';
+
+export interface IDocBarcodeBlockSpec {
+  id?: string;
+  kind: DocBarcodeBlockKind;
+  /** Static content text when no dataset binding expression resolves */
+  value?: string;
+  /** Optional dataset binding path or `${field}` expression (e.g. `contractNo` or `${contract.url}`) */
+  bindingPath?: string;
+  /** Optional caption shown underneath barcode/QR */
+  label?: string;
+  widthPt?: number;
+  heightPt?: number;
+}
+
+export interface IDocEmbeddedBarcodeEntry {
+  blockId: string;
+  spec: IDocBarcodeBlockSpec;
+  widthPt: number;
+  heightPt: number;
+}
+
+export interface IDocDocumentStats {
+  charCount: number;
+  nonWhitespaceCharCount: number;
+  cjkCharCount: number;
+  wordCount: number;
+  paragraphCount: number;
+  tableCount: number;
+  sdtTotalCount: number;
+  sdtRequiredCount: number;
+  sdtFilledRequiredCount: number;
+  completionRate: number;
+}
+
+export interface IDocFieldDiffItem {
+  key: string;
+  alias: string;
+  beforeValue: string | boolean | undefined;
+  afterValue: string | boolean | undefined;
+}
+
+export interface IDocSnapshotDiffResult {
+  fieldDiffs: IDocFieldDiffItem[];
+  textChanged: boolean;
+  addedLength: number;
+  removedLength: number;
+}
+
 export interface IDocTemplateMetadata {
   datasets?: IDocDatasetGroup[];
   sampleData?: Record<string, unknown>;
@@ -250,6 +395,14 @@ export interface IDocTemplateMetadata {
   revisions?: IDocTrackRevision[];
   /** Live reactive conditional visibility clauses with `cachedTemplateText` backup */
   visibilityClauses?: IDocVisibilityClause[];
+  /** Active co-signing role in `'form'` mode (e.g. `'partyA'` | `'partyB'` | `'lawyer'`) */
+  activeRole?: string;
+  /** Structured EMR / scientific formula drawing blocks keyed by `blockId` for re-editing & vector export */
+  medicalFormulas?: Record<string, IDocEmbeddedMedicalFormulaEntry>;
+  /** Embedded syntax-styled code blocks metadata */
+  codeBlocks?: IDocEmbeddedCodeBlockEntry[];
+  /** Embedded QR Matrix / Code128 barcode drawing blocks keyed by `blockId` (supports live dataset binding) */
+  barcodeBlocks?: Record<string, IDocEmbeddedBarcodeEntry>;
 }
 
 export type IDocReportTemplateMetadata = IDocTemplateMetadata;

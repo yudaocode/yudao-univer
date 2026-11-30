@@ -2,6 +2,8 @@ import { ICommandService, IUniverInstanceService, UniverInstanceType } from '@un
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
   exportBatchPdfBytes,
+  exportCalibrationGridPdfBytes,
+  exportSignedPdfWithAuditSeal,
   fromPdfmeTemplate,
   inspectPdfExportCapabilities,
   type IPdfExportOptions,
@@ -14,6 +16,16 @@ import {
   UNIVER_PDF_SCHEMA,
 } from '@yudao/univer-pdfs';
 import React, { useEffect, useRef, useState } from 'react';
+import {
+  UiBrowserIcon,
+  UiDownloadIcon,
+  UiFilePdfIcon,
+  UiPrinterIcon,
+  UiRulerGridIcon,
+  UiSaveIcon,
+  UiServerIcon,
+  UiShieldSealIcon,
+} from '../../icons/pdf-icons';
 import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
 import { inspectSourcePdfPages, renderSourcePdfPageToCanvas } from '../canvas/pdf-bg-renderer';
 
@@ -77,8 +89,8 @@ const PdfRenderedPagesViewer: React.FC<{ pdfBytes: Uint8Array | null }> = ({ pdf
         <div
           key={idx}
           style={{
-            background: '#ffffff',
-            boxShadow: '0 8px 28px rgba(0, 0, 0, 0.35)',
+            background: '#FFFFFF',
+            boxShadow: '0 2px 12px rgba(27, 28, 31, 0.1), 0 0 0 1px #E3E5EA',
             borderRadius: 2,
             lineHeight: 0,
           }}
@@ -125,6 +137,10 @@ export const PdfPreviewModal: React.FC = () => {
   const [cjkTextMode, setCjkTextMode] = useState<PdfCjkTextMode>('raster-hd');
   const [customFontBytes, setCustomFontBytes] = useState<Uint8Array | undefined>(undefined);
   const [customFontName, setCustomFontName] = useState('');
+  const [printerOffsetXMm, setPrinterOffsetXMm] = useState<number>(0);
+  const [printerOffsetYMm, setPrinterOffsetYMm] = useState<number>(0);
+  const [enableAuditSeal, setEnableAuditSeal] = useState<boolean>(false);
+  const [auditSigner, setAuditSigner] = useState<string>('Univer PDF Audit Seal');
 
   useEffect(() => {
     if (!open || !unit) return;
@@ -146,16 +162,20 @@ export const PdfPreviewModal: React.FC = () => {
     overrideWm?: string,
     overrideStripBg?: boolean,
     overrideTarget?: 'browser' | 'server',
-    overrideExportOpts?: Partial<IPdfExportOptions>
+    overrideExportOpts?: Partial<IPdfExportOptions>,
+    overrideSeal?: boolean
   ) => {
     if (!unit) return;
     setRendering(true);
     setStatusTip('');
     const effectiveTarget = overrideTarget ?? ioTarget;
+    const useSeal = overrideSeal ?? enableAuditSeal;
     const exportOptions: IPdfExportOptions = {
       interactiveForm: overrideExportOpts?.interactiveForm ?? interactiveForm,
       cjkTextMode: overrideExportOpts?.cjkTextMode ?? cjkTextMode,
       customFontBytes: overrideExportOpts?.customFontBytes ?? customFontBytes,
+      printerOffsetXMm: overrideExportOpts?.printerOffsetXMm ?? printerOffsetXMm,
+      printerOffsetYMm: overrideExportOpts?.printerOffsetYMm ?? printerOffsetYMm,
     };
     try {
       const parsedData = JSON.parse(customDataText ?? sampleJsonText);
@@ -168,10 +188,18 @@ export const PdfPreviewModal: React.FC = () => {
           excludeBasePdfOnExport: overrideStripBg ?? excludeBasePdf,
         },
       };
-      if (Array.isArray(parsedData) && effectiveTarget === 'browser') {
+      if (useSeal && !Array.isArray(parsedData) && effectiveTarget === 'browser') {
+        const sealed = await exportSignedPdfWithAuditSeal(snapWithPrintOpts, parsedData, {
+          signer: auditSigner.trim() || 'Univer PDF Audit Seal',
+          reason: 'Document Export Verification',
+          exportOptions,
+        });
+        setPdfBytesState(sealed.pdfBytes);
+        setStatusTip(`已生成 SHA-256 防篡改签章 PDF！摘要: ${sealed.digestHex.slice(0, 24)}...`);
+      } else if (Array.isArray(parsedData) && effectiveTarget === 'browser') {
         const bytes = await exportBatchPdfBytes(snapWithPrintOpts, parsedData, exportOptions);
         setPdfBytesState(bytes);
-        setStatusTip(`已通过 🌐 浏览器本地引擎 批量合并渲染 ${parsedData.length} 条业务单据为连续多页 PDF！`);
+        setStatusTip(`已通过浏览器本地引擎批量合并渲染 ${parsedData.length} 条业务单据为连续多页 PDF！`);
       } else {
         const bytes = await ioService.exportPdf({
           unitId: unit.getUnitId(),
@@ -184,17 +212,20 @@ export const PdfPreviewModal: React.FC = () => {
         const modeBadges = [
           exportOptions.interactiveForm ? 'AcroForm交互域' : null,
           exportOptions.cjkTextMode !== 'raster-hd' ? `CJK:${exportOptions.cjkTextMode}` : null,
+          exportOptions.printerOffsetXMm || exportOptions.printerOffsetYMm
+            ? `偏移(${exportOptions.printerOffsetXMm ?? 0},${exportOptions.printerOffsetYMm ?? 0}mm)`
+            : null,
         ]
           .filter(Boolean)
           .join(' + ');
         setStatusTip(
-          `已通过 ${effectiveTarget === 'server' ? `🖥 服务端 (${ioAdapter.name})` : '🌐 浏览器本地引擎'} 编译 PDF${modeBadges ? ` [${modeBadges}]` : ''}！`
+          `已通过 ${effectiveTarget === 'server' ? `服务端 (${ioAdapter.name})` : '浏览器本地引擎'} 编译 PDF${modeBadges ? ` [${modeBadges}]` : ''}！`
         );
       }
     } catch (err: any) {
       const hint =
         err?.suggestedFallback === 'server'
-          ? '（未静默降级，可切换为「🖥 服务端处理」重试）'
+          ? '（未静默降级，可切换为「服务端处理」重试）'
           : '';
       setStatusTip(`生成失败: ${err?.message || String(err)}${hint}`);
     } finally {
@@ -213,16 +244,20 @@ export const PdfPreviewModal: React.FC = () => {
         target: ioTarget,
         options: {
           excludeBasePdf,
+          printerOffsetXMm,
+          printerOffsetYMm,
           data: Array.isArray(parsedData) ? parsedData[0] : parsedData,
           exportOptions: {
             interactiveForm,
             cjkTextMode,
             customFontBytes,
+            printerOffsetXMm,
+            printerOffsetYMm,
           },
         },
       });
       setStatusTip(
-        `🖨️ 静默直打已下发！驱动: ${result.driver} · 任务号: ${result.jobId} (${(result.byteLength / 1024).toFixed(1)} KB)`
+        `静默直打已下发！驱动: ${result.driver} · 任务号: ${result.jobId} (${(result.byteLength / 1024).toFixed(1)} KB)`
       );
     } catch (err: any) {
       setStatusTip(`静默直打未执行: ${err?.message || String(err)}`);
@@ -247,6 +282,26 @@ export const PdfPreviewModal: React.FC = () => {
     a.download = `${unit.getName() || 'document'}.pdf`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleDownloadCalibrationGrid = async () => {
+    setRendering(true);
+    try {
+      const calBytes = await exportCalibrationGridPdfBytes(unit.getDocument().pageSize);
+      setPdfBytesState(calBytes);
+      const blob = new Blob([calBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${unit.getName() || 'document'}-calibration-grid.pdf`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatusTip('已生成并下载 1mm / 5mm / 10mm 毫米校准测试尺 PDF！可套打至空白联读取偏移量。');
+    } catch (err: any) {
+      setStatusTip(`校准尺生成失败: ${err?.message || String(err)}`);
+    } finally {
+      setRendering(false);
+    }
   };
 
   const handleSaveToHost = async () => {
@@ -295,9 +350,11 @@ export const PdfPreviewModal: React.FC = () => {
             <button
               type="button"
               className={`univer-pdf-modal-tab ${modalTab === 'preview' ? 'is-active' : ''}`}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
               onClick={() => featureService.setModalTab('preview')}
             >
-              📄 PDF 动态渲染预览 & 下载
+              <UiFilePdfIcon />
+              <span>PDF 动态渲染预览 & 下载</span>
             </button>
             <button
               type="button"
@@ -313,10 +370,10 @@ export const PdfPreviewModal: React.FC = () => {
                 fontSize: 11,
                 padding: '3px 8px',
                 borderRadius: 999,
-                background: isCustomBackendAdapter ? '#ecfdf5' : '#f1f5f9',
-                color: isCustomBackendAdapter ? '#047857' : '#475569',
-                border: `1px solid ${isCustomBackendAdapter ? '#6ee7b7' : '#cbd5e1'}`,
-                fontWeight: 600,
+                background: isCustomBackendAdapter ? '#F3F5FF' : '#EEEFF1',
+                color: isCustomBackendAdapter ? '#2C53F1' : '#4E5565',
+                border: `1px solid ${isCustomBackendAdapter ? '#D2DAFA' : '#E3E5EA'}`,
+                fontWeight: 500,
               }}
             >
               IO 管道: {ioAdapter.name || 'frontend-default'}
@@ -326,7 +383,7 @@ export const PdfPreviewModal: React.FC = () => {
               className="univer-pdf-modal-close"
               onClick={() => selectionService.setPreviewOpen(false)}
             >
-              ✕
+              ×
             </button>
           </div>
         </div>
@@ -346,9 +403,16 @@ export const PdfPreviewModal: React.FC = () => {
                   placeholder="防伪斜向水印文字（如：芋道票据 · 复印无效）"
                   value={watermarkText}
                   onChange={(e) => setWatermarkText(e.target.value)}
-                  style={{ border: '1px solid #cbd5e1', borderRadius: 6, padding: '5px 8px', fontSize: 11.5 }}
+                  style={{
+                    border: '1px solid #D5D8DF',
+                    borderRadius: 6,
+                    padding: '5px 8px',
+                    fontSize: 11.5,
+                    color: '#1B1C1F',
+                    background: '#FFFFFF',
+                  }}
                 />
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#334155', cursor: 'pointer' }}>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
                   <input
                     type="checkbox"
                     checked={excludeBasePdf}
@@ -359,7 +423,7 @@ export const PdfPreviewModal: React.FC = () => {
                   />
                   <span>针式套打模式：导出/打印自动剥离底图 PDF</span>
                 </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#334155', cursor: 'pointer' }}>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
                   <input
                     type="checkbox"
                     checked={interactiveForm}
@@ -373,8 +437,110 @@ export const PdfPreviewModal: React.FC = () => {
                   />
                   <span>交互式 AcroForm 表单域导出 (支持 PDF 阅读器填表)</span>
                 </label>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={enableAuditSeal}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setEnableAuditSeal(checked);
+                      generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, undefined, checked);
+                    }}
+                  />
+                  <UiShieldSealIcon style={{ color: '#4E5565' }} />
+                  <span>附加 SHA-256 防篡改签章摘要</span>
+                </label>
+                {enableAuditSeal && (
+                  <input
+                    type="text"
+                    placeholder="签章责任人 / 机构名称"
+                    value={auditSigner}
+                    onChange={(e) => setAuditSigner(e.target.value)}
+                    style={{
+                      border: '1px solid #D5D8DF',
+                      borderRadius: 6,
+                      padding: '4px 8px',
+                      fontSize: 11,
+                      color: '#1B1C1F',
+                      background: '#FFFFFF',
+                    }}
+                  />
+                )}
+                <div
+                  style={{
+                    padding: '6px 8px',
+                    background: '#F9FAFB',
+                    border: '1px solid #E3E5EA',
+                    borderRadius: 6,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                  }}
+                >
+                  <div style={{ fontSize: 11, fontWeight: 600, color: '#1B1C1F' }}>针式硬件偏移补偿 X/Y (mm)</div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: '#4E5565' }}>
+                      <span>X:</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={printerOffsetXMm}
+                        onChange={(e) => {
+                          const nextX = Number(e.target.value) || 0;
+                          setPrinterOffsetXMm(nextX);
+                          generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                            printerOffsetXMm: nextX,
+                          });
+                        }}
+                        style={{
+                          width: '100%',
+                          border: '1px solid #D5D8DF',
+                          borderRadius: 4,
+                          padding: '2px 5px',
+                          fontSize: 11,
+                          color: '#1B1C1F',
+                          background: '#FFFFFF',
+                        }}
+                      />
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: '#4E5565' }}>
+                      <span>Y:</span>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={printerOffsetYMm}
+                        onChange={(e) => {
+                          const nextY = Number(e.target.value) || 0;
+                          setPrinterOffsetYMm(nextY);
+                          generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                            printerOffsetYMm: nextY,
+                          });
+                        }}
+                        style={{
+                          width: '100%',
+                          border: '1px solid #D5D8DF',
+                          borderRadius: 4,
+                          padding: '2px 5px',
+                          fontSize: 11,
+                          color: '#1B1C1F',
+                          background: '#FFFFFF',
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    disabled={rendering}
+                    onClick={handleDownloadCalibrationGrid}
+                  >
+                    <UiRulerGridIcon />
+                    <span>下载毫米校准测试尺 PDF</span>
+                  </button>
+                </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, color: '#334155' }}>
+                  <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, color: '#31363F' }}>
                     <span>中文矢量可检索模式</span>
                     <select
                       value={cjkTextMode}
@@ -385,7 +551,14 @@ export const PdfPreviewModal: React.FC = () => {
                           cjkTextMode: mode,
                         });
                       }}
-                      style={{ border: '1px solid #cbd5e1', borderRadius: 4, padding: '2px 5px', fontSize: 11 }}
+                      style={{
+                        border: '1px solid #D5D8DF',
+                        borderRadius: 4,
+                        padding: '2px 5px',
+                        fontSize: 11,
+                        color: '#1B1C1F',
+                        background: '#FFFFFF',
+                      }}
                     >
                       <option value="raster-hd">高清栅格模式 (3x DPI PNG)</option>
                       <option value="cid-vector">中文矢量可检索模式 (cid-vector 0KB)</option>
@@ -414,45 +587,47 @@ export const PdfPreviewModal: React.FC = () => {
                         input.click();
                       }}
                     >
-                      {customFontName ? `🔤 已载入字体: ${customFontName}` : '🔤 上传 .ttf 字体启用子集化内嵌'}
+                      {customFontName ? `已载入字体: ${customFontName}` : '上传 .ttf 字体启用子集化内嵌'}
                     </button>
                   )}
                 </div>
                 <div
                   style={{
                     padding: '7px 9px',
-                    background: '#ffffff',
-                    border: '1px solid #cbd5e1',
+                    background: '#FFFFFF',
+                    border: '1px solid #E3E5EA',
                     borderRadius: 6,
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 5,
+                    gap: 6,
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                    <span style={{ fontWeight: 700, color: '#0f172a' }}>编译导出方式（按次选择）</span>
-                    <span style={{ color: '#64748b' }}>快照 {snapSizeKb} KB</span>
+                    <span style={{ fontWeight: 600, color: '#1B1C1F' }}>编译导出方式（按次选择）</span>
+                    <span style={{ color: '#7D8698' }}>快照 {snapSizeKb} KB</span>
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                  <div className="univer-pdf-segmented">
                     <button
                       type="button"
-                      className={`univer-pdf-mini-btn ${ioTarget === 'browser' ? 'is-primary' : ''}`}
+                      className={`univer-pdf-segmented-item ${ioTarget === 'browser' ? 'is-active' : ''}`}
                       onClick={() => {
                         setIoTarget('browser');
                         generatePreview(sampleJsonText, watermarkText, excludeBasePdf, 'browser');
                       }}
                     >
-                      🌐 浏览器处理
+                      <UiBrowserIcon />
+                      <span>浏览器处理</span>
                     </button>
                     <button
                       type="button"
-                      className={`univer-pdf-mini-btn ${ioTarget === 'server' ? 'is-primary' : ''}`}
+                      className={`univer-pdf-segmented-item ${ioTarget === 'server' ? 'is-active' : ''}`}
                       onClick={() => {
                         setIoTarget('server');
                         generatePreview(sampleJsonText, watermarkText, excludeBasePdf, 'server');
                       }}
                     >
-                      🖥 服务端{ioCaps.server.exportPdf ? '' : ' (未接入)'}
+                      <UiServerIcon />
+                      <span>服务端{ioCaps.server.exportPdf ? '' : ' (未接入)'}</span>
                     </button>
                   </div>
                 </div>
@@ -463,7 +638,7 @@ export const PdfPreviewModal: React.FC = () => {
                     disabled={rendering}
                     onClick={() => generatePreview()}
                   >
-                    {rendering ? '渲染中...' : '↻ 重新生成 PDF'}
+                    {rendering ? '渲染中...' : '重新生成 PDF'}
                   </button>
                   <button
                     type="button"
@@ -481,27 +656,37 @@ export const PdfPreviewModal: React.FC = () => {
                       generatePreview(txt);
                     }}
                   >
-                    📦 批量套打 (3单合并)
+                    批量套打 (3单合并)
                   </button>
                   <button
                     type="button"
                     className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                     disabled={!pdfBytesState}
                     onClick={handleDownloadPdf}
                   >
-                    ⬇ 下载 PDF 文件
+                    <UiDownloadIcon />
+                    <span>下载 PDF 文件</span>
                   </button>
                   <button
                     type="button"
                     className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                     disabled={rendering}
                     onClick={handleSilentPrint}
                   >
-                    🖨️ 静默直打 (Lodop/本地打印助手)
+                    <UiPrinterIcon />
+                    <span>静默直打 (Lodop/本地打印助手)</span>
                   </button>
                   {ioAdapter.onSave && (
-                    <button type="button" className="univer-pdf-mini-btn" onClick={handleSaveToHost}>
-                      💾 保存至后端
+                    <button
+                      type="button"
+                      className="univer-pdf-mini-btn"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      onClick={handleSaveToHost}
+                    >
+                      <UiSaveIcon />
+                      <span>保存至后端</span>
                     </button>
                   )}
                 </div>
@@ -510,28 +695,112 @@ export const PdfPreviewModal: React.FC = () => {
             ) : (
               <div className="univer-pdf-modal-side" style={{ width: 220 }}>
                 <div className="univer-pdf-modal-label">通用 PDF 导出预览</div>
-                <div style={{ fontSize: 12, color: '#64748b', lineHeight: 1.6 }}>
+                <div style={{ fontSize: 12, color: '#4E5565', lineHeight: 1.6 }}>
                   当前处于纯净 PDF 文档/批注模式（未开启数据集绑定）。右侧为通过当前 IO 管道编译的标准 PDF 页面。
                 </div>
                 <button
                   type="button"
                   className="univer-pdf-mini-btn is-primary"
+                  style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
                   disabled={!pdfBytesState}
                   onClick={handleDownloadPdf}
                 >
-                  ⬇ 下载标准 PDF 文件
+                  <UiDownloadIcon />
+                  <span>下载标准 PDF 文件</span>
                 </button>
                 <button
                   type="button"
                   className="univer-pdf-mini-btn"
+                  style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                  disabled={rendering}
+                  onClick={handleDownloadCalibrationGrid}
+                >
+                  <UiRulerGridIcon />
+                  <span>下载毫米校准测试尺 PDF</span>
+                </button>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={enableAuditSeal}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setEnableAuditSeal(checked);
+                      generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, undefined, checked);
+                    }}
+                  />
+                  <UiShieldSealIcon style={{ color: '#4E5565' }} />
+                  <span>附加 SHA-256 防篡改签章摘要</span>
+                </label>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ fontSize: 11, fontWeight: 600, color: '#1B1C1F' }}>针式硬件偏移补偿 X/Y (mm)</div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                    <input
+                      type="number"
+                      step="0.5"
+                      title="水平偏移 X (mm)"
+                      value={printerOffsetXMm}
+                      onChange={(e) => {
+                        const nextX = Number(e.target.value) || 0;
+                        setPrinterOffsetXMm(nextX);
+                        generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                          printerOffsetXMm: nextX,
+                        });
+                      }}
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        border: '1px solid #D5D8DF',
+                        borderRadius: 4,
+                        padding: '2px 4px',
+                        fontSize: 11,
+                        color: '#1B1C1F',
+                        background: '#FFFFFF',
+                      }}
+                    />
+                    <input
+                      type="number"
+                      step="0.5"
+                      title="垂直偏移 Y (mm)"
+                      value={printerOffsetYMm}
+                      onChange={(e) => {
+                        const nextY = Number(e.target.value) || 0;
+                        setPrinterOffsetYMm(nextY);
+                        generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                          printerOffsetYMm: nextY,
+                        });
+                      }}
+                      style={{
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        border: '1px solid #D5D8DF',
+                        borderRadius: 4,
+                        padding: '2px 4px',
+                        fontSize: 11,
+                        color: '#1B1C1F',
+                        background: '#FFFFFF',
+                      }}
+                    />
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="univer-pdf-mini-btn"
+                  style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
                   disabled={rendering}
                   onClick={handleSilentPrint}
                 >
-                  🖨️ 静默直打 (Lodop/本地打印助手)
+                  <UiPrinterIcon />
+                  <span>静默直打 (Lodop/本地打印助手)</span>
                 </button>
                 {ioAdapter.onSave && (
-                  <button type="button" className="univer-pdf-mini-btn" onClick={handleSaveToHost}>
-                    💾 保存模板至宿主后端
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    onClick={handleSaveToHost}
+                  >
+                    <UiSaveIcon />
+                    <span>保存模板至宿主后端</span>
                   </button>
                 )}
                 {statusTip && <div className="univer-pdf-status-banner">{statusTip}</div>}
@@ -545,17 +814,17 @@ export const PdfPreviewModal: React.FC = () => {
         ) : (
           <div className="univer-pdf-modal-body-json">
             <div className="univer-pdf-json-toolbar">
-              <div className="univer-pdf-btn-row">
+              <div className="univer-pdf-segmented is-inline">
                 <button
                   type="button"
-                  className={`univer-pdf-mini-btn ${jsonFormat === 'univer' ? 'is-primary' : ''}`}
+                  className={`univer-pdf-segmented-item ${jsonFormat === 'univer' ? 'is-active' : ''}`}
                   onClick={() => setJsonFormat('univer')}
                 >
                   Univer IPdfUnitData 标准契约
                 </button>
                 <button
                   type="button"
-                  className={`univer-pdf-mini-btn ${jsonFormat === 'pdfme' ? 'is-primary' : ''}`}
+                  className={`univer-pdf-segmented-item ${jsonFormat === 'pdfme' ? 'is-active' : ''}`}
                   onClick={() => setJsonFormat('pdfme')}
                 >
                   pdfme Template 兼容格式 (mm)
@@ -573,8 +842,14 @@ export const PdfPreviewModal: React.FC = () => {
                   复制 JSON
                 </button>
                 {ioAdapter.onSave && (
-                  <button type="button" className="univer-pdf-mini-btn" onClick={handleSaveToHost}>
-                    💾 保存至后端宿主
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                    onClick={handleSaveToHost}
+                  >
+                    <UiSaveIcon />
+                    <span>保存至后端宿主</span>
                   </button>
                 )}
                 <button

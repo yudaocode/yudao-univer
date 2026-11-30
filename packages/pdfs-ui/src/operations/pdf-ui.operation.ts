@@ -265,6 +265,16 @@ export const TogglePdfGridOperation: IOperation = {
   },
 };
 
+export const TogglePdfCalibrationGridOperation: IOperation = {
+  id: 'pdfs-ui.operation.toggle-calibration-grid',
+  type: CommandType.OPERATION,
+  handler: (accessor) => {
+    const sel = accessor.get(IPdfSelectionService);
+    sel.setShowCalibrationGrid(!sel.getShowCalibrationGrid());
+    return true;
+  },
+};
+
 export const TogglePdfMarginsOperation: IOperation = {
   id: 'pdfs-ui.operation.toggle-margins',
   type: CommandType.OPERATION,

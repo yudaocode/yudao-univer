@@ -3,6 +3,7 @@ import { useDependency, useObservable } from '@univerjs/ui';
 import { IPdfSelectionService, type PdfUnitModel } from '@yudao/univer-pdfs';
 import React, { useEffect, useState } from 'react';
 import { of } from 'rxjs';
+import { UiFormIcon, UiPenIcon } from '../../icons/pdf-icons';
 
 const ZOOM_PRESETS: Array<{ label: string; zoom: number }> = [
   { label: '50%', zoom: 0.5 },
@@ -143,23 +144,27 @@ export const PdfStatusBar: React.FC = () => {
         <button
           type="button"
           className={`univer-pdf-status-pill ${interactionMode === 'ink' ? 'is-active' : ''}`}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
           onClick={() => selectionService.setInteractionMode(interactionMode === 'ink' ? 'select' : 'ink')}
         >
-          ✍ 画笔
+          <UiPenIcon />
+          <span>画笔</span>
         </button>
         <button
           type="button"
           className={`univer-pdf-status-pill ${interactionMode === 'form' ? 'is-active' : ''}`}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
           onClick={() => selectionService.setInteractionMode(interactionMode === 'form' ? 'select' : 'form')}
           title="切换交互式表单填写模式（对标 @pdfme/ui Form）"
         >
-          📝 表单填写
+          <UiFormIcon />
+          <span>表单填写</span>
         </button>
       </div>
 
       <div className="univer-pdf-statusbar-right" style={{ position: 'relative' }}>
         <button type="button" onClick={() => selectionService.setZoom(zoom - 0.1)}>
-          −
+          -
         </button>
         <input
           type="range"
@@ -177,8 +182,12 @@ export const PdfStatusBar: React.FC = () => {
           className="univer-pdf-zoom-readout"
           onClick={() => setZoomMenuOpen((v) => !v)}
           title="点击展开缩放比例预设菜单"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
         >
-          {Math.round(zoom * 100)}% ▾
+          <span>{Math.round(zoom * 100)}%</span>
+          <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.6">
+            <path d="M3 4.5L6 7.5L9 4.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
 
         {zoomMenuOpen && (

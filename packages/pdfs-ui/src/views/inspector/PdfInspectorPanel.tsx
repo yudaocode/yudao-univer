@@ -3,6 +3,7 @@ import { useDependency, useObservable } from '@univerjs/ui';
 import {
   AlignSelectedPdfElementsCommand,
   DeleteSelectedPdfElementsCommand,
+  DistributeSelectedPdfElementsCommand,
   DuplicateSelectedPdfElementsCommand,
   extractPdfFormValues,
   IPdfIoService,
@@ -12,11 +13,13 @@ import {
   mmToPt,
   type PdfAlignMode,
   PDF_PAGE_PRESETS,
+  type PdfDistributeDirection,
   PdfElementType,
   type PdfUnitModel,
   ptToMm,
   ReorderPdfLayerCommand,
   ReplacePdfSnapshotCommand,
+  resolvePolygonNormalizedPoints,
   RestorePdfVersionCommand,
   SavePdfVersionCommand,
   SetPdfPageSizeCommand,
@@ -25,6 +28,13 @@ import {
 } from '@yudao/univer-pdfs';
 import React, { useState } from 'react';
 import { of } from 'rxjs';
+import {
+  UiAiLayoutIcon,
+  UiDistributeHIcon,
+  UiDistributeVIcon,
+  UiFilePdfIcon,
+  UiRulerGridIcon,
+} from '../../icons/pdf-icons';
 import { UploadBasePdfOperation } from '../../operations/pdf-ui.operation';
 import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
 
@@ -52,6 +62,10 @@ export const PdfInspectorPanel: React.FC = () => {
 
   const selState = useObservable(selectionService.state$, selectionService.getState());
   const displayUnit = useObservable(selectionService.displayUnit$, selectionService.getDisplayUnit());
+  const showCalibrationGrid = useObservable(
+    selectionService.showCalibrationGrid$,
+    selectionService.getShowCalibrationGrid()
+  );
   const versionsTick = useObservable(selectionService.versionsChange$, '');
   const [versionLabelInput, setVersionLabelInput] = useState('');
   const [aiPromptInput, setAiPromptInput] = useState(
@@ -83,6 +97,10 @@ export const PdfInspectorPanel: React.FC = () => {
     commandService.syncExecuteCommand(AlignSelectedPdfElementsCommand.id, { mode });
   };
 
+  const runDistribute = (direction: PdfDistributeDirection) => {
+    commandService.syncExecuteCommand(DistributeSelectedPdfElementsCommand.id, { direction });
+  };
+
   // Document & Paper Inspector when no element is selected
   if (!element) {
     const pageSize = currentSnapshot.document.pageSize;
@@ -110,10 +128,27 @@ export const PdfInspectorPanel: React.FC = () => {
               <option value="pt">点 (pt, 1/72 inch)</option>
             </select>
           </label>
+          <label className="univer-pdf-checkbox-row">
+            <input
+              type="checkbox"
+              checked={showCalibrationGrid}
+              onChange={(e) => {
+                selectionService.setShowCalibrationGrid(e.target.checked);
+                if (e.target.checked) {
+                  selectionService.setDisplayUnit('mm');
+                }
+              }}
+            />
+            <UiRulerGridIcon />
+            <span>毫米校准网格线 (5mm / 10mm 套打标尺)</span>
+          </label>
         </div>
 
         <div className="univer-pdf-inspector-section">
-          <div className="univer-pdf-inspector-heading">🤖 AI 智能票据套打生成</div>
+          <div className="univer-pdf-inspector-heading" style={{ justifyContent: 'flex-start', gap: 5 }}>
+            <UiAiLayoutIcon style={{ color: '#4E5565' }} />
+            <span>AI 智能票据套打生成</span>
+          </div>
           <textarea
             rows={3}
             value={aiPromptInput}
@@ -124,8 +159,10 @@ export const PdfInspectorPanel: React.FC = () => {
               boxSizing: 'border-box',
               fontSize: 11.5,
               padding: '5px 7px',
-              border: '1px solid #cbd5e1',
+              border: '1px solid #D5D8DF',
               borderRadius: 5,
+              color: '#1B1C1F',
+              background: '#FFFFFF',
               resize: 'vertical',
             }}
           />
@@ -156,7 +193,7 @@ export const PdfInspectorPanel: React.FC = () => {
           </div>
           <button
             type="button"
-            className="univer-pdf-mini-btn is-primary"
+            className="univer-pdf-mini-btn is-soft-primary"
             style={{ width: '100%' }}
             disabled={aiGenerating}
             onClick={async () => {
@@ -175,23 +212,31 @@ export const PdfInspectorPanel: React.FC = () => {
               }
             }}
           >
-            {aiGenerating ? '正在智能排布毫米级版式...' : '✨ 一键生成毫米级套打模板'}
+            {aiGenerating ? '正在智能排布毫米级版式...' : '一键生成毫米级套打模板'}
           </button>
         </div>
 
         <div className="univer-pdf-inspector-section">
-          <div className="univer-pdf-inspector-heading">🕒 历史版本时光机 ({versions.length})</div>
+          <div className="univer-pdf-inspector-heading">历史版本快照 ({versions.length})</div>
           <div className="univer-pdf-btn-row">
             <input
               type="text"
               placeholder="版本备注（如：财务核定版）"
               value={versionLabelInput}
               onChange={(e) => setVersionLabelInput(e.target.value)}
-              style={{ flex: 1, fontSize: 11.5, padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: 4 }}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #D5D8DF',
+                borderRadius: 4,
+                color: '#1B1C1F',
+                background: '#FFFFFF',
+              }}
             />
             <button
               type="button"
-              className="univer-pdf-mini-btn is-primary"
+              className="univer-pdf-mini-btn is-soft-primary"
               onClick={() => {
                 commandService.syncExecuteCommand(SavePdfVersionCommand.id, {
                   unitId: unit.getUnitId(),
@@ -211,14 +256,15 @@ export const PdfInspectorPanel: React.FC = () => {
                 justifyContent: 'space-between',
                 alignItems: 'center',
                 fontSize: 11,
-                padding: '4px 6px',
-                background: '#f8fafc',
+                padding: '5px 7px',
+                background: '#F9FAFB',
+                border: '1px solid #E3E5EA',
                 borderRadius: 4,
               }}
             >
               <div>
-                <div style={{ fontWeight: 600 }}>{ver.label}</div>
-                <div style={{ fontSize: 10, color: '#64748b' }}>{ver.summary}</div>
+                <div style={{ fontWeight: 600, color: '#1B1C1F' }}>{ver.label}</div>
+                <div style={{ fontSize: 10, color: '#7D8698' }}>{ver.summary}</div>
               </div>
               <button
                 type="button"
@@ -238,14 +284,15 @@ export const PdfInspectorPanel: React.FC = () => {
 
         {Object.keys(formValues).length > 0 && (
           <div className="univer-pdf-inspector-section">
-            <div className="univer-pdf-inspector-heading">📝 交互式表单取值 (getFormValues)</div>
+            <div className="univer-pdf-inspector-heading">交互式表单取值 (getFormValues)</div>
             <pre
               style={{
                 margin: 0,
                 maxHeight: 140,
                 overflow: 'auto',
-                background: '#0f172a',
-                color: '#e2e8f0',
+                background: '#F9FAFB',
+                color: '#31363F',
+                border: '1px solid #E3E5EA',
                 padding: '6px 8px',
                 borderRadius: 5,
                 fontSize: 10.5,
@@ -322,7 +369,10 @@ export const PdfInspectorPanel: React.FC = () => {
             <div className="univer-pdf-inspector-heading">套打底图 PDF (sourceDocumentRef)</div>
             {currentSnapshot.sourceDocumentRef ? (
               <div className="univer-pdf-source-card">
-                <div>📄 {currentSnapshot.sourceDocumentRef.fileName || 'Imported PDF'}</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <UiFilePdfIcon />
+                  <span>{currentSnapshot.sourceDocumentRef.fileName || 'Imported PDF'}</span>
+                </div>
                 <div className="univer-pdf-btn-row">
                   <button
                     type="button"
@@ -348,7 +398,7 @@ export const PdfInspectorPanel: React.FC = () => {
             ) : (
               <button
                 type="button"
-                className="univer-pdf-mini-btn is-primary"
+                className="univer-pdf-mini-btn is-soft-primary"
                 style={{ width: '100%' }}
                 onClick={() => commandService.syncExecuteCommand(UploadBasePdfOperation.id)}
               >
@@ -422,16 +472,28 @@ export const PdfInspectorPanel: React.FC = () => {
           <button type="button" className="univer-pdf-mini-btn" onClick={() => runAlign('bottom')}>
             底对齐
           </button>
-          {selState.selectedElementIds.length >= 3 && (
-            <>
-              <button type="button" className="univer-pdf-mini-btn" onClick={() => runAlign('distribute-h')}>
-                水平等距
-              </button>
-              <button type="button" className="univer-pdf-mini-btn" onClick={() => runAlign('distribute-v')}>
-                垂直等距
-              </button>
-            </>
-          )}
+          <button
+            type="button"
+            className="univer-pdf-mini-btn"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            disabled={selState.selectedElementIds.length < 3}
+            title="选择 3 个及以上元素执行水平等距分布"
+            onClick={() => runDistribute('horizontal')}
+          >
+            <UiDistributeHIcon />
+            <span>水平等距分布</span>
+          </button>
+          <button
+            type="button"
+            className="univer-pdf-mini-btn"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            disabled={selState.selectedElementIds.length < 3}
+            title="选择 3 个及以上元素执行垂直等距分布"
+            onClick={() => runDistribute('vertical')}
+          >
+            <UiDistributeVIcon />
+            <span>垂直等距分布</span>
+          </button>
         </div>
       </div>
 
@@ -604,11 +666,33 @@ export const PdfInspectorPanel: React.FC = () => {
                 }
               />
             </label>
+            <label className="univer-pdf-form-col">
+              <span>多栏排版 (栏数)</span>
+              <select
+                value={element.columns ?? 1}
+                onChange={(e) => updateElement({ columns: Number(e.target.value) || 1 } as any)}
+              >
+                <option value={1}>单栏 (1 列)</option>
+                <option value={2}>双栏流式 (2 列)</option>
+                <option value={3}>三栏流式 (3 列)</option>
+              </select>
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>栏间距 (pt)</span>
+              <input
+                type="number"
+                min={4}
+                max={48}
+                step={2}
+                value={element.columnGapPt ?? 12}
+                onChange={(e) => updateElement({ columnGapPt: Number(e.target.value) || 12 } as any)}
+              />
+            </label>
           </div>
           <div className="univer-pdf-btn-row">
             <button
               type="button"
-              className={`univer-pdf-mini-btn ${element.style?.fontWeight === 'bold' ? 'is-primary' : ''}`}
+              className={`univer-pdf-mini-btn ${element.style?.fontWeight === 'bold' ? 'is-soft-primary' : ''}`}
               onClick={() =>
                 updateElement({
                   style: {
@@ -622,7 +706,7 @@ export const PdfInspectorPanel: React.FC = () => {
             </button>
             <button
               type="button"
-              className={`univer-pdf-mini-btn ${element.style?.italic ? 'is-primary' : ''}`}
+              className={`univer-pdf-mini-btn ${element.style?.italic ? 'is-soft-primary' : ''}`}
               onClick={() =>
                 updateElement({ style: { ...element.style, italic: !element.style?.italic } } as any)
               }
@@ -631,7 +715,7 @@ export const PdfInspectorPanel: React.FC = () => {
             </button>
             <button
               type="button"
-              className={`univer-pdf-mini-btn ${element.style?.underline ? 'is-primary' : ''}`}
+              className={`univer-pdf-mini-btn ${element.style?.underline ? 'is-soft-primary' : ''}`}
               onClick={() =>
                 updateElement({ style: { ...element.style, underline: !element.style?.underline } } as any)
               }
@@ -670,7 +754,7 @@ export const PdfInspectorPanel: React.FC = () => {
               <span>文字颜色</span>
               <input
                 type="color"
-                value={element.style?.color || '#1f2329'}
+                value={element.style?.color || '#1B1C1F'}
                 onChange={(e) => updateElement({ style: { ...element.style, color: e.target.value } } as any)}
               />
             </label>
@@ -679,7 +763,7 @@ export const PdfInspectorPanel: React.FC = () => {
               <div style={{ display: 'flex', gap: 4 }}>
                 <input
                   type="color"
-                  value={element.style?.backgroundColor || '#ffffff'}
+                  value={element.style?.backgroundColor || '#FFFFFF'}
                   onChange={(e) =>
                     updateElement({ style: { ...element.style, backgroundColor: e.target.value } } as any)
                   }
@@ -709,7 +793,7 @@ export const PdfInspectorPanel: React.FC = () => {
             >
               <option value="bullet">• 圆点无序列表</option>
               <option value="ordered">1. 数字有序列表</option>
-              <option value="check">☑ 勾选清单列表</option>
+              <option value="check">勾选清单列表</option>
             </select>
           </label>
           <label className="univer-pdf-form-col">
@@ -800,7 +884,7 @@ export const PdfInspectorPanel: React.FC = () => {
           <div className="univer-pdf-inspector-heading">图片资源设置</div>
           <button
             type="button"
-            className="univer-pdf-mini-btn is-primary"
+            className="univer-pdf-mini-btn is-soft-primary"
             style={{ width: '100%' }}
             onClick={() => {
               const input = document.createElement('input');
@@ -889,7 +973,7 @@ export const PdfInspectorPanel: React.FC = () => {
               <span>前景色</span>
               <input
                 type="color"
-                value={element.foregroundColor || '#111827'}
+                value={element.foregroundColor || '#1B1C1F'}
                 onChange={(e) => updateElement({ foregroundColor: e.target.value } as any)}
               />
             </label>
@@ -897,7 +981,7 @@ export const PdfInspectorPanel: React.FC = () => {
               <span>背景色</span>
               <input
                 type="color"
-                value={element.backgroundColor || '#ffffff'}
+                value={element.backgroundColor || '#FFFFFF'}
                 onChange={(e) => updateElement({ backgroundColor: e.target.value } as any)}
               />
             </label>
@@ -934,7 +1018,7 @@ export const PdfInspectorPanel: React.FC = () => {
               <span>描边色</span>
               <input
                 type="color"
-                value={element.strokeColor || '#3b82f6'}
+                value={element.strokeColor || '#2C53F1'}
                 onChange={(e) => updateElement({ strokeColor: e.target.value } as any)}
               />
             </label>
@@ -950,6 +1034,110 @@ export const PdfInspectorPanel: React.FC = () => {
               onChange={(e) => updateElement({ strokeWidth: Number(e.target.value) || 0 } as any)}
             />
           </label>
+        </div>
+      )}
+
+      {/* ELLIPSE / POLYGON / LINE Vector Shape Inspectors */}
+      {(element.type === PdfElementType.ELLIPSE ||
+        element.type === PdfElementType.POLYGON ||
+        element.type === PdfElementType.LINE) && (
+        <div className="univer-pdf-inspector-section">
+          <div className="univer-pdf-inspector-heading">
+            {element.type === PdfElementType.ELLIPSE
+              ? '椭圆矢量样式'
+              : element.type === PdfElementType.POLYGON
+                ? '多边形矢量样式'
+                : '箭头与矢量线样式'}
+          </div>
+
+          {element.type === PdfElementType.POLYGON && (
+            <label className="univer-pdf-form-row">
+              <span>边数预设 (sides)</span>
+              <select
+                value={element.sides ?? 6}
+                onChange={(e) => {
+                  const nextSides = Number(e.target.value) || 6;
+                  updateElement({
+                    sides: nextSides,
+                    points: resolvePolygonNormalizedPoints(undefined, nextSides, element.innerRadiusRatio),
+                  } as any);
+                }}
+              >
+                <option value={3}>正三角形 (3 边)</option>
+                <option value={4}>菱形 (4 边)</option>
+                <option value={5}>正五边形 (5 边)</option>
+                <option value={6}>正六边形 (6 边)</option>
+                <option value={8}>正八边形 (8 边)</option>
+              </select>
+            </label>
+          )}
+
+          {element.type === PdfElementType.LINE && (
+            <div className="univer-pdf-btn-row">
+              <label className="univer-pdf-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(element.startArrow)}
+                  onChange={(e) => updateElement({ startArrow: e.target.checked } as any)}
+                />
+                <span>起点箭头</span>
+              </label>
+              <label className="univer-pdf-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(element.endArrow)}
+                  onChange={(e) => updateElement({ endArrow: e.target.checked } as any)}
+                />
+                <span>终点箭头</span>
+              </label>
+            </div>
+          )}
+
+          <div className="univer-pdf-grid-2">
+            {element.type !== PdfElementType.LINE && (
+              <label className="univer-pdf-form-col">
+                <span>填充色</span>
+                <input
+                  type="color"
+                  value={element.fillColor || '#F3F5FF'}
+                  onChange={(e) => updateElement({ fillColor: e.target.value } as any)}
+                />
+              </label>
+            )}
+            <label className="univer-pdf-form-col">
+              <span>描边色</span>
+              <input
+                type="color"
+                value={element.strokeColor || '#2C53F1'}
+                onChange={(e) => updateElement({ strokeColor: e.target.value } as any)}
+              />
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>线宽 (pt)</span>
+              <input
+                type="number"
+                min={0.5}
+                max={12}
+                step={0.5}
+                value={element.strokeWidth ?? 1.5}
+                onChange={(e) => updateElement({ strokeWidth: Number(e.target.value) || 1 } as any)}
+              />
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>虚线样式</span>
+              <select
+                value={element.dashArray?.length ? 'dashed' : 'solid'}
+                onChange={(e) =>
+                  updateElement({
+                    dashArray: e.target.value === 'dashed' ? [4, 2] : undefined,
+                  } as any)
+                }
+              >
+                <option value="solid">实线</option>
+                <option value="dashed">虚线 [4, 2]</option>
+              </select>
+            </label>
+          </div>
         </div>
       )}
 
@@ -973,7 +1161,7 @@ export const PdfInspectorPanel: React.FC = () => {
         element.type === PdfElementType.RADIO_GROUP ||
         element.type === PdfElementType.SELECT) && (
         <div className="univer-pdf-inspector-section">
-          <div className="univer-pdf-inspector-heading">📝 交互式表单控件配置</div>
+          <div className="univer-pdf-inspector-heading">交互式表单控件配置</div>
           <label className="univer-pdf-form-row">
             <span>表单键名 (fieldKey)</span>
             <input
@@ -1034,11 +1222,70 @@ export const PdfInspectorPanel: React.FC = () => {
       {/* TABLE Inspector */}
       {element.type === PdfElementType.TABLE && (
         <div className="univer-pdf-inspector-section">
-          <div className="univer-pdf-inspector-heading">
+          <div className="univer-pdf-inspector-heading">票据明细汇总与斑马纹</div>
+          <label className="univer-pdf-checkbox-row">
+            <input
+              type="checkbox"
+              checked={Boolean(element.showPageSubtotal)}
+              onChange={(e) => updateElement({ showPageSubtotal: e.target.checked } as any)}
+            />
+            <span>启用本页小计 (showPageSubtotal)</span>
+          </label>
+          {element.showPageSubtotal && (
+            <label className="univer-pdf-form-row">
+              <span>小计标签</span>
+              <input
+                type="text"
+                placeholder="本页小计"
+                value={element.pageSubtotalLabel ?? '本页小计'}
+                onChange={(e) => updateElement({ pageSubtotalLabel: e.target.value } as any)}
+              />
+            </label>
+          )}
+          <label className="univer-pdf-checkbox-row">
+            <input
+              type="checkbox"
+              checked={Boolean(element.showGrandTotal)}
+              onChange={(e) => updateElement({ showGrandTotal: e.target.checked } as any)}
+            />
+            <span>启用末尾总计 (showGrandTotal)</span>
+          </label>
+          {element.showGrandTotal && (
+            <label className="univer-pdf-form-row">
+              <span>总计标签</span>
+              <input
+                type="text"
+                placeholder="总计"
+                value={element.grandTotalLabel ?? '总计'}
+                onChange={(e) => updateElement({ grandTotalLabel: e.target.value } as any)}
+              />
+            </label>
+          )}
+          <label className="univer-pdf-form-row">
+            <span>斑马纹颜色</span>
+            <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+              <input
+                type="color"
+                value={element.zebraStripeColor || element.stripedColor || '#F9FAFB'}
+                onChange={(e) =>
+                  updateElement({ zebraStripeColor: e.target.value, stripedColor: e.target.value } as any)
+                }
+              />
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                onClick={() => updateElement({ zebraStripeColor: '', stripedColor: '' } as any)}
+              >
+                无斑马纹
+              </button>
+            </div>
+          </label>
+
+          <div className="univer-pdf-inspector-heading" style={{ marginTop: 6 }}>
             <span>{features.dynamicTable || features.datasetBinding ? '动态表格列配置' : '表格列配置'}</span>
             <button
               type="button"
-              className="univer-pdf-mini-btn is-primary"
+              className="univer-pdf-mini-btn is-soft-primary"
               onClick={() => {
                 const nextCols: IPdfTableColumn[] = [
                   ...element.columns,
@@ -1048,6 +1295,8 @@ export const PdfInspectorPanel: React.FC = () => {
                     field: `col${element.columns.length + 1}`,
                     widthRatio: 1,
                     align: 'left',
+                    format: 'text',
+                    summaryType: 'none',
                   },
                 ];
                 updateElement({ columns: nextCols } as any);
@@ -1058,54 +1307,105 @@ export const PdfInspectorPanel: React.FC = () => {
           </div>
 
           {element.columns.map((col, idx) => (
-            <div key={col.id || idx} className="univer-pdf-col-editor">
-              <input
-                type="text"
-                placeholder="表头"
-                value={col.header}
-                onChange={(e) => {
-                  const next = [...element.columns];
-                  next[idx] = { ...col, header: e.target.value };
-                  updateElement({ columns: next } as any);
-                }}
-              />
-              {(features.dynamicTable || features.datasetBinding) && (
+            <div
+              key={col.id || idx}
+              style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingBottom: 6, borderBottom: '1px dashed #E3E5EA' }}
+            >
+              <div className="univer-pdf-col-editor">
                 <input
                   type="text"
-                  placeholder="field"
-                  value={col.field}
+                  placeholder="表头"
+                  value={col.header}
                   onChange={(e) => {
                     const next = [...element.columns];
-                    next[idx] = { ...col, field: e.target.value };
+                    next[idx] = { ...col, header: e.target.value };
                     updateElement({ columns: next } as any);
                   }}
                 />
-              )}
-              <input
-                type="number"
-                min={0.5}
-                step={0.5}
-                title="列宽权重"
-                style={{ width: 46 }}
-                value={col.widthRatio}
-                onChange={(e) => {
-                  const next = [...element.columns];
-                  next[idx] = { ...col, widthRatio: Math.max(0.5, Number(e.target.value) || 1) };
-                  updateElement({ columns: next } as any);
-                }}
-              />
-              {element.columns.length > 1 && (
-                <button
-                  type="button"
-                  className="univer-pdf-mini-btn is-danger"
-                  onClick={() => {
-                    const next = element.columns.filter((_, i) => i !== idx);
+                {(features.dynamicTable || features.datasetBinding) && (
+                  <input
+                    type="text"
+                    placeholder="field"
+                    value={col.field}
+                    onChange={(e) => {
+                      const next = [...element.columns];
+                      next[idx] = { ...col, field: e.target.value };
+                      updateElement({ columns: next } as any);
+                    }}
+                  />
+                )}
+                <input
+                  type="number"
+                  min={0.5}
+                  step={0.5}
+                  title="列宽权重"
+                  style={{ width: 46 }}
+                  value={col.widthRatio}
+                  onChange={(e) => {
+                    const next = [...element.columns];
+                    next[idx] = { ...col, widthRatio: Math.max(0.5, Number(e.target.value) || 1) };
                     updateElement({ columns: next } as any);
                   }}
+                />
+                {element.columns.length > 1 && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn is-danger"
+                    onClick={() => {
+                      const next = element.columns.filter((_, i) => i !== idx);
+                      updateElement({ columns: next } as any);
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+                <select
+                  title="对齐方式"
+                  value={col.align ?? 'left'}
+                  onChange={(e) => {
+                    const next = [...element.columns];
+                    next[idx] = { ...col, align: e.target.value as any };
+                    updateElement({ columns: next } as any);
+                  }}
+                  style={{ fontSize: 10.5 }}
                 >
-                  ×
-                </button>
-              )}
+                  <option value="left">居左</option>
+                  <option value="center">居中</option>
+                  <option value="right">居右</option>
+                </select>
+                <select
+                  title="数据格式"
+                  value={col.format ?? 'text'}
+                  onChange={(e) => {
+                    const next = [...element.columns];
+                    next[idx] = { ...col, format: e.target.value as any };
+                    updateElement({ columns: next } as any);
+                  }}
+                  style={{ fontSize: 10.5 }}
+                >
+                  <option value="text">文本</option>
+                  <option value="number">千分位数字</option>
+                  <option value="currency">货币 (¥)</option>
+                  <option value="percent">百分比 (%)</option>
+                </select>
+                <select
+                  title="汇总统计"
+                  value={col.summaryType ?? 'none'}
+                  onChange={(e) => {
+                    const next = [...element.columns];
+                    next[idx] = { ...col, summaryType: e.target.value as any };
+                    updateElement({ columns: next } as any);
+                  }}
+                  style={{ fontSize: 10.5 }}
+                >
+                  <option value="none">不汇总</option>
+                  <option value="sum">求和 (Sum)</option>
+                  <option value="avg">均值 (Avg)</option>
+                  <option value="count">计数 (Count)</option>
+                </select>
+              </div>
             </div>
           ))}
         </div>

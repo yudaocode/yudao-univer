@@ -1,6 +1,6 @@
 {
   "name": "@yudao/univer-docs",
-  "version": "1.6.202",
+  "version": "1.6.203",
   "description": "Univer Docs enterprise enhancement core plugin: structured SDT controls, table row loop & dataset template engine, view mode & pluggable DOCX/HTML IO adapter",
   "license": "Apache-2.0",
   "publishConfig": {

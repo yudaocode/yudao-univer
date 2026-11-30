@@ -1,8 +1,21 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { Injector } from '@univerjs/core';
 import { describe, expect, it } from 'vitest';
 import { ISheetsUIFeatureService, resolveSheetsUIFeatures, SheetsUIFeatureService } from '../index';
+
+function collectSourceFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== '__tests__') out.push(...collectSourceFiles(p));
+    } else if (/\.(ts|tsx)$/.test(entry.name)) {
+      out.push(p);
+    }
+  }
+  return out;
+}
 
 describe('@yudao/univer-sheets-ui multi-instance isolation & bundle hygiene', () => {
   it('isolates modalOpen$, modalTab$, and features$ across multiple DI instances', () => {
@@ -43,6 +56,15 @@ describe('@yudao/univer-sheets-ui multi-instance isolation & bundle hygiene', ()
     if (existsSync(sheetsFacadeCjs)) {
       const facadeCode = readFileSync(sheetsFacadeCjs, 'utf8');
       expect(facadeCode).not.toContain('createIdentifier(');
+    }
+  });
+
+  it('keeps all UI source files free of decorative emojis to match native @univerjs/design aesthetics', () => {
+    const emojiPattern = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+    const srcDir = resolve(__dirname, '..');
+    for (const file of collectSourceFiles(srcDir)) {
+      const content = readFileSync(file, 'utf8');
+      expect(emojiPattern.test(content), `Unexpected decorative emoji in ${file}`).toBe(false);
     }
   });
 });

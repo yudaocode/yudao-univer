@@ -211,6 +211,9 @@ function applyCompiledWorksheetAtomically(
   if (typeof nextSheetData.rowCount === 'number' && nextSheetData.rowCount > prevConfig.rowCount) {
     prevConfig.rowCount = nextSheetData.rowCount;
   }
+  if (typeof nextSheetData.columnCount === 'number' && nextSheetData.columnCount > prevConfig.columnCount) {
+    prevConfig.columnCount = nextSheetData.columnCount;
+  }
   if (nextSheetData.columnData) {
     prevConfig.columnData = {
       ...prevConfig.columnData,
@@ -417,7 +420,9 @@ export const FillSheetDatasetCommand: ICommand<IFillSheetDatasetCommandParams> =
     const unitId = workbook.getUnitId();
     let loopBlocks: import('../types/sheet-report').ISheetLoopBlockConfig[] | undefined;
     try {
-      loopBlocks = accessor.get(ISheetTemplateService).getLoopBlocks(unitId);
+      const tplSvc = accessor.get(ISheetTemplateService);
+      loopBlocks = tplSvc.getLoopBlocks(unitId);
+      tplSvc.setActiveDataset(unitId, params.data);
     } catch {
       // Optional service
     }
@@ -427,7 +432,7 @@ export const FillSheetDatasetCommand: ICommand<IFillSheetDatasetCommandParams> =
       sheet.getConfig(),
       params.data,
       expansionRecords,
-      { loopBlocks }
+      { loopBlocks, stylesMap: workbook.save().styles }
     );
     const ok = applyCompiledWorksheetAtomically(accessor, workbook, sheet.getSheetId(), compiledSheet);
 

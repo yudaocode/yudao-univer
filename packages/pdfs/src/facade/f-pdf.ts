@@ -3,13 +3,18 @@ import {
   AddPdfElementCommand,
   AddPdfPageCommand,
   DeleteSelectedPdfElementsCommand,
+  DistributeSelectedPdfElementsCommand,
   exportBatchPdfBytes,
+  exportCalibrationGridPdfBytes,
   exportPdfBytes,
+  exportSignedPdfWithAuditSeal,
   extractAcroFormValuesFromPdfBytes,
   extractPdfFormValues,
   fillPdfFormValues,
   fromPdfmeTemplate,
   ImportPdfSourceCommand,
+  type IPdfAuditSealOptions,
+  type IPdfAuditVerificationResult,
   type IPdfDocument,
   type IPdfExportOptions,
   type IPdfImportOutcome,
@@ -20,10 +25,13 @@ import {
   type IPdfPageElement,
   type IPdfPageSize,
   IPdfSelectionService,
+  type IPdfSignedAuditResult,
   type IPdfUnitData,
+  type IPdfVariableValidationResult,
   type IPdfVersionSnapshot,
   type ISilentPrintOptions,
   type ISilentPrintResult,
+  type PdfDistributeDirection,
   type PdfElementType,
   type PdfInteractionMode,
   type PdfIoTarget,
@@ -33,6 +41,8 @@ import {
   SetPdfPageSizeCommand,
   toPdfmeTemplate,
   UpdatePdfElementsCommand,
+  validatePdfTemplateVariables,
+  verifyPdfAuditSeal,
 } from '@yudao/univer-pdfs';
 
 export class FPdf {
@@ -124,6 +134,51 @@ export class FPdf {
       pageId,
       elementIds,
     });
+  }
+
+  /**
+   * Distributes 3+ selected (or explicitly listed) unlocked elements with equal spacing
+   * along the `'horizontal'` or `'vertical'` axis (Undo/Redo-safe).
+   */
+  distributeElements(direction: PdfDistributeDirection, elementIds?: string[], pageId?: string): boolean {
+    return this._commandService.syncExecuteCommand(DistributeSelectedPdfElementsCommand.id, {
+      unitId: this.getId(),
+      pageId,
+      direction,
+      elementIds,
+    });
+  }
+
+  /**
+   * Generates a `1mm / 5mm / 10mm` millimeter calibration ruler & crosshair test-sheet PDF
+   * matching this document's paper size (or an explicit `pageSize` override).
+   */
+  async exportCalibrationGridPdf(pageSize?: IPdfPageSize): Promise<Uint8Array> {
+    return exportCalibrationGridPdfBytes(pageSize ?? this.getDocument().pageSize);
+  }
+
+  /**
+   * Exports a tamper-evident PDF binary embedded with a deterministic SHA-256 cryptographic audit seal.
+   */
+  async exportSignedPdf(
+    sealOptions: IPdfAuditSealOptions,
+    data?: Record<string, unknown>
+  ): Promise<IPdfSignedAuditResult> {
+    return exportSignedPdfWithAuditSeal(this.save(), data, sealOptions);
+  }
+
+  /**
+   * Verifies the SHA-256 cryptographic audit seal and page content stream integrity of a signed PDF binary.
+   */
+  async verifySignedPdf(pdfBytes: Uint8Array): Promise<IPdfAuditVerificationResult> {
+    return verifyPdfAuditSeal(pdfBytes);
+  }
+
+  /**
+   * Validates required template variables across all pages of this PDF document against `data`.
+   */
+  validateVariables(data?: Record<string, unknown>): IPdfVariableValidationResult {
+    return validatePdfTemplateVariables(this.save(), data);
   }
 
   loadSnapshot(snapshot: IPdfUnitData): boolean {

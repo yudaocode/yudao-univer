@@ -1,16 +1,16 @@
-/* @yudao/univer-pdfs-ui — Authentic Univer Visual Styling */
+/* @yudao/univer-pdfs-ui — Authentic Univer defaultTheme Visual Styling */
 
 .univer-pdf-workspace {
   position: absolute;
   inset: 0;
-  background-color: #f3f4f6;
+  background-color: #F4F5F7;
   overflow: hidden;
   user-select: none;
   font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
 .univer-dark .univer-pdf-workspace {
-  background-color: #111827;
+  background-color: #1B1C1F;
 }
 
 .univer-pdf-stage-scroll {
@@ -36,13 +36,13 @@
 .univer-pdf-ruler-corner {
   width: 22px;
   height: 22px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: #F9FAFB;
+  border: 1px solid #E3E5EA;
   border-right: none;
   border-bottom: none;
   font-size: 9px;
   font-weight: 600;
-  color: #475569;
+  color: #4E5565;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -50,16 +50,16 @@
 }
 
 .univer-pdf-ruler-corner:hover {
-  color: #274fee;
-  background: #eff6ff;
+  color: #2C53F1;
+  background: #F3F5FF;
 }
 
 .univer-pdf-ruler-h {
   position: relative;
   height: 22px;
-  background: #f8fafc;
-  border-top: 1px solid #e2e8f0;
-  border-right: 1px solid #e2e8f0;
+  background: #F9FAFB;
+  border-top: 1px solid #E3E5EA;
+  border-right: 1px solid #E3E5EA;
   overflow: hidden;
 }
 
@@ -68,12 +68,12 @@
   bottom: 0;
   width: 1px;
   height: 5px;
-  background: #cbd5e1;
+  background: #D5D8DF;
 }
 
 .univer-pdf-ruler-tick-h.is-major {
   height: 11px;
-  background: #94a3b8;
+  background: #7D8698;
 }
 
 .univer-pdf-ruler-tick-h span {
@@ -81,7 +81,7 @@
   bottom: 9px;
   left: 3px;
   font-size: 9px;
-  color: #64748b;
+  color: #7D8698;
   white-space: nowrap;
 }
 
@@ -93,9 +93,9 @@
 .univer-pdf-ruler-v {
   position: relative;
   width: 22px;
-  background: #f8fafc;
-  border-left: 1px solid #e2e8f0;
-  border-bottom: 1px solid #e2e8f0;
+  background: #F9FAFB;
+  border-left: 1px solid #E3E5EA;
+  border-bottom: 1px solid #E3E5EA;
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -105,12 +105,12 @@
   right: 0;
   height: 1px;
   width: 5px;
-  background: #cbd5e1;
+  background: #D5D8DF;
 }
 
 .univer-pdf-ruler-tick-v.is-major {
   width: 11px;
-  background: #94a3b8;
+  background: #7D8698;
 }
 
 .univer-pdf-ruler-tick-v span {
@@ -118,13 +118,13 @@
   left: 2px;
   top: 2px;
   font-size: 8.5px;
-  color: #64748b;
+  color: #7D8698;
   line-height: 1;
 }
 
 .univer-pdf-page-surface {
   position: relative;
-  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.1), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 2px 12px rgba(27, 28, 31, 0.08), 0 0 0 1px #E3E5EA;
   overflow: visible;
 }
 
@@ -144,16 +144,16 @@
 }
 
 .univer-pdf-element:hover {
-  outline: 1px dashed rgba(39, 79, 238, 0.55);
+  outline: 1px dashed rgba(44, 83, 241, 0.5);
 }
 
 .univer-pdf-element.is-selected {
-  outline: 1.5px solid #274fee;
+  outline: 1.5px solid #2C53F1;
   z-index: 20;
 }
 
 .univer-pdf-element.is-locked.is-selected {
-  outline: 1.5px dashed #f59e0b;
+  outline: 1.5px dashed #7D8698;
   cursor: default;
 }
 
@@ -161,8 +161,8 @@
   position: absolute;
   width: 8px;
   height: 8px;
-  background: #ffffff;
-  border: 1.5px solid #274fee;
+  background: #FFFFFF;
+  border: 1.5px solid #2C53F1;
   border-radius: 2px;
   box-sizing: border-box;
   z-index: 25;
@@ -172,8 +172,8 @@
   position: absolute;
   top: -19px;
   left: -1px;
-  background: #274fee;
-  color: #ffffff;
+  background: #2C53F1;
+  color: #FFFFFF;
   font-size: 10px;
   line-height: 16px;
   padding: 0 5px;
@@ -191,16 +191,17 @@
   padding: 0 5px;
   font-size: 11px;
   line-height: 16px;
-  background: #ffffff;
-  color: #274fee;
-  border: 1px solid #274fee;
+  background: #FFFFFF;
+  color: #2C53F1;
+  border: 1px solid #D2DAFA;
   border-radius: 3px;
   cursor: pointer;
 }
 
 .univer-pdf-quick-prop-btn:hover {
-  background: #274fee;
-  color: #ffffff;
+  background: #2C53F1;
+  border-color: #2C53F1;
+  color: #FFFFFF;
 }
 
 .univer-pdf-rotate-handle {
@@ -210,9 +211,9 @@
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  background: #ffffff;
-  border: 1.5px solid #274fee;
-  color: #274fee;
+  background: #FFFFFF;
+  border: 1.5px solid #2C53F1;
+  color: #2C53F1;
   font-size: 12px;
   font-weight: 700;
   display: flex;
@@ -220,7 +221,7 @@
   justify-content: center;
   cursor: grab;
   z-index: 26;
-  box-shadow: 0 2px 6px rgba(39, 79, 238, 0.2);
+  box-shadow: 0 2px 6px rgba(44, 83, 241, 0.16);
 }
 
 .univer-pdf-rotate-handle::after {
@@ -230,21 +231,21 @@
   left: 50%;
   width: 1.5px;
   height: 6px;
-  background: #274fee;
+  background: #2C53F1;
   transform: translateX(-50%);
 }
 
 .univer-pdf-margin-guide {
   position: absolute;
-  border: 1px dashed rgba(59, 130, 246, 0.28);
+  border: 1px dashed rgba(125, 134, 152, 0.32);
   pointer-events: none;
   z-index: 2;
 }
 
 .univer-pdf-marquee-box {
   position: absolute;
-  border: 1.5px solid #274fee;
-  background: rgba(39, 79, 238, 0.08);
+  border: 1px solid #2C53F1;
+  background: rgba(44, 83, 241, 0.08);
   pointer-events: none;
   z-index: 48;
 }
@@ -255,31 +256,39 @@
   left: 50%;
   transform: translateX(-50%);
   z-index: 60;
-  background: #1e293b;
-  color: #ffffff;
+  background: #FFFFFF;
+  color: #1B1C1F;
+  border: 1px solid #E3E5EA;
   padding: 6px 12px;
-  border-radius: 999px;
+  border-radius: 8px;
   font-size: 12px;
   display: flex;
   align-items: center;
   gap: 10px;
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.25);
+  box-shadow: 0 4px 16px rgba(27, 28, 31, 0.1);
 }
 
 .univer-pdf-floating-mode-bar button {
-  border: none;
-  background: #274fee;
-  color: #fff;
+  border: 1px solid #D2DAFA;
+  background: #F3F5FF;
+  color: #2C53F1;
   padding: 3px 10px;
-  border-radius: 999px;
+  border-radius: 5px;
   font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
+}
+
+.univer-pdf-floating-mode-bar button:hover {
+  background: #E9EDFF;
+  border-color: #2C53F1;
+  color: #143EE3;
 }
 
 .univer-pdf-thumb-viewport-box {
   position: absolute;
-  border: 1.5px solid #274fee;
-  background: rgba(39, 79, 238, 0.12);
+  border: 1.5px solid #2C53F1;
+  background: rgba(44, 83, 241, 0.1);
   box-sizing: border-box;
   pointer-events: none;
   border-radius: 2px;
@@ -292,18 +301,23 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #274fee;
+  background: #2C53F1;
 }
 
 .univer-pdf-page-jump-input {
   width: 30px;
   height: 20px;
-  border: 1px solid #cbd5e1;
+  border: 1px solid #D5D8DF;
   border-radius: 3px;
   text-align: center;
   font-size: 11px;
-  color: #1e293b;
-  background: #ffffff;
+  color: #1B1C1F;
+  background: #FFFFFF;
+}
+
+.univer-pdf-page-jump-input:focus {
+  outline: none;
+  border-color: #2C53F1;
 }
 
 .univer-pdf-zoom-menu {
@@ -311,10 +325,10 @@
   right: 12px;
   bottom: 34px;
   width: 132px;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: #FFFFFF;
+  border: 1px solid #E3E5EA;
   border-radius: 6px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+  box-shadow: 0 6px 20px rgba(27, 28, 31, 0.12);
   padding: 4px;
   display: flex;
   flex-direction: column;
@@ -328,16 +342,20 @@
   padding: 5px 8px !important;
   height: auto !important;
   font-size: 12px !important;
-  color: #334155 !important;
+  color: #31363F !important;
   border-radius: 4px !important;
   cursor: pointer;
 }
 
-.univer-pdf-zoom-menu-item:hover,
+.univer-pdf-zoom-menu-item:hover {
+  background: #F9FAFB !important;
+  color: #1B1C1F !important;
+}
+
 .univer-pdf-zoom-menu-item.is-active {
-  background: #eff6ff !important;
-  color: #274fee !important;
-  font-weight: 600;
+  background: #F3F5FF !important;
+  color: #2C53F1 !important;
+  font-weight: 500;
 }
 
 .univer-pdf-snap-guide-v {
@@ -345,7 +363,7 @@
   top: 0;
   bottom: 0;
   width: 1px;
-  border-left: 1px dashed #f43f5e;
+  border-left: 1px dashed #466AF7;
   pointer-events: none;
   z-index: 40;
 }
@@ -355,7 +373,7 @@
   left: 0;
   right: 0;
   height: 1px;
-  border-top: 1px dashed #f43f5e;
+  border-top: 1px dashed #466AF7;
   pointer-events: none;
   z-index: 40;
 }
@@ -374,7 +392,7 @@
   height: 100%;
   box-sizing: border-box;
   border: none;
-  outline: 2px solid #274fee;
+  outline: 1.5px solid #2C53F1;
   resize: none;
   margin: 0;
 }
@@ -389,9 +407,9 @@
 .univer-pdf-placeholder {
   width: 100%;
   height: 100%;
-  background: #f8fafc;
-  border: 1px dashed #cbd5e1;
-  color: #64748b;
+  background: #F9FAFB;
+  border: 1px dashed #D5D8DF;
+  color: #7D8698;
   font-size: 11px;
   display: flex;
   align-items: center;
@@ -405,7 +423,7 @@
   width: 100%;
   height: 100%;
   box-sizing: border-box;
-  background: #ffffff;
+  background: #FFFFFF;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -433,33 +451,35 @@
 .univer-pdf-left-sidebar {
   width: 196px;
   height: 100%;
-  background: #ffffff;
-  border-right: 1px solid #e5e7eb;
+  background: #FFFFFF;
+  border-right: 1px solid #E3E5EA;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
   font-size: 12px;
+  color: #1B1C1F;
 }
 
 .univer-dark .univer-pdf-left-sidebar {
-  background: #1f2937;
-  border-right-color: #374151;
+  background: #25272C;
+  border-right-color: #31363F;
+  color: #EEEFF1;
 }
 
 .univer-pdf-left-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
   padding: 6px;
-  gap: 4px;
-  border-bottom: 1px solid #f1f5f9;
+  gap: 2px;
+  border-bottom: 1px solid #E3E5EA;
 }
 
 .univer-pdf-left-pure-header {
   padding: 9px 12px;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid #E3E5EA;
   font-size: 12px;
   font-weight: 600;
-  color: #334155;
+  color: #1B1C1F;
 }
 
 .univer-pdf-left-tab {
@@ -469,14 +489,20 @@
   border-radius: 5px;
   font-size: 12px;
   font-weight: 500;
-  color: #64748b;
+  color: #4E5565;
   cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.univer-pdf-left-tab:hover:not(.is-active) {
+  background: #F9FAFB;
+  color: #1B1C1F;
 }
 
 .univer-pdf-left-tab.is-active {
-  background: #eff6ff;
-  color: #274fee;
-  font-weight: 600;
+  background: #F3F5FF;
+  color: #2C53F1;
+  font-weight: 500;
 }
 
 .univer-pdf-thumb-list {
@@ -495,23 +521,23 @@
 .univer-pdf-thumb-card {
   padding: 8px;
   border-radius: 6px;
-  border: 1.5px solid #e5e7eb;
-  background: #f8fafc;
+  border: 1px solid #E3E5EA;
+  background: #F9FAFB;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .univer-pdf-thumb-card:hover {
-  border-color: #93c5fd;
+  border-color: #D2DAFA;
 }
 
 .univer-pdf-thumb-card.is-active {
-  border-color: #274fee;
-  background: #eff6ff;
+  border-color: #2C53F1;
+  background: #F3F5FF;
 }
 
 .univer-pdf-thumb-header {
@@ -520,11 +546,12 @@
   align-items: center;
   justify-content: space-between;
   font-size: 11px;
-  color: #334155;
+  color: #31363F;
 }
 
 .univer-pdf-thumb-index {
-  font-weight: 600;
+  font-weight: 500;
+  color: #1B1C1F;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -536,8 +563,8 @@
 }
 
 .univer-pdf-thumb-actions button {
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
+  border: 1px solid #E3E5EA;
+  background: #FFFFFF;
   border-radius: 3px;
   width: 18px;
   height: 18px;
@@ -545,17 +572,18 @@
   line-height: 1;
   padding: 0;
   cursor: pointer;
-  color: #475569;
+  color: #4E5565;
 }
 
 .univer-pdf-thumb-actions button:hover {
-  color: #274fee;
-  border-color: #274fee;
+  color: #2C53F1;
+  border-color: #D2DAFA;
+  background: #F3F5FF;
 }
 
 .univer-pdf-thumb-preview {
   position: relative;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+  box-shadow: 0 1px 3px rgba(27, 28, 31, 0.08), 0 0 0 1px #E3E5EA;
   overflow: hidden;
 }
 
@@ -570,25 +598,25 @@
 
 .univer-pdf-dataset-tip {
   font-size: 11px;
-  color: #64748b;
-  background: #f8fafc;
+  color: #4E5565;
+  background: #F9FAFB;
   padding: 6px 8px;
   border-radius: 4px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid #E3E5EA;
 }
 
 .univer-pdf-dataset-group {
-  border: 1px solid #e5e7eb;
+  border: 1px solid #E3E5EA;
   border-radius: 6px;
   overflow: hidden;
 }
 
 .univer-pdf-dataset-title {
   padding: 6px 8px;
-  background: #f8fafc;
-  border-bottom: 1px solid #e5e7eb;
+  background: #F9FAFB;
+  border-bottom: 1px solid #E3E5EA;
   font-weight: 600;
-  color: #1e293b;
+  color: #1B1C1F;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -596,7 +624,8 @@
 
 .univer-pdf-dataset-title code {
   font-size: 10px;
-  color: #274fee;
+  color: #7D8698;
+  font-weight: 400;
 }
 
 .univer-pdf-dataset-fields {
@@ -606,53 +635,57 @@
 
 .univer-pdf-dataset-field {
   padding: 6px 8px;
-  border-bottom: 1px solid #f1f5f9;
+  border-bottom: 1px solid #E3E5EA;
   display: flex;
   flex-direction: column;
   gap: 2px;
   cursor: grab;
-  background: #ffffff;
+  background: #FFFFFF;
+}
+
+.univer-pdf-dataset-field:last-child {
+  border-bottom: none;
 }
 
 .univer-pdf-dataset-field:hover {
-  background: #eff6ff;
+  background: #F9FAFB;
 }
 
 .univer-pdf-field-tag {
   align-self: flex-start;
   font-size: 9px;
-  padding: 0 4px;
+  padding: 1px 5px;
   border-radius: 3px;
-  background: #dbeafe;
-  color: #1d4ed8;
+  background: #EEEFF1;
+  color: #4E5565;
   text-transform: uppercase;
 }
 
 .univer-pdf-field-label {
   font-weight: 500;
-  color: #1e293b;
+  color: #1B1C1F;
 }
 
 .univer-pdf-field-key {
   font-size: 10px;
-  color: #64748b;
+  color: #7D8698;
 }
 
 /* Right Sidebar Inspector (Rendered inside ISidebarService) */
 .univer-pdf-inspector {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   padding: 8px 4px 24px;
   font-size: 12px;
-  color: #1f2329;
+  color: #1B1C1F;
 }
 
 .univer-pdf-inspector-section {
-  border: 1px solid #e5e7eb;
+  border: 1px solid #E3E5EA;
   border-radius: 6px;
   padding: 10px;
-  background: #ffffff;
+  background: #FFFFFF;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -661,7 +694,7 @@
 .univer-pdf-inspector-heading {
   font-weight: 600;
   font-size: 12px;
-  color: #0f172a;
+  color: #1B1C1F;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -669,7 +702,7 @@
 
 .univer-pdf-inspector-heading code {
   font-size: 10px;
-  color: #64748b;
+  color: #7D8698;
   font-weight: 400;
 }
 
@@ -681,7 +714,7 @@
 }
 
 .univer-pdf-form-row span {
-  color: #475569;
+  color: #4E5565;
   white-space: nowrap;
 }
 
@@ -691,14 +724,24 @@
 .univer-pdf-form-col select,
 .univer-pdf-form-col textarea,
 .univer-pdf-col-editor input {
-  border: 1px solid #d1d5db;
+  border: 1px solid #D5D8DF;
   border-radius: 4px;
   padding: 4px 7px;
   font-size: 12px;
-  color: #111827;
-  background: #ffffff;
+  color: #1B1C1F;
+  background: #FFFFFF;
   box-sizing: border-box;
   min-width: 0;
+}
+
+.univer-pdf-form-row input:focus,
+.univer-pdf-form-row select:focus,
+.univer-pdf-form-col input:focus,
+.univer-pdf-form-col select:focus,
+.univer-pdf-form-col textarea:focus,
+.univer-pdf-col-editor input:focus {
+  outline: none;
+  border-color: #2C53F1;
 }
 
 .univer-pdf-form-row input,
@@ -713,7 +756,7 @@
 }
 
 .univer-pdf-form-col span {
-  color: #475569;
+  color: #4E5565;
   font-size: 11px;
 }
 
@@ -727,8 +770,12 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #334155;
+  color: #31363F;
   cursor: pointer;
+}
+
+.univer-pdf-checkbox-row input[type="checkbox"] {
+  accent-color: #2C53F1;
 }
 
 .univer-pdf-btn-row {
@@ -738,9 +785,9 @@
 }
 
 .univer-pdf-mini-btn {
-  border: 1px solid #d1d5db;
-  background: #ffffff;
-  color: #1f2329;
+  border: 1px solid #E3E5EA;
+  background: #FFFFFF;
+  color: #31363F;
   border-radius: 4px;
   padding: 4px 8px;
   font-size: 11.5px;
@@ -748,30 +795,94 @@
   transition: all 0.12s ease;
 }
 
+.univer-pdf-mini-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
 .univer-pdf-mini-btn:hover:not(:disabled) {
-  border-color: #274fee;
-  color: #274fee;
+  background: #F3F5FF;
+  border-color: #D2DAFA;
+  color: #2C53F1;
+}
+
+.univer-pdf-mini-btn.is-soft-primary {
+  background: #F3F5FF;
+  border: 1px solid #D2DAFA;
+  color: #2C53F1;
+  font-weight: 500;
+}
+
+.univer-pdf-mini-btn.is-soft-primary:hover:not(:disabled) {
+  background: #E9EDFF;
+  border-color: #2C53F1;
+  color: #143EE3;
 }
 
 .univer-pdf-mini-btn.is-primary {
-  background: #274fee;
-  border-color: #274fee;
-  color: #ffffff;
+  background: #2C53F1;
+  border-color: #2C53F1;
+  color: #FFFFFF;
+  font-weight: 500;
 }
 
 .univer-pdf-mini-btn.is-primary:hover:not(:disabled) {
-  background: #1d4ed8;
-  color: #ffffff;
+  background: #143EE3;
+  border-color: #143EE3;
+  color: #FFFFFF;
 }
 
 .univer-pdf-mini-btn.is-danger {
-  color: #dc2626;
-  border-color: #fecaca;
+  color: #4E5565;
+  border-color: #E3E5EA;
+  background: #FFFFFF;
 }
 
-.univer-pdf-mini-btn.is-danger:hover {
-  background: #fef2f2;
-  border-color: #ef4444;
+.univer-pdf-mini-btn.is-danger:hover:not(:disabled) {
+  background: #F9FAFB;
+  border-color: #D5D8DF;
+  color: #1B1C1F;
+}
+
+/* Univer Segmented Control */
+.univer-pdf-segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  background: #EEEFF1;
+  padding: 2px;
+  border-radius: 6px;
+}
+
+.univer-pdf-segmented.is-inline {
+  display: inline-flex;
+}
+
+.univer-pdf-segmented-item {
+  border: none;
+  background: transparent;
+  color: #4E5565;
+  border-radius: 4px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: all 0.12s ease;
+}
+
+.univer-pdf-segmented-item:hover:not(.is-active) {
+  color: #1B1C1F;
+}
+
+.univer-pdf-segmented-item.is-active {
+  background: #FFFFFF;
+  color: #2C53F1;
+  box-shadow: 0 1px 2px rgba(27, 28, 31, 0.08);
+  border: none;
 }
 
 .univer-pdf-col-editor {
@@ -786,20 +897,20 @@
   flex-direction: column;
   gap: 8px;
   font-size: 11.5px;
-  color: #334155;
+  color: #31363F;
 }
 
 /* Footer Status Bar */
 .univer-pdf-statusbar {
   height: 30px;
   padding: 0 12px;
-  background: #ffffff;
-  border-top: 1px solid #e5e7eb;
+  background: #FFFFFF;
+  border-top: 1px solid #E3E5EA;
   display: flex;
   align-items: center;
   justify-content: space-between;
   font-size: 11.5px;
-  color: #475569;
+  color: #4E5565;
   user-select: none;
   white-space: nowrap;
   overflow-x: auto;
@@ -816,35 +927,42 @@
 }
 
 .univer-dark .univer-pdf-statusbar {
-  background: #1f2937;
-  border-top-color: #374151;
-  color: #cbd5e1;
+  background: #25272C;
+  border-top-color: #31363F;
+  color: #7D8698;
 }
 
 .univer-pdf-statusbar-left,
 .univer-pdf-statusbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .univer-pdf-page-stepper {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .univer-pdf-page-stepper button,
 .univer-pdf-statusbar-right button {
-  border: 1px solid #e2e8f0;
-  background: #f8fafc;
-  color: #334155;
+  border: 1px solid #E3E5EA;
+  background: #FFFFFF;
+  color: #31363F;
   border-radius: 3px;
   min-width: 20px;
   height: 20px;
   font-size: 11px;
   cursor: pointer;
   padding: 0 5px;
+}
+
+.univer-pdf-page-stepper button:hover:not(:disabled),
+.univer-pdf-statusbar-right button:hover:not(:disabled) {
+  background: #F9FAFB;
+  border-color: #D5D8DF;
+  color: #1B1C1F;
 }
 
 .univer-pdf-page-stepper button:disabled {
@@ -855,30 +973,41 @@
 .univer-pdf-status-divider {
   width: 1px;
   height: 14px;
-  background: #e2e8f0;
+  background: #E3E5EA;
+}
+
+.univer-pdf-status-meta {
+  color: #4E5565;
 }
 
 .univer-pdf-status-pill {
-  border: 1px solid #e2e8f0;
-  background: #f8fafc;
-  color: #64748b;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #4E5565;
   border-radius: 4px;
   height: 20px;
   padding: 0 6px;
   font-size: 11px;
   cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.univer-pdf-status-pill:hover:not(.is-active) {
+  background: #F9FAFB;
+  border-color: #E3E5EA;
+  color: #31363F;
 }
 
 .univer-pdf-status-pill.is-active {
-  background: #eff6ff;
-  border-color: #bfdbfe;
-  color: #274fee;
+  background: #F3F5FF;
+  border: 1px solid #D2DAFA;
+  color: #2C53F1;
   font-weight: 500;
 }
 
 .univer-pdf-statusbar-right input[type="range"] {
   width: 96px;
-  accent-color: #274fee;
+  accent-color: #2C53F1;
 }
 
 .univer-pdf-zoom-readout {
@@ -890,7 +1019,7 @@
 .univer-pdf-modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.45);
+  background: rgba(27, 28, 31, 0.42);
   z-index: 9999;
   display: flex;
   align-items: center;
@@ -902,9 +1031,10 @@
 .univer-pdf-modal-card {
   width: min(1120px, 94vw);
   height: min(760px, 88vh);
-  background: #ffffff;
+  background: #FFFFFF;
+  border: 1px solid #E3E5EA;
   border-radius: 10px;
-  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
+  box-shadow: 0 16px 48px rgba(27, 28, 31, 0.18);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -913,16 +1043,16 @@
 .univer-pdf-modal-header {
   height: 46px;
   padding: 0 16px;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid #E3E5EA;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: #f8fafc;
+  background: #F9FAFB;
 }
 
 .univer-pdf-modal-tabs {
   display: flex;
-  gap: 8px;
+  gap: 6px;
 }
 
 .univer-pdf-modal-tab {
@@ -932,23 +1062,33 @@
   border-radius: 6px;
   font-size: 12.5px;
   font-weight: 500;
-  color: #475569;
+  color: #4E5565;
   cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.univer-pdf-modal-tab:hover:not(.is-active) {
+  color: #1B1C1F;
+  background: #EEEFF1;
 }
 
 .univer-pdf-modal-tab.is-active {
-  background: #ffffff;
-  border-color: #dbeafe;
-  color: #274fee;
-  font-weight: 600;
+  background: #FFFFFF;
+  border-color: #E3E5EA;
+  color: #2C53F1;
+  box-shadow: 0 1px 2px rgba(27, 28, 31, 0.06);
 }
 
 .univer-pdf-modal-close {
   border: none;
   background: transparent;
   font-size: 16px;
-  color: #64748b;
+  color: #4E5565;
   cursor: pointer;
+}
+
+.univer-pdf-modal-close:hover {
+  color: #1B1C1F;
 }
 
 .univer-pdf-modal-body-split {
@@ -962,40 +1102,46 @@
   width: 340px;
   flex-shrink: 0;
   padding: 14px;
-  border-right: 1px solid #e5e7eb;
+  border-right: 1px solid #E3E5EA;
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-height: 0;
-  background: #ffffff;
+  background: #FFFFFF;
   z-index: 2;
 }
 
 .univer-pdf-modal-label {
   font-size: 12px;
   font-weight: 600;
-  color: #334155;
+  color: #1B1C1F;
 }
 
 .univer-pdf-code-editor {
   flex: 1;
   width: 100%;
   box-sizing: border-box;
-  border: 1px solid #cbd5e1;
+  border: 1px solid #E3E5EA;
   border-radius: 6px;
   padding: 10px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
   line-height: 1.5;
-  color: #0f172a;
-  background: #f8fafc;
+  color: #31363F;
+  background: #F9FAFB;
   resize: none;
+}
+
+.univer-pdf-code-editor:focus {
+  outline: none;
+  border-color: #2C53F1;
+  background: #FFFFFF;
 }
 
 .univer-pdf-modal-viewer {
   flex: 1;
   min-width: 0;
-  background: #475569;
+  background: #F4F5F7;
   min-height: 0;
   display: flex;
   overflow: hidden;
@@ -1015,6 +1161,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  background: #FFFFFF;
 }
 
 .univer-pdf-json-toolbar {
@@ -1026,9 +1173,9 @@
 .univer-pdf-status-banner {
   padding: 6px 10px;
   border-radius: 5px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  color: #1d4ed8;
+  background: #F9FAFB;
+  border: 1px solid #E3E5EA;
+  color: #31363F;
   font-size: 12px;
 }
 
@@ -1039,6 +1186,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #94a3b8;
+  color: #7D8698;
   font-size: 12px;
 }

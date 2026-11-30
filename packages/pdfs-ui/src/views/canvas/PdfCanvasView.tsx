@@ -8,10 +8,13 @@ import {
   type IPdfBarcodeElement,
   type IPdfCheckboxElement,
   type IPdfElementTransform,
+  type IPdfEllipseElement,
   type IPdfInkElement,
   type IPdfInkPoint,
+  type IPdfLineElement,
   type IPdfListElement,
   type IPdfPageElement,
+  type IPdfPolygonElement,
   type IPdfRadioGroupElement,
   type IPdfSelectElement,
   IPdfSelectionService,
@@ -20,16 +23,19 @@ import {
   type IPdfTableElement,
   type IPdfTextElement,
   mmToPt,
+  paginatePdfTableRows,
   PdfElementType,
   type PdfUnitModel,
   PT_PER_MM,
   ptToMm,
   renderBarcodeDataUrl,
   renderQrCodeDataUrl,
+  resolvePolygonNormalizedPoints,
   UpdatePdfElementsCommand,
 } from '@yudao/univer-pdfs';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { of } from 'rxjs';
+import { UiFormIcon, UiPenIcon, UiRotateIcon, UiSettingsIcon } from '../../icons/pdf-icons';
 import { openPdfInspectorSidebar } from '../../operations/pdf-ui.operation';
 import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
 import { renderSourcePdfPageToCanvas } from './pdf-bg-renderer';
@@ -131,6 +137,10 @@ export const PdfCanvasView: React.FC = () => {
   const displayUnit = useObservable(selectionService.displayUnit$, selectionService.getDisplayUnit());
   const showRuler = useObservable(selectionService.showRuler$, selectionService.getShowRuler());
   const showGrid = useObservable(selectionService.showGrid$, selectionService.getShowGrid());
+  const showCalibrationGrid = useObservable(
+    selectionService.showCalibrationGrid$,
+    selectionService.getShowCalibrationGrid()
+  );
   const showMargins = useObservable(selectionService.showMargins$, selectionService.getShowMargins());
   const snapEnabled = useObservable(selectionService.snapEnabled$, selectionService.getSnapEnabled());
   const interactionMode = useObservable(selectionService.interactionMode$, selectionService.getInteractionMode());
@@ -837,7 +847,8 @@ export const PdfCanvasView: React.FC = () => {
       {/* Floating Ink / Form Mode Banner */}
       {interactionMode === 'ink' && (
         <div className="univer-pdf-floating-mode-bar" onPointerDown={(e) => e.stopPropagation()}>
-          <span>✍ 自由画笔签批模式：直接在纸张上拖拽手写签名或圈阅</span>
+          <UiPenIcon />
+          <span>自由画笔签批模式：直接在纸张上拖拽手写签名或圈阅</span>
           <input
             type="color"
             value={inkColor}
@@ -851,7 +862,8 @@ export const PdfCanvasView: React.FC = () => {
       )}
       {interactionMode === 'form' && (
         <div className="univer-pdf-floating-mode-bar" onPointerDown={(e) => e.stopPropagation()}>
-          <span>📝 交互式表单填写模式（对标 @pdfme/ui Form）：直接点击复选框、单选组、下拉框或文本域填写</span>
+          <UiFormIcon />
+          <span>交互式表单填写模式（对标 @pdfme/ui Form）：直接点击复选框、单选组、下拉框或文本域填写</span>
           <button type="button" onClick={() => selectionService.setInteractionMode('select')}>
             返回设计态 (Esc)
           </button>
@@ -921,9 +933,9 @@ export const PdfCanvasView: React.FC = () => {
                   width: pageWidthPx,
                   height: pageHeightPx,
                   cursor: workspaceCursor,
-                  backgroundColor: activePage?.backgroundColor || '#ffffff',
+                  backgroundColor: activePage?.backgroundColor || '#FFFFFF',
                   backgroundImage: showGrid
-                    ? `linear-gradient(to right, rgba(148,163,184,0.22) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.22) 1px, transparent 1px)`
+                    ? `linear-gradient(to right, rgba(125,134,152,0.2) 1px, transparent 1px), linear-gradient(to bottom, rgba(125,134,152,0.2) 1px, transparent 1px)`
                     : undefined,
                   backgroundSize: showGrid ? `${gridStepPx}px ${gridStepPx}px` : undefined,
                 }}
@@ -947,6 +959,11 @@ export const PdfCanvasView: React.FC = () => {
                       left: margins[3] * zoom,
                     }}
                   />
+                )}
+
+                {/* 1mm / 5mm / 10mm Millimeter Calibration Grid Overlay */}
+                {showCalibrationGrid && (
+                  <CalibrationGridOverlay widthPt={pageSize.width} heightPt={pageSize.height} zoom={zoom} />
                 )}
 
                 {elements.map((el) => {
@@ -997,7 +1014,7 @@ export const PdfCanvasView: React.FC = () => {
                             openPdfInspectorSidebar(sidebarService);
                           }}
                         >
-                          ⚙
+                          <UiSettingsIcon />
                         </button>
                       )}
 
@@ -1008,7 +1025,7 @@ export const PdfCanvasView: React.FC = () => {
                           title={`拖拽旋转角度 (${tr.angle ?? 0}°，按住 Shift 15° 吸附)`}
                           onPointerDown={(e) => startRotateElement(e, el)}
                         >
-                          ↻
+                          <UiRotateIcon />
                         </div>
                       )}
 
@@ -1047,7 +1064,7 @@ export const PdfCanvasView: React.FC = () => {
                         <div
                           className="univer-pdf-image-box"
                           style={{
-                            border: el.borderWidth ? `${el.borderWidth * zoom}px solid ${el.borderColor || '#cbd5e1'}` : undefined,
+                            border: el.borderWidth ? `${el.borderWidth * zoom}px solid ${el.borderColor || '#E3E5EA'}` : undefined,
                             borderRadius: (el.borderRadius ?? 0) * zoom,
                           }}
                         >
@@ -1060,7 +1077,7 @@ export const PdfCanvasView: React.FC = () => {
                             />
                           ) : (
                             <div className="univer-pdf-placeholder">
-                              <span>🖼 双击在右侧上传图片</span>
+                              <span>双击在右侧上传图片</span>
                             </div>
                           )}
                         </div>
@@ -1073,6 +1090,12 @@ export const PdfCanvasView: React.FC = () => {
                       {el.type === PdfElementType.BARCODE && <BarcodePreview element={el} />}
 
                       {el.type === PdfElementType.SHAPE && <ShapeElementView element={el} zoom={zoom} />}
+
+                      {el.type === PdfElementType.LINE && <LineElementView element={el} zoom={zoom} />}
+
+                      {el.type === PdfElementType.ELLIPSE && <EllipseElementView element={el} zoom={zoom} />}
+
+                      {el.type === PdfElementType.POLYGON && <PolygonElementView element={el} zoom={zoom} />}
 
                       {el.type === PdfElementType.STAMP && <StampElementView element={el} zoom={zoom} />}
 
@@ -1119,7 +1142,9 @@ export const PdfCanvasView: React.FC = () => {
                         />
                       )}
 
-                      {el.type === PdfElementType.TABLE && <TableElementView element={el} zoom={zoom} />}
+                      {el.type === PdfElementType.TABLE && (
+                        <TableElementView element={el} pageHeight={pageSize.height} zoom={zoom} />
+                      )}
 
                       {/* Univer Transformer 8-direction Resize Handles */}
                       {isSelected &&
@@ -1233,8 +1258,8 @@ const TextElementView: React.FC<{
           fontWeight: st?.fontWeight || 'normal',
           fontStyle: st?.italic ? 'italic' : 'normal',
           textDecoration: st?.underline ? 'underline' : 'none',
-          color: st?.color || '#1f2329',
-          backgroundColor: st?.backgroundColor || '#ffffff',
+          color: st?.color || '#1B1C1F',
+          backgroundColor: st?.backgroundColor || '#FFFFFF',
           textAlign: st?.textAlign || 'left',
           lineHeight: st?.lineHeight ?? 1.4,
           padding: paddingPx,
@@ -1252,9 +1277,9 @@ const TextElementView: React.FC<{
         fontWeight: st?.fontWeight || 'normal',
         fontStyle: st?.italic ? 'italic' : 'normal',
         textDecoration: st?.underline ? 'underline' : 'none',
-        color: st?.color || '#1f2329',
+        color: st?.color || '#1B1C1F',
         backgroundColor: st?.backgroundColor || 'transparent',
-        border: st?.borderWidth ? `${st.borderWidth * zoom}px solid ${st.borderColor || '#cbd5e1'}` : undefined,
+        border: st?.borderWidth ? `${st.borderWidth * zoom}px solid ${st.borderColor || '#E3E5EA'}` : undefined,
         borderRadius: (st?.borderRadius ?? 0) * zoom,
         textAlign: st?.textAlign || 'left',
         lineHeight: st?.lineHeight ?? 1.4,
@@ -1262,7 +1287,36 @@ const TextElementView: React.FC<{
         justifyContent,
       }}
     >
-      <div style={{ width: '100%', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{element.content}</div>
+      <div
+        style={{
+          width: '100%',
+          whiteSpace: 'pre-wrap',
+          wordBreak: 'break-word',
+          ...(element.columns && element.columns > 1
+            ? {
+                columnCount: Math.min(3, Math.max(1, Math.floor(element.columns))),
+                columnGap: (element.columnGapPt ?? 12) * zoom,
+              }
+            : {}),
+        }}
+      >
+        {element.richSpans && element.richSpans.length > 0
+          ? element.richSpans.map((span, idx) => (
+              <span
+                key={idx}
+                style={{
+                  fontWeight: span.bold ? 'bold' : st?.fontWeight || 'normal',
+                  fontStyle: span.italic ? 'italic' : st?.italic ? 'italic' : 'normal',
+                  textDecoration: span.underline ? 'underline' : st?.underline ? 'underline' : 'none',
+                  color: span.color || st?.color || '#1B1C1F',
+                  fontSize: span.fontSize ? span.fontSize * zoom : fontSizePx,
+                }}
+              >
+                {span.text}
+              </span>
+            ))
+          : element.content}
+      </div>
     </div>
   );
 };
@@ -1301,16 +1355,32 @@ const ListElementView: React.FC<{
       className="univer-pdf-text-box"
       style={{
         fontSize: fontSizePx,
-        color: st?.color || '#334155',
+        color: st?.color || '#31363F',
         backgroundColor: st?.backgroundColor || 'transparent',
         lineHeight: st?.lineHeight ?? 1.55,
         padding: paddingPx,
       }}
     >
       {element.items.map((item, idx) => (
-        <div key={idx} style={{ display: 'flex', gap: 5 * zoom }}>
-          <span style={{ fontWeight: 600, color: '#274fee' }}>
-            {element.listType === 'ordered' ? `${idx + 1}.` : element.listType === 'check' ? '☑' : '•'}
+        <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 5 * zoom }}>
+          <span style={{ fontWeight: 600, color: '#2C53F1', display: 'inline-flex', alignItems: 'center' }}>
+            {element.listType === 'ordered' ? (
+              `${idx + 1}.`
+            ) : element.listType === 'check' ? (
+              <svg
+                viewBox="0 0 14 14"
+                width={11 * zoom}
+                height={11 * zoom}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+              >
+                <rect x="1.5" y="1.5" width="11" height="11" rx="2" />
+                <path d="M4 7.2L6.2 9.4L10.2 4.8" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            ) : (
+              '•'
+            )}
           </span>
           <span>{item}</span>
         </div>
@@ -1353,7 +1423,9 @@ const StampElementView: React.FC<{ element: IPdfStampElement; zoom: number }> = 
         }}
       >
         <div style={{ fontSize: 10.5 * zoom, fontWeight: 700, letterSpacing: 0.5 }}>{element.primaryText}</div>
-        <div style={{ fontSize: 12 * zoom, lineHeight: 1.1 }}>★</div>
+        <svg viewBox="0 0 16 16" width={12 * zoom} height={12 * zoom} fill={color} style={{ margin: '1px 0' }}>
+          <polygon points="8,1.5 9.9,5.8 14.5,6.2 11,9.3 12.1,13.8 8,11.4 3.9,13.8 5,9.3 1.5,6.2 6.1,5.8" />
+        </svg>
         {element.secondaryText && (
           <div style={{ fontSize: 8 * zoom, fontWeight: 600 }}>{element.secondaryText}</div>
         )}
@@ -1416,7 +1488,7 @@ const CheckboxElementView: React.FC<{
       gap: 5 * zoom,
       padding: `0 ${4 * zoom}px`,
       fontSize: (element.style?.fontSize ?? 10.5) * zoom,
-      color: element.style?.color || '#1e293b',
+      color: element.style?.color || '#1B1C1F',
       cursor: interactive ? 'pointer' : undefined,
       boxSizing: 'border-box',
     }}
@@ -1426,18 +1498,20 @@ const CheckboxElementView: React.FC<{
         width: 12 * zoom,
         height: 12 * zoom,
         borderRadius: 2 * zoom,
-        border: `1.5px solid ${element.checked ? '#2563eb' : '#64748b'}`,
-        background: element.checked ? '#2563eb' : '#ffffff',
-        color: '#ffffff',
+        border: `1.5px solid ${element.checked ? '#2C53F1' : '#7D8698'}`,
+        background: element.checked ? '#2C53F1' : '#FFFFFF',
+        color: '#FFFFFF',
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
-        fontSize: 9 * zoom,
-        fontWeight: 700,
         flexShrink: 0,
       }}
     >
-      {element.checked ? '✓' : ''}
+      {element.checked && (
+        <svg viewBox="0 0 12 12" width={9 * zoom} height={9 * zoom} fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path d="M2.2 6.2L4.8 8.8L9.8 3.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      )}
     </span>
     <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{element.label}</span>
   </div>
@@ -1460,7 +1534,7 @@ const RadioGroupElementView: React.FC<{
       gap: 8 * zoom,
       padding: `0 ${4 * zoom}px`,
       fontSize: (element.style?.fontSize ?? 10) * zoom,
-      color: element.style?.color || '#1e293b',
+      color: element.style?.color || '#1B1C1F',
       boxSizing: 'border-box',
     }}
   >
@@ -1478,13 +1552,16 @@ const RadioGroupElementView: React.FC<{
           style={{
             display: 'inline-flex',
             alignItems: 'center',
-            gap: 3 * zoom,
+            gap: 3.5 * zoom,
             cursor: interactive ? 'pointer' : undefined,
-            color: active ? '#1d4ed8' : '#334155',
+            color: active ? '#2C53F1' : '#31363F',
             fontWeight: active ? 600 : 400,
           }}
         >
-          <span>{active ? '◉' : '○'}</span>
+          <svg viewBox="0 0 14 14" width={11 * zoom} height={11 * zoom} fill="none" stroke="currentColor" strokeWidth="1.5">
+            <circle cx="7" cy="7" r="5.2" />
+            {active && <circle cx="7" cy="7" r="2.6" fill="currentColor" stroke="none" />}
+          </svg>
           <span>{opt}</span>
         </span>
       );
@@ -1508,10 +1585,11 @@ const SelectElementView: React.FC<{
           width: '100%',
           height: '100%',
           fontSize: (element.style?.fontSize ?? 10.5) * zoom,
-          border: '1px solid #3b82f6',
+          border: '1px solid #2C53F1',
           borderRadius: 3 * zoom,
           padding: `0 ${4 * zoom}px`,
-          background: '#ffffff',
+          color: '#1B1C1F',
+          background: '#FFFFFF',
         }}
       >
         {(element.options ?? []).map((opt) => (
@@ -1527,23 +1605,199 @@ const SelectElementView: React.FC<{
       style={{
         width: '100%',
         height: '100%',
-        border: '1px solid #cbd5e1',
+        border: '1px solid #D5D8DF',
         borderRadius: 3 * zoom,
         padding: `0 ${6 * zoom}px`,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
         fontSize: (element.style?.fontSize ?? 10.5) * zoom,
-        color: element.value ? '#0f172a' : '#94a3b8',
-        background: '#ffffff',
+        color: element.value ? '#1B1C1F' : '#7D8698',
+        background: '#FFFFFF',
         boxSizing: 'border-box',
       }}
     >
       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
         {element.value || element.placeholder || '请选择'}
       </span>
-      <span style={{ fontSize: 9 * zoom, color: '#64748b' }}>▾</span>
+      <svg viewBox="0 0 12 12" width={10 * zoom} height={10 * zoom} fill="none" stroke="#4E5565" strokeWidth="1.6">
+        <path d="M3 4.5L6 7.5L9 4.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
     </div>
+  );
+};
+
+const CalibrationGridOverlay: React.FC<{ widthPt: number; heightPt: number; zoom: number }> = ({
+  widthPt,
+  heightPt,
+  zoom,
+}) => {
+  const maxXMm = Math.floor(ptToMm(widthPt));
+  const maxYMm = Math.floor(ptToMm(heightPt));
+  const wPx = widthPt * zoom;
+  const hPx = heightPt * zoom;
+
+  const linesX: React.ReactNode[] = [];
+  for (let mm = 0; mm <= maxXMm; mm += 5) {
+    const x = mmToPt(mm) * zoom;
+    const major = mm % 10 === 0;
+    linesX.push(
+      <line
+        key={`cx-${mm}`}
+        x1={x}
+        y1={0}
+        x2={x}
+        y2={hPx}
+        stroke={major ? 'rgba(44, 83, 241, 0.26)' : 'rgba(125, 134, 152, 0.24)'}
+        strokeWidth={major ? 0.9 : 0.6}
+        strokeDasharray={major ? undefined : '3,3'}
+      />
+    );
+    if (major && mm > 0) {
+      linesX.push(
+        <text key={`tx-${mm}`} x={x + 2} y={10} fontSize={8} fill="rgba(78, 85, 101, 0.78)">
+          {mm}
+        </text>
+      );
+    }
+  }
+
+  const linesY: React.ReactNode[] = [];
+  for (let mm = 0; mm <= maxYMm; mm += 5) {
+    const y = mmToPt(mm) * zoom;
+    const major = mm % 10 === 0;
+    linesY.push(
+      <line
+        key={`cy-${mm}`}
+        x1={0}
+        y1={y}
+        x2={wPx}
+        y2={y}
+        stroke={major ? 'rgba(44, 83, 241, 0.26)' : 'rgba(125, 134, 152, 0.24)'}
+        strokeWidth={major ? 0.9 : 0.6}
+        strokeDasharray={major ? undefined : '3,3'}
+      />
+    );
+    if (major && mm > 0) {
+      linesY.push(
+        <text key={`ty-${mm}`} x={2} y={y - 2} fontSize={8} fill="rgba(78, 85, 101, 0.78)">
+          {mm}
+        </text>
+      );
+    }
+  }
+
+  return (
+    <svg
+      style={{
+        position: 'absolute',
+        inset: 0,
+        width: wPx,
+        height: hPx,
+        pointerEvents: 'none',
+        zIndex: 4,
+      }}
+    >
+      {linesX}
+      {linesY}
+    </svg>
+  );
+};
+
+const LineVectorSvg: React.FC<{
+  widthPx: number;
+  heightPx: number;
+  strokeColor?: string;
+  strokeWidthPt?: number;
+  dashArray?: number[];
+  startArrow?: boolean;
+  endArrow?: boolean;
+  zoom: number;
+}> = ({ widthPx, heightPx, strokeColor, strokeWidthPt, dashArray, startArrow, endArrow, zoom }) => {
+  const color = strokeColor || '#2C53F1';
+  const swPx = Math.max(1, (strokeWidthPt ?? 1.5) * zoom);
+  const midY = heightPx / 2;
+  const arrowLen = Math.min(widthPx * 0.35, Math.max(6 * zoom, swPx * 3.8));
+  const arrowHalfW = arrowLen * 0.56;
+  const x1 = startArrow ? arrowLen * 0.68 : 0;
+  const x2 = endArrow ? Math.max(x1, widthPx - arrowLen * 0.68) : widthPx;
+  const dashAttr = dashArray?.length ? dashArray.map((d) => d * zoom).join(',') : undefined;
+
+  return (
+    <svg style={{ width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none' }}>
+      <line x1={x1} y1={midY} x2={x2} y2={midY} stroke={color} strokeWidth={swPx} strokeDasharray={dashAttr} />
+      {startArrow && (
+        <polygon
+          fill={color}
+          points={`0,${midY} ${arrowLen},${midY - arrowHalfW} ${arrowLen},${midY + arrowHalfW}`}
+        />
+      )}
+      {endArrow && (
+        <polygon
+          fill={color}
+          points={`${widthPx},${midY} ${widthPx - arrowLen},${midY - arrowHalfW} ${widthPx - arrowLen},${midY + arrowHalfW}`}
+        />
+      )}
+    </svg>
+  );
+};
+
+const LineElementView: React.FC<{ element: IPdfLineElement; zoom: number }> = ({ element, zoom }) => (
+  <LineVectorSvg
+    widthPx={element.transform.width * zoom}
+    heightPx={element.transform.height * zoom}
+    strokeColor={element.strokeColor}
+    strokeWidthPt={element.strokeWidth}
+    dashArray={element.dashArray}
+    startArrow={element.startArrow}
+    endArrow={element.endArrow}
+    zoom={zoom}
+  />
+);
+
+const EllipseElementView: React.FC<{ element: IPdfEllipseElement; zoom: number }> = ({ element, zoom }) => {
+  const wPx = element.transform.width * zoom;
+  const hPx = element.transform.height * zoom;
+  const swPx = Math.max(0, (element.strokeWidth ?? 1.5) * zoom);
+  const dashAttr = element.dashArray?.length ? element.dashArray.map((d) => d * zoom).join(',') : undefined;
+  return (
+    <svg style={{ width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none' }}>
+      <ellipse
+        cx={wPx / 2}
+        cy={hPx / 2}
+        rx={Math.max(1, (wPx - swPx) / 2)}
+        ry={Math.max(1, (hPx - swPx) / 2)}
+        fill={element.fillColor || 'transparent'}
+        stroke={swPx > 0 ? (element.strokeColor || '#2C53F1') : 'none'}
+        strokeWidth={swPx}
+        strokeDasharray={dashAttr}
+      />
+    </svg>
+  );
+};
+
+const PolygonElementView: React.FC<{ element: IPdfPolygonElement; zoom: number }> = ({ element, zoom }) => {
+  const wPx = element.transform.width * zoom;
+  const hPx = element.transform.height * zoom;
+  const swPx = Math.max(0, (element.strokeWidth ?? 1.5) * zoom);
+  const pts = useMemo(
+    () => resolvePolygonNormalizedPoints(element.points, element.sides, element.innerRadiusRatio),
+    [element.points, element.sides, element.innerRadiusRatio]
+  );
+  const pointsAttr = pts.map((p) => `${p.x * wPx},${p.y * hPx}`).join(' ');
+  const dashAttr = element.dashArray?.length ? element.dashArray.map((d) => d * zoom).join(',') : undefined;
+
+  return (
+    <svg style={{ width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none' }}>
+      <polygon
+        points={pointsAttr}
+        fill={element.fillColor || 'transparent'}
+        stroke={swPx > 0 ? (element.strokeColor || '#2C53F1') : 'none'}
+        strokeWidth={swPx}
+        strokeDasharray={dashAttr}
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 };
 
@@ -1553,15 +1807,16 @@ const ShapeElementView: React.FC<{ element: IPdfPageElement & { type: PdfElement
 }) => {
   if (element.shapeType === 'line') {
     return (
-      <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center' }}>
-        <div
-          style={{
-            width: '100%',
-            height: Math.max(1, (element.strokeWidth ?? 1) * zoom),
-            backgroundColor: element.strokeColor || '#3b82f6',
-          }}
-        />
-      </div>
+      <LineVectorSvg
+        widthPx={element.transform.width * zoom}
+        heightPx={element.transform.height * zoom}
+        strokeColor={element.strokeColor || '#2C53F1'}
+        strokeWidthPt={element.strokeWidth ?? 1}
+        dashArray={element.dashArray}
+        startArrow={element.startArrow}
+        endArrow={element.endArrow}
+        zoom={zoom}
+      />
     );
   }
   if (element.shapeType === 'highlight') {
@@ -1583,34 +1838,66 @@ const ShapeElementView: React.FC<{ element: IPdfPageElement & { type: PdfElement
         height: '100%',
         boxSizing: 'border-box',
         backgroundColor: element.fillColor || 'transparent',
-        border: `${Math.max(1, (element.strokeWidth ?? 1) * zoom)}px solid ${element.strokeColor || '#3b82f6'}`,
+        border: `${Math.max(1, (element.strokeWidth ?? 1) * zoom)}px solid ${element.strokeColor || '#2C53F1'}`,
         borderRadius: element.shapeType === 'ellipse' ? '50%' : (element.borderRadius ?? 0) * zoom,
       }}
     />
   );
 };
 
-const TableElementView: React.FC<{ element: IPdfTableElement; zoom: number }> = ({ element, zoom }) => {
+const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number; zoom: number }> = ({
+  element,
+  pageHeight,
+  zoom,
+}) => {
   const headerH = (element.headerHeight ?? 26) * zoom;
   const rowH = (element.rowHeight ?? 24) * zoom;
-  const rows = element.rows ?? [];
+  const rawRows = element.rows ?? [];
+  const stripeBg = element.zebraStripeColor ?? element.stripedColor;
+
+  const chunks = useMemo(
+    () => paginatePdfTableRows(element, rawRows, pageHeight),
+    [element, rawRows, pageHeight]
+  );
+  const firstChunk = chunks[0];
+  const grandTotalPreviewRow =
+    element.showGrandTotal && chunks.length > 0 ? chunks[chunks.length - 1].grandTotalRow : undefined;
 
   return (
     <div
       className="univer-pdf-table-box"
       style={{
-        border: `${Math.max(1, (element.borderWidth ?? 1) * zoom)}px solid ${element.borderColor || '#cbd5e1'}`,
+        border: `${Math.max(1, (element.borderWidth ?? 1) * zoom)}px solid ${element.borderColor || '#D5D8DF'}`,
+        position: 'relative',
       }}
     >
+      {chunks.length > 1 && (
+        <div
+          style={{
+            position: 'absolute',
+            top: -16 * zoom,
+            right: 0,
+            fontSize: Math.max(9, 9.5 * zoom),
+            background: '#F3F5FF',
+            color: '#2C53F1',
+            border: '1px solid #D2DAFA',
+            borderRadius: 3,
+            padding: '1px 5px',
+            pointerEvents: 'none',
+          }}
+        >
+          自动跨页 · 共 {chunks.length} 页
+        </div>
+      )}
       <div
         className="univer-pdf-table-header"
         style={{
           height: headerH,
-          backgroundColor: element.headerStyle?.backgroundColor || '#f1f5f9',
-          color: element.headerStyle?.color || '#1f2329',
+          backgroundColor: element.headerStyle?.backgroundColor || '#F9FAFB',
+          color: element.headerStyle?.color || '#1B1C1F',
           fontSize: (element.headerStyle?.fontSize ?? 10) * zoom,
           fontWeight: element.headerStyle?.fontWeight || 'bold',
-          borderBottom: `1px solid ${element.borderColor || '#cbd5e1'}`,
+          borderBottom: `1px solid ${element.borderColor || '#E3E5EA'}`,
         }}
       >
         {element.columns.map((col, idx) => (
@@ -1622,7 +1909,7 @@ const TableElementView: React.FC<{ element: IPdfTableElement; zoom: number }> = 
               justifyContent:
                 col.align === 'center' ? 'center' : col.align === 'right' ? 'flex-end' : 'flex-start',
               borderRight:
-                idx < element.columns.length - 1 ? `1px solid ${element.borderColor || '#cbd5e1'}` : undefined,
+                idx < element.columns.length - 1 ? `1px solid ${element.borderColor || '#E3E5EA'}` : undefined,
             }}
           >
             <span>{col.header}</span>
@@ -1630,16 +1917,16 @@ const TableElementView: React.FC<{ element: IPdfTableElement; zoom: number }> = 
         ))}
       </div>
 
-      {rows.map((r, rIdx) => (
+      {(firstChunk?.formattedRows ?? []).map((r, rIdx) => (
         <div
           key={rIdx}
           className="univer-pdf-table-row"
           style={{
             height: rowH,
-            backgroundColor: rIdx % 2 === 1 && element.stripedColor ? element.stripedColor : '#ffffff',
-            color: element.bodyStyle?.color || '#334155',
+            backgroundColor: rIdx % 2 === 1 && stripeBg ? stripeBg : '#FFFFFF',
+            color: element.bodyStyle?.color || '#31363F',
             fontSize: (element.bodyStyle?.fontSize ?? 9.5) * zoom,
-            borderBottom: `1px solid ${element.borderColor || '#e2e8f0'}`,
+            borderBottom: `1px solid ${element.borderColor || '#E3E5EA'}`,
           }}
         >
           {element.columns.map((col, cIdx) => (
@@ -1651,14 +1938,82 @@ const TableElementView: React.FC<{ element: IPdfTableElement; zoom: number }> = 
                 justifyContent:
                   col.align === 'center' ? 'center' : col.align === 'right' ? 'flex-end' : 'flex-start',
                 borderRight:
-                  cIdx < element.columns.length - 1 ? `1px solid ${element.borderColor || '#e2e8f0'}` : undefined,
+                  cIdx < element.columns.length - 1 ? `1px solid ${element.borderColor || '#E3E5EA'}` : undefined,
               }}
             >
-              <span>{r[cIdx] ?? `\${${col.field}}`}</span>
+              <span>{r[cIdx] || `\${${col.field}}`}</span>
             </div>
           ))}
         </div>
       ))}
+
+      {firstChunk?.subtotalRow && (
+        <div
+          className="univer-pdf-table-row"
+          style={{
+            height: rowH,
+            backgroundColor: '#F9FAFB',
+            color: '#1B1C1F',
+            fontWeight: 700,
+            fontSize: (element.bodyStyle?.fontSize ?? 9.5) * zoom,
+            borderBottom: `1px solid ${element.borderColor || '#E3E5EA'}`,
+          }}
+        >
+          {element.columns.map((col, cIdx) => (
+            <div
+              key={`sub-${col.id || cIdx}`}
+              className="univer-pdf-table-cell"
+              style={{
+                flex: `${col.widthRatio || 1} 1 0%`,
+                justifyContent:
+                  cIdx === 0
+                    ? 'flex-start'
+                    : col.align === 'center'
+                      ? 'center'
+                      : 'flex-end',
+                borderRight:
+                  cIdx < element.columns.length - 1 ? `1px solid ${element.borderColor || '#E3E5EA'}` : undefined,
+              }}
+            >
+              <span>{firstChunk.subtotalRow![cIdx] ?? ''}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {grandTotalPreviewRow && chunks.length === 1 && (
+        <div
+          className="univer-pdf-table-row"
+          style={{
+            height: rowH,
+            backgroundColor: '#F3F5FF',
+            color: '#1B1C1F',
+            fontWeight: 700,
+            fontSize: (element.bodyStyle?.fontSize ?? 10) * zoom,
+            borderBottom: `1px solid ${element.borderColor || '#D2DAFA'}`,
+          }}
+        >
+          {element.columns.map((col, cIdx) => (
+            <div
+              key={`grand-${col.id || cIdx}`}
+              className="univer-pdf-table-cell"
+              style={{
+                flex: `${col.widthRatio || 1} 1 0%`,
+                justifyContent:
+                  cIdx === 0
+                    ? 'flex-start'
+                    : col.align === 'center'
+                      ? 'center'
+                      : 'flex-end',
+                borderRight:
+                  cIdx < element.columns.length - 1 ? `1px solid ${element.borderColor || '#D2DAFA'}` : undefined,
+              }}
+            >
+              <span>{grandTotalPreviewRow[cIdx] ?? ''}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

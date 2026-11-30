@@ -49,6 +49,10 @@ export interface ISilentPrintOptions {
   duplex?: 'simplex' | 'long-edge' | 'short-edge';
   paperSize?: string;
   excludeBasePdf?: boolean;
+  /** Horizontal needle/thermal printer feed offset compensation in millimeters */
+  printerOffsetXMm?: number;
+  /** Vertical needle/thermal printer feed offset compensation in millimeters */
+  printerOffsetYMm?: number;
   data?: Record<string, unknown>;
   exportOptions?: IPdfExportOptions;
 }
@@ -132,6 +136,8 @@ export function createHttpSilentPrintAdapter(config: IHttpSilentPrintAdapterConf
           copies: options.copies ?? 1,
           duplex: options.duplex ?? 'simplex',
           paperSize: options.paperSize,
+          ...(options.printerOffsetXMm !== undefined ? { printerOffsetXMm: options.printerOffsetXMm } : {}),
+          ...(options.printerOffsetYMm !== undefined ? { printerOffsetYMm: options.printerOffsetYMm } : {}),
         }),
       });
 
@@ -454,11 +460,20 @@ export class PdfIoService extends Disposable implements IPdfIoService {
           }
         : params.snapshot;
 
+    const mergedExportOptions: IPdfExportOptions | undefined =
+      opts.exportOptions || opts.printerOffsetXMm !== undefined || opts.printerOffsetYMm !== undefined
+        ? {
+            ...(opts.exportOptions ?? {}),
+            ...(opts.printerOffsetXMm !== undefined ? { printerOffsetXMm: opts.printerOffsetXMm } : {}),
+            ...(opts.printerOffsetYMm !== undefined ? { printerOffsetYMm: opts.printerOffsetYMm } : {}),
+          }
+        : undefined;
+
     const pdfBytes = await this.exportPdf({
       unitId: params.unitId,
       snapshot: effectiveSnapshot,
       data: opts.data,
-      options: opts.exportOptions,
+      options: mergedExportOptions,
       target: params.target,
     });
 

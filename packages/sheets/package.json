@@ -1,6 +1,6 @@
 {
   "name": "@yudao/univer-sheets",
-  "version": "1.6.202",
+  "version": "1.6.203",
   "description": "Univer Sheets enterprise enhancement core plugin: zero-dependency OOXML XLSX/CSV/HTML IO, AJ-compatible markers, CSP-safe dataset expansion & backend IO SPI",
   "license": "Apache-2.0",
   "publishConfig": {

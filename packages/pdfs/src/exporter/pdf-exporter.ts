@@ -32,16 +32,26 @@ import QRCode from 'qrcode';
 import {
   type IPdfBarcodeElement,
   type IPdfCheckboxElement,
+  type IPdfEllipseElement,
+  type IPdfLineElement,
   type IPdfPageElement,
+  type IPdfPageSize,
+  type IPdfPolygonElement,
   type IPdfRadioGroupElement,
+  type IPdfRichTextSpan,
   type IPdfSelectElement,
   type IPdfSvgElement,
+  type IPdfTableColumn,
   type IPdfTableElement,
   type IPdfTextElement,
   type IPdfTextStyle,
   type IPdfUnitData,
+  mmToPt,
+  PDF_PAGE_PRESETS,
   type PdfBarcodeFormat,
   PdfElementType,
+  ptToMm,
+  resolvePolygonNormalizedPoints,
 } from '../types/pdf-data';
 import {
   encodeDataMatrix,
@@ -76,6 +86,10 @@ export interface IPdfExportOptions {
   cjkTextMode?: PdfCjkTextMode;
   /** Custom TrueType (`.ttf`) font bytes used when `cjkTextMode === 'subset-ttf'` */
   customFontBytes?: Uint8Array;
+  /** Horizontal needle/thermal printer feed offset compensation in millimeters (shifts output without mutating snapshot) */
+  printerOffsetXMm?: number;
+  /** Vertical needle/thermal printer feed offset compensation in millimeters (shifts output without mutating snapshot) */
+  printerOffsetYMm?: number;
 }
 
 interface IVectorCjkEmbedState {
@@ -109,25 +123,155 @@ export function resolveTemplateString(
       .replace(/\{\{\s*page\s*\}\}/gi, String(pageMeta.pageNumber))
       .replace(/\{\{\s*totalPages\s*\}\}/gi, String(pageMeta.totalPages));
   }
+  const replacePlaceholders = (input: string, preserveMissingDollar: boolean): string => {
+    if (!data) return input;
+    let res = input;
+    if (res.includes('${') || res.includes('#{')) {
+      res = res.replace(/(?:\$|#)\{([^}]+)\}/g, (_, expr) => {
+        const v = getByPath(data, expr.trim());
+        return v !== undefined && v !== null ? String(v) : preserveMissingDollar ? `\${${expr}}` : '';
+      });
+    }
+    if (res.includes('{')) {
+      res = res.replace(/(?<!\{|\$|#)\{\s*([a-zA-Z_][\w.]*)\s*\}(?!\})/g, (full, expr) => {
+        const v = getByPath(data, expr.trim());
+        return v !== undefined && v !== null ? String(v) : full;
+      });
+    }
+    return res;
+  };
+
   if (data && bindingField) {
     const bound = getByPath(data, bindingField);
     if (bound !== undefined && bound !== null && typeof bound !== 'object') {
-      if (!out || out.includes('${') || out.includes('#{')) {
-        return out
-          ? out.replace(/(?:\$|#)\{([^}]+)\}/g, (_, expr) => {
-              const v = getByPath(data, expr.trim());
-              return v !== undefined && v !== null ? String(v) : `\${${expr}}`;
-            })
-          : String(bound);
+      if (!out || out.includes('${') || out.includes('#{') || out.includes('{')) {
+        return out ? replacePlaceholders(out, true) : String(bound);
       }
       return String(bound);
     }
   }
-  if (!data || (!out.includes('${') && !out.includes('#{'))) return out;
-  return out.replace(/(?:\$|#)\{([^}]+)\}/g, (_, expr) => {
-    const v = getByPath(data, expr.trim());
-    return v !== undefined && v !== null ? String(v) : '';
-  });
+  if (!data || (!out.includes('${') && !out.includes('#{') && !out.includes('{'))) return out;
+  return replacePlaceholders(out, false);
+}
+
+export interface IPdfVariableValidationResult {
+  valid: boolean;
+  missingVariables: string[];
+  referencedVariables: string[];
+  missingByElement: Array<{
+    pageId: string;
+    elementId: string;
+    elementName?: string;
+    missing: string[];
+  }>;
+}
+
+function collectPlaceholdersInText(text: string): string[] {
+  const found: string[] = [];
+  if (!text) return found;
+  const re1 = /(?:\$|#)\{\s*([^}]+?)\s*\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re1.exec(text)) !== null) {
+    const k = m[1].trim();
+    if (k && k !== 'page' && k !== 'totalPages') found.push(k);
+  }
+  const re2 = /(?<!\{|\$|#)\{\s*([a-zA-Z_][\w.]*)\s*\}(?!\})/g;
+  while ((m = re2.exec(text)) !== null) {
+    const k = m[1].trim();
+    if (k && k !== 'page' && k !== 'totalPages') found.push(k);
+  }
+  return found;
+}
+
+function isMissingVariableValue(val: unknown): boolean {
+  if (val === undefined || val === null) return true;
+  if (typeof val === 'string' && val.trim() === '') return true;
+  return false;
+}
+
+/**
+ * Validates required template variables across all pages of an `IPdfUnitData` unit against `data`.
+ * Inspects `IPdfTextElement.requiredVariables` as well as elements marked `required: true`.
+ */
+export function validatePdfTemplateVariables(
+  unitData: IPdfUnitData,
+  data?: Record<string, unknown>
+): IPdfVariableValidationResult {
+  const targetData = data !== undefined ? data : (unitData.metadata?.sampleData ?? {});
+  const referencedSet = new Set<string>();
+  const missingSet = new Set<string>();
+  const missingByElement: IPdfVariableValidationResult['missingByElement'] = [];
+
+  for (const pageId of unitData.document.pageOrder) {
+    const map = unitData.editState.elementsByPage[pageId] ?? {};
+    const order = unitData.editState.elementOrderByPage[pageId] ?? Object.keys(map);
+
+    for (const elementId of order) {
+      const el = map[elementId];
+      if (!el || el.hidden) continue;
+
+      const elementReferenced = new Set<string>();
+      const elementRequired = new Set<string>();
+
+      if (el.bindingField) {
+        elementReferenced.add(el.bindingField);
+        if (el.required) elementRequired.add(el.bindingField);
+      }
+
+      if (el.type === PdfElementType.TEXT) {
+        for (const k of collectPlaceholdersInText(el.content)) {
+          elementReferenced.add(k);
+          if (el.required) elementRequired.add(k);
+        }
+        if (el.richSpans?.length) {
+          for (const span of el.richSpans) {
+            for (const k of collectPlaceholdersInText(span.text)) {
+              elementReferenced.add(k);
+              if (el.required) elementRequired.add(k);
+            }
+          }
+        }
+        if (el.requiredVariables?.length) {
+          for (const reqVar of el.requiredVariables) {
+            const trimmed = reqVar.trim();
+            if (trimmed) {
+              elementReferenced.add(trimmed);
+              elementRequired.add(trimmed);
+            }
+          }
+        }
+      }
+
+      for (const refKey of elementReferenced) {
+        referencedSet.add(refKey);
+      }
+
+      const elMissing: string[] = [];
+      for (const reqKey of elementRequired) {
+        const val = getByPath(targetData, reqKey);
+        if (isMissingVariableValue(val)) {
+          missingSet.add(reqKey);
+          elMissing.push(reqKey);
+        }
+      }
+
+      if (elMissing.length > 0) {
+        missingByElement.push({
+          pageId,
+          elementId,
+          elementName: el.name,
+          missing: elMissing,
+        });
+      }
+    }
+  }
+
+  return {
+    valid: missingSet.size === 0,
+    missingVariables: Array.from(missingSet),
+    referencedVariables: Array.from(referencedSet),
+    missingByElement,
+  };
 }
 
 function parseHexColor(hex?: string): { r: number; g: number; b: number } | null {
@@ -879,12 +1023,228 @@ async function drawTextBox(
   });
 }
 
-async function drawTableElement(
+function parseNumericCellValue(rawValue: unknown): number | null {
+  if (typeof rawValue === 'number') {
+    return Number.isFinite(rawValue) ? rawValue : null;
+  }
+  if (typeof rawValue === 'string') {
+    const trimmed = rawValue.trim();
+    if (!trimmed) return null;
+    const withoutPct = trimmed.endsWith('%') ? trimmed.slice(0, -1).trim() : trimmed;
+    const cleaned = withoutPct.replace(/[¥$€£,\s]/g, '');
+    if (/^[+-]?(\d+\.?\d*|\.\d+)$/.test(cleaned)) {
+      const n = Number(cleaned);
+      return Number.isFinite(n) ? n : null;
+    }
+  }
+  return null;
+}
+
+function formatNumberWithCommas(val: number, decimals?: number): string {
+  const sign = val < 0 ? '-' : '';
+  const abs = Math.abs(val);
+  const fixed =
+    decimals !== undefined
+      ? abs.toFixed(Math.max(0, Math.min(8, decimals)))
+      : Number.isInteger(abs)
+        ? String(abs)
+        : String(Math.round(abs * 10000) / 10000);
+  const [intPart, decPart] = fixed.split('.');
+  const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return decPart !== undefined ? `${sign}${withCommas}.${decPart}` : `${sign}${withCommas}`;
+}
+
+/**
+ * Formats a raw cell value according to an `IPdfTableColumn` specification (`text`, `number`, `currency`, `percent`).
+ */
+export function formatPdfTableCell(rawValue: unknown, col: IPdfTableColumn): string {
+  if (rawValue === undefined || rawValue === null) return '';
+  const fmt = col.format ?? 'text';
+  if (fmt === 'text') {
+    return String(rawValue);
+  }
+  const strRaw = String(rawValue).trim();
+  if (!strRaw) return '';
+  const parsed = parseNumericCellValue(rawValue);
+  if (parsed === null) {
+    return String(rawValue);
+  }
+  if (fmt === 'number') {
+    return formatNumberWithCommas(parsed, col.decimals);
+  }
+  if (fmt === 'currency') {
+    const symbol = col.currencySymbol ?? '¥';
+    const dec = col.decimals ?? 2;
+    const sign = parsed < 0 ? '-' : '';
+    return `${sign}${symbol}${formatNumberWithCommas(Math.abs(parsed), dec)}`;
+  }
+  if (fmt === 'percent') {
+    const isAlreadyPctString = typeof rawValue === 'string' && strRaw.endsWith('%');
+    const pctVal = isAlreadyPctString ? parsed : parsed * 100;
+    const dec = col.decimals ?? 2;
+    return `${pctVal.toFixed(Math.max(0, Math.min(8, dec)))}%`;
+  }
+  return String(rawValue);
+}
+
+/**
+ * Computes an aggregated summary row (`sum`, `avg`, `count`, `none`) across a set of raw rows.
+ */
+export function computePdfTableSummaryRow(
+  rawRows: unknown[][],
+  columns: IPdfTableColumn[],
+  label: string
+): string[] {
+  return columns.map((col, colIdx) => {
+    const summaryType = col.summaryType ?? 'none';
+    if (summaryType === 'none') {
+      return colIdx === 0 ? label : '';
+    }
+    if (summaryType === 'count') {
+      const count = rawRows.filter((row) => {
+        const v = row[colIdx];
+        return v !== undefined && v !== null && String(v).trim() !== '';
+      }).length;
+      const formattedCount = String(count);
+      return colIdx === 0 ? `${label}: ${formattedCount}` : formattedCount;
+    }
+
+    const nums: number[] = [];
+    for (const row of rawRows) {
+      const rawCell = row[colIdx];
+      const parsed = parseNumericCellValue(rawCell);
+      if (parsed !== null) {
+        const normalized =
+          col.format === 'percent' && typeof rawCell === 'string' && rawCell.trim().endsWith('%')
+            ? parsed / 100
+            : parsed;
+        nums.push(normalized);
+      }
+    }
+
+    const agg =
+      nums.length === 0
+        ? 0
+        : summaryType === 'sum'
+          ? nums.reduce((acc, v) => acc + v, 0)
+          : nums.reduce((acc, v) => acc + v, 0) / nums.length;
+
+    const effectiveCol: IPdfTableColumn = col.format
+      ? col
+      : {
+          ...col,
+          format: 'number',
+          decimals: col.decimals ?? (Number.isInteger(Math.round(agg * 100) / 100) ? undefined : 2),
+        };
+    const formatted = formatPdfTableCell(Math.round(agg * 1000000) / 1000000, effectiveCol);
+    return colIdx === 0 ? `${label}: ${formatted}` : formatted;
+  });
+}
+
+export function resolveDynamicTableRawRows(
+  el: IPdfTableElement,
+  data?: Record<string, unknown>
+): unknown[][] {
+  if (data && el.bindingField) {
+    const bound = getByPath(data, el.bindingField);
+    if (Array.isArray(bound)) {
+      return bound.map((rowObj) => {
+        if (Array.isArray(rowObj)) return rowObj;
+        if (rowObj && typeof rowObj === 'object') {
+          return el.columns.map((col) => (rowObj as Record<string, unknown>)[col.field]);
+        }
+        return [rowObj];
+      });
+    }
+  }
+  return el.rows ?? [];
+}
+
+export interface IPdfTablePageChunk {
+  chunkIndex: number;
+  totalChunks: number;
+  startRowIndex: number;
+  rows: unknown[][];
+  formattedRows: string[][];
+  subtotalRow?: string[];
+  grandTotalRow?: string[];
+}
+
+/**
+ * Calculates multi-page dynamic table pagination chunks, reserving exact vertical row budget
+ * for `showPageSubtotal` (on every page) and `showGrandTotal` (on the final page).
+ */
+export function paginatePdfTableRows(
+  el: IPdfTableElement,
+  rawRows: unknown[][],
+  pageHeight: number
+): IPdfTablePageChunk[] {
+  const headerH = el.headerHeight ?? 26;
+  const rowH = el.rowHeight ?? 24;
+  const subtotalLabel = el.pageSubtotalLabel || '本页小计';
+  const grandTotalLabel = el.grandTotalLabel || '总计';
+  const subtotalSlot = el.showPageSubtotal ? 1 : 0;
+  const grandTotalSlot = el.showGrandTotal ? 1 : 0;
+
+  const maxPageSpan = Math.max(headerH + rowH, pageHeight - el.transform.top - 8);
+  const availableHeight =
+    el.transform.height > 0 ? Math.min(el.transform.height, maxPageSpan) : maxPageSpan;
+  const totalBodySlots = Math.max(1 + subtotalSlot + grandTotalSlot, Math.floor((availableHeight - headerH) / rowH));
+
+  const maxDataRegular = Math.max(1, totalBodySlots - subtotalSlot);
+  const maxDataFinal = Math.max(1, totalBodySlots - subtotalSlot - grandTotalSlot);
+
+  const slices: Array<{ startRowIndex: number; rows: unknown[][] }> = [];
+  if (rawRows.length === 0) {
+    slices.push({ startRowIndex: 0, rows: [] });
+  } else {
+    let cursor = 0;
+    while (cursor < rawRows.length) {
+      const remaining = rawRows.length - cursor;
+      if (remaining <= maxDataFinal) {
+        slices.push({ startRowIndex: cursor, rows: rawRows.slice(cursor) });
+        break;
+      }
+      const takeCount =
+        remaining <= maxDataRegular
+          ? Math.max(1, Math.min(maxDataRegular, remaining - 1))
+          : maxDataRegular;
+      slices.push({ startRowIndex: cursor, rows: rawRows.slice(cursor, cursor + takeCount) });
+      cursor += takeCount;
+    }
+  }
+
+  const grandTotalRow = el.showGrandTotal
+    ? computePdfTableSummaryRow(rawRows, el.columns, grandTotalLabel)
+    : undefined;
+
+  return slices.map((slice, idx) => {
+    const isFinal = idx === slices.length - 1;
+    const formattedRows = slice.rows.map((r) =>
+      el.columns.map((col, cIdx) => formatPdfTableCell(r[cIdx], col))
+    );
+    const subtotalRow = el.showPageSubtotal
+      ? computePdfTableSummaryRow(slice.rows, el.columns, subtotalLabel)
+      : undefined;
+
+    return {
+      chunkIndex: idx,
+      totalChunks: slices.length,
+      startRowIndex: slice.startRowIndex,
+      rows: slice.rows,
+      formattedRows,
+      subtotalRow,
+      grandTotalRow: isFinal ? grandTotalRow : undefined,
+    };
+  });
+}
+
+async function drawTableChunk(
   pdfDoc: PDFDocument,
   page: PDFPage,
   pageHeight: number,
   el: IPdfTableElement,
-  data?: Record<string, unknown>,
+  chunk: IPdfTablePageChunk,
   cjkState?: IVectorCjkEmbedState | null
 ) {
   const { left, top, width } = el.transform;
@@ -892,20 +1252,7 @@ async function drawTableElement(
   const rowH = el.rowHeight ?? 24;
   const totalRatio = el.columns.reduce((s, c) => s + (c.widthRatio || 1), 0) || 1;
   const colWidths = el.columns.map((c) => ((c.widthRatio || 1) / totalRatio) * width);
-
-  let dynamicRows: string[][] = el.rows ?? [];
-  if (data && el.bindingField) {
-    const bound = getByPath(data, el.bindingField);
-    if (Array.isArray(bound)) {
-      dynamicRows = bound.map((rowObj) => {
-        if (Array.isArray(rowObj)) return rowObj.map((v) => String(v ?? ''));
-        if (rowObj && typeof rowObj === 'object') {
-          return el.columns.map((col) => String((rowObj as any)[col.field] ?? ''));
-        }
-        return [String(rowObj ?? '')];
-      });
-    }
-  }
+  const stripeBg = el.zebraStripeColor ?? el.stripedColor;
 
   // Draw Header Row
   let cursorX = left;
@@ -938,12 +1285,13 @@ async function drawTableElement(
   }
 
   // Draw Body Rows
-  for (let r = 0; r < dynamicRows.length; r++) {
-    const rowY = top + headerH + r * rowH;
+  let currentRowSlot = 0;
+  for (let r = 0; r < chunk.formattedRows.length; r++) {
+    const rowY = top + headerH + currentRowSlot * rowH;
     if (rowY + rowH > pageHeight) break;
-    const rowCells = dynamicRows[r];
+    const rowCells = chunk.formattedRows[r];
     let cellX = left;
-    const isEven = r % 2 === 1;
+    const isZebra = r % 2 === 1;
 
     for (let c = 0; c < el.columns.length; c++) {
       const col = el.columns[c];
@@ -959,7 +1307,7 @@ async function drawTableElement(
         rowH,
         {
           fontSize: 9.5,
-          backgroundColor: isEven && el.stripedColor ? el.stripedColor : '#ffffff',
+          backgroundColor: isZebra && stripeBg ? stripeBg : '#ffffff',
           borderColor: el.borderColor ?? '#cbd5e1',
           borderWidth: el.borderWidth ?? 0.75,
           textAlign: col.align ?? 'left',
@@ -970,6 +1318,382 @@ async function drawTableElement(
         cjkState
       );
       cellX += cw;
+    }
+    currentRowSlot += 1;
+  }
+
+  // Draw Per-Page Subtotal Row (`本页小计`)
+  if (chunk.subtotalRow) {
+    const rowY = top + headerH + currentRowSlot * rowH;
+    if (rowY + rowH <= pageHeight + 2) {
+      let cellX = left;
+      for (let c = 0; c < el.columns.length; c++) {
+        const col = el.columns[c];
+        const cw = colWidths[c];
+        await drawTextBox(
+          pdfDoc,
+          page,
+          pageHeight,
+          chunk.subtotalRow[c] ?? '',
+          cellX,
+          rowY,
+          cw,
+          rowH,
+          {
+            fontSize: 9.5,
+            fontWeight: 'bold',
+            color: '#0f172a',
+            backgroundColor: '#f8fafc',
+            borderColor: el.borderColor ?? '#cbd5e1',
+            borderWidth: el.borderWidth ?? 0.85,
+            textAlign: c === 0 ? 'left' : (col.align ?? 'right'),
+            verticalAlign: 'middle',
+            padding: 5,
+          },
+          cjkState
+        );
+        cellX += cw;
+      }
+      currentRowSlot += 1;
+    }
+  }
+
+  // Draw Final-Page Grand Total Row (`总计`)
+  if (chunk.grandTotalRow) {
+    const rowY = top + headerH + currentRowSlot * rowH;
+    if (rowY + rowH <= pageHeight + 2) {
+      let cellX = left;
+      for (let c = 0; c < el.columns.length; c++) {
+        const col = el.columns[c];
+        const cw = colWidths[c];
+        await drawTextBox(
+          pdfDoc,
+          page,
+          pageHeight,
+          chunk.grandTotalRow[c] ?? '',
+          cellX,
+          rowY,
+          cw,
+          rowH,
+          {
+            fontSize: 10,
+            fontWeight: 'bold',
+            color: '#1e3a8a',
+            backgroundColor: '#eef2ff',
+            borderColor: el.borderColor ?? '#94a3b8',
+            borderWidth: Math.max(0.9, el.borderWidth ?? 0.9),
+            textAlign: c === 0 ? 'left' : (col.align ?? 'right'),
+            verticalAlign: 'middle',
+            padding: 5,
+          },
+          cjkState
+        );
+        cellX += cw;
+      }
+    }
+  }
+}
+
+function drawVectorLineWithArrows(
+  pdfPage: PDFPage,
+  pageHeight: number,
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+  opts: {
+    strokeColor?: string;
+    strokeWidth?: number;
+    opacity?: number;
+    dashArray?: number[];
+    startArrow?: boolean;
+    endArrow?: boolean;
+  }
+): void {
+  const stroke = parseHexColor(opts.strokeColor) ?? { r: 0.15, g: 0.39, b: 0.92 };
+  const strokeRgb = rgb(stroke.r, stroke.g, stroke.b);
+  const thickness = Math.max(0.5, opts.strokeWidth ?? 1.5);
+  const op = opts.opacity ?? 1;
+  const midSvgY = height / 2;
+  const pdfMidY = pageHeight - top - midSvgY;
+  const arrowLen = Math.min(width * 0.35, Math.max(6, thickness * 3.8));
+  const arrowHalfW = arrowLen * 0.56;
+
+  const lineStartX = opts.startArrow ? left + arrowLen * 0.68 : left;
+  const lineEndX = opts.endArrow ? left + width - arrowLen * 0.68 : left + width;
+
+  if (lineEndX > lineStartX) {
+    pdfPage.drawLine({
+      start: { x: lineStartX, y: pdfMidY },
+      end: { x: lineEndX, y: pdfMidY },
+      thickness,
+      color: strokeRgb,
+      opacity: op,
+      ...(opts.dashArray?.length ? { dashArray: opts.dashArray } : {}),
+    });
+  }
+
+  if (opts.startArrow) {
+    const startPath = `M 0,${midSvgY} L ${arrowLen},${midSvgY - arrowHalfW} L ${arrowLen},${midSvgY + arrowHalfW} Z`;
+    pdfPage.drawSvgPath(startPath, {
+      x: left,
+      y: pageHeight - top,
+      color: strokeRgb,
+      opacity: op,
+    });
+  }
+
+  if (opts.endArrow) {
+    const endPath = `M ${width},${midSvgY} L ${width - arrowLen},${midSvgY - arrowHalfW} L ${width - arrowLen},${midSvgY + arrowHalfW} Z`;
+    pdfPage.drawSvgPath(endPath, {
+      x: left,
+      y: pageHeight - top,
+      color: strokeRgb,
+      opacity: op,
+    });
+  }
+}
+
+interface IStyledSpanSegment {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  colorHex: string;
+  fontSize: number;
+  widthPt: number;
+}
+
+function estimateCharWidthPt(
+  ch: string,
+  fontSize: number,
+  bold: boolean,
+  cjkState?: IVectorCjkEmbedState | null
+): number {
+  const cp = ch.codePointAt(0) ?? 0x20;
+  if (cjkState?.mode === 'subset-ttf' && cjkState.subset) {
+    const upem = cjkState.subset.unitsPerEm || 1000;
+    const gid = cjkState.subset.codePointToGid[cp] ?? 0;
+    return ((cjkState.subset.gidAdvanceWidths[gid] ?? upem) * fontSize) / upem;
+  }
+  if (cp > 127) return fontSize;
+  return fontSize * (bold ? 0.58 : 0.54);
+}
+
+async function drawRichOrColumnTextBox(
+  pdfDoc: PDFDocument,
+  page: PDFPage,
+  pageHeight: number,
+  spans: IPdfRichTextSpan[],
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+  style: IPdfTextStyle | undefined,
+  columns: number,
+  columnGapPt: number,
+  cjkState?: IVectorCjkEmbedState | null
+): Promise<void> {
+  const bg = parseHexColor(style?.backgroundColor);
+  const border = parseHexColor(style?.borderColor);
+  const pdfY = pageHeight - top - height;
+
+  if (bg || (border && (style?.borderWidth ?? 0) > 0)) {
+    page.drawRectangle({
+      x: left,
+      y: pdfY,
+      width,
+      height,
+      color: bg ? rgb(bg.r, bg.g, bg.b) : undefined,
+      borderColor: border ? rgb(border.r, border.g, border.b) : undefined,
+      borderWidth: border ? (style?.borderWidth ?? 1) : 0,
+    });
+  }
+
+  const colCount = Math.min(3, Math.max(1, Math.floor(columns || 1)));
+  const gap = Math.max(0, columnGapPt ?? 12);
+  const pad = style?.padding ?? 4;
+  const innerW = Math.max(12, width - pad * 2);
+  const innerH = Math.max(10, height - pad * 2);
+  const colWidth = Math.max(8, (innerW - (colCount - 1) * gap) / colCount);
+  const baseFontSize = style?.fontSize ?? 12;
+  const lineHeightRatio = style?.lineHeight ?? 1.4;
+  const baseLineHeight = baseFontSize * lineHeightRatio;
+
+  const wrappedLines: IStyledSpanSegment[][] = [];
+  let currentLine: IStyledSpanSegment[] = [];
+  let currentLineWidth = 0;
+
+  const pushCurrentLine = () => {
+    wrappedLines.push(currentLine);
+    currentLine = [];
+    currentLineWidth = 0;
+  };
+
+  for (const span of spans) {
+    if (!span.text) continue;
+    const bold = span.bold ?? style?.fontWeight === 'bold';
+    const italic = span.italic ?? Boolean(style?.italic);
+    const underline = span.underline ?? Boolean(style?.underline);
+    const colorHex = span.color ?? style?.color ?? '#1f2329';
+    const fontSize = span.fontSize ?? baseFontSize;
+
+    const parts = span.text.split('\n');
+    for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+      if (pIdx > 0) {
+        pushCurrentLine();
+      }
+      const part = parts[pIdx];
+      if (!part) continue;
+
+      let buf = '';
+      let bufW = 0;
+      const flushBuf = () => {
+        if (!buf) return;
+        currentLine.push({
+          text: buf,
+          bold,
+          italic,
+          underline,
+          colorHex,
+          fontSize,
+          widthPt: bufW,
+        });
+        buf = '';
+        bufW = 0;
+      };
+
+      for (const ch of part) {
+        const chW = estimateCharWidthPt(ch, fontSize, bold, cjkState);
+        if (currentLineWidth + chW > colWidth && (currentLine.length > 0 || buf.length > 0)) {
+          flushBuf();
+          pushCurrentLine();
+        }
+        buf += ch;
+        bufW += chW;
+        currentLineWidth += chW;
+      }
+      flushBuf();
+    }
+  }
+  if (currentLine.length > 0 || wrappedLines.length === 0) {
+    wrappedLines.push(currentLine);
+  }
+
+  const maxLinesPerCol = Math.max(1, Math.floor(innerH / baseLineHeight));
+  const linesPerCol =
+    colCount > 1
+      ? Math.max(1, Math.min(maxLinesPerCol, Math.ceil(wrappedLines.length / colCount)))
+      : maxLinesPerCol;
+
+  const fontCache = new Map<string, PDFFont>();
+  const getStdFont = async (bold: boolean, italic: boolean): Promise<PDFFont> => {
+    const key = `${bold ? 'B' : 'N'}-${italic ? 'I' : 'R'}`;
+    const existing = fontCache.get(key);
+    if (existing) return existing;
+    const stdName =
+      bold && italic
+        ? StandardFonts.HelveticaBoldOblique
+        : bold
+          ? StandardFonts.HelveticaBold
+          : italic
+            ? StandardFonts.HelveticaOblique
+            : StandardFonts.Helvetica;
+    const embedded = await pdfDoc.embedFont(stdName);
+    fontCache.set(key, embedded);
+    return embedded;
+  };
+
+  for (let colIdx = 0; colIdx < colCount; colIdx++) {
+    const colLines = wrappedLines.slice(colIdx * linesPerCol, (colIdx + 1) * linesPerCol);
+    if (colLines.length === 0) break;
+    const colLeft = left + pad + colIdx * (colWidth + gap);
+
+    const colTextH = colLines.length * baseLineHeight;
+    let firstBaselineFromTop = pad + baseFontSize * 0.85;
+    if (style?.verticalAlign === 'middle' && colCount === 1) {
+      firstBaselineFromTop = Math.max(pad + baseFontSize * 0.78, (height - colTextH) / 2 + baseFontSize * 0.82);
+    } else if (style?.verticalAlign === 'bottom' && colCount === 1) {
+      firstBaselineFromTop = Math.max(pad + baseFontSize * 0.78, height - pad - colTextH + baseFontSize * 0.85);
+    }
+
+    for (let lIdx = 0; lIdx < colLines.length; lIdx++) {
+      const segs = colLines[lIdx];
+      if (!segs.length) continue;
+      const totalSegW = segs.reduce((s, seg) => s + seg.widthPt, 0);
+      let segX = colLeft;
+      if (style?.textAlign === 'center') {
+        segX = colLeft + Math.max(0, (colWidth - totalSegW) / 2);
+      } else if (style?.textAlign === 'right') {
+        segX = colLeft + Math.max(0, colWidth - totalSegW);
+      }
+      const baselineY = pageHeight - top - (firstBaselineFromTop + lIdx * baseLineHeight);
+      if (baselineY < pdfY - 2) break;
+
+      for (const seg of segs) {
+        const col = parseHexColor(seg.colorHex) ?? { r: 0.12, g: 0.14, b: 0.16 };
+        if ((hasNonAscii(seg.text) && cjkState) || cjkState?.mode === 'subset-ttf') {
+          const fontKey = getOrRegisterPageCjkFontKey(page, cjkState);
+          const hexStr = encodeVectorCjkLineHex(seg.text, cjkState);
+          page.pushOperators(
+            pushGraphicsState(),
+            beginText(),
+            setFillingRgbColor(col.r, col.g, col.b),
+            setFontAndSize(fontKey, seg.fontSize),
+            moveText(segX, baselineY),
+            showText(PDFHexString.of(hexStr)),
+            endText(),
+            popGraphicsState()
+          );
+        } else if (hasNonAscii(seg.text)) {
+          const pngBytes = renderTextToPngBytesInBrowser(seg.text, Math.max(8, seg.widthPt + 4), seg.fontSize * 1.35, {
+            fontSize: seg.fontSize,
+            fontWeight: seg.bold ? 'bold' : 'normal',
+            italic: seg.italic,
+            color: seg.colorHex,
+            padding: 0,
+            lineHeight: 1.2,
+          });
+          if (pngBytes) {
+            const img = await pdfDoc.embedPng(pngBytes);
+            page.drawImage(img, {
+              x: segX,
+              y: baselineY - seg.fontSize * 0.2,
+              width: Math.max(8, seg.widthPt + 4),
+              height: seg.fontSize * 1.3,
+            });
+          } else {
+            const stdFont = await getStdFont(seg.bold, seg.italic);
+            page.drawText(seg.text.replace(/[^\x20-\x7E]/g, '?'), {
+              x: segX,
+              y: baselineY,
+              size: seg.fontSize,
+              font: stdFont,
+              color: rgb(col.r, col.g, col.b),
+            });
+          }
+        } else {
+          const stdFont = await getStdFont(seg.bold, seg.italic);
+          page.drawText(seg.text, {
+            x: segX,
+            y: baselineY,
+            size: seg.fontSize,
+            font: stdFont,
+            color: rgb(col.r, col.g, col.b),
+          });
+        }
+
+        if (seg.underline) {
+          page.drawLine({
+            start: { x: segX, y: baselineY - 1.5 },
+            end: { x: segX + seg.widthPt, y: baselineY - 1.5 },
+            thickness: Math.max(0.6, seg.fontSize * 0.06),
+            color: rgb(col.r, col.g, col.b),
+          });
+        }
+
+        segX += seg.widthPt;
+      }
     }
   }
 }
@@ -1026,13 +1750,56 @@ export async function exportPdfBytes(
     }
   }
 
-  const totalPages = snapshot.document.pageOrder.length;
+  const offsetXPt = options?.printerOffsetXMm ? mmToPt(options.printerOffsetXMm) : 0;
+  const offsetYPt = options?.printerOffsetYMm ? mmToPt(options.printerOffsetYMm) : 0;
 
-  for (let pIndex = 0; pIndex < totalPages; pIndex++) {
-    const pageId = snapshot.document.pageOrder[pIndex];
+  interface IPhysicalPagePlan {
+    pageId: string;
+    chunkIndex: number;
+    tableChunksByElementId: Record<string, IPdfTablePageChunk[]>;
+  }
+
+  const physicalPlan: IPhysicalPagePlan[] = [];
+  for (const pageId of snapshot.document.pageOrder) {
     const pageMeta = snapshot.document.pages[pageId];
     if (!pageMeta) continue;
-    const pageCtx = { pageNumber: startPageOffset + pIndex, totalPages: startPageOffset + totalPages - 1 };
+    const estSize = pageMeta.pageSize ?? snapshot.document.pageSize;
+    const map = snapshot.editState.elementsByPage[pageId] ?? {};
+    const order = snapshot.editState.elementOrderByPage[pageId] ?? Object.keys(map);
+    const tableChunksByElementId: Record<string, IPdfTablePageChunk[]> = {};
+    let maxChunksOnPage = 1;
+
+    for (const elementId of order) {
+      const el = map[elementId];
+      if (!el || el.hidden || el.type !== PdfElementType.TABLE) continue;
+      const rawRows = resolveDynamicTableRawRows(el, effectiveData);
+      const chunks = paginatePdfTableRows(el, rawRows, estSize.height);
+      tableChunksByElementId[elementId] = chunks;
+      if (chunks.length > maxChunksOnPage) {
+        maxChunksOnPage = chunks.length;
+      }
+    }
+
+    for (let cIdx = 0; cIdx < maxChunksOnPage; cIdx++) {
+      physicalPlan.push({
+        pageId,
+        chunkIndex: cIdx,
+        tableChunksByElementId,
+      });
+    }
+  }
+
+  const totalPhysicalPages = physicalPlan.length;
+
+  for (let pIndex = 0; pIndex < totalPhysicalPages; pIndex++) {
+    const planItem = physicalPlan[pIndex];
+    const { pageId, chunkIndex, tableChunksByElementId } = planItem;
+    const pageMeta = snapshot.document.pages[pageId];
+    if (!pageMeta) continue;
+    const pageCtx = {
+      pageNumber: startPageOffset + pIndex,
+      totalPages: startPageOffset + totalPhysicalPages - 1,
+    };
 
     let pdfPage: PDFPage;
     if (sourcePdfDoc && pageMeta.sourcePageNumber && pageMeta.sourcePageNumber <= sourcePdfDoc.getPageCount()) {
@@ -1073,7 +1840,9 @@ export async function exportPdfBytes(
       const el: IPdfPageElement | undefined = map[elementId];
       if (!el || el.hidden) continue;
 
-      const { left, top, width, height } = el.transform;
+      const left = el.transform.left + offsetXPt;
+      const top = el.transform.top + offsetYPt;
+      const { width, height } = el.transform;
       const pdfY = pageHeight - top - height;
 
       if (el.type === PdfElementType.SHAPE) {
@@ -1081,12 +1850,13 @@ export async function exportPdfBytes(
         const stroke = parseHexColor(el.strokeColor);
         const op = el.shapeType === 'highlight' ? (el.opacity ?? 0.38) : (el.opacity ?? 1);
         if (el.shapeType === 'line') {
-          pdfPage.drawLine({
-            start: { x: left, y: pageHeight - top - height / 2 },
-            end: { x: left + width, y: pageHeight - top - height / 2 },
-            thickness: el.strokeWidth ?? 1,
-            color: stroke ? rgb(stroke.r, stroke.g, stroke.b) : rgb(0.2, 0.4, 0.9),
+          drawVectorLineWithArrows(pdfPage, pageHeight, left, top, width, height, {
+            strokeColor: el.strokeColor,
+            strokeWidth: el.strokeWidth ?? 1,
             opacity: op,
+            dashArray: el.dashArray,
+            startArrow: el.startArrow,
+            endArrow: el.endArrow,
           });
         } else if (el.shapeType === 'ellipse') {
           pdfPage.drawEllipse({
@@ -1097,7 +1867,9 @@ export async function exportPdfBytes(
             color: fill ? rgb(fill.r, fill.g, fill.b) : undefined,
             borderColor: stroke ? rgb(stroke.r, stroke.g, stroke.b) : undefined,
             borderWidth: el.strokeWidth ?? 1,
+            borderDashArray: el.dashArray,
             opacity: op,
+            borderOpacity: op,
           });
         } else {
           pdfPage.drawRectangle({
@@ -1112,7 +1884,62 @@ export async function exportPdfBytes(
                 : undefined,
             borderColor: stroke ? rgb(stroke.r, stroke.g, stroke.b) : undefined,
             borderWidth: el.shapeType === 'highlight' ? 0 : (el.strokeWidth ?? 1),
+            borderDashArray: el.dashArray,
             opacity: op,
+            borderOpacity: op,
+          });
+        }
+      } else if (el.type === PdfElementType.LINE) {
+        const lineEl = el as IPdfLineElement;
+        drawVectorLineWithArrows(pdfPage, pageHeight, left, top, width, height, {
+          strokeColor: lineEl.strokeColor,
+          strokeWidth: lineEl.strokeWidth ?? 1.5,
+          opacity: lineEl.opacity ?? 1,
+          dashArray: lineEl.dashArray,
+          startArrow: lineEl.startArrow,
+          endArrow: lineEl.endArrow,
+        });
+      } else if (el.type === PdfElementType.ELLIPSE) {
+        const ellipseEl = el as IPdfEllipseElement;
+        const fill = parseHexColor(ellipseEl.fillColor);
+        const stroke = parseHexColor(ellipseEl.strokeColor);
+        const op = ellipseEl.opacity ?? 1;
+        const sw = ellipseEl.strokeWidth ?? 1.5;
+        pdfPage.drawEllipse({
+          x: left + width / 2,
+          y: pdfY + height / 2,
+          xScale: width / 2,
+          yScale: height / 2,
+          color: fill ? rgb(fill.r, fill.g, fill.b) : undefined,
+          borderColor: stroke && sw > 0 ? rgb(stroke.r, stroke.g, stroke.b) : undefined,
+          borderWidth: stroke && sw > 0 ? sw : 0,
+          borderDashArray: ellipseEl.dashArray,
+          opacity: op,
+          borderOpacity: op,
+        });
+      } else if (el.type === PdfElementType.POLYGON) {
+        const polyEl = el as IPdfPolygonElement;
+        const pts = resolvePolygonNormalizedPoints(polyEl.points, polyEl.sides, polyEl.innerRadiusRatio);
+        if (pts.length >= 3) {
+          const fill = parseHexColor(polyEl.fillColor);
+          const stroke = parseHexColor(polyEl.strokeColor);
+          const sw = polyEl.strokeWidth ?? 1.5;
+          const op = polyEl.opacity ?? 1;
+          const svgPath = `${pts
+            .map(
+              (pt, idx) =>
+                `${idx === 0 ? 'M' : 'L'} ${Math.round(pt.x * width * 100) / 100},${Math.round(pt.y * height * 100) / 100}`
+            )
+            .join(' ')} Z`;
+          pdfPage.drawSvgPath(svgPath, {
+            x: left,
+            y: pageHeight - top,
+            color: fill ? rgb(fill.r, fill.g, fill.b) : undefined,
+            borderColor: stroke && sw > 0 ? rgb(stroke.r, stroke.g, stroke.b) : undefined,
+            borderWidth: stroke && sw > 0 ? sw : undefined,
+            borderDashArray: polyEl.dashArray,
+            opacity: op,
+            borderOpacity: op,
           });
         }
       } else if (el.type === PdfElementType.LIST) {
@@ -1120,7 +1947,7 @@ export async function exportPdfBytes(
           .map((item, idx) => {
             const prefix =
               el.listType === 'ordered' ? `${idx + 1}. ` : el.listType === 'check' ? '☑ ' : '• ';
-            return `${prefix}${resolveTemplateString(item, undefined, effectiveData)}`;
+            return `${prefix}${resolveTemplateString(item, undefined, effectiveData, pageCtx)}`;
           })
           .join('\n');
         await drawTextBox(
@@ -1262,7 +2089,43 @@ export async function exportPdfBytes(
                 ),
               }
             : textEl.style;
-          await drawTextBox(pdfDoc, pdfPage, pageHeight, resolved, left, top, width, height, effectiveStyle, cjkState);
+
+          const hasRichSpans = Boolean(textEl.richSpans && textEl.richSpans.length > 0);
+          const colCount = Math.min(3, Math.max(1, Math.floor(textEl.columns ?? 1)));
+
+          if (hasRichSpans || colCount > 1) {
+            const resolvedSpans: IPdfRichTextSpan[] = hasRichSpans
+              ? textEl.richSpans!.map((sp) => ({
+                  ...sp,
+                  text: resolveTemplateString(sp.text, undefined, effectiveData, pageCtx),
+                }))
+              : [
+                  {
+                    text: resolved,
+                    bold: effectiveStyle?.fontWeight === 'bold',
+                    italic: effectiveStyle?.italic,
+                    underline: effectiveStyle?.underline,
+                    color: effectiveStyle?.color,
+                    fontSize: effectiveStyle?.fontSize,
+                  },
+                ];
+            await drawRichOrColumnTextBox(
+              pdfDoc,
+              pdfPage,
+              pageHeight,
+              resolvedSpans,
+              left,
+              top,
+              width,
+              height,
+              effectiveStyle,
+              colCount,
+              textEl.columnGapPt ?? 12,
+              cjkState
+            );
+          } else {
+            await drawTextBox(pdfDoc, pdfPage, pageHeight, resolved, left, top, width, height, effectiveStyle, cjkState);
+          }
         }
       } else if (el.type === PdfElementType.SVG) {
         const svgEl = el as IPdfSvgElement;
@@ -1544,17 +2407,21 @@ export async function exportPdfBytes(
           // Ignore malformed QR payloads
         }
       } else if (el.type === PdfElementType.BARCODE) {
-        const bcContent = resolveTemplateString(el.content, el.bindingField, effectiveData) || '12345678';
+        const bcContent = resolveTemplateString(el.content, el.bindingField, effectiveData, pageCtx) || '12345678';
+        const shiftedBcEl: IPdfBarcodeElement = {
+          ...el,
+          transform: { ...el.transform, left, top },
+        };
         const handled2d = await draw2dOrIndustrialVectorBarcode(
           pdfDoc,
           pdfPage,
           pageHeight,
-          el,
+          shiftedBcEl,
           bcContent,
           cjkState
         );
         if (!handled2d) {
-          const pngBytes = renderBarcodeToPngBytesInBrowser(el, bcContent);
+          const pngBytes = renderBarcodeToPngBytesInBrowser(shiftedBcEl, bcContent);
           if (pngBytes) {
             const bcImg = await pdfDoc.embedPng(pngBytes);
             pdfPage.drawImage(bcImg, { x: left, y: pdfY, width, height });
@@ -1580,7 +2447,17 @@ export async function exportPdfBytes(
           }
         }
       } else if (el.type === PdfElementType.TABLE) {
-        await drawTableElement(pdfDoc, pdfPage, pageHeight, el, effectiveData, cjkState);
+        const chunks =
+          tableChunksByElementId[elementId] ??
+          paginatePdfTableRows(el, resolveDynamicTableRawRows(el, effectiveData), pageHeight);
+        const activeChunk = chunks[chunkIndex];
+        if (activeChunk) {
+          const shiftedTableEl: IPdfTableElement = {
+            ...el,
+            transform: { ...el.transform, left, top },
+          };
+          await drawTableChunk(pdfDoc, pdfPage, pageHeight, shiftedTableEl, activeChunk, cjkState);
+        }
       }
     }
 
@@ -1752,15 +2629,14 @@ export async function exportBatchPdfBytes(
   }
 
   const mergedPdf = await PDFDocument.create();
-  const pagesPerRecord = Math.max(1, snapshot.document.pageOrder.length);
-  const baseStartPage = Math.max(1, Number(snapshot.metadata?.startPageNumber ?? 1) || 1);
+  let runningStartPage = Math.max(1, Number(snapshot.metadata?.startPageNumber ?? 1) || 1);
 
   for (let i = 0; i < records.length; i++) {
     const recordSnap: IPdfUnitData = {
       ...snapshot,
       metadata: {
         ...(snapshot.metadata ?? {}),
-        startPageNumber: baseStartPage + i * pagesPerRecord,
+        startPageNumber: runningStartPage,
       },
     };
     const subBytes = await exportPdfBytes(recordSnap, records[i], options);
@@ -1769,9 +2645,201 @@ export async function exportBatchPdfBytes(
     for (const page of copiedPages) {
       mergedPdf.addPage(page);
     }
+    runningStartPage += Math.max(1, subDoc.getPageCount());
   }
 
   return await mergedPdf.save();
+}
+
+/**
+ * Generates a printable `1mm / 5mm / 10mm` millimeter calibration ruler & crosshair test-sheet PDF
+ * anchored from top-left `(0, 0)` so operators can test-print onto physical pre-printed forms
+ * and read exact `printerOffsetXMm` / `printerOffsetYMm` hardware feed offsets.
+ */
+export async function exportCalibrationGridPdfBytes(pageSize?: IPdfPageSize): Promise<Uint8Array> {
+  const sz = pageSize ?? PDF_PAGE_PRESETS.A4;
+  const pdfDoc = await PDFDocument.create();
+  const page = pdfDoc.addPage([sz.width, sz.height]);
+  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+  const widthPt = sz.width;
+  const heightPt = sz.height;
+  const maxXMm = Math.floor(ptToMm(widthPt));
+  const maxYMm = Math.floor(ptToMm(heightPt));
+
+  const fineColor = rgb(0.75, 0.8, 0.86);
+  const midColor = rgb(0.55, 0.65, 0.78);
+  const majorColor = rgb(0.15, 0.39, 0.92);
+  const crossColor = rgb(0.86, 0.15, 0.15);
+  const labelColor = rgb(0.1, 0.16, 0.28);
+
+  // 1mm / 5mm / 10mm vertical ticks & grid lines along X from left=0
+  for (let mm = 0; mm <= maxXMm; mm += 1) {
+    const x = mmToPt(mm);
+    const isMajor10 = mm % 10 === 0;
+    const isMid5 = !isMajor10 && mm % 5 === 0;
+
+    // Top edge precision ruler ticks
+    const tickLen = isMajor10 ? 9 : isMid5 ? 5.5 : 2.8;
+    page.drawLine({
+      start: { x, y: heightPt },
+      end: { x, y: heightPt - tickLen },
+      thickness: isMajor10 ? 0.65 : isMid5 ? 0.4 : 0.22,
+      color: isMajor10 ? majorColor : midColor,
+    });
+
+    if (isMajor10) {
+      page.drawLine({
+        start: { x, y: heightPt },
+        end: { x, y: 0 },
+        thickness: mm === 0 ? 0.9 : 0.38,
+        color: majorColor,
+        opacity: mm === 0 ? 0.9 : 0.42,
+      });
+      if (mm > 0 && x + 14 < widthPt) {
+        page.drawText(`${mm}`, {
+          x: x + 1.5,
+          y: heightPt - 13.5,
+          size: 6.2,
+          font: fontBold,
+          color: labelColor,
+        });
+      }
+    } else if (isMid5) {
+      page.drawLine({
+        start: { x, y: heightPt - tickLen },
+        end: { x, y: 0 },
+        thickness: 0.18,
+        color: fineColor,
+        dashArray: [2, 2],
+        opacity: 0.5,
+      });
+    }
+  }
+
+  // 1mm / 5mm / 10mm horizontal ticks & grid lines along Y from top=0
+  for (let mm = 0; mm <= maxYMm; mm += 1) {
+    const y = heightPt - mmToPt(mm);
+    const isMajor10 = mm % 10 === 0;
+    const isMid5 = !isMajor10 && mm % 5 === 0;
+
+    const tickLen = isMajor10 ? 9 : isMid5 ? 5.5 : 2.8;
+    page.drawLine({
+      start: { x: 0, y },
+      end: { x: tickLen, y },
+      thickness: isMajor10 ? 0.65 : isMid5 ? 0.4 : 0.22,
+      color: isMajor10 ? majorColor : midColor,
+    });
+
+    if (isMajor10) {
+      page.drawLine({
+        start: { x: 0, y },
+        end: { x: widthPt, y },
+        thickness: mm === 0 ? 0.9 : 0.38,
+        color: majorColor,
+        opacity: mm === 0 ? 0.9 : 0.42,
+      });
+      if (mm > 0 && y > 10) {
+        page.drawText(`${mm}`, {
+          x: 10.5,
+          y: y + 1.5,
+          size: 6.2,
+          font: fontBold,
+          color: labelColor,
+        });
+      }
+    } else if (isMid5) {
+      page.drawLine({
+        start: { x: tickLen, y },
+        end: { x: widthPt, y },
+        thickness: 0.18,
+        color: fineColor,
+        dashArray: [2, 2],
+        opacity: 0.5,
+      });
+    }
+  }
+
+  // Labeled 10mm coordinate crosshairs (every 20mm labeled with `(X,Y)` + 10mm red crosshair ticks)
+  for (let xmm = 10; xmm < maxXMm; xmm += 10) {
+    for (let ymm = 10; ymm < maxYMm; ymm += 10) {
+      const cx = mmToPt(xmm);
+      const cy = heightPt - mmToPt(ymm);
+      page.drawLine({
+        start: { x: cx - 2.5, y: cy },
+        end: { x: cx + 2.5, y: cy },
+        thickness: 0.55,
+        color: crossColor,
+        opacity: 0.75,
+      });
+      page.drawLine({
+        start: { x: cx, y: cy - 2.5 },
+        end: { x: cx, y: cy + 2.5 },
+        thickness: 0.55,
+        color: crossColor,
+        opacity: 0.75,
+      });
+      if (xmm % 30 === 0 && ymm % 30 === 0 && cx + 28 < widthPt && cy - 8 > 0) {
+        page.drawText(`(${xmm},${ymm})`, {
+          x: cx + 2,
+          y: cy - 6.5,
+          size: 5.4,
+          font: fontRegular,
+          color: crossColor,
+        });
+      }
+    }
+  }
+
+  // Origin (0,0) badge & calibration instructions box
+  const cardX = mmToPt(Math.min(20, Math.max(12, maxXMm * 0.12)));
+  const cardTopMm = Math.min(22, Math.max(14, maxYMm * 0.15));
+  const cardW = Math.min(widthPt - cardX - 14, 250);
+  const cardH = 42;
+  const cardY = heightPt - mmToPt(cardTopMm) - cardH;
+
+  if (cardW >= 120 && cardY > 12) {
+    page.drawRectangle({
+      x: cardX,
+      y: cardY,
+      width: cardW,
+      height: cardH,
+      color: rgb(1, 1, 1),
+      borderColor: majorColor,
+      borderWidth: 0.9,
+      opacity: 0.94,
+    });
+    page.drawText('UNIVER PDF MILLIMETER CALIBRATION RULER (1mm / 5mm / 10mm)', {
+      x: cardX + 6,
+      y: cardY + 29,
+      size: 7.2,
+      font: fontBold,
+      color: labelColor,
+    });
+    page.drawText(
+      `Origin: Top-Left (0,0) mm | Paper: ${ptToMm(widthPt)} x ${ptToMm(heightPt)} mm (${Math.round(widthPt)} x ${Math.round(heightPt)} pt)`,
+      {
+        x: cardX + 6,
+        y: cardY + 17,
+        size: 6.2,
+        font: fontRegular,
+        color: labelColor,
+      }
+    );
+    page.drawText(
+      'Measure printed crosshair shift (mm) -> set printerOffsetXMm / printerOffsetYMm',
+      {
+        x: cardX + 6,
+        y: cardY + 6,
+        size: 6,
+        font: fontRegular,
+        color: crossColor,
+      }
+    );
+  }
+
+  return await pdfDoc.save();
 }
 
 export interface IPdfExportCapabilitiesReport {

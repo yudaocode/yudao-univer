@@ -238,7 +238,19 @@ export class DocIoService extends Disposable implements IDocIoService {
         return exportDocxBytes(params.snapshot, params.data);
       }
       if (format === 'html') {
-        return new TextEncoder().encode(exportDocHtmlString(params.snapshot, params.data));
+        const htmlPrintOpts = params.pdfOptions
+          ? {
+              watermarkText: params.pdfOptions.watermarkText,
+              redHeaderTitle: params.pdfOptions.redHeaderTitle || params.pdfOptions.redHeaderText,
+              straddleSealText: params.pdfOptions.straddleSealText,
+              showLineNumbers: params.pdfOptions.showLineNumbers,
+              showPageFooter: params.pdfOptions.showPageFooter,
+              printFieldsOnly: params.pdfOptions.printFieldsOnly,
+            }
+          : undefined;
+        return new TextEncoder().encode(
+          exportDocHtmlString(params.snapshot, params.data, htmlPrintOpts)
+        );
       }
       if (format === 'pdf') {
         return exportDocToPdfBytes(params.snapshot, {

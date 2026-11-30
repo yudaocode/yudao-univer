@@ -3,6 +3,7 @@ import {
   ApplyImportedSheetDataCommand,
   BindSheetCellDatasetCommand,
   DeleteSheetFillRowCommand,
+  exportSheetReportPackage,
   extractSheetFillChangeset,
   extractSheetFillValues,
   FillSheetDatasetCommand,
@@ -12,6 +13,7 @@ import {
   type IImportExcelToFillOptions,
   type IImportExcelToFillResult,
   importExcelIntoFillWorkbook,
+  importSheetReportPackage,
   InsertSheetFillRowCommand,
   type ISheetBoundCellInfo,
   type ISheetCellYudaoMeta,
@@ -29,6 +31,7 @@ import {
   type ISheetPivotConfig,
   type ISheetPrintConfig,
   type ISheetProtectionConfig,
+  type ISheetReportPackage,
   type ISheetTemplateMetadata,
   ISheetTemplateService,
   type ISheetVersionSnapshot,
@@ -41,6 +44,7 @@ import {
   ToggleSheetGroupCollapseCommand,
   ToggleSheetTreeNodeCommand,
   validateSheetFillForm,
+  validateSheetFillFormAsync,
 } from '@yudao/univer-sheets';
 
 export class FEnterpriseWorkbook {
@@ -289,18 +293,67 @@ export class FEnterpriseWorkbook {
     return validateSheetFillForm(this.save());
   }
 
+  async validateFillFormAsync(): Promise<ISheetFillValidationResult> {
+    return validateSheetFillFormAsync(this.save(), this._injector.get(ISheetIoService));
+  }
+
   getFillFormValues(): ISheetFillSubmitPayload {
     return extractSheetFillValues(this.save());
   }
 
-  async submitFillForm(): Promise<{ valid: boolean; submitted: boolean; result: ISheetFillValidationResult }> {
-    const validation = this.validateFillForm();
+  async submitFillForm(): Promise<{
+    valid: boolean;
+    submitted: boolean;
+    blockedByHook?: boolean;
+    message?: string;
+    result: ISheetFillValidationResult;
+  }> {
+    const ioSvc = this._injector.get(ISheetIoService);
+    const validation = await validateSheetFillFormAsync(this.save(), ioSvc);
     if (!validation.valid) {
       return { valid: false, submitted: false, result: validation };
     }
+    const changeset = this.getFillChangeset();
+    const beforeCheck = await ioSvc.checkBeforeSubmit(changeset);
+    if (!beforeCheck.allow) {
+      return {
+        valid: true,
+        submitted: false,
+        blockedByHook: true,
+        message: beforeCheck.message,
+        result: validation,
+      };
+    }
     const payload = this.getFillFormValues();
-    const submitted = await this._injector.get(ISheetIoService).submitFillData(payload);
+    const submitted = await ioSvc.submitFillData(payload);
     return { valid: true, submitted, result: validation };
+  }
+
+  exportReportPackage(): string {
+    return exportSheetReportPackage(this.save(), this.getTemplateMetadata());
+  }
+
+  importReportPackage(json: string | Record<string, unknown>): ISheetReportPackage {
+    const pkg = importSheetReportPackage(json);
+    const tplSvc = this._injector.get(ISheetTemplateService);
+    tplSvc.setTemplateMetadata(this.getId(), pkg.metadata);
+    if (pkg.metadata.sampleData) {
+      tplSvc.setActiveDataset(this.getId(), pkg.metadata.sampleData);
+    }
+
+    const firstSheetId =
+      pkg.workbook.sheetOrder?.[0] ?? Object.keys(pkg.workbook.sheets ?? {})[0];
+    const firstSheet = firstSheetId ? pkg.workbook.sheets?.[firstSheetId] : undefined;
+    const activeSubUnitId = this._workbook.getActiveSheet()?.getSheetId();
+    if (firstSheet && activeSubUnitId) {
+      this._commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
+        unitId: this.getId(),
+        subUnitId: activeSubUnitId,
+        worksheetData: firstSheet,
+        styles: pkg.workbook.styles,
+      });
+    }
+    return pkg;
   }
 
   getIoCapabilities(): ISheetIoCapabilities {

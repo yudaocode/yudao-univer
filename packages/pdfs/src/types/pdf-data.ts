@@ -87,6 +87,9 @@ export enum PdfElementType {
   QRCODE = 'qrcode',
   BARCODE = 'barcode',
   SHAPE = 'shape',
+  LINE = 'line',
+  ELLIPSE = 'ellipse',
+  POLYGON = 'polygon',
   STAMP = 'stamp',
   INK = 'ink',
   CHECKBOX = 'checkbox',
@@ -137,6 +140,15 @@ export interface IPdfTextStyle {
   padding?: number;
 }
 
+export interface IPdfRichTextSpan {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  color?: string;
+  fontSize?: number;
+  underline?: boolean;
+}
+
 export interface IPdfTableColumn {
   id: string;
   header: string;
@@ -145,6 +157,10 @@ export interface IPdfTableColumn {
   /** Relative column width weight (e.g. 1, 2, 3) */
   widthRatio: number;
   align?: 'left' | 'center' | 'right';
+  format?: 'text' | 'number' | 'currency' | 'percent';
+  decimals?: number;
+  currencySymbol?: string;
+  summaryType?: 'none' | 'sum' | 'avg' | 'count';
 }
 
 export interface IPdfPageElementBase {
@@ -169,6 +185,14 @@ export interface IPdfTextElement extends IPdfPageElementBase {
   /** Automatically shrink font size when text exceeds box dimensions (`pdfme` `dynamicFontSize` parity) */
   autoFitFontSize?: boolean;
   minFontSize?: number;
+  /** Inline mixed-style rich text spans (`@pdfme/schemas` `multiVariableText` parity) */
+  richSpans?: IPdfRichTextSpan[];
+  /** Multi-column text flow inside the bounding box (`1 | 2 | 3`) */
+  columns?: number;
+  /** Horizontal gap in points between multi-column text columns (default `12`) */
+  columnGapPt?: number;
+  /** Required template variable paths validated via `validatePdfTemplateVariables` */
+  requiredVariables?: string[];
   style?: IPdfTextStyle;
 }
 
@@ -192,6 +216,16 @@ export interface IPdfTableElement extends IPdfPageElementBase {
   borderColor?: string;
   borderWidth?: number;
   stripedColor?: string;
+  /** Alternating even/odd body row background fill color */
+  zebraStripeColor?: string;
+  /** Appends a per-page subtotal row at the bottom of each page aggregating only that page's rows */
+  showPageSubtotal?: boolean;
+  /** Label for the per-page subtotal row (default `'本页小计'`) */
+  pageSubtotalLabel?: string;
+  /** Appends a grand-total row at the end of the final page aggregating all rows across all pages */
+  showGrandTotal?: boolean;
+  /** Label for the grand-total row (default `'总计'`) */
+  grandTotalLabel?: string;
   headerStyle?: IPdfTextStyle;
   bodyStyle?: IPdfTextStyle;
 }
@@ -247,6 +281,80 @@ export interface IPdfShapeElement extends IPdfPageElementBase {
   strokeColor?: string;
   strokeWidth?: number;
   borderRadius?: number;
+  startArrow?: boolean;
+  endArrow?: boolean;
+  dashArray?: number[];
+}
+
+export interface IPdfLineElement extends IPdfPageElementBase {
+  type: PdfElementType.LINE;
+  strokeColor?: string;
+  strokeWidth?: number;
+  startArrow?: boolean;
+  endArrow?: boolean;
+  dashArray?: number[];
+}
+
+export interface IPdfEllipseElement extends IPdfPageElementBase {
+  type: PdfElementType.ELLIPSE;
+  strokeColor?: string;
+  strokeWidth?: number;
+  fillColor?: string;
+  dashArray?: number[];
+}
+
+export interface IPdfPolygonPoint {
+  /** Normalized X coordinate (0..1 relative to bounding box width) */
+  x: number;
+  /** Normalized Y coordinate (0..1 relative to bounding box height) */
+  y: number;
+}
+
+export interface IPdfPolygonElement extends IPdfPageElementBase {
+  type: PdfElementType.POLYGON;
+  /** Explicit normalized vertices (0..1 relative to bounding box) */
+  points?: IPdfPolygonPoint[];
+  /** Regular polygon vertex count preset (e.g. 3, 5, 6, 8) when `points` is omitted */
+  sides?: number;
+  /** Optional star inner-radius ratio (0..1) when generating star presets */
+  innerRadiusRatio?: number;
+  strokeColor?: string;
+  strokeWidth?: number;
+  fillColor?: string;
+  dashArray?: number[];
+}
+
+/**
+ * Resolves normalized `0..1` vertices for an `IPdfPolygonElement`, supporting explicit `points`
+ * or regular polygon / star presets via `sides` and `innerRadiusRatio`.
+ */
+export function resolvePolygonNormalizedPoints(
+  points?: IPdfPolygonPoint[],
+  sides?: number,
+  innerRadiusRatio?: number
+): IPdfPolygonPoint[] {
+  if (Array.isArray(points) && points.length >= 3) {
+    return points.map((p) => ({
+      x: Math.round(Math.max(0, Math.min(1, Number(p.x) || 0)) * 10000) / 10000,
+      y: Math.round(Math.max(0, Math.min(1, Number(p.y) || 0)) * 10000) / 10000,
+    }));
+  }
+  const n = Math.max(3, Math.min(24, Math.floor(sides ?? 6)));
+  const starRatio =
+    innerRadiusRatio !== undefined && innerRadiusRatio > 0 && innerRadiusRatio < 1
+      ? innerRadiusRatio
+      : null;
+  const totalVertices = starRatio ? n * 2 : n;
+  const out: IPdfPolygonPoint[] = [];
+  for (let i = 0; i < totalVertices; i++) {
+    const angle = -Math.PI / 2 + (i * 2 * Math.PI) / totalVertices;
+    const radius = starRatio && i % 2 === 1 ? 0.5 * starRatio : 0.5;
+    out.push({
+      x: Math.round((0.5 + radius * Math.cos(angle)) * 10000) / 10000,
+      y: Math.round((0.5 + radius * Math.sin(angle)) * 10000) / 10000,
+    });
+  }
+  return out;
 }
 
 export interface IPdfListElement extends IPdfPageElementBase {
@@ -287,6 +395,9 @@ export type IPdfPageElement =
   | IPdfQrCodeElement
   | IPdfBarcodeElement
   | IPdfShapeElement
+  | IPdfLineElement
+  | IPdfEllipseElement
+  | IPdfPolygonElement
   | IPdfStampElement
   | IPdfInkElement
   | IPdfCheckboxElement

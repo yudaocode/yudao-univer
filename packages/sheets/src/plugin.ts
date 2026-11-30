@@ -10,6 +10,7 @@ import {
   IUniverInstanceService,
   LocaleService,
   LocaleType,
+  type Nullable,
   Optional,
   Plugin,
   UniverInstanceType,
@@ -19,6 +20,7 @@ import {
   BaseFunction,
   type BaseValueObject,
   IFunctionService,
+  NumberValueObject,
   StringValueObject,
 } from '@univerjs/engine-formula';
 import {
@@ -49,7 +51,11 @@ import {
   SheetTemplateService,
 } from './services/sheet-template.service';
 import type { ISheetAiCopilotAdapter } from './types/sheet-report';
-import { hasCellPlaceholder } from './utils/sheet-dataset-engine';
+import {
+  a1ToCellCoords,
+  computeDatasetAggregation,
+  hasCellPlaceholder,
+} from './utils/sheet-dataset-engine';
 import { ensureSheetFillBaseline } from './utils/sheet-fill-engine';
 import { formatCnMoney, getCellYudaoMeta } from './utils/sheet-pro-analytics';
 
@@ -85,14 +91,138 @@ const PROTECTED_EDIT_COMMAND_IDS = new Set<string>([
   BindSheetCellDatasetCommand.id,
 ]);
 
+function unwrapFirstCell(variant?: BaseValueObject): BaseValueObject | undefined {
+  if (!variant) return undefined;
+  return variant.isArray?.() ? (variant as any).getFirstCell?.() : variant;
+}
+
 class CnMoneyFormulaFunction extends BaseFunction {
   override minParams = 1;
   override maxParams = 1;
 
   override calculate(variant: BaseValueObject): BaseValueObject {
-    const first = variant?.isArray?.() ? (variant as any).getFirstCell?.() : variant;
+    const first = unwrapFirstCell(variant);
     const raw = first?.getValue?.() ?? 0;
     return StringValueObject.create(formatCnMoney(raw as number | string));
+  }
+}
+
+class SeqFormulaExecutor extends BaseFunction {
+  override minParams = 0;
+  override maxParams = 1;
+
+  constructor(
+    name: string,
+    private readonly _instanceService: IUniverInstanceService
+  ) {
+    super(name);
+  }
+
+  override calculate(resetKeyVariant?: BaseValueObject): BaseValueObject {
+    const wb = this.unitId
+      ? this._instanceService.getUnit<Workbook>(this.unitId, UniverInstanceType.UNIVER_SHEET)
+      : this._instanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+    const sh = this.subUnitId ? wb?.getSheetBySheetId(this.subUnitId) : wb?.getActiveSheet();
+    const cfg = sh?.getConfig();
+    const curCell = cfg?.cellData?.[this.row]?.[this.column];
+    const stamped = (curCell?.custom as Record<string, unknown> | undefined)?._yudaoSeqValue;
+    if (typeof stamped === 'number' && Number.isFinite(stamped)) {
+      return NumberValueObject.create(stamped);
+    }
+
+    if (!cfg?.cellData) {
+      return NumberValueObject.create(this.row + 1);
+    }
+
+    const merges = cfg.mergeData ?? [];
+    const resolveCellVal = (r: number, c: number): string => {
+      const direct = cfg.cellData?.[r]?.[c]?.v;
+      if (direct !== undefined && direct !== null && direct !== '') return String(direct);
+      const hit = merges.find(
+        (m) => r >= m.startRow && r <= m.endRow && c >= m.startColumn && c <= m.endColumn
+      );
+      if (hit) {
+        return String(cfg.cellData?.[hit.startRow]?.[hit.startColumn]?.v ?? '');
+      }
+      return '';
+    };
+
+    const hasResetArg = resetKeyVariant !== undefined;
+    const targetResetVal = hasResetArg
+      ? String(unwrapFirstCell(resetKeyVariant)?.getValue?.() ?? '')
+      : null;
+
+    let count = 0;
+    for (let r = 0; r <= this.row; r++) {
+      const cell = cfg.cellData?.[r]?.[this.column];
+      const f = cell?.f;
+      if (!f || !/^=\s*SEQ\(/i.test(f)) continue;
+      if (hasResetArg) {
+        const argMatch = f.trim().match(/^=\s*SEQ\(\s*([^)]*)\s*\)$/i);
+        const argStr = argMatch?.[1]?.trim() ?? '';
+        const coords = a1ToCellCoords(argStr);
+        const rowResetVal = coords ? resolveCellVal(coords.row, coords.col) : argStr.replace(/^['"]|['"]$/g, '');
+        if (r === this.row) {
+          count += 1;
+        } else if (rowResetVal === targetResetVal || (targetResetVal === '' && coords && resolveCellVal(this.row, coords.col) === rowResetVal)) {
+          count += 1;
+        } else {
+          count = 0;
+        }
+      } else {
+        count += 1;
+      }
+    }
+
+    return NumberValueObject.create(Math.max(1, count));
+  }
+}
+
+class CaseFormulaExecutor extends BaseFunction {
+  override minParams = 2;
+  override maxParams = 255;
+
+  override calculate(...variants: BaseValueObject[]): BaseValueObject {
+    const pairCount = Math.floor(variants.length / 2);
+    for (let i = 0; i < pairCount; i++) {
+      const condObj = unwrapFirstCell(variants[i * 2]);
+      const rawCond = condObj?.getValue?.();
+      const isTruthy =
+        rawCond === true ||
+        (typeof rawCond === 'number' && rawCond !== 0 && !Number.isNaN(rawCond)) ||
+        (typeof rawCond === 'string' &&
+          rawCond.trim() !== '' &&
+          rawCond.trim() !== '0' &&
+          rawCond.trim().toLowerCase() !== 'false');
+      if (isTruthy) {
+        return unwrapFirstCell(variants[i * 2 + 1]) ?? StringValueObject.create('');
+      }
+    }
+    if (variants.length % 2 === 1) {
+      return unwrapFirstCell(variants[variants.length - 1]) ?? StringValueObject.create('');
+    }
+    return StringValueObject.create('');
+  }
+}
+
+class DbAggFormulaExecutor extends BaseFunction {
+  constructor(
+    private readonly _aggFn: 'DBSUM' | 'DBAVG' | 'DBMAX' | 'DBMIN' | 'DBCOUNT',
+    private readonly _resolveDataset: (unitId?: Nullable<string>) => Record<string, unknown> | undefined
+  ) {
+    super(_aggFn);
+    this.minParams = _aggFn === 'DBCOUNT' ? 1 : 2;
+    this.maxParams = 2;
+  }
+
+  override calculate(listKeyVariant: BaseValueObject, fieldKeyVariant?: BaseValueObject): BaseValueObject {
+    const listKey = String(unwrapFirstCell(listKeyVariant)?.getValue?.() ?? '');
+    const fieldKey = fieldKeyVariant
+      ? String(unwrapFirstCell(fieldKeyVariant)?.getValue?.() ?? '')
+      : undefined;
+    const dataset = this._resolveDataset(this.unitId) ?? {};
+    const val = computeDatasetAggregation(this._aggFn, listKey, fieldKey, dataset);
+    return NumberValueObject.create(val ?? 0);
   }
 }
 
@@ -307,12 +437,42 @@ export class UniverSheetsExtPlugin extends Plugin {
       );
     }
 
-    // Register native `=CNMONEY(...)` Chinese RMB uppercase formula executor in Univer Formula Engine
-    if (this._functionService && !this._functionService.hasExecutor('CNMONEY')) {
-      this._functionService.registerExecutors(new CnMoneyFormulaFunction('CNMONEY'));
-      this.disposeWithMe({
-        dispose: () => this._functionService?.unregisterExecutors('CNMONEY'),
-      });
+    // Register native enterprise report formula executors (`CNMONEY`, `SEQ`, `CASE`, `DBSUM`, `DBAVG`, `DBMAX`, `DBMIN`, `DBCOUNT`)
+    if (this._functionService) {
+      const resolveDatasetForUnit = (uId?: Nullable<string>) => {
+        const targetId =
+          uId ||
+          this._univerInstanceService
+            .getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET)
+            ?.getUnitId();
+        return targetId ? templateService.getActiveDataset(targetId) : undefined;
+      };
+
+      const customExecutors: Array<{ name: string; instance: BaseFunction }> = [
+        { name: 'CNMONEY', instance: new CnMoneyFormulaFunction('CNMONEY') },
+        { name: 'SEQ', instance: new SeqFormulaExecutor('SEQ', this._univerInstanceService) },
+        { name: 'CASE', instance: new CaseFormulaExecutor('CASE') },
+        { name: 'DBSUM', instance: new DbAggFormulaExecutor('DBSUM', resolveDatasetForUnit) },
+        { name: 'DBAVG', instance: new DbAggFormulaExecutor('DBAVG', resolveDatasetForUnit) },
+        { name: 'DBMAX', instance: new DbAggFormulaExecutor('DBMAX', resolveDatasetForUnit) },
+        { name: 'DBMIN', instance: new DbAggFormulaExecutor('DBMIN', resolveDatasetForUnit) },
+        { name: 'DBCOUNT', instance: new DbAggFormulaExecutor('DBCOUNT', resolveDatasetForUnit) },
+      ];
+
+      const registeredNames: string[] = [];
+      const toRegister: BaseFunction[] = [];
+      for (const item of customExecutors) {
+        if (!this._functionService.hasExecutor(item.name)) {
+          toRegister.push(item.instance);
+          registeredNames.push(item.name);
+        }
+      }
+      if (toRegister.length > 0) {
+        this._functionService.registerExecutors(...toRegister);
+        this.disposeWithMe({
+          dispose: () => this._functionService?.unregisterExecutors(...registeredNames),
+        });
+      }
     }
 
     // Draw rich cell corner indicators & format CNMONEY / diagonal suppressed text

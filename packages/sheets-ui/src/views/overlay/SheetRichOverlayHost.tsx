@@ -83,7 +83,7 @@ const BarcodeCellSvg: React.FC<{
         width: 1.3,
         height: Math.max(16, height - 6),
         background: 'transparent',
-        lineColor: '#0f172a',
+        lineColor: '#1B1C1F',
       });
     };
     try {
@@ -118,46 +118,96 @@ const BarcodeCellSvg: React.FC<{
   return <svg ref={svgRef} style={{ maxWidth: '94%', maxHeight: '90%', display: 'block' }} />;
 };
 
+interface IChartItemClickPayload {
+  category: string;
+  value: number;
+  seriesName: string;
+  index: number;
+}
+
+const UNIVER_CHART_PALETTE = [
+  '#2C53F1',
+  '#466AF7',
+  '#7690FA',
+  '#A5B6FC',
+  '#64748B',
+  '#94A3B8',
+];
+
 const BuiltinSvgChart: React.FC<{
   chart: ISheetFloatingChart;
   data: ISheetResolvedChartData;
-}> = ({ chart, data }) => {
-  const palette = chart.palette ?? ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4'];
-  const vals = data.series[0]?.values ?? [];
+  onSelectItem?: (item: IChartItemClickPayload) => void;
+}> = ({ chart, data, onSelectItem }) => {
+  const palette = chart.palette ?? UNIVER_CHART_PALETTE;
+  const primaryColor = chart.palette?.[0] ?? '#2C53F1';
+  const activePrimaryColor = '#143EE3';
+  const secondarySeriesColor = chart.palette?.[1] ?? '#64748B';
+  const primarySeries = data.series[0];
+  const vals = primarySeries?.values ?? [];
+  const primaryName = primarySeries?.name ?? '系列1';
   const cats = data.categories;
   const maxVal = Math.max(1, ...vals.map((v) => Math.abs(v)));
+  const cType = chart.chartType;
 
-  if (chart.chartType === 'pie' || chart.chartType === 'doughnut') {
+  const fireSelect = (index: number, value: number, seriesName = primaryName) => {
+    onSelectItem?.({
+      category: cats[index] ?? `项${index + 1}`,
+      value,
+      seriesName,
+      index,
+    });
+  };
+
+  if (cType === 'pie' || cType === 'doughnut' || cType === 'rose') {
     const total = vals.reduce((a, b) => a + Math.max(0, b), 0) || 1;
     let accAngle = -Math.PI / 2;
     const cx = 75;
     const cy = 68;
-    const r = 48;
+    const maxR = 48;
+    const count = Math.max(1, vals.length);
     const slices = vals.map((v, i) => {
-      const ratio = Math.max(0, v) / total;
-      const start = accAngle;
-      const end = accAngle + ratio * Math.PI * 2;
+      const posV = Math.max(0, v);
+      const start = cType === 'rose' ? -Math.PI / 2 + (i / count) * Math.PI * 2 : accAngle;
+      const sweep = cType === 'rose' ? (1 / count) * Math.PI * 2 : (posV / total) * Math.PI * 2;
+      const end = start + sweep;
       accAngle = end;
+      const r = cType === 'rose' ? 12 + (posV / maxVal) * (maxR - 12) : maxR;
       const x1 = cx + r * Math.cos(start);
       const y1 = cy + r * Math.sin(start);
       const x2 = cx + r * Math.cos(end);
       const y2 = cy + r * Math.sin(end);
-      const largeArc = ratio > 0.5 ? 1 : 0;
+      const largeArc = sweep > Math.PI ? 1 : 0;
       const d =
-        ratio >= 0.999
+        sweep >= Math.PI * 1.998
           ? `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} Z`
-          : `M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z`;
-      return <path key={i} d={d} fill={palette[i % palette.length]} stroke="#fff" strokeWidth={1.2} />;
+          : `M ${cx} ${cy} L ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r.toFixed(1)} ${r.toFixed(1)} 0 ${largeArc} 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z`;
+      return (
+        <path
+          key={i}
+          d={d}
+          fill={palette[i % palette.length]}
+          stroke="#FFFFFF"
+          strokeWidth={1.2}
+          style={{ cursor: 'pointer' }}
+          onClick={() => fireSelect(i, v)}
+        />
+      );
     });
 
     return (
       <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
         {slices}
-        {chart.chartType === 'doughnut' && <circle cx={cx} cy={cy} r={24} fill="#ffffff" />}
+        {cType === 'doughnut' && <circle cx={cx} cy={cy} r={24} fill="#FFFFFF" />}
         {cats.slice(0, 5).map((c, i) => (
-          <g key={i} transform={`translate(142, ${22 + i * 22})`}>
+          <g
+            key={i}
+            transform={`translate(142, ${22 + i * 22})`}
+            style={{ cursor: 'pointer' }}
+            onClick={() => fireSelect(i, vals[i] ?? 0)}
+          >
             <rect width={10} height={10} rx={2} fill={palette[i % palette.length]} />
-            <text x={15} y={9} fontSize={10} fill="#334155">
+            <text x={15} y={9} fontSize={10} fill="#31363F">
               {c.slice(0, 8)} ({vals[i] ?? 0})
             </text>
           </g>
@@ -166,34 +216,150 @@ const BuiltinSvgChart: React.FC<{
     );
   }
 
-  if (chart.chartType === 'gauge') {
+  if (cType === 'gauge') {
     const first = vals[0] ?? 0;
     const sum = vals.reduce((a, b) => a + b, 0);
     const pct = Math.min(1, Math.max(0, sum > 0 ? first / sum : 0.72));
     const endAngle = Math.PI + pct * Math.PI;
     const x2 = 130 + 54 * Math.cos(endAngle);
     const y2 = 104 + 54 * Math.sin(endAngle);
+    const nx = 130 + 40 * Math.cos(endAngle);
+    const ny = 104 + 40 * Math.sin(endAngle);
     return (
-      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
-        <path d="M 76 104 A 54 54 0 0 1 184 104" fill="none" stroke="#e2e8f0" strokeWidth={14} strokeLinecap="round" />
+      <svg
+        viewBox="0 0 260 136"
+        style={{ width: '100%', height: '100%', display: 'block', cursor: 'pointer' }}
+        onClick={() => fireSelect(0, first)}
+      >
+        <path d="M 76 104 A 54 54 0 0 1 184 104" fill="none" stroke="#EEEFF1" strokeWidth={14} strokeLinecap="round" />
         <path
           d={`M 76 104 A 54 54 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)}`}
           fill="none"
-          stroke="#2563eb"
+          stroke={primaryColor}
           strokeWidth={14}
           strokeLinecap="round"
         />
-        <text x={130} y={98} textAnchor="middle" fontSize={18} fontWeight={800} fill="#0f172a">
+        <line x1={130} y1={104} x2={nx} y2={ny} stroke="#1B1C1F" strokeWidth={2} />
+        <circle cx={130} cy={104} r={3.5} fill="#1B1C1F" />
+        <text x={130} y={92} textAnchor="middle" fontSize={16} fontWeight={700} fill="#1B1C1F">
           {Math.round(pct * 100)}%
         </text>
-        <text x={130} y={120} textAnchor="middle" fontSize={10} fill="#64748b">
+        <text x={130} y={120} textAnchor="middle" fontSize={10} fill="#7D8698">
           总计: {Math.round(sum * 100) / 100}
         </text>
       </svg>
     );
   }
 
-  if (chart.chartType === 'line' || chart.chartType === 'area') {
+  if (cType === 'funnel') {
+    const count = Math.max(1, vals.length);
+    const stageH = Math.min(24, 108 / count);
+    const centerX = 108;
+    const maxHalfW = 76;
+    return (
+      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
+        {vals.map((v, i) => {
+          const curRatio = Math.max(0.14, Math.max(0, v) / maxVal);
+          const nextVal = i + 1 < vals.length ? vals[i + 1] : v * 0.65;
+          const nextRatio = Math.max(0.1, Math.max(0, nextVal) / maxVal);
+          const topY = 12 + i * (stageH + 2);
+          const botY = topY + stageH;
+          const w1 = curRatio * maxHalfW;
+          const w2 = nextRatio * maxHalfW;
+          const pts = `${(centerX - w1).toFixed(1)},${topY.toFixed(1)} ${(centerX + w1).toFixed(1)},${topY.toFixed(1)} ${(centerX + w2).toFixed(1)},${botY.toFixed(1)} ${(centerX - w2).toFixed(1)},${botY.toFixed(1)}`;
+          return (
+            <g key={i} style={{ cursor: 'pointer' }} onClick={() => fireSelect(i, v)}>
+              <polygon points={pts} fill={palette[i % palette.length]} />
+              <text x={192} y={topY + stageH * 0.68} fontSize={9} fill="#31363F">
+                {(cats[i] ?? '').slice(0, 6)}: {Math.round(v * 10) / 10}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    );
+  }
+
+  if (cType === 'radar') {
+    const count = Math.max(3, vals.length);
+    const cx = 130;
+    const cy = 70;
+    const rMax = 46;
+    const dataPoly = Array.from({ length: count }, (_, i) => {
+      const ang = -Math.PI / 2 + (i / count) * Math.PI * 2;
+      const rad = (Math.max(0, vals[i] ?? 0) / maxVal) * rMax;
+      return `${(cx + rad * Math.cos(ang)).toFixed(1)},${(cy + rad * Math.sin(ang)).toFixed(1)}`;
+    }).join(' ');
+
+    return (
+      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
+        {[0.35, 0.7, 1].map((ratio, rIdx) => {
+          const ringPts = Array.from({ length: count }, (_, i) => {
+            const ang = -Math.PI / 2 + (i / count) * Math.PI * 2;
+            return `${(cx + rMax * ratio * Math.cos(ang)).toFixed(1)},${(cy + rMax * ratio * Math.sin(ang)).toFixed(1)}`;
+          }).join(' ');
+          return <polygon key={rIdx} points={ringPts} fill="none" stroke="#E3E5EA" strokeWidth={0.8} />;
+        })}
+        <polygon points={dataPoly} fill="rgba(44, 83, 241, 0.14)" stroke={primaryColor} strokeWidth={1.8} />
+        {Array.from({ length: count }, (_, i) => {
+          const ang = -Math.PI / 2 + (i / count) * Math.PI * 2;
+          const v = vals[i] ?? 0;
+          const rad = (Math.max(0, v) / maxVal) * rMax;
+          const px = cx + rad * Math.cos(ang);
+          const py = cy + rad * Math.sin(ang);
+          const lx = cx + (rMax + 14) * Math.cos(ang);
+          const ly = cy + (rMax + 11) * Math.sin(ang);
+          return (
+            <g key={i} style={{ cursor: 'pointer' }} onClick={() => fireSelect(i, v)}>
+              <circle cx={px} cy={py} r={2.8} fill={primaryColor} />
+              <text x={lx} y={ly} textAnchor="middle" fontSize={8.5} fill="#4E5565">
+                {(cats[i] ?? `维${i + 1}`).slice(0, 5)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    );
+  }
+
+  if (cType === 'horizontalBar') {
+    const count = Math.max(1, vals.length);
+    const slotH = Math.min(24, 108 / count);
+    const barH = Math.max(6, slotH * 0.62);
+    const ox = 58;
+    const plotW = 172;
+    return (
+      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
+        <line x1={ox} y1={10} x2={ox} y2={124} stroke="#E3E5EA" />
+        {vals.map((v, i) => {
+          const bw = Math.max(2, (Math.max(0, v) / maxVal) * plotW);
+          const by = 14 + i * slotH + (slotH - barH) / 2;
+          const isSelected =
+            chart.activeFilterCategory !== undefined && chart.activeFilterCategory === cats[i];
+          return (
+            <g key={i} style={{ cursor: 'pointer' }} onClick={() => fireSelect(i, v)}>
+              <text x={ox - 4} y={by + barH * 0.78} textAnchor="end" fontSize={9} fill="#4E5565">
+                {(cats[i] ?? '').slice(0, 6)}
+              </text>
+              <rect
+                x={ox}
+                y={by}
+                width={bw}
+                height={barH}
+                rx={2}
+                fill={isSelected ? activePrimaryColor : primaryColor}
+              />
+              <text x={ox + bw + 4} y={by + barH * 0.78} fontSize={8.5} fill="#31363F">
+                {Math.round(v * 10) / 10}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    );
+  }
+
+  if (cType === 'line' || cType === 'area') {
     const plotW = 216;
     const plotH = 88;
     const ox = 30;
@@ -211,13 +377,13 @@ const BuiltinSvgChart: React.FC<{
 
     return (
       <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
-        <line x1={ox} y1={oy + plotH} x2={ox + plotW} y2={oy + plotH} stroke="#cbd5e1" />
-        {chart.chartType === 'area' && areaPath && <path d={areaPath} fill="rgba(37,99,235,0.16)" />}
-        {poly && <polyline fill="none" stroke="#2563eb" strokeWidth={2.2} points={poly} />}
+        <line x1={ox} y1={oy + plotH} x2={ox + plotW} y2={oy + plotH} stroke="#E3E5EA" />
+        {cType === 'area' && areaPath && <path d={areaPath} fill="rgba(44, 83, 241, 0.12)" />}
+        {poly && <polyline fill="none" stroke={primaryColor} strokeWidth={2} points={poly} />}
         {pts.map((p, i) => (
-          <g key={i}>
-            <circle cx={p.x} cy={p.y} r={3.2} fill="#2563eb" />
-            <text x={p.x} y={oy + plotH + 14} textAnchor="middle" fontSize={9} fill="#64748b">
+          <g key={i} style={{ cursor: 'pointer' }} onClick={() => fireSelect(i, p.v)}>
+            <circle cx={p.x} cy={p.y} r={3.2} fill={primaryColor} />
+            <text x={p.x} y={oy + plotH + 14} textAnchor="middle" fontSize={9} fill="#7D8698">
               {(cats[i] ?? '').slice(0, 5)}
             </text>
           </g>
@@ -226,7 +392,105 @@ const BuiltinSvgChart: React.FC<{
     );
   }
 
-  // Default Bar / StackedBar / DualAxis / Funnel
+  if (cType === 'stackedBar') {
+    const plotW = 220;
+    const plotH = 88;
+    const ox = 26;
+    const oy = 18;
+    const count = Math.max(1, cats.length || vals.length);
+    const slotW = plotW / count;
+    const barW = Math.min(28, Math.max(8, slotW * 0.56));
+    const totalsPerCat = Array.from({ length: count }, (_, i) =>
+      data.series.reduce((s, ser) => s + Math.max(0, ser.values[i] ?? 0), 0)
+    );
+    const maxStack = Math.max(1, ...totalsPerCat);
+    return (
+      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
+        <line x1={ox} y1={oy + plotH} x2={ox + plotW} y2={oy + plotH} stroke="#E3E5EA" />
+        {Array.from({ length: count }, (_, i) => {
+          let curBottom = oy + plotH;
+          const bx = ox + i * slotW + (slotW - barW) / 2;
+          return (
+            <g key={i}>
+              {data.series.map((ser, sIdx) => {
+                const sv = Math.max(0, ser.values[i] ?? 0);
+                const sh = (sv / maxStack) * plotH;
+                curBottom -= sh;
+                return (
+                  <rect
+                    key={sIdx}
+                    x={bx}
+                    y={curBottom}
+                    width={barW}
+                    height={Math.max(1, sh)}
+                    fill={palette[sIdx % palette.length]}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => fireSelect(i, sv, ser.name)}
+                  />
+                );
+              })}
+              <text x={bx + barW / 2} y={oy + plotH + 14} textAnchor="middle" fontSize={9} fill="#7D8698">
+                {(cats[i] ?? '').slice(0, 5)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    );
+  }
+
+  if (cType === 'dualAxis') {
+    const plotW = 212;
+    const plotH = 88;
+    const ox = 24;
+    const oy = 18;
+    const count = Math.max(1, vals.length);
+    const slotW = plotW / count;
+    const barW = Math.min(24, Math.max(8, slotW * 0.5));
+    const secSeries = data.series[1] ?? primarySeries;
+    const secVals = secSeries?.values ?? vals;
+    const maxSec = Math.max(1, ...secVals.map((v) => Math.abs(v)));
+    const linePts = secVals
+      .map((v, i) => `${(ox + i * slotW + slotW / 2).toFixed(1)},${(oy + plotH - (Math.max(0, v) / maxSec) * plotH).toFixed(1)}`)
+      .join(' ');
+
+    return (
+      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
+        <line x1={ox} y1={oy + plotH} x2={ox + plotW} y2={oy + plotH} stroke="#E3E5EA" />
+        {vals.map((v, i) => {
+          const bh = Math.max(2, (Math.max(0, v) / maxVal) * plotH);
+          const bx = ox + i * slotW + (slotW - barW) / 2;
+          const by = oy + plotH - bh;
+          return (
+            <g key={i} style={{ cursor: 'pointer' }} onClick={() => fireSelect(i, v)}>
+              <rect x={bx} y={by} width={barW} height={bh} rx={2} fill={primaryColor} />
+              <text x={bx + barW / 2} y={oy + plotH + 14} textAnchor="middle" fontSize={9} fill="#7D8698">
+                {(cats[i] ?? '').slice(0, 5)}
+              </text>
+            </g>
+          );
+        })}
+        {linePts && <polyline fill="none" stroke={secondarySeriesColor} strokeWidth={1.8} points={linePts} />}
+        {secVals.map((v, i) => {
+          const lx = ox + i * slotW + slotW / 2;
+          const ly = oy + plotH - (Math.max(0, v) / maxSec) * plotH;
+          return (
+            <circle
+              key={i}
+              cx={lx}
+              cy={ly}
+              r={3}
+              fill={secondarySeriesColor}
+              style={{ cursor: 'pointer' }}
+              onClick={() => fireSelect(i, v, secSeries?.name)}
+            />
+          );
+        })}
+      </svg>
+    );
+  }
+
+  // Default Bar
   const plotW = 220;
   const plotH = 88;
   const ox = 26;
@@ -237,18 +501,27 @@ const BuiltinSvgChart: React.FC<{
 
   return (
     <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
-      <line x1={ox} y1={oy + plotH} x2={ox + plotW} y2={oy + plotH} stroke="#cbd5e1" />
+      <line x1={ox} y1={oy + plotH} x2={ox + plotW} y2={oy + plotH} stroke="#E3E5EA" />
       {vals.map((v, i) => {
         const bh = Math.max(2, (Math.max(0, v) / maxVal) * plotH);
         const bx = ox + i * slotW + (slotW - barW) / 2;
         const by = oy + plotH - bh;
+        const isSelected =
+          chart.activeFilterCategory !== undefined && chart.activeFilterCategory === cats[i];
         return (
-          <g key={i}>
-            <rect x={bx} y={by} width={barW} height={bh} rx={3} fill={palette[i % palette.length]} />
-            <text x={bx + barW / 2} y={Math.max(11, by - 3)} textAnchor="middle" fontSize={8.5} fill="#334155">
+          <g key={i} style={{ cursor: 'pointer' }} onClick={() => fireSelect(i, v)}>
+            <rect
+              x={bx}
+              y={by}
+              width={barW}
+              height={bh}
+              rx={2}
+              fill={isSelected ? activePrimaryColor : primaryColor}
+            />
+            <text x={bx + barW / 2} y={Math.max(11, by - 3)} textAnchor="middle" fontSize={8.5} fill="#31363F">
               {Math.round(v * 10) / 10}
             </text>
-            <text x={bx + barW / 2} y={oy + plotH + 14} textAnchor="middle" fontSize={9} fill="#64748b">
+            <text x={bx + barW / 2} y={oy + plotH + 14} textAnchor="middle" fontSize={9} fill="#7D8698">
               {(cats[i] ?? '').slice(0, 5)}
             </text>
           </g>
@@ -264,8 +537,9 @@ const FloatingChartCard: React.FC<{
   onMove: (left: number, top: number) => void;
   onRemove: () => void;
   onClearFilter: () => void;
+  onSelectSeriesItem?: (item: IChartItemClickPayload) => void;
   customRenderer?: ISheetIoAdapterRenderFn;
-}> = ({ chart, data, onMove, onRemove, onClearFilter, customRenderer }) => {
+}> = ({ chart, data, onMove, onRemove, onClearFilter, onSelectSeriesItem, customRenderer }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -303,10 +577,10 @@ const FloatingChartCard: React.FC<{
         top: chart.top,
         width: chart.width,
         height: chart.height,
-        background: 'rgba(255,255,255,0.97)',
-        border: '1px solid #93c5fd',
-        borderRadius: 10,
-        boxShadow: '0 8px 24px rgba(15,23,42,0.14)',
+        background: '#FFFFFF',
+        border: '1px solid #E3E5EA',
+        borderRadius: 8,
+        boxShadow: '0 4px 16px rgba(27, 28, 31, 0.08)',
         display: 'flex',
         flexDirection: 'column',
         pointerEvents: 'auto',
@@ -317,21 +591,21 @@ const FloatingChartCard: React.FC<{
       <div
         onMouseDown={handleDragStart}
         style={{
-          padding: '5px 10px',
-          background: 'linear-gradient(90deg, #eff6ff, #f8fafc)',
-          borderBottom: '1px solid #e2e8f0',
+          padding: '6px 10px',
+          background: '#F9FAFB',
+          borderBottom: '1px solid #E3E5EA',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           cursor: 'move',
           fontSize: 11.5,
-          fontWeight: 700,
-          color: '#1e3a8a',
+          fontWeight: 600,
+          color: '#1B1C1F',
         }}
       >
         <span>
-          📊 {chart.title}{' '}
-          <code style={{ fontSize: 10, color: '#64748b', fontWeight: 500 }}>({chart.valueRange})</code>
+          {chart.title}{' '}
+          <code style={{ fontSize: 10, color: '#7D8698', fontWeight: 400 }}>({chart.valueRange})</code>
         </span>
         <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
           {chart.activeFilterCategory && (
@@ -339,16 +613,16 @@ const FloatingChartCard: React.FC<{
               type="button"
               onClick={onClearFilter}
               style={{
-                border: '1px solid #93c5fd',
-                background: '#dbeafe',
-                color: '#1d4ed8',
+                border: '1px solid #D2DAFA',
+                background: '#F3F5FF',
+                color: '#2C53F1',
                 fontSize: 10,
                 borderRadius: 4,
                 padding: '1px 5px',
                 cursor: 'pointer',
               }}
             >
-              筛选:{chart.activeFilterCategory} ✕
+              筛选:{chart.activeFilterCategory} ×
             </button>
           )}
           <button
@@ -358,18 +632,20 @@ const FloatingChartCard: React.FC<{
             style={{
               border: 'none',
               background: 'transparent',
-              color: '#64748b',
+              color: '#7D8698',
               cursor: 'pointer',
-              fontSize: 12,
+              fontSize: 13,
               lineHeight: 1,
             }}
           >
-            ✕
+            ×
           </button>
         </span>
       </div>
       <div ref={hostRef} style={{ flex: 1, minHeight: 0, padding: '4px 6px' }}>
-        {!customRenderer && <BuiltinSvgChart chart={chart} data={data} />}
+        {!customRenderer && (
+          <BuiltinSvgChart chart={chart} data={data} onSelectItem={onSelectSeriesItem} />
+        )}
       </div>
     </div>
   );
@@ -601,8 +877,8 @@ export const SheetRichOverlayHost: React.FC = () => {
       }
     }
     if (vals.length === 0) return null;
-    const color = spark.color || '#2563eb';
-    const negColor = spark.negativeColor || '#ef4444';
+    const color = spark.color || '#2C53F1';
+    const negColor = spark.negativeColor || '#94A3B8';
     const min = Math.min(0, ...vals);
     const max = Math.max(1, ...vals);
     const span = max - min || 1;
@@ -652,7 +928,7 @@ export const SheetRichOverlayHost: React.FC = () => {
       .join(' ');
     return (
       <svg viewBox="0 0 96 24" style={{ width: '92%', height: '78%' }}>
-        <polyline fill="none" stroke={color} strokeWidth={2} points={pts} />
+        <polyline fill="none" stroke={color} strokeWidth={1.6} points={pts} />
       </svg>
     );
   };
@@ -696,7 +972,7 @@ export const SheetRichOverlayHost: React.FC = () => {
               left: overlayState.pageBreakX,
               top: 0,
               bottom: 0,
-              borderLeft: '1.5px dashed #10b981',
+              borderLeft: '1px dashed #94A3B8',
               pointerEvents: 'none',
               zIndex: 8,
             }}
@@ -706,17 +982,17 @@ export const SheetRichOverlayHost: React.FC = () => {
                 position: 'absolute',
                 top: 4,
                 right: 4,
-                background: 'rgba(16,185,129,0.14)',
-                color: '#047857',
-                border: '1px solid rgba(16,185,129,0.4)',
+                background: '#F9FAFB',
+                color: '#4E5565',
+                border: '1px solid #E3E5EA',
                 borderRadius: 4,
                 fontSize: 9.5,
-                fontWeight: 700,
+                fontWeight: 500,
                 padding: '1px 5px',
                 whiteSpace: 'nowrap',
               }}
             >
-              ✂ 打印分页边界
+              打印分页边界
             </span>
           </div>
         )}
@@ -728,17 +1004,17 @@ export const SheetRichOverlayHost: React.FC = () => {
             position: 'absolute',
             top: 8,
             right: 14,
-            background: '#0f172a',
-            color: '#fff',
+            background: '#1B1C1F',
+            color: '#FFFFFF',
             fontSize: 12,
             padding: '6px 12px',
-            borderRadius: 8,
-            boxShadow: '0 6px 18px rgba(0,0,0,0.2)',
+            borderRadius: 6,
+            boxShadow: '0 4px 16px rgba(27, 28, 31, 0.16)',
             pointerEvents: 'auto',
             zIndex: 40,
           }}
         >
-          🔗 {drillToast}
+          {drillToast}
         </div>
       )}
 
@@ -759,7 +1035,7 @@ export const SheetRichOverlayHost: React.FC = () => {
               top: hasOpaqueMedia ? box.top + 1 : box.top,
               width: hasOpaqueMedia ? Math.max(4, box.width - 2) : box.width,
               height: hasOpaqueMedia ? Math.max(4, box.height - 2) : box.height,
-              background: hasOpaqueMedia ? '#ffffff' : undefined,
+              background: hasOpaqueMedia ? '#FFFFFF' : undefined,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -776,31 +1052,31 @@ export const SheetRichOverlayHost: React.FC = () => {
                 >
                   {diag.type === 'double' || diagParts.length >= 3 ? (
                     <>
-                      <line x1="0" y1="0" x2="100" y2="55" stroke="#64748b" strokeWidth="1.4" />
-                      <line x1="0" y1="0" x2="55" y2="100" stroke="#64748b" strokeWidth="1.4" />
+                      <line x1="0" y1="0" x2="100" y2="55" stroke="#7D8698" strokeWidth="1.2" />
+                      <line x1="0" y1="0" x2="55" y2="100" stroke="#7D8698" strokeWidth="1.2" />
                     </>
                   ) : (
-                    <line x1="0" y1="0" x2="100" y2="100" stroke="#64748b" strokeWidth="1.4" />
+                    <line x1="0" y1="0" x2="100" y2="100" stroke="#7D8698" strokeWidth="1.2" />
                   )}
                 </svg>
                 {diag.type === 'double' || diagParts.length >= 3 ? (
                   <>
-                    <span style={{ position: 'absolute', top: 2, right: 4, fontSize: 10.5, fontWeight: 600, color: '#1e293b' }}>
+                    <span style={{ position: 'absolute', top: 2, right: 4, fontSize: 10.5, fontWeight: 600, color: '#1B1C1F' }}>
                       {diagParts[2] ?? ''}
                     </span>
-                    <span style={{ position: 'absolute', bottom: 2, right: 4, fontSize: 10, fontWeight: 600, color: '#334155' }}>
+                    <span style={{ position: 'absolute', bottom: 2, right: 4, fontSize: 10, fontWeight: 600, color: '#31363F' }}>
                       {diagParts[1] ?? ''}
                     </span>
-                    <span style={{ position: 'absolute', bottom: 2, left: 4, fontSize: 10.5, fontWeight: 600, color: '#1e293b' }}>
+                    <span style={{ position: 'absolute', bottom: 2, left: 4, fontSize: 10.5, fontWeight: 600, color: '#1B1C1F' }}>
                       {diagParts[0] ?? ''}
                     </span>
                   </>
                 ) : (
                   <>
-                    <span style={{ position: 'absolute', top: 2, right: 5, fontSize: 11, fontWeight: 600, color: '#1e293b' }}>
+                    <span style={{ position: 'absolute', top: 2, right: 5, fontSize: 11, fontWeight: 600, color: '#1B1C1F' }}>
                       {diagParts[1] ?? ''}
                     </span>
-                    <span style={{ position: 'absolute', bottom: 2, left: 5, fontSize: 11, fontWeight: 600, color: '#1e293b' }}>
+                    <span style={{ position: 'absolute', bottom: 2, left: 5, fontSize: 11, fontWeight: 600, color: '#1B1C1F' }}>
                       {diagParts[0] ?? ''}
                     </span>
                   </>
@@ -879,16 +1155,16 @@ export const SheetRichOverlayHost: React.FC = () => {
                   position: 'absolute',
                   right: 2,
                   top: 2,
-                  border: '1px solid #7dd3fc',
-                  background: 'rgba(224,242,254,0.92)',
-                  color: '#0369a1',
+                  border: '1px solid #D2DAFA',
+                  background: '#F3F5FF',
+                  color: '#2C53F1',
                   borderRadius: 4,
                   fontSize: 10,
                   lineHeight: 1,
                   padding: '2px 4px',
                   cursor: 'pointer',
                   pointerEvents: 'auto',
-                  fontWeight: 700,
+                  fontWeight: 600,
                 }}
               >
                 ↗
@@ -923,6 +1199,50 @@ export const SheetRichOverlayHost: React.FC = () => {
               activeFilterCategory: undefined,
             })
           }
+          onSelectSeriesItem={(item) => {
+            const nextFilter =
+              ch.activeFilterCategory === item.category ? undefined : item.category;
+            // Apply in-page filter linkage to sibling charts on the same sheet (or target chart)
+            const siblingCharts = charts.filter((other) => other.id !== ch.id);
+            if (siblingCharts.length > 0) {
+              for (const sib of siblingCharts) {
+                templateService.addOrUpdateChart(unitId, {
+                  ...sib,
+                  activeFilterCategory: nextFilter,
+                });
+              }
+            } else {
+              templateService.addOrUpdateChart(unitId, {
+                ...ch,
+                activeFilterCategory: nextFilter,
+              });
+            }
+
+            ioService.triggerDrillDown({
+              unitId,
+              sheetId,
+              row: item.index,
+              col: 0,
+              cellRef: ch.categoryRange,
+              cellValue: item.category,
+              config: ch.drillDown ?? {
+                mode: 'chart',
+                target: ch.id,
+                paramName: 'category',
+              },
+              rowValues: {
+                category: item.category,
+                seriesName: item.seriesName,
+                value: item.value,
+              },
+            });
+            setDrillToast(
+              nextFilter
+                ? `图表联动筛选：${item.category}（${item.seriesName}: ${item.value}）`
+                : `已取消图表筛选`
+            );
+            setTimeout(() => setDrillToast(null), 2600);
+          }}
         />
       ))}
     </div>

@@ -1,8 +1,13 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { Injector } from '@univerjs/core';
-import { describe, expect, it } from 'vitest';
-import { DocsUIFeatureService, IDocsUIFeatureService, resolveDocsUIFeatures } from '../index';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { ICommandService, Injector } from '@univerjs/core';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  DocsUIFeatureService,
+  IDocsUIFeatureService,
+  QuickInsertDocSdtOperation,
+  resolveDocsUIFeatures,
+} from '../index';
 
 describe('@yudao/univer-docs-ui multi-instance isolation & bundle hygiene', () => {
   it('isolates modalOpen$, modalTab$, and features$ across multiple DI instances', () => {
@@ -41,5 +46,32 @@ describe('@yudao/univer-docs-ui multi-instance isolation & bundle hygiene', () =
       const facadeCode = readFileSync(docsFacadeCjs, 'utf8');
       expect(facadeCode).not.toContain('createIdentifier(');
     }
+  });
+
+  it('supports QuickInsertDocSdtOperation dateRange and keeps all UI views free of decorative emojis', () => {
+    const syncExecuteCommand = vi.fn(() => true);
+    const injector = new Injector([
+      [ICommandService, { useValue: { syncExecuteCommand } as unknown as ICommandService }],
+    ]);
+    const ok = injector.invoke(QuickInsertDocSdtOperation.handler, { kind: 'dateRange' });
+    expect(ok).toBe(true);
+    expect(syncExecuteCommand).toHaveBeenCalledWith(
+      'yudao-docs.command.insert-sdt',
+      expect.objectContaining({
+        spec: expect.objectContaining({ kind: 'dateRange' }),
+      })
+    );
+
+    const viewsRoot = resolve(__dirname, '../views');
+    const walkFiles = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((ent) =>
+        ent.isDirectory() ? walkFiles(join(dir, ent.name)) : [join(dir, ent.name)]
+      );
+    for (const file of walkFiles(viewsRoot)) {
+      if (!file.endsWith('.tsx') && !file.endsWith('.ts')) continue;
+      const src = readFileSync(file, 'utf8');
+      expect(/\p{Extended_Pictographic}/u.test(src)).toBe(false);
+    }
+    injector.dispose();
   });
 });

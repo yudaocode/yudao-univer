@@ -8,10 +8,14 @@ import { DocSelectionManagerService, RichTextEditingMutation } from '@univerjs/d
 import { ISidebarService, useDependency, useObservable } from '@univerjs/ui';
 import {
   extractDocCatalog,
+  getDocumentStats,
   type IDocCatalogItem,
   type IDocDatasetField,
   type IDocResolvedSdtControl,
   IDocSdtService,
+  InsertDocCodeBlockCommand,
+  InsertDocMedicalFormulaCommand,
+  InsertDocQrOrBarcodeBlockCommand,
   InsertDocSdtCommand,
   listDocSdtControls,
 } from '@yudao/univer-docs';
@@ -25,16 +29,17 @@ import {
 import { IDocsUIFeatureService } from '../../services/docs-ui-feature.service';
 
 const KIND_BADGE: Record<string, string> = {
-  text: 'T 文本',
-  richText: 'T 富文本',
-  date: '📅 日期',
-  dropDownList: '▾ 下拉',
-  comboBox: '▾ 组合',
-  checkbox: '☑ 复选',
-  radio: '◉ 单选组',
-  multiSelect: '☑ 多选',
-  number: '＃ 数值',
-  repeatingSection: '↻ 列表',
+  text: '文本',
+  richText: '富文本',
+  date: '日期',
+  dateRange: '日期区间',
+  dropDownList: '下拉',
+  comboBox: '组合',
+  checkbox: '复选框',
+  radio: '单选组',
+  multiSelect: '多选',
+  number: '数值',
+  repeatingSection: '明细列表',
 };
 
 export const DocLeftSidebar: React.FC = () => {
@@ -84,8 +89,11 @@ export const DocLeftSidebar: React.FC = () => {
   void rev;
   void metaVersion;
 
-  const controls: IDocResolvedSdtControl[] = listDocSdtControls(unit.getSnapshot());
-  const catalogItems: IDocCatalogItem[] = extractDocCatalog(unit.getSnapshot());
+  const liveSnapshot = unit.getSnapshot();
+  const controls: IDocResolvedSdtControl[] = listDocSdtControls(liveSnapshot);
+  const catalogItems: IDocCatalogItem[] = extractDocCatalog(liveSnapshot);
+  const docStats = getDocumentStats(liveSnapshot);
+  const completionPct = Math.round(docStats.completionRate * 100);
   const metadata = sdtService.getTemplateMetadata(unit.getUnitId());
   const datasets = metadata.datasets ?? [];
 
@@ -156,7 +164,7 @@ export const DocLeftSidebar: React.FC = () => {
             className={`yudao-doc-left-tab ${tab === 'controls' ? 'is-active' : ''}`}
             onClick={() => setTab('controls')}
           >
-            🧩 结构化控件 ({controls.length})
+            结构化控件 ({controls.length})
           </button>
         )}
         {features.datasetBinding && (
@@ -165,7 +173,7 @@ export const DocLeftSidebar: React.FC = () => {
             className={`yudao-doc-left-tab ${tab === 'datasets' ? 'is-active' : ''}`}
             onClick={() => setTab('datasets')}
           >
-            🗂 数据集
+            数据集
           </button>
         )}
         <button
@@ -173,17 +181,55 @@ export const DocLeftSidebar: React.FC = () => {
           className={`yudao-doc-left-tab ${tab === 'toc' ? 'is-active' : ''}`}
           onClick={() => setTab('toc')}
         >
-          📑 大纲 ({catalogItems.length})
+          大纲 ({catalogItems.length})
         </button>
+      </div>
+
+      <div
+        style={{
+          padding: '6px 10px',
+          background: '#f9fafb',
+          borderBottom: '1px solid #e3e5ea',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+          fontSize: 11,
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#4e5565' }}>
+          <span style={{ fontWeight: 500 }}>字数：{docStats.wordCount} ({docStats.charCount} 字符)</span>
+          <span
+            style={{
+              fontWeight: 600,
+              color: '#2c53f1',
+              background: '#f3f5ff',
+              padding: '1px 6px',
+              borderRadius: 999,
+              fontSize: 10,
+            }}
+          >
+            必填 {docStats.sdtFilledRequiredCount}/{docStats.sdtRequiredCount} ({completionPct}%)
+          </span>
+        </div>
+        <div style={{ height: 3, borderRadius: 999, background: '#eeeff1', overflow: 'hidden' }}>
+          <div
+            style={{
+              width: `${completionPct}%`,
+              height: '100%',
+              background: '#2c53f1',
+              transition: 'width 0.2s ease',
+            }}
+          />
+        </div>
       </div>
 
       {tab === 'toc' ? (
         <div className="yudao-doc-left-body">
-          <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>
+          <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600 }}>
             文档章节大纲（点击定位章节，对标 Canvas-Editor TOC）：
           </div>
           {catalogItems.length === 0 ? (
-            <div style={{ fontSize: 12, color: '#94a3b8', textAlign: 'center', padding: '24px 8px' }}>
+            <div style={{ fontSize: 12, color: '#7d8698', textAlign: 'center', padding: '24px 8px' }}>
               未检测到标题或「一、 / 第一条 / 1.1」章节结构。
             </div>
           ) : (
@@ -203,9 +249,9 @@ export const DocLeftSidebar: React.FC = () => {
                       fontSize: 9.5,
                       padding: '1px 4px',
                       borderRadius: 3,
-                      background: item.level === 1 ? '#dbeafe' : '#f1f5f9',
-                      color: item.level === 1 ? '#1d4ed8' : '#475569',
-                      fontWeight: 700,
+                      background: item.level === 1 ? '#f3f5ff' : '#eeeff1',
+                      color: item.level === 1 ? '#2c53f1' : '#4e5565',
+                      fontWeight: 600,
                     }}
                   >
                     H{item.level}
@@ -213,8 +259,8 @@ export const DocLeftSidebar: React.FC = () => {
                   <span
                     style={{
                       fontSize: item.level === 1 ? 12 : 11.5,
-                      fontWeight: item.level === 1 ? 700 : 500,
-                      color: '#0f172a',
+                      fontWeight: item.level === 1 ? 600 : 500,
+                      color: item.level === 1 ? '#1b1c1f' : '#31363f',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -229,7 +275,7 @@ export const DocLeftSidebar: React.FC = () => {
         </div>
       ) : tab === 'controls' && features.sdtControls ? (
         <div className="yudao-doc-left-body">
-          <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>光标处快速插入控件：</div>
+          <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600 }}>光标处快速插入控件：</div>
           <div className="yudao-doc-quick-grid">
             <button
               type="button"
@@ -276,7 +322,7 @@ export const DocLeftSidebar: React.FC = () => {
                 commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, { kind: 'radio' })
               }
             >
-              + 单选组 (◉)
+              + 单选组
             </button>
             <button
               type="button"
@@ -294,16 +340,130 @@ export const DocLeftSidebar: React.FC = () => {
                 commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, { kind: 'number' })
               }
             >
-              + 数值域 (＃)
+              + 数值域
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, { kind: 'dateRange' })
+              }
+            >
+              + 起止日期区间
             </button>
           </div>
 
-          <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600, marginTop: 4 }}>
+          <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600, marginTop: 4 }}>
+            专科公式 / 代码块 / 条码插入：
+          </div>
+          <div className="yudao-doc-quick-grid">
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocMedicalFormulaCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    kind: 'dentalQuadrant',
+                    upperLeft: '87',
+                    upperRight: '6',
+                    lowerLeft: '5',
+                    lowerRight: '4',
+                  },
+                })
+              }
+            >
+              + 牙位十字图
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocMedicalFormulaCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    kind: 'menstrualHistory',
+                    menarcheAge: 14,
+                    durationDays: '5-6',
+                    cycleDays: '28-30',
+                    lastPeriodOrMenopause: '2026-11-15',
+                  },
+                })
+              }
+            >
+              + 月经史公式
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocMedicalFormulaCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    kind: 'mathFraction',
+                    prefix: 'BMI =',
+                    numerator: 'W',
+                    denominator: 'H²',
+                  },
+                })
+              }
+            >
+              + 医学/数学分式
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocCodeBlockCommand.id, {
+                  unitId: unit.getUnitId(),
+                  language: 'ts',
+                  code: "const verifySeal = (id: string) => id.startsWith('HT-');",
+                })
+              }
+            >
+              + 语法代码块
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocQrOrBarcodeBlockCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    kind: 'qrcode',
+                    bindingPath: 'contractNo',
+                    value: 'HT-2026-0001',
+                    label: '扫码核验',
+                  },
+                })
+              }
+            >
+              + 防伪二维码
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocQrOrBarcodeBlockCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    kind: 'barcode',
+                    bindingPath: 'contractNo',
+                    value: 'HT-2026-0001',
+                  },
+                })
+              }
+            >
+              + Code128 条码
+            </button>
+          </div>
+
+          <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600, marginTop: 4 }}>
             文档内控件大纲（点击定位）：
           </div>
 
           {controls.length === 0 ? (
-            <div style={{ fontSize: 12, color: '#94a3b8', textAlign: 'center', padding: '24px 8px' }}>
+            <div style={{ fontSize: 12, color: '#7d8698', textAlign: 'center', padding: '24px 8px' }}>
               暂无结构化控件，点击上方按钮或切换至「数据集」插入。
             </div>
           ) : (
@@ -314,17 +474,18 @@ export const DocLeftSidebar: React.FC = () => {
                 onClick={() => handleFocusControl(ctrl)}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
-                  <span style={{ fontWeight: 600, fontSize: 12 }}>
+                  <span style={{ fontWeight: 600, fontSize: 12, color: '#1b1c1f' }}>
                     {ctrl.alias}
-                    {ctrl.required && <span style={{ color: '#ef4444', marginLeft: 2 }}>*</span>}
+                    {ctrl.required && <span style={{ color: '#d93025', marginLeft: 2 }}>*</span>}
                   </span>
                   <span
                     style={{
                       fontSize: 10,
                       padding: '1px 5px',
                       borderRadius: 4,
-                      background: '#f1f5f9',
-                      color: '#475569',
+                      background: '#eeeff1',
+                      color: '#4e5565',
+                      fontWeight: 500,
                     }}
                   >
                     {KIND_BADGE[ctrl.kind] || ctrl.kind}
@@ -333,7 +494,7 @@ export const DocLeftSidebar: React.FC = () => {
                 <div
                   style={{
                     fontSize: 11,
-                    color: ctrl.showingPlaceholder ? '#94a3b8' : '#0f172a',
+                    color: ctrl.showingPlaceholder ? '#7d8698' : '#31363f',
                     marginTop: 4,
                     whiteSpace: 'nowrap',
                     overflow: 'hidden',
@@ -342,11 +503,32 @@ export const DocLeftSidebar: React.FC = () => {
                 >
                   {ctrl.displayText}
                 </div>
-                <div style={{ display: 'flex', gap: 6, marginTop: 4, fontSize: 10, color: '#64748b', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: 6, marginTop: 4, fontSize: 10, color: '#7d8698', flexWrap: 'wrap' }}>
                   <span>#{ctrl.tag}</span>
-                  {ctrl.lock !== 'unlocked' && <span>🛡 {ctrl.lock}</span>}
-                  {ctrl.bindingPath && <span style={{ color: '#059669' }}>⚡ {ctrl.bindingPath}</span>}
-                  {ctrl.computedExpr && <span style={{ color: '#2563eb' }}>∑ {ctrl.computedExpr}</span>}
+                  {ctrl.lock !== 'unlocked' && <span>锁定: {ctrl.lock}</span>}
+                  {ctrl.bindingPath && (
+                    <span
+                      style={{
+                        color: '#4e5565',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      绑定: {ctrl.bindingPath}
+                    </span>
+                  )}
+                  {ctrl.computedExpr && (
+                    <span
+                      style={{
+                        color: '#2c53f1',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      公式: {ctrl.computedExpr}
+                    </span>
+                  )}
+                  {ctrl.editableRoles?.length ? (
+                    <span style={{ color: '#4e5565' }}>角色: {ctrl.editableRoles.join('/')}</span>
+                  ) : null}
                 </div>
               </div>
             ))
@@ -356,13 +538,13 @@ export const DocLeftSidebar: React.FC = () => {
         <div className="yudao-doc-left-body">
           <button
             type="button"
-            className="yudao-doc-mini-btn is-primary"
+            className="yudao-doc-mini-btn is-soft-primary"
             onClick={() => commandService.syncExecuteCommand(FillDocSampleDatasetOperation.id)}
           >
-            ⚡ 一键填充示例业务数据
+            一键填充示例业务数据
           </button>
 
-          <div style={{ fontSize: 11, color: '#64748b', lineHeight: 1.5 }}>
+          <div style={{ fontSize: 11, color: '#4e5565', lineHeight: 1.5 }}>
             点击下方字段，即可在当前 Word 光标位置插入已绑定数据路径的结构化控件：
           </div>
 
@@ -384,7 +566,15 @@ export const DocLeftSidebar: React.FC = () => {
                     onClick={() => handleInsertBoundField(field)}
                   >
                     <span>{field.label}</span>
-                    <code style={{ fontSize: 10, color: '#059669' }}>{field.key}</code>
+                    <code
+                      style={{
+                        fontSize: 10,
+                        color: '#4e5565',
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                    >
+                      {field.key}
+                    </code>
                   </button>
                 ))}
               </div>

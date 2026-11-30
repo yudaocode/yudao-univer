@@ -37,7 +37,15 @@ test.describe('PDFs Suite E2E — Millimeter Ticket, Form Mode, Dual-Target IO &
       const acroBytes: Uint8Array = await pdf.exportInteractiveFormPdf();
       const acroHeader = new TextDecoder().decode(acroBytes.slice(0, 5));
 
-      // 5. Test v1.6.202 AI template generation
+      // 5. Test v1.6.202/v1.6.203 AI template generation, Calibration Grid, and SHA-256 Tamper-Evident Audit Seal
+      const signed = await pdf.exportSignedPdf({
+        signer: '芋道电子签章中心',
+        organization: '芋道开源社区',
+        reason: 'E2E 出库单防伪核验',
+      });
+      const verified = await pdf.verifySignedPdf(signed.pdfBytes);
+      const gridPdf: Uint8Array = await pdf.exportCalibrationGridPdf();
+
       const aiSnap = await pdf.generateTemplateByAi(
         '生成 240×140mm 三联采购出库套打模板，含 DataMatrix 追溯码'
       );
@@ -50,6 +58,8 @@ test.describe('PDFs Suite E2E — Millimeter Ticket, Form Mode, Dual-Target IO &
         browserByteLength: browserBytes.byteLength,
         acroHeader,
         acroBytesLen: acroBytes.byteLength,
+        signedValid: Boolean(verified.signed && verified.validSignatureStructure),
+        gridByteLength: gridPdf.byteLength,
         aiPageCount: aiSnap?.document?.pageOrder?.length ?? 0,
       };
     });
@@ -61,6 +71,8 @@ test.describe('PDFs Suite E2E — Millimeter Ticket, Form Mode, Dual-Target IO &
     expect(result.browserByteLength).toBeGreaterThan(500);
     expect(result.acroHeader).toBe('%PDF-');
     expect(result.acroBytesLen).toBeGreaterThan(200);
+    expect(result.signedValid).toBe(true);
+    expect(result.gridByteLength).toBeGreaterThan(300);
     expect(result.aiPageCount).toBeGreaterThanOrEqual(1);
     expect(errors).toEqual([]);
   });

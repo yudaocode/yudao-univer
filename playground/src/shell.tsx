@@ -144,86 +144,110 @@ const WorkbenchShell: React.FC = () => {
   }, []);
 
   const tabStyle = (active: boolean): React.CSSProperties => ({
-    border: active ? '1px solid #274fee' : '1px solid #334155',
-    background: active ? '#274fee' : '#1e293b',
-    color: '#ffffff',
-    padding: '5px 9px',
-    borderRadius: 6,
-    fontSize: 11.5,
+    border: 'none',
+    background: active ? '#e9edff' : 'transparent',
+    color: active ? '#2c53f1' : '#4e5565',
+    padding: '5px 10px',
+    borderRadius: 5,
+    fontSize: 12,
     fontWeight: active ? 600 : 400,
     cursor: 'pointer',
     whiteSpace: 'nowrap',
+    transition: 'background 0.14s ease, color 0.14s ease',
   });
 
   const isPdfTab = tab === 'pdfs-pure' || tab === 'pdfs-report';
   const isDocTab = tab === 'docs-pure' || tab === 'docs-contract';
   const isSheetTab = tab === 'sheets-pure' || tab === 'sheets-report';
 
+  const groupPillStyle: React.CSSProperties = {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    background: '#f9fafb',
+    border: '1px solid #e3e5ea',
+    padding: '3px 9px',
+    borderRadius: 6,
+    fontSize: 11.5,
+    color: '#31363f',
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', width: '100vw', height: '100vh', background: '#0f172a' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', width: '100vw', height: '100vh', background: '#f9fafb' }}>
       <div
         style={{
-          minHeight: 46,
-          padding: '6px 12px',
-          background: '#0f172a',
-          borderBottom: '1px solid #1e293b',
+          minHeight: 42,
+          padding: '4px 12px',
+          background: '#ffffff',
+          borderBottom: '1px solid #e3e5ea',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 8,
           flexWrap: 'wrap',
-          color: '#f8fafc',
+          color: '#1b1c1f',
           flexShrink: 0,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-          <span style={{ fontWeight: 700, fontSize: 13, color: '#60a5fa', marginRight: 4 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span
+            style={{
+              fontWeight: 600,
+              fontSize: 12.5,
+              color: '#1b1c1f',
+              paddingRight: 8,
+              marginRight: 2,
+              borderRight: '1px solid #e3e5ea',
+              letterSpacing: '-0.01em',
+            }}
+          >
             yudao-univer
           </span>
-          <button type="button" style={tabStyle(tab === 'pdfs-pure')} onClick={() => selectSuiteTab('pdfs-pure')}>
-            PDFs·纯净态
-          </button>
-          <button type="button" style={tabStyle(tab === 'pdfs-report')} onClick={() => selectSuiteTab('pdfs-report')}>
-            PDFs·套打态
-          </button>
-          <button type="button" style={tabStyle(tab === 'docs-pure')} onClick={() => selectSuiteTab('docs-pure')}>
-            Docs·纯净态
-          </button>
-          <button
-            type="button"
-            style={tabStyle(tab === 'docs-contract')}
-            onClick={() => selectSuiteTab('docs-contract')}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 2,
+              background: '#f9fafb',
+              border: '1px solid #e3e5ea',
+              padding: 2,
+              borderRadius: 6,
+            }}
           >
-            Docs·合同态
-          </button>
-          <button type="button" style={tabStyle(tab === 'sheets-pure')} onClick={() => selectSuiteTab('sheets-pure')}>
-            Sheets·纯净态
-          </button>
-          <button
-            type="button"
-            style={tabStyle(tab === 'sheets-report')}
-            onClick={() => selectSuiteTab('sheets-report')}
-          >
-            Sheets·报表态
-          </button>
+            <button type="button" style={tabStyle(tab === 'pdfs-pure')} onClick={() => selectSuiteTab('pdfs-pure')}>
+              PDFs·纯净态
+            </button>
+            <button type="button" style={tabStyle(tab === 'pdfs-report')} onClick={() => selectSuiteTab('pdfs-report')}>
+              PDFs·套打态
+            </button>
+            <button type="button" style={tabStyle(tab === 'docs-pure')} onClick={() => selectSuiteTab('docs-pure')}>
+              Docs·纯净态
+            </button>
+            <button
+              type="button"
+              style={tabStyle(tab === 'docs-contract')}
+              onClick={() => selectSuiteTab('docs-contract')}
+            >
+              Docs·合同态
+            </button>
+            <button type="button" style={tabStyle(tab === 'sheets-pure')} onClick={() => selectSuiteTab('sheets-pure')}>
+              Sheets·纯净态
+            </button>
+            <button
+              type="button"
+              style={tabStyle(tab === 'sheets-report')}
+              onClick={() => selectSuiteTab('sheets-report')}
+            >
+              Sheets·报表态
+            </button>
+          </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           {isPdfTab && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                background: '#1e293b',
-                border: '1px solid #334155',
-                padding: '4px 9px',
-                borderRadius: 6,
-                fontSize: 11.5,
-              }}
-            >
-              <span style={{ color: '#94a3b8', fontWeight: 600 }}>按需特性:</span>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+            <div style={groupPillStyle}>
+              <span style={{ color: '#7d8698', fontWeight: 500 }}>按需特性:</span>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', accentColor: '#2c53f1' }}>
                 <input
                   type="checkbox"
                   checked={pdfDatasetBinding}
@@ -231,7 +255,7 @@ const WorkbenchShell: React.FC = () => {
                 />
                 <span>数据集</span>
               </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', accentColor: '#2c53f1' }}>
                 <input
                   type="checkbox"
                   checked={pdfReportWidgets}
@@ -239,7 +263,7 @@ const WorkbenchShell: React.FC = () => {
                 />
                 <span>条码/动态表</span>
               </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', accentColor: '#2c53f1' }}>
                 <input
                   type="checkbox"
                   checked={pdfBaseOverlay}
@@ -251,20 +275,9 @@ const WorkbenchShell: React.FC = () => {
           )}
 
           {isDocTab && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                background: '#1e293b',
-                border: '1px solid #334155',
-                padding: '4px 9px',
-                borderRadius: 6,
-                fontSize: 11.5,
-              }}
-            >
-              <span style={{ color: '#94a3b8', fontWeight: 600 }}>按需特性:</span>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+            <div style={groupPillStyle}>
+              <span style={{ color: '#7d8698', fontWeight: 500 }}>按需特性:</span>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', accentColor: '#2c53f1' }}>
                 <input
                   type="checkbox"
                   checked={docSdtControls}
@@ -272,7 +285,7 @@ const WorkbenchShell: React.FC = () => {
                 />
                 <span>结构化控件(SDT)</span>
               </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', accentColor: '#2c53f1' }}>
                 <input
                   type="checkbox"
                   checked={docDatasetBinding}
@@ -284,20 +297,9 @@ const WorkbenchShell: React.FC = () => {
           )}
 
           {isSheetTab && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                background: '#1e293b',
-                border: '1px solid #334155',
-                padding: '4px 9px',
-                borderRadius: 6,
-                fontSize: 11.5,
-              }}
-            >
-              <span style={{ color: '#94a3b8', fontWeight: 600 }}>按需特性:</span>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+            <div style={groupPillStyle}>
+              <span style={{ color: '#7d8698', fontWeight: 500 }}>按需特性:</span>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', accentColor: '#2c53f1' }}>
                 <input
                   type="checkbox"
                   checked={sheetDatasetBinding}
@@ -305,7 +307,7 @@ const WorkbenchShell: React.FC = () => {
                 />
                 <span>数据集列表展开</span>
               </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', accentColor: '#2c53f1' }}>
                 <input
                   type="checkbox"
                   checked={sheetPrintTemplate}
@@ -316,19 +318,8 @@ const WorkbenchShell: React.FC = () => {
             </div>
           )}
 
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              background: '#1e293b',
-              border: '1px solid #334155',
-              padding: '4px 9px',
-              borderRadius: 6,
-              fontSize: 11.5,
-            }}
-          >
-            <span style={{ color: '#94a3b8', fontWeight: 600 }}>IO 钩子:</span>
+          <div style={groupPillStyle}>
+            <span style={{ color: '#7d8698', fontWeight: 500 }}>IO 钩子:</span>
             <select
               value={ioMode}
               onChange={(e) => {
@@ -337,12 +328,13 @@ const WorkbenchShell: React.FC = () => {
                 if (next === 'frontend') setLastIoLog('');
               }}
               style={{
-                background: '#0f172a',
-                color: '#f8fafc',
-                border: '1px solid #475569',
+                background: '#ffffff',
+                color: '#31363f',
+                border: '1px solid #e3e5ea',
                 borderRadius: 4,
                 padding: '2px 6px',
                 fontSize: 11.5,
+                outline: 'none',
               }}
             >
               <option value="frontend">纯前端引擎 (默认)</option>
@@ -355,21 +347,21 @@ const WorkbenchShell: React.FC = () => {
       {lastIoLog && (
         <div
           style={{
-            background: '#064e3b',
-            color: '#a7f3d0',
+            background: '#f3f5ff',
+            color: '#2c53f1',
             padding: '4px 14px',
             fontSize: 11.5,
-            borderBottom: '1px solid #047857',
+            borderBottom: '1px solid #d2dafa',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
           }}
         >
-          <span>🔌 {lastIoLog}</span>
+          <span>[IO] {lastIoLog}</span>
           <button
             type="button"
             onClick={() => setLastIoLog('')}
-            style={{ background: 'transparent', border: 'none', color: '#a7f3d0', cursor: 'pointer', fontSize: 11 }}
+            style={{ background: 'transparent', border: 'none', color: '#4e5565', cursor: 'pointer', fontSize: 11 }}
           >
             清除日志
           </button>

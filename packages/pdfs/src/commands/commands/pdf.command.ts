@@ -18,6 +18,7 @@ import {
   type IPdfSourceDocumentRef,
   type IPdfUnitData,
   PdfElementType,
+  resolvePolygonNormalizedPoints,
 } from '../../types/pdf-data';
 import {
   AddPdfElementMutation,
@@ -76,6 +77,10 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         required: partial?.required,
         autoFitFontSize: (partial as any)?.autoFitFontSize,
         minFontSize: (partial as any)?.minFontSize,
+        ...((partial as any)?.richSpans ? { richSpans: (partial as any).richSpans } : {}),
+        ...((partial as any)?.columns ? { columns: (partial as any).columns } : {}),
+        ...((partial as any)?.columnGapPt !== undefined ? { columnGapPt: (partial as any).columnGapPt } : {}),
+        ...((partial as any)?.requiredVariables ? { requiredVariables: (partial as any).requiredVariables } : {}),
         transform: baseTransform,
         style: {
           fontFamily: 'Inter, PingFang SC, Microsoft YaHei, sans-serif',
@@ -119,11 +124,26 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         borderColor: (partial as any)?.borderColor ?? '#d0d7de',
         borderWidth: (partial as any)?.borderWidth ?? 1,
         stripedColor: (partial as any)?.stripedColor ?? '#f8fafc',
+        ...((partial as any)?.zebraStripeColor !== undefined
+          ? { zebraStripeColor: (partial as any).zebraStripeColor }
+          : {}),
+        ...((partial as any)?.showPageSubtotal !== undefined
+          ? { showPageSubtotal: (partial as any).showPageSubtotal }
+          : {}),
+        ...((partial as any)?.pageSubtotalLabel !== undefined
+          ? { pageSubtotalLabel: (partial as any).pageSubtotalLabel }
+          : {}),
+        ...((partial as any)?.showGrandTotal !== undefined
+          ? { showGrandTotal: (partial as any).showGrandTotal }
+          : {}),
+        ...((partial as any)?.grandTotalLabel !== undefined
+          ? { grandTotalLabel: (partial as any).grandTotalLabel }
+          : {}),
         columns: (partial as any)?.columns ?? [
           { id: 'col-1', header: '商品名称', field: 'name', widthRatio: 3, align: 'left' },
           { id: 'col-2', header: '规格', field: 'spec', widthRatio: 2, align: 'center' },
-          { id: 'col-3', header: '数量', field: 'qty', widthRatio: 1, align: 'right' },
-          { id: 'col-4', header: '金额', field: 'amount', widthRatio: 2, align: 'right' },
+          { id: 'col-3', header: '数量', field: 'qty', widthRatio: 1, align: 'right', summaryType: 'sum' },
+          { id: 'col-4', header: '金额', field: 'amount', widthRatio: 2, align: 'right', format: 'currency', summaryType: 'sum' },
         ],
         rows: (partial as any)?.rows ?? [
           ['企业级云主机 Pro', '8C16G', '2', '¥3,600.00'],
@@ -298,6 +318,61 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
           height: partial?.transform?.height ?? 26,
         },
       };
+    case PdfElementType.LINE:
+      return {
+        id,
+        type: PdfElementType.LINE,
+        name: partial?.name ?? '箭头/矢量线',
+        strokeColor: (partial as any)?.strokeColor ?? '#2563eb',
+        strokeWidth: (partial as any)?.strokeWidth ?? 1.5,
+        startArrow: Boolean((partial as any)?.startArrow ?? false),
+        endArrow: Boolean((partial as any)?.endArrow ?? true),
+        ...((partial as any)?.dashArray ? { dashArray: (partial as any).dashArray } : {}),
+        transform: {
+          ...baseTransform,
+          width: partial?.transform?.width ?? 160,
+          height: partial?.transform?.height ?? 14,
+        },
+      };
+    case PdfElementType.ELLIPSE:
+      return {
+        id,
+        type: PdfElementType.ELLIPSE,
+        name: partial?.name ?? '椭圆',
+        fillColor: (partial as any)?.fillColor ?? '#eff6ff',
+        strokeColor: (partial as any)?.strokeColor ?? '#2563eb',
+        strokeWidth: (partial as any)?.strokeWidth ?? 1.5,
+        ...((partial as any)?.dashArray ? { dashArray: (partial as any).dashArray } : {}),
+        transform: {
+          ...baseTransform,
+          width: partial?.transform?.width ?? 116,
+          height: partial?.transform?.height ?? 72,
+        },
+      };
+    case PdfElementType.POLYGON:
+      return {
+        id,
+        type: PdfElementType.POLYGON,
+        name: partial?.name ?? '多边形',
+        sides: (partial as any)?.sides ?? 6,
+        points: resolvePolygonNormalizedPoints(
+          (partial as any)?.points,
+          (partial as any)?.sides ?? 6,
+          (partial as any)?.innerRadiusRatio
+        ),
+        ...((partial as any)?.innerRadiusRatio !== undefined
+          ? { innerRadiusRatio: (partial as any).innerRadiusRatio }
+          : {}),
+        fillColor: (partial as any)?.fillColor ?? '#eff6ff',
+        strokeColor: (partial as any)?.strokeColor ?? '#2563eb',
+        strokeWidth: (partial as any)?.strokeWidth ?? 1.5,
+        ...((partial as any)?.dashArray ? { dashArray: (partial as any).dashArray } : {}),
+        transform: {
+          ...baseTransform,
+          width: partial?.transform?.width ?? 96,
+          height: partial?.transform?.height ?? 96,
+        },
+      };
     case PdfElementType.SHAPE:
     default:
       return {
@@ -309,6 +384,9 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         strokeColor: (partial as any)?.strokeColor ?? '#3b82f6',
         strokeWidth: (partial as any)?.strokeWidth ?? 1,
         borderRadius: (partial as any)?.borderRadius ?? 4,
+        ...((partial as any)?.startArrow !== undefined ? { startArrow: (partial as any).startArrow } : {}),
+        ...((partial as any)?.endArrow !== undefined ? { endArrow: (partial as any).endArrow } : {}),
+        ...((partial as any)?.dashArray ? { dashArray: (partial as any).dashArray } : {}),
         transform: {
           ...baseTransform,
           width: partial?.transform?.width ?? 140,
@@ -581,6 +659,76 @@ export const AlignSelectedPdfElementsCommand: ICommand<{ mode: PdfAlignMode }> =
         nextTransform.left = Math.round(nextTransform.left * 100) / 100;
         nextTransform.top = Math.round(nextTransform.top * 100) / 100;
         updates.push({ id: el.id, patch: { transform: nextTransform } });
+      }
+    }
+
+    if (updates.length === 0) return false;
+    return accessor.get(ICommandService).syncExecuteCommand(UpdatePdfElementsCommand.id, {
+      unitId: ctx.unitId,
+      pageId: ctx.pageId,
+      updates,
+    });
+  },
+};
+
+export type PdfDistributeDirection = 'horizontal' | 'vertical';
+
+export interface IDistributeSelectedPdfElementsCommandParams {
+  unitId?: string;
+  pageId?: string;
+  direction: PdfDistributeDirection;
+  elementIds?: string[];
+}
+
+export const DistributeSelectedPdfElementsCommand: ICommand<IDistributeSelectedPdfElementsCommandParams> = {
+  id: 'pdfs.command.distribute-elements',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId, params?.pageId);
+    if (!ctx || !params?.direction) return false;
+
+    const rawElements = params.elementIds?.length
+      ? params.elementIds
+          .map((id) => ctx.unit.getElement(ctx.pageId, id))
+          .filter((el): el is IPdfPageElement => Boolean(el))
+      : ctx.selectionService.getSelectedElements();
+
+    const targetElements = rawElements.filter((el) => !el.locked);
+    if (targetElements.length < 3) return false;
+
+    const updates: Array<{ id: string; patch: Partial<IPdfPageElement> }> = [];
+
+    if (params.direction === 'horizontal') {
+      const sorted = [...targetElements].sort(
+        (a, b) => a.transform.left - b.transform.left || a.id.localeCompare(b.id)
+      );
+      const minLeft = Math.min(...sorted.map((e) => e.transform.left));
+      const maxRight = Math.max(...sorted.map((e) => e.transform.left + e.transform.width));
+      const totalWidth = sorted.reduce((acc, el) => acc + el.transform.width, 0);
+      const gap = (maxRight - minLeft - totalWidth) / (sorted.length - 1);
+      let cursor = minLeft;
+      for (const el of sorted) {
+        updates.push({
+          id: el.id,
+          patch: { transform: { ...el.transform, left: Math.round(cursor * 100) / 100 } },
+        });
+        cursor += el.transform.width + gap;
+      }
+    } else if (params.direction === 'vertical') {
+      const sorted = [...targetElements].sort(
+        (a, b) => a.transform.top - b.transform.top || a.id.localeCompare(b.id)
+      );
+      const minTop = Math.min(...sorted.map((e) => e.transform.top));
+      const maxBottom = Math.max(...sorted.map((e) => e.transform.top + e.transform.height));
+      const totalHeight = sorted.reduce((acc, el) => acc + el.transform.height, 0);
+      const gap = (maxBottom - minTop - totalHeight) / (sorted.length - 1);
+      let cursor = minTop;
+      for (const el of sorted) {
+        updates.push({
+          id: el.id,
+          patch: { transform: { ...el.transform, top: Math.round(cursor * 100) / 100 } },
+        });
+        cursor += el.transform.height + gap;
       }
     }
 

@@ -35,7 +35,7 @@ test.describe('Workbench Shell 6-State Switching & Benchmark HTML Reports', () =
     const errors = trackPageErrors(page);
     await page.goto('/yudao-univer-benchmark-provenance.html');
 
-    await expect(page.locator('header.topbar')).toContainText('1.6.202');
+    await expect(page.locator('header.topbar')).toContainText('1.6.203');
 
     // Switch across Excel, Word, PDF, and All tracks
     await page.locator('.track-tab').nth(1).click();
@@ -58,7 +58,7 @@ test.describe('Workbench Shell 6-State Switching & Benchmark HTML Reports', () =
     expect(totalRows).toBeGreaterThanOrEqual(65);
 
     await page.goto('/yudao-univer-architecture.html');
-    await expect(page.locator('header.topbar')).toContainText('1.6.202');
+    await expect(page.locator('header.topbar')).toContainText('1.6.203');
     expect(errors).toEqual([]);
   });
 });

@@ -33,8 +33,9 @@ test.describe('Sheets Suite E2E — Chinese Complex Report, Full XLSX, Dynamic F
       wb.insertFillRow();
       const cs = wb.getFillChangeset();
 
-      // 5. AI Formula Copilot
+      // 5. AI Formula Copilot + v1.6.203 Portable Report Package Export
       const aiFormula = await wb.generateAiFormula('将 F10 转换为人民币大写金额');
+      const pkgJson: string = wb.exportReportPackage();
 
       return {
         serverErrorCaught,
@@ -44,6 +45,7 @@ test.describe('Sheets Suite E2E — Chinese Complex Report, Full XLSX, Dynamic F
         pdfLen: pdfBytes.byteLength,
         insertedCount: cs?.inserted?.length ?? 0,
         aiFormula,
+        pkgJsonLen: pkgJson.length,
       };
     });
 
@@ -54,6 +56,7 @@ test.describe('Sheets Suite E2E — Chinese Complex Report, Full XLSX, Dynamic F
     expect(result.pdfLen).toBeGreaterThan(400);
     expect(result.insertedCount).toBeGreaterThanOrEqual(1);
     expect(result.aiFormula).toContain('CNMONEY');
+    expect(result.pkgJsonLen).toBeGreaterThan(100);
     expect(errors).toEqual([]);
   });
 });

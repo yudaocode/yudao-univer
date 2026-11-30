@@ -61,14 +61,31 @@ export interface ISheetDrillDownConfig {
 
 export type SheetFillWidgetType =
   | 'text'
+  | 'textarea'
   | 'number'
   | 'money'
   | 'date'
+  | 'datetime'
+  | 'time'
   | 'select'
+  | 'checkboxGroup'
   | 'radio'
   | 'switch'
   | 'cascader'
-  | 'imageUpload';
+  | 'treeSelect'
+  | 'userPicker'
+  | 'deptPicker'
+  | 'imageUpload'
+  | 'fileUpload'
+  | 'color';
+
+export type SheetValidatorPreset =
+  | 'idCard'
+  | 'mobile'
+  | 'creditCode'
+  | 'plateNumber'
+  | 'email'
+  | 'postalCode';
 
 export interface ISheetCascaderOption {
   label: string;
@@ -89,6 +106,26 @@ export interface ISheetFillCellConfig {
   min?: number;
   max?: number;
   regex?: string;
+  /** Built-in Chinese enterprise validation preset (`idCard`, `mobile`, `creditCode`, `plateNumber`, `email`, `postalCode`) */
+  validatorPreset?: SheetValidatorPreset;
+  /** Enforce in-sheet and async backend uniqueness check (`onCheckUnique`) */
+  unique?: boolean;
+  /** Optional alias for `unique` */
+  checkUnique?: boolean;
+}
+
+/** Alias for `ISheetFillCellConfig` */
+export type ISheetCellFillConfig = ISheetFillCellConfig;
+
+export type SheetCalcExcludeMode = 'negatives' | 'zeros' | 'all';
+
+export interface ISheetDataAlertRule {
+  operator: '>' | '>=' | '<' | '<=' | '==' | '!=' | 'contains';
+  threshold: number | string;
+  fontColor?: string;
+  bgColor?: string;
+  bold?: boolean;
+  scope?: 'cell' | 'row';
 }
 
 /**
@@ -112,14 +149,30 @@ export interface ISheetLoopBlockConfig {
   startRow: number;
   /** 0-based inclusive end row of the repeating block */
   endRow: number;
-  /** Dataset list key, e.g. `'payslips'` */
+  /** Optional 0-based inclusive start column of a card block (auto-detected when omitted) */
+  startCol?: number;
+  /** Optional 0-based inclusive end column of a card block (auto-detected when omitted) */
+  endCol?: number;
+  /** Dataset list key, e.g. `'payslips'` or `'orders'` */
   listKey: string;
   /** Optional blank separator rows inserted between cloned blocks */
   gapRows?: number;
+  /** Nested sub-array property name inside each master item (e.g. `'items'` for batch order/voucher printing) */
+  subListField?: string;
+  /** Flat relational detail list key in `data[detailListKey]`, matched via `masterKeyField` == `detailForeignKeyField` */
+  detailListKey?: string;
+  /** Primary key field on each master item when joining with `detailListKey` */
+  masterKeyField?: string;
+  /** Foreign key field on each detail item in `data[detailListKey]` */
+  detailForeignKeyField?: string;
+  /** When `>= 2`, tiles repeating card blocks left-to-right across `tileColumns` columns before wrapping to a new row band */
+  tileColumns?: number;
+  /** Blank gap columns inserted between horizontal card tiles (default `0`) */
+  tileGapCols?: number;
 }
 
 /**
- * Per-cell enterprise report & Pro enhancement metadata stored under `cell.custom.yudaoMeta`.
+ * Per-cell enterprise report & BI enhancement metadata stored under `cell.custom.yudaoMeta`.
  * Also compatible with top-level `cell.custom` keys (`expand`, `group`, `hideIf`) used by `ajreport`.
  */
 export interface ISheetCellYudaoMeta {
@@ -129,12 +182,28 @@ export interface ISheetCellYudaoMeta {
   leftParentCell?: string;
   /** Explicit FineReport-style top parent cell reference (e.g. `'B5'` or `'none'`) for multi-level cross headers */
   topParentCell?: string;
+  /** Independent column-band expansion zone identifier so side-by-side list sub-tables expand without shifting adjacent zones */
+  zoneId?: string;
+  /** Marks this bound list cell/column band to expand independently within its own column zone */
+  independentZone?: boolean;
+  /** Zone expansion mode (`'independent'` isolates expansion to the sub-table's column band) */
+  zoneMode?: 'shared' | 'independent';
+  /** Auto-incrementing 1-based row serial number (`1, 2, 3...`), resetting per group when grouped */
+  autoSeq?: boolean;
+  /** Optional explicit group reset field or cell reference for `autoSeq` / `=SEQ(...)` */
+  seqResetKey?: string;
   /** Collapsible parent-child tree report config */
   treeConfig?: ISheetTreeConfig;
   /** Multi-row loop block span starting at this cell's row (e.g. `3` = clone 3 rows per item) */
   loopBlockSpanRows?: number;
   /** Blank separator rows inserted between multi-row loop blocks */
   loopBlockGapRows?: number;
+  /** Horizontal tile column count when cell-configured `loopBlockSpanRows` is used */
+  loopBlockTileColumns?: number;
+  /** Blank gap columns between horizontal tiles when `loopBlockTileColumns >= 2` */
+  loopBlockTileGapCols?: number;
+  /** Nested sub-array field name inside each master item for cell-configured LoopBlock */
+  loopBlockSubListField?: string;
   /** Auto-merge adjacent identical group values after expansion */
   group?: boolean;
   /** Group subtotal function — when set alongside a `group` column, inserts per-group subtotal rows */
@@ -143,6 +212,10 @@ export interface ISheetCellYudaoMeta {
   hideIf?: string;
   /** Pad expanded detail rows with empty bordered rows to a multiple of N (pre-printed invoice forms) */
   padBlankRowsToMultipleOf?: number;
+  /** Exclude negative values, zero values, or the cell entirely from `SUM` / `AVERAGE` aggregations */
+  calcExclude?: SheetCalcExcludeMode;
+  /** Conditional cell or whole-row warning/alert style rules evaluated during dataset compilation */
+  alertRules?: ISheetDataAlertRule[];
   /** Chinese-style diagonal split table header */
   diagonal?: ISheetDiagonalHeaderConfig;
   /** Inline rich cell renderer (`qrcode`, `barcode`, `image`, `cnMoney`) */
@@ -163,14 +236,19 @@ export type IYudaoCellReportMeta = ISheetCellYudaoMeta;
 export type SheetFloatingChartType =
   | 'bar'
   | 'stackedBar'
+  | 'horizontalBar'
   | 'line'
   | 'area'
+  | 'dualAxis'
   | 'pie'
   | 'doughnut'
-  | 'dualAxis'
-  | 'radar'
+  | 'rose'
   | 'funnel'
+  | 'radar'
   | 'gauge';
+
+/** Alias for `SheetFloatingChartType` (12 enterprise SVG chart types) */
+export type SheetChartType = SheetFloatingChartType;
 
 export interface ISheetFloatingChart {
   id: string;
@@ -186,8 +264,10 @@ export interface ISheetFloatingChart {
   width: number;
   height: number;
   palette?: string[];
-  /** Active linkage filter highlighted via cell drill-down */
+  /** Active linkage filter highlighted via cell or series click */
   activeFilterCategory?: string;
+  /** Optional drill-down target triggered when clicking a chart series/item */
+  drillDown?: ISheetDrillDownConfig;
 }
 
 export interface ISheetResolvedChartData {
@@ -214,12 +294,24 @@ export interface ISheetPivotConfig {
   pivotChartType?: SheetFloatingChartType;
 }
 
+export type SheetPrintScaleMode = 'all' | 'currentPage' | 'fitWidth' | 'fitSinglePage';
+
 export interface ISheetPrintConfig {
   paperOrientation: SheetPrintPaperPreset;
+  /** Print & PDF scaling/range mode (`'all'`, `'currentPage'`, `'fitWidth'`, `'fitSinglePage'`) */
+  scaleMode?: SheetPrintScaleMode;
+  /** 1-based page index exported when `scaleMode === 'currentPage'` (default `1`) */
+  currentPageIndex?: number;
   /** 1-based row index (or null) to repeat as `<thead>` on every printed page */
   repeatHeaderRow: number | null;
   /** 1-based row index (or null) pinned as `<tfoot>` signature/summary tail */
   pinFooterRow?: number | null;
+  /** Number of bottom rows repeated as page signature/auditor tail on every printed/PDF page */
+  repeatFooterRows?: number;
+  /** Position tail/repeated footer rows flush against the bottom margin of every printed/PDF page */
+  pinFooterToBottom?: boolean;
+  /** Insert an explicit page break at the end of each top-level vertical group */
+  pageBreakAfterGroup?: boolean;
   showGridlines: boolean;
   /** Show dashed page-break guide lines directly on the designer canvas (FineReport parity) */
   showPageBreakLines?: boolean;
@@ -231,6 +323,12 @@ export interface ISheetPrintConfig {
   wordFormStyle?: boolean;
   headerTitle: string;
   showPageFooter: boolean;
+  /** Explicitly toggle page numbering in print/PDF footer */
+  showPageNumbers?: boolean;
+  /** Horizontal alignment of page numbers (`'left' | 'center' | 'right'`) */
+  pageNumberAlign?: 'left' | 'center' | 'right';
+  /** 1-based physical page index on which page numbering begins (e.g. `2` skips cover page 1) */
+  pageNumberStartPage?: number;
   /** Starting page number offset (`Page X of Y`) */
   startPageNumber?: number;
   /** Semi-transparent tiled diagonal text watermark */
@@ -379,4 +477,16 @@ export interface ISheetDrillDownEvent {
   cellValue: unknown;
   config: ISheetDrillDownConfig;
   rowValues: Record<string, unknown>;
+}
+
+export interface ISheetReportPackage {
+  format: 'yudao-sheet-package';
+  version: string;
+  exportedAt: string;
+  workbook: import('@univerjs/core').IWorkbookData;
+  metadata: ISheetTemplateMetadata;
+  loopBlocks: ISheetLoopBlockConfig[];
+  charts: ISheetFloatingChart[];
+  printConfig?: Partial<ISheetPrintConfig>;
+  protection?: ISheetProtectionConfig;
 }

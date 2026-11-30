@@ -202,6 +202,144 @@ export const PdfMarginIcon = createSvgIcon(
   </>
 );
 
+function createInlineIcon(children: React.ReactNode, size = 14): React.FC<{ style?: React.CSSProperties }> {
+  return ({ style }) => (
+    <svg
+      viewBox="0 0 16 16"
+      width={size}
+      height={size}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      style={{ display: 'inline-block', verticalAlign: '-2px', flexShrink: 0, ...style }}
+    >
+      {children}
+    </svg>
+  );
+}
+
+export const UiEllipseIcon = createInlineIcon(<ellipse cx="8" cy="8" rx="6" ry="4.2" />);
+
+export const UiPolygonIcon = createInlineIcon(
+  <polygon points="8,2 13.5,5.2 13.5,10.8 8,14 2.5,10.8 2.5,5.2" />
+);
+
+export const UiArrowLineIcon = createInlineIcon(
+  <path d="M2.5 13.5L13.5 2.5M8.5 2.5H13.5V7.5" />
+);
+
+export const UiDistributeHIcon = createInlineIcon(
+  <>
+    <path d="M2.2 2.5V13.5M13.8 2.5V13.5" />
+    <rect x="5" y="4.5" width="2.3" height="7" rx="0.5" />
+    <rect x="8.7" y="4.5" width="2.3" height="7" rx="0.5" />
+  </>
+);
+
+export const UiDistributeVIcon = createInlineIcon(
+  <>
+    <path d="M2.5 2.2H13.5M2.5 13.8H13.5" />
+    <rect x="4.5" y="5" width="7" height="2.3" rx="0.5" />
+    <rect x="4.5" y="8.7" width="7" height="2.3" rx="0.5" />
+  </>
+);
+
+export const UiRulerGridIcon = createInlineIcon(
+  <>
+    <rect x="2" y="3" width="12" height="10" rx="1.2" />
+    <path d="M5.5 3V6.5M8 3V8M10.5 3V6.5M2 8H14" />
+  </>
+);
+
+export const UiShieldSealIcon = createInlineIcon(
+  <>
+    <path d="M8 2L13 4V7.8C13 11 10.8 13.3 8 14.2C5.2 13.3 3 11 3 7.8V4L8 2Z" />
+    <path d="M5.8 8.1L7.3 9.6L10.4 6.5" />
+  </>
+);
+
+export const UiPrinterIcon = createInlineIcon(
+  <>
+    <path d="M4.5 5V2.5H11.5V5" />
+    <rect x="2.2" y="5" width="11.6" height="6" rx="1.2" />
+    <rect x="4.5" y="9.2" width="7" height="4.3" rx="0.6" />
+  </>
+);
+
+export const UiDownloadIcon = createInlineIcon(
+  <path d="M8 2.5V10.5M8 10.5L5.2 7.7M8 10.5L10.8 7.7M2.5 11.2V12.8C2.5 13.3 2.9 13.7 3.5 13.7H12.5C13.1 13.7 13.5 13.3 13.5 12.8V11.2" />
+);
+
+export const UiSaveIcon = createInlineIcon(
+  <>
+    <path d="M3 2.5H11.2L13.5 4.8V13C13.5 13.4 13.1 13.8 12.7 13.8H3.3C2.9 13.8 2.5 13.4 2.5 13V3.3C2.5 2.9 2.7 2.5 3 2.5Z" />
+    <path d="M5.2 2.5V6H10.5V2.5M5 13.8V9.5H11V13.8" />
+  </>
+);
+
+export const UiBrowserIcon = createInlineIcon(
+  <>
+    <circle cx="8" cy="8" r="5.8" />
+    <path d="M2.4 8H13.6M8 2.2C9.6 3.9 10.4 5.9 10.4 8C10.4 10.1 9.6 12.1 8 13.8C6.4 12.1 5.6 10.1 5.6 8C5.6 5.9 6.4 3.9 8 2.2Z" />
+  </>
+);
+
+export const UiServerIcon = createInlineIcon(
+  <>
+    <rect x="2.5" y="2.5" width="11" height="4.5" rx="1" />
+    <rect x="2.5" y="9" width="11" height="4.5" rx="1" />
+    <path d="M5 4.8H5.01M5 11.2H5.01" />
+  </>
+);
+
+export const UiAiLayoutIcon = createInlineIcon(
+  <>
+    <rect x="2.2" y="2.5" width="11.6" height="11" rx="1.4" />
+    <path d="M2.2 6.2H13.8M6.5 6.2V13.5" />
+  </>
+);
+
+export const UiFilePdfIcon = createInlineIcon(
+  <>
+    <path d="M4 2H9.8L12.8 5V13.5C12.8 13.8 12.5 14 12.2 14H4C3.6 14 3.2 13.8 3.2 13.5V2.5C3.2 2.2 3.6 2 4 2Z" />
+    <path d="M9.5 2V5.2H12.8M5.5 8.5H10.5M5.5 11H9" />
+  </>
+);
+
+export const UiDatabaseIcon = createInlineIcon(
+  <>
+    <ellipse cx="8" cy="4" rx="5.2" ry="2" />
+    <path d="M2.8 4V12C2.8 13.1 5.1 14 8 14C10.9 14 13.2 13.1 13.2 12V4" />
+    <path d="M2.8 8C2.8 9.1 5.1 10 8 10C10.9 10 13.2 9.1 13.2 8" />
+  </>
+);
+
+export const UiPenIcon = createInlineIcon(
+  <path d="M11.2 2.5L13.5 4.8L6.2 12.1L3 13L3.9 9.8L11.2 2.5Z" />
+);
+
+export const UiFormIcon = createInlineIcon(
+  <>
+    <rect x="2.5" y="2.5" width="11" height="11" rx="1.4" />
+    <path d="M5.2 6H10.8M5.2 9H10.8M5.2 11.5H8.5" />
+  </>
+);
+
+export const UiSettingsIcon = createInlineIcon(
+  <>
+    <circle cx="8" cy="8" r="2.3" />
+    <path d="M8 2.2V3.8M8 12.2V13.8M2.2 8H3.8M12.2 8H13.8M3.9 3.9L5 5M11 11L12.1 12.1M12.1 3.9L11 5M5 11L3.9 12.1" />
+  </>,
+  12
+);
+
+export const UiRotateIcon = createInlineIcon(
+  <path d="M12.8 6.5A5.2 5.2 0 1 0 13.2 9.8M12.8 3.2V6.5H9.5" />,
+  12
+);
+
 export const PDF_ICON_MAP: IconMap = {
   PdfSelectCursorIcon,
   PdfHandPanIcon,

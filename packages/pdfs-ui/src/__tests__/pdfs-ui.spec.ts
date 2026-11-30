@@ -2,7 +2,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Injector } from '@univerjs/core';
 import { describe, expect, it } from 'vitest';
-import { IPdfsUIFeatureService, PdfsUIFeatureService, resolvePdfsUIFeatures } from '../index';
+import {
+  IPdfsUIFeatureService,
+  PdfsUIFeatureService,
+  resolvePdfsUIFeatures,
+  TogglePdfCalibrationGridOperation,
+} from '../index';
 
 describe('@yudao/univer-pdfs-ui multi-instance isolation & bundle hygiene', () => {
   it('isolates modalTab$ and features$ across multiple DI instances', () => {
@@ -31,6 +36,8 @@ describe('@yudao/univer-pdfs-ui multi-instance isolation & bundle hygiene', () =
     // Instance B remains completely untouched!
     expect(uiB.getModalTab()).toBe('preview');
     expect(observedB).toEqual(['preview']);
+
+    expect(TogglePdfCalibrationGridOperation.id).toBe('pdfs-ui.operation.toggle-calibration-grid');
 
     subA.unsubscribe();
     subB.unsubscribe();

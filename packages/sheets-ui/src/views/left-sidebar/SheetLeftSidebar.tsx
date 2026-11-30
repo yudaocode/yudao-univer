@@ -125,14 +125,14 @@ export const SheetLeftSidebar: React.FC = () => {
           className={`yudao-sheet-left-tab ${tab === 'datasets' ? 'is-active' : ''}`}
           onClick={() => setTab('datasets')}
         >
-          🗂 业务数据集
+          业务数据集
         </button>
         <button
           type="button"
           className={`yudao-sheet-left-tab ${tab === 'cells' ? 'is-active' : ''}`}
           onClick={() => setTab('cells')}
         >
-          📍 绑定项 ({boundCells.length})
+          绑定项 ({boundCells.length})
         </button>
       </div>
 
@@ -140,25 +140,26 @@ export const SheetLeftSidebar: React.FC = () => {
         <div className="yudao-sheet-left-body">
           <button
             type="button"
-            className="yudao-sheet-btn is-primary"
+            className="yudao-sheet-btn is-soft-primary"
             onClick={() => commandService.syncExecuteCommand(FillSheetSampleDatasetOperation.id)}
           >
-            ⚡ 展开并填充测试数据 (可 Ctrl+Z)
+            展开并填充测试数据 (可 Ctrl+Z)
           </button>
 
           <div
             style={{
               fontSize: 11,
-              color: '#475569',
-              background: '#f1f5f9',
+              color: '#4E5565',
+              background: '#F9FAFB',
+              border: '1px solid #E3E5EA',
               padding: '6px 8px',
               borderRadius: 6,
               lineHeight: 1.5,
             }}
           >
-            当前选中单元格：<strong style={{ color: '#274fee' }}>{activeCellLabel}</strong>
+            当前选中单元格：<strong style={{ color: '#2C53F1' }}>{activeCellLabel}</strong>
             <br />
-            点击字段自动写入绑定表达式（<code>#items.*</code> 为纵向列表自动下推）。
+            点击字段自动写入绑定表达式（<code style={{ color: '#7D8698' }}>#items.*</code> 为纵向列表自动下推）。
           </div>
 
           {datasets.map((group) => (
@@ -169,10 +170,11 @@ export const SheetLeftSidebar: React.FC = () => {
                   <span
                     style={{
                       fontSize: 10,
-                      padding: '1px 5px',
+                      fontWeight: 500,
+                      padding: '1px 6px',
                       borderRadius: 4,
-                      background: '#dbeafe',
-                      color: '#1d4ed8',
+                      background: '#EEEFF1',
+                      color: '#4E5565',
                     }}
                   >
                     列表展开
@@ -184,13 +186,7 @@ export const SheetLeftSidebar: React.FC = () => {
                   <button
                     key={field.key}
                     type="button"
-                    className="yudao-sheet-btn"
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      textAlign: 'left',
-                    }}
+                    className="yudao-sheet-field-btn"
                     onClick={() =>
                       commandService.syncExecuteCommand(BindSheetCellDatasetCommand.id, {
                         unitId: workbook.getUnitId(),
@@ -199,14 +195,7 @@ export const SheetLeftSidebar: React.FC = () => {
                     }
                   >
                     <span>{field.label}</span>
-                    <code
-                      style={{
-                        fontSize: 10,
-                        color: field.isListField ? '#1d4ed8' : '#059669',
-                      }}
-                    >
-                      {field.key}
-                    </code>
+                    <code className="yudao-sheet-field-key">{field.key}</code>
                   </button>
                 ))}
               </div>
@@ -216,7 +205,7 @@ export const SheetLeftSidebar: React.FC = () => {
       ) : (
         <div className="yudao-sheet-left-body">
           {boundCells.length === 0 ? (
-            <div style={{ fontSize: 12, color: '#94a3b8', textAlign: 'center', padding: '24px 8px' }}>
+            <div style={{ fontSize: 12, color: '#7D8698', textAlign: 'center', padding: '24px 8px' }}>
               当前工作簿暂无绑定表达式（或已完成数据填充，按 Ctrl+Z 可回到模板态）。
             </div>
           ) : (
@@ -224,26 +213,27 @@ export const SheetLeftSidebar: React.FC = () => {
               <div
                 key={`${item.sheetId}_${item.row}_${item.col}`}
                 className="yudao-sheet-section"
-                style={{ padding: '8px 10px', cursor: 'pointer', background: '#ffffff' }}
+                style={{ padding: '8px 10px', cursor: 'pointer', background: '#FFFFFF' }}
                 onClick={() => handleJumpToCell(item)}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ color: '#0f172a', fontSize: 12 }}>
+                  <strong style={{ color: '#1B1C1F', fontSize: 12 }}>
                     {item.sheetName}!{item.cellRef}
                   </strong>
                   <span
                     style={{
                       fontSize: 10,
+                      fontWeight: 500,
                       padding: '1px 6px',
                       borderRadius: 999,
-                      background: item.kind === 'list' ? '#dbeafe' : '#dcfce7',
-                      color: item.kind === 'list' ? '#1d4ed8' : '#166534',
+                      background: item.kind === 'list' ? '#F3F5FF' : '#EEEFF1',
+                      color: item.kind === 'list' ? '#2C53F1' : '#4E5565',
                     }}
                   >
-                    {item.kind === 'list' ? '↻ 列表自动下推' : '• 单值填充'}
+                    {item.kind === 'list' ? '列表自动下推' : '单值填充'}
                   </span>
                 </div>
-                <code style={{ fontSize: 11, color: '#475569', wordBreak: 'break-all' }}>
+                <code style={{ fontSize: 11, color: '#7D8698', wordBreak: 'break-all' }}>
                   {item.rawText}
                 </code>
               </div>

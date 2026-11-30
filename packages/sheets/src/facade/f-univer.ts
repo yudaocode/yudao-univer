@@ -13,6 +13,7 @@ import {
   type ISheetIoAdapter,
   ISheetIoService,
   type ISheetProtectionConfig,
+  type ISheetReportPackage,
   type ISheetTemplateMetadata,
   ISheetTemplateService,
 } from '@yudao/univer-sheets';
@@ -40,6 +41,8 @@ export interface IFUniverSheetsExtMixin {
   ): Promise<IImportExcelToFillResult | null>;
   setSheetProtection(config: ISheetProtectionConfig | undefined): void;
   isCellEditable(row: number, col: number): boolean;
+  exportReportPackage(): string | null;
+  importReportPackage(json: string | Record<string, unknown>): ISheetReportPackage | null;
 }
 
 export class FUniverSheetsExtMixin extends FUniver implements IFUniverSheetsExtMixin {
@@ -123,6 +126,14 @@ export class FUniverSheetsExtMixin extends FUniver implements IFUniverSheetsExtM
 
   override isCellEditable(row: number, col: number): boolean {
     return this.getActiveEnterpriseWorkbook()?.isCellEditable(row, col) ?? true;
+  }
+
+  override exportReportPackage(): string | null {
+    return this.getActiveEnterpriseWorkbook()?.exportReportPackage() ?? null;
+  }
+
+  override importReportPackage(json: string | Record<string, unknown>): ISheetReportPackage | null {
+    return this.getActiveEnterpriseWorkbook()?.importReportPackage(json) ?? null;
   }
 }
 

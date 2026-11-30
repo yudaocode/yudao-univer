@@ -14,6 +14,13 @@ import {
 } from '@yudao/univer-pdfs';
 import React, { useState } from 'react';
 import { of } from 'rxjs';
+import {
+  UiAiLayoutIcon,
+  UiArrowLineIcon,
+  UiDatabaseIcon,
+  UiEllipseIcon,
+  UiPolygonIcon,
+} from '../../icons/pdf-icons';
 import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
 
 export const PdfLeftSidebar: React.FC = () => {
@@ -145,13 +152,63 @@ export const PdfLeftSidebar: React.FC = () => {
           <div className="univer-pdf-thumb-toolbar" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
             <button
               type="button"
-              className="univer-pdf-mini-btn is-primary"
+              className="univer-pdf-mini-btn is-soft-primary"
               style={{ width: '100%' }}
               onClick={() => commandService.syncExecuteCommand(AddPdfPageCommand.id)}
             >
               + {localeService.t('pdfs.sidebar.addPage')}
             </button>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                    elementType: PdfElementType.ELLIPSE,
+                  })
+                }
+              >
+                <UiEllipseIcon />
+                <span>椭圆</span>
+              </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                    elementType: PdfElementType.POLYGON,
+                  })
+                }
+              >
+                <UiPolygonIcon />
+                <span>多边形</span>
+              </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                    elementType: PdfElementType.LINE,
+                  })
+                }
+              >
+                <UiArrowLineIcon />
+                <span>箭头线</span>
+              </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                onClick={() =>
+                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                    elementType: PdfElementType.SVG,
+                  })
+                }
+              >
+                + SVG 矢量
+              </button>
               <button
                 type="button"
                 className="univer-pdf-mini-btn"
@@ -185,31 +242,32 @@ export const PdfLeftSidebar: React.FC = () => {
               >
                 + 下拉框
               </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.SVG,
-                  })
-                }
-              >
-                + SVG 矢量
-              </button>
             </div>
             <div
               style={{
                 marginTop: 4,
                 padding: '6px 7px',
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
+                background: '#F9FAFB',
+                border: '1px solid #E3E5EA',
                 borderRadius: 5,
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 4,
               }}
             >
-              <div style={{ fontSize: 10.5, fontWeight: 700, color: '#1e293b' }}>🤖 AI 智能票据套打生成</div>
+              <div
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  color: '#1B1C1F',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                }}
+              >
+                <UiAiLayoutIcon style={{ color: '#4E5565' }} />
+                <span>AI 智能票据套打生成</span>
+              </div>
               <input
                 type="text"
                 value={aiQuickPrompt}
@@ -220,13 +278,15 @@ export const PdfLeftSidebar: React.FC = () => {
                   boxSizing: 'border-box',
                   fontSize: 10.5,
                   padding: '3px 5px',
-                  border: '1px solid #cbd5e1',
+                  border: '1px solid #D5D8DF',
                   borderRadius: 4,
+                  color: '#1B1C1F',
+                  background: '#FFFFFF',
                 }}
               />
               <button
                 type="button"
-                className="univer-pdf-mini-btn is-primary"
+                className="univer-pdf-mini-btn"
                 style={{ width: '100%' }}
                 onClick={async () => {
                   const generated = await ioService.generateTemplateByAi(aiQuickPrompt);
@@ -236,7 +296,7 @@ export const PdfLeftSidebar: React.FC = () => {
                   });
                 }}
               >
-                ✨ AI 生成套打版面
+                AI 生成套打版面
               </button>
             </div>
           </div>
@@ -264,12 +324,16 @@ export const PdfLeftSidebar: React.FC = () => {
                   <div className="univer-pdf-thumb-actions" onClick={(e) => e.stopPropagation()}>
                     {idx > 0 && (
                       <button type="button" title="上移" onClick={() => movePage(idx, -1)}>
-                        ↑
+                        <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.6">
+                          <path d="M6 9.5V2.5M3 5.5L6 2.5L9 5.5" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
                       </button>
                     )}
                     {idx < pageOrder.length - 1 && (
                       <button type="button" title="下移" onClick={() => movePage(idx, 1)}>
-                        ↓
+                        <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.6">
+                          <path d="M6 2.5V9.5M3 6.5L6 9.5L9 6.5" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
                       </button>
                     )}
                     {pageOrder.length > 1 && (
@@ -289,7 +353,7 @@ export const PdfLeftSidebar: React.FC = () => {
                   style={{
                     width: thumbWidth,
                     height: thumbHeight,
-                    backgroundColor: p.backgroundColor || '#ffffff',
+                    backgroundColor: p.backgroundColor || '#FFFFFF',
                   }}
                 >
                   {pageEls.map((el) => {
@@ -304,16 +368,12 @@ export const PdfLeftSidebar: React.FC = () => {
                           width: Math.max(2, el.transform.width * scale),
                           height: Math.max(2, el.transform.height * scale),
                           backgroundColor:
-                            el.type === PdfElementType.STAMP || el.type === PdfElementType.INK
-                              ? 'rgba(220, 38, 38, 0.28)'
-                              : el.type === PdfElementType.SHAPE && el.shapeType === 'highlight'
-                                ? 'rgba(250, 204, 21, 0.55)'
-                                : el.type === PdfElementType.TABLE
-                                  ? 'rgba(39, 79, 238, 0.14)'
-                                  : el.type === PdfElementType.QRCODE || el.type === PdfElementType.BARCODE
-                                    ? 'rgba(15, 23, 42, 0.22)'
-                                    : 'rgba(100, 116, 139, 0.16)',
-                          border: '1px solid rgba(100, 116, 139, 0.35)',
+                            el.type === PdfElementType.TABLE
+                              ? 'rgba(44, 83, 241, 0.1)'
+                              : el.type === PdfElementType.QRCODE || el.type === PdfElementType.BARCODE
+                                ? 'rgba(49, 54, 63, 0.16)'
+                                : 'rgba(125, 134, 152, 0.14)',
+                          border: '1px solid rgba(125, 134, 152, 0.28)',
                           borderRadius: 1,
                         }}
                       />
@@ -350,7 +410,10 @@ export const PdfLeftSidebar: React.FC = () => {
             datasets.map((ds) => (
               <div key={ds.code} className="univer-pdf-dataset-group">
                 <div className="univer-pdf-dataset-title">
-                  <span>📦 {ds.name}</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <UiDatabaseIcon />
+                    <span>{ds.name}</span>
+                  </span>
                   <code>{ds.code}</code>
                 </div>
                 <div className="univer-pdf-dataset-fields">

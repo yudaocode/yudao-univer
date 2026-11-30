@@ -18,6 +18,7 @@ import {
 import type {
   ISheetDictOption,
   ISheetDrillDownEvent,
+  ISheetFillChangeset,
   ISheetFillSubmitPayload,
   ISheetFloatingChart,
   ISheetPrintConfig,
@@ -102,6 +103,16 @@ export interface ISheetIoAdapter {
   onSave?: (context: ISheetSaveContext) => Promise<void> | void;
   onDrillDown?: (event: ISheetDrillDownEvent) => void;
   onSubmitFill?: (payload: ISheetFillSubmitPayload) => Promise<void> | void;
+  onCheckUnique?: (params: {
+    unitId: string;
+    sheetId: string;
+    cellRef: string;
+    fieldKey: string;
+    value: unknown;
+  }) => Promise<{ unique: boolean; message?: string }>;
+  onBeforeSubmit?: (
+    changeset: ISheetFillChangeset
+  ) => Promise<boolean | { allow: boolean; message?: string }>;
   onAfterPrint?: (unitId: string) => void;
   loadDictOptions?: (dictCode: string) => Promise<ISheetDictOption[]>;
   onSaveVersion?: (version: ISheetVersionSnapshot) => Promise<void> | void;
@@ -133,6 +144,14 @@ export interface ISheetIoService {
   saveToHost(context: ISheetSaveContext): Promise<boolean>;
   triggerDrillDown(event: ISheetDrillDownEvent): void;
   submitFillData(payload: ISheetFillSubmitPayload): Promise<boolean>;
+  checkCellUnique(params: {
+    unitId: string;
+    sheetId: string;
+    cellRef: string;
+    fieldKey: string;
+    value: unknown;
+  }): Promise<{ unique: boolean; message?: string }>;
+  checkBeforeSubmit(changeset: ISheetFillChangeset): Promise<{ allow: boolean; message?: string }>;
   notifyAfterPrint(unitId: string): void;
   loadDictOptions(dictCode: string, fallbackDicts?: Record<string, ISheetDictOption[]>): Promise<ISheetDictOption[]>;
 }
@@ -379,6 +398,34 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     if (!adapter.onSubmitFill) return false;
     await adapter.onSubmitFill(payload);
     return true;
+  }
+
+  async checkCellUnique(params: {
+    unitId: string;
+    sheetId: string;
+    cellRef: string;
+    fieldKey: string;
+    value: unknown;
+  }): Promise<{ unique: boolean; message?: string }> {
+    const adapter = this._adapter$.getValue();
+    if (!adapter.onCheckUnique) {
+      return { unique: true };
+    }
+    return adapter.onCheckUnique(params);
+  }
+
+  async checkBeforeSubmit(
+    changeset: ISheetFillChangeset
+  ): Promise<{ allow: boolean; message?: string }> {
+    const adapter = this._adapter$.getValue();
+    if (!adapter.onBeforeSubmit) {
+      return { allow: true };
+    }
+    const res = await adapter.onBeforeSubmit(changeset);
+    if (typeof res === 'boolean') {
+      return { allow: res };
+    }
+    return { allow: Boolean(res?.allow), message: res?.message };
   }
 
   notifyAfterPrint(unitId: string): void {

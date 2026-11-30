@@ -13,6 +13,7 @@ import {
   AddPdfPageCommand,
   AlignSelectedPdfElementsCommand,
   DeleteSelectedPdfElementsCommand,
+  DistributeSelectedPdfElementsCommand,
   DuplicateSelectedPdfElementsCommand,
   IPdfSelectionService,
   PdfElementType,
@@ -295,10 +296,10 @@ export const AlignMiddleMenuFactory = createBtn({
 
 export const DistributeHMenuFactory = createBtn({
   id: 'pdfs-ui.menu.distribute-h',
-  commandId: AlignSelectedPdfElementsCommand.id,
+  commandId: DistributeSelectedPdfElementsCommand.id,
   title: 'pdfs.ribbon.distributeH',
   icon: 'PdfDistributeHIcon',
-  params: { mode: 'distribute-h' },
+  params: { direction: 'horizontal' },
 });
 
 export const DuplicateElementMenuFactory = (accessor: IAccessor): IMenuButtonItem => {

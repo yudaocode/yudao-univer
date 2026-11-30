@@ -24,6 +24,7 @@ export interface IDocSdtService {
   readonly activeControlId$: Observable<string | null>;
   readonly metadataChange$: Observable<string>;
   readonly modeChange$: Observable<{ unitId: string; mode: DocWorkMode }>;
+  readonly activeRoleChange$: Observable<{ unitId: string; role: string | undefined }>;
   readonly versionsChange$: Observable<string>;
 
   getActiveControlId(): string | null;
@@ -38,6 +39,9 @@ export interface IDocSdtService {
   getDocMode(unitId?: string): DocWorkMode;
   setDocMode(unitId: string, mode: DocWorkMode): void;
 
+  getActiveRole(unitId?: string): string | undefined;
+  setActiveRole(unitId: string, role?: string): void;
+
   saveVersionSnapshot(unitId: string, label?: string): IDocVersionSnapshot | null;
   listVersionSnapshots(unitId: string): IDocVersionSnapshot[];
   getVersionSnapshot(unitId: string, versionId: string): IDocVersionSnapshot | null;
@@ -49,6 +53,7 @@ export class DocSdtService extends Disposable implements IDocSdtService {
   private readonly _activeControlId$ = new BehaviorSubject<string | null>(null);
   private readonly _metadataChange$ = new BehaviorSubject<string>('');
   private readonly _modeChange$ = new Subject<{ unitId: string; mode: DocWorkMode }>();
+  private readonly _activeRoleChange$ = new Subject<{ unitId: string; role: string | undefined }>();
   private readonly _versionsChange$ = new BehaviorSubject<string>('');
   private readonly _metadataByUnit = new Map<string, IDocTemplateMetadata>();
   private readonly _modeByUnit = new Map<string, DocWorkMode>();
@@ -58,6 +63,7 @@ export class DocSdtService extends Disposable implements IDocSdtService {
   readonly activeControlId$ = this._activeControlId$.asObservable();
   readonly metadataChange$ = this._metadataChange$.asObservable();
   readonly modeChange$ = this._modeChange$.asObservable();
+  readonly activeRoleChange$ = this._activeRoleChange$.asObservable();
   readonly versionsChange$ = this._versionsChange$.asObservable();
 
   constructor(@IUniverInstanceService private readonly _univerInstanceService: IUniverInstanceService) {
@@ -67,6 +73,7 @@ export class DocSdtService extends Disposable implements IDocSdtService {
         this._activeControlId$.complete();
         this._metadataChange$.complete();
         this._modeChange$.complete();
+        this._activeRoleChange$.complete();
         this._versionsChange$.complete();
       },
     });
@@ -101,6 +108,22 @@ export class DocSdtService extends Disposable implements IDocSdtService {
         ...(fromSnap.tableRowLoops ?? {}),
         ...(cached.tableRowLoops ?? {}),
       },
+      ...(fromSnap.medicalFormulas || cached.medicalFormulas
+        ? {
+            medicalFormulas: {
+              ...(fromSnap.medicalFormulas ?? {}),
+              ...(cached.medicalFormulas ?? {}),
+            },
+          }
+        : {}),
+      ...(fromSnap.barcodeBlocks || cached.barcodeBlocks
+        ? {
+            barcodeBlocks: {
+              ...(fromSnap.barcodeBlocks ?? {}),
+              ...(cached.barcodeBlocks ?? {}),
+            },
+          }
+        : {}),
     };
   }
 
@@ -163,6 +186,24 @@ export class DocSdtService extends Disposable implements IDocSdtService {
       this.setActiveControlId(null);
     }
     this._modeChange$.next({ unitId, mode });
+  }
+
+  getActiveRole(unitId?: string): string | undefined {
+    const resolvedUnit = unitId || this._getDocModel()?.getUnitId();
+    if (!resolvedUnit) return undefined;
+    const role = this.getTemplateMetadata(resolvedUnit).activeRole?.trim();
+    return role || undefined;
+  }
+
+  setActiveRole(unitId: string, role?: string): void {
+    const normalized = role?.trim() || undefined;
+    const prev = this.getTemplateMetadata(unitId);
+    const nextMeta: IDocTemplateMetadata = {
+      ...prev,
+      activeRole: normalized,
+    };
+    this.setTemplateMetadata(unitId, nextMeta);
+    this._activeRoleChange$.next({ unitId, role: normalized });
   }
 
   saveVersionSnapshot(unitId: string, label?: string): IDocVersionSnapshot | null {

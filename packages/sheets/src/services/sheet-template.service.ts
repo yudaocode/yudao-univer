@@ -51,6 +51,9 @@ export interface ISheetTemplateService {
   addOrUpdateLoopBlock(unitId: string, block: ISheetLoopBlockConfig): void;
   removeLoopBlock(unitId: string, blockId: string): void;
 
+  getActiveDataset(unitId: string): Record<string, unknown> | undefined;
+  setActiveDataset(unitId: string, data: Record<string, unknown> | undefined): void;
+
   saveVersionSnapshot(
     unitId: string,
     snapshot: IWorkbookData,
@@ -80,6 +83,7 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
   private readonly _protectionWarning$ = new BehaviorSubject<ISheetProtectionWarningEvent | null>(null);
   private readonly _metadataByUnit = new Map<string, ISheetTemplateMetadata>();
   private readonly _versionsByUnit = new Map<string, ISheetVersionSnapshot[]>();
+  private readonly _datasetByUnit = new Map<string, Record<string, unknown>>();
   private _snapshotContract: SheetSnapshotContract = 'default';
   private _aiCopilotAdapter?: ISheetAiCopilotAdapter;
 
@@ -248,6 +252,18 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
       ...prev,
       loopBlocks: (prev.loopBlocks ?? []).filter((b) => b.id !== blockId),
     });
+  }
+
+  getActiveDataset(unitId: string): Record<string, unknown> | undefined {
+    return this._datasetByUnit.get(unitId) ?? this.getTemplateMetadata(unitId).sampleData;
+  }
+
+  setActiveDataset(unitId: string, data: Record<string, unknown> | undefined): void {
+    if (data) {
+      this._datasetByUnit.set(unitId, data);
+    } else {
+      this._datasetByUnit.delete(unitId);
+    }
   }
 
   saveVersionSnapshot(

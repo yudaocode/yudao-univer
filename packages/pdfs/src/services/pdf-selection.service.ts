@@ -35,6 +35,7 @@ export interface IPdfSelectionService {
   readonly displayUnit$: Observable<PdfDisplayUnit>;
   readonly showRuler$: Observable<boolean>;
   readonly showGrid$: Observable<boolean>;
+  readonly showCalibrationGrid$: Observable<boolean>;
   readonly showMargins$: Observable<boolean>;
   readonly snapEnabled$: Observable<boolean>;
   readonly interactionMode$: Observable<PdfInteractionMode>;
@@ -64,6 +65,8 @@ export interface IPdfSelectionService {
   setShowRuler(visible: boolean): void;
   getShowGrid(): boolean;
   setShowGrid(visible: boolean): void;
+  getShowCalibrationGrid(): boolean;
+  setShowCalibrationGrid(visible: boolean): void;
   getShowMargins(): boolean;
   setShowMargins(visible: boolean): void;
   getSnapEnabled(): boolean;
@@ -107,6 +110,9 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
 
   private readonly _showGrid$ = new BehaviorSubject<boolean>(false);
   readonly showGrid$ = this._showGrid$.asObservable();
+
+  private readonly _showCalibrationGrid$ = new BehaviorSubject<boolean>(false);
+  readonly showCalibrationGrid$ = this._showCalibrationGrid$.asObservable();
 
   private readonly _showMargins$ = new BehaviorSubject<boolean>(true);
   readonly showMargins$ = this._showMargins$.asObservable();
@@ -174,6 +180,7 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
     this._displayUnit$.complete();
     this._showRuler$.complete();
     this._showGrid$.complete();
+    this._showCalibrationGrid$.complete();
     this._snapEnabled$.complete();
     this._previewOpen$.complete();
     this._clipboard$.complete();
@@ -296,6 +303,14 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
 
   setShowGrid(visible: boolean): void {
     this._showGrid$.next(visible);
+  }
+
+  getShowCalibrationGrid(): boolean {
+    return this._showCalibrationGrid$.getValue();
+  }
+
+  setShowCalibrationGrid(visible: boolean): void {
+    this._showCalibrationGrid$.next(visible);
   }
 
   getShowMargins(): boolean {

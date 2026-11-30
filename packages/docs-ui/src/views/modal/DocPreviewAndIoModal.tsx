@@ -6,6 +6,7 @@ import {
 } from '@univerjs/core';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
+  exportBatchDocPdfBytes,
   exportDocHtmlString,
   FillDocDatasetCommand,
   IDocIoService,
@@ -44,6 +45,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
   const [redHeaderTitle, setRedHeaderTitle] = useState('');
   const [straddleSealText, setStraddleSealText] = useState('');
   const [showLineNumbers, setShowLineNumbers] = useState(false);
+  const [printFieldsOnly, setPrintFieldsOnly] = useState(false);
   const [signatureDataUrl, setSignatureDataUrl] = useState('');
   const [isDrawingSig, setIsDrawingSig] = useState(false);
   const [ioTarget, setIoTarget] = useState<'browser' | 'server'>('browser');
@@ -86,20 +88,23 @@ export const DocPreviewAndIoModal: React.FC = () => {
     red?: string;
     seal?: string;
     lineNo?: boolean;
+    fieldsOnly?: boolean;
     sig?: string;
   }) => {
     try {
-      const parsed = features.datasetBinding ? JSON.parse(datasetText) : undefined;
+      const parsedRaw = features.datasetBinding ? JSON.parse(datasetText) : undefined;
+      const singleData = Array.isArray(parsedRaw) ? parsedRaw[0] : parsedRaw;
       setPreviewHtml(
-        exportDocHtmlString(unit.getSnapshot(), parsed, {
+        exportDocHtmlString(unit.getSnapshot(), singleData, {
           watermarkText: overrides?.wm ?? watermarkText,
           redHeaderTitle: overrides?.red ?? redHeaderTitle,
           straddleSealText: overrides?.seal ?? straddleSealText,
           showLineNumbers: overrides?.lineNo ?? showLineNumbers,
+          printFieldsOnly: overrides?.fieldsOnly ?? printFieldsOnly,
           signatureImageDataUrl: overrides?.sig ?? signatureDataUrl,
         })
       );
-      setStatusTip('已刷新动态套打预览！');
+      setStatusTip('已刷新动态套打预览');
     } catch (err: any) {
       setStatusTip(`数据集 JSON 解析失败: ${err?.message || String(err)}`);
     }
@@ -107,13 +112,14 @@ export const DocPreviewAndIoModal: React.FC = () => {
 
   const handleApplyDatasetToEditor = () => {
     try {
-      const parsed = JSON.parse(datasetText);
+      const parsedRaw = JSON.parse(datasetText);
+      const parsed = Array.isArray(parsedRaw) ? parsedRaw[0] ?? {} : parsedRaw;
       commandService.syncExecuteCommand(FillDocDatasetCommand.id, {
         unitId: unit.getUnitId(),
         data: parsed,
       });
-      setStatusTip('已将数据集填充至当前编辑器文档（支持 Ctrl+Z 撤销）！');
-      setPreviewHtml(exportDocHtmlString(unit.getSnapshot()));
+      setStatusTip('已将数据集填充至当前编辑器文档（支持 Ctrl+Z 撤销）');
+      setPreviewHtml(exportDocHtmlString(unit.getSnapshot(), undefined, { printFieldsOnly }));
     } catch (err: any) {
       setStatusTip(`填充失败: ${err?.message || String(err)}`);
     }
@@ -121,20 +127,22 @@ export const DocPreviewAndIoModal: React.FC = () => {
 
   const handleDownload = async (format: 'docx' | 'html' | 'pdf') => {
     try {
-      const parsedData =
+      const parsedRaw =
         features.datasetBinding && !skipDatasetOnExport ? JSON.parse(datasetText) : undefined;
+      const parsedData = Array.isArray(parsedRaw) ? parsedRaw[0] : parsedRaw;
       const bytes = await ioService.exportDoc({
         unitId: unit.getUnitId(),
         snapshot: unit.getSnapshot(),
         format,
         data: parsedData,
         pdfOptions:
-          format === 'pdf'
+          format === 'pdf' || format === 'html'
             ? {
                 redHeaderText: redHeaderTitle || undefined,
                 watermarkText: watermarkText || undefined,
                 straddleSealText: straddleSealText || undefined,
                 showLineNumbers,
+                printFieldsOnly,
               }
             : undefined,
         target: ioTarget,
@@ -153,14 +161,47 @@ export const DocPreviewAndIoModal: React.FC = () => {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       const channelLabel =
-        ioTarget === 'server' ? `🖥 服务端 (${ioAdapter.name})` : '🌐 浏览器本地引擎';
-      setStatusTip(`已通过 ${channelLabel} 导出 .${format} 文件！`);
+        ioTarget === 'server' ? `服务端 (${ioAdapter.name})` : '浏览器本地引擎';
+      setStatusTip(`已通过 ${channelLabel} 导出 .${format} 文件`);
     } catch (err: any) {
       const hint =
         err?.suggestedFallback === 'server'
-          ? '（未自动静默降级，可切换为「🖥 服务端处理」重试）'
+          ? '（未自动静默降级，可切换为「服务端处理」重试）'
           : '';
       setStatusTip(`导出失败: ${err?.message || String(err)}${hint}`);
+    }
+  };
+
+  const handleBatchExportPdf = () => {
+    try {
+      let records: Array<Record<string, unknown>> = [{}];
+      if (features.datasetBinding && datasetText.trim()) {
+        const parsed = JSON.parse(datasetText);
+        if (Array.isArray(parsed)) {
+          records = parsed.length > 0 ? parsed : [{}];
+        } else if (parsed && typeof parsed === 'object' && Array.isArray((parsed as any).records)) {
+          records = (parsed as any).records;
+        } else if (parsed && typeof parsed === 'object') {
+          records = [parsed as Record<string, unknown>];
+        }
+      }
+      const pdfBytes = exportBatchDocPdfBytes(unit.getSnapshot(), records, {
+        redHeaderText: redHeaderTitle || undefined,
+        watermarkText: watermarkText || undefined,
+        straddleSealText: straddleSealText || undefined,
+        showLineNumbers,
+        printFieldsOnly,
+      });
+      const blob = new Blob([pdfBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${snapshot.title || 'document'}_batch_${records.length}.pdf`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatusTip(`已批量套打合并导出 ${records.length} 份记录为单份连续 PDF`);
+    } catch (err: any) {
+      setStatusTip(`批量合并导出 PDF 失败: ${err?.message || String(err)}`);
     }
   };
 
@@ -185,14 +226,14 @@ export const DocPreviewAndIoModal: React.FC = () => {
         }
         setImportWarnings(outcome.warnings.map((w) => w.message));
         setJsonEditorText(JSON.stringify(unit.getSnapshot(), null, 2));
-        setPreviewHtml(exportDocHtmlString(unit.getSnapshot()));
+        setPreviewHtml(exportDocHtmlString(unit.getSnapshot(), undefined, { printFieldsOnly }));
         setStatusTip(
-          `已通过 ${outcome.executedBy === 'server' ? '🖥 服务端处理' : '🌐 浏览器处理'} 导入「${file.name}」（未落库，点保存生效）！`
+          `已通过 ${outcome.executedBy === 'server' ? '服务端处理' : '浏览器处理'} 导入「${file.name}」（未落库，点保存生效）`
         );
       } catch (err: any) {
         const hint =
           err?.suggestedFallback === 'server'
-            ? '（未静默降级，建议改选「🖥 服务端处理」重试）'
+            ? '（未静默降级，建议改选「服务端处理」重试）'
             : '';
         setStatusTip(`导入失败: ${err?.message || String(err)}${hint}`);
       }
@@ -226,7 +267,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
               className={`yudao-doc-modal-tab ${tab === 'preview' ? 'is-active' : ''}`}
               onClick={() => featureService.setModalTab('preview')}
             >
-              📄 套打预览 & Word (.docx) 导出
+              套打预览与导出
             </button>
             {features.sdtControls && (
               <button
@@ -234,7 +275,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 className={`yudao-doc-modal-tab ${tab === 'form' ? 'is-active' : ''}`}
                 onClick={() => featureService.setModalTab('form')}
               >
-                📋 结构化表单校验与取值
+                结构化表单校验与取值
               </button>
             )}
             <button
@@ -252,10 +293,10 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 fontSize: 11,
                 padding: '3px 8px',
                 borderRadius: 999,
-                background: isCustomBackendAdapter ? '#ecfdf5' : '#f1f5f9',
-                color: isCustomBackendAdapter ? '#047857' : '#475569',
-                border: `1px solid ${isCustomBackendAdapter ? '#6ee7b7' : '#cbd5e1'}`,
-                fontWeight: 600,
+                background: isCustomBackendAdapter ? '#f3f5ff' : '#eeeff1',
+                color: isCustomBackendAdapter ? '#2c53f1' : '#4e5565',
+                border: `1px solid ${isCustomBackendAdapter ? '#d2dafa' : '#e3e5ea'}`,
+                fontWeight: 500,
               }}
             >
               IO 管道: {ioAdapter.name || 'frontend-default'}
@@ -265,7 +306,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
               className="yudao-doc-mini-btn"
               onClick={() => featureService.closeModal()}
             >
-              ✕
+              关闭
             </button>
           </div>
         </div>
@@ -275,18 +316,18 @@ export const DocPreviewAndIoModal: React.FC = () => {
             <div
               style={{
                 width: features.datasetBinding ? 340 : 230,
-                borderRight: '1px solid #e2e8f0',
+                borderRight: '1px solid #e3e5ea',
                 padding: 14,
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 8,
-                background: '#f8fafc',
+                background: '#f9fafb',
               }}
             >
               {features.datasetBinding ? (
                 <>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a' }}>
-                    业务数据集 JSON（支持绑定控件与 ${'{'}path{'}'} 替换）
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#1b1c1f' }}>
+                    业务数据集 JSON（支持单条对象或批量数组 [...]）
                   </div>
                   <textarea
                     className="yudao-doc-code-area"
@@ -295,25 +336,25 @@ export const DocPreviewAndIoModal: React.FC = () => {
                   />
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button type="button" className="yudao-doc-mini-btn" onClick={() => refreshHtmlPreview()}>
-                      ↻ 刷新右侧预览
+                      刷新右侧预览
                     </button>
                     <button
                       type="button"
                       className="yudao-doc-mini-btn"
                       onClick={handleApplyDatasetToEditor}
                     >
-                      ⚡ 填充至主文档
+                      填充至主文档
                     </button>
                   </div>
                 </>
               ) : (
-                <div style={{ fontSize: 12, color: '#64748b', lineHeight: 1.6 }}>
+                <div style={{ fontSize: 12, color: '#4e5565', lineHeight: 1.6 }}>
                   当前处于纯净 Word 编辑模式。可一键导出兼容 Microsoft Word / WPS 的标准 <code>.docx</code>{' '}
                   或独立 <code>.html</code> 文件。
                 </div>
               )}
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, borderTop: '1px solid #e2e8f0' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, borderTop: '1px solid #e3e5ea' }}>
                 <input
                   type="text"
                   placeholder="公文红头版头（如：芋道集团文件）"
@@ -322,7 +363,14 @@ export const DocPreviewAndIoModal: React.FC = () => {
                     setRedHeaderTitle(e.target.value);
                     refreshHtmlPreview({ red: e.target.value });
                   }}
-                  style={{ border: '1px solid #cbd5e1', borderRadius: 6, padding: '5px 8px', fontSize: 11.5 }}
+                  style={{
+                    border: '1px solid #e3e5ea',
+                    borderRadius: 6,
+                    padding: '5px 8px',
+                    fontSize: 11.5,
+                    color: '#1b1c1f',
+                    background: '#ffffff',
+                  }}
                 />
                 <input
                   type="text"
@@ -332,7 +380,14 @@ export const DocPreviewAndIoModal: React.FC = () => {
                     setWatermarkText(e.target.value);
                     refreshHtmlPreview({ wm: e.target.value });
                   }}
-                  style={{ border: '1px solid #cbd5e1', borderRadius: 6, padding: '5px 8px', fontSize: 11.5 }}
+                  style={{
+                    border: '1px solid #e3e5ea',
+                    borderRadius: 6,
+                    padding: '5px 8px',
+                    fontSize: 11.5,
+                    color: '#1b1c1f',
+                    background: '#ffffff',
+                  }}
                 />
                 <input
                   type="text"
@@ -342,9 +397,16 @@ export const DocPreviewAndIoModal: React.FC = () => {
                     setStraddleSealText(e.target.value);
                     refreshHtmlPreview({ seal: e.target.value });
                   }}
-                  style={{ border: '1px solid #cbd5e1', borderRadius: 6, padding: '5px 8px', fontSize: 11.5 }}
+                  style={{
+                    border: '1px solid #e3e5ea',
+                    borderRadius: 6,
+                    padding: '5px 8px',
+                    fontSize: 11.5,
+                    color: '#1b1c1f',
+                    background: '#ffffff',
+                  }}
                 />
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#31363f', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
                     checked={showLineNumbers}
@@ -356,9 +418,21 @@ export const DocPreviewAndIoModal: React.FC = () => {
                   <span>显示法务左侧行号 (Line Numbers)</span>
                 </label>
 
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#31363f', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={printFieldsOnly}
+                    onChange={(e) => {
+                      setPrintFieldsOnly(e.target.checked);
+                      refreshHtmlPreview({ fieldsOnly: e.target.checked });
+                    }}
+                  />
+                  <span>仅套打填空值 (隐藏固定正文)</span>
+                </label>
+
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
-                    <span style={{ fontWeight: 600, color: '#334155' }}>✍ 落款手写签名板</span>
+                    <span style={{ fontWeight: 600, color: '#31363f' }}>落款手写签名板</span>
                     <button
                       type="button"
                       className="yudao-doc-mini-btn"
@@ -381,7 +455,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
                     width={260}
                     height={64}
                     style={{
-                      border: '1px dashed #94a3b8',
+                      border: '1px dashed #e3e5ea',
                       borderRadius: 6,
                       background: '#ffffff',
                       cursor: 'crosshair',
@@ -392,7 +466,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
                       const ctx = cvs?.getContext('2d');
                       if (!cvs || !ctx) return;
                       const rect = cvs.getBoundingClientRect();
-                      ctx.strokeStyle = '#0f172a';
+                      ctx.strokeStyle = '#1b1c1f';
                       ctx.lineWidth = 2.2;
                       ctx.lineCap = 'round';
                       ctx.beginPath();
@@ -423,7 +497,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 style={{
                   padding: '8px 10px',
                   background: '#ffffff',
-                  border: '1px solid #cbd5e1',
+                  border: '1px solid #e3e5ea',
                   borderRadius: 8,
                   display: 'flex',
                   flexDirection: 'column',
@@ -431,23 +505,23 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
-                  <span style={{ fontWeight: 700, color: '#0f172a' }}>导入/导出处理方式（按次选择）</span>
-                  <span style={{ fontSize: 10.5, color: '#64748b' }}>快照 {snapSizeKb} KB</span>
+                  <span style={{ fontWeight: 600, color: '#1b1c1f' }}>导入/导出处理方式（按次选择）</span>
+                  <span style={{ fontSize: 10.5, color: '#7d8698' }}>快照 {snapSizeKb} KB</span>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                <div className="yudao-doc-segmented">
                   <button
                     type="button"
-                    className={`yudao-doc-mini-btn ${ioTarget === 'browser' ? 'is-primary' : ''}`}
+                    className={`yudao-doc-segmented-btn ${ioTarget === 'browser' ? 'is-active' : ''}`}
                     onClick={() => setIoTarget('browser')}
                   >
-                    🌐 浏览器处理
+                    浏览器处理
                   </button>
                   <button
                     type="button"
-                    className={`yudao-doc-mini-btn ${ioTarget === 'server' ? 'is-primary' : ''}`}
+                    className={`yudao-doc-segmented-btn ${ioTarget === 'server' ? 'is-active' : ''}`}
                     onClick={() => setIoTarget('server')}
                   >
-                    🖥 服务端{ioCaps.server.exportDoc || ioCaps.server.importDoc ? '' : ' (未接入)'}
+                    服务端{ioCaps.server.exportDoc || ioCaps.server.importDoc ? '' : ' (未接入)'}
                   </button>
                 </div>
                 {ioTarget === 'browser' ? (
@@ -455,28 +529,28 @@ export const DocPreviewAndIoModal: React.FC = () => {
                     <div
                       style={{
                         fontSize: 10.5,
-                        color: '#92400e',
-                        background: '#fffbeb',
-                        border: '1px solid #fde68a',
+                        color: '#4e5565',
+                        background: '#f9fafb',
+                        border: '1px solid #e3e5ea',
                         padding: '4px 6px',
                         borderRadius: 5,
                         lineHeight: 1.4,
                       }}
                     >
-                      ⚠ 浏览器端提示：{exportCapReport.warnings.join('；')}
+                      浏览器端提示：{exportCapReport.warnings.join('；')}
                     </div>
                   ) : (
-                    <div style={{ fontSize: 10.5, color: '#047857' }}>
-                      ✓ 浏览器本地处理：零上传，完整保留表格/SDT/脚注尾注/多栏/多页眉页脚/修订留痕与矢量骑缝章 PDF。
+                    <div style={{ fontSize: 10.5, color: '#4e5565', lineHeight: 1.4 }}>
+                      浏览器本地处理：零上传，完整保留表格/SDT/脚注尾注/多栏/多页眉页脚/修订留痕与矢量骑缝章 PDF。
                     </div>
                   )
                 ) : (
-                  <div style={{ fontSize: 10.5, color: '#475569', lineHeight: 1.4 }}>
-                    🖥 服务端处理：走后端 Apache POI / poi-tl 高保真读写（失败不静默转前端）。
+                  <div style={{ fontSize: 10.5, color: '#4e5565', lineHeight: 1.4 }}>
+                    服务端处理：走后端 Apache POI / poi-tl 高保真读写（失败不静默转前端）。
                   </div>
                 )}
                 {features.datasetBinding && ioTarget === 'browser' && (
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: '#334155', cursor: 'pointer' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: '#31363f', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
                       checked={skipDatasetOnExport}
@@ -491,64 +565,73 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 <div
                   style={{
                     fontSize: 10.5,
-                    color: '#9a3412',
-                    background: '#fff7ed',
-                    border: '1px solid #fed7aa',
+                    color: '#4e5565',
+                    background: '#f9fafb',
+                    border: '1px solid #e3e5ea',
                     padding: '5px 7px',
                     borderRadius: 6,
                     lineHeight: 1.4,
                   }}
                 >
-                  📋 导入降级清单：{importWarnings.join('；')}
+                  导入降级清单：{importWarnings.join('；')}
                 </div>
               )}
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
                 <button
                   type="button"
-                  className="yudao-doc-mini-btn is-primary"
+                  className="yudao-doc-mini-btn is-primary yudao-doc-export-btn"
                   onClick={() => handleDownload('docx')}
                 >
-                  ⬇ 按所选方式导出 Word (.docx)
+                  导出 Word (.docx)
                 </button>
                 <button
                   type="button"
-                  className="yudao-doc-mini-btn"
-                  style={{
-                    background: '#fef2f2',
-                    color: '#b91c1c',
-                    borderColor: '#fca5a5',
-                    fontWeight: 700,
-                  }}
+                  className="yudao-doc-mini-btn yudao-doc-export-btn"
                   onClick={() => handleDownload('pdf')}
                 >
-                  📕 导出正式骑缝章 PDF
+                  导出正式骑缝章 PDF
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn yudao-doc-export-btn"
+                  onClick={handleBatchExportPdf}
+                >
+                  批量套打合并导出 PDF
                 </button>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                  <button type="button" className="yudao-doc-mini-btn" onClick={handleImportBySelectedTarget}>
-                    📂 按所选方式导入
+                  <button
+                    type="button"
+                    className="yudao-doc-mini-btn yudao-doc-export-btn"
+                    onClick={handleImportBySelectedTarget}
+                  >
+                    按所选方式导入
                   </button>
                   <button
                     type="button"
-                    className="yudao-doc-mini-btn"
+                    className="yudao-doc-mini-btn yudao-doc-export-btn"
                     onClick={() => handleDownload('html')}
                   >
-                    ⬇ 导出 (.html)
+                    导出 (.html)
                   </button>
                 </div>
                 <button
                   type="button"
-                  className="yudao-doc-mini-btn"
+                  className="yudao-doc-mini-btn yudao-doc-export-btn"
                   onClick={() => {
                     iframeRef.current?.contentWindow?.focus();
                     iframeRef.current?.contentWindow?.print();
                   }}
                 >
-                  🖨 唤起 A4 矢量打印
+                  A4 矢量打印
                 </button>
                 {ioAdapter.onSave && (
-                  <button type="button" className="yudao-doc-mini-btn" onClick={handleSaveToHost}>
-                    💾 保存模板至宿主后端
+                  <button
+                    type="button"
+                    className="yudao-doc-mini-btn yudao-doc-export-btn"
+                    onClick={handleSaveToHost}
+                  >
+                    保存模板至宿主后端
                   </button>
                 )}
               </div>
@@ -557,8 +640,9 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 <div
                   style={{
                     fontSize: 11.5,
-                    color: '#0369a1',
-                    background: '#e0f2fe',
+                    color: '#2c53f1',
+                    background: '#f3f5ff',
+                    border: '1px solid #d2dafa',
                     padding: '6px 8px',
                     borderRadius: 6,
                   }}
@@ -568,7 +652,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
               )}
             </div>
 
-            <div style={{ flex: 1, background: '#cbd5e1', padding: 20, overflow: 'auto' }}>
+            <div style={{ flex: 1, background: '#eeeff1', padding: 20, overflow: 'auto' }}>
               <iframe
                 ref={iframeRef}
                 title="Word Document Preview"
@@ -576,10 +660,10 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 style={{
                   width: '100%',
                   height: '100%',
-                  border: 'none',
+                  border: '1px solid #e3e5ea',
                   background: '#ffffff',
                   borderRadius: 4,
-                  boxShadow: '0 8px 28px rgba(15, 23, 42, 0.22)',
+                  boxShadow: '0 4px 16px rgba(27, 28, 31, 0.08)',
                 }}
               />
             </div>
@@ -591,16 +675,16 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 style={{
                   padding: '12px 14px',
                   borderRadius: 8,
-                  background: validation.valid ? '#ecfdf5' : '#fef2f2',
-                  border: `1px solid ${validation.valid ? '#6ee7b7' : '#fecaca'}`,
-                  color: validation.valid ? '#065f46' : '#991b1b',
-                  fontWeight: 700,
-                  fontSize: 13,
+                  background: validation.valid ? '#f3f5ff' : '#f9fafb',
+                  border: `1px solid ${validation.valid ? '#d2dafa' : '#e3e5ea'}`,
+                  color: validation.valid ? '#2c53f1' : '#1b1c1f',
+                  fontWeight: 600,
+                  fontSize: 12.5,
                 }}
               >
                 {validation.valid
-                  ? '✓ 所有必填结构化控件均已填写完毕！'
-                  : `⚠ 存在 ${validation.issues.length} 个必填控件尚未填写`}
+                  ? '所有必填结构化控件均已合规填写完毕'
+                  : `存在 ${validation.issues.length} 个结构化控件待填写或格式未通过`}
               </div>
               {validation.issues.map((it) => (
                 <div
@@ -608,8 +692,10 @@ export const DocPreviewAndIoModal: React.FC = () => {
                   style={{
                     padding: '8px 10px',
                     borderRadius: 6,
-                    background: '#fff1f2',
-                    color: '#be123c',
+                    background: '#f9fafb',
+                    border: '1px solid #e3e5ea',
+                    borderLeft: '2px solid #d93025',
+                    color: '#31363f',
                     fontSize: 12,
                   }}
                 >
@@ -618,7 +704,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
               ))}
             </div>
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: '#1b1c1f' }}>
                 提取的结构化表单键值 JSON (类似 Canvas-Editor <code>getControlValue()</code>)：
               </div>
               <textarea
@@ -631,7 +717,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
         ) : (
           <div style={{ flex: 1, minHeight: 0, padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: 12.5, fontWeight: 700 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: '#1b1c1f' }}>
                 Univer 标准 <code>IDocumentData</code> JSON（含原生 <code>CustomRangeType.SDT</code>）
               </span>
               <div style={{ display: 'flex', gap: 8 }}>
@@ -665,7 +751,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 </button>
               </div>
             </div>
-            {statusTip && <div style={{ fontSize: 12, color: '#0369a1' }}>{statusTip}</div>}
+            {statusTip && <div style={{ fontSize: 12, color: '#2c53f1' }}>{statusTip}</div>}
             <textarea
               className="yudao-doc-code-area"
               value={jsonEditorText}

@@ -1,30 +1,43 @@
 import { type DocumentDataModel, ICommandService, type IDocumentData, Inject, Injector } from '@univerjs/core';
 import {
   DeleteDocSdtCommand,
+  diffDocSnapshots,
   type DocIoTarget,
   type DocWorkMode,
   EvaluateDocTableFormulasCommand,
+  exportBatchDocPdfBytes,
+  exportBatchDocxFiles,
   exportDocHtmlString,
   extractDocCatalog,
   extractDocFormValues,
   FillDocDatasetCommand,
+  getDocumentStats,
   type IDocAiRiskFinding,
   IDocAiCopilotService,
+  type IDocBarcodeBlockSpec,
+  type IDocBatchDocxFileItem,
   type IDocCatalogItem,
+  type IDocCodeBlockSpec,
+  type IDocDocumentStats,
   type IDocFormValidationResult,
   type IDocHtmlPrintOptions,
   type IDocImportOutcomeReport,
   type IDocIoCapabilities,
   IDocIoService,
+  type IDocMedicalFormulaSpec,
   type IDocPdfExportOptions,
   type IDocResolvedSdtControl,
   type IDocSdtControlSpec,
   IDocSdtService,
+  type IDocSnapshotDiffResult,
   type IDocTableRowLoopConfig,
   type IDocTableSummary,
   type IDocTemplateMetadata,
   type IDocTrackRevision,
   type IDocVersionSnapshot,
+  InsertDocCodeBlockCommand,
+  InsertDocMedicalFormulaCommand,
+  InsertDocQrOrBarcodeBlockCommand,
   InsertDocSdtCommand,
   listDocSdtControls,
   listDocTables,
@@ -33,6 +46,7 @@ import {
   ResolveDocRevisionCommand,
   RestoreDocVersionCommand,
   SaveDocVersionCommand,
+  SetDocActiveRoleCommand,
   SetDocModeCommand,
   SetDocTableRowLoopCommand,
   SetDocTrackChangesCommand,
@@ -338,6 +352,77 @@ export class FEnterpriseDoc {
       unitId: this.getId(),
       snapshot: this.save(),
     });
+  }
+
+  // ---- v1.6.203 Medical Formulas, Code/Barcode Blocks, Co-Signing Roles, Stats, Diff & Batch Mail-Merge ----
+
+  insertMedicalFormula(spec: IDocMedicalFormulaSpec, offset?: number, blockId?: string): boolean {
+    return this._commandService.syncExecuteCommand(InsertDocMedicalFormulaCommand.id, {
+      unitId: this.getId(),
+      offset,
+      blockId,
+      spec,
+    });
+  }
+
+  insertCodeBlock(
+    codeOrSpec: string | IDocCodeBlockSpec,
+    language?: string,
+    offset?: number
+  ): boolean {
+    const code = typeof codeOrSpec === 'string' ? codeOrSpec : codeOrSpec.code;
+    const resolvedLang = typeof codeOrSpec === 'string' ? language : codeOrSpec.language ?? language;
+    const id = typeof codeOrSpec === 'string' ? undefined : codeOrSpec.id;
+    return this._commandService.syncExecuteCommand(InsertDocCodeBlockCommand.id, {
+      unitId: this.getId(),
+      id,
+      code,
+      language: resolvedLang,
+      offset,
+    });
+  }
+
+  insertBarcodeOrQrBlock(spec: IDocBarcodeBlockSpec, offset?: number, blockId?: string): boolean {
+    return this._commandService.syncExecuteCommand(InsertDocQrOrBarcodeBlockCommand.id, {
+      unitId: this.getId(),
+      offset,
+      blockId,
+      spec,
+    });
+  }
+
+  setActiveRole(role?: string): boolean {
+    return this._commandService.syncExecuteCommand(SetDocActiveRoleCommand.id, {
+      unitId: this.getId(),
+      role,
+    });
+  }
+
+  getActiveRole(): string | undefined {
+    return this._injector.get(IDocSdtService).getActiveRole(this.getId());
+  }
+
+  getStats(): IDocDocumentStats {
+    return getDocumentStats(this.save());
+  }
+
+  diffWith(other: Partial<IDocumentData> | FEnterpriseDoc): IDocSnapshotDiffResult {
+    const targetSnapshot = other instanceof FEnterpriseDoc ? other.save() : other;
+    return diffDocSnapshots(this.save(), targetSnapshot);
+  }
+
+  async exportBatchPdf(
+    records: Array<Record<string, unknown>>,
+    pdfOptions?: Omit<IDocPdfExportOptions, 'data'>
+  ): Promise<Uint8Array> {
+    return exportBatchDocPdfBytes(this.save(), records, pdfOptions);
+  }
+
+  async exportBatchDocx(
+    records: Array<Record<string, unknown>>,
+    fileNamePattern?: string
+  ): Promise<IDocBatchDocxFileItem[]> {
+    return exportBatchDocxFiles(this.save(), records, fileNamePattern);
   }
 }
 

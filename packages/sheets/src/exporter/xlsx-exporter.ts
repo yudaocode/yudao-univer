@@ -2137,12 +2137,18 @@ export function exportSheetPrintHtml(
   const sheet = targetSheetId ? snapshot.sheets?.[targetSheetId] : undefined;
   const stylesMap = snapshot.styles ?? {};
   const cells = sheet?.cellData ?? {};
-  evaluateBasicSheetFormulas(cells);
+  const merges = sheet?.mergeData ?? [];
+  evaluateBasicSheetFormulas(cells, undefined, merges);
 
   const cfg: ISheetPrintConfig = {
     paperOrientation: options?.printConfig?.paperOrientation ?? 'A4_LANDSCAPE',
+    scaleMode: options?.printConfig?.scaleMode ?? 'all',
+    currentPageIndex: options?.printConfig?.currentPageIndex ?? 1,
     repeatHeaderRow: options?.printConfig?.repeatHeaderRow ?? null,
     pinFooterRow: options?.printConfig?.pinFooterRow ?? null,
+    repeatFooterRows: options?.printConfig?.repeatFooterRows ?? 0,
+    pinFooterToBottom: options?.printConfig?.pinFooterToBottom ?? false,
+    pageBreakAfterGroup: options?.printConfig?.pageBreakAfterGroup ?? false,
     showGridlines: options?.printConfig?.showGridlines ?? true,
     showPageBreakLines: options?.printConfig?.showPageBreakLines ?? true,
     multiColumnCount: options?.printConfig?.multiColumnCount ?? 1,
@@ -2150,12 +2156,42 @@ export function exportSheetPrintHtml(
     wordFormStyle: options?.printConfig?.wordFormStyle ?? false,
     headerTitle: options?.printConfig?.headerTitle ?? '',
     showPageFooter: options?.printConfig?.showPageFooter ?? true,
+    showPageNumbers:
+      options?.printConfig?.showPageNumbers ?? (options?.printConfig?.showPageFooter ?? true),
+    pageNumberAlign: options?.printConfig?.pageNumberAlign ?? 'right',
+    pageNumberStartPage: options?.printConfig?.pageNumberStartPage ?? 1,
     startPageNumber: options?.printConfig?.startPageNumber ?? 1,
     watermarkText: options?.printConfig?.watermarkText ?? '',
     overlayBackgroundUrl: options?.printConfig?.overlayBackgroundUrl ?? '',
     excludeBackgroundOnPrint: options?.printConfig?.excludeBackgroundOnPrint ?? true,
     trimBlank: options?.printConfig?.trimBlank ?? true,
   };
+
+  let pageSizeCss = 'A4 portrait';
+  let paperMaxW = 740;
+  let paperMinH = 1000;
+  let paperLabel = 'A4 纵向';
+  if (cfg.paperOrientation === 'A4_LANDSCAPE') {
+    pageSizeCss = 'A4 landscape';
+    paperMaxW = 1040;
+    paperMinH = 680;
+    paperLabel = 'A4 横向';
+  } else if (cfg.paperOrientation === 'A3_LANDSCAPE') {
+    pageSizeCss = 'A3 landscape';
+    paperMaxW = 1420;
+    paperMinH = 960;
+    paperLabel = 'A3 横向';
+  } else if (cfg.paperOrientation === 'INVOICE_240_140') {
+    pageSizeCss = '240mm 140mm';
+    paperMaxW = 880;
+    paperMinH = 480;
+    paperLabel = '240×140mm 二等分针式票据';
+  } else if (cfg.paperOrientation === 'INVOICE_240_93') {
+    pageSizeCss = '240mm 93mm';
+    paperMaxW = 880;
+    paperMinH = 320;
+    paperLabel = '240×93mm 三等分针式票据';
+  }
 
   const rowNums = Object.keys(cells)
     .map(Number)
@@ -2168,173 +2204,320 @@ export function exportSheetPrintHtml(
       .filter((n) => !Number.isNaN(n));
     if (cNums.length) maxC = Math.max(maxC, ...cNums);
   }
-  for (const m of sheet?.mergeData ?? []) {
+  for (const m of merges) {
+    maxR = Math.max(maxR, m.endRow);
     maxC = Math.max(maxC, m.endColumn);
   }
 
   if (cfg.trimBlank) {
     while (maxR > 0) {
       const hasContent = Object.values(cells[maxR] ?? {}).some(
-        (c) => c?.v != null && String(c.v).trim() !== ''
+        (c) =>
+          (c?.v != null && String(c.v).trim() !== '') ||
+          Boolean(getCellYudaoMeta(c)?.diagonal) ||
+          Boolean(c?.s)
       );
       if (hasContent) break;
       maxR--;
     }
   }
 
-  const mergeMaster = new Map<string, { rowSpan: number; colSpan: number }>();
-  const coveredCells = new Set<string>();
-  for (const m of sheet?.mergeData ?? []) {
-    const rowSpan = m.endRow - m.startRow + 1;
-    const colSpan = m.endColumn - m.startColumn + 1;
-    mergeMaster.set(`${m.startRow}_${m.startColumn}`, { rowSpan, colSpan });
-    for (let rr = m.startRow; rr <= m.endRow; rr++) {
-      for (let cc = m.startColumn; cc <= m.endColumn; cc++) {
-        if (rr !== m.startRow || cc !== m.startColumn) {
-          coveredCells.add(`${rr}_${cc}`);
+  const buildSectionMergeLookup = (sectionRows: number[]) => {
+    const master = new Map<string, { rowSpan: number; colSpan: number }>();
+    const covered = new Set<string>();
+    for (const m of merges) {
+      const visRows = sectionRows.filter((r) => r >= m.startRow && r <= m.endRow);
+      if (visRows.length === 0) continue;
+      const firstRow = visRows[0];
+      master.set(`${firstRow}_${m.startColumn}`, {
+        rowSpan: visRows.length,
+        colSpan: m.endColumn - m.startColumn + 1,
+      });
+      for (const rr of visRows) {
+        for (let cc = m.startColumn; cc <= m.endColumn; cc++) {
+          if (rr !== firstRow || cc !== m.startColumn) {
+            covered.add(`${rr}_${cc}`);
+          }
         }
       }
     }
-  }
+    return { master, covered };
+  };
 
-  const renderRowHtml = (r: number, isHeaderTag = false): string => {
-    if (sheet?.rowData?.[r]?.hd === 1) return '';
+  const renderSectionRowsHtml = (sectionRows: number[], isHeaderTag = false): string[] => {
+    if (sectionRows.length === 0) return [];
+    const { master, covered } = buildSectionMergeLookup(sectionRows);
     const tag = isHeaderTag ? 'th' : 'td';
-    const tds: string[] = [];
-    const rh = sheet?.rowData?.[r]?.h ?? 26;
 
-    for (let c = 0; c <= maxC; c++) {
-      const key = `${r}_${c}`;
-      if (coveredCells.has(key)) continue;
+    return sectionRows.map((r) => {
+      const tds: string[] = [];
+      const rh = sheet?.rowData?.[r]?.h ?? 26;
 
-      const span = mergeMaster.get(key);
-      const cell = cells[r]?.[c];
-      const st = resolveCellStyle(cell, stylesMap);
-      const meta = getCellYudaoMeta(cell);
+      for (let c = 0; c <= maxC; c++) {
+        const key = `${r}_${c}`;
+        if (covered.has(key)) continue;
 
-      const css: string[] = [`height:${rh}px`, meta?.diagonal ? 'padding:0' : 'padding:4px 8px'];
-      if (st?.bg?.rgb && !cfg.wordFormStyle) css.push(`background:${st.bg.rgb}`);
-      if (st?.cl?.rgb) css.push(`color:${st.cl.rgb}`);
-      if (st?.bl === 1) css.push('font-weight:700');
-      if (st?.it === 1) css.push('font-style:italic');
-      if (st?.fs) css.push(`font-size:${st.fs}pt`);
-      if (st?.ht === 2) css.push('text-align:center');
-      else if (st?.ht === 3 || typeof cell?.v === 'number') css.push('text-align:right');
-      else css.push('text-align:left');
-
-      const hasExplicitBorder = Boolean(st?.bd?.t || st?.bd?.b || st?.bd?.l || st?.bd?.r);
-      if (cfg.wordFormStyle) {
-        if (meta?.fillConfig?.editable) {
-          css.push('border-bottom:1px solid #334155');
+        const span = master.get(key);
+        let cell = cells[r]?.[c];
+        if (!cell) {
+          const hitM = merges.find(
+            (m) => r >= m.startRow && r <= m.endRow && c >= m.startColumn && c <= m.endColumn
+          );
+          if (hitM) cell = cells[hitM.startRow]?.[hitM.startColumn];
         }
-      } else if (hasExplicitBorder) {
-        css.push('border:1px solid #64748b');
-      } else if (cfg.showGridlines) {
-        css.push('border:1px solid #e2e8f0');
+        const st = resolveCellStyle(cell, stylesMap);
+        const meta = getCellYudaoMeta(cell);
+
+        const css: string[] = [`height:${rh}px`, meta?.diagonal ? 'padding:0' : 'padding:4px 8px'];
+        if (st?.bg?.rgb && !cfg.wordFormStyle) css.push(`background:${st.bg.rgb}`);
+        if (st?.cl?.rgb) css.push(`color:${st.cl.rgb}`);
+        if (st?.bl === 1) css.push('font-weight:700');
+        if (st?.it === 1) css.push('font-style:italic');
+        if (st?.fs) css.push(`font-size:${st.fs}pt`);
+        if (st?.ht === 2) css.push('text-align:center');
+        else if (st?.ht === 3 || typeof cell?.v === 'number') css.push('text-align:right');
+        else css.push('text-align:left');
+
+        const hasExplicitBorder = Boolean(st?.bd?.t || st?.bd?.b || st?.bd?.l || st?.bd?.r);
+        if (cfg.wordFormStyle) {
+          if (meta?.fillConfig?.editable) {
+            css.push('border-bottom:1px solid #334155');
+          }
+        } else if (hasExplicitBorder) {
+          css.push('border:1px solid #64748b');
+        } else if (cfg.showGridlines) {
+          css.push('border:1px solid #e2e8f0');
+        }
+
+        const spanAttrs = [
+          span && span.rowSpan > 1 ? `rowspan="${span.rowSpan}"` : '',
+          span && span.colSpan > 1 ? `colspan="${span.colSpan}"` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+
+        let innerHtml: string;
+        if (meta?.diagonal) {
+          innerHtml = renderDiagonalHeaderSvg(meta.diagonal);
+        } else if (meta?.sparkline) {
+          innerHtml = renderSparklineSvg(meta.sparkline, cells);
+        } else if (meta?.renderType === 'cnMoney' && cell?.v != null) {
+          innerHtml = escapeXml(formatCnMoney(cell.v as number | string));
+        } else {
+          innerHtml =
+            cell?.v === undefined || cell?.v === null
+              ? '&nbsp;'
+              : typeof cell.v === 'number'
+                ? cell.v.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+                : escapeXml(String(cell.v));
+        }
+
+        tds.push(`<${tag} ${spanAttrs} style="${css.join(';')}">${innerHtml}</${tag}>`);
       }
 
-      const spanAttrs = [
-        span && span.rowSpan > 1 ? `rowspan="${span.rowSpan}"` : '',
-        span && span.colSpan > 1 ? `colspan="${span.colSpan}"` : '',
-      ]
-        .filter(Boolean)
-        .join(' ');
-
-      let innerHtml: string;
-      if (meta?.diagonal) {
-        innerHtml = renderDiagonalHeaderSvg(meta.diagonal);
-      } else if (meta?.sparkline) {
-        innerHtml = renderSparklineSvg(meta.sparkline, cells);
-      } else if (meta?.renderType === 'cnMoney' && cell?.v != null) {
-        innerHtml = escapeXml(formatCnMoney(cell.v as number | string));
-      } else {
-        innerHtml =
-          cell?.v === undefined || cell?.v === null
-            ? '&nbsp;'
-            : typeof cell.v === 'number'
-              ? cell.v.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-              : escapeXml(String(cell.v));
-      }
-
-      tds.push(`<${tag} ${spanAttrs} style="${css.join(';')}">${innerHtml}</${tag}>`);
-    }
-
-    return `<tr>${tds.join('')}</tr>`;
+      return `<tr>${tds.join('')}</tr>`;
+    });
   };
 
   const repeatIdx =
     cfg.repeatHeaderRow != null && cfg.repeatHeaderRow >= 1 ? cfg.repeatHeaderRow - 1 : -1;
-  const footerIdx =
+  const repeatFooterCount = Math.max(0, Math.floor(cfg.repeatFooterRows ?? 0));
+  const pinFooterStartIdx =
     cfg.pinFooterRow != null && cfg.pinFooterRow >= 1 ? cfg.pinFooterRow - 1 : -1;
 
-  const theadRows: string[] = [];
-  const tbodyRows: string[] = [];
-  const tfootRows: string[] = [];
+  const headerRowIndices: number[] = [];
+  const nonHeaderRows: number[] = [];
   for (let r = 0; r <= maxR; r++) {
+    if (sheet?.rowData?.[r]?.hd === 1) continue;
     if (repeatIdx >= 0 && r <= repeatIdx) {
-      theadRows.push(renderRowHtml(r, true));
-    } else if (footerIdx >= 0 && r >= footerIdx) {
-      tfootRows.push(renderRowHtml(r, false));
+      headerRowIndices.push(r);
     } else {
-      tbodyRows.push(renderRowHtml(r, false));
+      nonHeaderRows.push(r);
     }
   }
 
-  const colGroupHtml = Array.from({ length: maxC + 1 })
-    .map((_, c) => {
-      const w = sheet?.columnData?.[c]?.w ?? 100;
-      return `<col style="width:${w}px"/>`;
-    })
-    .join('');
+  let footerRowIndices: number[] = [];
+  let bodyRowIndices: number[] = nonHeaderRows;
+  if (repeatFooterCount > 0 && nonHeaderRows.length > repeatFooterCount) {
+    footerRowIndices = nonHeaderRows.slice(-repeatFooterCount);
+    bodyRowIndices = nonHeaderRows.slice(0, nonHeaderRows.length - repeatFooterCount);
+  } else if (pinFooterStartIdx >= 0) {
+    footerRowIndices = nonHeaderRows.filter((r) => r >= pinFooterStartIdx);
+    bodyRowIndices = nonHeaderRows.filter((r) => r < pinFooterStartIdx);
+  }
 
+  // Detect top-level vertical group ends for `pageBreakAfterGroup`
+  const groupEndRows = new Set<number>();
+  if (cfg.pageBreakAfterGroup) {
+    for (const r of bodyRowIndices) {
+      if ((sheet?.rowData?.[r] as Record<string, unknown> | undefined)?.yudaoGroupEnd === true) {
+        groupEndRows.add(r);
+      }
+    }
+    if (groupEndRows.size === 0 && merges.length > 0) {
+      const vertMerges = merges.filter((m) => m.startColumn === m.endColumn && m.endRow > m.startRow);
+      if (vertMerges.length > 0) {
+        const topGroupCol = Math.min(...vertMerges.map((m) => m.startColumn));
+        for (const vm of vertMerges) {
+          if (vm.startColumn !== topGroupCol) continue;
+          const nextFirst = cells[vm.endRow + 1]?.[topGroupCol];
+          const hasSub =
+            (nextFirst?.custom as Record<string, unknown> | undefined)?.yudaoSubtotalRow === true;
+          groupEndRows.add(hasSub ? vm.endRow + 1 : vm.endRow);
+        }
+      }
+    }
+  }
+
+  const getRowPx = (r: number) => sheet?.rowData?.[r]?.h ?? 26;
+  const headerTotalPx = headerRowIndices.reduce((s, r) => s + getRowPx(r), 0);
+  const footerTotalPx = footerRowIndices.reduce((s, r) => s + getRowPx(r), 0);
+  const usableBodyPx = Math.max(120, paperMinH - headerTotalPx - footerTotalPx - 56);
+
+  const scaleMode = cfg.scaleMode ?? 'all';
   const splitCols = cfg.multiColumnCount && cfg.multiColumnCount > 1 ? cfg.multiColumnCount : 1;
   const rowsPerSplitCol = Math.max(1, cfg.multiColumnRowsPerCol ?? 25);
-  const tableHtml =
-    splitCols > 1
-      ? (() => {
-          const chunks: string[][] = [];
-          for (let i = 0; i < tbodyRows.length; i += rowsPerSplitCol) {
-            chunks.push(tbodyRows.slice(i, i + rowsPerSplitCol));
-          }
-          const subTables = (chunks.length > 0 ? chunks : [[]])
-            .map(
-              (chunk) => `<table>
+
+  const logicalBodyPages: number[][] = [];
+  if (scaleMode === 'fitSinglePage' || splitCols > 1) {
+    logicalBodyPages.push(bodyRowIndices);
+  } else if (bodyRowIndices.length === 0) {
+    logicalBodyPages.push([]);
+  } else {
+    let curSlice: number[] = [];
+    let accPx = 0;
+    bodyRowIndices.forEach((r, idx) => {
+      const rh = getRowPx(r);
+      if (curSlice.length > 0 && accPx + rh > usableBodyPx) {
+        logicalBodyPages.push(curSlice);
+        curSlice = [r];
+        accPx = rh;
+      } else {
+        curSlice.push(r);
+        accPx += rh;
+      }
+      if (cfg.pageBreakAfterGroup && groupEndRows.has(r) && idx < bodyRowIndices.length - 1) {
+        logicalBodyPages.push(curSlice);
+        curSlice = [];
+        accPx = 0;
+      }
+    });
+    if (curSlice.length > 0) {
+      logicalBodyPages.push(curSlice);
+    }
+  }
+
+  const docTotalPages = Math.max(1, logicalBodyPages.length);
+  const curPageIdx1Based = Math.max(1, Math.floor(cfg.currentPageIndex ?? 1));
+  const selectedPages: Array<{ rows: number[]; physPage: number }> =
+    scaleMode === 'currentPage'
+      ? [
+          {
+            rows: logicalBodyPages[Math.min(docTotalPages - 1, curPageIdx1Based - 1)] ?? [],
+            physPage: Math.min(docTotalPages, curPageIdx1Based),
+          },
+        ]
+      : logicalBodyPages.map((rows, i) => ({ rows, physPage: i + 1 }));
+
+  const rawColWidths = Array.from({ length: maxC + 1 }, (_, c) => sheet?.columnData?.[c]?.w ?? 100);
+  const rawTotalTableW = rawColWidths.reduce((a, b) => a + b, 0) || paperMaxW;
+  const rawTotalTableH =
+    headerTotalPx +
+    bodyRowIndices.reduce((s, r) => s + getRowPx(r), 0) +
+    footerTotalPx +
+    64;
+
+  const isFitWidthLike = scaleMode === 'fitWidth' || scaleMode === 'fitSinglePage';
+  const colGroupHtml = rawColWidths
+    .map((w) =>
+      isFitWidthLike
+        ? `<col style="width:${((w / rawTotalTableW) * 100).toFixed(2)}%"/>`
+        : `<col style="width:${w}px"/>`
+    )
+    .join('');
+
+  const fitSingleZoom =
+    scaleMode === 'fitSinglePage'
+      ? Math.min(1, paperMaxW / rawTotalTableW, paperMinH / Math.max(1, rawTotalTableH))
+      : 1;
+
+  const theadRows = renderSectionRowsHtml(headerRowIndices, true);
+  const tfootRows = renderSectionRowsHtml(footerRowIndices, false);
+  const pageNumStart = Math.max(1, Math.floor(cfg.pageNumberStartPage ?? 1));
+  const startPageOffset = Math.max(1, Math.floor(cfg.startPageNumber ?? 1));
+  const numberedTotal = Math.max(1, docTotalPages - (pageNumStart - 1));
+  const pageAlign = cfg.pageNumberAlign ?? 'right';
+
+  const pagesHtml = selectedPages
+    .map(({ rows: bodySlice, physPage }, idx) => {
+      const tbodyRows = renderSectionRowsHtml(bodySlice, false);
+      const isLastRendered = idx === selectedPages.length - 1;
+      const breakStyle = !isLastRendered ? 'page-break-after:always;break-after:page;' : '';
+      const pinnedLayoutStyle =
+        cfg.pinFooterToBottom && tfootRows.length > 0 && scaleMode !== 'fitSinglePage'
+          ? `display:flex;flex-direction:column;min-height:${paperMinH}px;`
+          : '';
+      const fitSingleStyle =
+        scaleMode === 'fitSinglePage' && fitSingleZoom < 1
+          ? `zoom:${fitSingleZoom.toFixed(3)};`
+          : '';
+
+      let mainTableBlock: string;
+      if (splitCols > 1) {
+        const chunks: string[][] = [];
+        for (let i = 0; i < tbodyRows.length; i += rowsPerSplitCol) {
+          chunks.push(tbodyRows.slice(i, i + rowsPerSplitCol));
+        }
+        const subTables = (chunks.length > 0 ? chunks : [[]])
+          .map(
+            (chunk) => `<table style="width:100%;">
         <colgroup>${colGroupHtml}</colgroup>
         ${theadRows.length ? `<thead>${theadRows.join('\n')}</thead>` : ''}
         <tbody>${chunk.join('\n')}</tbody>
       </table>`
-            )
-            .join('\n');
-          return `<div class="yudao-multicol-grid" style="display:grid;grid-template-columns:repeat(${splitCols},1fr);gap:14px;align-items:start;">${subTables}</div>
-      ${tfootRows.length ? `<table style="margin-top:8px;"><colgroup>${colGroupHtml}</colgroup><tfoot>${tfootRows.join('\n')}</tfoot></table>` : ''}`;
-        })()
-      : `<table>
+          )
+          .join('\n');
+        mainTableBlock = `<div class="yudao-multicol-grid" style="display:grid;grid-template-columns:repeat(${splitCols},1fr);gap:14px;align-items:start;">${subTables}</div>`;
+      } else {
+        const inlineTfoot =
+          !cfg.pinFooterToBottom && tfootRows.length > 0
+            ? `<tfoot>${tfootRows.join('\n')}</tfoot>`
+            : '';
+        const tblWidthCss = isFitWidthLike ? 'width:100%;max-width:100%;' : `width:${rawTotalTableW}px;max-width:100%;`;
+        mainTableBlock = `<table style="${tblWidthCss}">
       <colgroup>${colGroupHtml}</colgroup>
       ${theadRows.length ? `<thead>${theadRows.join('\n')}</thead>` : ''}
       <tbody>${tbodyRows.join('\n')}</tbody>
-      ${tfootRows.length ? `<tfoot>${tfootRows.join('\n')}</tfoot>` : ''}
+      ${inlineTfoot}
     </table>`;
+      }
 
-  let pageSizeCss = 'A4 portrait';
-  let paperMaxW = 740;
-  let paperLabel = 'A4 纵向';
-  if (cfg.paperOrientation === 'A4_LANDSCAPE') {
-    pageSizeCss = 'A4 landscape';
-    paperMaxW = 1040;
-    paperLabel = 'A4 横向';
-  } else if (cfg.paperOrientation === 'A3_LANDSCAPE') {
-    pageSizeCss = 'A3 landscape';
-    paperMaxW = 1420;
-    paperLabel = 'A3 横向';
-  } else if (cfg.paperOrientation === 'INVOICE_240_140') {
-    pageSizeCss = '240mm 140mm';
-    paperMaxW = 880;
-    paperLabel = '240×140mm 二等分针式票据';
-  } else if (cfg.paperOrientation === 'INVOICE_240_93') {
-    pageSizeCss = '240mm 93mm';
-    paperMaxW = 880;
-    paperLabel = '240×93mm 三等分针式票据';
-  }
+      const pinnedFooterBlock =
+        (cfg.pinFooterToBottom || splitCols > 1) && tfootRows.length > 0
+          ? `<div class="yudao-pinned-footer" style="${cfg.pinFooterToBottom ? 'margin-top:auto;padding-top:8px;' : 'margin-top:8px;'}">
+      <table style="width:100%;">
+        <colgroup>${colGroupHtml}</colgroup>
+        <tfoot>${tfootRows.join('\n')}</tfoot>
+      </table>
+    </div>`
+          : '';
+
+      let pageNumberBlock = '';
+      if (cfg.showPageNumbers && physPage >= pageNumStart) {
+        const dispIdx = physPage - pageNumStart;
+        const dispCur = startPageOffset + dispIdx;
+        const dispMax = startPageOffset + numberedTotal - 1;
+        pageNumberBlock = `<div class="yudao-page-number" style="text-align:${pageAlign};font-size:11px;color:#64748b;margin-top:8px;">Page ${dispCur} / ${dispMax}（第 ${dispCur} / ${dispMax} 页）</div>`;
+      }
+
+      return `<section class="yudao-print-page${cfg.pinFooterToBottom ? ' yudao-has-pinned-footer' : ''}" data-page-index="${physPage}" data-scale-mode="${scaleMode}" style="position:relative;z-index:1;${pinnedLayoutStyle}${fitSingleStyle}${breakStyle}">
+    ${cfg.headerTitle ? `<div class="print-header"><span>${escapeXml(cfg.headerTitle)}</span><span>工作表：${escapeXml(sheet?.name || 'Sheet1')}</span></div>` : ''}
+    ${mainTableBlock}
+    ${pinnedFooterBlock}
+    ${pageNumberBlock}
+  </section>`;
+    })
+    .join('\n');
 
   const watermarkHtml = cfg.watermarkText
     ? `<div class="yudao-watermark">${Array.from({ length: 12 })
@@ -2395,11 +2578,10 @@ export function exportSheetPrintHtml(
 </head>
 <body>
   ${watermarkHtml}
-  <div class="sheet-paper">
+  <div class="sheet-paper" data-scale-mode="${scaleMode}" data-total-pages="${selectedPages.length}">
     ${overlayHtml}
-    ${cfg.headerTitle ? `<div class="print-header"><span>${escapeXml(cfg.headerTitle)}</span><span>工作表：${escapeXml(sheet?.name || 'Sheet1')}</span></div>` : ''}
-    ${tableHtml}
-    ${cfg.showPageFooter ? `<div class="print-footer"><span>规格：${paperLabel}${splitCols > 1 ? ` · ${splitCols}栏折行排版` : ''}${cfg.excludeBackgroundOnPrint && cfg.overlayBackgroundUrl ? '（物理套打：打印自动剥离底图）' : ''}</span><span>起始页码：第 ${cfg.startPageNumber} 页</span></div>` : ''}
+    ${pagesHtml}
+    ${cfg.showPageFooter ? `<div class="print-footer"><span>规格：${paperLabel} · 模式：${scaleMode}${splitCols > 1 ? ` · ${splitCols}栏折行排版` : ''}${cfg.excludeBackgroundOnPrint && cfg.overlayBackgroundUrl ? '（物理套打：打印自动剥离底图）' : ''}</span><span>起始页码：第 ${cfg.startPageNumber} 页</span></div>` : ''}
   </div>
 </body>
 </html>`;

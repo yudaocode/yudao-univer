@@ -115,6 +115,20 @@ export const QuickInsertDocSdtOperation: IOperation<{ kind: DocSdtControlKind }>
       });
     }
 
+    if (kind === 'dateRange') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'dateRange',
+          alias: '合同有效期区间',
+          tag: `date_range_${suffix}`,
+          dateFormat: 'YYYY-MM-DD',
+          lock: 'sdtLocked',
+          required: true,
+        },
+        initialValue: '2026-01-01 至 2027-01-01',
+      });
+    }
+
     if (kind === 'dropDownList') {
       return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
         spec: {

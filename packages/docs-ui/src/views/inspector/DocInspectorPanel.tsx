@@ -10,15 +10,20 @@ import {
   DeleteDocSdtCommand,
   type DocSdtControlKind,
   type DocSdtLockPolicy,
+  type DocSdtValidatorPreset,
+  type DocSdtVisualChrome,
   EvaluateDocTableFormulasCommand,
   type IDocAiRiskFinding,
   IDocAiCopilotService,
   IDocSdtService,
   listDocSdtControls,
+  parseDateRangePair,
   RecordDocRevisionCommand,
   ResolveDocRevisionCommand,
   RestoreDocVersionCommand,
   SaveDocVersionCommand,
+  SetDocActiveRoleCommand,
+  SetDocModeCommand,
   SetDocTrackChangesCommand,
   UpdateDocSdtPropertiesCommand,
   UpdateDocSdtValueCommand,
@@ -76,8 +81,89 @@ export const DocInspectorPanel: React.FC = () => {
   const controls = listDocSdtControls(snapshot);
   const activeCtrl = controls.find((c) => c.id === activeControlId) ?? null;
   const metadata = sdtService.getTemplateMetadata(unit.getUnitId());
+  const activeRole = sdtService.getActiveRole(unit.getUnitId()) || '';
+  const currentMode = sdtService.getDocMode(unit.getUnitId());
   const allDatasetFields = (metadata.datasets ?? []).flatMap((g) => g.fields);
   const versions = sdtService.listVersionSnapshots(unit.getUnitId());
+
+  const renderRoleSwitcherCard = () => (
+    <div className="yudao-doc-section">
+      <div className="yudao-doc-section-title">
+        <span>多方协同签署角色 (activeRole)</span>
+        <span
+          style={{
+            fontSize: 10.5,
+            padding: '1px 6px',
+            borderRadius: 999,
+            background: activeRole ? '#f3f5ff' : '#eeeff1',
+            color: activeRole ? '#2c53f1' : '#7d8698',
+            fontWeight: 500,
+          }}
+        >
+          {activeRole ? `当前: ${activeRole}` : '不限角色'}
+        </span>
+      </div>
+      <label className="yudao-doc-field-row">
+        <span>切换当前签署角色（在表单填写模式下生效）</span>
+        <select
+          value={['', 'partyA', 'partyB', 'lawyer'].includes(activeRole) ? activeRole : '__custom__'}
+          onChange={(e) => {
+            const val = e.target.value;
+            if (val === '__custom__') return;
+            commandService.syncExecuteCommand(SetDocActiveRoleCommand.id, {
+              unitId: unit.getUnitId(),
+              role: val || undefined,
+            });
+            if (val && currentMode === 'design') {
+              commandService.syncExecuteCommand(SetDocModeCommand.id, {
+                unitId: unit.getUnitId(),
+                mode: 'form',
+              });
+            }
+          }}
+        >
+          <option value="">不限角色（管理员/全量可填）</option>
+          <option value="partyA">甲方签署代表 (partyA)</option>
+          <option value="partyB">乙方签署代表 (partyB)</option>
+          <option value="lawyer">法务合规审阅 (lawyer)</option>
+        </select>
+      </label>
+      <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+        <input
+          type="text"
+          placeholder="自定义角色标识（如 guarantor）"
+          value={activeRole}
+          onChange={(e) =>
+            commandService.syncExecuteCommand(SetDocActiveRoleCommand.id, {
+              unitId: unit.getUnitId(),
+              role: e.target.value || undefined,
+            })
+          }
+          style={{
+            flex: 1,
+            fontSize: 11.5,
+            padding: '4px 6px',
+            border: '1px solid #e3e5ea',
+            borderRadius: 6,
+            color: '#1b1c1f',
+            background: '#ffffff',
+          }}
+        />
+        <button
+          type="button"
+          className={`yudao-doc-mini-btn ${currentMode === 'form' ? 'is-soft-primary' : ''}`}
+          onClick={() =>
+            commandService.syncExecuteCommand(SetDocModeCommand.id, {
+              unitId: unit.getUnitId(),
+              mode: currentMode === 'form' ? 'design' : 'form',
+            })
+          }
+        >
+          {currentMode === 'form' ? '表单模式中' : '切至表单模式'}
+        </button>
+      </div>
+    </div>
+  );
 
   if (!activeCtrl) {
     const validation = validateDocForm(snapshot);
@@ -85,14 +171,14 @@ export const DocInspectorPanel: React.FC = () => {
       <div className="yudao-doc-inspector">
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
-            <span>📄 文档与结构化概览</span>
+            <span>文档与结构化概览</span>
           </div>
-          <div style={{ fontSize: 12, color: '#475569', lineHeight: 1.6 }}>
+          <div style={{ fontSize: 12, color: '#4e5565', lineHeight: 1.6 }}>
             <div>
-              文档标题：<strong>{snapshot.title || '未命名文档'}</strong>
+              文档标题：<strong style={{ color: '#1b1c1f', fontWeight: 600 }}>{snapshot.title || '未命名文档'}</strong>
             </div>
             <div>
-              结构化控件总数：<strong>{controls.length} 个</strong>
+              结构化控件总数：<strong style={{ color: '#1b1c1f', fontWeight: 600 }}>{controls.length} 个</strong>
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
@@ -134,10 +220,12 @@ export const DocInspectorPanel: React.FC = () => {
           </div>
         </div>
 
+        {renderRoleSwitcherCard()}
+
         {(validation.riskAlerts?.length ?? 0) > 0 && (
-          <div className="yudao-doc-section" style={{ background: '#fef2f2', borderColor: '#fecaca' }}>
-            <div className="yudao-doc-section-title" style={{ color: '#991b1b' }}>
-              <span>🚨 合同/病历风控高亮告警 ({validation.riskAlerts.length})</span>
+          <div className="yudao-doc-section" style={{ background: '#ffffff', borderColor: '#e3e5ea' }}>
+            <div className="yudao-doc-section-title">
+              <span>合同/病历风控高亮告警 ({validation.riskAlerts.length})</span>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               {validation.riskAlerts.map((alert) => (
@@ -145,15 +233,17 @@ export const DocInspectorPanel: React.FC = () => {
                   key={`${alert.controlId}_${alert.keyword}`}
                   style={{
                     fontSize: 11.5,
-                    color: '#991b1b',
-                    background: '#fee2e2',
+                    color: '#31363f',
+                    background: '#f9fafb',
+                    border: '1px solid #e3e5ea',
+                    borderLeft: '2px solid #d93025',
                     padding: '4px 8px',
-                    borderRadius: 5,
+                    borderRadius: 6,
                     cursor: 'pointer',
                   }}
                   onClick={() => sdtService.setActiveControlId(alert.controlId)}
                 >
-                  ⚠ {alert.message}
+                  • {alert.message}
                 </div>
               ))}
             </div>
@@ -162,17 +252,18 @@ export const DocInspectorPanel: React.FC = () => {
 
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
-            <span>✍️ 修订留痕 (Track Changes)</span>
+            <span>修订留痕 (Track Changes)</span>
             <span
               style={{
                 fontSize: 10.5,
                 padding: '1px 6px',
                 borderRadius: 999,
-                background: metadata.trackChangesEnabled ? '#dcfce7' : '#f1f5f9',
-                color: metadata.trackChangesEnabled ? '#15803d' : '#64748b',
+                background: metadata.trackChangesEnabled ? '#f3f5ff' : '#eeeff1',
+                color: metadata.trackChangesEnabled ? '#2c53f1' : '#7d8698',
+                fontWeight: 500,
               }}
             >
-              {metadata.trackChangesEnabled ? '● 留痕开启' : '未开启'}
+              {metadata.trackChangesEnabled ? '留痕已开启' : '未开启'}
             </span>
           </div>
 
@@ -202,7 +293,15 @@ export const DocInspectorPanel: React.FC = () => {
                   author: e.target.value,
                 })
               }
-              style={{ flex: 1, fontSize: 11.5, padding: '3px 6px', border: '1px solid #cbd5e1', borderRadius: 4 }}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '3px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
             />
           </div>
 
@@ -212,7 +311,15 @@ export const DocInspectorPanel: React.FC = () => {
               placeholder="输入修订补充文本（绿色留痕插入）"
               value={trackInsertInput}
               onChange={(e) => setTrackInsertInput(e.target.value)}
-              style={{ flex: 1, fontSize: 11.5, padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: 4 }}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
             />
             <button
               type="button"
@@ -236,7 +343,7 @@ export const DocInspectorPanel: React.FC = () => {
             const pendingRevisions = (metadata.revisions ?? []).filter((r) => r.status === 'pending');
             if (pendingRevisions.length === 0) {
               return (
-                <div style={{ fontSize: 11, color: '#94a3b8' }}>
+                <div style={{ fontSize: 11, color: '#7d8698' }}>
                   当前无待审阅修订记录（兼容 Word <code>&lt;w:ins&gt;</code> / <code>&lt;w:del&gt;</code> 双向读写）。
                 </div>
               );
@@ -244,14 +351,14 @@ export const DocInspectorPanel: React.FC = () => {
             return (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 11, color: '#475569', fontWeight: 600 }}>
+                  <span style={{ fontSize: 11, color: '#4e5565', fontWeight: 600 }}>
                     待审阅修订 ({pendingRevisions.length})
                   </span>
                   <div style={{ display: 'flex', gap: 4 }}>
                     <button
                       type="button"
-                      className="yudao-doc-mini-btn"
-                      style={{ fontSize: 10.5, padding: '2px 6px', color: '#15803d' }}
+                      className="yudao-doc-mini-btn is-soft-primary"
+                      style={{ fontSize: 10.5, padding: '2px 6px' }}
                       onClick={() =>
                         commandService.syncExecuteCommand(ResolveDocRevisionCommand.id, {
                           unitId: unit.getUnitId(),
@@ -287,14 +394,14 @@ export const DocInspectorPanel: React.FC = () => {
                       alignItems: 'center',
                       gap: 6,
                       padding: '5px 7px',
-                      borderRadius: 5,
-                      background: item.type === 'insert' ? '#f0fdf4' : '#fff1f2',
-                      border: `1px solid ${item.type === 'insert' ? '#bbf7d0' : '#fecdd3'}`,
+                      borderRadius: 6,
+                      background: '#ffffff',
+                      border: '1px solid #e3e5ea',
                       fontSize: 11,
                     }}
                   >
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontWeight: 700, color: item.type === 'insert' ? '#15803d' : '#dc2626' }}>
+                      <div style={{ fontWeight: 600, color: item.type === 'insert' ? '#2c53f1' : '#4e5565' }}>
                         {item.type === 'insert' ? '＋插入' : '－删除'} · {item.author}
                       </div>
                       <div
@@ -302,7 +409,7 @@ export const DocInspectorPanel: React.FC = () => {
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
-                          color: '#0f172a',
+                          color: '#1b1c1f',
                         }}
                       >
                         {item.text}
@@ -311,8 +418,8 @@ export const DocInspectorPanel: React.FC = () => {
                     <div style={{ display: 'flex', gap: 3 }}>
                       <button
                         type="button"
-                        className="yudao-doc-mini-btn"
-                        style={{ padding: '2px 5px', fontSize: 10.5, color: '#15803d' }}
+                        className="yudao-doc-mini-btn is-soft-primary"
+                        style={{ padding: '2px 5px', fontSize: 10.5 }}
                         onClick={() =>
                           commandService.syncExecuteCommand(ResolveDocRevisionCommand.id, {
                             unitId: unit.getUnitId(),
@@ -321,7 +428,7 @@ export const DocInspectorPanel: React.FC = () => {
                           })
                         }
                       >
-                        ✔接受
+                        接受
                       </button>
                       <button
                         type="button"
@@ -335,7 +442,7 @@ export const DocInspectorPanel: React.FC = () => {
                           })
                         }
                       >
-                        ✕拒绝
+                        拒绝
                       </button>
                     </div>
                   </div>
@@ -347,10 +454,10 @@ export const DocInspectorPanel: React.FC = () => {
 
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
-            <span>🤖 AI 合同风控审查 & 起草</span>
+            <span>AI 合同风控审查与起草</span>
             <button
               type="button"
-              className="yudao-doc-mini-btn is-primary"
+              className="yudao-doc-mini-btn is-soft-primary"
               style={{ padding: '2px 7px', fontSize: 10.5 }}
               disabled={aiAuditing}
               onClick={async () => {
@@ -363,15 +470,24 @@ export const DocInspectorPanel: React.FC = () => {
                 }
               }}
             >
-              {aiAuditing ? '审查中...' : '🔍 一键审查'}
+              {aiAuditing ? '审查中...' : '一键审查'}
             </button>
           </div>
 
           {aiFindings && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               {aiFindings.length === 0 ? (
-                <div style={{ fontSize: 11.5, color: '#15803d', background: '#f0fdf4', padding: '5px 8px', borderRadius: 5 }}>
-                  ✓ 未发现高危失衡条款或漏填必填项！
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: '#4e5565',
+                    background: '#ffffff',
+                    border: '1px solid #e3e5ea',
+                    padding: '5px 8px',
+                    borderRadius: 6,
+                  }}
+                >
+                  未发现高危失衡条款或漏填必填项
                 </div>
               ) : (
                 aiFindings.map((f, idx) => (
@@ -379,18 +495,19 @@ export const DocInspectorPanel: React.FC = () => {
                     key={f.id || idx}
                     style={{
                       padding: '6px 8px',
-                      borderRadius: 5,
-                      background: f.severity === 'high' ? '#fef2f2' : '#fffbeb',
-                      border: `1px solid ${f.severity === 'high' ? '#fecaca' : '#fde68a'}`,
+                      borderRadius: 6,
+                      background: '#ffffff',
+                      border: '1px solid #e3e5ea',
+                      borderLeft: f.severity === 'high' ? '2px solid #d93025' : '2px solid #2c53f1',
                       fontSize: 11,
                       lineHeight: 1.45,
                     }}
                   >
-                    <div style={{ fontWeight: 700, color: f.severity === 'high' ? '#b91c1c' : '#b45309' }}>
+                    <div style={{ fontWeight: 600, color: f.severity === 'high' ? '#d93025' : '#1b1c1f' }}>
                       [{f.severity === 'high' ? '高危' : f.severity === 'medium' ? '中危' : '提示'}] {f.clauseTitle}
                     </div>
-                    <div style={{ color: '#475569', marginTop: 2 }}>原文：{f.excerpt}</div>
-                    <div style={{ color: '#0f172a', marginTop: 2 }}>建议：{f.suggestion}</div>
+                    <div style={{ color: '#4e5565', marginTop: 2 }}>原文：{f.excerpt}</div>
+                    <div style={{ color: '#1b1c1f', marginTop: 2 }}>建议：{f.suggestion}</div>
                   </div>
                 ))
               )}
@@ -403,7 +520,15 @@ export const DocInspectorPanel: React.FC = () => {
               placeholder="起草需求（如：保密条款 / 争议管辖 / 违约上限）"
               value={aiDraftPrompt}
               onChange={(e) => setAiDraftPrompt(e.target.value)}
-              style={{ flex: 1, fontSize: 11.5, padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: 4 }}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
             />
             <button
               type="button"
@@ -417,7 +542,7 @@ export const DocInspectorPanel: React.FC = () => {
                 setAiDraftedClause(text);
               }}
             >
-              ✨ 起草
+              起草条款
             </button>
           </div>
 
@@ -427,11 +552,18 @@ export const DocInspectorPanel: React.FC = () => {
                 rows={3}
                 value={aiDraftedClause}
                 onChange={(e) => setAiDraftedClause(e.target.value)}
-                style={{ fontSize: 11, padding: 6, border: '1px solid #cbd5e1', borderRadius: 4 }}
+                style={{
+                  fontSize: 11,
+                  padding: 6,
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 6,
+                  color: '#1b1c1f',
+                  background: '#ffffff',
+                }}
               />
               <button
                 type="button"
-                className="yudao-doc-mini-btn is-primary"
+                className="yudao-doc-mini-btn is-soft-primary"
                 onClick={() => {
                   commandService.syncExecuteCommand(RecordDocRevisionCommand.id, {
                     unitId: unit.getUnitId(),
@@ -450,7 +582,7 @@ export const DocInspectorPanel: React.FC = () => {
 
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
-            <span>🕒 历史版本时光机 ({versions.length})</span>
+            <span>历史版本记录 ({versions.length})</span>
           </div>
           <div style={{ display: 'flex', gap: 4 }}>
             <input
@@ -458,11 +590,19 @@ export const DocInspectorPanel: React.FC = () => {
               placeholder="版本备注（如：法务初审版）"
               value={versionLabelInput}
               onChange={(e) => setVersionLabelInput(e.target.value)}
-              style={{ flex: 1, fontSize: 11.5, padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: 4 }}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
             />
             <button
               type="button"
-              className="yudao-doc-mini-btn is-primary"
+              className="yudao-doc-mini-btn is-soft-primary"
               onClick={() => {
                 commandService.syncExecuteCommand(SaveDocVersionCommand.id, {
                   unitId: unit.getUnitId(),
@@ -483,13 +623,14 @@ export const DocInspectorPanel: React.FC = () => {
                 alignItems: 'center',
                 fontSize: 11,
                 padding: '4px 6px',
-                background: '#f8fafc',
-                borderRadius: 4,
+                background: '#ffffff',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
               }}
             >
               <div>
-                <div style={{ fontWeight: 600 }}>{ver.label}</div>
-                <div style={{ color: '#64748b', fontSize: 10 }}>{ver.summary}</div>
+                <div style={{ fontWeight: 600, color: '#1b1c1f' }}>{ver.label}</div>
+                <div style={{ color: '#7d8698', fontSize: 10 }}>{ver.summary}</div>
               </div>
               <button
                 type="button"
@@ -510,17 +651,18 @@ export const DocInspectorPanel: React.FC = () => {
         {features.sdtControls && (
           <div className="yudao-doc-section">
             <div className="yudao-doc-section-title">
-              <span>📋 表单必填项实时校验</span>
+              <span>表单必填项实时校验</span>
               <span
                 style={{
                   fontSize: 11,
                   padding: '2px 6px',
                   borderRadius: 999,
-                  background: validation.valid ? '#dcfce7' : '#fee2e2',
-                  color: validation.valid ? '#166534' : '#991b1b',
+                  background: validation.valid ? '#f3f5ff' : '#eeeff1',
+                  color: validation.valid ? '#2c53f1' : '#4e5565',
+                  fontWeight: 500,
                 }}
               >
-                {validation.valid ? '✓ 全部合规' : `${validation.issues.length} 项待填`}
+                {validation.valid ? '全部合规' : `${validation.issues.length} 项待填`}
               </span>
             </div>
             {!validation.valid && (
@@ -530,10 +672,12 @@ export const DocInspectorPanel: React.FC = () => {
                     key={issue.controlId}
                     style={{
                       fontSize: 11.5,
-                      color: '#b91c1c',
-                      background: '#fef2f2',
+                      color: '#31363f',
+                      background: '#ffffff',
+                      border: '1px solid #e3e5ea',
+                      borderLeft: '2px solid #d93025',
                       padding: '4px 8px',
-                      borderRadius: 5,
+                      borderRadius: 6,
                       cursor: 'pointer',
                     }}
                     onClick={() => sdtService.setActiveControlId(issue.controlId)}
@@ -543,24 +687,26 @@ export const DocInspectorPanel: React.FC = () => {
                 ))}
               </div>
             )}
-            <div style={{ fontSize: 11, color: '#64748b' }}>实时结构化表单值 (getFormValues)：</div>
+            <div style={{ fontSize: 11, color: '#4e5565' }}>实时结构化表单值 (getFormValues)：</div>
             <pre
               style={{
                 margin: 0,
                 maxHeight: 220,
                 overflow: 'auto',
-                background: '#0f172a',
-                color: '#e2e8f0',
+                background: '#ffffff',
+                color: '#31363f',
+                border: '1px solid #e3e5ea',
                 padding: '8px 10px',
                 borderRadius: 6,
                 fontSize: 11,
+                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
               }}
             >
               {JSON.stringify(validation.values, null, 2)}
             </pre>
             <button
               type="button"
-              className="yudao-doc-mini-btn is-primary"
+              className="yudao-doc-mini-btn is-soft-primary"
               onClick={() =>
                 commandService.syncExecuteCommand(OpenDocModalOperation.id, { tab: 'preview' })
               }
@@ -585,7 +731,7 @@ export const DocInspectorPanel: React.FC = () => {
     <div className="yudao-doc-inspector">
       <div className="yudao-doc-section">
         <div className="yudao-doc-section-title">
-          <span>🧩 控件基础配置</span>
+          <span>控件基础配置</span>
           <button
             type="button"
             className="yudao-doc-mini-btn"
@@ -623,9 +769,10 @@ export const DocInspectorPanel: React.FC = () => {
             <option value="text">单行/多行文本域 (Text)</option>
             <option value="number">数值校验域 (Number)</option>
             <option value="date">日期日历选择 (Date)</option>
+            <option value="dateRange">起止日期区间 (DateRange)</option>
             <option value="dropDownList">下拉字典单选 (Dropdown)</option>
-            <option value="radio">行内平铺单选组 (Radio ◉/○)</option>
-            <option value="multiSelect">多选标签组 (MultiSelect ☑)</option>
+            <option value="radio">行内平铺单选组 (Radio)</option>
+            <option value="multiSelect">多选标签组 (MultiSelect)</option>
             <option value="checkbox">复选框开关 (Checkbox)</option>
           </select>
         </label>
@@ -646,8 +793,49 @@ export const DocInspectorPanel: React.FC = () => {
                   })
                 }
               />
-              <span>{activeCtrl.checked ? '已勾选 (☑)' : '未勾选 (☐)'}</span>
+              <span>{activeCtrl.checked ? '已勾选' : '未勾选'}</span>
             </label>
+          ) : activeCtrl.kind === 'dateRange' ? (
+            (() => {
+              const pair = parseDateRangePair(typeof activeCtrl.value === 'string' ? activeCtrl.value : '');
+              const startVal = pair?.startIso || '';
+              const endVal = pair?.endIso || '';
+              return (
+                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                  <input
+                    type="date"
+                    value={startVal}
+                    onChange={(e) => {
+                      const nextStart = e.target.value;
+                      if (!nextStart) return;
+                      commandService.syncExecuteCommand(UpdateDocSdtValueCommand.id, {
+                        unitId: unit.getUnitId(),
+                        controlId: activeCtrl.id,
+                        value: `${nextStart} 至 ${endVal || nextStart}`,
+                        force: true,
+                      });
+                    }}
+                    style={{ flex: 1, fontSize: 11.5 }}
+                  />
+                  <span style={{ fontSize: 11, color: '#7d8698' }}>至</span>
+                  <input
+                    type="date"
+                    value={endVal}
+                    onChange={(e) => {
+                      const nextEnd = e.target.value;
+                      if (!nextEnd) return;
+                      commandService.syncExecuteCommand(UpdateDocSdtValueCommand.id, {
+                        unitId: unit.getUnitId(),
+                        controlId: activeCtrl.id,
+                        value: `${startVal || nextEnd} 至 ${nextEnd}`,
+                        force: true,
+                      });
+                    }}
+                    style={{ flex: 1, fontSize: 11.5 }}
+                  />
+                </div>
+              );
+            })()
           ) : (
             <input
               type={activeCtrl.kind === 'date' ? 'date' : 'text'}
@@ -667,7 +855,51 @@ export const DocInspectorPanel: React.FC = () => {
       </div>
 
       <div className="yudao-doc-section">
-        <div className="yudao-doc-section-title">🛡 局部保护与防删校验规则</div>
+        <div className="yudao-doc-section-title">外观样式与前后缀 (Visual Chrome)</div>
+
+        <label className="yudao-doc-field-row">
+          <span>外观样式</span>
+          <select
+            value={activeCtrl.visualChrome || 'highlight'}
+            onChange={(e) =>
+              updateProps({ visualChrome: e.target.value as DocSdtVisualChrome })
+            }
+          >
+            <option value="highlight">高亮框 (Highlight 底色块)</option>
+            <option value="underline">填空下划线 ___ (经典合同横线)</option>
+            <option value="brackets">括号域 【】 (自动包裹前后缀)</option>
+            <option value="clean">纯净无边框 (打印/导出隐去外框)</option>
+          </select>
+        </label>
+
+        <div style={{ display: 'flex', gap: 6 }}>
+          <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+            <span>前缀 (Prefix)</span>
+            <input
+              type="text"
+              placeholder={activeCtrl.visualChrome === 'brackets' ? '【' : '如 ¥ 或 【'}
+              value={activeCtrl.prefix ?? ''}
+              onChange={(e) =>
+                updateProps({ prefix: e.target.value === '' ? undefined : e.target.value })
+              }
+            />
+          </label>
+          <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+            <span>后缀 (Postfix)</span>
+            <input
+              type="text"
+              placeholder={activeCtrl.visualChrome === 'brackets' ? '】' : '如 元 或 】'}
+              value={activeCtrl.postfix ?? ''}
+              onChange={(e) =>
+                updateProps({ postfix: e.target.value === '' ? undefined : e.target.value })
+              }
+            />
+          </label>
+        </div>
+      </div>
+
+      <div className="yudao-doc-section">
+        <div className="yudao-doc-section-title">局部保护与格式校验规则</div>
 
         <label className="yudao-doc-field-row">
           <span>保护锁策略 (Word OOXML Lock)</span>
@@ -692,20 +924,118 @@ export const DocInspectorPanel: React.FC = () => {
         </label>
 
         {activeCtrl.kind !== 'checkbox' && (
-          <label className="yudao-doc-field-row">
-            <span>空值占位提示语</span>
-            <input
-              type="text"
-              value={activeCtrl.placeholder || ''}
-              onChange={(e) => updateProps({ placeholder: e.target.value })}
-            />
-          </label>
+          <>
+            <label className="yudao-doc-field-row">
+              <span>格式校验规则 (Validator)</span>
+              <select
+                value={activeCtrl.validatorPreset || ''}
+                onChange={(e) =>
+                  updateProps({
+                    validatorPreset: (e.target.value || undefined) as
+                      | DocSdtValidatorPreset
+                      | undefined,
+                  })
+                }
+              >
+                <option value="">-- 不限格式 --</option>
+                <option value="idCard">中国大陆居民身份证号 (18位)</option>
+                <option value="mobile">中国大陆手机号 (11位)</option>
+                <option value="creditCode">统一社会信用代码 (18位)</option>
+                <option value="email">电子邮箱 (Email)</option>
+                <option value="postalCode">邮政编码 (6位数字)</option>
+                <option value="regex">自定义正则表达式 (Regex)</option>
+              </select>
+            </label>
+
+            {(activeCtrl.validatorPreset === 'regex' || Boolean(activeCtrl.validatorPattern)) && (
+              <label className="yudao-doc-field-row">
+                <span>自定义正则 (validatorPattern)</span>
+                <input
+                  type="text"
+                  placeholder="如 ^HT-\d{4}-\d{3}$"
+                  value={activeCtrl.validatorPattern || ''}
+                  onChange={(e) =>
+                    updateProps({ validatorPattern: e.target.value || undefined })
+                  }
+                />
+              </label>
+            )}
+
+            {(activeCtrl.validatorPreset || activeCtrl.validatorPattern) && (
+              <label className="yudao-doc-field-row">
+                <span>校验失败提示语 (可选)</span>
+                <input
+                  type="text"
+                  placeholder={`默认提示：「${activeCtrl.alias}」格式不正确`}
+                  value={activeCtrl.validatorMessage || ''}
+                  onChange={(e) =>
+                    updateProps({ validatorMessage: e.target.value || undefined })
+                  }
+                />
+              </label>
+            )}
+
+            <label className="yudao-doc-field-row">
+              <span>空值占位提示语</span>
+              <input
+                type="text"
+                value={activeCtrl.placeholder || ''}
+                onChange={(e) => updateProps({ placeholder: e.target.value })}
+              />
+            </label>
+          </>
         )}
+
+        <div className="yudao-doc-field-row">
+          <span>可填写角色 (editableRoles · 多方协同签署权限)</span>
+          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
+            {[
+              { id: 'partyA', label: '甲方 (partyA)' },
+              { id: 'partyB', label: '乙方 (partyB)' },
+              { id: 'lawyer', label: '法务 (lawyer)' },
+            ].map((roleOpt) => {
+              const checked = Boolean(activeCtrl.editableRoles?.includes(roleOpt.id));
+              return (
+                <button
+                  key={roleOpt.id}
+                  type="button"
+                  className={`yudao-doc-mini-btn ${checked ? 'is-soft-primary' : ''}`}
+                  style={{ fontSize: 10.5, padding: '2px 7px' }}
+                  onClick={() => {
+                    const set = new Set(activeCtrl.editableRoles ?? []);
+                    if (set.has(roleOpt.id)) set.delete(roleOpt.id);
+                    else set.add(roleOpt.id);
+                    const arr = Array.from(set);
+                    updateProps({ editableRoles: arr.length > 0 ? arr : undefined });
+                  }}
+                >
+                  {checked ? '已选: ' : '+ '}
+                  {roleOpt.label}
+                </button>
+              );
+            })}
+          </div>
+          <input
+            type="text"
+            placeholder="留空则所有角色可填；多个角色逗号分隔"
+            value={(activeCtrl.editableRoles ?? []).join(',')}
+            onChange={(e) => {
+              const parsed = e.target.value
+                .split(/[,，\s]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+              updateProps({ editableRoles: parsed.length > 0 ? parsed : undefined });
+            }}
+            style={{ marginTop: 4 }}
+          />
+        </div>
       </div>
 
-      {activeCtrl.kind === 'date' && (
+      {renderRoleSwitcherCard()}
+
+      {(activeCtrl.kind === 'date' || activeCtrl.kind === 'dateRange') && (
         <div className="yudao-doc-section">
-          <div className="yudao-doc-section-title">📅 日期格式</div>
+          <div className="yudao-doc-section-title">日期格式</div>
           <select
             value={activeCtrl.dateFormat || 'YYYY-MM-DD'}
             onChange={(e) => updateProps({ dateFormat: e.target.value })}
@@ -722,12 +1052,20 @@ export const DocInspectorPanel: React.FC = () => {
         activeCtrl.kind === 'radio' ||
         activeCtrl.kind === 'multiSelect') && (
         <div className="yudao-doc-section">
-          <div className="yudao-doc-section-title">▾ 候选选项字典配置</div>
+          <div className="yudao-doc-section-title">候选选项字典配置</div>
           {(activeCtrl.listItems ?? []).map((item, idx) => (
             <div key={idx} style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
               <input
                 type="text"
-                style={{ flex: 1, fontSize: 11.5, padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: 4 }}
+                style={{
+                  flex: 1,
+                  fontSize: 11.5,
+                  padding: '4px 6px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 6,
+                  color: '#1b1c1f',
+                  background: '#ffffff',
+                }}
                 value={item.displayText || item.value}
                 onChange={(e) => {
                   const next = [...(activeCtrl.listItems ?? [])];
@@ -743,7 +1081,7 @@ export const DocInspectorPanel: React.FC = () => {
                   updateProps({ listItems: next });
                 }}
               >
-                ✕
+                删除
               </button>
             </div>
           ))}
@@ -753,18 +1091,34 @@ export const DocInspectorPanel: React.FC = () => {
               placeholder="显示名称"
               value={newItemLabel}
               onChange={(e) => setNewItemLabel(e.target.value)}
-              style={{ flex: 1, fontSize: 11.5, padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: 4 }}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
             />
             <input
               type="text"
               placeholder="编码值"
               value={newItemValue}
               onChange={(e) => setNewItemValue(e.target.value)}
-              style={{ width: 72, fontSize: 11.5, padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: 4 }}
+              style={{
+                width: 72,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
             />
             <button
               type="button"
-              className="yudao-doc-mini-btn is-primary"
+              className="yudao-doc-mini-btn is-soft-primary"
               onClick={() => {
                 if (!newItemLabel.trim()) return;
                 const next = [
@@ -811,7 +1165,7 @@ export const DocInspectorPanel: React.FC = () => {
       )}
 
       <div className="yudao-doc-section">
-        <div className="yudao-doc-section-title">🚨 合同/病历风控敏感词标红与条件显隐</div>
+        <div className="yudao-doc-section-title">合同/病历风控敏感词标红与条件显隐</div>
         <label className="yudao-doc-field-row">
           <span>联动计算公式 (computedExpr)</span>
           <input
@@ -830,15 +1184,16 @@ export const DocInspectorPanel: React.FC = () => {
             onChange={(e) => updateProps({ visibleIf: e.target.value || undefined })}
           />
         </label>
-        <div style={{ fontSize: 11, color: '#64748b' }}>命中以下关键词时控件自动标红预警：</div>
+        <div style={{ fontSize: 11, color: '#4e5565' }}>命中以下关键词时控件自动标红预警：</div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
           {(activeCtrl.highlightRules ?? []).map((rule, idx) => (
             <span
               key={`${rule.keyword}_${idx}`}
               style={{
                 fontSize: 11,
-                background: '#fee2e2',
-                color: '#b91c1c',
+                background: '#eeeff1',
+                color: '#31363f',
+                border: '1px solid #e3e5ea',
                 padding: '2px 6px',
                 borderRadius: 4,
                 display: 'inline-flex',
@@ -849,7 +1204,7 @@ export const DocInspectorPanel: React.FC = () => {
               {rule.keyword}
               <button
                 type="button"
-                style={{ border: 'none', background: 'transparent', color: '#991b1b', cursor: 'pointer', padding: 0 }}
+                style={{ border: 'none', background: 'transparent', color: '#7d8698', cursor: 'pointer', padding: 0 }}
                 onClick={() => {
                   const next = (activeCtrl.highlightRules ?? []).filter((_, i) => i !== idx);
                   updateProps({ highlightRules: next });
@@ -866,11 +1221,19 @@ export const DocInspectorPanel: React.FC = () => {
             placeholder="新增风控词（如：违约 / 无限连带 / 危急）"
             value={newRiskKw}
             onChange={(e) => setNewRiskKw(e.target.value)}
-            style={{ flex: 1, fontSize: 11.5, padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: 4 }}
+            style={{
+              flex: 1,
+              fontSize: 11.5,
+              padding: '4px 6px',
+              border: '1px solid #e3e5ea',
+              borderRadius: 6,
+              color: '#1b1c1f',
+              background: '#ffffff',
+            }}
           />
           <button
             type="button"
-            className="yudao-doc-mini-btn is-danger"
+            className="yudao-doc-mini-btn"
             onClick={() => {
               if (!newRiskKw.trim()) return;
               const next = [
@@ -888,7 +1251,7 @@ export const DocInspectorPanel: React.FC = () => {
 
       {features.datasetBinding && (
         <div className="yudao-doc-section">
-          <div className="yudao-doc-section-title">⚡ 业务数据集绑定</div>
+          <div className="yudao-doc-section-title">业务数据集绑定</div>
           <label className="yudao-doc-field-row">
             <span>绑定数据路径 (bindingPath)</span>
             <select

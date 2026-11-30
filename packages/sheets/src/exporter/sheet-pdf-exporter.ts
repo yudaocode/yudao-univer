@@ -162,13 +162,22 @@ export function exportWorkbookToPdfBytes(
   const headerTitle = options?.headerTitle ?? pCfg.headerTitle ?? (snapshot.name || '');
   const showGridlines = options?.showGridlines ?? pCfg.showGridlines ?? true;
   const showPageFooter = pCfg.showPageFooter ?? true;
+  const shouldShowPageNumbers = pCfg.showPageNumbers ?? showPageFooter;
+  const pageNumberAlign = pCfg.pageNumberAlign ?? 'right';
+  const pageNumberStartPage = Math.max(1, Math.floor(pCfg.pageNumberStartPage ?? 1));
   const startPageNum = pCfg.startPageNumber ?? 1;
   const trimBlank = pCfg.trimBlank ?? true;
+  const scaleMode = pCfg.scaleMode ?? 'all';
+  const currentPageIndex = Math.max(1, Math.floor(pCfg.currentPageIndex ?? 1));
+  const repeatFooterRows = Math.max(0, Math.floor(pCfg.repeatFooterRows ?? 0));
+  const pinFooterRow = pCfg.pinFooterRow ?? null;
+  const pinFooterToBottom = Boolean(pCfg.pinFooterToBottom);
+  const pageBreakAfterGroup = Boolean(pCfg.pageBreakAfterGroup);
 
   const { width: pageW, height: pageH } = getPaperDimensionsPt(preset);
   const marginX = 28;
   const marginTop = headerTitle ? 40 : 28;
-  const marginBottom = showPageFooter ? 32 : 24;
+  const marginBottom = shouldShowPageNumbers || showPageFooter ? 32 : 24;
   const usableW = Math.max(100, pageW - marginX * 2);
   const usableH = Math.max(80, pageH - marginTop - marginBottom);
 
@@ -179,13 +188,14 @@ export function exportWorkbookToPdfBytes(
       : Object.keys(snapshot.sheets ?? {});
 
   const stylesMap = snapshot.styles ?? {};
-  const pageStreams: string[] = [];
+  const allPageStreams: string[] = [];
 
   for (const sid of sheetIds) {
     const sheet: Partial<IWorksheetData> | undefined = snapshot.sheets?.[sid];
     if (!sheet) continue;
     const cells = sheet.cellData ?? {};
-    evaluateBasicSheetFormulas(cells);
+    const merges = sheet.mergeData ?? [];
+    evaluateBasicSheetFormulas(cells, undefined, merges);
 
     const rowNums = Object.keys(cells)
       .map(Number)
@@ -199,7 +209,7 @@ export function exportWorkbookToPdfBytes(
         if (!Number.isNaN(ck) && ck > maxC) maxC = ck;
       }
     }
-    for (const m of sheet.mergeData ?? []) {
+    for (const m of merges) {
       if (m.endRow > maxR) maxR = m.endRow;
       if (m.endColumn > maxC) maxC = m.endColumn;
     }
@@ -217,23 +227,14 @@ export function exportWorkbookToPdfBytes(
       }
     }
 
-    // Compute scaled column widths
+    // Raw natural column widths & row heights
     const rawColWidths: number[] = [];
     for (let c = 0; c <= maxC; c++) {
       rawColWidths.push(Math.max(28, (sheet.columnData?.[c]?.w ?? 96) * 0.75));
     }
     const rawTotalW = rawColWidths.reduce((a, b) => a + b, 0) || usableW;
-    const colScale = rawTotalW > usableW ? usableW / rawTotalW : 1;
-    const colWidths = rawColWidths.map((w) => w * colScale);
-    const colLeftOffsets: number[] = [];
-    let accX = marginX;
-    for (let c = 0; c <= maxC; c++) {
-      colLeftOffsets.push(accX);
-      accX += colWidths[c];
-    }
 
-    // Collect visible rows and heights
-    const getRowHeightPt = (r: number): number =>
+    const getNaturalRowHeightPt = (r: number): number =>
       Math.max(15, Math.min(180, (sheet.rowData?.[r]?.h ?? 24) * 0.75));
 
     const repeatMaxIdx =
@@ -247,32 +248,120 @@ export function exportWorkbookToPdfBytes(
       headerRowIndices.push(r);
     }
 
-    const bodyRowIndices: number[] = [];
+    const nonHeaderVisibleRows: number[] = [];
     for (let r = repeatMaxIdx + 1; r <= maxR; r++) {
       if (sheet.rowData?.[r]?.hd === 1) continue;
-      bodyRowIndices.push(r);
+      nonHeaderVisibleRows.push(r);
     }
 
-    const headerHeightTotal = headerRowIndices.reduce((s, r) => s + getRowHeightPt(r), 0);
-    const effectiveHeaderRows = headerHeightTotal < usableH * 0.45 ? headerRowIndices : [];
-    const effectiveHeaderH =
-      effectiveHeaderRows.length > 0 ? headerHeightTotal : 0;
+    // Extract repeated/pinned tail footer rows (`repeatFooterRows` bottom N rows or `pinFooterRow`)
+    let footerRowIndices: number[] = [];
+    let bodyRowIndices: number[] = nonHeaderVisibleRows;
+    if (repeatFooterRows > 0 && nonHeaderVisibleRows.length > repeatFooterRows) {
+      footerRowIndices = nonHeaderVisibleRows.slice(-repeatFooterRows);
+      bodyRowIndices = nonHeaderVisibleRows.slice(0, nonHeaderVisibleRows.length - repeatFooterRows);
+    } else if (pinFooterRow != null && pinFooterRow >= 1) {
+      const fStart0 = pinFooterRow - 1;
+      footerRowIndices = nonHeaderVisibleRows.filter((r) => r >= fStart0);
+      bodyRowIndices = nonHeaderVisibleRows.filter((r) => r < fStart0);
+    }
 
-    const allBodyRows =
+    // Determine row & column scaling per `scaleMode`
+    const allVisibleRows = [...headerRowIndices, ...bodyRowIndices, ...footerRowIndices];
+    const rawTotalAllRowsH = allVisibleRows.reduce((s, r) => s + getNaturalRowHeightPt(r), 0) || usableH;
+
+    let colScale = 1;
+    let rowScale = 1;
+    let colBands: number[][] = [];
+
+    if (scaleMode === 'fitSinglePage') {
+      colScale = rawTotalW > usableW ? usableW / rawTotalW : 1;
+      rowScale = rawTotalAllRowsH > usableH ? usableH / rawTotalAllRowsH : 1;
+      colBands = [Array.from({ length: maxC + 1 }, (_, c) => c)];
+    } else if (scaleMode === 'fitWidth' || scaleMode === 'currentPage') {
+      colScale = rawTotalW > usableW ? usableW / rawTotalW : 1;
+      rowScale = 1;
+      colBands = [Array.from({ length: maxC + 1 }, (_, c) => c)];
+    } else {
+      // `scaleMode === 'all'`: preserve 100% column width and split horizontally across column bands if wider than usableW
+      colScale = 1;
+      rowScale = 1;
+      if (rawTotalW <= usableW) {
+        colBands = [Array.from({ length: maxC + 1 }, (_, c) => c)];
+      } else {
+        let curBand: number[] = [];
+        let curBandW = 0;
+        for (let c = 0; c <= maxC; c++) {
+          const cw = Math.min(usableW, rawColWidths[c]);
+          if (curBand.length > 0 && curBandW + cw > usableW) {
+            colBands.push(curBand);
+            curBand = [c];
+            curBandW = cw;
+          } else {
+            curBand.push(c);
+            curBandW += cw;
+          }
+        }
+        if (curBand.length > 0) colBands.push(curBand);
+      }
+    }
+
+    const getRowHeightPt = (r: number): number => getNaturalRowHeightPt(r) * rowScale;
+
+    const headerHeightTotal = headerRowIndices.reduce((s, r) => s + getRowHeightPt(r), 0);
+    const effectiveHeaderRows =
+      scaleMode === 'fitSinglePage' || headerHeightTotal < usableH * 0.45 ? headerRowIndices : [];
+    const effectiveHeaderH = effectiveHeaderRows.length > 0 ? headerHeightTotal : 0;
+
+    const footerHeightTotal = footerRowIndices.reduce((s, r) => s + getRowHeightPt(r), 0);
+    const effectiveFooterRows =
+      scaleMode === 'fitSinglePage' || footerHeightTotal < usableH * 0.45 ? footerRowIndices : [];
+    const effectiveFooterH = effectiveFooterRows.length > 0 ? footerHeightTotal : 0;
+
+    let allBodyRows =
       effectiveHeaderRows.length === 0 && headerRowIndices.length > 0
         ? [...headerRowIndices, ...bodyRowIndices]
-        : bodyRowIndices;
+        : [...bodyRowIndices];
+    if (effectiveFooterRows.length === 0 && footerRowIndices.length > 0) {
+      allBodyRows = [...allBodyRows, ...footerRowIndices];
+    }
 
-    // Paginate body rows into pages
+    // Identify top-level vertical group end rows for `pageBreakAfterGroup`
+    const groupEndRows = new Set<number>();
+    if (pageBreakAfterGroup) {
+      for (const r of allBodyRows) {
+        if ((sheet.rowData?.[r] as Record<string, unknown> | undefined)?.yudaoGroupEnd === true) {
+          groupEndRows.add(r);
+        }
+      }
+      if (groupEndRows.size === 0 && merges.length > 0) {
+        const vertMerges = merges.filter((m) => m.startColumn === m.endColumn && m.endRow > m.startRow);
+        if (vertMerges.length > 0) {
+          const topGroupCol = Math.min(...vertMerges.map((m) => m.startColumn));
+          for (const vm of vertMerges) {
+            if (vm.startColumn !== topGroupCol) continue;
+            const nextRowFirstCell = cells[vm.endRow + 1]?.[topGroupCol];
+            const hasSubRow =
+              (nextRowFirstCell?.custom as Record<string, unknown> | undefined)?.yudaoSubtotalRow === true;
+            groupEndRows.add(hasSubRow ? vm.endRow + 1 : vm.endRow);
+          }
+        }
+      }
+    }
+
+    // Paginate body rows into vertical slices
     const rowPages: number[][] = [];
-    if (allBodyRows.length === 0) {
+    if (scaleMode === 'fitSinglePage') {
+      rowPages.push(allBodyRows);
+    } else if (allBodyRows.length === 0) {
       rowPages.push([]);
     } else {
+      const maxBodyAndHeaderH = Math.max(24, usableH - effectiveFooterH);
       let curPageRows: number[] = [];
       let curH = effectiveHeaderH;
-      for (const r of allBodyRows) {
+      allBodyRows.forEach((r, idx) => {
         const rh = getRowHeightPt(r);
-        if (curPageRows.length > 0 && curH + rh > usableH) {
+        if (curPageRows.length > 0 && curH + rh > maxBodyAndHeaderH) {
           rowPages.push(curPageRows);
           curPageRows = [r];
           curH = effectiveHeaderH + rh;
@@ -280,244 +369,297 @@ export function exportWorkbookToPdfBytes(
           curPageRows.push(r);
           curH += rh;
         }
-      }
+        if (pageBreakAfterGroup && groupEndRows.has(r) && idx < allBodyRows.length - 1) {
+          rowPages.push(curPageRows);
+          curPageRows = [];
+          curH = effectiveHeaderH;
+        }
+      });
       if (curPageRows.length > 0) {
         rowPages.push(curPageRows);
       }
     }
 
-    // Merge lookup
-    const merges = sheet.mergeData ?? [];
+    const fontScale = Math.min(1, Math.max(0.45, Math.min(colScale, rowScale)));
 
     for (const bodySlice of rowPages) {
-      const pageRows = [...effectiveHeaderRows, ...bodySlice];
-      const rowPosMap = new Map<number, { topPdf: number; height: number }>();
-      let curTopFromTop = marginTop;
-      for (const r of pageRows) {
-        const rh = getRowHeightPt(r);
-        const topPdf = pageH - curTopFromTop;
-        rowPosMap.set(r, { topPdf, height: rh });
-        curTopFromTop += rh;
-      }
+      for (const colBand of colBands) {
+        const bandMinCol = colBand[0] ?? 0;
+        const bandMaxCol = colBand[colBand.length - 1] ?? 0;
+        const colWidthsMap = new Map<number, number>();
+        const colLeftMap = new Map<number, number>();
+        let accX = marginX;
+        for (const c of colBand) {
+          const cw = Math.min(usableW, rawColWidths[c] * colScale);
+          colWidthsMap.set(c, cw);
+          colLeftMap.set(c, accX);
+          accX += cw;
+        }
 
-      const ops: string[] = [];
+        const topAndBodyRows = [...effectiveHeaderRows, ...bodySlice];
+        const pageRows = [...topAndBodyRows, ...effectiveFooterRows];
+        const rowPosMap = new Map<number, { topPdf: number; height: number }>();
+        let curTopFromTop = marginTop;
+        for (const r of topAndBodyRows) {
+          const rh = getRowHeightPt(r);
+          const topPdf = pageH - curTopFromTop;
+          rowPosMap.set(r, { topPdf, height: rh });
+          curTopFromTop += rh;
+        }
 
-      // Optional header title banner above table
-      if (headerTitle) {
-        ops.push(
-          buildTextOp(
-            `${headerTitle}${sheet.name ? ` · ${sheet.name}` : ''}`,
-            marginX,
-            pageH - 24,
-            10,
-            [0.2, 0.25, 0.33]
-          )
-        );
-      }
+        if (effectiveFooterRows.length > 0) {
+          let footerTopFromTop =
+            pinFooterToBottom && scaleMode !== 'fitSinglePage'
+              ? Math.max(curTopFromTop, pageH - marginBottom - effectiveFooterH)
+              : curTopFromTop;
+          for (const fr of effectiveFooterRows) {
+            const rh = getRowHeightPt(fr);
+            const topPdf = pageH - footerTopFromTop;
+            rowPosMap.set(fr, { topPdf, height: rh });
+            footerTopFromTop += rh;
+          }
+        }
 
-      // Track covered merged cells within this page
-      const pageRowSet = new Set(pageRows);
-      const coveredOnPage = new Set<string>();
-      const masterSpanOnPage = new Map<string, { width: number; height: number }>();
+        const ops: string[] = [];
 
-      for (const m of merges) {
-        const visibleRowsInMerge = pageRows.filter((r) => r >= m.startRow && r <= m.endRow);
-        if (visibleRowsInMerge.length === 0) continue;
-        const firstVisRow = visibleRowsInMerge[0];
-        const spanW = colWidths
-          .slice(m.startColumn, Math.min(maxC, m.endColumn) + 1)
-          .reduce((a, b) => a + b, 0);
-        const spanH = visibleRowsInMerge.reduce(
-          (sum, rr) => sum + (rowPosMap.get(rr)?.height ?? 0),
-          0
-        );
-        masterSpanOnPage.set(`${firstVisRow}_${m.startColumn}`, {
-          width: spanW,
-          height: spanH,
-        });
-        for (const rr of visibleRowsInMerge) {
-          for (let cc = m.startColumn; cc <= Math.min(maxC, m.endColumn); cc++) {
-            if (rr !== firstVisRow || cc !== m.startColumn) {
-              coveredOnPage.add(`${rr}_${cc}`);
+        // Optional header title banner above table
+        if (headerTitle) {
+          ops.push(
+            buildTextOp(
+              `${headerTitle}${sheet.name ? ` · ${sheet.name}` : ''}`,
+              marginX,
+              pageH - 24,
+              10,
+              [0.2, 0.25, 0.33]
+            )
+          );
+        }
+
+        // Track covered merged cells within this page & column band (keeping header/body/footer groups separate)
+        const coveredOnPage = new Set<string>();
+        const masterSpanOnPage = new Map<string, { width: number; height: number }>();
+
+        for (const sectionRows of [effectiveHeaderRows, bodySlice, effectiveFooterRows]) {
+          if (sectionRows.length === 0) continue;
+          for (const m of merges) {
+            if (m.endColumn < bandMinCol || m.startColumn > bandMaxCol) continue;
+            const visibleRowsInMerge = sectionRows.filter((r) => r >= m.startRow && r <= m.endRow);
+            if (visibleRowsInMerge.length === 0) continue;
+            const firstVisRow = visibleRowsInMerge[0];
+            const firstVisCol = Math.max(bandMinCol, m.startColumn);
+            const lastVisCol = Math.min(bandMaxCol, m.endColumn);
+            let spanW = 0;
+            for (let cc = firstVisCol; cc <= lastVisCol; cc++) {
+              spanW += colWidthsMap.get(cc) ?? 0;
+            }
+            const spanH = visibleRowsInMerge.reduce(
+              (sum, rr) => sum + (rowPosMap.get(rr)?.height ?? 0),
+              0
+            );
+            masterSpanOnPage.set(`${firstVisRow}_${firstVisCol}`, {
+              width: spanW,
+              height: spanH,
+            });
+            for (const rr of visibleRowsInMerge) {
+              for (let cc = firstVisCol; cc <= lastVisCol; cc++) {
+                if (rr !== firstVisRow || cc !== firstVisCol) {
+                  coveredOnPage.add(`${rr}_${cc}`);
+                }
+              }
             }
           }
         }
-      }
-      void pageRowSet;
 
-      // Render cells on this page
-      for (const r of pageRows) {
-        const rPos = rowPosMap.get(r)!;
-        for (let c = 0; c <= maxC; c++) {
-          const cellKey = `${r}_${c}`;
-          if (coveredOnPage.has(cellKey)) continue;
+        // Render cells on this page
+        for (const r of pageRows) {
+          const rPos = rowPosMap.get(r)!;
+          for (const c of colBand) {
+            const cellKey = `${r}_${c}`;
+            if (coveredOnPage.has(cellKey)) continue;
 
-          const span = masterSpanOnPage.get(cellKey);
-          const x = colLeftOffsets[c];
-          const w = span ? span.width : colWidths[c];
-          const h = span ? span.height : rPos.height;
-          const topY = rPos.topPdf;
-          const bottomY = topY - h;
+            const span = masterSpanOnPage.get(cellKey);
+            const x = colLeftMap.get(c) ?? marginX;
+            const w = span ? span.width : (colWidthsMap.get(c) ?? 60);
+            const h = span ? span.height : rPos.height;
+            const topY = rPos.topPdf;
+            const bottomY = topY - h;
 
-          // Resolve master cell if merged across page break
-          let cell = cells[r]?.[c];
-          if (!cell) {
-            const hitM = merges.find(
-              (m) => r >= m.startRow && r <= m.endRow && c >= m.startColumn && c <= m.endColumn
-            );
-            if (hitM) cell = cells[hitM.startRow]?.[hitM.startColumn];
-          }
-
-          const st = resolveStyle(cell, stylesMap);
-          const meta = getCellYudaoMeta(cell);
-
-          // 1. Background fill
-          const bgRgb = parseHexToRgb01(st?.bg?.rgb);
-          if (bgRgb) {
-            ops.push(
-              `q ${bgRgb[0]} ${bgRgb[1]} ${bgRgb[2]} rg ${x.toFixed(2)} ${bottomY.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re f Q`
-            );
-          }
-
-          // 2. Vector cell borders / gridlines
-          const hasCustomBorder = Boolean(st?.bd?.t || st?.bd?.b || st?.bd?.l || st?.bd?.r);
-          if (hasCustomBorder) {
-            const drawEdge = (
-              edge: Nullable<{ s?: number; cl?: { rgb?: Nullable<string> } }>,
-              x1: number,
-              y1: number,
-              x2: number,
-              y2: number
-            ) => {
-              if (!edge || edge.s === 0) return;
-              const eRgb = parseHexToRgb01(edge.cl?.rgb) ?? [0.25, 0.3, 0.38];
-              const lw = edge.s && edge.s >= 8 ? 1.3 : 0.65;
-              ops.push(
-                `q ${lw} w ${eRgb[0]} ${eRgb[1]} ${eRgb[2]} RG ${x1.toFixed(2)} ${y1.toFixed(2)} m ${x2.toFixed(2)} ${y2.toFixed(2)} l S Q`
+            // Resolve master cell if merged across page/band break
+            let cell = cells[r]?.[c];
+            if (!cell) {
+              const hitM = merges.find(
+                (m) => r >= m.startRow && r <= m.endRow && c >= m.startColumn && c <= m.endColumn
               );
-            };
-            drawEdge(st?.bd?.t, x, topY, x + w, topY);
-            drawEdge(st?.bd?.b, x, bottomY, x + w, bottomY);
-            drawEdge(st?.bd?.l, x, bottomY, x, topY);
-            drawEdge(st?.bd?.r, x + w, bottomY, x + w, topY);
-          } else if (showGridlines) {
-            ops.push(
-              `q 0.45 w 0.85 0.88 0.92 RG ${x.toFixed(2)} ${bottomY.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re S Q`
-            );
-          }
-
-          const fgRgb = parseHexToRgb01(st?.cl?.rgb) ?? [0.06, 0.09, 0.16];
-          const fontSize = Math.max(7, Math.min(14, (st?.fs ?? 9.5) * 0.92));
-
-          // 3. Diagonal header vector lines + split labels
-          if (meta?.diagonal) {
-            const parts = meta.diagonal.text.split('|').map((s) => s.trim());
-            if (meta.diagonal.type === 'double' || parts.length >= 3) {
-              ops.push(
-                `q 0.7 w 0.39 0.45 0.55 RG ${x.toFixed(2)} ${topY.toFixed(2)} m ${(x + w).toFixed(2)} ${(topY - h * 0.55).toFixed(2)} l ${x.toFixed(2)} ${topY.toFixed(2)} m ${(x + w * 0.55).toFixed(2)} ${bottomY.toFixed(2)} l S Q`
-              );
-              const subFs = Math.max(6.5, fontSize - 1.5);
-              if (parts[2]) {
-                const tw = estimateTextWidthPt(parts[2], subFs);
-                ops.push(
-                  buildTextOp(parts[2], Math.max(x + 2, x + w - tw - 3), topY - subFs - 2, subFs, fgRgb)
-                );
-              }
-              if (parts[1]) {
-                const tw = estimateTextWidthPt(parts[1], subFs);
-                ops.push(
-                  buildTextOp(parts[1], Math.max(x + 2, x + w - tw - 3), bottomY + 3, subFs, fgRgb)
-                );
-              }
-              if (parts[0]) {
-                ops.push(buildTextOp(parts[0], x + 3, bottomY + 3, subFs, fgRgb));
-              }
-            } else {
-              ops.push(
-                `q 0.7 w 0.39 0.45 0.55 RG ${x.toFixed(2)} ${topY.toFixed(2)} m ${(x + w).toFixed(2)} ${bottomY.toFixed(2)} l S Q`
-              );
-              const subFs = Math.max(7, fontSize - 1);
-              if (parts[1]) {
-                const tw = estimateTextWidthPt(parts[1], subFs);
-                ops.push(
-                  buildTextOp(parts[1], Math.max(x + 2, x + w - tw - 3), topY - subFs - 2, subFs, fgRgb)
-                );
-              }
-              if (parts[0]) {
-                ops.push(buildTextOp(parts[0], x + 3, bottomY + 3, subFs, fgRgb));
-              }
+              if (hitM) cell = cells[hitM.startRow]?.[hitM.startColumn];
             }
-            continue;
-          }
 
-          // 4. Selectable cell text
-          let displayStr = '';
-          if (meta?.renderType === 'cnMoney' && cell?.v != null && String(cell.v) !== '') {
-            displayStr = formatCnMoney(cell.v as number | string);
-          } else if (cell?.v != null && String(cell.v) !== '') {
-            displayStr =
-              typeof cell.v === 'number'
-                ? String(Math.round(cell.v * 10000) / 10000)
-                : String(cell.v);
-          }
+            const st = resolveStyle(cell, stylesMap);
+            const meta = getCellYudaoMeta(cell);
 
-          if (displayStr) {
-            const cleanLine = displayStr.replace(/\r?\n/g, ' ');
-            const fitted = truncateTextToWidth(cleanLine, w - 6, fontSize);
-            const tw = estimateTextWidthPt(fitted, fontSize);
-            let tx = x + 3;
-            if (st?.ht === 2) {
-              tx = x + Math.max(2, (w - tw) / 2);
-            } else if (st?.ht === 3 || (st?.ht === undefined && typeof cell?.v === 'number')) {
-              tx = x + Math.max(2, w - tw - 3);
+            // 1. Background fill
+            const bgRgb = parseHexToRgb01(st?.bg?.rgb);
+            if (bgRgb) {
+              ops.push(
+                `q ${bgRgb[0]} ${bgRgb[1]} ${bgRgb[2]} rg ${x.toFixed(2)} ${bottomY.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re f Q`
+              );
             }
-            const ty = bottomY + Math.max(3, (h - fontSize) / 2 + 1.2);
-            ops.push(buildTextOp(fitted, tx, ty, fontSize, fgRgb));
+
+            // 2. Vector cell borders / gridlines
+            const hasCustomBorder = Boolean(st?.bd?.t || st?.bd?.b || st?.bd?.l || st?.bd?.r);
+            if (hasCustomBorder) {
+              const drawEdge = (
+                edge: Nullable<{ s?: number; cl?: { rgb?: Nullable<string> } }>,
+                x1: number,
+                y1: number,
+                x2: number,
+                y2: number
+              ) => {
+                if (!edge || edge.s === 0) return;
+                const eRgb = parseHexToRgb01(edge.cl?.rgb) ?? [0.25, 0.3, 0.38];
+                const lw = edge.s && edge.s >= 8 ? 1.3 : 0.65;
+                ops.push(
+                  `q ${lw} w ${eRgb[0]} ${eRgb[1]} ${eRgb[2]} RG ${x1.toFixed(2)} ${y1.toFixed(2)} m ${x2.toFixed(2)} ${y2.toFixed(2)} l S Q`
+                );
+              };
+              drawEdge(st?.bd?.t, x, topY, x + w, topY);
+              drawEdge(st?.bd?.b, x, bottomY, x + w, bottomY);
+              drawEdge(st?.bd?.l, x, bottomY, x, topY);
+              drawEdge(st?.bd?.r, x + w, bottomY, x + w, topY);
+            } else if (showGridlines) {
+              ops.push(
+                `q 0.45 w 0.85 0.88 0.92 RG ${x.toFixed(2)} ${bottomY.toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re S Q`
+              );
+            }
+
+            const fgRgb = parseHexToRgb01(st?.cl?.rgb) ?? [0.06, 0.09, 0.16];
+            const baseFontSize = Math.max(7, Math.min(14, (st?.fs ?? 9.5) * 0.92));
+            const fontSize = Math.max(4.5, baseFontSize * fontScale);
+
+            // 3. Diagonal header vector lines + split labels
+            if (meta?.diagonal) {
+              const parts = meta.diagonal.text.split('|').map((s) => s.trim());
+              if (meta.diagonal.type === 'double' || parts.length >= 3) {
+                ops.push(
+                  `q 0.7 w 0.39 0.45 0.55 RG ${x.toFixed(2)} ${topY.toFixed(2)} m ${(x + w).toFixed(2)} ${(topY - h * 0.55).toFixed(2)} l ${x.toFixed(2)} ${topY.toFixed(2)} m ${(x + w * 0.55).toFixed(2)} ${bottomY.toFixed(2)} l S Q`
+                );
+                const subFs = Math.max(4.5, fontSize - 1.5);
+                if (parts[2]) {
+                  const tw = estimateTextWidthPt(parts[2], subFs);
+                  ops.push(
+                    buildTextOp(parts[2], Math.max(x + 2, x + w - tw - 3), topY - subFs - 2, subFs, fgRgb)
+                  );
+                }
+                if (parts[1]) {
+                  const tw = estimateTextWidthPt(parts[1], subFs);
+                  ops.push(
+                    buildTextOp(parts[1], Math.max(x + 2, x + w - tw - 3), bottomY + 3, subFs, fgRgb)
+                  );
+                }
+                if (parts[0]) {
+                  ops.push(buildTextOp(parts[0], x + 3, bottomY + 3, subFs, fgRgb));
+                }
+              } else {
+                ops.push(
+                  `q 0.7 w 0.39 0.45 0.55 RG ${x.toFixed(2)} ${topY.toFixed(2)} m ${(x + w).toFixed(2)} ${bottomY.toFixed(2)} l S Q`
+                );
+                const subFs = Math.max(4.5, fontSize - 1);
+                if (parts[1]) {
+                  const tw = estimateTextWidthPt(parts[1], subFs);
+                  ops.push(
+                    buildTextOp(parts[1], Math.max(x + 2, x + w - tw - 3), topY - subFs - 2, subFs, fgRgb)
+                  );
+                }
+                if (parts[0]) {
+                  ops.push(buildTextOp(parts[0], x + 3, bottomY + 3, subFs, fgRgb));
+                }
+              }
+              continue;
+            }
+
+            // 4. Selectable cell text
+            let displayStr = '';
+            if (meta?.renderType === 'cnMoney' && cell?.v != null && String(cell.v) !== '') {
+              displayStr = formatCnMoney(cell.v as number | string);
+            } else if (cell?.v != null && String(cell.v) !== '') {
+              displayStr =
+                typeof cell.v === 'number'
+                  ? String(Math.round(cell.v * 10000) / 10000)
+                  : String(cell.v);
+            }
+
+            if (displayStr) {
+              const cleanLine = displayStr.replace(/\r?\n/g, ' ');
+              const fitted = truncateTextToWidth(cleanLine, w - 4, fontSize);
+              const tw = estimateTextWidthPt(fitted, fontSize);
+              let tx = x + 3;
+              if (st?.ht === 2) {
+                tx = x + Math.max(2, (w - tw) / 2);
+              } else if (st?.ht === 3 || (st?.ht === undefined && typeof cell?.v === 'number')) {
+                tx = x + Math.max(2, w - tw - 3);
+              }
+              const ty = bottomY + Math.max(2, (h - fontSize) / 2 + 1.0);
+              ops.push(buildTextOp(fitted, tx, ty, fontSize, fgRgb));
+            }
           }
         }
-      }
 
-      // 5. Rotated tiled watermark text
-      if (watermarkText) {
-        const angleRad = (28 * Math.PI) / 180;
-        const cosA = Math.cos(angleRad).toFixed(4);
-        const sinA = Math.sin(angleRad).toFixed(4);
-        const negSinA = (-Math.sin(angleRad)).toFixed(4);
-        const wmPayload = isPurePrintableAscii(watermarkText)
-          ? `/F1 18 Tf 0.82 0.85 0.90 rg`
-          : `/F2 18 Tf 0.82 0.85 0.90 rg`;
-        const wmStr = isPurePrintableAscii(watermarkText)
-          ? `(${escapePdfAsciiLiteral(watermarkText)})`
-          : encodeUtf16BeBomHex(watermarkText);
+        // 5. Rotated tiled watermark text
+        if (watermarkText) {
+          const angleRad = (28 * Math.PI) / 180;
+          const cosA = Math.cos(angleRad).toFixed(4);
+          const sinA = Math.sin(angleRad).toFixed(4);
+          const negSinA = (-Math.sin(angleRad)).toFixed(4);
+          const wmPayload = isPurePrintableAscii(watermarkText)
+            ? `/F1 18 Tf 0.82 0.85 0.90 rg`
+            : `/F2 18 Tf 0.82 0.85 0.90 rg`;
+          const wmStr = isPurePrintableAscii(watermarkText)
+            ? `(${escapePdfAsciiLiteral(watermarkText)})`
+            : encodeUtf16BeBomHex(watermarkText);
 
-        for (let wy = pageH * 0.22; wy < pageH * 0.88; wy += 170) {
-          for (let wx = pageW * 0.12; wx < pageW * 0.88; wx += 240) {
-            ops.push(
-              `q BT ${wmPayload} ${cosA} ${sinA} ${negSinA} ${cosA} ${wx.toFixed(1)} ${wy.toFixed(1)} Tm ${wmStr} Tj ET Q`
-            );
+          for (let wy = pageH * 0.22; wy < pageH * 0.88; wy += 170) {
+            for (let wx = pageW * 0.12; wx < pageW * 0.88; wx += 240) {
+              ops.push(
+                `q BT ${wmPayload} ${cosA} ${sinA} ${negSinA} ${cosA} ${wx.toFixed(1)} ${wy.toFixed(1)} Tm ${wmStr} Tj ET Q`
+              );
+            }
           }
         }
-      }
 
-      pageStreams.push(ops.join('\n'));
+        allPageStreams.push(ops.join('\n'));
+      }
     }
   }
 
-  if (pageStreams.length === 0) {
-    pageStreams.push('');
+  if (allPageStreams.length === 0) {
+    allPageStreams.push('');
   }
 
-  // Append page footer numbers (`Page X of Y`) now that total page count is known
+  const docTotalPages = allPageStreams.length;
+  const pageStreams =
+    scaleMode === 'currentPage'
+      ? [allPageStreams[Math.min(docTotalPages - 1, currentPageIndex - 1)]]
+      : allPageStreams;
+
+  // Append page footer numbers (`Page X / Y`) honoring `showPageNumbers`, `pageNumberAlign`, and `pageNumberStartPage`
   const totalPages = pageStreams.length;
-  if (showPageFooter) {
+  if (shouldShowPageNumbers) {
+    const numberedTotal = Math.max(1, docTotalPages - (pageNumberStartPage - 1));
     for (let i = 0; i < totalPages; i++) {
-      const footerOp = buildTextOp(
-        `Page ${startPageNum + i} / ${startPageNum + totalPages - 1}`,
-        pageW - marginX - 75,
-        14,
-        8.5,
-        [0.4, 0.45, 0.53]
-      );
+      const physPage =
+        scaleMode === 'currentPage' ? Math.min(docTotalPages, currentPageIndex) : i + 1;
+      if (physPage < pageNumberStartPage) {
+        continue;
+      }
+      const numberedIdx = physPage - pageNumberStartPage;
+      const footerLabel = `Page ${startPageNum + numberedIdx} / ${startPageNum + numberedTotal - 1}`;
+      const labelW = estimateTextWidthPt(footerLabel, 8.5);
+      const footerX =
+        pageNumberAlign === 'left'
+          ? marginX
+          : pageNumberAlign === 'center'
+            ? Math.max(marginX, (pageW - labelW) / 2)
+            : Math.max(marginX, pageW - marginX - labelW);
+      const footerOp = buildTextOp(footerLabel, footerX, 14, 8.5, [0.4, 0.45, 0.53]);
       pageStreams[i] = pageStreams[i] ? `${pageStreams[i]}\n${footerOp}` : footerOp;
     }
   }

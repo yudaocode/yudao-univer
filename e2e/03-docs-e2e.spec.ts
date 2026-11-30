@@ -40,8 +40,16 @@ test.describe('Docs Suite E2E — Structured SDT, Track Changes, Live Linkage, F
       doc.insertTrackedText('【补充违约金上限10%】');
       const revisionCount = doc.getRevisions().length;
 
-      // 5. Offline AI Contract Risk Audit
+      // 5. Offline AI Contract Risk Audit + v1.6.203 Document Stats & Medical Formula Insertion
       const risks = await doc.auditContractRisks();
+      const statsBefore = doc.getStats();
+      doc.insertMedicalFormula({
+        kind: 'dentalQuadrant',
+        upperLeft: '87',
+        upperRight: '6',
+        lowerLeft: '5',
+        lowerRight: '4',
+      });
 
       return {
         controlCount: controls.length,
@@ -52,6 +60,7 @@ test.describe('Docs Suite E2E — Structured SDT, Track Changes, Live Linkage, F
         pdfByteLength: pdfOut.byteLength,
         revisionCount,
         riskCount: Array.isArray(risks) ? risks.length : 0,
+        charCount: statsBefore.charCount,
       };
     });
 
@@ -61,6 +70,7 @@ test.describe('Docs Suite E2E — Structured SDT, Track Changes, Live Linkage, F
     expect(result.pdfHeader).toBe('%PDF-');
     expect(result.pdfByteLength).toBeGreaterThan(400);
     expect(result.revisionCount).toBeGreaterThanOrEqual(1);
+    expect(result.charCount).toBeGreaterThan(10);
     expect(errors).toEqual([]);
   });
 });

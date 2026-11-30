@@ -9,6 +9,7 @@ export {
   SavePdfToHostOperation,
   SetPdfInteractionModeOperation,
   SwitchPdfDisplayUnitOperation,
+  TogglePdfCalibrationGridOperation,
   TogglePdfGridOperation,
   TogglePdfInspectorOperation,
   TogglePdfMarginsOperation,

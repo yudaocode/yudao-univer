@@ -8,7 +8,7 @@ import type { ISheetTemplateMetadata } from '@yudao/univer-sheets';
 
 const THIN_BORDER = {
   s: BorderStyleTypes.THIN,
-  cl: { rgb: '#cbd5e1' },
+  cl: { rgb: '#e3e5ea' },
 };
 
 const ALL_BORDERS = {
@@ -24,11 +24,11 @@ export const PURE_WORKBOOK_UNIT: Partial<IWorkbookData> = {
   appVersion: '0.2.0',
   locale: LocaleType.ZH_CN,
   styles: {
-    sTitle: { fs: 15, bl: 1, ht: 2, cl: { rgb: '#0f172a' } },
-    sHead: { fs: 10.5, bl: 1, ht: 2, bg: { rgb: '#f1f5f9' }, cl: { rgb: '#1e293b' }, bd: ALL_BORDERS },
-    sCell: { fs: 10.5, bd: ALL_BORDERS },
-    sNum: { fs: 10.5, ht: 3, bd: ALL_BORDERS },
-    sTotal: { fs: 10.5, bl: 1, bg: { rgb: '#eff6ff' }, cl: { rgb: '#1d4ed8' }, bd: ALL_BORDERS },
+    sTitle: { fs: 15, bl: 1, ht: 2, cl: { rgb: '#1b1c1f' } },
+    sHead: { fs: 10.5, bl: 1, ht: 2, bg: { rgb: '#f9fafb' }, cl: { rgb: '#1b1c1f' }, bd: ALL_BORDERS },
+    sCell: { fs: 10.5, cl: { rgb: '#31363f' }, bd: ALL_BORDERS },
+    sNum: { fs: 10.5, ht: 3, cl: { rgb: '#31363f' }, bd: ALL_BORDERS },
+    sTotal: { fs: 10.5, bl: 1, bg: { rgb: '#f3f5ff' }, cl: { rgb: '#2c53f1' }, bd: ALL_BORDERS },
   },
   sheetOrder: ['sheet-budget'],
   sheets: {
@@ -99,31 +99,31 @@ export const REPORT_TEMPLATE_WORKBOOK_UNIT: Partial<IWorkbookData> = {
   appVersion: '0.2.0',
   locale: LocaleType.ZH_CN,
   styles: {
-    sTitle: { fs: 15.5, bl: 1, ht: 2, cl: { rgb: '#0f172a' } },
-    sMetaLabel: { fs: 10, bl: 1, cl: { rgb: '#475569' } },
-    sMetaVal: { fs: 10, cl: { rgb: '#059669' } },
+    sTitle: { fs: 15.5, bl: 1, ht: 2, cl: { rgb: '#1b1c1f' } },
+    sMetaLabel: { fs: 10, bl: 1, cl: { rgb: '#4e5565' } },
+    sMetaVal: { fs: 10, cl: { rgb: '#1b1c1f' } },
     sDiag: {
       fs: 10,
       bl: 1,
-      bg: { rgb: '#f1f5f9' },
-      cl: { rgb: '#0f172a' },
+      bg: { rgb: '#f9fafb' },
+      cl: { rgb: '#1b1c1f' },
       bd: ALL_BORDERS,
     },
     sHead: {
       fs: 10.5,
       bl: 1,
       ht: 2,
-      bg: { rgb: '#1e293b' },
-      cl: { rgb: '#ffffff' },
+      bg: { rgb: '#f9fafb' },
+      cl: { rgb: '#1b1c1f' },
       bd: ALL_BORDERS,
     },
-    sListText: { fs: 10, bg: { rgb: '#f8fafc' }, bd: ALL_BORDERS },
-    sListCenter: { fs: 10, ht: 2, bg: { rgb: '#f8fafc' }, bd: ALL_BORDERS },
-    sListNum: { fs: 10, ht: 3, bg: { rgb: '#f8fafc' }, bd: ALL_BORDERS },
-    sSumLabel: { fs: 10.5, bl: 1, ht: 3, bg: { rgb: '#eff6ff' }, cl: { rgb: '#1e3a8a' }, bd: ALL_BORDERS },
-    sSumVal: { fs: 11, bl: 1, ht: 3, bg: { rgb: '#dbeafe' }, cl: { rgb: '#1d4ed8' }, bd: ALL_BORDERS },
-    sFillVal: { fs: 10, bg: { rgb: '#fffbeb' }, cl: { rgb: '#92400e' }, bd: ALL_BORDERS },
-    sFoot: { fs: 10, cl: { rgb: '#475569' } },
+    sListText: { fs: 10, bg: { rgb: '#ffffff' }, cl: { rgb: '#31363f' }, bd: ALL_BORDERS },
+    sListCenter: { fs: 10, ht: 2, bg: { rgb: '#ffffff' }, cl: { rgb: '#31363f' }, bd: ALL_BORDERS },
+    sListNum: { fs: 10, ht: 3, bg: { rgb: '#ffffff' }, cl: { rgb: '#31363f' }, bd: ALL_BORDERS },
+    sSumLabel: { fs: 10.5, bl: 1, ht: 3, bg: { rgb: '#f9fafb' }, cl: { rgb: '#31363f' }, bd: ALL_BORDERS },
+    sSumVal: { fs: 11, bl: 1, ht: 3, bg: { rgb: '#f3f5ff' }, cl: { rgb: '#2c53f1' }, bd: ALL_BORDERS },
+    sFillVal: { fs: 10, bg: { rgb: '#f3f5ff' }, cl: { rgb: '#2c53f1' }, bd: ALL_BORDERS },
+    sFoot: { fs: 10, cl: { rgb: '#4e5565' } },
   },
   sheetOrder: ['sheet-inbound'],
   sheets: {
@@ -225,7 +225,7 @@ export const REPORT_TEMPLATE_WORKBOOK_UNIT: Partial<IWorkbookData> = {
             s: 'sListCenter',
             custom: {
               yudaoMeta: {
-                sparkline: { type: 'bar', dataRange: 'D6:F6', color: '#2563eb' },
+                sparkline: { type: 'bar', dataRange: 'D6:F6', color: '#466af7' },
               },
             },
           },

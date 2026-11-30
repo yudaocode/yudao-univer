@@ -168,7 +168,7 @@ export const STRUCTURED_CONTRACT_DOC_UNIT: IDocumentData = buildStructuredDocDat
     },
     {
       segments: [
-        '2. 双方约定采用以下结算方式（点击蓝色下拉项可直接切换）：',
+        '2. 双方约定采用以下结算方式（点击下拉项可直接切换）：',
         {
           sdt: {
             id: 'sdt-pay-method',

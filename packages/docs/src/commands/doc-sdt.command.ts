@@ -17,11 +17,20 @@ import { IDocSdtService } from '../services/doc-sdt.service';
 import type {
   DocTrackRevisionType,
   DocWorkMode,
+  IDocBarcodeBlockSpec,
+  IDocMedicalFormulaSpec,
   IDocSdtControlSpec,
   IDocTableRowLoopConfig,
 } from '../types/doc-sdt';
 import {
+  buildQrOrBarcodeDataUri,
+  insertInlineDrawingIntoSnapshot,
+  insertSyntaxCodeBlockIntoSnapshot,
+  layoutMedicalFormulaWidget,
+} from '../utils/doc-medical-and-blocks';
+import {
   buildSdtPropertiesFromSpec,
+  canRoleEditSdtControl,
   computeSdtVisualStyle,
   evaluateComputedSdtControlsInPlace,
   evaluateDocTableFormulas,
@@ -255,7 +264,8 @@ export const UpdateDocSdtValueCommand: ICommand<IUpdateDocSdtValueCommandParams>
     if (!docModel || !prevBody) return false;
     const unitId = docModel.getUnitId();
     const sdtService = accessor.get(IDocSdtService);
-    if (sdtService.getDocMode(unitId) === 'view') return false;
+    const currentMode = sdtService.getDocMode(unitId);
+    if (currentMode === 'view') return false;
 
     const targetRange = prevBody.customRanges?.find(
       (r) => r.rangeId === params.controlId && r.rangeType === CustomRangeType.SDT
@@ -271,6 +281,13 @@ export const UpdateDocSdtValueCommand: ICommand<IUpdateDocSdtValueCommandParams>
       return false;
     }
 
+    if (
+      !params.force &&
+      !canRoleEditSdtControl(resolved, currentMode, sdtService.getActiveRole(unitId))
+    ) {
+      return false;
+    }
+
     const { text, showingPlaceholder, normalizedValue } = formatSdtDisplayText(resolved, params.value);
     const nextProps = buildSdtPropertiesFromSpec(resolved, showingPlaceholder, normalizedValue);
     const matchedHighlight = !showingPlaceholder
@@ -281,7 +298,8 @@ export const UpdateDocSdtValueCommand: ICommand<IUpdateDocSdtValueCommandParams>
       resolved.lock,
       showingPlaceholder,
       Boolean(resolved.bindingPath),
-      matchedHighlight
+      matchedHighlight,
+      resolved.visualChrome
     );
 
     const oldLen = targetRange.endIndex - targetRange.startIndex + 1;
@@ -388,7 +406,8 @@ export const UpdateDocSdtPropertiesCommand: ICommand<IUpdateDocSdtPropertiesComm
       mergedSpec.lock,
       showingPlaceholder,
       Boolean(mergedSpec.bindingPath),
-      matchedHighlight
+      matchedHighlight,
+      mergedSpec.visualChrome
     );
 
     const nextBody = spliceDocumentBodySpan(
@@ -765,6 +784,273 @@ export const ResolveDocRevisionCommand: ICommand<IResolveDocRevisionCommandParam
       docModel,
       outcome.snapshot.body,
       undefined,
+      true
+    );
+  },
+};
+
+function resolveActiveInsertOffset(accessor: IAccessor, body: IDocumentBody, explicitOffset?: number): number {
+  if (typeof explicitOffset === 'number') return explicitOffset;
+  try {
+    const selService = accessor.get(DocSelectionManagerService);
+    const activeRange = selService.getActiveTextRange();
+    if (activeRange && typeof activeRange.startOffset === 'number') {
+      return activeRange.startOffset;
+    }
+  } catch {
+    // Headless environment without active selection
+  }
+  return Math.max(0, body.dataStream.length - 2);
+}
+
+export interface ISetDocActiveRoleCommandParams {
+  unitId?: string;
+  role?: string;
+}
+
+export const SetDocActiveRoleCommand: ICommand<ISetDocActiveRoleCommandParams> = {
+  id: 'yudao-docs.command.set-active-role',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const docModel = getTargetDocModel(accessor, params?.unitId);
+    if (!docModel) return false;
+    accessor.get(IDocSdtService).setActiveRole(docModel.getUnitId(), params?.role);
+    return true;
+  },
+};
+
+export interface IInsertDocMedicalFormulaCommandParams {
+  unitId?: string;
+  offset?: number;
+  blockId?: string;
+  spec: IDocMedicalFormulaSpec;
+}
+
+export const InsertDocMedicalFormulaCommand: ICommand<IInsertDocMedicalFormulaCommandParams> = {
+  id: 'yudao-docs.command.insert-medical-formula',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.spec) return false;
+    const docModel = getTargetDocModel(accessor, params.unitId);
+    const prevBody = docModel?.getSnapshot().body;
+    if (!docModel || !prevBody) return false;
+    const unitId = docModel.getUnitId();
+    const sdtService = accessor.get(IDocSdtService);
+    if (sdtService.getDocMode(unitId) === 'view') return false;
+
+    const layout = layoutMedicalFormulaWidget(params.spec);
+    const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+    const liveSnap = docModel.getSnapshot();
+
+    // Re-edit in place if `blockId` already exists on the document
+    if (params.blockId && (liveSnap.drawings as Record<string, any> | undefined)?.[params.blockId]) {
+      const drw = (liveSnap.drawings as Record<string, any>)[params.blockId];
+      drw.source = layout.dataUri;
+      drw.transform = {
+        ...(drw.transform ?? {}),
+        width: layout.widthPt,
+        height: layout.heightPt,
+      };
+      drw.docTransform = {
+        ...(drw.docTransform ?? {}),
+        size: { width: layout.widthPt, height: layout.heightPt },
+      };
+      const nextMeta = {
+        ...prevMeta,
+        medicalFormulas: {
+          ...(prevMeta.medicalFormulas ?? {}),
+          [params.blockId]: {
+            blockId: params.blockId,
+            spec: Tools.deepClone(params.spec),
+            widthPt: layout.widthPt,
+            heightPt: layout.heightPt,
+            plainSummary: layout.plainSummary,
+          },
+        },
+      };
+      sdtService.setTemplateMetadata(unitId, nextMeta);
+      return true;
+    }
+
+    const offset = resolveActiveInsertOffset(accessor, prevBody, params.offset);
+    const inserted = insertInlineDrawingIntoSnapshot(liveSnap, {
+      offset,
+      blockId: params.blockId || params.spec.id || `med_fml_${ Math.random().toString(36).slice(2, 8) }`,
+      dataUri: layout.dataUri,
+      widthPt: layout.widthPt,
+      heightPt: layout.heightPt,
+      title: layout.plainSummary,
+    });
+
+    if (prevMeta.revisions?.length) {
+      prevMeta.revisions = shiftTrackRevisions(prevMeta.revisions, inserted.insertOffset, 0, 1);
+    }
+    if (prevMeta.codeBlocks?.length) {
+      prevMeta.codeBlocks = prevMeta.codeBlocks.map((cb) =>
+        cb.startIndex >= inserted.insertOffset
+          ? { ...cb, startIndex: cb.startIndex + 1, endIndex: cb.endIndex + 1 }
+          : cb
+      );
+    }
+
+    const nextMeta = {
+      ...prevMeta,
+      medicalFormulas: {
+        ...(prevMeta.medicalFormulas ?? {}),
+        [inserted.blockId]: {
+          blockId: inserted.blockId,
+          spec: Tools.deepClone(params.spec),
+          widthPt: layout.widthPt,
+          heightPt: layout.heightPt,
+          plainSummary: layout.plainSummary,
+        },
+      },
+    };
+    writeDocTemplateMetadataToSnapshot(inserted.snapshot, nextMeta);
+    syncSnapshotAuxFields(docModel, inserted.snapshot);
+    sdtService.setTemplateMetadata(unitId, nextMeta);
+
+    return executeBodyUpdateViaRichTextMutation(
+      accessor,
+      docModel,
+      inserted.snapshot.body!,
+      inserted.endOffset,
+      true
+    );
+  },
+};
+
+export interface IInsertDocCodeBlockCommandParams {
+  unitId?: string;
+  offset?: number;
+  id?: string;
+  code: string;
+  language?: string;
+}
+
+export const InsertDocCodeBlockCommand: ICommand<IInsertDocCodeBlockCommandParams> = {
+  id: 'yudao-docs.command.insert-code-block',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (typeof params?.code !== 'string') return false;
+    const docModel = getTargetDocModel(accessor, params.unitId);
+    const prevBody = docModel?.getSnapshot().body;
+    if (!docModel || !prevBody) return false;
+    const unitId = docModel.getUnitId();
+    const sdtService = accessor.get(IDocSdtService);
+    if (sdtService.getDocMode(unitId) === 'view') return false;
+
+    const offset = resolveActiveInsertOffset(accessor, prevBody, params.offset);
+    const inserted = insertSyntaxCodeBlockIntoSnapshot(
+      docModel.getSnapshot(),
+      {
+        id: params.id,
+        code: params.code,
+        language: params.language,
+      },
+      offset
+    );
+
+    const insertedLen = inserted.entry.endIndex - inserted.entry.startIndex;
+    const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+    if (prevMeta.revisions?.length && insertedLen > 0) {
+      prevMeta.revisions = shiftTrackRevisions(
+        prevMeta.revisions,
+        inserted.entry.startIndex,
+        0,
+        insertedLen
+      );
+    }
+    const existingCodeBlocks = (prevMeta.codeBlocks ?? []).map((cb) =>
+      cb.startIndex >= inserted.entry.startIndex
+        ? { ...cb, startIndex: cb.startIndex + insertedLen, endIndex: cb.endIndex + insertedLen }
+        : cb
+    );
+    const nextMeta = {
+      ...prevMeta,
+      codeBlocks: [...existingCodeBlocks, inserted.entry],
+    };
+    sdtService.setTemplateMetadata(unitId, nextMeta);
+
+    return executeBodyUpdateViaRichTextMutation(
+      accessor,
+      docModel,
+      inserted.snapshot.body!,
+      inserted.endOffset,
+      true
+    );
+  },
+};
+
+export interface IInsertDocQrOrBarcodeBlockCommandParams {
+  unitId?: string;
+  offset?: number;
+  blockId?: string;
+  spec: IDocBarcodeBlockSpec;
+}
+
+export const InsertDocQrOrBarcodeBlockCommand: ICommand<IInsertDocQrOrBarcodeBlockCommandParams> = {
+  id: 'yudao-docs.command.insert-qr-or-barcode',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.spec) return false;
+    const docModel = getTargetDocModel(accessor, params.unitId);
+    const prevBody = docModel?.getSnapshot().body;
+    if (!docModel || !prevBody) return false;
+    const unitId = docModel.getUnitId();
+    const sdtService = accessor.get(IDocSdtService);
+    if (sdtService.getDocMode(unitId) === 'view') return false;
+
+    const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+    const widthPt = params.spec.widthPt ?? (params.spec.kind === 'barcode' ? 140 : 68);
+    const heightPt = params.spec.heightPt ?? (params.spec.kind === 'barcode' ? 44 : 68);
+    const dataUri = buildQrOrBarcodeDataUri(params.spec, prevMeta.sampleData);
+
+    const offset = resolveActiveInsertOffset(accessor, prevBody, params.offset);
+    const inserted = insertInlineDrawingIntoSnapshot(docModel.getSnapshot(), {
+      offset,
+      blockId:
+        params.blockId ||
+        params.spec.id ||
+        `${params.spec.kind === 'barcode' ? 'bar' : 'qr'}_${Math.random().toString(36).slice(2, 8)}`,
+      dataUri,
+      widthPt,
+      heightPt,
+      title: params.spec.label || params.spec.value || params.spec.bindingPath || params.spec.kind,
+    });
+
+    if (prevMeta.revisions?.length) {
+      prevMeta.revisions = shiftTrackRevisions(prevMeta.revisions, inserted.insertOffset, 0, 1);
+    }
+    if (prevMeta.codeBlocks?.length) {
+      prevMeta.codeBlocks = prevMeta.codeBlocks.map((cb) =>
+        cb.startIndex >= inserted.insertOffset
+          ? { ...cb, startIndex: cb.startIndex + 1, endIndex: cb.endIndex + 1 }
+          : cb
+      );
+    }
+
+    const nextMeta = {
+      ...prevMeta,
+      barcodeBlocks: {
+        ...(prevMeta.barcodeBlocks ?? {}),
+        [inserted.blockId]: {
+          blockId: inserted.blockId,
+          spec: Tools.deepClone(params.spec),
+          widthPt,
+          heightPt,
+        },
+      },
+    };
+    writeDocTemplateMetadataToSnapshot(inserted.snapshot, nextMeta);
+    syncSnapshotAuxFields(docModel, inserted.snapshot);
+    sdtService.setTemplateMetadata(unitId, nextMeta);
+
+    return executeBodyUpdateViaRichTextMutation(
+      accessor,
+      docModel,
+      inserted.snapshot.body!,
+      inserted.endOffset,
       true
     );
   },

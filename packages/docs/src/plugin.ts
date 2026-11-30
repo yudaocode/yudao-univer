@@ -15,12 +15,16 @@ import {
   DeleteDocSdtCommand,
   EvaluateDocTableFormulasCommand,
   FillDocDatasetCommand,
+  InsertDocCodeBlockCommand,
+  InsertDocMedicalFormulaCommand,
+  InsertDocQrOrBarcodeBlockCommand,
   InsertDocSdtCommand,
   RecordDocRevisionCommand,
   ReplaceDocUnitSnapshotCommand,
   ResolveDocRevisionCommand,
   RestoreDocVersionCommand,
   SaveDocVersionCommand,
+  SetDocActiveRoleCommand,
   SetDocModeCommand,
   SetDocTableRowLoopCommand,
   SetDocTrackChangesCommand,
@@ -67,6 +71,9 @@ const VIEW_MODE_BLOCKED_IDS = new Set<string>([
   SetDocTrackChangesCommand.id,
   RecordDocRevisionCommand.id,
   ResolveDocRevisionCommand.id,
+  InsertDocMedicalFormulaCommand.id,
+  InsertDocCodeBlockCommand.id,
+  InsertDocQrOrBarcodeBlockCommand.id,
 ]);
 
 export const UNIVER_DOCS_EXT_PLUGIN_NAME = 'YUDAO_UNIVER_DOCS_EXT_PLUGIN';
@@ -163,6 +170,7 @@ export class UniverDocsExtPlugin extends Plugin {
       FillDocDatasetCommand,
       ReplaceDocUnitSnapshotCommand,
       SetDocModeCommand,
+      SetDocActiveRoleCommand,
       SetDocTableRowLoopCommand,
       EvaluateDocTableFormulasCommand,
       SaveDocVersionCommand,
@@ -170,6 +178,9 @@ export class UniverDocsExtPlugin extends Plugin {
       SetDocTrackChangesCommand,
       RecordDocRevisionCommand,
       ResolveDocRevisionCommand,
+      InsertDocMedicalFormulaCommand,
+      InsertDocCodeBlockCommand,
+      InsertDocQrOrBarcodeBlockCommand,
     ];
     for (const cmd of commands) {
       this.disposeWithMe(this._commandService.registerCommand(cmd));

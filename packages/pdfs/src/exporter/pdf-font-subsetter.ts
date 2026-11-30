@@ -111,6 +111,11 @@ export function collectUsedCodePointsFromPdfUnit(
           pageCtx
         );
         addCodePointsOfString(codePoints, resolved);
+        if (el.richSpans?.length) {
+          for (const span of el.richSpans) {
+            addCodePointsOfString(codePoints, resolveTemplateString(span.text, undefined, effectiveData, pageCtx));
+          }
+        }
       } else if (el.type === PdfElementType.LIST) {
         addCodePointsOfString(codePoints, '•1234567890.☑ ');
         for (const item of el.items) {
@@ -121,8 +126,16 @@ export function collectUsedCodePointsFromPdfUnit(
         addCodePointsOfString(codePoints, el.secondaryText);
         addCodePointsOfString(codePoints, '★ ');
       } else if (el.type === PdfElementType.TABLE) {
+        addCodePointsOfString(codePoints, '0123456789.,-%¥$: ');
+        if (el.showPageSubtotal) {
+          addCodePointsOfString(codePoints, el.pageSubtotalLabel || '本页小计');
+        }
+        if (el.showGrandTotal) {
+          addCodePointsOfString(codePoints, el.grandTotalLabel || '总计');
+        }
         for (const col of el.columns) {
           addCodePointsOfString(codePoints, col.header);
+          if (col.currencySymbol) addCodePointsOfString(codePoints, col.currencySymbol);
         }
         for (const row of el.rows ?? []) {
           for (const cell of row) {

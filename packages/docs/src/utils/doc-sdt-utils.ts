@@ -23,15 +23,21 @@ import {
 import {
   type DocSdtControlKind,
   type DocSdtLockPolicy,
+  type DocSdtValidatorPreset,
+  type DocSdtVisualChrome,
   type DocTrackRevisionStatus,
   type DocTrackRevisionType,
+  type DocWorkMode,
   type IDocCatalogItem,
+  type IDocDocumentStats,
+  type IDocFieldDiffItem,
   type IDocFormValidationIssue,
   type IDocFormValidationResult,
   type IDocResolvedSdtControl,
   type IDocRiskAlertItem,
   type IDocSdtControlSpec,
   type IDocSdtHighlightRule,
+  type IDocSnapshotDiffResult,
   type IDocTableRowLoopConfig,
   type IDocTableSummary,
   type IDocTemplateMetadata,
@@ -39,6 +45,7 @@ import {
   type IDocVisibilityClause,
   YUDAO_DOCS_TEMPLATE_RESOURCE,
 } from '../types/doc-sdt';
+import { buildQrOrBarcodeDataUri } from './doc-medical-and-blocks';
 
 export const YUDAO_SDT_STORE_ID = 'yudao-dataset-store';
 
@@ -91,7 +98,11 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
     metadata.trackChangesEnabled !== undefined ||
     Boolean(metadata.trackAuthor) ||
     Boolean(metadata.revisions?.length) ||
-    Boolean(metadata.visibilityClauses?.length);
+    Boolean(metadata.visibilityClauses?.length) ||
+    Boolean(metadata.activeRole) ||
+    Boolean(metadata.medicalFormulas && Object.keys(metadata.medicalFormulas).length > 0) ||
+    Boolean(metadata.codeBlocks?.length) ||
+    Boolean(metadata.barcodeBlocks && Object.keys(metadata.barcodeBlocks).length > 0);
 
   if (hasContent) {
     resources.push({
@@ -121,6 +132,48 @@ export function formatIsoDateByPattern(raw: string, format = 'YYYY-MM-DD'): stri
   return `${yyyy}-${mm}-${dd}`;
 }
 
+export function parseDateRangePair(raw: string): { startIso: string; endIso: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const m = trimmed.match(
+    /^(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)\s*(?:~|～|至|—|--|,|\s+to\s+)\s*(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)$/i
+  );
+  if (!m) return null;
+  const startIso = formatIsoDateByPattern(m[1], 'YYYY-MM-DD');
+  const endIso = formatIsoDateByPattern(m[2], 'YYYY-MM-DD');
+  return { startIso, endIso };
+}
+
+export function resolveEffectiveSdtAffixes(
+  spec: Pick<IDocSdtControlSpec, 'visualChrome' | 'prefix' | 'postfix'>
+): { prefix: string; postfix: string } {
+  if (spec.visualChrome === 'brackets') {
+    return {
+      prefix: spec.prefix !== undefined ? spec.prefix : '【',
+      postfix: spec.postfix !== undefined ? spec.postfix : '】',
+    };
+  }
+  return {
+    prefix: spec.prefix ?? '',
+    postfix: spec.postfix ?? '',
+  };
+}
+
+export function stripSdtAffixes(
+  rawText: string,
+  spec: Pick<IDocSdtControlSpec, 'visualChrome' | 'prefix' | 'postfix'>
+): string {
+  const { prefix, postfix } = resolveEffectiveSdtAffixes(spec);
+  let text = rawText;
+  if (prefix && text.startsWith(prefix)) {
+    text = text.slice(prefix.length);
+  }
+  if (postfix && text.endsWith(postfix) && text.length >= postfix.length) {
+    text = text.slice(0, text.length - postfix.length);
+  }
+  return text;
+}
+
 export function matchSdtHighlightRule(
   rules: IDocSdtHighlightRule[] | undefined,
   textOrValue: string | boolean
@@ -139,8 +192,10 @@ export function computeSdtVisualStyle(
   lock: DocSdtLockPolicy,
   showingPlaceholder: boolean,
   hasBinding: boolean,
-  matchedHighlight?: IDocSdtHighlightRule
+  matchedHighlight?: IDocSdtHighlightRule,
+  visualChrome?: DocSdtVisualChrome
 ): ITextStyle {
+  void hasBinding;
   if (!showingPlaceholder && matchedHighlight) {
     const isWarn = matchedHighlight.level === 'warning';
     return {
@@ -151,32 +206,49 @@ export function computeSdtVisualStyle(
   }
 
   const isReadOnly = lock === 'contentLocked' || lock === 'sdtContentLocked';
-  const bgRgb = isReadOnly
-    ? '#fef3c7'
-    : hasBinding
-      ? '#ecfdf5'
-      : '#eff6ff';
-
   const clRgb = showingPlaceholder
-    ? '#64748b'
+    ? '#7d8698'
     : isReadOnly
-      ? '#92400e'
-      : kind === 'checkbox' || kind === 'radio'
-        ? '#1d4ed8'
-        : '#0f172a';
+      ? '#4e5565'
+      : kind === 'checkbox' || kind === 'radio' || kind === 'dropDownList'
+        ? '#2c53f1'
+        : '#1b1c1f';
+  const bl = 0;
+
+  if (visualChrome === 'underline') {
+    return {
+      cl: { rgb: clRgb },
+      ul: { s: 1 },
+      bl,
+    };
+  }
+
+  if (visualChrome === 'brackets' || visualChrome === 'clean') {
+    return {
+      cl: { rgb: clRgb },
+      bl,
+    };
+  }
+
+  const bgRgb = isReadOnly ? '#eeeff1' : '#f3f5ff';
 
   return {
     bg: { rgb: bgRgb },
     cl: { rgb: clRgb },
-    bl: kind === 'checkbox' || kind === 'radio' ? 1 : 0,
+    bl,
   };
 }
 
 export function formatSdtDisplayText(
-  spec: Pick<IDocSdtControlSpec, 'kind' | 'alias' | 'placeholder' | 'dateFormat' | 'listItems'>,
+  spec: Pick<
+    IDocSdtControlSpec,
+    'kind' | 'alias' | 'placeholder' | 'dateFormat' | 'listItems' | 'visualChrome' | 'prefix' | 'postfix'
+  >,
   rawValue?: string | boolean
 ): { text: string; showingPlaceholder: boolean; normalizedValue: string | boolean } {
   const alias = spec.alias || '未命名控件';
+  const { prefix: effPrefix, postfix: effPostfix } = resolveEffectiveSdtAffixes(spec);
+  const wrapWithAffixes = (coreText: string): string => `${effPrefix}${coreText}${effPostfix}`;
 
   if (spec.kind === 'checkbox') {
     const checked = rawValue === true || rawValue === 'true' || rawValue === '1' || rawValue === 'checked';
@@ -210,7 +282,8 @@ export function formatSdtDisplayText(
     };
   }
 
-  const strVal = rawValue == null || typeof rawValue === 'boolean' ? '' : String(rawValue).trim();
+  const rawTrimmed = rawValue == null || typeof rawValue === 'boolean' ? '' : String(rawValue).trim();
+  const strVal = rawTrimmed ? stripSdtAffixes(rawTrimmed, spec).trim() : '';
 
   if (spec.kind === 'multiSelect') {
     if (!strVal) {
@@ -233,22 +306,36 @@ export function formatSdtDisplayText(
       normValues.push(hit?.value ?? tok);
     }
     return {
-      text: `☑ ${labels.join('、')}`,
+      text: wrapWithAffixes(`☑ ${labels.join('、')}`),
       showingPlaceholder: false,
       normalizedValue: normValues.join(','),
     };
   }
 
   if (!strVal) {
-    const placeholder =
+    let placeholder =
       spec.placeholder ||
       (spec.kind === 'dropDownList' || spec.kind === 'comboBox'
         ? `▾ 请选择${alias}`
         : spec.kind === 'date'
           ? `📅 请选择${alias}`
-          : spec.kind === 'number'
-            ? `＃ 请输入${alias}`
-            : `【请输入${alias}】`);
+          : spec.kind === 'dateRange'
+            ? `📅 请选择${alias}区间`
+            : spec.kind === 'number'
+              ? `＃ 请输入${alias}`
+              : spec.visualChrome === 'underline'
+                ? `  请填写${alias}  `
+                : spec.visualChrome === 'brackets'
+                  ? `${effPrefix}请输入${alias}${effPostfix}`
+                  : `【请输入${alias}】`);
+    if (
+      spec.visualChrome === 'brackets' &&
+      spec.placeholder &&
+      effPrefix &&
+      !placeholder.startsWith(effPrefix)
+    ) {
+      placeholder = `${effPrefix}${placeholder}${effPostfix}`;
+    }
     return {
       text: placeholder,
       showingPlaceholder: true,
@@ -256,10 +343,29 @@ export function formatSdtDisplayText(
     };
   }
 
+  if (spec.kind === 'dateRange') {
+    const pair = parseDateRangePair(strVal);
+    if (pair) {
+      const fmt = spec.dateFormat || 'YYYY-MM-DD';
+      const fmtStart = formatIsoDateByPattern(pair.startIso, fmt);
+      const fmtEnd = formatIsoDateByPattern(pair.endIso, fmt);
+      return {
+        text: wrapWithAffixes(`${fmtStart} 至 ${fmtEnd}`),
+        showingPlaceholder: false,
+        normalizedValue: `${pair.startIso} 至 ${pair.endIso}`,
+      };
+    }
+    return {
+      text: wrapWithAffixes(strVal),
+      showingPlaceholder: false,
+      normalizedValue: strVal,
+    };
+  }
+
   if (spec.kind === 'date') {
     const formatted = formatIsoDateByPattern(strVal, spec.dateFormat || 'YYYY-MM-DD');
     return {
-      text: formatted,
+      text: wrapWithAffixes(formatted),
       showingPlaceholder: false,
       normalizedValue: strVal.slice(0, 10),
     };
@@ -270,14 +376,14 @@ export function formatSdtDisplayText(
       (item) => item.value === strVal || item.displayText === strVal
     );
     return {
-      text: matched?.displayText || strVal,
+      text: wrapWithAffixes(matched?.displayText || strVal),
       showingPlaceholder: false,
       normalizedValue: matched?.value ?? strVal,
     };
   }
 
   return {
-    text: strVal,
+    text: wrapWithAffixes(strVal),
     showingPlaceholder: false,
     normalizedValue: strVal,
   };
@@ -295,7 +401,7 @@ export function buildSdtPropertiesFromSpec(
   const bindingPath = spec.bindingPath?.trim() || undefined;
 
   const props: ISdtRangeProperties & Record<string, unknown> = {
-    kind: (['radio', 'multiSelect', 'number'].includes(kind) ? 'text' : kind) as ISdtRangeProperties['kind'],
+    kind: (['radio', 'multiSelect', 'number', 'dateRange'].includes(kind) ? 'text' : kind) as ISdtRangeProperties['kind'],
     yudaoKind: kind,
     placement: 'inline',
     alias,
@@ -312,6 +418,13 @@ export function buildSdtPropertiesFromSpec(
     ...(typeof spec.min === 'number' ? { min: spec.min } : {}),
     ...(typeof spec.max === 'number' ? { max: spec.max } : {}),
     ...(spec.zoneLock ? { zoneLock: spec.zoneLock } : {}),
+    ...(spec.visualChrome ? { visualChrome: spec.visualChrome } : {}),
+    ...(spec.prefix !== undefined ? { prefix: spec.prefix } : {}),
+    ...(spec.postfix !== undefined ? { postfix: spec.postfix } : {}),
+    ...(spec.validatorPreset ? { validatorPreset: spec.validatorPreset } : {}),
+    ...(spec.validatorPattern ? { validatorPattern: spec.validatorPattern } : {}),
+    ...(spec.validatorMessage ? { validatorMessage: spec.validatorMessage } : {}),
+    ...(spec.editableRoles?.length ? { editableRoles: [...spec.editableRoles] } : {}),
   };
 
   if (bindingPath) {
@@ -325,7 +438,7 @@ export function buildSdtPropertiesFromSpec(
     props.checkbox = {
       checked: Boolean(normalizedValue),
     };
-  } else if (kind === 'date') {
+  } else if (kind === 'date' || kind === 'dateRange') {
     props.date = {
       fullDate: typeof normalizedValue === 'string' && normalizedValue ? normalizedValue : undefined,
       format: spec.dateFormat || 'YYYY-MM-DD',
@@ -358,9 +471,20 @@ export function parseSdtRangeToResolved(
     props.dataBinding?.xpath ||
     undefined;
   const showingPlaceholder = Boolean(props.showingPlaceholder);
+  const visualChrome = props.visualChrome as DocSdtVisualChrome | undefined;
+  const prefix = typeof props.prefix === 'string' ? props.prefix : undefined;
+  const postfix = typeof props.postfix === 'string' ? props.postfix : undefined;
+  const validatorPreset = props.validatorPreset as DocSdtValidatorPreset | undefined;
+  const validatorPattern = typeof props.validatorPattern === 'string' ? props.validatorPattern : undefined;
+  const validatorMessage = typeof props.validatorMessage === 'string' ? props.validatorMessage : undefined;
+  const editableRoles = Array.isArray(props.editableRoles)
+    ? (props.editableRoles as string[]).filter((r) => typeof r === 'string' && r.trim().length > 0)
+    : undefined;
+
   const displayText = body.dataStream
     .slice(range.startIndex, range.endIndex + 1)
     .replace(/[\r\n\u0000-\u001F]/g, '');
+  const coreDisplayText = stripSdtAffixes(displayText, { visualChrome, prefix, postfix });
 
   let value: string | boolean = '';
   if (kind === 'checkbox') {
@@ -379,19 +503,24 @@ export function parseSdtRangeToResolved(
     if (typeof props.sdtValue === 'string' && props.sdtValue) {
       value = props.sdtValue;
     } else {
-      const stripped = displayText.replace(/^☑\s*/, '');
+      const stripped = coreDisplayText.replace(/^☑\s*/, '');
       const parts = stripped.split(/[、,，]/).map((s) => s.trim()).filter(Boolean);
       value = parts
         .map((lbl) => (props.listItems ?? []).find((it) => it.displayText === lbl)?.value ?? lbl)
         .join(',');
     }
+  } else if (kind === 'dateRange') {
+    value =
+      (typeof props.sdtValue === 'string' && props.sdtValue) ||
+      props.date?.fullDate ||
+      coreDisplayText;
   } else if (kind === 'date') {
-    value = props.date?.fullDate || displayText;
+    value = props.date?.fullDate || coreDisplayText;
   } else if (kind === 'dropDownList' || kind === 'comboBox') {
-    const matched = (props.listItems ?? []).find((it) => it.displayText === displayText);
-    value = matched?.value ?? displayText;
+    const matched = (props.listItems ?? []).find((it) => it.displayText === coreDisplayText);
+    value = matched?.value ?? coreDisplayText;
   } else {
-    value = displayText;
+    value = coreDisplayText;
   }
 
   const highlightRules = Array.isArray(props.highlightRules)
@@ -419,6 +548,13 @@ export function parseSdtRangeToResolved(
     min: typeof props.min === 'number' ? props.min : undefined,
     max: typeof props.max === 'number' ? props.max : undefined,
     zoneLock: props.zoneLock as IDocSdtControlSpec['zoneLock'],
+    visualChrome,
+    prefix,
+    postfix,
+    validatorPreset,
+    validatorPattern,
+    validatorMessage,
+    editableRoles,
     startIndex: range.startIndex,
     endIndex: range.endIndex,
     displayText,
@@ -426,6 +562,75 @@ export function parseSdtRangeToResolved(
     showingPlaceholder,
     matchedHighlight,
   };
+}
+
+/**
+ * Evaluates role-scoped co-signing edit permission in `'form'` mode:
+ * when `activeRole` is set in `'form'` mode, only controls with empty/undefined `editableRoles`
+ * or `editableRoles` including `activeRole` may be edited.
+ */
+export function canRoleEditSdtControl(
+  ctrl: Pick<IDocSdtControlSpec, 'editableRoles'>,
+  mode: DocWorkMode,
+  activeRole?: string
+): boolean {
+  if (mode === 'view') return false;
+  if (mode !== 'form') return true;
+  const cleanRole = activeRole?.trim();
+  if (!cleanRole) return true;
+  if (!ctrl.editableRoles || ctrl.editableRoles.length === 0) return true;
+  return ctrl.editableRoles.includes(cleanRole);
+}
+
+const VALIDATOR_PRESET_REGEX: Record<Exclude<DocSdtValidatorPreset, 'regex'>, { re: RegExp; defaultLabel: string }> = {
+  idCard: {
+    re: /^(?:[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]|[1-9]\d{7}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3})$/,
+    defaultLabel: '身份证号格式不正确（需为18位或15位合法身份证号）',
+  },
+  mobile: {
+    re: /^(?:\+?86[-\s]?)?1[3-9]\d{9}$/,
+    defaultLabel: '手机号格式不正确（需为中国大陆11位手机号）',
+  },
+  creditCode: {
+    re: /^[0-9A-HJ-NPQRTUWXY]{2}\d{6}[0-9A-HJ-NPQRTUWXY]{10}$/i,
+    defaultLabel: '统一社会信用代码格式不正确（需为18位信用代码）',
+  },
+  email: {
+    re: /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/,
+    defaultLabel: '电子邮箱格式不正确',
+  },
+  postalCode: {
+    re: /^\d{6}$/,
+    defaultLabel: '邮政编码格式不正确（需为6位数字）',
+  },
+};
+
+export function validateSdtValueBySpec(
+  ctrl: Pick<IDocSdtControlSpec, 'alias' | 'validatorPreset' | 'validatorPattern' | 'validatorMessage'>,
+  rawValue: string
+): string | null {
+  const val = rawValue.trim();
+  if (!val) return null;
+
+  if (ctrl.validatorPreset && ctrl.validatorPreset !== 'regex') {
+    const presetCfg = VALIDATOR_PRESET_REGEX[ctrl.validatorPreset];
+    if (presetCfg && !presetCfg.re.test(val)) {
+      return ctrl.validatorMessage || `「${ctrl.alias}」${presetCfg.defaultLabel}`;
+    }
+  }
+
+  if (ctrl.validatorPattern?.trim()) {
+    try {
+      const customRe = new RegExp(ctrl.validatorPattern.trim());
+      if (!customRe.test(val)) {
+        return ctrl.validatorMessage || `「${ctrl.alias}」格式不符合校验规则 (${ctrl.validatorPattern})`;
+      }
+    } catch {
+      return `「${ctrl.alias}」自定义校验正则语法有误`;
+    }
+  }
+
+  return null;
 }
 
 export function listDocSdtControls(snapshot: IDocumentData | null | undefined): IDocResolvedSdtControl[] {
@@ -496,6 +701,30 @@ export function validateDocForm(snapshot: IDocumentData | null | undefined): IDo
             message: `数值项「${ctrl.alias}」不能大于 ${ctrl.max}`,
           });
         }
+      }
+    }
+
+    if (ctrl.kind === 'dateRange' && !isEmpty) {
+      const pair = parseDateRangePair(String(ctrl.value));
+      if (pair && pair.startIso > pair.endIso) {
+        issues.push({
+          controlId: ctrl.id,
+          alias: ctrl.alias,
+          tag: ctrl.tag,
+          message: ctrl.validatorMessage || `日期区间「${ctrl.alias}」结束日期不能早于开始日期`,
+        });
+      }
+    }
+
+    if (!isEmpty && typeof ctrl.value === 'string') {
+      const fmtError = validateSdtValueBySpec(ctrl, ctrl.value);
+      if (fmtError) {
+        issues.push({
+          controlId: ctrl.id,
+          alias: ctrl.alias,
+          tag: ctrl.tag,
+          message: fmtError,
+        });
       }
     }
 
@@ -685,6 +914,9 @@ export function insertSdtControlIntoBody(
       placeholder: spec.placeholder,
       dateFormat: spec.dateFormat,
       listItems: spec.listItems,
+      visualChrome: spec.visualChrome,
+      prefix: spec.prefix,
+      postfix: spec.postfix,
     },
     initialValue
   );
@@ -702,7 +934,8 @@ export function insertSdtControlIntoBody(
     lock,
     showingPlaceholder,
     Boolean(spec.bindingPath),
-    matchedHighlight
+    matchedHighlight,
+    spec.visualChrome
   );
 
   const nextBody = spliceDocumentBodySpan(sourceBody, insertAt, insertAt - 1, text, {
@@ -1181,6 +1414,8 @@ export function fillDatasetIntoDocSnapshot(
   data: Record<string, unknown>,
   options?: {
     tableRowLoops?: Record<string, IDocTableRowLoopConfig>;
+    /** Optional output array receiving `[start, end)` character spans of dynamically resolved `${...}` / `#{...}` values */
+    dynamicFieldSpansOut?: Array<{ start: number; end: number }>;
   }
 ): IDocumentData {
   const nextSnapshot = Tools.deepClone(snapshot);
@@ -1231,7 +1466,8 @@ export function fillDatasetIntoDocSnapshot(
       ctrl.lock,
       showingPlaceholder,
       Boolean(ctrl.bindingPath),
-      matchedHighlight
+      matchedHighlight,
+      ctrl.visualChrome
     );
 
     workingBody = spliceDocumentBodySpan(
@@ -1313,7 +1549,11 @@ export function fillDatasetIntoDocSnapshot(
   }
 
   // 4. Fill inline `${path.to.value}` & `#{path.to.value}` placeholders (including inside headers/footers!)
-  const replaceInlineTokensInBody = (targetBody: IDocumentBody): IDocumentBody => {
+  const dynamicBodySpans: Array<{ start: number; end: number }> = [];
+  const replaceInlineTokensInBody = (
+    targetBody: IDocumentBody,
+    trackSpans = false
+  ): IDocumentBody => {
     INLINE_VALUE_TOKEN_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
     const replacements: Array<{ start: number; endInclusive: number; text: string }> = [];
@@ -1332,12 +1572,29 @@ export function fillDatasetIntoDocSnapshot(
     let updated = targetBody;
     for (let i = replacements.length - 1; i >= 0; i--) {
       const rep = replacements[i];
+      const oldLen = rep.endInclusive - rep.start + 1;
+      const delta = rep.text.length - oldLen;
       updated = spliceDocumentBodySpan(updated, rep.start, rep.endInclusive, rep.text);
+      if (trackSpans) {
+        for (let k = 0; k < dynamicBodySpans.length; k++) {
+          dynamicBodySpans[k] = {
+            start: dynamicBodySpans[k].start + delta,
+            end: dynamicBodySpans[k].end + delta,
+          };
+        }
+        if (rep.text.length > 0) {
+          dynamicBodySpans.push({ start: rep.start, end: rep.start + rep.text.length });
+        }
+      }
     }
     return updated;
   };
 
-  workingBody = replaceInlineTokensInBody(workingBody);
+  workingBody = replaceInlineTokensInBody(workingBody, Boolean(options?.dynamicFieldSpansOut));
+  if (options?.dynamicFieldSpansOut) {
+    dynamicBodySpans.sort((a, b) => a.start - b.start);
+    options.dynamicFieldSpansOut.push(...dynamicBodySpans);
+  }
   nextSnapshot.body = workingBody;
 
   if (nextSnapshot.headers) {
@@ -1354,6 +1611,17 @@ export function fillDatasetIntoDocSnapshot(
   // 5. Evaluate reactive SDT `computedExpr` controls & Word in-table formulas (`=SUM(ABOVE)`, `=C2*D2`, `=CNMONEY(...)`)
   evaluateComputedSdtControlsInPlace(nextSnapshot, data);
   evaluateDocTableFormulasInPlace(nextSnapshot);
+
+  // 6. Refresh dataset-bound QR / Code128 barcode inline drawings
+  const snapMeta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  if (snapMeta.barcodeBlocks && nextSnapshot.drawings) {
+    for (const [blockId, entry] of Object.entries(snapMeta.barcodeBlocks)) {
+      const drw = (nextSnapshot.drawings as Record<string, any>)[blockId];
+      if (drw && entry?.spec) {
+        drw.source = buildQrOrBarcodeDataUri(entry.spec, data);
+      }
+    }
+  }
 
   return nextSnapshot;
 }
@@ -1503,6 +1771,9 @@ export function buildStructuredDocData(params: {
             placeholder: spec.placeholder,
             dateFormat: spec.dateFormat,
             listItems: spec.listItems,
+            visualChrome: spec.visualChrome,
+            prefix: spec.prefix,
+            postfix: spec.postfix,
           },
           seg.value
         );
@@ -1520,7 +1791,8 @@ export function buildStructuredDocData(params: {
             lock,
             showingPlaceholder,
             Boolean(spec.bindingPath),
-            matchedHighlight
+            matchedHighlight,
+            spec.visualChrome
           ),
         });
         customRanges.push({
@@ -2658,7 +2930,8 @@ export function evaluateComputedSdtControlsInPlace(
         latestResolved.lock,
         showingPlaceholder,
         Boolean(latestResolved.bindingPath),
-        matchedHighlight
+        matchedHighlight,
+        latestResolved.visualChrome
       );
 
       const oldLen = targetRange.endIndex - targetRange.startIndex + 1;
@@ -2723,6 +2996,13 @@ function toControlSpecSnapshot(ctrl: IDocResolvedSdtControl): IDocSdtControlSpec
     min: ctrl.min,
     max: ctrl.max,
     zoneLock: ctrl.zoneLock,
+    visualChrome: ctrl.visualChrome,
+    prefix: ctrl.prefix,
+    postfix: ctrl.postfix,
+    validatorPreset: ctrl.validatorPreset,
+    validatorPattern: ctrl.validatorPattern,
+    validatorMessage: ctrl.validatorMessage,
+    editableRoles: ctrl.editableRoles ? [...ctrl.editableRoles] : undefined,
   };
 }
 
@@ -2892,4 +3172,183 @@ export function evaluateLiveVisibilityClauses(
   }
 
   return { snapshot: nextSnapshot, metadata: nextMeta, changed };
+}
+
+/**
+ * Computes real-time document statistics & SDT form completion metrics (`canvas-editor` word count & form progress parity).
+ * Note: `completionRate` is a normalized ratio in `[0, 1]` (`1` when `sdtRequiredCount === 0`).
+ */
+export function getDocumentStats(snapshot: Partial<IDocumentData> | null | undefined): IDocDocumentStats {
+  const body = snapshot?.body;
+  const rawStream = body?.dataStream ?? '';
+  const cleanText = rawStream.replace(/[\r\n\u0000-\u001F]/g, '');
+  const charCount = Array.from(cleanText).length;
+  const nonWhitespaceStr = cleanText.replace(/\s+/g, '');
+  const nonWhitespaceCharCount = Array.from(nonWhitespaceStr).length;
+
+  const cjkMatches = cleanText.match(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/g);
+  const cjkCharCount = cjkMatches ? cjkMatches.length : 0;
+  const latinWords = cleanText
+    .replace(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]/g, ' ')
+    .match(/[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g);
+  const wordCount = cjkCharCount + (latinWords ? latinWords.length : 0);
+
+  const paragraphCount = body?.paragraphs?.length ?? 0;
+  const tableCount = body?.tables?.length ?? 0;
+
+  const controls = listDocSdtControls(snapshot as IDocumentData | null | undefined);
+  const sdtTotalCount = controls.length;
+  const requiredControls = controls.filter((c) => c.required);
+  const sdtRequiredCount = requiredControls.length;
+  const sdtFilledRequiredCount = requiredControls.filter((c) =>
+    c.kind === 'checkbox'
+      ? c.value === true
+      : !c.showingPlaceholder && String(c.value ?? '').trim() !== ''
+  ).length;
+
+  const completionRate =
+    sdtRequiredCount === 0
+      ? 1
+      : Math.round((sdtFilledRequiredCount / sdtRequiredCount) * 10000) / 10000;
+
+  return {
+    charCount,
+    nonWhitespaceCharCount,
+    cjkCharCount,
+    wordCount,
+    paragraphCount,
+    tableCount,
+    sdtTotalCount,
+    sdtRequiredCount,
+    sdtFilledRequiredCount,
+    completionRate,
+  };
+}
+
+function computeTextEditLengths(beforeText: string, afterText: string): {
+  addedLength: number;
+  removedLength: number;
+} {
+  if (beforeText === afterText) {
+    return { addedLength: 0, removedLength: 0 };
+  }
+  const a = Array.from(beforeText);
+  const b = Array.from(afterText);
+
+  let prefix = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (prefix < minLen && a[prefix] === b[prefix]) {
+    prefix++;
+  }
+
+  let suffix = 0;
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const midA = a.slice(prefix, a.length - suffix);
+  const midB = b.slice(prefix, b.length - suffix);
+
+  if (midA.length === 0) {
+    return { addedLength: midB.length, removedLength: 0 };
+  }
+  if (midB.length === 0) {
+    return { addedLength: 0, removedLength: midA.length };
+  }
+
+  // Exact LCS on middle window up to 1500x1500 codepoints; linear fallback for huge documents
+  if (midA.length * midB.length <= 2_250_000) {
+    const m = midB.length;
+    let prev = new Uint32Array(m + 1);
+    let curr = new Uint32Array(m + 1);
+    for (let i = 0; i < midA.length; i++) {
+      const ca = midA[i];
+      for (let j = 0; j < m; j++) {
+        if (ca === midB[j]) {
+          curr[j + 1] = prev[j] + 1;
+        } else {
+          curr[j + 1] = prev[j + 1] >= curr[j] ? prev[j + 1] : curr[j];
+        }
+      }
+      const tmp = prev;
+      prev = curr;
+      curr = tmp;
+      curr.fill(0);
+    }
+    const lcsLen = prev[m];
+    return {
+      addedLength: midB.length - lcsLen,
+      removedLength: midA.length - lcsLen,
+    };
+  }
+
+  return {
+    addedLength: midB.length,
+    removedLength: midA.length,
+  };
+}
+
+/**
+ * Compares two `IDocumentData` snapshots, returning structured SDT form field diffs
+ * (`fieldDiffs`) plus exact plain-text insertion/deletion character counts (`textChanged`, `addedLength`, `removedLength`).
+ */
+export function diffDocSnapshots(
+  beforeSnapshot: Partial<IDocumentData> | null | undefined,
+  afterSnapshot: Partial<IDocumentData> | null | undefined
+): IDocSnapshotDiffResult {
+  const beforeControls = listDocSdtControls(beforeSnapshot as IDocumentData | null | undefined);
+  const afterControls = listDocSdtControls(afterSnapshot as IDocumentData | null | undefined);
+
+  const beforeMap = new Map<string, IDocResolvedSdtControl>();
+  const orderedKeys: string[] = [];
+  for (const ctrl of beforeControls) {
+    const key = ctrl.tag || ctrl.bindingPath || ctrl.id;
+    if (!beforeMap.has(key)) {
+      beforeMap.set(key, ctrl);
+      orderedKeys.push(key);
+    }
+  }
+
+  const afterMap = new Map<string, IDocResolvedSdtControl>();
+  for (const ctrl of afterControls) {
+    const key = ctrl.tag || ctrl.bindingPath || ctrl.id;
+    if (!afterMap.has(key)) {
+      afterMap.set(key, ctrl);
+      if (!beforeMap.has(key)) {
+        orderedKeys.push(key);
+      }
+    }
+  }
+
+  const fieldDiffs: IDocFieldDiffItem[] = [];
+  for (const key of orderedKeys) {
+    const bCtrl = beforeMap.get(key);
+    const aCtrl = afterMap.get(key);
+    const beforeValue = bCtrl ? bCtrl.value : undefined;
+    const afterValue = aCtrl ? aCtrl.value : undefined;
+    if (beforeValue !== afterValue) {
+      fieldDiffs.push({
+        key,
+        alias: (aCtrl ?? bCtrl)!.alias,
+        beforeValue,
+        afterValue,
+      });
+    }
+  }
+
+  const beforeText = (beforeSnapshot?.body?.dataStream ?? '').replace(/[\r\n\u0000-\u001F]/g, '');
+  const afterText = (afterSnapshot?.body?.dataStream ?? '').replace(/[\r\n\u0000-\u001F]/g, '');
+  const textChanged = beforeText !== afterText;
+  const { addedLength, removedLength } = computeTextEditLengths(beforeText, afterText);
+
+  return {
+    fieldDiffs,
+    textChanged,
+    addedLength,
+    removedLength,
+  };
 }
