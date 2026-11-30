@@ -1,0 +1,95 @@
+import type { IDocumentData, IWorkbookData, Univer } from '@univerjs/core';
+import type { FUniver } from '@univerjs/core/facade';
+import type { DocIoTarget, IDocIoAdapter, IDocTemplateMetadata } from '@yudao/univer-docs';
+import type { IPdfIoAdapter, IPdfUnitData, PdfIoTarget } from '@yudao/univer-pdfs';
+import type { ISheetIoAdapter, ISheetTemplateMetadata, SheetIoTarget } from '@yudao/univer-sheets';
+
+export type DesignerType = 'excel' | 'word' | 'pdf';
+export type DesignerMode = 'workbench' | 'canvas' | 'view' | 'form';
+export type PlaceholderSyntax = 'hash' | 'dollar';
+
+export interface IHostDatasetField {
+  key: string;
+  label: string;
+  isListField?: boolean;
+  sampleValue?: string | number;
+}
+
+export interface IHostDatasetDefinition {
+  code: string;
+  name: string;
+  isList?: boolean;
+  fields: IHostDatasetField[];
+}
+
+export interface IHostDictOption {
+  label: string;
+  value: string;
+}
+
+export interface IHostDictDefinition {
+  dictType: string;
+  name?: string;
+  options: IHostDictOption[];
+}
+
+export interface IUniverHostAdapter<TSnapshot = unknown> {
+  datasets?: IHostDatasetDefinition[];
+  dicts?: IHostDictDefinition[];
+  placeholderSyntax?: PlaceholderSyntax;
+  defaultIoTarget?: 'auto' | 'browser' | 'server';
+  onSave?: (snapshot: TSnapshot) => Promise<void> | void;
+  onImport?: (file: File, target?: 'auto' | 'browser' | 'server') => Promise<TSnapshot>;
+  onExport?: (params: {
+    format: string;
+    snapshot: TSnapshot;
+    target?: 'auto' | 'browser' | 'server';
+  }) => Promise<Uint8Array | Blob | string | void>;
+  renderChart?: (container: HTMLElement, chartConfig: Record<string, unknown>) => (() => void) | void;
+}
+
+export interface IMountWorkbookOptions extends IUniverHostAdapter<Partial<IWorkbookData>> {
+  mode?: DesignerMode;
+  snapshot?: Partial<IWorkbookData>;
+  metadata?: ISheetTemplateMetadata;
+  ioAdapter?: ISheetIoAdapter;
+}
+
+export interface IMountDocOptions extends IUniverHostAdapter<Partial<IDocumentData>> {
+  mode?: DesignerMode;
+  snapshot?: Partial<IDocumentData>;
+  metadata?: IDocTemplateMetadata;
+  ioAdapter?: IDocIoAdapter;
+}
+
+export interface IMountPdfOptions extends IUniverHostAdapter<IPdfUnitData> {
+  mode?: DesignerMode;
+  snapshot?: Partial<IPdfUnitData>;
+  ioAdapter?: IPdfIoAdapter;
+}
+
+export type IMountDesignerOptions =
+  | ({ type: 'excel' } & IMountWorkbookOptions)
+  | ({ type: 'word' } & IMountDocOptions)
+  | ({ type: 'pdf' } & IMountPdfOptions);
+
+export interface IDesignerHandle<TSnapshot = unknown> {
+  readonly type: DesignerType;
+  readonly univer: Univer;
+  readonly univerAPI: FUniver;
+  readonly unitId: string;
+  getSnapshot(): TSnapshot;
+  loadSnapshot(snapshot: TSnapshot): Promise<void>;
+  setMode(mode: DesignerMode): Promise<void>;
+  exportFile(options?: {
+    format?: string;
+    target?: SheetIoTarget | DocIoTarget | PdfIoTarget;
+    data?: Record<string, unknown>;
+  }): Promise<Uint8Array | string>;
+  importFile(
+    file: File,
+    options?: { target?: SheetIoTarget | DocIoTarget | PdfIoTarget }
+  ): Promise<TSnapshot>;
+  save(): Promise<void>;
+  dispose(): void;
+}

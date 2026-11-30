@@ -1,0 +1,155 @@
+import type { IAccessor } from '@univerjs/core';
+import {
+  type IMenuButtonItem,
+  MenuItemType,
+  type MenuSchemaType,
+  RibbonInsertGroup,
+  RibbonStartGroup,
+} from '@univerjs/ui';
+import { map } from 'rxjs';
+import {
+  FillDocSampleDatasetOperation,
+  ImportDocFileOperation,
+  OpenDocModalOperation,
+  QuickInsertDocSdtOperation,
+  ToggleDocInspectorOperation,
+} from '../operations/docs-ui.operation';
+import { IDocsUIFeatureService } from '../services/docs-ui-feature.service';
+
+const MENU_IMPORT_DOC = 'yudao-docs-ui.menu.import';
+const MENU_PREVIEW_EXPORT = 'yudao-docs-ui.menu.preview-export';
+const MENU_FORM_CHECK = 'yudao-docs-ui.menu.form-check';
+const MENU_FILL_SAMPLE = 'yudao-docs-ui.menu.fill-sample';
+const MENU_TOGGLE_INSPECTOR = 'yudao-docs-ui.menu.inspector';
+
+const MENU_SDT_TEXT = 'yudao-docs-ui.menu.sdt-text';
+const MENU_SDT_DATE = 'yudao-docs-ui.menu.sdt-date';
+const MENU_SDT_SELECT = 'yudao-docs-ui.menu.sdt-select';
+const MENU_SDT_CHECKBOX = 'yudao-docs-ui.menu.sdt-checkbox';
+
+function hideWhenSdtDisabled(accessor: IAccessor) {
+  return accessor.get(IDocsUIFeatureService).features$.pipe(map((f) => !f.sdtControls));
+}
+
+function hideWhenDatasetDisabled(accessor: IAccessor) {
+  return accessor.get(IDocsUIFeatureService).features$.pipe(map((f) => !f.datasetBinding));
+}
+
+export const yudaoDocsMenuSchema: MenuSchemaType = {
+  [RibbonStartGroup.OTHERS]: {
+    [MENU_IMPORT_DOC]: {
+      order: 50,
+      menuItemFactory: (): IMenuButtonItem => ({
+        id: MENU_IMPORT_DOC,
+        commandId: ImportDocFileOperation.id,
+        type: MenuItemType.BUTTON,
+        icon: 'yudao-doc-icon-import',
+        title: 'yudaoDocs.ribbon.importDocx',
+        tooltip: '导入本地 .docx / .json 文档',
+      }),
+    },
+    [MENU_PREVIEW_EXPORT]: {
+      order: 51,
+      menuItemFactory: (): IMenuButtonItem => ({
+        id: MENU_PREVIEW_EXPORT,
+        commandId: OpenDocModalOperation.id,
+        params: { tab: 'preview' },
+        type: MenuItemType.BUTTON,
+        icon: 'yudao-doc-icon-export',
+        title: 'yudaoDocs.ribbon.previewExport',
+        tooltip: '套打动态预览与导出标准 Word (.docx) / HTML',
+      }),
+    },
+    [MENU_FILL_SAMPLE]: {
+      order: 52,
+      menuItemFactory: (accessor: IAccessor): IMenuButtonItem => ({
+        id: MENU_FILL_SAMPLE,
+        commandId: FillDocSampleDatasetOperation.id,
+        type: MenuItemType.BUTTON,
+        icon: 'yudao-doc-icon-fill',
+        title: 'yudaoDocs.ribbon.fillSample',
+        tooltip: '将业务数据集一键填充至当前文档控件',
+        hidden$: hideWhenDatasetDisabled(accessor),
+      }),
+    },
+    [MENU_FORM_CHECK]: {
+      order: 53,
+      menuItemFactory: (accessor: IAccessor): IMenuButtonItem => ({
+        id: MENU_FORM_CHECK,
+        commandId: OpenDocModalOperation.id,
+        params: { tab: 'form' },
+        type: MenuItemType.BUTTON,
+        icon: 'yudao-doc-icon-form-check',
+        title: 'yudaoDocs.ribbon.formCheck',
+        tooltip: '校验必填控件并提取结构化表单 JSON 值',
+        hidden$: hideWhenSdtDisabled(accessor),
+      }),
+    },
+    [MENU_TOGGLE_INSPECTOR]: {
+      order: 54,
+      menuItemFactory: (accessor: IAccessor): IMenuButtonItem => ({
+        id: MENU_TOGGLE_INSPECTOR,
+        commandId: ToggleDocInspectorOperation.id,
+        type: MenuItemType.BUTTON,
+        icon: 'yudao-doc-icon-inspector',
+        title: 'yudaoDocs.ribbon.inspector',
+        tooltip: '打开或收起右侧结构化控件属性面板',
+        hidden$: hideWhenSdtDisabled(accessor),
+      }),
+    },
+  },
+  [RibbonInsertGroup.OTHERS]: {
+    [MENU_SDT_TEXT]: {
+      order: 40,
+      menuItemFactory: (accessor: IAccessor): IMenuButtonItem => ({
+        id: MENU_SDT_TEXT,
+        commandId: QuickInsertDocSdtOperation.id,
+        params: { kind: 'text' },
+        type: MenuItemType.BUTTON,
+        icon: 'yudao-doc-icon-sdt-text',
+        title: 'yudaoDocs.ribbon.sdtText',
+        tooltip: '在光标处插入防误删结构化文本域控件',
+        hidden$: hideWhenSdtDisabled(accessor),
+      }),
+    },
+    [MENU_SDT_DATE]: {
+      order: 41,
+      menuItemFactory: (accessor: IAccessor): IMenuButtonItem => ({
+        id: MENU_SDT_DATE,
+        commandId: QuickInsertDocSdtOperation.id,
+        params: { kind: 'date' },
+        type: MenuItemType.BUTTON,
+        icon: 'yudao-doc-icon-sdt-date',
+        title: 'yudaoDocs.ribbon.sdtDate',
+        tooltip: '在光标处插入日期日历选择控件',
+        hidden$: hideWhenSdtDisabled(accessor),
+      }),
+    },
+    [MENU_SDT_SELECT]: {
+      order: 42,
+      menuItemFactory: (accessor: IAccessor): IMenuButtonItem => ({
+        id: MENU_SDT_SELECT,
+        commandId: QuickInsertDocSdtOperation.id,
+        params: { kind: 'dropDownList' },
+        type: MenuItemType.BUTTON,
+        icon: 'yudao-doc-icon-sdt-select',
+        title: 'yudaoDocs.ribbon.sdtSelect',
+        tooltip: '在光标处插入下拉字典单选控件',
+        hidden$: hideWhenSdtDisabled(accessor),
+      }),
+    },
+    [MENU_SDT_CHECKBOX]: {
+      order: 43,
+      menuItemFactory: (accessor: IAccessor): IMenuButtonItem => ({
+        id: MENU_SDT_CHECKBOX,
+        commandId: QuickInsertDocSdtOperation.id,
+        params: { kind: 'checkbox' },
+        type: MenuItemType.BUTTON,
+        icon: 'yudao-doc-icon-sdt-checkbox',
+        title: 'yudaoDocs.ribbon.sdtCheckbox',
+        tooltip: '在光标处插入点击可勾选复选框控件',
+        hidden$: hideWhenSdtDisabled(accessor),
+      }),
+    },
+  },
+};

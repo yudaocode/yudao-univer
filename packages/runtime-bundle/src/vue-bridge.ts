@@ -1,0 +1,92 @@
+import type {
+  DesignerMode,
+  DesignerType,
+  IDesignerHandle,
+  IHostDatasetDefinition,
+  IHostDictDefinition,
+  IMountDesignerOptions,
+  PlaceholderSyntax,
+} from './types';
+import { mountDesigner } from './index';
+
+export interface IVueUniverBridgeProps<TSnapshot = unknown> {
+  type: DesignerType;
+  mode?: DesignerMode;
+  snapshot?: TSnapshot;
+  datasets?: IHostDatasetDefinition[];
+  dicts?: IHostDictDefinition[];
+  placeholderSyntax?: PlaceholderSyntax;
+  defaultIoTarget?: 'auto' | 'browser' | 'server';
+}
+
+export interface IVueDesignerController<TSnapshot = unknown> {
+  mount(container: HTMLElement, props: IVueUniverBridgeProps<TSnapshot>): Promise<IDesignerHandle<TSnapshot>>;
+  updateMode(mode: DesignerMode): Promise<void>;
+  updateSnapshot(snapshot: TSnapshot): Promise<void>;
+  getHandle(): IDesignerHandle<TSnapshot> | null;
+  unmount(): void;
+}
+
+/**
+ * Framework-agnostic lifecycle controller designed for `UniverSheet.vue`, `UniverDoc.vue`,
+ * and `UniverPdf.vue` across `yudao-ui-admin-vue3` (Element Plus) and all 5 `yudao-ui-admin-vben`
+ * sub-applications (`web-antd`, `web-antdv-next`, `web-ele`, `web-naive`, `web-tdesign`).
+ *
+ * Keeps React 18/19 isolated inside the `@yudao/univer-runtime-bundle` chunk with zero `vue` runtime coupling.
+ */
+export function createVueDesignerController<TSnapshot = unknown>(callbacks?: {
+  onSave?: (snapshot: TSnapshot) => Promise<void> | void;
+  onImport?: (file: File, target?: 'auto' | 'browser' | 'server') => Promise<TSnapshot>;
+  onExport?: (params: {
+    format: string;
+    snapshot: TSnapshot;
+    target?: 'auto' | 'browser' | 'server';
+  }) => Promise<Uint8Array | Blob | string | void>;
+  renderChart?: (container: HTMLElement, chartConfig: Record<string, unknown>) => (() => void) | void;
+}): IVueDesignerController<TSnapshot> {
+  let activeHandle: IDesignerHandle<TSnapshot> | null = null;
+
+  return {
+    async mount(container, props) {
+      if (activeHandle) {
+        activeHandle.dispose();
+        activeHandle = null;
+      }
+      const mountOpts = {
+        type: props.type,
+        mode: props.mode ?? 'workbench',
+        snapshot: props.snapshot as any,
+        datasets: props.datasets,
+        dicts: props.dicts,
+        placeholderSyntax: props.placeholderSyntax,
+        defaultIoTarget: props.defaultIoTarget,
+        onSave: callbacks?.onSave as any,
+        onImport: callbacks?.onImport as any,
+        onExport: callbacks?.onExport as any,
+        renderChart: callbacks?.renderChart,
+      } as IMountDesignerOptions;
+
+      activeHandle = (await mountDesigner(container, mountOpts)) as IDesignerHandle<TSnapshot>;
+      return activeHandle;
+    },
+    async updateMode(mode) {
+      if (activeHandle) {
+        await activeHandle.setMode(mode);
+      }
+    },
+    async updateSnapshot(snapshot) {
+      if (activeHandle) {
+        await activeHandle.loadSnapshot(snapshot);
+      }
+    },
+    getHandle() {
+      return activeHandle;
+    },
+    unmount() {
+      if (activeHandle) {
+        activeHandle.dispose();
+        activeHandle = null;
+      }
+    },
+  };
+}

@@ -1,0 +1,305 @@
+import { generateRandomId, Tools, UnitModel, UniverInstanceType } from '@univerjs/core';
+import { BehaviorSubject, type Observable, Subject } from 'rxjs';
+import {
+  type IPdfDocument,
+  type IPdfPage,
+  type IPdfPageElement,
+  type IPdfPageSize,
+  type IPdfResourceBinding,
+  type IPdfSourceDocumentRef,
+  type IPdfUnitData,
+  type IPdfUnitMetadata,
+  PDF_PAGE_PRESETS,
+  UNIVER_PDF_SCHEMA,
+  UNIVER_PDF_SCHEMA_VERSION,
+} from '../types/pdf-data';
+
+export function createDefaultPdfUnitData(partial?: Partial<IPdfUnitData>): IPdfUnitData {
+  const unitId = partial?.id || `pdf-${generateRandomId(6)}`;
+  const defaultPageId = `page-${generateRandomId(6)}`;
+
+  const hasPages =
+    partial?.document?.pageOrder &&
+    partial.document.pageOrder.length > 0 &&
+    partial.document.pages &&
+    Object.keys(partial.document.pages).length > 0;
+
+  const pageSize: IPdfPageSize = partial?.document?.pageSize
+    ? { ...partial.document.pageSize }
+    : { ...PDF_PAGE_PRESETS.A4 };
+
+  const pages: Record<string, IPdfPage> = hasPages
+    ? Tools.deepClone(partial!.document!.pages)
+    : {
+        [defaultPageId]: {
+          id: defaultPageId,
+          title: 'Page 1',
+          backgroundColor: '#ffffff',
+        },
+      };
+
+  const pageOrder: string[] = hasPages ? [...partial!.document!.pageOrder] : [defaultPageId];
+
+  const elementsByPage: Record<string, Record<string, IPdfPageElement>> = {};
+  const elementOrderByPage: Record<string, string[]> = {};
+
+  for (const pid of pageOrder) {
+    const rawElements = partial?.editState?.elementsByPage?.[pid] ?? {};
+    elementsByPage[pid] = Tools.deepClone(rawElements);
+    const rawOrder = partial?.editState?.elementOrderByPage?.[pid];
+    elementOrderByPage[pid] = rawOrder ? [...rawOrder] : Object.keys(rawElements);
+  }
+
+  return {
+    schema: UNIVER_PDF_SCHEMA,
+    schemaVersion: partial?.schemaVersion ?? UNIVER_PDF_SCHEMA_VERSION,
+    id: unitId,
+    rev: partial?.rev ?? 1,
+    name: partial?.name ?? 'Untitled PDF',
+    locale: partial?.locale,
+    sourceDocumentRef: partial?.sourceDocumentRef ? Tools.deepClone(partial.sourceDocumentRef) : undefined,
+    document: {
+      pageSize,
+      pages,
+      pageOrder,
+    },
+    editState: {
+      elementsByPage,
+      elementOrderByPage,
+      suppressedSourceIds: partial?.editState?.suppressedSourceIds
+        ? [...partial.editState.suppressedSourceIds]
+        : undefined,
+    },
+    resourceBindings: partial?.resourceBindings ? Tools.deepClone(partial.resourceBindings) : {},
+    metadata: partial?.metadata ? Tools.deepClone(partial.metadata) : {},
+  };
+}
+
+export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNIVER_PDF> {
+  override readonly type = UniverInstanceType.UNIVER_PDF;
+
+  private _snapshot: IPdfUnitData;
+  private readonly _name$: BehaviorSubject<string>;
+  override readonly name$: Observable<string>;
+
+  private readonly _snapshotChanged$ = new Subject<IPdfUnitData>();
+  readonly snapshotChanged$: Observable<IPdfUnitData> = this._snapshotChanged$.asObservable();
+
+  constructor(snapshot?: Partial<IPdfUnitData>) {
+    super();
+    this._snapshot = createDefaultPdfUnitData(snapshot);
+    this._name$ = new BehaviorSubject<string>(this._snapshot.name);
+    this.name$ = this._name$.asObservable();
+  }
+
+  override dispose(): void {
+    super.dispose();
+    this._name$.complete();
+    this._snapshotChanged$.complete();
+  }
+
+  override getUnitId(): string {
+    return this._snapshot.id;
+  }
+
+  override setName(name: string): void {
+    this._snapshot.name = name;
+    this._name$.next(name);
+    this._notifyChange();
+  }
+
+  getName(): string {
+    return this._snapshot.name;
+  }
+
+  override getSnapshot(): IPdfUnitData {
+    return this._snapshot;
+  }
+
+  /**
+   * Returns immutable baseline document structure (matching Univer PDFs public API `pdf.getDocument()`).
+   */
+  getDocument(): IPdfDocument {
+    return Tools.deepClone(this._snapshot.document);
+  }
+
+  /**
+   * Compiles and returns a deep-cloned durable `IPdfUnitData` snapshot (matching `pdf.save()`).
+   */
+  save(): IPdfUnitData {
+    return Tools.deepClone(this._snapshot);
+  }
+
+  override getRev(): number {
+    return this._snapshot.rev;
+  }
+
+  override incrementRev(): void {
+    this._snapshot.rev += 1;
+  }
+
+  override setRev(rev: number): void {
+    this._snapshot.rev = rev;
+  }
+
+  getPageOrder(): string[] {
+    return this._snapshot.document.pageOrder;
+  }
+
+  getPage(pageId: string): IPdfPage | undefined {
+    return this._snapshot.document.pages[pageId];
+  }
+
+  getEffectivePageSize(pageId?: string): IPdfPageSize {
+    if (pageId && this._snapshot.document.pages[pageId]?.pageSize) {
+      return this._snapshot.document.pages[pageId].pageSize!;
+    }
+    return this._snapshot.document.pageSize;
+  }
+
+  getPageElementsOrdered(pageId: string): IPdfPageElement[] {
+    const map = this._snapshot.editState.elementsByPage[pageId] ?? {};
+    const order = this._snapshot.editState.elementOrderByPage[pageId] ?? Object.keys(map);
+    const result: IPdfPageElement[] = [];
+    for (const id of order) {
+      const el = map[id];
+      if (el) {
+        result.push(el);
+      }
+    }
+    return result;
+  }
+
+  getElement(pageId: string, elementId: string): IPdfPageElement | undefined {
+    return this._snapshot.editState.elementsByPage[pageId]?.[elementId];
+  }
+
+  /** Internal synchronous mutators invoked exclusively by IMutation handlers */
+  __addElement(pageId: string, element: IPdfPageElement, index?: number): void {
+    if (!this._snapshot.editState.elementsByPage[pageId]) {
+      this._snapshot.editState.elementsByPage[pageId] = {};
+    }
+    if (!this._snapshot.editState.elementOrderByPage[pageId]) {
+      this._snapshot.editState.elementOrderByPage[pageId] = [];
+    }
+    this._snapshot.editState.elementsByPage[pageId][element.id] = Tools.deepClone(element);
+    const order = this._snapshot.editState.elementOrderByPage[pageId].filter((id) => id !== element.id);
+    if (typeof index === 'number' && index >= 0 && index <= order.length) {
+      order.splice(index, 0, element.id);
+    } else {
+      order.push(element.id);
+    }
+    this._snapshot.editState.elementOrderByPage[pageId] = order;
+    this.incrementRev();
+    this._notifyChange();
+  }
+
+  __updateElements(pageId: string, updates: Array<{ id: string; element: IPdfPageElement }>): void {
+    const pageMap = this._snapshot.editState.elementsByPage[pageId];
+    if (!pageMap) return;
+    for (const item of updates) {
+      if (pageMap[item.id]) {
+        pageMap[item.id] = Tools.deepClone(item.element);
+      }
+    }
+    this.incrementRev();
+    this._notifyChange();
+  }
+
+  __removeElements(pageId: string, elementIds: string[]): void {
+    const pageMap = this._snapshot.editState.elementsByPage[pageId];
+    if (!pageMap) return;
+    const idSet = new Set(elementIds);
+    for (const id of elementIds) {
+      delete pageMap[id];
+    }
+    const order = this._snapshot.editState.elementOrderByPage[pageId] ?? [];
+    this._snapshot.editState.elementOrderByPage[pageId] = order.filter((id) => !idSet.has(id));
+    this.incrementRev();
+    this._notifyChange();
+  }
+
+  __setElementOrder(pageId: string, order: string[]): void {
+    this._snapshot.editState.elementOrderByPage[pageId] = [...order];
+    this.incrementRev();
+    this._notifyChange();
+  }
+
+  __addPage(page: IPdfPage, index?: number, elements?: Record<string, IPdfPageElement>, elementOrder?: string[]): void {
+    this._snapshot.document.pages[page.id] = Tools.deepClone(page);
+    const order = this._snapshot.document.pageOrder.filter((id) => id !== page.id);
+    if (typeof index === 'number' && index >= 0 && index <= order.length) {
+      order.splice(index, 0, page.id);
+    } else {
+      order.push(page.id);
+    }
+    this._snapshot.document.pageOrder = order;
+    this._snapshot.editState.elementsByPage[page.id] = elements ? Tools.deepClone(elements) : {};
+    this._snapshot.editState.elementOrderByPage[page.id] = elementOrder ? [...elementOrder] : [];
+    this.incrementRev();
+    this._notifyChange();
+  }
+
+  __removePage(pageId: string): void {
+    if (this._snapshot.document.pageOrder.length <= 1) return;
+    delete this._snapshot.document.pages[pageId];
+    this._snapshot.document.pageOrder = this._snapshot.document.pageOrder.filter((id) => id !== pageId);
+    delete this._snapshot.editState.elementsByPage[pageId];
+    delete this._snapshot.editState.elementOrderByPage[pageId];
+    this.incrementRev();
+    this._notifyChange();
+  }
+
+  __setPageOrder(pageOrder: string[]): void {
+    this._snapshot.document.pageOrder = [...pageOrder];
+    this.incrementRev();
+    this._notifyChange();
+  }
+
+  __updateUnitProps(patch: {
+    name?: string;
+    pageSize?: IPdfPageSize;
+    sourceDocumentRef?: IPdfSourceDocumentRef | null;
+    resourceBindings?: Record<string, IPdfResourceBinding>;
+    metadata?: IPdfUnitMetadata;
+    document?: IPdfDocument;
+    editState?: IPdfUnitData['editState'];
+  }): void {
+    if (patch.name !== undefined) {
+      this._snapshot.name = patch.name;
+      this._name$.next(patch.name);
+    }
+    if (patch.pageSize) {
+      this._snapshot.document.pageSize = Tools.deepClone(patch.pageSize);
+    }
+    if (patch.sourceDocumentRef !== undefined) {
+      this._snapshot.sourceDocumentRef = patch.sourceDocumentRef
+        ? Tools.deepClone(patch.sourceDocumentRef)
+        : undefined;
+    }
+    if (patch.resourceBindings) {
+      this._snapshot.resourceBindings = {
+        ...(this._snapshot.resourceBindings ?? {}),
+        ...Tools.deepClone(patch.resourceBindings),
+      };
+    }
+    if (patch.metadata) {
+      this._snapshot.metadata = {
+        ...(this._snapshot.metadata ?? {}),
+        ...Tools.deepClone(patch.metadata),
+      };
+    }
+    if (patch.document) {
+      this._snapshot.document = Tools.deepClone(patch.document);
+    }
+    if (patch.editState) {
+      this._snapshot.editState = Tools.deepClone(patch.editState);
+    }
+    this.incrementRev();
+    this._notifyChange();
+  }
+
+  private _notifyChange(): void {
+    this._snapshotChanged$.next(this._snapshot);
+  }
+}

@@ -1,0 +1,399 @@
+import {
+  CellValueType,
+  createIdentifier,
+  Disposable,
+  generateRandomId,
+  type IWorkbookData,
+  LocaleType,
+} from '@univerjs/core';
+import { BehaviorSubject, type Observable } from 'rxjs';
+import { exportWorkbookToPdfBytes } from '../exporter/sheet-pdf-exporter';
+import {
+  exportSheetPrintHtml,
+  exportWorksheetCsv,
+  exportXlsxBytes,
+  type IXlsxImportWarning,
+  parseXlsxBytesWithReport,
+} from '../exporter/xlsx-exporter';
+import type {
+  ISheetDictOption,
+  ISheetDrillDownEvent,
+  ISheetFillSubmitPayload,
+  ISheetFloatingChart,
+  ISheetPrintConfig,
+  ISheetResolvedChartData,
+  ISheetVersionSnapshot,
+} from '../types/sheet-report';
+import { compileWorkbookWithDataset } from '../utils/sheet-dataset-engine';
+
+export type SheetExportFormat = 'xlsx' | 'csv' | 'html' | 'pdf' | 'json';
+
+/**
+ * Per-operation IO execution target:
+ * - `'auto'` (default): uses `'server'` when a server adapter hook is registered, otherwise `'browser'`
+ * - `'browser'`: forces local browser engine (zero upload; never silently falls back to server on error)
+ * - `'server'`: forces backend adapter hook (throws `SheetIoTargetError` if not configured; never silently falls back to browser)
+ */
+export type SheetIoTarget = 'auto' | 'browser' | 'server';
+
+export class SheetIoTargetError extends Error {
+  readonly code = 'SERVER_ADAPTER_NOT_CONFIGURED' as const;
+  readonly target = 'server' as const;
+  readonly suggestedFallback = 'browser' as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'SheetIoTargetError';
+  }
+}
+
+export interface ISheetIoCapabilities {
+  browser: {
+    importXlsx: true;
+    importCsv: true;
+    exportXlsx: true;
+    exportCsv: true;
+    exportHtml: true;
+    exportPdf: true;
+  };
+  server: {
+    adapterName: string;
+    importSheet: boolean;
+    exportSheet: boolean;
+    onSave: boolean;
+  };
+  recommendedDefaultTarget: 'server' | 'browser';
+}
+
+export interface ISheetImportOutcomeReport {
+  workbookData: Partial<IWorkbookData>;
+  warnings: IXlsxImportWarning[];
+  executedBy: 'browser' | 'server';
+}
+
+export interface ISheetImportContext {
+  unitId?: string;
+  defaultImport: (file: File) => Promise<Partial<IWorkbookData>>;
+}
+
+export interface ISheetExportContext {
+  unitId: string;
+  snapshot: IWorkbookData;
+  format: SheetExportFormat;
+  data?: Record<string, unknown>;
+  printConfig?: Partial<ISheetPrintConfig>;
+  defaultExport: () => Promise<Uint8Array>;
+}
+
+export interface ISheetSaveContext {
+  unitId: string;
+  snapshot: IWorkbookData;
+}
+
+/**
+ * Pluggable Import / Export / Save / DrillDown / FillSubmit / ChartRender adapter for `@yudao/univer-sheets`.
+ * Built-in pure frontend engine supports `.xlsx`, `.csv`, `.html` print, and SVG charts out of the box;
+ * host apps (`yudao-ui-admin-vue3` / `yudao-ui-admin-vben`) can override any hook to connect Spring Boot & ECharts.
+ */
+export interface ISheetIoAdapter {
+  name?: string;
+  importSheet?: (file: File, context: ISheetImportContext) => Promise<Partial<IWorkbookData>>;
+  exportSheet?: (context: ISheetExportContext) => Promise<Uint8Array | ArrayBuffer | Blob>;
+  onSave?: (context: ISheetSaveContext) => Promise<void> | void;
+  onDrillDown?: (event: ISheetDrillDownEvent) => void;
+  onSubmitFill?: (payload: ISheetFillSubmitPayload) => Promise<void> | void;
+  onAfterPrint?: (unitId: string) => void;
+  loadDictOptions?: (dictCode: string) => Promise<ISheetDictOption[]>;
+  onSaveVersion?: (version: ISheetVersionSnapshot) => Promise<void> | void;
+  renderChart?: (
+    container: HTMLElement,
+    chart: ISheetFloatingChart,
+    data: ISheetResolvedChartData
+  ) => (() => void) | void;
+}
+
+export interface ISheetIoService {
+  readonly adapter$: Observable<ISheetIoAdapter>;
+  getAdapter(): ISheetIoAdapter;
+  setAdapter(adapter: ISheetIoAdapter): void;
+  getIoCapabilities(): ISheetIoCapabilities;
+  importSheet(file: File, unitId?: string, options?: { target?: SheetIoTarget }): Promise<Partial<IWorkbookData>>;
+  importSheetWithReport(
+    file: File,
+    options?: { unitId?: string; target?: SheetIoTarget }
+  ): Promise<ISheetImportOutcomeReport>;
+  exportSheet(params: {
+    unitId: string;
+    snapshot: IWorkbookData;
+    format?: SheetExportFormat;
+    data?: Record<string, unknown>;
+    printConfig?: Partial<ISheetPrintConfig>;
+    target?: SheetIoTarget;
+  }): Promise<Uint8Array>;
+  saveToHost(context: ISheetSaveContext): Promise<boolean>;
+  triggerDrillDown(event: ISheetDrillDownEvent): void;
+  submitFillData(payload: ISheetFillSubmitPayload): Promise<boolean>;
+  notifyAfterPrint(unitId: string): void;
+  loadDictOptions(dictCode: string, fallbackDicts?: Record<string, ISheetDictOption[]>): Promise<ISheetDictOption[]>;
+}
+
+export const ISheetIoService = createIdentifier<ISheetIoService>('yudao.univer-sheets.io.service');
+
+async function normalizeToUint8Array(raw: Uint8Array | ArrayBuffer | Blob): Promise<Uint8Array> {
+  if (raw instanceof Uint8Array) return raw;
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  return new Uint8Array(await raw.arrayBuffer());
+}
+
+export class SheetIoService extends Disposable implements ISheetIoService {
+  private readonly _adapter$ = new BehaviorSubject<ISheetIoAdapter>({ name: 'frontend-default' });
+  readonly adapter$ = this._adapter$.asObservable();
+
+  constructor() {
+    super();
+    this.disposeWithMe({ dispose: () => this._adapter$.complete() });
+  }
+
+  getAdapter(): ISheetIoAdapter {
+    return this._adapter$.getValue();
+  }
+
+  setAdapter(adapter: ISheetIoAdapter): void {
+    this._adapter$.next({ name: adapter.name ?? 'custom-adapter', ...adapter });
+  }
+
+  getIoCapabilities(): ISheetIoCapabilities {
+    const adapter = this._adapter$.getValue();
+    const hasServerIo = Boolean(adapter.importSheet || adapter.exportSheet);
+    return {
+      browser: {
+        importXlsx: true,
+        importCsv: true,
+        exportXlsx: true,
+        exportCsv: true,
+        exportHtml: true,
+        exportPdf: true,
+      },
+      server: {
+        adapterName: adapter.name || 'frontend-default',
+        importSheet: Boolean(adapter.importSheet),
+        exportSheet: Boolean(adapter.exportSheet),
+        onSave: Boolean(adapter.onSave),
+      },
+      recommendedDefaultTarget: hasServerIo ? 'server' : 'browser',
+    };
+  }
+
+  async importSheetWithReport(
+    file: File,
+    options?: { unitId?: string; target?: SheetIoTarget }
+  ): Promise<ISheetImportOutcomeReport> {
+    let browserWarnings: IXlsxImportWarning[] = [];
+    const defaultImport = async (f: File): Promise<Partial<IWorkbookData>> => {
+      const lower = f.name.toLowerCase();
+      const baseName = f.name.replace(/\.[^.]+$/, '') || 'Imported Workbook';
+
+      if (lower.endsWith('.xlsx')) {
+        const ab = await f.arrayBuffer();
+        const report = await parseXlsxBytesWithReport(new Uint8Array(ab), baseName);
+        browserWarnings = report.warnings;
+        return report.workbookData;
+      }
+
+      const text = await f.text();
+      if (lower.endsWith('.json')) {
+        return JSON.parse(text) as Partial<IWorkbookData>;
+      }
+
+      const rows = text
+        .split(/\r?\n/)
+        .filter((line) => line.length > 0)
+        .map((line) => line.split(','));
+      const cellData: Record<number, Record<number, { v: string | number; t: CellValueType }>> = {};
+      rows.forEach((cols, rIdx) => {
+        cellData[rIdx] = {};
+        cols.forEach((rawVal, cIdx) => {
+          const trimmed = rawVal.trim().replace(/^"|"$/g, '');
+          const asNum = Number(trimmed);
+          if (trimmed !== '' && !Number.isNaN(asNum)) {
+            cellData[rIdx][cIdx] = { v: asNum, t: CellValueType.NUMBER };
+          } else {
+            cellData[rIdx][cIdx] = { v: trimmed, t: CellValueType.STRING };
+          }
+        });
+      });
+
+      return {
+        id: `wb-${generateRandomId(6)}`,
+        name: baseName,
+        appVersion: '1.6.201',
+        locale: LocaleType.ZH_CN,
+        styles: {},
+        sheetOrder: ['sheet-1'],
+        sheets: {
+          'sheet-1': {
+            id: 'sheet-1',
+            name: 'Sheet1',
+            cellData,
+          },
+        },
+      };
+    };
+
+    const adapter = this._adapter$.getValue();
+    const requested = options?.target ?? 'auto';
+    const effective: 'browser' | 'server' =
+      requested === 'auto' ? (adapter.importSheet ? 'server' : 'browser') : requested;
+
+    if (effective === 'server') {
+      if (!adapter.importSheet) {
+        throw new SheetIoTargetError(
+          '当前未配置服务端 Excel 导入接口（importSheet），未自动降级至浏览器端；请先接入服务端适配器或改选「浏览器处理」'
+        );
+      }
+      const workbookData = await adapter.importSheet(file, {
+        unitId: options?.unitId,
+        defaultImport,
+      });
+      const serverWarnings = ((workbookData as any)?.__importWarnings ?? []) as IXlsxImportWarning[];
+      return {
+        workbookData,
+        warnings: serverWarnings.length > 0 ? serverWarnings : browserWarnings,
+        executedBy: 'server',
+      };
+    }
+
+    try {
+      const workbookData = await defaultImport(file);
+      return {
+        workbookData,
+        warnings: browserWarnings,
+        executedBy: 'browser',
+      };
+    } catch (err: any) {
+      if (err && typeof err === 'object') {
+        err.suggestedFallback = 'server';
+      }
+      throw err;
+    }
+  }
+
+  async importSheet(
+    file: File,
+    unitId?: string,
+    options?: { target?: SheetIoTarget }
+  ): Promise<Partial<IWorkbookData>> {
+    const res = await this.importSheetWithReport(file, { unitId, target: options?.target });
+    return res.workbookData;
+  }
+
+  async exportSheet(params: {
+    unitId: string;
+    snapshot: IWorkbookData;
+    format?: SheetExportFormat;
+    data?: Record<string, unknown>;
+    printConfig?: Partial<ISheetPrintConfig>;
+    target?: SheetIoTarget;
+  }): Promise<Uint8Array> {
+    const format = params.format ?? 'xlsx';
+    const defaultExport = async (): Promise<Uint8Array> => {
+      if (format === 'xlsx') {
+        return exportXlsxBytes(params.snapshot, params.data);
+      }
+      if (format === 'csv') {
+        return new TextEncoder().encode(exportWorksheetCsv(params.snapshot, params.data));
+      }
+      if (format === 'html') {
+        return new TextEncoder().encode(
+          exportSheetPrintHtml(params.snapshot, {
+            data: params.data,
+            printConfig: params.printConfig,
+          })
+        );
+      }
+      if (format === 'pdf') {
+        return exportWorkbookToPdfBytes(params.snapshot, {
+          data: params.data,
+          printConfig: params.printConfig,
+        });
+      }
+      const out = params.data
+        ? compileWorkbookWithDataset(params.snapshot, params.data)
+        : params.snapshot;
+      return new TextEncoder().encode(JSON.stringify(out, null, 2));
+    };
+
+    const adapter = this._adapter$.getValue();
+    const requested = params.target ?? 'auto';
+    const effective: 'browser' | 'server' =
+      requested === 'auto' ? (adapter.exportSheet ? 'server' : 'browser') : requested;
+
+    if (effective === 'server') {
+      if (!adapter.exportSheet) {
+        throw new SheetIoTargetError(
+          '当前未配置服务端 Excel 导出接口（exportSheet），未自动降级至浏览器端；请先接入服务端适配器或改选「浏览器处理」'
+        );
+      }
+      const raw = await adapter.exportSheet({
+        unitId: params.unitId,
+        snapshot: params.snapshot,
+        format,
+        data: params.data,
+        printConfig: params.printConfig,
+        defaultExport,
+      });
+      return normalizeToUint8Array(raw);
+    }
+
+    try {
+      return await defaultExport();
+    } catch (err: any) {
+      if (err && typeof err === 'object') {
+        err.suggestedFallback = 'server';
+      }
+      throw err;
+    }
+  }
+
+  async saveToHost(context: ISheetSaveContext): Promise<boolean> {
+    const adapter = this._adapter$.getValue();
+    if (!adapter.onSave) return false;
+    await adapter.onSave(context);
+    return true;
+  }
+
+  triggerDrillDown(event: ISheetDrillDownEvent): void {
+    const adapter = this._adapter$.getValue();
+    if (adapter.onDrillDown) {
+      adapter.onDrillDown(event);
+      return;
+    }
+    if (event.config.mode === 'url' && event.config.target && typeof window !== 'undefined') {
+      const url = event.config.target.replace(/\{value\}/g, encodeURIComponent(String(event.cellValue ?? '')));
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  }
+
+  async submitFillData(payload: ISheetFillSubmitPayload): Promise<boolean> {
+    const adapter = this._adapter$.getValue();
+    if (!adapter.onSubmitFill) return false;
+    await adapter.onSubmitFill(payload);
+    return true;
+  }
+
+  notifyAfterPrint(unitId: string): void {
+    const adapter = this._adapter$.getValue();
+    adapter.onAfterPrint?.(unitId);
+  }
+
+  async loadDictOptions(
+    dictCode: string,
+    fallbackDicts?: Record<string, ISheetDictOption[]>
+  ): Promise<ISheetDictOption[]> {
+    const adapter = this._adapter$.getValue();
+    if (adapter.loadDictOptions) {
+      return adapter.loadDictOptions(dictCode);
+    }
+    return fallbackDicts?.[dictCode] ?? [];
+  }
+}

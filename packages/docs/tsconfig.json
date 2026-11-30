@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "./src",
+    "outDir": "./lib",
+    "paths": {
+      "@yudao/univer-docs": ["./src/index.ts"]
+    }
+  },
+  "include": ["src"]
+}

@@ -1,0 +1,13 @@
+node_modules/
+dist/
+lib/
+.DS_Store
+*.log
+.turbo/
+coverage/
+.local-benchmark/
+playground/public/architecture-boundary-guide.html
+playground/public/yudao-univer-*.html
+playground/public/screenshots/
+playwright-report/
+test-results/

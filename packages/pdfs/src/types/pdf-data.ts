@@ -1,0 +1,357 @@
+import type { LocaleType } from '@univerjs/core';
+
+export const UNIVER_PDF_SCHEMA = 'univer-pdf-unit' as const;
+export const UNIVER_PDF_SCHEMA_VERSION = 1 as const;
+
+/** 1 PostScript point = 1/72 inch; 1 inch = 25.4 mm */
+export const PT_PER_MM = 72 / 25.4;
+
+export function mmToPt(mm: number): number {
+  return Math.round(mm * PT_PER_MM * 100) / 100;
+}
+
+export function ptToMm(pt: number): number {
+  return Math.round((pt / PT_PER_MM) * 100) / 100;
+}
+
+export type PdfDisplayUnit = 'pt' | 'mm';
+
+export interface IPdfPageSize {
+  /** Page width in PostScript points (pt) */
+  width: number;
+  /** Page height in PostScript points (pt) */
+  height: number;
+  preset?:
+    | 'A4'
+    | 'A4_LANDSCAPE'
+    | 'A5'
+    | 'LETTER'
+    | 'RECEIPT_80MM'
+    | 'INVOICE_240_140'
+    | 'INVOICE_240_93'
+    | 'CUSTOM';
+}
+
+export const PDF_PAGE_PRESETS: Record<NonNullable<IPdfPageSize['preset']>, IPdfPageSize> = {
+  A4: { width: 595.28, height: 841.89, preset: 'A4' },
+  A4_LANDSCAPE: { width: 841.89, height: 595.28, preset: 'A4_LANDSCAPE' },
+  A5: { width: 419.53, height: 595.28, preset: 'A5' },
+  LETTER: { width: 612, height: 792, preset: 'LETTER' },
+  RECEIPT_80MM: { width: mmToPt(80), height: mmToPt(200), preset: 'RECEIPT_80MM' },
+  INVOICE_240_140: { width: mmToPt(240), height: mmToPt(140), preset: 'INVOICE_240_140' },
+  INVOICE_240_93: { width: mmToPt(240), height: mmToPt(93), preset: 'INVOICE_240_93' },
+  CUSTOM: { width: 595.28, height: 841.89, preset: 'CUSTOM' },
+};
+
+export interface IPdfSourceDocumentRef {
+  id: string;
+  fileName?: string;
+  mimeType: 'application/pdf';
+  /** Base64 Data URI or URL of imported source PDF */
+  dataUri?: string;
+  pageCount?: number;
+}
+
+export interface IPdfResourceBinding {
+  id: string;
+  type: 'image' | 'pdf' | 'font';
+  name?: string;
+  mimeType: string;
+  dataUri: string;
+}
+
+export interface IPdfPage {
+  id: string;
+  title?: string;
+  /** Optional per-page size override; falls back to document.pageSize */
+  pageSize?: IPdfPageSize;
+  /** 1-based page index in sourceDocumentRef if backed by an imported PDF */
+  sourcePageNumber?: number;
+  backgroundColor?: string;
+}
+
+export interface IPdfDocument {
+  pageSize: IPdfPageSize;
+  /** Optional printable page margin guides in pt [top, right, bottom, left] */
+  margins?: [number, number, number, number];
+  pages: Record<string, IPdfPage>;
+  pageOrder: string[];
+}
+
+export enum PdfElementType {
+  TEXT = 'text',
+  LIST = 'list',
+  IMAGE = 'image',
+  SVG = 'svg',
+  TABLE = 'table',
+  QRCODE = 'qrcode',
+  BARCODE = 'barcode',
+  SHAPE = 'shape',
+  STAMP = 'stamp',
+  INK = 'ink',
+  CHECKBOX = 'checkbox',
+  RADIO_GROUP = 'radioGroup',
+  SELECT = 'select',
+}
+
+export type PdfInteractionMode = 'select' | 'pan' | 'ink' | 'form';
+
+export type PdfBarcodeFormat =
+  | 'CODE128'
+  | 'EAN13'
+  | 'EAN8'
+  | 'UPC'
+  | 'CODE39'
+  | 'ITF14'
+  | 'GS1_128'
+  | 'DATAMATRIX'
+  | 'PDF417';
+
+export interface IPdfElementTransform {
+  /** X coordinate in pt from top-left of page */
+  left: number;
+  /** Y coordinate in pt from top-left of page */
+  top: number;
+  /** Width in pt */
+  width: number;
+  /** Height in pt */
+  height: number;
+  /** Clockwise rotation in degrees */
+  angle?: number;
+}
+
+export interface IPdfTextStyle {
+  fontFamily?: string;
+  fontSize?: number;
+  fontWeight?: 'normal' | 'bold';
+  italic?: boolean;
+  underline?: boolean;
+  color?: string;
+  backgroundColor?: string;
+  borderColor?: string;
+  borderWidth?: number;
+  borderRadius?: number;
+  textAlign?: 'left' | 'center' | 'right';
+  verticalAlign?: 'top' | 'middle' | 'bottom';
+  lineHeight?: number;
+  padding?: number;
+}
+
+export interface IPdfTableColumn {
+  id: string;
+  header: string;
+  /** Dataset property key for dynamic row rendering, e.g. 'itemName' */
+  field: string;
+  /** Relative column width weight (e.g. 1, 2, 3) */
+  widthRatio: number;
+  align?: 'left' | 'center' | 'right';
+}
+
+export interface IPdfPageElementBase {
+  id: string;
+  type: PdfElementType;
+  name?: string;
+  transform: IPdfElementTransform;
+  opacity?: number;
+  locked?: boolean;
+  hidden?: boolean;
+  /** Optional report dataset binding path, e.g. 'order.orderNo' or 'items' */
+  bindingField?: string;
+  /** Optional interactive form field key (`pdfme` Form parity) */
+  fieldKey?: string;
+  required?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export interface IPdfTextElement extends IPdfPageElementBase {
+  type: PdfElementType.TEXT;
+  content: string;
+  /** Automatically shrink font size when text exceeds box dimensions (`pdfme` `dynamicFontSize` parity) */
+  autoFitFontSize?: boolean;
+  minFontSize?: number;
+  style?: IPdfTextStyle;
+}
+
+export interface IPdfImageElement extends IPdfPageElementBase {
+  type: PdfElementType.IMAGE;
+  src?: string;
+  resourceId?: string;
+  fit?: 'contain' | 'cover' | 'fill';
+  borderColor?: string;
+  borderWidth?: number;
+  borderRadius?: number;
+}
+
+export interface IPdfTableElement extends IPdfPageElementBase {
+  type: PdfElementType.TABLE;
+  columns: IPdfTableColumn[];
+  /** Sample/static rows when no dynamic dataset rows are supplied */
+  rows?: string[][];
+  headerHeight?: number;
+  rowHeight?: number;
+  borderColor?: string;
+  borderWidth?: number;
+  stripedColor?: string;
+  headerStyle?: IPdfTextStyle;
+  bodyStyle?: IPdfTextStyle;
+}
+
+export interface IPdfQrCodeElement extends IPdfPageElementBase {
+  type: PdfElementType.QRCODE;
+  content: string;
+  foregroundColor?: string;
+  backgroundColor?: string;
+}
+
+export interface IPdfBarcodeElement extends IPdfPageElementBase {
+  type: PdfElementType.BARCODE;
+  content: string;
+  barcodeFormat?: PdfBarcodeFormat;
+  displayValue?: boolean;
+  foregroundColor?: string;
+  backgroundColor?: string;
+}
+
+export interface IPdfSvgElement extends IPdfPageElementBase {
+  type: PdfElementType.SVG;
+  svgContent: string;
+}
+
+export interface IPdfCheckboxElement extends IPdfPageElementBase {
+  type: PdfElementType.CHECKBOX;
+  label: string;
+  checked: boolean;
+  style?: IPdfTextStyle;
+}
+
+export interface IPdfRadioGroupElement extends IPdfPageElementBase {
+  type: PdfElementType.RADIO_GROUP;
+  options: string[];
+  value: string;
+  direction?: 'horizontal' | 'vertical';
+  style?: IPdfTextStyle;
+}
+
+export interface IPdfSelectElement extends IPdfPageElementBase {
+  type: PdfElementType.SELECT;
+  options: string[];
+  value: string;
+  placeholder?: string;
+  style?: IPdfTextStyle;
+}
+
+export interface IPdfShapeElement extends IPdfPageElementBase {
+  type: PdfElementType.SHAPE;
+  shapeType: 'rect' | 'line' | 'ellipse' | 'highlight';
+  fillColor?: string;
+  strokeColor?: string;
+  strokeWidth?: number;
+  borderRadius?: number;
+}
+
+export interface IPdfListElement extends IPdfPageElementBase {
+  type: PdfElementType.LIST;
+  listType: 'bullet' | 'ordered' | 'check';
+  items: string[];
+  style?: IPdfTextStyle;
+}
+
+export interface IPdfStampElement extends IPdfPageElementBase {
+  type: PdfElementType.STAMP;
+  stampShape?: 'oval' | 'circle' | 'rect';
+  primaryText: string;
+  secondaryText?: string;
+  color?: string;
+}
+
+export interface IPdfInkPoint {
+  /** Normalized X (0..width in pt relative to element left) */
+  x: number;
+  /** Normalized Y (0..height in pt relative to element top) */
+  y: number;
+}
+
+export interface IPdfInkElement extends IPdfPageElementBase {
+  type: PdfElementType.INK;
+  paths: IPdfInkPoint[][];
+  strokeColor: string;
+  strokeWidth: number;
+}
+
+export type IPdfPageElement =
+  | IPdfTextElement
+  | IPdfListElement
+  | IPdfImageElement
+  | IPdfSvgElement
+  | IPdfTableElement
+  | IPdfQrCodeElement
+  | IPdfBarcodeElement
+  | IPdfShapeElement
+  | IPdfStampElement
+  | IPdfInkElement
+  | IPdfCheckboxElement
+  | IPdfRadioGroupElement
+  | IPdfSelectElement;
+
+export interface IPdfDurableEditState {
+  /** Page ID -> Element ID -> Element definition */
+  elementsByPage: Record<string, Record<string, IPdfPageElement>>;
+  /** Page ID -> z-order Element ID array (bottom to top) */
+  elementOrderByPage: Record<string, string[]>;
+  /** Optional source object suppression list when editing imported PDFs */
+  suppressedSourceIds?: string[];
+}
+
+export interface IPdfDatasetField {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'image' | 'qrcode' | 'barcode' | 'table';
+  sampleValue?: unknown;
+  /** Child columns if type === 'table' */
+  columns?: Array<{ field: string; header: string; align?: 'left' | 'center' | 'right'; widthRatio?: number }>;
+}
+
+export interface IPdfDatasetSchema {
+  code: string;
+  name: string;
+  fields: IPdfDatasetField[];
+}
+
+export interface IPdfUnitMetadata {
+  datasets?: IPdfDatasetSchema[];
+  sampleData?: Record<string, unknown>;
+  /** Semi-transparent diagonal anti-tamper watermark text stamped across exported pages */
+  watermarkText?: string;
+  /** Strip imported base PDF background on export/print (needle-printer physical pre-printed form mode) */
+  excludeBasePdfOnExport?: boolean;
+  /** Starting page number offset for `{{page}} / {{totalPages}}` tokens */
+  startPageNumber?: number;
+  [key: string]: unknown;
+}
+
+/**
+ * Core Univer PDF Unit Snapshot Contract (`IPdfUnitData`).
+ * Decouples immutable `document` & `sourceDocumentRef` baseline from `editState` & `resourceBindings`.
+ */
+export interface IPdfUnitData {
+  schema: typeof UNIVER_PDF_SCHEMA;
+  schemaVersion: typeof UNIVER_PDF_SCHEMA_VERSION;
+  id: string;
+  rev: number;
+  name: string;
+  locale?: LocaleType;
+  sourceDocumentRef?: IPdfSourceDocumentRef;
+  document: IPdfDocument;
+  editState: IPdfDurableEditState;
+  resourceBindings?: Record<string, IPdfResourceBinding>;
+  metadata?: IPdfUnitMetadata;
+}
+
+export interface IPdfVersionSnapshot {
+  id: string;
+  unitId: string;
+  label: string;
+  createdAt: string;
+  summary?: string;
+  snapshot: IPdfUnitData;
+}

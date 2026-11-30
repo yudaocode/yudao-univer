@@ -1,0 +1,43 @@
+{
+  "name": "@yudao/univer-docs",
+  "version": "1.6.202",
+  "description": "Univer Docs enterprise enhancement core plugin: structured SDT controls, table row loop & dataset template engine, view mode & pluggable DOCX/HTML IO adapter",
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "lib"
+  ],
+  "main": "./lib/cjs/index.js",
+  "module": "./lib/es/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "import": "./lib/es/index.js",
+      "require": "./lib/cjs/index.js"
+    },
+    "./facade": {
+      "types": "./lib/types/facade/index.d.ts",
+      "import": "./lib/es/facade/index.js",
+      "require": "./lib/cjs/facade/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@univerjs/core": "^1.6.2",
+    "@univerjs/docs": "^1.6.2",
+    "rxjs": ">=7.0.0"
+  },
+  "devDependencies": {
+    "@univerjs/core": "1.6.2",
+    "@univerjs/docs": "1.6.2",
+    "@univerjs/engine-render": "1.6.2",
+    "rxjs": "^7.8.1"
+  }
+}

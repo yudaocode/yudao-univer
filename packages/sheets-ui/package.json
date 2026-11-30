@@ -1,0 +1,69 @@
+{
+  "name": "@yudao/univer-sheets-ui",
+  "version": "1.6.202",
+  "description": "Univer Sheets UI enhancement plugin: on-demand dataset list binding sidebar, template cell inspector, A4 print preview, and XLSX/CSV IO modal",
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "lib"
+  ],
+  "main": "./lib/cjs/index.js",
+  "module": "./lib/es/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "import": "./lib/es/index.js",
+      "require": "./lib/cjs/index.js"
+    },
+    "./locale/zh-CN": {
+      "types": "./lib/types/locale/zh-CN.d.ts",
+      "import": "./lib/es/locale/zh-CN.js",
+      "require": "./lib/cjs/locale/zh-CN.js"
+    },
+    "./locale/en-US": {
+      "types": "./lib/types/locale/en-US.d.ts",
+      "import": "./lib/es/locale/en-US.js",
+      "require": "./lib/cjs/locale/en-US.js"
+    },
+    "./lib/index.css": "./lib/index.css"
+  },
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "jsbarcode": "^3.11.6",
+    "qrcode": "^1.5.4"
+  },
+  "peerDependencies": {
+    "@univerjs/core": "^1.6.2",
+    "@univerjs/design": "^1.6.2",
+    "@univerjs/engine-render": "^1.6.2",
+    "@univerjs/sheets": "^1.6.2",
+    "@univerjs/sheets-ui": "^1.6.2",
+    "@univerjs/ui": "^1.6.2",
+    "@yudao/univer-sheets": "^1.6.202",
+    "react": ">=18.0.0",
+    "react-dom": ">=18.0.0",
+    "rxjs": ">=7.0.0"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6",
+    "@univerjs/core": "1.6.2",
+    "@univerjs/design": "1.6.2",
+    "@univerjs/engine-formula": "1.6.2",
+    "@univerjs/engine-render": "1.6.2",
+    "@univerjs/icons": "^1.50.3",
+    "@univerjs/sheets": "1.6.2",
+    "@univerjs/sheets-ui": "1.6.2",
+    "@univerjs/ui": "1.6.2",
+    "@yudao/univer-sheets": "workspace:*",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "rxjs": "^7.8.2"
+  }
+}

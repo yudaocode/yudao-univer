@@ -1,0 +1,46 @@
+{
+  "name": "@yudao/univer-pdfs",
+  "version": "1.6.202",
+  "description": "Univer PDFs core unit model, commands, PDF exporter, and pdfme adapter",
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "lib"
+  ],
+  "main": "./lib/cjs/index.js",
+  "module": "./lib/es/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "import": "./lib/es/index.js",
+      "require": "./lib/cjs/index.js"
+    },
+    "./facade": {
+      "types": "./lib/types/facade/index.d.ts",
+      "import": "./lib/es/facade/index.js",
+      "require": "./lib/cjs/facade/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "jsbarcode": "^3.11.6",
+    "pdf-lib": "^1.17.1",
+    "qrcode": "^1.5.4"
+  },
+  "peerDependencies": {
+    "@univerjs/core": "^1.6.2",
+    "rxjs": ">=7.0.0"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.5",
+    "@univerjs/core": "1.6.2",
+    "rxjs": "^7.8.1"
+  }
+}

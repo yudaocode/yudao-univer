@@ -1,0 +1,125 @@
+{
+  "name": "@yudao/univer-runtime-bundle",
+  "version": "1.6.202",
+  "description": "On-demand ESM split runtime bundle & framework-agnostic Vue3/Vben5 HostAdapter bridge for yudao-univer (Excel, Word, PDF)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "lib"
+  ],
+  "main": "./lib/cjs/index.cjs",
+  "module": "./lib/es/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "import": "./lib/es/index.js",
+      "require": "./lib/cjs/index.cjs"
+    },
+    "./excel": {
+      "types": "./lib/types/excel-entry.d.ts",
+      "import": "./lib/es/excel-entry.js",
+      "require": "./lib/cjs/excel-entry.cjs"
+    },
+    "./word": {
+      "types": "./lib/types/word-entry.d.ts",
+      "import": "./lib/es/word-entry.js",
+      "require": "./lib/cjs/word-entry.cjs"
+    },
+    "./pdf": {
+      "types": "./lib/types/pdf-entry.d.ts",
+      "import": "./lib/es/pdf-entry.js",
+      "require": "./lib/cjs/pdf-entry.cjs"
+    },
+    "./vue": {
+      "types": "./lib/types/vue-bridge.d.ts",
+      "import": "./lib/es/vue-bridge.js",
+      "require": "./lib/cjs/vue-bridge.cjs"
+    },
+    "./manifest.json": "./dist/manifest.json"
+  },
+  "scripts": {
+    "build": "tsup && node ./scripts/write-manifest.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@univerjs/core": "^1.6.2",
+    "@univerjs/design": "^1.6.2",
+    "@univerjs/docs": "^1.6.2",
+    "@univerjs/docs-ui": "^1.6.2",
+    "@univerjs/engine-formula": "^1.6.2",
+    "@univerjs/engine-render": "^1.6.2",
+    "@univerjs/sheets": "^1.6.2",
+    "@univerjs/sheets-ui": "^1.6.2",
+    "@univerjs/ui": "^1.6.2",
+    "@yudao/univer-docs": "^1.6.202",
+    "@yudao/univer-docs-ui": "^1.6.202",
+    "@yudao/univer-pdfs": "^1.6.202",
+    "@yudao/univer-pdfs-ui": "^1.6.202",
+    "@yudao/univer-sheets": "^1.6.202",
+    "@yudao/univer-sheets-ui": "^1.6.202",
+    "react": ">=18.0.0",
+    "react-dom": ">=18.0.0",
+    "rxjs": ">=7.0.0"
+  },
+  "devDependencies": {
+    "@univerjs/core": "1.6.2",
+    "@univerjs/design": "1.6.2",
+    "@univerjs/docs": "1.6.2",
+    "@univerjs/docs-drawing": "1.6.2",
+    "@univerjs/docs-drawing-ui": "1.6.2",
+    "@univerjs/docs-hyper-link-ui": "1.6.2",
+    "@univerjs/docs-thread-comment": "1.6.2",
+    "@univerjs/docs-thread-comment-ui": "1.6.2",
+    "@univerjs/docs-ui": "1.6.2",
+    "@univerjs/drawing": "1.6.2",
+    "@univerjs/drawing-ui": "1.6.2",
+    "@univerjs/engine-formula": "1.6.2",
+    "@univerjs/engine-render": "1.6.2",
+    "@univerjs/find-replace": "1.6.2",
+    "@univerjs/sheets": "1.6.2",
+    "@univerjs/sheets-conditional-formatting": "1.6.2",
+    "@univerjs/sheets-conditional-formatting-ui": "1.6.2",
+    "@univerjs/sheets-crosshair-highlight": "1.6.2",
+    "@univerjs/sheets-data-validation": "1.6.2",
+    "@univerjs/sheets-data-validation-ui": "1.6.2",
+    "@univerjs/sheets-drawing": "1.6.2",
+    "@univerjs/sheets-drawing-ui": "1.6.2",
+    "@univerjs/sheets-filter": "1.6.2",
+    "@univerjs/sheets-filter-ui": "1.6.2",
+    "@univerjs/sheets-find-replace": "1.6.2",
+    "@univerjs/sheets-formula": "1.6.2",
+    "@univerjs/sheets-formula-ui": "1.6.2",
+    "@univerjs/sheets-hyper-link": "1.6.2",
+    "@univerjs/sheets-hyper-link-ui": "1.6.2",
+    "@univerjs/sheets-note": "1.6.2",
+    "@univerjs/sheets-note-ui": "1.6.2",
+    "@univerjs/sheets-numfmt": "1.6.2",
+    "@univerjs/sheets-numfmt-ui": "1.6.2",
+    "@univerjs/sheets-sort": "1.6.2",
+    "@univerjs/sheets-sort-ui": "1.6.2",
+    "@univerjs/sheets-table": "1.6.2",
+    "@univerjs/sheets-table-ui": "1.6.2",
+    "@univerjs/sheets-thread-comment": "1.6.2",
+    "@univerjs/sheets-thread-comment-ui": "1.6.2",
+    "@univerjs/sheets-ui": "1.6.2",
+    "@univerjs/thread-comment": "1.6.2",
+    "@univerjs/thread-comment-ui": "1.6.2",
+    "@univerjs/ui": "1.6.2",
+    "@univerjs/watermark": "1.6.2",
+    "@yudao/univer-docs": "workspace:*",
+    "@yudao/univer-docs-ui": "workspace:*",
+    "@yudao/univer-pdfs": "workspace:*",
+    "@yudao/univer-pdfs-ui": "workspace:*",
+    "@yudao/univer-sheets": "workspace:*",
+    "@yudao/univer-sheets-ui": "workspace:*",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "rxjs": "^7.8.1"
+  }
+}

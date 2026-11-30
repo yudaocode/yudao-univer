@@ -1,0 +1,245 @@
+import {
+  CommandType,
+  type DocumentDataModel,
+  generateRandomId,
+  type IAccessor,
+  ICommandService,
+  type IOperation,
+  IUniverInstanceService,
+  UniverInstanceType,
+} from '@univerjs/core';
+import { ISidebarService } from '@univerjs/ui';
+import {
+  type DocIoTarget,
+  type DocSdtControlKind,
+  FillDocDatasetCommand,
+  IDocIoService,
+  IDocSdtService,
+  InsertDocSdtCommand,
+  ReplaceDocUnitSnapshotCommand,
+} from '@yudao/univer-docs';
+import {
+  type DocModalTabMode,
+  IDocsUIFeatureService,
+  type IResolvedDocsUIFeatures,
+  type IUniverDocsUIFeatures,
+} from '../services/docs-ui-feature.service';
+
+export type { DocModalTabMode };
+
+export const DOC_INSPECTOR_SIDEBAR_ID = 'yudao.docs.inspector.sidebar';
+export const DOC_INSPECTOR_COMPONENT_KEY = 'yudao.docs.inspector.component';
+
+export function openDocInspectorSidebar(sidebarService: ISidebarService): void {
+  sidebarService.open({
+    id: DOC_INSPECTOR_SIDEBAR_ID,
+    header: { title: 'yudaoDocs.sidebar.inspectorTitle' },
+    children: { label: DOC_INSPECTOR_COMPONENT_KEY },
+    width: 312,
+  });
+}
+
+export const ToggleDocInspectorOperation: IOperation = {
+  id: 'yudao-docs-ui.operation.toggle-inspector',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor) => {
+    const sidebarService = accessor.get(ISidebarService);
+    if (sidebarService.visible && sidebarService.options?.id === DOC_INSPECTOR_SIDEBAR_ID) {
+      sidebarService.close(DOC_INSPECTOR_SIDEBAR_ID);
+    } else {
+      openDocInspectorSidebar(sidebarService);
+    }
+    return true;
+  },
+};
+
+export const OpenDocModalOperation: IOperation<{ tab?: DocModalTabMode }> = {
+  id: 'yudao-docs-ui.operation.open-modal',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const featureService = accessor.get(IDocsUIFeatureService);
+    featureService.openModal(params?.tab ?? 'preview');
+    return true;
+  },
+};
+
+export const ImportDocFileOperation: IOperation<{ target?: DocIoTarget }> = {
+  id: 'yudao-docs-ui.operation.import-file',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    if (typeof document === 'undefined') return false;
+    const commandService = accessor.get(ICommandService);
+    const instanceService = accessor.get(IUniverInstanceService);
+    const ioService = accessor.get(IDocIoService);
+
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.docx,.json,.txt,.html';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const docModel = instanceService.getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
+      if (!docModel) return;
+      const parsed = await ioService.importDoc(file, docModel.getUnitId(), {
+        target: params?.target,
+      });
+      if (parsed.body) {
+        commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
+          unitId: docModel.getUnitId(),
+          snapshot: parsed,
+        });
+      }
+    };
+    input.click();
+    return true;
+  },
+};
+
+export const QuickInsertDocSdtOperation: IOperation<{ kind: DocSdtControlKind }> = {
+  id: 'yudao-docs-ui.operation.quick-insert-sdt',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const commandService = accessor.get(ICommandService);
+    const kind = params?.kind ?? 'text';
+    const suffix = generateRandomId(3);
+
+    if (kind === 'date') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'date',
+          alias: '日期选择',
+          tag: `date_${suffix}`,
+          dateFormat: 'YYYY-MM-DD',
+          lock: 'sdtLocked',
+        },
+      });
+    }
+
+    if (kind === 'dropDownList') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'dropDownList',
+          alias: '下拉选项',
+          tag: `select_${suffix}`,
+          lock: 'sdtLocked',
+          listItems: [
+            { displayText: '银行电汇（30天账期）', value: 'wire_30' },
+            { displayText: '验收后一次性付清', value: 'full_after_accept' },
+            { displayText: '分阶段里程碑付款', value: 'milestone' },
+          ],
+        },
+      });
+    }
+
+    if (kind === 'checkbox') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'checkbox',
+          alias: '确认条款',
+          tag: `check_${suffix}`,
+          lock: 'sdtLocked',
+        },
+        initialValue: false,
+      });
+    }
+
+    if (kind === 'radio') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'radio',
+          alias: '争议解决方式',
+          tag: `radio_${suffix}`,
+          lock: 'sdtLocked',
+          listItems: [
+            { displayText: '诉讼管辖', value: 'court' },
+            { displayText: '仲裁裁决', value: 'arbitration' },
+          ],
+        },
+        initialValue: 'court',
+      });
+    }
+
+    if (kind === 'multiSelect') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'multiSelect',
+          alias: '交付物清单',
+          tag: `multi_${suffix}`,
+          lock: 'sdtLocked',
+          listItems: [
+            { displayText: '源代码包', value: 'src' },
+            { displayText: '部署手册', value: 'deploy_doc' },
+            { displayText: '安全测评报告', value: 'sec_report' },
+          ],
+        },
+        initialValue: 'src,deploy_doc',
+      });
+    }
+
+    if (kind === 'number') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'number',
+          alias: '质保月数',
+          tag: `num_${suffix}`,
+          lock: 'sdtLocked',
+          min: 1,
+          max: 120,
+          required: true,
+        },
+        initialValue: '12',
+      });
+    }
+
+    return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+      spec: {
+        kind: 'text',
+        alias: '文本填写项',
+        tag: `text_${suffix}`,
+        lock: 'sdtLocked',
+        required: true,
+      },
+    });
+  },
+};
+
+export const FillDocSampleDatasetOperation: IOperation = {
+  id: 'yudao-docs-ui.operation.fill-sample-dataset',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor) => {
+    const instanceService = accessor.get(IUniverInstanceService);
+    const commandService = accessor.get(ICommandService);
+    const sdtService = accessor.get(IDocSdtService);
+    const featureService = accessor.get(IDocsUIFeatureService);
+    const docModel = instanceService.getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
+    if (!docModel) return false;
+
+    const meta = sdtService.getTemplateMetadata(docModel.getUnitId());
+    if (!meta.sampleData) {
+      featureService.openModal('preview');
+      return true;
+    }
+
+    return commandService.syncExecuteCommand(FillDocDatasetCommand.id, {
+      unitId: docModel.getUnitId(),
+      data: meta.sampleData,
+    });
+  },
+};
+
+export const UpdateDocsUIFeaturesOperation: IOperation<{
+  features?: IUniverDocsUIFeatures;
+  patch?: Partial<IResolvedDocsUIFeatures>;
+}> = {
+  id: 'yudao-docs-ui.operation.update-features',
+  type: CommandType.OPERATION,
+  handler: (accessor, params) => {
+    const featureService = accessor.get(IDocsUIFeatureService);
+    if (params?.features) {
+      featureService.setFeatures(params.features);
+    } else if (params?.patch) {
+      featureService.patchFeatures(params.patch);
+    }
+    return true;
+  },
+};

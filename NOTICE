@@ -1,0 +1,22 @@
+yudao-univer
+Copyright 2026 Yudao Open-Source Community (芋道源码)
+
+This product is an independent community-maintained open-source extension suite
+built upon the open-source Univer SDK (https://github.com/dream-num/univer),
+which is licensed under the Apache License, Version 2.0.
+
+Non-Affiliation & Trademark Notice:
+"Univer" is a trademark or project name of DreamNum Co., Ltd.
+This project (`yudao-univer` / `@yudao/univer-*`) is an independent community project
+and is NOT officially affiliated with, endorsed by, or sponsored by DreamNum Co., Ltd.
+
+Open-Source Runtime Dependencies:
+- `@univerjs/*` (Apache-2.0) - Core plugin architecture, DI container, command/undo system, Docs/Sheets models, and UI framework
+- `pdf-lib` (MIT) - PDF document creation and binary serialization
+- `pdfjs-dist` (Apache-2.0) - PDF page inspection and canvas rendering
+- `qrcode` (MIT) & `jsbarcode` (MIT) - QR code and 1D barcode generation
+
+Clean-Room Design Inspirations (Zero Code Copied):
+- `pdfme` (MIT) - Millimeter-based template JSON schema interoperability (`toPdfmeTemplate` / `fromPdfmeTemplate`)
+- `canvas-editor` (MIT) - Structured contract/EMR form control interaction concepts & `getControlValue()` style extraction
+- `Apache FastExcel / EasyExcel` (Apache-2.0) & `JXLS` (Apache-2.0) - Vertical list row expansion & formula range shifting concepts in spreadsheet report templates

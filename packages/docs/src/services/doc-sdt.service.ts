@@ -1,0 +1,196 @@
+import {
+  createIdentifier,
+  Disposable,
+  type DocumentDataModel,
+  generateRandomId,
+  IUniverInstanceService,
+  Tools,
+  UniverInstanceType,
+} from '@univerjs/core';
+import { BehaviorSubject, type Observable, Subject } from 'rxjs';
+import type {
+  DocWorkMode,
+  IDocTableRowLoopConfig,
+  IDocTemplateMetadata,
+  IDocVersionSnapshot,
+} from '../types/doc-sdt';
+import {
+  listDocSdtControls,
+  readDocTemplateMetadataFromSnapshot,
+  writeDocTemplateMetadataToSnapshot,
+} from '../utils/doc-sdt-utils';
+
+export interface IDocSdtService {
+  readonly activeControlId$: Observable<string | null>;
+  readonly metadataChange$: Observable<string>;
+  readonly modeChange$: Observable<{ unitId: string; mode: DocWorkMode }>;
+  readonly versionsChange$: Observable<string>;
+
+  getActiveControlId(): string | null;
+  setActiveControlId(controlId: string | null): void;
+
+  getTemplateMetadata(unitId: string): IDocTemplateMetadata;
+  setTemplateMetadata(unitId: string, metadata: IDocTemplateMetadata): void;
+  setTableRowLoop(unitId: string, config: IDocTableRowLoopConfig | null, tableId?: string, rowIndex?: number): void;
+
+  getDefaultMode(): DocWorkMode;
+  setDefaultMode(mode: DocWorkMode): void;
+  getDocMode(unitId?: string): DocWorkMode;
+  setDocMode(unitId: string, mode: DocWorkMode): void;
+
+  saveVersionSnapshot(unitId: string, label?: string): IDocVersionSnapshot | null;
+  listVersionSnapshots(unitId: string): IDocVersionSnapshot[];
+  getVersionSnapshot(unitId: string, versionId: string): IDocVersionSnapshot | null;
+}
+
+export const IDocSdtService = createIdentifier<IDocSdtService>('yudao.univer-docs.sdt.service');
+
+export class DocSdtService extends Disposable implements IDocSdtService {
+  private readonly _activeControlId$ = new BehaviorSubject<string | null>(null);
+  private readonly _metadataChange$ = new BehaviorSubject<string>('');
+  private readonly _modeChange$ = new Subject<{ unitId: string; mode: DocWorkMode }>();
+  private readonly _versionsChange$ = new BehaviorSubject<string>('');
+  private readonly _metadataByUnit = new Map<string, IDocTemplateMetadata>();
+  private readonly _modeByUnit = new Map<string, DocWorkMode>();
+  private readonly _versionsByUnit = new Map<string, IDocVersionSnapshot[]>();
+  private _defaultMode: DocWorkMode = 'design';
+
+  readonly activeControlId$ = this._activeControlId$.asObservable();
+  readonly metadataChange$ = this._metadataChange$.asObservable();
+  readonly modeChange$ = this._modeChange$.asObservable();
+  readonly versionsChange$ = this._versionsChange$.asObservable();
+
+  constructor(@IUniverInstanceService private readonly _univerInstanceService: IUniverInstanceService) {
+    super();
+    this.disposeWithMe({
+      dispose: () => {
+        this._activeControlId$.complete();
+        this._metadataChange$.complete();
+        this._modeChange$.complete();
+        this._versionsChange$.complete();
+      },
+    });
+  }
+
+  getActiveControlId(): string | null {
+    return this._activeControlId$.getValue();
+  }
+
+  setActiveControlId(controlId: string | null): void {
+    if (this._activeControlId$.getValue() !== controlId) {
+      this._activeControlId$.next(controlId);
+    }
+  }
+
+  private _getDocModel(unitId?: string): DocumentDataModel | null {
+    if (unitId) {
+      return this._univerInstanceService.getUnit<DocumentDataModel>(unitId, UniverInstanceType.UNIVER_DOC) ?? null;
+    }
+    return this._univerInstanceService.getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC) ?? null;
+  }
+
+  getTemplateMetadata(unitId: string): IDocTemplateMetadata {
+    const cached = this._metadataByUnit.get(unitId);
+    const docModel = this._getDocModel(unitId);
+    const fromSnap = docModel ? readDocTemplateMetadataFromSnapshot(docModel.getSnapshot()) : {};
+    if (!cached) return fromSnap;
+    return {
+      ...fromSnap,
+      ...cached,
+      tableRowLoops: {
+        ...(fromSnap.tableRowLoops ?? {}),
+        ...(cached.tableRowLoops ?? {}),
+      },
+    };
+  }
+
+  setTemplateMetadata(unitId: string, metadata: IDocTemplateMetadata): void {
+    this._metadataByUnit.set(unitId, metadata);
+    const docModel = this._getDocModel(unitId);
+    if (docModel) {
+      writeDocTemplateMetadataToSnapshot(docModel.getSnapshot(), metadata);
+    }
+    this._metadataChange$.next(`${unitId}:${Date.now()}`);
+  }
+
+  setTableRowLoop(
+    unitId: string,
+    config: IDocTableRowLoopConfig | null,
+    tableId?: string,
+    rowIndex?: number
+  ): void {
+    const prev = this.getTemplateMetadata(unitId);
+    const nextLoops = { ...(prev.tableRowLoops ?? {}) };
+    const key = config ? `${config.tableId}:${config.rowIndex}` : `${tableId}:${rowIndex}`;
+    if (config) {
+      nextLoops[key] = config;
+    } else {
+      delete nextLoops[key];
+    }
+    this.setTemplateMetadata(unitId, {
+      ...prev,
+      tableRowLoops: nextLoops,
+    });
+  }
+
+  getDefaultMode(): DocWorkMode {
+    return this._defaultMode;
+  }
+
+  setDefaultMode(mode: DocWorkMode): void {
+    this._defaultMode = mode;
+  }
+
+  getDocMode(unitId?: string): DocWorkMode {
+    const resolvedUnit = unitId || this._getDocModel()?.getUnitId();
+    if (resolvedUnit && this._modeByUnit.has(resolvedUnit)) {
+      return this._modeByUnit.get(resolvedUnit)!;
+    }
+    const docModel = this._getDocModel(resolvedUnit);
+    if (docModel?.getSnapshot().disabled) {
+      return 'view';
+    }
+    return this._defaultMode;
+  }
+
+  setDocMode(unitId: string, mode: DocWorkMode): void {
+    this._modeByUnit.set(unitId, mode);
+    const docModel = this._getDocModel(unitId);
+    if (docModel) {
+      docModel.getSnapshot().disabled = mode === 'view';
+    }
+    if (mode === 'view') {
+      this.setActiveControlId(null);
+    }
+    this._modeChange$.next({ unitId, mode });
+  }
+
+  saveVersionSnapshot(unitId: string, label?: string): IDocVersionSnapshot | null {
+    const docModel = this._getDocModel(unitId);
+    if (!docModel) return null;
+    const snap = Tools.deepClone(docModel.getSnapshot());
+    const list = [...(this._versionsByUnit.get(unitId) ?? [])];
+    const ctrlCount = listDocSdtControls(snap).length;
+    const tblCount = snap.body?.tables?.length ?? 0;
+    const entry: IDocVersionSnapshot = {
+      id: `doc_ver_${generateRandomId(6)}`,
+      unitId,
+      label: label?.trim() || `V${list.length + 1} 里程碑快照`,
+      createdAt: new Date().toISOString(),
+      summary: `${ctrlCount} 控件 · ${tblCount} 表格`,
+      snapshot: snap,
+    };
+    list.unshift(entry);
+    this._versionsByUnit.set(unitId, list.slice(0, 30));
+    this._versionsChange$.next(`${unitId}:${Date.now()}`);
+    return entry;
+  }
+
+  listVersionSnapshots(unitId: string): IDocVersionSnapshot[] {
+    return this._versionsByUnit.get(unitId) ?? [];
+  }
+
+  getVersionSnapshot(unitId: string, versionId: string): IDocVersionSnapshot | null {
+    return (this._versionsByUnit.get(unitId) ?? []).find((v) => v.id === versionId) ?? null;
+  }
+}

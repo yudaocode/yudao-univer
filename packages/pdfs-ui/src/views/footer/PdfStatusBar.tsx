@@ -1,0 +1,204 @@
+import { IUniverInstanceService, LocaleService, UniverInstanceType } from '@univerjs/core';
+import { useDependency, useObservable } from '@univerjs/ui';
+import { IPdfSelectionService, type PdfUnitModel } from '@yudao/univer-pdfs';
+import React, { useEffect, useState } from 'react';
+import { of } from 'rxjs';
+
+const ZOOM_PRESETS: Array<{ label: string; zoom: number }> = [
+  { label: '50%', zoom: 0.5 },
+  { label: '80%', zoom: 0.8 },
+  { label: '100%', zoom: 1 },
+  { label: '130%', zoom: 1.3 },
+  { label: '150%', zoom: 1.5 },
+  { label: '200%', zoom: 2 },
+  { label: '250%', zoom: 2.5 },
+  { label: '适应页宽 (95%)', zoom: 0.95 },
+  { label: '适应整页 (75%)', zoom: 0.75 },
+];
+
+export const PdfStatusBar: React.FC = () => {
+  const instanceService = useDependency(IUniverInstanceService);
+  const selectionService = useDependency(IPdfSelectionService);
+  const localeService = useDependency(LocaleService);
+
+  const unit = useObservable(
+    () => instanceService.getCurrentTypeOfUnit$<PdfUnitModel>(UniverInstanceType.UNIVER_PDF),
+    instanceService.getCurrentUnitOfType<PdfUnitModel>(UniverInstanceType.UNIVER_PDF),
+    false,
+    [instanceService]
+  );
+  const snapshot = useObservable(
+    () => (unit ? unit.snapshotChanged$ : of(null)),
+    unit ? unit.getSnapshot() : null,
+    false,
+    [unit]
+  );
+
+  const selState = useObservable(selectionService.state$, selectionService.getState());
+  const zoom = useObservable(selectionService.zoom$, selectionService.getZoom());
+  const displayUnit = useObservable(selectionService.displayUnit$, selectionService.getDisplayUnit());
+  const showRuler = useObservable(selectionService.showRuler$, selectionService.getShowRuler());
+  const showGrid = useObservable(selectionService.showGrid$, selectionService.getShowGrid());
+  const showMargins = useObservable(selectionService.showMargins$, selectionService.getShowMargins());
+  const snapEnabled = useObservable(selectionService.snapEnabled$, selectionService.getSnapEnabled());
+  const interactionMode = useObservable(selectionService.interactionMode$, selectionService.getInteractionMode());
+
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
+  const [pageInput, setPageInput] = useState('1');
+
+  const currentSnapshot = snapshot ?? unit?.getSnapshot() ?? null;
+  const pageOrder = currentSnapshot?.document.pageOrder ?? [];
+  const activePageId = selState.activePageId ?? pageOrder[0];
+  const pageIdx = Math.max(0, pageOrder.indexOf(activePageId));
+
+  useEffect(() => {
+    setPageInput(String(pageIdx + 1));
+  }, [pageIdx]);
+
+  if (!currentSnapshot || !unit) return null;
+
+  const elementCount = activePageId ? unit.getPageElementsOrdered(activePageId).length : 0;
+
+  const commitPageJump = () => {
+    const num = Math.max(1, Math.min(pageOrder.length, parseInt(pageInput, 10) || 1));
+    setPageInput(String(num));
+    const targetId = pageOrder[num - 1];
+    if (targetId) selectionService.setActivePage(targetId);
+  };
+
+  return (
+    <div className="univer-pdf-statusbar">
+      <div className="univer-pdf-statusbar-left">
+        <div className="univer-pdf-page-stepper">
+          <button
+            type="button"
+            disabled={pageIdx <= 0}
+            onClick={() => selectionService.setActivePage(pageOrder[pageIdx - 1])}
+          >
+            ‹
+          </button>
+          <input
+            type="text"
+            className="univer-pdf-page-jump-input"
+            value={pageInput}
+            onChange={(e) => setPageInput(e.target.value)}
+            onBlur={commitPageJump}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitPageJump();
+            }}
+            title="输入页码回车直接跳转"
+          />
+          <span>/ {pageOrder.length}</span>
+          <button
+            type="button"
+            disabled={pageIdx >= pageOrder.length - 1}
+            onClick={() => selectionService.setActivePage(pageOrder[pageIdx + 1])}
+          >
+            ›
+          </button>
+        </div>
+
+        <span className="univer-pdf-status-divider" />
+        <span className="univer-pdf-status-meta">
+          {localeService.t('pdfs.statusbar.elements')}: {elementCount}
+          {selState.selectedElementIds.length > 0 ? ` (已选 ${selState.selectedElementIds.length})` : ''}
+        </span>
+
+        <span className="univer-pdf-status-divider" />
+        <button
+          type="button"
+          className="univer-pdf-status-pill is-active"
+          onClick={() => selectionService.setDisplayUnit(displayUnit === 'mm' ? 'pt' : 'mm')}
+        >
+          单位: {displayUnit}
+        </button>
+        <button
+          type="button"
+          className={`univer-pdf-status-pill ${showRuler ? 'is-active' : ''}`}
+          onClick={() => selectionService.setShowRuler(!showRuler)}
+        >
+          {localeService.t('pdfs.statusbar.ruler')}
+        </button>
+        <button
+          type="button"
+          className={`univer-pdf-status-pill ${showGrid ? 'is-active' : ''}`}
+          onClick={() => selectionService.setShowGrid(!showGrid)}
+        >
+          {localeService.t('pdfs.statusbar.grid')}
+        </button>
+        <button
+          type="button"
+          className={`univer-pdf-status-pill ${showMargins ? 'is-active' : ''}`}
+          onClick={() => selectionService.setShowMargins(!showMargins)}
+        >
+          {localeService.t('pdfs.statusbar.margins')}
+        </button>
+        <button
+          type="button"
+          className={`univer-pdf-status-pill ${snapEnabled ? 'is-active' : ''}`}
+          onClick={() => selectionService.setSnapEnabled(!snapEnabled)}
+        >
+          {localeService.t('pdfs.statusbar.snap')}
+        </button>
+        <button
+          type="button"
+          className={`univer-pdf-status-pill ${interactionMode === 'ink' ? 'is-active' : ''}`}
+          onClick={() => selectionService.setInteractionMode(interactionMode === 'ink' ? 'select' : 'ink')}
+        >
+          ✍ 画笔
+        </button>
+        <button
+          type="button"
+          className={`univer-pdf-status-pill ${interactionMode === 'form' ? 'is-active' : ''}`}
+          onClick={() => selectionService.setInteractionMode(interactionMode === 'form' ? 'select' : 'form')}
+          title="切换交互式表单填写模式（对标 @pdfme/ui Form）"
+        >
+          📝 表单填写
+        </button>
+      </div>
+
+      <div className="univer-pdf-statusbar-right" style={{ position: 'relative' }}>
+        <button type="button" onClick={() => selectionService.setZoom(zoom - 0.1)}>
+          −
+        </button>
+        <input
+          type="range"
+          min={50}
+          max={250}
+          step={5}
+          value={Math.round(zoom * 100)}
+          onChange={(e) => selectionService.setZoom(Number(e.target.value) / 100)}
+        />
+        <button type="button" onClick={() => selectionService.setZoom(zoom + 0.1)}>
+          +
+        </button>
+        <button
+          type="button"
+          className="univer-pdf-zoom-readout"
+          onClick={() => setZoomMenuOpen((v) => !v)}
+          title="点击展开缩放比例预设菜单"
+        >
+          {Math.round(zoom * 100)}% ▾
+        </button>
+
+        {zoomMenuOpen && (
+          <div className="univer-pdf-zoom-menu" onMouseLeave={() => setZoomMenuOpen(false)}>
+            {ZOOM_PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                className={`univer-pdf-zoom-menu-item ${Math.abs(zoom - p.zoom) < 0.02 ? 'is-active' : ''}`}
+                onClick={() => {
+                  selectionService.setZoom(p.zoom);
+                  setZoomMenuOpen(false);
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

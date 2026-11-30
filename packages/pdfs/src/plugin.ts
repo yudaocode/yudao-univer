@@ -1,0 +1,133 @@
+import {
+  type Dependency,
+  ICommandService,
+  Inject,
+  Injector,
+  IUniverInstanceService,
+  Plugin,
+  UniverInstanceType,
+} from '@univerjs/core';
+import {
+  AddPdfElementCommand,
+  AddPdfPageCommand,
+  AlignSelectedPdfElementsCommand,
+  DeleteSelectedPdfElementsCommand,
+  DuplicateSelectedPdfElementsCommand,
+  ImportPdfSourceCommand,
+  RemovePdfPageCommand,
+  ReorderPdfLayerCommand,
+  ReorderPdfPagesCommand,
+  ReplacePdfSnapshotCommand,
+  RestorePdfVersionCommand,
+  SavePdfVersionCommand,
+  SetPdfPageSizeCommand,
+  UpdatePdfElementsCommand,
+} from './commands/commands/pdf.command';
+import {
+  AddPdfElementMutation,
+  AddPdfPageMutation,
+  RemovePdfElementsMutation,
+  RemovePdfPageMutation,
+  ReorderPdfElementOrderMutation,
+  ReorderPdfPagesMutation,
+  UpdatePdfElementsMutation,
+  UpdatePdfUnitPropsMutation,
+} from './commands/mutations/pdf.mutation';
+import type { IPdfAiCopilotAdapter } from './adapters/pdf-ai-copilot';
+import { PdfUnitModel } from './models/pdf-unit-model';
+import { type IPdfIoAdapter, IPdfIoService, PdfIoService } from './services/pdf-io.service';
+import { IPdfSelectionService, PdfSelectionService } from './services/pdf-selection.service';
+
+export interface IUniverPdfsConfig {
+  /** Default physical unit displayed in rulers and inspector (`'mm'` or `'pt'`) */
+  defaultDisplayUnit?: 'pt' | 'mm';
+  /**
+   * Optional pluggable Import / Export / Save / Silent-Print IO adapter.
+   * Defaults to built-in pure frontend engine (`pdfjs-dist` + `pdf-lib`);
+   * override `importPdf`, `exportPdf`, `onSave`, or `onSilentPrint` to connect to your backend / print agent.
+   */
+  io?: IPdfIoAdapter;
+  /** Optional pluggable AI Copilot adapter for receipt / waybill template generation & OCR reconstruction */
+  aiCopilot?: IPdfAiCopilotAdapter;
+}
+
+export const UNIVER_PDFS_PLUGIN_NAME = 'UNIVER_PDFS_PLUGIN';
+
+export class UniverPdfsPlugin extends Plugin {
+  static override pluginName = UNIVER_PDFS_PLUGIN_NAME;
+  static override packageName = '@yudao/univer-pdfs';
+
+  constructor(
+    private readonly _config: Partial<IUniverPdfsConfig> = {},
+    @Inject(Injector) protected override readonly _injector: Injector,
+    @IUniverInstanceService private readonly _univerInstanceService: IUniverInstanceService,
+    @ICommandService private readonly _commandService: ICommandService
+  ) {
+    super();
+  }
+
+  override onStarting(): void {
+    this.disposeWithMe(
+      this._univerInstanceService.registerCtorForType(UniverInstanceType.UNIVER_PDF, PdfUnitModel)
+    );
+
+    // Automatically focus current UNIVER_PDF unit so IUndoRedoService & Ribbon Undo/Redo bind immediately
+    const focusSub = this._univerInstanceService
+      .getCurrentTypeOfUnit$<PdfUnitModel>(UniverInstanceType.UNIVER_PDF)
+      .subscribe((unit) => {
+        if (unit && this._univerInstanceService.getFocusedUnit()?.getUnitId() !== unit.getUnitId()) {
+          this._univerInstanceService.focusUnit(unit.getUnitId());
+        }
+      });
+    this.disposeWithMe({ dispose: () => focusSub.unsubscribe() });
+
+    const dependencies: Dependency[] = [
+      [IPdfSelectionService, { useClass: PdfSelectionService }],
+      [IPdfIoService, { useClass: PdfIoService }],
+    ];
+    dependencies.forEach((dep) => this._injector.add(dep));
+
+    if (this._config.defaultDisplayUnit) {
+      this._injector.get(IPdfSelectionService).setDisplayUnit(this._config.defaultDisplayUnit);
+    }
+
+    if (this._config.io) {
+      this._injector.get(IPdfIoService).setAdapter(this._config.io);
+    }
+
+    if (this._config.aiCopilot) {
+      this._injector.get(IPdfIoService).setAiCopilotAdapter(this._config.aiCopilot);
+    }
+
+    const commands = [
+      // Mutations
+      AddPdfElementMutation,
+      UpdatePdfElementsMutation,
+      RemovePdfElementsMutation,
+      ReorderPdfElementOrderMutation,
+      AddPdfPageMutation,
+      RemovePdfPageMutation,
+      ReorderPdfPagesMutation,
+      UpdatePdfUnitPropsMutation,
+      // Commands
+      AddPdfElementCommand,
+      UpdatePdfElementsCommand,
+      DeleteSelectedPdfElementsCommand,
+      DuplicateSelectedPdfElementsCommand,
+      AlignSelectedPdfElementsCommand,
+      ReorderPdfLayerCommand,
+      AddPdfPageCommand,
+      RemovePdfPageCommand,
+      ReorderPdfPagesCommand,
+      SetPdfPageSizeCommand,
+      ImportPdfSourceCommand,
+      ReplacePdfSnapshotCommand,
+      SavePdfVersionCommand,
+      RestorePdfVersionCommand,
+    ];
+
+    for (const cmd of commands) {
+      this.disposeWithMe(this._commandService.registerCommand(cmd));
+    }
+  }
+}

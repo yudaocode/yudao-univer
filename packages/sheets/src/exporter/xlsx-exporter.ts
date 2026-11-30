@@ -1,0 +1,2406 @@
+import {
+  BorderStyleTypes,
+  CellValueType,
+  generateRandomId,
+  type IBorderStyleData,
+  type ICellData,
+  type IRange,
+  type IStyleData,
+  type IWorkbookData,
+  type IWorksheetData,
+  LocaleType,
+  type Nullable,
+} from '@univerjs/core';
+import type { ISheetDiagonalHeaderConfig, ISheetPrintConfig, ISheetSparklineConfig } from '../types/sheet-report';
+import {
+  a1ToCellCoords,
+  cellCoordsToA1,
+  compileWorkbookWithDataset,
+  evaluateBasicSheetFormulas,
+  parseA1Range,
+} from '../utils/sheet-dataset-engine';
+import { formatCnMoney, getCellYudaoMeta } from '../utils/sheet-pro-analytics';
+
+export type XlsxImportErrorCode =
+  | 'INVALID_ZIP'
+  | 'MISSING_WORKBOOK_XML'
+  | 'DECOMPRESSION_UNSUPPORTED'
+  | 'CORRUPT_ARCHIVE';
+
+export class XlsxImportError extends Error {
+  readonly code: XlsxImportErrorCode;
+
+  constructor(code: XlsxImportErrorCode, message: string) {
+    super(message);
+    this.name = 'XlsxImportError';
+    this.code = code;
+  }
+}
+
+export interface IXlsxImportWarning {
+  code:
+    | 'UNSUPPORTED_DRAWING_IMAGE'
+    | 'UNSUPPORTED_CHART'
+    | 'UNSUPPORTED_CONDITIONAL_FORMAT'
+    | 'UNSUPPORTED_DATA_VALIDATION'
+    | 'UNSUPPORTED_PIVOT';
+  message: string;
+  count?: number;
+}
+
+export interface IXlsxImportReport {
+  workbookData: Partial<IWorkbookData>;
+  warnings: IXlsxImportWarning[];
+}
+
+export interface IWorkbookExportCapabilitiesReport {
+  drawingImageCount: number;
+  chartCount: number;
+  conditionalFormatCount: number;
+  dataValidationCount: number;
+  formulaCount: number;
+  snapshotByteSize: number;
+  warnings: string[];
+}
+
+const EMU_PER_PIXEL = 9525;
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let out = '';
+  const len = bytes.length;
+  for (let i = 0; i < len; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < len ? bytes[i + 1] : 0;
+    const b2 = i + 2 < len ? bytes[i + 2] : 0;
+    const triplet = (b0 << 16) | (b1 << 8) | b2;
+    out += BASE64_ALPHABET[(triplet >>> 18) & 0x3f];
+    out += BASE64_ALPHABET[(triplet >>> 12) & 0x3f];
+    out += i + 1 < len ? BASE64_ALPHABET[(triplet >>> 6) & 0x3f] : '=';
+    out += i + 2 < len ? BASE64_ALPHABET[triplet & 0x3f] : '=';
+  }
+  return out;
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const clean = b64.replace(/[^A-Za-z0-9+/=]/g, '');
+  if (!clean) return new Uint8Array(0);
+  const pad = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  const outLen = Math.max(0, Math.floor((clean.length * 3) / 4) - pad);
+  const out = new Uint8Array(outLen);
+  const rev = new Int16Array(128).fill(-1);
+  for (let i = 0; i < BASE64_ALPHABET.length; i++) {
+    rev[BASE64_ALPHABET.charCodeAt(i)] = i;
+  }
+  let outIdx = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = rev[clean.charCodeAt(i)] ?? 0;
+    const c1 = rev[clean.charCodeAt(i + 1)] ?? 0;
+    const c2 = clean[i + 2] === '=' ? 0 : (rev[clean.charCodeAt(i + 2)] ?? 0);
+    const c3 = clean[i + 3] === '=' ? 0 : (rev[clean.charCodeAt(i + 3)] ?? 0);
+    const triplet = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    if (outIdx < outLen) out[outIdx++] = (triplet >>> 16) & 0xff;
+    if (outIdx < outLen) out[outIdx++] = (triplet >>> 8) & 0xff;
+    if (outIdx < outLen) out[outIdx++] = triplet & 0xff;
+  }
+  return out;
+}
+
+/**
+ * Pre-export capability scanner for host UI menus (e.g. AJ's "服务端处理 / 浏览器处理" selector).
+ * Browser XLSX exporter natively supports floating images, conditional formatting, and data validations;
+ * only native Excel chart drawings emit a browser export degradation warning.
+ */
+export function inspectWorkbookExportCapabilities(
+  snapshot: Partial<IWorkbookData> | null | undefined
+): IWorkbookExportCapabilitiesReport {
+  let drawingImageCount = 0;
+  let chartCount = 0;
+  let conditionalFormatCount = 0;
+  let dataValidationCount = 0;
+  let formulaCount = 0;
+
+  for (const res of snapshot?.resources ?? []) {
+    if (!res?.data) continue;
+    try {
+      const parsed = JSON.parse(res.data);
+      if (res.name === 'SHEET_DRAWING_PLUGIN' && parsed && typeof parsed === 'object') {
+        for (const sheetDrawings of Object.values(parsed as Record<string, any>)) {
+          const dataMap = sheetDrawings?.data ?? sheetDrawings;
+          if (dataMap && typeof dataMap === 'object') {
+            for (const item of Object.values(dataMap as Record<string, any>)) {
+              if (item?.chart || item?.chartOptions || item?.drawingType === 'chart') {
+                chartCount++;
+              } else {
+                drawingImageCount++;
+              }
+            }
+          }
+        }
+      } else if (res.name.includes('CONDITIONAL_FORMATTING') && parsed && typeof parsed === 'object') {
+        for (const arr of Object.values(parsed as Record<string, unknown>)) {
+          if (Array.isArray(arr)) conditionalFormatCount += arr.length;
+        }
+      } else if (res.name.includes('DATA_VALIDATION') && parsed && typeof parsed === 'object') {
+        for (const arr of Object.values(parsed as Record<string, unknown>)) {
+          if (Array.isArray(arr)) dataValidationCount += arr.length;
+        }
+      }
+    } catch {
+      // Ignore malformed resource JSON
+    }
+  }
+
+  for (const sheet of Object.values(snapshot?.sheets ?? {})) {
+    for (const rowObj of Object.values(sheet?.cellData ?? {})) {
+      for (const cell of Object.values((rowObj ?? {}) as Record<string, Nullable<ICellData>>)) {
+        if (cell?.f) formulaCount++;
+      }
+    }
+  }
+
+  const warnings: string[] = [];
+  if (chartCount > 0) warnings.push(`图表 ${chartCount} 项在浏览器端导出将忽略`);
+
+  let snapshotByteSize = 0;
+  try {
+    snapshotByteSize = new TextEncoder().encode(JSON.stringify(snapshot ?? {})).byteLength;
+  } catch {
+    snapshotByteSize = 0;
+  }
+
+  return {
+    drawingImageCount,
+    chartCount,
+    conditionalFormatCount,
+    dataValidationCount,
+    formulaCount,
+    snapshotByteSize,
+    warnings,
+  };
+}
+
+function escapeXml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function unescapeXml(str: string): string {
+  return str
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&amp;/g, '&');
+}
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function packStoreZip(files: Array<{ name: string; content: string | Uint8Array }>): Uint8Array {
+  const encoder = new TextEncoder();
+  const entries = files.map((f) => {
+    const nameBytes = encoder.encode(f.name);
+    const dataBytes = typeof f.content === 'string' ? encoder.encode(f.content) : f.content;
+    return {
+      nameBytes,
+      dataBytes,
+      crc: crc32(dataBytes),
+      offset: 0,
+    };
+  });
+
+  let localTotal = 0;
+  for (const e of entries) {
+    e.offset = localTotal;
+    localTotal += 30 + e.nameBytes.length + e.dataBytes.length;
+  }
+
+  let centralTotal = 0;
+  for (const e of entries) {
+    centralTotal += 46 + e.nameBytes.length;
+  }
+
+  const out = new Uint8Array(localTotal + centralTotal + 22);
+  const view = new DataView(out.buffer);
+  let pos = 0;
+
+  for (const e of entries) {
+    view.setUint32(pos, 0x04034b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 0x0800, true);
+    view.setUint16(pos + 8, 0, true);
+    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 12, 0x5821, true);
+    view.setUint32(pos + 14, e.crc, true);
+    view.setUint32(pos + 18, e.dataBytes.length, true);
+    view.setUint32(pos + 22, e.dataBytes.length, true);
+    view.setUint16(pos + 26, e.nameBytes.length, true);
+    view.setUint16(pos + 28, 0, true);
+    pos += 30;
+    out.set(e.nameBytes, pos);
+    pos += e.nameBytes.length;
+    out.set(e.dataBytes, pos);
+    pos += e.dataBytes.length;
+  }
+
+  const cdStart = pos;
+  for (const e of entries) {
+    view.setUint32(pos, 0x02014b50, true);
+    view.setUint16(pos + 4, 20, true);
+    view.setUint16(pos + 6, 20, true);
+    view.setUint16(pos + 8, 0x0800, true);
+    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 12, 0, true);
+    view.setUint16(pos + 14, 0x5821, true);
+    view.setUint32(pos + 16, e.crc, true);
+    view.setUint32(pos + 20, e.dataBytes.length, true);
+    view.setUint32(pos + 24, e.dataBytes.length, true);
+    view.setUint16(pos + 28, e.nameBytes.length, true);
+    view.setUint16(pos + 30, 0, true);
+    view.setUint16(pos + 32, 0, true);
+    view.setUint16(pos + 34, 0, true);
+    view.setUint16(pos + 36, 0, true);
+    view.setUint32(pos + 38, 0, true);
+    view.setUint32(pos + 42, e.offset, true);
+    pos += 46;
+    out.set(e.nameBytes, pos);
+    pos += e.nameBytes.length;
+  }
+
+  view.setUint32(pos, 0x06054b50, true);
+  view.setUint16(pos + 4, 0, true);
+  view.setUint16(pos + 6, 0, true);
+  view.setUint16(pos + 8, entries.length, true);
+  view.setUint16(pos + 10, entries.length, true);
+  view.setUint32(pos + 12, centralTotal, true);
+  view.setUint32(pos + 16, cdStart, true);
+  view.setUint16(pos + 20, 0, true);
+
+  return out;
+}
+
+function resolveCellStyle(
+  cell: Nullable<ICellData>,
+  stylesMap: Record<string, Nullable<IStyleData>>
+): Nullable<IStyleData> {
+  if (!cell?.s) return null;
+  if (typeof cell.s === 'string') {
+    return stylesMap[cell.s] ?? null;
+  }
+  return cell.s;
+}
+
+function toArgbHex(rgb?: Nullable<string>): string | null {
+  if (!rgb) return null;
+  const clean = rgb.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return `FF${clean.toUpperCase()}`;
+  }
+  if (/^[0-9a-fA-F]{8}$/.test(clean)) {
+    return clean.toUpperCase();
+  }
+  if (/^[0-9a-fA-F]{3}$/.test(clean)) {
+    return `FF${clean
+      .split('')
+      .map((c) => c + c)
+      .join('')
+      .toUpperCase()}`;
+  }
+  return null;
+}
+
+function mapBorderStyleToOoxml(style?: BorderStyleTypes): string {
+  switch (style) {
+    case BorderStyleTypes.NONE:
+      return 'none';
+    case BorderStyleTypes.HAIR:
+      return 'hair';
+    case BorderStyleTypes.DOTTED:
+      return 'dotted';
+    case BorderStyleTypes.DASHED:
+      return 'dashed';
+    case BorderStyleTypes.DASH_DOT:
+      return 'dashDot';
+    case BorderStyleTypes.DASH_DOT_DOT:
+      return 'dashDotDot';
+    case BorderStyleTypes.DOUBLE:
+      return 'double';
+    case BorderStyleTypes.MEDIUM:
+      return 'medium';
+    case BorderStyleTypes.MEDIUM_DASHED:
+      return 'mediumDashed';
+    case BorderStyleTypes.MEDIUM_DASH_DOT:
+      return 'mediumDashDot';
+    case BorderStyleTypes.MEDIUM_DASH_DOT_DOT:
+      return 'mediumDashDotDot';
+    case BorderStyleTypes.SLANT_DASH_DOT:
+      return 'slantDashDot';
+    case BorderStyleTypes.THICK:
+      return 'thick';
+    case BorderStyleTypes.THIN:
+    default:
+      return 'thin';
+  }
+}
+
+function mapOoxmlToBorderStyle(ooxmlStyle?: string): BorderStyleTypes {
+  switch (ooxmlStyle) {
+    case 'medium':
+      return BorderStyleTypes.MEDIUM;
+    case 'thick':
+      return BorderStyleTypes.THICK;
+    case 'double':
+      return BorderStyleTypes.DOUBLE;
+    case 'dashed':
+      return BorderStyleTypes.DASHED;
+    case 'dotted':
+      return BorderStyleTypes.DOTTED;
+    case 'hair':
+      return BorderStyleTypes.HAIR;
+    case 'dashDot':
+      return BorderStyleTypes.DASH_DOT;
+    case 'dashDotDot':
+      return BorderStyleTypes.DASH_DOT_DOT;
+    case 'mediumDashed':
+      return BorderStyleTypes.MEDIUM_DASHED;
+    default:
+      return BorderStyleTypes.THIN;
+  }
+}
+
+function buildBorderEdgeXml(tagName: string, edge?: Nullable<IBorderStyleData>): string {
+  if (!edge || edge.s === BorderStyleTypes.NONE) return `<${tagName}/>`;
+  const ooxmlStyle = mapBorderStyleToOoxml(edge.s);
+  const argb = toArgbHex(edge.cl?.rgb) || 'FF000000';
+  return `<${tagName} style="${ooxmlStyle}"><color rgb="${argb}"/></${tagName}>`;
+}
+
+function rangesToSqref(ranges?: IRange[], fallbackSqref?: string): string {
+  if (Array.isArray(ranges) && ranges.length > 0) {
+    return ranges
+      .map((r) => {
+        const startRef = cellCoordsToA1(r.startRow, r.startColumn);
+        const endRef = cellCoordsToA1(r.endRow, r.endColumn);
+        return startRef === endRef ? startRef : `${startRef}:${endRef}`;
+      })
+      .join(' ');
+  }
+  return fallbackSqref?.trim() ?? '';
+}
+
+function sqrefToRanges(sqref: string): IRange[] {
+  const ranges: IRange[] = [];
+  for (const part of sqref.trim().split(/\s+/)) {
+    if (!part) continue;
+    const parsed = parseA1Range(part);
+    if (parsed) ranges.push(parsed);
+  }
+  return ranges;
+}
+
+function normalizeOoxmlOperator(op?: string): string | undefined {
+  switch (op) {
+    case 'between':
+    case 'notBetween':
+    case 'equal':
+    case 'notEqual':
+    case 'greaterThan':
+    case 'lessThan':
+    case 'greaterThanOrEqual':
+    case 'lessThanOrEqual':
+      return op;
+    case 'gt':
+      return 'greaterThan';
+    case 'lt':
+      return 'lessThan';
+    case 'gte':
+      return 'greaterThanOrEqual';
+    case 'lte':
+      return 'lessThanOrEqual';
+    case 'eq':
+      return 'equal';
+    case 'neq':
+      return 'notEqual';
+    default:
+      return undefined;
+  }
+}
+
+function mapErrorStyleToOoxml(style?: unknown): string | undefined {
+  if (style === 'stop' || style === 1) return 'stop';
+  if (style === 'warning' || style === 2) return 'warning';
+  if (style === 'information' || style === 'info' || style === 3) return 'information';
+  return undefined;
+}
+
+function resolveZipRelativePath(baseFilePath: string, target: string): string {
+  if (target.startsWith('/')) return target.slice(1);
+  const baseParts = baseFilePath.split('/');
+  baseParts.pop(); // remove filename
+  for (const seg of target.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') baseParts.pop();
+    else baseParts.push(seg);
+  }
+  return baseParts.join('/');
+}
+
+function getRelsPathForPart(partPath: string): string {
+  const idx = partPath.lastIndexOf('/');
+  if (idx < 0) return `_rels/${partPath}.rels`;
+  return `${partPath.slice(0, idx)}/_rels/${partPath.slice(idx + 1)}.rels`;
+}
+
+/**
+ * Clean-room zero-dependency OpenXML `.xlsx` binary generator supporting multi-sheet workbooks,
+ * custom number formats (`numFmts`), true fonts (`ff`, `fs`, `bl`, `it`, `ul`, `st`, `cl`),
+ * fills, per-edge border styles & colors, alignments, freeze panes, column widths, row heights,
+ * merged cells, formulas, `<dataValidations>`, `<conditionalFormatting>` (`<dxfs>`), and
+ * floating base64 images (`xl/drawings/drawingN.xml` + `xl/media/imageK.*`).
+ */
+export function exportXlsxBytes(
+  rawSnapshot: IWorkbookData,
+  data?: Record<string, unknown>
+): Uint8Array {
+  const snapshot = data ? compileWorkbookWithDataset(rawSnapshot, data) : rawSnapshot;
+  const stylesMap = snapshot.styles ?? {};
+  const sheetIds =
+    snapshot.sheetOrder && snapshot.sheetOrder.length > 0
+      ? snapshot.sheetOrder
+      : Object.keys(snapshot.sheets ?? {});
+
+  // Parse workbook plugin resources (Data Validation, Conditional Formatting, Drawings)
+  const dvBySheet: Record<string, any[]> = {};
+  const cfBySheet: Record<string, any[]> = {};
+  const drawingBySheet: Record<string, any> = {};
+
+  for (const res of snapshot.resources ?? []) {
+    if (!res?.data) continue;
+    try {
+      const parsed = JSON.parse(res.data);
+      if (!parsed || typeof parsed !== 'object') continue;
+      if (res.name === 'SHEET_DATA_VALIDATION_PLUGIN' || res.name.includes('DATA_VALIDATION')) {
+        for (const [sid, list] of Object.entries(parsed as Record<string, unknown>)) {
+          if (Array.isArray(list)) dvBySheet[sid] = list;
+        }
+      } else if (
+        res.name === 'SHEET_CONDITIONAL_FORMATTING_PLUGIN' ||
+        res.name.includes('CONDITIONAL_FORMATTING')
+      ) {
+        for (const [sid, list] of Object.entries(parsed as Record<string, unknown>)) {
+          if (Array.isArray(list)) cfBySheet[sid] = list;
+        }
+      } else if (res.name === 'SHEET_DRAWING_PLUGIN') {
+        Object.assign(drawingBySheet, parsed);
+      }
+    } catch {
+      // Ignore malformed JSON resource
+    }
+  }
+
+  const sharedStrings: string[] = [];
+  const sharedStringIndex = new Map<string, number>();
+  const getSharedStringIdx = (s: string): number => {
+    const existing = sharedStringIndex.get(s);
+    if (existing !== undefined) return existing;
+    const idx = sharedStrings.length;
+    sharedStrings.push(s);
+    sharedStringIndex.set(s, idx);
+    return idx;
+  };
+
+  // Custom number formats (IDs >= 164 per ECMA-376)
+  const numFmtsXml: string[] = [];
+  const numFmtMap = new Map<string, number>();
+  let nextNumFmtId = 164;
+  const resolveNumFmtId = (pattern?: string | null): number => {
+    if (!pattern || pattern === 'General' || pattern === '@') return pattern === '@' ? 49 : 0;
+    const hit = numFmtMap.get(pattern);
+    if (hit !== undefined) return hit;
+    const id = nextNumFmtId++;
+    numFmtMap.set(pattern, id);
+    numFmtsXml.push(`<numFmt numFmtId="${id}" formatCode="${escapeXml(pattern)}"/>`);
+    return id;
+  };
+
+  const fontsXml: string[] = ['<font><sz val="11"/><name val="Calibri"/></font>'];
+  const fontMap = new Map<string, number>();
+
+  const fillsXml: string[] = [
+    '<fill><patternFill patternType="none"/></fill>',
+    '<fill><patternFill patternType="gray125"/></fill>',
+  ];
+  const fillMap = new Map<string, number>();
+
+  const bordersXml: string[] = ['<border><left/><right/><top/><bottom/><diagonal/></border>'];
+  const borderMap = new Map<string, number>();
+
+  const cellXfsXml: string[] = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'];
+  const xfCache = new Map<string, number>();
+
+  // Differential formatting entries (`<dxfs>`) for conditional formatting rules
+  const dxfsXml: string[] = [];
+  const dxfCache = new Map<string, number>();
+  const getDxfIndex = (st?: Partial<IStyleData> | null): number | undefined => {
+    if (!st) return undefined;
+    const fParts: string[] = [];
+    if (st.bl === 1 || (st.bl as unknown) === true) fParts.push('<b/>');
+    if (st.it === 1 || (st.it as unknown) === true) fParts.push('<i/>');
+    const fontArgb = toArgbHex(st.cl?.rgb);
+    if (fontArgb) fParts.push(`<color rgb="${fontArgb}"/>`);
+    const fontXml = fParts.length > 0 ? `<font>${fParts.join('')}</font>` : '';
+
+    const bgArgb = toArgbHex(st.bg?.rgb);
+    const fillXml = bgArgb
+      ? `<fill><patternFill patternType="solid"><fgColor rgb="${bgArgb}"/><bgColor rgb="${bgArgb}"/></patternFill></fill>`
+      : '';
+
+    if (!fontXml && !fillXml) return undefined;
+    const dxfXml = `<dxf>${fontXml}${fillXml}</dxf>`;
+    const cached = dxfCache.get(dxfXml);
+    if (cached !== undefined) return cached;
+    const idx = dxfsXml.length;
+    dxfsXml.push(dxfXml);
+    dxfCache.set(dxfXml, idx);
+    return idx;
+  };
+
+  const getStyleXfIndex = (st: Nullable<IStyleData>): number => {
+    if (!st) return 0;
+    const numFmtId = resolveNumFmtId(st.n?.pattern);
+
+    const fontSig = JSON.stringify({
+      ff: st.ff || 'Calibri',
+      fs: st.fs || 11,
+      bl: st.bl,
+      it: st.it,
+      ul: st.ul?.s,
+      strike: st.st?.s,
+      cl: st.cl?.rgb,
+    });
+    let fontId = fontMap.get(fontSig);
+    if (fontId === undefined) {
+      const fontParts: string[] = [];
+      if (st.bl === 1) fontParts.push('<b/>');
+      if (st.it === 1) fontParts.push('<i/>');
+      if (st.ul?.s === 1) fontParts.push('<u/>');
+      if (st.st?.s === 1) fontParts.push('<strike/>');
+      fontParts.push(`<sz val="${st.fs || 11}"/>`);
+      const fontArgb = toArgbHex(st.cl?.rgb);
+      if (fontArgb) fontParts.push(`<color rgb="${fontArgb}"/>`);
+      fontParts.push(`<name val="${escapeXml(st.ff || 'Calibri')}"/>`);
+      fontId = fontsXml.length;
+      fontsXml.push(`<font>${fontParts.join('')}</font>`);
+      fontMap.set(fontSig, fontId);
+    }
+
+    let fillId = 0;
+    const bgArgb = toArgbHex(st.bg?.rgb);
+    if (bgArgb) {
+      const cachedFill = fillMap.get(bgArgb);
+      if (cachedFill !== undefined) {
+        fillId = cachedFill;
+      } else {
+        fillId = fillsXml.length;
+        fillsXml.push(
+          `<fill><patternFill patternType="solid"><fgColor rgb="${bgArgb}"/><bgColor indexed="64"/></patternFill></fill>`
+        );
+        fillMap.set(bgArgb, fillId);
+      }
+    }
+
+    let borderId = 0;
+    if (st.bd && (st.bd.l || st.bd.r || st.bd.t || st.bd.b)) {
+      const bXml = `<border>${buildBorderEdgeXml('left', st.bd.l)}${buildBorderEdgeXml('right', st.bd.r)}${buildBorderEdgeXml('top', st.bd.t)}${buildBorderEdgeXml('bottom', st.bd.b)}<diagonal/></border>`;
+      const cachedBorder = borderMap.get(bXml);
+      if (cachedBorder !== undefined) {
+        borderId = cachedBorder;
+      } else {
+        borderId = bordersXml.length;
+        bordersXml.push(bXml);
+        borderMap.set(bXml, borderId);
+      }
+    }
+
+    const hAlign = st.ht === 2 ? 'center' : st.ht === 3 ? 'right' : st.ht === 1 ? 'left' : '';
+    const vAlign = st.vt === 1 ? 'top' : st.vt === 3 ? 'bottom' : 'center';
+    const wrapAttr = st.tb === 3 ? ' wrapText="1"' : '';
+    const alignXml = `<alignment${hAlign ? ` horizontal="${hAlign}"` : ''} vertical="${vAlign}"${wrapAttr}/>`;
+
+    const xfKey = `${numFmtId}|${fontId}|${fillId}|${borderId}|${alignXml}`;
+    const cachedXf = xfCache.get(xfKey);
+    if (cachedXf !== undefined) return cachedXf;
+
+    const xfId = cellXfsXml.length;
+    cellXfsXml.push(
+      `<xf numFmtId="${numFmtId}" fontId="${fontId}" fillId="${fillId}" borderId="${borderId}" xfId="0" applyNumberFormat="${numFmtId > 0 ? 1 : 0}" applyFont="1" applyFill="${fillId > 0 ? 1 : 0}" applyBorder="${borderId > 0 ? 1 : 0}" applyAlignment="1">${alignXml}</xf>`
+    );
+    xfCache.set(xfKey, xfId);
+    return xfId;
+  };
+
+  const worksheetFiles: Array<{ name: string; content: string; title: string; sheetIdx: number }> = [];
+  const extraZipFiles: Array<{ name: string; content: string | Uint8Array }> = [];
+  const drawingPartNames: string[] = [];
+  const usedImageExts = new Set<string>();
+  let nextMediaIdx = 1;
+  let nextDrawingIdx = 1;
+  let nextCfPriority = 1;
+
+  sheetIds.forEach((sid, idx) => {
+    const sheet: Partial<IWorksheetData> = snapshot.sheets?.[sid] ?? { id: sid, name: `Sheet${idx + 1}` };
+    const cells = sheet.cellData ?? {};
+    if (data) {
+      evaluateBasicSheetFormulas(cells);
+    }
+
+    // Freeze panes
+    let sheetViewsXml = '';
+    if (sheet.freeze && ((sheet.freeze.xSplit ?? 0) > 0 || (sheet.freeze.ySplit ?? 0) > 0)) {
+      const xSplit = sheet.freeze.xSplit ?? 0;
+      const ySplit = sheet.freeze.ySplit ?? 0;
+      const topLeft = cellCoordsToA1(ySplit, xSplit);
+      sheetViewsXml = `<sheetViews><sheetView workbookViewId="0"><pane${xSplit > 0 ? ` xSplit="${xSplit}"` : ''}${ySplit > 0 ? ` ySplit="${ySplit}"` : ''} topLeftCell="${topLeft}" state="frozen"/></sheetView></sheetViews>`;
+    }
+
+    const colEntries = Object.entries(sheet.columnData ?? {})
+      .map(([k, v]) => ({ col: Number(k), w: v?.w }))
+      .filter((x) => !Number.isNaN(x.col) && typeof x.w === 'number');
+    const colsXml =
+      colEntries.length > 0
+        ? `<cols>${colEntries
+            .map(
+              (c) =>
+                `<col min="${c.col + 1}" max="${c.col + 1}" width="${Math.max(4, Math.round(((c.w ?? 88) / 7.5) * 100) / 100)}" customWidth="1"/>`
+            )
+            .join('')}</cols>`
+        : '';
+
+    const rowNumbers = Object.keys(cells)
+      .map(Number)
+      .filter((n) => !Number.isNaN(n))
+      .sort((a, b) => a - b);
+
+    const rowXmlList: string[] = [];
+    for (const r of rowNumbers) {
+      const rowObj = cells[r];
+      if (!rowObj) continue;
+      const colNumbers = Object.keys(rowObj)
+        .map(Number)
+        .filter((n) => !Number.isNaN(n))
+        .sort((a, b) => a - b);
+      if (colNumbers.length === 0) continue;
+
+      const cellXmlList: string[] = [];
+      for (const c of colNumbers) {
+        const cell = rowObj[c];
+        if (!cell) continue;
+        const ref = cellCoordsToA1(r, c);
+        const st = resolveCellStyle(cell, stylesMap);
+        const sIdx = getStyleXfIndex(st);
+        const sAttr = sIdx > 0 ? ` s="${sIdx}"` : '';
+
+        const formula = cell.f && cell.f.startsWith('=') ? cell.f.slice(1) : cell.f;
+        if (formula) {
+          if (typeof cell.v === 'number' && Number.isFinite(cell.v)) {
+            cellXmlList.push(`<c r="${ref}"${sAttr}><f>${escapeXml(formula)}</f><v>${cell.v}</v></c>`);
+          } else if (typeof cell.v === 'string' && cell.v !== '') {
+            cellXmlList.push(
+              `<c r="${ref}"${sAttr} t="str"><f>${escapeXml(formula)}</f><v>${escapeXml(cell.v)}</v></c>`
+            );
+          } else {
+            cellXmlList.push(`<c r="${ref}"${sAttr}><f>${escapeXml(formula)}</f></c>`);
+          }
+          continue;
+        }
+
+        if (cell.v === undefined || cell.v === null || cell.v === '') {
+          if (sIdx > 0) {
+            cellXmlList.push(`<c r="${ref}"${sAttr}/>`);
+          }
+          continue;
+        }
+
+        if (typeof cell.v === 'number' || (cell.t === CellValueType.NUMBER && !Number.isNaN(Number(cell.v)))) {
+          cellXmlList.push(`<c r="${ref}"${sAttr}><v>${Number(cell.v)}</v></c>`);
+        } else if (typeof cell.v === 'boolean' || cell.t === CellValueType.BOOLEAN) {
+          cellXmlList.push(`<c r="${ref}"${sAttr} t="b"><v>${cell.v ? 1 : 0}</v></c>`);
+        } else {
+          const sstIdx = getSharedStringIdx(String(cell.v));
+          cellXmlList.push(`<c r="${ref}"${sAttr} t="s"><v>${sstIdx}</v></c>`);
+        }
+      }
+
+      const rh = sheet.rowData?.[r]?.h;
+      const hiddenAttr = sheet.rowData?.[r]?.hd === 1 ? ' hidden="1"' : '';
+      const htAttr = typeof rh === 'number' ? ` ht="${Math.round(rh * 0.75 * 10) / 10}" customHeight="1"` : '';
+      rowXmlList.push(`<row r="${r + 1}"${htAttr}${hiddenAttr}>${cellXmlList.join('')}</row>`);
+    }
+
+    const merges = sheet.mergeData ?? [];
+    const mergeXml =
+      merges.length > 0
+        ? `<mergeCells count="${merges.length}">${merges
+            .map(
+              (m) =>
+                `<mergeCell ref="${cellCoordsToA1(m.startRow, m.startColumn)}:${cellCoordsToA1(m.endRow, m.endColumn)}"/>`
+            )
+            .join('')}</mergeCells>`
+        : '';
+
+    // Conditional Formatting (`<conditionalFormatting>`)
+    const sheetCfRules = cfBySheet[sid] ?? [];
+    const cfBlocksXml: string[] = [];
+    for (const cfItem of sheetCfRules) {
+      const sqref = rangesToSqref(cfItem?.ranges, cfItem?.sqref);
+      if (!sqref) continue;
+      const rCfg = cfItem?.rule ?? cfItem;
+      if (!rCfg || typeof rCfg !== 'object') continue;
+      const priority = Number(cfItem?.priority) > 0 ? Number(cfItem.priority) : nextCfPriority++;
+      const stopAttr = cfItem?.stopIfTrue ? ' stopIfTrue="1"' : '';
+      const styleCandidate = (rCfg.style ?? cfItem?.style) as Partial<IStyleData> | undefined;
+
+      if (rCfg.type === 'colorScale') {
+        const rawStops: any[] = Array.isArray(rCfg.config)
+          ? rCfg.config
+          : Array.isArray(rCfg.stops)
+            ? rCfg.stops
+            : [
+                { value: { type: 'min' }, color: '#f87171' },
+                { value: { type: 'max' }, color: '#34d399' },
+              ];
+        const cfvosXml = rawStops
+          .map((s) => {
+            const vType = s?.value?.type ?? s?.type ?? 'min';
+            const vVal = s?.value?.value ?? s?.val;
+            return `<cfvo type="${escapeXml(String(vType))}"${vVal !== undefined && vVal !== null ? ` val="${escapeXml(String(vVal))}"` : ''}/>`;
+          })
+          .join('');
+        const colorsXml = rawStops
+          .map((s) => `<color rgb="${toArgbHex(s?.color) || 'FF34D399'}"/>`)
+          .join('');
+        cfBlocksXml.push(
+          `<conditionalFormatting sqref="${escapeXml(sqref)}"><cfRule type="colorScale" priority="${priority}">${`<colorScale>${cfvosXml}${colorsXml}</colorScale>`}</cfRule></conditionalFormatting>`
+        );
+      } else if (rCfg.type === 'dataBar') {
+        const dbCfg = rCfg.config ?? rCfg;
+        const minType = dbCfg?.min?.type ?? 'min';
+        const minVal = dbCfg?.min?.value ?? dbCfg?.min?.val;
+        const maxType = dbCfg?.max?.type ?? 'max';
+        const maxVal = dbCfg?.max?.value ?? dbCfg?.max?.val;
+        const barArgb = toArgbHex(dbCfg?.positiveColor ?? dbCfg?.color) || 'FF3B82F6';
+        const showValAttr =
+          dbCfg?.isShowValue === false || dbCfg?.showValue === false ? ' showValue="0"' : '';
+        cfBlocksXml.push(
+          `<conditionalFormatting sqref="${escapeXml(sqref)}"><cfRule type="dataBar" priority="${priority}"><dataBar${showValAttr}><cfvo type="${escapeXml(String(minType))}"${minVal !== undefined && minVal !== null ? ` val="${escapeXml(String(minVal))}"` : ''}/><cfvo type="${escapeXml(String(maxType))}"${maxVal !== undefined && maxVal !== null ? ` val="${escapeXml(String(maxVal))}"` : ''}/><color rgb="${barArgb}"/></dataBar></cfRule></conditionalFormatting>`
+        );
+      } else if (
+        rCfg.type === 'containsText' ||
+        (rCfg.type === 'highlightCell' &&
+          (rCfg.subType === 'text' || rCfg.operator === 'containsText'))
+      ) {
+        const textVal = String(rCfg.text ?? rCfg.value ?? '');
+        const dxfId = getDxfIndex(styleCandidate);
+        const firstCell = sqref.split(/[\s:]/)[0] || 'A1';
+        const rawFormula = rCfg.formula
+          ? String(rCfg.formula).replace(/^=/, '')
+          : `NOT(ISERROR(SEARCH("${textVal.replace(/"/g, '""')}",${firstCell})))`;
+        cfBlocksXml.push(
+          `<conditionalFormatting sqref="${escapeXml(sqref)}"><cfRule type="containsText" operator="containsText" text="${escapeXml(textVal)}"${dxfId !== undefined ? ` dxfId="${dxfId}"` : ''} priority="${priority}"${stopAttr}><formula>${escapeXml(rawFormula)}</formula></cfRule></conditionalFormatting>`
+        );
+      } else if (
+        rCfg.type === 'expression' ||
+        (rCfg.type === 'highlightCell' && rCfg.subType === 'formula')
+      ) {
+        const rawFormula = String(rCfg.formula ?? rCfg.formula1 ?? rCfg.value ?? '').replace(
+          /^=/,
+          ''
+        );
+        const dxfId = getDxfIndex(styleCandidate);
+        cfBlocksXml.push(
+          `<conditionalFormatting sqref="${escapeXml(sqref)}"><cfRule type="expression"${dxfId !== undefined ? ` dxfId="${dxfId}"` : ''} priority="${priority}"${stopAttr}><formula>${escapeXml(rawFormula)}</formula></cfRule></conditionalFormatting>`
+        );
+      } else if (rCfg.type === 'cellIs' || rCfg.type === 'highlightCell') {
+        const op = normalizeOoxmlOperator(rCfg.operator) ?? 'greaterThan';
+        const dxfId = getDxfIndex(styleCandidate);
+        const f1 = Array.isArray(rCfg.value)
+          ? rCfg.value[0]
+          : (rCfg.formula1 ?? rCfg.formula ?? rCfg.value);
+        const f2 = Array.isArray(rCfg.value) ? rCfg.value[1] : rCfg.formula2;
+        const fXml = [
+          f1 !== undefined && f1 !== null
+            ? `<formula>${escapeXml(String(f1).replace(/^=/, ''))}</formula>`
+            : '',
+          f2 !== undefined && f2 !== null
+            ? `<formula>${escapeXml(String(f2).replace(/^=/, ''))}</formula>`
+            : '',
+        ].join('');
+        cfBlocksXml.push(
+          `<conditionalFormatting sqref="${escapeXml(sqref)}"><cfRule type="cellIs" operator="${op}"${dxfId !== undefined ? ` dxfId="${dxfId}"` : ''} priority="${priority}"${stopAttr}>${fXml}</cfRule></conditionalFormatting>`
+        );
+      }
+    }
+    const conditionalFormattingXml = cfBlocksXml.join('');
+
+    // Data Validations (`<dataValidations>`)
+    const sheetDvRules = dvBySheet[sid] ?? [];
+    const dvXmlItems: string[] = [];
+    for (const rule of sheetDvRules) {
+      const sqref = rangesToSqref(rule?.ranges, rule?.sqref);
+      if (!sqref) continue;
+      const rawType = String(rule?.type ?? 'any');
+      const ooxmlType =
+        rawType === 'listMultiple'
+          ? 'list'
+          : rawType === 'any' || rawType === 'none'
+            ? ''
+            : rawType;
+      const op =
+        ooxmlType && ooxmlType !== 'list' && ooxmlType !== 'custom'
+          ? normalizeOoxmlOperator(rule?.operator) ??
+            (rule?.formula2 !== undefined && rule?.formula2 !== null ? 'between' : 'greaterThanOrEqual')
+          : undefined;
+      const errStyle = mapErrorStyleToOoxml(rule?.errorStyle);
+      const allowBlank = rule?.allowBlank === false ? 0 : 1;
+      const showInput =
+        rule?.showInputMessage === true || Boolean(rule?.promptTitle || rule?.prompt) ? 1 : 0;
+      const showError = rule?.showErrorMessage === false ? 0 : 1;
+      const errorMsg = rule?.error ?? rule?.errorMessage;
+
+      const attrs: string[] = [];
+      if (ooxmlType) attrs.push(`type="${escapeXml(ooxmlType)}"`);
+      if (op) attrs.push(`operator="${op}"`);
+      if (errStyle) attrs.push(`errorStyle="${errStyle}"`);
+      attrs.push(`allowBlank="${allowBlank}"`);
+      attrs.push(`showInputMessage="${showInput}"`);
+      attrs.push(`showErrorMessage="${showError}"`);
+      if (rule?.errorTitle) attrs.push(`errorTitle="${escapeXml(String(rule.errorTitle))}"`);
+      if (errorMsg) attrs.push(`error="${escapeXml(String(errorMsg))}"`);
+      if (rule?.promptTitle) attrs.push(`promptTitle="${escapeXml(String(rule.promptTitle))}"`);
+      if (rule?.prompt) attrs.push(`prompt="${escapeXml(String(rule.prompt))}"`);
+      attrs.push(`sqref="${escapeXml(sqref)}"`);
+
+      const formulasXml: string[] = [];
+      if (rule?.formula1 !== undefined && rule?.formula1 !== null && String(rule.formula1) !== '') {
+        const rawF1 = String(rule.formula1);
+        if (ooxmlType === 'list') {
+          if (rawF1.startsWith('=')) {
+            formulasXml.push(`<formula1>${escapeXml(rawF1.slice(1))}</formula1>`);
+          } else if (rawF1.startsWith('"') && rawF1.endsWith('"')) {
+            formulasXml.push(`<formula1>${escapeXml(rawF1)}</formula1>`);
+          } else {
+            formulasXml.push(`<formula1>${escapeXml(`"${rawF1}"`)}</formula1>`);
+          }
+        } else {
+          formulasXml.push(
+            `<formula1>${escapeXml(rawF1.startsWith('=') ? rawF1.slice(1) : rawF1)}</formula1>`
+          );
+        }
+      }
+      if (rule?.formula2 !== undefined && rule?.formula2 !== null && String(rule.formula2) !== '') {
+        const rawF2 = String(rule.formula2);
+        formulasXml.push(
+          `<formula2>${escapeXml(rawF2.startsWith('=') ? rawF2.slice(1) : rawF2)}</formula2>`
+        );
+      }
+
+      dvXmlItems.push(
+        formulasXml.length > 0
+          ? `<dataValidation ${attrs.join(' ')}>${formulasXml.join('')}</dataValidation>`
+          : `<dataValidation ${attrs.join(' ')}/>`
+      );
+    }
+    const dataValidationsXml =
+      dvXmlItems.length > 0
+        ? `<dataValidations count="${dvXmlItems.length}">${dvXmlItems.join('')}</dataValidations>`
+        : '';
+
+    // Floating Images (`SHEET_DRAWING_PLUGIN` -> `xl/drawings/drawingN.xml` + `xl/media/imageK.*`)
+    let drawingTagXml = '';
+    const rawSheetDrawings = drawingBySheet[sid];
+    const drawingDataMap = rawSheetDrawings?.data ?? rawSheetDrawings;
+    if (drawingDataMap && typeof drawingDataMap === 'object') {
+      const orderedIds: string[] = Array.isArray(rawSheetDrawings?.order)
+        ? rawSheetDrawings.order
+        : Object.keys(drawingDataMap);
+      const anchorXmlList: string[] = [];
+      const drawingRelsList: string[] = [];
+      let picSeq = 1;
+
+      for (const dId of orderedIds) {
+        const item = drawingDataMap[dId];
+        if (!item || item.chart || item.chartOptions || item.drawingType === 'chart') continue;
+        const srcUri = String(item.source ?? item.src ?? item.dataUri ?? '').trim();
+        const dataUriMatch = srcUri.match(/^data:image\/(png|jpe?g|gif|webp|bmp);base64,([\s\S]+)$/i);
+        if (!dataUriMatch) continue;
+
+        const rawMimeSub = dataUriMatch[1].toLowerCase();
+        const ext = rawMimeSub === 'jpeg' || rawMimeSub === 'jpg' ? 'jpg' : rawMimeSub;
+        const imgBytes = base64ToBytes(dataUriMatch[2]);
+        if (imgBytes.length === 0) continue;
+
+        const mediaIdx = nextMediaIdx++;
+        const rIdImg = `rIdImg${picSeq}`;
+        usedImageExts.add(ext);
+
+        extraZipFiles.push({
+          name: `xl/media/image${mediaIdx}.${ext}`,
+          content: imgBytes,
+        });
+        drawingRelsList.push(
+          `<Relationship Id="${rIdImg}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image${mediaIdx}.${ext}"/>`
+        );
+
+        const st = item.sheetTransform ?? item.docTransform ?? item;
+        const t = item.transform ?? {};
+        const fromCol =
+          typeof st?.from?.column === 'number'
+            ? st.from.column
+            : Math.max(0, Math.floor((Number(t.left) || 0) / 88));
+        const fromColOff = Math.round(
+          ((typeof st?.from?.columnOffset === 'number'
+            ? st.from.columnOffset
+            : (Number(t.left) || 0) % 88) || 0) * EMU_PER_PIXEL
+        );
+        const fromRow =
+          typeof st?.from?.row === 'number'
+            ? st.from.row
+            : Math.max(0, Math.floor((Number(t.top) || 0) / 24));
+        const fromRowOff = Math.round(
+          ((typeof st?.from?.rowOffset === 'number'
+            ? st.from.rowOffset
+            : (Number(t.top) || 0) % 24) || 0) * EMU_PER_PIXEL
+        );
+
+        const widthEmu = Math.round((Number(t.width ?? item.width) || 160) * EMU_PER_PIXEL);
+        const heightEmu = Math.round((Number(t.height ?? item.height) || 120) * EMU_PER_PIXEL);
+        const picName = escapeXml(String(item.drawingId || dId || `Picture ${picSeq}`));
+
+        const picXml = `<xdr:pic>
+      <xdr:nvPicPr>
+        <xdr:cNvPr id="${picSeq}" name="${picName}"/>
+        <xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr>
+      </xdr:nvPicPr>
+      <xdr:blipFill>
+        <a:blip r:embed="${rIdImg}"/>
+        <a:stretch><a:fillRect/></a:stretch>
+      </xdr:blipFill>
+      <xdr:spPr>
+        <a:xfrm><a:off x="0" y="0"/><a:ext cx="${widthEmu}" cy="${heightEmu}"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+      </xdr:spPr>
+    </xdr:pic>`;
+
+        const fromXml = `<xdr:from><xdr:col>${fromCol}</xdr:col><xdr:colOff>${fromColOff}</xdr:colOff><xdr:row>${fromRow}</xdr:row><xdr:rowOff>${fromRowOff}</xdr:rowOff></xdr:from>`;
+
+        if (st?.to && typeof st.to.column === 'number' && typeof st.to.row === 'number') {
+          const toCol = st.to.column;
+          const toColOff = Math.round((Number(st.to.columnOffset) || 0) * EMU_PER_PIXEL);
+          const toRow = st.to.row;
+          const toRowOff = Math.round((Number(st.to.rowOffset) || 0) * EMU_PER_PIXEL);
+          const toXml = `<xdr:to><xdr:col>${toCol}</xdr:col><xdr:colOff>${toColOff}</xdr:colOff><xdr:row>${toRow}</xdr:row><xdr:rowOff>${toRowOff}</xdr:rowOff></xdr:to>`;
+          anchorXmlList.push(
+            `<xdr:twoCellAnchor editAs="oneCell">${fromXml}${toXml}${picXml}<xdr:clientData/></xdr:twoCellAnchor>`
+          );
+        } else {
+          anchorXmlList.push(
+            `<xdr:oneCellAnchor>${fromXml}<xdr:ext cx="${widthEmu}" cy="${heightEmu}"/>${picXml}<xdr:clientData/></xdr:oneCellAnchor>`
+          );
+        }
+
+        picSeq++;
+      }
+
+      if (anchorXmlList.length > 0) {
+        const dIdx = nextDrawingIdx++;
+        const drawingPartPath = `xl/drawings/drawing${dIdx}.xml`;
+        drawingPartNames.push(drawingPartPath);
+
+        const drawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  ${anchorXmlList.join('\n  ')}
+</xdr:wsDr>`;
+
+        const drawingRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  ${drawingRelsList.join('\n  ')}
+</Relationships>`;
+
+        const sheetRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdDrawing1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${dIdx}.xml"/>
+</Relationships>`;
+
+        extraZipFiles.push({ name: drawingPartPath, content: drawingXml });
+        extraZipFiles.push({ name: `xl/drawings/_rels/drawing${dIdx}.xml.rels`, content: drawingRelsXml });
+        extraZipFiles.push({
+          name: `xl/worksheets/_rels/sheet${idx + 1}.xml.rels`,
+          content: sheetRelsXml,
+        });
+        drawingTagXml = '<drawing r:id="rIdDrawing1"/>';
+      }
+    }
+
+    const wsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  ${sheetViewsXml}
+  ${colsXml}
+  <sheetData>${rowXmlList.join('')}</sheetData>
+  ${mergeXml}
+  ${conditionalFormattingXml}
+  ${dataValidationsXml}
+  ${drawingTagXml}
+</worksheet>`;
+
+    worksheetFiles.push({
+      name: `xl/worksheets/sheet${idx + 1}.xml`,
+      content: wsXml,
+      title: sheet.name || `Sheet${idx + 1}`,
+      sheetIdx: idx + 1,
+    });
+  });
+
+  const sstXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="${sharedStrings.length}" uniqueCount="${sharedStrings.length}">
+  ${sharedStrings.map((s) => `<si><t xml:space="preserve">${escapeXml(s)}</t></si>`).join('')}
+</sst>`;
+
+  const numFmtsSectionXml =
+    numFmtsXml.length > 0 ? `<numFmts count="${numFmtsXml.length}">${numFmtsXml.join('')}</numFmts>` : '';
+  const dxfsSectionXml =
+    dxfsXml.length > 0 ? `<dxfs count="${dxfsXml.length}">${dxfsXml.join('')}</dxfs>` : '<dxfs count="0"/>';
+
+  const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  ${numFmtsSectionXml}
+  <fonts count="${fontsXml.length}">${fontsXml.join('')}</fonts>
+  <fills count="${fillsXml.length}">${fillsXml.join('')}</fills>
+  <borders count="${bordersXml.length}">${bordersXml.join('')}</borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="${cellXfsXml.length}">${cellXfsXml.join('')}</cellXfs>
+  ${dxfsSectionXml}
+</styleSheet>`;
+
+  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    ${worksheetFiles
+      .map(
+        (w) =>
+          `<sheet name="${escapeXml(w.title)}" sheetId="${w.sheetIdx}" r:id="rId${w.sheetIdx}"/>`
+      )
+      .join('')}
+  </sheets>
+</workbook>`;
+
+  const wbRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  ${worksheetFiles
+    .map(
+      (w) =>
+        `<Relationship Id="rId${w.sheetIdx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${w.sheetIdx}.xml"/>`
+    )
+    .join('')}
+  <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="rIdSst" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>
+</Relationships>`;
+
+  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+  const mediaDefaultsXml = Array.from(usedImageExts)
+    .map((ext) => {
+      const mime =
+        ext === 'jpg' || ext === 'jpeg'
+          ? 'image/jpeg'
+          : ext === 'gif'
+            ? 'image/gif'
+            : ext === 'webp'
+              ? 'image/webp'
+              : ext === 'bmp'
+                ? 'image/bmp'
+                : 'image/png';
+      return `<Default Extension="${ext}" ContentType="${mime}"/>`;
+    })
+    .join('\n  ');
+
+  const drawingOverridesXml = drawingPartNames
+    .map(
+      (dp) =>
+        `<Override PartName="/${dp}" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`
+    )
+    .join('\n  ');
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  ${mediaDefaultsXml}
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
+  ${worksheetFiles
+    .map(
+      (w) =>
+        `<Override PartName="/${w.name}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    )
+    .join('')}
+  ${drawingOverridesXml}
+</Types>`;
+
+  return packStoreZip([
+    { name: '[Content_Types].xml', content: contentTypesXml },
+    { name: '_rels/.rels', content: rootRelsXml },
+    { name: 'xl/workbook.xml', content: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', content: wbRelsXml },
+    { name: 'xl/styles.xml', content: stylesXml },
+    { name: 'xl/sharedStrings.xml', content: sstXml },
+    ...worksheetFiles.map((w) => ({ name: w.name, content: w.content })),
+    ...extraZipFiles,
+  ]);
+}
+
+async function readZipEntriesStrict(bytes: Uint8Array): Promise<{
+  textFiles: Map<string, string>;
+  binaryFiles: Map<string, Uint8Array>;
+  allEntryNames: string[];
+}> {
+  if (!bytes || bytes.length < 22) {
+    throw new XlsxImportError('INVALID_ZIP', '无效的 XLSX 文件：字节长度不足，不是合法的 ZIP 归档');
+  }
+  const textFiles = new Map<string, string>();
+  const binaryFiles = new Map<string, Uint8Array>();
+  const allEntryNames: string[] = [];
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder();
+
+  let eocdOffset = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new XlsxImportError('INVALID_ZIP', '无效的 XLSX 文件：未找到 ZIP 中央目录签名（不是标准 .xlsx 格式）');
+  }
+
+  const entryCount = view.getUint16(eocdOffset + 10, true);
+  let cdOffset = view.getUint32(eocdOffset + 16, true);
+
+  const extractRawBytes = async (
+    name: string,
+    method: number,
+    localHeaderOffset: number,
+    compSize: number
+  ): Promise<Uint8Array> => {
+    if (localHeaderOffset + 30 > bytes.length) {
+      throw new XlsxImportError('CORRUPT_ARCHIVE', `XLSX 条目偏移越界: ${name}`);
+    }
+    const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+    const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    if (dataStart + compSize > bytes.length) {
+      throw new XlsxImportError('CORRUPT_ARCHIVE', `XLSX 条目数据不完整或已损坏: ${name}`);
+    }
+    const compressed = bytes.subarray(dataStart, dataStart + compSize);
+    if (method === 0) {
+      return new Uint8Array(compressed);
+    }
+    if (method === 8) {
+      if (typeof DecompressionStream === 'undefined') {
+        throw new XlsxImportError(
+          'DECOMPRESSION_UNSUPPORTED',
+          '当前浏览器环境不支持 DecompressionStream，无法在本地解压标准压缩 XLSX，请切换为「服务端处理」导入'
+        );
+      }
+      try {
+        const ds = new DecompressionStream('deflate-raw');
+        const writer = ds.writable.getWriter();
+        await writer.write(new Uint8Array(compressed));
+        await writer.close();
+        const ab = await new Response(ds.readable).arrayBuffer();
+        return new Uint8Array(ab);
+      } catch (err: any) {
+        throw new XlsxImportError(
+          'CORRUPT_ARCHIVE',
+          `XLSX 压缩流解压失败 (${name}): ${err?.message || String(err)}`
+        );
+      }
+    }
+    throw new XlsxImportError(
+      'DECOMPRESSION_UNSUPPORTED',
+      `不支持的 ZIP 压缩算法 (method=${method})，请改用「服务端处理」导入`
+    );
+  };
+
+  for (let idx = 0; idx < entryCount && cdOffset + 46 <= bytes.length; idx++) {
+    if (view.getUint32(cdOffset, true) !== 0x02014b50) {
+      throw new XlsxImportError('CORRUPT_ARCHIVE', 'XLSX 归档中央目录损坏，无法安全解析');
+    }
+    const method = view.getUint16(cdOffset + 10, true);
+    const compSize = view.getUint32(cdOffset + 20, true);
+    const nameLen = view.getUint16(cdOffset + 28, true);
+    const extraLen = view.getUint16(cdOffset + 30, true);
+    const commentLen = view.getUint16(cdOffset + 32, true);
+    const localHeaderOffset = view.getUint32(cdOffset + 42, true);
+    const name = decoder.decode(bytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen));
+    allEntryNames.push(name);
+
+    if (name.endsWith('.xml') || name.endsWith('.rels')) {
+      const raw = await extractRawBytes(name, method, localHeaderOffset, compSize);
+      textFiles.set(name, decoder.decode(raw));
+    } else if (
+      name.startsWith('xl/media/') ||
+      /\.(png|jpe?g|gif|webp|bmp)$/i.test(name)
+    ) {
+      const raw = await extractRawBytes(name, method, localHeaderOffset, compSize);
+      binaryFiles.set(name, raw);
+    }
+
+    cdOffset += 46 + nameLen + extraLen + commentLen;
+  }
+
+  return { textFiles, binaryFiles, allEntryNames };
+}
+
+const BUILTIN_NUM_FMTS: Record<number, string> = {
+  1: '0',
+  2: '0.00',
+  3: '#,##0',
+  4: '#,##0.00',
+  9: '0%',
+  10: '0.00%',
+  14: 'yyyy-mm-dd',
+  22: 'yyyy-mm-dd hh:mm',
+  49: '@',
+};
+
+function parseStylesXmlToUniverStyles(stylesXml: string): {
+  stylesMap: Record<string, IStyleData>;
+  xfToStyleId: Map<number, string>;
+  dxfStyles: IStyleData[];
+} {
+  const stylesMap: Record<string, IStyleData> = {};
+  const xfToStyleId = new Map<number, string>();
+  const dxfStyles: IStyleData[] = [];
+  if (!stylesXml) return { stylesMap, xfToStyleId, dxfStyles };
+
+  const numFmts = new Map<number, string>(Object.entries(BUILTIN_NUM_FMTS).map(([k, v]) => [Number(k), v]));
+  for (const m of stylesXml.matchAll(/<numFmt\b[^>]*numFmtId="(\d+)"[^>]*formatCode="([^"]*)"/g)) {
+    numFmts.set(Number(m[1]), unescapeXml(m[2]));
+  }
+
+  const fonts: Array<Partial<IStyleData>> = [];
+  const fontsBlock = stylesXml.match(/<fonts\b[^>]*>([\s\S]*?)<\/fonts>/)?.[1] ?? '';
+  for (const fm of fontsBlock.matchAll(/<font\b[^>]*>([\s\S]*?)<\/font>/g)) {
+    const fXml = fm[1];
+    const st: Partial<IStyleData> = {};
+    if (/<b(?:\s|\/|>)/.test(fXml) && !/<b\s[^>]*val="(?:0|false)"/.test(fXml)) st.bl = 1;
+    if (/<i(?:\s|\/|>)/.test(fXml) && !/<i\s[^>]*val="(?:0|false)"/.test(fXml)) st.it = 1;
+    if (/<u(?:\s|\/|>)/.test(fXml) && !/<u\s[^>]*val="none"/.test(fXml)) st.ul = { s: 1 };
+    if (/<strike(?:\s|\/|>)/.test(fXml) && !/<strike\s[^>]*val="(?:0|false)"/.test(fXml)) st.st = { s: 1 };
+    const sz = fXml.match(/<sz\s[^>]*val="([0-9.]+)"/)?.[1];
+    if (sz) st.fs = Number(sz);
+    const name = fXml.match(/<name\s[^>]*val="([^"]+)"/)?.[1];
+    if (name) st.ff = unescapeXml(name);
+    const rgb = fXml.match(/<color\s[^>]*rgb="([0-9a-fA-F]{6,8})"/)?.[1];
+    if (rgb) st.cl = { rgb: `#${rgb.slice(-6)}` };
+    fonts.push(st);
+  }
+
+  const fills: Array<string | undefined> = [];
+  const fillsBlock = stylesXml.match(/<fills\b[^>]*>([\s\S]*?)<\/fills>/)?.[1] ?? '';
+  for (const flm of fillsBlock.matchAll(/<fill\b[^>]*>([\s\S]*?)<\/fill>/g)) {
+    const flXml = flm[1];
+    if (/<patternFill\s[^>]*patternType="solid"/.test(flXml)) {
+      const rgb = flXml.match(/<fgColor\s[^>]*rgb="([0-9a-fA-F]{6,8})"/)?.[1];
+      fills.push(rgb ? `#${rgb.slice(-6)}` : undefined);
+    } else {
+      fills.push(undefined);
+    }
+  }
+
+  const parseEdge = (bXml: string, tag: string): IBorderStyleData | undefined => {
+    const m = bXml.match(new RegExp(`<${tag}\\s+style="([^"]+)"(?:\\s*/>|>([\\s\\S]*?)</${tag}>)`));
+    if (!m || m[1] === 'none') return undefined;
+    const rgb = m[2]?.match(/rgb="([0-9a-fA-F]{6,8})"/)?.[1];
+    return {
+      s: mapOoxmlToBorderStyle(m[1]),
+      cl: { rgb: rgb ? `#${rgb.slice(-6)}` : '#000000' },
+    };
+  };
+
+  const borders: Array<IStyleData['bd'] | undefined> = [];
+  const bordersBlock = stylesXml.match(/<borders\b[^>]*>([\s\S]*?)<\/borders>/)?.[1] ?? '';
+  for (const bm of bordersBlock.matchAll(/<border\b[^>]*>([\s\S]*?)<\/border>/g)) {
+    const bXml = bm[1];
+    const l = parseEdge(bXml, 'left');
+    const r = parseEdge(bXml, 'right');
+    const t = parseEdge(bXml, 'top');
+    const b = parseEdge(bXml, 'bottom');
+    borders.push(l || r || t || b ? { l, r, t, b } : undefined);
+  }
+
+  const cellXfsBlock = stylesXml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/)?.[1] ?? '';
+  let xfIdx = 0;
+  for (const xfm of cellXfsBlock.matchAll(/<xf\b([^>]*?)(?:\/>|>([\s\S]*?)<\/xf>)/g)) {
+    const attrs = xfm[1];
+    const inner = xfm[2] ?? '';
+    const numFmtId = Number(attrs.match(/\bnumFmtId="(\d+)"/)?.[1] ?? 0);
+    const fontId = Number(attrs.match(/\bfontId="(\d+)"/)?.[1] ?? 0);
+    const fillId = Number(attrs.match(/\bfillId="(\d+)"/)?.[1] ?? 0);
+    const borderId = Number(attrs.match(/\bborderId="(\d+)"/)?.[1] ?? 0);
+
+    const style: IStyleData = {
+      ...(fonts[fontId] ?? {}),
+    };
+    if (fills[fillId]) {
+      style.bg = { rgb: fills[fillId]! };
+    }
+    if (borders[borderId]) {
+      style.bd = borders[borderId];
+    }
+    const pattern = numFmts.get(numFmtId);
+    if (pattern) {
+      style.n = { pattern };
+    }
+    const hAlign = inner.match(/\bhorizontal="([^"]+)"/)?.[1];
+    if (hAlign === 'center') style.ht = 2;
+    else if (hAlign === 'right') style.ht = 3;
+    else if (hAlign === 'left') style.ht = 1;
+
+    if (inner.includes('wrapText="1"') || inner.includes('wrapText="true"')) {
+      style.tb = 3;
+    }
+
+    if (xfIdx > 0 && Object.keys(style).length > 0) {
+      const sId = `s_${xfIdx}`;
+      stylesMap[sId] = style;
+      xfToStyleId.set(xfIdx, sId);
+    }
+    xfIdx++;
+  }
+
+  // Parse `<dxfs>` differential formatting styles
+  const dxfsBlock = stylesXml.match(/<dxfs\b[^>]*>([\s\S]*?)<\/dxfs>/)?.[1] ?? '';
+  for (const dm of dxfsBlock.matchAll(/<dxf\b[^>]*?(?:\/>|>([\s\S]*?)<\/dxf>)/g)) {
+    const dXml = dm[1] ?? '';
+    const dSt: IStyleData = {};
+    const fSub = dXml.match(/<font\b[^>]*>([\s\S]*?)<\/font>/)?.[1];
+    if (fSub) {
+      if (/<b(?:\s|\/|>)/.test(fSub) && !/<b\s[^>]*val="(?:0|false)"/.test(fSub)) dSt.bl = 1;
+      if (/<i(?:\s|\/|>)/.test(fSub) && !/<i\s[^>]*val="(?:0|false)"/.test(fSub)) dSt.it = 1;
+      const fRgb = fSub.match(/<color\s[^>]*rgb="([0-9a-fA-F]{6,8})"/)?.[1];
+      if (fRgb) dSt.cl = { rgb: `#${fRgb.slice(-6).toLowerCase()}` };
+    }
+    const flSub = dXml.match(/<fill\b[^>]*>([\s\S]*?)<\/fill>/)?.[1];
+    if (flSub) {
+      const bgRgb =
+        flSub.match(/<bgColor\s[^>]*rgb="([0-9a-fA-F]{6,8})"/)?.[1] ??
+        flSub.match(/<fgColor\s[^>]*rgb="([0-9a-fA-F]{6,8})"/)?.[1];
+      if (bgRgb) dSt.bg = { rgb: `#${bgRgb.slice(-6).toLowerCase()}` };
+    }
+    dxfStyles.push(dSt);
+  }
+
+  return { stylesMap, xfToStyleId, dxfStyles };
+}
+
+function parseRelsXml(relsXml: string | undefined, ownerPartPath: string): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!relsXml) return map;
+  for (const rm of relsXml.matchAll(/<Relationship\b([^>]*)\/?>/g)) {
+    const attrs = rm[1];
+    const id = attrs.match(/\bId="([^"]+)"/)?.[1];
+    const target = attrs.match(/\bTarget="([^"]+)"/)?.[1];
+    if (id && target) {
+      map.set(id, resolveZipRelativePath(ownerPartPath, target));
+    }
+  }
+  return map;
+}
+
+/**
+ * Pure-frontend `.xlsx` reader returning both `workbookData` and an explicit warning/loss report.
+ * Resolves worksheet targets via `xl/_rels/workbook.xml.rels`, supports arbitrary column counts (>100),
+ * parses `xl/styles.xml` (`<dxfs>`), `<dataValidations>`, `<conditionalFormatting>`, and floating
+ * images (`xl/drawings/drawingN.xml` + `xl/media/*`), and throws `XlsxImportError` on invalid archives!
+ */
+export async function parseXlsxBytesWithReport(
+  bytes: Uint8Array,
+  workbookName = 'Imported Workbook'
+): Promise<IXlsxImportReport> {
+  const { textFiles: files, binaryFiles, allEntryNames } = await readZipEntriesStrict(bytes);
+  const workbookXml = files.get('xl/workbook.xml');
+  if (!workbookXml) {
+    throw new XlsxImportError(
+      'MISSING_WORKBOOK_XML',
+      '无效的 XLSX 文件：压缩包内缺少 xl/workbook.xml 主工作簿部件'
+    );
+  }
+
+  const wbId = `wb-${generateRandomId(6)}`;
+
+  const sstXml = files.get('xl/sharedStrings.xml') ?? '';
+  const sharedStrings: string[] = [];
+  for (const siMatch of sstXml.matchAll(/<si[\s>]([\s\S]*?)<\/si>/g)) {
+    const texts = Array.from(siMatch[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)).map((m) =>
+      unescapeXml(m[1])
+    );
+    sharedStrings.push(texts.join(''));
+  }
+
+  // Resolve relationship ID -> worksheet target path
+  const wbRelsMap = parseRelsXml(files.get('xl/_rels/workbook.xml.rels'), 'xl/workbook.xml');
+
+  const { stylesMap, xfToStyleId, dxfStyles } = parseStylesXmlToUniverStyles(
+    files.get('xl/styles.xml') ?? ''
+  );
+
+  const sheetMetaList: Array<{ name: string; targetPath: string; index: number }> = [];
+  let sIdx = 1;
+  for (const sm of workbookXml.matchAll(/<sheet\b([^>]*)\/?>/g)) {
+    const attrs = sm[1];
+    const name = unescapeXml(attrs.match(/\bname="([^"]*)"/)?.[1] || `Sheet${sIdx}`);
+    const rId = attrs.match(/\br:id="([^"]+)"/)?.[1];
+    const targetPath = (rId && wbRelsMap.get(rId)) || `xl/worksheets/sheet${sIdx}.xml`;
+    sheetMetaList.push({ name, targetPath, index: sIdx++ });
+  }
+  if (sheetMetaList.length === 0) {
+    sheetMetaList.push({ name: 'Sheet1', targetPath: 'xl/worksheets/sheet1.xml', index: 1 });
+  }
+
+  const warnings: IXlsxImportWarning[] = [];
+  const chartPartCount = allEntryNames.filter((n) => n.startsWith('xl/charts/')).length;
+  if (chartPartCount > 0) {
+    warnings.push({
+      code: 'UNSUPPORTED_CHART',
+      count: chartPartCount,
+      message: `检测到 ${chartPartCount} 个原生 Excel 图表，浏览器导入暂不还原图表对象`,
+    });
+  }
+  const pivotPartCount = allEntryNames.filter((n) => n.startsWith('xl/pivotTables/')).length;
+  if (pivotPartCount > 0) {
+    warnings.push({
+      code: 'UNSUPPORTED_PIVOT',
+      count: pivotPartCount,
+      message: `检测到 ${pivotPartCount} 个原生数据透视表部件，浏览器导入仅保留静态结果值`,
+    });
+  }
+
+  const sheetOrder: string[] = [];
+  const sheets: Record<string, Partial<IWorksheetData>> = {};
+  const dvOutBySheet: Record<string, any[]> = {};
+  const cfOutBySheet: Record<string, any[]> = {};
+  const drawingOutBySheet: Record<string, { data: Record<string, any>; order: string[] }> = {};
+  let cfRuleSeq = 1;
+  let dvRuleSeq = 1;
+  let drawingSeq = 1;
+
+  for (const meta of sheetMetaList) {
+    const wsXml = files.get(meta.targetPath);
+    if (!wsXml) continue;
+
+    const sheetId = `sheet-${meta.index}`;
+    sheetOrder.push(sheetId);
+
+    const cellData: Record<number, Record<number, ICellData>> = {};
+    const columnData: Record<number, { w: number }> = {};
+    const rowData: Record<number, { h?: number; hd?: 0 | 1 }> = {};
+    const mergeData: IRange[] = [];
+    let maxRowSeen = 0;
+    let maxColSeen = 0;
+
+    // Column widths
+    for (const colMatch of wsXml.matchAll(/<col\b([^>]*)\/?>/g)) {
+      const attrs = colMatch[1];
+      const min = Number(attrs.match(/\bmin="(\d+)"/)?.[1] ?? 0);
+      const max = Math.min(16384, Number(attrs.match(/\bmax="(\d+)"/)?.[1] ?? min));
+      const width = Number(attrs.match(/\bwidth="([0-9.]+)"/)?.[1] ?? 0);
+      const effectiveMax = max - min > 512 ? min + 255 : max;
+      if (min > 0 && width > 0) {
+        for (let c = min - 1; c <= effectiveMax - 1; c++) {
+          columnData[c] = { w: Math.round(width * 7.5) };
+          if (c > maxColSeen && effectiveMax === max) maxColSeen = c;
+        }
+      }
+    }
+
+    // Row heights & hidden flags
+    for (const rMatch of wsXml.matchAll(/<row\b([^>]*)>/g)) {
+      const rAttrs = rMatch[1];
+      const rNum = Number(rAttrs.match(/\br="(\d+)"/)?.[1] ?? 0);
+      if (rNum <= 0) continue;
+      const rIdx = rNum - 1;
+      if (rIdx > maxRowSeen) maxRowSeen = rIdx;
+      const ht = rAttrs.match(/\bht="([0-9.]+)"/)?.[1];
+      const hidden = /\bhidden="(?:1|true)"/.test(rAttrs);
+      if (ht || hidden) {
+        rowData[rIdx] = {
+          ...(ht ? { h: Math.round((Number(ht) / 0.75) * 10) / 10 } : {}),
+          ...(hidden ? { hd: 1 } : {}),
+        };
+      }
+    }
+
+    // Cells
+    for (const cMatch of wsXml.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const attrs = cMatch[1];
+      const inner = cMatch[2] ?? '';
+      const ref = attrs.match(/\br="([A-Za-z]+\d+)"/)?.[1];
+      if (!ref) continue;
+      const coords = a1ToCellCoords(ref);
+      if (!coords) continue;
+
+      if (coords.row > maxRowSeen) maxRowSeen = coords.row;
+      if (coords.col > maxColSeen) maxColSeen = coords.col;
+
+      const tAttr = attrs.match(/\bt="([^"]*)"/)?.[1];
+      const sAttr = attrs.match(/\bs="(\d+)"/)?.[1];
+      const fText = inner.match(/<f[^>]*>([\s\S]*?)<\/f>/)?.[1];
+      const vText = inner.match(/<v[^>]*>([\s\S]*?)<\/v>/)?.[1];
+      const isBlock = inner.match(/<is[\s>]([\s\S]*?)<\/is>/)?.[1];
+
+      const cell: ICellData = {};
+      if (sAttr !== undefined) {
+        const mappedStyleId = xfToStyleId.get(Number(sAttr));
+        if (mappedStyleId) cell.s = mappedStyleId;
+      }
+      if (fText !== undefined) {
+        cell.f = `=${unescapeXml(fText)}`;
+      }
+
+      if (tAttr === 's' && vText !== undefined) {
+        cell.v = sharedStrings[Number(vText)] ?? '';
+        cell.t = CellValueType.STRING;
+      } else if (tAttr === 'inlineStr' && isBlock !== undefined) {
+        const inlineParts = Array.from(isBlock.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)).map((m) =>
+          unescapeXml(m[1])
+        );
+        cell.v = inlineParts.join('');
+        cell.t = CellValueType.STRING;
+      } else if (tAttr === 'b' && vText !== undefined) {
+        cell.v = vText === '1' ? 1 : 0;
+        cell.t = CellValueType.BOOLEAN;
+      } else if (vText !== undefined) {
+        const num = Number(vText);
+        if (!Number.isNaN(num) && tAttr !== 'str' && tAttr !== 'e') {
+          cell.v = num;
+          cell.t = CellValueType.NUMBER;
+        } else {
+          cell.v = unescapeXml(vText);
+          cell.t = CellValueType.STRING;
+        }
+      }
+
+      if (cell.v !== undefined || cell.f !== undefined || cell.s !== undefined) {
+        if (!cellData[coords.row]) cellData[coords.row] = {};
+        cellData[coords.row][coords.col] = cell;
+      }
+    }
+
+    // Merges
+    for (const mMatch of wsXml.matchAll(/<mergeCell\b[^>]*ref="([^"]+)"/g)) {
+      const parsed = parseA1Range(mMatch[1]);
+      if (parsed) {
+        mergeData.push(parsed);
+        if (parsed.endRow > maxRowSeen) maxRowSeen = parsed.endRow;
+        if (parsed.endColumn > maxColSeen) maxColSeen = parsed.endColumn;
+      }
+    }
+
+    // Freeze panes
+    let freeze: IWorksheetData['freeze'] | undefined;
+    const paneMatch = wsXml.match(/<pane\b([^>]*)\/?>/);
+    if (paneMatch && /\bstate="frozen"/.test(paneMatch[1])) {
+      const xSplit = Number(paneMatch[1].match(/\bxSplit="(\d+)"/)?.[1] ?? 0);
+      const ySplit = Number(paneMatch[1].match(/\bySplit="(\d+)"/)?.[1] ?? 0);
+      freeze = {
+        xSplit,
+        ySplit,
+        startRow: ySplit,
+        startColumn: xSplit,
+      };
+    }
+
+    // Parse `<conditionalFormatting>` rules into `SHEET_CONDITIONAL_FORMATTING_PLUGIN`
+    const parsedSheetCf: any[] = [];
+    for (const cfMatch of wsXml.matchAll(
+      /<conditionalFormatting\b([^>]*)>([\s\S]*?)<\/conditionalFormatting>/g
+    )) {
+      const cfAttrs = cfMatch[1];
+      const cfInner = cfMatch[2];
+      const sqref = unescapeXml(cfAttrs.match(/\bsqref="([^"]+)"/)?.[1] ?? '');
+      const ranges = sqrefToRanges(sqref);
+
+      for (const ruleMatch of cfInner.matchAll(/<cfRule\b([^>]*?)(?:\/>|>([\s\S]*?)<\/cfRule>)/g)) {
+        const rAttrs = ruleMatch[1];
+        const rInner = ruleMatch[2] ?? '';
+        const rType = rAttrs.match(/\btype="([^"]+)"/)?.[1] ?? 'cellIs';
+        const operator = rAttrs.match(/\boperator="([^"]+)"/)?.[1];
+        const dxfIdStr = rAttrs.match(/\bdxfId="(\d+)"/)?.[1];
+        const priorityStr = rAttrs.match(/\bpriority="(\d+)"/)?.[1];
+        const stopIfTrue = /\bstopIfTrue="(?:1|true)"/.test(rAttrs);
+        const textAttr = rAttrs.match(/\btext="([^"]*)"/)?.[1];
+
+        const style =
+          dxfIdStr !== undefined && dxfStyles[Number(dxfIdStr)]
+            ? dxfStyles[Number(dxfIdStr)]
+            : undefined;
+        const formulas = Array.from(rInner.matchAll(/<formula[^>]*>([\s\S]*?)<\/formula>/g)).map(
+          (fm) => unescapeXml(fm[1])
+        );
+
+        let rulePayload: Record<string, any>;
+        if (rType === 'colorScale') {
+          const cfvos = Array.from(rInner.matchAll(/<cfvo\b([^>]*)\/?>/g)).map((cm) => {
+            const cType = cm[1].match(/\btype="([^"]+)"/)?.[1] ?? 'min';
+            const cVal = cm[1].match(/\bval="([^"]*)"/)?.[1];
+            return {
+              type: cType,
+              ...(cVal !== undefined
+                ? { value: Number.isNaN(Number(cVal)) ? unescapeXml(cVal) : Number(cVal) }
+                : {}),
+            };
+          });
+          const colors = Array.from(
+            rInner.matchAll(/<color\b[^>]*rgb="([0-9a-fA-F]{6,8})"/g)
+          ).map((cm) => `#${cm[1].slice(-6).toLowerCase()}`);
+          const config = cfvos.map((v, i) => ({
+            index: i,
+            value: v,
+            color: colors[i] ?? '#34d399',
+          }));
+          rulePayload = { type: 'colorScale', config };
+        } else if (rType === 'dataBar') {
+          const cfvos = Array.from(rInner.matchAll(/<cfvo\b([^>]*)\/?>/g)).map((cm) => {
+            const cType = cm[1].match(/\btype="([^"]+)"/)?.[1] ?? 'min';
+            const cVal = cm[1].match(/\bval="([^"]*)"/)?.[1];
+            return {
+              type: cType,
+              ...(cVal !== undefined
+                ? { value: Number.isNaN(Number(cVal)) ? unescapeXml(cVal) : Number(cVal) }
+                : {}),
+            };
+          });
+          const barRgb = rInner.match(/<color\b[^>]*rgb="([0-9a-fA-F]{6,8})"/)?.[1];
+          const dbAttrs = rInner.match(/<dataBar\b([^>]*)>/)?.[1] ?? '';
+          const isShowValue = !/\bshowValue="(?:0|false)"/.test(dbAttrs);
+          rulePayload = {
+            type: 'dataBar',
+            config: {
+              min: cfvos[0] ?? { type: 'min' },
+              max: cfvos[1] ?? { type: 'max' },
+              positiveColor: barRgb ? `#${barRgb.slice(-6).toLowerCase()}` : '#3b82f6',
+              isShowValue,
+            },
+          };
+        } else if (rType === 'containsText') {
+          const decodedText = textAttr !== undefined ? unescapeXml(textAttr) : '';
+          rulePayload = {
+            type: 'containsText',
+            subType: 'text',
+            operator: operator || 'containsText',
+            text: decodedText,
+            value: decodedText,
+            ...(formulas[0] ? { formula: formulas[0] } : {}),
+            ...(style ? { style } : {}),
+          };
+        } else if (rType === 'expression') {
+          const exprFormula = formulas[0]
+            ? formulas[0].startsWith('=')
+              ? formulas[0]
+              : `=${formulas[0]}`
+            : '';
+          rulePayload = {
+            type: 'expression',
+            subType: 'formula',
+            formula: exprFormula,
+            value: exprFormula,
+            ...(style ? { style } : {}),
+          };
+        } else {
+          const toNumOrStr = (s: string) =>
+            s !== '' && !Number.isNaN(Number(s)) ? Number(s) : s;
+          rulePayload = {
+            type: 'cellIs',
+            subType: 'number',
+            ...(operator ? { operator } : {}),
+            ...(formulas[0] !== undefined
+              ? {
+                  formula1: formulas[0],
+                  value:
+                    formulas[1] !== undefined
+                      ? [toNumOrStr(formulas[0]), toNumOrStr(formulas[1])]
+                      : toNumOrStr(formulas[0]),
+                }
+              : {}),
+            ...(formulas[1] !== undefined ? { formula2: formulas[1] } : {}),
+            ...(style ? { style } : {}),
+          };
+        }
+
+        parsedSheetCf.push({
+          cfId: `cf_${cfRuleSeq++}`,
+          ranges,
+          sqref,
+          ...(priorityStr ? { priority: Number(priorityStr) } : {}),
+          ...(stopIfTrue ? { stopIfTrue: true } : {}),
+          rule: rulePayload,
+          ...(style ? { style } : {}),
+        });
+      }
+    }
+    if (parsedSheetCf.length > 0) {
+      cfOutBySheet[sheetId] = parsedSheetCf;
+    }
+
+    // Parse `<dataValidations>` rules into `SHEET_DATA_VALIDATION_PLUGIN`
+    const parsedSheetDv: any[] = [];
+    for (const dvMatch of wsXml.matchAll(
+      /<dataValidation\b([^>]*?)(?:\/>|>([\s\S]*?)<\/dataValidation>)/g
+    )) {
+      const dAttrs = dvMatch[1];
+      const dInner = dvMatch[2] ?? '';
+      const sqref = unescapeXml(dAttrs.match(/\bsqref="([^"]+)"/)?.[1] ?? '');
+      const ranges = sqrefToRanges(sqref);
+      const rawType = dAttrs.match(/\btype="([^"]+)"/)?.[1] ?? 'any';
+      const operator = dAttrs.match(/\boperator="([^"]+)"/)?.[1];
+      const errorStyle = dAttrs.match(/\berrorStyle="([^"]+)"/)?.[1];
+      const allowBlank = !/\ballowBlank="(?:0|false)"/.test(dAttrs);
+      const showInputMessage = /\bshowInputMessage="(?:1|true)"/.test(dAttrs);
+      const showErrorMessage = !/\bshowErrorMessage="(?:0|false)"/.test(dAttrs);
+      const errorTitle = dAttrs.match(/\berrorTitle="([^"]*)"/)?.[1];
+      const errorMsg = dAttrs.match(/\berror="([^"]*)"/)?.[1];
+      const promptTitle = dAttrs.match(/\bpromptTitle="([^"]*)"/)?.[1];
+      const promptMsg = dAttrs.match(/\bprompt="([^"]*)"/)?.[1];
+
+      const f1Raw = dInner.match(/<formula1[^>]*>([\s\S]*?)<\/formula1>/)?.[1];
+      const f2Raw = dInner.match(/<formula2[^>]*>([\s\S]*?)<\/formula2>/)?.[1];
+
+      let formula1: string | undefined;
+      if (f1Raw !== undefined) {
+        const unesc = unescapeXml(f1Raw);
+        if (rawType === 'list') {
+          formula1 =
+            unesc.startsWith('"') && unesc.endsWith('"')
+              ? unesc.slice(1, -1)
+              : unesc.startsWith('=')
+                ? unesc
+                : `=${unesc}`;
+        } else if (rawType === 'custom') {
+          formula1 = unesc.startsWith('=') ? unesc : `=${unesc}`;
+        } else {
+          formula1 = unesc;
+        }
+      }
+      const formula2 = f2Raw !== undefined ? unescapeXml(f2Raw) : undefined;
+
+      parsedSheetDv.push({
+        uid: `dv_${dvRuleSeq++}`,
+        type: rawType,
+        ...(operator ? { operator } : {}),
+        ranges,
+        sqref,
+        allowBlank,
+        ...(errorStyle ? { errorStyle } : {}),
+        showInputMessage,
+        showErrorMessage,
+        ...(errorTitle !== undefined ? { errorTitle: unescapeXml(errorTitle) } : {}),
+        ...(errorMsg !== undefined ? { error: unescapeXml(errorMsg) } : {}),
+        ...(promptTitle !== undefined ? { promptTitle: unescapeXml(promptTitle) } : {}),
+        ...(promptMsg !== undefined ? { prompt: unescapeXml(promptMsg) } : {}),
+        ...(formula1 !== undefined ? { formula1 } : {}),
+        ...(formula2 !== undefined ? { formula2 } : {}),
+      });
+    }
+    if (parsedSheetDv.length > 0) {
+      dvOutBySheet[sheetId] = parsedSheetDv;
+    }
+
+    // Parse `<drawing r:id="..."/>` -> `sheetN.xml.rels` -> `drawingN.xml` -> `xl/media/*` into `SHEET_DRAWING_PLUGIN`
+    const drawingRelId = wsXml.match(/<drawing\b[^>]*\br:id="([^"]+)"/)?.[1];
+    if (drawingRelId) {
+      const sheetRelsMap = parseRelsXml(
+        files.get(getRelsPathForPart(meta.targetPath)),
+        meta.targetPath
+      );
+      const drawingPartPath = sheetRelsMap.get(drawingRelId);
+      const drawingXml = drawingPartPath ? files.get(drawingPartPath) : undefined;
+      if (drawingPartPath && drawingXml) {
+        const drawingRelsMap = parseRelsXml(
+          files.get(getRelsPathForPart(drawingPartPath)),
+          drawingPartPath
+        );
+        const sheetDrawingMap: Record<string, any> = {};
+        const sheetDrawingOrder: string[] = [];
+
+        const parseAnchorPoint = (block: string, tag: string) => {
+          const m = block.match(
+            new RegExp(`<(?:xdr:)?${tag}\\b[^>]*>([\\s\\S]*?)</(?:xdr:)?${tag}>`)
+          );
+          if (!m) return undefined;
+          const sub = m[1];
+          const col = Number(sub.match(/<(?:xdr:)?col>(\d+)<\/(?:xdr:)?col>/)?.[1] ?? 0);
+          const colOff = Number(sub.match(/<(?:xdr:)?colOff>(-?\d+)<\/(?:xdr:)?colOff>/)?.[1] ?? 0);
+          const row = Number(sub.match(/<(?:xdr:)?row>(\d+)<\/(?:xdr:)?row>/)?.[1] ?? 0);
+          const rowOff = Number(sub.match(/<(?:xdr:)?rowOff>(-?\d+)<\/(?:xdr:)?rowOff>/)?.[1] ?? 0);
+          return {
+            column: col,
+            columnOffset: Math.round((colOff / EMU_PER_PIXEL) * 100) / 100,
+            row,
+            rowOffset: Math.round((rowOff / EMU_PER_PIXEL) * 100) / 100,
+          };
+        };
+
+        for (const anchorMatch of drawingXml.matchAll(
+          /<(?:xdr:)?(twoCellAnchor|oneCellAnchor)\b[^>]*>([\s\S]*?)<\/(?:xdr:)?\1>/g
+        )) {
+          const anchorBody = anchorMatch[2];
+          const embedId = anchorBody.match(/<(?:a:)?blip\b[^>]*\br:embed="([^"]+)"/)?.[1];
+          if (!embedId) continue;
+          const mediaPath = drawingRelsMap.get(embedId);
+          const mediaBytes = mediaPath ? binaryFiles.get(mediaPath) : undefined;
+          if (!mediaPath || !mediaBytes) continue;
+
+          const ext = mediaPath.split('.').pop()?.toLowerCase() ?? 'png';
+          const mime =
+            ext === 'jpg' || ext === 'jpeg'
+              ? 'image/jpeg'
+              : ext === 'gif'
+                ? 'image/gif'
+                : ext === 'webp'
+                  ? 'image/webp'
+                  : ext === 'bmp'
+                    ? 'image/bmp'
+                    : 'image/png';
+          const dataUri = `data:${mime};base64,${bytesToBase64(mediaBytes)}`;
+
+          const fromPt = parseAnchorPoint(anchorBody, 'from') ?? {
+            column: 0,
+            columnOffset: 0,
+            row: 0,
+            rowOffset: 0,
+          };
+          const toPt = parseAnchorPoint(anchorBody, 'to');
+          const extMatch = anchorBody.match(/<(?:xdr:|a:)?ext\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/);
+          const widthPx = extMatch
+            ? Math.round((Number(extMatch[1]) / EMU_PER_PIXEL) * 100) / 100
+            : undefined;
+          const heightPx = extMatch
+            ? Math.round((Number(extMatch[2]) / EMU_PER_PIXEL) * 100) / 100
+            : undefined;
+
+          const cNvName = anchorBody.match(/<(?:xdr:)?cNvPr\b[^>]*\bname="([^"]+)"/)?.[1];
+          const drawingId = cNvName ? unescapeXml(cNvName) : `img_${drawingSeq}`;
+          const safeKey = sheetDrawingMap[drawingId] ? `${drawingId}_${drawingSeq}` : drawingId;
+          drawingSeq++;
+
+          sheetDrawingMap[safeKey] = {
+            unitId: wbId,
+            subUnitId: sheetId,
+            drawingId: safeKey,
+            drawingType: 0,
+            imageSourceType: 'BASE64',
+            source: dataUri,
+            sheetTransform: {
+              from: fromPt,
+              ...(toPt ? { to: toPt } : {}),
+            },
+            ...(widthPx !== undefined && heightPx !== undefined
+              ? { transform: { width: widthPx, height: heightPx } }
+              : {}),
+          };
+          sheetDrawingOrder.push(safeKey);
+        }
+
+        if (sheetDrawingOrder.length > 0) {
+          drawingOutBySheet[sheetId] = {
+            data: sheetDrawingMap,
+            order: sheetDrawingOrder,
+          };
+        }
+      }
+    }
+
+    sheets[sheetId] = {
+      id: sheetId,
+      name: meta.name,
+      cellData,
+      columnData,
+      rowData,
+      mergeData,
+      ...(freeze ? { freeze } : {}),
+      rowCount: Math.max(50, maxRowSeen + 21),
+      columnCount: Math.max(26, maxColSeen + 6),
+    };
+  }
+
+  const resources: Array<{ name: string; data: string }> = [];
+  if (Object.keys(drawingOutBySheet).length > 0) {
+    resources.push({
+      name: 'SHEET_DRAWING_PLUGIN',
+      data: JSON.stringify(drawingOutBySheet),
+    });
+  }
+  if (Object.keys(cfOutBySheet).length > 0) {
+    resources.push({
+      name: 'SHEET_CONDITIONAL_FORMATTING_PLUGIN',
+      data: JSON.stringify(cfOutBySheet),
+    });
+  }
+  if (Object.keys(dvOutBySheet).length > 0) {
+    resources.push({
+      name: 'SHEET_DATA_VALIDATION_PLUGIN',
+      data: JSON.stringify(dvOutBySheet),
+    });
+  }
+
+  return {
+    workbookData: {
+      id: wbId,
+      name: workbookName,
+      appVersion: '1.6.202',
+      locale: LocaleType.ZH_CN,
+      styles: stylesMap,
+      sheetOrder,
+      sheets,
+      ...(resources.length > 0 ? { resources } : {}),
+    },
+    warnings,
+  };
+}
+
+/**
+ * Pure-frontend `.xlsx` reader returning Univer `IWorkbookData`.
+ * Throws `XlsxImportError` on invalid or non-decompressible archives (never silently skips!).
+ */
+export async function parseXlsxBytesToWorkbookData(
+  bytes: Uint8Array,
+  workbookName = 'Imported Workbook'
+): Promise<Partial<IWorkbookData>> {
+  const { workbookData } = await parseXlsxBytesWithReport(bytes, workbookName);
+  return workbookData;
+}
+
+export function exportWorksheetCsv(
+  rawSnapshot: IWorkbookData,
+  data?: Record<string, unknown>
+): string {
+  const snapshot = data ? compileWorkbookWithDataset(rawSnapshot, data) : rawSnapshot;
+  const firstSheetId = snapshot.sheetOrder?.[0] ?? Object.keys(snapshot.sheets ?? {})[0];
+  const sheet = firstSheetId ? snapshot.sheets?.[firstSheetId] : undefined;
+  const cells = sheet?.cellData ?? {};
+  if (data) {
+    evaluateBasicSheetFormulas(cells);
+  }
+
+  const rowNums = Object.keys(cells).map(Number).filter((n) => !Number.isNaN(n));
+  if (rowNums.length === 0) return '';
+  const maxR = Math.max(...rowNums);
+  let maxC = 0;
+  for (const r of rowNums) {
+    const cNums = Object.keys(cells[r] ?? {}).map(Number).filter((n) => !Number.isNaN(n));
+    if (cNums.length) maxC = Math.max(maxC, ...cNums);
+  }
+
+  const lines: string[] = [];
+  for (let r = 0; r <= maxR; r++) {
+    const cols: string[] = [];
+    for (let c = 0; c <= maxC; c++) {
+      const raw = cells[r]?.[c]?.v;
+      const str = raw == null ? '' : String(raw);
+      cols.push(
+        str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')
+          ? `"${str.replace(/"/g, '""')}"`
+          : str
+      );
+    }
+    lines.push(cols.join(','));
+  }
+  return lines.join('\r\n');
+}
+
+function renderDiagonalHeaderSvg(diag: ISheetDiagonalHeaderConfig): string {
+  const parts = diag.text.split('|').map((s) => escapeXml(s.trim()));
+  if (diag.type === 'double' || parts.length >= 3) {
+    const [leftLbl = '', midLbl = '', rightLbl = ''] = parts;
+    return `<div style="position:relative;width:100%;height:100%;min-height:36px;overflow:hidden;">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;">
+        <line x1="0" y1="0" x2="100" y2="55" stroke="#64748b" stroke-width="1.2"/>
+        <line x1="0" y1="0" x2="55" y2="100" stroke="#64748b" stroke-width="1.2"/>
+      </svg>
+      <span style="position:absolute;top:2px;right:4px;font-size:9pt;">${rightLbl}</span>
+      <span style="position:absolute;bottom:2px;right:4px;font-size:8.5pt;">${midLbl}</span>
+      <span style="position:absolute;bottom:2px;left:4px;font-size:9pt;">${leftLbl}</span>
+    </div>`;
+  }
+  const [bottomLbl = '', topLbl = ''] = parts;
+  return `<div style="position:relative;width:100%;height:100%;min-height:32px;overflow:hidden;">
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%;">
+      <line x1="0" y1="0" x2="100" y2="100" stroke="#64748b" stroke-width="1.2"/>
+    </svg>
+    <span style="position:absolute;top:2px;right:4px;font-size:9pt;">${topLbl}</span>
+    <span style="position:absolute;bottom:2px;left:4px;font-size:9pt;">${bottomLbl}</span>
+  </div>`;
+}
+
+function renderSparklineSvg(
+  spark: ISheetSparklineConfig,
+  cells: Record<number, Record<number, ICellData>>
+): string {
+  const rng = parseA1Range(spark.dataRange);
+  if (!rng) return '';
+  const vals: number[] = [];
+  for (let r = rng.startRow; r <= rng.endRow; r++) {
+    for (let c = rng.startColumn; c <= rng.endColumn; c++) {
+      const n = Number(cells[r]?.[c]?.v ?? 0);
+      vals.push(Number.isFinite(n) ? n : 0);
+    }
+  }
+  if (vals.length === 0) return '';
+  const color = spark.color || '#2563eb';
+  const negColor = spark.negativeColor || '#ef4444';
+  const min = Math.min(0, ...vals);
+  const max = Math.max(1, ...vals);
+  const span = max - min || 1;
+
+  if (spark.type === 'bar' || spark.type === 'winloss') {
+    const bw = Math.max(4, Math.floor(84 / vals.length) - 2);
+    const bars = vals
+      .map((v, i) => {
+        const x = 6 + i * (bw + 2);
+        if (spark.type === 'winloss') {
+          const y = v >= 0 ? 4 : 13;
+          return `<rect x="${x}" y="${y}" width="${bw}" height="8" rx="1" fill="${v >= 0 ? color : negColor}"/>`;
+        }
+        const h = Math.max(2, Math.round((Math.abs(v) / span) * 18));
+        const y = v >= 0 ? 20 - h : 12;
+        return `<rect x="${x}" y="${y}" width="${bw}" height="${h}" rx="1" fill="${v >= 0 ? color : negColor}"/>`;
+      })
+      .join('');
+    return `<svg viewBox="0 0 96 24" style="width:100%;height:20px;display:block;">${bars}</svg>`;
+  }
+
+  const pts = vals
+    .map((v, i) => {
+      const x = vals.length === 1 ? 48 : 6 + (i / (vals.length - 1)) * 84;
+      const y = 20 - ((v - min) / span) * 16;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+  return `<svg viewBox="0 0 96 24" style="width:100%;height:20px;display:block;">
+    <polyline fill="none" stroke="${color}" stroke-width="1.8" points="${pts}"/>
+  </svg>`;
+}
+
+export function exportSheetPrintHtml(
+  rawSnapshot: IWorkbookData,
+  options?: {
+    data?: Record<string, unknown>;
+    sheetId?: string;
+    printConfig?: Partial<ISheetPrintConfig>;
+  }
+): string {
+  const snapshot = options?.data
+    ? compileWorkbookWithDataset(rawSnapshot, options.data)
+    : rawSnapshot;
+  const targetSheetId =
+    options?.sheetId ?? snapshot.sheetOrder?.[0] ?? Object.keys(snapshot.sheets ?? {})[0];
+  const sheet = targetSheetId ? snapshot.sheets?.[targetSheetId] : undefined;
+  const stylesMap = snapshot.styles ?? {};
+  const cells = sheet?.cellData ?? {};
+  evaluateBasicSheetFormulas(cells);
+
+  const cfg: ISheetPrintConfig = {
+    paperOrientation: options?.printConfig?.paperOrientation ?? 'A4_LANDSCAPE',
+    repeatHeaderRow: options?.printConfig?.repeatHeaderRow ?? null,
+    pinFooterRow: options?.printConfig?.pinFooterRow ?? null,
+    showGridlines: options?.printConfig?.showGridlines ?? true,
+    showPageBreakLines: options?.printConfig?.showPageBreakLines ?? true,
+    multiColumnCount: options?.printConfig?.multiColumnCount ?? 1,
+    multiColumnRowsPerCol: options?.printConfig?.multiColumnRowsPerCol ?? 25,
+    wordFormStyle: options?.printConfig?.wordFormStyle ?? false,
+    headerTitle: options?.printConfig?.headerTitle ?? '',
+    showPageFooter: options?.printConfig?.showPageFooter ?? true,
+    startPageNumber: options?.printConfig?.startPageNumber ?? 1,
+    watermarkText: options?.printConfig?.watermarkText ?? '',
+    overlayBackgroundUrl: options?.printConfig?.overlayBackgroundUrl ?? '',
+    excludeBackgroundOnPrint: options?.printConfig?.excludeBackgroundOnPrint ?? true,
+    trimBlank: options?.printConfig?.trimBlank ?? true,
+  };
+
+  const rowNums = Object.keys(cells)
+    .map(Number)
+    .filter((n) => !Number.isNaN(n));
+  let maxR = rowNums.length > 0 ? Math.max(...rowNums) : 0;
+  let maxC = 0;
+  for (const r of rowNums) {
+    const cNums = Object.keys(cells[r] ?? {})
+      .map(Number)
+      .filter((n) => !Number.isNaN(n));
+    if (cNums.length) maxC = Math.max(maxC, ...cNums);
+  }
+  for (const m of sheet?.mergeData ?? []) {
+    maxC = Math.max(maxC, m.endColumn);
+  }
+
+  if (cfg.trimBlank) {
+    while (maxR > 0) {
+      const hasContent = Object.values(cells[maxR] ?? {}).some(
+        (c) => c?.v != null && String(c.v).trim() !== ''
+      );
+      if (hasContent) break;
+      maxR--;
+    }
+  }
+
+  const mergeMaster = new Map<string, { rowSpan: number; colSpan: number }>();
+  const coveredCells = new Set<string>();
+  for (const m of sheet?.mergeData ?? []) {
+    const rowSpan = m.endRow - m.startRow + 1;
+    const colSpan = m.endColumn - m.startColumn + 1;
+    mergeMaster.set(`${m.startRow}_${m.startColumn}`, { rowSpan, colSpan });
+    for (let rr = m.startRow; rr <= m.endRow; rr++) {
+      for (let cc = m.startColumn; cc <= m.endColumn; cc++) {
+        if (rr !== m.startRow || cc !== m.startColumn) {
+          coveredCells.add(`${rr}_${cc}`);
+        }
+      }
+    }
+  }
+
+  const renderRowHtml = (r: number, isHeaderTag = false): string => {
+    if (sheet?.rowData?.[r]?.hd === 1) return '';
+    const tag = isHeaderTag ? 'th' : 'td';
+    const tds: string[] = [];
+    const rh = sheet?.rowData?.[r]?.h ?? 26;
+
+    for (let c = 0; c <= maxC; c++) {
+      const key = `${r}_${c}`;
+      if (coveredCells.has(key)) continue;
+
+      const span = mergeMaster.get(key);
+      const cell = cells[r]?.[c];
+      const st = resolveCellStyle(cell, stylesMap);
+      const meta = getCellYudaoMeta(cell);
+
+      const css: string[] = [`height:${rh}px`, meta?.diagonal ? 'padding:0' : 'padding:4px 8px'];
+      if (st?.bg?.rgb && !cfg.wordFormStyle) css.push(`background:${st.bg.rgb}`);
+      if (st?.cl?.rgb) css.push(`color:${st.cl.rgb}`);
+      if (st?.bl === 1) css.push('font-weight:700');
+      if (st?.it === 1) css.push('font-style:italic');
+      if (st?.fs) css.push(`font-size:${st.fs}pt`);
+      if (st?.ht === 2) css.push('text-align:center');
+      else if (st?.ht === 3 || typeof cell?.v === 'number') css.push('text-align:right');
+      else css.push('text-align:left');
+
+      const hasExplicitBorder = Boolean(st?.bd?.t || st?.bd?.b || st?.bd?.l || st?.bd?.r);
+      if (cfg.wordFormStyle) {
+        if (meta?.fillConfig?.editable) {
+          css.push('border-bottom:1px solid #334155');
+        }
+      } else if (hasExplicitBorder) {
+        css.push('border:1px solid #64748b');
+      } else if (cfg.showGridlines) {
+        css.push('border:1px solid #e2e8f0');
+      }
+
+      const spanAttrs = [
+        span && span.rowSpan > 1 ? `rowspan="${span.rowSpan}"` : '',
+        span && span.colSpan > 1 ? `colspan="${span.colSpan}"` : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      let innerHtml: string;
+      if (meta?.diagonal) {
+        innerHtml = renderDiagonalHeaderSvg(meta.diagonal);
+      } else if (meta?.sparkline) {
+        innerHtml = renderSparklineSvg(meta.sparkline, cells);
+      } else if (meta?.renderType === 'cnMoney' && cell?.v != null) {
+        innerHtml = escapeXml(formatCnMoney(cell.v as number | string));
+      } else {
+        innerHtml =
+          cell?.v === undefined || cell?.v === null
+            ? '&nbsp;'
+            : typeof cell.v === 'number'
+              ? cell.v.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+              : escapeXml(String(cell.v));
+      }
+
+      tds.push(`<${tag} ${spanAttrs} style="${css.join(';')}">${innerHtml}</${tag}>`);
+    }
+
+    return `<tr>${tds.join('')}</tr>`;
+  };
+
+  const repeatIdx =
+    cfg.repeatHeaderRow != null && cfg.repeatHeaderRow >= 1 ? cfg.repeatHeaderRow - 1 : -1;
+  const footerIdx =
+    cfg.pinFooterRow != null && cfg.pinFooterRow >= 1 ? cfg.pinFooterRow - 1 : -1;
+
+  const theadRows: string[] = [];
+  const tbodyRows: string[] = [];
+  const tfootRows: string[] = [];
+  for (let r = 0; r <= maxR; r++) {
+    if (repeatIdx >= 0 && r <= repeatIdx) {
+      theadRows.push(renderRowHtml(r, true));
+    } else if (footerIdx >= 0 && r >= footerIdx) {
+      tfootRows.push(renderRowHtml(r, false));
+    } else {
+      tbodyRows.push(renderRowHtml(r, false));
+    }
+  }
+
+  const colGroupHtml = Array.from({ length: maxC + 1 })
+    .map((_, c) => {
+      const w = sheet?.columnData?.[c]?.w ?? 100;
+      return `<col style="width:${w}px"/>`;
+    })
+    .join('');
+
+  const splitCols = cfg.multiColumnCount && cfg.multiColumnCount > 1 ? cfg.multiColumnCount : 1;
+  const rowsPerSplitCol = Math.max(1, cfg.multiColumnRowsPerCol ?? 25);
+  const tableHtml =
+    splitCols > 1
+      ? (() => {
+          const chunks: string[][] = [];
+          for (let i = 0; i < tbodyRows.length; i += rowsPerSplitCol) {
+            chunks.push(tbodyRows.slice(i, i + rowsPerSplitCol));
+          }
+          const subTables = (chunks.length > 0 ? chunks : [[]])
+            .map(
+              (chunk) => `<table>
+        <colgroup>${colGroupHtml}</colgroup>
+        ${theadRows.length ? `<thead>${theadRows.join('\n')}</thead>` : ''}
+        <tbody>${chunk.join('\n')}</tbody>
+      </table>`
+            )
+            .join('\n');
+          return `<div class="yudao-multicol-grid" style="display:grid;grid-template-columns:repeat(${splitCols},1fr);gap:14px;align-items:start;">${subTables}</div>
+      ${tfootRows.length ? `<table style="margin-top:8px;"><colgroup>${colGroupHtml}</colgroup><tfoot>${tfootRows.join('\n')}</tfoot></table>` : ''}`;
+        })()
+      : `<table>
+      <colgroup>${colGroupHtml}</colgroup>
+      ${theadRows.length ? `<thead>${theadRows.join('\n')}</thead>` : ''}
+      <tbody>${tbodyRows.join('\n')}</tbody>
+      ${tfootRows.length ? `<tfoot>${tfootRows.join('\n')}</tfoot>` : ''}
+    </table>`;
+
+  let pageSizeCss = 'A4 portrait';
+  let paperMaxW = 740;
+  let paperLabel = 'A4 纵向';
+  if (cfg.paperOrientation === 'A4_LANDSCAPE') {
+    pageSizeCss = 'A4 landscape';
+    paperMaxW = 1040;
+    paperLabel = 'A4 横向';
+  } else if (cfg.paperOrientation === 'A3_LANDSCAPE') {
+    pageSizeCss = 'A3 landscape';
+    paperMaxW = 1420;
+    paperLabel = 'A3 横向';
+  } else if (cfg.paperOrientation === 'INVOICE_240_140') {
+    pageSizeCss = '240mm 140mm';
+    paperMaxW = 880;
+    paperLabel = '240×140mm 二等分针式票据';
+  } else if (cfg.paperOrientation === 'INVOICE_240_93') {
+    pageSizeCss = '240mm 93mm';
+    paperMaxW = 880;
+    paperLabel = '240×93mm 三等分针式票据';
+  }
+
+  const watermarkHtml = cfg.watermarkText
+    ? `<div class="yudao-watermark">${Array.from({ length: 12 })
+        .map(() => `<span>${escapeXml(cfg.watermarkText!)}</span>`)
+        .join('')}</div>`
+    : '';
+
+  const overlayHtml = cfg.overlayBackgroundUrl
+    ? `<img class="yudao-overlay-bg ${cfg.excludeBackgroundOnPrint ? 'strip-on-print' : ''}" src="${escapeXml(cfg.overlayBackgroundUrl)}" alt="overlay"/>`
+    : '';
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeXml(snapshot.name || 'Spreadsheet Report')}</title>
+  <style>
+    @page { size: ${pageSizeCss}; margin: ${cfg.overlayBackgroundUrl && cfg.excludeBackgroundOnPrint ? '0mm' : '10mm'}; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      color: #0f172a;
+      background: #ffffff;
+    }
+    .sheet-paper { position: relative; max-width: ${paperMaxW}px; margin: 0 auto; overflow: hidden; }
+    .yudao-overlay-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0.35; pointer-events: none; z-index: 0; }
+    @media print {
+      body { padding: 0; }
+      .yudao-overlay-bg.strip-on-print { display: none !important; }
+    }
+    .yudao-watermark {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 9;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 60px;
+      padding: 40px;
+      opacity: 0.11;
+    }
+    .yudao-watermark span {
+      transform: rotate(-28deg);
+      font-size: 20px;
+      font-weight: 700;
+      color: #334155;
+      white-space: nowrap;
+      user-select: none;
+    }
+    .print-header { position: relative; z-index: 1; display: flex; justify-content: space-between; font-size: 11px; color: #64748b; margin-bottom: 8px; }
+    table { position: relative; z-index: 1; width: 100%; border-collapse: collapse; font-size: 10pt; table-layout: fixed; }
+    thead { display: table-header-group; }
+    tfoot { display: table-footer-group; }
+    tr { page-break-inside: avoid; }
+    .print-footer { position: relative; z-index: 1; margin-top: 12px; display: flex; justify-content: space-between; font-size: 11px; color: #64748b; }
+  </style>
+</head>
+<body>
+  ${watermarkHtml}
+  <div class="sheet-paper">
+    ${overlayHtml}
+    ${cfg.headerTitle ? `<div class="print-header"><span>${escapeXml(cfg.headerTitle)}</span><span>工作表：${escapeXml(sheet?.name || 'Sheet1')}</span></div>` : ''}
+    ${tableHtml}
+    ${cfg.showPageFooter ? `<div class="print-footer"><span>规格：${paperLabel}${splitCols > 1 ? ` · ${splitCols}栏折行排版` : ''}${cfg.excludeBackgroundOnPrint && cfg.overlayBackgroundUrl ? '（物理套打：打印自动剥离底图）' : ''}</span><span>起始页码：第 ${cfg.startPageNumber} 页</span></div>` : ''}
+  </div>
+</body>
+</html>`;
+}

@@ -1,0 +1,798 @@
+import {
+  ICommandService,
+  IUniverInstanceService,
+  UniverInstanceType,
+  type Workbook,
+} from '@univerjs/core';
+import { useDependency, useObservable } from '@univerjs/ui';
+import {
+  ApplyImportedSheetDataCommand,
+  compileWorkbookWithDataset,
+  exportSheetPrintHtml,
+  FillSheetDatasetCommand,
+  inspectWorkbookExportCapabilities,
+  ISheetIoService,
+  type ISheetPrintConfig,
+  ISheetTemplateService,
+  paginateWorkbookSnapshot,
+} from '@yudao/univer-sheets';
+import React, { useEffect, useRef, useState } from 'react';
+import { ISheetsUIFeatureService } from '../../services/sheets-ui-feature.service';
+
+export const SheetPreviewAndIoModal: React.FC = () => {
+  const instanceService = useDependency(IUniverInstanceService);
+  const commandService = useDependency(ICommandService);
+  const ioService = useDependency(ISheetIoService);
+  const templateService = useDependency(ISheetTemplateService);
+  const featureService = useDependency(ISheetsUIFeatureService);
+
+  const open = useObservable(featureService.modalOpen$, featureService.isModalOpen());
+  const tab = useObservable(featureService.modalTab$, featureService.getModalTab());
+  const features = useObservable(featureService.features$, featureService.getFeatures());
+  const ioAdapter = useObservable(ioService.adapter$, ioService.getAdapter());
+
+  const workbook = useObservable(
+    () => instanceService.getCurrentTypeOfUnit$<Workbook>(UniverInstanceType.UNIVER_SHEET),
+    instanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET),
+    false,
+    [instanceService]
+  );
+
+  const [datasetText, setDatasetText] = useState('{}');
+  const [previewHtml, setPreviewHtml] = useState('');
+  const [jsonText, setJsonText] = useState('');
+  const [statusTip, setStatusTip] = useState('');
+  const [ioTarget, setIoTarget] = useState<'browser' | 'server'>('browser');
+  const [skipDatasetOnExport, setSkipDatasetOnExport] = useState(false);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [paginationEnabled, setPaginationEnabled] = useState(false);
+  const [pageIndex, setPageIndex] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [pageSummary, setPageSummary] = useState<{ totalRows: number; totalPages: number }>({
+    totalRows: 0,
+    totalPages: 1,
+  });
+  const [printCfg, setPrintCfg] = useState<ISheetPrintConfig>({
+    paperOrientation: 'A4_LANDSCAPE',
+    repeatHeaderRow: 5,
+    pinFooterRow: null,
+    showGridlines: true,
+    wordFormStyle: false,
+    headerTitle: '企业采购与库存结算报表',
+    showPageFooter: true,
+    startPageNumber: 1,
+    watermarkText: '',
+    overlayBackgroundUrl: '',
+    excludeBackgroundOnPrint: true,
+    trimBlank: true,
+  });
+
+  const printIframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  const renderPreviewSnapshotHtml = (
+    snap: ReturnType<Workbook['save']>,
+    dataObj: Record<string, unknown> | undefined,
+    cfg: ISheetPrintConfig,
+    enablePaging: boolean,
+    targetPage: number,
+    targetPageSize: number
+  ) => {
+    const activeSheetId = workbook?.getActiveSheet()?.getSheetId();
+    const compiled = dataObj ? compileWorkbookWithDataset(snap, dataObj) : snap;
+    if (enablePaging) {
+      const headerRows = cfg.repeatHeaderRow != null && cfg.repeatHeaderRow > 0 ? cfg.repeatHeaderRow : 1;
+      const paged = paginateWorkbookSnapshot(compiled, {
+        page: targetPage,
+        pageSize: targetPageSize,
+        headerRows,
+        sheetId: activeSheetId,
+      });
+      setPageSummary({ totalRows: paged.totalDataRows, totalPages: paged.totalPages });
+      if (paged.currentPage !== targetPage) {
+        setPageIndex(paged.currentPage);
+      }
+      return exportSheetPrintHtml(paged.snapshot, {
+        sheetId: activeSheetId,
+        printConfig: cfg,
+      });
+    }
+    return exportSheetPrintHtml(compiled, {
+      sheetId: activeSheetId,
+      printConfig: cfg,
+    });
+  };
+
+  useEffect(() => {
+    if (!open || !workbook) return;
+    const snap = workbook.save();
+    const meta = templateService.getTemplateMetadata(workbook.getUnitId());
+    const initialData = meta.sampleData ?? {};
+    const mergedPrintCfg: ISheetPrintConfig = {
+      paperOrientation: meta.printConfig?.paperOrientation ?? 'A4_LANDSCAPE',
+      repeatHeaderRow: meta.printConfig?.repeatHeaderRow ?? 5,
+      pinFooterRow: meta.printConfig?.pinFooterRow ?? null,
+      showGridlines: meta.printConfig?.showGridlines ?? true,
+      wordFormStyle: meta.printConfig?.wordFormStyle ?? false,
+      headerTitle: meta.printConfig?.headerTitle ?? `${snap.name || '报表'} · 打印输出`,
+      showPageFooter: meta.printConfig?.showPageFooter ?? true,
+      startPageNumber: meta.printConfig?.startPageNumber ?? 1,
+      watermarkText: meta.printConfig?.watermarkText ?? '',
+      overlayBackgroundUrl: meta.printConfig?.overlayBackgroundUrl ?? '',
+      excludeBackgroundOnPrint: meta.printConfig?.excludeBackgroundOnPrint ?? true,
+      trimBlank: meta.printConfig?.trimBlank ?? true,
+    };
+
+    setPrintCfg(mergedPrintCfg);
+    setDatasetText(JSON.stringify(initialData, null, 2));
+    setPreviewHtml(
+      renderPreviewSnapshotHtml(
+        snap,
+        features.datasetBinding ? initialData : undefined,
+        mergedPrintCfg,
+        paginationEnabled,
+        pageIndex,
+        pageSize
+      )
+    );
+    setJsonText(JSON.stringify(snap, null, 2));
+    setIoTarget(ioService.getIoCapabilities().recommendedDefaultTarget);
+    setImportWarnings([]);
+    setStatusTip('');
+  }, [open, workbook, features.datasetBinding, templateService, ioService, ioAdapter]);
+
+  if (!open || !workbook) return null;
+
+  const ioCaps = ioService.getIoCapabilities();
+  const isCustomBackendAdapter = Boolean(
+    ioAdapter.exportSheet || ioAdapter.importSheet || ioAdapter.onSave
+  );
+  const exportCapReport = inspectWorkbookExportCapabilities(workbook.save());
+  const snapSizeKb = (exportCapReport.snapshotByteSize / 1024).toFixed(1);
+
+  const rebuildPreview = (
+    nextCfg?: ISheetPrintConfig,
+    nextPaging?: { enabled: boolean; page: number; pageSize: number }
+  ) => {
+    try {
+      const parsedData = features.datasetBinding ? JSON.parse(datasetText) : undefined;
+      const effectiveCfg = nextCfg ?? printCfg;
+      const effPaging = nextPaging ?? {
+        enabled: paginationEnabled,
+        page: pageIndex,
+        pageSize,
+      };
+      templateService.patchPrintConfig(workbook.getUnitId(), effectiveCfg);
+      setPreviewHtml(
+        renderPreviewSnapshotHtml(
+          workbook.save(),
+          parsedData,
+          effectiveCfg,
+          effPaging.enabled,
+          effPaging.page,
+          effPaging.pageSize
+        )
+      );
+      setStatusTip('已刷新报表预览！');
+    } catch (err: any) {
+      setStatusTip(`JSON 解析失败: ${err?.message || String(err)}`);
+    }
+  };
+
+  const handleApplyToSheet = () => {
+    try {
+      const parsed = JSON.parse(datasetText);
+      commandService.syncExecuteCommand(FillSheetDatasetCommand.id, {
+        unitId: workbook.getUnitId(),
+        data: parsed,
+      });
+      setStatusTip('已将数据集展开写入当前工作表（自动扩充浮动图表区间，支持 Ctrl+Z 撤销）！');
+      setPreviewHtml(
+        renderPreviewSnapshotHtml(
+          workbook.save(),
+          undefined,
+          printCfg,
+          paginationEnabled,
+          pageIndex,
+          pageSize
+        )
+      );
+    } catch (err: any) {
+      setStatusTip(`填充失败: ${err?.message || String(err)}`);
+    }
+  };
+
+  const handleDownload = async (format: 'xlsx' | 'csv' | 'pdf') => {
+    try {
+      const parsedData =
+        features.datasetBinding && !skipDatasetOnExport ? JSON.parse(datasetText) : undefined;
+      const bytes = await ioService.exportSheet({
+        unitId: workbook.getUnitId(),
+        snapshot: workbook.save(),
+        format,
+        data: parsedData,
+        printConfig: printCfg,
+        target: ioTarget,
+      });
+      const mime =
+        format === 'xlsx'
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : format === 'pdf'
+            ? 'application/pdf'
+            : 'text/csv;charset=utf-8';
+      const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${workbook.name || 'workbook'}.${format}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const channelLabel =
+        ioTarget === 'server' ? `🖥 服务端 (${ioAdapter.name})` : '🌐 浏览器本地引擎';
+      setStatusTip(`已通过 ${channelLabel} 导出 .${format} 文件！`);
+    } catch (err: any) {
+      const hint =
+        err?.suggestedFallback === 'server'
+          ? '（未自动静默降级，可切换为「🖥 服务端处理」重试）'
+          : '';
+      setStatusTip(`导出失败: ${err?.message || String(err)}${hint}`);
+    }
+  };
+
+  const handleImportBySelectedTarget = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.xlsx,.csv,.json';
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      setImportWarnings([]);
+      try {
+        const outcome = await ioService.importSheetWithReport(file, {
+          unitId: workbook.getUnitId(),
+          target: ioTarget,
+        });
+        const imported = outcome.workbookData;
+        const firstId = imported.sheetOrder?.[0] ?? Object.keys(imported.sheets ?? {})[0];
+        const firstSheet = firstId ? imported.sheets?.[firstId] : undefined;
+        if (firstSheet) {
+          commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
+            unitId: workbook.getUnitId(),
+            worksheetData: firstSheet,
+            styles: imported.styles,
+          });
+        }
+        setImportWarnings(outcome.warnings.map((w) => w.message));
+        setJsonText(JSON.stringify(workbook.save(), null, 2));
+        setPreviewHtml(
+          renderPreviewSnapshotHtml(
+            workbook.save(),
+            undefined,
+            printCfg,
+            paginationEnabled,
+            pageIndex,
+            pageSize
+          )
+        );
+        setStatusTip(
+          `已通过 ${outcome.executedBy === 'server' ? '🖥 服务端处理' : '🌐 浏览器处理'} 导入「${file.name}」（未落库，点保存生效）！`
+        );
+      } catch (err: any) {
+        const hint =
+          err?.suggestedFallback === 'server'
+            ? '（未静默降级，建议改选「🖥 服务端处理」重试）'
+            : '';
+        setStatusTip(`导入失败: ${err?.message || String(err)}${hint}`);
+      }
+    };
+    input.click();
+  };
+
+  const handleSaveToHost = async () => {
+    try {
+      const ok = await ioService.saveToHost({
+        unitId: workbook.getUnitId(),
+        snapshot: workbook.save(),
+      });
+      setStatusTip(
+        ok
+          ? `已通过后端保存钩子 (${ioAdapter.name || 'custom'}) 持久化报表模板！`
+          : '当前未配置 onSave 宿主保存钩子'
+      );
+    } catch (err: any) {
+      setStatusTip(`保存失败: ${err?.message || String(err)}`);
+    }
+  };
+
+  const handleBrowserPrint = () => {
+    const win = printIframeRef.current?.contentWindow;
+    if (win) {
+      win.focus();
+      win.print();
+      ioService.notifyAfterPrint(workbook.getUnitId());
+      setStatusTip('已唤起浏览器矢量打印并触发 onAfterPrint 打印完成回调！');
+    }
+  };
+
+  return (
+    <div className="yudao-sheet-modal-backdrop" onClick={() => featureService.closeModal()}>
+      <div className="yudao-sheet-modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="yudao-sheet-modal-header">
+          <div className="yudao-sheet-modal-tabs">
+            <button
+              type="button"
+              className={`yudao-sheet-modal-tab ${tab === 'export' ? 'is-active' : ''}`}
+              onClick={() => featureService.setModalTab('export')}
+            >
+              📊 动态展开预览 & 导出 Excel (.xlsx)
+            </button>
+            {features.printTemplate && (
+              <button
+                type="button"
+                className={`yudao-sheet-modal-tab ${tab === 'print' ? 'is-active' : ''}`}
+                onClick={() => featureService.setModalTab('print')}
+              >
+                🖨 票据套打 · 水印 · 分页打印预览
+              </button>
+            )}
+            <button
+              type="button"
+              className={`yudao-sheet-modal-tab ${tab === 'json' ? 'is-active' : ''}`}
+              onClick={() => featureService.setModalTab('json')}
+            >
+              {`{ } Univer IWorkbookData 契约`}
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span
+              style={{
+                fontSize: 11,
+                padding: '3px 8px',
+                borderRadius: 999,
+                background: isCustomBackendAdapter ? '#ecfdf5' : '#f1f5f9',
+                color: isCustomBackendAdapter ? '#047857' : '#475569',
+                border: `1px solid ${isCustomBackendAdapter ? '#6ee7b7' : '#cbd5e1'}`,
+                fontWeight: 600,
+              }}
+            >
+              IO 管道: {ioAdapter.name || 'frontend-default'}
+            </span>
+            <button
+              type="button"
+              className="yudao-sheet-btn"
+              onClick={() => featureService.closeModal()}
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+
+        {tab === 'export' || tab === 'print' ? (
+          <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+            <div
+              style={{
+                width: tab === 'export' && features.datasetBinding ? 330 : 295,
+                borderRight: '1px solid #e2e8f0',
+                padding: 14,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                background: '#f8fafc',
+                overflowY: 'auto',
+              }}
+            >
+              {tab === 'export' ? (
+                features.datasetBinding ? (
+                  <>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a' }}>
+                      测试数据集 JSON（支持纵向列表、横向交叉列、自动补空行与公式重写）
+                    </div>
+                    <textarea
+                      className="yudao-sheet-code-area"
+                      value={datasetText}
+                      onChange={(e) => setDatasetText(e.target.value)}
+                    />
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button type="button" className="yudao-sheet-btn" onClick={() => rebuildPreview()}>
+                        ↻ 刷新右侧预览
+                      </button>
+                      <button type="button" className="yudao-sheet-btn" onClick={handleApplyToSheet}>
+                        ⚡ 展开写入主表
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ fontSize: 12, color: '#64748b', lineHeight: 1.6 }}>
+                    当前处于纯净电子表格模式。内置零外部依赖的 OOXML 与矢量 PDF 引擎，可直接导出保留公式、合并单元格、字体颜色与边框的标准{' '}
+                    <code>.xlsx</code> 与 <code>.pdf</code> 文件。
+                  </div>
+                )
+              ) : (
+                <>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a' }}>
+                    打印纸张、物理套打与水印配置
+                  </div>
+                  <label className="yudao-sheet-field-row">
+                    <span>纸张与针式票据规格</span>
+                    <select
+                      value={printCfg.paperOrientation}
+                      onChange={(e) => {
+                        const next = {
+                          ...printCfg,
+                          paperOrientation: e.target.value as ISheetPrintConfig['paperOrientation'],
+                        };
+                        setPrintCfg(next);
+                        rebuildPreview(next);
+                      }}
+                    >
+                      <option value="A4_LANDSCAPE">A4 横向 (297 × 210 mm)</option>
+                      <option value="A4_PORTRAIT">A4 纵向 (210 × 297 mm)</option>
+                      <option value="A3_LANDSCAPE">A3 横向 (420 × 297 mm)</option>
+                      <option value="INVOICE_240_140">240 × 140 mm 二等分针式票据</option>
+                      <option value="INVOICE_240_93">240 × 93 mm 三等分针式票据</option>
+                    </select>
+                  </label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                    <label className="yudao-sheet-field-row">
+                      <span>重复表头行 (thead)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={20}
+                        value={printCfg.repeatHeaderRow ?? 0}
+                        onChange={(e) => {
+                          const n = Number(e.target.value);
+                          const next = { ...printCfg, repeatHeaderRow: n > 0 ? n : null };
+                          setPrintCfg(next);
+                          rebuildPreview(next);
+                        }}
+                      />
+                    </label>
+                    <label className="yudao-sheet-field-row">
+                      <span>起始页码偏移</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={99}
+                        value={printCfg.startPageNumber ?? 1}
+                        onChange={(e) => {
+                          const next = {
+                            ...printCfg,
+                            startPageNumber: Math.max(1, Number(e.target.value) || 1),
+                          };
+                          setPrintCfg(next);
+                          rebuildPreview(next);
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <label className="yudao-sheet-field-row">
+                    <span>打印页眉标题</span>
+                    <input
+                      type="text"
+                      value={printCfg.headerTitle}
+                      onChange={(e) => {
+                        const next = { ...printCfg, headerTitle: e.target.value };
+                        setPrintCfg(next);
+                        rebuildPreview(next);
+                      }}
+                    />
+                  </label>
+                  <label className="yudao-sheet-field-row">
+                    <span>斜向防伪平铺水印文字</span>
+                    <input
+                      type="text"
+                      placeholder="如：芋道报表 · 严禁外传"
+                      value={printCfg.watermarkText ?? ''}
+                      onChange={(e) => {
+                        const next = { ...printCfg, watermarkText: e.target.value };
+                        setPrintCfg(next);
+                        rebuildPreview(next);
+                      }}
+                    />
+                  </label>
+                  <label className="yudao-sheet-field-row">
+                    <span>物理套打校准底图 URL（可选）</span>
+                    <input
+                      type="text"
+                      placeholder="输入预印发票/证书扫描件图片 URL"
+                      value={printCfg.overlayBackgroundUrl ?? ''}
+                      onChange={(e) => {
+                        const next = { ...printCfg, overlayBackgroundUrl: e.target.value };
+                        setPrintCfg(next);
+                        rebuildPreview(next);
+                      }}
+                    />
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={printCfg.excludeBackgroundOnPrint ?? true}
+                      onChange={(e) => {
+                        const next = { ...printCfg, excludeBackgroundOnPrint: e.target.checked };
+                        setPrintCfg(next);
+                        rebuildPreview(next);
+                      }}
+                    />
+                    <span>套打模式：仅预览参考底图，打印自动剥离底图</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={printCfg.showGridlines}
+                      onChange={(e) => {
+                        const next = { ...printCfg, showGridlines: e.target.checked };
+                        setPrintCfg(next);
+                        rebuildPreview(next);
+                      }}
+                    />
+                    <span>显示空白单元格辅助网格线</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(printCfg.wordFormStyle)}
+                      onChange={(e) => {
+                        const next = { ...printCfg, wordFormStyle: e.target.checked };
+                        setPrintCfg(next);
+                        rebuildPreview(next);
+                      }}
+                    />
+                    <span>类 Word 无边框公文/表单风格</span>
+                  </label>
+                </>
+              )}
+
+              {/* Big-Data Pagination Preview Toggle */}
+              <div
+                style={{
+                  padding: '6px 8px',
+                  background: '#ffffff',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: 6,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 5,
+                }}
+              >
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, cursor: 'pointer' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 600 }}>
+                    <input
+                      type="checkbox"
+                      checked={paginationEnabled}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        setPaginationEnabled(enabled);
+                        setPageIndex(1);
+                        rebuildPreview(undefined, { enabled, page: 1, pageSize });
+                      }}
+                    />
+                    📑 大数据分页切片预览
+                  </span>
+                  <select
+                    style={{ fontSize: 10.5, padding: '1px 4px', borderRadius: 4 }}
+                    value={pageSize}
+                    disabled={!paginationEnabled}
+                    onChange={(e) => {
+                      const nextSize = Number(e.target.value);
+                      setPageSize(nextSize);
+                      setPageIndex(1);
+                      rebuildPreview(undefined, { enabled: paginationEnabled, page: 1, pageSize: nextSize });
+                    }}
+                  >
+                    <option value={25}>25 行/页</option>
+                    <option value={50}>50 行/页</option>
+                    <option value={100}>100 行/页</option>
+                    <option value={500}>500 行/页</option>
+                  </select>
+                </label>
+                {paginationEnabled && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11 }}>
+                    <button
+                      type="button"
+                      className="yudao-sheet-btn"
+                      style={{ padding: '2px 6px', fontSize: 10.5 }}
+                      disabled={pageIndex <= 1}
+                      onClick={() => {
+                        const prev = Math.max(1, pageIndex - 1);
+                        setPageIndex(prev);
+                        rebuildPreview(undefined, { enabled: true, page: prev, pageSize });
+                      }}
+                    >
+                      ◀ 上页
+                    </button>
+                    <span style={{ color: '#475569' }}>
+                      第 {pageIndex}/{pageSummary.totalPages} 页 · 共 {pageSummary.totalRows} 行
+                    </span>
+                    <button
+                      type="button"
+                      className="yudao-sheet-btn"
+                      style={{ padding: '2px 6px', fontSize: 10.5 }}
+                      disabled={pageIndex >= pageSummary.totalPages}
+                      onClick={() => {
+                        const next = Math.min(pageSummary.totalPages, pageIndex + 1);
+                        setPageIndex(next);
+                        rebuildPreview(undefined, { enabled: true, page: next, pageSize });
+                      }}
+                    >
+                      下页 ▶
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  marginTop: 'auto',
+                  padding: '8px 10px',
+                  background: '#ffffff',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: 8,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+                  <span style={{ fontWeight: 700, color: '#0f172a' }}>导入/导出处理方式（按次选择）</span>
+                  <span style={{ fontSize: 10.5, color: '#64748b' }}>快照 {snapSizeKb} KB</span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                  <button
+                    type="button"
+                    className={`yudao-sheet-btn ${ioTarget === 'browser' ? 'is-primary' : ''}`}
+                    onClick={() => setIoTarget('browser')}
+                  >
+                    🌐 浏览器处理
+                  </button>
+                  <button
+                    type="button"
+                    className={`yudao-sheet-btn ${ioTarget === 'server' ? 'is-primary' : ''}`}
+                    onClick={() => setIoTarget('server')}
+                    title={
+                      ioCaps.server.exportSheet || ioCaps.server.importSheet
+                        ? `走服务端适配器 (${ioCaps.server.adapterName})`
+                        : '当前未注册服务端导入/导出适配器'
+                    }
+                  >
+                    🖥 服务端{ioCaps.server.exportSheet || ioCaps.server.importSheet ? '' : ' (未接入)'}
+                  </button>
+                </div>
+
+                {ioTarget === 'browser' ? (
+                  exportCapReport.warnings.length > 0 ? (
+                    <div
+                      style={{
+                        fontSize: 10.5,
+                        color: '#92400e',
+                        background: '#fffbeb',
+                        border: '1px solid #fde68a',
+                        padding: '4px 6px',
+                        borderRadius: 5,
+                        lineHeight: 1.4,
+                      }}
+                    >
+                      ⚠ 浏览器端提示：{exportCapReport.warnings.join('；')}（高保真建议选服务端）。
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 10.5, color: '#047857' }}>
+                      ✓ 浏览器本地处理：零文件上传，支持图片/数据验证/条件格式与矢量 PDF。
+                    </div>
+                  )
+                ) : (
+                  <div style={{ fontSize: 10.5, color: '#475569', lineHeight: 1.4 }}>
+                    🖥 服务端处理：走后端 POI 高保真读写（重新取数展开，失败不静默转前端）。
+                  </div>
+                )}
+
+                {features.datasetBinding && ioTarget === 'browser' && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: '#334155', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={skipDatasetOnExport}
+                      onChange={(e) => setSkipDatasetOnExport(e.target.checked)}
+                    />
+                    <span>仅编码当前快照（不重复执行数据集填数）</span>
+                  </label>
+                )}
+              </div>
+
+              {importWarnings.length > 0 && (
+                <div
+                  style={{
+                    fontSize: 10.5,
+                    color: '#9a3412',
+                    background: '#fff7ed',
+                    border: '1px solid #fed7aa',
+                    padding: '5px 7px',
+                    borderRadius: 6,
+                    lineHeight: 1.4,
+                  }}
+                >
+                  📋 导入降级清单：{importWarnings.join('；')}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <button
+                  type="button"
+                  className="yudao-sheet-btn is-primary"
+                  onClick={() => handleDownload('xlsx')}
+                >
+                  ⬇ 按所选方式导出 Excel (.xlsx)
+                </button>
+                <button
+                  type="button"
+                  className="yudao-sheet-btn"
+                  onClick={() => handleDownload('pdf')}
+                >
+                  📄 导出矢量 PDF
+                </button>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <button type="button" className="yudao-sheet-btn" onClick={handleImportBySelectedTarget}>
+                    📂 按所选方式导入
+                  </button>
+                  <button
+                    type="button"
+                    className="yudao-sheet-btn"
+                    onClick={() => handleDownload('csv')}
+                  >
+                    ⬇ 导出 (.csv)
+                  </button>
+                </div>
+                <button type="button" className="yudao-sheet-btn" onClick={handleBrowserPrint}>
+                  🖨 唤起浏览器矢量打印
+                </button>
+                {Boolean(ioAdapter.onSave) && (
+                  <button type="button" className="yudao-sheet-btn" onClick={handleSaveToHost}>
+                    ☁ 保存模板至业务后端 (onSave)
+                  </button>
+                )}
+              </div>
+
+              {statusTip && (
+                <div
+                  style={{
+                    fontSize: 11,
+                    color: '#047857',
+                    background: '#ecfdf5',
+                    border: '1px solid #a7f3d0',
+                    padding: '6px 8px',
+                    borderRadius: 6,
+                    lineHeight: 1.4,
+                  }}
+                >
+                  {statusTip}
+                </div>
+              )}
+            </div>
+
+            <div style={{ flex: 1, background: '#cbd5e1', padding: 16, overflow: 'hidden' }}>
+              <iframe
+                ref={printIframeRef}
+                title="Sheet Print & Expansion Preview"
+                srcDoc={previewHtml}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  border: 'none',
+                  borderRadius: 8,
+                  background: '#ffffff',
+                  boxShadow: '0 8px 24px rgba(15, 23, 42, 0.12)',
+                }}
+              />
+            </div>
+          </div>
+        ) : (
+          <div style={{ flex: 1, padding: 16, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 12, color: '#475569' }}>
+              当前工作簿遵循标准 Univer <code>IWorkbookData</code> JSON 规范（扩展属性存储在{' '}
+              <code>cell.custom.yudaoMeta</code>，无私有闭源依赖）：
+            </div>
+            <textarea className="yudao-sheet-code-area" readOnly value={jsonText} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

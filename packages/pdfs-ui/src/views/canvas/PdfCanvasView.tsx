@@ -1,0 +1,1664 @@
+import { ICommandService, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
+import { ISidebarService, useDependency, useObservable } from '@univerjs/ui';
+import {
+  AddPdfElementCommand,
+  computeAutoFitFontSize,
+  DeleteSelectedPdfElementsCommand,
+  DuplicateSelectedPdfElementsCommand,
+  type IPdfBarcodeElement,
+  type IPdfCheckboxElement,
+  type IPdfElementTransform,
+  type IPdfInkElement,
+  type IPdfInkPoint,
+  type IPdfListElement,
+  type IPdfPageElement,
+  type IPdfRadioGroupElement,
+  type IPdfSelectElement,
+  IPdfSelectionService,
+  type IPdfStampElement,
+  type IPdfSvgElement,
+  type IPdfTableElement,
+  type IPdfTextElement,
+  mmToPt,
+  PdfElementType,
+  type PdfUnitModel,
+  PT_PER_MM,
+  ptToMm,
+  renderBarcodeDataUrl,
+  renderQrCodeDataUrl,
+  UpdatePdfElementsCommand,
+} from '@yudao/univer-pdfs';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { of } from 'rxjs';
+import { openPdfInspectorSidebar } from '../../operations/pdf-ui.operation';
+import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
+import { renderSourcePdfPageToCanvas } from './pdf-bg-renderer';
+
+type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+
+interface ISnapGuide {
+  axis: 'x' | 'y';
+  posPt: number;
+}
+
+interface IMarqueeBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+const HANDLE_LIST: Array<{ dir: ResizeHandle; style: React.CSSProperties; cursor: string }> = [
+  { dir: 'nw', style: { top: -4, left: -4 }, cursor: 'nwse-resize' },
+  { dir: 'n', style: { top: -4, left: 'calc(50% - 4px)' }, cursor: 'ns-resize' },
+  { dir: 'ne', style: { top: -4, right: -4 }, cursor: 'nesw-resize' },
+  { dir: 'e', style: { top: 'calc(50% - 4px)', right: -4 }, cursor: 'ew-resize' },
+  { dir: 'se', style: { bottom: -4, right: -4 }, cursor: 'nwse-resize' },
+  { dir: 's', style: { bottom: -4, left: 'calc(50% - 4px)' }, cursor: 'ns-resize' },
+  { dir: 'sw', style: { bottom: -4, left: -4 }, cursor: 'nesw-resize' },
+  { dir: 'w', style: { top: 'calc(50% - 4px)', left: -4 }, cursor: 'ew-resize' },
+];
+
+const QrPreview: React.FC<{ content: string; fg?: string; bg?: string }> = ({ content, fg, bg }) => {
+  const [src, setSrc] = useState<string>('');
+  useEffect(() => {
+    let cancelled = false;
+    renderQrCodeDataUrl(content, fg, bg)
+      .then((url) => {
+        if (!cancelled) setSrc(url);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [content, fg, bg]);
+  if (!src) return <div className="univer-pdf-placeholder">QR</div>;
+  return <img src={src} alt="QR" draggable={false} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />;
+};
+
+const BarcodePreview: React.FC<{ element: IPdfBarcodeElement }> = ({ element }) => {
+  const src = useMemo(
+    () => renderBarcodeDataUrl(element),
+    [
+      element.content,
+      element.barcodeFormat,
+      element.displayValue,
+      element.foregroundColor,
+      element.backgroundColor,
+      element.transform.height,
+    ]
+  );
+  if (!src) return <div className="univer-pdf-placeholder">{element.content}</div>;
+  const isSquareMatrix = element.barcodeFormat === 'DATAMATRIX';
+  return (
+    <img
+      src={src}
+      alt={element.barcodeFormat || 'Barcode'}
+      draggable={false}
+      style={{
+        width: '100%',
+        height: '100%',
+        objectFit: isSquareMatrix ? 'contain' : 'fill',
+      }}
+    />
+  );
+};
+
+export const PdfCanvasView: React.FC = () => {
+  const instanceService = useDependency(IUniverInstanceService);
+  const commandService = useDependency(ICommandService);
+  const selectionService = useDependency(IPdfSelectionService);
+  const sidebarService = useDependency(ISidebarService);
+  const featureService = useDependency(IPdfsUIFeatureService);
+  const features = useObservable(featureService.features$, featureService.getFeatures());
+
+  const unit = useObservable(
+    () => instanceService.getCurrentTypeOfUnit$<PdfUnitModel>(UniverInstanceType.UNIVER_PDF),
+    instanceService.getCurrentUnitOfType<PdfUnitModel>(UniverInstanceType.UNIVER_PDF),
+    false,
+    [instanceService]
+  );
+
+  const snapshot = useObservable(
+    () => (unit ? unit.snapshotChanged$ : of(null)),
+    unit ? unit.getSnapshot() : null,
+    false,
+    [unit]
+  );
+
+  const selState = useObservable(selectionService.state$, selectionService.getState());
+  const zoom = useObservable(selectionService.zoom$, selectionService.getZoom());
+  const displayUnit = useObservable(selectionService.displayUnit$, selectionService.getDisplayUnit());
+  const showRuler = useObservable(selectionService.showRuler$, selectionService.getShowRuler());
+  const showGrid = useObservable(selectionService.showGrid$, selectionService.getShowGrid());
+  const showMargins = useObservable(selectionService.showMargins$, selectionService.getShowMargins());
+  const snapEnabled = useObservable(selectionService.snapEnabled$, selectionService.getSnapEnabled());
+  const interactionMode = useObservable(selectionService.interactionMode$, selectionService.getInteractionMode());
+  const inkColor = useObservable(selectionService.inkColor$, selectionService.getInkColor());
+
+  const currentSnapshot = snapshot ?? unit?.getSnapshot() ?? null;
+  const activePageId = selState.activePageId ?? currentSnapshot?.document.pageOrder[0] ?? null;
+  const activePage = activePageId && currentSnapshot ? currentSnapshot.document.pages[activePageId] : undefined;
+  const pageSize =
+    activePage?.pageSize ?? currentSnapshot?.document.pageSize ?? { width: 595.28, height: 841.89 };
+
+  const elements = useMemo(() => {
+    if (!unit || !activePageId) return [];
+    return unit.getPageElementsOrdered(activePageId);
+  }, [unit, activePageId, currentSnapshot, currentSnapshot?.rev]);
+
+  const [draftTransforms, setDraftTransforms] = useState<Record<string, IPdfElementTransform>>({});
+  const [snapGuides, setSnapGuides] = useState<ISnapGuide[]>([]);
+  const [marqueeBox, setMarqueeBox] = useState<IMarqueeBox | null>(null);
+  const [liveInkPoints, setLiveInkPoints] = useState<IPdfInkPoint[] | null>(null);
+  const [isPanning, setIsPanning] = useState(false);
+
+  const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pageSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const sourceDataUri = currentSnapshot?.sourceDocumentRef?.dataUri;
+  const sourcePageNum = activePage?.sourcePageNumber ?? 1;
+
+  // Sync scroll viewport ratio to PdfSelectionService so Left Sidebar shows Pro-style blue viewport box
+  const syncViewportRatio = useCallback(() => {
+    const scroller = scrollRef.current;
+    const surface = pageSurfaceRef.current;
+    if (!scroller || !surface) return;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const surfaceRect = surface.getBoundingClientRect();
+    if (surfaceRect.width <= 0 || surfaceRect.height <= 0) return;
+
+    const visLeft = Math.max(0, (scrollerRect.left - surfaceRect.left) / surfaceRect.width);
+    const visTop = Math.max(0, (scrollerRect.top - surfaceRect.top) / surfaceRect.height);
+    const visRight = Math.min(1, (scrollerRect.right - surfaceRect.left) / surfaceRect.width);
+    const visBottom = Math.min(1, (scrollerRect.bottom - surfaceRect.top) / surfaceRect.height);
+
+    selectionService.setViewportRatio({
+      left: Math.min(0.95, visLeft),
+      top: Math.min(0.95, visTop),
+      width: Math.max(0.08, Math.min(1, visRight - visLeft)),
+      height: Math.max(0.08, Math.min(1, visBottom - visTop)),
+    });
+  }, [selectionService]);
+
+  useEffect(() => {
+    syncViewportRatio();
+  }, [zoom, activePageId, syncViewportRatio]);
+
+  // Render imported PDF background page via pdfjs-dist
+  useEffect(() => {
+    const canvas = bgCanvasRef.current;
+    if (!canvas || !sourceDataUri) return;
+    renderSourcePdfPageToCanvas(
+      canvas,
+      sourceDataUri,
+      sourcePageNum,
+      pageSize.width * zoom,
+      pageSize.height * zoom
+    ).catch(() => {});
+  }, [sourceDataUri, sourcePageNum, pageSize.width, pageSize.height, zoom]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        if (e.key === 'Escape') {
+          selectionService.setEditingElement(null);
+          target.blur();
+        }
+        return;
+      }
+
+      const selectedIds = selectionService.getSelectedElementIds();
+      if (e.key === 'Escape') {
+        if (selectionService.getInteractionMode() !== 'select') {
+          selectionService.setInteractionMode('select');
+        } else {
+          selectionService.clearSelection();
+        }
+        return;
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.length > 0) {
+        e.preventDefault();
+        commandService.syncExecuteCommand(DeleteSelectedPdfElementsCommand.id);
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd' && selectedIds.length > 0) {
+        e.preventDefault();
+        commandService.syncExecuteCommand(DuplicateSelectedPdfElementsCommand.id);
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && selectedIds.length > 0) {
+        e.preventDefault();
+        selectionService.setClipboard(selectionService.getSelectedElements());
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') {
+        const clip = selectionService.getClipboard();
+        if (clip.length > 0) {
+          e.preventDefault();
+          for (const item of clip) {
+            commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+              elementType: item.type,
+              element: {
+                ...item,
+                id: undefined,
+                transform: {
+                  ...item.transform,
+                  left: item.transform.left + 14,
+                  top: item.transform.top + 14,
+                },
+              },
+            });
+          }
+        }
+        return;
+      }
+
+      if (
+        selectedIds.length > 0 &&
+        ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        const selectedEls = selectionService.getSelectedElements().filter((el) => !el.locked);
+        if (selectedEls.length > 0) {
+          commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+            updates: selectedEls.map((el) => ({
+              id: el.id,
+              patch: {
+                transform: {
+                  ...el.transform,
+                  left: Math.max(0, Math.round((el.transform.left + dx) * 100) / 100),
+                  top: Math.max(0, Math.round((el.transform.top + dy) * 100) / 100),
+                },
+              },
+            })),
+          });
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [commandService, selectionService]);
+
+  const computeSnap = useCallback(
+    (
+      movingIds: Set<string>,
+      candidateLeft: number,
+      candidateTop: number,
+      width: number,
+      height: number
+    ): { left: number; top: number; guides: ISnapGuide[] } => {
+      if (!snapEnabled) return { left: candidateLeft, top: candidateTop, guides: [] };
+      const threshold = 4;
+      const guides: ISnapGuide[] = [];
+
+      const marginPt = mmToPt(10);
+      const xTargets = [0, pageSize.width / 2, pageSize.width, marginPt, pageSize.width - marginPt];
+      const yTargets = [0, pageSize.height / 2, pageSize.height, marginPt, pageSize.height - marginPt];
+
+      for (const other of elements) {
+        if (movingIds.has(other.id) || other.hidden) continue;
+        xTargets.push(
+          other.transform.left,
+          other.transform.left + other.transform.width / 2,
+          other.transform.left + other.transform.width
+        );
+        yTargets.push(
+          other.transform.top,
+          other.transform.top + other.transform.height / 2,
+          other.transform.top + other.transform.height
+        );
+      }
+
+      let snappedLeft = candidateLeft;
+      const xAnchors = [
+        { offset: 0, val: candidateLeft },
+        { offset: width / 2, val: candidateLeft + width / 2 },
+        { offset: width, val: candidateLeft + width },
+      ];
+      let bestDx = threshold + 1;
+      let matchedX: number | null = null;
+      for (const anchor of xAnchors) {
+        for (const t of xTargets) {
+          const dist = Math.abs(anchor.val - t);
+          if (dist < bestDx && dist <= threshold) {
+            bestDx = dist;
+            snappedLeft = t - anchor.offset;
+            matchedX = t;
+          }
+        }
+      }
+      if (matchedX !== null) guides.push({ axis: 'x', posPt: matchedX });
+
+      let snappedTop = candidateTop;
+      const yAnchors = [
+        { offset: 0, val: candidateTop },
+        { offset: height / 2, val: candidateTop + height / 2 },
+        { offset: height, val: candidateTop + height },
+      ];
+      let bestDy = threshold + 1;
+      let matchedY: number | null = null;
+      for (const anchor of yAnchors) {
+        for (const t of yTargets) {
+          const dist = Math.abs(anchor.val - t);
+          if (dist < bestDy && dist <= threshold) {
+            bestDy = dist;
+            snappedTop = t - anchor.offset;
+            matchedY = t;
+          }
+        }
+      }
+      if (matchedY !== null) guides.push({ axis: 'y', posPt: matchedY });
+
+      return { left: snappedLeft, top: snappedTop, guides };
+    },
+    [elements, pageSize.height, pageSize.width, snapEnabled]
+  );
+
+  // Hand-Pan, Freehand Ink Drawing, or Blank-Area Rubber-band Marquee Selection!
+  const handlePagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (unit) instanceService.focusUnit(unit.getUnitId());
+
+    // 1. Hand Pan Mode (or Middle Mouse Button)
+    if (interactionMode === 'pan' || e.button === 1) {
+      e.stopPropagation();
+      e.preventDefault();
+      const scroller = scrollRef.current;
+      if (!scroller) return;
+      setIsPanning(true);
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startScrollLeft = scroller.scrollLeft;
+      const startScrollTop = scroller.scrollTop;
+
+      const onMove = (ev: PointerEvent) => {
+        scroller.scrollLeft = startScrollLeft - (ev.clientX - startX);
+        scroller.scrollTop = startScrollTop - (ev.clientY - startY);
+        syncViewportRatio();
+      };
+      const onUp = () => {
+        setIsPanning(false);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      return;
+    }
+
+    // 2. Freehand Ink Annotation Drawing Mode
+    if (interactionMode === 'ink' && pageSurfaceRef.current) {
+      e.stopPropagation();
+      e.preventDefault();
+      const rect = pageSurfaceRef.current.getBoundingClientRect();
+      const p0: IPdfInkPoint = {
+        x: (e.clientX - rect.left) / zoom,
+        y: (e.clientY - rect.top) / zoom,
+      };
+      const pts: IPdfInkPoint[] = [p0];
+      setLiveInkPoints([p0]);
+
+      const onMove = (ev: PointerEvent) => {
+        const pt: IPdfInkPoint = {
+          x: Math.max(0, Math.min(pageSize.width, (ev.clientX - rect.left) / zoom)),
+          y: Math.max(0, Math.min(pageSize.height, (ev.clientY - rect.top) / zoom)),
+        };
+        const prev = pts[pts.length - 1];
+        if (Math.hypot(pt.x - prev.x, pt.y - prev.y) > 1.2) {
+          pts.push(pt);
+          setLiveInkPoints([...pts]);
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        setLiveInkPoints(null);
+        if (pts.length < 2) return;
+
+        const minX = Math.max(0, Math.min(...pts.map((p) => p.x)) - 4);
+        const minY = Math.max(0, Math.min(...pts.map((p) => p.y)) - 4);
+        const maxX = Math.min(pageSize.width, Math.max(...pts.map((p) => p.x)) + 4);
+        const maxY = Math.min(pageSize.height, Math.max(...pts.map((p) => p.y)) + 4);
+        const width = Math.max(12, Math.round((maxX - minX) * 100) / 100);
+        const height = Math.max(12, Math.round((maxY - minY) * 100) / 100);
+
+        const normalizedPath = pts.map((p) => ({
+          x: Math.round((p.x - minX) * 100) / 100,
+          y: Math.round((p.y - minY) * 100) / 100,
+        }));
+
+        commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+          elementType: PdfElementType.INK,
+          element: {
+            name: '手写签批',
+            strokeColor: inkColor,
+            strokeWidth: 2.2,
+            paths: [normalizedPath],
+            transform: {
+              left: Math.round(minX * 100) / 100,
+              top: Math.round(minY * 100) / 100,
+              width,
+              height,
+            },
+          } as any,
+        });
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      return;
+    }
+
+    // 3. Blank-Area Marquee Multi-Selection
+    if (interactionMode === 'select' && pageSurfaceRef.current) {
+      e.stopPropagation();
+      selectionService.clearSelection();
+      const rect = pageSurfaceRef.current.getBoundingClientRect();
+      const startXPt = (e.clientX - rect.left) / zoom;
+      const startYPt = (e.clientY - rect.top) / zoom;
+      let latestBox: IMarqueeBox | null = null;
+
+      const onMove = (ev: PointerEvent) => {
+        const curXPt = (ev.clientX - rect.left) / zoom;
+        const curYPt = (ev.clientY - rect.top) / zoom;
+        const left = Math.min(startXPt, curXPt);
+        const top = Math.min(startYPt, curYPt);
+        const width = Math.abs(curXPt - startXPt);
+        const height = Math.abs(curYPt - startYPt);
+        if (width > 3 || height > 3) {
+          latestBox = { left, top, width, height };
+          setMarqueeBox(latestBox);
+        }
+      };
+
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        setMarqueeBox(null);
+        if (latestBox && (latestBox.width > 4 || latestBox.height > 4)) {
+          const hitIds = elements
+            .filter((el) => {
+              if (el.hidden) return false;
+              const ex2 = el.transform.left + el.transform.width;
+              const ey2 = el.transform.top + el.transform.height;
+              const bx2 = latestBox!.left + latestBox!.width;
+              const by2 = latestBox!.top + latestBox!.height;
+              return !(ex2 < latestBox!.left || el.transform.left > bx2 || ey2 < latestBox!.top || el.transform.top > by2);
+            })
+            .map((el) => el.id);
+          if (hitIds.length > 0) {
+            selectionService.selectElements(hitIds);
+          }
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    }
+  };
+
+  const startMoveElements = (e: React.PointerEvent, clickedEl: IPdfPageElement) => {
+    if (interactionMode === 'pan' || interactionMode === 'ink') return;
+    if (interactionMode === 'form') {
+      e.stopPropagation();
+      if (clickedEl.type === PdfElementType.CHECKBOX) {
+        commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+          updates: [{ id: clickedEl.id, patch: { checked: !clickedEl.checked } as any }],
+        });
+      } else if (clickedEl.type === PdfElementType.TEXT && !clickedEl.locked) {
+        selectionService.selectElements([clickedEl.id], clickedEl.id);
+      }
+      return;
+    }
+    if (selState.editingElementId === clickedEl.id) return;
+    e.stopPropagation();
+
+    if (unit) {
+      instanceService.focusUnit(unit.getUnitId());
+    }
+
+    let activeIds = selState.selectedElementIds;
+    if (e.shiftKey) {
+      selectionService.toggleSelectElement(clickedEl.id);
+      return;
+    }
+    if (!activeIds.includes(clickedEl.id)) {
+      activeIds = [clickedEl.id];
+      selectionService.selectElements(activeIds);
+    }
+
+    if (clickedEl.locked) return;
+
+    const movingEls = elements.filter((item) => activeIds.includes(item.id) && !item.locked);
+    if (movingEls.length === 0) return;
+    const movingIdSet = new Set(movingEls.map((m) => m.id));
+    const startMap = new Map(movingEls.map((m) => [m.id, { ...m.transform }]));
+
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    let latestDraft: Record<string, IPdfElementTransform> = {};
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const dxPt = (moveEvent.clientX - startClientX) / zoom;
+      const dyPt = (moveEvent.clientY - startClientY) / zoom;
+
+      const primaryStart = startMap.get(clickedEl.id)!;
+      const rawLeft = primaryStart.left + dxPt;
+      const rawTop = primaryStart.top + dyPt;
+
+      const snapped = computeSnap(movingIdSet, rawLeft, rawTop, primaryStart.width, primaryStart.height);
+      const effectiveDx = snapped.left - primaryStart.left;
+      const effectiveDy = snapped.top - primaryStart.top;
+
+      const nextDraft: Record<string, IPdfElementTransform> = {};
+      for (const [id, orig] of startMap.entries()) {
+        nextDraft[id] = {
+          ...orig,
+          left: Math.round(Math.max(0, Math.min(pageSize.width - orig.width, orig.left + effectiveDx)) * 100) / 100,
+          top: Math.round(Math.max(0, Math.min(pageSize.height - orig.height, orig.top + effectiveDy)) * 100) / 100,
+        };
+      }
+      latestDraft = nextDraft;
+      setDraftTransforms(nextDraft);
+      setSnapGuides(snapped.guides);
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      setSnapGuides([]);
+      setDraftTransforms({});
+
+      const updates = Object.entries(latestDraft)
+        .filter(([id, tr]) => {
+          const orig = startMap.get(id);
+          return orig && (Math.abs(orig.left - tr.left) > 0.05 || Math.abs(orig.top - tr.top) > 0.05);
+        })
+        .map(([id, tr]) => ({ id, patch: { transform: tr } }));
+
+      if (updates.length > 0) {
+        commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, { updates });
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+  };
+
+  const startResizeElement = (e: React.PointerEvent, el: IPdfPageElement, dir: ResizeHandle) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (el.locked) return;
+
+    const orig = { ...el.transform };
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let currentTransform: IPdfElementTransform | null = null;
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const dx = (moveEvent.clientX - startX) / zoom;
+      const dy = (moveEvent.clientY - startY) / zoom;
+
+      let { left, top, width, height } = orig;
+      const minW = 16;
+      const minH = 10;
+
+      if (dir.includes('e')) width = Math.max(minW, orig.width + dx);
+      if (dir.includes('s')) height = Math.max(minH, orig.height + dy);
+      if (dir.includes('w')) {
+        const nextW = Math.max(minW, orig.width - dx);
+        left = orig.left + (orig.width - nextW);
+        width = nextW;
+      }
+      if (dir.includes('n')) {
+        const nextH = Math.max(minH, orig.height - dy);
+        top = orig.top + (orig.height - nextH);
+        height = nextH;
+      }
+
+      currentTransform = {
+        ...orig,
+        left: Math.round(left * 100) / 100,
+        top: Math.round(top * 100) / 100,
+        width: Math.round(width * 100) / 100,
+        height: Math.round(height * 100) / 100,
+      };
+      setDraftTransforms({ [el.id]: currentTransform });
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      setDraftTransforms({});
+      if (currentTransform) {
+        commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+          updates: [{ id: el.id, patch: { transform: currentTransform } }],
+        });
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+  };
+
+  // 360° Rotation Handle (Shift snaps to 15° increments!)
+  const startRotateElement = (e: React.PointerEvent, el: IPdfPageElement) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (el.locked || !pageSurfaceRef.current) return;
+
+    const surfaceRect = pageSurfaceRef.current.getBoundingClientRect();
+    const centerX = surfaceRect.left + (el.transform.left + el.transform.width / 2) * zoom;
+    const centerY = surfaceRect.top + (el.transform.top + el.transform.height / 2) * zoom;
+    let nextAngle: number | null = null;
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      const rad = Math.atan2(moveEvent.clientY - centerY, moveEvent.clientX - centerX);
+      let deg = Math.round((rad * 180) / Math.PI + 90);
+      if (deg < 0) deg += 360;
+      if (moveEvent.shiftKey) {
+        deg = Math.round(deg / 15) * 15;
+      }
+      nextAngle = deg % 360;
+      setDraftTransforms({ [el.id]: { ...el.transform, angle: nextAngle } });
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      setDraftTransforms({});
+      if (nextAngle !== null) {
+        commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+          updates: [{ id: el.id, patch: { transform: { ...el.transform, angle: nextAngle } } }],
+        });
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+  };
+
+  const handleSurfaceDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (!features.datasetBinding) return;
+    const rawPayload = e.dataTransfer.getData('application/x-univer-pdf-field');
+    if (!rawPayload || !pageSurfaceRef.current) return;
+    try {
+      const fieldInfo = JSON.parse(rawPayload);
+      const rect = pageSurfaceRef.current.getBoundingClientRect();
+      const dropLeftPt = Math.max(0, Math.round(((e.clientX - rect.left) / zoom) * 100) / 100);
+      const dropTopPt = Math.max(0, Math.round(((e.clientY - rect.top) / zoom) * 100) / 100);
+
+      if (fieldInfo.type === 'table') {
+        commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+          elementType: PdfElementType.TABLE,
+          element: {
+            name: fieldInfo.label,
+            bindingField: fieldInfo.key,
+            columns: fieldInfo.columns?.map((c: any, i: number) => ({
+              id: `col-${i + 1}`,
+              header: c.header,
+              field: c.field,
+              widthRatio: c.widthRatio ?? 1,
+              align: c.align ?? 'left',
+            })),
+            transform: {
+              left: Math.min(dropLeftPt, Math.max(0, pageSize.width - 420)),
+              top: dropTopPt,
+              width: Math.min(440, pageSize.width - 40),
+              height: 120,
+            },
+          } as any,
+        });
+      } else if (fieldInfo.type === 'qrcode') {
+        commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+          elementType: PdfElementType.QRCODE,
+          element: {
+            name: fieldInfo.label,
+            bindingField: fieldInfo.key,
+            content: `\${${fieldInfo.key}}`,
+            transform: { left: dropLeftPt, top: dropTopPt, width: 80, height: 80 },
+          } as any,
+        });
+      } else if (fieldInfo.type === 'barcode') {
+        commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+          elementType: PdfElementType.BARCODE,
+          element: {
+            name: fieldInfo.label,
+            bindingField: fieldInfo.key,
+            content: String(fieldInfo.sampleValue || 'SN12345678'),
+            transform: { left: dropLeftPt, top: dropTopPt, width: 160, height: 54 },
+          } as any,
+        });
+      } else {
+        commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+          elementType: PdfElementType.TEXT,
+          element: {
+            name: fieldInfo.label,
+            bindingField: fieldInfo.key,
+            content: `${fieldInfo.label}：\${${fieldInfo.key}}`,
+            transform: { left: dropLeftPt, top: dropTopPt, width: 200, height: 26 },
+          } as any,
+        });
+      }
+    } catch {
+      // Ignore invalid drag payload
+    }
+  };
+
+  // Generate ruler ticks
+  const rulerTicksX = useMemo(() => {
+    const ticks: Array<{ posPx: number; label?: string; major: boolean }> = [];
+    if (!showRuler) return ticks;
+    if (displayUnit === 'mm') {
+      const totalMm = Math.ceil(ptToMm(pageSize.width));
+      for (let mm = 0; mm <= totalMm; mm += 5) {
+        const major = mm % 20 === 0;
+        ticks.push({ posPx: mm * PT_PER_MM * zoom, label: major ? String(mm) : undefined, major });
+      }
+    } else {
+      const totalPt = Math.ceil(pageSize.width);
+      for (let pt = 0; pt <= totalPt; pt += 25) {
+        const major = pt % 100 === 0;
+        ticks.push({ posPx: pt * zoom, label: major ? String(pt) : undefined, major });
+      }
+    }
+    return ticks;
+  }, [displayUnit, pageSize.width, showRuler, zoom]);
+
+  const rulerTicksY = useMemo(() => {
+    const ticks: Array<{ posPx: number; label?: string; major: boolean }> = [];
+    if (!showRuler) return ticks;
+    if (displayUnit === 'mm') {
+      const totalMm = Math.ceil(ptToMm(pageSize.height));
+      for (let mm = 0; mm <= totalMm; mm += 5) {
+        const major = mm % 20 === 0;
+        ticks.push({ posPx: mm * PT_PER_MM * zoom, label: major ? String(mm) : undefined, major });
+      }
+    } else {
+      const totalPt = Math.ceil(pageSize.height);
+      for (let pt = 0; pt <= totalPt; pt += 25) {
+        const major = pt % 100 === 0;
+        ticks.push({ posPx: pt * zoom, label: major ? String(pt) : undefined, major });
+      }
+    }
+    return ticks;
+  }, [displayUnit, pageSize.height, showRuler, zoom]);
+
+  if (!currentSnapshot || !activePageId) {
+    return (
+      <div className="univer-pdf-empty-stage">
+        <span>No active PDF document</span>
+      </div>
+    );
+  }
+
+  const pageWidthPx = pageSize.width * zoom;
+  const pageHeightPx = pageSize.height * zoom;
+  const gridStepPx = (displayUnit === 'mm' ? 10 * PT_PER_MM : 36) * zoom;
+  const margins = currentSnapshot.document.margins ?? [mmToPt(10), mmToPt(10), mmToPt(10), mmToPt(10)];
+
+  const workspaceCursor =
+    interactionMode === 'pan'
+      ? isPanning
+        ? 'grabbing'
+        : 'grab'
+      : interactionMode === 'ink'
+        ? 'crosshair'
+        : 'default';
+
+  return (
+    <div
+      className="univer-pdf-workspace"
+      style={{ cursor: workspaceCursor }}
+      onPointerDown={() => {
+        if (unit) instanceService.focusUnit(unit.getUnitId());
+        if (interactionMode === 'select') selectionService.clearSelection();
+      }}
+    >
+      {/* Floating Ink / Form Mode Banner */}
+      {interactionMode === 'ink' && (
+        <div className="univer-pdf-floating-mode-bar" onPointerDown={(e) => e.stopPropagation()}>
+          <span>✍ 自由画笔签批模式：直接在纸张上拖拽手写签名或圈阅</span>
+          <input
+            type="color"
+            value={inkColor}
+            title="画笔颜色"
+            onChange={(e) => selectionService.setInkColor(e.target.value)}
+          />
+          <button type="button" onClick={() => selectionService.setInteractionMode('select')}>
+            完成并退出画笔 (Esc)
+          </button>
+        </div>
+      )}
+      {interactionMode === 'form' && (
+        <div className="univer-pdf-floating-mode-bar" onPointerDown={(e) => e.stopPropagation()}>
+          <span>📝 交互式表单填写模式（对标 @pdfme/ui Form）：直接点击复选框、单选组、下拉框或文本域填写</span>
+          <button type="button" onClick={() => selectionService.setInteractionMode('select')}>
+            返回设计态 (Esc)
+          </button>
+        </div>
+      )}
+
+      <div ref={scrollRef} className="univer-pdf-stage-scroll" onScroll={syncViewportRatio}>
+        <div
+          className="univer-pdf-stage-center"
+          style={{
+            minWidth: pageWidthPx + (showRuler ? 96 : 64),
+            minHeight: pageHeightPx + (showRuler ? 96 : 64),
+          }}
+        >
+          <div className="univer-pdf-paper-shell">
+            {showRuler && (
+              <>
+                <div
+                  className="univer-pdf-ruler-corner"
+                  title="点击切换标尺单位 (mm / pt)"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    selectionService.setDisplayUnit(displayUnit === 'mm' ? 'pt' : 'mm');
+                  }}
+                >
+                  {displayUnit}
+                </div>
+                <div className="univer-pdf-ruler-h" style={{ width: pageWidthPx }}>
+                  {rulerTicksX.map((t, i) => (
+                    <div
+                      key={i}
+                      className={`univer-pdf-ruler-tick-h ${t.major ? 'is-major' : ''}`}
+                      style={{ left: t.posPx }}
+                    >
+                      {t.label && <span>{t.label}</span>}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+
+            <div className="univer-pdf-paper-row">
+              {showRuler && (
+                <div className="univer-pdf-ruler-v" style={{ height: pageHeightPx }}>
+                  {rulerTicksY.map((t, i) => (
+                    <div
+                      key={i}
+                      className={`univer-pdf-ruler-tick-v ${t.major ? 'is-major' : ''}`}
+                      style={{ top: t.posPx }}
+                    >
+                      {t.label && <span>{t.label}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div
+                ref={pageSurfaceRef}
+                className="univer-pdf-page-surface"
+                onPointerDown={handlePagePointerDown}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                }}
+                onDrop={handleSurfaceDrop}
+                style={{
+                  width: pageWidthPx,
+                  height: pageHeightPx,
+                  cursor: workspaceCursor,
+                  backgroundColor: activePage?.backgroundColor || '#ffffff',
+                  backgroundImage: showGrid
+                    ? `linear-gradient(to right, rgba(148,163,184,0.22) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.22) 1px, transparent 1px)`
+                    : undefined,
+                  backgroundSize: showGrid ? `${gridStepPx}px ${gridStepPx}px` : undefined,
+                }}
+              >
+                {sourceDataUri && (
+                  <canvas
+                    ref={bgCanvasRef}
+                    className="univer-pdf-bg-canvas"
+                    style={{ width: pageWidthPx, height: pageHeightPx }}
+                  />
+                )}
+
+                {/* Printable Margin Safety Guides */}
+                {showMargins && (
+                  <div
+                    className="univer-pdf-margin-guide"
+                    style={{
+                      top: margins[0] * zoom,
+                      right: margins[1] * zoom,
+                      bottom: margins[2] * zoom,
+                      left: margins[3] * zoom,
+                    }}
+                  />
+                )}
+
+                {elements.map((el) => {
+                  if (el.hidden) return null;
+                  const tr = draftTransforms[el.id] ?? el.transform;
+                  const isSelected = selState.selectedElementIds.includes(el.id);
+                  const isEditing = selState.editingElementId === el.id;
+
+                  return (
+                    <div
+                      key={el.id}
+                      className={`univer-pdf-element ${isSelected ? 'is-selected' : ''} ${el.locked ? 'is-locked' : ''}`}
+                      style={{
+                        left: tr.left * zoom,
+                        top: tr.top * zoom,
+                        width: tr.width * zoom,
+                        height: tr.height * zoom,
+                        transform: tr.angle ? `rotate(${tr.angle}deg)` : undefined,
+                        opacity: el.type === PdfElementType.SHAPE && el.shapeType === 'highlight' ? (el.opacity ?? 0.42) : (el.opacity ?? 1),
+                        cursor: interactionMode === 'pan' ? 'grab' : interactionMode === 'ink' ? 'crosshair' : undefined,
+                      }}
+                      onPointerDown={(e) => startMoveElements(e, el)}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        if ((el.type === PdfElementType.TEXT || el.type === PdfElementType.LIST) && !el.locked) {
+                          selectionService.selectElements([el.id], el.id);
+                        } else {
+                          selectionService.selectElements([el.id]);
+                          openPdfInspectorSidebar(sidebarService);
+                        }
+                      }}
+                    >
+                      {/* Binding Field Pill (only shown when datasetBinding feature is enabled) */}
+                      {features.datasetBinding && el.bindingField && isSelected && (
+                        <div className="univer-pdf-binding-badge" title={`Bound dataset field: ${el.bindingField}`}>
+                          {`\${${el.bindingField}}`}
+                        </div>
+                      )}
+
+                      {/* Quick Inspector Trigger when single selected */}
+                      {isSelected && selState.selectedElementIds.length === 1 && !isEditing && (
+                        <button
+                          type="button"
+                          className="univer-pdf-quick-prop-btn"
+                          title="打开右侧属性与绑定面板"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            openPdfInspectorSidebar(sidebarService);
+                          }}
+                        >
+                          ⚙
+                        </button>
+                      )}
+
+                      {/* 360° Rotation Handle */}
+                      {isSelected && selState.selectedElementIds.length === 1 && !isEditing && !el.locked && (
+                        <div
+                          className="univer-pdf-rotate-handle"
+                          title={`拖拽旋转角度 (${tr.angle ?? 0}°，按住 Shift 15° 吸附)`}
+                          onPointerDown={(e) => startRotateElement(e, el)}
+                        >
+                          ↻
+                        </div>
+                      )}
+
+                      {/* Element Content Renderer */}
+                      {el.type === PdfElementType.TEXT && (
+                        <TextElementView
+                          element={el}
+                          zoom={zoom}
+                          isEditing={isEditing}
+                          onCommit={(nextContent) => {
+                            selectionService.setEditingElement(null);
+                            if (nextContent !== el.content) {
+                              commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+                                updates: [{ id: el.id, patch: { content: nextContent } as any }],
+                              });
+                            }
+                          }}
+                        />
+                      )}
+
+                      {el.type === PdfElementType.LIST && (
+                        <ListElementView
+                          element={el}
+                          zoom={zoom}
+                          isEditing={isEditing}
+                          onCommit={(nextItems) => {
+                            selectionService.setEditingElement(null);
+                            commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+                              updates: [{ id: el.id, patch: { items: nextItems } as any }],
+                            });
+                          }}
+                        />
+                      )}
+
+                      {el.type === PdfElementType.IMAGE && (
+                        <div
+                          className="univer-pdf-image-box"
+                          style={{
+                            border: el.borderWidth ? `${el.borderWidth * zoom}px solid ${el.borderColor || '#cbd5e1'}` : undefined,
+                            borderRadius: (el.borderRadius ?? 0) * zoom,
+                          }}
+                        >
+                          {el.src ? (
+                            <img
+                              src={el.src}
+                              alt={el.name || 'image'}
+                              draggable={false}
+                              style={{ width: '100%', height: '100%', objectFit: el.fit || 'contain' }}
+                            />
+                          ) : (
+                            <div className="univer-pdf-placeholder">
+                              <span>🖼 双击在右侧上传图片</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {el.type === PdfElementType.QRCODE && (
+                        <QrPreview content={el.content} fg={el.foregroundColor} bg={el.backgroundColor} />
+                      )}
+
+                      {el.type === PdfElementType.BARCODE && <BarcodePreview element={el} />}
+
+                      {el.type === PdfElementType.SHAPE && <ShapeElementView element={el} zoom={zoom} />}
+
+                      {el.type === PdfElementType.STAMP && <StampElementView element={el} zoom={zoom} />}
+
+                      {el.type === PdfElementType.INK && <InkElementView element={el} zoom={zoom} />}
+
+                      {el.type === PdfElementType.SVG && <SvgElementView element={el} />}
+
+                      {el.type === PdfElementType.CHECKBOX && (
+                        <CheckboxElementView
+                          element={el}
+                          zoom={zoom}
+                          interactive={interactionMode === 'form'}
+                          onToggle={() =>
+                            commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+                              updates: [{ id: el.id, patch: { checked: !el.checked } as any }],
+                            })
+                          }
+                        />
+                      )}
+
+                      {el.type === PdfElementType.RADIO_GROUP && (
+                        <RadioGroupElementView
+                          element={el}
+                          zoom={zoom}
+                          interactive={interactionMode === 'form'}
+                          onSelect={(val) =>
+                            commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+                              updates: [{ id: el.id, patch: { value: val } as any }],
+                            })
+                          }
+                        />
+                      )}
+
+                      {el.type === PdfElementType.SELECT && (
+                        <SelectElementView
+                          element={el}
+                          zoom={zoom}
+                          interactive={interactionMode === 'form'}
+                          onSelect={(val) =>
+                            commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+                              updates: [{ id: el.id, patch: { value: val } as any }],
+                            })
+                          }
+                        />
+                      )}
+
+                      {el.type === PdfElementType.TABLE && <TableElementView element={el} zoom={zoom} />}
+
+                      {/* Univer Transformer 8-direction Resize Handles */}
+                      {isSelected &&
+                        !isEditing &&
+                        !el.locked &&
+                        HANDLE_LIST.map((h) => (
+                          <div
+                            key={h.dir}
+                            className="univer-pdf-resize-handle"
+                            style={{ ...h.style, cursor: h.cursor }}
+                            onPointerDown={(e) => startResizeElement(e, el, h.dir)}
+                          />
+                        ))}
+                    </div>
+                  );
+                })}
+
+                {/* Live Freehand Ink Stroke Preview */}
+                {liveInkPoints && liveInkPoints.length > 1 && (
+                  <svg
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      width: pageWidthPx,
+                      height: pageHeightPx,
+                      pointerEvents: 'none',
+                      zIndex: 45,
+                    }}
+                  >
+                    <polyline
+                      fill="none"
+                      stroke={inkColor}
+                      strokeWidth={2.2 * zoom}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      points={liveInkPoints.map((p) => `${p.x * zoom},${p.y * zoom}`).join(' ')}
+                    />
+                  </svg>
+                )}
+
+                {/* Rubber-band Marquee Selection Box */}
+                {marqueeBox && (
+                  <div
+                    className="univer-pdf-marquee-box"
+                    style={{
+                      left: marqueeBox.left * zoom,
+                      top: marqueeBox.top * zoom,
+                      width: marqueeBox.width * zoom,
+                      height: marqueeBox.height * zoom,
+                    }}
+                  />
+                )}
+
+                {/* Smart Magnetic Alignment Guides */}
+                {snapGuides.map((g, idx) =>
+                  g.axis === 'x' ? (
+                    <div key={`gx-${idx}`} className="univer-pdf-snap-guide-v" style={{ left: g.posPt * zoom }} />
+                  ) : (
+                    <div key={`gy-${idx}`} className="univer-pdf-snap-guide-h" style={{ top: g.posPt * zoom }} />
+                  )
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const TextElementView: React.FC<{
+  element: IPdfTextElement;
+  zoom: number;
+  isEditing: boolean;
+  onCommit: (next: string) => void;
+}> = ({ element, zoom, isEditing, onCommit }) => {
+  const [draft, setDraft] = useState(element.content);
+  useEffect(() => {
+    setDraft(element.content);
+  }, [element.content, isEditing]);
+
+  const st = element.style;
+  const effectivePt = element.autoFitFontSize
+    ? computeAutoFitFontSize(
+        element.content,
+        element.transform.width,
+        element.transform.height,
+        st?.fontSize ?? 12,
+        element.minFontSize ?? 6,
+        st?.padding ?? 4,
+        st?.lineHeight ?? 1.4
+      )
+    : (st?.fontSize ?? 12);
+  const fontSizePx = effectivePt * zoom;
+  const paddingPx = (st?.padding ?? 4) * zoom;
+  const justifyContent =
+    st?.verticalAlign === 'middle' ? 'center' : st?.verticalAlign === 'bottom' ? 'flex-end' : 'flex-start';
+
+  if (isEditing) {
+    return (
+      <textarea
+        autoFocus
+        className="univer-pdf-inline-textarea"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => onCommit(draft)}
+        onPointerDown={(e) => e.stopPropagation()}
+        style={{
+          fontSize: fontSizePx,
+          fontFamily: st?.fontFamily || 'inherit',
+          fontWeight: st?.fontWeight || 'normal',
+          fontStyle: st?.italic ? 'italic' : 'normal',
+          textDecoration: st?.underline ? 'underline' : 'none',
+          color: st?.color || '#1f2329',
+          backgroundColor: st?.backgroundColor || '#ffffff',
+          textAlign: st?.textAlign || 'left',
+          lineHeight: st?.lineHeight ?? 1.4,
+          padding: paddingPx,
+        }}
+      />
+    );
+  }
+
+  return (
+    <div
+      className="univer-pdf-text-box"
+      style={{
+        fontSize: fontSizePx,
+        fontFamily: st?.fontFamily || 'inherit',
+        fontWeight: st?.fontWeight || 'normal',
+        fontStyle: st?.italic ? 'italic' : 'normal',
+        textDecoration: st?.underline ? 'underline' : 'none',
+        color: st?.color || '#1f2329',
+        backgroundColor: st?.backgroundColor || 'transparent',
+        border: st?.borderWidth ? `${st.borderWidth * zoom}px solid ${st.borderColor || '#cbd5e1'}` : undefined,
+        borderRadius: (st?.borderRadius ?? 0) * zoom,
+        textAlign: st?.textAlign || 'left',
+        lineHeight: st?.lineHeight ?? 1.4,
+        padding: paddingPx,
+        justifyContent,
+      }}
+    >
+      <div style={{ width: '100%', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{element.content}</div>
+    </div>
+  );
+};
+
+const ListElementView: React.FC<{
+  element: IPdfListElement;
+  zoom: number;
+  isEditing: boolean;
+  onCommit: (next: string[]) => void;
+}> = ({ element, zoom, isEditing, onCommit }) => {
+  const [draft, setDraft] = useState(element.items.join('\n'));
+  useEffect(() => {
+    setDraft(element.items.join('\n'));
+  }, [element.items, isEditing]);
+
+  const st = element.style;
+  const fontSizePx = (st?.fontSize ?? 10.5) * zoom;
+  const paddingPx = (st?.padding ?? 6) * zoom;
+
+  if (isEditing) {
+    return (
+      <textarea
+        autoFocus
+        className="univer-pdf-inline-textarea"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => onCommit(draft.split('\n').filter((s) => s.trim().length > 0))}
+        onPointerDown={(e) => e.stopPropagation()}
+        style={{ fontSize: fontSizePx, padding: paddingPx }}
+      />
+    );
+  }
+
+  return (
+    <div
+      className="univer-pdf-text-box"
+      style={{
+        fontSize: fontSizePx,
+        color: st?.color || '#334155',
+        backgroundColor: st?.backgroundColor || 'transparent',
+        lineHeight: st?.lineHeight ?? 1.55,
+        padding: paddingPx,
+      }}
+    >
+      {element.items.map((item, idx) => (
+        <div key={idx} style={{ display: 'flex', gap: 5 * zoom }}>
+          <span style={{ fontWeight: 600, color: '#274fee' }}>
+            {element.listType === 'ordered' ? `${idx + 1}.` : element.listType === 'check' ? '☑' : '•'}
+          </span>
+          <span>{item}</span>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const StampElementView: React.FC<{ element: IPdfStampElement; zoom: number }> = ({ element, zoom }) => {
+  const color = element.color || '#dc2626';
+  const isRect = element.stampShape === 'rect';
+  return (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        boxSizing: 'border-box',
+        border: `${2.2 * zoom}px solid ${color}`,
+        borderRadius: isRect ? 4 * zoom : '50%',
+        padding: 3 * zoom,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        color,
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          border: `${0.9 * zoom}px solid ${color}`,
+          borderRadius: isRect ? 2 * zoom : '50%',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          textAlign: 'center',
+          padding: 4 * zoom,
+          boxSizing: 'border-box',
+        }}
+      >
+        <div style={{ fontSize: 10.5 * zoom, fontWeight: 700, letterSpacing: 0.5 }}>{element.primaryText}</div>
+        <div style={{ fontSize: 12 * zoom, lineHeight: 1.1 }}>★</div>
+        {element.secondaryText && (
+          <div style={{ fontSize: 8 * zoom, fontWeight: 600 }}>{element.secondaryText}</div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const InkElementView: React.FC<{ element: IPdfInkElement; zoom: number }> = ({ element, zoom }) => {
+  return (
+    <svg style={{ width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none' }}>
+      {element.paths.map((pts, idx) => (
+        <polyline
+          key={idx}
+          fill="none"
+          stroke={element.strokeColor || '#ef4444'}
+          strokeWidth={(element.strokeWidth ?? 2.2) * zoom}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={pts.map((p) => `${p.x * zoom},${p.y * zoom}`).join(' ')}
+        />
+      ))}
+    </svg>
+  );
+};
+
+const SvgElementView: React.FC<{ element: IPdfSvgElement }> = ({ element }) => {
+  const dataUrl = useMemo(
+    () => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(element.svgContent || '<svg/>')}`,
+    [element.svgContent]
+  );
+  return (
+    <img
+      src={dataUrl}
+      alt={element.name || 'SVG'}
+      draggable={false}
+      style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+    />
+  );
+};
+
+const CheckboxElementView: React.FC<{
+  element: IPdfCheckboxElement;
+  zoom: number;
+  interactive: boolean;
+  onToggle: () => void;
+}> = ({ element, zoom, interactive, onToggle }) => (
+  <div
+    onClick={(e) => {
+      if (interactive) {
+        e.stopPropagation();
+        onToggle();
+      }
+    }}
+    style={{
+      width: '100%',
+      height: '100%',
+      display: 'flex',
+      alignItems: 'center',
+      gap: 5 * zoom,
+      padding: `0 ${4 * zoom}px`,
+      fontSize: (element.style?.fontSize ?? 10.5) * zoom,
+      color: element.style?.color || '#1e293b',
+      cursor: interactive ? 'pointer' : undefined,
+      boxSizing: 'border-box',
+    }}
+  >
+    <span
+      style={{
+        width: 12 * zoom,
+        height: 12 * zoom,
+        borderRadius: 2 * zoom,
+        border: `1.5px solid ${element.checked ? '#2563eb' : '#64748b'}`,
+        background: element.checked ? '#2563eb' : '#ffffff',
+        color: '#ffffff',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: 9 * zoom,
+        fontWeight: 700,
+        flexShrink: 0,
+      }}
+    >
+      {element.checked ? '✓' : ''}
+    </span>
+    <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{element.label}</span>
+  </div>
+);
+
+const RadioGroupElementView: React.FC<{
+  element: IPdfRadioGroupElement;
+  zoom: number;
+  interactive: boolean;
+  onSelect: (val: string) => void;
+}> = ({ element, zoom, interactive, onSelect }) => (
+  <div
+    style={{
+      width: '100%',
+      height: '100%',
+      display: 'flex',
+      flexDirection: element.direction === 'vertical' ? 'column' : 'row',
+      alignItems: element.direction === 'vertical' ? 'flex-start' : 'center',
+      justifyContent: 'center',
+      gap: 8 * zoom,
+      padding: `0 ${4 * zoom}px`,
+      fontSize: (element.style?.fontSize ?? 10) * zoom,
+      color: element.style?.color || '#1e293b',
+      boxSizing: 'border-box',
+    }}
+  >
+    {(element.options ?? []).map((opt) => {
+      const active = element.value === opt;
+      return (
+        <span
+          key={opt}
+          onPointerDown={(e) => {
+            if (interactive) {
+              e.stopPropagation();
+              onSelect(opt);
+            }
+          }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3 * zoom,
+            cursor: interactive ? 'pointer' : undefined,
+            color: active ? '#1d4ed8' : '#334155',
+            fontWeight: active ? 600 : 400,
+          }}
+        >
+          <span>{active ? '◉' : '○'}</span>
+          <span>{opt}</span>
+        </span>
+      );
+    })}
+  </div>
+);
+
+const SelectElementView: React.FC<{
+  element: IPdfSelectElement;
+  zoom: number;
+  interactive: boolean;
+  onSelect: (val: string) => void;
+}> = ({ element, zoom, interactive, onSelect }) => {
+  if (interactive) {
+    return (
+      <select
+        value={element.value}
+        onPointerDown={(e) => e.stopPropagation()}
+        onChange={(e) => onSelect(e.target.value)}
+        style={{
+          width: '100%',
+          height: '100%',
+          fontSize: (element.style?.fontSize ?? 10.5) * zoom,
+          border: '1px solid #3b82f6',
+          borderRadius: 3 * zoom,
+          padding: `0 ${4 * zoom}px`,
+          background: '#ffffff',
+        }}
+      >
+        {(element.options ?? []).map((opt) => (
+          <option key={opt} value={opt}>
+            {opt}
+          </option>
+        ))}
+      </select>
+    );
+  }
+  return (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        border: '1px solid #cbd5e1',
+        borderRadius: 3 * zoom,
+        padding: `0 ${6 * zoom}px`,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        fontSize: (element.style?.fontSize ?? 10.5) * zoom,
+        color: element.value ? '#0f172a' : '#94a3b8',
+        background: '#ffffff',
+        boxSizing: 'border-box',
+      }}
+    >
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {element.value || element.placeholder || '请选择'}
+      </span>
+      <span style={{ fontSize: 9 * zoom, color: '#64748b' }}>▾</span>
+    </div>
+  );
+};
+
+const ShapeElementView: React.FC<{ element: IPdfPageElement & { type: PdfElementType.SHAPE }; zoom: number }> = ({
+  element,
+  zoom,
+}) => {
+  if (element.shapeType === 'line') {
+    return (
+      <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center' }}>
+        <div
+          style={{
+            width: '100%',
+            height: Math.max(1, (element.strokeWidth ?? 1) * zoom),
+            backgroundColor: element.strokeColor || '#3b82f6',
+          }}
+        />
+      </div>
+    );
+  }
+  if (element.shapeType === 'highlight') {
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: element.fillColor || '#fde047',
+          borderRadius: 2 * zoom,
+        }}
+      />
+    );
+  }
+  return (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        boxSizing: 'border-box',
+        backgroundColor: element.fillColor || 'transparent',
+        border: `${Math.max(1, (element.strokeWidth ?? 1) * zoom)}px solid ${element.strokeColor || '#3b82f6'}`,
+        borderRadius: element.shapeType === 'ellipse' ? '50%' : (element.borderRadius ?? 0) * zoom,
+      }}
+    />
+  );
+};
+
+const TableElementView: React.FC<{ element: IPdfTableElement; zoom: number }> = ({ element, zoom }) => {
+  const headerH = (element.headerHeight ?? 26) * zoom;
+  const rowH = (element.rowHeight ?? 24) * zoom;
+  const rows = element.rows ?? [];
+
+  return (
+    <div
+      className="univer-pdf-table-box"
+      style={{
+        border: `${Math.max(1, (element.borderWidth ?? 1) * zoom)}px solid ${element.borderColor || '#cbd5e1'}`,
+      }}
+    >
+      <div
+        className="univer-pdf-table-header"
+        style={{
+          height: headerH,
+          backgroundColor: element.headerStyle?.backgroundColor || '#f1f5f9',
+          color: element.headerStyle?.color || '#1f2329',
+          fontSize: (element.headerStyle?.fontSize ?? 10) * zoom,
+          fontWeight: element.headerStyle?.fontWeight || 'bold',
+          borderBottom: `1px solid ${element.borderColor || '#cbd5e1'}`,
+        }}
+      >
+        {element.columns.map((col, idx) => (
+          <div
+            key={col.id || idx}
+            className="univer-pdf-table-cell"
+            style={{
+              flex: `${col.widthRatio || 1} 1 0%`,
+              justifyContent:
+                col.align === 'center' ? 'center' : col.align === 'right' ? 'flex-end' : 'flex-start',
+              borderRight:
+                idx < element.columns.length - 1 ? `1px solid ${element.borderColor || '#cbd5e1'}` : undefined,
+            }}
+          >
+            <span>{col.header}</span>
+          </div>
+        ))}
+      </div>
+
+      {rows.map((r, rIdx) => (
+        <div
+          key={rIdx}
+          className="univer-pdf-table-row"
+          style={{
+            height: rowH,
+            backgroundColor: rIdx % 2 === 1 && element.stripedColor ? element.stripedColor : '#ffffff',
+            color: element.bodyStyle?.color || '#334155',
+            fontSize: (element.bodyStyle?.fontSize ?? 9.5) * zoom,
+            borderBottom: `1px solid ${element.borderColor || '#e2e8f0'}`,
+          }}
+        >
+          {element.columns.map((col, cIdx) => (
+            <div
+              key={col.id || cIdx}
+              className="univer-pdf-table-cell"
+              style={{
+                flex: `${col.widthRatio || 1} 1 0%`,
+                justifyContent:
+                  col.align === 'center' ? 'center' : col.align === 'right' ? 'flex-end' : 'flex-start',
+                borderRight:
+                  cIdx < element.columns.length - 1 ? `1px solid ${element.borderColor || '#e2e8f0'}` : undefined,
+              }}
+            >
+              <span>{r[cIdx] ?? `\${${col.field}}`}</span>
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+};
