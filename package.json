@@ -11,7 +11,9 @@
     "build:all": "pnpm run build && pnpm --filter @yudao/univer-playground build",
     "test": "pnpm --filter \"./packages/*\" test",
     "test:e2e": "playwright test",
-    "typecheck": "pnpm -r run typecheck"
+    "typecheck": "pnpm -r run typecheck",
+    "release:check": "pnpm run build && pnpm run typecheck && node ./scripts/verify-release.mjs",
+    "release:publish": "pnpm run release:check && pnpm -r --filter \"./packages/*\" publish --access public --registry https://registry.npmjs.org/ --no-git-checks"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",

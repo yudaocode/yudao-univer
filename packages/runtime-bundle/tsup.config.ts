@@ -52,6 +52,7 @@ export default defineConfig([
       'pdf-entry': 'src/pdf-entry.ts',
       'vue-bridge': 'src/vue-bridge.ts',
     },
+    format: ['esm', 'cjs'],
     outDir: 'lib/types',
     dts: { only: true },
     clean: true,

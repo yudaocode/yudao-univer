@@ -353,9 +353,13 @@ describe('Runtime Bundle Round 1 Deep Audit Capabilities & Bugfixes', () => {
     it('declares @univerjs/docs-hyper-link in package.json, registers DOC_HYPER_LINK_PLUGIN before UI plugin, and wires IFindReplaceService', async () => {
       const pkgJsonPath = resolve(__dirname, '../../package.json');
       const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as {
+        dependencies?: Record<string, string>;
         devDependencies?: Record<string, string>;
       };
-      expect(pkgJson.devDependencies?.['@univerjs/docs-hyper-link']).toBe('1.6.2');
+      expect(
+        pkgJson.dependencies?.['@univerjs/docs-hyper-link'] ??
+          pkgJson.devDependencies?.['@univerjs/docs-hyper-link']
+      ).toBe('1.6.2');
 
       const { calls } = spyHeadlessRegisterPlugin();
       const fakeContainer = {} as HTMLElement;

@@ -4,8 +4,28 @@
   "description": "On-demand ESM split runtime bundle & framework-agnostic Vue3/Vben5 HostAdapter bridge for yudao-univer (Excel, Word, PDF)",
   "license": "Apache-2.0",
   "type": "module",
+  "homepage": "https://github.com/yudaocode/yudao-univer#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yudaocode/yudao-univer.git",
+    "directory": "packages/runtime-bundle"
+  },
+  "bugs": {
+    "url": "https://github.com/yudaocode/yudao-univer/issues"
+  },
+  "keywords": [
+    "univer",
+    "yudao",
+    "report",
+    "excel",
+    "word",
+    "pdf",
+    "vue3",
+    "vben"
+  ],
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "files": [
     "dist",
@@ -16,31 +36,57 @@
   "types": "./lib/types/index.d.ts",
   "exports": {
     ".": {
-      "types": "./lib/types/index.d.ts",
-      "import": "./lib/es/index.js",
-      "require": "./lib/cjs/index.cjs"
+      "import": {
+        "types": "./lib/types/index.d.ts",
+        "default": "./lib/es/index.js"
+      },
+      "require": {
+        "types": "./lib/types/index.d.cts",
+        "default": "./lib/cjs/index.cjs"
+      }
     },
     "./excel": {
-      "types": "./lib/types/excel-entry.d.ts",
-      "import": "./lib/es/excel-entry.js",
-      "require": "./lib/cjs/excel-entry.cjs"
+      "import": {
+        "types": "./lib/types/excel-entry.d.ts",
+        "default": "./lib/es/excel-entry.js"
+      },
+      "require": {
+        "types": "./lib/types/excel-entry.d.cts",
+        "default": "./lib/cjs/excel-entry.cjs"
+      }
     },
     "./word": {
-      "types": "./lib/types/word-entry.d.ts",
-      "import": "./lib/es/word-entry.js",
-      "require": "./lib/cjs/word-entry.cjs"
+      "import": {
+        "types": "./lib/types/word-entry.d.ts",
+        "default": "./lib/es/word-entry.js"
+      },
+      "require": {
+        "types": "./lib/types/word-entry.d.cts",
+        "default": "./lib/cjs/word-entry.cjs"
+      }
     },
     "./pdf": {
-      "types": "./lib/types/pdf-entry.d.ts",
-      "import": "./lib/es/pdf-entry.js",
-      "require": "./lib/cjs/pdf-entry.cjs"
+      "import": {
+        "types": "./lib/types/pdf-entry.d.ts",
+        "default": "./lib/es/pdf-entry.js"
+      },
+      "require": {
+        "types": "./lib/types/pdf-entry.d.cts",
+        "default": "./lib/cjs/pdf-entry.cjs"
+      }
     },
     "./vue": {
-      "types": "./lib/types/vue-bridge.d.ts",
-      "import": "./lib/es/vue-bridge.js",
-      "require": "./lib/cjs/vue-bridge.cjs"
+      "import": {
+        "types": "./lib/types/vue-bridge.d.ts",
+        "default": "./lib/es/vue-bridge.js"
+      },
+      "require": {
+        "types": "./lib/types/vue-bridge.d.cts",
+        "default": "./lib/cjs/vue-bridge.cjs"
+      }
     },
-    "./manifest.json": "./dist/manifest.json"
+    "./manifest.json": "./dist/manifest.json",
+    "./package.json": "./package.json"
   },
   "scripts": {
     "build": "tsup && node ./scripts/write-manifest.mjs",
@@ -48,27 +94,7 @@
     "typecheck": "tsc --noEmit",
     "build:ajreport": "cd ajreport && npm ci && bash prepare-source.sh && node build.mjs"
   },
-  "peerDependencies": {
-    "@univerjs/core": "^1.6.2",
-    "@univerjs/design": "^1.6.2",
-    "@univerjs/docs": "^1.6.2",
-    "@univerjs/docs-ui": "^1.6.2",
-    "@univerjs/engine-formula": "^1.6.2",
-    "@univerjs/engine-render": "^1.6.2",
-    "@univerjs/sheets": "^1.6.2",
-    "@univerjs/sheets-ui": "^1.6.2",
-    "@univerjs/ui": "^1.6.2",
-    "@yudao/univer-docs": "^1.6.203",
-    "@yudao/univer-docs-ui": "^1.6.203",
-    "@yudao/univer-pdfs": "^1.6.203",
-    "@yudao/univer-pdfs-ui": "^1.6.203",
-    "@yudao/univer-sheets": "^1.6.203",
-    "@yudao/univer-sheets-ui": "^1.6.203",
-    "react": ">=18.0.0",
-    "react-dom": ">=18.0.0",
-    "rxjs": ">=7.0.0"
-  },
-  "devDependencies": {
+  "dependencies": {
     "@univerjs/core": "1.6.2",
     "@univerjs/design": "1.6.2",
     "@univerjs/docs": "1.6.2",
@@ -114,12 +140,12 @@
     "@univerjs/thread-comment-ui": "1.6.2",
     "@univerjs/ui": "1.6.2",
     "@univerjs/watermark": "1.6.2",
-    "@yudao/univer-docs": "workspace:*",
-    "@yudao/univer-docs-ui": "workspace:*",
-    "@yudao/univer-pdfs": "workspace:*",
-    "@yudao/univer-pdfs-ui": "workspace:*",
-    "@yudao/univer-sheets": "workspace:*",
-    "@yudao/univer-sheets-ui": "workspace:*",
+    "@yudao/univer-docs": "workspace:^",
+    "@yudao/univer-docs-ui": "workspace:^",
+    "@yudao/univer-pdfs": "workspace:^",
+    "@yudao/univer-pdfs-ui": "workspace:^",
+    "@yudao/univer-sheets": "workspace:^",
+    "@yudao/univer-sheets-ui": "workspace:^",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "rxjs": "^7.8.1"
