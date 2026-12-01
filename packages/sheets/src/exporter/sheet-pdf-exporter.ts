@@ -6,7 +6,11 @@ import type {
   Nullable,
 } from '@univerjs/core';
 import type { ISheetPrintConfig, SheetPrintPaperPreset } from '../types/sheet-report';
-import { compileWorkbookWithDataset, evaluateBasicSheetFormulas } from '../utils/sheet-dataset-engine';
+import {
+  compileWorkbookWithDataset,
+  evaluateBasicSheetFormulas,
+  parseA1Range,
+} from '../utils/sheet-dataset-engine';
 import { formatCnMoney, getCellYudaoMeta } from '../utils/sheet-pro-analytics';
 
 export interface ISheetPdfExportOptions {
@@ -220,6 +224,7 @@ export function exportWorkbookToPdfBytes(
           (c) =>
             (c?.v != null && String(c.v).trim() !== '') ||
             Boolean(getCellYudaoMeta(c)?.diagonal) ||
+            Boolean(getCellYudaoMeta(c)?.sparkline) ||
             Boolean(c?.s)
         );
         if (hasVal) break;
@@ -574,6 +579,108 @@ export function exportWorkbookToPdfBytes(
                 }
               }
               continue;
+            }
+
+            // 3b. Vector Sparklines (`line`, `bar`, `winLoss`) + High/Low/First/Last point markers
+            if (meta?.sparkline) {
+              const spark = meta.sparkline;
+              const sRng = parseA1Range(spark.dataRange);
+              if (sRng) {
+                const sVals: number[] = [];
+                for (let sr = sRng.startRow; sr <= sRng.endRow; sr++) {
+                  for (let sc = sRng.startColumn; sc <= sRng.endColumn; sc++) {
+                    const n = Number(cells[sr]?.[sc]?.v ?? 0);
+                    sVals.push(Number.isFinite(n) ? n : 0);
+                  }
+                }
+                if (sVals.length > 0) {
+                  const posRgb = parseHexToRgb01(spark.color || '#2C53F1') ?? [0.173, 0.325, 0.945];
+                  const negRgb = parseHexToRgb01(spark.negativeColor || '#7D8698') ?? [0.49, 0.525, 0.596];
+                  const accentRgb: [number, number, number] = [0.106, 0.11, 0.122]; // #1B1C1F
+                  const maxSV = Math.max(...sVals);
+                  const minSV = Math.min(...sVals);
+                  const highIdx = sVals.indexOf(maxSV);
+                  const lowIdx = sVals.indexOf(minSV);
+                  const padX = Math.min(4, w * 0.08);
+                  const padY = Math.min(3, h * 0.14);
+                  const innerW = Math.max(8, w - padX * 2);
+                  const innerH = Math.max(6, h - padY * 2);
+                  const midY = bottomY + h / 2;
+
+                  const isMarkerIdx = (idx: number) =>
+                    (spark.showHighPoint && idx === highIdx) ||
+                    (spark.showLowPoint && idx === lowIdx) ||
+                    (spark.showFirstPoint && idx === 0) ||
+                    (spark.showLastPoint && idx === sVals.length - 1);
+
+                  if (spark.type === 'winLoss' || spark.type === 'winloss') {
+                    // Baseline
+                    ops.push(
+                      `q 0.45 w 0.89 0.90 0.92 RG ${(x + padX).toFixed(2)} ${midY.toFixed(2)} m ${(x + padX + innerW).toFixed(2)} ${midY.toFixed(2)} l S Q`
+                    );
+                    const slotW = innerW / sVals.length;
+                    const barW = Math.max(1.5, slotW * 0.72);
+                    const blockH = Math.max(2, innerH * 0.38);
+                    sVals.forEach((sv, idx) => {
+                      if (sv === 0) return;
+                      const bx = x + padX + idx * slotW + (slotW - barW) / 2;
+                      const by = sv > 0 ? midY + 0.8 : midY - blockH - 0.8;
+                      const fillRgb = isMarkerIdx(idx) ? accentRgb : sv > 0 ? posRgb : negRgb;
+                      ops.push(
+                        `q ${fillRgb[0]} ${fillRgb[1]} ${fillRgb[2]} rg ${bx.toFixed(2)} ${by.toFixed(2)} ${barW.toFixed(2)} ${blockH.toFixed(2)} re f Q`
+                      );
+                    });
+                  } else if (spark.type === 'bar') {
+                    const bMin = Math.min(0, minSV);
+                    const bMax = Math.max(1, maxSV);
+                    const bSpan = bMax - bMin || 1;
+                    const zeroY = bottomY + padY + ((0 - bMin) / bSpan) * innerH;
+                    const slotW = innerW / sVals.length;
+                    const barW = Math.max(1.5, slotW * 0.72);
+                    sVals.forEach((sv, idx) => {
+                      const bx = x + padX + idx * slotW + (slotW - barW) / 2;
+                      const valY = bottomY + padY + ((sv - bMin) / bSpan) * innerH;
+                      const by = Math.min(zeroY, valY);
+                      const bh = Math.max(1.2, Math.abs(valY - zeroY));
+                      const fillRgb = isMarkerIdx(idx) ? accentRgb : sv >= 0 ? posRgb : negRgb;
+                      ops.push(
+                        `q ${fillRgb[0]} ${fillRgb[1]} ${fillRgb[2]} rg ${bx.toFixed(2)} ${by.toFixed(2)} ${barW.toFixed(2)} ${bh.toFixed(2)} re f Q`
+                      );
+                    });
+                  } else {
+                    const lMin = Math.min(0, minSV);
+                    const lMax = Math.max(1, maxSV);
+                    const lSpan = lMax - lMin || 1;
+                    const coords = sVals.map((sv, idx) => {
+                      const px =
+                        sVals.length === 1
+                          ? x + padX + innerW / 2
+                          : x + padX + (idx / (sVals.length - 1)) * innerW;
+                      const py = bottomY + padY + ((sv - lMin) / lSpan) * innerH;
+                      return { px, py, sv, idx };
+                    });
+                    const pathCmds = coords
+                      .map((pt, idx) =>
+                        idx === 0
+                          ? `${pt.px.toFixed(2)} ${pt.py.toFixed(2)} m`
+                          : `${pt.px.toFixed(2)} ${pt.py.toFixed(2)} l`
+                      )
+                      .join(' ');
+                    ops.push(
+                      `q 1.1 w ${posRgb[0]} ${posRgb[1]} ${posRgb[2]} RG ${pathCmds} S Q`
+                    );
+                    for (const pt of coords) {
+                      if (isMarkerIdx(pt.idx) || (pt.sv < 0 && spark.negativeColor)) {
+                        const mRgb = pt.sv < 0 && spark.negativeColor ? negRgb : accentRgb;
+                        ops.push(
+                          `q ${mRgb[0]} ${mRgb[1]} ${mRgb[2]} rg ${(pt.px - 1.4).toFixed(2)} ${(pt.py - 1.4).toFixed(2)} 2.80 2.80 re f Q`
+                        );
+                      }
+                    }
+                  }
+                  continue;
+                }
+              }
             }
 
             // 4. Selectable cell text

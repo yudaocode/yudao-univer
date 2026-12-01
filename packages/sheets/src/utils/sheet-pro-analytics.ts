@@ -24,6 +24,7 @@ import type {
   SheetPivotAggFunc,
   SheetValidatorPreset,
 } from '../types/sheet-report';
+import { parseFlexibleSheetDate } from './sheet-bi-workbench';
 
 const CN_DIGITS = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖'];
 const CN_RADICES = ['', '拾', '佰', '仟'];
@@ -134,20 +135,122 @@ export function getCellYudaoMeta(cell: Nullable<ICellData>): ISheetCellYudaoMeta
   return Object.keys(merged).length > 0 ? merged : null;
 }
 
-function aggregateNumbers(vals: number[], fn: SheetPivotAggFunc): number {
+type NormalizedPivotAgg =
+  | 'SUM'
+  | 'COUNT'
+  | 'COUNTA'
+  | 'AVG'
+  | 'MAX'
+  | 'MIN'
+  | 'PRODUCT'
+  | 'STDEV'
+  | 'STDEVP'
+  | 'VAR'
+  | 'VARP';
+
+function normalizePivotAggFunc(fn: SheetPivotAggFunc): NormalizedPivotAgg {
+  const upper = String(fn || 'SUM').trim().toUpperCase();
+  switch (upper) {
+    case 'COUNT':
+    case 'COUNTA':
+    case 'AVG':
+    case 'MAX':
+    case 'MIN':
+    case 'PRODUCT':
+    case 'STDEV':
+    case 'STDEVP':
+    case 'VAR':
+    case 'VARP':
+      return upper;
+    case 'SUM':
+    default:
+      return 'SUM';
+  }
+}
+
+function roundStat(val: number): number {
+  return Math.round(val * 10000) / 10000;
+}
+
+function aggregateNumbers(vals: number[], rawFn: SheetPivotAggFunc): number {
+  const fn = normalizePivotAggFunc(rawFn);
   if (vals.length === 0) return 0;
   switch (fn) {
     case 'COUNT':
+    case 'COUNTA':
       return vals.length;
     case 'SUM':
-      return Math.round(vals.reduce((a, b) => a + b, 0) * 100) / 100;
+      return roundStat(vals.reduce((a, b) => a + b, 0));
     case 'AVG':
-      return Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 100) / 100;
+      return roundStat(vals.reduce((a, b) => a + b, 0) / vals.length);
     case 'MAX':
       return Math.max(...vals);
     case 'MIN':
       return Math.min(...vals);
+    case 'PRODUCT':
+      return roundStat(vals.reduce((a, b) => a * b, 1));
+    case 'VAR': {
+      if (vals.length <= 1) return 0;
+      const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+      const sq = vals.reduce((acc, x) => acc + (x - mean) ** 2, 0);
+      return roundStat(sq / (vals.length - 1));
+    }
+    case 'VARP': {
+      const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+      const sq = vals.reduce((acc, x) => acc + (x - mean) ** 2, 0);
+      return roundStat(sq / vals.length);
+    }
+    case 'STDEV': {
+      if (vals.length <= 1) return 0;
+      const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+      const sq = vals.reduce((acc, x) => acc + (x - mean) ** 2, 0);
+      return roundStat(Math.sqrt(sq / (vals.length - 1)));
+    }
+    case 'STDEVP': {
+      const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+      const sq = vals.reduce((acc, x) => acc + (x - mean) ** 2, 0);
+      return roundStat(Math.sqrt(sq / vals.length));
+    }
   }
+}
+
+function formatPivotRowDimLabel(
+  rawStr: string,
+  dimIdx: number,
+  config: ISheetPivotConfig
+): string {
+  if (dimIdx !== 0 || !rawStr) return rawStr;
+
+  if (config.dateGroupBy) {
+    const parsed = parseFlexibleSheetDate(rawStr, false);
+    if (parsed) {
+      switch (config.dateGroupBy) {
+        case 'year':
+          return `${parsed.year}年`;
+        case 'quarter':
+          return `${parsed.year}-Q${parsed.quarter}`;
+        case 'month':
+          return `${parsed.year}-${String(parsed.month).padStart(2, '0')}`;
+      }
+    }
+  }
+
+  if (config.numberGroup && config.numberGroup.step > 0) {
+    const { start, end, step } = config.numberGroup;
+    const cleanNum = Number(rawStr.replace(/,/g, ''));
+    if (Number.isFinite(cleanNum)) {
+      if (cleanNum < start) return `<${start}`;
+      if (cleanNum > end) return `>${end}`;
+      const maxBuckets = Math.max(1, Math.ceil((end - start) / step));
+      let idx = Math.floor((cleanNum - start) / step);
+      if (idx >= maxBuckets) idx = maxBuckets - 1;
+      const low = roundStat(start + idx * step);
+      const high = roundStat(low + step);
+      return `${low}-${high}`;
+    }
+  }
+
+  return rawStr;
 }
 
 function parseSimpleRange(
@@ -231,6 +334,8 @@ export function buildPivotTableSheetData(
   const merges = sourceSheet.mergeData ?? [];
   const rng = parseSimpleRange(config.sourceRange, srcCells);
   const headerRow = rng.startRow;
+  const aggFn = normalizePivotAggFunc(config.aggFunc);
+  const showAs = config.valueShowAs ?? 'normal';
 
   const resolveCell = (r: number, c: number): Nullable<ICellData> => {
     const direct = srcCells[r]?.[c];
@@ -264,12 +369,14 @@ export function buildPivotTableSheetData(
   const rowKeyLabels = new Map<string, string[]>();
   const colKeyOrder: string[] = [];
   const buckets = new Map<string, number[]>();
+  const bucketSourceRows = new Map<string, number[]>();
 
   for (let r = headerRow + 1; r <= rng.endRow; r++) {
+    if (sourceSheet.rowData?.[r]?.hd === 1) continue;
     const rowObj = srcCells[r];
     if (!rowObj) continue;
 
-    // Skip summary/total rows containing aggregate or CNMONEY formulas, or horizontally merged label banners
+    // Skip summary/total rows containing aggregate or CNMONEY formulas
     const hasSummaryFormula = Object.values(rowObj).some((cell) => {
       const f = String(cell?.f ?? '').toUpperCase();
       return f.includes('SUM(') || f.includes('AVERAGE(') || f.includes('CNMONEY(');
@@ -278,14 +385,19 @@ export function buildPivotTableSheetData(
 
     const valCell = rowObj[valCol];
     const rawVal = valCell?.v;
-    const numVal = Number(rawVal);
-    if (config.aggFunc !== 'COUNT' && (rawVal == null || String(rawVal).trim() === '' || !Number.isFinite(numVal))) {
+    const rawStr = rawVal == null ? '' : String(rawVal).trim();
+    const numVal = rawStr === '' ? Number.NaN : Number(rawStr.replace(/,/g, ''));
+
+    if (aggFn === 'COUNTA') {
+      if (rawStr === '') continue;
+    } else if (rawStr === '' || !Number.isFinite(numVal)) {
       continue;
     }
 
-    const rowLabels = rowDimCols.map((c) => String(resolveCell(r, c)?.v ?? '').trim());
-    if (rowLabels.every((v) => v === '' || v.startsWith('${') || v.startsWith('#{'))) continue;
+    const rawRowLabels = rowDimCols.map((c) => String(resolveCell(r, c)?.v ?? '').trim());
+    if (rawRowLabels.every((v) => v === '' || v.startsWith('${') || v.startsWith('#{'))) continue;
 
+    const rowLabels = rawRowLabels.map((lbl, idx) => formatPivotRowDimLabel(lbl, idx, config));
     const rKey = rowLabels.join(' / ');
     if (!rowKeyLabels.has(rKey)) {
       rowKeyOrder.push(rKey);
@@ -295,7 +407,7 @@ export function buildPivotTableSheetData(
     const cKey =
       colDimCols.length > 0
         ? colDimCols.map((c) => String(resolveCell(r, c)?.v ?? '未分类').trim() || '未分类').join(' / ')
-        : `${getHeader(valCol)} (${config.aggFunc})`;
+        : `${getHeader(valCol)} (${aggFn})`;
 
     if (!colKeyOrder.includes(cKey)) {
       colKeyOrder.push(cKey);
@@ -303,15 +415,18 @@ export function buildPivotTableSheetData(
 
     const bucketId = `${rKey}__||__${cKey}`;
     if (!buckets.has(bucketId)) buckets.set(bucketId, []);
-    if (config.aggFunc === 'COUNT') {
-      if (rawVal != null && String(rawVal).trim() !== '') buckets.get(bucketId)!.push(1);
-    } else if (Number.isFinite(numVal)) {
+    if (!bucketSourceRows.has(bucketId)) bucketSourceRows.set(bucketId, []);
+
+    if (aggFn === 'COUNTA' || aggFn === 'COUNT') {
+      buckets.get(bucketId)!.push(1);
+    } else {
       buckets.get(bucketId)!.push(numVal);
     }
+    bucketSourceRows.get(bucketId)!.push(r);
   }
 
   if (colKeyOrder.length === 0) {
-    colKeyOrder.push(`${getHeader(valCol)} (${config.aggFunc})`);
+    colKeyOrder.push(`${getHeader(valCol)} (${aggFn})`);
   }
 
   const titleStyle: IStyleData = {
@@ -343,9 +458,12 @@ export function buildPivotTableSheetData(
       r: { s: 1, cl: { rgb: '#e3e5ea' } },
     },
   };
+  const isPercentMode =
+    showAs === 'percentOfGrandTotal' || showAs === 'percentOfRow' || showAs === 'percentOfColumn';
   const bodyNumStyle: IStyleData = {
     ...bodyTextStyle,
     ht: 3,
+    ...(isPercentMode ? { n: { pattern: '0.00%' } } : {}),
   };
   const totalStyle: IStyleData = {
     ...bodyNumStyle,
@@ -360,7 +478,7 @@ export function buildPivotTableSheetData(
   // Row 0: Pivot Title Banner
   outCells[0] = {
     0: {
-      v: `数据透视表 — 按【${rowDimCols.map(getHeader).join('/')}】汇总【${getHeader(valCol)} (${config.aggFunc})】`,
+      v: `数据透视表 — 按【${rowDimCols.map(getHeader).join('/')}】汇总【${getHeader(valCol)} (${aggFn})】`,
       t: CellValueType.STRING,
       s: titleStyle,
     },
@@ -378,10 +496,138 @@ export function buildPivotTableSheetData(
     outCells[1][totalCols - 1] = { v: '行总计', t: CellValueType.STRING, s: headStyle };
   }
 
-  // Body Rows
+  // Pre-compute raw aggregated matrix + source row provenance
+  const R = rowKeyOrder.length;
+  const C = colKeyOrder.length;
+  const rawMatrix: number[][] = Array.from({ length: R }, () => new Array<number>(C).fill(0));
+  const cellSourceRows: number[][][] = Array.from({ length: R }, () =>
+    Array.from({ length: C }, () => [])
+  );
+  const rawRowTotals: number[] = new Array<number>(R).fill(0);
+  const rowSourceRows: number[][] = Array.from({ length: R }, () => []);
   const colAllValues = new Map<string, number[]>();
+  const colAllSourceRows = new Map<string, number[]>();
   const grandAllValues: number[] = [];
+  const grandAllSourceRows: number[] = [];
 
+  rowKeyOrder.forEach((rKey, rIdx) => {
+    const rowVals: number[] = [];
+    const rSrcRows: number[] = [];
+    colKeyOrder.forEach((cKey, j) => {
+      const bId = `${rKey}__||__${cKey}`;
+      const vals = buckets.get(bId) ?? [];
+      const sRows = bucketSourceRows.get(bId) ?? [];
+      rawMatrix[rIdx][j] = vals.length > 0 ? aggregateNumbers(vals, aggFn) : 0;
+      cellSourceRows[rIdx][j] = sRows;
+      rowVals.push(...vals);
+      rSrcRows.push(...sRows);
+
+      if (!colAllValues.has(cKey)) colAllValues.set(cKey, []);
+      if (!colAllSourceRows.has(cKey)) colAllSourceRows.set(cKey, []);
+      colAllValues.get(cKey)!.push(...vals);
+      colAllSourceRows.get(cKey)!.push(...sRows);
+
+      grandAllValues.push(...vals);
+      grandAllSourceRows.push(...sRows);
+    });
+    rawRowTotals[rIdx] = rowVals.length > 0 ? aggregateNumbers(rowVals, aggFn) : 0;
+    rowSourceRows[rIdx] = rSrcRows;
+  });
+
+  const rawColTotals: number[] = colKeyOrder.map((cKey) => {
+    const vals = colAllValues.get(cKey) ?? [];
+    return vals.length > 0 ? aggregateNumbers(vals, aggFn) : 0;
+  });
+  const rawGrandTotal = grandAllValues.length > 0 ? aggregateNumbers(grandAllValues, aggFn) : 0;
+
+  // Compute `valueShowAs` transformed values
+  const displayMatrix: number[][] = Array.from({ length: R }, () => new Array<number>(C).fill(0));
+  const displayRowTotals: number[] = new Array<number>(R).fill(0);
+  const displayColTotals: number[] = new Array<number>(C).fill(0);
+  let displayGrandTotal = rawGrandTotal;
+
+  if (showAs === 'percentOfGrandTotal') {
+    for (let rIdx = 0; rIdx < R; rIdx++) {
+      for (let j = 0; j < C; j++) {
+        displayMatrix[rIdx][j] =
+          rawGrandTotal !== 0 ? roundStat(rawMatrix[rIdx][j] / rawGrandTotal) : 0;
+      }
+      displayRowTotals[rIdx] =
+        rawGrandTotal !== 0 ? roundStat(rawRowTotals[rIdx] / rawGrandTotal) : 0;
+    }
+    for (let j = 0; j < C; j++) {
+      displayColTotals[j] =
+        rawGrandTotal !== 0 ? roundStat(rawColTotals[j] / rawGrandTotal) : 0;
+    }
+    displayGrandTotal = rawGrandTotal !== 0 ? 1 : 0;
+  } else if (showAs === 'percentOfRow') {
+    for (let rIdx = 0; rIdx < R; rIdx++) {
+      const rTot = rawRowTotals[rIdx];
+      for (let j = 0; j < C; j++) {
+        displayMatrix[rIdx][j] = rTot !== 0 ? roundStat(rawMatrix[rIdx][j] / rTot) : 0;
+      }
+      displayRowTotals[rIdx] = rTot !== 0 ? 1 : 0;
+    }
+    for (let j = 0; j < C; j++) {
+      displayColTotals[j] =
+        rawGrandTotal !== 0 ? roundStat(rawColTotals[j] / rawGrandTotal) : 0;
+    }
+    displayGrandTotal = rawGrandTotal !== 0 ? 1 : 0;
+  } else if (showAs === 'percentOfColumn') {
+    for (let j = 0; j < C; j++) {
+      const cTot = rawColTotals[j];
+      for (let rIdx = 0; rIdx < R; rIdx++) {
+        displayMatrix[rIdx][j] = cTot !== 0 ? roundStat(rawMatrix[rIdx][j] / cTot) : 0;
+      }
+      displayColTotals[j] = cTot !== 0 ? 1 : 0;
+    }
+    for (let rIdx = 0; rIdx < R; rIdx++) {
+      displayRowTotals[rIdx] =
+        rawGrandTotal !== 0 ? roundStat(rawRowTotals[rIdx] / rawGrandTotal) : 0;
+    }
+    displayGrandTotal = rawGrandTotal !== 0 ? 1 : 0;
+  } else if (showAs === 'runningTotal') {
+    for (let j = 0; j < C; j++) {
+      let acc = 0;
+      for (let rIdx = 0; rIdx < R; rIdx++) {
+        acc = roundStat(acc + rawMatrix[rIdx][j]);
+        displayMatrix[rIdx][j] = acc;
+      }
+      displayColTotals[j] = acc;
+    }
+    let rowAcc = 0;
+    for (let rIdx = 0; rIdx < R; rIdx++) {
+      rowAcc = roundStat(rowAcc + rawRowTotals[rIdx]);
+      displayRowTotals[rIdx] = rowAcc;
+    }
+    displayGrandTotal = rowAcc;
+  } else if (showAs === 'rankDesc') {
+    for (let j = 0; j < C; j++) {
+      const colSlice = rawMatrix.map((row) => row[j]);
+      for (let rIdx = 0; rIdx < R; rIdx++) {
+        const cur = rawMatrix[rIdx][j];
+        displayMatrix[rIdx][j] = 1 + colSlice.filter((v) => v > cur).length;
+      }
+      displayColTotals[j] = rawColTotals[j];
+    }
+    for (let rIdx = 0; rIdx < R; rIdx++) {
+      const cur = rawRowTotals[rIdx];
+      displayRowTotals[rIdx] = 1 + rawRowTotals.filter((v) => v > cur).length;
+    }
+    displayGrandTotal = rawGrandTotal;
+  } else {
+    for (let rIdx = 0; rIdx < R; rIdx++) {
+      for (let j = 0; j < C; j++) {
+        displayMatrix[rIdx][j] = rawMatrix[rIdx][j];
+      }
+      displayRowTotals[rIdx] = rawRowTotals[rIdx];
+    }
+    for (let j = 0; j < C; j++) {
+      displayColTotals[j] = rawColTotals[j];
+    }
+  }
+
+  // Write Body Rows
   rowKeyOrder.forEach((rKey, rIdx) => {
     const targetR = 2 + rIdx;
     outCells[targetR] = {};
@@ -390,26 +636,21 @@ export function buildPivotTableSheetData(
       outCells[targetR][i] = { v: lbl, t: CellValueType.STRING, s: bodyTextStyle };
     });
 
-    const rowVals: number[] = [];
-    colKeyOrder.forEach((cKey, j) => {
-      const vals = buckets.get(`${rKey}__||__${cKey}`) ?? [];
-      const agg = vals.length > 0 ? aggregateNumbers(vals, config.aggFunc) : 0;
+    colKeyOrder.forEach((_cKey, j) => {
       outCells[targetR][rowDimCols.length + j] = {
-        v: agg,
+        v: displayMatrix[rIdx][j],
         t: CellValueType.NUMBER,
         s: bodyNumStyle,
+        custom: { yudaoPivotSourceRows: cellSourceRows[rIdx][j] },
       };
-      rowVals.push(...vals);
-      if (!colAllValues.has(cKey)) colAllValues.set(cKey, []);
-      colAllValues.get(cKey)!.push(...vals);
-      grandAllValues.push(...vals);
     });
 
     if (showTotals) {
       outCells[targetR][totalCols - 1] = {
-        v: aggregateNumbers(rowVals, config.aggFunc),
+        v: displayRowTotals[rIdx],
         t: CellValueType.NUMBER,
         s: totalStyle,
+        custom: { yudaoPivotSourceRows: rowSourceRows[rIdx] },
       };
     }
   });
@@ -423,17 +664,18 @@ export function buildPivotTableSheetData(
       outCells[sumRow][i] = { v: '', t: CellValueType.STRING, s: totalStyle };
     }
     colKeyOrder.forEach((cKey, j) => {
-      const vals = colAllValues.get(cKey) ?? [];
       outCells[sumRow][rowDimCols.length + j] = {
-        v: aggregateNumbers(vals, config.aggFunc),
+        v: displayColTotals[j],
         t: CellValueType.NUMBER,
         s: totalStyle,
+        custom: { yudaoPivotSourceRows: colAllSourceRows.get(cKey) ?? [] },
       };
     });
     outCells[sumRow][totalCols - 1] = {
-      v: aggregateNumbers(grandAllValues, config.aggFunc),
+      v: displayGrandTotal,
       t: CellValueType.NUMBER,
       s: totalStyle,
+      custom: { yudaoPivotSourceRows: grandAllSourceRows },
     };
   }
 
@@ -453,6 +695,128 @@ export function buildPivotTableSheetData(
         : [],
     rowCount: Math.max(40, rowKeyOrder.length + 12),
     columnCount: Math.max(16, totalCols + 4),
+  };
+}
+
+/**
+ * Builds a drill-down detail worksheet containing the source header row plus exact source rows
+ * that contributed to `(row, col)` on `pivotSheet`. Returns `null` when `(row, col)` has no source rows.
+ */
+export function buildPivotDrillDownSheetData(
+  sourceSheet: Partial<IWorksheetData>,
+  pivotSheet: Partial<IWorksheetData>,
+  config: ISheetPivotConfig,
+  row: number,
+  col: number,
+  detailSheetId: string,
+  detailSheetName = '透视钻取明细'
+): Partial<IWorksheetData> | null {
+  const srcCells = sourceSheet.cellData ?? {};
+  const merges = sourceSheet.mergeData ?? [];
+  const rng = parseSimpleRange(config.sourceRange, srcCells);
+
+  let targetCell = pivotSheet.cellData?.[row]?.[col];
+  let sourceRowIndices = (targetCell?.custom as Record<string, unknown> | undefined)
+    ?.yudaoPivotSourceRows as number[] | undefined;
+
+  if (!Array.isArray(sourceRowIndices)) {
+    const rebuilt = buildPivotTableSheetData(sourceSheet, config, pivotSheet.id || 'sheet-pivot');
+    targetCell = rebuilt.cellData?.[row]?.[col];
+    sourceRowIndices = (targetCell?.custom as Record<string, unknown> | undefined)
+      ?.yudaoPivotSourceRows as number[] | undefined;
+  }
+
+  if (!Array.isArray(sourceRowIndices) || sourceRowIndices.length === 0) {
+    return null;
+  }
+
+  const resolveSrcCell = (r: number, c: number): Nullable<ICellData> => {
+    const direct = srcCells[r]?.[c];
+    if (direct?.v != null && String(direct.v).trim() !== '') return direct;
+    const hitMerge = merges.find(
+      (m) => r >= m.startRow && r <= m.endRow && c >= m.startColumn && c <= m.endColumn
+    );
+    if (hitMerge) {
+      return srcCells[hitMerge.startRow]?.[hitMerge.startColumn] ?? direct;
+    }
+    return direct;
+  };
+
+  const headStyle: IStyleData = {
+    bl: BooleanNumber.TRUE,
+    fs: 10,
+    cl: { rgb: '#1b1c1f' },
+    bg: { rgb: '#f9fafb' },
+    bd: {
+      t: { s: 1, cl: { rgb: '#e3e5ea' } },
+      b: { s: 1, cl: { rgb: '#e3e5ea' } },
+      l: { s: 1, cl: { rgb: '#e3e5ea' } },
+      r: { s: 1, cl: { rgb: '#e3e5ea' } },
+    },
+  };
+  const bodyStyle: IStyleData = {
+    fs: 10,
+    cl: { rgb: '#31363f' },
+    bd: {
+      t: { s: 1, cl: { rgb: '#e3e5ea' } },
+      b: { s: 1, cl: { rgb: '#e3e5ea' } },
+      l: { s: 1, cl: { rgb: '#e3e5ea' } },
+      r: { s: 1, cl: { rgb: '#e3e5ea' } },
+    },
+  };
+
+  const detailCells: IObjectMatrixPrimitiveType<ICellData> = {};
+  const colSpan = rng.endColumn - rng.startColumn + 1;
+
+  // Row 0: Header Row
+  detailCells[0] = {};
+  for (let c = rng.startColumn; c <= rng.endColumn; c++) {
+    const outCol = c - rng.startColumn;
+    const hCell = srcCells[rng.startRow]?.[c];
+    const diagText = getCellYudaoMeta(hCell)?.diagonal?.text;
+    const headerVal = diagText
+      ? diagText.split('|')[0]?.trim() || `列${outCol + 1}`
+      : hCell?.v != null && String(hCell.v).trim() !== ''
+        ? hCell.v
+        : `列${outCol + 1}`;
+    detailCells[0][outCol] = {
+      v: headerVal,
+      t: CellValueType.STRING,
+      s: headStyle,
+    };
+  }
+
+  // Rows 1..N: Matching Source Detail Rows
+  sourceRowIndices.forEach((srcRow, idx) => {
+    const outRow = idx + 1;
+    detailCells[outRow] = {};
+    for (let c = rng.startColumn; c <= rng.endColumn; c++) {
+      const outCol = c - rng.startColumn;
+      const cell = resolveSrcCell(srcRow, c);
+      if (!cell || cell.v === undefined || cell.v === null) {
+        detailCells[outRow][outCol] = { v: '', t: CellValueType.STRING, s: bodyStyle };
+      } else {
+        detailCells[outRow][outCol] = {
+          v: cell.v,
+          t: typeof cell.v === 'number' ? CellValueType.NUMBER : (cell.t ?? CellValueType.STRING),
+          s: bodyStyle,
+        };
+      }
+    }
+  });
+
+  const columnData: Record<number, { w: number }> = {};
+  for (let c = 0; c < colSpan; c++) {
+    columnData[c] = { w: 128 };
+  }
+
+  return {
+    id: detailSheetId,
+    name: detailSheetName,
+    cellData: detailCells,
+    columnData,
+    rowCount: Math.max(40, sourceRowIndices.length + 10),
+    columnCount: Math.max(16, colSpan + 4),
   };
 }
 
@@ -879,6 +1243,7 @@ export function resolveSheetChartData(
 
   const categories: string[] = [];
   for (let r = catRng.startRow; r <= catRng.endRow; r++) {
+    if (sheet?.rowData?.[r]?.hd === 1) continue;
     const v = cells[r]?.[catRng.startColumn]?.v;
     categories.push(v == null ? `项${r - catRng.startRow + 1}` : String(v));
   }
@@ -890,6 +1255,7 @@ export function resolveSheetChartData(
     const name = headerMaybe != null ? String(headerMaybe) : `系列${c - valRng.startColumn + 1}`;
     const values: number[] = [];
     for (let r = valRng.startRow; r <= valRng.endRow; r++) {
+      if (sheet?.rowData?.[r]?.hd === 1) continue;
       const raw = Number(cells[r]?.[c]?.v ?? 0);
       values.push(Number.isFinite(raw) ? raw : 0);
     }
@@ -1202,6 +1568,243 @@ export function renderSheetChartSvg(
       })
       .join('');
     return `<svg data-chart-type="dualAxis" viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg"><line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#cbd5e1"/>${bars}${linePts ? `<polyline fill="none" stroke="#f59e0b" stroke-width="2" points="${linePts}"/>` : ''}${lineDots}</svg>`;
+  }
+
+  if (cType === 'histogram') {
+    const plotW = 216;
+    const plotH = 88;
+    const ox = 26;
+    const oy = 18;
+    const rawNums = primaryVals.length > 0 ? primaryVals : [0];
+    const minN = Math.min(...rawNums);
+    const maxN = Math.max(...rawNums);
+    const binCount = Math.max(3, Math.min(7, Math.ceil(Math.sqrt(rawNums.length)) || 3));
+    const span = maxN - minN || 1;
+    const step = span / binCount;
+    const counts = new Array<number>(binCount).fill(0);
+    for (const v of rawNums) {
+      let idx = Math.floor((v - minN) / step);
+      if (idx >= binCount) idx = binCount - 1;
+      if (idx < 0) idx = 0;
+      counts[idx]++;
+    }
+    const maxFreq = Math.max(1, ...counts);
+    const bw = plotW / binCount;
+    const bars = counts
+      .map((freq, i) => {
+        const bh = Math.max(2, (freq / maxFreq) * plotH);
+        const bx = ox + i * bw;
+        const by = oy + plotH - bh;
+        const lowLbl = Math.round((minN + i * step) * 10) / 10;
+        const highLbl = Math.round((minN + (i + 1) * step) * 10) / 10;
+        return `<g data-bin-index="${i}"><rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${Math.max(2, bw - 1).toFixed(1)}" height="${bh.toFixed(1)}" fill="#2C53F1" stroke="#FFFFFF" stroke-width="1"/><text x="${(bx + bw / 2).toFixed(1)}" y="${Math.max(11, by - 3).toFixed(1)}" text-anchor="middle" font-size="8" fill="#31363F">${freq}</text><text x="${(bx + bw / 2).toFixed(1)}" y="${oy + plotH + 13}" text-anchor="middle" font-size="7.5" fill="#7D8698">${lowLbl}-${highLbl}</text></g>`;
+      })
+      .join('');
+    return `<svg data-chart-type="histogram" viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg"><line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${bars}</svg>`;
+  }
+
+  if (cType === 'boxplot') {
+    const plotW = 212;
+    const plotH = 88;
+    const ox = 28;
+    const oy = 16;
+    const seriesList = data.series.length > 0 ? data.series : [{ name: '样本', values: [0] }];
+    const allNums = seriesList.flatMap((s) => (s.values.length > 0 ? s.values : [0]));
+    const gMin = Math.min(...allNums);
+    const gMax = Math.max(...allNums);
+    const gSpan = gMax - gMin || 1;
+    const toY = (v: number) => oy + plotH - ((v - gMin) / gSpan) * plotH;
+    const quantile = (sorted: number[], q: number) => {
+      if (sorted.length === 0) return 0;
+      const pos = (sorted.length - 1) * q;
+      const base = Math.floor(pos);
+      const rest = pos - base;
+      const next = sorted[base + 1] ?? sorted[base];
+      return sorted[base] + rest * (next - sorted[base]);
+    };
+    const slotW = plotW / seriesList.length;
+    const boxW = Math.min(34, Math.max(12, slotW * 0.45));
+    const boxes = seriesList
+      .map((ser, idx) => {
+        const sorted = [...(ser.values.length > 0 ? ser.values : [0])].sort((a, b) => a - b);
+        const sMin = sorted[0];
+        const q1 = quantile(sorted, 0.25);
+        const med = quantile(sorted, 0.5);
+        const q3 = quantile(sorted, 0.75);
+        const sMax = sorted[sorted.length - 1];
+        const cx = ox + idx * slotW + slotW / 2;
+        const yMin = toY(sMin);
+        const yQ1 = toY(q1);
+        const yMed = toY(med);
+        const yQ3 = toY(q3);
+        const yMax = toY(sMax);
+        const boxTop = Math.min(yQ1, yQ3);
+        const boxH = Math.max(2, Math.abs(yQ1 - yQ3));
+        return `<g data-series-index="${idx}"><line x1="${cx.toFixed(1)}" y1="${yMax.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yMin.toFixed(1)}" stroke="#4E5565" stroke-width="1.2"/><line x1="${(cx - boxW * 0.35).toFixed(1)}" y1="${yMax.toFixed(1)}" x2="${(cx + boxW * 0.35).toFixed(1)}" y2="${yMax.toFixed(1)}" stroke="#4E5565" stroke-width="1.2"/><line x1="${(cx - boxW * 0.35).toFixed(1)}" y1="${yMin.toFixed(1)}" x2="${(cx + boxW * 0.35).toFixed(1)}" y2="${yMin.toFixed(1)}" stroke="#4E5565" stroke-width="1.2"/><rect x="${(cx - boxW / 2).toFixed(1)}" y="${boxTop.toFixed(1)}" width="${boxW.toFixed(1)}" height="${boxH.toFixed(1)}" rx="2" fill="#F3F5FF" stroke="#2C53F1" stroke-width="1.4"/><line x1="${(cx - boxW / 2).toFixed(1)}" y1="${yMed.toFixed(1)}" x2="${(cx + boxW / 2).toFixed(1)}" y2="${yMed.toFixed(1)}" stroke="#1B1C1F" stroke-width="2"/><text x="${cx.toFixed(1)}" y="${oy + plotH + 14}" text-anchor="middle" font-size="8.5" fill="#4E5565">${escapeSvgText(ser.name.slice(0, 6))}</text></g>`;
+      })
+      .join('');
+    return `<svg data-chart-type="boxplot" viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg"><line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${boxes}</svg>`;
+  }
+
+  if (cType === 'pareto') {
+    const plotW = 204;
+    const plotH = 86;
+    const ox = 24;
+    const oy = 18;
+    const items = primaryVals
+      .map((v, i) => ({ cat: cats[i] ?? `项${i + 1}`, val: Math.max(0, v) }))
+      .sort((a, b) => b.val - a.val);
+    const safeItems = items.length > 0 ? items : [{ cat: '项1', val: 1 }];
+    const total = safeItems.reduce((acc, it) => acc + it.val, 0) || 1;
+    const pMax = Math.max(1, safeItems[0].val);
+    const slotW = plotW / safeItems.length;
+    const barW = Math.min(26, Math.max(8, slotW * 0.56));
+    let cum = 0;
+    const lineCoords: Array<{ x: number; y: number; pct: number }> = [];
+    const bars = safeItems
+      .map((it, i) => {
+        cum += it.val;
+        const pct = cum / total;
+        const bh = Math.max(2, (it.val / pMax) * plotH);
+        const bx = ox + i * slotW + (slotW - barW) / 2;
+        const by = oy + plotH - bh;
+        const lx = ox + i * slotW + slotW / 2;
+        const ly = oy + plotH - pct * plotH;
+        lineCoords.push({ x: lx, y: ly, pct });
+        return `<g data-series-index="${i}" data-category="${escapeSvgText(it.cat)}"><rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="#2C53F1"/><text x="${lx.toFixed(1)}" y="${oy + plotH + 14}" text-anchor="middle" font-size="8" fill="#7D8698">${escapeSvgText(it.cat.slice(0, 5))}</text></g>`;
+      })
+      .join('');
+    const polyPts = lineCoords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    const dots = lineCoords
+      .map(
+        (p) =>
+          `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.8" fill="#31363F"/><text x="${p.x.toFixed(1)}" y="${Math.max(10, p.y - 4).toFixed(1)}" text-anchor="middle" font-size="7.5" fill="#31363F">${Math.round(p.pct * 100)}%</text>`
+      )
+      .join('');
+    const y80 = (oy + plotH * 0.2).toFixed(1);
+    return `<svg data-chart-type="pareto" viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg"><line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/><line x1="${ox}" y1="${y80}" x2="${ox + plotW}" y2="${y80}" stroke="#D2DAFA" stroke-dasharray="3 2"/>${bars}${polyPts ? `<polyline fill="none" stroke="#31363F" stroke-width="1.8" points="${polyPts}"/>` : ''}${dots}</svg>`;
+  }
+
+  if (cType === 'treemap') {
+    const blueSlatePalette = ['#2C53F1', '#466AF7', '#4E5565', '#7690FA', '#7D8698', '#31363F'];
+    const items = primaryVals
+      .map((v, i) => ({ cat: cats[i] ?? `项${i + 1}`, val: Math.max(0.01, v), idx: i }))
+      .sort((a, b) => b.val - a.val);
+    const safeItems = items.length > 0 ? items : [{ cat: '项1', val: 1, idx: 0 }];
+    const rects: Array<{ x: number; y: number; w: number; h: number; cat: string; val: number; idx: number }> = [];
+    const layoutSlice = (
+      list: typeof safeItems,
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      horizontal: boolean
+    ) => {
+      if (list.length === 0) return;
+      if (list.length === 1) {
+        rects.push({ x, y, w, h, ...list[0] });
+        return;
+      }
+      const sum = list.reduce((s, it) => s + it.val, 0) || 1;
+      let halfAcc = 0;
+      let splitIdx = 1;
+      for (let i = 0; i < list.length - 1; i++) {
+        halfAcc += list[i].val;
+        splitIdx = i + 1;
+        if (halfAcc >= sum * 0.5) break;
+      }
+      const leftList = list.slice(0, splitIdx);
+      const rightList = list.slice(splitIdx);
+      const ratio = leftList.reduce((s, it) => s + it.val, 0) / sum;
+      if (horizontal) {
+        const w1 = w * ratio;
+        layoutSlice(leftList, x, y, w1, h, false);
+        layoutSlice(rightList, x + w1, y, w - w1, h, false);
+      } else {
+        const h1 = h * ratio;
+        layoutSlice(leftList, x, y, w, h1, true);
+        layoutSlice(rightList, x, y + h1, w, h - h1, true);
+      }
+    };
+    layoutSlice(safeItems, 10, 8, 240, 118, true);
+    const tiles = rects
+      .map((r, i) => {
+        const fill = blueSlatePalette[i % blueSlatePalette.length];
+        const showLabel = r.w > 28 && r.h > 18;
+        return `<g data-series-index="${r.idx}" data-category="${escapeSvgText(r.cat)}"><rect x="${r.x.toFixed(1)}" y="${r.y.toFixed(1)}" width="${Math.max(2, r.w - 1.5).toFixed(1)}" height="${Math.max(2, r.h - 1.5).toFixed(1)}" rx="3" fill="${fill}" stroke="#FFFFFF" stroke-width="1.2"/>${showLabel ? `<text x="${(r.x + 5).toFixed(1)}" y="${(r.y + 13).toFixed(1)}" font-size="8.5" font-weight="600" fill="#FFFFFF">${escapeSvgText(r.cat.slice(0, 6))}</text>` : ''}${r.w > 34 && r.h > 30 ? `<text x="${(r.x + 5).toFixed(1)}" y="${(r.y + 24).toFixed(1)}" font-size="8" fill="#F3F5FF">${Math.round(primaryVals[r.idx] ?? r.val)}</text>` : ''}</g>`;
+      })
+      .join('');
+    return `<svg data-chart-type="treemap" viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg">${tiles}</svg>`;
+  }
+
+  if (cType === 'sankey') {
+    const items = primaryVals.map((v, i) => ({
+      cat: cats[i] ?? `源${i + 1}`,
+      val: Math.max(1, Math.abs(v)),
+    }));
+    const safeItems = items.length > 0 ? items : [{ cat: '源1', val: 10 }];
+    const total = safeItems.reduce((s, it) => s + it.val, 0) || 1;
+    const availH = 104;
+    const leftX = 36;
+    const rightX = 208;
+    const nodeW = 12;
+    const targetName = data.series[0]?.name || '汇总目标';
+    let curLeftY = 14;
+    let curRightY = 18;
+    const totalBandH = Math.max(20, availH - (safeItems.length - 1) * 4);
+    const linksAndNodes = safeItems
+      .map((it, i) => {
+        const h = Math.max(6, (it.val / total) * totalBandH);
+        const ly = curLeftY;
+        const ry = curRightY;
+        curLeftY += h + 4;
+        curRightY += h;
+        const x1 = leftX + nodeW;
+        const y1 = ly + h / 2;
+        const x2 = rightX;
+        const y2 = ry + h / 2;
+        const cx1 = x1 + (x2 - x1) * 0.45;
+        const cx2 = x1 + (x2 - x1) * 0.55;
+        return `<g data-series-index="${i}" data-category="${escapeSvgText(it.cat)}"><path d="M ${x1} ${y1.toFixed(1)} C ${cx1.toFixed(1)} ${y1.toFixed(1)}, ${cx2.toFixed(1)} ${y2.toFixed(1)}, ${x2} ${y2.toFixed(1)}" fill="none" stroke="rgba(44,83,241,0.26)" stroke-width="${Math.max(2, h - 1).toFixed(1)}"/><rect x="${leftX}" y="${ly.toFixed(1)}" width="${nodeW}" height="${h.toFixed(1)}" rx="2" fill="#2C53F1"/><text x="${leftX - 4}" y="${(ly + h / 2 + 3).toFixed(1)}" text-anchor="end" font-size="8" fill="#31363F">${escapeSvgText(it.cat.slice(0, 5))}</text></g>`;
+      })
+      .join('');
+    const rightNodeH = Math.max(16, curRightY - 18);
+    return `<svg data-chart-type="sankey" viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg">${linksAndNodes}<rect x="${rightX}" y="18" width="${nodeW}" height="${rightNodeH.toFixed(1)}" rx="2" fill="#4E5565"/><text x="${rightX + nodeW + 4}" y="${(18 + rightNodeH / 2 + 3).toFixed(1)}" font-size="8.5" font-weight="600" fill="#1B1C1F">${escapeSvgText(targetName.slice(0, 5))}</text></svg>`;
+  }
+
+  if (cType === 'heatmap') {
+    const heatRamp = ['#F3F5FF', '#D2DAFA', '#A5B6FC', '#466AF7', '#2C53F1'];
+    const seriesList = data.series.length > 0 ? data.series : [{ name: '系列1', values: [0] }];
+    const rowCount = seriesList.length;
+    const colCount = Math.max(1, cats.length || primaryVals.length);
+    const allV = seriesList.flatMap((s) => s.values);
+    const minH = allV.length > 0 ? Math.min(...allV) : 0;
+    const maxH = allV.length > 0 ? Math.max(...allV) : 1;
+    const spanH = maxH - minH || 1;
+    const ox = 46;
+    const oy = 14;
+    const cellW = Math.min(44, 196 / colCount);
+    const cellH = Math.min(28, 92 / rowCount);
+    const cellsSvg = seriesList
+      .map((ser, rIdx) => {
+        const y = oy + rIdx * cellH;
+        const rowCells = Array.from({ length: colCount }, (_, cIdx) => {
+          const v = ser.values[cIdx] ?? 0;
+          const norm = Math.min(1, Math.max(0, (v - minH) / spanH));
+          const rampIdx = Math.min(heatRamp.length - 1, Math.floor(norm * heatRamp.length));
+          const fill = heatRamp[rampIdx];
+          const textFill = rampIdx >= 3 ? '#FFFFFF' : '#1B1C1F';
+          const x = ox + cIdx * cellW;
+          return `<g data-row="${rIdx}" data-col="${cIdx}"><rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(4, cellW - 2).toFixed(1)}" height="${Math.max(4, cellH - 2).toFixed(1)}" rx="2" fill="${fill}"/><text x="${(x + (cellW - 2) / 2).toFixed(1)}" y="${(y + (cellH - 2) / 2 + 3).toFixed(1)}" text-anchor="middle" font-size="8" fill="${textFill}">${Math.round(v * 10) / 10}</text></g>`;
+        }).join('');
+        return `<g><text x="${ox - 4}" y="${(y + cellH / 2 + 3).toFixed(1)}" text-anchor="end" font-size="8" fill="#4E5565">${escapeSvgText(ser.name.slice(0, 5))}</text>${rowCells}</g>`;
+      })
+      .join('');
+    const colLabels = Array.from({ length: colCount }, (_, cIdx) => {
+      const lx = ox + cIdx * cellW + (cellW - 2) / 2;
+      return `<text x="${lx.toFixed(1)}" y="${(oy + rowCount * cellH + 12).toFixed(1)}" text-anchor="middle" font-size="8" fill="#7D8698">${escapeSvgText((cats[cIdx] ?? `C${cIdx + 1}`).slice(0, 5))}</text>`;
+    }).join('');
+    return `<svg data-chart-type="heatmap" viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg">${cellsSvg}${colLabels}</svg>`;
   }
 
   // Default `'bar'`
