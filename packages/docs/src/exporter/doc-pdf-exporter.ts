@@ -7,10 +7,16 @@ import {
   type ITextStyle,
 } from '@univerjs/core';
 import type {
+  IDocCalloutBlock,
   IDocEmbeddedBarcodeEntry,
+  IDocEmbeddedChart,
   IDocEmbeddedMedicalFormulaEntry,
+  IDocEmbeddedShape,
+  IDocLatexFormulaSpec,
+  IDocQuoteBlock,
   IDocTemplateMetadata,
 } from '../types/doc-sdt';
+import { UNIVER_DOC_CHART_PALETTE } from '../utils/doc-charts-and-shapes';
 import {
   buildQrMatrix,
   encodeCode128Bars,
@@ -23,6 +29,14 @@ import {
   parseTableRowsInStream,
   readDocTemplateMetadataFromSnapshot,
 } from '../utils/doc-sdt-utils';
+import {
+  listDocCallouts,
+  listDocQuotes,
+  listLiveDocCharts,
+  listLiveDocShapes,
+  listLiveLatexFormulas,
+  resolveTableHeaderRowCount,
+} from '../utils/doc-v204-enhancements';
 
 export interface IDocPdfExportOptions {
   /** Optional business dataset filled prior to pagination */
@@ -55,6 +69,9 @@ interface IPdfVectorWidget {
     entry: IDocEmbeddedBarcodeEntry;
     payload: string;
   };
+  latexFormula?: IDocLatexFormulaSpec;
+  docChart?: IDocEmbeddedChart & { id: string };
+  docShape?: IDocEmbeddedShape & { id: string };
 }
 
 interface IPdfStyledSegment {
@@ -308,6 +325,91 @@ function emitPdfVectorWidgetOps(
         }
       }
     }
+    return;
+  }
+
+  if (widget.latexFormula) {
+    const fml = widget.latexFormula;
+    const textRgb = parseHexToPdfRgb(fml.color || '#1B1C1F');
+    const summary = fml.latex.trim();
+    const fracMatch = summary.match(/^\\frac\{([^{}]+)\}\{([^{}]+)\}$/);
+    if (fracMatch) {
+      const midY = baselineY + 5;
+      const numW = measureTextWidthPt(fracMatch[1], 8.5);
+      const denW = measureTextWidthPt(fracMatch[2], 8.5);
+      const barW = Math.max(22, numW, denW) + 8;
+      ops.push(`${fmtNum(textRgb.r)} ${fmtNum(textRgb.g)} ${fmtNum(textRgb.b)} RG 0.9 w`);
+      ops.push(`${fmtNum(x + 2)} ${fmtNum(midY)} m ${fmtNum(x + 2 + barW)} ${fmtNum(midY)} l S`);
+      emitPdfMixedTextOps(ops, fracMatch[1], x + 2 + (barW - numW) / 2, midY + 3, 8.5, false, textRgb);
+      emitPdfMixedTextOps(ops, fracMatch[2], x + 2 + (barW - denW) / 2, midY - 9, 8.5, false, textRgb);
+    } else {
+      emitPdfMixedTextOps(ops, summary, x + 2, baselineY, 10, false, textRgb);
+    }
+    return;
+  }
+
+  if (widget.docChart) {
+    const ch = widget.docChart;
+    const hPt = Math.max(90, ch.height ?? 160);
+    const boxBottom = baselineY - 4;
+    // Card background & border
+    ops.push('1 1 1 rg');
+    ops.push(`${fmtNum(x)} ${fmtNum(boxBottom)} ${fmtNum(widthPt)} ${fmtNum(hPt)} re f`);
+    ops.push('0.89 0.9 0.92 RG 0.8 w');
+    ops.push(`${fmtNum(x)} ${fmtNum(boxBottom)} ${fmtNum(widthPt)} ${fmtNum(hPt)} re S`);
+    if (ch.title) {
+      emitPdfMixedTextOps(
+        ops,
+        ch.title,
+        x + 8,
+        boxBottom + hPt - 16,
+        10,
+        true,
+        parseHexToPdfRgb('#1B1C1F')
+      );
+    }
+    const vals = (ch.series?.[0]?.values ?? []).map((v) => Math.max(0, Number(v) || 0));
+    const maxV = Math.max(1, ...vals);
+    const plotX = x + 16;
+    const plotY = boxBottom + 16;
+    const plotW = Math.max(40, widthPt - 32);
+    const plotH = Math.max(30, hPt - 40);
+    const slotW = plotW / Math.max(1, vals.length);
+    vals.forEach((v, idx) => {
+      const col = parseHexToPdfRgb(
+        ch.series?.[0]?.color || UNIVER_DOC_CHART_PALETTE[idx % UNIVER_DOC_CHART_PALETTE.length]
+      );
+      const bh = (v / maxV) * plotH;
+      ops.push(`${fmtNum(col.r)} ${fmtNum(col.g)} ${fmtNum(col.b)} rg`);
+      ops.push(
+        `${fmtNum(plotX + idx * slotW + slotW * 0.2)} ${fmtNum(plotY)} ${fmtNum(Math.max(4, slotW * 0.6))} ${fmtNum(Math.max(1, bh))} re f`
+      );
+    });
+    return;
+  }
+
+  if (widget.docShape) {
+    const sh = widget.docShape;
+    const hPt = Math.max(24, sh.height ?? 42);
+    const fillRgb = parseHexToPdfRgb(sh.fillColor || '#F3F5FF');
+    const strokeRgb = parseHexToPdfRgb(sh.strokeColor || '#2C53F1');
+    const textRgb = parseHexToPdfRgb(sh.textColor || '#1B1C1F');
+    const bottomY = baselineY - 4;
+    ops.push(`${fmtNum(fillRgb.r)} ${fmtNum(fillRgb.g)} ${fmtNum(fillRgb.b)} rg`);
+    ops.push(`${fmtNum(strokeRgb.r)} ${fmtNum(strokeRgb.g)} ${fmtNum(strokeRgb.b)} RG 1.1 w`);
+    ops.push(`${fmtNum(x)} ${fmtNum(bottomY)} ${fmtNum(widthPt)} ${fmtNum(hPt)} re B`);
+    if (sh.text) {
+      const tw = measureTextWidthPt(sh.text, 9.5);
+      emitPdfMixedTextOps(
+        ops,
+        sh.text,
+        x + Math.max(4, (widthPt - tw) / 2),
+        bottomY + hPt / 2 - 3,
+        9.5,
+        true,
+        textRgb
+      );
+    }
   }
 }
 
@@ -317,6 +419,9 @@ interface ISpanBuildContext {
   forceDynamic?: boolean;
   templateMeta?: IDocTemplateMetadata;
   resolvedData?: Record<string, unknown>;
+  latexMap?: Map<string, IDocLatexFormulaSpec>;
+  chartMap?: Map<string, IDocEmbeddedChart & { id: string }>;
+  shapeMap?: Map<string, IDocEmbeddedShape & { id: string }>;
 }
 
 function buildStyledSegmentsForSpan(
@@ -351,6 +456,9 @@ function buildStyledSegmentsForSpan(
       if (blk) {
         const med = ctx?.templateMeta?.medicalFormulas?.[blk.blockId];
         const bar = ctx?.templateMeta?.barcodeBlocks?.[blk.blockId];
+        const ltx = ctx?.latexMap?.get(blk.blockId);
+        const chr = ctx?.chartMap?.get(blk.blockId);
+        const shp = ctx?.shapeMap?.get(blk.blockId);
         if (med) {
           out.push({
             text: med.plainSummary,
@@ -373,6 +481,39 @@ function buildStyledSegmentsForSpan(
             fixedWidthPt: bar.widthPt,
             fixedHeightPt: bar.heightPt,
             vectorWidget: { barcode: { entry: bar, payload } },
+          });
+        } else if (ltx) {
+          out.push({
+            text: ltx.latex,
+            fontSize: defaultFontSize,
+            bold: false,
+            color: parseHexToPdfRgb(ltx.color || '#1B1C1F'),
+            isDynamicField: false,
+            fixedWidthPt: ltx.widthPt ?? 90,
+            fixedHeightPt: ltx.heightPt ?? 28,
+            vectorWidget: { latexFormula: ltx },
+          });
+        } else if (chr) {
+          out.push({
+            text: chr.title || 'Chart',
+            fontSize: 10,
+            bold: true,
+            color: parseHexToPdfRgb('#1B1C1F'),
+            isDynamicField: false,
+            fixedWidthPt: Math.min(440, chr.width ?? 340),
+            fixedHeightPt: Math.max(90, chr.height ?? 160),
+            vectorWidget: { docChart: chr },
+          });
+        } else if (shp) {
+          out.push({
+            text: shp.text || 'Shape',
+            fontSize: 9.5,
+            bold: true,
+            color: parseHexToPdfRgb(shp.textColor || '#1B1C1F'),
+            isDynamicField: false,
+            fixedWidthPt: shp.width ?? 120,
+            fixedHeightPt: shp.height ?? 44,
+            vectorWidget: { docShape: shp },
           });
         }
       }
@@ -630,11 +771,16 @@ function paginateSingleDocToPdfPages(
     cursorY = line2Y - 18;
   }
 
+  const liveCallouts = listDocCallouts(snapshot);
+  const liveQuotes = listDocQuotes(snapshot);
   const spanCtxBase: ISpanBuildContext = {
     fieldsOnly,
     dynamicFieldSpans,
     templateMeta,
     resolvedData: options?.data ?? templateMeta.sampleData,
+    latexMap: new Map(listLiveLatexFormulas(snapshot).map((f) => [f.id, f])),
+    chartMap: new Map(listLiveDocCharts(snapshot).map((c) => [c.id, c])),
+    shapeMap: new Map(listLiveDocShapes(snapshot).map((s) => [s.id, s])),
   };
 
   const renderWrappedLineAt = (line: IPdfWrappedLine, xBase: number, availW: number, countLineNumber: boolean) => {
@@ -727,19 +873,72 @@ function paginateSingleDocToPdfPages(
     const align: 'left' | 'center' | 'right' =
       hAlign === 2 ? 'center' : hAlign === 3 ? 'right' : 'left';
 
+    const hitCallout: IDocCalloutBlock | undefined = !fieldsOnly
+      ? liveCallouts.find(
+          (c) =>
+            c.startIndex !== undefined &&
+            c.endIndex !== undefined &&
+            c.startIndex >= spanStart &&
+            c.endIndex < spanEnd
+        )
+      : undefined;
+    const hitQuote: IDocQuoteBlock | undefined = !fieldsOnly
+      ? liveQuotes.find(
+          (q) =>
+            q.startIndex !== undefined &&
+            q.endIndex !== undefined &&
+            q.startIndex >= spanStart &&
+            q.endIndex < spanEnd
+        )
+      : undefined;
+
+    const blockIndent = hitCallout ? 12 : hitQuote ? 18 : 0;
+    const effX = marginLeft + blockIndent;
+    const effW = Math.max(80, contentWidth - blockIndent - (hitCallout ? 10 : 0));
+
     const rawItems = buildStyledSegmentsForSpan(body, spanStart, spanEnd, baseFs, spanCtxBase);
     let pendingSegs: IPdfStyledSegment[] = [];
 
     const flushPending = () => {
       const wrapped = wrapSegmentsToLines(
         pendingSegs.map((s) =>
-          namedType >= 1 && namedType <= 5 ? { ...s, bold: true } : s
+          namedType >= 1 && namedType <= 5
+            ? { ...s, bold: true }
+            : hitCallout
+              ? { ...s, bgColor: undefined }
+              : s
         ),
-        contentWidth,
+        effW,
         align
       );
+
+      if (hitCallout || hitQuote) {
+        const totalBlockH = wrapped.reduce((acc, l) => acc + l.lineHeightPt, 0) + 8;
+        if (cursorY - totalBlockH < marginBottom) {
+          startNewPage();
+        }
+        const ops = currentOps();
+        const boxTop = cursorY + 2;
+        const boxBottom = boxTop - totalBlockH;
+        if (hitCallout) {
+          const bgRgb = parseHexToPdfRgb(hitCallout.backgroundColor || '#F3F5FF');
+          const bdrRgb = parseHexToPdfRgb(hitCallout.borderColor || '#2C53F1');
+          ops.push(`${fmtNum(bgRgb.r)} ${fmtNum(bgRgb.g)} ${fmtNum(bgRgb.b)} rg`);
+          ops.push(`${fmtNum(marginLeft)} ${fmtNum(boxBottom)} ${fmtNum(contentWidth)} ${fmtNum(totalBlockH)} re f`);
+          ops.push('0.82 0.85 0.98 RG 0.6 w');
+          ops.push(`${fmtNum(marginLeft)} ${fmtNum(boxBottom)} ${fmtNum(contentWidth)} ${fmtNum(totalBlockH)} re S`);
+          ops.push(`${fmtNum(bdrRgb.r)} ${fmtNum(bdrRgb.g)} ${fmtNum(bdrRgb.b)} rg`);
+          ops.push(`${fmtNum(marginLeft)} ${fmtNum(boxBottom)} 3.2 ${fmtNum(totalBlockH)} re f`);
+        } else if (hitQuote) {
+          const lineRgb = parseHexToPdfRgb(hitQuote.lineColor || '#2C53F1');
+          ops.push(`${fmtNum(lineRgb.r)} ${fmtNum(lineRgb.g)} ${fmtNum(lineRgb.b)} rg`);
+          ops.push(`${fmtNum(marginLeft + 4)} ${fmtNum(boxBottom)} 2.8 ${fmtNum(totalBlockH)} re f`);
+        }
+        cursorY -= 3;
+      }
+
       for (const ln of wrapped) {
-        renderWrappedLineAt(ln, marginLeft, contentWidth, true);
+        renderWrappedLineAt(ln, effX, effW, true);
       }
       pendingSegs = [];
     };
@@ -802,9 +1001,15 @@ function paginateSingleDocToPdfPages(
       );
       const sumRawW = rawColWidths.reduce((a, b) => a + b, 0) || contentWidth;
       const colWidths = rawColWidths.map((w) => (w / sumRawW) * contentWidth);
-      const repeatHeader = tblDef?.tableRows?.[0]?.repeatHeaderRow === BooleanNumber.TRUE;
+      const hdrCount = resolveTableHeaderRowCount(snapshot, nextTbl.tableId);
+      const repeatHeader = hdrCount > 0;
 
-      const drawTableRow = (rSpan: (typeof parsedRows)[number], rIndex: number, isHeaderFill: boolean) => {
+      const drawTableRow = (
+        rSpan: (typeof parsedRows)[number],
+        rIndex: number,
+        isHeaderFill: boolean,
+        isRepeatingClone = false
+      ) => {
         const rowDef = tblDef?.tableRows?.[rIndex];
         const cellWrapped = rSpan.cells.map((cSpan, cIdx) => {
           const segs = buildStyledSegmentsForSpan(
@@ -824,10 +1029,12 @@ function paginateSingleDocToPdfPages(
         const maxLines = Math.max(1, ...cellWrapped.map((lines) => lines.length));
         const rowHeight = Math.max(22, maxLines * 15 + 8);
 
-        if (cursorY - rowHeight < marginBottom) {
+        if (!isRepeatingClone && cursorY - rowHeight < marginBottom) {
           startNewPage();
-          if (repeatHeader && rIndex > 0 && parsedRows[0]) {
-            drawTableRow(parsedRows[0], 0, true);
+          if (repeatHeader && rIndex >= hdrCount) {
+            for (let hr = 0; hr < Math.min(hdrCount, parsedRows.length); hr++) {
+              drawTableRow(parsedRows[hr], hr, true, true);
+            }
           }
         }
 
@@ -877,7 +1084,7 @@ function paginateSingleDocToPdfPages(
       };
 
       parsedRows.forEach((rSpan, rIndex) => {
-        drawTableRow(rSpan, rIndex, rIndex === 0 && repeatHeader);
+        drawTableRow(rSpan, rIndex, rIndex < hdrCount && repeatHeader);
       });
       cursorY -= 8;
 

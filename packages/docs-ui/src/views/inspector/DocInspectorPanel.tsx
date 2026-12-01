@@ -4,10 +4,16 @@ import {
   IUniverInstanceService,
   UniverInstanceType,
 } from '@univerjs/core';
-import { CreateHeaderFooterCommand, HeaderFooterType, RichTextEditingMutation } from '@univerjs/docs';
+import {
+  CreateHeaderFooterCommand,
+  DocSelectionManagerService,
+  HeaderFooterType,
+  RichTextEditingMutation,
+} from '@univerjs/docs';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
   DeleteDocSdtCommand,
+  type DocInlineFormulaFormat,
   type DocSdtControlKind,
   type DocSdtLockPolicy,
   type DocSdtValidatorPreset,
@@ -16,15 +22,24 @@ import {
   type IDocAiRiskFinding,
   IDocAiCopilotService,
   IDocSdtService,
+  InsertDocBookmarkCommand,
+  InsertDocInlineFormulaCommand,
+  listDocBookmarks,
+  listDocInlineFormulas,
   listDocSdtControls,
+  listDocTables,
   parseDateRangePair,
+  RecalculateDocInlineFormulasCommand,
   RecordDocRevisionCommand,
+  RemoveDocBookmarkCommand,
   ResolveDocRevisionCommand,
   RestoreDocVersionCommand,
   SaveDocVersionCommand,
   SetDocActiveRoleCommand,
   SetDocModeCommand,
+  SetDocTableRepeatHeaderCommand,
   SetDocTrackChangesCommand,
+  SortDocTableCommand,
   UpdateDocSdtPropertiesCommand,
   UpdateDocSdtValueCommand,
   validateDocForm,
@@ -36,6 +51,7 @@ import { IDocsUIFeatureService } from '../../services/docs-ui-feature.service';
 export const DocInspectorPanel: React.FC = () => {
   const instanceService = useDependency(IUniverInstanceService);
   const commandService = useDependency(ICommandService);
+  const selectionManagerService = useDependency(DocSelectionManagerService);
   const sdtService = useDependency(IDocSdtService);
   const aiService = useDependency(IDocAiCopilotService);
   const featureService = useDependency(IDocsUIFeatureService);
@@ -61,6 +77,11 @@ export const DocInspectorPanel: React.FC = () => {
   const [aiAuditing, setAiAuditing] = useState(false);
   const [aiDraftPrompt, setAiDraftPrompt] = useState('');
   const [aiDraftedClause, setAiDraftedClause] = useState('');
+  const [sortTableIdx, setSortTableIdx] = useState(0);
+  const [sortColIdx, setSortColIdx] = useState(0);
+  const [inlineFormulaInput, setInlineFormulaInput] = useState('=price * qty * 1.13');
+  const [inlineFormulaFormat, setInlineFormulaFormat] = useState<DocInlineFormulaFormat>('currency');
+  const [bookmarkNameInput, setBookmarkNameInput] = useState('');
   const versionsTick = useObservable(sdtService.versionsChange$, '');
 
   useEffect(() => {
@@ -79,6 +100,9 @@ export const DocInspectorPanel: React.FC = () => {
 
   const snapshot = unit.getSnapshot();
   const controls = listDocSdtControls(snapshot);
+  const tables = listDocTables(snapshot);
+  const inlineFormulas = listDocInlineFormulas(snapshot);
+  const bookmarks = listDocBookmarks(snapshot);
   const activeCtrl = controls.find((c) => c.id === activeControlId) ?? null;
   const metadata = sdtService.getTemplateMetadata(unit.getUnitId());
   const activeRole = sdtService.getActiveRole(unit.getUnitId()) || '';
@@ -221,6 +245,315 @@ export const DocInspectorPanel: React.FC = () => {
         </div>
 
         {renderRoleSwitcherCard()}
+
+        <div className="yudao-doc-section">
+          <div className="yudao-doc-section-title">
+            <span>表格列排序与跨页重复表头 ({tables.length})</span>
+          </div>
+          {tables.length === 0 ? (
+            <div style={{ fontSize: 11, color: '#7d8698' }}>
+              当前文档无表格；插入表格后可按列升/降序排序及配置跨页重复表头。
+            </div>
+          ) : (
+            <>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <select
+                  value={Math.min(sortTableIdx, tables.length - 1)}
+                  onChange={(e) => setSortTableIdx(Number(e.target.value))}
+                  style={{
+                    flex: 1,
+                    fontSize: 11.5,
+                    padding: '4px 6px',
+                    border: '1px solid #e3e5ea',
+                    borderRadius: 6,
+                    color: '#1b1c1f',
+                    background: '#ffffff',
+                  }}
+                >
+                  {tables.map((t, idx) => (
+                    <option key={t.tableId} value={idx}>
+                      表格 #{idx + 1} ({t.rowCount}行 x {t.colCount}列)
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={sortColIdx}
+                  onChange={(e) => setSortColIdx(Number(e.target.value))}
+                  style={{
+                    width: 88,
+                    fontSize: 11.5,
+                    padding: '4px 6px',
+                    border: '1px solid #e3e5ea',
+                    borderRadius: 6,
+                    color: '#1b1c1f',
+                    background: '#ffffff',
+                  }}
+                >
+                  {Array.from(
+                    { length: Math.max(1, tables[Math.min(sortTableIdx, tables.length - 1)]?.colCount ?? 1) },
+                    (_, cIdx) => (
+                      <option key={cIdx} value={cIdx}>
+                        第 {cIdx + 1} 列
+                      </option>
+                    )
+                  )}
+                </select>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(SortDocTableCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndex: Math.min(sortTableIdx, tables.length - 1),
+                      columnIndex: sortColIdx,
+                      direction: 'asc',
+                      headerRowCount:
+                        tables[Math.min(sortTableIdx, tables.length - 1)]?.headerRowCount ?? 1,
+                    })
+                  }
+                >
+                  升序排序
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(SortDocTableCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndex: Math.min(sortTableIdx, tables.length - 1),
+                      columnIndex: sortColIdx,
+                      direction: 'desc',
+                      headerRowCount:
+                        tables[Math.min(sortTableIdx, tables.length - 1)]?.headerRowCount ?? 1,
+                    })
+                  }
+                >
+                  降序排序
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn is-soft-primary"
+                  onClick={() => {
+                    const idx = Math.min(sortTableIdx, tables.length - 1);
+                    const curHdr = tables[idx]?.headerRowCount ?? (tables[idx]?.repeatHeaderRow ? 1 : 0);
+                    const nextHdr = curHdr > 0 ? 0 : 1;
+                    commandService.syncExecuteCommand(SetDocTableRepeatHeaderCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndex: idx,
+                      headerRowCount: nextHdr,
+                    });
+                  }}
+                >
+                  {(tables[Math.min(sortTableIdx, tables.length - 1)]?.headerRowCount ?? 0) > 0
+                    ? '已开启跨页表头'
+                    : '设为跨页重复表头'}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="yudao-doc-section">
+          <div className="yudao-doc-section-title">
+            <span>行内数据计算公式 ({inlineFormulas.length})</span>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              style={{ padding: '2px 6px', fontSize: 10.5 }}
+              onClick={() =>
+                commandService.syncExecuteCommand(RecalculateDocInlineFormulasCommand.id, {
+                  unitId: unit.getUnitId(),
+                })
+              }
+            >
+              重算全部
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              placeholder="例如 =price * qty * 1.13"
+              value={inlineFormulaInput}
+              onChange={(e) => setInlineFormulaInput(e.target.value)}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
+            />
+            <select
+              value={inlineFormulaFormat}
+              onChange={(e) => setInlineFormulaFormat(e.target.value as DocInlineFormulaFormat)}
+              style={{
+                width: 82,
+                fontSize: 11,
+                padding: '3px 4px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
+            >
+              <option value="number">数值</option>
+              <option value="currency">金额 ¥</option>
+              <option value="percent">百分比</option>
+              <option value="cnmoney">大写金额</option>
+            </select>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() => {
+                if (!inlineFormulaInput.trim()) return;
+                commandService.syncExecuteCommand(InsertDocInlineFormulaCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    formula: inlineFormulaInput.trim(),
+                    format: inlineFormulaFormat,
+                  },
+                });
+              }}
+            >
+              + 插入
+            </button>
+          </div>
+          {inlineFormulas.map((fml) => (
+            <div
+              key={fml.id}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                padding: '4px 7px',
+                borderRadius: 6,
+                background: '#f9fafb',
+                border: '1px solid #e3e5ea',
+                fontSize: 11,
+              }}
+            >
+              <span style={{ color: '#4e5565', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+                {fml.formula}
+              </span>
+              <span style={{ fontWeight: 600, color: '#2c53f1' }}>{fml.value}</span>
+            </div>
+          ))}
+        </div>
+
+        <div className="yudao-doc-section">
+          <div className="yudao-doc-section-title">
+            <span>文档书签管理 ({bookmarks.length})</span>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              placeholder="书签名称（如 Clause_Payment）"
+              value={bookmarkNameInput}
+              onChange={(e) => setBookmarkNameInput(e.target.value)}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
+            />
+            <button
+              type="button"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() => {
+                const name = bookmarkNameInput.trim();
+                if (!name) return;
+                let st = 0;
+                let ed = Math.min(6, Math.max(0, (snapshot.body?.dataStream.length ?? 2) - 2));
+                try {
+                  const activeRange = selectionManagerService.getActiveTextRange();
+                  if (activeRange && typeof activeRange.startOffset === 'number') {
+                    st = activeRange.startOffset;
+                    ed =
+                      typeof activeRange.endOffset === 'number' && activeRange.endOffset >= st
+                        ? activeRange.endOffset
+                        : st;
+                  }
+                } catch {
+                  // Ignore headless selection read
+                }
+                commandService.syncExecuteCommand(InsertDocBookmarkCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: { name, startOffset: st, endOffset: ed },
+                });
+                setBookmarkNameInput('');
+              }}
+            >
+              + 添加书签
+            </button>
+          </div>
+          {bookmarks.length === 0 ? (
+            <div style={{ fontSize: 11, color: '#7d8698' }}>
+              暂无书签（支持 Word <code>&lt;w:bookmarkStart&gt;</code> 双向导入导出）。
+            </div>
+          ) : (
+            bookmarks.map((bm) => (
+              <div
+                key={bm.id}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '4px 7px',
+                  borderRadius: 6,
+                  background: '#ffffff',
+                  border: '1px solid #e3e5ea',
+                  fontSize: 11,
+                }}
+              >
+                <div
+                  style={{ cursor: 'pointer', color: '#1b1c1f', fontWeight: 500 }}
+                  onClick={() => {
+                    try {
+                      selectionManagerService.replaceDocRanges(
+                        [
+                          {
+                            startOffset: bm.startOffset,
+                            endOffset: bm.endOffset,
+                            collapsed: bm.startOffset === bm.endOffset,
+                          },
+                        ],
+                        { unitId: unit.getUnitId(), subUnitId: unit.getUnitId() }
+                      );
+                    } catch {
+                      // Ignore selection sync error
+                    }
+                  }}
+                >
+                  <span>{bm.name}</span>
+                  <span style={{ color: '#7d8698', marginLeft: 6, fontSize: 10 }}>
+                    [{bm.startOffset}..{bm.endOffset}]
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  style={{ padding: '2px 5px', fontSize: 10.5 }}
+                  onClick={() =>
+                    commandService.syncExecuteCommand(RemoveDocBookmarkCommand.id, {
+                      unitId: unit.getUnitId(),
+                      nameOrId: bm.id,
+                    })
+                  }
+                >
+                  删除
+                </button>
+              </div>
+            ))
+          )}
+        </div>
 
         {(validation.riskAlerts?.length ?? 0) > 0 && (
           <div className="yudao-doc-section" style={{ background: '#ffffff', borderColor: '#e3e5ea' }}>
@@ -774,8 +1107,21 @@ export const DocInspectorPanel: React.FC = () => {
             <option value="radio">行内平铺单选组 (Radio)</option>
             <option value="multiSelect">多选标签组 (MultiSelect)</option>
             <option value="checkbox">复选框开关 (Checkbox)</option>
+            <option value="repeatingSection">数组重复节控件 (RepeatingSection)</option>
           </select>
         </label>
+
+        {activeCtrl.kind === 'repeatingSection' && (
+          <label className="yudao-doc-field-row">
+            <span>重复节行模板 (templateText)</span>
+            <input
+              type="text"
+              placeholder="例如：担保人：${name}（电话：${phone}）"
+              value={activeCtrl.templateText || ''}
+              onChange={(e) => updateProps({ templateText: e.target.value })}
+            />
+          </label>
+        )}
 
         <label className="yudao-doc-field-row">
           <span>当前控件值</span>

@@ -1,5 +1,14 @@
-import { type DocumentDataModel, ICommandService, type IDocumentData, Inject, Injector } from '@univerjs/core';
 import {
+  type DocumentDataModel,
+  generateRandomId,
+  ICommandService,
+  type IDocumentData,
+  Inject,
+  Injector,
+} from '@univerjs/core';
+import {
+  convertDocTableToText,
+  ConvertTextToDocTableCommand,
   DeleteDocSdtCommand,
   diffDocSnapshots,
   type DocIoTarget,
@@ -16,42 +25,88 @@ import {
   IDocAiCopilotService,
   type IDocBarcodeBlockSpec,
   type IDocBatchDocxFileItem,
+  type IDocBookmark,
+  type IDocCalloutBlock,
   type IDocCatalogItem,
   type IDocCodeBlockSpec,
   type IDocDocumentStats,
+  type IDocEmbeddedChart,
+  type IDocEmbeddedShape,
   type IDocFormValidationResult,
   type IDocHtmlPrintOptions,
   type IDocImportOutcomeReport,
+  type IDocInlineFormula,
+  type IDocInsertBookmarkSpec,
+  type IDocInsertCalloutSpec,
+  type IDocInsertInlineFormulaSpec,
+  type IDocInsertLatexFormulaSpec,
+  type IDocInsertQuoteSpec,
   type IDocIoCapabilities,
   IDocIoService,
+  type IDocLatexFormulaSpec,
   type IDocMedicalFormulaSpec,
   type IDocPdfExportOptions,
+  type IDocQuoteBlock,
+  type IDocRepeatingSectionSpec,
   type IDocResolvedSdtControl,
   type IDocSdtControlSpec,
   IDocSdtService,
   type IDocSnapshotDiffResult,
+  type IDocTableOfContentsEntry,
+  type IDocTableOfContentsSpec,
   type IDocTableRowLoopConfig,
   type IDocTableSummary,
   type IDocTemplateMetadata,
   type IDocTrackRevision,
   type IDocVersionSnapshot,
+  InsertDocBookmarkCommand,
+  InsertDocCalloutCommand,
+  InsertDocChartCommand,
   InsertDocCodeBlockCommand,
+  InsertDocInlineFormulaCommand,
+  InsertDocLatexFormulaCommand,
   InsertDocMedicalFormulaCommand,
   InsertDocQrOrBarcodeBlockCommand,
+  InsertDocQuoteCommand,
+  InsertDocRepeatingSectionCommand,
   InsertDocSdtCommand,
+  InsertDocShapeCommand,
+  InsertDocTableOfContentsCommand,
+  listDocBookmarks,
+  listDocCallouts,
+  listDocInlineFormulas,
+  listDocQuotes,
   listDocSdtControls,
   listDocTables,
+  listLiveDocCharts,
+  listLiveDocShapes,
+  listLiveLatexFormulas,
+  RecalculateDocInlineFormulasCommand,
   RecordDocRevisionCommand,
+  RefreshDocTableOfContentsCommand,
+  RemoveDocBookmarkCommand,
+  RemoveDocCalloutCommand,
+  RemoveDocChartCommand,
+  RemoveDocLatexFormulaCommand,
+  RemoveDocQuoteCommand,
+  RemoveDocShapeCommand,
   ReplaceDocUnitSnapshotCommand,
   ResolveDocRevisionCommand,
   RestoreDocVersionCommand,
   SaveDocVersionCommand,
   SetDocActiveRoleCommand,
   SetDocModeCommand,
+  SetDocTableRepeatHeaderCommand,
   SetDocTableRowLoopCommand,
   SetDocTrackChangesCommand,
+  SortDocTableCommand,
+  UpdateDocCalloutCommand,
+  UpdateDocChartCommand,
+  UpdateDocLatexFormulaCommand,
+  UpdateDocQuoteCommand,
   UpdateDocSdtPropertiesCommand,
   UpdateDocSdtValueCommand,
+  UpdateDocShapeCommand,
   validateDocForm,
 } from '@yudao/univer-docs';
 
@@ -308,6 +363,10 @@ export class FEnterpriseDoc {
     return extractDocCatalog(this.save());
   }
 
+  getDocumentOutline(): IDocCatalogItem[] {
+    return extractDocCatalog(this.save());
+  }
+
   evaluateTableFormulas(): boolean {
     return this._commandService.syncExecuteCommand(EvaluateDocTableFormulasCommand.id, {
       unitId: this.getId(),
@@ -423,6 +482,298 @@ export class FEnterpriseDoc {
     fileNamePattern?: string
   ): Promise<IDocBatchDocxFileItem[]> {
     return exportBatchDocxFiles(this.save(), records, fileNamePattern);
+  }
+
+  // ---- v1.6.204 Callout & Quote Blocks ----
+
+  insertCallout(spec: IDocInsertCalloutSpec, offset?: number): IDocCalloutBlock | null {
+    const id = spec.id || `callout_${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(InsertDocCalloutCommand.id, {
+      unitId: this.getId(),
+      offset,
+      spec: { ...spec, id },
+    });
+    if (!ok) return null;
+    return this.getCallouts().find((c) => c.id === id) ?? null;
+  }
+
+  updateCallout(id: string, patch: Partial<IDocInsertCalloutSpec>): boolean {
+    return this._commandService.syncExecuteCommand(UpdateDocCalloutCommand.id, {
+      unitId: this.getId(),
+      id,
+      patch,
+    });
+  }
+
+  removeCallout(id: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveDocCalloutCommand.id, {
+      unitId: this.getId(),
+      id,
+    });
+  }
+
+  getCallouts(): IDocCalloutBlock[] {
+    return listDocCallouts(this.save());
+  }
+
+  insertQuote(spec: IDocInsertQuoteSpec, offset?: number): IDocQuoteBlock | null {
+    const id = spec.id || `quote_${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(InsertDocQuoteCommand.id, {
+      unitId: this.getId(),
+      offset,
+      spec: { ...spec, id },
+    });
+    if (!ok) return null;
+    return this.getQuotes().find((q) => q.id === id) ?? null;
+  }
+
+  updateQuote(id: string, patch: Partial<IDocInsertQuoteSpec>): boolean {
+    return this._commandService.syncExecuteCommand(UpdateDocQuoteCommand.id, {
+      unitId: this.getId(),
+      id,
+      patch,
+    });
+  }
+
+  removeQuote(id: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveDocQuoteCommand.id, {
+      unitId: this.getId(),
+      id,
+    });
+  }
+
+  getQuotes(): IDocQuoteBlock[] {
+    return listDocQuotes(this.save());
+  }
+
+  // ---- v1.6.204 General-Purpose LaTeX Mathematical Formula Engine ----
+
+  insertLatexFormula(
+    spec: IDocInsertLatexFormulaSpec,
+    offset?: number
+  ): IDocLatexFormulaSpec | null {
+    const id = spec.id || `latex_${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(InsertDocLatexFormulaCommand.id, {
+      unitId: this.getId(),
+      offset,
+      spec: { ...spec, id },
+    });
+    if (!ok) return null;
+    return this.getLatexFormulas().find((f) => f.id === id) ?? null;
+  }
+
+  updateLatexFormula(id: string, latexOrPatch: string | Partial<IDocLatexFormulaSpec>): boolean {
+    return this._commandService.syncExecuteCommand(UpdateDocLatexFormulaCommand.id, {
+      unitId: this.getId(),
+      id,
+      ...(typeof latexOrPatch === 'string' ? { latex: latexOrPatch } : { patch: latexOrPatch }),
+    });
+  }
+
+  removeLatexFormula(id: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveDocLatexFormulaCommand.id, {
+      unitId: this.getId(),
+      id,
+    });
+  }
+
+  getLatexFormulas(): IDocLatexFormulaSpec[] {
+    return listLiveLatexFormulas(this.save());
+  }
+
+  findLatexFormulaByText(substr: string): IDocLatexFormulaSpec | undefined {
+    const needle = (substr ?? '').trim();
+    if (!needle) return undefined;
+    return this.getLatexFormulas().find((f) => f.latex.includes(needle) || f.id === needle);
+  }
+
+  // ---- v1.6.204 Inline Document Data Formulas + Embedded Charts + Shapes ----
+
+  insertInlineFormula(
+    spec: IDocInsertInlineFormulaSpec,
+    offset?: number,
+    extraVars?: Record<string, unknown>
+  ): IDocInlineFormula | null {
+    const id = spec.id || `ifml_${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(InsertDocInlineFormulaCommand.id, {
+      unitId: this.getId(),
+      offset,
+      spec: { ...spec, id },
+      extraVars,
+    });
+    if (!ok) return null;
+    return this.getInlineFormulas().find((f) => f.id === id) ?? null;
+  }
+
+  recalculateInlineFormulas(extraVars?: Record<string, unknown>): boolean {
+    return this._commandService.syncExecuteCommand(RecalculateDocInlineFormulasCommand.id, {
+      unitId: this.getId(),
+      extraVars,
+    });
+  }
+
+  getInlineFormulas(): IDocInlineFormula[] {
+    return listDocInlineFormulas(this.save());
+  }
+
+  insertDocChart(
+    spec: IDocEmbeddedChart,
+    offset?: number
+  ): (IDocEmbeddedChart & { id: string }) | null {
+    const id = spec.id || `chart_${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(InsertDocChartCommand.id, {
+      unitId: this.getId(),
+      offset,
+      spec: { ...spec, id },
+    });
+    if (!ok) return null;
+    return this.getDocCharts().find((c) => c.id === id) ?? null;
+  }
+
+  updateDocChart(id: string, patch: Partial<IDocEmbeddedChart>): boolean {
+    return this._commandService.syncExecuteCommand(UpdateDocChartCommand.id, {
+      unitId: this.getId(),
+      id,
+      patch,
+    });
+  }
+
+  removeDocChart(id: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveDocChartCommand.id, {
+      unitId: this.getId(),
+      id,
+    });
+  }
+
+  getDocCharts(): Array<IDocEmbeddedChart & { id: string }> {
+    return listLiveDocCharts(this.save());
+  }
+
+  insertDocShape(
+    spec: IDocEmbeddedShape,
+    offset?: number
+  ): (IDocEmbeddedShape & { id: string }) | null {
+    const id = spec.id || `shape_${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(InsertDocShapeCommand.id, {
+      unitId: this.getId(),
+      offset,
+      spec: { ...spec, id },
+    });
+    if (!ok) return null;
+    return this.getDocShapes().find((s) => s.id === id) ?? null;
+  }
+
+  updateDocShape(id: string, patch: Partial<IDocEmbeddedShape>): boolean {
+    return this._commandService.syncExecuteCommand(UpdateDocShapeCommand.id, {
+      unitId: this.getId(),
+      id,
+      patch,
+    });
+  }
+
+  removeDocShape(id: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveDocShapeCommand.id, {
+      unitId: this.getId(),
+      id,
+    });
+  }
+
+  getDocShapes(): Array<IDocEmbeddedShape & { id: string }> {
+    return listLiveDocShapes(this.save());
+  }
+
+  // ---- v1.6.204 Enhanced Document Tables (Sort, Repeat Header, Text/Table Conversion) ----
+
+  sortTableByColumn(
+    tableIndex: number,
+    columnIndex: number,
+    direction: 'asc' | 'desc' = 'asc',
+    headerRowCount = 1
+  ): boolean {
+    return this._commandService.syncExecuteCommand(SortDocTableCommand.id, {
+      unitId: this.getId(),
+      tableIndex,
+      columnIndex,
+      direction,
+      headerRowCount,
+    });
+  }
+
+  setTableRepeatHeader(tableIndex: number, headerRowCount: number): boolean {
+    return this._commandService.syncExecuteCommand(SetDocTableRepeatHeaderCommand.id, {
+      unitId: this.getId(),
+      tableIndex,
+      headerRowCount,
+    });
+  }
+
+  convertTextToTable(text: string, delimiter?: string, offset?: number): boolean {
+    return this._commandService.syncExecuteCommand(ConvertTextToDocTableCommand.id, {
+      unitId: this.getId(),
+      text,
+      delimiter,
+      offset,
+    });
+  }
+
+  convertTableToText(tableIndex: number, delimiter = '\t'): string {
+    return convertDocTableToText(this.save(), tableIndex, delimiter);
+  }
+
+  // ---- v1.6.204 Repeating Section SDT, Bookmarks & Table of Contents ----
+
+  insertRepeatingSection(
+    spec: IDocRepeatingSectionSpec,
+    offset?: number
+  ): IDocResolvedSdtControl | null {
+    const id = spec.id || `rep_${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(InsertDocRepeatingSectionCommand.id, {
+      unitId: this.getId(),
+      offset,
+      spec: { ...spec, id },
+    });
+    if (!ok) return null;
+    return this.getSdtControls().find((c) => c.id === id) ?? null;
+  }
+
+  insertBookmark(spec: IDocInsertBookmarkSpec): IDocBookmark | null {
+    const id = spec.id || `bm_${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(InsertDocBookmarkCommand.id, {
+      unitId: this.getId(),
+      spec: { ...spec, id },
+    });
+    if (!ok) return null;
+    return this.getBookmarks().find((b) => b.id === id || b.name === spec.name) ?? null;
+  }
+
+  getBookmarks(): IDocBookmark[] {
+    return listDocBookmarks(this.save());
+  }
+
+  removeBookmark(nameOrId: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveDocBookmarkCommand.id, {
+      unitId: this.getId(),
+      nameOrId,
+    });
+  }
+
+  insertTableOfContents(
+    spec?: IDocTableOfContentsSpec,
+    offset?: number
+  ): IDocTableOfContentsEntry | null {
+    const ok = this._commandService.syncExecuteCommand(InsertDocTableOfContentsCommand.id, {
+      unitId: this.getId(),
+      offset,
+      spec,
+    });
+    if (!ok) return null;
+    return this.getTemplateMetadata().tocConfig ?? null;
+  }
+
+  refreshTableOfContents(): boolean {
+    return this._commandService.syncExecuteCommand(RefreshDocTableOfContentsCommand.id, {
+      unitId: this.getId(),
+    });
   }
 }
 

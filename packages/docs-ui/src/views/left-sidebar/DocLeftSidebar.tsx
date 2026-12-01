@@ -13,11 +13,19 @@ import {
   type IDocDatasetField,
   type IDocResolvedSdtControl,
   IDocSdtService,
+  InsertDocCalloutCommand,
+  InsertDocChartCommand,
   InsertDocCodeBlockCommand,
+  InsertDocLatexFormulaCommand,
   InsertDocMedicalFormulaCommand,
   InsertDocQrOrBarcodeBlockCommand,
+  InsertDocQuoteCommand,
+  InsertDocRepeatingSectionCommand,
   InsertDocSdtCommand,
+  InsertDocShapeCommand,
+  InsertDocTableOfContentsCommand,
   listDocSdtControls,
+  RefreshDocTableOfContentsCommand,
 } from '@yudao/univer-docs';
 import React, { useEffect, useState } from 'react';
 import {
@@ -225,6 +233,32 @@ export const DocLeftSidebar: React.FC = () => {
 
       {tab === 'toc' ? (
         <div className="yudao-doc-left-body">
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn is-soft-primary"
+              style={{ flex: 1 }}
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocTableOfContentsCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: { title: '目录', maxLevel: 3 },
+                })
+              }
+            >
+              + 插入自动目录
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(RefreshDocTableOfContentsCommand.id, {
+                  unitId: unit.getUnitId(),
+                })
+              }
+            >
+              刷新目录
+            </button>
+          </div>
           <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600 }}>
             文档章节大纲（点击定位章节，对标 Canvas-Editor TOC）：
           </div>
@@ -455,6 +489,118 @@ export const DocLeftSidebar: React.FC = () => {
               }
             >
               + Code128 条码
+            </button>
+          </div>
+
+          <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600, marginTop: 4 }}>
+            排版增强块 / LaTeX / 图表 / 目录：
+          </div>
+          <div className="yudao-doc-quick-grid">
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocLatexFormulaCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    latex: '\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}',
+                    displayMode: true,
+                  },
+                })
+              }
+            >
+              + LaTeX 公式
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocCalloutCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    preset: 'info',
+                    title: '[提示]',
+                    text: '请在正式签署前核对合同主体资格及收款账户信息。',
+                  },
+                })
+              }
+            >
+              + 标注块
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocQuoteCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    text: '当事人采用合同书形式订立合同的，自双方当事人签字或者盖章时合同成立。',
+                    citation: '《中华人民共和国民法典》第四百九十条',
+                  },
+                })
+              }
+            >
+              + 引用块
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocChartCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    title: '季度履约金额统计',
+                    chartType: 'bar',
+                    categories: ['Q1', 'Q2', 'Q3', 'Q4'],
+                    series: [{ name: '履约额(万元)', values: [120, 185, 240, 310] }],
+                  },
+                })
+              }
+            >
+              + 内嵌图表
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocShapeCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    shapeType: 'roundRect',
+                    text: '法务合规已审',
+                  },
+                })
+              }
+            >
+              + 矢量形状
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocRepeatingSectionCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    alias: '连带担保人明细',
+                    bindingPath: 'guarantors',
+                    templateText: '担保人：${name}（联系电话：${phone}）',
+                  },
+                })
+              }
+            >
+              + 重复节控件
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocTableOfContentsCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: { title: '目录', maxLevel: 3 },
+                })
+              }
+            >
+              + 自动目录
             </button>
           </div>
 

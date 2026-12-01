@@ -9,7 +9,14 @@ import {
   type ITextStyle,
   NumberUnitType,
 } from '@univerjs/core';
-import type { IDocImportWarning, IDocTrackRevision } from '../types/doc-sdt';
+import type {
+  DocCalloutPreset,
+  IDocBookmark,
+  IDocCalloutBlock,
+  IDocImportWarning,
+  IDocQuoteBlock,
+  IDocTrackRevision,
+} from '../types/doc-sdt';
 import {
   buildStructuredDocData,
   DOC_TRACK_DELETE_STYLE,
@@ -25,6 +32,17 @@ import {
   resolvePathValue,
   writeDocTemplateMetadataToSnapshot,
 } from '../utils/doc-sdt-utils';
+import {
+  attachDrawingMetaRangeOnBody,
+  listDocBookmarks,
+  listDocCallouts,
+  listDocInlineFormulas,
+  listDocQuotes,
+  listLiveDocCharts,
+  listLiveDocShapes,
+  listLiveLatexFormulas,
+  resolveTableHeaderRowCount,
+} from '../utils/doc-v204-enhancements';
 
 export type DocxImportErrorCode =
   | 'INVALID_ZIP'
@@ -375,6 +393,11 @@ interface IStoryExportContext {
   enOoxmlIdMap?: Map<string, number>;
   referencedNoteIds?: Set<string>;
   codeBlocks?: Array<{ startIndex: number; endIndex: number; language: string }>;
+  bookmarks?: Array<IDocBookmark & { ooxmlId: number }>;
+  emittedBmStarts?: Set<number>;
+  emittedBmEnds?: Set<number>;
+  callouts?: IDocCalloutBlock[];
+  quotes?: IDocQuoteBlock[];
 }
 
 function serializeSpanToRunsAndSdtXml(
@@ -397,11 +420,30 @@ function serializeSpanToRunsAndSdtXml(
   const pendingRevs = (exportCtx?.pendingRevisions ?? []).filter(
     (r) => r.endIndex > spanStart && r.startIndex < spanEndExclusive
   );
+  const bookmarks = exportCtx?.bookmarks ?? [];
 
   const innerXml: string[] = [];
   let cursor = spanStart;
 
+  const flushBookmarksAt = (pos: number) => {
+    for (const bm of bookmarks) {
+      if (bm.startOffset === pos && !exportCtx?.emittedBmStarts?.has(bm.ooxmlId)) {
+        exportCtx?.emittedBmStarts?.add(bm.ooxmlId);
+        innerXml.push(`<w:bookmarkStart w:id="${bm.ooxmlId}" w:name="${escapeXml(bm.name)}"/>`);
+      }
+      if (
+        bm.endOffset === pos &&
+        exportCtx?.emittedBmStarts?.has(bm.ooxmlId) &&
+        !exportCtx?.emittedBmEnds?.has(bm.ooxmlId)
+      ) {
+        exportCtx?.emittedBmEnds?.add(bm.ooxmlId);
+        innerXml.push(`<w:bookmarkEnd w:id="${bm.ooxmlId}"/>`);
+      }
+    }
+  };
+
   while (cursor < spanEndExclusive) {
+    flushBookmarksAt(cursor);
     const noteAtCursor = noteRanges.find((r) => r.startIndex === cursor);
     if (noteAtCursor) {
       const noteId = String(noteAtCursor.properties?.noteId || '');
@@ -464,6 +506,8 @@ function serializeSpanToRunsAndSdtXml(
           )
           .join('');
         kindExtraXml = `<w:dropDownList>${itemsXml}</w:dropDownList>`;
+      } else if (resolved?.kind === 'repeatingSection') {
+        kindExtraXml = `<w15:repeatingSection><w15:sectionTitle w:val="${escapeXml(resolved.alias || '重复节')}"/></w15:repeatingSection>`;
       }
       innerXml.push(
         `<w:sdt><w:sdtPr><w:alias w:val="${escapeXml(resolved?.alias || '控件')}"/><w:tag w:val="${escapeXml(resolved?.tag || sdtAtCursor.rangeId)}"/>${lockXml}${bindingXml}${kindExtraXml}</w:sdtPr><w:sdtContent>${buildRunXmlWithBreaks(sdtText, sdtRunStyle)}</w:sdtContent></w:sdt>`
@@ -505,8 +549,13 @@ function serializeSpanToRunsAndSdtXml(
       pendingRevs
         .filter((r) => r.startIndex > cursor)
         .sort((a, b) => a.startIndex - b.startIndex)[0]?.startIndex ?? spanEndExclusive;
+    const nextBmBoundary =
+      bookmarks
+        .flatMap((b) => [b.startOffset, b.endOffset])
+        .filter((pos) => pos > cursor && pos < spanEndExclusive)
+        .sort((a, b) => a - b)[0] ?? spanEndExclusive;
 
-    const limit = Math.min(spanEndExclusive, nextSdtStart, nextNoteStart, nextRevStart);
+    const limit = Math.min(spanEndExclusive, nextSdtStart, nextNoteStart, nextRevStart, nextBmBoundary);
     const baseStyle = findStyleAtBody(body, cursor);
     let endRun = cursor + 1;
     while (endRun < limit && findStyleAtBody(body, endRun) === baseStyle) {
@@ -518,10 +567,19 @@ function serializeSpanToRunsAndSdtXml(
     cursor = endRun;
   }
 
+  flushBookmarksAt(spanEndExclusive);
+
   return innerXml.join('');
 }
 
-function buildParagraphOpenPrXml(para: any, isCodeBlockPara = false): string {
+function buildParagraphOpenPrXml(
+  para: any,
+  opts?: {
+    isCodeBlockPara?: boolean;
+    callout?: IDocCalloutBlock;
+    quote?: IDocQuoteBlock;
+  }
+): string {
   const pStyle = para?.paragraphStyle;
   const pPrParts: string[] = [];
   if (para?.bullet?.listId) {
@@ -529,7 +587,20 @@ function buildParagraphOpenPrXml(para: any, isCodeBlockPara = false): string {
     const numId = String(para.bullet.listId).toLowerCase().includes('order') ? 2 : 1;
     pPrParts.push(`<w:numPr><w:ilvl w:val="${ilvl}"/><w:numId w:val="${numId}"/></w:numPr>`);
   }
-  if (isCodeBlockPara) {
+  if (opts?.callout) {
+    const bdrHex = normalizeHex6(opts.callout.borderColor) || '2C53F1';
+    const bgHex = normalizeHex6(opts.callout.backgroundColor) || 'F3F5FF';
+    pPrParts.push(
+      `<w:pBdr><w:top w:val="single" w:sz="6" w:space="4" w:color="D2DAFA"/><w:left w:val="single" w:sz="24" w:space="8" w:color="${bdrHex}"/><w:bottom w:val="single" w:sz="6" w:space="4" w:color="D2DAFA"/><w:right w:val="single" w:sz="6" w:space="6" w:color="D2DAFA"/></w:pBdr>`
+    );
+    pPrParts.push(`<w:shd w:val="clear" w:color="auto" w:fill="${bgHex}"/>`);
+  } else if (opts?.quote) {
+    const lineHex = normalizeHex6(opts.quote.lineColor) || '2C53F1';
+    pPrParts.push(
+      `<w:pBdr><w:left w:val="single" w:sz="24" w:space="8" w:color="${lineHex}"/></w:pBdr>`
+    );
+    pPrParts.push('<w:ind w:left="480"/>');
+  } else if (opts?.isCodeBlockPara) {
     pPrParts.push(
       '<w:pBdr><w:top w:val="single" w:sz="4" w:space="2" w:color="CBD5E1"/><w:left w:val="single" w:sz="12" w:space="6" w:color="3B82F6"/><w:bottom w:val="single" w:sz="4" w:space="2" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:space="4" w:color="CBD5E1"/></w:pBdr>'
     );
@@ -549,12 +620,16 @@ function buildParagraphOpenPrXml(para: any, isCodeBlockPara = false): string {
     const after = Math.max(0, Math.round((spaceBelow ?? 0) * 20));
     pPrParts.push(`<w:spacing w:before="${before}" w:after="${after}"/>`);
   }
-  const indentFirst = pStyle?.indentFirstLine?.v;
-  const indentStart = pStyle?.indentStart?.v;
-  if (typeof indentFirst === 'number' || typeof indentStart === 'number') {
-    const left = Math.max(0, Math.round((indentStart ?? 0) * 20));
-    const firstLine = Math.max(0, Math.round((indentFirst ?? 0) * 20));
-    pPrParts.push(`<w:ind w:left="${left}" w:firstLine="${firstLine}"/>`);
+  if (!opts?.quote) {
+    const indentFirst = pStyle?.indentFirstLine?.v;
+    const indentStart = pStyle?.indentStart?.v;
+    if (typeof indentFirst === 'number' || typeof indentStart === 'number') {
+      const left = Math.max(0, Math.round((indentStart ?? 0) * 20));
+      const firstLine = Math.max(0, Math.round((indentFirst ?? 0) * 20));
+      pPrParts.push(
+        firstLine > 0 ? `<w:ind w:left="${left}" w:firstLine="${firstLine}"/>` : `<w:ind w:left="${left}"/>`
+      );
+    }
   }
   return pPrParts.length ? `<w:pPr>${pPrParts.join('')}</w:pPr>` : '';
 }
@@ -574,6 +649,14 @@ function serializeStoryBodyXml(
     Boolean(
       exportCtx?.codeBlocks?.some((cb) => cb.endIndex > pStart && cb.startIndex <= pEnd)
     );
+  const findCalloutForSpan = (pStart: number, pEnd: number): IDocCalloutBlock | undefined =>
+    exportCtx?.callouts?.find(
+      (c) => c.startIndex !== undefined && c.endIndex !== undefined && c.startIndex >= pStart && c.endIndex < pEnd
+    );
+  const findQuoteForSpan = (pStart: number, pEnd: number): IDocQuoteBlock | undefined =>
+    exportCtx?.quotes?.find(
+      (q) => q.startIndex !== undefined && q.endIndex !== undefined && q.startIndex >= pStart && q.endIndex < pEnd
+    );
 
   const blocksXml: string[] = [];
   let cursor = 0;
@@ -588,7 +671,11 @@ function serializeStoryBodyXml(
       // Emit any leading text paragraph before table if needed
       while (pCursor < paragraphs.length && paragraphs[pCursor].startIndex < nextTbl.startIndex) {
         const p = paragraphs[pCursor++];
-        const pPr = buildParagraphOpenPrXml(p, isCodeSpan(cursor, p.startIndex));
+        const pPr = buildParagraphOpenPrXml(p, {
+          isCodeBlockPara: isCodeSpan(cursor, p.startIndex),
+          callout: findCalloutForSpan(cursor, p.startIndex),
+          quote: findQuoteForSpan(cursor, p.startIndex),
+        });
         const contentXml = serializeSpanToRunsAndSdtXml(body, cursor, p.startIndex, exportCtx);
         blocksXml.push(`<w:p>${pPr}${contentXml}</w:p>`);
         cursor = p.startIndex + 1;
@@ -602,6 +689,7 @@ function serializeStoryBodyXml(
       // Serialize `<w:tbl>`
       const parsedRows = parseTableRowsInStream(stream, nextTbl.startIndex, nextTbl.endIndex);
       const tblDef = snapshot.tableSource?.[nextTbl.tableId];
+      const hdrRowCount = resolveTableHeaderRowCount(snapshot, nextTbl.tableId);
       const colCount =
         tblDef?.tableColumns?.length || Math.max(1, ...parsedRows.map((r) => r.cells.length));
       const gridColsXml = Array.from({ length: colCount }, (_, cIdx) => {
@@ -612,7 +700,7 @@ function serializeStoryBodyXml(
       const trXmlList = parsedRows.map((rSpan, rIdx) => {
         const rowDef = tblDef?.tableRows?.[rIdx];
         const trPrParts: string[] = [];
-        if (rowDef?.repeatHeaderRow === BooleanNumber.TRUE) {
+        if (rowDef?.repeatHeaderRow === BooleanNumber.TRUE || rIdx < hdrRowCount) {
           trPrParts.push('<w:tblHeader/>');
         }
         if (rowDef?.trHeight?.val?.v) {
@@ -662,7 +750,11 @@ function serializeStoryBodyXml(
     if (nextPara) {
       pCursor++;
       const spanStart = Math.max(cursor, 0);
-      const pPr = buildParagraphOpenPrXml(nextPara, isCodeSpan(spanStart, nextPara.startIndex));
+      const pPr = buildParagraphOpenPrXml(nextPara, {
+        isCodeBlockPara: isCodeSpan(spanStart, nextPara.startIndex),
+        callout: findCalloutForSpan(spanStart, nextPara.startIndex),
+        quote: findQuoteForSpan(spanStart, nextPara.startIndex),
+      });
       const contentXml = serializeSpanToRunsAndSdtXml(
         body,
         spanStart,
@@ -945,12 +1037,46 @@ export function exportDocxBytes(
   const pendingRevisions = (templateMeta.revisions ?? [])
     .filter((r) => r.status === 'pending' && r.endIndex > r.startIndex)
     .map((r, idx) => ({ ...r, ooxmlId: idx + 1 }));
+  const liveCallouts = listDocCallouts(snapshot);
+  const liveQuotes = listDocQuotes(snapshot);
+  const liveBookmarks = listDocBookmarks(snapshot).map((bm, idx) => ({ ...bm, ooxmlId: idx + 1 }));
+  const liveLatexArr = listLiveLatexFormulas(snapshot);
+  const liveChartsArr = listLiveDocCharts(snapshot);
+  const liveShapesArr = listLiveDocShapes(snapshot);
+  const liveInlineFormulas = listDocInlineFormulas(snapshot);
+
+  const serializedLatexMap =
+    liveLatexArr.length > 0
+      ? Object.fromEntries(liveLatexArr.map((f) => [f.id, f]))
+      : templateMeta.latexFormulas;
+  const serializedChartMap =
+    liveChartsArr.length > 0
+      ? Object.fromEntries(liveChartsArr.map((c) => [c.id, c]))
+      : templateMeta.docCharts;
+  const serializedShapeMap =
+    liveShapesArr.length > 0
+      ? Object.fromEntries(liveShapesArr.map((s) => [s.id, s]))
+      : templateMeta.docShapes;
+  const serializedInlineFmlMap =
+    liveInlineFormulas.length > 0
+      ? Object.fromEntries(liveInlineFormulas.map((f) => [f.id, f]))
+      : templateMeta.inlineFormulas;
 
   if (
     (templateMeta.medicalFormulas && Object.keys(templateMeta.medicalFormulas).length > 0) ||
     (templateMeta.barcodeBlocks && Object.keys(templateMeta.barcodeBlocks).length > 0) ||
     Boolean(templateMeta.codeBlocks?.length) ||
-    Boolean(templateMeta.activeRole)
+    Boolean(templateMeta.activeRole) ||
+    liveCallouts.length > 0 ||
+    liveQuotes.length > 0 ||
+    liveBookmarks.length > 0 ||
+    Boolean(serializedLatexMap && Object.keys(serializedLatexMap).length > 0) ||
+    Boolean(serializedChartMap && Object.keys(serializedChartMap).length > 0) ||
+    Boolean(serializedShapeMap && Object.keys(serializedShapeMap).length > 0) ||
+    Boolean(serializedInlineFmlMap && Object.keys(serializedInlineFmlMap).length > 0) ||
+    Boolean(templateMeta.tableRepeatHeaders && Object.keys(templateMeta.tableRepeatHeaders).length > 0) ||
+    Boolean(templateMeta.repeatingSections && Object.keys(templateMeta.repeatingSections).length > 0) ||
+    Boolean(templateMeta.tocConfig)
   ) {
     extraZipFiles.push({
       name: 'docProps/yudao-meta.json',
@@ -959,6 +1085,16 @@ export function exportDocxBytes(
         barcodeBlocks: templateMeta.barcodeBlocks,
         codeBlocks: templateMeta.codeBlocks,
         activeRole: templateMeta.activeRole,
+        callouts: liveCallouts,
+        quotes: liveQuotes,
+        bookmarks: liveBookmarks.map(({ ooxmlId: _oid, ...rest }) => rest),
+        latexFormulas: serializedLatexMap,
+        docCharts: serializedChartMap,
+        docShapes: serializedShapeMap,
+        inlineFormulas: serializedInlineFmlMap,
+        tableRepeatHeaders: templateMeta.tableRepeatHeaders,
+        repeatingSections: templateMeta.repeatingSections,
+        tocConfig: templateMeta.tocConfig,
       }),
     });
   }
@@ -970,6 +1106,11 @@ export function exportDocxBytes(
     enOoxmlIdMap,
     referencedNoteIds,
     codeBlocks: templateMeta.codeBlocks,
+    bookmarks: liveBookmarks,
+    emittedBmStarts: new Set<number>(),
+    emittedBmEnds: new Set<number>(),
+    callouts: liveCallouts,
+    quotes: liveQuotes,
   });
 
   // Ensure any unreferenced notes in `snapshot.notes` also emit explicit `<w:footnoteReference>` / `<w:endnoteReference>` in body
@@ -1032,7 +1173,7 @@ export function exportDocxBytes(
   const marRight = Math.round((docStyle?.marginRight ?? 64) * 20);
 
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">
   <w:body>
     ${bodyBlocksXml}
     <w:sectPr>
@@ -1201,6 +1342,12 @@ export function exportDocHtmlString(
   );
   const tables = [...(body.tables ?? [])].sort((a, b) => a.startIndex - b.startIndex);
   const sdtRanges = (body.customRanges ?? []).filter((r) => r.rangeType === CustomRangeType.SDT);
+  const inlineFormulaRanges = (body.customRanges ?? []).filter(
+    (r) => (r.properties as any)?.yudaoBlockKind === 'inlineFormula'
+  );
+  const liveBookmarks = listDocBookmarks(snapshot);
+  const liveCallouts = listDocCallouts(snapshot);
+  const liveQuotes = listDocQuotes(snapshot);
   const customBlocks = body.customBlocks ?? [];
   const templateMeta = readDocTemplateMetadataFromSnapshot(snapshot);
   const fieldsOnly = Boolean(printOptions?.printFieldsOnly);
@@ -1235,6 +1382,27 @@ export function exportDocHtmlString(
     const spans: string[] = [];
     let cursor = spanStart;
     while (cursor < spanEnd) {
+      for (const bm of liveBookmarks) {
+        if (bm.startOffset === cursor) {
+          spans.push(
+            `<span id="${escapeXml(bm.name)}" data-bookmark-name="${escapeXml(bm.name)}"></span>`
+          );
+        }
+      }
+
+      const inlineFml = inlineFormulaRanges.find((r) => r.startIndex === cursor && r.endIndex < spanEnd);
+      if (inlineFml) {
+        const fmlSpec = (inlineFml.properties as any)?.spec;
+        const fmlText = stream
+          .slice(inlineFml.startIndex, inlineFml.endIndex + 1)
+          .replace(/[\r\n\u0000-\u001F]/g, '');
+        spans.push(
+          `<span class="yudao-doc-inline-formula" data-formula-id="${escapeXml(inlineFml.rangeId)}" data-formula="${escapeXml(fmlSpec?.formula || '')}" style="${fieldsOnly ? 'color:#1B1C1F;' : 'color:#2C53F1;background:#F3F5FF;padding:1px 4px;border-radius:3px;font-weight:600;'}">${escapeXml(fmlText)}</span>`
+        );
+        cursor = inlineFml.endIndex + 1;
+        continue;
+      }
+
       const sdt = sdtRanges.find((r) => r.startIndex === cursor && r.endIndex < spanEnd);
       if (sdt) {
         const resolved = parseSdtRangeToResolved(body, sdt);
@@ -1278,7 +1446,14 @@ export function exportDocHtmlString(
       const nextSdt = sdtRanges
         .filter((r) => r.startIndex > cursor && r.startIndex < spanEnd)
         .sort((a, b) => a.startIndex - b.startIndex)[0];
-      const limit = nextSdt ? nextSdt.startIndex : spanEnd;
+      const nextInlineFml = inlineFormulaRanges
+        .filter((r) => r.startIndex > cursor && r.startIndex < spanEnd)
+        .sort((a, b) => a.startIndex - b.startIndex)[0];
+      const limit = Math.min(
+        spanEnd,
+        nextSdt ? nextSdt.startIndex : spanEnd,
+        nextInlineFml ? nextInlineFml.startIndex : spanEnd
+      );
       const baseStyle = findStyleAtBody(body, cursor);
       const curIsDynamic = isDynamicPos(cursor);
       let endRun = cursor + 1;
@@ -1329,6 +1504,25 @@ export function exportDocHtmlString(
     const align = p?.paragraphStyle?.horizontalAlign;
     const textAlign = align === 2 ? 'center' : align === 3 ? 'right' : 'left';
     const inner = renderSpanHtml(pStart, pEnd);
+    if (!fieldsOnly) {
+      const hitCallout = liveCallouts.find(
+        (c) => c.startIndex !== undefined && c.endIndex !== undefined && c.startIndex >= pStart && c.endIndex < pEnd
+      );
+      if (hitCallout) {
+        const bg = hitCallout.backgroundColor || '#F3F5FF';
+        const bdr = hitCallout.borderColor || '#2C53F1';
+        const tc = hitCallout.textColor || '#1B1C1F';
+        return `<div class="yudao-doc-callout" data-callout-id="${escapeXml(hitCallout.id)}" data-callout-preset="${escapeXml(hitCallout.preset)}" style="margin:8pt 0;padding:8pt 12pt;background:${escapeXml(bg)};border:1px solid #D2DAFA;border-left:4px solid ${escapeXml(bdr)};border-radius:4px;color:${escapeXml(tc)};line-height:1.6;">${prefixHtml}${inner || '&nbsp;'}</div>`;
+      }
+      const hitQuote = liveQuotes.find(
+        (q) => q.startIndex !== undefined && q.endIndex !== undefined && q.startIndex >= pStart && q.endIndex < pEnd
+      );
+      if (hitQuote) {
+        const lineCol = hitQuote.lineColor || '#2C53F1';
+        const tc = hitQuote.textColor || '#4E5565';
+        return `<blockquote class="yudao-doc-quote" data-quote-id="${escapeXml(hitQuote.id)}" style="margin:8pt 0;padding:6pt 12pt;border-left:3px solid ${escapeXml(lineCol)};background:#F9FAFB;color:${escapeXml(tc)};font-style:italic;line-height:1.65;">${prefixHtml}${inner || '&nbsp;'}</blockquote>`;
+      }
+    }
     if (!fieldsOnly && isCodeBlockSpan(pStart, pEnd)) {
       return `<p class="yudao-doc-code-line" style="margin:0;padding:3px 10px;line-height:1.5;background:#f8fafc;border-left:3px solid #3b82f6;border-right:1px solid #e2e8f0;border-top:1px solid #f1f5f9;border-bottom:1px solid #e2e8f0;font-family:'Consolas','Menlo',monospace;font-size:9.5pt;">${prefixHtml}${inner || '&nbsp;'}</p>`;
     }
@@ -1361,7 +1555,8 @@ export function exportDocHtmlString(
 
       const parsedRows = parseTableRowsInStream(stream, nextTbl.startIndex, nextTbl.endIndex);
       const tblDef = snapshot.tableSource?.[nextTbl.tableId];
-      const repeatHdr = tblDef?.tableRows?.[0]?.repeatHeaderRow === BooleanNumber.TRUE;
+      const hdrCount = resolveTableHeaderRowCount(snapshot, nextTbl.tableId);
+      const repeatHdr = hdrCount > 0;
 
       const renderTr = (rSpan: (typeof parsedRows)[number], rIndex: number, isHeader: boolean) => {
         const rowDef = tblDef?.tableRows?.[rIndex];
@@ -1382,10 +1577,14 @@ export function exportDocHtmlString(
       };
 
       if (repeatHdr && parsedRows.length > 0) {
-        const headHtml = `<thead>${renderTr(parsedRows[0], 0, true)}</thead>`;
+        const clampedHdr = Math.min(hdrCount, parsedRows.length);
+        const headHtml = `<thead>${parsedRows
+          .slice(0, clampedHdr)
+          .map((r, i) => renderTr(r, i, true))
+          .join('')}</thead>`;
         const bodyHtml = `<tbody>${parsedRows
-          .slice(1)
-          .map((r, i) => renderTr(r, i + 1, false))
+          .slice(clampedHdr)
+          .map((r, i) => renderTr(r, clampedHdr + i, false))
           .join('')}</tbody>`;
         htmlBlocks.push(
           `<table style="width:100%;border-collapse:collapse;margin:8pt 0 12pt;">${headHtml}${bodyHtml}</table>`
@@ -1629,18 +1828,38 @@ function parseParagraphXmlToBuilder(
     else if (jcMatch[1] === 'both') pStyle.horizontalAlign = 4;
   }
 
+  const pPrXml = pXml.match(/<w:pPr[\s>][\s\S]*?<\/w:pPr>/)?.[0] || '';
+  const pBdrXml = pPrXml.match(/<w:pBdr[\s>][\s\S]*?<\/w:pBdr>/)?.[0] || '';
+
   const tokenRegex =
-    /<w:sdt[\s>][\s\S]*?<\/w:sdt>|<w:ins[\s>][\s\S]*?<\/w:ins>|<w:del[\s>][\s\S]*?<\/w:del>|<w:r[\s>][\s\S]*?<\/w:r>/g;
+    /<w:bookmarkStart\b[^>]*\/?>|<w:bookmarkEnd\b[^>]*\/?>|<w:sdt[\s>][\s\S]*?<\/w:sdt>|<w:ins[\s>][\s\S]*?<\/w:ins>|<w:del[\s>][\s\S]*?<\/w:del>|<w:r[\s>][\s\S]*?<\/w:r>/g;
   let tok: RegExpExecArray | null;
   let revSeq = 1;
   while ((tok = tokenRegex.exec(pXml)) !== null) {
     const chunk = tok[0];
+    if (chunk.startsWith('<w:bookmarkStart')) {
+      const bmId = chunk.match(/w:id="([^"]*)"/)?.[1] || '';
+      const bmName = unescapeXml(chunk.match(/w:name="([^"]*)"/)?.[1] || '');
+      if (bmId && bmName) {
+        segments.push({ bookmarkStart: { wId: bmId, name: bmName } });
+      }
+      continue;
+    }
+    if (chunk.startsWith('<w:bookmarkEnd')) {
+      const bmId = chunk.match(/w:id="([^"]*)"/)?.[1] || '';
+      if (bmId) {
+        segments.push({ bookmarkEnd: { wId: bmId } });
+      }
+      continue;
+    }
     if (chunk.startsWith('<w:sdt')) {
       const aliasMatch = chunk.match(/<w:alias[^>]*w:val="([^"]*)"/);
       const tagMatch = chunk.match(/<w:tag[^>]*w:val="([^"]*)"/);
       const lockMatch = chunk.match(/<w:lock[^>]*w:val="([^"]*)"/);
       const xpathMatch = chunk.match(/<w:dataBinding[^>]*w:xpath="([^"]*)"/);
       const dateFmtMatch = chunk.match(/<w:dateFormat[^>]*w:val="([^"]*)"/);
+      const isRepeatingSec = /<w15:repeatingSection[\s/>]/.test(chunk);
+      const secTitleMatch = chunk.match(/<w15:sectionTitle[^>]*w:val="([^"]*)"/);
       const listItemMatches = Array.from(
         chunk.matchAll(/<w:listItem[^>]*w:displayText="([^"]*)"[^>]*w:value="([^"]*)"/g)
       );
@@ -1649,22 +1868,27 @@ function parseParagraphXmlToBuilder(
       );
       const valText = textMatches.join('');
       const hasCheckbox = valText.startsWith('☑') || valText.startsWith('☐') || /<w14:checkbox/.test(chunk);
-      const kind = hasCheckbox
-        ? 'checkbox'
-        : listItemMatches.length > 0
-          ? 'dropDownList'
-          : dateFmtMatch
-            ? 'date'
-            : 'text';
+      const kind = isRepeatingSec
+        ? 'repeatingSection'
+        : hasCheckbox
+          ? 'checkbox'
+          : listItemMatches.length > 0
+            ? 'dropDownList'
+            : dateFmtMatch
+              ? 'date'
+              : 'text';
 
       segments.push({
         sdt: {
-          alias: unescapeXml(aliasMatch?.[1] || tagMatch?.[1] || '控件'),
+          alias: unescapeXml(
+            aliasMatch?.[1] || secTitleMatch?.[1] || tagMatch?.[1] || '控件'
+          ),
           tag: unescapeXml(tagMatch?.[1] || 'sdt_field'),
           bindingPath: xpathMatch ? unescapeXml(xpathMatch[1]) : undefined,
           kind,
           lock: (lockMatch?.[1] as any) || 'sdtLocked',
           dateFormat: dateFmtMatch ? unescapeXml(dateFmtMatch[1]) : undefined,
+          ...(isRepeatingSec ? { templateText: valText } : {}),
           listItems:
             listItemMatches.length > 0
               ? listItemMatches.map((m) => ({
@@ -1805,10 +2029,65 @@ function parseParagraphXmlToBuilder(
     }
   }
 
+  const plainJoined = segments
+    .map((s) => (typeof s === 'string' ? s : 'text' in s ? s.text : ''))
+    .join('')
+    .trim();
+
+  let detectedCallout: IDocCalloutBlock | undefined;
+  let detectedQuote: IDocQuoteBlock | undefined;
+
+  if (pBdrXml && plainJoined) {
+    const leftSzMatch = pBdrXml.match(/<w:left\b[^>]*w:sz="(\d+)"[^>]*w:color="([0-9a-fA-F]{6})"/);
+    const hasTopBdr = /<w:top\b/.test(pBdrXml);
+    const shdFillMatch = pPrXml.match(/<w:shd\b[^>]*w:fill="([0-9a-fA-F]{6})"/);
+    const indLeftMatch = pPrXml.match(/<w:ind\b[^>]*w:left="(\d+)"/);
+
+    if (!hasTopBdr && leftSzMatch && Number(leftSzMatch[1]) >= 16 && indLeftMatch) {
+      const lineHex = `#${leftSzMatch[2].toUpperCase()}`;
+      const dashParts = plainJoined.split(/\s+—\s+/);
+      detectedQuote = {
+        id: `quote_${generateRandomId(6)}`,
+        text: dashParts[0] || plainJoined,
+        ...(dashParts.length > 1 ? { citation: dashParts.slice(1).join(' — ') } : {}),
+        lineColor: lineHex,
+        textColor: '#4E5565',
+      };
+      pStyle.indentStart = { v: Math.round(Number(indLeftMatch[1]) / 20) };
+    } else if (hasTopBdr && leftSzMatch && Number(leftSzMatch[1]) >= 18 && shdFillMatch) {
+      const borderHex = `#${leftSzMatch[2].toUpperCase()}`;
+      const bgHex = `#${shdFillMatch[1].toUpperCase()}`;
+      const badgeMatch = plainJoined.match(/^(\[[^\]]+\])\s*([\s\S]*)$/);
+      const badge = badgeMatch?.[1];
+      const bodyStr = badgeMatch ? badgeMatch[2] : plainJoined;
+      const preset: DocCalloutPreset =
+        badge === '[注意]'
+          ? 'warning'
+          : badge === '[重要]'
+            ? 'danger'
+            : badge === '[合规]'
+              ? 'success'
+              : badge === '[说明]'
+                ? 'neutral'
+                : 'info';
+      detectedCallout = {
+        id: `callout_${generateRandomId(6)}`,
+        preset,
+        ...(badge ? { title: badge } : {}),
+        text: bodyStr || plainJoined,
+        backgroundColor: bgHex,
+        borderColor: borderHex,
+        textColor: '#1B1C1F',
+      };
+    }
+  }
+
   return {
     kind: 'paragraph',
     segments: segments.length > 0 ? segments : [''],
     ...(Object.keys(pStyle).length > 0 ? { paragraphStyle: pStyle } : {}),
+    ...(detectedCallout ? { callout: detectedCallout } : {}),
+    ...(detectedQuote ? { quote: detectedQuote } : {}),
   };
 }
 
@@ -1960,13 +2239,17 @@ export async function parseDocxBytesWithReport(
         Math.max(24, Math.round(Number(m[1]) / 20))
       );
       const trMatches = item.xml.match(/<w:tr[\s>][\s\S]*?<\/w:tr>/g) ?? [];
-      let repeatHeaderRow = false;
+      let headerRowCount = 0;
+      while (
+        headerRowCount < trMatches.length &&
+        /<w:tblHeader(?:\s|\/|>)/.test(trMatches[headerRowCount])
+      ) {
+        headerRowCount++;
+      }
+      const repeatHeaderRow = headerRowCount > 0;
       const rows: Array<Array<IDocBuilderTableCellInput>> = [];
 
-      trMatches.forEach((trXml, rIdx) => {
-        if (rIdx === 0 && /<w:tblHeader(?:\s|\/|>)/.test(trXml)) {
-          repeatHeaderRow = true;
-        }
+      trMatches.forEach((trXml) => {
         const tcMatches = trXml.match(/<w:tc[\s>][\s\S]*?<\/w:tc>/g) ?? [];
         const rowCells: IDocBuilderTableCellInput[] = tcMatches.map((tcXml) => {
           const spanMatch = tcXml.match(/<w:gridSpan\s[^>]*w:val="(\d+)"/);
@@ -1992,6 +2275,7 @@ export async function parseDocxBytesWithReport(
           kind: 'table',
           columnWidthsPt: colWidthsPt.length > 0 ? colWidthsPt : undefined,
           repeatHeaderRow,
+          headerRowCount,
           rows,
         });
       }
@@ -2224,6 +2508,102 @@ export async function parseDocxBytesWithReport(
     try {
       const extraMeta = JSON.parse(decoder.decode(metaBytes));
       if (extraMeta && typeof extraMeta === 'object') {
+        // Restore exact Callout & Quote IDs/presets onto body customRanges when present in yudao-meta.json
+        if (docData.body?.customRanges) {
+          if (Array.isArray(extraMeta.callouts) && extraMeta.callouts.length > 0) {
+            let cSeq = 0;
+            docData.body.customRanges = docData.body.customRanges.map((r) => {
+              if ((r.properties as any)?.yudaoBlockKind === 'callout' && cSeq < extraMeta.callouts.length) {
+                const orig = extraMeta.callouts[cSeq++];
+                const mergedCallout = {
+                  ...orig,
+                  startIndex: r.startIndex,
+                  endIndex: r.endIndex,
+                };
+                return {
+                  ...r,
+                  rangeId: orig.id || r.rangeId,
+                  properties: { yudaoBlockKind: 'callout', callout: mergedCallout },
+                };
+              }
+              return r;
+            });
+          }
+          if (Array.isArray(extraMeta.quotes) && extraMeta.quotes.length > 0) {
+            let qSeq = 0;
+            docData.body.customRanges = docData.body.customRanges.map((r) => {
+              if ((r.properties as any)?.yudaoBlockKind === 'quote' && qSeq < extraMeta.quotes.length) {
+                const orig = extraMeta.quotes[qSeq++];
+                const mergedQuote = {
+                  ...orig,
+                  startIndex: r.startIndex,
+                  endIndex: r.endIndex,
+                };
+                return {
+                  ...r,
+                  rangeId: orig.id || r.rangeId,
+                  properties: { yudaoBlockKind: 'quote', quote: mergedQuote },
+                };
+              }
+              return r;
+            });
+          }
+        }
+
+        // Attach inline drawing customRanges for LaTeX formulas, charts, and shapes
+        if (docData.body?.customBlocks) {
+          for (const blk of docData.body.customBlocks) {
+            if (extraMeta.latexFormulas?.[blk.blockId]) {
+              attachDrawingMetaRangeOnBody(
+                docData.body,
+                blk.blockId,
+                blk.startIndex,
+                'latexFormula',
+                extraMeta.latexFormulas[blk.blockId]
+              );
+            } else if (extraMeta.docCharts?.[blk.blockId]) {
+              attachDrawingMetaRangeOnBody(
+                docData.body,
+                blk.blockId,
+                blk.startIndex,
+                'docChart',
+                extraMeta.docCharts[blk.blockId]
+              );
+            } else if (extraMeta.docShapes?.[blk.blockId]) {
+              attachDrawingMetaRangeOnBody(
+                docData.body,
+                blk.blockId,
+                blk.startIndex,
+                'docShape',
+                extraMeta.docShapes[blk.blockId]
+              );
+            }
+          }
+        }
+
+        // Restore repeatingSection original templateText on SDT customRanges
+        if (extraMeta.repeatingSections && docData.body?.customRanges) {
+          const repValues = Object.values(extraMeta.repeatingSections) as Array<any>;
+          docData.body.customRanges = docData.body.customRanges.map((r) => {
+            if (r.rangeType === CustomRangeType.SDT && (r.properties as any)?.yudaoKind === 'repeatingSection') {
+              const hit = repValues.find(
+                (rv) => rv.tag === (r.properties as any)?.tag || rv.alias === (r.properties as any)?.alias
+              );
+              if (hit?.templateText) {
+                return {
+                  ...r,
+                  rangeId: hit.id || r.rangeId,
+                  properties: {
+                    ...(r.properties ?? {}),
+                    templateText: hit.templateText,
+                  },
+                };
+              }
+            }
+            return r;
+          });
+        }
+
         const curMeta = readDocTemplateMetadataFromSnapshot(docData);
         writeDocTemplateMetadataToSnapshot(docData, {
           ...curMeta,
@@ -2231,6 +2611,15 @@ export async function parseDocxBytesWithReport(
           ...(extraMeta.barcodeBlocks ? { barcodeBlocks: extraMeta.barcodeBlocks } : {}),
           ...(extraMeta.codeBlocks ? { codeBlocks: extraMeta.codeBlocks } : {}),
           ...(extraMeta.activeRole ? { activeRole: extraMeta.activeRole } : {}),
+          ...(extraMeta.latexFormulas ? { latexFormulas: extraMeta.latexFormulas } : {}),
+          ...(extraMeta.docCharts ? { docCharts: extraMeta.docCharts } : {}),
+          ...(extraMeta.docShapes ? { docShapes: extraMeta.docShapes } : {}),
+          ...(extraMeta.inlineFormulas ? { inlineFormulas: extraMeta.inlineFormulas } : {}),
+          ...(extraMeta.repeatingSections ? { repeatingSections: extraMeta.repeatingSections } : {}),
+          ...(extraMeta.tocConfig ? { tocConfig: extraMeta.tocConfig } : {}),
+          callouts: listDocCallouts(docData),
+          quotes: listDocQuotes(docData),
+          bookmarks: listDocBookmarks(docData),
         });
       }
     } catch {
