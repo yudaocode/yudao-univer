@@ -47,8 +47,9 @@ import {
   spliceDocumentBodySpan,
   writeDocTemplateMetadataToSnapshot,
 } from '../utils/doc-sdt-utils';
+import { recalculateInlineFormulasInPlace } from '../utils/doc-v204-enhancements';
 
-function getTargetDocModel(accessor: IAccessor, unitId?: string): DocumentDataModel | null {
+export function getTargetDocModel(accessor: IAccessor, unitId?: string): DocumentDataModel | null {
   const instanceService = accessor.get(IUniverInstanceService);
   if (unitId) {
     return instanceService.getUnit<DocumentDataModel>(unitId, UniverInstanceType.UNIVER_DOC) ?? null;
@@ -60,7 +61,7 @@ function buildBodyReplaceEditOp(prevBody: IDocumentBody, nextBody: IDocumentBody
   return JSONX.getInstance().replaceOp(['body'], prevBody, nextBody);
 }
 
-function syncSnapshotAuxFields(docModel: DocumentDataModel, nextSnapshot: Partial<IDocumentData>): void {
+export function syncSnapshotAuxFields(docModel: DocumentDataModel, nextSnapshot: Partial<IDocumentData>): void {
   const liveSnap = docModel.getSnapshot();
   if (nextSnapshot.tableSource !== undefined) {
     liveSnap.tableSource = Tools.deepClone(nextSnapshot.tableSource);
@@ -110,7 +111,7 @@ function syncSnapshotAuxFields(docModel: DocumentDataModel, nextSnapshot: Partia
  * Applies `nextBody` via `RichTextEditingMutation` so Univer's skeleton, canvas layout,
  * selection state, and `IUndoRedoService` undo/redo stack stay 100% synchronized.
  */
-function executeBodyUpdateViaRichTextMutation(
+export function executeBodyUpdateViaRichTextMutation(
   accessor: IAccessor,
   docModel: DocumentDataModel,
   nextBody: IDocumentBody,
@@ -338,7 +339,11 @@ export const UpdateDocSdtValueCommand: ICommand<IUpdateDocSdtValueCommandParams>
     const latestMeta = readDocTemplateMetadataFromSnapshot(workingSnap);
     const visOutcome = evaluateLiveVisibilityClauses(workingSnap, latestMeta);
 
-    sdtService.setTemplateMetadata(unitId, visOutcome.metadata);
+    // 3. Live reactive inline document formulas (`IDocInlineFormula`)
+    const inlineChanged = recalculateInlineFormulasInPlace(visOutcome.snapshot, baseMeta.sampleData);
+    const syncedMeta = readDocTemplateMetadataFromSnapshot(visOutcome.snapshot);
+
+    sdtService.setTemplateMetadata(unitId, syncedMeta);
 
     const finalBody = visOutcome.snapshot.body!;
     const finalCtrlRange = finalBody.customRanges?.find((r) => r.rangeId === resolved.id);
@@ -351,7 +356,7 @@ export const UpdateDocSdtValueCommand: ICommand<IUpdateDocSdtValueCommandParams>
       docModel,
       finalBody,
       nextCursor,
-      Boolean(params.force || computedChanged || visOutcome.changed)
+      Boolean(params.force || computedChanged || visOutcome.changed || inlineChanged)
     );
   },
 };
@@ -435,7 +440,8 @@ export const UpdateDocSdtPropertiesCommand: ICommand<IUpdateDocSdtPropertiesComm
       workingSnap,
       readDocTemplateMetadataFromSnapshot(workingSnap)
     );
-    sdtService.setTemplateMetadata(unitId, visOutcome.metadata);
+    recalculateInlineFormulasInPlace(visOutcome.snapshot, baseMeta.sampleData);
+    sdtService.setTemplateMetadata(unitId, readDocTemplateMetadataFromSnapshot(visOutcome.snapshot));
 
     return executeBodyUpdateViaRichTextMutation(accessor, docModel, visOutcome.snapshot.body!, undefined, true);
   },
@@ -789,7 +795,7 @@ export const ResolveDocRevisionCommand: ICommand<IResolveDocRevisionCommandParam
   },
 };
 
-function resolveActiveInsertOffset(accessor: IAccessor, body: IDocumentBody, explicitOffset?: number): number {
+export function resolveActiveInsertOffset(accessor: IAccessor, body: IDocumentBody, explicitOffset?: number): number {
   if (typeof explicitOffset === 'number') return explicitOffset;
   try {
     const selService = accessor.get(DocSelectionManagerService);
@@ -1055,3 +1061,5 @@ export const InsertDocQrOrBarcodeBlockCommand: ICommand<IInsertDocQrOrBarcodeBlo
     );
   },
 };
+
+export * from './doc-v204.command';

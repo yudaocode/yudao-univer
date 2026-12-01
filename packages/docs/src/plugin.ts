@@ -12,29 +12,56 @@ import {
   UniverInstanceType,
 } from '@univerjs/core';
 import {
+  ConvertTextToDocTableCommand,
   DeleteDocSdtCommand,
   EvaluateDocTableFormulasCommand,
   FillDocDatasetCommand,
+  InsertDocBookmarkCommand,
+  InsertDocCalloutCommand,
+  InsertDocChartCommand,
   InsertDocCodeBlockCommand,
+  InsertDocInlineFormulaCommand,
+  InsertDocLatexFormulaCommand,
   InsertDocMedicalFormulaCommand,
   InsertDocQrOrBarcodeBlockCommand,
+  InsertDocQuoteCommand,
+  InsertDocRepeatingSectionCommand,
   InsertDocSdtCommand,
+  InsertDocShapeCommand,
+  InsertDocTableOfContentsCommand,
+  RecalculateDocInlineFormulasCommand,
   RecordDocRevisionCommand,
+  RefreshDocTableOfContentsCommand,
+  RemoveDocBookmarkCommand,
+  RemoveDocCalloutCommand,
+  RemoveDocChartCommand,
+  RemoveDocLatexFormulaCommand,
+  RemoveDocQuoteCommand,
+  RemoveDocShapeCommand,
   ReplaceDocUnitSnapshotCommand,
   ResolveDocRevisionCommand,
   RestoreDocVersionCommand,
   SaveDocVersionCommand,
   SetDocActiveRoleCommand,
   SetDocModeCommand,
+  SetDocTableRepeatHeaderCommand,
   SetDocTableRowLoopCommand,
   SetDocTrackChangesCommand,
+  SortDocTableCommand,
+  SyncDocAuxStateMutation,
+  UpdateDocCalloutCommand,
+  UpdateDocChartCommand,
+  UpdateDocLatexFormulaCommand,
+  UpdateDocQuoteCommand,
   UpdateDocSdtPropertiesCommand,
   UpdateDocSdtValueCommand,
+  UpdateDocShapeCommand,
 } from './commands/doc-sdt.command';
 import { DocAiCopilotService, IDocAiCopilotService } from './services/doc-ai-copilot.service';
 import { DocIoService, type IDocIoAdapter, IDocIoService } from './services/doc-io.service';
 import { DocSdtService, IDocSdtService } from './services/doc-sdt.service';
 import type { DocWorkMode, IDocAiCopilotAdapter } from './types/doc-sdt';
+import { reconcileTemplateMetadataWithLiveSnapshot } from './utils/doc-v204-enhancements';
 
 export interface IUniverDocsExtConfig {
   /** Optional pluggable frontend/backend DOCX, HTML, PDF & JSON IO adapter */
@@ -74,6 +101,31 @@ const VIEW_MODE_BLOCKED_IDS = new Set<string>([
   InsertDocMedicalFormulaCommand.id,
   InsertDocCodeBlockCommand.id,
   InsertDocQrOrBarcodeBlockCommand.id,
+  InsertDocCalloutCommand.id,
+  UpdateDocCalloutCommand.id,
+  RemoveDocCalloutCommand.id,
+  InsertDocQuoteCommand.id,
+  UpdateDocQuoteCommand.id,
+  RemoveDocQuoteCommand.id,
+  InsertDocLatexFormulaCommand.id,
+  UpdateDocLatexFormulaCommand.id,
+  RemoveDocLatexFormulaCommand.id,
+  InsertDocInlineFormulaCommand.id,
+  RecalculateDocInlineFormulasCommand.id,
+  InsertDocChartCommand.id,
+  UpdateDocChartCommand.id,
+  RemoveDocChartCommand.id,
+  InsertDocShapeCommand.id,
+  UpdateDocShapeCommand.id,
+  RemoveDocShapeCommand.id,
+  SortDocTableCommand.id,
+  SetDocTableRepeatHeaderCommand.id,
+  ConvertTextToDocTableCommand.id,
+  InsertDocRepeatingSectionCommand.id,
+  InsertDocBookmarkCommand.id,
+  RemoveDocBookmarkCommand.id,
+  InsertDocTableOfContentsCommand.id,
+  RefreshDocTableOfContentsCommand.id,
 ]);
 
 export const UNIVER_DOCS_EXT_PLUGIN_NAME = 'YUDAO_UNIVER_DOCS_EXT_PLUGIN';
@@ -181,9 +233,50 @@ export class UniverDocsExtPlugin extends Plugin {
       InsertDocMedicalFormulaCommand,
       InsertDocCodeBlockCommand,
       InsertDocQrOrBarcodeBlockCommand,
+      SyncDocAuxStateMutation,
+      InsertDocCalloutCommand,
+      UpdateDocCalloutCommand,
+      RemoveDocCalloutCommand,
+      InsertDocQuoteCommand,
+      UpdateDocQuoteCommand,
+      RemoveDocQuoteCommand,
+      InsertDocLatexFormulaCommand,
+      UpdateDocLatexFormulaCommand,
+      RemoveDocLatexFormulaCommand,
+      InsertDocInlineFormulaCommand,
+      RecalculateDocInlineFormulasCommand,
+      InsertDocChartCommand,
+      UpdateDocChartCommand,
+      RemoveDocChartCommand,
+      InsertDocShapeCommand,
+      UpdateDocShapeCommand,
+      RemoveDocShapeCommand,
+      SortDocTableCommand,
+      SetDocTableRepeatHeaderCommand,
+      ConvertTextToDocTableCommand,
+      InsertDocRepeatingSectionCommand,
+      InsertDocBookmarkCommand,
+      RemoveDocBookmarkCommand,
+      InsertDocTableOfContentsCommand,
+      RefreshDocTableOfContentsCommand,
     ];
     for (const cmd of commands) {
       this.disposeWithMe(this._commandService.registerCommand(cmd));
     }
+
+    // Reconcile metadata & inline SVG drawings with live document body after Undo / Redo
+    this.disposeWithMe(
+      this._commandService.onCommandExecuted((commandInfo) => {
+        if (commandInfo.id !== UndoCommand.id && commandInfo.id !== RedoCommand.id) return;
+        const unit = this._univerInstanceService.getCurrentUnitOfType<DocumentDataModel>(
+          UniverInstanceType.UNIVER_DOC
+        );
+        if (!unit) return;
+        const unitId = unit.getUnitId();
+        const prevMeta = sdtService.getTemplateMetadata(unitId);
+        const reconciled = reconcileTemplateMetadataWithLiveSnapshot(unit.getSnapshot(), prevMeta);
+        sdtService.setTemplateMetadata(unitId, reconciled);
+      })
+    );
   }
 }

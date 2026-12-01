@@ -124,6 +124,24 @@ export class DocSdtService extends Disposable implements IDocSdtService {
             },
           }
         : {}),
+      ...(cached.latexFormulas !== undefined || fromSnap.latexFormulas
+        ? { latexFormulas: cached.latexFormulas ?? fromSnap.latexFormulas }
+        : {}),
+      ...(cached.inlineFormulas !== undefined || fromSnap.inlineFormulas
+        ? { inlineFormulas: cached.inlineFormulas ?? fromSnap.inlineFormulas }
+        : {}),
+      ...(cached.docCharts !== undefined || fromSnap.docCharts
+        ? { docCharts: cached.docCharts ?? fromSnap.docCharts }
+        : {}),
+      ...(cached.docShapes !== undefined || fromSnap.docShapes
+        ? { docShapes: cached.docShapes ?? fromSnap.docShapes }
+        : {}),
+      ...(cached.tableRepeatHeaders !== undefined || fromSnap.tableRepeatHeaders
+        ? { tableRepeatHeaders: cached.tableRepeatHeaders ?? fromSnap.tableRepeatHeaders }
+        : {}),
+      ...(cached.repeatingSections !== undefined || fromSnap.repeatingSections
+        ? { repeatingSections: cached.repeatingSections ?? fromSnap.repeatingSections }
+        : {}),
     };
   }
 
