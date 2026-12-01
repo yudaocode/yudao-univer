@@ -35,12 +35,19 @@ import type {
   IDocLatexFormulaSpec,
   IDocQuoteBlock,
   IDocRepeatingSectionSpec,
+  IDocSmartArtSpec,
   IDocTableOfContentsEntry,
   IDocTableOfContentsSpec,
   IDocTemplateMetadata,
 } from '../types/doc-sdt';
 import { renderDocChartToSvgDataUri, renderDocShapeToSvgDataUri } from './doc-charts-and-shapes';
 import { layoutLatexFormulaWidget } from './doc-latex-engine';
+import { getCollapsedHeadingsFromSnapshot } from './doc-layout-and-typography';
+import {
+  listDocCaptions,
+  listDocFields,
+  renderSmartArtToSvgDataUri,
+} from './doc-smartart-and-fields';
 import {
   evaluateSafeDocExpression,
   extractDocCatalog,
@@ -724,7 +731,7 @@ export function attachDrawingMetaRangeOnBody(
   body: IDocumentBody,
   blockId: string,
   insertOffset: number,
-  blockKind: 'latexFormula' | 'docChart' | 'docShape',
+  blockKind: 'latexFormula' | 'docChart' | 'docShape' | 'smartArt',
   spec: unknown
 ): void {
   if (!body.customRanges) body.customRanges = [];
@@ -1846,8 +1853,7 @@ function buildTocBlockLines(
 
   rawOutline.forEach((item, idx) => {
     const indent = '  '.repeat(Math.max(0, item.level - 1));
-    const dots = '.'.repeat(Math.max(4, 26 - Math.min(20, item.title.length + (item.level - 1) * 2)));
-    lines.push(`${indent}${item.title} ${dots} ${idx + 1}`);
+    lines.push(`${indent}${item.title}${DataStreamTreeTokenType.TAB}${idx + 1}`);
   });
 
   return lines;
@@ -1898,7 +1904,7 @@ export function insertTableOfContentsIntoSnapshot(
   const tocStart = needsLeadingBreak ? insertAt + 1 : insertAt;
   const tocEndInclusive = tocStart + tocStream.length - 1;
 
-  // Bold style on TOC title line
+  // Bold style on TOC title line + automatic right dot-leader tab stops on TOC item paragraphs
   const titleEnd = tocStart + lines[0].length;
   if (titleEnd > tocStart) {
     updatedBody.textRuns = [
@@ -1909,6 +1915,19 @@ export function insertTableOfContentsIntoSnapshot(
         ts: { bl: 1, fs: 13, cl: { rgb: '#1B1C1F' } },
       },
     ].sort((a, b) => a.st - b.st || a.ed - b.ed);
+  }
+  if (updatedBody.paragraphs) {
+    updatedBody.paragraphs = updatedBody.paragraphs.map((p) =>
+      p.startIndex > titleEnd && p.startIndex <= tocEndInclusive + 1
+        ? {
+            ...p,
+            paragraphStyle: {
+              ...((p.paragraphStyle as Record<string, unknown>) ?? {}),
+              yudaoTabStops: [{ positionPt: 440, alignment: 'right', leader: 'dot' }],
+            } as any,
+          }
+        : p
+    );
   }
 
   if (!updatedBody.customRanges) updatedBody.customRanges = [];
@@ -2005,6 +2024,19 @@ export function refreshTableOfContentsInSnapshot(
       },
     ].sort((a, b) => a.st - b.st || a.ed - b.ed);
   }
+  if (updatedBody.paragraphs) {
+    updatedBody.paragraphs = updatedBody.paragraphs.map((p) =>
+      p.startIndex > titleEnd && p.startIndex <= tocEntry.endIndex + 1
+        ? {
+            ...p,
+            paragraphStyle: {
+              ...((p.paragraphStyle as Record<string, unknown>) ?? {}),
+              yudaoTabStops: [{ positionPt: 440, alignment: 'right', leader: 'dot' }],
+            } as any,
+          }
+        : p
+    );
+  }
 
   nextSnapshot.body = updatedBody;
   const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
@@ -2051,6 +2083,7 @@ export function reconcileTemplateMetadataWithLiveSnapshot(
   const nextLatex: Record<string, IDocLatexFormulaSpec> = {};
   const nextCharts: Record<string, IDocEmbeddedChart & { id: string }> = {};
   const nextShapes: Record<string, IDocEmbeddedShape & { id: string }> = {};
+  const nextSmartArts: Record<string, IDocSmartArtSpec & { id: string }> = {};
 
   for (const r of body.customRanges ?? []) {
     const props = r.properties as Record<string, any> | undefined;
@@ -2103,12 +2136,36 @@ export function reconcileTemplateMetadataWithLiveSnapshot(
           size: { width: rendered.widthPt, height: rendered.heightPt },
         };
       }
+    } else if (props.yudaoBlockKind === 'smartArt' && props.spec) {
+      const spec: IDocSmartArtSpec & { id: string } = {
+        ...(props.spec as IDocSmartArtSpec),
+        id: blockId,
+      };
+      nextSmartArts[blockId] = Tools.deepClone(spec);
+      const drw = (snapshot.drawings as Record<string, any> | undefined)?.[blockId];
+      if (drw) {
+        const rendered = renderSmartArtToSvgDataUri(spec);
+        drw.source = rendered.dataUri;
+        drw.docTransform = {
+          ...(drw.docTransform ?? {}),
+          size: { width: rendered.widthPt, height: rendered.heightPt },
+        };
+      }
     }
   }
 
   nextMeta.latexFormulas = nextLatex;
   nextMeta.docCharts = nextCharts;
   nextMeta.docShapes = nextShapes;
+  nextMeta.smartArts = nextSmartArts;
+
+  const liveFieldsMap: Record<string, any> = {};
+  for (const f of listDocFields(snapshot)) {
+    liveFieldsMap[f.id] = f;
+  }
+  nextMeta.docFields = liveFieldsMap;
+  nextMeta.captions = listDocCaptions(snapshot);
+  nextMeta.collapsedHeadings = getCollapsedHeadingsFromSnapshot(snapshot);
 
   const tocRange = (body.customRanges ?? []).find(
     (r) => (r.properties as any)?.yudaoBlockKind === 'toc'

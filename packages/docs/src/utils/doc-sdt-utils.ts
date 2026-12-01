@@ -21,6 +21,7 @@ import {
   Tools,
 } from '@univerjs/core';
 import {
+  type DocFieldType,
   type DocSdtControlKind,
   type DocSdtLockPolicy,
   type DocSdtValidatorPreset,
@@ -33,6 +34,7 @@ import {
   type IDocCatalogItem,
   type IDocDocumentStats,
   type IDocFieldDiffItem,
+  type IDocFieldEntry,
   type IDocFormValidationIssue,
   type IDocFormValidationResult,
   type IDocQuoteBlock,
@@ -121,7 +123,20 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
     Boolean(metadata.tableRepeatHeaders && Object.keys(metadata.tableRepeatHeaders).length > 0) ||
     Boolean(metadata.repeatingSections && Object.keys(metadata.repeatingSections).length > 0) ||
     Boolean(metadata.bookmarks?.length) ||
-    Boolean(metadata.tocConfig);
+    Boolean(metadata.tocConfig) ||
+    Boolean(metadata.paragraphBorders && Object.keys(metadata.paragraphBorders).length > 0) ||
+    Boolean(metadata.paragraphTabStops && Object.keys(metadata.paragraphTabStops).length > 0) ||
+    Boolean(metadata.paragraphPagination && Object.keys(metadata.paragraphPagination).length > 0) ||
+    Boolean(metadata.collapsedHeadings?.length) ||
+    Boolean(metadata.columnGroupConfig) ||
+    Boolean(metadata.sectionBreakTypes && Object.keys(metadata.sectionBreakTypes).length > 0) ||
+    Boolean(metadata.printConfig && Object.keys(metadata.printConfig).length > 0) ||
+    Boolean(metadata.imageTransforms && Object.keys(metadata.imageTransforms).length > 0) ||
+    Boolean(metadata.smartArts && Object.keys(metadata.smartArts).length > 0) ||
+    Boolean(metadata.docFields && Object.keys(metadata.docFields).length > 0) ||
+    Boolean(metadata.captions?.length) ||
+    Boolean(metadata.citationSources?.length) ||
+    Boolean(metadata.buildingBlocks?.length);
 
   if (hasContent) {
     resources.push({
@@ -1740,6 +1755,18 @@ export type DocBuilderSegment =
       bookmarkEnd: {
         wId: string;
       };
+    }
+  | {
+      tab: true;
+    }
+  | {
+      docField: {
+        id?: string;
+        fieldType: DocFieldType;
+        instructionArgs?: string;
+        instrText: string;
+        value: string;
+      };
     };
 
 export interface IDocBuilderParagraphInput {
@@ -1804,6 +1831,7 @@ export function buildStructuredDocData(params: {
   const builtBookmarks: IDocBookmark[] = [];
   const builtCallouts: IDocCalloutBlock[] = [];
   const builtQuotes: IDocQuoteBlock[] = [];
+  const builtDocFields: Record<string, IDocFieldEntry> = {};
 
   const blocks: DocBuilderBlockInput[] = params.blocks ?? params.paragraphs ?? [{ segments: [''] }];
 
@@ -1814,6 +1842,39 @@ export function buildStructuredDocData(params: {
         dataStream += seg;
       } else if ('pageBreak' in seg && seg.pageBreak) {
         dataStream += DataStreamTreeTokenType.PAGE_BREAK;
+      } else if ('tab' in seg && seg.tab) {
+        dataStream += DataStreamTreeTokenType.TAB;
+      } else if ('docField' in seg) {
+        const fldId = seg.docField.id || `fld_${generateRandomId(6)}`;
+        const valStr = seg.docField.value || '1';
+        const st = dataStream.length;
+        dataStream += valStr;
+        const ed = dataStream.length;
+        const entry: IDocFieldEntry = {
+          id: fldId,
+          fieldType: seg.docField.fieldType,
+          ...(seg.docField.instructionArgs ? { instructionArgs: seg.docField.instructionArgs } : {}),
+          instrText: seg.docField.instrText,
+          value: valStr,
+          startIndex: st,
+          endIndex: ed - 1,
+        };
+        textRuns.push({
+          st,
+          ed,
+          ts: { cl: { rgb: '#2C53F1' }, bg: { rgb: '#F3F5FF' } },
+        });
+        customRanges.push({
+          rangeId: fldId,
+          rangeType: CustomRangeType.CUSTOM,
+          startIndex: st,
+          endIndex: ed - 1,
+          properties: {
+            yudaoBlockKind: 'docField',
+            field: Tools.deepClone(entry),
+          },
+        });
+        builtDocFields[fldId] = entry;
       } else if ('bookmarkStart' in seg) {
         openBookmarks.set(seg.bookmarkStart.wId, {
           name: seg.bookmarkStart.name,
@@ -2152,7 +2213,8 @@ export function buildStructuredDocData(params: {
     builtRevisions.length > 0 ||
     builtBookmarks.length > 0 ||
     builtCallouts.length > 0 ||
-    builtQuotes.length > 0
+    builtQuotes.length > 0 ||
+    Object.keys(builtDocFields).length > 0
   ) {
     writeDocTemplateMetadataToSnapshot(docData, {
       ...(Object.keys(rowLoopMeta).length > 0 ? { tableRowLoops: rowLoopMeta } : {}),
@@ -2160,6 +2222,7 @@ export function buildStructuredDocData(params: {
       ...(builtBookmarks.length > 0 ? { bookmarks: builtBookmarks } : {}),
       ...(builtCallouts.length > 0 ? { callouts: builtCallouts } : {}),
       ...(builtQuotes.length > 0 ? { quotes: builtQuotes } : {}),
+      ...(Object.keys(builtDocFields).length > 0 ? { docFields: builtDocFields } : {}),
       ...(builtRevisions.length > 0
         ? {
             trackChangesEnabled: true,
