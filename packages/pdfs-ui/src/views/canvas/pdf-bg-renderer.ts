@@ -1,26 +1,52 @@
-import type { IPdfPageSize } from '@yudao/univer-pdfs';
+import {
+  computePdfPayloadDigest,
+  type IPdfjsAssetsConfig,
+  type IPdfPageSize,
+} from '@yudao/univer-pdfs';
 import * as pdfjsLib from 'pdfjs-dist';
 
-let workerConfigured = false;
+const MAX_PDF_DOC_CACHE_ENTRIES = 8;
 
-function ensurePdfjsWorker(): void {
-  if (workerConfigured || typeof window === 'undefined') return;
-  workerConfigured = true;
+let configuredAssets: IPdfjsAssetsConfig | undefined;
+let defaultWorkerAttempted = false;
+
+export function configurePdfjsAssets(assets?: IPdfjsAssetsConfig): void {
+  configuredAssets = assets ? { ...assets } : undefined;
+  if (assets?.workerSrc) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = assets.workerSrc;
+    defaultWorkerAttempted = true;
+  }
+}
+
+export function getPdfjsAssetsConfig(): IPdfjsAssetsConfig | undefined {
+  return configuredAssets ? { ...configuredAssets } : undefined;
+}
+
+function ensurePdfjsWorker(assets?: IPdfjsAssetsConfig): void {
+  if (assets?.workerSrc) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = assets.workerSrc;
+    return;
+  }
+  if (assets?.disableWorker) return;
+  if (pdfjsLib.GlobalWorkerOptions.workerSrc) return;
+  if (defaultWorkerAttempted || typeof window === 'undefined') return;
+  defaultWorkerAttempted = true;
   try {
-    if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-        'pdfjs-dist/build/pdf.worker.min.mjs',
-        import.meta.url
-      ).toString();
-    }
+    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+      'pdfjs-dist/build/pdf.worker.min.mjs',
+      import.meta.url
+    ).toString();
   } catch {
-    // Fallback handled by pdfjs-dist fake worker if bundler does not support import.meta.url
+    // Fallback handled by pdfjs-dist when import.meta.url cannot resolve worker asset
   }
 }
 
 function dataUriToUint8Array(dataUri: string): Uint8Array {
   const idx = dataUri.indexOf(',');
   const b64 = idx >= 0 ? dataUri.slice(idx + 1) : dataUri;
+  if (typeof Buffer !== 'undefined' && typeof atob === 'undefined') {
+    return new Uint8Array(Buffer.from(b64, 'base64'));
+  }
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) {
@@ -29,22 +55,118 @@ function dataUriToUint8Array(dataUri: string): Uint8Array {
   return out;
 }
 
-const docCache = new Map<string, Promise<pdfjsLib.PDFDocumentProxy>>();
-
-function loadPdfDocument(dataUri: string): Promise<pdfjsLib.PDFDocumentProxy> {
-  ensurePdfjsWorker();
-  const cacheKey = dataUri.slice(0, 64) + ':' + dataUri.length;
-  let promise = docCache.get(cacheKey);
-  if (!promise) {
-    const bytes = dataUriToUint8Array(dataUri);
-    promise = pdfjsLib.getDocument({ data: bytes }).promise;
-    docCache.set(cacheKey, promise);
-  }
-  return promise;
+/**
+ * Computes a collision-resistant full-payload dual-32-bit (64-bit) FNV-1a digest + byte length cache key.
+ * Two distinct PDFs of identical byte/base64 length will NEVER collide.
+ */
+export function computePdfDocumentCacheKey(input: string | Uint8Array): string {
+  return computePdfPayloadDigest(input);
 }
 
-export async function inspectSourcePdfPages(dataUri: string): Promise<IPdfPageSize[]> {
-  const doc = await loadPdfDocument(dataUri);
+interface ICachedPdfDocEntry {
+  promise: Promise<pdfjsLib.PDFDocumentProxy>;
+  resolvedDoc?: pdfjsLib.PDFDocumentProxy;
+}
+
+const docCache = new Map<string, ICachedPdfDocEntry>();
+const activeCanvasRenderTasks = new WeakMap<HTMLCanvasElement, { cancel?: () => void; promise?: Promise<unknown> }>();
+
+export async function clearPdfDocumentCache(): Promise<void> {
+  const entries = Array.from(docCache.values());
+  docCache.clear();
+  await Promise.all(
+    entries.map(async (entry) => {
+      try {
+        const doc = entry.resolvedDoc ?? (await entry.promise);
+        if (typeof doc?.destroy === 'function') {
+          await doc.destroy();
+        }
+      } catch {
+        // Ignore destruction errors on already-failed documents
+      }
+    })
+  );
+}
+
+function touchCacheEntry(key: string, entry: ICachedPdfDocEntry): void {
+  docCache.delete(key);
+  docCache.set(key, entry);
+}
+
+function evictOverflowCacheEntries(): void {
+  while (docCache.size > MAX_PDF_DOC_CACHE_ENTRIES) {
+    const oldestKey = docCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = docCache.get(oldestKey);
+    docCache.delete(oldestKey);
+    if (evicted) {
+      if (evicted.resolvedDoc) {
+        void evicted.resolvedDoc.destroy().catch(() => {});
+      } else {
+        void evicted.promise
+          .then((doc) => doc.destroy())
+          .catch(() => {});
+      }
+    }
+  }
+}
+
+function loadPdfDocument(
+  dataUri: string,
+  overrideAssets?: IPdfjsAssetsConfig
+): Promise<pdfjsLib.PDFDocumentProxy> {
+  const effectiveAssets = overrideAssets ?? configuredAssets;
+  ensurePdfjsWorker(effectiveAssets);
+
+  const bytes = dataUriToUint8Array(dataUri);
+  const cacheKey = computePdfPayloadDigest(bytes);
+  const existing = docCache.get(cacheKey);
+  if (existing) {
+    touchCacheEntry(cacheKey, existing);
+    return existing.promise;
+  }
+
+  const docInitParams: Record<string, unknown> = {
+    data: bytes.slice(),
+    isEvalSupported: false,
+  };
+  if (effectiveAssets?.cMapUrl) {
+    docInitParams.cMapUrl = effectiveAssets.cMapUrl;
+    docInitParams.cMapPacked = effectiveAssets.cMapPacked ?? true;
+  }
+  if (effectiveAssets?.standardFontDataUrl) {
+    docInitParams.standardFontDataUrl = effectiveAssets.standardFontDataUrl;
+  }
+  if (effectiveAssets?.disableWorker) {
+    docInitParams.disableWorker = true;
+  }
+
+  const loadingTask = pdfjsLib.getDocument(docInitParams as any);
+  const entry: ICachedPdfDocEntry = {
+    promise: loadingTask.promise
+      .then((doc) => {
+        entry.resolvedDoc = doc;
+        return doc;
+      })
+      .catch((err) => {
+        // Immediately evict rejected promises so transient load failures do not poison the cache
+        if (docCache.get(cacheKey) === entry) {
+          docCache.delete(cacheKey);
+        }
+        throw err;
+      }),
+  };
+
+  docCache.set(cacheKey, entry);
+  evictOverflowCacheEntries();
+  return entry.promise;
+}
+
+export async function inspectSourcePdfPages(
+  dataUri: string,
+  assets?: IPdfjsAssetsConfig
+): Promise<IPdfPageSize[]> {
+  const doc = await loadPdfDocument(dataUri, assets);
   const sizes: IPdfPageSize[] = [];
   for (let i = 1; i <= doc.numPages; i++) {
     const page = await doc.getPage(i);
@@ -58,28 +180,72 @@ export async function inspectSourcePdfPages(dataUri: string): Promise<IPdfPageSi
   return sizes;
 }
 
+function isRenderingCancelledError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = String((err as { name?: string }).name ?? '');
+  const message = String((err as { message?: string }).message ?? '');
+  return (
+    name === 'RenderingCancelledException' ||
+    /rendering cancelled/i.test(message)
+  );
+}
+
 export async function renderSourcePdfPageToCanvas(
   canvas: HTMLCanvasElement,
   dataUri: string,
   pageNumber: number,
   targetWidthPx: number,
-  targetHeightPx: number
+  targetHeightPx: number,
+  assets?: IPdfjsAssetsConfig
 ): Promise<void> {
-  const doc = await loadPdfDocument(dataUri);
+  // Cancel any in-flight render task on the same HTMLCanvasElement before starting a new render
+  const previousTask = activeCanvasRenderTasks.get(canvas);
+  if (previousTask) {
+    activeCanvasRenderTasks.delete(canvas);
+    try {
+      previousTask.cancel?.();
+      if (previousTask.promise) {
+        await previousTask.promise.catch(() => {});
+      }
+    } catch {
+      // Ignore cancellation errors from superseded render tasks
+    }
+  }
+
+  const doc = await loadPdfDocument(dataUri, assets);
+  // Check if another render superseded us while `loadPdfDocument` was awaiting
+  if (activeCanvasRenderTasks.has(canvas)) {
+    return;
+  }
+
   const clampedPage = Math.min(Math.max(1, pageNumber), doc.numPages);
   const page = await doc.getPage(clampedPage);
   const baseViewport = page.getViewport({ scale: 1 });
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-  const scale = (targetWidthPx / baseViewport.width) * dpr;
+  const scale = (targetWidthPx / Math.max(1, baseViewport.width)) * dpr;
   const viewport = page.getViewport({ scale });
 
-  canvas.width = Math.ceil(viewport.width);
-  canvas.height = Math.ceil(viewport.height);
+  canvas.width = Math.max(1, Math.ceil(viewport.width));
+  canvas.height = Math.max(1, Math.ceil(viewport.height));
   canvas.style.width = `${targetWidthPx}px`;
   canvas.style.height = `${targetHeightPx}px`;
 
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  await page.render({ canvasContext: ctx, viewport }).promise;
+
+  const renderTask = page.render({ canvasContext: ctx, viewport } as any);
+  activeCanvasRenderTasks.set(canvas, renderTask);
+  try {
+    await renderTask.promise;
+  } catch (err) {
+    if (isRenderingCancelledError(err)) {
+      return;
+    }
+    throw err;
+  } finally {
+    if (activeCanvasRenderTasks.get(canvas) === renderTask) {
+      activeCanvasRenderTasks.delete(canvas);
+    }
+  }
 }

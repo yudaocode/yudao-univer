@@ -57,7 +57,12 @@ import {
   UiSettingsIcon,
   UiStickyNoteIcon,
 } from '../../icons/pdf-icons';
-import { openPdfInspectorSidebar } from '../../operations/pdf-ui.operation';
+import {
+  openPdfInspectorSidebar,
+  SetPdfInkColorOperation,
+  SetPdfInteractionModeOperation,
+  SwitchPdfDisplayUnitOperation,
+} from '../../operations/pdf-ui.operation';
 import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
 import { renderSourcePdfPageToCanvas } from './pdf-bg-renderer';
 
@@ -138,6 +143,7 @@ export const PdfCanvasView: React.FC = () => {
   const sidebarService = useDependency(ISidebarService);
   const featureService = useDependency(IPdfsUIFeatureService);
   const features = useObservable(featureService.features$, featureService.getFeatures());
+  const editorEnabled = useObservable(featureService.editorEnabled$, featureService.isEditorEnabled());
 
   const unit = useObservable(
     () => instanceService.getCurrentTypeOfUnit$<PdfUnitModel>(UniverInstanceType.UNIVER_PDF),
@@ -200,6 +206,7 @@ export const PdfCanvasView: React.FC = () => {
 
   const isLockedByLayer = useCallback(
     (el: IPdfPageElement): boolean => {
+      if (!editorEnabled) return true;
       if (el.locked) return true;
       if (el.layerId) {
         const layer = layersById.get(el.layerId);
@@ -207,7 +214,7 @@ export const PdfCanvasView: React.FC = () => {
       }
       return false;
     },
-    [layersById]
+    [editorEnabled, layersById]
   );
 
   const [draftTransforms, setDraftTransforms] = useState<Record<string, IPdfElementTransform>>({});
@@ -283,10 +290,14 @@ export const PdfCanvasView: React.FC = () => {
       const selectedIds = selectionService.getSelectedElementIds();
       if (e.key === 'Escape') {
         if (selectionService.getInteractionMode() !== 'select') {
-          selectionService.setInteractionMode('select');
+          void commandService.executeCommand(SetPdfInteractionModeOperation.id, { mode: 'select' });
         } else {
           selectionService.clearSelection();
         }
+        return;
+      }
+
+      if (!editorEnabled) {
         return;
       }
 
@@ -358,7 +369,7 @@ export const PdfCanvasView: React.FC = () => {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commandService, selectionService]);
+  }, [commandService, editorEnabled, isLockedByLayer, selectionService]);
 
   const computeSnap = useCallback(
     (
@@ -467,7 +478,7 @@ export const PdfCanvasView: React.FC = () => {
     }
 
     // 2. Freehand Ink Annotation Drawing Mode
-    if (interactionMode === 'ink' && pageSurfaceRef.current) {
+    if (interactionMode === 'ink' && editorEnabled && features.ink && pageSurfaceRef.current) {
       e.stopPropagation();
       e.preventDefault();
       const rect = pageSurfaceRef.current.getBoundingClientRect();
@@ -766,7 +777,7 @@ export const PdfCanvasView: React.FC = () => {
 
   const handleSurfaceDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    if (!features.datasetBinding) return;
+    if (!editorEnabled || !features.datasetBinding) return;
     const rawPayload = e.dataTransfer.getData('application/x-univer-pdf-field');
     if (!rawPayload || !pageSurfaceRef.current) return;
     try {
@@ -903,7 +914,7 @@ export const PdfCanvasView: React.FC = () => {
       }}
     >
       {/* Floating Ink / Form Mode Banner */}
-      {interactionMode === 'ink' && (
+      {interactionMode === 'ink' && editorEnabled && features.ink && (
         <div className="univer-pdf-floating-mode-bar" onPointerDown={(e) => e.stopPropagation()}>
           <UiPenIcon />
           <span>自由画笔签批模式：直接在纸张上拖拽手写签名或圈阅</span>
@@ -911,18 +922,30 @@ export const PdfCanvasView: React.FC = () => {
             type="color"
             value={inkColor}
             title="画笔颜色"
-            onChange={(e) => selectionService.setInkColor(e.target.value)}
+            onChange={(e) =>
+              void commandService.executeCommand(SetPdfInkColorOperation.id, { color: e.target.value })
+            }
           />
-          <button type="button" onClick={() => selectionService.setInteractionMode('select')}>
+          <button
+            type="button"
+            onClick={() =>
+              void commandService.executeCommand(SetPdfInteractionModeOperation.id, { mode: 'select' })
+            }
+          >
             完成并退出画笔 (Esc)
           </button>
         </div>
       )}
-      {interactionMode === 'form' && (
+      {interactionMode === 'form' && features.form && (
         <div className="univer-pdf-floating-mode-bar" onPointerDown={(e) => e.stopPropagation()}>
           <UiFormIcon />
-          <span>交互式表单填写模式（对标 @pdfme/ui Form）：直接点击复选框、单选组、下拉框或文本域填写</span>
-          <button type="button" onClick={() => selectionService.setInteractionMode('select')}>
+          <span>交互式表单填写模式：直接点击复选框、单选组、下拉框或文本域填写</span>
+          <button
+            type="button"
+            onClick={() =>
+              void commandService.executeCommand(SetPdfInteractionModeOperation.id, { mode: 'select' })
+            }
+          >
             返回设计态 (Esc)
           </button>
         </div>
@@ -944,7 +967,9 @@ export const PdfCanvasView: React.FC = () => {
                   title="点击切换标尺单位 (mm / pt)"
                   onPointerDown={(e) => {
                     e.stopPropagation();
-                    selectionService.setDisplayUnit(displayUnit === 'mm' ? 'pt' : 'mm');
+                    void commandService.executeCommand(SwitchPdfDisplayUnitOperation.id, {
+                      unit: displayUnit === 'mm' ? 'pt' : 'mm',
+                    });
                   }}
                 >
                   {displayUnit}
@@ -1068,16 +1093,24 @@ export const PdfCanvasView: React.FC = () => {
                         )
                       : tr.height;
 
+                  const flipX = Boolean(tr.flipX ?? el.flipX);
+                  const flipY = Boolean(tr.flipY ?? el.flipY);
+                  const transformParts = [
+                    tr.angle ? `rotate(${tr.angle}deg)` : '',
+                    flipX ? 'scaleX(-1)' : '',
+                    flipY ? 'scaleY(-1)' : '',
+                  ].filter(Boolean);
+
                   return (
                     <div
                       key={el.id}
-                      className={`univer-pdf-element ${isSelected ? 'is-selected' : ''} ${elLocked ? 'is-locked' : ''}`}
+                      className={`univer-pdf-element ${isSelected && editorEnabled ? 'is-selected' : ''} ${elLocked ? 'is-locked' : ''}`}
                       style={{
                         left: tr.left * zoom,
                         top: tr.top * zoom,
                         width: tr.width * zoom,
                         height: effectiveHeightPt * zoom,
-                        transform: tr.angle ? `rotate(${tr.angle}deg)` : undefined,
+                        transform: transformParts.length > 0 ? transformParts.join(' ') : undefined,
                         opacity:
                           (el.type === PdfElementType.SHAPE && el.shapeType === 'highlight') ||
                           (el.type === PdfElementType.ANNOTATION && el.annotationType === 'highlight')
@@ -1085,9 +1118,13 @@ export const PdfCanvasView: React.FC = () => {
                             : (el.opacity ?? 1),
                         cursor: interactionMode === 'pan' ? 'grab' : interactionMode === 'ink' ? 'crosshair' : undefined,
                       }}
-                      onPointerDown={(e) => startMoveElements(e, el)}
+                      onPointerDown={(e) => {
+                        if (!editorEnabled && interactionMode !== 'form') return;
+                        startMoveElements(e, el);
+                      }}
                       onDoubleClick={(e) => {
                         e.stopPropagation();
+                        if (!editorEnabled) return;
                         if ((el.type === PdfElementType.TEXT || el.type === PdfElementType.LIST) && !elLocked) {
                           selectionService.selectElements([el.id], el.id);
                         } else {
@@ -1097,14 +1134,14 @@ export const PdfCanvasView: React.FC = () => {
                       }}
                     >
                       {/* Binding Field Pill (only shown when datasetBinding feature is enabled) */}
-                      {features.datasetBinding && el.bindingField && isSelected && (
+                      {features.datasetBinding && el.bindingField && isSelected && editorEnabled && (
                         <div className="univer-pdf-binding-badge" title={`Bound dataset field: ${el.bindingField}`}>
                           {`\${${el.bindingField}}`}
                         </div>
                       )}
 
                       {/* Hyperlink Action Indicator Pill */}
-                      {isSelected && (el.linkUrl || typeof el.linkPageIndex === 'number') && (
+                      {isSelected && editorEnabled && (el.linkUrl || typeof el.linkPageIndex === 'number') && (
                         <div
                           style={{
                             position: 'absolute',
@@ -1132,7 +1169,7 @@ export const PdfCanvasView: React.FC = () => {
                       )}
 
                       {/* Quick Inspector Trigger when single selected */}
-                      {isSelected && selState.selectedElementIds.length === 1 && !isEditing && (
+                      {editorEnabled && isSelected && selState.selectedElementIds.length === 1 && !isEditing && (
                         <button
                           type="button"
                           className="univer-pdf-quick-prop-btn"
@@ -1147,7 +1184,7 @@ export const PdfCanvasView: React.FC = () => {
                       )}
 
                       {/* 360° Rotation Handle */}
-                      {isSelected && selState.selectedElementIds.length === 1 && !isEditing && !elLocked && (
+                      {editorEnabled && isSelected && selState.selectedElementIds.length === 1 && !isEditing && !elLocked && (
                         <div
                           className="univer-pdf-rotate-handle"
                           title={`拖拽旋转角度 (${tr.angle ?? 0}°，按住 Shift 15° 吸附)`}

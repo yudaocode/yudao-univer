@@ -1,9 +1,20 @@
-import { IUniverInstanceService, LocaleService, UniverInstanceType } from '@univerjs/core';
+import { ICommandService, IUniverInstanceService, LocaleService, UniverInstanceType } from '@univerjs/core';
 import { useDependency, useObservable } from '@univerjs/ui';
 import { IPdfSelectionService, type PdfUnitModel } from '@yudao/univer-pdfs';
 import React, { useEffect, useState } from 'react';
 import { of } from 'rxjs';
 import { UiFormIcon, UiPenIcon } from '../../icons/pdf-icons';
+import {
+  AdjustPdfZoomOperation,
+  SelectActivePdfPageOperation,
+  SetPdfInteractionModeOperation,
+  SwitchPdfDisplayUnitOperation,
+  TogglePdfGridOperation,
+  TogglePdfMarginsOperation,
+  TogglePdfRulerOperation,
+  TogglePdfSnapOperation,
+} from '../../operations/pdf-ui.operation';
+import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
 
 const ZOOM_PRESETS: Array<{ label: string; zoom: number }> = [
   { label: '50%', zoom: 0.5 },
@@ -19,8 +30,13 @@ const ZOOM_PRESETS: Array<{ label: string; zoom: number }> = [
 
 export const PdfStatusBar: React.FC = () => {
   const instanceService = useDependency(IUniverInstanceService);
+  const commandService = useDependency(ICommandService);
   const selectionService = useDependency(IPdfSelectionService);
   const localeService = useDependency(LocaleService);
+  const featureService = useDependency(IPdfsUIFeatureService);
+
+  const features = useObservable(featureService.features$, featureService.getFeatures());
+  const editorEnabled = useObservable(featureService.editorEnabled$, featureService.isEditorEnabled());
 
   const unit = useObservable(
     () => instanceService.getCurrentTypeOfUnit$<PdfUnitModel>(UniverInstanceType.UNIVER_PDF),
@@ -64,7 +80,9 @@ export const PdfStatusBar: React.FC = () => {
     const num = Math.max(1, Math.min(pageOrder.length, parseInt(pageInput, 10) || 1));
     setPageInput(String(num));
     const targetId = pageOrder[num - 1];
-    if (targetId) selectionService.setActivePage(targetId);
+    if (targetId) {
+      void commandService.executeCommand(SelectActivePdfPageOperation.id, { pageId: targetId });
+    }
   };
 
   return (
@@ -74,7 +92,11 @@ export const PdfStatusBar: React.FC = () => {
           <button
             type="button"
             disabled={pageIdx <= 0}
-            onClick={() => selectionService.setActivePage(pageOrder[pageIdx - 1])}
+            onClick={() =>
+              void commandService.executeCommand(SelectActivePdfPageOperation.id, {
+                pageId: pageOrder[pageIdx - 1],
+              })
+            }
           >
             ‹
           </button>
@@ -93,7 +115,11 @@ export const PdfStatusBar: React.FC = () => {
           <button
             type="button"
             disabled={pageIdx >= pageOrder.length - 1}
-            onClick={() => selectionService.setActivePage(pageOrder[pageIdx + 1])}
+            onClick={() =>
+              void commandService.executeCommand(SelectActivePdfPageOperation.id, {
+                pageId: pageOrder[pageIdx + 1],
+              })
+            }
           >
             ›
           </button>
@@ -105,65 +131,95 @@ export const PdfStatusBar: React.FC = () => {
           {selState.selectedElementIds.length > 0 ? ` (已选 ${selState.selectedElementIds.length})` : ''}
         </span>
 
+        {!editorEnabled && (
+          <span
+            className="univer-pdf-status-pill"
+            style={{ background: '#F3F5FF', color: '#2C53F1', border: '1px solid #E3E5EA' }}
+          >
+            只读预览
+          </span>
+        )}
+
         <span className="univer-pdf-status-divider" />
         <button
           type="button"
           className="univer-pdf-status-pill is-active"
-          onClick={() => selectionService.setDisplayUnit(displayUnit === 'mm' ? 'pt' : 'mm')}
+          onClick={() =>
+            void commandService.executeCommand(SwitchPdfDisplayUnitOperation.id, {
+              unit: displayUnit === 'mm' ? 'pt' : 'mm',
+            })
+          }
         >
           单位: {displayUnit}
         </button>
         <button
           type="button"
           className={`univer-pdf-status-pill ${showRuler ? 'is-active' : ''}`}
-          onClick={() => selectionService.setShowRuler(!showRuler)}
+          onClick={() => void commandService.executeCommand(TogglePdfRulerOperation.id)}
         >
           {localeService.t('pdfs.statusbar.ruler')}
         </button>
         <button
           type="button"
           className={`univer-pdf-status-pill ${showGrid ? 'is-active' : ''}`}
-          onClick={() => selectionService.setShowGrid(!showGrid)}
+          onClick={() => void commandService.executeCommand(TogglePdfGridOperation.id)}
         >
           {localeService.t('pdfs.statusbar.grid')}
         </button>
         <button
           type="button"
           className={`univer-pdf-status-pill ${showMargins ? 'is-active' : ''}`}
-          onClick={() => selectionService.setShowMargins(!showMargins)}
+          onClick={() => void commandService.executeCommand(TogglePdfMarginsOperation.id)}
         >
           {localeService.t('pdfs.statusbar.margins')}
         </button>
-        <button
-          type="button"
-          className={`univer-pdf-status-pill ${snapEnabled ? 'is-active' : ''}`}
-          onClick={() => selectionService.setSnapEnabled(!snapEnabled)}
-        >
-          {localeService.t('pdfs.statusbar.snap')}
-        </button>
-        <button
-          type="button"
-          className={`univer-pdf-status-pill ${interactionMode === 'ink' ? 'is-active' : ''}`}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-          onClick={() => selectionService.setInteractionMode(interactionMode === 'ink' ? 'select' : 'ink')}
-        >
-          <UiPenIcon />
-          <span>画笔</span>
-        </button>
-        <button
-          type="button"
-          className={`univer-pdf-status-pill ${interactionMode === 'form' ? 'is-active' : ''}`}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-          onClick={() => selectionService.setInteractionMode(interactionMode === 'form' ? 'select' : 'form')}
-          title="切换交互式表单填写模式（对标 @pdfme/ui Form）"
-        >
-          <UiFormIcon />
-          <span>表单填写</span>
-        </button>
+        {editorEnabled && (
+          <button
+            type="button"
+            className={`univer-pdf-status-pill ${snapEnabled ? 'is-active' : ''}`}
+            onClick={() => void commandService.executeCommand(TogglePdfSnapOperation.id)}
+          >
+            {localeService.t('pdfs.statusbar.snap')}
+          </button>
+        )}
+        {editorEnabled && features.ink && (
+          <button
+            type="button"
+            className={`univer-pdf-status-pill ${interactionMode === 'ink' ? 'is-active' : ''}`}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            onClick={() =>
+              void commandService.executeCommand(SetPdfInteractionModeOperation.id, {
+                mode: interactionMode === 'ink' ? 'select' : 'ink',
+              })
+            }
+          >
+            <UiPenIcon />
+            <span>画笔</span>
+          </button>
+        )}
+        {features.form && (
+          <button
+            type="button"
+            className={`univer-pdf-status-pill ${interactionMode === 'form' ? 'is-active' : ''}`}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            onClick={() =>
+              void commandService.executeCommand(SetPdfInteractionModeOperation.id, {
+                mode: interactionMode === 'form' ? 'select' : 'form',
+              })
+            }
+            title="切换交互式表单填写模式"
+          >
+            <UiFormIcon />
+            <span>表单填写</span>
+          </button>
+        )}
       </div>
 
       <div className="univer-pdf-statusbar-right" style={{ position: 'relative' }}>
-        <button type="button" onClick={() => selectionService.setZoom(zoom - 0.1)}>
+        <button
+          type="button"
+          onClick={() => void commandService.executeCommand(AdjustPdfZoomOperation.id, { delta: -0.1 })}
+        >
           -
         </button>
         <input
@@ -172,9 +228,16 @@ export const PdfStatusBar: React.FC = () => {
           max={250}
           step={5}
           value={Math.round(zoom * 100)}
-          onChange={(e) => selectionService.setZoom(Number(e.target.value) / 100)}
+          onChange={(e) =>
+            void commandService.executeCommand(AdjustPdfZoomOperation.id, {
+              zoom: Number(e.target.value) / 100,
+            })
+          }
         />
-        <button type="button" onClick={() => selectionService.setZoom(zoom + 0.1)}>
+        <button
+          type="button"
+          onClick={() => void commandService.executeCommand(AdjustPdfZoomOperation.id, { delta: 0.1 })}
+        >
           +
         </button>
         <button
@@ -198,7 +261,7 @@ export const PdfStatusBar: React.FC = () => {
                 type="button"
                 className={`univer-pdf-zoom-menu-item ${Math.abs(zoom - p.zoom) < 0.02 ? 'is-active' : ''}`}
                 onClick={() => {
-                  selectionService.setZoom(p.zoom);
+                  void commandService.executeCommand(AdjustPdfZoomOperation.id, { zoom: p.zoom });
                   setZoomMenuOpen(false);
                 }}
               >

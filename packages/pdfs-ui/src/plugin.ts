@@ -1,8 +1,9 @@
 import { DependentOn, Inject, Injector, Plugin, UniverInstanceType } from '@univerjs/core';
 import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
-import { UniverPdfsPlugin } from '@yudao/univer-pdfs';
+import { IPdfIoService, UniverPdfsPlugin } from '@yudao/univer-pdfs';
 import { type IUniverPdfsUIConfig, PdfsUIController } from './controllers/pdfs-ui.controller';
 import { IPdfsUIFeatureService, PdfsUIFeatureService } from './services/pdfs-ui-feature.service';
+import { configurePdfjsAssets } from './views/canvas/pdf-bg-renderer';
 
 export const UNIVER_PDFS_UI_PLUGIN_NAME = 'UNIVER_PDFS_UI_PLUGIN';
 
@@ -20,10 +21,19 @@ export class UniverPdfsUIPlugin extends Plugin {
   }
 
   override onStarting(): void {
+    const coreAssets = this._injector.has(IPdfIoService)
+      ? this._injector.get(IPdfIoService).getPdfjsAssets()
+      : undefined;
+    const mergedAssets = this._config.pdfjsAssets ?? coreAssets;
+    if (mergedAssets) {
+      configurePdfjsAssets(mergedAssets);
+    }
+
+    const editorEnabled = this._config.editor?.enabled !== false;
     this._injector.add([
       IPdfsUIFeatureService,
       {
-        useFactory: () => new PdfsUIFeatureService(this._config.features),
+        useFactory: () => new PdfsUIFeatureService(this._config.features, editorEnabled),
       },
     ]);
     this._injector.add([

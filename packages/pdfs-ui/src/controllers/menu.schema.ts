@@ -18,11 +18,12 @@ import {
   IPdfSelectionService,
   PdfElementType,
 } from '@yudao/univer-pdfs';
-import { map } from 'rxjs';
+import { combineLatest, map } from 'rxjs';
 import {
   AdjustPdfZoomOperation,
   InsertPdfPresetElementOperation,
   OpenPdfPreviewOperation,
+  PrintPdfOperation,
   SetPdfInteractionModeOperation,
   SwitchPdfDisplayUnitOperation,
   TogglePdfGridOperation,
@@ -32,7 +33,11 @@ import {
   TogglePdfSnapOperation,
   UploadBasePdfOperation,
 } from '../operations/pdf-ui.operation';
-import { IPdfsUIFeatureService, type IResolvedPdfsUIFeatures } from '../services/pdfs-ui-feature.service';
+import {
+  IPdfsUIFeatureService,
+  type IResolvedPdfsUIFeatures,
+  isPdfElementTypeAllowed,
+} from '../services/pdfs-ui-feature.service';
 
 export const PDF_RIBBON_ANNOTATE_TAB = 'ribbon.annotate';
 export const PDF_RIBBON_ANNOTATE_GROUP = 'ribbon.annotate.tools';
@@ -58,10 +63,15 @@ function createBtn(config: {
   tooltip?: string;
   icon: string;
   params?: Record<string, unknown>;
-  hiddenWhen?: (features: IResolvedPdfsUIFeatures) => boolean;
+  requiresEditor?: boolean;
+  elementTypeGate?: PdfElementType;
+  hiddenWhen?: (features: IResolvedPdfsUIFeatures, editorEnabled: boolean) => boolean;
 }): (accessor: IAccessor) => IMenuButtonItem {
   return (accessor: IAccessor) => {
-    const featService = config.hiddenWhen ? accessor.get(IPdfsUIFeatureService) : null;
+    const featService = accessor.get(IPdfsUIFeatureService);
+    const requiresEditor = config.requiresEditor ?? false;
+    const needsHiddenObs = Boolean(requiresEditor || config.elementTypeGate || config.hiddenWhen);
+
     return {
       id: config.id,
       commandId: config.commandId ?? config.id,
@@ -71,7 +81,17 @@ function createBtn(config: {
       tooltip: config.tooltip ?? config.title,
       icon: config.icon,
       params: config.params,
-      hidden$: featService && config.hiddenWhen ? featService.features$.pipe(map(config.hiddenWhen)) : undefined,
+      hidden$: needsHiddenObs
+        ? combineLatest([featService.features$, featService.editorEnabled$]).pipe(
+            map(([f, editorEnabled]) => {
+              if (requiresEditor && !editorEnabled) return true;
+              if (config.elementTypeGate && !isPdfElementTypeAllowed(config.elementTypeGate, f)) {
+                return true;
+              }
+              return config.hiddenWhen ? config.hiddenWhen(f, editorEnabled) : false;
+            })
+          )
+        : undefined,
     };
   };
 }
@@ -107,6 +127,7 @@ export const PanModeMenuFactory = (accessor: IAccessor): IMenuButtonItem => {
 
 export const InkModeMenuFactory = (accessor: IAccessor): IMenuButtonItem => {
   const sel = accessor.get(IPdfSelectionService);
+  const featService = accessor.get(IPdfsUIFeatureService);
   return {
     id: 'pdfs-ui.menu.mode-ink',
     commandId: SetPdfInteractionModeOperation.id,
@@ -117,10 +138,13 @@ export const InkModeMenuFactory = (accessor: IAccessor): IMenuButtonItem => {
     icon: 'PdfPenInkIcon',
     params: { mode: 'ink' },
     activated$: sel.interactionMode$.pipe(map((m) => m === 'ink')),
+    hidden$: combineLatest([featService.features$, featService.editorEnabled$]).pipe(
+      map(([f, editorEnabled]) => !editorEnabled || !f.ink || !isPdfElementTypeAllowed(PdfElementType.INK, f))
+    ),
   };
 };
 
-// --- Insert Group Factories (10 Component Types + Add Page) ---
+// --- Insert Group Factories ---
 export const InsertPdfTextMenuFactory = createBtn({
   id: 'pdfs-ui.menu.insert-text',
   commandId: AddPdfElementCommand.id,
@@ -128,6 +152,8 @@ export const InsertPdfTextMenuFactory = createBtn({
   label: 'pdfs.ribbon.insertText',
   icon: 'PdfTextIcon',
   params: { elementType: PdfElementType.TEXT },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.TEXT,
 });
 
 export const InsertPdfTextCompactMenuFactory = createBtn({
@@ -136,6 +162,8 @@ export const InsertPdfTextCompactMenuFactory = createBtn({
   title: 'pdfs.ribbon.insertText',
   icon: 'PdfTextIcon',
   params: { elementType: PdfElementType.TEXT },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.TEXT,
 });
 
 export const InsertPdfParagraphMenuFactory = createBtn({
@@ -145,6 +173,8 @@ export const InsertPdfParagraphMenuFactory = createBtn({
   label: 'pdfs.ribbon.insertParagraph',
   icon: 'PdfParagraphIcon',
   params: { preset: 'paragraph' },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.TEXT,
 });
 
 export const InsertPdfListMenuFactory = createBtn({
@@ -154,6 +184,8 @@ export const InsertPdfListMenuFactory = createBtn({
   label: 'pdfs.ribbon.insertList',
   icon: 'PdfListIcon',
   params: { elementType: PdfElementType.LIST },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.LIST,
 });
 
 export const InsertPdfDividerMenuFactory = createBtn({
@@ -163,6 +195,8 @@ export const InsertPdfDividerMenuFactory = createBtn({
   label: 'pdfs.ribbon.insertDivider',
   icon: 'PdfDividerIcon',
   params: { preset: 'divider' },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.LINE,
 });
 
 export const InsertPdfImageMenuFactory = createBtn({
@@ -171,6 +205,8 @@ export const InsertPdfImageMenuFactory = createBtn({
   title: 'pdfs.ribbon.insertImage',
   icon: 'PdfImageIcon',
   params: { elementType: PdfElementType.IMAGE },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.IMAGE,
 });
 
 export const InsertPdfTableMenuFactory = createBtn({
@@ -179,6 +215,8 @@ export const InsertPdfTableMenuFactory = createBtn({
   title: 'pdfs.ribbon.insertTable',
   icon: 'PdfTableIcon',
   params: { elementType: PdfElementType.TABLE },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.TABLE,
   hiddenWhen: (f) => !f.dynamicTable,
 });
 
@@ -188,6 +226,8 @@ export const InsertPdfQrCodeMenuFactory = createBtn({
   title: 'pdfs.ribbon.insertQrCode',
   icon: 'PdfQrCodeIcon',
   params: { elementType: PdfElementType.QRCODE },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.QRCODE,
   hiddenWhen: (f) => !f.qrcode,
 });
 
@@ -197,6 +237,8 @@ export const InsertPdfBarcodeMenuFactory = createBtn({
   title: 'pdfs.ribbon.insertBarcode',
   icon: 'PdfBarcodeIcon',
   params: { elementType: PdfElementType.BARCODE },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.BARCODE,
   hiddenWhen: (f) => !f.barcode,
 });
 
@@ -206,6 +248,8 @@ export const InsertPdfShapeMenuFactory = createBtn({
   title: 'pdfs.ribbon.insertShape',
   icon: 'PdfShapeIcon',
   params: { elementType: PdfElementType.SHAPE },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.SHAPE,
 });
 
 export const InsertPdfStampMenuFactory = createBtn({
@@ -214,6 +258,8 @@ export const InsertPdfStampMenuFactory = createBtn({
   title: 'pdfs.ribbon.insertStamp',
   icon: 'PdfStampIcon',
   params: { elementType: PdfElementType.STAMP },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.STAMP,
 });
 
 export const AddPdfPageMenuFactory = createBtn({
@@ -222,6 +268,7 @@ export const AddPdfPageMenuFactory = createBtn({
   title: 'pdfs.ribbon.addPage',
   label: 'pdfs.ribbon.addPage',
   icon: 'PdfAddPageIcon',
+  requiresEditor: true,
 });
 
 // --- Annotation Tab Factories ---
@@ -232,6 +279,8 @@ export const InsertHighlightMenuFactory = createBtn({
   label: 'pdfs.ribbon.highlight',
   icon: 'PdfHighlightIcon',
   params: { preset: 'highlight' },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.ANNOTATION,
 });
 
 export const InsertUnderlineMarkMenuFactory = createBtn({
@@ -241,6 +290,8 @@ export const InsertUnderlineMarkMenuFactory = createBtn({
   label: 'pdfs.ribbon.underlineMark',
   icon: 'PdfUnderlineMarkIcon',
   params: { preset: 'underline-mark' },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.ANNOTATION,
 });
 
 export const InsertStrikeMarkMenuFactory = createBtn({
@@ -250,6 +301,8 @@ export const InsertStrikeMarkMenuFactory = createBtn({
   label: 'pdfs.ribbon.strikeMark',
   icon: 'PdfStrikeMarkIcon',
   params: { preset: 'strike-mark' },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.ANNOTATION,
 });
 
 export const InsertAnnotateStampMenuFactory = createBtn({
@@ -259,15 +312,18 @@ export const InsertAnnotateStampMenuFactory = createBtn({
   label: 'pdfs.ribbon.insertStamp',
   icon: 'PdfStampIcon',
   params: { elementType: PdfElementType.STAMP },
+  requiresEditor: true,
+  elementTypeGate: PdfElementType.STAMP,
 });
 
-// --- Start Group Factories (Alignment, Distribute, Duplicate, Delete, Import, Inspector, Preview) ---
+// --- Start Group Factories ---
 export const AlignLeftMenuFactory = createBtn({
   id: 'pdfs-ui.menu.align-left',
   commandId: AlignSelectedPdfElementsCommand.id,
   title: 'pdfs.ribbon.alignLeft',
   icon: 'PdfAlignLeftIcon',
   params: { mode: 'left' },
+  requiresEditor: true,
 });
 
 export const AlignCenterMenuFactory = createBtn({
@@ -276,6 +332,7 @@ export const AlignCenterMenuFactory = createBtn({
   title: 'pdfs.ribbon.alignCenter',
   icon: 'PdfAlignCenterIcon',
   params: { mode: 'center' },
+  requiresEditor: true,
 });
 
 export const AlignRightMenuFactory = createBtn({
@@ -284,6 +341,7 @@ export const AlignRightMenuFactory = createBtn({
   title: 'pdfs.ribbon.alignRight',
   icon: 'PdfAlignRightIcon',
   params: { mode: 'right' },
+  requiresEditor: true,
 });
 
 export const AlignMiddleMenuFactory = createBtn({
@@ -292,6 +350,7 @@ export const AlignMiddleMenuFactory = createBtn({
   title: 'pdfs.ribbon.alignMiddle',
   icon: 'PdfAlignMiddleIcon',
   params: { mode: 'middle' },
+  requiresEditor: true,
 });
 
 export const DistributeHMenuFactory = createBtn({
@@ -300,10 +359,12 @@ export const DistributeHMenuFactory = createBtn({
   title: 'pdfs.ribbon.distributeH',
   icon: 'PdfDistributeHIcon',
   params: { direction: 'horizontal' },
+  requiresEditor: true,
 });
 
 export const DuplicateElementMenuFactory = (accessor: IAccessor): IMenuButtonItem => {
   const sel = accessor.get(IPdfSelectionService);
+  const featService = accessor.get(IPdfsUIFeatureService);
   return {
     id: DuplicateSelectedPdfElementsCommand.id,
     type: MenuItemType.BUTTON,
@@ -311,11 +372,13 @@ export const DuplicateElementMenuFactory = (accessor: IAccessor): IMenuButtonIte
     tooltip: 'pdfs.ribbon.duplicate',
     icon: 'PdfDuplicateIcon',
     disabled$: sel.state$.pipe(map((s) => s.selectedElementIds.length === 0)),
+    hidden$: featService.editorEnabled$.pipe(map((enabled) => !enabled)),
   };
 };
 
 export const DeleteElementMenuFactory = (accessor: IAccessor): IMenuButtonItem => {
   const sel = accessor.get(IPdfSelectionService);
+  const featService = accessor.get(IPdfsUIFeatureService);
   return {
     id: DeleteSelectedPdfElementsCommand.id,
     type: MenuItemType.BUTTON,
@@ -323,6 +386,7 @@ export const DeleteElementMenuFactory = (accessor: IAccessor): IMenuButtonItem =
     tooltip: 'pdfs.ribbon.delete',
     icon: 'PdfDeleteIcon',
     disabled$: sel.state$.pipe(map((s) => s.selectedElementIds.length === 0)),
+    hidden$: featService.editorEnabled$.pipe(map((enabled) => !enabled)),
   };
 };
 
@@ -331,6 +395,7 @@ export const UploadBasePdfMenuFactory = createBtn({
   title: 'pdfs.ribbon.importPdf',
   label: 'pdfs.ribbon.importPdf',
   icon: 'PdfUploadIcon',
+  requiresEditor: true,
   hiddenWhen: (f) => !f.basePdfOverlay,
 });
 
@@ -341,6 +406,7 @@ export const OpenJsonExchangeMenuFactory = createBtn({
   label: 'pdfs.ribbon.jsonExchange',
   icon: 'PdfJsonIcon',
   params: { tab: 'json' },
+  requiresEditor: true,
 });
 
 export const ToggleInspectorMenuFactory = createBtn({
@@ -348,6 +414,7 @@ export const ToggleInspectorMenuFactory = createBtn({
   title: 'pdfs.ribbon.inspector',
   label: 'pdfs.ribbon.inspector',
   icon: 'PdfInspectorIcon',
+  requiresEditor: true,
 });
 
 export const OpenPdfPreviewMenuFactory = createBtn({
@@ -356,6 +423,13 @@ export const OpenPdfPreviewMenuFactory = createBtn({
   label: 'pdfs.ribbon.previewPdf',
   icon: 'PdfPreviewIcon',
   params: { tab: 'preview' },
+});
+
+export const PrintPdfMenuFactory = createBtn({
+  id: PrintPdfOperation.id,
+  title: 'pdfs.ribbon.printPdf',
+  icon: 'PdfPreviewIcon',
+  hiddenWhen: (f) => !f.print,
 });
 
 // --- View Group Factories ---
@@ -446,6 +520,7 @@ export const pdfsMenuSchema: MenuSchemaType = {
     ['pdfs-ui.menu.open-json']: { order: 2, menuItemFactory: OpenJsonExchangeMenuFactory },
     [TogglePdfInspectorOperation.id]: { order: 3, menuItemFactory: ToggleInspectorMenuFactory },
     [OpenPdfPreviewOperation.id]: { order: 4, menuItemFactory: OpenPdfPreviewMenuFactory },
+    [PrintPdfOperation.id]: { order: 5, menuItemFactory: PrintPdfMenuFactory },
   },
   [RibbonInsertGroup.EDIT]: {
     ['pdfs-ui.menu.insert-text']: { order: 1, menuItemFactory: InsertPdfTextMenuFactory },
@@ -463,6 +538,8 @@ export const pdfsMenuSchema: MenuSchemaType = {
         title: 'pdfs.ribbon.insertImage',
         icon: 'PdfImageIcon',
         params: { elementType: PdfElementType.IMAGE },
+        requiresEditor: true,
+        elementTypeGate: PdfElementType.IMAGE,
       }),
     },
     ['pdfs-ui.menu.insert-static-table']: {
@@ -476,6 +553,8 @@ export const pdfsMenuSchema: MenuSchemaType = {
           elementType: PdfElementType.TABLE,
           element: { bindingField: undefined, name: '表格' },
         },
+        requiresEditor: true,
+        elementTypeGate: PdfElementType.TABLE,
         hiddenWhen: (f) => f.dynamicTable,
       }),
     },
@@ -487,6 +566,8 @@ export const pdfsMenuSchema: MenuSchemaType = {
         title: 'pdfs.ribbon.insertTable',
         icon: 'PdfTableIcon',
         params: { elementType: PdfElementType.TABLE },
+        requiresEditor: true,
+        elementTypeGate: PdfElementType.TABLE,
         hiddenWhen: (f) => !f.dynamicTable,
       }),
     },
@@ -498,6 +579,8 @@ export const pdfsMenuSchema: MenuSchemaType = {
         title: 'pdfs.ribbon.insertQrCode',
         icon: 'PdfQrCodeIcon',
         params: { elementType: PdfElementType.QRCODE },
+        requiresEditor: true,
+        elementTypeGate: PdfElementType.QRCODE,
         hiddenWhen: (f) => !f.qrcode,
       }),
     },
@@ -509,6 +592,8 @@ export const pdfsMenuSchema: MenuSchemaType = {
         title: 'pdfs.ribbon.insertBarcode',
         icon: 'PdfBarcodeIcon',
         params: { elementType: PdfElementType.BARCODE },
+        requiresEditor: true,
+        elementTypeGate: PdfElementType.BARCODE,
         hiddenWhen: (f) => !f.barcode,
       }),
     },
@@ -521,6 +606,8 @@ export const pdfsMenuSchema: MenuSchemaType = {
         title: 'pdfs.ribbon.insertStamp',
         icon: 'PdfStampIcon',
         params: { elementType: PdfElementType.STAMP },
+        requiresEditor: true,
+        elementTypeGate: PdfElementType.STAMP,
       }),
     },
   },

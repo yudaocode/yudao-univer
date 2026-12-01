@@ -1,6 +1,5 @@
 import {
   CommandType,
-  generateRandomId,
   type IAccessor,
   ICommandService,
   type IOperation,
@@ -11,6 +10,8 @@ import { ISidebarService } from '@univerjs/ui';
 import {
   AddPdfElementCommand,
   ImportPdfSourceCommand,
+  importPdfSource,
+  type IPdfExportOptions,
   type IPdfImportOutcome,
   IPdfIoService,
   IPdfSelectionService,
@@ -26,7 +27,6 @@ import {
   type IUniverPdfsUIFeatures,
   type PdfModalTabMode,
 } from '../services/pdfs-ui-feature.service';
-import { inspectSourcePdfPages } from '../views/canvas/pdf-bg-renderer';
 
 export type { PdfModalTabMode };
 
@@ -46,6 +46,8 @@ export const TogglePdfInspectorOperation: IOperation = {
   id: 'pdfs-ui.operation.toggle-inspector',
   type: CommandType.OPERATION,
   handler: (accessor: IAccessor) => {
+    const featureService = accessor.get(IPdfsUIFeatureService);
+    if (!featureService.isEditorEnabled()) return false;
     const sidebarService = accessor.get(ISidebarService);
     if (sidebarService.visible && sidebarService.options?.id === PDF_INSPECTOR_SIDEBAR_ID) {
       sidebarService.close(PDF_INSPECTOR_SIDEBAR_ID);
@@ -67,47 +69,28 @@ export const OpenPdfPreviewOperation: IOperation<{ tab?: PdfModalTabMode }> = {
   },
 };
 
-async function readBrowserFileAsOverlayOutcome(file: File): Promise<IPdfImportOutcome> {
-  const dataUri = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(reader.error ?? new Error('Failed to read PDF file'));
-    reader.readAsDataURL(file);
+export async function readBrowserFileAsOverlayOutcome(
+  file: File,
+  options?: { password?: string }
+): Promise<IPdfImportOutcome> {
+  const validated = await importPdfSource(file, {
+    fileName: file.name,
+    password: options?.password,
   });
-
-  try {
-    const pageSizes = await inspectSourcePdfPages(dataUri);
-    return {
-      mode: 'overlay',
-      sourceDocumentRef: {
-        id: `src-${generateRandomId(6)}`,
-        fileName: file.name,
-        mimeType: 'application/pdf',
-        dataUri,
-        pageCount: pageSizes.length,
-      },
-      pageSizes,
-    };
-  } catch {
-    return {
-      mode: 'overlay',
-      sourceDocumentRef: {
-        id: `src-${generateRandomId(6)}`,
-        fileName: file.name,
-        mimeType: 'application/pdf',
-        dataUri,
-        pageCount: 1,
-      },
-      pageSizes: [{ width: 595.28, height: 841.89, preset: 'A4' }],
-    };
-  }
+  return {
+    mode: 'overlay',
+    sourceDocumentRef: validated.sourceDocumentRef,
+    pageSizes: validated.pageSizes,
+  };
 }
 
-export const UploadBasePdfOperation: IOperation = {
+export const UploadBasePdfOperation: IOperation<{ password?: string }> = {
   id: 'pdfs-ui.operation.upload-base-pdf',
   type: CommandType.OPERATION,
-  handler: (accessor: IAccessor) => {
+  handler: (accessor: IAccessor, params) => {
     if (typeof document === 'undefined') return false;
+    const featureService = accessor.get(IPdfsUIFeatureService);
+    if (!featureService.isEditorEnabled()) return false;
     const commandService = accessor.get(ICommandService);
     const instanceService = accessor.get(IUniverInstanceService);
     const ioService = accessor.get(IPdfIoService);
@@ -124,7 +107,7 @@ export const UploadBasePdfOperation: IOperation = {
       const outcome = await ioService.importPdf(file, {
         unitId: unit.getUnitId(),
         snapshot: unit.save(),
-        defaultImport: readBrowserFileAsOverlayOutcome,
+        defaultImport: (f) => readBrowserFileAsOverlayOutcome(f, { password: params?.password }),
       });
 
       if (outcome.mode === 'snapshot') {
@@ -161,13 +144,122 @@ export const SavePdfToHostOperation: IOperation = {
   },
 };
 
+export interface IPrintPdfOperationParams {
+  unitId?: string;
+  pdfBytes?: Uint8Array;
+  data?: Record<string, unknown>;
+  options?: IPdfExportOptions;
+}
+
+/**
+ * Commits active inline edits, compiles PDF bytes if not pre-supplied, and triggers native browser printing
+ * via a hidden Blob `<iframe>`.
+ */
+export const PrintPdfOperation: IOperation<IPrintPdfOperationParams, Promise<boolean>> = {
+  id: 'pdf.operation.browser-print',
+  type: CommandType.OPERATION,
+  handler: async (accessor: IAccessor, params?: IPrintPdfOperationParams) => {
+    const featureService = accessor.get(IPdfsUIFeatureService);
+    if (!featureService.getFeatures().print) return false;
+
+    const selectionService = accessor.get(IPdfSelectionService);
+    selectionService.setEditingElement(null);
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+
+    const instanceService = accessor.get(IUniverInstanceService);
+    const ioService = accessor.get(IPdfIoService);
+    const unit = params?.unitId
+      ? instanceService.getUnit<PdfUnitModel>(params.unitId, UniverInstanceType.UNIVER_PDF)
+      : instanceService.getCurrentUnitOfType<PdfUnitModel>(UniverInstanceType.UNIVER_PDF);
+
+    let bytes = params?.pdfBytes;
+    if (!bytes) {
+      if (!unit) return false;
+      const snap = unit.save();
+      bytes = await ioService.exportPdf({
+        unitId: unit.getUnitId(),
+        snapshot: snap,
+        data: params?.data ?? snap.metadata?.sampleData,
+        options: params?.options,
+      });
+    }
+
+    if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return Boolean(bytes && bytes.byteLength > 0);
+    }
+
+    const blob = new Blob([bytes.slice().buffer as ArrayBuffer], { type: 'application/pdf' });
+    const blobUrl = URL.createObjectURL(blob);
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    iframe.setAttribute('aria-hidden', 'true');
+
+    const cleanup = () => {
+      try {
+        iframe.remove();
+      } catch {
+        // Ignore DOM detach errors
+      }
+      URL.revokeObjectURL(blobUrl);
+    };
+
+    iframe.onload = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        // Fallback if sandbox blocks iframe print
+      }
+      setTimeout(cleanup, 60_000);
+    };
+
+    iframe.src = blobUrl;
+    document.body.appendChild(iframe);
+    return true;
+  },
+};
+
 export const SetPdfInteractionModeOperation: IOperation<{ mode: PdfInteractionMode }> = {
   id: 'pdfs-ui.operation.set-interaction-mode',
   type: CommandType.OPERATION,
   handler: (accessor, params) => {
+    const featureService = accessor.get(IPdfsUIFeatureService);
     const sel = accessor.get(IPdfSelectionService);
     const targetMode = params?.mode ?? 'select';
-    sel.setInteractionMode(sel.getInteractionMode() === targetMode && targetMode !== 'select' ? 'select' : targetMode);
+    if (!featureService.isEditorEnabled() && targetMode === 'ink') {
+      return false;
+    }
+    sel.setInteractionMode(
+      sel.getInteractionMode() === targetMode && targetMode !== 'select' ? 'select' : targetMode
+    );
+    return true;
+  },
+};
+
+export const SelectActivePdfPageOperation: IOperation<{ pageId: string }> = {
+  id: 'pdfs-ui.operation.set-active-page',
+  type: CommandType.OPERATION,
+  handler: (accessor, params) => {
+    if (!params?.pageId) return false;
+    accessor.get(IPdfSelectionService).setActivePage(params.pageId);
+    return true;
+  },
+};
+
+export const SetPdfInkColorOperation: IOperation<{ color: string }> = {
+  id: 'pdfs-ui.operation.set-ink-color',
+  type: CommandType.OPERATION,
+  handler: (accessor, params) => {
+    if (!params?.color) return false;
+    accessor.get(IPdfSelectionService).setInkColor(params.color);
     return true;
   },
 };
@@ -178,6 +270,8 @@ export const InsertPdfPresetElementOperation: IOperation<{
   id: 'pdfs-ui.operation.insert-preset',
   type: CommandType.OPERATION,
   handler: (accessor, params) => {
+    const featureService = accessor.get(IPdfsUIFeatureService);
+    if (!featureService.isEditorEnabled()) return false;
     const commandService = accessor.get(ICommandService);
     const sel = accessor.get(IPdfSelectionService);
     sel.setInteractionMode('select');
@@ -191,52 +285,53 @@ export const InsertPdfPresetElementOperation: IOperation<{
             content:
               '段落说明：本出库单所列货物所有权在买方付清全部货款前仍归卖方所有。收货方签字或加盖收货专用章即视为货物数量及外观验收合格。',
             transform: { left: 48, top: 500, width: 490, height: 48 },
-            style: { fontSize: 10.5, color: '#334155', lineHeight: 1.6, verticalAlign: 'top', padding: 6 },
+            style: { fontSize: 10.5, color: '#31363F', lineHeight: 1.6, verticalAlign: 'top', padding: 6 },
           } as any,
         });
       case 'divider':
         return commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-          elementType: PdfElementType.SHAPE,
+          elementType: PdfElementType.LINE,
           element: {
             name: '水平分割线',
-            shapeType: 'line',
-            strokeColor: '#94a3b8',
+            strokeColor: '#7D8698',
             strokeWidth: 1.2,
             transform: { left: 36, top: 495, width: 523, height: 8 },
           } as any,
         });
       case 'highlight':
         return commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-          elementType: PdfElementType.SHAPE,
+          elementType: PdfElementType.ANNOTATION,
           element: {
             name: '荧光高亮批注',
-            shapeType: 'highlight',
-            fillColor: '#fde047',
-            opacity: 0.42,
-            strokeWidth: 0,
+            annotationType: 'highlight',
+            color: '#FACC15',
+            opacity: 0.38,
+            status: 'open',
             transform: { left: 44, top: 120, width: 220, height: 24 },
           } as any,
         });
       case 'underline-mark':
         return commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-          elementType: PdfElementType.SHAPE,
+          elementType: PdfElementType.ANNOTATION,
           element: {
             name: '下划线批注',
-            shapeType: 'line',
-            strokeColor: '#ef4444',
-            strokeWidth: 2,
-            transform: { left: 48, top: 72, width: 185, height: 6 },
+            annotationType: 'underline',
+            color: '#EF4444',
+            opacity: 0.95,
+            status: 'open',
+            transform: { left: 48, top: 72, width: 185, height: 14 },
           } as any,
         });
       case 'strike-mark':
         return commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-          elementType: PdfElementType.SHAPE,
+          elementType: PdfElementType.ANNOTATION,
           element: {
             name: '删除线批注',
-            shapeType: 'line',
-            strokeColor: '#dc2626',
-            strokeWidth: 2,
-            transform: { left: 310, top: 158, width: 140, height: 6 },
+            annotationType: 'strikeout',
+            color: '#DC2626',
+            opacity: 0.95,
+            status: 'open',
+            transform: { left: 310, top: 158, width: 140, height: 14 },
           } as any,
         });
       default:
@@ -323,6 +418,7 @@ export const AdjustPdfZoomOperation: IOperation<{ delta?: number; zoom?: number 
 export const UpdatePdfUIFeaturesOperation: IOperation<{
   features?: IUniverPdfsUIFeatures;
   patch?: Partial<IResolvedPdfsUIFeatures>;
+  editorEnabled?: boolean;
 }> = {
   id: 'pdfs-ui.operation.update-features',
   type: CommandType.OPERATION,
@@ -332,6 +428,9 @@ export const UpdatePdfUIFeaturesOperation: IOperation<{
       featureService.setFeatures(params.features);
     } else if (params?.patch) {
       featureService.patchFeatures(params.patch);
+    }
+    if (typeof params?.editorEnabled === 'boolean') {
+      featureService.setEditorEnabled(params.editorEnabled);
     }
     return true;
   },

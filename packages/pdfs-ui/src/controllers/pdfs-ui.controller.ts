@@ -1,4 +1,4 @@
-import { Disposable, ICommandService, Inject } from '@univerjs/core';
+import { Disposable, ICommandService, Inject, toDisposable } from '@univerjs/core';
 import {
   BuiltInUIPart,
   ComponentManager,
@@ -7,6 +7,7 @@ import {
   ISidebarService,
   IUIPartsService,
 } from '@univerjs/ui';
+import type { IPdfjsAssetsConfig } from '@yudao/univer-pdfs';
 import { PDF_ICON_MAP } from '../icons/pdf-icons';
 import {
   AdjustPdfZoomOperation,
@@ -14,7 +15,10 @@ import {
   openPdfInspectorSidebar,
   OpenPdfPreviewOperation,
   PDF_INSPECTOR_COMPONENT_KEY,
+  PrintPdfOperation,
   SavePdfToHostOperation,
+  SelectActivePdfPageOperation,
+  SetPdfInkColorOperation,
   SetPdfInteractionModeOperation,
   SwitchPdfDisplayUnitOperation,
   TogglePdfCalibrationGridOperation,
@@ -34,17 +38,27 @@ import { PdfLeftSidebar } from '../views/left-sidebar/PdfLeftSidebar';
 import { PdfPreviewModal } from '../views/preview/PdfPreviewModal';
 import { pdfsMenuSchema, pdfsRootMenuExtension } from './menu.schema';
 
+export interface IUniverPdfsUIEditorConfig {
+  /** When `false`, mounts the PDF workspace in read-only viewer mode (default `true`) */
+  enabled?: boolean;
+}
+
 export interface IUniverPdfsUIConfig {
   /** Whether to open the right inspector sidebar by default when the editor loads */
   defaultOpenInspector?: boolean;
+  /** Controls interactive editing vs read-only viewer mode (`{ enabled: false }`) */
+  editor?: IUniverPdfsUIEditorConfig;
+  /** Optional `pdfjs-dist` worker, CMap, and standard font asset configuration */
+  pdfjsAssets?: IPdfjsAssetsConfig;
   /**
-   * Optional enterprise report & print-overlay features (`datasetBinding`, `reportWidgets`, `basePdfOverlay`).
-   * All default to `false` to preserve a clean, general-purpose Univer PDF editor out of the box.
+   * Optional enterprise report, print-overlay, and granular UI capability flags.
    */
   features?: IUniverPdfsUIFeatures;
 }
 
 export class PdfsUIController extends Disposable {
+  private _openInspectorTimer: ReturnType<typeof setTimeout> | null = null;
+
   constructor(
     private readonly _config: Partial<IUniverPdfsUIConfig>,
     @ICommandService private readonly _commandService: ICommandService,
@@ -62,8 +76,22 @@ export class PdfsUIController extends Disposable {
     this._initMenus();
     this._initWorkbenchParts();
 
-    if (this._config.defaultOpenInspector) {
-      setTimeout(() => openPdfInspectorSidebar(this._sidebarService), 100);
+    const editorEnabled = this._config.editor?.enabled !== false;
+    if (this._config.defaultOpenInspector && editorEnabled) {
+      this._openInspectorTimer = setTimeout(() => {
+        this._openInspectorTimer = null;
+        if (!this._disposed) {
+          openPdfInspectorSidebar(this._sidebarService);
+        }
+      }, 100);
+      this.disposeWithMe(
+        toDisposable(() => {
+          if (this._openInspectorTimer !== null) {
+            clearTimeout(this._openInspectorTimer);
+            this._openInspectorTimer = null;
+          }
+        })
+      );
     }
   }
 
@@ -83,7 +111,10 @@ export class PdfsUIController extends Disposable {
       OpenPdfPreviewOperation,
       UploadBasePdfOperation,
       SavePdfToHostOperation,
+      PrintPdfOperation,
       SetPdfInteractionModeOperation,
+      SelectActivePdfPageOperation,
+      SetPdfInkColorOperation,
       InsertPdfPresetElementOperation,
       TogglePdfRulerOperation,
       TogglePdfGridOperation,

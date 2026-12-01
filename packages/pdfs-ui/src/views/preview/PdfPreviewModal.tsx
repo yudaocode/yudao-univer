@@ -32,6 +32,7 @@ import {
   UiShieldSealIcon,
   UiSplitMergeIcon,
 } from '../../icons/pdf-icons';
+import { PrintPdfOperation } from '../../operations/pdf-ui.operation';
 import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
 import { inspectSourcePdfPages, renderSourcePdfPageToCanvas } from '../canvas/pdf-bg-renderer';
 
@@ -119,6 +120,7 @@ export const PdfPreviewModal: React.FC = () => {
   const ioService = useDependency(IPdfIoService);
   const featureService = useDependency(IPdfsUIFeatureService);
   const features = useObservable(featureService.features$, featureService.getFeatures());
+  const editorEnabled = useObservable(featureService.editorEnabled$, featureService.isEditorEnabled());
   const ioAdapter = useObservable(ioService.adapter$, ioService.getAdapter());
 
   const open = useObservable(selectionService.previewOpen$, false);
@@ -296,6 +298,13 @@ export const PdfPreviewModal: React.FC = () => {
     a.download = `${unit.getName() || 'document'}.pdf`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleBrowserPrint = () => {
+    commandService.executeCommand(PrintPdfOperation.id, {
+      unitId: unit.getUnitId(),
+      pdfBytes: pdfBytesState ?? undefined,
+    });
   };
 
   const handleSplitRangeDownload = async () => {
@@ -565,20 +574,22 @@ export const PdfPreviewModal: React.FC = () => {
                   />
                   <span>针式套打模式：导出/打印自动剥离底图 PDF</span>
                 </label>
-                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
-                  <input
-                    type="checkbox"
-                    checked={interactiveForm}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      setInteractiveForm(checked);
-                      generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
-                        interactiveForm: checked,
-                      });
-                    }}
-                  />
-                  <span>交互式 AcroForm 表单域导出 (支持 PDF 阅读器填表)</span>
-                </label>
+                {features.acroForm && (
+                  <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={interactiveForm}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setInteractiveForm(checked);
+                        generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                          interactiveForm: checked,
+                        });
+                      }}
+                    />
+                    <span>交互式 AcroForm 表单域导出 (支持 PDF 阅读器填表)</span>
+                  </label>
+                )}
                 <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
                   <input
                     type="checkbox"
@@ -607,66 +618,74 @@ export const PdfPreviewModal: React.FC = () => {
                   />
                   <span>PDF/UA 无障碍标签结构 (/StructTreeRoot + Alt-Text)</span>
                 </label>
-                <div className="univer-pdf-btn-row">
-                  <button
-                    type="button"
-                    className="univer-pdf-mini-btn"
-                    style={{ flex: 1 }}
-                    onClick={() => {
-                      const xml = exportFormDataToXfdf(unit.save());
-                      const blob = new Blob([xml], { type: 'application/vnd.adobe.xfdf' });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = `${unit.getName() || 'form-data'}.xfdf`;
-                      a.click();
-                      setTimeout(() => URL.revokeObjectURL(url), 1000);
-                      setStatusTip('已导出 Adobe 标准 XFDF 表单数据文件');
-                    }}
-                  >
-                    导出 XFDF
-                  </button>
-                  <button
-                    type="button"
-                    className="univer-pdf-mini-btn"
-                    style={{ flex: 1 }}
-                    onClick={() => {
-                      const input = document.createElement('input');
-                      input.type = 'file';
-                      input.accept = '.xfdf,.xml';
-                      input.onchange = async () => {
-                        const file = input.files?.[0];
-                        if (!file) return;
-                        const xml = await file.text();
-                        const next = importFormDataFromXfdf(unit.save(), xml);
-                        commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
-                          unitId: unit.getUnitId(),
-                          snapshot: next,
-                        });
-                        generatePreview();
-                        setStatusTip('已导入 XFDF 数据并刷新 PDF 预览');
-                      };
-                      input.click();
-                    }}
-                  >
-                    导入 XFDF
-                  </button>
-                  <button
-                    type="button"
-                    className="univer-pdf-mini-btn"
-                    onClick={() => {
-                      const cleaned = sanitizePdfUnit(unit.save());
-                      commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
-                        unitId: unit.getUnitId(),
-                        snapshot: cleaned,
-                      });
-                      generatePreview();
-                      setStatusTip('已完成元数据与批注清理 (Sanitize)');
-                    }}
-                  >
-                    脱敏清理
-                  </button>
-                </div>
+                {(features.acroForm || (features.sanitize && editorEnabled)) && (
+                  <div className="univer-pdf-btn-row">
+                    {features.acroForm && (
+                      <button
+                        type="button"
+                        className="univer-pdf-mini-btn"
+                        style={{ flex: 1 }}
+                        onClick={() => {
+                          const xml = exportFormDataToXfdf(unit.save());
+                          const blob = new Blob([xml], { type: 'application/vnd.adobe.xfdf' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `${unit.getName() || 'form-data'}.xfdf`;
+                          a.click();
+                          setTimeout(() => URL.revokeObjectURL(url), 1000);
+                          setStatusTip('已导出 Adobe 标准 XFDF 表单数据文件');
+                        }}
+                      >
+                        导出 XFDF
+                      </button>
+                    )}
+                    {features.acroForm && editorEnabled && (
+                      <button
+                        type="button"
+                        className="univer-pdf-mini-btn"
+                        style={{ flex: 1 }}
+                        onClick={() => {
+                          const input = document.createElement('input');
+                          input.type = 'file';
+                          input.accept = '.xfdf,.xml';
+                          input.onchange = async () => {
+                            const file = input.files?.[0];
+                            if (!file) return;
+                            const xml = await file.text();
+                            const next = importFormDataFromXfdf(unit.save(), xml);
+                            commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+                              unitId: unit.getUnitId(),
+                              snapshot: next,
+                            });
+                            generatePreview();
+                            setStatusTip('已导入 XFDF 数据并刷新 PDF 预览');
+                          };
+                          input.click();
+                        }}
+                      >
+                        导入 XFDF
+                      </button>
+                    )}
+                    {features.sanitize && editorEnabled && (
+                      <button
+                        type="button"
+                        className="univer-pdf-mini-btn"
+                        onClick={() => {
+                          const cleaned = sanitizePdfUnit(unit.save());
+                          commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+                            unitId: unit.getUnitId(),
+                            snapshot: cleaned,
+                          });
+                          generatePreview();
+                          setStatusTip('已完成元数据与批注清理 (Sanitize)');
+                        }}
+                      >
+                        脱敏清理
+                      </button>
+                    )}
+                  </div>
+                )}
                 <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
                   <input
                     type="checkbox"
@@ -899,16 +918,30 @@ export const PdfPreviewModal: React.FC = () => {
                     <UiDownloadIcon />
                     <span>下载 PDF 文件</span>
                   </button>
-                  <button
-                    type="button"
-                    className="univer-pdf-mini-btn"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                    disabled={rendering}
-                    onClick={handleSilentPrint}
-                  >
-                    <UiPrinterIcon />
-                    <span>静默直打 (Lodop/本地打印助手)</span>
-                  </button>
+                  {features.print && (
+                    <button
+                      type="button"
+                      className="univer-pdf-mini-btn"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      disabled={rendering}
+                      onClick={handleBrowserPrint}
+                    >
+                      <UiPrinterIcon />
+                      <span>浏览器打印</span>
+                    </button>
+                  )}
+                  {features.print && (
+                    <button
+                      type="button"
+                      className="univer-pdf-mini-btn"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      disabled={rendering}
+                      onClick={handleSilentPrint}
+                    >
+                      <UiPrinterIcon />
+                      <span>静默直打 (Lodop/本地打印助手)</span>
+                    </button>
+                  )}
                   {ioAdapter.onSave && (
                     <button
                       type="button"
@@ -1014,16 +1047,30 @@ export const PdfPreviewModal: React.FC = () => {
                   </div>
                 </div>
                 {splitMergeQuickBox}
-                <button
-                  type="button"
-                  className="univer-pdf-mini-btn"
-                  style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                  disabled={rendering}
-                  onClick={handleSilentPrint}
-                >
-                  <UiPrinterIcon />
-                  <span>静默直打 (Lodop/本地打印助手)</span>
-                </button>
+                {features.print && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    disabled={rendering}
+                    onClick={handleBrowserPrint}
+                  >
+                    <UiPrinterIcon />
+                    <span>浏览器打印</span>
+                  </button>
+                )}
+                {features.print && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    disabled={rendering}
+                    onClick={handleSilentPrint}
+                  >
+                    <UiPrinterIcon />
+                    <span>静默直打 (Lodop/本地打印助手)</span>
+                  </button>
+                )}
                 {ioAdapter.onSave && (
                   <button
                     type="button"
@@ -1084,13 +1131,15 @@ export const PdfPreviewModal: React.FC = () => {
                     <span>保存至后端宿主</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="univer-pdf-mini-btn is-primary"
-                  onClick={handleApplyImportedJson}
-                >
-                  导入并应用编辑器中的 JSON
-                </button>
+                {editorEnabled && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn is-primary"
+                    onClick={handleApplyImportedJson}
+                  >
+                    导入并应用编辑器中的 JSON
+                  </button>
+                )}
               </div>
             </div>
             {statusTip && <div className="univer-pdf-status-banner">{statusTip}</div>}

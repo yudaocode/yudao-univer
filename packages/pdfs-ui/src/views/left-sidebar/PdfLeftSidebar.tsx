@@ -20,7 +20,7 @@ import {
   SetPdfAttachmentsCommand,
   UpdatePdfLayerCommand,
 } from '@yudao/univer-pdfs';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { of } from 'rxjs';
 import {
   UiAiLayoutIcon,
@@ -38,7 +38,55 @@ import {
   UiSignatureIcon,
   UiStickyNoteIcon,
 } from '../../icons/pdf-icons';
-import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
+import { SelectActivePdfPageOperation } from '../../operations/pdf-ui.operation';
+import { IPdfsUIFeatureService, isPdfElementTypeAllowed } from '../../services/pdfs-ui-feature.service';
+import { renderSourcePdfPageToCanvas } from '../canvas/pdf-bg-renderer';
+
+const LazyBasePdfThumbnailCanvas: React.FC<{
+  dataUri: string;
+  sourcePageNumber: number;
+  width: number;
+  height: number;
+}> = ({ dataUri, sourcePageNumber, width, height }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined');
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el || visible || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '120px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !visible || !dataUri) return;
+    renderSourcePdfPageToCanvas(canvas, dataUri, sourcePageNumber, width, height).catch(() => {});
+  }, [visible, dataUri, sourcePageNumber, width, height]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        pointerEvents: 'none',
+        display: 'block',
+      }}
+    />
+  );
+};
 
 export const PdfLeftSidebar: React.FC = () => {
   const instanceService = useDependency(IUniverInstanceService);
@@ -51,6 +99,7 @@ export const PdfLeftSidebar: React.FC = () => {
   const [tab, setTab] = useState<'pages' | 'datasets'>('pages');
   const [aiQuickPrompt, setAiQuickPrompt] = useState('240×140mm 顺丰面单/三联出库套打，含 DataMatrix 追溯码与红章');
   const features = useObservable(featureService.features$, featureService.getFeatures());
+  const editorEnabled = useObservable(featureService.editorEnabled$, featureService.isEditorEnabled());
 
   const unit = useObservable(
     () => instanceService.getCurrentTypeOfUnit$<PdfUnitModel>(UniverInstanceType.UNIVER_PDF),
@@ -141,11 +190,11 @@ export const PdfLeftSidebar: React.FC = () => {
     commandService.syncExecuteCommand(ReorderPdfPagesCommand.id, { pageOrder: nextOrder });
   };
 
-  const effectiveTab = features.datasetBinding ? tab : 'pages';
+  const effectiveTab = features.datasetBinding && editorEnabled ? tab : 'pages';
 
   return (
     <div className="univer-pdf-left-sidebar">
-      {features.datasetBinding ? (
+      {features.datasetBinding && editorEnabled ? (
         <div className="univer-pdf-left-tabs">
           <button
             type="button"
@@ -170,449 +219,483 @@ export const PdfLeftSidebar: React.FC = () => {
 
       {effectiveTab === 'pages' && (
         <div className="univer-pdf-thumb-list">
-          <div className="univer-pdf-thumb-toolbar" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            <button
-              type="button"
-              className="univer-pdf-mini-btn is-soft-primary"
-              style={{ width: '100%' }}
-              onClick={() => commandService.syncExecuteCommand(AddPdfPageCommand.id)}
-            >
-              + {localeService.t('pdfs.sidebar.addPage')}
-            </button>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+          {editorEnabled && (
+            <div className="univer-pdf-thumb-toolbar" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               <button
                 type="button"
-                className="univer-pdf-mini-btn"
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.ELLIPSE,
-                  })
-                }
-              >
-                <UiEllipseIcon />
-                <span>椭圆</span>
-              </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.POLYGON,
-                  })
-                }
-              >
-                <UiPolygonIcon />
-                <span>多边形</span>
-              </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.LINE,
-                  })
-                }
-              >
-                <UiArrowLineIcon />
-                <span>箭头线</span>
-              </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.SVG,
-                  })
-                }
-              >
-                + SVG 矢量
-              </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.CHECKBOX,
-                  })
-                }
-              >
-                + 复选框
-              </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.RADIO_GROUP,
-                  })
-                }
-              >
-                + 单选组
-              </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.SELECT,
-                  })
-                }
-              >
-                + 下拉框
-              </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.CIRCLE_MARK,
-                  })
-                }
-              >
-                <UiCircleMarkIcon />
-                <span>圈选标记</span>
-              </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.DATE_TIME,
-                  })
-                }
-              >
-                <UiDateTimeIcon />
-                <span>日期时间</span>
-              </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.SIGNATURE,
-                  })
-                }
-              >
-                <UiSignatureIcon />
-                <span>手写签名</span>
-              </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, gridColumn: 'span 2' }}
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.ANNOTATION,
-                    element: {
-                      name: '高亮/下划线批注',
-                      annotationType: 'highlight',
-                      color: '#facc15',
-                      opacity: 0.38,
-                      status: 'open',
-                    } as any,
-                  })
-                }
-              >
-                <UiHighlightAnnotIcon />
-                <span>+ 高亮/下划线批注</span>
-              </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.ANNOTATION,
-                    element: {
-                      name: '审阅便签',
-                      annotationType: 'stickyNote',
-                      color: '#2C53F1',
-                      comment: '请复核此处条款内容',
-                      status: 'open',
-                    } as any,
-                  })
-                }
-              >
-                <UiStickyNoteIcon />
-                <span>+ 审阅便签</span>
-              </button>
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
-                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                onClick={() =>
-                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
-                    elementType: PdfElementType.REDACTION,
-                    element: {
-                      name: '脱敏涂黑',
-                      fillColor: '#000000',
-                      overlayLabel: '[CONFIDENTIAL]',
-                    } as any,
-                  })
-                }
-              >
-                <UiRedactionIcon />
-                <span>+ 脱敏涂黑</span>
-              </button>
-            </div>
-            <div
-              style={{
-                marginTop: 4,
-                padding: '6px 7px',
-                background: '#F9FAFB',
-                border: '1px solid #E3E5EA',
-                borderRadius: 5,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-              }}
-            >
-              <div
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: 600,
-                  color: '#1B1C1F',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-              >
-                <UiAiLayoutIcon style={{ color: '#4E5565' }} />
-                <span>AI 智能票据套打生成</span>
-              </div>
-              <input
-                type="text"
-                value={aiQuickPrompt}
-                onChange={(e) => setAiQuickPrompt(e.target.value)}
-                placeholder="输入票据尺寸与要素..."
-                style={{
-                  width: '100%',
-                  boxSizing: 'border-box',
-                  fontSize: 10.5,
-                  padding: '3px 5px',
-                  border: '1px solid #D5D8DF',
-                  borderRadius: 4,
-                  color: '#1B1C1F',
-                  background: '#FFFFFF',
-                }}
-              />
-              <button
-                type="button"
-                className="univer-pdf-mini-btn"
+                className="univer-pdf-mini-btn is-soft-primary"
                 style={{ width: '100%' }}
-                onClick={async () => {
-                  const generated = await ioService.generateTemplateByAi(aiQuickPrompt);
-                  commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
-                    unitId: unit.getUnitId(),
-                    snapshot: { ...generated, id: unit.getUnitId() },
-                  });
-                }}
+                onClick={() => commandService.syncExecuteCommand(AddPdfPageCommand.id)}
               >
-                AI 生成套打版面
+                + {localeService.t('pdfs.sidebar.addPage')}
               </button>
-            </div>
-
-            {/* Named PDF Layers (`/OCProperties`) Sub-section */}
-            <div
-              style={{
-                padding: '6px 7px',
-                background: '#F9FAFB',
-                border: '1px solid #E3E5EA',
-                borderRadius: 5,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 10.5, fontWeight: 600, color: '#1B1C1F', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <UiLayersIcon style={{ color: '#4E5565' }} />
-                  <span>图层 (/OCG · {layers.length})</span>
-                </span>
-                <button
-                  type="button"
-                  className="univer-pdf-mini-btn"
-                  style={{ padding: '1px 6px', fontSize: 10 }}
-                  onClick={() =>
-                    commandService.syncExecuteCommand(AddPdfLayerCommand.id, {
-                      unitId: unit.getUnitId(),
-                      layer: { name: `图层 ${layers.length + 1}`, visible: true, locked: false, printable: true },
-                    })
-                  }
-                >
-                  + 图层
-                </button>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                {isPdfElementTypeAllowed(PdfElementType.ELLIPSE, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.ELLIPSE,
+                      })
+                    }
+                  >
+                    <UiEllipseIcon />
+                    <span>椭圆</span>
+                  </button>
+                )}
+                {isPdfElementTypeAllowed(PdfElementType.POLYGON, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.POLYGON,
+                      })
+                    }
+                  >
+                    <UiPolygonIcon />
+                    <span>多边形</span>
+                  </button>
+                )}
+                {isPdfElementTypeAllowed(PdfElementType.LINE, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.LINE,
+                      })
+                    }
+                  >
+                    <UiArrowLineIcon />
+                    <span>箭头线</span>
+                  </button>
+                )}
+                {isPdfElementTypeAllowed(PdfElementType.SVG, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.SVG,
+                      })
+                    }
+                  >
+                    + SVG 矢量
+                  </button>
+                )}
+                {features.form && isPdfElementTypeAllowed(PdfElementType.CHECKBOX, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.CHECKBOX,
+                      })
+                    }
+                  >
+                    + 复选框
+                  </button>
+                )}
+                {features.form && isPdfElementTypeAllowed(PdfElementType.RADIO_GROUP, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.RADIO_GROUP,
+                      })
+                    }
+                  >
+                    + 单选组
+                  </button>
+                )}
+                {features.form && isPdfElementTypeAllowed(PdfElementType.SELECT, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.SELECT,
+                      })
+                    }
+                  >
+                    + 下拉框
+                  </button>
+                )}
+                {isPdfElementTypeAllowed(PdfElementType.CIRCLE_MARK, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.CIRCLE_MARK,
+                      })
+                    }
+                  >
+                    <UiCircleMarkIcon />
+                    <span>圈选标记</span>
+                  </button>
+                )}
+                {isPdfElementTypeAllowed(PdfElementType.DATE_TIME, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.DATE_TIME,
+                      })
+                    }
+                  >
+                    <UiDateTimeIcon />
+                    <span>日期时间</span>
+                  </button>
+                )}
+                {isPdfElementTypeAllowed(PdfElementType.SIGNATURE, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.SIGNATURE,
+                      })
+                    }
+                  >
+                    <UiSignatureIcon />
+                    <span>手写签名</span>
+                  </button>
+                )}
+                {isPdfElementTypeAllowed(PdfElementType.ANNOTATION, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, gridColumn: 'span 2' }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.ANNOTATION,
+                        element: {
+                          name: '高亮/下划线批注',
+                          annotationType: 'highlight',
+                          color: '#facc15',
+                          opacity: 0.38,
+                          status: 'open',
+                        } as any,
+                      })
+                    }
+                  >
+                    <UiHighlightAnnotIcon />
+                    <span>+ 高亮/下划线批注</span>
+                  </button>
+                )}
+                {isPdfElementTypeAllowed(PdfElementType.ANNOTATION, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.ANNOTATION,
+                        element: {
+                          name: '审阅便签',
+                          annotationType: 'stickyNote',
+                          color: '#2C53F1',
+                          comment: '请复核此处条款内容',
+                          status: 'open',
+                        } as any,
+                      })
+                    }
+                  >
+                    <UiStickyNoteIcon />
+                    <span>+ 审阅便签</span>
+                  </button>
+                )}
+                {isPdfElementTypeAllowed(PdfElementType.REDACTION, features) && (
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                        elementType: PdfElementType.REDACTION,
+                        element: {
+                          name: '脱敏涂黑',
+                          fillColor: '#000000',
+                          overlayLabel: '[CONFIDENTIAL]',
+                        } as any,
+                      })
+                    }
+                  >
+                    <UiRedactionIcon />
+                    <span>+ 脱敏涂黑</span>
+                  </button>
+                )}
               </div>
-              {layers.map((layer) => (
+              {features.ai && (
                 <div
-                  key={layer.id}
                   style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 3,
-                    padding: '2px 4px',
-                    background: '#FFFFFF',
+                    marginTop: 4,
+                    padding: '6px 7px',
+                    background: '#F9FAFB',
                     border: '1px solid #E3E5EA',
-                    borderRadius: 4,
-                    fontSize: 10,
-                  }}
-                >
-                  <span
-                    style={{
-                      flex: 1,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      color: layer.visible === false ? '#7D8698' : '#1B1C1F',
-                    }}
-                    title={layer.name}
-                  >
-                    {layer.name}
-                  </span>
-                  <button
-                    type="button"
-                    className={`univer-pdf-mini-btn ${layer.visible !== false ? 'is-soft-primary' : ''}`}
-                    style={{ padding: '1px 4px', fontSize: 9.5 }}
-                    onClick={() =>
-                      commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
-                        unitId: unit.getUnitId(),
-                        layerId: layer.id,
-                        patch: { visible: layer.visible === false },
-                      })
-                    }
-                  >
-                    {layer.visible === false ? '隐' : '显'}
-                  </button>
-                  <button
-                    type="button"
-                    className={`univer-pdf-mini-btn ${layer.locked ? 'is-soft-primary' : ''}`}
-                    style={{ padding: '1px 4px', fontSize: 9.5 }}
-                    onClick={() =>
-                      commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
-                        unitId: unit.getUnitId(),
-                        layerId: layer.id,
-                        patch: { locked: !layer.locked },
-                      })
-                    }
-                  >
-                    {layer.locked ? '已锁' : '锁'}
-                  </button>
-                  <button
-                    type="button"
-                    className="univer-pdf-mini-btn is-danger"
-                    style={{ padding: '1px 4px', fontSize: 9.5 }}
-                    onClick={() =>
-                      commandService.syncExecuteCommand(RemovePdfLayerCommand.id, {
-                        unitId: unit.getUnitId(),
-                        layerId: layer.id,
-                      })
-                    }
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            {/* Embedded File Attachments (`/EmbeddedFiles`) Sub-section */}
-            <div
-              style={{
-                padding: '6px 7px',
-                background: '#F9FAFB',
-                border: '1px solid #E3E5EA',
-                borderRadius: 5,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 10.5, fontWeight: 600, color: '#1B1C1F', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <UiPaperclipIcon style={{ color: '#4E5565' }} />
-                  <span>内嵌附件 ({attachments.length})</span>
-                </span>
-                <button
-                  type="button"
-                  className="univer-pdf-mini-btn"
-                  style={{ padding: '1px 6px', fontSize: 10 }}
-                  onClick={() => {
-                    const input = document.createElement('input');
-                    input.type = 'file';
-                    input.onchange = () => {
-                      const file = input.files?.[0];
-                      if (!file) return;
-                      const reader = new FileReader();
-                      reader.onload = () => {
-                        const dataUri = String(reader.result || '');
-                        const comma = dataUri.indexOf(',');
-                        const b64 = comma >= 0 ? dataUri.slice(comma + 1) : dataUri;
-                        const nextAtts: IPdfAttachment[] = [
-                          ...attachments,
-                          {
-                            id: `att-${generateRandomId(6)}`,
-                            fileName: file.name,
-                            mimeType: file.type || 'application/octet-stream',
-                            dataBase64: b64,
-                          },
-                        ];
-                        commandService.syncExecuteCommand(SetPdfAttachmentsCommand.id, {
-                          unitId: unit.getUnitId(),
-                          attachments: nextAtts,
-                        });
-                      };
-                      reader.readAsDataURL(file);
-                    };
-                    input.click();
-                  }}
-                >
-                  + 附件
-                </button>
-              </div>
-              {attachments.map((att) => (
-                <div
-                  key={att.id}
-                  style={{
+                    borderRadius: 5,
                     display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
+                    flexDirection: 'column',
                     gap: 4,
-                    padding: '2px 5px',
-                    background: '#FFFFFF',
-                    border: '1px solid #E3E5EA',
-                    borderRadius: 4,
-                    fontSize: 10,
                   }}
                 >
-                  <span
-                    style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#31363F' }}
-                    title={att.fileName}
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      color: '#1B1C1F',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
+                    }}
                   >
-                    {att.fileName}
-                  </span>
+                    <UiAiLayoutIcon style={{ color: '#4E5565' }} />
+                    <span>AI 智能票据套打生成</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={aiQuickPrompt}
+                    onChange={(e) => setAiQuickPrompt(e.target.value)}
+                    placeholder="输入票据尺寸与要素..."
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      fontSize: 10.5,
+                      padding: '3px 5px',
+                      border: '1px solid #D5D8DF',
+                      borderRadius: 4,
+                      color: '#1B1C1F',
+                      background: '#FFFFFF',
+                    }}
+                  />
                   <button
                     type="button"
-                    className="univer-pdf-mini-btn is-danger"
-                    style={{ padding: '1px 4px', fontSize: 9.5 }}
-                    onClick={() =>
-                      commandService.syncExecuteCommand(SetPdfAttachmentsCommand.id, {
+                    className="univer-pdf-mini-btn"
+                    style={{ width: '100%' }}
+                    onClick={async () => {
+                      const generated = await ioService.generateTemplateByAi(aiQuickPrompt);
+                      commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
                         unitId: unit.getUnitId(),
-                        attachments: attachments.filter((a) => a.id !== att.id),
-                      })
-                    }
+                        snapshot: { ...generated, id: unit.getUnitId() },
+                      });
+                    }}
                   >
-                    ×
+                    AI 生成套打版面
                   </button>
                 </div>
-              ))}
+              )}
+
+              {/* Named PDF Layers (`/OCProperties`) Sub-section */}
+              {features.layers && (
+                <div
+                  style={{
+                    padding: '6px 7px',
+                    background: '#F9FAFB',
+                    border: '1px solid #E3E5EA',
+                    borderRadius: 5,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 600, color: '#1B1C1F', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <UiLayersIcon style={{ color: '#4E5565' }} />
+                      <span>图层 (/OCG · {layers.length})</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="univer-pdf-mini-btn"
+                      style={{ padding: '1px 6px', fontSize: 10 }}
+                      onClick={() =>
+                        commandService.syncExecuteCommand(AddPdfLayerCommand.id, {
+                          unitId: unit.getUnitId(),
+                          layer: { name: `图层 ${layers.length + 1}`, visible: true, locked: false, printable: true },
+                        })
+                      }
+                    >
+                      + 图层
+                    </button>
+                  </div>
+                  {layers.map((layer) => (
+                    <div
+                      key={layer.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 3,
+                        padding: '2px 4px',
+                        background: '#FFFFFF',
+                        border: '1px solid #E3E5EA',
+                        borderRadius: 4,
+                        fontSize: 10,
+                      }}
+                    >
+                      <span
+                        style={{
+                          flex: 1,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          color: layer.visible === false ? '#7D8698' : '#1B1C1F',
+                        }}
+                        title={layer.name}
+                      >
+                        {layer.name}
+                      </span>
+                      <button
+                        type="button"
+                        className={`univer-pdf-mini-btn ${layer.visible !== false ? 'is-soft-primary' : ''}`}
+                        style={{ padding: '1px 4px', fontSize: 9.5 }}
+                        onClick={() =>
+                          commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
+                            unitId: unit.getUnitId(),
+                            layerId: layer.id,
+                            patch: { visible: layer.visible === false },
+                          })
+                        }
+                      >
+                        {layer.visible === false ? '隐' : '显'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`univer-pdf-mini-btn ${layer.locked ? 'is-soft-primary' : ''}`}
+                        style={{ padding: '1px 4px', fontSize: 9.5 }}
+                        onClick={() =>
+                          commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
+                            unitId: unit.getUnitId(),
+                            layerId: layer.id,
+                            patch: { locked: !layer.locked },
+                          })
+                        }
+                      >
+                        {layer.locked ? '已锁' : '锁'}
+                      </button>
+                      <button
+                        type="button"
+                        className="univer-pdf-mini-btn is-danger"
+                        style={{ padding: '1px 4px', fontSize: 9.5 }}
+                        onClick={() =>
+                          commandService.syncExecuteCommand(RemovePdfLayerCommand.id, {
+                            unitId: unit.getUnitId(),
+                            layerId: layer.id,
+                          })
+                        }
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Embedded File Attachments (`/EmbeddedFiles`) Sub-section */}
+              {features.attachments && (
+                <div
+                  style={{
+                    padding: '6px 7px',
+                    background: '#F9FAFB',
+                    border: '1px solid #E3E5EA',
+                    borderRadius: 5,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 600, color: '#1B1C1F', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <UiPaperclipIcon style={{ color: '#4E5565' }} />
+                      <span>内嵌附件 ({attachments.length})</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="univer-pdf-mini-btn"
+                      style={{ padding: '1px 6px', fontSize: 10 }}
+                      onClick={() => {
+                        const input = document.createElement('input');
+                        input.type = 'file';
+                        input.onchange = () => {
+                          const file = input.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            const dataUri = String(reader.result || '');
+                            const comma = dataUri.indexOf(',');
+                            const b64 = comma >= 0 ? dataUri.slice(comma + 1) : dataUri;
+                            const nextAtts: IPdfAttachment[] = [
+                              ...attachments,
+                              {
+                                id: `att-${generateRandomId(6)}`,
+                                fileName: file.name,
+                                mimeType: file.type || 'application/octet-stream',
+                                dataBase64: b64,
+                              },
+                            ];
+                            commandService.syncExecuteCommand(SetPdfAttachmentsCommand.id, {
+                              unitId: unit.getUnitId(),
+                              attachments: nextAtts,
+                            });
+                          };
+                          reader.readAsDataURL(file);
+                        };
+                        input.click();
+                      }}
+                    >
+                      + 附件
+                    </button>
+                  </div>
+                  {attachments.map((att) => (
+                    <div
+                      key={att.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 4,
+                        padding: '2px 5px',
+                        background: '#FFFFFF',
+                        border: '1px solid #E3E5EA',
+                        borderRadius: 4,
+                        fontSize: 10,
+                      }}
+                    >
+                      <span
+                        style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#31363F' }}
+                        title={att.fileName}
+                      >
+                        {att.fileName}
+                      </span>
+                      <button
+                        type="button"
+                        className="univer-pdf-mini-btn is-danger"
+                        style={{ padding: '1px 4px', fontSize: 9.5 }}
+                        onClick={() =>
+                          commandService.syncExecuteCommand(SetPdfAttachmentsCommand.id, {
+                            unitId: unit.getUnitId(),
+                            attachments: attachments.filter((a) => a.id !== att.id),
+                          })
+                        }
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          </div>
+          )}
 
           {pageOrder.map((pid, idx) => {
             const p = currentSnapshot.document.pages[pid];
@@ -628,51 +711,55 @@ export const PdfLeftSidebar: React.FC = () => {
               <div
                 key={pid}
                 className={`univer-pdf-thumb-card ${isActive ? 'is-active' : ''}`}
-                onClick={() => selectionService.setActivePage(pid)}
+                onClick={() => commandService.executeCommand(SelectActivePdfPageOperation.id, { pageId: pid })}
               >
                 <div className="univer-pdf-thumb-header">
                   <span className="univer-pdf-thumb-index">
                     {idx + 1}. {p.title || `Page ${idx + 1}`}
                     {p.rotation ? ` (${p.rotation}°)` : ''}
                   </span>
-                  <div className="univer-pdf-thumb-actions" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      title="顺时针旋转 90°"
-                      onClick={() => {
-                        const nextRot = ((((p.rotation ?? 0) + 90) % 360) as PdfPageRotation);
-                        commandService.syncExecuteCommand(RotatePdfPageCommand.id, {
-                          pageId: pid,
-                          rotation: nextRot,
-                        });
-                      }}
-                    >
-                      <UiRotateIcon />
-                    </button>
-                    {idx > 0 && (
-                      <button type="button" title="上移页面" onClick={() => movePage(idx, -1)}>
-                        <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.6">
-                          <path d="M6 9.5V2.5M3 5.5L6 2.5L9 5.5" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      </button>
-                    )}
-                    {idx < pageOrder.length - 1 && (
-                      <button type="button" title="下移页面" onClick={() => movePage(idx, 1)}>
-                        <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.6">
-                          <path d="M6 2.5V9.5M3 6.5L6 9.5L9 6.5" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      </button>
-                    )}
-                    {pageOrder.length > 1 && (
-                      <button
-                        type="button"
-                        title="删除页"
-                        onClick={() => commandService.syncExecuteCommand(RemovePdfPageCommand.id, { pageId: pid })}
-                      >
-                        ×
-                      </button>
-                    )}
-                  </div>
+                  {editorEnabled && (
+                    <div className="univer-pdf-thumb-actions" onClick={(e) => e.stopPropagation()}>
+                      {features.pageRotate && (
+                        <button
+                          type="button"
+                          title="顺时针旋转 90°"
+                          onClick={() => {
+                            const nextRot = ((((p.rotation ?? 0) + 90) % 360) as PdfPageRotation);
+                            commandService.syncExecuteCommand(RotatePdfPageCommand.id, {
+                              pageId: pid,
+                              rotation: nextRot,
+                            });
+                          }}
+                        >
+                          <UiRotateIcon />
+                        </button>
+                      )}
+                      {idx > 0 && (
+                        <button type="button" title="上移页面" onClick={() => movePage(idx, -1)}>
+                          <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.6">
+                            <path d="M6 9.5V2.5M3 5.5L6 2.5L9 5.5" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        </button>
+                      )}
+                      {idx < pageOrder.length - 1 && (
+                        <button type="button" title="下移页面" onClick={() => movePage(idx, 1)}>
+                          <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.6">
+                            <path d="M6 2.5V9.5M3 6.5L6 9.5L9 6.5" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        </button>
+                      )}
+                      {pageOrder.length > 1 && (
+                        <button
+                          type="button"
+                          title="删除页"
+                          onClick={() => commandService.syncExecuteCommand(RemovePdfPageCommand.id, { pageId: pid })}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div
@@ -684,6 +771,14 @@ export const PdfLeftSidebar: React.FC = () => {
                     transform: p.rotation ? `rotate(${p.rotation}deg)` : undefined,
                   }}
                 >
+                  {currentSnapshot.sourceDocumentRef?.dataUri && (
+                    <LazyBasePdfThumbnailCanvas
+                      dataUri={currentSnapshot.sourceDocumentRef.dataUri}
+                      sourcePageNumber={p.sourcePageNumber ?? idx + 1}
+                      width={thumbWidth}
+                      height={thumbHeight}
+                    />
+                  )}
                   {pageEls.map((el) => {
                     if (el.hidden || (el.layerId && hiddenLayerSet.has(el.layerId))) return null;
                     return (
