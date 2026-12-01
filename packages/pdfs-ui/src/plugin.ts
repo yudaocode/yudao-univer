@@ -1,7 +1,9 @@
-import { DependentOn, Inject, Injector, Plugin, UniverInstanceType } from '@univerjs/core';
+import { DependentOn, Inject, Injector, LocaleService, LocaleType, Plugin, UniverInstanceType } from '@univerjs/core';
 import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { IPdfIoService, UniverPdfsPlugin } from '@yudao/univer-pdfs';
 import { type IUniverPdfsUIConfig, PdfsUIController } from './controllers/pdfs-ui.controller';
+import enUS from './locale/en-US';
+import zhCN from './locale/zh-CN';
 import { IPdfsUIFeatureService, PdfsUIFeatureService } from './services/pdfs-ui-feature.service';
 import { configurePdfjsAssets } from './views/canvas/pdf-bg-renderer';
 
@@ -21,6 +23,12 @@ export class UniverPdfsUIPlugin extends Plugin {
   }
 
   override onStarting(): void {
+    if (this._injector.has(LocaleService)) {
+      this._injector.get(LocaleService).load({
+        [LocaleType.ZH_CN]: zhCN,
+        [LocaleType.EN_US]: enUS,
+      });
+    }
     const coreAssets = this._injector.has(IPdfIoService)
       ? this._injector.get(IPdfIoService).getPdfjsAssets()
       : undefined;

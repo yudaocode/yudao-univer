@@ -47,6 +47,8 @@ export {
   inspectSourcePdfPages,
   renderSourcePdfPageToCanvas,
 } from './views/canvas/pdf-bg-renderer';
+export { default as PdfsUIEnUS } from './locale/en-US';
+export { default as PdfsUIZhCN, type IPdfsUILocale } from './locale/zh-CN';
 export { PdfCanvasView } from './views/canvas/PdfCanvasView';
 export { PdfStatusBar } from './views/footer/PdfStatusBar';
 export { PdfInspectorPanel, PdfInspectorPanel as PdfInspectorSidebar } from './views/inspector/PdfInspectorPanel';
