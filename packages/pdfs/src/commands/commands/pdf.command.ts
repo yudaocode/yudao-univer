@@ -99,11 +99,13 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         bindingField: partial?.bindingField,
         fieldKey: partial?.fieldKey,
         required: partial?.required,
+        ...((partial as any)?.overflow ? { overflow: (partial as any).overflow } : {}),
         autoFitFontSize: (partial as any)?.autoFitFontSize,
         minFontSize: (partial as any)?.minFontSize,
         ...((partial as any)?.richSpans ? { richSpans: (partial as any).richSpans } : {}),
         ...((partial as any)?.columns ? { columns: (partial as any).columns } : {}),
         ...((partial as any)?.columnGapPt !== undefined ? { columnGapPt: (partial as any).columnGapPt } : {}),
+        ...((partial as any)?.variables ? { variables: (partial as any).variables } : {}),
         ...((partial as any)?.requiredVariables ? { requiredVariables: (partial as any).requiredVariables } : {}),
         transform: baseTransform,
         style: {
@@ -311,6 +313,60 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
           height: partial?.transform?.height ?? 24,
         },
       };
+    case PdfElementType.CIRCLE_MARK: {
+      const checkedVal =
+        typeof (partial as any)?.checked === 'boolean'
+          ? (partial as any).checked
+          : (partial as any)?.content !== undefined
+            ? (partial as any).content === 'true'
+            : true;
+      return {
+        id,
+        type: PdfElementType.CIRCLE_MARK,
+        name: partial?.name ?? '圈选标记',
+        fieldKey: partial?.fieldKey ?? `circle_${generateRandomId(3)}`,
+        bindingField: partial?.bindingField,
+        checked: checkedVal,
+        content: checkedVal ? 'true' : 'false',
+        strokeColor: (partial as any)?.strokeColor ?? '#1B1C1F',
+        strokeWidthMm: (partial as any)?.strokeWidthMm ?? 0.6,
+        transform: {
+          ...baseTransform,
+          width: partial?.transform?.width ?? 36,
+          height: partial?.transform?.height ?? 22,
+        },
+      };
+    }
+    case PdfElementType.DATE_TIME: {
+      const dateKind = (partial as any)?.dateKind ?? 'date';
+      const defaultFmt =
+        dateKind === 'date' ? 'YYYY/MM/DD' : dateKind === 'time' ? 'HH:mm' : 'YYYY/MM/DD HH:mm';
+      const defaultVal =
+        dateKind === 'date' ? '2026-12-01' : dateKind === 'time' ? '14:30' : '2026-12-01T14:30';
+      return {
+        id,
+        type: PdfElementType.DATE_TIME,
+        name: partial?.name ?? '日期时间',
+        fieldKey: partial?.fieldKey ?? `date_${generateRandomId(3)}`,
+        bindingField: partial?.bindingField,
+        dateKind,
+        format: (partial as any)?.format ?? defaultFmt,
+        value: (partial as any)?.value ?? defaultVal,
+        fontSize: (partial as any)?.fontSize ?? 11,
+        color: (partial as any)?.color ?? '#1B1C1F',
+        ...((partial as any)?.backgroundColor ? { backgroundColor: (partial as any).backgroundColor } : {}),
+        align: (partial as any)?.align ?? 'left',
+        ...((partial as any)?.characterSpacing !== undefined
+          ? { characterSpacing: (partial as any).characterSpacing }
+          : {}),
+        ...((partial as any)?.locale ? { locale: (partial as any).locale } : {}),
+        transform: {
+          ...baseTransform,
+          width: partial?.transform?.width ?? 120,
+          height: partial?.transform?.height ?? 24,
+        },
+      };
+    }
     case PdfElementType.RADIO_GROUP:
       return {
         id,

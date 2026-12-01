@@ -9,24 +9,24 @@ import {
   type IPdfUnitData,
   mmToPt,
   type PdfBarcodeFormat,
+  type PdfDateTimeKind,
   PdfElementType,
+  type PdfTextOverflowMode,
   ptToMm,
   resolvePolygonNormalizedPoints,
 } from '../types/pdf-data';
+import {
+  getDefaultDateTimeFormat,
+  isCircleMarkChecked,
+  mayBeJson,
+  parseSafeKeyValueRecord,
+  visitTemplateVariables,
+} from '../utils/pdf-schema-enhancements';
 
 function extractVariablesFromTemplateText(text: string): string[] {
   const vars = new Set<string>();
-  const dollarOrHashRe = /(?:\$|#)\{\s*([a-zA-Z_][\w.]*)\s*\}/g;
-  let m: RegExpExecArray | null;
-  while ((m = dollarOrHashRe.exec(text)) !== null) {
-    vars.add(m[1]);
-  }
-  const singleBraceRe = /(?<!\{|\$|#)\{\s*([a-zA-Z_][\w.]*)\s*\}(?!\})/g;
-  while ((m = singleBraceRe.exec(text)) !== null) {
-    const token = m[1];
-    if (token !== 'page' && token !== 'totalPages') {
-      vars.add(token);
-    }
+  for (const match of visitTemplateVariables(text)) {
+    vars.add(match.name);
   }
   return Array.from(vars);
 }
@@ -128,27 +128,45 @@ export function toPdfmeTemplate(unitData: IPdfUnitData): IPdfmeTemplate {
       };
 
       if (el.type === PdfElementType.TEXT) {
-        const srcDateType = el.metadata?.pdfmeSourceType;
-        if (srcDateType === 'dateTime' || srcDateType === 'date' || srcDateType === 'time') {
-          base.type = srcDateType;
+        const srcType = el.metadata?.pdfmeSourceType;
+        if (srcType === 'dateTime' || srcType === 'date' || srcType === 'time') {
+          base.type = srcType;
           base.content = el.content;
           base.format =
             typeof el.metadata?.dateFormat === 'string'
               ? el.metadata.dateFormat
-              : srcDateType === 'date'
+              : srcType === 'date'
                 ? 'yyyy/MM/dd'
-                : srcDateType === 'time'
+                : srcType === 'time'
                   ? 'HH:mm'
                   : 'yyyy/MM/dd HH:mm';
-        } else if ((el.richSpans && el.richSpans.length > 0) || (el.requiredVariables && el.requiredVariables.length > 0)) {
+          if (typeof el.metadata?.locale === 'string') {
+            base.locale = el.metadata.locale;
+          }
+        } else if (
+          srcType === 'multiVariableText' ||
+          (el.richSpans && el.richSpans.length > 0) ||
+          (el.variables && el.variables.length > 0) ||
+          (el.requiredVariables && el.requiredVariables.length > 0)
+        ) {
           base.type = 'multiVariableText';
           const joinedText = el.richSpans?.length ? el.richSpans.map((s) => s.text).join('') : el.content;
-          const vars = el.requiredVariables?.length
-            ? [...el.requiredVariables]
-            : extractVariablesFromTemplateText(joinedText);
+          const vars = el.variables?.length
+            ? [...el.variables]
+            : el.requiredVariables?.length
+              ? [...el.requiredVariables]
+              : extractVariablesFromTemplateText(joinedText);
           base.text = joinedText;
           base.variables = vars;
-          base.content = JSON.stringify(Object.fromEntries(vars.map((v) => [v, ''])));
+          const sampleData = unitData.metadata?.sampleData ?? {};
+          base.content =
+            typeof el.metadata?.multiVariableContentJson === 'string'
+              ? el.metadata.multiVariableContentJson
+              : JSON.stringify(
+                  Object.fromEntries(
+                    vars.map((v) => [v, sampleData[v] !== undefined && sampleData[v] !== null ? String(sampleData[v]) : ''])
+                  )
+                );
           if (el.richSpans?.length) {
             base.richSpans = el.richSpans;
           }
@@ -162,17 +180,45 @@ export function toPdfmeTemplate(unitData: IPdfUnitData): IPdfmeTemplate {
         base.alignment = el.style?.textAlign ?? 'left';
         base.verticalAlignment = el.style?.verticalAlign ?? 'middle';
         base.lineHeight = el.style?.lineHeight ?? 1.4;
+        if (el.overflow) {
+          base.overflow = el.overflow;
+        }
         if (el.columns && el.columns > 1) {
           base.columns = el.columns;
           base.columnGapPt = el.columnGapPt ?? 12;
         }
-        if (el.autoFitFontSize) {
+        if (el.autoFitFontSize || el.overflow === 'shrink') {
           base.dynamicFontSize = {
             min: el.minFontSize ?? 6,
             max: el.style?.fontSize ?? 12,
             fit: 'vertical',
           };
         }
+      } else if (el.type === PdfElementType.DATE_TIME) {
+        base.type = el.dateKind;
+        base.content = el.value ?? '';
+        base.format = el.format || getDefaultDateTimeFormat(el.dateKind);
+        if (el.locale) {
+          base.locale = el.locale;
+        }
+        if (el.characterSpacing !== undefined) {
+          base.characterSpacing = el.characterSpacing;
+        }
+        base.fontSize = el.fontSize ?? el.style?.fontSize ?? 11;
+        base.fontColor = el.color ?? el.style?.color ?? '#1B1C1F';
+        base.backgroundColor = el.backgroundColor ?? el.style?.backgroundColor ?? '';
+        base.alignment = el.align ?? el.style?.textAlign ?? 'left';
+        base.verticalAlignment = el.style?.verticalAlign ?? 'middle';
+        base.lineHeight = el.style?.lineHeight ?? 1.4;
+      } else if (el.type === PdfElementType.CIRCLE_MARK) {
+        const checked = isCircleMarkChecked(el);
+        base.type = 'circleMark';
+        base.content = checked ? 'true' : 'false';
+        base.checked = checked;
+        base.strokeColor = el.strokeColor ?? '#1B1C1F';
+        base.color = el.strokeColor ?? '#1B1C1F';
+        base.strokeWidthMm = el.strokeWidthMm ?? 0.6;
+        base.borderWidth = el.strokeWidthMm ?? 0.6;
       } else if (el.type === PdfElementType.SVG) {
         base.type = 'svg';
         base.content = el.svgContent;
@@ -189,8 +235,12 @@ export function toPdfmeTemplate(unitData: IPdfUnitData): IPdfmeTemplate {
         base.content = el.value;
         base.options = el.options;
       } else if (el.type === PdfElementType.SIGNATURE) {
-        base.type = 'text';
-        base.content = el.signerName ? `Signed: ${el.signerName}` : (el.label ?? 'Signature');
+        base.type = 'signature';
+        base.content = el.signatureDataUri ?? '';
+        if (el.label !== undefined) base.label = el.label;
+        if (el.signerName !== undefined) base.signerName = el.signerName;
+        if (el.signedAt !== undefined) base.signedAt = el.signedAt;
+        if (el.reason !== undefined) base.reason = el.reason;
         base.fontSize = el.style?.fontSize ?? 10;
       } else if (el.type === PdfElementType.LIST) {
         // Graceful fallback for pdfme (which lacks a native list plugin)
@@ -219,20 +269,39 @@ export function toPdfmeTemplate(unitData: IPdfUnitData): IPdfmeTemplate {
         base.backgroundColor = el.backgroundColor ?? '#ffffff';
         base.fontColor = el.foregroundColor ?? '#111827';
       } else if (el.type === PdfElementType.BARCODE) {
-        const fmt = el.barcodeFormat ?? 'CODE128';
-        const pdfmeBarcodeTypeMap: Record<PdfBarcodeFormat, string> = {
-          CODE128: 'code128',
-          CODE39: 'code39',
-          EAN13: 'ean13',
-          EAN8: 'ean8',
-          UPC: 'upca',
-          ITF14: 'itf14',
-          GS1_128: 'gs1code128',
-          DATAMATRIX: 'datamatrix',
-          PDF417: 'pdf417',
+        const rawFmt = (el.barcodeFormat ?? 'CODE128').toLowerCase().replace(/[\s_-]+/g, '');
+        const pdfmeBarcodeTypeMap: Record<string, string> = {
+          code128: 'code128',
+          code39: 'code39',
+          ean13: 'ean13',
+          ean8: 'ean8',
+          upc: 'upca',
+          upca: 'upca',
+          upce: 'upce',
+          itf14: 'itf14',
+          itf: 'itf14',
+          nw7: 'nw7',
+          codabar: 'nw7',
+          japanpost: 'japanpost',
+          gs1128: 'gs1code128',
+          gs1code128: 'gs1code128',
+          datamatrix: 'datamatrix',
+          gs1datamatrix: 'gs1datamatrix',
+          pdf417: 'pdf417',
+          qrcode: 'qrcode',
         };
-        base.type = pdfmeBarcodeTypeMap[fmt] ?? fmt.toLowerCase();
+        base.type = pdfmeBarcodeTypeMap[rawFmt] ?? rawFmt;
         base.content = el.content;
+        if (el.foregroundColor) {
+          base.barColor = el.foregroundColor;
+          base.fontColor = el.foregroundColor;
+        }
+        if (el.backgroundColor) {
+          base.backgroundColor = el.backgroundColor;
+        }
+        if (el.displayValue !== undefined) {
+          base.includetext = el.displayValue;
+        }
       } else if (el.type === PdfElementType.TABLE) {
         base.type = 'table';
         const totalRatio = el.columns.reduce((sum, c) => sum + (c.widthRatio || 1), 0) || 1;
@@ -405,6 +474,15 @@ export function fromPdfmeTemplate(
           transform,
         };
       } else if (
+        t === 'nw7' ||
+        t === 'codabar' ||
+        t === 'nw-7' ||
+        t === 'japanpost' ||
+        t === 'japan-post' ||
+        t === 'japan_post' ||
+        t === 'gs1datamatrix' ||
+        t === 'gs1_datamatrix' ||
+        t === 'gs1-datamatrix' ||
         t === 'gs1code128' ||
         t === 'gs1-128' ||
         t === 'gs1_128' ||
@@ -424,17 +502,26 @@ export function fromPdfmeTemplate(
           ean13: 'EAN13',
           ean8: 'EAN8',
           upca: 'UPC',
-          upce: 'UPC',
+          upce: 'upce',
           upc: 'UPC',
           itf14: 'ITF14',
           code39: 'CODE39',
           code128: 'CODE128',
+          nw7: 'nw7',
+          'nw-7': 'nw7',
+          codabar: 'nw7',
+          japanpost: 'japanpost',
+          'japan-post': 'japanpost',
+          japan_post: 'japanpost',
           gs1code128: 'GS1_128',
           'gs1-128': 'GS1_128',
           gs1_128: 'GS1_128',
           datamatrix: 'DATAMATRIX',
           'data-matrix': 'DATAMATRIX',
           data_matrix: 'DATAMATRIX',
+          gs1datamatrix: 'gs1datamatrix',
+          gs1_datamatrix: 'gs1datamatrix',
+          'gs1-datamatrix': 'gs1datamatrix',
           pdf417: 'PDF417',
           'pdf-417': 'PDF417',
           pdf_417: 'PDF417',
@@ -446,7 +533,69 @@ export function fromPdfmeTemplate(
           bindingField: item.name,
           content: item.content || '1234567890',
           barcodeFormat: fmtMap[t] ?? 'CODE128',
-          displayValue: true,
+          displayValue: typeof item.includetext === 'boolean' ? item.includetext : true,
+          ...(typeof item.barColor === 'string'
+            ? { foregroundColor: item.barColor }
+            : typeof item.fontColor === 'string'
+              ? { foregroundColor: item.fontColor }
+              : {}),
+          ...(typeof item.backgroundColor === 'string' && item.backgroundColor
+            ? { backgroundColor: item.backgroundColor }
+            : {}),
+          opacity: item.opacity ?? 1,
+          transform,
+        };
+      } else if (t === 'circlemark' || t === 'circle_mark' || t === 'circle-mark') {
+        const checked =
+          typeof item.checked === 'boolean'
+            ? item.checked
+            : item.content === 'true' || item.content === '1';
+        const swMm =
+          typeof item.strokeWidthMm === 'number'
+            ? item.strokeWidthMm
+            : typeof item.borderWidth === 'number'
+              ? item.borderWidth
+              : 0.6;
+        element = {
+          id,
+          type: PdfElementType.CIRCLE_MARK,
+          name: item.name,
+          fieldKey: item.name,
+          bindingField: item.name,
+          checked,
+          content: checked ? 'true' : 'false',
+          strokeColor: (item.strokeColor as string) ?? (item.color as string) ?? '#1B1C1F',
+          strokeWidthMm: swMm,
+          opacity: item.opacity ?? 1,
+          transform,
+        };
+      } else if (t === 'signature') {
+        const rawSigContent = typeof item.content === 'string' ? item.content : '';
+        const isDataUri = rawSigContent.startsWith('data:image/');
+        element = {
+          id,
+          type: PdfElementType.SIGNATURE,
+          name: item.name,
+          fieldKey: item.name,
+          formFieldName: item.name,
+          bindingField: item.name,
+          label: typeof item.label === 'string' ? item.label : 'Authorized Signature',
+          ...(typeof item.signerName === 'string'
+            ? { signerName: item.signerName }
+            : !isDataUri && rawSigContent
+              ? { signerName: rawSigContent }
+              : {}),
+          ...(typeof item.signedAt === 'string' ? { signedAt: item.signedAt } : {}),
+          ...(typeof item.reason === 'string' ? { reason: item.reason } : {}),
+          ...(isDataUri
+            ? { signatureDataUri: rawSigContent }
+            : typeof item.signatureDataUri === 'string'
+              ? { signatureDataUri: item.signatureDataUri }
+              : {}),
+          opacity: item.opacity ?? 1,
+          style: {
+            fontSize: item.fontSize ?? 10,
+          },
           transform,
         };
       } else if (
@@ -597,19 +746,22 @@ export function fromPdfmeTemplate(
       } else if (t === 'multivariabletext') {
         const dynFs = item.dynamicFontSize as { min?: number; max?: number } | undefined;
         const rawText = typeof item.text === 'string' ? item.text : (item.content ?? item.name ?? '');
-        if (typeof item.text === 'string' && typeof item.content === 'string') {
-          try {
-            const parsedDefaults = JSON.parse(item.content);
-            if (parsedDefaults && typeof parsedDefaults === 'object' && !Array.isArray(parsedDefaults)) {
-              Object.assign(importedSampleData, parsedDefaults);
-            }
-          } catch {
-            // Non-JSON content string
+        if (typeof item.text === 'string' && mayBeJson(item.content)) {
+          const safeDefaults = parseSafeKeyValueRecord(item.content);
+          for (const k of Object.keys(safeDefaults)) {
+            importedSampleData[k] = safeDefaults[k];
           }
         }
         const vars = Array.isArray(item.variables)
           ? item.variables.map(String)
           : extractVariablesFromTemplateText(rawText);
+        const rawOverflow = item.overflow;
+        const overflow: PdfTextOverflowMode | undefined =
+          rawOverflow === 'expand' || rawOverflow === 'shrink' || rawOverflow === 'clip'
+            ? rawOverflow
+            : dynFs
+              ? 'shrink'
+              : undefined;
         element = {
           id,
           type: PdfElementType.TEXT,
@@ -617,11 +769,20 @@ export function fromPdfmeTemplate(
           fieldKey: item.name,
           bindingField: item.name,
           content: rawText,
+          variables: vars,
           requiredVariables: vars,
+          ...(overflow ? { overflow } : {}),
           ...(Array.isArray(item.richSpans) ? { richSpans: item.richSpans as IPdfRichTextSpan[] } : {}),
           ...(typeof item.columns === 'number' ? { columns: item.columns } : {}),
           ...(typeof item.columnGapPt === 'number' ? { columnGapPt: item.columnGapPt } : {}),
-          ...(dynFs ? { autoFitFontSize: true, minFontSize: dynFs.min ?? 6 } : {}),
+          ...(dynFs || overflow === 'shrink' ? { autoFitFontSize: true, minFontSize: dynFs?.min ?? 6 } : {}),
+          opacity: item.opacity ?? 1,
+          metadata: {
+            pdfmeSourceType: 'multiVariableText',
+            ...(typeof item.text === 'string' && typeof item.content === 'string'
+              ? { multiVariableContentJson: item.content }
+              : {}),
+          },
           style: {
             fontSize: dynFs?.max ?? item.fontSize ?? 12,
             color: item.fontColor ?? '#1f2329',
@@ -634,23 +795,27 @@ export function fromPdfmeTemplate(
           transform,
         };
       } else if (t === 'datetime' || t === 'date' || t === 'time') {
-        const canonicalDateType = t === 'datetime' ? 'dateTime' : t;
-        const defaultDateFmt =
-          t === 'date' ? 'yyyy/MM/dd' : t === 'time' ? 'HH:mm' : 'yyyy/MM/dd HH:mm';
+        const dateKind: PdfDateTimeKind = t === 'date' ? 'date' : t === 'time' ? 'time' : 'dateTime';
+        const defaultDateFmt = getDefaultDateTimeFormat(dateKind);
         element = {
           id,
-          type: PdfElementType.TEXT,
+          type: PdfElementType.DATE_TIME,
           name: item.name,
           fieldKey: item.name,
           bindingField: item.name,
-          content: item.content ?? '',
-          metadata: {
-            pdfmeSourceType: canonicalDateType,
-            dateFormat: typeof item.format === 'string' ? item.format : defaultDateFmt,
-          },
+          dateKind,
+          format: typeof item.format === 'string' ? item.format : defaultDateFmt,
+          value: item.content ?? '',
+          fontSize: item.fontSize ?? 11,
+          color: item.fontColor ?? '#1B1C1F',
+          backgroundColor: item.backgroundColor || undefined,
+          align: item.alignment ?? 'left',
+          ...(typeof item.characterSpacing === 'number' ? { characterSpacing: item.characterSpacing } : {}),
+          ...(typeof item.locale === 'string' ? { locale: item.locale } : {}),
+          opacity: item.opacity ?? 1,
           style: {
             fontSize: item.fontSize ?? 11,
-            color: item.fontColor ?? '#1f2329',
+            color: item.fontColor ?? '#1B1C1F',
             backgroundColor: item.backgroundColor || undefined,
             textAlign: item.alignment ?? 'left',
             verticalAlign: item.verticalAlignment ?? 'middle',
@@ -661,6 +826,13 @@ export function fromPdfmeTemplate(
         };
       } else {
         const dynFs = item.dynamicFontSize as { min?: number; max?: number } | undefined;
+        const rawOverflow = item.overflow;
+        const overflow: PdfTextOverflowMode | undefined =
+          rawOverflow === 'expand' || rawOverflow === 'shrink' || rawOverflow === 'clip'
+            ? rawOverflow
+            : dynFs
+              ? 'shrink'
+              : undefined;
         element = {
           id,
           type: PdfElementType.TEXT,
@@ -668,9 +840,11 @@ export function fromPdfmeTemplate(
           fieldKey: item.name,
           bindingField: item.name,
           content: item.content ?? item.name ?? '',
+          ...(overflow ? { overflow } : {}),
           ...(typeof item.columns === 'number' ? { columns: item.columns } : {}),
           ...(typeof item.columnGapPt === 'number' ? { columnGapPt: item.columnGapPt } : {}),
-          ...(dynFs ? { autoFitFontSize: true, minFontSize: dynFs.min ?? 6 } : {}),
+          ...(dynFs || overflow === 'shrink' ? { autoFitFontSize: true, minFontSize: dynFs?.min ?? 6 } : {}),
+          opacity: item.opacity ?? 1,
           style: {
             fontSize: dynFs?.max ?? item.fontSize ?? 12,
             color: item.fontColor ?? '#1f2329',
@@ -714,3 +888,6 @@ export function fromPdfmeTemplate(
       : {}),
   });
 }
+
+export const exportToPdfmeTemplate = toPdfmeTemplate;
+export const importFromPdfmeTemplate = fromPdfmeTemplate;

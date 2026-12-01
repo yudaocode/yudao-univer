@@ -1,4 +1,5 @@
 import { type IPdfUnitData, PdfElementType } from '../types/pdf-data';
+import { formatPdfDateTimeValue } from '../utils/pdf-schema-enhancements';
 import { resolveTemplateString } from './pdf-exporter';
 
 export interface ITrueTypeFontInspection {
@@ -172,6 +173,12 @@ export function collectUsedCodePointsFromPdfUnit(
         el.options.forEach((opt) => addCodePointsOfString(codePoints, opt));
         addCodePointsOfString(codePoints, el.value);
         addCodePointsOfString(codePoints, el.placeholder);
+      } else if (el.type === PdfElementType.DATE_TIME) {
+        const key = el.formFieldName || el.fieldKey || el.bindingField;
+        const bound = key ? getByPathLocal(effectiveData, key) : undefined;
+        const rawVal = bound !== undefined && bound !== null ? String(bound) : (el.value ?? '');
+        addCodePointsOfString(codePoints, formatPdfDateTimeValue(rawVal, el.format, el.dateKind, el.locale));
+        addCodePointsOfString(codePoints, el.format);
       } else if (el.type === PdfElementType.BARCODE) {
         addCodePointsOfString(
           codePoints,

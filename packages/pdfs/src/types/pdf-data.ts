@@ -106,8 +106,10 @@ export enum PdfElementType {
   STAMP = 'stamp',
   INK = 'ink',
   CHECKBOX = 'checkbox',
+  CIRCLE_MARK = 'circleMark',
   RADIO_GROUP = 'radioGroup',
   SELECT = 'select',
+  DATE_TIME = 'dateTime',
   SIGNATURE = 'signature',
   ANNOTATION = 'annotation',
   REDACTION = 'redaction',
@@ -120,11 +122,40 @@ export type PdfBarcodeFormat =
   | 'EAN13'
   | 'EAN8'
   | 'UPC'
+  | 'UPCA'
+  | 'UPCE'
   | 'CODE39'
   | 'ITF14'
+  | 'NW7'
+  | 'CODABAR'
+  | 'JAPANPOST'
   | 'GS1_128'
   | 'DATAMATRIX'
-  | 'PDF417';
+  | 'GS1_DATAMATRIX'
+  | 'GS1DATAMATRIX'
+  | 'PDF417'
+  | 'QRCODE'
+  | 'qrcode'
+  | 'japanpost'
+  | 'ean13'
+  | 'ean8'
+  | 'code39'
+  | 'code128'
+  | 'nw7'
+  | 'codabar'
+  | 'itf14'
+  | 'upca'
+  | 'upce'
+  | 'upc'
+  | 'gs1datamatrix'
+  | 'gs1-128'
+  | 'gs1_128'
+  | 'datamatrix'
+  | 'pdf417';
+
+export type PdfTextOverflowMode = 'clip' | 'shrink' | 'expand';
+
+export type PdfDateTimeKind = 'date' | 'time' | 'dateTime';
 
 export interface IPdfElementTransform {
   /** X coordinate in pt from top-left of page */
@@ -260,6 +291,8 @@ export type IPdfElementBase = IPdfPageElementBase;
 export interface IPdfTextElement extends IPdfPageElementBase {
   type: PdfElementType.TEXT;
   content: string;
+  /** Overflow layout behavior: `'clip'`, `'shrink'` (dynamic font size), or `'expand'` (dynamic height) */
+  overflow?: PdfTextOverflowMode;
   /** Automatically shrink font size when text exceeds box dimensions (`pdfme` `dynamicFontSize` parity) */
   autoFitFontSize?: boolean;
   minFontSize?: number;
@@ -269,6 +302,8 @@ export interface IPdfTextElement extends IPdfPageElementBase {
   columns?: number;
   /** Horizontal gap in points between multi-column text columns (default `12`) */
   columnGapPt?: number;
+  /** Explicit variable key list for `multiVariableText` templates */
+  variables?: string[];
   /** Required template variable paths validated via `validatePdfTemplateVariables` */
   requiredVariables?: string[];
   style?: IPdfTextStyle;
@@ -335,6 +370,28 @@ export interface IPdfCheckboxElement extends IPdfPageElementBase {
   type: PdfElementType.CHECKBOX;
   label: string;
   checked: boolean;
+  style?: IPdfTextStyle;
+}
+
+export interface IPdfCircleMarkElement extends IPdfPageElementBase {
+  type: PdfElementType.CIRCLE_MARK;
+  checked?: boolean;
+  content?: 'true' | 'false' | string;
+  strokeColor?: string;
+  strokeWidthMm?: number;
+}
+
+export interface IPdfDateTimeElement extends IPdfPageElementBase {
+  type: PdfElementType.DATE_TIME;
+  dateKind: PdfDateTimeKind;
+  format: string;
+  value: string;
+  fontSize?: number;
+  color?: string;
+  backgroundColor?: string;
+  align?: 'left' | 'center' | 'right';
+  characterSpacing?: number;
+  locale?: string;
   style?: IPdfTextStyle;
 }
 
@@ -519,8 +576,10 @@ export type IPdfPageElement =
   | IPdfStampElement
   | IPdfInkElement
   | IPdfCheckboxElement
+  | IPdfCircleMarkElement
   | IPdfRadioGroupElement
   | IPdfSelectElement
+  | IPdfDateTimeElement
   | IPdfSignatureElement
   | IPdfAnnotationElement
   | IPdfRedactionElement;
