@@ -139,6 +139,23 @@ export const ReorderPdfPagesMutation: IMutation<IReorderPdfPagesMutationParams> 
   },
 };
 
+export interface IUpdatePdfPageMutationParams {
+  unitId: string;
+  pageId: string;
+  page: IPdfPage;
+}
+
+export const UpdatePdfPageMutation: IMutation<IUpdatePdfPageMutationParams> = {
+  id: 'pdfs.mutation.update-page',
+  type: CommandType.MUTATION,
+  handler: (accessor, params) => {
+    const unit = getPdfUnit(accessor, params.unitId);
+    if (!unit) return false;
+    unit.__updatePage(params.pageId, params.page);
+    return true;
+  },
+};
+
 export interface IUpdatePdfUnitPropsMutationParams {
   unitId: string;
   patch: {
@@ -147,6 +164,7 @@ export interface IUpdatePdfUnitPropsMutationParams {
     sourceDocumentRef?: IPdfSourceDocumentRef | null;
     resourceBindings?: Record<string, IPdfResourceBinding>;
     metadata?: IPdfUnitMetadata;
+    replaceMetadata?: boolean;
     document?: IPdfDocument;
     editState?: IPdfUnitData['editState'];
   };

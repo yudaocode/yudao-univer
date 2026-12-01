@@ -12,12 +12,21 @@ import {
 import type { PdfUnitModel } from '../../models/pdf-unit-model';
 import { IPdfSelectionService } from '../../services/pdf-selection.service';
 import {
+  type IPdfBatesConfig,
+  type IPdfBookmarkItem,
+  type IPdfCropBox,
+  type IPdfNativeTextSpan,
   type IPdfPage,
   type IPdfPageElement,
   type IPdfPageSize,
+  type IPdfRichTextSpan,
   type IPdfSourceDocumentRef,
+  type IPdfTextElement,
+  type IPdfTextStyle,
   type IPdfUnitData,
+  type PdfAnnotationType,
   PdfElementType,
+  type PdfPageRotation,
   resolvePolygonNormalizedPoints,
 } from '../../types/pdf-data';
 import {
@@ -28,6 +37,7 @@ import {
   ReorderPdfElementOrderMutation,
   ReorderPdfPagesMutation,
   UpdatePdfElementsMutation,
+  UpdatePdfPageMutation,
   UpdatePdfUnitPropsMutation,
 } from '../mutations/pdf.mutation';
 
@@ -49,6 +59,8 @@ export function createDefaultElement(type: PdfElementType, partial?: Partial<IPd
     ...(partial?.hidden !== undefined ? { hidden: partial.hidden } : {}),
     ...(partial?.opacity !== undefined ? { opacity: partial.opacity } : {}),
     ...(partial?.required !== undefined ? { required: partial.required } : {}),
+    ...(partial?.linkUrl !== undefined ? { linkUrl: partial.linkUrl } : {}),
+    ...(partial?.linkPageIndex !== undefined ? { linkPageIndex: partial.linkPageIndex } : {}),
     ...(partial?.metadata !== undefined ? { metadata: partial.metadata } : {}),
   };
   const built = createDefaultElementByType(type, partial);
@@ -371,6 +383,49 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
           ...baseTransform,
           width: partial?.transform?.width ?? 96,
           height: partial?.transform?.height ?? 96,
+        },
+      };
+    case PdfElementType.ANNOTATION: {
+      const annotationType: PdfAnnotationType = (partial as any)?.annotationType ?? 'highlight';
+      const defaultColor =
+        annotationType === 'highlight'
+          ? '#facc15'
+          : annotationType === 'stickyNote'
+            ? '#f59e0b'
+            : annotationType === 'squiggly'
+              ? '#f97316'
+              : '#ef4444';
+      const isSticky = annotationType === 'stickyNote';
+      return {
+        id,
+        type: PdfElementType.ANNOTATION,
+        name: partial?.name ?? (isSticky ? '审阅便签' : '审阅批注'),
+        annotationType,
+        color: (partial as any)?.color ?? defaultColor,
+        opacity: partial?.opacity ?? (annotationType === 'highlight' ? 0.38 : 0.95),
+        author: (partial as any)?.author ?? 'Reviewer',
+        comment: (partial as any)?.comment ?? '',
+        status: (partial as any)?.status ?? 'open',
+        replies: Array.isArray((partial as any)?.replies) ? Tools.deepClone((partial as any).replies) : [],
+        transform: {
+          ...baseTransform,
+          width: partial?.transform?.width ?? (isSticky ? 28 : 160),
+          height: partial?.transform?.height ?? (isSticky ? 28 : 22),
+        },
+      };
+    }
+    case PdfElementType.REDACTION:
+      return {
+        id,
+        type: PdfElementType.REDACTION,
+        name: partial?.name ?? '脱敏涂黑',
+        fillColor: (partial as any)?.fillColor ?? '#000000',
+        overlayLabel: (partial as any)?.overlayLabel ?? '[CONFIDENTIAL]',
+        opacity: 1,
+        transform: {
+          ...baseTransform,
+          width: partial?.transform?.width ?? 150,
+          height: partial?.transform?.height ?? 22,
         },
       };
     case PdfElementType.SHAPE:
@@ -808,6 +863,8 @@ export const AddPdfPageCommand: ICommand<{ unitId?: string; afterPageId?: string
       backgroundColor: params?.page?.backgroundColor || '#ffffff',
       pageSize: params?.page?.pageSize,
       sourcePageNumber: params?.page?.sourcePageNumber,
+      ...(params?.page?.rotation !== undefined ? { rotation: params.page.rotation } : {}),
+      ...(params?.page?.cropBox ? { cropBox: Tools.deepClone(params.page.cropBox) } : {}),
     };
 
     const commandService = accessor.get(ICommandService);
@@ -882,6 +939,13 @@ export const ReorderPdfPagesCommand: ICommand<{ unitId?: string; pageOrder: stri
     const ctx = resolveContext(accessor, params?.unitId);
     if (!ctx || !params?.pageOrder?.length) return false;
     const previousOrder = [...ctx.unit.getPageOrder()];
+    if (
+      params.pageOrder.length !== previousOrder.length ||
+      new Set(params.pageOrder).size !== previousOrder.length ||
+      !params.pageOrder.every((id) => Boolean(ctx.unit.getPage(id)))
+    ) {
+      return false;
+    }
 
     const commandService = accessor.get(ICommandService);
     const undoRedoService = accessor.get(IUndoRedoService);
@@ -899,6 +963,97 @@ export const ReorderPdfPagesCommand: ICommand<{ unitId?: string; pageOrder: stri
         redoMutations: [
           { id: ReorderPdfPagesMutation.id, params: { unitId: ctx.unitId, pageOrder: params.pageOrder } },
         ],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+export interface IRotatePdfPageCommandParams {
+  unitId?: string;
+  pageId?: string;
+  rotation: PdfPageRotation;
+}
+
+export const RotatePdfPageCommand: ICommand<IRotatePdfPageCommandParams> = {
+  id: 'pdfs.command.rotate-page',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (params?.rotation === undefined) return false;
+    const ctx = resolveContext(accessor, params.unitId, params.pageId);
+    if (!ctx) return false;
+    const targetPageId = params.pageId ?? ctx.pageId;
+    const prevPage = ctx.unit.getPage(targetPageId);
+    if (!prevPage) return false;
+
+    const normalized = ((((params.rotation % 360) + 360) % 360) as PdfPageRotation);
+    if (normalized !== 0 && normalized !== 90 && normalized !== 180 && normalized !== 270) {
+      return false;
+    }
+
+    const beforePage = Tools.deepClone(prevPage);
+    const afterPage: IPdfPage = {
+      ...Tools.deepClone(prevPage),
+      rotation: normalized,
+    };
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoParams = { unitId: ctx.unitId, pageId: targetPageId, page: afterPage };
+    const undoParams = { unitId: ctx.unitId, pageId: targetPageId, page: beforePage };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfPageMutation.id, redoParams);
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfPageMutation.id, params: undoParams }],
+        redoMutations: [{ id: UpdatePdfPageMutation.id, params: redoParams }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+export interface ISetPdfPageCropBoxCommandParams {
+  unitId?: string;
+  pageId?: string;
+  cropBox?: IPdfCropBox;
+}
+
+export const SetPdfPageCropBoxCommand: ICommand<ISetPdfPageCropBoxCommandParams> = {
+  id: 'pdfs.command.set-page-crop-box',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId, params?.pageId);
+    if (!ctx) return false;
+    const targetPageId = params?.pageId ?? ctx.pageId;
+    const prevPage = ctx.unit.getPage(targetPageId);
+    if (!prevPage) return false;
+
+    const beforePage = Tools.deepClone(prevPage);
+    const afterPage: IPdfPage = Tools.deepClone(prevPage);
+    if (params?.cropBox) {
+      afterPage.cropBox = {
+        left: Math.max(0, Number(params.cropBox.left) || 0),
+        top: Math.max(0, Number(params.cropBox.top) || 0),
+        width: Math.max(8, Number(params.cropBox.width) || 8),
+        height: Math.max(8, Number(params.cropBox.height) || 8),
+      };
+    } else {
+      delete afterPage.cropBox;
+    }
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoParams = { unitId: ctx.unitId, pageId: targetPageId, page: afterPage };
+    const undoParams = { unitId: ctx.unitId, pageId: targetPageId, page: beforePage };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfPageMutation.id, redoParams);
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfPageMutation.id, params: undoParams }],
+        redoMutations: [{ id: UpdatePdfPageMutation.id, params: redoParams }],
       });
     }
     return Boolean(result);
@@ -1033,6 +1188,7 @@ export const ReplacePdfSnapshotCommand: ICommand<{ unitId?: string; snapshot: IP
       editState: next.editState,
       resourceBindings: next.resourceBindings ?? {},
       metadata: next.metadata ?? {},
+      replaceMetadata: true,
     };
     const undoPatch = {
       name: prev.name,
@@ -1041,6 +1197,7 @@ export const ReplacePdfSnapshotCommand: ICommand<{ unitId?: string; snapshot: IP
       editState: prev.editState,
       resourceBindings: prev.resourceBindings ?? {},
       metadata: prev.metadata ?? {},
+      replaceMetadata: true,
     };
 
     const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
@@ -1083,5 +1240,480 @@ export const RestorePdfVersionCommand: ICommand<{ unitId?: string; versionId: st
       unitId: ctx.unitId,
       snapshot: ver.snapshot,
     });
+  },
+};
+
+function escapeRegExpLiteral(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export interface ISetPdfNativeTextSpansCommandParams {
+  unitId?: string;
+  sourceDocumentRef?: IPdfSourceDocumentRef;
+  pageSizes?: IPdfPageSize[];
+  targetPageIds?: string[];
+  nativeTextSpansByPage: Record<string, IPdfNativeTextSpan[]>;
+}
+
+export const SetPdfNativeTextSpansCommand: ICommand<ISetPdfNativeTextSpansCommandParams> = {
+  id: 'pdfs.command.set-native-text-spans',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.nativeTextSpansByPage) return false;
+    const ctx = resolveContext(accessor, params.unitId);
+    if (!ctx) return false;
+
+    const prevSnapshot = ctx.unit.save();
+    const clonedSpans = Tools.deepClone(params.nativeTextSpansByPage);
+
+    let nextDocument = Tools.deepClone(prevSnapshot.document);
+    const nextElementsByPage = Tools.deepClone(prevSnapshot.editState.elementsByPage);
+    const nextElementOrderByPage = Tools.deepClone(prevSnapshot.editState.elementOrderByPage);
+
+    if (params.sourceDocumentRef) {
+      const existingOrder = ctx.unit.getPageOrder();
+      const totalPages = Math.max(
+        1,
+        params.targetPageIds?.length || params.pageSizes?.length || params.sourceDocumentRef.pageCount || 1
+      );
+      const nextPages: Record<string, IPdfPage> = {};
+      const nextPageOrder: string[] = [];
+
+      for (let i = 0; i < totalPages; i++) {
+        const pid = params.targetPageIds?.[i] || existingOrder[i] || `page-${generateRandomId(6)}`;
+        nextPageOrder.push(pid);
+        nextPages[pid] = {
+          id: pid,
+          title: `Page ${i + 1}`,
+          sourcePageNumber: i + 1,
+          pageSize: params.pageSizes?.[i] ?? params.pageSizes?.[0] ?? prevSnapshot.document.pageSize,
+          backgroundColor: '#ffffff',
+        };
+        if (!nextElementsByPage[pid]) nextElementsByPage[pid] = {};
+        if (!nextElementOrderByPage[pid]) nextElementOrderByPage[pid] = [];
+      }
+
+      nextDocument = {
+        ...prevSnapshot.document,
+        pageSize: params.pageSizes?.[0] ?? prevSnapshot.document.pageSize,
+        pages: nextPages,
+        pageOrder: nextPageOrder,
+      };
+    }
+
+    const nextEditState: IPdfUnitData['editState'] = {
+      ...prevSnapshot.editState,
+      elementsByPage: nextElementsByPage,
+      elementOrderByPage: nextElementOrderByPage,
+      suppressedSourceIds: [],
+      nativeTextSpansByPage: clonedSpans,
+    };
+
+    const nextMetadata = {
+      ...(prevSnapshot.metadata ?? {}),
+      nativeTextSpansByPage: Tools.deepClone(clonedSpans),
+    };
+
+    const redoPatch = {
+      ...(params.sourceDocumentRef ? { sourceDocumentRef: params.sourceDocumentRef } : {}),
+      document: nextDocument,
+      editState: nextEditState,
+      metadata: nextMetadata,
+      replaceMetadata: true,
+    };
+
+    const undoPatch = {
+      ...(params.sourceDocumentRef ? { sourceDocumentRef: prevSnapshot.sourceDocumentRef ?? null } : {}),
+      document: prevSnapshot.document,
+      editState: prevSnapshot.editState,
+      metadata: prevSnapshot.metadata ?? {},
+      replaceMetadata: true,
+    };
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+      if (nextDocument.pageOrder[0]) {
+        ctx.selectionService.setActivePage(nextDocument.pageOrder[0]);
+      }
+    }
+    return Boolean(result);
+  },
+};
+
+export interface IReplacePdfNativeTextCommandParams {
+  unitId?: string;
+  spanId: string;
+  newText: string;
+  style?: Partial<IPdfTextStyle>;
+  newElementId?: string;
+}
+
+export const ReplacePdfNativeTextCommand: ICommand<IReplacePdfNativeTextCommandParams> = {
+  id: 'pdfs.command.replace-native-text',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.spanId) return false;
+    const ctx = resolveContext(accessor, params.unitId);
+    if (!ctx) return false;
+
+    const prevSnapshot = ctx.unit.save();
+    const rawSpansMap =
+      prevSnapshot.metadata?.nativeTextSpansByPage ?? prevSnapshot.editState.nativeTextSpansByPage ?? {};
+    const nextSpansMap = Tools.deepClone(rawSpansMap);
+    const suppressedSet = new Set(prevSnapshot.editState.suppressedSourceIds ?? []);
+
+    let matchedSpan: IPdfNativeTextSpan | null = null;
+    let matchedPageId: string | null = null;
+
+    for (const [pageId, spans] of Object.entries(nextSpansMap)) {
+      const hit = spans.find((s) => s.id === params.spanId && !s.suppressed && !suppressedSet.has(s.id));
+      if (hit) {
+        hit.suppressed = true;
+        matchedSpan = hit;
+        matchedPageId = hit.pageId || pageId;
+        break;
+      }
+    }
+
+    if (!matchedSpan || !matchedPageId || !ctx.unit.getPage(matchedPageId)) {
+      return false;
+    }
+
+    suppressedSet.add(matchedSpan.id);
+
+    const newElementId = params.newElementId || `el-${generateRandomId(6)}`;
+    const promotedTextEl: IPdfTextElement = {
+      id: newElementId,
+      type: PdfElementType.TEXT,
+      name: 'Promoted Native Text',
+      content: params.newText,
+      metadata: {
+        promotedFromNativeSpanId: matchedSpan.id,
+      },
+      transform: {
+        left: matchedSpan.left,
+        top: matchedSpan.top,
+        width: matchedSpan.width,
+        height: matchedSpan.height,
+        angle: 0,
+      },
+      style: {
+        fontFamily: 'Inter, PingFang SC, Microsoft YaHei, sans-serif',
+        fontSize: matchedSpan.fontSize,
+        fontWeight: 'normal',
+        color: '#1B1C1F',
+        backgroundColor: '#ffffff',
+        textAlign: 'left',
+        verticalAlign: 'middle',
+        lineHeight: 1.2,
+        padding: 0,
+        ...(params.style ?? {}),
+      },
+    };
+
+    const nextElementsByPage = Tools.deepClone(prevSnapshot.editState.elementsByPage);
+    const nextElementOrderByPage = Tools.deepClone(prevSnapshot.editState.elementOrderByPage);
+    if (!nextElementsByPage[matchedPageId]) nextElementsByPage[matchedPageId] = {};
+    if (!nextElementOrderByPage[matchedPageId]) nextElementOrderByPage[matchedPageId] = [];
+    nextElementsByPage[matchedPageId][newElementId] = promotedTextEl;
+    nextElementOrderByPage[matchedPageId] = [
+      ...nextElementOrderByPage[matchedPageId].filter((id) => id !== newElementId),
+      newElementId,
+    ];
+
+    const nextEditState: IPdfUnitData['editState'] = {
+      ...prevSnapshot.editState,
+      elementsByPage: nextElementsByPage,
+      elementOrderByPage: nextElementOrderByPage,
+      suppressedSourceIds: Array.from(suppressedSet),
+      nativeTextSpansByPage: Tools.deepClone(nextSpansMap),
+    };
+
+    const nextMetadata = {
+      ...(prevSnapshot.metadata ?? {}),
+      nativeTextSpansByPage: Tools.deepClone(nextSpansMap),
+    };
+
+    const redoPatch = {
+      editState: nextEditState,
+      metadata: nextMetadata,
+      replaceMetadata: true,
+    };
+    const undoPatch = {
+      editState: prevSnapshot.editState,
+      metadata: prevSnapshot.metadata ?? {},
+      replaceMetadata: true,
+    };
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+      ctx.selectionService.setActivePage(matchedPageId);
+      ctx.selectionService.selectElements([newElementId]);
+    }
+    return Boolean(result);
+  },
+};
+
+export interface IFindAndReplacePdfTextCommandParams {
+  unitId?: string;
+  query: string;
+  replacement: string;
+  matchCase?: boolean;
+  includeNativeText?: boolean;
+  onResult?: (replacedCount: number) => void;
+}
+
+export const FindAndReplacePdfTextCommand: ICommand<IFindAndReplacePdfTextCommandParams> = {
+  id: 'pdfs.command.find-and-replace-text',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.query) {
+      params?.onResult?.(0);
+      return false;
+    }
+    const ctx = resolveContext(accessor, params.unitId);
+    if (!ctx) {
+      params.onResult?.(0);
+      return false;
+    }
+
+    const prevSnapshot = ctx.unit.save();
+    const re = new RegExp(escapeRegExpLiteral(params.query), params.matchCase ? 'g' : 'gi');
+    const includeNative = params.includeNativeText !== false;
+
+    const nextElementsByPage = Tools.deepClone(prevSnapshot.editState.elementsByPage);
+    const nextElementOrderByPage = Tools.deepClone(prevSnapshot.editState.elementOrderByPage);
+    const rawSpansMap =
+      prevSnapshot.metadata?.nativeTextSpansByPage ?? prevSnapshot.editState.nativeTextSpansByPage ?? {};
+    const nextSpansMap = Tools.deepClone(rawSpansMap);
+    const suppressedSet = new Set(prevSnapshot.editState.suppressedSourceIds ?? []);
+
+    let totalReplacements = 0;
+
+    for (const pageId of prevSnapshot.document.pageOrder) {
+      if (!nextElementsByPage[pageId]) nextElementsByPage[pageId] = {};
+      if (!nextElementOrderByPage[pageId]) {
+        nextElementOrderByPage[pageId] = Object.keys(nextElementsByPage[pageId]);
+      }
+
+      // 1. Replace inside existing TEXT elements
+      for (const elId of nextElementOrderByPage[pageId]) {
+        const el = nextElementsByPage[pageId][elId];
+        if (!el || el.type !== PdfElementType.TEXT) continue;
+
+        let spanReplacedInEl = 0;
+        if (el.richSpans?.length) {
+          const updatedSpans: IPdfRichTextSpan[] = el.richSpans.map((sp) => {
+            const hits = (sp.text.match(re) ?? []).length;
+            if (hits > 0) {
+              spanReplacedInEl += hits;
+              return { ...sp, text: sp.text.replace(re, () => params.replacement) };
+            }
+            return sp;
+          });
+          if (spanReplacedInEl > 0) {
+            el.richSpans = updatedSpans;
+            el.content = el.content.replace(re, () => params.replacement);
+            totalReplacements += spanReplacedInEl;
+            continue;
+          }
+        }
+
+        const contentHits = (el.content.match(re) ?? []).length;
+        if (contentHits > 0) {
+          el.content = el.content.replace(re, () => params.replacement);
+          totalReplacements += contentHits;
+        }
+      }
+
+      // 2. Promote & replace matching native text spans when enabled
+      if (includeNative) {
+        const pageSpans = nextSpansMap[pageId] ?? [];
+        for (const span of pageSpans) {
+          if (span.suppressed || suppressedSet.has(span.id)) continue;
+          const spanHits = (span.text.match(re) ?? []).length;
+          if (spanHits <= 0) continue;
+
+          totalReplacements += spanHits;
+          span.suppressed = true;
+          suppressedSet.add(span.id);
+
+          const promotedId = `el-${generateRandomId(6)}`;
+          const promotedEl: IPdfTextElement = {
+            id: promotedId,
+            type: PdfElementType.TEXT,
+            name: 'Promoted Native Text',
+            content: span.text.replace(re, () => params.replacement),
+            metadata: {
+              promotedFromNativeSpanId: span.id,
+            },
+            transform: {
+              left: span.left,
+              top: span.top,
+              width: span.width,
+              height: span.height,
+              angle: 0,
+            },
+            style: {
+              fontFamily: 'Inter, PingFang SC, Microsoft YaHei, sans-serif',
+              fontSize: span.fontSize,
+              fontWeight: 'normal',
+              color: '#1B1C1F',
+              backgroundColor: '#ffffff',
+              textAlign: 'left',
+              verticalAlign: 'middle',
+              lineHeight: 1.2,
+              padding: 0,
+            },
+          };
+          nextElementsByPage[pageId][promotedId] = promotedEl;
+          nextElementOrderByPage[pageId].push(promotedId);
+        }
+      }
+    }
+
+    params.onResult?.(totalReplacements);
+    if (totalReplacements === 0) {
+      return false;
+    }
+
+    const nextEditState: IPdfUnitData['editState'] = {
+      ...prevSnapshot.editState,
+      elementsByPage: nextElementsByPage,
+      elementOrderByPage: nextElementOrderByPage,
+      suppressedSourceIds: Array.from(suppressedSet),
+      nativeTextSpansByPage: Tools.deepClone(nextSpansMap),
+    };
+    const nextMetadata = {
+      ...(prevSnapshot.metadata ?? {}),
+      nativeTextSpansByPage: Tools.deepClone(nextSpansMap),
+    };
+
+    const redoPatch = {
+      editState: nextEditState,
+      metadata: nextMetadata,
+      replaceMetadata: true,
+    };
+    const undoPatch = {
+      editState: prevSnapshot.editState,
+      metadata: prevSnapshot.metadata ?? {},
+      replaceMetadata: true,
+    };
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+export interface ISetPdfBookmarksCommandParams {
+  unitId?: string;
+  bookmarks: IPdfBookmarkItem[];
+}
+
+export const SetPdfBookmarksCommand: ICommand<ISetPdfBookmarksCommandParams> = {
+  id: 'pdfs.command.set-bookmarks',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId);
+    if (!ctx || !Array.isArray(params?.bookmarks)) return false;
+
+    const prevMetadata = Tools.deepClone(ctx.unit.save().metadata ?? {});
+    const nextMetadata = {
+      ...Tools.deepClone(prevMetadata),
+      bookmarks: Tools.deepClone(params.bookmarks),
+    };
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoPatch = { metadata: nextMetadata, replaceMetadata: true };
+    const undoPatch = { metadata: prevMetadata, replaceMetadata: true };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+export interface ISetPdfBatesConfigCommandParams {
+  unitId?: string;
+  batesConfig?: IPdfBatesConfig;
+}
+
+export const SetPdfBatesConfigCommand: ICommand<ISetPdfBatesConfigCommandParams> = {
+  id: 'pdfs.command.set-bates-config',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId);
+    if (!ctx) return false;
+
+    const prevMetadata = Tools.deepClone(ctx.unit.save().metadata ?? {});
+    const nextMetadata = Tools.deepClone(prevMetadata);
+    if (params?.batesConfig) {
+      nextMetadata.batesConfig = Tools.deepClone(params.batesConfig);
+    } else {
+      delete nextMetadata.batesConfig;
+    }
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoPatch = { metadata: nextMetadata, replaceMetadata: true };
+    const undoPatch = { metadata: prevMetadata, replaceMetadata: true };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+    }
+    return Boolean(result);
   },
 };

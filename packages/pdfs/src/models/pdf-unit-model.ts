@@ -69,6 +69,11 @@ export function createDefaultPdfUnitData(partial?: Partial<IPdfUnitData>): IPdfU
       suppressedSourceIds: partial?.editState?.suppressedSourceIds
         ? [...partial.editState.suppressedSourceIds]
         : undefined,
+      nativeTextSpansByPage: partial?.editState?.nativeTextSpansByPage
+        ? Tools.deepClone(partial.editState.nativeTextSpansByPage)
+        : partial?.metadata?.nativeTextSpansByPage
+          ? Tools.deepClone(partial.metadata.nativeTextSpansByPage)
+          : undefined,
     },
     resourceBindings: partial?.resourceBindings ? Tools.deepClone(partial.resourceBindings) : {},
     metadata: partial?.metadata ? Tools.deepClone(partial.metadata) : {},
@@ -256,12 +261,20 @@ export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNI
     this._notifyChange();
   }
 
+  __updatePage(pageId: string, page: IPdfPage): void {
+    if (!this._snapshot.document.pages[pageId]) return;
+    this._snapshot.document.pages[pageId] = Tools.deepClone(page);
+    this.incrementRev();
+    this._notifyChange();
+  }
+
   __updateUnitProps(patch: {
     name?: string;
     pageSize?: IPdfPageSize;
     sourceDocumentRef?: IPdfSourceDocumentRef | null;
     resourceBindings?: Record<string, IPdfResourceBinding>;
     metadata?: IPdfUnitMetadata;
+    replaceMetadata?: boolean;
     document?: IPdfDocument;
     editState?: IPdfUnitData['editState'];
   }): void {
@@ -283,11 +296,22 @@ export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNI
         ...Tools.deepClone(patch.resourceBindings),
       };
     }
-    if (patch.metadata) {
-      this._snapshot.metadata = {
-        ...(this._snapshot.metadata ?? {}),
-        ...Tools.deepClone(patch.metadata),
-      };
+    if (patch.metadata !== undefined) {
+      if (patch.replaceMetadata) {
+        this._snapshot.metadata = Tools.deepClone(patch.metadata);
+      } else {
+        const nextMeta: IPdfUnitMetadata = {
+          ...(this._snapshot.metadata ?? {}),
+        };
+        for (const [key, val] of Object.entries(patch.metadata)) {
+          if (val === undefined) {
+            delete nextMeta[key];
+          } else {
+            nextMeta[key] = Tools.deepClone(val);
+          }
+        }
+        this._snapshot.metadata = nextMeta;
+      }
     }
     if (patch.document) {
       this._snapshot.document = Tools.deepClone(patch.document);
