@@ -71,13 +71,77 @@ const CN_RADICES = ['', '拾', '佰', '仟'];
 const CN_BIG_RADICES = ['', '万', '亿', '兆'];
 const CN_DEC_UNITS = ['角', '分'];
 
+const CN_UNIT_MULTIPLIERS: Record<string, number> = {
+  f: 0.01,
+  分: 0.01,
+  j: 0.1,
+  角: 0.1,
+  yuan: 1,
+  元: 1,
+  s: 10,
+  拾: 10,
+  十: 10,
+  b: 100,
+  佰: 100,
+  百: 100,
+  q: 1e3,
+  仟: 1e3,
+  千: 1e3,
+  w: 1e4,
+  万: 1e4,
+  sw: 1e5,
+  拾万: 1e5,
+  十万: 1e5,
+  bw: 1e6,
+  佰万: 1e6,
+  百万: 1e6,
+  qw: 1e7,
+  仟万: 1e7,
+  千万: 1e7,
+  y: 1e8,
+  亿: 1e8,
+  sy: 1e9,
+  拾亿: 1e9,
+  十亿: 1e9,
+  by: 1e10,
+  佰亿: 1e10,
+  百亿: 1e10,
+  qy: 1e11,
+  仟亿: 1e11,
+  千亿: 1e11,
+  wy: 1e12,
+  万亿: 1e12,
+  z: 1e12,
+  兆: 1e12,
+};
+
 /**
- * Clean-room financial Chinese RMB uppercase converter (`CNMONEY`).
- * Example: `12345.67` -> `'壹万贰仟叁佰肆拾伍元陆角柒分'`
+ * Clean-room financial Chinese RMB uppercase converter (`CNMONEY` / `RMB`).
+ * Supports optional `unitCode` (`s/b/q/w/sw/bw/qw/y/sy/by/qy/wy/j/f`) scaling!
+ * Example: `formatCnMoney(12345.67)` -> `'壹万贰仟叁佰肆拾伍元陆角柒分'`
+ * Example: `formatCnMoney(12.5, 'w')` -> `'壹拾贰万伍仟元整'`
  */
-export function formatCnMoney(rawAmount: number | string): string {
-  const num = typeof rawAmount === 'number' ? rawAmount : Number(String(rawAmount).replace(/,/g, '').trim());
-  if (!Number.isFinite(num)) return String(rawAmount ?? '');
+export function formatCnMoney(rawAmount: number | string, unitCode?: unknown): string {
+  const baseNum =
+    typeof rawAmount === 'number'
+      ? rawAmount
+      : Number(String(rawAmount ?? '').replace(/,/g, '').trim());
+  if (!Number.isFinite(baseNum)) return String(rawAmount ?? '');
+
+  let scale = 1;
+  if (unitCode !== undefined && unitCode !== null && String(unitCode).trim() !== '') {
+    const codeKey = String(unitCode).trim().toLowerCase();
+    const mapped = CN_UNIT_MULTIPLIERS[codeKey] ?? CN_UNIT_MULTIPLIERS[String(unitCode).trim()];
+    if (mapped !== undefined) {
+      scale = mapped;
+    } else {
+      const numericScale = Number(codeKey);
+      if (Number.isFinite(numericScale) && numericScale > 0) {
+        scale = numericScale;
+      }
+    }
+  }
+  const num = baseNum * scale;
   if (Math.abs(num) < 0.0001) return '零元整';
 
   const prefix = num < 0 ? '负' : '';
@@ -141,6 +205,9 @@ export function getCellYudaoMeta(cell: Nullable<ICellData>): ISheetCellYudaoMeta
 
   if (!merged.expand && (custom.expand === 'v' || custom.expand === 'h' || custom.expand === 'none')) {
     merged.expand = custom.expand;
+  }
+  if (merged.auto === undefined && custom.auto !== undefined) {
+    merged.auto = custom.auto === true || custom.auto === '1' || custom.auto === 1;
   }
   if (merged.group === undefined && custom.group !== undefined) {
     merged.group = custom.group === true || custom.group === '1' || custom.group === 1;

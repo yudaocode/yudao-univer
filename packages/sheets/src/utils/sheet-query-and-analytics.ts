@@ -8,11 +8,18 @@ import {
   type Nullable,
 } from '@univerjs/core';
 import type {
+  ISheetDatasetJoinLink,
   ISheetDrillLink,
+  ISheetImageResolvedPayload,
+  ISheetQueryCondition,
   ISheetQueryParamField,
   ISheetResolvedDrillLink,
   SheetQuerySearchMode,
 } from '../types/sheet-report';
+import {
+  decodeDataUriImageSync,
+  renderBarcodeOrQrToPngBytes,
+} from './sheet-barcode-encoder';
 import { formatCnMoney, getCellYudaoMeta } from './sheet-pro-analytics';
 
 function resolveNestedValue(source: Record<string, unknown> | undefined, rawPath: string): unknown {
@@ -101,26 +108,131 @@ function parseRangeBounds(val: unknown): { low?: unknown; high?: unknown } {
   return { low: val, high: val };
 }
 
-function matchesQueryFieldCondition(
+function normalizeUpperDateBound(rawBound: unknown): unknown {
+  if (typeof rawBound === 'string' && /^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(rawBound.trim())) {
+    return `${rawBound.trim().replace(/\//g, '-')}T23:59:59.999`;
+  }
+  return rawBound;
+}
+
+function matchInlineStringShorthand(itemVal: unknown, rawFilter: string): boolean | null {
+  const trimmed = rawFilter.trim();
+  if (!trimmed) return null;
+
+  // Inline relational prefix: `>=100`, `<=100`, `!=abc`, `>100`, `<100`, `!abc`
+  const opMatch = trimmed.match(/^(>=|<=|!=|<>|>|<|!)(.+)$/);
+  if (opMatch) {
+    const op = opMatch[1];
+    const rhs = opMatch[2].trim();
+    if (op === '!=' || op === '<>' || op === '!') {
+      if (rhs.includes('*')) {
+        const sub = matchInlineStringShorthand(itemVal, rhs);
+        return sub !== null ? !sub : true;
+      }
+      const cmp = compareScalarValues(itemVal, rhs);
+      if (cmp !== null) return cmp !== 0;
+      return String(itemVal ?? '').trim() !== rhs;
+    }
+    const cmp = compareScalarValues(
+      itemVal,
+      op === '<=' ? normalizeUpperDateBound(rhs) : rhs
+    );
+    if (cmp === null) return false;
+    if (op === '>=') return cmp >= 0;
+    if (op === '<=') return cmp <= 0;
+    if (op === '>') return cmp > 0;
+    if (op === '<') return cmp < 0;
+  }
+
+  // Inline wildcard shorthand: `*abc*`, `*abc`, `abc*`
+  if (trimmed.includes('*')) {
+    const hay = String(itemVal ?? '').toLowerCase();
+    const startsStar = trimmed.startsWith('*');
+    const endsStar = trimmed.endsWith('*') && trimmed.length > 1;
+    const core = trimmed.replace(/^\*+|\*+$/g, '').toLowerCase();
+    if (!core) return true;
+    if (startsStar && endsStar) return hay.includes(core);
+    if (startsStar) return hay.endsWith(core);
+    if (endsStar) return hay.startsWith(core);
+    const regexStr =
+      '^' +
+      trimmed
+        .split('*')
+        .map((seg) => seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        .join('.*') +
+      '$';
+    return new RegExp(regexStr, 'i').test(String(itemVal ?? ''));
+  }
+
+  return null;
+}
+
+export function matchesQueryFieldCondition(
   itemVal: unknown,
   filterVal: unknown,
   mode: SheetQuerySearchMode
 ): boolean {
   switch (mode) {
+    case 'empty': {
+      return itemVal === undefined || itemVal === null || String(itemVal).trim() === '';
+    }
+    case 'notEmpty': {
+      return itemVal !== undefined && itemVal !== null && String(itemVal).trim() !== '';
+    }
     case 'exact': {
       const target =
         Array.isArray(filterVal) && filterVal.length > 0
           ? filterVal[filterVal.length - 1]
           : filterVal;
+      if (typeof target === 'string') {
+        const inline = matchInlineStringShorthand(itemVal, target);
+        if (inline !== null) return inline;
+      }
       const cmp = compareScalarValues(itemVal, target);
       if (cmp !== null) return cmp === 0;
       return String(itemVal ?? '').trim() === String(target ?? '').trim();
     }
+    case 'ne': {
+      const target =
+        Array.isArray(filterVal) && filterVal.length > 0
+          ? filterVal[filterVal.length - 1]
+          : filterVal;
+      if (itemVal === undefined || itemVal === null || String(itemVal).trim() === '') {
+        return String(target ?? '').trim() !== '';
+      }
+      const cmp = compareScalarValues(itemVal, target);
+      if (cmp !== null) return cmp !== 0;
+      return String(itemVal ?? '').trim() !== String(target ?? '').trim();
+    }
     case 'fuzzy': {
+      if (typeof filterVal === 'string') {
+        const inline = matchInlineStringShorthand(itemVal, filterVal);
+        if (inline !== null) return inline;
+      }
       const hay = String(itemVal ?? '').toLowerCase();
       const needle = String(filterVal ?? '').trim().toLowerCase();
       if (!needle) return true;
       return hay.includes(needle);
+    }
+    case 'leftLike': {
+      const raw = String(filterVal ?? '').trim();
+      if (!raw) return true;
+      if (raw.includes('*') || raw.includes('%')) {
+        const norm = raw.replace(/%/g, '*');
+        const inline = matchInlineStringShorthand(itemVal, norm);
+        if (inline !== null) return inline;
+      }
+      return String(itemVal ?? '').toLowerCase().endsWith(raw.toLowerCase());
+    }
+    case 'rightLike': {
+      const raw = String(filterVal ?? '').trim();
+      if (!raw) return true;
+      if (raw.includes('*') || raw.includes('%')) {
+        const norm = raw.replace(/%/g, '*');
+        const inline = matchInlineStringShorthand(itemVal, norm);
+        if (inline !== null) return inline;
+      }
+      return String(itemVal ?? '').toLowerCase().startsWith(raw.toLowerCase());
     }
     case 'gt': {
       const cmp = compareScalarValues(itemVal, filterVal);
@@ -135,7 +247,7 @@ function matchesQueryFieldCondition(
       return cmp !== null && cmp < 0;
     }
     case 'lte': {
-      const cmp = compareScalarValues(itemVal, filterVal);
+      const cmp = compareScalarValues(itemVal, normalizeUpperDateBound(filterVal));
       return cmp !== null && cmp <= 0;
     }
     case 'range': {
@@ -145,15 +257,7 @@ function matchesQueryFieldCondition(
         if (cmpLow === null || cmpLow < 0) return false;
       }
       if (high !== undefined && high !== null && String(high).trim() !== '') {
-        let effectiveHigh: unknown = high;
-        if (
-          typeof high === 'string' &&
-          /^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(high.trim()) &&
-          typeof itemVal === 'string' &&
-          itemVal.trim().length > 10
-        ) {
-          effectiveHigh = `${high.trim()}T23:59:59.999`;
-        }
+        const effectiveHigh = normalizeUpperDateBound(high);
         const cmpHigh = compareScalarValues(itemVal, effectiveHigh);
         if (cmpHigh === null || cmpHigh > 0) return false;
       }
@@ -174,20 +278,41 @@ function matchesQueryFieldCondition(
           : String(itemVal ?? '').trim() === String(candidate ?? '').trim();
       });
     }
+    case 'notIn': {
+      const list = Array.isArray(filterVal)
+        ? filterVal
+        : String(filterVal ?? '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+      if (list.length === 0) return true;
+      return !list.some((candidate) => {
+        const cmp = compareScalarValues(itemVal, candidate);
+        return cmp !== null
+          ? cmp === 0
+          : String(itemVal ?? '').trim() === String(candidate ?? '').trim();
+      });
+    }
     default:
       return true;
   }
 }
 
+export interface IFilterDatasetsQueryOptions {
+  matchType?: 'AND' | 'OR';
+  conditions?: ISheetQueryCondition[];
+}
+
 /**
- * Filters dataset arrays according to declarative `ISheetQueryParamField` definitions
- * (`exact`, `fuzzy`, `gt`, `gte`, `lt`, `lte`, `range`, `in`) and injects resolved
- * scalar parameter maps under both `param` (`${param.xxx}`) and `$param` (`$param.xxx`).
+ * Filters dataset arrays according to declarative `ISheetQueryParamField` and `ISheetQueryCondition` rules
+ * (`exact`, `ne`, `fuzzy`, `leftLike`, `rightLike`, `gt`, `gte`, `lt`, `lte`, `range`, `in`, `notIn`, `empty`, `notEmpty`)
+ * with `'AND' | 'OR'` matchType, inline wildcard shorthand, and inclusive `23:59:59.999` date upper bounds.
  */
 export function filterDatasetsWithQueryParams(
   datasets: Record<string, unknown>,
   queryValues: Record<string, unknown> = {},
-  paramFields: ISheetQueryParamField[] = []
+  paramFields: ISheetQueryParamField[] = [],
+  options?: IFilterDatasetsQueryOptions
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...(datasets ?? {}) };
 
@@ -226,11 +351,15 @@ export function filterDatasetsWithQueryParams(
     }
   }
 
-  for (const field of paramFields) {
-    const val = resolvedParams[field.name];
-    if (isEmptyQueryVal(val)) continue;
+  interface ICompiledPred {
+    datasetCode?: string;
+    targetField: string;
+    mode: SheetQuerySearchMode;
+    val: unknown;
+  }
+  const activePredicates: ICompiledPred[] = [];
 
-    const targetField = field.targetField || field.name;
+  for (const field of paramFields) {
     const mode: SheetQuerySearchMode =
       field.searchMode ??
       (field.widget === 'dateRange'
@@ -238,30 +367,54 @@ export function filterDatasetsWithQueryParams(
         : field.widget === 'multiSelect'
           ? 'in'
           : 'exact');
-
-    const candidateKeys = field.datasetCode
-      ? clonedArrays.has(field.datasetCode)
-        ? [field.datasetCode]
-        : []
-      : Array.from(clonedArrays.keys()).filter((dsKey) => {
-          const arr = clonedArrays.get(dsKey) ?? [];
-          return arr.some(
-            (row) =>
-              row &&
-              typeof row === 'object' &&
-              resolveNestedValue(row as Record<string, unknown>, targetField) !== undefined
-          );
-        });
-
-    for (const dsKey of candidateKeys) {
-      const curArr = clonedArrays.get(dsKey) ?? [];
-      const filtered = curArr.filter((row) => {
-        if (!row || typeof row !== 'object') return false;
-        const itemVal = resolveNestedValue(row as Record<string, unknown>, targetField);
-        return matchesQueryFieldCondition(itemVal, val, mode);
-      });
-      clonedArrays.set(dsKey, filtered);
+    const val = resolvedParams[field.name];
+    if (mode !== 'empty' && mode !== 'notEmpty' && isEmptyQueryVal(val)) continue;
+    if ((mode === 'empty' || mode === 'notEmpty') && (val === undefined || val === false || val === '')) {
+      continue;
     }
+    activePredicates.push({
+      datasetCode: field.datasetCode,
+      targetField: field.targetField || field.name,
+      mode,
+      val,
+    });
+  }
+
+  for (const cond of options?.conditions ?? []) {
+    if (!cond.field) continue;
+    const mode: SheetQuerySearchMode = cond.mode ?? 'exact';
+    if (mode !== 'empty' && mode !== 'notEmpty' && isEmptyQueryVal(cond.value)) continue;
+    activePredicates.push({
+      datasetCode: cond.datasetCode,
+      targetField: cond.field,
+      mode,
+      val: cond.value,
+    });
+  }
+
+  const matchType = (options?.matchType ?? 'AND').toUpperCase() === 'OR' ? 'OR' : 'AND';
+
+  for (const [dsKey, curArr] of clonedArrays.entries()) {
+    const dsPreds = activePredicates.filter((p) => {
+      if (p.datasetCode) return p.datasetCode === dsKey;
+      return curArr.some(
+        (row) =>
+          row &&
+          typeof row === 'object' &&
+          resolveNestedValue(row as Record<string, unknown>, p.targetField) !== undefined
+      );
+    });
+    if (dsPreds.length === 0) continue;
+
+    const filtered = curArr.filter((row) => {
+      if (!row || typeof row !== 'object') return false;
+      const evalOne = (p: ICompiledPred) => {
+        const itemVal = resolveNestedValue(row as Record<string, unknown>, p.targetField);
+        return matchesQueryFieldCondition(itemVal, p.val, p.mode);
+      };
+      return matchType === 'OR' ? dsPreds.some(evalOne) : dsPreds.every(evalOne);
+    });
+    clonedArrays.set(dsKey, filtered);
   }
 
   for (const [dsKey, arr] of clonedArrays.entries()) {
@@ -270,6 +423,79 @@ export function filterDatasetsWithQueryParams(
 
   out.param = { ...resolvedParams };
   out.$param = { ...resolvedParams };
+  return out;
+}
+
+/**
+ * Executes in-memory relational joins (`'left' | 'inner'`) and 1:N nested child expansion (`childField`)
+ * across multiple dataset arrays defined in `ISheetDatasetJoinLink[]`.
+ */
+export function applyDatasetJoinLinks(
+  datasets: Record<string, unknown>,
+  links?: ISheetDatasetJoinLink[]
+): Record<string, unknown> {
+  if (!links || links.length === 0) return datasets;
+  const out: Record<string, unknown> = { ...(datasets ?? {}) };
+
+  for (const link of links) {
+    if (!link.leftDataset || !link.rightDataset || !link.leftKey || !link.rightKey) continue;
+    const leftRaw = out[link.leftDataset];
+    const rightRaw = out[link.rightDataset];
+    if (!Array.isArray(leftRaw)) continue;
+    const rightArr = Array.isArray(rightRaw) ? rightRaw : [];
+    const joinType = link.joinType === 'inner' ? 'inner' : 'left';
+    const targetKey = link.targetDataset || link.leftDataset;
+
+    const rightIndex = new Map<string, Array<Record<string, unknown>>>();
+    for (const rItem of rightArr) {
+      if (!rItem || typeof rItem !== 'object') continue;
+      const rk = resolveNestedValue(rItem as Record<string, unknown>, link.rightKey);
+      if (rk === undefined || rk === null) continue;
+      const keyStr = String(rk);
+      let bucket = rightIndex.get(keyStr);
+      if (!bucket) {
+        bucket = [];
+        rightIndex.set(keyStr, bucket);
+      }
+      bucket.push(rItem as Record<string, unknown>);
+    }
+
+    const joinedRows: Array<Record<string, unknown>> = [];
+    for (const lItem of leftRaw) {
+      if (!lItem || typeof lItem !== 'object') continue;
+      const lObj = lItem as Record<string, unknown>;
+      const lk = resolveNestedValue(lObj, link.leftKey);
+      const matches = lk !== undefined && lk !== null ? (rightIndex.get(String(lk)) ?? []) : [];
+
+      if (link.childField) {
+        if (matches.length === 0 && joinType === 'inner') continue;
+        joinedRows.push({
+          ...lObj,
+          [link.childField]: matches.map((m) => ({ ...m })),
+        });
+      } else if (matches.length === 0) {
+        if (joinType === 'left') {
+          joinedRows.push({ ...lObj });
+        }
+      } else {
+        const prefix = link.rightPrefix ?? `${link.rightDataset}_`;
+        for (const m of matches) {
+          const merged: Record<string, unknown> = { ...lObj };
+          for (const [mk, mv] of Object.entries(m)) {
+            if (!(mk in merged)) {
+              merged[mk] = mv;
+            } else {
+              merged[`${prefix}${mk}`] = mv;
+            }
+          }
+          joinedRows.push(merged);
+        }
+      }
+    }
+
+    out[targetKey] = joinedRows;
+  }
+
   return out;
 }
 
@@ -680,11 +906,8 @@ function packDocxStoreZip(files: Array<{ name: string; content: string | Uint8Ar
   return out;
 }
 
-/**
- * Extracts UTF-8 text files stored inside a store-method PKZIP archive (e.g. `.docx`).
- */
-export function extractStoreZipEntries(zipBytes: Uint8Array): Record<string, string> {
-  const out: Record<string, string> = {};
+export function extractStoreZipBinaryEntries(zipBytes: Uint8Array): Record<string, Uint8Array> {
+  const out: Record<string, Uint8Array> = {};
   if (!zipBytes || zipBytes.byteLength < 30) return out;
   const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
   const decoder = new TextDecoder();
@@ -701,9 +924,22 @@ export function extractStoreZipEntries(zipBytes: Uint8Array): Record<string, str
     if (dataStart + compSize > zipBytes.byteLength) break;
     const name = decoder.decode(zipBytes.subarray(nameStart, nameStart + nameLen));
     if (compMethod === 0) {
-      out[name] = decoder.decode(zipBytes.subarray(dataStart, dataStart + compSize));
+      out[name] = zipBytes.subarray(dataStart, dataStart + compSize);
     }
     pos = dataStart + compSize;
+  }
+  return out;
+}
+
+/**
+ * Extracts UTF-8 text files stored inside a store-method PKZIP archive (e.g. `.docx`).
+ */
+export function extractStoreZipEntries(zipBytes: Uint8Array): Record<string, string> {
+  const bin = extractStoreZipBinaryEntries(zipBytes);
+  const decoder = new TextDecoder();
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(bin)) {
+    out[k] = decoder.decode(v);
   }
   return out;
 }
@@ -750,15 +986,21 @@ function buildDocxBorderEdgeXml(
   return `<w:${tagName} w:val="${val}" w:sz="${sz}" w:space="0" w:color="${color}"/>`;
 }
 
+export interface IDocxExportOptions {
+  resolvedImages?: Map<string, ISheetImageResolvedPayload>;
+}
+
 /**
  * Pure-TS zero-Node-dep OpenXML `.docx` generator converting a worksheet grid into a Word table:
  * - Preserves horizontal & vertical merges via `<w:gridSpan>` and `<w:vMerge>`
  * - Preserves cell fill `<w:shd>`, borders `<w:tcBorders>`, text color, bold, italic, font size, alignment
+ * - Embeds `<w:drawing>` inline media parts for `qrcode`, `barcode`, and `image` cells
  * - Generates proportional `<w:tblGrid>` `<w:gridCol>` widths in twips (`dxa`)
  */
 export function exportSheetToDocxBytes(
   workbookData: IWorkbookData,
-  sheetId?: string
+  sheetId?: string,
+  options?: IDocxExportOptions
 ): Uint8Array {
   const targetSid =
     sheetId ??
@@ -871,6 +1113,39 @@ export function exportSheetToDocxBytes(
     return id;
   };
 
+  interface IDocxMediaItem {
+    relId: string;
+    fileName: string;
+    ext: 'png' | 'jpg' | 'gif';
+    mimeType: string;
+    bytes: Uint8Array;
+    docPrId: number;
+  }
+  const mediaItems: IDocxMediaItem[] = [];
+  const registerDocxMedia = (bytes: Uint8Array, mimeType: string): IDocxMediaItem => {
+    const idx = mediaItems.length + 1;
+    const ext: 'png' | 'jpg' | 'gif' =
+      mimeType === 'image/jpeg' ? 'jpg' : mimeType === 'image/gif' ? 'gif' : 'png';
+    const item: IDocxMediaItem = {
+      relId: `rIdImg${idx}`,
+      fileName: `image${idx}.${ext}`,
+      ext,
+      mimeType: ext === 'jpg' ? 'image/jpeg' : ext === 'gif' ? 'image/gif' : 'image/png',
+      bytes,
+      docPrId: idx,
+    };
+    mediaItems.push(item);
+    return item;
+  };
+
+  const buildInlineDrawingXml = (
+    media: IDocxMediaItem,
+    cxEmu: number,
+    cyEmu: number,
+    altText: string
+  ): string =>
+    `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cxEmu}" cy="${cyEmu}"/><wp:docPr id="${media.docPrId}" name="Media ${media.docPrId}" descr="${escapeOpenXml(altText)}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${media.docPrId}" name="${media.fileName}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${media.relId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+
   const tblGridXml = `<w:tblGrid>${colTwipsByVisIdx.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`;
   const trXmlList: string[] = [];
 
@@ -935,14 +1210,57 @@ export function exportSheetToDocxBytes(
         jcVal = 'right';
       }
 
+      let drawingRunXml = '';
       let displayText = '';
       if (contentCell) {
-        if (meta?.diagonal) {
+        const rawCellStr =
+          contentCell.v !== undefined && contentCell.v !== null ? String(contentCell.v) : '';
+        if (
+          (meta?.renderType === 'qrcode' || meta?.renderType === 'barcode') &&
+          rawCellStr !== ''
+        ) {
+          const raster = renderBarcodeOrQrToPngBytes({
+            text: rawCellStr,
+            renderType: meta.renderType,
+            barcodeFormat: meta.barcodeFormat,
+            qrErrorLevel: meta.qrErrorLevel,
+            color: meta.barcodeColor,
+            bgColor: meta.barcodeBgColor,
+          });
+          const media = registerDocxMedia(raster.bytes, 'image/png');
+          const cellBoxW = Math.max(24, Math.round(spanWidthTwips / 15) - 8);
+          const cellBoxH = Math.max(20, rowHeightPx - 4);
+          const ratio = Math.min(cellBoxW / raster.width, cellBoxH / raster.height, 1.5);
+          const cxEmu = Math.max(95250, Math.round(raster.width * ratio * 9525));
+          const cyEmu = Math.max(95250, Math.round(raster.height * ratio * 9525));
+          drawingRunXml = buildInlineDrawingXml(media, cxEmu, cyEmu, rawCellStr);
+          jcVal = 'center';
+          if (meta.renderType === 'barcode' && meta.showBarcodeText) {
+            displayText = rawCellStr;
+          }
+        } else if (meta?.renderType === 'image' && rawCellStr !== '') {
+          const resolved =
+            options?.resolvedImages?.get(rawCellStr) ?? decodeDataUriImageSync(rawCellStr);
+          if (resolved && resolved.bytes.byteLength > 0 && resolved.mimeType !== 'image/svg+xml') {
+            const media = registerDocxMedia(resolved.bytes, resolved.mimeType);
+            const cellBoxW = Math.max(24, Math.round(spanWidthTwips / 15) - 8);
+            const cellBoxH = Math.max(20, rowHeightPx - 4);
+            const imgW = resolved.width ?? cellBoxW;
+            const imgH = resolved.height ?? cellBoxH;
+            const ratio = Math.min(cellBoxW / imgW, cellBoxH / imgH, 1);
+            const cxEmu = Math.max(95250, Math.round(imgW * ratio * 9525));
+            const cyEmu = Math.max(95250, Math.round(imgH * ratio * 9525));
+            drawingRunXml = buildInlineDrawingXml(media, cxEmu, cyEmu, 'Image');
+            jcVal = 'center';
+          } else {
+            displayText = rawCellStr;
+          }
+        } else if (meta?.diagonal) {
           displayText = meta.diagonal.text.replace(/\|/g, ' / ');
-        } else if (meta?.renderType === 'cnMoney' && contentCell.v != null && String(contentCell.v) !== '') {
+        } else if (meta?.renderType === 'cnMoney' && rawCellStr !== '') {
           displayText = formatCnMoney(contentCell.v as number | string);
-        } else if (contentCell.v !== undefined && contentCell.v !== null) {
-          displayText = String(contentCell.v);
+        } else {
+          displayText = rawCellStr;
         }
       }
 
@@ -971,9 +1289,11 @@ export function exportSheetToDocxBytes(
         rPrParts.push('<w:color w:val="2C53F1"/><w:u w:val="single"/>');
       }
 
-      const runXml = displayText
+      const textRunXml = displayText
         ? `<w:r><w:rPr>${rPrParts.join('')}</w:rPr><w:t xml:space="preserve">${escapeOpenXml(displayText)}</w:t></w:r>`
         : '';
+
+      const runXml = `${drawingRunXml}${textRunXml}`;
 
       const innerPContent =
         cellLinkUrl && runXml
@@ -999,7 +1319,7 @@ export function exportSheetToDocxBytes(
   const sectPrXml = `<w:sectPr><w:pgSz w:w="${pageWTwips}" w:h="${pageHTwips}"${isLandscape ? ' w:orient="landscape"' : ''}/><w:pgMar w:top="${marginTwips}" w:right="${marginTwips}" w:bottom="${marginTwips}" w:left="${marginTwips}" w:header="360" w:footer="360" w:gutter="0"/></w:sectPr>`;
 
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">
   <w:body>${titleParaXml}${tblXml}<w:p/>${sectPrXml}</w:body>
 </w:document>`;
 
@@ -1022,15 +1342,21 @@ export function exportSheetToDocxBytes(
   </w:style>
 </w:styles>`;
 
+  const docRelsLines: string[] = [
+    '  <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
+    ...hyperlinkRels.map(
+      (h) =>
+        `  <Relationship Id="${h.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${escapeOpenXml(h.url)}" TargetMode="External"/>`
+    ),
+    ...mediaItems.map(
+      (m) =>
+        `  <Relationship Id="${m.relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${m.fileName}"/>`
+    ),
+  ];
+
   const docRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-${hyperlinkRels
-  .map(
-    (h) =>
-      `  <Relationship Id="${h.id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${escapeOpenXml(h.url)}" TargetMode="External"/>`
-  )
-  .join('\n')}
+${docRelsLines.join('\n')}
 </Relationships>`;
 
   const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1038,11 +1364,19 @@ ${hyperlinkRels
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>`;
 
+  const usedExts = new Map<string, string>();
+  for (const m of mediaItems) {
+    usedExts.set(m.ext, m.mimeType);
+  }
+  const mediaDefaultsXml = Array.from(usedExts.entries())
+    .map(([ext, mime]) => `  <Default Extension="${ext}" ContentType="${mime}"/>`)
+    .join('\n');
+
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+${mediaDefaultsXml ? `${mediaDefaultsXml}\n` : ''}  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
 </Types>`;
 
@@ -1052,6 +1386,7 @@ ${hyperlinkRels
     { name: 'word/document.xml', content: documentXml },
     { name: 'word/styles.xml', content: stylesXml },
     { name: 'word/_rels/document.xml.rels', content: docRelsXml },
+    ...mediaItems.map((m) => ({ name: `word/media/${m.fileName}`, content: m.bytes })),
   ]);
 }
 

@@ -9,7 +9,7 @@ import {
   LocaleType,
   type Nullable,
 } from '@univerjs/core';
-import { cellCoordsToA1, colIndexToLetter } from '../utils/sheet-dataset-engine';
+import { cellCoordsToA1, colIndexToLetter, parseA1Range } from '../utils/sheet-dataset-engine';
 
 const OLE2_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] as const;
 const ENDOFCHAIN = -2; // 0xFFFFFFFE
@@ -314,24 +314,314 @@ function parseSstStrings(chunks: Uint8Array[]): string[] {
   return out;
 }
 
+const BIFF8_ERROR_MAP: Record<number, string> = {
+  0x00: '#NULL!',
+  0x07: '#DIV/0!',
+  0x0f: '#VALUE!',
+  0x17: '#REF!',
+  0x1d: '#NAME?',
+  0x24: '#NUM!',
+  0x2a: '#N/A',
+};
+
+const BIFF8_FIXED_FUNC_ARITY: Record<number, [string, number]> = {
+  15: ['SIN', 1],
+  16: ['COS', 1],
+  17: ['TAN', 1],
+  20: ['SQRT', 1],
+  21: ['EXP', 1],
+  22: ['LN', 1],
+  23: ['LOG10', 1],
+  24: ['ABS', 1],
+  27: ['ROUND', 2],
+  32: ['LEN', 1],
+  63: ['RAND', 0],
+  65: ['DATE', 3],
+  67: ['DAY', 1],
+  68: ['MONTH', 1],
+  69: ['YEAR', 1],
+  112: ['LOWER', 1],
+  113: ['UPPER', 1],
+  118: ['TRIM', 1],
+  119: ['REPLACE', 4],
+  212: ['ROUNDUP', 2],
+  213: ['ROUNDDOWN', 2],
+};
+
+const BIFF8_FUNC_NAMES: Record<number, string> = {
+  0: 'COUNT',
+  1: 'IF',
+  4: 'SUM',
+  5: 'AVERAGE',
+  6: 'MIN',
+  7: 'MAX',
+  15: 'SIN',
+  16: 'COS',
+  17: 'TAN',
+  20: 'SQRT',
+  21: 'EXP',
+  22: 'LN',
+  23: 'LOG10',
+  24: 'ABS',
+  27: 'ROUND',
+  32: 'LEN',
+  63: 'RAND',
+  65: 'DATE',
+  67: 'DAY',
+  68: 'MONTH',
+  69: 'YEAR',
+  109: 'LOG',
+  112: 'LOWER',
+  113: 'UPPER',
+  118: 'TRIM',
+  119: 'REPLACE',
+  169: 'COUNTA',
+  197: 'TRUNC',
+  212: 'ROUNDUP',
+  213: 'ROUNDDOWN',
+  336: 'CONCATENATE',
+  344: 'SUBTOTAL',
+};
+
+function decodeBiff8RefA1(
+  rw: number,
+  colGrbit: number,
+  baseRow: number,
+  baseCol: number,
+  isRelativeOffset: boolean
+): string {
+  const fColRel = (colGrbit & 0x4000) !== 0;
+  const fRwRel = (colGrbit & 0x8000) !== 0;
+  let row0 = rw;
+  let col0 = colGrbit & 0x3fff;
+  if (isRelativeOffset) {
+    if (fRwRel) {
+      const signedRw = rw >= 0x8000 ? rw - 0x10000 : rw;
+      row0 = (baseRow + signedRw) & 0xffff;
+    }
+    if (fColRel) {
+      const low8 = colGrbit & 0xff;
+      const signedCol = low8 >= 0x80 ? low8 - 0x100 : low8;
+      col0 = (baseCol + signedCol) & 0xff;
+    }
+  }
+  const colStr = `${fColRel ? '' : '$'}${colIndexToLetter(Math.max(0, col0))}`;
+  const rowStr = `${fRwRel ? '' : '$'}${Math.max(0, row0) + 1}`;
+  return fColRel && fRwRel ? cellCoordsToA1(Math.max(0, row0), Math.max(0, col0)) : `${colStr}${rowStr}`;
+}
+
+function decompileBiff8FormulaTokens(
+  rgce: Uint8Array,
+  baseRow: number,
+  baseCol: number
+): string | null {
+  if (!rgce || rgce.length === 0) return null;
+  const dv = new DataView(rgce.buffer, rgce.byteOffset, rgce.byteLength);
+  const stack: string[] = [];
+  let p = 0;
+
+  while (p < rgce.length) {
+    const rawOp = rgce[p++];
+    const normOp = rawOp >= 0x40 ? (rawOp & 0x1f) | 0x20 : rawOp;
+
+    if (rawOp >= 0x03 && rawOp <= 0x0e) {
+      const b = stack.pop();
+      const a = stack.pop();
+      if (a === undefined || b === undefined) return null;
+      const sym =
+        rawOp === 0x03
+          ? '+'
+          : rawOp === 0x04
+            ? '-'
+            : rawOp === 0x05
+              ? '*'
+              : rawOp === 0x06
+                ? '/'
+                : rawOp === 0x07
+                  ? '^'
+                  : rawOp === 0x08
+                    ? '&'
+                    : rawOp === 0x09
+                      ? '<'
+                      : rawOp === 0x0a
+                        ? '<='
+                        : rawOp === 0x0b
+                          ? '='
+                          : rawOp === 0x0c
+                            ? '>='
+                            : rawOp === 0x0d
+                              ? '>'
+                              : '<>';
+      stack.push(`${a}${sym}${b}`);
+    } else if (rawOp === 0x12) {
+      const a = stack.pop();
+      if (a === undefined) return null;
+      stack.push(`+${a}`);
+    } else if (rawOp === 0x13) {
+      const a = stack.pop();
+      if (a === undefined) return null;
+      stack.push(`-${a}`);
+    } else if (rawOp === 0x14) {
+      const a = stack.pop();
+      if (a === undefined) return null;
+      stack.push(`${a}%`);
+    } else if (rawOp === 0x15) {
+      const a = stack.pop();
+      if (a === undefined) return null;
+      stack.push(`(${a})`);
+    } else if (rawOp === 0x16) {
+      stack.push('');
+    } else if (rawOp === 0x17) {
+      if (p + 2 > rgce.length) return null;
+      const cch = rgce[p++];
+      const grbit = rgce[p++];
+      const isUtf16 = (grbit & 0x01) !== 0;
+      const byteLen = isUtf16 ? cch * 2 : cch;
+      if (p + byteLen > rgce.length) return null;
+      const str = isUtf16 ? decodeUtf16Le(rgce, p, cch) : decodeLatin1(rgce, p, cch);
+      p += byteLen;
+      stack.push(`"${str.replace(/"/g, '""')}"`);
+    } else if (rawOp === 0x19) {
+      if (p + 3 > rgce.length) return null;
+      const grbit = rgce[p];
+      const wAttr = dv.getUint16(p + 1, true);
+      p += 3;
+      if ((grbit & 0x04) !== 0) {
+        p += (wAttr + 1) * 2;
+      } else if ((grbit & 0x10) !== 0) {
+        const a = stack.pop();
+        if (a === undefined) return null;
+        stack.push(`SUM(${a})`);
+      }
+    } else if (rawOp === 0x1c) {
+      if (p + 1 > rgce.length) return null;
+      const err = rgce[p++];
+      stack.push(BIFF8_ERROR_MAP[err] ?? '#VALUE!');
+    } else if (rawOp === 0x1d) {
+      if (p + 1 > rgce.length) return null;
+      stack.push(rgce[p++] ? 'TRUE' : 'FALSE');
+    } else if (rawOp === 0x1e) {
+      if (p + 2 > rgce.length) return null;
+      stack.push(String(dv.getUint16(p, true)));
+      p += 2;
+    } else if (rawOp === 0x1f) {
+      if (p + 8 > rgce.length) return null;
+      stack.push(String(dv.getFloat64(p, true)));
+      p += 8;
+    } else if (normOp === 0x24 || normOp === 0x2c) {
+      if (p + 4 > rgce.length) return null;
+      const rw = dv.getUint16(p, true);
+      const colGrbit = dv.getUint16(p + 2, true);
+      p += 4;
+      stack.push(decodeBiff8RefA1(rw, colGrbit, baseRow, baseCol, normOp === 0x2c));
+    } else if (normOp === 0x25 || normOp === 0x2d) {
+      if (p + 8 > rgce.length) return null;
+      const rw1 = dv.getUint16(p, true);
+      const rw2 = dv.getUint16(p + 2, true);
+      const col1 = dv.getUint16(p + 4, true);
+      const col2 = dv.getUint16(p + 6, true);
+      p += 8;
+      const isRel = normOp === 0x2d;
+      stack.push(
+        `${decodeBiff8RefA1(rw1, col1, baseRow, baseCol, isRel)}:${decodeBiff8RefA1(rw2, col2, baseRow, baseCol, isRel)}`
+      );
+    } else if (normOp === 0x21) {
+      if (p + 2 > rgce.length) return null;
+      const iftab = dv.getUint16(p, true);
+      p += 2;
+      const fixed = BIFF8_FIXED_FUNC_ARITY[iftab];
+      if (!fixed) return null;
+      const [fnName, arity] = fixed;
+      if (stack.length < arity) return null;
+      const args = arity > 0 ? stack.splice(stack.length - arity, arity) : [];
+      stack.push(`${fnName}(${args.join(',')})`);
+    } else if (normOp === 0x22) {
+      if (p + 3 > rgce.length) return null;
+      const cargs = rgce[p] & 0x7f;
+      const iftab = dv.getUint16(p + 1, true) & 0x7fff;
+      p += 3;
+      const fnName = BIFF8_FUNC_NAMES[iftab];
+      if (!fnName || stack.length < cargs) return null;
+      const args = cargs > 0 ? stack.splice(stack.length - cargs, cargs) : [];
+      stack.push(`${fnName}(${args.join(',')})`);
+    } else {
+      return null;
+    }
+  }
+
+  return stack.length === 1 ? `=${stack[0]}` : null;
+}
+
+function decodeBiff8XLUnicodeString(chunks: Uint8Array[]): string {
+  if (chunks.length === 0 || chunks[0].length < 3) return '';
+  const firstDv = new DataView(chunks[0].buffer, chunks[0].byteOffset, chunks[0].byteLength);
+  const cch = firstDv.getUint16(0, true);
+  const grbit = chunks[0][2];
+  let isUtf16 = (grbit & 0x01) !== 0;
+  const hasExt = (grbit & 0x04) !== 0;
+  const isRich = (grbit & 0x08) !== 0;
+  let chunkIdx = 0;
+  let offset = 3;
+  if (isRich && offset + 2 <= chunks[0].length) offset += 2;
+  if (hasExt && offset + 4 <= chunks[0].length) offset += 4;
+
+  let out = '';
+  let rem = cch;
+  while (rem > 0 && chunkIdx < chunks.length) {
+    if (offset >= chunks[chunkIdx].length) {
+      chunkIdx++;
+      offset = 0;
+      if (chunkIdx >= chunks.length || chunks[chunkIdx].length === 0) break;
+      isUtf16 = (chunks[chunkIdx][offset++] & 0x01) !== 0;
+    }
+    const cur = chunks[chunkIdx];
+    const avail = cur.length - offset;
+    if (isUtf16) {
+      const take = Math.min(rem, Math.floor(avail / 2));
+      if (take <= 0) break;
+      out += decodeUtf16Le(cur, offset, take);
+      offset += take * 2;
+      rem -= take;
+    } else {
+      const take = Math.min(rem, avail);
+      if (take <= 0) break;
+      out += decodeLatin1(cur, offset, take);
+      offset += take;
+      rem -= take;
+    }
+  }
+  return out;
+}
+
 function parseBiff8StreamToWorkbook(
   stream: Uint8Array,
   workbookName: string
 ): IWorkbookData {
   const view = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
-  const boundSheets: Array<{ name: string }> = [];
+  const boundSheets: Array<{ name: string; hidden?: boolean }> = [];
   const sstChunks: Uint8Array[] = [];
   let inSst = false;
 
   interface IRawSheet {
     name: string;
+    hidden?: boolean;
     cellData: Record<number, Record<number, ICellData>>;
+    mergeData: IRange[];
+    columnData: Record<number, { w?: number; hd?: 0 | 1 }>;
+    rowData: Record<number, { h?: number; hd?: 0 | 1 }>;
     maxRow: number;
     maxCol: number;
   }
   const parsedSheets: IRawSheet[] = [];
   let currentSheet: IRawSheet | null = null;
   let sheetSeq = 0;
+  let pendingFormulaStringCell: {
+    sheet: IRawSheet;
+    r: number;
+    c: number;
+    chunks: Uint8Array[];
+    collectingContinue: boolean;
+  } | null = null;
 
   // Pass 1: Collect BOUNDSHEET & SST from Workbook Globals
   let pos = 0;
@@ -348,13 +638,17 @@ function parseBiff8StreamToWorkbook(
       inSst = false;
     } else if (substreamType === 0x0005) {
       if (recId === 0x0085 && recLen >= 8) {
+        const hsState = body[4];
         const cch = body[6];
         const grbit = body[7];
         const isUtf16 = (grbit & 0x01) !== 0;
         const name = isUtf16
           ? decodeUtf16Le(body, 8, cch)
           : decodeLatin1(body, 8, cch);
-        boundSheets.push({ name: name || `Sheet${boundSheets.length + 1}` });
+        boundSheets.push({
+          name: name || `Sheet${boundSheets.length + 1}`,
+          hidden: hsState === 1 || hsState === 2,
+        });
         inSst = false;
       } else if (recId === 0x00fc) {
         sstChunks.length = 0;
@@ -371,6 +665,16 @@ function parseBiff8StreamToWorkbook(
 
   const sstStrings = parseSstStrings(sstChunks);
 
+  const flushPendingFormulaString = () => {
+    if (!pendingFormulaStringCell || pendingFormulaStringCell.chunks.length === 0) return;
+    const { sheet, r, c, chunks } = pendingFormulaStringCell;
+    const decoded = decodeBiff8XLUnicodeString(chunks);
+    if (!sheet.cellData[r]) sheet.cellData[r] = {};
+    const prev = sheet.cellData[r][c] ?? {};
+    sheet.cellData[r][c] = { ...prev, v: decoded, t: CellValueType.STRING };
+    pendingFormulaStringCell = null;
+  };
+
   // Pass 2: Parse Worksheet substreams (`0x0010`)
   pos = 0;
   substreamType = 0;
@@ -381,13 +685,26 @@ function parseBiff8StreamToWorkbook(
     if (bodyStart + recLen > stream.length) break;
     const body = stream.subarray(bodyStart, bodyStart + recLen);
 
+    if (
+      pendingFormulaStringCell?.collectingContinue &&
+      recId !== 0x003c
+    ) {
+      flushPendingFormulaString();
+    }
+
     if (recId === 0x0809 && recLen >= 4) {
+      flushPendingFormulaString();
+      pendingFormulaStringCell = null;
       substreamType = view.getUint16(bodyStart + 2, true);
       if (substreamType === 0x0010) {
         const meta = boundSheets[sheetSeq];
         currentSheet = {
           name: meta?.name || `Sheet${sheetSeq + 1}`,
+          hidden: meta?.hidden,
           cellData: {},
+          mergeData: [],
+          columnData: {},
+          rowData: {},
           maxRow: 0,
           maxCol: 0,
         };
@@ -397,6 +714,8 @@ function parseBiff8StreamToWorkbook(
         currentSheet = null;
       }
     } else if (recId === 0x000a) {
+      flushPendingFormulaString();
+      pendingFormulaStringCell = null;
       currentSheet = null;
     } else if (currentSheet) {
       const putCell = (r: number, c: number, cell: ICellData) => {
@@ -406,14 +725,134 @@ function parseBiff8StreamToWorkbook(
         if (c > currentSheet!.maxCol) currentSheet!.maxCol = c;
       };
 
+      if (recId === 0x003c && pendingFormulaStringCell?.collectingContinue) {
+        pendingFormulaStringCell.chunks.push(body);
+      } else if (recId === 0x0207 && pendingFormulaStringCell) {
+        // STRING (`0x0207`) immediately following FORMULA (`0x0006`)
+        pendingFormulaStringCell.chunks.push(body);
+        pendingFormulaStringCell.collectingContinue = true;
+      } else if (
+        pendingFormulaStringCell &&
+        recId !== 0x0221 && // ARRAY
+        recId !== 0x04bc && // SHRFMLA
+        recId !== 0x0236 // TABLE
+      ) {
+        pendingFormulaStringCell = null;
+      }
+
       if (recId === 0x0200 && recLen >= 10) {
-        // DIMENSION
+        // DIMENSION (`0x0200`)
         const lastRowPlus1 =
           recLen >= 14 ? view.getUint32(bodyStart + 4, true) : view.getUint16(bodyStart + 2, true);
         const lastColPlus1 =
           recLen >= 14 ? view.getUint16(bodyStart + 10, true) : view.getUint16(bodyStart + 6, true);
         if (lastRowPlus1 > 0) currentSheet.maxRow = Math.max(currentSheet.maxRow, lastRowPlus1 - 1);
         if (lastColPlus1 > 0) currentSheet.maxCol = Math.max(currentSheet.maxCol, lastColPlus1 - 1);
+      } else if (recId === 0x007d && recLen >= 10) {
+        // COLINFO (`0x007D`)
+        const colFirst = view.getUint16(bodyStart, true);
+        const colLast = Math.min(1023, view.getUint16(bodyStart + 2, true));
+        const coldx = view.getUint16(bodyStart + 4, true);
+        const grbit = view.getUint16(bodyStart + 8, true);
+        const isHidden = (grbit & 0x0001) !== 0;
+        const widthPx = Math.max(16, Math.round((coldx / 256) * 7.5));
+        for (let c = colFirst; c <= colLast; c++) {
+          currentSheet.columnData[c] = {
+            w: widthPx,
+            ...(isHidden ? { hd: 1 } : {}),
+          };
+        }
+        if (colLast > currentSheet.maxCol && colLast < 256) {
+          currentSheet.maxCol = Math.max(currentSheet.maxCol, colLast);
+        }
+      } else if (recId === 0x0208 && recLen >= 16) {
+        // ROW (`0x0208`)
+        const rw = view.getUint16(bodyStart, true);
+        const miyRw = view.getUint16(bodyStart + 6, true);
+        const grbit = view.getUint32(bodyStart + 12, true);
+        const isHidden = (grbit & 0x00000020) !== 0;
+        const heightTwips = miyRw & 0x7fff;
+        const heightPx = Math.max(12, Math.round((heightTwips / 20) * (96 / 72)));
+        currentSheet.rowData[rw] = {
+          h: heightPx,
+          ...(isHidden ? { hd: 1 } : {}),
+        };
+        if (rw > currentSheet.maxRow) currentSheet.maxRow = rw;
+      } else if (recId === 0x00e5 && recLen >= 2) {
+        // MERGECELLS (`0x00E5`)
+        const cmcs = view.getUint16(bodyStart, true);
+        const maxCount = Math.min(cmcs, Math.floor((recLen - 2) / 8));
+        for (let mIdx = 0; mIdx < maxCount; mIdx++) {
+          const mOff = bodyStart + 2 + mIdx * 8;
+          const rwFirst = view.getUint16(mOff, true);
+          const rwLast = view.getUint16(mOff + 2, true);
+          const colFirst = view.getUint16(mOff + 4, true);
+          const colLast = view.getUint16(mOff + 6, true);
+          currentSheet.mergeData.push({
+            startRow: Math.min(rwFirst, rwLast),
+            endRow: Math.max(rwFirst, rwLast),
+            startColumn: Math.min(colFirst, colLast),
+            endColumn: Math.max(colFirst, colLast),
+          });
+          if (rwLast > currentSheet.maxRow) currentSheet.maxRow = rwLast;
+          if (colLast > currentSheet.maxCol) currentSheet.maxCol = colLast;
+        }
+      } else if (recId === 0x0205 && recLen >= 8) {
+        // BOOLERR (`0x0205`)
+        const r = view.getUint16(bodyStart, true);
+        const c = view.getUint16(bodyStart + 2, true);
+        const bBoolErr = body[6];
+        const fError = body[7];
+        if (fError === 0) {
+          putCell(r, c, { v: bBoolErr ? 1 : 0, t: CellValueType.BOOLEAN });
+        } else {
+          putCell(r, c, {
+            v: BIFF8_ERROR_MAP[bBoolErr] ?? '#VALUE!',
+            t: CellValueType.STRING,
+          });
+        }
+      } else if (recId === 0x0006 && recLen >= 20) {
+        // FORMULA (`0x0006`)
+        const r = view.getUint16(bodyStart, true);
+        const c = view.getUint16(bodyStart + 2, true);
+        const isSpecialCached = body[12] === 0xff && body[13] === 0xff;
+        const cce = recLen >= 22 ? view.getUint16(bodyStart + 20, true) : 0;
+        const rgce =
+          cce > 0 && 22 + cce <= recLen ? body.subarray(22, 22 + cce) : new Uint8Array(0);
+        const decompiledF = decompileBiff8FormulaTokens(rgce, r, c);
+
+        const cell: ICellData = {};
+        if (decompiledF) {
+          cell.f = decompiledF;
+        }
+        if (isSpecialCached) {
+          const valType = body[6];
+          if (valType === 0x00) {
+            cell.v = '';
+            cell.t = CellValueType.STRING;
+            pendingFormulaStringCell = {
+              sheet: currentSheet,
+              r,
+              c,
+              chunks: [],
+              collectingContinue: false,
+            };
+          } else if (valType === 0x01) {
+            cell.v = body[8] ? 1 : 0;
+            cell.t = CellValueType.BOOLEAN;
+          } else if (valType === 0x02) {
+            cell.v = BIFF8_ERROR_MAP[body[8]] ?? '#VALUE!';
+            cell.t = CellValueType.STRING;
+          } else {
+            cell.v = '';
+            cell.t = CellValueType.STRING;
+          }
+        } else {
+          const cachedNum = view.getFloat64(bodyStart + 6, true);
+          cell.v = cachedNum;
+          cell.t = CellValueType.NUMBER;
+        }
+        putCell(r, c, cell);
       } else if (recId === 0x00fd && recLen >= 10) {
         // LABELSST
         const r = view.getUint16(bodyStart, true);
@@ -462,9 +901,18 @@ function parseBiff8StreamToWorkbook(
 
     pos = bodyStart + recLen;
   }
+  flushPendingFormulaString();
 
   if (parsedSheets.length === 0) {
-    parsedSheets.push({ name: 'Sheet1', cellData: {}, maxRow: 0, maxCol: 0 });
+    parsedSheets.push({
+      name: 'Sheet1',
+      cellData: {},
+      mergeData: [],
+      columnData: {},
+      rowData: {},
+      maxRow: 0,
+      maxCol: 0,
+    });
   }
 
   const sheetOrder: string[] = [];
@@ -475,7 +923,11 @@ function parseBiff8StreamToWorkbook(
     sheets[sid] = {
       id: sid,
       name: sh.name,
+      ...(sh.hidden ? { hidden: 1 } : {}),
       cellData: sh.cellData,
+      ...(sh.mergeData.length > 0 ? { mergeData: sh.mergeData } : {}),
+      ...(Object.keys(sh.columnData).length > 0 ? { columnData: sh.columnData } : {}),
+      ...(Object.keys(sh.rowData).length > 0 ? { rowData: sh.rowData } : {}),
       rowCount: Math.max(50, sh.maxRow + 20),
       columnCount: Math.max(26, sh.maxCol + 6),
     };
@@ -1049,12 +1501,20 @@ export function encodeWorkbookToBiff8XlsBytes(workbookData: Partial<IWorkbookDat
     return idx;
   };
 
-  // Pre-scan string cells to build SST
+  // Pre-scan non-formula string cells to build SST
   for (const sid of safeSheetIds) {
     const sh = workbookData.sheets?.[sid];
     for (const rowObj of Object.values(sh?.cellData ?? {})) {
       for (const cell of Object.values((rowObj ?? {}) as Record<string, ICellData>)) {
-        if (cell?.v !== undefined && cell?.v !== null && typeof cell.v !== 'number') {
+        if (
+          cell &&
+          !cell.f &&
+          cell.t !== CellValueType.BOOLEAN &&
+          typeof cell.v !== 'boolean' &&
+          cell.v !== undefined &&
+          cell.v !== null &&
+          typeof cell.v !== 'number'
+        ) {
           getSstIndex(String(cell.v));
         }
       }
@@ -1082,6 +1542,46 @@ export function encodeWorkbookToBiff8XlsBytes(workbookData: Partial<IWorkbookDat
 
   const makeEof = () => makeRec(0x000a, new Uint8Array(0));
 
+  const encodeFormulaRgce = (rawFormula: string): Uint8Array => {
+    const clean = rawFormula.trim().replace(/^=/, '').trim();
+    const sumMatch = clean.match(/^SUM\(\s*([A-Z]+\d+:[A-Z]+\d+)\s*\)$/i);
+    if (sumMatch) {
+      const rng = parseA1Range(sumMatch[1]);
+      if (rng) {
+        // PtgArea (`0x25` + 8 bytes) + PtgAttr (`0x19` + `0x10` bitFAttrSum + `0x0000`)
+        const out = new Uint8Array(13);
+        const dv = new DataView(out.buffer);
+        out[0] = 0x25;
+        dv.setUint16(1, rng.startRow, true);
+        dv.setUint16(3, rng.endRow, true);
+        dv.setUint16(5, rng.startColumn | 0xc000, true);
+        dv.setUint16(7, rng.endColumn | 0xc000, true);
+        out[9] = 0x19;
+        out[10] = 0x10;
+        dv.setUint16(11, 0, true);
+        return out;
+      }
+    }
+    if (/^-?\d+(?:\.\d+)?$/.test(clean)) {
+      const out = new Uint8Array(9);
+      out[0] = 0x1f; // PtgNum
+      new DataView(out.buffer).setFloat64(1, Number(clean), true);
+      return out;
+    }
+    const strMatch = clean.match(/^"([^"]*)"$/);
+    if (strMatch) {
+      const s = strMatch[1].slice(0, 255);
+      const out = new Uint8Array(3 + s.length * 2);
+      out[0] = 0x17; // PtgStr
+      out[1] = s.length;
+      out[2] = 0x01; // UTF-16LE
+      const dv = new DataView(out.buffer);
+      for (let k = 0; k < s.length; k++) dv.setUint16(3 + k * 2, s.charCodeAt(k), true);
+      return out;
+    }
+    return new Uint8Array(0);
+  };
+
   // Build Worksheet substreams first so we know exact `lbPlyPos` offsets
   const sheetSubstreams: Uint8Array[] = [];
   for (let i = 0; i < safeSheetIds.length; i++) {
@@ -1089,18 +1589,39 @@ export function encodeWorkbookToBiff8XlsBytes(workbookData: Partial<IWorkbookDat
     const sh = workbookData.sheets?.[sid];
     const recs: Uint8Array[] = [makeBof(0x0010)];
     const cells = sh?.cellData ?? {};
+    const merges = sh?.mergeData ?? [];
     let maxR = 0;
     let maxC = 0;
+
+    // Emit COLINFO (`0x007D`)
+    for (const [ck, colMeta] of Object.entries(sh?.columnData ?? {})) {
+      const c = Number(ck);
+      if (Number.isNaN(c) || !colMeta) continue;
+      const coldx = Math.max(256, Math.round(((colMeta.w ?? 96) / 7.5) * 256));
+      const colBuf = new Uint8Array(12);
+      const dv = new DataView(colBuf.buffer);
+      dv.setUint16(0, c, true);
+      dv.setUint16(2, c, true);
+      dv.setUint16(4, Math.min(65535, coldx), true);
+      dv.setUint16(6, 0x000f, true);
+      dv.setUint16(8, colMeta.hd === 1 ? 0x0001 : 0x0000, true);
+      recs.push(makeRec(0x007d, colBuf));
+      maxC = Math.max(maxC, c);
+    }
 
     for (const [rk, rowObj] of Object.entries(cells)) {
       const r = Number(rk);
       if (Number.isNaN(r) || !rowObj) continue;
       for (const [ck, cell] of Object.entries(rowObj as Record<string, ICellData>)) {
         const c = Number(ck);
-        if (Number.isNaN(c) || !cell || cell.v === undefined || cell.v === null) continue;
+        if (Number.isNaN(c) || !cell || (cell.v === undefined && !cell.f)) continue;
         maxR = Math.max(maxR, r);
         maxC = Math.max(maxC, c);
       }
+    }
+    for (const m of merges) {
+      maxR = Math.max(maxR, m.endRow);
+      maxC = Math.max(maxC, m.endColumn);
     }
 
     const dimBuf = new Uint8Array(14);
@@ -1111,13 +1632,76 @@ export function encodeWorkbookToBiff8XlsBytes(workbookData: Partial<IWorkbookDat
     dimDv.setUint16(10, maxC + 1, true);
     recs.push(makeRec(0x0200, dimBuf));
 
+    // Emit ROW (`0x0208`)
+    for (const [rk, rowMeta] of Object.entries(sh?.rowData ?? {})) {
+      const r = Number(rk);
+      if (Number.isNaN(r) || !rowMeta) continue;
+      const heightPx = rowMeta.h ?? 24;
+      const heightTwips = Math.max(60, Math.min(0x7fff, Math.round(heightPx * (72 / 96) * 20)));
+      const rowBuf = new Uint8Array(16);
+      const dv = new DataView(rowBuf.buffer);
+      dv.setUint16(0, r, true);
+      dv.setUint16(2, 0, true);
+      dv.setUint16(4, maxC + 1, true);
+      dv.setUint16(6, heightTwips, true);
+      dv.setUint32(12, 0x00000100 | (rowMeta.hd === 1 ? 0x00000020 : 0), true);
+      recs.push(makeRec(0x0208, rowBuf));
+    }
+
     for (const [rk, rowObj] of Object.entries(cells)) {
       const r = Number(rk);
       if (Number.isNaN(r) || !rowObj) continue;
       for (const [ck, cell] of Object.entries(rowObj as Record<string, ICellData>)) {
         const c = Number(ck);
-        if (Number.isNaN(c) || !cell || cell.v === undefined || cell.v === null) continue;
-        if (typeof cell.v === 'number' && Number.isFinite(cell.v)) {
+        if (Number.isNaN(c) || !cell || (cell.v === undefined && !cell.f)) continue;
+        if (cell.f) {
+          const rgce = encodeFormulaRgce(cell.f);
+          const fBuf = new Uint8Array(22 + rgce.length);
+          const dv = new DataView(fBuf.buffer);
+          dv.setUint16(0, r, true);
+          dv.setUint16(2, c, true);
+          dv.setUint16(4, 0x000f, true);
+          const isStrCached =
+            cell.v !== undefined &&
+            cell.v !== null &&
+            typeof cell.v !== 'number' &&
+            typeof cell.v !== 'boolean' &&
+            cell.t !== CellValueType.BOOLEAN;
+          if (typeof cell.v === 'boolean' || cell.t === CellValueType.BOOLEAN) {
+            fBuf[6] = 0x01;
+            fBuf[8] = cell.v ? 1 : 0;
+            fBuf[12] = 0xff;
+            fBuf[13] = 0xff;
+          } else if (isStrCached) {
+            fBuf[6] = 0x00;
+            fBuf[12] = 0xff;
+            fBuf[13] = 0xff;
+          } else {
+            const numVal = typeof cell.v === 'number' && Number.isFinite(cell.v) ? cell.v : 0;
+            dv.setFloat64(6, numVal, true);
+          }
+          dv.setUint16(20, rgce.length, true);
+          fBuf.set(rgce, 22);
+          recs.push(makeRec(0x0006, fBuf));
+          if (isStrCached) {
+            const s = String(cell.v ?? '');
+            const sBuf = new Uint8Array(3 + s.length * 2);
+            const sDv = new DataView(sBuf.buffer);
+            sDv.setUint16(0, s.length, true);
+            sBuf[2] = 0x01; // UTF-16LE
+            for (let k = 0; k < s.length; k++) sDv.setUint16(3 + k * 2, s.charCodeAt(k), true);
+            recs.push(makeRec(0x0207, sBuf));
+          }
+        } else if (typeof cell.v === 'boolean' || cell.t === CellValueType.BOOLEAN) {
+          const boolBuf = new Uint8Array(8);
+          const dv = new DataView(boolBuf.buffer);
+          dv.setUint16(0, r, true);
+          dv.setUint16(2, c, true);
+          dv.setUint16(4, 0x000f, true);
+          boolBuf[6] = cell.v ? 1 : 0;
+          boolBuf[7] = 0; // fError = 0 (boolean)
+          recs.push(makeRec(0x0205, boolBuf));
+        } else if (typeof cell.v === 'number' && Number.isFinite(cell.v)) {
           const numBuf = new Uint8Array(14);
           const dv = new DataView(numBuf.buffer);
           dv.setUint16(0, r, true);
@@ -1125,7 +1709,7 @@ export function encodeWorkbookToBiff8XlsBytes(workbookData: Partial<IWorkbookDat
           dv.setUint16(4, 0, true);
           dv.setFloat64(6, cell.v, true);
           recs.push(makeRec(0x0203, numBuf));
-        } else {
+        } else if (cell.v !== undefined && cell.v !== null) {
           const isst = getSstIndex(String(cell.v));
           const lblBuf = new Uint8Array(10);
           const dv = new DataView(lblBuf.buffer);
@@ -1135,6 +1719,25 @@ export function encodeWorkbookToBiff8XlsBytes(workbookData: Partial<IWorkbookDat
           dv.setUint32(6, isst, true);
           recs.push(makeRec(0x00fd, lblBuf));
         }
+      }
+    }
+
+    // Emit MERGECELLS (`0x00E5`)
+    if (merges.length > 0) {
+      const chunkSize = 1020;
+      for (let mStart = 0; mStart < merges.length; mStart += chunkSize) {
+        const slice = merges.slice(mStart, mStart + chunkSize);
+        const mBuf = new Uint8Array(2 + slice.length * 8);
+        const dv = new DataView(mBuf.buffer);
+        dv.setUint16(0, slice.length, true);
+        slice.forEach((m, idx) => {
+          const off = 2 + idx * 8;
+          dv.setUint16(off, m.startRow, true);
+          dv.setUint16(off + 2, m.endRow, true);
+          dv.setUint16(off + 4, m.startColumn, true);
+          dv.setUint16(off + 6, m.endColumn, true);
+        });
+        recs.push(makeRec(0x00e5, mBuf));
       }
     }
 
@@ -1174,9 +1777,11 @@ export function encodeWorkbookToBiff8XlsBytes(workbookData: Partial<IWorkbookDat
 
   // Build BOUNDSHEET records
   const boundRecs: Array<{ buf: Uint8Array; dv: DataView }> = safeSheetIds.map((sid, idx) => {
-    const title = (workbookData.sheets?.[sid]?.name || `Sheet${idx + 1}`).slice(0, 31);
+    const sh = workbookData.sheets?.[sid];
+    const title = (sh?.name || `Sheet${idx + 1}`).slice(0, 31);
     const payload = new Uint8Array(8 + title.length * 2);
     const dv = new DataView(payload.buffer);
+    payload[4] = sh?.hidden === 1 ? 1 : 0; // hsState
     payload[6] = title.length;
     payload[7] = 0x01; // UTF-16LE
     for (let k = 0; k < title.length; k++) {

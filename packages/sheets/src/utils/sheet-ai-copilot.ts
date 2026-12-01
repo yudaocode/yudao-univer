@@ -180,33 +180,37 @@ export function generateSheetReportByPrompt(
     bl: BooleanNumber.TRUE,
     fs: 13,
     ht: 2,
-    cl: { rgb: '#1e3a8a' },
-    bg: { rgb: '#eff6ff' },
+    cl: { rgb: '#1B1C1F' },
+    bg: { rgb: '#F3F5FF' },
   };
   const headerStyle: IStyleData = {
     bl: BooleanNumber.TRUE,
     fs: 10,
     ht: 2,
-    cl: { rgb: '#ffffff' },
-    bg: { rgb: '#2563eb' },
+    cl: { rgb: '#FFFFFF' },
+    bg: { rgb: '#2C53F1' },
   };
   const cellStyle: IStyleData = {
     fs: 10,
     bd: {
-      t: { s: 1, cl: { rgb: '#cbd5e1' } },
-      b: { s: 1, cl: { rgb: '#cbd5e1' } },
-      l: { s: 1, cl: { rgb: '#cbd5e1' } },
-      r: { s: 1, cl: { rgb: '#cbd5e1' } },
+      t: { s: 1, cl: { rgb: '#E3E5EA' } },
+      b: { s: 1, cl: { rgb: '#E3E5EA' } },
+      l: { s: 1, cl: { rgb: '#E3E5EA' } },
+      r: { s: 1, cl: { rgb: '#E3E5EA' } },
     },
   };
   const totalStyle: IStyleData = {
     ...cellStyle,
     bl: BooleanNumber.TRUE,
-    bg: { rgb: '#f8fafc' },
+    bg: { rgb: '#F9FAFB' },
   };
 
   const valColIdx = 2;
   const valColLetter = colIndexToLetter(valColIdx);
+  const subtotalCode = aggFn === 'AVG' ? 1 : aggFn === 'COUNT' ? 2 : aggFn === 'MAX' ? 4 : 9;
+  const grandTotalFormula = wantsGroup
+    ? `=SUBTOTAL(${subtotalCode},${valColLetter}3:${valColLetter}3)`
+    : `=${aggFn === 'AVG' ? 'AVERAGE' : aggFn}(${valColLetter}3:${valColLetter}3)`;
 
   const cellData: Record<number, Record<number, ICellData>> = {
     0: {
@@ -269,7 +273,7 @@ export function generateSheetReportByPrompt(
       0: { v: '合计', t: CellValueType.STRING, s: totalStyle },
       1: { v: '', t: CellValueType.STRING, s: totalStyle },
       2: {
-        f: `=${aggFn === 'AVG' ? 'AVERAGE' : aggFn}(${valColLetter}3:${valColLetter}3)`,
+        f: grandTotalFormula,
         v: 0,
         t: CellValueType.NUMBER,
         s: { ...totalStyle, ht: 3 },
