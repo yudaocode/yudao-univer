@@ -1,6 +1,6 @@
 {
   "name": "@yudao/univer-runtime-bundle",
-  "version": "1.6.203",
+  "version": "1.6.204",
   "description": "On-demand ESM split runtime bundle & framework-agnostic Vue3/Vben5 HostAdapter bridge for yudao-univer (Excel, Word, PDF)",
   "license": "Apache-2.0",
   "type": "module",
@@ -45,7 +45,8 @@
   "scripts": {
     "build": "tsup && node ./scripts/write-manifest.mjs",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:ajreport": "cd ajreport && npm ci && bash prepare-source.sh && node build.mjs"
   },
   "peerDependencies": {
     "@univerjs/core": "^1.6.2",

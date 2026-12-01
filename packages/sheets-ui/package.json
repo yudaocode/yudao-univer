@@ -1,6 +1,6 @@
 {
   "name": "@yudao/univer-sheets-ui",
-  "version": "1.6.203",
+  "version": "1.6.204",
   "description": "Univer Sheets UI enhancement plugin: on-demand dataset list binding sidebar, template cell inspector, A4 print preview, and XLSX/CSV IO modal",
   "license": "Apache-2.0",
   "publishConfig": {

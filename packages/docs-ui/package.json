@@ -1,6 +1,6 @@
 {
   "name": "@yudao/univer-docs-ui",
-  "version": "1.6.203",
+  "version": "1.6.204",
   "description": "Univer Docs UI enhancement plugin: on-demand SDT structured controls, table row loop binding, per-instance canvas popups, and DOCX/HTML IO modal",
   "license": "Apache-2.0",
   "publishConfig": {

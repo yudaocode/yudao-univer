@@ -1,6 +1,6 @@
 {
   "name": "@yudao/univer-pdfs-ui",
-  "version": "1.6.203",
+  "version": "1.6.204",
   "description": "Univer PDFs UI plugin with native Univer Ribbon, Left Thumbnail Sidebar, Canvas Designer, and Inspector Sidebar",
   "license": "Apache-2.0",
   "publishConfig": {

@@ -1,6 +1,6 @@
 {
   "name": "@yudao/univer-pdfs",
-  "version": "1.6.203",
+  "version": "1.6.204",
   "description": "Univer PDFs core unit model, commands, PDF exporter, and pdfme adapter",
   "license": "Apache-2.0",
   "publishConfig": {
