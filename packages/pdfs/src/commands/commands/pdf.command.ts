@@ -72,6 +72,7 @@ export function createDefaultElement(type: PdfElementType, partial?: Partial<IPd
     ...(partial?.valueFormat !== undefined ? { valueFormat: partial.valueFormat } : {}),
     ...(partial?.decimals !== undefined ? { decimals: partial.decimals } : {}),
     ...(partial?.linkUrl !== undefined ? { linkUrl: partial.linkUrl } : {}),
+    ...(partial?.linkDest !== undefined ? { linkDest: partial.linkDest } : {}),
     ...(partial?.linkPageIndex !== undefined ? { linkPageIndex: partial.linkPageIndex } : {}),
     ...(partial?.flipX !== undefined ? { flipX: partial.flipX } : {}),
     ...(partial?.flipY !== undefined ? { flipY: partial.flipY } : {}),
@@ -109,6 +110,7 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         ...((partial as any)?.overflow ? { overflow: (partial as any).overflow } : {}),
         autoFitFontSize: (partial as any)?.autoFitFontSize,
         minFontSize: (partial as any)?.minFontSize,
+        ...((partial as any)?.dynamicFontSize ? { dynamicFontSize: Tools.deepClone((partial as any).dynamicFontSize) } : {}),
         ...((partial as any)?.richSpans ? { richSpans: (partial as any).richSpans } : {}),
         ...((partial as any)?.columns ? { columns: (partial as any).columns } : {}),
         ...((partial as any)?.columnGapPt !== undefined ? { columnGapPt: (partial as any).columnGapPt } : {}),
@@ -154,10 +156,15 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
           width: partial?.transform?.width ?? 450,
           height: partial?.transform?.height ?? 140,
         },
+        ...((partial as any)?.showHead !== undefined ? { showHead: (partial as any).showHead } : {}),
         headerHeight: (partial as any)?.headerHeight ?? 26,
         rowHeight: (partial as any)?.rowHeight ?? 24,
         borderColor: (partial as any)?.borderColor ?? '#d0d7de',
         borderWidth: (partial as any)?.borderWidth ?? 1,
+        ...((partial as any)?.borderStyle ? { borderStyle: (partial as any).borderStyle } : {}),
+        ...((partial as any)?.borderWidths ? { borderWidths: Tools.deepClone((partial as any).borderWidths) } : {}),
+        ...((partial as any)?.merges ? { merges: Tools.deepClone((partial as any).merges) } : {}),
+        ...((partial as any)?.cellStyles ? { cellStyles: Tools.deepClone((partial as any).cellStyles) } : {}),
         stripedColor: (partial as any)?.stripedColor ?? '#f8fafc',
         ...((partial as any)?.zebraStripeColor !== undefined
           ? { zebraStripeColor: (partial as any).zebraStripeColor }
@@ -224,6 +231,8 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         barcodeFormat: (partial as any)?.barcodeFormat ?? 'CODE128',
         displayValue: (partial as any)?.displayValue ?? true,
         foregroundColor: (partial as any)?.foregroundColor ?? '#111827',
+        ...((partial as any)?.barColor !== undefined ? { barColor: (partial as any).barColor } : {}),
+        ...((partial as any)?.textColor !== undefined ? { textColor: (partial as any).textColor } : {}),
         backgroundColor: (partial as any)?.backgroundColor ?? '#ffffff',
         bindingField: partial?.bindingField,
         transform: {
@@ -240,6 +249,8 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         listType: (partial as any)?.listType ?? 'bullet',
         ...((partial as any)?.presetId ? { presetId: (partial as any).presetId } : {}),
         ...((partial as any)?.overflow ? { overflow: (partial as any).overflow } : {}),
+        ...((partial as any)?.startNumber !== undefined ? { startNumber: (partial as any).startNumber } : {}),
+        ...((partial as any)?.itemLevels ? { itemLevels: [...(partial as any).itemLevels] } : {}),
         items: (partial as any)?.items ?? [
           '请在收货后 3 个工作日内完成清点核验',
           '如有破损请保留原包装并联系专属客服',
@@ -558,6 +569,7 @@ export interface IAddPdfElementCommandParams {
   pageId?: string;
   elementType?: PdfElementType;
   element?: Partial<IPdfPageElement>;
+  index?: number;
 }
 
 export const AddPdfElementCommand: ICommand<IAddPdfElementCommandParams> = {
@@ -572,7 +584,12 @@ export const AddPdfElementCommand: ICommand<IAddPdfElementCommandParams> = {
     const type = params?.elementType ?? (params?.element?.type as PdfElementType) ?? PdfElementType.TEXT;
     const element = createDefaultElement(type, params?.element);
 
-    const redoParams = { unitId: ctx.unitId, pageId: ctx.pageId, element };
+    const redoParams = {
+      unitId: ctx.unitId,
+      pageId: ctx.pageId,
+      element,
+      ...(typeof params?.index === 'number' ? { index: params.index } : {}),
+    };
     const undoParams = { unitId: ctx.unitId, pageId: ctx.pageId, elementIds: [element.id] };
 
     const result = commandService.syncExecuteCommand(AddPdfElementMutation.id, redoParams);
@@ -902,11 +919,16 @@ export const DistributeSelectedPdfElementsCommand: ICommand<IDistributeSelectedP
 
 export type PdfLayerOrderMode = 'front' | 'back' | 'forward' | 'backward';
 
-export const ReorderPdfLayerCommand: ICommand<{ mode: PdfLayerOrderMode; elementId?: string }> = {
+export const ReorderPdfLayerCommand: ICommand<{
+  mode: PdfLayerOrderMode;
+  elementId?: string;
+  unitId?: string;
+  pageId?: string;
+}> = {
   id: 'pdfs.command.reorder-layer',
   type: CommandType.COMMAND,
   handler: (accessor, params) => {
-    const ctx = resolveContext(accessor);
+    const ctx = resolveContext(accessor, params?.unitId, params?.pageId);
     if (!ctx || !params?.mode) return false;
     const targetId = params.elementId ?? ctx.selectionService.getSelectedElementIds()[0];
     if (!targetId) return false;

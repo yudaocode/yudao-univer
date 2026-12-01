@@ -1,9 +1,20 @@
-import { generateRandomId, type ICreateUnitOptions, Tools, UniverInstanceType } from '@univerjs/core';
+import {
+  CanceledError,
+  generateRandomId,
+  ICommandService,
+  type ICreateUnitOptions,
+  type Injector,
+  Tools,
+  toDisposable,
+  UniverInstanceType,
+} from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
+import { skip } from 'rxjs';
 import {
   createDefaultPdfUnitData,
   exportPdfBytes,
   extractNativeTextSpansFromPdfBytes,
+  extractPdfFormValues,
   importAcroFormPdfToUnit,
   importPdfSource,
   type IPdfAiCopilotAdapter,
@@ -12,13 +23,25 @@ import {
   type IPdfIoAdapter,
   IPdfIoService,
   type IPdfOcrAdapter,
+  type IPdfPageElement,
+  IPdfSelectionService,
   type IPdfTableThemePreset,
   type IPdfUnitData,
+  type IUpdatePdfElementsCommandParams,
   PDF_TABLE_THEME_PRESETS,
+  PdfElementType,
   type PdfIoTarget,
   type PdfUnitModel,
+  ReplacePdfSnapshotCommand,
+  UpdatePdfElementsCommand,
 } from '@yudao/univer-pdfs';
+import './f-event';
+import type {
+  IBeforePdfExportEventParams,
+  IBeforePdfPrintEventParams,
+} from './f-event';
 import { FPdf } from './f-pdf';
+import type { FPdfPageElement } from './f-pdf-elements';
 import type { FPdfPage } from './f-pdf-page';
 
 export interface IImportPdfToSnapshotOptions extends IPdfImportSourceOptions {
@@ -29,6 +52,48 @@ export interface IImportPdfToSnapshotOptions extends IPdfImportSourceOptions {
 
 export interface IImportPdfToUnitIdOptions extends IImportPdfToSnapshotOptions {
   makeCurrent?: boolean;
+}
+
+export type PdfAppendSource = File | Blob | Uint8Array | ArrayBuffer | string | IPdfUnitData;
+
+function isBinaryOrSnapshotAppendSource(val: unknown): val is File | Blob | Uint8Array | ArrayBuffer | IPdfUnitData {
+  if (!val || typeof val !== 'object') return false;
+  if (val instanceof Uint8Array || val instanceof ArrayBuffer) return true;
+  if (typeof Blob !== 'undefined' && val instanceof Blob) return true;
+  if ('document' in val && 'editState' in val) return true;
+  return false;
+}
+
+function isFormFieldElement(el: IPdfPageElement): boolean {
+  return (
+    el.type === PdfElementType.CHECKBOX ||
+    el.type === PdfElementType.CIRCLE_MARK ||
+    el.type === PdfElementType.DATE_TIME ||
+    el.type === PdfElementType.RADIO_GROUP ||
+    el.type === PdfElementType.SELECT ||
+    el.type === PdfElementType.SIGNATURE ||
+    (el.type === PdfElementType.TEXT && Boolean(el.formFieldName || el.fieldKey || el.bindingField))
+  );
+}
+
+function readElementFormValue(el: IPdfPageElement): unknown {
+  if (el.type === PdfElementType.CHECKBOX || el.type === PdfElementType.CIRCLE_MARK) {
+    return Boolean(el.checked);
+  }
+  if (
+    el.type === PdfElementType.DATE_TIME ||
+    el.type === PdfElementType.RADIO_GROUP ||
+    el.type === PdfElementType.SELECT
+  ) {
+    return el.value ?? '';
+  }
+  if (el.type === PdfElementType.SIGNATURE) {
+    return el.signatureDataUri || el.signerName || '';
+  }
+  if (el.type === PdfElementType.TEXT) {
+    return el.content ?? '';
+  }
+  return undefined;
 }
 
 export interface IFUniverPdfsMixin {
@@ -118,15 +183,24 @@ export interface IFUniverPdfsMixin {
   exportPdfByUnitIdAsync(
     unitId: string,
     data?: Record<string, unknown>,
-    options?: ({ target?: PdfIoTarget } & IPdfExportOptions)
+    options?: { target?: PdfIoTarget } & IPdfExportOptions
   ): Promise<Uint8Array>;
+
+  /**
+   * Appends another PDF source onto `unitId` (or the active `FPdf` unit when omitted) and returns the appended `FPdfPage[]`.
+   */
+  appendPdfAsync(
+    source: File | Blob | Uint8Array | ArrayBuffer | IPdfUnitData,
+    unitId?: string,
+    options?: { password?: string }
+  ): Promise<FPdfPage[]>;
 
   /**
    * Appends another PDF source or `IPdfUnitData` snapshot onto `targetUnitIdOrPdf` and returns the appended `FPdfPage[]`.
    */
   appendPdfAsync(
     targetUnitIdOrPdf: string | FPdf,
-    source: Uint8Array | ArrayBuffer | Blob | string | IPdfUnitData,
+    source?: PdfAppendSource,
     options?: { password?: string }
   ): Promise<FPdfPage[]>;
 
@@ -136,7 +210,7 @@ export interface IFUniverPdfsMixin {
   exportPdfAsync(
     unitIdOrPdf?: string | FPdf,
     data?: Record<string, unknown>,
-    options?: ({ target?: PdfIoTarget } & IPdfExportOptions)
+    options?: { target?: PdfIoTarget } & IPdfExportOptions
   ): Promise<Uint8Array>;
 
   /**
@@ -146,7 +220,256 @@ export interface IFUniverPdfsMixin {
 }
 
 export class FUniverPdfsMixin extends FUniver implements IFUniverPdfsMixin {
+  private _pdfServiceEventsWired?: boolean;
+  private _lastFormValuesByUnit?: Map<string, Record<string, string | boolean>>;
+
+  private _getFormValuesByUnit(): Map<string, Record<string, string | boolean>> {
+    if (!this._lastFormValuesByUnit) {
+      this._lastFormValuesByUnit = new Map<string, Record<string, string | boolean>>();
+    }
+    return this._lastFormValuesByUnit;
+  }
+
+  private _ensurePdfServiceEventWiring(injector: Injector = this._injector): void {
+    if (this._pdfServiceEventsWired) return;
+    if (!injector.has(IPdfIoService) || !injector.has(IPdfSelectionService)) return;
+    this._pdfServiceEventsWired = true;
+
+    const ioService = injector.get(IPdfIoService);
+    const selectionService = injector.get(IPdfSelectionService);
+
+    // `PdfPageChanged` & `PdfElementSelected` via `selectionService.state$`
+    const initialState = selectionService.getState();
+    let prevPageId = initialState.activePageId;
+    let prevSelectedKey = initialState.selectedElementIds.join('\u0000');
+
+    const stateSub = selectionService.state$.pipe(skip(1)).subscribe((state) => {
+      const pdf =
+        (state.unitId ? this.getPdf(state.unitId) : null) ?? this.getActivePdf();
+      if (!pdf) {
+        prevPageId = state.activePageId;
+        prevSelectedKey = state.selectedElementIds.join('\u0000');
+        return;
+      }
+
+      if (state.activePageId !== prevPageId) {
+        prevPageId = state.activePageId;
+        this.fireEvent(this.Event.PdfPageChanged, {
+          pdf,
+          unitId: pdf.getId(),
+          pageId: state.activePageId,
+          page: state.activePageId ? pdf.getPageById(state.activePageId) : null,
+        });
+      }
+
+      const nextSelectedKey = state.selectedElementIds.join('\u0000');
+      if (nextSelectedKey !== prevSelectedKey) {
+        prevSelectedKey = nextSelectedKey;
+        const pageId =
+          state.activePageId ?? pdf.getDocument().pageOrder[0] ?? null;
+        const page = pageId ? pdf.getPageById(pageId) : null;
+        const elements: FPdfPageElement[] = page
+          ? state.selectedElementIds
+              .map((id: string) => page.getElementById(id))
+              .filter((item): item is FPdfPageElement => item !== null)
+          : [];
+        this.fireEvent(this.Event.PdfElementSelected, {
+          pdf,
+          unitId: pdf.getId(),
+          pageId,
+          elementIds: [...state.selectedElementIds],
+          elements,
+        });
+      }
+    });
+    this.disposeWithMe(toDisposable(() => stateSub.unsubscribe()));
+
+    // `BeforePdfExport`
+    const beforeExpDisp = ioService.registerBeforeExportHook((hookParams) => {
+      const eventParams: IBeforePdfExportEventParams = {
+        pdf: this.getPdf(hookParams.unitId) ?? undefined,
+        unitId: hookParams.unitId,
+        snapshot: hookParams.snapshot,
+        data: hookParams.data,
+        options: hookParams.options,
+        cancel: false,
+      };
+      this.fireEvent(this.Event.BeforePdfExport, eventParams);
+      if (eventParams.cancel) {
+        hookParams.cancel = true;
+      }
+    });
+    this.disposeWithMe(beforeExpDisp);
+
+    // `PdfExported`
+    const expSub = ioService.exported$.subscribe((info) => {
+      this.fireEvent(this.Event.PdfExported, {
+        pdf: this.getPdf(info.unitId) ?? undefined,
+        unitId: info.unitId,
+        bytes: info.bytes,
+        byteLength: info.byteLength,
+      });
+    });
+    this.disposeWithMe(toDisposable(() => expSub.unsubscribe()));
+
+    // `BeforePdfPrint`
+    const beforePrintDisp = ioService.registerBeforePrintHook((hookParams) => {
+      const eventParams: IBeforePdfPrintEventParams = {
+        pdf: this.getPdf(hookParams.unitId) ?? undefined,
+        unitId: hookParams.unitId,
+        snapshot: hookParams.snapshot,
+        mode: hookParams.mode,
+        options: hookParams.options,
+        cancel: false,
+      };
+      this.fireEvent(this.Event.BeforePdfPrint, eventParams);
+      if (eventParams.cancel) {
+        hookParams.cancel = true;
+      }
+    });
+    this.disposeWithMe(beforePrintDisp);
+  }
+
+  override _initialize(injector: Injector): void {
+    this._ensurePdfServiceEventWiring(injector);
+
+    // `PdfLoaded`
+    const addedSub = this._univerInstanceService
+      .getTypeOfUnitAdded$<PdfUnitModel>(UniverInstanceType.UNIVER_PDF)
+      .subscribe((evtOrModel) => {
+        this._ensurePdfServiceEventWiring(injector);
+        const model: PdfUnitModel =
+          evtOrModel && typeof evtOrModel === 'object' && 'unit' in evtOrModel
+            ? (evtOrModel as { unit: PdfUnitModel }).unit
+            : (evtOrModel as unknown as PdfUnitModel);
+        if (!model || typeof model.getUnitId !== 'function') return;
+        const unitId = model.getUnitId();
+        this._getFormValuesByUnit().set(unitId, extractPdfFormValues(model.save()));
+        const pdf = injector.createInstance(FPdf, model);
+        this.fireEvent(this.Event.PdfLoaded, {
+          pdf,
+          unitId,
+        });
+      });
+    this.disposeWithMe(toDisposable(() => addedSub.unsubscribe()));
+
+    // `PdfDisposed`
+    const disposedSub = this._univerInstanceService
+      .getTypeOfUnitDisposed$<PdfUnitModel>(UniverInstanceType.UNIVER_PDF)
+      .subscribe((evtOrModel) => {
+        const model: PdfUnitModel =
+          evtOrModel && typeof evtOrModel === 'object' && 'unit' in evtOrModel
+            ? (evtOrModel as { unit: PdfUnitModel }).unit
+            : (evtOrModel as unknown as PdfUnitModel);
+        if (!model || typeof model.getUnitId !== 'function') return;
+        const unitId = model.getUnitId();
+        this._getFormValuesByUnit().delete(unitId);
+        this.fireEvent(this.Event.PdfDisposed, {
+          unitId,
+        });
+      });
+    this.disposeWithMe(toDisposable(() => disposedSub.unsubscribe()));
+
+    // `PdfFormFieldChanged`
+    const commandService = injector.get(ICommandService);
+    this.disposeWithMe(
+      commandService.onCommandExecuted((cmdInfo) => {
+        if (cmdInfo.id === UpdatePdfElementsCommand.id && cmdInfo.params) {
+          const params = cmdInfo.params as IUpdatePdfElementsCommandParams;
+          const model = params.unitId
+            ? this._univerInstanceService.getUnit<PdfUnitModel>(
+                params.unitId,
+                UniverInstanceType.UNIVER_PDF
+              )
+            : this._univerInstanceService.getCurrentUnitOfType<PdfUnitModel>(
+                UniverInstanceType.UNIVER_PDF
+              );
+          if (!model) return;
+          const unitId = model.getUnitId();
+          const pageId =
+            params.pageId ??
+            (injector.has(IPdfSelectionService)
+              ? injector.get(IPdfSelectionService).getActivePageId()
+              : null) ??
+            model.getPageOrder()[0];
+          if (!pageId) return;
+
+          const elementsMap = model.getElementsByPage(pageId);
+          const pdf = injector.createInstance(FPdf, model);
+          for (const upd of params.updates ?? []) {
+            const el = elementsMap[upd.id];
+            if (!el || !isFormFieldElement(el)) continue;
+            const p = upd.patch as Record<string, unknown>;
+            if (
+              !('checked' in p) &&
+              !('value' in p) &&
+              !('content' in p) &&
+              !('signerName' in p) &&
+              !('signatureDataUri' in p)
+            ) {
+              continue;
+            }
+            const fieldName =
+              el.formFieldName || el.fieldKey || el.bindingField || el.name || el.id;
+            const value = readElementFormValue(el);
+            const prevMap = this._getFormValuesByUnit().get(unitId) ?? {};
+            prevMap[fieldName] = typeof value === 'boolean' ? value : String(value ?? '');
+            this._getFormValuesByUnit().set(unitId, prevMap);
+            this.fireEvent(this.Event.PdfFormFieldChanged, {
+              pdf,
+              unitId,
+              pageId,
+              elementId: el.id,
+              fieldName,
+              value,
+            });
+          }
+        } else if (cmdInfo.id === ReplacePdfSnapshotCommand.id && cmdInfo.params) {
+          const params = cmdInfo.params as { unitId?: string; snapshot?: IPdfUnitData };
+          const model = params.unitId
+            ? this._univerInstanceService.getUnit<PdfUnitModel>(
+                params.unitId,
+                UniverInstanceType.UNIVER_PDF
+              )
+            : this._univerInstanceService.getCurrentUnitOfType<PdfUnitModel>(
+                UniverInstanceType.UNIVER_PDF
+              );
+          if (!model) return;
+          const unitId = model.getUnitId();
+          const prevValues = this._getFormValuesByUnit().get(unitId) ?? {};
+          const nextSnap = model.save();
+          const nextValues = extractPdfFormValues(nextSnap);
+          this._getFormValuesByUnit().set(unitId, nextValues);
+
+          const pdf = injector.createInstance(FPdf, model);
+          for (const pid of nextSnap.document.pageOrder) {
+            const map = nextSnap.editState.elementsByPage[pid] ?? {};
+            for (const el of Object.values(map)) {
+              if (!el || el.hidden || !isFormFieldElement(el)) continue;
+              const fieldName =
+                el.formFieldName || el.fieldKey || el.bindingField || el.name || el.id;
+              if (
+                Object.prototype.hasOwnProperty.call(nextValues, fieldName) &&
+                prevValues[fieldName] !== nextValues[fieldName]
+              ) {
+                this.fireEvent(this.Event.PdfFormFieldChanged, {
+                  pdf,
+                  unitId,
+                  pageId: pid,
+                  elementId: el.id,
+                  fieldName,
+                  value: nextValues[fieldName],
+                });
+              }
+            }
+          }
+        }
+      })
+    );
+  }
+
   override createPdf(data?: Partial<IPdfUnitData>, options?: ICreateUnitOptions): FPdf {
+    this._ensurePdfServiceEventWiring();
     const model = this._univerInstanceService.createUnit<Partial<IPdfUnitData>, PdfUnitModel>(
       UniverInstanceType.UNIVER_PDF,
       data ?? {},
@@ -156,39 +479,55 @@ export class FUniverPdfsMixin extends FUniver implements IFUniverPdfsMixin {
   }
 
   override getActivePdf(): FPdf | null {
-    const model = this._univerInstanceService.getCurrentUnitOfType<PdfUnitModel>(UniverInstanceType.UNIVER_PDF);
+    this._ensurePdfServiceEventWiring();
+    const model = this._univerInstanceService.getCurrentUnitOfType<PdfUnitModel>(
+      UniverInstanceType.UNIVER_PDF
+    );
     if (!model) return null;
     return this._injector.createInstance(FPdf, model);
   }
 
   override getPdf(unitId: string): FPdf | null {
-    const model = this._univerInstanceService.getUnit<PdfUnitModel>(unitId, UniverInstanceType.UNIVER_PDF);
+    this._ensurePdfServiceEventWiring();
+    const model = this._univerInstanceService.getUnit<PdfUnitModel>(
+      unitId,
+      UniverInstanceType.UNIVER_PDF
+    );
     if (!model) return null;
     return this._injector.createInstance(FPdf, model);
   }
 
   override setPdfIoAdapter(adapter: IPdfIoAdapter): void {
+    this._ensurePdfServiceEventWiring();
     this._injector.get(IPdfIoService).setAdapter(adapter);
   }
 
   override getPdfIoAdapter(): IPdfIoAdapter {
+    this._ensurePdfServiceEventWiring();
     return this._injector.get(IPdfIoService).getAdapter();
   }
 
   override setPdfAiCopilotAdapter(adapter: IPdfAiCopilotAdapter): void {
+    this._ensurePdfServiceEventWiring();
     this._injector.get(IPdfIoService).setAiCopilotAdapter(adapter);
   }
 
   override getPdfAiCopilotAdapter(): IPdfAiCopilotAdapter {
+    this._ensurePdfServiceEventWiring();
     return this._injector.get(IPdfIoService).getAiCopilotAdapter();
   }
 
-  override async generateTemplateByAi(prompt: string, options?: ICreateUnitOptions): Promise<FPdf> {
+  override async generateTemplateByAi(
+    prompt: string,
+    options?: ICreateUnitOptions
+  ): Promise<FPdf> {
+    this._ensurePdfServiceEventWiring();
     const snapshot = await this._injector.get(IPdfIoService).generateTemplateByAi(prompt);
     return this.createPdf(snapshot, options);
   }
 
   override registerOcrAdapter(adapter: IPdfOcrAdapter): void {
+    this._ensurePdfServiceEventWiring();
     this._injector.get(IPdfIoService).setOcrAdapter(adapter);
   }
 
@@ -274,6 +613,28 @@ export class FUniverPdfsMixin extends FUniver implements IFUniverPdfsMixin {
     data?: Record<string, unknown>,
     options?: IPdfExportOptions
   ): Promise<Uint8Array> {
+    this._ensurePdfServiceEventWiring();
+    if (this._injector.has(IPdfIoService)) {
+      const ioService = this._injector.get(IPdfIoService);
+      const cancelled = ioService.runBeforeExportHooks({
+        unitId: snapshot.id,
+        snapshot,
+        data,
+        options,
+        cancel: false,
+      });
+      if (cancelled) {
+        throw new CanceledError();
+      }
+      const bytes = await exportPdfBytes(snapshot, data, options);
+      ioService.notifyExported({
+        unitId: snapshot.id,
+        bytes,
+        byteLength: bytes.byteLength,
+        options,
+      });
+      return bytes;
+    }
     return await exportPdfBytes(snapshot, data, options);
   }
 
@@ -282,6 +643,7 @@ export class FUniverPdfsMixin extends FUniver implements IFUniverPdfsMixin {
     data?: Record<string, unknown>,
     options?: { target?: PdfIoTarget } & IPdfExportOptions
   ): Promise<Uint8Array> {
+    this._ensurePdfServiceEventWiring();
     const pdf = this.getPdf(unitId);
     if (!pdf) {
       throw new Error(`[UniverPdfs] PDF unit "${unitId}" was not found.`);
@@ -290,16 +652,54 @@ export class FUniverPdfsMixin extends FUniver implements IFUniverPdfsMixin {
   }
 
   override async appendPdfAsync(
-    targetUnitIdOrPdf: string | FPdf,
-    source: Uint8Array | ArrayBuffer | Blob | string | IPdfUnitData,
+    arg1: string | FPdf | PdfAppendSource,
+    arg2?: string | PdfAppendSource,
     options?: { password?: string }
   ): Promise<FPdfPage[]> {
-    const target =
-      typeof targetUnitIdOrPdf === 'string' ? this.getPdf(targetUnitIdOrPdf) : targetUnitIdOrPdf;
-    if (!target) {
-      throw new Error(`[UniverPdfs] Target PDF unit "${String(targetUnitIdOrPdf)}" was not found.`);
+    this._ensurePdfServiceEventWiring();
+
+    // Form 1 (existing positional): `appendPdfAsync(targetUnitIdOrPdf, source, options?)`
+    if (arg1 instanceof FPdf) {
+      if (arg2 === undefined) {
+        throw new Error('[UniverPdfs] appendPdfAsync(pdf, source) requires a PDF source.');
+      }
+      return await arg1.appendPdf(arg2 as PdfAppendSource, options);
     }
-    return await target.appendPdf(source, options);
+
+    if (isBinaryOrSnapshotAppendSource(arg1)) {
+      // Form 2 (new): `appendPdfAsync(source, unitId?, options?)`
+      const targetUnitId = typeof arg2 === 'string' ? arg2 : undefined;
+      const target = targetUnitId ? this.getPdf(targetUnitId) : this.getActivePdf();
+      if (!target) {
+        throw new Error(
+          targetUnitId
+            ? `[UniverPdfs] Target PDF unit "${targetUnitId}" was not found.`
+            : '[UniverPdfs] No active PDF unit found for appendPdfAsync().'
+        );
+      }
+      return await target.appendPdf(arg1, options);
+    }
+
+    // `arg1` is a string: could be `targetUnitId` (when `this.getPdf(arg1)` exists and `arg2 !== undefined`)
+    // OR `source` DataURI / Base64 string (when `arg2` is omitted or `arg1` is not a mounted unitId)
+    if (typeof arg1 === 'string') {
+      const asTarget = arg2 !== undefined ? this.getPdf(arg1) : null;
+      if (asTarget && arg2 !== undefined) {
+        return await asTarget.appendPdf(arg2 as PdfAppendSource, options);
+      }
+      const targetUnitId = typeof arg2 === 'string' ? arg2 : undefined;
+      const target = targetUnitId ? this.getPdf(targetUnitId) : this.getActivePdf();
+      if (!target) {
+        throw new Error(
+          arg2 !== undefined && !targetUnitId
+            ? `[UniverPdfs] Target PDF unit "${arg1}" was not found.`
+            : `[UniverPdfs] Target PDF unit "${targetUnitId ?? arg1}" was not found.`
+        );
+      }
+      return await target.appendPdf(arg1, options);
+    }
+
+    throw new Error('[UniverPdfs] Invalid arguments passed to appendPdfAsync().');
   }
 
   override async exportPdfAsync(
@@ -307,6 +707,7 @@ export class FUniverPdfsMixin extends FUniver implements IFUniverPdfsMixin {
     data?: Record<string, unknown>,
     options?: { target?: PdfIoTarget } & IPdfExportOptions
   ): Promise<Uint8Array> {
+    this._ensurePdfServiceEventWiring();
     const target =
       typeof unitIdOrPdf === 'string'
         ? this.getPdf(unitIdOrPdf)

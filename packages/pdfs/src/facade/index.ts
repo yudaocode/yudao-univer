@@ -1,6 +1,20 @@
 import './f-enum';
+import './f-event';
 
 export { FEnumPdfsMixin, type IFEnumPdfsMixin } from './f-enum';
+export {
+  FEventNamePdfsMixin,
+  type IBeforePdfExportEventParams,
+  type IBeforePdfPrintEventParams,
+  type IFPdfEventNameMixin,
+  type IPdfDisposedEventParams,
+  type IPdfElementSelectedEventParams,
+  type IPdfEventParamConfig,
+  type IPdfExportedEventParams,
+  type IPdfFormFieldChangedEventParams,
+  type IPdfLoadedEventParams,
+  type IPdfPageChangedEventParams,
+} from './f-event';
 export { FPdf, FPdfDocument, type IFPdfHealthDiagnosisReport } from './f-pdf';
 export {
   FPdfAnnotation,
@@ -15,12 +29,23 @@ export {
   FPdfTextBox,
   FPdfTextSpan,
   type IFPdfTextSpanSource,
+  type IPdfImageBuilderInfo,
+  type IPdfTableFacadeStyle,
   wrapPdfElementFacade,
 } from './f-pdf-elements';
-export { FPdfPage } from './f-pdf-page';
+export {
+  FPdfPage,
+  type IInsertPdfAnnotationOptions,
+  type IInsertPdfImageOptions,
+  type IInsertPdfListOptions,
+  type IInsertPdfParagraphOptions,
+  type IInsertPdfTableOptions,
+  type IInsertPdfTextBoxOptions,
+} from './f-pdf-page';
 export {
   FUniverPdfsMixin,
   type IFUniverPdfsMixin,
   type IImportPdfToSnapshotOptions,
   type IImportPdfToUnitIdOptions,
+  type PdfAppendSource,
 } from './f-univer';

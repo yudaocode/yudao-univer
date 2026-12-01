@@ -1,5 +1,5 @@
-import { createIdentifier, Disposable, generateRandomId } from '@univerjs/core';
-import { BehaviorSubject, type Observable } from 'rxjs';
+import { CanceledError, createIdentifier, Disposable, generateRandomId, type IDisposable } from '@univerjs/core';
+import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import {
   buildPdfTemplateFromOcrFields,
   generatePdfTemplateByPrompt,
@@ -302,6 +302,36 @@ export interface IPdfIoService {
   }): Promise<ISilentPrintResult>;
 
   saveToHost(context: IPdfSaveContext): Promise<boolean>;
+
+  readonly exported$: Observable<IPdfExportedHookParams>;
+  registerBeforeExportHook(fn: (event: IBeforePdfExportHookParams) => void): IDisposable;
+  runBeforeExportHooks(event: IBeforePdfExportHookParams): boolean;
+  notifyExported(event: IPdfExportedHookParams): void;
+  registerBeforePrintHook(fn: (event: IBeforePdfPrintHookParams) => void): IDisposable;
+  runBeforePrintHooks(event: IBeforePdfPrintHookParams): boolean;
+}
+
+export interface IBeforePdfExportHookParams {
+  unitId: string;
+  snapshot: IPdfUnitData;
+  data?: Record<string, unknown>;
+  options?: IPdfExportOptions;
+  cancel?: boolean;
+}
+
+export interface IPdfExportedHookParams {
+  unitId: string;
+  bytes: Uint8Array;
+  byteLength: number;
+  options?: IPdfExportOptions;
+}
+
+export interface IBeforePdfPrintHookParams {
+  unitId: string;
+  snapshot: IPdfUnitData;
+  mode: 'browser' | 'silent';
+  options?: ISilentPrintOptions | IPdfExportOptions;
+  cancel?: boolean;
 }
 
 export const IPdfIoService = createIdentifier<IPdfIoService>('yudao.univer-pdfs.io.service');
@@ -541,6 +571,10 @@ async function fallbackReadFileAsOverlay(file: File, password?: string): Promise
 export class PdfIoService extends Disposable implements IPdfIoService {
   private readonly _adapter$ = new BehaviorSubject<IPdfIoAdapter>({ name: 'frontend-default' });
   readonly adapter$ = this._adapter$.asObservable();
+  private readonly _exported$ = new Subject<IPdfExportedHookParams>();
+  readonly exported$ = this._exported$.asObservable();
+  private readonly _beforeExportHooks = new Set<(event: IBeforePdfExportHookParams) => void>();
+  private readonly _beforePrintHooks = new Set<(event: IBeforePdfPrintHookParams) => void>();
   private _aiCopilotAdapter: IPdfAiCopilotAdapter = { name: 'builtin-mm-layout-engine' };
   private _ocrAdapter: IPdfOcrAdapter | null = null;
   private _pdfjsAssets?: IPdfjsAssetsConfig;
@@ -548,8 +582,49 @@ export class PdfIoService extends Disposable implements IPdfIoService {
   constructor() {
     super();
     this.disposeWithMe({
-      dispose: () => this._adapter$.complete(),
+      dispose: () => {
+        this._adapter$.complete();
+        this._exported$.complete();
+        this._beforeExportHooks.clear();
+        this._beforePrintHooks.clear();
+      },
     });
+  }
+
+  registerBeforeExportHook(fn: (event: IBeforePdfExportHookParams) => void): IDisposable {
+    this._beforeExportHooks.add(fn);
+    return {
+      dispose: () => {
+        this._beforeExportHooks.delete(fn);
+      },
+    };
+  }
+
+  runBeforeExportHooks(event: IBeforePdfExportHookParams): boolean {
+    for (const fn of this._beforeExportHooks) {
+      fn(event);
+    }
+    return Boolean(event.cancel);
+  }
+
+  notifyExported(event: IPdfExportedHookParams): void {
+    this._exported$.next(event);
+  }
+
+  registerBeforePrintHook(fn: (event: IBeforePdfPrintHookParams) => void): IDisposable {
+    this._beforePrintHooks.add(fn);
+    return {
+      dispose: () => {
+        this._beforePrintHooks.delete(fn);
+      },
+    };
+  }
+
+  runBeforePrintHooks(event: IBeforePdfPrintHookParams): boolean {
+    for (const fn of this._beforePrintHooks) {
+      fn(event);
+    }
+    return Boolean(event.cancel);
   }
 
   getAdapter(): IPdfIoAdapter {
@@ -679,6 +754,17 @@ export class PdfIoService extends Disposable implements IPdfIoService {
     options?: IPdfExportOptions;
     target?: PdfIoTarget;
   }): Promise<Uint8Array> {
+    const beforeEvent: IBeforePdfExportHookParams = {
+      unitId: params.unitId,
+      snapshot: params.snapshot,
+      data: params.data,
+      options: params.options,
+      cancel: false,
+    };
+    if (this.runBeforeExportHooks(beforeEvent)) {
+      throw new CanceledError();
+    }
+
     const defaultExport = () => exportPdfBytes(params.snapshot, params.data, params.options);
     const adapter = this._adapter$.getValue();
     const requested = params.target ?? 'auto';
@@ -698,11 +784,25 @@ export class PdfIoService extends Disposable implements IPdfIoService {
         options: params.options,
         defaultExport,
       });
-      return normalizeBinaryToUint8Array(raw);
+      const bytes = await normalizeBinaryToUint8Array(raw);
+      this.notifyExported({
+        unitId: params.unitId,
+        bytes,
+        byteLength: bytes.byteLength,
+        options: params.options,
+      });
+      return bytes;
     }
 
     try {
-      return await defaultExport();
+      const bytes = await defaultExport();
+      this.notifyExported({
+        unitId: params.unitId,
+        bytes,
+        byteLength: bytes.byteLength,
+        options: params.options,
+      });
+      return bytes;
     } catch (err: any) {
       if (err && typeof err === 'object') {
         err.suggestedFallback = 'server';
@@ -717,6 +817,18 @@ export class PdfIoService extends Disposable implements IPdfIoService {
     options?: ISilentPrintOptions;
     target?: PdfIoTarget;
   }): Promise<ISilentPrintResult> {
+    if (
+      this.runBeforePrintHooks({
+        unitId: params.unitId,
+        snapshot: params.snapshot,
+        mode: 'silent',
+        options: params.options,
+        cancel: false,
+      })
+    ) {
+      throw new CanceledError();
+    }
+
     const adapter = this._adapter$.getValue();
     if (!adapter.onSilentPrint) {
       throw new PdfIoTargetError(

@@ -2,6 +2,7 @@ import {
   createIdentifier,
   Disposable,
   generateRandomId,
+  type IDisposable,
   IUniverInstanceService,
   Tools,
   UniverInstanceType,
@@ -79,6 +80,11 @@ export interface IPdfSelectionService {
   setPreviewOpen(open: boolean): void;
   setClipboard(elements: IPdfPageElement[]): void;
   getClipboard(): IPdfPageElement[];
+  getPasteStep(): number;
+  nextPasteStep(): number;
+
+  registerActiveEditorCommitter(committer: (() => void) | null): IDisposable;
+  commitActiveEditing(): boolean;
 
   saveVersionSnapshot(unitId: string, label?: string): IPdfVersionSnapshot | null;
   listVersionSnapshots(unitId: string): IPdfVersionSnapshot[];
@@ -91,6 +97,8 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
   private readonly _versionsByUnit = new Map<string, IPdfVersionSnapshot[]>();
   private readonly _versionsChange$ = new BehaviorSubject<string>('');
   readonly versionsChange$ = this._versionsChange$.asObservable();
+  private readonly _activeEditorCommitters = new Set<() => void>();
+  private _pasteStep = 0;
   private readonly _state$ = new BehaviorSubject<IPdfSelectionState>({
     unitId: null,
     activePageId: null,
@@ -359,11 +367,52 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
   }
 
   setClipboard(elements: IPdfPageElement[]): void {
+    this._pasteStep = 0;
     this._clipboard$.next(elements);
   }
 
   getClipboard(): IPdfPageElement[] {
     return this._clipboard$.getValue();
+  }
+
+  getPasteStep(): number {
+    return this._pasteStep;
+  }
+
+  nextPasteStep(): number {
+    this._pasteStep += 1;
+    return this._pasteStep;
+  }
+
+  registerActiveEditorCommitter(committer: (() => void) | null): IDisposable {
+    if (!committer) {
+      return { dispose: () => {} };
+    }
+    this._activeEditorCommitters.add(committer);
+    return {
+      dispose: () => {
+        this._activeEditorCommitters.delete(committer);
+      },
+    };
+  }
+
+  commitActiveEditing(): boolean {
+    let committed = false;
+    const fns = Array.from(this._activeEditorCommitters);
+    this._activeEditorCommitters.clear();
+    for (const fn of fns) {
+      fn();
+      committed = true;
+    }
+    const current = this._state$.getValue();
+    if (current.editingElementId !== null) {
+      this._state$.next({
+        ...current,
+        editingElementId: null,
+      });
+      committed = true;
+    }
+    return committed;
   }
 
   saveVersionSnapshot(unitId: string, label?: string): IPdfVersionSnapshot | null {

@@ -1,4 +1,4 @@
-import { generateRandomId, ICommandService, Inject, Injector, Tools } from '@univerjs/core';
+import { CanceledError, generateRandomId, ICommandService, Inject, Injector, Tools } from '@univerjs/core';
 import { PDFDocument } from 'pdf-lib';
 import {
   AddPdfElementCommand,
@@ -404,10 +404,28 @@ export class FPdf {
     };
   }
 
+  private _isFlushingActiveEditor = false;
+
+  private _flushActiveEditingIfNeeded(): void {
+    if (this._isFlushingActiveEditor) return;
+    this._isFlushingActiveEditor = true;
+    try {
+      if (this._injector.has(IPdfSelectionService)) {
+        this._injector.get(IPdfSelectionService).commitActiveEditing();
+      }
+    } catch {
+      // Optional selection service
+    } finally {
+      this._isFlushingActiveEditor = false;
+    }
+  }
+
   /**
-   * Compiles and returns the complete `IPdfUnitData` snapshot (baseline + durable `editState`).
+   * Compiles and returns the complete `IPdfUnitData` snapshot (baseline + durable `editState`),
+   * committing any active inline element editor first.
    */
   save(): IPdfUnitData {
+    this._flushActiveEditingIfNeeded();
     return this._pdfModel.save();
   }
 
@@ -573,10 +591,30 @@ export class FPdf {
     data?: Record<string, unknown>,
     options?: Omit<IPdfExportOptions, 'interactiveForm'>
   ): Promise<Uint8Array> {
-    return exportPdfBytes(this.save(), data, {
+    const snap = this.save();
+    const mergedOptions: IPdfExportOptions = {
       ...options,
       interactiveForm: true,
+    };
+    const ioService = this._injector.get(IPdfIoService);
+    const cancelled = ioService.runBeforeExportHooks({
+      unitId: this.getId(),
+      snapshot: snap,
+      data,
+      options: mergedOptions,
+      cancel: false,
     });
+    if (cancelled) {
+      throw new CanceledError();
+    }
+    const bytes = await exportPdfBytes(snap, data, mergedOptions);
+    ioService.notifyExported({
+      unitId: this.getId(),
+      bytes,
+      byteLength: bytes.byteLength,
+      options: mergedOptions,
+    });
+    return bytes;
   }
 
   /**
@@ -647,7 +685,25 @@ export class FPdf {
     records: Array<Record<string, unknown>>,
     options?: IPdfExportOptions
   ): Promise<Uint8Array> {
-    return exportBatchPdfBytes(this.save(), records, options);
+    const snap = this.save();
+    const ioService = this._injector.get(IPdfIoService);
+    const cancelled = ioService.runBeforeExportHooks({
+      unitId: this.getId(),
+      snapshot: snap,
+      options,
+      cancel: false,
+    });
+    if (cancelled) {
+      throw new CanceledError();
+    }
+    const bytes = await exportBatchPdfBytes(snap, records, options);
+    ioService.notifyExported({
+      unitId: this.getId(),
+      bytes,
+      byteLength: bytes.byteLength,
+      options,
+    });
+    return bytes;
   }
 
   saveVersion(label?: string): IPdfVersionSnapshot | null {

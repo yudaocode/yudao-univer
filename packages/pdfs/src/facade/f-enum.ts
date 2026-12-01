@@ -1,21 +1,31 @@
 import { FEnum } from '@univerjs/core/facade';
 import {
   PdfAnnotationType,
+  PdfElementType,
+  PdfImageSourceType,
   PdfListKind,
   PdfListPresetId,
+  PdfTableBorderStyle,
   PdfTableCellVerticalAlign,
   PdfTextAnchor,
 } from '@yudao/univer-pdfs';
 
 export interface IFEnumPdfsMixin {
+  PdfElementType: typeof PdfElementType;
   PdfAnnotationType: typeof PdfAnnotationType;
   PdfListKind: typeof PdfListKind;
   PdfListPresetId: typeof PdfListPresetId;
   PdfTextAnchor: typeof PdfTextAnchor;
   PdfTableCellVerticalAlign: typeof PdfTableCellVerticalAlign;
+  PdfTableBorderStyle: typeof PdfTableBorderStyle;
+  PdfImageSourceType: typeof PdfImageSourceType;
 }
 
 export class FEnumPdfsMixin {
+  get PdfElementType(): typeof PdfElementType {
+    return PdfElementType;
+  }
+
   get PdfAnnotationType(): typeof PdfAnnotationType {
     return PdfAnnotationType;
   }
@@ -35,18 +45,29 @@ export class FEnumPdfsMixin {
   get PdfTableCellVerticalAlign(): typeof PdfTableCellVerticalAlign {
     return PdfTableCellVerticalAlign;
   }
+
+  get PdfTableBorderStyle(): typeof PdfTableBorderStyle {
+    return PdfTableBorderStyle;
+  }
+
+  get PdfImageSourceType(): typeof PdfImageSourceType {
+    return PdfImageSourceType;
+  }
 }
 
 FEnum.extend(FEnumPdfsMixin);
 
-// Ensure already-cached `FEnum.get()` singleton also exposes the 5 PDF enums immediately
+// Ensure already-cached `FEnum.get()` singleton also exposes all PDF enums immediately
 const cachedEnumSingleton = (FEnum as unknown as { _instance?: Record<string, unknown> })._instance;
 if (cachedEnumSingleton) {
+  cachedEnumSingleton.PdfElementType = PdfElementType;
   cachedEnumSingleton.PdfAnnotationType = PdfAnnotationType;
   cachedEnumSingleton.PdfListKind = PdfListKind;
   cachedEnumSingleton.PdfListPresetId = PdfListPresetId;
   cachedEnumSingleton.PdfTextAnchor = PdfTextAnchor;
   cachedEnumSingleton.PdfTableCellVerticalAlign = PdfTableCellVerticalAlign;
+  cachedEnumSingleton.PdfTableBorderStyle = PdfTableBorderStyle;
+  cachedEnumSingleton.PdfImageSourceType = PdfImageSourceType;
 }
 
 declare module '@univerjs/core/facade' {
