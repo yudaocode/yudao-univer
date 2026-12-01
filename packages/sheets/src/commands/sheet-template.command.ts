@@ -33,7 +33,22 @@ import {
 } from '@univerjs/sheets';
 import { ISheetIoService } from '../services/sheet-io.service';
 import { ISheetTemplateService } from '../services/sheet-template.service';
-import type { ISheetCellYudaoMeta, ISheetPivotConfig } from '../types/sheet-report';
+import type {
+  ISheetCellYudaoMeta,
+  ISheetFloatingShape,
+  ISheetOutlineGroup,
+  ISheetPivotConfig,
+  ISheetSlicerConfig,
+  ISheetTemplateMetadata,
+  ISheetTimelineConfig,
+} from '../types/sheet-report';
+import {
+  computeWorksheetVisibilityMaps,
+  deduplicateWorksheetRows,
+  recomputeOutlineLevels,
+  splitWorksheetTextToColumns,
+  trimWorksheetRangeWhitespace,
+} from '../utils/sheet-bi-workbench';
 import {
   compileWorksheetWithDataset,
   expandChartsWithRowRecords,
@@ -47,7 +62,12 @@ import {
   type ISheetFillTrackingData,
   setSheetFillTracking,
 } from '../utils/sheet-fill-engine';
-import { buildPivotLinkedChart, buildPivotTableSheetData, getCellYudaoMeta } from '../utils/sheet-pro-analytics';
+import {
+  buildPivotDrillDownSheetData,
+  buildPivotLinkedChart,
+  buildPivotTableSheetData,
+  getCellYudaoMeta,
+} from '../utils/sheet-pro-analytics';
 
 function getTargetWorkbook(accessor: IAccessor, unitId?: string): Workbook | null {
   const instanceService = accessor.get(IUniverInstanceService);
@@ -454,6 +474,7 @@ export const FillSheetDatasetCommand: ICommand<IFillSheetDatasetCommandParams> =
 export interface IGenerateSheetPivotCommandParams {
   unitId?: string;
   sourceSubUnitId?: string;
+  pivotSheetId?: string;
   pivotConfig: ISheetPivotConfig;
 }
 
@@ -470,7 +491,7 @@ export const GenerateSheetPivotCommand: ICommand<IGenerateSheetPivotCommandParam
     if (!srcSheet) return false;
 
     const unitId = workbook.getUnitId();
-    const pivotSheetId = `pivot-${generateRandomId(5)}`;
+    const pivotSheetId = params.pivotSheetId || `pivot-${generateRandomId(5)}`;
     const pivotData = buildPivotTableSheetData(srcSheet.getConfig(), params.pivotConfig, pivotSheetId);
     try {
       accessor.get(LocaleService).t('__probe__');
@@ -484,6 +505,14 @@ export const GenerateSheetPivotCommand: ICommand<IGenerateSheetPivotCommandParam
       sheet: pivotData,
     });
     if (inserted) {
+      try {
+        accessor.get(ISheetTemplateService).setPivotSource(unitId, pivotSheetId, {
+          sourceSheetId: srcSheet.getSheetId(),
+          config: Tools.deepClone(params.pivotConfig),
+        });
+      } catch {
+        // Optional template service
+      }
       if (params.pivotConfig.withPivotChart !== false) {
         try {
           const linkedChart = buildPivotLinkedChart(pivotData, params.pivotConfig, pivotSheetId);
@@ -855,5 +884,775 @@ export const RestoreSheetVersionCommand: ICommand<IRestoreSheetVersionCommandPar
       activeSheet.getSheetId(),
       targetSheetData
     );
+  },
+};
+
+export interface IUpdateSheetTemplateMetadataMutationParams {
+  unitId: string;
+  metadata: ISheetTemplateMetadata;
+}
+
+export const UpdateSheetTemplateMetadataMutation: IMutation<IUpdateSheetTemplateMetadataMutationParams> = {
+  id: 'yudao-sheets.mutation.update-template-metadata',
+  type: CommandType.MUTATION,
+  handler: (accessor, params) => {
+    if (!params?.unitId) return false;
+    accessor
+      .get(ISheetTemplateService)
+      .setTemplateMetadata(params.unitId, Tools.deepClone(params.metadata ?? {}));
+    return true;
+  },
+};
+
+export interface IUpdateSheetRowColHiddenMutationParams {
+  unitId: string;
+  subUnitId: string;
+  rowHiddenMap?: Record<number, number>;
+  colHiddenMap?: Record<number, number>;
+}
+
+export const UpdateSheetRowColHiddenMutation: IMutation<IUpdateSheetRowColHiddenMutationParams> = {
+  id: 'yudao-sheets.mutation.update-row-col-hidden',
+  type: CommandType.MUTATION,
+  handler: (accessor, params) => {
+    if (!params?.unitId || !params?.subUnitId) return false;
+    const wb = getTargetWorkbook(accessor, params.unitId);
+    const sheet = wb?.getSheetBySheetId(params.subUnitId);
+    if (!sheet) return false;
+
+    const cfg = sheet.getConfig();
+    if (params.rowHiddenMap && Object.keys(params.rowHiddenMap).length > 0) {
+      cfg.rowData = cfg.rowData ?? {};
+      for (const [rk, hdVal] of Object.entries(params.rowHiddenMap)) {
+        const r = Number(rk);
+        if (Number.isNaN(r)) continue;
+        cfg.rowData[r] = {
+          ...(cfg.rowData[r] ?? {}),
+          hd: hdVal ? 1 : 0,
+        };
+      }
+    }
+
+    if (params.colHiddenMap && Object.keys(params.colHiddenMap).length > 0) {
+      cfg.columnData = cfg.columnData ?? {};
+      for (const [ck, hdVal] of Object.entries(params.colHiddenMap)) {
+        const c = Number(ck);
+        if (Number.isNaN(c)) continue;
+        cfg.columnData[c] = {
+          ...(cfg.columnData[c] ?? {}),
+          hd: hdVal ? 1 : 0,
+        };
+      }
+    }
+
+    try {
+      accessor.get(ISheetTemplateService).notifyCanvasRefresh(params.unitId);
+    } catch {
+      // Optional service
+    }
+    return true;
+  },
+};
+
+function executeMetadataAndVisibilityAtomically(
+  accessor: IAccessor,
+  workbook: Workbook,
+  prevMeta: ISheetTemplateMetadata,
+  nextMeta: ISheetTemplateMetadata,
+  affectedSheetIds: string[]
+): boolean {
+  const commandService = accessor.get(ICommandService);
+  const undoRedoService = accessor.get(IUndoRedoService);
+  const unitId = workbook.getUnitId();
+
+  const redoMutations: IMutationInfo[] = [
+    {
+      id: UpdateSheetTemplateMetadataMutation.id,
+      params: { unitId, metadata: Tools.deepClone(nextMeta) },
+    },
+  ];
+  const undoMutations: IMutationInfo[] = [
+    {
+      id: UpdateSheetTemplateMetadataMutation.id,
+      params: { unitId, metadata: Tools.deepClone(prevMeta) },
+    },
+  ];
+
+  const uniqueSheetIds = Array.from(new Set(affectedSheetIds.filter(Boolean)));
+  for (const sid of uniqueSheetIds) {
+    const sheet = workbook.getSheetBySheetId(sid);
+    if (!sheet) continue;
+    const cfg = sheet.getConfig();
+    const { rowHiddenMap, colHiddenMap } = computeWorksheetVisibilityMaps({
+      sheetId: sid,
+      sheet: cfg,
+      slicers: nextMeta.slicers ?? [],
+      timelines: nextMeta.timelines ?? [],
+      outlines: nextMeta.outlines ?? [],
+      prevSlicers: prevMeta.slicers ?? [],
+      prevTimelines: prevMeta.timelines ?? [],
+      prevOutlines: prevMeta.outlines ?? [],
+    });
+
+    const hasRowUpdates = Object.keys(rowHiddenMap).length > 0;
+    const hasColUpdates = Object.keys(colHiddenMap).length > 0;
+    if (hasRowUpdates || hasColUpdates) {
+      const prevRowHiddenMap: Record<number, number> = {};
+      for (const rk of Object.keys(rowHiddenMap)) {
+        const r = Number(rk);
+        prevRowHiddenMap[r] = cfg.rowData?.[r]?.hd === 1 ? 1 : 0;
+      }
+      const prevColHiddenMap: Record<number, number> = {};
+      for (const ck of Object.keys(colHiddenMap)) {
+        const c = Number(ck);
+        prevColHiddenMap[c] = cfg.columnData?.[c]?.hd === 1 ? 1 : 0;
+      }
+
+      redoMutations.push({
+        id: UpdateSheetRowColHiddenMutation.id,
+        params: {
+          unitId,
+          subUnitId: sid,
+          rowHiddenMap,
+          colHiddenMap,
+        },
+      });
+      undoMutations.unshift({
+        id: UpdateSheetRowColHiddenMutation.id,
+        params: {
+          unitId,
+          subUnitId: sid,
+          rowHiddenMap: prevRowHiddenMap,
+          colHiddenMap: prevColHiddenMap,
+        },
+      });
+    }
+  }
+
+  const res = sequenceExecute(redoMutations, commandService);
+  if (res.result) {
+    undoRedoService.pushUndoRedo({
+      unitID: unitId,
+      undoMutations,
+      redoMutations,
+    });
+
+    // Refresh any linked Pivot Sheets whose source sheet visibility changed
+    const pivotSources = nextMeta.pivotSources ?? {};
+    for (const slicer of nextMeta.slicers ?? []) {
+      const linkedPivId = slicer.linkedPivotSheetId;
+      if (!linkedPivId || !uniqueSheetIds.includes(slicer.sheetId)) continue;
+      const prov = pivotSources[linkedPivId];
+      const srcSheet = prov ? workbook.getSheetBySheetId(prov.sourceSheetId) : undefined;
+      const pivSheet = workbook.getSheetBySheetId(linkedPivId);
+      if (prov && srcSheet && pivSheet) {
+        const nextPivotData = buildPivotTableSheetData(
+          srcSheet.getConfig(),
+          prov.config,
+          linkedPivId
+        );
+        pivSheet.getConfig().cellData = nextPivotData.cellData ?? {};
+      }
+    }
+
+    return true;
+  }
+  return false;
+}
+
+export interface IAddOrUpdateSheetSlicerCommandParams {
+  unitId?: string;
+  slicer: ISheetSlicerConfig;
+}
+
+export const AddOrUpdateSheetSlicerCommand: ICommand<IAddOrUpdateSheetSlicerCommandParams> = {
+  id: 'yudao-sheets.command.add-or-update-slicer',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.slicer?.id) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const targetSheetId =
+      params.slicer.sheetId || workbook.getActiveSheet()?.getSheetId() || '';
+    const normalizedSlicer: ISheetSlicerConfig = {
+      ...Tools.deepClone(params.slicer),
+      sheetId: targetSheetId,
+    };
+
+    const nextSlicers = [...(prevMeta.slicers ?? [])];
+    const idx = nextSlicers.findIndex((s) => s.id === normalizedSlicer.id);
+    const prevSheetId = idx >= 0 ? nextSlicers[idx].sheetId : undefined;
+    if (idx >= 0) nextSlicers[idx] = normalizedSlicer;
+    else nextSlicers.push(normalizedSlicer);
+
+    const nextMeta: ISheetTemplateMetadata = { ...prevMeta, slicers: nextSlicers };
+    return executeMetadataAndVisibilityAtomically(
+      accessor,
+      workbook,
+      prevMeta,
+      nextMeta,
+      [targetSheetId, ...(prevSheetId ? [prevSheetId] : [])]
+    );
+  },
+};
+
+export interface IRemoveSheetSlicerCommandParams {
+  unitId?: string;
+  slicerId: string;
+}
+
+export const RemoveSheetSlicerCommand: ICommand<IRemoveSheetSlicerCommandParams> = {
+  id: 'yudao-sheets.command.remove-slicer',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.slicerId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const existing = (prevMeta.slicers ?? []).find((s) => s.id === params.slicerId);
+    if (!existing) return false;
+
+    const nextMeta: ISheetTemplateMetadata = {
+      ...prevMeta,
+      slicers: (prevMeta.slicers ?? []).filter((s) => s.id !== params.slicerId),
+    };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, [
+      existing.sheetId,
+    ]);
+  },
+};
+
+export interface IApplySheetSlicerSelectionCommandParams {
+  unitId?: string;
+  slicerId: string;
+  selectedValues?: string[];
+}
+
+export const ApplySheetSlicerSelectionCommand: ICommand<IApplySheetSlicerSelectionCommandParams> = {
+  id: 'yudao-sheets.command.apply-slicer-selection',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.slicerId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const curList = [...(prevMeta.slicers ?? [])];
+    const idx = curList.findIndex((s) => s.id === params.slicerId);
+    if (idx < 0) return false;
+
+    const updated: ISheetSlicerConfig = {
+      ...curList[idx],
+      selectedValues:
+        params.selectedValues && params.selectedValues.length > 0
+          ? [...params.selectedValues]
+          : undefined,
+    };
+    curList[idx] = updated;
+    const nextMeta: ISheetTemplateMetadata = { ...prevMeta, slicers: curList };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, [
+      updated.sheetId,
+    ]);
+  },
+};
+
+export interface IAddOrUpdateSheetTimelineCommandParams {
+  unitId?: string;
+  timeline: ISheetTimelineConfig;
+}
+
+export const AddOrUpdateSheetTimelineCommand: ICommand<IAddOrUpdateSheetTimelineCommandParams> = {
+  id: 'yudao-sheets.command.add-or-update-timeline',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.timeline?.id) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const targetSheetId =
+      params.timeline.sheetId || workbook.getActiveSheet()?.getSheetId() || '';
+    const normalizedTimeline: ISheetTimelineConfig = {
+      ...Tools.deepClone(params.timeline),
+      sheetId: targetSheetId,
+    };
+
+    const nextTimelines = [...(prevMeta.timelines ?? [])];
+    const idx = nextTimelines.findIndex((t) => t.id === normalizedTimeline.id);
+    const prevSheetId = idx >= 0 ? nextTimelines[idx].sheetId : undefined;
+    if (idx >= 0) nextTimelines[idx] = normalizedTimeline;
+    else nextTimelines.push(normalizedTimeline);
+
+    const nextMeta: ISheetTemplateMetadata = { ...prevMeta, timelines: nextTimelines };
+    return executeMetadataAndVisibilityAtomically(
+      accessor,
+      workbook,
+      prevMeta,
+      nextMeta,
+      [targetSheetId, ...(prevSheetId ? [prevSheetId] : [])]
+    );
+  },
+};
+
+export interface IRemoveSheetTimelineCommandParams {
+  unitId?: string;
+  timelineId: string;
+}
+
+export const RemoveSheetTimelineCommand: ICommand<IRemoveSheetTimelineCommandParams> = {
+  id: 'yudao-sheets.command.remove-timeline',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.timelineId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const existing = (prevMeta.timelines ?? []).find((t) => t.id === params.timelineId);
+    if (!existing) return false;
+
+    const nextMeta: ISheetTemplateMetadata = {
+      ...prevMeta,
+      timelines: (prevMeta.timelines ?? []).filter((t) => t.id !== params.timelineId),
+    };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, [
+      existing.sheetId,
+    ]);
+  },
+};
+
+export interface IApplySheetTimelineFilterCommandParams {
+  unitId?: string;
+  timelineId: string;
+  startDate?: string;
+  endDate?: string;
+}
+
+export const ApplySheetTimelineFilterCommand: ICommand<IApplySheetTimelineFilterCommandParams> = {
+  id: 'yudao-sheets.command.apply-timeline-filter',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.timelineId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const curList = [...(prevMeta.timelines ?? [])];
+    const idx = curList.findIndex((t) => t.id === params.timelineId);
+    if (idx < 0) return false;
+
+    const updated: ISheetTimelineConfig = {
+      ...curList[idx],
+      startDate: params.startDate?.trim() || undefined,
+      endDate: params.endDate?.trim() || undefined,
+    };
+    curList[idx] = updated;
+    const nextMeta: ISheetTemplateMetadata = { ...prevMeta, timelines: curList };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, [
+      updated.sheetId,
+    ]);
+  },
+};
+
+export interface IGroupSheetOutlineCommandParams {
+  unitId?: string;
+  sheetId?: string;
+  outlineId?: string;
+  dimension: 'row' | 'column';
+  startIndex: number;
+  endIndex: number;
+}
+
+export const GroupSheetOutlineCommand: ICommand<IGroupSheetOutlineCommandParams> = {
+  id: 'yudao-sheets.command.group-outline',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params || (params.dimension !== 'row' && params.dimension !== 'column')) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const sheet = params.sheetId
+      ? workbook.getSheetBySheetId(params.sheetId)
+      : workbook.getActiveSheet();
+    if (!sheet) return false;
+
+    const unitId = workbook.getUnitId();
+    const targetSheetId = sheet.getSheetId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+
+    const s = Math.max(0, Math.min(params.startIndex, params.endIndex));
+    const e = Math.max(0, Math.max(params.startIndex, params.endIndex));
+    const newGroup: ISheetOutlineGroup = {
+      id: params.outlineId || `outline_${generateRandomId(6)}`,
+      sheetId: targetSheetId,
+      dimension: params.dimension,
+      startIndex: s,
+      endIndex: e,
+      level: 1,
+      collapsed: false,
+    };
+
+    const nextOutlines = recomputeOutlineLevels([...(prevMeta.outlines ?? []), newGroup]);
+    const nextMeta: ISheetTemplateMetadata = { ...prevMeta, outlines: nextOutlines };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, [
+      targetSheetId,
+    ]);
+  },
+};
+
+export interface IUngroupSheetOutlineCommandParams {
+  unitId?: string;
+  outlineId: string;
+}
+
+export const UngroupSheetOutlineCommand: ICommand<IUngroupSheetOutlineCommandParams> = {
+  id: 'yudao-sheets.command.ungroup-outline',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.outlineId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const target = (prevMeta.outlines ?? []).find((o) => o.id === params.outlineId);
+    if (!target) return false;
+
+    const nextOutlines = recomputeOutlineLevels(
+      (prevMeta.outlines ?? []).filter((o) => o.id !== params.outlineId)
+    );
+    const nextMeta: ISheetTemplateMetadata = { ...prevMeta, outlines: nextOutlines };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, [
+      target.sheetId,
+    ]);
+  },
+};
+
+export interface IToggleSheetOutlineCommandParams {
+  unitId?: string;
+  outlineId: string;
+  collapsed?: boolean;
+}
+
+export const ToggleSheetOutlineCommand: ICommand<IToggleSheetOutlineCommandParams> = {
+  id: 'yudao-sheets.command.toggle-outline',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.outlineId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const curList = [...(prevMeta.outlines ?? [])];
+    const idx = curList.findIndex((o) => o.id === params.outlineId);
+    if (idx < 0) return false;
+
+    const nextCollapsed =
+      typeof params.collapsed === 'boolean' ? params.collapsed : !Boolean(curList[idx].collapsed);
+    curList[idx] = {
+      ...curList[idx],
+      collapsed: nextCollapsed,
+    };
+    const nextMeta: ISheetTemplateMetadata = { ...prevMeta, outlines: curList };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, [
+      curList[idx].sheetId,
+    ]);
+  },
+};
+
+export interface IExpandSheetOutlineToLevelCommandParams {
+  unitId?: string;
+  sheetId?: string;
+  dimension: 'row' | 'column';
+  maxVisibleLevel: number;
+}
+
+export const ExpandSheetOutlineToLevelCommand: ICommand<IExpandSheetOutlineToLevelCommandParams> = {
+  id: 'yudao-sheets.command.expand-outline-to-level',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params || (params.dimension !== 'row' && params.dimension !== 'column')) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const sheet = params.sheetId
+      ? workbook.getSheetBySheetId(params.sheetId)
+      : workbook.getActiveSheet();
+    if (!sheet) return false;
+
+    const unitId = workbook.getUnitId();
+    const targetSheetId = sheet.getSheetId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const curList = prevMeta.outlines ?? [];
+    if (!curList.some((o) => o.sheetId === targetSheetId && o.dimension === params.dimension)) {
+      return false;
+    }
+
+    const nextOutlines = curList.map((o) => {
+      if (o.sheetId !== targetSheetId || o.dimension !== params.dimension) return o;
+      return {
+        ...o,
+        collapsed: o.level >= params.maxVisibleLevel,
+      };
+    });
+    const nextMeta: ISheetTemplateMetadata = { ...prevMeta, outlines: nextOutlines };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, [
+      targetSheetId,
+    ]);
+  },
+};
+
+export interface IDrillDownSheetPivotCellCommandParams {
+  unitId?: string;
+  pivotSheetId: string;
+  row: number;
+  col: number;
+  detailSheetId?: string;
+  onResult?: (newSheetId: string | null) => void;
+}
+
+export const DrillDownSheetPivotCellCommand: ICommand<IDrillDownSheetPivotCellCommandParams> = {
+  id: 'yudao-sheets.command.drill-down-pivot-cell',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.pivotSheetId) {
+      params?.onResult?.(null);
+      return false;
+    }
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) {
+      params.onResult?.(null);
+      return false;
+    }
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prov = tplSvc.getPivotSource(unitId, params.pivotSheetId);
+    if (!prov) {
+      params.onResult?.(null);
+      return false;
+    }
+
+    const srcSheet = workbook.getSheetBySheetId(prov.sourceSheetId);
+    const pivSheet = workbook.getSheetBySheetId(params.pivotSheetId);
+    if (!srcSheet || !pivSheet) {
+      params.onResult?.(null);
+      return false;
+    }
+
+    const detailSheetId = params.detailSheetId || `pivot-detail-${generateRandomId(5)}`;
+    const existingNames = new Set(
+      Object.values(workbook.save().sheets ?? {}).map((s) => s?.name ?? '')
+    );
+    let detailName = '透视钻取明细';
+    let suffix = 2;
+    while (existingNames.has(detailName)) {
+      detailName = `透视钻取明细_${suffix++}`;
+    }
+
+    const detailData = buildPivotDrillDownSheetData(
+      srcSheet.getConfig(),
+      pivSheet.getConfig(),
+      prov.config,
+      params.row,
+      params.col,
+      detailSheetId,
+      detailName
+    );
+    if (!detailData) {
+      params.onResult?.(null);
+      return false;
+    }
+
+    const cmdSvc = accessor.get(ICommandService);
+    const inserted = cmdSvc.syncExecuteCommand(InsertSheetCommand.id, {
+      unitId,
+      index: workbook.getSheetSize(),
+      sheet: detailData,
+    });
+    if (!inserted) {
+      params.onResult?.(null);
+      return false;
+    }
+    cmdSvc.syncExecuteCommand(SetWorksheetActiveOperation.id, {
+      unitId,
+      subUnitId: detailSheetId,
+    });
+    params.onResult?.(detailSheetId);
+    return true;
+  },
+};
+
+export interface IAddOrUpdateSheetShapeCommandParams {
+  unitId?: string;
+  shape: ISheetFloatingShape;
+}
+
+export const AddOrUpdateSheetShapeCommand: ICommand<IAddOrUpdateSheetShapeCommandParams> = {
+  id: 'yudao-sheets.command.add-or-update-shape',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.shape?.id) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const targetSheetId =
+      params.shape.sheetId || workbook.getActiveSheet()?.getSheetId() || '';
+    const normalizedShape: ISheetFloatingShape = {
+      ...Tools.deepClone(params.shape),
+      sheetId: targetSheetId,
+    };
+
+    const nextShapes = [...(prevMeta.shapes ?? [])];
+    const idx = nextShapes.findIndex((s) => s.id === normalizedShape.id);
+    if (idx >= 0) nextShapes[idx] = normalizedShape;
+    else nextShapes.push(normalizedShape);
+
+    const nextMeta: ISheetTemplateMetadata = { ...prevMeta, shapes: nextShapes };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, []);
+  },
+};
+
+export interface IRemoveSheetShapeCommandParams {
+  unitId?: string;
+  shapeId: string;
+}
+
+export const RemoveSheetShapeCommand: ICommand<IRemoveSheetShapeCommandParams> = {
+  id: 'yudao-sheets.command.remove-shape',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.shapeId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    if (!(prevMeta.shapes ?? []).some((s) => s.id === params.shapeId)) return false;
+
+    const nextMeta: ISheetTemplateMetadata = {
+      ...prevMeta,
+      shapes: (prevMeta.shapes ?? []).filter((s) => s.id !== params.shapeId),
+    };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, []);
+  },
+};
+
+export interface IDeduplicateSheetRowsCommandParams {
+  unitId?: string;
+  sheetId?: string;
+  rangeA1: string;
+  keyColOffsets?: number[];
+  hasHeader?: boolean;
+  onResult?: (removedCount: number) => void;
+}
+
+export const DeduplicateSheetRowsCommand: ICommand<IDeduplicateSheetRowsCommandParams> = {
+  id: 'yudao-sheets.command.deduplicate-rows',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.rangeA1) {
+      params?.onResult?.(0);
+      return false;
+    }
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    const sheet = params.sheetId
+      ? workbook?.getSheetBySheetId(params.sheetId)
+      : workbook?.getActiveSheet();
+    if (!workbook || !sheet) {
+      params.onResult?.(0);
+      return false;
+    }
+
+    const { nextSheet, removedCount } = deduplicateWorksheetRows(
+      sheet.getConfig(),
+      params.rangeA1,
+      params.keyColOffsets,
+      params.hasHeader
+    );
+    params.onResult?.(removedCount);
+    if (removedCount === 0) return true;
+    return applyCompiledWorksheetAtomically(accessor, workbook, sheet.getSheetId(), nextSheet);
+  },
+};
+
+export interface ISplitSheetTextToColumnsCommandParams {
+  unitId?: string;
+  sheetId?: string;
+  rangeA1: string;
+  delimiter: string;
+  onResult?: (splitCount: number) => void;
+}
+
+export const SplitSheetTextToColumnsCommand: ICommand<ISplitSheetTextToColumnsCommandParams> = {
+  id: 'yudao-sheets.command.split-text-to-columns',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.rangeA1 || !params.delimiter) {
+      params?.onResult?.(0);
+      return false;
+    }
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    const sheet = params.sheetId
+      ? workbook?.getSheetBySheetId(params.sheetId)
+      : workbook?.getActiveSheet();
+    if (!workbook || !sheet) {
+      params.onResult?.(0);
+      return false;
+    }
+
+    const { nextSheet, splitCount } = splitWorksheetTextToColumns(
+      sheet.getConfig(),
+      params.rangeA1,
+      params.delimiter
+    );
+    params.onResult?.(splitCount);
+    if (splitCount === 0) return true;
+    return applyCompiledWorksheetAtomically(accessor, workbook, sheet.getSheetId(), nextSheet);
+  },
+};
+
+export interface ITrimSheetRangeWhitespaceCommandParams {
+  unitId?: string;
+  sheetId?: string;
+  rangeA1: string;
+  onResult?: (trimmedCount: number) => void;
+}
+
+export const TrimSheetRangeWhitespaceCommand: ICommand<ITrimSheetRangeWhitespaceCommandParams> = {
+  id: 'yudao-sheets.command.trim-range-whitespace',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.rangeA1) {
+      params?.onResult?.(0);
+      return false;
+    }
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    const sheet = params.sheetId
+      ? workbook?.getSheetBySheetId(params.sheetId)
+      : workbook?.getActiveSheet();
+    if (!workbook || !sheet) {
+      params.onResult?.(0);
+      return false;
+    }
+
+    const { nextSheet, trimmedCount } = trimWorksheetRangeWhitespace(
+      sheet.getConfig(),
+      params.rangeA1
+    );
+    params.onResult?.(trimmedCount);
+    if (trimmedCount === 0) return true;
+    return applyCompiledWorksheetAtomically(accessor, workbook, sheet.getSheetId(), nextSheet);
   },
 };

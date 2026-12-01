@@ -3,10 +3,15 @@ import { BehaviorSubject, type Observable } from 'rxjs';
 import type {
   ISheetAiCopilotAdapter,
   ISheetFloatingChart,
+  ISheetFloatingShape,
   ISheetLoopBlockConfig,
+  ISheetOutlineGroup,
+  ISheetPivotProvenance,
   ISheetPrintConfig,
   ISheetProtectionConfig,
+  ISheetSlicerConfig,
   ISheetTemplateMetadata,
+  ISheetTimelineConfig,
   ISheetVersionSnapshot,
 } from '../types/sheet-report';
 import { parseA1Range } from '../utils/sheet-dataset-engine';
@@ -50,6 +55,27 @@ export interface ISheetTemplateService {
   getLoopBlocks(unitId: string): ISheetLoopBlockConfig[];
   addOrUpdateLoopBlock(unitId: string, block: ISheetLoopBlockConfig): void;
   removeLoopBlock(unitId: string, blockId: string): void;
+
+  getSlicers(unitId: string, sheetId?: string): ISheetSlicerConfig[];
+  setSlicers(unitId: string, slicers: ISheetSlicerConfig[]): void;
+  addOrUpdateSlicer(unitId: string, slicer: ISheetSlicerConfig): void;
+  removeSlicer(unitId: string, slicerId: string): void;
+
+  getTimelines(unitId: string, sheetId?: string): ISheetTimelineConfig[];
+  setTimelines(unitId: string, timelines: ISheetTimelineConfig[]): void;
+  addOrUpdateTimeline(unitId: string, timeline: ISheetTimelineConfig): void;
+  removeTimeline(unitId: string, timelineId: string): void;
+
+  getOutlines(unitId: string, sheetId?: string): ISheetOutlineGroup[];
+  setOutlines(unitId: string, outlines: ISheetOutlineGroup[]): void;
+
+  getShapes(unitId: string, sheetId?: string): ISheetFloatingShape[];
+  setShapes(unitId: string, shapes: ISheetFloatingShape[]): void;
+  addOrUpdateShape(unitId: string, shape: ISheetFloatingShape): void;
+  removeShape(unitId: string, shapeId: string): void;
+
+  getPivotSource(unitId: string, pivotSheetId: string): ISheetPivotProvenance | undefined;
+  setPivotSource(unitId: string, pivotSheetId: string, provenance: ISheetPivotProvenance): void;
 
   getActiveDataset(unitId: string): Record<string, unknown> | undefined;
   setActiveDataset(unitId: string, data: Record<string, unknown> | undefined): void;
@@ -251,6 +277,106 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
     this.setTemplateMetadata(unitId, {
       ...prev,
       loopBlocks: (prev.loopBlocks ?? []).filter((b) => b.id !== blockId),
+    });
+  }
+
+  getSlicers(unitId: string, sheetId?: string): ISheetSlicerConfig[] {
+    const all = this.getTemplateMetadata(unitId).slicers ?? [];
+    return sheetId ? all.filter((s) => s.sheetId === sheetId) : all;
+  }
+
+  setSlicers(unitId: string, slicers: ISheetSlicerConfig[]): void {
+    const prev = this.getTemplateMetadata(unitId);
+    this.setTemplateMetadata(unitId, { ...prev, slicers });
+  }
+
+  addOrUpdateSlicer(unitId: string, slicer: ISheetSlicerConfig): void {
+    const cur = [...this.getSlicers(unitId)];
+    const idx = cur.findIndex((s) => s.id === slicer.id);
+    if (idx >= 0) cur[idx] = slicer;
+    else cur.push(slicer);
+    this.setSlicers(unitId, cur);
+  }
+
+  removeSlicer(unitId: string, slicerId: string): void {
+    this.setSlicers(
+      unitId,
+      this.getSlicers(unitId).filter((s) => s.id !== slicerId)
+    );
+  }
+
+  getTimelines(unitId: string, sheetId?: string): ISheetTimelineConfig[] {
+    const all = this.getTemplateMetadata(unitId).timelines ?? [];
+    return sheetId ? all.filter((t) => t.sheetId === sheetId) : all;
+  }
+
+  setTimelines(unitId: string, timelines: ISheetTimelineConfig[]): void {
+    const prev = this.getTemplateMetadata(unitId);
+    this.setTemplateMetadata(unitId, { ...prev, timelines });
+  }
+
+  addOrUpdateTimeline(unitId: string, timeline: ISheetTimelineConfig): void {
+    const cur = [...this.getTimelines(unitId)];
+    const idx = cur.findIndex((t) => t.id === timeline.id);
+    if (idx >= 0) cur[idx] = timeline;
+    else cur.push(timeline);
+    this.setTimelines(unitId, cur);
+  }
+
+  removeTimeline(unitId: string, timelineId: string): void {
+    this.setTimelines(
+      unitId,
+      this.getTimelines(unitId).filter((t) => t.id !== timelineId)
+    );
+  }
+
+  getOutlines(unitId: string, sheetId?: string): ISheetOutlineGroup[] {
+    const all = this.getTemplateMetadata(unitId).outlines ?? [];
+    return sheetId ? all.filter((o) => o.sheetId === sheetId) : all;
+  }
+
+  setOutlines(unitId: string, outlines: ISheetOutlineGroup[]): void {
+    const prev = this.getTemplateMetadata(unitId);
+    this.setTemplateMetadata(unitId, { ...prev, outlines });
+  }
+
+  getShapes(unitId: string, sheetId?: string): ISheetFloatingShape[] {
+    const all = this.getTemplateMetadata(unitId).shapes ?? [];
+    return sheetId ? all.filter((s) => s.sheetId === sheetId) : all;
+  }
+
+  setShapes(unitId: string, shapes: ISheetFloatingShape[]): void {
+    const prev = this.getTemplateMetadata(unitId);
+    this.setTemplateMetadata(unitId, { ...prev, shapes });
+  }
+
+  addOrUpdateShape(unitId: string, shape: ISheetFloatingShape): void {
+    const cur = [...this.getShapes(unitId)];
+    const idx = cur.findIndex((s) => s.id === shape.id);
+    if (idx >= 0) cur[idx] = shape;
+    else cur.push(shape);
+    this.setShapes(unitId, cur);
+  }
+
+  removeShape(unitId: string, shapeId: string): void {
+    this.setShapes(
+      unitId,
+      this.getShapes(unitId).filter((s) => s.id !== shapeId)
+    );
+  }
+
+  getPivotSource(unitId: string, pivotSheetId: string): ISheetPivotProvenance | undefined {
+    return this.getTemplateMetadata(unitId).pivotSources?.[pivotSheetId];
+  }
+
+  setPivotSource(unitId: string, pivotSheetId: string, provenance: ISheetPivotProvenance): void {
+    const prev = this.getTemplateMetadata(unitId);
+    this.setTemplateMetadata(unitId, {
+      ...prev,
+      pivotSources: {
+        ...(prev.pivotSources ?? {}),
+        [pivotSheetId]: Tools.deepClone(provenance),
+      },
     });
   }
 
