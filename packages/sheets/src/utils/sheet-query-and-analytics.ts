@@ -18,7 +18,10 @@ import type {
 } from '../types/sheet-report';
 import {
   decodeDataUriImageSync,
+  mixColorWithWhiteHex,
+  normalizeSheetProgressPercent,
   renderBarcodeOrQrToPngBytes,
+  renderRichCellVisualToPngBytes,
 } from './sheet-barcode-encoder';
 import { formatCnMoney, getCellYudaoMeta } from './sheet-pro-analytics';
 
@@ -1212,6 +1215,7 @@ export function exportSheetToDocxBytes(
 
       let drawingRunXml = '';
       let displayText = '';
+      let customRunRPrExtra = '';
       if (contentCell) {
         const rawCellStr =
           contentCell.v !== undefined && contentCell.v !== null ? String(contentCell.v) : '';
@@ -1219,11 +1223,19 @@ export function exportSheetToDocxBytes(
           (meta?.renderType === 'qrcode' || meta?.renderType === 'barcode') &&
           rawCellStr !== ''
         ) {
+          const resolvedLogo = meta.qrLogoDataUrl
+            ? options?.resolvedImages?.get(meta.qrLogoDataUrl)
+            : undefined;
           const raster = renderBarcodeOrQrToPngBytes({
             text: rawCellStr,
             renderType: meta.renderType,
             barcodeFormat: meta.barcodeFormat,
             qrErrorLevel: meta.qrErrorLevel,
+            qrLogoDataUrl: meta.qrLogoDataUrl,
+            qrLogoSizeRatio: meta.qrLogoSizeRatio,
+            resolvedLogo: resolvedLogo
+              ? { bytes: resolvedLogo.bytes, mimeType: resolvedLogo.mimeType }
+              : undefined,
             color: meta.barcodeColor,
             bgColor: meta.barcodeBgColor,
           });
@@ -1238,6 +1250,55 @@ export function exportSheetToDocxBytes(
           if (meta.renderType === 'barcode' && meta.showBarcodeText) {
             displayText = rawCellStr;
           }
+        } else if (meta?.renderType === 'progress' && rawCellStr !== '') {
+          const pct = normalizeSheetProgressPercent(contentCell.v);
+          const showPct = meta.progressShowText !== false;
+          const cellBoxW = Math.max(40, Math.round(spanWidthTwips / 15) - (showPct ? 38 : 10));
+          const cellBoxH = Math.max(12, Math.min(18, rowHeightPx - 6));
+          const raster = renderRichCellVisualToPngBytes(
+            'progress',
+            contentCell.v,
+            meta,
+            cellBoxW,
+            cellBoxH
+          );
+          if (raster && raster.bytes.byteLength > 0) {
+            const media = registerDocxMedia(raster.bytes, 'image/png');
+            const cxEmu = Math.max(95250, Math.round(raster.width * 9525));
+            const cyEmu = Math.max(57150, Math.round(raster.height * 9525));
+            drawingRunXml = buildInlineDrawingXml(media, cxEmu, cyEmu, `${Math.round(pct)}%`);
+          }
+          jcVal = 'left';
+          if (showPct) {
+            displayText = ` ${Math.round(pct)}%`;
+          }
+        } else if (meta?.renderType === 'rate' && rawCellStr !== '') {
+          const cellBoxW = Math.max(48, Math.min(120, Math.round(spanWidthTwips / 15) - 8));
+          const cellBoxH = Math.max(14, Math.min(22, rowHeightPx - 4));
+          const raster = renderRichCellVisualToPngBytes(
+            'rate',
+            contentCell.v,
+            meta,
+            cellBoxW,
+            cellBoxH
+          );
+          if (raster && raster.bytes.byteLength > 0) {
+            const media = registerDocxMedia(raster.bytes, 'image/png');
+            const cxEmu = Math.max(95250, Math.round(raster.width * 9525));
+            const cyEmu = Math.max(57150, Math.round(raster.height * 9525));
+            drawingRunXml = buildInlineDrawingXml(media, cxEmu, cyEmu, `Rate ${rawCellStr}`);
+          } else {
+            displayText = `${rawCellStr}/${meta.rateMax ?? 5}`;
+          }
+          jcVal = 'center';
+        } else if (meta?.renderType === 'tag' && rawCellStr !== '') {
+          const accent = meta.tagColor || '#2C53F1';
+          const accentHex6 = normalizeHex6(accent) ?? '2C53F1';
+          const bgHex6 = normalizeHex6(mixColorWithWhiteHex(accent, 0.86)) ?? 'F3F5FF';
+          const bdHex6 = normalizeHex6(mixColorWithWhiteHex(accent, 0.55)) ?? 'A5B4FC';
+          customRunRPrExtra = `<w:b/><w:color w:val="${accentHex6}"/><w:bdr w:val="single" w:sz="4" w:space="2" w:color="${bdHex6}"/><w:shd w:val="clear" w:color="auto" w:fill="${bgHex6}"/>`;
+          displayText = ` ${rawCellStr} `;
+          jcVal = 'center';
         } else if (meta?.renderType === 'image' && rawCellStr !== '') {
           const resolved =
             options?.resolvedImages?.get(rawCellStr) ?? decodeDataUriImageSync(rawCellStr);
@@ -1270,7 +1331,8 @@ export function exportSheetToDocxBytes(
       if (st?.bl === 1) rPrParts.push('<w:b/>');
       if (st?.it === 1) rPrParts.push('<w:i/>');
       const fgHex = normalizeHex6(st?.cl?.rgb);
-      if (fgHex) rPrParts.push(`<w:color w:val="${fgHex}"/>`);
+      if (fgHex && !customRunRPrExtra) rPrParts.push(`<w:color w:val="${fgHex}"/>`);
+      if (customRunRPrExtra) rPrParts.push(customRunRPrExtra);
       const fontSizePt = st?.fs && st.fs > 0 ? st.fs : 10;
       const halfPt = Math.max(12, Math.round(fontSizePt * 2));
       rPrParts.push(`<w:sz w:val="${halfPt}"/><w:szCs w:val="${halfPt}"/>`);

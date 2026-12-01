@@ -1,4 +1,5 @@
 import type {
+  ISheetCellYudaoMeta,
   ISheetImageResolvedPayload,
   ISheetImageResolver,
   SheetBarcodeFormat,
@@ -19,6 +20,8 @@ export interface IQrCodeRenderOptions {
   color?: string;
   bgColor?: string;
   margin?: number;
+  logoDataUrl?: string;
+  logoSizeRatio?: number;
 }
 
 export interface IEncodedBarcodeGeometry1D {
@@ -1409,12 +1412,60 @@ export function encodeQrCodeMatrix(
   };
 }
 
+export interface IQrCenterQuietBox {
+  start: number;
+  span: number;
+  startMod: number;
+  boxMods: number;
+}
+
+export function computeQrCenterLogoQuietBox(
+  matrixSize: number,
+  logoSizeRatio = 0.22
+): IQrCenterQuietBox {
+  const safeSize = Math.max(21, matrixSize);
+  const ratio = Math.max(0.12, Math.min(0.28, Number(logoSizeRatio) || 0.22));
+  let span = Math.max(3, Math.round(safeSize * ratio));
+  // Preserve exact integer centering parity with `safeSize`
+  if (span % 2 !== safeSize % 2) {
+    span += 1;
+  }
+  // Keep strictly outside 8x8 finder + separator zones on all corners (`start >= 8`)
+  const maxSafeSpan = Math.max(3, safeSize - 16);
+  if (span > maxSafeSpan) {
+    span = maxSafeSpan % 2 === safeSize % 2 ? maxSafeSpan : Math.max(3, maxSafeSpan - 1);
+  }
+  const start = Math.max(8, Math.floor((safeSize - span) / 2));
+  return { start, span, startMod: start, boxMods: span };
+}
+
+export function applyQrCenterLogoQuietZone(
+  modules: Uint8Array,
+  matrixSize: number,
+  logoSizeRatio = 0.22
+): { modules: Uint8Array; start: number; span: number } {
+  const next = new Uint8Array(modules);
+  const { start, span } = computeQrCenterLogoQuietBox(matrixSize, logoSizeRatio);
+  for (let r = start; r < start + span && r < matrixSize; r++) {
+    for (let c = start; c < start + span && c < matrixSize; c++) {
+      next[r * matrixSize + c] = 0;
+    }
+  }
+  return { modules: next, start, span };
+}
+
 export function renderQrCodeSvg(text: string, options?: IQrCodeRenderOptions): string {
-  const qr = encodeQrCodeMatrix(text, options?.errorLevel ?? 'M');
+  const hasLogo = Boolean(options?.logoDataUrl && options.logoDataUrl.trim() !== '');
+  const effectiveEc: 'L' | 'M' | 'Q' | 'H' = hasLogo ? 'H' : (options?.errorLevel ?? 'M');
+  const qr = encodeQrCodeMatrix(text, effectiveEc);
   const margin = Math.max(0, options?.margin ?? 2);
   const vb = qr.size + margin * 2;
   const color = options?.color || '#0f172a';
   const bgColor = options?.bgColor ?? '#ffffff';
+
+  const { modules, start, span } = hasLogo
+    ? applyQrCenterLogoQuietZone(qr.modules, qr.size, options?.logoSizeRatio)
+    : { modules: qr.modules, start: 0, span: 0 };
 
   const bgRect =
     bgColor && bgColor !== 'transparent'
@@ -1424,13 +1475,26 @@ export function renderQrCodeSvg(text: string, options?: IQrCodeRenderOptions): s
   const pathParts: string[] = [];
   for (let r = 0; r < qr.size; r++) {
     for (let c = 0; c < qr.size; c++) {
-      if (qr.modules[r * qr.size + c] === 1) {
+      if (modules[r * qr.size + c] === 1) {
         pathParts.push(`M${c + margin},${r + margin}h1v1h-1z`);
       }
     }
   }
+
+  let logoOverlay = '';
+  if (hasLogo && options?.logoDataUrl) {
+    const padBg = bgColor && bgColor !== 'transparent' ? bgColor : '#ffffff';
+    const qx = start + margin;
+    const qy = start + margin;
+    const inset = Math.min(0.6, span * 0.1);
+    const lx = (qx + inset).toFixed(2);
+    const ly = (qy + inset).toFixed(2);
+    const lw = Math.max(1, span - inset * 2).toFixed(2);
+    logoOverlay = `<rect x="${qx}" y="${qy}" width="${span}" height="${span}" rx="0.6" fill="${escapeXmlText(padBg)}"/><image data-qr-logo="true" href="${escapeXmlText(options.logoDataUrl.trim())}" x="${lx}" y="${ly}" width="${lw}" height="${lw}" preserveAspectRatio="xMidYMid meet"/>`;
+  }
+
   const sizeAttrs = options?.size ? ` width="${options.size}" height="${options.size}"` : '';
-  return `<svg xmlns="http://www.w3.org/2000/svg" data-barcode-format="QRCODE" data-qr-ec="${qr.errorLevel}" viewBox="0 0 ${vb} ${vb}"${sizeAttrs} shape-rendering="crispEdges">${bgRect}<path d="${pathParts.join('')}" fill="${escapeXmlText(color)}"/></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" data-barcode-format="QRCODE" data-qr-ec="${qr.errorLevel}" viewBox="0 0 ${vb} ${vb}"${sizeAttrs} shape-rendering="crispEdges">${bgRect}<path d="${pathParts.join('')}" fill="${escapeXmlText(color)}"/>${logoOverlay}</svg>`;
 }
 
 export function renderQrCodeDataUri(text: string, options?: IQrCodeRenderOptions): string {
@@ -1567,15 +1631,268 @@ export function encodeRgbPixelsToPngBytes(
   return png;
 }
 
+function inflateRawDeflateBytesSync(data: Uint8Array): Uint8Array | null {
+  let bitPos = 0;
+  const totalBits = data.length * 8;
+  const readBits = (n: number): number => {
+    let val = 0;
+    for (let i = 0; i < n; i++) {
+      if (bitPos >= totalBits) return 0;
+      val |= ((data[bitPos >>> 3] >>> (bitPos & 7)) & 1) << i;
+      bitPos++;
+    }
+    return val;
+  };
+  const buildTree = (lengths: number[]) => {
+    const maxBits = lengths.reduce((m, v) => (v > m ? v : m), 0);
+    const blCount = new Int32Array(maxBits + 1);
+    for (const l of lengths) if (l > 0) blCount[l]++;
+    const nextCode = new Int32Array(maxBits + 1);
+    let code = 0;
+    for (let bits = 1; bits <= maxBits; bits++) {
+      code = (code + blCount[bits - 1]) << 1;
+      nextCode[bits] = code;
+    }
+    const map = new Map<number, number>();
+    for (let sym = 0; sym < lengths.length; sym++) {
+      const len = lengths[sym];
+      if (len > 0) map.set((len << 16) | nextCode[len]++, sym);
+    }
+    return { map, maxBits };
+  };
+  const decodeSym = (tree: { map: Map<number, number>; maxBits: number }): number => {
+    let code = 0;
+    for (let len = 1; len <= tree.maxBits; len++) {
+      code = (code << 1) | readBits(1);
+      const hit = tree.map.get((len << 16) | code);
+      if (hit !== undefined) return hit;
+    }
+    return -1;
+  };
+
+  const fixedLitLengths = new Array<number>(288);
+  for (let i = 0; i <= 143; i++) fixedLitLengths[i] = 8;
+  for (let i = 144; i <= 255; i++) fixedLitLengths[i] = 9;
+  for (let i = 256; i <= 279; i++) fixedLitLengths[i] = 7;
+  for (let i = 280; i <= 287; i++) fixedLitLengths[i] = 8;
+  const fixedLitTree = buildTree(fixedLitLengths);
+  const fixedDistTree = buildTree(new Array<number>(32).fill(5));
+  const lenBase = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+  ];
+  const lenExtra = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+  ];
+  const distBase = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+  ];
+  const distExtra = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+  ];
+  const clOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+  const out: number[] = [];
+  let bfinal = 0;
+  while (!bfinal && bitPos < totalBits) {
+    bfinal = readBits(1);
+    const btype = readBits(2);
+    if (btype === 0) {
+      bitPos = (bitPos + 7) & ~7;
+      const byteIdx = bitPos >>> 3;
+      if (byteIdx + 4 > data.length) return null;
+      const len = data[byteIdx] | (data[byteIdx + 1] << 8);
+      bitPos += 32;
+      const start = bitPos >>> 3;
+      if (start + len > data.length) return null;
+      for (let i = 0; i < len; i++) out.push(data[start + i]);
+      bitPos += len * 8;
+    } else if (btype === 1 || btype === 2) {
+      let litTree = fixedLitTree;
+      let distTree = fixedDistTree;
+      if (btype === 2) {
+        const hlit = readBits(5) + 257;
+        const hdist = readBits(5) + 1;
+        const hclen = readBits(4) + 4;
+        const clLengths = new Array<number>(19).fill(0);
+        for (let i = 0; i < hclen; i++) clLengths[clOrder[i]] = readBits(3);
+        const clTree = buildTree(clLengths);
+        const allLengths: number[] = [];
+        while (allLengths.length < hlit + hdist) {
+          const s = decodeSym(clTree);
+          if (s < 0) return null;
+          if (s < 16) allLengths.push(s);
+          else if (s === 16) {
+            const rep = readBits(2) + 3;
+            const prev = allLengths[allLengths.length - 1] ?? 0;
+            for (let k = 0; k < rep; k++) allLengths.push(prev);
+          } else if (s === 17) {
+            const rep = readBits(3) + 3;
+            for (let k = 0; k < rep; k++) allLengths.push(0);
+          } else {
+            const rep = readBits(7) + 11;
+            for (let k = 0; k < rep; k++) allLengths.push(0);
+          }
+        }
+        litTree = buildTree(allLengths.slice(0, hlit));
+        distTree = buildTree(allLengths.slice(hlit, hlit + hdist));
+      }
+      while (true) {
+        const sym = decodeSym(litTree);
+        if (sym < 0) return null;
+        if (sym === 256) break;
+        if (sym < 256) out.push(sym);
+        else {
+          const lIdx = sym - 257;
+          if (lIdx < 0 || lIdx >= lenBase.length) return null;
+          const length = lenBase[lIdx] + readBits(lenExtra[lIdx]);
+          const dSym = decodeSym(distTree);
+          if (dSym < 0 || dSym >= distBase.length) return null;
+          const dist = distBase[dSym] + readBits(distExtra[dSym]);
+          if (dist <= 0 || dist > out.length) return null;
+          for (let k = 0; k < length; k++) out.push(out[out.length - dist]);
+        }
+      }
+    } else {
+      return null;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+function decodePngBytesToRgba(
+  bytes: Uint8Array
+): { width: number; height: number; rgba: Uint8Array } | null {
+  if (
+    bytes.length < 33 ||
+    bytes[0] !== 0x89 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x4e ||
+    bytes[3] !== 0x47
+  ) {
+    return null;
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(16, false);
+  const height = view.getUint32(20, false);
+  const bitDepth = bytes[24];
+  const colorType = bytes[25];
+  if (!width || !height || bitDepth !== 8) return null;
+
+  const idatParts: Uint8Array[] = [];
+  let plte: Uint8Array | null = null;
+  let pos = 8;
+  while (pos + 12 <= bytes.length) {
+    const cLen = view.getUint32(pos, false);
+    const cType =
+      String.fromCharCode(bytes[pos + 4]) +
+      String.fromCharCode(bytes[pos + 5]) +
+      String.fromCharCode(bytes[pos + 6]) +
+      String.fromCharCode(bytes[pos + 7]);
+    const start = pos + 8;
+    if (start + cLen > bytes.length) break;
+    if (cType === 'IDAT') idatParts.push(bytes.subarray(start, start + cLen));
+    else if (cType === 'PLTE') plte = bytes.subarray(start, start + cLen);
+    else if (cType === 'IEND') break;
+    pos = start + cLen + 4;
+  }
+  if (idatParts.length === 0) return null;
+  const totalIdat = idatParts.reduce((s, p) => s + p.length, 0);
+  const idat = new Uint8Array(totalIdat);
+  let off = 0;
+  for (const p of idatParts) {
+    idat.set(p, off);
+    off += p.length;
+  }
+  if (idat.length <= 6) return null;
+
+  const rawScanlines = inflateRawDeflateBytesSync(idat.subarray(2, idat.length - 4));
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
+  const stride = width * bpp;
+  if (!rawScanlines || rawScanlines.length < height * (1 + stride)) return null;
+
+  const rgba = new Uint8Array(width * height * 4);
+  const prevLine = new Uint8Array(stride);
+  const curLine = new Uint8Array(stride);
+  const paeth = (a: number, b: number, c: number) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    if (pa <= pb && pa <= pc) return a;
+    return pb <= pc ? b : c;
+  };
+
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * (1 + stride);
+    const ft = rawScanlines[rowOff];
+    for (let i = 0; i < stride; i++) {
+      const xb = rawScanlines[rowOff + 1 + i];
+      const left = i >= bpp ? curLine[i - bpp] : 0;
+      const up = prevLine[i];
+      const upLeft = i >= bpp ? prevLine[i - bpp] : 0;
+      if (ft === 1) curLine[i] = (xb + left) & 0xff;
+      else if (ft === 2) curLine[i] = (xb + up) & 0xff;
+      else if (ft === 3) curLine[i] = (xb + ((left + up) >>> 1)) & 0xff;
+      else if (ft === 4) curLine[i] = (xb + paeth(left, up, upLeft)) & 0xff;
+      else curLine[i] = xb;
+    }
+    prevLine.set(curLine);
+
+    for (let x = 0; x < width; x++) {
+      const dst = (y * width + x) * 4;
+      if (colorType === 6) {
+        const s = x * 4;
+        rgba[dst] = curLine[s];
+        rgba[dst + 1] = curLine[s + 1];
+        rgba[dst + 2] = curLine[s + 2];
+        rgba[dst + 3] = curLine[s + 3];
+      } else if (colorType === 2) {
+        const s = x * 3;
+        rgba[dst] = curLine[s];
+        rgba[dst + 1] = curLine[s + 1];
+        rgba[dst + 2] = curLine[s + 2];
+        rgba[dst + 3] = 255;
+      } else if (colorType === 4) {
+        const s = x * 2;
+        rgba[dst] = curLine[s];
+        rgba[dst + 1] = curLine[s];
+        rgba[dst + 2] = curLine[s];
+        rgba[dst + 3] = curLine[s + 1];
+      } else if (colorType === 3 && plte) {
+        const idx = curLine[x] * 3;
+        rgba[dst] = plte[idx] ?? 0;
+        rgba[dst + 1] = plte[idx + 1] ?? 0;
+        rgba[dst + 2] = plte[idx + 2] ?? 0;
+        rgba[dst + 3] = 255;
+      } else {
+        rgba[dst] = curLine[x];
+        rgba[dst + 1] = curLine[x];
+        rgba[dst + 2] = curLine[x];
+        rgba[dst + 3] = 255;
+      }
+    }
+  }
+  return { width, height, rgba };
+}
+
 /**
  * Pure-TS rasterizer turning any QR Code or 9-symbology industrial barcode into valid `image/png` bytes
  * for embedding into `.xlsx` (`xl/media/imageN.png`), `.docx` (`word/media/imageN.png`), or `.pdf`.
+ * When `qrLogoDataUrl` or `resolvedLogo` is set on a QR Code, auto-upgrades ECC to `'H'`, clears a
+ * finder-safe center quiet box, and composites the logo pixels.
  */
 export function renderBarcodeOrQrToPngBytes(params: {
   text: string;
   renderType: 'qrcode' | 'barcode';
   barcodeFormat?: SheetBarcodeFormat;
   qrErrorLevel?: 'L' | 'M' | 'Q' | 'H';
+  qrLogoDataUrl?: string;
+  qrLogoSizeRatio?: number;
+  resolvedLogo?: ISheetImageResolvedPayload | null;
   color?: string;
   bgColor?: string;
 }): { bytes: Uint8Array; width: number; height: number } {
@@ -1583,7 +1900,15 @@ export function renderBarcodeOrQrToPngBytes(params: {
   const bg = parseHexRgb(params.bgColor, [255, 255, 255]);
 
   if (params.renderType === 'qrcode') {
-    const qr = encodeQrCodeMatrix(params.text, params.qrErrorLevel ?? 'M');
+    const hasLogo = Boolean(
+      (params.qrLogoDataUrl && params.qrLogoDataUrl.trim() !== '') || params.resolvedLogo
+    );
+    const effectiveEc: 'L' | 'M' | 'Q' | 'H' = hasLogo ? 'H' : (params.qrErrorLevel ?? 'M');
+    const qr = encodeQrCodeMatrix(params.text, effectiveEc);
+    const { modules, start, span } = hasLogo
+      ? applyQrCenterLogoQuietZone(qr.modules, qr.size, params.qrLogoSizeRatio)
+      : { modules: qr.modules, start: 0, span: 0 };
+
     const quiet = 2;
     const scale = 4;
     const grid = qr.size + quiet * 2;
@@ -1597,7 +1922,7 @@ export function renderBarcodeOrQrToPngBytes(params: {
     }
     for (let r = 0; r < qr.size; r++) {
       for (let c = 0; c < qr.size; c++) {
-        if (qr.modules[r * qr.size + c] === 1) {
+        if (modules[r * qr.size + c] === 1) {
           for (let dy = 0; dy < scale; dy++) {
             for (let dx = 0; dx < scale; dx++) {
               const py = (r + quiet) * scale + dy;
@@ -1611,6 +1936,53 @@ export function renderBarcodeOrQrToPngBytes(params: {
         }
       }
     }
+
+    if (hasLogo && span >= 3) {
+      const logoPayload =
+        params.resolvedLogo ??
+        (params.qrLogoDataUrl ? decodeDataUriImageSync(params.qrLogoDataUrl) : null);
+      const decodedLogo = logoPayload ? decodePngBytesToRgba(logoPayload.bytes) : null;
+      const boxPx0 = (start + quiet) * scale + 2;
+      const boxSpanPx = Math.max(4, span * scale - 4);
+
+      if (decodedLogo) {
+        for (let dy = 0; dy < boxSpanPx; dy++) {
+          const srcY = Math.min(
+            decodedLogo.height - 1,
+            Math.floor((dy * decodedLogo.height) / boxSpanPx)
+          );
+          for (let dx = 0; dx < boxSpanPx; dx++) {
+            const srcX = Math.min(
+              decodedLogo.width - 1,
+              Math.floor((dx * decodedLogo.width) / boxSpanPx)
+            );
+            const sIdx = (srcY * decodedLogo.width + srcX) * 4;
+            const alpha = decodedLogo.rgba[sIdx + 3] / 255;
+            const dstIdx = ((boxPx0 + dy) * w + (boxPx0 + dx)) * 3;
+            rgb[dstIdx] = Math.round(decodedLogo.rgba[sIdx] * alpha + bg[0] * (1 - alpha));
+            rgb[dstIdx + 1] = Math.round(
+              decodedLogo.rgba[sIdx + 1] * alpha + bg[1] * (1 - alpha)
+            );
+            rgb[dstIdx + 2] = Math.round(
+              decodedLogo.rgba[sIdx + 2] * alpha + bg[2] * (1 - alpha)
+            );
+          }
+        }
+      } else {
+        // Branded center emblem inside quiet box when non-PNG/SVG data URI is supplied
+        const emblemRgb: [number, number, number] = [44, 83, 241]; // #2C53F1
+        const pad = Math.max(1, Math.floor(boxSpanPx * 0.15));
+        for (let dy = pad; dy < boxSpanPx - pad; dy++) {
+          for (let dx = pad; dx < boxSpanPx - pad; dx++) {
+            const dstIdx = ((boxPx0 + dy) * w + (boxPx0 + dx)) * 3;
+            rgb[dstIdx] = emblemRgb[0];
+            rgb[dstIdx + 1] = emblemRgb[1];
+            rgb[dstIdx + 2] = emblemRgb[2];
+          }
+        }
+      }
+    }
+
     return { bytes: encodeRgbPixelsToPngBytes(w, h, rgb), width: w, height: h };
   }
 
@@ -1837,4 +2209,271 @@ export async function resolveSheetImageBytes(
   }
 
   return null;
+}
+
+// ============================================================================
+// 10. Rich Report Cell Renderers (`progress`, `rate`, `tag`) — Shared Vector & PNG Helpers
+// ============================================================================
+
+export function normalizeSheetProgressPercent(
+  rawVal: unknown,
+  numFmtPattern?: string | null
+): number {
+  if (rawVal === undefined || rawVal === null) return 0;
+  const str = String(rawVal).trim();
+  if (!str) return 0;
+  if (str.endsWith('%')) {
+    const n = Number(str.slice(0, -1).trim());
+    return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
+  }
+  const n = Number(str);
+  if (!Number.isFinite(n)) return 0;
+  if (numFmtPattern && numFmtPattern.includes('%')) {
+    return Math.max(0, Math.min(100, n * 100));
+  }
+  if (n > 0 && n < 1) {
+    return Math.max(0, Math.min(100, n * 100));
+  }
+  return Math.max(0, Math.min(100, n));
+}
+
+export function buildFivePointStarPolygonPoints(
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR = outerR * 0.42,
+  invertY = false
+): Array<[number, number]> {
+  const pts: Array<[number, number]> = [];
+  const sign = invertY ? 1 : -1;
+  for (let i = 0; i < 10; i++) {
+    const angle = sign * (Math.PI / 2) + (i * Math.PI) / 5;
+    const rad = i % 2 === 0 ? outerR : innerR;
+    pts.push([cx + rad * Math.cos(angle), cy + rad * Math.sin(angle)]);
+  }
+  return pts;
+}
+
+export function mixColorWithWhiteHex(hex: string | undefined, whiteWeight = 0.88): string {
+  const [r, g, b] = parseHexRgb(hex, [44, 83, 241]);
+  const w = Math.max(0, Math.min(1, whiteWeight));
+  const mr = Math.round(r * (1 - w) + 255 * w);
+  const mg = Math.round(g * (1 - w) + 255 * w);
+  const mb = Math.round(b * (1 - w) + 255 * w);
+  return `#${mr.toString(16).padStart(2, '0')}${mg.toString(16).padStart(2, '0')}${mb.toString(16).padStart(2, '0')}`.toUpperCase();
+}
+
+export function renderSheetRichCellHtml(params: {
+  renderType: 'progress' | 'rate' | 'tag';
+  value: unknown;
+  meta: ISheetCellYudaoMeta;
+  numFmtPattern?: string | null;
+}): string;
+export function renderSheetRichCellHtml(
+  renderType: 'progress' | 'rate' | 'tag',
+  value: unknown,
+  meta: ISheetCellYudaoMeta,
+  numFmtPattern?: string | null
+): string;
+export function renderSheetRichCellHtml(
+  paramsOrType:
+    | {
+        renderType: 'progress' | 'rate' | 'tag';
+        value: unknown;
+        meta: ISheetCellYudaoMeta;
+        numFmtPattern?: string | null;
+      }
+    | 'progress'
+    | 'rate'
+    | 'tag',
+  valueArg?: unknown,
+  metaArg?: ISheetCellYudaoMeta,
+  numFmtArg?: string | null
+): string {
+  const { renderType, value, meta, numFmtPattern } =
+    typeof paramsOrType === 'string'
+      ? {
+          renderType: paramsOrType,
+          value: valueArg,
+          meta: metaArg ?? {},
+          numFmtPattern: numFmtArg,
+        }
+      : paramsOrType;
+  if (renderType === 'progress') {
+    const pct = normalizeSheetProgressPercent(value, numFmtPattern);
+    const barColor = meta.progressColor || '#2C53F1';
+    const trackColor = meta.progressTrackColor || '#EEEFF1';
+    const showText = meta.progressShowText !== false;
+    const pctLabel = `${Math.round(pct)}%`;
+    return `<div data-rich-render="progress" data-progress-pct="${Math.round(pct)}" style="display:flex;align-items:center;gap:6px;width:100%;padding:0 2px;box-sizing:border-box;"><div style="flex:1;height:8px;border-radius:999px;background:${escapeXmlText(trackColor)};overflow:hidden;min-width:24px;"><div style="width:${pct.toFixed(1)}%;height:100%;border-radius:999px;background:${escapeXmlText(barColor)};"></div></div>${showText ? `<span style="font-size:10.5px;font-weight:600;color:#31363F;white-space:nowrap;">${pctLabel}</span>` : ''}</div>`;
+  }
+
+  if (renderType === 'rate') {
+    const maxStars = Math.max(1, Math.min(10, Math.floor(meta.rateMax ?? 5)));
+    const score = Math.max(0, Math.min(maxStars, Number(value) || 0));
+    const activeColor = meta.rateColor || '#F59E0B';
+    const inactiveColor = '#E3E5EA';
+    const starsSvg = Array.from({ length: maxStars }, (_, idx) => {
+      const filled = idx + 1 <= Math.round(score);
+      const pts = buildFivePointStarPolygonPoints(8, 8, 6.6, 2.8, false)
+        .map(([px, py]) => `${px.toFixed(2)},${py.toFixed(2)}`)
+        .join(' ');
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="13" height="13" style="display:inline-block;flex-shrink:0;"><polygon points="${pts}" fill="${escapeXmlText(filled ? activeColor : inactiveColor)}"/></svg>`;
+    }).join('');
+    return `<div data-rich-render="rate" data-rate-score="${score}" data-rate-max="${maxStars}" style="display:inline-flex;align-items:center;justify-content:center;gap:2px;width:100%;">${starsSvg}</div>`;
+  }
+
+  // `tag`
+  const label = value === undefined || value === null ? '' : String(value).trim();
+  if (!label) return '&nbsp;';
+  const accent = meta.tagColor || '#2C53F1';
+  const softBg = mixColorWithWhiteHex(accent, 0.88);
+  const softBorder = mixColorWithWhiteHex(accent, 0.68);
+  return `<div data-rich-render="tag" style="display:flex;align-items:center;justify-content:center;width:100%;"><span style="display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;background:${softBg};color:${escapeXmlText(accent)};border:1px solid ${softBorder};font-size:11px;font-weight:600;line-height:1.3;white-space:nowrap;">${escapeXmlText(label)}</span></div>`;
+}
+
+function pointInPolygon2D(px: number, py: number, poly: Array<[number, number]>): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i];
+    const [xj, yj] = poly[j];
+    const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export function renderRichCellVisualToPngBytes(params: {
+  renderType: 'progress' | 'rate' | 'tag';
+  value: unknown;
+  meta: ISheetCellYudaoMeta;
+  width?: number;
+  height?: number;
+  numFmtPattern?: string | null;
+}): { bytes: Uint8Array; width: number; height: number };
+export function renderRichCellVisualToPngBytes(
+  renderType: 'progress' | 'rate' | 'tag',
+  value: unknown,
+  meta: ISheetCellYudaoMeta,
+  width?: number,
+  height?: number,
+  numFmtPattern?: string | null
+): { bytes: Uint8Array; width: number; height: number };
+export function renderRichCellVisualToPngBytes(
+  paramsOrType:
+    | {
+        renderType: 'progress' | 'rate' | 'tag';
+        value: unknown;
+        meta: ISheetCellYudaoMeta;
+        width?: number;
+        height?: number;
+        numFmtPattern?: string | null;
+      }
+    | 'progress'
+    | 'rate'
+    | 'tag',
+  valueArg?: unknown,
+  metaArg?: ISheetCellYudaoMeta,
+  widthArg?: number,
+  heightArg?: number,
+  numFmtArg?: string | null
+): { bytes: Uint8Array; width: number; height: number } {
+  const params =
+    typeof paramsOrType === 'string'
+      ? {
+          renderType: paramsOrType,
+          value: valueArg,
+          meta: metaArg ?? {},
+          width: widthArg,
+          height: heightArg,
+          numFmtPattern: numFmtArg,
+        }
+      : paramsOrType;
+  const w = Math.max(48, Math.floor(params.width ?? 120));
+  const h = Math.max(20, Math.floor(params.height ?? 24));
+  const rgb = new Uint8Array(w * h * 3).fill(255);
+
+  const setPixel = (x: number, y: number, color: [number, number, number]) => {
+    if (x < 0 || x >= w || y < 0 || y >= h) return;
+    const idx = (y * w + x) * 3;
+    rgb[idx] = color[0];
+    rgb[idx + 1] = color[1];
+    rgb[idx + 2] = color[2];
+  };
+
+  const fillRoundedPill = (
+    x0: number,
+    y0: number,
+    pw: number,
+    ph: number,
+    color: [number, number, number]
+  ) => {
+    const rad = ph / 2;
+    for (let y = Math.max(0, Math.floor(y0)); y < Math.min(h, Math.ceil(y0 + ph)); y++) {
+      for (let x = Math.max(0, Math.floor(x0)); x < Math.min(w, Math.ceil(x0 + pw)); x++) {
+        const cx = x + 0.5;
+        const cy = y + 0.5;
+        const clampedX = Math.max(x0 + rad, Math.min(x0 + pw - rad, cx));
+        const dx = cx - clampedX;
+        const dy = cy - (y0 + rad);
+        if (pw < ph) {
+          if (cx >= x0 && cx <= x0 + pw && Math.abs(dy) <= rad) setPixel(x, y, color);
+        } else if (dx * dx + dy * dy <= rad * rad) {
+          setPixel(x, y, color);
+        }
+      }
+    }
+  };
+
+  if (params.renderType === 'progress') {
+    const pct = normalizeSheetProgressPercent(params.value, params.numFmtPattern);
+    const barRgb = parseHexRgb(params.meta.progressColor || '#2C53F1', [44, 83, 241]);
+    const trackRgb = parseHexRgb(params.meta.progressTrackColor || '#EEEFF1', [238, 239, 241]);
+    const barH = Math.max(6, Math.min(12, Math.floor(h * 0.42)));
+    const y0 = Math.floor((h - barH) / 2);
+    const padX = 4;
+    const availW = Math.max(16, w - padX * 2);
+    fillRoundedPill(padX, y0, availW, barH, trackRgb);
+    if (pct > 0) {
+      fillRoundedPill(padX, y0, Math.max(2, (availW * pct) / 100), barH, barRgb);
+    }
+    return { bytes: encodeRgbPixelsToPngBytes(w, h, rgb), width: w, height: h };
+  }
+
+  if (params.renderType === 'rate') {
+    const maxStars = Math.max(1, Math.min(10, Math.floor(params.meta.rateMax ?? 5)));
+    const score = Math.max(0, Math.min(maxStars, Number(params.value) || 0));
+    const activeRgb = parseHexRgb(params.meta.rateColor || '#F59E0B', [245, 158, 11]);
+    const inactiveRgb: [number, number, number] = [227, 229, 234];
+    const slotW = Math.min(18, Math.floor((w - 6) / maxStars));
+    const outerR = Math.max(4, Math.min(h * 0.36, slotW * 0.42));
+    const startX = Math.floor((w - slotW * maxStars) / 2);
+    const cy = h / 2;
+
+    for (let s = 0; s < maxStars; s++) {
+      const cx = startX + s * slotW + slotW / 2;
+      const poly = buildFivePointStarPolygonPoints(cx, cy, outerR, outerR * 0.42, false);
+      const col = s + 1 <= Math.round(score) ? activeRgb : inactiveRgb;
+      const minX = Math.max(0, Math.floor(cx - outerR - 1));
+      const maxX = Math.min(w - 1, Math.ceil(cx + outerR + 1));
+      const minY = Math.max(0, Math.floor(cy - outerR - 1));
+      const maxY = Math.min(h - 1, Math.ceil(cy + outerR + 1));
+      for (let py = minY; py <= maxY; py++) {
+        for (let px = minX; px <= maxX; px++) {
+          if (pointInPolygon2D(px + 0.5, py + 0.5, poly)) {
+            setPixel(px, py, col);
+          }
+        }
+      }
+    }
+    return { bytes: encodeRgbPixelsToPngBytes(w, h, rgb), width: w, height: h };
+  }
+
+  // `tag` pill
+  const accentHex = params.meta.tagColor || '#2C53F1';
+  const softRgb = parseHexRgb(mixColorWithWhiteHex(accentHex, 0.86), [243, 245, 255]);
+  const pillH = Math.max(12, Math.min(20, h - 4));
+  const pillW = Math.max(24, w - 12);
+  fillRoundedPill(Math.floor((w - pillW) / 2), Math.floor((h - pillH) / 2), pillW, pillH, softRgb);
+  return { bytes: encodeRgbPixelsToPngBytes(w, h, rgb), width: w, height: h };
 }

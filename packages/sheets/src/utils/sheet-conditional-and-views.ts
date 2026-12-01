@@ -9,11 +9,17 @@ import {
   Tools,
 } from '@univerjs/core';
 import type {
+  ISheetConditionalColorScaleConfig,
+  ISheetConditionalDataBarConfig,
+  ISheetConditionalIconSetConfig,
   ISheetConditionalRule,
   ISheetConditionalStyle,
+  ISheetConditionalValueStop,
   ISheetFilterCriterion,
   ISheetFilterView,
   ISheetStructuredTable,
+  ISheetTemplateMetadata,
+  SheetConditionalIconSetType,
 } from '../types/sheet-report';
 import {
   a1ToCellCoords,
@@ -25,12 +31,53 @@ import {
   splitFormulaTopArgs,
 } from './sheet-dataset-engine';
 
+export type SheetEvaluatedIconShape =
+  | 'arrowUp'
+  | 'arrowRight'
+  | 'arrowDown'
+  | 'arrowUpRight'
+  | 'arrowDownRight'
+  | 'circleGreen'
+  | 'circleYellow'
+  | 'circleRed'
+  | 'symbolCheck'
+  | 'symbolExclam'
+  | 'symbolCross'
+  | 'quarter0'
+  | 'quarter1'
+  | 'quarter2'
+  | 'quarter3'
+  | 'quarter4';
+
+export interface ISheetEvaluatedDataBar {
+  ratio: number;
+  percent: number;
+  color: string;
+  isNegative?: boolean;
+  showValue: boolean;
+}
+
+export interface ISheetEvaluatedIcon {
+  iconSet: SheetConditionalIconSetType;
+  iconIndex: number;
+  iconCount: number;
+  shape: SheetEvaluatedIconShape;
+  color: string;
+  showValue: boolean;
+}
+
 export interface IConditionalFormatEvalResult extends ISheetConditionalStyle {
   matched: boolean;
   matchedRuleIds: string[];
   stoppedByRuleId?: string;
   style: ISheetConditionalStyle;
+  dataBar?: ISheetEvaluatedDataBar;
+  colorScaleBg?: string;
+  icon?: ISheetEvaluatedIcon;
+  hideValue?: boolean;
 }
+
+export type ISheetEvaluatedCellConditionalVisual = IConditionalFormatEvalResult;
 
 function parseMultiSqref(sqref: string): IRange[] {
   const out: IRange[] = [];
@@ -326,17 +373,593 @@ function matchesConditionalRuleAtCell(
   }
 }
 
+function parseRgbTriplet(hex?: string): [number, number, number] {
+  const norm = normalizeColorHex(hex);
+  if (norm.length === 7) {
+    return [
+      parseInt(norm.slice(1, 3), 16) || 0,
+      parseInt(norm.slice(3, 5), 16) || 0,
+      parseInt(norm.slice(5, 7), 16) || 0,
+    ];
+  }
+  return [52, 211, 153];
+}
+
+function interpolateRgbHex(c1: string, c2: string, tRaw: number): string {
+  const t = Math.max(0, Math.min(1, Number.isFinite(tRaw) ? tRaw : 0));
+  const [r1, g1, b1] = parseRgbTriplet(c1);
+  const [r2, g2, b2] = parseRgbTriplet(c2);
+  const r = Math.round(r1 + (r2 - r1) * t);
+  const g = Math.round(g1 + (g2 - g1) * t);
+  const b = Math.round(b1 + (b2 - b1) * t);
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+}
+
+function collectRangeFiniteNumbers(
+  cellData: IObjectMatrixPrimitiveType<ICellData>,
+  ranges: IRange[]
+): number[] {
+  const nums: number[] = [];
+  for (const rng of ranges) {
+    for (let r = rng.startRow; r <= rng.endRow; r++) {
+      const rowObj = cellData[r];
+      if (!rowObj) continue;
+      for (let c = rng.startColumn; c <= rng.endColumn; c++) {
+        const raw = rowObj[c]?.v;
+        if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+        if (typeof raw === 'boolean') continue;
+        const n = Number(raw);
+        if (Number.isFinite(n)) nums.push(n);
+      }
+    }
+  }
+  return nums.sort((a, b) => a - b);
+}
+
+function resolveCfvoNumericStop(
+  stop: { type?: string; value?: number | string } | undefined,
+  sortedNums: number[],
+  cellData: IObjectMatrixPrimitiveType<ICellData>,
+  fallbackType: 'min' | 'max' = 'min'
+): number {
+  const minVal = sortedNums.length > 0 ? sortedNums[0] : 0;
+  const maxVal = sortedNums.length > 0 ? sortedNums[sortedNums.length - 1] : 100;
+  const t = (stop?.type ?? fallbackType).toLowerCase();
+  if (t === 'min') return minVal;
+  if (t === 'max') return maxVal;
+  if (t === 'num' || t === 'number') {
+    const n = Number(stop?.value ?? 0);
+    return Number.isFinite(n) ? n : 0;
+  }
+  if (t === 'percent') {
+    const pct = Math.max(0, Math.min(100, Number(stop?.value ?? 50)));
+    return minVal + (maxVal - minVal) * (pct / 100);
+  }
+  if (t === 'percentile') {
+    if (sortedNums.length === 0) return 0;
+    const q = Math.max(0, Math.min(1, Number(stop?.value ?? 50) / 100));
+    const pos = (sortedNums.length - 1) * q;
+    const base = Math.floor(pos);
+    const rest = pos - base;
+    const next = sortedNums[base + 1] ?? sortedNums[base];
+    return sortedNums[base] + rest * (next - sortedNums[base]);
+  }
+  if (t === 'formula') {
+    const expr = String(stop?.value ?? '0').replace(/^=/, '');
+    const v = Number(resolveSimpleTokenValue(expr, cellData));
+    return Number.isFinite(v) ? v : 0;
+  }
+  return fallbackType === 'max' ? maxVal : minVal;
+}
+
+function resolveIconShapeAndColor(
+  iconSet: SheetConditionalIconSetType,
+  iconIndex: number
+): { shape: SheetEvaluatedIconShape; color: string } {
+  switch (iconSet) {
+    case '3TrafficLights1': {
+      const table: Array<{ shape: SheetEvaluatedIconShape; color: string }> = [
+        { shape: 'circleRed', color: '#DC2626' },
+        { shape: 'circleYellow', color: '#D97706' },
+        { shape: 'circleGreen', color: '#16A34A' },
+      ];
+      return table[Math.max(0, Math.min(2, iconIndex))];
+    }
+    case '3Symbols': {
+      const table: Array<{ shape: SheetEvaluatedIconShape; color: string }> = [
+        { shape: 'symbolCross', color: '#DC2626' },
+        { shape: 'symbolExclam', color: '#D97706' },
+        { shape: 'symbolCheck', color: '#16A34A' },
+      ];
+      return table[Math.max(0, Math.min(2, iconIndex))];
+    }
+    case '4Arrows': {
+      const table: Array<{ shape: SheetEvaluatedIconShape; color: string }> = [
+        { shape: 'arrowDown', color: '#DC2626' },
+        { shape: 'arrowDownRight', color: '#D97706' },
+        { shape: 'arrowUpRight', color: '#D97706' },
+        { shape: 'arrowUp', color: '#16A34A' },
+      ];
+      return table[Math.max(0, Math.min(3, iconIndex))];
+    }
+    case '5Quarters': {
+      const table: Array<{ shape: SheetEvaluatedIconShape; color: string }> = [
+        { shape: 'quarter0', color: '#7D8698' },
+        { shape: 'quarter1', color: '#4E5565' },
+        { shape: 'quarter2', color: '#2C53F1' },
+        { shape: 'quarter3', color: '#2C53F1' },
+        { shape: 'quarter4', color: '#1B1C1F' },
+      ];
+      return table[Math.max(0, Math.min(4, iconIndex))];
+    }
+    case '3Arrows':
+    default: {
+      const table: Array<{ shape: SheetEvaluatedIconShape; color: string }> = [
+        { shape: 'arrowDown', color: '#DC2626' },
+        { shape: 'arrowRight', color: '#D97706' },
+        { shape: 'arrowUp', color: '#16A34A' },
+      ];
+      return table[Math.max(0, Math.min(2, iconIndex))];
+    }
+  }
+}
+
+function evaluateDataBarAtCell(
+  numVal: number,
+  cfg: ISheetConditionalDataBarConfig | undefined,
+  sortedNums: number[],
+  cellData: IObjectMatrixPrimitiveType<ICellData>
+): ISheetEvaluatedDataBar {
+  const lo = resolveCfvoNumericStop(cfg?.min, sortedNums, cellData, 'min');
+  const hi = resolveCfvoNumericStop(cfg?.max, sortedNums, cellData, 'max');
+  const ratio =
+    hi <= lo
+      ? numVal >= hi
+        ? 1
+        : 0
+      : Math.max(0, Math.min(1, (numVal - lo) / (hi - lo)));
+  const isNegative = numVal < 0;
+  const color =
+    isNegative && cfg?.negativeColor
+      ? cfg.negativeColor
+      : cfg?.positiveColor || cfg?.color || '#2C53F1';
+  const roundedRatio = Math.round(ratio * 10000) / 10000;
+  return {
+    ratio: roundedRatio,
+    percent: roundedRatio,
+    color,
+    ...(isNegative ? { isNegative: true } : {}),
+    showValue: cfg?.showValue !== false,
+  };
+}
+
+function evaluateColorScaleAtCell(
+  numVal: number,
+  cfg: ISheetConditionalColorScaleConfig | undefined,
+  sortedNums: number[],
+  cellData: IObjectMatrixPrimitiveType<ICellData>
+): string {
+  const shorthandStops: Array<{
+    type?: 'min' | 'max' | 'num' | 'percent' | 'percentile' | 'formula';
+    value?: number | string;
+    color: string;
+  }> = [];
+  if (cfg?.minColor || cfg?.maxColor || cfg?.midColor) {
+    shorthandStops.push({
+      type: cfg.min !== undefined ? 'num' : 'min',
+      ...(cfg.min !== undefined ? { value: cfg.min } : {}),
+      color: cfg.minColor ?? '#F87171',
+    });
+    if (cfg.midColor) {
+      shorthandStops.push({
+        type: cfg.mid !== undefined ? 'num' : 'percentile',
+        value: cfg.mid ?? 50,
+        color: cfg.midColor,
+      });
+    }
+    shorthandStops.push({
+      type: cfg.max !== undefined ? 'num' : 'max',
+      ...(cfg.max !== undefined ? { value: cfg.max } : {}),
+      color: cfg.maxColor ?? '#34D399',
+    });
+  }
+
+  const rawStops =
+    cfg?.stops && cfg.stops.length >= 2
+      ? cfg.stops
+      : shorthandStops.length >= 2
+        ? shorthandStops
+        : [
+            { type: 'min' as const, color: '#F87171' },
+            { type: 'max' as const, color: '#34D399' },
+          ];
+
+  if (rawStops.length >= 3) {
+    const t0 = resolveCfvoNumericStop(rawStops[0], sortedNums, cellData, 'min');
+    const t1 = resolveCfvoNumericStop(
+      rawStops[1].type ? rawStops[1] : { ...rawStops[1], type: 'percentile', value: 50 },
+      sortedNums,
+      cellData,
+      'min'
+    );
+    const t2 = resolveCfvoNumericStop(rawStops[2], sortedNums, cellData, 'max');
+    if (numVal <= t0) return normalizeColorHex(rawStops[0].color) || '#F87171';
+    if (numVal >= t2) return normalizeColorHex(rawStops[2].color) || '#34D399';
+    if (numVal <= t1) {
+      const ratio = t1 <= t0 ? 0 : (numVal - t0) / (t1 - t0);
+      return interpolateRgbHex(rawStops[0].color, rawStops[1].color, ratio);
+    }
+    const ratio = t2 <= t1 ? 1 : (numVal - t1) / (t2 - t1);
+    return interpolateRgbHex(rawStops[1].color, rawStops[2].color, ratio);
+  }
+
+  const lo = resolveCfvoNumericStop(rawStops[0], sortedNums, cellData, 'min');
+  const hi = resolveCfvoNumericStop(rawStops[1], sortedNums, cellData, 'max');
+  const ratio = hi <= lo ? (numVal >= hi ? 1 : 0) : (numVal - lo) / (hi - lo);
+  return interpolateRgbHex(rawStops[0].color, rawStops[1].color, ratio);
+}
+
+function normalizeIconSetName(raw?: string): SheetConditionalIconSetType {
+  const s = (raw ?? '3Arrows').trim();
+  if (
+    s === '3Arrows' ||
+    s === '3TrafficLights1' ||
+    s === '3Symbols' ||
+    s === '4Arrows' ||
+    s === '5Quarters'
+  ) {
+    return s;
+  }
+  if (/traffic/i.test(s)) return '3TrafficLights1';
+  if (/symbol/i.test(s)) return '3Symbols';
+  if (/^4/.test(s)) return '4Arrows';
+  if (/^5|quarter/i.test(s)) return '5Quarters';
+  return '3Arrows';
+}
+
+function evaluateIconSetAtCell(
+  numVal: number,
+  cfg: ISheetConditionalIconSetConfig | undefined,
+  sortedNums: number[],
+  cellData: IObjectMatrixPrimitiveType<ICellData>
+): ISheetEvaluatedIcon {
+  const iconSet = normalizeIconSetName(cfg?.iconSet);
+  const count = iconSet.startsWith('5') ? 5 : iconSet.startsWith('4') ? 4 : 3;
+  const defaultStops: ISheetConditionalValueStop[] = Array.from({ length: count }, (_, idx) => ({
+    type: 'percent',
+    value: idx === 0 ? 0 : Math.round((idx * 100) / count),
+    gte: true,
+  }));
+  const thresholdStops: ISheetConditionalValueStop[] | undefined =
+    cfg?.thresholds && cfg.thresholds.length >= count - 1
+      ? Array.from({ length: count }, (_, idx) => ({
+          type: 'num',
+          value: idx === 0 ? 0 : cfg.thresholds![idx - 1],
+          gte: true,
+        }))
+      : undefined;
+  const rawStops =
+    cfg?.stops && cfg.stops.length >= count
+      ? cfg.stops.slice(0, count)
+      : (thresholdStops ?? defaultStops);
+
+  let bucket = 0;
+  for (let k = 1; k < count; k++) {
+    const st = rawStops[k];
+    const th = resolveCfvoNumericStop(st, sortedNums, cellData, 'min');
+    const pass = st?.gte === false ? numVal > th : numVal >= th;
+    if (pass) bucket = k;
+  }
+
+  const iconIndex = cfg?.reverse ? count - 1 - bucket : bucket;
+  const { shape, color } = resolveIconShapeAndColor(iconSet, iconIndex);
+  return {
+    iconSet,
+    iconIndex,
+    iconCount: count,
+    shape,
+    color,
+    showValue: cfg?.showValue !== false,
+  };
+}
+
+/**
+ * Pure vector SVG icon renderer for conditional formatting `iconSet` (zero Unicode Dingbats/emojis).
+ */
+export function renderConditionalIconSvg(icon: ISheetEvaluatedIcon, sizePx = 12): string {
+  const c = icon.color || '#2C53F1';
+  const sz = Math.max(8, sizePx);
+  let body = '';
+  switch (icon.shape) {
+    case 'arrowUp':
+      body = `<polygon points="8,2 14,8 10.5,8 10.5,14 5.5,14 5.5,8 2,8" fill="${c}"/>`;
+      break;
+    case 'arrowDown':
+      body = `<polygon points="8,14 14,8 10.5,8 10.5,2 5.5,2 5.5,8 2,8" fill="${c}"/>`;
+      break;
+    case 'arrowRight':
+      body = `<polygon points="14,8 8,2 8,5.5 2,5.5 2,10.5 8,10.5 8,14" fill="${c}"/>`;
+      break;
+    case 'arrowUpRight':
+      body = `<polygon points="13,3 5,3 7.8,5.8 3,10.6 5.4,13 10.2,8.2 13,11" fill="${c}"/>`;
+      break;
+    case 'arrowDownRight':
+      body = `<polygon points="13,13 13,5 10.2,7.8 5.4,3 3,5.4 7.8,10.2 5,13" fill="${c}"/>`;
+      break;
+    case 'circleGreen':
+    case 'circleYellow':
+    case 'circleRed':
+      body = `<circle cx="8" cy="8" r="5.5" fill="${c}"/>`;
+      break;
+    case 'symbolCheck':
+      body = `<circle cx="8" cy="8" r="6" fill="${c}"/><polyline points="4.8,8.2 7.1,10.5 11.4,5.6" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`;
+      break;
+    case 'symbolExclam':
+      body = `<polygon points="8,2 14.5,13.5 1.5,13.5" fill="${c}"/><line x1="8" y1="6" x2="8" y2="9.8" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.8" r="0.9" fill="#FFFFFF"/>`;
+      break;
+    case 'symbolCross':
+      body = `<circle cx="8" cy="8" r="6" fill="${c}"/><line x1="5.4" y1="5.4" x2="10.6" y2="10.6" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/><line x1="10.6" y1="5.4" x2="5.4" y2="10.6" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/>`;
+      break;
+    case 'quarter0':
+      body = `<circle cx="8" cy="8" r="5.5" fill="#FFFFFF" stroke="${c}" stroke-width="1.4"/>`;
+      break;
+    case 'quarter1':
+      body = `<circle cx="8" cy="8" r="5.5" fill="#FFFFFF" stroke="${c}" stroke-width="1.4"/><path d="M8,8 L8,2.5 A5.5,5.5 0 0,1 13.5,8 Z" fill="${c}"/>`;
+      break;
+    case 'quarter2':
+      body = `<circle cx="8" cy="8" r="5.5" fill="#FFFFFF" stroke="${c}" stroke-width="1.4"/><path d="M8,2.5 A5.5,5.5 0 0,1 8,13.5 Z" fill="${c}"/>`;
+      break;
+    case 'quarter3':
+      body = `<circle cx="8" cy="8" r="5.5" fill="#FFFFFF" stroke="${c}" stroke-width="1.4"/><path d="M8,8 L8,2.5 A5.5,5.5 0 1,1 2.5,8 Z" fill="${c}"/>`;
+      break;
+    case 'quarter4':
+      body = `<circle cx="8" cy="8" r="5.5" fill="${c}" stroke="${c}" stroke-width="1.4"/>`;
+      break;
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" data-cf-icon="${icon.iconSet}:${icon.iconIndex}" viewBox="0 0 16 16" width="${sz}" height="${sz}" style="display:inline-block;vertical-align:middle;flex-shrink:0;">${body}</svg>`;
+}
+
+function convertRawPluginCfItemToRule(item: any, idx: number): ISheetConditionalRule | null {
+  if (!item || typeof item !== 'object') return null;
+  if ('ruleType' in item && typeof item.range === 'string') {
+    return item as ISheetConditionalRule;
+  }
+  const sqref =
+    typeof item.sqref === 'string' && item.sqref.trim()
+      ? item.sqref.trim()
+      : Array.isArray(item.ranges)
+        ? item.ranges
+            .map(
+              (r: IRange) =>
+                `${cellCoordsToA1(r.startRow, r.startColumn)}:${cellCoordsToA1(r.endRow, r.endColumn)}`
+            )
+            .join(' ')
+        : '';
+  if (!sqref) return null;
+
+  const rCfg = item.rule ?? item;
+  const rawType = String(rCfg.type ?? 'cellIs');
+  const id = String(item.cfId ?? item.id ?? `cf_plugin_${idx + 1}`);
+  const priority = Number.isFinite(Number(item.priority)) ? Number(item.priority) : idx + 1;
+  const stopIfTrue = Boolean(item.stopIfTrue);
+  const rawStyle = (rCfg.style ?? item.style) as Partial<IStyleData> | undefined;
+  const style: ISheetConditionalStyle = {
+    ...(rawStyle?.bg?.rgb ? { bg: rawStyle.bg.rgb } : {}),
+    ...(rawStyle?.cl?.rgb ? { fg: rawStyle.cl.rgb } : {}),
+    ...(rawStyle?.bl === 1 ? { bold: true } : {}),
+    ...(rawStyle?.it === 1 ? { italic: true } : {}),
+  };
+
+  if (rawType === 'dataBar') {
+    const dbCfg = rCfg.config ?? rCfg;
+    return {
+      id,
+      range: sqref,
+      priority,
+      ...(stopIfTrue ? { stopIfTrue: true } : {}),
+      ruleType: 'dataBar',
+      dataBar: {
+        min: dbCfg?.min ?? { type: 'min' },
+        max: dbCfg?.max ?? { type: 'max' },
+        color: dbCfg?.positiveColor ?? dbCfg?.color ?? '#2C53F1',
+        positiveColor: dbCfg?.positiveColor ?? dbCfg?.color ?? '#2C53F1',
+        negativeColor: dbCfg?.negativeColor,
+        showValue: dbCfg?.isShowValue !== false && dbCfg?.showValue !== false,
+      },
+      style,
+    };
+  }
+
+  if (rawType === 'colorScale') {
+    const rawStops: any[] = Array.isArray(rCfg.config)
+      ? rCfg.config
+      : Array.isArray(rCfg.stops)
+        ? rCfg.stops
+        : [
+            { value: { type: 'min' }, color: '#F87171' },
+            { value: { type: 'max' }, color: '#34D399' },
+          ];
+    return {
+      id,
+      range: sqref,
+      priority,
+      ...(stopIfTrue ? { stopIfTrue: true } : {}),
+      ruleType: 'colorScale',
+      colorScale: {
+        stops: rawStops.map((s) => ({
+          type: (s?.value?.type ?? s?.type ?? 'min') as any,
+          value: s?.value?.value ?? s?.val ?? s?.value,
+          color: s?.color ?? '#34D399',
+        })),
+      },
+      style,
+    };
+  }
+
+  if (rawType === 'iconSet') {
+    const icCfg = rCfg.config ?? rCfg;
+    const rawStops: any[] = Array.isArray(icCfg?.config)
+      ? icCfg.config
+      : Array.isArray(icCfg?.stops)
+        ? icCfg.stops
+        : [];
+    return {
+      id,
+      range: sqref,
+      priority,
+      ...(stopIfTrue ? { stopIfTrue: true } : {}),
+      ruleType: 'iconSet',
+      iconSet: {
+        iconSet: normalizeIconSetName(icCfg?.iconType ?? icCfg?.iconSet),
+        reverse: Boolean(icCfg?.reverse || icCfg?.isReverse),
+        showValue: icCfg?.isShowValue !== false && icCfg?.showValue !== false,
+        ...(rawStops.length > 0
+          ? {
+              stops: rawStops.map((s) => ({
+                type: (s?.value?.type ?? s?.type ?? 'percent') as any,
+                value: s?.value?.value ?? s?.val ?? s?.value ?? 0,
+                gte: s?.operator ? String(s.operator).includes('Equal') || s.operator === '>=' : s?.gte !== false,
+              })),
+            }
+          : {}),
+      },
+      style,
+    };
+  }
+
+  if (
+    rawType === 'containsText' ||
+    (rawType === 'highlightCell' && (rCfg.subType === 'text' || rCfg.operator === 'containsText'))
+  ) {
+    return {
+      id,
+      range: sqref,
+      priority,
+      ...(stopIfTrue ? { stopIfTrue: true } : {}),
+      ruleType: 'containsText',
+      operator: 'containsText',
+      value: rCfg.text ?? rCfg.value ?? '',
+      formula: rCfg.formula,
+      style,
+    };
+  }
+
+  if (rawType === 'expression' || (rawType === 'highlightCell' && rCfg.subType === 'formula')) {
+    return {
+      id,
+      range: sqref,
+      priority,
+      ...(stopIfTrue ? { stopIfTrue: true } : {}),
+      ruleType: 'expression',
+      formula: String(rCfg.formula ?? rCfg.formula1 ?? rCfg.value ?? ''),
+      style,
+    };
+  }
+
+  return {
+    id,
+    range: sqref,
+    priority,
+    ...(stopIfTrue ? { stopIfTrue: true } : {}),
+    ruleType: 'cellIs',
+    operator: rCfg.operator ?? 'greaterThan',
+    value: rCfg.value ?? rCfg.formula1,
+    formula: rCfg.formula,
+    style,
+  };
+}
+
+/**
+ * Extracts and deduplicates all `ISheetConditionalRule` definitions for a worksheet from
+ * `metadata.conditionalRules`, `workbookSnapshot.conditionalRules`, and Univer's
+ * `SHEET_CONDITIONAL_FORMATTING_PLUGIN` snapshot resource.
+ */
+export function extractSheetConditionalRules(options: {
+  sheetId?: string;
+  sheetData?: Partial<IWorksheetData>;
+  workbookSnapshot?: Partial<IWorkbookData>;
+  metadata?: ISheetTemplateMetadata;
+  rules?: ISheetConditionalRule[];
+}): ISheetConditionalRule[] {
+  const sid =
+    options.sheetId ??
+    options.sheetData?.id ??
+    options.workbookSnapshot?.sheetOrder?.[0] ??
+    Object.keys(options.workbookSnapshot?.sheets ?? {})[0] ??
+    '';
+
+  const collected: ISheetConditionalRule[] = [];
+  const seenIds = new Set<string>();
+  const pushRule = (r: ISheetConditionalRule | null | undefined) => {
+    if (!r || !r.range) return;
+    if (r.id && seenIds.has(r.id)) return;
+    if (r.id) seenIds.add(r.id);
+    collected.push(r);
+  };
+
+  for (const r of options.rules ?? []) pushRule(r);
+
+  if (sid && options.metadata?.conditionalRules?.[sid]) {
+    for (const r of options.metadata.conditionalRules[sid]) pushRule(r);
+  }
+
+  const snapAny = options.workbookSnapshot as Record<string, any> | undefined;
+  if (sid && snapAny?.conditionalRules?.[sid]) {
+    for (const item of snapAny.conditionalRules[sid]) {
+      pushRule(convertRawPluginCfItemToRule(item, collected.length));
+    }
+  }
+  if (sid && snapAny?.__templateMetadata?.conditionalRules?.[sid]) {
+    for (const item of snapAny.__templateMetadata.conditionalRules[sid]) {
+      pushRule(convertRawPluginCfItemToRule(item, collected.length));
+    }
+  }
+
+  for (const res of options.workbookSnapshot?.resources ?? []) {
+    if (!res?.data) continue;
+    if (
+      res.name === 'SHEET_TEMPLATE_METADATA_PLUGIN' ||
+      res.name === 'YUDAO_SHEET_TEMPLATE_META' ||
+      res.name.includes('TEMPLATE_META')
+    ) {
+      try {
+        const parsedMeta = JSON.parse(res.data) as ISheetTemplateMetadata;
+        if (sid && parsedMeta?.conditionalRules?.[sid]) {
+          for (const r of parsedMeta.conditionalRules[sid]) pushRule(r);
+        }
+      } catch {
+        // Ignore malformed JSON
+      }
+    } else if (
+      res.name === 'SHEET_CONDITIONAL_FORMATTING_PLUGIN' ||
+      res.name.includes('CONDITIONAL_FORMATTING')
+    ) {
+      try {
+        const parsedCf = JSON.parse(res.data) as Record<string, any[]>;
+        const list = sid ? parsedCf?.[sid] : Object.values(parsedCf ?? {})[0];
+        if (Array.isArray(list)) {
+          list.forEach((item, idx) => pushRule(convertRawPluginCfItemToRule(item, idx)));
+        }
+      } catch {
+        // Ignore malformed JSON
+      }
+    }
+  }
+
+  return collected;
+}
+
 /**
  * Evaluates a priority-ordered chain of conditional format rules at `(row, col)`.
- * Sorts rules ascending by `priority` (`1` = highest priority), merges non-conflicting style attributes
- * without allowing lower-priority rules to clobber higher-priority attributes, and halts immediately
- * when a matching rule specifies `stopIfTrue: true`.
+ * Supports `cellIs`, `containsText`, `expression`, `dataBar`, 2/3-stop `colorScale` RGB interpolation,
+ * and `iconSet` (`3Arrows | 3TrafficLights1 | 3Symbols | 4Arrows | 5Quarters`, `reverse`, `showValue`).
  */
 export function evaluateConditionalFormatChain(
   sheetData: Partial<IWorksheetData> | IObjectMatrixPrimitiveType<ICellData>,
   rules: ISheetConditionalRule[],
   row: number,
-  col: number
+  col: number,
+  precomputedRangeNums?: Map<string, number[]>
 ): IConditionalFormatEvalResult {
   const cellData: IObjectMatrixPrimitiveType<ICellData> =
     sheetData && 'cellData' in sheetData && sheetData.cellData
@@ -353,30 +976,100 @@ export function evaluateConditionalFormatChain(
           col >= r.startColumn &&
           col <= r.endColumn
       );
-      return hitRange ? { rule, idx, hitRange } : null;
+      return hitRange ? { rule, idx, hitRange, ranges } : null;
     })
-    .filter((x): x is { rule: ISheetConditionalRule; idx: number; hitRange: IRange } => x !== null)
+    .filter(
+      (
+        x
+      ): x is { rule: ISheetConditionalRule; idx: number; hitRange: IRange; ranges: IRange[] } =>
+        x !== null
+    )
     .sort((a, b) => a.rule.priority - b.rule.priority || a.idx - b.idx);
 
   const mergedStyle: ISheetConditionalStyle = {};
   const matchedRuleIds: string[] = [];
   let stoppedByRuleId: string | undefined;
+  let dataBar: ISheetEvaluatedDataBar | undefined;
+  let colorScaleBg: string | undefined;
+  let icon: ISheetEvaluatedIcon | undefined;
 
-  for (const { rule, hitRange } of applicable) {
+  const rawCellVal = cellData[row]?.[col]?.v;
+  const isNumCell =
+    rawCellVal !== undefined &&
+    rawCellVal !== null &&
+    typeof rawCellVal !== 'boolean' &&
+    String(rawCellVal).trim() !== '' &&
+    Number.isFinite(Number(rawCellVal));
+  const numVal = isNumCell ? Number(rawCellVal) : Number.NaN;
+
+  const getRangeNums = (rule: ISheetConditionalRule, ranges: IRange[]): number[] => {
+    const key = rule.id || rule.range;
+    const cached = precomputedRangeNums?.get(key);
+    if (cached) return cached;
+    const computed = collectRangeFiniteNumbers(cellData, ranges);
+    precomputedRangeNums?.set(key, computed);
+    return computed;
+  };
+
+  for (const { rule, hitRange, ranges } of applicable) {
+    if (rule.ruleType === 'dataBar') {
+      if (!isNumCell) continue;
+      matchedRuleIds.push(rule.id);
+      if (!dataBar) {
+        dataBar = evaluateDataBarAtCell(numVal, rule.dataBar, getRangeNums(rule, ranges), cellData);
+      }
+      if (rule.stopIfTrue) {
+        stoppedByRuleId = rule.id;
+        break;
+      }
+      continue;
+    }
+
+    if (rule.ruleType === 'colorScale') {
+      if (!isNumCell) continue;
+      matchedRuleIds.push(rule.id);
+      const bgHex = evaluateColorScaleAtCell(
+        numVal,
+        rule.colorScale,
+        getRangeNums(rule, ranges),
+        cellData
+      );
+      if (!colorScaleBg) colorScaleBg = bgHex;
+      if (mergedStyle.bg === undefined) mergedStyle.bg = bgHex;
+      if (rule.stopIfTrue) {
+        stoppedByRuleId = rule.id;
+        break;
+      }
+      continue;
+    }
+
+    if (rule.ruleType === 'iconSet') {
+      if (!isNumCell) continue;
+      matchedRuleIds.push(rule.id);
+      if (!icon) {
+        icon = evaluateIconSetAtCell(numVal, rule.iconSet, getRangeNums(rule, ranges), cellData);
+      }
+      if (rule.stopIfTrue) {
+        stoppedByRuleId = rule.id;
+        break;
+      }
+      continue;
+    }
+
     if (!matchesConditionalRuleAtCell(cellData, rule, hitRange, row, col)) {
       continue;
     }
     matchedRuleIds.push(rule.id);
-    if (mergedStyle.bg === undefined && rule.style.bg !== undefined) {
+    if (mergedStyle.bg === undefined && rule.style?.bg !== undefined) {
       mergedStyle.bg = rule.style.bg;
     }
-    if (mergedStyle.fg === undefined && rule.style.fg !== undefined) {
+    if (mergedStyle.fg === undefined && rule.style?.fg !== undefined) {
       mergedStyle.fg = rule.style.fg;
     }
-    if (mergedStyle.bold === undefined && rule.style.bold !== undefined) {
+    if (mergedStyle.bold === undefined && rule.style?.bold !== undefined) {
       mergedStyle.bold = rule.style.bold;
     }
-    if (mergedStyle.italic === undefined && rule.style.italic !== undefined) {
+    if (mergedStyle.italic === undefined && rule.style?.italic !== undefined) {
       mergedStyle.italic = rule.style.italic;
     }
     if (rule.stopIfTrue) {
@@ -385,13 +1078,107 @@ export function evaluateConditionalFormatChain(
     }
   }
 
+  const hideValue = Boolean(
+    dataBar?.showValue === false || icon?.showValue === false
+  );
+
   return {
     matched: matchedRuleIds.length > 0,
     matchedRuleIds,
     ...(stoppedByRuleId ? { stoppedByRuleId } : {}),
+    ...(dataBar ? { dataBar } : {}),
+    ...(colorScaleBg ? { colorScaleBg } : {}),
+    ...(icon ? { icon } : {}),
+    ...(hideValue ? { hideValue: true } : {}),
     style: { ...mergedStyle },
     ...mergedStyle,
   };
+}
+
+export interface IEvaluateConditionalVisualsOptions {
+  sheetId?: string;
+  workbookSnapshot?: Partial<IWorkbookData>;
+  metadata?: ISheetTemplateMetadata;
+  rules?: ISheetConditionalRule[];
+}
+
+/**
+ * Evaluates all conditional formatting rules (`metadata.conditionalRules` + `SHEET_CONDITIONAL_FORMATTING_PLUGIN`)
+ * across a worksheet, returning a map keyed by `"${row}_${col}"` for live overlay, HTML print, and vector PDF rendering.
+ */
+export function evaluateWorksheetConditionalVisuals(
+  sheetData: Partial<IWorksheetData>,
+  options?: IEvaluateConditionalVisualsOptions
+): Map<string, ISheetEvaluatedCellConditionalVisual>;
+export function evaluateWorksheetConditionalVisuals(
+  workbookSnapshot: Partial<IWorkbookData>,
+  sheetId: string,
+  cellDataOverride?: IObjectMatrixPrimitiveType<ICellData>,
+  metadata?: ISheetTemplateMetadata
+): Map<string, ISheetEvaluatedCellConditionalVisual>;
+export function evaluateWorksheetConditionalVisuals(
+  sheetOrWorkbook: Partial<IWorksheetData> | Partial<IWorkbookData>,
+  optionsOrSheetId?: IEvaluateConditionalVisualsOptions | string,
+  cellDataOverride?: IObjectMatrixPrimitiveType<ICellData>,
+  metadataOverride?: ISheetTemplateMetadata
+): Map<string, ISheetEvaluatedCellConditionalVisual> {
+  let sheetData: Partial<IWorksheetData>;
+  let options: IEvaluateConditionalVisualsOptions | undefined;
+
+  if (typeof optionsOrSheetId === 'string') {
+    const wbSnap = sheetOrWorkbook as Partial<IWorkbookData>;
+    const rawSheet = wbSnap?.sheets?.[optionsOrSheetId] ?? {};
+    sheetData = cellDataOverride ? { ...rawSheet, cellData: cellDataOverride } : rawSheet;
+    options = {
+      sheetId: optionsOrSheetId,
+      workbookSnapshot: wbSnap,
+      metadata: metadataOverride,
+    };
+  } else {
+    sheetData = sheetOrWorkbook as Partial<IWorksheetData>;
+    options = optionsOrSheetId;
+  }
+
+  const out = new Map<string, ISheetEvaluatedCellConditionalVisual>();
+  const rules = extractSheetConditionalRules({
+    sheetId: options?.sheetId ?? sheetData.id,
+    sheetData,
+    workbookSnapshot: options?.workbookSnapshot,
+    metadata: options?.metadata,
+    rules: options?.rules,
+  });
+  if (rules.length === 0) return out;
+
+  const cellData = sheetData.cellData ?? {};
+  const rangeNumsCache = new Map<string, number[]>();
+  const candidateCoords = new Set<string>();
+
+  for (const r of rules) {
+    const ranges = parseMultiSqref(r.range);
+    rangeNumsCache.set(r.id || r.range, collectRangeFiniteNumbers(cellData, ranges));
+    for (const rng of ranges) {
+      const capEndRow = Math.min(rng.endRow, rng.startRow + 2000);
+      const capEndCol = Math.min(rng.endColumn, rng.startColumn + 200);
+      for (let rr = rng.startRow; rr <= capEndRow; rr++) {
+        for (let cc = rng.startColumn; cc <= capEndCol; cc++) {
+          if (cellData[rr]?.[cc] !== undefined) {
+            candidateCoords.add(`${rr}_${cc}`);
+          }
+        }
+      }
+    }
+  }
+
+  for (const key of candidateCoords) {
+    const sep = key.indexOf('_');
+    const rr = Number(key.slice(0, sep));
+    const cc = Number(key.slice(sep + 1));
+    const res = evaluateConditionalFormatChain(cellData, rules, rr, cc, rangeNumsCache);
+    if (res.matched) {
+      out.set(key, res);
+    }
+  }
+  return out;
 }
 
 export interface IFilterViewEvalResult {

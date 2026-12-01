@@ -19,13 +19,20 @@ import type {
   ISheetImageResolvedPayload,
   ISheetPrintConfig,
   ISheetSparklineConfig,
+  SheetConditionalIconSetType,
 } from '../types/sheet-report';
 import {
   decodeDataUriImageSync,
   renderBarcodeOrQrToPngBytes,
   renderIndustrialBarcodeSvg,
   renderQrCodeSvg,
+  renderRichCellVisualToPngBytes,
+  renderSheetRichCellHtml,
 } from '../utils/sheet-barcode-encoder';
+import {
+  evaluateWorksheetConditionalVisuals,
+  renderConditionalIconSvg,
+} from '../utils/sheet-conditional-and-views';
 import {
   a1ToCellCoords,
   cellCoordsToA1,
@@ -34,7 +41,10 @@ import {
   parseA1Range,
 } from '../utils/sheet-dataset-engine';
 import {
+  buildOoxmlHeaderFooterString,
   evaluatePageScopedExpressionsOnPages,
+  formatPrintHeaderFooterSlots,
+  parseOoxmlHeaderFooterSlots,
   rowHasPageScopedExpression,
 } from '../utils/sheet-page-and-conditions';
 import { formatCnMoney, getCellYudaoMeta } from '../utils/sheet-pro-analytics';
@@ -617,7 +627,9 @@ export function exportXlsxBytes(
   data?: Record<string, unknown>,
   options?: IXlsxExportOptions
 ): Uint8Array {
-  const compiled = data ? compileWorkbookWithDataset(rawSnapshot, data) : rawSnapshot;
+  const compiled = data
+    ? compileWorkbookWithDataset(rawSnapshot, data, { printConfig: options?.printConfig })
+    : rawSnapshot;
   const maxRowsLimit = options?.maxRowsPerSheet ?? options?.printConfig?.maxRowsPerSheet;
   const snapshot =
     typeof maxRowsLimit === 'number' && maxRowsLimit >= 1
@@ -633,11 +645,12 @@ export function exportXlsxBytes(
       ? snapshot.sheetOrder
       : Object.keys(snapshot.sheets ?? {});
 
-  // Parse workbook plugin resources (Data Validation, Conditional Formatting, Drawings)
+  // Parse workbook plugin resources (Data Validation, Conditional Formatting, Drawings, Template Metadata)
   const dvBySheet: Record<string, any[]> = {};
   const cfBySheet: Record<string, any[]> = {};
   const drawingBySheet: Record<string, any> = {};
   const snapshotAny = snapshot as Record<string, any>;
+  let resourceTemplateMeta: Record<string, any> | undefined;
 
   for (const res of snapshot.resources ?? []) {
     if (!res?.data) continue;
@@ -657,56 +670,178 @@ export function exportXlsxBytes(
         }
       } else if (res.name === 'SHEET_DRAWING_PLUGIN') {
         Object.assign(drawingBySheet, parsed);
+      } else if (res.name === 'SHEET_TEMPLATE_METADATA_PLUGIN') {
+        resourceTemplateMeta = parsed;
       }
     } catch {
       // Ignore malformed JSON resource
     }
   }
 
-  // Also merge typed `ISheetConditionalRule[]` from `snapshot.conditionalRules` or `sheet.conditionalRules`
-  const convertConditionalRuleToRaw = (rule: ISheetConditionalRule) => ({
-    cfId: rule.id,
-    sqref: rule.range,
-    priority: rule.priority,
-    stopIfTrue: rule.stopIfTrue,
-    style: {
-      ...(rule.style?.bg ? { bg: { rgb: rule.style.bg } } : {}),
-      ...(rule.style?.fg ? { cl: { rgb: rule.style.fg } } : {}),
-      ...(rule.style?.bold ? { bl: 1 } : {}),
-      ...(rule.style?.italic ? { it: 1 } : {}),
-    } as Partial<IStyleData>,
-    rule: {
-      type: rule.ruleType,
-      operator:
-        rule.operator === '>'
-          ? 'greaterThan'
-          : rule.operator === '>='
-            ? 'greaterThanOrEqual'
-            : rule.operator === '<'
-              ? 'lessThan'
-              : rule.operator === '<='
-                ? 'lessThanOrEqual'
-                : rule.operator === '=='
-                  ? 'equal'
-                  : rule.operator === '!='
-                    ? 'notEqual'
-                    : rule.operator,
-      value: rule.value,
-      text: rule.ruleType === 'containsText' ? String(rule.value ?? '') : undefined,
-      formula: rule.formula,
-    },
-  });
+  // Also merge typed `ISheetConditionalRule[]` from `snapshot.conditionalRules`, `__templateMetadata`, or `sheet.custom`
+  const convertConditionalRuleToRaw = (rule: ISheetConditionalRule) => {
+    if (rule.ruleType === 'dataBar') {
+      return {
+        cfId: rule.id,
+        sqref: rule.range,
+        priority: rule.priority,
+        stopIfTrue: rule.stopIfTrue,
+        rule: {
+          type: 'dataBar',
+          config: {
+            positiveColor: rule.dataBar?.color ?? '#2C53F1',
+            negativeColor: rule.dataBar?.negativeColor ?? '#EF4444',
+            isShowValue: rule.dataBar?.showValue !== false,
+            min:
+              rule.dataBar?.min !== undefined
+                ? { type: 'num', value: rule.dataBar.min }
+                : { type: 'min' },
+            max:
+              rule.dataBar?.max !== undefined
+                ? { type: 'num', value: rule.dataBar.max }
+                : { type: 'max' },
+          },
+        },
+      };
+    }
+    if (rule.ruleType === 'colorScale') {
+      const stops: any[] = [
+        {
+          value:
+            rule.colorScale?.min !== undefined
+              ? { type: 'num', value: rule.colorScale.min }
+              : { type: 'min' },
+          color: rule.colorScale?.minColor ?? '#F87171',
+        },
+      ];
+      if (rule.colorScale?.midColor) {
+        stops.push({
+          value:
+            rule.colorScale.mid !== undefined
+              ? { type: 'num', value: rule.colorScale.mid }
+              : { type: 'percentile', value: 50 },
+          color: rule.colorScale.midColor,
+        });
+      }
+      stops.push({
+        value:
+          rule.colorScale?.max !== undefined
+            ? { type: 'num', value: rule.colorScale.max }
+            : { type: 'max' },
+        color: rule.colorScale?.maxColor ?? '#34D399',
+      });
+      return {
+        cfId: rule.id,
+        sqref: rule.range,
+        priority: rule.priority,
+        stopIfTrue: rule.stopIfTrue,
+        rule: {
+          type: 'colorScale',
+          config: stops,
+        },
+      };
+    }
+    if (rule.ruleType === 'iconSet') {
+      const iconSetName = rule.iconSet?.iconSet ?? '3TrafficLights1';
+      const count = iconSetName.startsWith('5') ? 5 : iconSetName.startsWith('4') ? 4 : 3;
+      const defaultThresholds =
+        count === 5
+          ? [0, 20, 40, 60, 80]
+          : count === 4
+            ? [0, 25, 50, 75]
+            : [0, 33, 67];
+      const cfvos = defaultThresholds.map((pct, idx) => {
+        const explicit = idx > 0 ? rule.iconSet?.thresholds?.[idx - 1] : undefined;
+        return explicit !== undefined
+          ? { type: 'num', value: explicit }
+          : { type: 'percent', value: pct };
+      });
+      return {
+        cfId: rule.id,
+        sqref: rule.range,
+        priority: rule.priority,
+        stopIfTrue: rule.stopIfTrue,
+        rule: {
+          type: 'iconSet',
+          iconSetType: iconSetName,
+          reverse: Boolean(rule.iconSet?.reverse),
+          isShowValue: rule.iconSet?.showValue !== false,
+          cfvos,
+        },
+      };
+    }
+    return {
+      cfId: rule.id,
+      sqref: rule.range,
+      priority: rule.priority,
+      stopIfTrue: rule.stopIfTrue,
+      style: {
+        ...(rule.style?.bg ? { bg: { rgb: rule.style.bg } } : {}),
+        ...(rule.style?.fg ? { cl: { rgb: rule.style.fg } } : {}),
+        ...(rule.style?.bold ? { bl: 1 } : {}),
+        ...(rule.style?.italic ? { it: 1 } : {}),
+      } as Partial<IStyleData>,
+      rule: {
+        type: rule.ruleType,
+        operator:
+          rule.operator === '>'
+            ? 'greaterThan'
+            : rule.operator === '>='
+              ? 'greaterThanOrEqual'
+              : rule.operator === '<'
+                ? 'lessThan'
+                : rule.operator === '<='
+                  ? 'lessThanOrEqual'
+                  : rule.operator === '=='
+                    ? 'equal'
+                    : rule.operator === '!='
+                      ? 'notEqual'
+                      : rule.operator,
+        value: rule.value,
+        text: rule.ruleType === 'containsText' ? String(rule.value ?? '') : undefined,
+        formula: rule.formula,
+      },
+    };
+  };
+
+  const pushTypedRulesToSheet = (sid: string, list: unknown[]) => {
+    const existingIds = new Set((cfBySheet[sid] ?? []).map((x) => x?.cfId).filter(Boolean));
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const converted =
+        'ruleType' in (item as Record<string, unknown>)
+          ? convertConditionalRuleToRaw(item as ISheetConditionalRule)
+          : item;
+      const cid = (converted as Record<string, any>)?.cfId;
+      if (cid && existingIds.has(cid)) continue;
+      if (cid) existingIds.add(cid);
+      cfBySheet[sid] = [...(cfBySheet[sid] ?? []), converted];
+    }
+  };
 
   if (snapshotAny.conditionalRules && typeof snapshotAny.conditionalRules === 'object') {
-    for (const [sid, list] of Object.entries(snapshotAny.conditionalRules as Record<string, unknown>)) {
-      if (Array.isArray(list)) {
-        cfBySheet[sid] = [
-          ...(cfBySheet[sid] ?? []),
-          ...(list as ISheetConditionalRule[]).map((item) =>
-            'ruleType' in item ? convertConditionalRuleToRaw(item) : item
-          ),
-        ];
+    if (Array.isArray(snapshotAny.conditionalRules)) {
+      const firstSid = sheetIds[0];
+      if (firstSid) pushTypedRulesToSheet(firstSid, snapshotAny.conditionalRules);
+    } else {
+      for (const [sid, list] of Object.entries(snapshotAny.conditionalRules as Record<string, unknown>)) {
+        if (Array.isArray(list)) pushTypedRulesToSheet(sid, list);
       }
+    }
+  }
+  const metaCondRules =
+    snapshotAny.__templateMetadata?.conditionalRules ?? resourceTemplateMeta?.conditionalRules;
+  if (Array.isArray(metaCondRules) && sheetIds[0]) {
+    for (const r of metaCondRules as Array<ISheetConditionalRule & { sheetId?: string }>) {
+      const targetSid = r.sheetId && snapshot.sheets?.[r.sheetId] ? r.sheetId : sheetIds[0];
+      pushTypedRulesToSheet(targetSid, [r]);
+    }
+  }
+  for (const sid of sheetIds) {
+    const shCustomRules = (snapshot.sheets?.[sid]?.custom as Record<string, any> | undefined)
+      ?.conditionalRules;
+    if (Array.isArray(shCustomRules)) {
+      pushTypedRulesToSheet(sid, shCustomRules);
     }
   }
 
@@ -1019,6 +1154,45 @@ export function exportXlsxBytes(
         cfBlocksXml.push(
           `<conditionalFormatting sqref="${escapeXml(sqref)}"><cfRule type="dataBar" priority="${priority}"><dataBar${showValAttr}><cfvo type="${escapeXml(String(minType))}"${minVal !== undefined && minVal !== null ? ` val="${escapeXml(String(minVal))}"` : ''}/><cfvo type="${escapeXml(String(maxType))}"${maxVal !== undefined && maxVal !== null ? ` val="${escapeXml(String(maxVal))}"` : ''}/><color rgb="${barArgb}"/></dataBar></cfRule></conditionalFormatting>`
         );
+      } else if (rCfg.type === 'iconSet') {
+        const iconSetName = String(
+          rCfg.iconSetType ??
+            rCfg.iconType ??
+            rCfg.config?.iconSet ??
+            rCfg.config?.iconType ??
+            rCfg.iconSet ??
+            '3TrafficLights1'
+        );
+        const isReverse = Boolean(rCfg.reverse ?? rCfg.config?.reverse);
+        const isShowVal =
+          rCfg.isShowValue !== false &&
+          rCfg.showValue !== false &&
+          rCfg.config?.isShowValue !== false &&
+          rCfg.config?.showValue !== false;
+        const count = iconSetName.startsWith('5') ? 5 : iconSetName.startsWith('4') ? 4 : 3;
+        const defaultPcts =
+          count === 5 ? [0, 20, 40, 60, 80] : count === 4 ? [0, 25, 50, 75] : [0, 33, 67];
+        const rawCfvos: any[] = Array.isArray(rCfg.cfvos)
+          ? rCfg.cfvos
+          : Array.isArray(rCfg.config)
+            ? rCfg.config.map((step: any, i: number) => ({
+                type: step?.value?.type ?? 'percent',
+                value: step?.value?.value ?? defaultPcts[i] ?? 0,
+              }))
+            : defaultPcts.map((pct) => ({ type: 'percent', value: pct }));
+        const cfvosXml = rawCfvos
+          .slice(0, count)
+          .map((v, i) => {
+            const vt = v?.type ?? 'percent';
+            const vv = v?.value ?? v?.val ?? defaultPcts[i] ?? 0;
+            return `<cfvo type="${escapeXml(String(vt))}" val="${escapeXml(String(vv))}"/>`;
+          })
+          .join('');
+        const revAttr = isReverse ? ' reverse="1"' : '';
+        const showAttr = !isShowVal ? ' showValue="0"' : '';
+        cfBlocksXml.push(
+          `<conditionalFormatting sqref="${escapeXml(sqref)}"><cfRule type="iconSet" priority="${priority}"><iconSet iconSet="${escapeXml(iconSetName)}"${revAttr}${showAttr}>${cfvosXml}</iconSet></cfRule></conditionalFormatting>`
+        );
       } else if (
         rCfg.type === 'containsText' ||
         (rCfg.type === 'highlightCell' &&
@@ -1255,7 +1429,12 @@ export function exportXlsxBytes(
         const meta = getCellYudaoMeta(cell);
         if (
           !meta?.renderType ||
-          (meta.renderType !== 'qrcode' && meta.renderType !== 'barcode' && meta.renderType !== 'image')
+          (meta.renderType !== 'qrcode' &&
+            meta.renderType !== 'barcode' &&
+            meta.renderType !== 'image' &&
+            meta.renderType !== 'progress' &&
+            meta.renderType !== 'rate' &&
+            meta.renderType !== 'tag')
         ) {
           continue;
         }
@@ -1265,16 +1444,42 @@ export function exportXlsxBytes(
         let imgBytes: Uint8Array | null = null;
         let ext = 'png';
         if (meta.renderType === 'qrcode' || meta.renderType === 'barcode') {
+          const resolvedLogo = meta.qrLogoDataUrl
+            ? options?.resolvedImages?.get(meta.qrLogoDataUrl)
+            : undefined;
           const raster = renderBarcodeOrQrToPngBytes({
             text: rawText,
             renderType: meta.renderType,
             barcodeFormat: meta.barcodeFormat,
             qrErrorLevel: meta.qrErrorLevel,
+            qrLogoDataUrl: meta.qrLogoDataUrl,
+            qrLogoSizeRatio: meta.qrLogoSizeRatio,
+            resolvedLogo: resolvedLogo
+              ? { bytes: resolvedLogo.bytes, mimeType: resolvedLogo.mimeType }
+              : undefined,
             color: meta.barcodeColor,
             bgColor: meta.barcodeBgColor,
           });
           imgBytes = raster.bytes;
           ext = 'png';
+        } else if (
+          meta.renderType === 'progress' ||
+          meta.renderType === 'rate' ||
+          meta.renderType === 'tag'
+        ) {
+          const cellWForRich = Math.max(48, Math.round(sheet.columnData?.[c]?.w ?? 100));
+          const cellHForRich = Math.max(20, Math.round(sheet.rowData?.[r]?.h ?? 26));
+          const raster = renderRichCellVisualToPngBytes(
+            meta.renderType,
+            cell.v,
+            meta,
+            cellWForRich,
+            cellHForRich
+          );
+          if (raster && raster.bytes.byteLength > 0) {
+            imgBytes = raster.bytes;
+            ext = 'png';
+          }
         } else if (meta.renderType === 'image') {
           const resolved = options?.resolvedImages?.get(rawText) ?? decodeDataUriImageSync(rawText);
           if (resolved && resolved.bytes.byteLength > 0 && resolved.mimeType !== 'image/svg+xml') {
@@ -1424,6 +1629,29 @@ export function exportXlsxBytes(
     const tabColorArgb = sheet.tabColor ? toArgbHex(sheet.tabColor) : null;
     const sheetPrXml = tabColorArgb ? `<sheetPr><tabColor rgb="${tabColorArgb}"/></sheetPr>` : '';
 
+    const sheetPrintCfg: Partial<ISheetPrintConfig> = {
+      ...(resourceTemplateMeta?.printConfig ?? {}),
+      ...(snapshotAny.__templateMetadata?.printConfig ?? {}),
+      ...(((sheet.custom as Record<string, any> | undefined)?.printConfig as
+        | Partial<ISheetPrintConfig>
+        | undefined) ?? {}),
+      ...(options?.printConfig ?? {}),
+    };
+    const oddHeaderStr = buildOoxmlHeaderFooterString({
+      left: sheetPrintCfg.headerLeft,
+      center: sheetPrintCfg.headerCenter ?? sheetPrintCfg.headerTitle,
+      right: sheetPrintCfg.headerRight,
+    });
+    const oddFooterStr = buildOoxmlHeaderFooterString({
+      left: sheetPrintCfg.footerLeft,
+      center: sheetPrintCfg.footerCenter,
+      right: sheetPrintCfg.footerRight,
+    });
+    const headerFooterXml =
+      oddHeaderStr || oddFooterStr
+        ? `<headerFooter>${oddHeaderStr ? `<oddHeader>${escapeXml(oddHeaderStr)}</oddHeader>` : ''}${oddFooterStr ? `<oddFooter>${escapeXml(oddFooterStr)}</oddFooter>` : ''}</headerFooter>`
+        : '';
+
     const wsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   ${sheetPrXml}
@@ -1433,6 +1661,7 @@ export function exportXlsxBytes(
   ${mergeXml}
   ${conditionalFormattingXml}
   ${dataValidationsXml}
+  ${headerFooterXml}
   ${drawingTagXml}
 </worksheet>`;
 
@@ -2170,6 +2399,29 @@ export async function parseXlsxBytesWithReport(
               isShowValue,
             },
           };
+        } else if (rType === 'iconSet') {
+          const iconTagAttrs = rInner.match(/<iconSet\b([^>]*?)(?:\/>|>)/)?.[1] ?? '';
+          const iconSetType = (iconTagAttrs.match(/\biconSet="([^"]+)"/)?.[1] ??
+            '3TrafficLights1') as SheetConditionalIconSetType;
+          const reverse = /\breverse="(?:1|true)"/.test(iconTagAttrs);
+          const isShowValue = !/\bshowValue="(?:0|false)"/.test(iconTagAttrs);
+          const cfvos = Array.from(rInner.matchAll(/<cfvo\b([^>]*)\/?>/g)).map((cm) => {
+            const cType = cm[1].match(/\btype="([^"]+)"/)?.[1] ?? 'percent';
+            const cVal = cm[1].match(/\bval="([^"]*)"/)?.[1];
+            return {
+              type: cType,
+              ...(cVal !== undefined
+                ? { value: Number.isNaN(Number(cVal)) ? unescapeXml(cVal) : Number(cVal) }
+                : {}),
+            };
+          });
+          rulePayload = {
+            type: 'iconSet',
+            iconSetType,
+            reverse,
+            isShowValue,
+            cfvos,
+          };
         } else if (rType === 'containsText') {
           const decodedText = textAttr !== undefined ? unescapeXml(textAttr) : '';
           rulePayload = {
@@ -2226,8 +2478,73 @@ export async function parseXlsxBytesWithReport(
           ...(style ? { style } : {}),
         });
 
-        if (rType === 'cellIs' || rType === 'containsText' || rType === 'expression') {
-          if (!conditionalRulesOut[sheetId]) conditionalRulesOut[sheetId] = [];
+        if (!conditionalRulesOut[sheetId]) conditionalRulesOut[sheetId] = [];
+        if (rType === 'dataBar') {
+          conditionalRulesOut[sheetId].push({
+            id: cfId,
+            range: sqref,
+            priority: priorityStr ? Number(priorityStr) : cfRuleSeq - 1,
+            ...(stopIfTrue ? { stopIfTrue: true } : {}),
+            ruleType: 'dataBar',
+            dataBar: {
+              color: rulePayload.config?.positiveColor ?? '#2C53F1',
+              showValue: rulePayload.config?.isShowValue !== false,
+              ...(rulePayload.config?.min?.type === 'num' &&
+              typeof rulePayload.config.min.value === 'number'
+                ? { min: rulePayload.config.min.value }
+                : {}),
+              ...(rulePayload.config?.max?.type === 'num' &&
+              typeof rulePayload.config.max.value === 'number'
+                ? { max: rulePayload.config.max.value }
+                : {}),
+            },
+          });
+        } else if (rType === 'colorScale') {
+          const cfgStops: any[] = rulePayload.config ?? [];
+          const hasMid = cfgStops.length >= 3;
+          conditionalRulesOut[sheetId].push({
+            id: cfId,
+            range: sqref,
+            priority: priorityStr ? Number(priorityStr) : cfRuleSeq - 1,
+            ...(stopIfTrue ? { stopIfTrue: true } : {}),
+            ruleType: 'colorScale',
+            colorScale: {
+              minColor: cfgStops[0]?.color ?? '#F87171',
+              ...(hasMid ? { midColor: cfgStops[1]?.color } : {}),
+              maxColor: cfgStops[cfgStops.length - 1]?.color ?? '#34D399',
+              ...(cfgStops[0]?.value?.type === 'num' && typeof cfgStops[0].value.value === 'number'
+                ? { min: cfgStops[0].value.value }
+                : {}),
+              ...(hasMid &&
+              cfgStops[1]?.value?.type === 'num' &&
+              typeof cfgStops[1].value.value === 'number'
+                ? { mid: cfgStops[1].value.value }
+                : {}),
+              ...(cfgStops[cfgStops.length - 1]?.value?.type === 'num' &&
+              typeof cfgStops[cfgStops.length - 1].value.value === 'number'
+                ? { max: cfgStops[cfgStops.length - 1].value.value }
+                : {}),
+            },
+          });
+        } else if (rType === 'iconSet') {
+          const numThresholds = (rulePayload.cfvos ?? [])
+            .slice(1)
+            .filter((v: any) => v?.type === 'num' && typeof v.value === 'number')
+            .map((v: any) => Number(v.value));
+          conditionalRulesOut[sheetId].push({
+            id: cfId,
+            range: sqref,
+            priority: priorityStr ? Number(priorityStr) : cfRuleSeq - 1,
+            ...(stopIfTrue ? { stopIfTrue: true } : {}),
+            ruleType: 'iconSet',
+            iconSet: {
+              iconSet: rulePayload.iconSetType ?? '3TrafficLights1',
+              reverse: Boolean(rulePayload.reverse),
+              showValue: rulePayload.isShowValue !== false,
+              ...(numThresholds.length > 0 ? { thresholds: numThresholds } : {}),
+            },
+          });
+        } else if (rType === 'cellIs' || rType === 'containsText' || rType === 'expression') {
           conditionalRulesOut[sheetId].push({
             id: cfId,
             range: sqref,
@@ -2467,6 +2784,35 @@ export async function parseXlsxBytesWithReport(
       }
     }
 
+    const headerFooterBlock = wsXml.match(/<headerFooter\b[^>]*>([\s\S]*?)<\/headerFooter>/i)?.[1];
+    let parsedSheetPrintConfig: Partial<ISheetPrintConfig> | undefined;
+    if (headerFooterBlock) {
+      const oddHeaderRaw = headerFooterBlock.match(/<oddHeader\b[^>]*>([\s\S]*?)<\/oddHeader>/i)?.[1];
+      const oddFooterRaw = headerFooterBlock.match(/<oddFooter\b[^>]*>([\s\S]*?)<\/oddFooter>/i)?.[1];
+      const pCfg: Partial<ISheetPrintConfig> = {};
+      if (oddHeaderRaw !== undefined) {
+        const hs = parseOoxmlHeaderFooterSlots(unescapeXml(oddHeaderRaw));
+        if (hs.left) pCfg.headerLeft = hs.left;
+        if (hs.center) {
+          pCfg.headerCenter = hs.center;
+          pCfg.headerTitle = hs.center;
+        }
+        if (hs.right) pCfg.headerRight = hs.right;
+      }
+      if (oddFooterRaw !== undefined) {
+        const fs = parseOoxmlHeaderFooterSlots(unescapeXml(oddFooterRaw));
+        if (fs.left) pCfg.footerLeft = fs.left;
+        if (fs.center) pCfg.footerCenter = fs.center;
+        if (fs.right) pCfg.footerRight = fs.right;
+        if (fs.left || fs.center || fs.right) {
+          pCfg.showPageFooter = true;
+        }
+      }
+      if (Object.keys(pCfg).length > 0) {
+        parsedSheetPrintConfig = pCfg;
+      }
+    }
+
     const tabColorHex = wsXml.match(/<tabColor\b[^>]*\brgb="([0-9A-Fa-f]{6,8})"/i)?.[1];
     sheets[sheetId] = {
       id: sheetId,
@@ -2478,6 +2824,7 @@ export async function parseXlsxBytesWithReport(
       ...(freeze ? { freeze } : {}),
       ...(meta.hidden ? { hidden: 1 } : {}),
       ...(tabColorHex ? { tabColor: `#${tabColorHex.slice(-6)}` } : {}),
+      ...(parsedSheetPrintConfig ? { custom: { printConfig: parsedSheetPrintConfig } } : {}),
       rowCount: Math.max(50, maxRowSeen + 21),
       columnCount: Math.max(26, maxColSeen + 6),
     };
@@ -2503,6 +2850,13 @@ export async function parseXlsxBytesWithReport(
     });
   }
 
+  const firstImportedSid = sheetOrder[0];
+  const firstSheetPrintCfg = firstImportedSid
+    ? ((sheets[firstImportedSid]?.custom as Record<string, any> | undefined)?.printConfig as
+        | Partial<ISheetPrintConfig>
+        | undefined)
+    : undefined;
+
   const outWorkbookData: Partial<IWorkbookData> & Record<string, any> = {
     id: wbId,
     name: workbookName,
@@ -2518,6 +2872,7 @@ export async function parseXlsxBytesWithReport(
       ? { conditionalRules: conditionalRulesOut }
       : {}),
     ...(parsedCellNotes.length > 0 ? { cellNotes: parsedCellNotes } : {}),
+    ...(firstSheetPrintCfg ? { __templateMetadata: { printConfig: firstSheetPrintCfg } } : {}),
   };
 
   return {
@@ -2659,45 +3014,75 @@ export function exportSheetPrintHtml(
   }
 ): string {
   const snapshot = options?.data
-    ? compileWorkbookWithDataset(rawSnapshot, options.data)
+    ? compileWorkbookWithDataset(rawSnapshot, options.data, { printConfig: options?.printConfig })
     : rawSnapshot;
   const primarySheetId =
     options?.sheetId ?? snapshot.sheetOrder?.[0] ?? Object.keys(snapshot.sheets ?? {})[0];
   const stylesMap = snapshot.styles ?? {};
 
+  let embeddedPrintCfg: Partial<ISheetPrintConfig> =
+    ((snapshot as Record<string, any>).__templateMetadata?.printConfig as
+      | Partial<ISheetPrintConfig>
+      | undefined) ?? {};
+  if (Object.keys(embeddedPrintCfg).length === 0 && Array.isArray(snapshot.resources)) {
+    const metaRes = snapshot.resources.find((r) => r.name === 'SHEET_TEMPLATE_METADATA_PLUGIN');
+    if (metaRes?.data) {
+      try {
+        embeddedPrintCfg = JSON.parse(metaRes.data)?.printConfig ?? {};
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const mergedInputCfg: Partial<ISheetPrintConfig> = {
+    ...embeddedPrintCfg,
+    ...(((primarySheetId ? snapshot.sheets?.[primarySheetId]?.custom : undefined) as
+      | Record<string, any>
+      | undefined)?.printConfig ?? {}),
+    ...(options?.printConfig ?? {}),
+  };
+
   const cfg: ISheetPrintConfig = {
-    paperOrientation: options?.printConfig?.paperOrientation ?? 'A4_LANDSCAPE',
-    scaleMode: options?.printConfig?.scaleMode ?? 'all',
-    currentPageIndex: options?.printConfig?.currentPageIndex ?? 1,
-    repeatHeaderRow: options?.printConfig?.repeatHeaderRow ?? null,
-    pinFooterRow: options?.printConfig?.pinFooterRow ?? null,
-    repeatFooterRows: options?.printConfig?.repeatFooterRows ?? 0,
-    pinFooterToBottom: options?.printConfig?.pinFooterToBottom ?? false,
-    pageBreakAfterGroup: options?.printConfig?.pageBreakAfterGroup ?? false,
-    showGridlines: options?.printConfig?.showGridlines ?? true,
-    showPageBreakLines: options?.printConfig?.showPageBreakLines ?? true,
-    multiColumnCount: options?.printConfig?.multiColumnCount ?? 1,
-    multiColumnRowsPerCol: options?.printConfig?.multiColumnRowsPerCol ?? 25,
-    wordFormStyle: options?.printConfig?.wordFormStyle ?? false,
-    headerTitle: options?.printConfig?.headerTitle ?? '',
-    showPageFooter: options?.printConfig?.showPageFooter ?? true,
+    paperOrientation: mergedInputCfg.paperOrientation ?? 'A4_LANDSCAPE',
+    scaleMode: mergedInputCfg.scaleMode ?? 'all',
+    currentPageIndex: mergedInputCfg.currentPageIndex ?? 1,
+    repeatHeaderRow: mergedInputCfg.repeatHeaderRow ?? null,
+    pinFooterRow: mergedInputCfg.pinFooterRow ?? null,
+    repeatFooterRows: mergedInputCfg.repeatFooterRows ?? 0,
+    pinFooterToBottom: mergedInputCfg.pinFooterToBottom ?? false,
+    pageBreakAfterGroup: mergedInputCfg.pageBreakAfterGroup ?? false,
+    showGridlines: mergedInputCfg.showGridlines ?? true,
+    showPageBreakLines: mergedInputCfg.showPageBreakLines ?? true,
+    multiColumnCount: mergedInputCfg.multiColumnCount ?? 1,
+    multiColumnRowsPerCol: mergedInputCfg.multiColumnRowsPerCol ?? 25,
+    columnMarginPt: mergedInputCfg.columnMarginPt,
+    fixedRowsPerPage: mergedInputCfg.fixedRowsPerPage,
+    wordFormStyle: mergedInputCfg.wordFormStyle ?? false,
+    headerTitle: mergedInputCfg.headerTitle ?? '',
+    headerLeft: mergedInputCfg.headerLeft,
+    headerCenter: mergedInputCfg.headerCenter,
+    headerRight: mergedInputCfg.headerRight,
+    footerLeft: mergedInputCfg.footerLeft,
+    footerCenter: mergedInputCfg.footerCenter,
+    footerRight: mergedInputCfg.footerRight,
+    showPageFooter: mergedInputCfg.showPageFooter ?? true,
     showPageNumbers:
-      options?.printConfig?.showPageNumbers ?? (options?.printConfig?.showPageFooter ?? true),
-    pageNumberAlign: options?.printConfig?.pageNumberAlign ?? 'right',
-    pageNumberStartPage: options?.printConfig?.pageNumberStartPage ?? 1,
-    startPageNumber: options?.printConfig?.startPageNumber ?? 1,
-    watermarkText: options?.printConfig?.watermarkText ?? '',
-    watermarkImageUrl: options?.printConfig?.watermarkImageUrl ?? '',
+      mergedInputCfg.showPageNumbers ?? (mergedInputCfg.showPageFooter ?? true),
+    pageNumberAlign: mergedInputCfg.pageNumberAlign ?? 'right',
+    pageNumberStartPage: mergedInputCfg.pageNumberStartPage ?? 1,
+    startPageNumber: mergedInputCfg.startPageNumber ?? 1,
+    watermarkText: mergedInputCfg.watermarkText ?? '',
+    watermarkImageUrl: mergedInputCfg.watermarkImageUrl ?? '',
     overlayBackgroundUrl:
-      options?.printConfig?.overlayBackgroundUrl ||
-      options?.printConfig?.backgroundImageUrl ||
+      mergedInputCfg.overlayBackgroundUrl ||
+      mergedInputCfg.backgroundImageUrl ||
       '',
-    backgroundImageUrl: options?.printConfig?.backgroundImageUrl ?? '',
-    excludeBackgroundOnPrint: options?.printConfig?.excludeBackgroundOnPrint ?? true,
-    repeatFreezeInPrint: options?.printConfig?.repeatFreezeInPrint ?? false,
-    printScope: options?.printConfig?.printScope ?? 'activeSheet',
-    selectionRange: options?.printConfig?.selectionRange ?? '',
-    trimBlank: options?.printConfig?.trimBlank ?? true,
+    backgroundImageUrl: mergedInputCfg.backgroundImageUrl ?? '',
+    excludeBackgroundOnPrint: mergedInputCfg.excludeBackgroundOnPrint ?? true,
+    repeatFreezeInPrint: mergedInputCfg.repeatFreezeInPrint ?? false,
+    printScope: mergedInputCfg.printScope ?? 'activeSheet',
+    selectionRange: mergedInputCfg.selectionRange ?? '',
+    trimBlank: mergedInputCfg.trimBlank ?? true,
   };
 
   let pageSizeCss = 'A4 portrait';
@@ -2728,7 +3113,18 @@ export function exportSheetPrintHtml(
 
   const scaleMode = cfg.scaleMode ?? 'all';
   const splitCols = cfg.multiColumnCount && cfg.multiColumnCount > 1 ? cfg.multiColumnCount : 1;
-  const rowsPerSplitCol = Math.max(1, cfg.multiColumnRowsPerCol ?? 25);
+  const fixedRowsLimit =
+    cfg.fixedRowsPerPage !== undefined && Number(cfg.fixedRowsPerPage) > 0
+      ? Math.max(1, Math.floor(Number(cfg.fixedRowsPerPage)))
+      : 0;
+  const rowsPerSplitCol = Math.max(
+    1,
+    fixedRowsLimit > 0 ? fixedRowsLimit : (cfg.multiColumnRowsPerCol ?? 25)
+  );
+  const colMarginPt =
+    cfg.columnMarginPt !== undefined && Number.isFinite(cfg.columnMarginPt)
+      ? Math.max(0, Number(cfg.columnMarginPt))
+      : 10.5;
 
   const orderedVisibleSids = (
     snapshot.sheetOrder && snapshot.sheetOrder.length > 0
@@ -2793,6 +3189,28 @@ export function exportSheetPrintHtml(
       }
     }
 
+    // Precompute sticky freeze pane cumulative `top` / `left` pixel offsets
+    const freezeXSplit = !selRangeBound ? Math.max(0, Math.floor(sheet?.freeze?.xSplit ?? 0)) : 0;
+    const freezeYSplit = !selRangeBound ? Math.max(0, Math.floor(sheet?.freeze?.ySplit ?? 0)) : 0;
+    const freezeRowTopPx = new Map<number, number>();
+    if (freezeYSplit > 0) {
+      let accTop = 0;
+      for (let r = minR; r < Math.min(maxR + 1, freezeYSplit); r++) {
+        if (sheet?.rowData?.[r]?.hd === 1) continue;
+        freezeRowTopPx.set(r, accTop);
+        accTop += sheet?.rowData?.[r]?.h ?? 26;
+      }
+    }
+    const freezeColLeftPx = new Map<number, number>();
+    if (freezeXSplit > 0) {
+      let accLeft = 0;
+      for (let c = minC; c < Math.min(maxC + 1, freezeXSplit); c++) {
+        if (sheet?.columnData?.[c]?.hd === 1) continue;
+        freezeColLeftPx.set(c, accLeft);
+        accLeft += sheet?.columnData?.[c]?.w ?? 100;
+      }
+    }
+
     const buildSectionMergeLookup = (sectionRows: number[]) => {
       const master = new Map<string, { rowSpan: number; colSpan: number }>();
       const covered = new Set<string>();
@@ -2820,7 +3238,8 @@ export function exportSheetPrintHtml(
     const renderSectionRowsHtml = (
       sectionRows: number[],
       isHeaderTag = false,
-      activeCellsMap = cells
+      activeCellsMap = cells,
+      condVisuals = evaluateWorksheetConditionalVisuals(snapshot, sid, activeCellsMap)
     ): string[] => {
       if (sectionRows.length === 0) return [];
       const { master, covered } = buildSectionMergeLookup(sectionRows);
@@ -2844,24 +3263,45 @@ export function exportSheetPrintHtml(
           }
           const st = resolveCellStyle(cell, stylesMap);
           const meta = getCellYudaoMeta(cell);
+          const cfVis = condVisuals.get(key);
 
           const isGraphicCell =
             Boolean(meta?.diagonal) ||
             meta?.renderType === 'qrcode' ||
             meta?.renderType === 'barcode' ||
-            meta?.renderType === 'image';
+            meta?.renderType === 'image' ||
+            meta?.renderType === 'progress' ||
+            meta?.renderType === 'rate' ||
+            meta?.renderType === 'tag';
           const css: string[] = [
             `height:${rh}px`,
-            isGraphicCell ? 'padding:2px' : 'padding:4px 8px',
+            isGraphicCell ? 'padding:2px 4px' : 'padding:4px 8px',
           ];
-          if (st?.bg?.rgb && !cfg.wordFormStyle) css.push(`background:${st.bg.rgb}`);
-          if (st?.cl?.rgb) css.push(`color:${st.cl.rgb}`);
-          if (st?.bl === 1) css.push('font-weight:700');
-          if (st?.it === 1) css.push('font-style:italic');
+
+          const effectiveBg = !cfg.wordFormStyle ? (cfVis?.style?.bg ?? st?.bg?.rgb) : undefined;
+          const effectiveFg = cfVis?.style?.fg ?? st?.cl?.rgb;
+          const effectiveBold = cfVis?.style?.bold ?? st?.bl === 1;
+          const effectiveItalic = cfVis?.style?.italic ?? st?.it === 1;
+
+          if (effectiveBg) css.push(`background:${effectiveBg}`);
+          if (effectiveFg) css.push(`color:${effectiveFg}`);
+          if (effectiveBold) css.push('font-weight:700');
+          if (effectiveItalic) css.push('font-style:italic');
           if (st?.fs) css.push(`font-size:${st.fs}pt`);
-          if (isGraphicCell || st?.ht === 2) css.push('text-align:center');
-          else if (st?.ht === 3 || typeof cell?.v === 'number') css.push('text-align:right');
-          else css.push('text-align:left');
+          if (
+            meta?.renderType === 'qrcode' ||
+            meta?.renderType === 'barcode' ||
+            meta?.renderType === 'image' ||
+            meta?.renderType === 'tag' ||
+            Boolean(meta?.diagonal) ||
+            st?.ht === 2
+          ) {
+            css.push('text-align:center');
+          } else if (st?.ht === 3 || typeof cell?.v === 'number') {
+            css.push('text-align:right');
+          } else {
+            css.push('text-align:left');
+          }
 
           const hasExplicitBorder = Boolean(st?.bd?.t || st?.bd?.b || st?.bd?.l || st?.bd?.r);
           if (cfg.wordFormStyle) {
@@ -2874,7 +3314,32 @@ export function exportSheetPrintHtml(
             css.push('border:1px solid #E3E5EA');
           }
 
+          // Interactive preview sticky freeze panes (`yudao-sticky-row`, `yudao-sticky-col`, `yudao-sticky-corner`)
+          const stickyClasses: string[] = [];
+          const isStickyRow = splitCols === 1 && freezeRowTopPx.has(r);
+          const isStickyCol = splitCols === 1 && freezeColLeftPx.has(c);
+          if (isStickyRow && isStickyCol) {
+            stickyClasses.push('yudao-sticky-row', 'yudao-sticky-col', 'yudao-sticky-corner');
+            css.push(
+              'position:sticky',
+              `top:${freezeRowTopPx.get(r)!}px`,
+              `left:${freezeColLeftPx.get(c)!}px`,
+              'z-index:4'
+            );
+            if (!effectiveBg) css.push('background:#FFFFFF');
+          } else if (isStickyRow) {
+            stickyClasses.push('yudao-sticky-row');
+            css.push('position:sticky', `top:${freezeRowTopPx.get(r)!}px`, 'z-index:3');
+            if (!effectiveBg) css.push('background:#FFFFFF');
+          } else if (isStickyCol) {
+            stickyClasses.push('yudao-sticky-col');
+            css.push('position:sticky', `left:${freezeColLeftPx.get(c)!}px`, 'z-index:2');
+            if (!effectiveBg) css.push('background:#FFFFFF');
+          }
+
+          const classAttr = stickyClasses.length > 0 ? `class="${stickyClasses.join(' ')}"` : '';
           const spanAttrs = [
+            classAttr,
             span && span.rowSpan > 1 ? `rowspan="${span.rowSpan}"` : '',
             span && span.colSpan > 1 ? `colspan="${span.colSpan}"` : '',
           ]
@@ -2889,11 +3354,16 @@ export function exportSheetPrintHtml(
             innerHtml = renderSparklineSvg(meta.sparkline, activeCellsMap);
           } else if (meta?.renderType === 'qrcode' && rawStrVal !== '') {
             const qrSize = Math.max(24, rh * (span?.rowSpan ?? 1) - 4);
+            const logoSrc = meta.qrLogoDataUrl
+              ? (options?.resolvedImages?.get(meta.qrLogoDataUrl)?.dataUri ?? meta.qrLogoDataUrl)
+              : undefined;
             const qrSvg = renderQrCodeSvg(rawStrVal, {
               size: qrSize,
               errorLevel: meta.qrErrorLevel ?? 'M',
               color: meta.barcodeColor,
               bgColor: meta.barcodeBgColor,
+              logoDataUrl: logoSrc,
+              logoSizeRatio: meta.qrLogoSizeRatio,
             });
             innerHtml = `<div style="display:flex;justify-content:center;align-items:center;width:100%;height:100%;">${qrSvg}</div>`;
           } else if (meta?.renderType === 'barcode' && rawStrVal !== '') {
@@ -2909,8 +3379,17 @@ export function exportSheetPrintHtml(
             const imgSrc = options?.resolvedImages?.get(rawStrVal)?.dataUri ?? rawStrVal;
             const imgH = Math.max(18, rh * (span?.rowSpan ?? 1) - 4);
             innerHtml = `<img src="${escapeXml(imgSrc)}" alt="cell-image" style="max-width:100%;max-height:${imgH}px;object-fit:contain;display:block;margin:0 auto;"/>`;
+          } else if (
+            (meta?.renderType === 'progress' ||
+              meta?.renderType === 'rate' ||
+              meta?.renderType === 'tag') &&
+            rawStrVal !== ''
+          ) {
+            innerHtml = renderSheetRichCellHtml(meta.renderType, cell?.v, meta);
           } else if (meta?.renderType === 'cnMoney' && cell?.v != null) {
             innerHtml = escapeXml(formatCnMoney(cell.v as number | string));
+          } else if (cfVis?.hideValue) {
+            innerHtml = '&nbsp;';
           } else {
             innerHtml =
               cell?.v === undefined || cell?.v === null
@@ -2929,6 +3408,18 @@ export function exportSheetPrintHtml(
                 : undefined;
           if (linkHref && innerHtml !== '&nbsp;') {
             innerHtml = `<a href="${escapeXml(linkHref)}" target="_blank" rel="noopener noreferrer" style="color:#2C53F1;text-decoration:underline;">${innerHtml}</a>`;
+          }
+
+          if (cfVis?.icon) {
+            const iconSvg = renderConditionalIconSvg(cfVis.icon, 13);
+            innerHtml = cfVis.hideValue
+              ? `<span class="yudao-cf-icon" style="display:inline-flex;align-items:center;justify-content:center;width:100%;">${iconSvg}</span>`
+              : `<span class="yudao-cf-icon-wrap" style="display:inline-flex;align-items:center;gap:4px;width:100%;justify-content:${st?.ht === 2 ? 'center' : st?.ht === 3 || typeof cell?.v === 'number' ? 'space-between' : 'flex-start'};">${iconSvg}<span>${innerHtml}</span></span>`;
+          }
+
+          if (cfVis?.dataBar) {
+            const pct = Math.max(0, Math.min(100, Math.round(cfVis.dataBar.percent * 1000) / 10));
+            innerHtml = `<div class="yudao-cf-databar-wrap" style="position:relative;width:100%;height:100%;display:flex;align-items:center;"><div class="yudao-cf-databar" style="position:absolute;left:0;top:1px;bottom:1px;width:${pct}%;background:${escapeXml(cfVis.dataBar.color)};opacity:0.26;border-radius:2px;pointer-events:none;"></div><span style="position:relative;z-index:1;width:100%;">${innerHtml}</span></div>`;
           }
 
           tds.push(`<${tag} ${spanAttrs} style="${css.join(';')}">${innerHtml}</${tag}>`);
@@ -3011,10 +3502,36 @@ export function exportSheetPrintHtml(
     const usableBodyPx = Math.max(120, paperMinH - headerTotalPx - footerTotalPx - 56);
 
     const logicalBodyPages: number[][] = [];
-    if (scaleMode === 'fitSinglePage' || splitCols > 1) {
+    if (scaleMode === 'fitSinglePage') {
       logicalBodyPages.push(bodyRowIndices);
     } else if (bodyRowIndices.length === 0) {
       logicalBodyPages.push([]);
+    } else if (splitCols > 1) {
+      const pageRowCap = splitCols * rowsPerSplitCol;
+      let curSlice: number[] = [];
+      bodyRowIndices.forEach((r, idx) => {
+        const rowMetaObj = (sheet?.rowData?.[r] ?? {}) as Record<string, unknown>;
+        if (rowMetaObj.yudaoPageBreakBefore === true && curSlice.length > 0) {
+          logicalBodyPages.push(curSlice);
+          curSlice = [];
+        }
+        if (curSlice.length >= pageRowCap) {
+          logicalBodyPages.push(curSlice);
+          curSlice = [r];
+        } else {
+          curSlice.push(r);
+        }
+        const forceAfter =
+          rowMetaObj.yudaoPageBreakAfter === true ||
+          (cfg.pageBreakAfterGroup && groupEndRows.has(r));
+        if (forceAfter && idx < bodyRowIndices.length - 1) {
+          logicalBodyPages.push(curSlice);
+          curSlice = [];
+        }
+      });
+      if (curSlice.length > 0) {
+        logicalBodyPages.push(curSlice);
+      }
     } else {
       let curSlice: number[] = [];
       let accPx = 0;
@@ -3026,7 +3543,9 @@ export function exportSheetPrintHtml(
           accPx = 0;
         }
         const rh = getRowPx(r);
-        if (curSlice.length > 0 && accPx + rh > usableBodyPx) {
+        const exceedsPage =
+          fixedRowsLimit > 0 ? curSlice.length >= fixedRowsLimit : accPx + rh > usableBodyPx;
+        if (curSlice.length > 0 && exceedsPage) {
           logicalBodyPages.push(curSlice);
           curSlice = [r];
           accPx = rh;
@@ -3071,7 +3590,8 @@ export function exportSheetPrintHtml(
       footerTotalPx +
       64;
 
-    const isFitWidthLike = scaleMode === 'fitWidth' || scaleMode === 'fitSinglePage';
+    const isFitWidthLike =
+      scaleMode === 'fitWidth' || scaleMode === 'fitSinglePage' || splitCols > 1;
     const colGroupHtml = rawColWidths
       .map((w) =>
         isFitWidthLike
@@ -3101,12 +3621,14 @@ export function exportSheetPrintHtml(
     const numberedTotal = Math.max(1, docTotalPages - (pageNumStart - 1));
     const pageAlign = cfg.pageNumberAlign ?? 'right';
     const isLastSheet = sheetListIdx === targetSids.length - 1;
+    const hasCustomHeaderSlots = Boolean(cfg.headerLeft || cfg.headerCenter || cfg.headerRight);
+    const hasCustomFooterSlots = Boolean(cfg.footerLeft || cfg.footerCenter || cfg.footerRight);
 
     selectedPages.forEach(({ rows: bodySlice, physPage }, idx) => {
       const pageCellsMap = evaluatedHtmlSlices[idx]?.sheet.cellData ?? cells;
-      const theadRows = renderSectionRowsHtml(headerRowIndices, true, pageCellsMap);
-      const tfootRows = renderSectionRowsHtml(footerRowIndices, false, pageCellsMap);
-      const tbodyRows = renderSectionRowsHtml(bodySlice, false, pageCellsMap);
+      const pageCondVisuals = evaluateWorksheetConditionalVisuals(snapshot, sid, pageCellsMap);
+      const theadRows = renderSectionRowsHtml(headerRowIndices, true, pageCellsMap, pageCondVisuals);
+      const tfootRows = renderSectionRowsHtml(footerRowIndices, false, pageCellsMap, pageCondVisuals);
       const isLastRendered = isLastSheet && idx === selectedPages.length - 1;
       const breakStyle = !isLastRendered ? 'page-break-after:always;break-after:page;' : '';
       const pinnedLayoutStyle =
@@ -3120,21 +3642,28 @@ export function exportSheetPrintHtml(
 
       let mainTableBlock: string;
       if (splitCols > 1) {
-        const chunks: string[][] = [];
-        for (let i = 0; i < tbodyRows.length; i += rowsPerSplitCol) {
-          chunks.push(tbodyRows.slice(i, i + rowsPerSplitCol));
+        const rowIdChunks: number[][] = [];
+        for (let i = 0; i < bodySlice.length; i += rowsPerSplitCol) {
+          rowIdChunks.push(bodySlice.slice(i, i + rowsPerSplitCol));
         }
-        const subTables = (chunks.length > 0 ? chunks : [[]])
-          .map(
-            (chunk) => `<table style="width:100%;">
+        const subTables = (rowIdChunks.length > 0 ? rowIdChunks : [[]])
+          .map((colRowIds) => {
+            const colBodyTrs = renderSectionRowsHtml(
+              colRowIds,
+              false,
+              pageCellsMap,
+              pageCondVisuals
+            );
+            return `<table style="width:100%;">
         <colgroup>${colGroupHtml}</colgroup>
         ${theadRows.length ? `<thead>${theadRows.join('\n')}</thead>` : ''}
-        <tbody>${chunk.join('\n')}</tbody>
-      </table>`
-          )
+        <tbody>${colBodyTrs.join('\n')}</tbody>
+      </table>`;
+          })
           .join('\n');
-        mainTableBlock = `<div class="yudao-multicol-grid" style="display:grid;grid-template-columns:repeat(${splitCols},1fr);gap:14px;align-items:start;">${subTables}</div>`;
+        mainTableBlock = `<div class="yudao-multicol-grid yudao-newspaper-grid" data-column-count="${splitCols}" data-column-margin-pt="${colMarginPt}" style="display:grid;grid-template-columns:repeat(${splitCols},minmax(0,1fr));column-gap:${colMarginPt}pt;row-gap:12px;align-items:start;">${subTables}</div>`;
       } else {
+        const tbodyRows = renderSectionRowsHtml(bodySlice, false, pageCellsMap, pageCondVisuals);
         const inlineTfoot =
           !cfg.pinFooterToBottom && tfootRows.length > 0
             ? `<tfoot>${tfootRows.join('\n')}</tfoot>`
@@ -3160,16 +3689,52 @@ export function exportSheetPrintHtml(
     </div>`
           : '';
 
+      const dispIdx = Math.max(0, physPage - pageNumStart);
+      const dispCur = startPageOffset + dispIdx;
+      const dispMax = startPageOffset + numberedTotal - 1;
+      const hfContext = {
+        pageNumber: dispCur,
+        totalPages: dispMax,
+        workbookName: snapshot.name || 'Spreadsheet Report',
+        sheetName: sheet?.name || 'Sheet1',
+      };
+
+      const resolvedHeader = formatPrintHeaderFooterSlots(
+        {
+          left: cfg.headerLeft,
+          center: cfg.headerCenter ?? cfg.headerTitle,
+          right:
+            cfg.headerRight ??
+            (!hasCustomHeaderSlots && targetSids.length > 1
+              ? `工作表：${sheet?.name || 'Sheet1'}`
+              : undefined),
+        },
+        hfContext
+      );
+
+      const headerBlock = resolvedHeader.hasAny
+        ? `<div class="print-header"><span class="print-header-left">${escapeXml(resolvedHeader.left)}</span><span class="print-header-center">${escapeXml(resolvedHeader.center)}</span><span class="print-header-right">${escapeXml(resolvedHeader.right)}</span></div>`
+        : '';
+
       let pageNumberBlock = '';
-      if (cfg.showPageNumbers && physPage >= pageNumStart) {
-        const dispIdx = physPage - pageNumStart;
-        const dispCur = startPageOffset + dispIdx;
-        const dispMax = startPageOffset + numberedTotal - 1;
+      if (hasCustomFooterSlots) {
+        const resolvedFooter = formatPrintHeaderFooterSlots(
+          {
+            left: cfg.footerLeft,
+            center: cfg.footerCenter,
+            right: cfg.footerRight,
+          },
+          hfContext
+        );
+        if (resolvedFooter.hasAny) {
+          pageNumberBlock = `<div class="print-footer yudao-page-footer-slots" style="margin-top:8px;"><span class="print-footer-left">${escapeXml(resolvedFooter.left)}</span><span class="print-footer-center">${escapeXml(resolvedFooter.center)}</span><span class="print-footer-right">${escapeXml(resolvedFooter.right)}</span></div>`;
+        }
+      } else if (cfg.showPageNumbers && physPage >= pageNumStart) {
         pageNumberBlock = `<div class="yudao-page-number" style="text-align:${pageAlign};font-size:11px;color:#4E5565;margin-top:8px;">Page ${dispCur} / ${dispMax}（第 ${dispCur} / ${dispMax} 页）</div>`;
       }
 
       allRenderedSections.push(`<section class="yudao-print-page${cfg.pinFooterToBottom ? ' yudao-has-pinned-footer' : ''}" data-sheet-id="${escapeXml(sid)}" data-page-index="${physPage}" data-scale-mode="${scaleMode}" style="position:relative;z-index:1;${pinnedLayoutStyle}${fitSingleStyle}${breakStyle}">
-    ${cfg.headerTitle || targetSids.length > 1 ? `<div class="print-header"><span>${escapeXml(cfg.headerTitle)}</span><span>工作表：${escapeXml(sheet?.name || 'Sheet1')}</span></div>` : ''}
+    ${headerBlock}
     ${mainTableBlock}
     ${pinnedFooterBlock}
     ${pageNumberBlock}
@@ -3212,11 +3777,17 @@ export function exportSheetPrintHtml(
       color: #1B1C1F;
       background: #FFFFFF;
     }
-    .sheet-paper { position: relative; max-width: ${paperMaxW}px; margin: 0 auto; overflow: hidden; }
+    .sheet-paper { position: relative; max-width: ${paperMaxW}px; margin: 0 auto; overflow: auto; }
     .yudao-overlay-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0.35; pointer-events: none; z-index: 0; }
     @media print {
       body { padding: 0; }
+      .sheet-paper { overflow: visible !important; }
       .yudao-overlay-bg.strip-on-print { display: none !important; }
+      .yudao-sticky-row, .yudao-sticky-col, .yudao-sticky-corner {
+        position: static !important;
+        top: auto !important;
+        left: auto !important;
+      }
     }
     .yudao-watermark {
       position: fixed;
@@ -3237,12 +3808,16 @@ export function exportSheetPrintHtml(
       white-space: nowrap;
       user-select: none;
     }
-    .print-header { position: relative; z-index: 1; display: flex; justify-content: space-between; font-size: 11px; color: #4E5565; margin-bottom: 8px; }
+    .print-header { position: relative; z-index: 1; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11px; color: #4E5565; margin-bottom: 8px; }
+    .print-header > span, .print-footer.yudao-page-footer-slots > span { flex: 1 1 0; }
+    .print-header-left, .print-footer-left { text-align: left; }
+    .print-header-center, .print-footer-center { text-align: center; }
+    .print-header-right, .print-footer-right { text-align: right; }
     table { position: relative; z-index: 1; width: 100%; border-collapse: collapse; font-size: 10pt; table-layout: fixed; }
     thead { display: table-header-group; }
     tfoot { display: table-footer-group; }
     tr { page-break-inside: avoid; }
-    .print-footer { position: relative; z-index: 1; margin-top: 12px; display: flex; justify-content: space-between; font-size: 11px; color: #4E5565; }
+    .print-footer { position: relative; z-index: 1; margin-top: 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 11px; color: #4E5565; }
   </style>
 </head>
 <body>
@@ -3251,7 +3826,7 @@ export function exportSheetPrintHtml(
   <div class="sheet-paper" data-scale-mode="${scaleMode}" data-print-scope="${cfg.printScope ?? 'activeSheet'}" data-total-pages="${allRenderedSections.length}">
     ${overlayHtml}
     ${pagesHtml}
-    ${cfg.showPageFooter ? `<div class="print-footer"><span>规格：${paperLabel} · 模式：${scaleMode}${splitCols > 1 ? ` · ${splitCols}栏折行排版` : ''}${cfg.excludeBackgroundOnPrint && cfg.overlayBackgroundUrl ? '（物理套打：打印自动剥离底图）' : ''}</span><span>起始页码：第 ${cfg.startPageNumber} 页</span></div>` : ''}
+    ${cfg.showPageFooter && !Boolean(cfg.footerLeft || cfg.footerCenter || cfg.footerRight) ? `<div class="print-footer"><span>规格：${paperLabel} · 模式：${scaleMode}${splitCols > 1 ? ` · ${splitCols}栏折行排版` : ''}${cfg.excludeBackgroundOnPrint && cfg.overlayBackgroundUrl ? '（物理套打：打印自动剥离底图）' : ''}</span><span>起始页码：第 ${cfg.startPageNumber} 页</span></div>` : ''}
   </div>
 </body>
 </html>`;
