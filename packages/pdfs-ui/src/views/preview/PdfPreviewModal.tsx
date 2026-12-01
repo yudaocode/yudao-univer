@@ -3,8 +3,10 @@ import { useDependency, useObservable } from '@univerjs/ui';
 import {
   exportBatchPdfBytes,
   exportCalibrationGridPdfBytes,
+  exportFormDataToXfdf,
   exportSignedPdfWithAuditSeal,
   fromPdfmeTemplate,
+  importFormDataFromXfdf,
   inspectPdfExportCapabilities,
   type IPdfExportOptions,
   IPdfIoService,
@@ -13,6 +15,7 @@ import {
   type PdfCjkTextMode,
   type PdfUnitModel,
   ReplacePdfSnapshotCommand,
+  sanitizePdfUnit,
   splitPdfBytes,
   toPdfmeTemplate,
   UNIVER_PDF_SCHEMA,
@@ -144,6 +147,8 @@ export const PdfPreviewModal: React.FC = () => {
   const [printerOffsetYMm, setPrinterOffsetYMm] = useState<number>(0);
   const [enableAuditSeal, setEnableAuditSeal] = useState<boolean>(false);
   const [auditSigner, setAuditSigner] = useState<string>('Univer PDF Audit Seal');
+  const [pdfACompliant, setPdfACompliant] = useState<boolean>(false);
+  const [accessibilityTagged, setAccessibilityTagged] = useState<boolean>(false);
   const [splitStartPage, setSplitStartPage] = useState<number>(1);
   const [splitEndPage, setSplitEndPage] = useState<number>(1);
 
@@ -153,6 +158,8 @@ export const PdfPreviewModal: React.FC = () => {
     setSampleJsonText(JSON.stringify(snap.metadata?.sampleData ?? {}, null, 2));
     setWatermarkText(String(snap.metadata?.watermarkText ?? ''));
     setExcludeBasePdf(Boolean(snap.metadata?.excludeBasePdfOnExport));
+    setPdfACompliant(Boolean(snap.pdfACompliant ?? snap.metadata?.pdfACompliant));
+    setAccessibilityTagged(Boolean(snap.accessibilityTagged ?? snap.metadata?.accessibilityTagged));
     setIoTarget(ioService.getIoCapabilities().recommendedDefaultTarget);
     setJsonEditorValue(
       jsonFormat === 'univer'
@@ -181,6 +188,8 @@ export const PdfPreviewModal: React.FC = () => {
       customFontBytes: overrideExportOpts?.customFontBytes ?? customFontBytes,
       printerOffsetXMm: overrideExportOpts?.printerOffsetXMm ?? printerOffsetXMm,
       printerOffsetYMm: overrideExportOpts?.printerOffsetYMm ?? printerOffsetYMm,
+      pdfACompliant: overrideExportOpts?.pdfACompliant ?? pdfACompliant,
+      accessibilityTagged: overrideExportOpts?.accessibilityTagged ?? accessibilityTagged,
     };
     try {
       const parsedData = JSON.parse(customDataText ?? sampleJsonText);
@@ -570,6 +579,94 @@ export const PdfPreviewModal: React.FC = () => {
                   />
                   <span>交互式 AcroForm 表单域导出 (支持 PDF 阅读器填表)</span>
                 </label>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={pdfACompliant}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setPdfACompliant(checked);
+                      generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                        pdfACompliant: checked,
+                      });
+                    }}
+                  />
+                  <span>PDF/A-1b 长期归档合规 (/Metadata XMP + /OutputIntents)</span>
+                </label>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={accessibilityTagged}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setAccessibilityTagged(checked);
+                      generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                        accessibilityTagged: checked,
+                      });
+                    }}
+                  />
+                  <span>PDF/UA 无障碍标签结构 (/StructTreeRoot + Alt-Text)</span>
+                </label>
+                <div className="univer-pdf-btn-row">
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ flex: 1 }}
+                    onClick={() => {
+                      const xml = exportFormDataToXfdf(unit.save());
+                      const blob = new Blob([xml], { type: 'application/vnd.adobe.xfdf' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${unit.getName() || 'form-data'}.xfdf`;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                      setStatusTip('已导出 Adobe 标准 XFDF 表单数据文件');
+                    }}
+                  >
+                    导出 XFDF
+                  </button>
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    style={{ flex: 1 }}
+                    onClick={() => {
+                      const input = document.createElement('input');
+                      input.type = 'file';
+                      input.accept = '.xfdf,.xml';
+                      input.onchange = async () => {
+                        const file = input.files?.[0];
+                        if (!file) return;
+                        const xml = await file.text();
+                        const next = importFormDataFromXfdf(unit.save(), xml);
+                        commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+                          unitId: unit.getUnitId(),
+                          snapshot: next,
+                        });
+                        generatePreview();
+                        setStatusTip('已导入 XFDF 数据并刷新 PDF 预览');
+                      };
+                      input.click();
+                    }}
+                  >
+                    导入 XFDF
+                  </button>
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn"
+                    onClick={() => {
+                      const cleaned = sanitizePdfUnit(unit.save());
+                      commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+                        unitId: unit.getUnitId(),
+                        snapshot: cleaned,
+                      });
+                      generatePreview();
+                      setStatusTip('已完成元数据与批注清理 (Sanitize)');
+                    }}
+                  >
+                    脱敏清理
+                  </button>
+                </div>
                 <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
                   <input
                     type="checkbox"

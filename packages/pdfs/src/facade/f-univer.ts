@@ -1,9 +1,11 @@
 import { type ICreateUnitOptions, UniverInstanceType } from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
 import {
+  importAcroFormPdfToUnit,
   type IPdfAiCopilotAdapter,
   type IPdfIoAdapter,
   IPdfIoService,
+  type IPdfOcrAdapter,
   type IPdfUnitData,
   type PdfUnitModel,
 } from '@yudao/univer-pdfs';
@@ -49,6 +51,20 @@ export interface IFUniverPdfsMixin {
    * Generates a millimeter-aligned PDF template from a natural-language prompt and creates a new `FPdf` unit.
    */
   generateTemplateByAi(prompt: string, options?: ICreateUnitOptions): Promise<FPdf>;
+
+  /**
+   * Registers a pluggable OCR page recognition adapter (`IPdfOcrAdapter`).
+   */
+  registerOcrAdapter(adapter: IPdfOcrAdapter): void;
+
+  /**
+   * Imports an existing interactive AcroForm PDF binary into a new `FPdf` unit.
+   */
+  importAcroFormPdf(
+    pdfBytes: Uint8Array,
+    options?: { unitId?: string; title?: string },
+    createOptions?: ICreateUnitOptions
+  ): Promise<FPdf>;
 }
 
 export class FUniverPdfsMixin extends FUniver implements IFUniverPdfsMixin {
@@ -92,6 +108,19 @@ export class FUniverPdfsMixin extends FUniver implements IFUniverPdfsMixin {
   override async generateTemplateByAi(prompt: string, options?: ICreateUnitOptions): Promise<FPdf> {
     const snapshot = await this._injector.get(IPdfIoService).generateTemplateByAi(prompt);
     return this.createPdf(snapshot, options);
+  }
+
+  override registerOcrAdapter(adapter: IPdfOcrAdapter): void {
+    this._injector.get(IPdfIoService).setOcrAdapter(adapter);
+  }
+
+  override async importAcroFormPdf(
+    pdfBytes: Uint8Array,
+    options?: { unitId?: string; title?: string },
+    createOptions?: ICreateUnitOptions
+  ): Promise<FPdf> {
+    const snapshot = await importAcroFormPdfToUnit(pdfBytes, options);
+    return this.createPdf(snapshot, createOptions);
   }
 }
 

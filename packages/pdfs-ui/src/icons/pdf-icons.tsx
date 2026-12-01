@@ -411,6 +411,28 @@ export const UiBatesStampIcon = createInlineIcon(
   14
 );
 
+export const UiLayersIcon = createInlineIcon(
+  <>
+    <polygon points="8,2.2 14,5.4 8,8.6 2,5.4" />
+    <path d="M2 8.6L8 11.8L14 8.6" />
+    <path d="M2 11.6L8 14.4L14 11.6" />
+  </>,
+  14
+);
+
+export const UiPaperclipIcon = createInlineIcon(
+  <path d="M10.8 4.8L5.6 10A1.8 1.8 0 0 0 8.2 12.6L13.5 7.3A3.4 3.4 0 0 0 8.7 2.5L3.4 7.8A5 5 0 0 0 10.5 14.9L13.6 11.8" />,
+  14
+);
+
+export const UiSanitizeIcon = createInlineIcon(
+  <>
+    <path d="M8 2.2L12.8 4.2V7.8C12.8 10.8 10.7 13.1 8 14.1C5.3 13.1 3.2 10.8 3.2 7.8V4.2L8 2.2Z" />
+    <path d="M6 6L10 10M10 6L6 10" />
+  </>,
+  14
+);
+
 export const PDF_ICON_MAP: IconMap = {
   PdfSelectCursorIcon,
   PdfHandPanIcon,

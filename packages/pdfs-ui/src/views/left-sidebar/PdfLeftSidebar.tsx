@@ -1,18 +1,24 @@
-import { ICommandService, IUniverInstanceService, LocaleService, UniverInstanceType } from '@univerjs/core';
+import { generateRandomId, ICommandService, IUniverInstanceService, LocaleService, UniverInstanceType } from '@univerjs/core';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
   AddPdfElementCommand,
+  AddPdfLayerCommand,
   AddPdfPageCommand,
+  type IPdfAttachment,
   type IPdfDatasetField,
   IPdfIoService,
+  type IPdfLayer,
   IPdfSelectionService,
   PdfElementType,
   type PdfPageRotation,
   type PdfUnitModel,
+  RemovePdfLayerCommand,
   RemovePdfPageCommand,
   ReorderPdfPagesCommand,
   ReplacePdfSnapshotCommand,
   RotatePdfPageCommand,
+  SetPdfAttachmentsCommand,
+  UpdatePdfLayerCommand,
 } from '@yudao/univer-pdfs';
 import React, { useState } from 'react';
 import { of } from 'rxjs';
@@ -22,6 +28,8 @@ import {
   UiDatabaseIcon,
   UiEllipseIcon,
   UiHighlightAnnotIcon,
+  UiLayersIcon,
+  UiPaperclipIcon,
   UiPolygonIcon,
   UiRedactionIcon,
   UiRotateIcon,
@@ -69,6 +77,10 @@ export const PdfLeftSidebar: React.FC = () => {
   const pageOrder = currentSnapshot.document.pageOrder;
   const activePageId = selState.activePageId ?? pageOrder[0];
   const datasets = currentSnapshot.metadata?.datasets ?? [];
+  const layers: IPdfLayer[] = currentSnapshot.layers ?? [];
+  const attachments: IPdfAttachment[] =
+    currentSnapshot.attachments ?? currentSnapshot.metadata?.attachments ?? [];
+  const hiddenLayerSet = new Set(layers.filter((l) => l.visible === false).map((l) => l.id));
 
   const handleInsertField = (field: IPdfDatasetField) => {
     if (field.type === 'table') {
@@ -363,6 +375,201 @@ export const PdfLeftSidebar: React.FC = () => {
                 AI 生成套打版面
               </button>
             </div>
+
+            {/* Named PDF Layers (`/OCProperties`) Sub-section */}
+            <div
+              style={{
+                padding: '6px 7px',
+                background: '#F9FAFB',
+                border: '1px solid #E3E5EA',
+                borderRadius: 5,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 10.5, fontWeight: 600, color: '#1B1C1F', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <UiLayersIcon style={{ color: '#4E5565' }} />
+                  <span>图层 (/OCG · {layers.length})</span>
+                </span>
+                <button
+                  type="button"
+                  className="univer-pdf-mini-btn"
+                  style={{ padding: '1px 6px', fontSize: 10 }}
+                  onClick={() =>
+                    commandService.syncExecuteCommand(AddPdfLayerCommand.id, {
+                      unitId: unit.getUnitId(),
+                      layer: { name: `图层 ${layers.length + 1}`, visible: true, locked: false, printable: true },
+                    })
+                  }
+                >
+                  + 图层
+                </button>
+              </div>
+              {layers.map((layer) => (
+                <div
+                  key={layer.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 3,
+                    padding: '2px 4px',
+                    background: '#FFFFFF',
+                    border: '1px solid #E3E5EA',
+                    borderRadius: 4,
+                    fontSize: 10,
+                  }}
+                >
+                  <span
+                    style={{
+                      flex: 1,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      color: layer.visible === false ? '#7D8698' : '#1B1C1F',
+                    }}
+                    title={layer.name}
+                  >
+                    {layer.name}
+                  </span>
+                  <button
+                    type="button"
+                    className={`univer-pdf-mini-btn ${layer.visible !== false ? 'is-soft-primary' : ''}`}
+                    style={{ padding: '1px 4px', fontSize: 9.5 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
+                        unitId: unit.getUnitId(),
+                        layerId: layer.id,
+                        patch: { visible: layer.visible === false },
+                      })
+                    }
+                  >
+                    {layer.visible === false ? '隐' : '显'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`univer-pdf-mini-btn ${layer.locked ? 'is-soft-primary' : ''}`}
+                    style={{ padding: '1px 4px', fontSize: 9.5 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
+                        unitId: unit.getUnitId(),
+                        layerId: layer.id,
+                        patch: { locked: !layer.locked },
+                      })
+                    }
+                  >
+                    {layer.locked ? '已锁' : '锁'}
+                  </button>
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn is-danger"
+                    style={{ padding: '1px 4px', fontSize: 9.5 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(RemovePdfLayerCommand.id, {
+                        unitId: unit.getUnitId(),
+                        layerId: layer.id,
+                      })
+                    }
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            {/* Embedded File Attachments (`/EmbeddedFiles`) Sub-section */}
+            <div
+              style={{
+                padding: '6px 7px',
+                background: '#F9FAFB',
+                border: '1px solid #E3E5EA',
+                borderRadius: 5,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 10.5, fontWeight: 600, color: '#1B1C1F', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <UiPaperclipIcon style={{ color: '#4E5565' }} />
+                  <span>内嵌附件 ({attachments.length})</span>
+                </span>
+                <button
+                  type="button"
+                  className="univer-pdf-mini-btn"
+                  style={{ padding: '1px 6px', fontSize: 10 }}
+                  onClick={() => {
+                    const input = document.createElement('input');
+                    input.type = 'file';
+                    input.onchange = () => {
+                      const file = input.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        const dataUri = String(reader.result || '');
+                        const comma = dataUri.indexOf(',');
+                        const b64 = comma >= 0 ? dataUri.slice(comma + 1) : dataUri;
+                        const nextAtts: IPdfAttachment[] = [
+                          ...attachments,
+                          {
+                            id: `att-${generateRandomId(6)}`,
+                            fileName: file.name,
+                            mimeType: file.type || 'application/octet-stream',
+                            dataBase64: b64,
+                          },
+                        ];
+                        commandService.syncExecuteCommand(SetPdfAttachmentsCommand.id, {
+                          unitId: unit.getUnitId(),
+                          attachments: nextAtts,
+                        });
+                      };
+                      reader.readAsDataURL(file);
+                    };
+                    input.click();
+                  }}
+                >
+                  + 附件
+                </button>
+              </div>
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 4,
+                    padding: '2px 5px',
+                    background: '#FFFFFF',
+                    border: '1px solid #E3E5EA',
+                    borderRadius: 4,
+                    fontSize: 10,
+                  }}
+                >
+                  <span
+                    style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#31363F' }}
+                    title={att.fileName}
+                  >
+                    {att.fileName}
+                  </span>
+                  <button
+                    type="button"
+                    className="univer-pdf-mini-btn is-danger"
+                    style={{ padding: '1px 4px', fontSize: 9.5 }}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(SetPdfAttachmentsCommand.id, {
+                        unitId: unit.getUnitId(),
+                        attachments: attachments.filter((a) => a.id !== att.id),
+                      })
+                    }
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
 
           {pageOrder.map((pid, idx) => {
@@ -436,7 +643,7 @@ export const PdfLeftSidebar: React.FC = () => {
                   }}
                 >
                   {pageEls.map((el) => {
-                    if (el.hidden) return null;
+                    if (el.hidden || (el.layerId && hiddenLayerSet.has(el.layerId))) return null;
                     return (
                       <div
                         key={el.id}

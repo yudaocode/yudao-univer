@@ -2,12 +2,24 @@ import { generateRandomId, ICommandService, Inject, Injector, Tools } from '@uni
 import { PDFDocument } from 'pdf-lib';
 import {
   AddPdfElementCommand,
+  AddPdfLayerCommand,
   AddPdfPageCommand,
+  applyOcrToUnitPage,
+  AssignPdfElementLayerCommand,
+  autoDetectFormFieldsOnPage,
+  comparePdfUnits,
+  convertPdfBytesToDocxBytes,
+  convertPdfUnitToCsv,
   DeleteSelectedPdfElementsCommand,
+  detectFormFieldsFromPageSpans,
   DistributeSelectedPdfElementsCommand,
   exportBatchPdfBytes,
   exportCalibrationGridPdfBytes,
+  exportFormDataToFdf,
+  exportFormDataToXfdf,
   exportPdfBytes,
+  exportPdfToDocxSnapshot,
+  exportPdfToWorkbookSnapshot,
   exportSignedPdfWithAuditSeal,
   extractAcroFormValuesFromPdfBytes,
   extractNativeTextSpansFromPdfBytes,
@@ -15,32 +27,52 @@ import {
   fillPdfFormValues,
   FindAndReplacePdfTextCommand,
   fromPdfmeTemplate,
+  importAcroFormPdfToUnit,
+  importFormDataFromFdf,
+  importFormDataFromXfdf,
   ImportPdfSourceCommand,
   type IPdfAnnotationElement,
   type IPdfAnnotationReply,
+  type IPdfAttachment,
   type IPdfAuditSealOptions,
   type IPdfAuditVerificationResult,
   type IPdfBatesConfig,
   type IPdfBookmarkItem,
+  type IPdfComparisonResult,
   type IPdfCropBox,
   type IPdfDocument,
+  type IPdfDocumentData,
+  type IPdfDocxDocumentSnapshot,
   type IPdfExportOptions,
+  type IPdfFormValidationResult,
+  type IPdfHeaderFooterConfig,
   type IPdfImportOutcome,
   type IPdfIoCapabilities,
   IPdfIoService,
+  type IPdfLayer,
   type IPdfmeTemplate,
   type IPdfNativeTextSpan,
+  type IPdfOcrAdapter,
+  type IPdfOcrRecognizedBlock,
+  type IPdfOptimizeUnitOptions,
   type IPdfPage,
   type IPdfPageElement,
   type IPdfPageSize,
+  type IPdfSanitizeOptions,
+  type IPdfSecurityPermissions,
   IPdfSelectionService,
   type IPdfSignedAuditResult,
+  type IPdfSignerInfo,
   type IPdfTextStyle,
   type IPdfUnitData,
+  type IPdfUnitSignatureVerificationResult,
   type IPdfVariableValidationResult,
   type IPdfVersionSnapshot,
+  type IPdfWatermarkConfig,
+  type IPdfWorkbookSnapshot,
   type ISilentPrintOptions,
   type ISilentPrintResult,
+  optimizePdfUnit,
   type PdfAnnotationStatus,
   type PdfDistributeDirection,
   PdfElementType,
@@ -48,21 +80,31 @@ import {
   type PdfIoTarget,
   type PdfPageRotation,
   type PdfUnitModel,
+  recalculatePdfFormFields,
+  RemovePdfLayerCommand,
   ReorderPdfPagesCommand,
   ReplacePdfNativeTextCommand,
   ReplacePdfSnapshotCommand,
   RestorePdfVersionCommand,
   RotatePdfPageCommand,
+  sanitizePdfUnit,
+  SetPdfAttachmentsCommand,
   SetPdfBatesConfigCommand,
   SetPdfBookmarksCommand,
+  SetPdfHeaderFooterConfigCommand,
   SetPdfNativeTextSpansCommand,
   SetPdfPageCropBoxCommand,
   SetPdfPageSizeCommand,
+  SetPdfWatermarkConfigCommand,
+  signPdfUnitWithDigest,
   splitPdfBytes,
   toPdfmeTemplate,
   UpdatePdfElementsCommand,
+  UpdatePdfLayerCommand,
+  validatePdfFormFields,
   validatePdfTemplateVariables,
   verifyPdfAuditSeal,
+  verifyPdfUnitSignature,
 } from '@yudao/univer-pdfs';
 
 function bytesToBase64Safe(bytes: Uint8Array): string {
@@ -704,6 +746,284 @@ export class FPdf {
   getBatesConfig(): IPdfBatesConfig | undefined {
     const cfg = this.save().metadata?.batesConfig;
     return cfg ? Tools.deepClone(cfg) : undefined;
+  }
+
+  // =========================================================================
+  // Wave 2: Named PDF Layers (`/OCProperties`), Header/Footer & Watermark
+  // =========================================================================
+
+  /**
+   * Adds a named Optional Content Group (`/OCProperties`) layer (Undo/Redo-safe).
+   */
+  addLayer(layer: string | (Partial<IPdfLayer> & { name: string })): IPdfLayer | null {
+    const spec = typeof layer === 'string' ? { name: layer } : layer;
+    let created: IPdfLayer | null = null;
+    this._commandService.syncExecuteCommand(AddPdfLayerCommand.id, {
+      unitId: this.getId(),
+      layer: spec,
+      onCreated: (l: IPdfLayer) => {
+        created = l;
+      },
+    });
+    return created;
+  }
+
+  /**
+   * Updates `visible`, `locked`, `printable`, or `name` on an existing PDF layer (Undo/Redo-safe).
+   */
+  updateLayer(layerId: string, patch: Partial<Omit<IPdfLayer, 'id'>>): boolean {
+    return this._commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
+      unitId: this.getId(),
+      layerId,
+      patch,
+    });
+  }
+
+  /**
+   * Removes a named PDF layer and unassigns elements referencing it (Undo/Redo-safe).
+   */
+  removeLayer(layerId: string): boolean {
+    return this._commandService.syncExecuteCommand(RemovePdfLayerCommand.id, {
+      unitId: this.getId(),
+      layerId,
+    });
+  }
+
+  /**
+   * Lists all named PDF Optional Content Group layers on this document.
+   */
+  getLayers(): IPdfLayer[] {
+    return this._pdfModel.getLayers();
+  }
+
+  /**
+   * Assigns one or more elements to `layerId` (or clears assignment when `layerId` is undefined, Undo/Redo-safe).
+   */
+  assignElementLayer(elementIdOrIds: string | string[], layerId?: string, pageId?: string): boolean {
+    const elementIds = Array.isArray(elementIdOrIds) ? elementIdOrIds : [elementIdOrIds];
+    return this._commandService.syncExecuteCommand(AssignPdfElementLayerCommand.id, {
+      unitId: this.getId(),
+      pageId,
+      elementIds,
+      layerId,
+    });
+  }
+
+  setHeaderFooterConfig(headerFooterConfig?: IPdfHeaderFooterConfig): boolean {
+    return this._commandService.syncExecuteCommand(SetPdfHeaderFooterConfigCommand.id, {
+      unitId: this.getId(),
+      headerFooterConfig,
+    });
+  }
+
+  getHeaderFooterConfig(): IPdfHeaderFooterConfig | undefined {
+    const cfg = this.save().metadata?.headerFooterConfig;
+    return cfg ? Tools.deepClone(cfg) : undefined;
+  }
+
+  setWatermarkConfig(watermarkConfig?: IPdfWatermarkConfig): boolean {
+    return this._commandService.syncExecuteCommand(SetPdfWatermarkConfigCommand.id, {
+      unitId: this.getId(),
+      watermarkConfig,
+    });
+  }
+
+  getWatermarkConfig(): IPdfWatermarkConfig | undefined {
+    const cfg = this.save().metadata?.watermarkConfig;
+    return cfg ? Tools.deepClone(cfg) : undefined;
+  }
+
+  // =========================================================================
+  // Wave 2: Comparison, AcroForm Importer/Auto-Detect, Calculation & XFDF/FDF
+  // =========================================================================
+
+  /**
+   * Compares this PDF document against another `IPdfDocumentData` snapshot or `FPdf` instance.
+   */
+  compareWith(other: IPdfDocumentData | FPdf): IPdfComparisonResult {
+    const otherSnap = other instanceof FPdf ? other.save() : other;
+    return comparePdfUnits(this.save(), otherSnap);
+  }
+
+  /**
+   * Imports an existing interactive AcroForm PDF binary into this unit as editable form fields + `basePdf` (Undo/Redo-safe).
+   */
+  async importAcroFormPdf(pdfBytes: Uint8Array, options?: { title?: string }): Promise<IPdfDocumentData> {
+    const imported = await importAcroFormPdfToUnit(pdfBytes, {
+      unitId: this.getId(),
+      title: options?.title ?? this.getName(),
+    });
+    this.loadSnapshot(imported);
+    return this.save();
+  }
+
+  /**
+   * Auto-detects form fields on `pageIndex` (default `0` or active page) from native text labels
+   * ending with `:` / `：` or `____` underlines (Undo/Redo-safe).
+   */
+  autoDetectFormFields(pageIndex?: number): IPdfPageElement[] {
+    const snap = this.save();
+    const activeId = this.getActivePageId();
+    const resolvedIdx =
+      pageIndex !== undefined
+        ? pageIndex
+        : activeId
+          ? Math.max(0, snap.document.pageOrder.indexOf(activeId))
+          : 0;
+    const detected = detectFormFieldsFromPageSpans(snap, resolvedIdx);
+    if (detected.length === 0) return [];
+    const updated = autoDetectFormFieldsOnPage(snap, resolvedIdx);
+    this.loadSnapshot(updated);
+    return detected;
+  }
+
+  /**
+   * Evaluates all `calcExpression` formulas across named PDF form fields (Undo/Redo-safe).
+   */
+  recalculateFormFields(): Record<string, string | boolean> {
+    const recalculated = recalculatePdfFormFields(this.save());
+    this.loadSnapshot(recalculated);
+    return extractPdfFormValues(this.save());
+  }
+
+  /**
+   * Validates `required` and `validationPattern` constraints across all PDF form fields.
+   */
+  validateFormFields(): IPdfFormValidationResult {
+    return validatePdfFormFields(this.save());
+  }
+
+  exportFormDataToXfdf(): string {
+    return exportFormDataToXfdf(this.save());
+  }
+
+  importFormDataFromXfdf(xfdfXml: string): boolean {
+    const next = importFormDataFromXfdf(this.save(), xfdfXml);
+    return this.loadSnapshot(next);
+  }
+
+  exportFormDataToFdf(): string {
+    return exportFormDataToFdf(this.save());
+  }
+
+  importFormDataFromFdf(fdfContent: string): boolean {
+    const next = importFormDataFromFdf(this.save(), fdfContent);
+    return this.loadSnapshot(next);
+  }
+
+  // =========================================================================
+  // Wave 2: OCR SPI, Word/Sheet Conversion, Sanitization, Attachments & Signing
+  // =========================================================================
+
+  registerOcrAdapter(adapter: IPdfOcrAdapter): void {
+    this._injector.get(IPdfIoService).setOcrAdapter(adapter);
+  }
+
+  /**
+   * Runs the registered `IPdfOcrAdapter` on `pageIndex` in either `'searchable'` (`3 Tr` invisible text)
+   * or `'editable'` (`PdfElementType.TEXT` boxes) mode with full Undo/Redo support.
+   */
+  async applyOcrToPage(
+    pageIndex: number,
+    mode: 'searchable' | 'editable',
+    adapter?: IPdfOcrAdapter
+  ): Promise<IPdfOcrRecognizedBlock[]> {
+    const activeAdapter = adapter ?? this._injector.get(IPdfIoService).getOcrAdapter() ?? undefined;
+    const { unit: nextUnit, blocks } = await applyOcrToUnitPage(this.save(), pageIndex, mode, activeAdapter);
+    this.loadSnapshot(nextUnit);
+    return blocks;
+  }
+
+  exportToDocxSnapshot(): IPdfDocxDocumentSnapshot {
+    return exportPdfToDocxSnapshot(this.save());
+  }
+
+  exportToWorkbookSnapshot(): IPdfWorkbookSnapshot {
+    return exportPdfToWorkbookSnapshot(this.save());
+  }
+
+  async exportToDocxBytes(): Promise<Uint8Array> {
+    return convertPdfBytesToDocxBytes(this.save());
+  }
+
+  exportToCsv(): string {
+    return convertPdfUnitToCsv(this.save());
+  }
+
+  sanitize(options?: IPdfSanitizeOptions): IPdfDocumentData {
+    const sanitized = sanitizePdfUnit(this.save(), options);
+    this.loadSnapshot(sanitized);
+    return this.save();
+  }
+
+  optimize(options?: IPdfOptimizeUnitOptions): IPdfDocumentData {
+    const optimized = optimizePdfUnit(this.save(), options);
+    this.loadSnapshot(optimized);
+    return this.save();
+  }
+
+  getAttachments(): IPdfAttachment[] {
+    const snap = this.save();
+    return Tools.deepClone(snap.attachments ?? snap.metadata?.attachments ?? []);
+  }
+
+  setAttachments(attachments: IPdfAttachment[]): boolean {
+    return this._commandService.syncExecuteCommand(SetPdfAttachmentsCommand.id, {
+      unitId: this.getId(),
+      attachments,
+    });
+  }
+
+  addAttachment(spec: Omit<IPdfAttachment, 'id'> & { id?: string }): IPdfAttachment | null {
+    const built: IPdfAttachment = {
+      id: spec.id || `att-${generateRandomId(6)}`,
+      fileName: spec.fileName,
+      mimeType: spec.mimeType || 'application/octet-stream',
+      dataBase64: spec.dataBase64,
+      ...(spec.description ? { description: spec.description } : {}),
+    };
+    const next = [...this.getAttachments().filter((a) => a.id !== built.id), built];
+    return this.setAttachments(next) ? built : null;
+  }
+
+  removeAttachment(attachmentId: string): boolean {
+    const cur = this.getAttachments();
+    const next = cur.filter((a) => a.id !== attachmentId);
+    if (next.length === cur.length) return false;
+    return this.setAttachments(next);
+  }
+
+  signWithDigest(signerInfo: IPdfSignerInfo): IPdfDocumentData {
+    const signed = signPdfUnitWithDigest(this.save(), signerInfo);
+    this.loadSnapshot(signed);
+    return this.save();
+  }
+
+  verifySignature(): IPdfUnitSignatureVerificationResult {
+    return verifyPdfUnitSignature(this.save());
+  }
+
+  setSecurityPermissions(securityPermissions?: IPdfSecurityPermissions): boolean {
+    const next = Tools.deepClone(this.save());
+    next.securityPermissions = securityPermissions ? Tools.deepClone(securityPermissions) : undefined;
+    next.metadata = {
+      ...(next.metadata ?? {}),
+      securityPermissions: securityPermissions ? Tools.deepClone(securityPermissions) : undefined,
+    };
+    return this.loadSnapshot(next);
+  }
+
+  setComplianceOptions(opts: { pdfACompliant?: boolean; accessibilityTagged?: boolean }): boolean {
+    const next = Tools.deepClone(this.save());
+    if (opts.pdfACompliant !== undefined) {
+      next.pdfACompliant = opts.pdfACompliant;
+      next.metadata = { ...(next.metadata ?? {}), pdfACompliant: opts.pdfACompliant };
+    }
+    if (opts.accessibilityTagged !== undefined) {
+      next.accessibilityTagged = opts.accessibilityTagged;
+      next.metadata = { ...(next.metadata ?? {}), accessibilityTagged: opts.accessibilityTagged };
+    }
+    return this.loadSnapshot(next);
   }
 }
 

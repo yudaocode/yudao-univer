@@ -20,11 +20,13 @@ import {
   type IPdfRedactionElement,
   type IPdfSelectElement,
   IPdfSelectionService,
+  type IPdfSignatureElement,
   type IPdfStampElement,
   type IPdfSvgElement,
   type IPdfTableElement,
   type IPdfTextElement,
   mmToPt,
+  normalizeImageCrop,
   paginatePdfTableRows,
   PdfElementType,
   type PdfUnitModel,
@@ -166,6 +168,38 @@ export const PdfCanvasView: React.FC = () => {
     return unit.getPageElementsOrdered(activePageId);
   }, [unit, activePageId, currentSnapshot, currentSnapshot?.rev]);
 
+  const layersById = useMemo(() => {
+    const map = new Map<string, { visible: boolean; locked?: boolean }>();
+    for (const layer of currentSnapshot?.layers ?? []) {
+      map.set(layer.id, layer);
+    }
+    return map;
+  }, [currentSnapshot?.layers]);
+
+  const isHiddenByLayer = useCallback(
+    (el: IPdfPageElement): boolean => {
+      if (el.hidden) return true;
+      if (el.layerId) {
+        const layer = layersById.get(el.layerId);
+        if (layer && layer.visible === false) return true;
+      }
+      return false;
+    },
+    [layersById]
+  );
+
+  const isLockedByLayer = useCallback(
+    (el: IPdfPageElement): boolean => {
+      if (el.locked) return true;
+      if (el.layerId) {
+        const layer = layersById.get(el.layerId);
+        if (layer?.locked) return true;
+      }
+      return false;
+    },
+    [layersById]
+  );
+
   const [draftTransforms, setDraftTransforms] = useState<Record<string, IPdfElementTransform>>({});
   const [snapGuides, setSnapGuides] = useState<ISnapGuide[]>([]);
   const [marqueeBox, setMarqueeBox] = useState<IMarqueeBox | null>(null);
@@ -294,7 +328,7 @@ export const PdfCanvasView: React.FC = () => {
         const step = e.shiftKey ? 10 : 1;
         const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
         const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-        const selectedEls = selectionService.getSelectedElements().filter((el) => !el.locked);
+        const selectedEls = selectionService.getSelectedElements().filter((el) => !isLockedByLayer(el));
         if (selectedEls.length > 0) {
           commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
             updates: selectedEls.map((el) => ({
@@ -333,7 +367,7 @@ export const PdfCanvasView: React.FC = () => {
       const yTargets = [0, pageSize.height / 2, pageSize.height, marginPt, pageSize.height - marginPt];
 
       for (const other of elements) {
-        if (movingIds.has(other.id) || other.hidden) continue;
+        if (movingIds.has(other.id) || isHiddenByLayer(other)) continue;
         xTargets.push(
           other.transform.left,
           other.transform.left + other.transform.width / 2,
@@ -515,7 +549,7 @@ export const PdfCanvasView: React.FC = () => {
         if (latestBox && (latestBox.width > 4 || latestBox.height > 4)) {
           const hitIds = elements
             .filter((el) => {
-              if (el.hidden) return false;
+              if (isHiddenByLayer(el)) return false;
               const ex2 = el.transform.left + el.transform.width;
               const ey2 = el.transform.top + el.transform.height;
               const bx2 = latestBox!.left + latestBox!.width;
@@ -564,9 +598,9 @@ export const PdfCanvasView: React.FC = () => {
       selectionService.selectElements(activeIds);
     }
 
-    if (clickedEl.locked) return;
+    if (isLockedByLayer(clickedEl)) return;
 
-    const movingEls = elements.filter((item) => activeIds.includes(item.id) && !item.locked);
+    const movingEls = elements.filter((item) => activeIds.includes(item.id) && !isLockedByLayer(item));
     if (movingEls.length === 0) return;
     const movingIdSet = new Set(movingEls.map((m) => m.id));
     const startMap = new Map(movingEls.map((m) => [m.id, { ...m.transform }]));
@@ -625,7 +659,7 @@ export const PdfCanvasView: React.FC = () => {
   const startResizeElement = (e: React.PointerEvent, el: IPdfPageElement, dir: ResizeHandle) => {
     e.stopPropagation();
     e.preventDefault();
-    if (el.locked) return;
+    if (isLockedByLayer(el)) return;
 
     const orig = { ...el.transform };
     const startX = e.clientX;
@@ -682,7 +716,7 @@ export const PdfCanvasView: React.FC = () => {
   const startRotateElement = (e: React.PointerEvent, el: IPdfPageElement) => {
     e.stopPropagation();
     e.preventDefault();
-    if (el.locked || !pageSurfaceRef.current) return;
+    if (isLockedByLayer(el) || !pageSurfaceRef.current) return;
 
     const surfaceRect = pageSurfaceRef.current.getBoundingClientRect();
     const centerX = surfaceRect.left + (el.transform.left + el.transform.width / 2) * zoom;
@@ -993,7 +1027,8 @@ export const PdfCanvasView: React.FC = () => {
                 )}
 
                 {elements.map((el) => {
-                  if (el.hidden) return null;
+                  if (isHiddenByLayer(el)) return null;
+                  const elLocked = isLockedByLayer(el);
                   const tr = draftTransforms[el.id] ?? el.transform;
                   const isSelected = selState.selectedElementIds.includes(el.id);
                   const isEditing = selState.editingElementId === el.id;
@@ -1001,7 +1036,7 @@ export const PdfCanvasView: React.FC = () => {
                   return (
                     <div
                       key={el.id}
-                      className={`univer-pdf-element ${isSelected ? 'is-selected' : ''} ${el.locked ? 'is-locked' : ''}`}
+                      className={`univer-pdf-element ${isSelected ? 'is-selected' : ''} ${elLocked ? 'is-locked' : ''}`}
                       style={{
                         left: tr.left * zoom,
                         top: tr.top * zoom,
@@ -1018,7 +1053,7 @@ export const PdfCanvasView: React.FC = () => {
                       onPointerDown={(e) => startMoveElements(e, el)}
                       onDoubleClick={(e) => {
                         e.stopPropagation();
-                        if ((el.type === PdfElementType.TEXT || el.type === PdfElementType.LIST) && !el.locked) {
+                        if ((el.type === PdfElementType.TEXT || el.type === PdfElementType.LIST) && !elLocked) {
                           selectionService.selectElements([el.id], el.id);
                         } else {
                           selectionService.selectElements([el.id]);
@@ -1077,7 +1112,7 @@ export const PdfCanvasView: React.FC = () => {
                       )}
 
                       {/* 360° Rotation Handle */}
-                      {isSelected && selState.selectedElementIds.length === 1 && !isEditing && !el.locked && (
+                      {isSelected && selState.selectedElementIds.length === 1 && !isEditing && !elLocked && (
                         <div
                           className="univer-pdf-rotate-handle"
                           title={`拖拽旋转角度 (${tr.angle ?? 0}°，按住 Shift 15° 吸附)`}
@@ -1118,28 +1153,61 @@ export const PdfCanvasView: React.FC = () => {
                         />
                       )}
 
-                      {el.type === PdfElementType.IMAGE && (
-                        <div
-                          className="univer-pdf-image-box"
-                          style={{
-                            border: el.borderWidth ? `${el.borderWidth * zoom}px solid ${el.borderColor || '#E3E5EA'}` : undefined,
-                            borderRadius: (el.borderRadius ?? 0) * zoom,
-                          }}
-                        >
-                          {el.src ? (
-                            <img
-                              src={el.src}
-                              alt={el.name || 'image'}
-                              draggable={false}
-                              style={{ width: '100%', height: '100%', objectFit: el.fit || 'contain' }}
-                            />
-                          ) : (
-                            <div className="univer-pdf-placeholder">
-                              <span>双击在右侧上传图片</span>
-                            </div>
-                          )}
-                        </div>
-                      )}
+                      {el.type === PdfElementType.IMAGE && (() => {
+                        const resolvedSrc =
+                          el.src ||
+                          (el.resourceId && currentSnapshot.resourceBindings?.[el.resourceId]?.dataUri) ||
+                          '';
+                        const crop = el.crop ? normalizeImageCrop(el.crop) : null;
+                        const hasCrop = Boolean(
+                          crop && (crop.left > 0 || crop.top > 0 || crop.right > 0 || crop.bottom > 0)
+                        );
+                        const visW = crop ? Math.max(0.05, 1 - crop.left - crop.right) : 1;
+                        const visH = crop ? Math.max(0.05, 1 - crop.top - crop.bottom) : 1;
+                        return (
+                          <div
+                            className="univer-pdf-image-box"
+                            style={{
+                              position: 'relative',
+                              overflow: 'hidden',
+                              border: el.borderWidth
+                                ? `${el.borderWidth * zoom}px solid ${el.borderColor || '#E3E5EA'}`
+                                : undefined,
+                              borderRadius: (el.borderRadius ?? 0) * zoom,
+                            }}
+                          >
+                            {resolvedSrc ? (
+                              <img
+                                src={resolvedSrc}
+                                alt={el.altText || el.name || 'image'}
+                                draggable={false}
+                                style={
+                                  hasCrop && crop
+                                    ? {
+                                        position: 'absolute',
+                                        left: `${-(crop.left / visW) * 100}%`,
+                                        top: `${-(crop.top / visH) * 100}%`,
+                                        width: `${(1 / visW) * 100}%`,
+                                        height: `${(1 / visH) * 100}%`,
+                                        maxWidth: 'none',
+                                        maxHeight: 'none',
+                                        objectFit: 'fill',
+                                      }
+                                    : {
+                                        width: '100%',
+                                        height: '100%',
+                                        objectFit: el.fit || 'contain',
+                                      }
+                                }
+                              />
+                            ) : (
+                              <div className="univer-pdf-placeholder">
+                                <span>双击在右侧上传图片</span>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {el.type === PdfElementType.QRCODE && (
                         <QrPreview content={el.content} fg={el.foregroundColor} bg={el.backgroundColor} />
@@ -1200,6 +1268,10 @@ export const PdfCanvasView: React.FC = () => {
                         />
                       )}
 
+                      {el.type === PdfElementType.SIGNATURE && (
+                        <SignatureElementView element={el} zoom={zoom} />
+                      )}
+
                       {el.type === PdfElementType.TABLE && (
                         <TableElementView element={el} pageHeight={pageSize.height} zoom={zoom} />
                       )}
@@ -1215,7 +1287,7 @@ export const PdfCanvasView: React.FC = () => {
                       {/* Univer Transformer 8-direction Resize Handles */}
                       {isSelected &&
                         !isEditing &&
-                        !el.locked &&
+                        !elLocked &&
                         HANDLE_LIST.map((h) => (
                           <div
                             key={h.dir}
@@ -2304,3 +2376,28 @@ const RedactionElementView: React.FC<{ element: IPdfRedactionElement; zoom: numb
     </div>
   );
 };
+
+const SignatureElementView: React.FC<{ element: IPdfSignatureElement; zoom: number }> = ({ element, zoom }) => (
+  <div
+    style={{
+      width: '100%',
+      height: '100%',
+      boxSizing: 'border-box',
+      background: '#F9FAFB',
+      border: `${Math.max(1, 1 * zoom)}px ${element.signerName ? 'solid' : 'dashed'} #7D8698`,
+      borderRadius: 3 * zoom,
+      padding: `${3 * zoom}px ${6 * zoom}px`,
+      display: 'flex',
+      flexDirection: 'column',
+      justifyContent: 'space-between',
+      color: element.signerName ? '#1B1C1F' : '#4E5565',
+      fontSize: Math.max(8, 9.5 * zoom),
+      overflow: 'hidden',
+    }}
+  >
+    <span style={{ fontWeight: element.signerName ? 600 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+      {element.signerName ? `Signed: ${element.signerName}` : (element.label || 'Signature')}
+    </span>
+    <div style={{ width: '100%', borderBottom: `${Math.max(1, 0.8 * zoom)}px solid #7D8698` }} />
+  </div>
+);
