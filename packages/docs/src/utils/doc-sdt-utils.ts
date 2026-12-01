@@ -31,6 +31,7 @@ import {
   type DocWorkMode,
   type IDocBookmark,
   type IDocCalloutBlock,
+  type IDocCascaderNode,
   type IDocCatalogItem,
   type IDocDocumentStats,
   type IDocFieldDiffItem,
@@ -51,6 +52,7 @@ import {
   YUDAO_DOCS_TEMPLATE_RESOURCE,
 } from '../types/doc-sdt';
 import { buildQrOrBarcodeDataUri } from './doc-medical-and-blocks';
+import { evaluateDocCascadeRules } from './doc-cascade-and-particles';
 import {
   expandRepeatingSectionTemplate,
   recalculateInlineFormulasInPlace,
@@ -136,7 +138,18 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
     Boolean(metadata.docFields && Object.keys(metadata.docFields).length > 0) ||
     Boolean(metadata.captions?.length) ||
     Boolean(metadata.citationSources?.length) ||
-    Boolean(metadata.buildingBlocks?.length);
+    Boolean(metadata.buildingBlocks?.length) ||
+    Boolean(metadata.docAreas?.length) ||
+    Boolean(metadata.mainBadge) ||
+    Boolean(metadata.labelBadges && Object.keys(metadata.labelBadges).length > 0) ||
+    Boolean(metadata.cascadeRules?.length) ||
+    Boolean(metadata.cascadeBaselines && Object.keys(metadata.cascadeBaselines).length > 0) ||
+    Boolean(metadata.cascadeHeadingBaselines && Object.keys(metadata.cascadeHeadingBaselines).length > 0) ||
+    Boolean(metadata.styledSeparators && Object.keys(metadata.styledSeparators).length > 0) ||
+    Boolean(metadata.embedBlocks && Object.keys(metadata.embedBlocks).length > 0) ||
+    Boolean(metadata.macros && Object.keys(metadata.macros).length > 0) ||
+    Boolean(metadata.graffitiStrokes?.length) ||
+    Boolean(metadata.sdtExtendedSpecs && Object.keys(metadata.sdtExtendedSpecs).length > 0);
 
   if (hasContent) {
     resources.push({
@@ -244,7 +257,7 @@ export function computeSdtVisualStyle(
     ? '#7d8698'
     : isReadOnly
       ? '#4e5565'
-      : kind === 'checkbox' || kind === 'radio' || kind === 'dropDownList'
+      : kind === 'checkbox' || kind === 'radio' || kind === 'dropDownList' || kind === 'cascader'
         ? '#2c53f1'
         : '#1b1c1f';
   const bl = 0;
@@ -273,10 +286,154 @@ export function computeSdtVisualStyle(
   };
 }
 
+export const DEFAULT_CASCADER_OPTIONS: IDocCascaderNode[] = [
+  {
+    label: '广东省',
+    value: 'gd',
+    children: [
+      {
+        label: '深圳市',
+        value: 'sz',
+        children: [
+          { label: '南山区', value: 'ns' },
+          { label: '福田区', value: 'ft' },
+        ],
+      },
+      {
+        label: '广州市',
+        value: 'gz',
+        children: [
+          { label: '天河区', value: 'th' },
+          { label: '越秀区', value: 'yx' },
+        ],
+      },
+    ],
+  },
+  {
+    label: '北京市',
+    value: 'bj',
+    children: [
+      {
+        label: '市辖区',
+        value: 'bj_city',
+        children: [
+          { label: '海淀区', value: 'hd' },
+          { label: '朝阳区', value: 'cy' },
+        ],
+      },
+    ],
+  },
+];
+
+export function flattenCascaderLeafItems(
+  options: IDocCascaderNode[] | undefined,
+  separator = ' / '
+): Array<{ displayText: string; value: string }> {
+  const tree = options && options.length > 0 ? options : DEFAULT_CASCADER_OPTIONS;
+  const out: Array<{ displayText: string; value: string }> = [];
+  const walk = (nodes: IDocCascaderNode[], labels: string[], values: string[]) => {
+    for (const node of nodes) {
+      const nextLabels = [...labels, node.label || node.value];
+      const nextValues = [...values, node.value || node.label];
+      if (node.children && node.children.length > 0) {
+        walk(node.children, nextLabels, nextValues);
+      } else {
+        out.push({
+          displayText: nextLabels.join(separator),
+          value: nextValues.join(separator),
+        });
+      }
+    }
+  };
+  walk(tree, [], []);
+  return out;
+}
+
+export function resolveCascaderPath(
+  options: IDocCascaderNode[] | undefined,
+  rawInput: string,
+  separator = ' / '
+): { labels: string[]; values: string[]; displayText: string; valueText: string } {
+  const tree = options && options.length > 0 ? options : DEFAULT_CASCADER_OPTIONS;
+  const segs = rawInput
+    .split(/\s*\/\s*|\s*>\s*|[,，]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segs.length === 0) {
+    return { labels: [], values: [], displayText: '', valueText: '' };
+  }
+
+  // Single-token leaf/node lookup fallback
+  if (segs.length === 1) {
+    const topHit = tree.find((n) => n.value === segs[0] || n.label === segs[0]);
+    if (!topHit) {
+      const dfs = (
+        nodes: IDocCascaderNode[],
+        labels: string[],
+        values: string[]
+      ): { labels: string[]; values: string[] } | null => {
+        for (const nd of nodes) {
+          const nl = [...labels, nd.label || nd.value];
+          const nv = [...values, nd.value || nd.label];
+          if (nd.value === segs[0] || nd.label === segs[0]) {
+            return { labels: nl, values: nv };
+          }
+          if (nd.children?.length) {
+            const sub = dfs(nd.children, nl, nv);
+            if (sub) return sub;
+          }
+        }
+        return null;
+      };
+      const found = dfs(tree, [], []);
+      if (found) {
+        return {
+          labels: found.labels,
+          values: found.values,
+          displayText: found.labels.join(separator),
+          valueText: found.values.join(separator),
+        };
+      }
+    }
+  }
+
+  const labels: string[] = [];
+  const values: string[] = [];
+  let curNodes: IDocCascaderNode[] = tree;
+  for (const seg of segs) {
+    const hit = curNodes.find((n) => n.value === seg || n.label === seg);
+    if (hit) {
+      labels.push(hit.label || hit.value);
+      values.push(hit.value || hit.label);
+      curNodes = hit.children ?? [];
+    } else {
+      labels.push(seg);
+      values.push(seg);
+      curNodes = [];
+    }
+  }
+
+  return {
+    labels,
+    values,
+    displayText: labels.join(separator),
+    valueText: values.join(separator),
+  };
+}
+
 export function formatSdtDisplayText(
   spec: Pick<
     IDocSdtControlSpec,
-    'kind' | 'alias' | 'placeholder' | 'dateFormat' | 'listItems' | 'visualChrome' | 'prefix' | 'postfix'
+    | 'kind'
+    | 'alias'
+    | 'placeholder'
+    | 'dateFormat'
+    | 'listItems'
+    | 'cascaderOptions'
+    | 'cascaderSeparator'
+    | 'visualChrome'
+    | 'prefix'
+    | 'postfix'
   >,
   rawValue?: string | boolean
 ): { text: string; showingPlaceholder: boolean; normalizedValue: string | boolean } {
@@ -318,6 +475,23 @@ export function formatSdtDisplayText(
 
   const rawTrimmed = rawValue == null || typeof rawValue === 'boolean' ? '' : String(rawValue).trim();
   const strVal = rawTrimmed ? stripSdtAffixes(rawTrimmed, spec).trim() : '';
+
+  if (spec.kind === 'cascader') {
+    const sep = spec.cascaderSeparator ?? ' / ';
+    if (!strVal) {
+      return {
+        text: spec.placeholder || `▾ 请选择${alias}`,
+        showingPlaceholder: true,
+        normalizedValue: '',
+      };
+    }
+    const resolvedPath = resolveCascaderPath(spec.cascaderOptions, strVal, sep);
+    return {
+      text: wrapWithAffixes(resolvedPath.displayText),
+      showingPlaceholder: false,
+      normalizedValue: resolvedPath.valueText,
+    };
+  }
 
   if (spec.kind === 'multiSelect') {
     if (!strVal) {
@@ -435,7 +609,11 @@ export function buildSdtPropertiesFromSpec(
   const bindingPath = spec.bindingPath?.trim() || undefined;
 
   const props: ISdtRangeProperties & Record<string, unknown> = {
-    kind: (['radio', 'multiSelect', 'number', 'dateRange', 'repeatingSection'].includes(kind) ? 'text' : kind) as ISdtRangeProperties['kind'],
+    kind: (['radio', 'multiSelect', 'cascader', 'number', 'dateRange', 'repeatingSection'].includes(kind)
+      ? kind === 'cascader'
+        ? 'dropDownList'
+        : 'text'
+      : kind) as ISdtRangeProperties['kind'],
     yudaoKind: kind,
     placement: 'inline',
     alias,
@@ -446,6 +624,10 @@ export function buildSdtPropertiesFromSpec(
     required: Boolean(spec.required),
     bindingPath,
     sdtValue: normalizedValue,
+    ...(spec.conceptId ? { conceptId: spec.conceptId } : {}),
+    ...(spec.deletable !== undefined ? { deletable: spec.deletable } : {}),
+    ...(spec.cascaderOptions?.length ? { cascaderOptions: Tools.deepClone(spec.cascaderOptions) } : {}),
+    ...(spec.cascaderSeparator !== undefined ? { cascaderSeparator: spec.cascaderSeparator } : {}),
     ...(spec.highlightRules?.length ? { highlightRules: Tools.deepClone(spec.highlightRules) } : {}),
     ...(spec.visibleIf ? { visibleIf: spec.visibleIf } : {}),
     ...(spec.computedExpr ? { computedExpr: spec.computedExpr } : {}),
@@ -478,6 +660,13 @@ export function buildSdtPropertiesFromSpec(
       fullDate: typeof normalizedValue === 'string' && normalizedValue ? normalizedValue : undefined,
       format: spec.dateFormat || 'YYYY-MM-DD',
     };
+  } else if (kind === 'cascader') {
+    const resolvedOpts =
+      spec.cascaderOptions && spec.cascaderOptions.length > 0
+        ? spec.cascaderOptions
+        : DEFAULT_CASCADER_OPTIONS;
+    props.cascaderOptions = Tools.deepClone(resolvedOpts);
+    props.listItems = flattenCascaderLeafItems(resolvedOpts, spec.cascaderSeparator ?? ' / ');
   } else if (kind === 'dropDownList' || kind === 'comboBox' || kind === 'radio' || kind === 'multiSelect') {
     props.listItems =
       spec.listItems && spec.listItems.length > 0
@@ -534,6 +723,18 @@ export function parseSdtRangeToResolved(
       const hit = m ? (props.listItems ?? []).find((it) => it.displayText === m[1] || it.value === m[1]) : undefined;
       value = hit?.value ?? (m?.[1] || '');
     }
+  } else if (kind === 'cascader') {
+    if (typeof props.sdtValue === 'string' && props.sdtValue) {
+      value = props.sdtValue;
+    } else {
+      const sep = typeof props.cascaderSeparator === 'string' ? props.cascaderSeparator : ' / ';
+      const resolvedPath = resolveCascaderPath(
+        Array.isArray(props.cascaderOptions) ? (props.cascaderOptions as IDocCascaderNode[]) : undefined,
+        coreDisplayText,
+        sep
+      );
+      value = resolvedPath.valueText || coreDisplayText;
+    }
   } else if (kind === 'multiSelect') {
     if (typeof props.sdtValue === 'string' && props.sdtValue) {
       value = props.sdtValue;
@@ -570,6 +771,14 @@ export function parseSdtRangeToResolved(
     kind,
     alias,
     tag,
+    ...(typeof props.conceptId === 'string' && props.conceptId ? { conceptId: props.conceptId } : {}),
+    ...(typeof props.deletable === 'boolean' ? { deletable: props.deletable } : {}),
+    ...(Array.isArray(props.cascaderOptions)
+      ? { cascaderOptions: Tools.deepClone(props.cascaderOptions as IDocCascaderNode[]) }
+      : {}),
+    ...(typeof props.cascaderSeparator === 'string'
+      ? { cascaderSeparator: props.cascaderSeparator }
+      : {}),
     placeholder: props.placeholder,
     bindingPath,
     required: Boolean(props.required),
@@ -691,8 +900,12 @@ export function extractDocFormValues(snapshot: IDocumentData | null | undefined)
 }
 
 export function validateDocForm(snapshot: IDocumentData | null | undefined): IDocFormValidationResult {
-  const controls = listDocSdtControls(snapshot);
-  const values = extractDocFormValues(snapshot);
+  const effectiveSnap =
+    snapshot && snapshot.body && readDocTemplateMetadataFromSnapshot(snapshot).cascadeRules?.length
+      ? evaluateDocCascadeRules(snapshot).snapshot
+      : snapshot;
+  const controls = listDocSdtControls(effectiveSnap);
+  const values = extractDocFormValues(effectiveSnap);
   const issues: IDocFormValidationIssue[] = [];
   const riskAlerts: IDocRiskAlertItem[] = [];
 
@@ -950,6 +1163,8 @@ export function insertSdtControlIntoBody(
       placeholder: spec.placeholder,
       dateFormat: spec.dateFormat,
       listItems: spec.listItems,
+      cascaderOptions: spec.cascaderOptions,
+      cascaderSeparator: spec.cascaderSeparator,
       visualChrome: spec.visualChrome,
       prefix: spec.prefix,
       postfix: spec.postfix,
@@ -1699,7 +1914,13 @@ export function fillDatasetIntoDocSnapshot(
     }
   }
 
-  // 5. Evaluate reactive SDT `computedExpr` controls, inline data formulas (`IDocInlineFormula`), & Word in-table formulas (`=SUM(ABOVE)`, `=C2*D2`, `=CNMONEY(...)`)
+  // 5. Evaluate declarative cascade rules (`IDocCascadeRule`), reactive SDT `computedExpr` controls, inline data formulas (`IDocInlineFormula`), & Word in-table formulas (`=SUM(ABOVE)`, `=C2*D2`, `=CNMONEY(...)`)
+  const cascadeOutcome = evaluateDocCascadeRules(nextSnapshot, data);
+  if (cascadeOutcome.changed) {
+    nextSnapshot.body = cascadeOutcome.snapshot.body;
+    nextSnapshot.tableSource = cascadeOutcome.snapshot.tableSource;
+    nextSnapshot.resources = cascadeOutcome.snapshot.resources;
+  }
   evaluateComputedSdtControlsInPlace(nextSnapshot, data);
   recalculateInlineFormulasInPlace(nextSnapshot, data);
   evaluateDocTableFormulasInPlace(nextSnapshot);
@@ -1962,6 +2183,8 @@ export function buildStructuredDocData(params: {
             placeholder: spec.placeholder,
             dateFormat: spec.dateFormat,
             listItems: spec.listItems,
+            cascaderOptions: spec.cascaderOptions,
+            cascaderSeparator: spec.cascaderSeparator,
             visualChrome: spec.visualChrome,
             prefix: spec.prefix,
             postfix: spec.postfix,
@@ -2237,7 +2460,7 @@ export function buildStructuredDocData(params: {
 }
 
 /**
- * Extracts clickable H1~H6 document outline catalog (`canvas-editor` `getCatalog()` parity).
+ * Extracts clickable H1~H6 document outline catalog (`getCatalog()`).
  * Recognizes Univer `NamedStyleType` headings, styled title paragraphs, and Chinese contract headings (`一、`, `第一条`, `1.1`).
  */
 export function extractDocCatalog(snapshot: Partial<IDocumentData> | null | undefined): IDocCatalogItem[] {
@@ -3116,7 +3339,7 @@ export function evaluateSafeDocExpression(
   return String(Number(rounded4.toFixed(4)));
 }
 
-function buildLiveDocFormContext(
+export function buildLiveDocFormContext(
   snapshot: IDocumentData,
   extraData?: Record<string, unknown>
 ): Record<string, unknown> {
@@ -3264,12 +3487,16 @@ export function evaluateComputedSdtControls(
   return cloned;
 }
 
-function toControlSpecSnapshot(ctrl: IDocResolvedSdtControl): IDocSdtControlSpec {
+export function toControlSpecSnapshot(ctrl: IDocResolvedSdtControl): IDocSdtControlSpec {
   return {
     id: ctrl.id,
     kind: ctrl.kind,
     alias: ctrl.alias,
     tag: ctrl.tag,
+    ...(ctrl.conceptId ? { conceptId: ctrl.conceptId } : {}),
+    ...(ctrl.deletable !== undefined ? { deletable: ctrl.deletable } : {}),
+    ...(ctrl.cascaderOptions?.length ? { cascaderOptions: Tools.deepClone(ctrl.cascaderOptions) } : {}),
+    ...(ctrl.cascaderSeparator !== undefined ? { cascaderSeparator: ctrl.cascaderSeparator } : {}),
     placeholder: ctrl.placeholder,
     bindingPath: ctrl.bindingPath,
     required: ctrl.required,
@@ -3462,7 +3689,7 @@ export function evaluateLiveVisibilityClauses(
 }
 
 /**
- * Computes real-time document statistics & SDT form completion metrics (`canvas-editor` word count & form progress parity).
+ * Computes real-time document statistics & SDT form completion metrics.
  * Note: `completionRate` is a normalized ratio in `[0, 1]` (`1` when `sdtRequiredCount === 0`).
  */
 export function getDocumentStats(snapshot: Partial<IDocumentData> | null | undefined): IDocDocumentStats {

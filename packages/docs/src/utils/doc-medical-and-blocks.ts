@@ -54,7 +54,7 @@ export interface IMedicalFormulaLayoutResult {
 
 /**
  * Computes vector SVG markup, base64 data URI, intrinsic point dimensions, and plain-text summary
- * for medical specialty & scientific formula blocks (`canvas-editor` EMR & scientific parity).
+ * for medical specialty & scientific formula blocks.
  */
 export function layoutMedicalFormulaWidget(spec: IDocMedicalFormulaSpec): IMedicalFormulaLayoutResult {
   const stroke = spec.color || '#0f172a';

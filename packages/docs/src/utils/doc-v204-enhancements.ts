@@ -731,7 +731,14 @@ export function attachDrawingMetaRangeOnBody(
   body: IDocumentBody,
   blockId: string,
   insertOffset: number,
-  blockKind: 'latexFormula' | 'docChart' | 'docShape' | 'smartArt',
+  blockKind:
+    | 'latexFormula'
+    | 'docChart'
+    | 'docShape'
+    | 'smartArt'
+    | 'labelBadge'
+    | 'styledSeparator'
+    | 'embedBlock',
   spec: unknown
 ): void {
   if (!body.customRanges) body.customRanges = [];
@@ -2151,6 +2158,26 @@ export function reconcileTemplateMetadataWithLiveSnapshot(
           size: { width: rendered.widthPt, height: rendered.heightPt },
         };
       }
+    } else if (props.yudaoBlockKind === 'labelBadge' && props.spec) {
+      if (!nextMeta.labelBadges) nextMeta.labelBadges = {};
+      nextMeta.labelBadges[blockId] = Tools.deepClone(props.spec);
+    } else if (props.yudaoBlockKind === 'styledSeparator' && props.spec) {
+      if (!nextMeta.styledSeparators) nextMeta.styledSeparators = {};
+      nextMeta.styledSeparators[blockId] = Tools.deepClone(props.spec);
+    } else if (props.yudaoBlockKind === 'embedBlock' && props.spec) {
+      if (!nextMeta.embedBlocks) nextMeta.embedBlocks = {};
+      nextMeta.embedBlocks[blockId] = Tools.deepClone(props.spec);
+    }
+  }
+
+  if (nextMeta.labelBadges) {
+    for (const k of Object.keys(nextMeta.labelBadges)) {
+      if (!liveBlockIds.has(k)) delete nextMeta.labelBadges[k];
+    }
+  }
+  if (nextMeta.embedBlocks) {
+    for (const k of Object.keys(nextMeta.embedBlocks)) {
+      if (!liveBlockIds.has(k)) delete nextMeta.embedBlocks[k];
     }
   }
 
