@@ -24,8 +24,34 @@ import { resolveSheetDrillLink } from './sheet-query-and-analytics';
 //    `PAGEMAX`, `PAGEMIN`, `PAGENUM`, `PAGETOTAL`, `PAGEROWS`)
 // ============================================================================
 
-const PAGE_FUNC_DETECT_REGEX =
-  /\b(?:PAGESUM|PAGEAVG|PAGECOUNT|PAGEMAX|PAGEMIN|PAGENUM|PAGETOTAL|PAGEROWS)\s*\(/i;
+const PAGE_FUNC_NAMES_PATTERN =
+  'PAGESUM|PAGEAVG|PAGECOUNT|PAGEMAX|PAGEMIN|PAGENUM|PAGETOTAL|PAGEROWS|PSUM|PAVG|PCOUNT|PMAX|PMIN|PAGES|PAGE|PROWS';
+
+const PAGE_FUNC_DETECT_REGEX = new RegExp(`\\b(?:${PAGE_FUNC_NAMES_PATTERN})\\s*\\(`, 'i');
+
+function canonicalizePageFuncName(rawName: string): string {
+  const upper = rawName.trim().toUpperCase();
+  switch (upper) {
+    case 'PSUM':
+      return 'PAGESUM';
+    case 'PAVG':
+      return 'PAGEAVG';
+    case 'PCOUNT':
+      return 'PAGECOUNT';
+    case 'PMAX':
+      return 'PAGEMAX';
+    case 'PMIN':
+      return 'PAGEMIN';
+    case 'PAGE':
+      return 'PAGENUM';
+    case 'PAGES':
+      return 'PAGETOTAL';
+    case 'PROWS':
+      return 'PAGEROWS';
+    default:
+      return upper;
+  }
+}
 
 export function hasPageScopedExpression(rawFormulaOrText: unknown): boolean {
   if (typeof rawFormulaOrText !== 'string') return false;
@@ -180,8 +206,13 @@ function evalSafeArithLocal(expr: string): number | null {
   return pos === src.length && Number.isFinite(out) ? out : null;
 }
 
+function isCellSubtotalRow(cell: Nullable<ICellData>): boolean {
+  const custom = cell?.custom as Record<string, unknown> | undefined;
+  return custom?._yudaoSubtotalRow === true || custom?.yudaoSubtotalRow === true;
+}
+
 function computePageFunctionScalar(
-  fnUpper: string,
+  rawFnName: string,
   argRaw: string,
   sheet: Partial<IWorksheetData>,
   bodyRows: number[],
@@ -189,6 +220,7 @@ function computePageFunctionScalar(
   pageNumber: number,
   totalPages: number
 ): number {
+  const fnUpper = canonicalizePageFuncName(rawFnName);
   if (fnUpper === 'PAGENUM') return pageNumber;
   if (fnUpper === 'PAGETOTAL') return totalPages;
   if (fnUpper === 'PAGEROWS') return bodyRows.length;
@@ -206,7 +238,7 @@ function computePageFunctionScalar(
     let count = 0;
     for (const r of bodyRows) {
       const cell = cells[r]?.[colIdx];
-      if ((cell?.custom as Record<string, unknown> | undefined)?.yudaoSubtotalRow === true) {
+      if (isCellSubtotalRow(cell)) {
         continue;
       }
       const v = cell?.v;
@@ -220,7 +252,7 @@ function computePageFunctionScalar(
   const nums: number[] = [];
   for (const r of bodyRows) {
     const cell = cells[r]?.[colIdx];
-    if ((cell?.custom as Record<string, unknown> | undefined)?.yudaoSubtotalRow === true) {
+    if (isCellSubtotalRow(cell)) {
       continue;
     }
     const meta = getCellYudaoMeta(cell);
@@ -250,6 +282,9 @@ function computePageFunctionScalar(
   return 0;
 }
 
+const SINGLE_PAGE_CALL_REGEX = new RegExp(`^(${PAGE_FUNC_NAMES_PATTERN})\\(\\s*([^()]*)\\s*\\)$`, 'i');
+const INLINE_PAGE_CALL_REGEX = new RegExp(`\\b(${PAGE_FUNC_NAMES_PATTERN})\\(\\s*([^()]*)\\s*\\)`, 'gi');
+
 function evaluatePageFormulaOnCell(
   formulaRaw: string,
   sheet: Partial<IWorksheetData>,
@@ -261,13 +296,11 @@ function evaluatePageFormulaOnCell(
   const expr = formulaRaw.replace(/^=\s*/, '').trim();
   if (!hasPageScopedExpression(expr)) return null;
 
-  // Direct single page function call e.g. `=PAGESUM(C)`, `=PAGENUM()`
-  const singleCall = expr.match(
-    /^(PAGESUM|PAGEAVG|PAGECOUNT|PAGEMAX|PAGEMIN|PAGENUM|PAGETOTAL|PAGEROWS)\(\s*([^()]*)\s*\)$/i
-  );
+  // Direct single page function call e.g. `=PAGESUM(C)`, `=PSUM(C)`, `=PAGE()`
+  const singleCall = expr.match(SINGLE_PAGE_CALL_REGEX);
   if (singleCall) {
     const val = computePageFunctionScalar(
-      singleCall[1].toUpperCase(),
+      singleCall[1],
       singleCall[2],
       sheet,
       bodyRows,
@@ -280,11 +313,11 @@ function evaluatePageFormulaOnCell(
 
   // Replace inline page-scoped calls inside compound string `&` or arithmetic/ROUND formulas
   const replaced = expr.replace(
-    /\b(PAGESUM|PAGEAVG|PAGECOUNT|PAGEMAX|PAGEMIN|PAGENUM|PAGETOTAL|PAGEROWS)\(\s*([^()]*)\s*\)/gi,
+    INLINE_PAGE_CALL_REGEX,
     (_m, fnName, argStr) =>
       String(
         computePageFunctionScalar(
-          String(fnName).toUpperCase(),
+          String(fnName),
           String(argStr),
           sheet,
           bodyRows,
@@ -821,9 +854,13 @@ export function formatReportNumber(value: unknown, pattern = '#,##0.00'): string
 
 const CHN_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
 const CHN_SMALL_UNITS = ['', '十', '百', '千'];
+const CHN_UPPER_DIGITS = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖'];
+const CHN_UPPER_SMALL_UNITS = ['', '拾', '佰', '仟'];
 const CHN_SECTION_UNITS = ['', '万', '亿', '兆'];
 
-function convertFourDigitSectionToChn(section: number): string {
+function convertFourDigitSectionToChn(section: number, useUpper = false): string {
+  const digits = useUpper ? CHN_UPPER_DIGITS : CHN_DIGITS;
+  const units = useUpper ? CHN_UPPER_SMALL_UNITS : CHN_SMALL_UNITS;
   let out = '';
   let zeroPending = false;
   for (let pos = 3; pos >= 0; pos--) {
@@ -836,21 +873,28 @@ function convertFourDigitSectionToChn(section: number): string {
         out += '零';
         zeroPending = false;
       }
-      out += CHN_DIGITS[digit] + CHN_SMALL_UNITS[pos];
+      out += digits[digit] + units[pos];
     }
   }
   return out;
 }
 
 /**
- * `=CHN(num)` — converts numbers to ordinary lowercase Chinese numerals
- * (e.g. `123` -> `'一百二十三'`, `1005` -> `'一千零五'`, distinct from financial `=CNMONEY`).
+ * `=CHN(num, [upper])` — converts numbers to Chinese numerals (`upper = false` -> `'一百二十三'`,
+ * `upper = true` -> `'壹佰贰拾叁'`, distinct from currency-suffixed `=CNMONEY` / `=RMB`).
  */
-export function formatChineseNumeral(numInput: unknown): string {
+export function formatChineseNumeral(numInput: unknown, upper?: unknown): string {
   if (numInput === undefined || numInput === null || String(numInput).trim() === '') return '';
   const num = Number(numInput);
   if (!Number.isFinite(num)) return String(numInput);
   if (num === 0) return '零';
+
+  const useUpper =
+    upper === true ||
+    upper === 1 ||
+    upper === '1' ||
+    (typeof upper === 'string' && /^(true|upper|uppercase|大写)$/i.test(unquoteArg(upper)));
+  const digits = useUpper ? CHN_UPPER_DIGITS : CHN_DIGITS;
 
   const isNeg = num < 0;
   const absStr = String(Math.abs(num));
@@ -876,11 +920,10 @@ export function formatChineseNumeral(numInput: unknown): string {
       if (needZeroAcrossSection || (intChn !== '' && sec < 1000)) {
         intChn += '零';
       }
-      intChn += convertFourDigitSectionToChn(sec) + CHN_SECTION_UNITS[i];
+      intChn += convertFourDigitSectionToChn(sec, useUpper) + CHN_SECTION_UNITS[i];
       needZeroAcrossSection = false;
     }
-    // Standard spoken/written rule: leading `一十` at the start of 10..19 (or `一十万`) simplifies to `十`
-    if (intChn.startsWith('一十')) {
+    if (!useUpper && intChn.startsWith('一十')) {
       intChn = intChn.slice(1);
     }
   }
@@ -889,7 +932,7 @@ export function formatChineseNumeral(numInput: unknown): string {
   if (fracStr) {
     fracChn = `点${fracStr
       .split('')
-      .map((d) => CHN_DIGITS[Number(d)] ?? '')
+      .map((d) => digits[Number(d)] ?? '')
       .join('')}`;
   }
 
@@ -945,17 +988,68 @@ export function orderReportList(listInput: unknown, dir: unknown = 'asc'): unkno
   });
 }
 
+export function createReportList(...items: unknown[]): unknown[] {
+  return items;
+}
+
 /**
- * `=GET(list, index)` — retrieves element at 0-based `index` (supports negative offset from end).
+ * `=GET(list, [index], [prop])` — 1/2/3-argument collection & property accessor:
+ * - 1-arg `GET(list)`: returns 0th element of `list`
+ * - 2-arg `GET(list, indexOrProp)`: numeric `index` (0-based, negative from end) OR property path on object/first item
+ * - 3-arg `GET(list, index, prop)`: gets element at `index` and extracts nested `prop`
  */
-export function getReportListElement(listInput: unknown, indexInput: unknown): unknown {
+export function getReportListElement(
+  listInput: unknown,
+  indexInput?: unknown,
+  propInput?: unknown
+): unknown {
   const arr = normalizeReportList(listInput);
   if (arr.length === 0) return '';
-  const idx = Math.trunc(Number(indexInput ?? 0));
-  if (!Number.isFinite(idx)) return '';
-  const effectiveIdx = idx < 0 ? arr.length + idx : idx;
-  if (effectiveIdx < 0 || effectiveIdx >= arr.length) return '';
-  return arr[effectiveIdx] ?? '';
+
+  let targetElem: unknown;
+  if (indexInput === undefined || indexInput === null || String(indexInput).trim() === '') {
+    targetElem = arr[0];
+  } else {
+    const rawIdxStr = unquoteArg(String(indexInput));
+    const parsedNum = Number(rawIdxStr);
+    if (rawIdxStr !== '' && Number.isFinite(parsedNum) && Number.isInteger(parsedNum)) {
+      const effectiveIdx = parsedNum < 0 ? arr.length + parsedNum : parsedNum;
+      if (effectiveIdx < 0 || effectiveIdx >= arr.length) return '';
+      targetElem = arr[effectiveIdx];
+    } else if (propInput === undefined) {
+      // 2-arg property extraction e.g. `GET(objOrList, 'name')`
+      const firstObj = arr[0];
+      if (firstObj && typeof firstObj === 'object') {
+        const val = resolvePathInContext(firstObj as Record<string, unknown>, rawIdxStr);
+        return val === undefined || val === null ? '' : val;
+      }
+      return '';
+    } else {
+      targetElem = arr[0];
+    }
+  }
+
+  if (propInput !== undefined && propInput !== null && String(propInput).trim() !== '') {
+    const propKey = unquoteArg(String(propInput));
+    if (targetElem && typeof targetElem === 'object') {
+      const val = resolvePathInContext(targetElem as Record<string, unknown>, propKey);
+      return val === undefined || val === null ? '' : val;
+    }
+    if (typeof targetElem === 'string') {
+      try {
+        const parsed = JSON.parse(targetElem);
+        if (parsed && typeof parsed === 'object') {
+          const val = resolvePathInContext(parsed as Record<string, unknown>, propKey);
+          return val === undefined || val === null ? '' : val;
+        }
+      } catch {
+        // Ignore non-JSON string
+      }
+    }
+    return '';
+  }
+
+  return targetElem ?? '';
 }
 
 export function resolveReportParam(
@@ -1104,6 +1198,329 @@ export function computeWeekOfYear(dateVal: unknown, returnType = 2): number {
   }
   const jan1MondayDow = (jan1SundayDow + 6) % 7; // 0=Mon..6=Sun
   return Math.floor((dayOfYear0 + jan1MondayDow) / 7) + 1;
+}
+
+const CN_WEEKDAY_NAMES = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+
+export function formatChineseWeekday(dateVal?: unknown): string {
+  const parts =
+    dateVal === undefined || dateVal === null || String(dateVal).trim() === ''
+      ? parseDateParts(new Date())
+      : parseDateParts(dateVal);
+  if (!parts) return '';
+  const dow = new Date(Date.UTC(parts.year, parts.month - 1, parts.day)).getUTCDay();
+  return CN_WEEKDAY_NAMES[dow] ?? '';
+}
+
+/**
+ * Unified `=WEEK([date], [mode])`:
+ * - 0-arg `WEEK()`: returns Chinese weekday of current date (`"星期一".."星期日"`)
+ * - 2-arg `WEEK(date, "cn" | "weekday" | 0)`: returns Chinese weekday (`"星期一".."星期日"`)
+ * - 1-arg `WEEK(date)` or numeric mode (`1 | 2`): returns 1-based week of year (`1..53`)
+ */
+export function evaluateWeekExpression(dateVal?: unknown, mode?: unknown): string | number {
+  if (dateVal === undefined || dateVal === null || String(dateVal).trim() === '') {
+    return formatChineseWeekday(new Date());
+  }
+  if (mode !== undefined && mode !== null && String(mode).trim() !== '') {
+    const mStr = unquoteArg(String(mode)).toLowerCase();
+    if (mStr === 'cn' || mStr === 'zh' || mStr === 'weekday' || mStr === '0' || mode === 0 || mode === true) {
+      return formatChineseWeekday(dateVal);
+    }
+    return computeWeekOfYear(dateVal, Number(mStr) || 2);
+  }
+  return computeWeekOfYear(dateVal, 2);
+}
+
+export function formatNowStr(pattern = 'yyyy-MM-dd HH:mm:ss'): string {
+  return formatReportDate(new Date(), pattern || 'yyyy-MM-dd HH:mm:ss');
+}
+
+export function formatDateStr(
+  dateVal?: unknown,
+  pattern = 'yyyy-MM-dd',
+  offset?: unknown
+): string {
+  const baseParts =
+    dateVal === undefined || dateVal === null || String(dateVal).trim() === ''
+      ? parseDateParts(new Date())
+      : parseDateParts(dateVal);
+  if (!baseParts) return '';
+
+  const d = new Date(
+    baseParts.year,
+    baseParts.month - 1,
+    baseParts.day,
+    baseParts.hours,
+    baseParts.minutes,
+    baseParts.seconds
+  );
+
+  if (offset !== undefined && offset !== null && String(offset).trim() !== '') {
+    const offRaw = unquoteArg(String(offset));
+    const unitMatch = offRaw.match(/^([+-]?\d+)\s*([yMdHms]?)$/);
+    if (unitMatch) {
+      const delta = Number(unitMatch[1]);
+      const unit = unitMatch[2] || 'd';
+      if (unit === 'y') d.setFullYear(d.getFullYear() + delta);
+      else if (unit === 'M') d.setMonth(d.getMonth() + delta);
+      else if (unit === 'H') d.setHours(d.getHours() + delta);
+      else if (unit === 'm') d.setMinutes(d.getMinutes() + delta);
+      else if (unit === 's') d.setSeconds(d.getSeconds() + delta);
+      else d.setDate(d.getDate() + delta);
+    }
+  }
+
+  return formatReportDate(d, pattern || 'yyyy-MM-dd');
+}
+
+export function isReportDate(val: unknown): boolean {
+  if (val instanceof Date) return !Number.isNaN(val.getTime());
+  if (typeof val !== 'string') return false;
+  const s = val.trim();
+  if (!s) return false;
+  if (!/^\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?(?:[T\s]\d{1,2}:\d{1,2}(?::\d{1,2})?)?$/.test(s)) {
+    return false;
+  }
+  const parts = parseDateParts(s);
+  if (!parts) return false;
+  const check = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+  return (
+    check.getUTCFullYear() === parts.year &&
+    check.getUTCMonth() + 1 === parts.month &&
+    check.getUTCDate() === parts.day
+  );
+}
+
+export function isReportTime(val: unknown): boolean {
+  if (val instanceof Date) return !Number.isNaN(val.getTime());
+  if (typeof val !== 'string') return false;
+  const s = val.trim();
+  return /^(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(s) ||
+    /^\d{4}[-/]\d{1,2}[-/]\d{1,2}[T\s](?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(s);
+}
+
+export function isReportNumber(val: unknown): boolean {
+  if (typeof val === 'number') return Number.isFinite(val);
+  if (typeof val === 'string') {
+    const t = val.trim();
+    return t !== '' && Number.isFinite(Number(t));
+  }
+  return false;
+}
+
+export function roundSignificantDigits(val: unknown, sigDigits: unknown = 2): number {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n === 0) return 0;
+  const sig = Math.max(1, Math.min(15, Math.trunc(Number(sigDigits) || 2)));
+  return Number(n.toPrecision(sig));
+}
+
+export function truncNumber(val: unknown, digits: unknown = 0): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  const d = Math.trunc(Number(digits) || 0);
+  if (d === 0) return Math.trunc(n);
+  const factor = 10 ** d;
+  return Math.trunc(n * factor) / factor;
+}
+
+export function charFromCode(code: unknown): string {
+  const c = Math.trunc(Number(code));
+  if (!Number.isFinite(c) || c < 0 || c > 0x10ffff) return '';
+  return String.fromCodePoint(c);
+}
+
+export function buildDateString(year: unknown, month: unknown, day: unknown): string {
+  const y = Math.trunc(Number(year));
+  const m = Math.trunc(Number(month));
+  const d = Math.trunc(Number(day));
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return '';
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  return `${String(dt.getUTCFullYear()).padStart(4, '0')}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+}
+
+export function extractDateYear(val?: unknown): number {
+  const p =
+    val === undefined || val === null || String(val).trim() === ''
+      ? parseDateParts(new Date())
+      : parseDateParts(val);
+  return p ? p.year : 0;
+}
+
+export function extractDateMonth(val?: unknown): number {
+  const p =
+    val === undefined || val === null || String(val).trim() === ''
+      ? parseDateParts(new Date())
+      : parseDateParts(val);
+  return p ? p.month : 0;
+}
+
+export function extractDateDay(val?: unknown): number {
+  const p =
+    val === undefined || val === null || String(val).trim() === ''
+      ? parseDateParts(new Date())
+      : parseDateParts(val);
+  return p ? p.day : 0;
+}
+
+export function stringLength(val: unknown): number {
+  if (Array.isArray(val)) return val.length;
+  if (val === undefined || val === null) return 0;
+  return Array.from(String(val)).length;
+}
+
+export function stringIndexOf(str: unknown, search: unknown, fromIndex: unknown = 0): number {
+  const s = String(str ?? '');
+  const sub = String(search ?? '');
+  const from = Math.max(0, Math.trunc(Number(fromIndex) || 0));
+  return s.indexOf(sub, from);
+}
+
+export function stringSubstring(str: unknown, start: unknown, end?: unknown): string {
+  const s = String(str ?? '');
+  const st = Math.max(0, Math.trunc(Number(start) || 0));
+  if (end === undefined || end === null || String(end).trim() === '') {
+    return s.substring(st);
+  }
+  return s.substring(st, Math.max(st, Math.trunc(Number(end) || 0)));
+}
+
+/**
+ * Supports both 3-arg report string replacement `REPLACE(text, searchStr, newStr)`
+ * AND 4-arg Excel positional replacement `REPLACE(old_text, start_num, num_chars, new_text)`.
+ */
+export function evaluateStringReplace(args: unknown[]): string {
+  if (args.length >= 4) {
+    const oldText = String(args[0] ?? '');
+    const start1 = Math.max(1, Math.trunc(Number(args[1]) || 1));
+    const numChars = Math.max(0, Math.trunc(Number(args[2]) || 0));
+    const newText = String(args[3] ?? '');
+    return oldText.slice(0, start1 - 1) + newText + oldText.slice(start1 - 1 + numChars);
+  }
+  const src = String(args[0] ?? '');
+  const target = String(args[1] ?? '');
+  const repl = String(args[2] ?? '');
+  if (target === '') return src;
+  return src.split(target).join(repl);
+}
+
+export function stringTrim(val: unknown): string {
+  return String(val ?? '').trim();
+}
+
+export function stringUpper(val: unknown): string {
+  return String(val ?? '').toUpperCase();
+}
+
+export function stringLower(val: unknown): string {
+  return String(val ?? '').toLowerCase();
+}
+
+export function mathCeil(val: unknown, significance?: unknown): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  if (significance !== undefined && significance !== null && String(significance).trim() !== '') {
+    const sig = Number(significance);
+    if (Number.isFinite(sig) && sig !== 0) {
+      return Math.round(Math.ceil(n / sig) * sig * 1e8) / 1e8;
+    }
+  }
+  return Math.ceil(n);
+}
+
+export function mathFloor(val: unknown, significance?: unknown): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  if (significance !== undefined && significance !== null && String(significance).trim() !== '') {
+    const sig = Number(significance);
+    if (Number.isFinite(sig) && sig !== 0) {
+      return Math.round(Math.floor(n / sig) * sig * 1e8) / 1e8;
+    }
+  }
+  return Math.floor(n);
+}
+
+export function mathPow(base: unknown, exp: unknown): number {
+  const r = Math.pow(Number(base), Number(exp));
+  return Number.isFinite(r) ? Math.round(r * 1e8) / 1e8 : 0;
+}
+
+export function mathRandom(min?: unknown, max?: unknown): number {
+  if (min === undefined && max === undefined) {
+    return Math.random();
+  }
+  if (max === undefined) {
+    const hi = Number(min);
+    return Number.isFinite(hi) ? Math.random() * hi : Math.random();
+  }
+  const lo = Number(min);
+  const hi = Number(max);
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return Math.random();
+  return lo + Math.random() * (hi - lo);
+}
+
+export function mathLog(val: unknown, base?: unknown): number {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (base !== undefined && base !== null && String(base).trim() !== '') {
+    const b = Number(base);
+    if (Number.isFinite(b) && b > 0 && b !== 1) {
+      return Math.round((Math.log(n) / Math.log(b)) * 1e8) / 1e8;
+    }
+  }
+  return Math.round(Math.log(n) * 1e8) / 1e8;
+}
+
+export function mathLog10(val: unknown): number {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(Math.log10(n) * 1e8) / 1e8;
+}
+
+export function mathSin(val: unknown): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.round(Math.sin(n) * 1e8) / 1e8 : 0;
+}
+
+export function mathCos(val: unknown): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.round(Math.cos(n) * 1e8) / 1e8 : 0;
+}
+
+export function mathTan(val: unknown): number {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.round(Math.tan(n) * 1e8) / 1e8 : 0;
+}
+
+export function mathSqrt(val: unknown): number {
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? Math.round(Math.sqrt(n) * 1e8) / 1e8 : 0;
+}
+
+export function mathExp(val: unknown): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  const r = Math.exp(n);
+  return Number.isFinite(r) ? Math.round(r * 1e8) / 1e8 : 0;
+}
+
+/**
+ * Unescapes XML/HTML operator entities (`&lt;`, `&gt;`, `&le;`, `&ge;`, `&ne;`, `&amp;`, `&quot;`, `&apos;`)
+ * in formula and condition expressions before parsing.
+ */
+export function unescapeFormulaHtmlEntities(expr: string): string {
+  if (!expr || !expr.includes('&')) return expr;
+  return expr
+    .replace(/&le;/gi, '<=')
+    .replace(/&ge;/gi, '>=')
+    .replace(/&ne;/gi, '!=')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&amp;/gi, '&');
 }
 
 // ============================================================================

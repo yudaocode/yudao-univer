@@ -6,10 +6,16 @@ import type {
   Nullable,
 } from '@univerjs/core';
 import type {
+  ISheetImageResolvedPayload,
   ISheetPhysicalPageSlice,
   ISheetPrintConfig,
   SheetPrintPaperPreset,
 } from '../types/sheet-report';
+import {
+  decodeDataUriImageSync,
+  encodeIndustrialBarcodeGeometry,
+  encodeQrCodeMatrix,
+} from '../utils/sheet-barcode-encoder';
 import {
   compileWorkbookWithDataset,
   evaluateBasicSheetFormulas,
@@ -30,6 +36,330 @@ export interface ISheetPdfExportOptions {
   watermarkText?: string;
   headerTitle?: string;
   showGridlines?: boolean;
+  /** Pre-resolved external/async images keyed by original cell/config URL */
+  resolvedImages?: Map<string, ISheetImageResolvedPayload>;
+}
+
+interface IPdfEmbeddedImage {
+  name: string;
+  width: number;
+  height: number;
+  dictExtra: string;
+  streamBytes: Uint8Array;
+}
+
+function inflateRawDeflateSync(data: Uint8Array): Uint8Array | null {
+  let bitPos = 0;
+  const totalBits = data.length * 8;
+  const readBits = (n: number): number => {
+    let val = 0;
+    for (let i = 0; i < n; i++) {
+      if (bitPos >= totalBits) return 0;
+      const byteIdx = bitPos >>> 3;
+      const bitIdx = bitPos & 7;
+      val |= ((data[byteIdx] >>> bitIdx) & 1) << i;
+      bitPos++;
+    }
+    return val;
+  };
+  const buildTree = (lengths: number[]) => {
+    const maxBits = lengths.reduce((m, v) => (v > m ? v : m), 0);
+    const blCount = new Int32Array(maxBits + 1);
+    for (const l of lengths) if (l > 0) blCount[l]++;
+    const nextCode = new Int32Array(maxBits + 1);
+    let code = 0;
+    for (let bits = 1; bits <= maxBits; bits++) {
+      code = (code + blCount[bits - 1]) << 1;
+      nextCode[bits] = code;
+    }
+    const map = new Map<number, number>();
+    for (let sym = 0; sym < lengths.length; sym++) {
+      const len = lengths[sym];
+      if (len > 0) {
+        const c = nextCode[len]++;
+        map.set((len << 16) | c, sym);
+      }
+    }
+    return { map, maxBits };
+  };
+  const decodeSym = (tree: { map: Map<number, number>; maxBits: number }): number => {
+    let code = 0;
+    for (let len = 1; len <= tree.maxBits; len++) {
+      code = (code << 1) | readBits(1);
+      const hit = tree.map.get((len << 16) | code);
+      if (hit !== undefined) return hit;
+    }
+    return -1;
+  };
+
+  const fixedLitLengths = new Array<number>(288);
+  for (let i = 0; i <= 143; i++) fixedLitLengths[i] = 8;
+  for (let i = 144; i <= 255; i++) fixedLitLengths[i] = 9;
+  for (let i = 256; i <= 279; i++) fixedLitLengths[i] = 7;
+  for (let i = 280; i <= 287; i++) fixedLitLengths[i] = 8;
+  const fixedDistLengths = new Array<number>(32).fill(5);
+  const fixedLitTree = buildTree(fixedLitLengths);
+  const fixedDistTree = buildTree(fixedDistLengths);
+
+  const lenBase = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+  ];
+  const lenExtra = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+  ];
+  const distBase = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+  ];
+  const distExtra = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+  ];
+  const clOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+  const out: number[] = [];
+  let bfinal = 0;
+  while (!bfinal && bitPos < totalBits) {
+    bfinal = readBits(1);
+    const btype = readBits(2);
+    if (btype === 0) {
+      bitPos = (bitPos + 7) & ~7;
+      const byteIdx = bitPos >>> 3;
+      if (byteIdx + 4 > data.length) return null;
+      const len = data[byteIdx] | (data[byteIdx + 1] << 8);
+      bitPos += 32;
+      const start = bitPos >>> 3;
+      if (start + len > data.length) return null;
+      for (let i = 0; i < len; i++) out.push(data[start + i]);
+      bitPos += len * 8;
+    } else if (btype === 1 || btype === 2) {
+      let litTree = fixedLitTree;
+      let distTree = fixedDistTree;
+      if (btype === 2) {
+        const hlit = readBits(5) + 257;
+        const hdist = readBits(5) + 1;
+        const hclen = readBits(4) + 4;
+        const clLengths = new Array<number>(19).fill(0);
+        for (let i = 0; i < hclen; i++) clLengths[clOrder[i]] = readBits(3);
+        const clTree = buildTree(clLengths);
+        const allLengths: number[] = [];
+        while (allLengths.length < hlit + hdist) {
+          const s = decodeSym(clTree);
+          if (s < 0) return null;
+          if (s < 16) {
+            allLengths.push(s);
+          } else if (s === 16) {
+            const rep = readBits(2) + 3;
+            const prev = allLengths[allLengths.length - 1] ?? 0;
+            for (let k = 0; k < rep; k++) allLengths.push(prev);
+          } else if (s === 17) {
+            const rep = readBits(3) + 3;
+            for (let k = 0; k < rep; k++) allLengths.push(0);
+          } else {
+            const rep = readBits(7) + 11;
+            for (let k = 0; k < rep; k++) allLengths.push(0);
+          }
+        }
+        litTree = buildTree(allLengths.slice(0, hlit));
+        distTree = buildTree(allLengths.slice(hlit, hlit + hdist));
+      }
+      while (true) {
+        const sym = decodeSym(litTree);
+        if (sym < 0) return null;
+        if (sym === 256) break;
+        if (sym < 256) {
+          out.push(sym);
+        } else {
+          const lIdx = sym - 257;
+          if (lIdx < 0 || lIdx >= lenBase.length) return null;
+          const length = lenBase[lIdx] + readBits(lenExtra[lIdx]);
+          const dSym = decodeSym(distTree);
+          if (dSym < 0 || dSym >= distBase.length) return null;
+          const dist = distBase[dSym] + readBits(distExtra[dSym]);
+          if (dist <= 0 || dist > out.length) return null;
+          for (let k = 0; k < length; k++) {
+            out.push(out[out.length - dist]);
+          }
+        }
+      }
+    } else {
+      return null;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+function buildPdfEmbeddedImagePayload(
+  name: string,
+  payload: ISheetImageResolvedPayload
+): IPdfEmbeddedImage | null {
+  const bytes = payload.bytes;
+  if (!bytes || bytes.length < 16) return null;
+
+  // 1. JPEG (`/DCTDecode`)
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let colorSpace = '/DeviceRGB';
+    let pos = 2;
+    while (pos + 9 < bytes.length) {
+      if (bytes[pos] !== 0xff) {
+        pos++;
+        continue;
+      }
+      const marker = bytes[pos + 1];
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        const comps = bytes[pos + 9];
+        if (comps === 1) colorSpace = '/DeviceGray';
+        else if (comps === 4) colorSpace = '/DeviceCMYK';
+        break;
+      }
+      const segLen = (bytes[pos + 2] << 8) | bytes[pos + 3];
+      if (segLen < 2) break;
+      pos += 2 + segLen;
+    }
+    return {
+      name,
+      width: Math.max(1, payload.width ?? 64),
+      height: Math.max(1, payload.height ?? 64),
+      dictExtra: `/ColorSpace ${colorSpace} /BitsPerComponent 8 /Filter /DCTDecode`,
+      streamBytes: bytes,
+    };
+  }
+
+  // 2. PNG (`0x89 50 4E 47`)
+  if (
+    bytes.length >= 33 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const width = view.getUint32(16, false) || Math.max(1, payload.width ?? 64);
+    const height = view.getUint32(20, false) || Math.max(1, payload.height ?? 64);
+    const bitDepth = bytes[24];
+    const colorType = bytes[25];
+    const idatParts: Uint8Array[] = [];
+    let plteBytes: Uint8Array | null = null;
+    let pos = 8;
+    while (pos + 12 <= bytes.length) {
+      const cLen = view.getUint32(pos, false);
+      const cType =
+        String.fromCharCode(bytes[pos + 4]) +
+        String.fromCharCode(bytes[pos + 5]) +
+        String.fromCharCode(bytes[pos + 6]) +
+        String.fromCharCode(bytes[pos + 7]);
+      const dataStart = pos + 8;
+      if (dataStart + cLen > bytes.length) break;
+      if (cType === 'IDAT') {
+        idatParts.push(bytes.subarray(dataStart, dataStart + cLen));
+      } else if (cType === 'PLTE') {
+        plteBytes = bytes.subarray(dataStart, dataStart + cLen);
+      } else if (cType === 'IEND') {
+        break;
+      }
+      pos = dataStart + cLen + 4;
+    }
+    if (idatParts.length === 0) return null;
+    const totalIdat = idatParts.reduce((s, p) => s + p.length, 0);
+    const idat = new Uint8Array(totalIdat);
+    let off = 0;
+    for (const p of idatParts) {
+      idat.set(p, off);
+      off += p.length;
+    }
+
+    if ((colorType === 2 || colorType === 0) && bitDepth === 8) {
+      const colors = colorType === 2 ? 3 : 1;
+      const cs = colorType === 2 ? '/DeviceRGB' : '/DeviceGray';
+      return {
+        name,
+        width,
+        height,
+        dictExtra: `/ColorSpace ${cs} /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors ${colors} /BitsPerComponent 8 /Columns ${width} >>`,
+        streamBytes: idat,
+      };
+    }
+
+    if (colorType === 3 && plteBytes && plteBytes.length >= 3) {
+      const maxIndex = Math.min(255, Math.floor(plteBytes.length / 3) - 1);
+      let hexPlte = '';
+      for (let i = 0; i < (maxIndex + 1) * 3; i++) {
+        hexPlte += plteBytes[i].toString(16).padStart(2, '0').toUpperCase();
+      }
+      return {
+        name,
+        width,
+        height,
+        dictExtra: `/ColorSpace [/Indexed /DeviceRGB ${maxIndex} <${hexPlte}>] /BitsPerComponent ${bitDepth} /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent ${bitDepth} /Columns ${width} >>`,
+        streamBytes: idat,
+      };
+    }
+
+    // RGBA (`colorType === 6`) or Gray+Alpha (`colorType === 4`) with 8-bit depth: unfilter & composite onto white RGB
+    if ((colorType === 6 || colorType === 4) && bitDepth === 8 && idat.length > 6) {
+      const rawDeflate = idat.subarray(2, idat.length - 4);
+      const rawScanlines = inflateRawDeflateSync(rawDeflate);
+      const bpp = colorType === 6 ? 4 : 2;
+      const stride = width * bpp;
+      if (rawScanlines && rawScanlines.length >= height * (1 + stride)) {
+        const rgb = new Uint8Array(width * height * 3);
+        const prevLine = new Uint8Array(stride);
+        const curLine = new Uint8Array(stride);
+        const paeth = (a: number, b: number, c: number) => {
+          const p = a + b - c;
+          const pa = Math.abs(p - a);
+          const pb = Math.abs(p - b);
+          const pc = Math.abs(p - c);
+          if (pa <= pb && pa <= pc) return a;
+          return pb <= pc ? b : c;
+        };
+        for (let y = 0; y < height; y++) {
+          const rowOff = y * (1 + stride);
+          const filterType = rawScanlines[rowOff];
+          for (let i = 0; i < stride; i++) {
+            const xByte = rawScanlines[rowOff + 1 + i];
+            const left = i >= bpp ? curLine[i - bpp] : 0;
+            const up = prevLine[i];
+            const upLeft = i >= bpp ? prevLine[i - bpp] : 0;
+            if (filterType === 1) curLine[i] = (xByte + left) & 0xff;
+            else if (filterType === 2) curLine[i] = (xByte + up) & 0xff;
+            else if (filterType === 3) curLine[i] = (xByte + ((left + up) >>> 1)) & 0xff;
+            else if (filterType === 4) curLine[i] = (xByte + paeth(left, up, upLeft)) & 0xff;
+            else curLine[i] = xByte;
+          }
+          prevLine.set(curLine);
+          for (let x = 0; x < width; x++) {
+            const dst = (y * width + x) * 3;
+            if (colorType === 6) {
+              const src = x * 4;
+              const a = curLine[src + 3] / 255;
+              rgb[dst] = Math.round(curLine[src] * a + 255 * (1 - a));
+              rgb[dst + 1] = Math.round(curLine[src + 1] * a + 255 * (1 - a));
+              rgb[dst + 2] = Math.round(curLine[src + 2] * a + 255 * (1 - a));
+            } else {
+              const src = x * 2;
+              const a = curLine[src + 1] / 255;
+              const g = Math.round(curLine[src] * a + 255 * (1 - a));
+              rgb[dst] = g;
+              rgb[dst + 1] = g;
+              rgb[dst + 2] = g;
+            }
+          }
+        }
+        return {
+          name,
+          width,
+          height,
+          dictExtra: `/ColorSpace /DeviceRGB /BitsPerComponent 8`,
+          streamBytes: rgb,
+        };
+      }
+    }
+  }
+
+  return null;
 }
 
 function getPaperDimensionsPt(preset: SheetPrintPaperPreset): { width: number; height: number } {
@@ -171,6 +501,11 @@ export function exportWorkbookToPdfBytes(
       ? options.repeatHeaderRow
       : (pCfg.repeatHeaderRow ?? null);
   const watermarkText = options?.watermarkText ?? pCfg.watermarkText ?? '';
+  const watermarkImageUrl = (pCfg.watermarkImageUrl ?? '').trim();
+  const backgroundImageUrl = (pCfg.backgroundImageUrl ?? '').trim();
+  const repeatFreezeInPrint = Boolean(pCfg.repeatFreezeInPrint);
+  const printScope = pCfg.printScope ?? (options?.sheetId ? 'activeSheet' : 'allSheets');
+  const selectionRange = printScope === 'selection' && pCfg.selectionRange ? parseA1Range(pCfg.selectionRange) : null;
   const headerTitle = options?.headerTitle ?? pCfg.headerTitle ?? (snapshot.name || '');
   const showGridlines = options?.showGridlines ?? pCfg.showGridlines ?? true;
   const showPageFooter = pCfg.showPageFooter ?? true;
@@ -193,11 +528,43 @@ export function exportWorkbookToPdfBytes(
   const usableW = Math.max(100, pageW - marginX * 2);
   const usableH = Math.max(80, pageH - marginTop - marginBottom);
 
-  const sheetIds = options?.sheetId
-    ? [options.sheetId]
-    : snapshot.sheetOrder && snapshot.sheetOrder.length > 0
+  const allOrderedIds =
+    snapshot.sheetOrder && snapshot.sheetOrder.length > 0
       ? snapshot.sheetOrder
       : Object.keys(snapshot.sheets ?? {});
+  const visibleOrderedIds = allOrderedIds.filter((id) => snapshot.sheets?.[id]?.hidden !== 1);
+  const activeCandidateId = options?.sheetId ?? visibleOrderedIds[0] ?? allOrderedIds[0];
+  const sheetIds =
+    printScope === 'allSheets'
+      ? (visibleOrderedIds.length > 0 ? visibleOrderedIds : allOrderedIds)
+      : activeCandidateId
+        ? [activeCandidateId]
+        : allOrderedIds;
+
+  const embeddedImages: IPdfEmbeddedImage[] = [];
+  const embeddedImageBySrc = new Map<string, IPdfEmbeddedImage | null>();
+  const ensureEmbeddedImage = (rawSrc?: string): IPdfEmbeddedImage | null => {
+    const src = (rawSrc ?? '').trim();
+    if (!src) return null;
+    if (embeddedImageBySrc.has(src)) {
+      return embeddedImageBySrc.get(src) ?? null;
+    }
+    const resolved = options?.resolvedImages?.get(src) ?? decodeDataUriImageSync(src);
+    if (!resolved) {
+      embeddedImageBySrc.set(src, null);
+      return null;
+    }
+    const name = `Im${embeddedImages.length + 1}`;
+    const built = buildPdfEmbeddedImagePayload(name, resolved);
+    if (built) {
+      embeddedImages.push(built);
+    }
+    embeddedImageBySrc.set(src, built);
+    return built;
+  };
+
+  const bgPdfImg = ensureEmbeddedImage(backgroundImageUrl);
+  const wmPdfImg = ensureEmbeddedImage(watermarkImageUrl);
 
   const stylesMap = snapshot.styles ?? {};
   const allPageStreams: string[] = [];
@@ -214,19 +581,27 @@ export function exportWorkbookToPdfBytes(
       .filter((n) => !Number.isNaN(n))
       .sort((a, b) => a - b);
 
-    let maxR = rowNums.length > 0 ? rowNums[rowNums.length - 1] : 0;
-    let maxC = 0;
-    for (const r of rowNums) {
-      for (const ck of Object.keys(cells[r] ?? {}).map(Number)) {
-        if (!Number.isNaN(ck) && ck > maxC) maxC = ck;
+    let minR = selectionRange ? selectionRange.startRow : 0;
+    let maxR = selectionRange
+      ? selectionRange.endRow
+      : rowNums.length > 0
+        ? rowNums[rowNums.length - 1]
+        : 0;
+    let minC = selectionRange ? selectionRange.startColumn : 0;
+    let maxC = selectionRange ? selectionRange.endColumn : 0;
+    if (!selectionRange) {
+      for (const r of rowNums) {
+        for (const ck of Object.keys(cells[r] ?? {}).map(Number)) {
+          if (!Number.isNaN(ck) && ck > maxC) maxC = ck;
+        }
+      }
+      for (const m of merges) {
+        if (m.endRow > maxR) maxR = m.endRow;
+        if (m.endColumn > maxC) maxC = m.endColumn;
       }
     }
-    for (const m of merges) {
-      if (m.endRow > maxR) maxR = m.endRow;
-      if (m.endColumn > maxC) maxC = m.endColumn;
-    }
 
-    if (trimBlank) {
+    if (trimBlank && !selectionRange) {
       while (maxR > 0) {
         const hasVal = Object.values(cells[maxR] ?? {}).some(
           (c) =>
@@ -234,6 +609,7 @@ export function exportWorkbookToPdfBytes(
             Boolean(c?.f) ||
             Boolean(getCellYudaoMeta(c)?.diagonal) ||
             Boolean(getCellYudaoMeta(c)?.sparkline) ||
+            Boolean(getCellYudaoMeta(c)?.renderType) ||
             Boolean(c?.s)
         );
         if (hasVal) break;
@@ -246,24 +622,35 @@ export function exportWorkbookToPdfBytes(
     for (let c = 0; c <= maxC; c++) {
       rawColWidths.push(Math.max(28, (sheet.columnData?.[c]?.w ?? 96) * 0.75));
     }
-    const rawTotalW = rawColWidths.reduce((a, b) => a + b, 0) || usableW;
+    let rawTotalW = 0;
+    for (let c = minC; c <= maxC; c++) {
+      rawTotalW += rawColWidths[c] ?? 60;
+    }
+    if (rawTotalW <= 0) rawTotalW = usableW;
 
     const getNaturalRowHeightPt = (r: number): number =>
       Math.max(15, Math.min(180, (sheet.rowData?.[r]?.h ?? 24) * 0.75));
 
+    const effectiveRepeatHeaderRow =
+      repeatHeaderRow != null
+        ? repeatHeaderRow
+        : repeatFreezeInPrint && (sheet.freeze?.ySplit ?? 0) > 0
+          ? sheet.freeze!.ySplit
+          : null;
+
     const repeatMaxIdx =
-      repeatHeaderRow != null && repeatHeaderRow >= 1
-        ? Math.min(maxR, repeatHeaderRow - 1)
-        : -1;
+      !selectionRange && effectiveRepeatHeaderRow != null && effectiveRepeatHeaderRow >= 1
+        ? Math.min(maxR, effectiveRepeatHeaderRow - 1)
+        : minR - 1;
 
     const headerRowIndices: number[] = [];
-    for (let r = 0; r <= repeatMaxIdx; r++) {
+    for (let r = minR; r <= repeatMaxIdx; r++) {
       if (sheet.rowData?.[r]?.hd === 1) continue;
       headerRowIndices.push(r);
     }
 
     const nonHeaderVisibleRows: number[] = [];
-    for (let r = repeatMaxIdx + 1; r <= maxR; r++) {
+    for (let r = Math.max(minR, repeatMaxIdx + 1); r <= maxR; r++) {
       if (sheet.rowData?.[r]?.hd === 1) continue;
       nonHeaderVisibleRows.push(r);
     }
@@ -301,24 +688,30 @@ export function exportWorkbookToPdfBytes(
     let rowScale = 1;
     let colBands: number[][] = [];
 
+    const visibleColsList = Array.from(
+      { length: Math.max(0, maxC - minC + 1) },
+      (_, idx) => minC + idx
+    ).filter((c) => sheet.columnData?.[c]?.hd !== 1);
+    const safeVisibleCols = visibleColsList.length > 0 ? visibleColsList : [minC];
+
     if (scaleMode === 'fitSinglePage') {
       colScale = rawTotalW > usableW ? usableW / rawTotalW : 1;
       rowScale = rawTotalAllRowsH > usableH ? usableH / rawTotalAllRowsH : 1;
-      colBands = [Array.from({ length: maxC + 1 }, (_, c) => c)];
+      colBands = [safeVisibleCols];
     } else if (scaleMode === 'fitWidth' || scaleMode === 'currentPage') {
       colScale = rawTotalW > usableW ? usableW / rawTotalW : 1;
       rowScale = 1;
-      colBands = [Array.from({ length: maxC + 1 }, (_, c) => c)];
+      colBands = [safeVisibleCols];
     } else {
       // `scaleMode === 'all'`: preserve 100% column width and split horizontally across column bands if wider than usableW
       colScale = 1;
       rowScale = 1;
       if (rawTotalW <= usableW) {
-        colBands = [Array.from({ length: maxC + 1 }, (_, c) => c)];
+        colBands = [safeVisibleCols];
       } else {
         let curBand: number[] = [];
         let curBandW = 0;
-        for (let c = 0; c <= maxC; c++) {
+        for (const c of safeVisibleCols) {
           const cw = Math.min(usableW, rawColWidths[c]);
           if (curBand.length > 0 && curBandW + cw > usableW) {
             colBands.push(curBand);
@@ -487,6 +880,13 @@ export function exportWorkbookToPdfBytes(
         }
 
         const ops: string[] = [];
+
+        // Optional background stationary image behind worksheet cells
+        if (bgPdfImg) {
+          ops.push(
+            `q ${usableW.toFixed(2)} 0 0 ${usableH.toFixed(2)} ${marginX.toFixed(2)} ${marginBottom.toFixed(2)} cm /${bgPdfImg.name} Do Q`
+          );
+        }
 
         // Optional header title banner above table
         if (headerTitle) {
@@ -744,6 +1144,137 @@ export function exportWorkbookToPdfBytes(
               }
             }
 
+            // 3c. Vector QR Code (`ISO/IEC 18004`), Industrial Barcodes (all 9 formats), & Image XObjects
+            const rawCellStr = cell?.v != null ? String(cell.v).trim() : '';
+            if (meta?.renderType === 'qrcode' && rawCellStr) {
+              const qrRes = encodeQrCodeMatrix(rawCellStr, meta.qrErrorLevel ?? 'M');
+              const n = qrRes.size;
+              if (n > 0) {
+                const boxSize = Math.max(6, Math.min(w - 2.4, h - 2.4));
+                const bx = x + (w - boxSize) / 2;
+                const by = bottomY + (h - boxSize) / 2;
+                const qrBg = parseHexToRgb01(meta.barcodeBgColor || '#FFFFFF');
+                if (qrBg) {
+                  ops.push(
+                    `q ${qrBg[0]} ${qrBg[1]} ${qrBg[2]} rg ${bx.toFixed(2)} ${by.toFixed(2)} ${boxSize.toFixed(2)} ${boxSize.toFixed(2)} re f Q`
+                  );
+                }
+                const qrFg = parseHexToRgb01(meta.barcodeColor || '#1B1C1F') ?? [0.106, 0.11, 0.122];
+                const modSize = boxSize / (n + 2);
+                const rects: string[] = [];
+                for (let mr = 0; mr < n; mr++) {
+                  const my = by + boxSize - (mr + 2) * modSize;
+                  let mc = 0;
+                  while (mc < n) {
+                    if (qrRes.modules[mr * n + mc] !== 1) {
+                      mc++;
+                      continue;
+                    }
+                    let run = 1;
+                    while (mc + run < n && qrRes.modules[mr * n + mc + run] === 1) run++;
+                    const mx = bx + (mc + 1) * modSize;
+                    rects.push(
+                      `${mx.toFixed(2)} ${my.toFixed(2)} ${(run * modSize).toFixed(2)} ${modSize.toFixed(2)} re`
+                    );
+                    mc += run;
+                  }
+                }
+                if (rects.length > 0) {
+                  ops.push(`q ${qrFg[0]} ${qrFg[1]} ${qrFg[2]} rg ${rects.join(' ')} f Q`);
+                }
+                continue;
+              }
+            }
+
+            if (meta?.renderType === 'barcode' && rawCellStr) {
+              const geom = encodeIndustrialBarcodeGeometry(
+                rawCellStr,
+                meta.barcodeFormat ?? 'CODE128'
+              );
+              const barFg = parseHexToRgb01(meta.barcodeColor || '#1B1C1F') ?? [0.106, 0.11, 0.122];
+              const barBg = parseHexToRgb01(meta.barcodeBgColor);
+              if (barBg) {
+                ops.push(
+                  `q ${barBg[0]} ${barBg[1]} ${barBg[2]} rg ${(x + 1).toFixed(2)} ${(bottomY + 1).toFixed(2)} ${Math.max(2, w - 2).toFixed(2)} ${Math.max(2, h - 2).toFixed(2)} re f Q`
+                );
+              }
+              const dispTxt = geom.kind === '1d' ? geom.displayText : '';
+              const showText = meta.showBarcodeText !== false && Boolean(dispTxt) && h >= 18;
+              const textFont = Math.max(4.5, Math.min(7, fontSize * 0.8));
+              const textReserve = showText ? textFont + 2 : 0;
+              const padX = Math.min(3, w * 0.06);
+              const padY = Math.min(2, h * 0.08);
+              const drawW = Math.max(6, w - padX * 2);
+              const drawH = Math.max(5, h - padY * 2 - textReserve);
+              const drawBottom = bottomY + padY + textReserve;
+
+              if (geom.kind === '2d') {
+                const rows2d = Math.max(1, geom.rows);
+                const cols2d = Math.max(1, geom.cols);
+                const cw2 = drawW / cols2d;
+                const ch2 = drawH / rows2d;
+                const rects: string[] = [];
+                for (let mr = 0; mr < rows2d; mr++) {
+                  const my = drawBottom + drawH - (mr + 1) * ch2;
+                  for (let mc = 0; mc < cols2d; mc++) {
+                    if (geom.matrix[mr * cols2d + mc] !== 0) {
+                      const mx = x + padX + mc * cw2;
+                      rects.push(
+                        `${mx.toFixed(2)} ${my.toFixed(2)} ${cw2.toFixed(2)} ${ch2.toFixed(2)} re`
+                      );
+                    }
+                  }
+                }
+                if (rects.length > 0) {
+                  ops.push(`q ${barFg[0]} ${barFg[1]} ${barFg[2]} rg ${rects.join(' ')} f Q`);
+                }
+              } else {
+                const unitW = drawW / Math.max(1, geom.totalModules);
+                const rects: string[] = [];
+                for (const bar of geom.bars) {
+                  const bx = x + padX + bar.x * unitW;
+                  const bw = Math.max(0.35, bar.w * unitW);
+                  const guardDrop = bar.isGuard && showText ? Math.min(2, textReserve * 0.35) : 0;
+                  const by = drawBottom - guardDrop;
+                  const bh = drawH + guardDrop;
+                  rects.push(`${bx.toFixed(2)} ${by.toFixed(2)} ${bw.toFixed(2)} ${bh.toFixed(2)} re`);
+                }
+                if (rects.length > 0) {
+                  ops.push(`q ${barFg[0]} ${barFg[1]} ${barFg[2]} rg ${rects.join(' ')} f Q`);
+                }
+              }
+
+              if (showText && dispTxt) {
+                const fittedLbl = truncateTextToWidth(dispTxt, drawW, textFont);
+                const lblW = estimateTextWidthPt(fittedLbl, textFont);
+                const lx = x + Math.max(1.5, (w - lblW) / 2);
+                ops.push(buildTextOp(fittedLbl, lx, bottomY + padY + 0.8, textFont, barFg));
+              }
+              continue;
+            }
+
+            if (meta?.renderType === 'image' && rawCellStr) {
+              const pdfImg = ensureEmbeddedImage(rawCellStr);
+              if (pdfImg) {
+                const pad = 1.5;
+                const availW = Math.max(4, w - pad * 2);
+                const availH = Math.max(4, h - pad * 2);
+                const aspect = pdfImg.width / Math.max(1, pdfImg.height);
+                let iw = availW;
+                let ih = iw / aspect;
+                if (ih > availH) {
+                  ih = availH;
+                  iw = ih * aspect;
+                }
+                const ix = x + (w - iw) / 2;
+                const iy = bottomY + (h - ih) / 2;
+                ops.push(
+                  `q ${iw.toFixed(2)} 0 0 ${ih.toFixed(2)} ${ix.toFixed(2)} ${iy.toFixed(2)} cm /${pdfImg.name} Do Q`
+                );
+                continue;
+              }
+            }
+
             // 4. Selectable cell text
             let displayStr = '';
             if (meta?.renderType === 'cnMoney' && cell?.v != null && String(cell.v) !== '') {
@@ -771,7 +1302,18 @@ export function exportWorkbookToPdfBytes(
           }
         }
 
-        // 5. Rotated tiled watermark text
+        // 5. Tiled image watermark + rotated tiled watermark text
+        if (wmPdfImg) {
+          const wmW = 110;
+          const wmH = Math.max(24, Math.min(110, (wmW * wmPdfImg.height) / Math.max(1, wmPdfImg.width)));
+          for (let wy = pageH * 0.2; wy < pageH * 0.85; wy += 180) {
+            for (let wx = pageW * 0.12; wx < pageW * 0.85; wx += 240) {
+              ops.push(
+                `q ${wmW.toFixed(2)} 0 0 ${wmH.toFixed(2)} ${wx.toFixed(2)} ${wy.toFixed(2)} cm /${wmPdfImg.name} Do Q`
+              );
+            }
+          }
+        }
         if (watermarkText) {
           const angleRad = (28 * Math.PI) / 180;
           const cosA = Math.cos(angleRad).toFixed(4);
@@ -842,6 +1384,8 @@ export function exportWorkbookToPdfBytes(
   // For page i (0..totalPages-1):
   //   pageObjId = 6 + i * 2
   //   contentObjId = 7 + i * 2
+  // For embedded image k (0..embeddedImages.length-1):
+  //   imageObjId = 6 + totalPages * 2 + k
   const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
   const offsets: number[] = [0]; // index 0 unused (free object 0)
@@ -869,6 +1413,12 @@ export function exportWorkbookToPdfBytes(
   };
 
   const pageObjIds = pageStreams.map((_, idx) => 6 + idx * 2);
+  const firstImageObjId = 6 + totalPages * 2;
+  const xObjectDictEntries = embeddedImages
+    .map((img, idx) => `/${img.name} ${firstImageObjId + idx} 0 R`)
+    .join(' ');
+  const xObjectResStr =
+    embeddedImages.length > 0 ? ` /XObject << ${xObjectDictEntries} >>` : '';
 
   writeObj(1, '<< /Type /Catalog /Pages 2 0 R >>');
   writeObj(
@@ -895,7 +1445,7 @@ export function exportWorkbookToPdfBytes(
 
     writeObj(
       pageId,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW.toFixed(2)} ${pageH.toFixed(2)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${contentId} 0 R >>`
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageW.toFixed(2)} ${pageH.toFixed(2)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >>${xObjectResStr} >> /Contents ${contentId} 0 R >>`
     );
 
     offsets[contentId] = byteLength;
@@ -904,7 +1454,17 @@ export function exportWorkbookToPdfBytes(
     pushAscii('\nendstream\nendobj\n');
   });
 
-  const totalObjCount = 6 + totalPages * 2;
+  embeddedImages.forEach((img, idx) => {
+    const imgObjId = firstImageObjId + idx;
+    offsets[imgObjId] = byteLength;
+    pushAscii(
+      `${imgObjId} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} ${img.dictExtra} /Length ${img.streamBytes.byteLength} >>\nstream\n`
+    );
+    pushRawBytes(img.streamBytes);
+    pushAscii('\nendstream\nendobj\n');
+  });
+
+  const totalObjCount = 6 + totalPages * 2 + embeddedImages.length;
   const xrefOffset = byteLength;
   const xrefLines: string[] = [
     'xref',

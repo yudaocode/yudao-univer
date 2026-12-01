@@ -16,9 +16,16 @@ import type {
   ISheetConditionalRule,
   ISheetDefinedName,
   ISheetDiagonalHeaderConfig,
+  ISheetImageResolvedPayload,
   ISheetPrintConfig,
   ISheetSparklineConfig,
 } from '../types/sheet-report';
+import {
+  decodeDataUriImageSync,
+  renderBarcodeOrQrToPngBytes,
+  renderIndustrialBarcodeSvg,
+  renderQrCodeSvg,
+} from '../utils/sheet-barcode-encoder';
 import {
   a1ToCellCoords,
   cellCoordsToA1,
@@ -486,18 +493,140 @@ function getRelsPathForPart(partPath: string): string {
   return `${partPath.slice(0, idx)}/_rels/${partPath.slice(idx + 1)}.rels`;
 }
 
+export interface IXlsxExportOptions {
+  maxRowsPerSheet?: number;
+  repeatHeaderRow?: number | null;
+  printConfig?: Partial<ISheetPrintConfig>;
+  resolvedImages?: Map<string, ISheetImageResolvedPayload>;
+}
+
+function splitWorkbookSheetsByMaxRows(
+  srcWb: IWorkbookData,
+  maxRows: number,
+  repeatHeaderRow?: number | null
+): IWorkbookData {
+  if (!Number.isFinite(maxRows) || maxRows < 1) return srcWb;
+  const limit = Math.max(1, Math.floor(maxRows));
+  const srcOrder =
+    srcWb.sheetOrder && srcWb.sheetOrder.length > 0
+      ? srcWb.sheetOrder
+      : Object.keys(srcWb.sheets ?? {});
+  const nextOrder: string[] = [];
+  const nextSheets: Record<string, Partial<IWorksheetData>> = {};
+  let changed = false;
+
+  for (const sid of srcOrder) {
+    const sh = srcWb.sheets?.[sid];
+    if (!sh?.cellData) {
+      if (sh) {
+        nextOrder.push(sid);
+        nextSheets[sid] = sh;
+      }
+      continue;
+    }
+
+    const headerCount =
+      repeatHeaderRow != null && repeatHeaderRow >= 1
+        ? repeatHeaderRow
+        : sh.freeze?.ySplit && sh.freeze.ySplit > 0
+          ? sh.freeze.ySplit
+          : 0;
+
+    const allRows = Object.keys(sh.cellData)
+      .map(Number)
+      .filter((n) => !Number.isNaN(n))
+      .sort((a, b) => a - b);
+    const maxR = allRows.length > 0 ? allRows[allRows.length - 1] : -1;
+    const bodyRowList: number[] = [];
+    for (let r = headerCount; r <= maxR; r++) {
+      bodyRowList.push(r);
+    }
+
+    if (bodyRowList.length <= limit) {
+      nextOrder.push(sid);
+      nextSheets[sid] = sh;
+      continue;
+    }
+
+    changed = true;
+    const baseName = sh.name || 'Sheet';
+    const totalChunks = Math.ceil(bodyRowList.length / limit);
+    for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+      const sliceRows = bodyRowList.slice(chunkIdx * limit, (chunkIdx + 1) * limit);
+      const partSid = `${sid}_${chunkIdx + 1}`;
+      const partName = `${baseName}_${chunkIdx + 1}`.slice(0, 31);
+      const partCells: Record<number, Record<number, ICellData>> = {};
+      const partRowData: Record<number, any> = {};
+
+      for (let hr = 0; hr < headerCount; hr++) {
+        if (sh.cellData[hr]) partCells[hr] = { ...sh.cellData[hr] };
+        if (sh.rowData?.[hr]) partRowData[hr] = { ...sh.rowData[hr] };
+      }
+
+      const rowRemap = new Map<number, number>();
+      sliceRows.forEach((origR, localIdx) => {
+        const dstR = headerCount + localIdx;
+        rowRemap.set(origR, dstR);
+        if (sh.cellData?.[origR]) partCells[dstR] = { ...sh.cellData[origR] };
+        if (sh.rowData?.[origR]) partRowData[dstR] = { ...sh.rowData[origR] };
+      });
+
+      const partMerges: IRange[] = [];
+      for (const m of sh.mergeData ?? []) {
+        if (m.endRow < headerCount) {
+          partMerges.push({ ...m });
+        } else if (rowRemap.has(m.startRow) && rowRemap.has(m.endRow)) {
+          partMerges.push({
+            ...m,
+            startRow: rowRemap.get(m.startRow)!,
+            endRow: rowRemap.get(m.endRow)!,
+          });
+        }
+      }
+
+      nextOrder.push(partSid);
+      nextSheets[partSid] = {
+        ...sh,
+        id: partSid,
+        name: partName,
+        cellData: partCells,
+        rowData: partRowData,
+        mergeData: partMerges,
+        rowCount: Math.max(50, headerCount + sliceRows.length + 10),
+      };
+    }
+  }
+
+  if (!changed) return srcWb;
+  return {
+    ...srcWb,
+    sheetOrder: nextOrder,
+    sheets: nextSheets as Record<string, IWorksheetData>,
+  };
+}
+
 /**
  * Clean-room zero-dependency OpenXML `.xlsx` binary generator supporting multi-sheet workbooks,
- * custom number formats (`numFmts`), true fonts (`ff`, `fs`, `bl`, `it`, `ul`, `st`, `cl`),
- * fills, per-edge border styles & colors, alignments, freeze panes, column widths, row heights,
- * merged cells, formulas, `<dataValidations>`, `<conditionalFormatting>` (`<dxfs>`), and
- * floating base64 images (`xl/drawings/drawingN.xml` + `xl/media/imageK.*`).
+ * `maxRowsPerSheet` automatic tab splitting, `hidden`/`tabColor` fidelity, custom number formats,
+ * true fonts, fills, borders, alignments, freeze panes, column widths, row heights, merged cells,
+ * formulas, `<dataValidations>`, `<conditionalFormatting>`, floating drawings, and inline
+ * `qrcode` / `barcode` / `image` cell media (`xl/drawings/drawingN.xml` + `xl/media/imageK.*`).
  */
 export function exportXlsxBytes(
   rawSnapshot: IWorkbookData,
-  data?: Record<string, unknown>
+  data?: Record<string, unknown>,
+  options?: IXlsxExportOptions
 ): Uint8Array {
-  const snapshot = data ? compileWorkbookWithDataset(rawSnapshot, data) : rawSnapshot;
+  const compiled = data ? compileWorkbookWithDataset(rawSnapshot, data) : rawSnapshot;
+  const maxRowsLimit = options?.maxRowsPerSheet ?? options?.printConfig?.maxRowsPerSheet;
+  const snapshot =
+    typeof maxRowsLimit === 'number' && maxRowsLimit >= 1
+      ? splitWorkbookSheetsByMaxRows(
+          compiled,
+          maxRowsLimit,
+          options?.repeatHeaderRow ?? options?.printConfig?.repeatHeaderRow
+        )
+      : compiled;
   const stylesMap = snapshot.styles ?? {};
   const sheetIds =
     snapshot.sheetOrder && snapshot.sheetOrder.length > 0
@@ -722,7 +851,13 @@ export function exportXlsxBytes(
     return xfId;
   };
 
-  const worksheetFiles: Array<{ name: string; content: string; title: string; sheetIdx: number }> = [];
+  const worksheetFiles: Array<{
+    name: string;
+    content: string;
+    title: string;
+    sheetIdx: number;
+    hidden?: boolean;
+  }> = [];
   const extraZipFiles: Array<{ name: string; content: string | Uint8Array }> = [];
   const drawingPartNames: string[] = [];
   const commentPartNames: string[] = [];
@@ -1005,17 +1140,18 @@ export function exportXlsxBytes(
         ? `<dataValidations count="${dvXmlItems.length}">${dvXmlItems.join('')}</dataValidations>`
         : '';
 
-    // Floating Images (`SHEET_DRAWING_PLUGIN` -> `xl/drawings/drawingN.xml` + `xl/media/imageK.*`)
+    // Floating Images (`SHEET_DRAWING_PLUGIN`) + Inline Cell `qrcode` / `barcode` / `image` Media
     let drawingTagXml = '';
+    const anchorXmlList: string[] = [];
+    const drawingRelsList: string[] = [];
+    let picSeq = 1;
+
     const rawSheetDrawings = drawingBySheet[sid];
     const drawingDataMap = rawSheetDrawings?.data ?? rawSheetDrawings;
     if (drawingDataMap && typeof drawingDataMap === 'object') {
       const orderedIds: string[] = Array.isArray(rawSheetDrawings?.order)
         ? rawSheetDrawings.order
         : Object.keys(drawingDataMap);
-      const anchorXmlList: string[] = [];
-      const drawingRelsList: string[] = [];
-      let picSeq = 1;
 
       for (const dId of orderedIds) {
         const item = drawingDataMap[dId];
@@ -1100,26 +1236,120 @@ export function exportXlsxBytes(
 
         picSeq++;
       }
+    }
 
-      if (anchorXmlList.length > 0) {
-        const dIdx = nextDrawingIdx++;
-        const drawingPartPath = `xl/drawings/drawing${dIdx}.xml`;
-        drawingPartNames.push(drawingPartPath);
+    // Inline Cell Media (`renderType: 'qrcode' | 'barcode' | 'image'`)
+    for (const r of rowNumbers) {
+      const rowObj = cells[r];
+      if (!rowObj) continue;
+      for (const [ck, cell] of Object.entries(rowObj)) {
+        const c = Number(ck);
+        if (Number.isNaN(c) || !cell) continue;
+        // Skip covered follower cells of merges so we only emit one anchor on the master cell
+        const enclosingMerge = merges.find(
+          (m) => r >= m.startRow && r <= m.endRow && c >= m.startColumn && c <= m.endColumn
+        );
+        if (enclosingMerge && (r !== enclosingMerge.startRow || c !== enclosingMerge.startColumn)) {
+          continue;
+        }
+        const meta = getCellYudaoMeta(cell);
+        if (
+          !meta?.renderType ||
+          (meta.renderType !== 'qrcode' && meta.renderType !== 'barcode' && meta.renderType !== 'image')
+        ) {
+          continue;
+        }
+        const rawText = cell.v !== undefined && cell.v !== null ? String(cell.v).trim() : '';
+        if (!rawText) continue;
 
-        const drawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        let imgBytes: Uint8Array | null = null;
+        let ext = 'png';
+        if (meta.renderType === 'qrcode' || meta.renderType === 'barcode') {
+          const raster = renderBarcodeOrQrToPngBytes({
+            text: rawText,
+            renderType: meta.renderType,
+            barcodeFormat: meta.barcodeFormat,
+            qrErrorLevel: meta.qrErrorLevel,
+            color: meta.barcodeColor,
+            bgColor: meta.barcodeBgColor,
+          });
+          imgBytes = raster.bytes;
+          ext = 'png';
+        } else if (meta.renderType === 'image') {
+          const resolved = options?.resolvedImages?.get(rawText) ?? decodeDataUriImageSync(rawText);
+          if (resolved && resolved.bytes.byteLength > 0 && resolved.mimeType !== 'image/svg+xml') {
+            imgBytes = resolved.bytes;
+            ext =
+              resolved.mimeType === 'image/jpeg'
+                ? 'jpg'
+                : resolved.mimeType === 'image/gif'
+                  ? 'gif'
+                  : 'png';
+          }
+        }
+        if (!imgBytes || imgBytes.byteLength === 0) continue;
+
+        const mediaIdx = nextMediaIdx++;
+        const rIdImg = `rIdImg${picSeq}`;
+        usedImageExts.add(ext);
+        extraZipFiles.push({
+          name: `xl/media/image${mediaIdx}.${ext}`,
+          content: imgBytes,
+        });
+        drawingRelsList.push(
+          `<Relationship Id="${rIdImg}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image${mediaIdx}.${ext}"/>`
+        );
+
+        const endCol = enclosingMerge ? enclosingMerge.endColumn + 1 : c + 1;
+        const endRow = enclosingMerge ? enclosingMerge.endRow + 1 : r + 1;
+        const padEmu = 2 * EMU_PER_PIXEL;
+        const cellW = Math.max(24, sheet.columnData?.[c]?.w ?? 100);
+        const cellH = Math.max(20, sheet.rowData?.[r]?.h ?? 26);
+        const cxEmu = Math.round(cellW * EMU_PER_PIXEL);
+        const cyEmu = Math.round(cellH * EMU_PER_PIXEL);
+
+        const picXml = `<xdr:pic>
+      <xdr:nvPicPr>
+        <xdr:cNvPr id="${picSeq}" name="CellMedia_${r}_${c}"/>
+        <xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr>
+      </xdr:nvPicPr>
+      <xdr:blipFill>
+        <a:blip r:embed="${rIdImg}"/>
+        <a:stretch><a:fillRect/></a:stretch>
+      </xdr:blipFill>
+      <xdr:spPr>
+        <a:xfrm><a:off x="0" y="0"/><a:ext cx="${cxEmu}" cy="${cyEmu}"/></a:xfrm>
+        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+      </xdr:spPr>
+    </xdr:pic>`;
+
+        const fromXml = `<xdr:from><xdr:col>${c}</xdr:col><xdr:colOff>${padEmu}</xdr:colOff><xdr:row>${r}</xdr:row><xdr:rowOff>${padEmu}</xdr:rowOff></xdr:from>`;
+        const toXml = `<xdr:to><xdr:col>${endCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${endRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>`;
+        anchorXmlList.push(
+          `<xdr:twoCellAnchor editAs="oneCell">${fromXml}${toXml}${picXml}<xdr:clientData/></xdr:twoCellAnchor>`
+        );
+        picSeq++;
+      }
+    }
+
+    if (anchorXmlList.length > 0) {
+      const dIdx = nextDrawingIdx++;
+      const drawingPartPath = `xl/drawings/drawing${dIdx}.xml`;
+      drawingPartNames.push(drawingPartPath);
+
+      const drawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   ${anchorXmlList.join('\n  ')}
 </xdr:wsDr>`;
 
-        const drawingRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      const drawingRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   ${drawingRelsList.join('\n  ')}
 </Relationships>`;
 
-        extraZipFiles.push({ name: drawingPartPath, content: drawingXml });
-        extraZipFiles.push({ name: `xl/drawings/_rels/drawing${dIdx}.xml.rels`, content: drawingRelsXml });
-        drawingTagXml = `<drawing r:id="rIdDrawing1" data-target="../drawings/drawing${dIdx}.xml"/>`;
-      }
+      extraZipFiles.push({ name: drawingPartPath, content: drawingXml });
+      extraZipFiles.push({ name: `xl/drawings/_rels/drawing${dIdx}.xml.rels`, content: drawingRelsXml });
+      drawingTagXml = `<drawing r:id="rIdDrawing1" data-target="../drawings/drawing${dIdx}.xml"/>`;
     }
 
     const sheetRelsItems: string[] = [];
@@ -1191,8 +1421,12 @@ export function exportXlsxBytes(
       });
     }
 
+    const tabColorArgb = sheet.tabColor ? toArgbHex(sheet.tabColor) : null;
+    const sheetPrXml = tabColorArgb ? `<sheetPr><tabColor rgb="${tabColorArgb}"/></sheetPr>` : '';
+
     const wsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  ${sheetPrXml}
   ${sheetViewsXml}
   ${colsXml}
   <sheetData>${rowXmlList.join('')}</sheetData>
@@ -1207,6 +1441,7 @@ export function exportXlsxBytes(
       content: wsXml,
       title: sheet.name || `Sheet${idx + 1}`,
       sheetIdx: idx + 1,
+      hidden: Boolean(sheet.hidden),
     });
   });
 
@@ -1260,7 +1495,7 @@ export function exportXlsxBytes(
     ${worksheetFiles
       .map(
         (w) =>
-          `<sheet name="${escapeXml(w.title)}" sheetId="${w.sheetIdx}" r:id="rId${w.sheetIdx}"/>`
+          `<sheet name="${escapeXml(w.title)}" sheetId="${w.sheetIdx}"${w.hidden ? ' state="hidden"' : ''} r:id="rId${w.sheetIdx}"/>`
       )
       .join('')}
   </sheets>
@@ -1344,6 +1579,32 @@ export function exportXlsxBytes(
   ]);
 }
 
+/**
+ * Concurrent stream decompression (`pipeThrough` + `Promise.all` fallback) preventing Chrome 158+
+ * `DecompressionStream` backpressure deadlocks when uncompressed XML exceeds 64KB!
+ */
+export async function inflateRawBytes(
+  compressed: Uint8Array,
+  format: 'deflate-raw' | 'deflate' | 'gzip' = 'deflate-raw'
+): Promise<Uint8Array> {
+  const ds = new DecompressionStream(format);
+  const srcCopy = new Uint8Array(compressed);
+  if (typeof Blob !== 'undefined' && typeof Blob.prototype.stream === 'function') {
+    return new Uint8Array(
+      await new Response(new Blob([srcCopy]).stream().pipeThrough(ds)).arrayBuffer()
+    );
+  }
+  const writer = ds.writable.getWriter();
+  const [, ab] = await Promise.all([
+    writer
+      .write(srcCopy)
+      .then(() => writer.close())
+      .catch(() => {}),
+    new Response(ds.readable).arrayBuffer(),
+  ]);
+  return new Uint8Array(ab);
+}
+
 async function readZipEntriesStrict(bytes: Uint8Array): Promise<{
   textFiles: Map<string, string>;
   binaryFiles: Map<string, Uint8Array>;
@@ -1399,12 +1660,7 @@ async function readZipEntriesStrict(bytes: Uint8Array): Promise<{
         );
       }
       try {
-        const ds = new DecompressionStream('deflate-raw');
-        const writer = ds.writable.getWriter();
-        await writer.write(new Uint8Array(compressed));
-        await writer.close();
-        const ab = await new Response(ds.readable).arrayBuffer();
-        return new Uint8Array(ab);
+        return await inflateRawBytes(compressed, 'deflate-raw');
       } catch (err: any) {
         throw new XlsxImportError(
           'CORRUPT_ARCHIVE',
@@ -1642,14 +1898,15 @@ export async function parseXlsxBytesWithReport(
     files.get('xl/styles.xml') ?? ''
   );
 
-  const sheetMetaList: Array<{ name: string; targetPath: string; index: number }> = [];
+  const sheetMetaList: Array<{ name: string; targetPath: string; index: number; hidden?: boolean }> = [];
   let sIdx = 1;
   for (const sm of workbookXml.matchAll(/<sheet\b([^>]*)\/?>/g)) {
     const attrs = sm[1];
     const name = unescapeXml(attrs.match(/\bname="([^"]*)"/)?.[1] || `Sheet${sIdx}`);
     const rId = attrs.match(/\br:id="([^"]+)"/)?.[1];
+    const isHidden = /\bstate="(?:hidden|veryHidden)"/i.test(attrs);
     const targetPath = (rId && wbRelsMap.get(rId)) || `xl/worksheets/sheet${sIdx}.xml`;
-    sheetMetaList.push({ name, targetPath, index: sIdx++ });
+    sheetMetaList.push({ name, targetPath, index: sIdx++, ...(isHidden ? { hidden: true } : {}) });
   }
   if (sheetMetaList.length === 0) {
     sheetMetaList.push({ name: 'Sheet1', targetPath: 'xl/worksheets/sheet1.xml', index: 1 });
@@ -2210,6 +2467,7 @@ export async function parseXlsxBytesWithReport(
       }
     }
 
+    const tabColorHex = wsXml.match(/<tabColor\b[^>]*\brgb="([0-9A-Fa-f]{6,8})"/i)?.[1];
     sheets[sheetId] = {
       id: sheetId,
       name: meta.name,
@@ -2218,6 +2476,8 @@ export async function parseXlsxBytesWithReport(
       rowData,
       mergeData,
       ...(freeze ? { freeze } : {}),
+      ...(meta.hidden ? { hidden: 1 } : {}),
+      ...(tabColorHex ? { tabColor: `#${tabColorHex.slice(-6)}` } : {}),
       rowCount: Math.max(50, maxRowSeen + 21),
       columnCount: Math.max(26, maxColSeen + 6),
     };
@@ -2395,18 +2655,15 @@ export function exportSheetPrintHtml(
     data?: Record<string, unknown>;
     sheetId?: string;
     printConfig?: Partial<ISheetPrintConfig>;
+    resolvedImages?: Map<string, ISheetImageResolvedPayload>;
   }
 ): string {
   const snapshot = options?.data
     ? compileWorkbookWithDataset(rawSnapshot, options.data)
     : rawSnapshot;
-  const targetSheetId =
+  const primarySheetId =
     options?.sheetId ?? snapshot.sheetOrder?.[0] ?? Object.keys(snapshot.sheets ?? {})[0];
-  const sheet = targetSheetId ? snapshot.sheets?.[targetSheetId] : undefined;
   const stylesMap = snapshot.styles ?? {};
-  const cells = sheet?.cellData ?? {};
-  const merges = sheet?.mergeData ?? [];
-  evaluateBasicSheetFormulas(cells, undefined, merges);
 
   const cfg: ISheetPrintConfig = {
     paperOrientation: options?.printConfig?.paperOrientation ?? 'A4_LANDSCAPE',
@@ -2430,8 +2687,16 @@ export function exportSheetPrintHtml(
     pageNumberStartPage: options?.printConfig?.pageNumberStartPage ?? 1,
     startPageNumber: options?.printConfig?.startPageNumber ?? 1,
     watermarkText: options?.printConfig?.watermarkText ?? '',
-    overlayBackgroundUrl: options?.printConfig?.overlayBackgroundUrl ?? '',
+    watermarkImageUrl: options?.printConfig?.watermarkImageUrl ?? '',
+    overlayBackgroundUrl:
+      options?.printConfig?.overlayBackgroundUrl ||
+      options?.printConfig?.backgroundImageUrl ||
+      '',
+    backgroundImageUrl: options?.printConfig?.backgroundImageUrl ?? '',
     excludeBackgroundOnPrint: options?.printConfig?.excludeBackgroundOnPrint ?? true,
+    repeatFreezeInPrint: options?.printConfig?.repeatFreezeInPrint ?? false,
+    printScope: options?.printConfig?.printScope ?? 'activeSheet',
+    selectionRange: options?.printConfig?.selectionRange ?? '',
     trimBlank: options?.printConfig?.trimBlank ?? true,
   };
 
@@ -2461,312 +2726,388 @@ export function exportSheetPrintHtml(
     paperLabel = '240×93mm 三等分针式票据';
   }
 
-  const rowNums = Object.keys(cells)
-    .map(Number)
-    .filter((n) => !Number.isNaN(n));
-  let maxR = rowNums.length > 0 ? Math.max(...rowNums) : 0;
-  let maxC = 0;
-  for (const r of rowNums) {
-    const cNums = Object.keys(cells[r] ?? {})
-      .map(Number)
-      .filter((n) => !Number.isNaN(n));
-    if (cNums.length) maxC = Math.max(maxC, ...cNums);
-  }
-  for (const m of merges) {
-    maxR = Math.max(maxR, m.endRow);
-    maxC = Math.max(maxC, m.endColumn);
-  }
-
-  if (cfg.trimBlank) {
-    while (maxR > 0) {
-      const hasContent = Object.values(cells[maxR] ?? {}).some(
-        (c) =>
-          (c?.v != null && String(c.v).trim() !== '') ||
-          Boolean(c?.f) ||
-          Boolean(getCellYudaoMeta(c)?.diagonal) ||
-          Boolean(c?.s)
-      );
-      if (hasContent) break;
-      maxR--;
-    }
-  }
-
-  const buildSectionMergeLookup = (sectionRows: number[]) => {
-    const master = new Map<string, { rowSpan: number; colSpan: number }>();
-    const covered = new Set<string>();
-    for (const m of merges) {
-      const visRows = sectionRows.filter((r) => r >= m.startRow && r <= m.endRow);
-      if (visRows.length === 0) continue;
-      const firstRow = visRows[0];
-      master.set(`${firstRow}_${m.startColumn}`, {
-        rowSpan: visRows.length,
-        colSpan: m.endColumn - m.startColumn + 1,
-      });
-      for (const rr of visRows) {
-        for (let cc = m.startColumn; cc <= m.endColumn; cc++) {
-          if (rr !== firstRow || cc !== m.startColumn) {
-            covered.add(`${rr}_${cc}`);
-          }
-        }
-      }
-    }
-    return { master, covered };
-  };
-
-  const renderSectionRowsHtml = (
-    sectionRows: number[],
-    isHeaderTag = false,
-    activeCellsMap = cells
-  ): string[] => {
-    if (sectionRows.length === 0) return [];
-    const { master, covered } = buildSectionMergeLookup(sectionRows);
-    const tag = isHeaderTag ? 'th' : 'td';
-
-    return sectionRows.map((r) => {
-      const tds: string[] = [];
-      const rh = sheet?.rowData?.[r]?.h ?? 26;
-
-      for (let c = 0; c <= maxC; c++) {
-        const key = `${r}_${c}`;
-        if (covered.has(key)) continue;
-
-        const span = master.get(key);
-        let cell = activeCellsMap[r]?.[c];
-        if (!cell) {
-          const hitM = merges.find(
-            (m) => r >= m.startRow && r <= m.endRow && c >= m.startColumn && c <= m.endColumn
-          );
-          if (hitM) cell = activeCellsMap[hitM.startRow]?.[hitM.startColumn];
-        }
-        const st = resolveCellStyle(cell, stylesMap);
-        const meta = getCellYudaoMeta(cell);
-
-        const css: string[] = [`height:${rh}px`, meta?.diagonal ? 'padding:0' : 'padding:4px 8px'];
-        if (st?.bg?.rgb && !cfg.wordFormStyle) css.push(`background:${st.bg.rgb}`);
-        if (st?.cl?.rgb) css.push(`color:${st.cl.rgb}`);
-        if (st?.bl === 1) css.push('font-weight:700');
-        if (st?.it === 1) css.push('font-style:italic');
-        if (st?.fs) css.push(`font-size:${st.fs}pt`);
-        if (st?.ht === 2) css.push('text-align:center');
-        else if (st?.ht === 3 || typeof cell?.v === 'number') css.push('text-align:right');
-        else css.push('text-align:left');
-
-        const hasExplicitBorder = Boolean(st?.bd?.t || st?.bd?.b || st?.bd?.l || st?.bd?.r);
-        if (cfg.wordFormStyle) {
-          if (meta?.fillConfig?.editable) {
-            css.push('border-bottom:1px solid #334155');
-          }
-        } else if (hasExplicitBorder) {
-          css.push('border:1px solid #64748b');
-        } else if (cfg.showGridlines) {
-          css.push('border:1px solid #e2e8f0');
-        }
-
-        const spanAttrs = [
-          span && span.rowSpan > 1 ? `rowspan="${span.rowSpan}"` : '',
-          span && span.colSpan > 1 ? `colspan="${span.colSpan}"` : '',
-        ]
-          .filter(Boolean)
-          .join(' ');
-
-        let innerHtml: string;
-        if (meta?.diagonal) {
-          innerHtml = renderDiagonalHeaderSvg(meta.diagonal);
-        } else if (meta?.sparkline) {
-          innerHtml = renderSparklineSvg(meta.sparkline, activeCellsMap);
-        } else if (meta?.renderType === 'cnMoney' && cell?.v != null) {
-          innerHtml = escapeXml(formatCnMoney(cell.v as number | string));
-        } else {
-          innerHtml =
-            cell?.v === undefined || cell?.v === null
-              ? '&nbsp;'
-              : typeof cell.v === 'number'
-                ? cell.v.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-                : escapeXml(String(cell.v));
-        }
-
-        const cCustom = (cell?.custom ?? {}) as Record<string, any>;
-        const linkHref =
-          typeof cCustom.yudaoHyperlink === 'string'
-            ? cCustom.yudaoHyperlink
-            : typeof cCustom.hyperlink?.url === 'string'
-              ? cCustom.hyperlink.url
-              : undefined;
-        if (linkHref && innerHtml !== '&nbsp;') {
-          innerHtml = `<a href="${escapeXml(linkHref)}" target="_blank" rel="noopener noreferrer" style="color:#2C53F1;text-decoration:underline;">${innerHtml}</a>`;
-        }
-
-        tds.push(`<${tag} ${spanAttrs} style="${css.join(';')}">${innerHtml}</${tag}>`);
-      }
-
-      return `<tr>${tds.join('')}</tr>`;
-    });
-  };
-
-  const repeatIdx =
-    cfg.repeatHeaderRow != null && cfg.repeatHeaderRow >= 1 ? cfg.repeatHeaderRow - 1 : -1;
-  const repeatFooterCount = Math.max(0, Math.floor(cfg.repeatFooterRows ?? 0));
-  const pinFooterStartIdx =
-    cfg.pinFooterRow != null && cfg.pinFooterRow >= 1 ? cfg.pinFooterRow - 1 : -1;
-
-  const headerRowIndices: number[] = [];
-  const nonHeaderRows: number[] = [];
-  for (let r = 0; r <= maxR; r++) {
-    if (sheet?.rowData?.[r]?.hd === 1) continue;
-    if (repeatIdx >= 0 && r <= repeatIdx) {
-      headerRowIndices.push(r);
-    } else {
-      nonHeaderRows.push(r);
-    }
-  }
-
-  let footerRowIndices: number[] = [];
-  let bodyRowIndices: number[] = nonHeaderRows;
-  if (repeatFooterCount > 0 && nonHeaderRows.length > repeatFooterCount) {
-    footerRowIndices = nonHeaderRows.slice(-repeatFooterCount);
-    bodyRowIndices = nonHeaderRows.slice(0, nonHeaderRows.length - repeatFooterCount);
-  } else if (pinFooterStartIdx >= 0) {
-    footerRowIndices = nonHeaderRows.filter((r) => r >= pinFooterStartIdx);
-    bodyRowIndices = nonHeaderRows.filter((r) => r < pinFooterStartIdx);
-  } else {
-    let trailingPageRows = 0;
-    for (let i = nonHeaderRows.length - 1; i >= 0; i--) {
-      if (rowHasPageScopedExpression(cells[nonHeaderRows[i]])) trailingPageRows++;
-      else break;
-    }
-    if (trailingPageRows > 0 && trailingPageRows < nonHeaderRows.length) {
-      footerRowIndices = nonHeaderRows.slice(-trailingPageRows);
-      bodyRowIndices = nonHeaderRows.slice(0, nonHeaderRows.length - trailingPageRows);
-    }
-  }
-
-  // Detect top-level vertical group ends for `pageBreakAfterGroup`
-  const groupEndRows = new Set<number>();
-  if (cfg.pageBreakAfterGroup) {
-    for (const r of bodyRowIndices) {
-      if ((sheet?.rowData?.[r] as Record<string, unknown> | undefined)?.yudaoGroupEnd === true) {
-        groupEndRows.add(r);
-      }
-    }
-    if (groupEndRows.size === 0 && merges.length > 0) {
-      const vertMerges = merges.filter((m) => m.startColumn === m.endColumn && m.endRow > m.startRow);
-      if (vertMerges.length > 0) {
-        const topGroupCol = Math.min(...vertMerges.map((m) => m.startColumn));
-        for (const vm of vertMerges) {
-          if (vm.startColumn !== topGroupCol) continue;
-          const nextFirst = cells[vm.endRow + 1]?.[topGroupCol];
-          const hasSub =
-            (nextFirst?.custom as Record<string, unknown> | undefined)?.yudaoSubtotalRow === true;
-          groupEndRows.add(hasSub ? vm.endRow + 1 : vm.endRow);
-        }
-      }
-    }
-  }
-
-  const getRowPx = (r: number) => sheet?.rowData?.[r]?.h ?? 26;
-  const headerTotalPx = headerRowIndices.reduce((s, r) => s + getRowPx(r), 0);
-  const footerTotalPx = footerRowIndices.reduce((s, r) => s + getRowPx(r), 0);
-  const usableBodyPx = Math.max(120, paperMinH - headerTotalPx - footerTotalPx - 56);
-
   const scaleMode = cfg.scaleMode ?? 'all';
   const splitCols = cfg.multiColumnCount && cfg.multiColumnCount > 1 ? cfg.multiColumnCount : 1;
   const rowsPerSplitCol = Math.max(1, cfg.multiColumnRowsPerCol ?? 25);
 
-  const logicalBodyPages: number[][] = [];
-  if (scaleMode === 'fitSinglePage' || splitCols > 1) {
-    logicalBodyPages.push(bodyRowIndices);
-  } else if (bodyRowIndices.length === 0) {
-    logicalBodyPages.push([]);
-  } else {
-    let curSlice: number[] = [];
-    let accPx = 0;
-    bodyRowIndices.forEach((r, idx) => {
-      const rowMetaObj = (sheet?.rowData?.[r] ?? {}) as Record<string, unknown>;
-      if (rowMetaObj.yudaoPageBreakBefore === true && curSlice.length > 0) {
-        logicalBodyPages.push(curSlice);
-        curSlice = [];
-        accPx = 0;
+  const orderedVisibleSids = (
+    snapshot.sheetOrder && snapshot.sheetOrder.length > 0
+      ? snapshot.sheetOrder
+      : Object.keys(snapshot.sheets ?? {})
+  ).filter((sid) => Boolean(snapshot.sheets?.[sid]) && !snapshot.sheets?.[sid]?.hidden);
+
+  const targetSids =
+    cfg.printScope === 'allSheets' && orderedVisibleSids.length > 0
+      ? orderedVisibleSids
+      : primarySheetId
+        ? [primarySheetId]
+        : orderedVisibleSids.slice(0, 1);
+
+  const selRangeBound =
+    cfg.printScope === 'selection' && cfg.selectionRange
+      ? parseA1Range(cfg.selectionRange)
+      : null;
+
+  const allRenderedSections: string[] = [];
+
+  targetSids.forEach((sid, sheetListIdx) => {
+    const sheet = snapshot.sheets?.[sid];
+    const cells = sheet?.cellData ?? {};
+    const merges = sheet?.mergeData ?? [];
+    evaluateBasicSheetFormulas(cells, undefined, merges);
+
+    const rowNums = Object.keys(cells)
+      .map(Number)
+      .filter((n) => !Number.isNaN(n));
+    let minR = selRangeBound ? selRangeBound.startRow : 0;
+    let maxR = selRangeBound
+      ? selRangeBound.endRow
+      : rowNums.length > 0
+        ? Math.max(...rowNums)
+        : 0;
+    let minC = selRangeBound ? selRangeBound.startColumn : 0;
+    let maxC = selRangeBound ? selRangeBound.endColumn : 0;
+    if (!selRangeBound) {
+      for (const r of rowNums) {
+        const cNums = Object.keys(cells[r] ?? {})
+          .map(Number)
+          .filter((n) => !Number.isNaN(n));
+        if (cNums.length) maxC = Math.max(maxC, ...cNums);
       }
-      const rh = getRowPx(r);
-      if (curSlice.length > 0 && accPx + rh > usableBodyPx) {
-        logicalBodyPages.push(curSlice);
-        curSlice = [r];
-        accPx = rh;
-      } else {
-        curSlice.push(r);
-        accPx += rh;
+      for (const m of merges) {
+        maxR = Math.max(maxR, m.endRow);
+        maxC = Math.max(maxC, m.endColumn);
       }
-      const forceAfter =
-        rowMetaObj.yudaoPageBreakAfter === true ||
-        (cfg.pageBreakAfterGroup && groupEndRows.has(r));
-      if (forceAfter && idx < bodyRowIndices.length - 1) {
-        logicalBodyPages.push(curSlice);
-        curSlice = [];
-        accPx = 0;
+      if (cfg.trimBlank) {
+        while (maxR > 0) {
+          const hasContent = Object.values(cells[maxR] ?? {}).some(
+            (c) =>
+              (c?.v != null && String(c.v).trim() !== '') ||
+              Boolean(c?.f) ||
+              Boolean(getCellYudaoMeta(c)?.diagonal) ||
+              Boolean(c?.s)
+          );
+          if (hasContent) break;
+          maxR--;
+        }
       }
-    });
-    if (curSlice.length > 0) {
-      logicalBodyPages.push(curSlice);
     }
-  }
 
-  const docTotalPages = Math.max(1, logicalBodyPages.length);
-  const curPageIdx1Based = Math.max(1, Math.floor(cfg.currentPageIndex ?? 1));
-  const selectedPages: Array<{ rows: number[]; physPage: number }> =
-    scaleMode === 'currentPage'
-      ? [
-          {
-            rows: logicalBodyPages[Math.min(docTotalPages - 1, curPageIdx1Based - 1)] ?? [],
-            physPage: Math.min(docTotalPages, curPageIdx1Based),
-          },
-        ]
-      : logicalBodyPages.map((rows, i) => ({ rows, physPage: i + 1 }));
+    const buildSectionMergeLookup = (sectionRows: number[]) => {
+      const master = new Map<string, { rowSpan: number; colSpan: number }>();
+      const covered = new Set<string>();
+      for (const m of merges) {
+        const visRows = sectionRows.filter((r) => r >= m.startRow && r <= m.endRow);
+        const startC = Math.max(minC, m.startColumn);
+        const endC = Math.min(maxC, m.endColumn);
+        if (visRows.length === 0 || endC < startC) continue;
+        const firstRow = visRows[0];
+        master.set(`${firstRow}_${startC}`, {
+          rowSpan: visRows.length,
+          colSpan: endC - startC + 1,
+        });
+        for (const rr of visRows) {
+          for (let cc = startC; cc <= endC; cc++) {
+            if (rr !== firstRow || cc !== startC) {
+              covered.add(`${rr}_${cc}`);
+            }
+          }
+        }
+      }
+      return { master, covered };
+    };
 
-  const rawColWidths = Array.from({ length: maxC + 1 }, (_, c) => sheet?.columnData?.[c]?.w ?? 100);
-  const rawTotalTableW = rawColWidths.reduce((a, b) => a + b, 0) || paperMaxW;
-  const rawTotalTableH =
-    headerTotalPx +
-    bodyRowIndices.reduce((s, r) => s + getRowPx(r), 0) +
-    footerTotalPx +
-    64;
+    const renderSectionRowsHtml = (
+      sectionRows: number[],
+      isHeaderTag = false,
+      activeCellsMap = cells
+    ): string[] => {
+      if (sectionRows.length === 0) return [];
+      const { master, covered } = buildSectionMergeLookup(sectionRows);
+      const tag = isHeaderTag ? 'th' : 'td';
 
-  const isFitWidthLike = scaleMode === 'fitWidth' || scaleMode === 'fitSinglePage';
-  const colGroupHtml = rawColWidths
-    .map((w) =>
-      isFitWidthLike
-        ? `<col style="width:${((w / rawTotalTableW) * 100).toFixed(2)}%"/>`
-        : `<col style="width:${w}px"/>`
-    )
-    .join('');
+      return sectionRows.map((r) => {
+        const tds: string[] = [];
+        const rh = sheet?.rowData?.[r]?.h ?? 26;
 
-  const fitSingleZoom =
-    scaleMode === 'fitSinglePage'
-      ? Math.min(1, paperMaxW / rawTotalTableW, paperMinH / Math.max(1, rawTotalTableH))
-      : 1;
+        for (let c = minC; c <= maxC; c++) {
+          const key = `${r}_${c}`;
+          if (covered.has(key)) continue;
 
-  const evaluatedHtmlSlices = evaluatePageScopedExpressionsOnPages(
-    selectedPages.map(({ rows, physPage }) => ({
-      sheet: sheet ?? {},
-      bodyRows: rows,
-      headerRows: headerRowIndices,
-      footerRows: footerRowIndices,
-      pageNumber: physPage,
-      totalPages: docTotalPages,
-    }))
-  );
+          const span = master.get(key);
+          let cell = activeCellsMap[r]?.[c];
+          if (!cell) {
+            const hitM = merges.find(
+              (m) => r >= m.startRow && r <= m.endRow && c >= m.startColumn && c <= m.endColumn
+            );
+            if (hitM) cell = activeCellsMap[hitM.startRow]?.[hitM.startColumn];
+          }
+          const st = resolveCellStyle(cell, stylesMap);
+          const meta = getCellYudaoMeta(cell);
 
-  const pageNumStart = Math.max(1, Math.floor(cfg.pageNumberStartPage ?? 1));
-  const startPageOffset = Math.max(1, Math.floor(cfg.startPageNumber ?? 1));
-  const numberedTotal = Math.max(1, docTotalPages - (pageNumStart - 1));
-  const pageAlign = cfg.pageNumberAlign ?? 'right';
+          const isGraphicCell =
+            Boolean(meta?.diagonal) ||
+            meta?.renderType === 'qrcode' ||
+            meta?.renderType === 'barcode' ||
+            meta?.renderType === 'image';
+          const css: string[] = [
+            `height:${rh}px`,
+            isGraphicCell ? 'padding:2px' : 'padding:4px 8px',
+          ];
+          if (st?.bg?.rgb && !cfg.wordFormStyle) css.push(`background:${st.bg.rgb}`);
+          if (st?.cl?.rgb) css.push(`color:${st.cl.rgb}`);
+          if (st?.bl === 1) css.push('font-weight:700');
+          if (st?.it === 1) css.push('font-style:italic');
+          if (st?.fs) css.push(`font-size:${st.fs}pt`);
+          if (isGraphicCell || st?.ht === 2) css.push('text-align:center');
+          else if (st?.ht === 3 || typeof cell?.v === 'number') css.push('text-align:right');
+          else css.push('text-align:left');
 
-  const pagesHtml = selectedPages
-    .map(({ rows: bodySlice, physPage }, idx) => {
+          const hasExplicitBorder = Boolean(st?.bd?.t || st?.bd?.b || st?.bd?.l || st?.bd?.r);
+          if (cfg.wordFormStyle) {
+            if (meta?.fillConfig?.editable) {
+              css.push('border-bottom:1px solid #31363F');
+            }
+          } else if (hasExplicitBorder) {
+            css.push('border:1px solid #4E5565');
+          } else if (cfg.showGridlines) {
+            css.push('border:1px solid #E3E5EA');
+          }
+
+          const spanAttrs = [
+            span && span.rowSpan > 1 ? `rowspan="${span.rowSpan}"` : '',
+            span && span.colSpan > 1 ? `colspan="${span.colSpan}"` : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+
+          const rawStrVal = cell?.v == null ? '' : String(cell.v).trim();
+          let innerHtml: string;
+          if (meta?.diagonal) {
+            innerHtml = renderDiagonalHeaderSvg(meta.diagonal);
+          } else if (meta?.sparkline) {
+            innerHtml = renderSparklineSvg(meta.sparkline, activeCellsMap);
+          } else if (meta?.renderType === 'qrcode' && rawStrVal !== '') {
+            const qrSize = Math.max(24, rh * (span?.rowSpan ?? 1) - 4);
+            const qrSvg = renderQrCodeSvg(rawStrVal, {
+              size: qrSize,
+              errorLevel: meta.qrErrorLevel ?? 'M',
+              color: meta.barcodeColor,
+              bgColor: meta.barcodeBgColor,
+            });
+            innerHtml = `<div style="display:flex;justify-content:center;align-items:center;width:100%;height:100%;">${qrSvg}</div>`;
+          } else if (meta?.renderType === 'barcode' && rawStrVal !== '') {
+            const bcH = Math.max(20, rh * (span?.rowSpan ?? 1) - 4);
+            const bcSvg = renderIndustrialBarcodeSvg(rawStrVal, meta.barcodeFormat ?? 'CODE128', {
+              height: bcH,
+              color: meta.barcodeColor,
+              bgColor: meta.barcodeBgColor,
+              showText: meta.showBarcodeText,
+            });
+            innerHtml = `<div style="display:flex;justify-content:center;align-items:center;width:100%;height:${bcH}px;">${bcSvg}</div>`;
+          } else if (meta?.renderType === 'image' && rawStrVal !== '') {
+            const imgSrc = options?.resolvedImages?.get(rawStrVal)?.dataUri ?? rawStrVal;
+            const imgH = Math.max(18, rh * (span?.rowSpan ?? 1) - 4);
+            innerHtml = `<img src="${escapeXml(imgSrc)}" alt="cell-image" style="max-width:100%;max-height:${imgH}px;object-fit:contain;display:block;margin:0 auto;"/>`;
+          } else if (meta?.renderType === 'cnMoney' && cell?.v != null) {
+            innerHtml = escapeXml(formatCnMoney(cell.v as number | string));
+          } else {
+            innerHtml =
+              cell?.v === undefined || cell?.v === null
+                ? '&nbsp;'
+                : typeof cell.v === 'number'
+                  ? cell.v.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+                  : escapeXml(String(cell.v));
+          }
+
+          const cCustom = (cell?.custom ?? {}) as Record<string, any>;
+          const linkHref =
+            typeof cCustom.yudaoHyperlink === 'string'
+              ? cCustom.yudaoHyperlink
+              : typeof cCustom.hyperlink?.url === 'string'
+                ? cCustom.hyperlink.url
+                : undefined;
+          if (linkHref && innerHtml !== '&nbsp;') {
+            innerHtml = `<a href="${escapeXml(linkHref)}" target="_blank" rel="noopener noreferrer" style="color:#2C53F1;text-decoration:underline;">${innerHtml}</a>`;
+          }
+
+          tds.push(`<${tag} ${spanAttrs} style="${css.join(';')}">${innerHtml}</${tag}>`);
+        }
+
+        return `<tr>${tds.join('')}</tr>`;
+      });
+    };
+
+    const freezeRows =
+      cfg.repeatFreezeInPrint && (sheet?.freeze?.ySplit ?? 0) > 0
+        ? sheet!.freeze!.ySplit!
+        : 0;
+    const repeatIdx =
+      cfg.repeatHeaderRow != null && cfg.repeatHeaderRow >= 1
+        ? cfg.repeatHeaderRow - 1
+        : freezeRows >= 1
+          ? freezeRows - 1
+          : -1;
+    const repeatFooterCount = Math.max(0, Math.floor(cfg.repeatFooterRows ?? 0));
+    const pinFooterStartIdx =
+      cfg.pinFooterRow != null && cfg.pinFooterRow >= 1 ? cfg.pinFooterRow - 1 : -1;
+
+    const headerRowIndices: number[] = [];
+    const nonHeaderRows: number[] = [];
+    for (let r = minR; r <= maxR; r++) {
+      if (sheet?.rowData?.[r]?.hd === 1) continue;
+      if (!selRangeBound && repeatIdx >= 0 && r <= repeatIdx) {
+        headerRowIndices.push(r);
+      } else {
+        nonHeaderRows.push(r);
+      }
+    }
+
+    let footerRowIndices: number[] = [];
+    let bodyRowIndices: number[] = nonHeaderRows;
+    if (!selRangeBound && repeatFooterCount > 0 && nonHeaderRows.length > repeatFooterCount) {
+      footerRowIndices = nonHeaderRows.slice(-repeatFooterCount);
+      bodyRowIndices = nonHeaderRows.slice(0, nonHeaderRows.length - repeatFooterCount);
+    } else if (!selRangeBound && pinFooterStartIdx >= 0) {
+      footerRowIndices = nonHeaderRows.filter((r) => r >= pinFooterStartIdx);
+      bodyRowIndices = nonHeaderRows.filter((r) => r < pinFooterStartIdx);
+    } else if (!selRangeBound) {
+      let trailingPageRows = 0;
+      for (let i = nonHeaderRows.length - 1; i >= 0; i--) {
+        if (rowHasPageScopedExpression(cells[nonHeaderRows[i]])) trailingPageRows++;
+        else break;
+      }
+      if (trailingPageRows > 0 && trailingPageRows < nonHeaderRows.length) {
+        footerRowIndices = nonHeaderRows.slice(-trailingPageRows);
+        bodyRowIndices = nonHeaderRows.slice(0, nonHeaderRows.length - trailingPageRows);
+      }
+    }
+
+    const groupEndRows = new Set<number>();
+    if (cfg.pageBreakAfterGroup) {
+      for (const r of bodyRowIndices) {
+        if ((sheet?.rowData?.[r] as Record<string, unknown> | undefined)?.yudaoGroupEnd === true) {
+          groupEndRows.add(r);
+        }
+      }
+      if (groupEndRows.size === 0 && merges.length > 0) {
+        const vertMerges = merges.filter((m) => m.startColumn === m.endColumn && m.endRow > m.startRow);
+        if (vertMerges.length > 0) {
+          const topGroupCol = Math.min(...vertMerges.map((m) => m.startColumn));
+          for (const vm of vertMerges) {
+            if (vm.startColumn !== topGroupCol) continue;
+            const nextFirst = cells[vm.endRow + 1]?.[topGroupCol];
+            const cObj = (nextFirst?.custom as Record<string, unknown> | undefined) ?? {};
+            const hasSub = cObj._yudaoSubtotalRow === true || cObj.yudaoSubtotalRow === true;
+            groupEndRows.add(hasSub ? vm.endRow + 1 : vm.endRow);
+          }
+        }
+      }
+    }
+
+    const getRowPx = (r: number) => sheet?.rowData?.[r]?.h ?? 26;
+    const headerTotalPx = headerRowIndices.reduce((s, r) => s + getRowPx(r), 0);
+    const footerTotalPx = footerRowIndices.reduce((s, r) => s + getRowPx(r), 0);
+    const usableBodyPx = Math.max(120, paperMinH - headerTotalPx - footerTotalPx - 56);
+
+    const logicalBodyPages: number[][] = [];
+    if (scaleMode === 'fitSinglePage' || splitCols > 1) {
+      logicalBodyPages.push(bodyRowIndices);
+    } else if (bodyRowIndices.length === 0) {
+      logicalBodyPages.push([]);
+    } else {
+      let curSlice: number[] = [];
+      let accPx = 0;
+      bodyRowIndices.forEach((r, idx) => {
+        const rowMetaObj = (sheet?.rowData?.[r] ?? {}) as Record<string, unknown>;
+        if (rowMetaObj.yudaoPageBreakBefore === true && curSlice.length > 0) {
+          logicalBodyPages.push(curSlice);
+          curSlice = [];
+          accPx = 0;
+        }
+        const rh = getRowPx(r);
+        if (curSlice.length > 0 && accPx + rh > usableBodyPx) {
+          logicalBodyPages.push(curSlice);
+          curSlice = [r];
+          accPx = rh;
+        } else {
+          curSlice.push(r);
+          accPx += rh;
+        }
+        const forceAfter =
+          rowMetaObj.yudaoPageBreakAfter === true ||
+          (cfg.pageBreakAfterGroup && groupEndRows.has(r));
+        if (forceAfter && idx < bodyRowIndices.length - 1) {
+          logicalBodyPages.push(curSlice);
+          curSlice = [];
+          accPx = 0;
+        }
+      });
+      if (curSlice.length > 0) {
+        logicalBodyPages.push(curSlice);
+      }
+    }
+
+    const docTotalPages = Math.max(1, logicalBodyPages.length);
+    const curPageIdx1Based = Math.max(1, Math.floor(cfg.currentPageIndex ?? 1));
+    const selectedPages: Array<{ rows: number[]; physPage: number }> =
+      scaleMode === 'currentPage'
+        ? [
+            {
+              rows: logicalBodyPages[Math.min(docTotalPages - 1, curPageIdx1Based - 1)] ?? [],
+              physPage: Math.min(docTotalPages, curPageIdx1Based),
+            },
+          ]
+        : logicalBodyPages.map((rows, i) => ({ rows, physPage: i + 1 }));
+
+    const rawColWidths: number[] = [];
+    for (let c = minC; c <= maxC; c++) {
+      rawColWidths.push(sheet?.columnData?.[c]?.w ?? 100);
+    }
+    const rawTotalTableW = rawColWidths.reduce((a, b) => a + b, 0) || paperMaxW;
+    const rawTotalTableH =
+      headerTotalPx +
+      bodyRowIndices.reduce((s, r) => s + getRowPx(r), 0) +
+      footerTotalPx +
+      64;
+
+    const isFitWidthLike = scaleMode === 'fitWidth' || scaleMode === 'fitSinglePage';
+    const colGroupHtml = rawColWidths
+      .map((w) =>
+        isFitWidthLike
+          ? `<col style="width:${((w / rawTotalTableW) * 100).toFixed(2)}%"/>`
+          : `<col style="width:${w}px"/>`
+      )
+      .join('');
+
+    const fitSingleZoom =
+      scaleMode === 'fitSinglePage'
+        ? Math.min(1, paperMaxW / rawTotalTableW, paperMinH / Math.max(1, rawTotalTableH))
+        : 1;
+
+    const evaluatedHtmlSlices = evaluatePageScopedExpressionsOnPages(
+      selectedPages.map(({ rows, physPage }) => ({
+        sheet: sheet ?? {},
+        bodyRows: rows,
+        headerRows: headerRowIndices,
+        footerRows: footerRowIndices,
+        pageNumber: physPage,
+        totalPages: docTotalPages,
+      }))
+    );
+
+    const pageNumStart = Math.max(1, Math.floor(cfg.pageNumberStartPage ?? 1));
+    const startPageOffset = Math.max(1, Math.floor(cfg.startPageNumber ?? 1));
+    const numberedTotal = Math.max(1, docTotalPages - (pageNumStart - 1));
+    const pageAlign = cfg.pageNumberAlign ?? 'right';
+    const isLastSheet = sheetListIdx === targetSids.length - 1;
+
+    selectedPages.forEach(({ rows: bodySlice, physPage }, idx) => {
       const pageCellsMap = evaluatedHtmlSlices[idx]?.sheet.cellData ?? cells;
       const theadRows = renderSectionRowsHtml(headerRowIndices, true, pageCellsMap);
       const tfootRows = renderSectionRowsHtml(footerRowIndices, false, pageCellsMap);
       const tbodyRows = renderSectionRowsHtml(bodySlice, false, pageCellsMap);
-      const isLastRendered = idx === selectedPages.length - 1;
+      const isLastRendered = isLastSheet && idx === selectedPages.length - 1;
       const breakStyle = !isLastRendered ? 'page-break-after:always;break-after:page;' : '';
       const pinnedLayoutStyle =
         cfg.pinFooterToBottom && tfootRows.length > 0 && scaleMode !== 'fitSinglePage'
@@ -2798,7 +3139,9 @@ export function exportSheetPrintHtml(
           !cfg.pinFooterToBottom && tfootRows.length > 0
             ? `<tfoot>${tfootRows.join('\n')}</tfoot>`
             : '';
-        const tblWidthCss = isFitWidthLike ? 'width:100%;max-width:100%;' : `width:${rawTotalTableW}px;max-width:100%;`;
+        const tblWidthCss = isFitWidthLike
+          ? 'width:100%;max-width:100%;'
+          : `width:${rawTotalTableW}px;max-width:100%;`;
         mainTableBlock = `<table style="${tblWidthCss}">
       <colgroup>${colGroupHtml}</colgroup>
       ${theadRows.length ? `<thead>${theadRows.join('\n')}</thead>` : ''}
@@ -2822,21 +3165,32 @@ export function exportSheetPrintHtml(
         const dispIdx = physPage - pageNumStart;
         const dispCur = startPageOffset + dispIdx;
         const dispMax = startPageOffset + numberedTotal - 1;
-        pageNumberBlock = `<div class="yudao-page-number" style="text-align:${pageAlign};font-size:11px;color:#64748b;margin-top:8px;">Page ${dispCur} / ${dispMax}（第 ${dispCur} / ${dispMax} 页）</div>`;
+        pageNumberBlock = `<div class="yudao-page-number" style="text-align:${pageAlign};font-size:11px;color:#4E5565;margin-top:8px;">Page ${dispCur} / ${dispMax}（第 ${dispCur} / ${dispMax} 页）</div>`;
       }
 
-      return `<section class="yudao-print-page${cfg.pinFooterToBottom ? ' yudao-has-pinned-footer' : ''}" data-page-index="${physPage}" data-scale-mode="${scaleMode}" style="position:relative;z-index:1;${pinnedLayoutStyle}${fitSingleStyle}${breakStyle}">
-    ${cfg.headerTitle ? `<div class="print-header"><span>${escapeXml(cfg.headerTitle)}</span><span>工作表：${escapeXml(sheet?.name || 'Sheet1')}</span></div>` : ''}
+      allRenderedSections.push(`<section class="yudao-print-page${cfg.pinFooterToBottom ? ' yudao-has-pinned-footer' : ''}" data-sheet-id="${escapeXml(sid)}" data-page-index="${physPage}" data-scale-mode="${scaleMode}" style="position:relative;z-index:1;${pinnedLayoutStyle}${fitSingleStyle}${breakStyle}">
+    ${cfg.headerTitle || targetSids.length > 1 ? `<div class="print-header"><span>${escapeXml(cfg.headerTitle)}</span><span>工作表：${escapeXml(sheet?.name || 'Sheet1')}</span></div>` : ''}
     ${mainTableBlock}
     ${pinnedFooterBlock}
     ${pageNumberBlock}
-  </section>`;
-    })
-    .join('\n');
+  </section>`);
+    });
+  });
 
-  const watermarkHtml = cfg.watermarkText
+  const pagesHtml = allRenderedSections.join('\n');
+
+  const watermarkTextHtml = cfg.watermarkText
     ? `<div class="yudao-watermark">${Array.from({ length: 12 })
         .map(() => `<span>${escapeXml(cfg.watermarkText!)}</span>`)
+        .join('')}</div>`
+    : '';
+
+  const watermarkImgHtml = cfg.watermarkImageUrl
+    ? `<div class="yudao-watermark-img" style="position:fixed;inset:0;pointer-events:none;z-index:8;display:grid;grid-template-columns:repeat(2,1fr);gap:80px;padding:60px;opacity:0.14;">${Array.from({ length: 4 })
+        .map(
+          () =>
+            `<img src="${escapeXml(cfg.watermarkImageUrl!)}" alt="watermark" style="max-width:220px;max-height:140px;object-fit:contain;margin:auto;transform:rotate(-18deg);"/>`
+        )
         .join('')}</div>`
     : '';
 
@@ -2855,8 +3209,8 @@ export function exportSheetPrintHtml(
       margin: 0;
       padding: 20px;
       font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
-      color: #0f172a;
-      background: #ffffff;
+      color: #1B1C1F;
+      background: #FFFFFF;
     }
     .sheet-paper { position: relative; max-width: ${paperMaxW}px; margin: 0 auto; overflow: hidden; }
     .yudao-overlay-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0.35; pointer-events: none; z-index: 0; }
@@ -2879,21 +3233,22 @@ export function exportSheetPrintHtml(
       transform: rotate(-28deg);
       font-size: 20px;
       font-weight: 700;
-      color: #334155;
+      color: #31363F;
       white-space: nowrap;
       user-select: none;
     }
-    .print-header { position: relative; z-index: 1; display: flex; justify-content: space-between; font-size: 11px; color: #64748b; margin-bottom: 8px; }
+    .print-header { position: relative; z-index: 1; display: flex; justify-content: space-between; font-size: 11px; color: #4E5565; margin-bottom: 8px; }
     table { position: relative; z-index: 1; width: 100%; border-collapse: collapse; font-size: 10pt; table-layout: fixed; }
     thead { display: table-header-group; }
     tfoot { display: table-footer-group; }
     tr { page-break-inside: avoid; }
-    .print-footer { position: relative; z-index: 1; margin-top: 12px; display: flex; justify-content: space-between; font-size: 11px; color: #64748b; }
+    .print-footer { position: relative; z-index: 1; margin-top: 12px; display: flex; justify-content: space-between; font-size: 11px; color: #4E5565; }
   </style>
 </head>
 <body>
-  ${watermarkHtml}
-  <div class="sheet-paper" data-scale-mode="${scaleMode}" data-total-pages="${selectedPages.length}">
+  ${watermarkTextHtml}
+  ${watermarkImgHtml}
+  <div class="sheet-paper" data-scale-mode="${scaleMode}" data-print-scope="${cfg.printScope ?? 'activeSheet'}" data-total-pages="${allRenderedSections.length}">
     ${overlayHtml}
     ${pagesHtml}
     ${cfg.showPageFooter ? `<div class="print-footer"><span>规格：${paperLabel} · 模式：${scaleMode}${splitCols > 1 ? ` · ${splitCols}栏折行排版` : ''}${cfg.excludeBackgroundOnPrint && cfg.overlayBackgroundUrl ? '（物理套打：打印自动剥离底图）' : ''}</span><span>起始页码：第 ${cfg.startPageNumber} 页</span></div>` : ''}
