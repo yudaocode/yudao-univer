@@ -11,14 +11,52 @@ import {
 } from '@univerjs/core';
 import type {
   ISheetBoundCellInfo,
+  ISheetConditionPropertyRule,
+  ISheetCustomGroupBucket,
   ISheetDataAlertRule,
+  ISheetDrillLink,
   ISheetFloatingChart,
   ISheetLoopBlockConfig,
   ISheetPaginationOptions,
   ISheetPaginationResult,
+  ISheetPhysicalPageSlice,
+  ISheetQueryParamField,
   ISheetTreeConfig,
 } from '../types/sheet-report';
+import {
+  applyConditionPropertiesToWorksheet,
+  computeMedian,
+  computeMode,
+  computeStdevP,
+  computeVarA,
+  computeWeekOfYear,
+  evaluateJsonPath,
+  evaluatePageScopedExpressionsOnPages,
+  formatChineseNumeral,
+  formatReportDate,
+  formatReportNumber,
+  getReportListElement,
+  hasPageScopedExpression,
+  isReportParamEmpty,
+  orderReportList,
+  regroupDatasetByBuckets,
+  resolveReportParam,
+  rowHasPageScopedExpression,
+} from './sheet-page-and-conditions';
 import { formatCnMoney, getCellYudaoMeta } from './sheet-pro-analytics';
+import {
+  computeCumulativeSum,
+  computeDatasetRank,
+  computeMomGrowth,
+  computeShareRatio,
+  computeYoyGrowth,
+  evaluateIntVal,
+  evaluateNvl,
+  evaluateStrVal,
+  filterDatasetsWithQueryParams,
+  findSheetDrillLinkAtCell,
+  resolveSheetDrillLink,
+} from './sheet-query-and-analytics';
 
 export function colIndexToLetter(col: number): string {
   let n = col + 1;
@@ -68,7 +106,21 @@ export function parseA1Range(rangeRef: string): IRange | null {
 
 export function resolveSheetPath(source: Record<string, unknown> | undefined, rawPath: string): unknown {
   if (!source || !rawPath) return undefined;
-  const cleanPath = rawPath.replace(/^#/, '').replace(/\[\]/g, '');
+  const trimmed = rawPath.trim();
+  if (trimmed.startsWith('$param.') || trimmed.startsWith('param.')) {
+    const paramName = trimmed.replace(/^\$?param\./, '');
+    const dollarBag =
+      source.$param && typeof source.$param === 'object'
+        ? (source.$param as Record<string, unknown>)
+        : undefined;
+    const paramBag =
+      source.param && typeof source.param === 'object'
+        ? (source.param as Record<string, unknown>)
+        : undefined;
+    const hit = resolveSheetPath(dollarBag ?? paramBag, paramName);
+    if (hit !== undefined) return hit;
+  }
+  const cleanPath = trimmed.replace(/^[#$]/, '').replace(/\[\]/g, '');
   const parts = cleanPath.replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean);
   let cur: unknown = source;
   for (const p of parts) {
@@ -176,13 +228,15 @@ function cloneCellFast(cell: Nullable<ICellData>): ICellData | undefined {
   return cloned;
 }
 
-/** Supports `${order.no}`, `${#items.name}`, and AJ-Report `#{销售明细.含税金额-元}` (full Unicode/CJK/hyphen support) */
-const PLACEHOLDER_REGEX = /(?:\$|#)\{(#?[\p{L}\p{N}_.\[\]-]+)\}/gu;
-const SINGLE_PLACEHOLDER_REGEX = /^(?:\$|#)\{(#?[\p{L}\p{N}_.\[\]-]+)\}$/u;
+/** Supports `${order.no}`, `${#items.name}`, `${$param.dept}`, `$param.dept`, and AJ-Report `#{销售明细.含税金额-元}` */
+const PLACEHOLDER_REGEX = /(?:\$|#)\{([#$]?[\p{L}\p{N}_.\[\]-]+)\}/gu;
+const SINGLE_PLACEHOLDER_REGEX = /^(?:\$|#)\{([#$]?[\p{L}\p{N}_.\[\]-]+)\}$/u;
+const BARE_DOLLAR_PARAM_REGEX = /\$param\.([\p{L}\p{N}_.\[\]-]+)/gu;
+const SINGLE_BARE_DOLLAR_PARAM_REGEX = /^\$param\.([\p{L}\p{N}_.\[\]-]+)$/u;
 
 export function hasCellPlaceholder(raw: unknown): boolean {
   if (typeof raw !== 'string') return false;
-  return raw.includes('${') || raw.includes('#{');
+  return raw.includes('${') || raw.includes('#{') || raw.includes('$param.');
 }
 
 export function extractCellPlaceholders(cell: Nullable<ICellData>): string[] {
@@ -194,6 +248,10 @@ export function extractCellPlaceholders(cell: Nullable<ICellData>): string[] {
   PLACEHOLDER_REGEX.lastIndex = 0;
   while ((m = PLACEHOLDER_REGEX.exec(str)) !== null) {
     matches.push(m[1]);
+  }
+  BARE_DOLLAR_PARAM_REGEX.lastIndex = 0;
+  while ((m = BARE_DOLLAR_PARAM_REGEX.exec(str)) !== null) {
+    matches.push(`$param.${m[1]}`);
   }
   return matches;
 }
@@ -383,8 +441,10 @@ function shiftRightFormulaAfterColExpansion(
 function toTypedCellPatch(rawText: string, resolveFn: (expr: string) => unknown): Pick<ICellData, 'v' | 't'> {
   const trimmed = rawText.trim();
   const singleMatch = trimmed.match(SINGLE_PLACEHOLDER_REGEX);
-  if (singleMatch) {
-    const val = resolveFn(singleMatch[1]);
+  const singleBareParam = singleMatch ? null : trimmed.match(SINGLE_BARE_DOLLAR_PARAM_REGEX);
+  const directExpr = singleMatch ? singleMatch[1] : singleBareParam ? `$param.${singleBareParam[1]}` : null;
+  if (directExpr !== null) {
+    const val = resolveFn(directExpr);
     if (typeof val === 'number' && Number.isFinite(val)) {
       return { v: val, t: CellValueType.NUMBER };
     }
@@ -398,10 +458,17 @@ function toTypedCellPatch(rawText: string, resolveFn: (expr: string) => unknown)
   }
 
   PLACEHOLDER_REGEX.lastIndex = 0;
-  const replaced = rawText.replace(PLACEHOLDER_REGEX, (_full, expr) => {
+  let replaced = rawText.replace(PLACEHOLDER_REGEX, (_full, expr) => {
     const val = resolveFn(expr);
     return val == null || typeof val === 'object' ? '' : String(val);
   });
+  if (replaced.includes('$param.')) {
+    BARE_DOLLAR_PARAM_REGEX.lastIndex = 0;
+    replaced = replaced.replace(BARE_DOLLAR_PARAM_REGEX, (_full, pName) => {
+      const val = resolveFn(`$param.${pName}`);
+      return val == null || typeof val === 'object' ? '' : String(val);
+    });
+  }
   return {
     v: replaced,
     t: CellValueType.STRING,
@@ -733,11 +800,486 @@ function evaluateNumericSubExpr(
   return { value: computed, skippedMissingDb: false };
 }
 
+export interface ISheetExpandedRowFormulaContext {
+  listKey: string;
+  itemIndex: number;
+  item: Record<string, unknown>;
+  allItems: Array<Record<string, unknown>>;
+  groupItems: Array<Record<string, unknown>>;
+  bandStartRow: number;
+  bandEndRow: number;
+}
+
+function parseSingleTopLevelCall(raw: string): { fnName: string; argsRaw: string } | null {
+  const trimmed = raw.trim();
+  const head = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*\(/);
+  if (!head) return null;
+  const fnName = head[1].toUpperCase();
+  const openIdx = trimmed.indexOf('(', head[1].length);
+  if (openIdx < 0) return null;
+
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = openIdx; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (quote) {
+      if (ch === quote && trimmed[i - 1] !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') {
+      depth++;
+      continue;
+    }
+    if (ch === ')') {
+      depth--;
+      if (depth === 0) {
+        if (i === trimmed.length - 1) {
+          return {
+            fnName,
+            argsRaw: trimmed.slice(openIdx + 1, i),
+          };
+        }
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+const ENTERPRISE_EXPR_FN_NAMES = new Set<string>([
+  'MOM',
+  'YOY',
+  'RATIO',
+  'RANK',
+  'CUMSUM',
+  'NVL',
+  'INTVAL',
+  'STRVAL',
+  'JSON',
+  'FORMATDATE',
+  'FORMATNUMBER',
+  'CHN',
+  'ORDER',
+  'GET',
+  'PARAM',
+  'PARAMEMPTY',
+  'MEDIAN',
+  'MODE',
+  'STDEVP',
+  'VARA',
+  'WEEK',
+]);
+
+function collectRangeRawValues(
+  cellData: IObjectMatrixPrimitiveType<ICellData>,
+  ref1: string,
+  ref2: string,
+  merges?: IRange[]
+): unknown[] {
+  const p1 = a1ToCellCoords(ref1);
+  const p2 = a1ToCellCoords(ref2);
+  if (!p1 || !p2) return [];
+  const vals: unknown[] = [];
+  for (let rr = Math.min(p1.row, p2.row); rr <= Math.max(p1.row, p2.row); rr++) {
+    for (let cc = Math.min(p1.col, p2.col); cc <= Math.max(p1.col, p2.col); cc++) {
+      const cell = cellData[rr]?.[cc];
+      if ((cell?.custom as Record<string, unknown> | undefined)?.yudaoSubtotalRow === true) {
+        continue;
+      }
+      const meta = getCellYudaoMeta(cell);
+      if (meta?.calcExclude === 'all') continue;
+      const v = resolveCellRawWithMerges(cellData, rr, cc, merges);
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        vals.push(v);
+      }
+    }
+  }
+  return vals;
+}
+
+function resolveDatasetOrRangeValues(
+  rawArg: string,
+  cellData: IObjectMatrixPrimitiveType<ICellData>,
+  dataset: Record<string, unknown> | undefined,
+  merges: IRange[] | undefined,
+  currentRow: number,
+  rowContexts?: Map<number, ISheetExpandedRowFormulaContext>,
+  preferActiveGroup = false
+): { matchedSeries: boolean; values: unknown[] } {
+  const trimmed = rawArg.trim();
+  if (!trimmed) return { matchedSeries: false, values: [] };
+
+  // 1. Nested function returning an array (e.g. `ORDER(...)`)
+  const nestedCall = parseSingleTopLevelCall(trimmed);
+  if (nestedCall && ENTERPRISE_EXPR_FN_NAMES.has(nestedCall.fnName)) {
+    const nestedOut = evaluateEnterpriseCallRaw(
+      nestedCall.fnName,
+      nestedCall.argsRaw,
+      cellData,
+      dataset,
+      merges,
+      currentRow,
+      rowContexts
+    );
+    if (nestedOut.handled && Array.isArray(nestedOut.raw)) {
+      return { matchedSeries: true, values: nestedOut.raw };
+    }
+  }
+
+  // 2. Spreadsheet A1 range e.g. `C2:C10` or `$C$2:$C$10`
+  const rngMatch = trimmed.match(/^(\$?[A-Za-z]+\$?\d+):(\$?[A-Za-z]+\$?\d+)$/);
+  if (rngMatch) {
+    return {
+      matchedSeries: true,
+      values: collectRangeRawValues(cellData, rngMatch[1], rngMatch[2], merges),
+    };
+  }
+
+  // 3. JSON array literal `[10, 20, 30]`
+  const unquoted = unquoteFormulaToken(trimmed);
+  if (unquoted.startsWith('[') && unquoted.endsWith(']')) {
+    try {
+      const parsed = JSON.parse(unquoted);
+      if (Array.isArray(parsed)) return { matchedSeries: true, values: parsed };
+    } catch {
+      // Ignore malformed JSON array
+    }
+  }
+
+  // 4. Dataset / active group field path e.g. `sales.amount`, `#sales.amount`, `"sales.amount"`, `amount`
+  const cleanField = unquoted
+    .replace(/^(?:\$|#)\{([#$]?[\p{L}\p{N}_.\[\]-]+)\}$/u, '$1')
+    .replace(/^#/, '')
+    .replace(/\[\]/g, '')
+    .trim();
+
+  const rowCtx = rowContexts?.get(currentRow);
+  if (rowCtx && cleanField) {
+    const targetItems = preferActiveGroup ? rowCtx.groupItems : rowCtx.allItems;
+    if (cleanField === rowCtx.listKey) {
+      return { matchedSeries: true, values: targetItems };
+    }
+    if (cleanField.startsWith(`${rowCtx.listKey}.`)) {
+      const subPath = cleanField.slice(rowCtx.listKey.length + 1);
+      return {
+        matchedSeries: true,
+        values: targetItems.map((it) => resolveSheetPath(it, subPath)),
+      };
+    }
+    if (!cleanField.includes('.') && targetItems.some((it) => it && cleanField in it)) {
+      return {
+        matchedSeries: true,
+        values: targetItems.map((it) => it[cleanField]),
+      };
+    }
+  }
+
+  if (dataset && cleanField) {
+    const directRoot = resolveSheetPath(dataset, cleanField);
+    if (Array.isArray(directRoot)) {
+      return { matchedSeries: true, values: directRoot };
+    }
+    const dotIdx = cleanField.indexOf('.');
+    if (dotIdx > 0) {
+      const dsKey = cleanField.slice(0, dotIdx);
+      const subPath = cleanField.slice(dotIdx + 1);
+      const listCandidate = dataset[dsKey];
+      if (Array.isArray(listCandidate)) {
+        return {
+          matchedSeries: true,
+          values: listCandidate.map((it) =>
+            it && typeof it === 'object'
+              ? resolveSheetPath(it as Record<string, unknown>, subPath)
+              : undefined
+          ),
+        };
+      }
+    } else {
+      for (const dsVal of Object.values(dataset)) {
+        if (
+          Array.isArray(dsVal) &&
+          dsVal.some((it) => it && typeof it === 'object' && cleanField in (it as Record<string, unknown>))
+        ) {
+          return {
+            matchedSeries: true,
+            values: dsVal.map((it) => (it as Record<string, unknown>)[cleanField]),
+          };
+        }
+      }
+    }
+  }
+
+  return { matchedSeries: false, values: [] };
+}
+
+function resolveEnterpriseArgScalar(
+  rawArg: string,
+  cellData: IObjectMatrixPrimitiveType<ICellData>,
+  dataset: Record<string, unknown> | undefined,
+  merges: IRange[] | undefined,
+  currentRow: number,
+  rowContexts?: Map<number, ISheetExpandedRowFormulaContext>
+): unknown {
+  const token = rawArg.trim();
+  if (!token) return '';
+
+  if ((token.startsWith('"') && token.endsWith('"')) || (token.startsWith("'") && token.endsWith("'"))) {
+    return token.slice(1, -1);
+  }
+  if (/^true$/i.test(token)) return true;
+  if (/^false$/i.test(token)) return false;
+  if (/^null$/i.test(token)) return null;
+
+  // Nested enterprise or CASE call
+  const nestedCall = parseSingleTopLevelCall(token);
+  if (nestedCall) {
+    if (nestedCall.fnName === 'CASE') {
+      const cRes = evaluateCaseFormulaArgs(nestedCall.argsRaw, cellData, dataset, merges, currentRow, rowContexts);
+      return cRes?.v ?? '';
+    }
+    if (ENTERPRISE_EXPR_FN_NAMES.has(nestedCall.fnName)) {
+      const sub = evaluateEnterpriseCallRaw(
+        nestedCall.fnName,
+        nestedCall.argsRaw,
+        cellData,
+        dataset,
+        merges,
+        currentRow,
+        rowContexts
+      );
+      if (sub.handled) return sub.raw;
+    }
+  }
+
+  // Cell coordinate reference e.g. `B2` or `$B$2`
+  const coords = a1ToCellCoords(token);
+  if (coords) {
+    const rawVal = resolveCellRawWithMerges(cellData, coords.row, coords.col, merges);
+    if (rawVal === undefined || rawVal === null) return '';
+    return rawVal;
+  }
+
+  // Placeholder or dataset/row field path e.g. `${sales.cur}`, `sales.cur`, `$param.year`, `cur`
+  const unwrappedPath = token
+    .replace(/^(?:\$|#)\{([#$]?[\p{L}\p{N}_.\[\]-]+)\}$/u, '$1')
+    .replace(/^#/, '');
+  const rowCtx = rowContexts?.get(currentRow);
+  if (rowCtx) {
+    if (unwrappedPath.startsWith(`${rowCtx.listKey}.`)) {
+      const sub = resolveSheetPath(rowCtx.item, unwrappedPath.slice(rowCtx.listKey.length + 1));
+      if (sub !== undefined) return sub;
+    }
+    const directItem = resolveSheetPath(rowCtx.item, unwrappedPath);
+    if (directItem !== undefined) return directItem;
+  }
+  if (dataset) {
+    const fromDs = resolveSheetPath(dataset, unwrappedPath);
+    if (fromDs !== undefined) return fromDs;
+  }
+
+  const numEval = evaluateNumericSubExpr(token, cellData, dataset);
+  if (!numEval.skippedMissingDb && numEval.value !== null && Number.isFinite(numEval.value)) {
+    return numEval.value;
+  }
+
+  const plainNum = Number(token);
+  if (Number.isFinite(plainNum)) return plainNum;
+  return token;
+}
+
+function evaluateEnterpriseCallRaw(
+  fnName: string,
+  argsRaw: string,
+  cellData: IObjectMatrixPrimitiveType<ICellData>,
+  dataset: Record<string, unknown> | undefined,
+  merges: IRange[] | undefined,
+  currentRow: number,
+  rowContexts?: Map<number, ISheetExpandedRowFormulaContext>
+): { handled: boolean; raw: unknown } {
+  const fn = fnName.toUpperCase();
+  if (!ENTERPRISE_EXPR_FN_NAMES.has(fn)) {
+    return { handled: false, raw: undefined };
+  }
+  const args = splitFormulaTopArgs(argsRaw);
+  const evalScalar = (idx: number) =>
+    args[idx] !== undefined
+      ? resolveEnterpriseArgScalar(args[idx], cellData, dataset, merges, currentRow, rowContexts)
+      : undefined;
+
+  switch (fn) {
+    case 'MOM':
+      return { handled: true, raw: computeMomGrowth(evalScalar(0), evalScalar(1)) };
+    case 'YOY':
+      return { handled: true, raw: computeYoyGrowth(evalScalar(0), evalScalar(1)) };
+    case 'RATIO': {
+      const val = evalScalar(0);
+      const seriesAttempt = resolveDatasetOrRangeValues(
+        args[1] ?? '',
+        cellData,
+        dataset,
+        merges,
+        currentRow,
+        rowContexts,
+        false
+      );
+      const denom = seriesAttempt.matchedSeries ? seriesAttempt.values : evalScalar(1);
+      return { handled: true, raw: computeShareRatio(val, denom) };
+    }
+    case 'RANK': {
+      const val = evalScalar(0);
+      const seriesAttempt = resolveDatasetOrRangeValues(
+        args[1] ?? '',
+        cellData,
+        dataset,
+        merges,
+        currentRow,
+        rowContexts,
+        true
+      );
+      const listVals = seriesAttempt.matchedSeries
+        ? seriesAttempt.values
+        : Array.isArray(evalScalar(1))
+          ? (evalScalar(1) as unknown[])
+          : [];
+      const orderArg = args[2] !== undefined ? evalScalar(2) : 'desc';
+      return {
+        handled: true,
+        raw: computeDatasetRank(val, listVals, orderArg as 'desc' | 'asc' | number | boolean),
+      };
+    }
+    case 'CUMSUM': {
+      const arg0 = (args[0] ?? '').trim();
+      const coords = a1ToCellCoords(arg0);
+      const rowCtx = rowContexts?.get(currentRow);
+      if (coords) {
+        const startR = rowCtx ? rowCtx.bandStartRow : 0;
+        const endR = coords.row;
+        const vals: unknown[] = [];
+        for (let rr = startR; rr <= endR; rr++) {
+          vals.push(resolveCellRawWithMerges(cellData, rr, coords.col, merges));
+        }
+        return { handled: true, raw: computeCumulativeSum(vals, vals.length - 1) };
+      }
+      const seriesAttempt = resolveDatasetOrRangeValues(
+        arg0,
+        cellData,
+        dataset,
+        merges,
+        currentRow,
+        rowContexts,
+        false
+      );
+      if (seriesAttempt.matchedSeries) {
+        const upToIdx = rowCtx ? rowCtx.itemIndex : seriesAttempt.values.length - 1;
+        return { handled: true, raw: computeCumulativeSum(seriesAttempt.values, upToIdx) };
+      }
+      const singleNum = Number(evalScalar(0));
+      return { handled: true, raw: Number.isFinite(singleNum) ? singleNum : 0 };
+    }
+    case 'NVL':
+      return { handled: true, raw: evaluateNvl(evalScalar(0), evalScalar(1)) };
+    case 'INTVAL':
+      return { handled: true, raw: evaluateIntVal(evalScalar(0)) };
+    case 'STRVAL':
+      return { handled: true, raw: evaluateStrVal(evalScalar(0)) };
+    case 'JSON':
+      return { handled: true, raw: evaluateJsonPath(evalScalar(0), String(evalScalar(1) ?? '')) };
+    case 'FORMATDATE':
+      return {
+        handled: true,
+        raw: formatReportDate(evalScalar(0), args[1] !== undefined ? String(evalScalar(1)) : 'yyyy-MM-dd'),
+      };
+    case 'FORMATNUMBER':
+      return {
+        handled: true,
+        raw: formatReportNumber(evalScalar(0), args[1] !== undefined ? String(evalScalar(1)) : '#,##0.00'),
+      };
+    case 'CHN':
+      return { handled: true, raw: formatChineseNumeral(evalScalar(0)) };
+    case 'ORDER': {
+      const seriesAttempt = resolveDatasetOrRangeValues(
+        args[0] ?? '',
+        cellData,
+        dataset,
+        merges,
+        currentRow,
+        rowContexts,
+        false
+      );
+      const listIn = seriesAttempt.matchedSeries ? seriesAttempt.values : evalScalar(0);
+      return { handled: true, raw: orderReportList(listIn, args[1] !== undefined ? evalScalar(1) : 'asc') };
+    }
+    case 'GET': {
+      const seriesAttempt = resolveDatasetOrRangeValues(
+        args[0] ?? '',
+        cellData,
+        dataset,
+        merges,
+        currentRow,
+        rowContexts,
+        false
+      );
+      const listIn = seriesAttempt.matchedSeries ? seriesAttempt.values : evalScalar(0);
+      return { handled: true, raw: getReportListElement(listIn, evalScalar(1) ?? 0) };
+    }
+    case 'PARAM':
+      return { handled: true, raw: resolveReportParam(dataset, String(evalScalar(0) ?? args[0] ?? '')) };
+    case 'PARAMEMPTY':
+      return { handled: true, raw: isReportParamEmpty(dataset, String(evalScalar(0) ?? args[0] ?? '')) };
+    case 'MEDIAN':
+    case 'MODE':
+    case 'STDEVP':
+    case 'VARA': {
+      const collected: unknown[] = [];
+      for (const a of args) {
+        const sRes = resolveDatasetOrRangeValues(a, cellData, dataset, merges, currentRow, rowContexts, false);
+        if (sRes.matchedSeries) {
+          collected.push(...sRes.values);
+        } else {
+          const sv = resolveEnterpriseArgScalar(a, cellData, dataset, merges, currentRow, rowContexts);
+          if (Array.isArray(sv)) collected.push(...sv);
+          else collected.push(sv);
+        }
+      }
+      if (fn === 'MEDIAN') return { handled: true, raw: computeMedian(collected) };
+      if (fn === 'MODE') return { handled: true, raw: computeMode(collected) };
+      if (fn === 'STDEVP') return { handled: true, raw: computeStdevP(collected) };
+      return { handled: true, raw: computeVarA(collected) };
+    }
+    case 'WEEK': {
+      const dVal = evalScalar(0);
+      const rType = args[1] !== undefined ? Number(evalScalar(1)) : 2;
+      return { handled: true, raw: computeWeekOfYear(dVal, Number.isFinite(rType) ? rType : 2) };
+    }
+    default:
+      return { handled: false, raw: undefined };
+  }
+}
+
+function coerceEnterpriseRawToCell(raw: unknown): { v: string | number | boolean; t: CellValueType } {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return { v: raw, t: CellValueType.NUMBER };
+  }
+  if (typeof raw === 'boolean') {
+    return { v: raw, t: CellValueType.BOOLEAN };
+  }
+  if (Array.isArray(raw)) {
+    return { v: raw.map((item) => (item == null ? '' : String(item))).join(','), t: CellValueType.STRING };
+  }
+  return { v: raw == null ? '' : String(raw), t: CellValueType.STRING };
+}
+
 function evaluateFormulaValueToken(
   rawToken: string,
   cellData: IObjectMatrixPrimitiveType<ICellData>,
   dataset?: Record<string, unknown>,
-  merges?: IRange[]
+  merges?: IRange[],
+  currentRow = 0,
+  rowContexts?: Map<number, ISheetExpandedRowFormulaContext>
 ): { v: string | number | boolean; t: CellValueType } | null {
   const token = rawToken.trim();
   if (!token) return { v: '', t: CellValueType.STRING };
@@ -748,9 +1290,25 @@ function evaluateFormulaValueToken(
   if (/^true$/i.test(token)) return { v: true, t: CellValueType.BOOLEAN };
   if (/^false$/i.test(token)) return { v: false, t: CellValueType.BOOLEAN };
 
-  const nestedCase = token.match(/^CASE\(\s*([\s\S]*)\s*\)$/i);
-  if (nestedCase) {
-    return evaluateCaseFormulaArgs(nestedCase[1], cellData, dataset, merges);
+  const nestedCall = parseSingleTopLevelCall(token);
+  if (nestedCall) {
+    if (nestedCall.fnName === 'CASE') {
+      return evaluateCaseFormulaArgs(nestedCall.argsRaw, cellData, dataset, merges, currentRow, rowContexts);
+    }
+    if (ENTERPRISE_EXPR_FN_NAMES.has(nestedCall.fnName)) {
+      const entRes = evaluateEnterpriseCallRaw(
+        nestedCall.fnName,
+        nestedCall.argsRaw,
+        cellData,
+        dataset,
+        merges,
+        currentRow,
+        rowContexts
+      );
+      if (entRes.handled) {
+        return coerceEnterpriseRawToCell(entRes.raw);
+      }
+    }
   }
 
   const singleCoords = a1ToCellCoords(token);
@@ -780,7 +1338,9 @@ function evaluateFormulaCondition(
   rawCond: string,
   cellData: IObjectMatrixPrimitiveType<ICellData>,
   dataset?: Record<string, unknown>,
-  merges?: IRange[]
+  merges?: IRange[],
+  currentRow = 0,
+  rowContexts?: Map<number, ISheetExpandedRowFormulaContext>
 ): boolean {
   const cond = rawCond.trim();
   if (!cond) return false;
@@ -788,16 +1348,21 @@ function evaluateFormulaCondition(
   const andMatch = cond.match(/^AND\(\s*([\s\S]*)\s*\)$/i);
   if (andMatch) {
     const parts = splitFormulaTopArgs(andMatch[1]);
-    return parts.length > 0 && parts.every((p) => evaluateFormulaCondition(p, cellData, dataset, merges));
+    return (
+      parts.length > 0 &&
+      parts.every((p) => evaluateFormulaCondition(p, cellData, dataset, merges, currentRow, rowContexts))
+    );
   }
   const orMatch = cond.match(/^OR\(\s*([\s\S]*)\s*\)$/i);
   if (orMatch) {
     const parts = splitFormulaTopArgs(orMatch[1]);
-    return parts.some((p) => evaluateFormulaCondition(p, cellData, dataset, merges));
+    return parts.some((p) =>
+      evaluateFormulaCondition(p, cellData, dataset, merges, currentRow, rowContexts)
+    );
   }
   const notMatch = cond.match(/^NOT\(\s*([\s\S]*)\s*\)$/i);
   if (notMatch) {
-    return !evaluateFormulaCondition(notMatch[1], cellData, dataset, merges);
+    return !evaluateFormulaCondition(notMatch[1], cellData, dataset, merges, currentRow, rowContexts);
   }
 
   // Scan top-level comparison operators outside quotes and parentheses
@@ -825,8 +1390,22 @@ function evaluateFormulaCondition(
     if (depth === 0) {
       for (const op of ops) {
         if (cond.startsWith(op, i)) {
-          const lhs = evaluateFormulaValueToken(cond.slice(0, i), cellData, dataset, merges);
-          const rhs = evaluateFormulaValueToken(cond.slice(i + op.length), cellData, dataset, merges);
+          const lhs = evaluateFormulaValueToken(
+            cond.slice(0, i),
+            cellData,
+            dataset,
+            merges,
+            currentRow,
+            rowContexts
+          );
+          const rhs = evaluateFormulaValueToken(
+            cond.slice(i + op.length),
+            cellData,
+            dataset,
+            merges,
+            currentRow,
+            rowContexts
+          );
           const lv = lhs?.v ?? '';
           const rv = rhs?.v ?? '';
           const ln = Number(lv);
@@ -861,7 +1440,7 @@ function evaluateFormulaCondition(
     }
   }
 
-  const single = evaluateFormulaValueToken(cond, cellData, dataset, merges);
+  const single = evaluateFormulaValueToken(cond, cellData, dataset, merges, currentRow, rowContexts);
   if (!single) return false;
   if (typeof single.v === 'boolean') return single.v;
   if (typeof single.v === 'number') return single.v !== 0 && !Number.isNaN(single.v);
@@ -873,7 +1452,9 @@ export function evaluateCaseFormulaArgs(
   argsStr: string,
   cellData: IObjectMatrixPrimitiveType<ICellData>,
   dataset?: Record<string, unknown>,
-  merges?: IRange[]
+  merges?: IRange[],
+  currentRow = 0,
+  rowContexts?: Map<number, ISheetExpandedRowFormulaContext>
 ): { v: string | number | boolean; t: CellValueType } | null {
   const args = splitFormulaTopArgs(argsStr);
   if (args.length < 2) return null;
@@ -881,25 +1462,35 @@ export function evaluateCaseFormulaArgs(
   for (let i = 0; i < pairCount; i++) {
     const condExpr = args[i * 2];
     const valExpr = args[i * 2 + 1];
-    if (evaluateFormulaCondition(condExpr, cellData, dataset, merges)) {
-      return evaluateFormulaValueToken(valExpr, cellData, dataset, merges);
+    if (evaluateFormulaCondition(condExpr, cellData, dataset, merges, currentRow, rowContexts)) {
+      return evaluateFormulaValueToken(valExpr, cellData, dataset, merges, currentRow, rowContexts);
     }
   }
   if (args.length % 2 === 1) {
-    return evaluateFormulaValueToken(args[args.length - 1], cellData, dataset, merges);
+    return evaluateFormulaValueToken(
+      args[args.length - 1],
+      cellData,
+      dataset,
+      merges,
+      currentRow,
+      rowContexts
+    );
   }
   return { v: '', t: CellValueType.STRING };
 }
 
 /**
  * Evaluates spreadsheet & enterprise report formulas (`SUM`, `AVERAGE/AVG`, `MAX`, `MIN`, `COUNT`,
- * `COUNTNZ`, `ROUND`, `CNMONEY`, `SEQ`, `CASE`, `DBSUM`, `DBAVG`, `DBMAX`, `DBMIN`, `DBCOUNT`)
- * into cached `cell.v` values while honoring `calcExclude` cell flags.
+ * `COUNTNZ`, `ROUND`, `CNMONEY`, `SEQ`, `CASE`, `DBSUM`, `DBAVG`, `DBMAX`, `DBMIN`, `DBCOUNT`,
+ * `MOM`, `YOY`, `RATIO`, `RANK`, `CUMSUM`, `NVL`, `INTVAL`, `STRVAL`, `JSON`, `FORMATDATE`,
+ * `FORMATNUMBER`, `CHN`, `ORDER`, `GET`, `PARAM`, `PARAMEMPTY`, `MEDIAN`, `MODE`, `STDEVP`, `VARA`, `WEEK`)
+ * into cached `cell.v` values while leaving physical page-scoped formulas (`=PAGE*`) intact for pagination.
  */
 export function evaluateBasicSheetFormulas(
   cellData: IObjectMatrixPrimitiveType<ICellData>,
   dataset?: Record<string, unknown>,
-  merges?: IRange[]
+  merges?: IRange[],
+  rowContexts?: Map<number, ISheetExpandedRowFormulaContext>
 ): void {
   const rows = Object.keys(cellData)
     .map(Number)
@@ -959,58 +1550,117 @@ export function evaluateBasicSheetFormulas(
         if (cell.f && cell.f.startsWith('=')) {
           const rawExpr = cell.f.slice(1).trim();
 
+          // 0. Defer physical page-scoped formulas (`=PAGESUM`, `=PAGENUM`, etc.) to pagination/PDF pass
+          if (hasPageScopedExpression(rawExpr)) {
+            continue;
+          }
+
           // 1. `=SEQ(...)` already handled in pre-pass
           if (/^SEQ\(/i.test(rawExpr)) {
             continue;
           }
 
-          // 2. Multi-branch `=CASE(cond1, val1, ..., defaultVal)`
-          const caseMatch = rawExpr.match(/^CASE\(\s*([\s\S]*)\s*\)$/i);
-          if (caseMatch) {
-            const caseRes = evaluateCaseFormulaArgs(caseMatch[1], cellData, dataset, merges);
-            if (caseRes) {
-              cell.v = typeof caseRes.v === 'boolean' ? (caseRes.v ? 1 : 0) : caseRes.v;
-              cell.t = caseRes.t;
-            }
-            continue;
-          }
-
-          // 3. Special financial formula `=CNMONEY(F10)`, `=CNMONEY(SUM(B2:B10))`, `=CNMONEY(DBSUM(...))`
-          const cnMoneyMatch = rawExpr.match(/^CNMONEY\(\s*([\s\S]+)\s*\)$/i);
-          if (cnMoneyMatch) {
-            const inner = cnMoneyMatch[1].trim();
-            const innerEval = evaluateNumericSubExpr(inner, cellData, dataset);
-            if (innerEval.skippedMissingDb) {
+          // 2. Top-level balanced function calls (`CASE`, `CNMONEY`, Batch 4 & Batch 5 expression functions)
+          const topCall = parseSingleTopLevelCall(rawExpr);
+          if (topCall) {
+            if (topCall.fnName === 'CASE') {
+              const caseRes = evaluateCaseFormulaArgs(
+                topCall.argsRaw,
+                cellData,
+                dataset,
+                merges,
+                r,
+                rowContexts
+              );
+              if (caseRes) {
+                cell.v = typeof caseRes.v === 'boolean' ? (caseRes.v ? 1 : 0) : caseRes.v;
+                cell.t = caseRes.t;
+              }
               continue;
             }
-            let amount = innerEval.value;
-            if (amount === null || !Number.isFinite(amount)) {
-              const refCoords = a1ToCellCoords(inner);
-              amount = refCoords
-                ? getNumericCellVal(cellData, refCoords.row, refCoords.col)
-                : Number(inner);
+
+            if (topCall.fnName === 'CNMONEY') {
+              const inner = topCall.argsRaw.trim();
+              const innerEval = evaluateNumericSubExpr(inner, cellData, dataset);
+              if (innerEval.skippedMissingDb) {
+                continue;
+              }
+              let amount = innerEval.value;
+              if (amount === null || !Number.isFinite(amount)) {
+                const scalarVal = resolveEnterpriseArgScalar(
+                  inner,
+                  cellData,
+                  dataset,
+                  merges,
+                  r,
+                  rowContexts
+                );
+                amount = Number(scalarVal);
+              }
+              cell.v = formatCnMoney(Number.isFinite(amount) ? amount : 0);
+              cell.t = CellValueType.STRING;
+              continue;
             }
-            cell.v = formatCnMoney(Number.isFinite(amount) ? amount : 0);
-            cell.t = CellValueType.STRING;
-            continue;
+
+            if (ENTERPRISE_EXPR_FN_NAMES.has(topCall.fnName)) {
+              const entRes = evaluateEnterpriseCallRaw(
+                topCall.fnName,
+                topCall.argsRaw,
+                cellData,
+                dataset,
+                merges,
+                r,
+                rowContexts
+              );
+              if (entRes.handled) {
+                const coerced = coerceEnterpriseRawToCell(entRes.raw);
+                cell.v = coerced.v;
+                cell.t = coerced.t;
+              }
+              continue;
+            }
           }
 
-          // 4. General expression (supports `DBSUM/DBAVG/DBMAX/DBMIN/DBCOUNT`, `SUM/AVERAGE/...`, `CASE(...)`, `ROUND`, arithmetic)
-          let exprWithInlineCase = rawExpr;
-          if (/\bCASE\(/i.test(exprWithInlineCase)) {
-            exprWithInlineCase = exprWithInlineCase.replace(
+          // 3. General compound arithmetic expression (with inline `CASE` or numeric enterprise functions)
+          let exprPrepared = rawExpr;
+          if (/\bCASE\(/i.test(exprPrepared)) {
+            exprPrepared = exprPrepared.replace(
               /\bCASE\(\s*([^()]*)\s*\)/gi,
               (_m, innerArgs) => {
-                const cr = evaluateCaseFormulaArgs(innerArgs, cellData, dataset, merges);
+                const cr = evaluateCaseFormulaArgs(
+                  innerArgs,
+                  cellData,
+                  dataset,
+                  merges,
+                  r,
+                  rowContexts
+                );
                 const n = Number(cr?.v ?? 0);
                 return Number.isFinite(n) ? String(n) : '0';
               }
             );
           }
 
-          const evalRes = evaluateNumericSubExpr(exprWithInlineCase, cellData, dataset);
+          exprPrepared = exprPrepared.replace(
+            /\b(MOM|YOY|RATIO|RANK|CUMSUM|INTVAL|MEDIAN|MODE|STDEVP|VARA|WEEK)\(\s*([^()]*)\s*\)/gi,
+            (_m, fnRaw, innerArgs) => {
+              const res = evaluateEnterpriseCallRaw(
+                String(fnRaw).toUpperCase(),
+                String(innerArgs),
+                cellData,
+                dataset,
+                merges,
+                r,
+                rowContexts
+              );
+              const n = Number(res.raw ?? 0);
+              return Number.isFinite(n) ? String(n) : '0';
+            }
+          );
+
+          const evalRes = evaluateNumericSubExpr(exprPrepared, cellData, dataset);
           if (!evalRes.skippedMissingDb && evalRes.value !== null && Number.isFinite(evalRes.value)) {
-            cell.v = Math.round(evalRes.value * 100) / 100;
+            cell.v = Math.round(evalRes.value * 1000000) / 1000000;
             cell.t = CellValueType.NUMBER;
           }
         }
@@ -1583,6 +2233,11 @@ export interface ICompileWorksheetOptions {
   loopBlocks?: ISheetLoopBlockConfig[];
   stylesMap?: Record<string, Nullable<IStyleData>>;
   skipFinalEval?: boolean;
+  conditionProperties?: ISheetConditionPropertyRule[];
+  drillLinks?: ISheetDrillLink[];
+  customGroupBuckets?: Record<string, ISheetCustomGroupBucket[]>;
+  queryParamFields?: ISheetQueryParamField[];
+  queryValues?: Record<string, unknown>;
 }
 
 /**
@@ -1593,17 +2248,43 @@ export interface ICompileWorksheetOptions {
  * 4. Stepped cross-row & same-row FineReport `leftParentCell` nested group-by expansion + `treeConfig` collapsible tree reports
  * 5. Group auto-merging (`group: true`), `=SEQ` per-group serials, `yudaoGroupEnd` markers, and per-group `Subtotal` rows
  * 6. Pre-printed invoice blank row padding (`padBlankRowsToMultipleOf`) & conditional row hiding (`hideIf`)
- * 7. Sparkline & formula reference auto-rewriting (`=D6*E6`, `=SUM(F6:F9)`, `=CASE`, `=DBSUM`, `=CNMONEY`) + `alertRules` styling
+ * 7. Sparkline & formula reference auto-rewriting (`=D6*E6`, `=SUM(F6:F9)`, `=CASE`, `=DBSUM`, `=CNMONEY`) + `alertRules` & `ConditionProperty`
  */
 export function compileWorksheetWithDataset(
   sourceSheet: Partial<IWorksheetData>,
-  data: Record<string, unknown>,
+  rawData: Record<string, unknown>,
   expansionRecordsOut?: ISheetRowExpansionRecord[],
   optionsOrBlocks?: ICompileWorksheetOptions | ISheetLoopBlockConfig[]
 ): Partial<IWorksheetData> {
   const options: ICompileWorksheetOptions | undefined = Array.isArray(optionsOrBlocks)
     ? { loopBlocks: optionsOrBlocks }
     : optionsOrBlocks;
+  const data =
+    options?.queryParamFields || options?.queryValues
+      ? filterDatasetsWithQueryParams(
+          rawData,
+          options.queryValues ?? {},
+          options.queryParamFields ?? []
+        )
+      : rawData;
+  const localExpansionRecords: ISheetRowExpansionRecord[] = [];
+  const rowContextsByRow = new Map<number, ISheetExpandedRowFormulaContext>();
+  const shiftRecordedRowContexts = (afterRow0Based: number, delta: number) => {
+    if (delta === 0 || rowContextsByRow.size === 0) return;
+    const entries = Array.from(rowContextsByRow.entries());
+    rowContextsByRow.clear();
+    for (const [rk, ctx] of entries) {
+      if (rk > afterRow0Based) {
+        rowContextsByRow.set(rk + delta, {
+          ...ctx,
+          bandStartRow: ctx.bandStartRow > afterRow0Based ? ctx.bandStartRow + delta : ctx.bandStartRow,
+          bandEndRow: ctx.bandEndRow > afterRow0Based ? ctx.bandEndRow + delta : ctx.bandEndRow,
+        });
+      } else {
+        rowContextsByRow.set(rk, ctx);
+      }
+    }
+  };
   const sheet: Partial<IWorksheetData> = {
     ...sourceSheet,
     columnData: Tools.deepClone(sourceSheet.columnData ?? {}),
@@ -2774,6 +3455,11 @@ export function compileWorksheetWithDataset(
     const leftParentOfCol = new Map<number, number>();
     let activeTreeCol: number | null = null;
     let activeTreeConfig: ISheetTreeConfig | null = null;
+    let cellBucketSpec: {
+      buckets: ISheetCustomGroupBucket[];
+      sourceField: string;
+      targetField: string;
+    } | null = null;
 
     for (const cKey of Object.keys(rowCells).sort((a, b) => Number(a) - Number(b))) {
       const cNum = Number(cKey);
@@ -2806,6 +3492,26 @@ export function compileWorksheetWithDataset(
 
       const exprs = extractCellPlaceholders(cell);
       for (const expr of exprs) {
+        const cleanBinding = expr.replace(/^[#$]/, '').replace(/\[\]/g, '');
+        if (cleanBinding.includes('.')) {
+          workingColData[cNum] = {
+            ...(workingColData[cNum] ?? {}),
+            yudaoFieldKey: cleanBinding,
+          };
+        }
+        if (
+          !cellBucketSpec &&
+          Array.isArray(meta?.customGroupBuckets) &&
+          meta.customGroupBuckets.length > 0 &&
+          cleanBinding.includes('.')
+        ) {
+          const boundSubField = cleanBinding.slice(cleanBinding.indexOf('.') + 1);
+          cellBucketSpec = {
+            buckets: meta.customGroupBuckets,
+            sourceField: meta.customGroupSourceField || boundSubField,
+            targetField: boundSubField,
+          };
+        }
         if (expr.startsWith('#')) {
           listKey = listKey ?? expr.slice(1).split('.')[0];
           break;
@@ -2856,6 +3562,26 @@ export function compileWorksheetWithDataset(
       ? (rawList as Array<Record<string, unknown>>)
       : [];
 
+    // Apply optional `customGroupBuckets` regrouping (from cell `yudaoMeta` or `options.customGroupBuckets`)
+    if (items.length > 0) {
+      if (cellBucketSpec) {
+        items = regroupDatasetByBuckets(items, cellBucketSpec.sourceField, cellBucketSpec.buckets, {
+          targetField: cellBucketSpec.targetField,
+        });
+      } else if (options?.customGroupBuckets) {
+        const dsBucketEntry = Object.entries(options.customGroupBuckets).find(
+          ([k]) => k === listKey || k.startsWith(`${listKey}.`)
+        );
+        if (dsBucketEntry && dsBucketEntry[1].length > 0) {
+          const [bKey, bList] = dsBucketEntry;
+          const bField = bKey.includes('.') ? bKey.slice(bKey.indexOf('.') + 1) : '';
+          if (bField) {
+            items = regroupDatasetByBuckets(items, bField, bList);
+          }
+        }
+      }
+    }
+
     let treeMetadataList: Array<ISheetExpandedTreeRow<Record<string, unknown>>> | null = null;
     if (activeTreeConfig && items.length > 0) {
       treeMetadataList = expandTreeDatasetRows(items, activeTreeConfig);
@@ -2902,6 +3628,25 @@ export function compileWorksheetWithDataset(
         if (isStaticNoParent && itemIdx > 0 && ckMeta?.expand === 'none') {
           rowMap[ck] = { ...tplCell, v: '' };
           continue;
+        }
+
+        if (typeof tplCell.f === 'string' && hasCellPlaceholder(tplCell.f)) {
+          tplCell.f = tplCell.f.replace(PLACEHOLDER_REGEX, (_full, expr) => {
+            const clean = String(expr).replace(/^[#$]/, '').replace(/\[\]/g, '');
+            let val: unknown;
+            if (String(expr).startsWith('$param.') || String(expr).startsWith('param.')) {
+              val = resolveSheetPath(data, String(expr));
+            } else if (clean === `${listKey}._index` || clean === '_index') {
+              val = itemIdx + 1;
+            } else if (clean.startsWith(`${listKey}.`)) {
+              val = resolveSheetPath(itemObj, clean.slice(listKey!.length + 1));
+            } else {
+              val = resolveSheetPath(data, clean);
+            }
+            if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+            if (typeof val === 'boolean') return val ? 'true' : 'false';
+            return JSON.stringify(val == null ? '' : String(val));
+          });
         }
 
         if (typeof tplCell.v === 'string' && hasCellPlaceholder(tplCell.v)) {
@@ -2952,7 +3697,7 @@ export function compileWorksheetWithDataset(
           break;
         }
       }
-      materializedDetailRows.push({ cells: rowMap, rowMeta });
+      materializedDetailRows.push({ cells: rowMap, rowMeta, itemIndex: itemIdx } as any);
     });
 
     // Helper to compute ancestor-scoped group key for a row in `seq`
@@ -2966,6 +3711,28 @@ export function compileWorksheetWithDataset(
       const chain = [...getAncestorsOfCol(gCol), gCol];
       return chain.map((c) => String(rowCellsMap[c]?.v ?? '')).join('\x00');
     };
+
+    // Precompute active group item slices per `itemIdx` when `groupCols.length > 0`
+    const groupItemsByItemIdx: Array<Array<Record<string, unknown>>> = [];
+    if (groupCols.length > 0 && materializedDetailRows.length > 0) {
+      const primaryCol = groupCols[0];
+      let gStart = 0;
+      while (gStart < materializedDetailRows.length) {
+        const sig = getRowGroupSignature(materializedDetailRows[gStart].cells, primaryCol);
+        let gEnd = gStart;
+        while (
+          gEnd + 1 < materializedDetailRows.length &&
+          getRowGroupSignature(materializedDetailRows[gEnd + 1].cells, primaryCol) === sig
+        ) {
+          gEnd++;
+        }
+        const sliceItems = effectiveItems.slice(gStart, gEnd + 1);
+        for (let k = gStart; k <= gEnd; k++) {
+          groupItemsByItemIdx[k] = sliceItems;
+        }
+        gStart = gEnd + 1;
+      }
+    }
 
     applyAutoSeqOnDetailRows({
       detailRows: materializedDetailRows,
@@ -3083,10 +3850,14 @@ export function compileWorksheetWithDataset(
     const totalExpandedRows = paddedRowCount;
     const delta = totalExpandedRows - 1;
 
+    localExpansionRecords.push({ templateRow0Based: curRow, delta });
     expansionRecordsOut?.push({ templateRow0Based: curRow, delta });
+    shiftRecordedRowContexts(curRow, delta);
 
     const nextCells: IObjectMatrixPrimitiveType<ICellData> = {};
     const nextRowData: Record<number, any> = {};
+    const bandStartRow = curRow;
+    const bandEndRow = curRow + Math.max(0, finalRowsSequence.length - 1);
 
     // 1. Copy rows strictly above `curRow`
     for (const rk of Object.keys(workingCells).map(Number)) {
@@ -3102,6 +3873,20 @@ export function compileWorksheetWithDataset(
       nextCells[targetRow] = {};
       if (seqItem.rowMeta) {
         nextRowData[targetRow] = seqItem.rowMeta;
+      }
+      if (!seqItem.isSubtotal) {
+        const recItemIdx =
+          typeof (seqItem as any).itemIndex === 'number' ? ((seqItem as any).itemIndex as number) : seqIdx;
+        const itemObj = effectiveItems[recItemIdx] ?? {};
+        rowContextsByRow.set(targetRow, {
+          listKey: listKey!,
+          itemIndex: recItemIdx,
+          item: itemObj,
+          allItems: effectiveItems,
+          groupItems: groupItemsByItemIdx[recItemIdx] ?? effectiveItems,
+          bandStartRow,
+          bandEndRow,
+        });
       }
       for (const ck of Object.keys(seqItem.cells).map(Number)) {
         const cell = seqItem.cells[ck];
@@ -3300,28 +4085,123 @@ export function compileWorksheetWithDataset(
     extraRowsTotal += Math.max(0, delta);
   }
 
-  // Scalar substitution pass across all remaining `${...}` / `#{...}` cells
+  // Scalar substitution pass across all remaining `${...}` / `#{...}` / `$param.xxx` cells & formulas
   for (const rk of Object.keys(workingCells).map(Number)) {
     const rObj = workingCells[rk];
     if (!rObj) continue;
     for (const ck of Object.keys(rObj).map(Number)) {
       const cell = rObj[ck];
-      if (!cell || typeof cell.v !== 'string' || !hasCellPlaceholder(cell.v)) continue;
-      const patched = toTypedCellPatch(cell.v, (expr) => resolveSheetPath(data, expr));
-      cell.v = patched.v;
-      cell.t = patched.t;
+      if (!cell) continue;
+      if (typeof cell.f === 'string' && hasCellPlaceholder(cell.f)) {
+        cell.f = cell.f
+          .replace(PLACEHOLDER_REGEX, (_full, expr) => {
+            const v = resolveSheetPath(data, String(expr));
+            if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+            if (typeof v === 'boolean') return v ? 'true' : 'false';
+            return JSON.stringify(v == null ? '' : String(v));
+          })
+          .replace(BARE_DOLLAR_PARAM_REGEX, (_full, pName) => {
+            const v = resolveSheetPath(data, `$param.${pName}`);
+            if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+            if (typeof v === 'boolean') return v ? 'true' : 'false';
+            return JSON.stringify(v == null ? '' : String(v));
+          });
+      }
+      if (typeof cell.v === 'string' && hasCellPlaceholder(cell.v)) {
+        const patched = toTypedCellPatch(cell.v, (expr) => resolveSheetPath(data, expr));
+        cell.v = patched.v;
+        cell.t = patched.t;
+      }
     }
-  }
-
-  if (!options?.skipFinalEval) {
-    evaluateBasicSheetFormulas(workingCells, data, workingMerges);
-    applyWorksheetDataAlertRules(workingCells, options?.stylesMap);
   }
 
   sheet.cellData = workingCells;
   sheet.columnData = workingColData;
   sheet.rowData = workingRowData;
   sheet.mergeData = workingMerges;
+
+  if (!options?.skipFinalEval) {
+    evaluateBasicSheetFormulas(workingCells, data, workingMerges, rowContextsByRow);
+    applyWorksheetDataAlertRules(workingCells, options?.stylesMap);
+
+    // Apply `ConditionProperty` dynamic cell rules (auto-expanding `scopeRange` across detail expansions)
+    const sheetCustom = (sourceSheet.custom ?? {}) as Record<string, unknown>;
+    const rawCondRules: ISheetConditionPropertyRule[] = [
+      ...(Array.isArray(sheetCustom.conditionProperties)
+        ? (sheetCustom.conditionProperties as ISheetConditionPropertyRule[])
+        : []),
+      ...(options?.conditionProperties ?? []),
+    ];
+    const expandedCondRules = rawCondRules.map((rule) => {
+      if (!rule.scopeRange || localExpansionRecords.length === 0) return rule;
+      let nextScope = rule.scopeRange;
+      for (const rec of localExpansionRecords) {
+        if (rec.delta === 0) continue;
+        nextScope = shiftDownstreamFormulaAfterExpansion(
+          nextScope,
+          rec.templateRow0Based + 1,
+          rec.delta
+        );
+      }
+      return { ...rule, scopeRange: nextScope };
+    });
+
+    const plainRowCtxMap = new Map<number, Record<string, unknown>>();
+    for (const [rKey, rCtx] of rowContextsByRow.entries()) {
+      plainRowCtxMap.set(rKey, rCtx.item);
+    }
+
+    applyConditionPropertiesToWorksheet(sheet, expandedCondRules, {
+      stylesMap: options?.stylesMap,
+      rowContextsByRow: plainRowCtxMap,
+      dataset: data,
+    });
+
+    // Resolve parameterized `ISheetDrillLink` links (both worksheet-level and cell-level `yudaoMeta.drillLink`)
+    const rawDrillLinks: ISheetDrillLink[] = [
+      ...(Array.isArray(sheetCustom.drillLinks)
+        ? (sheetCustom.drillLinks as ISheetDrillLink[])
+        : []),
+      ...(options?.drillLinks ?? []),
+    ];
+    const expandedDrillLinks = rawDrillLinks.map((dl) => {
+      if (!dl.rangeOrCell || localExpansionRecords.length === 0) return dl;
+      let nextRef = dl.rangeOrCell;
+      for (const rec of localExpansionRecords) {
+        if (rec.delta === 0) continue;
+        nextRef = shiftDownstreamFormulaAfterExpansion(nextRef, rec.templateRow0Based + 1, rec.delta);
+      }
+      return { ...dl, rangeOrCell: nextRef };
+    });
+
+    if (expandedDrillLinks.length > 0 || Object.keys(sheet.cellData ?? {}).length > 0) {
+      for (const rk of Object.keys(sheet.cellData ?? {}).map(Number)) {
+        const rObj = sheet.cellData?.[rk];
+        if (!rObj) continue;
+        const itemCtx = { ...data, ...(plainRowCtxMap.get(rk) ?? {}) };
+        for (const ck of Object.keys(rObj).map(Number)) {
+          const cObj = rObj[ck];
+          if (!cObj) continue;
+          const cellDrill =
+            getCellYudaoMeta(cObj)?.drillLink ??
+            (expandedDrillLinks.length > 0
+              ? findSheetDrillLinkAtCell(expandedDrillLinks, rk, ck)
+              : undefined);
+          if (!cellDrill) continue;
+          const resolved = resolveSheetDrillLink(cellDrill, itemCtx, cObj.v);
+          const nextCustom: Record<string, unknown> = {
+            ...((cObj.custom as Record<string, unknown> | undefined) ?? {}),
+            yudaoResolvedDrillLink: resolved,
+          };
+          if (resolved.url) {
+            nextCustom.yudaoHyperlink = resolved.url;
+          }
+          cObj.custom = nextCustom;
+        }
+      }
+    }
+  }
+
   sheet.rowCount = Math.max(sheet.rowCount ?? 50, maxTemplateRow + extraRowsTotal + 15);
   sheet.columnCount = Math.max(
     sheet.columnCount ?? 26,
@@ -3439,11 +4319,28 @@ export function expandChartsWithRowRecords(
   });
 }
 
+export interface ICompileWorkbookOptions {
+  loopBlocks?: ISheetLoopBlockConfig[];
+  conditionProperties?: ISheetConditionPropertyRule[];
+  drillLinks?: ISheetDrillLink[];
+  customGroupBuckets?: Record<string, ISheetCustomGroupBucket[]>;
+  queryParamFields?: ISheetQueryParamField[];
+  queryValues?: Record<string, unknown>;
+}
+
 export function compileWorkbookWithDataset(
   snapshot: IWorkbookData,
   data: Record<string, unknown>,
-  options?: { loopBlocks?: ISheetLoopBlockConfig[] }
+  options?: ICompileWorkbookOptions
 ): IWorkbookData {
+  const effectiveData =
+    options?.queryParamFields || options?.queryValues
+      ? filterDatasetsWithQueryParams(
+          data,
+          options.queryValues ?? {},
+          options.queryParamFields ?? []
+        )
+      : data;
   const next: IWorkbookData = {
     ...snapshot,
     sheets: { ...(snapshot.sheets ?? {}) },
@@ -3451,10 +4348,12 @@ export function compileWorkbookWithDataset(
   for (const sheetId of Object.keys(next.sheets)) {
     next.sheets[sheetId] = compileWorksheetWithDataset(
       next.sheets[sheetId],
-      data,
+      effectiveData,
       undefined,
       {
         ...options,
+        queryParamFields: undefined,
+        queryValues: undefined,
         stylesMap: snapshot.styles,
       }
     ) as IWorksheetData;
@@ -3462,10 +4361,15 @@ export function compileWorkbookWithDataset(
   return next;
 }
 
+/** Alias for `compileWorkbookWithDataset` */
+export const expandWorkbookWithDataset = compileWorkbookWithDataset;
+
 /**
- * Big-data pagination slicer (`O(pageSize)` memory & latency) for smooth 50,000+ row report viewing.
- * Preserves fixed `headerRows` (`0 .. headerRows - 1`) at the top of every page and slices
- * only the requested data window (`[page, pageSize]`) with remapped row heights and merges.
+ * Big-data & physical report pagination slicer (`O(pageSize)` memory & latency).
+ * Preserves fixed `headerRows` (`0 .. headerRows - 1`), repeats trailing/explicit page footer rows,
+ * honors forced `ConditionProperty` page breaks (`yudaoPageBreakBefore` / `yudaoPageBreakAfter`),
+ * and evaluates page-scoped expressions (`=PAGESUM`, `=PAGEAVG`, `=PAGECOUNT`, `=PAGEMAX`, `=PAGEMIN`,
+ * `=PAGENUM`, `=PAGETOTAL`, `=PAGEROWS`) independently per physical page!
  */
 export function paginateWorkbookSnapshot(
   snapshot: IWorkbookData,
@@ -3483,6 +4387,7 @@ export function paginateWorkbookSnapshot(
   const primarySheetId = targetSheetIds[0];
   const primarySheet = primarySheetId ? snapshot.sheets?.[primarySheetId] : undefined;
   const primaryCells = primarySheet?.cellData ?? {};
+  const primaryRowData = (primarySheet?.rowData ?? {}) as Record<number, Record<string, unknown>>;
 
   let maxDataRow = -1;
   for (const rk of Object.keys(primaryCells)) {
@@ -3492,74 +4397,226 @@ export function paginateWorkbookSnapshot(
     }
   }
 
-  const totalDataRows = maxDataRow >= headerRows ? maxDataRow - headerRows + 1 : 0;
-  const totalPages = Math.max(1, Math.ceil(totalDataRows / pageSize));
-  const currentPage = Math.min(totalPages, Math.max(1, Math.floor(options.page || 1)));
-
-  const sliceStartRow = headerRows + (currentPage - 1) * pageSize;
-  const sliceEndRow =
-    totalDataRows > 0
-      ? Math.min(maxDataRow, sliceStartRow + pageSize - 1)
-      : headerRows - 1;
-  const rowShiftUp = sliceStartRow - headerRows;
-
-  const paginatedSheets: Record<string, Partial<IWorksheetData>> = { ...(snapshot.sheets ?? {}) };
-
-  for (const sid of targetSheetIds) {
-    const srcSheet = snapshot.sheets?.[sid];
-    if (!srcSheet) continue;
-    const srcCells = srcSheet.cellData ?? {};
-    const srcRowData = srcSheet.rowData ?? {};
-    const nextCells: IObjectMatrixPrimitiveType<ICellData> = {};
-    const nextRowData: Record<number, any> = {};
-
-    // Copy pinned header rows `0 .. headerRows - 1`
-    for (let hr = 0; hr < headerRows; hr++) {
-      if (srcCells[hr]) nextCells[hr] = srcCells[hr];
-      if (srcRowData[hr]) nextRowData[hr] = srcRowData[hr];
+  // Detect explicit or trailing `=PAGE*` repeated footer rows
+  let footerRowIndices: number[] = [];
+  if (typeof options.footerRows === 'number' && options.footerRows > 0 && maxDataRow >= headerRows) {
+    const fCount = Math.min(maxDataRow - headerRows + 1, Math.floor(options.footerRows));
+    for (let r = maxDataRow - fCount + 1; r <= maxDataRow; r++) {
+      footerRowIndices.push(r);
     }
-
-    // Copy sliced body rows `sliceStartRow .. sliceEndRow` -> `headerRows ..`
-    for (let r = sliceStartRow; r <= sliceEndRow; r++) {
-      const dstR = r - rowShiftUp;
-      if (srcCells[r]) nextCells[dstR] = srcCells[r];
-      if (srcRowData[r]) nextRowData[dstR] = srcRowData[r];
-    }
-
-    // Remap merges intersecting header or current page slice
-    const nextMerges: IRange[] = [];
-    for (const m of srcSheet.mergeData ?? []) {
-      if (m.endRow < headerRows) {
-        nextMerges.push({ ...m });
-      } else if (m.endRow >= sliceStartRow && m.startRow <= sliceEndRow) {
-        const clampedStart = Math.max(sliceStartRow, m.startRow) - rowShiftUp;
-        const clampedEnd = Math.min(sliceEndRow, m.endRow) - rowShiftUp;
-        if (clampedEnd > clampedStart || m.endColumn > m.startColumn) {
-          nextMerges.push({
-            startRow: clampedStart,
-            endRow: clampedEnd,
-            startColumn: m.startColumn,
-            endColumn: m.endColumn,
-          });
-        }
+  } else {
+    for (let r = maxDataRow; r >= headerRows; r--) {
+      if (rowHasPageScopedExpression(primaryCells[r])) {
+        footerRowIndices.unshift(r);
+      } else {
+        break;
       }
     }
+  }
+  const footerMaxExclusive =
+    footerRowIndices.length > 0 ? footerRowIndices[0] - 1 : maxDataRow;
 
-    const visibleBodyCount = Math.max(0, sliceEndRow - sliceStartRow + 1);
-    paginatedSheets[sid] = {
-      ...srcSheet,
-      cellData: nextCells,
-      rowData: nextRowData,
-      mergeData: nextMerges,
-      rowCount: Math.max(20, headerRows + visibleBodyCount + 6),
+  // Detect forced page-break markers or hidden rows in `primaryRowData`
+  let hasForcedBreaksOrHidden = false;
+  for (const [rk, rMeta] of Object.entries(primaryRowData)) {
+    const r = Number(rk);
+    if (Number.isNaN(r) || r < headerRows || r > footerMaxExclusive) continue;
+    if (
+      rMeta?.hd === 1 ||
+      rMeta?.yudaoPageBreakBefore === true ||
+      rMeta?.yudaoPageBreakAfter === true
+    ) {
+      hasForcedBreaksOrHidden = true;
+      break;
+    }
+  }
+
+  let pageBodySlices: number[][] | null = null;
+  let totalDataRows = 0;
+  let totalPages = 1;
+
+  if (hasForcedBreaksOrHidden) {
+    const visibleBodyRows: number[] = [];
+    for (let r = headerRows; r <= footerMaxExclusive; r++) {
+      if (primaryRowData[r]?.hd === 1) continue;
+      visibleBodyRows.push(r);
+    }
+    totalDataRows = visibleBodyRows.length;
+    pageBodySlices = [];
+    let curSlice: number[] = [];
+    visibleBodyRows.forEach((r, idx) => {
+      const rMeta = primaryRowData[r];
+      if (rMeta?.yudaoPageBreakBefore === true && curSlice.length > 0) {
+        pageBodySlices!.push(curSlice);
+        curSlice = [];
+      }
+      curSlice.push(r);
+      const hitSizeLimit = curSlice.length >= pageSize;
+      const hitBreakAfter = rMeta?.yudaoPageBreakAfter === true && idx < visibleBodyRows.length - 1;
+      if ((hitSizeLimit || hitBreakAfter) && idx < visibleBodyRows.length - 1) {
+        pageBodySlices!.push(curSlice);
+        curSlice = [];
+      }
+    });
+    if (curSlice.length > 0 || pageBodySlices.length === 0) {
+      pageBodySlices.push(curSlice);
+    }
+    totalPages = Math.max(1, pageBodySlices.length);
+  } else {
+    totalDataRows = footerMaxExclusive >= headerRows ? footerMaxExclusive - headerRows + 1 : 0;
+    totalPages = Math.max(1, Math.ceil(totalDataRows / pageSize));
+  }
+
+  const currentPage = Math.min(totalPages, Math.max(1, Math.floor(options.page || 1)));
+
+  // Check if header or footer contains page-scoped formulas
+  let headerOrFooterHasPageExpr = footerRowIndices.length > 0;
+  if (!headerOrFooterHasPageExpr) {
+    for (let hr = 0; hr < headerRows; hr++) {
+      if (rowHasPageScopedExpression(primaryCells[hr])) {
+        headerOrFooterHasPageExpr = true;
+        break;
+      }
+    }
+  }
+
+  const buildSinglePageWorkbook = (pageNum1Based: number): IWorkbookData => {
+    const paginatedSheets: Record<string, Partial<IWorksheetData>> = { ...(snapshot.sheets ?? {}) };
+
+    for (const sid of targetSheetIds) {
+      const srcSheet = snapshot.sheets?.[sid];
+      if (!srcSheet) continue;
+      const srcCells = srcSheet.cellData ?? {};
+      const srcRowData = srcSheet.rowData ?? {};
+      const nextCells: IObjectMatrixPrimitiveType<ICellData> = {};
+      const nextRowData: Record<number, any> = {};
+
+      const headerRowIdxOut: number[] = [];
+      for (let hr = 0; hr < headerRows; hr++) {
+        headerRowIdxOut.push(hr);
+        if (srcCells[hr]) nextCells[hr] = srcCells[hr];
+        if (srcRowData[hr]) nextRowData[hr] = srcRowData[hr];
+      }
+
+      let bodySrcRows: number[];
+      if (pageBodySlices && sid === primarySheetId) {
+        bodySrcRows = pageBodySlices[pageNum1Based - 1] ?? [];
+      } else {
+        const sRow = headerRows + (pageNum1Based - 1) * pageSize;
+        const eRow =
+          totalDataRows > 0
+            ? Math.min(footerMaxExclusive, sRow + pageSize - 1)
+            : headerRows - 1;
+        bodySrcRows = [];
+        for (let r = sRow; r <= eRow; r++) bodySrcRows.push(r);
+      }
+
+      const bodyRowIdxOut: number[] = [];
+      let sliceHasPageExpr = headerOrFooterHasPageExpr;
+      bodySrcRows.forEach((srcR, idx) => {
+        const dstR = headerRows + idx;
+        bodyRowIdxOut.push(dstR);
+        if (srcCells[srcR]) {
+          nextCells[dstR] = srcCells[srcR];
+          if (!sliceHasPageExpr && rowHasPageScopedExpression(srcCells[srcR])) {
+            sliceHasPageExpr = true;
+          }
+        }
+        if (srcRowData[srcR]) nextRowData[dstR] = srcRowData[srcR];
+      });
+
+      const footerRowIdxOut: number[] = [];
+      footerRowIndices.forEach((fSrcR, fIdx) => {
+        const dstR = headerRows + bodySrcRows.length + fIdx;
+        footerRowIdxOut.push(dstR);
+        if (srcCells[fSrcR]) nextCells[dstR] = srcCells[fSrcR];
+        if (srcRowData[fSrcR]) nextRowData[dstR] = srcRowData[fSrcR];
+      });
+
+      // Remap merges intersecting header, current body slice, or footer
+      const nextMerges: IRange[] = [];
+      const srcToDstBody = new Map<number, number>();
+      bodySrcRows.forEach((srcR, idx) => srcToDstBody.set(srcR, headerRows + idx));
+      footerRowIndices.forEach((fSrcR, fIdx) =>
+        srcToDstBody.set(fSrcR, headerRows + bodySrcRows.length + fIdx)
+      );
+
+      for (const m of srcSheet.mergeData ?? []) {
+        if (m.endRow < headerRows) {
+          nextMerges.push({ ...m });
+        } else {
+          const hitRows: number[] = [];
+          for (let rr = m.startRow; rr <= m.endRow; rr++) {
+            const mapped = srcToDstBody.get(rr);
+            if (mapped !== undefined) hitRows.push(mapped);
+          }
+          if (hitRows.length > 0) {
+            const clampedStart = hitRows[0];
+            const clampedEnd = hitRows[hitRows.length - 1];
+            if (clampedEnd > clampedStart || m.endColumn > m.startColumn) {
+              nextMerges.push({
+                startRow: clampedStart,
+                endRow: clampedEnd,
+                startColumn: m.startColumn,
+                endColumn: m.endColumn,
+              });
+            }
+          }
+        }
+      }
+
+      let outSheet: Partial<IWorksheetData> = {
+        ...srcSheet,
+        cellData: nextCells,
+        rowData: nextRowData,
+        mergeData: nextMerges,
+        rowCount: Math.max(20, headerRows + bodySrcRows.length + footerRowIndices.length + 6),
+      };
+
+      if (sliceHasPageExpr) {
+        const sliceDescriptor: ISheetPhysicalPageSlice = {
+          sheet: outSheet,
+          bodyRows: bodyRowIdxOut,
+          headerRows: headerRowIdxOut,
+          footerRows: footerRowIdxOut,
+          pageNumber: pageNum1Based,
+          totalPages,
+        };
+        outSheet = evaluatePageScopedExpressionsOnPages([sliceDescriptor])[0].sheet;
+      }
+
+      paginatedSheets[sid] = outSheet as IWorksheetData;
+    }
+
+    return {
+      ...snapshot,
+      sheets: paginatedSheets,
+    };
+  };
+
+  // Build all `pages` when `options.page` was omitted or when multi-page count is moderate with page formulas/breaks
+  const shouldBuildAllPages =
+    options.page === undefined ||
+    (totalPages <= 32 && (headerOrFooterHasPageExpr || hasForcedBreaksOrHidden));
+
+  if (shouldBuildAllPages) {
+    const allPages: IWorkbookData[] = [];
+    for (let p = 1; p <= totalPages; p++) {
+      allPages.push(buildSinglePageWorkbook(p));
+    }
+    return {
+      snapshot: allPages[currentPage - 1],
+      pages: allPages,
+      totalDataRows,
+      totalPages,
+      currentPage,
+      pageSize,
+      headerRows,
     };
   }
 
   return {
-    snapshot: {
-      ...snapshot,
-      sheets: paginatedSheets,
-    },
+    snapshot: buildSinglePageWorkbook(currentPage),
     totalDataRows,
     totalPages,
     currentPage,
@@ -3567,6 +4624,9 @@ export function paginateWorkbookSnapshot(
     headerRows,
   };
 }
+
+/** Alias for `paginateWorkbookSnapshot` */
+export const paginateSnapshot = paginateWorkbookSnapshot;
 
 /**
  * Asynchronous chunk-yielding compiler for 50,000+ row datasets.

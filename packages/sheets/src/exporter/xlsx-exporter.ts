@@ -26,6 +26,10 @@ import {
   evaluateBasicSheetFormulas,
   parseA1Range,
 } from '../utils/sheet-dataset-engine';
+import {
+  evaluatePageScopedExpressionsOnPages,
+  rowHasPageScopedExpression,
+} from '../utils/sheet-page-and-conditions';
 import { formatCnMoney, getCellYudaoMeta } from '../utils/sheet-pro-analytics';
 
 export type XlsxImportErrorCode =
@@ -2478,6 +2482,7 @@ export function exportSheetPrintHtml(
       const hasContent = Object.values(cells[maxR] ?? {}).some(
         (c) =>
           (c?.v != null && String(c.v).trim() !== '') ||
+          Boolean(c?.f) ||
           Boolean(getCellYudaoMeta(c)?.diagonal) ||
           Boolean(c?.s)
       );
@@ -2508,7 +2513,11 @@ export function exportSheetPrintHtml(
     return { master, covered };
   };
 
-  const renderSectionRowsHtml = (sectionRows: number[], isHeaderTag = false): string[] => {
+  const renderSectionRowsHtml = (
+    sectionRows: number[],
+    isHeaderTag = false,
+    activeCellsMap = cells
+  ): string[] => {
     if (sectionRows.length === 0) return [];
     const { master, covered } = buildSectionMergeLookup(sectionRows);
     const tag = isHeaderTag ? 'th' : 'td';
@@ -2522,12 +2531,12 @@ export function exportSheetPrintHtml(
         if (covered.has(key)) continue;
 
         const span = master.get(key);
-        let cell = cells[r]?.[c];
+        let cell = activeCellsMap[r]?.[c];
         if (!cell) {
           const hitM = merges.find(
             (m) => r >= m.startRow && r <= m.endRow && c >= m.startColumn && c <= m.endColumn
           );
-          if (hitM) cell = cells[hitM.startRow]?.[hitM.startColumn];
+          if (hitM) cell = activeCellsMap[hitM.startRow]?.[hitM.startColumn];
         }
         const st = resolveCellStyle(cell, stylesMap);
         const meta = getCellYudaoMeta(cell);
@@ -2564,7 +2573,7 @@ export function exportSheetPrintHtml(
         if (meta?.diagonal) {
           innerHtml = renderDiagonalHeaderSvg(meta.diagonal);
         } else if (meta?.sparkline) {
-          innerHtml = renderSparklineSvg(meta.sparkline, cells);
+          innerHtml = renderSparklineSvg(meta.sparkline, activeCellsMap);
         } else if (meta?.renderType === 'cnMoney' && cell?.v != null) {
           innerHtml = escapeXml(formatCnMoney(cell.v as number | string));
         } else {
@@ -2574,6 +2583,17 @@ export function exportSheetPrintHtml(
               : typeof cell.v === 'number'
                 ? cell.v.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
                 : escapeXml(String(cell.v));
+        }
+
+        const cCustom = (cell?.custom ?? {}) as Record<string, any>;
+        const linkHref =
+          typeof cCustom.yudaoHyperlink === 'string'
+            ? cCustom.yudaoHyperlink
+            : typeof cCustom.hyperlink?.url === 'string'
+              ? cCustom.hyperlink.url
+              : undefined;
+        if (linkHref && innerHtml !== '&nbsp;') {
+          innerHtml = `<a href="${escapeXml(linkHref)}" target="_blank" rel="noopener noreferrer" style="color:#2C53F1;text-decoration:underline;">${innerHtml}</a>`;
         }
 
         tds.push(`<${tag} ${spanAttrs} style="${css.join(';')}">${innerHtml}</${tag}>`);
@@ -2608,6 +2628,16 @@ export function exportSheetPrintHtml(
   } else if (pinFooterStartIdx >= 0) {
     footerRowIndices = nonHeaderRows.filter((r) => r >= pinFooterStartIdx);
     bodyRowIndices = nonHeaderRows.filter((r) => r < pinFooterStartIdx);
+  } else {
+    let trailingPageRows = 0;
+    for (let i = nonHeaderRows.length - 1; i >= 0; i--) {
+      if (rowHasPageScopedExpression(cells[nonHeaderRows[i]])) trailingPageRows++;
+      else break;
+    }
+    if (trailingPageRows > 0 && trailingPageRows < nonHeaderRows.length) {
+      footerRowIndices = nonHeaderRows.slice(-trailingPageRows);
+      bodyRowIndices = nonHeaderRows.slice(0, nonHeaderRows.length - trailingPageRows);
+    }
   }
 
   // Detect top-level vertical group ends for `pageBreakAfterGroup`
@@ -2651,6 +2681,12 @@ export function exportSheetPrintHtml(
     let curSlice: number[] = [];
     let accPx = 0;
     bodyRowIndices.forEach((r, idx) => {
+      const rowMetaObj = (sheet?.rowData?.[r] ?? {}) as Record<string, unknown>;
+      if (rowMetaObj.yudaoPageBreakBefore === true && curSlice.length > 0) {
+        logicalBodyPages.push(curSlice);
+        curSlice = [];
+        accPx = 0;
+      }
       const rh = getRowPx(r);
       if (curSlice.length > 0 && accPx + rh > usableBodyPx) {
         logicalBodyPages.push(curSlice);
@@ -2660,7 +2696,10 @@ export function exportSheetPrintHtml(
         curSlice.push(r);
         accPx += rh;
       }
-      if (cfg.pageBreakAfterGroup && groupEndRows.has(r) && idx < bodyRowIndices.length - 1) {
+      const forceAfter =
+        rowMetaObj.yudaoPageBreakAfter === true ||
+        (cfg.pageBreakAfterGroup && groupEndRows.has(r));
+      if (forceAfter && idx < bodyRowIndices.length - 1) {
         logicalBodyPages.push(curSlice);
         curSlice = [];
         accPx = 0;
@@ -2705,8 +2744,17 @@ export function exportSheetPrintHtml(
       ? Math.min(1, paperMaxW / rawTotalTableW, paperMinH / Math.max(1, rawTotalTableH))
       : 1;
 
-  const theadRows = renderSectionRowsHtml(headerRowIndices, true);
-  const tfootRows = renderSectionRowsHtml(footerRowIndices, false);
+  const evaluatedHtmlSlices = evaluatePageScopedExpressionsOnPages(
+    selectedPages.map(({ rows, physPage }) => ({
+      sheet: sheet ?? {},
+      bodyRows: rows,
+      headerRows: headerRowIndices,
+      footerRows: footerRowIndices,
+      pageNumber: physPage,
+      totalPages: docTotalPages,
+    }))
+  );
+
   const pageNumStart = Math.max(1, Math.floor(cfg.pageNumberStartPage ?? 1));
   const startPageOffset = Math.max(1, Math.floor(cfg.startPageNumber ?? 1));
   const numberedTotal = Math.max(1, docTotalPages - (pageNumStart - 1));
@@ -2714,7 +2762,10 @@ export function exportSheetPrintHtml(
 
   const pagesHtml = selectedPages
     .map(({ rows: bodySlice, physPage }, idx) => {
-      const tbodyRows = renderSectionRowsHtml(bodySlice, false);
+      const pageCellsMap = evaluatedHtmlSlices[idx]?.sheet.cellData ?? cells;
+      const theadRows = renderSectionRowsHtml(headerRowIndices, true, pageCellsMap);
+      const tfootRows = renderSectionRowsHtml(footerRowIndices, false, pageCellsMap);
+      const tbodyRows = renderSectionRowsHtml(bodySlice, false, pageCellsMap);
       const isLastRendered = idx === selectedPages.length - 1;
       const breakStyle = !isLastRendered ? 'page-break-after:always;break-after:page;' : '';
       const pinnedLayoutStyle =

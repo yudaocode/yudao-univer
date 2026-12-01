@@ -5,12 +5,20 @@ import type {
   IWorksheetData,
   Nullable,
 } from '@univerjs/core';
-import type { ISheetPrintConfig, SheetPrintPaperPreset } from '../types/sheet-report';
+import type {
+  ISheetPhysicalPageSlice,
+  ISheetPrintConfig,
+  SheetPrintPaperPreset,
+} from '../types/sheet-report';
 import {
   compileWorkbookWithDataset,
   evaluateBasicSheetFormulas,
   parseA1Range,
 } from '../utils/sheet-dataset-engine';
+import {
+  evaluatePageScopedExpressionsOnPages,
+  rowHasPageScopedExpression,
+} from '../utils/sheet-page-and-conditions';
 import { formatCnMoney, getCellYudaoMeta } from '../utils/sheet-pro-analytics';
 
 export interface ISheetPdfExportOptions {
@@ -223,6 +231,7 @@ export function exportWorkbookToPdfBytes(
         const hasVal = Object.values(cells[maxR] ?? {}).some(
           (c) =>
             (c?.v != null && String(c.v).trim() !== '') ||
+            Boolean(c?.f) ||
             Boolean(getCellYudaoMeta(c)?.diagonal) ||
             Boolean(getCellYudaoMeta(c)?.sparkline) ||
             Boolean(c?.s)
@@ -259,7 +268,7 @@ export function exportWorkbookToPdfBytes(
       nonHeaderVisibleRows.push(r);
     }
 
-    // Extract repeated/pinned tail footer rows (`repeatFooterRows` bottom N rows or `pinFooterRow`)
+    // Extract repeated/pinned tail footer rows (`repeatFooterRows`, `pinFooterRow`, or trailing `=PAGE*` summary rows)
     let footerRowIndices: number[] = [];
     let bodyRowIndices: number[] = nonHeaderVisibleRows;
     if (repeatFooterRows > 0 && nonHeaderVisibleRows.length > repeatFooterRows) {
@@ -269,6 +278,19 @@ export function exportWorkbookToPdfBytes(
       const fStart0 = pinFooterRow - 1;
       footerRowIndices = nonHeaderVisibleRows.filter((r) => r >= fStart0);
       bodyRowIndices = nonHeaderVisibleRows.filter((r) => r < fStart0);
+    } else {
+      let trailingPageCount = 0;
+      for (let i = nonHeaderVisibleRows.length - 1; i >= 0; i--) {
+        if (rowHasPageScopedExpression(cells[nonHeaderVisibleRows[i]])) {
+          trailingPageCount++;
+        } else {
+          break;
+        }
+      }
+      if (trailingPageCount > 0 && trailingPageCount < nonHeaderVisibleRows.length) {
+        footerRowIndices = nonHeaderVisibleRows.slice(-trailingPageCount);
+        bodyRowIndices = nonHeaderVisibleRows.slice(0, nonHeaderVisibleRows.length - trailingPageCount);
+      }
     }
 
     // Determine row & column scaling per `scaleMode`
@@ -365,6 +387,12 @@ export function exportWorkbookToPdfBytes(
       let curPageRows: number[] = [];
       let curH = effectiveHeaderH;
       allBodyRows.forEach((r, idx) => {
+        const rowMetaObj = (sheet.rowData?.[r] ?? {}) as Record<string, unknown>;
+        if (rowMetaObj.yudaoPageBreakBefore === true && curPageRows.length > 0) {
+          rowPages.push(curPageRows);
+          curPageRows = [];
+          curH = effectiveHeaderH;
+        }
         const rh = getRowHeightPt(r);
         if (curPageRows.length > 0 && curH + rh > maxBodyAndHeaderH) {
           rowPages.push(curPageRows);
@@ -374,7 +402,10 @@ export function exportWorkbookToPdfBytes(
           curPageRows.push(r);
           curH += rh;
         }
-        if (pageBreakAfterGroup && groupEndRows.has(r) && idx < allBodyRows.length - 1) {
+        const forceBreakAfter =
+          rowMetaObj.yudaoPageBreakAfter === true ||
+          (pageBreakAfterGroup && groupEndRows.has(r));
+        if (forceBreakAfter && idx < allBodyRows.length - 1) {
           rowPages.push(curPageRows);
           curPageRows = [];
           curH = effectiveHeaderH;
@@ -387,8 +418,38 @@ export function exportWorkbookToPdfBytes(
 
     const fontScale = Math.min(1, Math.max(0.45, Math.min(colScale, rowScale)));
 
+    // Pre-evaluate physical page-scoped formulas (`=PAGESUM`, `=PAGEAVG`, `=PAGECOUNT`, `=PAGEMAX`, `=PAGEMIN`, `=PAGENUM`, `=PAGETOTAL`, `=PAGEROWS`) per physical page
+    const rawPhysicalSlices: Array<{
+      bodySlice: number[];
+      colBand: number[];
+      slice: ISheetPhysicalPageSlice;
+    }> = [];
+    const sheetPhysicalTotal = Math.max(1, rowPages.length * colBands.length);
     for (const bodySlice of rowPages) {
       for (const colBand of colBands) {
+        const physPageIdx1 = rawPhysicalSlices.length + 1;
+        rawPhysicalSlices.push({
+          bodySlice,
+          colBand,
+          slice: {
+            sheet,
+            bodyRows: bodySlice,
+            headerRows: effectiveHeaderRows,
+            footerRows: effectiveFooterRows,
+            pageNumber: physPageIdx1,
+            totalPages: sheetPhysicalTotal,
+          },
+        });
+      }
+    }
+    const evaluatedSlices = evaluatePageScopedExpressionsOnPages(
+      rawPhysicalSlices.map((item) => item.slice)
+    );
+
+    for (let pSlot = 0; pSlot < rawPhysicalSlices.length; pSlot++) {
+      const { bodySlice, colBand } = rawPhysicalSlices[pSlot];
+      const pageCells = evaluatedSlices[pSlot]?.sheet.cellData ?? cells;
+      {
         const bandMinCol = colBand[0] ?? 0;
         const bandMaxCol = colBand[colBand.length - 1] ?? 0;
         const colWidthsMap = new Map<number, number>();
@@ -490,12 +551,12 @@ export function exportWorkbookToPdfBytes(
             const bottomY = topY - h;
 
             // Resolve master cell if merged across page/band break
-            let cell = cells[r]?.[c];
+            let cell = pageCells[r]?.[c];
             if (!cell) {
               const hitM = merges.find(
                 (m) => r >= m.startRow && r <= m.endRow && c >= m.startColumn && c <= m.endColumn
               );
-              if (hitM) cell = cells[hitM.startRow]?.[hitM.startColumn];
+              if (hitM) cell = pageCells[hitM.startRow]?.[hitM.startColumn];
             }
 
             const st = resolveStyle(cell, stylesMap);
@@ -866,3 +927,6 @@ export function exportWorkbookToPdfBytes(
   }
   return out;
 }
+
+/** Alias for `exportWorkbookToPdfBytes` */
+export const exportSheetToPdfBytes = exportWorkbookToPdfBytes;
