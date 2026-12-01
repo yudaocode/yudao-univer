@@ -37,6 +37,8 @@ import {
   SetPdfWatermarkConfigCommand,
   UpdatePdfElementsCommand,
   UpdatePdfLayerCommand,
+  UpdatePdfPagePropsCommand,
+  UpdatePdfUnitPropsCommand,
 } from './commands/commands/pdf.command';
 import {
   AddPdfElementMutation,
@@ -53,6 +55,7 @@ import type { IPdfAiCopilotAdapter } from './adapters/pdf-ai-copilot';
 import { PdfUnitModel } from './models/pdf-unit-model';
 import { type IPdfIoAdapter, IPdfIoService, PdfIoService } from './services/pdf-io.service';
 import { IPdfSelectionService, PdfSelectionService } from './services/pdf-selection.service';
+import type { IPdfjsAssetsConfig } from './types/pdf-data';
 
 export interface IUniverPdfsConfig {
   /** Default physical unit displayed in rulers and inspector (`'mm'` or `'pt'`) */
@@ -65,6 +68,8 @@ export interface IUniverPdfsConfig {
   io?: IPdfIoAdapter;
   /** Optional pluggable AI Copilot adapter for receipt / waybill template generation & OCR reconstruction */
   aiCopilot?: IPdfAiCopilotAdapter;
+  /** Optional PDF.js worker, CMap, and standard font asset URLs */
+  pdfjsAssets?: IPdfjsAssetsConfig;
 }
 
 export const UNIVER_PDFS_PLUGIN_NAME = 'UNIVER_PDFS_PLUGIN';
@@ -115,6 +120,10 @@ export class UniverPdfsPlugin extends Plugin {
       this._injector.get(IPdfIoService).setAiCopilotAdapter(this._config.aiCopilot);
     }
 
+    if (this._config.pdfjsAssets) {
+      this._injector.get(IPdfIoService).setPdfjsAssets(this._config.pdfjsAssets);
+    }
+
     const commands = [
       // Mutations
       AddPdfElementMutation,
@@ -140,6 +149,8 @@ export class UniverPdfsPlugin extends Plugin {
       RotatePdfPageCommand,
       SetPdfPageCropBoxCommand,
       SetPdfPageSizeCommand,
+      UpdatePdfPagePropsCommand,
+      UpdatePdfUnitPropsCommand,
       ImportPdfSourceCommand,
       SetPdfNativeTextSpansCommand,
       ReplacePdfNativeTextCommand,

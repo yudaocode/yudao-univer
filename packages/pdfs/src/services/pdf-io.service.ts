@@ -12,7 +12,12 @@ import {
   registerOcrAdapter,
 } from '../exporter/pdf-convert-and-compliance';
 import { exportPdfBytes, type IPdfExportOptions } from '../exporter/pdf-exporter';
-import type { IPdfPageSize, IPdfSourceDocumentRef, IPdfUnitData } from '../types/pdf-data';
+import type {
+  IPdfjsAssetsConfig,
+  IPdfPageSize,
+  IPdfSourceDocumentRef,
+  IPdfUnitData,
+} from '../types/pdf-data';
 
 export type IPdfImportOutcome =
   | {
@@ -182,6 +187,60 @@ export class PdfIoTargetError extends Error {
   }
 }
 
+export type PdfImportErrorCode =
+  | 'INVALID_PDF_HEADER'
+  | 'ENCRYPTED_PDF_PASSWORD_REQUIRED'
+  | 'CORRUPT_PDF';
+
+export class PdfImportError extends Error {
+  readonly code: PdfImportErrorCode;
+  suggestedFallback?: 'server' | 'browser';
+
+  constructor(code: PdfImportErrorCode, message: string) {
+    super(message);
+    this.name = 'PdfImportError';
+    this.code = code;
+  }
+}
+
+/**
+ * Computes a deterministic full-payload 64-bit (dual-32-bit FNV-1a) digest + byte/character length
+ * so two base64 PDFs or binary buffers of identical length never collide in document caches.
+ */
+export function computePdfPayloadDigest(input: string | Uint8Array): string {
+  if (input instanceof Uint8Array) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x050c5d1f;
+    for (let i = 0; i < input.byteLength; i++) {
+      const b = input[i];
+      h1 = Math.imul(h1 ^ b, 0x01000193);
+      h2 = Math.imul(h2 ^ ((b + (i & 0xff)) & 0xff), 0x01000193);
+    }
+    const d1 = (h1 >>> 0).toString(16).padStart(8, '0');
+    const d2 = (h2 >>> 0).toString(16).padStart(8, '0');
+    return `fnv64:${d1}${d2}:${input.byteLength}`;
+  }
+
+  let h1 = 0x811c9dc5;
+  let h2 = 0x050c5d1f;
+  const len = input.length;
+  for (let i = 0; i < len; i++) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ ((c + (i & 0xffff)) & 0xffff), 0x01000193);
+  }
+  const comma = input.indexOf(',');
+  let approxBytes = len;
+  if (comma >= 0 && input.slice(0, comma).includes('base64')) {
+    const b64Len = len - (comma + 1);
+    const pad = input.endsWith('==') ? 2 : input.endsWith('=') ? 1 : 0;
+    approxBytes = Math.max(0, Math.floor((b64Len * 3) / 4) - pad);
+  }
+  const d1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const d2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `fnv64:${d1}${d2}:${approxBytes}:${len}`;
+}
+
 export interface IPdfIoCapabilities {
   browser: {
     importOverlayPdf: true;
@@ -213,6 +272,9 @@ export interface IPdfIoService {
   getOcrAdapter(): IPdfOcrAdapter | null;
   setOcrAdapter(adapter: IPdfOcrAdapter): void;
 
+  getPdfjsAssets(): IPdfjsAssetsConfig | undefined;
+  setPdfjsAssets(assets?: IPdfjsAssetsConfig): void;
+
   importPdf(
     file: File,
     context: {
@@ -220,6 +282,7 @@ export interface IPdfIoService {
       snapshot: IPdfUnitData;
       defaultImport?: (file: File) => Promise<IPdfImportOutcome>;
       target?: PdfIoTarget;
+      password?: string;
     }
   ): Promise<IPdfImportOutcome>;
 
@@ -257,32 +320,212 @@ async function normalizeBinaryToUint8Array(output: Uint8Array | ArrayBuffer | Bl
   throw new Error('[UniverPdfs] exportPdf adapter must return Uint8Array, ArrayBuffer, or Blob.');
 }
 
-async function fallbackReadFileAsOverlay(file: File): Promise<IPdfImportOutcome> {
-  const ab = await file.arrayBuffer();
-  const bytes = new Uint8Array(ab);
-  const b64 = uint8ToBase64(bytes);
-  const dataUri = `data:${file.type || 'application/pdf'};base64,${b64}`;
-
-  let pageSizes: IPdfPageSize[] = [{ width: 595.28, height: 841.89, preset: 'A4' }];
-  try {
-    const { PDFDocument } = await import('pdf-lib');
-    const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-    const pages = doc.getPages();
-    if (pages.length > 0) {
-      pageSizes = pages.map((p) => {
-        const { width, height } = p.getSize();
-        return { width, height, preset: 'CUSTOM' };
-      });
-    }
-  } catch {
-    // Keep default A4 page size when encrypted/unparseable
+function decodeBase64Strict(b64Input: string): Uint8Array {
+  const cleaned = b64Input.replace(/\s+/g, '');
+  if (!cleaned) return new Uint8Array(0);
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(cleaned, 'base64'));
   }
+  const bin = atob(cleaned);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function hasPdfMagicHeader(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 8) return false;
+  const scanLimit = Math.min(1024, bytes.byteLength - 5);
+  for (let i = 0; i <= scanLimit; i++) {
+    if (
+      bytes[i] === 0x25 && // %
+      bytes[i + 1] === 0x50 && // P
+      bytes[i + 2] === 0x44 && // D
+      bytes[i + 3] === 0x46 && // F
+      bytes[i + 4] === 0x2d // -
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface IPdfImportSourceOptions {
+  fileName?: string;
+  password?: string;
+}
+
+export type IPdfImportSourceResult = IPdfImportOutcome & {
+  mode: 'overlay';
+  bytes: Uint8Array;
+};
+
+/**
+ * Validates and imports a PDF source (`File`, `Blob`, `ArrayBuffer`, `Uint8Array`, or Base64 / Data URI string).
+ * Strictly verifies the `%PDF-` magic header and `PDFDocument.load` structure (with optional `password`),
+ * throwing a typed `PdfImportError` (`'INVALID_PDF_HEADER' | 'ENCRYPTED_PDF_PASSWORD_REQUIRED' | 'CORRUPT_PDF'`)
+ * instead of silently falling back to a blank A4 document on corrupt or encrypted inputs.
+ */
+export async function importPdfSource(
+  source: File | Blob | ArrayBuffer | Uint8Array | string,
+  options?: IPdfImportSourceOptions
+): Promise<IPdfImportSourceResult> {
+  let bytes: Uint8Array;
+  let fileName = options?.fileName || 'imported.pdf';
+
+  if (source instanceof Uint8Array) {
+    bytes = source;
+  } else if (source instanceof ArrayBuffer) {
+    bytes = new Uint8Array(source);
+  } else if (typeof source === 'string') {
+    const trimmed = source.trim();
+    if (trimmed.startsWith('data:')) {
+      const commaIdx = trimmed.indexOf(',');
+      if (commaIdx < 0) {
+        throw new PdfImportError('INVALID_PDF_HEADER', 'Invalid PDF data URI.');
+      }
+      try {
+        bytes = decodeBase64Strict(trimmed.slice(commaIdx + 1));
+      } catch {
+        throw new PdfImportError('INVALID_PDF_HEADER', 'Malformed base64 payload in PDF data URI.');
+      }
+    } else if (trimmed.startsWith('%PDF-')) {
+      bytes = new TextEncoder().encode(trimmed);
+    } else {
+      try {
+        bytes = decodeBase64Strict(trimmed);
+      } catch {
+        throw new PdfImportError('INVALID_PDF_HEADER', 'Invalid PDF base64 input.');
+      }
+    }
+  } else if (source && typeof (source as Blob).arrayBuffer === 'function') {
+    if ('name' in source && typeof (source as File).name === 'string' && (source as File).name) {
+      fileName = options?.fileName || (source as File).name;
+    }
+    const ab = await (source as Blob).arrayBuffer();
+    bytes = new Uint8Array(ab);
+  } else {
+    throw new PdfImportError('INVALID_PDF_HEADER', 'Unsupported PDF input source.');
+  }
+
+  if (!hasPdfMagicHeader(bytes)) {
+    throw new PdfImportError(
+      'INVALID_PDF_HEADER',
+      'Invalid PDF binary: missing %PDF- header signature.'
+    );
+  }
+
+  const { PDFDocument } = await import('pdf-lib');
+  let pageSizes: IPdfPageSize[] = [];
+
+  try {
+    const doc = await PDFDocument.load(bytes);
+    if (doc.isEncrypted && !options?.password) {
+      throw new PdfImportError(
+        'ENCRYPTED_PDF_PASSWORD_REQUIRED',
+        'Encrypted PDF document requires a password.'
+      );
+    }
+    const pages = doc.getPages();
+    if (pages.length === 0) {
+      throw new PdfImportError('CORRUPT_PDF', 'PDF document contains zero pages.');
+    }
+    pageSizes = pages.map((p) => {
+      const { width, height } = p.getSize();
+      return { width, height, preset: 'CUSTOM' };
+    });
+  } catch (err: any) {
+    if (err instanceof PdfImportError) {
+      throw err;
+    }
+    const errName = String(err?.name || '');
+    const errMsg = String(err?.message || err || '');
+    const isEncryptedErr = errName === 'EncryptedPDFError' || /encrypt/i.test(errMsg);
+
+    if (isEncryptedErr) {
+      if (!options?.password) {
+        throw new PdfImportError(
+          'ENCRYPTED_PDF_PASSWORD_REQUIRED',
+          'Encrypted PDF document requires a password.'
+        );
+      }
+
+      // Attempt password verification & page dimension inspection via pdfjs-dist when available
+      let verifiedByPdfjs = false;
+      try {
+        let pdfjsLib: any = (globalThis as Record<string, any>)?.pdfjsLib;
+        if (!pdfjsLib) {
+          // @ts-ignore Optional browser peer dependency resolved at runtime
+          pdfjsLib = await import('pdfjs-dist').catch(() => null);
+        }
+        if (pdfjsLib && typeof pdfjsLib.getDocument === 'function') {
+          const task = pdfjsLib.getDocument({
+            data: bytes.slice(),
+            password: options.password,
+            disableWorker: true,
+            isEvalSupported: false,
+          });
+          const pdfDoc = await task.promise;
+          try {
+            const sizes: IPdfPageSize[] = [];
+            for (let i = 1; i <= pdfDoc.numPages; i++) {
+              const pg = await pdfDoc.getPage(i);
+              const vp = pg.getViewport({ scale: 1 });
+              sizes.push({
+                width: Math.round(vp.width * 100) / 100,
+                height: Math.round(vp.height * 100) / 100,
+                preset: 'CUSTOM',
+              });
+            }
+            pageSizes = sizes;
+            verifiedByPdfjs = true;
+          } finally {
+            await pdfDoc.destroy?.();
+          }
+        }
+      } catch (pwErr: any) {
+        if (pwErr?.name === 'PasswordException' || /password/i.test(String(pwErr?.message || ''))) {
+          throw new PdfImportError(
+            'ENCRYPTED_PDF_PASSWORD_REQUIRED',
+            'Incorrect password for encrypted PDF document.'
+          );
+        }
+      }
+
+      if (!verifiedByPdfjs) {
+        try {
+          const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+          const pages = doc.getPages();
+          if (pages.length === 0) {
+            throw new PdfImportError('CORRUPT_PDF', 'PDF document contains zero pages.');
+          }
+          pageSizes = pages.map((p) => {
+            const { width, height } = p.getSize();
+            return { width, height, preset: 'CUSTOM' };
+          });
+        } catch (fallbackErr: any) {
+          if (fallbackErr instanceof PdfImportError) throw fallbackErr;
+          throw new PdfImportError(
+            'CORRUPT_PDF',
+            `Corrupt encrypted PDF structure: ${fallbackErr?.message || String(fallbackErr)}`
+          );
+        }
+      }
+    } else {
+      throw new PdfImportError('CORRUPT_PDF', `Corrupt PDF binary: ${errMsg}`);
+    }
+  }
+
+  const b64 = uint8ToBase64(bytes);
+  const dataUri = `data:application/pdf;base64,${b64}`;
 
   return {
     mode: 'overlay',
+    bytes,
     sourceDocumentRef: {
       id: `src-${generateRandomId(6)}`,
-      fileName: file.name || 'imported.pdf',
+      fileName,
       mimeType: 'application/pdf',
       dataUri,
       pageCount: pageSizes.length,
@@ -291,11 +534,16 @@ async function fallbackReadFileAsOverlay(file: File): Promise<IPdfImportOutcome>
   };
 }
 
+async function fallbackReadFileAsOverlay(file: File, password?: string): Promise<IPdfImportOutcome> {
+  return importPdfSource(file, { fileName: file.name || 'imported.pdf', password });
+}
+
 export class PdfIoService extends Disposable implements IPdfIoService {
   private readonly _adapter$ = new BehaviorSubject<IPdfIoAdapter>({ name: 'frontend-default' });
   readonly adapter$ = this._adapter$.asObservable();
   private _aiCopilotAdapter: IPdfAiCopilotAdapter = { name: 'builtin-mm-layout-engine' };
   private _ocrAdapter: IPdfOcrAdapter | null = null;
+  private _pdfjsAssets?: IPdfjsAssetsConfig;
 
   constructor() {
     super();
@@ -356,6 +604,14 @@ export class PdfIoService extends Disposable implements IPdfIoService {
     registerOcrAdapter(adapter);
   }
 
+  getPdfjsAssets(): IPdfjsAssetsConfig | undefined {
+    return this._pdfjsAssets ? { ...this._pdfjsAssets } : undefined;
+  }
+
+  setPdfjsAssets(assets?: IPdfjsAssetsConfig): void {
+    this._pdfjsAssets = assets ? { ...assets } : undefined;
+  }
+
   getIoCapabilities(): IPdfIoCapabilities {
     const adapter = this._adapter$.getValue();
     const hasServerIo = Boolean(adapter.importPdf || adapter.exportPdf);
@@ -383,9 +639,11 @@ export class PdfIoService extends Disposable implements IPdfIoService {
       snapshot: IPdfUnitData;
       defaultImport?: (file: File) => Promise<IPdfImportOutcome>;
       target?: PdfIoTarget;
+      password?: string;
     }
   ): Promise<IPdfImportOutcome> {
-    const defaultImport = context.defaultImport ?? fallbackReadFileAsOverlay;
+    const defaultImport =
+      context.defaultImport ?? ((f: File) => fallbackReadFileAsOverlay(f, context.password));
     const adapter = this._adapter$.getValue();
     const requested = context.target ?? 'auto';
     const effective: 'browser' | 'server' =

@@ -1,5 +1,6 @@
 import {
   decodePDFRawStream,
+  degrees,
   PDFArray,
   PDFDict,
   PDFDocument,
@@ -822,10 +823,8 @@ async function tryExtractViaPdfjsFallback(
 
   if (!pdfjsLib && typeof window !== 'undefined' && typeof document !== 'undefined') {
     try {
-      const dynamicImport = new Function('specifier', 'return import(specifier)') as (
-        specifier: string
-      ) => Promise<any>;
-      pdfjsLib = await dynamicImport('pdfjs-dist');
+      // @ts-ignore Optional browser peer dependency resolved at runtime
+      pdfjsLib = await import('pdfjs-dist');
     } catch {
       pdfjsLib = null;
     }
@@ -837,6 +836,7 @@ async function tryExtractViaPdfjsFallback(
     const loadingTask = pdfjsLib.getDocument({
       data: pdfBytes.slice(),
       disableWorker: true,
+      isEvalSupported: false,
     });
     const pdfDoc = await loadingTask.promise;
     const out: Record<string, IPdfNativeTextSpan[]> = {};
@@ -1052,4 +1052,288 @@ export async function splitPdfBytes(
   }
 
   return outputs;
+}
+
+/**
+ * Parses a human-readable 1-based page range expression (e.g. `"1-3, 5, 8-"`, `"all"`, `"*"`)
+ * against `totalPages` and returns deduplicated 1-based page numbers in specified order.
+ */
+export function parsePdfPageRange(rangeExpr: string, totalPages: number): number[] {
+  if (totalPages <= 0) return [];
+  const trimmed = (rangeExpr ?? '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'all' || trimmed === '*') {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+
+  const out: number[] = [];
+  const seen = new Set<number>();
+  const addPage = (p: number) => {
+    if (p < 1 || p > totalPages) {
+      throw new Error(`[UniverPdfs] Page number ${p} is out of bounds (1..${totalPages}).`);
+    }
+    if (!seen.has(p)) {
+      seen.add(p);
+      out.push(p);
+    }
+  };
+
+  const parts = trimmed.split(',').map((s) => s.trim()).filter(Boolean);
+  for (const part of parts) {
+    const rangeMatch = /^(\d+)\s*-\s*(\d*)$/.exec(part);
+    if (rangeMatch) {
+      const start = parseInt(rangeMatch[1], 10);
+      const end = rangeMatch[2] ? parseInt(rangeMatch[2], 10) : totalPages;
+      if (start < 1 || end < start || end > totalPages) {
+        throw new Error(`[UniverPdfs] Invalid page range "${part}" for ${totalPages}-page document.`);
+      }
+      for (let p = start; p <= end; p++) {
+        addPage(p);
+      }
+      continue;
+    }
+    if (/^\d+$/.test(part)) {
+      addPage(parseInt(part, 10));
+      continue;
+    }
+    throw new Error(`[UniverPdfs] Invalid page range token "${part}".`);
+  }
+
+  return out;
+}
+
+function resolveOneBasedPages(pages: string | number[], totalPages: number): number[] {
+  if (typeof pages === 'string') {
+    return parsePdfPageRange(pages, totalPages);
+  }
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const raw of pages) {
+    const p = Math.floor(raw);
+    if (p < 1 || p > totalPages) {
+      throw new Error(`[UniverPdfs] Page number ${raw} is out of bounds (1..${totalPages}).`);
+    }
+    if (!seen.has(p)) {
+      seen.add(p);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+/**
+ * Removes 1-based pages (`"2, 4-5"` or `[2, 4, 5]`) from a PDF binary and returns the new PDF bytes.
+ */
+export async function removePdfPagesBytes(
+  pdfBytes: Uint8Array,
+  pagesToRemove: string | number[]
+): Promise<Uint8Array> {
+  const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const totalPages = srcDoc.getPageCount();
+  const removeSet = new Set(resolveOneBasedPages(pagesToRemove, totalPages));
+  const keepIndices: number[] = [];
+  for (let p = 1; p <= totalPages; p++) {
+    if (!removeSet.has(p)) {
+      keepIndices.push(p - 1);
+    }
+  }
+  if (keepIndices.length === 0) {
+    throw new Error('[UniverPdfs] Cannot remove all pages from a PDF document.');
+  }
+  const outDoc = await PDFDocument.create();
+  const copied = await outDoc.copyPages(srcDoc, keepIndices);
+  for (const page of copied) {
+    outDoc.addPage(page);
+  }
+  return await outDoc.save();
+}
+
+/**
+ * Inserts pages from `insertPdfBytes` into `basePdfBytes` at 0-based `atPageIndex` (defaults to appending at the end).
+ */
+export async function insertPdfPagesBytes(
+  basePdfBytes: Uint8Array,
+  insertPdfBytes: Uint8Array,
+  atPageIndex?: number,
+  sourcePages?: string | number[]
+): Promise<Uint8Array> {
+  const baseDoc = await PDFDocument.load(basePdfBytes, { ignoreEncryption: true });
+  const insertDoc = await PDFDocument.load(insertPdfBytes, { ignoreEncryption: true });
+  const baseCount = baseDoc.getPageCount();
+  const insertTotal = insertDoc.getPageCount();
+  const targetIdx =
+    atPageIndex === undefined ? baseCount : Math.max(0, Math.min(baseCount, Math.floor(atPageIndex)));
+
+  const srcOneBased = sourcePages
+    ? resolveOneBasedPages(sourcePages, insertTotal)
+    : Array.from({ length: insertTotal }, (_, i) => i + 1);
+
+  const outDoc = await PDFDocument.create();
+  const beforeIndices = Array.from({ length: targetIdx }, (_, i) => i);
+  const afterIndices = Array.from({ length: baseCount - targetIdx }, (_, i) => targetIdx + i);
+
+  if (beforeIndices.length > 0) {
+    for (const pg of await outDoc.copyPages(baseDoc, beforeIndices)) {
+      outDoc.addPage(pg);
+    }
+  }
+  if (srcOneBased.length > 0) {
+    for (const pg of await outDoc.copyPages(insertDoc, srcOneBased.map((p) => p - 1))) {
+      outDoc.addPage(pg);
+    }
+  }
+  if (afterIndices.length > 0) {
+    for (const pg of await outDoc.copyPages(baseDoc, afterIndices)) {
+      outDoc.addPage(pg);
+    }
+  }
+  return await outDoc.save();
+}
+
+/**
+ * Rotates specified 1-based pages (or all pages when omitted) in a PDF binary by `angleDeg` (`90 | 180 | 270 | -90 | 0`).
+ * By default adds `angleDeg` to existing page rotation (`relative !== false`), or sets absolute rotation when `relative: false`.
+ */
+export async function rotatePdfPagesBytes(
+  pdfBytes: Uint8Array,
+  angleDeg: 0 | 90 | 180 | 270 | -90,
+  pages?: string | number[],
+  options?: { relative?: boolean }
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const totalPages = doc.getPageCount();
+  const targets = pages
+    ? resolveOneBasedPages(pages, totalPages)
+    : Array.from({ length: totalPages }, (_, i) => i + 1);
+  const isRelative = options?.relative !== false;
+
+  for (const pNum of targets) {
+    const page = doc.getPage(pNum - 1);
+    const curAngle = page.getRotation().angle || 0;
+    const nextAngle = isRelative
+      ? (((curAngle + angleDeg) % 360) + 360) % 360
+      : (((angleDeg % 360) + 360) % 360);
+    page.setRotation(degrees(nextAngle));
+  }
+  return await doc.save();
+}
+
+/**
+ * Moves a single 1-based page from `fromPage` to `toPage` in a PDF binary.
+ */
+export async function movePdfPageBytes(
+  pdfBytes: Uint8Array,
+  fromPage: number,
+  toPage: number
+): Promise<Uint8Array> {
+  const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const totalPages = srcDoc.getPageCount();
+  const fromIdx = Math.floor(fromPage) - 1;
+  const toIdx = Math.floor(toPage) - 1;
+  if (fromIdx < 0 || fromIdx >= totalPages || toIdx < 0 || toIdx >= totalPages) {
+    throw new Error(
+      `[UniverPdfs] movePdfPageBytes indices (${fromPage} -> ${toPage}) out of bounds (1..${totalPages}).`
+    );
+  }
+  if (fromIdx === toIdx) {
+    return await srcDoc.save();
+  }
+
+  const order = Array.from({ length: totalPages }, (_, i) => i);
+  const [moved] = order.splice(fromIdx, 1);
+  order.splice(toIdx, 0, moved);
+
+  const outDoc = await PDFDocument.create();
+  for (const pg of await outDoc.copyPages(srcDoc, order)) {
+    outDoc.addPage(pg);
+  }
+  return await outDoc.save();
+}
+
+export type IPdfOrganizePageSpec =
+  | number
+  | {
+      /** 1-based page number from source PDF */
+      pageNumber: number;
+      /** Absolute clockwise rotation override (`0 | 90 | 180 | 270`) */
+      rotation?: 0 | 90 | 180 | 270;
+      /** Relative clockwise rotation delta (`90 | 180 | 270 | -90`) */
+      addRotation?: number;
+    };
+
+export type IPdfOrganizeAction =
+  | { type: 'remove'; pages: string | number[] }
+  | { type: 'rotate'; angle: 0 | 90 | 180 | 270 | -90; pages?: string | number[]; relative?: boolean }
+  | { type: 'move'; fromPage: number; toPage: number }
+  | { type: 'duplicate'; pageNumber: number; insertAfter?: boolean };
+
+/**
+ * Reorganizes a PDF binary in a single atomic pass (reordering, duplicating, deleting, and rotating pages)
+ * via either a declarative 1-based page plan (`[3, 1, { pageNumber: 2, rotation: 90 }]`) or sequential actions.
+ */
+export async function organizePdfBytes(
+  pdfBytes: Uint8Array,
+  planOrOptions:
+    | IPdfOrganizePageSpec[]
+    | { pages?: IPdfOrganizePageSpec[]; actions?: IPdfOrganizeAction[] }
+): Promise<Uint8Array> {
+  if (!Array.isArray(planOrOptions) && planOrOptions.actions?.length) {
+    let working = pdfBytes;
+    for (const act of planOrOptions.actions) {
+      if (act.type === 'remove') {
+        working = await removePdfPagesBytes(working, act.pages);
+      } else if (act.type === 'rotate') {
+        working = await rotatePdfPagesBytes(working, act.angle, act.pages, { relative: act.relative });
+      } else if (act.type === 'move') {
+        working = await movePdfPageBytes(working, act.fromPage, act.toPage);
+      } else if (act.type === 'duplicate') {
+        const doc = await PDFDocument.load(working, { ignoreEncryption: true });
+        const total = doc.getPageCount();
+        const p = Math.floor(act.pageNumber);
+        if (p < 1 || p > total) {
+          throw new Error(`[UniverPdfs] Cannot duplicate page ${act.pageNumber} (1..${total}).`);
+        }
+        const plan: number[] = [];
+        for (let i = 1; i <= total; i++) {
+          if (i === p && act.insertAfter === false) plan.push(p);
+          plan.push(i);
+          if (i === p && act.insertAfter !== false) plan.push(p);
+        }
+        working = await organizePdfBytes(working, plan);
+      }
+    }
+    if (!planOrOptions.pages) {
+      return working;
+    }
+    return organizePdfBytes(working, planOrOptions.pages);
+  }
+
+  const pageSpecs = Array.isArray(planOrOptions) ? planOrOptions : (planOrOptions.pages ?? []);
+  if (pageSpecs.length === 0) {
+    throw new Error('[UniverPdfs] organizePdfBytes requires at least one output page specification.');
+  }
+
+  const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const totalPages = srcDoc.getPageCount();
+  const outDoc = await PDFDocument.create();
+
+  for (const spec of pageSpecs) {
+    const pNum = typeof spec === 'number' ? Math.floor(spec) : Math.floor(spec.pageNumber);
+    if (pNum < 1 || pNum > totalPages) {
+      throw new Error(`[UniverPdfs] organizePdfBytes pageNumber ${pNum} out of bounds (1..${totalPages}).`);
+    }
+    const [copiedPage] = await outDoc.copyPages(srcDoc, [pNum - 1]);
+    if (typeof spec === 'object') {
+      if (spec.rotation !== undefined) {
+        const absAngle = (((spec.rotation % 360) + 360) % 360);
+        copiedPage.setRotation(degrees(absAngle));
+      } else if (spec.addRotation !== undefined) {
+        const curAngle = copiedPage.getRotation().angle || 0;
+        const nextAngle = (((curAngle + spec.addRotation) % 360) + 360) % 360;
+        copiedPage.setRotation(degrees(nextAngle));
+      }
+    }
+    outDoc.addPage(copiedPage);
+  }
+
+  return await outDoc.save();
 }

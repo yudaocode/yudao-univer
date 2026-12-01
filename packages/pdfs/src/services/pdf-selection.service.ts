@@ -175,13 +175,18 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
 
   override dispose(): void {
     super.dispose();
+    this._versionsChange$.complete();
     this._state$.complete();
     this._zoom$.complete();
     this._displayUnit$.complete();
     this._showRuler$.complete();
     this._showGrid$.complete();
     this._showCalibrationGrid$.complete();
+    this._showMargins$.complete();
     this._snapEnabled$.complete();
+    this._interactionMode$.complete();
+    this._inkColor$.complete();
+    this._viewportRatio$.complete();
     this._previewOpen$.complete();
     this._clipboard$.complete();
   }

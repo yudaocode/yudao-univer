@@ -1,18 +1,8 @@
 import { CommandType, type IAccessor, type IMutation, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
-import type { PdfUnitModel } from '../../models/pdf-unit-model';
+import type { IPdfUnitPropsPatch, PdfUnitModel } from '../../models/pdf-unit-model';
 import type {
-  IPdfAttachment,
-  IPdfDocument,
-  IPdfLayer,
   IPdfPage,
   IPdfPageElement,
-  IPdfPageSize,
-  IPdfResourceBinding,
-  IPdfSecurityPermissions,
-  IPdfSignatureEnvelope,
-  IPdfSourceDocumentRef,
-  IPdfUnitData,
-  IPdfUnitMetadata,
 } from '../../types/pdf-data';
 
 function getPdfUnit(accessor: IAccessor, unitId?: string): PdfUnitModel | null {
@@ -162,31 +152,20 @@ export const UpdatePdfPageMutation: IMutation<IUpdatePdfPageMutationParams> = {
 
 export interface IUpdatePdfUnitPropsMutationParams {
   unitId: string;
-  patch: {
-    name?: string;
-    pageSize?: IPdfPageSize;
-    sourceDocumentRef?: IPdfSourceDocumentRef | null;
-    resourceBindings?: Record<string, IPdfResourceBinding>;
-    metadata?: IPdfUnitMetadata;
-    replaceMetadata?: boolean;
-    document?: IPdfDocument;
-    editState?: IPdfUnitData['editState'];
-    layers?: IPdfLayer[] | null;
-    attachments?: IPdfAttachment[] | null;
-    securityPermissions?: IPdfSecurityPermissions | null;
-    signatureEnvelope?: IPdfSignatureEnvelope | null;
-    pdfACompliant?: boolean | null;
-    accessibilityTagged?: boolean | null;
-  };
+  patch?: IPdfUnitPropsPatch;
+  /** Legacy fallback alias when `patch` is omitted */
+  props?: IPdfUnitPropsPatch;
 }
 
 export const UpdatePdfUnitPropsMutation: IMutation<IUpdatePdfUnitPropsMutationParams> = {
   id: 'pdfs.mutation.update-unit-props',
   type: CommandType.MUTATION,
   handler: (accessor, params) => {
+    if (!params || typeof params !== 'object') return false;
+    const patch = params.patch ?? (params as { props?: IPdfUnitPropsPatch }).props;
+    if (!patch || typeof patch !== 'object') return false;
     const unit = getPdfUnit(accessor, params.unitId);
     if (!unit) return false;
-    unit.__updateUnitProps(params.patch);
-    return true;
+    return unit.__updateUnitProps(patch);
   },
 };

@@ -65,6 +65,7 @@ export function createDefaultPdfUnitData(partial?: Partial<IPdfUnitData>): IPdfU
     document: {
       pageSize,
       ...(partial?.document?.margins ? { margins: [...partial.document.margins] } : {}),
+      ...(partial?.document?.metadata ? { metadata: Tools.deepClone(partial.document.metadata) } : {}),
       pages,
       pageOrder,
     },
@@ -93,6 +94,24 @@ export function createDefaultPdfUnitData(partial?: Partial<IPdfUnitData>): IPdfU
     resourceBindings: partial?.resourceBindings ? Tools.deepClone(partial.resourceBindings) : {},
     metadata: partial?.metadata ? Tools.deepClone(partial.metadata) : {},
   };
+}
+
+export interface IPdfUnitPropsPatch {
+  name?: string;
+  pageSize?: IPdfPageSize;
+  sourceDocumentRef?: IPdfSourceDocumentRef | null;
+  resourceBindings?: Record<string, IPdfResourceBinding>;
+  replaceResourceBindings?: boolean;
+  metadata?: IPdfUnitMetadata;
+  replaceMetadata?: boolean;
+  document?: IPdfDocument;
+  editState?: IPdfUnitData['editState'];
+  layers?: IPdfLayer[] | null;
+  attachments?: IPdfAttachment[] | null;
+  securityPermissions?: IPdfSecurityPermissions | null;
+  signatureEnvelope?: IPdfSignatureEnvelope | null;
+  pdfACompliant?: boolean | null;
+  accessibilityTagged?: boolean | null;
 }
 
 export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNIVER_PDF> {
@@ -192,6 +211,15 @@ export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNI
 
   getElement(pageId: string, elementId: string): IPdfPageElement | undefined {
     return this._snapshot.editState.elementsByPage[pageId]?.[elementId];
+  }
+
+  getElementsByPage(pageId: string): Record<string, IPdfPageElement> {
+    return this._snapshot.editState.elementsByPage[pageId] ?? {};
+  }
+
+  getElementOrderByPage(pageId: string): string[] {
+    const map = this._snapshot.editState.elementsByPage[pageId] ?? {};
+    return [...(this._snapshot.editState.elementOrderByPage[pageId] ?? Object.keys(map))];
   }
 
   getLayers(): IPdfLayer[] {
@@ -296,22 +324,8 @@ export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNI
     this._notifyChange();
   }
 
-  __updateUnitProps(patch: {
-    name?: string;
-    pageSize?: IPdfPageSize;
-    sourceDocumentRef?: IPdfSourceDocumentRef | null;
-    resourceBindings?: Record<string, IPdfResourceBinding>;
-    metadata?: IPdfUnitMetadata;
-    replaceMetadata?: boolean;
-    document?: IPdfDocument;
-    editState?: IPdfUnitData['editState'];
-    layers?: IPdfLayer[] | null;
-    attachments?: IPdfAttachment[] | null;
-    securityPermissions?: IPdfSecurityPermissions | null;
-    signatureEnvelope?: IPdfSignatureEnvelope | null;
-    pdfACompliant?: boolean | null;
-    accessibilityTagged?: boolean | null;
-  }): void {
+  __updateUnitProps(patch: IPdfUnitPropsPatch | undefined | null): boolean {
+    if (!patch || typeof patch !== 'object') return false;
     if (patch.name !== undefined) {
       this._snapshot.name = patch.name;
       this._name$.next(patch.name);
@@ -324,11 +338,15 @@ export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNI
         ? Tools.deepClone(patch.sourceDocumentRef)
         : undefined;
     }
-    if (patch.resourceBindings) {
-      this._snapshot.resourceBindings = {
-        ...(this._snapshot.resourceBindings ?? {}),
-        ...Tools.deepClone(patch.resourceBindings),
-      };
+    if (patch.resourceBindings !== undefined) {
+      if (patch.replaceResourceBindings) {
+        this._snapshot.resourceBindings = Tools.deepClone(patch.resourceBindings);
+      } else {
+        this._snapshot.resourceBindings = {
+          ...(this._snapshot.resourceBindings ?? {}),
+          ...Tools.deepClone(patch.resourceBindings),
+        };
+      }
     }
     if (patch.metadata !== undefined) {
       if (patch.replaceMetadata) {
@@ -379,6 +397,7 @@ export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNI
     }
     this.incrementRev();
     this._notifyChange();
+    return true;
   }
 
   private _notifyChange(): void {

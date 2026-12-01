@@ -101,11 +101,34 @@ import {
   toPdfmeTemplate,
   UpdatePdfElementsCommand,
   UpdatePdfLayerCommand,
+  UpdatePdfUnitPropsCommand,
   validatePdfFormFields,
+  validatePdfTemplateSchema,
   validatePdfTemplateVariables,
   verifyPdfAuditSeal,
   verifyPdfUnitSignature,
+  collectPdfInputContractHints,
+  detectCJKInPdfTemplate,
+  diagnosePdfFonts,
+  importPdfSource,
+  mergePdfBytes,
+  type IDiagnosePdfFontsOptions,
+  type IPdfFieldContractHint,
+  type IPdfFontDiagnosisReport,
+  type IPdfTemplateSchemaValidationResult,
+  type ITemplateCjkReport,
+  type IValidatePdfTemplateSchemaOptions,
 } from '@yudao/univer-pdfs';
+import { FPdfPage } from './f-pdf-page';
+
+export interface IFPdfHealthDiagnosisReport {
+  healthy: boolean;
+  schema: IPdfTemplateSchemaValidationResult;
+  fonts: IPdfFontDiagnosisReport;
+  variables: IPdfVariableValidationResult;
+  cjk: ITemplateCjkReport;
+  contractHints: IPdfFieldContractHint[];
+}
 
 function bytesToBase64Safe(bytes: Uint8Array): string {
   if (typeof Buffer !== 'undefined') {
@@ -145,12 +168,19 @@ export class FPdf {
     return this._pdfModel.getUnitId();
   }
 
+  getModel(): PdfUnitModel {
+    return this._pdfModel;
+  }
+
   getName(): string {
     return this._pdfModel.getName();
   }
 
   setName(name: string): void {
-    this._pdfModel.setName(name);
+    this._commandService.syncExecuteCommand(UpdatePdfUnitPropsCommand.id, {
+      unitId: this.getId(),
+      patch: { name },
+    });
   }
 
   /**
@@ -158,6 +188,220 @@ export class FPdf {
    */
   getDocument(): IPdfDocument {
     return this._pdfModel.getDocument();
+  }
+
+  /**
+   * Returns object-oriented `FPdfPage` facades for every page in `pageOrder`.
+   */
+  getPages(): FPdfPage[] {
+    return this._pdfModel
+      .getPageOrder()
+      .map((pageId) => new FPdfPage(this._pdfModel, this._commandService, pageId));
+  }
+
+  /**
+   * Returns the `FPdfPage` facade matching `pageId`, or `null` if not found.
+   */
+  getPageById(pageId: string): FPdfPage | null {
+    if (!this._pdfModel.getPage(pageId)) return null;
+    return new FPdfPage(this._pdfModel, this._commandService, pageId);
+  }
+
+  /**
+   * Returns the `FPdfPage` facade at 0-based `index`, or `null` if out of range.
+   */
+  getPageByIndex(index: number): FPdfPage | null {
+    const order = this._pdfModel.getPageOrder();
+    if (index < 0 || index >= order.length) return null;
+    return new FPdfPage(this._pdfModel, this._commandService, order[index]);
+  }
+
+  /**
+   * Inserts a new page at 0-based `index` (or at the end when omitted) via `ICommandService`
+   * and returns its `FPdfPage` facade.
+   */
+  insertPage(index?: number, page?: Partial<IPdfPage>): FPdfPage {
+    let createdPageId = '';
+    this._commandService.syncExecuteCommand(AddPdfPageCommand.id, {
+      unitId: this.getId(),
+      index,
+      page,
+      onCreated: (pid: string) => {
+        createdPageId = pid;
+      },
+    });
+    if (!createdPageId) {
+      const order = this._pdfModel.getPageOrder();
+      createdPageId = order[order.length - 1];
+    }
+    return new FPdfPage(this._pdfModel, this._commandService, createdPageId);
+  }
+
+  /**
+   * Appends pages from another PDF binary (`Uint8Array`, `ArrayBuffer`, `Blob`, Base64/Data URI)
+   * or another `IPdfUnitData` snapshot onto the end of this document (Undo/Redo-safe),
+   * returning the newly appended `FPdfPage[]` instances.
+   */
+  async appendPdf(
+    source: Uint8Array | ArrayBuffer | Blob | string | IPdfUnitData,
+    options?: { password?: string }
+  ): Promise<FPdfPage[]> {
+    const currentSnap = this.save();
+
+    // Case A: Appending another `IPdfUnitData` snapshot
+    if (
+      source &&
+      typeof source === 'object' &&
+      !(source instanceof Uint8Array) &&
+      !(source instanceof ArrayBuffer) &&
+      !(typeof Blob !== 'undefined' && source instanceof Blob) &&
+      'document' in source &&
+      'editState' in source
+    ) {
+      const srcSnap = source as IPdfUnitData;
+      const next = Tools.deepClone(currentSnap);
+      const appendedIds: string[] = [];
+
+      let sourceOffset = 0;
+      if (srcSnap.sourceDocumentRef?.dataUri) {
+        if (next.sourceDocumentRef?.dataUri) {
+          const curBase = base64OrDataUriToBytesSafe(next.sourceDocumentRef.dataUri).bytes;
+          const addBase = base64OrDataUriToBytesSafe(srcSnap.sourceDocumentRef.dataUri).bytes;
+          const curDoc = await PDFDocument.load(curBase, { ignoreEncryption: true });
+          sourceOffset = curDoc.getPageCount();
+          const merged = await mergePdfBytes([curBase, addBase]);
+          next.sourceDocumentRef = {
+            ...next.sourceDocumentRef,
+            dataUri: `data:application/pdf;base64,${bytesToBase64Safe(merged)}`,
+          };
+        } else {
+          next.sourceDocumentRef = Tools.deepClone(srcSnap.sourceDocumentRef);
+        }
+      }
+
+      for (const srcPageId of srcSnap.document.pageOrder) {
+        const srcMeta = srcSnap.document.pages[srcPageId];
+        if (!srcMeta) continue;
+        const newPageId = `page-${generateRandomId(6)}`;
+        appendedIds.push(newPageId);
+        next.document.pages[newPageId] = {
+          ...Tools.deepClone(srcMeta),
+          id: newPageId,
+          ...(srcMeta.sourcePageNumber
+            ? { sourcePageNumber: srcMeta.sourcePageNumber + sourceOffset }
+            : {}),
+        };
+        next.document.pageOrder.push(newPageId);
+
+        const srcMap = srcSnap.editState.elementsByPage[srcPageId] ?? {};
+        const srcOrder = srcSnap.editState.elementOrderByPage[srcPageId] ?? Object.keys(srcMap);
+        const clonedMap: Record<string, IPdfPageElement> = {};
+        const clonedOrder: string[] = [];
+        for (const eid of srcOrder) {
+          const el = srcMap[eid];
+          if (!el) continue;
+          const newElId = `el-${generateRandomId(6)}`;
+          clonedMap[newElId] = { ...Tools.deepClone(el), id: newElId };
+          clonedOrder.push(newElId);
+        }
+        next.editState.elementsByPage[newPageId] = clonedMap;
+        next.editState.elementOrderByPage[newPageId] = clonedOrder;
+      }
+
+      this.loadSnapshot(next);
+      return appendedIds.map((pid) => new FPdfPage(this._pdfModel, this._commandService, pid));
+    }
+
+    // Case B: Appending a raw PDF binary / Data URI / Blob
+    const imported = await importPdfSource(
+      source as Uint8Array | ArrayBuffer | Blob | string,
+      { password: options?.password }
+    );
+    const next = Tools.deepClone(currentSnap);
+    let basePageOffset = 0;
+
+    if (next.sourceDocumentRef?.dataUri) {
+      const existingBytes = base64OrDataUriToBytesSafe(next.sourceDocumentRef.dataUri).bytes;
+      const existingDoc = await PDFDocument.load(existingBytes, { ignoreEncryption: true });
+      basePageOffset = existingDoc.getPageCount();
+      const mergedBytes = await mergePdfBytes([existingBytes, imported.bytes]);
+      next.sourceDocumentRef = {
+        ...next.sourceDocumentRef,
+        dataUri: `data:application/pdf;base64,${bytesToBase64Safe(mergedBytes)}`,
+      };
+    } else {
+      // Materialize existing blank pages into a base PDF first so sourcePageNumber indices stay exact
+      const curRendered = await exportPdfBytes(currentSnap);
+      const curDoc = await PDFDocument.load(curRendered, { ignoreEncryption: true });
+      basePageOffset = curDoc.getPageCount();
+      const mergedBytes = await mergePdfBytes([curRendered, imported.bytes]);
+      next.sourceDocumentRef = {
+        ...imported.sourceDocumentRef,
+        dataUri: `data:application/pdf;base64,${bytesToBase64Safe(mergedBytes)}`,
+      };
+    }
+
+    const appendedPageIds = imported.pageSizes.map(() => `page-${generateRandomId(6)}`);
+    const extractedNative = await extractNativeTextSpansFromPdfBytes(imported.bytes, appendedPageIds);
+    next.editState.nativeTextSpansByPage = {
+      ...(next.editState.nativeTextSpansByPage ?? {}),
+      ...extractedNative,
+    };
+    next.metadata = {
+      ...(next.metadata ?? {}),
+      nativeTextSpansByPage: {
+        ...(next.metadata?.nativeTextSpansByPage ?? {}),
+        ...extractedNative,
+      },
+    };
+
+    imported.pageSizes.forEach((sz, idx) => {
+      const pid = appendedPageIds[idx];
+      next.document.pages[pid] = {
+        id: pid,
+        title: `Page ${next.document.pageOrder.length + 1}`,
+        backgroundColor: '#ffffff',
+        sourcePageNumber: basePageOffset + idx + 1,
+        pageSize: { ...sz },
+      };
+      next.document.pageOrder.push(pid);
+      next.editState.elementsByPage[pid] = {};
+      next.editState.elementOrderByPage[pid] = [];
+    });
+
+    this.loadSnapshot(next);
+    return appendedPageIds.map((pid) => new FPdfPage(this._pdfModel, this._commandService, pid));
+  }
+
+  /**
+   * Validates this document's template schema structure, field names, element types, and page bounds.
+   */
+  validateTemplate(
+    options?: IValidatePdfTemplateSchemaOptions
+  ): IPdfTemplateSchemaValidationResult {
+    return validatePdfTemplateSchema(this.save(), options);
+  }
+
+  /**
+   * Runs a full template doctor health check (schema validation, font & CJK coverage, required variables, and input contracts).
+   */
+  diagnoseHealth(
+    options?: IDiagnosePdfFontsOptions & { strict?: boolean }
+  ): IFPdfHealthDiagnosisReport {
+    const snap = this.save();
+    const schema = validatePdfTemplateSchema(snap, { strict: options?.strict });
+    const fonts = diagnosePdfFonts(snap, options);
+    const variables = validatePdfTemplateVariables(snap);
+    const cjk = detectCJKInPdfTemplate(snap);
+    const contractHints = collectPdfInputContractHints(snap);
+    return {
+      healthy: schema.valid && fonts.healthy && variables.valid,
+      schema,
+      fonts,
+      variables,
+      cjk,
+      contractHints,
+    };
   }
 
   /**

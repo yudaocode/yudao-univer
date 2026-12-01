@@ -9,7 +9,7 @@ import {
   Tools,
   UniverInstanceType,
 } from '@univerjs/core';
-import type { PdfUnitModel } from '../../models/pdf-unit-model';
+import type { IPdfUnitPropsPatch, PdfUnitModel } from '../../models/pdf-unit-model';
 import { IPdfSelectionService } from '../../services/pdf-selection.service';
 import {
   type IPdfAttachment,
@@ -73,6 +73,9 @@ export function createDefaultElement(type: PdfElementType, partial?: Partial<IPd
     ...(partial?.decimals !== undefined ? { decimals: partial.decimals } : {}),
     ...(partial?.linkUrl !== undefined ? { linkUrl: partial.linkUrl } : {}),
     ...(partial?.linkPageIndex !== undefined ? { linkPageIndex: partial.linkPageIndex } : {}),
+    ...(partial?.flipX !== undefined ? { flipX: partial.flipX } : {}),
+    ...(partial?.flipY !== undefined ? { flipY: partial.flipY } : {}),
+    ...(partial?.colorType !== undefined ? { colorType: partial.colorType } : {}),
     ...(partial?.metadata !== undefined ? { metadata: partial.metadata } : {}),
   };
   const built = createDefaultElementByType(type, partial);
@@ -87,6 +90,8 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
     width: partial?.transform?.width ?? 180,
     height: partial?.transform?.height ?? 32,
     angle: partial?.transform?.angle ?? 0,
+    ...(partial?.transform?.flipX !== undefined ? { flipX: partial.transform.flipX } : {}),
+    ...(partial?.transform?.flipY !== undefined ? { flipY: partial.transform.flipY } : {}),
   };
 
   switch (type) {
@@ -99,6 +104,8 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         bindingField: partial?.bindingField,
         fieldKey: partial?.fieldKey,
         required: partial?.required,
+        ...((partial as any)?.textFormat ? { textFormat: (partial as any).textFormat } : {}),
+        ...((partial as any)?.anchor ? { anchor: (partial as any).anchor } : {}),
         ...((partial as any)?.overflow ? { overflow: (partial as any).overflow } : {}),
         autoFitFontSize: (partial as any)?.autoFitFontSize,
         minFontSize: (partial as any)?.minFontSize,
@@ -127,6 +134,7 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         name: partial?.name ?? 'Image',
         src: (partial as any)?.src ?? '',
         fit: (partial as any)?.fit ?? 'contain',
+        ...((partial as any)?.objectPosition ? { objectPosition: (partial as any).objectPosition } : {}),
         ...((partial as any)?.crop ? { crop: normalizeImageCrop((partial as any).crop) } : {}),
         bindingField: partial?.bindingField,
         transform: {
@@ -140,7 +148,7 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         id,
         type: PdfElementType.TABLE,
         name: partial?.name ?? 'Table',
-        bindingField: partial?.bindingField ?? 'items',
+        bindingField: partial?.bindingField !== undefined ? partial.bindingField : 'items',
         transform: {
           ...baseTransform,
           width: partial?.transform?.width ?? 450,
@@ -153,6 +161,9 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         stripedColor: (partial as any)?.stripedColor ?? '#f8fafc',
         ...((partial as any)?.zebraStripeColor !== undefined
           ? { zebraStripeColor: (partial as any).zebraStripeColor }
+          : {}),
+        ...((partial as any)?.avoidOrphanHeader !== undefined
+          ? { avoidOrphanHeader: (partial as any).avoidOrphanHeader }
           : {}),
         ...((partial as any)?.showPageSubtotal !== undefined
           ? { showPageSubtotal: (partial as any).showPageSubtotal }
@@ -227,6 +238,8 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         type: PdfElementType.LIST,
         name: partial?.name ?? 'List',
         listType: (partial as any)?.listType ?? 'bullet',
+        ...((partial as any)?.presetId ? { presetId: (partial as any).presetId } : {}),
+        ...((partial as any)?.overflow ? { overflow: (partial as any).overflow } : {}),
         items: (partial as any)?.items ?? [
           '请在收货后 3 个工作日内完成清点核验',
           '如有破损请保留原包装并联系专属客服',
@@ -938,7 +951,13 @@ export const ReorderPdfLayerCommand: ICommand<{ mode: PdfLayerOrderMode; element
   },
 };
 
-export const AddPdfPageCommand: ICommand<{ unitId?: string; afterPageId?: string; page?: Partial<IPdfPage> }> = {
+export const AddPdfPageCommand: ICommand<{
+  unitId?: string;
+  afterPageId?: string;
+  index?: number;
+  page?: Partial<IPdfPage>;
+  onCreated?: (created: IPdfPage) => void;
+}> = {
   id: 'pdfs.command.add-page',
   type: CommandType.COMMAND,
   handler: (accessor, params) => {
@@ -946,7 +965,12 @@ export const AddPdfPageCommand: ICommand<{ unitId?: string; afterPageId?: string
     if (!ctx) return false;
     const order = ctx.unit.getPageOrder();
     const afterIdx = order.indexOf(ctx.pageId);
-    const insertIndex = afterIdx >= 0 ? afterIdx + 1 : order.length;
+    const insertIndex =
+      typeof params?.index === 'number'
+        ? Math.max(0, Math.min(order.length, Math.floor(params.index)))
+        : afterIdx >= 0
+          ? afterIdx + 1
+          : order.length;
 
     const newPage: IPdfPage = {
       id: params?.page?.id || `page-${generateRandomId(6)}`,
@@ -971,6 +995,7 @@ export const AddPdfPageCommand: ICommand<{ unitId?: string; afterPageId?: string
         redoMutations: [{ id: AddPdfPageMutation.id, params: redoParams }],
       });
       ctx.selectionService.setActivePage(newPage.id);
+      params?.onCreated?.(Tools.deepClone(newPage));
     }
     return Boolean(result);
   },
@@ -2149,6 +2174,138 @@ export const SetPdfAttachmentsCommand: ICommand<ISetPdfAttachmentsCommandParams>
         unitID: ctx.unitId,
         undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
         redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+export interface IUpdatePdfPagePropsCommandParams {
+  unitId?: string;
+  pageId?: string;
+  patch: Partial<Omit<IPdfPage, 'id'>>;
+}
+
+export const UpdatePdfPagePropsCommand: ICommand<IUpdatePdfPagePropsCommandParams> = {
+  id: 'pdfs.command.update-page-props',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.patch || typeof params.patch !== 'object') return false;
+    const ctx = resolveContext(accessor, params.unitId, params.pageId);
+    if (!ctx) return false;
+    const targetPageId = params.pageId ?? ctx.pageId;
+    const prevPage = ctx.unit.getPage(targetPageId);
+    if (!prevPage) return false;
+
+    const beforePage = Tools.deepClone(prevPage);
+    const afterPage: IPdfPage = {
+      ...Tools.deepClone(prevPage),
+      ...Tools.deepClone(params.patch),
+      id: targetPageId,
+    };
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoParams = { unitId: ctx.unitId, pageId: targetPageId, page: afterPage };
+    const undoParams = { unitId: ctx.unitId, pageId: targetPageId, page: beforePage };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfPageMutation.id, redoParams);
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfPageMutation.id, params: undoParams }],
+        redoMutations: [{ id: UpdatePdfPageMutation.id, params: redoParams }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+export interface IUpdatePdfUnitPropsCommandParams {
+  unitId?: string;
+  patch?: IPdfUnitPropsPatch;
+  /** Legacy fallback alias when `patch` is omitted */
+  props?: IPdfUnitPropsPatch;
+}
+
+export const UpdatePdfUnitPropsCommand: ICommand<IUpdatePdfUnitPropsCommandParams> = {
+  id: 'pdfs.command.update-unit-props',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params || typeof params !== 'object') return false;
+    const rawPatch = params.patch ?? (params as { props?: IPdfUnitPropsPatch }).props;
+    if (!rawPatch || typeof rawPatch !== 'object') return false;
+
+    const instanceService = accessor.get(IUniverInstanceService);
+    const unit = params.unitId
+      ? instanceService.getUnit<PdfUnitModel>(params.unitId, UniverInstanceType.UNIVER_PDF)
+      : instanceService.getCurrentUnitOfType<PdfUnitModel>(UniverInstanceType.UNIVER_PDF);
+    if (!unit) return false;
+
+    const unitId = unit.getUnitId();
+    const prevSnap = unit.save();
+    const redoPatch = Tools.deepClone(rawPatch);
+    const undoPatch: IPdfUnitPropsPatch = {};
+
+    if (rawPatch.name !== undefined) {
+      undoPatch.name = prevSnap.name;
+    }
+    if (rawPatch.pageSize !== undefined) {
+      undoPatch.pageSize = Tools.deepClone(prevSnap.document.pageSize);
+    }
+    if (rawPatch.sourceDocumentRef !== undefined) {
+      undoPatch.sourceDocumentRef = prevSnap.sourceDocumentRef
+        ? Tools.deepClone(prevSnap.sourceDocumentRef)
+        : null;
+    }
+    if (rawPatch.resourceBindings !== undefined) {
+      undoPatch.resourceBindings = Tools.deepClone(prevSnap.resourceBindings ?? {});
+      undoPatch.replaceResourceBindings = true;
+    }
+    if (rawPatch.metadata !== undefined) {
+      undoPatch.metadata = Tools.deepClone(prevSnap.metadata ?? {});
+      undoPatch.replaceMetadata = true;
+    }
+    if (rawPatch.document !== undefined) {
+      undoPatch.document = Tools.deepClone(prevSnap.document);
+    }
+    if (rawPatch.editState !== undefined) {
+      undoPatch.editState = Tools.deepClone(prevSnap.editState);
+    }
+    if (rawPatch.layers !== undefined) {
+      undoPatch.layers = prevSnap.layers ? Tools.deepClone(prevSnap.layers) : null;
+    }
+    if (rawPatch.attachments !== undefined) {
+      undoPatch.attachments = prevSnap.attachments ? Tools.deepClone(prevSnap.attachments) : null;
+    }
+    if (rawPatch.securityPermissions !== undefined) {
+      undoPatch.securityPermissions = prevSnap.securityPermissions
+        ? Tools.deepClone(prevSnap.securityPermissions)
+        : null;
+    }
+    if (rawPatch.signatureEnvelope !== undefined) {
+      undoPatch.signatureEnvelope = prevSnap.signatureEnvelope
+        ? Tools.deepClone(prevSnap.signatureEnvelope)
+        : null;
+    }
+    if (rawPatch.pdfACompliant !== undefined) {
+      undoPatch.pdfACompliant = prevSnap.pdfACompliant ?? null;
+    }
+    if (rawPatch.accessibilityTagged !== undefined) {
+      undoPatch.accessibilityTagged = prevSnap.accessibilityTagged ?? null;
+    }
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId,
+      patch: redoPatch,
+    });
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId, patch: redoPatch } }],
       });
     }
     return Boolean(result);
