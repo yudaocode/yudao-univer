@@ -105,6 +105,8 @@ export interface IDocSdtControlSpec {
   validatorMessage?: string;
   /** Multi-party co-signing allowed role IDs (e.g. `['partyA']` vs `['partyB']` vs `['lawyer']`) */
   editableRoles?: string[];
+  /** Repeating section item template text when `kind === 'repeatingSection'` (supports `${field}` and `#{#list.field}`) */
+  templateText?: string;
 }
 
 export type IDocSdtControlMeta = IDocSdtControlSpec;
@@ -203,6 +205,7 @@ export interface IDocTableSummary {
   rowCount: number;
   colCount: number;
   repeatHeaderRow: boolean;
+  headerRowCount?: number;
   rows: IDocTableRowSummary[];
 }
 
@@ -382,6 +385,163 @@ export interface IDocSnapshotDiffResult {
   removedLength: number;
 }
 
+// ============================================================================
+// v1.6.204 Deep Word Document & Typesetting Enhancement Types
+// ============================================================================
+
+export type DocCalloutPreset = 'info' | 'warning' | 'success' | 'danger' | 'neutral';
+
+export interface IDocCalloutBlock {
+  id: string;
+  preset: DocCalloutPreset;
+  title?: string;
+  text: string;
+  backgroundColor?: string;
+  borderColor?: string;
+  textColor?: string;
+  startIndex?: number;
+  endIndex?: number;
+}
+
+export type IDocInsertCalloutSpec = Omit<IDocCalloutBlock, 'id' | 'preset'> & {
+  id?: string;
+  preset?: DocCalloutPreset;
+};
+
+export interface IDocQuoteBlock {
+  id: string;
+  text: string;
+  citation?: string;
+  lineColor?: string;
+  textColor?: string;
+  startIndex?: number;
+  endIndex?: number;
+}
+
+export type IDocInsertQuoteSpec = Omit<IDocQuoteBlock, 'id'> & {
+  id?: string;
+};
+
+export interface IDocLatexFormulaSpec {
+  id: string;
+  latex: string;
+  displayMode?: boolean;
+  fontSize?: number;
+  color?: string;
+  widthPt?: number;
+  heightPt?: number;
+}
+
+export interface IDocInsertLatexFormulaSpec {
+  id?: string;
+  latex: string;
+  displayMode?: boolean;
+  fontSize?: number;
+  color?: string;
+}
+
+export interface IDocLatexRenderOptions {
+  displayMode?: boolean;
+  fontSize?: number;
+  color?: string;
+}
+
+export interface IDocLatexRenderResult {
+  svg: string;
+  dataUri: string;
+  widthPt: number;
+  heightPt: number;
+  plainSummary: string;
+}
+
+export type DocInlineFormulaFormat = 'number' | 'currency' | 'percent' | 'cnmoney';
+
+export interface IDocInlineFormula {
+  id: string;
+  formula: string;
+  format?: DocInlineFormulaFormat;
+  decimals?: number;
+  value?: string;
+  startIndex?: number;
+  endIndex?: number;
+}
+
+export interface IDocInsertInlineFormulaSpec {
+  id?: string;
+  formula: string;
+  format?: DocInlineFormulaFormat;
+  decimals?: number;
+}
+
+export type DocEmbeddedChartType = 'bar' | 'horizontalBar' | 'line' | 'area' | 'pie' | 'doughnut';
+
+export interface IDocChartSeries {
+  name: string;
+  values: number[];
+  color?: string;
+}
+
+export interface IDocEmbeddedChart {
+  id?: string;
+  title: string;
+  chartType: DocEmbeddedChartType;
+  categories: string[];
+  series: IDocChartSeries[];
+  width?: number;
+  height?: number;
+}
+
+export type DocEmbeddedShapeKind = 'rect' | 'roundRect' | 'ellipse' | 'diamond' | 'arrow';
+
+export interface IDocEmbeddedShape {
+  id?: string;
+  shapeType?: DocEmbeddedShapeKind;
+  /** Alias for `shapeType` */
+  kind?: DocEmbeddedShapeKind;
+  text?: string;
+  fillColor?: string;
+  strokeColor?: string;
+  textColor?: string;
+  width?: number;
+  height?: number;
+}
+
+export interface IDocRepeatingSectionSpec {
+  id?: string;
+  alias: string;
+  tag?: string;
+  bindingPath: string;
+  templateText: string;
+  emptyText?: string;
+}
+
+export interface IDocBookmark {
+  id: string;
+  name: string;
+  startOffset: number;
+  endOffset: number;
+}
+
+export interface IDocInsertBookmarkSpec {
+  id?: string;
+  name: string;
+  startOffset: number;
+  endOffset: number;
+}
+
+export interface IDocTableOfContentsSpec {
+  title?: string;
+  maxLevel?: number;
+}
+
+export interface IDocTableOfContentsEntry {
+  id: string;
+  title: string;
+  maxLevel: number;
+  startIndex: number;
+  endIndex: number;
+}
+
 export interface IDocTemplateMetadata {
   datasets?: IDocDatasetGroup[];
   sampleData?: Record<string, unknown>;
@@ -403,6 +563,26 @@ export interface IDocTemplateMetadata {
   codeBlocks?: IDocEmbeddedCodeBlockEntry[];
   /** Embedded QR Matrix / Code128 barcode drawing blocks keyed by `blockId` (supports live dataset binding) */
   barcodeBlocks?: Record<string, IDocEmbeddedBarcodeEntry>;
+  /** Shaded bordered callout blocks (`IDocCalloutBlock[]`) */
+  callouts?: IDocCalloutBlock[];
+  /** Left-bordered indented quote blocks (`IDocQuoteBlock[]`) */
+  quotes?: IDocQuoteBlock[];
+  /** General-purpose LaTeX mathematical formula drawing blocks keyed by `id` */
+  latexFormulas?: Record<string, IDocLatexFormulaSpec>;
+  /** Inline document data formula fields keyed by `id` */
+  inlineFormulas?: Record<string, IDocInlineFormula>;
+  /** Embedded SVG document charts keyed by `id` */
+  docCharts?: Record<string, IDocEmbeddedChart & { id: string }>;
+  /** Embedded SVG document shapes keyed by `id` */
+  docShapes?: Record<string, IDocEmbeddedShape & { id: string }>;
+  /** Repeating table header row counts keyed by `tableId` */
+  tableRepeatHeaders?: Record<string, number>;
+  /** Repeating section SDT template definitions keyed by control `id` */
+  repeatingSections?: Record<string, IDocRepeatingSectionSpec & { id: string }>;
+  /** Named OOXML document bookmarks (`<w:bookmarkStart>` / `<w:bookmarkEnd>`) */
+  bookmarks?: IDocBookmark[];
+  /** In-document generated Table of Contents block state */
+  tocConfig?: IDocTableOfContentsEntry;
 }
 
 export type IDocReportTemplateMetadata = IDocTemplateMetadata;
