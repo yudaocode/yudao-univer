@@ -8,14 +8,43 @@ export interface IUniverSheetsUIFeatures {
   datasetBinding?: boolean;
   /** Enable A4 portrait/landscape print pagination preview & repeating header row setup. Default: `false` */
   printTemplate?: boolean;
+  /** Show sample dataset fill button in left sidebar (`datasetBinding` sub-toggle) */
+  sampleDataFill?: boolean;
+  /** Show Visual sub-tab (diagonal, barcode, QRCode, sparklines, shapes, alerts) in inspector */
+  visualTab?: boolean;
+  /** Show Analytics sub-tab (charts, pivot, slicers, timelines, formula auditing) in inspector */
+  analyticsTab?: boolean;
+  /** Show Online Fill sub-tab (fill widgets, dynamic rows, protection, drill-down) in inspector */
+  fillTab?: boolean;
+  /** Show AI Copilot formula & template helper card in inspector. Default: `true` */
+  aiCopilot?: boolean;
+  /** Show Version History & Report Migration Package card in inspector. Default: `true` */
+  versionHistory?: boolean;
+  /** Show LoopBlock & Tiling controls inside Bind sub-tab */
+  loopBlocks?: boolean;
+  /** Show Row/Column Outline grouping controls inside Bind sub-tab */
+  outlines?: boolean;
+  /** Show Query Parameter Bar configurator inside Bind sub-tab */
+  queryParamsConfig?: boolean;
 }
 
 export type IResolvedSheetsUIFeatures = Required<IUniverSheetsUIFeatures>;
 
 export function resolveSheetsUIFeatures(raw?: IUniverSheetsUIFeatures): IResolvedSheetsUIFeatures {
+  const datasetBinding = Boolean(raw?.datasetBinding);
+  const printTemplate = Boolean(raw?.printTemplate);
   return {
-    datasetBinding: Boolean(raw?.datasetBinding),
-    printTemplate: Boolean(raw?.printTemplate),
+    datasetBinding,
+    printTemplate,
+    sampleDataFill: raw?.sampleDataFill ?? datasetBinding,
+    visualTab: raw?.visualTab ?? datasetBinding,
+    analyticsTab: raw?.analyticsTab ?? datasetBinding,
+    fillTab: raw?.fillTab ?? datasetBinding,
+    aiCopilot: raw?.aiCopilot ?? true,
+    versionHistory: raw?.versionHistory ?? true,
+    loopBlocks: raw?.loopBlocks ?? datasetBinding,
+    outlines: raw?.outlines ?? datasetBinding,
+    queryParamsConfig: raw?.queryParamsConfig ?? datasetBinding,
   };
 }
 

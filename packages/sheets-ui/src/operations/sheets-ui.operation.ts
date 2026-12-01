@@ -9,9 +9,10 @@ import {
 } from '@univerjs/core';
 import { ISidebarService } from '@univerjs/ui';
 import {
-  ApplyImportedSheetDataCommand,
+  ApplyImportedWorkbookDataCommand,
   FillSheetDatasetCommand,
   ISheetIoService,
+  type ISheetTemplateMetadata,
   ISheetTemplateService,
   type SheetIoTarget,
 } from '@yudao/univer-sheets';
@@ -67,28 +68,28 @@ export const ImportSheetFileOperation: IOperation<{ target?: SheetIoTarget }> = 
     const commandService = accessor.get(ICommandService);
     const instanceService = accessor.get(IUniverInstanceService);
     const ioService = accessor.get(ISheetIoService);
+    const templateService = accessor.get(ISheetTemplateService);
 
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.xlsx,.csv,.json';
+    input.accept = '.xlsx,.xls,.xml,.csv,.json';
     input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) return;
       const workbook = instanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
       if (!workbook) return;
 
-      const imported = await ioService.importSheet(file, workbook.getUnitId(), {
+      const unitId = workbook.getUnitId();
+      const imported = (await ioService.importSheet(file, unitId, {
         target: params?.target,
+      })) as Record<string, any>;
+      const prevMeta = templateService.getTemplateMetadata(unitId);
+      const xmlMeta = (imported.__templateMetadata ?? {}) as Partial<ISheetTemplateMetadata>;
+      commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+        unitId,
+        workbookData: imported,
+        metadata: { ...prevMeta, ...xmlMeta },
       });
-      const firstId = imported.sheetOrder?.[0] ?? Object.keys(imported.sheets ?? {})[0];
-      const firstSheet = firstId ? imported.sheets?.[firstId] : undefined;
-      if (firstSheet) {
-        commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
-          unitId: workbook.getUnitId(),
-          worksheetData: firstSheet,
-          styles: imported.styles,
-        });
-      }
     };
     input.click();
     return true;

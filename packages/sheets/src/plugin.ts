@@ -36,6 +36,7 @@ import {
   AddOrUpdateSheetSlicerCommand,
   AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
+  ApplyImportedWorkbookDataCommand,
   ApplySheetConditionPropertiesCommand,
   ApplySheetFilterViewCommand,
   ApplySheetQueryParamsAndFillCommand,
@@ -58,6 +59,7 @@ import {
   RemoveSheetShapeCommand,
   RemoveSheetSlicerCommand,
   RemoveSheetTimelineCommand,
+  ReplaceWorkbookExtraConfigMutation,
   RestoreSheetVersionCommand,
   SaveSheetFilterViewCommand,
   SaveSheetVersionCommand,
@@ -86,20 +88,54 @@ import {
 import type { ISheetAiCopilotAdapter } from './types/sheet-report';
 import {
   a1ToCellCoords,
+  cellCoordsToA1,
   computeDatasetAggregation,
   hasCellPlaceholder,
+  resolveSelectionMasterCell,
 } from './utils/sheet-dataset-engine';
 import { ensureSheetFillBaseline } from './utils/sheet-fill-engine';
 import {
-  computeWeekOfYear,
+  buildDateString,
+  charFromCode,
+  createReportList,
   evaluateJsonPath,
+  evaluateStringReplace,
+  evaluateWeekExpression,
+  extractDateDay,
+  extractDateMonth,
+  extractDateYear,
   formatChineseNumeral,
+  formatChineseWeekday,
+  formatDateStr,
+  formatNowStr,
   formatReportDate,
   formatReportNumber,
   getReportListElement,
+  isReportDate,
+  isReportNumber,
   isReportParamEmpty,
+  isReportTime,
+  mathCeil,
+  mathCos,
+  mathExp,
+  mathFloor,
+  mathLog,
+  mathLog10,
+  mathPow,
+  mathRandom,
+  mathSin,
+  mathSqrt,
+  mathTan,
   orderReportList,
   resolveReportParam,
+  roundSignificantDigits,
+  stringIndexOf,
+  stringLength,
+  stringLower,
+  stringSubstring,
+  stringTrim,
+  stringUpper,
+  truncNumber,
 } from './utils/sheet-page-and-conditions';
 import {
   canMutateWorkbookStructure,
@@ -164,12 +200,13 @@ function unwrapFirstCell(variant?: BaseValueObject): BaseValueObject | undefined
 
 class CnMoneyFormulaFunction extends BaseFunction {
   override minParams = 1;
-  override maxParams = 1;
+  override maxParams = 2;
 
-  override calculate(variant: BaseValueObject): BaseValueObject {
+  override calculate(variant: BaseValueObject, unitVariant?: BaseValueObject): BaseValueObject {
     const first = unwrapFirstCell(variant);
     const raw = first?.getValue?.() ?? 0;
-    return StringValueObject.create(formatCnMoney(raw as number | string));
+    const unitCode = unitVariant ? unwrapFirstCell(unitVariant)?.getValue?.() : undefined;
+    return StringValueObject.create(formatCnMoney(raw as number | string, unitCode));
   }
 }
 
@@ -351,6 +388,12 @@ export class UniverSheetsExtPlugin extends Plugin {
     super();
   }
 
+  private _selectionHookInitializer?: () => void;
+
+  override onReady(): void {
+    this._selectionHookInitializer?.();
+  }
+
   private _checkCommandAllowedByProtection(
     commandInfo: ICommandInfo,
     templateService: ISheetTemplateService
@@ -447,10 +490,12 @@ export class UniverSheetsExtPlugin extends Plugin {
       targetRanges.push({ startRow: 0, endRow: 0, startColumn: 0, endColumn: 0 });
     }
 
+    const sheetMerges = sheet?.getMergeData() ?? [];
     for (const rng of targetRanges) {
       for (let r = rng.startRow; r <= rng.endRow; r++) {
         for (let c = rng.startColumn; c <= rng.endColumn; c++) {
-          if (!templateService.isCellEditable(unitId, r, c, subUnitId, sheetName)) {
+          const master = resolveSelectionMasterCell({ row: r, col: c }, sheetMerges);
+          if (!templateService.isCellEditable(unitId, master.row, master.col, subUnitId, sheetName)) {
             templateService.notifyProtectionBlocked(unitId, prot.message);
             return false;
           }
@@ -521,9 +566,11 @@ export class UniverSheetsExtPlugin extends Plugin {
       UpdateSheetFillTrackingMutation,
       UpdateSheetTemplateMetadataMutation,
       UpdateSheetRowColHiddenMutation,
+      ReplaceWorkbookExtraConfigMutation,
       InsertSheetFillRowCommand,
       DeleteSheetFillRowCommand,
       ApplyImportedSheetDataCommand,
+      ApplyImportedWorkbookDataCommand,
       SaveSheetVersionCommand,
       RestoreSheetVersionCommand,
       AddOrUpdateSheetSlicerCommand,
@@ -586,6 +633,78 @@ export class UniverSheetsExtPlugin extends Plugin {
       })
     );
 
+    // CSP-safe `onCellClick` lifecycle hook dispatch on cell selection (command & selection service)
+    let dispatchingSelectionHook = false;
+    const fireCellClickHook = (
+      selections: Nullable<any[]>,
+      explicitUnitId?: string,
+      explicitSubUnitId?: string
+    ) => {
+      if (dispatchingSelectionHook || !Array.isArray(selections) || selections.length === 0) return;
+      const wb = explicitUnitId
+        ? this._univerInstanceService.getUnit<Workbook>(explicitUnitId, UniverInstanceType.UNIVER_SHEET)
+        : this._univerInstanceService.getCurrentUnitOfType<Workbook>(
+            UniverInstanceType.UNIVER_SHEET
+          );
+      if (!wb) return;
+      const unitId = wb.getUnitId();
+      const metaCfg = templateService.getTemplateMetadata(unitId);
+      const ioAdapter = this._injector.get(ISheetIoService).getAdapter();
+      const hook = metaCfg.onCellClick ?? ioAdapter.onCellClick;
+      if (!hook) return;
+      const sh = explicitSubUnitId ? wb.getSheetBySheetId(explicitSubUnitId) : wb.getActiveSheet();
+      if (!sh) return;
+      const firstSel = selections[selections.length - 1] ?? selections[0];
+      const rawR = firstSel?.primary?.actualRow ?? firstSel?.range?.startRow;
+      const rawC = firstSel?.primary?.actualColumn ?? firstSel?.range?.startColumn;
+      if (typeof rawR !== 'number' || typeof rawC !== 'number') return;
+      const master = resolveSelectionMasterCell({ row: rawR, col: rawC }, sh.getMergeData());
+      const cell = sh.getCellRaw(master.row, master.col);
+      dispatchingSelectionHook = true;
+      try {
+        hook({
+          unitId,
+          sheetId: sh.getSheetId(),
+          row: master.row,
+          col: master.col,
+          cellRef: cellCoordsToA1(master.row, master.col),
+          value: cell?.v,
+          meta: getCellYudaoMeta(cell) ?? undefined,
+        });
+      } finally {
+        dispatchingSelectionHook = false;
+      }
+    };
+
+    let hasSelectionServiceSub = false;
+    const bindSelectionServiceHook = () => {
+      if (hasSelectionServiceSub) return;
+      try {
+        const selSvc = this._injector.get(SheetsSelectionsService);
+        if (selSvc?.selectionChanged$) {
+          const sub = selSvc.selectionChanged$.subscribe((sels) => {
+            fireCellClickHook(sels);
+          });
+          hasSelectionServiceSub = true;
+          this.disposeWithMe({ dispose: () => sub.unsubscribe() });
+        }
+      } catch {
+        // Defer to onReady or fallback to command listener
+      }
+    };
+    bindSelectionServiceHook();
+    this._selectionHookInitializer = bindSelectionServiceHook;
+
+    this.disposeWithMe(
+      this._commandService.onCommandExecuted((commandInfo) => {
+        if (commandInfo.id !== 'sheet.operation.set-selections') return;
+        bindSelectionServiceHook();
+        if (hasSelectionServiceSub) return;
+        const p = (commandInfo.params ?? {}) as Record<string, any>;
+        fireCellClickHook(p.selections, p.unitId, p.subUnitId);
+      })
+    );
+
     if (this._sheetInterceptorService) {
       this.disposeWithMe(
         this._sheetInterceptorService.interceptBeforeCommand({
@@ -596,7 +715,7 @@ export class UniverSheetsExtPlugin extends Plugin {
       );
     }
 
-    // Register native enterprise report formula executors (`CNMONEY`, `SEQ`, `CASE`, `DBSUM`, `DBAVG`, `DBMAX`, `DBMIN`, `DBCOUNT`)
+    // Register native enterprise report formula executors (all 54+ functions)
     if (this._functionService) {
       const resolveDatasetForUnit = (uId?: Nullable<string>) => {
         const targetId =
@@ -607,8 +726,11 @@ export class UniverSheetsExtPlugin extends Plugin {
         return targetId ? templateService.getActiveDataset(targetId) : undefined;
       };
 
+      const scalar = (args: BaseValueObject[], idx: number) => unwrapFirstCell(args[idx])?.getValue?.();
+
       const customExecutors: Array<{ name: string; instance: BaseFunction }> = [
         { name: 'CNMONEY', instance: new CnMoneyFormulaFunction('CNMONEY') },
+        { name: 'RMB', instance: new CnMoneyFormulaFunction('RMB') },
         { name: 'SEQ', instance: new SeqFormulaExecutor('SEQ', this._univerInstanceService) },
         { name: 'CASE', instance: new CaseFormulaExecutor('CASE') },
         { name: 'DBSUM', instance: new DbAggFormulaExecutor('DBSUM', resolveDatasetForUnit) },
@@ -619,72 +741,68 @@ export class UniverSheetsExtPlugin extends Plugin {
         {
           name: 'MOM',
           instance: new GenericEnterpriseFormulaExecutor('MOM', 2, 2, (args) =>
-            computeMomGrowth(unwrapFirstCell(args[0])?.getValue?.(), unwrapFirstCell(args[1])?.getValue?.())
+            computeMomGrowth(scalar(args, 0), scalar(args, 1))
           ),
         },
         {
           name: 'YOY',
           instance: new GenericEnterpriseFormulaExecutor('YOY', 2, 2, (args) =>
-            computeYoyGrowth(unwrapFirstCell(args[0])?.getValue?.(), unwrapFirstCell(args[1])?.getValue?.())
+            computeYoyGrowth(scalar(args, 0), scalar(args, 1))
           ),
         },
         {
           name: 'RATIO',
           instance: new GenericEnterpriseFormulaExecutor('RATIO', 2, 2, (args) => {
-            const v = unwrapFirstCell(args[0])?.getValue?.();
             const vals = extractVariantValues(args[1]);
-            return computeShareRatio(v, vals.length > 1 ? vals : vals[0]);
+            return computeShareRatio(scalar(args, 0), vals.length > 1 ? vals : vals[0]);
           }),
         },
         {
           name: 'NVL',
           instance: new GenericEnterpriseFormulaExecutor('NVL', 2, 2, (args) =>
-            evaluateNvl(unwrapFirstCell(args[0])?.getValue?.(), unwrapFirstCell(args[1])?.getValue?.())
+            evaluateNvl(scalar(args, 0), scalar(args, 1))
           ),
         },
         {
           name: 'INTVAL',
           instance: new GenericEnterpriseFormulaExecutor('INTVAL', 1, 1, (args) =>
-            evaluateIntVal(unwrapFirstCell(args[0])?.getValue?.())
+            evaluateIntVal(scalar(args, 0))
           ),
         },
         {
           name: 'STRVAL',
           instance: new GenericEnterpriseFormulaExecutor('STRVAL', 1, 1, (args) =>
-            evaluateStrVal(unwrapFirstCell(args[0])?.getValue?.())
+            evaluateStrVal(scalar(args, 0))
           ),
         },
         {
           name: 'JSON',
           instance: new GenericEnterpriseFormulaExecutor('JSON', 2, 2, (args) =>
-            evaluateJsonPath(
-              unwrapFirstCell(args[0])?.getValue?.(),
-              String(unwrapFirstCell(args[1])?.getValue?.() ?? '')
-            )
+            evaluateJsonPath(scalar(args, 0), String(scalar(args, 1) ?? ''))
           ),
         },
         {
           name: 'FORMATDATE',
           instance: new GenericEnterpriseFormulaExecutor('FORMATDATE', 1, 2, (args) =>
-            formatReportDate(
-              unwrapFirstCell(args[0])?.getValue?.(),
-              args[1] ? String(unwrapFirstCell(args[1])?.getValue?.() ?? 'yyyy-MM-dd') : 'yyyy-MM-dd'
-            )
+            formatReportDate(scalar(args, 0), args[1] ? String(scalar(args, 1) ?? 'yyyy-MM-dd') : 'yyyy-MM-dd')
           ),
         },
         {
           name: 'FORMATNUMBER',
           instance: new GenericEnterpriseFormulaExecutor('FORMATNUMBER', 1, 2, (args) =>
-            formatReportNumber(
-              unwrapFirstCell(args[0])?.getValue?.(),
-              args[1] ? String(unwrapFirstCell(args[1])?.getValue?.() ?? '#,##0.00') : '#,##0.00'
-            )
+            formatReportNumber(scalar(args, 0), args[1] ? String(scalar(args, 1) ?? '#,##0.00') : '#,##0.00')
           ),
         },
         {
           name: 'CHN',
-          instance: new GenericEnterpriseFormulaExecutor('CHN', 1, 1, (args) =>
-            formatChineseNumeral(unwrapFirstCell(args[0])?.getValue?.())
+          instance: new GenericEnterpriseFormulaExecutor('CHN', 1, 2, (args) =>
+            formatChineseNumeral(scalar(args, 0), args[1] ? scalar(args, 1) : undefined)
+          ),
+        },
+        {
+          name: 'LIST',
+          instance: new GenericEnterpriseFormulaExecutor('LIST', 0, 255, (args) =>
+            createReportList(...args.map((_, idx) => scalar(args, idx)))
           ),
         },
         {
@@ -693,46 +811,238 @@ export class UniverSheetsExtPlugin extends Plugin {
             const vals = extractVariantValues(args[0]);
             return orderReportList(
               vals.length > 1 ? vals : vals[0],
-              args[1] ? unwrapFirstCell(args[1])?.getValue?.() : 'asc'
+              args[1] ? scalar(args, 1) : 'asc'
             );
           }),
         },
         {
           name: 'GET',
-          instance: new GenericEnterpriseFormulaExecutor('GET', 2, 2, (args) => {
+          instance: new GenericEnterpriseFormulaExecutor('GET', 1, 3, (args) => {
             const vals = extractVariantValues(args[0]);
             return getReportListElement(
               vals.length > 1 ? vals : vals[0],
-              unwrapFirstCell(args[1])?.getValue?.() ?? 0
+              args[1] ? scalar(args, 1) : undefined,
+              args[2] ? scalar(args, 2) : undefined
             );
           }),
         },
         {
           name: 'PARAM',
           instance: new GenericEnterpriseFormulaExecutor('PARAM', 1, 1, (args, uId) =>
-            resolveReportParam(
-              resolveDatasetForUnit(uId),
-              String(unwrapFirstCell(args[0])?.getValue?.() ?? '')
-            )
+            resolveReportParam(resolveDatasetForUnit(uId), String(scalar(args, 0) ?? ''))
           ),
         },
         {
           name: 'PARAMEMPTY',
           instance: new GenericEnterpriseFormulaExecutor('PARAMEMPTY', 1, 1, (args, uId) =>
-            isReportParamEmpty(
-              resolveDatasetForUnit(uId),
-              String(unwrapFirstCell(args[0])?.getValue?.() ?? '')
-            )
+            isReportParamEmpty(resolveDatasetForUnit(uId), String(scalar(args, 0) ?? ''))
+          ),
+        },
+        {
+          name: 'EMPTYPARAM',
+          instance: new GenericEnterpriseFormulaExecutor('EMPTYPARAM', 1, 1, (args, uId) =>
+            isReportParamEmpty(resolveDatasetForUnit(uId), String(scalar(args, 0) ?? ''))
           ),
         },
         {
           name: 'WEEK',
-          instance: new GenericEnterpriseFormulaExecutor('WEEK', 1, 2, (args) =>
-            computeWeekOfYear(
-              unwrapFirstCell(args[0])?.getValue?.(),
-              args[1] ? Number(unwrapFirstCell(args[1])?.getValue?.() ?? 2) : 2
+          instance: new GenericEnterpriseFormulaExecutor('WEEK', 0, 2, (args) =>
+            evaluateWeekExpression(
+              args.length > 0 ? scalar(args, 0) : undefined,
+              args.length > 1 ? scalar(args, 1) : undefined
             )
           ),
+        },
+        {
+          name: 'WEEKDAY_CN',
+          instance: new GenericEnterpriseFormulaExecutor('WEEKDAY_CN', 0, 1, (args) =>
+            formatChineseWeekday(args.length > 0 ? scalar(args, 0) : undefined)
+          ),
+        },
+        {
+          name: 'COLOR',
+          instance: new GenericEnterpriseFormulaExecutor('COLOR', 2, 3, (args) => scalar(args, 0) ?? ''),
+        },
+        {
+          name: 'ROWCOLOR',
+          instance: new GenericEnterpriseFormulaExecutor('ROWCOLOR', 2, 3, (args) => scalar(args, 0) ?? ''),
+        },
+        {
+          name: 'FONTBOLD',
+          instance: new GenericEnterpriseFormulaExecutor('FONTBOLD', 1, 1, (args) => scalar(args, 0) ?? ''),
+        },
+        {
+          name: 'ROWFONTBOLD',
+          instance: new GenericEnterpriseFormulaExecutor('ROWFONTBOLD', 1, 1, (args) => scalar(args, 0) ?? ''),
+        },
+        {
+          name: 'NOWSTR',
+          instance: new GenericEnterpriseFormulaExecutor('NOWSTR', 0, 1, (args) =>
+            formatNowStr(args[0] ? String(scalar(args, 0) ?? 'yyyy-MM-dd HH:mm:ss') : 'yyyy-MM-dd HH:mm:ss')
+          ),
+        },
+        {
+          name: 'DATESTR',
+          instance: new GenericEnterpriseFormulaExecutor('DATESTR', 0, 3, (args) =>
+            formatDateStr(
+              args.length > 0 ? scalar(args, 0) : undefined,
+              args.length > 1 ? String(scalar(args, 1) ?? 'yyyy-MM-dd') : 'yyyy-MM-dd',
+              args.length > 2 ? scalar(args, 2) : undefined
+            )
+          ),
+        },
+        {
+          name: 'DATE2STR',
+          instance: new GenericEnterpriseFormulaExecutor('DATE2STR', 0, 3, (args) =>
+            formatDateStr(
+              args.length > 0 ? scalar(args, 0) : undefined,
+              args.length > 1 ? String(scalar(args, 1) ?? 'yyyy-MM-dd') : 'yyyy-MM-dd',
+              args.length > 2 ? scalar(args, 2) : undefined
+            )
+          ),
+        },
+        {
+          name: 'ISDATE',
+          instance: new GenericEnterpriseFormulaExecutor('ISDATE', 1, 1, (args) => isReportDate(scalar(args, 0))),
+        },
+        {
+          name: 'ISTIME',
+          instance: new GenericEnterpriseFormulaExecutor('ISTIME', 1, 1, (args) => isReportTime(scalar(args, 0))),
+        },
+        {
+          name: 'ISNUMBER',
+          instance: new GenericEnterpriseFormulaExecutor('ISNUMBER', 1, 1, (args) => isReportNumber(scalar(args, 0))),
+        },
+        {
+          name: 'VALID',
+          instance: new GenericEnterpriseFormulaExecutor('VALID', 1, 2, (args) =>
+            roundSignificantDigits(scalar(args, 0), args[1] ? scalar(args, 1) : 2)
+          ),
+        },
+        {
+          name: 'TRUNC',
+          instance: new GenericEnterpriseFormulaExecutor('TRUNC', 1, 2, (args) =>
+            truncNumber(scalar(args, 0), args[1] ? scalar(args, 1) : 0)
+          ),
+        },
+        {
+          name: 'CHAR',
+          instance: new GenericEnterpriseFormulaExecutor('CHAR', 1, 1, (args) => charFromCode(scalar(args, 0))),
+        },
+        {
+          name: 'DATE',
+          instance: new GenericEnterpriseFormulaExecutor('DATE', 3, 3, (args) =>
+            buildDateString(scalar(args, 0), scalar(args, 1), scalar(args, 2))
+          ),
+        },
+        {
+          name: 'YEAR',
+          instance: new GenericEnterpriseFormulaExecutor('YEAR', 0, 1, (args) =>
+            extractDateYear(args.length > 0 ? scalar(args, 0) : undefined)
+          ),
+        },
+        {
+          name: 'MONTH',
+          instance: new GenericEnterpriseFormulaExecutor('MONTH', 0, 1, (args) =>
+            extractDateMonth(args.length > 0 ? scalar(args, 0) : undefined)
+          ),
+        },
+        {
+          name: 'DAY',
+          instance: new GenericEnterpriseFormulaExecutor('DAY', 0, 1, (args) =>
+            extractDateDay(args.length > 0 ? scalar(args, 0) : undefined)
+          ),
+        },
+        {
+          name: 'LENGTH',
+          instance: new GenericEnterpriseFormulaExecutor('LENGTH', 1, 1, (args) => {
+            const vals = extractVariantValues(args[0]);
+            return stringLength(vals.length > 1 ? vals : vals[0]);
+          }),
+        },
+        {
+          name: 'INDEXOF',
+          instance: new GenericEnterpriseFormulaExecutor('INDEXOF', 2, 3, (args) =>
+            stringIndexOf(scalar(args, 0), scalar(args, 1), args[2] ? scalar(args, 2) : 0)
+          ),
+        },
+        {
+          name: 'SUBSTRING',
+          instance: new GenericEnterpriseFormulaExecutor('SUBSTRING', 2, 3, (args) =>
+            stringSubstring(scalar(args, 0), scalar(args, 1), args[2] ? scalar(args, 2) : undefined)
+          ),
+        },
+        {
+          name: 'REPLACE',
+          instance: new GenericEnterpriseFormulaExecutor('REPLACE', 3, 4, (args) =>
+            evaluateStringReplace(args.map((_, idx) => scalar(args, idx)))
+          ),
+        },
+        {
+          name: 'TRIM',
+          instance: new GenericEnterpriseFormulaExecutor('TRIM', 1, 1, (args) => stringTrim(scalar(args, 0))),
+        },
+        {
+          name: 'UPPER',
+          instance: new GenericEnterpriseFormulaExecutor('UPPER', 1, 1, (args) => stringUpper(scalar(args, 0))),
+        },
+        {
+          name: 'LOWER',
+          instance: new GenericEnterpriseFormulaExecutor('LOWER', 1, 1, (args) => stringLower(scalar(args, 0))),
+        },
+        {
+          name: 'CEIL',
+          instance: new GenericEnterpriseFormulaExecutor('CEIL', 1, 2, (args) =>
+            mathCeil(scalar(args, 0), args[1] ? scalar(args, 1) : undefined)
+          ),
+        },
+        {
+          name: 'FLOOR',
+          instance: new GenericEnterpriseFormulaExecutor('FLOOR', 1, 2, (args) =>
+            mathFloor(scalar(args, 0), args[1] ? scalar(args, 1) : undefined)
+          ),
+        },
+        {
+          name: 'POW',
+          instance: new GenericEnterpriseFormulaExecutor('POW', 2, 2, (args) =>
+            mathPow(scalar(args, 0), scalar(args, 1))
+          ),
+        },
+        {
+          name: 'RANDOM',
+          instance: new GenericEnterpriseFormulaExecutor('RANDOM', 0, 2, (args) =>
+            mathRandom(args[0] ? scalar(args, 0) : undefined, args[1] ? scalar(args, 1) : undefined)
+          ),
+        },
+        {
+          name: 'LOG',
+          instance: new GenericEnterpriseFormulaExecutor('LOG', 1, 2, (args) =>
+            mathLog(scalar(args, 0), args[1] ? scalar(args, 1) : undefined)
+          ),
+        },
+        {
+          name: 'LOG10',
+          instance: new GenericEnterpriseFormulaExecutor('LOG10', 1, 1, (args) => mathLog10(scalar(args, 0))),
+        },
+        {
+          name: 'SIN',
+          instance: new GenericEnterpriseFormulaExecutor('SIN', 1, 1, (args) => mathSin(scalar(args, 0))),
+        },
+        {
+          name: 'COS',
+          instance: new GenericEnterpriseFormulaExecutor('COS', 1, 1, (args) => mathCos(scalar(args, 0))),
+        },
+        {
+          name: 'TAN',
+          instance: new GenericEnterpriseFormulaExecutor('TAN', 1, 1, (args) => mathTan(scalar(args, 0))),
+        },
+        {
+          name: 'SQRT',
+          instance: new GenericEnterpriseFormulaExecutor('SQRT', 1, 1, (args) => mathSqrt(scalar(args, 0))),
+        },
+        {
+          name: 'EXP',
+          instance: new GenericEnterpriseFormulaExecutor('EXP', 1, 1, (args) => mathExp(scalar(args, 0))),
         },
       ];
 
@@ -752,73 +1062,79 @@ export class UniverSheetsExtPlugin extends Plugin {
       }
     }
 
-    // Draw rich cell corner indicators & format CNMONEY / diagonal suppressed text
+    // Draw rich cell corner indicators & format CNMONEY / diagonal suppressed text / formatCellDisplay
     if (this._sheetInterceptorService) {
       this.disposeWithMe(
         this._sheetInterceptorService.intercept(INTERCEPTOR_POINT.CELL_CONTENT, {
           priority: 20,
           handler: (cell, context, next) => {
-            if (!templateService.getDatasetMarkersEnabled()) {
-              return next(cell);
-            }
             const rawCell = context.rawData;
             const rawVal = cell?.v ?? rawCell?.v;
             const custom = ((rawCell ?? cell)?.custom ?? {}) as Record<string, unknown>;
             const meta = getCellYudaoMeta(rawCell ?? cell);
-            const isAjContract = templateService.getSnapshotContract() === 'aj';
+            const tplMeta = templateService.getTemplateMetadata(context.unitId);
+            const fmtHook =
+              tplMeta.formatCellDisplay ??
+              this._injector.get(ISheetIoService).getAdapter().formatCellDisplay;
 
+            if (!templateService.getDatasetMarkersEnabled() && !fmtHook) {
+              return next(cell);
+            }
+
+            const isAjContract = templateService.getSnapshotContract() === 'aj';
             const markers: ICellDataForSheetInterceptor['markers'] = {
               ...(cell?.markers ?? {}),
             };
             let mutated = false;
             let overrideVal = cell?.v;
 
-            if (typeof rawVal === 'string' && hasCellPlaceholder(rawVal)) {
-              const isHorizontal = meta?.expand === 'h';
-              const isGrouped = meta?.group === true;
-              const isList =
-                isHorizontal ||
-                isGrouped ||
-                rawVal.includes('${#') ||
-                rawVal.includes('#{#') ||
-                rawVal.includes('[].') ||
-                meta?.expand === 'v' ||
-                (isAjContract && rawVal.includes('#{') && meta?.expand !== 'none');
+            if (templateService.getDatasetMarkersEnabled()) {
+              if (typeof rawVal === 'string' && hasCellPlaceholder(rawVal)) {
+                const isHorizontal = meta?.expand === 'h';
+                const isGrouped = meta?.group === true;
+                const isList =
+                  isHorizontal ||
+                  isGrouped ||
+                  rawVal.includes('${#') ||
+                  rawVal.includes('#{#') ||
+                  rawVal.includes('[].') ||
+                  meta?.expand === 'v' ||
+                  (isAjContract && rawVal.includes('#{') && meta?.expand !== 'none');
 
-              markers.tl = {
-                color: isHorizontal
-                  ? '#8b5cf6'
-                  : isGrouped
-                    ? '#d97706'
-                    : isList
-                      ? '#274fee'
-                      : '#10b981',
-                size: 6,
-              };
-              mutated = true;
-            } else if (custom.auto === '1' || custom.auto === 1 || custom.auto === true) {
-              // AJ static cell with `auto: '1'` (auto-follow neighbor expansion)
-              markers.tl = {
-                color: '#0d9488',
-                size: 5,
-              };
-              mutated = true;
-            }
+                markers.tl = {
+                  color: isHorizontal
+                    ? '#2C53F1'
+                    : isGrouped
+                      ? '#4E5565'
+                      : isList
+                        ? '#2C53F1'
+                        : '#31363F',
+                  size: 6,
+                };
+                mutated = true;
+              } else if (custom.auto === '1' || custom.auto === 1 || custom.auto === true) {
+                markers.tl = {
+                  color: '#4E5565',
+                  size: 5,
+                };
+                mutated = true;
+              }
 
-            if (meta?.fillConfig?.editable) {
-              markers.tr = {
-                color: meta.fillConfig.required ? '#ef4444' : '#f59e0b',
-                size: 6,
-              };
-              mutated = true;
-            }
+              if (meta?.fillConfig?.editable) {
+                markers.tr = {
+                  color: meta.fillConfig.required ? '#DC2626' : '#2C53F1',
+                  size: 6,
+                };
+                mutated = true;
+              }
 
-            if (meta?.drillDown) {
-              markers.bl = {
-                color: '#0ea5e9',
-                size: 6,
-              };
-              mutated = true;
+              if (meta?.drillDown) {
+                markers.bl = {
+                  color: '#2C53F1',
+                  size: 6,
+                };
+                mutated = true;
+              }
             }
 
             // Hide raw text under SVG overlay for diagonal header / sparkline / qrcode / barcode cells
@@ -835,6 +1151,20 @@ export class UniverSheetsExtPlugin extends Plugin {
             } else if (meta?.renderType === 'cnMoney' && typeof rawVal === 'number') {
               overrideVal = formatCnMoney(rawVal);
               mutated = true;
+            } else if (fmtHook && rawVal !== undefined && rawVal !== null) {
+              const formatted = fmtHook({
+                sheetId: context.subUnitId,
+                row: context.row,
+                col: context.col,
+                cellRef: cellCoordsToA1(context.row, context.col),
+                value: rawVal,
+                rawCell: (rawCell ?? cell) as Record<string, any> | undefined,
+                meta: meta ?? undefined,
+              });
+              if (formatted !== undefined && formatted !== null) {
+                overrideVal = formatted;
+                mutated = true;
+              }
             }
 
             if (mutated) {

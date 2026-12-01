@@ -3,8 +3,10 @@ import {
   createIdentifier,
   Disposable,
   generateRandomId,
+  type ICellData,
   type IWorkbookData,
   LocaleType,
+  type Nullable,
 } from '@univerjs/core';
 import { BehaviorSubject, type Observable } from 'rxjs';
 import { exportWorkbookToPdfBytes } from '../exporter/sheet-pdf-exporter';
@@ -12,6 +14,11 @@ import {
   exportWorkbookToLegacyXlsBytes,
   importLegacyXlsToWorkbook,
 } from '../exporter/xls-compat';
+import {
+  exportWorkbookToXmlReportTemplate,
+  importXmlReportTemplateToWorkbook,
+  isXmlReportTemplateContent,
+} from '../exporter/xml-report-adapter';
 import {
   exportSheetPrintHtml,
   exportWorksheetCsv,
@@ -25,14 +32,20 @@ import type {
   ISheetFillChangeset,
   ISheetFillSubmitPayload,
   ISheetFloatingChart,
+  ISheetImageResolvedPayload,
+  ISheetImageResolver,
+  ISheetLifecycleHooks,
   ISheetPrintConfig,
   ISheetResolvedChartData,
+  ISheetTemplateMetadata,
   ISheetVersionSnapshot,
 } from '../types/sheet-report';
+import { resolveSheetImageBytes } from '../utils/sheet-barcode-encoder';
 import { compileWorkbookWithDataset, evaluateBasicSheetFormulas } from '../utils/sheet-dataset-engine';
+import { getCellYudaoMeta } from '../utils/sheet-pro-analytics';
 import { exportSheetToDocxBytes } from '../utils/sheet-query-and-analytics';
 
-export type SheetExportFormat = 'xlsx' | 'xls' | 'csv' | 'html' | 'pdf' | 'docx' | 'json';
+export type SheetExportFormat = 'xlsx' | 'xls' | 'csv' | 'html' | 'pdf' | 'docx' | 'xml' | 'json';
 
 /**
  * Per-operation IO execution target:
@@ -58,12 +71,14 @@ export interface ISheetIoCapabilities {
     importXlsx: true;
     importXls: true;
     importCsv: true;
+    importXml: true;
     exportXlsx: true;
     exportXls: true;
     exportCsv: true;
     exportHtml: true;
     exportPdf: true;
     exportDocx: true;
+    exportXml: true;
   };
   server: {
     adapterName: string;
@@ -104,7 +119,7 @@ export interface ISheetSaveContext {
  * Built-in pure frontend engine supports `.xlsx`, `.csv`, `.html` print, and SVG charts out of the box;
  * host apps (`yudao-ui-admin-vue3` / `yudao-ui-admin-vben`) can override any hook to connect Spring Boot & ECharts.
  */
-export interface ISheetIoAdapter {
+export interface ISheetIoAdapter extends ISheetImageResolver, ISheetLifecycleHooks {
   name?: string;
   importSheet?: (file: File, context: ISheetImportContext) => Promise<Partial<IWorkbookData>>;
   exportSheet?: (context: ISheetExportContext) => Promise<Uint8Array | ArrayBuffer | Blob>;
@@ -148,6 +163,7 @@ export interface ISheetIoService {
     sheetId?: string;
     data?: Record<string, unknown>;
     printConfig?: Partial<ISheetPrintConfig>;
+    metadata?: ISheetTemplateMetadata;
     target?: SheetIoTarget;
   }): Promise<Uint8Array>;
   saveToHost(context: ISheetSaveContext): Promise<boolean>;
@@ -198,12 +214,14 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         importXlsx: true,
         importXls: true,
         importCsv: true,
+        importXml: true,
         exportXlsx: true,
         exportXls: true,
         exportCsv: true,
         exportHtml: true,
         exportPdf: true,
         exportDocx: true,
+        exportXml: true,
       },
       server: {
         adapterName: adapter.name || 'frontend-default',
@@ -215,6 +233,41 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     };
   }
 
+  private async _collectResolvedImages(
+    snapshot: IWorkbookData,
+    printConfig?: Partial<ISheetPrintConfig>
+  ): Promise<Map<string, ISheetImageResolvedPayload>> {
+    const adapter = this._adapter$.getValue();
+    const urls = new Set<string>();
+    if (printConfig?.backgroundImageUrl?.trim()) {
+      urls.add(printConfig.backgroundImageUrl.trim());
+    }
+    if (printConfig?.watermarkImageUrl?.trim()) {
+      urls.add(printConfig.watermarkImageUrl.trim());
+    }
+    for (const sheet of Object.values(snapshot.sheets ?? {})) {
+      if (!sheet?.cellData) continue;
+      for (const rowObj of Object.values(sheet.cellData)) {
+        for (const rawCell of Object.values(rowObj ?? {})) {
+          const cell = rawCell as Nullable<ICellData>;
+          const meta = getCellYudaoMeta(cell);
+          if (meta?.renderType === 'image' && cell?.v != null) {
+            const src = String(cell.v).trim();
+            if (src) urls.add(src);
+          }
+        }
+      }
+    }
+    const map = new Map<string, ISheetImageResolvedPayload>();
+    for (const src of urls) {
+      const payload = await resolveSheetImageBytes(src, adapter);
+      if (payload) {
+        map.set(src, payload);
+      }
+    }
+    return map;
+  }
+
   async importSheetWithReport(
     file: File,
     options?: { unitId?: string; target?: SheetIoTarget }
@@ -222,7 +275,7 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     let browserWarnings: IXlsxImportWarning[] = [];
     const defaultImport = async (f: File): Promise<Partial<IWorkbookData>> => {
       const lower = f.name.toLowerCase();
-      const baseName = f.name.replace(/\.[^.]+$/, '') || 'Imported Workbook';
+      const baseName = f.name.replace(/(?:\.report)?\.[^.]+$/i, '') || 'Imported Workbook';
 
       if (lower.endsWith('.xlsx')) {
         const ab = await f.arrayBuffer();
@@ -237,6 +290,13 @@ export class SheetIoService extends Disposable implements ISheetIoService {
       }
 
       const text = await f.text();
+      if (lower.endsWith('.xml') || isXmlReportTemplateContent(text)) {
+        if (/<(?:ss:)?Workbook\b/i.test(text) && !isXmlReportTemplateContent(text)) {
+          return importLegacyXlsToWorkbook(new TextEncoder().encode(text), baseName);
+        }
+        return importXmlReportTemplateToWorkbook(text, baseName).workbookData;
+      }
+
       if (lower.endsWith('.json')) {
         return JSON.parse(text) as Partial<IWorkbookData>;
       }
@@ -330,60 +390,72 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     sheetId?: string;
     data?: Record<string, unknown>;
     printConfig?: Partial<ISheetPrintConfig>;
+    metadata?: ISheetTemplateMetadata;
     target?: SheetIoTarget;
   }): Promise<Uint8Array> {
     const format = params.format ?? 'xlsx';
+    const adapter = this._adapter$.getValue();
     const defaultExport = async (): Promise<Uint8Array> => {
+      if (format === 'xml') {
+        const xmlStr = exportWorkbookToXmlReportTemplate(params.snapshot, params.metadata);
+        return new TextEncoder().encode(xmlStr);
+      }
+
+      const compiledSnap = params.data
+        ? compileWorkbookWithDataset(params.snapshot, params.data, {
+            metadata: params.metadata,
+            onBeforeCompile: adapter.onBeforeCompile,
+            onAfterCompile: adapter.onAfterCompile,
+            formatCellDisplay: adapter.formatCellDisplay,
+          })
+        : params.snapshot;
+
       if (format === 'xlsx') {
-        return exportXlsxBytes(params.snapshot, params.data);
+        const resolvedImages = await this._collectResolvedImages(compiledSnap, params.printConfig);
+        return exportXlsxBytes(compiledSnap, undefined, {
+          resolvedImages,
+          maxRowsPerSheet: params.printConfig?.maxRowsPerSheet ?? undefined,
+        });
       }
       if (format === 'xls') {
-        const outWb = params.data
-          ? compileWorkbookWithDataset(params.snapshot, params.data)
-          : params.snapshot;
-        return exportWorkbookToLegacyXlsBytes(outWb);
+        return exportWorkbookToLegacyXlsBytes(compiledSnap);
       }
       if (format === 'csv') {
-        return new TextEncoder().encode(exportWorksheetCsv(params.snapshot, params.data));
+        return new TextEncoder().encode(exportWorksheetCsv(compiledSnap));
       }
       if (format === 'html') {
+        const resolvedImages = await this._collectResolvedImages(compiledSnap, params.printConfig);
         return new TextEncoder().encode(
-          exportSheetPrintHtml(params.snapshot, {
-            data: params.data,
+          exportSheetPrintHtml(compiledSnap, {
             sheetId: params.sheetId,
             printConfig: params.printConfig,
+            resolvedImages,
           })
         );
       }
       if (format === 'pdf') {
-        return exportWorkbookToPdfBytes(params.snapshot, {
-          data: params.data,
+        const resolvedImages = await this._collectResolvedImages(compiledSnap, params.printConfig);
+        return exportWorkbookToPdfBytes(compiledSnap, {
           sheetId: params.sheetId,
           printConfig: params.printConfig,
+          resolvedImages,
         });
       }
       if (format === 'docx') {
-        const outWb = params.data
-          ? compileWorkbookWithDataset(params.snapshot, params.data)
-          : params.snapshot;
         const targetSid =
-          params.sheetId ?? outWb.sheetOrder?.[0] ?? Object.keys(outWb.sheets ?? {})[0];
-        if (!params.data && targetSid && outWb.sheets?.[targetSid]?.cellData) {
+          params.sheetId ?? compiledSnap.sheetOrder?.[0] ?? Object.keys(compiledSnap.sheets ?? {})[0];
+        if (!params.data && targetSid && compiledSnap.sheets?.[targetSid]?.cellData) {
           evaluateBasicSheetFormulas(
-            outWb.sheets[targetSid].cellData,
+            compiledSnap.sheets[targetSid].cellData,
             undefined,
-            outWb.sheets[targetSid].mergeData
+            compiledSnap.sheets[targetSid].mergeData
           );
         }
-        return exportSheetToDocxBytes(outWb, params.sheetId);
+        const resolvedImages = await this._collectResolvedImages(compiledSnap, params.printConfig);
+        return exportSheetToDocxBytes(compiledSnap, params.sheetId, { resolvedImages });
       }
-      const out = params.data
-        ? compileWorkbookWithDataset(params.snapshot, params.data)
-        : params.snapshot;
-      return new TextEncoder().encode(JSON.stringify(out, null, 2));
+      return new TextEncoder().encode(JSON.stringify(compiledSnap, null, 2));
     };
-
-    const adapter = this._adapter$.getValue();
     const requested = params.target ?? 'auto';
     const effective: 'browser' | 'server' =
       requested === 'auto' ? (adapter.exportSheet ? 'server' : 'browser') : requested;

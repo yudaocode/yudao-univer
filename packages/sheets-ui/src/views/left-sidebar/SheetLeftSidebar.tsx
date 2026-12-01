@@ -7,6 +7,7 @@ import {
 import {
   ScrollToCellOperation,
   SetRangeValuesMutation,
+  SetWorksheetActiveOperation,
   SheetsSelectionsService,
 } from '@univerjs/sheets';
 import { ISidebarService, useDependency, useObservable } from '@univerjs/ui';
@@ -15,6 +16,7 @@ import {
   cellCoordsToA1,
   type ISheetBoundCellInfo,
   ISheetTemplateService,
+  resolveSelectionMasterCell,
   scanWorkbookBoundCells,
 } from '@yudao/univer-sheets';
 import React, { useEffect, useState } from 'react';
@@ -48,23 +50,33 @@ export const SheetLeftSidebar: React.FC = () => {
   const [activeCellLabel, setActiveCellLabel] = useState('A1');
 
   useEffect(() => {
-    const disp = commandService.onCommandExecuted((info) => {
-      if (info.id === SetRangeValuesMutation.id || info.id.startsWith('yudao-sheets')) {
-        setRev((v) => v + 1);
-      }
-    });
-    return () => disp.dispose();
-  }, [commandService]);
-
-  useEffect(() => {
-    const sub = selectionService.selectionChanged$.subscribe(() => {
+    const refreshActiveCell = () => {
       const primary = selectionService.getCurrentLastSelectionPrimaryCell();
-      if (primary) {
-        setActiveCellLabel(cellCoordsToA1(primary.actualRow, primary.actualColumn));
+      const activeSheet = workbook?.getActiveSheet();
+      const resolved = resolveSelectionMasterCell(primary, activeSheet?.getMergeData());
+      setActiveCellLabel(cellCoordsToA1(resolved.row, resolved.col));
+    };
+    const disp = commandService.onCommandExecuted((info) => {
+      if (
+        info.id === SetRangeValuesMutation.id ||
+        info.id === SetWorksheetActiveOperation.id ||
+        info.id.startsWith('yudao-sheets')
+      ) {
+        setRev((v) => v + 1);
+        if (info.id === SetWorksheetActiveOperation.id) {
+          refreshActiveCell();
+        }
       }
     });
-    return () => sub.unsubscribe();
-  }, [selectionService]);
+    const sub = selectionService.selectionChanged$.subscribe(() => {
+      refreshActiveCell();
+    });
+    refreshActiveCell();
+    return () => {
+      disp.dispose();
+      sub.unsubscribe();
+    };
+  }, [commandService, selectionService, workbook]);
 
   if (!workbook || !features.datasetBinding) {
     return null;
@@ -75,39 +87,52 @@ export const SheetLeftSidebar: React.FC = () => {
 
   const metadata = templateService.getTemplateMetadata(workbook.getUnitId());
   const datasets = metadata.datasets ?? [];
-  const boundCells = scanWorkbookBoundCells(workbook.save(), metadata.sampleData);
+  const boundCells = scanWorkbookBoundCells(workbook.save(), metadata.sampleData).filter((item) => {
+    const sh = workbook.getSheetBySheetId(item.sheetId);
+    return sh ? !sh.isSheetHidden() : true;
+  });
 
   const handleJumpToCell = (item: ISheetBoundCellInfo) => {
     try {
-      selectionService.setSelections(workbook.getUnitId(), item.sheetId, [
+      const unitId = workbook.getUnitId();
+      const targetSheet = workbook.getSheetBySheetId(item.sheetId);
+      if (!targetSheet || targetSheet.isSheetHidden()) return;
+      if (workbook.getActiveSheet()?.getSheetId() !== item.sheetId) {
+        commandService.syncExecuteCommand(SetWorksheetActiveOperation.id, {
+          unitId,
+          subUnitId: item.sheetId,
+        });
+      }
+      const master = resolveSelectionMasterCell(
+        { row: item.row, col: item.col },
+        targetSheet.getMergeData()
+      );
+      const selRange = master.mergeRange ?? {
+        startRow: master.row,
+        endRow: master.row,
+        startColumn: master.col,
+        endColumn: master.col,
+      };
+      const isMerged = Boolean(master.mergeRange);
+      selectionService.setSelections(unitId, item.sheetId, [
         {
-          range: {
-            startRow: item.row,
-            endRow: item.row,
-            startColumn: item.col,
-            endColumn: item.col,
-          },
+          range: selRange,
           primary: {
-            actualRow: item.row,
-            actualColumn: item.col,
-            startRow: item.row,
-            endRow: item.row,
-            startColumn: item.col,
-            endColumn: item.col,
-            isMerged: false,
-            isMergedMainCell: false,
+            actualRow: master.row,
+            actualColumn: master.col,
+            startRow: selRange.startRow,
+            endRow: selRange.endRow,
+            startColumn: selRange.startColumn,
+            endColumn: selRange.endColumn,
+            isMerged,
+            isMergedMainCell: isMerged,
           },
           style: null,
         },
       ]);
       commandService.syncExecuteCommand(ScrollToCellOperation.id, {
-        unitId: workbook.getUnitId(),
-        range: {
-          startRow: item.row,
-          endRow: item.row,
-          startColumn: item.col,
-          endColumn: item.col,
-        },
+        unitId,
+        range: selRange,
       });
     } catch {
       // Ignore if renderer not yet ready
@@ -138,13 +163,15 @@ export const SheetLeftSidebar: React.FC = () => {
 
       {tab === 'datasets' ? (
         <div className="yudao-sheet-left-body">
-          <button
-            type="button"
-            className="yudao-sheet-btn is-soft-primary"
-            onClick={() => commandService.syncExecuteCommand(FillSheetSampleDatasetOperation.id)}
-          >
-            展开并填充测试数据 (可 Ctrl+Z)
-          </button>
+          {features.sampleDataFill && (
+            <button
+              type="button"
+              className="yudao-sheet-btn is-soft-primary"
+              onClick={() => commandService.syncExecuteCommand(FillSheetSampleDatasetOperation.id)}
+            >
+              展开并填充测试数据 (可 Ctrl+Z)
+            </button>
+          )}
 
           <div
             style={{
@@ -159,11 +186,15 @@ export const SheetLeftSidebar: React.FC = () => {
           >
             当前选中单元格：<strong style={{ color: '#2C53F1' }}>{activeCellLabel}</strong>
             <br />
-            点击字段自动写入绑定表达式（<code style={{ color: '#7D8698' }}>#items.*</code> 为纵向列表自动下推）。
+            点击或拖拽字段至单元格写入绑定表达式（<code style={{ color: '#7D8698' }}>#items.*</code> 为纵向列表自动下推）。
           </div>
 
           {datasets.map((group) => (
-            <div key={group.id} className="yudao-sheet-section" style={{ padding: '8px 10px' }}>
+            <div
+              key={group.id || group.name}
+              className="yudao-sheet-section"
+              style={{ padding: '8px 10px' }}
+            >
               <div className="yudao-sheet-section-title">
                 <span>{group.name}</span>
                 {group.isList && (
@@ -182,22 +213,36 @@ export const SheetLeftSidebar: React.FC = () => {
                 )}
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                {group.fields.map((field) => (
-                  <button
-                    key={field.key}
-                    type="button"
-                    className="yudao-sheet-field-btn"
-                    onClick={() =>
-                      commandService.syncExecuteCommand(BindSheetCellDatasetCommand.id, {
-                        unitId: workbook.getUnitId(),
-                        expression: field.key,
-                      })
-                    }
-                  >
-                    <span>{field.label}</span>
-                    <code className="yudao-sheet-field-key">{field.key}</code>
-                  </button>
-                ))}
+                {group.fields.map((field) => {
+                  const fieldExpr =
+                    field.key.includes('.') || field.key.startsWith('#')
+                      ? field.key
+                      : group.id
+                        ? `${group.isList ? '#' : ''}${group.id}.${field.key}`
+                        : field.key;
+                  return (
+                    <button
+                      key={field.key}
+                      type="button"
+                      draggable
+                      className="yudao-sheet-field-btn"
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('application/x-yudao-sheet-field', fieldExpr);
+                        e.dataTransfer.setData('text/plain', fieldExpr);
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      onClick={() =>
+                        commandService.syncExecuteCommand(BindSheetCellDatasetCommand.id, {
+                          unitId: workbook.getUnitId(),
+                          expression: fieldExpr,
+                        })
+                      }
+                    >
+                      <span>{field.label}</span>
+                      <code className="yudao-sheet-field-key">{fieldExpr}</code>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ))}

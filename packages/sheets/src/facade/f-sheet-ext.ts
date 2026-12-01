@@ -12,6 +12,7 @@ import {
   AddOrUpdateSheetSlicerCommand,
   AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
+  ApplyImportedWorkbookDataCommand,
   applyNamedFunctionsToSheet,
   ApplySheetConditionPropertiesCommand,
   ApplySheetFilterViewCommand,
@@ -36,6 +37,7 @@ import {
   exportSheetReportPackage,
   exportWorkbookChartSvg,
   exportWorkbookToLegacyXlsBytes,
+  exportWorkbookToXmlReportTemplate,
   type ExternalSheetValuesInput,
   extractSheetFillChangeset,
   extractSheetFillValues,
@@ -54,6 +56,7 @@ import {
   importExcelIntoFillWorkbook,
   importLegacyXlsToWorkbook,
   importSheetReportPackage,
+  importXmlReportTemplateToWorkbook,
   InsertChartSheetCommand,
   InsertSheetFillRowCommand,
   type ISheetAuditingCellNode,
@@ -100,6 +103,7 @@ import {
   type ISheetWorkbookDiffResult,
   type IWhatIfDataTableOptions,
   type IWhatIfDataTableResult,
+  type IXmlReportImportResult,
   paginateWorkbookSnapshot,
   registerNamedFunction,
   RemoveSheetFilterViewCommand,
@@ -527,15 +531,10 @@ export class FEnterpriseWorkbook {
       : generateSheetReportByPrompt(prompt, datasets);
 
     if (applyToWorkbook) {
-      const firstId = generated.sheetOrder?.[0] ?? Object.keys(generated.sheets ?? {})[0];
-      const firstSheet = firstId ? generated.sheets?.[firstId] : undefined;
-      if (firstSheet) {
-        this._commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
-          unitId: this.getId(),
-          worksheetData: firstSheet,
-          styles: generated.styles,
-        });
-      }
+      this._commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+        unitId: this.getId(),
+        workbookData: generated,
+      });
     }
     return generated;
   }
@@ -629,6 +628,17 @@ export class FEnterpriseWorkbook {
     return { valid: true, submitted, result: validation };
   }
 
+  importWorkbookData(
+    workbookData: Partial<IWorkbookData>,
+    metadata?: ISheetTemplateMetadata
+  ): boolean {
+    return this._commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+      unitId: this.getId(),
+      workbookData,
+      metadata,
+    });
+  }
+
   exportReportPackage(): string {
     return exportSheetReportPackage(this.save(), this.getTemplateMetadata());
   }
@@ -636,24 +646,32 @@ export class FEnterpriseWorkbook {
   importReportPackage(json: string | Record<string, unknown>): ISheetReportPackage {
     const pkg = importSheetReportPackage(json);
     const tplSvc = this._injector.get(ISheetTemplateService);
-    tplSvc.setTemplateMetadata(this.getId(), pkg.metadata);
     if (pkg.metadata.sampleData) {
       tplSvc.setActiveDataset(this.getId(), pkg.metadata.sampleData);
     }
-
-    const firstSheetId =
-      pkg.workbook.sheetOrder?.[0] ?? Object.keys(pkg.workbook.sheets ?? {})[0];
-    const firstSheet = firstSheetId ? pkg.workbook.sheets?.[firstSheetId] : undefined;
-    const activeSubUnitId = this._workbook.getActiveSheet()?.getSheetId();
-    if (firstSheet && activeSubUnitId) {
-      this._commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
-        unitId: this.getId(),
-        subUnitId: activeSubUnitId,
-        worksheetData: firstSheet,
-        styles: pkg.workbook.styles,
-      });
-    }
+    this._commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+      unitId: this.getId(),
+      workbookData: pkg.workbook,
+      metadata: pkg.metadata,
+    });
     return pkg;
+  }
+
+  exportXmlReportTemplate(): string {
+    return exportWorkbookToXmlReportTemplate(this._buildExportSnapshot(), this.getTemplateMetadata());
+  }
+
+  importXmlReportTemplate(xml: string, defaultName?: string): IXmlReportImportResult {
+    const parsed = importXmlReportTemplateToWorkbook(
+      xml,
+      defaultName || this.getName() || 'Report Template'
+    );
+    this._commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+      unitId: this.getId(),
+      workbookData: parsed.workbookData,
+      metadata: parsed.metadata,
+    });
+    return parsed;
   }
 
   getIoCapabilities(): ISheetIoCapabilities {
@@ -671,25 +689,23 @@ export class FEnterpriseWorkbook {
     const imported = outcome.workbookData as Partial<IWorkbookData> & Record<string, any>;
     const tplSvc = this._injector.get(ISheetTemplateService);
     const prevMeta = tplSvc.getTemplateMetadata(this.getId());
-    tplSvc.setTemplateMetadata(this.getId(), {
+    const xmlMeta = (imported.__templateMetadata ?? {}) as Partial<ISheetTemplateMetadata>;
+    const nextMeta: ISheetTemplateMetadata = {
       ...prevMeta,
+      ...xmlMeta,
       ...(imported.definedNames ? { definedNames: imported.definedNames } : {}),
       ...(typeof imported.workbookStructureLocked === 'boolean'
         ? { workbookStructureLocked: imported.workbookStructureLocked }
         : {}),
       ...(imported.conditionalRules ? { conditionalRules: imported.conditionalRules } : {}),
       ...(imported.cellNotes ? { cellNotes: imported.cellNotes } : {}),
-    });
+    };
 
-    const firstSheetId = imported.sheetOrder?.[0] ?? Object.keys(imported.sheets ?? {})[0];
-    const firstSheet = firstSheetId ? imported.sheets?.[firstSheetId] : undefined;
-    if (firstSheet) {
-      this._commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
-        unitId: this.getId(),
-        worksheetData: firstSheet,
-        styles: imported.styles,
-      });
-    }
+    this._commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+      unitId: this.getId(),
+      workbookData: imported,
+      metadata: nextMeta,
+    });
     return outcome;
   }
 
@@ -758,15 +774,10 @@ export class FEnterpriseWorkbook {
         ? this.getName() || 'Imported Legacy Workbook'
         : bytesOrFile.name.replace(/\.[^.]+$/, '');
     const imported = importLegacyXlsToWorkbook(bytes, name);
-    const firstSheetId = imported.sheetOrder?.[0] ?? Object.keys(imported.sheets ?? {})[0];
-    const firstSheet = firstSheetId ? imported.sheets?.[firstSheetId] : undefined;
-    if (firstSheet) {
-      this._commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
-        unitId: this.getId(),
-        worksheetData: firstSheet,
-        styles: imported.styles,
-      });
-    }
+    this._commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+      unitId: this.getId(),
+      workbookData: imported,
+    });
     return imported;
   }
 

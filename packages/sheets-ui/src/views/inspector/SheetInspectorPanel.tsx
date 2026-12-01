@@ -8,6 +8,7 @@ import {
 import {
   SetRangeValuesCommand,
   SetRangeValuesMutation,
+  SetWorksheetActiveOperation,
   SheetsSelectionsService,
 } from '@univerjs/sheets';
 import { useDependency, useObservable } from '@univerjs/ui';
@@ -16,6 +17,7 @@ import {
   AddOrUpdateSheetSlicerCommand,
   AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
+  ApplyImportedWorkbookDataCommand,
   BindSheetCellDatasetCommand,
   buildWatchWindowSnapshot,
   cellCoordsToA1,
@@ -40,8 +42,10 @@ import {
   type ISheetDataAlertRule,
   type ISheetGoalSeekResult,
   ISheetIoService,
+  type ISheetPrintConfig,
   type ISheetQueryParamField,
   ISheetTemplateService,
+  resolveSelectionMasterCell,
   RestoreSheetVersionCommand,
   SaveSheetVersionCommand,
   scanWorkbookBoundCells,
@@ -145,6 +149,7 @@ export const SheetInspectorPanel: React.FC = () => {
     const disp = commandService.onCommandExecuted((info) => {
       if (
         info.id === SetRangeValuesMutation.id ||
+        info.id === SetWorksheetActiveOperation.id ||
         info.id === ToggleSheetTreeNodeCommand.id ||
         info.id.startsWith('yudao-sheets')
       ) {
@@ -166,8 +171,9 @@ export const SheetInspectorPanel: React.FC = () => {
   if (!sheet) return null;
 
   const primary = selectionService.getCurrentLastSelectionPrimaryCell();
-  const activeRow = primary?.actualRow ?? 0;
-  const activeCol = primary?.actualColumn ?? 0;
+  const resolvedMaster = resolveSelectionMasterCell(primary, sheet.getMergeData());
+  const activeRow = resolvedMaster.row;
+  const activeCol = resolvedMaster.col;
   const activeRef = cellCoordsToA1(activeRow, activeCol);
   const activeCell = sheet.getCellRaw(activeRow, activeCol);
   const cellMeta = getCellYudaoMeta(activeCell) ?? {};
@@ -272,7 +278,7 @@ export const SheetInspectorPanel: React.FC = () => {
           startColumn: activeCol,
           endColumn: activeCol,
         },
-        value: { f: formula },
+        value: { f: formula, v: null, p: null, si: null },
       });
       setAiStatusMsg(`已写入公式 ${formula} -> ${activeRef}`);
     } catch (err: any) {
@@ -291,16 +297,26 @@ export const SheetInspectorPanel: React.FC = () => {
             datasets: metadata.datasets,
           })
         : generateSheetReportByPrompt(promptText, metadata.datasets);
-      const firstId = generated.sheetOrder?.[0] ?? Object.keys(generated.sheets ?? {})[0];
-      const firstSheet = firstId ? generated.sheets?.[firstId] : undefined;
-      if (firstSheet) {
-        commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
+      const sheetCount =
+        generated.sheetOrder?.length ?? Object.keys(generated.sheets ?? {}).length;
+      if (sheetCount > 1) {
+        commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
           unitId,
-          subUnitId: sheet.getSheetId(),
-          worksheetData: firstSheet,
-          styles: generated.styles,
+          workbookData: generated,
         });
-        setAiStatusMsg('已根据指令生成智能报表模板');
+        setAiStatusMsg('已根据指令生成多工作表智能报表模板');
+      } else {
+        const firstId = generated.sheetOrder?.[0] ?? Object.keys(generated.sheets ?? {})[0];
+        const firstSheet = firstId ? generated.sheets?.[firstId] : undefined;
+        if (firstSheet) {
+          commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
+            unitId,
+            subUnitId: sheet.getSheetId(),
+            worksheetData: firstSheet,
+            styles: generated.styles,
+          });
+          setAiStatusMsg('已根据指令生成智能报表模板');
+        }
       }
     } catch (err: any) {
       setAiStatusMsg(`智能建表失败：${err?.message || String(err)}`);
@@ -336,21 +352,14 @@ export const SheetInspectorPanel: React.FC = () => {
       try {
         const text = await file.text();
         const pkg = importSheetReportPackage(text);
-        templateService.setTemplateMetadata(unitId, pkg.metadata);
         if (pkg.metadata.sampleData) {
           templateService.setActiveDataset(unitId, pkg.metadata.sampleData);
         }
-        const firstId =
-          pkg.workbook.sheetOrder?.[0] ?? Object.keys(pkg.workbook.sheets ?? {})[0];
-        const firstSheet = firstId ? pkg.workbook.sheets?.[firstId] : undefined;
-        if (firstSheet) {
-          commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
-            unitId,
-            subUnitId: sheet.getSheetId(),
-            worksheetData: firstSheet,
-            styles: pkg.workbook.styles,
-          });
-        }
+        commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+          unitId,
+          workbookData: pkg.workbook,
+          metadata: pkg.metadata,
+        });
         setPkgStatusMsg(`已导入报表迁移包「${file.name}」`);
       } catch (err: any) {
         setPkgStatusMsg(`导入迁移包失败：${err?.message || String(err)}`);
@@ -358,6 +367,16 @@ export const SheetInspectorPanel: React.FC = () => {
     };
     input.click();
   };
+
+  const availableSubTabs: Array<{ id: InspectorSubTab; label: string }> = [
+    { id: 'bind', label: '扩展' },
+    ...(features.visualTab ? [{ id: 'visual' as const, label: '视觉' }] : []),
+    ...(features.analyticsTab ? [{ id: 'analytics' as const, label: '透视' }] : []),
+    ...(features.fillTab ? [{ id: 'fill' as const, label: '填报' }] : []),
+  ];
+  const activeSubTab: InspectorSubTab = availableSubTabs.some((t) => t.id === subTab)
+    ? subTab
+    : 'bind';
 
   return (
     <div className="yudao-sheet-inspector">
@@ -401,21 +420,19 @@ export const SheetInspectorPanel: React.FC = () => {
         )}
       </div>
 
-      {/* 4-Mode Sub-Navigation when Enterprise Features are Active */}
-      {features.datasetBinding && (
-        <div className="yudao-sheet-segmented" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
-          {[
-            { id: 'bind', label: '扩展' },
-            { id: 'visual', label: '视觉' },
-            { id: 'analytics', label: '透视' },
-            { id: 'fill', label: '填报' },
-          ].map((item) => (
+      {/* Sub-Navigation when Enterprise Features are Active */}
+      {features.datasetBinding && availableSubTabs.length > 1 && (
+        <div
+          className="yudao-sheet-segmented"
+          style={{ gridTemplateColumns: `repeat(${availableSubTabs.length}, 1fr)` }}
+        >
+          {availableSubTabs.map((item) => (
             <button
               key={item.id}
               type="button"
-              className={`yudao-sheet-segmented-item ${subTab === item.id ? 'is-active' : ''}`}
+              className={`yudao-sheet-segmented-item ${activeSubTab === item.id ? 'is-active' : ''}`}
               style={{ padding: '4px 2px', fontSize: 11 }}
-              onClick={() => setSubTab(item.id as InspectorSubTab)}
+              onClick={() => setSubTab(item.id)}
             >
               {item.label}
             </button>
@@ -424,7 +441,7 @@ export const SheetInspectorPanel: React.FC = () => {
       )}
 
       {/* SubTab 1: Dataset Binding, Independent Zones, LoopBlocks, Collapsible Tree, Grouping */}
-      {features.datasetBinding && subTab === 'bind' && (
+      {features.datasetBinding && activeSubTab === 'bind' && (
         <div className="yudao-sheet-section">
           <div className="yudao-sheet-section-title">
             <span>数据集与交叉扩展</span>
@@ -464,27 +481,13 @@ export const SheetInspectorPanel: React.FC = () => {
               value={currentBoundKey}
               onChange={(e) => {
                 const val = e.target.value;
-                if (!val) {
-                  commandService.syncExecuteCommand(SetRangeValuesCommand.id, {
-                    unitId,
-                    subUnitId: sheet.getSheetId(),
-                    range: {
-                      startRow: activeRow,
-                      endRow: activeRow,
-                      startColumn: activeCol,
-                      endColumn: activeCol,
-                    },
-                    value: { v: '' },
-                  });
-                } else {
-                  commandService.syncExecuteCommand(BindSheetCellDatasetCommand.id, {
-                    unitId,
-                    subUnitId: sheet.getSheetId(),
-                    row: activeRow,
-                    col: activeCol,
-                    expression: val,
-                  });
-                }
+                commandService.syncExecuteCommand(BindSheetCellDatasetCommand.id, {
+                  unitId,
+                  subUnitId: sheet.getSheetId(),
+                  row: activeRow,
+                  col: activeCol,
+                  expression: val,
+                });
               }}
             >
               <option value="">-- 未绑定（普通单元格） --</option>
@@ -595,6 +598,15 @@ export const SheetInspectorPanel: React.FC = () => {
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
               <input
                 type="checkbox"
+                checked={Boolean(cellMeta.auto || (activeCell?.custom as Record<string, any> | undefined)?.auto)}
+                onChange={(e) => patchCellMeta({ auto: e.target.checked || undefined })}
+              />
+              <span>伴随同行列表自动复制扩展 (auto)</span>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
                 checked={Boolean(cellMeta.treeConfig?.enabled)}
                 onChange={(e) => {
                   if (!e.target.checked) {
@@ -667,61 +679,65 @@ export const SheetInspectorPanel: React.FC = () => {
                 <option value="COUNT">组末计数 (COUNT)</option>
               </select>
             </label>
-            <label className="yudao-sheet-field-row">
-              <span>区域循环块行数 (LoopBlock)</span>
-              <select
-                value={cellMeta.loopBlockSpanRows ?? 1}
-                onChange={(e) => {
-                  const n = Number(e.target.value);
-                  patchCellMeta({
-                    loopBlockSpanRows: n > 1 ? n : undefined,
-                    loopBlockGapRows: n > 1 ? 1 : undefined,
-                  });
-                }}
-              >
-                <option value={1}>1 行（常规单行列表）</option>
-                <option value={2}>2 行块循环（标签卡）</option>
-                <option value={3}>3 行块循环（标准工资条）</option>
-                <option value={4}>4 行块循环（凭证/工牌）</option>
-              </select>
-            </label>
+            {features.loopBlocks && (
+              <label className="yudao-sheet-field-row">
+                <span>区域循环块行数 (LoopBlock)</span>
+                <select
+                  value={cellMeta.loopBlockSpanRows ?? 1}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    patchCellMeta({
+                      loopBlockSpanRows: n > 1 ? n : undefined,
+                      loopBlockGapRows: n > 1 ? 1 : undefined,
+                    });
+                  }}
+                >
+                  <option value={1}>1 行（常规单行列表）</option>
+                  <option value={2}>2 行块循环（标签卡）</option>
+                  <option value={3}>3 行块循环（标准工资条）</option>
+                  <option value={4}>4 行块循环（凭证/工牌）</option>
+                </select>
+              </label>
+            )}
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-            <label className="yudao-sheet-field-row">
-              <span>横向平铺卡片列数 (tileColumns)</span>
-              <select
-                value={cellMeta.loopBlockTileColumns ?? 1}
-                onChange={(e) => {
-                  const cols = Number(e.target.value);
-                  patchCellMeta({
-                    loopBlockTileColumns: cols >= 2 ? cols : undefined,
-                    loopBlockTileGapCols: cols >= 2 ? 1 : undefined,
-                    loopBlockSpanRows:
-                      cols >= 2 && (!cellMeta.loopBlockSpanRows || cellMeta.loopBlockSpanRows < 2)
-                        ? 2
-                        : cellMeta.loopBlockSpanRows,
-                  });
-                }}
-              >
-                <option value={1}>1 列（纵向流式排列）</option>
-                <option value={2}>2 列横向平铺卡片</option>
-                <option value={3}>3 列横向平铺标签</option>
-                <option value={4}>4 列横向平铺工牌</option>
-              </select>
-            </label>
-            <label className="yudao-sheet-field-row">
-              <span>主子块嵌套子表字段</span>
-              <input
-                type="text"
-                placeholder="如 items（主子套打）"
-                value={cellMeta.loopBlockSubListField ?? ''}
-                onChange={(e) =>
-                  patchCellMeta({ loopBlockSubListField: e.target.value.trim() || undefined })
-                }
-              />
-            </label>
-          </div>
+          {features.loopBlocks && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+              <label className="yudao-sheet-field-row">
+                <span>横向平铺卡片列数 (tileColumns)</span>
+                <select
+                  value={cellMeta.loopBlockTileColumns ?? 1}
+                  onChange={(e) => {
+                    const cols = Number(e.target.value);
+                    patchCellMeta({
+                      loopBlockTileColumns: cols >= 2 ? cols : undefined,
+                      loopBlockTileGapCols: cols >= 2 ? 1 : undefined,
+                      loopBlockSpanRows:
+                        cols >= 2 && (!cellMeta.loopBlockSpanRows || cellMeta.loopBlockSpanRows < 2)
+                          ? 2
+                          : cellMeta.loopBlockSpanRows,
+                    });
+                  }}
+                >
+                  <option value={1}>1 列（纵向流式排列）</option>
+                  <option value={2}>2 列横向平铺卡片</option>
+                  <option value={3}>3 列横向平铺标签</option>
+                  <option value={4}>4 列横向平铺工牌</option>
+                </select>
+              </label>
+              <label className="yudao-sheet-field-row">
+                <span>主子块嵌套子表字段</span>
+                <input
+                  type="text"
+                  placeholder="如 items（主子套打）"
+                  value={cellMeta.loopBlockSubListField ?? ''}
+                  onChange={(e) =>
+                    patchCellMeta({ loopBlockSubListField: e.target.value.trim() || undefined })
+                  }
+                />
+              </label>
+            </div>
+          )}
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
             <label className="yudao-sheet-field-row">
@@ -793,269 +809,283 @@ export const SheetInspectorPanel: React.FC = () => {
             </button>
           </div>
 
-          <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
+          {features.outlines && (
+            <>
+              <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
 
-          <div style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
-            行列分级大纲组合 (Outline Levels)
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
-            <button
-              type="button"
-              className="yudao-sheet-btn"
-              onClick={() => {
-                const lastSel = selections[selections.length - 1]?.range;
-                const sRow = lastSel ? lastSel.startRow : activeRow;
-                const eRow = lastSel ? lastSel.endRow : activeRow + 2;
-                commandService.syncExecuteCommand(GroupSheetOutlineCommand.id, {
-                  unitId,
-                  sheetId: sheet.getSheetId(),
-                  dimension: 'row',
-                  startIndex: sRow,
-                  endIndex: eRow,
-                });
-              }}
-            >
-              组合选区行
-            </button>
-            <button
-              type="button"
-              className="yudao-sheet-btn"
-              onClick={() => {
-                const lastSel = selections[selections.length - 1]?.range;
-                const sCol = lastSel ? lastSel.startColumn : activeCol;
-                const eCol = lastSel ? lastSel.endColumn : activeCol + 1;
-                commandService.syncExecuteCommand(GroupSheetOutlineCommand.id, {
-                  unitId,
-                  sheetId: sheet.getSheetId(),
-                  dimension: 'column',
-                  startIndex: sCol,
-                  endIndex: eCol,
-                });
-              }}
-            >
-              组合选区列
-            </button>
-            <button
-              type="button"
-              className="yudao-sheet-btn"
-              onClick={() => {
-                const sheetOutlines = templateService.getOutlines(unitId, sheet.getSheetId());
-                const hit = sheetOutlines[sheetOutlines.length - 1];
-                if (hit) {
-                  commandService.syncExecuteCommand(UngroupSheetOutlineCommand.id, {
-                    unitId,
-                    outlineId: hit.id,
-                  });
-                }
-              }}
-            >
-              取消组合
-            </button>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, color: '#4E5565' }}>
-            <span>行大纲层级:</span>
-            <span style={{ display: 'inline-flex', gap: 4 }}>
-              {[1, 2, 3].map((lvl) => (
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
+                行列分级大纲组合 (Outline Levels)
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
                 <button
-                  key={`r_${lvl}`}
                   type="button"
                   className="yudao-sheet-btn"
-                  style={{ padding: '2px 8px', fontSize: 10.5 }}
-                  onClick={() =>
-                    commandService.syncExecuteCommand(ExpandSheetOutlineToLevelCommand.id, {
+                  onClick={() => {
+                    const lastSel = selections[selections.length - 1]?.range;
+                    const sRow = lastSel ? lastSel.startRow : activeRow;
+                    const eRow = lastSel ? lastSel.endRow : activeRow + 2;
+                    commandService.syncExecuteCommand(GroupSheetOutlineCommand.id, {
                       unitId,
                       sheetId: sheet.getSheetId(),
                       dimension: 'row',
-                      maxVisibleLevel: lvl,
-                    })
-                  }
+                      startIndex: sRow,
+                      endIndex: eRow,
+                    });
+                  }}
                 >
-                  {lvl}
+                  组合选区行
                 </button>
-              ))}
-            </span>
-            <span>列大纲层级:</span>
-            <span style={{ display: 'inline-flex', gap: 4 }}>
-              {[1, 2, 3].map((lvl) => (
                 <button
-                  key={`c_${lvl}`}
                   type="button"
                   className="yudao-sheet-btn"
-                  style={{ padding: '2px 8px', fontSize: 10.5 }}
-                  onClick={() =>
-                    commandService.syncExecuteCommand(ExpandSheetOutlineToLevelCommand.id, {
+                  onClick={() => {
+                    const lastSel = selections[selections.length - 1]?.range;
+                    const sCol = lastSel ? lastSel.startColumn : activeCol;
+                    const eCol = lastSel ? lastSel.endColumn : activeCol + 1;
+                    commandService.syncExecuteCommand(GroupSheetOutlineCommand.id, {
                       unitId,
                       sheetId: sheet.getSheetId(),
                       dimension: 'column',
-                      maxVisibleLevel: lvl,
-                    })
-                  }
-                >
-                  {lvl}
-                </button>
-              ))}
-            </span>
-          </div>
-
-          <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
-              查询参数栏配置 (Query Params)
-            </span>
-            <span style={{ fontSize: 10.5, color: '#7D8698' }}>
-              已配 {(metadata.queryParamFields ?? []).length} 项
-            </span>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
-            <label className="yudao-sheet-field-row">
-              <span>参数编码 (name)</span>
-              <input
-                type="text"
-                placeholder="如 dept"
-                value={qpName}
-                onChange={(e) => setQpName(e.target.value)}
-              />
-            </label>
-            <label className="yudao-sheet-field-row">
-              <span>显示标签 (label)</span>
-              <input
-                type="text"
-                placeholder="如 所属部门"
-                value={qpLabel}
-                onChange={(e) => setQpLabel(e.target.value)}
-              />
-            </label>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
-            <label className="yudao-sheet-field-row">
-              <span>控件类型 (widget)</span>
-              <select
-                value={qpWidget}
-                onChange={(e) => setQpWidget(e.target.value as SheetQueryParamWidget)}
-              >
-                <option value="text">文本输入 (text)</option>
-                <option value="number">数值输入 (number)</option>
-                <option value="select">下拉单选 (select)</option>
-                <option value="multiSelect">下拉多选 (multiSelect)</option>
-                <option value="date">日期选择 (date)</option>
-                <option value="dateRange">日期区间 (dateRange)</option>
-                <option value="cascader">级联选择 (cascader)</option>
-              </select>
-            </label>
-            <label className="yudao-sheet-field-row">
-              <span>匹配方式 (searchMode)</span>
-              <select
-                value={qpSearchMode}
-                onChange={(e) => setQpSearchMode(e.target.value as SheetQuerySearchMode)}
-              >
-                <option value="exact">精确等于 (exact)</option>
-                <option value="fuzzy">模糊包含 (fuzzy)</option>
-                <option value="range">区间过滤 (range)</option>
-                <option value="in">集合包含 (in)</option>
-                <option value="gt">大于 (gt)</option>
-                <option value="gte">大于等于 (gte)</option>
-                <option value="lt">小于 (lt)</option>
-                <option value="lte">小于等于 (lte)</option>
-              </select>
-            </label>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
-            <input
-              type="text"
-              placeholder="数据集编码(可选)"
-              style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #E3E5EA', borderRadius: 6 }}
-              value={qpDatasetCode}
-              onChange={(e) => setQpDatasetCode(e.target.value)}
-            />
-            <input
-              type="text"
-              placeholder="目标字段(默认同name)"
-              style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #E3E5EA', borderRadius: 6 }}
-              value={qpTargetField}
-              onChange={(e) => setQpTargetField(e.target.value)}
-            />
-            <input
-              type="text"
-              placeholder="默认值(可选)"
-              style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #E3E5EA', borderRadius: 6 }}
-              value={qpDefaultVal}
-              onChange={(e) => setQpDefaultVal(e.target.value)}
-            />
-          </div>
-          <button
-            type="button"
-            className="yudao-sheet-btn is-soft-primary"
-            onClick={() => {
-              const cleanName = qpName.trim();
-              if (!cleanName) return;
-              const curFields = [...(metadata.queryParamFields ?? [])];
-              const nextField: ISheetQueryParamField = {
-                name: cleanName,
-                label: qpLabel.trim() || cleanName,
-                widget: qpWidget,
-                searchMode: qpSearchMode,
-                datasetCode: qpDatasetCode.trim() || undefined,
-                targetField: qpTargetField.trim() || undefined,
-                defaultValue: qpDefaultVal.trim() !== '' ? qpDefaultVal.trim() : undefined,
-              };
-              const idx = curFields.findIndex((f) => f.name === cleanName);
-              if (idx >= 0) curFields[idx] = nextField;
-              else curFields.push(nextField);
-              commandService.syncExecuteCommand(SetSheetQueryParamFieldsCommand.id, {
-                unitId,
-                fields: curFields,
-              });
-            }}
-          >
-            + 添加/更新查询参数
-          </button>
-          {(metadata.queryParamFields ?? []).length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {(metadata.queryParamFields ?? []).map((qf) => (
-                <div
-                  key={qf.name}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    fontSize: 11,
-                    padding: '4px 6px',
-                    borderRadius: 5,
-                    background: '#F9FAFB',
-                    border: '1px solid #E3E5EA',
-                    color: '#31363F',
+                      startIndex: sCol,
+                      endIndex: eCol,
+                    });
                   }}
                 >
-                  <span>
-                    <strong>{qf.label}</strong> (<code>${`{param.${qf.name}}`}</code> · {qf.widget} /{' '}
-                    {qf.searchMode ?? 'exact'})
-                  </span>
-                  <button
-                    type="button"
-                    className="yudao-sheet-btn"
-                    style={{ padding: '1px 6px', fontSize: 10.5 }}
-                    onClick={() => {
-                      const nextList = (metadata.queryParamFields ?? []).filter(
-                        (item) => item.name !== qf.name
-                      );
-                      commandService.syncExecuteCommand(SetSheetQueryParamFieldsCommand.id, {
+                  组合选区列
+                </button>
+                <button
+                  type="button"
+                  className="yudao-sheet-btn"
+                  onClick={() => {
+                    const sheetOutlines = templateService.getOutlines(unitId, sheet.getSheetId());
+                    const hit = sheetOutlines[sheetOutlines.length - 1];
+                    if (hit) {
+                      commandService.syncExecuteCommand(UngroupSheetOutlineCommand.id, {
                         unitId,
-                        fields: nextList,
+                        outlineId: hit.id,
                       });
-                    }}
+                    }
+                  }}
+                >
+                  取消组合
+                </button>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, color: '#4E5565' }}>
+                <span>行大纲层级:</span>
+                <span style={{ display: 'inline-flex', gap: 4 }}>
+                  {[1, 2, 3].map((lvl) => (
+                    <button
+                      key={`r_${lvl}`}
+                      type="button"
+                      className="yudao-sheet-btn"
+                      style={{ padding: '2px 8px', fontSize: 10.5 }}
+                      onClick={() =>
+                        commandService.syncExecuteCommand(ExpandSheetOutlineToLevelCommand.id, {
+                          unitId,
+                          sheetId: sheet.getSheetId(),
+                          dimension: 'row',
+                          maxVisibleLevel: lvl,
+                        })
+                      }
+                    >
+                      {lvl}
+                    </button>
+                  ))}
+                </span>
+                <span>列大纲层级:</span>
+                <span style={{ display: 'inline-flex', gap: 4 }}>
+                  {[1, 2, 3].map((lvl) => (
+                    <button
+                      key={`c_${lvl}`}
+                      type="button"
+                      className="yudao-sheet-btn"
+                      style={{ padding: '2px 8px', fontSize: 10.5 }}
+                      onClick={() =>
+                        commandService.syncExecuteCommand(ExpandSheetOutlineToLevelCommand.id, {
+                          unitId,
+                          sheetId: sheet.getSheetId(),
+                          dimension: 'column',
+                          maxVisibleLevel: lvl,
+                        })
+                      }
+                    >
+                      {lvl}
+                    </button>
+                  ))}
+                </span>
+              </div>
+            </>
+          )}
+
+          {features.queryParamsConfig && (
+            <>
+              <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
+                  查询参数栏配置 (Query Params)
+                </span>
+                <span style={{ fontSize: 10.5, color: '#7D8698' }}>
+                  已配 {(metadata.queryParamFields ?? []).length} 项
+                </span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                <label className="yudao-sheet-field-row">
+                  <span>参数编码 (name)</span>
+                  <input
+                    type="text"
+                    placeholder="如 dept"
+                    value={qpName}
+                    onChange={(e) => setQpName(e.target.value)}
+                  />
+                </label>
+                <label className="yudao-sheet-field-row">
+                  <span>显示标签 (label)</span>
+                  <input
+                    type="text"
+                    placeholder="如 所属部门"
+                    value={qpLabel}
+                    onChange={(e) => setQpLabel(e.target.value)}
+                  />
+                </label>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                <label className="yudao-sheet-field-row">
+                  <span>控件类型 (widget)</span>
+                  <select
+                    value={qpWidget}
+                    onChange={(e) => setQpWidget(e.target.value as SheetQueryParamWidget)}
                   >
-                    移除
-                  </button>
+                    <option value="text">文本输入 (text)</option>
+                    <option value="number">数值输入 (number)</option>
+                    <option value="select">下拉单选 (select)</option>
+                    <option value="multiSelect">下拉多选 (multiSelect)</option>
+                    <option value="date">日期选择 (date)</option>
+                    <option value="dateRange">日期区间 (dateRange)</option>
+                    <option value="cascader">级联选择 (cascader)</option>
+                  </select>
+                </label>
+                <label className="yudao-sheet-field-row">
+                  <span>匹配方式 (searchMode)</span>
+                  <select
+                    value={qpSearchMode}
+                    onChange={(e) => setQpSearchMode(e.target.value as SheetQuerySearchMode)}
+                  >
+                    <option value="exact">精确等于 (exact)</option>
+                    <option value="ne">不等于 (ne)</option>
+                    <option value="fuzzy">模糊包含 (fuzzy)</option>
+                    <option value="leftLike">结尾匹配 (leftLike)</option>
+                    <option value="rightLike">前缀匹配 (rightLike)</option>
+                    <option value="range">区间过滤 (range)</option>
+                    <option value="in">集合包含 (in)</option>
+                    <option value="notIn">集合排除 (notIn)</option>
+                    <option value="gt">大于 (gt)</option>
+                    <option value="gte">大于等于 (gte)</option>
+                    <option value="lt">小于 (lt)</option>
+                    <option value="lte">小于等于 (lte)</option>
+                    <option value="empty">为空 (empty)</option>
+                    <option value="notEmpty">非空 (notEmpty)</option>
+                  </select>
+                </label>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+                <input
+                  type="text"
+                  placeholder="数据集编码(可选)"
+                  style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #E3E5EA', borderRadius: 6 }}
+                  value={qpDatasetCode}
+                  onChange={(e) => setQpDatasetCode(e.target.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="目标字段(默认同name)"
+                  style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #E3E5EA', borderRadius: 6 }}
+                  value={qpTargetField}
+                  onChange={(e) => setQpTargetField(e.target.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="默认值(可选)"
+                  style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #E3E5EA', borderRadius: 6 }}
+                  value={qpDefaultVal}
+                  onChange={(e) => setQpDefaultVal(e.target.value)}
+                />
+              </div>
+              <button
+                type="button"
+                className="yudao-sheet-btn is-soft-primary"
+                onClick={() => {
+                  const cleanName = qpName.trim();
+                  if (!cleanName) return;
+                  const curFields = [...(metadata.queryParamFields ?? [])];
+                  const nextField: ISheetQueryParamField = {
+                    name: cleanName,
+                    label: qpLabel.trim() || cleanName,
+                    widget: qpWidget,
+                    searchMode: qpSearchMode,
+                    datasetCode: qpDatasetCode.trim() || undefined,
+                    targetField: qpTargetField.trim() || undefined,
+                    defaultValue: qpDefaultVal.trim() !== '' ? qpDefaultVal.trim() : undefined,
+                  };
+                  const idx = curFields.findIndex((f) => f.name === cleanName);
+                  if (idx >= 0) curFields[idx] = nextField;
+                  else curFields.push(nextField);
+                  commandService.syncExecuteCommand(SetSheetQueryParamFieldsCommand.id, {
+                    unitId,
+                    fields: curFields,
+                  });
+                }}
+              >
+                + 添加/更新查询参数
+              </button>
+              {(metadata.queryParamFields ?? []).length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {(metadata.queryParamFields ?? []).map((qf) => (
+                    <div
+                      key={qf.name}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        fontSize: 11,
+                        padding: '4px 6px',
+                        borderRadius: 5,
+                        background: '#F9FAFB',
+                        border: '1px solid #E3E5EA',
+                        color: '#31363F',
+                      }}
+                    >
+                      <span>
+                        <strong>{qf.label}</strong> (<code>${`{param.${qf.name}}`}</code> · {qf.widget} /{' '}
+                        {qf.searchMode ?? 'exact'})
+                      </span>
+                      <button
+                        type="button"
+                        className="yudao-sheet-btn"
+                        style={{ padding: '1px 6px', fontSize: 10.5 }}
+                        onClick={() => {
+                          const nextList = (metadata.queryParamFields ?? []).filter(
+                            (item) => item.name !== qf.name
+                          );
+                          commandService.syncExecuteCommand(SetSheetQueryParamFieldsCommand.id, {
+                            unitId,
+                            fields: nextList,
+                          });
+                        }}
+                      >
+                        移除
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              )}
+            </>
           )}
         </div>
       )}
 
       {/* SubTab 2: Diagonal Header, QRCode/Barcode/CNMONEY, Sparklines & Data Alerts */}
-      {features.datasetBinding && subTab === 'visual' && (
+      {features.datasetBinding && activeSubTab === 'visual' && (
         <div className="yudao-sheet-section">
           <div className="yudao-sheet-section-title">斜线表头 · 条码 · 迷你图 · 预警</div>
 
@@ -1124,26 +1154,55 @@ export const SheetInspectorPanel: React.FC = () => {
             </select>
           </label>
 
-          {cellMeta.renderType === 'barcode' && (
+          {cellMeta.renderType === 'qrcode' && (
             <label className="yudao-sheet-field-row">
-              <span>工业条形码/高密二维码码制规范（9 种标准码制）</span>
+              <span>QRCode 纠错等级 (ISO/IEC 18004)</span>
               <select
-                value={cellMeta.barcodeFormat ?? 'CODE128'}
+                value={cellMeta.qrErrorLevel ?? 'M'}
                 onChange={(e) =>
-                  patchCellMeta({ barcodeFormat: e.target.value as SheetBarcodeFormat })
+                  patchCellMeta({
+                    qrErrorLevel: e.target.value as 'L' | 'M' | 'Q' | 'H',
+                  })
                 }
               >
-                <option value="CODE128">CODE128（通用物流/单号）</option>
-                <option value="GS1_128">GS1_128（医疗器械/供应链 AI 追溯码）</option>
-                <option value="DATAMATRIX">DATAMATRIX（电子元器件 ECC200 二维码）</option>
-                <option value="PDF417">PDF417（航空登机牌/堆叠高密条码）</option>
-                <option value="EAN13">EAN-13（13位零售商品码）</option>
-                <option value="EAN8">EAN-8（8位短商品码）</option>
-                <option value="UPC">UPC-A（北美商超码）</option>
-                <option value="CODE39">CODE39（资产/车架码）</option>
-                <option value="ITF14">ITF-14（物流外箱条码）</option>
+                <option value="L">L (7% 纠错 · 最高容量)</option>
+                <option value="M">M (15% 纠错 · 标准推荐)</option>
+                <option value="Q">Q (25% 纠错 · 抗污损)</option>
+                <option value="H">H (30% 纠错 · 工业级)</option>
               </select>
             </label>
+          )}
+
+          {cellMeta.renderType === 'barcode' && (
+            <>
+              <label className="yudao-sheet-field-row">
+                <span>工业条形码/高密二维码码制规范（9 种标准码制）</span>
+                <select
+                  value={cellMeta.barcodeFormat ?? 'CODE128'}
+                  onChange={(e) =>
+                    patchCellMeta({ barcodeFormat: e.target.value as SheetBarcodeFormat })
+                  }
+                >
+                  <option value="CODE128">CODE128（通用物流/单号）</option>
+                  <option value="GS1_128">GS1_128（医疗器械/供应链 AI 追溯码）</option>
+                  <option value="DATAMATRIX">DATAMATRIX（电子元器件 ECC200 二维码）</option>
+                  <option value="PDF417">PDF417（航空登机牌/堆叠高密条码）</option>
+                  <option value="EAN13">EAN-13（13位零售商品码）</option>
+                  <option value="EAN8">EAN-8（8位短商品码）</option>
+                  <option value="UPC">UPC-A（北美商超码）</option>
+                  <option value="CODE39">CODE39（资产/车架码）</option>
+                  <option value="ITF14">ITF-14（物流外箱条码）</option>
+                </select>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 11.5 }}>
+                <input
+                  type="checkbox"
+                  checked={cellMeta.showBarcodeText !== false}
+                  onChange={(e) => patchCellMeta({ showBarcodeText: e.target.checked })}
+                />
+                <span>条码底部显示可读字符 (showBarcodeText)</span>
+              </label>
+            </>
           )}
 
           <label className="yudao-sheet-field-row">
@@ -1394,7 +1453,7 @@ export const SheetInspectorPanel: React.FC = () => {
       )}
 
       {/* SubTab 3: 12 Enterprise Floating Charts & 2D Pivot Table Generator */}
-      {features.datasetBinding && subTab === 'analytics' && (
+      {features.datasetBinding && activeSubTab === 'analytics' && (
         <div className="yudao-sheet-section">
           <div className="yudao-sheet-section-title">
             <span>浮动图表 & 透视表</span>
@@ -1974,8 +2033,8 @@ export const SheetInspectorPanel: React.FC = () => {
         </div>
       )}
 
-      {/* SubTab 4: Online Data Fill (18 Widgets + Chinese Presets), Dynamic Rows, Protection & Drill-down */}
-      {features.datasetBinding && subTab === 'fill' && (
+      {/* SubTab 4: Online Data Fill (20 Widgets + Chinese Presets), Dynamic Rows, Protection & Drill-down */}
+      {features.datasetBinding && activeSubTab === 'fill' && (
         <div className="yudao-sheet-section">
           <div className="yudao-sheet-section-title">在线数据填报 & 区域保护</div>
 
@@ -2017,7 +2076,7 @@ export const SheetInspectorPanel: React.FC = () => {
                   />
                 </label>
                 <label className="yudao-sheet-field-row">
-                  <span>控件类型 (18 种填报组件)</span>
+                  <span>控件类型 (20 种填报组件)</span>
                   <select
                     value={cellMeta.fillConfig.widget}
                     onChange={(e) =>
@@ -2044,6 +2103,8 @@ export const SheetInspectorPanel: React.FC = () => {
                     <option value="treeSelect">树形选择器 (treeSelect)</option>
                     <option value="userPicker">人员选择器 (userPicker)</option>
                     <option value="deptPicker">部门选择器 (deptPicker)</option>
+                    <option value="rolePicker">角色选择器 (rolePicker)</option>
+                    <option value="location">地理定位坐标 (location)</option>
                     <option value="imageUpload">图片上传 (imageUpload)</option>
                     <option value="fileUpload">附件上传 (fileUpload)</option>
                     <option value="color">颜色选择器 (color)</option>
@@ -2321,55 +2382,57 @@ export const SheetInspectorPanel: React.FC = () => {
       )}
 
       {/* Compact AI Copilot Helper Box */}
-      <div className="yudao-sheet-section">
-        <div className="yudao-sheet-section-title">
-          <span>AI 助手（公式与智能建表）</span>
-          <span
+      {features.aiCopilot && (
+        <div className="yudao-sheet-section">
+          <div className="yudao-sheet-section-title">
+            <span>AI 助手（公式与智能建表）</span>
+            <span
+              style={{
+                fontSize: 10,
+                fontWeight: 500,
+                padding: '1px 6px',
+                borderRadius: 999,
+                background: '#EEEFF1',
+                color: '#4E5565',
+              }}
+            >
+              离线规则 + SPI
+            </span>
+          </div>
+          <input
+            type="text"
             style={{
-              fontSize: 10,
-              fontWeight: 500,
-              padding: '1px 6px',
-              borderRadius: 999,
-              background: '#EEEFF1',
-              color: '#4E5565',
+              width: '100%',
+              boxSizing: 'border-box',
+              fontSize: 11.5,
+              padding: '5px 7px',
+              borderRadius: 6,
+              border: '1px solid #E3E5EA',
+              background: '#FFFFFF',
+              color: '#1B1C1F',
+              outline: 'none',
             }}
-          >
-            离线规则 + SPI
-          </span>
+            placeholder="如：按部门分组统计金额求和并加人民币大写"
+            value={aiPrompt}
+            onChange={(e) => setAiPrompt(e.target.value)}
+          />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+            <button type="button" className="yudao-sheet-btn" onClick={handleGenerateAiFormula}>
+              生成公式
+            </button>
+            <button
+              type="button"
+              className="yudao-sheet-btn is-soft-primary"
+              onClick={handleGenerateAiTemplate}
+            >
+              智能建表
+            </button>
+          </div>
+          {aiStatusMsg && (
+            <div style={{ fontSize: 10.5, color: '#4E5565', lineHeight: 1.35 }}>{aiStatusMsg}</div>
+          )}
         </div>
-        <input
-          type="text"
-          style={{
-            width: '100%',
-            boxSizing: 'border-box',
-            fontSize: 11.5,
-            padding: '5px 7px',
-            borderRadius: 6,
-            border: '1px solid #E3E5EA',
-            background: '#FFFFFF',
-            color: '#1B1C1F',
-            outline: 'none',
-          }}
-          placeholder="如：按部门分组统计金额求和并加人民币大写"
-          value={aiPrompt}
-          onChange={(e) => setAiPrompt(e.target.value)}
-        />
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
-          <button type="button" className="yudao-sheet-btn" onClick={handleGenerateAiFormula}>
-            生成公式
-          </button>
-          <button
-            type="button"
-            className="yudao-sheet-btn is-soft-primary"
-            onClick={handleGenerateAiTemplate}
-          >
-            智能建表
-          </button>
-        </div>
-        {aiStatusMsg && (
-          <div style={{ fontSize: 10.5, color: '#4E5565', lineHeight: 1.35 }}>{aiStatusMsg}</div>
-        )}
-      </div>
+      )}
 
       {/* Print & Pre-printed Overlay Section */}
       {features.printTemplate && (
@@ -2414,6 +2477,39 @@ export const SheetInspectorPanel: React.FC = () => {
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
             <label className="yudao-sheet-field-row">
+              <span>打印输出范围 (printScope)</span>
+              <select
+                value={printCfg.printScope ?? 'activeSheet'}
+                onChange={(e) =>
+                  templateService.patchPrintConfig(unitId, {
+                    printScope: e.target.value as ISheetPrintConfig['printScope'],
+                  })
+                }
+              >
+                <option value="activeSheet">当前工作表</option>
+                <option value="allSheets">全部可见工作表</option>
+                <option value="selection">仅选区范围</option>
+              </select>
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>XLSX 分表行数上限</span>
+              <input
+                type="number"
+                min={0}
+                placeholder="0 不分表"
+                value={printCfg.maxRowsPerSheet ?? 0}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  templateService.patchPrintConfig(unitId, {
+                    maxRowsPerSheet: n > 0 ? n : undefined,
+                  });
+                }}
+              />
+            </label>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+            <label className="yudao-sheet-field-row">
               <span>重复表头行 (thead)</span>
               <input
                 type="number"
@@ -2442,6 +2538,48 @@ export const SheetInspectorPanel: React.FC = () => {
               />
             </label>
           </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+            <label className="yudao-sheet-field-row">
+              <span>图片水印 URL (可选)</span>
+              <input
+                type="text"
+                placeholder="data:image/... 或 URL"
+                value={printCfg.watermarkImageUrl ?? ''}
+                onChange={(e) =>
+                  templateService.patchPrintConfig(unitId, {
+                    watermarkImageUrl: e.target.value,
+                  })
+                }
+              />
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>固定背景图 URL (可选)</span>
+              <input
+                type="text"
+                placeholder="背景纹理/红头底图 URL"
+                value={printCfg.backgroundImageUrl ?? ''}
+                onChange={(e) =>
+                  templateService.patchPrintConfig(unitId, {
+                    backgroundImageUrl: e.target.value,
+                  })
+                }
+              />
+            </label>
+          </div>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={Boolean(printCfg.repeatFreezeInPrint)}
+              onChange={(e) =>
+                templateService.patchPrintConfig(unitId, {
+                  repeatFreezeInPrint: e.target.checked,
+                })
+              }
+            />
+            <span>自动将冻结首行作为跨页重复表头 (repeatFreezeInPrint)</span>
+          </label>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
             <label className="yudao-sheet-field-row">
@@ -2556,100 +2694,102 @@ export const SheetInspectorPanel: React.FC = () => {
       )}
 
       {/* Milestone Version History & Portable Report Migration */}
-      <div className="yudao-sheet-section">
-        <div className="yudao-sheet-section-title">
-          <span>版本历史与报表迁移包</span>
-          <span style={{ fontSize: 10.5, fontWeight: 400, color: '#7D8698' }}>
-            {templateService.listVersionSnapshots(unitId).length} 个快照
-          </span>
-        </div>
-        <div style={{ display: 'flex', gap: 4 }}>
-          <input
-            type="text"
-            style={{
-              flex: 1,
-              minWidth: 0,
-              fontSize: 11.5,
-              padding: '4px 6px',
-              borderRadius: 6,
-              border: '1px solid #E3E5EA',
-              background: '#FFFFFF',
-              color: '#1B1C1F',
-              outline: 'none',
-            }}
-            placeholder="里程碑备注（可选）"
-            value={verLabel}
-            onChange={(e) => setVerLabel(e.target.value)}
-          />
-          <button
-            type="button"
-            className="yudao-sheet-btn is-soft-primary"
-            onClick={() => {
-              commandService.syncExecuteCommand(SaveSheetVersionCommand.id, {
-                unitId,
-                label: verLabel || undefined,
-              });
-              setVerLabel('');
-            }}
-          >
-            保存版本
-          </button>
-        </div>
-        {templateService.listVersionSnapshots(unitId).slice(0, 4).map((v) => (
-          <div
-            key={v.id}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 6,
-              padding: '4px 6px',
-              background: '#FFFFFF',
-              border: '1px solid #E3E5EA',
-              borderRadius: 6,
-              fontSize: 11,
-            }}
-          >
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontWeight: 600, color: '#1B1C1F' }}>{v.label}</div>
-              <div style={{ color: '#7D8698', fontSize: 10 }}>{v.summary}</div>
+      {features.versionHistory && (
+        <div className="yudao-sheet-section">
+          <div className="yudao-sheet-section-title">
+            <span>版本历史与报表迁移包</span>
+            <span style={{ fontSize: 10.5, fontWeight: 400, color: '#7D8698' }}>
+              {templateService.listVersionSnapshots(unitId).length} 个快照
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                borderRadius: 6,
+                border: '1px solid #E3E5EA',
+                background: '#FFFFFF',
+                color: '#1B1C1F',
+                outline: 'none',
+              }}
+              placeholder="里程碑备注（可选）"
+              value={verLabel}
+              onChange={(e) => setVerLabel(e.target.value)}
+            />
+            <button
+              type="button"
+              className="yudao-sheet-btn is-soft-primary"
+              onClick={() => {
+                commandService.syncExecuteCommand(SaveSheetVersionCommand.id, {
+                  unitId,
+                  label: verLabel || undefined,
+                });
+                setVerLabel('');
+              }}
+            >
+              保存版本
+            </button>
+          </div>
+          {templateService.listVersionSnapshots(unitId).slice(0, 4).map((v) => (
+            <div
+              key={v.id}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                padding: '4px 6px',
+                background: '#FFFFFF',
+                border: '1px solid #E3E5EA',
+                borderRadius: 6,
+                fontSize: 11,
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 600, color: '#1B1C1F' }}>{v.label}</div>
+                <div style={{ color: '#7D8698', fontSize: 10 }}>{v.summary}</div>
+              </div>
+              <button
+                type="button"
+                className="yudao-sheet-btn"
+                style={{ padding: '2px 6px', fontSize: 10.5 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(RestoreSheetVersionCommand.id, {
+                    unitId,
+                    versionId: v.id,
+                  })
+                }
+              >
+                回滚
+              </button>
             </div>
+          ))}
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
             <button
               type="button"
               className="yudao-sheet-btn"
-              style={{ padding: '2px 6px', fontSize: 10.5 }}
-              onClick={() =>
-                commandService.syncExecuteCommand(RestoreSheetVersionCommand.id, {
-                  unitId,
-                  versionId: v.id,
-                })
-              }
+              onClick={handleExportReportPackage}
             >
-              回滚
+              导出报表迁移包 (.json)
+            </button>
+            <button
+              type="button"
+              className="yudao-sheet-btn"
+              onClick={handleImportReportPackage}
+            >
+              导入报表迁移包 (.json)
             </button>
           </div>
-        ))}
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
-          <button
-            type="button"
-            className="yudao-sheet-btn"
-            onClick={handleExportReportPackage}
-          >
-            导出报表迁移包 (.json)
-          </button>
-          <button
-            type="button"
-            className="yudao-sheet-btn"
-            onClick={handleImportReportPackage}
-          >
-            导入报表迁移包 (.json)
-          </button>
+          {pkgStatusMsg && (
+            <div style={{ fontSize: 10.5, color: '#4E5565', lineHeight: 1.35 }}>{pkgStatusMsg}</div>
+          )}
         </div>
-        {pkgStatusMsg && (
-          <div style={{ fontSize: 10.5, color: '#4E5565', lineHeight: 1.35 }}>{pkgStatusMsg}</div>
-        )}
-      </div>
+      )}
 
       <button
         type="button"

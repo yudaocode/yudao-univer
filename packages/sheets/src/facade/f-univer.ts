@@ -16,6 +16,7 @@ import {
   type ISheetReportPackage,
   type ISheetTemplateMetadata,
   ISheetTemplateService,
+  type IXmlReportImportResult,
 } from '@yudao/univer-sheets';
 import { FEnterpriseWorkbook } from './f-sheet-ext';
 
@@ -43,6 +44,8 @@ export interface IFUniverSheetsExtMixin {
   isCellEditable(row: number, col: number): boolean;
   exportReportPackage(): string | null;
   importReportPackage(json: string | Record<string, unknown>): ISheetReportPackage | null;
+  exportXmlReportTemplate(): string | null;
+  importXmlReportTemplate(xml: string, defaultName?: string): IXmlReportImportResult | null;
 }
 
 export class FUniverSheetsExtMixin extends FUniver implements IFUniverSheetsExtMixin {
@@ -134,6 +137,14 @@ export class FUniverSheetsExtMixin extends FUniver implements IFUniverSheetsExtM
 
   override importReportPackage(json: string | Record<string, unknown>): ISheetReportPackage | null {
     return this.getActiveEnterpriseWorkbook()?.importReportPackage(json) ?? null;
+  }
+
+  override exportXmlReportTemplate(): string | null {
+    return this.getActiveEnterpriseWorkbook()?.exportXmlReportTemplate() ?? null;
+  }
+
+  override importXmlReportTemplate(xml: string, defaultName?: string): IXmlReportImportResult | null {
+    return this.getActiveEnterpriseWorkbook()?.importXmlReportTemplate(xml, defaultName) ?? null;
   }
 }
 

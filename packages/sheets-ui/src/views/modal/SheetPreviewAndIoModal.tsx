@@ -6,7 +6,7 @@ import {
 } from '@univerjs/core';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
-  ApplyImportedSheetDataCommand,
+  ApplyImportedWorkbookDataCommand,
   ApplySheetQueryParamsAndFillCommand,
   compileWorkbookWithDataset,
   exportSheetPrintHtml,
@@ -19,6 +19,7 @@ import {
   ISheetIoService,
   type ISheetPrintConfig,
   type ISheetQueryParamField,
+  type ISheetTemplateMetadata,
   ISheetTemplateService,
   paginateWorkbookSnapshot,
   type SheetPrintScaleMode,
@@ -80,8 +81,13 @@ export const SheetPreviewAndIoModal: React.FC = () => {
     pageNumberStartPage: 1,
     startPageNumber: 1,
     watermarkText: '',
+    watermarkImageUrl: '',
+    backgroundImageUrl: '',
     overlayBackgroundUrl: '',
     excludeBackgroundOnPrint: true,
+    repeatFreezeInPrint: false,
+    printScope: 'activeSheet',
+    maxRowsPerSheet: undefined,
     trimBlank: true,
   });
 
@@ -90,6 +96,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   const buildInitialQueryValues = (fields: ISheetQueryParamField[]): Record<string, unknown> => {
     const init: Record<string, unknown> = {};
     for (const f of fields) {
+      if (!f.name) continue;
       if (f.defaultValue !== undefined) {
         init[f.name] = f.defaultValue;
       } else if (f.widget === 'dateRange') {
@@ -112,6 +119,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   ) => {
     const activeSheetId = workbook?.getActiveSheet()?.getSheetId();
     const unitId = workbook?.getUnitId();
+    const tplMeta = unitId ? templateService.getTemplateMetadata(unitId) : undefined;
     const loopBlocks = unitId ? templateService.getLoopBlocks(unitId) : undefined;
     const conditionProperties = unitId ? templateService.getConditionProperties(unitId) : undefined;
     const drillLinks = unitId ? templateService.getDrillLinks(unitId) : undefined;
@@ -120,15 +128,24 @@ export const SheetPreviewAndIoModal: React.FC = () => {
 
     const effectiveData =
       dataObj && queryParamFields.length > 0
-        ? filterDatasetsWithQueryParams(dataObj, activeQueryVals ?? queryValues, queryParamFields)
+        ? filterDatasetsWithQueryParams(dataObj, activeQueryVals ?? queryValues, queryParamFields, {
+            matchType: tplMeta?.queryMatchType,
+            conditions: tplMeta?.queryConditions,
+          })
         : dataObj;
 
     const compiled = effectiveData
       ? compileWorkbookWithDataset(snap, effectiveData, {
+          metadata: tplMeta,
           loopBlocks,
           conditionProperties,
           drillLinks,
           customGroupBuckets,
+          datasetLinks: tplMeta?.datasetLinks,
+          subReports: tplMeta?.subReports,
+          onBeforeCompile: ioAdapter.onBeforeCompile,
+          onAfterCompile: ioAdapter.onAfterCompile,
+          formatCellDisplay: ioAdapter.formatCellDisplay,
         })
       : snap;
     if (enablePaging) {
@@ -177,8 +194,14 @@ export const SheetPreviewAndIoModal: React.FC = () => {
       pageNumberStartPage: meta.printConfig?.pageNumberStartPage ?? 1,
       startPageNumber: meta.printConfig?.startPageNumber ?? 1,
       watermarkText: meta.printConfig?.watermarkText ?? '',
+      watermarkImageUrl: meta.printConfig?.watermarkImageUrl ?? '',
+      backgroundImageUrl: meta.printConfig?.backgroundImageUrl ?? '',
       overlayBackgroundUrl: meta.printConfig?.overlayBackgroundUrl ?? '',
       excludeBackgroundOnPrint: meta.printConfig?.excludeBackgroundOnPrint ?? true,
+      repeatFreezeInPrint: meta.printConfig?.repeatFreezeInPrint ?? false,
+      printScope: meta.printConfig?.printScope ?? 'activeSheet',
+      selectionRange: meta.printConfig?.selectionRange,
+      maxRowsPerSheet: meta.printConfig?.maxRowsPerSheet,
       trimBlank: meta.printConfig?.trimBlank ?? true,
     };
 
@@ -294,20 +317,25 @@ export const SheetPreviewAndIoModal: React.FC = () => {
     setStatusTip('已根据模板占位符自动生成类型化模拟数据集');
   };
 
-  const handleDownload = async (format: 'xlsx' | 'xls' | 'csv' | 'pdf' | 'docx') => {
+  const handleDownload = async (format: 'xlsx' | 'xls' | 'csv' | 'pdf' | 'docx' | 'xml') => {
     try {
+      const unitId = workbook.getUnitId();
       const rawParsedData =
-        features.datasetBinding && !skipDatasetOnExport ? JSON.parse(datasetText) : undefined;
+        format !== 'xml' && features.datasetBinding && !skipDatasetOnExport
+          ? JSON.parse(datasetText)
+          : undefined;
       const parsedData =
         rawParsedData && queryParamFields.length > 0
           ? filterDatasetsWithQueryParams(rawParsedData, queryValues, queryParamFields)
           : rawParsedData;
       const bytes = await ioService.exportSheet({
-        unitId: workbook.getUnitId(),
+        unitId,
         snapshot: workbook.save(),
         format,
+        sheetId: workbook.getActiveSheet()?.getSheetId(),
         data: parsedData,
         printConfig: printCfg,
+        metadata: templateService.getTemplateMetadata(unitId),
         target: ioTarget,
       });
       const mime =
@@ -319,17 +347,20 @@ export const SheetPreviewAndIoModal: React.FC = () => {
               ? 'application/pdf'
               : format === 'docx'
                 ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-                : 'text/csv;charset=utf-8';
+                : format === 'xml'
+                  ? 'application/xml;charset=utf-8'
+                  : 'text/csv;charset=utf-8';
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${workbook.name || 'workbook'}.${format}`;
+      const ext = format === 'xml' ? 'report.xml' : format;
+      a.download = `${workbook.name || 'workbook'}.${ext}`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       const channelLabel =
         ioTarget === 'server' ? `服务端 (${ioAdapter.name})` : '浏览器本地引擎';
-      setStatusTip(`已通过 ${channelLabel} 导出 .${format} 文件`);
+      setStatusTip(`已通过 ${channelLabel} 导出 .${ext} 文件`);
     } catch (err: any) {
       const hint =
         err?.suggestedFallback === 'server'
@@ -342,25 +373,28 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   const handleImportBySelectedTarget = () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.xlsx,.xls,.csv,.json';
+    input.accept = '.xlsx,.xls,.xml,.csv,.json';
     input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) return;
       setImportWarnings([]);
       try {
+        const unitId = workbook.getUnitId();
         const outcome = await ioService.importSheetWithReport(file, {
-          unitId: workbook.getUnitId(),
+          unitId,
           target: ioTarget,
         });
-        const imported = outcome.workbookData;
-        const firstId = imported.sheetOrder?.[0] ?? Object.keys(imported.sheets ?? {})[0];
-        const firstSheet = firstId ? imported.sheets?.[firstId] : undefined;
-        if (firstSheet) {
-          commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
-            unitId: workbook.getUnitId(),
-            worksheetData: firstSheet,
-            styles: imported.styles,
-          });
+        const imported = outcome.workbookData as Record<string, any>;
+        const prevMeta = templateService.getTemplateMetadata(unitId);
+        const xmlMeta = (imported.__templateMetadata ?? {}) as Partial<ISheetTemplateMetadata>;
+        const nextMeta: ISheetTemplateMetadata = { ...prevMeta, ...xmlMeta };
+        commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+          unitId,
+          workbookData: imported,
+          metadata: nextMeta,
+        });
+        if (nextMeta.printConfig) {
+          setPrintCfg((prev) => ({ ...prev, ...nextMeta.printConfig }));
         }
         setImportWarnings(outcome.warnings.map((w) => w.message));
         setJsonText(JSON.stringify(workbook.save(), null, 2));
@@ -368,7 +402,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
           renderPreviewSnapshotHtml(
             workbook.save(),
             undefined,
-            printCfg,
+            { ...printCfg, ...(nextMeta.printConfig ?? {}) },
             paginationEnabled,
             pageIndex,
             pageSize
@@ -419,25 +453,18 @@ export const SheetPreviewAndIoModal: React.FC = () => {
         const text = await file.text();
         const pkg = importSheetReportPackage(text);
         const unitId = workbook.getUnitId();
-        templateService.setTemplateMetadata(unitId, pkg.metadata);
         if (pkg.metadata.sampleData) {
           templateService.setActiveDataset(unitId, pkg.metadata.sampleData);
           setDatasetText(JSON.stringify(pkg.metadata.sampleData, null, 2));
         }
-        const firstId =
-          pkg.workbook.sheetOrder?.[0] ?? Object.keys(pkg.workbook.sheets ?? {})[0];
-        const firstSheet = firstId ? pkg.workbook.sheets?.[firstId] : undefined;
-        if (firstSheet) {
-          commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
-            unitId,
-            subUnitId: workbook.getActiveSheet()?.getSheetId(),
-            worksheetData: firstSheet,
-            styles: pkg.workbook.styles,
-          });
-        }
+        commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+          unitId,
+          workbookData: pkg.workbook,
+          metadata: pkg.metadata,
+        });
         setJsonText(JSON.stringify(workbook.save(), null, 2));
         rebuildPreview();
-        setStatusTip(`已导入报表迁移包「${file.name}」（含模板配置、循环块、图表与打印参数）`);
+        setStatusTip(`已导入报表迁移包「${file.name}」（含全工作簿多表、循环块、图表与打印参数）`);
       } catch (err: any) {
         setStatusTip(`导入迁移包失败: ${err?.message || String(err)}`);
       }
@@ -1011,7 +1038,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                   <button type="button" className="yudao-sheet-btn" onClick={handleImportBySelectedTarget}>
-                    导入 (.xlsx/.xls/.csv)
+                    导入 (.xlsx/.xls/.xml/.csv)
                   </button>
                   <button
                     type="button"
@@ -1022,13 +1049,20 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                   </button>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="yudao-sheet-btn"
+                    onClick={() => handleDownload('xml')}
+                  >
+                    导出标准报表 XML
+                  </button>
                   <button type="button" className="yudao-sheet-btn" onClick={handleExportReportPackage}>
                     导出报表迁移包 (.json)
                   </button>
-                  <button type="button" className="yudao-sheet-btn" onClick={handleImportReportPackage}>
-                    导入报表迁移包 (.json)
-                  </button>
                 </div>
+                <button type="button" className="yudao-sheet-btn" onClick={handleImportReportPackage}>
+                  导入报表迁移包 (.yudao-sheet.json)
+                </button>
                 <button type="button" className="yudao-sheet-btn" onClick={handleBrowserPrint}>
                   唤起浏览器矢量打印
                 </button>

@@ -79,6 +79,8 @@ export type SheetFillWidgetType =
   | 'treeSelect'
   | 'userPicker'
   | 'deptPicker'
+  | 'rolePicker'
+  | 'location'
   | 'imageUpload'
   | 'fileUpload'
   | 'color';
@@ -182,10 +184,14 @@ export interface ISheetLoopBlockConfig {
 export interface ISheetCellYudaoMeta {
   /** Expansion direction: `'v'` vertical down, `'h'` horizontal right (cross-tab), `'none'` static */
   expand?: 'v' | 'h' | 'none';
-  /** Explicit FineReport-style left parent cell reference (e.g. `'A6'` or `'none'`) for multi-level nested group/detail expansion */
+  /** Static companion cell auto-follow expansion flag (synced with `cell.custom.auto`) */
+  auto?: boolean;
+  /** Explicit FineReport-style left parent cell reference (e.g. `'A6'`, `'root'`, or `'none'`) for multi-level nested group/detail expansion */
   leftParentCell?: string;
-  /** Explicit FineReport-style top parent cell reference (e.g. `'B5'` or `'none'`) for multi-level cross headers */
+  /** Explicit FineReport-style top parent cell reference (e.g. `'B5'`, `'root'`, or `'none'`) for multi-level cross headers */
   topParentCell?: string;
+  /** Optional sort order when expanding dataset values or groups (`'asc' | 'desc' | 'none'`) */
+  sortOrder?: 'asc' | 'desc' | 'none';
   /** Independent column-band expansion zone identifier so side-by-side list sub-tables expand without shifting adjacent zones */
   zoneId?: string;
   /** Marks this bound list cell/column band to expand independently within its own column zone */
@@ -226,6 +232,14 @@ export interface ISheetCellYudaoMeta {
   renderType?: SheetRichRenderType;
   /** Industrial barcode symbology when `renderType === 'barcode'`. Default: `'CODE128'` */
   barcodeFormat?: SheetBarcodeFormat;
+  /** ISO/IEC 18004 QR error correction level when `renderType === 'qrcode'`. Default: `'M'` */
+  qrErrorLevel?: 'L' | 'M' | 'Q' | 'H';
+  /** Show human-readable value text beneath 1D barcodes */
+  showBarcodeText?: boolean;
+  /** Foreground bar/module color (default `'#000000'`) */
+  barcodeColor?: string;
+  /** Background color behind barcode/QR (default `'#FFFFFF'`) */
+  barcodeBgColor?: string;
   /** Cell micro-chart sparkline configuration */
   sparkline?: ISheetSparklineConfig;
   /** Report drill-down / chart linkage trigger */
@@ -550,10 +564,22 @@ export interface ISheetPrintConfig {
   startPageNumber?: number;
   /** Semi-transparent tiled diagonal text watermark */
   watermarkText?: string;
+  /** Optional watermark image URL or `data:image/*` URI rendered across printed/PDF pages */
+  watermarkImageUrl?: string;
   /** Physical pre-printed invoice/certificate background image URL for visual calibration */
   overlayBackgroundUrl?: string;
+  /** Alias for page/canvas background image URL (`overlayBackgroundUrl` compatible) */
+  backgroundImageUrl?: string;
   /** Show background scan in designer preview, but automatically strip it during print/export */
   excludeBackgroundOnPrint?: boolean;
+  /** Automatically repeat frozen top rows (`sheet.freeze.ySplit`) as page header rows during print/PDF export */
+  repeatFreezeInPrint?: boolean;
+  /** Print/export scope (`'activeSheet'` default, `'allSheets'`, or `'selection'`) */
+  printScope?: 'activeSheet' | 'allSheets' | 'selection';
+  /** Explicit A1 range when `printScope === 'selection'` (e.g. `'B2:F12'`) */
+  selectionRange?: string;
+  /** Automatically split exported `.xlsx` sheets into multiple tabs when row count exceeds `maxRowsPerSheet` */
+  maxRowsPerSheet?: number;
   /** Trim trailing blank rows & columns */
   trimBlank?: boolean;
 }
@@ -795,7 +821,111 @@ export interface ISheetCellNote {
   author?: string;
 }
 
-export interface ISheetTemplateMetadata {
+export interface ISheetDatasetJoinLink {
+  id?: string;
+  /** Left (primary) dataset array key in `data[leftDataset]` */
+  leftDataset: string;
+  /** Right (joined/detail) dataset array key in `data[rightDataset]` */
+  rightDataset: string;
+  /** Join key field on each left record */
+  leftKey: string;
+  /** Join key field on each right record */
+  rightKey: string;
+  /** Join semantics (`'left'` default or `'inner'`) */
+  joinType?: 'left' | 'inner';
+  /** Output dataset key (defaults to `leftDataset`, replacing or enriching it in-memory) */
+  targetDataset?: string;
+  /** When set, attaches matching right rows as a 1:N nested array `leftRow[childField]`; otherwise performs flat relational join */
+  childField?: string;
+  /** Optional prefix applied to right-side fields on flat join collisions */
+  rightPrefix?: string;
+}
+
+export interface ISheetEmbeddedSubReport {
+  id: string;
+  /** Target worksheet ID in the host workbook (defaults to active/first worksheet) */
+  sheetId?: string;
+  /** Top-left anchor A1 cell or range where the compiled sub-report cells are embedded */
+  rangeOrCell: string;
+  /** Embedded sub-report workbook snapshot */
+  templateSnapshot: Partial<import('@univerjs/core').IWorkbookData>;
+  /** Optional mapping `{ subDatasetKey: hostDatasetKeyOrPath }` */
+  datasetMapping?: Record<string, string>;
+  /** Optional scalar parameter mapping `{ subParamKey: hostFieldOrValue }` */
+  paramMapping?: Record<string, string>;
+}
+
+export interface ISheetImageResolvedPayload {
+  bytes: Uint8Array;
+  mimeType: string;
+  width?: number;
+  height?: number;
+  dataUri?: string;
+}
+
+export type SheetImageResolverFn = (
+  src: string
+) =>
+  | Promise<Uint8Array | ArrayBuffer | string | ISheetImageResolvedPayload | null | undefined>
+  | Uint8Array
+  | ArrayBuffer
+  | string
+  | ISheetImageResolvedPayload
+  | null
+  | undefined;
+
+export interface ISheetImageResolver {
+  resolveImage?: SheetImageResolverFn;
+}
+
+export interface ISheetCellClickEvent {
+  unitId: string;
+  sheetId: string;
+  row: number;
+  col: number;
+  cellRef: string;
+  value: unknown;
+  meta?: ISheetCellYudaoMeta;
+}
+
+export interface ISheetBeforeCompileContext {
+  snapshot: import('@univerjs/core').IWorkbookData;
+  data: Record<string, unknown>;
+  metadata?: ISheetTemplateMetadata;
+}
+
+export interface ISheetAfterCompileContext {
+  compiled: import('@univerjs/core').IWorkbookData;
+  template: import('@univerjs/core').IWorkbookData;
+  data: Record<string, unknown>;
+  metadata?: ISheetTemplateMetadata;
+}
+
+export interface ISheetFormatCellDisplayContext {
+  sheetId: string;
+  row: number;
+  col: number;
+  cellRef: string;
+  value: unknown;
+  rawCell?: Record<string, any>;
+  meta?: ISheetCellYudaoMeta;
+}
+
+/**
+ * CSP-safe TypeScript callback hooks (never uses `eval` or `new Function`).
+ */
+export interface ISheetLifecycleHooks {
+  onBeforeCompile?: (context: ISheetBeforeCompileContext) => Record<string, unknown> | void;
+  onAfterCompile?: (
+    context: ISheetAfterCompileContext
+  ) => import('@univerjs/core').IWorkbookData | void;
+  onCellClick?: (event: ISheetCellClickEvent) => void;
+  formatCellDisplay?: (
+    context: ISheetFormatCellDisplayContext
+  ) => string | number | null | undefined;
+}
+
+export interface ISheetTemplateMetadata extends ISheetLifecycleHooks {
   datasets?: ISheetDatasetGroup[];
   dicts?: Record<string, ISheetDictOption[]>;
   sampleData?: Record<string, unknown>;
@@ -822,6 +952,14 @@ export interface ISheetTemplateMetadata {
   cellNotes?: ISheetCellNote[];
   /** Declarative report query filter parameter fields */
   queryParamFields?: ISheetQueryParamField[];
+  /** Logical combinator across query filter conditions (`'AND'` default or `'OR'`) */
+  queryMatchType?: 'AND' | 'OR';
+  /** Additional structured query rule conditions */
+  queryConditions?: ISheetQueryCondition[];
+  /** Multi-dataset in-memory join & 1:N child expansion links */
+  datasetLinks?: ISheetDatasetJoinLink[];
+  /** Embedded sub-report definitions compiled into host worksheet anchors */
+  subReports?: ISheetEmbeddedSubReport[];
   /** Parameterized drill-down hyperlink definitions */
   drillLinks?: ISheetDrillLink[];
   /** Dynamic cell condition property rules (`ConditionProperty`) */
@@ -841,13 +979,26 @@ export type SheetQueryParamWidget =
 
 export type SheetQuerySearchMode =
   | 'exact'
+  | 'ne'
   | 'fuzzy'
+  | 'leftLike'
+  | 'rightLike'
   | 'gt'
   | 'gte'
   | 'lt'
   | 'lte'
   | 'range'
-  | 'in';
+  | 'in'
+  | 'notIn'
+  | 'empty'
+  | 'notEmpty';
+
+export interface ISheetQueryCondition {
+  field: string;
+  mode?: SheetQuerySearchMode;
+  value?: unknown;
+  datasetCode?: string;
+}
 
 export interface ISheetQueryParamField {
   name: string;

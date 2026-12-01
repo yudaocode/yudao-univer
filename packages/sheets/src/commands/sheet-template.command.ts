@@ -9,11 +9,14 @@ import {
   type IMutation,
   type IMutationInfo,
   type IObjectMatrixPrimitiveType,
+  type IRange,
   IUndoRedoService,
   IUniverInstanceService,
+  type IWorkbookData,
   type IWorksheetData,
   LocaleService,
   LocaleType,
+  mergeWorksheetSnapshotWithDefault,
   type Nullable,
   sequenceExecute,
   Tools,
@@ -24,7 +27,9 @@ import {
   AddMergeUndoMutationFactory,
   AddWorksheetMergeMutation,
   InsertSheetCommand,
+  InsertSheetMutation,
   RemoveMergeUndoMutationFactory,
+  RemoveSheetMutation,
   RemoveWorksheetMergeMutation,
   SetRangeValuesMutation,
   SetRangeValuesUndoMutationFactory,
@@ -68,6 +73,7 @@ import {
   compileWorksheetWithDataset,
   expandChartsWithRowRecords,
   type ISheetRowExpansionRecord,
+  resolveSelectionMasterCell,
 } from '../utils/sheet-dataset-engine';
 import {
   buildDeletedFillWorksheet,
@@ -103,23 +109,37 @@ function getTargetWorkbook(accessor: IAccessor, unitId?: string): Workbook | nul
   return instanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET) ?? null;
 }
 
-function resolveTargetRowCol(accessor: IAccessor, row?: number, col?: number): { row: number; col: number } {
-  if (typeof row === 'number' && typeof col === 'number') {
-    return { row, col };
-  }
-  try {
-    const selService = accessor.get(SheetsSelectionsService);
-    const primary = selService.getCurrentLastSelectionPrimaryCell();
-    if (primary) {
-      return {
-        row: row ?? primary.actualRow,
-        col: col ?? primary.actualColumn,
-      };
+function resolveTargetRowCol(
+  accessor: IAccessor,
+  row?: number,
+  col?: number,
+  mergeData?: ReadonlyArray<IRange> | null
+): { row: number; col: number } {
+  let rawRow = row;
+  let rawCol = col;
+  if (typeof rawRow !== 'number' || typeof rawCol !== 'number') {
+    try {
+      const selService = accessor.get(SheetsSelectionsService);
+      const primary = selService.getCurrentLastSelectionPrimaryCell();
+      if (primary) {
+        rawRow = rawRow ?? primary.actualRow;
+        rawCol = rawCol ?? primary.actualColumn;
+      } else {
+        const lastSel = selService.getCurrentLastSelection();
+        if (lastSel?.range) {
+          rawRow = rawRow ?? lastSel.range.startRow;
+          rawCol = rawCol ?? lastSel.range.startColumn;
+        }
+      }
+    } catch {
+      // Headless environment fallback
     }
-  } catch {
-    // Headless environment fallback
   }
-  return { row: row ?? 0, col: col ?? 0 };
+  const resolved = resolveSelectionMasterCell(
+    { row: rawRow ?? 0, col: rawCol ?? 0 },
+    mergeData
+  );
+  return { row: resolved.row, col: resolved.col };
 }
 
 export interface IUpdateSheetFillTrackingMutationParams {
@@ -335,7 +355,7 @@ export const BindSheetCellDatasetCommand: ICommand<IBindSheetCellDatasetCommandP
   id: 'yudao-sheets.command.bind-cell-dataset',
   type: CommandType.COMMAND,
   handler: (accessor, params) => {
-    if (!params?.expression) return false;
+    if (!params || typeof params.expression !== 'string') return false;
     const workbook = getTargetWorkbook(accessor, params.unitId);
     if (!workbook) return false;
     const sheet = params.subUnitId
@@ -343,30 +363,41 @@ export const BindSheetCellDatasetCommand: ICommand<IBindSheetCellDatasetCommandP
       : workbook.getActiveSheet();
     if (!sheet) return false;
 
-    const { row, col } = resolveTargetRowCol(accessor, params.row, params.col);
-    const useHash =
-      params.syntax === 'hash' ||
-      (() => {
-        try {
-          return accessor.get(ISheetTemplateService).getTemplateMetadata(workbook.getUnitId())
-            .placeholderSyntax === 'hash';
-        } catch {
-          return false;
-        }
-      })();
+    const { row, col } = resolveTargetRowCol(
+      accessor,
+      params.row,
+      params.col,
+      sheet.getMergeData()
+    );
+    const raw = params.expression.trim();
+    let token = '';
+    if (raw !== '') {
+      const useHash =
+        params.syntax === 'hash' ||
+        (() => {
+          try {
+            return accessor.get(ISheetTemplateService).getTemplateMetadata(workbook.getUnitId())
+              .placeholderSyntax === 'hash';
+          } catch {
+            return false;
+          }
+        })();
 
-    const raw = params.expression;
-    const token =
-      raw.startsWith('${') || raw.startsWith('#{')
-        ? raw
-        : useHash
-          ? `#{${raw}}`
-          : `\${${raw}}`;
+      token =
+        raw.startsWith('${') || raw.startsWith('#{')
+          ? raw
+          : useHash
+            ? `#{${raw}}`
+            : `\${${raw}}`;
+    }
 
     const existing = sheet.getCellRaw(row, col);
     const ok = setSingleCellAtomically(accessor, workbook, sheet.getSheetId(), row, col, {
       v: token,
       t: CellValueType.STRING,
+      p: null,
+      f: null,
+      si: null,
       custom: existing?.custom ? Tools.deepClone(existing.custom) : undefined,
     });
     try {
@@ -387,6 +418,19 @@ export interface ISetSheetCellMetaCommandParams {
   meta: Partial<ISheetCellYudaoMeta> | null;
 }
 
+function pruneEmptyMetaObject(raw: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === undefined || v === null || v === '') continue;
+    if (Array.isArray(v) && v.length === 0) continue;
+    if (typeof v === 'object' && !Array.isArray(v) && Object.keys(v as object).length === 0) {
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
 export const SetSheetCellMetaCommand: ICommand<ISetSheetCellMetaCommandParams> = {
   id: 'yudao-sheets.command.set-cell-meta',
   type: CommandType.COMMAND,
@@ -398,35 +442,50 @@ export const SetSheetCellMetaCommand: ICommand<ISetSheetCellMetaCommandParams> =
       : workbook.getActiveSheet();
     if (!sheet) return false;
 
-    const { row, col } = resolveTargetRowCol(accessor, params.row, params.col);
+    const { row, col } = resolveTargetRowCol(
+      accessor,
+      params.row,
+      params.col,
+      sheet.getMergeData()
+    );
     const existing = sheet.getCellRaw(row, col);
     const prevMeta = getCellYudaoMeta(existing) ?? {};
+    const mergedRaw =
+      params.meta === null
+        ? {}
+        : pruneEmptyMetaObject({ ...prevMeta, ...params.meta } as Record<string, unknown>);
     const nextMeta: ISheetCellYudaoMeta | undefined =
-      params.meta === null ? undefined : { ...prevMeta, ...params.meta };
+      Object.keys(mergedRaw).length > 0 ? (mergedRaw as ISheetCellYudaoMeta) : undefined;
 
     const templateService = accessor.get(ISheetTemplateService);
     const isAjContract = templateService.getSnapshotContract() === 'aj';
     const nextCustom: Record<string, unknown> = {
       ...((existing?.custom as Record<string, unknown> | undefined) ?? {}),
     };
+    // Always reset synced top-level mirror keys before re-applying `nextMeta`
+    delete nextCustom.yudaoMeta;
+    delete nextCustom.expand;
+    delete nextCustom.group;
+    delete nextCustom.hideIf;
+    delete nextCustom.auto;
+
     if (nextMeta) {
       if (isAjContract) {
-        delete nextCustom.yudaoMeta;
         if (nextMeta.expand) nextCustom.expand = nextMeta.expand;
         if (typeof nextMeta.group === 'boolean') nextCustom.group = nextMeta.group ? '1' : '0';
-        if (nextMeta.hideIf !== undefined) nextCustom.hideIf = nextMeta.hideIf;
+        if (nextMeta.hideIf) nextCustom.hideIf = nextMeta.hideIf;
+        if (nextMeta.auto === true) nextCustom.auto = '1';
       } else {
         nextCustom.yudaoMeta = nextMeta;
         if (nextMeta.expand) nextCustom.expand = nextMeta.expand;
-        if (typeof nextMeta.group === 'boolean') nextCustom.group = nextMeta.group;
-        if (nextMeta.hideIf !== undefined) nextCustom.hideIf = nextMeta.hideIf;
+        if (typeof nextMeta.group === 'boolean' && nextMeta.group) nextCustom.group = true;
+        if (nextMeta.hideIf) nextCustom.hideIf = nextMeta.hideIf;
+        if (nextMeta.auto === true) nextCustom.auto = true;
       }
-    } else {
-      delete nextCustom.yudaoMeta;
-      delete nextCustom.expand;
-      delete nextCustom.group;
-      delete nextCustom.hideIf;
     }
+
+    const prunedCustom = pruneEmptyMetaObject(nextCustom);
+    const hasCustomKeys = Object.keys(prunedCustom).length > 0;
 
     // Clear underlying text when diagonal header SVG is active so canvas text never overlaps diagonal labels
     const nextVal = nextMeta?.diagonal ? '' : (existing?.v ?? '');
@@ -434,7 +493,7 @@ export const SetSheetCellMetaCommand: ICommand<ISetSheetCellMetaCommandParams> =
     const ok = setSingleCellAtomically(accessor, workbook, sheet.getSheetId(), row, col, {
       ...Tools.deepClone(existing ?? {}),
       v: nextVal,
-      custom: nextCustom,
+      custom: hasCustomKeys ? prunedCustom : (existing?.custom ? (null as any) : undefined),
     });
     try {
       accessor.get(ISheetTemplateService).notifyCanvasRefresh(workbook.getUnitId());
@@ -869,6 +928,292 @@ export const ApplyImportedSheetDataCommand: ICommand<IApplyImportedSheetDataComm
   },
 };
 
+export interface IReplaceWorkbookExtraConfigMutationParams {
+  unitId: string;
+  name?: string;
+  styles?: Record<string, Nullable<any>>;
+  resources?: Array<{ id?: string; name: string; data: string }>;
+  custom?: Record<string, unknown>;
+  metadata?: ISheetTemplateMetadata;
+}
+
+export const ReplaceWorkbookExtraConfigMutation: IMutation<IReplaceWorkbookExtraConfigMutationParams> = {
+  id: 'yudao-sheets.mutation.replace-workbook-extra-config',
+  type: CommandType.MUTATION,
+  handler: (accessor, params) => {
+    if (!params?.unitId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+
+    const snap = (workbook as unknown as { _snapshot: IWorkbookData })._snapshot;
+    if (snap) {
+      if (params.name !== undefined) {
+        snap.name = params.name;
+      }
+      if (params.styles !== undefined) {
+        const nextStyles = Tools.deepClone(params.styles ?? {});
+        snap.styles = nextStyles;
+        const styleInternal = workbook.getStyles() as unknown as {
+          _styles: Record<string, Nullable<any>>;
+          _generateCacheMap?: () => void;
+        };
+        styleInternal._styles = nextStyles;
+        styleInternal._generateCacheMap?.();
+      }
+      if (params.resources !== undefined) {
+        snap.resources = Tools.deepClone(params.resources ?? []);
+      }
+      if (params.custom !== undefined) {
+        snap.custom = params.custom ? Tools.deepClone(params.custom) : undefined;
+      }
+    }
+
+    if (params.metadata !== undefined) {
+      try {
+        accessor
+          .get(ISheetTemplateService)
+          .setTemplateMetadata(params.unitId, Tools.deepClone(params.metadata));
+      } catch {
+        // Optional template service in bare unit tests
+      }
+    }
+    return true;
+  },
+};
+
+export interface IApplyImportedWorkbookDataCommandParams {
+  unitId?: string;
+  workbookData: Partial<IWorkbookData>;
+  metadata?: ISheetTemplateMetadata;
+}
+
+function extractImportedWorkbookMetadata(
+  wbData: Partial<IWorkbookData>,
+  explicitMeta?: ISheetTemplateMetadata
+): ISheetTemplateMetadata | undefined {
+  let merged: ISheetTemplateMetadata | undefined = explicitMeta
+    ? Tools.deepClone(explicitMeta)
+    : undefined;
+
+  const attached = (wbData as any)?.__templateMetadata as ISheetTemplateMetadata | undefined;
+  if (attached && typeof attached === 'object') {
+    merged = { ...Tools.deepClone(attached), ...(merged ?? {}) };
+  }
+
+  const metaRes = wbData.resources?.find((r) => r.name === 'SHEET_TEMPLATE_METADATA_PLUGIN');
+  if (metaRes?.data) {
+    try {
+      const parsed = JSON.parse(metaRes.data);
+      if (parsed && typeof parsed === 'object') {
+        merged = { ...(parsed as ISheetTemplateMetadata), ...(merged ?? {}) };
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
+  }
+
+  const defNames = (wbData as any)?.definedNames;
+  if (Array.isArray(defNames) && defNames.length > 0) {
+    merged = {
+      ...(merged ?? {}),
+      definedNames: merged?.definedNames ?? Tools.deepClone(defNames),
+    };
+  }
+  return merged;
+}
+
+/**
+ * Multi-worksheet workbook replacement command preserving ALL `1..N` worksheets
+ * (`sheetOrder`, `sheets`, `hidden`, `freeze`, `tabColor`, `styles`, `resources`, `definedNames`, `metadata`)
+ * with full Undo/Redo support.
+ */
+export const ApplyImportedWorkbookDataCommand: ICommand<IApplyImportedWorkbookDataCommandParams> = {
+  id: 'yudao-sheets.command.apply-imported-workbook',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.workbookData?.sheets) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+
+    const unitId = workbook.getUnitId();
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+
+    const incomingSheetsMap = params.workbookData.sheets;
+    const incomingOrder = (
+      params.workbookData.sheetOrder && params.workbookData.sheetOrder.length > 0
+        ? params.workbookData.sheetOrder
+        : Object.keys(incomingSheetsMap)
+    ).filter((sid) => Boolean(incomingSheetsMap[sid]));
+    if (incomingOrder.length === 0) return false;
+
+    const prevSnapshot = workbook.save();
+    const prevOrder = (
+      prevSnapshot.sheetOrder && prevSnapshot.sheetOrder.length > 0
+        ? prevSnapshot.sheetOrder
+        : Object.keys(prevSnapshot.sheets ?? {})
+    ).filter((sid) => Boolean(prevSnapshot.sheets?.[sid]));
+
+    let prevMeta: ISheetTemplateMetadata | undefined;
+    try {
+      prevMeta = Tools.deepClone(accessor.get(ISheetTemplateService).getTemplateMetadata(unitId));
+    } catch {
+      prevMeta = undefined;
+    }
+
+    const nextMeta = extractImportedWorkbookMetadata(params.workbookData, params.metadata);
+    const mergedNextMeta: ISheetTemplateMetadata | undefined =
+      nextMeta !== undefined
+        ? { ...(prevMeta ? { dicts: prevMeta.dicts, datasets: prevMeta.datasets } : {}), ...nextMeta }
+        : prevMeta;
+
+    const normalizedIncoming: IWorksheetData[] = incomingOrder.map((sid, idx) => {
+      const raw = Tools.deepClone(incomingSheetsMap[sid]!) as Partial<IWorksheetData>;
+      raw.id = raw.id || sid || `sheet-${idx + 1}`;
+      raw.name = raw.name || `Sheet${idx + 1}`;
+      return mergeWorksheetSnapshotWithDefault(raw);
+    });
+
+    const normalizedPrev: IWorksheetData[] = prevOrder.map((sid, idx) => {
+      const raw = Tools.deepClone(prevSnapshot.sheets[sid]!) as Partial<IWorksheetData>;
+      raw.id = raw.id || sid || `sheet-${idx + 1}`;
+      raw.name = raw.name || `Sheet${idx + 1}`;
+      return mergeWorksheetSnapshotWithDefault(raw);
+    });
+
+    const sentinelId = `__yudao_wb_swap_${generateRandomId(6)}`;
+    const sentinelSheet = mergeWorksheetSnapshotWithDefault({
+      id: sentinelId,
+      name: '__swap__',
+    });
+
+    const redoMutations: IMutationInfo[] = [];
+    const undoMutations: IMutationInfo[] = [];
+
+    // Forward (Redo): insert sentinel -> remove old 1..M -> insert new 1..N -> remove sentinel -> extra config
+    redoMutations.push({
+      id: InsertSheetMutation.id,
+      params: { unitId, index: prevOrder.length, sheet: Tools.deepClone(sentinelSheet) },
+    });
+    for (let i = prevOrder.length - 1; i >= 0; i--) {
+      redoMutations.push({
+        id: RemoveSheetMutation.id,
+        params: { unitId, subUnitId: prevOrder[i] },
+      });
+    }
+    normalizedIncoming.forEach((sh, idx) => {
+      redoMutations.push({
+        id: InsertSheetMutation.id,
+        params: {
+          unitId,
+          index: idx,
+          sheet: Tools.deepClone(sh),
+          ...(idx === 0 && params.workbookData.styles
+            ? { styles: Tools.deepClone(params.workbookData.styles) }
+            : {}),
+        },
+      });
+    });
+    redoMutations.push({
+      id: RemoveSheetMutation.id,
+      params: { unitId, subUnitId: sentinelId },
+    });
+    if (commandService.hasCommand(ReplaceWorkbookExtraConfigMutation.id)) {
+      redoMutations.push({
+        id: ReplaceWorkbookExtraConfigMutation.id,
+        params: {
+          unitId,
+          name: params.workbookData.name ?? prevSnapshot.name,
+          styles: params.workbookData.styles ?? {},
+          resources: params.workbookData.resources ?? prevSnapshot.resources ?? [],
+          custom: (params.workbookData as any).custom,
+          metadata: mergedNextMeta,
+        },
+      });
+    }
+
+    // Reverse (Undo): insert sentinel -> remove new 1..N -> re-insert old 1..M -> remove sentinel -> restore extra config
+    undoMutations.push({
+      id: InsertSheetMutation.id,
+      params: { unitId, index: normalizedIncoming.length, sheet: Tools.deepClone(sentinelSheet) },
+    });
+    for (let i = normalizedIncoming.length - 1; i >= 0; i--) {
+      undoMutations.push({
+        id: RemoveSheetMutation.id,
+        params: { unitId, subUnitId: normalizedIncoming[i].id },
+      });
+    }
+    normalizedPrev.forEach((sh, idx) => {
+      undoMutations.push({
+        id: InsertSheetMutation.id,
+        params: {
+          unitId,
+          index: idx,
+          sheet: Tools.deepClone(sh),
+          ...(idx === 0 && prevSnapshot.styles
+            ? { styles: Tools.deepClone(prevSnapshot.styles) }
+            : {}),
+        },
+      });
+    });
+    undoMutations.push({
+      id: RemoveSheetMutation.id,
+      params: { unitId, subUnitId: sentinelId },
+    });
+    if (commandService.hasCommand(ReplaceWorkbookExtraConfigMutation.id)) {
+      undoMutations.push({
+        id: ReplaceWorkbookExtraConfigMutation.id,
+        params: {
+          unitId,
+          name: prevSnapshot.name,
+          styles: prevSnapshot.styles ?? {},
+          resources: prevSnapshot.resources ?? [],
+          custom: (prevSnapshot as any).custom,
+          metadata: prevMeta,
+        },
+      });
+    }
+
+    const res = sequenceExecute(redoMutations, commandService);
+    if (!res.result) {
+      return false;
+    }
+
+    // If `ReplaceWorkbookExtraConfigMutation` was not registered in a minimal test rig, apply metadata directly
+    if (!commandService.hasCommand(ReplaceWorkbookExtraConfigMutation.id) && mergedNextMeta) {
+      try {
+        accessor.get(ISheetTemplateService).setTemplateMetadata(unitId, mergedNextMeta);
+      } catch {
+        // Ignore
+      }
+    }
+
+    const firstVisible =
+      normalizedIncoming.find((s) => !s.hidden)?.id ?? normalizedIncoming[0].id;
+    try {
+      commandService.syncExecuteCommand(SetWorksheetActiveOperation.id, {
+        unitId,
+        subUnitId: firstVisible,
+      });
+    } catch {
+      // Optional UI operation in headless environment
+    }
+
+    undoRedoService.pushUndoRedo({
+      unitID: unitId,
+      undoMutations,
+      redoMutations,
+    });
+
+    try {
+      accessor.get(ISheetTemplateService).notifyCanvasRefresh(unitId);
+    } catch {
+      // Ignore
+    }
+    return true;
+  },
+};
+
 export interface ISaveSheetVersionCommandParams {
   unitId?: string;
   label?: string;
@@ -912,18 +1257,10 @@ export const RestoreSheetVersionCommand: ICommand<IRestoreSheetVersionCommandPar
     const unitId = workbook.getUnitId();
     const ver = accessor.get(ISheetTemplateService).getVersionSnapshot(unitId, params.versionId);
     if (!ver) return false;
-    const activeSheet = workbook.getActiveSheet();
-    if (!activeSheet) return false;
-    const targetSheetData =
-      ver.snapshot.sheets?.[activeSheet.getSheetId()] ??
-      Object.values(ver.snapshot.sheets ?? {})[0];
-    if (!targetSheetData) return false;
-    return applyCompiledWorksheetAtomically(
-      accessor,
-      workbook,
-      activeSheet.getSheetId(),
-      targetSheetData
-    );
+    return ApplyImportedWorkbookDataCommand.handler(accessor, {
+      unitId,
+      workbookData: ver.snapshot,
+    }) as boolean;
   },
 };
 
@@ -2084,16 +2421,22 @@ export const SetSheetCellNoteCommand: ICommand<ISetSheetCellNoteCommandParams> =
 
     const unitId = workbook.getUnitId();
     const sid = sheet.getSheetId();
+    const master = resolveSelectionMasterCell(
+      { row: params.row, col: params.col },
+      sheet.getMergeData()
+    );
+    const r = master.row;
+    const c = master.col;
     const tplSvc = accessor.get(ISheetTemplateService);
     const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
     const trimmed = params.noteText?.trim() ?? '';
-    const ref = cellCoordsToA1(params.row, params.col);
+    const ref = cellCoordsToA1(r, c);
 
     const existingNotes = (prevMeta.cellNotes ?? []).filter(
-      (n) => !(n.sheetId === sid && n.row === params.row && n.col === params.col)
+      (n) => !(n.sheetId === sid && n.row === r && n.col === c)
     );
     const nextNotes: ISheetCellNote[] = trimmed
-      ? [...existingNotes, { sheetId: sid, row: params.row, col: params.col, cellRef: ref, text: trimmed }]
+      ? [...existingNotes, { sheetId: sid, row: r, col: c, cellRef: ref, text: trimmed }]
       : existingNotes;
 
     tplSvc.setTemplateMetadata(unitId, {
@@ -2101,16 +2444,22 @@ export const SetSheetCellNoteCommand: ICommand<ISetSheetCellNoteCommandParams> =
       cellNotes: nextNotes,
     });
 
-    const curCell = sheet.getCellRaw(params.row, params.col);
+    const curCell = sheet.getCellRaw(r, c);
     const nextCustom: Record<string, unknown> = {
       ...((curCell?.custom as Record<string, unknown> | undefined) ?? {}),
     };
     if (trimmed) nextCustom.yudaoNote = trimmed;
     else delete nextCustom.yudaoNote;
 
-    return setSingleCellAtomically(accessor, workbook, sid, params.row, params.col, {
+    const prunedCustom = pruneEmptyMetaObject(nextCustom);
+    return setSingleCellAtomically(accessor, workbook, sid, r, c, {
       ...Tools.deepClone(curCell ?? {}),
-      custom: nextCustom,
+      custom:
+        Object.keys(prunedCustom).length > 0
+          ? prunedCustom
+          : curCell?.custom
+            ? (null as any)
+            : undefined,
     });
   },
 };

@@ -16,6 +16,7 @@ import {
   AddOrUpdateSheetTimelineCommand,
   ApplySheetSlicerSelectionCommand,
   ApplySheetTimelineFilterCommand,
+  BindSheetCellDatasetCommand,
   cellCoordsToA1,
   colIndexToLetter,
   extractSlicerMembers,
@@ -35,14 +36,14 @@ import {
   RemoveSheetSlicerCommand,
   RemoveSheetTimelineCommand,
   renderIndustrialBarcodeDataUri,
+  renderQrCodeDataUri,
   renderSheetChartSvg,
+  resolveSelectionMasterCell,
   resolveShapeDisplayText,
   resolveSheetChartData,
   type SheetTimelineGranularity,
   ToggleSheetOutlineCommand,
 } from '@yudao/univer-sheets';
-import JsBarcode from 'jsbarcode';
-import QRCode from 'qrcode';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ISheetsUIFeatureService } from '../../services/sheets-ui-feature.service';
 
@@ -58,21 +59,24 @@ interface IOverlayCellBox {
   meta: ISheetCellYudaoMeta;
 }
 
-const QrCellImage: React.FC<{ text: string; size: number }> = ({ text, size }) => {
-  const [src, setSrc] = useState('');
-  useEffect(() => {
-    let cancelled = false;
-    QRCode.toDataURL(text || 'EMPTY', { margin: 0, width: Math.max(48, Math.round(size * 2)) })
-      .then((url) => {
-        if (!cancelled) setSrc(url);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [text, size]);
-
-  if (!src) return null;
+const QrCellImage: React.FC<{
+  text: string;
+  size: number;
+  errorLevel?: ISheetCellYudaoMeta['qrErrorLevel'];
+  color?: string;
+  bgColor?: string;
+}> = ({ text, size, errorLevel = 'M', color, bgColor }) => {
+  const src = useMemo(
+    () =>
+      renderQrCodeDataUri(text || 'EMPTY', {
+        size: Math.max(48, Math.round(size * 2)),
+        errorLevel,
+        color: color || '#1B1C1F',
+        bgColor: bgColor || '#FFFFFF',
+        margin: 1,
+      }),
+    [text, size, errorLevel, color, bgColor]
+  );
   return (
     <img
       src={src}
@@ -86,53 +90,32 @@ const BarcodeCellSvg: React.FC<{
   text: string;
   height: number;
   format?: ISheetCellYudaoMeta['barcodeFormat'];
-}> = ({ text, height, format = 'CODE128' }) => {
-  const svgRef = useRef<SVGSVGElement | null>(null);
-  const is2dOrGs1 = format === 'GS1_128' || format === 'DATAMATRIX' || format === 'PDF417';
-
-  useEffect(() => {
-    if (is2dOrGs1 || !svgRef.current || !text) return;
-    const draw = (fmt: string) => {
-      JsBarcode(svgRef.current!, text, {
-        format: fmt,
-        displayValue: false,
-        margin: 0,
-        width: 1.3,
-        height: Math.max(16, height - 6),
-        background: 'transparent',
-        lineColor: '#1B1C1F',
-      });
-    };
-    try {
-      draw(format);
-    } catch {
-      try {
-        draw('CODE128');
-      } catch {
-        // Ignore invalid barcode characters
-      }
-    }
-  }, [text, height, format, is2dOrGs1]);
-
-  if (is2dOrGs1) {
-    const uri = renderIndustrialBarcodeDataUri(text || '00', format, {
-      height: Math.max(16, Math.round(height - 4)),
-    });
-    return (
-      <img
-        src={uri}
-        alt={text}
-        style={{
-          maxWidth: '94%',
-          maxHeight: '90%',
-          objectFit: 'contain',
-          display: 'block',
-        }}
-      />
-    );
-  }
-
-  return <svg ref={svgRef} style={{ maxWidth: '94%', maxHeight: '90%', display: 'block' }} />;
+  showText?: boolean;
+  color?: string;
+  bgColor?: string;
+}> = ({ text, height, format = 'CODE128', showText, color, bgColor }) => {
+  const uri = useMemo(
+    () =>
+      renderIndustrialBarcodeDataUri(text || '00', format, {
+        height: Math.max(16, Math.round(height - 4)),
+        showText: showText ?? false,
+        color: color || '#1B1C1F',
+        bgColor: bgColor || 'transparent',
+      }),
+    [text, height, format, showText, color, bgColor]
+  );
+  return (
+    <img
+      src={uri}
+      alt={text}
+      style={{
+        maxWidth: '94%',
+        maxHeight: '90%',
+        objectFit: 'contain',
+        display: 'block',
+      }}
+    />
+  );
 };
 
 interface IChartItemClickPayload {
@@ -1614,14 +1597,101 @@ export const SheetRichOverlayHost: React.FC = () => {
     window.addEventListener('resize', onResize);
     const initTimer = setTimeout(() => setTick((v) => v + 1), 180);
 
+    // HTML5 Drag-and-Drop Dataset Field Binding onto Worksheet Canvas
+    const canvasEl = renderUnit?.engine?.getCanvasElement?.();
+    const onDragOver = (e: DragEvent) => {
+      if (!features.datasetBinding) return;
+      const types = Array.from(e.dataTransfer?.types ?? []);
+      if (types.includes('application/x-yudao-sheet-field')) {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      }
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!features.datasetBinding) return;
+      const expr = e.dataTransfer?.getData('application/x-yudao-sheet-field')?.trim();
+      if (!expr || !canvasEl || !renderUnit?.scene) return;
+      e.preventDefault();
+      try {
+        const skel = renderUnit.with(SheetSkeletonManagerService).getCurrentSkeleton();
+        const activeSheet = workbook.getActiveSheet();
+        if (!skel || !activeSheet) return;
+        const rect = canvasEl.getBoundingClientRect();
+        const { scaleX, scaleY } = renderUnit.scene.getAncestorScale();
+        const mainVp = renderUnit.scene.getViewport('viewMain');
+        const vpScroll = mainVp ? renderUnit.scene.getViewportScrollXY(mainVp) : { x: 0, y: 0 };
+        const rowHeaderW = skel.rowHeaderWidth ?? 46;
+        const colHeaderH = skel.columnHeaderHeight ?? 24;
+        const localX = (e.clientX - rect.left) / (scaleX || 1);
+        const localY = (e.clientY - rect.top) / (scaleY || 1);
+        if (localX < rowHeaderW || localY < colHeaderH) return;
+        const sheetX = localX + vpScroll.x;
+        const sheetY = localY + vpScroll.y;
+
+        const maxR = Math.max(0, activeSheet.getRowCount() - 1);
+        let rLo = 0;
+        let rHi = maxR;
+        let hitRow = 0;
+        while (rLo <= rHi) {
+          const mid = (rLo + rHi) >>> 1;
+          const coord = skel.getCellWithCoordByIndex(mid, 0);
+          if (sheetY < coord.startY) {
+            rHi = mid - 1;
+          } else if (sheetY > coord.endY) {
+            rLo = mid + 1;
+          } else {
+            hitRow = mid;
+            break;
+          }
+          hitRow = Math.max(0, Math.min(maxR, rLo));
+        }
+
+        const maxC = Math.max(0, activeSheet.getColumnCount() - 1);
+        let cLo = 0;
+        let cHi = maxC;
+        let hitCol = 0;
+        while (cLo <= cHi) {
+          const mid = (cLo + cHi) >>> 1;
+          const coord = skel.getCellWithCoordByIndex(0, mid);
+          if (sheetX < coord.startX) {
+            cHi = mid - 1;
+          } else if (sheetX > coord.endX) {
+            cLo = mid + 1;
+          } else {
+            hitCol = mid;
+            break;
+          }
+          hitCol = Math.max(0, Math.min(maxC, cLo));
+        }
+
+        const master = resolveSelectionMasterCell(
+          { row: hitRow, col: hitCol },
+          activeSheet.getMergeData()
+        );
+        commandService.syncExecuteCommand(BindSheetCellDatasetCommand.id, {
+          unitId,
+          subUnitId: activeSheet.getSheetId(),
+          row: master.row,
+          col: master.col,
+          expression: expr,
+        });
+      } catch {
+        // Ignore if skeleton not ready
+      }
+    };
+    canvasEl?.addEventListener('dragover', onDragOver);
+    canvasEl?.addEventListener('drop', onDrop);
+
     return () => {
       disp.dispose();
       scrollSub?.unsubscribe();
       skelSub?.unsubscribe();
       window.removeEventListener('resize', onResize);
+      canvasEl?.removeEventListener('dragover', onDragOver);
+      canvasEl?.removeEventListener('drop', onDrop);
       clearTimeout(initTimer);
     };
-  }, [workbook, commandService, renderManagerService]);
+  }, [workbook, commandService, renderManagerService, features.datasetBinding]);
 
   const overlayState = useMemo(() => {
     void tick;
@@ -1791,7 +1861,10 @@ export const SheetRichOverlayHost: React.FC = () => {
       timelines,
       shapes,
       outlinePills,
-      overlayBackgroundUrl: metadata.printConfig?.overlayBackgroundUrl ?? '',
+      overlayBackgroundUrl:
+        metadata.printConfig?.overlayBackgroundUrl ||
+        metadata.printConfig?.backgroundImageUrl ||
+        '',
       showPageBreakLines,
       pageBreakX,
       printOrientation,
@@ -2074,6 +2147,9 @@ export const SheetRichOverlayHost: React.FC = () => {
               <QrCellImage
                 text={String(box.rawValue ?? '')}
                 size={Math.max(18, Math.min(box.width - 4, box.height - 4))}
+                errorLevel={box.meta.qrErrorLevel}
+                color={box.meta.barcodeColor}
+                bgColor={box.meta.barcodeBgColor}
               />
             )}
 
@@ -2082,6 +2158,9 @@ export const SheetRichOverlayHost: React.FC = () => {
                 text={String(box.rawValue ?? '')}
                 height={box.height}
                 format={box.meta.barcodeFormat}
+                showText={box.meta.showBarcodeText}
+                color={box.meta.barcodeColor}
+                bgColor={box.meta.barcodeBgColor}
               />
             )}
 
