@@ -163,14 +163,18 @@ function emitMarkdownInlineSegments(
 
     // Link `[label](url)`
     if (rawLine[i] === '[') {
-      const linkMatch = rawLine.slice(i).match(/^\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/);
+      const linkMatch = rawLine.slice(i).match(/^\[([^\]]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/);
       if (linkMatch) {
         const label = linkMatch[1];
-        const url = linkMatch[2];
+        const rawUrl = linkMatch[2];
+        const tooltip = linkMatch[3];
+        const url = /^(?:javascript|vbscript|jscript|file):/i.test(rawUrl.replace(/[\u0000-\u0020]+/g, ''))
+          ? 'about:blank'
+          : rawUrl;
         const st = ctx.getOffset();
         emitMarkdownInlineSegments(
           label,
-          { ...(baseStyle ?? {}), cl: { rgb: '#2C53F1' }, ul: { s: 1 } },
+          { ...(baseStyle ?? {}), cl: { rgb: '#2563eb' }, ul: { s: 1 } },
           ctx
         );
         const ed = ctx.getOffset();
@@ -180,10 +184,28 @@ function emitMarkdownInlineSegments(
             rangeType: CustomRangeType.HYPERLINK,
             startIndex: st,
             endIndex: ed - 1,
-            properties: { url },
+            properties: {
+              url,
+              ...(tooltip ? { tooltip } : {}),
+            },
           });
         }
         i += linkMatch[0].length;
+        continue;
+      }
+    }
+
+    // Inline HTML `<sup>...</sup>` and `<sub>...</sub>`
+    if (rawLine[i] === '<') {
+      const supSubMatch = rawLine.slice(i).match(/^<(sup|sub)\b[^>]*>([\s\S]*?)<\/\1>/i);
+      if (supSubMatch) {
+        const isSup = supSubMatch[1].toLowerCase() === 'sup';
+        emitMarkdownInlineSegments(
+          supSubMatch[2],
+          { ...(baseStyle ?? {}), va: isSup ? 3 : 2 },
+          ctx
+        );
+        i += supSubMatch[0].length;
         continue;
       }
     }
@@ -329,7 +351,7 @@ function emitMarkdownInlineSegments(
     // Accumulate plain characters up to next potential markdown token
     const startPlain = i;
     i++;
-    while (i < n && !/[\\![`*$~_]/.test(rawLine[i])) {
+    while (i < n && !/[\\![`*$~_<]/.test(rawLine[i])) {
       i++;
     }
     pushStyledText(rawLine.slice(startPlain, i));
@@ -967,6 +989,11 @@ function serializeSpanToMarkdownInline(
     }
     if (isStrike) {
       out = `~~${out}~~`;
+    }
+    if (ts.va === 3) {
+      out = `<sup>${out}</sup>`;
+    } else if (ts.va === 2) {
+      out = `<sub>${out}</sub>`;
     }
     return out;
   };

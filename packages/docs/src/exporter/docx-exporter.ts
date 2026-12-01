@@ -27,6 +27,9 @@ import type {
   IDocAreaRegion,
   IDocBookmark,
   IDocCalloutBlock,
+  IDocCellBorderEdgeSpec,
+  IDocCommentReply,
+  IDocCommentThread,
   IDocCornerBadge,
   IDocEmbedBlock,
   IDocImageTransformSpec,
@@ -39,10 +42,17 @@ import type {
   IDocPrintConfig,
   IDocQuoteBlock,
   IDocStyledSeparatorEntry,
+  IDocTableCellBorders,
   IDocTableCellProperties,
   IDocTabStop,
+  IDocTitleProperties,
   IDocTrackRevision,
 } from '../types/doc-sdt';
+import {
+  computeAuthorInitials,
+  listDocCommentsFromSnapshot,
+  sanitizeDocHyperlinkUrl,
+} from '../utils/doc-round3-enhancements';
 import { inflateRawSync } from './doc-legacy-compat';
 import {
   getDocParagraphDirection,
@@ -556,6 +566,10 @@ interface IStoryExportContext {
   bookmarks?: Array<IDocBookmark & { ooxmlId: number }>;
   emittedBmStarts?: Set<number>;
   emittedBmEnds?: Set<number>;
+  comments?: Array<IDocCommentThread & { ooxmlId: number }>;
+  emittedCommentStarts?: Set<number>;
+  emittedCommentEnds?: Set<number>;
+  allocateHyperlinkRel?: (url: string) => string;
   callouts?: IDocCalloutBlock[];
   quotes?: IDocQuoteBlock[];
   listNumIdMap?: Map<string, number>;
@@ -573,6 +587,13 @@ function serializeSpanToRunsAndSdtXml(
   const sdtRanges = (body.customRanges ?? []).filter(
     (r) => r.rangeType === CustomRangeType.SDT && r.startIndex >= spanStart && r.endIndex < spanEndExclusive
   );
+  const hyperlinkRanges = (body.customRanges ?? []).filter(
+    (r) =>
+      r.rangeType === CustomRangeType.HYPERLINK &&
+      r.startIndex >= spanStart &&
+      r.endIndex < spanEndExclusive &&
+      !exportCtx?.excludeRangeIds?.has(r.rangeId)
+  );
   const docFieldRanges = (body.customRanges ?? []).filter(
     (r) =>
       (r.properties as any)?.yudaoBlockKind === 'docField' &&
@@ -589,11 +610,12 @@ function serializeSpanToRunsAndSdtXml(
     (r) => r.endIndex > spanStart && r.startIndex < spanEndExclusive
   );
   const bookmarks = exportCtx?.bookmarks ?? [];
+  const comments = exportCtx?.comments ?? [];
 
   const innerXml: string[] = [];
   let cursor = spanStart;
 
-  const flushBookmarksAt = (pos: number) => {
+  const flushMarkersAt = (pos: number) => {
     for (const bm of bookmarks) {
       if (bm.startOffset === pos && !exportCtx?.emittedBmStarts?.has(bm.ooxmlId)) {
         exportCtx?.emittedBmStarts?.add(bm.ooxmlId);
@@ -608,10 +630,60 @@ function serializeSpanToRunsAndSdtXml(
         innerXml.push(`<w:bookmarkEnd w:id="${bm.ooxmlId}"/>`);
       }
     }
+    for (const cmt of comments) {
+      if (cmt.startIndex === pos && !exportCtx?.emittedCommentStarts?.has(cmt.ooxmlId)) {
+        exportCtx?.emittedCommentStarts?.add(cmt.ooxmlId);
+        innerXml.push(`<w:commentRangeStart w:id="${cmt.ooxmlId}"/>`);
+      }
+      if (
+        cmt.endIndex + 1 === pos &&
+        exportCtx?.emittedCommentStarts?.has(cmt.ooxmlId) &&
+        !exportCtx?.emittedCommentEnds?.has(cmt.ooxmlId)
+      ) {
+        exportCtx?.emittedCommentEnds?.add(cmt.ooxmlId);
+        innerXml.push(
+          `<w:commentRangeEnd w:id="${cmt.ooxmlId}"/><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:commentReference w:id="${cmt.ooxmlId}"/></w:r>`
+        );
+      }
+    }
   };
 
   while (cursor < spanEndExclusive) {
-    flushBookmarksAt(cursor);
+    flushMarkersAt(cursor);
+
+    const hyperlinkAtCursor = hyperlinkRanges.find((r) => r.startIndex === cursor);
+    if (hyperlinkAtCursor) {
+      const hlProps = (hyperlinkAtCursor.properties ?? {}) as Record<string, unknown>;
+      const safeUrl = sanitizeDocHyperlinkUrl(String(hlProps.url ?? ''));
+      const tooltip = hlProps.tooltip ? String(hlProps.tooltip) : '';
+      const tooltipAttr = tooltip ? ` w:tooltip="${escapeXml(tooltip)}"` : '';
+      const nextExclude = new Set(exportCtx?.excludeRangeIds ?? []);
+      nextExclude.add(hyperlinkAtCursor.rangeId);
+      const innerLinkXml = serializeSpanToRunsAndSdtXml(
+        body,
+        hyperlinkAtCursor.startIndex,
+        hyperlinkAtCursor.endIndex + 1,
+        { ...(exportCtx ?? {}), excludeRangeIds: nextExclude }
+      );
+      if (safeUrl.startsWith('#') && safeUrl.length > 1) {
+        innerXml.push(
+          `<w:hyperlink w:anchor="${escapeXml(safeUrl.slice(1))}"${tooltipAttr}>${innerLinkXml}</w:hyperlink>`
+        );
+      } else if (safeUrl) {
+        const rId = exportCtx?.allocateHyperlinkRel?.(safeUrl);
+        if (rId) {
+          innerXml.push(
+            `<w:hyperlink r:id="${rId}"${tooltipAttr}>${innerLinkXml}</w:hyperlink>`
+          );
+        } else {
+          innerXml.push(innerLinkXml);
+        }
+      } else {
+        innerXml.push(innerLinkXml);
+      }
+      cursor = hyperlinkAtCursor.endIndex + 1;
+      continue;
+    }
     const noteAtCursor = noteRanges.find((r) => r.startIndex === cursor);
     if (noteAtCursor) {
       const noteId = String(noteAtCursor.properties?.noteId || '');
@@ -783,19 +855,30 @@ function serializeSpanToRunsAndSdtXml(
       pendingRevs
         .filter((r) => r.startIndex > cursor)
         .sort((a, b) => a.startIndex - b.startIndex)[0]?.startIndex ?? spanEndExclusive;
+    const nextHyperlinkStart =
+      hyperlinkRanges
+        .filter((r) => r.startIndex > cursor)
+        .sort((a, b) => a.startIndex - b.startIndex)[0]?.startIndex ?? spanEndExclusive;
     const nextBmBoundary =
       bookmarks
         .flatMap((b) => [b.startOffset, b.endOffset])
+        .filter((pos) => pos > cursor && pos < spanEndExclusive)
+        .sort((a, b) => a - b)[0] ?? spanEndExclusive;
+    const nextCommentBoundary =
+      comments
+        .flatMap((c) => [c.startIndex, c.endIndex + 1])
         .filter((pos) => pos > cursor && pos < spanEndExclusive)
         .sort((a, b) => a - b)[0] ?? spanEndExclusive;
 
     const limit = Math.min(
       spanEndExclusive,
       nextSdtStart,
+      nextHyperlinkStart,
       nextFieldStart,
       nextNoteStart,
       nextRevStart,
-      nextBmBoundary
+      nextBmBoundary,
+      nextCommentBoundary
     );
     const baseStyle = findStyleAtBody(body, cursor);
     let endRun = cursor + 1;
@@ -808,7 +891,7 @@ function serializeSpanToRunsAndSdtXml(
     cursor = endRun;
   }
 
-  flushBookmarksAt(spanEndExclusive);
+  flushMarkersAt(spanEndExclusive);
 
   return innerXml.join('');
 }
@@ -836,13 +919,32 @@ function buildTcBordersOoxml(
   cIdx: number,
   rowCount: number,
   colCount: number,
-  slashType?: DocTableCellSlashType
+  slashType?: DocTableCellSlashType,
+  cellBorders?: IDocTableCellBorders
 ): string {
   const edgeVal = preset === 'dash' ? 'dashed' : 'single';
-  const mk = (active: boolean, tag: string) =>
-    active
+  const mk = (active: boolean, tag: 'top' | 'left' | 'bottom' | 'right') => {
+    const customEdge = cellBorders?.[tag];
+    if (customEdge) {
+      if (customEdge.style === 'none' || customEdge.widthPt === 0) {
+        return `<w:${tag} w:val="none" w:sz="0" w:space="0" w:color="auto"/>`;
+      }
+      const wVal =
+        customEdge.style === 'double'
+          ? 'double'
+          : customEdge.style === 'dashed'
+            ? 'dashed'
+            : customEdge.style === 'dotted'
+              ? 'dotted'
+              : 'single';
+      const wSz = Math.max(2, Math.round((customEdge.widthPt ?? 1) * 8));
+      const wCol = normalizeHex6(customEdge.color) || 'CBD5E1';
+      return `<w:${tag} w:val="${wVal}" w:sz="${wSz}" w:space="0" w:color="${wCol}"/>`;
+    }
+    return active
       ? `<w:${tag} w:val="${edgeVal}" w:sz="4" w:space="0" w:color="CBD5E1"/>`
       : `<w:${tag} w:val="none" w:sz="0" w:space="0" w:color="auto"/>`;
+  };
 
   const isTop = rIdx === 0;
   const isBot = rIdx === rowCount - 1;
@@ -1212,7 +1314,8 @@ function serializeStoryBodyXml(
               cIdx,
               parsedRows.length,
               colCount,
-              cellProps?.slashType
+              cellProps?.slashType,
+              cellProps?.borders
             )
           );
 
@@ -1302,7 +1405,12 @@ function serializeStoryBodyXml(
 export function exportDocxBytes(
   rawSnapshot: IDocumentData,
   data?: Record<string, unknown>,
-  exportOptions?: { signatureImageDataUrl?: string }
+  exportOptions?: {
+    signatureImageDataUrl?: string;
+    watermarkLayer?: 'behind' | 'front';
+    watermarkText?: string;
+    imageWatermarkDataUrl?: string;
+  }
 ): Uint8Array {
   const snapshot = evaluateDocTableFormulas(
     data ? fillDatasetIntoDocSnapshot(rawSnapshot, data) : rawSnapshot
@@ -1327,6 +1435,21 @@ export function exportDocxBytes(
   const extraZipFiles: IZipEntryInput[] = [];
   const imageExts = new Map<string, string>();
   const drawingXmlByOffset = new Map<number, string>();
+  const hyperlinkRelByUrl = new Map<string, string>();
+  let linkSeq = 1;
+  const allocateHyperlinkRel = (url: string): string => {
+    const existing = hyperlinkRelByUrl.get(url);
+    if (existing) return existing;
+    const rId = `rIdLink${linkSeq++}`;
+    hyperlinkRelByUrl.set(url, rId);
+    relEntries.push({
+      id: rId,
+      type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink',
+      target: escapeXml(url),
+      targetMode: 'External',
+    });
+    return rId;
+  };
 
   // Prepare footnotes & endnotes (`word/footnotes.xml` + `word/endnotes.xml`)
   const allNotes = Object.values(snapshot.notes ?? {});
@@ -1562,8 +1685,13 @@ export function exportDocxBytes(
     });
   });
 
-  // Optional header background image watermark (`printConfig.imageWatermarkDataUrl`)
-  const wmDataUrl = exportMeta.printConfig?.imageWatermarkDataUrl;
+  // Optional header image or text watermark (`imageWatermarkDataUrl` / `watermarkText` + `watermarkLayer`)
+  const effWmLayer =
+    exportOptions?.watermarkLayer ?? exportMeta.printConfig?.watermarkLayer ?? 'behind';
+  const effWmWrap: DocImageWrapType = effWmLayer === 'front' ? 'inFrontOfText' : 'behindText';
+  const wmDataUrl =
+    exportOptions?.imageWatermarkDataUrl ?? exportMeta.printConfig?.imageWatermarkDataUrl;
+  const wmTextVal = exportOptions?.watermarkText ?? exportMeta.printConfig?.watermarkText;
   if (wmDataUrl && wmDataUrl.startsWith('data:image/')) {
     const decodedWm = decodeDataUriImage(wmDataUrl);
     if (decodedWm && !resolvedHeaders.some((h) => h.slot === 'default')) {
@@ -1592,13 +1720,51 @@ export function exportDocxBytes(
         320,
         220,
         'YudaoImageWatermark',
-        { wrapType: 'behindText' }
+        { wrapType: effWmWrap, behindDoc: effWmLayer !== 'front' }
       );
       extraZipFiles.push({
         name: `word/${hdrWmTarget}`,
         content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:p>${wmDrawingXml}</w:p></w:hdr>`,
       });
     }
+  } else if (wmTextVal && !resolvedHeaders.some((h) => h.slot === 'default')) {
+    const rIdHdrWm = 'rIdHeaderWm';
+    const hdrWmTarget = 'header_wm.xml';
+    const wmCol = escapeXml(exportMeta.printConfig?.watermarkColor || '#94A3B8');
+    const wmOp = Math.max(0.04, Math.min(1, exportMeta.printConfig?.watermarkOpacity ?? 0.16));
+    const wmFs = Math.max(14, exportMeta.printConfig?.watermarkFontSizePt ?? 28);
+    const wmRot = exportMeta.printConfig?.watermarkRotationDeg ?? -28;
+    const wmSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="240" viewBox="0 0 400 240"><text x="200" y="130" text-anchor="middle" fill="${wmCol}" fill-opacity="${wmOp}" font-size="${wmFs}" font-weight="700" transform="rotate(${wmRot} 200 120)">${escapeXml(wmTextVal)}</text></svg>`;
+    const wmSvgBytes = new TextEncoder().encode(wmSvg);
+    const wmMediaName = 'media/watermark_text.svg';
+    extraZipFiles.push({
+      name: `word/${wmMediaName}`,
+      content: wmSvgBytes,
+    });
+    imageExts.set('svg', 'image/svg+xml');
+    relEntries.push({
+      id: rIdHdrWm,
+      type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/header',
+      target: hdrWmTarget,
+    });
+    sectHeaderFooterRefs += `<w:headerReference w:type="default" r:id="${rIdHdrWm}"/>`;
+    contentTypeOverrides += `\n  <Override PartName="/word/${hdrWmTarget}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>`;
+    extraZipFiles.push({
+      name: 'word/_rels/header_wm.xml.rels',
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n  <Relationship Id="rIdWmImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${wmMediaName}"/>\n</Relationships>`,
+    });
+    const wmDrawingXml = buildInlineImageDrawingXml(
+      'rIdWmImg',
+      999,
+      360,
+      220,
+      'YudaoTextWatermark',
+      { wrapType: effWmWrap, behindDoc: effWmLayer !== 'front' }
+    );
+    extraZipFiles.push({
+      name: `word/${hdrWmTarget}`,
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:p>${wmDrawingXml}</w:p></w:hdr>`,
+    });
   }
 
   const hasFirstPageHf =
@@ -1689,6 +1855,41 @@ export function exportDocxBytes(
 
   // Collect pending track-changes revisions & rich block metadata from `YUDAO_DOCS_TEMPLATE_RESOURCE`
   const templateMeta = readDocTemplateMetadataFromSnapshot(snapshot);
+  const liveComments = listDocCommentsFromSnapshot(snapshot).map((c, idx) => ({
+    ...c,
+    ooxmlId: idx + 1,
+  }));
+  if (liveComments.length > 0) {
+    relEntries.push({
+      id: 'rIdComments',
+      type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments',
+      target: 'comments.xml',
+    });
+    contentTypeOverrides += `\n  <Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>`;
+    const commentsItemsXml = liveComments
+      .map((c) => {
+        const initials = escapeXml(c.initials || computeAuthorInitials(c.author));
+        const doneAttr = c.resolved ? ' w15:done="1"' : '';
+        const mainParasXml = (c.content || '')
+          .split(/\r?\n/)
+          .map(
+            (ln) => `<w:p><w:r><w:t xml:space="preserve">${escapeXml(ln)}</w:t></w:r></w:p>`
+          )
+          .join('');
+        const replyParasXml = (c.replies ?? [])
+          .map(
+            (rep) =>
+              `<w:p w:yudaoReplyId="${escapeXml(rep.id)}" w:yudaoReplyAuthor="${escapeXml(rep.author)}" w:yudaoReplyDate="${escapeXml(rep.createdAt)}" w:yudaoReplyInitials="${escapeXml(rep.initials || computeAuthorInitials(rep.author))}"><w:r><w:t xml:space="preserve">${escapeXml(rep.content)}</w:t></w:r></w:p>`
+          )
+          .join('');
+        return `  <w:comment w:id="${c.ooxmlId}" w:author="${escapeXml(c.author)}" w:date="${escapeXml(c.createdAt)}" w:initials="${initials}"${doneAttr}>${mainParasXml}${replyParasXml}</w:comment>`;
+      })
+      .join('\n');
+    extraZipFiles.push({
+      name: 'word/comments.xml',
+      content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">\n${commentsItemsXml}\n</w:comments>`,
+    });
+  }
   const pendingRevisions = (templateMeta.revisions ?? [])
     .filter((r) => r.status === 'pending' && r.endIndex > r.startIndex)
     .map((r, idx) => ({ ...r, ooxmlId: idx + 1 }));
@@ -1878,6 +2079,8 @@ export function exportDocxBytes(
     Boolean(templateMeta.tableCellProperties && Object.keys(templateMeta.tableCellProperties).length > 0) ||
     Boolean(templateMeta.listDefinitions && Object.keys(templateMeta.listDefinitions).length > 0) ||
     Boolean(templateMeta.listParagraphChecks && Object.keys(templateMeta.listParagraphChecks).length > 0) ||
+    liveComments.length > 0 ||
+    Boolean(templateMeta.titleProperties && Object.keys(templateMeta.titleProperties).length > 0) ||
     Object.keys(serializedSdtExtendedSpecs).length > 0
   ) {
     extraZipFiles.push({
@@ -1890,6 +2093,9 @@ export function exportDocxBytes(
         callouts: liveCallouts,
         quotes: liveQuotes,
         bookmarks: liveBookmarks.map(({ ooxmlId: _oid, ...rest }) => rest),
+        comments: liveComments.map(({ ooxmlId: _cid, ...rest }) => rest),
+        titleProperties: templateMeta.titleProperties,
+        tableOrder: (body.tables ?? []).map((t) => t.tableId),
         latexFormulas: serializedLatexMap,
         docCharts: serializedChartMap,
         docShapes: serializedShapeMap,
@@ -1941,6 +2147,10 @@ export function exportDocxBytes(
     bookmarks: liveBookmarks,
     emittedBmStarts: new Set<number>(),
     emittedBmEnds: new Set<number>(),
+    comments: liveComments,
+    emittedCommentStarts: new Set<number>(),
+    emittedCommentEnds: new Set<number>(),
+    allocateHyperlinkRel,
     callouts: liveCallouts,
     quotes: liveQuotes,
     listNumIdMap,
@@ -2340,10 +2550,14 @@ export function exportDocHtmlString(
   );
   const tables = [...(body.tables ?? [])].sort((a, b) => a.startIndex - b.startIndex);
   const sdtRanges = (body.customRanges ?? []).filter((r) => r.rangeType === CustomRangeType.SDT);
+  const hyperlinkRanges = (body.customRanges ?? []).filter(
+    (r) => r.rangeType === CustomRangeType.HYPERLINK
+  );
   const inlineFormulaRanges = (body.customRanges ?? []).filter(
     (r) => (r.properties as any)?.yudaoBlockKind === 'inlineFormula'
   );
   const liveBookmarks = listDocBookmarks(snapshot);
+  const liveComments = listDocCommentsFromSnapshot(snapshot);
   const liveCallouts = listDocCallouts(snapshot);
   const liveQuotes = listDocQuotes(snapshot);
   const liveAreas = getDocAreasFromSnapshot(snapshot).filter((a) => !a.hide);
@@ -2436,6 +2650,39 @@ export function exportDocHtmlString(
             `<span id="${escapeXml(bm.name)}" data-bookmark-name="${escapeXml(bm.name)}"></span>`
           );
         }
+      }
+      if (effPrintCfg.includeComments && !fieldsOnly) {
+        liveComments.forEach((cmt, cIdx) => {
+          if (cmt.endIndex + 1 === cursor) {
+            spans.push(
+              `<sup id="cmtref-${cIdx + 1}" class="yudao-doc-comment-ref" data-comment-id="${escapeXml(cmt.id)}"><a href="#cmt-${cIdx + 1}" style="color:#b45309;background:#fef3c7;padding:0 3px;border-radius:3px;text-decoration:none;font-weight:600;">[C${cIdx + 1}]</a></sup>`
+            );
+          }
+        });
+      }
+
+      const hlRng = hyperlinkRanges.find(
+        (r) =>
+          r.startIndex === cursor &&
+          r.endIndex < spanEnd &&
+          !excludeSdtIds?.has(r.rangeId)
+      );
+      if (hlRng && !fieldsOnly) {
+        const hlProps = (hlRng.properties ?? {}) as Record<string, unknown>;
+        const safeUrl = sanitizeDocHyperlinkUrl(String(hlProps.url ?? ''));
+        const tooltip = hlProps.tooltip ? String(hlProps.tooltip) : '';
+        const titleAttr = tooltip ? ` title="${escapeXml(tooltip)}"` : '';
+        const targetAttr = safeUrl.startsWith('#')
+          ? ''
+          : ' target="_blank" rel="noopener noreferrer"';
+        const nextExcl = new Set(excludeSdtIds ?? []);
+        nextExcl.add(hlRng.rangeId);
+        const innerLinkHtml = renderSpanHtml(hlRng.startIndex, hlRng.endIndex + 1, nextExcl);
+        spans.push(
+          `<a href="${escapeXml(safeUrl || 'about:blank')}"${targetAttr}${titleAttr} style="color:#2563eb;text-decoration:underline;">${innerLinkHtml}</a>`
+        );
+        cursor = hlRng.endIndex + 1;
+        continue;
       }
 
       const noteRng = noteRanges.find((r) => r.startIndex === cursor && r.endIndex < spanEnd);
@@ -2577,17 +2824,31 @@ export function exportDocHtmlString(
       const nextSdt = sdtRanges
         .filter((r) => r.startIndex > cursor && r.startIndex < spanEnd && !excludeSdtIds?.has(r.rangeId))
         .sort((a, b) => a.startIndex - b.startIndex)[0];
+      const nextHlRng = !fieldsOnly
+        ? hyperlinkRanges
+            .filter((r) => r.startIndex > cursor && r.startIndex < spanEnd && !excludeSdtIds?.has(r.rangeId))
+            .sort((a, b) => a.startIndex - b.startIndex)[0]
+        : undefined;
       const nextInlineFml = inlineFormulaRanges
         .filter((r) => r.startIndex > cursor && r.startIndex < spanEnd)
         .sort((a, b) => a.startIndex - b.startIndex)[0];
       const nextNoteRng = noteRanges
         .filter((r) => r.startIndex > cursor && r.startIndex < spanEnd)
         .sort((a, b) => a.startIndex - b.startIndex)[0];
+      const nextCommentEnd =
+        effPrintCfg.includeComments && !fieldsOnly
+          ? liveComments
+              .map((c) => c.endIndex + 1)
+              .filter((pos) => pos > cursor && pos < spanEnd)
+              .sort((a, b) => a - b)[0]
+          : undefined;
       const limit = Math.min(
         spanEnd,
         nextSdt ? nextSdt.startIndex : spanEnd,
+        nextHlRng ? nextHlRng.startIndex : spanEnd,
         nextInlineFml ? nextInlineFml.startIndex : spanEnd,
-        nextNoteRng ? nextNoteRng.startIndex : spanEnd
+        nextNoteRng ? nextNoteRng.startIndex : spanEnd,
+        nextCommentEnd !== undefined ? nextCommentEnd : spanEnd
       );
       const baseStyle = findStyleAtBody(body, cursor);
       const curIsDynamic = isDynamicPos(cursor);
@@ -2622,32 +2883,44 @@ export function exportDocHtmlString(
             }
           }
         }
-        if (baseStyle?.va === 3) {
-          styles.push('vertical-align:super');
-          styles.push('font-size:0.8em');
-        } else if (baseStyle?.va === 2) {
-          styles.push('vertical-align:sub');
-          styles.push('font-size:0.8em');
-        } else if (baseStyle?.fs) {
+        if (baseStyle?.fs) {
           styles.push(`font-size:${baseStyle.fs}pt`);
         }
+        const scriptTag =
+          baseStyle?.va === 3 ? 'sup' : baseStyle?.va === 2 ? 'sub' : null;
         if (fieldsOnly && !curIsDynamic) {
           styles.push('color:transparent');
           styles.push('visibility:hidden');
-          spans.push(
-            `<span class="yudao-print-boilerplate" style="${styles.join(';')}">${escapeXml(chunk)}</span>`
-          );
+          const innerBoilerplate = `<span class="yudao-print-boilerplate" style="${styles.join(';')}">${escapeXml(chunk)}</span>`;
+          spans.push(scriptTag ? `<${scriptTag}>${innerBoilerplate}</${scriptTag}>` : innerBoilerplate);
         } else {
           if (baseStyle?.cl?.rgb) styles.push(`color:${baseStyle.cl.rgb}`);
           if (baseStyle?.bg?.rgb && !fieldsOnly) styles.push(`background:${baseStyle.bg.rgb}`);
-          spans.push(
-            styles.length
-              ? `<span style="${styles.join(';')}">${escapeXml(chunk)}</span>`
-              : escapeXml(chunk)
-          );
+          if (scriptTag) {
+            spans.push(
+              styles.length
+                ? `<${scriptTag} style="${styles.join(';')}">${escapeXml(chunk)}</${scriptTag}>`
+                : `<${scriptTag}>${escapeXml(chunk)}</${scriptTag}>`
+            );
+          } else {
+            spans.push(
+              styles.length
+                ? `<span style="${styles.join(';')}">${escapeXml(chunk)}</span>`
+                : escapeXml(chunk)
+            );
+          }
         }
       }
       cursor = endRun;
+    }
+    if (effPrintCfg.includeComments && !fieldsOnly) {
+      liveComments.forEach((cmt, cIdx) => {
+        if (cmt.endIndex + 1 === spanEnd) {
+          spans.push(
+            `<sup id="cmtref-${cIdx + 1}" class="yudao-doc-comment-ref" data-comment-id="${escapeXml(cmt.id)}"><a href="#cmt-${cIdx + 1}" style="color:#b45309;background:#fef3c7;padding:0 3px;border-radius:3px;text-decoration:none;font-weight:600;">[C${cIdx + 1}]</a></sup>`
+          );
+        }
+      });
     }
     return spans.join('');
   };
@@ -2861,25 +3134,67 @@ export function exportDocHtmlString(
       const totalCols =
         tblDef?.tableColumns?.length || Math.max(1, ...parsedRows.map((r) => r.cells.length));
 
-      const buildCellBorderCss = (rIndex: number, cIdx: number): string => {
+      const formatCustomEdgeCss = (edge?: IDocCellBorderEdgeSpec): string | null => {
+        if (!edge) return null;
+        if (edge.style === 'none' || edge.widthPt === 0) return 'none';
+        const cssStyle =
+          edge.style === 'double'
+            ? 'double'
+            : edge.style === 'dashed'
+              ? 'dashed'
+              : edge.style === 'dotted'
+                ? 'dotted'
+                : 'solid';
+        const w = edge.widthPt ?? 1;
+        const c = edge.color || '#cbd5e1';
+        return `${w}pt ${cssStyle} ${escapeXml(c)}`;
+      };
+
+      const buildCellBorderCss = (
+        rIndex: number,
+        cIdx: number,
+        rowSpanVal: number,
+        colSpanVal: number,
+        cellBorders?: IDocTableCellBorders
+      ): string => {
         if (fieldsOnly) return 'border:1px solid transparent;';
         const styleTok = tblBorderPreset === 'dash' ? 'dashed' : 'solid';
         const on = `1px ${styleTok} #cbd5e1`;
         const off = '1px solid transparent';
-        if (!tblBorderPreset || tblBorderPreset === 'all' || tblBorderPreset === 'dash') {
-          return `border:${on};`;
-        }
-        if (tblBorderPreset === 'empty') {
-          return `border:${off};`;
-        }
         const isTop = rIndex === 0;
-        const isBot = rIndex === parsedRows.length - 1;
+        const isBot = rIndex + Math.max(1, rowSpanVal) - 1 >= parsedRows.length - 1;
         const isLeft = cIdx === 0;
-        const isRight = cIdx === totalCols - 1;
-        if (tblBorderPreset === 'external') {
-          return `border-top:${isTop ? on : off};border-bottom:${isBot ? on : off};border-left:${isLeft ? on : off};border-right:${isRight ? on : off};`;
+        const isRight = cIdx + Math.max(1, colSpanVal) - 1 >= totalCols - 1;
+
+        let topCss = on;
+        let botCss = on;
+        let leftCss = on;
+        let rightCss = on;
+        if (tblBorderPreset === 'empty') {
+          topCss = botCss = leftCss = rightCss = off;
+        } else if (tblBorderPreset === 'external') {
+          topCss = isTop ? on : off;
+          botCss = isBot ? on : off;
+          leftCss = isLeft ? on : off;
+          rightCss = isRight ? on : off;
+        } else if (tblBorderPreset === 'internal') {
+          topCss = !isTop ? on : off;
+          botCss = !isBot ? on : off;
+          leftCss = !isLeft ? on : off;
+          rightCss = !isRight ? on : off;
         }
-        return `border-top:${!isTop ? on : off};border-bottom:${!isBot ? on : off};border-left:${!isLeft ? on : off};border-right:${!isRight ? on : off};`;
+
+        if (cellBorders) {
+          topCss = formatCustomEdgeCss(cellBorders.top) ?? topCss;
+          botCss = formatCustomEdgeCss(cellBorders.bottom) ?? botCss;
+          leftCss = formatCustomEdgeCss(cellBorders.left) ?? leftCss;
+          rightCss = formatCustomEdgeCss(cellBorders.right) ?? rightCss;
+        }
+
+        if (topCss === botCss && botCss === leftCss && leftCss === rightCss) {
+          return `border:${topCss};`;
+        }
+        return `border-top:${topCss};border-bottom:${botCss};border-left:${leftCss};border-right:${rightCss};`;
       };
 
       const renderTr = (rSpan: (typeof parsedRows)[number], rIndex: number, isHeader: boolean) => {
@@ -2888,13 +3203,22 @@ export function exportDocHtmlString(
         const cellsHtml = rSpan.cells
           .map((cSpan, cIdx) => {
             const cDef = rowDef?.tableCells?.[cIdx];
+            const master = findMergedMasterInTableRows(tblDef?.tableRows, rIndex, cIdx);
+            if (
+              (cDef && (cDef.rowSpan === 0 || cDef.columnSpan === 0)) ||
+              (master && (master.row !== rIndex || master.col !== cIdx))
+            ) {
+              return '';
+            }
+            const effColSpan = master ? master.colSpan : (cDef?.columnSpan ?? 1);
+            const effRowSpan = master ? master.rowSpan : (cDef?.rowSpan ?? 1);
             const cellProps = getDocTableCellProperties(snapshot, nextTbl.tableId, rIndex, cIdx);
-            const colspanAttr = (cDef?.columnSpan ?? 1) > 1 ? ` colspan="${cDef!.columnSpan}"` : '';
-            const rowspanAttr = (cDef?.rowSpan ?? 1) > 1 ? ` rowspan="${cDef!.rowSpan}"` : '';
+            const colspanAttr = effColSpan > 1 ? ` colspan="${effColSpan}"` : '';
+            const rowspanAttr = effRowSpan > 1 ? ` rowspan="${effRowSpan}"` : '';
             const bg = fieldsOnly
               ? 'transparent'
-              : cDef?.backgroundColor?.rgb || (isHeader ? '#f8fafc' : 'transparent');
-            const bdrCss = buildCellBorderCss(rIndex, cIdx);
+              : cellProps?.backgroundColor || cDef?.backgroundColor?.rgb || (isHeader ? '#f8fafc' : 'transparent');
+            const bdrCss = buildCellBorderCss(rIndex, cIdx, effRowSpan, effColSpan, cellProps?.borders);
             const vAlignCss =
               cellProps?.verticalAlign === 'top'
                 ? 'vertical-align:top;'
@@ -2996,25 +3320,42 @@ export function exportDocHtmlString(
         .replace(/\{pageCount\}/g, fmtPgNum(estPageCount))
     : '';
 
+  const wmLayer = effPrintCfg.watermarkLayer ?? 'behind';
+  const wmZIndex = wmLayer === 'front' ? 50 : 0;
+  const textWmColor = effPrintCfg.watermarkColor || '#334155';
+  const textWmOpacity = Math.max(0.02, Math.min(1, effPrintCfg.watermarkOpacity ?? 0.12));
+  const textWmFsPt = Math.max(10, effPrintCfg.watermarkFontSizePt ?? 16);
+  const textWmRotDeg = effPrintCfg.watermarkRotationDeg ?? -28;
+  const textWmRepeat = effPrintCfg.watermarkRepeat !== false;
+  const textWmGapPt = Math.max(16, effPrintCfg.watermarkGapPt ?? 48);
+
   const textWmHtml =
     resolvedWmText && !fieldsOnly
-      ? `<div style="position:fixed;inset:0;pointer-events:none;z-index:9;display:grid;grid-template-columns:repeat(3,1fr);gap:64px;padding:48px;opacity:0.10;">
+      ? textWmRepeat
+        ? `<div class="yudao-doc-watermark" data-watermark-layer="${wmLayer}" style="position:fixed;inset:0;pointer-events:none;z-index:${wmZIndex};display:grid;grid-template-columns:repeat(3,1fr);gap:${textWmGapPt}pt;padding:36pt;opacity:${textWmOpacity};">
         ${Array.from({ length: 12 })
           .map(
             () =>
-              `<span style="transform:rotate(-28deg);font-size:20px;font-weight:700;color:#334155;white-space:nowrap;">${escapeXml(resolvedWmText)}</span>`
+              `<span style="transform:rotate(${textWmRotDeg}deg);font-size:${textWmFsPt}pt;font-weight:700;color:${escapeXml(textWmColor)};white-space:nowrap;">${escapeXml(resolvedWmText)}</span>`
           )
           .join('')}
       </div>`
+        : `<div class="yudao-doc-watermark" data-watermark-layer="${wmLayer}" style="position:fixed;inset:0;pointer-events:none;z-index:${wmZIndex};display:flex;align-items:center;justify-content:center;opacity:${textWmOpacity};">
+        <span style="transform:rotate(${textWmRotDeg}deg);font-size:${textWmFsPt}pt;font-weight:700;color:${escapeXml(textWmColor)};white-space:nowrap;">${escapeXml(resolvedWmText)}</span>
+      </div>`
       : '';
 
-  const imageWmOpacity = Math.max(0.02, Math.min(1, effPrintCfg.imageWatermarkOpacity ?? 0.16));
-  const imageWmRot = effPrintCfg.imageWatermarkRotationDeg ?? 0;
+  const imageWmOpacity = Math.max(
+    0.02,
+    Math.min(1, effPrintCfg.imageWatermarkOpacity ?? effPrintCfg.watermarkOpacity ?? 0.16)
+  );
+  const imageWmRot = effPrintCfg.imageWatermarkRotationDeg ?? effPrintCfg.watermarkRotationDeg ?? 0;
   const imageWmGap = Math.max(16, effPrintCfg.imageWatermarkGapPt ?? 64);
+  const imageWmRepeat = effPrintCfg.imageWatermarkRepeat ?? effPrintCfg.watermarkRepeat ?? false;
   const imageWmHtml =
     effPrintCfg.imageWatermarkDataUrl && !fieldsOnly
-      ? effPrintCfg.imageWatermarkRepeat
-        ? `<div class="yudao-doc-image-watermark" style="position:fixed;inset:0;pointer-events:none;z-index:8;display:grid;grid-template-columns:repeat(3,1fr);gap:${imageWmGap}pt;padding:36pt;opacity:${imageWmOpacity};">
+      ? imageWmRepeat
+        ? `<div class="yudao-doc-watermark yudao-doc-image-watermark" data-watermark-layer="${wmLayer}" style="position:fixed;inset:0;pointer-events:none;z-index:${wmZIndex};display:grid;grid-template-columns:repeat(3,1fr);gap:${imageWmGap}pt;padding:36pt;opacity:${imageWmOpacity};">
         ${Array.from({ length: 9 })
           .map(
             () =>
@@ -3022,7 +3363,7 @@ export function exportDocHtmlString(
           )
           .join('')}
       </div>`
-        : `<div class="yudao-doc-image-watermark" style="position:fixed;inset:0;pointer-events:none;z-index:8;display:flex;align-items:center;justify-content:center;opacity:${imageWmOpacity};">
+        : `<div class="yudao-doc-watermark yudao-doc-image-watermark" data-watermark-layer="${wmLayer}" style="position:fixed;inset:0;pointer-events:none;z-index:${wmZIndex};display:flex;align-items:center;justify-content:center;opacity:${imageWmOpacity};">
         <img src="${escapeXml(effPrintCfg.imageWatermarkDataUrl)}" alt="Watermark" style="max-width:65%;max-height:65%;object-fit:contain;${imageWmRot ? `transform:rotate(${imageWmRot}deg);` : ''}"/>
       </div>`
       : '';
@@ -3079,6 +3420,31 @@ export function exportDocHtmlString(
             (en) =>
               `<li id="en-${en.number}" value="${en.number}" style="margin-bottom:4pt;line-height:1.5;">${escapeXml(en.text)} <a href="#enref-${en.number}" aria-label="返回引用处" style="color:#2C53F1;text-decoration:none;margin-left:4px;">&#8593;</a></li>`
           )
+          .join('')}</ol>
+      </aside>`
+      : '';
+
+  const commentsSectionHtml =
+    effPrintCfg.includeComments && !fieldsOnly && liveComments.length > 0
+      ? `<aside class="yudao-doc-comments" style="margin-top:18pt;padding-top:10pt;border-top:1px solid #E3E5EA;font-size:9.5pt;color:#31363F;">
+        <div style="font-weight:700;margin-bottom:6pt;color:#1B1C1F;">文档批注 (${liveComments.length})</div>
+        <ol style="margin:0;padding-left:20px;">${liveComments
+          .map((cmt, cIdx) => {
+            const statusLabel = cmt.resolved ? ' [已解决]' : '';
+            const quoteHtml = cmt.quoteText
+              ? `<span style="color:#7D8698;margin-right:6px;">「${escapeXml(cmt.quoteText)}」</span>`
+              : '';
+            const repliesHtml =
+              cmt.replies && cmt.replies.length > 0
+                ? `<ul style="margin:4pt 0 0;padding-left:16px;color:#4E5565;">${cmt.replies
+                    .map(
+                      (rep) =>
+                        `<li><strong>${escapeXml(rep.author)}:</strong> ${escapeXml(rep.content)}</li>`
+                    )
+                    .join('')}</ul>`
+                : '';
+            return `<li id="cmt-${cIdx + 1}" data-comment-id="${escapeXml(cmt.id)}" style="margin-bottom:6pt;line-height:1.5;">${quoteHtml}<strong>${escapeXml(cmt.author)}${statusLabel}:</strong> ${escapeXml(cmt.content)} <a href="#cmtref-${cIdx + 1}" style="color:#2C53F1;text-decoration:none;margin-left:4px;">&#8593;</a>${repliesHtml}</li>`;
+          })
           .join('')}</ol>
       </aside>`
       : '';
@@ -3150,6 +3516,7 @@ export function exportDocHtmlString(
 </head>
 <body${bodyAttr} style="position:relative;max-width:${isLandscape ? '980px' : '720px'};margin:32px auto;${pageBorderCss}${bodyLeftPad}font-family:'PingFang SC','Microsoft YaHei',sans-serif;color:#0f172a;">
 ${watermarkHtml}
+<div class="yudao-doc-body-layer" style="position:relative;z-index:2;">
 ${mainBadgeHtml}
 ${graffitiHtml}
 ${straddleSealHtml}
@@ -3157,8 +3524,10 @@ ${redHeaderHtml}
 ${contentBodyHtml}
 ${footnotesSectionHtml}
 ${endnotesSectionHtml}
+${commentsSectionHtml}
 ${signatureHtml}
 ${footerHtml}
+</div>
 </body>
 </html>`;
 }
@@ -3339,7 +3708,8 @@ function parseRunStyleFromXml(rXml: string): ITextStyle | undefined {
 function tokenizeParagraphInlineChunks(xml: string): string[] {
   const out: string[] = [];
   let pos = 0;
-  const openRe = /<w:(bookmarkStart|bookmarkEnd|fldSimple|sdt|ins|del|r)(?=[\s/>])/g;
+  const openRe =
+    /<w:(bookmarkStart|bookmarkEnd|commentRangeStart|commentRangeEnd|hyperlink|fldSimple|sdt|ins|del|r)(?=[\s/>])/g;
   while (pos < xml.length) {
     openRe.lastIndex = pos;
     const m = openRe.exec(xml);
@@ -3384,9 +3754,21 @@ function tokenizeParagraphInlineChunks(xml: string): string[] {
   return out;
 }
 
+interface IParsedOoxmlCommentInfo {
+  id: string;
+  author: string;
+  createdAt: string;
+  initials: string;
+  content: string;
+  resolved: boolean;
+  replies: IDocCommentReply[];
+}
+
 interface INumberingImportContext {
   numIdToInfo: Map<number, { listId: string; glyphType: DocListGlyphType; levels?: Record<number, DocListGlyphType> }>;
   docUnitId: string;
+  commentsMap?: Map<string, IParsedOoxmlCommentInfo>;
+  openedCommentIds?: Set<string>;
 }
 
 function extractDrawingFromXmlChunk(
@@ -3719,6 +4101,71 @@ function parseParagraphXmlToBuilder(
         }
         continue;
       }
+      if (chunk.startsWith('<w:commentRangeStart')) {
+        const cId = chunk.match(/w:id="([^"]*)"/)?.[1] || '';
+        if (cId) {
+          numCtx?.openedCommentIds?.add(cId);
+          const info = numCtx?.commentsMap?.get(cId);
+          outSegs.push({
+            commentStart: {
+              wId: cId,
+              id: info?.id || `cmt_${cId}`,
+              author: info?.author || '审阅者',
+              createdAt: info?.createdAt || new Date().toISOString(),
+              initials: info?.initials,
+              content: info?.content || '',
+              resolved: info?.resolved ?? false,
+              replies: info?.replies ?? [],
+            },
+          });
+        }
+        continue;
+      }
+      if (chunk.startsWith('<w:commentRangeEnd')) {
+        const cId = chunk.match(/w:id="([^"]*)"/)?.[1] || '';
+        if (cId) {
+          outSegs.push({ commentEnd: { wId: cId } });
+        }
+        continue;
+      }
+      if (chunk.startsWith('<w:hyperlink')) {
+        const openTagMatch = chunk.match(/^<w:hyperlink\b([^>]*)>/);
+        const openAttrs = openTagMatch?.[1] || '';
+        const closeHyperIdx = chunk.lastIndexOf('</w:hyperlink>');
+        const innerHyperXml =
+          openTagMatch && closeHyperIdx > openTagMatch[0].length
+            ? chunk.slice(openTagMatch[0].length, closeHyperIdx)
+            : '';
+        const rId = openAttrs.match(/r:id="([^"]+)"/)?.[1];
+        const anchorAttr = unescapeXml(openAttrs.match(/w:anchor="([^"]+)"/)?.[1] || '');
+        const tooltipAttr = unescapeXml(openAttrs.match(/w:tooltip="([^"]+)"/)?.[1] || '');
+        const relTarget = rId ? relsMap.get(rId) : undefined;
+        let resolvedUrl = '';
+        if (relTarget) {
+          resolvedUrl = unescapeXml(relTarget);
+          if (anchorAttr && !resolvedUrl.includes('#')) {
+            resolvedUrl += `#${anchorAttr}`;
+          }
+        } else if (anchorAttr) {
+          resolvedUrl = `#${anchorAttr}`;
+        }
+        const innerSegs = innerHyperXml ? parseInlineSegments(innerHyperXml) : [];
+        const hasDrawingToken = innerSegs.some(
+          (s) => s === DataStreamTreeTokenType.CUSTOM_BLOCK
+        );
+        if (resolvedUrl && innerSegs.length > 0 && !hasDrawingToken) {
+          outSegs.push({
+            hyperlink: {
+              url: resolvedUrl,
+              ...(tooltipAttr ? { tooltip: tooltipAttr } : {}),
+            },
+            innerSegments: innerSegs,
+          });
+        } else {
+          outSegs.push(...innerSegs);
+        }
+        continue;
+      }
       if (chunk.startsWith('<w:fldSimple')) {
         const instrRaw = unescapeXml(chunk.match(/w:instr="([^"]*)"/)?.[1] || 'PAGE').trim();
         const parsedInstr = parseFieldInstrString(instrRaw);
@@ -3944,6 +4391,27 @@ function parseParagraphXmlToBuilder(
         }
       }
 
+      for (const crMatch of chunk.matchAll(/<w:commentReference\b[^>]*w:id="([^"]+)"[^>]*\/?>/g)) {
+        const crId = crMatch[1];
+        if (crId && !numCtx?.openedCommentIds?.has(crId)) {
+          numCtx?.openedCommentIds?.add(crId);
+          const info = numCtx?.commentsMap?.get(crId);
+          outSegs.push({
+            commentStart: {
+              wId: crId,
+              id: info?.id || `cmt_${crId}`,
+              author: info?.author || '审阅者',
+              createdAt: info?.createdAt || new Date().toISOString(),
+              initials: info?.initials,
+              content: info?.content || '',
+              resolved: info?.resolved ?? false,
+              replies: info?.replies ?? [],
+            },
+          });
+          outSegs.push({ commentEnd: { wId: crId } });
+        }
+      }
+
       const textMatches = Array.from(chunk.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
         unescapeXml(m[1])
       );
@@ -4147,7 +4615,6 @@ function scanUnsupportedDocxFeatures(xml: string, floatingImages: number): IDocI
   check(/<v:shape[\s/>]|<wps:wsp[\s/>]/g, 'UNSUPPORTED_SHAPE', '矢量形状 (Shape)');
   check(/<w:txbxContent[\s/>]/g, 'UNSUPPORTED_TEXTBOX', '浮动文本框 (TextBox)');
   check(/<dgm:relIds[\s/>]/g, 'UNSUPPORTED_SMARTART', 'SmartArt 图形');
-  check(/<w:commentRangeStart[\s/>]/g, 'UNSUPPORTED_COMMENT_TRACK', '批注');
   check(/<o:OLEObject[\s/>]/g, 'UNSUPPORTED_EMBED', 'OLE 嵌入对象');
 
   const sectMatches = xml.match(/<w:sectPr[\s/>]/g);
@@ -4270,7 +4737,70 @@ export async function parseDocxBytesWithReport(
       xmlListDefinitions[listId] = { glyphType: gType, levels: abs?.levels };
     }
   }
-  const numCtx: INumberingImportContext = { numIdToInfo, docUnitId };
+  // Parse `word/comments.xml` for OOXML document comments (`<w:comment w:id="..." w:author="..." w:date="..." w:initials="...">`)
+  const commentsMap = new Map<string, IParsedOoxmlCommentInfo>();
+  const commentsBytes = entries.get('word/comments.xml');
+  if (commentsBytes) {
+    const commentsXml = decoder.decode(commentsBytes);
+    for (const cm of commentsXml.matchAll(/<w:comment\b([^>]*)>([\s\S]*?)<\/w:comment>/g)) {
+      const cAttrs = cm[1] || '';
+      const cInner = cm[2] || '';
+      const wId = cAttrs.match(/w:id="([^"]+)"/)?.[1];
+      if (!wId) continue;
+      const author = unescapeXml(cAttrs.match(/w:author="([^"]*)"/)?.[1] || '审阅者');
+      const createdAt = unescapeXml(cAttrs.match(/w:date="([^"]*)"/)?.[1] || new Date().toISOString());
+      const initials = unescapeXml(
+        cAttrs.match(/w:initials="([^"]*)"/)?.[1] || computeAuthorInitials(author)
+      );
+      const resolved = /w15:done="(?:1|true)"/i.test(cAttrs);
+      const mainLines: string[] = [];
+      const replies: IDocCommentReply[] = [];
+      for (const pm of cInner.matchAll(/<w:p\b([^>]*)>([\s\S]*?)<\/w:p>/g)) {
+        const pAttrs = pm[1] || '';
+        const pInner = pm[2] || '';
+        const pText = Array.from(pInner.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g))
+          .map((tm) => unescapeXml(tm[1]))
+          .join('');
+        const repAuthorMatch = pAttrs.match(/w:yudaoReplyAuthor="([^"]*)"/);
+        if (repAuthorMatch) {
+          const repAuthor = unescapeXml(repAuthorMatch[1]);
+          const repDate = unescapeXml(
+            pAttrs.match(/w:yudaoReplyDate="([^"]*)"/)?.[1] || createdAt
+          );
+          const repInitials = unescapeXml(
+            pAttrs.match(/w:yudaoReplyInitials="([^"]*)"/)?.[1] || computeAuthorInitials(repAuthor)
+          );
+          const repId = unescapeXml(
+            pAttrs.match(/w:yudaoReplyId="([^"]*)"/)?.[1] || `cmtr_${generateRandomId(6)}`
+          );
+          replies.push({
+            id: repId,
+            author: repAuthor,
+            createdAt: repDate,
+            initials: repInitials,
+            content: pText,
+          });
+        } else {
+          mainLines.push(pText);
+        }
+      }
+      commentsMap.set(wId, {
+        id: `cmt_${wId}`,
+        author,
+        createdAt,
+        initials,
+        content: mainLines.join('\n').trim(),
+        resolved,
+        replies,
+      });
+    }
+  }
+  const numCtx: INumberingImportContext = {
+    numIdToInfo,
+    docUnitId,
+    commentsMap,
+    openedCommentIds: new Set<string>(),
+  };
 
   const bodyInnerMatch = xml.match(/<w:body[\s>]([\s\S]*?)<\/w:body>/);
   const bodyXml = bodyInnerMatch ? bodyInnerMatch[1] : xml;
@@ -4431,6 +4961,39 @@ export async function parseDocxBytesWithReport(
           const shdMatch = tcPrXml.match(/<w:shd\s[^>]*w:fill="([0-9a-fA-F]{6})"/);
           const vAlignMatch = tcPrXml.match(/<w:vAlign\s[^>]*w:val="([^"]+)"/)?.[1];
           const tcBordersXml = tcPrXml.match(/<w:tcBorders[\s>][\s\S]*?<\/w:tcBorders>/)?.[0] || '';
+          const parseTcBorderEdge = (edgeTag: 'top' | 'bottom' | 'left' | 'right'): IDocCellBorderEdgeSpec | undefined => {
+            const em = tcBordersXml.match(new RegExp(`<w:${edgeTag}\\b([^>]*)\\/?>`));
+            if (!em) return undefined;
+            const eAttrs = em[1] || '';
+            const rawVal = (eAttrs.match(/w:val="([^"]+)"/)?.[1] || 'single').toLowerCase();
+            if (rawVal === 'none' || rawVal === 'nil') {
+              return { style: 'none', widthPt: 0 };
+            }
+            const szEighths = Number(eAttrs.match(/w:sz="(\d+)"/)?.[1] ?? 4);
+            const widthPt = Math.max(0.25, Math.round((szEighths / 8) * 100) / 100);
+            const rawColor = (eAttrs.match(/w:color="([0-9a-fA-F]{6})"/)?.[1] || 'CBD5E1').toUpperCase();
+            const style: IDocCellBorderEdgeSpec['style'] =
+              rawVal === 'double'
+                ? 'double'
+                : rawVal.includes('dash')
+                  ? 'dashed'
+                  : rawVal.includes('dot')
+                    ? 'dotted'
+                    : 'single';
+            return { style, widthPt, color: `#${rawColor}` };
+          };
+          const parsedCellBorders: IDocTableCellBorders = {};
+          if (tcBordersXml) {
+            const bTop = parseTcBorderEdge('top');
+            const bBot = parseTcBorderEdge('bottom');
+            const bLeft = parseTcBorderEdge('left');
+            const bRight = parseTcBorderEdge('right');
+            if (bTop) parsedCellBorders.top = bTop;
+            if (bBot) parsedCellBorders.bottom = bBot;
+            if (bLeft) parsedCellBorders.left = bLeft;
+            if (bRight) parsedCellBorders.right = bRight;
+          }
+          const hasCellBorders = Object.keys(parsedCellBorders).length > 0;
           const hasTl2Br =
             /<w:tl2br\b/.test(tcBordersXml) && !/<w:tl2br\b[^>]*w:val="(?:none|nil)"/.test(tcBordersXml);
           const hasTr2Bl =
@@ -4441,6 +5004,12 @@ export async function parseDocxBytesWithReport(
           else if (hasTr2Bl) cellProps.slashType = 'forward';
           if (vAlignMatch === 'top' || vAlignMatch === 'center' || vAlignMatch === 'bottom') {
             cellProps.verticalAlign = vAlignMatch;
+          }
+          if (shdMatch) {
+            cellProps.backgroundColor = `#${shdMatch[1].toUpperCase()}`;
+          }
+          if (hasCellBorders) {
+            cellProps.borders = parsedCellBorders;
           }
           if (Object.keys(cellProps).length > 0) {
             xmlTableCellProperties[`${tableId}:${rowIdx}:${gridCol}`] = cellProps;
@@ -4495,6 +5064,7 @@ export async function parseDocxBytesWithReport(
               colSpan,
               rowSpan: 1,
               backgroundRgb: shdMatch ? `#${shdMatch[1]}` : undefined,
+              ...(hasCellBorders ? { borders: parsedCellBorders } : {}),
               ...(tcParas ? { paragraphs: tcParas } : {}),
             });
             for (let k = 1; k < colSpan; k++) {
@@ -4813,6 +5383,7 @@ export async function parseDocxBytesWithReport(
     const attrs = hm[1] || '';
     const rId = attrs.match(/r:id="([^"]+)"/)?.[1];
     if (!rId) continue;
+    if (relsMap.get(rId)?.endsWith('header_wm.xml')) continue;
     const rawType = (attrs.match(/w:type="([^"]+)"/)?.[1] || 'default').toLowerCase();
     const headerBody = parseHfBodyFromZip(rId, 'word/header1.xml');
     if (!headerBody) continue;
@@ -4871,6 +5442,15 @@ export async function parseDocxBytesWithReport(
 
   // Parse `<w:pgBorders>`, `<w:lnNumType/>`, `<w:pgMar w:gutter="..."/>`, `<w:autoHyphenation/>`, `<w:gutterAtTop/>` from OOXML
   const parsedPrintCfg: IDocPrintConfig = {};
+  const headerWmBytes = entries.get('word/header_wm.xml');
+  if (headerWmBytes) {
+    const headerWmXml = decoder.decode(headerWmBytes);
+    if (/\bbehindDoc="(?:0|false)"/.test(headerWmXml)) {
+      parsedPrintCfg.watermarkLayer = 'front';
+    } else if (/\bbehindDoc="(?:1|true)"/.test(headerWmXml)) {
+      parsedPrintCfg.watermarkLayer = 'behind';
+    }
+  }
   const gutterAttrMatch = xml.match(/<w:pgMar\b[^>]*w:gutter="(\d+)"/);
   if (gutterAttrMatch && Number(gutterAttrMatch[1]) > 0) {
     parsedPrintCfg.gutterPt = Math.round((Number(gutterAttrMatch[1]) / 20) * 100) / 100;
@@ -5320,6 +5900,86 @@ export async function parseDocxBytesWithReport(
         }
 
         const curMeta = readDocTemplateMetadataFromSnapshot(docData);
+        // Remap table-indexed metadata (`tableCellProperties`, `tableBorderPresets`, `tableDirections`) from old tableIds to live `docData.body.tables` IDs
+        const liveTables = docData.body?.tables ?? [];
+        const oldTableOrder: string[] = Array.isArray(extraMeta.tableOrder) ? extraMeta.tableOrder : [];
+        const oldToNewTblId = new Map<string, string>();
+        oldTableOrder.forEach((oldId, idx) => {
+          if (liveTables[idx]?.tableId) {
+            oldToNewTblId.set(oldId, liveTables[idx]!.tableId);
+          }
+        });
+        const remappedCellProps: Record<string, IDocTableCellProperties> = {
+          ...(curMeta.tableCellProperties ?? {}),
+        };
+        if (extraMeta.tableCellProperties && typeof extraMeta.tableCellProperties === 'object') {
+          for (const [k, v] of Object.entries(extraMeta.tableCellProperties as Record<string, IDocTableCellProperties>)) {
+            const parts = k.split(':');
+            if (parts.length === 3) {
+              const mappedTblId = oldToNewTblId.get(parts[0]!) ?? (liveTables.length === 1 ? liveTables[0]!.tableId : parts[0]!);
+              const mappedKey = `${mappedTblId}:${parts[1]}:${parts[2]}`;
+              remappedCellProps[mappedKey] = {
+                ...(remappedCellProps[mappedKey] ?? {}),
+                ...v,
+                ...(remappedCellProps[mappedKey]?.borders || v.borders
+                  ? {
+                      borders: {
+                        ...(remappedCellProps[mappedKey]?.borders ?? {}),
+                        ...(v.borders ?? {}),
+                      },
+                    }
+                  : {}),
+              };
+            } else {
+              remappedCellProps[k] = v;
+            }
+          }
+        }
+
+        // Merge original comment IDs & reply threads onto XML-parsed comments
+        let mergedComments = curMeta.comments;
+        if (Array.isArray(extraMeta.comments) && extraMeta.comments.length > 0) {
+          const xmlComments = listDocCommentsFromSnapshot(docData);
+          if (xmlComments.length === extraMeta.comments.length && docData.body?.customRanges) {
+            const oldToNewComment = new Map<string, IDocCommentThread>();
+            mergedComments = xmlComments.map((xc, idx) => {
+              const orig = extraMeta.comments[idx] as IDocCommentThread;
+              const finalId = orig.id || xc.id;
+              const merged: IDocCommentThread = {
+                ...orig,
+                id: finalId,
+                startIndex: xc.startIndex,
+                endIndex: xc.endIndex,
+                quoteText: xc.quoteText || orig.quoteText,
+                replies: orig.replies ?? xc.replies ?? [],
+              };
+              oldToNewComment.set(xc.id, merged);
+              return merged;
+            });
+            docData.body.customRanges = docData.body.customRanges.map((r) => {
+              if (r.rangeType === CustomRangeType.COMMENT && oldToNewComment.has(r.rangeId)) {
+                const mc = oldToNewComment.get(r.rangeId)!;
+                return {
+                  ...r,
+                  rangeId: mc.id,
+                  properties: {
+                    ...(r.properties ?? {}),
+                    author: mc.author,
+                    createdAt: mc.createdAt,
+                    initials: mc.initials,
+                    content: mc.content,
+                    resolved: mc.resolved,
+                    replies: mc.replies,
+                  },
+                };
+              }
+              return r;
+            });
+          } else {
+            mergedComments = extraMeta.comments;
+          }
+        }
+
         writeDocTemplateMetadataToSnapshot(docData, {
           ...curMeta,
           ...(extraMeta.medicalFormulas ? { medicalFormulas: extraMeta.medicalFormulas } : {}),
@@ -5364,13 +6024,15 @@ export async function parseDocxBytesWithReport(
             ? { sectionOrientations: { ...(curMeta.sectionOrientations ?? {}), ...extraMeta.sectionOrientations } }
             : {}),
           ...(extraMeta.paragraphDirections ? { paragraphDirections: extraMeta.paragraphDirections } : {}),
-          ...(extraMeta.tableDirections ? { tableDirections: extraMeta.tableDirections } : {}),
-          ...(extraMeta.tableBorderPresets ? { tableBorderPresets: extraMeta.tableBorderPresets } : {}),
-          ...(extraMeta.tableCellProperties ? { tableCellProperties: extraMeta.tableCellProperties } : {}),
+          ...(extraMeta.tableDirections ? { tableDirections: { ...(curMeta.tableDirections ?? {}), ...extraMeta.tableDirections } } : {}),
+          ...(extraMeta.tableBorderPresets ? { tableBorderPresets: { ...(curMeta.tableBorderPresets ?? {}), ...extraMeta.tableBorderPresets } } : {}),
+          ...(Object.keys(remappedCellProps).length > 0 ? { tableCellProperties: remappedCellProps } : {}),
           ...(extraMeta.listDefinitions
             ? { listDefinitions: { ...(curMeta.listDefinitions ?? {}), ...extraMeta.listDefinitions } }
             : {}),
           ...(extraMeta.listParagraphChecks ? { listParagraphChecks: extraMeta.listParagraphChecks } : {}),
+          ...(mergedComments ? { comments: mergedComments } : {}),
+          ...(extraMeta.titleProperties ? { titleProperties: extraMeta.titleProperties } : {}),
           callouts: listDocCallouts(docData),
           quotes: listDocQuotes(docData),
           bookmarks: listDocBookmarks(docData),

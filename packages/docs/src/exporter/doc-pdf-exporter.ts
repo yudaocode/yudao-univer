@@ -12,7 +12,10 @@ import type {
   DocSeparatorDashStyle,
   DocUnderlineStyle,
   IDocAreaRegion,
+  IDocBookmark,
   IDocCalloutBlock,
+  IDocCellBorderEdgeSpec,
+  IDocCommentThread,
   IDocCornerBadge,
   IDocEmbedBlock,
   IDocEmbeddedBarcodeEntry,
@@ -29,10 +32,15 @@ import type {
   IDocQuoteBlock,
   IDocSmartArtSpec,
   IDocStyledSeparatorEntry,
+  IDocTableCellBorders,
   IDocTabStop,
   IDocTemplateMetadata,
 } from '../types/doc-sdt';
 import { inflateRawSync } from './doc-legacy-compat';
+import {
+  listDocCommentsFromSnapshot,
+  sanitizeDocHyperlinkUrl,
+} from '../utils/doc-round3-enhancements';
 import {
   getDocParagraphDirection,
   getDocTableCellProperties,
@@ -61,7 +69,10 @@ import {
   encodeCode128Bars,
   resolveBarcodeBlockPayload,
 } from '../utils/doc-medical-and-blocks';
-import { listLiveSmartArts } from '../utils/doc-smartart-and-fields';
+import {
+  findMergedMasterInTableRows,
+  listLiveSmartArts,
+} from '../utils/doc-smartart-and-fields';
 import {
   evaluateDocTableFormulas,
   fillDatasetIntoDocSnapshot,
@@ -70,6 +81,7 @@ import {
   readDocTemplateMetadataFromSnapshot,
 } from '../utils/doc-sdt-utils';
 import {
+  listDocBookmarks,
   listDocCallouts,
   listDocQuotes,
   listLiveDocCharts,
@@ -150,6 +162,8 @@ interface IPdfVectorWidget {
 interface IPdfStyledSegment {
   text: string;
   fontSize: number;
+  baseFontSize?: number;
+  scriptMode?: 'super' | 'sub';
   bold: boolean;
   color: IRgbTriplet;
   bgColor?: IRgbTriplet;
@@ -160,6 +174,8 @@ interface IPdfStyledSegment {
   strikethrough?: boolean;
   isDynamicField?: boolean;
   noteRefEntry?: IDocNoteEntry;
+  hyperlinkUrl?: string;
+  bookmarkNames?: string[];
   fixedWidthPt?: number;
   fixedHeightPt?: number;
   vectorWidget?: IPdfVectorWidget;
@@ -169,6 +185,8 @@ interface IPdfWrappedToken {
   text: string;
   widthPt: number;
   fontSize: number;
+  baseFontSize?: number;
+  scriptMode?: 'super' | 'sub';
   bold: boolean;
   color: IRgbTriplet;
   bgColor?: IRgbTriplet;
@@ -179,6 +197,8 @@ interface IPdfWrappedToken {
   strikethrough?: boolean;
   isDynamicField?: boolean;
   noteRefEntry?: IDocNoteEntry;
+  hyperlinkUrl?: string;
+  bookmarkNames?: string[];
   fixedHeightPt?: number;
   vectorWidget?: IPdfVectorWidget;
 }
@@ -1116,6 +1136,9 @@ interface ISpanBuildContext {
   smartArtMap?: Map<string, IDocSmartArtSpec & { id: string }>;
   labelBadgeMap?: Map<string, IDocLabelBadge>;
   embedBlockMap?: Map<string, IDocEmbedBlock>;
+  bookmarks?: IDocBookmark[];
+  comments?: IDocCommentThread[];
+  includeComments?: boolean;
 }
 
 function buildStyledSegmentsForSpan(
@@ -1133,6 +1156,12 @@ function buildStyledSegmentsForSpan(
       r.endIndex < spanEndExclusive &&
       !ctx?.excludeSdtIds?.has(r.rangeId)
   );
+  const hyperlinkRanges = (body.customRanges ?? []).filter(
+    (r) =>
+      r.rangeType === CustomRangeType.HYPERLINK &&
+      r.endIndex >= spanStart &&
+      r.startIndex < spanEndExclusive
+  );
   const noteRanges = (body.customRanges ?? []).filter(
     (r) =>
       (r.rangeType === CustomRangeType.FOOTNOTE || r.rangeType === CustomRangeType.ENDNOTE) &&
@@ -1148,7 +1177,39 @@ function buildStyledSegmentsForSpan(
   const out: Array<IPdfStyledSegment | { pageBreak: true }> = [];
   let cursor = spanStart;
 
+  const emitInlineMarkersAt = (pos: number) => {
+    if (ctx?.bookmarks?.length) {
+      const hitBms = ctx.bookmarks.filter((bm) => bm.startOffset === pos).map((bm) => bm.name);
+      if (hitBms.length > 0) {
+        out.push({
+          text: '',
+          fontSize: defaultFontSize,
+          bold: false,
+          color: { r: 0, g: 0, b: 0 },
+          bookmarkNames: hitBms,
+        });
+      }
+    }
+    if (ctx?.includeComments && ctx.comments?.length && !fieldsOnly) {
+      ctx.comments.forEach((cmt, cIdx) => {
+        if (cmt.endIndex + 1 === pos) {
+          out.push({
+            text: `[C${cIdx + 1}]`,
+            fontSize: Math.round(defaultFontSize * 0.68 * 100) / 100,
+            baseFontSize: defaultFontSize,
+            scriptMode: 'super',
+            bold: true,
+            color: parseHexToPdfRgb('#b45309'),
+            bgColor: parseHexToPdfRgb('#fef3c7'),
+            isDynamicField: false,
+          });
+        }
+      });
+    }
+  };
+
   while (cursor < spanEndExclusive) {
+    emitInlineMarkersAt(cursor);
     if (stream[cursor] === DataStreamTreeTokenType.PAGE_BREAK) {
       out.push({ pageBreak: true });
       cursor++;
@@ -1415,10 +1476,36 @@ function buildStyledSegmentsForSpan(
       noteRanges
         .filter((r) => r.startIndex > cursor)
         .sort((a, b) => a.startIndex - b.startIndex)[0]?.startIndex ?? spanEndExclusive;
-    const stopLimit = Math.min(nextSdtStart, nextNoteStart);
+    const nextHyperlinkBoundary =
+      hyperlinkRanges
+        .flatMap((r) => [r.startIndex, r.endIndex + 1])
+        .filter((pos) => pos > cursor && pos < spanEndExclusive)
+        .sort((a, b) => a - b)[0] ?? spanEndExclusive;
+    const nextBookmarkBoundary =
+      (ctx?.bookmarks ?? [])
+        .map((b) => b.startOffset)
+        .filter((pos) => pos > cursor && pos < spanEndExclusive)
+        .sort((a, b) => a - b)[0] ?? spanEndExclusive;
+    const nextCommentBoundary =
+      ctx?.includeComments && ctx.comments?.length
+        ? ctx.comments
+            .map((c) => c.endIndex + 1)
+            .filter((pos) => pos > cursor && pos < spanEndExclusive)
+            .sort((a, b) => a - b)[0] ?? spanEndExclusive
+        : spanEndExclusive;
+    const stopLimit = Math.min(
+      nextSdtStart,
+      nextNoteStart,
+      nextHyperlinkBoundary,
+      nextBookmarkBoundary,
+      nextCommentBoundary
+    );
 
     const ts = findBodyRunStyle(body, cursor);
     const curDyn = isPosDynamic(cursor);
+    const activeLink = hyperlinkRanges.find(
+      (r) => cursor >= r.startIndex && cursor <= r.endIndex
+    );
     let endRun = cursor + 1;
     while (
       endRun < stopLimit &&
@@ -1436,21 +1523,36 @@ function buildStyledSegmentsForSpan(
       .replace(/[\r\n\u0000-\u0008\u000B-\u001F]/g, '');
     if (chunk) {
       const ulSpec = resolvePdfUnderlineSpec(ts?.ul);
+      const rawBaseFs = ts?.fs ? Math.max(8, ts.fs) : defaultFontSize;
+      const scriptMode: 'super' | 'sub' | undefined =
+        ts?.va === 3 ? 'super' : ts?.va === 2 ? 'sub' : undefined;
+      const effectiveFs = scriptMode ? Math.round(rawBaseFs * 0.68 * 100) / 100 : rawBaseFs;
+      const safeLinkUrl = activeLink
+        ? sanitizeDocHyperlinkUrl(String((activeLink.properties as any)?.url ?? ''))
+        : '';
+      const hasLink = Boolean(safeLinkUrl) && !fieldsOnly;
+      const segColor = hasLink
+        ? parseHexToPdfRgb(ts?.cl?.rgb || '#2563eb')
+        : parseHexToPdfRgb(ts?.cl?.rgb);
       out.push({
         text: chunk,
-        fontSize: ts?.fs ? Math.max(8, ts.fs) : defaultFontSize,
+        fontSize: effectiveFs,
+        ...(scriptMode ? { baseFontSize: rawBaseFs, scriptMode } : {}),
         bold: ts?.bl === 1,
-        color: parseHexToPdfRgb(ts?.cl?.rgb),
+        color: segColor,
         bgColor: !fieldsOnly && ts?.bg?.rgb ? parseHexToPdfRgb(ts.bg.rgb) : undefined,
-        underline: !fieldsOnly && ulSpec.enabled,
-        underlineStyle: ulSpec.style,
-        underlineColor: ulSpec.color,
+        underline: !fieldsOnly && (ulSpec.enabled || hasLink),
+        underlineStyle: ulSpec.enabled ? ulSpec.style : 'single',
+        underlineColor: ulSpec.color ?? (hasLink ? segColor : undefined),
         strikethrough: !fieldsOnly && ts?.st?.s === 1,
         isDynamicField: curDyn,
+        ...(hasLink ? { hyperlinkUrl: safeLinkUrl } : {}),
       });
     }
     cursor = endRun;
   }
+
+  emitInlineMarkersAt(spanEndExclusive);
 
   return out;
 }
@@ -1499,6 +1601,17 @@ function wrapSegmentsToLines(
   };
 
   for (const seg of segments) {
+    if (seg.bookmarkNames?.length && !seg.text && !seg.vectorWidget) {
+      curTokens.push({
+        text: '',
+        widthPt: 0,
+        fontSize: seg.fontSize,
+        bold: false,
+        color: seg.color,
+        bookmarkNames: seg.bookmarkNames,
+      });
+      continue;
+    }
     if (seg.vectorWidget && seg.fixedWidthPt) {
       const wPt = seg.fixedWidthPt;
       if (curWidth + wPt > maxWidthPt && curTokens.length > 0) {
@@ -1529,6 +1642,8 @@ function wrapSegmentsToLines(
         text: buf,
         widthPt: bufW,
         fontSize: seg.fontSize,
+        baseFontSize: seg.baseFontSize,
+        scriptMode: seg.scriptMode,
         bold: seg.bold,
         color: seg.color,
         bgColor: seg.bgColor,
@@ -1539,9 +1654,11 @@ function wrapSegmentsToLines(
         strikethrough: seg.strikethrough,
         isDynamicField: seg.isDynamicField,
         noteRefEntry: seg.noteRefEntry,
+        hyperlinkUrl: seg.hyperlinkUrl,
+        bookmarkNames: seg.bookmarkNames,
       });
       curWidth += bufW;
-      curMaxFs = Math.max(curMaxFs, seg.fontSize);
+      curMaxFs = Math.max(curMaxFs, seg.baseFontSize ?? seg.fontSize);
       buf = '';
       bufW = 0;
     };
@@ -1599,12 +1716,23 @@ function wrapSegmentsToLines(
   return lines;
 }
 
+interface IPdfPageLinkAnnot {
+  rect: [number, number, number, number];
+  url: string;
+  destBookmark?: {
+    pageIndex: number;
+    xPt: number;
+    yPt: number;
+  };
+}
+
 interface IPdfCompiledPage {
   ops: string[];
   pageW: number;
   pageH: number;
   watermarkOpacity?: number;
   images?: IPdfRasterImageAsset[];
+  linkAnnots?: IPdfPageLinkAnnot[];
 }
 
 function emitParagraphBorderEdge(
@@ -1811,6 +1939,39 @@ function paginateSingleDocToPdfPages(
     ? ''
     : (options?.redHeaderText || options?.redHeaderTitle || printCfg.redHeaderTitle || '').trim();
   const watermark = fieldsOnly ? '' : (options?.watermarkText || printCfg.watermarkText || '').trim();
+  const watermarkLayer: 'behind' | 'front' =
+    (options?.watermarkLayer ?? printCfg.watermarkLayer) === 'front' ? 'front' : 'behind';
+  const textWatermarkColor = options?.watermarkColor || printCfg.watermarkColor || '#94a3b8';
+  const textWatermarkOpacity = Math.max(
+    0.04,
+    Math.min(
+      1,
+      Number(
+        options?.watermarkOpacity ??
+          printCfg.watermarkOpacity ??
+          (watermarkLayer === 'front' ? 0.22 : 0.28)
+      ) || 0.25
+    )
+  );
+  const textWatermarkFs = Math.max(
+    8,
+    Number(options?.watermarkFontSizePt ?? printCfg.watermarkFontSizePt ?? 18) || 18
+  );
+  const textWatermarkRotDeg =
+    options?.watermarkRotationDeg !== undefined
+      ? Number(options.watermarkRotationDeg)
+      : printCfg.watermarkRotationDeg !== undefined
+        ? Number(printCfg.watermarkRotationDeg)
+        : 30;
+  const textWatermarkRepeat = (options?.watermarkRepeat ?? printCfg.watermarkRepeat) !== false;
+  const textWatermarkGapPt = Math.max(
+    24,
+    Number(options?.watermarkGapPt ?? printCfg.watermarkGapPt ?? 130) || 130
+  );
+  const includeComments =
+    !fieldsOnly && Boolean(options?.includeComments ?? printCfg.includeComments);
+  const liveComments = listDocCommentsFromSnapshot(snapshot);
+  const liveBookmarks = listDocBookmarks(snapshot);
   const straddleSeal = (options?.straddleSealText || printCfg.straddleSealText || '').trim();
   const sigImgDataUrl = String(
     options?.signatureImageDataUrl ?? printCfg.signatureImageDataUrl ?? ''
@@ -1826,6 +1987,8 @@ function paginateSingleDocToPdfPages(
   );
 
   const pageStreams: string[][] = [[]];
+  const pageLinkAnnots: IPdfPageLinkAnnot[][] = [[]];
+  const bookmarkDestinations = new Map<string, { pageIndex: number; xPt: number; yPt: number }>();
   const pageSizes: Array<{ w: number; h: number; hasMultiColBody?: boolean; colTopY?: number }> = [
     { w: curPageW, h: curPageH },
   ];
@@ -1893,6 +2056,7 @@ function paginateSingleDocToPdfPages(
       curPageH = portraitH;
     }
     pageStreams.push([]);
+    pageLinkAnnots.push([]);
     pageSizes.push({ w: curPageW, h: curPageH });
     cursorY = curPageH - marginTop;
     currentPageColTopY = cursorY;
@@ -1959,6 +2123,9 @@ function paginateSingleDocToPdfPages(
     smartArtMap: new Map(listLiveSmartArts(snapshot).map((s) => [s.id, s])),
     labelBadgeMap: new Map(getDocLabelBadgesFromSnapshot(snapshot).map((b) => [b.id, b])),
     embedBlockMap: new Map(getDocEmbedBlocksFromSnapshot(snapshot).map((e) => [e.id, e])),
+    bookmarks: liveBookmarks,
+    comments: liveComments,
+    includeComments,
   };
 
   const emitCornerBadgePdfOps = (
@@ -2002,7 +2169,23 @@ function paginateSingleDocToPdfPages(
     baselineY: number
   ) => {
     let tokX = startX;
+    const curPageIndex = pageStreams.length - 1;
     for (const tok of tokens) {
+      if (tok.bookmarkNames?.length) {
+        for (const bmName of tok.bookmarkNames) {
+          if (!bookmarkDestinations.has(bmName)) {
+            bookmarkDestinations.set(bmName, {
+              pageIndex: curPageIndex,
+              xPt: tokX,
+              yPt: baselineY + tok.fontSize + 4,
+            });
+          }
+        }
+        if (!tok.text && !tok.vectorWidget) {
+          continue;
+        }
+      }
+
       if (tok.noteRefEntry && tok.noteRefEntry.noteType === 'footnote') {
         if (!emittedFootnoteIds.has(tok.noteRefEntry.id)) {
           emittedFootnoteIds.add(tok.noteRefEntry.id);
@@ -2015,22 +2198,44 @@ function paginateSingleDocToPdfPages(
         continue;
       }
 
+      if (tok.hyperlinkUrl && tok.widthPt > 0 && !fieldsOnly) {
+        pageLinkAnnots[curPageIndex]!.push({
+          rect: [
+            Math.max(0, tokX - 1),
+            Math.max(0, baselineY - 3),
+            tokX + tok.widthPt + 1,
+            baselineY + (tok.baseFontSize ?? tok.fontSize) + 3,
+          ],
+          url: tok.hyperlinkUrl,
+        });
+      }
+
       if (tok.vectorWidget) {
         emitPdfVectorWidgetOps(ops, tok.vectorWidget, tokX, baselineY, tok.widthPt);
         tokX += tok.widthPt;
         continue;
       }
 
+      const baseFsForShift = tok.baseFontSize ?? tok.fontSize;
+      const glyphY =
+        tok.scriptMode === 'super'
+          ? baselineY + 0.36 * baseFsForShift
+          : tok.scriptMode === 'sub'
+            ? baselineY - 0.18 * baseFsForShift
+            : tok.noteRefEntry
+              ? baselineY + 3
+              : baselineY;
+
       if (tok.bgColor) {
         ops.push(`${fmtNum(tok.bgColor.r)} ${fmtNum(tok.bgColor.g)} ${fmtNum(tok.bgColor.b)} rg`);
         ops.push(
-          `${fmtNum(tokX - 1.5)} ${fmtNum(baselineY - 3)} ${fmtNum(tok.widthPt + 3)} ${fmtNum(tok.fontSize + 4)} re f`
+          `${fmtNum(tokX - 1.5)} ${fmtNum(glyphY - 2)} ${fmtNum(tok.widthPt + 3)} ${fmtNum(tok.fontSize + 3.5)} re f`
         );
       }
       if (tok.borderColor) {
         ops.push(`${fmtNum(tok.borderColor.r)} ${fmtNum(tok.borderColor.g)} ${fmtNum(tok.borderColor.b)} RG 0.7 w`);
         ops.push(
-          `${fmtNum(tokX - 1.5)} ${fmtNum(baselineY - 3)} ${fmtNum(tok.widthPt + 3)} ${fmtNum(tok.fontSize + 4)} re S`
+          `${fmtNum(tokX - 1.5)} ${fmtNum(glyphY - 2)} ${fmtNum(tok.widthPt + 3)} ${fmtNum(tok.fontSize + 3.5)} re S`
         );
       }
 
@@ -2038,7 +2243,7 @@ function paginateSingleDocToPdfPages(
         ops,
         tok.text,
         tokX,
-        tok.noteRefEntry ? baselineY + 3 : baselineY,
+        glyphY,
         tok.fontSize,
         tok.bold,
         tok.color
@@ -2048,14 +2253,14 @@ function paginateSingleDocToPdfPages(
         emitPdfUnderlineOps(
           ops,
           tokX,
-          baselineY,
+          glyphY,
           tok.widthPt,
           tok.underlineStyle ?? 'single',
           tok.underlineColor ?? tok.color
         );
       }
       if (tok.strikethrough) {
-        const strikeY = baselineY + tok.fontSize * 0.34;
+        const strikeY = glyphY + tok.fontSize * 0.34;
         ops.push(`${fmtNum(tok.color.r)} ${fmtNum(tok.color.g)} ${fmtNum(tok.color.b)} RG 0.8 w`);
         ops.push(
           `${fmtNum(tokX)} ${fmtNum(strikeY)} m ${fmtNum(tokX + tok.widthPt)} ${fmtNum(strikeY)} l S`
@@ -2725,20 +2930,22 @@ function paginateSingleDocToPdfPages(
       }
       const hdrCount = resolveTableHeaderRowCount(snapshot, nextTbl.tableId);
       const repeatHeader = hdrCount > 0;
+      const totalTableRows = parsedRows.length;
 
-      const drawTableRow = (
-        rSpan: (typeof parsedRows)[number],
-        rIndex: number,
-        isHeaderFill: boolean,
-        isRepeatingClone = false
-      ) => {
+      // Pre-wrap every non-covered cell and compute exact per-row heights (`rowHeights`)
+      const cellWrappedByRow: IPdfWrappedLine[][][] = parsedRows.map((rSpan, rIndex) => {
         const rowDef = tblDef?.tableRows?.[rIndex];
-        const cellWrapped = rSpan.cells.map((cSpan, cIdx) => {
+        const isHeaderFill = rIndex < hdrCount && repeatHeader;
+        return rSpan.cells.map((cSpan, cIdx) => {
           const cellDef = rowDef?.tableCells?.[cIdx];
-          if (cellDef && (cellDef.rowSpan === 0 || cellDef.columnSpan === 0)) {
+          const master = findMergedMasterInTableRows(tblDef?.tableRows, rIndex, cIdx);
+          if (
+            (cellDef && (cellDef.rowSpan === 0 || cellDef.columnSpan === 0)) ||
+            (master && (master.row !== rIndex || master.col !== cIdx))
+          ) {
             return [];
           }
-          const spanCols = Math.max(1, cellDef?.columnSpan ?? 1);
+          const spanCols = master ? master.colSpan : Math.max(1, cellDef?.columnSpan ?? 1);
           let spannedW = 0;
           for (let k = 0; k < spanCols && cIdx + k < colWidths.length; k++) {
             spannedW += colWidths[cIdx + k];
@@ -2781,12 +2988,109 @@ function paginateSingleDocToPdfPages(
             autoHyphenation
           );
         });
-        const maxLines = Math.max(1, ...cellWrapped.map((lines) => lines.length));
+      });
+
+      const rowHeights: number[] = parsedRows.map((rSpan, rIndex) => {
+        const rowDef = tblDef?.tableRows?.[rIndex];
         const defRowH = rowDef?.trHeight?.val?.v ?? 0;
-        const rowHeight = Math.max(22, defRowH, maxLines * 15 + 8);
+        let maxSingleRowLines = 1;
+        rSpan.cells.forEach((_cSpan, cIdx) => {
+          const cellDef = rowDef?.tableCells?.[cIdx];
+          const master = findMergedMasterInTableRows(tblDef?.tableRows, rIndex, cIdx);
+          if (
+            (cellDef && (cellDef.rowSpan === 0 || cellDef.columnSpan === 0)) ||
+            (master && (master.row !== rIndex || master.col !== cIdx))
+          ) {
+            return;
+          }
+          const effRowSpan = master ? master.rowSpan : Math.max(1, cellDef?.rowSpan ?? 1);
+          if (effRowSpan === 1) {
+            maxSingleRowLines = Math.max(maxSingleRowLines, cellWrappedByRow[rIndex]?.[cIdx]?.length ?? 1);
+          }
+        });
+        return Math.max(22, defRowH, maxSingleRowLines * 15 + 8);
+      });
+
+      // Ensure multi-row master cells have enough combined vertical height across their spanned rows
+      parsedRows.forEach((rSpan, rIndex) => {
+        const rowDef = tblDef?.tableRows?.[rIndex];
+        rSpan.cells.forEach((_cSpan, cIdx) => {
+          const cellDef = rowDef?.tableCells?.[cIdx];
+          const master = findMergedMasterInTableRows(tblDef?.tableRows, rIndex, cIdx);
+          if (
+            (cellDef && (cellDef.rowSpan === 0 || cellDef.columnSpan === 0)) ||
+            (master && (master.row !== rIndex || master.col !== cIdx))
+          ) {
+            return;
+          }
+          const effRowSpan = master ? master.rowSpan : Math.max(1, cellDef?.rowSpan ?? 1);
+          if (effRowSpan > 1) {
+            const endRow = Math.min(totalTableRows - 1, rIndex + effRowSpan - 1);
+            let curSum = 0;
+            for (let rr = rIndex; rr <= endRow; rr++) curSum += rowHeights[rr]!;
+            const needed = (cellWrappedByRow[rIndex]?.[cIdx]?.length ?? 1) * 15 + 8;
+            if (needed > curSum) {
+              rowHeights[endRow] = rowHeights[endRow]! + (needed - curSum);
+            }
+          }
+        });
+      });
+
+      const emitPdfCellBorderEdge = (
+        ops: string[],
+        customEdge: IDocCellBorderEdgeSpec | undefined,
+        defaultOn: boolean,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+        doubleShiftX: number,
+        doubleShiftY: number
+      ) => {
+        if (customEdge) {
+          if (customEdge.style === 'none' || customEdge.widthPt === 0) return;
+          const rgb = parseHexToPdfRgb(customEdge.color || '#cbd5e1');
+          const lw = Math.max(0.4, customEdge.widthPt ?? 0.6);
+          ops.push('q');
+          ops.push(`${fmtNum(rgb.r)} ${fmtNum(rgb.g)} ${fmtNum(rgb.b)} RG ${fmtNum(lw)} w`);
+          if (customEdge.style === 'dashed') {
+            ops.push('[3 2] 0 d');
+          } else if (customEdge.style === 'dotted') {
+            ops.push('[1.2 1.8] 0 d');
+          }
+          ops.push(`${fmtNum(x1)} ${fmtNum(y1)} m ${fmtNum(x2)} ${fmtNum(y2)} l S`);
+          if (customEdge.style === 'double') {
+            ops.push(
+              `${fmtNum(x1 + doubleShiftX)} ${fmtNum(y1 + doubleShiftY)} m ${fmtNum(x2 + doubleShiftX)} ${fmtNum(y2 + doubleShiftY)} l S`
+            );
+          }
+          ops.push('Q');
+          return;
+        }
+        if (!defaultOn) return;
+        ops.push('q');
+        ops.push('0.78 0.82 0.87 RG 0.6 w');
+        if (tblBorderPreset === 'dash') {
+          ops.push('[3 2] 0 d');
+        }
+        ops.push(`${fmtNum(x1)} ${fmtNum(y1)} m ${fmtNum(x2)} ${fmtNum(y2)} l S`);
+        ops.push('Q');
+      };
+
+      let currentPageSliceStartRow = 0;
+
+      const drawTableRow = (
+        rSpan: (typeof parsedRows)[number],
+        rIndex: number,
+        isHeaderFill: boolean,
+        isRepeatingClone = false
+      ) => {
+        const rowDef = tblDef?.tableRows?.[rIndex];
+        const rowHeight = rowHeights[rIndex] ?? 22;
 
         if (!pagelessMode && !isRepeatingClone && cursorY - rowHeight < getEffectiveMarginBottom()) {
           advanceColumnOrPage();
+          currentPageSliceStartRow = rIndex;
           if (repeatHeader && rIndex >= hdrCount) {
             for (let hr = 0; hr < Math.min(hdrCount, parsedRows.length); hr++) {
               drawTableRow(parsedRows[hr], hr, true, true);
@@ -2794,17 +3098,64 @@ function paginateSingleDocToPdfPages(
           }
         }
 
+        // Determine last row of this table that fits on the current page (`pageEndRow`)
+        let pageEndRow = rIndex;
+        if (!isRepeatingClone) {
+          let simY = cursorY - rowHeight;
+          while (
+            pageEndRow + 1 < totalTableRows &&
+            (pagelessMode || simY - (rowHeights[pageEndRow + 1] ?? 22) >= getEffectiveMarginBottom())
+          ) {
+            simY -= rowHeights[pageEndRow + 1] ?? 22;
+            pageEndRow++;
+          }
+        } else {
+          pageEndRow = Math.min(totalTableRows - 1, Math.max(rIndex, hdrCount - 1));
+        }
+
         const ops = currentOps();
         const rowTop = cursorY;
-        const rowBottom = cursorY - rowHeight;
 
         rSpan.cells.forEach((_cSpan, cIdx) => {
           const cellDef = rowDef?.tableCells?.[cIdx];
-          if (cellDef && (cellDef.rowSpan === 0 || cellDef.columnSpan === 0)) {
+          const master = findMergedMasterInTableRows(tblDef?.tableRows, rIndex, cIdx);
+          const isContinuationAtPageTop =
+            !isRepeatingClone &&
+            rIndex === currentPageSliceStartRow &&
+            Boolean(master && master.row < rIndex && master.col === cIdx);
+
+          if (
+            !isContinuationAtPageTop &&
+            ((cellDef && (cellDef.rowSpan === 0 || cellDef.columnSpan === 0)) ||
+              (master && (master.row !== rIndex || master.col !== cIdx)))
+          ) {
+            // Covered/shadow cell: skip completely so zero interior horizontal/vertical border lines cut through merged region!
             return;
           }
-          const cellProps = getDocTableCellProperties(snapshot, nextTbl.tableId, rIndex, cIdx);
-          const spanCols = Math.max(1, cellDef?.columnSpan ?? 1);
+
+          const masterRowIdx = master ? master.row : rIndex;
+          const masterColIdx = master ? master.col : cIdx;
+          const masterCellDef =
+            tblDef?.tableRows?.[masterRowIdx]?.tableCells?.[masterColIdx] ?? cellDef;
+          const cellProps = getDocTableCellProperties(
+            snapshot,
+            nextTbl.tableId,
+            masterRowIdx,
+            masterColIdx
+          );
+          const spanCols = master ? master.colSpan : Math.max(1, cellDef?.columnSpan ?? 1);
+          const effRowSpan = master ? master.rowSpan : Math.max(1, cellDef?.rowSpan ?? 1);
+          const mergeLastRow = Math.min(totalTableRows - 1, masterRowIdx + effRowSpan - 1);
+          const sliceEndRow = Math.min(pageEndRow, mergeLastRow);
+
+          let mergedHeight = 0;
+          for (let rr = rIndex; rr <= sliceEndRow; rr++) {
+            mergedHeight += rowHeights[rr] ?? 22;
+          }
+          if (mergedHeight <= 0) mergedHeight = rowHeight;
+
+          const cellBottom = rowTop - mergedHeight;
+
           let cellW = 0;
           for (let k = 0; k < spanCols && cIdx + k < colWidths.length; k++) {
             cellW += colWidths[cIdx + k];
@@ -2816,69 +3167,123 @@ function paginateSingleDocToPdfPages(
               : (colLeftOffsets[cIdx] ?? tblLeftBase + (cIdx * tblAvailW) / tblColCount);
 
           if (!fieldsOnly) {
-            const bgHex = cellDef?.backgroundColor?.rgb || (isHeaderFill ? '#f1f5f9' : undefined);
+            const bgHex =
+              cellProps?.backgroundColor ||
+              masterCellDef?.backgroundColor?.rgb ||
+              (isHeaderFill ? '#f1f5f9' : undefined);
             if (bgHex) {
               const bgRgb = parseHexToPdfRgb(bgHex);
               ops.push(`${fmtNum(bgRgb.r)} ${fmtNum(bgRgb.g)} ${fmtNum(bgRgb.b)} rg`);
-              ops.push(`${fmtNum(cellLeft)} ${fmtNum(rowBottom)} ${fmtNum(cellW)} ${fmtNum(rowHeight)} re f`);
+              ops.push(`${fmtNum(cellLeft)} ${fmtNum(cellBottom)} ${fmtNum(cellW)} ${fmtNum(mergedHeight)} re f`);
             }
 
-            if (tblBorderPreset !== 'empty') {
-              ops.push('q');
+            const cellBorders: IDocTableCellBorders | undefined = cellProps?.borders;
+            const hasAnyCustomBorder = Boolean(
+              cellBorders &&
+                (cellBorders.top || cellBorders.bottom || cellBorders.left || cellBorders.right)
+            );
+            if (tblBorderPreset !== 'empty' || hasAnyCustomBorder) {
               if (tblBorderPreset) ops.push(`% TableBorderPreset:${tblBorderPreset}`);
-              ops.push('0.78 0.82 0.87 RG 0.6 w');
-              if (tblBorderPreset === 'dash') {
-                ops.push('[3 2] 0 d');
-              }
-              const isTop = rIndex === 0;
-              const isBot = rIndex === parsedRows.length - 1;
-              const isLeft = cIdx === 0;
-              const isRight = cIdx + spanCols >= tblColCount;
-              if (!tblBorderPreset || tblBorderPreset === 'all' || tblBorderPreset === 'dash') {
-                ops.push(`${fmtNum(cellLeft)} ${fmtNum(rowBottom)} ${fmtNum(cellW)} ${fmtNum(rowHeight)} re S`);
+              const isOuterTop = masterRowIdx === 0;
+              const isOuterBot = sliceEndRow === totalTableRows - 1;
+              const isOuterLeft = cIdx === 0;
+              const isOuterRight = cIdx + spanCols >= tblColCount;
+
+              let defTop = true;
+              let defBot = true;
+              let defLeft = true;
+              let defRight = true;
+              if (tblBorderPreset === 'empty') {
+                defTop = defBot = defLeft = defRight = false;
               } else if (tblBorderPreset === 'external') {
-                if (isTop) ops.push(`${fmtNum(cellLeft)} ${fmtNum(rowTop)} m ${fmtNum(cellLeft + cellW)} ${fmtNum(rowTop)} l S`);
-                if (isBot) ops.push(`${fmtNum(cellLeft)} ${fmtNum(rowBottom)} m ${fmtNum(cellLeft + cellW)} ${fmtNum(rowBottom)} l S`);
-                if (isLeft) ops.push(`${fmtNum(cellLeft)} ${fmtNum(rowBottom)} m ${fmtNum(cellLeft)} ${fmtNum(rowTop)} l S`);
-                if (isRight) ops.push(`${fmtNum(cellLeft + cellW)} ${fmtNum(rowBottom)} m ${fmtNum(cellLeft + cellW)} ${fmtNum(rowTop)} l S`);
+                defTop = isOuterTop;
+                defBot = isOuterBot;
+                defLeft = isOuterLeft;
+                defRight = isOuterRight;
               } else if (tblBorderPreset === 'internal') {
-                if (!isTop) ops.push(`${fmtNum(cellLeft)} ${fmtNum(rowTop)} m ${fmtNum(cellLeft + cellW)} ${fmtNum(rowTop)} l S`);
-                if (!isBot) ops.push(`${fmtNum(cellLeft)} ${fmtNum(rowBottom)} m ${fmtNum(cellLeft + cellW)} ${fmtNum(rowBottom)} l S`);
-                if (!isLeft) ops.push(`${fmtNum(cellLeft)} ${fmtNum(rowBottom)} m ${fmtNum(cellLeft)} ${fmtNum(rowTop)} l S`);
-                if (!isRight) ops.push(`${fmtNum(cellLeft + cellW)} ${fmtNum(rowBottom)} m ${fmtNum(cellLeft + cellW)} ${fmtNum(rowTop)} l S`);
+                defTop = !isOuterTop;
+                defBot = !isOuterBot;
+                defLeft = !isOuterLeft;
+                defRight = !isOuterRight;
               }
-              ops.push('Q');
+
+              emitPdfCellBorderEdge(
+                ops,
+                cellBorders?.top,
+                defTop,
+                cellLeft,
+                rowTop,
+                cellLeft + cellW,
+                rowTop,
+                0,
+                -1.6
+              );
+              emitPdfCellBorderEdge(
+                ops,
+                cellBorders?.bottom,
+                defBot,
+                cellLeft,
+                cellBottom,
+                cellLeft + cellW,
+                cellBottom,
+                0,
+                1.6
+              );
+              emitPdfCellBorderEdge(
+                ops,
+                cellBorders?.left,
+                defLeft,
+                cellLeft,
+                cellBottom,
+                cellLeft,
+                rowTop,
+                1.6,
+                0
+              );
+              emitPdfCellBorderEdge(
+                ops,
+                cellBorders?.right,
+                defRight,
+                cellLeft + cellW,
+                cellBottom,
+                cellLeft + cellW,
+                rowTop,
+                -1.6,
+                0
+              );
             }
 
-            if (cellProps?.slashType && cellProps.slashType !== 'none') {
+            if (!isContinuationAtPageTop && cellProps?.slashType && cellProps.slashType !== 'none') {
               ops.push('q');
               ops.push(`% CellSlash:${cellProps.slashType}`);
               ops.push('0.58 0.64 0.72 RG 0.7 w');
               if (cellProps.slashType === 'back' || cellProps.slashType === 'both') {
-                ops.push(`${fmtNum(cellLeft)} ${fmtNum(rowTop)} m ${fmtNum(cellLeft + cellW)} ${fmtNum(rowBottom)} l S`);
+                ops.push(`${fmtNum(cellLeft)} ${fmtNum(rowTop)} m ${fmtNum(cellLeft + cellW)} ${fmtNum(cellBottom)} l S`);
               }
               if (cellProps.slashType === 'forward' || cellProps.slashType === 'both') {
-                ops.push(`${fmtNum(cellLeft + cellW)} ${fmtNum(rowTop)} m ${fmtNum(cellLeft)} ${fmtNum(rowBottom)} l S`);
+                ops.push(`${fmtNum(cellLeft + cellW)} ${fmtNum(rowTop)} m ${fmtNum(cellLeft)} ${fmtNum(cellBottom)} l S`);
               }
               ops.push('Q');
             }
           }
 
-          const lines = cellWrapped[cIdx] ?? [];
-          const textBlockH = lines.length * 15;
-          let textY = rowTop - 13;
-          if (cellProps?.verticalAlign === 'center') {
-            textY = rowTop - Math.max(12, (rowHeight - textBlockH) / 2 + 10);
-          } else if (cellProps?.verticalAlign === 'bottom') {
-            textY = rowBottom + Math.max(5, textBlockH - 9);
-          }
-          for (const ln of lines) {
-            const tx =
-              ln.align === 'right'
-                ? cellLeft + Math.max(5, cellW - 5 - ln.totalWidthPt)
-                : cellLeft + 5;
-            renderTokensRowAt(ops, ln.tokens, tx, textY);
-            textY -= 15;
+          if (!isContinuationAtPageTop) {
+            const lines = cellWrappedByRow[rIndex]?.[cIdx] ?? [];
+            const textBlockH = lines.length * 15;
+            let textY = rowTop - 13;
+            if (cellProps?.verticalAlign === 'center') {
+              textY = rowTop - Math.max(12, (mergedHeight - textBlockH) / 2 + 10);
+            } else if (cellProps?.verticalAlign === 'bottom') {
+              textY = cellBottom + Math.max(5, textBlockH - 5);
+            }
+            for (const ln of lines) {
+              const tx =
+                ln.align === 'right'
+                  ? cellLeft + Math.max(5, cellW - 5 - ln.totalWidthPt)
+                  : cellLeft + 5;
+              renderTokensRowAt(ops, ln.tokens, tx, textY);
+              textY -= 15;
+            }
           }
         });
 
@@ -2990,6 +3395,56 @@ function paginateSingleDocToPdfPages(
     }
   }
 
+  // Render optional Comments Summary (`includeComments === true`)
+  if (includeComments && liveComments.length > 0) {
+    activeColIdx = 0;
+    cursorY -= 8;
+    if (!pagelessMode && cursorY < getEffectiveMarginBottom() + 42) startNewPage();
+    const ops = currentOps();
+    ops.push('% CommentsSection');
+    ops.push('0.89 0.90 0.92 RG 0.6 w');
+    ops.push(
+      `${fmtNum(marginLeft)} ${fmtNum(cursorY)} m ${fmtNum(marginLeft + getContentWidth())} ${fmtNum(cursorY)} l S`
+    );
+    cursorY -= 14;
+    emitPdfMixedTextOps(
+      ops,
+      `文档批注 (${liveComments.length})`,
+      marginLeft,
+      cursorY,
+      10.5,
+      true,
+      parseHexToPdfRgb('#1B1C1F')
+    );
+    cursorY -= 6;
+    liveComments.forEach((cmt, cIdx) => {
+      const statusTag = cmt.resolved ? ' [已解决]' : '';
+      const quoteStr = cmt.quoteText ? `「${cmt.quoteText}」 ` : '';
+      const summaryLines = [
+        `[C${cIdx + 1}] ${cmt.author}${statusTag}: ${quoteStr}${cmt.content}`,
+        ...(cmt.replies ?? []).map((rep) => `    -> ${rep.author}: ${rep.content}`),
+      ];
+      for (const lineStr of summaryLines) {
+        const wrapped = wrapSegmentsToLines(
+          [
+            {
+              text: lineStr,
+              fontSize: 9,
+              bold: false,
+              color: parseHexToPdfRgb('#31363F'),
+            },
+          ],
+          getContentWidth(),
+          'left',
+          autoHyphenation
+        );
+        for (const ln of wrapped) {
+          renderWrappedLineAt(ln, marginLeft, getContentWidth(), false);
+        }
+      }
+    });
+  }
+
   // Pageless continuous height adjustment on single continuous page
   if (pagelessMode && pageStreams.length === 1) {
     const shiftY = 56 - cursorY;
@@ -3001,6 +3456,15 @@ function paginateSingleDocToPdfPages(
       ...pageStreams[0],
       'Q',
     ];
+    for (const annot of pageLinkAnnots[0] ?? []) {
+      annot.rect[1] += shiftY;
+      annot.rect[3] += shiftY;
+    }
+    for (const dest of bookmarkDestinations.values()) {
+      if (dest.pageIndex === 0) {
+        dest.yPt += shiftY;
+      }
+    }
   }
 
   // Register real Image Watermark (`imageWatermarkDataUrl`: PNG/JPEG XObject `/ImWm` or real SVG!)
@@ -3055,35 +3519,38 @@ function paginateSingleDocToPdfPages(
       preOps.push('Q');
     }
 
+    const wmOpsTarget = watermarkLayer === 'front' ? postOps : preOps;
+
     // 1a. Real Image Watermark (`imageWatermarkDataUrl` + `/GSWm` transparency + PNG/JPEG XObject or SVG)
     if (imageWatermarkDataUrl && (wmAsset.pdfImageName || wmAsset.svgSource)) {
-      preOps.push('q');
-      preOps.push(`/GSWm gs % ImageWatermark opacity=${fmtNum(imageWatermarkOpacity)}`);
+      wmOpsTarget.push('q');
+      wmOpsTarget.push(`% WatermarkLayer:${watermarkLayer}`);
+      wmOpsTarget.push(`/GSWm gs % ImageWatermark opacity=${fmtNum(imageWatermarkOpacity)}`);
       const rad = (imageWatermarkRotationDeg * Math.PI) / 180;
       const cosA = Math.cos(rad);
       const sinA = Math.sin(rad);
 
       const emitOneWmTile = (cx: number, cy: number, tileW: number, tileH: number) => {
-        preOps.push('q');
+        wmOpsTarget.push('q');
         if (Math.abs(imageWatermarkRotationDeg) > 0.01) {
-          preOps.push(
+          wmOpsTarget.push(
             `${fmtNum(cosA)} ${fmtNum(sinA)} ${fmtNum(-sinA)} ${fmtNum(cosA)} ${fmtNum(cx)} ${fmtNum(cy)} cm`
           );
           if (wmAsset.pdfImageName) {
-            preOps.push(
+            wmOpsTarget.push(
               `${fmtNum(tileW)} 0 0 ${fmtNum(tileH)} ${fmtNum(-tileW / 2)} ${fmtNum(-tileH / 2)} cm /${wmAsset.pdfImageName} Do`
             );
           } else if (wmAsset.svgSource) {
-            emitDecodedSvgOps(preOps, wmAsset.svgSource, -tileW / 2, -tileH / 2, tileW, tileH);
+            emitDecodedSvgOps(wmOpsTarget, wmAsset.svgSource, -tileW / 2, -tileH / 2, tileW, tileH);
           }
         } else if (wmAsset.pdfImageName) {
-          preOps.push(
+          wmOpsTarget.push(
             `${fmtNum(tileW)} 0 0 ${fmtNum(tileH)} ${fmtNum(cx - tileW / 2)} ${fmtNum(cy - tileH / 2)} cm /${wmAsset.pdfImageName} Do`
           );
         } else if (wmAsset.svgSource) {
-          emitDecodedSvgOps(preOps, wmAsset.svgSource, cx - tileW / 2, cy - tileH / 2, tileW, tileH);
+          emitDecodedSvgOps(wmOpsTarget, wmAsset.svgSource, cx - tileW / 2, cy - tileH / 2, tileW, tileH);
         }
-        preOps.push('Q');
+        wmOpsTarget.push('Q');
       };
 
       if (imageWatermarkRepeat) {
@@ -3099,28 +3566,41 @@ function paginateSingleDocToPdfPages(
       } else {
         emitOneWmTile(pgW / 2, pgH / 2, 220, 120);
       }
-      preOps.push('Q');
+      wmOpsTarget.push('Q');
     }
 
-    // 1b. Tiled Diagonal Anti-Counterfeit Watermark (`watermarkText` supporting `{pageNo}` / `{pageCount}`)
+    // 1b. Tiled or Centered Diagonal Anti-Counterfeit Watermark (`watermarkText` supporting `{pageNo}` / `{pageCount}` & `/GSWm`)
     if (watermark) {
       const resolvedWm = watermark
         .replace(/\{pageNo\}/g, fmtPgToken(logicalPageNo))
         .replace(/\{pageCount\}/g, fmtPgToken(effectiveTotalNumbered));
-      preOps.push('q');
-      preOps.push('0.86 0.89 0.92 rg');
-      const rowsY = [190, 420, 650];
-      const colsX = [95, 315];
-      for (const wy of rowsY) {
-        if (wy > pgH - 40) continue;
-        for (const wx of colsX) {
-          if (wx > pgW - 40) continue;
-          preOps.push(
-            `BT /F3 18 Tf 0.866 0.5 -0.5 0.866 ${fmtNum(wx)} ${fmtNum(wy)} Tm ${encodeUtf16BeHexWithBom(resolvedWm)} Tj ET`
-          );
+      const wmRgb = parseHexToPdfRgb(textWatermarkColor);
+      const wmRad = (textWatermarkRotDeg * Math.PI) / 180;
+      const wmCos = Math.cos(wmRad);
+      const wmSin = Math.sin(wmRad);
+      wmOpsTarget.push('q');
+      wmOpsTarget.push(`% WatermarkLayer:${watermarkLayer}`);
+      wmOpsTarget.push(`/GSWm gs % TextWatermark opacity=${fmtNum(textWatermarkOpacity)}`);
+      wmOpsTarget.push(`${fmtNum(wmRgb.r)} ${fmtNum(wmRgb.g)} ${fmtNum(wmRgb.b)} rg`);
+      if (textWatermarkRepeat) {
+        const stepY = Math.max(120, textWatermarkGapPt + textWatermarkFs * 2);
+        const stepX = Math.max(150, textWatermarkGapPt + 80);
+        for (let wy = 160; wy < pgH - 40; wy += stepY) {
+          for (let wx = 90; wx < pgW - 40; wx += stepX) {
+            wmOpsTarget.push(
+              `BT /F3 ${fmtNum(textWatermarkFs)} Tf ${fmtNum(wmCos)} ${fmtNum(wmSin)} ${fmtNum(-wmSin)} ${fmtNum(wmCos)} ${fmtNum(wx)} ${fmtNum(wy)} Tm ${encodeUtf16BeHexWithBom(resolvedWm)} Tj ET`
+            );
+          }
         }
+      } else {
+        const estW = measureTextWidthPt(resolvedWm, textWatermarkFs);
+        const cx = pgW / 2 - (estW / 2) * wmCos;
+        const cy = pgH / 2 - (estW / 2) * wmSin;
+        wmOpsTarget.push(
+          `BT /F3 ${fmtNum(textWatermarkFs)} Tf ${fmtNum(wmCos)} ${fmtNum(wmSin)} ${fmtNum(-wmSin)} ${fmtNum(wmCos)} ${fmtNum(cx)} ${fmtNum(cy)} Tm ${encodeUtf16BeHexWithBom(resolvedWm)} Tj ET`
+        );
       }
-      preOps.push('Q');
+      wmOpsTarget.push('Q');
     }
 
     // 2. Page Border (`pageBorder`)
@@ -3269,13 +3749,39 @@ function paginateSingleDocToPdfPages(
   }
 
   const allDocImages = Array.from(rasterAssetsByKey.values());
-  return pageStreams.map((ops, idx) => ({
-    ops,
-    pageW: pageSizes[idx]?.w ?? curPageW,
-    pageH: pageSizes[idx]?.h ?? curPageH,
-    watermarkOpacity: imageWatermarkDataUrl ? imageWatermarkOpacity : undefined,
-    images: allDocImages.length > 0 ? allDocImages : undefined,
-  }));
+  const effectiveGsWmOpacity = imageWatermarkDataUrl
+    ? imageWatermarkOpacity
+    : watermark
+      ? textWatermarkOpacity
+      : undefined;
+
+  return pageStreams.map((ops, idx) => {
+    const resolvedAnnots = (pageLinkAnnots[idx] ?? []).map((ann) => {
+      if (ann.url.startsWith('#') && ann.url.length > 1) {
+        const dest = bookmarkDestinations.get(ann.url.slice(1));
+        if (dest) {
+          return { ...ann, destBookmark: dest };
+        }
+      }
+      return ann;
+    });
+    return {
+      ops,
+      pageW: pageSizes[idx]?.w ?? curPageW,
+      pageH: pageSizes[idx]?.h ?? curPageH,
+      watermarkOpacity: effectiveGsWmOpacity,
+      images: allDocImages.length > 0 ? allDocImages : undefined,
+      linkAnnots: resolvedAnnots.length > 0 ? resolvedAnnots : undefined,
+    };
+  });
+}
+
+function escapePdfLiteralString(raw: string): string {
+  return raw
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)')
+    .replace(/[\r\n]/g, '');
 }
 
 function compilePdfPagesToBinary(pages: IPdfCompiledPage[], title: string): Uint8Array {
@@ -3331,6 +3837,9 @@ function compilePdfPagesToBinary(pages: IPdfCompiledPage[], title: string): Uint
     const imgObjId = nextDynamicObjId++;
     imageObjIdByName.set(pdfName, { imgObjId, smaskObjId });
   }
+  const pageAnnotObjIds: number[][] = safePages.map((pg) =>
+    (pg.linkAnnots ?? []).map(() => nextDynamicObjId++)
+  );
 
   writeObj(1, '<< /Type /Catalog /Pages 2 0 R >>');
   writeObj(
@@ -3374,12 +3883,49 @@ function compilePdfPagesToBinary(pages: IPdfCompiledPage[], title: string): Uint
       .filter(Boolean);
     const xObjectDict =
       xObjectEntries.length > 0 ? ` /XObject << ${xObjectEntries.join(' ')} >>` : '';
+    const pAnnotIds = pageAnnotObjIds[k] ?? [];
+    const annotsDict =
+      pAnnotIds.length > 0
+        ? ` /Annots [${pAnnotIds.map((aid) => `${aid} 0 R`).join(' ')}]`
+        : '';
 
     writeObj(
       pageObjId,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmtNum(pg.pageW)} ${fmtNum(pg.pageH)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 7 0 R >>${extGStateEntry}${xObjectDict} >> /Contents ${streamObjId} 0 R >>`
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${fmtNum(pg.pageW)} ${fmtNum(pg.pageH)}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 7 0 R >>${extGStateEntry}${xObjectDict} >>${annotsDict} /Contents ${streamObjId} 0 R >>`
     );
     writeObj(streamObjId, `<< /Length ${streamByteLen} >>\nstream\n${streamContent}\nendstream`);
+  }
+
+  for (let k = 0; k < totalPages; k++) {
+    const pg = safePages[k]!;
+    const pAnnotIds = pageAnnotObjIds[k] ?? [];
+    const annots = pg.linkAnnots ?? [];
+    for (let ai = 0; ai < annots.length; ai++) {
+      const ann = annots[ai]!;
+      const annotObjId = pAnnotIds[ai]!;
+      const [x1, y1, x2, y2] = ann.rect;
+      const rectStr = `[${fmtNum(x1)} ${fmtNum(y1)} ${fmtNum(x2)} ${fmtNum(y2)}]`;
+      if (ann.destBookmark) {
+        const destPageIdx = Math.min(totalPages - 1, Math.max(0, ann.destBookmark.pageIndex));
+        const destPageObjId = pageObjIds[destPageIdx]!;
+        writeObj(
+          annotObjId,
+          `<< /Type /Annot /Subtype /Link /Rect ${rectStr} /Border [0 0 0] /Dest [${destPageObjId} 0 R /XYZ ${fmtNum(ann.destBookmark.xPt)} ${fmtNum(ann.destBookmark.yPt)} null] >>`
+        );
+      } else if (ann.url.startsWith('#')) {
+        const destPageObjId = pageObjIds[0]!;
+        writeObj(
+          annotObjId,
+          `<< /Type /Annot /Subtype /Link /Rect ${rectStr} /Border [0 0 0] /Dest [${destPageObjId} 0 R /XYZ 0 ${fmtNum(pg.pageH)} null] >>`
+        );
+      } else {
+        const safeUri = escapePdfLiteralString(sanitizeDocHyperlinkUrl(ann.url));
+        writeObj(
+          annotObjId,
+          `<< /Type /Annot /Subtype /Link /Rect ${rectStr} /Border [0 0 0] /A << /Type /Action /S /URI /URI (${safeUri}) >> >>`
+        );
+      }
+    }
   }
 
   for (const [pdfName, img] of uniqueImages.entries()) {

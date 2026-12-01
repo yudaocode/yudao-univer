@@ -23,8 +23,17 @@ import type {
   IDocReadabilityStatistics,
   IDocTabStop,
   IDocTermDiagnostic,
+  IDocTrackRevision,
 } from '../types/doc-sdt';
+import { isOffsetReadonlyByArea } from './doc-areas-and-badges';
+import { isOffsetInLockedTableCell } from './doc-bidi-and-editing';
+import { isEditBlockedByTitleLock } from './doc-round3-enhancements';
 import {
+  applyTextStyleToBodySpan,
+  DOC_TRACK_DELETE_STYLE,
+  DOC_TRACK_INSERT_STYLE,
+  isOffsetLockedByGroupSdt,
+  listDocSdtControls,
   readDocTemplateMetadataFromSnapshot,
   shiftTrackRevisions,
   spliceDocumentBodySpan,
@@ -708,25 +717,123 @@ export function findAndReplaceDocTextInSnapshot(
     return { snapshot: Tools.deepClone(sourceSnapshot), count: 0 };
   }
 
+  let eligibleMatches = matches;
+  if (options?.respectLocks) {
+    const controls = listDocSdtControls(sourceSnapshot);
+    const isMatchLocked = (start: number, endInc: number): boolean => {
+      for (const ctrl of controls) {
+        if (ctrl.startIndex <= endInc && ctrl.endIndex >= start) {
+          if (ctrl.lock === 'contentLocked' || ctrl.lock === 'sdtContentLocked') {
+            return true;
+          }
+        }
+      }
+      if (isOffsetLockedByGroupSdt(sourceSnapshot, start, endInc + 1)) {
+        return true;
+      }
+      if (
+        isOffsetReadonlyByArea(sourceSnapshot, start, 'design') ||
+        isOffsetReadonlyByArea(sourceSnapshot, endInc, 'design')
+      ) {
+        return true;
+      }
+      if (
+        isOffsetInLockedTableCell(sourceSnapshot, start) ||
+        isOffsetInLockedTableCell(sourceSnapshot, endInc)
+      ) {
+        return true;
+      }
+      if (isEditBlockedByTitleLock(sourceSnapshot, start, endInc + 1, true)) {
+        return true;
+      }
+      return false;
+    };
+    eligibleMatches = eligibleMatches.filter((m) => !isMatchLocked(m.start, m.endInclusive));
+  }
+
+  if (typeof options?.replaceIndex === 'number') {
+    const idx = options.replaceIndex;
+    eligibleMatches =
+      idx >= 0 && idx < eligibleMatches.length ? [eligibleMatches[idx]!] : [];
+  }
+
+  if (eligibleMatches.length === 0) {
+    return { snapshot: Tools.deepClone(sourceSnapshot), count: 0 };
+  }
+
   const nextSnapshot = Tools.deepClone(sourceSnapshot);
   let workingBody = nextSnapshot.body!;
   let meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  const trackEnabled = Boolean(meta.trackChangesEnabled);
+  const trackAuthor = meta.trackAuthor || '法务审阅';
+  const createdAt = new Date().toISOString();
 
-  for (let i = matches.length - 1; i >= 0; i--) {
-    const hit = matches[i];
+  for (let i = eligibleMatches.length - 1; i >= 0; i--) {
+    const hit = eligibleMatches[i]!;
     const oldLen = hit.endInclusive - hit.start + 1;
-    workingBody = spliceDocumentBodySpan(workingBody, hit.start, hit.endInclusive, hit.replaced);
-    if (meta.revisions?.length) {
+    const oldText = workingBody.dataStream.slice(hit.start, hit.endInclusive + 1);
+
+    if (trackEnabled) {
+      let revisions: IDocTrackRevision[] = [...(meta.revisions ?? [])];
+      // 1. Keep deleted text inline with `DOC_TRACK_DELETE_STYLE`
+      workingBody = applyTextStyleToBodySpan(
+        workingBody,
+        hit.start,
+        hit.start + oldLen,
+        DOC_TRACK_DELETE_STYLE
+      );
+      const delRev: IDocTrackRevision = {
+        id: `rev_${generateRandomId(6)}`,
+        type: 'delete',
+        author: trackAuthor,
+        createdAt,
+        startIndex: hit.start,
+        endIndex: hit.start + oldLen,
+        text: oldText,
+        status: 'pending',
+      };
+      revisions.push(delRev);
+
+      // 2. Insert replacement text right after the deleted span with `DOC_TRACK_INSERT_STYLE`
+      if (hit.replaced.length > 0) {
+        const insAt = hit.start + oldLen;
+        workingBody = spliceDocumentBodySpan(workingBody, insAt, insAt - 1, hit.replaced, {
+          textStyle: DOC_TRACK_INSERT_STYLE,
+        });
+        revisions = shiftTrackRevisions(revisions, insAt, 0, hit.replaced.length);
+        const insRev: IDocTrackRevision = {
+          id: `rev_${generateRandomId(6)}`,
+          type: 'insert',
+          author: trackAuthor,
+          createdAt,
+          startIndex: insAt,
+          endIndex: insAt + hit.replaced.length,
+          text: hit.replaced,
+          status: 'pending',
+        };
+        revisions.push(insRev);
+      }
+
+      revisions.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
       meta = {
         ...meta,
-        revisions: shiftTrackRevisions(meta.revisions, hit.start, oldLen, hit.replaced.length),
+        trackAuthor,
+        revisions,
       };
+    } else {
+      workingBody = spliceDocumentBodySpan(workingBody, hit.start, hit.endInclusive, hit.replaced);
+      if (meta.revisions?.length) {
+        meta = {
+          ...meta,
+          revisions: shiftTrackRevisions(meta.revisions, hit.start, oldLen, hit.replaced.length),
+        };
+      }
     }
   }
 
   nextSnapshot.body = workingBody;
   writeDocTemplateMetadataToSnapshot(nextSnapshot, meta);
-  return { snapshot: nextSnapshot, count: matches.length };
+  return { snapshot: nextSnapshot, count: eligibleMatches.length };
 }
 
 export function getDocumentStatistics(
@@ -734,7 +841,10 @@ export function getDocumentStatistics(
 ): IDocReadabilityStatistics {
   const body = snapshot?.body;
   const rawStream = body?.dataStream ?? '';
-  const visibleText = rawStream.replace(/[\r\n\u0000-\u001F]/g, '');
+  const visibleText = rawStream.replace(
+    /[\r\n\u200B-\u200D\uFEFF\uFFFC\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,
+    ''
+  );
   const charCount = visibleText.length;
   const noSpaceText = visibleText.replace(/\s+/g, '');
   const charCountNoSpaces = noSpaceText.length;
@@ -761,6 +871,8 @@ export function getDocumentStatistics(
     estimatedReadingMinutes,
   };
 }
+
+export { getDocumentStatistics as getReadabilityStatistics };
 
 const BUILTIN_ENGLISH_TYPOS: Record<string, string> = {
   teh: 'the',

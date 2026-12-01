@@ -988,55 +988,98 @@ function parseHtmlDocToDocData(html: string, title: string): IDocumentData {
   const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
   const cleaned = (bodyMatch ? bodyMatch[1] : html)
     .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<(?:script|style|xml|meta|link)\b[^>]*>[\s\S]*?<\/(?:script|style|xml|meta|link)>/gi, '');
+    .replace(/<(?:script|style|xml|meta|link)\b[^>]*>[\s\S]*?<\/(?:script|style|xml|meta|link)>/gi, '')
+    .replace(/<aside\b[^>]*class=["'][^"']*yudao-doc-comments[^"']*["'][^>]*>[\s\S]*?<\/aside>/gi, '')
+    .replace(/<div\b[^>]*class=["'][^"']*yudao-doc-watermark[^"']*["'][^>]*>[\s\S]*?<\/div>/gi, '');
 
   const blocks: DocBuilderBlockInput[] = [];
 
-  const stripTagsWithInlineStyles = (fragment: string): IDocBuilderParagraphInput['segments'] => {
+  const parseTagInlineStyle = (tag: string, attrs: string, baseStyle?: ITextStyle): ITextStyle | undefined => {
+    const style: ITextStyle = baseStyle ? { ...baseStyle } : {};
+    if (tag === 'b' || tag === 'strong' || /font-weight\s*:\s*(?:bold|[6-9]00)/i.test(attrs)) {
+      style.bl = 1;
+    }
+    if (tag === 'i' || tag === 'em' || /font-style\s*:\s*italic/i.test(attrs)) {
+      style.it = 1;
+    }
+    if (tag === 'u' || /text-decoration[^;]*underline/i.test(attrs)) {
+      style.ul = { s: 1 };
+    }
+    if (tag === 's' || tag === 'del' || tag === 'strike' || /text-decoration[^;]*line-through/i.test(attrs)) {
+      style.st = { s: 1 };
+    }
+    if (tag === 'sup' || /vertical-align\s*:\s*super/i.test(attrs)) {
+      style.va = 3;
+    } else if (tag === 'sub' || /vertical-align\s*:\s*sub/i.test(attrs)) {
+      style.va = 2;
+    }
+    const colMatch = attrs.match(/(?:^|;|"|\s)color\s*:\s*(#[0-9a-fA-F]{3,6})/i);
+    if (colMatch) {
+      style.cl = { rgb: colMatch[1] };
+    }
+    const fsMatch = attrs.match(/font-size\s*:\s*(\d+(?:\.\d+)?)\s*(pt|px)/i);
+    if (fsMatch) {
+      const rawN = Number(fsMatch[1]);
+      style.fs = fsMatch[2].toLowerCase() === 'px' ? Math.round(rawN * 0.75 * 10) / 10 : rawN;
+    }
+    return Object.keys(style).length > 0 ? style : undefined;
+  };
+
+  const stripTagsWithInlineStyles = (
+    fragment: string,
+    inheritedStyle?: ITextStyle
+  ): IDocBuilderParagraphInput['segments'] => {
     const segs: IDocBuilderParagraphInput['segments'] = [];
     const inlineRe =
-      /<(b|strong|i|em|u|span)\b([^>]*)>([\s\S]*?)<\/\1>|<br\s*\/?>|([^<]+)/gi;
+      /<(a|sup|sub|b|strong|i|em|u|s|del|strike|span)\b([^>]*)>([\s\S]*?)<\/\1>|<br\s*\/?>|([^<]+)/gi;
     let im: RegExpExecArray | null;
     while ((im = inlineRe.exec(fragment)) !== null) {
       if (im[0].toLowerCase().startsWith('<br')) {
-        segs.push(' ');
+        segs.push(inheritedStyle ? { text: ' ', style: inheritedStyle } : ' ');
         continue;
       }
       if (im[4] !== undefined) {
         const txt = unescapeEntities(im[4]).replace(/\s+/g, ' ');
-        if (txt) segs.push(txt);
+        if (txt) {
+          segs.push(inheritedStyle ? { text: txt, style: inheritedStyle } : txt);
+        }
         continue;
       }
       const tag = im[1].toLowerCase();
       const attrs = im[2] || '';
-      const innerTxt = unescapeEntities(im[3].replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ');
-      if (!innerTxt) continue;
-      const style: ITextStyle = {};
-      let has = false;
-      if (tag === 'b' || tag === 'strong' || /font-weight\s*:\s*(?:bold|[6-9]00)/i.test(attrs)) {
-        style.bl = 1;
-        has = true;
+      const innerRaw = im[3] || '';
+      const mergedStyle = parseTagInlineStyle(tag, attrs, inheritedStyle);
+
+      if (tag === 'a') {
+        const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+        const titleAttrMatch = attrs.match(/\btitle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+        const rawHref = unescapeEntities(hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '').trim();
+        const rawTip = titleAttrMatch ? unescapeEntities(titleAttrMatch[1] ?? titleAttrMatch[2] ?? '').trim() : undefined;
+        const innerSegs = stripTagsWithInlineStyles(innerRaw, mergedStyle).filter(
+          (s) => typeof s !== 'string' || s.length > 0
+        );
+        if (rawHref && innerSegs.length > 0) {
+          segs.push({
+            hyperlink: {
+              url: rawHref,
+              ...(rawTip ? { tooltip: rawTip } : {}),
+            },
+            innerSegments: innerSegs,
+          });
+          continue;
+        }
       }
-      if (tag === 'i' || tag === 'em' || /font-style\s*:\s*italic/i.test(attrs)) {
-        style.it = 1;
-        has = true;
+
+      if (/<(?:a|sup|sub|b|strong|i|em|u|s|del|strike|span|br)\b/i.test(innerRaw)) {
+        const nested = stripTagsWithInlineStyles(innerRaw, mergedStyle).filter(
+          (s) => typeof s !== 'string' || s.length > 0
+        );
+        segs.push(...nested);
+      } else {
+        const innerTxt = unescapeEntities(innerRaw.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ');
+        if (!innerTxt) continue;
+        segs.push(mergedStyle ? { text: innerTxt, style: mergedStyle } : innerTxt);
       }
-      if (tag === 'u' || /text-decoration\s*:\s*underline/i.test(attrs)) {
-        style.ul = { s: 1 };
-        has = true;
-      }
-      const colMatch = attrs.match(/(?:^|;|\s)color\s*:\s*(#[0-9a-fA-F]{3,6})/i);
-      if (colMatch) {
-        style.cl = { rgb: colMatch[1] };
-        has = true;
-      }
-      const fsMatch = attrs.match(/font-size\s*:\s*(\d+(?:\.\d+)?)\s*(pt|px)/i);
-      if (fsMatch) {
-        const rawN = Number(fsMatch[1]);
-        style.fs = fsMatch[2].toLowerCase() === 'px' ? Math.round(rawN * 0.75 * 10) / 10 : rawN;
-        has = true;
-      }
-      segs.push(has ? { text: innerTxt, style } : innerTxt);
     }
     return segs.length > 0 ? segs : [''];
   };
@@ -1110,14 +1153,17 @@ function parseHtmlDocToDocData(html: string, title: string): IDocumentData {
   }
 
   if (blocks.length === 0) {
-    const fallbackText = unescapeEntities(cleaned.replace(/<[^>]+>/g, '')).trim();
-    const lines = fallbackText ? fallbackText.split(/\r?\n/) : [''];
-    for (const ln of lines) {
-      blocks.push({ kind: 'paragraph', segments: [ln] });
+    const rawLines = cleaned.trim() ? cleaned.trim().split(/\r?\n/) : [''];
+    for (const ln of rawLines) {
+      blocks.push({ kind: 'paragraph', segments: stripTagsWithInlineStyles(ln) });
     }
   }
 
   return buildStructuredDocData({ title: resolvedTitle, blocks });
+}
+
+export function importHtmlToDocData(html: string, title = '未命名文档'): IDocumentData {
+  return parseHtmlDocToDocData(html, title);
 }
 
 // ============================================================================
