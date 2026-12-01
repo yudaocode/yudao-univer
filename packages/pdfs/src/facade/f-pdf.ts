@@ -1,4 +1,5 @@
-import { ICommandService, Inject, Injector } from '@univerjs/core';
+import { generateRandomId, ICommandService, Inject, Injector, Tools } from '@univerjs/core';
+import { PDFDocument } from 'pdf-lib';
 import {
   AddPdfElementCommand,
   AddPdfPageCommand,
@@ -9,41 +10,87 @@ import {
   exportPdfBytes,
   exportSignedPdfWithAuditSeal,
   extractAcroFormValuesFromPdfBytes,
+  extractNativeTextSpansFromPdfBytes,
   extractPdfFormValues,
   fillPdfFormValues,
+  FindAndReplacePdfTextCommand,
   fromPdfmeTemplate,
   ImportPdfSourceCommand,
+  type IPdfAnnotationElement,
+  type IPdfAnnotationReply,
   type IPdfAuditSealOptions,
   type IPdfAuditVerificationResult,
+  type IPdfBatesConfig,
+  type IPdfBookmarkItem,
+  type IPdfCropBox,
   type IPdfDocument,
   type IPdfExportOptions,
   type IPdfImportOutcome,
   type IPdfIoCapabilities,
   IPdfIoService,
   type IPdfmeTemplate,
+  type IPdfNativeTextSpan,
   type IPdfPage,
   type IPdfPageElement,
   type IPdfPageSize,
   IPdfSelectionService,
   type IPdfSignedAuditResult,
+  type IPdfTextStyle,
   type IPdfUnitData,
   type IPdfVariableValidationResult,
   type IPdfVersionSnapshot,
   type ISilentPrintOptions,
   type ISilentPrintResult,
+  type PdfAnnotationStatus,
   type PdfDistributeDirection,
-  type PdfElementType,
+  PdfElementType,
   type PdfInteractionMode,
   type PdfIoTarget,
+  type PdfPageRotation,
   type PdfUnitModel,
+  ReorderPdfPagesCommand,
+  ReplacePdfNativeTextCommand,
   ReplacePdfSnapshotCommand,
   RestorePdfVersionCommand,
+  RotatePdfPageCommand,
+  SetPdfBatesConfigCommand,
+  SetPdfBookmarksCommand,
+  SetPdfNativeTextSpansCommand,
+  SetPdfPageCropBoxCommand,
   SetPdfPageSizeCommand,
+  splitPdfBytes,
   toPdfmeTemplate,
   UpdatePdfElementsCommand,
   validatePdfTemplateVariables,
   verifyPdfAuditSeal,
 } from '@yudao/univer-pdfs';
+
+function bytesToBase64Safe(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64OrDataUriToBytesSafe(input: string): { bytes: Uint8Array; dataUri: string } {
+  const commaIdx = input.indexOf(',');
+  const b64 = (commaIdx >= 0 ? input.slice(commaIdx + 1) : input).trim();
+  const dataUri = input.startsWith('data:') ? input : `data:application/pdf;base64,${b64}`;
+  if (typeof Buffer !== 'undefined') {
+    return { bytes: new Uint8Array(Buffer.from(b64, 'base64')), dataUri };
+  }
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return { bytes, dataUri };
+}
 
 export class FPdf {
   constructor(
@@ -330,6 +377,333 @@ export class FPdf {
       unitId: this.getId(),
       versionId,
     });
+  }
+
+  /**
+   * Loads an imported base PDF (`Uint8Array` or Base64 / Data URI string), extracts all native text spans
+   * across pages, and stores both the base PDF background and `nativeTextSpansByPage` undoably.
+   */
+  async loadBasePdfWithNativeText(pdfBytes: Uint8Array | string): Promise<IPdfNativeTextSpan[]> {
+    const normalized =
+      typeof pdfBytes === 'string'
+        ? base64OrDataUriToBytesSafe(pdfBytes)
+        : {
+            bytes: pdfBytes,
+            dataUri: `data:application/pdf;base64,${bytesToBase64Safe(pdfBytes)}`,
+          };
+
+    const doc = await PDFDocument.load(normalized.bytes, { ignoreEncryption: true });
+    const pages = doc.getPages();
+    const pageSizes: IPdfPageSize[] =
+      pages.length > 0
+        ? pages.map((p) => {
+            const { width, height } = p.getSize();
+            return { width, height, preset: 'CUSTOM' };
+          })
+        : [{ ...this.getDocument().pageSize }];
+
+    const existingOrder = this._pdfModel.getPageOrder();
+    const targetPageIds = pageSizes.map((_, idx) => existingOrder[idx] || `page-${generateRandomId(6)}`);
+    const nativeTextSpansByPage = await extractNativeTextSpansFromPdfBytes(normalized.bytes, targetPageIds);
+
+    this._commandService.syncExecuteCommand(SetPdfNativeTextSpansCommand.id, {
+      unitId: this.getId(),
+      sourceDocumentRef: {
+        id: `src-${generateRandomId(6)}`,
+        fileName: 'base-document.pdf',
+        mimeType: 'application/pdf',
+        dataUri: normalized.dataUri,
+        pageCount: pageSizes.length,
+      },
+      pageSizes,
+      targetPageIds,
+      nativeTextSpansByPage,
+    });
+
+    return this.getNativeTextSpans();
+  }
+
+  /**
+   * Returns non-suppressed native text spans extracted from the base PDF (filtered by `pageId` when provided).
+   */
+  getNativeTextSpans(pageId?: string): IPdfNativeTextSpan[] {
+    const snap = this.save();
+    const spansByPage = snap.metadata?.nativeTextSpansByPage ?? snap.editState.nativeTextSpansByPage ?? {};
+    const suppressedSet = new Set(snap.editState.suppressedSourceIds ?? []);
+
+    if (pageId) {
+      return (spansByPage[pageId] ?? [])
+        .filter((s) => !s.suppressed && !suppressedSet.has(s.id))
+        .map((s) => Tools.deepClone(s));
+    }
+
+    const all: IPdfNativeTextSpan[] = [];
+    for (const pid of snap.document.pageOrder) {
+      for (const s of spansByPage[pid] ?? []) {
+        if (!s.suppressed && !suppressedSet.has(s.id)) {
+          all.push(Tools.deepClone(s));
+        }
+      }
+    }
+    return all;
+  }
+
+  /**
+   * Atomically suppresses a native base-PDF text span, covers its original bounding box,
+   * and inserts an editable `TEXT` element at the exact `{ left, top, width, height }`, returning the new element ID.
+   */
+  replaceNativeText(spanId: string, newText: string, style?: Partial<IPdfTextStyle>): string | null {
+    const newElementId = `el-${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(ReplacePdfNativeTextCommand.id, {
+      unitId: this.getId(),
+      spanId,
+      newText,
+      style,
+      newElementId,
+    });
+    return ok ? newElementId : null;
+  }
+
+  /**
+   * Searches and replaces text across all `TEXT` elements and (by default) native base-PDF text spans
+   * in a single undoable operation, returning the total replacement count.
+   */
+  findAndReplaceText(
+    query: string,
+    replacement: string,
+    options?: { matchCase?: boolean; includeNativeText?: boolean }
+  ): number {
+    let replacedCount = 0;
+    this._commandService.syncExecuteCommand(FindAndReplacePdfTextCommand.id, {
+      unitId: this.getId(),
+      query,
+      replacement,
+      matchCase: options?.matchCase,
+      includeNativeText: options?.includeNativeText,
+      onResult: (count: number) => {
+        replacedCount = count;
+      },
+    });
+    return replacedCount;
+  }
+
+  /**
+   * Inserts a review annotation (`highlight`, `underline`, `strikeout`, `squiggly`, or `stickyNote`)
+   * onto `pageId` (Undo/Redo-safe) and returns its created element ID.
+   */
+  insertAnnotation(
+    pageId: string,
+    spec: Partial<Omit<IPdfAnnotationElement, 'type'>> & {
+      left?: number;
+      top?: number;
+      width?: number;
+      height?: number;
+    }
+  ): string | null {
+    if (!this._pdfModel.getPage(pageId)) return null;
+    const elementId = spec.id || `annot-${generateRandomId(6)}`;
+    const isSticky = spec.annotationType === 'stickyNote';
+    const transform = spec.transform ?? {
+      left: spec.left ?? 72,
+      top: spec.top ?? 72,
+      width: spec.width ?? (isSticky ? 28 : 160),
+      height: spec.height ?? (isSticky ? 28 : 22),
+      angle: 0,
+    };
+
+    const ok = this._commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+      unitId: this.getId(),
+      pageId,
+      elementType: PdfElementType.ANNOTATION,
+      element: {
+        ...spec,
+        id: elementId,
+        type: PdfElementType.ANNOTATION,
+        transform,
+      } as Partial<IPdfPageElement>,
+    });
+    return ok ? elementId : null;
+  }
+
+  /**
+   * Appends a threaded reply to an existing review annotation (Undo/Redo-safe).
+   */
+  addAnnotationReply(
+    pageId: string,
+    elementId: string,
+    reply: { id?: string; author: string; content: string; createdAt?: string }
+  ): IPdfAnnotationReply | null {
+    const existing = this._pdfModel.getElement(pageId, elementId);
+    if (!existing || existing.type !== PdfElementType.ANNOTATION) return null;
+
+    const builtReply: IPdfAnnotationReply = {
+      id: reply.id || `reply-${generateRandomId(6)}`,
+      author: reply.author || 'Reviewer',
+      content: reply.content,
+      createdAt: reply.createdAt || new Date().toISOString(),
+    };
+
+    const ok = this._commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+      unitId: this.getId(),
+      pageId,
+      updates: [
+        {
+          id: elementId,
+          patch: {
+            replies: [...(existing.replies ?? []), builtReply],
+          } as Partial<IPdfPageElement>,
+        },
+      ],
+    });
+    return ok ? builtReply : null;
+  }
+
+  /**
+   * Updates the review workflow status (`open` | `accepted` | `rejected` | `resolved`) of an annotation (Undo/Redo-safe).
+   */
+  setAnnotationStatus(pageId: string, elementId: string, status: PdfAnnotationStatus): boolean {
+    const existing = this._pdfModel.getElement(pageId, elementId);
+    if (!existing || existing.type !== PdfElementType.ANNOTATION) return false;
+    return this._commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+      unitId: this.getId(),
+      pageId,
+      updates: [
+        {
+          id: elementId,
+          patch: { status } as Partial<IPdfPageElement>,
+        },
+      ],
+    });
+  }
+
+  /**
+   * Returns all review annotations across `pageId` (or all pages in `pageOrder` when omitted).
+   */
+  getAnnotations(pageId?: string): IPdfAnnotationElement[] {
+    const targetPageIds = pageId ? [pageId] : this._pdfModel.getPageOrder();
+    const out: IPdfAnnotationElement[] = [];
+    for (const pid of targetPageIds) {
+      for (const el of this._pdfModel.getPageElementsOrdered(pid)) {
+        if (!el.hidden && el.type === PdfElementType.ANNOTATION) {
+          out.push(Tools.deepClone(el));
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Inserts a permanent redaction blackout box onto `pageId` (Undo/Redo-safe), which draws an opaque
+   * redaction cover and strips intersecting `TEXT` / native base-PDF text on PDF export.
+   */
+  insertRedaction(
+    pageId: string,
+    rect: { left: number; top: number; width: number; height: number },
+    overlayLabel?: string,
+    fillColor?: string
+  ): string | null {
+    if (!this._pdfModel.getPage(pageId)) return null;
+    const elementId = `redact-${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+      unitId: this.getId(),
+      pageId,
+      elementType: PdfElementType.REDACTION,
+      element: {
+        id: elementId,
+        type: PdfElementType.REDACTION,
+        fillColor: fillColor ?? '#000000',
+        overlayLabel: overlayLabel ?? '[CONFIDENTIAL]',
+        transform: {
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+          angle: 0,
+        },
+      } as Partial<IPdfPageElement>,
+    });
+    return ok ? elementId : null;
+  }
+
+  /**
+   * Sets clockwise page rotation (`0 | 90 | 180 | 270`) on `pageId` (Undo/Redo-safe).
+   */
+  rotatePage(pageId: string, rotation: PdfPageRotation): boolean {
+    return this._commandService.syncExecuteCommand(RotatePdfPageCommand.id, {
+      unitId: this.getId(),
+      pageId,
+      rotation,
+    });
+  }
+
+  /**
+   * Reorders document pages according to `newPageOrder` (Undo/Redo-safe).
+   */
+  reorderPages(newPageOrder: string[]): boolean {
+    return this._commandService.syncExecuteCommand(ReorderPdfPagesCommand.id, {
+      unitId: this.getId(),
+      pageOrder: newPageOrder,
+    });
+  }
+
+  /**
+   * Sets or clears the page `CropBox` (`{ left, top, width, height }` in pt) on `pageId` (Undo/Redo-safe).
+   */
+  setPageCropBox(pageId: string, cropBox?: IPdfCropBox): boolean {
+    return this._commandService.syncExecuteCommand(SetPdfPageCropBoxCommand.id, {
+      unitId: this.getId(),
+      pageId,
+      cropBox,
+    });
+  }
+
+  /**
+   * Exports a 1-based inclusive page range `[startPage..endPage]` of this document as standard PDF bytes.
+   */
+  async exportPageRangePdfBytes(
+    startPage: number,
+    endPage: number,
+    data?: Record<string, unknown>,
+    options?: IPdfExportOptions
+  ): Promise<Uint8Array> {
+    const fullBytes = await this.exportPdf(data, options);
+    const [rangeBytes] = await splitPdfBytes(fullBytes, [{ startPage, endPage }]);
+    return rangeBytes;
+  }
+
+  /**
+   * Configures navigable PDF `/Outlines` bookmarks tree on this document (Undo/Redo-safe).
+   */
+  setBookmarks(bookmarks: IPdfBookmarkItem[]): boolean {
+    return this._commandService.syncExecuteCommand(SetPdfBookmarksCommand.id, {
+      unitId: this.getId(),
+      bookmarks,
+    });
+  }
+
+  /**
+   * Returns the configured PDF `/Outlines` bookmarks tree.
+   */
+  getBookmarks(): IPdfBookmarkItem[] {
+    return Tools.deepClone(this.save().metadata?.bookmarks ?? []);
+  }
+
+  /**
+   * Configures or clears legal/archive Bates numbering (`metadata.batesConfig`, Undo/Redo-safe).
+   */
+  setBatesConfig(batesConfig?: IPdfBatesConfig): boolean {
+    return this._commandService.syncExecuteCommand(SetPdfBatesConfigCommand.id, {
+      unitId: this.getId(),
+      batesConfig,
+    });
+  }
+
+  /**
+   * Returns the current Bates numbering configuration, if any.
+   */
+  getBatesConfig(): IPdfBatesConfig | undefined {
+    const cfg = this.save().metadata?.batesConfig;
+    return cfg ? Tools.deepClone(cfg) : undefined;
   }
 }
 

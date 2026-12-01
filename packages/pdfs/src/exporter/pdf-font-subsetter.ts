@@ -91,6 +91,12 @@ export function collectUsedCodePointsFromPdfUnit(
     addCodePointsOfString(codePoints, String(unitData.metadata.watermarkText));
   }
 
+  if (unitData.metadata?.batesConfig?.enabled) {
+    addCodePointsOfString(codePoints, '0123456789');
+    addCodePointsOfString(codePoints, unitData.metadata.batesConfig.prefix);
+    addCodePointsOfString(codePoints, unitData.metadata.batesConfig.suffix);
+  }
+
   const totalPages = unitData.document.pageOrder.length;
   const startPageOffset = Math.max(1, Number(unitData.metadata?.startPageNumber ?? 1) || 1);
 
@@ -171,6 +177,11 @@ export function collectUsedCodePointsFromPdfUnit(
           codePoints,
           resolveTemplateString(el.content, el.bindingField, effectiveData, pageCtx)
         );
+      } else if (el.type === PdfElementType.REDACTION) {
+        addCodePointsOfString(codePoints, el.overlayLabel);
+      } else if (el.type === PdfElementType.ANNOTATION) {
+        addCodePointsOfString(codePoints, el.author);
+        addCodePointsOfString(codePoints, el.comment);
       }
     }
   });

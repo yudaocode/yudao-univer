@@ -19,11 +19,19 @@ export {
   DeleteSelectedPdfElementsCommand,
   DistributeSelectedPdfElementsCommand,
   DuplicateSelectedPdfElementsCommand,
+  FindAndReplacePdfTextCommand,
   type IAddPdfElementCommandParams,
   type IDeleteSelectedPdfElementsCommandParams,
   type IDistributeSelectedPdfElementsCommandParams,
+  type IFindAndReplacePdfTextCommandParams,
   type IImportPdfSourceCommandParams,
   ImportPdfSourceCommand,
+  type IReplacePdfNativeTextCommandParams,
+  type IRotatePdfPageCommandParams,
+  type ISetPdfBatesConfigCommandParams,
+  type ISetPdfBookmarksCommandParams,
+  type ISetPdfNativeTextSpansCommandParams,
+  type ISetPdfPageCropBoxCommandParams,
   type IUpdatePdfElementsCommandParams,
   type PdfAlignMode,
   type PdfDistributeDirection,
@@ -31,20 +39,28 @@ export {
   RemovePdfPageCommand,
   ReorderPdfLayerCommand,
   ReorderPdfPagesCommand,
+  ReplacePdfNativeTextCommand,
   ReplacePdfSnapshotCommand,
   RestorePdfVersionCommand,
+  RotatePdfPageCommand,
   SavePdfVersionCommand,
+  SetPdfBatesConfigCommand,
+  SetPdfBookmarksCommand,
+  SetPdfNativeTextSpansCommand,
+  SetPdfPageCropBoxCommand,
   SetPdfPageSizeCommand,
   UpdatePdfElementsCommand,
 } from './commands/commands/pdf.command';
 export {
   AddPdfElementMutation,
   AddPdfPageMutation,
+  type IUpdatePdfPageMutationParams,
   RemovePdfElementsMutation,
   RemovePdfPageMutation,
   ReorderPdfElementOrderMutation,
   ReorderPdfPagesMutation,
   UpdatePdfElementsMutation,
+  UpdatePdfPageMutation,
   UpdatePdfUnitPropsMutation,
 } from './commands/mutations/pdf.mutation';
 export {
@@ -87,6 +103,7 @@ export {
   extractAcroFormValuesFromPdfBytes,
   extractPdfFormValues,
   fillPdfFormValues,
+  formatBatesNumber,
   formatPdfTableCell,
   inspectPdfExportCapabilities,
   type IPdfExportCapabilitiesReport,
@@ -110,6 +127,15 @@ export {
   type ITrueTypeFontInspection,
   subsetTrueTypeFont,
 } from './exporter/pdf-font-subsetter';
+export {
+  extractNativeTextSpansFromPdfBytes,
+  type IParsedStreamTextOp,
+  mergePdfBytes,
+  parsePdfContentStreamTextOps,
+  rectsIntersect,
+  splitPdfBytes,
+  stripPdfPageNativeTextInRects,
+} from './exporter/pdf-native-text';
 export { createDefaultPdfUnitData, PdfUnitModel } from './models/pdf-unit-model';
 export { type IUniverPdfsConfig, UNIVER_PDFS_PLUGIN_NAME, UniverPdfsPlugin } from './plugin';
 export {

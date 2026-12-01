@@ -308,6 +308,16 @@ export function toPdfmeTemplate(unitData: IPdfUnitData): IPdfmeTemplate {
         if (el.startArrow) base.startArrow = true;
         if (el.endArrow) base.endArrow = true;
         if (el.dashArray?.length) base.dashArray = el.dashArray;
+      } else if (el.type === PdfElementType.ANNOTATION) {
+        base.type = el.annotationType === 'underline' || el.annotationType === 'strikeout' ? 'line' : 'rectangle';
+        base.color = el.color ?? '#facc15';
+        base.borderColor = el.color ?? '#facc15';
+        base.borderWidth = el.annotationType === 'highlight' ? 0 : ptToMm(1.2);
+      } else if (el.type === PdfElementType.REDACTION) {
+        base.type = 'rectangle';
+        base.color = el.fillColor ?? '#000000';
+        base.borderColor = el.fillColor ?? '#000000';
+        base.borderWidth = 0;
       }
 
       items.push(base);
