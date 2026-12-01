@@ -44,11 +44,15 @@ export type SheetBarcodeFormat =
   | 'PDF417';
 
 export interface ISheetSparklineConfig {
-  type: 'line' | 'bar' | 'winloss';
+  type: 'line' | 'bar' | 'winLoss' | 'winloss';
   /** A1 range of numeric values, e.g. `'C6:F6'` (row refs auto-shift during vertical list expansion) */
   dataRange: string;
   color?: string;
   negativeColor?: string;
+  showHighPoint?: boolean;
+  showLowPoint?: boolean;
+  showFirstPoint?: boolean;
+  showLastPoint?: boolean;
 }
 
 export interface ISheetDrillDownConfig {
@@ -245,9 +249,15 @@ export type SheetFloatingChartType =
   | 'rose'
   | 'funnel'
   | 'radar'
-  | 'gauge';
+  | 'gauge'
+  | 'histogram'
+  | 'boxplot'
+  | 'pareto'
+  | 'treemap'
+  | 'sankey'
+  | 'heatmap';
 
-/** Alias for `SheetFloatingChartType` (12 enterprise SVG chart types) */
+/** Alias for `SheetFloatingChartType` (18 enterprise SVG chart types) */
 export type SheetChartType = SheetFloatingChartType;
 
 export interface ISheetFloatingChart {
@@ -275,7 +285,45 @@ export interface ISheetResolvedChartData {
   series: Array<{ name: string; values: number[] }>;
 }
 
-export type SheetPivotAggFunc = 'SUM' | 'AVG' | 'MAX' | 'MIN' | 'COUNT';
+export type SheetPivotAggFunc =
+  | 'SUM'
+  | 'COUNT'
+  | 'COUNTA'
+  | 'AVG'
+  | 'MAX'
+  | 'MIN'
+  | 'PRODUCT'
+  | 'STDEV'
+  | 'STDEVP'
+  | 'VAR'
+  | 'VARP'
+  | 'sum'
+  | 'count'
+  | 'counta'
+  | 'avg'
+  | 'max'
+  | 'min'
+  | 'product'
+  | 'stdev'
+  | 'stdevp'
+  | 'var'
+  | 'varp';
+
+export type SheetPivotValueShowAs =
+  | 'normal'
+  | 'percentOfGrandTotal'
+  | 'percentOfRow'
+  | 'percentOfColumn'
+  | 'runningTotal'
+  | 'rankDesc';
+
+export type SheetPivotDateGroupBy = 'year' | 'quarter' | 'month';
+
+export interface ISheetPivotNumberGroup {
+  start: number;
+  end: number;
+  step: number;
+}
 
 export interface ISheetPivotConfig {
   /** Optional A1 source range (defaults to full populated sheet range, row 0 = header) */
@@ -287,11 +335,84 @@ export interface ISheetPivotConfig {
   /** 0-based column index aggregated as Measure */
   valueCol: number;
   aggFunc: SheetPivotAggFunc;
+  valueShowAs?: SheetPivotValueShowAs;
+  dateGroupBy?: SheetPivotDateGroupBy;
+  numberGroup?: ISheetPivotNumberGroup;
   showSubtotals?: boolean;
   targetSheetName?: string;
   /** Automatically generate a Pivot-driven floating chart on the new Pivot Sheet */
   withPivotChart?: boolean;
   pivotChartType?: SheetFloatingChartType;
+}
+
+export interface ISheetPivotProvenance {
+  sourceSheetId: string;
+  config: ISheetPivotConfig;
+}
+
+export interface ISheetSlicerConfig {
+  id: string;
+  sheetId: string;
+  title: string;
+  sourceRange: string;
+  columnIndex: number;
+  selectedValues?: string[];
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  linkedPivotSheetId?: string;
+  linkedChartId?: string;
+}
+
+export type SheetTimelineGranularity = 'year' | 'quarter' | 'month' | 'day';
+
+export interface ISheetTimelineConfig {
+  id: string;
+  sheetId: string;
+  title: string;
+  sourceRange: string;
+  dateColumnIndex: number;
+  granularity: SheetTimelineGranularity;
+  startDate?: string;
+  endDate?: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface ISheetOutlineGroup {
+  id: string;
+  sheetId: string;
+  dimension: 'row' | 'column';
+  startIndex: number;
+  endIndex: number;
+  level: number;
+  collapsed?: boolean;
+}
+
+export type SheetFloatingShapeType =
+  | 'rect'
+  | 'roundRect'
+  | 'ellipse'
+  | 'diamond'
+  | 'arrow'
+  | 'callout';
+
+export interface ISheetFloatingShape {
+  id: string;
+  sheetId: string;
+  shapeType: SheetFloatingShapeType;
+  text?: string;
+  formula?: string;
+  fillColor?: string;
+  strokeColor?: string;
+  textColor?: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
 }
 
 export type SheetPrintScaleMode = 'all' | 'currentPage' | 'fitWidth' | 'fitSinglePage';
@@ -408,6 +529,11 @@ export interface ISheetTemplateMetadata {
   protection?: ISheetProtectionConfig;
   charts?: ISheetFloatingChart[];
   loopBlocks?: ISheetLoopBlockConfig[];
+  slicers?: ISheetSlicerConfig[];
+  timelines?: ISheetTimelineConfig[];
+  outlines?: ISheetOutlineGroup[];
+  shapes?: ISheetFloatingShape[];
+  pivotSources?: Record<string, ISheetPivotProvenance>;
   placeholderSyntax?: 'dollar' | 'hash';
 }
 
@@ -489,4 +615,57 @@ export interface ISheetReportPackage {
   charts: ISheetFloatingChart[];
   printConfig?: Partial<ISheetPrintConfig>;
   protection?: ISheetProtectionConfig;
+}
+
+export interface ISheetCsvExportOptions {
+  sheetId?: string;
+  delimiter?: ',' | '\t';
+}
+
+export interface ISheetCsvImportOptions {
+  delimiter?: ',' | '\t';
+  sheetName?: string;
+}
+
+export type SheetDiffChangeType = 'added' | 'removed' | 'modified';
+
+export interface ISheetCellDiffItem {
+  sheetId: string;
+  sheetName: string;
+  row: number;
+  col: number;
+  cellRef: string;
+  changeType: SheetDiffChangeType;
+  /** Highlight accent (`#16A34A` green for added, `#DC2626` red for removed, `#2C53F1` blue for modified) */
+  color: string;
+  beforeValue?: unknown;
+  afterValue?: unknown;
+  beforeFormula?: string;
+  afterFormula?: string;
+}
+
+export interface ISheetRowStructureDiff {
+  sheetId: string;
+  sheetName: string;
+  type: 'inserted' | 'deleted';
+  rowIndex: number;
+  count: number;
+}
+
+export interface ISheetWorkbookDiffResult {
+  hasChanges: boolean;
+  addedSheets: string[];
+  removedSheets: string[];
+  rowChanges: ISheetRowStructureDiff[];
+  cellChanges: ISheetCellDiffItem[];
+  summary: {
+    addedSheetsCount: number;
+    removedSheetsCount: number;
+    insertedRowsCount: number;
+    deletedRowsCount: number;
+    addedCellsCount: number;
+    removedCellsCount: number;
+    modifiedCellsCount: number;
+    totalChanges: number;
+  };
 }
