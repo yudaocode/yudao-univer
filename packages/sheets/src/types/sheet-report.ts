@@ -30,7 +30,35 @@ export interface ISheetDiagonalHeaderConfig {
   origin?: 'topLeft' | 'bottomLeft';
 }
 
-export type SheetRichRenderType = 'text' | 'qrcode' | 'barcode' | 'image' | 'cnMoney';
+export type SheetRichRenderType =
+  | 'text'
+  | 'qrcode'
+  | 'barcode'
+  | 'image'
+  | 'cnMoney'
+  | 'progress'
+  | 'rate'
+  | 'tag';
+
+export type SheetCellFilterOperator =
+  | '=='
+  | '!='
+  | '>'
+  | '>='
+  | '<'
+  | '<='
+  | 'in'
+  | 'notIn'
+  | 'like'
+  | 'contains';
+
+export interface ISheetCellDatasetFilterCondition {
+  id?: string;
+  property: string;
+  operator: SheetCellFilterOperator;
+  value: unknown;
+  join?: 'and' | 'or';
+}
 
 export type SheetBarcodeFormat =
   | 'CODE128'
@@ -135,7 +163,7 @@ export interface ISheetDataAlertRule {
 }
 
 /**
- * Collapsible hierarchical tree report configuration (FineReport tree report parity).
+ * Collapsible hierarchical tree report configuration.
  */
 export interface ISheetTreeConfig {
   enabled: boolean;
@@ -186,9 +214,9 @@ export interface ISheetCellYudaoMeta {
   expand?: 'v' | 'h' | 'none';
   /** Static companion cell auto-follow expansion flag (synced with `cell.custom.auto`) */
   auto?: boolean;
-  /** Explicit FineReport-style left parent cell reference (e.g. `'A6'`, `'root'`, or `'none'`) for multi-level nested group/detail expansion */
+  /** Explicit left parent cell reference (e.g. `'A6'`, `'root'`, or `'none'`) for multi-level nested group/detail expansion */
   leftParentCell?: string;
-  /** Explicit FineReport-style top parent cell reference (e.g. `'B5'`, `'root'`, or `'none'`) for multi-level cross headers */
+  /** Explicit top parent cell reference (e.g. `'B5'`, `'root'`, or `'none'`) for multi-level cross headers */
   topParentCell?: string;
   /** Optional sort order when expanding dataset values or groups (`'asc' | 'desc' | 'none'`) */
   sortOrder?: 'asc' | 'desc' | 'none';
@@ -228,12 +256,28 @@ export interface ISheetCellYudaoMeta {
   alertRules?: ISheetDataAlertRule[];
   /** Chinese-style diagonal split table header */
   diagonal?: ISheetDiagonalHeaderConfig;
-  /** Inline rich cell renderer (`qrcode`, `barcode`, `image`, `cnMoney`) */
+  /** Inline rich cell renderer (`qrcode`, `barcode`, `image`, `cnMoney`, `progress`, `rate`, `tag`) */
   renderType?: SheetRichRenderType;
   /** Industrial barcode symbology when `renderType === 'barcode'`. Default: `'CODE128'` */
   barcodeFormat?: SheetBarcodeFormat;
   /** ISO/IEC 18004 QR error correction level when `renderType === 'qrcode'`. Default: `'M'` */
   qrErrorLevel?: 'L' | 'M' | 'Q' | 'H';
+  /** Center logo image URL or `data:image/*` URI composited onto QR code (auto-upgrades ECC to `'H'`) */
+  qrLogoDataUrl?: string;
+  /** Center logo box ratio relative to QR matrix width (default `0.22`, clamped `0.12..0.28`) */
+  qrLogoSizeRatio?: number;
+  /** Progress bar fill color when `renderType === 'progress'` (default `'#2C53F1'`) */
+  progressColor?: string;
+  /** Progress bar track color when `renderType === 'progress'` (default `'#EEEFF1'`) */
+  progressTrackColor?: string;
+  /** Show percentage label alongside progress bar when `renderType === 'progress'` (default `true`) */
+  progressShowText?: boolean;
+  /** Maximum star count when `renderType === 'rate'` (default `5`) */
+  rateMax?: number;
+  /** Active star fill color when `renderType === 'rate'` (default `'#F59E0B'`) */
+  rateColor?: string;
+  /** Pill tag accent color when `renderType === 'tag'` (default `'#2C53F1'`) */
+  tagColor?: string;
   /** Show human-readable value text beneath 1D barcodes */
   showBarcodeText?: boolean;
   /** Foreground bar/module color (default `'#000000'`) */
@@ -248,6 +292,8 @@ export interface ISheetCellYudaoMeta {
   drillLink?: ISheetDrillLink;
   /** Dynamic cell condition property rules attached directly to cell */
   conditionProperties?: ISheetConditionPropertyRule[];
+  /** Per-cell dataset slice filter conditions (supports `$param.xxx` substitution) */
+  cellFilterConditions?: ISheetCellDatasetFilterCondition[];
   /** Custom value/range group bucketing definitions for grouped expansion */
   customGroupBuckets?: ISheetCustomGroupBucket[];
   /** Optional source field name evaluated for `customGroupBuckets` (defaults to bound field) */
@@ -256,7 +302,7 @@ export interface ISheetCellYudaoMeta {
   fillConfig?: ISheetFillCellConfig;
 }
 
-/** Alias for FineReport/Yudao cell report metadata */
+/** Alias for enterprise cell report metadata */
 export type IYudaoCellReportMeta = ISheetCellYudaoMeta;
 
 export type SheetFloatingChartType =
@@ -543,16 +589,34 @@ export interface ISheetPrintConfig {
   pinFooterToBottom?: boolean;
   /** Insert an explicit page break at the end of each top-level vertical group */
   pageBreakAfterGroup?: boolean;
+  /** Pad expanded detail rows (or each 1st-level group when `pageBreakAfterGroup` is active) with blank bordered rows to an exact multiple of `M` */
+  padBlankRowsToMultipleOf?: number;
   showGridlines: boolean;
-  /** Show dashed page-break guide lines directly on the designer canvas (FineReport parity) */
+  /** Show dashed page-break guide lines directly on the designer canvas */
   showPageBreakLines?: boolean;
   /** Multi-column newspaper/catalog split count (`1` = normal, `2` | `3` | `4` = side-by-side split columns) */
   multiColumnCount?: 1 | 2 | 3 | 4;
   /** Number of detail rows per column before wrapping to the next split column (default `25`) */
   multiColumnRowsPerCol?: number;
+  /** Horizontal gap in points between side-by-side newspaper print columns (default `12`) */
+  columnMarginPt?: number;
+  /** Fixed number of detail/body rows per physical page (or per newspaper column when `multiColumnCount >= 2`) */
+  fixedRowsPerPage?: number;
   /** Word-style borderless form look (strips input chrome) */
   wordFormStyle?: boolean;
   headerTitle: string;
+  /** Left slot of printed/PDF/OOXML page header (supports `&P`, `&N`, `&D`, `&T`, `&F`, `&A`, `&&`, `#[PAGE]`, `#[PAGES]`) */
+  headerLeft?: string;
+  /** Center slot of printed/PDF/OOXML page header */
+  headerCenter?: string;
+  /** Right slot of printed/PDF/OOXML page header */
+  headerRight?: string;
+  /** Left slot of printed/PDF/OOXML page footer */
+  footerLeft?: string;
+  /** Center slot of printed/PDF/OOXML page footer */
+  footerCenter?: string;
+  /** Right slot of printed/PDF/OOXML page footer */
+  footerRight?: string;
   showPageFooter: boolean;
   /** Explicitly toggle page numbering in print/PDF footer */
   showPageNumbers?: boolean;
@@ -659,12 +723,64 @@ export interface ISheetConditionalStyle {
   italic?: boolean;
 }
 
+export type SheetConditionalIconSetType =
+  | '3Arrows'
+  | '3TrafficLights1'
+  | '3Symbols'
+  | '4Arrows'
+  | '5Quarters';
+
+export interface ISheetConditionalValueStop {
+  type: 'min' | 'max' | 'num' | 'percent' | 'percentile' | 'formula';
+  value?: number | string;
+  color?: string;
+  gte?: boolean;
+}
+
+export interface ISheetConditionalDataBarConfig {
+  min?: ISheetConditionalValueStop;
+  max?: ISheetConditionalValueStop;
+  color?: string;
+  positiveColor?: string;
+  negativeColor?: string;
+  showValue?: boolean;
+  gradient?: boolean;
+}
+
+export interface ISheetConditionalColorScaleConfig {
+  stops?: Array<{
+    type?: 'min' | 'max' | 'num' | 'percent' | 'percentile' | 'formula';
+    value?: number | string;
+    color: string;
+  }>;
+  min?: number;
+  mid?: number;
+  max?: number;
+  minColor?: string;
+  midColor?: string;
+  maxColor?: string;
+}
+
+export interface ISheetConditionalIconSetConfig {
+  iconSet: SheetConditionalIconSetType;
+  reverse?: boolean;
+  showValue?: boolean;
+  stops?: ISheetConditionalValueStop[];
+  thresholds?: number[];
+}
+
 export interface ISheetConditionalRule {
   id: string;
   range: string;
   priority: number;
   stopIfTrue?: boolean;
-  ruleType: 'cellIs' | 'containsText' | 'expression';
+  ruleType:
+    | 'cellIs'
+    | 'containsText'
+    | 'expression'
+    | 'dataBar'
+    | 'colorScale'
+    | 'iconSet';
   operator?:
     | 'greaterThan'
     | 'greaterThanOrEqual'
@@ -683,7 +799,10 @@ export interface ISheetConditionalRule {
     | '!=';
   value?: number | string | [number | string, number | string];
   formula?: string;
-  style: ISheetConditionalStyle;
+  style?: ISheetConditionalStyle;
+  dataBar?: ISheetConditionalDataBarConfig;
+  colorScale?: ISheetConditionalColorScaleConfig;
+  iconSet?: ISheetConditionalIconSetConfig;
 }
 
 export interface ISheetFilterCriterion {
@@ -892,6 +1011,7 @@ export interface ISheetBeforeCompileContext {
   snapshot: import('@univerjs/core').IWorkbookData;
   data: Record<string, unknown>;
   metadata?: ISheetTemplateMetadata;
+  cancel?: boolean;
 }
 
 export interface ISheetAfterCompileContext {
@@ -899,6 +1019,75 @@ export interface ISheetAfterCompileContext {
   template: import('@univerjs/core').IWorkbookData;
   data: Record<string, unknown>;
   metadata?: ISheetTemplateMetadata;
+}
+
+export interface ISheetBeforeCompileEvent {
+  unitId: string;
+  subUnitId?: string;
+  snapshot?: import('@univerjs/core').IWorkbookData;
+  data: Record<string, unknown>;
+  metadata?: ISheetTemplateMetadata;
+  /** Set `cancel = true` (or call `preventDefault()`) to cancel compilation */
+  cancel?: boolean;
+  preventDefault?: () => void;
+}
+
+export interface ISheetAfterCompileEvent {
+  unitId: string;
+  subUnitId?: string;
+  compiled:
+    | import('@univerjs/core').IWorkbookData
+    | Partial<import('@univerjs/core').IWorksheetData>;
+  template?:
+    | import('@univerjs/core').IWorkbookData
+    | Partial<import('@univerjs/core').IWorksheetData>;
+  data: Record<string, unknown>;
+  metadata?: ISheetTemplateMetadata;
+  expandedRowCount?: number;
+}
+
+export interface ISheetFillSubmittedEvent {
+  unitId: string;
+  payload: ISheetFillSubmitPayload;
+  changeset?: ISheetFillChangeset;
+  submittedToHost: boolean;
+  submitted?: boolean;
+  timestamp: number;
+}
+
+export interface ISheetPrintRenderConfig {
+  showGridlines?: boolean;
+  showPageBreakLines?: boolean;
+  showPageNumbers?: boolean;
+  showPageFooter?: boolean;
+  watermarkText?: string;
+  watermarkImageUrl?: string;
+  backgroundImageUrl?: string;
+  overlayBackgroundUrl?: string;
+  excludeBackgroundOnPrint?: boolean;
+  wordFormStyle?: boolean;
+  headerLeft?: string;
+  headerCenter?: string;
+  headerRight?: string;
+  footerLeft?: string;
+  footerCenter?: string;
+  footerRight?: string;
+}
+
+export interface ISheetBeforePrintOpenEvent {
+  unitId: string;
+  printConfig?: Partial<ISheetPrintConfig>;
+  renderConfig?: Partial<ISheetPrintRenderConfig>;
+  /** Set `cancel = true` (or call `preventDefault()`) to cancel opening print dialog */
+  cancel?: boolean;
+  preventDefault?: () => void;
+}
+
+export interface ISheetPrintEvent {
+  unitId: string;
+  printConfig?: Partial<ISheetPrintConfig>;
+  renderConfig?: Partial<ISheetPrintRenderConfig>;
+  timestamp: number;
 }
 
 export interface ISheetFormatCellDisplayContext {

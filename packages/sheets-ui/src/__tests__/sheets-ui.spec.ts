@@ -1,8 +1,37 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { Injector } from '@univerjs/core';
+import { Injector, LocaleService, LocaleType } from '@univerjs/core';
 import { describe, expect, it } from 'vitest';
-import { ISheetsUIFeatureService, resolveSheetsUIFeatures, SheetsUIFeatureService } from '../index';
+import {
+  enUS,
+  ISheetsUIFeatureService,
+  resolveSheetsUIFeatures,
+  SheetsUIFeatureService,
+  zhCN,
+} from '../index';
+
+function collectLeafPaths(obj: Record<string, unknown>, prefix = ''): string[] {
+  const paths: string[] = [];
+  for (const key of Object.keys(obj).sort()) {
+    const fullPath = prefix ? `${prefix}.${key}` : key;
+    const val = obj[key];
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      paths.push(...collectLeafPaths(val as Record<string, unknown>, fullPath));
+    } else {
+      paths.push(fullPath);
+    }
+  }
+  return paths;
+}
+
+function readByPath(obj: Record<string, unknown>, path: string): unknown {
+  return path.split('.').reduce<unknown>((acc, seg) => {
+    if (acc && typeof acc === 'object') {
+      return (acc as Record<string, unknown>)[seg];
+    }
+    return undefined;
+  }, obj);
+}
 
 function collectSourceFiles(dir: string): string[] {
   const out: string[] = [];
@@ -66,5 +95,48 @@ describe('@yudao/univer-sheets-ui multi-instance isolation & bundle hygiene', ()
       const content = readFileSync(file, 'utf8');
       expect(emojiPattern.test(content), `Unexpected decorative emoji in ${file}`).toBe(false);
     }
+  });
+
+  it('maintains 100% deep key symmetry between zhCN and enUS locale dictionaries and resolves via LocaleService', () => {
+    const zhPaths = collectLeafPaths(zhCN as unknown as Record<string, unknown>);
+    const enPaths = collectLeafPaths(enUS as unknown as Record<string, unknown>);
+
+    expect(zhPaths.length).toBeGreaterThan(50);
+    expect(zhPaths).toEqual(enPaths);
+
+    for (const path of zhPaths) {
+      const zhVal = readByPath(zhCN as unknown as Record<string, unknown>, path);
+      const enVal = readByPath(enUS as unknown as Record<string, unknown>, path);
+      expect(typeof zhVal, `zhCN.${path} should be string`).toBe('string');
+      expect(typeof enVal, `enUS.${path} should be string`).toBe('string');
+      expect((zhVal as string).trim().length, `zhCN.${path} should be non-empty`).toBeGreaterThan(0);
+      expect((enVal as string).trim().length, `enUS.${path} should be non-empty`).toBeGreaterThan(0);
+    }
+
+    const localeService = new LocaleService();
+    localeService.load({
+      [LocaleType.ZH_CN]: zhCN,
+      [LocaleType.EN_US]: enUS,
+    });
+
+    localeService.setLocale(LocaleType.ZH_CN);
+    expect(localeService.t('yudaoSheets.ribbon.exportXlsx')).toBe(zhCN.yudaoSheets.ribbon.exportXlsx);
+    expect(localeService.t('yudaoSheets.modal.quickExportLabel')).toBe(
+      zhCN.yudaoSheets.modal.quickExportLabel
+    );
+    expect(localeService.t('yudaoSheets.inspector.renderTypeProgress')).toBe(
+      zhCN.yudaoSheets.inspector.renderTypeProgress
+    );
+
+    localeService.setLocale(LocaleType.EN_US);
+    expect(localeService.t('yudaoSheets.ribbon.exportXlsx')).toBe(enUS.yudaoSheets.ribbon.exportXlsx);
+    expect(localeService.t('yudaoSheets.modal.quickExportLabel')).toBe(
+      enUS.yudaoSheets.modal.quickExportLabel
+    );
+    expect(localeService.t('yudaoSheets.inspector.renderTypeProgress')).toBe(
+      enUS.yudaoSheets.inspector.renderTypeProgress
+    );
+
+    localeService.dispose();
   });
 });

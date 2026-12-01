@@ -25,9 +25,11 @@ import {
   type SheetPrintScaleMode,
 } from '@yudao/univer-sheets';
 import React, { useEffect, useRef, useState } from 'react';
+import { useSheetsUILocale } from '../../locale/use-sheets-ui-locale';
 import { ISheetsUIFeatureService } from '../../services/sheets-ui-feature.service';
 
 export const SheetPreviewAndIoModal: React.FC = () => {
+  const { t } = useSheetsUILocale();
   const instanceService = useDependency(IUniverInstanceService);
   const commandService = useDependency(ICommandService);
   const ioService = useDependency(ISheetIoService);
@@ -137,6 +139,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
     const compiled = effectiveData
       ? compileWorkbookWithDataset(snap, effectiveData, {
           metadata: tplMeta,
+          printConfig: cfg,
           loopBlocks,
           conditionProperties,
           drillLinks,
@@ -172,11 +175,24 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   };
 
   useEffect(() => {
+    const sub = templateService.printDialogState$.subscribe((state) => {
+      if (!state || !workbook || state.unitId !== workbook.getUnitId()) return;
+      if (state.open) {
+        featureService.openModal('print');
+      } else if (featureService.isModalOpen() && featureService.getModalTab() === 'print') {
+        featureService.closeModal();
+      }
+    });
+    return () => sub.unsubscribe();
+  }, [templateService, featureService, workbook]);
+
+  useEffect(() => {
     if (!open || !workbook) return;
     const snap = workbook.save();
     const meta = templateService.getTemplateMetadata(workbook.getUnitId());
     const initialData = meta.sampleData ?? {};
     const mergedPrintCfg: ISheetPrintConfig = {
+      ...meta.printConfig,
       paperOrientation: meta.printConfig?.paperOrientation ?? 'A4_LANDSCAPE',
       scaleMode: meta.printConfig?.scaleMode ?? 'all',
       currentPageIndex: meta.printConfig?.currentPageIndex ?? 1,
@@ -185,9 +201,21 @@ export const SheetPreviewAndIoModal: React.FC = () => {
       repeatFooterRows: meta.printConfig?.repeatFooterRows ?? 0,
       pinFooterToBottom: meta.printConfig?.pinFooterToBottom ?? false,
       pageBreakAfterGroup: meta.printConfig?.pageBreakAfterGroup ?? false,
+      padBlankRowsToMultipleOf: meta.printConfig?.padBlankRowsToMultipleOf,
+      multiColumnCount: meta.printConfig?.multiColumnCount,
+      multiColumnRowsPerCol: meta.printConfig?.multiColumnRowsPerCol,
+      columnMarginPt: meta.printConfig?.columnMarginPt,
+      fixedRowsPerPage: meta.printConfig?.fixedRowsPerPage,
       showGridlines: meta.printConfig?.showGridlines ?? true,
+      showPageBreakLines: meta.printConfig?.showPageBreakLines,
       wordFormStyle: meta.printConfig?.wordFormStyle ?? false,
       headerTitle: meta.printConfig?.headerTitle ?? `${snap.name || '报表'} · 打印输出`,
+      headerLeft: meta.printConfig?.headerLeft,
+      headerCenter: meta.printConfig?.headerCenter,
+      headerRight: meta.printConfig?.headerRight,
+      footerLeft: meta.printConfig?.footerLeft,
+      footerCenter: meta.printConfig?.footerCenter,
+      footerRight: meta.printConfig?.footerRight,
       showPageFooter: meta.printConfig?.showPageFooter ?? true,
       showPageNumbers: meta.printConfig?.showPageNumbers ?? true,
       pageNumberAlign: meta.printConfig?.pageNumberAlign ?? 'right',
@@ -317,7 +345,9 @@ export const SheetPreviewAndIoModal: React.FC = () => {
     setStatusTip('已根据模板占位符自动生成类型化模拟数据集');
   };
 
-  const handleDownload = async (format: 'xlsx' | 'xls' | 'csv' | 'pdf' | 'docx' | 'xml') => {
+  const handleDownload = async (
+    format: 'xlsx' | 'xls' | 'csv' | 'pdf' | 'docx' | 'xml' | 'html'
+  ) => {
     try {
       const unitId = workbook.getUnitId();
       const rawParsedData =
@@ -349,7 +379,9 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                 ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
                 : format === 'xml'
                   ? 'application/xml;charset=utf-8'
-                  : 'text/csv;charset=utf-8';
+                  : format === 'html'
+                    ? 'text/html;charset=utf-8'
+                    : 'text/csv;charset=utf-8';
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -488,18 +520,28 @@ export const SheetPreviewAndIoModal: React.FC = () => {
     }
   };
 
+  const handleCloseModal = () => {
+    const unitId = workbook.getUnitId();
+    if (tab === 'print' || templateService.isPrintDialogOpen(unitId)) {
+      templateService.closePrintDialog(unitId, true);
+    }
+    featureService.closeModal();
+  };
+
   const handleBrowserPrint = () => {
     const win = printIframeRef.current?.contentWindow;
     if (win) {
       win.focus();
       win.print();
-      ioService.notifyAfterPrint(workbook.getUnitId());
-      setStatusTip('已唤起浏览器矢量打印并触发 onAfterPrint 打印完成回调');
+      const unitId = workbook.getUnitId();
+      templateService.confirmPrint(unitId, printCfg);
+      ioService.notifyAfterPrint(unitId);
+      setStatusTip('已唤起浏览器矢量打印并触发 onAfterPrint / onSheetPrintConfirmed 打印完成回调');
     }
   };
 
   return (
-    <div className="yudao-sheet-modal-backdrop" onClick={() => featureService.closeModal()}>
+    <div className="yudao-sheet-modal-backdrop" onClick={handleCloseModal}>
       <div className="yudao-sheet-modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="yudao-sheet-modal-header">
           <div className="yudao-sheet-modal-tabs">
@@ -508,7 +550,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
               className={`yudao-sheet-modal-tab ${tab === 'export' ? 'is-active' : ''}`}
               onClick={() => featureService.setModalTab('export')}
             >
-              动态展开预览 & 导出 Excel (.xlsx)
+              {t('yudaoSheets.modal.tabExport')}
             </button>
             {features.printTemplate && (
               <button
@@ -516,7 +558,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                 className={`yudao-sheet-modal-tab ${tab === 'print' ? 'is-active' : ''}`}
                 onClick={() => featureService.setModalTab('print')}
               >
-                票据套打 · 水印 · 分页打印预览
+                {t('yudaoSheets.modal.tabPrint')}
               </button>
             )}
             <button
@@ -524,7 +566,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
               className={`yudao-sheet-modal-tab ${tab === 'json' ? 'is-active' : ''}`}
               onClick={() => featureService.setModalTab('json')}
             >
-              {`{ } Univer IWorkbookData 契约`}
+              {t('yudaoSheets.modal.tabJson')}
             </button>
           </div>
 
@@ -540,12 +582,12 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                 fontWeight: 500,
               }}
             >
-              IO 管道: {ioAdapter.name || 'frontend-default'}
+              {t('yudaoSheets.modal.ioPipelinePrefix')}: {ioAdapter.name || 'frontend-default'}
             </span>
             <button
               type="button"
               className="yudao-sheet-btn"
-              onClick={() => featureService.closeModal()}
+              onClick={handleCloseModal}
             >
               ×
             </button>
@@ -579,13 +621,13 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                     />
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       <button type="button" className="yudao-sheet-btn" onClick={() => rebuildPreview()}>
-                        刷新右侧预览
+                        {t('yudaoSheets.modal.refreshPreviewBtn')}
                       </button>
                       <button type="button" className="yudao-sheet-btn" onClick={handleGenerateMockDataset}>
-                        生成模拟数据
+                        {t('yudaoSheets.modal.mockDatasetBtn')}
                       </button>
                       <button type="button" className="yudao-sheet-btn" onClick={handleApplyToSheet}>
-                        展开写入主表
+                        {t('yudaoSheets.modal.applyToSheetBtn')}
                       </button>
                     </div>
                   </>
@@ -675,6 +717,63 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                       />
                     </label>
                   </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+                    <label className="yudao-sheet-field-row">
+                      <span>多栏列数</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={4}
+                        value={printCfg.multiColumnCount ?? 1}
+                        onChange={(e) => {
+                          const n = Math.max(1, Math.min(4, Number(e.target.value) || 1));
+                          const next: ISheetPrintConfig = {
+                            ...printCfg,
+                            multiColumnCount: n > 1 ? (n as 2 | 3 | 4) : undefined,
+                          };
+                          setPrintCfg(next);
+                          rebuildPreview(next);
+                        }}
+                      />
+                    </label>
+                    <label className="yudao-sheet-field-row">
+                      <span>栏间距 (pt)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={72}
+                        value={printCfg.columnMarginPt ?? 12}
+                        onChange={(e) => {
+                          const next = {
+                            ...printCfg,
+                            columnMarginPt: Math.max(0, Number(e.target.value) || 0),
+                          };
+                          setPrintCfg(next);
+                          rebuildPreview(next);
+                        }}
+                      />
+                    </label>
+                    <label className="yudao-sheet-field-row">
+                      <span>定行分页</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={200}
+                        placeholder="自动"
+                        value={printCfg.fixedRowsPerPage ?? ''}
+                        onChange={(e) => {
+                          const raw = e.target.value.trim();
+                          const n = raw === '' ? 0 : Math.max(0, Number(raw) || 0);
+                          const next = {
+                            ...printCfg,
+                            fixedRowsPerPage: n > 0 ? n : undefined,
+                          };
+                          setPrintCfg(next);
+                          rebuildPreview(next);
+                        }}
+                      />
+                    </label>
+                  </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                     <label className="yudao-sheet-field-row">
                       <span>编页起始物理页</span>
@@ -725,6 +824,88 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                       }}
                     />
                   </label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+                    <label className="yudao-sheet-field-row">
+                      <span>页眉左 (&amp;D/&amp;F)</span>
+                      <input
+                        type="text"
+                        placeholder="如 &D"
+                        value={printCfg.headerLeft ?? ''}
+                        onChange={(e) => {
+                          const next = { ...printCfg, headerLeft: e.target.value };
+                          setPrintCfg(next);
+                          rebuildPreview(next);
+                        }}
+                      />
+                    </label>
+                    <label className="yudao-sheet-field-row">
+                      <span>页眉中</span>
+                      <input
+                        type="text"
+                        placeholder="如 &A"
+                        value={printCfg.headerCenter ?? ''}
+                        onChange={(e) => {
+                          const next = { ...printCfg, headerCenter: e.target.value };
+                          setPrintCfg(next);
+                          rebuildPreview(next);
+                        }}
+                      />
+                    </label>
+                    <label className="yudao-sheet-field-row">
+                      <span>页眉右 (&amp;P/&amp;N)</span>
+                      <input
+                        type="text"
+                        placeholder="如 第&P/&N页"
+                        value={printCfg.headerRight ?? ''}
+                        onChange={(e) => {
+                          const next = { ...printCfg, headerRight: e.target.value };
+                          setPrintCfg(next);
+                          rebuildPreview(next);
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+                    <label className="yudao-sheet-field-row">
+                      <span>页脚左</span>
+                      <input
+                        type="text"
+                        placeholder="制表部门"
+                        value={printCfg.footerLeft ?? ''}
+                        onChange={(e) => {
+                          const next = { ...printCfg, footerLeft: e.target.value };
+                          setPrintCfg(next);
+                          rebuildPreview(next);
+                        }}
+                      />
+                    </label>
+                    <label className="yudao-sheet-field-row">
+                      <span>页脚中</span>
+                      <input
+                        type="text"
+                        placeholder="&F"
+                        value={printCfg.footerCenter ?? ''}
+                        onChange={(e) => {
+                          const next = { ...printCfg, footerCenter: e.target.value };
+                          setPrintCfg(next);
+                          rebuildPreview(next);
+                        }}
+                      />
+                    </label>
+                    <label className="yudao-sheet-field-row">
+                      <span>页脚右</span>
+                      <input
+                        type="text"
+                        placeholder="#[PAGE]/#[PAGES]"
+                        value={printCfg.footerRight ?? ''}
+                        onChange={(e) => {
+                          const next = { ...printCfg, footerRight: e.target.value };
+                          setPrintCfg(next);
+                          rebuildPreview(next);
+                        }}
+                      />
+                    </label>
+                  </div>
                   <label className="yudao-sheet-field-row">
                     <span>斜向防伪平铺水印文字</span>
                     <input
@@ -933,7 +1114,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                     className={`yudao-sheet-segmented-item ${ioTarget === 'browser' ? 'is-active' : ''}`}
                     onClick={() => setIoTarget('browser')}
                   >
-                    浏览器处理
+                    {t('yudaoSheets.modal.browserModeBtn')}
                   </button>
                   <button
                     type="button"
@@ -945,7 +1126,10 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                         : '当前未注册服务端导入/导出适配器'
                     }
                   >
-                    服务端{ioCaps.server.exportSheet || ioCaps.server.importSheet ? '' : ' (未接入)'}
+                    {t('yudaoSheets.modal.serverModeBtn')}
+                    {ioCaps.server.exportSheet || ioCaps.server.importSheet
+                      ? ''
+                      : t('yudaoSheets.modal.serverNotConnected')}
                   </button>
                 </div>
 
@@ -1064,7 +1248,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                   导入报表迁移包 (.yudao-sheet.json)
                 </button>
                 <button type="button" className="yudao-sheet-btn" onClick={handleBrowserPrint}>
-                  唤起浏览器矢量打印
+                  {t('yudaoSheets.modal.triggerPrintBtn')}
                 </button>
                 {Boolean(ioAdapter.onSave) && (
                   <button type="button" className="yudao-sheet-btn" onClick={handleSaveToHost}>
@@ -1091,6 +1275,52 @@ export const SheetPreviewAndIoModal: React.FC = () => {
             </div>
 
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden' }}>
+              <div
+                className="yudao-sheet-quick-export-bar"
+                style={{
+                  background: '#F9FAFB',
+                  borderBottom: '1px solid #E3E5EA',
+                  padding: '6px 16px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 600, color: '#31363F' }}>
+                    {t('yudaoSheets.modal.quickExportLabel')}
+                  </span>
+                  {(
+                    [
+                      ['xlsx', t('yudaoSheets.modal.quickExportXlsx')],
+                      ['pdf', t('yudaoSheets.modal.quickExportPdf')],
+                      ['docx', t('yudaoSheets.modal.quickExportDocx')],
+                      ['csv', t('yudaoSheets.modal.quickExportCsv')],
+                      ['html', t('yudaoSheets.modal.quickExportHtml')],
+                    ] as const
+                  ).map(([fmt, label]) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      className={`yudao-sheet-btn ${fmt === 'xlsx' ? 'is-primary' : ''}`}
+                      style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                      onClick={() => handleDownload(fmt)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="yudao-sheet-btn"
+                  style={{ height: 24, padding: '0 10px', fontSize: 11 }}
+                  onClick={handleBrowserPrint}
+                >
+                  {t('yudaoSheets.modal.triggerPrintBtn')}
+                </button>
+              </div>
               {queryParamFields.length > 0 && (
                 <div
                   className="yudao-sheet-query-bar"
@@ -1146,7 +1376,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                               setQueryValues((prev) => ({ ...prev, [field.name]: e.target.value }))
                             }
                           >
-                            <option value="">全部</option>
+                            <option value="">{t('yudaoSheets.modal.allOption')}</option>
                             {dictOpts.map((opt) => (
                               <option key={opt.value} value={opt.value}>
                                 {opt.label}
@@ -1270,7 +1500,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                         setStatusTip('已按查询条件过滤数据集并刷新预览');
                       }}
                     >
-                      查询
+                      {t('yudaoSheets.modal.queryBtn')}
                     </button>
                     <button
                       type="button"
@@ -1284,7 +1514,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                         setStatusTip('已重置查询条件');
                       }}
                     >
-                      重置
+                      {t('yudaoSheets.modal.resetBtn')}
                     </button>
                   </div>
                 </div>

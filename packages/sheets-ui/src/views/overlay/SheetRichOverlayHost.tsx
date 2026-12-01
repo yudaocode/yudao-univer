@@ -19,9 +19,11 @@ import {
   BindSheetCellDatasetCommand,
   cellCoordsToA1,
   colIndexToLetter,
+  evaluateWorksheetConditionalVisuals,
   extractSlicerMembers,
   getCellYudaoMeta,
   hasCellPlaceholder,
+  type IConditionalFormatEvalResult,
   type ISheetCellYudaoMeta,
   type ISheetFloatingChart,
   type ISheetFloatingShape,
@@ -35,9 +37,11 @@ import {
   RemoveSheetShapeCommand,
   RemoveSheetSlicerCommand,
   RemoveSheetTimelineCommand,
+  renderConditionalIconSvg,
   renderIndustrialBarcodeDataUri,
   renderQrCodeDataUri,
   renderSheetChartSvg,
+  renderSheetRichCellHtml,
   resolveSelectionMasterCell,
   resolveShapeDisplayText,
   resolveSheetChartData,
@@ -45,6 +49,7 @@ import {
   ToggleSheetOutlineCommand,
 } from '@yudao/univer-sheets';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useSheetsUILocale } from '../../locale/use-sheets-ui-locale';
 import { ISheetsUIFeatureService } from '../../services/sheets-ui-feature.service';
 
 interface IOverlayCellBox {
@@ -57,6 +62,7 @@ interface IOverlayCellBox {
   height: number;
   rawValue: unknown;
   meta: ISheetCellYudaoMeta;
+  condVisual?: IConditionalFormatEvalResult;
 }
 
 const QrCellImage: React.FC<{
@@ -65,7 +71,9 @@ const QrCellImage: React.FC<{
   errorLevel?: ISheetCellYudaoMeta['qrErrorLevel'];
   color?: string;
   bgColor?: string;
-}> = ({ text, size, errorLevel = 'M', color, bgColor }) => {
+  logoDataUrl?: string;
+  logoSizeRatio?: number;
+}> = ({ text, size, errorLevel = 'M', color, bgColor, logoDataUrl, logoSizeRatio }) => {
   const src = useMemo(
     () =>
       renderQrCodeDataUri(text || 'EMPTY', {
@@ -74,8 +82,10 @@ const QrCellImage: React.FC<{
         color: color || '#1B1C1F',
         bgColor: bgColor || '#FFFFFF',
         margin: 1,
+        logoDataUrl,
+        logoSizeRatio,
       }),
-    [text, size, errorLevel, color, bgColor]
+    [text, size, errorLevel, color, bgColor, logoDataUrl, logoSizeRatio]
   );
   return (
     <img
@@ -1544,6 +1554,7 @@ const FloatingShapeCard: React.FC<{
 };
 
 export const SheetRichOverlayHost: React.FC = () => {
+  const { t } = useSheetsUILocale();
   const instanceService = useDependency(IUniverInstanceService);
   const commandService = useDependency(ICommandService);
   const renderManagerService = useDependency(IRenderManagerService);
@@ -1734,62 +1745,85 @@ export const SheetRichOverlayHost: React.FC = () => {
     const sheetCfg = sheet.getConfig();
     const cells = sheetCfg.cellData ?? {};
     const boxes: IOverlayCellBox[] = [];
+    const metadata = templateService.getTemplateMetadata(unitId);
+    const activeSheetId = sheet.getSheetId();
+    const wbSnapshot = workbook.save();
+    const wbSnapWithMeta = { ...wbSnapshot, __templateMetadata: metadata } as any;
+    const condVisuals = evaluateWorksheetConditionalVisuals(
+      wbSnapWithMeta,
+      activeSheetId,
+      cells
+    );
 
+    const candidateCellKeys = new Set<string>(condVisuals.keys());
     for (const [rk, rowObj] of Object.entries(cells)) {
       const r = Number(rk);
       if (Number.isNaN(r) || !rowObj || sheetCfg.rowData?.[r]?.hd === 1) continue;
-      for (const [ck, rawCell] of Object.entries(rowObj as Record<string, Nullable<ICellData>>)) {
+      for (const ck of Object.keys(rowObj as Record<string, Nullable<ICellData>>)) {
         const c = Number(ck);
-        const cell = rawCell as Nullable<ICellData>;
-        if (Number.isNaN(c) || !cell) continue;
-        const meta = getCellYudaoMeta(cell);
-        if (!meta) continue;
-
-        const hasVisual =
-          Boolean(meta.diagonal) ||
-          Boolean(meta.sparkline) ||
-          Boolean(meta.drillDown) ||
-          (meta.renderType &&
-            (meta.renderType === 'qrcode' || meta.renderType === 'barcode' || meta.renderType === 'image') &&
-            cell.v != null &&
-            String(cell.v).trim() !== '' &&
-            !hasCellPlaceholder(cell.v));
-
-        if (!hasVisual) continue;
-
-        // Default `header = true` includes `rowHeaderW` / `colHeaderH` in `startX` / `startY`
-        const coord = skeleton.getCellWithCoordByIndex(r, c);
-        if (coord.isMerged && !coord.isMergedMainCell) continue;
-
-        const rawStartX = coord.isMergedMainCell ? coord.mergeInfo.startX : coord.startX;
-        const rawEndX = coord.isMergedMainCell ? coord.mergeInfo.endX : coord.endX;
-        const rawStartY = coord.isMergedMainCell ? coord.mergeInfo.startY : coord.startY;
-        const rawEndY = coord.isMergedMainCell ? coord.mergeInfo.endY : coord.endY;
-
-        const left = (rawStartX - rowHeaderW - vpScrollXY.x) * scaleX;
-        const top = (rawStartY - colHeaderH - vpScrollXY.y) * scaleY;
-        const width = (rawEndX - rawStartX) * scaleX;
-        const height = (rawEndY - rawStartY) * scaleY;
-
-        if (left + width < 0 || top + height < 0) continue;
-        if (left > canvasRect.width || top > canvasRect.height) continue;
-
-        boxes.push({
-          key: `${r}_${c}`,
-          row: r,
-          col: c,
-          left,
-          top,
-          width,
-          height,
-          rawValue: cell.v,
-          meta,
-        });
+        if (!Number.isNaN(c)) candidateCellKeys.add(`${r}_${c}`);
       }
     }
 
-    const metadata = templateService.getTemplateMetadata(unitId);
-    const activeSheetId = sheet.getSheetId();
+    for (const cellKey of candidateCellKeys) {
+      const sep = cellKey.indexOf('_');
+      const r = Number(cellKey.slice(0, sep));
+      const c = Number(cellKey.slice(sep + 1));
+      if (Number.isNaN(r) || Number.isNaN(c) || sheetCfg.rowData?.[r]?.hd === 1) continue;
+      const cell = cells[r]?.[c] as Nullable<ICellData>;
+      const meta = getCellYudaoMeta(cell) ?? {};
+      const cfVis = condVisuals.get(cellKey);
+      const hasRichValue =
+        cell?.v != null && String(cell.v).trim() !== '' && !hasCellPlaceholder(cell.v);
+
+      const hasVisual =
+        Boolean(meta.diagonal) ||
+        Boolean(meta.sparkline) ||
+        Boolean(meta.drillDown) ||
+        Boolean(cfVis?.dataBar) ||
+        Boolean(cfVis?.icon) ||
+        Boolean(cfVis?.style?.bg) ||
+        (Boolean(meta.renderType) &&
+          (meta.renderType === 'qrcode' ||
+            meta.renderType === 'barcode' ||
+            meta.renderType === 'image' ||
+            meta.renderType === 'progress' ||
+            meta.renderType === 'rate' ||
+            meta.renderType === 'tag') &&
+          hasRichValue);
+
+      if (!hasVisual) continue;
+
+      const coord = skeleton.getCellWithCoordByIndex(r, c);
+      if (coord.isMerged && !coord.isMergedMainCell) continue;
+
+      const rawStartX = coord.isMergedMainCell ? coord.mergeInfo.startX : coord.startX;
+      const rawEndX = coord.isMergedMainCell ? coord.mergeInfo.endX : coord.endX;
+      const rawStartY = coord.isMergedMainCell ? coord.mergeInfo.startY : coord.startY;
+      const rawEndY = coord.isMergedMainCell ? coord.mergeInfo.endY : coord.endY;
+
+      const left = (rawStartX - rowHeaderW - vpScrollXY.x) * scaleX;
+      const top = (rawStartY - colHeaderH - vpScrollXY.y) * scaleY;
+      const width = (rawEndX - rawStartX) * scaleX;
+      const height = (rawEndY - rawStartY) * scaleY;
+
+      if (left + width < 0 || top + height < 0) continue;
+      if (left > canvasRect.width || top > canvasRect.height) continue;
+
+      boxes.push({
+        key: cellKey,
+        row: r,
+        col: c,
+        left,
+        top,
+        width,
+        height,
+        rawValue: cell?.v,
+        meta,
+        condVisual: cfVis,
+      });
+    }
+
     const charts = (metadata.charts ?? []).filter(
       (ch) => !ch.sheetId || ch.sheetId === activeSheetId
     );
@@ -2049,7 +2083,7 @@ export const SheetRichOverlayHost: React.FC = () => {
                 whiteSpace: 'nowrap',
               }}
             >
-              打印分页边界
+              {t('yudaoSheets.overlay.pageBreakBadge')}
             </span>
           </div>
         )}
@@ -2075,14 +2109,24 @@ export const SheetRichOverlayHost: React.FC = () => {
         </div>
       )}
 
-      {/* Rich Cell Visuals (Diagonal Headers, QRCode, Barcode, Image, Sparkline, DrillDown) */}
+      {/* Rich Cell Visuals (Diagonal, Sparkline, QR+Logo, Barcode, Image, Progress/Rate/Tag, Conditional DataBar/ColorScale/IconSet, DrillDown) */}
       {boxes.map((box) => {
         const diag = box.meta.diagonal;
         const diagParts = diag ? diag.text.split('|').map((s) => s.trim()) : [];
-        const hasOpaqueMedia =
+        const cfVis = box.condVisual;
+        const isRichRenderer =
           box.meta.renderType === 'qrcode' ||
           box.meta.renderType === 'barcode' ||
-          box.meta.renderType === 'image';
+          box.meta.renderType === 'image' ||
+          box.meta.renderType === 'progress' ||
+          box.meta.renderType === 'rate' ||
+          box.meta.renderType === 'tag';
+        const hasOpaqueMedia = isRichRenderer || Boolean(cfVis?.hideValue);
+        const overlayBg = hasOpaqueMedia
+          ? cfVis?.style?.bg || '#FFFFFF'
+          : cfVis?.style?.bg
+            ? `${cfVis.style.bg}42`
+            : undefined;
         return (
           <div
             key={box.key}
@@ -2092,7 +2136,7 @@ export const SheetRichOverlayHost: React.FC = () => {
               top: hasOpaqueMedia ? box.top + 1 : box.top,
               width: hasOpaqueMedia ? Math.max(4, box.width - 2) : box.width,
               height: hasOpaqueMedia ? Math.max(4, box.height - 2) : box.height,
-              background: hasOpaqueMedia ? '#FFFFFF' : undefined,
+              background: overlayBg,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -2100,6 +2144,36 @@ export const SheetRichOverlayHost: React.FC = () => {
               pointerEvents: 'none',
             }}
           >
+            {cfVis?.dataBar && !isRichRenderer && !diag && !box.meta.sparkline && (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: 1,
+                  top: 2,
+                  bottom: 2,
+                  width: `${Math.max(0, Math.min(100, Math.round(cfVis.dataBar.percent * 1000) / 10))}%`,
+                  background: cfVis.dataBar.color,
+                  opacity: 0.26,
+                  borderRadius: 2,
+                  pointerEvents: 'none',
+                }}
+              />
+            )}
+
+            {cfVis?.icon && !isRichRenderer && !diag && !box.meta.sparkline && (
+              <span
+                style={{
+                  position: 'absolute',
+                  left: cfVis.hideValue ? '50%' : 4,
+                  transform: cfVis.hideValue ? 'translateX(-50%)' : undefined,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  pointerEvents: 'none',
+                }}
+                dangerouslySetInnerHTML={{ __html: renderConditionalIconSvg(cfVis.icon, 13) }}
+              />
+            )}
+
             {diag && (
               <div style={{ position: 'relative', width: '100%', height: '100%' }}>
                 <svg
@@ -2150,6 +2224,8 @@ export const SheetRichOverlayHost: React.FC = () => {
                 errorLevel={box.meta.qrErrorLevel}
                 color={box.meta.barcodeColor}
                 bgColor={box.meta.barcodeBgColor}
+                logoDataUrl={box.meta.qrLogoDataUrl}
+                logoSizeRatio={box.meta.qrLogoSizeRatio}
               />
             )}
 
@@ -2171,6 +2247,26 @@ export const SheetRichOverlayHost: React.FC = () => {
                 style={{ maxWidth: '94%', maxHeight: '92%', objectFit: 'contain' }}
               />
             )}
+
+            {!diag &&
+              !box.meta.sparkline &&
+              (box.meta.renderType === 'progress' ||
+                box.meta.renderType === 'rate' ||
+                box.meta.renderType === 'tag') && (
+                <div
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    padding: '0 4px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: box.meta.renderType === 'progress' ? 'flex-start' : 'center',
+                  }}
+                  dangerouslySetInnerHTML={{
+                    __html: renderSheetRichCellHtml(box.meta.renderType, box.rawValue, box.meta),
+                  }}
+                />
+              )}
 
             {box.meta.drillDown && (
               <button

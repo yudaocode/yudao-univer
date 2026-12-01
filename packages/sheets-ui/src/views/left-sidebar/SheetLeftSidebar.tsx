@@ -20,6 +20,7 @@ import {
   scanWorkbookBoundCells,
 } from '@yudao/univer-sheets';
 import React, { useEffect, useState } from 'react';
+import { useSheetsUILocale } from '../../locale/use-sheets-ui-locale';
 import {
   FillSheetSampleDatasetOperation,
   openSheetInspectorSidebar,
@@ -28,6 +29,7 @@ import {
 import { ISheetsUIFeatureService } from '../../services/sheets-ui-feature.service';
 
 export const SheetLeftSidebar: React.FC = () => {
+  const { t } = useSheetsUILocale();
   const instanceService = useDependency(IUniverInstanceService);
   const commandService = useDependency(ICommandService);
   const selectionService = useDependency(SheetsSelectionsService);
@@ -150,14 +152,14 @@ export const SheetLeftSidebar: React.FC = () => {
           className={`yudao-sheet-left-tab ${tab === 'datasets' ? 'is-active' : ''}`}
           onClick={() => setTab('datasets')}
         >
-          业务数据集
+          {t('yudaoSheets.leftSidebar.datasetsTab')}
         </button>
         <button
           type="button"
           className={`yudao-sheet-left-tab ${tab === 'cells' ? 'is-active' : ''}`}
           onClick={() => setTab('cells')}
         >
-          绑定项 ({boundCells.length})
+          {t('yudaoSheets.leftSidebar.boundCellsTab')} ({boundCells.length})
         </button>
       </div>
 
@@ -169,7 +171,7 @@ export const SheetLeftSidebar: React.FC = () => {
               className="yudao-sheet-btn is-soft-primary"
               onClick={() => commandService.syncExecuteCommand(FillSheetSampleDatasetOperation.id)}
             >
-              展开并填充测试数据 (可 Ctrl+Z)
+              {t('yudaoSheets.leftSidebar.expandSampleBtn')}
             </button>
           )}
 
@@ -184,9 +186,10 @@ export const SheetLeftSidebar: React.FC = () => {
               lineHeight: 1.5,
             }}
           >
-            当前选中单元格：<strong style={{ color: '#2C53F1' }}>{activeCellLabel}</strong>
+            {t('yudaoSheets.leftSidebar.activeCellPrefix')}
+            <strong style={{ color: '#2C53F1' }}>{activeCellLabel}</strong>
             <br />
-            点击或拖拽字段至单元格写入绑定表达式（<code style={{ color: '#7D8698' }}>#items.*</code> 为纵向列表自动下推）。
+            {t('yudaoSheets.leftSidebar.dragBindHint')}
           </div>
 
           {datasets.map((group) => (
@@ -208,7 +211,7 @@ export const SheetLeftSidebar: React.FC = () => {
                       color: '#4E5565',
                     }}
                   >
-                    列表展开
+                    {t('yudaoSheets.leftSidebar.listExpandBadge')}
                   </span>
                 )}
               </div>
@@ -251,7 +254,7 @@ export const SheetLeftSidebar: React.FC = () => {
         <div className="yudao-sheet-left-body">
           {boundCells.length === 0 ? (
             <div style={{ fontSize: 12, color: '#7D8698', textAlign: 'center', padding: '24px 8px' }}>
-              当前工作簿暂无绑定表达式（或已完成数据填充，按 Ctrl+Z 可回到模板态）。
+              {t('yudaoSheets.leftSidebar.emptyBoundCells')}
             </div>
           ) : (
             boundCells.map((item) => (
@@ -275,7 +278,9 @@ export const SheetLeftSidebar: React.FC = () => {
                       color: item.kind === 'list' ? '#2C53F1' : '#4E5565',
                     }}
                   >
-                    {item.kind === 'list' ? '列表自动下推' : '单值填充'}
+                    {item.kind === 'list'
+                      ? t('yudaoSheets.leftSidebar.kindList')
+                      : t('yudaoSheets.leftSidebar.kindScalar')}
                   </span>
                 </div>
                 <code style={{ fontSize: 11, color: '#7D8698', wordBreak: 'break-all' }}>

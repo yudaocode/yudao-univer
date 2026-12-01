@@ -71,7 +71,9 @@ import {
   a1ToCellCoords,
   cellCoordsToA1,
   compileWorksheetWithDataset,
+  expandChartsWithColRecords,
   expandChartsWithRowRecords,
+  type ISheetColExpansionRecord,
   type ISheetRowExpansionRecord,
   resolveSelectionMasterCell,
 } from '../utils/sheet-dataset-engine';
@@ -523,45 +525,97 @@ export const FillSheetDatasetCommand: ICommand<IFillSheetDatasetCommandParams> =
     if (!sheet) return false;
 
     const unitId = workbook.getUnitId();
+    const subUnitId = sheet.getSheetId();
+    const templateSnap = Tools.deepClone(workbook.save());
+    let tplSvc: ISheetTemplateService | undefined;
+    let tplMeta: ISheetTemplateMetadata | undefined;
     let loopBlocks: import('../types/sheet-report').ISheetLoopBlockConfig[] | undefined;
     let conditionProperties: ISheetConditionPropertyRule[] | undefined;
     let drillLinks: import('../types/sheet-report').ISheetDrillLink[] | undefined;
     let customGroupBuckets:
       | Record<string, import('../types/sheet-report').ISheetCustomGroupBucket[]>
       | undefined;
+    let workingData: Record<string, unknown> = { ...(params.data ?? {}) };
+
     try {
-      const tplSvc = accessor.get(ISheetTemplateService);
+      tplSvc = accessor.get(ISheetTemplateService);
+      tplMeta = tplSvc.getTemplateMetadata(unitId);
+      const beforeEvt: import('../types/sheet-report').ISheetBeforeCompileEvent = {
+        unitId,
+        subUnitId,
+        snapshot: templateSnap,
+        data: workingData,
+        metadata: tplMeta,
+        cancel: false,
+      };
+      tplSvc.emitBeforeCompile(beforeEvt);
+      if (beforeEvt.cancel === true) {
+        return false;
+      }
+      if (beforeEvt.data && typeof beforeEvt.data === 'object') {
+        workingData = beforeEvt.data;
+      }
+      const hookFn = tplMeta.onBeforeCompile;
+      if (hookFn) {
+        const hookCtx = {
+          snapshot: templateSnap,
+          data: workingData,
+          metadata: tplMeta,
+          cancel: false,
+        };
+        const nextHookData = hookFn(hookCtx);
+        if (hookCtx.cancel === true) {
+          return false;
+        }
+        if (nextHookData && typeof nextHookData === 'object') {
+          workingData = nextHookData;
+        }
+      }
       loopBlocks = tplSvc.getLoopBlocks(unitId);
       conditionProperties = tplSvc.getConditionProperties(unitId);
       drillLinks = tplSvc.getDrillLinks(unitId);
       customGroupBuckets = tplSvc.getCustomGroupBuckets(unitId);
-      tplSvc.setActiveDataset(unitId, params.data);
+      tplSvc.setActiveDataset(unitId, workingData);
     } catch {
       // Optional service
     }
 
     const expansionRecords: ISheetRowExpansionRecord[] = [];
+    const colExpansionRecords: ISheetColExpansionRecord[] = [];
     const compiledSheet = compileWorksheetWithDataset(
       sheet.getConfig(),
-      params.data,
+      workingData,
       expansionRecords,
       {
         loopBlocks,
         conditionProperties,
         drillLinks,
         customGroupBuckets,
-        stylesMap: workbook.save().styles,
+        printConfig: tplMeta?.printConfig,
+        pageBreakAfterGroup: tplMeta?.printConfig?.pageBreakAfterGroup,
+        colExpansionRecordsOut: colExpansionRecords,
+        stylesMap: templateSnap.styles,
       }
     );
-    const ok = applyCompiledWorksheetAtomically(accessor, workbook, sheet.getSheetId(), compiledSheet);
+    const ok = applyCompiledWorksheetAtomically(accessor, workbook, subUnitId, compiledSheet);
 
-    if (ok && expansionRecords.length > 0) {
+    if (ok && tplSvc) {
       try {
-        const tplSvc = accessor.get(ISheetTemplateService);
-        const curCharts = tplSvc.getCharts(unitId);
-        if (curCharts.length > 0) {
-          tplSvc.setCharts(unitId, expandChartsWithRowRecords(curCharts, expansionRecords));
+        if (expansionRecords.length > 0 || colExpansionRecords.length > 0) {
+          const curCharts = tplSvc.getCharts(unitId);
+          if (curCharts.length > 0) {
+            const afterCols = expandChartsWithColRecords(curCharts, colExpansionRecords);
+            tplSvc.setCharts(unitId, expandChartsWithRowRecords(afterCols, expansionRecords));
+          }
         }
+        tplSvc.emitAfterCompile({
+          unitId,
+          subUnitId,
+          template: templateSnap,
+          compiled: workbook.save(),
+          data: workingData,
+          metadata: tplSvc.getTemplateMetadata(unitId),
+        });
       } catch {
         // Optional service
       }

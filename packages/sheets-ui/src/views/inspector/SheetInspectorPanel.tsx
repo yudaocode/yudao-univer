@@ -38,6 +38,7 @@ import {
   importSheetReportPackage,
   InsertChartSheetCommand,
   InsertSheetFillRowCommand,
+  type ISheetCellDatasetFilterCondition,
   type ISheetCellYudaoMeta,
   type ISheetDataAlertRule,
   type ISheetGoalSeekResult,
@@ -55,6 +56,7 @@ import {
   SHEET_CHART_TYPE_GROUPS,
   type SheetBarcodeFormat,
   type SheetCalcExcludeMode,
+  type SheetCellFilterOperator,
   type SheetChartTrendlineType,
   type SheetFillWidgetType,
   type SheetFloatingChartType,
@@ -77,12 +79,14 @@ import {
   validateSheetFillFormAsync,
 } from '@yudao/univer-sheets';
 import React, { useEffect, useState } from 'react';
+import { useSheetsUILocale } from '../../locale/use-sheets-ui-locale';
 import { OpenSheetModalOperation } from '../../operations/sheets-ui.operation';
 import { ISheetsUIFeatureService } from '../../services/sheets-ui-feature.service';
 
 type InspectorSubTab = 'bind' | 'visual' | 'analytics' | 'fill';
 
 export const SheetInspectorPanel: React.FC = () => {
+  const { t } = useSheetsUILocale();
   const instanceService = useDependency(IUniverInstanceService);
   const commandService = useDependency(ICommandService);
   const selectionService = useDependency(SheetsSelectionsService);
@@ -369,12 +373,18 @@ export const SheetInspectorPanel: React.FC = () => {
   };
 
   const availableSubTabs: Array<{ id: InspectorSubTab; label: string }> = [
-    { id: 'bind', label: '扩展' },
-    ...(features.visualTab ? [{ id: 'visual' as const, label: '视觉' }] : []),
-    ...(features.analyticsTab ? [{ id: 'analytics' as const, label: '透视' }] : []),
-    ...(features.fillTab ? [{ id: 'fill' as const, label: '填报' }] : []),
+    { id: 'bind', label: t('yudaoSheets.inspector.subTabBind') },
+    ...(features.visualTab
+      ? [{ id: 'visual' as const, label: t('yudaoSheets.inspector.subTabVisual') }]
+      : []),
+    ...(features.analyticsTab
+      ? [{ id: 'analytics' as const, label: t('yudaoSheets.inspector.subTabAnalytics') }]
+      : []),
+    ...(features.fillTab
+      ? [{ id: 'fill' as const, label: t('yudaoSheets.inspector.subTabFill') }]
+      : []),
   ];
-  const activeSubTab: InspectorSubTab = availableSubTabs.some((t) => t.id === subTab)
+  const activeSubTab: InspectorSubTab = availableSubTabs.some((tItem) => tItem.id === subTab)
     ? subTab
     : 'bind';
 
@@ -383,16 +393,25 @@ export const SheetInspectorPanel: React.FC = () => {
       {/* Active Cell Summary Card */}
       <div className="yudao-sheet-section" style={{ padding: '8px 10px' }}>
         <div className="yudao-sheet-section-title">
-          <span>当前单元格：{activeRef}</span>
+          <span>
+            {t('yudaoSheets.inspector.activeCellLabel')}
+            {activeRef}
+          </span>
           <span style={{ fontSize: 11, fontWeight: 400, color: '#7D8698' }}>{sheet.getName()}</span>
         </div>
         <div style={{ fontSize: 11.5, color: '#4E5565', lineHeight: 1.45, wordBreak: 'break-all' }}>
           <span>
-            值：<code style={{ color: '#31363F' }}>{activeCell?.v == null || activeCell?.v === '' ? '(空)' : String(activeCell.v)}</code>
+            {t('yudaoSheets.inspector.valueLabel')}
+            <code style={{ color: '#31363F' }}>
+              {activeCell?.v == null || activeCell?.v === ''
+                ? t('yudaoSheets.inspector.emptyValue')
+                : String(activeCell.v)}
+            </code>
           </span>
           {Boolean(activeCell?.f) && (
             <span style={{ marginLeft: 8 }}>
-              公式：<code style={{ color: '#2C53F1' }}>{String(activeCell?.f)}</code>
+              {t('yudaoSheets.inspector.formulaLabel')}
+              <code style={{ color: '#2C53F1' }}>{String(activeCell?.f)}</code>
             </span>
           )}
         </div>
@@ -409,11 +428,18 @@ export const SheetInspectorPanel: React.FC = () => {
               justifyContent: 'space-between',
             }}
           >
-            <span>计数: {nonEmptyCount}</span>
+            <span>
+              {t('yudaoSheets.inspector.countLabel')}: {nonEmptyCount}
+            </span>
             {numericCount > 0 && (
               <>
-                <span>求和: {Math.round(numericSum * 100) / 100}</span>
-                <span>均值: {Math.round((numericSum / numericCount) * 100) / 100}</span>
+                <span>
+                  {t('yudaoSheets.inspector.sumLabel')}: {Math.round(numericSum * 100) / 100}
+                </span>
+                <span>
+                  {t('yudaoSheets.inspector.avgLabel')}:{' '}
+                  {Math.round((numericSum / numericCount) * 100) / 100}
+                </span>
               </>
             )}
           </div>
@@ -444,7 +470,7 @@ export const SheetInspectorPanel: React.FC = () => {
       {features.datasetBinding && activeSubTab === 'bind' && (
         <div className="yudao-sheet-section">
           <div className="yudao-sheet-section-title">
-            <span>数据集与交叉扩展</span>
+            <span>{t('yudaoSheets.inspector.datasetSectionTitle')}</span>
             <span
               style={{
                 fontSize: 10.5,
@@ -536,6 +562,124 @@ export const SheetInspectorPanel: React.FC = () => {
                 }
               />
             </label>
+          </div>
+
+          {/* Per-Cell Dataset Filter Conditions Editor */}
+          <div
+            style={{
+              background: '#F9FAFB',
+              border: '1px solid #E3E5EA',
+              borderRadius: 6,
+              padding: '6px 8px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: 11, fontWeight: 600, color: '#31363F' }}>
+                {t('yudaoSheets.inspector.cellFilterTitle')}
+              </span>
+              <button
+                type="button"
+                className="yudao-sheet-btn"
+                style={{ padding: '2px 6px', fontSize: 10.5 }}
+                onClick={() => {
+                  const nextList: ISheetCellDatasetFilterCondition[] = [
+                    ...(cellMeta.cellFilterConditions ?? []),
+                    {
+                      id: `cf_${generateRandomId(5)}`,
+                      property: '',
+                      operator: '==',
+                      value: '',
+                      join: 'and',
+                    },
+                  ];
+                  patchCellMeta({ cellFilterConditions: nextList });
+                }}
+              >
+                {t('yudaoSheets.inspector.cellFilterAddBtn')}
+              </button>
+            </div>
+            {(cellMeta.cellFilterConditions ?? []).length === 0 ? (
+              <div style={{ fontSize: 10.5, color: '#7D8698' }}>
+                {t('yudaoSheets.inspector.cellFilterEmptyHint')}
+              </div>
+            ) : (
+              (cellMeta.cellFilterConditions ?? []).map((cond, idx) => (
+                <div
+                  key={cond.id ?? idx}
+                  style={{ display: 'grid', gridTemplateColumns: '44px 1fr 56px 1fr 20px', gap: 4, alignItems: 'center' }}
+                >
+                  <select
+                    style={{ fontSize: 10.5, padding: '2px 2px', height: 24 }}
+                    value={cond.join ?? 'and'}
+                    disabled={idx === 0}
+                    onChange={(e) => {
+                      const next = [...(cellMeta.cellFilterConditions ?? [])];
+                      next[idx] = { ...cond, join: e.target.value as 'and' | 'or' };
+                      patchCellMeta({ cellFilterConditions: next });
+                    }}
+                  >
+                    <option value="and">AND</option>
+                    <option value="or">OR</option>
+                  </select>
+                  <input
+                    type="text"
+                    placeholder={t('yudaoSheets.inspector.cellFilterFieldPlaceholder')}
+                    style={{ fontSize: 11, padding: '2px 5px', height: 24 }}
+                    value={cond.property}
+                    onChange={(e) => {
+                      const next = [...(cellMeta.cellFilterConditions ?? [])];
+                      next[idx] = { ...cond, property: e.target.value };
+                      patchCellMeta({ cellFilterConditions: next });
+                    }}
+                  />
+                  <select
+                    style={{ fontSize: 10.5, padding: '2px 2px', height: 24 }}
+                    value={cond.operator}
+                    onChange={(e) => {
+                      const next = [...(cellMeta.cellFilterConditions ?? [])];
+                      next[idx] = { ...cond, operator: e.target.value as SheetCellFilterOperator };
+                      patchCellMeta({ cellFilterConditions: next });
+                    }}
+                  >
+                    <option value="==">==</option>
+                    <option value="!=">!=</option>
+                    <option value=">">&gt;</option>
+                    <option value=">=">&gt;=</option>
+                    <option value="<">&lt;</option>
+                    <option value="<=">&lt;=</option>
+                    <option value="in">in</option>
+                    <option value="notIn">notIn</option>
+                    <option value="contains">contains</option>
+                    <option value="like">like</option>
+                  </select>
+                  <input
+                    type="text"
+                    placeholder={t('yudaoSheets.inspector.cellFilterValuePlaceholder')}
+                    style={{ fontSize: 11, padding: '2px 5px', height: 24 }}
+                    value={cond.value == null ? '' : String(cond.value)}
+                    onChange={(e) => {
+                      const next = [...(cellMeta.cellFilterConditions ?? [])];
+                      next[idx] = { ...cond, value: e.target.value };
+                      patchCellMeta({ cellFilterConditions: next });
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="yudao-sheet-btn"
+                    style={{ padding: 0, width: 20, height: 24, fontSize: 11 }}
+                    onClick={() => {
+                      const next = (cellMeta.cellFilterConditions ?? []).filter((_, i) => i !== idx);
+                      patchCellMeta({ cellFilterConditions: next.length > 0 ? next : undefined });
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))
+            )}
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
@@ -1134,7 +1278,7 @@ export const SheetInspectorPanel: React.FC = () => {
           </label>
 
           <label className="yudao-sheet-field-row">
-            <span>单元格内容渲染类型（二维码 / 一二维工业条码 / 大写金额）</span>
+            <span>{t('yudaoSheets.inspector.renderTypeLabel')}</span>
             <select
               value={cellMeta.renderType ?? 'text'}
               onChange={(e) =>
@@ -1146,30 +1290,150 @@ export const SheetInspectorPanel: React.FC = () => {
                 })
               }
             >
-              <option value="text">普通文本 / 数值</option>
-              <option value="qrcode">单元格内嵌二维码 (QRCode)</option>
-              <option value="barcode">单元格内嵌工业一维/二维条码 (Barcode)</option>
-              <option value="image">动态图片 URL</option>
-              <option value="cnMoney">人民币财务大写 (CNMONEY)</option>
+              <option value="text">{t('yudaoSheets.inspector.renderTypeText')}</option>
+              <option value="qrcode">{t('yudaoSheets.inspector.renderTypeQrcode')}</option>
+              <option value="barcode">{t('yudaoSheets.inspector.renderTypeBarcode')}</option>
+              <option value="image">{t('yudaoSheets.inspector.renderTypeImage')}</option>
+              <option value="progress">{t('yudaoSheets.inspector.renderTypeProgress')}</option>
+              <option value="rate">{t('yudaoSheets.inspector.renderTypeRate')}</option>
+              <option value="tag">{t('yudaoSheets.inspector.renderTypeTag')}</option>
+              <option value="cnMoney">{t('yudaoSheets.inspector.renderTypeCnMoney')}</option>
             </select>
           </label>
 
           {cellMeta.renderType === 'qrcode' && (
+            <>
+              <label className="yudao-sheet-field-row">
+                <span>QRCode 纠错等级 (ISO/IEC 18004)</span>
+                <select
+                  value={cellMeta.qrLogoDataUrl ? 'H' : (cellMeta.qrErrorLevel ?? 'M')}
+                  onChange={(e) =>
+                    patchCellMeta({
+                      qrErrorLevel: e.target.value as 'L' | 'M' | 'Q' | 'H',
+                    })
+                  }
+                >
+                  <option value="L">L (7% 纠错 · 最高容量)</option>
+                  <option value="M">M (15% 纠错 · 标准推荐)</option>
+                  <option value="Q">Q (25% 纠错 · 抗污损)</option>
+                  <option value="H">H (30% 纠错 · 工业级)</option>
+                </select>
+              </label>
+              <label className="yudao-sheet-field-row">
+                <span>{t('yudaoSheets.inspector.qrLogoUrlLabel')}</span>
+                <input
+                  type="text"
+                  placeholder="data:image/png;base64,... 或图片 URL"
+                  value={cellMeta.qrLogoDataUrl ?? ''}
+                  onChange={(e) =>
+                    patchCellMeta({
+                      qrLogoDataUrl: e.target.value.trim() || undefined,
+                      ...(e.target.value.trim() ? { qrErrorLevel: 'H' } : {}),
+                    })
+                  }
+                />
+              </label>
+              {Boolean(cellMeta.qrLogoDataUrl) && (
+                <label className="yudao-sheet-field-row">
+                  <span>{t('yudaoSheets.inspector.qrLogoRatioLabel')}</span>
+                  <input
+                    type="number"
+                    min={0.12}
+                    max={0.3}
+                    step={0.02}
+                    value={cellMeta.qrLogoSizeRatio ?? 0.22}
+                    onChange={(e) =>
+                      patchCellMeta({
+                        qrLogoSizeRatio: Math.max(
+                          0.12,
+                          Math.min(0.3, Number(e.target.value) || 0.22)
+                        ),
+                      })
+                    }
+                  />
+                </label>
+              )}
+            </>
+          )}
+
+          {cellMeta.renderType === 'progress' && (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                <label className="yudao-sheet-field-row">
+                  <span>{t('yudaoSheets.inspector.progressColorLabel')}</span>
+                  <input
+                    type="text"
+                    placeholder="#2C53F1"
+                    value={cellMeta.progressColor ?? '#2C53F1'}
+                    onChange={(e) =>
+                      patchCellMeta({ progressColor: e.target.value.trim() || undefined })
+                    }
+                  />
+                </label>
+                <label className="yudao-sheet-field-row">
+                  <span>{t('yudaoSheets.inspector.progressTrackColorLabel')}</span>
+                  <input
+                    type="text"
+                    placeholder="#EEEFF1"
+                    value={cellMeta.progressTrackColor ?? '#EEEFF1'}
+                    onChange={(e) =>
+                      patchCellMeta({ progressTrackColor: e.target.value.trim() || undefined })
+                    }
+                  />
+                </label>
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 11.5 }}>
+                <input
+                  type="checkbox"
+                  checked={cellMeta.progressShowText !== false}
+                  onChange={(e) => patchCellMeta({ progressShowText: e.target.checked })}
+                />
+                <span>{t('yudaoSheets.inspector.progressShowTextLabel')}</span>
+              </label>
+            </>
+          )}
+
+          {cellMeta.renderType === 'rate' && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+              <label className="yudao-sheet-field-row">
+                <span>{t('yudaoSheets.inspector.rateMaxLabel')}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={cellMeta.rateMax ?? 5}
+                  onChange={(e) =>
+                    patchCellMeta({
+                      rateMax: Math.max(1, Math.min(10, Math.round(Number(e.target.value) || 5))),
+                    })
+                  }
+                />
+              </label>
+              <label className="yudao-sheet-field-row">
+                <span>{t('yudaoSheets.inspector.rateColorLabel')}</span>
+                <input
+                  type="text"
+                  placeholder="#F59E0B"
+                  value={cellMeta.rateColor ?? '#F59E0B'}
+                  onChange={(e) =>
+                    patchCellMeta({ rateColor: e.target.value.trim() || undefined })
+                  }
+                />
+              </label>
+            </div>
+          )}
+
+          {cellMeta.renderType === 'tag' && (
             <label className="yudao-sheet-field-row">
-              <span>QRCode 纠错等级 (ISO/IEC 18004)</span>
-              <select
-                value={cellMeta.qrErrorLevel ?? 'M'}
+              <span>{t('yudaoSheets.inspector.tagColorLabel')}</span>
+              <input
+                type="text"
+                placeholder="#2C53F1"
+                value={cellMeta.tagColor ?? '#2C53F1'}
                 onChange={(e) =>
-                  patchCellMeta({
-                    qrErrorLevel: e.target.value as 'L' | 'M' | 'Q' | 'H',
-                  })
+                  patchCellMeta({ tagColor: e.target.value.trim() || undefined })
                 }
-              >
-                <option value="L">L (7% 纠错 · 最高容量)</option>
-                <option value="M">M (15% 纠错 · 标准推荐)</option>
-                <option value="Q">Q (25% 纠错 · 抗污损)</option>
-                <option value="H">H (30% 纠错 · 工业级)</option>
-              </select>
+              />
             </label>
           )}
 

@@ -1,7 +1,10 @@
 import { createIdentifier, Disposable, generateRandomId, type IWorkbookData, Tools } from '@univerjs/core';
-import { BehaviorSubject, type Observable } from 'rxjs';
+import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import type {
+  ISheetAfterCompileEvent,
   ISheetAiCopilotAdapter,
+  ISheetBeforeCompileEvent,
+  ISheetBeforePrintOpenEvent,
   ISheetConditionPropertyRule,
   ISheetCustomGroupBucket,
   ISheetDrillLink,
@@ -11,6 +14,8 @@ import type {
   ISheetOutlineGroup,
   ISheetPivotProvenance,
   ISheetPrintConfig,
+  ISheetPrintEvent,
+  ISheetPrintRenderConfig,
   ISheetProtectionConfig,
   ISheetQueryParamField,
   ISheetSlicerConfig,
@@ -28,14 +33,41 @@ export interface ISheetProtectionWarningEvent {
   timestamp: number;
 }
 
+export interface ISheetPrintDialogState {
+  unitId: string;
+  open: boolean;
+}
+
 export interface ISheetTemplateService {
   readonly metadataChange$: Observable<string>;
   readonly datasetMarkersEnabled$: Observable<boolean>;
   readonly protectionWarning$: Observable<ISheetProtectionWarningEvent | null>;
+  readonly beforeCompile$: Observable<ISheetBeforeCompileEvent>;
+  readonly afterCompile$: Observable<ISheetAfterCompileEvent>;
+  readonly beforePrintOpen$: Observable<ISheetBeforePrintOpenEvent>;
+  readonly printConfirmed$: Observable<ISheetPrintEvent>;
+  readonly printCanceled$: Observable<ISheetPrintEvent>;
+  readonly printDialogState$: Observable<ISheetPrintDialogState | null>;
 
   getTemplateMetadata(unitId: string): ISheetTemplateMetadata;
   setTemplateMetadata(unitId: string, metadata: ISheetTemplateMetadata): void;
   patchPrintConfig(unitId: string, patch: Partial<ISheetPrintConfig>): void;
+  getPrintRenderConfig(unitId: string): ISheetPrintRenderConfig;
+  updatePrintRenderConfig(
+    unitId: string,
+    patch: Partial<ISheetPrintRenderConfig>
+  ): ISheetPrintRenderConfig;
+
+  openPrintDialog(unitId: string, configPatch?: Partial<ISheetPrintConfig>): boolean;
+  closePrintDialog(unitId: string, emitCanceled?: boolean): void;
+  confirmPrint(unitId: string, configPatch?: Partial<ISheetPrintConfig>): void;
+  isPrintDialogOpen(unitId: string): boolean;
+
+  emitBeforeCompile(event: ISheetBeforeCompileEvent): ISheetBeforeCompileEvent;
+  emitAfterCompile(event: ISheetAfterCompileEvent): void;
+  emitBeforePrintOpen(event: ISheetBeforePrintOpenEvent): ISheetBeforePrintOpenEvent;
+  emitPrintConfirmed(event: ISheetPrintEvent): void;
+  emitPrintCanceled(event: ISheetPrintEvent): void;
 
   getSheetProtection(unitId: string): ISheetProtectionConfig | undefined;
   setSheetProtection(unitId: string, config: ISheetProtectionConfig | undefined): void;
@@ -61,11 +93,13 @@ export interface ISheetTemplateService {
   removeLoopBlock(unitId: string, blockId: string): void;
 
   getSlicers(unitId: string, sheetId?: string): ISheetSlicerConfig[];
+  getSlicerById(unitId: string, slicerId: string): ISheetSlicerConfig | undefined;
   setSlicers(unitId: string, slicers: ISheetSlicerConfig[]): void;
   addOrUpdateSlicer(unitId: string, slicer: ISheetSlicerConfig): void;
   removeSlicer(unitId: string, slicerId: string): void;
 
   getTimelines(unitId: string, sheetId?: string): ISheetTimelineConfig[];
+  getTimelineById(unitId: string, timelineId: string): ISheetTimelineConfig | undefined;
   setTimelines(unitId: string, timelines: ISheetTimelineConfig[]): void;
   addOrUpdateTimeline(unitId: string, timeline: ISheetTimelineConfig): void;
   removeTimeline(unitId: string, timelineId: string): void;
@@ -126,15 +160,29 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
   private readonly _metadataChange$ = new BehaviorSubject<string>('');
   private readonly _datasetMarkersEnabled$ = new BehaviorSubject<boolean>(false);
   private readonly _protectionWarning$ = new BehaviorSubject<ISheetProtectionWarningEvent | null>(null);
+  private readonly _beforeCompile$ = new Subject<ISheetBeforeCompileEvent>();
+  private readonly _afterCompile$ = new Subject<ISheetAfterCompileEvent>();
+  private readonly _beforePrintOpen$ = new Subject<ISheetBeforePrintOpenEvent>();
+  private readonly _printConfirmed$ = new Subject<ISheetPrintEvent>();
+  private readonly _printCanceled$ = new Subject<ISheetPrintEvent>();
+  private readonly _printDialogState$ = new BehaviorSubject<ISheetPrintDialogState | null>(null);
   private readonly _metadataByUnit = new Map<string, ISheetTemplateMetadata>();
   private readonly _versionsByUnit = new Map<string, ISheetVersionSnapshot[]>();
   private readonly _datasetByUnit = new Map<string, Record<string, unknown>>();
+  private readonly _printRenderConfigByUnit = new Map<string, ISheetPrintRenderConfig>();
+  private readonly _printDialogOpenByUnit = new Map<string, boolean>();
   private _snapshotContract: SheetSnapshotContract = 'default';
   private _aiCopilotAdapter?: ISheetAiCopilotAdapter;
 
   readonly metadataChange$ = this._metadataChange$.asObservable();
   readonly datasetMarkersEnabled$ = this._datasetMarkersEnabled$.asObservable();
   readonly protectionWarning$ = this._protectionWarning$.asObservable();
+  readonly beforeCompile$ = this._beforeCompile$.asObservable();
+  readonly afterCompile$ = this._afterCompile$.asObservable();
+  readonly beforePrintOpen$ = this._beforePrintOpen$.asObservable();
+  readonly printConfirmed$ = this._printConfirmed$.asObservable();
+  readonly printCanceled$ = this._printCanceled$.asObservable();
+  readonly printDialogState$ = this._printDialogState$.asObservable();
 
   constructor() {
     super();
@@ -143,6 +191,12 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
         this._metadataChange$.complete();
         this._datasetMarkersEnabled$.complete();
         this._protectionWarning$.complete();
+        this._beforeCompile$.complete();
+        this._afterCompile$.complete();
+        this._beforePrintOpen$.complete();
+        this._printConfirmed$.complete();
+        this._printCanceled$.complete();
+        this._printDialogState$.complete();
       },
     });
   }
@@ -165,6 +219,141 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
         ...patch,
       },
     });
+  }
+
+  getPrintRenderConfig(unitId: string): ISheetPrintRenderConfig {
+    const stored = this._printRenderConfigByUnit.get(unitId) ?? {};
+    const pCfg = this.getTemplateMetadata(unitId).printConfig ?? {};
+    return {
+      ...(pCfg.showGridlines !== undefined ? { showGridlines: pCfg.showGridlines } : {}),
+      ...(pCfg.showPageBreakLines !== undefined
+        ? { showPageBreakLines: pCfg.showPageBreakLines }
+        : {}),
+      ...(pCfg.watermarkText !== undefined ? { watermarkText: pCfg.watermarkText } : {}),
+      ...(pCfg.watermarkImageUrl !== undefined
+        ? { watermarkImageUrl: pCfg.watermarkImageUrl }
+        : {}),
+      ...(pCfg.headerLeft !== undefined ? { headerLeft: pCfg.headerLeft } : {}),
+      ...(pCfg.headerCenter !== undefined ? { headerCenter: pCfg.headerCenter } : {}),
+      ...(pCfg.headerRight !== undefined ? { headerRight: pCfg.headerRight } : {}),
+      ...(pCfg.footerLeft !== undefined ? { footerLeft: pCfg.footerLeft } : {}),
+      ...(pCfg.footerCenter !== undefined ? { footerCenter: pCfg.footerCenter } : {}),
+      ...(pCfg.footerRight !== undefined ? { footerRight: pCfg.footerRight } : {}),
+      ...(pCfg.excludeBackgroundOnPrint !== undefined
+        ? { excludeBackgroundOnPrint: pCfg.excludeBackgroundOnPrint }
+        : {}),
+      ...stored,
+    };
+  }
+
+  updatePrintRenderConfig(
+    unitId: string,
+    patch: Partial<ISheetPrintRenderConfig>
+  ): ISheetPrintRenderConfig {
+    const nextRenderCfg: ISheetPrintRenderConfig = {
+      ...this.getPrintRenderConfig(unitId),
+      ...patch,
+    };
+    this._printRenderConfigByUnit.set(unitId, nextRenderCfg);
+
+    const syncPrintPatch: Partial<ISheetPrintConfig> = {};
+    if (patch.showGridlines !== undefined) syncPrintPatch.showGridlines = patch.showGridlines;
+    if (patch.showPageBreakLines !== undefined) {
+      syncPrintPatch.showPageBreakLines = patch.showPageBreakLines;
+    }
+    if (patch.watermarkText !== undefined) syncPrintPatch.watermarkText = patch.watermarkText;
+    if (patch.watermarkImageUrl !== undefined) {
+      syncPrintPatch.watermarkImageUrl = patch.watermarkImageUrl;
+    }
+    if (patch.headerLeft !== undefined) syncPrintPatch.headerLeft = patch.headerLeft;
+    if (patch.headerCenter !== undefined) syncPrintPatch.headerCenter = patch.headerCenter;
+    if (patch.headerRight !== undefined) syncPrintPatch.headerRight = patch.headerRight;
+    if (patch.footerLeft !== undefined) syncPrintPatch.footerLeft = patch.footerLeft;
+    if (patch.footerCenter !== undefined) syncPrintPatch.footerCenter = patch.footerCenter;
+    if (patch.footerRight !== undefined) syncPrintPatch.footerRight = patch.footerRight;
+    if (patch.excludeBackgroundOnPrint !== undefined) {
+      syncPrintPatch.excludeBackgroundOnPrint = patch.excludeBackgroundOnPrint;
+    }
+    if (Object.keys(syncPrintPatch).length > 0) {
+      this.patchPrintConfig(unitId, syncPrintPatch);
+    } else {
+      this._metadataChange$.next(`${unitId}:printRender:${Date.now()}`);
+    }
+    return nextRenderCfg;
+  }
+
+  openPrintDialog(unitId: string, configPatch?: Partial<ISheetPrintConfig>): boolean {
+    if (configPatch && Object.keys(configPatch).length > 0) {
+      this.patchPrintConfig(unitId, configPatch);
+    }
+    const event: ISheetBeforePrintOpenEvent = {
+      unitId,
+      printConfig: { ...(this.getTemplateMetadata(unitId).printConfig ?? {}) },
+      cancel: false,
+    };
+    this.emitBeforePrintOpen(event);
+    if (event.cancel === true) {
+      return false;
+    }
+    this._printDialogOpenByUnit.set(unitId, true);
+    this._printDialogState$.next({ unitId, open: true });
+    return true;
+  }
+
+  closePrintDialog(unitId: string, emitCanceled = true): void {
+    const wasOpen = this._printDialogOpenByUnit.get(unitId) === true;
+    this._printDialogOpenByUnit.set(unitId, false);
+    this._printDialogState$.next({ unitId, open: false });
+    if (emitCanceled) {
+      this.emitPrintCanceled({
+        unitId,
+        printConfig: { ...(this.getTemplateMetadata(unitId).printConfig ?? {}) },
+        renderConfig: this.getPrintRenderConfig(unitId),
+        timestamp: Date.now(),
+      });
+    } else if (wasOpen) {
+      this._metadataChange$.next(`${unitId}:printClose:${Date.now()}`);
+    }
+  }
+
+  confirmPrint(unitId: string, configPatch?: Partial<ISheetPrintConfig>): void {
+    if (configPatch && Object.keys(configPatch).length > 0) {
+      this.patchPrintConfig(unitId, configPatch);
+    }
+    this._printDialogOpenByUnit.set(unitId, false);
+    this._printDialogState$.next({ unitId, open: false });
+    this.emitPrintConfirmed({
+      unitId,
+      printConfig: { ...(this.getTemplateMetadata(unitId).printConfig ?? {}) },
+      renderConfig: this.getPrintRenderConfig(unitId),
+      timestamp: Date.now(),
+    });
+  }
+
+  isPrintDialogOpen(unitId: string): boolean {
+    return this._printDialogOpenByUnit.get(unitId) === true;
+  }
+
+  emitBeforeCompile(event: ISheetBeforeCompileEvent): ISheetBeforeCompileEvent {
+    this._beforeCompile$.next(event);
+    return event;
+  }
+
+  emitAfterCompile(event: ISheetAfterCompileEvent): void {
+    this._afterCompile$.next(event);
+  }
+
+  emitBeforePrintOpen(event: ISheetBeforePrintOpenEvent): ISheetBeforePrintOpenEvent {
+    this._beforePrintOpen$.next(event);
+    return event;
+  }
+
+  emitPrintConfirmed(event: ISheetPrintEvent): void {
+    this._printConfirmed$.next(event);
+  }
+
+  emitPrintCanceled(event: ISheetPrintEvent): void {
+    this._printCanceled$.next(event);
   }
 
   getSheetProtection(unitId: string): ISheetProtectionConfig | undefined {
@@ -304,6 +493,10 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
     return sheetId ? all.filter((s) => s.sheetId === sheetId) : all;
   }
 
+  getSlicerById(unitId: string, slicerId: string): ISheetSlicerConfig | undefined {
+    return (this.getTemplateMetadata(unitId).slicers ?? []).find((s) => s.id === slicerId);
+  }
+
   setSlicers(unitId: string, slicers: ISheetSlicerConfig[]): void {
     const prev = this.getTemplateMetadata(unitId);
     this.setTemplateMetadata(unitId, { ...prev, slicers });
@@ -327,6 +520,10 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
   getTimelines(unitId: string, sheetId?: string): ISheetTimelineConfig[] {
     const all = this.getTemplateMetadata(unitId).timelines ?? [];
     return sheetId ? all.filter((t) => t.sheetId === sheetId) : all;
+  }
+
+  getTimelineById(unitId: string, timelineId: string): ISheetTimelineConfig | undefined {
+    return (this.getTemplateMetadata(unitId).timelines ?? []).find((t) => t.id === timelineId);
   }
 
   setTimelines(unitId: string, timelines: ISheetTimelineConfig[]): void {

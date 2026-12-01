@@ -51,6 +51,7 @@ import {
   GroupSheetOutlineCommand,
   type IConditionalFormatEvalResult,
   type IFilterViewEvalResult,
+  type IHtmlWorkbookBindingHandle,
   type IImportExcelToFillOptions,
   type IImportExcelToFillResult,
   importExcelIntoFillWorkbook,
@@ -59,7 +60,10 @@ import {
   importXmlReportTemplateToWorkbook,
   InsertChartSheetCommand,
   InsertSheetFillRowCommand,
+  type ISheetAfterCompileEvent,
   type ISheetAuditingCellNode,
+  type ISheetBeforeCompileEvent,
+  type ISheetBeforePrintOpenEvent,
   type ISheetBoundCellInfo,
   type ISheetCellNote,
   type ISheetCellYudaoMeta,
@@ -68,9 +72,11 @@ import {
   type ISheetCustomGroupBucket,
   type ISheetDefinedName,
   type ISheetDictOption,
+  type ISheetDrillDownEvent,
   type ISheetDrillLink,
   type ISheetFillChangeset,
   type ISheetFillSubmitPayload,
+  type ISheetFillSubmittedEvent,
   type ISheetFillValidationResult,
   type ISheetFilterView,
   type ISheetFloatingChart,
@@ -87,6 +93,8 @@ import {
   type ISheetPaginationResult,
   type ISheetPivotConfig,
   type ISheetPrintConfig,
+  type ISheetPrintEvent,
+  type ISheetPrintRenderConfig,
   type ISheetProtectionConfig,
   type ISheetQueryParamField,
   type ISheetReportPackage,
@@ -270,6 +278,10 @@ export class FEnterpriseWorkbook {
     return this._injector.get(ISheetTemplateService).getSlicers(this.getId(), sheetId);
   }
 
+  getSlicerById(slicerId: string): ISheetSlicerConfig | undefined {
+    return this._injector.get(ISheetTemplateService).getSlicerById(this.getId(), slicerId);
+  }
+
   applySlicerSelection(slicerId: string, selectedValues?: string[]): boolean {
     return this._commandService.syncExecuteCommand(ApplySheetSlicerSelectionCommand.id, {
       unitId: this.getId(),
@@ -294,6 +306,10 @@ export class FEnterpriseWorkbook {
 
   getTimelines(sheetId?: string): ISheetTimelineConfig[] {
     return this._injector.get(ISheetTemplateService).getTimelines(this.getId(), sheetId);
+  }
+
+  getTimelineById(timelineId: string): ISheetTimelineConfig | undefined {
+    return this._injector.get(ISheetTemplateService).getTimelineById(this.getId(), timelineId);
   }
 
   applyTimelineFilter(timelineId: string, startDate?: string, endDate?: string): boolean {
@@ -436,8 +452,113 @@ export class FEnterpriseWorkbook {
     return compareWorkbooks(this.save(), otherSnap);
   }
 
-  bindToHtml(root: HTMLElement): IDisposable {
+  bindToHtml(root: HTMLElement): IHtmlWorkbookBindingHandle {
     return bindWorkbookToHtml(this, root);
+  }
+
+  openPrintDialog(configPatch?: Partial<ISheetPrintConfig>): boolean {
+    return this._injector.get(ISheetTemplateService).openPrintDialog(this.getId(), configPatch);
+  }
+
+  closePrintDialog(): void {
+    this._injector.get(ISheetTemplateService).closePrintDialog(this.getId(), true);
+  }
+
+  updatePrintConfig(patch: Partial<ISheetPrintConfig>): Partial<ISheetPrintConfig> {
+    const tplSvc = this._injector.get(ISheetTemplateService);
+    tplSvc.patchPrintConfig(this.getId(), patch);
+    return tplSvc.getTemplateMetadata(this.getId()).printConfig ?? {};
+  }
+
+  updatePrintRenderConfig(patch: Partial<ISheetPrintRenderConfig>): ISheetPrintRenderConfig {
+    return this._injector
+      .get(ISheetTemplateService)
+      .updatePrintRenderConfig(this.getId(), patch);
+  }
+
+  async print(
+    configPatch?: Partial<ISheetPrintConfig>,
+    data?: Record<string, unknown>
+  ): Promise<string> {
+    const tplSvc = this._injector.get(ISheetTemplateService);
+    const ioSvc = this._injector.get(ISheetIoService);
+    if (!tplSvc.isPrintDialogOpen(this.getId())) {
+      const allowed = tplSvc.openPrintDialog(this.getId(), configPatch);
+      if (!allowed) {
+        return '';
+      }
+    } else if (configPatch && Object.keys(configPatch).length > 0) {
+      tplSvc.patchPrintConfig(this.getId(), configPatch);
+    }
+    const effectivePrintCfg = tplSvc.getTemplateMetadata(this.getId()).printConfig;
+    const effectiveData = data ?? tplSvc.getActiveDataset(this.getId());
+    const html = await this.exportPrintHtml(effectiveData, effectivePrintCfg);
+    tplSvc.confirmPrint(this.getId());
+    ioSvc.notifyAfterPrint(this.getId());
+    return html;
+  }
+
+  onBeforeSheetCompile(callback: (event: ISheetBeforeCompileEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetTemplateService).beforeCompile$.subscribe((evt) => {
+      if (!evt.unitId || evt.unitId === this.getId()) {
+        callback(evt);
+      }
+    });
+    return { dispose: () => sub.unsubscribe() };
+  }
+
+  onAfterSheetCompile(callback: (event: ISheetAfterCompileEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetTemplateService).afterCompile$.subscribe((evt) => {
+      if (!evt.unitId || evt.unitId === this.getId()) {
+        callback(evt);
+      }
+    });
+    return { dispose: () => sub.unsubscribe() };
+  }
+
+  onSheetDrillDown(callback: (event: ISheetDrillDownEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetIoService).drillDown$.subscribe((evt) => {
+      if (!evt.unitId || evt.unitId === this.getId()) {
+        callback(evt);
+      }
+    });
+    return { dispose: () => sub.unsubscribe() };
+  }
+
+  onSheetFillSubmitted(callback: (event: ISheetFillSubmittedEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetIoService).fillSubmitted$.subscribe((evt) => {
+      if (!evt.unitId || evt.unitId === this.getId()) {
+        callback(evt);
+      }
+    });
+    return { dispose: () => sub.unsubscribe() };
+  }
+
+  onBeforeSheetPrintOpen(callback: (event: ISheetBeforePrintOpenEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetTemplateService).beforePrintOpen$.subscribe((evt) => {
+      if (!evt.unitId || evt.unitId === this.getId()) {
+        callback(evt);
+      }
+    });
+    return { dispose: () => sub.unsubscribe() };
+  }
+
+  onSheetPrintConfirmed(callback: (event: ISheetPrintEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetTemplateService).printConfirmed$.subscribe((evt) => {
+      if (!evt.unitId || evt.unitId === this.getId()) {
+        callback(evt);
+      }
+    });
+    return { dispose: () => sub.unsubscribe() };
+  }
+
+  onSheetPrintCanceled(callback: (event: ISheetPrintEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetTemplateService).printCanceled$.subscribe((evt) => {
+      if (!evt.unitId || evt.unitId === this.getId()) {
+        callback(evt);
+      }
+    });
+    return { dispose: () => sub.unsubscribe() };
   }
 
   toggleGroupCollapse(collapsed: boolean, subUnitId?: string): boolean {
@@ -624,7 +745,10 @@ export class FEnterpriseWorkbook {
       };
     }
     const payload = this.getFillFormValues();
-    const submitted = await ioSvc.submitFillData(payload);
+    const submitted = await ioSvc.submitFillData(payload, {
+      unitId: this.getId(),
+      changeset,
+    });
     return { valid: true, submitted, result: validation };
   }
 

@@ -19,7 +19,10 @@ import {
   ToggleSheetInspectorOperation,
   UpdateSheetsUIFeaturesOperation,
 } from '../operations/sheets-ui.operation';
-import type { IUniverSheetsUIFeatures } from '../services/sheets-ui-feature.service';
+import {
+  ISheetsUIFeatureService,
+  type IUniverSheetsUIFeatures,
+} from '../services/sheets-ui-feature.service';
 import { SheetInspectorPanel } from '../views/inspector/SheetInspectorPanel';
 import { SheetLeftSidebar } from '../views/left-sidebar/SheetLeftSidebar';
 import { SheetPreviewAndIoModal } from '../views/modal/SheetPreviewAndIoModal';
@@ -54,6 +57,19 @@ export class SheetsExtUIController extends Disposable {
     this._initOperations();
     this._initMenus();
     this._initWorkbenchParts();
+
+    if (this._templateService.printDialogState$) {
+      const printSub = this._templateService.printDialogState$.subscribe((state) => {
+        if (!state) return;
+        const featureService = this._injector.get(ISheetsUIFeatureService);
+        if (state.open) {
+          featureService.openModal('print');
+        } else if (featureService.isModalOpen() && featureService.getModalTab() === 'print') {
+          featureService.closeModal();
+        }
+      });
+      this.disposeWithMe({ dispose: () => printSub.unsubscribe() });
+    }
 
     if (
       this._config.defaultOpenInspector &&

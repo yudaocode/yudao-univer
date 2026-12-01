@@ -1,5 +1,6 @@
 import {
   type ICreateUnitOptions,
+  type IDisposable,
   type IWorkbookData,
   UniverInstanceType,
   type Workbook,
@@ -8,10 +9,16 @@ import { FUniver } from '@univerjs/core/facade';
 import {
   type IImportExcelToFillOptions,
   type IImportExcelToFillResult,
+  type ISheetAfterCompileEvent,
   type ISheetAiCopilotAdapter,
+  type ISheetBeforeCompileEvent,
+  type ISheetBeforePrintOpenEvent,
+  type ISheetDrillDownEvent,
   type ISheetFillChangeset,
+  type ISheetFillSubmittedEvent,
   type ISheetIoAdapter,
   ISheetIoService,
+  type ISheetPrintEvent,
   type ISheetProtectionConfig,
   type ISheetReportPackage,
   type ISheetTemplateMetadata,
@@ -46,6 +53,13 @@ export interface IFUniverSheetsExtMixin {
   importReportPackage(json: string | Record<string, unknown>): ISheetReportPackage | null;
   exportXmlReportTemplate(): string | null;
   importXmlReportTemplate(xml: string, defaultName?: string): IXmlReportImportResult | null;
+  onBeforeSheetCompile(callback: (event: ISheetBeforeCompileEvent) => void): IDisposable;
+  onAfterSheetCompile(callback: (event: ISheetAfterCompileEvent) => void): IDisposable;
+  onSheetDrillDown(callback: (event: ISheetDrillDownEvent) => void): IDisposable;
+  onSheetFillSubmitted(callback: (event: ISheetFillSubmittedEvent) => void): IDisposable;
+  onBeforeSheetPrintOpen(callback: (event: ISheetBeforePrintOpenEvent) => void): IDisposable;
+  onSheetPrintConfirmed(callback: (event: ISheetPrintEvent) => void): IDisposable;
+  onSheetPrintCanceled(callback: (event: ISheetPrintEvent) => void): IDisposable;
 }
 
 export class FUniverSheetsExtMixin extends FUniver implements IFUniverSheetsExtMixin {
@@ -145,6 +159,41 @@ export class FUniverSheetsExtMixin extends FUniver implements IFUniverSheetsExtM
 
   override importXmlReportTemplate(xml: string, defaultName?: string): IXmlReportImportResult | null {
     return this.getActiveEnterpriseWorkbook()?.importXmlReportTemplate(xml, defaultName) ?? null;
+  }
+
+  override onBeforeSheetCompile(callback: (event: ISheetBeforeCompileEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetTemplateService).beforeCompile$.subscribe(callback);
+    return { dispose: () => sub.unsubscribe() };
+  }
+
+  override onAfterSheetCompile(callback: (event: ISheetAfterCompileEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetTemplateService).afterCompile$.subscribe(callback);
+    return { dispose: () => sub.unsubscribe() };
+  }
+
+  override onSheetDrillDown(callback: (event: ISheetDrillDownEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetIoService).drillDown$.subscribe(callback);
+    return { dispose: () => sub.unsubscribe() };
+  }
+
+  override onSheetFillSubmitted(callback: (event: ISheetFillSubmittedEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetIoService).fillSubmitted$.subscribe(callback);
+    return { dispose: () => sub.unsubscribe() };
+  }
+
+  override onBeforeSheetPrintOpen(callback: (event: ISheetBeforePrintOpenEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetTemplateService).beforePrintOpen$.subscribe(callback);
+    return { dispose: () => sub.unsubscribe() };
+  }
+
+  override onSheetPrintConfirmed(callback: (event: ISheetPrintEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetTemplateService).printConfirmed$.subscribe(callback);
+    return { dispose: () => sub.unsubscribe() };
+  }
+
+  override onSheetPrintCanceled(callback: (event: ISheetPrintEvent) => void): IDisposable {
+    const sub = this._injector.get(ISheetTemplateService).printCanceled$.subscribe(callback);
+    return { dispose: () => sub.unsubscribe() };
   }
 }
 

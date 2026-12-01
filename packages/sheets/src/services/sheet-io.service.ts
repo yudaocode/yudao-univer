@@ -8,7 +8,7 @@ import {
   LocaleType,
   type Nullable,
 } from '@univerjs/core';
-import { BehaviorSubject, type Observable } from 'rxjs';
+import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import { exportWorkbookToPdfBytes } from '../exporter/sheet-pdf-exporter';
 import {
   exportWorkbookToLegacyXlsBytes,
@@ -31,6 +31,7 @@ import type {
   ISheetDrillDownEvent,
   ISheetFillChangeset,
   ISheetFillSubmitPayload,
+  ISheetFillSubmittedEvent,
   ISheetFloatingChart,
   ISheetImageResolvedPayload,
   ISheetImageResolver,
@@ -148,6 +149,8 @@ export interface ISheetIoAdapter extends ISheetImageResolver, ISheetLifecycleHoo
 
 export interface ISheetIoService {
   readonly adapter$: Observable<ISheetIoAdapter>;
+  readonly drillDown$: Observable<ISheetDrillDownEvent>;
+  readonly fillSubmitted$: Observable<ISheetFillSubmittedEvent>;
   getAdapter(): ISheetIoAdapter;
   setAdapter(adapter: ISheetIoAdapter): void;
   getIoCapabilities(): ISheetIoCapabilities;
@@ -168,7 +171,11 @@ export interface ISheetIoService {
   }): Promise<Uint8Array>;
   saveToHost(context: ISheetSaveContext): Promise<boolean>;
   triggerDrillDown(event: ISheetDrillDownEvent): void;
-  submitFillData(payload: ISheetFillSubmitPayload): Promise<boolean>;
+  submitFillData(
+    payload: ISheetFillSubmitPayload,
+    context?: { unitId?: string; changeset?: ISheetFillChangeset }
+  ): Promise<boolean>;
+  emitFillSubmitted(event: ISheetFillSubmittedEvent): void;
   checkCellUnique(params: {
     unitId: string;
     sheetId: string;
@@ -191,11 +198,21 @@ async function normalizeToUint8Array(raw: Uint8Array | ArrayBuffer | Blob): Prom
 
 export class SheetIoService extends Disposable implements ISheetIoService {
   private readonly _adapter$ = new BehaviorSubject<ISheetIoAdapter>({ name: 'frontend-default' });
+  private readonly _drillDown$ = new Subject<ISheetDrillDownEvent>();
+  private readonly _fillSubmitted$ = new Subject<ISheetFillSubmittedEvent>();
   readonly adapter$ = this._adapter$.asObservable();
+  readonly drillDown$ = this._drillDown$.asObservable();
+  readonly fillSubmitted$ = this._fillSubmitted$.asObservable();
 
   constructor() {
     super();
-    this.disposeWithMe({ dispose: () => this._adapter$.complete() });
+    this.disposeWithMe({
+      dispose: () => {
+        this._adapter$.complete();
+        this._drillDown$.complete();
+        this._fillSubmitted$.complete();
+      },
+    });
   }
 
   getAdapter(): ISheetIoAdapter {
@@ -254,6 +271,9 @@ export class SheetIoService extends Disposable implements ISheetIoService {
           if (meta?.renderType === 'image' && cell?.v != null) {
             const src = String(cell.v).trim();
             if (src) urls.add(src);
+          }
+          if (meta?.renderType === 'qrcode' && meta.qrLogoDataUrl?.trim()) {
+            urls.add(meta.qrLogoDataUrl.trim());
           }
         }
       }
@@ -404,6 +424,7 @@ export class SheetIoService extends Disposable implements ISheetIoService {
       const compiledSnap = params.data
         ? compileWorkbookWithDataset(params.snapshot, params.data, {
             metadata: params.metadata,
+            printConfig: params.printConfig,
             onBeforeCompile: adapter.onBeforeCompile,
             onAfterCompile: adapter.onAfterCompile,
             formatCellDisplay: adapter.formatCellDisplay,
@@ -414,6 +435,7 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         const resolvedImages = await this._collectResolvedImages(compiledSnap, params.printConfig);
         return exportXlsxBytes(compiledSnap, undefined, {
           resolvedImages,
+          printConfig: params.printConfig,
           maxRowsPerSheet: params.printConfig?.maxRowsPerSheet ?? undefined,
         });
       }
@@ -495,6 +517,7 @@ export class SheetIoService extends Disposable implements ISheetIoService {
   }
 
   triggerDrillDown(event: ISheetDrillDownEvent): void {
+    this._drillDown$.next(event);
     const adapter = this._adapter$.getValue();
     if (adapter.onDrillDown) {
       adapter.onDrillDown(event);
@@ -506,11 +529,28 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     }
   }
 
-  async submitFillData(payload: ISheetFillSubmitPayload): Promise<boolean> {
+  emitFillSubmitted(event: ISheetFillSubmittedEvent): void {
+    this._fillSubmitted$.next(event);
+  }
+
+  async submitFillData(
+    payload: ISheetFillSubmitPayload,
+    context?: { unitId?: string; changeset?: ISheetFillChangeset }
+  ): Promise<boolean> {
     const adapter = this._adapter$.getValue();
-    if (!adapter.onSubmitFill) return false;
-    await adapter.onSubmitFill(payload);
-    return true;
+    const hasHook = Boolean(adapter.onSubmitFill);
+    if (adapter.onSubmitFill) {
+      await adapter.onSubmitFill(payload);
+    }
+    this._fillSubmitted$.next({
+      unitId: context?.unitId ?? '',
+      payload,
+      changeset: context?.changeset,
+      submittedToHost: hasHook,
+      submitted: hasHook,
+      timestamp: Date.now(),
+    });
+    return hasHook;
   }
 
   async checkCellUnique(params: {

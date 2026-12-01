@@ -1,8 +1,18 @@
-import { DependentOn, Inject, Injector, Plugin, UniverInstanceType } from '@univerjs/core';
+import {
+  DependentOn,
+  Inject,
+  Injector,
+  LocaleService,
+  LocaleType,
+  Plugin,
+  UniverInstanceType,
+} from '@univerjs/core';
 import { UniverSheetsPlugin } from '@univerjs/sheets';
 import { UniverSheetsUIPlugin } from '@univerjs/sheets-ui';
 import { UniverSheetsExtPlugin } from '@yudao/univer-sheets';
 import { type IUniverSheetsExtUIConfig, SheetsExtUIController } from './controllers/sheets-ui.controller';
+import enUS from './locale/en-US';
+import zhCN from './locale/zh-CN';
 import {
   ISheetsUIFeatureService,
   type IUniverSheetsUIFeatures,
@@ -26,6 +36,14 @@ export class UniverSheetsExtUIPlugin extends Plugin {
   }
 
   override onStarting(): void {
+    try {
+      this._injector.get(LocaleService).load({
+        [LocaleType.ZH_CN]: zhCN,
+        [LocaleType.EN_US]: enUS,
+      });
+    } catch {
+      // LocaleService may not be registered in minimal headless tests
+    }
     this._injector.add([
       ISheetsUIFeatureService,
       {

@@ -305,7 +305,7 @@ describe('@yudao/univer-sheets v1.6.202 enterprise enhancements', () => {
     // 2b. Multi-level `leftParentCell` (`Region -> Province -> Store -> Detail`) + `topParentCell` cross-tab
     const nestedSnap: IWorkbookData = {
       id: 'wb-nested',
-      name: 'FineReport Nested',
+      name: 'Multi-Level Nested',
       appVersion: '1.6.202',
       locale: LocaleType.ZH_CN,
       styles: {},

@@ -1,4 +1,7 @@
 export { type IUniverSheetsExtUIConfig, SheetsExtUIController } from './controllers/sheets-ui.controller';
+export { enUS } from './locale/en-US';
+export { useSheetsUILocale } from './locale/use-sheets-ui-locale';
+export { type ISheetsUILocale, zhCN } from './locale/zh-CN';
 export {
   FillSheetSampleDatasetOperation,
   ImportSheetFileOperation,
