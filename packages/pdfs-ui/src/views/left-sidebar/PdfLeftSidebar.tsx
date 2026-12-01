@@ -7,10 +7,12 @@ import {
   IPdfIoService,
   IPdfSelectionService,
   PdfElementType,
+  type PdfPageRotation,
   type PdfUnitModel,
   RemovePdfPageCommand,
   ReorderPdfPagesCommand,
   ReplacePdfSnapshotCommand,
+  RotatePdfPageCommand,
 } from '@yudao/univer-pdfs';
 import React, { useState } from 'react';
 import { of } from 'rxjs';
@@ -19,7 +21,11 @@ import {
   UiArrowLineIcon,
   UiDatabaseIcon,
   UiEllipseIcon,
+  UiHighlightAnnotIcon,
   UiPolygonIcon,
+  UiRedactionIcon,
+  UiRotateIcon,
+  UiStickyNoteIcon,
 } from '../../icons/pdf-icons';
 import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
 
@@ -242,6 +248,64 @@ export const PdfLeftSidebar: React.FC = () => {
               >
                 + 下拉框
               </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4, gridColumn: 'span 2' }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                    elementType: PdfElementType.ANNOTATION,
+                    element: {
+                      name: '高亮/下划线批注',
+                      annotationType: 'highlight',
+                      color: '#facc15',
+                      opacity: 0.38,
+                      status: 'open',
+                    } as any,
+                  })
+                }
+              >
+                <UiHighlightAnnotIcon />
+                <span>+ 高亮/下划线批注</span>
+              </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                    elementType: PdfElementType.ANNOTATION,
+                    element: {
+                      name: '审阅便签',
+                      annotationType: 'stickyNote',
+                      color: '#2C53F1',
+                      comment: '请复核此处条款内容',
+                      status: 'open',
+                    } as any,
+                  })
+                }
+              >
+                <UiStickyNoteIcon />
+                <span>+ 审阅便签</span>
+              </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                    elementType: PdfElementType.REDACTION,
+                    element: {
+                      name: '脱敏涂黑',
+                      fillColor: '#000000',
+                      overlayLabel: '[CONFIDENTIAL]',
+                    } as any,
+                  })
+                }
+              >
+                <UiRedactionIcon />
+                <span>+ 脱敏涂黑</span>
+              </button>
             </div>
             <div
               style={{
@@ -320,17 +384,31 @@ export const PdfLeftSidebar: React.FC = () => {
                 <div className="univer-pdf-thumb-header">
                   <span className="univer-pdf-thumb-index">
                     {idx + 1}. {p.title || `Page ${idx + 1}`}
+                    {p.rotation ? ` (${p.rotation}°)` : ''}
                   </span>
                   <div className="univer-pdf-thumb-actions" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      title="顺时针旋转 90°"
+                      onClick={() => {
+                        const nextRot = ((((p.rotation ?? 0) + 90) % 360) as PdfPageRotation);
+                        commandService.syncExecuteCommand(RotatePdfPageCommand.id, {
+                          pageId: pid,
+                          rotation: nextRot,
+                        });
+                      }}
+                    >
+                      <UiRotateIcon />
+                    </button>
                     {idx > 0 && (
-                      <button type="button" title="上移" onClick={() => movePage(idx, -1)}>
+                      <button type="button" title="上移页面" onClick={() => movePage(idx, -1)}>
                         <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.6">
                           <path d="M6 9.5V2.5M3 5.5L6 2.5L9 5.5" strokeLinecap="round" strokeLinejoin="round" />
                         </svg>
                       </button>
                     )}
                     {idx < pageOrder.length - 1 && (
-                      <button type="button" title="下移" onClick={() => movePage(idx, 1)}>
+                      <button type="button" title="下移页面" onClick={() => movePage(idx, 1)}>
                         <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="1.6">
                           <path d="M6 2.5V9.5M3 6.5L6 9.5L9 6.5" strokeLinecap="round" strokeLinejoin="round" />
                         </svg>
@@ -354,6 +432,7 @@ export const PdfLeftSidebar: React.FC = () => {
                     width: thumbWidth,
                     height: thumbHeight,
                     backgroundColor: p.backgroundColor || '#FFFFFF',
+                    transform: p.rotation ? `rotate(${p.rotation}deg)` : undefined,
                   }}
                 >
                   {pageEls.map((el) => {
@@ -368,12 +447,19 @@ export const PdfLeftSidebar: React.FC = () => {
                           width: Math.max(2, el.transform.width * scale),
                           height: Math.max(2, el.transform.height * scale),
                           backgroundColor:
-                            el.type === PdfElementType.TABLE
-                              ? 'rgba(44, 83, 241, 0.1)'
-                              : el.type === PdfElementType.QRCODE || el.type === PdfElementType.BARCODE
-                                ? 'rgba(49, 54, 63, 0.16)'
-                                : 'rgba(125, 134, 152, 0.14)',
-                          border: '1px solid rgba(125, 134, 152, 0.28)',
+                            el.type === PdfElementType.REDACTION
+                              ? '#1B1C1F'
+                              : el.type === PdfElementType.ANNOTATION
+                                ? 'rgba(44, 83, 241, 0.18)'
+                                : el.type === PdfElementType.TABLE
+                                  ? 'rgba(44, 83, 241, 0.1)'
+                                  : el.type === PdfElementType.QRCODE || el.type === PdfElementType.BARCODE
+                                    ? 'rgba(49, 54, 63, 0.16)'
+                                    : 'rgba(125, 134, 152, 0.14)',
+                          border:
+                            el.type === PdfElementType.REDACTION
+                              ? '1px solid #1B1C1F'
+                              : '1px solid rgba(125, 134, 152, 0.28)',
                           borderRadius: 1,
                         }}
                       />

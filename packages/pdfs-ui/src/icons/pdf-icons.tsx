@@ -340,6 +340,77 @@ export const UiRotateIcon = createInlineIcon(
   12
 );
 
+export const UiHighlightAnnotIcon = createInlineIcon(
+  <>
+    <path d="M9.8 2.5L13.5 6.2L7.5 12.2H3.8V8.5L9.8 2.5Z" />
+    <path d="M2.5 13.8H13.5" />
+  </>,
+  14
+);
+
+export const UiStickyNoteIcon = createInlineIcon(
+  <>
+    <path d="M3 2.5H13C13.4 2.5 13.8 2.9 13.8 3.3V10.2L10.2 13.8H3C2.6 13.8 2.2 13.4 2.2 13V3.3C2.2 2.9 2.6 2.5 3 2.5Z" />
+    <path d="M10 13.8V10H13.8M5.2 6.2H10.8M5.2 8.8H8.6" />
+  </>,
+  14
+);
+
+export const UiRedactionIcon = createInlineIcon(
+  <>
+    <rect x="2.2" y="4.2" width="11.6" height="7.6" rx="1.2" />
+    <path d="M4.2 11.8L8.2 4.2M7.8 11.8L11.8 4.2" />
+  </>,
+  14
+);
+
+export const UiBookmarkIcon = createInlineIcon(
+  <path d="M4 2.5H12C12.4 2.5 12.8 2.9 12.8 3.3V13.8L8 10.6L3.2 13.8V3.3C3.2 2.9 3.6 2.5 4 2.5Z" />,
+  14
+);
+
+export const UiLinkIcon = createInlineIcon(
+  <>
+    <path d="M6.8 9.2L9.2 6.8" />
+    <path d="M5.6 11.8L4.2 13.2A2.4 2.4 0 0 1 0.8 9.8L3.2 7.4A2.4 2.4 0 0 1 6.6 7.4" transform="translate(1.5 -0.8)" />
+    <path d="M9.4 4.2L10.8 2.8A2.4 2.4 0 0 1 14.2 6.2L11.8 8.6A2.4 2.4 0 0 1 8.4 8.6" transform="translate(-0.5 0.8)" />
+  </>,
+  14
+);
+
+export const UiSearchReplaceIcon = createInlineIcon(
+  <>
+    <circle cx="6.8" cy="6.8" r="4.2" />
+    <path d="M10 10L13.6 13.6" />
+  </>,
+  14
+);
+
+export const UiSplitMergeIcon = createInlineIcon(
+  <>
+    <rect x="2.2" y="2.8" width="4.8" height="10.4" rx="0.8" />
+    <rect x="9" y="2.8" width="4.8" height="10.4" rx="0.8" />
+    <path d="M7 8H9" />
+  </>,
+  14
+);
+
+export const UiCropIcon = createInlineIcon(
+  <>
+    <path d="M4.5 2V11.5H14" />
+    <path d="M2 4.5H11.5V14" />
+  </>,
+  14
+);
+
+export const UiBatesStampIcon = createInlineIcon(
+  <>
+    <rect x="2.2" y="3.5" width="11.6" height="9" rx="1.2" />
+    <path d="M5 6.5H11M5 9.5H8.8" />
+  </>,
+  14
+);
+
 export const PDF_ICON_MAP: IconMap = {
   PdfSelectCursorIcon,
   PdfHandPanIcon,

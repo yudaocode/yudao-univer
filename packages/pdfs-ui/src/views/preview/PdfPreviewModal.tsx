@@ -9,9 +9,11 @@ import {
   type IPdfExportOptions,
   IPdfIoService,
   IPdfSelectionService,
+  mergePdfBytes,
   type PdfCjkTextMode,
   type PdfUnitModel,
   ReplacePdfSnapshotCommand,
+  splitPdfBytes,
   toPdfmeTemplate,
   UNIVER_PDF_SCHEMA,
 } from '@yudao/univer-pdfs';
@@ -25,6 +27,7 @@ import {
   UiSaveIcon,
   UiServerIcon,
   UiShieldSealIcon,
+  UiSplitMergeIcon,
 } from '../../icons/pdf-icons';
 import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
 import { inspectSourcePdfPages, renderSourcePdfPageToCanvas } from '../canvas/pdf-bg-renderer';
@@ -141,6 +144,8 @@ export const PdfPreviewModal: React.FC = () => {
   const [printerOffsetYMm, setPrinterOffsetYMm] = useState<number>(0);
   const [enableAuditSeal, setEnableAuditSeal] = useState<boolean>(false);
   const [auditSigner, setAuditSigner] = useState<string>('Univer PDF Audit Seal');
+  const [splitStartPage, setSplitStartPage] = useState<number>(1);
+  const [splitEndPage, setSplitEndPage] = useState<number>(1);
 
   useEffect(() => {
     if (!open || !unit) return;
@@ -283,6 +288,134 @@ export const PdfPreviewModal: React.FC = () => {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+
+  const handleSplitRangeDownload = async () => {
+    if (!pdfBytesState) return;
+    setRendering(true);
+    try {
+      const [rangeBytes] = await splitPdfBytes(pdfBytesState, [
+        { startPage: Math.max(1, splitStartPage), endPage: Math.max(1, splitEndPage) },
+      ]);
+      setPdfBytesState(rangeBytes);
+      const blob = new Blob([rangeBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${unit.getName() || 'document'}-p${splitStartPage}-${splitEndPage}.pdf`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatusTip(`已按页码范围 [${splitStartPage}..${splitEndPage}] 拆分并下载独立 PDF！`);
+    } catch (err: any) {
+      setStatusTip(`拆分失败: ${err?.message || String(err)}`);
+    } finally {
+      setRendering(false);
+    }
+  };
+
+  const handleMergePdfFiles = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/pdf,.pdf';
+    input.multiple = true;
+    input.onchange = async () => {
+      const files = Array.from(input.files ?? []);
+      if (files.length === 0) return;
+      setRendering(true);
+      try {
+        const externalBuffers = await Promise.all(
+          files.map(async (f) => new Uint8Array(await f.arrayBuffer()))
+        );
+        const list = pdfBytesState ? [pdfBytesState, ...externalBuffers] : externalBuffers;
+        const merged = await mergePdfBytes(list);
+        setPdfBytesState(merged);
+        const blob = new Blob([merged.buffer as ArrayBuffer], { type: 'application/pdf' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${unit.getName() || 'document'}-merged.pdf`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setStatusTip(`已成功合并 ${list.length} 份 PDF 文档并下载！`);
+      } catch (err: any) {
+        setStatusTip(`合并失败: ${err?.message || String(err)}`);
+      } finally {
+        setRendering(false);
+      }
+    };
+    input.click();
+  };
+
+  const splitMergeQuickBox = (
+    <div
+      style={{
+        padding: '6px 8px',
+        background: '#F9FAFB',
+        border: '1px solid #E3E5EA',
+        borderRadius: 6,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 5,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600, color: '#1B1C1F' }}>
+        <UiSplitMergeIcon style={{ color: '#4E5565' }} />
+        <span>PDF 页码拆分与多文档合并</span>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 4, alignItems: 'center' }}>
+        <input
+          type="number"
+          min={1}
+          title="起始页 (1-based)"
+          value={splitStartPage}
+          onChange={(e) => setSplitStartPage(Math.max(1, Number(e.target.value) || 1))}
+          style={{
+            width: '100%',
+            boxSizing: 'border-box',
+            border: '1px solid #E3E5EA',
+            borderRadius: 4,
+            padding: '2px 5px',
+            fontSize: 11,
+            color: '#1B1C1F',
+            background: '#FFFFFF',
+          }}
+        />
+        <input
+          type="number"
+          min={1}
+          title="结束页 (1-based)"
+          value={splitEndPage}
+          onChange={(e) => setSplitEndPage(Math.max(1, Number(e.target.value) || 1))}
+          style={{
+            width: '100%',
+            boxSizing: 'border-box',
+            border: '1px solid #E3E5EA',
+            borderRadius: 4,
+            padding: '2px 5px',
+            fontSize: 11,
+            color: '#1B1C1F',
+            background: '#FFFFFF',
+          }}
+        />
+        <button
+          type="button"
+          className="univer-pdf-mini-btn"
+          disabled={!pdfBytesState || rendering}
+          onClick={handleSplitRangeDownload}
+        >
+          拆分导出
+        </button>
+      </div>
+      <button
+        type="button"
+        className="univer-pdf-mini-btn"
+        style={{ width: '100%' }}
+        disabled={rendering}
+        onClick={handleMergePdfFiles}
+      >
+        + 选择多份 PDF 合并导出
+      </button>
+    </div>
+  );
 
   const handleDownloadCalibrationGrid = async () => {
     setRendering(true);
@@ -631,6 +764,7 @@ export const PdfPreviewModal: React.FC = () => {
                     </button>
                   </div>
                 </div>
+                {splitMergeQuickBox}
                 <div className="univer-pdf-btn-row">
                   <button
                     type="button"
@@ -782,6 +916,7 @@ export const PdfPreviewModal: React.FC = () => {
                     />
                   </div>
                 </div>
+                {splitMergeQuickBox}
                 <button
                   type="button"
                   className="univer-pdf-mini-btn"

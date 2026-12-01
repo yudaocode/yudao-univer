@@ -5,6 +5,7 @@ import {
   computeAutoFitFontSize,
   DeleteSelectedPdfElementsCommand,
   DuplicateSelectedPdfElementsCommand,
+  type IPdfAnnotationElement,
   type IPdfBarcodeElement,
   type IPdfCheckboxElement,
   type IPdfElementTransform,
@@ -16,6 +17,7 @@ import {
   type IPdfPageElement,
   type IPdfPolygonElement,
   type IPdfRadioGroupElement,
+  type IPdfRedactionElement,
   type IPdfSelectElement,
   IPdfSelectionService,
   type IPdfStampElement,
@@ -35,7 +37,14 @@ import {
 } from '@yudao/univer-pdfs';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { of } from 'rxjs';
-import { UiFormIcon, UiPenIcon, UiRotateIcon, UiSettingsIcon } from '../../icons/pdf-icons';
+import {
+  UiFormIcon,
+  UiLinkIcon,
+  UiPenIcon,
+  UiRotateIcon,
+  UiSettingsIcon,
+  UiStickyNoteIcon,
+} from '../../icons/pdf-icons';
 import { openPdfInspectorSidebar } from '../../operations/pdf-ui.operation';
 import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
 import { renderSourcePdfPageToCanvas } from './pdf-bg-renderer';
@@ -966,6 +975,23 @@ export const PdfCanvasView: React.FC = () => {
                   <CalibrationGridOverlay widthPt={pageSize.width} heightPt={pageSize.height} zoom={zoom} />
                 )}
 
+                {/* Page CropBox Guide Overlay */}
+                {activePage?.cropBox && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: activePage.cropBox.left * zoom,
+                      top: activePage.cropBox.top * zoom,
+                      width: activePage.cropBox.width * zoom,
+                      height: activePage.cropBox.height * zoom,
+                      border: '1.5px dashed #2C53F1',
+                      boxShadow: '0 0 0 9999px rgba(27, 28, 31, 0.08)',
+                      pointerEvents: 'none',
+                      zIndex: 5,
+                    }}
+                  />
+                )}
+
                 {elements.map((el) => {
                   if (el.hidden) return null;
                   const tr = draftTransforms[el.id] ?? el.transform;
@@ -982,7 +1008,11 @@ export const PdfCanvasView: React.FC = () => {
                         width: tr.width * zoom,
                         height: tr.height * zoom,
                         transform: tr.angle ? `rotate(${tr.angle}deg)` : undefined,
-                        opacity: el.type === PdfElementType.SHAPE && el.shapeType === 'highlight' ? (el.opacity ?? 0.42) : (el.opacity ?? 1),
+                        opacity:
+                          (el.type === PdfElementType.SHAPE && el.shapeType === 'highlight') ||
+                          (el.type === PdfElementType.ANNOTATION && el.annotationType === 'highlight')
+                            ? 1
+                            : (el.opacity ?? 1),
                         cursor: interactionMode === 'pan' ? 'grab' : interactionMode === 'ink' ? 'crosshair' : undefined,
                       }}
                       onPointerDown={(e) => startMoveElements(e, el)}
@@ -1000,6 +1030,34 @@ export const PdfCanvasView: React.FC = () => {
                       {features.datasetBinding && el.bindingField && isSelected && (
                         <div className="univer-pdf-binding-badge" title={`Bound dataset field: ${el.bindingField}`}>
                           {`\${${el.bindingField}}`}
+                        </div>
+                      )}
+
+                      {/* Hyperlink Action Indicator Pill */}
+                      {isSelected && (el.linkUrl || typeof el.linkPageIndex === 'number') && (
+                        <div
+                          style={{
+                            position: 'absolute',
+                            bottom: -18,
+                            left: 0,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            fontSize: 10,
+                            padding: '1px 5px',
+                            borderRadius: 3,
+                            background: '#F3F5FF',
+                            color: '#2C53F1',
+                            border: '1px solid #D2DAFA',
+                            whiteSpace: 'nowrap',
+                            pointerEvents: 'none',
+                            zIndex: 25,
+                          }}
+                        >
+                          <UiLinkIcon style={{ width: 11, height: 11 }} />
+                          <span>
+                            {el.linkUrl ? el.linkUrl : `跳转第 ${(el.linkPageIndex ?? 0) + 1} 页`}
+                          </span>
                         </div>
                       )}
 
@@ -1144,6 +1202,14 @@ export const PdfCanvasView: React.FC = () => {
 
                       {el.type === PdfElementType.TABLE && (
                         <TableElementView element={el} pageHeight={pageSize.height} zoom={zoom} />
+                      )}
+
+                      {el.type === PdfElementType.ANNOTATION && (
+                        <AnnotationElementView element={el} zoom={zoom} isSelected={isSelected} />
+                      )}
+
+                      {el.type === PdfElementType.REDACTION && (
+                        <RedactionElementView element={el} zoom={zoom} />
                       )}
 
                       {/* Univer Transformer 8-direction Resize Handles */}
@@ -2014,6 +2080,227 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
           ))}
         </div>
       )}
+    </div>
+  );
+};
+
+const AnnotationElementView: React.FC<{
+  element: IPdfAnnotationElement;
+  zoom: number;
+  isSelected: boolean;
+}> = ({ element, zoom, isSelected }) => {
+  const [hovered, setHovered] = useState(false);
+  const wPx = Math.max(8, element.transform.width * zoom);
+  const hPx = Math.max(8, element.transform.height * zoom);
+  const annotType = element.annotationType ?? 'highlight';
+  const color =
+    element.color ||
+    (annotType === 'highlight'
+      ? '#facc15'
+      : annotType === 'stickyNote'
+        ? '#2C53F1'
+        : '#ef4444');
+  const replies = element.replies ?? [];
+  const hasThread = Boolean(element.comment || replies.length > 0);
+  const showPopover = (isSelected || hovered) && (annotType === 'stickyNote' || hasThread);
+
+  const squigglyPath = useMemo(() => {
+    if (annotType !== 'squiggly') return '';
+    const step = Math.max(3, 3.5 * zoom);
+    const yLow = Math.max(2, hPx - 1.5 * zoom);
+    const yHigh = Math.max(0, hPx - 4.5 * zoom);
+    const pts: string[] = [];
+    let x = 0;
+    let up = false;
+    while (x <= wPx) {
+      pts.push(`${x === 0 ? 'M' : 'L'} ${Math.round(x * 10) / 10},${Math.round((up ? yHigh : yLow) * 10) / 10}`);
+      x += step;
+      up = !up;
+    }
+    return pts.join(' ');
+  }, [annotType, hPx, wPx, zoom]);
+
+  return (
+    <div
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      style={{ width: '100%', height: '100%', position: 'relative', boxSizing: 'border-box' }}
+    >
+      {annotType === 'highlight' && (
+        <div
+          style={{
+            width: '100%',
+            height: '100%',
+            backgroundColor: color,
+            opacity: element.opacity ?? 0.38,
+            borderRadius: 2 * zoom,
+          }}
+        />
+      )}
+
+      {annotType === 'underline' && (
+        <svg style={{ width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none' }}>
+          <line
+            x1={0}
+            y1={Math.max(1, hPx - 1.5 * zoom)}
+            x2={wPx}
+            y2={Math.max(1, hPx - 1.5 * zoom)}
+            stroke={color}
+            strokeWidth={Math.max(1.5, 1.6 * zoom)}
+          />
+        </svg>
+      )}
+
+      {annotType === 'strikeout' && (
+        <svg style={{ width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none' }}>
+          <line
+            x1={0}
+            y1={hPx / 2}
+            x2={wPx}
+            y2={hPx / 2}
+            stroke={color}
+            strokeWidth={Math.max(1.5, 1.6 * zoom)}
+          />
+        </svg>
+      )}
+
+      {annotType === 'squiggly' && (
+        <svg style={{ width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none' }}>
+          <path
+            d={squigglyPath}
+            fill="none"
+            stroke={color}
+            strokeWidth={Math.max(1.2, 1.4 * zoom)}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      )}
+
+      {annotType === 'stickyNote' && (
+        <div
+          style={{
+            width: '100%',
+            height: '100%',
+            borderRadius: 5 * zoom,
+            background: '#F3F5FF',
+            border: `1.5px solid ${color}`,
+            color: '#2C53F1',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            position: 'relative',
+            boxSizing: 'border-box',
+          }}
+        >
+          <UiStickyNoteIcon style={{ color }} />
+          {replies.length > 0 && (
+            <span
+              style={{
+                position: 'absolute',
+                top: -5,
+                right: -5,
+                minWidth: 14,
+                height: 14,
+                padding: '0 3px',
+                borderRadius: 999,
+                background: '#2C53F1',
+                color: '#FFFFFF',
+                fontSize: 9,
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {replies.length}
+            </span>
+          )}
+        </div>
+      )}
+
+      {showPopover && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            top: hPx + 6,
+            left: 0,
+            width: 210,
+            padding: '7px 9px',
+            background: '#FFFFFF',
+            border: '1px solid #E3E5EA',
+            borderRadius: 6,
+            boxShadow: '0 4px 14px rgba(27, 28, 31, 0.12)',
+            zIndex: 40,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 10.5 }}>
+            <span style={{ fontWeight: 600, color: '#1B1C1F' }}>{element.author || 'Reviewer'}</span>
+            <span
+              style={{
+                fontSize: 9.5,
+                padding: '1px 5px',
+                borderRadius: 999,
+                background: element.status === 'resolved' || element.status === 'accepted' ? '#F3F5FF' : '#EEEFF1',
+                color: element.status === 'resolved' || element.status === 'accepted' ? '#2C53F1' : '#4E5565',
+                border: `1px solid ${
+                  element.status === 'resolved' || element.status === 'accepted' ? '#D2DAFA' : '#E3E5EA'
+                }`,
+              }}
+            >
+              {element.status || 'open'}
+            </span>
+          </div>
+          {element.comment && (
+            <div style={{ fontSize: 11, color: '#31363F', lineHeight: 1.45, whiteSpace: 'pre-wrap' }}>
+              {element.comment}
+            </div>
+          )}
+          {replies.map((rep) => (
+            <div
+              key={rep.id}
+              style={{
+                fontSize: 10.5,
+                paddingTop: 3,
+                borderTop: '1px solid #EEEFF1',
+                color: '#4E5565',
+              }}
+            >
+              <strong style={{ color: '#1B1C1F' }}>{rep.author}: </strong>
+              <span>{rep.content}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const RedactionElementView: React.FC<{ element: IPdfRedactionElement; zoom: number }> = ({ element, zoom }) => {
+  const fill = element.fillColor || '#000000';
+  return (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        backgroundColor: fill,
+        color: '#FFFFFF',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: Math.min(10.5, Math.max(7, element.transform.height * 0.5)) * zoom,
+        fontWeight: 700,
+        letterSpacing: 0.4,
+        overflow: 'hidden',
+        whiteSpace: 'nowrap',
+        boxSizing: 'border-box',
+      }}
+    >
+      {element.overlayLabel ?? '[CONFIDENTIAL]'}
     </div>
   );
 };

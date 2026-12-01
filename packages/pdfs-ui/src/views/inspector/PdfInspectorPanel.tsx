@@ -5,7 +5,13 @@ import {
   DeleteSelectedPdfElementsCommand,
   DistributeSelectedPdfElementsCommand,
   DuplicateSelectedPdfElementsCommand,
+  extractNativeTextSpansFromPdfBytes,
   extractPdfFormValues,
+  FindAndReplacePdfTextCommand,
+  formatBatesNumber,
+  type IPdfAnnotationReply,
+  type IPdfBatesConfig,
+  type IPdfBookmarkItem,
   IPdfIoService,
   type IPdfPageElement,
   IPdfSelectionService,
@@ -13,15 +19,24 @@ import {
   mmToPt,
   type PdfAlignMode,
   PDF_PAGE_PRESETS,
+  type PdfAnnotationStatus,
+  type PdfAnnotationType,
+  type PdfBatesPosition,
   type PdfDistributeDirection,
   PdfElementType,
+  type PdfPageRotation,
   type PdfUnitModel,
   ptToMm,
   ReorderPdfLayerCommand,
   ReplacePdfSnapshotCommand,
   resolvePolygonNormalizedPoints,
   RestorePdfVersionCommand,
+  RotatePdfPageCommand,
   SavePdfVersionCommand,
+  SetPdfBatesConfigCommand,
+  SetPdfBookmarksCommand,
+  SetPdfNativeTextSpansCommand,
+  SetPdfPageCropBoxCommand,
   SetPdfPageSizeCommand,
   UpdatePdfElementsCommand,
   UpdatePdfUnitPropsMutation,
@@ -30,10 +45,15 @@ import React, { useState } from 'react';
 import { of } from 'rxjs';
 import {
   UiAiLayoutIcon,
+  UiBatesStampIcon,
+  UiBookmarkIcon,
+  UiCropIcon,
   UiDistributeHIcon,
   UiDistributeVIcon,
   UiFilePdfIcon,
+  UiLinkIcon,
   UiRulerGridIcon,
+  UiSearchReplaceIcon,
 } from '../../icons/pdf-icons';
 import { UploadBasePdfOperation } from '../../operations/pdf-ui.operation';
 import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
@@ -72,6 +92,13 @@ export const PdfInspectorPanel: React.FC = () => {
     '生成 240×140mm 顺丰电子面单/三联采购出库套打模板，含 DataMatrix 追溯码、明细表与签收红章'
   );
   const [aiGenerating, setAiGenerating] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceValue, setReplaceValue] = useState('');
+  const [matchCase, setMatchCase] = useState(false);
+  const [includeNativeText, setIncludeNativeText] = useState(true);
+  const [replaceNotice, setReplaceNotice] = useState('');
+  const [replyAuthorInput, setReplyAuthorInput] = useState('Reviewer');
+  const [replyContentInput, setReplyContentInput] = useState('');
 
   const currentSnapshot = snapshot ?? unit?.getSnapshot() ?? null;
   if (!currentSnapshot || !unit) return null;
@@ -104,8 +131,46 @@ export const PdfInspectorPanel: React.FC = () => {
   // Document & Paper Inspector when no element is selected
   if (!element) {
     const pageSize = currentSnapshot.document.pageSize;
+    const activePage = activePageId ? currentSnapshot.document.pages[activePageId] : undefined;
     const versions = selectionService.listVersionSnapshots(unit.getUnitId());
     const formValues = extractPdfFormValues(currentSnapshot);
+    const bookmarks: IPdfBookmarkItem[] = currentSnapshot.metadata?.bookmarks ?? [];
+    const batesConfig: IPdfBatesConfig = currentSnapshot.metadata?.batesConfig ?? {
+      enabled: false,
+      prefix: 'YD-DOC-',
+      suffix: '',
+      startNumber: 1,
+      digits: 6,
+      position: 'topRight',
+    };
+    const nativeSpansMap =
+      currentSnapshot.metadata?.nativeTextSpansByPage ?? currentSnapshot.editState.nativeTextSpansByPage ?? {};
+    const suppressedIds = new Set(currentSnapshot.editState.suppressedSourceIds ?? []);
+    const activeNativeSpanCount = Object.values(nativeSpansMap).reduce(
+      (sum, list) => sum + list.filter((s) => !s.suppressed && !suppressedIds.has(s.id)).length,
+      0
+    );
+
+    const handleExtractBaseNativeText = async () => {
+      const uri = currentSnapshot.sourceDocumentRef?.dataUri;
+      if (!uri) return;
+      try {
+        const comma = uri.indexOf(',');
+        const b64 = comma >= 0 ? uri.slice(comma + 1) : uri;
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const spansByPage = await extractNativeTextSpansFromPdfBytes(bytes, currentSnapshot.document.pageOrder);
+        commandService.syncExecuteCommand(SetPdfNativeTextSpansCommand.id, {
+          unitId: unit.getUnitId(),
+          nativeTextSpansByPage: spansByPage,
+        });
+        const total = Object.values(spansByPage).reduce((acc, arr) => acc + arr.length, 0);
+        setReplaceNotice(`已提取 ${total} 处底稿原生文本片段`);
+      } catch {
+        setReplaceNotice('底稿原生文本解析失败');
+      }
+    };
     return (
       <div className="univer-pdf-inspector">
         <div className="univer-pdf-inspector-section">
@@ -362,6 +427,322 @@ export const PdfInspectorPanel: React.FC = () => {
               />
             </label>
           </div>
+          {activePage && (
+            <>
+              <label className="univer-pdf-form-row" style={{ marginTop: 4 }}>
+                <span>当前页旋转</span>
+                <select
+                  value={activePage.rotation ?? 0}
+                  onChange={(e) =>
+                    commandService.syncExecuteCommand(RotatePdfPageCommand.id, {
+                      pageId: activePage.id,
+                      rotation: (Number(e.target.value) || 0) as PdfPageRotation,
+                    })
+                  }
+                >
+                  <option value={0}>0° 正常纵向</option>
+                  <option value={90}>90° 顺时针旋转</option>
+                  <option value={180}>180° 倒置翻转</option>
+                  <option value={270}>270° 逆时针旋转</option>
+                </select>
+              </label>
+              <label className="univer-pdf-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(activePage.cropBox)}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      const pSz = activePage.pageSize ?? pageSize;
+                      commandService.syncExecuteCommand(SetPdfPageCropBoxCommand.id, {
+                        pageId: activePage.id,
+                        cropBox: {
+                          left: Math.round(pSz.width * 0.05),
+                          top: Math.round(pSz.height * 0.05),
+                          width: Math.round(pSz.width * 0.9),
+                          height: Math.round(pSz.height * 0.9),
+                        },
+                      });
+                    } else {
+                      commandService.syncExecuteCommand(SetPdfPageCropBoxCommand.id, {
+                        pageId: activePage.id,
+                        cropBox: undefined,
+                      });
+                    }
+                  }}
+                />
+                <UiCropIcon />
+                <span>启用当前页裁切框 (CropBox)</span>
+              </label>
+            </>
+          )}
+        </div>
+
+        {/* Native Text Extraction & Find-and-Replace */}
+        <div className="univer-pdf-inspector-section">
+          <div className="univer-pdf-inspector-heading" style={{ justifyContent: 'space-between' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <UiSearchReplaceIcon style={{ color: '#4E5565' }} />
+              <span>全文与底稿文本查找替换</span>
+            </span>
+            {activeNativeSpanCount > 0 && (
+              <code style={{ color: '#2C53F1' }}>原生片段 {activeNativeSpanCount}</code>
+            )}
+          </div>
+          <div className="univer-pdf-grid-2">
+            <label className="univer-pdf-form-col">
+              <span>查找内容</span>
+              <input
+                type="text"
+                placeholder="输入查找词..."
+                value={findQuery}
+                onChange={(e) => setFindQuery(e.target.value)}
+              />
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>替换为</span>
+              <input
+                type="text"
+                placeholder="输入替换内容..."
+                value={replaceValue}
+                onChange={(e) => setReplaceValue(e.target.value)}
+              />
+            </label>
+          </div>
+          <div style={{ display: 'flex', gap: 10 }}>
+            <label className="univer-pdf-checkbox-row">
+              <input
+                type="checkbox"
+                checked={matchCase}
+                onChange={(e) => setMatchCase(e.target.checked)}
+              />
+              <span>区分大小写</span>
+            </label>
+            <label className="univer-pdf-checkbox-row">
+              <input
+                type="checkbox"
+                checked={includeNativeText}
+                onChange={(e) => setIncludeNativeText(e.target.checked)}
+              />
+              <span>含原稿底层文本</span>
+            </label>
+          </div>
+          <div className="univer-pdf-btn-row">
+            <button
+              type="button"
+              className="univer-pdf-mini-btn is-soft-primary"
+              style={{ flex: 1 }}
+              disabled={!findQuery}
+              onClick={() => {
+                let count = 0;
+                commandService.syncExecuteCommand(FindAndReplacePdfTextCommand.id, {
+                  unitId: unit.getUnitId(),
+                  query: findQuery,
+                  replacement: replaceValue,
+                  matchCase,
+                  includeNativeText,
+                  onResult: (n: number) => {
+                    count = n;
+                  },
+                });
+                setReplaceNotice(count > 0 ? `已完成 ${count} 处替换（支持 Ctrl+Z 撤销）` : '未匹配到待替换内容');
+              }}
+            >
+              全篇查找替换
+            </button>
+            {currentSnapshot.sourceDocumentRef?.dataUri && (
+              <button type="button" className="univer-pdf-mini-btn" onClick={handleExtractBaseNativeText}>
+                提取底稿文本
+              </button>
+            )}
+          </div>
+          {replaceNotice && (
+            <div style={{ fontSize: 10.5, color: '#2C53F1', background: '#F3F5FF', padding: '4px 6px', borderRadius: 4 }}>
+              {replaceNotice}
+            </div>
+          )}
+        </div>
+
+        {/* Bookmarks (`/Outlines`) Configuration */}
+        <div className="univer-pdf-inspector-section">
+          <div className="univer-pdf-inspector-heading">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <UiBookmarkIcon style={{ color: '#4E5565' }} />
+              <span>文档书签大纲 (/Outlines · {bookmarks.length})</span>
+            </span>
+            <button
+              type="button"
+              className="univer-pdf-mini-btn is-soft-primary"
+              onClick={() => {
+                const activeIdx = Math.max(0, currentSnapshot.document.pageOrder.indexOf(activePageId));
+                const nextList: IPdfBookmarkItem[] = [
+                  ...bookmarks,
+                  {
+                    id: `bm-${generateRandomId(5)}`,
+                    title: `第 ${bookmarks.length + 1} 节`,
+                    pageIndex: activeIdx,
+                  },
+                ];
+                commandService.syncExecuteCommand(SetPdfBookmarksCommand.id, {
+                  unitId: unit.getUnitId(),
+                  bookmarks: nextList,
+                });
+              }}
+            >
+              + 新增书签
+            </button>
+          </div>
+          {bookmarks.map((bm, idx) => (
+            <div key={bm.id} style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+              <input
+                type="text"
+                value={bm.title}
+                placeholder="书签标题"
+                onChange={(e) => {
+                  const next = [...bookmarks];
+                  next[idx] = { ...bm, title: e.target.value };
+                  commandService.syncExecuteCommand(SetPdfBookmarksCommand.id, {
+                    unitId: unit.getUnitId(),
+                    bookmarks: next,
+                  });
+                }}
+                style={{ flex: 1, fontSize: 11, padding: '3px 5px', border: '1px solid #E3E5EA', borderRadius: 4 }}
+              />
+              <select
+                value={bm.pageIndex}
+                onChange={(e) => {
+                  const next = [...bookmarks];
+                  next[idx] = { ...bm, pageIndex: Number(e.target.value) || 0 };
+                  commandService.syncExecuteCommand(SetPdfBookmarksCommand.id, {
+                    unitId: unit.getUnitId(),
+                    bookmarks: next,
+                  });
+                }}
+                style={{ fontSize: 10.5, padding: '3px 4px', border: '1px solid #E3E5EA', borderRadius: 4 }}
+              >
+                {currentSnapshot.document.pageOrder.map((pid, pIdx) => (
+                  <option key={pid} value={pIdx}>
+                    P{pIdx + 1}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn is-danger"
+                onClick={() => {
+                  const next = bookmarks.filter((_, i) => i !== idx);
+                  commandService.syncExecuteCommand(SetPdfBookmarksCommand.id, {
+                    unitId: unit.getUnitId(),
+                    bookmarks: next,
+                  });
+                }}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+
+        {/* Bates Legal Numbering Configuration */}
+        <div className="univer-pdf-inspector-section">
+          <div className="univer-pdf-inspector-heading">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <UiBatesStampIcon style={{ color: '#4E5565' }} />
+              <span>Bates 归档编码 (连续证据码)</span>
+            </span>
+          </div>
+          <label className="univer-pdf-checkbox-row">
+            <input
+              type="checkbox"
+              checked={Boolean(batesConfig.enabled)}
+              onChange={(e) =>
+                commandService.syncExecuteCommand(SetPdfBatesConfigCommand.id, {
+                  unitId: unit.getUnitId(),
+                  batesConfig: { ...batesConfig, enabled: e.target.checked },
+                })
+              }
+            />
+            <span>导出时在每页自动印制连续 Bates 编码</span>
+          </label>
+          {batesConfig.enabled && (
+            <>
+              <div className="univer-pdf-grid-2">
+                <label className="univer-pdf-form-col">
+                  <span>前缀 (Prefix)</span>
+                  <input
+                    type="text"
+                    value={batesConfig.prefix ?? 'YD-DOC-'}
+                    onChange={(e) =>
+                      commandService.syncExecuteCommand(SetPdfBatesConfigCommand.id, {
+                        unitId: unit.getUnitId(),
+                        batesConfig: { ...batesConfig, prefix: e.target.value },
+                      })
+                    }
+                  />
+                </label>
+                <label className="univer-pdf-form-col">
+                  <span>起始序号</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={batesConfig.startNumber ?? 1}
+                    onChange={(e) =>
+                      commandService.syncExecuteCommand(SetPdfBatesConfigCommand.id, {
+                        unitId: unit.getUnitId(),
+                        batesConfig: { ...batesConfig, startNumber: Math.max(0, Number(e.target.value) || 0) },
+                      })
+                    }
+                  />
+                </label>
+                <label className="univer-pdf-form-col">
+                  <span>数字位数</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={12}
+                    value={batesConfig.digits ?? 6}
+                    onChange={(e) =>
+                      commandService.syncExecuteCommand(SetPdfBatesConfigCommand.id, {
+                        unitId: unit.getUnitId(),
+                        batesConfig: {
+                          ...batesConfig,
+                          digits: Math.max(1, Math.min(12, Number(e.target.value) || 6)),
+                        },
+                      })
+                    }
+                  />
+                </label>
+                <label className="univer-pdf-form-col">
+                  <span>位置</span>
+                  <select
+                    value={batesConfig.position ?? 'topRight'}
+                    onChange={(e) =>
+                      commandService.syncExecuteCommand(SetPdfBatesConfigCommand.id, {
+                        unitId: unit.getUnitId(),
+                        batesConfig: { ...batesConfig, position: e.target.value as PdfBatesPosition },
+                      })
+                    }
+                  >
+                    <option value="topRight">右上角</option>
+                    <option value="topLeft">左上角</option>
+                    <option value="bottomRight">右下角</option>
+                    <option value="bottomLeft">左下角</option>
+                  </select>
+                </label>
+              </div>
+              <div
+                style={{
+                  fontSize: 10.5,
+                  color: '#4E5565',
+                  background: '#F9FAFB',
+                  padding: '4px 6px',
+                  borderRadius: 4,
+                  border: '1px solid #E3E5EA',
+                }}
+              >
+                编码预览：<code>{formatBatesNumber(batesConfig, 0)}</code>
+              </div>
+            </>
+          )}
         </div>
 
         {features.basePdfOverlay && (
@@ -587,6 +968,196 @@ export const PdfInspectorPanel: React.FC = () => {
           <span>锁定位置与尺寸</span>
         </label>
       </div>
+
+      {/* Hyperlink Action (`linkUrl` / `linkPageIndex`) */}
+      <div className="univer-pdf-inspector-section">
+        <div className="univer-pdf-inspector-heading" style={{ justifyContent: 'flex-start', gap: 5 }}>
+          <UiLinkIcon style={{ color: '#4E5565' }} />
+          <span>超链接与跳转动作 (/Subtype /Link)</span>
+        </div>
+        <label className="univer-pdf-form-row">
+          <span>外部链接 URL</span>
+          <input
+            type="text"
+            placeholder="https://..."
+            value={element.linkUrl || ''}
+            onChange={(e) => updateElement({ linkUrl: e.target.value || undefined })}
+          />
+        </label>
+        <label className="univer-pdf-form-row">
+          <span>文档内跳页</span>
+          <select
+            value={typeof element.linkPageIndex === 'number' ? String(element.linkPageIndex) : ''}
+            onChange={(e) =>
+              updateElement({
+                linkPageIndex: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value) || 0),
+              })
+            }
+          >
+            <option value="">-- 无内部跳页 --</option>
+            {currentSnapshot.document.pageOrder.map((pid, idx) => (
+              <option key={pid} value={String(idx)}>
+                跳转至第 {idx + 1} 页 ({currentSnapshot.document.pages[pid]?.title || `Page ${idx + 1}`})
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {/* Review Annotation Thread & Status Inspector */}
+      {element.type === PdfElementType.ANNOTATION && (
+        <div className="univer-pdf-inspector-section">
+          <div className="univer-pdf-inspector-heading">审阅批注与讨论串</div>
+          <div className="univer-pdf-grid-2">
+            <label className="univer-pdf-form-col">
+              <span>批注类型</span>
+              <select
+                value={element.annotationType}
+                onChange={(e) => updateElement({ annotationType: e.target.value as PdfAnnotationType } as any)}
+              >
+                <option value="highlight">荧光高亮 (Highlight)</option>
+                <option value="underline">下划线 (Underline)</option>
+                <option value="strikeout">删除线 (Strikeout)</option>
+                <option value="squiggly">波浪线 (Squiggly)</option>
+                <option value="stickyNote">审阅便签 (Sticky Note)</option>
+              </select>
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>审阅状态</span>
+              <select
+                value={element.status ?? 'open'}
+                onChange={(e) => updateElement({ status: e.target.value as PdfAnnotationStatus } as any)}
+              >
+                <option value="open">待处理 (open)</option>
+                <option value="accepted">已采纳 (accepted)</option>
+                <option value="rejected">已驳回 (rejected)</option>
+                <option value="resolved">已解决 (resolved)</option>
+              </select>
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>审阅人</span>
+              <input
+                type="text"
+                value={element.author ?? 'Reviewer'}
+                onChange={(e) => updateElement({ author: e.target.value } as any)}
+              />
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>标记颜色</span>
+              <input
+                type="color"
+                value={element.color || '#2C53F1'}
+                onChange={(e) => updateElement({ color: e.target.value } as any)}
+              />
+            </label>
+          </div>
+          <label className="univer-pdf-form-col">
+            <span>批注正文</span>
+            <textarea
+              rows={2}
+              value={element.comment ?? ''}
+              placeholder="输入审阅意见..."
+              onChange={(e) => updateElement({ comment: e.target.value } as any)}
+            />
+          </label>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <span style={{ fontSize: 11, fontWeight: 600, color: '#31363F' }}>
+              回复串 ({(element.replies ?? []).length})
+            </span>
+            {(element.replies ?? []).map((rep) => (
+              <div
+                key={rep.id}
+                style={{
+                  padding: '5px 7px',
+                  background: '#F9FAFB',
+                  border: '1px solid #E3E5EA',
+                  borderRadius: 4,
+                  fontSize: 11,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'flex-start',
+                  gap: 6,
+                }}
+              >
+                <div>
+                  <strong style={{ color: '#1B1C1F' }}>{rep.author}: </strong>
+                  <span style={{ color: '#31363F' }}>{rep.content}</span>
+                </div>
+                <button
+                  type="button"
+                  className="univer-pdf-mini-btn is-danger"
+                  onClick={() =>
+                    updateElement({
+                      replies: (element.replies ?? []).filter((r) => r.id !== rep.id),
+                    } as any)
+                  }
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+            <div style={{ display: 'flex', gap: 4 }}>
+              <input
+                type="text"
+                placeholder="审阅人"
+                value={replyAuthorInput}
+                onChange={(e) => setReplyAuthorInput(e.target.value)}
+                style={{ width: 68, fontSize: 11, padding: '3px 5px', border: '1px solid #E3E5EA', borderRadius: 4 }}
+              />
+              <input
+                type="text"
+                placeholder="添加回复意见..."
+                value={replyContentInput}
+                onChange={(e) => setReplyContentInput(e.target.value)}
+                style={{ flex: 1, fontSize: 11, padding: '3px 5px', border: '1px solid #E3E5EA', borderRadius: 4 }}
+              />
+              <button
+                type="button"
+                className="univer-pdf-mini-btn is-soft-primary"
+                disabled={!replyContentInput.trim()}
+                onClick={() => {
+                  const newReply: IPdfAnnotationReply = {
+                    id: `reply-${generateRandomId(5)}`,
+                    author: replyAuthorInput.trim() || 'Reviewer',
+                    content: replyContentInput.trim(),
+                    createdAt: new Date().toISOString(),
+                  };
+                  updateElement({
+                    replies: [...(element.replies ?? []), newReply],
+                  } as any);
+                  setReplyContentInput('');
+                }}
+              >
+                回复
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Redaction Blackout Inspector */}
+      {element.type === PdfElementType.REDACTION && (
+        <div className="univer-pdf-inspector-section">
+          <div className="univer-pdf-inspector-heading">永久脱敏涂黑 (导出自动剥离底层文本)</div>
+          <label className="univer-pdf-form-row">
+            <span>遮盖填充色</span>
+            <input
+              type="color"
+              value={element.fillColor || '#000000'}
+              onChange={(e) => updateElement({ fillColor: e.target.value } as any)}
+            />
+          </label>
+          <label className="univer-pdf-form-row">
+            <span>脱敏覆盖标签</span>
+            <input
+              type="text"
+              placeholder="[CONFIDENTIAL]"
+              value={element.overlayLabel ?? '[CONFIDENTIAL]'}
+              onChange={(e) => updateElement({ overlayLabel: e.target.value } as any)}
+            />
+          </label>
+        </div>
+      )}
 
       {/* Dataset Field Binding (only shown when datasetBinding feature is enabled) */}
       {features.datasetBinding && (
