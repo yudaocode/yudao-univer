@@ -24,6 +24,11 @@ export interface IDataMatrixEncodedResult {
   matrix: boolean[][];
 }
 
+export interface IGs1DataMatrixEncodedResult extends IDataMatrixEncodedResult {
+  humanReadable: string;
+  dataCodewords: number[];
+}
+
 export interface IPdf417EncodedResult {
   rows: number;
   dataCols: number;
@@ -414,8 +419,8 @@ function encodeDataMatrixCodewords(text: string): number[] {
   return cw;
 }
 
-export function encodeDataMatrix(text: string): IDataMatrixEncodedResult {
-  let dataCw = encodeDataMatrixCodewords(text);
+function buildDataMatrixFromCodewords(rawDataCw: number[]): IDataMatrixEncodedResult {
+  let dataCw = [...rawDataCw];
   const maxCap = DM_ECC200_SPECS[DM_ECC200_SPECS.length - 1].dataCw;
   if (dataCw.length > maxCap) {
     dataCw = dataCw.slice(0, maxCap);
@@ -585,6 +590,35 @@ export function encodeDataMatrix(text: string): IDataMatrixEncodedResult {
   return { rows: spec.rows, cols: spec.cols, matrix };
 }
 
+export function encodeDataMatrix(text: string): IDataMatrixEncodedResult {
+  return buildDataMatrixFromCodewords(encodeDataMatrixCodewords(text));
+}
+
+/**
+ * Encodes GS1 DataMatrix (ISO/IEC 16022 ECC 200 with leading `FNC1` codeword `232`
+ * and `FNC1` variable-length Application Identifier separators).
+ */
+export function encodeGs1DataMatrix(raw: string): IGs1DataMatrixEncodedResult {
+  const segments = parseGs1ApplicationIdentifiers(raw);
+  const humanReadable = segments.map((s) => `(${s.ai})${s.value}`).join('');
+  const dataCodewords: number[] = [232]; // DataMatrix FNC1 in first position
+
+  segments.forEach((seg, idx) => {
+    const cleanVal = seg.value.replace(/[^\x20-\x7E]/g, '');
+    dataCodewords.push(...encodeDataMatrixCodewords(`${seg.ai}${cleanVal}`));
+    if (!seg.isFixedLength && idx < segments.length - 1) {
+      dataCodewords.push(232); // FNC1 separator after variable-length AI element string
+    }
+  });
+
+  const dm = buildDataMatrixFromCodewords(dataCodewords);
+  return {
+    ...dm,
+    humanReadable,
+    dataCodewords,
+  };
+}
+
 export function renderDataMatrixSvg(
   text: string,
   options?: {
@@ -608,7 +642,7 @@ export function renderDataMatrixSvg(
     }
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewW} ${viewH}" shape-rendering="crispEdges"><rect width="${viewW}" height="${viewH}" fill="${escapeXml(bg)}"/>${rects.join('')}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewW} ${viewH}" preserveAspectRatio="xMidYMid meet" shape-rendering="crispEdges"><rect width="${viewW}" height="${viewH}" fill="${escapeXml(bg)}"/>${rects.join('')}</svg>`;
 }
 
 export function renderDataMatrixSvgDataUrl(
@@ -619,6 +653,42 @@ export function renderDataMatrixSvgDataUrl(
   }
 ): string {
   return svgToDataUri(renderDataMatrixSvg(text, options));
+}
+
+export function renderGs1DataMatrixSvg(
+  raw: string,
+  options?: {
+    foregroundColor?: string;
+    backgroundColor?: string;
+    quietZone?: number;
+  }
+): string {
+  const dm = encodeGs1DataMatrix(raw);
+  const fg = options?.foregroundColor || '#111827';
+  const bg = options?.backgroundColor || '#ffffff';
+  const qz = options?.quietZone ?? 1;
+  const viewW = dm.cols + qz * 2;
+  const viewH = dm.rows + qz * 2;
+
+  const rects: string[] = [];
+  for (let r = 0; r < dm.rows; r++) {
+    const runs = collapseRowToRuns(dm.matrix[r]);
+    for (const run of runs) {
+      rects.push(`<rect x="${qz + run.x}" y="${qz + r}" width="${run.w}" height="1" fill="${escapeXml(fg)}"/>`);
+    }
+  }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewW} ${viewH}" preserveAspectRatio="xMidYMid meet" shape-rendering="crispEdges"><rect width="${viewW}" height="${viewH}" fill="${escapeXml(bg)}"/>${rects.join('')}</svg>`;
+}
+
+export function renderGs1DataMatrixSvgDataUrl(
+  raw: string,
+  options?: {
+    foregroundColor?: string;
+    backgroundColor?: string;
+  }
+): string {
+  return svgToDataUri(renderGs1DataMatrixSvg(raw, options));
 }
 
 // ============================================================================
@@ -833,7 +903,7 @@ export function renderPdf417Svg(
     }
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewW} ${viewH}" preserveAspectRatio="none" shape-rendering="crispEdges"><rect width="${viewW}" height="${viewH}" fill="${escapeXml(bg)}"/>${rects.join('')}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewW} ${viewH}" preserveAspectRatio="xMidYMid meet" shape-rendering="crispEdges"><rect width="${viewW}" height="${viewH}" fill="${escapeXml(bg)}"/>${rects.join('')}</svg>`;
 }
 
 export function renderPdf417SvgDataUrl(
