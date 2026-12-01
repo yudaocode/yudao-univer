@@ -7,20 +7,35 @@ import {
   type ITextStyle,
 } from '@univerjs/core';
 import type {
+  DocSeparatorDashStyle,
+  IDocAreaRegion,
   IDocCalloutBlock,
+  IDocCornerBadge,
+  IDocEmbedBlock,
   IDocEmbeddedBarcodeEntry,
   IDocEmbeddedChart,
   IDocEmbeddedMedicalFormulaEntry,
   IDocEmbeddedShape,
+  IDocLabelBadge,
   IDocLatexFormulaSpec,
   IDocParagraphBorderShadingSpec,
   IDocParagraphPaginationSpec,
   IDocPrintConfig,
   IDocQuoteBlock,
   IDocSmartArtSpec,
+  IDocStyledSeparatorEntry,
   IDocTabStop,
   IDocTemplateMetadata,
 } from '../types/doc-sdt';
+import {
+  getDocAreasFromSnapshot,
+  getDocLabelBadgesFromSnapshot,
+  getDocMainBadgeFromSnapshot,
+} from '../utils/doc-areas-and-badges';
+import {
+  getDocEmbedBlocksFromSnapshot,
+  sanitizeDocEmbedUrl,
+} from '../utils/doc-cascade-and-particles';
 import { UNIVER_DOC_CHART_PALETTE } from '../utils/doc-charts-and-shapes';
 import { parseParagraphBorderLine } from '../utils/doc-layout-and-typography';
 import {
@@ -84,6 +99,8 @@ interface IPdfVectorWidget {
   docChart?: IDocEmbeddedChart & { id: string };
   docShape?: IDocEmbeddedShape & { id: string };
   smartArt?: IDocSmartArtSpec & { id: string };
+  labelBadge?: IDocLabelBadge;
+  embedBlock?: IDocEmbedBlock;
 }
 
 interface IPdfStyledSegment {
@@ -463,6 +480,95 @@ function emitPdfVectorWidgetOps(
         txtCol
       );
     });
+    return;
+  }
+
+  if (widget.labelBadge) {
+    const lbl = widget.labelBadge;
+    const hPt = Math.max(15, lbl.heightPt || 17);
+    const r = Math.min(hPt / 2, widthPt / 2, 8);
+    const k = 0.55228475 * r;
+    const bottomY = baselineY - 3;
+    const topY = bottomY + hPt;
+    const leftX = x;
+    const rightX = x + widthPt;
+    const bgRgb = parseHexToPdfRgb(lbl.backgroundColor || '#F3F5FF');
+    const bdrRgb = parseHexToPdfRgb(lbl.borderColor || '#D2DAFA');
+    const fgRgb = parseHexToPdfRgb(lbl.color || '#2C53F1');
+
+    ops.push('q');
+    ops.push(`% LabelBadge:${lbl.id}:${lbl.tone}`);
+    ops.push(`${fmtNum(bgRgb.r)} ${fmtNum(bgRgb.g)} ${fmtNum(bgRgb.b)} rg`);
+    ops.push(`${fmtNum(bdrRgb.r)} ${fmtNum(bdrRgb.g)} ${fmtNum(bdrRgb.b)} RG 0.8 w`);
+    ops.push(`${fmtNum(leftX + r)} ${fmtNum(bottomY)} m`);
+    ops.push(`${fmtNum(rightX - r)} ${fmtNum(bottomY)} l`);
+    ops.push(
+      `${fmtNum(rightX - r + k)} ${fmtNum(bottomY)} ${fmtNum(rightX)} ${fmtNum(bottomY + r - k)} ${fmtNum(rightX)} ${fmtNum(bottomY + r)} c`
+    );
+    ops.push(`${fmtNum(rightX)} ${fmtNum(topY - r)} l`);
+    ops.push(
+      `${fmtNum(rightX)} ${fmtNum(topY - r + k)} ${fmtNum(rightX - r + k)} ${fmtNum(topY)} ${fmtNum(rightX - r)} ${fmtNum(topY)} c`
+    );
+    ops.push(`${fmtNum(leftX + r)} ${fmtNum(topY)} l`);
+    ops.push(
+      `${fmtNum(leftX + r - k)} ${fmtNum(topY)} ${fmtNum(leftX)} ${fmtNum(topY - r + k)} ${fmtNum(leftX)} ${fmtNum(topY - r)} c`
+    );
+    ops.push(`${fmtNum(leftX)} ${fmtNum(bottomY + r)} l`);
+    ops.push(
+      `${fmtNum(leftX)} ${fmtNum(bottomY + r - k)} ${fmtNum(leftX + r - k)} ${fmtNum(bottomY)} ${fmtNum(leftX + r)} ${fmtNum(bottomY)} c`
+    );
+    ops.push('h B');
+    const tw = measureTextWidthPt(lbl.text, 8.5);
+    emitPdfMixedTextOps(
+      ops,
+      lbl.text,
+      leftX + Math.max(3, (widthPt - tw) / 2),
+      bottomY + hPt / 2 - 3,
+      8.5,
+      true,
+      fgRgb
+    );
+    ops.push('Q');
+    return;
+  }
+
+  if (widget.embedBlock) {
+    const eb = widget.embedBlock;
+    const hPt = Math.max(54, Math.min(180, eb.heightPt || 96));
+    const boxBottom = baselineY - 4;
+    const bgRgb = parseHexToPdfRgb('#F9FAFB');
+    const bdrRgb = parseHexToPdfRgb('#D2DAFA');
+    const accentRgb = parseHexToPdfRgb('#2C53F1');
+    ops.push('q');
+    ops.push(`% EmbedBlock:${eb.kind}:${eb.id}`);
+    ops.push(`${fmtNum(bgRgb.r)} ${fmtNum(bgRgb.g)} ${fmtNum(bgRgb.b)} rg`);
+    ops.push(`${fmtNum(x)} ${fmtNum(boxBottom)} ${fmtNum(widthPt)} ${fmtNum(hPt)} re f`);
+    ops.push(`${fmtNum(bdrRgb.r)} ${fmtNum(bdrRgb.g)} ${fmtNum(bdrRgb.b)} RG 0.9 w`);
+    ops.push(`${fmtNum(x)} ${fmtNum(boxBottom)} ${fmtNum(widthPt)} ${fmtNum(hPt)} re S`);
+    ops.push(`${fmtNum(accentRgb.r)} ${fmtNum(accentRgb.g)} ${fmtNum(accentRgb.b)} rg`);
+    ops.push(`${fmtNum(x)} ${fmtNum(boxBottom)} 3.2 ${fmtNum(hPt)} re f`);
+
+    const tagText = eb.kind === 'video' ? '[VIDEO]' : '[IFRAME]';
+    emitPdfMixedTextOps(ops, tagText, x + 10, boxBottom + hPt - 18, 9, true, accentRgb);
+    emitPdfMixedTextOps(
+      ops,
+      (eb.title || eb.kind).slice(0, 36),
+      x + 58,
+      boxBottom + hPt - 18,
+      10,
+      true,
+      parseHexToPdfRgb('#1B1C1F')
+    );
+    emitPdfMixedTextOps(
+      ops,
+      sanitizeDocEmbedUrl(eb.url).slice(0, 68),
+      x + 10,
+      boxBottom + Math.max(10, hPt - 36),
+      8.5,
+      false,
+      parseHexToPdfRgb('#4E5565')
+    );
+    ops.push('Q');
   }
 }
 
@@ -476,6 +582,8 @@ interface ISpanBuildContext {
   chartMap?: Map<string, IDocEmbeddedChart & { id: string }>;
   shapeMap?: Map<string, IDocEmbeddedShape & { id: string }>;
   smartArtMap?: Map<string, IDocSmartArtSpec & { id: string }>;
+  labelBadgeMap?: Map<string, IDocLabelBadge>;
+  embedBlockMap?: Map<string, IDocEmbedBlock>;
 }
 
 function buildStyledSegmentsForSpan(
@@ -580,6 +688,30 @@ function buildStyledSegmentsForSpan(
             fixedWidthPt: Math.min(440, sa.width ?? 400),
             fixedHeightPt: Math.max(110, sa.height ?? 160),
             vectorWidget: { smartArt: sa },
+          });
+        } else if (ctx?.labelBadgeMap?.has(blk.blockId)) {
+          const lbl = ctx.labelBadgeMap.get(blk.blockId)!;
+          out.push({
+            text: lbl.text,
+            fontSize: 8.5,
+            bold: true,
+            color: parseHexToPdfRgb(lbl.color || '#2C53F1'),
+            isDynamicField: false,
+            fixedWidthPt: lbl.widthPt || 48,
+            fixedHeightPt: lbl.heightPt || 18,
+            vectorWidget: { labelBadge: lbl },
+          });
+        } else if (ctx?.embedBlockMap?.has(blk.blockId)) {
+          const eb = ctx.embedBlockMap.get(blk.blockId)!;
+          out.push({
+            text: eb.title || eb.url,
+            fontSize: 9.5,
+            bold: true,
+            color: parseHexToPdfRgb('#1B1C1F'),
+            isDynamicField: false,
+            fixedWidthPt: Math.min(440, eb.widthPt || 420),
+            fixedHeightPt: Math.max(54, Math.min(180, eb.heightPt || 96)),
+            vectorWidget: { embedBlock: eb },
           });
         }
       }
@@ -947,6 +1079,10 @@ function paginateSingleDocToPdfPages(
 
   const liveCallouts = listDocCallouts(snapshot);
   const liveQuotes = listDocQuotes(snapshot);
+  const liveAreas = getDocAreasFromSnapshot(snapshot).filter((a) => !a.hide);
+  const areaById = new Map<string, IDocAreaRegion>(liveAreas.map((a) => [a.id, a]));
+  const renderedAreaBadges = new Set<string>();
+  const liveMainBadge = getDocMainBadgeFromSnapshot(snapshot);
   const spanCtxBase: ISpanBuildContext = {
     fieldsOnly,
     dynamicFieldSpans,
@@ -956,6 +1092,42 @@ function paginateSingleDocToPdfPages(
     chartMap: new Map(listLiveDocCharts(snapshot).map((c) => [c.id, c])),
     shapeMap: new Map(listLiveDocShapes(snapshot).map((s) => [s.id, s])),
     smartArtMap: new Map(listLiveSmartArts(snapshot).map((s) => [s.id, s])),
+    labelBadgeMap: new Map(getDocLabelBadgesFromSnapshot(snapshot).map((b) => [b.id, b])),
+    embedBlockMap: new Map(getDocEmbedBlocksFromSnapshot(snapshot).map((e) => [e.id, e])),
+  };
+
+  const emitCornerBadgePdfOps = (
+    ops: string[],
+    badge: IDocCornerBadge,
+    commentTag: string,
+    defaultLeftX: number,
+    defaultTopY: number
+  ) => {
+    const labelStr = badge.text || (badge.imageDataUrl ? 'BADGE' : '');
+    if (!labelStr) return;
+    const badgeW = Math.max(44, badge.widthPt ?? measureTextWidthPt(labelStr, 8.5) + 16);
+    const badgeH = Math.max(16, badge.heightPt ?? 18);
+    const bx = typeof badge.leftPt === 'number' ? badge.leftPt : defaultLeftX - badgeW;
+    const by = typeof badge.topPt === 'number' ? basePageH - badge.topPt - badgeH : defaultTopY - badgeH;
+    const bgRgb = parseHexToPdfRgb(badge.backgroundColor || '#F3F5FF');
+    const bdrRgb = parseHexToPdfRgb(badge.borderColor || '#D2DAFA');
+    const fgRgb = parseHexToPdfRgb(badge.color || '#2C53F1');
+    ops.push('q');
+    ops.push(`% ${commentTag}`);
+    ops.push(`${fmtNum(bgRgb.r)} ${fmtNum(bgRgb.g)} ${fmtNum(bgRgb.b)} rg`);
+    ops.push(`${fmtNum(bdrRgb.r)} ${fmtNum(bdrRgb.g)} ${fmtNum(bdrRgb.b)} RG 0.8 w`);
+    ops.push(`${fmtNum(bx)} ${fmtNum(by)} ${fmtNum(badgeW)} ${fmtNum(badgeH)} re B`);
+    const tw = measureTextWidthPt(labelStr, 8.5);
+    emitPdfMixedTextOps(
+      ops,
+      labelStr,
+      bx + Math.max(3, (badgeW - tw) / 2),
+      by + badgeH / 2 - 3,
+      8.5,
+      true,
+      fgRgb
+    );
+    ops.push('Q');
   };
 
   const renderTokensRowAt = (
@@ -1051,6 +1223,66 @@ function paginateSingleDocToPdfPages(
     const pagination = readParagraphPaginationFlags(p);
     if (!pagelessMode && pagination.pageBreakBefore && currentOps().length > 0) {
       startNewPage();
+    }
+
+    const styledSep = p?.paragraphStyle?.yudaoStyledSeparator as
+      | IDocStyledSeparatorEntry
+      | undefined;
+    if (styledSep && !fieldsOnly) {
+      if (!pagelessMode && cursorY - 18 < marginBottom) {
+        startNewPage();
+      }
+      const ops = currentOps();
+      const sepY = cursorY - 8;
+      const strokeRgb = parseHexToPdfRgb(styledSep.color || '#7D8698');
+      const sw = Math.max(0.6, styledSep.strokeWidthPt || 1.2);
+      const x1 = marginLeft;
+      const x2 = marginLeft + Math.min(contentWidth, styledSep.spanWidthPt || contentWidth);
+      const ds: DocSeparatorDashStyle = styledSep.dashStyle || 'single';
+
+      ops.push('q');
+      ops.push(`% StyledSeparator:${ds}`);
+      ops.push(`${fmtNum(strokeRgb.r)} ${fmtNum(strokeRgb.g)} ${fmtNum(strokeRgb.b)} RG ${fmtNum(sw)} w`);
+
+      if (ds === 'double') {
+        ops.push(`${fmtNum(x1)} ${fmtNum(sepY + 1.4)} m ${fmtNum(x2)} ${fmtNum(sepY + 1.4)} l S`);
+        ops.push(`${fmtNum(x1)} ${fmtNum(sepY - 1.4)} m ${fmtNum(x2)} ${fmtNum(sepY - 1.4)} l S`);
+      } else if (ds === 'wavy') {
+        const step = 8;
+        const amp = 2.4;
+        let curWaveX = x1;
+        let waveDir = 1;
+        ops.push(`${fmtNum(x1)} ${fmtNum(sepY)} m`);
+        while (curWaveX < x2) {
+          const nx = Math.min(x2, curWaveX + step / 2);
+          const cx1 = curWaveX + (nx - curWaveX) * 0.35;
+          const cx2 = curWaveX + (nx - curWaveX) * 0.65;
+          const cy = sepY + waveDir * amp;
+          ops.push(
+            `${fmtNum(cx1)} ${fmtNum(cy)} ${fmtNum(cx2)} ${fmtNum(cy)} ${fmtNum(nx)} ${fmtNum(sepY)} c`
+          );
+          curWaveX = nx;
+          waveDir = -waveDir;
+        }
+        ops.push('S');
+      } else {
+        if (ds === 'dot') {
+          ops.push('1 J [1.2 3.2] 0 d');
+        } else if (ds === 'dashSmallGap') {
+          ops.push('[5 2.5] 0 d');
+        } else if (ds === 'dashLargeGap') {
+          ops.push('[10 6] 0 d');
+        } else if (ds === 'dashDot') {
+          ops.push('[7 3 1.5 3] 0 d');
+        } else if (ds === 'dashDotDot') {
+          ops.push('[7 2.5 1.5 2.5 1.5 2.5] 0 d');
+        }
+        ops.push(`${fmtNum(x1)} ${fmtNum(sepY)} m ${fmtNum(x2)} ${fmtNum(sepY)} l S`);
+      }
+
+      ops.push('Q');
+      cursorY -= 16;
+      return;
     }
 
     const dividerStyle = p?.paragraphStyle?.yudaoHorizontalDivider as
@@ -1318,6 +1550,11 @@ function paginateSingleDocToPdfPages(
         const ops = currentOps();
         const boxTop = cursorY + 2;
         const boxBottom = boxTop - totalBlockH;
+        const hitAreaId = p?.paragraphStyle?.yudaoAreaId as string | undefined;
+        const hitArea = hitAreaId ? areaById.get(hitAreaId) : undefined;
+        if (hitArea) {
+          ops.push(`% DocArea:${hitArea.id}:${hitArea.mode}`);
+        }
         if (bdrShd.shadingFill) {
           const shRgb = parseHexToPdfRgb(bdrShd.shadingFill);
           ops.push('% ParagraphShading');
@@ -1335,6 +1572,16 @@ function paginateSingleDocToPdfPages(
           marginLeft + contentWidth,
           boxTop
         );
+        if (hitArea?.badge && !renderedAreaBadges.has(hitArea.id)) {
+          renderedAreaBadges.add(hitArea.id);
+          emitCornerBadgePdfOps(
+            ops,
+            hitArea.badge,
+            `DocAreaBadge:${hitArea.id}`,
+            marginLeft + contentWidth - 4,
+            boxTop - 2
+          );
+        }
         cursorY -= bdrPad;
       }
 
@@ -1754,6 +2001,48 @@ function paginateSingleDocToPdfPages(
         true,
         { r: 0.86, g: 0.15, b: 0.15 }
       );
+      postOps.push('Q');
+    }
+
+    // 3b. Document Main Corner Badge (`mainBadge` on Page 1)
+    if (pageIdx === 0 && liveMainBadge && !fieldsOnly) {
+      const defaultBadgeRightX =
+        liveMainBadge.position === 'top-left'
+          ? marginLeft + (liveMainBadge.widthPt ?? 80)
+          : pageW - marginRight;
+      emitCornerBadgePdfOps(
+        postOps,
+        liveMainBadge,
+        'DocMainBadge',
+        defaultBadgeRightX,
+        finalPageH - 18
+      );
+    }
+
+    // 3c. Freehand Graffiti Vector Annotation Layer (`m ... l S`)
+    const pageStrokes = !fieldsOnly
+      ? (templateMeta.graffitiStrokes ?? []).filter(
+          (s) => s.pageIndex === pageIdx && s.points.length > 0
+        )
+      : [];
+    for (const stroke of pageStrokes) {
+      const sRgb = parseHexToPdfRgb(stroke.color || '#2C53F1');
+      const sw = Math.max(0.5, stroke.widthPt || 1.8);
+      postOps.push('q');
+      postOps.push(`% GraffitiStroke:${stroke.id}:page=${pageIdx}`);
+      postOps.push('1 J 1 j');
+      postOps.push(`${fmtNum(sRgb.r)} ${fmtNum(sRgb.g)} ${fmtNum(sRgb.b)} RG ${fmtNum(sw)} w`);
+      if (stroke.points.length === 1) {
+        const p0 = stroke.points[0];
+        const py0 = finalPageH - p0.yPt;
+        postOps.push(`${fmtNum(p0.xPt)} ${fmtNum(py0)} m ${fmtNum(p0.xPt + 0.5)} ${fmtNum(py0)} l S`);
+      } else {
+        const segOps = stroke.points.map((pt, idx) => {
+          const py = finalPageH - pt.yPt;
+          return `${fmtNum(pt.xPt)} ${fmtNum(py)} ${idx === 0 ? 'm' : 'l'}`;
+        });
+        postOps.push(`${segOps.join(' ')} S`);
+      }
       postOps.push('Q');
     }
 

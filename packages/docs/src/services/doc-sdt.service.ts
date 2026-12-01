@@ -164,6 +164,36 @@ export class DocSdtService extends Disposable implements IDocSdtService {
       ...(cached.columnGroupConfig !== undefined || fromSnap.columnGroupConfig
         ? { columnGroupConfig: cached.columnGroupConfig ?? fromSnap.columnGroupConfig }
         : {}),
+      ...(cached.docAreas !== undefined || fromSnap.docAreas
+        ? { docAreas: cached.docAreas ?? fromSnap.docAreas }
+        : {}),
+      ...(cached.mainBadge !== undefined || fromSnap.mainBadge !== undefined
+        ? { mainBadge: cached.mainBadge !== undefined ? cached.mainBadge : fromSnap.mainBadge }
+        : {}),
+      ...(cached.labelBadges !== undefined || fromSnap.labelBadges
+        ? { labelBadges: cached.labelBadges ?? fromSnap.labelBadges }
+        : {}),
+      ...(cached.cascadeRules !== undefined || fromSnap.cascadeRules
+        ? { cascadeRules: cached.cascadeRules ?? fromSnap.cascadeRules }
+        : {}),
+      ...(cached.cascadeBaselines !== undefined || fromSnap.cascadeBaselines
+        ? { cascadeBaselines: cached.cascadeBaselines ?? fromSnap.cascadeBaselines }
+        : {}),
+      ...(cached.cascadeHeadingBaselines !== undefined || fromSnap.cascadeHeadingBaselines
+        ? { cascadeHeadingBaselines: cached.cascadeHeadingBaselines ?? fromSnap.cascadeHeadingBaselines }
+        : {}),
+      ...(cached.styledSeparators !== undefined || fromSnap.styledSeparators
+        ? { styledSeparators: cached.styledSeparators ?? fromSnap.styledSeparators }
+        : {}),
+      ...(cached.embedBlocks !== undefined || fromSnap.embedBlocks
+        ? { embedBlocks: cached.embedBlocks ?? fromSnap.embedBlocks }
+        : {}),
+      ...(cached.macros !== undefined || fromSnap.macros
+        ? { macros: { ...(fromSnap.macros ?? {}), ...(cached.macros ?? {}) } }
+        : {}),
+      ...(cached.graffitiStrokes !== undefined || fromSnap.graffitiStrokes
+        ? { graffitiStrokes: cached.graffitiStrokes ?? fromSnap.graffitiStrokes }
+        : {}),
     };
   }
 

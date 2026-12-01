@@ -22,6 +22,8 @@ import type {
   IDocSdtControlSpec,
   IDocTableRowLoopConfig,
 } from '../types/doc-sdt';
+import { isOffsetReadonlyByArea } from '../utils/doc-areas-and-badges';
+import { evaluateDocCascadeRulesInPlace } from '../utils/doc-cascade-and-particles';
 import {
   buildQrOrBarcodeDataUri,
   insertInlineDrawingIntoSnapshot,
@@ -289,6 +291,13 @@ export const UpdateDocSdtValueCommand: ICommand<IUpdateDocSdtValueCommandParams>
       return false;
     }
 
+    if (
+      !params.force &&
+      isOffsetReadonlyByArea(docModel.getSnapshot(), targetRange.startIndex, currentMode)
+    ) {
+      return false;
+    }
+
     const { text, showingPlaceholder, normalizedValue } = formatSdtDisplayText(resolved, params.value);
     const nextProps = buildSdtPropertiesFromSpec(resolved, showingPlaceholder, normalizedValue);
     const matchedHighlight = !showingPlaceholder
@@ -339,10 +348,16 @@ export const UpdateDocSdtValueCommand: ICommand<IUpdateDocSdtValueCommandParams>
     const latestMeta = readDocTemplateMetadataFromSnapshot(workingSnap);
     const visOutcome = evaluateLiveVisibilityClauses(workingSnap, latestMeta);
 
+    // 2b. Declarative `IDocCascadeRule` evaluation (`conceptId` / `controlId` / `headingTitle` + baseline restoration)
+    const cascadeOutcome = evaluateDocCascadeRulesInPlace(visOutcome.snapshot, baseMeta.sampleData);
+
     // 3. Live reactive inline document formulas (`IDocInlineFormula`)
     const inlineChanged = recalculateInlineFormulasInPlace(visOutcome.snapshot, baseMeta.sampleData);
     const syncedMeta = readDocTemplateMetadataFromSnapshot(visOutcome.snapshot);
 
+    if (cascadeOutcome.changed) {
+      syncSnapshotAuxFields(docModel, visOutcome.snapshot);
+    }
     sdtService.setTemplateMetadata(unitId, syncedMeta);
 
     const finalBody = visOutcome.snapshot.body!;
@@ -356,7 +371,13 @@ export const UpdateDocSdtValueCommand: ICommand<IUpdateDocSdtValueCommandParams>
       docModel,
       finalBody,
       nextCursor,
-      Boolean(params.force || computedChanged || visOutcome.changed || inlineChanged)
+      Boolean(
+        params.force ||
+          computedChanged ||
+          visOutcome.changed ||
+          cascadeOutcome.changed ||
+          inlineChanged
+      )
     );
   },
 };
@@ -451,6 +472,7 @@ export interface IDeleteDocSdtCommandParams {
   unitId?: string;
   controlId: string;
   keepText?: boolean;
+  force?: boolean;
 }
 
 export const DeleteDocSdtCommand: ICommand<IDeleteDocSdtCommandParams> = {
@@ -461,12 +483,25 @@ export const DeleteDocSdtCommand: ICommand<IDeleteDocSdtCommandParams> = {
     const docModel = getTargetDocModel(accessor, params.unitId);
     const prevBody = docModel?.getSnapshot().body;
     if (!docModel || !prevBody) return false;
-    if (accessor.get(IDocSdtService).getDocMode(docModel.getUnitId()) === 'view') return false;
+    const unitId = docModel.getUnitId();
+    const sdtService = accessor.get(IDocSdtService);
+    const currentMode = sdtService.getDocMode(unitId);
+    if (currentMode === 'view') return false;
 
     const targetRange = prevBody.customRanges?.find(
       (r) => r.rangeId === params.controlId && r.rangeType === CustomRangeType.SDT
     );
     if (!targetRange) return false;
+
+    if ((targetRange.properties as Record<string, unknown> | undefined)?.deletable === false && !params.force) {
+      return false;
+    }
+    if (
+      !params.force &&
+      isOffsetReadonlyByArea(docModel.getSnapshot(), targetRange.startIndex, currentMode)
+    ) {
+      return false;
+    }
 
     const unlockedPrev = Tools.deepClone(prevBody);
     unlockedPrev.customRanges = (unlockedPrev.customRanges ?? []).map((r) =>
@@ -517,13 +552,17 @@ export const FillDocDatasetCommand: ICommand<IFillDocDatasetCommandParams> = {
     const sdtService = accessor.get(IDocSdtService);
     if (sdtService.getDocMode(docModel.getUnitId()) === 'view') return false;
 
-    const meta = sdtService.getTemplateMetadata(docModel.getUnitId());
-    const filledSnapshot = fillDatasetIntoDocSnapshot(docModel.getSnapshot(), params.data, {
+    const unitId = docModel.getUnitId();
+    const meta = sdtService.getTemplateMetadata(unitId);
+    const baseSnap = Tools.deepClone(docModel.getSnapshot());
+    writeDocTemplateMetadataToSnapshot(baseSnap, meta);
+    const filledSnapshot = fillDatasetIntoDocSnapshot(baseSnap, params.data, {
       tableRowLoops: meta.tableRowLoops,
     });
     if (!filledSnapshot.body) return false;
 
     syncSnapshotAuxFields(docModel, filledSnapshot);
+    sdtService.setTemplateMetadata(unitId, readDocTemplateMetadataFromSnapshot(filledSnapshot));
     return executeBodyUpdateViaRichTextMutation(accessor, docModel, filledSnapshot.body, undefined, true);
   },
 };
@@ -1064,3 +1103,4 @@ export const InsertDocQrOrBarcodeBlockCommand: ICommand<IInsertDocQrOrBarcodeBlo
 
 export * from './doc-v204.command';
 export * from './doc-wave2.command';
+export * from './doc-batch3.command';

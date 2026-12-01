@@ -4,7 +4,7 @@ import { BehaviorSubject, type Observable } from 'rxjs';
 export type DocModalTabMode = 'preview' | 'form' | 'json';
 
 export interface IUniverDocsUIFeatures {
-  /** Enable Canvas-Editor style structured SDT controls (text/date/select/checkbox/lock). Default: `false` */
+  /** Enable structured SDT form controls (text/date/select/cascader/checkbox/lock). Default: `false` */
   sdtControls?: boolean;
   /** Enable business dataset tree & variable binding for contract/EMR templates. Default: `false` */
   datasetBinding?: boolean;

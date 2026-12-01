@@ -175,6 +175,53 @@ import {
   UpdateAllDocFieldsCommand,
   UpdateDocImageTransformCommand,
   UpdateDocSmartArtCommand,
+  AddDocCascadeRuleCommand,
+  AddDocGraffitiStrokeCommand,
+  ApplyDocMacrosCommand,
+  ClearDocGraffitiStrokesCommand,
+  DeleteDocAreaCommand,
+  type DocMacroResolver,
+  type DocSeparatorDashStyle,
+  EvaluateDocCascadeRulesCommand,
+  evaluateDocCascadeRules,
+  getDocAreaBadgeFromSnapshot,
+  getDocAreasFromSnapshot,
+  getDocAreaValueFromSnapshot,
+  getDocCascadeRulesFromSnapshot,
+  getDocEmbedBlocksFromSnapshot,
+  getDocGraffitiStrokesFromSnapshot,
+  getDocLabelBadgesFromSnapshot,
+  getDocMainBadgeFromSnapshot,
+  getStyledSeparatorsFromSnapshot,
+  type IDocAddGraffitiStrokeSpec,
+  type IDocAreaRegion,
+  type IDocAreaValueResult,
+  type IDocCascadeEvaluationResult,
+  type IDocCascadeRule,
+  type IDocCornerBadge,
+  type IDocEmbedBlock,
+  type IDocGraffitiStroke,
+  type IDocInsertAreaSpec,
+  type IDocInsertEmbedBlockSpec,
+  type IDocInsertLabelBadgeSpec,
+  type IDocLabelBadge,
+  type IDocStyledSeparatorEntry,
+  InsertDocAreaCommand,
+  InsertDocEmbedBlockCommand,
+  InsertDocLabelBadgeCommand,
+  InsertStyledSeparatorCommand,
+  isOffsetReadonlyByArea,
+  normalizeMacroName,
+  registerDocMacro,
+  RemoveDocCascadeRuleCommand,
+  RemoveDocEmbedBlockCommand,
+  RemoveDocLabelBadgeCommand,
+  SetDocAreaBadgeCommand,
+  SetDocAreaPropertiesCommand,
+  SetDocAreaValueCommand,
+  SetDocCascadeRulesCommand,
+  SetDocMainBadgeCommand,
+  unregisterDocMacro,
 } from '@yudao/univer-docs';
 
 export class FEnterpriseDoc {
@@ -262,11 +309,12 @@ export class FEnterpriseDoc {
     });
   }
 
-  deleteSdtControl(controlId: string, keepText = false): boolean {
+  deleteSdtControl(controlId: string, keepText = false, force = false): boolean {
     return this._commandService.syncExecuteCommand(DeleteDocSdtCommand.id, {
       unitId: this.getId(),
       controlId,
       keepText,
+      force,
     });
   }
 
@@ -1247,6 +1295,275 @@ export class FEnterpriseDoc {
       format: 'odt',
       data,
       target: options?.target,
+    });
+  }
+
+  // ---- v1.6.204 Batch 3: Named Sub-Regions (`Area`/`Zone`) + Corner & Label Badges ----
+
+  insertDocArea(spec: IDocInsertAreaSpec, offset?: number): IDocAreaRegion | null {
+    let created: IDocAreaRegion | null = null;
+    const ok = this._commandService.syncExecuteCommand(InsertDocAreaCommand.id, {
+      unitId: this.getId(),
+      offset,
+      spec,
+      onResult: (area: IDocAreaRegion) => {
+        created = area;
+      },
+    });
+    if (!ok) return null;
+    return created ?? this.getDocAreas().find((a) => a.id === spec.id || a.name === spec.name) ?? null;
+  }
+
+  getDocAreas(): IDocAreaRegion[] {
+    return getDocAreasFromSnapshot(this.save());
+  }
+
+  getDocAreaValue(areaId: string): IDocAreaValueResult | null {
+    return getDocAreaValueFromSnapshot(this.save(), areaId);
+  }
+
+  setDocAreaValue(areaId: string, newText: string): boolean {
+    return this._commandService.syncExecuteCommand(SetDocAreaValueCommand.id, {
+      unitId: this.getId(),
+      areaId,
+      newText,
+    });
+  }
+
+  setDocAreaProperties(
+    areaId: string,
+    patch: Partial<Omit<IDocAreaRegion, 'id' | 'startParagraphIndex' | 'endParagraphIndex'>>
+  ): boolean {
+    return this._commandService.syncExecuteCommand(SetDocAreaPropertiesCommand.id, {
+      unitId: this.getId(),
+      areaId,
+      patch,
+    });
+  }
+
+  deleteDocArea(
+    areaId: string,
+    options?: { force?: boolean; keepContent?: boolean }
+  ): boolean {
+    return this._commandService.syncExecuteCommand(DeleteDocAreaCommand.id, {
+      unitId: this.getId(),
+      areaId,
+      force: options?.force,
+      keepContent: options?.keepContent,
+    });
+  }
+
+  isOffsetReadonlyByArea(offset: number, globalMode?: DocWorkMode): boolean {
+    return isOffsetReadonlyByArea(this.save(), offset, globalMode ?? this.getMode());
+  }
+
+  setDocMainBadge(badge: IDocCornerBadge | null): boolean {
+    return this._commandService.syncExecuteCommand(SetDocMainBadgeCommand.id, {
+      unitId: this.getId(),
+      badge,
+    });
+  }
+
+  getDocMainBadge(): IDocCornerBadge | null {
+    return getDocMainBadgeFromSnapshot(this.save());
+  }
+
+  setDocAreaBadge(areaId: string, badge: IDocCornerBadge | null): boolean {
+    return this._commandService.syncExecuteCommand(SetDocAreaBadgeCommand.id, {
+      unitId: this.getId(),
+      areaId,
+      badge,
+    });
+  }
+
+  getDocAreaBadge(areaId: string): IDocCornerBadge | null {
+    return getDocAreaBadgeFromSnapshot(this.save(), areaId);
+  }
+
+  insertDocLabelBadge(spec: IDocInsertLabelBadgeSpec, offset?: number): IDocLabelBadge | null {
+    let created: IDocLabelBadge | null = null;
+    const ok = this._commandService.syncExecuteCommand(InsertDocLabelBadgeCommand.id, {
+      unitId: this.getId(),
+      offset,
+      spec,
+      onResult: (b: IDocLabelBadge) => {
+        created = b;
+      },
+    });
+    if (!ok) return null;
+    return created;
+  }
+
+  getDocLabelBadges(): IDocLabelBadge[] {
+    return getDocLabelBadgesFromSnapshot(this.save());
+  }
+
+  removeDocLabelBadge(id: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveDocLabelBadgeCommand.id, {
+      unitId: this.getId(),
+      id,
+    });
+  }
+
+  // ---- v1.6.204 Batch 3: Declarative Control Cascade Engine ----
+
+  setDocCascadeRules(rules: IDocCascadeRule[]): boolean {
+    return this._commandService.syncExecuteCommand(SetDocCascadeRulesCommand.id, {
+      unitId: this.getId(),
+      rules,
+    });
+  }
+
+  addDocCascadeRule(rule: IDocCascadeRule): boolean {
+    return this._commandService.syncExecuteCommand(AddDocCascadeRuleCommand.id, {
+      unitId: this.getId(),
+      rule,
+    });
+  }
+
+  removeDocCascadeRule(ruleId: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveDocCascadeRuleCommand.id, {
+      unitId: this.getId(),
+      ruleId,
+    });
+  }
+
+  getDocCascadeRules(): IDocCascadeRule[] {
+    return getDocCascadeRulesFromSnapshot(this.save());
+  }
+
+  evaluateDocCascadeRules(extraData?: Record<string, unknown>): IDocCascadeEvaluationResult {
+    let out: IDocCascadeEvaluationResult | null = null;
+    this._commandService.syncExecuteCommand(EvaluateDocCascadeRulesCommand.id, {
+      unitId: this.getId(),
+      extraData,
+      onResult: (res: IDocCascadeEvaluationResult) => {
+        out = res;
+      },
+    });
+    return out ?? evaluateDocCascadeRules(this.save(), extraData);
+  }
+
+  // ---- v1.6.204 Batch 3: Styled Separators, Embed Blocks, Macros & Freehand Graffiti ----
+
+  insertStyledSeparator(
+    dashStyle: DocSeparatorDashStyle = 'single',
+    color?: string,
+    widthPt?: number,
+    offset?: number
+  ): IDocStyledSeparatorEntry | null {
+    let created: IDocStyledSeparatorEntry | null = null;
+    const ok = this._commandService.syncExecuteCommand(InsertStyledSeparatorCommand.id, {
+      unitId: this.getId(),
+      dashStyle,
+      color,
+      widthPt,
+      offset,
+      onResult: (sep: IDocStyledSeparatorEntry) => {
+        created = sep;
+      },
+    });
+    if (!ok) return null;
+    return created;
+  }
+
+  getStyledSeparators(): IDocStyledSeparatorEntry[] {
+    return getStyledSeparatorsFromSnapshot(this.save());
+  }
+
+  insertDocEmbedBlock(
+    spec: IDocInsertEmbedBlockSpec,
+    offset?: number
+  ): IDocEmbedBlock | null {
+    let created: IDocEmbedBlock | null = null;
+    const ok = this._commandService.syncExecuteCommand(InsertDocEmbedBlockCommand.id, {
+      unitId: this.getId(),
+      offset,
+      spec,
+      onResult: (eb: IDocEmbedBlock) => {
+        created = eb;
+      },
+    });
+    if (!ok) return null;
+    return created;
+  }
+
+  getDocEmbedBlocks(): IDocEmbedBlock[] {
+    return getDocEmbedBlocksFromSnapshot(this.save());
+  }
+
+  removeDocEmbedBlock(id: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveDocEmbedBlockCommand.id, {
+      unitId: this.getId(),
+      id,
+    });
+  }
+
+  registerDocMacro(name: string, resolverOrValue: DocMacroResolver): void {
+    const key = normalizeMacroName(name);
+    if (!key) return;
+    registerDocMacro(key, resolverOrValue, this.getId());
+    if (typeof resolverOrValue !== 'function') {
+      const prev = this.getTemplateMetadata();
+      this.setTemplateMetadata({
+        ...prev,
+        macros: {
+          ...(prev.macros ?? {}),
+          [key]: String(resolverOrValue),
+        },
+      });
+    }
+  }
+
+  unregisterDocMacro(name: string): boolean {
+    const key = normalizeMacroName(name);
+    const removedRuntime = unregisterDocMacro(key, this.getId());
+    const prev = this.getTemplateMetadata();
+    if (prev.macros && Object.prototype.hasOwnProperty.call(prev.macros, key)) {
+      const nextMacros = { ...prev.macros };
+      delete nextMacros[key];
+      this.setTemplateMetadata({
+        ...prev,
+        macros: nextMacros,
+      });
+      return true;
+    }
+    return removedRuntime;
+  }
+
+  applyDocMacros(extraMacros?: Record<string, DocMacroResolver>): number {
+    let count = 0;
+    this._commandService.syncExecuteCommand(ApplyDocMacrosCommand.id, {
+      unitId: this.getId(),
+      extraMacros,
+      onResult: (n: number) => {
+        count = n;
+      },
+    });
+    return count;
+  }
+
+  addDocGraffitiStroke(spec: IDocAddGraffitiStrokeSpec): IDocGraffitiStroke | null {
+    let created: IDocGraffitiStroke | null = null;
+    const ok = this._commandService.syncExecuteCommand(AddDocGraffitiStrokeCommand.id, {
+      unitId: this.getId(),
+      spec,
+      onResult: (stroke: IDocGraffitiStroke) => {
+        created = stroke;
+      },
+    });
+    if (!ok) return null;
+    return created;
+  }
+
+  getDocGraffitiStrokes(pageIndex?: number): IDocGraffitiStroke[] {
+    return getDocGraffitiStrokesFromSnapshot(this.save(), pageIndex);
+  }
+
+  clearDocGraffitiStrokes(pageIndex?: number): boolean {
+    return this._commandService.syncExecuteCommand(ClearDocGraffitiStrokesCommand.id, {
+      unitId: this.getId(),
+      pageIndex,
     });
   }
 }

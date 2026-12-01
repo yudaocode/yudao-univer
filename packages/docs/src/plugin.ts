@@ -11,7 +11,9 @@ import {
   UndoCommand,
   UniverInstanceType,
 } from '@univerjs/core';
+import { DocSelectionManagerService } from '@univerjs/docs';
 import {
+  ALL_DOC_BATCH3_COMMANDS,
   ALL_DOC_WAVE2_COMMANDS,
   ConvertTextToDocTableCommand,
   DeleteDocSdtCommand,
@@ -62,6 +64,7 @@ import { DocAiCopilotService, IDocAiCopilotService } from './services/doc-ai-cop
 import { DocIoService, type IDocIoAdapter, IDocIoService } from './services/doc-io.service';
 import { DocSdtService, IDocSdtService } from './services/doc-sdt.service';
 import type { DocWorkMode, IDocAiCopilotAdapter } from './types/doc-sdt';
+import { isOffsetReadonlyByArea } from './utils/doc-areas-and-badges';
 import { reconcileTemplateMetadataWithLiveSnapshot } from './utils/doc-v204-enhancements';
 
 export interface IUniverDocsExtConfig {
@@ -128,6 +131,7 @@ const VIEW_MODE_BLOCKED_IDS = new Set<string>([
   InsertDocTableOfContentsCommand.id,
   RefreshDocTableOfContentsCommand.id,
   ...ALL_DOC_WAVE2_COMMANDS.map((cmd) => cmd.id),
+  ...ALL_DOC_BATCH3_COMMANDS.map((cmd) => cmd.id),
 ]);
 
 export const UNIVER_DOCS_EXT_PLUGIN_NAME = 'YUDAO_UNIVER_DOCS_EXT_PLUGIN';
@@ -213,6 +217,26 @@ export class UniverDocsExtPlugin extends Plugin {
         if (targetUnitId && sdtService.getDocMode(targetUnitId) === 'view') {
           throw new CanceledError();
         }
+
+        // Enforce per-area `mode` (`readonly` / `form`) on interactive `doc.command.*` edits
+        if (targetUnitId && commandInfo.id.startsWith('doc.command.')) {
+          try {
+            const docUnit = this._univerInstanceService.getUnit<DocumentDataModel>(
+              targetUnitId,
+              UniverInstanceType.UNIVER_DOC
+            );
+            const selService = this._injector.get(DocSelectionManagerService);
+            const activeRange = selService.getActiveTextRange();
+            if (docUnit && activeRange && typeof activeRange.startOffset === 'number') {
+              const globalMode = sdtService.getDocMode(targetUnitId);
+              if (isOffsetReadonlyByArea(docUnit.getSnapshot(), activeRange.startOffset, globalMode)) {
+                throw new CanceledError();
+              }
+            }
+          } catch (err) {
+            if (err instanceof CanceledError) throw err;
+          }
+        }
       })
     );
 
@@ -262,6 +286,7 @@ export class UniverDocsExtPlugin extends Plugin {
       InsertDocTableOfContentsCommand,
       RefreshDocTableOfContentsCommand,
       ...ALL_DOC_WAVE2_COMMANDS,
+      ...ALL_DOC_BATCH3_COMMANDS,
     ];
     for (const cmd of commands) {
       this.disposeWithMe(this._commandService.registerCommand(cmd));

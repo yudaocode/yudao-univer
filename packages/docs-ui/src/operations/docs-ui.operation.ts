@@ -10,6 +10,7 @@ import {
 } from '@univerjs/core';
 import { ISidebarService } from '@univerjs/ui';
 import {
+  DEFAULT_CASCADER_OPTIONS,
   type DocIoTarget,
   type DocSdtControlKind,
   FillDocDatasetCommand,
@@ -187,6 +188,20 @@ export const QuickInsertDocSdtOperation: IOperation<{ kind: DocSdtControlKind }>
           ],
         },
         initialValue: 'src,deploy_doc',
+      });
+    }
+
+    if (kind === 'cascader') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'cascader',
+          alias: '履约交付地区',
+          tag: `cascader_${suffix}`,
+          lock: 'sdtLocked',
+          cascaderOptions: DEFAULT_CASCADER_OPTIONS,
+          cascaderSeparator: ' / ',
+        },
+        initialValue: 'gd / sz / ns',
       });
     }
 

@@ -12,10 +12,14 @@ import {
 } from '@univerjs/docs';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
+  AddDocCascadeRuleCommand,
+  ApplyDocMacrosCommand,
   checkDocumentSpellingAndTerms,
+  DeleteDocAreaCommand,
   DeleteDocSdtCommand,
   DeleteDocTableColumnCommand,
   DeleteDocTableRowCommand,
+  type DocAreaMode,
   type DocInlineFormulaFormat,
   type DocSdtControlKind,
   type DocSdtLockPolicy,
@@ -23,12 +27,15 @@ import {
   type DocSdtVisualChrome,
   EvaluateDocTableFormulasCommand,
   FindAndReplaceDocTextCommand,
+  getDocAreasFromSnapshot,
+  getDocCascadeRulesFromSnapshot,
   getDocumentStatistics,
   getParagraphPagination,
   type IDocAiRiskFinding,
   IDocAiCopilotService,
   IDocIoService,
   IDocSdtService,
+  InsertDocAreaCommand,
   InsertDocBookmarkCommand,
   InsertDocInlineFormulaCommand,
   InsertDocTableColumnCommand,
@@ -43,12 +50,14 @@ import {
   RecalculateDocInlineFormulasCommand,
   RecordDocRevisionCommand,
   RemoveDocBookmarkCommand,
+  RemoveDocCascadeRuleCommand,
   ReplaceDocUnitSnapshotCommand,
   ResolveDocRevisionCommand,
   RestoreDocVersionCommand,
   runMailMergeBatchOnSnapshot,
   SaveDocVersionCommand,
   SetDocActiveRoleCommand,
+  SetDocAreaPropertiesCommand,
   SetDocModeCommand,
   SetDocTableRepeatHeaderCommand,
   SetDocTrackChangesCommand,
@@ -107,6 +116,9 @@ export const DocInspectorPanel: React.FC = () => {
   const [replaceTip, setReplaceTip] = useState('');
   const [targetParaIdx, setTargetParaIdx] = useState(0);
   const [wave2IoTip, setWave2IoTip] = useState('');
+  const [newAreaName, setNewAreaName] = useState('补充协议区域');
+  const [newCascadeCond, setNewCascadeCond] = useState('contractType == "跨境采购" && amount > 500000');
+  const [newCascadeConcept, setNewCascadeConcept] = useState('taxClause');
   const versionsTick = useObservable(sdtService.versionsChange$, '');
 
   useEffect(() => {
@@ -128,6 +140,8 @@ export const DocInspectorPanel: React.FC = () => {
   const tables = listDocTables(snapshot);
   const inlineFormulas = listDocInlineFormulas(snapshot);
   const bookmarks = listDocBookmarks(snapshot);
+  const docAreas = getDocAreasFromSnapshot(snapshot);
+  const cascadeRules = getDocCascadeRulesFromSnapshot(snapshot);
   const activeCtrl = controls.find((c) => c.id === activeControlId) ?? null;
   const metadata = sdtService.getTemplateMetadata(unit.getUnitId());
   const activeRole = sdtService.getActiveRole(unit.getUnitId()) || '';
@@ -436,6 +450,233 @@ export const DocInspectorPanel: React.FC = () => {
         </div>
 
         {renderRoleSwitcherCard()}
+
+        <div className="yudao-doc-section">
+          <div className="yudao-doc-section-title">
+            <span>命名子区域 (Area / Zone) ({docAreas.length})</span>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(ApplyDocMacrosCommand.id, {
+                  unitId: unit.getUnitId(),
+                })
+              }
+            >
+              解析宏变量
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              placeholder="新建子区域名称"
+              value={newAreaName}
+              onChange={(e) => setNewAreaName(e.target.value)}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #E3E5EA',
+                borderRadius: 6,
+                color: '#1B1C1F',
+                background: '#FFFFFF',
+              }}
+            />
+            <button
+              type="button"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() => {
+                if (!newAreaName.trim()) return;
+                commandService.syncExecuteCommand(InsertDocAreaCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    name: newAreaName.trim(),
+                    mode: 'edit',
+                    backgroundColor: '#F9FAFB',
+                    borderColor: '#D2DAFA',
+                  },
+                });
+              }}
+            >
+              + 插入区域
+            </button>
+          </div>
+          {docAreas.length === 0 ? (
+            <div style={{ fontSize: 11, color: '#7D8698' }}>
+              暂无命名子区域；插入后可按区域独立配置编辑、仅填表或只读锁定模式。
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              {docAreas.map((area) => (
+                <div
+                  key={area.id}
+                  style={{
+                    padding: '6px 8px',
+                    borderRadius: 6,
+                    border: '1px solid #E3E5EA',
+                    background: '#FFFFFF',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
+                      {area.name}
+                      {area.hide ? ' (已隐藏)' : ` (P${area.startParagraphIndex + 1}-P${area.endParagraphIndex + 1})`}
+                    </span>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        type="button"
+                        className="yudao-doc-mini-btn"
+                        style={{ padding: '1px 6px', fontSize: 10.5 }}
+                        onClick={() =>
+                          commandService.syncExecuteCommand(SetDocAreaPropertiesCommand.id, {
+                            unitId: unit.getUnitId(),
+                            areaId: area.id,
+                            patch: { hide: !area.hide },
+                          })
+                        }
+                      >
+                        {area.hide ? '恢复显示' : '隐藏'}
+                      </button>
+                      {area.deletable !== false && (
+                        <button
+                          type="button"
+                          className="yudao-doc-mini-btn is-danger"
+                          style={{ padding: '1px 6px', fontSize: 10.5 }}
+                          onClick={() =>
+                            commandService.syncExecuteCommand(DeleteDocAreaCommand.id, {
+                              unitId: unit.getUnitId(),
+                              areaId: area.id,
+                            })
+                          }
+                        >
+                          删除
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <select
+                    value={area.mode}
+                    onChange={(e) =>
+                      commandService.syncExecuteCommand(SetDocAreaPropertiesCommand.id, {
+                        unitId: unit.getUnitId(),
+                        areaId: area.id,
+                        patch: { mode: e.target.value as DocAreaMode },
+                      })
+                    }
+                    style={{
+                      fontSize: 11,
+                      padding: '3px 6px',
+                      border: '1px solid #E3E5EA',
+                      borderRadius: 4,
+                      background: '#F9FAFB',
+                      color: '#31363F',
+                    }}
+                  >
+                    <option value="edit">自由编辑模式 (edit)</option>
+                    <option value="form">仅允许填写内部控件 (form)</option>
+                    <option value="readonly">严格只读保护模式 (readonly)</option>
+                  </select>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="yudao-doc-section">
+          <div className="yudao-doc-section-title">
+            <span>控件级联规则引擎 (Cascade) ({cascadeRules.length})</span>
+          </div>
+          <input
+            type="text"
+            placeholder="触发条件表达式，如 contractType == &quot;跨境采购&quot; && amount > 500000"
+            value={newCascadeCond}
+            onChange={(e) => setNewCascadeCond(e.target.value)}
+            style={{
+              fontSize: 11,
+              padding: '4px 6px',
+              border: '1px solid #E3E5EA',
+              borderRadius: 6,
+              color: '#1B1C1F',
+              background: '#FFFFFF',
+            }}
+          />
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              placeholder="目标 conceptId (如 taxClause)"
+              value={newCascadeConcept}
+              onChange={(e) => setNewCascadeConcept(e.target.value)}
+              style={{
+                flex: 1,
+                fontSize: 11,
+                padding: '4px 6px',
+                border: '1px solid #E3E5EA',
+                borderRadius: 6,
+                color: '#1B1C1F',
+                background: '#FFFFFF',
+              }}
+            />
+            <button
+              type="button"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() => {
+                if (!newCascadeCond.trim() || !newCascadeConcept.trim()) return;
+                commandService.syncExecuteCommand(AddDocCascadeRuleCommand.id, {
+                  unitId: unit.getUnitId(),
+                  rule: {
+                    id: `rule_${Date.now().toString(36)}`,
+                    conditionExpr: newCascadeCond.trim(),
+                    targets: [
+                      {
+                        conceptId: newCascadeConcept.trim(),
+                        effects: { required: true, deletable: false },
+                      },
+                    ],
+                  },
+                });
+              }}
+            >
+              + 添加必填规则
+            </button>
+          </div>
+          {cascadeRules.map((rule) => (
+            <div
+              key={rule.id}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 6,
+                padding: '4px 6px',
+                borderRadius: 6,
+                border: '1px solid #E3E5EA',
+                background: '#FFFFFF',
+                fontSize: 10.5,
+                color: '#31363F',
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {rule.conditionExpr}
+              </span>
+              <button
+                type="button"
+                className="yudao-doc-mini-btn is-danger"
+                style={{ padding: '1px 5px', fontSize: 10, flexShrink: 0 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(RemoveDocCascadeRuleCommand.id, {
+                    unitId: unit.getUnitId(),
+                    ruleId: rule.id,
+                  })
+                }
+              >
+                移除
+              </button>
+            </div>
+          ))}
+        </div>
 
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
@@ -1524,11 +1765,22 @@ export const DocInspectorPanel: React.FC = () => {
             <option value="date">日期日历选择 (Date)</option>
             <option value="dateRange">起止日期区间 (DateRange)</option>
             <option value="dropDownList">下拉字典单选 (Dropdown)</option>
+            <option value="cascader">多级级联选择 (Cascader)</option>
             <option value="radio">行内平铺单选组 (Radio)</option>
             <option value="multiSelect">多选标签组 (MultiSelect)</option>
             <option value="checkbox">复选框开关 (Checkbox)</option>
             <option value="repeatingSection">数组重复节控件 (RepeatingSection)</option>
           </select>
+        </label>
+
+        <label className="yudao-doc-field-row">
+          <span>联动概念组标识 (conceptId)</span>
+          <input
+            type="text"
+            placeholder="如 taxClause（同一 conceptId 共享级联规则）"
+            value={activeCtrl.conceptId || ''}
+            onChange={(e) => updateProps({ conceptId: e.target.value.trim() || undefined })}
+          />
         </label>
 
         {activeCtrl.kind === 'repeatingSection' && (

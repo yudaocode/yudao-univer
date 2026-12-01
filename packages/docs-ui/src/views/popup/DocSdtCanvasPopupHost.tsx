@@ -11,10 +11,14 @@ import { IRenderManagerService } from '@univerjs/engine-render';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
   canRoleEditSdtControl,
+  DEFAULT_CASCADER_OPTIONS,
+  type IDocCascaderNode,
   type IDocResolvedSdtControl,
   IDocSdtService,
+  isOffsetReadonlyByArea,
   parseDateRangePair,
   parseSdtRangeToResolved,
+  resolveCascaderPath,
   UpdateDocSdtValueCommand,
 } from '@yudao/univer-docs';
 import React, { useEffect, useRef, useState } from 'react';
@@ -46,6 +50,7 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
   const [draftText, setDraftText] = useState<string>('');
   const [draftRangeStart, setDraftRangeStart] = useState<string>('');
   const [draftRangeEnd, setDraftRangeEnd] = useState<string>('');
+  const [cascaderValues, setCascaderValues] = useState<string[]>([]);
   const metaTick = useObservable(sdtService.metadataChange$, '');
   const lastPointerPosRef = useRef<{ x: number; y: number }>({ x: 380, y: 180 });
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -142,6 +147,14 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
             setDraftRangeStart(pair?.startIso || '');
             setDraftRangeEnd(pair?.endIso || '');
           }
+          if (resolved.kind === 'cascader') {
+            const parsedPath = resolveCascaderPath(
+              resolved.cascaderOptions,
+              strVal,
+              resolved.cascaderSeparator ?? ' / '
+            );
+            setCascaderValues(parsedPath.values);
+          }
           setPopover({
             control: resolved,
             x: clampedX,
@@ -173,8 +186,16 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
   const currentMode = sdtService.getDocMode(unit.getUnitId());
   const currentActiveRole = sdtService.getActiveRole(unit.getUnitId());
   const isRoleBlocked = !canRoleEditSdtControl(control, currentMode, currentActiveRole);
+  const isAreaReadOnly = isOffsetReadonlyByArea(
+    unit.getSnapshot(),
+    control.startIndex,
+    currentMode
+  );
   const isReadOnly =
-    control.lock === 'contentLocked' || control.lock === 'sdtContentLocked' || isRoleBlocked;
+    control.lock === 'contentLocked' ||
+    control.lock === 'sdtContentLocked' ||
+    isRoleBlocked ||
+    isAreaReadOnly;
 
   const applyValue = (val: string | boolean) => {
     commandService.syncExecuteCommand(UpdateDocSdtValueCommand.id, {
@@ -289,6 +310,133 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
             </button>
           </div>
         </div>
+      ) : control.kind === 'cascader' ? (
+        (() => {
+          const rootTree: IDocCascaderNode[] =
+            control.cascaderOptions && control.cascaderOptions.length > 0
+              ? control.cascaderOptions
+              : DEFAULT_CASCADER_OPTIONS;
+          const sep = control.cascaderSeparator ?? ' / ';
+          const columns: IDocCascaderNode[][] = [rootTree];
+          let walkNodes = rootTree;
+          for (const selVal of cascaderValues) {
+            const hit = walkNodes.find((n) => n.value === selVal || n.label === selVal);
+            if (hit?.children && hit.children.length > 0) {
+              columns.push(hit.children);
+              walkNodes = hit.children;
+            } else {
+              break;
+            }
+          }
+          const resolvedPreview = resolveCascaderPath(
+            rootTree,
+            cascaderValues.join(sep),
+            sep
+          );
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 6,
+                  maxHeight: 176,
+                  overflowX: 'auto',
+                  border: '1px solid #E3E5EA',
+                  borderRadius: 6,
+                  background: '#F9FAFB',
+                  padding: 4,
+                }}
+              >
+                {columns.map((colNodes, levelIdx) => (
+                  <div
+                    key={levelIdx}
+                    style={{
+                      minWidth: 96,
+                      maxHeight: 166,
+                      overflowY: 'auto',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                      borderRight:
+                        levelIdx < columns.length - 1 ? '1px solid #E3E5EA' : 'none',
+                      paddingRight: levelIdx < columns.length - 1 ? 4 : 0,
+                    }}
+                  >
+                    {colNodes.map((nd) => {
+                      const active = cascaderValues[levelIdx] === nd.value;
+                      const hasChildren = Boolean(nd.children && nd.children.length > 0);
+                      return (
+                        <button
+                          key={nd.value}
+                          type="button"
+                          onClick={() => {
+                            const nextPath = [...cascaderValues.slice(0, levelIdx), nd.value];
+                            setCascaderValues(nextPath);
+                            if (!hasChildren) {
+                              applyValue(nextPath.join(sep));
+                            }
+                          }}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: '5px 8px',
+                            border: 'none',
+                            borderRadius: 4,
+                            fontSize: 11.5,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                            background: active ? '#F3F5FF' : '#FFFFFF',
+                            color: active ? '#2C53F1' : '#1B1C1F',
+                            fontWeight: active ? 600 : 400,
+                          }}
+                        >
+                          <span>{nd.label}</span>
+                          {hasChildren && (
+                            <span style={{ color: '#7D8698', fontSize: 10 }}>&gt;</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                <span style={{ fontSize: 11, color: '#4E5565' }}>
+                  {resolvedPreview.displayText || '未选择'}
+                </span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="yudao-doc-mini-btn"
+                    onClick={() => {
+                      setCascaderValues([]);
+                      applyValue('');
+                    }}
+                  >
+                    清空
+                  </button>
+                  <button
+                    type="button"
+                    className="yudao-doc-mini-btn is-primary"
+                    onClick={() => applyValue(cascaderValues.join(sep))}
+                  >
+                    确认选择
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()
       ) : control.kind === 'dateRange' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>

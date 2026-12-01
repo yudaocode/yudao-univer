@@ -13,20 +13,37 @@ import type {
   DocCalloutPreset,
   DocImageWrapType,
   DocSectionBreakKind,
+  DocSeparatorDashStyle,
   DocTabStopAlignment,
   DocTabStopLeader,
+  IDocAreaRegion,
   IDocBookmark,
   IDocCalloutBlock,
+  IDocCornerBadge,
+  IDocEmbedBlock,
   IDocImageTransformSpec,
   IDocImportWarning,
+  IDocLabelBadge,
   IDocPageBorderConfig,
   IDocParagraphBorderShadingSpec,
   IDocParagraphPaginationSpec,
   IDocPrintConfig,
   IDocQuoteBlock,
+  IDocStyledSeparatorEntry,
   IDocTabStop,
   IDocTrackRevision,
 } from '../types/doc-sdt';
+import {
+  getDocAreasFromSnapshot,
+  getDocLabelBadgesFromSnapshot,
+  getDocMainBadgeFromSnapshot,
+} from '../utils/doc-areas-and-badges';
+import {
+  getDocEmbedBlocksFromSnapshot,
+  getStyledSeparatorsFromSnapshot,
+  renderStyledSeparatorSvg,
+  sanitizeDocEmbedUrl,
+} from '../utils/doc-cascade-and-particles';
 import {
   getColumnGroupConfigFromSnapshot,
   parseParagraphBorderLine,
@@ -47,8 +64,10 @@ import {
   type DocBuilderBlockInput,
   evaluateDocTableFormulas,
   fillDatasetIntoDocSnapshot,
+  flattenCascaderLeafItems,
   type IDocBuilderParagraphInput,
   type IDocBuilderTableCellInput,
+  listDocSdtControls,
   parseSdtRangeToResolved,
   parseTableRowsInStream,
   readDocTemplateMetadataFromSnapshot,
@@ -578,8 +597,19 @@ function serializeSpanToRunsAndSdtXml(
       let kindExtraXml = '';
       if (resolved?.kind === 'date') {
         kindExtraXml = `<w:date${resolved.value ? ` w:fullDate="${escapeXml(String(resolved.value))}"` : ''}><w:dateFormat w:val="${escapeXml(resolved.dateFormat || 'YYYY-MM-DD')}"/></w:date>`;
-      } else if (resolved?.kind === 'dropDownList' || resolved?.kind === 'comboBox') {
-        const itemsXml = (resolved.listItems ?? [])
+      } else if (
+        resolved?.kind === 'dropDownList' ||
+        resolved?.kind === 'comboBox' ||
+        resolved?.kind === 'cascader'
+      ) {
+        const effectiveListItems =
+          resolved.kind === 'cascader'
+            ? flattenCascaderLeafItems(
+                resolved.cascaderOptions,
+                resolved.cascaderSeparator ?? ' / '
+              )
+            : (resolved.listItems ?? []);
+        const itemsXml = effectiveListItems
           .map(
             (it) =>
               `<w:listItem w:displayText="${escapeXml(it.displayText || it.value)}" w:value="${escapeXml(it.value)}"/>`
@@ -696,6 +726,24 @@ function buildParagraphOpenPrXml(
       '<w:pBdr><w:top w:val="single" w:sz="4" w:space="2" w:color="CBD5E1"/><w:left w:val="single" w:sz="12" w:space="6" w:color="3B82F6"/><w:bottom w:val="single" w:sz="4" w:space="2" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:space="4" w:color="CBD5E1"/></w:pBdr>'
     );
     pPrParts.push('<w:shd w:val="clear" w:color="auto" w:fill="F8FAFC"/>');
+  } else if (pStyle?.yudaoStyledSeparator) {
+    const sep = pStyle.yudaoStyledSeparator as IDocStyledSeparatorEntry;
+    const ooxmlMap: Record<DocSeparatorDashStyle, string> = {
+      single: 'single',
+      double: 'double',
+      dot: 'dotted',
+      dashSmallGap: 'dashSmallGap',
+      dashLargeGap: 'dashed',
+      dashDot: 'dotDash',
+      dashDotDot: 'dotDotDash',
+      wavy: 'wave',
+    };
+    const wVal = ooxmlMap[sep.dashStyle] || 'single';
+    const wSz = Math.max(4, Math.round((sep.strokeWidthPt || 1.2) * 8));
+    const wCol = normalizeHex6(sep.color) || '7D8698';
+    pPrParts.push(
+      `<w:pBdr><w:bottom w:val="${wVal}" w:sz="${wSz}" w:space="2" w:color="${wCol}"/></w:pBdr>`
+    );
   } else if (pStyle?.yudaoBorderShading) {
     const bs = pStyle.yudaoBorderShading as IDocParagraphBorderShadingSpec;
     const padSpace = Math.max(1, Math.round(bs.paddingPt ?? 2));
@@ -953,7 +1001,7 @@ export function exportDocxBytes(
     paragraphs: [{ startIndex: 0, paragraphId: 'p0' }],
   };
 
-  const relEntries: Array<{ id: string; type: string; target: string }> = [
+  const relEntries: Array<{ id: string; type: string; target: string; targetMode?: 'External' }> = [
     {
       id: 'rIdStyles',
       type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles',
@@ -1028,10 +1076,30 @@ export function exportDocxBytes(
           content: decoded.bytes,
         });
         imageExts.set(decoded.ext, decoded.mime);
-        drawingXmlByOffset.set(
-          block.startIndex,
-          buildInlineImageDrawingXml(rId, imgSeq, wPt, hPt, block.blockId, drwTransform)
+        const baseDrawingXml = buildInlineImageDrawingXml(
+          rId,
+          imgSeq,
+          wPt,
+          hPt,
+          block.blockId,
+          drwTransform
         );
+        const embedSpec = exportMeta.embedBlocks?.[block.blockId];
+        if (embedSpec?.url) {
+          const rIdLink = `rIdEmbedLink${imgSeq}`;
+          relEntries.push({
+            id: rIdLink,
+            type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink',
+            target: escapeXml(sanitizeDocEmbedUrl(embedSpec.url)),
+            targetMode: 'External',
+          });
+          drawingXmlByOffset.set(
+            block.startIndex,
+            `<w:hyperlink r:id="${rIdLink}">${baseDrawingXml}</w:hyperlink>`
+          );
+        } else {
+          drawingXmlByOffset.set(block.startIndex, baseDrawingXml);
+        }
         imgSeq++;
       }
     }
@@ -1294,6 +1362,49 @@ export function exportDocxBytes(
       ? Object.fromEntries(liveDocFields.map((f) => [f.id, f]))
       : templateMeta.docFields;
 
+  const liveAreas = getDocAreasFromSnapshot(snapshot);
+  const liveMainBadge = getDocMainBadgeFromSnapshot(snapshot);
+  const liveLabelBadgesArr = getDocLabelBadgesFromSnapshot(snapshot);
+  const liveStyledSepsArr = getStyledSeparatorsFromSnapshot(snapshot);
+  const liveEmbedBlocksArr = getDocEmbedBlocksFromSnapshot(snapshot);
+  const serializedLabelBadgesMap =
+    liveLabelBadgesArr.length > 0
+      ? Object.fromEntries(liveLabelBadgesArr.map((b) => [b.id, b]))
+      : templateMeta.labelBadges;
+  const serializedStyledSepsMap =
+    liveStyledSepsArr.length > 0
+      ? Object.fromEntries(liveStyledSepsArr.map((s) => [s.id, s]))
+      : templateMeta.styledSeparators;
+  const serializedEmbedBlocksMap =
+    liveEmbedBlocksArr.length > 0
+      ? Object.fromEntries(liveEmbedBlocksArr.map((e) => [e.id, e]))
+      : templateMeta.embedBlocks;
+
+  const liveSdtControls = listDocSdtControls(snapshot);
+  const serializedSdtExtendedSpecs: NonNullable<typeof templateMeta.sdtExtendedSpecs> = {};
+  for (const ctrl of liveSdtControls) {
+    if (
+      ctrl.kind === 'cascader' ||
+      ctrl.conceptId ||
+      ctrl.deletable !== undefined ||
+      ctrl.cascaderOptions?.length ||
+      ctrl.cascaderSeparator !== undefined
+    ) {
+      serializedSdtExtendedSpecs[ctrl.id] = {
+        id: ctrl.id,
+        tag: ctrl.tag,
+        kind: ctrl.kind,
+        ...(ctrl.conceptId ? { conceptId: ctrl.conceptId } : {}),
+        ...(ctrl.deletable !== undefined ? { deletable: ctrl.deletable } : {}),
+        ...(ctrl.cascaderOptions?.length ? { cascaderOptions: ctrl.cascaderOptions } : {}),
+        ...(ctrl.cascaderSeparator !== undefined
+          ? { cascaderSeparator: ctrl.cascaderSeparator }
+          : {}),
+        sdtValue: ctrl.showingPlaceholder ? '' : ctrl.value,
+      };
+    }
+  }
+
   if (
     (templateMeta.medicalFormulas && Object.keys(templateMeta.medicalFormulas).length > 0) ||
     (templateMeta.barcodeBlocks && Object.keys(templateMeta.barcodeBlocks).length > 0) ||
@@ -1316,7 +1427,17 @@ export function exportDocxBytes(
     Boolean(templateMeta.columnGroupConfig) ||
     liveCaptions.length > 0 ||
     liveCitations.length > 0 ||
-    Boolean(templateMeta.buildingBlocks?.length)
+    Boolean(templateMeta.buildingBlocks?.length) ||
+    liveAreas.length > 0 ||
+    Boolean(liveMainBadge) ||
+    Boolean(serializedLabelBadgesMap && Object.keys(serializedLabelBadgesMap).length > 0) ||
+    Boolean(templateMeta.cascadeRules?.length) ||
+    Boolean(templateMeta.cascadeBaselines && Object.keys(templateMeta.cascadeBaselines).length > 0) ||
+    Boolean(serializedStyledSepsMap && Object.keys(serializedStyledSepsMap).length > 0) ||
+    Boolean(serializedEmbedBlocksMap && Object.keys(serializedEmbedBlocksMap).length > 0) ||
+    Boolean(templateMeta.macros && Object.keys(templateMeta.macros).length > 0) ||
+    Boolean(templateMeta.graffitiStrokes?.length) ||
+    Object.keys(serializedSdtExtendedSpecs).length > 0
   ) {
     extraZipFiles.push({
       name: 'docProps/yudao-meta.json',
@@ -1343,6 +1464,17 @@ export function exportDocxBytes(
         tableRepeatHeaders: templateMeta.tableRepeatHeaders,
         repeatingSections: templateMeta.repeatingSections,
         tocConfig: templateMeta.tocConfig,
+        docAreas: liveAreas,
+        mainBadge: liveMainBadge,
+        labelBadges: serializedLabelBadgesMap,
+        cascadeRules: templateMeta.cascadeRules,
+        cascadeBaselines: templateMeta.cascadeBaselines,
+        cascadeHeadingBaselines: templateMeta.cascadeHeadingBaselines,
+        styledSeparators: serializedStyledSepsMap,
+        embedBlocks: serializedEmbedBlocksMap,
+        macros: templateMeta.macros,
+        graffitiStrokes: templateMeta.graffitiStrokes,
+        sdtExtendedSpecs: serializedSdtExtendedSpecs,
       }),
     });
   }
@@ -1521,7 +1653,10 @@ export function exportDocxBytes(
   const docRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   ${relEntries
-    .map((r) => `<Relationship Id="${r.id}" Type="${r.type}" Target="${r.target}"/>`)
+    .map(
+      (r) =>
+        `<Relationship Id="${r.id}" Type="${r.type}" Target="${r.target}"${r.targetMode ? ` TargetMode="${r.targetMode}"` : ''}/>`
+    )
     .join('\n  ')}
 </Relationships>`;
 
@@ -1628,9 +1763,43 @@ export function exportDocHtmlString(
   const liveBookmarks = listDocBookmarks(snapshot);
   const liveCallouts = listDocCallouts(snapshot);
   const liveQuotes = listDocQuotes(snapshot);
+  const liveAreas = getDocAreasFromSnapshot(snapshot).filter((a) => !a.hide);
+  const liveMainBadge = getDocMainBadgeFromSnapshot(snapshot);
+  const labelBadgeMap = new Map<string, IDocLabelBadge>(
+    getDocLabelBadgesFromSnapshot(snapshot).map((b) => [b.id, b])
+  );
+  const embedBlockMap = new Map<string, IDocEmbedBlock>(
+    getDocEmbedBlocksFromSnapshot(snapshot).map((e) => [e.id, e])
+  );
   const customBlocks = body.customBlocks ?? [];
   const templateMeta = readDocTemplateMetadataFromSnapshot(snapshot);
   const fieldsOnly = Boolean(printOptions?.printFieldsOnly);
+
+  const renderCornerBadgeHtml = (
+    badge: IDocCornerBadge,
+    className: string,
+    extraDataAttr: string
+  ): string => {
+    const fg = badge.color || '#2C53F1';
+    const bg = badge.backgroundColor || '#F3F5FF';
+    const bdr = badge.borderColor || '#D2DAFA';
+    const posStyle =
+      typeof badge.leftPt === 'number'
+        ? `left:${badge.leftPt}pt;`
+        : badge.position === 'top-left'
+          ? 'left:12pt;'
+          : 'right:12pt;';
+    const topPt = typeof badge.topPt === 'number' ? badge.topPt : 8;
+    const sizeCss = [
+      typeof badge.widthPt === 'number' ? `min-width:${badge.widthPt}pt;` : '',
+      typeof badge.heightPt === 'number' ? `min-height:${badge.heightPt}pt;` : '',
+    ].join('');
+    const imgHtml = badge.imageDataUrl
+      ? `<img src="${escapeXml(badge.imageDataUrl)}" alt="${escapeXml(badge.text || 'Badge')}" style="height:14pt;width:auto;object-fit:contain;"/>`
+      : '';
+    const txtHtml = badge.text ? `<span>${escapeXml(badge.text)}</span>` : '';
+    return `<div class="${className}" ${extraDataAttr} style="position:absolute;top:${topPt}pt;${posStyle}${sizeCss}display:inline-flex;align-items:center;gap:4pt;padding:2pt 8pt;border-radius:4px;background:${escapeXml(bg)};color:${escapeXml(fg)};border:1px solid ${escapeXml(bdr)};font-size:9pt;font-weight:600;z-index:11;">${imgHtml}${txtHtml}</div>`;
+  };
 
   const isDynamicPos = (offset: number): boolean =>
     dynamicFieldSpans.some((sp) => offset >= sp.start && offset < sp.end);
@@ -1708,6 +1877,38 @@ export function exportDocHtmlString(
 
       if (stream[cursor] === DataStreamTreeTokenType.CUSTOM_BLOCK) {
         const blk = customBlocks.find((b) => b.startIndex === cursor);
+        if (blk && !fieldsOnly) {
+          const hitLabelBadge =
+            labelBadgeMap.get(blk.blockId) ?? templateMeta.labelBadges?.[blk.blockId];
+          if (hitLabelBadge) {
+            spans.push(
+              `<span class="yudao-doc-label-badge" data-label-badge-id="${escapeXml(hitLabelBadge.id)}" data-label-tone="${escapeXml(hitLabelBadge.tone)}" style="display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;background:${escapeXml(hitLabelBadge.backgroundColor)};color:${escapeXml(hitLabelBadge.color)};border:1px solid ${escapeXml(hitLabelBadge.borderColor)};font-size:9pt;font-weight:600;line-height:1.4;vertical-align:middle;">${escapeXml(hitLabelBadge.text)}</span>`
+            );
+            cursor++;
+            continue;
+          }
+          const hitEmbedBlock =
+            embedBlockMap.get(blk.blockId) ?? templateMeta.embedBlocks?.[blk.blockId];
+          if (hitEmbedBlock) {
+            const safeUrl = sanitizeDocEmbedUrl(hitEmbedBlock.url);
+            const wPt = Math.max(160, hitEmbedBlock.widthPt || 420);
+            const hPt = Math.max(72, hitEmbedBlock.heightPt || 180);
+            if (hitEmbedBlock.kind === 'video') {
+              const posterAttr = hitEmbedBlock.posterDataUrl
+                ? ` poster="${escapeXml(hitEmbedBlock.posterDataUrl)}"`
+                : '';
+              spans.push(
+                `<div class="yudao-doc-embed-block" data-embed-id="${escapeXml(hitEmbedBlock.id)}" data-embed-kind="video" style="margin:8pt 0;border:1px solid #E3E5EA;border-radius:6px;overflow:hidden;background:#1B1C1F;max-width:100%;width:${wPt}pt;"><video controls src="${escapeXml(safeUrl)}"${posterAttr} title="${escapeXml(hitEmbedBlock.title)}" style="width:100%;height:${hPt}pt;display:block;"></video></div>`
+              );
+            } else {
+              spans.push(
+                `<div class="yudao-doc-embed-block" data-embed-id="${escapeXml(hitEmbedBlock.id)}" data-embed-kind="iframe" style="margin:8pt 0;border:1px solid #E3E5EA;border-radius:6px;overflow:hidden;background:#F9FAFB;max-width:100%;width:${wPt}pt;"><iframe sandbox="allow-scripts allow-same-origin" src="${escapeXml(safeUrl)}" title="${escapeXml(hitEmbedBlock.title)}" style="width:100%;height:${hPt}pt;border:none;display:block;"></iframe></div>`
+              );
+            }
+            cursor++;
+            continue;
+          }
+        }
         const drw = blk ? (snapshot.drawings as Record<string, any> | undefined)?.[blk.blockId] : undefined;
         const src = drw?.source || drw?.imageSource;
         if (blk && typeof src === 'string' && src) {
@@ -1806,6 +2007,15 @@ export function exportDocHtmlString(
     if (!fieldsOnly && isCodeBlockSpan(pStart, pEnd)) {
       return `<p class="yudao-doc-code-line" style="margin:0;padding:3px 10px;line-height:1.5;background:#f8fafc;border-left:3px solid #3b82f6;border-right:1px solid #e2e8f0;border-top:1px solid #f1f5f9;border-bottom:1px solid #e2e8f0;font-family:'Consolas','Menlo',monospace;font-size:9.5pt;">${prefixHtml}${inner || '&nbsp;'}</p>`;
     }
+    if (!fieldsOnly && p?.paragraphStyle?.yudaoStyledSeparator) {
+      const sep = p.paragraphStyle.yudaoStyledSeparator as IDocStyledSeparatorEntry;
+      const renderedSep = renderStyledSeparatorSvg(
+        sep.dashStyle,
+        sep.color || '#7D8698',
+        sep.strokeWidthPt || 1.2
+      );
+      return `<div class="yudao-doc-styled-separator" data-separator-id="${escapeXml(sep.id)}" data-separator-style="${escapeXml(sep.dashStyle)}" style="margin:8pt 0;line-height:0;">${renderedSep.svg}</div>`;
+    }
     if (!fieldsOnly && p?.paragraphStyle?.yudaoHorizontalDivider) {
       const divStyle = p.paragraphStyle.yudaoHorizontalDivider;
       const cssBdr =
@@ -1817,7 +2027,8 @@ export function exportDocHtmlString(
       return `<hr class="yudao-doc-divider" data-divider-style="${escapeXml(String(divStyle))}" style="border:none;border-bottom:${cssBdr};margin:10pt 0;"/>`;
     }
     const extraParaCss: string[] = [];
-    if (!fieldsOnly && p?.paragraphStyle?.yudaoBorderShading) {
+    const belongsToArea = Boolean(p?.paragraphStyle?.yudaoAreaId);
+    if (!fieldsOnly && !belongsToArea && p?.paragraphStyle?.yudaoBorderShading) {
       const bs = p.paragraphStyle.yudaoBorderShading as IDocParagraphBorderShadingSpec;
       if (bs.shadingFill) extraParaCss.push(`background:${escapeXml(bs.shadingFill)}`);
       if (bs.paddingPt) extraParaCss.push(`padding:${bs.paddingPt}pt`);
@@ -1848,19 +2059,54 @@ export function exportDocHtmlString(
       ? `<span class="yudao-doc-lineno" style="display:inline-block;width:28px;margin-left:-34px;margin-right:6px;text-align:right;color:#94a3b8;font-size:8.5pt;font-family:monospace;user-select:none;">${lineNo++}</span>`
       : '';
 
+  const paraAreaByIndex = new Map<number, IDocAreaRegion>();
+  for (const area of liveAreas) {
+    for (let k = area.startParagraphIndex; k <= area.endParagraphIndex; k++) {
+      paraAreaByIndex.set(k, area);
+    }
+  }
+  let openAreaId: string | null = null;
+  const syncAreaWrapper = (targetArea: IDocAreaRegion | undefined) => {
+    const nextId = fieldsOnly ? null : (targetArea?.id ?? null);
+    if (openAreaId === nextId) return;
+    if (openAreaId !== null) {
+      htmlBlocks.push('</section>');
+      openAreaId = null;
+    }
+    if (targetArea && !fieldsOnly) {
+      const bg = targetArea.backgroundColor || '#F9FAFB';
+      const bdr = targetArea.borderColor || '#D2DAFA';
+      const areaBadgeHtml = targetArea.badge
+        ? renderCornerBadgeHtml(
+            targetArea.badge,
+            'yudao-doc-area-badge',
+            `data-doc-area-badge="${escapeXml(targetArea.id)}"`
+          )
+        : '';
+      htmlBlocks.push(
+        `<section class="yudao-doc-area" data-doc-area-id="${escapeXml(targetArea.id)}" data-doc-area-name="${escapeXml(targetArea.name)}" data-doc-area-mode="${escapeXml(targetArea.mode)}" style="position:relative;margin:10pt 0;padding:10pt 12pt;background:${escapeXml(bg)};border:1px solid ${escapeXml(bdr)};border-left:3px solid ${escapeXml(bdr)};border-radius:6px;">${areaBadgeHtml}`
+      );
+      openAreaId = targetArea.id;
+    }
+  };
+
   while (pIdx < paragraphs.length || tIdx < tables.length) {
     const nextTbl = tIdx < tables.length ? tables[tIdx] : null;
     const nextPara = pIdx < paragraphs.length ? paragraphs[pIdx] : null;
 
     if (nextTbl && (!nextPara || nextTbl.startIndex <= cursor || nextPara.startIndex >= nextTbl.startIndex)) {
       while (pIdx < paragraphs.length && paragraphs[pIdx].startIndex < nextTbl.startIndex) {
+        const curParaIdx = pIdx;
         const p = paragraphs[pIdx++];
+        syncAreaWrapper(paraAreaByIndex.get(curParaIdx));
         htmlBlocks.push(renderParaTagHtml(p, cursor, p.startIndex, renderLinePrefix()));
         cursor = p.startIndex + 1;
       }
+      const tblFirstParaIdx = pIdx;
       while (pIdx < paragraphs.length && paragraphs[pIdx].startIndex < nextTbl.endIndex) {
         pIdx++;
       }
+      syncAreaWrapper(paraAreaByIndex.get(tblFirstParaIdx));
 
       const parsedRows = parseTableRowsInStream(stream, nextTbl.startIndex, nextTbl.endIndex);
       const tblDef = snapshot.tableSource?.[nextTbl.tableId];
@@ -1911,13 +2157,16 @@ export function exportDocHtmlString(
     }
 
     if (nextPara) {
+      const curParaIdx = pIdx;
       pIdx++;
+      syncAreaWrapper(paraAreaByIndex.get(curParaIdx));
       htmlBlocks.push(
         renderParaTagHtml(nextPara, Math.max(0, cursor), nextPara.startIndex, renderLinePrefix())
       );
       cursor = nextPara.startIndex + 1;
     }
   }
+  syncAreaWrapper(undefined);
 
   const effPrintCfg: IDocPrintConfig = {
     ...(templateMeta.printConfig ?? {}),
@@ -1981,6 +2230,22 @@ export function exportDocHtmlString(
         </div>`
       : '';
 
+  const mainBadgeHtml =
+    liveMainBadge && !fieldsOnly
+      ? renderCornerBadgeHtml(liveMainBadge, 'yudao-doc-main-badge', 'data-doc-main-badge="true"')
+      : '';
+
+  const graffitiStrokes = !fieldsOnly ? (templateMeta.graffitiStrokes ?? []) : [];
+  const graffitiHtml =
+    graffitiStrokes.length > 0
+      ? `<svg class="yudao-doc-graffiti-layer" data-graffiti-count="${graffitiStrokes.length}" viewBox="0 0 595.28 841.89" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:10;">${graffitiStrokes
+          .map((s) => {
+            const pts = s.points.map((pt) => `${pt.xPt.toFixed(1)},${pt.yPt.toFixed(1)}`).join(' ');
+            return `<polyline points="${pts}" fill="none" stroke="${escapeXml(s.color)}" stroke-width="${s.widthPt}" stroke-linecap="round" stroke-linejoin="round"/>`;
+          })
+          .join('')}</svg>`
+      : '';
+
   const bodyLeftPad = printOptions?.showLineNumbers && !fieldsOnly ? 'padding-left:36px;' : '';
   const bodyAttr = fieldsOnly ? ' data-print-fields-only="true"' : '';
 
@@ -1998,6 +2263,8 @@ export function exportDocHtmlString(
 </head>
 <body${bodyAttr} style="position:relative;max-width:720px;margin:32px auto;${bodyLeftPad}font-family:'PingFang SC','Microsoft YaHei',sans-serif;color:#0f172a;">
 ${watermarkHtml}
+${mainBadgeHtml}
+${graffitiHtml}
 ${straddleSealHtml}
 ${redHeaderHtml}
 ${htmlBlocks.join('\n')}
@@ -2239,7 +2506,7 @@ function parseParagraphXmlToBuilder(
     if (chunk.startsWith('<w:fldSimple')) {
       const instrRaw = unescapeXml(chunk.match(/w:instr="([^"]*)"/)?.[1] || 'PAGE').trim();
       const parsedInstr = parseFieldInstrString(instrRaw);
-      const fldTexts = Array.from(chunk.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
+      const fldTexts = Array.from(chunk.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
         unescapeXml(m[1])
       );
       segments.push({
@@ -2263,7 +2530,7 @@ function parseParagraphXmlToBuilder(
       const listItemMatches = Array.from(
         chunk.matchAll(/<w:listItem[^>]*w:displayText="([^"]*)"[^>]*w:value="([^"]*)"/g)
       );
-      const textMatches = Array.from(chunk.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
+      const textMatches = Array.from(chunk.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
         unescapeXml(m[1])
       );
       const valText = textMatches.join('');
@@ -2308,7 +2575,7 @@ function parseParagraphXmlToBuilder(
       const idAttr = openTag.match(/w:id="([^"]*)"/)?.[1] || String(revSeq++);
       const authorAttr = unescapeXml(openTag.match(/w:author="([^"]*)"/)?.[1] || '审阅人');
       const dateAttr = unescapeXml(openTag.match(/w:date="([^"]*)"/)?.[1] || new Date().toISOString());
-      const insTexts = Array.from(chunk.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
+      const insTexts = Array.from(chunk.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
         unescapeXml(m[1])
       );
       const insPlain = insTexts.join('');
@@ -2451,7 +2718,7 @@ function parseParagraphXmlToBuilder(
         }
       }
 
-      const textMatches = Array.from(chunk.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
+      const textMatches = Array.from(chunk.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
         unescapeXml(m[1])
       );
       const plain = textMatches.join('');
@@ -2743,7 +3010,7 @@ export async function parseDocxBytesWithReport(
           const isVMergeContinue = Boolean(vMergeTag && !isVMergeRestart);
 
           const shdMatch = tcXml.match(/<w:shd\s[^>]*w:fill="([0-9a-fA-F]{6})"/);
-          const cellTexts = Array.from(tcXml.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
+          const cellTexts = Array.from(tcXml.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
             unescapeXml(m[1])
           );
           const firstRunMatch = tcXml.match(/<w:r[\s>][\s\S]*?<\/w:r>/);
@@ -2933,7 +3200,7 @@ export async function parseDocxBytesWithReport(
       const paras: IDocBuilderParagraphInput[] =
         pBlocks.length > 0
           ? pBlocks.map((pb) => {
-              const runs = Array.from(pb.xml.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
+              const runs = Array.from(pb.xml.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
                 unescapeXml(m[1])
               );
               return { segments: [runs.join('')] };
@@ -2941,7 +3208,7 @@ export async function parseDocxBytesWithReport(
           : [
               {
                 segments: [
-                  Array.from(inner.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g))
+                  Array.from(inner.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g))
                     .map((m) => unescapeXml(m[1]))
                     .join(''),
                 ],
@@ -2987,7 +3254,7 @@ export async function parseDocxBytesWithReport(
         : [
             {
               segments: [
-                Array.from(hfXml.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g))
+                Array.from(hfXml.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g))
                   .map((m) => unescapeXml(m[1]))
                   .join(''),
               ],
@@ -3214,8 +3481,107 @@ export async function parseDocxBytesWithReport(
                 blk.startIndex,
                 extraMeta.smartArts[blk.blockId]
               );
+            } else if (extraMeta.labelBadges?.[blk.blockId]) {
+              attachDrawingMetaRangeOnBody(
+                docData.body,
+                blk.blockId,
+                blk.startIndex,
+                'labelBadge',
+                extraMeta.labelBadges[blk.blockId]
+              );
+            } else if (extraMeta.styledSeparators?.[blk.blockId]) {
+              const sepEntry = extraMeta.styledSeparators[blk.blockId];
+              attachDrawingMetaRangeOnBody(
+                docData.body,
+                blk.blockId,
+                blk.startIndex,
+                'styledSeparator',
+                sepEntry
+              );
+              if (docData.body.paragraphs) {
+                docData.body.paragraphs = docData.body.paragraphs.map((p) =>
+                  p.startIndex === blk.startIndex + 1
+                    ? {
+                        ...p,
+                        paragraphStyle: {
+                          ...((p.paragraphStyle as Record<string, unknown>) ?? {}),
+                          yudaoStyledSeparator: sepEntry,
+                        } as any,
+                      }
+                    : p
+                );
+              }
+            } else if (extraMeta.embedBlocks?.[blk.blockId]) {
+              attachDrawingMetaRangeOnBody(
+                docData.body,
+                blk.blockId,
+                blk.startIndex,
+                'embedBlock',
+                extraMeta.embedBlocks[blk.blockId]
+              );
             }
           }
+        }
+
+        // Restore Batch 3 `docAreas` paragraph markers (`yudaoAreaId` / `yudaoAreaMode`)
+        if (Array.isArray(extraMeta.docAreas) && docData.body?.paragraphs) {
+          const sortedParas = [...docData.body.paragraphs].sort(
+            (a, b) => a.startIndex - b.startIndex
+          );
+          for (const area of extraMeta.docAreas as IDocAreaRegion[]) {
+            if (area.hide) continue;
+            for (
+              let idx = Math.max(0, area.startParagraphIndex);
+              idx <= Math.min(sortedParas.length - 1, area.endParagraphIndex);
+              idx++
+            ) {
+              const p = sortedParas[idx];
+              p.paragraphStyle = {
+                ...((p.paragraphStyle as Record<string, unknown>) ?? {}),
+                yudaoAreaId: area.id,
+                yudaoAreaMode: area.mode,
+              } as any;
+              if (idx === area.startParagraphIndex) area.startParagraphId = p.paragraphId;
+              if (idx === area.endParagraphIndex) area.endParagraphId = p.paragraphId;
+            }
+          }
+          docData.body.paragraphs = sortedParas;
+        }
+
+        // Restore Batch 3 `sdtExtendedSpecs` (`kind: 'cascader'`, `conceptId`, `deletable`, `cascaderOptions`, `sdtValue`)
+        if (extraMeta.sdtExtendedSpecs && docData.body?.customRanges) {
+          const extSpecs = Object.values(extraMeta.sdtExtendedSpecs) as Array<any>;
+          const usedIds = new Set<string>();
+          docData.body.customRanges = docData.body.customRanges.map((r) => {
+            if (r.rangeType !== CustomRangeType.SDT) return r;
+            const rTag = (r.properties as any)?.tag;
+            const hit = extSpecs.find(
+              (es) => !usedIds.has(es.id) && (es.id === r.rangeId || (es.tag && es.tag === rTag))
+            );
+            if (!hit) return r;
+            usedIds.add(hit.id);
+            const rawText = docData.body!.dataStream
+              .slice(r.startIndex, r.endIndex + 1)
+              .replace(/[\r\n\u0000-\u001F]/g, '');
+            const isPlaceholder =
+              rawText.startsWith('▾') || rawText.startsWith('【请输入');
+            return {
+              ...r,
+              rangeId: hit.id || r.rangeId,
+              properties: {
+                ...(r.properties ?? {}),
+                yudaoKind: hit.kind,
+                showingPlaceholder: isPlaceholder,
+                ...(hit.conceptId ? { conceptId: hit.conceptId } : {}),
+                ...(hit.deletable !== undefined ? { deletable: hit.deletable } : {}),
+                ...(hit.cascaderOptions ? { cascaderOptions: hit.cascaderOptions } : {}),
+                ...(hit.cascaderSeparator !== undefined
+                  ? { cascaderSeparator: hit.cascaderSeparator }
+                  : {}),
+                ...(hit.sdtValue !== undefined ? { sdtValue: hit.sdtValue } : {}),
+              },
+            };
+          });
         }
 
         // Restore exact imageTransforms onto drawings when present in yudao-meta.json
@@ -3272,6 +3638,20 @@ export async function parseDocxBytesWithReport(
           ...(extraMeta.columnGroupConfig ? { columnGroupConfig: extraMeta.columnGroupConfig } : {}),
           ...(extraMeta.repeatingSections ? { repeatingSections: extraMeta.repeatingSections } : {}),
           ...(extraMeta.tocConfig ? { tocConfig: extraMeta.tocConfig } : {}),
+          ...(Array.isArray(extraMeta.docAreas) ? { docAreas: extraMeta.docAreas } : {}),
+          ...(extraMeta.mainBadge !== undefined ? { mainBadge: extraMeta.mainBadge } : {}),
+          ...(extraMeta.labelBadges ? { labelBadges: extraMeta.labelBadges } : {}),
+          ...(Array.isArray(extraMeta.cascadeRules) ? { cascadeRules: extraMeta.cascadeRules } : {}),
+          ...(extraMeta.cascadeBaselines ? { cascadeBaselines: extraMeta.cascadeBaselines } : {}),
+          ...(extraMeta.cascadeHeadingBaselines
+            ? { cascadeHeadingBaselines: extraMeta.cascadeHeadingBaselines }
+            : {}),
+          ...(extraMeta.styledSeparators ? { styledSeparators: extraMeta.styledSeparators } : {}),
+          ...(extraMeta.embedBlocks ? { embedBlocks: extraMeta.embedBlocks } : {}),
+          ...(extraMeta.macros ? { macros: extraMeta.macros } : {}),
+          ...(Array.isArray(extraMeta.graffitiStrokes)
+            ? { graffitiStrokes: extraMeta.graffitiStrokes }
+            : {}),
           callouts: listDocCallouts(docData),
           quotes: listDocQuotes(docData),
           bookmarks: listDocBookmarks(docData),

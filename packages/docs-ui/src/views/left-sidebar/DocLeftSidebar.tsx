@@ -14,6 +14,7 @@ import {
   type IDocDatasetField,
   type IDocResolvedSdtControl,
   IDocSdtService,
+  InsertDocAreaCommand,
   InsertDocBuildingBlockCommand,
   InsertDocCalloutCommand,
   InsertDocCaptionCommand,
@@ -21,6 +22,7 @@ import {
   InsertDocCodeBlockCommand,
   InsertDocColumnGroupCommand,
   InsertDocFieldCommand,
+  InsertDocLabelBadgeCommand,
   InsertDocLatexFormulaCommand,
   InsertDocMedicalFormulaCommand,
   InsertDocPageBreakCommand,
@@ -31,6 +33,7 @@ import {
   InsertDocShapeCommand,
   InsertDocSmartArtCommand,
   InsertDocTableOfContentsCommand,
+  InsertStyledSeparatorCommand,
   listDocSdtControls,
   RefreshDocTableOfContentsCommand,
   ToggleHeadingCollapseCommand,
@@ -54,6 +57,7 @@ const KIND_BADGE: Record<string, string> = {
   checkbox: '复选框',
   radio: '单选组',
   multiSelect: '多选',
+  cascader: '级联选择',
   number: '数值',
   repeatingSection: '明细列表',
 };
@@ -270,7 +274,7 @@ export const DocLeftSidebar: React.FC = () => {
             </button>
           </div>
           <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600 }}>
-            文档章节大纲（点击定位章节，对标 Canvas-Editor TOC）：
+            文档章节大纲（点击定位章节，支持一键折叠与展开）：
           </div>
           {catalogItems.length === 0 ? (
             <div style={{ fontSize: 12, color: '#7d8698', textAlign: 'center', padding: '24px 8px' }}>
@@ -419,6 +423,62 @@ export const DocLeftSidebar: React.FC = () => {
               }
             >
               + 起止日期区间
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, { kind: 'cascader' })
+              }
+            >
+              + 级联选择控件
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocAreaCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    name: '专项条款子区域',
+                    text: '本区域可配置为自由编辑、仅填表或严格只读保护模式。',
+                    mode: 'edit',
+                    backgroundColor: '#F9FAFB',
+                    borderColor: '#D2DAFA',
+                  },
+                })
+              }
+            >
+              + 命名子区域
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocLabelBadgeCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    text: '已核验',
+                    tone: 'primary',
+                  },
+                })
+              }
+            >
+              + 状态徽章标签
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertStyledSeparatorCommand.id, {
+                  unitId: unit.getUnitId(),
+                  dashStyle: 'dashDot',
+                  color: '#7D8698',
+                  widthPt: 1.2,
+                })
+              }
+            >
+              + 线型分隔线
             </button>
           </div>
 

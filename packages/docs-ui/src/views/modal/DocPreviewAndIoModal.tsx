@@ -709,7 +709,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
             </div>
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ fontSize: 12.5, fontWeight: 600, color: '#1b1c1f' }}>
-                提取的结构化表单键值 JSON (类似 Canvas-Editor <code>getControlValue()</code>)：
+                提取的结构化表单键值 JSON (<code>getFormValues()</code>)：
               </div>
               <textarea
                 readOnly

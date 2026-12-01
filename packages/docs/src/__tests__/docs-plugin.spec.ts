@@ -562,7 +562,7 @@ describe('@yudao/univer-docs SDT controls, table row loops, view mode, multi-ins
     univer.dispose();
   });
 
-  it('supports v0.3.0 Canvas-Editor & Pro parity: radio/multiSelect/number SDT controls, risk keyword auto-highlight alerts, visibleIf clause pruning, TOC catalog, in-table formulas (=SUM/CNMONEY), straddle seal & line numbers, and version history', async () => {
+  it('supports v0.3.0 structured contract capabilities: radio/multiSelect/number SDT controls, risk keyword auto-highlight alerts, visibleIf clause pruning, TOC catalog, in-table formulas (=SUM/CNMONEY), straddle seal & line numbers, and version history', async () => {
     const univer = new Univer({ locale: LocaleType.ZH_CN });
     univer.registerPlugin(UniverRenderEnginePlugin);
     univer.registerPlugin(UniverDocsPlugin);
