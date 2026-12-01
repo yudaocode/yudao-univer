@@ -1,0 +1,1304 @@
+import type {
+  ICellData,
+  IDocumentData,
+  IStyleData,
+  IWorkbookData,
+  IWorksheetData,
+  Nullable,
+} from '@univerjs/core';
+import { listDocSdtControls } from '@yudao/univer-docs';
+import type { IPdfPage, IPdfPageElement, IPdfUnitData } from '@yudao/univer-pdfs';
+import { cellCoordsToA1 } from '@yudao/univer-sheets';
+import type { DesignerType } from './types';
+
+export type UnitDiffChangeType = 'added' | 'removed' | 'modified';
+export type UnitDiffColor = 'green' | 'red' | 'blue';
+
+export interface IUnitDiffLocation {
+  sheetId?: string;
+  sheetName?: string;
+  row?: number;
+  col?: number;
+  cellA1?: string;
+  paragraphIndex?: number;
+  controlId?: string;
+  pageId?: string;
+  elementId?: string;
+  path?: string;
+}
+
+export interface IUnitDiffEntry {
+  key: string;
+  unitType: DesignerType;
+  targetType:
+    | 'cell'
+    | 'sheet-meta'
+    | 'paragraph'
+    | 'sdt'
+    | 'pdf-element'
+    | 'pdf-page'
+    | 'property';
+  changeType: UnitDiffChangeType;
+  color: UnitDiffColor;
+  location: IUnitDiffLocation;
+  beforeValue?: unknown;
+  afterValue?: unknown;
+  description: string;
+}
+
+export interface IUnitCompareSummary {
+  added: number;
+  removed: number;
+  modified: number;
+  total: number;
+}
+
+export interface IUnitCompareResult {
+  unitType: DesignerType;
+  summary: IUnitCompareSummary;
+  entries: IUnitDiffEntry[];
+}
+
+export interface ICellBlameRecord {
+  revision: number;
+  author: string;
+  timestamp: string;
+  label?: string;
+  beforeValue: unknown;
+  afterValue: unknown;
+  beforeFormula?: string;
+  afterFormula?: string;
+}
+
+interface IExcelSheetCompactPatch {
+  metaDelta?: Record<string, unknown>;
+  cells?: Array<{ r: number; c: number; cell: Nullable<ICellData> }>;
+}
+
+interface IExcelCompactPatch {
+  kind: 'excel';
+  topDelta?: Record<string, unknown>;
+  stylesDelta?: Record<string, Nullable<IStyleData> | null>;
+  sheetOrder?: string[];
+  addedSheets?: Record<string, Partial<IWorksheetData>>;
+  removedSheets?: string[];
+  sheetPatches?: Record<string, IExcelSheetCompactPatch>;
+}
+
+interface IWordCompactPatch {
+  kind: 'word';
+  topDelta?: Record<string, unknown>;
+  bodyDelta?: Record<string, unknown>;
+}
+
+interface IPdfPageElementsPatch {
+  upserted?: Record<string, IPdfPageElement>;
+  removed?: string[];
+  order?: string[];
+}
+
+interface IPdfCompactPatch {
+  kind: 'pdf';
+  topDelta?: Record<string, unknown>;
+  documentDelta?: {
+    pageSize?: IPdfUnitData['document']['pageSize'];
+    margins?: IPdfUnitData['document']['margins'] | null;
+    pageOrder?: string[];
+    upsertedPages?: Record<string, IPdfPage>;
+    removedPages?: string[];
+  };
+  elementsByPageDelta?: Record<string, IPdfPageElementsPatch>;
+  suppressedSourceIds?: string[] | null;
+}
+
+export type ICompactChangesetPatch = IExcelCompactPatch | IWordCompactPatch | IPdfCompactPatch;
+
+export interface IUnitRevisionRecord<TSnapshot = unknown> {
+  unitId: string;
+  unitType: DesignerType;
+  revision: number;
+  author: string;
+  label?: string;
+  timestamp: string;
+  restoredFromRevision?: number;
+  hasCheckpoint: boolean;
+  summary: IUnitCompareSummary;
+  entries: IUnitDiffEntry[];
+  patch?: ICompactChangesetPatch;
+  checkpointSnapshot?: TSnapshot;
+}
+
+export interface IRevisionSubmitMeta {
+  author?: string;
+  label?: string;
+  timestamp?: string;
+}
+
+export interface IRevisionHistoryStoreOptions {
+  /** Store a full checkpoint snapshot every N revisions (default: 4) */
+  checkpointInterval?: number;
+}
+
+export interface IRevisionHistoryStore {
+  createUnitBaseline<TSnapshot = unknown>(
+    unitId: string,
+    unitType: DesignerType,
+    snapshot: TSnapshot,
+    author?: string
+  ): IUnitRevisionRecord<TSnapshot>;
+  submitChangeset<TSnapshot = unknown>(
+    unitId: string,
+    nextSnapshot: TSnapshot,
+    meta?: IRevisionSubmitMeta
+  ): IUnitRevisionRecord<TSnapshot>;
+  getSnapshotAtRevision<TSnapshot = unknown>(unitId: string, revision: number): TSnapshot;
+  restoreRevision<TSnapshot = unknown>(
+    unitId: string,
+    targetRevision: number,
+    author?: string
+  ): {
+    revision: number;
+    snapshot: TSnapshot;
+    record: IUnitRevisionRecord<TSnapshot>;
+  };
+  getCellEditBlame(unitId: string, sheetId: string, row: number, col: number): ICellBlameRecord[];
+  getLatestRevision(unitId: string): number;
+  listRevisions(unitId: string): Array<Omit<IUnitRevisionRecord, 'checkpointSnapshot'>>;
+}
+
+const TRANSIENT_SHEET_KEYS = new Set([
+  'zoomRatio',
+  'scrollTop',
+  'scrollLeft',
+  'selections',
+  'status',
+  'activeCell',
+]);
+
+const TRANSIENT_WORKBOOK_KEYS = new Set([
+  'rev',
+  'activeSheetId',
+  'zoomRatio',
+  'selections',
+]);
+
+const TRANSIENT_DOC_KEYS = new Set([
+  'rev',
+  'zoomRatio',
+  'scrollTop',
+  'scrollLeft',
+  'selections',
+]);
+
+const TRANSIENT_PDF_EDIT_KEYS = new Set([
+  'zoom',
+  'selectedElementIds',
+  'editingElementId',
+  'interactionMode',
+  'viewportRatio',
+  'previewOpen',
+  'showGrid',
+  'showRuler',
+  'showMargins',
+  'showCalibrationGrid',
+]);
+
+export function deepCloneSnapshot<T>(value: T): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (value instanceof Uint8Array) {
+    return new Uint8Array(value) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => deepCloneSnapshot(item)) as unknown as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v !== undefined) {
+      out[k] = deepCloneSnapshot(v);
+    }
+  }
+  return out as T;
+}
+
+export function canonicalJson(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
+  }
+  const entries = Object.keys(value as Record<string, unknown>)
+    .filter((k) => (value as Record<string, unknown>)[k] !== undefined)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`);
+  return `{${entries.join(',')}}`;
+}
+
+function changeColor(changeType: UnitDiffChangeType): UnitDiffColor {
+  if (changeType === 'added') return 'green';
+  if (changeType === 'removed') return 'red';
+  return 'blue';
+}
+
+export function isSheetCellNonEmpty(cell: Nullable<ICellData> | undefined): cell is ICellData {
+  if (!cell) return false;
+  if (cell.v !== undefined && cell.v !== null && cell.v !== '') return true;
+  if (cell.f !== undefined && cell.f !== null && cell.f !== '') return true;
+  const richStream = cell.p?.body?.dataStream?.replace(/\r\n$/, '');
+  if (richStream && richStream.length > 0) return true;
+  if (cell.s !== undefined && cell.s !== null && cell.s !== '') return true;
+  if (cell.custom && Object.keys(cell.custom).length > 0) return true;
+  return false;
+}
+
+export function extractSheetCellDisplayValue(cell: Nullable<ICellData> | undefined): unknown {
+  if (!cell) return null;
+  if (cell.v !== undefined && cell.v !== null && cell.v !== '') return cell.v;
+  const richStream = cell.p?.body?.dataStream?.replace(/\r\n$/, '');
+  if (richStream && richStream.length > 0) return richStream;
+  if (cell.f !== undefined && cell.f !== null && cell.f !== '') return cell.f;
+  return null;
+}
+
+export function normalizeComparableCell(
+  workbook: Partial<IWorkbookData> | undefined,
+  cell: Nullable<ICellData> | undefined
+): Record<string, unknown> | null {
+  if (!isSheetCellNonEmpty(cell)) return null;
+  const resolvedStyle =
+    typeof cell.s === 'string' ? (workbook?.styles?.[cell.s] ?? cell.s) : (cell.s ?? undefined);
+  const richText = cell.p?.body?.dataStream?.replace(/\r\n$/, '') || undefined;
+  return {
+    v: cell.v ?? null,
+    f: cell.f ?? undefined,
+    richText,
+    s: resolvedStyle ?? undefined,
+    custom: cell.custom && Object.keys(cell.custom).length > 0 ? cell.custom : undefined,
+  };
+}
+
+export function extractDocParagraphs(snapshot: Partial<IDocumentData> | null | undefined): string[] {
+  const raw = snapshot?.body?.dataStream ?? '';
+  if (!raw || raw === '\r\n' || raw === '\n') {
+    return [];
+  }
+  const stripped = raw.endsWith('\r\n')
+    ? raw.slice(0, -2)
+    : raw.endsWith('\n') || raw.endsWith('\r')
+      ? raw.slice(0, -1)
+      : raw;
+  if (stripped.length === 0) return [];
+  if (stripped.includes('\r')) {
+    return stripped.split('\r');
+  }
+  if (stripped.includes('\n')) {
+    return stripped.split('\n');
+  }
+  return [stripped];
+}
+
+function stripTransientPdfElement(el: IPdfPageElement | undefined): Record<string, unknown> | null {
+  if (!el) return null;
+  const clone = deepCloneSnapshot(el) as unknown as Record<string, unknown>;
+  delete clone.selected;
+  delete clone.editing;
+  return clone;
+}
+
+function compareExcelSnapshots(
+  baseSnapshot: Partial<IWorkbookData>,
+  targetSnapshot: Partial<IWorkbookData>
+): IUnitDiffEntry[] {
+  const entries: IUnitDiffEntry[] = [];
+  const baseSheets = baseSnapshot?.sheets ?? {};
+  const targetSheets = targetSnapshot?.sheets ?? {};
+  const allSheetIds = Array.from(
+    new Set([
+      ...(baseSnapshot?.sheetOrder ?? []),
+      ...Object.keys(baseSheets),
+      ...(targetSnapshot?.sheetOrder ?? []),
+      ...Object.keys(targetSheets),
+    ])
+  );
+
+  for (const sheetId of allSheetIds) {
+    const baseSheet = baseSheets[sheetId];
+    const targetSheet = targetSheets[sheetId];
+    const sheetName = targetSheet?.name ?? baseSheet?.name ?? sheetId;
+
+    if (!baseSheet && targetSheet) {
+      entries.push({
+        key: `sheet:${sheetId}`,
+        unitType: 'excel',
+        targetType: 'sheet-meta',
+        changeType: 'added',
+        color: 'green',
+        location: { sheetId, sheetName },
+        beforeValue: null,
+        afterValue: targetSheet.name ?? sheetId,
+        description: `Added worksheet "${sheetName}"`,
+      });
+    } else if (baseSheet && !targetSheet) {
+      entries.push({
+        key: `sheet:${sheetId}`,
+        unitType: 'excel',
+        targetType: 'sheet-meta',
+        changeType: 'removed',
+        color: 'red',
+        location: { sheetId, sheetName },
+        beforeValue: baseSheet.name ?? sheetId,
+        afterValue: null,
+        description: `Removed worksheet "${sheetName}"`,
+      });
+      continue;
+    } else if (baseSheet && targetSheet && baseSheet.name !== targetSheet.name) {
+      entries.push({
+        key: `sheet:${sheetId}:name`,
+        unitType: 'excel',
+        targetType: 'sheet-meta',
+        changeType: 'modified',
+        color: 'blue',
+        location: { sheetId, sheetName },
+        beforeValue: baseSheet.name,
+        afterValue: targetSheet.name,
+        description: `Renamed worksheet "${baseSheet.name ?? sheetId}" to "${targetSheet.name ?? sheetId}"`,
+      });
+    }
+
+    const baseCells = baseSheet?.cellData ?? {};
+    const targetCells = targetSheet?.cellData ?? {};
+    const rowSet = new Set<number>([
+      ...Object.keys(baseCells).map(Number),
+      ...Object.keys(targetCells).map(Number),
+    ]);
+    const sortedRows = Array.from(rowSet)
+      .filter((n) => Number.isFinite(n))
+      .sort((a, b) => a - b);
+
+    for (const r of sortedRows) {
+      const baseRow = baseCells[r] ?? {};
+      const targetRow = targetCells[r] ?? {};
+      const colSet = new Set<number>([
+        ...Object.keys(baseRow).map(Number),
+        ...Object.keys(targetRow).map(Number),
+      ]);
+      const sortedCols = Array.from(colSet)
+        .filter((n) => Number.isFinite(n))
+        .sort((a, b) => a - b);
+
+      for (const c of sortedCols) {
+        const bCell = baseRow[c];
+        const tCell = targetRow[c];
+        const bNorm = normalizeComparableCell(baseSnapshot, bCell);
+        const tNorm = normalizeComparableCell(targetSnapshot, tCell);
+        const cellA1 = cellCoordsToA1(r, c);
+
+        if (!bNorm && tNorm) {
+          const afterVal = extractSheetCellDisplayValue(tCell) ?? tNorm;
+          entries.push({
+            key: `sheet:${sheetId}:cell:${r},${c}`,
+            unitType: 'excel',
+            targetType: 'cell',
+            changeType: 'added',
+            color: 'green',
+            location: { sheetId, sheetName, row: r, col: c, cellA1 },
+            beforeValue: null,
+            afterValue: afterVal,
+            description: `Added cell ${sheetName}!${cellA1}`,
+          });
+        } else if (bNorm && !tNorm) {
+          const beforeVal = extractSheetCellDisplayValue(bCell) ?? bNorm;
+          entries.push({
+            key: `sheet:${sheetId}:cell:${r},${c}`,
+            unitType: 'excel',
+            targetType: 'cell',
+            changeType: 'removed',
+            color: 'red',
+            location: { sheetId, sheetName, row: r, col: c, cellA1 },
+            beforeValue: beforeVal,
+            afterValue: null,
+            description: `Cleared cell ${sheetName}!${cellA1}`,
+          });
+        } else if (bNorm && tNorm && canonicalJson(bNorm) !== canonicalJson(tNorm)) {
+          const beforeVal = extractSheetCellDisplayValue(bCell) ?? bNorm;
+          const afterVal = extractSheetCellDisplayValue(tCell) ?? tNorm;
+          entries.push({
+            key: `sheet:${sheetId}:cell:${r},${c}`,
+            unitType: 'excel',
+            targetType: 'cell',
+            changeType: 'modified',
+            color: 'blue',
+            location: { sheetId, sheetName, row: r, col: c, cellA1 },
+            beforeValue: beforeVal,
+            afterValue: afterVal,
+            description: `Modified cell ${sheetName}!${cellA1}`,
+          });
+        }
+      }
+    }
+  }
+
+  return entries;
+}
+
+function compareWordSnapshots(
+  baseSnapshot: Partial<IDocumentData>,
+  targetSnapshot: Partial<IDocumentData>
+): IUnitDiffEntry[] {
+  const entries: IUnitDiffEntry[] = [];
+
+  if ((baseSnapshot?.title ?? '') !== (targetSnapshot?.title ?? '')) {
+    const changeType: UnitDiffChangeType = !baseSnapshot?.title
+      ? 'added'
+      : !targetSnapshot?.title
+        ? 'removed'
+        : 'modified';
+    entries.push({
+      key: 'doc:property:title',
+      unitType: 'word',
+      targetType: 'property',
+      changeType,
+      color: changeColor(changeType),
+      location: { path: 'title' },
+      beforeValue: baseSnapshot?.title ?? null,
+      afterValue: targetSnapshot?.title ?? null,
+      description: `Document title ${changeType}`,
+    });
+  }
+
+  const baseParas = extractDocParagraphs(baseSnapshot);
+  const targetParas = extractDocParagraphs(targetSnapshot);
+  const maxLen = Math.max(baseParas.length, targetParas.length);
+
+  for (let i = 0; i < maxLen; i++) {
+    const bPara = i < baseParas.length ? baseParas[i] : undefined;
+    const tPara = i < targetParas.length ? targetParas[i] : undefined;
+    if (bPara === undefined && tPara !== undefined) {
+      entries.push({
+        key: `doc:paragraph:${i}`,
+        unitType: 'word',
+        targetType: 'paragraph',
+        changeType: 'added',
+        color: 'green',
+        location: { paragraphIndex: i },
+        beforeValue: null,
+        afterValue: tPara,
+        description: `Added paragraph #${i + 1}`,
+      });
+    } else if (bPara !== undefined && tPara === undefined) {
+      entries.push({
+        key: `doc:paragraph:${i}`,
+        unitType: 'word',
+        targetType: 'paragraph',
+        changeType: 'removed',
+        color: 'red',
+        location: { paragraphIndex: i },
+        beforeValue: bPara,
+        afterValue: null,
+        description: `Removed paragraph #${i + 1}`,
+      });
+    } else if (bPara !== tPara) {
+      entries.push({
+        key: `doc:paragraph:${i}`,
+        unitType: 'word',
+        targetType: 'paragraph',
+        changeType: 'modified',
+        color: 'blue',
+        location: { paragraphIndex: i },
+        beforeValue: bPara,
+        afterValue: tPara,
+        description: `Modified paragraph #${i + 1}`,
+      });
+    }
+  }
+
+  // Check SDT controls whose boolean/metadata value changed even if paragraph text did not change
+  const baseControls = new Map(
+    listDocSdtControls(baseSnapshot as IDocumentData).map((c) => [c.id, c])
+  );
+  const targetControls = new Map(
+    listDocSdtControls(targetSnapshot as IDocumentData).map((c) => [c.id, c])
+  );
+  const allControlIds = new Set([...baseControls.keys(), ...targetControls.keys()]);
+  for (const ctrlId of allControlIds) {
+    const bCtrl = baseControls.get(ctrlId);
+    const tCtrl = targetControls.get(ctrlId);
+    if (bCtrl && tCtrl && bCtrl.displayText === tCtrl.displayText && bCtrl.value !== tCtrl.value) {
+      entries.push({
+        key: `doc:sdt:${ctrlId}`,
+        unitType: 'word',
+        targetType: 'sdt',
+        changeType: 'modified',
+        color: 'blue',
+        location: { controlId: ctrlId },
+        beforeValue: bCtrl.value,
+        afterValue: tCtrl.value,
+        description: `Modified SDT control "${tCtrl.alias || ctrlId}"`,
+      });
+    }
+  }
+
+  return entries;
+}
+
+function comparePdfSnapshots(
+  baseSnapshot: Partial<IPdfUnitData>,
+  targetSnapshot: Partial<IPdfUnitData>
+): IUnitDiffEntry[] {
+  const entries: IUnitDiffEntry[] = [];
+  const basePages = baseSnapshot?.document?.pages ?? {};
+  const targetPages = targetSnapshot?.document?.pages ?? {};
+  const baseElementsByPage = baseSnapshot?.editState?.elementsByPage ?? {};
+  const targetElementsByPage = targetSnapshot?.editState?.elementsByPage ?? {};
+
+  const allPageIds = Array.from(
+    new Set([
+      ...(baseSnapshot?.document?.pageOrder ?? []),
+      ...Object.keys(basePages),
+      ...Object.keys(baseElementsByPage),
+      ...(targetSnapshot?.document?.pageOrder ?? []),
+      ...Object.keys(targetPages),
+      ...Object.keys(targetElementsByPage),
+    ])
+  );
+
+  for (const pageId of allPageIds) {
+    const bPage = basePages[pageId];
+    const tPage = targetPages[pageId];
+    if (!bPage && tPage) {
+      entries.push({
+        key: `pdf:page:${pageId}`,
+        unitType: 'pdf',
+        targetType: 'pdf-page',
+        changeType: 'added',
+        color: 'green',
+        location: { pageId },
+        beforeValue: null,
+        afterValue: tPage.title ?? pageId,
+        description: `Added PDF page "${pageId}"`,
+      });
+    } else if (bPage && !tPage) {
+      entries.push({
+        key: `pdf:page:${pageId}`,
+        unitType: 'pdf',
+        targetType: 'pdf-page',
+        changeType: 'removed',
+        color: 'red',
+        location: { pageId },
+        beforeValue: bPage.title ?? pageId,
+        afterValue: null,
+        description: `Removed PDF page "${pageId}"`,
+      });
+    }
+
+    const bEls = baseElementsByPage[pageId] ?? {};
+    const tEls = targetElementsByPage[pageId] ?? {};
+    const allElIds = Array.from(new Set([...Object.keys(bEls), ...Object.keys(tEls)]));
+
+    for (const elementId of allElIds) {
+      const bEl = stripTransientPdfElement(bEls[elementId]);
+      const tEl = stripTransientPdfElement(tEls[elementId]);
+
+      if (!bEl && tEl) {
+        entries.push({
+          key: `pdf:page:${pageId}:element:${elementId}`,
+          unitType: 'pdf',
+          targetType: 'pdf-element',
+          changeType: 'added',
+          color: 'green',
+          location: { pageId, elementId },
+          beforeValue: null,
+          afterValue: tEls[elementId],
+          description: `Added PDF element "${elementId}" on page "${pageId}"`,
+        });
+      } else if (bEl && !tEl) {
+        entries.push({
+          key: `pdf:page:${pageId}:element:${elementId}`,
+          unitType: 'pdf',
+          targetType: 'pdf-element',
+          changeType: 'removed',
+          color: 'red',
+          location: { pageId, elementId },
+          beforeValue: bEls[elementId],
+          afterValue: null,
+          description: `Removed PDF element "${elementId}" on page "${pageId}"`,
+        });
+      } else if (bEl && tEl && canonicalJson(bEl) !== canonicalJson(tEl)) {
+        entries.push({
+          key: `pdf:page:${pageId}:element:${elementId}`,
+          unitType: 'pdf',
+          targetType: 'pdf-element',
+          changeType: 'modified',
+          color: 'blue',
+          location: { pageId, elementId },
+          beforeValue: bEls[elementId],
+          afterValue: tEls[elementId],
+          description: `Modified PDF element "${elementId}" on page "${pageId}"`,
+        });
+      }
+    }
+  }
+
+  return entries;
+}
+
+/**
+ * Unified product-aware snapshot comparison for `excel`, `word`, and `pdf`,
+ * ignoring transient UI zoom/selection/scroll states.
+ */
+export function compareUnitSnapshots(
+  unitType: DesignerType,
+  baseSnapshot: unknown,
+  targetSnapshot: unknown
+): IUnitCompareResult {
+  let entries: IUnitDiffEntry[] = [];
+  if (unitType === 'excel') {
+    entries = compareExcelSnapshots(
+      (baseSnapshot ?? {}) as Partial<IWorkbookData>,
+      (targetSnapshot ?? {}) as Partial<IWorkbookData>
+    );
+  } else if (unitType === 'word') {
+    entries = compareWordSnapshots(
+      (baseSnapshot ?? {}) as Partial<IDocumentData>,
+      (targetSnapshot ?? {}) as Partial<IDocumentData>
+    );
+  } else if (unitType === 'pdf') {
+    entries = comparePdfSnapshots(
+      (baseSnapshot ?? {}) as Partial<IPdfUnitData>,
+      (targetSnapshot ?? {}) as Partial<IPdfUnitData>
+    );
+  } else {
+    throw new Error(`Unsupported unitType for compareUnitSnapshots: ${String(unitType)}`);
+  }
+
+  let added = 0;
+  let removed = 0;
+  let modified = 0;
+  for (const entry of entries) {
+    if (entry.changeType === 'added') added++;
+    else if (entry.changeType === 'removed') removed++;
+    else modified++;
+  }
+
+  return {
+    unitType,
+    summary: {
+      added,
+      removed,
+      modified,
+      total: entries.length,
+    },
+    entries,
+  };
+}
+
+function buildCompactPatch(
+  unitType: DesignerType,
+  prevSnapshot: unknown,
+  nextSnapshot: unknown
+): ICompactChangesetPatch {
+  if (unitType === 'excel') {
+    const prev = (prevSnapshot ?? {}) as Partial<IWorkbookData>;
+    const next = (nextSnapshot ?? {}) as Partial<IWorkbookData>;
+    const patch: IExcelCompactPatch = { kind: 'excel' };
+
+    const topDelta: Record<string, unknown> = {};
+    const topKeys = new Set([...Object.keys(prev), ...Object.keys(next)]);
+    for (const k of topKeys) {
+      if (k === 'sheets' || k === 'styles' || k === 'sheetOrder' || TRANSIENT_WORKBOOK_KEYS.has(k)) {
+        continue;
+      }
+      const pv = (prev as Record<string, unknown>)[k];
+      const nv = (next as Record<string, unknown>)[k];
+      if (canonicalJson(pv) !== canonicalJson(nv)) {
+        topDelta[k] = nv === undefined ? null : deepCloneSnapshot(nv);
+      }
+    }
+    if (Object.keys(topDelta).length > 0) patch.topDelta = topDelta;
+
+    if (canonicalJson(prev.sheetOrder) !== canonicalJson(next.sheetOrder) && next.sheetOrder) {
+      patch.sheetOrder = [...next.sheetOrder];
+    }
+
+    const prevStyles = prev.styles ?? {};
+    const nextStyles = next.styles ?? {};
+    const stylesDelta: Record<string, Nullable<IStyleData> | null> = {};
+    for (const sk of new Set([...Object.keys(prevStyles), ...Object.keys(nextStyles)])) {
+      if (canonicalJson(prevStyles[sk]) !== canonicalJson(nextStyles[sk])) {
+        stylesDelta[sk] = nextStyles[sk] === undefined ? null : deepCloneSnapshot(nextStyles[sk]);
+      }
+    }
+    if (Object.keys(stylesDelta).length > 0) patch.stylesDelta = stylesDelta;
+
+    const prevSheets = prev.sheets ?? {};
+    const nextSheets = next.sheets ?? {};
+    const addedSheets: Record<string, Partial<IWorksheetData>> = {};
+    const removedSheets: string[] = [];
+    const sheetPatches: Record<string, IExcelSheetCompactPatch> = {};
+
+    for (const sid of new Set([...Object.keys(prevSheets), ...Object.keys(nextSheets)])) {
+      const ps = prevSheets[sid];
+      const ns = nextSheets[sid];
+      if (!ps && ns) {
+        addedSheets[sid] = deepCloneSnapshot(ns);
+        continue;
+      }
+      if (ps && !ns) {
+        removedSheets.push(sid);
+        continue;
+      }
+      if (!ps || !ns) continue;
+
+      const sp: IExcelSheetCompactPatch = {};
+      const metaDelta: Record<string, unknown> = {};
+      for (const mk of new Set([...Object.keys(ps), ...Object.keys(ns)])) {
+        if (mk === 'cellData' || TRANSIENT_SHEET_KEYS.has(mk)) continue;
+        const pmv = (ps as Record<string, unknown>)[mk];
+        const nmv = (ns as Record<string, unknown>)[mk];
+        if (canonicalJson(pmv) !== canonicalJson(nmv)) {
+          metaDelta[mk] = nmv === undefined ? null : deepCloneSnapshot(nmv);
+        }
+      }
+      if (Object.keys(metaDelta).length > 0) sp.metaDelta = metaDelta;
+
+      const cells: Array<{ r: number; c: number; cell: Nullable<ICellData> }> = [];
+      const pCells = ps.cellData ?? {};
+      const nCells = ns.cellData ?? {};
+      for (const rStr of new Set([...Object.keys(pCells), ...Object.keys(nCells)])) {
+        const r = Number(rStr);
+        const pRow = pCells[r] ?? {};
+        const nRow = nCells[r] ?? {};
+        for (const cStr of new Set([...Object.keys(pRow), ...Object.keys(nRow)])) {
+          const c = Number(cStr);
+          const pc = pRow[c];
+          const nc = nRow[c];
+          if (canonicalJson(pc ?? null) !== canonicalJson(nc ?? null)) {
+            cells.push({
+              r,
+              c,
+              cell: nc && isSheetCellNonEmpty(nc) ? deepCloneSnapshot(nc) : null,
+            });
+          }
+        }
+      }
+      if (cells.length > 0) sp.cells = cells;
+      if (sp.metaDelta || sp.cells) {
+        sheetPatches[sid] = sp;
+      }
+    }
+
+    if (Object.keys(addedSheets).length > 0) patch.addedSheets = addedSheets;
+    if (removedSheets.length > 0) patch.removedSheets = removedSheets;
+    if (Object.keys(sheetPatches).length > 0) patch.sheetPatches = sheetPatches;
+    return patch;
+  }
+
+  if (unitType === 'word') {
+    const prev = (prevSnapshot ?? {}) as Partial<IDocumentData>;
+    const next = (nextSnapshot ?? {}) as Partial<IDocumentData>;
+    const patch: IWordCompactPatch = { kind: 'word' };
+
+    const topDelta: Record<string, unknown> = {};
+    for (const k of new Set([...Object.keys(prev), ...Object.keys(next)])) {
+      if (k === 'body' || TRANSIENT_DOC_KEYS.has(k)) continue;
+      const pv = (prev as Record<string, unknown>)[k];
+      const nv = (next as Record<string, unknown>)[k];
+      if (canonicalJson(pv) !== canonicalJson(nv)) {
+        topDelta[k] = nv === undefined ? null : deepCloneSnapshot(nv);
+      }
+    }
+    if (Object.keys(topDelta).length > 0) patch.topDelta = topDelta;
+
+    const prevBody = (prev.body ?? {}) as Record<string, unknown>;
+    const nextBody = (next.body ?? {}) as Record<string, unknown>;
+    const bodyDelta: Record<string, unknown> = {};
+    for (const bk of new Set([...Object.keys(prevBody), ...Object.keys(nextBody)])) {
+      if (canonicalJson(prevBody[bk]) !== canonicalJson(nextBody[bk])) {
+        bodyDelta[bk] = nextBody[bk] === undefined ? null : deepCloneSnapshot(nextBody[bk]);
+      }
+    }
+    if (Object.keys(bodyDelta).length > 0) patch.bodyDelta = bodyDelta;
+    return patch;
+  }
+
+  const prev = (prevSnapshot ?? {}) as Partial<IPdfUnitData>;
+  const next = (nextSnapshot ?? {}) as Partial<IPdfUnitData>;
+  const patch: IPdfCompactPatch = { kind: 'pdf' };
+
+  const topDelta: Record<string, unknown> = {};
+  for (const k of new Set([...Object.keys(prev), ...Object.keys(next)])) {
+    if (k === 'document' || k === 'editState' || k === 'rev') continue;
+    const pv = (prev as Record<string, unknown>)[k];
+    const nv = (next as Record<string, unknown>)[k];
+    if (canonicalJson(pv) !== canonicalJson(nv)) {
+      topDelta[k] = nv === undefined ? null : deepCloneSnapshot(nv);
+    }
+  }
+  if (Object.keys(topDelta).length > 0) patch.topDelta = topDelta;
+
+  const pDoc = prev.document;
+  const nDoc = next.document;
+  if (nDoc) {
+    const docDelta: NonNullable<IPdfCompactPatch['documentDelta']> = {};
+    if (canonicalJson(pDoc?.pageSize) !== canonicalJson(nDoc.pageSize)) {
+      docDelta.pageSize = deepCloneSnapshot(nDoc.pageSize);
+    }
+    if (canonicalJson(pDoc?.margins) !== canonicalJson(nDoc.margins)) {
+      docDelta.margins = nDoc.margins ? deepCloneSnapshot(nDoc.margins) : null;
+    }
+    if (canonicalJson(pDoc?.pageOrder) !== canonicalJson(nDoc.pageOrder)) {
+      docDelta.pageOrder = [...nDoc.pageOrder];
+    }
+    const upsertedPages: Record<string, IPdfPage> = {};
+    const removedPages: string[] = [];
+    for (const pid of new Set([
+      ...Object.keys(pDoc?.pages ?? {}),
+      ...Object.keys(nDoc.pages ?? {}),
+    ])) {
+      const pp = pDoc?.pages?.[pid];
+      const np = nDoc.pages?.[pid];
+      if (!np && pp) removedPages.push(pid);
+      else if (np && canonicalJson(pp) !== canonicalJson(np)) {
+        upsertedPages[pid] = deepCloneSnapshot(np);
+      }
+    }
+    if (Object.keys(upsertedPages).length > 0) docDelta.upsertedPages = upsertedPages;
+    if (removedPages.length > 0) docDelta.removedPages = removedPages;
+    if (Object.keys(docDelta).length > 0) patch.documentDelta = docDelta;
+  }
+
+  const pEdit = prev.editState;
+  const nEdit = next.editState;
+  if (nEdit) {
+    const byPageDelta: Record<string, IPdfPageElementsPatch> = {};
+    const pageIds = new Set([
+      ...Object.keys(pEdit?.elementsByPage ?? {}),
+      ...Object.keys(nEdit.elementsByPage ?? {}),
+      ...Object.keys(pEdit?.elementOrderByPage ?? {}),
+      ...Object.keys(nEdit.elementOrderByPage ?? {}),
+    ]);
+    for (const pid of pageIds) {
+      if (TRANSIENT_PDF_EDIT_KEYS.has(pid)) continue;
+      const pMap = pEdit?.elementsByPage?.[pid] ?? {};
+      const nMap = nEdit.elementsByPage?.[pid] ?? {};
+      const upserted: Record<string, IPdfPageElement> = {};
+      const removed: string[] = [];
+      for (const eid of new Set([...Object.keys(pMap), ...Object.keys(nMap)])) {
+        const pe = pMap[eid];
+        const ne = nMap[eid];
+        if (!ne && pe) removed.push(eid);
+        else if (ne && canonicalJson(pe) !== canonicalJson(ne)) {
+          upserted[eid] = deepCloneSnapshot(ne);
+        }
+      }
+      const pOrder = pEdit?.elementOrderByPage?.[pid];
+      const nOrder = nEdit.elementOrderByPage?.[pid];
+      const pagePatch: IPdfPageElementsPatch = {};
+      if (Object.keys(upserted).length > 0) pagePatch.upserted = upserted;
+      if (removed.length > 0) pagePatch.removed = removed;
+      if (canonicalJson(pOrder) !== canonicalJson(nOrder) && nOrder) {
+        pagePatch.order = [...nOrder];
+      }
+      if (pagePatch.upserted || pagePatch.removed || pagePatch.order) {
+        byPageDelta[pid] = pagePatch;
+      }
+    }
+    if (Object.keys(byPageDelta).length > 0) patch.elementsByPageDelta = byPageDelta;
+    if (canonicalJson(pEdit?.suppressedSourceIds) !== canonicalJson(nEdit.suppressedSourceIds)) {
+      patch.suppressedSourceIds = nEdit.suppressedSourceIds
+        ? [...nEdit.suppressedSourceIds]
+        : null;
+    }
+  }
+
+  return patch;
+}
+
+function applyCompactPatch(baseSnapshot: unknown, patch: ICompactChangesetPatch): unknown {
+  if (patch.kind === 'excel') {
+    const wb = deepCloneSnapshot((baseSnapshot ?? {}) as Partial<IWorkbookData>);
+    if (patch.topDelta) {
+      for (const [k, v] of Object.entries(patch.topDelta)) {
+        if (v === null) delete (wb as Record<string, unknown>)[k];
+        else (wb as Record<string, unknown>)[k] = deepCloneSnapshot(v);
+      }
+    }
+    if (patch.sheetOrder) {
+      wb.sheetOrder = [...patch.sheetOrder];
+    }
+    if (patch.stylesDelta) {
+      wb.styles = wb.styles ?? {};
+      for (const [sk, sv] of Object.entries(patch.stylesDelta)) {
+        if (sv === null) delete wb.styles[sk];
+        else wb.styles[sk] = deepCloneSnapshot(sv);
+      }
+    }
+    wb.sheets = wb.sheets ?? {};
+    if (patch.removedSheets) {
+      for (const sid of patch.removedSheets) {
+        delete wb.sheets[sid];
+      }
+    }
+    if (patch.addedSheets) {
+      for (const [sid, sheet] of Object.entries(patch.addedSheets)) {
+        wb.sheets[sid] = deepCloneSnapshot(sheet);
+      }
+    }
+    if (patch.sheetPatches) {
+      for (const [sid, sp] of Object.entries(patch.sheetPatches)) {
+        const sheet = (wb.sheets[sid] ?? {}) as Partial<IWorksheetData>;
+        wb.sheets[sid] = sheet;
+        if (sp.metaDelta) {
+          for (const [mk, mv] of Object.entries(sp.metaDelta)) {
+            if (mv === null) delete (sheet as Record<string, unknown>)[mk];
+            else (sheet as Record<string, unknown>)[mk] = deepCloneSnapshot(mv);
+          }
+        }
+        if (sp.cells) {
+          sheet.cellData = sheet.cellData ?? {};
+          for (const { r, c, cell } of sp.cells) {
+            sheet.cellData[r] = sheet.cellData[r] ?? {};
+            if (!cell) {
+              delete sheet.cellData[r][c];
+              if (Object.keys(sheet.cellData[r]).length === 0) {
+                delete sheet.cellData[r];
+              }
+            } else {
+              sheet.cellData[r][c] = deepCloneSnapshot(cell as ICellData);
+            }
+          }
+        }
+      }
+    }
+    return wb;
+  }
+
+  if (patch.kind === 'word') {
+    const doc = deepCloneSnapshot((baseSnapshot ?? {}) as Partial<IDocumentData>);
+    if (patch.topDelta) {
+      for (const [k, v] of Object.entries(patch.topDelta)) {
+        if (v === null) delete (doc as Record<string, unknown>)[k];
+        else (doc as Record<string, unknown>)[k] = deepCloneSnapshot(v);
+      }
+    }
+    if (patch.bodyDelta) {
+      const body = ((doc.body ?? { dataStream: '\r\n' }) as unknown) as Record<string, unknown>;
+      for (const [bk, bv] of Object.entries(patch.bodyDelta)) {
+        if (bv === null) delete body[bk];
+        else body[bk] = deepCloneSnapshot(bv);
+      }
+      doc.body = body as unknown as IDocumentData['body'];
+    }
+    return doc;
+  }
+
+  const pdf = deepCloneSnapshot((baseSnapshot ?? {}) as IPdfUnitData);
+  if (patch.topDelta) {
+    for (const [k, v] of Object.entries(patch.topDelta)) {
+      if (v === null) delete (pdf as unknown as Record<string, unknown>)[k];
+      else (pdf as unknown as Record<string, unknown>)[k] = deepCloneSnapshot(v);
+    }
+  }
+  if (patch.documentDelta) {
+    pdf.document = pdf.document ?? {
+      pageSize: { width: 595.28, height: 841.89, preset: 'A4' },
+      pages: {},
+      pageOrder: [],
+    };
+    if (patch.documentDelta.pageSize) {
+      pdf.document.pageSize = deepCloneSnapshot(patch.documentDelta.pageSize);
+    }
+    if (patch.documentDelta.margins !== undefined) {
+      if (patch.documentDelta.margins === null) delete pdf.document.margins;
+      else pdf.document.margins = [...patch.documentDelta.margins];
+    }
+    if (patch.documentDelta.pageOrder) {
+      pdf.document.pageOrder = [...patch.documentDelta.pageOrder];
+    }
+    if (patch.documentDelta.removedPages) {
+      for (const pid of patch.documentDelta.removedPages) {
+        delete pdf.document.pages[pid];
+      }
+    }
+    if (patch.documentDelta.upsertedPages) {
+      for (const [pid, pData] of Object.entries(patch.documentDelta.upsertedPages)) {
+        pdf.document.pages[pid] = deepCloneSnapshot(pData);
+      }
+    }
+  }
+  if (patch.elementsByPageDelta || patch.suppressedSourceIds !== undefined) {
+    pdf.editState = pdf.editState ?? { elementsByPage: {}, elementOrderByPage: {} };
+    if (patch.elementsByPageDelta) {
+      for (const [pid, delta] of Object.entries(patch.elementsByPageDelta)) {
+        pdf.editState.elementsByPage[pid] = pdf.editState.elementsByPage[pid] ?? {};
+        pdf.editState.elementOrderByPage[pid] = pdf.editState.elementOrderByPage[pid] ?? [];
+        if (delta.removed) {
+          for (const eid of delta.removed) {
+            delete pdf.editState.elementsByPage[pid][eid];
+          }
+          pdf.editState.elementOrderByPage[pid] = pdf.editState.elementOrderByPage[pid].filter(
+            (id) => !delta.removed!.includes(id)
+          );
+        }
+        if (delta.upserted) {
+          for (const [eid, el] of Object.entries(delta.upserted)) {
+            pdf.editState.elementsByPage[pid][eid] = deepCloneSnapshot(el);
+            if (!pdf.editState.elementOrderByPage[pid].includes(eid)) {
+              pdf.editState.elementOrderByPage[pid].push(eid);
+            }
+          }
+        }
+        if (delta.order) {
+          pdf.editState.elementOrderByPage[pid] = [...delta.order];
+        }
+      }
+    }
+    if (patch.suppressedSourceIds !== undefined) {
+      if (patch.suppressedSourceIds === null) delete pdf.editState.suppressedSourceIds;
+      else pdf.editState.suppressedSourceIds = [...patch.suppressedSourceIds];
+    }
+  }
+  return pdf;
+}
+
+interface IInternalUnitHistoryState {
+  unitId: string;
+  unitType: DesignerType;
+  revisions: IUnitRevisionRecord[];
+  latestSnapshot: unknown;
+  cellBlameByCoord: Map<string, ICellBlameRecord[]>;
+}
+
+function resolveMatchingSheetKey(
+  workbook: Partial<IWorkbookData> | undefined,
+  requestedSheetId: string
+): string {
+  const sheets = workbook?.sheets ?? {};
+  if (sheets[requestedSheetId]) return requestedSheetId;
+  for (const [key, sheet] of Object.entries(sheets)) {
+    if (sheet?.id === requestedSheetId || sheet?.name === requestedSheetId) {
+      return key;
+    }
+  }
+  return requestedSheetId;
+}
+
+export function createRevisionHistoryStore(
+  options: IRevisionHistoryStoreOptions = {}
+): IRevisionHistoryStore {
+  const checkpointInterval = Math.max(1, Math.floor(options.checkpointInterval ?? 4));
+  const units = new Map<string, IInternalUnitHistoryState>();
+
+  function getUnitState(unitId: string): IInternalUnitHistoryState {
+    const state = units.get(unitId);
+    if (!state) {
+      throw new Error(`Revision history unit "${unitId}" is not initialized. Call createUnitBaseline first.`);
+    }
+    return state;
+  }
+
+  function recordExcelCellBlame(
+    state: IInternalUnitHistoryState,
+    prevWb: Partial<IWorkbookData>,
+    nextWb: Partial<IWorkbookData>,
+    entries: IUnitDiffEntry[],
+    revision: number,
+    author: string,
+    timestamp: string,
+    label?: string
+  ) {
+    for (const entry of entries) {
+      if (entry.targetType !== 'cell') continue;
+      const { sheetId, row, col } = entry.location;
+      if (!sheetId || row === undefined || col === undefined) continue;
+      const prevCell = prevWb.sheets?.[sheetId]?.cellData?.[row]?.[col];
+      const nextCell = nextWb.sheets?.[sheetId]?.cellData?.[row]?.[col];
+      const coordKey = `${sheetId}:${row}:${col}`;
+      const list = state.cellBlameByCoord.get(coordKey) ?? [];
+      list.push({
+        revision,
+        author,
+        timestamp,
+        label,
+        beforeValue: extractSheetCellDisplayValue(prevCell),
+        afterValue: extractSheetCellDisplayValue(nextCell),
+        beforeFormula: prevCell?.f ?? undefined,
+        afterFormula: nextCell?.f ?? undefined,
+      });
+      state.cellBlameByCoord.set(coordKey, list);
+    }
+  }
+
+  function appendRevision<TSnapshot>(
+    state: IInternalUnitHistoryState,
+    nextSnapshot: TSnapshot,
+    meta?: IRevisionSubmitMeta,
+    restoredFromRevision?: number
+  ): IUnitRevisionRecord<TSnapshot> {
+    const revision = state.revisions.length;
+    const author = meta?.author ?? 'system';
+    const timestamp = meta?.timestamp ?? new Date().toISOString();
+    const diff = compareUnitSnapshots(state.unitType, state.latestSnapshot, nextSnapshot);
+    const patch = buildCompactPatch(state.unitType, state.latestSnapshot, nextSnapshot);
+    const shouldCheckpoint = revision % checkpointInterval === 0;
+    const clonedNext = deepCloneSnapshot(nextSnapshot);
+
+    if (state.unitType === 'excel') {
+      recordExcelCellBlame(
+        state,
+        state.latestSnapshot as Partial<IWorkbookData>,
+        clonedNext as Partial<IWorkbookData>,
+        diff.entries,
+        revision,
+        author,
+        timestamp,
+        meta?.label
+      );
+    }
+
+    const record: IUnitRevisionRecord<TSnapshot> = {
+      unitId: state.unitId,
+      unitType: state.unitType,
+      revision,
+      author,
+      label: meta?.label,
+      timestamp,
+      restoredFromRevision,
+      hasCheckpoint: shouldCheckpoint,
+      summary: diff.summary,
+      entries: diff.entries,
+      patch,
+      checkpointSnapshot: shouldCheckpoint ? deepCloneSnapshot(clonedNext) : undefined,
+    };
+
+    state.revisions.push(record as IUnitRevisionRecord);
+    state.latestSnapshot = clonedNext;
+    return deepCloneSnapshot(record);
+  }
+
+  return {
+    createUnitBaseline<TSnapshot = unknown>(
+      unitId: string,
+      unitType: DesignerType,
+      snapshot: TSnapshot,
+      author = 'system'
+    ): IUnitRevisionRecord<TSnapshot> {
+      const cloned = deepCloneSnapshot(snapshot);
+      const timestamp = new Date().toISOString();
+      const baselineRecord: IUnitRevisionRecord<TSnapshot> = {
+        unitId,
+        unitType,
+        revision: 0,
+        author,
+        label: 'Initial baseline',
+        timestamp,
+        hasCheckpoint: true,
+        summary: { added: 0, removed: 0, modified: 0, total: 0 },
+        entries: [],
+        checkpointSnapshot: deepCloneSnapshot(cloned),
+      };
+
+      units.set(unitId, {
+        unitId,
+        unitType,
+        revisions: [baselineRecord as IUnitRevisionRecord],
+        latestSnapshot: cloned,
+        cellBlameByCoord: new Map(),
+      });
+
+      return deepCloneSnapshot(baselineRecord);
+    },
+
+    submitChangeset<TSnapshot = unknown>(
+      unitId: string,
+      nextSnapshot: TSnapshot,
+      meta?: IRevisionSubmitMeta
+    ): IUnitRevisionRecord<TSnapshot> {
+      const state = getUnitState(unitId);
+      return appendRevision(state, nextSnapshot, meta);
+    },
+
+    getSnapshotAtRevision<TSnapshot = unknown>(unitId: string, revision: number): TSnapshot {
+      const state = getUnitState(unitId);
+      if (!Number.isInteger(revision) || revision < 0 || revision >= state.revisions.length) {
+        throw new Error(
+          `Revision ${revision} out of range for unit "${unitId}" (0..${state.revisions.length - 1}).`
+        );
+      }
+
+      let ckptRev = revision;
+      while (ckptRev > 0 && !state.revisions[ckptRev].hasCheckpoint) {
+        ckptRev--;
+      }
+
+      const ckptRecord = state.revisions[ckptRev];
+      if (ckptRecord.checkpointSnapshot === undefined) {
+        throw new Error(`Corrupt revision history: missing baseline checkpoint for "${unitId}".`);
+      }
+
+      let current: unknown = deepCloneSnapshot(ckptRecord.checkpointSnapshot);
+      for (let r = ckptRev + 1; r <= revision; r++) {
+        const stepPatch = state.revisions[r].patch;
+        if (stepPatch) {
+          current = applyCompactPatch(current, stepPatch);
+        }
+      }
+
+      return current as TSnapshot;
+    },
+
+    restoreRevision<TSnapshot = unknown>(
+      unitId: string,
+      targetRevision: number,
+      author = 'system'
+    ) {
+      const state = getUnitState(unitId);
+      const restoredSnapshot = this.getSnapshotAtRevision<TSnapshot>(unitId, targetRevision);
+      const record = appendRevision<TSnapshot>(
+        state,
+        restoredSnapshot,
+        {
+          author,
+          label: `Restored from revision ${targetRevision}`,
+        },
+        targetRevision
+      );
+      return {
+        revision: record.revision,
+        snapshot: deepCloneSnapshot(restoredSnapshot),
+        record,
+      };
+    },
+
+    getCellEditBlame(unitId: string, sheetId: string, row: number, col: number): ICellBlameRecord[] {
+      const state = getUnitState(unitId);
+      if (state.unitType !== 'excel') {
+        return [];
+      }
+      const resolvedKey = resolveMatchingSheetKey(
+        state.latestSnapshot as Partial<IWorkbookData>,
+        sheetId
+      );
+      const records =
+        state.cellBlameByCoord.get(`${resolvedKey}:${row}:${col}`) ??
+        state.cellBlameByCoord.get(`${sheetId}:${row}:${col}`) ??
+        [];
+      return deepCloneSnapshot(records);
+    },
+
+    getLatestRevision(unitId: string): number {
+      const state = getUnitState(unitId);
+      return state.revisions.length - 1;
+    },
+
+    listRevisions(unitId: string): Array<Omit<IUnitRevisionRecord, 'checkpointSnapshot'>> {
+      const state = getUnitState(unitId);
+      return state.revisions.map(({ checkpointSnapshot: _ckpt, ...rest }) =>
+        deepCloneSnapshot(rest)
+      );
+    },
+  };
+}
