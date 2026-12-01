@@ -80,7 +80,10 @@ function buildHuffman(lengths: Uint8Array): IHuffmanTable {
   return { counts, symbols };
 }
 
-function inflateRawSync(src: Uint8Array): Uint8Array {
+export function inflateRawSync(src: Uint8Array, strict = false): Uint8Array {
+  if (strict && src.length === 0) {
+    throw new Error('Empty DEFLATE stream');
+  }
   let bitPos = 0;
   const readBits = (n: number): number => {
     let val = 0;
@@ -89,6 +92,8 @@ function inflateRawSync(src: Uint8Array): Uint8Array {
       const bitIdx = bitPos & 7;
       if (byteIdx < src.length) {
         val |= ((src[byteIdx] >>> bitIdx) & 1) << i;
+      } else if (strict) {
+        throw new Error('Unexpected end of DEFLATE stream');
       }
       bitPos++;
     }
@@ -108,6 +113,9 @@ function inflateRawSync(src: Uint8Array): Uint8Array {
       first = (first + count) << 1;
       code <<= 1;
     }
+    if (strict) {
+      throw new Error('Invalid Huffman code in DEFLATE stream');
+    }
     return 0;
   };
 
@@ -115,6 +123,9 @@ function inflateRawSync(src: Uint8Array): Uint8Array {
   let bfinal = 0;
 
   while (!bfinal && (bitPos >>> 3) <= src.length) {
+    if (strict && (bitPos >>> 3) >= src.length) {
+      throw new Error('Truncated DEFLATE block header');
+    }
     bfinal = readBits(1);
     const btype = readBits(2);
 
@@ -122,8 +133,15 @@ function inflateRawSync(src: Uint8Array): Uint8Array {
       // Uncompressed block: align to next byte boundary
       bitPos = (bitPos + 7) & ~7;
       const bytePos = bitPos >>> 3;
-      if (bytePos + 4 > src.length) break;
+      if (bytePos + 4 > src.length) {
+        if (strict) throw new Error('Truncated stored DEFLATE block');
+        break;
+      }
       const len = src[bytePos] | (src[bytePos + 1] << 8);
+      const nlen = src[bytePos + 2] | (src[bytePos + 3] << 8);
+      if (strict && ((len ^ 0xffff) !== nlen || bytePos + 4 + len > src.length)) {
+        throw new Error('Corrupt stored DEFLATE block length');
+      }
       bitPos = (bytePos + 4) * 8;
       for (let k = 0; k < len && bytePos + 4 + k < src.length; k++) {
         out.push(src[bytePos + 4 + k]);
@@ -174,18 +192,34 @@ function inflateRawSync(src: Uint8Array): Uint8Array {
           break;
         } else {
           const lenIdx = sym - 257;
+          if (strict && lenIdx >= LEN_BASE.length) {
+            throw new Error('Invalid DEFLATE length symbol');
+          }
           const length = (LEN_BASE[lenIdx] ?? 3) + readBits(LEN_EXTRA[lenIdx] ?? 0);
           const distSym = decodeSym(distTbl);
+          if (strict && distSym >= DIST_BASE.length) {
+            throw new Error('Invalid DEFLATE distance symbol');
+          }
           const dist = (DIST_BASE[distSym] ?? 1) + readBits(DIST_EXTRA[distSym] ?? 0);
           const startIdx = out.length - dist;
+          if (strict && startIdx < 0) {
+            throw new Error('Invalid DEFLATE distance back-reference');
+          }
           for (let k = 0; k < length; k++) {
             out.push(out[startIdx + k] ?? 0);
           }
         }
       }
     } else {
+      if (strict) {
+        throw new Error('Invalid DEFLATE block type 3');
+      }
       break;
     }
+  }
+
+  if (strict && !bfinal) {
+    throw new Error('Incomplete DEFLATE stream');
   }
 
   return new Uint8Array(out);
@@ -868,21 +902,25 @@ function parseWord2003XmlToDocData(xml: string, title: string): IDocumentData {
       const hdMatch = pStyleId.match(/^(?:Heading|标题)\s*([1-6])$/i);
       if (hdMatch) pStyle.namedStyleType = Number(hdMatch[1]);
 
-      for (const rm of blk.xml.matchAll(/<w:r[\s>][\s\S]*?<\/w:r>/g)) {
+      for (const rm of blk.xml.matchAll(/<w:r(?=[\s>])[\s\S]*?<\/w:r>/g)) {
         const rXml = rm[0];
-        if (/<w:br\s[^>]*w:type="page"/.test(rXml)) {
-          segments.push({ pageBreak: true });
-        }
-        if (/<w:tab(?:\s|\/|>)/.test(rXml)) {
-          segments.push({ tab: true });
-        }
-        const texts = Array.from(rXml.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)).map((tm) =>
-          unescapeEntities(tm[1])
-        );
-        const joined = texts.join('');
-        if (joined) {
-          const ts = parseRunStyle(rXml);
-          segments.push(ts ? { text: joined, style: ts } : joined);
+        const ts = parseRunStyle(rXml);
+        const inlineRe = /<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<w:br\b([^>]*)\/>/g;
+        let im: RegExpExecArray | null;
+        while ((im = inlineRe.exec(rXml)) !== null) {
+          const tok = im[0];
+          if (im[1] !== undefined) {
+            const txt = unescapeEntities(im[1]);
+            if (txt) {
+              segments.push(ts ? { text: txt, style: ts } : txt);
+            }
+          } else if (tok.startsWith('<w:tab')) {
+            segments.push({ tab: true });
+          } else if (/w:type="page"/.test(im[2] || '')) {
+            segments.push({ pageBreak: true });
+          } else {
+            segments.push('\n');
+          }
         }
       }
       blocks.push({
@@ -891,18 +929,35 @@ function parseWord2003XmlToDocData(xml: string, title: string): IDocumentData {
         ...(Object.keys(pStyle).length > 0 ? { paragraphStyle: pStyle } : {}),
       });
     } else {
-      const trList = blk.xml.match(/<w:tr[\s>][\s\S]*?<\/w:tr>/g) ?? [];
+      const trList = blk.xml.match(/<w:tr(?=[\s>])[\s\S]*?<\/w:tr>/g) ?? [];
       const rows: IDocBuilderTableCellInput[][] = [];
+      const extractXmlRunsText = (fragment: string): string => {
+        let buf = '';
+        const inlineRe = /<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<w:br\b[^>]*\/>/g;
+        let im: RegExpExecArray | null;
+        while ((im = inlineRe.exec(fragment)) !== null) {
+          if (im[1] !== undefined) {
+            buf += unescapeEntities(im[1]);
+          } else if (im[0].startsWith('<w:tab')) {
+            buf += '\t';
+          } else {
+            buf += '\n';
+          }
+        }
+        return buf;
+      };
       for (const trXml of trList) {
-        const tcList = trXml.match(/<w:tc[\s>][\s\S]*?<\/w:tc>/g) ?? [];
+        const tcList = trXml.match(/<w:tc(?=[\s>])[\s\S]*?<\/w:tc>/g) ?? [];
         const rowCells: IDocBuilderTableCellInput[] = [];
         for (const tcXml of tcList) {
           const span = Number(
             tcXml.match(/<w:(?:gridSpan|hmerge)\s[^>]*w:val="(\d+)"/)?.[1] ?? 1
           );
-          const cellText = Array.from(tcXml.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g))
-            .map((tm) => unescapeEntities(tm[1]))
-            .join('');
+          const pMatches = tcXml.match(/<w:p(?:\s[^>]*)?\/>|<w:p(?:\s[^>]*)?>[\s\S]*?<\/w:p>/g);
+          const cellText =
+            pMatches && pMatches.length > 0
+              ? pMatches.map((pXml) => extractXmlRunsText(pXml)).join('\n')
+              : extractXmlRunsText(tcXml);
           rowCells.push({ text: cellText, colSpan: Math.max(1, span) });
           for (let k = 1; k < span; k++) {
             rowCells.push({ text: '', colSpan: 0, rowSpan: 1 });
