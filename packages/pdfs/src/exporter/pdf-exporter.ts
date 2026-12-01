@@ -4,6 +4,7 @@ import {
   beginText,
   clip,
   closePath,
+  cmyk,
   concatTransformationMatrix,
   degrees,
   drawObject,
@@ -36,9 +37,11 @@ import {
   rgb,
   rotateAndSkewTextDegreesAndTranslate,
   setCharacterSpacing,
+  setFillingCmykColor,
   setFillingRgbColor,
   setFontAndSize,
   setLineWidth,
+  setStrokingCmykColor,
   setStrokingRgbColor,
   showText,
   StandardFonts,
@@ -46,6 +49,10 @@ import {
   TextAlignment,
 } from 'pdf-lib';
 import QRCode from 'qrcode';
+import {
+  fromPdfmeTemplate,
+  type IPdfmeTemplate,
+} from '../adapters/pdfme-adapter';
 import {
   type IPdfAnnotationElement,
   type IPdfAttachment,
@@ -59,6 +66,7 @@ import {
   type IPdfHeaderFooterConfig,
   type IPdfLayer,
   type IPdfLineElement,
+  type IPdfListElement,
   type IPdfNativeTextSpan,
   type IPdfPageElement,
   type IPdfPageSize,
@@ -79,6 +87,7 @@ import {
   normalizeImageCrop,
   PDF_PAGE_PRESETS,
   type PdfBarcodeFormat,
+  type PdfColorSpaceType,
   PdfElementType,
   ptToMm,
   resolvePolygonNormalizedPoints,
@@ -90,13 +99,19 @@ import {
   computeExpandedTextHeightPt,
   formatPdfDateTimeValue,
   type IDynamicLayoutSplitRange,
+  type IParsedPdfColor,
+  type IPdfListPageChunk,
   isCircleMarkChecked,
   isExifDimensionsSwapped,
   mayBeJson,
+  paginatePdfListItems,
+  parseInlineMarkdownToSpans,
+  parsePdfColorWithAlpha,
   parseSafeKeyValueRecord,
   type PdfExifOrientation,
   readJpegExifOrientation,
   resolveMultiVariableText,
+  rgbToCmyk,
   safeLookupVariablePath,
   visitTemplateVariables,
   wrapPdfTextLines,
@@ -123,10 +138,41 @@ import {
   splitPdfBytes,
   stripPdfPageNativeTextInRects,
 } from './pdf-native-text';
+import {
+  computeElementCenterTransformMatrix,
+  computeImageFitPlacement,
+  drawVectorSvgOnPdfPage,
+  type IImageFitPlacement,
+  parseSvgToVectorCommands,
+  toPdfLibColor,
+} from './pdf-svg-vector';
 
-export { extractNativeTextSpansFromPdfBytes, mergePdfBytes, splitPdfBytes };
+export {
+  computeElementCenterTransformMatrix,
+  computeImageFitPlacement,
+  extractNativeTextSpansFromPdfBytes,
+  type IImageFitPlacement,
+  mergePdfBytes,
+  parseSvgToVectorCommands,
+  splitPdfBytes,
+};
 
 export type PdfCjkTextMode = 'raster-hd' | 'cid-vector' | 'subset-ttf';
+
+export interface IDiagnosticGridOverlayOptions {
+  /** Minor grid step in millimeters (default `5`) */
+  minorStepMm?: number;
+  /** Major grid & ruler label step in millimeters (default `10`) */
+  majorStepMm?: number;
+  /** Render top & left millimeter tick labels (default `true`) */
+  showRulerLabels?: boolean;
+  /** Draw dashed bounding boxes around every template element (default `true`) */
+  showElementBounds?: boolean;
+  /** Draw `fieldName (type)` labels on element bounding boxes (default `true`) */
+  showElementLabels?: boolean;
+  /** Opacity of the diagnostic grid lines (`0..1`, default `0.35`) */
+  gridOpacity?: number;
+}
 
 export interface IPdfExportOptions {
   /**
@@ -146,6 +192,10 @@ export interface IPdfExportOptions {
   cjkTextMode?: PdfCjkTextMode;
   /** Custom TrueType (`.ttf`) font bytes used when `cjkTextMode === 'subset-ttf'` */
   customFontBytes?: Uint8Array;
+  /** Color space emission mode (`'rgb'` default or print `'cmyk'`) */
+  colorType?: PdfColorSpaceType;
+  /** Overlays a minor/major millimeter diagnostic grid + dashed element bounding boxes & `fieldName (type)` labels */
+  diagnosticGridOverlay?: boolean | IDiagnosticGridOverlayOptions;
   /** Horizontal needle/thermal printer feed offset compensation in millimeters (shifts output without mutating snapshot) */
   printerOffsetXMm?: number;
   /** Vertical needle/thermal printer feed offset compensation in millimeters (shifts output without mutating snapshot) */
@@ -174,13 +224,29 @@ export function resolveTemplateString(
   raw: string,
   bindingField?: string,
   data?: Record<string, unknown>,
-  pageMeta?: { pageNumber: number; totalPages: number }
+  pageMeta?: { pageNumber: number; totalPages: number; includeSystemDates?: boolean }
 ): string {
   let out = raw;
   if (pageMeta) {
     out = out
-      .replace(/\{\{\s*page\s*\}\}/gi, String(pageMeta.pageNumber))
-      .replace(/\{\{\s*totalPages\s*\}\}/gi, String(pageMeta.totalPages));
+      .replace(/\{\{\s*(?:page|currentPage)\s*\}\}/gi, String(pageMeta.pageNumber))
+      .replace(/\{\s*(?:page|currentPage)\s*\}/gi, String(pageMeta.pageNumber))
+      .replace(/\{\{\s*totalPages\s*\}\}/gi, String(pageMeta.totalPages))
+      .replace(/\{\s*totalPages\s*\}/gi, String(pageMeta.totalPages));
+    if (pageMeta.includeSystemDates) {
+      const nowIso = new Date().toISOString();
+      const dateFallback =
+        data && data.date !== undefined && data.date !== null ? String(data.date) : nowIso.slice(0, 10);
+      const dtFallback =
+        data && data.dateTime !== undefined && data.dateTime !== null
+          ? String(data.dateTime)
+          : `${nowIso.slice(0, 10)} ${nowIso.slice(11, 16)}`;
+      out = out
+        .replace(/\{\{\s*date\s*\}\}/gi, dateFallback)
+        .replace(/\{\s*date\s*\}/gi, dateFallback)
+        .replace(/\{\{\s*dateTime\s*\}\}/gi, dtFallback)
+        .replace(/\{\s*dateTime\s*\}/gi, dtFallback);
+    }
   }
 
   if (data && bindingField) {
@@ -330,23 +396,8 @@ export function validatePdfTemplateVariables(
   };
 }
 
-function parseHexColor(hex?: string): { r: number; g: number; b: number } | null {
-  if (!hex || hex === 'transparent') return null;
-  const cleaned = hex.replace('#', '').trim();
-  if (cleaned.length === 3) {
-    const r = parseInt(cleaned[0] + cleaned[0], 16) / 255;
-    const g = parseInt(cleaned[1] + cleaned[1], 16) / 255;
-    const b = parseInt(cleaned[2] + cleaned[2], 16) / 255;
-    return { r, g, b };
-  }
-  if (cleaned.length >= 6) {
-    const r = parseInt(cleaned.slice(0, 2), 16) / 255;
-    const g = parseInt(cleaned.slice(2, 4), 16) / 255;
-    const b = parseInt(cleaned.slice(4, 6), 16) / 255;
-    if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null;
-    return { r, g, b };
-  }
-  return null;
+function parseHexColor(hex?: string): IParsedPdfColor | null {
+  return parsePdfColorWithAlpha(hex);
 }
 
 function hasNonAscii(text: string): boolean {
@@ -423,9 +474,23 @@ function initVectorCjkEmbedState(
   const requested = options?.cjkTextMode ?? 'raster-hd';
   if (requested === 'raster-hd') return null;
 
-  if (requested === 'subset-ttf' && options?.customFontBytes && options.customFontBytes.byteLength > 0) {
+  let resolvedFontBytes = options?.customFontBytes;
+  if ((!resolvedFontBytes || resolvedFontBytes.byteLength === 0) && snapshot?.resourceBindings) {
+    const fontBinding = Object.values(snapshot.resourceBindings).find(
+      (b) => b.type === 'font' && Boolean(b.dataUri)
+    );
+    if (fontBinding?.dataUri) {
+      try {
+        resolvedFontBytes = dataUriToBytes(fontBinding.dataUri);
+      } catch {
+        resolvedFontBytes = undefined;
+      }
+    }
+  }
+
+  if (requested === 'subset-ttf' && resolvedFontBytes && resolvedFontBytes.byteLength > 0) {
     const usedCodePoints = collectUsedCodePointsFromPdfUnit(snapshot, effectiveData);
-    const subset = subsetTrueTypeFont(options.customFontBytes, usedCodePoints);
+    const subset = subsetTrueTypeFont(resolvedFontBytes, usedCodePoints);
     const scale = 1000 / (subset.unitsPerEm || 1000);
 
     const fontFileStream = pdfDoc.context.flateStream(subset.subsetBytes, {
@@ -586,14 +651,15 @@ function drawVectorCjkTextBox(
   height: number,
   style: IPdfTextStyle | undefined,
   state: IVectorCjkEmbedState,
-  noWrapSingleLine = false
+  noWrapSingleLine = false,
+  colorType?: PdfColorSpaceType
 ): void {
   const fontKey = getOrRegisterPageCjkFontKey(page, state);
   const fontSize = style?.fontSize ?? 12;
   const pad = style?.padding ?? 4;
   const maxWidth = Math.max(8, width - pad * 2);
   const lineHeight = fontSize * (style?.lineHeight ?? 1.38);
-  const color = parseHexColor(style?.color) ?? { r: 0.12, g: 0.14, b: 0.16 };
+  const color = parseHexColor(style?.color) ?? { r: 0.12, g: 0.14, b: 0.16, a: 1 };
   const pdfY = pageHeight - top - height;
 
   const lines: string[] = [];
@@ -627,6 +693,14 @@ function drawVectorCjkTextBox(
     firstBaselineFromTop = Math.max(pad + fontSize * 0.78, height - pad - totalH + fontSize * 0.85);
   }
 
+  const fillOp =
+    colorType === 'cmyk'
+      ? (() => {
+          const cm = rgbToCmyk(color.r, color.g, color.b);
+          return setFillingCmykColor(cm.c, cm.m, cm.y, cm.k);
+        })()
+      : setFillingRgbColor(color.r, color.g, color.b);
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line) continue;
@@ -644,7 +718,7 @@ function drawVectorCjkTextBox(
     page.pushOperators(
       pushGraphicsState(),
       beginText(),
-      setFillingRgbColor(color.r, color.g, color.b),
+      fillOp,
       setFontAndSize(fontKey, fontSize),
       moveText(drawX, drawY),
       showText(PDFHexString.of(hexStr)),
@@ -1031,8 +1105,9 @@ async function drawTextBox(
   height: number,
   style?: IPdfTextStyle,
   cjkState?: IVectorCjkEmbedState | null,
-  extraOpts?: { noWrapSingleLine?: boolean; characterSpacing?: number }
+  extraOpts?: { noWrapSingleLine?: boolean; characterSpacing?: number; colorType?: PdfColorSpaceType }
 ) {
+  const colorType = extraOpts?.colorType;
   const bg = parseHexColor(style?.backgroundColor);
   const border = parseHexColor(style?.borderColor);
   const pdfY = pageHeight - top - height;
@@ -1048,8 +1123,10 @@ async function drawTextBox(
       y: pdfY,
       width: bgWidth,
       height,
-      color: bg ? rgb(bg.r, bg.g, bg.b) : undefined,
-      borderColor: border ? rgb(border.r, border.g, border.b) : undefined,
+      color: bg ? toPdfLibColor(bg, colorType) : undefined,
+      opacity: bg ? bg.a : undefined,
+      borderColor: border ? toPdfLibColor(border, colorType) : undefined,
+      borderOpacity: border ? border.a : undefined,
       borderWidth: border ? (style?.borderWidth ?? 1) : 0,
     });
   }
@@ -1068,7 +1145,8 @@ async function drawTextBox(
         height,
         style,
         cjkState,
-        extraOpts?.noWrapSingleLine
+        extraOpts?.noWrapSingleLine,
+        colorType
       );
       return;
     }
@@ -1092,7 +1170,8 @@ async function drawTextBox(
       height,
       style,
       cjkState,
-      extraOpts?.noWrapSingleLine
+      extraOpts?.noWrapSingleLine,
+      colorType
     );
     return;
   }
@@ -1102,7 +1181,7 @@ async function drawTextBox(
   );
   const fontSize = style?.fontSize ?? 12;
   const pad = style?.padding ?? 4;
-  const color = parseHexColor(style?.color) ?? { r: 0.12, g: 0.14, b: 0.16 };
+  const color = parseHexColor(style?.color) ?? { r: 0.12, g: 0.14, b: 0.16, a: 1 };
   const textWidth = font.widthOfTextAtSize(text.split('\n')[0] ?? '', fontSize);
 
   let drawX = left + pad;
@@ -1127,7 +1206,8 @@ async function drawTextBox(
     y: drawY,
     size: fontSize,
     font,
-    color: rgb(color.r, color.g, color.b),
+    color: toPdfLibColor(color, colorType),
+    opacity: color.a,
     ...(extraOpts?.noWrapSingleLine ? {} : { maxWidth: Math.max(10, width - pad * 2) }),
     lineHeight: fontSize * (style?.lineHeight ?? 1.35),
   });
@@ -1281,11 +1361,13 @@ export interface IPdfTablePageChunk {
   formattedRows: string[][];
   subtotalRow?: string[];
   grandTotalRow?: string[];
+  deferredOrphanHeader?: boolean;
 }
 
 /**
  * Calculates multi-page dynamic table pagination chunks, reserving exact vertical row budget
- * for `showPageSubtotal` (on every page) and `showGrandTotal` (on the final page).
+ * for `showPageSubtotal` (on every page) and `showGrandTotal` (on the final page), and protecting
+ * against orphan headers when `avoidOrphanHeader` is active.
  */
 export function paginatePdfTableRows(
   el: IPdfTableElement,
@@ -1299,15 +1381,33 @@ export function paginatePdfTableRows(
   const subtotalSlot = el.showPageSubtotal ? 1 : 0;
   const grandTotalSlot = el.showGrandTotal ? 1 : 0;
 
-  const maxPageSpan = Math.max(headerH + rowH, pageHeight - el.transform.top - 8);
+  const remainingOnStartPage = pageHeight - el.transform.top - 4;
+  const minRequiredForHeaderPlusOneRow = headerH + rowH * (1 + subtotalSlot);
+  const shouldDeferOrphanHeader =
+    el.avoidOrphanHeader !== false &&
+    rawRows.length > 0 &&
+    el.transform.top > 36 &&
+    (remainingOnStartPage < headerH + rowH ||
+      (el.avoidOrphanHeader === true && remainingOnStartPage < minRequiredForHeaderPlusOneRow));
+
+  const effectiveTop = shouldDeferOrphanHeader ? 36 : el.transform.top;
+  const maxPageSpan = Math.max(headerH + rowH, pageHeight - effectiveTop - 8);
   const availableHeight =
-    el.transform.height > 0 ? Math.min(el.transform.height, maxPageSpan) : maxPageSpan;
-  const totalBodySlots = Math.max(1 + subtotalSlot + grandTotalSlot, Math.floor((availableHeight - headerH) / rowH));
+    !shouldDeferOrphanHeader && el.transform.height > 0
+      ? Math.min(el.transform.height, maxPageSpan)
+      : maxPageSpan;
+  const totalBodySlots = Math.max(
+    1 + subtotalSlot + grandTotalSlot,
+    Math.floor((availableHeight - headerH) / rowH)
+  );
 
   const maxDataRegular = Math.max(1, totalBodySlots - subtotalSlot);
   const maxDataFinal = Math.max(1, totalBodySlots - subtotalSlot - grandTotalSlot);
 
-  const slices: Array<{ startRowIndex: number; rows: unknown[][] }> = [];
+  const slices: Array<{ startRowIndex: number; rows: unknown[][]; deferred?: boolean }> = [];
+  if (shouldDeferOrphanHeader) {
+    slices.push({ startRowIndex: 0, rows: [], deferred: true });
+  }
   if (rawRows.length === 0) {
     slices.push({ startRowIndex: 0, rows: [] });
   } else {
@@ -1332,6 +1432,16 @@ export function paginatePdfTableRows(
     : undefined;
 
   return slices.map((slice, idx) => {
+    if (slice.deferred) {
+      return {
+        chunkIndex: idx,
+        totalChunks: slices.length,
+        startRowIndex: 0,
+        rows: [],
+        formattedRows: [],
+        deferredOrphanHeader: true,
+      };
+    }
     const isFinal = idx === slices.length - 1;
     const formattedRows = slice.rows.map((r) =>
       el.columns.map((col, cIdx) => formatPdfTableCell(r[cIdx], col))
@@ -1358,8 +1468,10 @@ async function drawTableChunk(
   pageHeight: number,
   el: IPdfTableElement,
   chunk: IPdfTablePageChunk,
-  cjkState?: IVectorCjkEmbedState | null
+  cjkState?: IVectorCjkEmbedState | null,
+  colorType?: PdfColorSpaceType
 ) {
+  if (chunk.deferredOrphanHeader) return;
   const { left, top, width } = el.transform;
   const headerH = el.headerHeight ?? 26;
   const rowH = el.rowHeight ?? 24;
@@ -1392,7 +1504,8 @@ async function drawTableChunk(
         padding: 5,
         ...el.headerStyle,
       },
-      cjkState
+      cjkState,
+      { colorType }
     );
     cursorX += cw;
   }
@@ -1428,7 +1541,8 @@ async function drawTableChunk(
           padding: 5,
           ...el.bodyStyle,
         },
-        cjkState
+        cjkState,
+        { colorType }
       );
       cellX += cw;
     }
@@ -1463,7 +1577,8 @@ async function drawTableChunk(
             verticalAlign: 'middle',
             padding: 5,
           },
-          cjkState
+          cjkState,
+          { colorType }
         );
         cellX += cw;
       }
@@ -1499,7 +1614,8 @@ async function drawTableChunk(
             verticalAlign: 'middle',
             padding: 5,
           },
-          cjkState
+          cjkState,
+          { colorType }
         );
         cellX += cw;
       }
@@ -1521,12 +1637,13 @@ function drawVectorLineWithArrows(
     dashArray?: number[];
     startArrow?: boolean;
     endArrow?: boolean;
+    colorType?: PdfColorSpaceType;
   }
 ): void {
-  const stroke = parseHexColor(opts.strokeColor) ?? { r: 0.15, g: 0.39, b: 0.92 };
-  const strokeRgb = rgb(stroke.r, stroke.g, stroke.b);
+  const stroke = parseHexColor(opts.strokeColor) ?? { r: 0.15, g: 0.39, b: 0.92, a: 1 };
+  const strokeCol = toPdfLibColor(stroke, opts.colorType);
   const thickness = Math.max(0.5, opts.strokeWidth ?? 1.5);
-  const op = opts.opacity ?? 1;
+  const op = (opts.opacity ?? 1) * stroke.a;
   const midSvgY = height / 2;
   const pdfMidY = pageHeight - top - midSvgY;
   const arrowLen = Math.min(width * 0.35, Math.max(6, thickness * 3.8));
@@ -1540,7 +1657,7 @@ function drawVectorLineWithArrows(
       start: { x: lineStartX, y: pdfMidY },
       end: { x: lineEndX, y: pdfMidY },
       thickness,
-      color: strokeRgb,
+      color: strokeCol,
       opacity: op,
       ...(opts.dashArray?.length ? { dashArray: opts.dashArray } : {}),
     });
@@ -1551,7 +1668,7 @@ function drawVectorLineWithArrows(
     pdfPage.drawSvgPath(startPath, {
       x: left,
       y: pageHeight - top,
-      color: strokeRgb,
+      color: strokeCol,
       opacity: op,
     });
   }
@@ -1561,7 +1678,7 @@ function drawVectorLineWithArrows(
     pdfPage.drawSvgPath(endPath, {
       x: left,
       y: pageHeight - top,
-      color: strokeRgb,
+      color: strokeCol,
       opacity: op,
     });
   }
@@ -1572,6 +1689,12 @@ interface IStyledSpanSegment {
   bold: boolean;
   italic: boolean;
   underline: boolean;
+  strikethrough: boolean;
+  code: boolean;
+  backgroundColorHex?: string;
+  linkUrl?: string;
+  linkDest?: string;
+  linkPageIndex?: number;
   colorHex: string;
   fontSize: number;
   widthPt: number;
@@ -1581,7 +1704,8 @@ function estimateCharWidthPt(
   ch: string,
   fontSize: number,
   bold: boolean,
-  cjkState?: IVectorCjkEmbedState | null
+  cjkState?: IVectorCjkEmbedState | null,
+  code = false
 ): number {
   const cp = ch.codePointAt(0) ?? 0x20;
   if (cjkState?.mode === 'subset-ttf' && cjkState.subset) {
@@ -1590,6 +1714,7 @@ function estimateCharWidthPt(
     return ((cjkState.subset.gidAdvanceWidths[gid] ?? upem) * fontSize) / upem;
   }
   if (cp > 127) return fontSize;
+  if (code) return fontSize * 0.6;
   return fontSize * (bold ? 0.58 : 0.54);
 }
 
@@ -1605,8 +1730,21 @@ async function drawRichOrColumnTextBox(
   style: IPdfTextStyle | undefined,
   columns: number,
   columnGapPt: number,
-  cjkState?: IVectorCjkEmbedState | null
+  cjkState?: IVectorCjkEmbedState | null,
+  extraOpts?: {
+    colorType?: PdfColorSpaceType;
+    onInlineLink?: (link: {
+      left: number;
+      pdfY: number;
+      width: number;
+      height: number;
+      linkUrl?: string;
+      linkDest?: string;
+      linkPageIndex?: number;
+    }) => void;
+  }
 ): Promise<void> {
+  const colorType = extraOpts?.colorType;
   const bg = parseHexColor(style?.backgroundColor);
   const border = parseHexColor(style?.borderColor);
   const pdfY = pageHeight - top - height;
@@ -1617,8 +1755,10 @@ async function drawRichOrColumnTextBox(
       y: pdfY,
       width,
       height,
-      color: bg ? rgb(bg.r, bg.g, bg.b) : undefined,
-      borderColor: border ? rgb(border.r, border.g, border.b) : undefined,
+      color: bg ? toPdfLibColor(bg, colorType) : undefined,
+      opacity: bg ? bg.a : undefined,
+      borderColor: border ? toPdfLibColor(border, colorType) : undefined,
+      borderOpacity: border ? border.a : undefined,
       borderWidth: border ? (style?.borderWidth ?? 1) : 0,
     });
   }
@@ -1648,8 +1788,10 @@ async function drawRichOrColumnTextBox(
     const bold = span.bold ?? style?.fontWeight === 'bold';
     const italic = span.italic ?? Boolean(style?.italic);
     const underline = span.underline ?? Boolean(style?.underline);
+    const strikethrough = Boolean(span.strikethrough);
+    const code = Boolean(span.code);
     const colorHex = span.color ?? style?.color ?? '#1f2329';
-    const fontSize = span.fontSize ?? baseFontSize;
+    const fontSize = span.fontSize ?? (code ? Math.max(7, baseFontSize * 0.92) : baseFontSize);
 
     const parts = span.text.split('\n');
     for (let pIdx = 0; pIdx < parts.length; pIdx++) {
@@ -1668,6 +1810,12 @@ async function drawRichOrColumnTextBox(
           bold,
           italic,
           underline,
+          strikethrough,
+          code,
+          backgroundColorHex: span.backgroundColor,
+          linkUrl: span.linkUrl,
+          linkDest: span.linkDest,
+          linkPageIndex: span.linkPageIndex,
           colorHex,
           fontSize,
           widthPt: bufW,
@@ -1677,7 +1825,7 @@ async function drawRichOrColumnTextBox(
       };
 
       for (const ch of part) {
-        const chW = estimateCharWidthPt(ch, fontSize, bold, cjkState);
+        const chW = estimateCharWidthPt(ch, fontSize, bold, cjkState, code);
         if (currentLineWidth + chW > colWidth && (currentLine.length > 0 || buf.length > 0)) {
           flushBuf();
           pushCurrentLine();
@@ -1700,12 +1848,19 @@ async function drawRichOrColumnTextBox(
       : maxLinesPerCol;
 
   const fontCache = new Map<string, PDFFont>();
-  const getStdFont = async (bold: boolean, italic: boolean): Promise<PDFFont> => {
-    const key = `${bold ? 'B' : 'N'}-${italic ? 'I' : 'R'}`;
+  const getStdFont = async (bold: boolean, italic: boolean, code = false): Promise<PDFFont> => {
+    const key = `${code ? 'C' : 'S'}-${bold ? 'B' : 'N'}-${italic ? 'I' : 'R'}`;
     const existing = fontCache.get(key);
     if (existing) return existing;
-    const stdName =
-      bold && italic
+    const stdName = code
+      ? bold && italic
+        ? StandardFonts.CourierBoldOblique
+        : bold
+          ? StandardFonts.CourierBold
+          : italic
+            ? StandardFonts.CourierOblique
+            : StandardFonts.Courier
+      : bold && italic
         ? StandardFonts.HelveticaBoldOblique
         : bold
           ? StandardFonts.HelveticaBold
@@ -1744,14 +1899,37 @@ async function drawRichOrColumnTextBox(
       if (baselineY < pdfY - 2) break;
 
       for (const seg of segs) {
-        const col = parseHexColor(seg.colorHex) ?? { r: 0.12, g: 0.14, b: 0.16 };
+        if (seg.code || seg.backgroundColorHex) {
+          const pillBg = parseHexColor(seg.backgroundColorHex ?? '#F3F5FF');
+          if (pillBg) {
+            page.drawRectangle({
+              x: segX - 1,
+              y: baselineY - seg.fontSize * 0.22,
+              width: Math.max(2, seg.widthPt + 2),
+              height: seg.fontSize * 1.15,
+              color: toPdfLibColor(pillBg, colorType),
+              opacity: pillBg.a,
+            });
+          }
+        }
+
+        const col = parseHexColor(seg.colorHex) ?? { r: 0.12, g: 0.14, b: 0.16, a: 1 };
+        const pdfCol = toPdfLibColor(col, colorType);
+
         if ((hasNonAscii(seg.text) && cjkState) || cjkState?.mode === 'subset-ttf') {
           const fontKey = getOrRegisterPageCjkFontKey(page, cjkState);
           const hexStr = encodeVectorCjkLineHex(seg.text, cjkState);
+          const fillOp =
+            colorType === 'cmyk'
+              ? (() => {
+                  const cm = rgbToCmyk(col.r, col.g, col.b);
+                  return setFillingCmykColor(cm.c, cm.m, cm.y, cm.k);
+                })()
+              : setFillingRgbColor(col.r, col.g, col.b);
           page.pushOperators(
             pushGraphicsState(),
             beginText(),
-            setFillingRgbColor(col.r, col.g, col.b),
+            fillOp,
             setFontAndSize(fontKey, seg.fontSize),
             moveText(segX, baselineY),
             showText(PDFHexString.of(hexStr)),
@@ -1776,23 +1954,25 @@ async function drawRichOrColumnTextBox(
               height: seg.fontSize * 1.3,
             });
           } else {
-            const stdFont = await getStdFont(seg.bold, seg.italic);
+            const stdFont = await getStdFont(seg.bold, seg.italic, seg.code);
             page.drawText(seg.text.replace(/[^\x20-\x7E]/g, '?'), {
               x: segX,
               y: baselineY,
               size: seg.fontSize,
               font: stdFont,
-              color: rgb(col.r, col.g, col.b),
+              color: pdfCol,
+              opacity: col.a,
             });
           }
         } else {
-          const stdFont = await getStdFont(seg.bold, seg.italic);
+          const stdFont = await getStdFont(seg.bold, seg.italic, seg.code);
           page.drawText(seg.text, {
             x: segX,
             y: baselineY,
             size: seg.fontSize,
             font: stdFont,
-            color: rgb(col.r, col.g, col.b),
+            color: pdfCol,
+            opacity: col.a,
           });
         }
 
@@ -1801,7 +1981,30 @@ async function drawRichOrColumnTextBox(
             start: { x: segX, y: baselineY - 1.5 },
             end: { x: segX + seg.widthPt, y: baselineY - 1.5 },
             thickness: Math.max(0.6, seg.fontSize * 0.06),
-            color: rgb(col.r, col.g, col.b),
+            color: pdfCol,
+            opacity: col.a,
+          });
+        }
+
+        if (seg.strikethrough) {
+          page.drawLine({
+            start: { x: segX, y: baselineY + seg.fontSize * 0.28 },
+            end: { x: segX + seg.widthPt, y: baselineY + seg.fontSize * 0.28 },
+            thickness: Math.max(0.6, seg.fontSize * 0.06),
+            color: pdfCol,
+            opacity: col.a,
+          });
+        }
+
+        if (seg.linkUrl || seg.linkDest || typeof seg.linkPageIndex === 'number') {
+          extraOpts?.onInlineLink?.({
+            left: segX,
+            pdfY: baselineY - seg.fontSize * 0.22,
+            width: Math.max(4, seg.widthPt),
+            height: seg.fontSize * 1.18,
+            linkUrl: seg.linkUrl,
+            linkDest: seg.linkDest,
+            linkPageIndex: seg.linkPageIndex,
           });
         }
 
@@ -2496,12 +2699,17 @@ export async function exportPdfBytes(
     pageId: string;
     chunkIndex: number;
     tableChunksByElementId: Record<string, IPdfTablePageChunk[]>;
+    listChunksByElementId: Record<string, IPdfListPageChunk[]>;
     dynamicSplitRanges?: IDynamicLayoutSplitRange[];
   }
 
   const docMarginsPt = snapshot.document.margins;
   const marginTopPt = docMarginsPt ? Math.max(0, docMarginsPt[0] || 0) : 0;
   const marginBottomPt = docMarginsPt ? Math.max(0, docMarginsPt[2] || 0) : 0;
+  const staticSchemaElements: IPdfPageElement[] =
+    snapshot.document.metadata?.staticSchemaElements ??
+    snapshot.metadata?.staticSchemaElements ??
+    [];
 
   const physicalPlan: IPhysicalPagePlan[] = [];
   for (const pageId of snapshot.document.pageOrder) {
@@ -2511,6 +2719,7 @@ export async function exportPdfBytes(
     const map = snapshot.editState.elementsByPage[pageId] ?? {};
     const order = snapshot.editState.elementOrderByPage[pageId] ?? Object.keys(map);
     const tableChunksByElementId: Record<string, IPdfTablePageChunk[]> = {};
+    const listChunksByElementId: Record<string, IPdfListPageChunk[]> = {};
     let maxChunksOnPage = 1;
 
     const visibleElements: IPdfPageElement[] = [];
@@ -2529,6 +2738,22 @@ export async function exportPdfBytes(
         tableChunksByElementId[elementId] = chunks;
         if (chunks.length > maxChunksOnPage) {
           maxChunksOnPage = chunks.length;
+        }
+      }
+      if (el.type === PdfElementType.LIST && el.overflow !== 'clip') {
+        const preResolvedItems = (el.items ?? []).map((item) =>
+          resolveTemplateString(item, undefined, effectiveData)
+        );
+        const listChunks = paginatePdfListItems(
+          el,
+          preResolvedItems,
+          estSize.height,
+          marginTopPt || 36,
+          marginBottomPt || 24
+        );
+        listChunksByElementId[elementId] = listChunks;
+        if (listChunks.length > maxChunksOnPage) {
+          maxChunksOnPage = listChunks.length;
         }
       }
     }
@@ -2557,6 +2782,7 @@ export async function exportPdfBytes(
         pageId,
         chunkIndex: cIdx,
         tableChunksByElementId,
+        listChunksByElementId,
         dynamicSplitRanges,
       });
     }
@@ -2570,6 +2796,7 @@ export async function exportPdfBytes(
     width: number;
     height: number;
     linkUrl?: string;
+    linkDest?: string;
     linkPageIndex?: number;
   }> = [];
 
@@ -2580,12 +2807,13 @@ export async function exportPdfBytes(
 
   for (let pIndex = 0; pIndex < totalPhysicalPages; pIndex++) {
     const planItem = physicalPlan[pIndex];
-    const { pageId, chunkIndex, tableChunksByElementId } = planItem;
+    const { pageId, chunkIndex, tableChunksByElementId, listChunksByElementId } = planItem;
     const pageMeta = snapshot.document.pages[pageId];
     if (!pageMeta) continue;
     const pageCtx = {
       pageNumber: startPageOffset + pIndex,
       totalPages: startPageOffset + totalPhysicalPages - 1,
+      includeSystemDates: true,
     };
 
     const map = snapshot.editState.elementsByPage[pageId] ?? {};
@@ -2701,17 +2929,36 @@ export async function exportPdfBytes(
       ? planItem.dynamicSplitRanges[chunkIndex]
       : undefined;
 
+    const renderQueue: Array<{ elementId: string; el: IPdfPageElement; isStaticSchema: boolean }> = [];
     for (const elementId of order) {
-      const el: IPdfPageElement | undefined = map[elementId];
-      if (!el || el.hidden) continue;
+      const candidate = map[elementId];
+      if (candidate && !candidate.hidden) {
+        renderQueue.push({ elementId, el: candidate, isStaticSchema: false });
+      }
+    }
+    for (const staticEl of staticSchemaElements) {
+      if (staticEl && !staticEl.hidden) {
+        renderQueue.push({ elementId: staticEl.id, el: staticEl, isStaticSchema: true });
+      }
+    }
 
+    for (const { elementId, el, isStaticSchema } of renderQueue) {
       if (
+        !isStaticSchema &&
         planItem.dynamicSplitRanges &&
         planItem.dynamicSplitRanges.length > 1 &&
         el.type !== PdfElementType.TABLE &&
+        el.type !== PdfElementType.LIST &&
         (!activeDynamicRange || !activeDynamicRange.elementIds.includes(elementId))
       ) {
         continue;
+      }
+
+      if (!isStaticSchema && el.type === PdfElementType.LIST && listChunksByElementId[elementId]) {
+        const chunkForPage = listChunksByElementId[elementId][chunkIndex];
+        if (!chunkForPage || chunkForPage.items.length === 0) {
+          continue;
+        }
       }
 
       if (el.type === PdfElementType.CIRCLE_MARK) {
@@ -2728,6 +2975,7 @@ export async function exportPdfBytes(
       }
 
       let openBdcCount = 0;
+      let hasOpenCenterTransform = false;
       if (ocgEntry) {
         const propsDict = ensurePagePropertiesDict(pdfDoc, pdfPage);
         propsDict.set(PDFName.of(ocgEntry.propName), ocgEntry.ocgRef);
@@ -2758,13 +3006,17 @@ export async function exportPdfBytes(
       }
 
       try {
-        const placement = activeDynamicRange?.placements.find((p) => p.id === elementId);
+        const elColorType: PdfColorSpaceType | undefined =
+          options?.colorType ?? el.colorType ?? (snapshot.metadata?.colorType as PdfColorSpaceType | undefined);
+        const placement = !isStaticSchema
+          ? activeDynamicRange?.placements.find((p) => p.id === elementId)
+          : undefined;
         let top = el.transform.top + offsetYPt;
         let height = el.transform.height;
         const left = el.transform.left + offsetXPt;
         const width = el.transform.width;
 
-        if (planItem.dynamicSplitRanges && placement) {
+        if (!isStaticSchema && planItem.dynamicSplitRanges && placement) {
           if (planItem.dynamicSplitRanges.length === 1) {
             top = el.transform.top + mmToPt(placement.shiftYMm) + offsetYPt;
             if (el.type === PdfElementType.TEXT && el.overflow === 'expand') {
@@ -2786,6 +3038,40 @@ export async function exportPdfBytes(
         }
 
         const pdfY = pageHeight - top - height;
+
+        const isAcroWidgetElement =
+          interactiveForm &&
+          (el.type === PdfElementType.CHECKBOX ||
+            el.type === PdfElementType.RADIO_GROUP ||
+            el.type === PdfElementType.SELECT ||
+            el.type === PdfElementType.DATE_TIME ||
+            el.type === PdfElementType.SIGNATURE ||
+            (el.type === PdfElementType.TEXT && Boolean(el.formFieldName || el.fieldKey)));
+        const elemAngle = el.transform.angle ?? 0;
+        const elemFlipX = Boolean(el.transform.flipX ?? el.flipX);
+        const elemFlipY = Boolean(el.transform.flipY ?? el.flipY);
+        const centerMatrix = !isAcroWidgetElement
+          ? computeElementCenterTransformMatrix(
+              { x: left, y: pdfY, width, height },
+              elemAngle,
+              elemFlipX,
+              elemFlipY
+            )
+          : null;
+        if (centerMatrix) {
+          pdfPage.pushOperators(
+            pushGraphicsState(),
+            concatTransformationMatrix(
+              centerMatrix[0],
+              centerMatrix[1],
+              centerMatrix[2],
+              centerMatrix[3],
+              centerMatrix[4],
+              centerMatrix[5]
+            )
+          );
+          hasOpenCenterTransform = true;
+        }
 
         if (el.linkUrl || typeof el.linkPageIndex === 'number') {
           deferredLinkAnnotations.push({
@@ -2811,6 +3097,7 @@ export async function exportPdfBytes(
             dashArray: el.dashArray,
             startArrow: el.startArrow,
             endArrow: el.endArrow,
+            colorType: elColorType,
           });
         } else if (el.shapeType === 'ellipse') {
           pdfPage.drawEllipse({
@@ -2818,12 +3105,12 @@ export async function exportPdfBytes(
             y: pdfY + height / 2,
             xScale: width / 2,
             yScale: height / 2,
-            color: fill ? rgb(fill.r, fill.g, fill.b) : undefined,
-            borderColor: stroke ? rgb(stroke.r, stroke.g, stroke.b) : undefined,
+            color: fill ? toPdfLibColor(fill, elColorType) : undefined,
+            borderColor: stroke ? toPdfLibColor(stroke, elColorType) : undefined,
             borderWidth: el.strokeWidth ?? 1,
             borderDashArray: el.dashArray,
-            opacity: op,
-            borderOpacity: op,
+            opacity: fill ? op * fill.a : op,
+            borderOpacity: stroke ? op * stroke.a : op,
           });
         } else {
           pdfPage.drawRectangle({
@@ -2832,15 +3119,15 @@ export async function exportPdfBytes(
             width,
             height,
             color: fill
-              ? rgb(fill.r, fill.g, fill.b)
+              ? toPdfLibColor(fill, elColorType)
               : el.shapeType === 'highlight'
-                ? rgb(0.99, 0.88, 0.28)
+                ? toPdfLibColor({ r: 0.99, g: 0.88, b: 0.28, a: 1 }, elColorType)
                 : undefined,
-            borderColor: stroke ? rgb(stroke.r, stroke.g, stroke.b) : undefined,
+            borderColor: stroke ? toPdfLibColor(stroke, elColorType) : undefined,
             borderWidth: el.shapeType === 'highlight' ? 0 : (el.strokeWidth ?? 1),
             borderDashArray: el.dashArray,
-            opacity: op,
-            borderOpacity: op,
+            opacity: fill ? op * fill.a : op,
+            borderOpacity: stroke ? op * stroke.a : op,
           });
         }
       } else if (el.type === PdfElementType.LINE) {
@@ -2852,6 +3139,7 @@ export async function exportPdfBytes(
           dashArray: lineEl.dashArray,
           startArrow: lineEl.startArrow,
           endArrow: lineEl.endArrow,
+          colorType: elColorType,
         });
       } else if (el.type === PdfElementType.ELLIPSE) {
         const ellipseEl = el as IPdfEllipseElement;
@@ -2864,12 +3152,12 @@ export async function exportPdfBytes(
           y: pdfY + height / 2,
           xScale: width / 2,
           yScale: height / 2,
-          color: fill ? rgb(fill.r, fill.g, fill.b) : undefined,
-          borderColor: stroke && sw > 0 ? rgb(stroke.r, stroke.g, stroke.b) : undefined,
+          color: fill ? toPdfLibColor(fill, elColorType) : undefined,
+          borderColor: stroke && sw > 0 ? toPdfLibColor(stroke, elColorType) : undefined,
           borderWidth: stroke && sw > 0 ? sw : 0,
           borderDashArray: ellipseEl.dashArray,
-          opacity: op,
-          borderOpacity: op,
+          opacity: fill ? op * fill.a : op,
+          borderOpacity: stroke ? op * stroke.a : op,
         });
       } else if (el.type === PdfElementType.POLYGON) {
         const polyEl = el as IPdfPolygonElement;
@@ -2888,19 +3176,38 @@ export async function exportPdfBytes(
           pdfPage.drawSvgPath(svgPath, {
             x: left,
             y: pageHeight - top,
-            color: fill ? rgb(fill.r, fill.g, fill.b) : undefined,
-            borderColor: stroke && sw > 0 ? rgb(stroke.r, stroke.g, stroke.b) : undefined,
+            color: fill ? toPdfLibColor(fill, elColorType) : undefined,
+            borderColor: stroke && sw > 0 ? toPdfLibColor(stroke, elColorType) : undefined,
             borderWidth: stroke && sw > 0 ? sw : undefined,
             borderDashArray: polyEl.dashArray,
-            opacity: op,
-            borderOpacity: op,
+            opacity: fill ? op * fill.a : op,
+            borderOpacity: stroke ? op * stroke.a : op,
           });
         }
       } else if (el.type === PdfElementType.LIST) {
-        const formattedLines = el.items
+        const listEl = el as IPdfListElement;
+        const activeListChunk = !isStaticSchema
+          ? listChunksByElementId[elementId]?.[chunkIndex]
+          : undefined;
+        const chunkItems = activeListChunk ? activeListChunk.items : listEl.items;
+        const startNumberBase = activeListChunk ? activeListChunk.startIndex : 0;
+        const listTop =
+          activeListChunk && chunkIndex > 0
+            ? Math.max(24, marginTopPt || 36) + offsetYPt
+            : top;
+        const listHeight =
+          activeListChunk &&
+          ((listChunksByElementId[elementId]?.length ?? 1) > 1 || listEl.overflow === 'expand')
+            ? Math.max(height, pageHeight - listTop - Math.max(18, marginBottomPt || 24))
+            : height;
+        const formattedLines = chunkItems
           .map((item, idx) => {
             const prefix =
-              el.listType === 'ordered' ? `${idx + 1}. ` : el.listType === 'check' ? '☑ ' : '• ';
+              listEl.listType === 'ordered'
+                ? `${startNumberBase + idx + 1}. `
+                : listEl.listType === 'check'
+                  ? '[x] '
+                  : '• ';
             return `${prefix}${resolveTemplateString(item, undefined, effectiveData, pageCtx)}`;
           })
           .join('\n');
@@ -2910,27 +3217,29 @@ export async function exportPdfBytes(
           pageHeight,
           formattedLines,
           left,
-          top,
+          listTop,
           width,
-          height,
+          listHeight,
           {
             fontSize: 10.5,
             verticalAlign: 'top',
-            ...el.style,
+            ...listEl.style,
           },
-          cjkState
+          cjkState,
+          { colorType: elColorType }
         );
       } else if (el.type === PdfElementType.STAMP) {
-        const sealColor = parseHexColor(el.color) ?? { r: 0.86, g: 0.15, b: 0.15 };
+        const sealColor = parseHexColor(el.color) ?? { r: 0.86, g: 0.15, b: 0.15, a: 1 };
+        const sealPdfCol = toPdfLibColor(sealColor, elColorType);
         if (el.stampShape === 'rect') {
           pdfPage.drawRectangle({
             x: left,
             y: pdfY,
             width,
             height,
-            borderColor: rgb(sealColor.r, sealColor.g, sealColor.b),
+            borderColor: sealPdfCol,
             borderWidth: 2,
-            opacity: el.opacity ?? 0.85,
+            opacity: (el.opacity ?? 0.85) * sealColor.a,
           });
         } else {
           pdfPage.drawEllipse({
@@ -2938,18 +3247,18 @@ export async function exportPdfBytes(
             y: pdfY + height / 2,
             xScale: width / 2,
             yScale: height / 2,
-            borderColor: rgb(sealColor.r, sealColor.g, sealColor.b),
+            borderColor: sealPdfCol,
             borderWidth: 2,
-            opacity: el.opacity ?? 0.85,
+            opacity: (el.opacity ?? 0.85) * sealColor.a,
           });
           pdfPage.drawEllipse({
             x: left + width / 2,
             y: pdfY + height / 2,
             xScale: Math.max(4, width / 2 - 3.5),
             yScale: Math.max(4, height / 2 - 3.5),
-            borderColor: rgb(sealColor.r, sealColor.g, sealColor.b),
+            borderColor: sealPdfCol,
             borderWidth: 0.75,
-            opacity: el.opacity ?? 0.85,
+            opacity: (el.opacity ?? 0.85) * sealColor.a,
           });
         }
         const stampText = el.secondaryText ? `${el.primaryText}\n★ ${el.secondaryText}` : el.primaryText;
@@ -2970,10 +3279,12 @@ export async function exportPdfBytes(
             verticalAlign: 'middle',
             lineHeight: 1.35,
           },
-          cjkState
+          cjkState,
+          { colorType: elColorType }
         );
       } else if (el.type === PdfElementType.INK) {
-        const stroke = parseHexColor(el.strokeColor) ?? { r: 0.94, g: 0.27, b: 0.27 };
+        const stroke = parseHexColor(el.strokeColor) ?? { r: 0.94, g: 0.27, b: 0.27, a: 1 };
+        const strokeCol = toPdfLibColor(stroke, elColorType);
         for (const strokePath of el.paths) {
           for (let pIdx = 1; pIdx < strokePath.length; pIdx++) {
             const p0 = strokePath[pIdx - 1];
@@ -2982,8 +3293,8 @@ export async function exportPdfBytes(
               start: { x: left + p0.x, y: pageHeight - (top + p0.y) },
               end: { x: left + p1.x, y: pageHeight - (top + p1.y) },
               thickness: el.strokeWidth ?? 2,
-              color: rgb(stroke.r, stroke.g, stroke.b),
-              opacity: el.opacity ?? 0.95,
+              color: strokeCol,
+              opacity: (el.opacity ?? 0.95) * stroke.a,
             });
           }
         }
@@ -2993,6 +3304,7 @@ export async function exportPdfBytes(
         let rawResolved = resolveTemplateString(textEl.content, formKey, effectiveData, pageCtx);
 
         if (
+          !isStaticSchema &&
           textEl.overflow === 'expand' &&
           planItem.dynamicSplitRanges &&
           planItem.dynamicSplitRanges.length > 1 &&
@@ -3043,9 +3355,9 @@ export async function exportPdfBytes(
           else if (textEl.style?.textAlign === 'right') tf.setAlignment(TextAlignment.Right);
           else tf.setAlignment(TextAlignment.Left);
 
-          const bg = parseHexColor(textEl.style?.backgroundColor) ?? { r: 1, g: 1, b: 1 };
-          const border = parseHexColor(textEl.style?.borderColor) ?? { r: 0.75, g: 0.82, b: 0.9 };
-          const txtCol = parseHexColor(textEl.style?.color) ?? { r: 0.12, g: 0.14, b: 0.16 };
+          const bg = parseHexColor(textEl.style?.backgroundColor) ?? { r: 1, g: 1, b: 1, a: 1 };
+          const border = parseHexColor(textEl.style?.borderColor) ?? { r: 0.75, g: 0.82, b: 0.9, a: 1 };
+          const txtCol = parseHexColor(textEl.style?.color) ?? { r: 0.12, g: 0.14, b: 0.16, a: 1 };
 
           tf.addToPage(pdfPage, {
             x: left,
@@ -3087,9 +3399,10 @@ export async function exportPdfBytes(
             : textEl.style;
 
           const hasRichSpans = Boolean(textEl.richSpans && textEl.richSpans.length > 0);
+          const isInlineMarkdown = textEl.textFormat === 'inline-markdown';
           const colCount = Math.min(3, Math.max(1, Math.floor(textEl.columns ?? 1)));
 
-          if (hasRichSpans || colCount > 1) {
+          if (hasRichSpans || isInlineMarkdown || colCount > 1) {
             const resolvedSpans: IPdfRichTextSpan[] = hasRichSpans
               ? textEl.richSpans!.map((sp) => {
                   const spText = resolveTemplateString(sp.text, undefined, effectiveData, pageCtx);
@@ -3107,16 +3420,18 @@ export async function exportPdfBytes(
                     ),
                   };
                 })
-              : [
-                  {
-                    text: resolved,
-                    bold: effectiveStyle?.fontWeight === 'bold',
-                    italic: effectiveStyle?.italic,
-                    underline: effectiveStyle?.underline,
-                    color: effectiveStyle?.color,
-                    fontSize: effectiveStyle?.fontSize,
-                  },
-                ];
+              : isInlineMarkdown
+                ? parseInlineMarkdownToSpans(resolved)
+                : [
+                    {
+                      text: resolved,
+                      bold: effectiveStyle?.fontWeight === 'bold',
+                      italic: effectiveStyle?.italic,
+                      underline: effectiveStyle?.underline,
+                      color: effectiveStyle?.color,
+                      fontSize: effectiveStyle?.fontSize,
+                    },
+                  ];
             await drawRichOrColumnTextBox(
               pdfDoc,
               pdfPage,
@@ -3129,7 +3444,22 @@ export async function exportPdfBytes(
               effectiveStyle,
               colCount,
               textEl.columnGapPt ?? 12,
-              cjkState
+              cjkState,
+              {
+                colorType: elColorType,
+                onInlineLink: (lnk) => {
+                  deferredLinkAnnotations.push({
+                    hostPageIndex: pIndex,
+                    left: lnk.left,
+                    pdfY: lnk.pdfY,
+                    width: lnk.width,
+                    height: lnk.height,
+                    linkUrl: lnk.linkUrl,
+                    linkDest: lnk.linkDest,
+                    linkPageIndex: lnk.linkPageIndex,
+                  });
+                },
+              }
             );
           } else {
             const isPromotedSingleLine = Boolean(
@@ -3146,32 +3476,32 @@ export async function exportPdfBytes(
               height,
               effectiveStyle,
               cjkState,
-              isPromotedSingleLine ? { noWrapSingleLine: true } : undefined
+              {
+                noWrapSingleLine: isPromotedSingleLine,
+                colorType: elColorType,
+              }
             );
           }
         }
       } else if (el.type === PdfElementType.SVG) {
         const svgEl = el as IPdfSvgElement;
-        const stroke = parseHexColor('#2563eb')!;
-        pdfPage.drawRectangle({
-          x: left,
-          y: pdfY,
+        const resolvedSvg = resolveTemplateString(
+          svgEl.svgContent ?? '',
+          svgEl.bindingField,
+          effectiveData,
+          pageCtx
+        );
+        drawVectorSvgOnPdfPage(
+          pdfPage,
+          pageHeight,
+          left,
+          top,
           width,
           height,
-          borderColor: rgb(stroke.r, stroke.g, stroke.b),
-          borderWidth: 0.75,
-          opacity: el.opacity ?? 0.9,
-        });
-        if (/circle/i.test(svgEl.svgContent)) {
-          pdfPage.drawEllipse({
-            x: left + width / 2,
-            y: pdfY + height / 2,
-            xScale: Math.min(width, height) * 0.35,
-            yScale: Math.min(width, height) * 0.35,
-            borderColor: rgb(stroke.r, stroke.g, stroke.b),
-            borderWidth: 1.5,
-          });
-        }
+          resolvedSvg,
+          svgEl.opacity ?? 1,
+          elColorType
+        );
       } else if (el.type === PdfElementType.CIRCLE_MARK) {
         const cmEl = el as IPdfCircleMarkElement;
         const cmKey = cmEl.formFieldName || cmEl.fieldKey || cmEl.bindingField;
@@ -3181,14 +3511,22 @@ export async function exportPdfBytes(
             r: 0.106,
             g: 0.11,
             b: 0.122,
+            a: 1,
           };
+          const strokeOp =
+            elColorType === 'cmyk'
+              ? (() => {
+                  const cm = rgbToCmyk(strokeCol.r, strokeCol.g, strokeCol.b);
+                  return setStrokingCmykColor(cm.c, cm.m, cm.y, cm.k);
+                })()
+              : setStrokingRgbColor(strokeCol.r, strokeCol.g, strokeCol.b);
           const ellipse = computeCircleMarkBezierEllipse(
             { x: left, y: pdfY, width, height },
             cmEl.strokeWidthMm ?? 0.6
           );
           pdfPage.pushOperators(
             pushGraphicsState(),
-            setStrokingRgbColor(strokeCol.r, strokeCol.g, strokeCol.b),
+            strokeOp,
             setLineWidth(ellipse.strokeWidthPt),
             moveTo(ellipse.start[0], ellipse.start[1]),
             ...ellipse.segments.map(([x1, y1, x2, y2, x3, y3]) =>
@@ -3615,39 +3953,79 @@ export async function exportPdfBytes(
             popGraphicsState()
           );
         } else if (img && exifOrientation !== 1) {
-          let targetX = left;
-          let targetY = pdfY;
-          let targetW = width;
-          let targetH = height;
-          if (el.fit === 'contain' && img.width > 0 && img.height > 0) {
-            const swapped = isExifDimensionsSwapped(exifOrientation);
-            const intrinsicW = swapped ? img.height : img.width;
-            const intrinsicH = swapped ? img.width : img.height;
-            const scale = Math.min(width / intrinsicW, height / intrinsicH);
-            targetW = Math.round(intrinsicW * scale * 100) / 100;
-            targetH = Math.round(intrinsicH * scale * 100) / 100;
-            targetX = Math.round((left + (width - targetW) / 2) * 100) / 100;
-            targetY = Math.round((pdfY + (height - targetH) / 2) * 100) / 100;
-          }
+          const fitMode = el.fit ?? 'contain';
+          const swapped = isExifDimensionsSwapped(exifOrientation);
+          const intrinsicW = swapped ? img.height : img.width;
+          const intrinsicH = swapped ? img.width : img.height;
+          const placement = computeImageFitPlacement(
+            { x: left, y: pdfY, width, height },
+            intrinsicW,
+            intrinsicH,
+            fitMode,
+            el.objectPosition
+          );
           const imgKey = pdfPage.node.newXObject('ImExif', img.ref);
           const [ma, mb, mc, md, me, mf] = computeExifTransformMatrix(
             exifOrientation,
-            targetX,
-            targetY,
-            targetW,
-            targetH
+            placement.drawX,
+            placement.drawY,
+            placement.drawWidth,
+            placement.drawHeight
           );
-          pdfPage.pushOperators(
-            pushGraphicsState(),
-            concatTransformationMatrix(ma, mb, mc, md, me, mf),
-            drawObject(imgKey),
-            popGraphicsState()
-          );
+          if (placement.needsClip) {
+            pdfPage.pushOperators(
+              pushGraphicsState(),
+              rectangle(placement.clipX, placement.clipY, placement.clipWidth, placement.clipHeight),
+              clip(),
+              endPath(),
+              concatTransformationMatrix(ma, mb, mc, md, me, mf),
+              drawObject(imgKey),
+              popGraphicsState()
+            );
+          } else {
+            pdfPage.pushOperators(
+              pushGraphicsState(),
+              concatTransformationMatrix(ma, mb, mc, md, me, mf),
+              drawObject(imgKey),
+              popGraphicsState()
+            );
+          }
         } else if (img) {
-          pdfPage.drawImage(img, { x: left, y: pdfY, width, height });
+          const fitMode = el.fit ?? 'contain';
+          const placement = computeImageFitPlacement(
+            { x: left, y: pdfY, width, height },
+            img.width,
+            img.height,
+            fitMode,
+            el.objectPosition
+          );
+          if (placement.needsClip) {
+            pdfPage.pushOperators(
+              pushGraphicsState(),
+              rectangle(placement.clipX, placement.clipY, placement.clipWidth, placement.clipHeight),
+              clip(),
+              endPath()
+            );
+            pdfPage.drawImage(img, {
+              x: placement.drawX,
+              y: placement.drawY,
+              width: placement.drawWidth,
+              height: placement.drawHeight,
+              opacity: el.opacity,
+            });
+            pdfPage.pushOperators(popGraphicsState());
+          } else {
+            pdfPage.drawImage(img, {
+              x: placement.drawX,
+              y: placement.drawY,
+              width: placement.drawWidth,
+              height: placement.drawHeight,
+              opacity: el.opacity,
+            });
+          }
         }
       } else if (el.type === PdfElementType.QRCODE) {
-        const qrContent = resolveTemplateString(el.content, el.bindingField, effectiveData) || 'https://univer.ai';
+        const qrContent = resolveTemplateString(el.content, el.bindingField, effectiveData, pageCtx) || 'https://univer.ai';
         try {
           const qrLayout = computeBarcodeLayoutBox(
             { x: left, y: pdfY, width, height },
@@ -3691,12 +4069,24 @@ export async function exportPdfBytes(
           tableChunksByElementId[elementId] ??
           paginatePdfTableRows(el, resolveDynamicTableRawRows(el, effectiveData), pageHeight);
         const activeChunk = chunks[chunkIndex];
-        if (activeChunk) {
+        if (activeChunk && !activeChunk.deferredOrphanHeader) {
+          const tableTop =
+            chunkIndex > 0 && chunks[0]?.deferredOrphanHeader
+              ? Math.max(24, marginTopPt || 36) + offsetYPt
+              : top;
           const shiftedTableEl: IPdfTableElement = {
             ...el,
-            transform: { ...el.transform, left, top },
+            transform: { ...el.transform, left, top: tableTop },
           };
-          await drawTableChunk(pdfDoc, pdfPage, pageHeight, shiftedTableEl, activeChunk, cjkState);
+          await drawTableChunk(
+            pdfDoc,
+            pdfPage,
+            pageHeight,
+            shiftedTableEl,
+            activeChunk,
+            cjkState,
+            elColorType
+          );
         }
       } else if (el.type === PdfElementType.ANNOTATION) {
         const annotEl = el as IPdfAnnotationElement;
@@ -3866,6 +4256,9 @@ export async function exportPdfBytes(
         }
       }
       } finally {
+        if (hasOpenCenterTransform) {
+          pdfPage.pushOperators(popGraphicsState());
+        }
         while (openBdcCount > 0) {
           pdfPage.pushOperators(PDFOperator.of('EMC' as any));
           openBdcCount--;
@@ -4024,9 +4417,31 @@ export async function exportPdfBytes(
   // Emit Hyperlink Actions (`/Annot /Subtype /Link`) across all rendered pages
   if (deferredLinkAnnotations.length > 0) {
     const allPages = pdfDoc.getPages();
+    const findBookmarkPageIndex = (destName: string): number | undefined => {
+      const normalized = destName.trim().toLowerCase();
+      if (!normalized) return undefined;
+      const walk = (items: IPdfBookmarkItem[] | undefined): number | undefined => {
+        if (!items) return undefined;
+        for (const bm of items) {
+          if (bm.id.toLowerCase() === normalized || bm.title.trim().toLowerCase() === normalized) {
+            return bm.pageIndex;
+          }
+          const sub = walk(bm.children);
+          if (sub !== undefined) return sub;
+        }
+        return undefined;
+      };
+      return walk(snapshot.metadata?.bookmarks);
+    };
+
     for (const linkItem of deferredLinkAnnotations) {
       const hostPage = allPages[linkItem.hostPageIndex];
       if (!hostPage) continue;
+
+      let resolvedPageIdx = linkItem.linkPageIndex;
+      if (resolvedPageIdx === undefined && linkItem.linkDest) {
+        resolvedPageIdx = findBookmarkPageIndex(linkItem.linkDest);
+      }
 
       if (linkItem.linkUrl && linkItem.linkUrl.trim()) {
         const actionDict = pdfDoc.context.obj({
@@ -4043,11 +4458,11 @@ export async function exportPdfBytes(
         });
         hostPage.node.addAnnot(pdfDoc.context.register(linkAnnot));
       } else if (
-        typeof linkItem.linkPageIndex === 'number' &&
-        linkItem.linkPageIndex >= 0 &&
+        typeof resolvedPageIdx === 'number' &&
+        resolvedPageIdx >= 0 &&
         allPages.length > 0
       ) {
-        const clampedIdx = Math.min(allPages.length - 1, Math.floor(linkItem.linkPageIndex));
+        const clampedIdx = Math.min(allPages.length - 1, Math.floor(resolvedPageIdx));
         const targetPage = allPages[clampedIdx];
         const destArr = pdfDoc.context.obj([targetPage.ref, PDFName.of('XYZ'), null, null, null]);
         const linkAnnot = pdfDoc.context.obj({
@@ -4121,12 +4536,21 @@ export async function exportPdfBytes(
     pruneUnreferencedObjectsAndCompressStreams(pdfDoc);
   }
 
+  let savedPdfBytes: Uint8Array;
   if (interactiveForm && hasNonAsciiAcroValue) {
     pdfDoc.getForm().acroForm.dict.set(PDFName.of('NeedAppearances'), PDFBool.True);
-    return await pdfDoc.save({ updateFieldAppearances: false });
+    savedPdfBytes = await pdfDoc.save({ updateFieldAppearances: false });
+  } else {
+    savedPdfBytes = await pdfDoc.save();
   }
 
-  return await pdfDoc.save();
+  if (options?.diagnosticGridOverlay) {
+    const gridOpts =
+      typeof options.diagnosticGridOverlay === 'object' ? options.diagnosticGridOverlay : undefined;
+    return await overlayDiagnosticGridOnPdfBytes(savedPdfBytes, snapshot, gridOpts);
+  }
+
+  return savedPdfBytes;
 }
 
 /**
@@ -4472,6 +4896,206 @@ export async function exportCalibrationGridPdfBytes(pageSize?: IPdfPageSize): Pr
   }
 
   return await pdfDoc.save();
+}
+
+/**
+ * Overlays a millimeter diagnostic coordinate grid (minor + major lines, top/left millimeter ruler labels)
+ * AND dashed element bounding boxes + `fieldName (type)` badges onto existing PDF bytes.
+ */
+export async function overlayDiagnosticGridOnPdfBytes(
+  pdfBytes: Uint8Array,
+  snapshot?: IPdfUnitData | IPdfmeTemplate | null,
+  options?: IDiagnosticGridOverlayOptions
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  const pages = pdfDoc.getPages();
+  if (pages.length === 0) {
+    return await pdfDoc.save({ updateFieldAppearances: false });
+  }
+
+  const unitSnapshot: IPdfUnitData | null = snapshot
+    ? 'schemas' in snapshot && Array.isArray((snapshot as IPdfmeTemplate).schemas)
+      ? fromPdfmeTemplate(snapshot as IPdfmeTemplate)
+      : (snapshot as IPdfUnitData)
+    : null;
+
+  const minorStepMm = Math.max(1, options?.minorStepMm ?? 5);
+  const majorStepMm = Math.max(minorStepMm, options?.majorStepMm ?? 10);
+  const showRulerLabels = options?.showRulerLabels !== false;
+  const showElementBounds = options?.showElementBounds !== false;
+  const showElementLabels = options?.showElementLabels !== false;
+  const gridOpacity = Math.max(0.05, Math.min(1, options?.gridOpacity ?? 0.35));
+
+  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  let lazyCjkState: IVectorCjkEmbedState | null = null;
+
+  const minorCol = rgb(0.49, 0.525, 0.596);
+  const majorCol = rgb(0.173, 0.325, 0.945);
+  const rulerTextCol = rgb(0.192, 0.212, 0.247);
+  const boxCol = rgb(0.173, 0.325, 0.945);
+  const badgeBgCol = rgb(0.953, 0.961, 1);
+
+  const staticEls: IPdfPageElement[] =
+    unitSnapshot?.document?.metadata?.staticSchemaElements ??
+    unitSnapshot?.metadata?.staticSchemaElements ??
+    [];
+
+  for (let pIdx = 0; pIdx < pages.length; pIdx++) {
+    const page = pages[pIdx];
+    const widthPt = page.getWidth();
+    const heightPt = page.getHeight();
+    const maxXMm = Math.floor(ptToMm(widthPt));
+    const maxYMm = Math.floor(ptToMm(heightPt));
+
+    for (let xMm = 0; xMm <= maxXMm; xMm += minorStepMm) {
+      const x = mmToPt(xMm);
+      const isMajor = xMm % majorStepMm === 0;
+      page.drawLine({
+        start: { x, y: heightPt },
+        end: { x, y: 0 },
+        thickness: isMajor ? 0.42 : 0.2,
+        color: isMajor ? majorCol : minorCol,
+        dashArray: isMajor ? undefined : [1.8, 1.8],
+        opacity: isMajor ? gridOpacity : gridOpacity * 0.72,
+      });
+      if (isMajor && showRulerLabels && x + 12 < widthPt) {
+        page.drawText(`${xMm}`, {
+          x: x + 1.5,
+          y: Math.max(4, heightPt - 8.5),
+          size: 5.5,
+          font: fontBold,
+          color: rulerTextCol,
+          opacity: Math.min(1, gridOpacity + 0.35),
+        });
+      }
+    }
+
+    for (let yMm = 0; yMm <= maxYMm; yMm += minorStepMm) {
+      const y = heightPt - mmToPt(yMm);
+      const isMajor = yMm % majorStepMm === 0;
+      page.drawLine({
+        start: { x: 0, y },
+        end: { x: widthPt, y },
+        thickness: isMajor ? 0.42 : 0.2,
+        color: isMajor ? majorCol : minorCol,
+        dashArray: isMajor ? undefined : [1.8, 1.8],
+        opacity: isMajor ? gridOpacity : gridOpacity * 0.72,
+      });
+      if (isMajor && showRulerLabels && yMm > 0 && y > 6) {
+        page.drawText(`${yMm}`, {
+          x: 2,
+          y: y + 1.2,
+          size: 5.5,
+          font: fontBold,
+          color: rulerTextCol,
+          opacity: Math.min(1, gridOpacity + 0.35),
+        });
+      }
+    }
+
+    if (unitSnapshot && showElementBounds) {
+      const pageOrder = unitSnapshot.document?.pageOrder ?? [];
+      const pageId =
+        pageOrder.length > 0 ? pageOrder[Math.min(pIdx, pageOrder.length - 1)] : undefined;
+      const map = pageId ? (unitSnapshot.editState?.elementsByPage?.[pageId] ?? {}) : {};
+      const order = pageId
+        ? (unitSnapshot.editState?.elementOrderByPage?.[pageId] ?? Object.keys(map))
+        : [];
+      const elementsForPage: IPdfPageElement[] = [];
+      for (const id of order) {
+        const el = map[id];
+        if (el && !el.hidden) elementsForPage.push(el);
+      }
+      for (const sEl of staticEls) {
+        if (sEl && !sEl.hidden) elementsForPage.push(sEl);
+      }
+
+      for (const el of elementsForPage) {
+        const { left, top, width, height } = el.transform;
+        const pdfY = heightPt - top - height;
+        page.drawRectangle({
+          x: left,
+          y: pdfY,
+          width,
+          height,
+          borderColor: boxCol,
+          borderWidth: 0.75,
+          borderDashArray: [3, 2],
+          borderOpacity: 0.85,
+        });
+
+        if (showElementLabels) {
+          const fieldName = el.name || el.formFieldName || el.fieldKey || el.bindingField || el.id;
+          const badgeLabel = `${fieldName} (${el.type})`;
+          const badgeFs = 5.8;
+          const badgeH = 9;
+          const badgeY = Math.min(heightPt - badgeH - 1, pdfY + height + 0.5);
+
+          if (hasNonAscii(badgeLabel)) {
+            if (!lazyCjkState) {
+              lazyCjkState = initVectorCjkEmbedState(pdfDoc, unitSnapshot, undefined, {
+                cjkTextMode: 'cid-vector',
+              });
+            }
+            const estW = Math.min(
+              Math.max(24, widthPt - left - 2),
+              measureVectorCjkLine(badgeLabel, badgeFs, lazyCjkState!) + 6
+            );
+            page.drawRectangle({
+              x: left,
+              y: badgeY,
+              width: estW,
+              height: badgeH,
+              color: badgeBgCol,
+              borderColor: boxCol,
+              borderWidth: 0.4,
+              opacity: 0.92,
+            });
+            drawVectorCjkTextBox(
+              page,
+              heightPt,
+              badgeLabel,
+              left + 2,
+              heightPt - badgeY - badgeH,
+              estW - 2,
+              badgeH,
+              {
+                fontSize: badgeFs,
+                color: '#2C53F1',
+                verticalAlign: 'middle',
+                padding: 0,
+              },
+              lazyCjkState!,
+              true
+            );
+          } else {
+            const textW = fontRegular.widthOfTextAtSize(badgeLabel, badgeFs);
+            const badgeW = Math.min(Math.max(24, widthPt - left - 2), textW + 5);
+            page.drawRectangle({
+              x: left,
+              y: badgeY,
+              width: badgeW,
+              height: badgeH,
+              color: badgeBgCol,
+              borderColor: boxCol,
+              borderWidth: 0.4,
+              opacity: 0.92,
+            });
+            page.drawText(badgeLabel, {
+              x: left + 2,
+              y: badgeY + 2,
+              size: badgeFs,
+              font: fontBold,
+              color: boxCol,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return await pdfDoc.save({ updateFieldAppearances: false });
 }
 
 export interface IPdfExportCapabilitiesReport {

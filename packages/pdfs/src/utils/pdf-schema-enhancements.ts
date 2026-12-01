@@ -1,6 +1,8 @@
 import {
   type IPdfCircleMarkElement,
+  type IPdfListElement,
   type IPdfPageElement,
+  type IPdfRichTextSpan,
   type IPdfTextElement,
   mmToPt,
   type PdfDateTimeKind,
@@ -133,7 +135,7 @@ export function mayBeJson(raw: unknown): raw is string {
 
 function isValidBraceVarName(candidate: string, allowSpacesOrBrackets: boolean): boolean {
   if (!candidate) return false;
-  if (candidate === 'page' || candidate === 'totalPages') return false;
+  if (candidate === 'page' || candidate === 'currentPage' || candidate === 'totalPages') return false;
   for (let i = 0; i < candidate.length; i++) {
     const code = candidate.charCodeAt(i);
     const isAsciiAlpha = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
@@ -531,6 +533,26 @@ export function computeDynamicLayoutSplitRanges(
           topMm,
           heightMm,
           expandedHeightMm,
+          lineHeightMm: ptToMm(lhPt),
+          splittable: true,
+        };
+      }
+      if (item.type === PdfElementType.LIST && item.overflow === 'expand') {
+        const fsPt = item.style?.fontSize ?? 10.5;
+        const lhPt = fsPt * (item.style?.lineHeight ?? 1.55);
+        const padPt = item.style?.padding ?? 6;
+        const innerW = Math.max(8, item.transform.width - padPt * 2);
+        let totalLines = 0;
+        for (let idx = 0; idx < (item.items?.length ?? 0); idx++) {
+          const prefix = item.listType === 'ordered' ? `${idx + 1}. ` : item.listType === 'check' ? '[x] ' : '* ';
+          totalLines += wrapPdfTextLines(`${prefix}${item.items[idx] ?? ''}`, innerW, fsPt, false).length;
+        }
+        const neededPt = Math.max(item.transform.height, totalLines * lhPt + padPt * 2);
+        return {
+          id: item.id,
+          topMm,
+          heightMm,
+          expandedHeightMm: ptToMm(neededPt),
           lineHeightMm: ptToMm(lhPt),
           splittable: true,
         };
@@ -1035,4 +1057,385 @@ export function computeExifTransformMatrix(
     default:
       return [norm(w), 0, 0, norm(h), norm(x), norm(y)];
   }
+}
+
+// ============================================================================
+// 6. Inline Markdown Span Parser (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, `[label](url|#dest)`)
+// ============================================================================
+
+export function parseInlineMarkdownToSpans(rawText: string): IPdfRichTextSpan[] {
+  if (!rawText) return [];
+  const spans: IPdfRichTextSpan[] = [];
+
+  const pushPlain = (
+    text: string,
+    ctx: { bold?: boolean; italic?: boolean; strikethrough?: boolean; linkUrl?: string; linkDest?: string; linkPageIndex?: number }
+  ) => {
+    if (!text) return;
+    const prev = spans[spans.length - 1];
+    if (
+      prev &&
+      !prev.code &&
+      Boolean(prev.bold) === Boolean(ctx.bold) &&
+      Boolean(prev.italic) === Boolean(ctx.italic) &&
+      Boolean(prev.strikethrough) === Boolean(ctx.strikethrough) &&
+      prev.linkUrl === ctx.linkUrl &&
+      prev.linkDest === ctx.linkDest &&
+      prev.linkPageIndex === ctx.linkPageIndex
+    ) {
+      prev.text += text;
+      return;
+    }
+    spans.push({
+      text,
+      ...(ctx.bold ? { bold: true } : {}),
+      ...(ctx.italic ? { italic: true } : {}),
+      ...(ctx.strikethrough ? { strikethrough: true } : {}),
+      ...(ctx.linkUrl || ctx.linkDest || ctx.linkPageIndex !== undefined ? { underline: true, color: '#2C53F1' } : {}),
+      ...(ctx.linkUrl ? { linkUrl: ctx.linkUrl } : {}),
+      ...(ctx.linkDest ? { linkDest: ctx.linkDest } : {}),
+      ...(ctx.linkPageIndex !== undefined ? { linkPageIndex: ctx.linkPageIndex } : {}),
+    });
+  };
+
+  const parseSegment = (
+    src: string,
+    ctx: { bold?: boolean; italic?: boolean; strikethrough?: boolean; linkUrl?: string; linkDest?: string; linkPageIndex?: number }
+  ) => {
+    let i = 0;
+    const len = src.length;
+    let plainBuf = '';
+
+    const flush = () => {
+      if (plainBuf) {
+        pushPlain(plainBuf, ctx);
+        plainBuf = '';
+      }
+    };
+
+    while (i < len) {
+      // Inline code: `...`
+      if (src[i] === '`') {
+        const end = src.indexOf('`', i + 1);
+        if (end > i + 1) {
+          flush();
+          spans.push({
+            text: src.slice(i + 1, end),
+            code: true,
+            backgroundColor: '#F3F5FF',
+            ...(ctx.bold ? { bold: true } : {}),
+            ...(ctx.italic ? { italic: true } : {}),
+            ...(ctx.strikethrough ? { strikethrough: true } : {}),
+          });
+          i = end + 1;
+          continue;
+        }
+      }
+
+      // Link: [label](target)
+      if (src[i] === '[') {
+        const closeBracket = src.indexOf(']', i + 1);
+        if (closeBracket > i && src[closeBracket + 1] === '(') {
+          const closeParen = src.indexOf(')', closeBracket + 2);
+          if (closeParen > closeBracket + 1) {
+            const label = src.slice(i + 1, closeBracket);
+            const target = src.slice(closeBracket + 2, closeParen).trim();
+            flush();
+            let linkUrl: string | undefined;
+            let linkDest: string | undefined;
+            let linkPageIndex: number | undefined;
+            if (target.startsWith('#')) {
+              const anchor = target.slice(1).trim();
+              linkDest = anchor;
+              const pageMatch = /^(?:page[=_-]?|p)?(\d+)$/i.exec(anchor);
+              if (pageMatch) {
+                linkPageIndex = Math.max(0, parseInt(pageMatch[1], 10) - 1);
+              }
+            } else if (target) {
+              linkUrl = target;
+            }
+            parseSegment(label || target, {
+              ...ctx,
+              linkUrl,
+              linkDest,
+              linkPageIndex,
+            });
+            i = closeParen + 1;
+            continue;
+          }
+        }
+      }
+
+      // Bold + Italic: ***...***
+      if (src.startsWith('***', i)) {
+        const end = src.indexOf('***', i + 3);
+        if (end > i + 3) {
+          flush();
+          parseSegment(src.slice(i + 3, end), { ...ctx, bold: true, italic: true });
+          i = end + 3;
+          continue;
+        }
+      }
+
+      // Bold: **...** or __...__
+      if (src.startsWith('**', i) || src.startsWith('__', i)) {
+        const delim = src.slice(i, i + 2);
+        const end = src.indexOf(delim, i + 2);
+        if (end > i + 2) {
+          flush();
+          parseSegment(src.slice(i + 2, end), { ...ctx, bold: true });
+          i = end + 2;
+          continue;
+        }
+      }
+
+      // Strikethrough: ~~...~~
+      if (src.startsWith('~~', i)) {
+        const end = src.indexOf('~~', i + 2);
+        if (end > i + 2) {
+          flush();
+          parseSegment(src.slice(i + 2, end), { ...ctx, strikethrough: true });
+          i = end + 2;
+          continue;
+        }
+      }
+
+      // Italic: *...* or _..._
+      if (src[i] === '*' || src[i] === '_') {
+        const delim = src[i];
+        const end = src.indexOf(delim, i + 1);
+        if (end > i + 1 && src[end - 1] !== ' ' && src[i + 1] !== ' ') {
+          flush();
+          parseSegment(src.slice(i + 1, end), { ...ctx, italic: true });
+          i = end + 1;
+          continue;
+        }
+      }
+
+      plainBuf += src[i];
+      i++;
+    }
+    flush();
+  };
+
+  parseSegment(rawText, {});
+  return spans;
+}
+
+// ============================================================================
+// 7. 4/8-Digit Hex Alpha (`#RGBA` / `#RRGGBBAA`) & CMYK Color Space Conversion
+// ============================================================================
+
+export interface IParsedPdfColor {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+  c: number;
+  m: number;
+  y: number;
+  k: number;
+  sourceSpace: 'rgb' | 'cmyk';
+}
+
+function clamp01(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return Math.max(0, Math.min(1, v));
+}
+
+export function rgbToCmyk(r: number, g: number, b: number): { c: number; m: number; y: number; k: number } {
+  const cr = clamp01(r);
+  const cg = clamp01(g);
+  const cb = clamp01(b);
+  const k = 1 - Math.max(cr, cg, cb);
+  if (k >= 1 - 1e-6) {
+    return { c: 0, m: 0, y: 0, k: 1 };
+  }
+  const denom = 1 - k;
+  return {
+    c: Math.round(((1 - cr - k) / denom) * 10000) / 10000,
+    m: Math.round(((1 - cg - k) / denom) * 10000) / 10000,
+    y: Math.round(((1 - cb - k) / denom) * 10000) / 10000,
+    k: Math.round(k * 10000) / 10000,
+  };
+}
+
+export function cmykToRgb(c: number, m: number, y: number, k: number): { r: number; g: number; b: number } {
+  const cc = clamp01(c);
+  const cm = clamp01(m);
+  const cy = clamp01(y);
+  const ck = clamp01(k);
+  return {
+    r: Math.round((1 - cc) * (1 - ck) * 10000) / 10000,
+    g: Math.round((1 - cm) * (1 - ck) * 10000) / 10000,
+    b: Math.round((1 - cy) * (1 - ck) * 10000) / 10000,
+  };
+}
+
+const NAMED_SVG_COLORS: Record<string, string> = {
+  black: '#000000',
+  white: '#ffffff',
+  red: '#ef4444',
+  green: '#16a34a',
+  blue: '#2563eb',
+  yellow: '#facc15',
+  orange: '#f97316',
+  purple: '#9333ea',
+  gray: '#6b7280',
+  grey: '#6b7280',
+  navy: '#1e3a8a',
+  teal: '#0d9488',
+  cyan: '#06b6d4',
+  magenta: '#db2777',
+  currentcolor: '#1b1c1f',
+};
+
+/**
+ * Parses `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, `rgba(...)`, `cmyk(...)`, and common named SVG colors
+ * into normalized `[0..1]` RGB + alpha + CMYK components.
+ */
+export function parsePdfColorWithAlpha(raw?: string): IParsedPdfColor | null {
+  if (!raw) return null;
+  let trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'transparent' || trimmed.toLowerCase() === 'none') {
+    return null;
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (NAMED_SVG_COLORS[lower]) {
+    trimmed = NAMED_SVG_COLORS[lower];
+  }
+
+  if (lower.startsWith('cmyk(') && lower.endsWith(')')) {
+    const inner = lower.slice(5, -1).trim();
+    const parts = inner.split(/[\s,/]+/).filter(Boolean);
+    if (parts.length >= 4) {
+      const parseComp = (s: string) => {
+        if (s.endsWith('%')) return clamp01(parseFloat(s) / 100);
+        const v = parseFloat(s);
+        return v > 1 ? clamp01(v / 100) : clamp01(v);
+      };
+      const c = parseComp(parts[0]);
+      const m = parseComp(parts[1]);
+      const y = parseComp(parts[2]);
+      const k = parseComp(parts[3]);
+      const a = parts[4] !== undefined ? clamp01(parseFloat(parts[4])) : 1;
+      const rgbOut = cmykToRgb(c, m, y, k);
+      return { ...rgbOut, a, c, m, y, k, sourceSpace: 'cmyk' };
+    }
+  }
+
+  if ((lower.startsWith('rgb(') || lower.startsWith('rgba(')) && lower.endsWith(')')) {
+    const inner = lower.slice(lower.indexOf('(') + 1, -1).trim();
+    const parts = inner.split(/[\s,/]+/).filter(Boolean);
+    if (parts.length >= 3) {
+      const parseRgbByte = (s: string) =>
+        s.endsWith('%') ? clamp01(parseFloat(s) / 100) : clamp01(parseFloat(s) / 255);
+      const r = parseRgbByte(parts[0]);
+      const g = parseRgbByte(parts[1]);
+      const b = parseRgbByte(parts[2]);
+      const a = parts[3] !== undefined ? (parts[3].endsWith('%') ? clamp01(parseFloat(parts[3]) / 100) : clamp01(parseFloat(parts[3]))) : 1;
+      const cmykOut = rgbToCmyk(r, g, b);
+      return { r, g, b, a, ...cmykOut, sourceSpace: 'rgb' };
+    }
+  }
+
+  const cleaned = trimmed.startsWith('#') ? trimmed.slice(1).trim() : trimmed;
+  if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
+    const r = parseInt(cleaned[0] + cleaned[0], 16) / 255;
+    const g = parseInt(cleaned[1] + cleaned[1], 16) / 255;
+    const b = parseInt(cleaned[2] + cleaned[2], 16) / 255;
+    return { r, g, b, a: 1, ...rgbToCmyk(r, g, b), sourceSpace: 'rgb' };
+  }
+  if (/^[0-9a-fA-F]{4}$/.test(cleaned)) {
+    const r = parseInt(cleaned[0] + cleaned[0], 16) / 255;
+    const g = parseInt(cleaned[1] + cleaned[1], 16) / 255;
+    const b = parseInt(cleaned[2] + cleaned[2], 16) / 255;
+    const a = parseInt(cleaned[3] + cleaned[3], 16) / 255;
+    if (a <= 0) return null;
+    return { r, g, b, a: Math.round(a * 10000) / 10000, ...rgbToCmyk(r, g, b), sourceSpace: 'rgb' };
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+    const r = parseInt(cleaned.slice(0, 2), 16) / 255;
+    const g = parseInt(cleaned.slice(2, 4), 16) / 255;
+    const b = parseInt(cleaned.slice(4, 6), 16) / 255;
+    return { r, g, b, a: 1, ...rgbToCmyk(r, g, b), sourceSpace: 'rgb' };
+  }
+  if (/^[0-9a-fA-F]{8}$/.test(cleaned)) {
+    const r = parseInt(cleaned.slice(0, 2), 16) / 255;
+    const g = parseInt(cleaned.slice(2, 4), 16) / 255;
+    const b = parseInt(cleaned.slice(4, 6), 16) / 255;
+    const a = parseInt(cleaned.slice(6, 8), 16) / 255;
+    if (a <= 0) return null;
+    return { r, g, b, a: Math.round(a * 10000) / 10000, ...rgbToCmyk(r, g, b), sourceSpace: 'rgb' };
+  }
+
+  return null;
+}
+
+// ============================================================================
+// 8. Dynamic Cross-Page `LIST` Item Splitting
+// ============================================================================
+
+export interface IPdfListPageChunk {
+  chunkIndex: number;
+  startIndex: number;
+  items: string[];
+}
+
+export function paginatePdfListItems(
+  el: Pick<IPdfListElement, 'items' | 'listType' | 'style' | 'transform'>,
+  resolvedItems: string[],
+  pageHeightPt: number,
+  marginTopPt = 36,
+  marginBottomPt = 36
+): IPdfListPageChunk[] {
+  if (resolvedItems.length === 0) {
+    return [{ chunkIndex: 0, startIndex: 0, items: [] }];
+  }
+
+  const fsPt = el.style?.fontSize ?? 10.5;
+  const lhPt = fsPt * (el.style?.lineHeight ?? 1.55);
+  const padPt = el.style?.padding ?? 6;
+  const innerW = Math.max(8, el.transform.width - padPt * 2);
+
+  const firstPageBudgetPt = Math.max(lhPt + padPt * 2, pageHeightPt - marginBottomPt - el.transform.top);
+  const nextPageBudgetPt = Math.max(lhPt + padPt * 2, pageHeightPt - marginTopPt - marginBottomPt);
+
+  const chunks: IPdfListPageChunk[] = [];
+  let curItems: string[] = [];
+  let curStartIdx = 0;
+  let usedPt = padPt * 2;
+  let budgetPt = firstPageBudgetPt;
+
+  for (let idx = 0; idx < resolvedItems.length; idx++) {
+    const prefix = el.listType === 'ordered' ? `${idx + 1}. ` : el.listType === 'check' ? '[x] ' : '* ';
+    const lineCount = Math.max(1, wrapPdfTextLines(`${prefix}${resolvedItems[idx]}`, innerW, fsPt, false).length);
+    const itemHeightPt = lineCount * lhPt;
+
+    if (curItems.length > 0 && usedPt + itemHeightPt > budgetPt + 0.5) {
+      chunks.push({
+        chunkIndex: chunks.length,
+        startIndex: curStartIdx,
+        items: curItems,
+      });
+      curItems = [resolvedItems[idx]];
+      curStartIdx = idx;
+      usedPt = padPt * 2 + itemHeightPt;
+      budgetPt = nextPageBudgetPt;
+    } else {
+      curItems.push(resolvedItems[idx]);
+      usedPt += itemHeightPt;
+    }
+  }
+
+  if (curItems.length > 0) {
+    chunks.push({
+      chunkIndex: chunks.length,
+      startIndex: curStartIdx,
+      items: curItems,
+    });
+  }
+
+  return chunks;
 }

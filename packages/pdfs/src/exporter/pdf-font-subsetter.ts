@@ -435,6 +435,13 @@ export function inspectTrueTypeFont(ttfBytes: Uint8Array): ITrueTypeFontInspecti
   return parseTrueTypeInternal(ttfBytes).inspection;
 }
 
+/**
+ * Returns the set of Unicode code points mapped to non-zero glyph IDs in a TrueType (`sfnt`) font's `cmap` table.
+ */
+export function getTrueTypeMappedCodePoints(ttfBytes: Uint8Array): Set<number> {
+  return new Set(parseTrueTypeInternal(ttfBytes).cmapMap.keys());
+}
+
 function getCompositeComponentGids(glyphSlice: Uint8Array): number[] {
   if (glyphSlice.byteLength < 10) return [];
   const view = new DataView(glyphSlice.buffer, glyphSlice.byteOffset, glyphSlice.byteLength);

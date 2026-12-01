@@ -1,6 +1,10 @@
 import { generateRandomId, Tools } from '@univerjs/core';
 import {
+  clip,
+  concatTransformationMatrix,
   decodePDFRawStream,
+  drawObject,
+  endPath,
   PDFArray,
   PDFDict,
   PDFDocument,
@@ -9,23 +13,45 @@ import {
   PDFRawStream,
   PDFRef,
   PDFString,
+  popGraphicsState,
+  pushGraphicsState,
+  rectangle,
 } from 'pdf-lib';
+import { createDefaultPdfUnitData } from '../models/pdf-unit-model';
 import {
   type IPdfAttachment,
   type IPdfDocumentData,
   type IPdfNativeTextSpan,
   type IPdfPageElement,
+  type IPdfPageSize,
   type IPdfSignatureEnvelope,
   type IPdfSignerInfo,
+  type IPdfTableColumn,
+  type IPdfUnitData,
   mmToPt,
+  PDF_PAGE_PRESETS,
   type PdfBatesPosition,
   PdfElementType,
   type PdfPageRotation,
   ptToMm,
 } from '../types/pdf-data';
+import {
+  computeExifTransformMatrix,
+  isExifDimensionsSwapped,
+  readJpegExifOrientation,
+  wrapPdfTextLines,
+} from '../utils/pdf-schema-enhancements';
 import { importAcroFormPdfToUnit } from './pdf-advanced-tools';
 import { canonicalJsonStringify, sha256HexSync } from './pdf-audit-seal';
-import { exportPdfBytes, formatPdfTableCell, type IPdfExportOptions } from './pdf-exporter';
+import {
+  computeImageFitPlacement,
+  exportPdfBytes,
+  formatPdfTableCell,
+  type IPdfExportOptions,
+} from './pdf-exporter';
+import { parsePdfPageRange } from './pdf-native-text';
+
+export { parsePdfPageRange };
 
 export type IPdfWordBlock =
   | {
@@ -1690,4 +1716,893 @@ export function verifyPdfUnitSignature(
     actualContentDigestHex,
     envelopeDigestHex: env.envelopeDigestHex,
   };
+}
+
+export interface IPdfInspectedPageSize {
+  pageNumber: number;
+  pageIndex: number;
+  widthPt: number;
+  heightPt: number;
+  widthMm: number;
+  heightMm: number;
+  rotation: number;
+  orientation: 'portrait' | 'landscape';
+  preset: string | null;
+}
+
+const KNOWN_PAPER_MM: Array<{ name: string; w: number; h: number }> = [
+  { name: 'A3', w: 297, h: 420 },
+  { name: 'A4', w: 210, h: 297 },
+  { name: 'A5', w: 148, h: 210 },
+  { name: 'A6', w: 105, h: 148 },
+  { name: 'B4', w: 250, h: 353 },
+  { name: 'B5', w: 176, h: 250 },
+  { name: 'LETTER', w: 215.9, h: 279.4 },
+  { name: 'LEGAL', w: 215.9, h: 355.6 },
+  { name: 'TABLOID', w: 279.4, h: 431.8 },
+  { name: 'INVOICE_240_140', w: 240, h: 140 },
+  { name: 'WAYBILL_100_180', w: 100, h: 180 },
+];
+
+function matchPaperPresetMm(wMm: number, hMm: number, tolMm = 1.5): string | null {
+  for (const item of KNOWN_PAPER_MM) {
+    if (Math.abs(wMm - item.w) <= tolMm && Math.abs(hMm - item.h) <= tolMm) {
+      return item.name;
+    }
+    if (Math.abs(wMm - item.h) <= tolMm && Math.abs(hMm - item.w) <= tolMm) {
+      return `${item.name}_LANDSCAPE`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Inspects every page of a PDF binary (`Uint8Array`) and returns point/millimeter dimensions,
+ * rotation, orientation, and closest standard paper preset.
+ */
+export async function inspectPdfBytePageSizes(
+  pdfBytes: Uint8Array,
+  options?: { password?: string }
+): Promise<IPdfInspectedPageSize[]> {
+  const loadOpts: Record<string, unknown> = options?.password
+    ? { password: options.password }
+    : { ignoreEncryption: true };
+  const doc = await PDFDocument.load(pdfBytes, loadOpts as any);
+  const pages = doc.getPages();
+  return pages.map((page, pageIndex) => {
+    const sz = page.getSize();
+    const rot = ((page.getRotation().angle % 360) + 360) % 360;
+    const swapped = rot === 90 || rot === 270;
+    const widthPt = Math.round((swapped ? sz.height : sz.width) * 100) / 100;
+    const heightPt = Math.round((swapped ? sz.width : sz.height) * 100) / 100;
+    const widthMm = ptToMm(widthPt);
+    const heightMm = ptToMm(heightPt);
+    return {
+      pageNumber: pageIndex + 1,
+      pageIndex,
+      widthPt,
+      heightPt,
+      widthMm,
+      heightMm,
+      rotation: rot,
+      orientation: widthPt > heightPt ? 'landscape' : 'portrait',
+      preset: matchPaperPresetMm(widthMm, heightMm),
+    };
+  });
+}
+
+export interface IPdfRenderedPageImage {
+  pageNumber: number;
+  pageIndex: number;
+  widthPx: number;
+  heightPx: number;
+  mimeType: 'image/png' | 'image/jpeg';
+  bytes: Uint8Array;
+  dataUri: string;
+}
+
+export interface IRenderPdfBytesToImagesOptions {
+  scale?: number;
+  format?: 'png' | 'jpeg';
+  quality?: number;
+  pageRange?: string | number[];
+  maxDimensionPx?: number;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let bin = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(bin);
+}
+
+function base64OrDataUriToBytes(raw: string): Uint8Array {
+  const commaIdx = raw.indexOf(',');
+  const b64 = commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw;
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(b64, 'base64'));
+  }
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function adler32Bytes(data: Uint8Array): number {
+  let a = 1;
+  let b = 0;
+  const MOD = 65521;
+  for (let i = 0; i < data.length; i++) {
+    a = (a + data[i]) % MOD;
+    b = (b + a) % MOD;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+
+function buildPngChunk(typeAscii: string, payload: Uint8Array): Uint8Array {
+  const chunk = new Uint8Array(12 + payload.length);
+  const dv = new DataView(chunk.buffer);
+  dv.setUint32(0, payload.length, false);
+  for (let i = 0; i < 4; i++) {
+    chunk[4 + i] = typeAscii.charCodeAt(i) & 0xff;
+  }
+  chunk.set(payload, 8);
+  const crc = crc32Bytes(chunk.subarray(4, 8 + payload.length));
+  dv.setUint32(8 + payload.length, crc, false);
+  return chunk;
+}
+
+/**
+ * Pure-TS RFC-2083 valid PNG encoder (RGB 8-bit, uncompressed zlib blocks) used as deterministic
+ * headless Node fallback when browser `<canvas>` / `pdfjs-dist` rasterizer is unavailable.
+ */
+function buildSolidPreviewPng(widthPx: number, heightPx: number): Uint8Array {
+  const w = Math.max(1, Math.min(512, Math.round(widthPx)));
+  const h = Math.max(1, Math.min(512, Math.round(heightPx)));
+  const rowStride = 1 + w * 3;
+  const rawScanlines = new Uint8Array(rowStride * h);
+
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * rowStride;
+    rawScanlines[rowOff] = 0; // Filter 0 (None)
+    const isBorderY = y === 0 || y === h - 1;
+    for (let x = 0; x < w; x++) {
+      const pxOff = rowOff + 1 + x * 3;
+      const isBorder = isBorderY || x === 0 || x === w - 1;
+      rawScanlines[pxOff] = isBorder ? 0xe3 : 0xff;
+      rawScanlines[pxOff + 1] = isBorder ? 0xe5 : 0xff;
+      rawScanlines[pxOff + 2] = isBorder ? 0xea : 0xff;
+    }
+  }
+
+  // Wrap rawScanlines into uncompressed zlib blocks (max 65535 bytes per deflate stored block)
+  const blockMax = 65535;
+  const numBlocks = Math.max(1, Math.ceil(rawScanlines.length / blockMax));
+  const zlibBuf = new Uint8Array(2 + numBlocks * 5 + rawScanlines.length + 4);
+  zlibBuf[0] = 0x78;
+  zlibBuf[1] = 0x01;
+  let zPos = 2;
+  for (let b = 0; b < numBlocks; b++) {
+    const start = b * blockMax;
+    const end = Math.min(rawScanlines.length, start + blockMax);
+    const len = end - start;
+    const isFinal = b === numBlocks - 1 ? 1 : 0;
+    zlibBuf[zPos++] = isFinal;
+    zlibBuf[zPos++] = len & 0xff;
+    zlibBuf[zPos++] = (len >>> 8) & 0xff;
+    const nlen = ~len & 0xffff;
+    zlibBuf[zPos++] = nlen & 0xff;
+    zlibBuf[zPos++] = (nlen >>> 8) & 0xff;
+    zlibBuf.set(rawScanlines.subarray(start, end), zPos);
+    zPos += len;
+  }
+  const adler = adler32Bytes(rawScanlines);
+  new DataView(zlibBuf.buffer).setUint32(zPos, adler, false);
+
+  const ihdrPayload = new Uint8Array(13);
+  const ihdrView = new DataView(ihdrPayload.buffer);
+  ihdrView.setUint32(0, w, false);
+  ihdrView.setUint32(4, h, false);
+  ihdrPayload[8] = 8; // bit depth 8
+  ihdrPayload[9] = 2; // color type 2 (RGB)
+  ihdrPayload[10] = 0;
+  ihdrPayload[11] = 0;
+  ihdrPayload[12] = 0;
+
+  const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = buildPngChunk('IHDR', ihdrPayload);
+  const idat = buildPngChunk('IDAT', zlibBuf);
+  const iend = buildPngChunk('IEND', new Uint8Array(0));
+
+  const out = new Uint8Array(sig.length + ihdr.length + idat.length + iend.length);
+  let pos = 0;
+  for (const part of [sig, ihdr, idat, iend]) {
+    out.set(part, pos);
+    pos += part.length;
+  }
+  return out;
+}
+
+/**
+ * Renders selected pages of a PDF binary (`Uint8Array`) to PNG/JPEG images.
+ * Uses `pdfjs-dist` + HTML5 `<canvas>` in browser environments, and falls back to a valid
+ * RFC-2083 PNG proportional page preview in headless Node environments.
+ */
+export async function renderPdfBytesToImages(
+  pdfBytes: Uint8Array,
+  options?: IRenderPdfBytesToImagesOptions
+): Promise<IPdfRenderedPageImage[]> {
+  const pageSizes = await inspectPdfBytePageSizes(pdfBytes);
+  if (pageSizes.length === 0) return [];
+
+  const targetIndices: number[] = Array.isArray(options?.pageRange)
+    ? options!.pageRange
+        .map((n) => Math.floor(n) - 1)
+        .filter((idx) => idx >= 0 && idx < pageSizes.length)
+    : options?.pageRange
+      ? parsePdfPageRange(options.pageRange, pageSizes.length).map((n) => n - 1)
+      : pageSizes.map((_, i) => i);
+
+  const scale = Math.max(0.25, Math.min(4, options?.scale ?? 1.5));
+  const fmt = options?.format === 'jpeg' ? 'image/jpeg' : 'image/png';
+  const quality = Math.max(0.1, Math.min(1, options?.quality ?? 0.92));
+
+  if (typeof document !== 'undefined') {
+    try {
+      // @ts-ignore Optional browser peer dependency
+      const pdfjsLib: any = await import('pdfjs-dist');
+      const getDoc = pdfjsLib?.getDocument ?? pdfjsLib?.default?.getDocument;
+      if (typeof getDoc === 'function') {
+        const loadingTask = getDoc({
+          data: pdfBytes.slice(),
+          disableWorker: true,
+          isEvalSupported: false,
+        });
+        const pdfJsDoc = await loadingTask.promise;
+        try {
+          const rendered: IPdfRenderedPageImage[] = [];
+          for (const pIdx of targetIndices) {
+            const page = await pdfJsDoc.getPage(pIdx + 1);
+            const rawVp = page.getViewport({ scale });
+            let effScale = scale;
+            if (options?.maxDimensionPx && Math.max(rawVp.width, rawVp.height) > options.maxDimensionPx) {
+              effScale = (scale * options.maxDimensionPx) / Math.max(rawVp.width, rawVp.height);
+            }
+            const vp = page.getViewport({ scale: effScale });
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.ceil(vp.width));
+            canvas.height = Math.max(1, Math.ceil(vp.height));
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              await page.render({ canvasContext: ctx, viewport: vp }).promise;
+              const dataUri = canvas.toDataURL(fmt, quality);
+              rendered.push({
+                pageNumber: pIdx + 1,
+                pageIndex: pIdx,
+                widthPx: canvas.width,
+                heightPx: canvas.height,
+                mimeType: fmt,
+                bytes: base64OrDataUriToBytes(dataUri),
+                dataUri,
+              });
+            }
+          }
+          if (rendered.length === targetIndices.length) {
+            return rendered;
+          }
+        } finally {
+          if (typeof pdfJsDoc?.destroy === 'function') {
+            await pdfJsDoc.destroy();
+          }
+        }
+      }
+    } catch {
+      // Fall through to pure-TS RFC-2083 PNG fallback
+    }
+  }
+
+  const maxFallbackDim = Math.min(256, options?.maxDimensionPx ?? 180);
+  return targetIndices.map((pIdx) => {
+    const info = pageSizes[pIdx];
+    const rawW = Math.max(1, info.widthPt * scale);
+    const rawH = Math.max(1, info.heightPt * scale);
+    const clampRatio = Math.min(1, maxFallbackDim / Math.max(rawW, rawH));
+    const widthPx = Math.max(1, Math.round(rawW * clampRatio));
+    const heightPx = Math.max(1, Math.round(rawH * clampRatio));
+    const pngBytes = buildSolidPreviewPng(widthPx, heightPx);
+    return {
+      pageNumber: pIdx + 1,
+      pageIndex: pIdx,
+      widthPx,
+      heightPx,
+      mimeType: 'image/png',
+      bytes: pngBytes,
+      dataUri: `data:image/png;base64,${bytesToBase64(pngBytes)}`,
+    };
+  });
+}
+
+export type PdfConvertibleImageInput =
+  | Uint8Array
+  | string
+  | {
+      bytes?: Uint8Array;
+      dataUri?: string;
+      fit?: 'contain' | 'cover' | 'fill';
+      objectPosition?: string;
+    };
+
+export interface IConvertImagesToPdfOptions {
+  pageSize?:
+    | 'auto'
+    | keyof typeof PDF_PAGE_PRESETS
+    | string
+    | { widthMm: number; heightMm: number }
+    | { width: number; height: number };
+  marginMm?: number;
+  fit?: 'contain' | 'cover' | 'fill';
+  objectPosition?: string;
+}
+
+function resolveConverterPageSizePt(
+  spec: IConvertImagesToPdfOptions['pageSize']
+): IPdfPageSize | 'auto' {
+  if (!spec || spec === 'auto') return spec === 'auto' ? 'auto' : { ...PDF_PAGE_PRESETS.A4 };
+  if (typeof spec === 'string') {
+    const upper = spec.trim().toUpperCase() as keyof typeof PDF_PAGE_PRESETS;
+    if (PDF_PAGE_PRESETS[upper]) {
+      return { ...PDF_PAGE_PRESETS[upper] };
+    }
+    return { ...PDF_PAGE_PRESETS.A4 };
+  }
+  if ('widthMm' in spec && 'heightMm' in spec) {
+    return { width: mmToPt(spec.widthMm), height: mmToPt(spec.heightMm) };
+  }
+  return { width: spec.width, height: spec.height };
+}
+
+function isPngSignature(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  );
+}
+
+/**
+ * Converts one or more PNG / JPEG images (`Uint8Array` or `data:image/...` data URIs) into a multi-page PDF,
+ * honoring JPEG EXIF orientation, `'auto'` or preset page dimensions, margins, `fit`, and `objectPosition`.
+ */
+export async function convertImagesToPdfBytes(
+  images: PdfConvertibleImageInput[],
+  options?: IConvertImagesToPdfOptions
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const sizeSpec = resolveConverterPageSizePt(options?.pageSize ?? 'A4');
+  const marginPt = mmToPt(Math.max(0, options?.marginMm ?? 0));
+
+  if (!images.length) {
+    const fallbackSz = sizeSpec === 'auto' ? PDF_PAGE_PRESETS.A4 : sizeSpec;
+    pdfDoc.addPage([fallbackSz.width, fallbackSz.height]);
+    return await pdfDoc.save();
+  }
+
+  for (const item of images) {
+    let rawBytes: Uint8Array | null = null;
+    let itemFit = options?.fit ?? 'contain';
+    let itemPos = options?.objectPosition;
+
+    if (item instanceof Uint8Array) {
+      rawBytes = item;
+    } else if (typeof item === 'string') {
+      rawBytes = base64OrDataUriToBytes(item);
+    } else if (item && typeof item === 'object') {
+      if (item.bytes) rawBytes = item.bytes;
+      else if (item.dataUri) rawBytes = base64OrDataUriToBytes(item.dataUri);
+      if (item.fit) itemFit = item.fit;
+      if (item.objectPosition) itemPos = item.objectPosition;
+    }
+
+    if (!rawBytes || rawBytes.length < 4) continue;
+
+    const isPng = isPngSignature(rawBytes);
+    const exif = isPng ? 1 : readJpegExifOrientation(rawBytes);
+    const embedded = isPng ? await pdfDoc.embedPng(rawBytes) : await pdfDoc.embedJpg(rawBytes);
+    const swapped = isExifDimensionsSwapped(exif);
+    const intrinsicW = swapped ? embedded.height : embedded.width;
+    const intrinsicH = swapped ? embedded.width : embedded.height;
+
+    const pageW = sizeSpec === 'auto' ? Math.max(36, intrinsicW + marginPt * 2) : sizeSpec.width;
+    const pageH = sizeSpec === 'auto' ? Math.max(36, intrinsicH + marginPt * 2) : sizeSpec.height;
+    const page = pdfDoc.addPage([pageW, pageH]);
+
+    const box = {
+      x: marginPt,
+      y: marginPt,
+      width: Math.max(8, pageW - marginPt * 2),
+      height: Math.max(8, pageH - marginPt * 2),
+    };
+    const placement = computeImageFitPlacement(
+      box,
+      intrinsicW,
+      intrinsicH,
+      sizeSpec === 'auto' ? 'fill' : itemFit,
+      itemPos
+    );
+
+    if (exif !== 1) {
+      const imgKey = page.node.newXObject('ImConv', embedded.ref);
+      const [ma, mb, mc, md, me, mf] = computeExifTransformMatrix(
+        exif,
+        placement.drawX,
+        placement.drawY,
+        placement.drawWidth,
+        placement.drawHeight
+      );
+      if (placement.needsClip) {
+        page.pushOperators(
+          pushGraphicsState(),
+          rectangle(placement.clipX, placement.clipY, placement.clipWidth, placement.clipHeight),
+          clip(),
+          endPath(),
+          concatTransformationMatrix(ma, mb, mc, md, me, mf),
+          drawObject(imgKey),
+          popGraphicsState()
+        );
+      } else {
+        page.pushOperators(
+          pushGraphicsState(),
+          concatTransformationMatrix(ma, mb, mc, md, me, mf),
+          drawObject(imgKey),
+          popGraphicsState()
+        );
+      }
+    } else if (placement.needsClip) {
+      page.pushOperators(
+        pushGraphicsState(),
+        rectangle(placement.clipX, placement.clipY, placement.clipWidth, placement.clipHeight),
+        clip(),
+        endPath()
+      );
+      page.drawImage(embedded, {
+        x: placement.drawX,
+        y: placement.drawY,
+        width: placement.drawWidth,
+        height: placement.drawHeight,
+      });
+      page.pushOperators(popGraphicsState());
+    } else {
+      page.drawImage(embedded, {
+        x: placement.drawX,
+        y: placement.drawY,
+        width: placement.drawWidth,
+        height: placement.drawHeight,
+      });
+    }
+  }
+
+  if (pdfDoc.getPageCount() === 0) {
+    const fallbackSz = sizeSpec === 'auto' ? PDF_PAGE_PRESETS.A4 : sizeSpec;
+    pdfDoc.addPage([fallbackSz.width, fallbackSz.height]);
+  }
+
+  return await pdfDoc.save();
+}
+
+export interface IConvertMarkdownToPdfOptions {
+  name?: string;
+  pageSize?: keyof typeof PDF_PAGE_PRESETS | { width: number; height: number };
+  marginsMm?: [number, number, number, number];
+  baseFontSize?: number;
+  exportOptions?: IPdfExportOptions;
+}
+
+function splitMarkdownTableRow(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1);
+  return trimmed.split('|').map((c) => c.trim());
+}
+
+function isMarkdownTableSeparator(line: string): boolean {
+  const cells = splitMarkdownTableRow(line);
+  return cells.length >= 1 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+}
+
+/**
+ * Converts a CommonMark / GitHub-Flavored Markdown document into a structured multi-page Univer `IPdfUnitData` unit
+ * supporting headings (`#`..`######`), inline markdown (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, `[link](url)`),
+ * GFM pipe tables, bullet/ordered/task lists, fenced code blocks, blockquotes, horizontal rules, images, and page breaks.
+ */
+export function convertMarkdownToPdfUnit(
+  markdown: string,
+  options?: IConvertMarkdownToPdfOptions
+): IPdfUnitData {
+  const resolvedPageSize: IPdfPageSize =
+    typeof options?.pageSize === 'string'
+      ? { ...(PDF_PAGE_PRESETS[options.pageSize] ?? PDF_PAGE_PRESETS.A4) }
+      : options?.pageSize
+        ? { ...options.pageSize }
+        : { ...PDF_PAGE_PRESETS.A4 };
+
+  const marginsMm: [number, number, number, number] = options?.marginsMm ?? [18, 18, 18, 18];
+  const marginTopPt = mmToPt(marginsMm[0]);
+  const marginRightPt = mmToPt(marginsMm[1]);
+  const marginBottomPt = mmToPt(marginsMm[2]);
+  const marginLeftPt = mmToPt(marginsMm[3]);
+  const contentWidthPt = Math.max(72, resolvedPageSize.width - marginLeftPt - marginRightPt);
+  const maxPageBottomPt = Math.max(marginTopPt + 72, resolvedPageSize.height - marginBottomPt);
+  const baseFs = Math.max(8, Math.min(20, options?.baseFontSize ?? 11));
+
+  const pages: Record<string, { id: string; title: string; backgroundColor: string }> = {};
+  const pageOrder: string[] = [];
+  const elementsByPage: Record<string, Record<string, IPdfPageElement>> = {};
+  const elementOrderByPage: Record<string, string[]> = {};
+
+  let currentPageId = '';
+  let cursorY = marginTopPt;
+  let seq = 1;
+
+  const startNewPage = () => {
+    const idx = pageOrder.length + 1;
+    const pid = `page-${idx}`;
+    pages[pid] = { id: pid, title: `Page ${idx}`, backgroundColor: '#ffffff' };
+    pageOrder.push(pid);
+    elementsByPage[pid] = {};
+    elementOrderByPage[pid] = [];
+    currentPageId = pid;
+    cursorY = marginTopPt;
+  };
+  startNewPage();
+
+  const pushElement = (el: IPdfPageElement, gapAfterPt = 8) => {
+    const neededH = el.transform.height;
+    if (cursorY > marginTopPt + 2 && cursorY + neededH > maxPageBottomPt) {
+      startNewPage();
+    }
+    const placed: IPdfPageElement = {
+      ...el,
+      transform: {
+        ...el.transform,
+        left: marginLeftPt,
+        top: Math.round(cursorY * 100) / 100,
+        width: el.transform.width || contentWidthPt,
+      },
+    };
+    elementsByPage[currentPageId][placed.id] = placed;
+    elementOrderByPage[currentPageId].push(placed.id);
+    cursorY += placed.transform.height + gapAfterPt;
+  };
+
+  const lines = String(markdown ?? '').replace(/\r\n/g, '\n').split('\n');
+  let docTitle = options?.name ?? '';
+  let i = 0;
+
+  while (i < lines.length) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    // Explicit page break comment or form-feed
+    if (/^<!--\s*page[-_\s]?break\s*-->$/i.test(trimmed) || trimmed === '\f') {
+      startNewPage();
+      i++;
+      continue;
+    }
+
+    // Fenced code block ```
+    if (trimmed.startsWith('```')) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      const codeText = codeLines.join('\n') || ' ';
+      const codeFs = Math.max(8, baseFs - 1.5);
+      const wrapped = wrapPdfTextLines(codeText, contentWidthPt - 16, codeFs, false);
+      const codeH = Math.max(24, wrapped.length * codeFs * 1.42 + 14);
+      pushElement(
+        {
+          id: `md-el-${seq++}`,
+          type: PdfElementType.TEXT,
+          name: `code_${seq}`,
+          content: codeText,
+          style: {
+            fontFamily: 'Courier',
+            fontSize: codeFs,
+            lineHeight: 1.4,
+            color: '#1B1C1F',
+            backgroundColor: '#F9FAFB',
+            borderColor: '#E3E5EA',
+            borderWidth: 0.75,
+            padding: 7,
+          },
+          transform: { left: marginLeftPt, top: cursorY, width: contentWidthPt, height: codeH },
+        },
+        10
+      );
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      pushElement(
+        {
+          id: `md-el-${seq++}`,
+          type: PdfElementType.LINE,
+          name: `hr_${seq}`,
+          strokeColor: '#E3E5EA',
+          strokeWidth: 1,
+          transform: { left: marginLeftPt, top: cursorY, width: contentWidthPt, height: 8 },
+        },
+        8
+      );
+      i++;
+      continue;
+    }
+
+    // ATX Heading (# .. ######)
+    const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const headingText = headingMatch[2].replace(/\s+#+\s*$/, '').trim();
+      if (!docTitle && level === 1) {
+        docTitle = headingText.replace(/[*_`~]/g, '');
+      }
+      const scaleMap = [22, 18, 15, 13, 11.8, 11];
+      const hFs = scaleMap[level - 1] ?? baseFs;
+      const wrapped = wrapPdfTextLines(headingText, contentWidthPt - 8, hFs, true);
+      const hHeight = Math.max(hFs * 1.5 + 6, wrapped.length * hFs * 1.38 + 6);
+      pushElement(
+        {
+          id: `md-el-${seq++}`,
+          type: PdfElementType.TEXT,
+          name: `h${level}_${seq}`,
+          content: headingText,
+          textFormat: 'inline-markdown',
+          style: {
+            fontSize: hFs,
+            fontWeight: 'bold',
+            lineHeight: 1.35,
+            color: '#1B1C1F',
+            padding: 2,
+          },
+          transform: { left: marginLeftPt, top: cursorY, width: contentWidthPt, height: hHeight },
+        },
+        level <= 2 ? 8 : 6
+      );
+      i++;
+      continue;
+    }
+
+    // Standalone Markdown Image ![alt](src)
+    const imgMatch = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(trimmed);
+    if (imgMatch) {
+      pushElement(
+        {
+          id: `md-el-${seq++}`,
+          type: PdfElementType.IMAGE,
+          name: imgMatch[1] || `img_${seq}`,
+          altText: imgMatch[1] || 'Image',
+          src: imgMatch[2].trim(),
+          fit: 'contain',
+          transform: { left: marginLeftPt, top: cursorY, width: contentWidthPt, height: 140 },
+        },
+        10
+      );
+      i++;
+      continue;
+    }
+
+    // GFM Pipe Table
+    if (trimmed.includes('|') && i + 1 < lines.length && isMarkdownTableSeparator(lines[i + 1])) {
+      const headers = splitMarkdownTableRow(trimmed);
+      const aligns = splitMarkdownTableRow(lines[i + 1]).map((sep): 'left' | 'center' | 'right' => {
+        if (sep.startsWith(':') && sep.endsWith(':')) return 'center';
+        if (sep.endsWith(':')) return 'right';
+        return 'left';
+      });
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim() !== '') {
+        const parsedRow = splitMarkdownTableRow(lines[i]);
+        while (parsedRow.length < headers.length) parsedRow.push('');
+        rows.push(parsedRow.slice(0, headers.length));
+        i++;
+      }
+      const columns: IPdfTableColumn[] = headers.map((hdr, cIdx) => ({
+        id: `col-${cIdx + 1}`,
+        header: hdr,
+        field: `col_${cIdx + 1}`,
+        widthRatio: 1,
+        align: aligns[cIdx] ?? 'left',
+      }));
+      const headerHeight = 24;
+      const rowHeight = 22;
+      const tableH = headerHeight + Math.max(1, rows.length) * rowHeight;
+      pushElement(
+        {
+          id: `md-el-${seq++}`,
+          type: PdfElementType.TABLE,
+          name: `table_${seq}`,
+          columns,
+          rows,
+          headerHeight,
+          rowHeight,
+          borderColor: '#E3E5EA',
+          zebraStripeColor: '#F9FAFB',
+          avoidOrphanHeader: true,
+          transform: { left: marginLeftPt, top: cursorY, width: contentWidthPt, height: tableH },
+        },
+        10
+      );
+      continue;
+    }
+
+    // Bullet / Ordered / Task List
+    if (/^(?:[-*+]\s+|\d+\.\s+)/.test(trimmed)) {
+      const isOrdered = /^\d+\.\s+/.test(trimmed);
+      const isTask = /^[-*+]\s+\[[ xX]\]\s+/.test(trimmed);
+      const items: string[] = [];
+      while (i < lines.length) {
+        const l = lines[i].trim();
+        if (!/^(?:[-*+]\s+|\d+\.\s+)/.test(l)) break;
+        const stripped = l
+          .replace(/^(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+\.\s+)/, '')
+          .trim();
+        items.push(stripped);
+        i++;
+      }
+      const listLineH = baseFs * 1.45;
+      const estLines = items.reduce(
+        (acc, it) => acc + wrapPdfTextLines(it, contentWidthPt - 20, baseFs, false).length,
+        0
+      );
+      const listH = Math.max(22, estLines * listLineH + 8);
+      pushElement(
+        {
+          id: `md-el-${seq++}`,
+          type: PdfElementType.LIST,
+          name: `list_${seq}`,
+          listType: isTask ? 'check' : isOrdered ? 'ordered' : 'bullet',
+          items,
+          overflow: 'expand',
+          style: {
+            fontSize: baseFs,
+            lineHeight: 1.45,
+            color: '#1B1C1F',
+            padding: 3,
+          },
+          transform: { left: marginLeftPt, top: cursorY, width: contentWidthPt, height: listH },
+        },
+        8
+      );
+      continue;
+    }
+
+    // Blockquote (> ...)
+    if (trimmed.startsWith('>')) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+        i++;
+      }
+      const quoteText = quoteLines.join('\n');
+      const wrapped = wrapPdfTextLines(quoteText, contentWidthPt - 16, baseFs, false);
+      const quoteH = Math.max(24, wrapped.length * baseFs * 1.42 + 12);
+      pushElement(
+        {
+          id: `md-el-${seq++}`,
+          type: PdfElementType.TEXT,
+          name: `quote_${seq}`,
+          content: quoteText,
+          textFormat: 'inline-markdown',
+          style: {
+            fontSize: baseFs,
+            italic: true,
+            lineHeight: 1.42,
+            color: '#31363F',
+            backgroundColor: '#F3F5FF',
+            borderColor: '#2C53F1',
+            borderWidth: 0.75,
+            padding: 6,
+          },
+          transform: { left: marginLeftPt, top: cursorY, width: contentWidthPt, height: quoteH },
+        },
+        8
+      );
+      continue;
+    }
+
+    // Standard Paragraph (with inline markdown)
+    const paraLines: string[] = [];
+    while (i < lines.length) {
+      const l = lines[i];
+      const t = l.trim();
+      if (
+        !t ||
+        t.startsWith('#') ||
+        t.startsWith('```') ||
+        t.startsWith('>') ||
+        /^(?:-{3,}|\*{3,}|_{3,})$/.test(t) ||
+        /^(?:[-*+]\s+|\d+\.\s+)/.test(t) ||
+        /^!\[([^\]]*)\]\(([^)]+)\)$/.test(t) ||
+        (t.includes('|') && i + 1 < lines.length && isMarkdownTableSeparator(lines[i + 1]))
+      ) {
+        break;
+      }
+      paraLines.push(t);
+      i++;
+    }
+    const paraText = paraLines.join(' ');
+    const wrapped = wrapPdfTextLines(paraText, contentWidthPt - 8, baseFs, false);
+    const paraH = Math.max(baseFs * 1.5 + 6, wrapped.length * baseFs * 1.45 + 6);
+    pushElement(
+      {
+        id: `md-el-${seq++}`,
+        type: PdfElementType.TEXT,
+        name: `p_${seq}`,
+        content: paraText,
+        textFormat: 'inline-markdown',
+        style: {
+          fontSize: baseFs,
+          lineHeight: 1.45,
+          color: '#1B1C1F',
+          padding: 2,
+        },
+        transform: { left: marginLeftPt, top: cursorY, width: contentWidthPt, height: paraH },
+      },
+      7
+    );
+  }
+
+  return createDefaultPdfUnitData({
+    name: docTitle || 'Markdown Document',
+    document: {
+      pageSize: resolvedPageSize,
+      margins: [marginTopPt, marginRightPt, marginBottomPt, marginLeftPt],
+      pages,
+      pageOrder,
+    },
+    editState: {
+      elementsByPage,
+      elementOrderByPage,
+    },
+  });
+}
+
+/**
+ * Compiles a CommonMark / GitHub-Flavored Markdown string directly into standard PDF bytes.
+ */
+export async function convertMarkdownToPdfBytes(
+  markdown: string,
+  options?: IConvertMarkdownToPdfOptions
+): Promise<Uint8Array> {
+  const unit = convertMarkdownToPdfUnit(markdown, options);
+  let hasNonAsciiChar = false;
+  for (let i = 0; i < markdown.length; i++) {
+    if (markdown.charCodeAt(i) > 127) {
+      hasNonAsciiChar = true;
+      break;
+    }
+  }
+  return await exportPdfBytes(unit, undefined, {
+    ...(hasNonAsciiChar ? { cjkTextMode: 'cid-vector' } : {}),
+    ...options?.exportOptions,
+  });
 }

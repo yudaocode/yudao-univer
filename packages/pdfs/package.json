@@ -22,6 +22,31 @@
       "types": "./lib/types/facade/index.d.ts",
       "import": "./lib/es/facade/index.js",
       "require": "./lib/cjs/facade/index.js"
+    },
+    "./jsx": {
+      "types": "./lib/types/jsx/index.d.ts",
+      "import": "./lib/es/jsx/index.js",
+      "require": "./lib/cjs/jsx/index.js"
+    },
+    "./jsx-runtime": {
+      "types": "./lib/types/jsx/jsx-runtime.d.ts",
+      "import": "./lib/es/jsx/jsx-runtime.js",
+      "require": "./lib/cjs/jsx/jsx-runtime.js"
+    },
+    "./jsx-dev-runtime": {
+      "types": "./lib/types/jsx/jsx-dev-runtime.d.ts",
+      "import": "./lib/es/jsx/jsx-dev-runtime.js",
+      "require": "./lib/cjs/jsx/jsx-dev-runtime.js"
+    },
+    "./jsx/jsx-runtime": {
+      "types": "./lib/types/jsx/jsx-runtime.d.ts",
+      "import": "./lib/es/jsx/jsx-runtime.js",
+      "require": "./lib/cjs/jsx/jsx-runtime.js"
+    },
+    "./jsx/jsx-dev-runtime": {
+      "types": "./lib/types/jsx/jsx-dev-runtime.d.ts",
+      "import": "./lib/es/jsx/jsx-dev-runtime.js",
+      "require": "./lib/cjs/jsx/jsx-dev-runtime.js"
     }
   },
   "scripts": {

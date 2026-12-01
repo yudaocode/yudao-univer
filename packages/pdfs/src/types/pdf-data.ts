@@ -16,6 +16,124 @@ export function ptToMm(pt: number): number {
 
 export type PdfDisplayUnit = 'pt' | 'mm';
 
+export type PdfColorSpaceType = 'rgb' | 'cmyk';
+
+export interface IPdfjsAssetsConfig {
+  workerSrc?: string;
+  cMapUrl?: string;
+  cMapPacked?: boolean;
+  standardFontDataUrl?: string;
+  disableWorker?: boolean;
+}
+
+export const PdfListKind = {
+  BULLET: 'bullet',
+  ORDERED: 'ordered',
+  CHECK: 'check',
+} as const;
+
+export type PdfListKind = (typeof PdfListKind)[keyof typeof PdfListKind];
+
+export const PdfListPresetId = {
+  BULLET_DISC: 'bullet-disc',
+  BULLET_CIRCLE: 'bullet-circle',
+  BULLET_SQUARE: 'bullet-square',
+  DECIMAL: 'decimal',
+  UPPER_ALPHA: 'upper-alpha',
+  LOWER_ALPHA: 'lower-alpha',
+  UPPER_ROMAN: 'upper-roman',
+  LOWER_ROMAN: 'lower-roman',
+  CHECKLIST: 'checklist',
+} as const;
+
+export type PdfListPresetId = (typeof PdfListPresetId)[keyof typeof PdfListPresetId];
+
+export const PdfTextAnchor = {
+  TOP_LEFT: 'top-left',
+  TOP_CENTER: 'top-center',
+  TOP_RIGHT: 'top-right',
+  MIDDLE_LEFT: 'middle-left',
+  CENTER: 'center',
+  MIDDLE_RIGHT: 'middle-right',
+  BOTTOM_LEFT: 'bottom-left',
+  BOTTOM_CENTER: 'bottom-center',
+  BOTTOM_RIGHT: 'bottom-right',
+} as const;
+
+export type PdfTextAnchor = (typeof PdfTextAnchor)[keyof typeof PdfTextAnchor];
+
+export const PdfTableCellVerticalAlign = {
+  TOP: 'top',
+  MIDDLE: 'middle',
+  BOTTOM: 'bottom',
+} as const;
+
+export type PdfTableCellVerticalAlign =
+  (typeof PdfTableCellVerticalAlign)[keyof typeof PdfTableCellVerticalAlign];
+
+export interface IPdfTableThemePreset {
+  id: string;
+  name: string;
+  borderColor: string;
+  borderWidth: number;
+  headerBackgroundColor: string;
+  headerTextColor: string;
+  bodyBackgroundColor?: string;
+  bodyTextColor: string;
+  zebraStripeColor?: string;
+}
+
+export const PDF_TABLE_THEME_PRESETS: readonly IPdfTableThemePreset[] = [
+  {
+    id: 'default',
+    name: 'Default Neutral',
+    borderColor: '#E3E5EA',
+    borderWidth: 0.75,
+    headerBackgroundColor: '#F9FAFB',
+    headerTextColor: '#1B1C1F',
+    bodyTextColor: '#31363F',
+    zebraStripeColor: '#F9FAFB',
+  },
+  {
+    id: 'grid',
+    name: 'Classic Grid',
+    borderColor: '#7D8698',
+    borderWidth: 1,
+    headerBackgroundColor: '#EEEFF1',
+    headerTextColor: '#1B1C1F',
+    bodyTextColor: '#1B1C1F',
+  },
+  {
+    id: 'striped',
+    name: 'Zebra Striped',
+    borderColor: '#E3E5EA',
+    borderWidth: 0.6,
+    headerBackgroundColor: '#EEEFF1',
+    headerTextColor: '#1B1C1F',
+    bodyTextColor: '#31363F',
+    zebraStripeColor: '#F3F5FF',
+  },
+  {
+    id: 'corporate-blue',
+    name: 'Enterprise Accent',
+    borderColor: '#D2DAFA',
+    borderWidth: 0.75,
+    headerBackgroundColor: '#2C53F1',
+    headerTextColor: '#FFFFFF',
+    bodyTextColor: '#1B1C1F',
+    zebraStripeColor: '#F3F5FF',
+  },
+  {
+    id: 'minimal',
+    name: 'Minimal Clean',
+    borderColor: '#EEEFF1',
+    borderWidth: 0.5,
+    headerBackgroundColor: '#FFFFFF',
+    headerTextColor: '#1B1C1F',
+    bodyTextColor: '#4E5565',
+  },
+] as const;
+
 export interface IPdfPageSize {
   /** Page width in PostScript points (pt) */
   width: number;
@@ -89,6 +207,10 @@ export interface IPdfDocument {
   margins?: [number, number, number, number];
   pages: Record<string, IPdfPage>;
   pageOrder: string[];
+  metadata?: {
+    staticSchemaElements?: IPdfPageElement[];
+    [key: string]: unknown;
+  };
 }
 
 export enum PdfElementType {
@@ -168,6 +290,10 @@ export interface IPdfElementTransform {
   height: number;
   /** Clockwise rotation in degrees */
   angle?: number;
+  /** Mirror horizontally around element center */
+  flipX?: boolean;
+  /** Mirror vertically around element center */
+  flipY?: boolean;
 }
 
 export interface IPdfTextStyle {
@@ -176,6 +302,7 @@ export interface IPdfTextStyle {
   fontWeight?: 'normal' | 'bold';
   italic?: boolean;
   underline?: boolean;
+  strikethrough?: boolean;
   color?: string;
   backgroundColor?: string;
   borderColor?: string;
@@ -194,6 +321,12 @@ export interface IPdfRichTextSpan {
   color?: string;
   fontSize?: number;
   underline?: boolean;
+  strikethrough?: boolean;
+  code?: boolean;
+  backgroundColor?: string;
+  linkUrl?: string;
+  linkDest?: string;
+  linkPageIndex?: number;
 }
 
 export interface IPdfTableColumn {
@@ -204,6 +337,7 @@ export interface IPdfTableColumn {
   /** Relative column width weight (e.g. 1, 2, 3) */
   widthRatio: number;
   align?: 'left' | 'center' | 'right';
+  verticalAlign?: PdfTableCellVerticalAlign;
   format?: 'text' | 'number' | 'currency' | 'percent';
   decimals?: number;
   currencySymbol?: string;
@@ -283,14 +417,26 @@ export interface IPdfPageElementBase {
   linkUrl?: string;
   /** Optional 0-based internal target page destination (`/Annot /Subtype /Link`) */
   linkPageIndex?: number;
+  /** Optional element-level horizontal mirror flag */
+  flipX?: boolean;
+  /** Optional element-level vertical mirror flag */
+  flipY?: boolean;
+  /** Optional color space emission mode (`'rgb'` default or print `'cmyk'`) */
+  colorType?: PdfColorSpaceType;
   metadata?: Record<string, unknown>;
 }
 
 export type IPdfElementBase = IPdfPageElementBase;
 
+export type PdfTextFormatMode = 'plain' | 'inline-markdown';
+
 export interface IPdfTextElement extends IPdfPageElementBase {
   type: PdfElementType.TEXT;
   content: string;
+  /** Text formatting mode: `'plain'` (default) or `'inline-markdown'` (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, `[label](url|#dest)`) */
+  textFormat?: PdfTextFormatMode;
+  /** Optional 9-way text anchor alignment */
+  anchor?: PdfTextAnchor;
   /** Overflow layout behavior: `'clip'`, `'shrink'` (dynamic font size), or `'expand'` (dynamic height) */
   overflow?: PdfTextOverflowMode;
   /** Automatically shrink font size when text exceeds box dimensions (`pdfme` `dynamicFontSize` parity) */
@@ -314,6 +460,8 @@ export interface IPdfImageElement extends IPdfPageElementBase {
   src?: string;
   resourceId?: string;
   fit?: 'contain' | 'cover' | 'fill';
+  /** 9-way object alignment within frame (`'center' | 'top' | 'bottom' | 'left' | 'right' | 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'`) */
+  objectPosition?: string;
   /** Non-destructive display area crop inset ratios (`0..0.9` from each edge) */
   crop?: IPdfImageCrop;
   borderColor?: string;
@@ -333,6 +481,8 @@ export interface IPdfTableElement extends IPdfPageElementBase {
   stripedColor?: string;
   /** Alternating even/odd body row background fill color */
   zebraStripeColor?: string;
+  /** Prevents a table header from rendering alone at the bottom of a page without at least one body row */
+  avoidOrphanHeader?: boolean;
   /** Appends a per-page subtotal row at the bottom of each page aggregating only that page's rows */
   showPageSubtotal?: boolean;
   /** Label for the per-page subtotal row (default `'本页小计'`) */
@@ -497,6 +647,8 @@ export function resolvePolygonNormalizedPoints(
 export interface IPdfListElement extends IPdfPageElementBase {
   type: PdfElementType.LIST;
   listType: 'bullet' | 'ordered' | 'check';
+  presetId?: PdfListPresetId;
+  overflow?: 'clip' | 'expand';
   items: string[];
   style?: IPdfTextStyle;
 }
@@ -523,7 +675,15 @@ export interface IPdfInkElement extends IPdfPageElementBase {
   strokeWidth: number;
 }
 
-export type PdfAnnotationType = 'highlight' | 'underline' | 'strikeout' | 'squiggly' | 'stickyNote';
+export const PdfAnnotationType = {
+  HIGHLIGHT: 'highlight',
+  UNDERLINE: 'underline',
+  STRIKEOUT: 'strikeout',
+  SQUIGGLY: 'squiggly',
+  STICKY_NOTE: 'stickyNote',
+} as const;
+
+export type PdfAnnotationType = (typeof PdfAnnotationType)[keyof typeof PdfAnnotationType];
 
 export type PdfAnnotationStatus = 'open' | 'accepted' | 'rejected' | 'resolved';
 
@@ -727,6 +887,10 @@ export interface IPdfUnitMetadata {
   watermarkConfig?: IPdfWatermarkConfig;
   /** Structured page header & footer configuration */
   headerFooterConfig?: IPdfHeaderFooterConfig;
+  /** Static overlay elements (`pdfme` `BlankPdf.staticSchema` parity) stamped on every physical output page */
+  staticSchemaElements?: IPdfPageElement[];
+  /** Default document color space emission mode (`'rgb'` default or `'cmyk'`) */
+  colorType?: PdfColorSpaceType;
   /** Strip imported base PDF background on export/print (needle-printer physical pre-printed form mode) */
   excludeBasePdfOnExport?: boolean;
   /** Starting page number offset for `{{page}} / {{totalPages}}` tokens */

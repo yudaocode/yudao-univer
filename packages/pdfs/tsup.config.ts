@@ -5,14 +5,22 @@ const BASE_EXTERNALS = [
   '@univerjs/core/facade',
   'rxjs',
   'pdf-lib',
+  'pdfjs-dist',
   'qrcode',
   'jsbarcode',
 ];
 const FACADE_EXTERNALS = [...BASE_EXTERNALS, '@yudao/univer-pdfs'];
 
+const MAIN_ENTRIES = {
+  index: 'src/index.ts',
+  'jsx/index': 'src/jsx/index.ts',
+  'jsx/jsx-runtime': 'src/jsx/jsx-runtime.ts',
+  'jsx/jsx-dev-runtime': 'src/jsx/jsx-dev-runtime.ts',
+};
+
 export default defineConfig([
   {
-    entry: { index: 'src/index.ts' },
+    entry: MAIN_ENTRIES,
     format: ['esm'],
     outDir: 'lib/es',
     dts: false,
@@ -32,7 +40,7 @@ export default defineConfig([
     outExtension: () => ({ js: '.js' }),
   },
   {
-    entry: { index: 'src/index.ts' },
+    entry: MAIN_ENTRIES,
     format: ['cjs'],
     outDir: 'lib/cjs',
     dts: false,
@@ -52,7 +60,7 @@ export default defineConfig([
     outExtension: () => ({ js: '.js' }),
   },
   {
-    entry: { index: 'src/index.ts' },
+    entry: MAIN_ENTRIES,
     outDir: 'lib/types',
     dts: { only: true },
     clean: true,

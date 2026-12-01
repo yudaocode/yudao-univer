@@ -86,6 +86,7 @@ export interface IPdfmeBlankPdf {
   width: number;
   height: number;
   padding: [number, number, number, number];
+  staticSchema?: IPdfmeSchemaItem[];
 }
 
 export interface IPdfmeTemplate {
@@ -93,16 +94,326 @@ export interface IPdfmeTemplate {
   schemas: IPdfmeSchemaItem[][];
 }
 
+function convertElementToPdfmeItem(
+  el: IPdfPageElement,
+  sampleData: Record<string, unknown>
+): IPdfmeSchemaItem | null {
+  if (!el || el.hidden) return null;
+  if (el.type === PdfElementType.INK) return null;
+
+  const base: IPdfmeSchemaItem = {
+    name: el.bindingField || el.name || el.id,
+    type: el.type === PdfElementType.BARCODE ? 'code128' : el.type,
+    position: {
+      x: ptToMm(el.transform.left),
+      y: ptToMm(el.transform.top),
+    },
+    width: ptToMm(el.transform.width),
+    height: ptToMm(el.transform.height),
+    rotate: el.transform.angle ?? 0,
+    opacity: el.opacity ?? 1,
+    ...(el.transform.flipX || el.flipX ? { flipX: true } : {}),
+    ...(el.transform.flipY || el.flipY ? { flipY: true } : {}),
+    ...(el.colorType ? { colorType: el.colorType } : {}),
+  };
+
+  if (el.type === PdfElementType.TEXT) {
+    const srcType = el.metadata?.pdfmeSourceType;
+    if (srcType === 'dateTime' || srcType === 'date' || srcType === 'time') {
+      base.type = srcType;
+      base.content = el.content;
+      base.format =
+        typeof el.metadata?.dateFormat === 'string'
+          ? el.metadata.dateFormat
+          : srcType === 'date'
+            ? 'yyyy/MM/dd'
+            : srcType === 'time'
+              ? 'HH:mm'
+              : 'yyyy/MM/dd HH:mm';
+      if (typeof el.metadata?.locale === 'string') {
+        base.locale = el.metadata.locale;
+      }
+    } else if (
+      srcType === 'multiVariableText' ||
+      (el.richSpans && el.richSpans.length > 0) ||
+      (el.variables && el.variables.length > 0) ||
+      (el.requiredVariables && el.requiredVariables.length > 0)
+    ) {
+      base.type = 'multiVariableText';
+      const joinedText = el.richSpans?.length ? el.richSpans.map((s) => s.text).join('') : el.content;
+      const vars = el.variables?.length
+        ? [...el.variables]
+        : el.requiredVariables?.length
+          ? [...el.requiredVariables]
+          : extractVariablesFromTemplateText(joinedText);
+      base.text = joinedText;
+      base.variables = vars;
+      base.content =
+        typeof el.metadata?.multiVariableContentJson === 'string'
+          ? el.metadata.multiVariableContentJson
+          : JSON.stringify(
+              Object.fromEntries(
+                vars.map((v) => [
+                  v,
+                  sampleData[v] !== undefined && sampleData[v] !== null ? String(sampleData[v]) : '',
+                ])
+              )
+            );
+      if (el.richSpans?.length) {
+        base.richSpans = el.richSpans;
+      }
+    } else {
+      base.type = 'text';
+      base.content = el.content;
+    }
+    base.fontSize = el.style?.fontSize ?? 12;
+    base.fontColor = el.style?.color ?? '#1f2329';
+    base.backgroundColor = el.style?.backgroundColor ?? '';
+    base.alignment = el.style?.textAlign ?? 'left';
+    base.verticalAlignment = el.style?.verticalAlign ?? 'middle';
+    base.lineHeight = el.style?.lineHeight ?? 1.4;
+    if (el.textFormat) {
+      base.textFormat = el.textFormat;
+    }
+    if (el.overflow) {
+      base.overflow = el.overflow;
+    }
+    if (el.columns && el.columns > 1) {
+      base.columns = el.columns;
+      base.columnGapPt = el.columnGapPt ?? 12;
+    }
+    if (el.autoFitFontSize || el.overflow === 'shrink') {
+      base.dynamicFontSize = {
+        min: el.minFontSize ?? 6,
+        max: el.style?.fontSize ?? 12,
+        fit: 'vertical',
+      };
+    }
+  } else if (el.type === PdfElementType.DATE_TIME) {
+    base.type = el.dateKind;
+    base.content = el.value ?? '';
+    base.format = el.format || getDefaultDateTimeFormat(el.dateKind);
+    if (el.locale) {
+      base.locale = el.locale;
+    }
+    if (el.characterSpacing !== undefined) {
+      base.characterSpacing = el.characterSpacing;
+    }
+    base.fontSize = el.fontSize ?? el.style?.fontSize ?? 11;
+    base.fontColor = el.color ?? el.style?.color ?? '#1B1C1F';
+    base.backgroundColor = el.backgroundColor ?? el.style?.backgroundColor ?? '';
+    base.alignment = el.align ?? el.style?.textAlign ?? 'left';
+    base.verticalAlignment = el.style?.verticalAlign ?? 'middle';
+    base.lineHeight = el.style?.lineHeight ?? 1.4;
+  } else if (el.type === PdfElementType.CIRCLE_MARK) {
+    const checked = isCircleMarkChecked(el);
+    base.type = 'circleMark';
+    base.content = checked ? 'true' : 'false';
+    base.checked = checked;
+    base.strokeColor = el.strokeColor ?? '#1B1C1F';
+    base.color = el.strokeColor ?? '#1B1C1F';
+    base.strokeWidthMm = el.strokeWidthMm ?? 0.6;
+    base.borderWidth = el.strokeWidthMm ?? 0.6;
+  } else if (el.type === PdfElementType.SVG) {
+    base.type = 'svg';
+    base.content = el.svgContent;
+  } else if (el.type === PdfElementType.CHECKBOX) {
+    base.type = 'checkbox';
+    base.content = String(Boolean(el.checked));
+    base.label = el.label;
+  } else if (el.type === PdfElementType.RADIO_GROUP) {
+    base.type = 'radioGroup';
+    base.content = el.value;
+    base.options = el.options;
+  } else if (el.type === PdfElementType.SELECT) {
+    base.type = 'select';
+    base.content = el.value;
+    base.options = el.options;
+  } else if (el.type === PdfElementType.SIGNATURE) {
+    base.type = 'signature';
+    base.content = el.signatureDataUri ?? '';
+    if (el.label !== undefined) base.label = el.label;
+    if (el.signerName !== undefined) base.signerName = el.signerName;
+    if (el.signedAt !== undefined) base.signedAt = el.signedAt;
+    if (el.reason !== undefined) base.reason = el.reason;
+    base.fontSize = el.style?.fontSize ?? 10;
+  } else if (el.type === PdfElementType.LIST) {
+    base.type = 'text';
+    base.content = el.items
+      .map((it, idx) => `${el.listType === 'ordered' ? `${idx + 1}.` : '•'} ${it}`)
+      .join('\n');
+    base.fontSize = el.style?.fontSize ?? 10;
+    base.fontColor = el.style?.color ?? '#334155';
+    base.alignment = 'left';
+  } else if (el.type === PdfElementType.STAMP) {
+    base.type = 'text';
+    base.content = `[${el.primaryText}]`;
+    base.fontSize = 10;
+    base.fontColor = el.color ?? '#dc2626';
+    base.alignment = 'center';
+  } else if (el.type === PdfElementType.IMAGE) {
+    base.content = el.src ?? '';
+    if (el.fit) base.fit = el.fit;
+    if (el.objectPosition) base.objectPosition = el.objectPosition;
+  } else if (el.type === PdfElementType.QRCODE) {
+    base.type = 'qrcode';
+    base.content = el.content;
+    base.backgroundColor = el.backgroundColor ?? '#ffffff';
+    base.fontColor = el.foregroundColor ?? '#111827';
+  } else if (el.type === PdfElementType.BARCODE) {
+    const rawFmt = (el.barcodeFormat ?? 'CODE128').toLowerCase().replace(/[\s_-]+/g, '');
+    const pdfmeBarcodeTypeMap: Record<string, string> = {
+      code128: 'code128',
+      code39: 'code39',
+      ean13: 'ean13',
+      ean8: 'ean8',
+      upc: 'upca',
+      upca: 'upca',
+      upce: 'upce',
+      itf14: 'itf14',
+      itf: 'itf14',
+      nw7: 'nw7',
+      codabar: 'nw7',
+      japanpost: 'japanpost',
+      gs1128: 'gs1code128',
+      gs1code128: 'gs1code128',
+      datamatrix: 'datamatrix',
+      gs1datamatrix: 'gs1datamatrix',
+      pdf417: 'pdf417',
+      qrcode: 'qrcode',
+    };
+    base.type = pdfmeBarcodeTypeMap[rawFmt] ?? rawFmt;
+    base.content = el.content;
+    if (el.foregroundColor) {
+      base.barColor = el.foregroundColor;
+      base.fontColor = el.foregroundColor;
+    }
+    if (el.backgroundColor) {
+      base.backgroundColor = el.backgroundColor;
+    }
+    if (el.displayValue !== undefined) {
+      base.includetext = el.displayValue;
+    }
+  } else if (el.type === PdfElementType.TABLE) {
+    base.type = 'table';
+    const totalRatio = el.columns.reduce((sum, c) => sum + (c.widthRatio || 1), 0) || 1;
+    base.showHead = true;
+    base.head = el.columns.map((c) => c.header);
+    base.headWidthPercentages = el.columns.map((c) => Math.round(((c.widthRatio || 1) / totalRatio) * 10000) / 100);
+    base.content = JSON.stringify(el.rows ?? []);
+    base.tableStyles = {
+      borderWidth: 0.3,
+      borderColor: el.borderColor ?? '#cbd5e1',
+    };
+    base.headStyles = {
+      fontSize: el.headerStyle?.fontSize ?? 10,
+      characterSpacing: 0,
+      alignment: 'left',
+      verticalAlignment: 'middle',
+      lineHeight: 1,
+      fontColor: el.headerStyle?.color ?? '#1f2329',
+      borderColor: el.borderColor ?? '#cbd5e1',
+      backgroundColor: el.headerStyle?.backgroundColor ?? '#f1f5f9',
+      borderWidth: { top: 0.3, right: 0.3, bottom: 0.3, left: 0.3 },
+      padding: { top: 2, right: 3, bottom: 2, left: 3 },
+    };
+    base.bodyStyles = {
+      fontSize: el.bodyStyle?.fontSize ?? 9.5,
+      characterSpacing: 0,
+      alignment: 'left',
+      verticalAlignment: 'middle',
+      lineHeight: 1,
+      fontColor: el.bodyStyle?.color ?? '#334155',
+      borderColor: el.borderColor ?? '#cbd5e1',
+      backgroundColor: '#ffffff',
+      alternateBackgroundColor: el.zebraStripeColor ?? el.stripedColor ?? '#f8fafc',
+      borderWidth: { top: 0.3, right: 0.3, bottom: 0.3, left: 0.3 },
+      padding: { top: 2, right: 3, bottom: 2, left: 3 },
+    };
+    if (el.avoidOrphanHeader !== undefined) base.avoidOrphanHeader = el.avoidOrphanHeader;
+    if (el.showPageSubtotal !== undefined) base.showPageSubtotal = el.showPageSubtotal;
+    if (el.pageSubtotalLabel) base.pageSubtotalLabel = el.pageSubtotalLabel;
+    if (el.showGrandTotal !== undefined) base.showGrandTotal = el.showGrandTotal;
+    if (el.grandTotalLabel) base.grandTotalLabel = el.grandTotalLabel;
+    base.columnDefs = el.columns;
+  } else if (el.type === PdfElementType.ELLIPSE) {
+    base.type = 'ellipse';
+    base.color = el.fillColor ?? '#eff6ff';
+    base.borderColor = el.strokeColor ?? '#2563eb';
+    base.borderWidth = ptToMm(el.strokeWidth ?? 1.5);
+    if (el.dashArray?.length) base.dashArray = el.dashArray;
+  } else if (el.type === PdfElementType.POLYGON) {
+    const pts = resolvePolygonNormalizedPoints(el.points, el.sides, el.innerRadiusRatio);
+    base.type = 'polygon';
+    base.points = pts;
+    if (el.sides !== undefined) base.sides = el.sides;
+    if (el.innerRadiusRatio !== undefined) base.innerRadiusRatio = el.innerRadiusRatio;
+    base.color = el.fillColor ?? '#eff6ff';
+    base.borderColor = el.strokeColor ?? '#2563eb';
+    base.borderWidth = ptToMm(el.strokeWidth ?? 1.5);
+    if (el.dashArray?.length) base.dashArray = el.dashArray;
+    base.content = buildPolygonSvg(pts, el.fillColor, el.strokeColor, el.strokeWidth);
+  } else if (el.type === PdfElementType.LINE) {
+    base.type = 'line';
+    base.color = el.strokeColor ?? '#2563eb';
+    base.borderColor = el.strokeColor ?? '#2563eb';
+    base.borderWidth = ptToMm(el.strokeWidth ?? 1.5);
+    if (el.startArrow) base.startArrow = true;
+    if (el.endArrow) base.endArrow = true;
+    if (el.dashArray?.length) base.dashArray = el.dashArray;
+  } else if (el.type === PdfElementType.SHAPE) {
+    base.type =
+      el.shapeType === 'line'
+        ? 'line'
+        : el.shapeType === 'ellipse'
+          ? 'ellipse'
+          : 'rectangle';
+    base.color = el.shapeType === 'highlight' ? (el.fillColor ?? '#fde047') : (el.fillColor ?? '#eff6ff');
+    base.borderColor = el.strokeColor ?? '#3b82f6';
+    base.borderWidth = el.shapeType === 'highlight' ? 0 : ptToMm(el.strokeWidth ?? 1);
+    if (el.startArrow) base.startArrow = true;
+    if (el.endArrow) base.endArrow = true;
+    if (el.dashArray?.length) base.dashArray = el.dashArray;
+  } else if (el.type === PdfElementType.ANNOTATION) {
+    base.type = el.annotationType === 'underline' || el.annotationType === 'strikeout' ? 'line' : 'rectangle';
+    base.color = el.color ?? '#facc15';
+    base.borderColor = el.color ?? '#facc15';
+    base.borderWidth = el.annotationType === 'highlight' ? 0 : ptToMm(1.2);
+  } else if (el.type === PdfElementType.REDACTION) {
+    base.type = 'rectangle';
+    base.color = el.fillColor ?? '#000000';
+    base.borderColor = el.fillColor ?? '#000000';
+    base.borderWidth = 0;
+  }
+
+  return base;
+}
+
 /**
  * Optional adapter: converts Univer `IPdfUnitData` (pt, id-dictionary) -> `pdfme` Template (mm, 2D array).
  */
 export function toPdfmeTemplate(unitData: IPdfUnitData): IPdfmeTemplate {
+  const sampleData = unitData.metadata?.sampleData ?? {};
+  const margins = unitData.document.margins;
+  const paddingMm: [number, number, number, number] = margins
+    ? [ptToMm(margins[0] || 0), ptToMm(margins[1] || 0), ptToMm(margins[2] || 0), ptToMm(margins[3] || 0)]
+    : [0, 0, 0, 0];
+
+  const staticElements =
+    unitData.document.metadata?.staticSchemaElements ?? unitData.metadata?.staticSchemaElements;
+  const staticSchema = Array.isArray(staticElements)
+    ? staticElements
+        .map((el) => convertElementToPdfmeItem(el, sampleData))
+        .filter((item): item is IPdfmeSchemaItem => item !== null)
+    : undefined;
+
   const basePdf: string | IPdfmeBlankPdf = unitData.sourceDocumentRef?.dataUri
     ? unitData.sourceDocumentRef.dataUri
     : {
         width: ptToMm(unitData.document.pageSize.width),
         height: ptToMm(unitData.document.pageSize.height),
-        padding: [0, 0, 0, 0],
+        padding: paddingMm,
+        ...(staticSchema && staticSchema.length > 0 ? { staticSchema } : {}),
       };
 
   const schemas: IPdfmeSchemaItem[][] = unitData.document.pageOrder.map((pageId) => {
@@ -111,289 +422,8 @@ export function toPdfmeTemplate(unitData: IPdfUnitData): IPdfmeTemplate {
     const items: IPdfmeSchemaItem[] = [];
 
     for (const id of order) {
-      const el = map[id];
-      if (!el || el.hidden) continue;
-
-      const base: IPdfmeSchemaItem = {
-        name: el.bindingField || el.name || el.id,
-        type: el.type === PdfElementType.BARCODE ? 'code128' : el.type,
-        position: {
-          x: ptToMm(el.transform.left),
-          y: ptToMm(el.transform.top),
-        },
-        width: ptToMm(el.transform.width),
-        height: ptToMm(el.transform.height),
-        rotate: el.transform.angle ?? 0,
-        opacity: el.opacity ?? 1,
-      };
-
-      if (el.type === PdfElementType.TEXT) {
-        const srcType = el.metadata?.pdfmeSourceType;
-        if (srcType === 'dateTime' || srcType === 'date' || srcType === 'time') {
-          base.type = srcType;
-          base.content = el.content;
-          base.format =
-            typeof el.metadata?.dateFormat === 'string'
-              ? el.metadata.dateFormat
-              : srcType === 'date'
-                ? 'yyyy/MM/dd'
-                : srcType === 'time'
-                  ? 'HH:mm'
-                  : 'yyyy/MM/dd HH:mm';
-          if (typeof el.metadata?.locale === 'string') {
-            base.locale = el.metadata.locale;
-          }
-        } else if (
-          srcType === 'multiVariableText' ||
-          (el.richSpans && el.richSpans.length > 0) ||
-          (el.variables && el.variables.length > 0) ||
-          (el.requiredVariables && el.requiredVariables.length > 0)
-        ) {
-          base.type = 'multiVariableText';
-          const joinedText = el.richSpans?.length ? el.richSpans.map((s) => s.text).join('') : el.content;
-          const vars = el.variables?.length
-            ? [...el.variables]
-            : el.requiredVariables?.length
-              ? [...el.requiredVariables]
-              : extractVariablesFromTemplateText(joinedText);
-          base.text = joinedText;
-          base.variables = vars;
-          const sampleData = unitData.metadata?.sampleData ?? {};
-          base.content =
-            typeof el.metadata?.multiVariableContentJson === 'string'
-              ? el.metadata.multiVariableContentJson
-              : JSON.stringify(
-                  Object.fromEntries(
-                    vars.map((v) => [v, sampleData[v] !== undefined && sampleData[v] !== null ? String(sampleData[v]) : ''])
-                  )
-                );
-          if (el.richSpans?.length) {
-            base.richSpans = el.richSpans;
-          }
-        } else {
-          base.type = 'text';
-          base.content = el.content;
-        }
-        base.fontSize = el.style?.fontSize ?? 12;
-        base.fontColor = el.style?.color ?? '#1f2329';
-        base.backgroundColor = el.style?.backgroundColor ?? '';
-        base.alignment = el.style?.textAlign ?? 'left';
-        base.verticalAlignment = el.style?.verticalAlign ?? 'middle';
-        base.lineHeight = el.style?.lineHeight ?? 1.4;
-        if (el.overflow) {
-          base.overflow = el.overflow;
-        }
-        if (el.columns && el.columns > 1) {
-          base.columns = el.columns;
-          base.columnGapPt = el.columnGapPt ?? 12;
-        }
-        if (el.autoFitFontSize || el.overflow === 'shrink') {
-          base.dynamicFontSize = {
-            min: el.minFontSize ?? 6,
-            max: el.style?.fontSize ?? 12,
-            fit: 'vertical',
-          };
-        }
-      } else if (el.type === PdfElementType.DATE_TIME) {
-        base.type = el.dateKind;
-        base.content = el.value ?? '';
-        base.format = el.format || getDefaultDateTimeFormat(el.dateKind);
-        if (el.locale) {
-          base.locale = el.locale;
-        }
-        if (el.characterSpacing !== undefined) {
-          base.characterSpacing = el.characterSpacing;
-        }
-        base.fontSize = el.fontSize ?? el.style?.fontSize ?? 11;
-        base.fontColor = el.color ?? el.style?.color ?? '#1B1C1F';
-        base.backgroundColor = el.backgroundColor ?? el.style?.backgroundColor ?? '';
-        base.alignment = el.align ?? el.style?.textAlign ?? 'left';
-        base.verticalAlignment = el.style?.verticalAlign ?? 'middle';
-        base.lineHeight = el.style?.lineHeight ?? 1.4;
-      } else if (el.type === PdfElementType.CIRCLE_MARK) {
-        const checked = isCircleMarkChecked(el);
-        base.type = 'circleMark';
-        base.content = checked ? 'true' : 'false';
-        base.checked = checked;
-        base.strokeColor = el.strokeColor ?? '#1B1C1F';
-        base.color = el.strokeColor ?? '#1B1C1F';
-        base.strokeWidthMm = el.strokeWidthMm ?? 0.6;
-        base.borderWidth = el.strokeWidthMm ?? 0.6;
-      } else if (el.type === PdfElementType.SVG) {
-        base.type = 'svg';
-        base.content = el.svgContent;
-      } else if (el.type === PdfElementType.CHECKBOX) {
-        base.type = 'checkbox';
-        base.content = String(Boolean(el.checked));
-        base.label = el.label;
-      } else if (el.type === PdfElementType.RADIO_GROUP) {
-        base.type = 'radioGroup';
-        base.content = el.value;
-        base.options = el.options;
-      } else if (el.type === PdfElementType.SELECT) {
-        base.type = 'select';
-        base.content = el.value;
-        base.options = el.options;
-      } else if (el.type === PdfElementType.SIGNATURE) {
-        base.type = 'signature';
-        base.content = el.signatureDataUri ?? '';
-        if (el.label !== undefined) base.label = el.label;
-        if (el.signerName !== undefined) base.signerName = el.signerName;
-        if (el.signedAt !== undefined) base.signedAt = el.signedAt;
-        if (el.reason !== undefined) base.reason = el.reason;
-        base.fontSize = el.style?.fontSize ?? 10;
-      } else if (el.type === PdfElementType.LIST) {
-        // Graceful fallback for pdfme (which lacks a native list plugin)
-        base.type = 'text';
-        base.content = el.items
-          .map((it, idx) => `${el.listType === 'ordered' ? `${idx + 1}.` : '•'} ${it}`)
-          .join('\n');
-        base.fontSize = el.style?.fontSize ?? 10;
-        base.fontColor = el.style?.color ?? '#334155';
-        base.alignment = 'left';
-      } else if (el.type === PdfElementType.STAMP) {
-        // Graceful fallback for pdfme (which lacks a native official stamp plugin)
-        base.type = 'text';
-        base.content = `[${el.primaryText}]`;
-        base.fontSize = 10;
-        base.fontColor = el.color ?? '#dc2626';
-        base.alignment = 'center';
-      } else if (el.type === PdfElementType.INK) {
-        // Skip vector ink strokes when converting to pdfme (unsupported in pdfme core schemas)
-        continue;
-      } else if (el.type === PdfElementType.IMAGE) {
-        base.content = el.src ?? '';
-      } else if (el.type === PdfElementType.QRCODE) {
-        base.type = 'qrcode';
-        base.content = el.content;
-        base.backgroundColor = el.backgroundColor ?? '#ffffff';
-        base.fontColor = el.foregroundColor ?? '#111827';
-      } else if (el.type === PdfElementType.BARCODE) {
-        const rawFmt = (el.barcodeFormat ?? 'CODE128').toLowerCase().replace(/[\s_-]+/g, '');
-        const pdfmeBarcodeTypeMap: Record<string, string> = {
-          code128: 'code128',
-          code39: 'code39',
-          ean13: 'ean13',
-          ean8: 'ean8',
-          upc: 'upca',
-          upca: 'upca',
-          upce: 'upce',
-          itf14: 'itf14',
-          itf: 'itf14',
-          nw7: 'nw7',
-          codabar: 'nw7',
-          japanpost: 'japanpost',
-          gs1128: 'gs1code128',
-          gs1code128: 'gs1code128',
-          datamatrix: 'datamatrix',
-          gs1datamatrix: 'gs1datamatrix',
-          pdf417: 'pdf417',
-          qrcode: 'qrcode',
-        };
-        base.type = pdfmeBarcodeTypeMap[rawFmt] ?? rawFmt;
-        base.content = el.content;
-        if (el.foregroundColor) {
-          base.barColor = el.foregroundColor;
-          base.fontColor = el.foregroundColor;
-        }
-        if (el.backgroundColor) {
-          base.backgroundColor = el.backgroundColor;
-        }
-        if (el.displayValue !== undefined) {
-          base.includetext = el.displayValue;
-        }
-      } else if (el.type === PdfElementType.TABLE) {
-        base.type = 'table';
-        const totalRatio = el.columns.reduce((sum, c) => sum + (c.widthRatio || 1), 0) || 1;
-        base.showHead = true;
-        base.head = el.columns.map((c) => c.header);
-        base.headWidthPercentages = el.columns.map((c) => Math.round(((c.widthRatio || 1) / totalRatio) * 10000) / 100);
-        base.content = JSON.stringify(el.rows ?? []);
-        base.tableStyles = {
-          borderWidth: 0.3,
-          borderColor: el.borderColor ?? '#cbd5e1',
-        };
-        base.headStyles = {
-          fontSize: el.headerStyle?.fontSize ?? 10,
-          characterSpacing: 0,
-          alignment: 'left',
-          verticalAlignment: 'middle',
-          lineHeight: 1,
-          fontColor: el.headerStyle?.color ?? '#1f2329',
-          borderColor: el.borderColor ?? '#cbd5e1',
-          backgroundColor: el.headerStyle?.backgroundColor ?? '#f1f5f9',
-          borderWidth: { top: 0.3, right: 0.3, bottom: 0.3, left: 0.3 },
-          padding: { top: 2, right: 3, bottom: 2, left: 3 },
-        };
-        base.bodyStyles = {
-          fontSize: el.bodyStyle?.fontSize ?? 9.5,
-          characterSpacing: 0,
-          alignment: 'left',
-          verticalAlignment: 'middle',
-          lineHeight: 1,
-          fontColor: el.bodyStyle?.color ?? '#334155',
-          borderColor: el.borderColor ?? '#cbd5e1',
-          backgroundColor: '#ffffff',
-          alternateBackgroundColor: el.zebraStripeColor ?? el.stripedColor ?? '#f8fafc',
-          borderWidth: { top: 0.3, right: 0.3, bottom: 0.3, left: 0.3 },
-          padding: { top: 2, right: 3, bottom: 2, left: 3 },
-        };
-        if (el.showPageSubtotal !== undefined) base.showPageSubtotal = el.showPageSubtotal;
-        if (el.pageSubtotalLabel) base.pageSubtotalLabel = el.pageSubtotalLabel;
-        if (el.showGrandTotal !== undefined) base.showGrandTotal = el.showGrandTotal;
-        if (el.grandTotalLabel) base.grandTotalLabel = el.grandTotalLabel;
-        base.columnDefs = el.columns;
-      } else if (el.type === PdfElementType.ELLIPSE) {
-        base.type = 'ellipse';
-        base.color = el.fillColor ?? '#eff6ff';
-        base.borderColor = el.strokeColor ?? '#2563eb';
-        base.borderWidth = ptToMm(el.strokeWidth ?? 1.5);
-        if (el.dashArray?.length) base.dashArray = el.dashArray;
-      } else if (el.type === PdfElementType.POLYGON) {
-        const pts = resolvePolygonNormalizedPoints(el.points, el.sides, el.innerRadiusRatio);
-        base.type = 'polygon';
-        base.points = pts;
-        if (el.sides !== undefined) base.sides = el.sides;
-        if (el.innerRadiusRatio !== undefined) base.innerRadiusRatio = el.innerRadiusRatio;
-        base.color = el.fillColor ?? '#eff6ff';
-        base.borderColor = el.strokeColor ?? '#2563eb';
-        base.borderWidth = ptToMm(el.strokeWidth ?? 1.5);
-        if (el.dashArray?.length) base.dashArray = el.dashArray;
-        base.content = buildPolygonSvg(pts, el.fillColor, el.strokeColor, el.strokeWidth);
-      } else if (el.type === PdfElementType.LINE) {
-        base.type = 'line';
-        base.color = el.strokeColor ?? '#2563eb';
-        base.borderColor = el.strokeColor ?? '#2563eb';
-        base.borderWidth = ptToMm(el.strokeWidth ?? 1.5);
-        if (el.startArrow) base.startArrow = true;
-        if (el.endArrow) base.endArrow = true;
-        if (el.dashArray?.length) base.dashArray = el.dashArray;
-      } else if (el.type === PdfElementType.SHAPE) {
-        base.type =
-          el.shapeType === 'line'
-            ? 'line'
-            : el.shapeType === 'ellipse'
-              ? 'ellipse'
-              : 'rectangle';
-        base.color = el.shapeType === 'highlight' ? (el.fillColor ?? '#fde047') : (el.fillColor ?? '#eff6ff');
-        base.borderColor = el.strokeColor ?? '#3b82f6';
-        base.borderWidth = el.shapeType === 'highlight' ? 0 : ptToMm(el.strokeWidth ?? 1);
-        if (el.startArrow) base.startArrow = true;
-        if (el.endArrow) base.endArrow = true;
-        if (el.dashArray?.length) base.dashArray = el.dashArray;
-      } else if (el.type === PdfElementType.ANNOTATION) {
-        base.type = el.annotationType === 'underline' || el.annotationType === 'strikeout' ? 'line' : 'rectangle';
-        base.color = el.color ?? '#facc15';
-        base.borderColor = el.color ?? '#facc15';
-        base.borderWidth = el.annotationType === 'highlight' ? 0 : ptToMm(1.2);
-      } else if (el.type === PdfElementType.REDACTION) {
-        base.type = 'rectangle';
-        base.color = el.fillColor ?? '#000000';
-        base.borderColor = el.fillColor ?? '#000000';
-        base.borderWidth = 0;
-      }
-
-      items.push(base);
+      const converted = convertElementToPdfmeItem(map[id], sampleData);
+      if (converted) items.push(converted);
     }
 
     return items;
@@ -402,67 +432,39 @@ export function toPdfmeTemplate(unitData: IPdfUnitData): IPdfmeTemplate {
   return { basePdf, schemas };
 }
 
-/**
- * Optional adapter: imports a `pdfme` Template (mm, 2D array) into Univer `IPdfUnitData` (pt, id-dictionary).
- */
-export function fromPdfmeTemplate(
-  template: IPdfmeTemplate,
-  options?: { id?: string; name?: string }
-): IPdfUnitData {
-  const isStringPdf = typeof template.basePdf === 'string';
-  const pageSize =
-    typeof template.basePdf === 'string'
-      ? { width: 595.28, height: 841.89, preset: 'A4' as const }
-      : {
-          width: mmToPt(template.basePdf.width),
-          height: mmToPt(template.basePdf.height),
-          preset: 'CUSTOM' as const,
-        };
+function convertPdfmeItemToElement(
+  item: IPdfmeSchemaItem,
+  importedSampleData: Record<string, unknown>
+): IPdfPageElement {
+  const id = `el-${generateRandomId(6)}`;
+  const transform = {
+    left: mmToPt(item.position?.x ?? 0),
+    top: mmToPt(item.position?.y ?? 0),
+    width: mmToPt(item.width ?? 40),
+    height: mmToPt(item.height ?? 10),
+    angle: item.rotate ?? 0,
+    ...(item.flipX ? { flipX: true } : {}),
+    ...(item.flipY ? { flipY: true } : {}),
+  };
 
-  const pageCount = Math.max(1, template.schemas?.length || 1);
-  const pages: Record<string, IPdfPage> = {};
-  const pageOrder: string[] = [];
-  const elementsByPage: Record<string, Record<string, IPdfPageElement>> = {};
-  const elementOrderByPage: Record<string, string[]> = {};
-  const importedSampleData: Record<string, unknown> = {};
+  let element: IPdfPageElement;
+  const t = (item.type || 'text').toLowerCase();
 
-  for (let i = 0; i < pageCount; i++) {
-    const pageId = `page-${generateRandomId(6)}`;
-    pageOrder.push(pageId);
-    pages[pageId] = {
-      id: pageId,
-      title: `Page ${i + 1}`,
-      sourcePageNumber: isStringPdf ? i + 1 : undefined,
-      backgroundColor: '#ffffff',
+  if (t === 'image') {
+    const rawFit = item.fit;
+    const fit: 'contain' | 'cover' | 'fill' =
+      rawFit === 'cover' || rawFit === 'fill' ? rawFit : 'contain';
+    element = {
+      id,
+      type: PdfElementType.IMAGE,
+      name: item.name,
+      bindingField: item.name,
+      src: item.content ?? '',
+      fit,
+      ...(typeof item.objectPosition === 'string' ? { objectPosition: item.objectPosition } : {}),
+      transform,
     };
-    elementsByPage[pageId] = {};
-    elementOrderByPage[pageId] = [];
-
-    const rawItems = template.schemas[i] ?? [];
-    for (const item of rawItems) {
-      const id = `el-${generateRandomId(6)}`;
-      const transform = {
-        left: mmToPt(item.position?.x ?? 0),
-        top: mmToPt(item.position?.y ?? 0),
-        width: mmToPt(item.width ?? 40),
-        height: mmToPt(item.height ?? 10),
-        angle: item.rotate ?? 0,
-      };
-
-      let element: IPdfPageElement;
-      const t = (item.type || 'text').toLowerCase();
-
-      if (t === 'image') {
-        element = {
-          id,
-          type: PdfElementType.IMAGE,
-          name: item.name,
-          bindingField: item.name,
-          src: item.content ?? '',
-          fit: 'contain',
-          transform,
-        };
-      } else if (t === 'qrcode') {
+  } else if (t === 'qrcode') {
         element = {
           id,
           type: PdfElementType.QRCODE,
@@ -703,6 +705,7 @@ export function fromPdfmeTemplate(
                 zebraStripeColor: bodyStyles.alternateBackgroundColor,
               }
             : {}),
+          ...(typeof item.avoidOrphanHeader === 'boolean' ? { avoidOrphanHeader: item.avoidOrphanHeader } : {}),
           ...(typeof item.showPageSubtotal === 'boolean' ? { showPageSubtotal: item.showPageSubtotal } : {}),
           ...(typeof item.pageSubtotalLabel === 'string' ? { pageSubtotalLabel: item.pageSubtotalLabel } : {}),
           ...(typeof item.showGrandTotal === 'boolean' ? { showGrandTotal: item.showGrandTotal } : {}),
@@ -833,6 +836,9 @@ export function fromPdfmeTemplate(
             : dynFs
               ? 'shrink'
               : undefined;
+        const rawTextFormat = item.textFormat;
+        const textFormat: 'plain' | 'inline-markdown' | undefined =
+          rawTextFormat === 'inline-markdown' || rawTextFormat === 'plain' ? rawTextFormat : undefined;
         element = {
           id,
           type: PdfElementType.TEXT,
@@ -840,6 +846,7 @@ export function fromPdfmeTemplate(
           fieldKey: item.name,
           bindingField: item.name,
           content: item.content ?? item.name ?? '',
+          ...(textFormat ? { textFormat } : {}),
           ...(overflow ? { overflow } : {}),
           ...(typeof item.columns === 'number' ? { columns: item.columns } : {}),
           ...(typeof item.columnGapPt === 'number' ? { columnGapPt: item.columnGapPt } : {}),
@@ -858,9 +865,80 @@ export function fromPdfmeTemplate(
         };
       }
 
-      elementsByPage[pageId][id] = element;
-      elementOrderByPage[pageId].push(id);
+  if (item.colorType === 'cmyk' || item.colorType === 'rgb') {
+    element.colorType = item.colorType;
+  }
+  if (item.flipX) element.flipX = true;
+  if (item.flipY) element.flipY = true;
+  return element;
+}
+
+/**
+ * Optional adapter: imports a `pdfme` Template (mm, 2D array) into Univer `IPdfUnitData` (pt, id-dictionary).
+ */
+export function fromPdfmeTemplate(
+  template: IPdfmeTemplate,
+  options?: { id?: string; name?: string }
+): IPdfUnitData {
+  const isStringPdf = typeof template.basePdf === 'string';
+  const blankPdf = !isStringPdf ? (template.basePdf as IPdfmeBlankPdf) : undefined;
+  const pageSize =
+    typeof template.basePdf === 'string'
+      ? { width: 595.28, height: 841.89, preset: 'A4' as const }
+      : {
+          width: mmToPt(template.basePdf.width),
+          height: mmToPt(template.basePdf.height),
+          preset: 'CUSTOM' as const,
+        };
+
+  const margins: [number, number, number, number] | undefined =
+    blankPdf && Array.isArray(blankPdf.padding) && blankPdf.padding.length === 4
+      ? [
+          mmToPt(Number(blankPdf.padding[0]) || 0),
+          mmToPt(Number(blankPdf.padding[1]) || 0),
+          mmToPt(Number(blankPdf.padding[2]) || 0),
+          mmToPt(Number(blankPdf.padding[3]) || 0),
+        ]
+      : undefined;
+
+  const pageCount = Math.max(1, template.schemas?.length || 1);
+  const pages: Record<string, IPdfPage> = {};
+  const pageOrder: string[] = [];
+  const elementsByPage: Record<string, Record<string, IPdfPageElement>> = {};
+  const elementOrderByPage: Record<string, string[]> = {};
+  const importedSampleData: Record<string, unknown> = {};
+
+  for (let i = 0; i < pageCount; i++) {
+    const pageId = `page-${generateRandomId(6)}`;
+    pageOrder.push(pageId);
+    pages[pageId] = {
+      id: pageId,
+      title: `Page ${i + 1}`,
+      sourcePageNumber: isStringPdf ? i + 1 : undefined,
+      backgroundColor: '#ffffff',
+    };
+    elementsByPage[pageId] = {};
+    elementOrderByPage[pageId] = [];
+
+    const rawItems = template.schemas[i] ?? [];
+    for (const item of rawItems) {
+      const element = convertPdfmeItemToElement(item, importedSampleData);
+      elementsByPage[pageId][element.id] = element;
+      elementOrderByPage[pageId].push(element.id);
     }
+  }
+
+  const staticSchemaElements =
+    blankPdf && Array.isArray(blankPdf.staticSchema) && blankPdf.staticSchema.length > 0
+      ? blankPdf.staticSchema.map((item) => convertPdfmeItemToElement(item, importedSampleData))
+      : undefined;
+
+  const unitMeta: Record<string, unknown> = {};
+  if (Object.keys(importedSampleData).length > 0) {
+    unitMeta.sampleData = importedSampleData;
+  }
+  if (staticSchemaElements && staticSchemaElements.length > 0) {
+    unitMeta.staticSchemaElements = staticSchemaElements;
   }
 
   return createDefaultPdfUnitData({
@@ -876,6 +954,10 @@ export function fromPdfmeTemplate(
       : undefined,
     document: {
       pageSize,
+      ...(margins ? { margins } : {}),
+      ...(staticSchemaElements && staticSchemaElements.length > 0
+        ? { metadata: { staticSchemaElements } }
+        : {}),
       pages,
       pageOrder,
     },
@@ -883,9 +965,7 @@ export function fromPdfmeTemplate(
       elementsByPage,
       elementOrderByPage,
     },
-    ...(Object.keys(importedSampleData).length > 0
-      ? { metadata: { sampleData: importedSampleData } }
-      : {}),
+    ...(Object.keys(unitMeta).length > 0 ? { metadata: unitMeta } : {}),
   });
 }
 
