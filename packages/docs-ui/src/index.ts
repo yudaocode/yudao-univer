@@ -1,4 +1,6 @@
 export { DocsExtUIController, type IUniverDocsExtUIConfig } from './controllers/docs-ui.controller';
+export { default as enUS } from './locale/en-US';
+export { default as zhCN, type IDocsUILocale } from './locale/zh-CN';
 export {
   DOC_INSPECTOR_COMPONENT_KEY,
   DOC_INSPECTOR_SIDEBAR_ID,
@@ -7,6 +9,7 @@ export {
   ImportDocFileOperation,
   openDocInspectorSidebar,
   OpenDocModalOperation,
+  PrintDocOperation,
   QuickInsertDocSdtOperation,
   ToggleDocInspectorOperation,
   UpdateDocsUIFeaturesOperation,

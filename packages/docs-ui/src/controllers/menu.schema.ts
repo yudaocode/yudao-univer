@@ -11,6 +11,7 @@ import {
   FillDocSampleDatasetOperation,
   ImportDocFileOperation,
   OpenDocModalOperation,
+  PrintDocOperation,
   QuickInsertDocSdtOperation,
   ToggleDocInspectorOperation,
 } from '../operations/docs-ui.operation';
@@ -18,6 +19,7 @@ import { IDocsUIFeatureService } from '../services/docs-ui-feature.service';
 
 const MENU_IMPORT_DOC = 'yudao-docs-ui.menu.import';
 const MENU_PREVIEW_EXPORT = 'yudao-docs-ui.menu.preview-export';
+const MENU_PRINT_DOC = 'yudao-docs-ui.menu.print-doc';
 const MENU_FORM_CHECK = 'yudao-docs-ui.menu.form-check';
 const MENU_FILL_SAMPLE = 'yudao-docs-ui.menu.fill-sample';
 const MENU_TOGGLE_INSPECTOR = 'yudao-docs-ui.menu.inspector';
@@ -45,7 +47,7 @@ export const yudaoDocsMenuSchema: MenuSchemaType = {
         type: MenuItemType.BUTTON,
         icon: 'yudao-doc-icon-import',
         title: 'yudaoDocs.ribbon.importDocx',
-        tooltip: '导入本地 .docx / .json 文档',
+        tooltip: 'yudaoDocs.ribbon.importDocxTip',
       }),
     },
     [MENU_PREVIEW_EXPORT]: {
@@ -57,7 +59,18 @@ export const yudaoDocsMenuSchema: MenuSchemaType = {
         type: MenuItemType.BUTTON,
         icon: 'yudao-doc-icon-export',
         title: 'yudaoDocs.ribbon.previewExport',
-        tooltip: '套打动态预览与导出标准 Word (.docx) / HTML',
+        tooltip: 'yudaoDocs.ribbon.previewExportTip',
+      }),
+    },
+    [MENU_PRINT_DOC]: {
+      order: 51.5,
+      menuItemFactory: (): IMenuButtonItem => ({
+        id: MENU_PRINT_DOC,
+        commandId: PrintDocOperation.id,
+        type: MenuItemType.BUTTON,
+        icon: 'yudao-doc-icon-print',
+        title: 'yudaoDocs.ribbon.printDoc',
+        tooltip: 'yudaoDocs.ribbon.printDocTip',
       }),
     },
     [MENU_FILL_SAMPLE]: {

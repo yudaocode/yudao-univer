@@ -11,10 +11,11 @@ import {
   UndoCommand,
   UniverInstanceType,
 } from '@univerjs/core';
-import { DocSelectionManagerService } from '@univerjs/docs';
+import { DocSelectionManagerService, RichTextEditingMutation } from '@univerjs/docs';
 import {
   ALL_DOC_BATCH3_COMMANDS,
   ALL_DOC_ROUND1_COMMANDS,
+  ALL_DOC_ROUND3_COMMANDS,
   ALL_DOC_WAVE2_COMMANDS,
   ConvertTextToDocTableCommand,
   DeleteDocSdtCommand,
@@ -63,6 +64,10 @@ import {
   UpdateDocShapeCommand,
 } from './commands/doc-sdt.command';
 import { DocAiCopilotService, IDocAiCopilotService } from './services/doc-ai-copilot.service';
+import {
+  DocExtensionRegistryService,
+  IDocExtensionRegistryService,
+} from './services/doc-extension-registry.service';
 import { DocIoService, type IDocIoAdapter, IDocIoService } from './services/doc-io.service';
 import { DocSdtService, IDocSdtService } from './services/doc-sdt.service';
 import type { DocWorkMode, IDocAiCopilotAdapter } from './types/doc-sdt';
@@ -73,6 +78,7 @@ import {
   isOffsetInLockedTableCell,
 } from './utils/doc-bidi-and-editing';
 import { renumberDocNotesInPlace } from './utils/doc-notes-and-lists';
+import { isEditBlockedByTitleLock } from './utils/doc-round3-enhancements';
 import { isOffsetLockedByGroupSdt } from './utils/doc-sdt-utils';
 import { reconcileTemplateMetadataWithLiveSnapshot } from './utils/doc-v204-enhancements';
 
@@ -144,6 +150,7 @@ const VIEW_MODE_BLOCKED_IDS = new Set<string>([
   ...ALL_DOC_ROUND1_COMMANDS.filter((cmd) => cmd.id !== JumpDocSdtControlCommand.id).map(
     (cmd) => cmd.id
   ),
+  ...ALL_DOC_ROUND3_COMMANDS.map((cmd) => cmd.id),
 ]);
 
 export const UNIVER_DOCS_EXT_PLUGIN_NAME = 'YUDAO_UNIVER_DOCS_EXT_PLUGIN';
@@ -167,6 +174,7 @@ export class UniverDocsExtPlugin extends Plugin {
       [IDocSdtService, { useClass: DocSdtService }],
       [IDocAiCopilotService, { useClass: DocAiCopilotService }],
       [IDocActionMacroService, { useClass: DocActionMacroService }],
+      [IDocExtensionRegistryService, { useClass: DocExtensionRegistryService }],
     ];
     dependencies.forEach((dep) => this._injector.add(dep));
     this._injector.get(IDocActionMacroService);
@@ -240,7 +248,9 @@ export class UniverDocsExtPlugin extends Plugin {
               UniverInstanceType.UNIVER_DOC
             );
             const selService = this._injector.get(DocSelectionManagerService);
-            const activeRange = selService.getActiveTextRange();
+            const activeRange =
+              selService.getActiveTextRange() ??
+              selService.getTextRanges({ unitId: targetUnitId, subUnitId: targetUnitId })?.[0];
             if (docUnit && activeRange && typeof activeRange.startOffset === 'number') {
               const snap = docUnit.getSnapshot();
               const globalMode = sdtService.getDocMode(targetUnitId);
@@ -248,10 +258,25 @@ export class UniverDocsExtPlugin extends Plugin {
                 typeof activeRange.endOffset === 'number'
                   ? activeRange.endOffset
                   : activeRange.startOffset;
+              const isDeleteCmd =
+                commandInfo.id.includes('delete') ||
+                commandInfo.id.includes('cut') ||
+                endOffset > activeRange.startOffset;
+              const effEditStart =
+                commandInfo.id.includes('delete-left') && endOffset === activeRange.startOffset
+                  ? Math.max(0, activeRange.startOffset - 1)
+                  : activeRange.startOffset;
+              const effEditEnd =
+                commandInfo.id.includes('delete-right') && endOffset === activeRange.startOffset
+                  ? activeRange.startOffset + 1
+                  : commandInfo.id.includes('delete-left') && endOffset === activeRange.startOffset
+                    ? activeRange.startOffset
+                    : endOffset;
               if (
                 isOffsetReadonlyByArea(snap, activeRange.startOffset, globalMode) ||
                 isOffsetInLockedTableCell(snap, activeRange.startOffset) ||
-                isOffsetLockedByGroupSdt(snap, activeRange.startOffset, endOffset)
+                isOffsetLockedByGroupSdt(snap, activeRange.startOffset, endOffset) ||
+                isEditBlockedByTitleLock(snap, effEditStart, effEditEnd, isDeleteCmd)
               ) {
                 throw new CanceledError();
               }
@@ -311,14 +336,23 @@ export class UniverDocsExtPlugin extends Plugin {
       ...ALL_DOC_WAVE2_COMMANDS,
       ...ALL_DOC_BATCH3_COMMANDS,
       ...ALL_DOC_ROUND1_COMMANDS,
+      ...ALL_DOC_ROUND3_COMMANDS,
     ];
     for (const cmd of commands) {
       this.disposeWithMe(this._commandService.registerCommand(cmd));
     }
 
-    // Reconcile metadata & inline SVG drawings with live document body after Undo / Redo
+    // Reconcile metadata & inline SVG drawings with live document body after Undo / Redo + emit contentChange$
     this.disposeWithMe(
       this._commandService.onCommandExecuted((commandInfo) => {
+        if (
+          commandInfo.id === RichTextEditingMutation.id ||
+          commandInfo.id === ReplaceDocUnitSnapshotCommand.id
+        ) {
+          const mutUnitId = (commandInfo.params as { unitId?: string } | undefined)?.unitId;
+          sdtService.emitContentChange(mutUnitId);
+          return;
+        }
         if (commandInfo.id !== UndoCommand.id && commandInfo.id !== RedoCommand.id) return;
         const unit = this._univerInstanceService.getCurrentUnitOfType<DocumentDataModel>(
           UniverInstanceType.UNIVER_DOC

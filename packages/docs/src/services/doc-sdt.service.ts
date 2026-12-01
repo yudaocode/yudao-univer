@@ -12,6 +12,9 @@ import type {
   DocWorkMode,
   IDocBuildingBlockEntry,
   IDocBuildingBlockSpec,
+  IDocContentChangeEvent,
+  IDocControlChangeEvent,
+  IDocControlValueChangeEvent,
   IDocTableRowLoopConfig,
   IDocTemplateMetadata,
   IDocVersionSnapshot,
@@ -28,10 +31,15 @@ export interface IDocSdtService {
   readonly modeChange$: Observable<{ unitId: string; mode: DocWorkMode }>;
   readonly activeRoleChange$: Observable<{ unitId: string; role: string | undefined }>;
   readonly versionsChange$: Observable<string>;
+  readonly controlChange$: Observable<IDocControlChangeEvent>;
+  readonly controlValueChange$: Observable<IDocControlValueChangeEvent>;
+  readonly contentChange$: Observable<IDocContentChangeEvent>;
 
   getActiveControlId(): string | null;
   setActiveControlId(controlId: string | null): void;
   bumpRevision(unitId?: string): void;
+  emitControlValueChange(ev: IDocControlValueChangeEvent): void;
+  emitContentChange(unitId?: string): void;
 
   getTemplateMetadata(unitId: string): IDocTemplateMetadata;
   setTemplateMetadata(unitId: string, metadata: IDocTemplateMetadata): void;
@@ -62,6 +70,9 @@ export class DocSdtService extends Disposable implements IDocSdtService {
   private readonly _modeChange$ = new Subject<{ unitId: string; mode: DocWorkMode }>();
   private readonly _activeRoleChange$ = new Subject<{ unitId: string; role: string | undefined }>();
   private readonly _versionsChange$ = new BehaviorSubject<string>('');
+  private readonly _controlChange$ = new Subject<IDocControlChangeEvent>();
+  private readonly _controlValueChange$ = new Subject<IDocControlValueChangeEvent>();
+  private readonly _contentChange$ = new Subject<IDocContentChangeEvent>();
   private readonly _metadataByUnit = new Map<string, IDocTemplateMetadata>();
   private readonly _modeByUnit = new Map<string, DocWorkMode>();
   private readonly _versionsByUnit = new Map<string, IDocVersionSnapshot[]>();
@@ -73,6 +84,9 @@ export class DocSdtService extends Disposable implements IDocSdtService {
   readonly modeChange$ = this._modeChange$.asObservable();
   readonly activeRoleChange$ = this._activeRoleChange$.asObservable();
   readonly versionsChange$ = this._versionsChange$.asObservable();
+  readonly controlChange$ = this._controlChange$.asObservable();
+  readonly controlValueChange$ = this._controlValueChange$.asObservable();
+  readonly contentChange$ = this._contentChange$.asObservable();
 
   constructor(@IUniverInstanceService private readonly _univerInstanceService: IUniverInstanceService) {
     super();
@@ -83,6 +97,9 @@ export class DocSdtService extends Disposable implements IDocSdtService {
         this._modeChange$.complete();
         this._activeRoleChange$.complete();
         this._versionsChange$.complete();
+        this._controlChange$.complete();
+        this._controlValueChange$.complete();
+        this._contentChange$.complete();
       },
     });
   }
@@ -92,14 +109,40 @@ export class DocSdtService extends Disposable implements IDocSdtService {
   }
 
   setActiveControlId(controlId: string | null): void {
-    if (this._activeControlId$.getValue() !== controlId) {
+    const previousControlId = this._activeControlId$.getValue();
+    if (previousControlId !== controlId) {
       this._activeControlId$.next(controlId);
+      const docModel = this._getDocModel();
+      const unitId = docModel?.getUnitId() || 'doc';
+      const control =
+        controlId && docModel
+          ? listDocSdtControls(docModel.getSnapshot()).find((c) => c.id === controlId) ?? null
+          : null;
+      this._controlChange$.next({
+        unitId,
+        controlId,
+        previousControlId,
+        control,
+      });
     }
   }
 
   bumpRevision(unitId?: string): void {
     const resolvedUnit = unitId || this._getDocModel()?.getUnitId() || 'doc';
     this._metadataChange$.next(`${resolvedUnit}:${Date.now()}`);
+  }
+
+  emitControlValueChange(ev: IDocControlValueChangeEvent): void {
+    this._controlValueChange$.next(ev);
+  }
+
+  emitContentChange(unitId?: string): void {
+    const docModel = this._getDocModel(unitId);
+    if (!docModel) return;
+    this._contentChange$.next({
+      unitId: docModel.getUnitId(),
+      snapshot: docModel.getSnapshot(),
+    });
   }
 
   private _getDocModel(unitId?: string): DocumentDataModel | null {
@@ -199,6 +242,17 @@ export class DocSdtService extends Disposable implements IDocSdtService {
         : {}),
       ...(cached.graffitiStrokes !== undefined || fromSnap.graffitiStrokes
         ? { graffitiStrokes: cached.graffitiStrokes ?? fromSnap.graffitiStrokes }
+        : {}),
+      ...(fromSnap.comments !== undefined || cached.comments !== undefined
+        ? { comments: fromSnap.comments ?? cached.comments }
+        : {}),
+      ...(fromSnap.titleProperties || cached.titleProperties
+        ? {
+            titleProperties: {
+              ...(cached.titleProperties ?? {}),
+              ...(fromSnap.titleProperties ?? {}),
+            },
+          }
         : {}),
     };
   }

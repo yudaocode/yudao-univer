@@ -13,8 +13,10 @@ import {
   DEFAULT_CASCADER_OPTIONS,
   type DocIoTarget,
   type DocSdtControlKind,
+  exportDocToPdfBytes,
   FillDocDatasetCommand,
   IDocIoService,
+  type IDocPdfExportOptions,
   IDocSdtService,
   InsertDocSdtCommand,
   ReplaceDocUnitSnapshotCommand,
@@ -65,6 +67,107 @@ export const OpenDocModalOperation: IOperation<{ tab?: DocModalTabMode }> = {
     }
     featureService.openModal(params?.tab ?? 'preview');
     return true;
+  },
+};
+
+export const PrintDocOperation: IOperation<{ unitId?: string; options?: IDocPdfExportOptions }> = {
+  id: 'yudao-docs-ui.operation.print-doc',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const instanceService = accessor.get(IUniverInstanceService);
+    const docModel = params?.unitId
+      ? instanceService.getUnit<DocumentDataModel>(params.unitId, UniverInstanceType.UNIVER_DOC)
+      : instanceService.getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
+    if (!docModel) return false;
+
+    const snapshot = docModel.getSnapshot();
+    const triggerIframePrint = (pdfBytes: Uint8Array): boolean => {
+      if (!pdfBytes || pdfBytes.byteLength < 10) return false;
+      if (
+        typeof document !== 'undefined' &&
+        typeof URL !== 'undefined' &&
+        typeof URL.createObjectURL === 'function'
+      ) {
+        try {
+          const ab = pdfBytes.buffer.slice(
+            pdfBytes.byteOffset,
+            pdfBytes.byteOffset + pdfBytes.byteLength
+          ) as ArrayBuffer;
+          const blob = new Blob([ab], { type: 'application/pdf' });
+          const blobUrl = URL.createObjectURL(blob);
+          const iframe = document.createElement('iframe');
+          iframe.style.position = 'fixed';
+          iframe.style.right = '0';
+          iframe.style.bottom = '0';
+          iframe.style.width = '0';
+          iframe.style.height = '0';
+          iframe.style.border = '0';
+          iframe.setAttribute('aria-hidden', 'true');
+          let done = false;
+          const cleanup = () => {
+            setTimeout(() => {
+              try {
+                iframe.remove();
+              } catch {
+                // ignore
+              }
+              try {
+                URL.revokeObjectURL(blobUrl);
+              } catch {
+                // ignore
+              }
+            }, 1500);
+          };
+          iframe.onload = () => {
+            if (done) return;
+            done = true;
+            try {
+              iframe.contentWindow?.focus?.();
+              iframe.contentWindow?.print?.();
+            } catch {
+              // ignore
+            }
+            cleanup();
+          };
+          document.body.appendChild(iframe);
+          iframe.src = blobUrl;
+          setTimeout(() => {
+            if (!done) {
+              done = true;
+              try {
+                iframe.contentWindow?.print?.();
+              } catch {
+                // ignore
+              }
+              cleanup();
+            }
+          }, 300);
+        } catch {
+          // Clean headless fallback
+        }
+      }
+      return true;
+    };
+
+    try {
+      if (accessor.has(IDocIoService)) {
+        const ioService = accessor.get(IDocIoService);
+        void ioService
+          .exportDoc({
+            unitId: docModel.getUnitId(),
+            snapshot,
+            format: 'pdf',
+            pdfOptions: params?.options,
+          })
+          .then((bytes) => triggerIframePrint(bytes));
+        return true;
+      }
+    } catch {
+      // Fallback to direct synchronous vector PDF compiler
+    }
+
+    const pdfBytes = exportDocToPdfBytes(snapshot, params?.options);
+    return triggerIframePrint(pdfBytes);
   },
 };
 

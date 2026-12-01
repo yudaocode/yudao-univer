@@ -1,8 +1,14 @@
-import { createIdentifier, Disposable, type IDocumentData } from '@univerjs/core';
-import { BehaviorSubject, type Observable } from 'rxjs';
+import {
+  createIdentifier,
+  Disposable,
+  type IDisposable,
+  type IDocumentData,
+} from '@univerjs/core';
+import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import {
   exportDocToOdtBytes,
   exportDocToRtf,
+  importHtmlToDocData,
   importLegacyDocBytes,
 } from '../exporter/doc-legacy-compat';
 import {
@@ -18,7 +24,11 @@ import {
   exportDocxBytes,
   parseDocxBytesWithReport,
 } from '../exporter/docx-exporter';
-import type { IDocImportWarning } from '../types/doc-sdt';
+import type {
+  IDocBeforeSaveEvent,
+  IDocImportWarning,
+  IDocSavedEvent,
+} from '../types/doc-sdt';
 import { buildStructuredDocData, fillDatasetIntoDocSnapshot } from '../utils/doc-sdt-utils';
 
 export type DocExportFormat = 'docx' | 'html' | 'pdf' | 'json' | 'rtf' | 'odt' | 'doc' | 'md';
@@ -99,9 +109,15 @@ export interface IDocIoAdapter {
 
 export interface IDocIoService {
   readonly adapter$: Observable<IDocIoAdapter>;
+  readonly saved$: Observable<IDocSavedEvent>;
   getAdapter(): IDocIoAdapter;
   setAdapter(adapter: IDocIoAdapter): void;
   getIoCapabilities(): IDocIoCapabilities;
+  onBeforeSave(
+    cb: (ev: IDocBeforeSaveEvent) => void | boolean | Promise<void | boolean>,
+    unitId?: string
+  ): IDisposable;
+  onSaved(cb: (ev: IDocSavedEvent) => void, unitId?: string): IDisposable;
   importDoc(file: File, unitId?: string, options?: { target?: DocIoTarget }): Promise<Partial<IDocumentData>>;
   importDocWithReport(
     file: File,
@@ -128,11 +144,53 @@ async function normalizeToUint8Array(raw: Uint8Array | ArrayBuffer | Blob): Prom
 
 export class DocIoService extends Disposable implements IDocIoService {
   private readonly _adapter$ = new BehaviorSubject<IDocIoAdapter>({ name: 'frontend-default' });
+  private readonly _saved$ = new Subject<IDocSavedEvent>();
+  private _nextHookId = 1;
+  private readonly _beforeSaveHooks = new Map<
+    number,
+    { unitId?: string; cb: (ev: IDocBeforeSaveEvent) => void | boolean | Promise<void | boolean> }
+  >();
+  private readonly _savedHooks = new Map<
+    number,
+    { unitId?: string; cb: (ev: IDocSavedEvent) => void }
+  >();
+
   readonly adapter$ = this._adapter$.asObservable();
+  readonly saved$ = this._saved$.asObservable();
 
   constructor() {
     super();
-    this.disposeWithMe({ dispose: () => this._adapter$.complete() });
+    this.disposeWithMe({
+      dispose: () => {
+        this._beforeSaveHooks.clear();
+        this._savedHooks.clear();
+        this._saved$.complete();
+        this._adapter$.complete();
+      },
+    });
+  }
+
+  onBeforeSave(
+    cb: (ev: IDocBeforeSaveEvent) => void | boolean | Promise<void | boolean>,
+    unitId?: string
+  ): IDisposable {
+    const id = this._nextHookId++;
+    this._beforeSaveHooks.set(id, { unitId, cb });
+    return {
+      dispose: () => {
+        this._beforeSaveHooks.delete(id);
+      },
+    };
+  }
+
+  onSaved(cb: (ev: IDocSavedEvent) => void, unitId?: string): IDisposable {
+    const id = this._nextHookId++;
+    this._savedHooks.set(id, { unitId, cb });
+    return {
+      dispose: () => {
+        this._savedHooks.delete(id);
+      },
+    };
   }
 
   getAdapter(): IDocIoAdapter {
@@ -194,6 +252,9 @@ export class DocIoService extends Disposable implements IDocIoService {
       }
       if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
         return importMarkdownToDocData(text, baseTitle);
+      }
+      if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+        return importHtmlToDocData(text, baseTitle);
       }
       const lines = text.replace(/\r\n/g, '\n').split('\n');
       return buildStructuredDocData({
@@ -262,17 +323,28 @@ export class DocIoService extends Disposable implements IDocIoService {
       if (format === 'docx') {
         return exportDocxBytes(params.snapshot, params.data, {
           signatureImageDataUrl: params.pdfOptions?.signatureImageDataUrl,
+          watermarkLayer: params.pdfOptions?.watermarkLayer,
+          watermarkText: params.pdfOptions?.watermarkText,
+          imageWatermarkDataUrl: params.pdfOptions?.imageWatermarkDataUrl,
         });
       }
       if (format === 'html') {
         const htmlPrintOpts = params.pdfOptions
           ? {
               watermarkText: params.pdfOptions.watermarkText,
+              watermarkGapPt: params.pdfOptions.watermarkGapPt,
+              watermarkLayer: params.pdfOptions.watermarkLayer,
+              watermarkColor: params.pdfOptions.watermarkColor,
+              watermarkOpacity: params.pdfOptions.watermarkOpacity,
+              watermarkFontSizePt: params.pdfOptions.watermarkFontSizePt,
+              watermarkRotationDeg: params.pdfOptions.watermarkRotationDeg,
+              watermarkRepeat: params.pdfOptions.watermarkRepeat,
               imageWatermarkDataUrl: params.pdfOptions.imageWatermarkDataUrl,
               imageWatermarkOpacity: params.pdfOptions.imageWatermarkOpacity,
               imageWatermarkRotationDeg: params.pdfOptions.imageWatermarkRotationDeg,
               imageWatermarkRepeat: params.pdfOptions.imageWatermarkRepeat,
               imageWatermarkGapPt: params.pdfOptions.imageWatermarkGapPt,
+              includeComments: params.pdfOptions.includeComments,
               redHeaderTitle: params.pdfOptions.redHeaderTitle || params.pdfOptions.redHeaderText,
               straddleSealText: params.pdfOptions.straddleSealText,
               signatureImageDataUrl: params.pdfOptions.signatureImageDataUrl,
@@ -358,9 +430,45 @@ export class DocIoService extends Disposable implements IDocIoService {
   }
 
   async saveToHost(context: IDocSaveContext): Promise<boolean> {
+    let canceled = false;
+    const beforeEv: IDocBeforeSaveEvent = {
+      unitId: context.unitId,
+      snapshot: context.snapshot,
+      cancel: () => {
+        canceled = true;
+      },
+      get canceled() {
+        return canceled;
+      },
+    };
+
+    for (const hook of this._beforeSaveHooks.values()) {
+      if (hook.unitId && hook.unitId !== context.unitId) continue;
+      const ret = await hook.cb(beforeEv);
+      if (ret === false || canceled) {
+        canceled = true;
+        return false;
+      }
+    }
+
     const adapter = this._adapter$.getValue();
-    if (!adapter.onSave) return false;
-    await adapter.onSave(context);
+    const hasHookOrAdapter =
+      Boolean(adapter.onSave) || this._beforeSaveHooks.size > 0 || this._savedHooks.size > 0;
+    if (!hasHookOrAdapter) return false;
+
+    if (adapter.onSave) {
+      await adapter.onSave(context);
+    }
+
+    const savedEv: IDocSavedEvent = {
+      unitId: context.unitId,
+      snapshot: context.snapshot,
+    };
+    this._saved$.next(savedEv);
+    for (const hook of this._savedHooks.values()) {
+      if (hook.unitId && hook.unitId !== context.unitId) continue;
+      hook.cb(savedEv);
+    }
     return true;
   }
 }

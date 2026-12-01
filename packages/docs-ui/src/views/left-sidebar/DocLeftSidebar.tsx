@@ -2,6 +2,8 @@ import {
   type DocumentDataModel,
   ICommandService,
   IUniverInstanceService,
+  LocaleService,
+  Quantity,
   UniverInstanceType,
 } from '@univerjs/core';
 import { DocSelectionManagerService, RichTextEditingMutation } from '@univerjs/docs';
@@ -9,6 +11,7 @@ import { ISidebarService, useDependency, useObservable } from '@univerjs/ui';
 import {
   type DocSdtKind,
   extractDocCatalog,
+  extractDocCatalogTree,
   getCollapsedHeadingsFromSnapshot,
   getDocumentStats,
   type IDocCatalogItem,
@@ -82,6 +85,12 @@ export const DocLeftSidebar: React.FC = () => {
   const sidebarService = useDependency(ISidebarService);
   const sdtService = useDependency(IDocSdtService);
   const featureService = useDependency(IDocsUIFeatureService);
+  const localeService = useDependency(LocaleService, Quantity.OPTIONAL);
+  const t = (key: string, fallback: string): string => {
+    if (!localeService) return fallback;
+    const translated = localeService.t(key);
+    return translated && translated !== key ? translated : fallback;
+  };
 
   const features = useObservable(featureService.features$, featureService.getFeatures());
   const activeControlId = useObservable(sdtService.activeControlId$, sdtService.getActiveControlId());
@@ -112,10 +121,12 @@ export const DocLeftSidebar: React.FC = () => {
       setTab('datasets');
     } else if (features.sdtControls && !features.datasetBinding) {
       setTab('controls');
+    } else if (!features.sdtControls && !features.datasetBinding && features.outlineSidebar) {
+      setTab('toc');
     }
-  }, [features.sdtControls, features.datasetBinding]);
+  }, [features.sdtControls, features.datasetBinding, features.outlineSidebar]);
 
-  if (!unit || (!features.sdtControls && !features.datasetBinding)) {
+  if (!unit || (!features.sdtControls && !features.datasetBinding && !features.outlineSidebar)) {
     return null;
   }
 
@@ -127,6 +138,7 @@ export const DocLeftSidebar: React.FC = () => {
     includeSegments: true,
   });
   const catalogItems: IDocCatalogItem[] = extractDocCatalog(liveSnapshot);
+  const catalogTree: IDocCatalogItem[] = extractDocCatalogTree(liveSnapshot);
   const collapsedHeadings = getCollapsedHeadingsFromSnapshot(liveSnapshot);
   const collapsedParaSet = new Set(collapsedHeadings.map((h) => h.paragraphIndex));
   const docStats = getDocumentStats(liveSnapshot);
@@ -206,7 +218,7 @@ export const DocLeftSidebar: React.FC = () => {
             className={`yudao-doc-left-tab ${tab === 'controls' ? 'is-active' : ''}`}
             onClick={() => setTab('controls')}
           >
-            结构化控件 ({controls.length})
+            {t('yudaoDocs.sidebar.tabControls', '结构化控件')} ({controls.length})
           </button>
         )}
         {features.datasetBinding && (
@@ -215,7 +227,7 @@ export const DocLeftSidebar: React.FC = () => {
             className={`yudao-doc-left-tab ${tab === 'datasets' ? 'is-active' : ''}`}
             onClick={() => setTab('datasets')}
           >
-            数据集
+            {t('yudaoDocs.sidebar.tabDatasets', '数据集')}
           </button>
         )}
         <button
@@ -223,7 +235,7 @@ export const DocLeftSidebar: React.FC = () => {
           className={`yudao-doc-left-tab ${tab === 'toc' ? 'is-active' : ''}`}
           onClick={() => setTab('toc')}
         >
-          大纲 ({catalogItems.length})
+          {t('yudaoDocs.sidebar.tabOutline', '大纲')} ({catalogItems.length})
         </button>
       </div>
 
@@ -239,30 +251,38 @@ export const DocLeftSidebar: React.FC = () => {
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#4e5565' }}>
-          <span style={{ fontWeight: 500 }}>字数：{docStats.wordCount} ({docStats.charCount} 字符)</span>
-          <span
-            style={{
-              fontWeight: 600,
-              color: '#2c53f1',
-              background: '#f3f5ff',
-              padding: '1px 6px',
-              borderRadius: 999,
-              fontSize: 10,
-            }}
-          >
-            必填 {docStats.sdtFilledRequiredCount}/{docStats.sdtRequiredCount} ({completionPct}%)
+          <span style={{ fontWeight: 500 }}>
+            {t('yudaoDocs.sidebar.wordCountLabel', '字数')}：{docStats.wordCount} ({docStats.charCount}{' '}
+            {t('yudaoDocs.sidebar.charUnit', '字符')})
           </span>
+          {features.sdtControls && (
+            <span
+              style={{
+                fontWeight: 600,
+                color: '#2c53f1',
+                background: '#f3f5ff',
+                padding: '1px 6px',
+                borderRadius: 999,
+                fontSize: 10,
+              }}
+            >
+              {t('yudaoDocs.sidebar.requiredLabel', '必填')} {docStats.sdtFilledRequiredCount}/
+              {docStats.sdtRequiredCount} ({completionPct}%)
+            </span>
+          )}
         </div>
-        <div style={{ height: 3, borderRadius: 999, background: '#eeeff1', overflow: 'hidden' }}>
-          <div
-            style={{
-              width: `${completionPct}%`,
-              height: '100%',
-              background: '#2c53f1',
-              transition: 'width 0.2s ease',
-            }}
-          />
-        </div>
+        {features.sdtControls && (
+          <div style={{ height: 3, borderRadius: 999, background: '#eeeff1', overflow: 'hidden' }}>
+            <div
+              style={{
+                width: `${completionPct}%`,
+                height: '100%',
+                background: '#2c53f1',
+                transition: 'width 0.2s ease',
+              }}
+            />
+          </div>
+        )}
       </div>
 
       {tab === 'toc' ? (
@@ -279,7 +299,7 @@ export const DocLeftSidebar: React.FC = () => {
                 })
               }
             >
-              + 插入自动目录
+              {t('yudaoDocs.sidebar.insertAutoToc', '+ 插入自动目录')}
             </button>
             <button
               type="button"
@@ -290,7 +310,7 @@ export const DocLeftSidebar: React.FC = () => {
                 })
               }
             >
-              刷新目录
+              {t('yudaoDocs.sidebar.refreshToc', '刷新目录')}
             </button>
             {metadata.tocConfig && (
               <button
@@ -302,81 +322,106 @@ export const DocLeftSidebar: React.FC = () => {
                   })
                 }
               >
-                移除目录
+                {t('yudaoDocs.sidebar.removeToc', '移除目录')}
               </button>
             )}
           </div>
           <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600 }}>
-            文档章节大纲（点击定位章节，支持一键折叠与展开）：
+            {t('yudaoDocs.sidebar.outlineGuide', '文档章节大纲（点击定位章节，支持折叠与展开）：')}
           </div>
-          {catalogItems.length === 0 ? (
+          {catalogTree.length === 0 ? (
             <div style={{ fontSize: 12, color: '#7d8698', textAlign: 'center', padding: '24px 8px' }}>
-              未检测到标题或「一、 / 第一条 / 1.1」章节结构。
+              {t('yudaoDocs.sidebar.outlineEmpty', '未检测到标题或章节结构。')}
             </div>
           ) : (
-            catalogItems.map((item, idx) => {
+            (() => {
               const sortedParas = [...(liveSnapshot.body?.paragraphs ?? [])].sort(
                 (a, b) => a.startIndex - b.startIndex
               );
-              const paraIdx = sortedParas.findIndex((p) => p.startIndex >= item.startIndex);
-              const isCollapsed = paraIdx >= 0 && collapsedParaSet.has(paraIdx);
-              return (
-                <div
-                  key={`${item.startIndex}_${idx}`}
-                  className="yudao-doc-ctrl-card"
-                  style={{
-                    paddingLeft: 8 + (item.level - 1) * 12,
-                    cursor: 'pointer',
-                  }}
-                  onClick={() => handleJumpCatalog(item)}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                      <span
+              const renderCatalogNodes = (nodes: IDocCatalogItem[], depth: number): React.ReactNode =>
+                nodes.map((item, idx) => {
+                  const paraIdx = sortedParas.findIndex((p) => p.startIndex >= item.startIndex);
+                  const isCollapsed = paraIdx >= 0 && collapsedParaSet.has(paraIdx);
+                  const pageBadgeText = `${t('yudaoDocs.sidebar.pagePrefix', '第')}${item.pageNo ?? 1}${t('yudaoDocs.sidebar.pageSuffix', '页')}`;
+                  return (
+                    <React.Fragment key={`${item.id || item.startIndex}_${depth}_${idx}`}>
+                      <div
+                        className="yudao-doc-ctrl-card"
                         style={{
-                          fontSize: 9.5,
-                          padding: '1px 4px',
-                          borderRadius: 3,
-                          background: item.level === 1 ? '#f3f5ff' : '#eeeff1',
-                          color: item.level === 1 ? '#2c53f1' : '#4e5565',
-                          fontWeight: 600,
+                          paddingLeft: 8 + depth * 12,
+                          cursor: 'pointer',
                         }}
+                        onClick={() => handleJumpCatalog(item)}
                       >
-                        H{item.level}
-                      </span>
-                      <span
-                        style={{
-                          fontSize: item.level === 1 ? 12 : 11.5,
-                          fontWeight: item.level === 1 ? 600 : 500,
-                          color: item.level === 1 ? '#1b1c1f' : '#31363f',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {item.title}
-                      </span>
-                    </div>
-                    {paraIdx >= 0 && (
-                      <button
-                        type="button"
-                        className="yudao-doc-mini-btn"
-                        style={{ padding: '1px 5px', fontSize: 10, flexShrink: 0 }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          commandService.syncExecuteCommand(ToggleHeadingCollapseCommand.id, {
-                            unitId: unit.getUnitId(),
-                            headingParagraphIndex: paraIdx,
-                          });
-                        }}
-                      >
-                        {isCollapsed ? '展开' : '折叠'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            <span
+                              style={{
+                                fontSize: 9.5,
+                                padding: '1px 4px',
+                                borderRadius: 3,
+                                background: item.level === 1 ? '#f3f5ff' : '#eeeff1',
+                                color: item.level === 1 ? '#2c53f1' : '#4e5565',
+                                fontWeight: 600,
+                              }}
+                            >
+                              H{item.level}
+                            </span>
+                            <span
+                              style={{
+                                fontSize: item.level === 1 ? 12 : 11.5,
+                                fontWeight: item.level === 1 ? 600 : 500,
+                                color: item.level === 1 ? '#1b1c1f' : '#31363f',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {item.title}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                            <span
+                              style={{
+                                fontSize: 9.5,
+                                color: '#7d8698',
+                                background: '#f9fafb',
+                                border: '1px solid #e3e5ea',
+                                borderRadius: 3,
+                                padding: '0 4px',
+                              }}
+                            >
+                              {pageBadgeText}
+                            </span>
+                            {paraIdx >= 0 && (
+                              <button
+                                type="button"
+                                className="yudao-doc-mini-btn"
+                                style={{ padding: '1px 5px', fontSize: 10, flexShrink: 0 }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  commandService.syncExecuteCommand(ToggleHeadingCollapseCommand.id, {
+                                    unitId: unit.getUnitId(),
+                                    headingParagraphIndex: paraIdx,
+                                  });
+                                }}
+                              >
+                                {isCollapsed
+                                  ? t('yudaoDocs.sidebar.expand', '展开')
+                                  : t('yudaoDocs.sidebar.collapse', '折叠')}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      {item.subCatalog && item.subCatalog.length > 0
+                        ? renderCatalogNodes(item.subCatalog, depth + 1)
+                        : null}
+                    </React.Fragment>
+                  );
+                });
+              return renderCatalogNodes(catalogTree, 0);
+            })()
           )}
         </div>
       ) : tab === 'controls' && features.sdtControls ? (

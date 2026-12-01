@@ -1,21 +1,35 @@
-import { Disposable, ICommandService, Inject, Injector } from '@univerjs/core';
+import {
+  Disposable,
+  ICommandService,
+  Inject,
+  Injector,
+  LocaleService,
+  LocaleType,
+  Optional,
+} from '@univerjs/core';
 import {
   BuiltInUIPart,
   ComponentManager,
   connectInjector,
   IconManager,
   IMenuManagerService,
+  IShortcutService,
   ISidebarService,
   IUIPartsService,
+  KeyCode,
+  MetaKeys,
 } from '@univerjs/ui';
 import React from 'react';
 import { DOC_EXT_ICON_MAP } from '../icons/doc-icons';
+import enUS from '../locale/en-US';
+import zhCN from '../locale/zh-CN';
 import {
   DOC_INSPECTOR_COMPONENT_KEY,
   FillDocSampleDatasetOperation,
   ImportDocFileOperation,
   openDocInspectorSidebar,
   OpenDocModalOperation,
+  PrintDocOperation,
   QuickInsertDocSdtOperation,
   ToggleDocInspectorOperation,
   UpdateDocsUIFeaturesOperation,
@@ -51,18 +65,33 @@ export class DocsExtUIController extends Disposable {
     @IUIPartsService private readonly _uiPartsService: IUIPartsService,
     @ISidebarService private readonly _sidebarService: ISidebarService,
     @Inject(ComponentManager) private readonly _componentManager: ComponentManager,
-    @Inject(IconManager) private readonly _iconManager: IconManager
+    @Inject(IconManager) private readonly _iconManager: IconManager,
+    @Optional(LocaleService) private readonly _localeService?: LocaleService,
+    @Optional(IShortcutService) private readonly _shortcutService?: IShortcutService
   ) {
     super();
 
+    this._initLocales();
     this._initIcons();
     this._initComponents();
     this._initOperations();
+    this._initShortcuts();
     this._initMenus();
     this._initWorkbenchParts();
 
     if (this._config.defaultOpenInspector && this._config.features?.sdtControls) {
       setTimeout(() => openDocInspectorSidebar(this._sidebarService), 120);
+    }
+  }
+
+  private _initLocales(): void {
+    if (!this._localeService) return;
+    const probe = this._localeService.t('yudaoDocs.ribbon.printDoc');
+    if (probe === 'yudaoDocs.ribbon.printDoc') {
+      this._localeService.load({
+        [LocaleType.ZH_CN]: zhCN,
+        [LocaleType.EN_US]: enUS,
+      });
     }
   }
 
@@ -80,6 +109,7 @@ export class DocsExtUIController extends Disposable {
     const operations = [
       ToggleDocInspectorOperation,
       OpenDocModalOperation,
+      PrintDocOperation,
       ImportDocFileOperation,
       QuickInsertDocSdtOperation,
       FillDocSampleDatasetOperation,
@@ -88,6 +118,16 @@ export class DocsExtUIController extends Disposable {
     for (const op of operations) {
       this.disposeWithMe(this._commandService.registerCommand(op));
     }
+  }
+
+  private _initShortcuts(): void {
+    if (!this._shortcutService) return;
+    this.disposeWithMe(
+      this._shortcutService.registerShortcut({
+        id: PrintDocOperation.id,
+        binding: KeyCode.P | MetaKeys.CTRL_COMMAND,
+      })
+    );
   }
 
   private _initMenus(): void {

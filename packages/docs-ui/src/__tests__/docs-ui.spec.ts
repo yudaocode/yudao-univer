@@ -1,15 +1,25 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { ICommandService, Injector } from '@univerjs/core';
+import {
+  ICommandService,
+  Injector,
+  IUniverInstanceService,
+  LocaleService,
+  LocaleType,
+} from '@univerjs/core';
+import { buildStructuredDocData } from '@yudao/univer-docs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DocsUIFeatureService,
+  enUS,
   IDocsUIFeatureService,
   isDocSdtKindAllowed,
   OpenDocModalOperation,
+  PrintDocOperation,
   QuickInsertDocSdtOperation,
   resolveDocsUIFeatures,
   resolveEffectiveSdtDatasetBinding,
+  zhCN,
 } from '../index';
 
 describe('@yudao/univer-docs-ui multi-instance isolation & bundle hygiene', () => {
@@ -142,6 +152,67 @@ describe('@yudao/univer-docs-ui multi-instance isolation & bundle hygiene', () =
     const opSrc = readFileSync(resolve(__dirname, '../operations/docs-ui.operation.ts'), 'utf8');
     expect(opSrc).toContain('.docx,.doc,.rtf,.odt,.xml,.md,.html,.txt,.json');
 
+    injector.dispose();
+  });
+
+  it('maintains 100% symmetric zh-CN / en-US locale keys, wires LocaleService, and supports PrintDocOperation + outlineSidebar', () => {
+    const collectLeafPaths = (obj: Record<string, unknown>, prefix = ''): string[] =>
+      Object.entries(obj)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .flatMap(([k, v]) => {
+          const next = prefix ? `${prefix}.${k}` : k;
+          if (v && typeof v === 'object' && !Array.isArray(v)) {
+            return collectLeafPaths(v as Record<string, unknown>, next);
+          }
+          expect(typeof v).toBe('string');
+          return [next];
+        });
+
+    const zhKeys = collectLeafPaths(zhCN as unknown as Record<string, unknown>);
+    const enKeys = collectLeafPaths(enUS as unknown as Record<string, unknown>);
+    expect(zhKeys.length).toBeGreaterThan(30);
+    expect(enKeys).toEqual(zhKeys);
+
+    // LocaleService translates both zh-CN and en-US
+    const localeService = new LocaleService();
+    localeService.load({
+      [LocaleType.ZH_CN]: zhCN,
+      [LocaleType.EN_US]: enUS,
+    });
+    localeService.setLocale(LocaleType.ZH_CN);
+    expect(localeService.t('yudaoDocs.ribbon.printDoc')).toBe('矢量打印');
+    expect(localeService.t('yudaoDocs.hyperlinkBar.unlink')).toBe('取消链接');
+    localeService.setLocale(LocaleType.EN_US);
+    expect(localeService.t('yudaoDocs.ribbon.printDoc')).toBe('Print Document');
+    expect(localeService.t('yudaoDocs.hyperlinkBar.unlink')).toBe('Unlink');
+
+    // `outlineSidebar` feature flag resolution
+    expect(resolveDocsUIFeatures({}).outlineSidebar).toBe(false);
+    expect(resolveDocsUIFeatures({ outlineSidebar: true }).outlineSidebar).toBe(true);
+
+    // `PrintDocOperation` compiles vector PDF and succeeds cleanly in headless environment
+    const snap = buildStructuredDocData({
+      title: 'Print Op Doc',
+      paragraphs: [{ segments: ['矢量打印测试正文'] }],
+    });
+    const fakeDocModel = {
+      getUnitId: () => snap.id,
+      getSnapshot: () => snap,
+    };
+    const injector = new Injector([
+      [
+        IUniverInstanceService,
+        {
+          useValue: {
+            getCurrentUnitOfType: () => fakeDocModel,
+            getUnit: () => fakeDocModel,
+          } as unknown as IUniverInstanceService,
+        },
+      ],
+    ]);
+    expect(injector.invoke(PrintDocOperation.handler, {})).toBe(true);
+
+    localeService.dispose();
     injector.dispose();
   });
 });

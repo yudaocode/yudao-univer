@@ -9,6 +9,8 @@ export interface IUniverDocsUIFeatures {
   sdtControls?: boolean;
   /** Enable business dataset tree & variable binding for contract/EMR templates. Default: `false` */
   datasetBinding?: boolean;
+  /** Enable standalone Document Outline & Word Count left sidebar even when `sdtControls` / `datasetBinding` are disabled. Default: `false` */
+  outlineSidebar?: boolean;
   /** Enable print headers/footers & pagination helper shortcuts. Default: `false` */
   printPagination?: boolean;
   /** Show one-click sample dataset fill button in dataset sidebar. Default: `true` */
@@ -61,6 +63,7 @@ export function resolveDocsUIFeatures(raw?: IUniverDocsUIFeatures): IResolvedDoc
   return {
     sdtControls: Boolean(raw?.sdtControls),
     datasetBinding: Boolean(raw?.datasetBinding),
+    outlineSidebar: Boolean(raw?.outlineSidebar),
     printPagination: Boolean(raw?.printPagination),
     sampleFill: raw?.sampleFill ?? true,
     fieldDrag: raw?.fieldDrag ?? true,

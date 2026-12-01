@@ -213,11 +213,14 @@ export interface IDocFormValidationResult {
 }
 
 export interface IDocCatalogItem {
+  id?: string;
   level: 1 | 2 | 3 | 4 | 5 | 6;
   title: string;
   startIndex: number;
   endIndex: number;
   paragraphId?: string;
+  pageNo?: number;
+  subCatalog?: IDocCatalogItem[];
 }
 
 export interface IDocVersionSnapshot {
@@ -663,6 +666,10 @@ export interface IDocFindReplaceOptions {
   matchCase?: boolean;
   wholeWord?: boolean;
   useRegex?: boolean;
+  /** Optional 0-based match index to replace only a single occurrence instead of all matches */
+  replaceIndex?: number;
+  /** Skip matches inside locked SDTs, readonly DocAreas, locked table cells, or disabled Titles */
+  respectLocks?: boolean;
 }
 
 export interface IDocReadabilityStatistics {
@@ -722,14 +729,23 @@ export interface IDocPageBorderConfig {
   style?: 'single' | 'double';
 }
 
+export type DocWatermarkLayer = 'behind' | 'front';
+
 export interface IDocPrintConfig {
   watermarkText?: string;
   watermarkGapPt?: number;
+  watermarkLayer?: DocWatermarkLayer;
+  watermarkColor?: string;
+  watermarkOpacity?: number;
+  watermarkFontSizePt?: number;
+  watermarkRotationDeg?: number;
+  watermarkRepeat?: boolean;
   imageWatermarkDataUrl?: string;
   imageWatermarkOpacity?: number;
   imageWatermarkRotationDeg?: number;
   imageWatermarkRepeat?: boolean;
   imageWatermarkGapPt?: number;
+  includeComments?: boolean;
   redHeaderTitle?: string;
   showPageFooter?: boolean;
   showLineNumbers?: boolean;
@@ -1004,6 +1020,10 @@ export interface IDocTemplateMetadata {
   listDefinitions?: Record<string, { glyphType: DocListGlyphType; levels?: Record<number, DocListGlyphType> }>;
   /** Round 1: Task/checkbox list checked state keyed by `paragraphId` */
   listParagraphChecks?: Record<string, boolean>;
+  /** Round 3: Document comment threads synchronized with `CustomRangeType.COMMENT` & `word/comments.xml` */
+  comments?: IDocCommentThread[];
+  /** Round 3: Structured Title concept block properties keyed by `paragraphId` */
+  titleProperties?: Record<string, IDocTitleProperties>;
 }
 
 // ============================================================================
@@ -1291,12 +1311,28 @@ export type DocTableBorderPreset = 'all' | 'empty' | 'external' | 'internal' | '
 export type DocTableCellSlashType = 'none' | 'forward' | 'back' | 'both';
 export type DocTableAutoFitMode = 'content' | 'window';
 
+export type DocCellBorderLineStyle = 'single' | 'double' | 'dashed' | 'dotted' | 'none';
+
+export interface IDocCellBorderEdgeSpec {
+  style?: DocCellBorderLineStyle;
+  widthPt?: number;
+  color?: string;
+}
+
+export interface IDocTableCellBorders {
+  top?: IDocCellBorderEdgeSpec;
+  bottom?: IDocCellBorderEdgeSpec;
+  left?: IDocCellBorderEdgeSpec;
+  right?: IDocCellBorderEdgeSpec;
+}
+
 export interface IDocTableCellProperties {
   slashType?: DocTableCellSlashType;
   verticalAlign?: 'top' | 'center' | 'bottom';
   locked?: boolean;
   hint?: string;
   backgroundColor?: string;
+  borders?: IDocTableCellBorders;
 }
 
 export type DocPageOrientation = 'portrait' | 'landscape';
@@ -1351,4 +1387,184 @@ export interface IDocVisualComparisonResult {
   insertCount: number;
   deleteCount: number;
 }
+
+// ============================================================================
+// Round 3 Hyperlinks, Comments, Extensibility, Multi-Option Hit, Title & Events
+// ============================================================================
+
+export interface IDocHyperlinkEntry {
+  id: string;
+  url: string;
+  text: string;
+  tooltip?: string;
+  isInternalAnchor: boolean;
+  anchor?: string;
+  startIndex: number;
+  endIndex: number;
+}
+
+export interface IDocInsertHyperlinkSpec {
+  id?: string;
+  url: string;
+  text?: string;
+  tooltip?: string;
+  startOffset?: number;
+  endOffset?: number;
+}
+
+export interface IDocUpdateHyperlinkSpec {
+  url?: string;
+  text?: string;
+  tooltip?: string;
+}
+
+export interface IDocCommentReply {
+  id: string;
+  author: string;
+  createdAt: string;
+  initials?: string;
+  content: string;
+}
+
+export interface IDocCommentThread {
+  id: string;
+  author: string;
+  createdAt: string;
+  initials?: string;
+  content: string;
+  quoteText?: string;
+  resolved?: boolean;
+  startIndex: number;
+  endIndex: number;
+  replies: IDocCommentReply[];
+}
+
+export interface IDocAddCommentSpec {
+  id?: string;
+  author?: string;
+  initials?: string;
+  createdAt?: string;
+  content: string;
+  startOffset?: number;
+  endOffset?: number;
+}
+
+export interface IDocReplyCommentSpec {
+  id?: string;
+  author?: string;
+  initials?: string;
+  createdAt?: string;
+  content: string;
+}
+
+export interface IDocContextMenuContext {
+  isReadonly: boolean;
+  mode: DocWorkMode;
+  editorHasSelection: boolean;
+  selectedText: string;
+  startOffset: number;
+  endOffset: number;
+  isInTable: boolean;
+  activeSdtControl: IDocResolvedSdtControl | null;
+  zone: 'body' | 'header' | 'footer';
+}
+
+export interface IDocContextMenuItem {
+  key: string;
+  name?: string;
+  shortCut?: string;
+  isDivider?: boolean;
+  icon?: string;
+  childMenus?: IDocContextMenuItem[];
+  when?: (ctx: IDocContextMenuContext) => boolean;
+  callback?: (docApi: any, ctx: IDocContextMenuContext) => void;
+}
+
+export interface IDocShortcutItem {
+  key: string;
+  ctrl?: boolean;
+  meta?: boolean;
+  mod?: boolean;
+  shift?: boolean;
+  alt?: boolean;
+  isGlobal?: boolean;
+  when?: (ctx: IDocContextMenuContext) => boolean;
+  callback: (docApi: any, ctx: IDocContextMenuContext) => void;
+}
+
+export interface IDocMultiOptionSpan {
+  index: number;
+  label: string;
+  value: string;
+  checked: boolean;
+  startIndex: number;
+  endIndex: number;
+}
+
+export interface IDocTitleProperties {
+  conceptId: string;
+  deletable?: boolean;
+  disabled?: boolean;
+}
+
+export interface IDocInsertTitleSpec {
+  id?: string;
+  text: string;
+  level?: 1 | 2 | 3 | 4 | 5 | 6;
+  offset?: number;
+  titleProperties: IDocTitleProperties;
+}
+
+export interface IDocTitleEntry {
+  id: string;
+  paragraphId: string;
+  paragraphIndex: number;
+  level: 1 | 2 | 3 | 4 | 5 | 6;
+  text: string;
+  sectionText: string;
+  startIndex: number;
+  endIndex: number;
+  conceptId: string;
+  deletable: boolean;
+  disabled: boolean;
+}
+
+export interface IDocBeforeSaveEvent {
+  unitId: string;
+  snapshot: import('@univerjs/core').IDocumentData;
+  cancel: () => void;
+  readonly canceled: boolean;
+}
+
+export interface IDocSavedEvent {
+  unitId: string;
+  snapshot: import('@univerjs/core').IDocumentData;
+}
+
+export interface IDocControlChangeEvent {
+  unitId: string;
+  controlId: string | null;
+  previousControlId: string | null;
+  control: IDocResolvedSdtControl | null;
+}
+
+export interface IDocControlValueChangeEvent {
+  unitId: string;
+  controlId: string;
+  tag: string;
+  previousValue: string | boolean | undefined;
+  value: string | boolean;
+  control: IDocResolvedSdtControl | null;
+}
+
+export interface IDocModeChangeEvent {
+  unitId: string;
+  mode: DocWorkMode;
+}
+
+export interface IDocContentChangeEvent {
+  unitId: string;
+  snapshot: import('@univerjs/core').IDocumentData;
+}
+
 

@@ -2,6 +2,7 @@ export * from './commands/doc-sdt.command';
 export {
   exportDocToOdtBytes,
   exportDocToRtf,
+  importHtmlToDocData,
   importLegacyDocBytes,
   inflateRawSync,
 } from './exporter/doc-legacy-compat';
@@ -58,6 +59,12 @@ export {
   type IDocSaveContext,
 } from './services/doc-io.service';
 export { DocSdtService, IDocSdtService } from './services/doc-sdt.service';
+export {
+  DocExtensionRegistryService,
+  doesDocShortcutMatchEvent,
+  IDocExtensionRegistryService,
+  type IDocShortcutKeyboardEventLike,
+} from './services/doc-extension-registry.service';
 export * from './types/doc-sdt';
 export {
   renderDocChartSvg,
@@ -114,6 +121,7 @@ export {
   evaluateVisibleIfCondition,
   extractAnchorTypography,
   extractDocCatalog,
+  extractDocCatalogTree,
   extractDocFormValues,
   fillDatasetIntoDocSnapshot,
   flattenCascaderLeafItems,
@@ -201,6 +209,7 @@ export {
   getColumnGroupConfigFromSnapshot,
   getDocPrintConfigFromSnapshot,
   getDocumentStatistics,
+  getReadabilityStatistics,
   getParagraphBorderAndShading,
   getParagraphPagination,
   getParagraphTabStops,
@@ -360,3 +369,27 @@ export {
   setDocCascadeRulesInSnapshot,
   unregisterDocMacro,
 } from './utils/doc-cascade-and-particles';
+export {
+  addDocCommentInSnapshot,
+  cancelHyperlinkInSnapshot,
+  computeAuthorInitials,
+  computeToggledMultiOptionValue,
+  deleteDocCommentFromSnapshot,
+  deleteHyperlinkFromSnapshot,
+  DOC_HYPERLINK_DEFAULT_COLOR,
+  getDocTitleEntriesFromSnapshot,
+  getDocTitleValueFromSnapshot,
+  getMultiOptionHitIndexAtOffset,
+  getMultiOptionSpansForSdtControl,
+  insertDocTitleInSnapshot,
+  insertHyperlinkIntoSnapshot,
+  isEditBlockedByTitleLock,
+  listDocCommentsFromSnapshot,
+  listDocHyperlinks,
+  replyDocCommentInSnapshot,
+  resolveDocCommentInSnapshot,
+  sanitizeDocHyperlinkUrl,
+  setDocTitlePropertiesInSnapshot,
+  toggleDocScriptInSnapshot,
+  updateHyperlinkInSnapshot,
+} from './utils/doc-round3-enhancements';

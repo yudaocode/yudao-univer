@@ -33,6 +33,9 @@ import {
   type IDocCalloutBlock,
   type IDocCascaderNode,
   type IDocCatalogItem,
+  type IDocCellBorderEdgeSpec,
+  type IDocCommentReply,
+  type IDocCommentThread,
   type IDocDocumentStats,
   type IDocFieldDiffItem,
   type IDocFieldEntry,
@@ -45,6 +48,8 @@ import {
   type IDocSdtHighlightRule,
   type IDocSdtOptionItem,
   type IDocSnapshotDiffResult,
+  type IDocTableCellBorders,
+  type IDocTableCellProperties,
   type IDocTableRowLoopConfig,
   type IDocTableSummary,
   type IDocTemplateMetadata,
@@ -54,7 +59,9 @@ import {
 } from '../types/doc-sdt';
 import { buildQrOrBarcodeDataUri, encodeUtf8Base64DataUri } from './doc-medical-and-blocks';
 import { evaluateCascadeCondition, evaluateDocCascadeRules } from './doc-cascade-and-particles';
+import { computeAuthorInitials, sanitizeDocHyperlinkUrl } from './doc-round3-enhancements';
 import {
+  estimateDocOffsetPageNumber,
   expandRepeatingSectionTemplate,
   recalculateInlineFormulasInPlace,
   resolveTableHeaderRowCount,
@@ -163,7 +170,9 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
     Boolean(metadata.tableBorderPresets && Object.keys(metadata.tableBorderPresets).length > 0) ||
     Boolean(metadata.tableCellProperties && Object.keys(metadata.tableCellProperties).length > 0) ||
     Boolean(metadata.listDefinitions && Object.keys(metadata.listDefinitions).length > 0) ||
-    Boolean(metadata.listParagraphChecks && Object.keys(metadata.listParagraphChecks).length > 0);
+    Boolean(metadata.listParagraphChecks && Object.keys(metadata.listParagraphChecks).length > 0) ||
+    Boolean(metadata.comments?.length) ||
+    Boolean(metadata.titleProperties && Object.keys(metadata.titleProperties).length > 0);
 
   if (hasContent) {
     resources.push({
@@ -2866,6 +2875,33 @@ export type DocBuilderSegment =
         instrText: string;
         value: string;
       };
+    }
+  | {
+      hyperlink: {
+        id?: string;
+        url: string;
+        tooltip?: string;
+      };
+      text?: string;
+      style?: ITextStyle;
+      innerSegments?: DocBuilderSegment[];
+    }
+  | {
+      commentStart: {
+        wId: string;
+        id?: string;
+        author?: string;
+        createdAt?: string;
+        initials?: string;
+        content?: string;
+        resolved?: boolean;
+        replies?: IDocCommentReply[];
+      };
+    }
+  | {
+      commentEnd: {
+        wId: string;
+      };
     };
 
 export interface IDocBuilderParagraphInput {
@@ -2883,6 +2919,7 @@ export interface IDocBuilderTableCellInput {
   colSpan?: number;
   rowSpan?: number;
   backgroundRgb?: string;
+  borders?: IDocTableCellBorders;
   /** Optional rich multi-paragraph cell content (preserving multi-run styles & nested SDT controls) */
   paragraphs?: IDocBuilderParagraphInput[];
 }
@@ -2930,10 +2967,25 @@ export function buildStructuredDocData(params: {
   const repeatHeaderMeta: Record<string, number> = {};
   const builtRevisions: IDocTrackRevision[] = [];
   const openBookmarks = new Map<string, { name: string; startOffset: number }>();
+  const openComments = new Map<
+    string,
+    {
+      id: string;
+      author: string;
+      createdAt: string;
+      initials: string;
+      content: string;
+      resolved: boolean;
+      replies: IDocCommentReply[];
+      startOffset: number;
+    }
+  >();
   const builtBookmarks: IDocBookmark[] = [];
+  const builtComments: IDocCommentThread[] = [];
   const builtCallouts: IDocCalloutBlock[] = [];
   const builtQuotes: IDocQuoteBlock[] = [];
   const builtDocFields: Record<string, IDocFieldEntry> = {};
+  const builtTableCellProps: Record<string, IDocTableCellProperties> = {};
 
   const blocks: DocBuilderBlockInput[] = params.blocks ?? params.paragraphs ?? [{ segments: [''] }];
 
@@ -3005,6 +3057,102 @@ export function buildStructuredDocData(params: {
           },
         });
         builtDocFields[fldId] = entry;
+      } else if ('hyperlink' in seg) {
+        const cleanUrl = sanitizeDocHyperlinkUrl(seg.hyperlink.url);
+        const hlId = seg.hyperlink.id || `hl_${generateRandomId(6)}`;
+        const st = dataStream.length;
+        if (seg.innerSegments && seg.innerSegments.length > 0) {
+          appendSegmentList(seg.innerSegments, para);
+        } else {
+          const linkText = seg.text ?? cleanUrl;
+          dataStream += linkText;
+          const edText = dataStream.length;
+          if (edText > st) {
+            textRuns.push({
+              st,
+              ed: edText,
+              ts: {
+                cl: { rgb: '#2563eb' },
+                ul: { s: 1 },
+                ...(seg.style ?? {}),
+              },
+            });
+          }
+        }
+        const ed = dataStream.length;
+        if (ed > st && cleanUrl) {
+          // Ensure default link color + underline on runs inside `[st, ed)` when not explicitly overridden
+          for (const tr of textRuns) {
+            if (tr.st >= st && tr.ed <= ed) {
+              tr.ts = {
+                cl: { rgb: '#2563eb' },
+                ul: { s: 1 },
+                ...(tr.ts ?? {}),
+              };
+            }
+          }
+          customRanges.push({
+            rangeId: hlId,
+            rangeType: CustomRangeType.HYPERLINK,
+            startIndex: st,
+            endIndex: ed - 1,
+            wholeEntity: false,
+            properties: {
+              url: cleanUrl,
+              ...(seg.hyperlink.tooltip ? { tooltip: seg.hyperlink.tooltip } : {}),
+            },
+          });
+        }
+      } else if ('commentStart' in seg) {
+        const author = seg.commentStart.author || '审阅者';
+        openComments.set(seg.commentStart.wId, {
+          id: seg.commentStart.id || `cmt_${seg.commentStart.wId}`,
+          author,
+          createdAt: seg.commentStart.createdAt || new Date().toISOString(),
+          initials: seg.commentStart.initials || computeAuthorInitials(author),
+          content: seg.commentStart.content ?? '',
+          resolved: Boolean(seg.commentStart.resolved),
+          replies: seg.commentStart.replies ? Tools.deepClone(seg.commentStart.replies) : [],
+          startOffset: dataStream.length,
+        });
+      } else if ('commentEnd' in seg) {
+        const opened = openComments.get(seg.commentEnd.wId);
+        if (opened) {
+          openComments.delete(seg.commentEnd.wId);
+          const endExclusive = dataStream.length;
+          const startIdx = opened.startOffset;
+          const endIdx = endExclusive > startIdx ? endExclusive - 1 : startIdx;
+          const quoteText = dataStream
+            .slice(startIdx, endIdx + 1)
+            .replace(/[\r\n\u0000-\u001F]/g, '');
+          customRanges.push({
+            rangeId: opened.id,
+            rangeType: CustomRangeType.COMMENT,
+            startIndex: startIdx,
+            endIndex: endIdx,
+            wholeEntity: false,
+            properties: {
+              author: opened.author,
+              createdAt: opened.createdAt,
+              initials: opened.initials,
+              content: opened.content,
+              resolved: opened.resolved,
+              replies: Tools.deepClone(opened.replies),
+            },
+          });
+          builtComments.push({
+            id: opened.id,
+            author: opened.author,
+            createdAt: opened.createdAt,
+            initials: opened.initials,
+            content: opened.content,
+            quoteText,
+            resolved: opened.resolved,
+            startIndex: startIdx,
+            endIndex: endIdx,
+            replies: Tools.deepClone(opened.replies),
+          });
+        }
       } else if ('bookmarkStart' in seg) {
         openBookmarks.set(seg.bookmarkStart.wId, {
           name: seg.bookmarkStart.name,
@@ -3271,7 +3419,26 @@ export function buildStructuredDocData(params: {
           });
           dataStream += DataStreamTreeTokenType.TABLE_CELL_END;
 
-          const border = makeDefaultCellBorder();
+          const defaultBorder = makeDefaultCellBorder();
+          const toCellBorderObj = (edge?: IDocCellBorderEdgeSpec) => {
+            if (!edge) return defaultBorder;
+            if (edge.style === 'none') {
+              return {
+                color: { rgb: edge.color || '#ffffff' },
+                width: { v: 0, u: NumberUnitType.POINT },
+              };
+            }
+            return {
+              color: { rgb: edge.color || '#cbd5e1' },
+              width: { v: edge.widthPt ?? 1, u: NumberUnitType.POINT },
+            };
+          };
+          if (cellObj.borders) {
+            builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] = {
+              ...(builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] ?? {}),
+              borders: Tools.deepClone(cellObj.borders),
+            };
+          }
           cellDefs.push({
             margin: {
               start: { v: 8, u: NumberUnitType.POINT },
@@ -3282,10 +3449,10 @@ export function buildStructuredDocData(params: {
             rowSpan: cellObj.rowSpan ?? 1,
             columnSpan: cellObj.colSpan ?? 1,
             ...(cellObj.backgroundRgb ? { backgroundColor: { rgb: cellObj.backgroundRgb } } : {}),
-            borderTop: border,
-            borderBottom: border,
-            borderLeft: border,
-            borderRight: border,
+            borderTop: toCellBorderObj(cellObj.borders?.top),
+            borderBottom: toCellBorderObj(cellObj.borders?.bottom),
+            borderLeft: toCellBorderObj(cellObj.borders?.left),
+            borderRight: toCellBorderObj(cellObj.borders?.right),
           });
         }
         const effectiveHdrCount =
@@ -3399,17 +3566,21 @@ export function buildStructuredDocData(params: {
     Object.keys(repeatHeaderMeta).length > 0 ||
     builtRevisions.length > 0 ||
     builtBookmarks.length > 0 ||
+    builtComments.length > 0 ||
     builtCallouts.length > 0 ||
     builtQuotes.length > 0 ||
-    Object.keys(builtDocFields).length > 0
+    Object.keys(builtDocFields).length > 0 ||
+    Object.keys(builtTableCellProps).length > 0
   ) {
     writeDocTemplateMetadataToSnapshot(docData, {
       ...(Object.keys(rowLoopMeta).length > 0 ? { tableRowLoops: rowLoopMeta } : {}),
       ...(Object.keys(repeatHeaderMeta).length > 0 ? { tableRepeatHeaders: repeatHeaderMeta } : {}),
       ...(builtBookmarks.length > 0 ? { bookmarks: builtBookmarks } : {}),
+      ...(builtComments.length > 0 ? { comments: builtComments } : {}),
       ...(builtCallouts.length > 0 ? { callouts: builtCallouts } : {}),
       ...(builtQuotes.length > 0 ? { quotes: builtQuotes } : {}),
       ...(Object.keys(builtDocFields).length > 0 ? { docFields: builtDocFields } : {}),
+      ...(Object.keys(builtTableCellProps).length > 0 ? { tableCellProperties: builtTableCellProps } : {}),
       ...(builtRevisions.length > 0
         ? {
             trackChangesEnabled: true,
@@ -3484,17 +3655,51 @@ export function extractDocCatalog(snapshot: Partial<IDocumentData> | null | unde
     }
 
     if (level) {
+      const catId = para.paragraphId || `cat_${i}`;
       catalog.push({
+        id: catId,
         level,
         title: cleanText,
         startIndex: pStart,
         endIndex: pEnd,
         paragraphId: para.paragraphId,
+        pageNo: estimateDocOffsetPageNumber(snapshot as Partial<IDocumentData>, pStart),
       });
     }
   }
 
   return catalog;
+}
+
+/**
+ * Builds a nested `subCatalog` outline hierarchy (`H1 -> H2 -> H3 ...`) with `pageNo` on every node.
+ */
+export function extractDocCatalogTree(
+  snapshot: Partial<IDocumentData> | null | undefined
+): IDocCatalogItem[] {
+  const flat = extractDocCatalog(snapshot);
+  if (flat.length === 0) return [];
+
+  const roots: IDocCatalogItem[] = [];
+  const stack: IDocCatalogItem[] = [];
+
+  for (const item of flat) {
+    const node: IDocCatalogItem = {
+      ...item,
+      subCatalog: [],
+    };
+    while (stack.length > 0 && stack[stack.length - 1]!.level >= node.level) {
+      stack.pop();
+    }
+    if (stack.length === 0) {
+      roots.push(node);
+    } else {
+      stack[stack.length - 1]!.subCatalog!.push(node);
+    }
+    stack.push(node);
+  }
+
+  return roots;
 }
 
 export { extractDocCatalog as getDocumentOutline };
@@ -4784,7 +4989,10 @@ export function evaluateLiveVisibilityClauses(
 export function getDocumentStats(snapshot: Partial<IDocumentData> | null | undefined): IDocDocumentStats {
   const body = snapshot?.body;
   const rawStream = body?.dataStream ?? '';
-  const cleanText = rawStream.replace(/[\r\n\u0000-\u001F]/g, '');
+  const cleanText = rawStream.replace(
+    /[\r\n\u200B-\u200D\uFEFF\uFFFC\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,
+    ''
+  );
   const charCount = Array.from(cleanText).length;
   const nonWhitespaceStr = cleanText.replace(/\s+/g, '');
   const nonWhitespaceCharCount = Array.from(nonWhitespaceStr).length;
@@ -4805,7 +5013,7 @@ export function getDocumentStats(snapshot: Partial<IDocumentData> | null | undef
   const sdtRequiredCount = requiredControls.length;
   const sdtFilledRequiredCount = requiredControls.filter((c) =>
     c.kind === 'checkbox'
-      ? c.value === true
+      ? c.value === true || (typeof c.value === 'string' && c.value.trim() !== '')
       : !c.showingPlaceholder && String(c.value ?? '').trim() !== ''
   ).length;
 

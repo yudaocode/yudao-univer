@@ -2474,5 +2474,47 @@ export function reconcileTemplateMetadataWithLiveSnapshot(
     delete nextMeta.tocConfig;
   }
 
+  // Reconcile Round 3 comments & Title concept properties with live snapshot
+  const liveCommentRanges = (body.customRanges ?? []).filter(
+    (r) => r.rangeType === CustomRangeType.COMMENT
+  );
+  if (liveCommentRanges.length > 0 || nextMeta.comments) {
+    const prevById = new Map((nextMeta.comments ?? []).map((c) => [c.id, c]));
+    nextMeta.comments = liveCommentRanges.map((r) => {
+      const existing = prevById.get(r.rangeId);
+      const props = (r.properties ?? {}) as Record<string, any>;
+      const quoteText = (body.dataStream ?? '')
+        .slice(r.startIndex, r.endIndex + 1)
+        .replace(/[\r\n\u0000-\u001F]/g, '');
+      return {
+        id: r.rangeId,
+        author: existing?.author || String(props.author ?? '审阅者'),
+        createdAt: existing?.createdAt || String(props.createdAt ?? new Date().toISOString()),
+        initials: existing?.initials || (props.initials ? String(props.initials) : undefined),
+        content: existing?.content || String(props.content ?? ''),
+        quoteText,
+        resolved: existing?.resolved ?? Boolean(props.resolved),
+        startIndex: r.startIndex,
+        endIndex: r.endIndex,
+        replies: existing?.replies ?? (Array.isArray(props.replies) ? props.replies : []),
+      };
+    });
+  }
+
+  const nextTitleProps: Record<string, any> = {};
+  for (const p of body.paragraphs ?? []) {
+    const pStyle = (p.paragraphStyle ?? {}) as Record<string, any>;
+    const inlineTp = pStyle.yudaoTitleProperties;
+    const prevTp = p.paragraphId ? nextMeta.titleProperties?.[p.paragraphId] : undefined;
+    if (p.paragraphId && (inlineTp || prevTp)) {
+      nextTitleProps[p.paragraphId] = { ...(prevTp ?? {}), ...(inlineTp ?? {}) };
+    }
+  }
+  if (Object.keys(nextTitleProps).length > 0) {
+    nextMeta.titleProperties = nextTitleProps;
+  } else {
+    delete nextMeta.titleProperties;
+  }
+
   return nextMeta;
 }

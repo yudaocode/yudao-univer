@@ -1,8 +1,12 @@
 import {
   CustomRangeType,
+  DataStreamTreeTokenType,
   type DocumentDataModel,
   ICommandService,
   IUniverInstanceService,
+  LocaleService,
+  Quantity,
+  Tools,
   UniverInstanceType,
 } from '@univerjs/core';
 import { DocSelectionManagerService } from '@univerjs/docs';
@@ -12,27 +16,47 @@ import { useDependency, useObservable } from '@univerjs/ui';
 import {
   applyCopyPolicyToSelectedText,
   autoCropCanvasToPngDataUrl,
+  CancelDocHyperlinkCommand,
   canRoleEditSdtControl,
+  computeToggledMultiOptionValue,
   DEFAULT_CASCADER_OPTIONS,
+  type DocImageWrapType,
   type DocSdtKind,
   evaluateSafeDocExpression,
   getDocCopyPastePolicyFromSnapshot,
+  getMultiOptionHitIndexAtOffset,
   type IDocCascaderNode,
+  type IDocContextMenuContext,
+  type IDocContextMenuItem,
+  IDocExtensionRegistryService,
+  type IDocHyperlinkEntry,
   type IDocResolvedSdtControl,
   IDocSdtService,
   type IDocSignatureStroke,
+  InsertDocCaptionCommand,
   InsertDocSdtCommand,
   isOffsetReadonlyByArea,
   JumpDocSdtControlCommand,
+  listDocBookmarks,
+  listDocHyperlinks,
   listDocSdtControls,
   normalizeSdtListItems,
   parseDateRangePair,
   parseSdtRangeToResolved,
+  readDocTemplateMetadataFromSnapshot,
   renderSignatureStrokesToSvgDataUri,
+  ReplaceDocUnitSnapshotCommand,
   resolveCascaderPath,
+  sanitizeDocHyperlinkUrl,
+  UpdateDocChartCommand,
+  UpdateDocHyperlinkCommand,
+  UpdateDocImageTransformCommand,
+  UpdateDocLatexFormulaCommand,
   UpdateDocSdtValueCommand,
+  UpdateDocSmartArtCommand,
 } from '@yudao/univer-docs';
 import React, { useEffect, useRef, useState } from 'react';
+import { PrintDocOperation } from '../../operations/docs-ui.operation';
 import {
   IDocsUIFeatureService,
   isDocSdtKindAllowed,
@@ -43,6 +67,27 @@ interface IPopoverState {
   control: IDocResolvedSdtControl;
   x: number;
   y: number;
+}
+
+interface IHyperlinkBarState {
+  entry: IDocHyperlinkEntry;
+  x: number;
+  y: number;
+}
+
+interface IEmbeddedBlockBarState {
+  blockId: string;
+  startIndex: number;
+  kind: 'latex' | 'medical' | 'chart' | 'smartArt' | 'image';
+  x: number;
+  y: number;
+}
+
+interface IContextMenuOverlayState {
+  x: number;
+  y: number;
+  items: IDocContextMenuItem[];
+  ctx: IDocContextMenuContext;
 }
 
 const SIGNATURE_PEN_COLORS = [
@@ -83,7 +128,14 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
   const commandService = useDependency(ICommandService);
   const sdtService = useDependency(IDocSdtService);
   const featureService = useDependency(IDocsUIFeatureService);
+  const extensionRegistry = useDependency(IDocExtensionRegistryService, Quantity.OPTIONAL);
+  const localeService = useDependency(LocaleService, Quantity.OPTIONAL);
   const features = useObservable(featureService.features$, featureService.getFeatures());
+  const t = (key: string, fallback: string): string => {
+    if (!localeService) return fallback;
+    const translated = localeService.t(key);
+    return translated && translated !== key ? translated : fallback;
+  };
 
   const unit = useObservable(
     () => instanceService.getCurrentTypeOfUnit$<DocumentDataModel>(UniverInstanceType.UNIVER_DOC),
@@ -93,6 +145,15 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
   );
 
   const [popover, setPopover] = useState<IPopoverState | null>(null);
+  const [hyperlinkBar, setHyperlinkBar] = useState<IHyperlinkBarState | null>(null);
+  const [editingLinkMode, setEditingLinkMode] = useState<boolean>(false);
+  const [draftLinkUrl, setDraftLinkUrl] = useState<string>('');
+  const [linkCopied, setLinkCopied] = useState<boolean>(false);
+  const [blockBar, setBlockBar] = useState<IEmbeddedBlockBarState | null>(null);
+  const [editingBlockMode, setEditingBlockMode] = useState<boolean>(false);
+  const [draftBlockInput, setDraftBlockInput] = useState<string>('');
+  const [contextMenu, setContextMenu] = useState<IContextMenuOverlayState | null>(null);
+  const [openSubMenuKey, setOpenSubMenuKey] = useState<string | null>(null);
   const [draftText, setDraftText] = useState<string>('');
   const [draftRangeStart, setDraftRangeStart] = useState<string>('');
   const [draftRangeEnd, setDraftRangeEnd] = useState<string>('');
@@ -104,9 +165,66 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
   const metaTick = useObservable(sdtService.metadataChange$, '');
   const lastPointerPosRef = useRef<{ x: number; y: number }>({ x: 380, y: 180 });
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const sigPopupCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const picFileInputRef = useRef<HTMLInputElement | null>(null);
   void metaTick;
+
+  const buildCurrentExtensionContext = (currentUnit: DocumentDataModel): IDocContextMenuContext => {
+    const uid = currentUnit.getUnitId();
+    const snap = currentUnit.getSnapshot();
+    const mode = sdtService.getDocMode(uid);
+    const activeRange = selectionManagerService.getActiveTextRange();
+    const startOffset = typeof activeRange?.startOffset === 'number' ? activeRange.startOffset : 0;
+    const endOffset =
+      typeof activeRange?.endOffset === 'number' && activeRange.endOffset >= startOffset
+        ? activeRange.endOffset
+        : startOffset;
+    const stream = snap.body?.dataStream ?? '';
+    const selectedText =
+      endOffset > startOffset
+        ? stream.slice(startOffset, endOffset).replace(/[\r\n\u0000-\u001F]/g, '')
+        : '';
+    const isInTable = Boolean(
+      (snap.body?.tables ?? []).some((tbl) => startOffset >= tbl.startIndex && startOffset < tbl.endIndex)
+    );
+    const activeCtrlId = sdtService.getActiveControlId();
+    const activeSdtControl = activeCtrlId
+      ? listDocSdtControls(snap, { includeSegments: true }).find((c) => c.id === activeCtrlId) ?? null
+      : null;
+    const segId = String((activeRange as { segmentId?: string } | null)?.segmentId ?? '');
+    const zone: 'body' | 'header' | 'footer' = segId
+      ? snap.headers?.[segId]
+        ? 'header'
+        : snap.footers?.[segId]
+          ? 'footer'
+          : 'body'
+      : 'body';
+    const isReadonly = mode === 'view' || isOffsetReadonlyByArea(snap, startOffset, mode);
+    return {
+      isReadonly,
+      mode,
+      editorHasSelection: endOffset > startOffset,
+      selectedText,
+      startOffset,
+      endOffset,
+      isInTable,
+      activeSdtControl,
+      zone,
+    };
+  };
+
+  const resolveExtensionDocApi = (currentUnit: DocumentDataModel): unknown => {
+    const uid = currentUnit.getUnitId();
+    const fallbackApi = {
+      getId: () => uid,
+      save: () => currentUnit.getSnapshot(),
+      getMode: () => sdtService.getDocMode(uid),
+      executeCommand: (id: string, params?: Record<string, unknown>) =>
+        commandService.syncExecuteCommand(id, params),
+    };
+    return extensionRegistry ? extensionRegistry.resolveDocApi(uid, fallbackApi) : fallbackApi;
+  };
 
   // Track pointer coordinates, HTML5 field drag-and-drop, Tab jump in form mode & copy/paste policies
   useEffect(() => {
@@ -120,11 +238,16 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
 
     const onPointerDown = (ev: Event) => {
       const e = ev as PointerEvent;
-      if (popoverRef.current && e.target && popoverRef.current.contains(e.target as Node)) {
+      if (
+        (popoverRef.current && e.target && popoverRef.current.contains(e.target as Node)) ||
+        (overlayRef.current && e.target && overlayRef.current.contains(e.target as Node))
+      ) {
         return;
       }
       lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
       setPopover(null);
+      setContextMenu(null);
+      setOpenSubMenuKey(null);
     };
 
     const onDragOver = (ev: Event) => {
@@ -176,14 +299,50 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
 
     const onKeyDown = (ev: Event) => {
       const e = ev as KeyboardEvent;
+      const tgt = e.target as HTMLElement | null;
+      const isFormInput =
+        Boolean(tgt) &&
+        (tgt!.tagName === 'INPUT' || tgt!.tagName === 'TEXTAREA' || tgt!.tagName === 'SELECT') &&
+        (!popoverRef.current || !popoverRef.current.contains(tgt!)) &&
+        (!overlayRef.current || !overlayRef.current.contains(tgt!));
+
+      if (e.key === 'Escape') {
+        setContextMenu(null);
+        setOpenSubMenuKey(null);
+        setEditingLinkMode(false);
+        setEditingBlockMode(false);
+      }
+
+      // 1. Registered host extension shortcuts (`registerShortcutList`)
+      if (extensionRegistry) {
+        const extCtx = buildCurrentExtensionContext(unit);
+        const docApi = resolveExtensionDocApi(unit);
+        const matched = extensionRegistry.matchAndExecuteShortcut(
+          e,
+          docApi,
+          extCtx,
+          !isFormInput
+        );
+        if (matched) return;
+      }
+
+      // 2. Direct vector print (`Ctrl+P` / `Cmd+P`)
+      if (
+        !isFormInput &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'p'
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        commandService.syncExecuteCommand(PrintDocOperation.id, { unitId });
+        return;
+      }
+
       if (e.key !== 'Tab') return;
       if (sdtService.getDocMode(unitId) !== 'form') return;
-      const tgt = e.target as HTMLElement | null;
-      if (
-        tgt &&
-        (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT') &&
-        (!popoverRef.current || !popoverRef.current.contains(tgt))
-      ) {
+      if (isFormInput) {
         return;
       }
       e.preventDefault();
@@ -192,6 +351,31 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
         unitId,
         direction: e.shiftKey ? 'prev' : 'next',
       });
+    };
+
+    const onContextMenu = (ev: Event) => {
+      if (!extensionRegistry) return;
+      const e = ev as MouseEvent;
+      if (
+        (popoverRef.current && e.target && popoverRef.current.contains(e.target as Node)) ||
+        (overlayRef.current && e.target && overlayRef.current.contains(e.target as Node))
+      ) {
+        return;
+      }
+      const extCtx = buildCurrentExtensionContext(unit);
+      const items = extensionRegistry.getContextMenuList(extCtx);
+      if (items.length === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const maxW = typeof window !== 'undefined' ? window.innerWidth - 220 : 800;
+      const maxH = typeof window !== 'undefined' ? window.innerHeight - 240 : 600;
+      setContextMenu({
+        x: Math.max(12, Math.min(e.clientX, maxW)),
+        y: Math.max(12, Math.min(e.clientY, maxH)),
+        items,
+        ctx: extCtx,
+      });
+      setOpenSubMenuKey(null);
     };
 
     const onCopy = (ev: Event) => {
@@ -257,6 +441,7 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
     targetNode.addEventListener('dragover', onDragOver);
     targetNode.addEventListener('drop', onDrop);
     targetNode.addEventListener('keydown', onKeyDown, true);
+    targetNode.addEventListener('contextmenu', onContextMenu);
     targetNode.addEventListener('copy', onCopy, true);
     targetNode.addEventListener('paste', onPaste, true);
     return () => {
@@ -264,21 +449,26 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
       targetNode.removeEventListener('dragover', onDragOver);
       targetNode.removeEventListener('drop', onDrop);
       targetNode.removeEventListener('keydown', onKeyDown, true);
+      targetNode.removeEventListener('contextmenu', onContextMenu);
       targetNode.removeEventListener('copy', onCopy, true);
       targetNode.removeEventListener('paste', onPaste, true);
     };
-  }, [unit, renderManagerService, selectionManagerService, commandService, sdtService, featureService]);
+  }, [unit, renderManagerService, selectionManagerService, commandService, sdtService, featureService, extensionRegistry]);
 
-  // Sync cursor selection to activeControlId in Inspector
+  // Sync cursor selection to activeControlId, active Hyperlink floating bar & Embedded Block quick-toolbar
   useEffect(() => {
     if (!unit) return;
     const sub = selectionManagerService.textSelection$.subscribe(() => {
       const activeRange = selectionManagerService.getActiveTextRange();
-      const body = unit.getSnapshot().body;
-      if (!activeRange || !body?.customRanges) return;
+      const snap = unit.getSnapshot();
+      const body = snap.body;
+      if (!activeRange || !body) return;
       const offset = activeRange.startOffset ?? 0;
-      // Prefer innermost SDT control when nested inside a `'group'` SDT
-      const hits = body.customRanges
+      const endOffset =
+        typeof activeRange.endOffset === 'number' ? activeRange.endOffset : offset;
+
+      // 1. Prefer innermost SDT control when nested inside a `'group'` SDT
+      const hits = (body.customRanges ?? [])
         .filter(
           (r) =>
             r.rangeType === CustomRangeType.SDT &&
@@ -287,6 +477,59 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
         )
         .sort((a, b) => a.endIndex - a.startIndex - (b.endIndex - b.startIndex));
       sdtService.setActiveControlId(hits[0] ? hits[0].rangeId : null);
+
+      const { x, y } = lastPointerPosRef.current;
+      const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
+      const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
+      const barX = Math.min(Math.max(24, x - 60), winW - 360);
+      const barY = Math.min(Math.max(56, y + 18), winH - 120);
+
+      // 2. Hyperlink floating action bar (`CustomRangeType.HYPERLINK`)
+      const hitLink = listDocHyperlinks(snap).find(
+        (hl) => offset >= hl.startIndex && offset <= hl.endIndex + 1
+      );
+      if (hitLink) {
+        setHyperlinkBar({ entry: hitLink, x: barX, y: barY });
+        setDraftLinkUrl(hitLink.url);
+        setEditingLinkMode(false);
+        setLinkCopied(false);
+      } else {
+        setHyperlinkBar(null);
+        setEditingLinkMode(false);
+      }
+
+      // 3. Contextual floating quick-toolbar for embedded `\b` `CUSTOM_BLOCK` (`latexFormulas`, `medicalFormulas`, `docCharts`, `smartArts`, `drawings`)
+      const stream = body.dataStream ?? '';
+      const candidateBlock = (body.customBlocks ?? []).find(
+        (b) =>
+          !b.noteType &&
+          (b.startIndex === offset ||
+            (endOffset === offset + 1 && b.startIndex === offset) ||
+            (offset > 0 && endOffset === offset && stream[offset - 1] === DataStreamTreeTokenType.CUSTOM_BLOCK && b.startIndex === offset - 1))
+      );
+      if (candidateBlock) {
+        const meta = readDocTemplateMetadataFromSnapshot(snap);
+        const bid = candidateBlock.blockId;
+        let kind: IEmbeddedBlockBarState['kind'] | null = null;
+        if (meta.latexFormulas?.[bid]) kind = 'latex';
+        else if (meta.medicalFormulas?.[bid]) kind = 'medical';
+        else if (meta.docCharts?.[bid]) kind = 'chart';
+        else if (meta.smartArts?.[bid]) kind = 'smartArt';
+        else if ((snap.drawings as Record<string, unknown> | undefined)?.[bid]) kind = 'image';
+        if (kind) {
+          setBlockBar({
+            blockId: bid,
+            startIndex: candidateBlock.startIndex,
+            kind,
+            x: barX,
+            y: barY,
+          });
+          setEditingBlockMode(false);
+          return;
+        }
+      }
+      setBlockBar(null);
+      setEditingBlockMode(false);
     });
     return () => sub.unsubscribe();
   }, [unit, selectionManagerService, sdtService]);
@@ -304,13 +547,31 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
         const docEventService = renderUnit.with(DocEventManagerService);
         clickSub = docEventService.clickCustomRanges$.subscribe((payload: any) => {
           const range = payload?.range;
-          if (!range || range.rangeType !== CustomRangeType.SDT) return;
+          if (!range) return;
+
+          if (range.rangeType === CustomRangeType.HYPERLINK) {
+            const snap = unit.getSnapshot();
+            const hitHl = listDocHyperlinks(snap).find((h) => h.id === range.rangeId);
+            if (hitHl) {
+              const { x, y } = lastPointerPosRef.current;
+              const clampedX = Math.min(Math.max(24, x - 60), window.innerWidth - 360);
+              const clampedY = Math.min(Math.max(56, y + 16), window.innerHeight - 120);
+              setHyperlinkBar({ entry: hitHl, x: clampedX, y: clampedY });
+              setDraftLinkUrl(hitHl.url);
+              setEditingLinkMode(false);
+              setLinkCopied(false);
+            }
+            return;
+          }
+
+          if (range.rangeType !== CustomRangeType.SDT) return;
 
           if (sdtService.getDocMode(unitId) === 'view') return;
           sdtService.setActiveControlId(range.rangeId);
           if (!featureService.getFeatures().sdtControls) return;
 
-          const body = unit.getSnapshot().body;
+          const snap = unit.getSnapshot();
+          const body = snap.body;
           if (!body) return;
           const latestRange = body.customRanges?.find((r) => r.rangeId === range.rangeId) ?? range;
           const resolved = parseSdtRangeToResolved(body, latestRange);
@@ -321,11 +582,12 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
           const currentMode = sdtService.getDocMode(unitId);
           const currentActiveRole = sdtService.getActiveRole(unitId);
           const roleAllowed = canRoleEditSdtControl(resolved, currentMode, currentActiveRole);
+          const areaReadOnly = isOffsetReadonlyByArea(snap, resolved.startIndex, currentMode);
           const normalizedOptions = normalizeSdtListItems(resolved) ?? [];
 
           // Single boolean checkbox (no multi-option list): instant 1-click toggle right on the page!
           if (resolved.kind === 'checkbox' && normalizedOptions.length === 0) {
-            if (!isContentLocked && roleAllowed) {
+            if (!isContentLocked && roleAllowed && !areaReadOnly) {
               commandService.syncExecuteCommand(UpdateDocSdtValueCommand.id, {
                 unitId,
                 controlId: resolved.id,
@@ -334,6 +596,36 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
               return;
             }
             if (isContentLocked) return;
+          }
+
+          // Multi-option `radio` or multi-option `checkbox` SDT: 1-click inline hit-index option toggle!
+          if (
+            (resolved.kind === 'radio' ||
+              (resolved.kind === 'checkbox' && normalizedOptions.length > 0)) &&
+            !isContentLocked &&
+            roleAllowed &&
+            !areaReadOnly
+          ) {
+            const rawClickOffset =
+              typeof payload?.offset === 'number'
+                ? payload.offset
+                : typeof payload?.charIndex === 'number'
+                  ? payload.charIndex
+                  : selectionManagerService.getActiveTextRange()?.startOffset;
+            if (typeof rawClickOffset === 'number') {
+              const hitOptIdx = getMultiOptionHitIndexAtOffset(resolved, rawClickOffset);
+              if (hitOptIdx >= 0) {
+                const toggled = computeToggledMultiOptionValue(resolved, hitOptIdx);
+                if (toggled.allowed) {
+                  commandService.syncExecuteCommand(UpdateDocSdtValueCommand.id, {
+                    unitId,
+                    controlId: resolved.id,
+                    value: toggled.value,
+                  });
+                  return;
+                }
+              }
+            }
           }
 
           const { x, y } = lastPointerPosRef.current;
@@ -379,13 +671,506 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
     }
 
     return () => clickSub?.unsubscribe();
-  }, [unit, renderManagerService, commandService, sdtService, featureService]);
+  }, [unit, renderManagerService, selectionManagerService, commandService, sdtService, featureService]);
 
-  if (!popover || !unit || !features.sdtControls) return null;
+  if (!unit) return null;
+
+  const unitId = unit.getUnitId();
+  const currentMode = sdtService.getDocMode(unitId);
+  const isDocViewMode = currentMode === 'view';
+
+  const handleOpenHyperlink = (entry: IDocHyperlinkEntry) => {
+    if (entry.isInternalAnchor && entry.anchor) {
+      const bm = listDocBookmarks(unit.getSnapshot()).find((b) => b.name === entry.anchor);
+      if (bm) {
+        try {
+          selectionManagerService.replaceDocRanges(
+            [{ startOffset: bm.startOffset, endOffset: bm.startOffset }],
+            { unitId, subUnitId: unitId }
+          );
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    const safeUrl = sanitizeDocHyperlinkUrl(entry.url);
+    if (safeUrl && safeUrl !== 'about:blank' && typeof window !== 'undefined') {
+      window.open(safeUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handleResizeEmbeddedBlock = (ratio: number) => {
+    if (!blockBar || isDocViewMode) return;
+    const snap = Tools.deepClone(unit.getSnapshot());
+    const drw = (snap.drawings as Record<string, any> | undefined)?.[blockBar.blockId];
+    if (!drw) return;
+    const baseW = Number(drw.yudaoBaseWidthPt ?? drw.docTransform?.size?.width ?? drw.transform?.width ?? 160);
+    const baseH = Number(drw.yudaoBaseHeightPt ?? drw.docTransform?.size?.height ?? drw.transform?.height ?? 90);
+    drw.yudaoBaseWidthPt = baseW;
+    drw.yudaoBaseHeightPt = baseH;
+    const nextW = Math.max(24, Math.round(baseW * ratio * 10) / 10);
+    const nextH = Math.max(16, Math.round(baseH * ratio * 10) / 10);
+    drw.transform = { ...(drw.transform ?? {}), width: nextW, height: nextH };
+    drw.docTransform = {
+      ...(drw.docTransform ?? {}),
+      size: { width: nextW, height: nextH },
+    };
+    commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
+      unitId,
+      snapshot: snap,
+    });
+  };
+
+  const handleWrapEmbeddedBlock = (wrapType: DocImageWrapType) => {
+    if (!blockBar || isDocViewMode) return;
+    commandService.syncExecuteCommand(UpdateDocImageTransformCommand.id, {
+      unitId,
+      drawingId: blockBar.blockId,
+      transform: { wrapType },
+    });
+  };
+
+  const handleAddBlockCaption = () => {
+    if (!blockBar || isDocViewMode) return;
+    const category = blockBar.kind === 'latex' || blockBar.kind === 'medical' ? '公式' : '图';
+    commandService.syncExecuteCommand(InsertDocCaptionCommand.id, {
+      unitId,
+      category,
+      title: blockBar.blockId,
+      offset: blockBar.startIndex + 1,
+    });
+    setBlockBar(null);
+  };
+
+  const handleOpenBlockQuickEdit = () => {
+    if (!blockBar || isDocViewMode) return;
+    const meta = readDocTemplateMetadataFromSnapshot(unit.getSnapshot());
+    if (blockBar.kind === 'latex') {
+      setDraftBlockInput(meta.latexFormulas?.[blockBar.blockId]?.latex ?? '');
+      setEditingBlockMode(true);
+    } else if (blockBar.kind === 'chart') {
+      setDraftBlockInput(meta.docCharts?.[blockBar.blockId]?.title ?? '');
+      setEditingBlockMode(true);
+    } else if (blockBar.kind === 'smartArt') {
+      setDraftBlockInput(meta.smartArts?.[blockBar.blockId]?.title ?? '');
+      setEditingBlockMode(true);
+    }
+  };
+
+  const handleApplyBlockQuickEdit = () => {
+    if (!blockBar || isDocViewMode) return;
+    if (blockBar.kind === 'latex' && draftBlockInput.trim()) {
+      commandService.syncExecuteCommand(UpdateDocLatexFormulaCommand.id, {
+        unitId,
+        id: blockBar.blockId,
+        patch: { latex: draftBlockInput.trim() },
+      });
+    } else if (blockBar.kind === 'chart') {
+      commandService.syncExecuteCommand(UpdateDocChartCommand.id, {
+        unitId,
+        id: blockBar.blockId,
+        patch: { title: draftBlockInput.trim() },
+      });
+    } else if (blockBar.kind === 'smartArt') {
+      const existing = readDocTemplateMetadataFromSnapshot(unit.getSnapshot()).smartArts?.[blockBar.blockId];
+      if (existing) {
+        commandService.syncExecuteCommand(UpdateDocSmartArtCommand.id, {
+          unitId,
+          id: blockBar.blockId,
+          spec: { ...existing, title: draftBlockInput.trim() },
+        });
+      }
+    }
+    setEditingBlockMode(false);
+  };
+
+  const renderFloatingOverlays = () => (
+    <div ref={overlayRef}>
+      {contextMenu && (
+        <div
+          className="yudao-doc-context-menu"
+          style={{
+            position: 'fixed',
+            left: contextMenu.x,
+            top: contextMenu.y,
+            zIndex: 1080,
+            minWidth: 184,
+            background: '#FFFFFF',
+            border: '1px solid #E3E5EA',
+            borderRadius: 6,
+            boxShadow: '0 6px 18px rgba(27, 28, 31, 0.12)',
+            padding: '4px 0',
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {contextMenu.items.map((item) => {
+            if (item.isDivider) {
+              return (
+                <div
+                  key={item.key}
+                  style={{ height: 1, background: '#EEEFF1', margin: '4px 0' }}
+                />
+              );
+            }
+            const hasChildren = Boolean(item.childMenus && item.childMenus.length > 0);
+            const isSubOpen = openSubMenuKey === item.key;
+            return (
+              <div
+                key={item.key}
+                style={{ position: 'relative' }}
+                onMouseEnter={() => setOpenSubMenuKey(hasChildren ? item.key : null)}
+              >
+                <button
+                  type="button"
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    padding: '6px 12px',
+                    border: 'none',
+                    background: isSubOpen ? '#F3F5FF' : 'transparent',
+                    color: '#1B1C1F',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                  onClick={() => {
+                    if (hasChildren) {
+                      setOpenSubMenuKey(isSubOpen ? null : item.key);
+                      return;
+                    }
+                    const docApi = resolveExtensionDocApi(unit);
+                    item.callback?.(docApi, contextMenu.ctx);
+                    setContextMenu(null);
+                    setOpenSubMenuKey(null);
+                  }}
+                >
+                  <span>{item.name || item.key}</span>
+                  <span style={{ fontSize: 10.5, color: '#7D8698' }}>
+                    {hasChildren ? '>' : item.shortCut || ''}
+                  </span>
+                </button>
+                {hasChildren && isSubOpen && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: '100%',
+                      top: 0,
+                      minWidth: 164,
+                      background: '#FFFFFF',
+                      border: '1px solid #E3E5EA',
+                      borderRadius: 6,
+                      boxShadow: '0 6px 18px rgba(27, 28, 31, 0.12)',
+                      padding: '4px 0',
+                    }}
+                  >
+                    {item.childMenus!.map((child) =>
+                      child.isDivider ? (
+                        <div
+                          key={child.key}
+                          style={{ height: 1, background: '#EEEFF1', margin: '4px 0' }}
+                        />
+                      ) : (
+                        <button
+                          key={child.key}
+                          type="button"
+                          style={{
+                            width: '100%',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 12,
+                            padding: '6px 12px',
+                            border: 'none',
+                            background: 'transparent',
+                            color: '#1B1C1F',
+                            fontSize: 12,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                          }}
+                          onClick={() => {
+                            const docApi = resolveExtensionDocApi(unit);
+                            child.callback?.(docApi, contextMenu.ctx);
+                            setContextMenu(null);
+                            setOpenSubMenuKey(null);
+                          }}
+                        >
+                          <span>{child.name || child.key}</span>
+                          {child.shortCut && (
+                            <span style={{ fontSize: 10.5, color: '#7D8698' }}>
+                              {child.shortCut}
+                            </span>
+                          )}
+                        </button>
+                      )
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {hyperlinkBar && !popover && (
+        <div
+          className="yudao-doc-hyperlink-bar"
+          style={{
+            position: 'fixed',
+            left: hyperlinkBar.x,
+            top: hyperlinkBar.y,
+            zIndex: 1060,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '5px 8px',
+            background: '#FFFFFF',
+            border: '1px solid #E3E5EA',
+            borderRadius: 6,
+            boxShadow: '0 4px 14px rgba(27, 28, 31, 0.10)',
+            fontSize: 11.5,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {editingLinkMode ? (
+            <>
+              <input
+                type="text"
+                value={draftLinkUrl}
+                onChange={(e) => setDraftLinkUrl(e.target.value)}
+                placeholder={t('yudaoDocs.hyperlinkBar.urlPlaceholder', '输入 https:// 或 #书签名')}
+                style={{
+                  width: 180,
+                  border: '1px solid #E3E5EA',
+                  borderRadius: 4,
+                  padding: '3px 6px',
+                  fontSize: 11.5,
+                  color: '#1B1C1F',
+                  background: '#FFFFFF',
+                }}
+              />
+              <button
+                type="button"
+                className="yudao-doc-mini-btn is-primary"
+                onClick={() => {
+                  if (draftLinkUrl.trim()) {
+                    commandService.syncExecuteCommand(UpdateDocHyperlinkCommand.id, {
+                      unitId,
+                      idOrOffset: hyperlinkBar.entry.id,
+                      patch: { url: draftLinkUrl.trim() },
+                    });
+                  }
+                  setEditingLinkMode(false);
+                }}
+              >
+                {t('yudaoDocs.hyperlinkBar.save', '保存')}
+              </button>
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() => setEditingLinkMode(false)}
+              >
+                {t('yudaoDocs.hyperlinkBar.cancel', '取消')}
+              </button>
+            </>
+          ) : (
+            <>
+              <span
+                title={hyperlinkBar.entry.url}
+                style={{
+                  maxWidth: 160,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  color: '#2C53F1',
+                  fontWeight: 500,
+                }}
+              >
+                {hyperlinkBar.entry.url}
+              </span>
+              <button
+                type="button"
+                className="yudao-doc-mini-btn is-soft-primary"
+                onClick={() => handleOpenHyperlink(hyperlinkBar.entry)}
+              >
+                {t('yudaoDocs.hyperlinkBar.open', '打开')}
+              </button>
+              {!isDocViewMode && (
+                <>
+                  <button
+                    type="button"
+                    className="yudao-doc-mini-btn"
+                    onClick={() => {
+                      setDraftLinkUrl(hyperlinkBar.entry.url);
+                      setEditingLinkMode(true);
+                    }}
+                  >
+                    {t('yudaoDocs.hyperlinkBar.edit', '编辑')}
+                  </button>
+                  <button
+                    type="button"
+                    className="yudao-doc-mini-btn"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText?.(hyperlinkBar.entry.url);
+                      setLinkCopied(true);
+                    }}
+                  >
+                    {linkCopied
+                      ? t('yudaoDocs.hyperlinkBar.copied', '已复制')
+                      : t('yudaoDocs.hyperlinkBar.copy', '复制')}
+                  </button>
+                  <button
+                    type="button"
+                    className="yudao-doc-mini-btn is-danger"
+                    onClick={() => {
+                      commandService.syncExecuteCommand(CancelDocHyperlinkCommand.id, {
+                        unitId,
+                        idOrOffset: hyperlinkBar.entry.id,
+                      });
+                      setHyperlinkBar(null);
+                    }}
+                  >
+                    {t('yudaoDocs.hyperlinkBar.unlink', '取消链接')}
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {blockBar && !popover && !isDocViewMode && (
+        <div
+          className="yudao-doc-block-quick-toolbar"
+          style={{
+            position: 'fixed',
+            left: blockBar.x,
+            top: blockBar.y,
+            zIndex: 1055,
+            display: 'inline-flex',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 4,
+            padding: '5px 8px',
+            background: '#FFFFFF',
+            border: '1px solid #E3E5EA',
+            borderRadius: 6,
+            boxShadow: '0 4px 14px rgba(27, 28, 31, 0.10)',
+            fontSize: 11,
+          }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {editingBlockMode ? (
+            <>
+              <input
+                type="text"
+                value={draftBlockInput}
+                onChange={(e) => setDraftBlockInput(e.target.value)}
+                style={{
+                  width: 168,
+                  border: '1px solid #E3E5EA',
+                  borderRadius: 4,
+                  padding: '3px 6px',
+                  fontSize: 11.5,
+                  color: '#1B1C1F',
+                  background: '#FFFFFF',
+                }}
+              />
+              <button
+                type="button"
+                className="yudao-doc-mini-btn is-primary"
+                onClick={handleApplyBlockQuickEdit}
+              >
+                {t('yudaoDocs.blockToolbar.save', '确定')}
+              </button>
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() => setEditingBlockMode(false)}
+              >
+                {t('yudaoDocs.blockToolbar.cancel', '取消')}
+              </button>
+            </>
+          ) : (
+            <>
+              {(blockBar.kind === 'latex' ||
+                blockBar.kind === 'chart' ||
+                blockBar.kind === 'smartArt') && (
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn is-soft-primary"
+                  onClick={handleOpenBlockQuickEdit}
+                >
+                  {t('yudaoDocs.blockToolbar.edit', '编辑')}
+                </button>
+              )}
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() => handleResizeEmbeddedBlock(0.5)}
+              >
+                {t('yudaoDocs.blockToolbar.resize50', '50%')}
+              </button>
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() => handleResizeEmbeddedBlock(0.75)}
+              >
+                {t('yudaoDocs.blockToolbar.resize75', '75%')}
+              </button>
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() => handleResizeEmbeddedBlock(1)}
+              >
+                {t('yudaoDocs.blockToolbar.resize100', '100%')}
+              </button>
+              <span style={{ width: 1, height: 14, background: '#EEEFF1', margin: '0 2px' }} />
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() => handleWrapEmbeddedBlock('inline')}
+              >
+                {t('yudaoDocs.blockToolbar.wrapInline', '嵌入')}
+              </button>
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() => handleWrapEmbeddedBlock('square')}
+              >
+                {t('yudaoDocs.blockToolbar.wrapSquare', '四周')}
+              </button>
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() => handleWrapEmbeddedBlock('topAndBottom')}
+              >
+                {t('yudaoDocs.blockToolbar.wrapTopBottom', '上下')}
+              </button>
+              <span style={{ width: 1, height: 14, background: '#EEEFF1', margin: '0 2px' }} />
+              <button
+                type="button"
+                className="yudao-doc-mini-btn is-soft-primary"
+                onClick={handleAddBlockCaption}
+              >
+                {t('yudaoDocs.blockToolbar.addCaption', '+ 题注')}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  if (!popover || !features.sdtControls) {
+    return renderFloatingOverlays();
+  }
 
   const { control } = popover;
-  const currentMode = sdtService.getDocMode(unit.getUnitId());
-  const currentActiveRole = sdtService.getActiveRole(unit.getUnitId());
+  const currentActiveRole = sdtService.getActiveRole(unitId);
   const isRoleBlocked = !canRoleEditSdtControl(control, currentMode, currentActiveRole);
   const isAreaReadOnly = isOffsetReadonlyByArea(
     unit.getSnapshot(),
@@ -424,12 +1209,14 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
   };
 
   return (
-    <div
-      ref={popoverRef}
-      className="yudao-doc-sdt-popover"
-      style={{ left: popover.x, top: popover.y, minWidth: 268 }}
-      onClick={(e) => e.stopPropagation()}
-    >
+    <>
+      {renderFloatingOverlays()}
+      <div
+        ref={popoverRef}
+        className="yudao-doc-sdt-popover"
+        style={{ left: popover.x, top: popover.y, minWidth: 268 }}
+        onClick={(e) => e.stopPropagation()}
+      >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <div style={{ fontWeight: 600, fontSize: 12.5, color: '#1b1c1f' }}>
           {control.alias}
@@ -1204,6 +1991,7 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
           </div>
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 };

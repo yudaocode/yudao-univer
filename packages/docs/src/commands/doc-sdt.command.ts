@@ -41,6 +41,7 @@ import {
   fillDatasetIntoDocSnapshot,
   formatSdtDisplayText,
   insertSdtControlIntoBody,
+  listDocSdtControls,
   matchSdtHighlightRule,
   parseSdtRangeToResolved,
   readDocTemplateMetadataFromSnapshot,
@@ -450,6 +451,18 @@ export const UpdateDocSdtValueCommand: ICommand<IUpdateDocSdtValueCommandParams>
       }
       syncSnapshotAuxFields(docModel, clonedSnap);
       sdtService.bumpRevision();
+      const latestCtrl =
+        listDocSdtControls(docModel.getSnapshot(), { includeSegments: true }).find(
+          (c) => c.id === resolved.id
+        ) ?? null;
+      sdtService.emitControlValueChange({
+        unitId,
+        controlId: resolved.id,
+        tag: resolved.tag,
+        previousValue: resolved.showingPlaceholder ? '' : resolved.value,
+        value: latestCtrl ? latestCtrl.value : params.value,
+        control: latestCtrl,
+      });
       return true;
     }
 
@@ -539,7 +552,7 @@ export const UpdateDocSdtValueCommand: ICommand<IUpdateDocSdtValueCommandParams>
       ? finalCtrlRange.endIndex + 1
       : targetRange.startIndex + approxNewLen;
 
-    return executeBodyUpdateViaRichTextMutation(
+    const ok = executeBodyUpdateViaRichTextMutation(
       accessor,
       docModel,
       finalBody,
@@ -554,6 +567,21 @@ export const UpdateDocSdtValueCommand: ICommand<IUpdateDocSdtValueCommandParams>
           inlineChanged
       )
     );
+    if (ok) {
+      const latestCtrl =
+        listDocSdtControls(docModel.getSnapshot(), { includeSegments: true }).find(
+          (c) => c.id === resolved.id
+        ) ?? null;
+      sdtService.emitControlValueChange({
+        unitId,
+        controlId: resolved.id,
+        tag: resolved.tag,
+        previousValue: resolved.showingPlaceholder ? '' : resolved.value,
+        value: latestCtrl ? latestCtrl.value : params.value,
+        control: latestCtrl,
+      });
+    }
+    return ok;
   },
 };
 
@@ -1359,3 +1387,4 @@ export * from './doc-v204.command';
 export * from './doc-wave2.command';
 export * from './doc-batch3.command';
 export * from './doc-round1.command';
+export * from './doc-round3.command';

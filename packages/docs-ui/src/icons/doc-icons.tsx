@@ -69,4 +69,11 @@ export const DOC_EXT_ICON_MAP: Record<string, React.ComponentType<any>> = {
       <path d="M9.5 2.5v11" />
     </SvgWrap>
   ),
+  'yudao-doc-icon-print': () => (
+    <SvgWrap>
+      <path d="M4.5 5.5V2.5h7v3" />
+      <rect x="2" y="5.5" width="12" height="5.5" rx="1.2" />
+      <rect x="4.5" y="9.5" width="7" height="4" rx="0.6" />
+    </SvgWrap>
+  ),
 };
