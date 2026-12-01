@@ -40,11 +40,13 @@ import {
   type ISheetDataAlertRule,
   type ISheetGoalSeekResult,
   ISheetIoService,
+  type ISheetQueryParamField,
   ISheetTemplateService,
   RestoreSheetVersionCommand,
   SaveSheetVersionCommand,
   scanWorkbookBoundCells,
   SetSheetCellMetaCommand,
+  SetSheetQueryParamFieldsCommand,
   SetWorkbookStructureLockCommand,
   SHEET_CHART_TYPE_GROUPS,
   type SheetBarcodeFormat,
@@ -58,6 +60,8 @@ import {
   type SheetPivotValueShowAs,
   type SheetPrintPaperPreset,
   type SheetPrintScaleMode,
+  type SheetQueryParamWidget,
+  type SheetQuerySearchMode,
   type SheetRichRenderType,
   type SheetTimelineGranularity,
   type SheetValidatorPreset,
@@ -128,6 +132,13 @@ export const SheetInspectorPanel: React.FC = () => {
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiStatusMsg, setAiStatusMsg] = useState('');
   const [pkgStatusMsg, setPkgStatusMsg] = useState('');
+  const [qpName, setQpName] = useState('dept');
+  const [qpLabel, setQpLabel] = useState('所属部门');
+  const [qpWidget, setQpWidget] = useState<SheetQueryParamWidget>('text');
+  const [qpSearchMode, setQpSearchMode] = useState<SheetQuerySearchMode>('fuzzy');
+  const [qpDatasetCode, setQpDatasetCode] = useState('');
+  const [qpTargetField, setQpTargetField] = useState('');
+  const [qpDefaultVal, setQpDefaultVal] = useState('');
 
   useEffect(() => {
     const sub = selectionService.selectionChanged$.subscribe(() => setSelTick((v) => v + 1));
@@ -885,6 +896,161 @@ export const SheetInspectorPanel: React.FC = () => {
               ))}
             </span>
           </div>
+
+          <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
+              查询参数栏配置 (Query Params)
+            </span>
+            <span style={{ fontSize: 10.5, color: '#7D8698' }}>
+              已配 {(metadata.queryParamFields ?? []).length} 项
+            </span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+            <label className="yudao-sheet-field-row">
+              <span>参数编码 (name)</span>
+              <input
+                type="text"
+                placeholder="如 dept"
+                value={qpName}
+                onChange={(e) => setQpName(e.target.value)}
+              />
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>显示标签 (label)</span>
+              <input
+                type="text"
+                placeholder="如 所属部门"
+                value={qpLabel}
+                onChange={(e) => setQpLabel(e.target.value)}
+              />
+            </label>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+            <label className="yudao-sheet-field-row">
+              <span>控件类型 (widget)</span>
+              <select
+                value={qpWidget}
+                onChange={(e) => setQpWidget(e.target.value as SheetQueryParamWidget)}
+              >
+                <option value="text">文本输入 (text)</option>
+                <option value="number">数值输入 (number)</option>
+                <option value="select">下拉单选 (select)</option>
+                <option value="multiSelect">下拉多选 (multiSelect)</option>
+                <option value="date">日期选择 (date)</option>
+                <option value="dateRange">日期区间 (dateRange)</option>
+                <option value="cascader">级联选择 (cascader)</option>
+              </select>
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>匹配方式 (searchMode)</span>
+              <select
+                value={qpSearchMode}
+                onChange={(e) => setQpSearchMode(e.target.value as SheetQuerySearchMode)}
+              >
+                <option value="exact">精确等于 (exact)</option>
+                <option value="fuzzy">模糊包含 (fuzzy)</option>
+                <option value="range">区间过滤 (range)</option>
+                <option value="in">集合包含 (in)</option>
+                <option value="gt">大于 (gt)</option>
+                <option value="gte">大于等于 (gte)</option>
+                <option value="lt">小于 (lt)</option>
+                <option value="lte">小于等于 (lte)</option>
+              </select>
+            </label>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+            <input
+              type="text"
+              placeholder="数据集编码(可选)"
+              style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #E3E5EA', borderRadius: 6 }}
+              value={qpDatasetCode}
+              onChange={(e) => setQpDatasetCode(e.target.value)}
+            />
+            <input
+              type="text"
+              placeholder="目标字段(默认同name)"
+              style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #E3E5EA', borderRadius: 6 }}
+              value={qpTargetField}
+              onChange={(e) => setQpTargetField(e.target.value)}
+            />
+            <input
+              type="text"
+              placeholder="默认值(可选)"
+              style={{ fontSize: 11, padding: '4px 6px', border: '1px solid #E3E5EA', borderRadius: 6 }}
+              value={qpDefaultVal}
+              onChange={(e) => setQpDefaultVal(e.target.value)}
+            />
+          </div>
+          <button
+            type="button"
+            className="yudao-sheet-btn is-soft-primary"
+            onClick={() => {
+              const cleanName = qpName.trim();
+              if (!cleanName) return;
+              const curFields = [...(metadata.queryParamFields ?? [])];
+              const nextField: ISheetQueryParamField = {
+                name: cleanName,
+                label: qpLabel.trim() || cleanName,
+                widget: qpWidget,
+                searchMode: qpSearchMode,
+                datasetCode: qpDatasetCode.trim() || undefined,
+                targetField: qpTargetField.trim() || undefined,
+                defaultValue: qpDefaultVal.trim() !== '' ? qpDefaultVal.trim() : undefined,
+              };
+              const idx = curFields.findIndex((f) => f.name === cleanName);
+              if (idx >= 0) curFields[idx] = nextField;
+              else curFields.push(nextField);
+              commandService.syncExecuteCommand(SetSheetQueryParamFieldsCommand.id, {
+                unitId,
+                fields: curFields,
+              });
+            }}
+          >
+            + 添加/更新查询参数
+          </button>
+          {(metadata.queryParamFields ?? []).length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {(metadata.queryParamFields ?? []).map((qf) => (
+                <div
+                  key={qf.name}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    fontSize: 11,
+                    padding: '4px 6px',
+                    borderRadius: 5,
+                    background: '#F9FAFB',
+                    border: '1px solid #E3E5EA',
+                    color: '#31363F',
+                  }}
+                >
+                  <span>
+                    <strong>{qf.label}</strong> (<code>${`{param.${qf.name}}`}</code> · {qf.widget} /{' '}
+                    {qf.searchMode ?? 'exact'})
+                  </span>
+                  <button
+                    type="button"
+                    className="yudao-sheet-btn"
+                    style={{ padding: '1px 6px', fontSize: 10.5 }}
+                    onClick={() => {
+                      const nextList = (metadata.queryParamFields ?? []).filter(
+                        (item) => item.name !== qf.name
+                      );
+                      commandService.syncExecuteCommand(SetSheetQueryParamFieldsCommand.id, {
+                        unitId,
+                        fields: nextList,
+                      });
+                    }}
+                  >
+                    移除
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

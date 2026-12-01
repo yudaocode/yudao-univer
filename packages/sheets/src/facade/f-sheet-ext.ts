@@ -13,7 +13,9 @@ import {
   AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
   applyNamedFunctionsToSheet,
+  ApplySheetConditionPropertiesCommand,
   ApplySheetFilterViewCommand,
+  ApplySheetQueryParamsAndFillCommand,
   ApplySheetScenarioCommand,
   ApplySheetSlicerSelectionCommand,
   ApplySheetTimelineFilterCommand,
@@ -40,6 +42,7 @@ import {
   FillSheetDatasetCommand,
   FilterSheetRowsByColorCommand,
   GenerateSheetPivotCommand,
+  generateMockDatasetForTemplate,
   generateSheetFormulaByPrompt,
   generateSheetReportByPrompt,
   GoalSeekSheetCommand,
@@ -58,8 +61,11 @@ import {
   type ISheetCellNote,
   type ISheetCellYudaoMeta,
   type ISheetConditionalRule,
+  type ISheetConditionPropertyRule,
+  type ISheetCustomGroupBucket,
   type ISheetDefinedName,
   type ISheetDictOption,
+  type ISheetDrillLink,
   type ISheetFillChangeset,
   type ISheetFillSubmitPayload,
   type ISheetFillValidationResult,
@@ -79,7 +85,9 @@ import {
   type ISheetPivotConfig,
   type ISheetPrintConfig,
   type ISheetProtectionConfig,
+  type ISheetQueryParamField,
   type ISheetReportPackage,
+  type ISheetResolvedDrillLink,
   type ISheetSlicerConfig,
   type ISheetStructuredTable,
   type ISheetTemplateMetadata,
@@ -99,6 +107,7 @@ import {
   RemoveSheetSlicerCommand,
   RemoveSheetTimelineCommand,
   resolveExternalWorkbookLinks,
+  resolveSheetDrillLink,
   resolveStructuredTableFormula,
   RestoreSheetVersionCommand,
   SaveSheetFilterViewCommand,
@@ -107,6 +116,8 @@ import {
   setExternalWorkbookCache,
   SetSheetCellMetaCommand,
   SetSheetCellNoteCommand,
+  SetSheetConditionPropertiesCommand,
+  SetSheetQueryParamFieldsCommand,
   SetWorkbookStructureLockCommand,
   type SheetIoTarget,
   SortSheetRangeByColorCommand,
@@ -1157,6 +1168,105 @@ export class FEnterpriseWorkbook {
       printConfig,
       target: options?.target,
     });
+  }
+
+  async exportSheetDocx(
+    data?: Record<string, unknown>,
+    sheetId?: string,
+    options?: { target?: SheetIoTarget }
+  ): Promise<Uint8Array> {
+    return this._injector.get(ISheetIoService).exportSheet({
+      unitId: this.getId(),
+      snapshot: this.save(),
+      format: 'docx',
+      sheetId,
+      data,
+      target: options?.target,
+    });
+  }
+
+  async exportDocx(
+    data?: Record<string, unknown>,
+    sheetId?: string,
+    options?: { target?: SheetIoTarget }
+  ): Promise<Uint8Array> {
+    return this.exportSheetDocx(data, sheetId, options);
+  }
+
+  setQueryParamFields(fields: ISheetQueryParamField[]): boolean {
+    return this._commandService.syncExecuteCommand(SetSheetQueryParamFieldsCommand.id, {
+      unitId: this.getId(),
+      fields,
+    });
+  }
+
+  getQueryParamFields(): ISheetQueryParamField[] {
+    return this._injector.get(ISheetTemplateService).getQueryParamFields(this.getId());
+  }
+
+  applyQueryParamsAndFill(
+    datasets: Record<string, unknown>,
+    queryValues?: Record<string, unknown>,
+    subUnitId?: string
+  ): boolean {
+    return this._commandService.syncExecuteCommand(ApplySheetQueryParamsAndFillCommand.id, {
+      unitId: this.getId(),
+      subUnitId,
+      datasets,
+      queryValues,
+    });
+  }
+
+  setDrillLinks(links: ISheetDrillLink[]): void {
+    this._injector.get(ISheetTemplateService).setDrillLinks(this.getId(), links);
+  }
+
+  getDrillLinks(): ISheetDrillLink[] {
+    return this._injector.get(ISheetTemplateService).getDrillLinks(this.getId());
+  }
+
+  resolveDrillLink(
+    linkOrId: string | ISheetDrillLink,
+    rowContext: Record<string, unknown> = {},
+    cellValue?: unknown
+  ): ISheetResolvedDrillLink | undefined {
+    const link =
+      typeof linkOrId === 'string'
+        ? this.getDrillLinks().find((l) => l.id === linkOrId)
+        : linkOrId;
+    if (!link) return undefined;
+    return resolveSheetDrillLink(link, rowContext, cellValue);
+  }
+
+  generateMockDataset(rowCount = 5): Record<string, unknown> {
+    return generateMockDatasetForTemplate(this.save(), rowCount);
+  }
+
+  setConditionProperties(rules: ISheetConditionPropertyRule[]): boolean {
+    return this._commandService.syncExecuteCommand(SetSheetConditionPropertiesCommand.id, {
+      unitId: this.getId(),
+      rules,
+    });
+  }
+
+  getConditionProperties(): ISheetConditionPropertyRule[] {
+    return this._injector.get(ISheetTemplateService).getConditionProperties(this.getId());
+  }
+
+  applyConditionProperties(rules?: ISheetConditionPropertyRule[], sheetId?: string): boolean {
+    return this._commandService.syncExecuteCommand(ApplySheetConditionPropertiesCommand.id, {
+      unitId: this.getId(),
+      sheetId,
+      rules,
+    });
+  }
+
+  setCustomGroupBuckets(bucketsByKey: Record<string, ISheetCustomGroupBucket[]>): void {
+    this._injector.get(ISheetTemplateService).setCustomGroupBuckets(this.getId(), bucketsByKey);
+  }
+
+  getCustomGroupBuckets(): Record<string, ISheetCustomGroupBucket[]> {
+    return this._injector.get(ISheetTemplateService).getCustomGroupBuckets(this.getId());
   }
 
   async saveToHost(): Promise<boolean> {

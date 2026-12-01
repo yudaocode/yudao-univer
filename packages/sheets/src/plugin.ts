@@ -19,6 +19,7 @@ import {
 import {
   BaseFunction,
   type BaseValueObject,
+  BooleanValueObject,
   IFunctionService,
   NumberValueObject,
   StringValueObject,
@@ -35,7 +36,9 @@ import {
   AddOrUpdateSheetSlicerCommand,
   AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
+  ApplySheetConditionPropertiesCommand,
   ApplySheetFilterViewCommand,
+  ApplySheetQueryParamsAndFillCommand,
   ApplySheetScenarioCommand,
   ApplySheetSlicerSelectionCommand,
   ApplySheetTimelineFilterCommand,
@@ -60,6 +63,8 @@ import {
   SaveSheetVersionCommand,
   SetSheetCellMetaCommand,
   SetSheetCellNoteCommand,
+  SetSheetConditionPropertiesCommand,
+  SetSheetQueryParamFieldsCommand,
   SetWorkbookStructureLockCommand,
   SortSheetRangeByColorCommand,
   SplitSheetTextToColumnsCommand,
@@ -86,10 +91,29 @@ import {
 } from './utils/sheet-dataset-engine';
 import { ensureSheetFillBaseline } from './utils/sheet-fill-engine';
 import {
+  computeWeekOfYear,
+  evaluateJsonPath,
+  formatChineseNumeral,
+  formatReportDate,
+  formatReportNumber,
+  getReportListElement,
+  isReportParamEmpty,
+  orderReportList,
+  resolveReportParam,
+} from './utils/sheet-page-and-conditions';
+import {
   canMutateWorkbookStructure,
   formatCnMoney,
   getCellYudaoMeta,
 } from './utils/sheet-pro-analytics';
+import {
+  computeMomGrowth,
+  computeShareRatio,
+  computeYoyGrowth,
+  evaluateIntVal,
+  evaluateNvl,
+  evaluateStrVal,
+} from './utils/sheet-query-and-analytics';
 
 export interface IUniverSheetsExtConfig {
   /** Optional pluggable frontend/backend XLSX, CSV, HTML, PDF, DrillDown & Fill IO adapter */
@@ -265,6 +289,50 @@ class DbAggFormulaExecutor extends BaseFunction {
     const dataset = this._resolveDataset(this.unitId) ?? {};
     const val = computeDatasetAggregation(this._aggFn, listKey, fieldKey, dataset);
     return NumberValueObject.create(val ?? 0);
+  }
+}
+
+function extractVariantValues(variant?: BaseValueObject): unknown[] {
+  if (!variant) return [];
+  if (variant.isArray?.()) {
+    const out: unknown[] = [];
+    (variant as any).iterator?.((cellVal: Nullable<BaseValueObject>) => {
+      if (cellVal && !cellVal.isNull?.()) {
+        out.push(cellVal.getValue?.());
+      }
+    });
+    return out;
+  }
+  return [variant.getValue?.()];
+}
+
+function toValueObject(raw: unknown): BaseValueObject {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return NumberValueObject.create(raw);
+  }
+  if (typeof raw === 'boolean') {
+    return BooleanValueObject.create(raw);
+  }
+  if (Array.isArray(raw)) {
+    return StringValueObject.create(raw.map((v) => (v == null ? '' : String(v))).join(','));
+  }
+  return StringValueObject.create(raw == null ? '' : String(raw));
+}
+
+class GenericEnterpriseFormulaExecutor extends BaseFunction {
+  constructor(
+    name: string,
+    minP: number,
+    maxP: number,
+    private readonly _fn: (args: BaseValueObject[], unitId?: Nullable<string>) => unknown
+  ) {
+    super(name);
+    this.minParams = minP;
+    this.maxParams = maxP;
+  }
+
+  override calculate(...variants: BaseValueObject[]): BaseValueObject {
+    return toValueObject(this._fn(variants, this.unitId));
   }
 }
 
@@ -483,6 +551,10 @@ export class UniverSheetsExtPlugin extends Plugin {
       ApplySheetScenarioCommand,
       SetSheetCellNoteCommand,
       SetWorkbookStructureLockCommand,
+      SetSheetQueryParamFieldsCommand,
+      ApplySheetQueryParamsAndFillCommand,
+      SetSheetConditionPropertiesCommand,
+      ApplySheetConditionPropertiesCommand,
     ];
     for (const cmd of commands) {
       this.disposeWithMe(this._commandService.registerCommand(cmd));
@@ -544,6 +616,124 @@ export class UniverSheetsExtPlugin extends Plugin {
         { name: 'DBMAX', instance: new DbAggFormulaExecutor('DBMAX', resolveDatasetForUnit) },
         { name: 'DBMIN', instance: new DbAggFormulaExecutor('DBMIN', resolveDatasetForUnit) },
         { name: 'DBCOUNT', instance: new DbAggFormulaExecutor('DBCOUNT', resolveDatasetForUnit) },
+        {
+          name: 'MOM',
+          instance: new GenericEnterpriseFormulaExecutor('MOM', 2, 2, (args) =>
+            computeMomGrowth(unwrapFirstCell(args[0])?.getValue?.(), unwrapFirstCell(args[1])?.getValue?.())
+          ),
+        },
+        {
+          name: 'YOY',
+          instance: new GenericEnterpriseFormulaExecutor('YOY', 2, 2, (args) =>
+            computeYoyGrowth(unwrapFirstCell(args[0])?.getValue?.(), unwrapFirstCell(args[1])?.getValue?.())
+          ),
+        },
+        {
+          name: 'RATIO',
+          instance: new GenericEnterpriseFormulaExecutor('RATIO', 2, 2, (args) => {
+            const v = unwrapFirstCell(args[0])?.getValue?.();
+            const vals = extractVariantValues(args[1]);
+            return computeShareRatio(v, vals.length > 1 ? vals : vals[0]);
+          }),
+        },
+        {
+          name: 'NVL',
+          instance: new GenericEnterpriseFormulaExecutor('NVL', 2, 2, (args) =>
+            evaluateNvl(unwrapFirstCell(args[0])?.getValue?.(), unwrapFirstCell(args[1])?.getValue?.())
+          ),
+        },
+        {
+          name: 'INTVAL',
+          instance: new GenericEnterpriseFormulaExecutor('INTVAL', 1, 1, (args) =>
+            evaluateIntVal(unwrapFirstCell(args[0])?.getValue?.())
+          ),
+        },
+        {
+          name: 'STRVAL',
+          instance: new GenericEnterpriseFormulaExecutor('STRVAL', 1, 1, (args) =>
+            evaluateStrVal(unwrapFirstCell(args[0])?.getValue?.())
+          ),
+        },
+        {
+          name: 'JSON',
+          instance: new GenericEnterpriseFormulaExecutor('JSON', 2, 2, (args) =>
+            evaluateJsonPath(
+              unwrapFirstCell(args[0])?.getValue?.(),
+              String(unwrapFirstCell(args[1])?.getValue?.() ?? '')
+            )
+          ),
+        },
+        {
+          name: 'FORMATDATE',
+          instance: new GenericEnterpriseFormulaExecutor('FORMATDATE', 1, 2, (args) =>
+            formatReportDate(
+              unwrapFirstCell(args[0])?.getValue?.(),
+              args[1] ? String(unwrapFirstCell(args[1])?.getValue?.() ?? 'yyyy-MM-dd') : 'yyyy-MM-dd'
+            )
+          ),
+        },
+        {
+          name: 'FORMATNUMBER',
+          instance: new GenericEnterpriseFormulaExecutor('FORMATNUMBER', 1, 2, (args) =>
+            formatReportNumber(
+              unwrapFirstCell(args[0])?.getValue?.(),
+              args[1] ? String(unwrapFirstCell(args[1])?.getValue?.() ?? '#,##0.00') : '#,##0.00'
+            )
+          ),
+        },
+        {
+          name: 'CHN',
+          instance: new GenericEnterpriseFormulaExecutor('CHN', 1, 1, (args) =>
+            formatChineseNumeral(unwrapFirstCell(args[0])?.getValue?.())
+          ),
+        },
+        {
+          name: 'ORDER',
+          instance: new GenericEnterpriseFormulaExecutor('ORDER', 1, 2, (args) => {
+            const vals = extractVariantValues(args[0]);
+            return orderReportList(
+              vals.length > 1 ? vals : vals[0],
+              args[1] ? unwrapFirstCell(args[1])?.getValue?.() : 'asc'
+            );
+          }),
+        },
+        {
+          name: 'GET',
+          instance: new GenericEnterpriseFormulaExecutor('GET', 2, 2, (args) => {
+            const vals = extractVariantValues(args[0]);
+            return getReportListElement(
+              vals.length > 1 ? vals : vals[0],
+              unwrapFirstCell(args[1])?.getValue?.() ?? 0
+            );
+          }),
+        },
+        {
+          name: 'PARAM',
+          instance: new GenericEnterpriseFormulaExecutor('PARAM', 1, 1, (args, uId) =>
+            resolveReportParam(
+              resolveDatasetForUnit(uId),
+              String(unwrapFirstCell(args[0])?.getValue?.() ?? '')
+            )
+          ),
+        },
+        {
+          name: 'PARAMEMPTY',
+          instance: new GenericEnterpriseFormulaExecutor('PARAMEMPTY', 1, 1, (args, uId) =>
+            isReportParamEmpty(
+              resolveDatasetForUnit(uId),
+              String(unwrapFirstCell(args[0])?.getValue?.() ?? '')
+            )
+          ),
+        },
+        {
+          name: 'WEEK',
+          instance: new GenericEnterpriseFormulaExecutor('WEEK', 1, 2, (args) =>
+            computeWeekOfYear(
+              unwrapFirstCell(args[0])?.getValue?.(),
+              args[1] ? Number(unwrapFirstCell(args[1])?.getValue?.() ?? 2) : 2
+            )
+          ),
+        },
       ];
 
       const registeredNames: string[] = [];

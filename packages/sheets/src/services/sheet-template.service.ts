@@ -2,6 +2,9 @@ import { createIdentifier, Disposable, generateRandomId, type IWorkbookData, Too
 import { BehaviorSubject, type Observable } from 'rxjs';
 import type {
   ISheetAiCopilotAdapter,
+  ISheetConditionPropertyRule,
+  ISheetCustomGroupBucket,
+  ISheetDrillLink,
   ISheetFloatingChart,
   ISheetFloatingShape,
   ISheetLoopBlockConfig,
@@ -9,6 +12,7 @@ import type {
   ISheetPivotProvenance,
   ISheetPrintConfig,
   ISheetProtectionConfig,
+  ISheetQueryParamField,
   ISheetSlicerConfig,
   ISheetTemplateMetadata,
   ISheetTimelineConfig,
@@ -79,6 +83,21 @@ export interface ISheetTemplateService {
 
   getActiveDataset(unitId: string): Record<string, unknown> | undefined;
   setActiveDataset(unitId: string, data: Record<string, unknown> | undefined): void;
+
+  getQueryParamFields(unitId: string): ISheetQueryParamField[];
+  setQueryParamFields(unitId: string, fields: ISheetQueryParamField[]): void;
+
+  getDrillLinks(unitId: string): ISheetDrillLink[];
+  setDrillLinks(unitId: string, links: ISheetDrillLink[]): void;
+
+  getConditionProperties(unitId: string): ISheetConditionPropertyRule[];
+  setConditionProperties(unitId: string, rules: ISheetConditionPropertyRule[]): void;
+
+  getCustomGroupBuckets(unitId: string): Record<string, ISheetCustomGroupBucket[]>;
+  setCustomGroupBuckets(
+    unitId: string,
+    bucketsByKey: Record<string, ISheetCustomGroupBucket[]>
+  ): void;
 
   saveVersionSnapshot(
     unitId: string,
@@ -390,6 +409,57 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
     } else {
       this._datasetByUnit.delete(unitId);
     }
+  }
+
+  getQueryParamFields(unitId: string): ISheetQueryParamField[] {
+    return this.getTemplateMetadata(unitId).queryParamFields ?? [];
+  }
+
+  setQueryParamFields(unitId: string, fields: ISheetQueryParamField[]): void {
+    const prev = this.getTemplateMetadata(unitId);
+    this.setTemplateMetadata(unitId, {
+      ...prev,
+      queryParamFields: Tools.deepClone(fields),
+    });
+  }
+
+  getDrillLinks(unitId: string): ISheetDrillLink[] {
+    return this.getTemplateMetadata(unitId).drillLinks ?? [];
+  }
+
+  setDrillLinks(unitId: string, links: ISheetDrillLink[]): void {
+    const prev = this.getTemplateMetadata(unitId);
+    this.setTemplateMetadata(unitId, {
+      ...prev,
+      drillLinks: Tools.deepClone(links),
+    });
+  }
+
+  getConditionProperties(unitId: string): ISheetConditionPropertyRule[] {
+    return this.getTemplateMetadata(unitId).conditionProperties ?? [];
+  }
+
+  setConditionProperties(unitId: string, rules: ISheetConditionPropertyRule[]): void {
+    const prev = this.getTemplateMetadata(unitId);
+    this.setTemplateMetadata(unitId, {
+      ...prev,
+      conditionProperties: Tools.deepClone(rules),
+    });
+  }
+
+  getCustomGroupBuckets(unitId: string): Record<string, ISheetCustomGroupBucket[]> {
+    return this.getTemplateMetadata(unitId).customGroupBuckets ?? {};
+  }
+
+  setCustomGroupBuckets(
+    unitId: string,
+    bucketsByKey: Record<string, ISheetCustomGroupBucket[]>
+  ): void {
+    const prev = this.getTemplateMetadata(unitId);
+    this.setTemplateMetadata(unitId, {
+      ...prev,
+      customGroupBuckets: Tools.deepClone(bucketsByKey),
+    });
   }
 
   saveVersionSnapshot(

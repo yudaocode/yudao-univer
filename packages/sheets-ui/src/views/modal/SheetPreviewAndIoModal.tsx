@@ -7,14 +7,18 @@ import {
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
   ApplyImportedSheetDataCommand,
+  ApplySheetQueryParamsAndFillCommand,
   compileWorkbookWithDataset,
   exportSheetPrintHtml,
   exportSheetReportPackage,
   FillSheetDatasetCommand,
+  filterDatasetsWithQueryParams,
+  generateMockDatasetForTemplate,
   importSheetReportPackage,
   inspectWorkbookExportCapabilities,
   ISheetIoService,
   type ISheetPrintConfig,
+  type ISheetQueryParamField,
   ISheetTemplateService,
   paginateWorkbookSnapshot,
   type SheetPrintScaleMode,
@@ -55,6 +59,9 @@ export const SheetPreviewAndIoModal: React.FC = () => {
     totalRows: 0,
     totalPages: 1,
   });
+  const [queryValues, setQueryValues] = useState<Record<string, unknown>>({});
+  const metaVersion = useObservable(templateService.metadataChange$, '');
+  void metaVersion;
   const [printCfg, setPrintCfg] = useState<ISheetPrintConfig>({
     paperOrientation: 'A4_LANDSCAPE',
     scaleMode: 'all',
@@ -80,18 +87,49 @@ export const SheetPreviewAndIoModal: React.FC = () => {
 
   const printIframeRef = useRef<HTMLIFrameElement | null>(null);
 
+  const buildInitialQueryValues = (fields: ISheetQueryParamField[]): Record<string, unknown> => {
+    const init: Record<string, unknown> = {};
+    for (const f of fields) {
+      if (f.defaultValue !== undefined) {
+        init[f.name] = f.defaultValue;
+      } else if (f.widget === 'dateRange') {
+        init[f.name] = ['', ''];
+      } else {
+        init[f.name] = '';
+      }
+    }
+    return init;
+  };
+
   const renderPreviewSnapshotHtml = (
     snap: ReturnType<Workbook['save']>,
     dataObj: Record<string, unknown> | undefined,
     cfg: ISheetPrintConfig,
     enablePaging: boolean,
     targetPage: number,
-    targetPageSize: number
+    targetPageSize: number,
+    activeQueryVals?: Record<string, unknown>
   ) => {
     const activeSheetId = workbook?.getActiveSheet()?.getSheetId();
-    const loopBlocks = workbook ? templateService.getLoopBlocks(workbook.getUnitId()) : undefined;
-    const compiled = dataObj
-      ? compileWorkbookWithDataset(snap, dataObj, { loopBlocks })
+    const unitId = workbook?.getUnitId();
+    const loopBlocks = unitId ? templateService.getLoopBlocks(unitId) : undefined;
+    const conditionProperties = unitId ? templateService.getConditionProperties(unitId) : undefined;
+    const drillLinks = unitId ? templateService.getDrillLinks(unitId) : undefined;
+    const customGroupBuckets = unitId ? templateService.getCustomGroupBuckets(unitId) : undefined;
+    const queryParamFields = unitId ? templateService.getQueryParamFields(unitId) : [];
+
+    const effectiveData =
+      dataObj && queryParamFields.length > 0
+        ? filterDatasetsWithQueryParams(dataObj, activeQueryVals ?? queryValues, queryParamFields)
+        : dataObj;
+
+    const compiled = effectiveData
+      ? compileWorkbookWithDataset(snap, effectiveData, {
+          loopBlocks,
+          conditionProperties,
+          drillLinks,
+          customGroupBuckets,
+        })
       : snap;
     if (enablePaging) {
       const headerRows = cfg.repeatHeaderRow != null && cfg.repeatHeaderRow > 0 ? cfg.repeatHeaderRow : 1;
@@ -145,6 +183,8 @@ export const SheetPreviewAndIoModal: React.FC = () => {
     };
 
     setPrintCfg(mergedPrintCfg);
+    const initQ = buildInitialQueryValues(meta.queryParamFields ?? []);
+    setQueryValues(initQ);
     setDatasetText(JSON.stringify(initialData, null, 2));
     setPreviewHtml(
       renderPreviewSnapshotHtml(
@@ -153,7 +193,8 @@ export const SheetPreviewAndIoModal: React.FC = () => {
         mergedPrintCfg,
         paginationEnabled,
         pageIndex,
-        pageSize
+        pageSize,
+        initQ
       )
     );
     setJsonText(JSON.stringify(snap, null, 2));
@@ -171,9 +212,12 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   const exportCapReport = inspectWorkbookExportCapabilities(workbook.save());
   const snapSizeKb = (exportCapReport.snapshotByteSize / 1024).toFixed(1);
 
+  const queryParamFields = templateService.getQueryParamFields(workbook.getUnitId());
+
   const rebuildPreview = (
     nextCfg?: ISheetPrintConfig,
-    nextPaging?: { enabled: boolean; page: number; pageSize: number }
+    nextPaging?: { enabled: boolean; page: number; pageSize: number },
+    nextQueryVals?: Record<string, unknown>
   ) => {
     try {
       const parsedData = features.datasetBinding ? JSON.parse(datasetText) : undefined;
@@ -191,7 +235,8 @@ export const SheetPreviewAndIoModal: React.FC = () => {
           effectiveCfg,
           effPaging.enabled,
           effPaging.page,
-          effPaging.pageSize
+          effPaging.pageSize,
+          nextQueryVals ?? queryValues
         )
       );
       setStatusTip('已刷新报表预览');
@@ -203,10 +248,18 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   const handleApplyToSheet = () => {
     try {
       const parsed = JSON.parse(datasetText);
-      commandService.syncExecuteCommand(FillSheetDatasetCommand.id, {
-        unitId: workbook.getUnitId(),
-        data: parsed,
-      });
+      if (queryParamFields.length > 0) {
+        commandService.syncExecuteCommand(ApplySheetQueryParamsAndFillCommand.id, {
+          unitId: workbook.getUnitId(),
+          datasets: parsed,
+          queryValues,
+        });
+      } else {
+        commandService.syncExecuteCommand(FillSheetDatasetCommand.id, {
+          unitId: workbook.getUnitId(),
+          data: parsed,
+        });
+      }
       setStatusTip('已将数据集展开写入当前工作表（自动扩充浮动图表区间，支持 Ctrl+Z 撤销）');
       setPreviewHtml(
         renderPreviewSnapshotHtml(
@@ -223,10 +276,32 @@ export const SheetPreviewAndIoModal: React.FC = () => {
     }
   };
 
-  const handleDownload = async (format: 'xlsx' | 'xls' | 'csv' | 'pdf') => {
+  const handleGenerateMockDataset = () => {
+    const generated = generateMockDatasetForTemplate(workbook.save(), 5);
+    const jsonStr = JSON.stringify(generated, null, 2);
+    setDatasetText(jsonStr);
+    setPreviewHtml(
+      renderPreviewSnapshotHtml(
+        workbook.save(),
+        generated,
+        printCfg,
+        paginationEnabled,
+        pageIndex,
+        pageSize,
+        queryValues
+      )
+    );
+    setStatusTip('已根据模板占位符自动生成类型化模拟数据集');
+  };
+
+  const handleDownload = async (format: 'xlsx' | 'xls' | 'csv' | 'pdf' | 'docx') => {
     try {
-      const parsedData =
+      const rawParsedData =
         features.datasetBinding && !skipDatasetOnExport ? JSON.parse(datasetText) : undefined;
+      const parsedData =
+        rawParsedData && queryParamFields.length > 0
+          ? filterDatasetsWithQueryParams(rawParsedData, queryValues, queryParamFields)
+          : rawParsedData;
       const bytes = await ioService.exportSheet({
         unitId: workbook.getUnitId(),
         snapshot: workbook.save(),
@@ -242,7 +317,9 @@ export const SheetPreviewAndIoModal: React.FC = () => {
             ? 'application/vnd.ms-excel'
             : format === 'pdf'
               ? 'application/pdf'
-              : 'text/csv;charset=utf-8';
+              : format === 'docx'
+                ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                : 'text/csv;charset=utf-8';
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -476,6 +553,9 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       <button type="button" className="yudao-sheet-btn" onClick={() => rebuildPreview()}>
                         刷新右侧预览
+                      </button>
+                      <button type="button" className="yudao-sheet-btn" onClick={handleGenerateMockDataset}>
+                        生成模拟数据
                       </button>
                       <button type="button" className="yudao-sheet-btn" onClick={handleApplyToSheet}>
                         展开写入主表
@@ -913,13 +993,22 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                     导出兼容 (.xls)
                   </button>
                 </div>
-                <button
-                  type="button"
-                  className={`yudao-sheet-btn ${tab === 'print' ? 'is-primary' : ''}`}
-                  onClick={() => handleDownload('pdf')}
-                >
-                  导出矢量 PDF
-                </button>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`yudao-sheet-btn ${tab === 'print' ? 'is-primary' : ''}`}
+                    onClick={() => handleDownload('pdf')}
+                  >
+                    导出矢量 PDF
+                  </button>
+                  <button
+                    type="button"
+                    className="yudao-sheet-btn"
+                    onClick={() => handleDownload('docx')}
+                  >
+                    导出 Word (.docx)
+                  </button>
+                </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                   <button type="button" className="yudao-sheet-btn" onClick={handleImportBySelectedTarget}>
                     导入 (.xlsx/.xls/.csv)
@@ -967,20 +1056,220 @@ export const SheetPreviewAndIoModal: React.FC = () => {
               )}
             </div>
 
-            <div style={{ flex: 1, background: '#EEEFF1', padding: 16, overflow: 'hidden' }}>
-              <iframe
-                ref={printIframeRef}
-                title="Sheet Print & Expansion Preview"
-                srcDoc={previewHtml}
-                style={{
-                  width: '100%',
-                  height: '100%',
-                  border: '1px solid #E3E5EA',
-                  borderRadius: 8,
-                  background: '#FFFFFF',
-                  boxShadow: '0 4px 16px rgba(27, 28, 31, 0.08)',
-                }}
-              />
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden' }}>
+              {queryParamFields.length > 0 && (
+                <div
+                  className="yudao-sheet-query-bar"
+                  style={{
+                    background: '#FFFFFF',
+                    borderBottom: '1px solid #E3E5EA',
+                    padding: '10px 16px',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 10,
+                  }}
+                >
+                  {queryParamFields.map((field) => {
+                    const rawVal = queryValues[field.name];
+                    const dictOpts =
+                      field.options ??
+                      (field.dictCode
+                        ? templateService.getTemplateMetadata(workbook.getUnitId()).dicts?.[
+                            field.dictCode
+                          ]
+                        : undefined) ??
+                      [];
+                    return (
+                      <div
+                        key={field.name}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          fontSize: 12,
+                          color: '#31363F',
+                        }}
+                      >
+                        <span style={{ fontWeight: 500, color: '#1B1C1F', whiteSpace: 'nowrap' }}>
+                          {field.label || field.name}
+                          {field.required ? ' *' : ''}:
+                        </span>
+                        {field.widget === 'select' || field.widget === 'cascader' ? (
+                          <select
+                            style={{
+                              height: 28,
+                              padding: '0 8px',
+                              fontSize: 12,
+                              borderRadius: 6,
+                              border: '1px solid #E3E5EA',
+                              background: '#FFFFFF',
+                              color: '#1B1C1F',
+                              minWidth: 110,
+                            }}
+                            value={rawVal == null ? '' : String(rawVal)}
+                            onChange={(e) =>
+                              setQueryValues((prev) => ({ ...prev, [field.name]: e.target.value }))
+                            }
+                          >
+                            <option value="">全部</option>
+                            {dictOpts.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        ) : field.widget === 'multiSelect' ? (
+                          <input
+                            type="text"
+                            placeholder="多值逗号分隔"
+                            style={{
+                              height: 28,
+                              padding: '0 8px',
+                              fontSize: 12,
+                              borderRadius: 6,
+                              border: '1px solid #E3E5EA',
+                              background: '#FFFFFF',
+                              color: '#1B1C1F',
+                              width: 132,
+                            }}
+                            value={
+                              Array.isArray(rawVal)
+                                ? rawVal.join(',')
+                                : rawVal == null
+                                  ? ''
+                                  : String(rawVal)
+                            }
+                            onChange={(e) =>
+                              setQueryValues((prev) => ({
+                                ...prev,
+                                [field.name]: e.target.value
+                                  .split(',')
+                                  .map((s) => s.trim())
+                                  .filter(Boolean),
+                              }))
+                            }
+                          />
+                        ) : field.widget === 'dateRange' ? (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <input
+                              type="date"
+                              style={{
+                                height: 28,
+                                padding: '0 6px',
+                                fontSize: 11.5,
+                                borderRadius: 6,
+                                border: '1px solid #E3E5EA',
+                                background: '#FFFFFF',
+                                color: '#1B1C1F',
+                              }}
+                              value={Array.isArray(rawVal) ? String(rawVal[0] ?? '') : ''}
+                              onChange={(e) => {
+                                const curArr = Array.isArray(rawVal) ? [...rawVal] : ['', ''];
+                                curArr[0] = e.target.value;
+                                setQueryValues((prev) => ({ ...prev, [field.name]: curArr }));
+                              }}
+                            />
+                            <span style={{ color: '#7D8698' }}>-</span>
+                            <input
+                              type="date"
+                              style={{
+                                height: 28,
+                                padding: '0 6px',
+                                fontSize: 11.5,
+                                borderRadius: 6,
+                                border: '1px solid #E3E5EA',
+                                background: '#FFFFFF',
+                                color: '#1B1C1F',
+                              }}
+                              value={Array.isArray(rawVal) ? String(rawVal[1] ?? '') : ''}
+                              onChange={(e) => {
+                                const curArr = Array.isArray(rawVal) ? [...rawVal] : ['', ''];
+                                curArr[1] = e.target.value;
+                                setQueryValues((prev) => ({ ...prev, [field.name]: curArr }));
+                              }}
+                            />
+                          </span>
+                        ) : (
+                          <input
+                            type={
+                              field.widget === 'number'
+                                ? 'number'
+                                : field.widget === 'date'
+                                  ? 'date'
+                                  : 'text'
+                            }
+                            placeholder={`输入${field.label || field.name}`}
+                            style={{
+                              height: 28,
+                              padding: '0 8px',
+                              fontSize: 12,
+                              borderRadius: 6,
+                              border: '1px solid #E3E5EA',
+                              background: '#FFFFFF',
+                              color: '#1B1C1F',
+                              width: field.widget === 'number' ? 96 : 124,
+                            }}
+                            value={rawVal == null ? '' : String(rawVal)}
+                            onChange={(e) =>
+                              setQueryValues((prev) => ({
+                                ...prev,
+                                [field.name]:
+                                  field.widget === 'number' && e.target.value !== ''
+                                    ? Number(e.target.value)
+                                    : e.target.value,
+                              }))
+                            }
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
+                    <button
+                      type="button"
+                      className="yudao-sheet-btn is-primary"
+                      style={{ height: 28, padding: '0 12px', fontSize: 12 }}
+                      onClick={() => {
+                        setPageIndex(1);
+                        rebuildPreview(undefined, { enabled: paginationEnabled, page: 1, pageSize }, queryValues);
+                        setStatusTip('已按查询条件过滤数据集并刷新预览');
+                      }}
+                    >
+                      查询
+                    </button>
+                    <button
+                      type="button"
+                      className="yudao-sheet-btn"
+                      style={{ height: 28, padding: '0 12px', fontSize: 12 }}
+                      onClick={() => {
+                        const resetVals = buildInitialQueryValues(queryParamFields);
+                        setQueryValues(resetVals);
+                        setPageIndex(1);
+                        rebuildPreview(undefined, { enabled: paginationEnabled, page: 1, pageSize }, resetVals);
+                        setStatusTip('已重置查询条件');
+                      }}
+                    >
+                      重置
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div style={{ flex: 1, background: '#EEEFF1', padding: 16, overflow: 'hidden' }}>
+                <iframe
+                  ref={printIframeRef}
+                  title="Sheet Print & Expansion Preview"
+                  srcDoc={previewHtml}
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    border: '1px solid #E3E5EA',
+                    borderRadius: 8,
+                    background: '#FFFFFF',
+                    boxShadow: '0 4px 16px rgba(27, 28, 31, 0.08)',
+                  }}
+                />
+              </div>
             </div>
           </div>
         ) : (

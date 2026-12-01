@@ -29,9 +29,10 @@ import type {
   ISheetResolvedChartData,
   ISheetVersionSnapshot,
 } from '../types/sheet-report';
-import { compileWorkbookWithDataset } from '../utils/sheet-dataset-engine';
+import { compileWorkbookWithDataset, evaluateBasicSheetFormulas } from '../utils/sheet-dataset-engine';
+import { exportSheetToDocxBytes } from '../utils/sheet-query-and-analytics';
 
-export type SheetExportFormat = 'xlsx' | 'xls' | 'csv' | 'html' | 'pdf' | 'json';
+export type SheetExportFormat = 'xlsx' | 'xls' | 'csv' | 'html' | 'pdf' | 'docx' | 'json';
 
 /**
  * Per-operation IO execution target:
@@ -62,6 +63,7 @@ export interface ISheetIoCapabilities {
     exportCsv: true;
     exportHtml: true;
     exportPdf: true;
+    exportDocx: true;
   };
   server: {
     adapterName: string;
@@ -143,6 +145,7 @@ export interface ISheetIoService {
     unitId: string;
     snapshot: IWorkbookData;
     format?: SheetExportFormat;
+    sheetId?: string;
     data?: Record<string, unknown>;
     printConfig?: Partial<ISheetPrintConfig>;
     target?: SheetIoTarget;
@@ -200,6 +203,7 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         exportCsv: true,
         exportHtml: true,
         exportPdf: true,
+        exportDocx: true,
       },
       server: {
         adapterName: adapter.name || 'frontend-default',
@@ -323,6 +327,7 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     unitId: string;
     snapshot: IWorkbookData;
     format?: SheetExportFormat;
+    sheetId?: string;
     data?: Record<string, unknown>;
     printConfig?: Partial<ISheetPrintConfig>;
     target?: SheetIoTarget;
@@ -345,6 +350,7 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         return new TextEncoder().encode(
           exportSheetPrintHtml(params.snapshot, {
             data: params.data,
+            sheetId: params.sheetId,
             printConfig: params.printConfig,
           })
         );
@@ -352,8 +358,24 @@ export class SheetIoService extends Disposable implements ISheetIoService {
       if (format === 'pdf') {
         return exportWorkbookToPdfBytes(params.snapshot, {
           data: params.data,
+          sheetId: params.sheetId,
           printConfig: params.printConfig,
         });
+      }
+      if (format === 'docx') {
+        const outWb = params.data
+          ? compileWorkbookWithDataset(params.snapshot, params.data)
+          : params.snapshot;
+        const targetSid =
+          params.sheetId ?? outWb.sheetOrder?.[0] ?? Object.keys(outWb.sheets ?? {})[0];
+        if (!params.data && targetSid && outWb.sheets?.[targetSid]?.cellData) {
+          evaluateBasicSheetFormulas(
+            outWb.sheets[targetSid].cellData,
+            undefined,
+            outWb.sheets[targetSid].mergeData
+          );
+        }
+        return exportSheetToDocxBytes(outWb, params.sheetId);
       }
       const out = params.data
         ? compileWorkbookWithDataset(params.snapshot, params.data)

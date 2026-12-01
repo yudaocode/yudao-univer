@@ -36,6 +36,7 @@ import { ISheetTemplateService } from '../services/sheet-template.service';
 import type {
   ISheetCellNote,
   ISheetCellYudaoMeta,
+  ISheetConditionPropertyRule,
   ISheetFilterView,
   ISheetFloatingChart,
   ISheetFloatingShape,
@@ -43,6 +44,7 @@ import type {
   ISheetGoalSeekResult,
   ISheetOutlineGroup,
   ISheetPivotConfig,
+  ISheetQueryParamField,
   ISheetSlicerConfig,
   ISheetTemplateMetadata,
   ISheetTimelineConfig,
@@ -80,12 +82,18 @@ import {
   goalSeekWorkbookData,
 } from '../utils/sheet-formula-auditing';
 import {
+  applyConditionPropertiesToWorksheet,
+} from '../utils/sheet-page-and-conditions';
+import {
   buildPivotDrillDownSheetData,
   buildPivotLinkedChart,
   buildPivotTableSheetData,
   canMutateWorkbookStructure,
   getCellYudaoMeta,
 } from '../utils/sheet-pro-analytics';
+import {
+  filterDatasetsWithQueryParams,
+} from '../utils/sheet-query-and-analytics';
 
 function getTargetWorkbook(accessor: IAccessor, unitId?: string): Workbook | null {
   const instanceService = accessor.get(IUniverInstanceService);
@@ -457,9 +465,17 @@ export const FillSheetDatasetCommand: ICommand<IFillSheetDatasetCommandParams> =
 
     const unitId = workbook.getUnitId();
     let loopBlocks: import('../types/sheet-report').ISheetLoopBlockConfig[] | undefined;
+    let conditionProperties: ISheetConditionPropertyRule[] | undefined;
+    let drillLinks: import('../types/sheet-report').ISheetDrillLink[] | undefined;
+    let customGroupBuckets:
+      | Record<string, import('../types/sheet-report').ISheetCustomGroupBucket[]>
+      | undefined;
     try {
       const tplSvc = accessor.get(ISheetTemplateService);
       loopBlocks = tplSvc.getLoopBlocks(unitId);
+      conditionProperties = tplSvc.getConditionProperties(unitId);
+      drillLinks = tplSvc.getDrillLinks(unitId);
+      customGroupBuckets = tplSvc.getCustomGroupBuckets(unitId);
       tplSvc.setActiveDataset(unitId, params.data);
     } catch {
       // Optional service
@@ -470,7 +486,13 @@ export const FillSheetDatasetCommand: ICommand<IFillSheetDatasetCommandParams> =
       sheet.getConfig(),
       params.data,
       expansionRecords,
-      { loopBlocks, stylesMap: workbook.save().styles }
+      {
+        loopBlocks,
+        conditionProperties,
+        drillLinks,
+        customGroupBuckets,
+        stylesMap: workbook.save().styles,
+      }
     );
     const ok = applyCompiledWorksheetAtomically(accessor, workbook, sheet.getSheetId(), compiledSheet);
 
@@ -2113,5 +2135,109 @@ export const SetWorkbookStructureLockCommand: ICommand<ISetWorkbookStructureLock
       workbookStructureLocked: Boolean(params.locked),
     };
     return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, []);
+  },
+};
+
+export interface ISetSheetQueryParamFieldsCommandParams {
+  unitId?: string;
+  fields: ISheetQueryParamField[];
+}
+
+export const SetSheetQueryParamFieldsCommand: ICommand<ISetSheetQueryParamFieldsCommandParams> = {
+  id: 'yudao-sheets.command.set-query-param-fields',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const nextMeta: ISheetTemplateMetadata = {
+      ...prevMeta,
+      queryParamFields: Tools.deepClone(params.fields ?? []),
+    };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, []);
+  },
+};
+
+export interface IApplySheetQueryParamsAndFillCommandParams {
+  unitId?: string;
+  subUnitId?: string;
+  datasets: Record<string, unknown>;
+  queryValues?: Record<string, unknown>;
+}
+
+export const ApplySheetQueryParamsAndFillCommand: ICommand<IApplySheetQueryParamsAndFillCommandParams> = {
+  id: 'yudao-sheets.command.apply-query-params-and-fill',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.datasets) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const paramFields = tplSvc.getQueryParamFields(unitId);
+    const filteredData = filterDatasetsWithQueryParams(
+      params.datasets,
+      params.queryValues ?? {},
+      paramFields
+    );
+    return accessor.get(ICommandService).syncExecuteCommand(FillSheetDatasetCommand.id, {
+      unitId,
+      subUnitId: params.subUnitId,
+      data: filteredData,
+    });
+  },
+};
+
+export interface ISetSheetConditionPropertiesCommandParams {
+  unitId?: string;
+  rules: ISheetConditionPropertyRule[];
+}
+
+export const SetSheetConditionPropertiesCommand: ICommand<ISetSheetConditionPropertiesCommandParams> = {
+  id: 'yudao-sheets.command.set-condition-properties',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const nextMeta: ISheetTemplateMetadata = {
+      ...prevMeta,
+      conditionProperties: Tools.deepClone(params.rules ?? []),
+    };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, []);
+  },
+};
+
+export interface IApplySheetConditionPropertiesCommandParams {
+  unitId?: string;
+  sheetId?: string;
+  rules?: ISheetConditionPropertyRule[];
+}
+
+export const ApplySheetConditionPropertiesCommand: ICommand<IApplySheetConditionPropertiesCommandParams> = {
+  id: 'yudao-sheets.command.apply-condition-properties',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const workbook = getTargetWorkbook(accessor, params?.unitId);
+    if (!workbook) return false;
+    const sheet = params?.sheetId
+      ? workbook.getSheetBySheetId(params.sheetId)
+      : workbook.getActiveSheet();
+    if (!sheet) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const effectiveRules = params?.rules ?? tplSvc.getConditionProperties(unitId);
+    const clonedSheet = Tools.deepClone(sheet.getConfig());
+    const nextSheet = applyConditionPropertiesToWorksheet(clonedSheet, effectiveRules, {
+      stylesMap: workbook.save().styles,
+      dataset: tplSvc.getActiveDataset(unitId),
+    });
+    return applyCompiledWorksheetAtomically(accessor, workbook, sheet.getSheetId(), nextSheet);
   },
 };

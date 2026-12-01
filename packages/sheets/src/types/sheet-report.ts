@@ -230,6 +230,14 @@ export interface ISheetCellYudaoMeta {
   sparkline?: ISheetSparklineConfig;
   /** Report drill-down / chart linkage trigger */
   drillDown?: ISheetDrillDownConfig;
+  /** Parameterized drill-down hyperlink rule attached to cell */
+  drillLink?: ISheetDrillLink;
+  /** Dynamic cell condition property rules attached directly to cell */
+  conditionProperties?: ISheetConditionPropertyRule[];
+  /** Custom value/range group bucketing definitions for grouped expansion */
+  customGroupBuckets?: ISheetCustomGroupBucket[];
+  /** Optional source field name evaluated for `customGroupBuckets` (defaults to bound field) */
+  customGroupSourceField?: string;
   /** Online data entry / write-back validation & widget config */
   fillConfig?: ISheetFillCellConfig;
 }
@@ -559,14 +567,17 @@ export interface ISheetProtectionConfig {
 }
 
 export interface ISheetPaginationOptions {
-  page: number;
+  page?: number;
   pageSize: number;
   headerRows?: number;
+  footerRows?: number;
   sheetId?: string;
 }
 
 export interface ISheetPaginationResult {
   snapshot: import('@univerjs/core').IWorkbookData;
+  /** All evaluated physical page snapshots (`1..totalPages`), each with page-scoped formulas resolved */
+  pages?: Array<import('@univerjs/core').IWorkbookData>;
   totalDataRows: number;
   totalPages: number;
   currentPage: number;
@@ -809,6 +820,144 @@ export interface ISheetTemplateMetadata {
   externalWorkbookCache?: Record<string, Record<string, Record<string, unknown>>>;
   workbookStructureLocked?: boolean;
   cellNotes?: ISheetCellNote[];
+  /** Declarative report query filter parameter fields */
+  queryParamFields?: ISheetQueryParamField[];
+  /** Parameterized drill-down hyperlink definitions */
+  drillLinks?: ISheetDrillLink[];
+  /** Dynamic cell condition property rules (`ConditionProperty`) */
+  conditionProperties?: ISheetConditionPropertyRule[];
+  /** Dataset-level custom bucket regrouping configs keyed by `datasetCode` or `datasetCode.field` */
+  customGroupBuckets?: Record<string, ISheetCustomGroupBucket[]>;
+}
+
+export type SheetQueryParamWidget =
+  | 'text'
+  | 'number'
+  | 'select'
+  | 'multiSelect'
+  | 'date'
+  | 'dateRange'
+  | 'cascader';
+
+export type SheetQuerySearchMode =
+  | 'exact'
+  | 'fuzzy'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'range'
+  | 'in';
+
+export interface ISheetQueryParamField {
+  name: string;
+  label: string;
+  widget: SheetQueryParamWidget;
+  defaultValue?: unknown;
+  required?: boolean;
+  options?: Array<{ label: string; value: string }>;
+  dictCode?: string;
+  datasetCode?: string;
+  targetField?: string;
+  searchMode?: SheetQuerySearchMode;
+}
+
+export interface ISheetDrillLinkParam {
+  name: string;
+  valueExpr: string;
+}
+
+export interface ISheetDrillLink {
+  id: string;
+  rangeOrCell: string;
+  linkType: 'url' | 'sheet';
+  url?: string;
+  targetSheetId?: string;
+  targetWindow?: '_blank' | '_self' | 'dialog';
+  params: ISheetDrillLinkParam[];
+}
+
+export interface ISheetResolvedDrillLink {
+  id: string;
+  linkType: 'url' | 'sheet';
+  targetWindow: '_blank' | '_self' | 'dialog';
+  resolvedParams: Record<string, string>;
+  url?: string;
+  targetSheetId?: string;
+  sheetFilterPayload?: {
+    targetSheetId: string;
+    filters: Record<string, string>;
+  };
+}
+
+export type SheetConditionOperator =
+  | 'eq'
+  | 'neq'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'in'
+  | 'notIn'
+  | 'like';
+
+export interface ISheetConditionItem {
+  left?: 'current' | 'field' | 'expr';
+  expr?: string;
+  op: SheetConditionOperator;
+  right: unknown;
+  join?: 'and' | 'or';
+}
+
+export interface ISheetConditionCellStyle {
+  fg?: string;
+  bg?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  align?: 'left' | 'center' | 'right';
+  numfmt?: string;
+}
+
+export interface ISheetConditionPaging {
+  position: 'before' | 'after';
+  lineCount?: number;
+}
+
+export interface ISheetConditionPropertyRule {
+  id: string;
+  name?: string;
+  scopeRange?: string;
+  conditions: ISheetConditionItem[];
+  newValue?: string;
+  rowHeight?: number;
+  colWidth?: number;
+  cellStyle?: ISheetConditionCellStyle;
+  linkUrl?: string;
+  linkParameters?: Array<{ name: string; valueExpr: string }>;
+  paging?: ISheetConditionPaging;
+}
+
+export interface ISheetCustomGroupBucket {
+  label: string;
+  min?: number;
+  minInclusive?: boolean;
+  max?: number;
+  maxInclusive?: boolean;
+  values?: Array<string | number>;
+  op?: SheetConditionOperator;
+  value?: unknown;
+  conditions?: ISheetConditionItem[];
+  isDefault?: boolean;
+}
+
+export interface ISheetPhysicalPageSlice {
+  sheet: Partial<import('@univerjs/core').IWorksheetData>;
+  bodyRows?: number[];
+  headerRows?: number[];
+  footerRows?: number[];
+  pageNumber?: number;
+  totalPages?: number;
 }
 
 /** Alias for `ISheetTemplateMetadata` */
