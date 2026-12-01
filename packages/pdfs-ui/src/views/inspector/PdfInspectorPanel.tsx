@@ -13,6 +13,8 @@ import {
   extractPdfFormValues,
   FindAndReplacePdfTextCommand,
   formatBatesNumber,
+  formatPdfDateTimeValue,
+  getDefaultDateTimeFormat,
   importFormDataFromXfdf,
   type IPdfAnnotationReply,
   type IPdfBatesConfig,
@@ -22,6 +24,7 @@ import {
   type IPdfPageElement,
   IPdfSelectionService,
   type IPdfTableColumn,
+  isCircleMarkChecked,
   mmToPt,
   normalizeImageCrop,
   type PdfAlignMode,
@@ -29,9 +32,11 @@ import {
   type PdfAnnotationStatus,
   type PdfAnnotationType,
   type PdfBatesPosition,
+  type PdfDateTimeKind,
   type PdfDistributeDirection,
   PdfElementType,
   type PdfPageRotation,
+  type PdfTextOverflowMode,
   type PdfUnitModel,
   ptToMm,
   recalculatePdfFormFields,
@@ -1190,6 +1195,8 @@ export const PdfInspectorPanel: React.FC = () => {
       {/* Form Field Validation & Calculation Inspector */}
       {(element.type === PdfElementType.TEXT ||
         element.type === PdfElementType.CHECKBOX ||
+        element.type === PdfElementType.CIRCLE_MARK ||
+        element.type === PdfElementType.DATE_TIME ||
         element.type === PdfElementType.RADIO_GROUP ||
         element.type === PdfElementType.SELECT ||
         element.type === PdfElementType.SIGNATURE) && (
@@ -1476,11 +1483,37 @@ export const PdfInspectorPanel: React.FC = () => {
               onChange={(e) => updateElement({ content: e.target.value } as any)}
             />
           </label>
+          <label className="univer-pdf-form-row">
+            <span>溢出模式 (overflow)</span>
+            <select
+              value={element.overflow ?? (element.autoFitFontSize ? 'shrink' : 'clip')}
+              onChange={(e) => {
+                const nextOverflow = e.target.value as PdfTextOverflowMode;
+                updateElement({
+                  overflow: nextOverflow,
+                  autoFitFontSize: nextOverflow === 'shrink',
+                } as any);
+              }}
+            >
+              <option value="clip">超出裁切 (clip)</option>
+              <option value="shrink">自动缩小字号 (shrink)</option>
+              <option value="expand">自动纵向撑高并跨页 (expand)</option>
+            </select>
+          </label>
           <label className="univer-pdf-checkbox-row">
             <input
               type="checkbox"
-              checked={Boolean(element.autoFitFontSize)}
-              onChange={(e) => updateElement({ autoFitFontSize: e.target.checked } as any)}
+              checked={Boolean(element.autoFitFontSize || element.overflow === 'shrink')}
+              onChange={(e) =>
+                updateElement({
+                  autoFitFontSize: e.target.checked,
+                  overflow: e.target.checked
+                    ? 'shrink'
+                    : element.overflow === 'shrink'
+                      ? 'clip'
+                      : element.overflow,
+                } as any)
+              }
             />
             <span>溢出自动缩小字号 (Auto-Fit Dynamic Font)</span>
           </label>
@@ -1866,11 +1899,16 @@ export const PdfInspectorPanel: React.FC = () => {
                 >
                   <option value="CODE128">CODE128 (通用物流/单号)</option>
                   <option value="GS1_128">GS1-128 (供应链 AI 追溯码)</option>
+                  <option value="nw7">NW7 / Codabar (医疗检验/宅配传票)</option>
+                  <option value="japanpost">JapanPost (日本邮政 4-State 客户条码)</option>
                   <option value="DATAMATRIX">DataMatrix (ECC200 高密工业二维码)</option>
+                  <option value="gs1datamatrix">GS1 DataMatrix (FNC1 医疗器械追溯)</option>
                   <option value="PDF417">PDF417 (堆叠式二维条码/单证)</option>
+                  <option value="qrcode">QR Code (等比居中二维码)</option>
                   <option value="EAN13">EAN13 (13位商品码)</option>
                   <option value="EAN8">EAN8 (8位短商品码)</option>
                   <option value="UPC">UPC-A (北美零售码)</option>
+                  <option value="upce">UPC-E (零压缩零售短码)</option>
                   <option value="CODE39">CODE39 (工业资产码)</option>
                   <option value="ITF14">ITF14 (外箱储运码)</option>
                 </select>
@@ -2070,6 +2108,261 @@ export const PdfInspectorPanel: React.FC = () => {
               onChange={(e) => updateElement({ svgContent: e.target.value } as any)}
             />
           </label>
+        </div>
+      )}
+
+      {/* CIRCLE_MARK Oval Marker Inspector */}
+      {element.type === PdfElementType.CIRCLE_MARK && (
+        <div className="univer-pdf-inspector-section">
+          <div className="univer-pdf-inspector-heading">预印单据圈选标记 (circleMark)</div>
+          <label className="univer-pdf-checkbox-row">
+            <input
+              type="checkbox"
+              checked={isCircleMarkChecked(element)}
+              onChange={(e) =>
+                updateElement({
+                  checked: e.target.checked,
+                  content: e.target.checked ? 'true' : 'false',
+                } as any)
+              }
+            />
+            <span>圈选启用 (勾选导出矢量椭圆，未选套打留白)</span>
+          </label>
+          <div className="univer-pdf-grid-2">
+            <label className="univer-pdf-form-col">
+              <span>椭圆描边色</span>
+              <input
+                type="color"
+                value={element.strokeColor || '#1B1C1F'}
+                onChange={(e) => updateElement({ strokeColor: e.target.value } as any)}
+              />
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>线宽 (mm)</span>
+              <input
+                type="number"
+                min={0.2}
+                max={4}
+                step={0.1}
+                value={element.strokeWidthMm ?? 0.6}
+                onChange={(e) =>
+                  updateElement({
+                    strokeWidthMm: Math.max(0.2, Number(e.target.value) || 0.6),
+                  } as any)
+                }
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* DATE_TIME Formatted Date/Time Inspector */}
+      {element.type === PdfElementType.DATE_TIME && (
+        <div className="univer-pdf-inspector-section">
+          <div className="univer-pdf-inspector-heading">日期与时间格式配置</div>
+          <div className="univer-pdf-grid-2">
+            <label className="univer-pdf-form-col">
+              <span>组件子类型</span>
+              <select
+                value={element.dateKind}
+                onChange={(e) => {
+                  const nextKind = e.target.value as PdfDateTimeKind;
+                  updateElement({
+                    dateKind: nextKind,
+                    format: getDefaultDateTimeFormat(nextKind),
+                  } as any);
+                }}
+              >
+                <option value="date">日期 (date)</option>
+                <option value="time">时间 (time)</option>
+                <option value="dateTime">日期时间 (dateTime)</option>
+              </select>
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>区域语言 (locale)</span>
+              <select
+                value={element.locale || 'zh-CN'}
+                onChange={(e) => updateElement({ locale: e.target.value } as any)}
+              >
+                <option value="zh-CN">中文 (zh-CN)</option>
+                <option value="ja-JP">日本語 (ja-JP)</option>
+                <option value="en-US">English (en-US)</option>
+              </select>
+            </label>
+          </div>
+          <label className="univer-pdf-form-row">
+            <span>格式预设</span>
+            <select
+              value={
+                [
+                  'YYYY/MM/DD',
+                  'YYYY-MM-DD',
+                  'YYYY年MM月DD日',
+                  'HH:mm',
+                  'HH:mm:ss',
+                  'YYYY/MM/DD HH:mm',
+                ].includes(element.format)
+                  ? element.format
+                  : '__custom__'
+              }
+              onChange={(e) => {
+                if (e.target.value !== '__custom__') {
+                  updateElement({ format: e.target.value } as any);
+                }
+              }}
+            >
+              <option value="YYYY/MM/DD">YYYY/MM/DD</option>
+              <option value="YYYY-MM-DD">YYYY-MM-DD</option>
+              <option value="YYYY年MM月DD日">YYYY年MM月DD日</option>
+              <option value="HH:mm">HH:mm</option>
+              <option value="HH:mm:ss">HH:mm:ss</option>
+              <option value="YYYY/MM/DD HH:mm">YYYY/MM/DD HH:mm</option>
+              <option value="__custom__">自定义格式...</option>
+            </select>
+          </label>
+          <label className="univer-pdf-form-col">
+            <span>自定义格式串 (format)</span>
+            <input
+              type="text"
+              placeholder="如 YYYY/MM/DD HH:mm:ss"
+              value={element.format}
+              onChange={(e) => updateElement({ format: e.target.value } as any)}
+            />
+          </label>
+          <label className="univer-pdf-form-col">
+            <span>当前原始值 (ISO / 时间戳 / HH:mm)</span>
+            <input
+              type="text"
+              placeholder="2026-12-01T14:30:00"
+              value={element.value || ''}
+              onChange={(e) => updateElement({ value: e.target.value } as any)}
+            />
+          </label>
+          <div className="univer-pdf-grid-2">
+            <label className="univer-pdf-form-col">
+              <span>字号 (pt)</span>
+              <input
+                type="number"
+                min={6}
+                max={72}
+                value={element.fontSize ?? element.style?.fontSize ?? 11}
+                onChange={(e) => updateElement({ fontSize: Number(e.target.value) || 11 } as any)}
+              />
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>字间距 (pt)</span>
+              <input
+                type="number"
+                step={0.5}
+                min={0}
+                max={20}
+                value={element.characterSpacing ?? 0}
+                onChange={(e) => updateElement({ characterSpacing: Number(e.target.value) || 0 } as any)}
+              />
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>对齐方式</span>
+              <select
+                value={element.align ?? 'left'}
+                onChange={(e) => updateElement({ align: e.target.value as any } as any)}
+              >
+                <option value="left">居左</option>
+                <option value="center">居中</option>
+                <option value="right">居右</option>
+              </select>
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>文字颜色</span>
+              <input
+                type="color"
+                value={element.color || '#1B1C1F'}
+                onChange={(e) => updateElement({ color: e.target.value } as any)}
+              />
+            </label>
+          </div>
+          <div
+            style={{
+              fontSize: 10.5,
+              color: '#4E5565',
+              background: '#F9FAFB',
+              padding: '4px 6px',
+              borderRadius: 4,
+              border: '1px solid #E3E5EA',
+            }}
+          >
+            格式化预览：
+            <code>
+              {formatPdfDateTimeValue(element.value, element.format, element.dateKind, element.locale) || '—'}
+            </code>
+          </div>
+        </div>
+      )}
+
+      {/* SIGNATURE Handwritten / Electronic Signature Inspector */}
+      {element.type === PdfElementType.SIGNATURE && (
+        <div className="univer-pdf-inspector-section">
+          <div className="univer-pdf-inspector-heading">手写签名域配置 (signature)</div>
+          <label className="univer-pdf-form-col">
+            <span>提示标签</span>
+            <input
+              type="text"
+              value={element.label ?? 'Authorized Signature'}
+              onChange={(e) => updateElement({ label: e.target.value } as any)}
+            />
+          </label>
+          <div className="univer-pdf-grid-2">
+            <label className="univer-pdf-form-col">
+              <span>签署人姓名</span>
+              <input
+                type="text"
+                placeholder="签署人"
+                value={element.signerName ?? ''}
+                onChange={(e) => updateElement({ signerName: e.target.value || undefined } as any)}
+              />
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>签署时间</span>
+              <input
+                type="text"
+                placeholder="2026-12-01"
+                value={element.signedAt ?? ''}
+                onChange={(e) => updateElement({ signedAt: e.target.value || undefined } as any)}
+              />
+            </label>
+          </div>
+          <div className="univer-pdf-btn-row">
+            <button
+              type="button"
+              className="univer-pdf-mini-btn is-soft-primary"
+              style={{ flex: 1 }}
+              onClick={() => {
+                const input = document.createElement('input');
+                input.type = 'file';
+                input.accept = 'image/png,image/jpeg';
+                input.onchange = () => {
+                  const file = input.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    updateElement({ signatureDataUri: String(reader.result || '') } as any);
+                  };
+                  reader.readAsDataURL(file);
+                };
+                input.click();
+              }}
+            >
+              上传手写签名图片
+            </button>
+            {element.signatureDataUri && (
+              <button
+                type="button"
+                className="univer-pdf-mini-btn is-danger"
+                onClick={() => updateElement({ signatureDataUri: undefined } as any)}
+              >
+                清除图片
+              </button>
+            )}
+          </div>
         </div>
       )}
 

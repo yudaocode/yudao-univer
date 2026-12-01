@@ -3,11 +3,15 @@ import { ISidebarService, useDependency, useObservable } from '@univerjs/ui';
 import {
   AddPdfElementCommand,
   computeAutoFitFontSize,
+  computeExpandedTextHeightPt,
   DeleteSelectedPdfElementsCommand,
   DuplicateSelectedPdfElementsCommand,
+  formatPdfDateTimeValue,
   type IPdfAnnotationElement,
   type IPdfBarcodeElement,
   type IPdfCheckboxElement,
+  type IPdfCircleMarkElement,
+  type IPdfDateTimeElement,
   type IPdfElementTransform,
   type IPdfEllipseElement,
   type IPdfInkElement,
@@ -25,6 +29,9 @@ import {
   type IPdfSvgElement,
   type IPdfTableElement,
   type IPdfTextElement,
+  isAspectRatioLockedBarcodeType,
+  isCircleMarkChecked,
+  mayBeJson,
   mmToPt,
   normalizeImageCrop,
   paginatePdfTableRows,
@@ -34,7 +41,10 @@ import {
   ptToMm,
   renderBarcodeDataUrl,
   renderQrCodeDataUrl,
+  resolveMultiVariableText,
   resolvePolygonNormalizedPoints,
+  toggleCircleMarkState,
+  toHtmlDateTimeInputValue,
   UpdatePdfElementsCommand,
 } from '@yudao/univer-pdfs';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -106,7 +116,7 @@ const BarcodePreview: React.FC<{ element: IPdfBarcodeElement }> = ({ element }) 
     ]
   );
   if (!src) return <div className="univer-pdf-placeholder">{element.content}</div>;
-  const isSquareMatrix = element.barcodeFormat === 'DATAMATRIX';
+  const isLockedAspect = isAspectRatioLockedBarcodeType(element.barcodeFormat);
   return (
     <img
       src={src}
@@ -115,7 +125,7 @@ const BarcodePreview: React.FC<{ element: IPdfBarcodeElement }> = ({ element }) 
       style={{
         width: '100%',
         height: '100%',
-        objectFit: isSquareMatrix ? 'contain' : 'fill',
+        objectFit: isLockedAspect ? 'contain' : 'fill',
       }}
     />
   );
@@ -576,6 +586,11 @@ export const PdfCanvasView: React.FC = () => {
         commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
           updates: [{ id: clickedEl.id, patch: { checked: !clickedEl.checked } as any }],
         });
+      } else if (clickedEl.type === PdfElementType.CIRCLE_MARK && !clickedEl.locked) {
+        const toggled = toggleCircleMarkState(clickedEl);
+        commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+          updates: [{ id: clickedEl.id, patch: toggled as any }],
+        });
       } else if (clickedEl.type === PdfElementType.TEXT && !clickedEl.locked) {
         selectionService.selectElements([clickedEl.id], clickedEl.id);
       }
@@ -1033,6 +1048,26 @@ export const PdfCanvasView: React.FC = () => {
                   const isSelected = selState.selectedElementIds.includes(el.id);
                   const isEditing = selState.editingElementId === el.id;
 
+                  const sampleData = currentSnapshot.metadata?.sampleData;
+                  const effectiveHeightPt =
+                    el.type === PdfElementType.TEXT && el.overflow === 'expand' && !isEditing
+                      ? Math.max(
+                          tr.height,
+                          computeExpandedTextHeightPt(
+                            { ...el, transform: tr },
+                            sampleData
+                              ? resolveMultiVariableText(
+                                  el.content,
+                                  el.bindingField && mayBeJson(sampleData[el.bindingField])
+                                    ? sampleData[el.bindingField]
+                                    : sampleData,
+                                  sampleData
+                                )
+                              : el.content
+                          )
+                        )
+                      : tr.height;
+
                   return (
                     <div
                       key={el.id}
@@ -1041,7 +1076,7 @@ export const PdfCanvasView: React.FC = () => {
                         left: tr.left * zoom,
                         top: tr.top * zoom,
                         width: tr.width * zoom,
-                        height: tr.height * zoom,
+                        height: effectiveHeightPt * zoom,
                         transform: tr.angle ? `rotate(${tr.angle}deg)` : undefined,
                         opacity:
                           (el.type === PdfElementType.SHAPE && el.shapeType === 'highlight') ||
@@ -1126,6 +1161,7 @@ export const PdfCanvasView: React.FC = () => {
                       {el.type === PdfElementType.TEXT && (
                         <TextElementView
                           element={el}
+                          sampleData={sampleData}
                           zoom={zoom}
                           isEditing={isEditing}
                           onCommit={(nextContent) => {
@@ -1237,6 +1273,34 @@ export const PdfCanvasView: React.FC = () => {
                           onToggle={() =>
                             commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
                               updates: [{ id: el.id, patch: { checked: !el.checked } as any }],
+                            })
+                          }
+                        />
+                      )}
+
+                      {el.type === PdfElementType.CIRCLE_MARK && (
+                        <CircleMarkElementView
+                          element={el}
+                          zoom={zoom}
+                          interactive={interactionMode === 'form'}
+                          onToggle={() => {
+                            if (elLocked) return;
+                            const toggled = toggleCircleMarkState(el);
+                            commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+                              updates: [{ id: el.id, patch: toggled as any }],
+                            });
+                          }}
+                        />
+                      )}
+
+                      {el.type === PdfElementType.DATE_TIME && (
+                        <DateTimeElementView
+                          element={el}
+                          zoom={zoom}
+                          interactive={interactionMode === 'form' && !elLocked}
+                          onChangeValue={(nextVal) =>
+                            commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+                              updates: [{ id: el.id, patch: { value: nextVal } as any }],
                             })
                           }
                         />
@@ -1355,19 +1419,34 @@ export const PdfCanvasView: React.FC = () => {
 
 const TextElementView: React.FC<{
   element: IPdfTextElement;
+  sampleData?: Record<string, unknown>;
   zoom: number;
   isEditing: boolean;
   onCommit: (next: string) => void;
-}> = ({ element, zoom, isEditing, onCommit }) => {
+}> = ({ element, sampleData, zoom, isEditing, onCommit }) => {
   const [draft, setDraft] = useState(element.content);
   useEffect(() => {
     setDraft(element.content);
   }, [element.content, isEditing]);
 
+  const resolvedDisplayContent = useMemo(() => {
+    if (!sampleData) return element.content;
+    const key = element.formFieldName || element.fieldKey || element.bindingField;
+    const bound = key ? sampleData[key] : undefined;
+    if (bound !== undefined && bound !== null) {
+      if (mayBeJson(bound) || (typeof bound === 'object' && !Array.isArray(bound))) {
+        return resolveMultiVariableText(element.content, bound, sampleData);
+      }
+    }
+    return resolveMultiVariableText(element.content, sampleData);
+  }, [element.bindingField, element.content, element.fieldKey, element.formFieldName, sampleData]);
+
   const st = element.style;
-  const effectivePt = element.autoFitFontSize
+  const shouldShrink =
+    element.overflow === 'shrink' || (element.autoFitFontSize && element.overflow !== 'expand');
+  const effectivePt = shouldShrink
     ? computeAutoFitFontSize(
-        element.content,
+        resolvedDisplayContent,
         element.transform.width,
         element.transform.height,
         st?.fontSize ?? 12,
@@ -1450,10 +1529,10 @@ const TextElementView: React.FC<{
                   fontSize: span.fontSize ? span.fontSize * zoom : fontSizePx,
                 }}
               >
-                {span.text}
+                {sampleData ? resolveMultiVariableText(span.text, sampleData) : span.text}
               </span>
             ))
-          : element.content}
+          : resolvedDisplayContent}
       </div>
     </div>
   );
@@ -2377,6 +2456,102 @@ const RedactionElementView: React.FC<{ element: IPdfRedactionElement; zoom: numb
   );
 };
 
+const CircleMarkElementView: React.FC<{
+  element: IPdfCircleMarkElement;
+  zoom: number;
+  interactive: boolean;
+  onToggle: () => void;
+}> = ({ element, zoom, interactive, onToggle }) => {
+  const checked = isCircleMarkChecked(element);
+  const strokeColor = element.strokeColor || '#1B1C1F';
+  const strokeWidthPx = Math.max(1.2, mmToPt(element.strokeWidthMm ?? 0.6) * zoom);
+
+  return (
+    <div
+      onClick={(e) => {
+        if (interactive) {
+          e.stopPropagation();
+          onToggle();
+        }
+      }}
+      style={{
+        width: '100%',
+        height: '100%',
+        boxSizing: 'border-box',
+        borderRadius: '50%',
+        border: checked
+          ? `${strokeWidthPx}px solid ${strokeColor}`
+          : `1px dashed ${interactive ? '#2C53F1' : '#7D8698'}`,
+        opacity: checked ? 1 : interactive ? 0.5 : 0.55,
+        cursor: interactive ? 'pointer' : undefined,
+      }}
+    />
+  );
+};
+
+const DateTimeElementView: React.FC<{
+  element: IPdfDateTimeElement;
+  zoom: number;
+  interactive: boolean;
+  onChangeValue: (nextVal: string) => void;
+}> = ({ element, zoom, interactive, onChangeValue }) => {
+  const fontSizePx = (element.fontSize ?? element.style?.fontSize ?? 11) * zoom;
+  const color = element.color || element.style?.color || '#1B1C1F';
+  const bg = element.backgroundColor || element.style?.backgroundColor || 'transparent';
+  const align = element.align ?? element.style?.textAlign ?? 'left';
+  const letterSpacingPx = element.characterSpacing ? element.characterSpacing * zoom : undefined;
+
+  if (interactive) {
+    const htmlInputType =
+      element.dateKind === 'date' ? 'date' : element.dateKind === 'time' ? 'time' : 'datetime-local';
+    return (
+      <input
+        type={htmlInputType}
+        value={toHtmlDateTimeInputValue(element.value, element.dateKind)}
+        onPointerDown={(e) => e.stopPropagation()}
+        onChange={(e) => onChangeValue(e.target.value)}
+        style={{
+          width: '100%',
+          height: '100%',
+          boxSizing: 'border-box',
+          fontSize: Math.max(10, fontSizePx),
+          color,
+          backgroundColor: bg === 'transparent' ? '#FFFFFF' : bg,
+          border: '1px solid #2C53F1',
+          borderRadius: 3 * zoom,
+          padding: `0 ${4 * zoom}px`,
+          textAlign: align,
+        }}
+      />
+    );
+  }
+
+  const formatted = formatPdfDateTimeValue(element.value, element.format, element.dateKind, element.locale);
+
+  return (
+    <div
+      style={{
+        width: '100%',
+        height: '100%',
+        boxSizing: 'border-box',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: align === 'center' ? 'center' : align === 'right' ? 'flex-end' : 'flex-start',
+        padding: `0 ${4 * zoom}px`,
+        fontSize: fontSizePx,
+        color: formatted ? color : '#7D8698',
+        backgroundColor: bg,
+        letterSpacing: letterSpacingPx,
+        whiteSpace: 'nowrap',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+      }}
+    >
+      <span>{formatted || element.format}</span>
+    </div>
+  );
+};
+
 const SignatureElementView: React.FC<{ element: IPdfSignatureElement; zoom: number }> = ({ element, zoom }) => (
   <div
     style={{
@@ -2384,7 +2559,7 @@ const SignatureElementView: React.FC<{ element: IPdfSignatureElement; zoom: numb
       height: '100%',
       boxSizing: 'border-box',
       background: '#F9FAFB',
-      border: `${Math.max(1, 1 * zoom)}px ${element.signerName ? 'solid' : 'dashed'} #7D8698`,
+      border: `${Math.max(1, 1 * zoom)}px ${element.signerName || element.signatureDataUri ? 'solid' : 'dashed'} #7D8698`,
       borderRadius: 3 * zoom,
       padding: `${3 * zoom}px ${6 * zoom}px`,
       display: 'flex',
@@ -2395,9 +2570,18 @@ const SignatureElementView: React.FC<{ element: IPdfSignatureElement; zoom: numb
       overflow: 'hidden',
     }}
   >
-    <span style={{ fontWeight: element.signerName ? 600 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-      {element.signerName ? `Signed: ${element.signerName}` : (element.label || 'Signature')}
-    </span>
+    {element.signatureDataUri ? (
+      <img
+        src={element.signatureDataUri}
+        alt={element.signerName || element.label || 'Signature'}
+        draggable={false}
+        style={{ width: '100%', height: 'calc(100% - 4px)', objectFit: 'contain' }}
+      />
+    ) : (
+      <span style={{ fontWeight: element.signerName ? 600 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        {element.signerName ? `Signed: ${element.signerName}` : (element.label || 'Signature')}
+      </span>
+    )}
     <div style={{ width: '100%', borderBottom: `${Math.max(1, 0.8 * zoom)}px solid #7D8698` }} />
   </div>
 );

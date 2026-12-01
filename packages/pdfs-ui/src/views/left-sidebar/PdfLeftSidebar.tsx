@@ -25,7 +25,9 @@ import { of } from 'rxjs';
 import {
   UiAiLayoutIcon,
   UiArrowLineIcon,
+  UiCircleMarkIcon,
   UiDatabaseIcon,
+  UiDateTimeIcon,
   UiEllipseIcon,
   UiHighlightAnnotIcon,
   UiLayersIcon,
@@ -33,6 +35,7 @@ import {
   UiPolygonIcon,
   UiRedactionIcon,
   UiRotateIcon,
+  UiSignatureIcon,
   UiStickyNoteIcon,
 } from '../../icons/pdf-icons';
 import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
@@ -259,6 +262,45 @@ export const PdfLeftSidebar: React.FC = () => {
                 }
               >
                 + 下拉框
+              </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                    elementType: PdfElementType.CIRCLE_MARK,
+                  })
+                }
+              >
+                <UiCircleMarkIcon />
+                <span>圈选标记</span>
+              </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                    elementType: PdfElementType.DATE_TIME,
+                  })
+                }
+              >
+                <UiDateTimeIcon />
+                <span>日期时间</span>
+              </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                    elementType: PdfElementType.SIGNATURE,
+                  })
+                }
+              >
+                <UiSignatureIcon />
+                <span>手写签名</span>
               </button>
               <button
                 type="button"

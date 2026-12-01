@@ -433,6 +433,30 @@ export const UiSanitizeIcon = createInlineIcon(
   14
 );
 
+export const UiCircleMarkIcon = createInlineIcon(
+  <>
+    <ellipse cx="8" cy="8" rx="6" ry="4.2" />
+    <circle cx="8" cy="8" r="1.2" fill="currentColor" stroke="none" />
+  </>,
+  14
+);
+
+export const UiDateTimeIcon = createInlineIcon(
+  <>
+    <rect x="2.2" y="3.2" width="11.6" height="10.4" rx="1.3" />
+    <path d="M2.2 6.4H13.8M5.2 2V4.2M10.8 2V4.2M8 8.2V10.4L9.8 11.4" />
+  </>,
+  14
+);
+
+export const UiSignatureIcon = createInlineIcon(
+  <>
+    <path d="M2.5 11.2C4.2 7.6 5.6 6.8 6.4 9.6C7 11.4 8.2 8.2 9.5 7.4C10.5 6.8 11.2 9.8 13.5 8.6" />
+    <path d="M2.2 13.5H13.8" />
+  </>,
+  14
+);
+
 export const PDF_ICON_MAP: IconMap = {
   PdfSelectCursorIcon,
   PdfHandPanIcon,
