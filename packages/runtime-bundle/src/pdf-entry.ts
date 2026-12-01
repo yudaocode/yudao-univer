@@ -11,15 +11,19 @@ import {
   exportPdfBytes,
   fromPdfmeTemplate,
   inspectPdfExportCapabilities,
+  type IPdfDatasetField,
+  type IPdfDatasetSchema,
   type IPdfIoAdapter,
   type IPdfUnitData,
+  type PdfInteractionMode,
   type PdfIoTarget,
   toPdfmeTemplate,
   UniverPdfsPlugin,
-  UpdatePdfUnitPropsMutation,
 } from '@yudao/univer-pdfs';
 import '@yudao/univer-pdfs/facade';
 import {
+  type IUniverPdfsUIConfig,
+  SetPdfInteractionModeOperation,
   UniverPdfsUIPlugin,
   UpdatePdfUIFeaturesOperation,
 } from '@yudao/univer-pdfs-ui';
@@ -31,7 +35,13 @@ import {
   resolveUniverLocale,
   resolveUniverTheme,
 } from './collab-and-automation';
-import type { DesignerMode, IDesignerHandle, IMountPdfOptions } from './types';
+import { deepCloneSnapshot } from './history-compare';
+import type {
+  DesignerMode,
+  IDesignerHandle,
+  IHostDatasetDefinition,
+  IMountPdfOptions,
+} from './types';
 
 export {
   defaultTheme,
@@ -42,6 +52,65 @@ export {
   fromPdfmeTemplate,
   inspectPdfExportCapabilities,
 };
+
+export interface IMappedPdfDatasetSchema extends IPdfDatasetSchema {
+  isList?: boolean;
+  sampleRecord?: Record<string, unknown>;
+}
+
+export function mapHostDatasetsToPdfSchemas(
+  datasets: IHostDatasetDefinition[] | undefined
+): IMappedPdfDatasetSchema[] {
+  if (!datasets || datasets.length === 0) {
+    return [];
+  }
+  return datasets.map((ds) => {
+    const sampleRecord = ds.sampleRecord ?? ds.sampleRows?.[0];
+    const fields: IPdfDatasetField[] = (ds.fields ?? []).map((f) => {
+      const resolvedSample =
+        f.sampleValue !== undefined
+          ? f.sampleValue
+          : sampleRecord && f.key in sampleRecord
+            ? sampleRecord[f.key]
+            : undefined;
+      const resolvedType: IPdfDatasetField['type'] =
+        f.type ??
+        (f.columns && f.columns.length > 0
+          ? 'table'
+          : typeof resolvedSample === 'number'
+            ? 'number'
+            : 'text');
+      return {
+        key: f.key,
+        label: f.label,
+        type: resolvedType,
+        ...(resolvedSample !== undefined ? { sampleValue: resolvedSample } : {}),
+        ...(f.columns ? { columns: deepCloneSnapshot(f.columns) } : {}),
+      };
+    });
+
+    return {
+      code: ds.code,
+      name: ds.name,
+      fields,
+      ...(ds.isList !== undefined ? { isList: ds.isList } : {}),
+      ...(sampleRecord !== undefined ? { sampleRecord: deepCloneSnapshot(sampleRecord) } : {}),
+    };
+  });
+}
+
+function mapDesignerModeToPdfInteractionMode(
+  mode: DesignerMode,
+  readOnly?: boolean
+): PdfInteractionMode {
+  if (readOnly || mode === 'view') {
+    return 'pan';
+  }
+  if (mode === 'form' || mode === 'fill') {
+    return 'form';
+  }
+  return 'select';
+}
 
 function buildPdfIoAdapterFromOptions(options: IMountPdfOptions): IPdfIoAdapter {
   if (options.ioAdapter) return options.ioAdapter;
@@ -78,7 +147,11 @@ export function mountPdf(
   options: IMountPdfOptions = {}
 ): IDesignerHandle<IPdfUnitData> {
   const mode: DesignerMode = options.mode ?? 'workbench';
-  const showWorkbench = mode === 'workbench';
+  const isReadOnly = mode === 'view' || options.readOnly === true;
+  const showWorkbench = mode === 'workbench' && !isReadOnly;
+  let currentDatasets: IHostDatasetDefinition[] | undefined = options.datasets
+    ? deepCloneSnapshot(options.datasets)
+    : undefined;
 
   const univer = new Univer({
     theme: resolveUniverTheme(options.theme),
@@ -96,23 +169,43 @@ export function mountPdf(
     defaultDisplayUnit: 'mm',
     io: buildPdfIoAdapterFromOptions(options),
   });
-  univer.registerPlugin(UniverPdfsUIPlugin, {
+
+  const pdfsUiConfig = {
     defaultOpenInspector: showWorkbench,
+    readOnly: isReadOnly,
+    editor: { enabled: !isReadOnly },
     features: showWorkbench
       ? { datasetBinding: true, reportWidgets: true, basePdfOverlay: true }
       : { datasetBinding: false, reportWidgets: false, basePdfOverlay: false },
-  });
+  };
+  univer.registerPlugin(UniverPdfsUIPlugin, pdfsUiConfig as Partial<IUniverPdfsUIConfig>);
 
   const univerAPI = FUniver.newAPI(univer);
-  const initialData: Partial<IPdfUnitData> = {
-    ...(options.snapshot ?? {}),
-    ...(mode === 'form'
-      ? { editState: { ...(options.snapshot?.editState ?? {}), interactionMode: 'form' } as any }
-      : {}),
-  };
+  const initialInteractionMode = mapDesignerModeToPdfInteractionMode(mode, options.readOnly);
+  const initialData: Partial<IPdfUnitData> = deepCloneSnapshot(options.snapshot ?? {});
+
+  if (
+    (!initialData.metadata?.datasets || initialData.metadata.datasets.length === 0) &&
+    currentDatasets &&
+    currentDatasets.length > 0
+  ) {
+    initialData.metadata = {
+      ...(initialData.metadata ?? {}),
+      datasets: mapHostDatasetsToPdfSchemas(currentDatasets),
+    };
+  }
+
+  if (initialInteractionMode !== 'select') {
+    initialData.editState = {
+      elementsByPage: {},
+      elementOrderByPage: {},
+      ...(initialData.editState ?? {}),
+      interactionMode: initialInteractionMode,
+    } as IPdfUnitData['editState'];
+  }
+
   const pdf = univerAPI.createPdf(initialData);
-  if (mode === 'form') pdf.setInteractionMode('form');
-  else if (mode === 'view') pdf.setInteractionMode('pan');
+  pdf.setInteractionMode(initialInteractionMode);
 
   const unitId = pdf.getId();
 
@@ -123,24 +216,55 @@ export function mountPdf(
     unitId,
     getSnapshot: () => pdf.save(),
     loadSnapshot: async (nextSnapshot) => {
-      pdf.loadSnapshot(nextSnapshot);
+      const cloned = deepCloneSnapshot(nextSnapshot);
+      if (
+        (!cloned.metadata?.datasets || cloned.metadata.datasets.length === 0) &&
+        currentDatasets &&
+        currentDatasets.length > 0
+      ) {
+        cloned.metadata = {
+          ...(cloned.metadata ?? {}),
+          datasets: mapHostDatasetsToPdfSchemas(currentDatasets),
+        };
+      }
+      pdf.loadSnapshot(cloned);
     },
     setMode: async (nextMode) => {
-      const wantWorkbench = nextMode === 'workbench';
-      univerAPI.syncExecuteCommand(UpdatePdfUIFeaturesOperation.id, {
-        features: {
-          datasetBinding: wantWorkbench,
-          reportWidgets: wantWorkbench,
-          basePdfOverlay: wantWorkbench,
-        },
-      });
-      pdf.setInteractionMode(
-        nextMode === 'form' ? 'form' : nextMode === 'view' ? 'pan' : 'select'
-      );
-      univerAPI.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
-        unitId,
-        props: {},
-      });
+      const nextReadOnly = nextMode === 'view' || options.readOnly === true;
+      const wantWorkbench = nextMode === 'workbench' && !nextReadOnly;
+      const targetInteractionMode = mapDesignerModeToPdfInteractionMode(nextMode, options.readOnly);
+
+      try {
+        univerAPI.syncExecuteCommand(UpdatePdfUIFeaturesOperation.id, {
+          features: {
+            datasetBinding: wantWorkbench,
+            reportWidgets: wantWorkbench,
+            basePdfOverlay: wantWorkbench,
+          },
+        });
+      } catch {
+        // Optional UI command guard
+      }
+
+      try {
+        univerAPI.syncExecuteCommand(SetPdfInteractionModeOperation.id, {
+          mode: targetInteractionMode,
+        });
+      } catch {
+        // Optional UI command guard
+      }
+
+      // Ensure deterministic final interaction mode even if toggle-style UI operation flipped it
+      pdf.setInteractionMode(targetInteractionMode);
+    },
+    setDatasets: (datasets) => {
+      currentDatasets = deepCloneSnapshot(datasets);
+      const snap = pdf.save();
+      snap.metadata = {
+        ...(snap.metadata ?? {}),
+        datasets: mapHostDatasetsToPdfSchemas(currentDatasets),
+      };
+      pdf.loadSnapshot(snap);
     },
     exportFile: async (expOpts) => {
       const target = (expOpts?.target ?? options.defaultIoTarget ?? 'auto') as PdfIoTarget;

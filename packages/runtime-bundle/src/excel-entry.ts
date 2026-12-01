@@ -1,4 +1,11 @@
-import { LocaleType, mergeLocales, Univer, type IWorkbookData } from '@univerjs/core';
+import {
+  IResourceLoaderService,
+  IUniverInstanceService,
+  LocaleType,
+  mergeLocales,
+  Univer,
+  type IWorkbookData,
+} from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
 import DesignEnUS from '@univerjs/design/locale/en-US';
 import DesignZhCN from '@univerjs/design/locale/zh-CN';
@@ -82,7 +89,9 @@ import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import { UniverWatermarkPlugin } from '@univerjs/watermark';
 import {
-  ApplyImportedSheetDataCommand,
+  compileWorkbookWithDataset,
+  exportSheetToDocxBytes,
+  exportWorkbookToLegacyXlsBytes,
   exportWorkbookToPdfBytes,
   exportWorksheetCsv,
   exportXlsxBytes,
@@ -90,7 +99,7 @@ import {
   parseXlsxBytesToWorkbookData,
   parseXlsxBytesWithReport,
   type ISheetIoAdapter,
-  type SheetExportFormat,
+  type ISheetTemplateMetadata,
   type SheetIoTarget,
   UniverSheetsExtPlugin,
 } from '@yudao/univer-sheets';
@@ -107,18 +116,57 @@ import {
   resolveUniverLocale,
   resolveUniverTheme,
 } from './collab-and-automation';
-import type { IDesignerHandle, DesignerMode, IMountWorkbookOptions } from './types';
+import { deepCloneSnapshot } from './history-compare';
+import type {
+  DesignerMode,
+  IDesignerHandle,
+  IHostDatasetDefinition,
+  IMountWorkbookOptions,
+} from './types';
 
 export {
   defaultTheme,
   greenTheme,
   exportXlsxBytes as encodeXlsx,
+  exportWorkbookToLegacyXlsBytes as encodeXls,
+  exportSheetToDocxBytes as encodeSheetDocx,
   parseXlsxBytesToWorkbookData as decodeXlsx,
   parseXlsxBytesWithReport as decodeXlsxWithReport,
   exportWorksheetCsv as encodeCsv,
   exportWorkbookToPdfBytes as encodeSheetPdf,
   inspectWorkbookExportCapabilities,
 };
+
+const TEMPLATE_METADATA_RESOURCE_KEYS = new Set([
+  'YUDAO_UNIVER_SHEETS_EXT_PLUGIN',
+  'YUDAO_SHEETS_TEMPLATE_RESOURCE',
+  'SHEET_TEMPLATE_METADATA',
+]);
+
+function extractEmbeddedSheetTemplateMetadata(
+  snapshot: Partial<IWorkbookData> | undefined
+): ISheetTemplateMetadata | undefined {
+  if (!snapshot) return undefined;
+  const direct = (snapshot as Record<string, unknown>).templateMetadata as
+    | ISheetTemplateMetadata
+    | undefined;
+  if (direct && typeof direct === 'object') {
+    return deepCloneSnapshot(direct);
+  }
+  for (const res of snapshot.resources ?? []) {
+    if (TEMPLATE_METADATA_RESOURCE_KEYS.has(res.name) && typeof res.data === 'string' && res.data) {
+      try {
+        const parsed = JSON.parse(res.data);
+        if (parsed && typeof parsed === 'object') {
+          return parsed as ISheetTemplateMetadata;
+        }
+      } catch {
+        // Ignore malformed custom resource JSON
+      }
+    }
+  }
+  return undefined;
+}
 
 function buildSheetIoAdapterFromOptions(options: IMountWorkbookOptions): ISheetIoAdapter {
   if (options.ioAdapter) return options.ioAdapter;
@@ -158,7 +206,10 @@ export function mountWorkbook(
   options: IMountWorkbookOptions = {}
 ): IDesignerHandle<Partial<IWorkbookData>> {
   const mode: DesignerMode = options.mode ?? 'workbench';
-  const showWorkbench = mode === 'workbench';
+  const showWorkbench = mode === 'workbench' && !options.readOnly;
+  let currentDatasets: IHostDatasetDefinition[] | undefined = options.datasets
+    ? deepCloneSnapshot(options.datasets)
+    : undefined;
 
   const univer = new Univer({
     theme: resolveUniverTheme(options.theme),
@@ -271,69 +322,218 @@ export function mountWorkbook(
   const dictRecord = Object.fromEntries(
     (options.dicts ?? []).map((d) => [d.dictType, d.options])
   );
-  const metadataFromHost =
-    options.metadata ??
-    (options.datasets || options.dicts
-      ? {
-          placeholderSyntax: options.placeholderSyntax ?? 'dollar',
-          dicts: Object.keys(dictRecord).length > 0 ? dictRecord : undefined,
-          datasets: (options.datasets ?? []).map((ds) => ({
-            id: ds.code,
-            name: ds.name,
-            isList: ds.isList ?? true,
-            fields: ds.fields.map((f) => ({
-              key: f.key,
-              label: f.label,
-              isListField: f.isListField ?? ds.isList,
-              sampleValue: f.sampleValue,
-            })),
-          })),
-        }
-      : undefined);
 
-  const wb = univerAPI.createEnterpriseWorkbook(options.snapshot ?? {}, metadataFromHost);
-  const unitId = wb.getId();
+  const buildHostMetadata = (
+    datasets: IHostDatasetDefinition[] | undefined
+  ): ISheetTemplateMetadata | undefined => {
+    const mappedDatasets = datasets?.map((ds) => ({
+      id: ds.code,
+      name: ds.name,
+      isList: ds.isList ?? true,
+      fields: ds.fields.map((f) => ({
+        key: f.key,
+        label: f.label,
+        isListField: f.isListField ?? ds.isList,
+        sampleValue: f.sampleValue,
+      })),
+    }));
+
+    if (options.metadata) {
+      return {
+        ...deepCloneSnapshot(options.metadata),
+        ...(mappedDatasets && !options.metadata.datasets ? { datasets: mappedDatasets } : {}),
+      };
+    }
+
+    if (datasets || options.dicts) {
+      return {
+        placeholderSyntax: options.placeholderSyntax ?? 'dollar',
+        dicts: Object.keys(dictRecord).length > 0 ? dictRecord : undefined,
+        datasets: mappedDatasets ?? [],
+      };
+    }
+
+    return undefined;
+  };
+
+  const prepareWorkbookPayload = (rawSnapshot: Partial<IWorkbookData> | undefined) => {
+    const cloned = deepCloneSnapshot(rawSnapshot ?? {});
+    if (
+      cloned.sheets &&
+      Object.keys(cloned.sheets).length > 0 &&
+      (!cloned.sheetOrder || cloned.sheetOrder.length === 0)
+    ) {
+      cloned.sheetOrder = Object.keys(cloned.sheets);
+    }
+    return cloned;
+  };
+
+  const initialSnapshot = prepareWorkbookPayload(options.snapshot);
+  const initialEmbeddedMeta = extractEmbeddedSheetTemplateMetadata(initialSnapshot);
+  const initialHostMeta = buildHostMetadata(currentDatasets);
+  const initialMetadata =
+    initialEmbeddedMeta || initialHostMeta
+      ? {
+          ...(initialHostMeta ?? {}),
+          ...(initialEmbeddedMeta ?? {}),
+          ...(initialHostMeta?.datasets && !initialEmbeddedMeta?.datasets
+            ? { datasets: initialHostMeta.datasets }
+            : {}),
+        }
+      : undefined;
+
+  let currentWb = univerAPI.createEnterpriseWorkbook(initialSnapshot, initialMetadata);
+  let currentUnitId = currentWb.getId();
+
+  const saveCompleteSnapshot = (): IWorkbookData => {
+    const rawSaved = currentWb.save();
+    try {
+      const resourceLoader = currentWb.getInjector().get(IResourceLoaderService);
+      const withPluginResources = resourceLoader.saveUnit<IWorkbookData>(currentUnitId);
+      if (withPluginResources?.resources) {
+        const mergedByName = new Map<string, { name: string; data: string }>();
+        for (const r of rawSaved.resources ?? []) {
+          mergedByName.set(r.name, r);
+        }
+        for (const r of withPluginResources.resources) {
+          if (r.data && r.data !== '{}' && r.data !== '[]') {
+            mergedByName.set(r.name, r);
+          } else if (!mergedByName.has(r.name)) {
+            mergedByName.set(r.name, r);
+          }
+        }
+        rawSaved.resources = Array.from(mergedByName.values());
+      }
+    } catch {
+      // Fallback to rawSaved when resource loader is unavailable
+    }
+    return rawSaved;
+  };
 
   return {
     type: 'excel',
     univer,
     univerAPI,
-    unitId,
-    getSnapshot: () => wb.save(),
+    get unitId() {
+      return currentUnitId;
+    },
+    getSnapshot: () => saveCompleteSnapshot(),
     loadSnapshot: async (nextSnapshot) => {
-      const firstId = nextSnapshot.sheetOrder?.[0] ?? Object.keys(nextSnapshot.sheets ?? {})[0];
-      const firstSheet = firstId ? nextSnapshot.sheets?.[firstId] : undefined;
-      if (firstSheet) {
-        await univerAPI.executeCommand(ApplyImportedSheetDataCommand.id, {
-          unitId,
-          worksheetData: firstSheet,
-          styles: nextSnapshot.styles,
-        });
+      const prevMeta = currentWb.getTemplateMetadata();
+      const clonedSnapshot = prepareWorkbookPayload(nextSnapshot);
+
+      const disposedViaApi = univerAPI.disposeUnit?.(currentUnitId);
+      if (!disposedViaApi) {
+        try {
+          univer.__getInjector().get(IUniverInstanceService).disposeUnit(currentUnitId);
+        } catch {
+          // Unit already disposed
+        }
       }
+
+      const embeddedMeta = extractEmbeddedSheetTemplateMetadata(clonedSnapshot);
+      const hostMeta = buildHostMetadata(currentDatasets);
+      const mergedMetadata =
+        embeddedMeta || hostMeta || Object.keys(prevMeta).length > 0
+          ? {
+              ...prevMeta,
+              ...(hostMeta ?? {}),
+              ...(embeddedMeta ?? {}),
+              ...(hostMeta?.datasets && !embeddedMeta?.datasets
+                ? { datasets: hostMeta.datasets }
+                : {}),
+            }
+          : undefined;
+
+      currentWb = univerAPI.createEnterpriseWorkbook(clonedSnapshot, mergedMetadata);
+      currentUnitId = currentWb.getId();
     },
     setMode: async (nextMode) => {
-      const wantWorkbench = nextMode === 'workbench';
-      univerAPI.syncExecuteCommand(UpdateSheetsUIFeaturesOperation.id, {
-        features: {
-          datasetBinding: wantWorkbench,
-          printTemplate: wantWorkbench,
-        },
+      const wantWorkbench = nextMode === 'workbench' && !options.readOnly;
+      try {
+        univerAPI.syncExecuteCommand(UpdateSheetsUIFeaturesOperation.id, {
+          features: {
+            datasetBinding: wantWorkbench,
+            printTemplate: wantWorkbench,
+          },
+        });
+      } catch {
+        // Optional UI command guard
+      }
+    },
+    setDatasets: (datasets) => {
+      currentDatasets = deepCloneSnapshot(datasets);
+      const prev = currentWb.getTemplateMetadata();
+      const hostMeta = buildHostMetadata(currentDatasets);
+      currentWb.setTemplateMetadata({
+        ...prev,
+        ...(hostMeta ?? {}),
       });
     },
     exportFile: async (expOpts) => {
-      const format = (expOpts?.format ?? 'xlsx') as SheetExportFormat;
+      const format = (expOpts?.format ?? 'xlsx').toLowerCase();
       const target = (expOpts?.target ?? options.defaultIoTarget ?? 'auto') as SheetIoTarget;
-      if (format === 'csv') return wb.exportCsv(expOpts?.data, { target });
-      if (format === 'html') return wb.exportPrintHtml(expOpts?.data, undefined, { target });
-      if (format === 'pdf') return wb.exportPdf(expOpts?.data, undefined, { target });
-      return wb.exportXlsx(expOpts?.data, { target });
+      const wbAny = currentWb as unknown as Record<string, unknown>;
+
+      if (format === 'csv') return currentWb.exportCsv(expOpts?.data, { target });
+      if (format === 'html') return currentWb.exportPrintHtml(expOpts?.data, undefined, { target });
+      if (format === 'pdf') return currentWb.exportPdf(expOpts?.data, undefined, { target });
+
+      const compileIfNeeded = (snap: IWorkbookData): IWorkbookData => {
+        if (!expOpts?.data) return snap;
+        const tplMeta = currentWb.getTemplateMetadata();
+        return compileWorkbookWithDataset(snap, expOpts.data, {
+          loopBlocks: tplMeta.loopBlocks,
+          conditionProperties: tplMeta.conditionProperties,
+          drillLinks: tplMeta.drillLinks,
+          customGroupBuckets: tplMeta.customGroupBuckets,
+          queryParamFields: tplMeta.queryParamFields,
+        });
+      };
+
+      if (format === 'xls') {
+        if (typeof wbAny.exportXls === 'function') {
+          return (wbAny.exportXls as (d?: Record<string, unknown>, o?: { target?: SheetIoTarget }) => Promise<Uint8Array>)(
+            expOpts?.data,
+            { target }
+          );
+        }
+        if (typeof currentWb.exportLegacyXls === 'function') {
+          return currentWb.exportLegacyXls(expOpts?.data, { target });
+        }
+        const compiled = compileIfNeeded(saveCompleteSnapshot());
+        if (options.onExport && target === 'server') {
+          const hostRes = await options.onExport({ format: 'xls', snapshot: compiled, target: 'server' });
+          if (hostRes instanceof Uint8Array) return hostRes;
+          if (hostRes instanceof Blob) return new Uint8Array(await hostRes.arrayBuffer());
+        }
+        return exportWorkbookToLegacyXlsBytes(compiled);
+      }
+
+      if (format === 'docx') {
+        if (typeof wbAny.exportDocx === 'function') {
+          return (wbAny.exportDocx as (d?: Record<string, unknown>, o?: { target?: SheetIoTarget }) => Promise<Uint8Array>)(
+            expOpts?.data,
+            { target }
+          );
+        }
+        const compiled = compileIfNeeded(saveCompleteSnapshot());
+        if (options.onExport && target === 'server') {
+          const hostRes = await options.onExport({ format: 'docx', snapshot: compiled, target: 'server' });
+          if (hostRes instanceof Uint8Array) return hostRes;
+          if (hostRes instanceof Blob) return new Uint8Array(await hostRes.arrayBuffer());
+        }
+        return exportSheetToDocxBytes(compiled);
+      }
+
+      return currentWb.exportXlsx(expOpts?.data, { target });
     },
     importFile: async (file, impOpts) => {
       const target = (impOpts?.target ?? options.defaultIoTarget ?? 'auto') as SheetIoTarget;
-      return wb.importFile(file, { target });
+      return currentWb.importFile(file, { target });
     },
     save: async () => {
-      await wb.saveToHost();
+      await currentWb.saveToHost();
     },
     dispose: () => {
       univer.dispose();

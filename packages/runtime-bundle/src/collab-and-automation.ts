@@ -362,6 +362,8 @@ export function resolveUniverLocale(locale?: UniverSupportedLocale): LocaleType 
 
 export interface ICollabChangesetInput<TPayload = unknown> {
   id?: string;
+  sessionId?: string;
+  reqId?: string;
   unitId: string;
   author?: string;
   baseRevision?: number;
@@ -371,6 +373,8 @@ export interface ICollabChangesetInput<TPayload = unknown> {
 
 export interface ICollabQueuedChangeset<TPayload = unknown> {
   id: string;
+  sessionId?: string;
+  reqId?: string;
   localSeq: number;
   unitId: string;
   author: string;
@@ -427,6 +431,17 @@ export interface ICollabFlushResult {
   flushedItems: ICollabQueuedChangeset[];
 }
 
+export interface ICollabPresenceChangeEvent {
+  type: 'init' | 'update' | 'remove';
+  userId?: string;
+  presence?: ICollaboratorPresence;
+}
+
+export type CollabPresenceListener = (
+  collaborators: ICollaboratorPresence[],
+  event: ICollabPresenceChangeEvent
+) => void;
+
 export interface IOfflineCollabClient {
   isOnline(): boolean;
   setOnline(online: boolean): Promise<ICollabFlushResult>;
@@ -441,6 +456,10 @@ export interface IOfflineCollabClient {
   getSyncedChangesets(): ICollabQueuedChangeset[];
   updatePresence(presence: ICollaboratorPresenceInput): ICollaboratorPresence;
   removePresence(userId: string): boolean;
+  subscribePresence(
+    listener: CollabPresenceListener,
+    options?: { unitId?: string; emitInitial?: boolean }
+  ): { dispose(): void };
   getActiveCollaborators(options?: {
     unitId?: string;
     ttlMs?: number;
@@ -461,15 +480,39 @@ function isThenable(val: unknown): val is PromiseLike<unknown> {
   return Boolean(val && typeof (val as { then?: unknown }).then === 'function');
 }
 
+function computeChangesetDedupKey(
+  sessionId: string | undefined,
+  reqId: string | undefined,
+  explicitId: string | undefined,
+  defaultSessionId: string
+): string | null {
+  if (reqId !== undefined && reqId !== '') {
+    return `session:${sessionId ?? defaultSessionId}:req:${reqId}`;
+  }
+  if (explicitId !== undefined && explicitId !== '') {
+    return `id:${explicitId}`;
+  }
+  return null;
+}
+
 export function createOfflineCollabClient(
   transport?: CollabTransport,
-  options?: { initialOnline?: boolean }
+  options?: { initialOnline?: boolean; defaultSessionId?: string }
 ): IOfflineCollabClient {
   let online = options?.initialOnline ?? true;
+  const defaultSessionId = options?.defaultSessionId ?? 'default-session';
   let nextSeq = 1;
   const pendingQueue: ICollabQueuedChangeset[] = [];
   const syncedHistory: ICollabQueuedChangeset[] = [];
+  const seenByDedupKey = new Map<string, ICollabQueuedChangeset>();
+  const dispatchedDedupKeys = new Set<string>();
+  const itemDedupKeyMap = new WeakMap<ICollabQueuedChangeset, string>();
+  let inFlightFlush: Promise<ICollabFlushResult> | null = null;
   const presenceMap = new Map<string, ICollaboratorPresence>();
+  const presenceSubscribers = new Set<{
+    listener: CollabPresenceListener;
+    unitId?: string;
+  }>();
 
   const invokeSend = (item: ICollabQueuedChangeset): Promise<unknown> | unknown => {
     if (!transport) return undefined;
@@ -479,13 +522,40 @@ export function createOfflineCollabClient(
     return transport.sendChangeset?.(deepCloneSnapshot(item));
   };
 
-  const notifyPresence = (presence: ICollaboratorPresence) => {
-    if (transport && typeof transport === 'object') {
-      transport.onPresenceUpdate?.(deepCloneSnapshot(presence));
+  const computeActiveCollaborators = (filterOpts?: {
+    unitId?: string;
+    ttlMs?: number;
+    now?: number;
+  }): ICollaboratorPresence[] => {
+    const now = filterOpts?.now ?? Date.now();
+    const ttlMs = filterOpts?.ttlMs;
+    const result: ICollaboratorPresence[] = [];
+    for (const p of presenceMap.values()) {
+      if (!p.active) continue;
+      if (filterOpts?.unitId && p.unitId && p.unitId !== filterOpts.unitId) continue;
+      if (ttlMs !== undefined && now - p.updatedAt > ttlMs) continue;
+      result.push(deepCloneSnapshot(p));
+    }
+    return result;
+  };
+
+  const emitPresenceEvent = (event: ICollabPresenceChangeEvent) => {
+    if (event.presence && transport && typeof transport === 'object') {
+      transport.onPresenceUpdate?.(deepCloneSnapshot(event.presence));
+    }
+    for (const sub of Array.from(presenceSubscribers)) {
+      const collaborators = computeActiveCollaborators(
+        sub.unitId ? { unitId: sub.unitId } : undefined
+      );
+      sub.listener(collaborators, deepCloneSnapshot(event));
     }
   };
 
   function flushSyncOrAsync(): Promise<ICollabFlushResult> {
+    if (inFlightFlush) {
+      return inFlightFlush;
+    }
+
     const flushedItems: ICollabQueuedChangeset[] = [];
 
     if (!online || pendingQueue.length === 0) {
@@ -496,39 +566,64 @@ export function createOfflineCollabClient(
       });
     }
 
-    const markFrontSynced = (item: ICollabQueuedChangeset) => {
+    const markFrontSynced = (item: ICollabQueuedChangeset, dKey: string | undefined) => {
       pendingQueue.shift();
       item.status = 'synced';
       item.syncedAt = Date.now();
+      if (dKey) {
+        dispatchedDedupKeys.add(dKey);
+        seenByDedupKey.set(dKey, item);
+      }
       const snapshot = deepCloneSnapshot(item);
       syncedHistory.push(snapshot);
       flushedItems.push(snapshot);
     };
 
     const continueAsync = async (): Promise<ICollabFlushResult> => {
-      while (online && pendingQueue.length > 0) {
-        const head = pendingQueue[0];
-        await invokeSend(head);
-        markFrontSynced(head);
+      try {
+        while (online && pendingQueue.length > 0) {
+          const head = pendingQueue[0];
+          const dKey = itemDedupKeyMap.get(head);
+          if (dKey && dispatchedDedupKeys.has(dKey)) {
+            pendingQueue.shift();
+            continue;
+          }
+          await invokeSend(head);
+          markFrontSynced(head, dKey);
+        }
+        return {
+          flushedCount: flushedItems.length,
+          remainingCount: pendingQueue.length,
+          flushedItems,
+        };
+      } finally {
+        inFlightFlush = null;
       }
-      return {
-        flushedCount: flushedItems.length,
-        remainingCount: pendingQueue.length,
-        flushedItems,
-      };
     };
 
     // Synchronously drain whenever transport is synchronous so non-awaited callers observe immediate flush
     while (online && pendingQueue.length > 0) {
       const head = pendingQueue[0];
+      const dKey = itemDedupKeyMap.get(head);
+      if (dKey && dispatchedDedupKeys.has(dKey)) {
+        pendingQueue.shift();
+        continue;
+      }
       const sendRes = invokeSend(head);
       if (isThenable(sendRes)) {
-        return Promise.resolve(sendRes).then(() => {
-          markFrontSynced(head);
-          return continueAsync();
-        });
+        const asyncPromise = Promise.resolve(sendRes)
+          .then(() => {
+            markFrontSynced(head, dKey);
+            return continueAsync();
+          })
+          .catch((err) => {
+            inFlightFlush = null;
+            throw err;
+          });
+        inFlightFlush = asyncPromise;
+        return asyncPromise;
       }
-      markFrontSynced(head);
+      markFrontSynced(head, dKey);
     }
 
     return Promise.resolve({
@@ -541,9 +636,30 @@ export function createOfflineCollabClient(
   function submitChangeset<TPayload = unknown>(
     input: ICollabChangesetInput<TPayload>
   ): Promise<ICollabQueuedChangeset<TPayload>> {
+    const dedupKey = computeChangesetDedupKey(
+      input.sessionId,
+      input.reqId,
+      input.id,
+      defaultSessionId
+    );
+
+    if (dedupKey) {
+      const existing = seenByDedupKey.get(dedupKey);
+      if (existing) {
+        if (online && existing.status === 'queued') {
+          return flushSyncOrAsync().then(
+            () => deepCloneSnapshot(existing) as ICollabQueuedChangeset<TPayload>
+          );
+        }
+        return Promise.resolve(deepCloneSnapshot(existing) as ICollabQueuedChangeset<TPayload>);
+      }
+    }
+
     const seq = nextSeq++;
     const item: ICollabQueuedChangeset<TPayload> = {
       id: input.id ?? `cs-${input.unitId}-${seq}`,
+      ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+      ...(input.reqId !== undefined ? { reqId: input.reqId } : {}),
       localSeq: seq,
       unitId: input.unitId,
       author: input.author ?? 'anonymous',
@@ -553,7 +669,12 @@ export function createOfflineCollabClient(
       status: 'queued',
     };
 
-    pendingQueue.push(item as ICollabQueuedChangeset);
+    const internalRef = item as ICollabQueuedChangeset;
+    if (dedupKey) {
+      seenByDedupKey.set(dedupKey, internalRef);
+      itemDedupKeyMap.set(internalRef, dedupKey);
+    }
+    pendingQueue.push(internalRef);
 
     if (!online) {
       return Promise.resolve(deepCloneSnapshot(item));
@@ -600,25 +721,40 @@ export function createOfflineCollabClient(
         updatedAt: input.updatedAt ?? Date.now(),
       };
       presenceMap.set(input.userId, record);
-      notifyPresence(record);
+      emitPresenceEvent({ type: 'update', userId: record.userId, presence: record });
       return deepCloneSnapshot(record);
     },
 
     removePresence(userId: string): boolean {
-      return presenceMap.delete(userId);
+      const prev = presenceMap.get(userId);
+      const deleted = presenceMap.delete(userId);
+      if (deleted) {
+        emitPresenceEvent({ type: 'remove', userId, presence: prev });
+      }
+      return deleted;
+    },
+
+    subscribePresence(listener, subOptions) {
+      const entry = {
+        listener,
+        unitId: subOptions?.unitId,
+      };
+      presenceSubscribers.add(entry);
+      if (subOptions?.emitInitial) {
+        const initial = computeActiveCollaborators(
+          subOptions.unitId ? { unitId: subOptions.unitId } : undefined
+        );
+        listener(initial, { type: 'init' });
+      }
+      return {
+        dispose() {
+          presenceSubscribers.delete(entry);
+        },
+      };
     },
 
     getActiveCollaborators(filterOpts): ICollaboratorPresence[] {
-      const now = filterOpts?.now ?? Date.now();
-      const ttlMs = filterOpts?.ttlMs;
-      const result: ICollaboratorPresence[] = [];
-      for (const p of presenceMap.values()) {
-        if (!p.active) continue;
-        if (filterOpts?.unitId && p.unitId && p.unitId !== filterOpts.unitId) continue;
-        if (ttlMs !== undefined && now - p.updatedAt > ttlMs) continue;
-        result.push(deepCloneSnapshot(p));
-      }
-      return result;
+      return computeActiveCollaborators(filterOpts);
     },
   };
 }
@@ -802,6 +938,220 @@ export function createActionRecorder(options?: { autoStart?: boolean }): IAction
         executedCount: steps.length,
         results,
       };
+    },
+  };
+}
+
+// ============================================================================
+// Warm Unit Runtime Instance Pool (`createUnitRuntimePool`)
+// ============================================================================
+
+export interface IUnitRuntimePoolOptions<T = unknown> {
+  /** Maximum number of idle instances retained in warm cache (default: `8`) */
+  maxIdle?: number;
+  /** Idle time-to-live in milliseconds before automatic eviction (default: `300_000` = 5 min) */
+  ttlMs?: number;
+  /** Custom disposal hook; falls back to calling `(instance as { dispose?: () => void }).dispose?.()` */
+  onDispose?: (instance: T, key: string) => void;
+  /** Injectable clock for deterministic TTL testing */
+  now?: () => number;
+}
+
+export interface IUnitRuntimePoolStats {
+  total: number;
+  active: number;
+  idle: number;
+}
+
+export interface IUnitRuntimePool<T> {
+  acquire(key: string, factory: () => Promise<T>): Promise<T>;
+  acquire(key: string, factory: () => T): T;
+  release(key: string): boolean;
+  invalidate(key: string): boolean;
+  size(): number;
+  stats(): IUnitRuntimePoolStats;
+  pruneExpired(): number;
+  disposeAll(): void;
+}
+
+interface IPooledUnitEntry<T> {
+  key: string;
+  instance: T;
+  refCount: number;
+  lastAccessedAt: number;
+  releasedAt: number;
+}
+
+export function createUnitRuntimePool<T>(
+  options: IUnitRuntimePoolOptions<T> = {}
+): IUnitRuntimePool<T> {
+  const maxIdle = Math.max(0, Math.floor(options.maxIdle ?? 8));
+  const ttlMs = options.ttlMs ?? 5 * 60_000;
+  const getNow = options.now ?? (() => Date.now());
+  const entries = new Map<string, IPooledUnitEntry<T>>();
+  const idleOrder: string[] = [];
+
+  const removeFromIdleOrder = (key: string) => {
+    const idx = idleOrder.indexOf(key);
+    if (idx >= 0) {
+      idleOrder.splice(idx, 1);
+    }
+  };
+
+  const disposeEntryInstance = (entry: IPooledUnitEntry<T>) => {
+    if (options.onDispose) {
+      options.onDispose(entry.instance, entry.key);
+      return;
+    }
+    const candidate = entry.instance as unknown as { dispose?: () => void } | null | undefined;
+    if (candidate && typeof candidate.dispose === 'function') {
+      candidate.dispose();
+    }
+  };
+
+  const pruneExpired = (): number => {
+    if (ttlMs <= 0 || idleOrder.length === 0) return 0;
+    const now = getNow();
+    let evicted = 0;
+    for (const key of [...idleOrder]) {
+      const entry = entries.get(key);
+      if (!entry) {
+        removeFromIdleOrder(key);
+        continue;
+      }
+      if (entry.refCount === 0 && now - entry.releasedAt > ttlMs) {
+        removeFromIdleOrder(key);
+        entries.delete(key);
+        disposeEntryInstance(entry);
+        evicted++;
+      }
+    }
+    return evicted;
+  };
+
+  const evictOverflowIdle = () => {
+    while (idleOrder.length > maxIdle) {
+      const oldestKey = idleOrder.shift();
+      if (!oldestKey) break;
+      const entry = entries.get(oldestKey);
+      if (entry && entry.refCount === 0) {
+        entries.delete(oldestKey);
+        disposeEntryInstance(entry);
+      }
+    }
+  };
+
+  function acquire(key: string, factory: () => Promise<T>): Promise<T>;
+  function acquire(key: string, factory: () => T): T;
+  function acquire(key: string, factory: () => T | Promise<T>): T | Promise<T> {
+    pruneExpired();
+    const existing = entries.get(key);
+    if (existing) {
+      existing.refCount += 1;
+      existing.lastAccessedAt = getNow();
+      removeFromIdleOrder(key);
+      return existing.instance;
+    }
+
+    const created = factory();
+    if (isThenable(created)) {
+      return Promise.resolve(created).then((resolved) => {
+        const raced = entries.get(key);
+        if (raced) {
+          raced.refCount += 1;
+          raced.lastAccessedAt = getNow();
+          removeFromIdleOrder(key);
+          disposeEntryInstance({
+            key,
+            instance: resolved,
+            refCount: 0,
+            lastAccessedAt: 0,
+            releasedAt: 0,
+          });
+          return raced.instance;
+        }
+        const now = getNow();
+        entries.set(key, {
+          key,
+          instance: resolved,
+          refCount: 1,
+          lastAccessedAt: now,
+          releasedAt: 0,
+        });
+        return resolved;
+      });
+    }
+
+    const now = getNow();
+    entries.set(key, {
+      key,
+      instance: created,
+      refCount: 1,
+      lastAccessedAt: now,
+      releasedAt: 0,
+    });
+    return created;
+  }
+
+  return {
+    acquire,
+
+    release(key: string): boolean {
+      const entry = entries.get(key);
+      if (!entry) return false;
+      entry.refCount = Math.max(0, entry.refCount - 1);
+      if (entry.refCount === 0) {
+        entry.releasedAt = getNow();
+        removeFromIdleOrder(key);
+        if (maxIdle === 0) {
+          entries.delete(key);
+          disposeEntryInstance(entry);
+        } else {
+          idleOrder.push(key);
+          evictOverflowIdle();
+        }
+      }
+      return true;
+    },
+
+    invalidate(key: string): boolean {
+      const entry = entries.get(key);
+      if (!entry) return false;
+      removeFromIdleOrder(key);
+      entries.delete(key);
+      disposeEntryInstance(entry);
+      return true;
+    },
+
+    size(): number {
+      pruneExpired();
+      return entries.size;
+    },
+
+    stats(): IUnitRuntimePoolStats {
+      pruneExpired();
+      let active = 0;
+      let idle = 0;
+      for (const entry of entries.values()) {
+        if (entry.refCount > 0) active++;
+        else idle++;
+      }
+      return {
+        total: entries.size,
+        active,
+        idle,
+      };
+    },
+
+    pruneExpired,
+
+    disposeAll(): void {
+      idleOrder.length = 0;
+      const all = Array.from(entries.values());
+      entries.clear();
+      for (const entry of all) {
+        disposeEntryInstance(entry);
+      }
     },
   };
 }

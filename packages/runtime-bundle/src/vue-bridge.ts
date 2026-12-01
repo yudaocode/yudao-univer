@@ -14,6 +14,7 @@ import { mountDesigner } from './index';
 export interface IVueUniverBridgeProps<TSnapshot = unknown> {
   type: DesignerType;
   mode?: DesignerMode;
+  readOnly?: boolean;
   snapshot?: TSnapshot;
   datasets?: IHostDatasetDefinition[];
   dicts?: IHostDictDefinition[];
@@ -28,6 +29,7 @@ export interface IVueDesignerController<TSnapshot = unknown> {
   mount(container: HTMLElement, props: IVueUniverBridgeProps<TSnapshot>): Promise<IDesignerHandle<TSnapshot>>;
   updateMode(mode: DesignerMode): Promise<void>;
   updateSnapshot(snapshot: TSnapshot): Promise<void>;
+  updateDatasets?(datasets: IHostDatasetDefinition[]): void;
   getHandle(): IDesignerHandle<TSnapshot> | null;
   unmount(): void;
 }
@@ -60,6 +62,7 @@ export function createVueDesignerController<TSnapshot = unknown>(callbacks?: {
       const mountOpts = {
         type: props.type,
         mode: props.mode ?? 'workbench',
+        readOnly: props.readOnly,
         snapshot: props.snapshot as any,
         datasets: props.datasets,
         dicts: props.dicts,
@@ -86,6 +89,9 @@ export function createVueDesignerController<TSnapshot = unknown>(callbacks?: {
       if (activeHandle) {
         await activeHandle.loadSnapshot(snapshot);
       }
+    },
+    updateDatasets(datasets) {
+      activeHandle?.setDatasets?.(datasets);
     },
     getHandle() {
       return activeHandle;

@@ -1,6 +1,13 @@
 import type { IDocumentBody, IDocumentData, IWorkbookData, IWorksheetData } from '@univerjs/core';
 import { spliceDocumentBodySpan } from '@yudao/univer-docs';
-import type { IPdfPageElement, IPdfUnitData } from '@yudao/univer-pdfs';
+import type {
+  IPdfAttachment,
+  IPdfLayer,
+  IPdfNativeTextSpan,
+  IPdfPage,
+  IPdfPageElement,
+  IPdfUnitData,
+} from '@yudao/univer-pdfs';
 import { cellCoordsToA1 } from '@yudao/univer-sheets';
 import {
   canonicalJson,
@@ -56,7 +63,7 @@ export interface ICreateWorktreeOptions<TSnapshot = unknown> {
 export interface IWorktreeMergeConflict {
   key: string;
   unitType: DesignerType;
-  targetType: 'cell' | 'sheet-meta' | 'paragraph' | 'pdf-element' | 'property';
+  targetType: 'cell' | 'sheet-meta' | 'paragraph' | 'pdf-element' | 'pdf-page' | 'property';
   location: IUnitDiffLocation;
   baselineValue: unknown;
   draftValue: unknown;
@@ -574,6 +581,35 @@ function mergeWordThreeWay(
   return { mergedPreview: merged, appliedChanges, conflicts };
 }
 
+const PDF_PAGE_PROPS = ['rotation', 'cropBox', 'pageSize', 'title', 'backgroundColor'] as const;
+const PDF_METADATA_MERGE_KEYS = [
+  'bookmarks',
+  'batesConfig',
+  'headerFooterConfig',
+  'watermarkConfig',
+  'watermarkText',
+] as const;
+
+function hasPdfPageInSnapshot(snap: Partial<IPdfUnitData> | undefined, pageId: string): boolean {
+  const pages = snap?.document?.pages;
+  const order = snap?.document?.pageOrder;
+  if (pages && Object.keys(pages).length > 0) {
+    if (!pages[pageId]) return false;
+    return !Array.isArray(order) || order.length === 0 || order.includes(pageId);
+  }
+  if (Array.isArray(order) && order.length > 0) {
+    return order.includes(pageId);
+  }
+  return Boolean(snap?.editState?.elementsByPage?.[pageId]);
+}
+
+function normalizePagePropValue(prop: (typeof PDF_PAGE_PROPS)[number], val: unknown): unknown {
+  if (prop === 'rotation') {
+    return val ?? 0;
+  }
+  return val ?? null;
+}
+
 function mergePdfThreeWay(
   baseline: IPdfUnitData,
   draft: IPdfUnitData,
@@ -595,32 +631,320 @@ function mergePdfThreeWay(
   const appliedChanges: IUnitDiffEntry[] = [];
   const conflicts: IWorktreeMergeConflict[] = [];
 
+  // 1. Document-level pageSize & margins
+  for (const docProp of ['pageSize', 'margins'] as const) {
+    const bVal = baseline?.document?.[docProp] ?? null;
+    const dVal = draft?.document?.[docProp] ?? null;
+    const tVal = trunk?.document?.[docProp] ?? null;
+    const bStr = canonicalJson(bVal);
+    const dStr = canonicalJson(dVal);
+    const tStr = canonicalJson(tVal);
+    if (bStr !== dStr) {
+      const applyDraftDocProp = () => {
+        if (dVal === null) {
+          delete (merged.document as unknown as Record<string, unknown>)[docProp];
+        } else {
+          (merged.document as unknown as Record<string, unknown>)[docProp] =
+            deepCloneSnapshot(dVal);
+        }
+        const changeType = bVal === null ? 'added' : dVal === null ? 'removed' : 'modified';
+        appliedChanges.push({
+          key: `pdf:document:${docProp}`,
+          unitType: 'pdf',
+          targetType: 'property',
+          changeType,
+          color: changeType === 'added' ? 'green' : changeType === 'removed' ? 'red' : 'blue',
+          location: { path: `document.${docProp}` },
+          beforeValue: tVal,
+          afterValue: dVal,
+          description: `Applied draft ${changeType} on PDF document.${docProp}`,
+        });
+      };
+
+      if (bStr === tStr) {
+        applyDraftDocProp();
+      } else if (dStr !== tStr) {
+        conflicts.push({
+          key: `pdf:document:${docProp}`,
+          unitType: 'pdf',
+          targetType: 'property',
+          location: { path: `document.${docProp}` },
+          baselineValue: bVal,
+          draftValue: dVal,
+          trunkValue: tVal,
+          message: `Concurrent conflicting edit on PDF document.${docProp}.`,
+        });
+        if (conflictWinner === 'ours') {
+          applyDraftDocProp();
+        }
+      }
+    }
+  }
+
   const bByPage = baseline?.editState?.elementsByPage ?? {};
   const dByPage = draft?.editState?.elementsByPage ?? {};
   const tByPage = trunk?.editState?.elementsByPage ?? {};
 
+  const bPages = baseline?.document?.pages ?? {};
+  const dPages = draft?.document?.pages ?? {};
+  const tPages = trunk?.document?.pages ?? {};
+
   const allPageIds = Array.from(
     new Set([
       ...(baseline?.document?.pageOrder ?? []),
+      ...Object.keys(bPages),
       ...Object.keys(bByPage),
       ...(draft?.document?.pageOrder ?? []),
+      ...Object.keys(dPages),
       ...Object.keys(dByPage),
       ...(trunk?.document?.pageOrder ?? []),
+      ...Object.keys(tPages),
       ...Object.keys(tByPage),
     ])
   );
 
+  const commonSurvivingPages = new Set<string>();
+
+  // 2. Per-page lifecycle (add / delete-vs-edit / per-page properties / elements)
   for (const pageId of allPageIds) {
-    if (!merged.document.pages[pageId] && draft?.document?.pages?.[pageId]) {
-      merged.document.pages[pageId] = deepCloneSnapshot(draft.document.pages[pageId]);
-      if (!merged.document.pageOrder.includes(pageId)) {
-        merged.document.pageOrder.push(pageId);
-      }
-    }
+    const inBase = hasPdfPageInSnapshot(baseline, pageId);
+    const inDraft = hasPdfPageInSnapshot(draft, pageId);
+    const inTrunk = hasPdfPageInSnapshot(trunk, pageId);
+
+    const bPage = bPages[pageId];
+    const dPage = dPages[pageId];
+    const tPage = tPages[pageId];
 
     const bEls = bByPage[pageId] ?? {};
     const dEls = dByPage[pageId] ?? {};
     const tEls = tByPage[pageId] ?? {};
+
+    // Case A: Page added in draft
+    if (!inBase && inDraft) {
+      if (!inTrunk) {
+        merged.document.pages[pageId] = deepCloneSnapshot(
+          dPage ?? ({ id: pageId, title: pageId } as IPdfPage)
+        );
+        if (!merged.document.pageOrder.includes(pageId)) {
+          merged.document.pageOrder.push(pageId);
+        }
+        merged.editState.elementsByPage[pageId] = deepCloneSnapshot(dEls);
+        merged.editState.elementOrderByPage[pageId] = deepCloneSnapshot(
+          draft?.editState?.elementOrderByPage?.[pageId] ?? Object.keys(dEls)
+        );
+        appliedChanges.push({
+          key: `pdf:page:${pageId}`,
+          unitType: 'pdf',
+          targetType: 'pdf-page',
+          changeType: 'added',
+          color: 'green',
+          location: { pageId },
+          beforeValue: null,
+          afterValue: dPage?.title ?? pageId,
+          description: `Added PDF page "${pageId}" from draft`,
+        });
+        for (const [eid, el] of Object.entries(dEls)) {
+          appliedChanges.push({
+            key: `pdf:page:${pageId}:element:${eid}`,
+            unitType: 'pdf',
+            targetType: 'pdf-element',
+            changeType: 'added',
+            color: 'green',
+            location: { pageId, elementId: eid },
+            beforeValue: null,
+            afterValue: el,
+            description: `Applied draft added on PDF element "${eid}"`,
+          });
+        }
+      } else if (
+        canonicalJson(dPage ?? null) !== canonicalJson(tPage ?? null) ||
+        canonicalJson(dEls) !== canonicalJson(tEls)
+      ) {
+        conflicts.push({
+          key: `pdf:page:${pageId}`,
+          unitType: 'pdf',
+          targetType: 'pdf-page',
+          location: { pageId },
+          baselineValue: null,
+          draftValue: dPage ?? pageId,
+          trunkValue: tPage ?? pageId,
+          message: `PDF page "${pageId}" was concurrently added with different contents in draft and trunk.`,
+        });
+        if (conflictWinner === 'ours') {
+          merged.document.pages[pageId] = deepCloneSnapshot(
+            dPage ?? ({ id: pageId, title: pageId } as IPdfPage)
+          );
+          merged.editState.elementsByPage[pageId] = deepCloneSnapshot(dEls);
+          merged.editState.elementOrderByPage[pageId] = deepCloneSnapshot(
+            draft?.editState?.elementOrderByPage?.[pageId] ?? Object.keys(dEls)
+          );
+        }
+      }
+      continue;
+    }
+
+    // Case B: Page deleted in draft
+    if (inBase && !inDraft) {
+      if (!inTrunk) {
+        continue;
+      }
+      const trunkModifiedPage =
+        canonicalJson(bPage ?? null) !== canonicalJson(tPage ?? null) ||
+        canonicalJson(bEls) !== canonicalJson(tEls);
+
+      const applyDraftPageDeletion = () => {
+        delete merged.document.pages[pageId];
+        merged.document.pageOrder = merged.document.pageOrder.filter((id) => id !== pageId);
+        delete merged.editState.elementsByPage[pageId];
+        delete merged.editState.elementOrderByPage[pageId];
+        appliedChanges.push({
+          key: `pdf:page:${pageId}`,
+          unitType: 'pdf',
+          targetType: 'pdf-page',
+          changeType: 'removed',
+          color: 'red',
+          location: { pageId },
+          beforeValue: tPage?.title ?? bPage?.title ?? pageId,
+          afterValue: null,
+          description: `Removed PDF page "${pageId}" from draft`,
+        });
+      };
+
+      if (!trunkModifiedPage) {
+        applyDraftPageDeletion();
+      } else {
+        conflicts.push({
+          key: `pdf:page:${pageId}`,
+          unitType: 'pdf',
+          targetType: 'pdf-page',
+          location: { pageId },
+          baselineValue: bPage ?? pageId,
+          draftValue: null,
+          trunkValue: tPage ?? pageId,
+          message: `PDF page "${pageId}" was deleted in draft while modified in trunk.`,
+        });
+        if (conflictWinner === 'ours') {
+          applyDraftPageDeletion();
+        }
+      }
+      continue;
+    }
+
+    // Case C: Page deleted in trunk while still present in draft
+    if (inBase && inDraft && !inTrunk) {
+      const draftModifiedPage =
+        canonicalJson(bPage ?? null) !== canonicalJson(dPage ?? null) ||
+        canonicalJson(bEls) !== canonicalJson(dEls);
+
+      if (draftModifiedPage) {
+        conflicts.push({
+          key: `pdf:page:${pageId}`,
+          unitType: 'pdf',
+          targetType: 'pdf-page',
+          location: { pageId },
+          baselineValue: bPage ?? pageId,
+          draftValue: dPage ?? pageId,
+          trunkValue: null,
+          message: `PDF page "${pageId}" was modified in draft while deleted in trunk.`,
+        });
+        if (conflictWinner === 'ours') {
+          merged.document.pages[pageId] = deepCloneSnapshot(
+            dPage ?? ({ id: pageId, title: pageId } as IPdfPage)
+          );
+          if (!merged.document.pageOrder.includes(pageId)) {
+            merged.document.pageOrder.push(pageId);
+          }
+          merged.editState.elementsByPage[pageId] = deepCloneSnapshot(dEls);
+          merged.editState.elementOrderByPage[pageId] = deepCloneSnapshot(
+            draft?.editState?.elementOrderByPage?.[pageId] ?? Object.keys(dEls)
+          );
+          appliedChanges.push({
+            key: `pdf:page:${pageId}`,
+            unitType: 'pdf',
+            targetType: 'pdf-page',
+            changeType: 'added',
+            color: 'green',
+            location: { pageId },
+            beforeValue: null,
+            afterValue: dPage?.title ?? pageId,
+            description: `Restored modified PDF page "${pageId}" from draft`,
+          });
+        }
+      }
+      continue;
+    }
+
+    if (!inDraft || !inTrunk) {
+      continue;
+    }
+
+    commonSurvivingPages.add(pageId);
+    if (!merged.document.pages[pageId] && (tPage || dPage || bPage)) {
+      merged.document.pages[pageId] = deepCloneSnapshot(
+        (tPage ?? dPage ?? bPage)!
+      );
+    }
+
+    // Per-page properties: rotation, cropBox, pageSize, title, backgroundColor
+    if (merged.document.pages[pageId]) {
+      for (const prop of PDF_PAGE_PROPS) {
+        const bVal = normalizePagePropValue(prop, bPage?.[prop]);
+        const dVal = normalizePagePropValue(prop, dPage?.[prop]);
+        const tVal = normalizePagePropValue(prop, tPage?.[prop]);
+        const bStr = canonicalJson(bVal);
+        const dStr = canonicalJson(dVal);
+        const tStr = canonicalJson(tVal);
+
+        if (bStr === dStr) continue;
+
+        const rawDraftVal = dPage?.[prop];
+        const applyDraftPageProp = () => {
+          const pageTarget = merged.document.pages[pageId] as unknown as Record<string, unknown>;
+          if (rawDraftVal === undefined) {
+            delete pageTarget[prop];
+          } else {
+            pageTarget[prop] = deepCloneSnapshot(rawDraftVal);
+          }
+          const changeType =
+            bPage?.[prop] === undefined
+              ? 'added'
+              : rawDraftVal === undefined
+                ? 'removed'
+                : 'modified';
+          appliedChanges.push({
+            key: `pdf:page:${pageId}:${prop}`,
+            unitType: 'pdf',
+            targetType: 'property',
+            changeType,
+            color: changeType === 'added' ? 'green' : changeType === 'removed' ? 'red' : 'blue',
+            location: { pageId, path: `document.pages.${pageId}.${prop}` },
+            beforeValue: tPage?.[prop] ?? null,
+            afterValue: rawDraftVal ?? null,
+            description: `Applied draft ${changeType} on PDF page "${pageId}" property "${prop}"`,
+          });
+        };
+
+        if (bStr === tStr) {
+          applyDraftPageProp();
+        } else if (dStr !== tStr) {
+          conflicts.push({
+            key: `pdf:page:${pageId}:${prop}`,
+            unitType: 'pdf',
+            targetType: 'property',
+            location: { pageId, path: `document.pages.${pageId}.${prop}` },
+            baselineValue: bPage?.[prop] ?? null,
+            draftValue: rawDraftVal ?? null,
+            trunkValue: tPage?.[prop] ?? null,
+            message: `Concurrent conflicting edit on PDF page "${pageId}" property "${prop}".`,
+          });
+          if (conflictWinner === 'ours') {
+            applyDraftPageProp();
+          }
+        }
+      }
+    }
+
+    // Per-page elements 3-way merge
     const allElIds = Array.from(
       new Set([...Object.keys(bEls), ...Object.keys(dEls), ...Object.keys(tEls)])
     );
@@ -689,6 +1013,379 @@ function mergePdfThreeWay(
         if (conflictWinner === 'ours') {
           applyDraftElementToMerged();
         }
+      }
+    }
+  }
+
+  // 3. Page order (reordering of common surviving pages)
+  const bOrder = baseline?.document?.pageOrder ?? [];
+  const dOrder = draft?.document?.pageOrder ?? [];
+  const tOrder = trunk?.document?.pageOrder ?? [];
+  if (commonSurvivingPages.size > 1) {
+    const bRel = bOrder.filter((id) => commonSurvivingPages.has(id));
+    const dRel = dOrder.filter((id) => commonSurvivingPages.has(id));
+    const tRel = tOrder.filter((id) => commonSurvivingPages.has(id));
+    const draftReordered = canonicalJson(bRel) !== canonicalJson(dRel);
+    const trunkReordered = canonicalJson(bRel) !== canonicalJson(tRel);
+
+    const applyDraftPageOrder = () => {
+      const currentSet = new Set(merged.document.pageOrder);
+      const nextOrder: string[] = [];
+      for (const pid of dOrder) {
+        if (currentSet.has(pid) && !nextOrder.includes(pid)) {
+          nextOrder.push(pid);
+        }
+      }
+      for (const pid of merged.document.pageOrder) {
+        if (!nextOrder.includes(pid)) {
+          nextOrder.push(pid);
+        }
+      }
+      const prevOrder = [...merged.document.pageOrder];
+      merged.document.pageOrder = nextOrder;
+      appliedChanges.push({
+        key: 'pdf:document:pageOrder',
+        unitType: 'pdf',
+        targetType: 'property',
+        changeType: 'modified',
+        color: 'blue',
+        location: { path: 'document.pageOrder' },
+        beforeValue: prevOrder,
+        afterValue: nextOrder,
+        description: 'Applied draft PDF page order update',
+      });
+    };
+
+    if (draftReordered) {
+      if (!trunkReordered) {
+        applyDraftPageOrder();
+      } else if (canonicalJson(dRel) !== canonicalJson(tRel)) {
+        conflicts.push({
+          key: 'pdf:document:pageOrder',
+          unitType: 'pdf',
+          targetType: 'property',
+          location: { path: 'document.pageOrder' },
+          baselineValue: bOrder,
+          draftValue: dOrder,
+          trunkValue: tOrder,
+          message: 'Concurrent conflicting page reorder on PDF document.',
+        });
+        if (conflictWinner === 'ours') {
+          applyDraftPageOrder();
+        }
+      }
+    }
+  }
+
+  // 4. Layers (`/OCProperties`) 3-way merge by layer.id
+  const bLayers = new Map((baseline?.layers ?? []).map((l) => [l.id, l]));
+  const dLayers = new Map((draft?.layers ?? []).map((l) => [l.id, l]));
+  const tLayers = new Map((trunk?.layers ?? []).map((l) => [l.id, l]));
+  const allLayerIds = Array.from(
+    new Set([...bLayers.keys(), ...dLayers.keys(), ...tLayers.keys()])
+  );
+  if (allLayerIds.length > 0) {
+    const mergedLayerMap = new Map<string, IPdfLayer>(
+      (merged.layers ?? []).map((l) => [l.id, deepCloneSnapshot(l)])
+    );
+    for (const lid of allLayerIds) {
+      const bL = bLayers.get(lid) ?? null;
+      const dL = dLayers.get(lid) ?? null;
+      const tL = tLayers.get(lid) ?? null;
+      const bStr = canonicalJson(bL);
+      const dStr = canonicalJson(dL);
+      const tStr = canonicalJson(tL);
+      if (bStr === dStr) continue;
+
+      const applyDraftLayer = () => {
+        if (!dL) {
+          mergedLayerMap.delete(lid);
+        } else {
+          mergedLayerMap.set(lid, deepCloneSnapshot(dL));
+        }
+        const changeType = !bL ? 'added' : !dL ? 'removed' : 'modified';
+        appliedChanges.push({
+          key: `pdf:layer:${lid}`,
+          unitType: 'pdf',
+          targetType: 'property',
+          changeType,
+          color: changeType === 'added' ? 'green' : changeType === 'removed' ? 'red' : 'blue',
+          location: { path: `layers.${lid}` },
+          beforeValue: tL,
+          afterValue: dL,
+          description: `Applied draft ${changeType} on PDF layer "${dL?.name ?? bL?.name ?? lid}"`,
+        });
+      };
+
+      if (bStr === tStr) {
+        applyDraftLayer();
+      } else if (dStr !== tStr) {
+        conflicts.push({
+          key: `pdf:layer:${lid}`,
+          unitType: 'pdf',
+          targetType: 'property',
+          location: { path: `layers.${lid}` },
+          baselineValue: bL,
+          draftValue: dL,
+          trunkValue: tL,
+          message: `Concurrent conflicting edit on PDF layer "${lid}".`,
+        });
+        if (conflictWinner === 'ours') {
+          applyDraftLayer();
+        }
+      }
+    }
+    if (mergedLayerMap.size > 0 || baseline?.layers || draft?.layers || trunk?.layers) {
+      merged.layers = Array.from(mergedLayerMap.values());
+    }
+  }
+
+  // 5. Attachments 3-way merge by attachment.id
+  const readAttachments = (s?: Partial<IPdfUnitData>): IPdfAttachment[] =>
+    s?.attachments ?? s?.metadata?.attachments ?? [];
+  const bAtts = new Map(readAttachments(baseline).map((a) => [a.id, a]));
+  const dAtts = new Map(readAttachments(draft).map((a) => [a.id, a]));
+  const tAtts = new Map(readAttachments(trunk).map((a) => [a.id, a]));
+  const allAttIds = Array.from(new Set([...bAtts.keys(), ...dAtts.keys(), ...tAtts.keys()]));
+  if (allAttIds.length > 0) {
+    const mergedAttMap = new Map<string, IPdfAttachment>(
+      readAttachments(merged).map((a) => [a.id, deepCloneSnapshot(a)])
+    );
+    let attachmentsChanged = false;
+    for (const aid of allAttIds) {
+      const bA = bAtts.get(aid) ?? null;
+      const dA = dAtts.get(aid) ?? null;
+      const tA = tAtts.get(aid) ?? null;
+      const bStr = canonicalJson(bA);
+      const dStr = canonicalJson(dA);
+      const tStr = canonicalJson(tA);
+      if (bStr === dStr) continue;
+
+      const applyDraftAttachment = () => {
+        attachmentsChanged = true;
+        if (!dA) {
+          mergedAttMap.delete(aid);
+        } else {
+          mergedAttMap.set(aid, deepCloneSnapshot(dA));
+        }
+        const changeType = !bA ? 'added' : !dA ? 'removed' : 'modified';
+        appliedChanges.push({
+          key: `pdf:attachment:${aid}`,
+          unitType: 'pdf',
+          targetType: 'property',
+          changeType,
+          color: changeType === 'added' ? 'green' : changeType === 'removed' ? 'red' : 'blue',
+          location: { path: `attachments.${aid}` },
+          beforeValue: tA,
+          afterValue: dA,
+          description: `Applied draft ${changeType} on PDF attachment "${dA?.fileName ?? bA?.fileName ?? aid}"`,
+        });
+      };
+
+      if (bStr === tStr) {
+        applyDraftAttachment();
+      } else if (dStr !== tStr) {
+        conflicts.push({
+          key: `pdf:attachment:${aid}`,
+          unitType: 'pdf',
+          targetType: 'property',
+          location: { path: `attachments.${aid}` },
+          baselineValue: bA,
+          draftValue: dA,
+          trunkValue: tA,
+          message: `Concurrent conflicting edit on PDF attachment "${aid}".`,
+        });
+        if (conflictWinner === 'ours') {
+          applyDraftAttachment();
+        }
+      }
+    }
+    if (attachmentsChanged) {
+      const nextAtts = Array.from(mergedAttMap.values());
+      merged.attachments = nextAtts;
+      if (merged.metadata?.attachments !== undefined) {
+        merged.metadata.attachments = deepCloneSnapshot(nextAtts);
+      }
+    }
+  }
+
+  // 6. editState.suppressedSourceIds & nativeTextSpansByPage
+  const bSupp = new Set(baseline?.editState?.suppressedSourceIds ?? []);
+  const dSupp = new Set(draft?.editState?.suppressedSourceIds ?? []);
+  const tSupp = new Set(trunk?.editState?.suppressedSourceIds ?? []);
+  const allSuppIds = Array.from(new Set([...bSupp, ...dSupp, ...tSupp]));
+  if (allSuppIds.length > 0) {
+    const mergedSupp = new Set(merged.editState.suppressedSourceIds ?? []);
+    let suppMutated = false;
+    for (const sid of allSuppIds) {
+      const inB = bSupp.has(sid);
+      const inD = dSupp.has(sid);
+      const inT = tSupp.has(sid);
+      if (inB === inD) continue;
+      if (inB === inT) {
+        suppMutated = true;
+        if (inD) mergedSupp.add(sid);
+        else mergedSupp.delete(sid);
+        appliedChanges.push({
+          key: `pdf:suppressedSource:${sid}`,
+          unitType: 'pdf',
+          targetType: 'property',
+          changeType: inD ? 'added' : 'removed',
+          color: inD ? 'green' : 'red',
+          location: { path: `editState.suppressedSourceIds.${sid}` },
+          beforeValue: inT,
+          afterValue: inD,
+          description: `${inD ? 'Suppressed' : 'Restored'} native PDF source "${sid}" from draft`,
+        });
+      }
+    }
+    if (suppMutated) {
+      merged.editState.suppressedSourceIds = Array.from(mergedSupp);
+    }
+  }
+
+  const readSpansByPage = (
+    s?: Partial<IPdfUnitData>
+  ): Record<string, IPdfNativeTextSpan[]> =>
+    s?.editState?.nativeTextSpansByPage ?? s?.metadata?.nativeTextSpansByPage ?? {};
+  const bSpansMap = readSpansByPage(baseline);
+  const dSpansMap = readSpansByPage(draft);
+  const tSpansMap = readSpansByPage(trunk);
+  const spanPageIds = Array.from(
+    new Set([...Object.keys(bSpansMap), ...Object.keys(dSpansMap), ...Object.keys(tSpansMap)])
+  );
+  if (spanPageIds.length > 0) {
+    const mergedSpansByPage = deepCloneSnapshot(readSpansByPage(merged));
+    let spansMutated = false;
+
+    for (const pid of spanPageIds) {
+      if (!merged.document.pages[pid] && Object.keys(merged.document.pages).length > 0) {
+        delete mergedSpansByPage[pid];
+        continue;
+      }
+      const bPageSpans = new Map((bSpansMap[pid] ?? []).map((s) => [s.id, s]));
+      const dPageSpans = new Map((dSpansMap[pid] ?? []).map((s) => [s.id, s]));
+      const tPageSpans = new Map((tSpansMap[pid] ?? []).map((s) => [s.id, s]));
+      const allSpanIds = Array.from(
+        new Set([...bPageSpans.keys(), ...dPageSpans.keys(), ...tPageSpans.keys()])
+      );
+      const mergedPageSpanMap = new Map(
+        (mergedSpansByPage[pid] ?? []).map((s) => [s.id, deepCloneSnapshot(s)])
+      );
+
+      for (const spanId of allSpanIds) {
+        const bS = bPageSpans.get(spanId) ?? null;
+        const dS = dPageSpans.get(spanId) ?? null;
+        const tS = tPageSpans.get(spanId) ?? null;
+        const bStr = canonicalJson(bS);
+        const dStr = canonicalJson(dS);
+        const tStr = canonicalJson(tS);
+        if (bStr === dStr) continue;
+
+        const applyDraftSpan = () => {
+          spansMutated = true;
+          if (!dS) {
+            mergedPageSpanMap.delete(spanId);
+          } else {
+            mergedPageSpanMap.set(spanId, deepCloneSnapshot(dS));
+          }
+          const changeType = !bS ? 'added' : !dS ? 'removed' : 'modified';
+          appliedChanges.push({
+            key: `pdf:page:${pid}:nativeSpan:${spanId}`,
+            unitType: 'pdf',
+            targetType: 'property',
+            changeType,
+            color: changeType === 'added' ? 'green' : changeType === 'removed' ? 'red' : 'blue',
+            location: { pageId: pid, path: `editState.nativeTextSpansByPage.${pid}.${spanId}` },
+            beforeValue: tS,
+            afterValue: dS,
+            description: `Applied draft ${changeType} on native text span "${spanId}" on page "${pid}"`,
+          });
+        };
+
+        if (bStr === tStr) {
+          applyDraftSpan();
+        } else if (dStr !== tStr) {
+          conflicts.push({
+            key: `pdf:page:${pid}:nativeSpan:${spanId}`,
+            unitType: 'pdf',
+            targetType: 'property',
+            location: { pageId: pid, path: `editState.nativeTextSpansByPage.${pid}.${spanId}` },
+            baselineValue: bS,
+            draftValue: dS,
+            trunkValue: tS,
+            message: `Concurrent conflicting edit on native PDF text span "${spanId}" on page "${pid}".`,
+          });
+          if (conflictWinner === 'ours') {
+            applyDraftSpan();
+          }
+        }
+      }
+
+      mergedSpansByPage[pid] = Array.from(mergedPageSpanMap.values());
+    }
+
+    if (spansMutated) {
+      merged.editState.nativeTextSpansByPage = mergedSpansByPage;
+      if (merged.metadata?.nativeTextSpansByPage !== undefined) {
+        merged.metadata.nativeTextSpansByPage = deepCloneSnapshot(mergedSpansByPage);
+      }
+    }
+  }
+
+  // 7. Metadata sub-keys (bookmarks, batesConfig, headerFooterConfig, watermarkConfig, watermarkText)
+  for (const metaKey of PDF_METADATA_MERGE_KEYS) {
+    const bVal = baseline?.metadata?.[metaKey] ?? null;
+    const dVal = draft?.metadata?.[metaKey] ?? null;
+    const tVal = trunk?.metadata?.[metaKey] ?? null;
+    const bStr = canonicalJson(bVal);
+    const dStr = canonicalJson(dVal);
+    const tStr = canonicalJson(tVal);
+
+    if (bStr === dStr) continue;
+
+    const rawDraftVal = draft?.metadata?.[metaKey];
+    const applyDraftMetadata = () => {
+      merged.metadata = merged.metadata ?? {};
+      if (rawDraftVal === undefined) {
+        delete (merged.metadata as Record<string, unknown>)[metaKey];
+      } else {
+        (merged.metadata as Record<string, unknown>)[metaKey] = deepCloneSnapshot(rawDraftVal);
+      }
+      const changeType =
+        baseline?.metadata?.[metaKey] === undefined
+          ? 'added'
+          : rawDraftVal === undefined
+            ? 'removed'
+            : 'modified';
+      appliedChanges.push({
+        key: `pdf:metadata:${metaKey}`,
+        unitType: 'pdf',
+        targetType: 'property',
+        changeType,
+        color: changeType === 'added' ? 'green' : changeType === 'removed' ? 'red' : 'blue',
+        location: { path: `metadata.${metaKey}` },
+        beforeValue: trunk?.metadata?.[metaKey] ?? null,
+        afterValue: rawDraftVal ?? null,
+        description: `Applied draft ${changeType} on PDF metadata.${metaKey}`,
+      });
+    };
+
+    if (bStr === tStr) {
+      applyDraftMetadata();
+    } else if (dStr !== tStr) {
+      conflicts.push({
+        key: `pdf:metadata:${metaKey}`,
+        unitType: 'pdf',
+        targetType: 'property',
+        location: { path: `metadata.${metaKey}` },
+        baselineValue: baseline?.metadata?.[metaKey] ?? null,
+        draftValue: rawDraftVal ?? null,
+        trunkValue: trunk?.metadata?.[metaKey] ?? null,
+        message: `Concurrent conflicting edit on PDF metadata "${metaKey}".`,
+      });
+      if (conflictWinner === 'ours') {
+        applyDraftMetadata();
       }
     }
   }

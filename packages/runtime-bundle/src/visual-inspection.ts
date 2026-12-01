@@ -8,11 +8,13 @@ import type {
   Nullable,
 } from '@univerjs/core';
 import { listDocSdtControls, listDocTables } from '@yudao/univer-docs';
-import type {
-  IPdfPageElement,
-  IPdfTableElement,
-  IPdfTextElement,
-  IPdfUnitData,
+import {
+  type IPdfElementTransform,
+  type IPdfPageElement,
+  type IPdfTableElement,
+  type IPdfTextElement,
+  type IPdfUnitData,
+  wrapPdfTextLines,
 } from '@yudao/univer-pdfs';
 import { cellCoordsToA1, extractCellPlaceholders } from '@yudao/univer-sheets';
 import { isSheetCellNonEmpty } from './history-compare';
@@ -25,10 +27,20 @@ export type VisualHealthIssueCode =
   | 'UNEXPANDED_PLACEHOLDER'
   | 'TEXT_CLIPPING_OVERFLOW'
   | 'UNFILLED_REQUIRED_SDT'
+  | 'EMPTY_REQUIRED_FIELD'
   | 'EMPTY_TABLE_HEADER'
   | 'OUT_OF_PAGE_BOUNDS'
   | 'OVERLAPPING_ELEMENTS'
   | 'TINY_FONT_SIZE';
+
+export interface IPdfElementAABB {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
 
 export interface IVisualHealthIssueLocation {
   sheetId?: string;
@@ -339,6 +351,117 @@ function isBoxOverlapCandidate(el: IPdfPageElement): boolean {
   return el.type === 'text' || el.type === 'table' || el.type === 'list';
 }
 
+const PDF_PLACEHOLDER_REGEX = /(?:\{\{[^{}]+\}\}|\$\{[^{}]+\}|#\{[^{}]+\})/g;
+
+/**
+ * Computes the axis-aligned bounding box (AABB) of a PDF element rotated clockwise
+ * by `transform.angle` degrees around its geometric center `(left + width / 2, top + height / 2)`.
+ */
+export function computeRotatedElementAABB(transform: IPdfElementTransform): IPdfElementAABB {
+  const { left, top, width, height } = transform;
+  const rawAngle = transform.angle ?? 0;
+  const normalizedAngle = ((rawAngle % 360) + 360) % 360;
+  if (normalizedAngle < 1e-6 || Math.abs(normalizedAngle - 360) < 1e-6) {
+    return {
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+    };
+  }
+
+  const rad = (normalizedAngle * Math.PI) / 180;
+  const absCos = Math.abs(Math.cos(rad));
+  const absSin = Math.abs(Math.sin(rad));
+  const aabbWidth = width * absCos + height * absSin;
+  const aabbHeight = width * absSin + height * absCos;
+  const cx = left + width / 2;
+  const cy = top + height / 2;
+  const minX = Math.round((cx - aabbWidth / 2) * 1000) / 1000;
+  const minY = Math.round((cy - aabbHeight / 2) * 1000) / 1000;
+  const maxX = Math.round((cx + aabbWidth / 2) * 1000) / 1000;
+  const maxY = Math.round((cy + aabbHeight / 2) * 1000) / 1000;
+
+  return {
+    left: minX,
+    top: minY,
+    right: maxX,
+    bottom: maxY,
+    width: Math.round(aabbWidth * 1000) / 1000,
+    height: Math.round(aabbHeight * 1000) / 1000,
+  };
+}
+
+function collectPdfElementStrings(el: IPdfPageElement): string[] {
+  const texts: string[] = [];
+  if (el.type === 'text') {
+    const tEl = el as IPdfTextElement;
+    if (tEl.content) texts.push(tEl.content);
+    for (const sp of tEl.richSpans ?? []) {
+      if (sp.text) texts.push(sp.text);
+    }
+  } else if (el.type === 'qrcode' || el.type === 'barcode') {
+    if (el.content) texts.push(el.content);
+  } else if (el.type === 'stamp') {
+    if (el.primaryText) texts.push(el.primaryText);
+    if (el.secondaryText) texts.push(el.secondaryText);
+  } else if (el.type === 'checkbox') {
+    if (el.label) texts.push(el.label);
+  } else if (el.type === 'list') {
+    for (const item of el.items ?? []) {
+      if (item) texts.push(item);
+    }
+  } else if (el.type === 'table') {
+    const tbl = el as IPdfTableElement;
+    for (const col of tbl.columns ?? []) {
+      if (col.header) texts.push(col.header);
+    }
+    for (const row of tbl.rows ?? []) {
+      for (const cell of row ?? []) {
+        if (cell) texts.push(cell);
+      }
+    }
+  }
+  return texts;
+}
+
+function isPdfRequiredElementEmpty(el: IPdfPageElement): boolean {
+  if (!el.required) return false;
+  switch (el.type) {
+    case 'text': {
+      const tEl = el as IPdfTextElement;
+      const mainText = (tEl.content ?? '').trim();
+      const spanText = (tEl.richSpans ?? [])
+        .map((s) => s.text)
+        .join('')
+        .trim();
+      return mainText.length === 0 && spanText.length === 0;
+    }
+    case 'checkbox':
+      return !el.checked;
+    case 'circleMark':
+      return !el.checked && el.content !== 'true';
+    case 'radioGroup':
+    case 'select':
+    case 'dateTime':
+      return (el.value ?? '').trim().length === 0;
+    case 'signature':
+      return !el.signatureDataUri && !(el.signerName ?? '').trim();
+    default: {
+      const anyEl = el as unknown as Record<string, unknown>;
+      if ('value' in anyEl) {
+        return String(anyEl.value ?? '').trim().length === 0;
+      }
+      if ('content' in anyEl) {
+        return String(anyEl.content ?? '').trim().length === 0;
+      }
+      return false;
+    }
+  }
+}
+
 function inspectPdfHealth(pdf: Partial<IPdfUnitData>): IVisualHealthIssue[] {
   const issues: IVisualHealthIssue[] = [];
   const defaultPageSize = pdf?.document?.pageSize ?? { width: 595.28, height: 841.89 };
@@ -352,20 +475,20 @@ function inspectPdfHealth(pdf: Partial<IPdfUnitData>): IVisualHealthIssue[] {
     const pageEls = Object.values(elementsByPage[pageId] ?? {}).filter((el) => el && !el.hidden);
 
     for (const el of pageEls) {
-      const { left, top, width, height } = el.transform;
+      const aabb = computeRotatedElementAABB(el.transform);
 
-      // 1. Out-of-page-bounds check
+      // 1. Rotation-aware out-of-page-bounds check
       if (
-        left < 0 ||
-        top < 0 ||
-        left + width > pageSize.width ||
-        top + height > pageSize.height
+        aabb.left < -0.01 ||
+        aabb.top < -0.01 ||
+        aabb.right > pageSize.width + 0.01 ||
+        aabb.bottom > pageSize.height + 0.01
       ) {
         issues.push({
           code: 'OUT_OF_PAGE_BOUNDS',
           severity: 'error',
           unitType: 'pdf',
-          message: `Element "${el.id}" (${left}, ${top}, ${width}x${height}) exceeds page "${pageId}" bounds (${pageSize.width}x${pageSize.height}).`,
+          message: `Element "${el.id}" AABB (${aabb.left}, ${aabb.top}, ${aabb.width}x${aabb.height}) exceeds page "${pageId}" bounds (${pageSize.width}x${pageSize.height}).`,
           location: { pageId, elementId: el.id },
         });
       }
@@ -382,20 +505,90 @@ function inspectPdfHealth(pdf: Partial<IPdfUnitData>): IVisualHealthIssue[] {
           location: { pageId, elementId: el.id },
         });
       }
+
+      // 3. Required field emptiness check (`required: true`)
+      if (isPdfRequiredElementEmpty(el)) {
+        const label = el.fieldKey || el.formFieldName || el.name || el.id;
+        issues.push({
+          code: 'EMPTY_REQUIRED_FIELD',
+          severity: 'error',
+          unitType: 'pdf',
+          message: `Required PDF field "${label}" (${el.id}) on page "${pageId}" has empty content.`,
+          location: { pageId, elementId: el.id },
+        });
+      }
+
+      // 4. Unexpanded placeholder check (`{{...}}` / `${...}` / `#{...}`)
+      const elementStrings = collectPdfElementStrings(el);
+      const foundPlaceholders = new Set<string>();
+      for (const str of elementStrings) {
+        const matches = str.match(PDF_PLACEHOLDER_REGEX);
+        if (matches) {
+          for (const m of matches) foundPlaceholders.add(m);
+        }
+      }
+      if (foundPlaceholders.size > 0) {
+        issues.push({
+          code: 'UNEXPANDED_PLACEHOLDER',
+          severity: 'warning',
+          unitType: 'pdf',
+          message: `Unexpanded placeholder ${Array.from(foundPlaceholders).join(', ')} in PDF element "${el.id}" on page "${pageId}".`,
+          location: { pageId, elementId: el.id },
+        });
+      }
+
+      // 5. Text clipping overflow check (wrapped height > transform.height when overflow !== 'expand' && overflow !== 'shrink')
+      if (el.type === 'text') {
+        const textEl = el as IPdfTextElement;
+        const overflowMode = textEl.overflow;
+        if (
+          overflowMode !== 'expand' &&
+          overflowMode !== 'shrink' &&
+          textEl.autoFitFontSize !== true
+        ) {
+          const fullText =
+            textEl.richSpans && textEl.richSpans.length > 0
+              ? textEl.richSpans.map((s) => s.text).join('')
+              : (textEl.content ?? '');
+          if (fullText.trim().length > 0) {
+            const fontSizePt = textEl.style?.fontSize ?? 12;
+            const lineHeightRatio = textEl.style?.lineHeight ?? 1.35;
+            const lineHeightPt = fontSizePt * lineHeightRatio;
+            const padPt = textEl.style?.padding ?? 0;
+            const bold = textEl.style?.fontWeight === 'bold';
+            const colCount = Math.min(3, Math.max(1, Math.floor(textEl.columns ?? 1)));
+            const gapPt = Math.max(0, textEl.columnGapPt ?? 12);
+            const innerW = Math.max(8, textEl.transform.width - (textEl.style?.padding ?? 4) * 2);
+            const colW = Math.max(8, (innerW - (colCount - 1) * gapPt) / colCount);
+            const wrapped = wrapPdfTextLines(fullText, colW, fontSizePt, bold);
+            const linesPerCol = Math.max(1, Math.ceil(wrapped.length / colCount));
+            const neededHeightPt =
+              (linesPerCol - 1) * lineHeightPt + fontSizePt + padPt * 2;
+
+            if (neededHeightPt > textEl.transform.height + 0.5) {
+              issues.push({
+                code: 'TEXT_CLIPPING_OVERFLOW',
+                severity: 'warning',
+                unitType: 'pdf',
+                message: `Wrapped text height (${Math.round(neededHeightPt * 10) / 10}pt across ${linesPerCol} lines) exceeds box height (${textEl.transform.height}pt) on element "${textEl.id}" with overflow="${overflowMode ?? 'clip'}".`,
+                location: { pageId, elementId: textEl.id },
+              });
+            }
+          }
+        }
+      }
     }
 
-    // 3. Unintentional overlapping text/table boxes
+    // 6. Rotation-aware unintentional overlapping text/table/list boxes
     const boxCandidates = pageEls.filter(isBoxOverlapCandidate);
     for (let i = 0; i < boxCandidates.length; i++) {
+      const a = boxCandidates[i];
+      const boxA = computeRotatedElementAABB(a.transform);
       for (let j = i + 1; j < boxCandidates.length; j++) {
-        const a = boxCandidates[i];
         const b = boxCandidates[j];
-        const overlapX =
-          Math.min(a.transform.left + a.transform.width, b.transform.left + b.transform.width) -
-          Math.max(a.transform.left, b.transform.left);
-        const overlapY =
-          Math.min(a.transform.top + a.transform.height, b.transform.top + b.transform.height) -
-          Math.max(a.transform.top, b.transform.top);
+        const boxB = computeRotatedElementAABB(b.transform);
+        const overlapX = Math.min(boxA.right, boxB.right) - Math.max(boxA.left, boxB.left);
+        const overlapY = Math.min(boxA.bottom, boxB.bottom) - Math.max(boxA.top, boxB.top);
 
         if (overlapX > 0.5 && overlapY > 0.5) {
           issues.push({

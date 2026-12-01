@@ -7,7 +7,14 @@ import type {
   Nullable,
 } from '@univerjs/core';
 import { listDocSdtControls } from '@yudao/univer-docs';
-import type { IPdfPage, IPdfPageElement, IPdfUnitData } from '@yudao/univer-pdfs';
+import type {
+  IPdfAttachment,
+  IPdfLayer,
+  IPdfNativeTextSpan,
+  IPdfPage,
+  IPdfPageElement,
+  IPdfUnitData,
+} from '@yudao/univer-pdfs';
 import { cellCoordsToA1 } from '@yudao/univer-sheets';
 import type { DesignerType } from './types';
 
@@ -57,6 +64,32 @@ export interface IUnitCompareResult {
   unitType: DesignerType;
   summary: IUnitCompareSummary;
   entries: IUnitDiffEntry[];
+}
+
+export interface IUnitComparisonQueryOptions {
+  /**
+   * Optional scope filter (e.g. Excel `sheetId` / `sheetName`, PDF `pageId` / `'metadata'` / `'layers'`,
+   * Word `controlId` / `'paragraph'` / `'sdt'`, or location `path` prefix).
+   */
+  scope?: string;
+  /** `'summary'` omits `beforeValue` / `afterValue` payloads; `'full'` (default) returns complete entries */
+  detail?: 'summary' | 'full';
+  changeTypes?: Array<UnitDiffChangeType>;
+  cursor?: number;
+  limit?: number;
+}
+
+export interface IUnitComparisonQueryResult {
+  items: IUnitDiffEntry[];
+  nextCursor: number | null;
+  totalCount: number;
+  hasMore: boolean;
+}
+
+export interface IPreparedUnitComparisonSession {
+  readonly unitType: DesignerType;
+  getSummary(scope?: string): IUnitCompareSummary;
+  query(options?: IUnitComparisonQueryOptions): IUnitComparisonQueryResult;
 }
 
 export interface ICellBlameRecord {
@@ -109,6 +142,7 @@ interface IPdfCompactPatch {
   };
   elementsByPageDelta?: Record<string, IPdfPageElementsPatch>;
   suppressedSourceIds?: string[] | null;
+  nativeTextSpansByPage?: Record<string, IPdfNativeTextSpan[]> | null;
 }
 
 export type ICompactChangesetPatch = IExcelCompactPatch | IWordCompactPatch | IPdfCompactPatch;
@@ -544,22 +578,108 @@ function compareWordSnapshots(
   return entries;
 }
 
+const PDF_COMPARE_PAGE_PROPS = [
+  'rotation',
+  'cropBox',
+  'pageSize',
+  'title',
+  'backgroundColor',
+] as const;
+
+const PDF_COMPARE_METADATA_KEYS = [
+  'bookmarks',
+  'batesConfig',
+  'watermarkConfig',
+  'headerFooterConfig',
+] as const;
+
+function normalizePdfMetaComparable(value: unknown): unknown {
+  if (value === undefined || value === null) return null;
+  if (Array.isArray(value) && value.length === 0) return null;
+  return value;
+}
+
 function comparePdfSnapshots(
   baseSnapshot: Partial<IPdfUnitData>,
   targetSnapshot: Partial<IPdfUnitData>
 ): IUnitDiffEntry[] {
   const entries: IUnitDiffEntry[] = [];
-  const basePages = baseSnapshot?.document?.pages ?? {};
-  const targetPages = targetSnapshot?.document?.pages ?? {};
+  const baseDoc = baseSnapshot?.document;
+  const targetDoc = targetSnapshot?.document;
+
+  if (
+    baseDoc?.pageSize &&
+    targetDoc?.pageSize &&
+    canonicalJson(baseDoc.pageSize) !== canonicalJson(targetDoc.pageSize)
+  ) {
+    entries.push({
+      key: 'pdf:document:pageSize',
+      unitType: 'pdf',
+      targetType: 'property',
+      changeType: 'modified',
+      color: 'blue',
+      location: { path: 'document.pageSize' },
+      beforeValue: baseDoc.pageSize,
+      afterValue: targetDoc.pageSize,
+      description: 'Modified PDF document page size',
+    });
+  }
+
+  const bMargins = baseDoc?.margins ?? null;
+  const tMargins = targetDoc?.margins ?? null;
+  if (canonicalJson(bMargins) !== canonicalJson(tMargins)) {
+    const changeType: UnitDiffChangeType = !bMargins
+      ? 'added'
+      : !tMargins
+        ? 'removed'
+        : 'modified';
+    entries.push({
+      key: 'pdf:document:margins',
+      unitType: 'pdf',
+      targetType: 'property',
+      changeType,
+      color: changeColor(changeType),
+      location: { path: 'document.margins' },
+      beforeValue: bMargins,
+      afterValue: tMargins,
+      description: `PDF document margins ${changeType}`,
+    });
+  }
+
+  const basePages = baseDoc?.pages ?? {};
+  const targetPages = targetDoc?.pages ?? {};
   const baseElementsByPage = baseSnapshot?.editState?.elementsByPage ?? {};
   const targetElementsByPage = targetSnapshot?.editState?.elementsByPage ?? {};
 
+  const bOrder = baseDoc?.pageOrder ?? [];
+  const tOrder = targetDoc?.pageOrder ?? [];
+  if (bOrder.length > 1 && tOrder.length > 1) {
+    const commonIds = new Set(bOrder.filter((id) => tOrder.includes(id)));
+    if (commonIds.size > 1) {
+      const bCommon = bOrder.filter((id) => commonIds.has(id));
+      const tCommon = tOrder.filter((id) => commonIds.has(id));
+      if (canonicalJson(bCommon) !== canonicalJson(tCommon)) {
+        entries.push({
+          key: 'pdf:document:pageOrder',
+          unitType: 'pdf',
+          targetType: 'property',
+          changeType: 'modified',
+          color: 'blue',
+          location: { path: 'document.pageOrder' },
+          beforeValue: bOrder,
+          afterValue: tOrder,
+          description: 'Reordered PDF pages',
+        });
+      }
+    }
+  }
+
   const allPageIds = Array.from(
     new Set([
-      ...(baseSnapshot?.document?.pageOrder ?? []),
+      ...bOrder,
       ...Object.keys(basePages),
       ...Object.keys(baseElementsByPage),
-      ...(targetSnapshot?.document?.pageOrder ?? []),
+      ...tOrder,
       ...Object.keys(targetPages),
       ...Object.keys(targetElementsByPage),
     ])
@@ -592,6 +712,32 @@ function comparePdfSnapshots(
         afterValue: null,
         description: `Removed PDF page "${pageId}"`,
       });
+    } else if (bPage && tPage) {
+      for (const prop of PDF_COMPARE_PAGE_PROPS) {
+        const bVal = prop === 'rotation' ? (bPage.rotation ?? 0) : (bPage[prop] ?? null);
+        const tVal = prop === 'rotation' ? (tPage.rotation ?? 0) : (tPage[prop] ?? null);
+        if (canonicalJson(bVal) !== canonicalJson(tVal)) {
+          const rawB = bPage[prop];
+          const rawT = tPage[prop];
+          const changeType: UnitDiffChangeType =
+            prop !== 'rotation' && rawB === undefined
+              ? 'added'
+              : prop !== 'rotation' && rawT === undefined
+                ? 'removed'
+                : 'modified';
+          entries.push({
+            key: `pdf:page:${pageId}:${prop}`,
+            unitType: 'pdf',
+            targetType: 'property',
+            changeType,
+            color: changeColor(changeType),
+            location: { pageId, path: `document.pages.${pageId}.${prop}` },
+            beforeValue: rawB ?? (prop === 'rotation' ? 0 : null),
+            afterValue: rawT ?? (prop === 'rotation' ? 0 : null),
+            description: `PDF page "${pageId}" ${prop} ${changeType}`,
+          });
+        }
+      }
     }
 
     const bEls = baseElementsByPage[pageId] ?? {};
@@ -642,7 +788,195 @@ function comparePdfSnapshots(
     }
   }
 
+  // Layers diff
+  const bLayers = new Map<string, IPdfLayer>(
+    (baseSnapshot?.layers ?? []).map((l) => [l.id, l])
+  );
+  const tLayers = new Map<string, IPdfLayer>(
+    (targetSnapshot?.layers ?? []).map((l) => [l.id, l])
+  );
+  for (const lid of new Set([...bLayers.keys(), ...tLayers.keys()])) {
+    const bL = bLayers.get(lid);
+    const tL = tLayers.get(lid);
+    if (!bL && tL) {
+      entries.push({
+        key: `pdf:layer:${lid}`,
+        unitType: 'pdf',
+        targetType: 'property',
+        changeType: 'added',
+        color: 'green',
+        location: { path: `layers.${lid}` },
+        beforeValue: null,
+        afterValue: tL,
+        description: `Added PDF layer "${tL.name || lid}"`,
+      });
+    } else if (bL && !tL) {
+      entries.push({
+        key: `pdf:layer:${lid}`,
+        unitType: 'pdf',
+        targetType: 'property',
+        changeType: 'removed',
+        color: 'red',
+        location: { path: `layers.${lid}` },
+        beforeValue: bL,
+        afterValue: null,
+        description: `Removed PDF layer "${bL.name || lid}"`,
+      });
+    } else if (bL && tL && canonicalJson(bL) !== canonicalJson(tL)) {
+      entries.push({
+        key: `pdf:layer:${lid}`,
+        unitType: 'pdf',
+        targetType: 'property',
+        changeType: 'modified',
+        color: 'blue',
+        location: { path: `layers.${lid}` },
+        beforeValue: bL,
+        afterValue: tL,
+        description: `Modified PDF layer "${tL.name || lid}"`,
+      });
+    }
+  }
+
+  // Attachments diff
+  const bAttList: IPdfAttachment[] =
+    baseSnapshot?.attachments ?? baseSnapshot?.metadata?.attachments ?? [];
+  const tAttList: IPdfAttachment[] =
+    targetSnapshot?.attachments ?? targetSnapshot?.metadata?.attachments ?? [];
+  const bAtts = new Map(bAttList.map((a) => [a.id, a]));
+  const tAtts = new Map(tAttList.map((a) => [a.id, a]));
+  for (const aid of new Set([...bAtts.keys(), ...tAtts.keys()])) {
+    const bA = bAtts.get(aid);
+    const tA = tAtts.get(aid);
+    if (!bA && tA) {
+      entries.push({
+        key: `pdf:attachment:${aid}`,
+        unitType: 'pdf',
+        targetType: 'property',
+        changeType: 'added',
+        color: 'green',
+        location: { path: `attachments.${aid}` },
+        beforeValue: null,
+        afterValue: tA,
+        description: `Added PDF attachment "${tA.fileName || aid}"`,
+      });
+    } else if (bA && !tA) {
+      entries.push({
+        key: `pdf:attachment:${aid}`,
+        unitType: 'pdf',
+        targetType: 'property',
+        changeType: 'removed',
+        color: 'red',
+        location: { path: `attachments.${aid}` },
+        beforeValue: bA,
+        afterValue: null,
+        description: `Removed PDF attachment "${bA.fileName || aid}"`,
+      });
+    } else if (bA && tA && canonicalJson(bA) !== canonicalJson(tA)) {
+      entries.push({
+        key: `pdf:attachment:${aid}`,
+        unitType: 'pdf',
+        targetType: 'property',
+        changeType: 'modified',
+        color: 'blue',
+        location: { path: `attachments.${aid}` },
+        beforeValue: bA,
+        afterValue: tA,
+        description: `Modified PDF attachment "${tA.fileName || aid}"`,
+      });
+    }
+  }
+
+  // suppressedSourceIds diff
+  const bSupp = new Set(baseSnapshot?.editState?.suppressedSourceIds ?? []);
+  const tSupp = new Set(targetSnapshot?.editState?.suppressedSourceIds ?? []);
+  for (const sid of new Set([...bSupp, ...tSupp])) {
+    const inB = bSupp.has(sid);
+    const inT = tSupp.has(sid);
+    if (!inB && inT) {
+      entries.push({
+        key: `pdf:suppressedSource:${sid}`,
+        unitType: 'pdf',
+        targetType: 'property',
+        changeType: 'added',
+        color: 'green',
+        location: { path: `editState.suppressedSourceIds.${sid}` },
+        beforeValue: false,
+        afterValue: true,
+        description: `Suppressed PDF native source "${sid}"`,
+      });
+    } else if (inB && !inT) {
+      entries.push({
+        key: `pdf:suppressedSource:${sid}`,
+        unitType: 'pdf',
+        targetType: 'property',
+        changeType: 'removed',
+        color: 'red',
+        location: { path: `editState.suppressedSourceIds.${sid}` },
+        beforeValue: true,
+        afterValue: false,
+        description: `Restored PDF native source "${sid}"`,
+      });
+    }
+  }
+
+  // Metadata sub-keys diff (bookmarks, batesConfig, watermarkConfig, headerFooterConfig)
+  for (const metaKey of PDF_COMPARE_METADATA_KEYS) {
+    const bMeta = normalizePdfMetaComparable(baseSnapshot?.metadata?.[metaKey]);
+    const tMeta = normalizePdfMetaComparable(targetSnapshot?.metadata?.[metaKey]);
+    if (canonicalJson(bMeta) !== canonicalJson(tMeta)) {
+      const changeType: UnitDiffChangeType = !bMeta
+        ? 'added'
+        : !tMeta
+          ? 'removed'
+          : 'modified';
+      entries.push({
+        key: `pdf:metadata:${metaKey}`,
+        unitType: 'pdf',
+        targetType: 'property',
+        changeType,
+        color: changeColor(changeType),
+        location: { path: `metadata.${metaKey}` },
+        beforeValue: baseSnapshot?.metadata?.[metaKey] ?? null,
+        afterValue: targetSnapshot?.metadata?.[metaKey] ?? null,
+        description: `PDF metadata "${metaKey}" ${changeType}`,
+      });
+    }
+  }
+
   return entries;
+}
+
+function summarizeDiffEntries(entries: IUnitDiffEntry[]): IUnitCompareSummary {
+  let added = 0;
+  let removed = 0;
+  let modified = 0;
+  for (const entry of entries) {
+    if (entry.changeType === 'added') added++;
+    else if (entry.changeType === 'removed') removed++;
+    else modified++;
+  }
+  return {
+    added,
+    removed,
+    modified,
+    total: entries.length,
+  };
+}
+
+function matchesComparisonScope(entry: IUnitDiffEntry, scope: string | undefined): boolean {
+  if (!scope) return true;
+  const trimmed = scope.trim();
+  if (!trimmed) return true;
+  const loc = entry.location;
+  if (loc.sheetId === trimmed || loc.sheetName === trimmed) return true;
+  if (loc.pageId === trimmed || loc.controlId === trimmed || loc.elementId === trimmed) return true;
+  if (entry.targetType === trimmed || entry.key === trimmed || entry.key.includes(trimmed)) {
+    return true;
+  }
+  if (loc.path && (loc.path === trimmed || loc.path.startsWith(trimmed))) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -674,24 +1008,78 @@ export function compareUnitSnapshots(
     throw new Error(`Unsupported unitType for compareUnitSnapshots: ${String(unitType)}`);
   }
 
-  let added = 0;
-  let removed = 0;
-  let modified = 0;
-  for (const entry of entries) {
-    if (entry.changeType === 'added') added++;
-    else if (entry.changeType === 'removed') removed++;
-    else modified++;
-  }
+  return {
+    unitType,
+    summary: summarizeDiffEntries(entries),
+    entries,
+  };
+}
+
+/**
+ * Creates a bounded, paginated, and scope-filterable comparison session for large
+ * `excel`, `word`, and `pdf` units so callers and agents can inspect diffs incrementally.
+ */
+export function prepareUnitComparison(
+  unitType: DesignerType,
+  baseSnapshot: unknown,
+  targetSnapshot: unknown
+): IPreparedUnitComparisonSession {
+  const fullComparison = compareUnitSnapshots(unitType, baseSnapshot, targetSnapshot);
+  const allEntries = fullComparison.entries;
 
   return {
     unitType,
-    summary: {
-      added,
-      removed,
-      modified,
-      total: entries.length,
+
+    getSummary(scope?: string): IUnitCompareSummary {
+      if (!scope) {
+        return { ...fullComparison.summary };
+      }
+      const scoped = allEntries.filter((e) => matchesComparisonScope(e, scope));
+      return summarizeDiffEntries(scoped);
     },
-    entries,
+
+    query(options: IUnitComparisonQueryOptions = {}): IUnitComparisonQueryResult {
+      const changeSet =
+        options.changeTypes && options.changeTypes.length > 0
+          ? new Set<UnitDiffChangeType>(options.changeTypes)
+          : null;
+
+      const filtered = allEntries.filter((entry) => {
+        if (!matchesComparisonScope(entry, options.scope)) return false;
+        if (changeSet && !changeSet.has(entry.changeType)) return false;
+        return true;
+      });
+
+      const totalCount = filtered.length;
+      const cursor = Math.max(0, Math.floor(options.cursor ?? 0));
+      const limit = Math.max(1, Math.floor(options.limit ?? 100));
+      const slice = filtered.slice(cursor, cursor + limit);
+      const nextIndex = cursor + slice.length;
+      const hasMore = nextIndex < totalCount;
+      const detail = options.detail ?? 'full';
+
+      const items: IUnitDiffEntry[] = slice.map((entry) => {
+        if (detail === 'summary') {
+          return {
+            key: entry.key,
+            unitType: entry.unitType,
+            targetType: entry.targetType,
+            changeType: entry.changeType,
+            color: entry.color,
+            location: deepCloneSnapshot(entry.location),
+            description: entry.description,
+          };
+        }
+        return deepCloneSnapshot(entry);
+      });
+
+      return {
+        items,
+        nextCursor: hasMore ? nextIndex : null,
+        totalCount,
+        hasMore,
+      };
+    },
   };
 }
 
@@ -912,6 +1300,13 @@ function buildCompactPatch(
         ? [...nEdit.suppressedSourceIds]
         : null;
     }
+    if (
+      canonicalJson(pEdit?.nativeTextSpansByPage) !== canonicalJson(nEdit.nativeTextSpansByPage)
+    ) {
+      patch.nativeTextSpansByPage = nEdit.nativeTextSpansByPage
+        ? deepCloneSnapshot(nEdit.nativeTextSpansByPage)
+        : null;
+    }
   }
 
   return patch;
@@ -1029,7 +1424,11 @@ function applyCompactPatch(baseSnapshot: unknown, patch: ICompactChangesetPatch)
       }
     }
   }
-  if (patch.elementsByPageDelta || patch.suppressedSourceIds !== undefined) {
+  if (
+    patch.elementsByPageDelta ||
+    patch.suppressedSourceIds !== undefined ||
+    patch.nativeTextSpansByPage !== undefined
+  ) {
     pdf.editState = pdf.editState ?? { elementsByPage: {}, elementOrderByPage: {} };
     if (patch.elementsByPageDelta) {
       for (const [pid, delta] of Object.entries(patch.elementsByPageDelta)) {
@@ -1059,6 +1458,10 @@ function applyCompactPatch(baseSnapshot: unknown, patch: ICompactChangesetPatch)
     if (patch.suppressedSourceIds !== undefined) {
       if (patch.suppressedSourceIds === null) delete pdf.editState.suppressedSourceIds;
       else pdf.editState.suppressedSourceIds = [...patch.suppressedSourceIds];
+    }
+    if (patch.nativeTextSpansByPage !== undefined) {
+      if (patch.nativeTextSpansByPage === null) delete pdf.editState.nativeTextSpansByPage;
+      else pdf.editState.nativeTextSpansByPage = deepCloneSnapshot(patch.nativeTextSpansByPage);
     }
   }
   return pdf;

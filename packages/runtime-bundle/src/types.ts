@@ -5,7 +5,7 @@ import type { IPdfIoAdapter, IPdfUnitData, PdfIoTarget } from '@yudao/univer-pdf
 import type { ISheetIoAdapter, ISheetTemplateMetadata, SheetIoTarget } from '@yudao/univer-sheets';
 
 export type DesignerType = 'excel' | 'word' | 'pdf';
-export type DesignerMode = 'workbench' | 'canvas' | 'view' | 'form';
+export type DesignerMode = 'workbench' | 'canvas' | 'view' | 'form' | 'fill';
 export type PlaceholderSyntax = 'hash' | 'dollar';
 export type UniverThemePreset = 'default' | 'green';
 export type UniverSupportedLocale = 'zh-CN' | 'en-US';
@@ -13,8 +13,15 @@ export type UniverSupportedLocale = 'zh-CN' | 'en-US';
 export interface IHostDatasetField {
   key: string;
   label: string;
+  type?: 'text' | 'number' | 'image' | 'qrcode' | 'barcode' | 'table';
   isListField?: boolean;
   sampleValue?: string | number;
+  columns?: Array<{
+    field: string;
+    header: string;
+    align?: 'left' | 'center' | 'right';
+    widthRatio?: number;
+  }>;
 }
 
 export interface IHostDatasetDefinition {
@@ -22,6 +29,8 @@ export interface IHostDatasetDefinition {
   name: string;
   isList?: boolean;
   fields: IHostDatasetField[];
+  sampleRows?: Array<Record<string, unknown>>;
+  sampleRecord?: Record<string, unknown>;
 }
 
 export interface IHostDictOption {
@@ -40,6 +49,7 @@ export interface IUniverHostAdapter<TSnapshot = unknown> {
   dicts?: IHostDictDefinition[];
   placeholderSyntax?: PlaceholderSyntax;
   defaultIoTarget?: 'auto' | 'browser' | 'server';
+  readOnly?: boolean;
   theme?: UniverThemePreset;
   darkMode?: boolean;
   locale?: UniverSupportedLocale;
@@ -86,6 +96,7 @@ export interface IDesignerHandle<TSnapshot = unknown> {
   getSnapshot(): TSnapshot;
   loadSnapshot(snapshot: TSnapshot): Promise<void>;
   setMode(mode: DesignerMode): Promise<void>;
+  setDatasets?(datasets: IHostDatasetDefinition[]): void;
   exportFile(options?: {
     format?: string;
     target?: SheetIoTarget | DocIoTarget | PdfIoTarget;
