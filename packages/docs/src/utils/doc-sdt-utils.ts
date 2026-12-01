@@ -28,11 +28,14 @@ import {
   type DocTrackRevisionStatus,
   type DocTrackRevisionType,
   type DocWorkMode,
+  type IDocBookmark,
+  type IDocCalloutBlock,
   type IDocCatalogItem,
   type IDocDocumentStats,
   type IDocFieldDiffItem,
   type IDocFormValidationIssue,
   type IDocFormValidationResult,
+  type IDocQuoteBlock,
   type IDocResolvedSdtControl,
   type IDocRiskAlertItem,
   type IDocSdtControlSpec,
@@ -46,6 +49,12 @@ import {
   YUDAO_DOCS_TEMPLATE_RESOURCE,
 } from '../types/doc-sdt';
 import { buildQrOrBarcodeDataUri } from './doc-medical-and-blocks';
+import {
+  expandRepeatingSectionTemplate,
+  recalculateInlineFormulasInPlace,
+  resolveTableHeaderRowCount,
+  spliceMultiParagraphBodySpan,
+} from './doc-v204-enhancements';
 
 export const YUDAO_SDT_STORE_ID = 'yudao-dataset-store';
 
@@ -102,7 +111,17 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
     Boolean(metadata.activeRole) ||
     Boolean(metadata.medicalFormulas && Object.keys(metadata.medicalFormulas).length > 0) ||
     Boolean(metadata.codeBlocks?.length) ||
-    Boolean(metadata.barcodeBlocks && Object.keys(metadata.barcodeBlocks).length > 0);
+    Boolean(metadata.barcodeBlocks && Object.keys(metadata.barcodeBlocks).length > 0) ||
+    Boolean(metadata.callouts?.length) ||
+    Boolean(metadata.quotes?.length) ||
+    Boolean(metadata.latexFormulas && Object.keys(metadata.latexFormulas).length > 0) ||
+    Boolean(metadata.inlineFormulas && Object.keys(metadata.inlineFormulas).length > 0) ||
+    Boolean(metadata.docCharts && Object.keys(metadata.docCharts).length > 0) ||
+    Boolean(metadata.docShapes && Object.keys(metadata.docShapes).length > 0) ||
+    Boolean(metadata.tableRepeatHeaders && Object.keys(metadata.tableRepeatHeaders).length > 0) ||
+    Boolean(metadata.repeatingSections && Object.keys(metadata.repeatingSections).length > 0) ||
+    Boolean(metadata.bookmarks?.length) ||
+    Boolean(metadata.tocConfig);
 
   if (hasContent) {
     resources.push({
@@ -401,7 +420,7 @@ export function buildSdtPropertiesFromSpec(
   const bindingPath = spec.bindingPath?.trim() || undefined;
 
   const props: ISdtRangeProperties & Record<string, unknown> = {
-    kind: (['radio', 'multiSelect', 'number', 'dateRange'].includes(kind) ? 'text' : kind) as ISdtRangeProperties['kind'],
+    kind: (['radio', 'multiSelect', 'number', 'dateRange', 'repeatingSection'].includes(kind) ? 'text' : kind) as ISdtRangeProperties['kind'],
     yudaoKind: kind,
     placement: 'inline',
     alias,
@@ -425,6 +444,7 @@ export function buildSdtPropertiesFromSpec(
     ...(spec.validatorPattern ? { validatorPattern: spec.validatorPattern } : {}),
     ...(spec.validatorMessage ? { validatorMessage: spec.validatorMessage } : {}),
     ...(spec.editableRoles?.length ? { editableRoles: [...spec.editableRoles] } : {}),
+    ...(spec.templateText !== undefined ? { templateText: spec.templateText } : {}),
   };
 
   if (bindingPath) {
@@ -555,6 +575,7 @@ export function parseSdtRangeToResolved(
     validatorPattern,
     validatorMessage,
     editableRoles,
+    templateText: typeof props.templateText === 'string' ? props.templateText : undefined,
     startIndex: range.startIndex,
     endIndex: range.endIndex,
     displayText,
@@ -1062,7 +1083,8 @@ export function listDocTables(snapshot: Partial<IDocumentData> | null | undefine
     const colCount =
       tblDef?.tableColumns?.length ||
       Math.max(0, ...parsedRows.map((r) => r.cells.length));
-    const repeatHeaderRow = Boolean(tblDef?.tableRows?.[0]?.repeatHeaderRow === BooleanNumber.TRUE);
+    const headerRowCount = resolveTableHeaderRowCount(snapshot, tbl.tableId);
+    const repeatHeaderRow = headerRowCount > 0;
 
     return {
       tableId: tbl.tableId,
@@ -1071,6 +1093,7 @@ export function listDocTables(snapshot: Partial<IDocumentData> | null | undefine
       rowCount: parsedRows.length,
       colCount,
       repeatHeaderRow,
+      headerRowCount,
       rows: parsedRows.map((r) => ({
         rowIndex: r.rowIndex,
         cellTexts: r.cells.map((c) => c.rawText.replace(/[\r\n\u0000-\u001F]/g, '')),
@@ -1375,21 +1398,36 @@ export function evaluateVisibleIfCondition(expr: string, data: Record<string, un
     return trimmed.split('&&').every((part) => evaluateVisibleIfCondition(part, data));
   }
 
-  const cmpMatch = trimmed.match(/^([a-zA-Z0-9_\u4e00-\u9fa5.[\]-]+)\s*(===|!==|==|!=|>=|<=|>|<)\s*(.+)$/);
+  const cmpMatch = trimmed.match(/^(.+?)\s*(===|!==|==|!=|>=|<=|>|<)\s*(.+)$/);
   if (cmpMatch) {
-    const [, rawKey, op, rawRight] = cmpMatch;
+    const [, rawLeft, op, rawRight] = cmpMatch;
+    const rawKey = rawLeft.trim();
     const leftVal = resolvePathValue(data, rawKey);
     const displayMap = (data.__displayMap ?? {}) as Record<string, string>;
     const altDisplay = displayMap[rawKey];
     const rightClean = rawRight.trim().replace(/^['"]|['"]$/g, '');
     if (op === '==' || op === '===' || op === '!=' || op === '!==') {
-      const leftStr = leftVal == null ? '' : String(leftVal).trim();
+      const leftStr =
+        leftVal !== undefined
+          ? leftVal == null
+            ? ''
+            : String(leftVal).trim()
+          : String(evalNumericDocExpression(rawKey, data) ?? '').trim();
       const matched =
         leftStr === rightClean || (typeof altDisplay === 'string' && altDisplay.trim() === rightClean);
       return op === '==' || op === '===' ? matched : !matched;
     }
-    const leftNum = Number(String(leftVal ?? '').replace(/[¥￥$,，\s]/g, ''));
-    const rightNum = Number(rightClean.replace(/[¥￥$,，\s]/g, ''));
+    const leftNum =
+      leftVal !== undefined
+        ? Number(String(leftVal ?? '').replace(/[¥￥$,，\s]/g, ''))
+        : (evalNumericDocExpression(rawKey, data) ?? Number.NaN);
+    const rightResolved = resolvePathValue(data, rightClean);
+    const rightNum =
+      rightResolved !== undefined
+        ? Number(String(rightResolved ?? '').replace(/[¥￥$,，\s]/g, ''))
+        : Number.isFinite(Number(rightClean.replace(/[¥￥$,，\s]/g, '')))
+          ? Number(rightClean.replace(/[¥￥$,，\s]/g, ''))
+          : (evalNumericDocExpression(rightClean, data) ?? Number.NaN);
     if (Number.isNaN(leftNum) || Number.isNaN(rightNum)) return true;
     if (op === '>=') return leftNum >= rightNum;
     if (op === '<=') return leftNum <= rightNum;
@@ -1446,6 +1484,44 @@ export function fillDatasetIntoDocSnapshot(
     const key = ctrl.bindingPath || ctrl.tag;
     const resolved = resolvePathValue(data, key) ?? data[ctrl.tag];
     if (resolved === undefined) continue;
+
+    if (ctrl.kind === 'repeatingSection' && Array.isArray(resolved)) {
+      const metaSnap = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+      const repSpec = metaSnap.repeatingSections?.[ctrl.id];
+      const tplText = ctrl.templateText || repSpec?.templateText || ctrl.displayText;
+      const expanded = expandRepeatingSectionTemplate(
+        tplText,
+        key,
+        resolved,
+        data,
+        repSpec?.emptyText ?? ''
+      );
+      const nextProps = buildSdtPropertiesFromSpec(
+        { ...ctrl, templateText: tplText },
+        expanded.length === 0,
+        expanded
+      );
+      const style = computeSdtVisualStyle(
+        ctrl.kind,
+        ctrl.lock,
+        false,
+        true,
+        undefined,
+        ctrl.visualChrome
+      );
+      workingBody = spliceMultiParagraphBodySpan(
+        workingBody,
+        currentRange.startIndex,
+        currentRange.endIndex,
+        expanded,
+        {
+          targetRangeId: ctrl.id,
+          updatedRangeProperties: nextProps,
+          textStyle: style,
+        }
+      );
+      continue;
+    }
 
     const rawVal =
       typeof resolved === 'boolean'
@@ -1608,8 +1684,9 @@ export function fillDatasetIntoDocSnapshot(
     }
   }
 
-  // 5. Evaluate reactive SDT `computedExpr` controls & Word in-table formulas (`=SUM(ABOVE)`, `=C2*D2`, `=CNMONEY(...)`)
+  // 5. Evaluate reactive SDT `computedExpr` controls, inline data formulas (`IDocInlineFormula`), & Word in-table formulas (`=SUM(ABOVE)`, `=C2*D2`, `=CNMONEY(...)`)
   evaluateComputedSdtControlsInPlace(nextSnapshot, data);
+  recalculateInlineFormulasInPlace(nextSnapshot, data);
   evaluateDocTableFormulasInPlace(nextSnapshot);
 
   // 6. Refresh dataset-bound QR / Code128 barcode inline drawings
@@ -1652,12 +1729,25 @@ export type DocBuilderSegment =
     }
   | {
       pageBreak: true;
+    }
+  | {
+      bookmarkStart: {
+        wId: string;
+        name: string;
+      };
+    }
+  | {
+      bookmarkEnd: {
+        wId: string;
+      };
     };
 
 export interface IDocBuilderParagraphInput {
   kind?: 'paragraph';
   segments: DocBuilderSegment[];
   paragraphStyle?: Record<string, unknown>;
+  callout?: IDocCalloutBlock;
+  quote?: IDocQuoteBlock;
 }
 
 export interface IDocBuilderTableCellInput {
@@ -1673,6 +1763,7 @@ export interface IDocBuilderTableInput {
   tableId?: string;
   columnWidthsPt?: number[];
   repeatHeaderRow?: boolean;
+  headerRowCount?: number;
   rows: Array<Array<string | IDocBuilderTableCellInput>>;
   rowLoop?: Omit<IDocTableRowLoopConfig, 'tableId'>;
 }
@@ -1707,16 +1798,55 @@ export function buildStructuredDocData(params: {
   const tables: NonNullable<IDocumentBody['tables']> = [];
   const tableSource: Record<string, ITable> = {};
   const rowLoopMeta: Record<string, IDocTableRowLoopConfig> = {};
+  const repeatHeaderMeta: Record<string, number> = {};
   const builtRevisions: IDocTrackRevision[] = [];
+  const openBookmarks = new Map<string, { name: string; startOffset: number }>();
+  const builtBookmarks: IDocBookmark[] = [];
+  const builtCallouts: IDocCalloutBlock[] = [];
+  const builtQuotes: IDocQuoteBlock[] = [];
 
   const blocks: DocBuilderBlockInput[] = params.blocks ?? params.paragraphs ?? [{ segments: [''] }];
 
   const appendParagraphSegments = (para: IDocBuilderParagraphInput) => {
+    const paraStartOffset = dataStream.length;
     for (const seg of para.segments) {
       if (typeof seg === 'string') {
         dataStream += seg;
       } else if ('pageBreak' in seg && seg.pageBreak) {
         dataStream += DataStreamTreeTokenType.PAGE_BREAK;
+      } else if ('bookmarkStart' in seg) {
+        openBookmarks.set(seg.bookmarkStart.wId, {
+          name: seg.bookmarkStart.name,
+          startOffset: dataStream.length,
+        });
+      } else if ('bookmarkEnd' in seg) {
+        const opened = openBookmarks.get(seg.bookmarkEnd.wId);
+        if (opened) {
+          openBookmarks.delete(seg.bookmarkEnd.wId);
+          if (opened.name && opened.name !== '_GoBack') {
+            const endOffset = dataStream.length;
+            const bmId = `bm_${generateRandomId(6)}`;
+            const collapsed = endOffset === opened.startOffset;
+            customRanges.push({
+              rangeId: bmId,
+              rangeType: CustomRangeType.BOOKMARK,
+              startIndex: opened.startOffset,
+              endIndex: collapsed ? opened.startOffset : endOffset - 1,
+              properties: {
+                yudaoBlockKind: 'bookmark',
+                bookmarkId: bmId,
+                bookmarkName: opened.name,
+                collapsed,
+              },
+            });
+            builtBookmarks.push({
+              id: bmId,
+              name: opened.name,
+              startOffset: opened.startOffset,
+              endOffset,
+            });
+          }
+        }
       } else if ('noteRef' in seg) {
         const marker = seg.noteRef.label || '[*]';
         const st = dataStream.length;
@@ -1811,6 +1941,41 @@ export function buildStructuredDocData(params: {
     }
 
     const pIdx = dataStream.length;
+    if (para.callout && pIdx > paraStartOffset) {
+      const cBlock: IDocCalloutBlock = {
+        ...para.callout,
+        startIndex: paraStartOffset,
+        endIndex: pIdx - 1,
+      };
+      customRanges.push({
+        rangeId: cBlock.id,
+        rangeType: CustomRangeType.CUSTOM,
+        startIndex: paraStartOffset,
+        endIndex: pIdx - 1,
+        properties: {
+          yudaoBlockKind: 'callout',
+          callout: Tools.deepClone(cBlock),
+        },
+      });
+      builtCallouts.push(cBlock);
+    } else if (para.quote && pIdx > paraStartOffset) {
+      const qBlock: IDocQuoteBlock = {
+        ...para.quote,
+        startIndex: paraStartOffset,
+        endIndex: pIdx - 1,
+      };
+      customRanges.push({
+        rangeId: qBlock.id,
+        rangeType: CustomRangeType.CUSTOM,
+        startIndex: paraStartOffset,
+        endIndex: pIdx - 1,
+        properties: {
+          yudaoBlockKind: 'quote',
+          quote: Tools.deepClone(qBlock),
+        },
+      });
+      builtQuotes.push(qBlock);
+    }
     dataStream += DataStreamTreeTokenType.PARAGRAPH;
     paragraphs.push({
       startIndex: pIdx,
@@ -1875,6 +2040,15 @@ export function buildStructuredDocData(params: {
             borderRight: border,
           });
         }
+        const effectiveHdrCount =
+          typeof block.headerRowCount === 'number'
+            ? Math.max(0, block.headerRowCount)
+            : block.repeatHeaderRow === false
+              ? 0
+              : 1;
+        if (typeof block.headerRowCount === 'number' && block.headerRowCount > 0) {
+          repeatHeaderMeta[tableId] = block.headerRowCount;
+        }
         dataStream += DataStreamTreeTokenType.TABLE_ROW_END;
         tableRows.push({
           tableCells: cellDefs,
@@ -1883,10 +2057,7 @@ export function buildStructuredDocData(params: {
             hRule: TableRowHeightRule.AT_LEAST,
           },
           isFirstRow: rIdx === 0 ? BooleanNumber.TRUE : BooleanNumber.FALSE,
-          repeatHeaderRow:
-            rIdx === 0 && block.repeatHeaderRow !== false
-              ? BooleanNumber.TRUE
-              : BooleanNumber.FALSE,
+          repeatHeaderRow: rIdx < effectiveHdrCount ? BooleanNumber.TRUE : BooleanNumber.FALSE,
         });
       });
 
@@ -1975,9 +2146,20 @@ export function buildStructuredDocData(params: {
     },
   };
 
-  if (Object.keys(rowLoopMeta).length > 0 || builtRevisions.length > 0) {
+  if (
+    Object.keys(rowLoopMeta).length > 0 ||
+    Object.keys(repeatHeaderMeta).length > 0 ||
+    builtRevisions.length > 0 ||
+    builtBookmarks.length > 0 ||
+    builtCallouts.length > 0 ||
+    builtQuotes.length > 0
+  ) {
     writeDocTemplateMetadataToSnapshot(docData, {
       ...(Object.keys(rowLoopMeta).length > 0 ? { tableRowLoops: rowLoopMeta } : {}),
+      ...(Object.keys(repeatHeaderMeta).length > 0 ? { tableRepeatHeaders: repeatHeaderMeta } : {}),
+      ...(builtBookmarks.length > 0 ? { bookmarks: builtBookmarks } : {}),
+      ...(builtCallouts.length > 0 ? { callouts: builtCallouts } : {}),
+      ...(builtQuotes.length > 0 ? { quotes: builtQuotes } : {}),
       ...(builtRevisions.length > 0
         ? {
             trackChangesEnabled: true,
@@ -2057,6 +2239,8 @@ export function extractDocCatalog(snapshot: Partial<IDocumentData> | null | unde
 
   return catalog;
 }
+
+export { extractDocCatalog as getDocumentOutline };
 
 /**
  * Converts numeric RMB amount into standard Chinese financial uppercase (`壹拾贰万伍仟捌佰元整`).
@@ -2475,9 +2659,13 @@ export function recordDocTrackRevisionOnSnapshot(
       return { snapshot: nextSnapshot, metadata: prevMeta, revision: null };
     }
     const insertAt = Math.min(Math.max(0, params.index ?? maxBodyOffset), maxBodyOffset);
-    body = spliceDocumentBodySpan(body, insertAt, insertAt - 1, insText, {
-      textStyle: DOC_TRACK_INSERT_STYLE,
-    });
+    body = insText.includes('\r')
+      ? spliceMultiParagraphBodySpan(body, insertAt, insertAt - 1, insText, {
+          textStyle: DOC_TRACK_INSERT_STYLE,
+        })
+      : spliceDocumentBodySpan(body, insertAt, insertAt - 1, insText, {
+          textStyle: DOC_TRACK_INSERT_STYLE,
+        });
     revisions = shiftTrackRevisions(revisions, insertAt, 0, insText.length, revisionId);
     const rev: IDocTrackRevision = {
       id: revisionId,
@@ -2748,6 +2936,24 @@ function evalNumericDocExpression(raw: string, values: Record<string, unknown>):
 
         const fnUpper = ident.toUpperCase();
         const rawArgs = splitTopLevelCommaArgs(innerStr).filter(Boolean);
+        if (fnUpper === 'IF') {
+          if (rawArgs.length < 2) return null;
+          const condOk = evaluateVisibleIfCondition(rawArgs[0], values);
+          const chosenArg = condOk ? rawArgs[1] : (rawArgs[2] ?? '0');
+          const chosenVal = evalNumericDocExpression(chosenArg, values);
+          if (chosenVal === null) return null;
+          built += chosenVal < 0 ? `(${chosenVal})` : String(chosenVal);
+          continue;
+        }
+
+        if (fnUpper === 'ABS') {
+          if (rawArgs.length === 0) return null;
+          const xVal = evalNumericDocExpression(rawArgs[0], values);
+          if (xVal === null) return null;
+          built += String(Math.abs(xVal));
+          continue;
+        }
+
         if (fnUpper === 'ROUND') {
           if (rawArgs.length === 0) return null;
           const xVal = evalNumericDocExpression(rawArgs[0], values);
@@ -2827,6 +3033,20 @@ export function evaluateSafeDocExpression(
     return numberToChineseUpperMoney(numVal);
   }
 
+  const ifMatch = expr.match(/^IF\s*\(([\s\S]+)\)$/i);
+  if (ifMatch) {
+    const args = splitTopLevelCommaArgs(ifMatch[1]);
+    if (args.length >= 2) {
+      const condOk = evaluateVisibleIfCondition(args[0], values);
+      const branch = (condOk ? args[1] : (args[2] ?? '0')).trim();
+      if ((branch.startsWith("'") && branch.endsWith("'")) || (branch.startsWith('"') && branch.endsWith('"'))) {
+        return branch.slice(1, -1);
+      }
+      const subEval = evaluateSafeDocExpression(branch, values);
+      return subEval ?? branch;
+    }
+  }
+
   const val = evalNumericDocExpression(expr, values);
   if (val === null || !Number.isFinite(val)) return null;
   const rounded4 = Math.round((val + Number.EPSILON) * 10000) / 10000;
@@ -2862,6 +3082,10 @@ function buildLiveDocFormContext(
     if (ctrl.tag) {
       ctx[ctrl.tag] = ctrl.value;
       displayMap[ctrl.tag] = ctrl.displayText;
+    }
+    if (ctrl.alias && ctx[ctrl.alias] === undefined) {
+      ctx[ctrl.alias] = ctrl.value;
+      displayMap[ctrl.alias] = ctrl.displayText;
     }
     if (ctrl.bindingPath) {
       assignDotted(ctx, ctrl.bindingPath, ctrl.value);
