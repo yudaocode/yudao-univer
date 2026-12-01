@@ -60,6 +60,15 @@ export interface IPdfResourceBinding {
   dataUri: string;
 }
 
+export type PdfPageRotation = 0 | 90 | 180 | 270;
+
+export interface IPdfCropBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export interface IPdfPage {
   id: string;
   title?: string;
@@ -68,6 +77,10 @@ export interface IPdfPage {
   /** 1-based page index in sourceDocumentRef if backed by an imported PDF */
   sourcePageNumber?: number;
   backgroundColor?: string;
+  /** Clockwise page rotation in degrees (`0 | 90 | 180 | 270`) */
+  rotation?: PdfPageRotation;
+  /** Optional page crop box in top-left PostScript points */
+  cropBox?: IPdfCropBox;
 }
 
 export interface IPdfDocument {
@@ -95,6 +108,8 @@ export enum PdfElementType {
   CHECKBOX = 'checkbox',
   RADIO_GROUP = 'radioGroup',
   SELECT = 'select',
+  ANNOTATION = 'annotation',
+  REDACTION = 'redaction',
 }
 
 export type PdfInteractionMode = 'select' | 'pan' | 'ink' | 'form';
@@ -176,6 +191,10 @@ export interface IPdfPageElementBase {
   /** Optional interactive form field key (`pdfme` Form parity) */
   fieldKey?: string;
   required?: boolean;
+  /** Optional external URI action (`/Annot /Subtype /Link`) */
+  linkUrl?: string;
+  /** Optional 0-based internal target page destination (`/Annot /Subtype /Link`) */
+  linkPageIndex?: number;
   metadata?: Record<string, unknown>;
 }
 
@@ -386,6 +405,34 @@ export interface IPdfInkElement extends IPdfPageElementBase {
   strokeWidth: number;
 }
 
+export type PdfAnnotationType = 'highlight' | 'underline' | 'strikeout' | 'squiggly' | 'stickyNote';
+
+export type PdfAnnotationStatus = 'open' | 'accepted' | 'rejected' | 'resolved';
+
+export interface IPdfAnnotationReply {
+  id: string;
+  author: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface IPdfAnnotationElement extends IPdfPageElementBase {
+  type: PdfElementType.ANNOTATION;
+  annotationType: PdfAnnotationType;
+  color?: string;
+  opacity?: number;
+  author?: string;
+  comment?: string;
+  status?: PdfAnnotationStatus;
+  replies?: IPdfAnnotationReply[];
+}
+
+export interface IPdfRedactionElement extends IPdfPageElementBase {
+  type: PdfElementType.REDACTION;
+  fillColor?: string;
+  overlayLabel?: string;
+}
+
 export type IPdfPageElement =
   | IPdfTextElement
   | IPdfListElement
@@ -402,7 +449,45 @@ export type IPdfPageElement =
   | IPdfInkElement
   | IPdfCheckboxElement
   | IPdfRadioGroupElement
-  | IPdfSelectElement;
+  | IPdfSelectElement
+  | IPdfAnnotationElement
+  | IPdfRedactionElement;
+
+export type IPdfElement = IPdfPageElement;
+
+export interface IPdfNativeTextSpan {
+  id: string;
+  pageId: string;
+  pageIndex: number;
+  text: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  fontSize: number;
+  suppressed?: boolean;
+}
+
+export interface IPdfBookmarkItem {
+  id: string;
+  title: string;
+  /** 0-based target page index */
+  pageIndex: number;
+  /** Optional vertical offset in pt from top of target page */
+  topOffsetPt?: number;
+  children?: IPdfBookmarkItem[];
+}
+
+export type PdfBatesPosition = 'topRight' | 'topLeft' | 'bottomRight' | 'bottomLeft';
+
+export interface IPdfBatesConfig {
+  enabled?: boolean;
+  prefix?: string;
+  suffix?: string;
+  startNumber?: number;
+  digits?: number;
+  position?: PdfBatesPosition;
+}
 
 export interface IPdfDurableEditState {
   /** Page ID -> Element ID -> Element definition */
@@ -411,6 +496,8 @@ export interface IPdfDurableEditState {
   elementOrderByPage: Record<string, string[]>;
   /** Optional source object suppression list when editing imported PDFs */
   suppressedSourceIds?: string[];
+  /** Extracted native text spans from imported base PDF pages */
+  nativeTextSpansByPage?: Record<string, IPdfNativeTextSpan[]>;
 }
 
 export interface IPdfDatasetField {
@@ -437,8 +524,16 @@ export interface IPdfUnitMetadata {
   excludeBasePdfOnExport?: boolean;
   /** Starting page number offset for `{{page}} / {{totalPages}}` tokens */
   startPageNumber?: number;
+  /** Extracted native text spans from imported base PDF pages */
+  nativeTextSpansByPage?: Record<string, IPdfNativeTextSpan[]>;
+  /** Navigable PDF outline bookmark tree (`/Outlines`) */
+  bookmarks?: IPdfBookmarkItem[];
+  /** Automatic legal & archive Bates numbering configuration */
+  batesConfig?: IPdfBatesConfig;
   [key: string]: unknown;
 }
+
+export type IPdfDocumentMetadata = IPdfUnitMetadata;
 
 /**
  * Core Univer PDF Unit Snapshot Contract (`IPdfUnitData`).
