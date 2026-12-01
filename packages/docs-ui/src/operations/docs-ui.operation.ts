@@ -23,6 +23,7 @@ import {
   type DocModalTabMode,
   IDocsUIFeatureService,
   type IResolvedDocsUIFeatures,
+  isDocSdtKindAllowed,
   type IUniverDocsUIFeatures,
 } from '../services/docs-ui-feature.service';
 
@@ -59,6 +60,9 @@ export const OpenDocModalOperation: IOperation<{ tab?: DocModalTabMode }> = {
   type: CommandType.OPERATION,
   handler: (accessor: IAccessor, params) => {
     const featureService = accessor.get(IDocsUIFeatureService);
+    if (featureService.getFeatures().builtinPreviewModal === false) {
+      return false;
+    }
     featureService.openModal(params?.tab ?? 'preview');
     return true;
   },
@@ -75,7 +79,7 @@ export const ImportDocFileOperation: IOperation<{ target?: DocIoTarget }> = {
 
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.docx,.json,.txt,.html';
+    input.accept = '.docx,.doc,.rtf,.odt,.xml,.md,.html,.txt,.json';
     input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) return;
@@ -102,7 +106,66 @@ export const QuickInsertDocSdtOperation: IOperation<{ kind: DocSdtControlKind }>
   handler: (accessor: IAccessor, params) => {
     const commandService = accessor.get(ICommandService);
     const kind = params?.kind ?? 'text';
+    try {
+      if (accessor.has(IDocsUIFeatureService)) {
+        const featureService = accessor.get(IDocsUIFeatureService);
+        if (!isDocSdtKindAllowed(featureService.getFeatures(), kind)) {
+          return false;
+        }
+      }
+    } catch {
+      // Optional feature service in standalone operation tests
+    }
     const suffix = generateRandomId(3);
+
+    if (kind === 'picture') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'picture',
+          alias: '图片占位域',
+          tag: `pic_${suffix}`,
+          lock: 'sdtLocked',
+          widthPt: 96,
+          heightPt: 64,
+        },
+      });
+    }
+
+    if (kind === 'signature') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'signature',
+          alias: '手写签名处',
+          tag: `sig_${suffix}`,
+          lock: 'sdtLocked',
+          widthPt: 110,
+          heightPt: 42,
+        },
+      });
+    }
+
+    if (kind === 'group') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'group',
+          alias: '组合锁定组',
+          tag: `grp_${suffix}`,
+          lock: 'sdtLocked',
+        },
+        initialValue: '固定条款内容（内部可嵌入可填写子控件）',
+      });
+    }
+
+    if (kind === 'richText') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'richText',
+          alias: '富文本域',
+          tag: `rich_${suffix}`,
+          lock: 'sdtLocked',
+        },
+      });
+    }
 
     if (kind === 'date') {
       return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
@@ -244,8 +307,13 @@ export const FillDocSampleDatasetOperation: IOperation = {
     if (!docModel) return false;
 
     const meta = sdtService.getTemplateMetadata(docModel.getUnitId());
+    if (featureService.getFeatures().sampleFill === false) {
+      return false;
+    }
     if (!meta.sampleData) {
-      featureService.openModal('preview');
+      if (featureService.getFeatures().builtinPreviewModal !== false) {
+        featureService.openModal('preview');
+      }
       return true;
     }
 

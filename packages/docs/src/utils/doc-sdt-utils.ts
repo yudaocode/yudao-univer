@@ -43,6 +43,7 @@ import {
   type IDocRiskAlertItem,
   type IDocSdtControlSpec,
   type IDocSdtHighlightRule,
+  type IDocSdtOptionItem,
   type IDocSnapshotDiffResult,
   type IDocTableRowLoopConfig,
   type IDocTableSummary,
@@ -51,8 +52,8 @@ import {
   type IDocVisibilityClause,
   YUDAO_DOCS_TEMPLATE_RESOURCE,
 } from '../types/doc-sdt';
-import { buildQrOrBarcodeDataUri } from './doc-medical-and-blocks';
-import { evaluateDocCascadeRules } from './doc-cascade-and-particles';
+import { buildQrOrBarcodeDataUri, encodeUtf8Base64DataUri } from './doc-medical-and-blocks';
+import { evaluateCascadeCondition, evaluateDocCascadeRules } from './doc-cascade-and-particles';
 import {
   expandRepeatingSectionTemplate,
   recalculateInlineFormulasInPlace,
@@ -149,7 +150,20 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
     Boolean(metadata.embedBlocks && Object.keys(metadata.embedBlocks).length > 0) ||
     Boolean(metadata.macros && Object.keys(metadata.macros).length > 0) ||
     Boolean(metadata.graffitiStrokes?.length) ||
-    Boolean(metadata.sdtExtendedSpecs && Object.keys(metadata.sdtExtendedSpecs).length > 0);
+    Boolean(metadata.sdtExtendedSpecs && Object.keys(metadata.sdtExtendedSpecs).length > 0) ||
+    Boolean(metadata.noteSettings) ||
+    Boolean(metadata.docNotes?.length) ||
+    Boolean(metadata.company) ||
+    Boolean(metadata.customProperties && Object.keys(metadata.customProperties).length > 0) ||
+    Boolean(metadata.copyPastePolicy && Object.keys(metadata.copyPastePolicy).length > 0) ||
+    Boolean(metadata.sectionOrientations && Object.keys(metadata.sectionOrientations).length > 0) ||
+    Boolean(metadata.actionMacros?.length) ||
+    Boolean(metadata.paragraphDirections && Object.keys(metadata.paragraphDirections).length > 0) ||
+    Boolean(metadata.tableDirections && Object.keys(metadata.tableDirections).length > 0) ||
+    Boolean(metadata.tableBorderPresets && Object.keys(metadata.tableBorderPresets).length > 0) ||
+    Boolean(metadata.tableCellProperties && Object.keys(metadata.tableCellProperties).length > 0) ||
+    Boolean(metadata.listDefinitions && Object.keys(metadata.listDefinitions).length > 0) ||
+    Boolean(metadata.listParagraphChecks && Object.keys(metadata.listParagraphChecks).length > 0);
 
   if (hasContent) {
     resources.push({
@@ -162,14 +176,51 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
   return snapshot;
 }
 
+export function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function formatIsoDateByPattern(raw: string, format = 'YYYY-MM-DD'): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  const match = trimmed.match(/^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})/);
-  if (!match) return trimmed;
-  const [, yyyy, mmRaw, ddRaw] = match;
+  const resolvedRaw = trimmed.toLowerCase() === 'today' ? getLocalTodayIso() : trimmed;
+
+  // Year-only or Year-Month inputs (`2026` or `2026-05`)
+  const ymOnly = resolvedRaw.match(/^(\d{4})(?:[-/年](\d{1,2})月?)?$/);
+  if (ymOnly && !/^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})/.test(resolvedRaw)) {
+    const yyyy = ymOnly[1];
+    const mm = (ymOnly[2] ?? '01').padStart(2, '0');
+    if (format === 'YYYY') return yyyy;
+    if (format === 'YYYY年') return `${yyyy}年`;
+    if (format === 'YYYY-MM') return `${yyyy}-${mm}`;
+    if (format === 'YYYY/MM') return `${yyyy}/${mm}`;
+    if (format === 'YYYY年MM月') return `${yyyy}年${mm}月`;
+  }
+
+  const match = resolvedRaw.match(
+    /^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?:[T\s]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/
+  );
+  if (!match) return resolvedRaw;
+  const [, yyyy, mmRaw, ddRaw, hhRaw, minRaw, ssRaw] = match;
   const mm = mmRaw.padStart(2, '0');
   const dd = ddRaw.padStart(2, '0');
+  const hh = (hhRaw ?? '00').padStart(2, '0');
+  const mi = (minRaw ?? '00').padStart(2, '0');
+  const ss = (ssRaw ?? '00').padStart(2, '0');
+
+  if (format === 'YYYY') return yyyy;
+  if (format === 'YYYY年') return `${yyyy}年`;
+  if (format === 'YYYY-MM') return `${yyyy}-${mm}`;
+  if (format === 'YYYY/MM') return `${yyyy}/${mm}`;
+  if (format === 'YYYY年MM月') return `${yyyy}年${mm}月`;
+  if (format === 'YYYY-MM-DD HH:mm:ss') return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
+  if (format === 'YYYY/MM/DD HH:mm:ss') return `${yyyy}/${mm}/${dd} ${hh}:${mi}:${ss}`;
+  if (format === 'YYYY年MM月DD日 HH:mm:ss') return `${yyyy}年${mm}月${dd}日 ${hh}:${mi}:${ss}`;
+  if (format === 'YYYY-MM-DD HH:mm') return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
   if (format === 'YYYY年MM月DD日') {
     return `${yyyy}年${mm}月${dd}日`;
   }
@@ -208,7 +259,7 @@ export function resolveEffectiveSdtAffixes(
 
 export function stripSdtAffixes(
   rawText: string,
-  spec: Pick<IDocSdtControlSpec, 'visualChrome' | 'prefix' | 'postfix'>
+  spec: Pick<IDocSdtControlSpec, 'visualChrome' | 'prefix' | 'postfix' | 'preText' | 'postText'>
 ): string {
   const { prefix, postfix } = resolveEffectiveSdtAffixes(spec);
   let text = rawText;
@@ -218,7 +269,90 @@ export function stripSdtAffixes(
   if (postfix && text.endsWith(postfix) && text.length >= postfix.length) {
     text = text.slice(0, text.length - postfix.length);
   }
+  if (spec.preText && text.startsWith(spec.preText)) {
+    text = text.slice(spec.preText.length);
+  }
+  if (spec.postText && text.endsWith(spec.postText) && text.length >= spec.postText.length) {
+    text = text.slice(0, text.length - spec.postText.length);
+  }
   return text;
+}
+
+const SDT_CHROME_TEXT_COLORS = new Set(['#7d8698', '#4e5565', '#2c53f1', '#1b1c1f']);
+
+export function extractAnchorTypography(ts: ITextStyle | undefined): Partial<ITextStyle> | undefined {
+  if (!ts) return undefined;
+  const out: Partial<ITextStyle> = {};
+  let has = false;
+  if (ts.ff !== undefined) {
+    out.ff = ts.ff;
+    has = true;
+  }
+  if (ts.fs !== undefined) {
+    out.fs = ts.fs;
+    has = true;
+  }
+  if (ts.bl !== undefined) {
+    out.bl = ts.bl;
+    has = true;
+  }
+  if (ts.it !== undefined) {
+    out.it = ts.it;
+    has = true;
+  }
+  if (ts.ul !== undefined) {
+    out.ul = Tools.deepClone(ts.ul);
+    has = true;
+  }
+  if (ts.st !== undefined) {
+    out.st = Tools.deepClone(ts.st);
+    has = true;
+  }
+  if (ts.va !== undefined) {
+    out.va = ts.va;
+    has = true;
+  }
+  if ((ts as Record<string, unknown>).ls !== undefined) {
+    (out as Record<string, unknown>).ls = (ts as Record<string, unknown>).ls;
+    has = true;
+  }
+  const rgb = ts.cl?.rgb?.trim();
+  if (rgb && !SDT_CHROME_TEXT_COLORS.has(rgb.toLowerCase())) {
+    out.cl = { rgb };
+    has = true;
+  }
+  return has ? out : undefined;
+}
+
+export function resolveBodyOffsetTypography(
+  body: IDocumentBody | undefined,
+  offset: number
+): Partial<ITextStyle> | undefined {
+  if (!body?.textRuns?.length) return undefined;
+  const direct =
+    body.textRuns.find((r) => r.st <= offset && r.ed > offset) ??
+    body.textRuns.find((r) => offset > 0 && r.st <= offset - 1 && r.ed >= offset);
+  return extractAnchorTypography(direct?.ts);
+}
+
+export function resolveRangeAnchorTypography(
+  body: IDocumentBody | undefined,
+  range: ICustomRange | undefined
+): Partial<ITextStyle> | undefined {
+  if (!range) return undefined;
+  const propAnchor = (range.properties as Record<string, unknown> | undefined)?.anchorTextStyle as
+    | ITextStyle
+    | undefined;
+  const fromProps = extractAnchorTypography(propAnchor);
+  const liveRun = body?.textRuns?.find(
+    (r) => r.ed > range.startIndex && r.st <= range.endIndex
+  );
+  const fromLive = extractAnchorTypography(liveRun?.ts);
+  if (!fromProps && !fromLive) return undefined;
+  return {
+    ...(fromProps ?? {}),
+    ...(fromLive ?? {}),
+  };
 }
 
 export function matchSdtHighlightRule(
@@ -240,12 +374,30 @@ export function computeSdtVisualStyle(
   showingPlaceholder: boolean,
   hasBinding: boolean,
   matchedHighlight?: IDocSdtHighlightRule,
-  visualChrome?: DocSdtVisualChrome
+  visualChrome?: DocSdtVisualChrome,
+  anchorTypography?: Partial<ITextStyle>,
+  options?: {
+    underlineBlank?: boolean;
+    minWidthPt?: number;
+    invalidHighlight?: boolean;
+  }
 ): ITextStyle {
   void hasBinding;
+  const baseTypo = anchorTypography ? Tools.deepClone(anchorTypography) : {};
+
+  if (options?.invalidHighlight) {
+    return {
+      ...baseTypo,
+      bg: { rgb: '#fee2e2' },
+      cl: { rgb: '#dc2626' },
+      ...(visualChrome === 'underline' ? { ul: baseTypo.ul ?? { s: 1 } } : {}),
+    };
+  }
+
   if (!showingPlaceholder && matchedHighlight) {
     const isWarn = matchedHighlight.level === 'warning';
     return {
+      ...baseTypo,
       bg: { rgb: matchedHighlight.backgroundColor || (isWarn ? '#fef3c7' : '#fee2e2') },
       cl: { rgb: matchedHighlight.textColor || (isWarn ? '#b45309' : '#b91c1c') },
       bl: 1,
@@ -253,25 +405,31 @@ export function computeSdtVisualStyle(
   }
 
   const isReadOnly = lock === 'contentLocked' || lock === 'sdtContentLocked';
-  const clRgb = showingPlaceholder
+  const defaultClRgb = showingPlaceholder
     ? '#7d8698'
     : isReadOnly
       ? '#4e5565'
       : kind === 'checkbox' || kind === 'radio' || kind === 'dropDownList' || kind === 'cascader'
         ? '#2c53f1'
         : '#1b1c1f';
-  const bl = 0;
+  const clRgb = !showingPlaceholder && baseTypo.cl?.rgb ? baseTypo.cl.rgb : defaultClRgb;
+  const bl = baseTypo.bl !== undefined ? baseTypo.bl : 0;
+  const forceBlankUnderline =
+    showingPlaceholder &&
+    Boolean(options?.underlineBlank || (typeof options?.minWidthPt === 'number' && options.minWidthPt > 0));
 
-  if (visualChrome === 'underline') {
+  if (visualChrome === 'underline' || forceBlankUnderline) {
     return {
+      ...baseTypo,
       cl: { rgb: clRgb },
-      ul: { s: 1 },
+      ul: baseTypo.ul?.s ? baseTypo.ul : { s: 1 },
       bl,
     };
   }
 
   if (visualChrome === 'brackets' || visualChrome === 'clean') {
     return {
+      ...baseTypo,
       cl: { rgb: clRgb },
       bl,
     };
@@ -280,6 +438,7 @@ export function computeSdtVisualStyle(
   const bgRgb = isReadOnly ? '#eeeff1' : '#f3f5ff';
 
   return {
+    ...baseTypo,
     bg: { rgb: bgRgb },
     cl: { rgb: clRgb },
     bl,
@@ -421,6 +580,21 @@ export function resolveCascaderPath(
   };
 }
 
+export function normalizeSdtListItems(
+  spec: Pick<IDocSdtControlSpec, 'listItems' | 'options'>
+): NonNullable<IDocSdtControlSpec['listItems']> | undefined {
+  if (spec.options && spec.options.length > 0) {
+    return spec.options.map((opt) => ({
+      displayText: opt.label || opt.value,
+      value: opt.value ?? opt.label,
+    }));
+  }
+  if (spec.listItems && spec.listItems.length > 0) {
+    return spec.listItems;
+  }
+  return undefined;
+}
+
 export function formatSdtDisplayText(
   spec: Pick<
     IDocSdtControlSpec,
@@ -429,30 +603,73 @@ export function formatSdtDisplayText(
     | 'placeholder'
     | 'dateFormat'
     | 'listItems'
+    | 'options'
+    | 'checkboxMarkType'
+    | 'layoutDirection'
     | 'cascaderOptions'
     | 'cascaderSeparator'
     | 'visualChrome'
     | 'prefix'
     | 'postfix'
+    | 'preText'
+    | 'postText'
+    | 'minWidthPt'
+    | 'underlineBlank'
   >,
   rawValue?: string | boolean
 ): { text: string; showingPlaceholder: boolean; normalizedValue: string | boolean } {
   const alias = spec.alias || '未命名控件';
   const { prefix: effPrefix, postfix: effPostfix } = resolveEffectiveSdtAffixes(spec);
-  const wrapWithAffixes = (coreText: string): string => `${effPrefix}${coreText}${effPostfix}`;
+  const preText = spec.preText ?? '';
+  const postText = spec.postText ?? '';
+  const wrapNonEmpty = (coreText: string): string =>
+    `${effPrefix}${preText}${coreText}${postText}${effPostfix}`;
+
+  const resolvedListItems = normalizeSdtListItems(spec);
+  const checkedGlyph = spec.checkboxMarkType === 'cross' ? '\u2612' : '\u2611';
+  const uncheckedGlyph = '\u2610';
 
   if (spec.kind === 'checkbox') {
-    const checked = rawValue === true || rawValue === 'true' || rawValue === '1' || rawValue === 'checked';
+    // Multi-option checkbox group when `options` or `listItems` are provided
+    if (resolvedListItems && resolvedListItems.length > 0) {
+      const selectedTokens =
+        typeof rawValue === 'string'
+          ? rawValue
+              .split(/[,，;；|]/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : rawValue === true
+            ? [resolvedListItems[0].value]
+            : [];
+      const matchedVals: string[] = [];
+      const rendered = resolvedListItems.map((it) => {
+        const isChecked = selectedTokens.some(
+          (tok) => tok === it.value || tok === it.displayText
+        );
+        if (isChecked) matchedVals.push(it.value);
+        return `${isChecked ? checkedGlyph : uncheckedGlyph} ${it.displayText || it.value}`;
+      });
+      const joined = rendered.join('  ');
+      const hasAny = matchedVals.length > 0;
+      return {
+        text: hasAny ? wrapNonEmpty(joined) : `${effPrefix}${joined}${effPostfix}`,
+        showingPlaceholder: false,
+        normalizedValue: matchedVals.join(','),
+      };
+    }
+
+    const checked =
+      rawValue === true || rawValue === 'true' || rawValue === '1' || rawValue === 'checked';
     return {
-      text: `${checked ? '☑' : '☐'} ${alias}`,
+      text: `${checked ? checkedGlyph : uncheckedGlyph} ${alias}`,
       showingPlaceholder: false,
       normalizedValue: checked,
     };
   }
 
   const defaultRadioItems =
-    spec.listItems && spec.listItems.length > 0
-      ? spec.listItems
+    resolvedListItems && resolvedListItems.length > 0
+      ? resolvedListItems
       : [
           { displayText: '选项一', value: 'opt_1' },
           { displayText: '选项二', value: 'opt_2' },
@@ -464,10 +681,10 @@ export function formatSdtDisplayText(
       ? defaultRadioItems.find((it) => it.value === strVal || it.displayText === strVal)
       : undefined;
     const text = defaultRadioItems
-      .map((it) => `${matched && matched.value === it.value ? '◉' : '○'} ${it.displayText || it.value}`)
+      .map((it) => `${matched && matched.value === it.value ? '\u25c9' : '\u25cb'} ${it.displayText || it.value}`)
       .join('  ');
     return {
-      text,
+      text: matched ? wrapNonEmpty(text) : text,
       showingPlaceholder: !matched,
       normalizedValue: matched ? matched.value : '',
     };
@@ -476,66 +693,13 @@ export function formatSdtDisplayText(
   const rawTrimmed = rawValue == null || typeof rawValue === 'boolean' ? '' : String(rawValue).trim();
   const strVal = rawTrimmed ? stripSdtAffixes(rawTrimmed, spec).trim() : '';
 
-  if (spec.kind === 'cascader') {
-    const sep = spec.cascaderSeparator ?? ' / ';
-    if (!strVal) {
-      return {
-        text: spec.placeholder || `▾ 请选择${alias}`,
-        showingPlaceholder: true,
-        normalizedValue: '',
-      };
+  const formatEmptyPlaceholder = (fallbackText: string): string => {
+    const minW = typeof spec.minWidthPt === 'number' && spec.minWidthPt > 0 ? spec.minWidthPt : 0;
+    const minPadChars = minW > 0 ? Math.max(4, Math.ceil(minW / 5.5)) : spec.underlineBlank ? 10 : 0;
+    if (spec.underlineBlank && !spec.placeholder) {
+      return '\u00A0'.repeat(Math.max(4, minPadChars));
     }
-    const resolvedPath = resolveCascaderPath(spec.cascaderOptions, strVal, sep);
-    return {
-      text: wrapWithAffixes(resolvedPath.displayText),
-      showingPlaceholder: false,
-      normalizedValue: resolvedPath.valueText,
-    };
-  }
-
-  if (spec.kind === 'multiSelect') {
-    if (!strVal) {
-      return {
-        text: spec.placeholder || `▾ 请多选${alias}`,
-        showingPlaceholder: true,
-        normalizedValue: '',
-      };
-    }
-    const tokens = strVal
-      .split(/[,，;；|]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const items = spec.listItems ?? [];
-    const labels: string[] = [];
-    const normValues: string[] = [];
-    for (const tok of tokens) {
-      const hit = items.find((it) => it.value === tok || it.displayText === tok);
-      labels.push(hit?.displayText || tok);
-      normValues.push(hit?.value ?? tok);
-    }
-    return {
-      text: wrapWithAffixes(`☑ ${labels.join('、')}`),
-      showingPlaceholder: false,
-      normalizedValue: normValues.join(','),
-    };
-  }
-
-  if (!strVal) {
-    let placeholder =
-      spec.placeholder ||
-      (spec.kind === 'dropDownList' || spec.kind === 'comboBox'
-        ? `▾ 请选择${alias}`
-        : spec.kind === 'date'
-          ? `📅 请选择${alias}`
-          : spec.kind === 'dateRange'
-            ? `📅 请选择${alias}区间`
-            : spec.kind === 'number'
-              ? `＃ 请输入${alias}`
-              : spec.visualChrome === 'underline'
-                ? `  请填写${alias}  `
-                : spec.visualChrome === 'brackets'
-                  ? `${effPrefix}请输入${alias}${effPostfix}`
-                  : `【请输入${alias}】`);
+    let placeholder = spec.placeholder || fallbackText;
     if (
       spec.visualChrome === 'brackets' &&
       spec.placeholder &&
@@ -544,8 +708,107 @@ export function formatSdtDisplayText(
     ) {
       placeholder = `${effPrefix}${placeholder}${effPostfix}`;
     }
+    if (minPadChars > 0 && Array.from(placeholder).length < minPadChars) {
+      const diff = minPadChars - Array.from(placeholder).length;
+      const leftPad = Math.floor(diff / 2);
+      const rightPad = diff - leftPad;
+      placeholder = `${'\u00A0'.repeat(leftPad)}${placeholder}${'\u00A0'.repeat(rightPad)}`;
+    }
+    return placeholder;
+  };
+
+  if (spec.kind === 'picture' || spec.kind === 'signature') {
+    if (!strVal) {
+      const fb = spec.kind === 'signature' ? `[请签名:${alias}]` : `[图片:${alias}]`;
+      return {
+        text: formatEmptyPlaceholder(fb),
+        showingPlaceholder: true,
+        normalizedValue: '',
+      };
+    }
     return {
-      text: placeholder,
+      text: DataStreamTreeTokenType.CUSTOM_BLOCK,
+      showingPlaceholder: false,
+      normalizedValue: strVal,
+    };
+  }
+
+  if (spec.kind === 'group') {
+    if (!strVal) {
+      return {
+        text: spec.placeholder || `[分组:${alias}]`,
+        showingPlaceholder: true,
+        normalizedValue: '',
+      };
+    }
+    return {
+      text: strVal,
+      showingPlaceholder: false,
+      normalizedValue: strVal,
+    };
+  }
+
+  if (spec.kind === 'cascader') {
+    const sep = spec.cascaderSeparator ?? ' / ';
+    if (!strVal) {
+      return {
+        text: formatEmptyPlaceholder(`\u25be 请选择${alias}`),
+        showingPlaceholder: true,
+        normalizedValue: '',
+      };
+    }
+    const resolvedPath = resolveCascaderPath(spec.cascaderOptions, strVal, sep);
+    return {
+      text: wrapNonEmpty(resolvedPath.displayText),
+      showingPlaceholder: false,
+      normalizedValue: resolvedPath.valueText,
+    };
+  }
+
+  if (spec.kind === 'multiSelect') {
+    if (!strVal) {
+      return {
+        text: formatEmptyPlaceholder(`\u25be 请多选${alias}`),
+        showingPlaceholder: true,
+        normalizedValue: '',
+      };
+    }
+    const tokens = strVal
+      .split(/[,，;；|]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const items = resolvedListItems ?? [];
+    const labels: string[] = [];
+    const normValues: string[] = [];
+    for (const tok of tokens) {
+      const hit = items.find((it) => it.value === tok || it.displayText === tok);
+      labels.push(hit?.displayText || tok);
+      normValues.push(hit?.value ?? tok);
+    }
+    return {
+      text: wrapNonEmpty(`${checkedGlyph} ${labels.join('、')}`),
+      showingPlaceholder: false,
+      normalizedValue: normValues.join(','),
+    };
+  }
+
+  if (!strVal) {
+    const fallbackPlaceholder =
+      spec.kind === 'dropDownList' || spec.kind === 'comboBox'
+        ? `\u25be 请选择${alias}`
+        : spec.kind === 'date'
+          ? `请选择${alias}`
+          : spec.kind === 'dateRange'
+            ? `请选择${alias}区间`
+            : spec.kind === 'number'
+              ? `请输入${alias}`
+              : spec.visualChrome === 'underline'
+                ? `  请填写${alias}  `
+                : spec.visualChrome === 'brackets'
+                  ? `${effPrefix}请输入${alias}${effPostfix}`
+                  : `【请输入${alias}】`;
+    return {
+      text: formatEmptyPlaceholder(fallbackPlaceholder),
       showingPlaceholder: true,
       normalizedValue: '',
     };
@@ -558,62 +821,84 @@ export function formatSdtDisplayText(
       const fmtStart = formatIsoDateByPattern(pair.startIso, fmt);
       const fmtEnd = formatIsoDateByPattern(pair.endIso, fmt);
       return {
-        text: wrapWithAffixes(`${fmtStart} 至 ${fmtEnd}`),
+        text: wrapNonEmpty(`${fmtStart} 至 ${fmtEnd}`),
         showingPlaceholder: false,
         normalizedValue: `${pair.startIso} 至 ${pair.endIso}`,
       };
     }
     return {
-      text: wrapWithAffixes(strVal),
+      text: wrapNonEmpty(strVal),
       showingPlaceholder: false,
       normalizedValue: strVal,
     };
   }
 
   if (spec.kind === 'date') {
-    const formatted = formatIsoDateByPattern(strVal, spec.dateFormat || 'YYYY-MM-DD');
+    const fmt = spec.dateFormat || 'YYYY-MM-DD';
+    const formatted = formatIsoDateByPattern(strVal, fmt);
+    const normDate =
+      fmt.includes('HH') || fmt === 'YYYY-MM' || fmt === 'YYYY' || fmt === 'YYYY年MM月' || fmt === 'YYYY年'
+        ? formatted
+        : strVal.toLowerCase() === 'today'
+          ? getLocalTodayIso()
+          : strVal.slice(0, 10);
     return {
-      text: wrapWithAffixes(formatted),
+      text: wrapNonEmpty(formatted),
       showingPlaceholder: false,
-      normalizedValue: strVal.slice(0, 10),
+      normalizedValue: normDate,
     };
   }
 
   if (spec.kind === 'dropDownList' || spec.kind === 'comboBox') {
-    const matched = (spec.listItems ?? []).find(
+    const matched = (resolvedListItems ?? []).find(
       (item) => item.value === strVal || item.displayText === strVal
     );
     return {
-      text: wrapWithAffixes(matched?.displayText || strVal),
+      text: wrapNonEmpty(matched?.displayText || strVal),
       showingPlaceholder: false,
       normalizedValue: matched?.value ?? strVal,
     };
   }
 
   return {
-    text: wrapWithAffixes(strVal),
+    text: wrapNonEmpty(strVal),
     showingPlaceholder: false,
     normalizedValue: strVal,
   };
 }
 
 export function buildSdtPropertiesFromSpec(
-  spec: Partial<IDocSdtControlSpec>,
+  spec: Partial<IDocSdtControlSpec> & { anchorTextStyle?: Partial<ITextStyle>; drawingBlockId?: string },
   showingPlaceholder: boolean,
   normalizedValue: string | boolean
 ): ISdtRangeProperties & Record<string, unknown> {
   const kind: DocSdtControlKind = spec.kind ?? 'text';
   const alias = spec.alias ?? '文本控件';
   const tag = spec.tag ?? `field_${generateRandomId(4)}`;
-  const lock: DocSdtLockPolicy = spec.lock ?? 'sdtLocked';
+  const lock: DocSdtLockPolicy = spec.lock ?? (kind === 'group' ? 'contentLocked' : 'sdtLocked');
   const bindingPath = spec.bindingPath?.trim() || undefined;
+  const resolvedListItems = normalizeSdtListItems(spec);
 
   const props: ISdtRangeProperties & Record<string, unknown> = {
-    kind: (['radio', 'multiSelect', 'cascader', 'number', 'dateRange', 'repeatingSection'].includes(kind)
-      ? kind === 'cascader'
-        ? 'dropDownList'
-        : 'text'
-      : kind) as ISdtRangeProperties['kind'],
+    kind: (
+      [
+        'radio',
+        'multiSelect',
+        'cascader',
+        'number',
+        'dateRange',
+        'repeatingSection',
+        'picture',
+        'group',
+        'signature',
+      ].includes(kind)
+        ? kind === 'cascader'
+          ? 'dropDownList'
+          : kind === 'picture' || kind === 'signature'
+            ? 'picture'
+            : 'text'
+        : kind
+    ) as ISdtRangeProperties['kind'],
     yudaoKind: kind,
     placement: 'inline',
     alias,
@@ -637,6 +922,29 @@ export function buildSdtPropertiesFromSpec(
     ...(spec.visualChrome ? { visualChrome: spec.visualChrome } : {}),
     ...(spec.prefix !== undefined ? { prefix: spec.prefix } : {}),
     ...(spec.postfix !== undefined ? { postfix: spec.postfix } : {}),
+    ...(spec.preText !== undefined ? { preText: spec.preText } : {}),
+    ...(spec.postText !== undefined ? { postText: spec.postText } : {}),
+    ...(typeof spec.minWidthPt === 'number' ? { minWidthPt: spec.minWidthPt } : {}),
+    ...(spec.underlineBlank !== undefined ? { underlineBlank: spec.underlineBlank } : {}),
+    ...(spec.pasteDisabled !== undefined ? { pasteDisabled: spec.pasteDisabled } : {}),
+    ...(spec.hint !== undefined ? { hint: spec.hint } : {}),
+    ...(spec.calculatorEnabled !== undefined ? { calculatorEnabled: spec.calculatorEnabled } : {}),
+    ...(spec.checkboxMarkType ? { checkboxMarkType: spec.checkboxMarkType } : {}),
+    ...(spec.layoutDirection ? { layoutDirection: spec.layoutDirection } : {}),
+    ...(spec.options?.length ? { options: Tools.deepClone(spec.options) } : {}),
+    ...(typeof spec.minLength === 'number' ? { minLength: spec.minLength } : {}),
+    ...(typeof spec.maxLength === 'number' ? { maxLength: spec.maxLength } : {}),
+    ...(spec.integer !== undefined ? { integer: spec.integer } : {}),
+    ...(typeof spec.precision === 'number' ? { precision: spec.precision } : {}),
+    ...(spec.minDate ? { minDate: spec.minDate } : {}),
+    ...(spec.maxDate ? { maxDate: spec.maxDate } : {}),
+    ...(typeof spec.minChecked === 'number' ? { minChecked: spec.minChecked } : {}),
+    ...(typeof spec.maxChecked === 'number' ? { maxChecked: spec.maxChecked } : {}),
+    ...(typeof spec.widthPt === 'number' ? { widthPt: spec.widthPt } : {}),
+    ...(typeof spec.heightPt === 'number' ? { heightPt: spec.heightPt } : {}),
+    ...(spec.invalidHighlight !== undefined ? { invalidHighlight: spec.invalidHighlight } : {}),
+    ...(spec.anchorTextStyle ? { anchorTextStyle: Tools.deepClone(spec.anchorTextStyle) } : {}),
+    ...(spec.drawingBlockId ? { drawingBlockId: spec.drawingBlockId } : {}),
     ...(spec.validatorPreset ? { validatorPreset: spec.validatorPreset } : {}),
     ...(spec.validatorPattern ? { validatorPattern: spec.validatorPattern } : {}),
     ...(spec.validatorMessage ? { validatorMessage: spec.validatorMessage } : {}),
@@ -652,9 +960,16 @@ export function buildSdtPropertiesFromSpec(
   }
 
   if (kind === 'checkbox') {
-    props.checkbox = {
-      checked: Boolean(normalizedValue),
-    };
+    if (resolvedListItems && resolvedListItems.length > 0) {
+      props.listItems = Tools.deepClone(resolvedListItems);
+      props.checkbox = {
+        checked: typeof normalizedValue === 'string' ? normalizedValue.length > 0 : Boolean(normalizedValue),
+      };
+    } else {
+      props.checkbox = {
+        checked: Boolean(normalizedValue),
+      };
+    }
   } else if (kind === 'date' || kind === 'dateRange') {
     props.date = {
       fullDate: typeof normalizedValue === 'string' && normalizedValue ? normalizedValue : undefined,
@@ -669,8 +984,8 @@ export function buildSdtPropertiesFromSpec(
     props.listItems = flattenCascaderLeafItems(resolvedOpts, spec.cascaderSeparator ?? ' / ');
   } else if (kind === 'dropDownList' || kind === 'comboBox' || kind === 'radio' || kind === 'multiSelect') {
     props.listItems =
-      spec.listItems && spec.listItems.length > 0
-        ? spec.listItems
+      resolvedListItems && resolvedListItems.length > 0
+        ? resolvedListItems
         : [
             { displayText: '选项一', value: 'opt_1' },
             { displayText: '选项二', value: 'opt_2' },
@@ -682,14 +997,15 @@ export function buildSdtPropertiesFromSpec(
 
 export function parseSdtRangeToResolved(
   body: IDocumentBody,
-  range: ICustomRange
+  range: ICustomRange,
+  segmentId?: string
 ): IDocResolvedSdtControl | null {
   if (range.rangeType !== CustomRangeType.SDT) return null;
   const props = (range.properties ?? {}) as Partial<ISdtRangeProperties> & Record<string, unknown>;
   const kind = ((props.yudaoKind ?? props.kind) as DocSdtControlKind) || 'text';
   const alias = String(props.alias || props.tag || '控件');
   const tag = String(props.tag || range.rangeId);
-  const lock = (props.lock as DocSdtLockPolicy) || 'unlocked';
+  const lock = (props.lock as DocSdtLockPolicy) || (kind === 'group' ? 'contentLocked' : 'unlocked');
   const bindingPath =
     (typeof props.bindingPath === 'string' && props.bindingPath) ||
     props.dataBinding?.xpath ||
@@ -698,29 +1014,66 @@ export function parseSdtRangeToResolved(
   const visualChrome = props.visualChrome as DocSdtVisualChrome | undefined;
   const prefix = typeof props.prefix === 'string' ? props.prefix : undefined;
   const postfix = typeof props.postfix === 'string' ? props.postfix : undefined;
+  const preText = typeof props.preText === 'string' ? props.preText : undefined;
+  const postText = typeof props.postText === 'string' ? props.postText : undefined;
   const validatorPreset = props.validatorPreset as DocSdtValidatorPreset | undefined;
   const validatorPattern = typeof props.validatorPattern === 'string' ? props.validatorPattern : undefined;
   const validatorMessage = typeof props.validatorMessage === 'string' ? props.validatorMessage : undefined;
   const editableRoles = Array.isArray(props.editableRoles)
     ? (props.editableRoles as string[]).filter((r) => typeof r === 'string' && r.trim().length > 0)
     : undefined;
+  const options = Array.isArray(props.options)
+    ? Tools.deepClone(props.options as IDocSdtOptionItem[])
+    : undefined;
+  const resolvedListItems = normalizeSdtListItems({ listItems: props.listItems, options });
 
   const displayText = body.dataStream
     .slice(range.startIndex, range.endIndex + 1)
     .replace(/[\r\n\u0000-\u001F]/g, '');
-  const coreDisplayText = stripSdtAffixes(displayText, { visualChrome, prefix, postfix });
+  const coreDisplayText = stripSdtAffixes(displayText, {
+    visualChrome,
+    prefix,
+    postfix,
+    preText,
+    postText,
+  });
 
   let value: string | boolean = '';
   if (kind === 'checkbox') {
-    value = Boolean(props.checkbox?.checked || displayText.startsWith('☑'));
+    if (resolvedListItems && resolvedListItems.length > 0) {
+      if (typeof props.sdtValue === 'string') {
+        value = props.sdtValue;
+      } else {
+        const vals: string[] = [];
+        for (const it of resolvedListItems) {
+          const lbl = it.displayText || it.value;
+          if (displayText.includes(`\u2611 ${lbl}`) || displayText.includes(`\u2612 ${lbl}`)) {
+            vals.push(it.value);
+          }
+        }
+        value = vals.join(',');
+      }
+    } else {
+      value = Boolean(
+        props.checkbox?.checked ||
+          displayText.startsWith('\u2611') ||
+          displayText.startsWith('\u2612')
+      );
+    }
   } else if (showingPlaceholder) {
     value = '';
+  } else if (kind === 'picture' || kind === 'signature') {
+    value = typeof props.sdtValue === 'string' ? props.sdtValue : coreDisplayText;
+  } else if (kind === 'group') {
+    value = coreDisplayText;
   } else if (kind === 'radio') {
     if (typeof props.sdtValue === 'string' && props.sdtValue) {
       value = props.sdtValue;
     } else {
-      const m = displayText.match(/◉\s*([^\s○◉]+)/);
-      const hit = m ? (props.listItems ?? []).find((it) => it.displayText === m[1] || it.value === m[1]) : undefined;
+      const m = displayText.match(/\u25c9\s*([^\s\u25cb\u25c9]+)/);
+      const hit = m
+        ? (resolvedListItems ?? []).find((it) => it.displayText === m[1] || it.value === m[1])
+        : undefined;
       value = hit?.value ?? (m?.[1] || '');
     }
   } else if (kind === 'cascader') {
@@ -739,10 +1092,10 @@ export function parseSdtRangeToResolved(
     if (typeof props.sdtValue === 'string' && props.sdtValue) {
       value = props.sdtValue;
     } else {
-      const stripped = coreDisplayText.replace(/^☑\s*/, '');
+      const stripped = coreDisplayText.replace(/^[\u2611\u2612]\s*/, '');
       const parts = stripped.split(/[、,，]/).map((s) => s.trim()).filter(Boolean);
       value = parts
-        .map((lbl) => (props.listItems ?? []).find((it) => it.displayText === lbl)?.value ?? lbl)
+        .map((lbl) => (resolvedListItems ?? []).find((it) => it.displayText === lbl)?.value ?? lbl)
         .join(',');
     }
   } else if (kind === 'dateRange') {
@@ -751,9 +1104,12 @@ export function parseSdtRangeToResolved(
       props.date?.fullDate ||
       coreDisplayText;
   } else if (kind === 'date') {
-    value = props.date?.fullDate || coreDisplayText;
+    value =
+      (typeof props.sdtValue === 'string' && props.sdtValue) ||
+      props.date?.fullDate ||
+      coreDisplayText;
   } else if (kind === 'dropDownList' || kind === 'comboBox') {
-    const matched = (props.listItems ?? []).find((it) => it.displayText === coreDisplayText);
+    const matched = (resolvedListItems ?? []).find((it) => it.displayText === coreDisplayText);
     value = matched?.value ?? coreDisplayText;
   } else {
     value = coreDisplayText;
@@ -783,9 +1139,17 @@ export function parseSdtRangeToResolved(
     bindingPath,
     required: Boolean(props.required),
     lock,
-    checked: kind === 'checkbox' ? Boolean(value) : undefined,
+    checked:
+      kind === 'checkbox'
+        ? typeof value === 'boolean'
+          ? value
+          : Boolean(String(value).trim())
+        : undefined,
     dateFormat: props.date?.format || 'YYYY-MM-DD',
-    listItems: props.listItems,
+    listItems: resolvedListItems,
+    ...(options ? { options } : {}),
+    ...(props.checkboxMarkType ? { checkboxMarkType: props.checkboxMarkType as 'check' | 'cross' } : {}),
+    ...(props.layoutDirection ? { layoutDirection: props.layoutDirection as 'row' | 'column' } : {}),
     highlightRules,
     visibleIf: typeof props.visibleIf === 'string' ? props.visibleIf : undefined,
     computedExpr: typeof props.computedExpr === 'string' ? props.computedExpr : undefined,
@@ -795,6 +1159,24 @@ export function parseSdtRangeToResolved(
     visualChrome,
     prefix,
     postfix,
+    ...(preText !== undefined ? { preText } : {}),
+    ...(postText !== undefined ? { postText } : {}),
+    ...(typeof props.minWidthPt === 'number' ? { minWidthPt: props.minWidthPt } : {}),
+    ...(typeof props.underlineBlank === 'boolean' ? { underlineBlank: props.underlineBlank } : {}),
+    ...(typeof props.pasteDisabled === 'boolean' ? { pasteDisabled: props.pasteDisabled } : {}),
+    ...(typeof props.hint === 'string' ? { hint: props.hint } : {}),
+    ...(typeof props.calculatorEnabled === 'boolean' ? { calculatorEnabled: props.calculatorEnabled } : {}),
+    ...(typeof props.minLength === 'number' ? { minLength: props.minLength } : {}),
+    ...(typeof props.maxLength === 'number' ? { maxLength: props.maxLength } : {}),
+    ...(typeof props.integer === 'boolean' ? { integer: props.integer } : {}),
+    ...(typeof props.precision === 'number' ? { precision: props.precision } : {}),
+    ...(typeof props.minDate === 'string' ? { minDate: props.minDate } : {}),
+    ...(typeof props.maxDate === 'string' ? { maxDate: props.maxDate } : {}),
+    ...(typeof props.minChecked === 'number' ? { minChecked: props.minChecked } : {}),
+    ...(typeof props.maxChecked === 'number' ? { maxChecked: props.maxChecked } : {}),
+    ...(typeof props.widthPt === 'number' ? { widthPt: props.widthPt } : {}),
+    ...(typeof props.heightPt === 'number' ? { heightPt: props.heightPt } : {}),
+    ...(typeof props.invalidHighlight === 'boolean' ? { invalidHighlight: props.invalidHighlight } : {}),
     validatorPreset,
     validatorPattern,
     validatorMessage,
@@ -806,6 +1188,7 @@ export function parseSdtRangeToResolved(
     value,
     showingPlaceholder,
     matchedHighlight,
+    ...(segmentId ? { segmentId } : {}),
   };
 }
 
@@ -825,6 +1208,42 @@ export function canRoleEditSdtControl(
   if (!cleanRole) return true;
   if (!ctrl.editableRoles || ctrl.editableRoles.length === 0) return true;
   return ctrl.editableRoles.includes(cleanRole);
+}
+
+/**
+ * Checks whether an interactive edit span `[startOffset, endOffset]` is blocked by a `'group'` SDT:
+ * `'group'` SDT locks outer text while allowing edits strictly inside nested unlocked child SDTs.
+ */
+export function isOffsetLockedByGroupSdt(
+  snapshot: Partial<IDocumentData> | null | undefined,
+  startOffset: number,
+  endOffset = startOffset
+): boolean {
+  const controls = listDocSdtControls(snapshot, { includeSegments: false });
+  const lo = Math.min(startOffset, endOffset);
+  const hi = Math.max(startOffset, endOffset);
+  const groups = controls.filter(
+    (c) => c.kind === 'group' && lo <= c.endIndex && hi >= c.startIndex
+  );
+  if (groups.length === 0) return false;
+
+  for (const grp of groups) {
+    const insideUnlockedChild = controls.some(
+      (child) =>
+        child.id !== grp.id &&
+        child.kind !== 'group' &&
+        child.startIndex >= grp.startIndex &&
+        child.endIndex <= grp.endIndex &&
+        child.lock !== 'contentLocked' &&
+        child.lock !== 'sdtContentLocked' &&
+        lo >= child.startIndex &&
+        hi <= child.endIndex + 1
+    );
+    if (!insideUnlockedChild) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const VALIDATOR_PRESET_REGEX: Record<Exclude<DocSdtValidatorPreset, 'regex'>, { re: RegExp; defaultLabel: string }> = {
@@ -878,15 +1297,74 @@ export function validateSdtValueBySpec(
   return null;
 }
 
-export function listDocSdtControls(snapshot: IDocumentData | null | undefined): IDocResolvedSdtControl[] {
-  const body = snapshot?.body;
-  if (!body?.customRanges?.length) return [];
-  const result: IDocResolvedSdtControl[] = [];
-  for (const range of body.customRanges) {
-    const parsed = parseSdtRangeToResolved(body, range);
-    if (parsed) result.push(parsed);
+export function resolveSegmentBodyInSnapshot(
+  snapshot: Partial<IDocumentData> | null | undefined,
+  segmentId?: string
+): IDocumentBody | undefined {
+  if (!snapshot) return undefined;
+  if (!segmentId) return snapshot.body;
+  return snapshot.headers?.[segmentId]?.body ?? snapshot.footers?.[segmentId]?.body;
+}
+
+export function writeSegmentBodyInSnapshot(
+  snapshot: IDocumentData,
+  body: IDocumentBody,
+  segmentId?: string
+): void {
+  if (!segmentId) {
+    snapshot.body = body;
+    return;
   }
-  return result.sort((a, b) => a.startIndex - b.startIndex);
+  if (snapshot.headers?.[segmentId]) {
+    snapshot.headers[segmentId] = { ...snapshot.headers[segmentId], body };
+    return;
+  }
+  if (snapshot.footers?.[segmentId]) {
+    snapshot.footers[segmentId] = { ...snapshot.footers[segmentId], body };
+  }
+}
+
+export function listDocSdtControls(
+  snapshot: Partial<IDocumentData> | null | undefined,
+  segmentIdOrOptions?: string | { includeSegments?: boolean; segmentId?: string }
+): IDocResolvedSdtControl[] {
+  if (!snapshot) return [];
+
+  const collectFromBody = (
+    targetBody: IDocumentBody | undefined,
+    segId?: string
+  ): IDocResolvedSdtControl[] => {
+    if (!targetBody?.customRanges?.length) return [];
+    const items: IDocResolvedSdtControl[] = [];
+    for (const range of targetBody.customRanges) {
+      const parsed = parseSdtRangeToResolved(targetBody, range, segId);
+      if (parsed) items.push(parsed);
+    }
+    return items.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+  };
+
+  const targetSegmentId =
+    typeof segmentIdOrOptions === 'string'
+      ? segmentIdOrOptions
+      : segmentIdOrOptions?.segmentId;
+  if (targetSegmentId) {
+    return collectFromBody(resolveSegmentBodyInSnapshot(snapshot, targetSegmentId), targetSegmentId);
+  }
+
+  const out: IDocResolvedSdtControl[] = collectFromBody(snapshot.body, undefined);
+  const includeSegments =
+    typeof segmentIdOrOptions === 'object' && segmentIdOrOptions !== null
+      ? segmentIdOrOptions.includeSegments !== false
+      : true;
+  if (includeSegments) {
+    for (const [hdrId, hdr] of Object.entries(snapshot.headers ?? {})) {
+      out.push(...collectFromBody(hdr?.body, hdrId));
+    }
+    for (const [ftrId, ftr] of Object.entries(snapshot.footers ?? {})) {
+      out.push(...collectFromBody(ftr?.body, ftrId));
+    }
+  }
+  return out;
 }
 
 export function extractDocFormValues(snapshot: IDocumentData | null | undefined): Record<string, string | boolean> {
@@ -910,9 +1388,12 @@ export function validateDocForm(snapshot: IDocumentData | null | undefined): IDo
   const riskAlerts: IDocRiskAlertItem[] = [];
 
   for (const ctrl of controls) {
+    const isMultiCheckbox = Boolean(ctrl.kind === 'checkbox' && ctrl.listItems && ctrl.listItems.length > 0);
     const isEmpty =
       ctrl.kind === 'checkbox'
-        ? ctrl.value !== true
+        ? isMultiCheckbox
+          ? String(ctrl.value).trim() === ''
+          : ctrl.value !== true
         : ctrl.showingPlaceholder || String(ctrl.value).trim() === '';
 
     if (ctrl.required && isEmpty) {
@@ -924,8 +1405,32 @@ export function validateDocForm(snapshot: IDocumentData | null | undefined): IDo
       });
     }
 
+    if ((isMultiCheckbox || ctrl.kind === 'multiSelect') && (ctrl.minChecked !== undefined || ctrl.maxChecked !== undefined)) {
+      const checkedCount = String(ctrl.value || '')
+        .split(/[,，;；|]/)
+        .map((s) => s.trim())
+        .filter(Boolean).length;
+      if (typeof ctrl.minChecked === 'number' && checkedCount < ctrl.minChecked) {
+        issues.push({
+          controlId: ctrl.id,
+          alias: ctrl.alias,
+          tag: ctrl.tag,
+          message: ctrl.validatorMessage || `「${ctrl.alias}」至少需要勾选 ${ctrl.minChecked} 项`,
+        });
+      }
+      if (typeof ctrl.maxChecked === 'number' && checkedCount > ctrl.maxChecked) {
+        issues.push({
+          controlId: ctrl.id,
+          alias: ctrl.alias,
+          tag: ctrl.tag,
+          message: ctrl.validatorMessage || `「${ctrl.alias}」最多只能勾选 ${ctrl.maxChecked} 项`,
+        });
+      }
+    }
+
     if (ctrl.kind === 'number' && !isEmpty) {
-      const num = Number(String(ctrl.value).replace(/,/g, '').trim());
+      const cleanNumStr = String(ctrl.value).replace(/,/g, '').trim();
+      const num = Number(cleanNumStr);
       if (Number.isNaN(num)) {
         issues.push({
           controlId: ctrl.id,
@@ -950,6 +1455,52 @@ export function validateDocForm(snapshot: IDocumentData | null | undefined): IDo
             message: `数值项「${ctrl.alias}」不能大于 ${ctrl.max}`,
           });
         }
+        if (ctrl.integer && !Number.isInteger(num)) {
+          issues.push({
+            controlId: ctrl.id,
+            alias: ctrl.alias,
+            tag: ctrl.tag,
+            message: ctrl.validatorMessage || `数值项「${ctrl.alias}」必须为整数`,
+          });
+        }
+        if (typeof ctrl.precision === 'number') {
+          const decIdx = cleanNumStr.indexOf('.');
+          const decLen = decIdx >= 0 ? cleanNumStr.length - decIdx - 1 : 0;
+          if (decLen > ctrl.precision) {
+            issues.push({
+              controlId: ctrl.id,
+              alias: ctrl.alias,
+              tag: ctrl.tag,
+              message: ctrl.validatorMessage || `数值项「${ctrl.alias}」小数位数不能超过 ${ctrl.precision} 位`,
+            });
+          }
+        }
+      }
+    }
+
+    if (ctrl.kind === 'date' && !isEmpty && (ctrl.minDate || ctrl.maxDate)) {
+      const isoVal = formatIsoDateByPattern(String(ctrl.value), 'YYYY-MM-DD').slice(0, 10);
+      if (ctrl.minDate) {
+        const minIso = formatIsoDateByPattern(ctrl.minDate, 'YYYY-MM-DD').slice(0, 10);
+        if (isoVal < minIso) {
+          issues.push({
+            controlId: ctrl.id,
+            alias: ctrl.alias,
+            tag: ctrl.tag,
+            message: ctrl.validatorMessage || `日期「${ctrl.alias}」不能早于 ${minIso}`,
+          });
+        }
+      }
+      if (ctrl.maxDate) {
+        const maxIso = formatIsoDateByPattern(ctrl.maxDate, 'YYYY-MM-DD').slice(0, 10);
+        if (isoVal > maxIso) {
+          issues.push({
+            controlId: ctrl.id,
+            alias: ctrl.alias,
+            tag: ctrl.tag,
+            message: ctrl.validatorMessage || `日期「${ctrl.alias}」不能晚于 ${maxIso}`,
+          });
+        }
       }
     }
 
@@ -966,6 +1517,24 @@ export function validateDocForm(snapshot: IDocumentData | null | undefined): IDo
     }
 
     if (!isEmpty && typeof ctrl.value === 'string') {
+      const charLen = Array.from(ctrl.value).length;
+      if (typeof ctrl.minLength === 'number' && charLen < ctrl.minLength) {
+        issues.push({
+          controlId: ctrl.id,
+          alias: ctrl.alias,
+          tag: ctrl.tag,
+          message: ctrl.validatorMessage || `「${ctrl.alias}」长度不能少于 ${ctrl.minLength} 个字符`,
+        });
+      }
+      if (typeof ctrl.maxLength === 'number' && charLen > ctrl.maxLength) {
+        issues.push({
+          controlId: ctrl.id,
+          alias: ctrl.alias,
+          tag: ctrl.tag,
+          message: ctrl.validatorMessage || `「${ctrl.alias}」长度不能超过 ${ctrl.maxLength} 个字符`,
+        });
+      }
+
       const fmtError = validateSdtValueBySpec(ctrl, ctrl.value);
       if (fmtError) {
         issues.push({
@@ -1013,6 +1582,7 @@ export function spliceDocumentBodySpan(
     targetRangeId?: string;
     updatedRangeProperties?: Record<string, unknown>;
     textStyle?: ITextStyle;
+    preserveInternalRuns?: boolean;
   }
 ): IDocumentBody {
   const body = Tools.deepClone(sourceBody);
@@ -1085,6 +1655,10 @@ export function spliceDocumentBodySpan(
     });
   }
 
+  if (options?.preserveInternalRuns && delta === 0) {
+    return body;
+  }
+
   const shiftedRuns: ITextRun[] = [];
   for (const run of body.textRuns ?? []) {
     if (run.ed <= start) {
@@ -1135,26 +1709,78 @@ export function spliceDocumentBodySpan(
 
 /**
  * Inserts a new `CustomRangeType.SDT` control at `rawOffset` in `sourceBody`.
+ * Supports wrapping an existing `[rawOffset, wrapEndOffset)` selection span and inheriting anchor `ITextRun.ts`.
  */
 export function insertSdtControlIntoBody(
   sourceBody: IDocumentBody,
   rawOffset: number,
-  spec: Partial<IDocSdtControlSpec>,
-  initialValue?: string | boolean
+  spec: Partial<IDocSdtControlSpec> & { anchorTextStyle?: Partial<ITextStyle> },
+  initialValue?: string | boolean,
+  options?: {
+    wrapEndOffset?: number;
+  }
 ): { body: IDocumentBody; controlId: string; endOffset: number } {
   const maxInsertOffset = Math.max(0, sourceBody.dataStream.length - 2);
   let insertAt = Math.min(Math.max(0, rawOffset), maxInsertOffset);
 
-  for (const existing of sourceBody.customRanges ?? []) {
-    if (insertAt > existing.startIndex && insertAt <= existing.endIndex) {
-      insertAt = Math.min(existing.endIndex + 1, maxInsertOffset);
+  const hasSelectionWrap =
+    typeof options?.wrapEndOffset === 'number' && options.wrapEndOffset > insertAt;
+  const wrapEndExclusive = hasSelectionWrap
+    ? Math.min(options!.wrapEndOffset!, maxInsertOffset)
+    : insertAt;
+
+  if (!hasSelectionWrap) {
+    for (const existing of sourceBody.customRanges ?? []) {
+      const existingKind = (existing.properties as Record<string, unknown> | undefined)?.yudaoKind;
+      if (existingKind === 'group') continue;
+      if (insertAt > existing.startIndex && insertAt <= existing.endIndex) {
+        insertAt = Math.min(existing.endIndex + 1, maxInsertOffset);
+      }
     }
   }
 
   const controlId = spec.id || `sdt_${generateRandomId(6)}`;
   const kind: DocSdtControlKind = spec.kind ?? 'text';
   const alias = spec.alias ?? '文本控件';
-  const lock: DocSdtLockPolicy = spec.lock ?? 'sdtLocked';
+  const lock: DocSdtLockPolicy = spec.lock ?? (kind === 'group' ? 'contentLocked' : 'sdtLocked');
+  const inheritedTypo = spec.anchorTextStyle ?? resolveBodyOffsetTypography(sourceBody, insertAt);
+
+  // Special case: `'group'` wrapping an existing span keeps internal text, formatting runs, and nested SDT controls intact!
+  if (kind === 'group' && hasSelectionWrap && wrapEndExclusive > insertAt) {
+    const nextBody = Tools.deepClone(sourceBody);
+    const wrappedPlain = nextBody.dataStream
+      .slice(insertAt, wrapEndExclusive)
+      .replace(/[\r\n\u0000-\u001F]/g, '');
+    const properties = buildSdtPropertiesFromSpec(
+      { ...spec, id: controlId, kind, alias, lock, anchorTextStyle: inheritedTypo },
+      false,
+      wrappedPlain
+    );
+    if (!nextBody.customRanges) nextBody.customRanges = [];
+    nextBody.customRanges.push({
+      rangeId: controlId,
+      rangeType: CustomRangeType.SDT,
+      startIndex: insertAt,
+      endIndex: wrapEndExclusive - 1,
+      wholeEntity: false,
+      properties,
+    });
+    nextBody.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+    return {
+      body: nextBody,
+      controlId,
+      endOffset: wrapEndExclusive,
+    };
+  }
+
+  const effectiveInitialValue =
+    initialValue !== undefined
+      ? initialValue
+      : hasSelectionWrap
+        ? sourceBody.dataStream
+            .slice(insertAt, wrapEndExclusive)
+            .replace(/[\r\n\u0000-\u001F]/g, '')
+        : undefined;
 
   const { text, showingPlaceholder, normalizedValue } = formatSdtDisplayText(
     {
@@ -1163,17 +1789,24 @@ export function insertSdtControlIntoBody(
       placeholder: spec.placeholder,
       dateFormat: spec.dateFormat,
       listItems: spec.listItems,
+      options: spec.options,
+      checkboxMarkType: spec.checkboxMarkType,
+      layoutDirection: spec.layoutDirection,
       cascaderOptions: spec.cascaderOptions,
       cascaderSeparator: spec.cascaderSeparator,
       visualChrome: spec.visualChrome,
       prefix: spec.prefix,
       postfix: spec.postfix,
+      preText: spec.preText,
+      postText: spec.postText,
+      minWidthPt: spec.minWidthPt,
+      underlineBlank: spec.underlineBlank,
     },
-    initialValue
+    effectiveInitialValue
   );
 
   const properties = buildSdtPropertiesFromSpec(
-    { ...spec, id: controlId, kind, alias, lock },
+    { ...spec, id: controlId, kind, alias, lock, anchorTextStyle: inheritedTypo },
     showingPlaceholder,
     normalizedValue
   );
@@ -1186,11 +1819,25 @@ export function insertSdtControlIntoBody(
     showingPlaceholder,
     Boolean(spec.bindingPath),
     matchedHighlight,
-    spec.visualChrome
+    spec.visualChrome,
+    inheritedTypo,
+    {
+      underlineBlank: spec.underlineBlank,
+      minWidthPt: spec.minWidthPt,
+      invalidHighlight: spec.invalidHighlight,
+    }
   );
 
-  const nextBody = spliceDocumentBodySpan(sourceBody, insertAt, insertAt - 1, text, {
-    textStyle: style,
+  const replaceEndInclusive = hasSelectionWrap ? wrapEndExclusive - 1 : insertAt - 1;
+  const preserveRuns =
+    kind === 'richText' &&
+    hasSelectionWrap &&
+    !showingPlaceholder &&
+    text.length === wrapEndExclusive - insertAt;
+
+  const nextBody = spliceDocumentBodySpan(sourceBody, insertAt, replaceEndInclusive, text, {
+    textStyle: preserveRuns ? undefined : style,
+    preserveInternalRuns: preserveRuns,
   });
 
   if (!nextBody.customRanges) {
@@ -1201,7 +1848,7 @@ export function insertSdtControlIntoBody(
     rangeType: CustomRangeType.SDT,
     startIndex: insertAt,
     endIndex: insertAt + text.length - 1,
-    wholeEntity: kind === 'checkbox' || kind === 'radio',
+    wholeEntity: kind === 'checkbox' || kind === 'radio' || kind === 'picture' || kind === 'signature',
     properties,
   });
   nextBody.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
@@ -1211,6 +1858,134 @@ export function insertSdtControlIntoBody(
     controlId,
     endOffset: insertAt + text.length,
   };
+}
+
+export function normalizeImageDataUriForSdt(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:image/')) return trimmed;
+  if (trimmed.startsWith('<svg')) {
+    return encodeUtf8Base64DataUri('image/svg+xml', trimmed);
+  }
+  if (/^[A-Za-z0-9+/=\s]+$/.test(trimmed) && trimmed.length >= 16) {
+    return `data:image/png;base64,${trimmed.replace(/\s+/g, '')}`;
+  }
+  return trimmed;
+}
+
+export function applyPictureOrSignatureSdtValueInSnapshot(
+  snapshot: IDocumentData,
+  ctrl: IDocResolvedSdtControl,
+  rawImageValue: string,
+  segmentId?: string
+): boolean {
+  const targetSegId = segmentId ?? ctrl.segmentId;
+  const body = resolveSegmentBodyInSnapshot(snapshot, targetSegId);
+  if (!body) return false;
+  const range = body.customRanges?.find(
+    (r) => r.rangeId === ctrl.id && r.rangeType === CustomRangeType.SDT
+  );
+  if (!range) return false;
+
+  const prevBlockId = (range.properties as Record<string, unknown> | undefined)?.drawingBlockId as
+    | string
+    | undefined;
+  const dataUri = normalizeImageDataUriForSdt(rawImageValue);
+  const inheritedTypo = resolveRangeAnchorTypography(body, range);
+
+  if (!dataUri) {
+    // Revert to empty placeholder and remove previous inline drawing block if any
+    const { text, showingPlaceholder, normalizedValue } = formatSdtDisplayText(ctrl, '');
+    const nextProps = buildSdtPropertiesFromSpec(
+      { ...ctrl, anchorTextStyle: inheritedTypo, drawingBlockId: undefined },
+      showingPlaceholder,
+      normalizedValue
+    );
+    const style = computeSdtVisualStyle(
+      ctrl.kind,
+      ctrl.lock,
+      showingPlaceholder,
+      Boolean(ctrl.bindingPath),
+      undefined,
+      ctrl.visualChrome,
+      inheritedTypo,
+      { underlineBlank: ctrl.underlineBlank, minWidthPt: ctrl.minWidthPt }
+    );
+    const cleanedBody = Tools.deepClone(body);
+    if (prevBlockId && cleanedBody.customBlocks) {
+      cleanedBody.customBlocks = cleanedBody.customBlocks.filter((b) => b.blockId !== prevBlockId);
+    }
+    const nextBody = spliceDocumentBodySpan(cleanedBody, range.startIndex, range.endIndex, text, {
+      targetRangeId: ctrl.id,
+      updatedRangeProperties: nextProps,
+      textStyle: style,
+    });
+    writeSegmentBodyInSnapshot(snapshot, nextBody, targetSegId);
+    return true;
+  }
+
+  const blockId = prevBlockId || `sdt_img_${ctrl.id}`;
+  const widthPt = ctrl.widthPt ?? (ctrl.kind === 'signature' ? 110 : 120);
+  const heightPt = ctrl.heightPt ?? (ctrl.kind === 'signature' ? 44 : 80);
+  const nextProps = buildSdtPropertiesFromSpec(
+    { ...ctrl, anchorTextStyle: inheritedTypo, drawingBlockId: blockId },
+    false,
+    dataUri
+  );
+
+  const preCleaned = Tools.deepClone(body);
+  if (preCleaned.customBlocks) {
+    preCleaned.customBlocks = preCleaned.customBlocks.filter(
+      (b) => b.blockId !== blockId && (b.startIndex < range.startIndex || b.startIndex > range.endIndex)
+    );
+  }
+  const nextBody = spliceDocumentBodySpan(
+    preCleaned,
+    range.startIndex,
+    range.endIndex,
+    DataStreamTreeTokenType.CUSTOM_BLOCK,
+    {
+      targetRangeId: ctrl.id,
+      updatedRangeProperties: nextProps,
+    }
+  );
+  const blocks = [...(nextBody.customBlocks ?? [])].filter((b) => b.blockId !== blockId);
+  blocks.push({ startIndex: range.startIndex, blockId, blockType: 0 });
+  blocks.sort((a, b) => a.startIndex - b.startIndex);
+  nextBody.customBlocks = blocks;
+  writeSegmentBodyInSnapshot(snapshot, nextBody, targetSegId);
+
+  const unitId = snapshot.id || 'doc-1';
+  const drawings = { ...((snapshot.drawings as Record<string, any>) ?? {}) };
+  drawings[blockId] = {
+    unitId,
+    subUnitId: unitId,
+    drawingId: blockId,
+    drawingType: 0,
+    layoutType: 0,
+    behindDoc: 0,
+    wrapText: 0,
+    distT: 0,
+    distB: 0,
+    distL: 0,
+    distR: 0,
+    imageSourceType: 'BASE64',
+    title: ctrl.alias || '',
+    description: '',
+    source: dataUri,
+    transform: { width: widthPt, height: heightPt, left: 0, top: 0, angle: 0 },
+    docTransform: {
+      size: { width: widthPt, height: heightPt },
+      positionH: { relativeFrom: 0, posOffset: 0 },
+      positionV: { relativeFrom: 0, posOffset: 0 },
+      angle: 0,
+    },
+  };
+  snapshot.drawings = drawings;
+  const order = [...(snapshot.drawingsOrder ?? [])];
+  if (!order.includes(blockId)) order.push(blockId);
+  snapshot.drawingsOrder = order;
+  return true;
 }
 
 interface IParsedTableCellSpan {
@@ -1326,7 +2101,9 @@ export function listDocTables(snapshot: Partial<IDocumentData> | null | undefine
       headerRowCount,
       rows: parsedRows.map((r) => ({
         rowIndex: r.rowIndex,
-        cellTexts: r.cells.map((c) => c.rawText.replace(/[\r\n\u0000-\u001F]/g, '')),
+        cellTexts: r.cells.map((c) =>
+          c.rawText.replace(/\r/g, '\n').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+        ),
         loopConfig: loops[`${tbl.tableId}:${r.rowIndex}`],
       })),
     };
@@ -1617,9 +2394,64 @@ function expandDocTableRowLoopsInPlace(
   }
 }
 
+export function parseIsoDateForExpr(raw: unknown): Date | null {
+  if (raw == null) return null;
+  const s = String(raw).trim().replace(/^['"]|['"]$/g, '');
+  if (!s) return null;
+  if (s.toLowerCase() === 'today') {
+    const iso = getLocalTodayIso();
+    const [y, m, d] = iso.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d));
+  }
+  const m = s.match(/^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})/);
+  if (m) {
+    return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  }
+  const parsed = Date.parse(s);
+  return Number.isNaN(parsed) ? null : new Date(parsed);
+}
+
+export function evaluateDocDateDiff(
+  rawStart: unknown,
+  rawEnd: unknown,
+  rawUnit = 'd'
+): number | null {
+  const d1 = parseIsoDateForExpr(rawStart);
+  const d2 = parseIsoDateForExpr(rawEnd);
+  if (!d1 || !d2) return null;
+  const unit = String(rawUnit || 'd')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .toLowerCase();
+  if (unit === 'y' || unit === 'year' || unit === 'years') {
+    let years = d2.getUTCFullYear() - d1.getUTCFullYear();
+    const mDiff = d2.getUTCMonth() - d1.getUTCMonth();
+    if (mDiff < 0 || (mDiff === 0 && d2.getUTCDate() < d1.getUTCDate())) {
+      years -= d2 >= d1 ? 1 : 0;
+    }
+    return years;
+  }
+  if (unit === 'm' || unit === 'month' || unit === 'months') {
+    return (
+      (d2.getUTCFullYear() - d1.getUTCFullYear()) * 12 +
+      (d2.getUTCMonth() - d1.getUTCMonth())
+    );
+  }
+  return Math.round((d2.getTime() - d1.getTime()) / 86_400_000);
+}
+
 export function evaluateVisibleIfCondition(expr: string, data: Record<string, unknown>): boolean {
   const trimmed = expr.trim();
   if (!trimmed) return true;
+
+  // Delegate rich boolean predicates (`in [...]`, `empty(...)`, `notEmpty(...)`, `contains(...)`, `datediff(...)`, `'today'`)
+  if (
+    /\b(?:not\s+in|in)\s*\[/i.test(trimmed) ||
+    /\b(?:empty|notEmpty|contains|datediff|len|count|floor|ceil|power|pow|sqrt)\s*\(/i.test(trimmed) ||
+    /['"]today['"]/i.test(trimmed)
+  ) {
+    return evaluateCascadeCondition(trimmed, data);
+  }
 
   if (trimmed.includes('||')) {
     return trimmed.split('||').some((part) => evaluateVisibleIfCondition(part, data));
@@ -1635,7 +2467,8 @@ export function evaluateVisibleIfCondition(expr: string, data: Record<string, un
     const leftVal = resolvePathValue(data, rawKey);
     const displayMap = (data.__displayMap ?? {}) as Record<string, string>;
     const altDisplay = displayMap[rawKey];
-    const rightClean = rawRight.trim().replace(/^['"]|['"]$/g, '');
+    const rightCleanRaw = rawRight.trim().replace(/^['"]|['"]$/g, '');
+    const rightClean = rightCleanRaw.toLowerCase() === 'today' ? getLocalTodayIso() : rightCleanRaw;
     if (op === '==' || op === '===' || op === '!=' || op === '!==') {
       const leftStr =
         leftVal !== undefined
@@ -1658,7 +2491,17 @@ export function evaluateVisibleIfCondition(expr: string, data: Record<string, un
         : Number.isFinite(Number(rightClean.replace(/[¥￥$,，\s]/g, '')))
           ? Number(rightClean.replace(/[¥￥$,，\s]/g, ''))
           : (evalNumericDocExpression(rightClean, data) ?? Number.NaN);
-    if (Number.isNaN(leftNum) || Number.isNaN(rightNum)) return true;
+    if (Number.isNaN(leftNum) || Number.isNaN(rightNum)) {
+      const dL = parseIsoDateForExpr(leftVal ?? rawKey);
+      const dR = parseIsoDateForExpr(rightResolved ?? rightClean);
+      if (dL && dR) {
+        if (op === '>=') return dL.getTime() >= dR.getTime();
+        if (op === '<=') return dL.getTime() <= dR.getTime();
+        if (op === '>') return dL.getTime() > dR.getTime();
+        if (op === '<') return dL.getTime() < dR.getTime();
+      }
+      return true;
+    }
     if (op === '>=') return leftNum >= rightNum;
     if (op === '<=') return leftNum <= rightNum;
     if (op === '>') return leftNum > rightNum;
@@ -1674,8 +2517,9 @@ export function evaluateVisibleIfCondition(expr: string, data: Record<string, un
 }
 
 /**
- * Compiles and fills all dataset-bound SDT controls, table detail row loops, paragraph loops,
- * conditional `visibleIf` clauses, in-table formulas, and `${field.path}` / `#{field.path}` expressions in `snapshot`.
+ * Compiles and fills all dataset-bound SDT controls (including header/footer `segmentId` controls),
+ * table detail row loops, paragraph loops, conditional `visibleIf` clauses, in-table formulas,
+ * and `${field.path}` / `#{field.path}` expressions in `snapshot`.
  */
 export function fillDatasetIntoDocSnapshot(
   snapshot: IDocumentData,
@@ -1692,28 +2536,46 @@ export function fillDatasetIntoDocSnapshot(
   // 1. Expand table row loops first (`#{set.field}` / `${#items.field}` inside table rows)
   expandDocTableRowLoopsInPlace(nextSnapshot, data, options?.tableRowLoops);
 
-  // 2. Fill all bound SDT controls (and prune hidden `visibleIf` controls)
+  // 2. Fill all bound SDT controls across main body, headers, and footers (preserving anchor rich-text typography!)
   const controls = listDocSdtControls(nextSnapshot);
-  let workingBody = nextSnapshot.body;
 
   for (const ctrl of controls) {
-    const currentRange = workingBody.customRanges?.find((r) => r.rangeId === ctrl.id);
+    const segBody = resolveSegmentBodyInSnapshot(nextSnapshot, ctrl.segmentId);
+    if (!segBody) continue;
+    const currentRange = segBody.customRanges?.find((r) => r.rangeId === ctrl.id);
     if (!currentRange) continue;
 
     if (ctrl.visibleIf && !evaluateVisibleIfCondition(ctrl.visibleIf, data)) {
-      workingBody = spliceDocumentBodySpan(
-        workingBody,
+      const hiddenBody = spliceDocumentBodySpan(
+        segBody,
         currentRange.startIndex,
         currentRange.endIndex,
         ''
       );
-      workingBody.customRanges = (workingBody.customRanges ?? []).filter((r) => r.rangeId !== ctrl.id);
+      hiddenBody.customRanges = (hiddenBody.customRanges ?? []).filter((r) => r.rangeId !== ctrl.id);
+      writeSegmentBodyInSnapshot(nextSnapshot, hiddenBody, ctrl.segmentId);
+      continue;
+    }
+
+    if (ctrl.kind === 'group') {
       continue;
     }
 
     const key = ctrl.bindingPath || ctrl.tag;
     const resolved = resolvePathValue(data, key) ?? data[ctrl.tag];
     if (resolved === undefined) continue;
+
+    const anchorTypo = resolveRangeAnchorTypography(segBody, currentRange);
+
+    if ((ctrl.kind === 'picture' || ctrl.kind === 'signature') && resolved != null) {
+      applyPictureOrSignatureSdtValueInSnapshot(
+        nextSnapshot,
+        ctrl,
+        String(resolved),
+        ctrl.segmentId
+      );
+      continue;
+    }
 
     if (ctrl.kind === 'repeatingSection' && Array.isArray(resolved)) {
       const metaSnap = readDocTemplateMetadataFromSnapshot(nextSnapshot);
@@ -1727,7 +2589,7 @@ export function fillDatasetIntoDocSnapshot(
         repSpec?.emptyText ?? ''
       );
       const nextProps = buildSdtPropertiesFromSpec(
-        { ...ctrl, templateText: tplText },
+        { ...ctrl, templateText: tplText, anchorTextStyle: anchorTypo },
         expanded.length === 0,
         expanded
       );
@@ -1737,10 +2599,11 @@ export function fillDatasetIntoDocSnapshot(
         false,
         true,
         undefined,
-        ctrl.visualChrome
+        ctrl.visualChrome,
+        anchorTypo
       );
-      workingBody = spliceMultiParagraphBodySpan(
-        workingBody,
+      const updatedSegBody = spliceMultiParagraphBodySpan(
+        segBody,
         currentRange.startIndex,
         currentRange.endIndex,
         expanded,
@@ -1750,6 +2613,7 @@ export function fillDatasetIntoDocSnapshot(
           textStyle: style,
         }
       );
+      writeSegmentBodyInSnapshot(nextSnapshot, updatedSegBody, ctrl.segmentId);
       continue;
     }
 
@@ -1763,7 +2627,11 @@ export function fillDatasetIntoDocSnapshot(
             : String(resolved);
 
     const { text, showingPlaceholder, normalizedValue } = formatSdtDisplayText(ctrl, rawVal);
-    const nextProps = buildSdtPropertiesFromSpec(ctrl, showingPlaceholder, normalizedValue);
+    const nextProps = buildSdtPropertiesFromSpec(
+      { ...ctrl, anchorTextStyle: anchorTypo },
+      showingPlaceholder,
+      normalizedValue
+    );
     const matchedHighlight = !showingPlaceholder
       ? matchSdtHighlightRule(ctrl.highlightRules, `${text} ${String(normalizedValue)}`)
       : undefined;
@@ -1773,11 +2641,17 @@ export function fillDatasetIntoDocSnapshot(
       showingPlaceholder,
       Boolean(ctrl.bindingPath),
       matchedHighlight,
-      ctrl.visualChrome
+      ctrl.visualChrome,
+      anchorTypo,
+      {
+        underlineBlank: ctrl.underlineBlank,
+        minWidthPt: ctrl.minWidthPt,
+        invalidHighlight: ctrl.invalidHighlight,
+      }
     );
 
-    workingBody = spliceDocumentBodySpan(
-      workingBody,
+    const updatedSegBody = spliceDocumentBodySpan(
+      segBody,
       currentRange.startIndex,
       currentRange.endIndex,
       text,
@@ -1787,7 +2661,10 @@ export function fillDatasetIntoDocSnapshot(
         textStyle: style,
       }
     );
+    writeSegmentBodyInSnapshot(nextSnapshot, updatedSegBody, ctrl.segmentId);
   }
+
+  let workingBody = nextSnapshot.body!;
 
   // 3. Expand top-level dynamic list paragraphs (`${#items.field}` or `#{#items.field}`) outside tables
   const tableRanges = () => workingBody.tables ?? [];
@@ -1953,8 +2830,9 @@ export type DocBuilderSegment =
       };
     }
   | {
-      sdt: Partial<IDocSdtControlSpec> & { alias: string };
+      sdt: Partial<IDocSdtControlSpec> & { alias: string; anchorTextStyle?: ITextStyle };
       value?: string | boolean;
+      innerSegments?: DocBuilderSegment[];
     }
   | {
       noteRef: {
@@ -1994,6 +2872,7 @@ export interface IDocBuilderParagraphInput {
   kind?: 'paragraph';
   segments: DocBuilderSegment[];
   paragraphStyle?: Record<string, unknown>;
+  bullet?: IParagraph['bullet'];
   callout?: IDocCalloutBlock;
   quote?: IDocQuoteBlock;
 }
@@ -2004,6 +2883,8 @@ export interface IDocBuilderTableCellInput {
   colSpan?: number;
   rowSpan?: number;
   backgroundRgb?: string;
+  /** Optional rich multi-paragraph cell content (preserving multi-run styles & nested SDT controls) */
+  paragraphs?: IDocBuilderParagraphInput[];
 }
 
 export interface IDocBuilderTableInput {
@@ -2056,11 +2937,39 @@ export function buildStructuredDocData(params: {
 
   const blocks: DocBuilderBlockInput[] = params.blocks ?? params.paragraphs ?? [{ segments: [''] }];
 
-  const appendParagraphSegments = (para: IDocBuilderParagraphInput) => {
-    const paraStartOffset = dataStream.length;
-    for (const seg of para.segments) {
+  const appendTextWithNewlines = (
+    rawText: string,
+    style?: ITextStyle,
+    paragraphStyle?: Record<string, unknown>
+  ) => {
+    const parts = rawText.split('\n');
+    parts.forEach((part, idx) => {
+      const st = dataStream.length;
+      dataStream += part;
+      const ed = dataStream.length;
+      if (style && ed > st) {
+        textRuns.push({ st, ed, ts: style });
+      }
+      if (idx < parts.length - 1) {
+        const pIdx = dataStream.length;
+        dataStream += DataStreamTreeTokenType.PARAGRAPH;
+        paragraphs.push({
+          startIndex: pIdx,
+          paragraphId: `p_${generateRandomId(6)}`,
+          ...(paragraphStyle ? { paragraphStyle: paragraphStyle as any } : {}),
+        });
+      }
+    });
+  };
+
+  const appendSegmentList = (segs: DocBuilderSegment[], para: IDocBuilderParagraphInput) => {
+    for (const seg of segs) {
       if (typeof seg === 'string') {
-        dataStream += seg;
+        if (seg.includes('\n')) {
+          appendTextWithNewlines(seg, undefined, para.paragraphStyle);
+        } else {
+          dataStream += seg;
+        }
       } else if ('pageBreak' in seg && seg.pageBreak) {
         dataStream += DataStreamTreeTokenType.PAGE_BREAK;
       } else if ('tab' in seg && seg.tab) {
@@ -2154,11 +3063,16 @@ export function buildStructuredDocData(params: {
         });
       } else if ('text' in seg) {
         const st = dataStream.length;
-        dataStream += seg.text;
-        const ed = dataStream.length;
-        if (seg.style && seg.text.length > 0) {
-          textRuns.push({ st, ed, ts: seg.style });
+        if (seg.text.includes('\n')) {
+          appendTextWithNewlines(seg.text, seg.style, para.paragraphStyle);
+        } else {
+          dataStream += seg.text;
+          const ed = dataStream.length;
+          if (seg.style && seg.text.length > 0) {
+            textRuns.push({ st, ed, ts: seg.style });
+          }
         }
+        const ed = dataStream.length;
         if (seg.trackRevision && ed > st) {
           builtRevisions.push({
             id: seg.trackRevision.id || `rev_${generateRandomId(6)}`,
@@ -2167,15 +3081,45 @@ export function buildStructuredDocData(params: {
             createdAt: seg.trackRevision.createdAt || new Date().toISOString(),
             startIndex: st,
             endIndex: ed,
-            text: seg.text,
+            text: seg.text.replace(/\n/g, '\r'),
             status: seg.trackRevision.status ?? 'pending',
           });
         }
       } else if ('sdt' in seg) {
         const spec = seg.sdt;
         const kind: DocSdtControlKind = spec.kind ?? 'text';
-        const lock: DocSdtLockPolicy = spec.lock ?? 'sdtLocked';
+        const lock: DocSdtLockPolicy = spec.lock ?? (kind === 'group' ? 'contentLocked' : 'sdtLocked');
         const controlId = spec.id || `sdt_${generateRandomId(6)}`;
+        const anchorTypo = extractAnchorTypography(
+          (spec as { anchorTextStyle?: ITextStyle }).anchorTextStyle
+        );
+        if (seg.innerSegments && seg.innerSegments.length > 0) {
+          const st = dataStream.length;
+          appendSegmentList(seg.innerSegments, para);
+          const ed = dataStream.length;
+          if (ed > st) {
+            const rawJoined = dataStream.slice(st, ed).replace(/[\r\n\u0000-\u001F]/g, '');
+            const normVal =
+              typeof seg.value === 'string' && seg.value ? seg.value : rawJoined;
+            customRanges.push({
+              rangeId: controlId,
+              rangeType: CustomRangeType.SDT,
+              startIndex: st,
+              endIndex: ed - 1,
+              wholeEntity:
+                kind === 'checkbox' ||
+                kind === 'radio' ||
+                kind === 'picture' ||
+                kind === 'signature',
+              properties: buildSdtPropertiesFromSpec(
+                { ...spec, id: controlId, kind, lock, anchorTextStyle: anchorTypo },
+                false,
+                normVal
+              ),
+            });
+          }
+          continue;
+        }
         const { text, showingPlaceholder, normalizedValue } = formatSdtDisplayText(
           {
             kind,
@@ -2183,11 +3127,18 @@ export function buildStructuredDocData(params: {
             placeholder: spec.placeholder,
             dateFormat: spec.dateFormat,
             listItems: spec.listItems,
+            options: spec.options,
+            checkboxMarkType: spec.checkboxMarkType,
+            layoutDirection: spec.layoutDirection,
             cascaderOptions: spec.cascaderOptions,
             cascaderSeparator: spec.cascaderSeparator,
             visualChrome: spec.visualChrome,
             prefix: spec.prefix,
             postfix: spec.postfix,
+            preText: spec.preText,
+            postText: spec.postText,
+            minWidthPt: spec.minWidthPt,
+            underlineBlank: spec.underlineBlank,
           },
           seg.value
         );
@@ -2206,7 +3157,13 @@ export function buildStructuredDocData(params: {
             showingPlaceholder,
             Boolean(spec.bindingPath),
             matchedHighlight,
-            spec.visualChrome
+            spec.visualChrome,
+            anchorTypo,
+            {
+              underlineBlank: spec.underlineBlank,
+              minWidthPt: spec.minWidthPt,
+              invalidHighlight: spec.invalidHighlight,
+            }
           ),
         });
         customRanges.push({
@@ -2214,15 +3171,20 @@ export function buildStructuredDocData(params: {
           rangeType: CustomRangeType.SDT,
           startIndex: st,
           endIndex: ed - 1,
-          wholeEntity: kind === 'checkbox' || kind === 'radio',
+          wholeEntity: kind === 'checkbox' || kind === 'radio' || kind === 'picture' || kind === 'signature',
           properties: buildSdtPropertiesFromSpec(
-            { ...spec, id: controlId, kind, lock },
+            { ...spec, id: controlId, kind, lock, anchorTextStyle: anchorTypo },
             showingPlaceholder,
             normalizedValue
           ),
         });
       }
     }
+  };
+
+  const appendParagraphSegments = (para: IDocBuilderParagraphInput) => {
+    const paraStartOffset = dataStream.length;
+    appendSegmentList(para.segments, para);
 
     const pIdx = dataStream.length;
     if (para.callout && pIdx > paraStartOffset) {
@@ -2265,6 +3227,7 @@ export function buildStructuredDocData(params: {
       startIndex: pIdx,
       paragraphId: `p_${generateRandomId(6)}`,
       ...(para.paragraphStyle ? { paragraphStyle: para.paragraphStyle as any } : {}),
+      ...(para.bullet ? { bullet: para.bullet } : {}),
     });
   };
 
@@ -2287,18 +3250,19 @@ export function buildStructuredDocData(params: {
           const cellObj: IDocBuilderTableCellInput =
             typeof rawCell === 'string' ? { text: rawCell } : rawCell;
           dataStream += DataStreamTreeTokenType.TABLE_CELL_START;
-          const st = dataStream.length;
-          dataStream += cellObj.text;
-          const ed = dataStream.length;
-          if (cellObj.style && ed > st) {
-            textRuns.push({ st, ed, ts: cellObj.style });
+          if (cellObj.paragraphs && cellObj.paragraphs.length > 0) {
+            for (const cellPara of cellObj.paragraphs) {
+              appendParagraphSegments(cellPara);
+            }
+          } else {
+            appendTextWithNewlines(cellObj.text, cellObj.style);
+            const pIdx = dataStream.length;
+            dataStream += DataStreamTreeTokenType.PARAGRAPH;
+            paragraphs.push({
+              startIndex: pIdx,
+              paragraphId: `p_tc_${generateRandomId(6)}`,
+            });
           }
-          const pIdx = dataStream.length;
-          dataStream += DataStreamTreeTokenType.PARAGRAPH;
-          paragraphs.push({
-            startIndex: pIdx,
-            paragraphId: `p_tc_${generateRandomId(6)}`,
-          });
           const sIdx = dataStream.length;
           dataStream += DataStreamTreeTokenType.SECTION_BREAK;
           sectionBreaks.push({
@@ -2472,6 +3436,9 @@ export function extractDocCatalog(snapshot: Partial<IDocumentData> | null | unde
     tables.some((t) => offset >= t.startIndex && offset < t.endIndex);
 
   const sortedParas = [...body.paragraphs].sort((a, b) => a.startIndex - b.startIndex);
+  const noteRanges = (body.customRanges ?? []).filter(
+    (r) => r.rangeType === CustomRangeType.FOOTNOTE || r.rangeType === CustomRangeType.ENDNOTE
+  );
   const catalog: IDocCatalogItem[] = [];
 
   for (let i = 0; i < sortedParas.length; i++) {
@@ -2479,10 +3446,14 @@ export function extractDocCatalog(snapshot: Partial<IDocumentData> | null | unde
     const pEnd = para.startIndex;
     if (isInsideTable(pEnd)) continue;
     const pStart = i === 0 ? 0 : sortedParas[i - 1].startIndex + 1;
-    const cleanText = stream
-      .slice(pStart, pEnd)
-      .replace(/[\r\n\u0000-\u001F]/g, '')
-      .trim();
+    let rawHeading = '';
+    for (let pos = pStart; pos < pEnd; pos++) {
+      if (noteRanges.some((nr) => pos >= nr.startIndex && pos <= nr.endIndex)) {
+        continue;
+      }
+      rawHeading += stream[pos];
+    }
+    const cleanText = rawHeading.replace(/[\r\n\u0000-\u001F]/g, '').trim();
     if (!cleanText || cleanText.length > 80) continue;
 
     let level: 1 | 2 | 3 | 4 | 5 | 6 | null = null;
@@ -3232,12 +4203,94 @@ function evalNumericDocExpression(raw: string, values: Record<string, unknown>):
           continue;
         }
 
-        if (fnUpper === 'ABS') {
+        if (fnUpper === 'ABS' || fnUpper === 'FLOOR' || fnUpper === 'CEIL' || fnUpper === 'SQRT') {
           if (rawArgs.length === 0) return null;
           const xVal = evalNumericDocExpression(rawArgs[0], values);
           if (xVal === null) return null;
-          built += String(Math.abs(xVal));
+          const res =
+            fnUpper === 'ABS'
+              ? Math.abs(xVal)
+              : fnUpper === 'FLOOR'
+                ? Math.floor(xVal)
+                : fnUpper === 'CEIL'
+                  ? Math.ceil(xVal)
+                  : xVal >= 0
+                    ? Math.sqrt(xVal)
+                    : 0;
+          built += res < 0 ? `(${res})` : String(res);
           continue;
+        }
+
+        if (fnUpper === 'POWER' || fnUpper === 'POW') {
+          if (rawArgs.length < 2) return null;
+          const baseVal = evalNumericDocExpression(rawArgs[0], values);
+          const expVal = evalNumericDocExpression(rawArgs[1], values);
+          if (baseVal === null || expVal === null) return null;
+          const res = baseVal ** expVal;
+          if (!Number.isFinite(res)) return null;
+          built += res < 0 ? `(${res})` : String(res);
+          continue;
+        }
+
+        if (fnUpper === 'LEN') {
+          if (rawArgs.length === 0) return null;
+          const argTrim = rawArgs[0].trim();
+          let resolvedArg: unknown;
+          if (
+            (argTrim.startsWith("'") && argTrim.endsWith("'")) ||
+            (argTrim.startsWith('"') && argTrim.endsWith('"'))
+          ) {
+            resolvedArg = argTrim.slice(1, -1);
+          } else {
+            resolvedArg = resolvePathValue(values, argTrim) ?? values[argTrim];
+          }
+          const lenVal = Array.isArray(resolvedArg)
+            ? resolvedArg.length
+            : resolvedArg == null
+              ? 0
+              : Array.from(String(resolvedArg)).length;
+          built += String(lenVal);
+          continue;
+        }
+
+        if (fnUpper === 'DATEDIFF') {
+          if (rawArgs.length < 2) return null;
+          const resolveDateArg = (arg: string): unknown => {
+            const clean = arg.trim();
+            if (
+              (clean.startsWith("'") && clean.endsWith("'")) ||
+              (clean.startsWith('"') && clean.endsWith('"'))
+            ) {
+              return clean.slice(1, -1);
+            }
+            if (clean.toLowerCase() === 'today') return 'today';
+            return resolvePathValue(values, clean) ?? values[clean] ?? clean;
+          };
+          const diff = evaluateDocDateDiff(
+            resolveDateArg(rawArgs[0]),
+            resolveDateArg(rawArgs[1]),
+            rawArgs[2] ?? 'd'
+          );
+          if (diff === null) return null;
+          built += diff < 0 ? `(${diff})` : String(diff);
+          continue;
+        }
+
+        if (fnUpper === 'COUNT' && rawArgs.length === 1) {
+          const singleArg = rawArgs[0].trim();
+          const direct = resolvePathValue(values, singleArg) ?? values[singleArg];
+          if (Array.isArray(direct)) {
+            built += String(direct.length);
+            continue;
+          }
+          if (typeof direct === 'string') {
+            const parts = direct
+              .split(/[,，;；|]/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            built += String(parts.length);
+            continue;
+          }
         }
 
         if (fnUpper === 'ROUND') {
@@ -3405,7 +4458,8 @@ export function evaluateComputedSdtControlsInPlace(
     const currentComputed = listDocSdtControls(snapshot).filter((c) => Boolean(c.computedExpr?.trim()));
 
     for (const ctrl of currentComputed) {
-      const liveBody = snapshot.body!;
+      const liveBody = resolveSegmentBodyInSnapshot(snapshot, ctrl.segmentId);
+      if (!liveBody) continue;
       const targetRange = liveBody.customRanges?.find(
         (r) => r.rangeId === ctrl.id && r.rangeType === CustomRangeType.SDT
       );
@@ -3415,7 +4469,7 @@ export function evaluateComputedSdtControlsInPlace(
       const computedVal = evaluateSafeDocExpression(ctrl.computedExpr, ctx);
       if (computedVal === null) continue;
 
-      const latestResolved = parseSdtRangeToResolved(liveBody, targetRange);
+      const latestResolved = parseSdtRangeToResolved(liveBody, targetRange, ctrl.segmentId);
       if (!latestResolved) continue;
 
       const { text, showingPlaceholder, normalizedValue } = formatSdtDisplayText(
@@ -3431,7 +4485,12 @@ export function evaluateComputedSdtControlsInPlace(
         continue;
       }
 
-      const nextProps = buildSdtPropertiesFromSpec(latestResolved, showingPlaceholder, normalizedValue);
+      const anchorTypo = resolveRangeAnchorTypography(liveBody, targetRange);
+      const nextProps = buildSdtPropertiesFromSpec(
+        { ...latestResolved, anchorTextStyle: anchorTypo },
+        showingPlaceholder,
+        normalizedValue
+      );
       const matchedHighlight = !showingPlaceholder
         ? matchSdtHighlightRule(latestResolved.highlightRules, `${text} ${String(normalizedValue)}`)
         : undefined;
@@ -3441,11 +4500,17 @@ export function evaluateComputedSdtControlsInPlace(
         showingPlaceholder,
         Boolean(latestResolved.bindingPath),
         matchedHighlight,
-        latestResolved.visualChrome
+        latestResolved.visualChrome,
+        anchorTypo,
+        {
+          underlineBlank: latestResolved.underlineBlank,
+          minWidthPt: latestResolved.minWidthPt,
+          invalidHighlight: latestResolved.invalidHighlight,
+        }
       );
 
       const oldLen = targetRange.endIndex - targetRange.startIndex + 1;
-      snapshot.body = spliceDocumentBodySpan(
+      const updatedBody = spliceDocumentBodySpan(
         liveBody,
         targetRange.startIndex,
         targetRange.endIndex,
@@ -3456,16 +4521,19 @@ export function evaluateComputedSdtControlsInPlace(
           textStyle: style,
         }
       );
+      writeSegmentBodyInSnapshot(snapshot, updatedBody, ctrl.segmentId);
 
-      const meta = readDocTemplateMetadataFromSnapshot(snapshot);
-      if (meta.revisions?.length && text.length !== oldLen) {
-        meta.revisions = shiftTrackRevisions(
-          meta.revisions,
-          targetRange.startIndex,
-          oldLen,
-          text.length
-        );
-        writeDocTemplateMetadataToSnapshot(snapshot, meta);
+      if (!ctrl.segmentId) {
+        const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+        if (meta.revisions?.length && text.length !== oldLen) {
+          meta.revisions = shiftTrackRevisions(
+            meta.revisions,
+            targetRange.startIndex,
+            oldLen,
+            text.length
+          );
+          writeDocTemplateMetadataToSnapshot(snapshot, meta);
+        }
       }
 
       passChanged = true;
@@ -3504,6 +4572,9 @@ export function toControlSpecSnapshot(ctrl: IDocResolvedSdtControl): IDocSdtCont
     checked: ctrl.checked,
     dateFormat: ctrl.dateFormat,
     listItems: ctrl.listItems ? Tools.deepClone(ctrl.listItems) : undefined,
+    ...(ctrl.options ? { options: Tools.deepClone(ctrl.options) } : {}),
+    ...(ctrl.checkboxMarkType ? { checkboxMarkType: ctrl.checkboxMarkType } : {}),
+    ...(ctrl.layoutDirection ? { layoutDirection: ctrl.layoutDirection } : {}),
     highlightRules: ctrl.highlightRules ? Tools.deepClone(ctrl.highlightRules) : undefined,
     visibleIf: ctrl.visibleIf,
     computedExpr: ctrl.computedExpr,
@@ -3513,10 +4584,28 @@ export function toControlSpecSnapshot(ctrl: IDocResolvedSdtControl): IDocSdtCont
     visualChrome: ctrl.visualChrome,
     prefix: ctrl.prefix,
     postfix: ctrl.postfix,
+    ...(ctrl.preText !== undefined ? { preText: ctrl.preText } : {}),
+    ...(ctrl.postText !== undefined ? { postText: ctrl.postText } : {}),
+    ...(ctrl.minWidthPt !== undefined ? { minWidthPt: ctrl.minWidthPt } : {}),
+    ...(ctrl.underlineBlank !== undefined ? { underlineBlank: ctrl.underlineBlank } : {}),
+    ...(ctrl.pasteDisabled !== undefined ? { pasteDisabled: ctrl.pasteDisabled } : {}),
+    ...(ctrl.hint !== undefined ? { hint: ctrl.hint } : {}),
+    ...(ctrl.calculatorEnabled !== undefined ? { calculatorEnabled: ctrl.calculatorEnabled } : {}),
+    ...(ctrl.minLength !== undefined ? { minLength: ctrl.minLength } : {}),
+    ...(ctrl.maxLength !== undefined ? { maxLength: ctrl.maxLength } : {}),
+    ...(ctrl.integer !== undefined ? { integer: ctrl.integer } : {}),
+    ...(ctrl.precision !== undefined ? { precision: ctrl.precision } : {}),
+    ...(ctrl.minDate ? { minDate: ctrl.minDate } : {}),
+    ...(ctrl.maxDate ? { maxDate: ctrl.maxDate } : {}),
+    ...(ctrl.minChecked !== undefined ? { minChecked: ctrl.minChecked } : {}),
+    ...(ctrl.maxChecked !== undefined ? { maxChecked: ctrl.maxChecked } : {}),
+    ...(ctrl.widthPt !== undefined ? { widthPt: ctrl.widthPt } : {}),
+    ...(ctrl.heightPt !== undefined ? { heightPt: ctrl.heightPt } : {}),
     validatorPreset: ctrl.validatorPreset,
     validatorPattern: ctrl.validatorPattern,
     validatorMessage: ctrl.validatorMessage,
     editableRoles: ctrl.editableRoles ? [...ctrl.editableRoles] : undefined,
+    ...(ctrl.templateText !== undefined ? { templateText: ctrl.templateText } : {}),
   };
 }
 
@@ -3540,7 +4629,7 @@ export function evaluateLiveVisibilityClauses(
   }
 
   const clauses: IDocVisibilityClause[] = [...(meta.visibilityClauses ?? [])];
-  const liveControls = listDocSdtControls(nextSnapshot);
+  const liveControls = listDocSdtControls(nextSnapshot).filter((c) => !c.segmentId);
 
   // Auto-discover any SDT control in the body with `visibleIf` and sync its latest template backup
   liveControls.forEach((ctrl, idx) => {

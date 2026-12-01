@@ -31,6 +31,7 @@ export interface IDocSdtService {
 
   getActiveControlId(): string | null;
   setActiveControlId(controlId: string | null): void;
+  bumpRevision(unitId?: string): void;
 
   getTemplateMetadata(unitId: string): IDocTemplateMetadata;
   setTemplateMetadata(unitId: string, metadata: IDocTemplateMetadata): void;
@@ -94,6 +95,11 @@ export class DocSdtService extends Disposable implements IDocSdtService {
     if (this._activeControlId$.getValue() !== controlId) {
       this._activeControlId$.next(controlId);
     }
+  }
+
+  bumpRevision(unitId?: string): void {
+    const resolvedUnit = unitId || this._getDocModel()?.getUnitId() || 'doc';
+    this._metadataChange$.next(`${resolvedUnit}:${Date.now()}`);
   }
 
   private _getDocModel(unitId?: string): DocumentDataModel | null {

@@ -222,6 +222,55 @@ import {
   SetDocCascadeRulesCommand,
   SetDocMainBadgeCommand,
   unregisterDocMacro,
+  AutoFitDocTableCommand,
+  CleanUpDocFormattingCommand,
+  CompareDocSnapshotsToTrackCommand,
+  DeleteDocColumnGroupCommand,
+  DeleteDocNoteCommand,
+  type DocListGlyphType,
+  type DocNoteType,
+  type DocPageOrientation,
+  type DocTableAutoFitMode,
+  type DocTableBorderPreset,
+  type DocTextDirection,
+  exportDocToMarkdown,
+  getDocCopyPastePolicyFromSnapshot,
+  getDocCustomPropertiesFromSnapshot,
+  getDocListsFromSnapshot,
+  getDocNoteSettingsFromSnapshot,
+  getDocTableCellProperties,
+  HighlightInvalidDocSdtCommand,
+  IDocActionMacroService,
+  type IDocCleanUpFormattingOptions,
+  type IDocCleanUpFormattingResult,
+  type IDocCopyPastePolicy,
+  type IDocListInsertSpec,
+  type IDocListParagraphInfo,
+  type IDocNoteEntry,
+  type IDocNoteSettings,
+  type IDocRecordedActionMacro,
+  type IDocTableCellProperties,
+  type IDocVisualComparisonOptions,
+  type IDocVisualComparisonResult,
+  importMarkdownToDocData,
+  InsertDocEndnoteCommand,
+  InsertDocFootnoteCommand,
+  InsertDocListCommand,
+  JumpDocSdtControlCommand,
+  listDocNotesFromSnapshot,
+  RemoveDocTableOfContentsCommand,
+  SetDocCopyPastePolicyCommand,
+  SetDocCustomPropertiesCommand,
+  SetDocListGlyphTypeCommand,
+  SetDocListLevelCommand,
+  SetDocNoteSettingsCommand,
+  SetDocSectionOrientationCommand,
+  SetDocTableBorderPresetCommand,
+  SetDocTableCellPropertiesCommand,
+  SetDocTextDirectionCommand,
+  ToggleDocListCheckboxCommand,
+  UpdateDocColumnGroupCommand,
+  UpdateDocNoteCommand,
 } from '@yudao/univer-docs';
 
 export class FEnterpriseDoc {
@@ -282,44 +331,66 @@ export class FEnterpriseDoc {
   insertSdtControl(
     spec: Partial<IDocSdtControlSpec> & { alias: string },
     initialValue?: string | boolean,
-    offset?: number
+    offset?: number,
+    segmentId?: string
   ): boolean {
     return this._commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
       unitId: this.getId(),
       offset,
+      segmentId,
       spec,
       initialValue,
     });
   }
 
-  updateSdtValue(controlId: string, value: string | boolean, force = false): boolean {
+  updateSdtValue(
+    controlId: string,
+    value: string | boolean,
+    force = false,
+    segmentId?: string
+  ): boolean {
     return this._commandService.syncExecuteCommand(UpdateDocSdtValueCommand.id, {
       unitId: this.getId(),
       controlId,
       value,
       force,
+      segmentId,
     });
   }
 
-  updateSdtProperties(controlId: string, patch: Partial<IDocSdtControlSpec>): boolean {
+  updateSdtProperties(
+    controlId: string,
+    patch: Partial<IDocSdtControlSpec>,
+    segmentId?: string
+  ): boolean {
     return this._commandService.syncExecuteCommand(UpdateDocSdtPropertiesCommand.id, {
       unitId: this.getId(),
       controlId,
       patch,
+      segmentId,
     });
   }
 
-  deleteSdtControl(controlId: string, keepText = false, force = false): boolean {
+  deleteSdtControl(
+    controlId: string,
+    keepText = false,
+    force = false,
+    segmentId?: string
+  ): boolean {
     return this._commandService.syncExecuteCommand(DeleteDocSdtCommand.id, {
       unitId: this.getId(),
       controlId,
       keepText,
       force,
+      segmentId,
     });
   }
 
-  getSdtControls(): IDocResolvedSdtControl[] {
-    return listDocSdtControls(this.save());
+  getSdtControls(options?: {
+    includeSegments?: boolean;
+    segmentId?: string;
+  }): IDocResolvedSdtControl[] {
+    return listDocSdtControls(this.save(), options);
   }
 
   getFormValues(): Record<string, string | boolean> {
@@ -449,13 +520,16 @@ export class FEnterpriseDoc {
 
   async exportDocx(
     data?: Record<string, unknown>,
-    options?: { target?: DocIoTarget }
+    options?: { target?: DocIoTarget; signatureImageDataUrl?: string }
   ): Promise<Uint8Array> {
     return this._injector.get(IDocIoService).exportDoc({
       unitId: this.getId(),
       snapshot: this.save(),
       format: 'docx',
       data,
+      pdfOptions: options?.signatureImageDataUrl
+        ? { signatureImageDataUrl: options.signatureImageDataUrl }
+        : undefined,
       target: options?.target,
     });
   }
@@ -977,11 +1051,16 @@ export class FEnterpriseDoc {
     });
   }
 
-  insertSectionBreak(type: DocSectionBreakKind = 'nextPage', offset?: number): boolean {
+  insertSectionBreak(
+    type: DocSectionBreakKind = 'nextPage',
+    offset?: number,
+    orientation?: DocPageOrientation
+  ): boolean {
     return this._commandService.syncExecuteCommand(InsertDocSectionBreakCommand.id, {
       unitId: this.getId(),
       breakType: type,
       offset,
+      orientation,
     });
   }
 
@@ -1565,6 +1644,359 @@ export class FEnterpriseDoc {
       unitId: this.getId(),
       pageIndex,
     });
+  }
+
+  // ---- Round 1: Footnotes & Endnotes ----
+
+  insertFootnote(text: string, offset?: number, id?: string): IDocNoteEntry | null {
+    let created: IDocNoteEntry | null = null;
+    const ok = this._commandService.syncExecuteCommand(InsertDocFootnoteCommand.id, {
+      unitId: this.getId(),
+      text,
+      offset,
+      id,
+      onResult: (note: IDocNoteEntry) => {
+        created = note;
+      },
+    });
+    if (!ok) return null;
+    return created ?? this.getNotes('footnote').slice(-1)[0] ?? null;
+  }
+
+  insertEndnote(text: string, offset?: number, id?: string): IDocNoteEntry | null {
+    let created: IDocNoteEntry | null = null;
+    const ok = this._commandService.syncExecuteCommand(InsertDocEndnoteCommand.id, {
+      unitId: this.getId(),
+      text,
+      offset,
+      id,
+      onResult: (note: IDocNoteEntry) => {
+        created = note;
+      },
+    });
+    if (!ok) return null;
+    return created ?? this.getNotes('endnote').slice(-1)[0] ?? null;
+  }
+
+  updateNote(noteId: string, text: string): boolean {
+    return this._commandService.syncExecuteCommand(UpdateDocNoteCommand.id, {
+      unitId: this.getId(),
+      noteId,
+      text,
+    });
+  }
+
+  deleteNote(noteId: string): boolean {
+    return this._commandService.syncExecuteCommand(DeleteDocNoteCommand.id, {
+      unitId: this.getId(),
+      noteId,
+    });
+  }
+
+  getNotes(noteType?: DocNoteType): IDocNoteEntry[] {
+    return listDocNotesFromSnapshot(this.save(), noteType);
+  }
+
+  setNoteSettings(noteType: DocNoteType, settings: Partial<IDocNoteSettings>): boolean {
+    return this._commandService.syncExecuteCommand(SetDocNoteSettingsCommand.id, {
+      unitId: this.getId(),
+      noteType,
+      settings,
+    });
+  }
+
+  getNoteSettings(noteType: DocNoteType): IDocNoteSettings {
+    return getDocNoteSettingsFromSnapshot(this.save(), noteType);
+  }
+
+  // ---- Round 1: Multi-Level Lists, TOC Remove, Column Update/Delete & Custom Properties ----
+
+  insertDocList(
+    spec?: IDocListInsertSpec & {
+      offset?: number;
+      items?: Array<{ text: string; level?: number; checked?: boolean; glyphType?: DocListGlyphType }>;
+    }
+  ): { listId: string; affectedParagraphIds: string[] } | null {
+    let created: { listId: string; affectedParagraphIds: string[] } | null = null;
+    const ok = this._commandService.syncExecuteCommand(InsertDocListCommand.id, {
+      unitId: this.getId(),
+      ...(spec ?? {}),
+      onResult: (res: { listId: string; affectedParagraphIds: string[] }) => {
+        created = res;
+      },
+    });
+    if (!ok) return null;
+    return created;
+  }
+
+  setDocListGlyphType(
+    listIdOrParagraphId: string,
+    glyphType: DocListGlyphType,
+    level?: number
+  ): boolean {
+    return this._commandService.syncExecuteCommand(SetDocListGlyphTypeCommand.id, {
+      unitId: this.getId(),
+      listIdOrParagraphId,
+      glyphType,
+      level,
+    });
+  }
+
+  setDocListLevel(paragraphIdOrOffset: string | number, nestingLevel: number): boolean {
+    return this._commandService.syncExecuteCommand(SetDocListLevelCommand.id, {
+      unitId: this.getId(),
+      paragraphIdOrOffset,
+      nestingLevel,
+    });
+  }
+
+  toggleDocListCheckbox(paragraphId: string, checked?: boolean): boolean {
+    return this._commandService.syncExecuteCommand(ToggleDocListCheckboxCommand.id, {
+      unitId: this.getId(),
+      paragraphId,
+      checked,
+    });
+  }
+
+  getDocLists(): IDocListParagraphInfo[] {
+    return getDocListsFromSnapshot(this.save());
+  }
+
+  removeTableOfContents(): boolean {
+    return this._commandService.syncExecuteCommand(RemoveDocTableOfContentsCommand.id, {
+      unitId: this.getId(),
+    });
+  }
+
+  updateColumnGroup(patch: Partial<IDocColumnGroupConfig>): boolean {
+    return this._commandService.syncExecuteCommand(UpdateDocColumnGroupCommand.id, {
+      unitId: this.getId(),
+      patch,
+    });
+  }
+
+  deleteColumnGroup(): boolean {
+    return this._commandService.syncExecuteCommand(DeleteDocColumnGroupCommand.id, {
+      unitId: this.getId(),
+    });
+  }
+
+  setCustomProperties(
+    customProperties: Record<string, string | number | boolean>,
+    company?: string,
+    title?: string
+  ): boolean {
+    return this._commandService.syncExecuteCommand(SetDocCustomPropertiesCommand.id, {
+      unitId: this.getId(),
+      customProperties,
+      company,
+      title,
+    });
+  }
+
+  getCustomProperties(): {
+    company?: string;
+    customProperties: Record<string, string | number | boolean>;
+  } {
+    return getDocCustomPropertiesFromSnapshot(this.save());
+  }
+
+  // ---- Round 1: Bidirectional Markdown (`.md`) ----
+
+  importMarkdown(markdown: string, title?: string): IDocumentData {
+    const parsed = importMarkdownToDocData(markdown, title || this.getTitle() || '未命名文档');
+    if (parsed.body) {
+      this._commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
+        unitId: this.getId(),
+        snapshot: parsed,
+      });
+    }
+    return parsed;
+  }
+
+  async exportMarkdown(
+    data?: Record<string, unknown>,
+    options?: { target?: DocIoTarget }
+  ): Promise<string> {
+    if (options?.target !== 'server') {
+      return exportDocToMarkdown(this.save(), data);
+    }
+    const bytes = await this._injector.get(IDocIoService).exportDoc({
+      unitId: this.getId(),
+      snapshot: this.save(),
+      format: 'md',
+      data,
+      target: options?.target,
+    });
+    return new TextDecoder().decode(bytes);
+  }
+
+  // ---- Round 1: Advanced SDT Validation Highlight & Tab Jump ----
+
+  highlightInvalidControls(clear = false): boolean {
+    return this._commandService.syncExecuteCommand(HighlightInvalidDocSdtCommand.id, {
+      unitId: this.getId(),
+      clear,
+    });
+  }
+
+  jumpToControl(
+    directionOrOptions?: 'next' | 'prev' | { direction?: 'next' | 'prev'; controlId?: string }
+  ): boolean {
+    const opts =
+      typeof directionOrOptions === 'string'
+        ? { direction: directionOrOptions }
+        : (directionOrOptions ?? {});
+    return this._commandService.syncExecuteCommand(JumpDocSdtControlCommand.id, {
+      unitId: this.getId(),
+      ...opts,
+    });
+  }
+
+  // ---- Round 1: Bidi/RTL, Copy/Paste Policy, Table Presets/Slash/AutoFit, Orientation, WordTool, Macros & Visual Diff ----
+
+  setTextDirection(
+    direction: DocTextDirection,
+    target?: {
+      paragraphIds?: string[];
+      startOffset?: number;
+      endOffset?: number;
+      tableIndex?: number;
+      tableId?: string;
+    }
+  ): boolean {
+    return this._commandService.syncExecuteCommand(SetDocTextDirectionCommand.id, {
+      unitId: this.getId(),
+      direction,
+      ...(target ?? {}),
+    });
+  }
+
+  setCopyPastePolicy(policy: Partial<IDocCopyPastePolicy>): boolean {
+    return this._commandService.syncExecuteCommand(SetDocCopyPastePolicyCommand.id, {
+      unitId: this.getId(),
+      policy,
+    });
+  }
+
+  getCopyPastePolicy(): IDocCopyPastePolicy {
+    return getDocCopyPastePolicyFromSnapshot(this.save());
+  }
+
+  setTableBorderPreset(
+    tableIndexOrId: number | string,
+    preset: DocTableBorderPreset,
+    color?: string,
+    widthPt?: number
+  ): boolean {
+    return this._commandService.syncExecuteCommand(SetDocTableBorderPresetCommand.id, {
+      unitId: this.getId(),
+      tableIndexOrId,
+      preset,
+      color,
+      widthPt,
+    });
+  }
+
+  setTableCellProperties(
+    tableIndexOrId: number | string,
+    rowIndex: number,
+    colIndex: number,
+    properties: IDocTableCellProperties
+  ): boolean {
+    return this._commandService.syncExecuteCommand(SetDocTableCellPropertiesCommand.id, {
+      unitId: this.getId(),
+      tableIndexOrId,
+      rowIndex,
+      colIndex,
+      properties,
+    });
+  }
+
+  getTableCellProperties(
+    tableId: string,
+    rowIndex: number,
+    colIndex: number
+  ): IDocTableCellProperties | undefined {
+    return getDocTableCellProperties(this.save(), tableId, rowIndex, colIndex);
+  }
+
+  autoFitTable(tableIndexOrId: number | string, mode: DocTableAutoFitMode = 'window'): boolean {
+    return this._commandService.syncExecuteCommand(AutoFitDocTableCommand.id, {
+      unitId: this.getId(),
+      tableIndexOrId,
+      mode,
+    });
+  }
+
+  setSectionOrientation(
+    orientation: DocPageOrientation,
+    sectionKeyOrOffset?: string | number
+  ): boolean {
+    return this._commandService.syncExecuteCommand(SetDocSectionOrientationCommand.id, {
+      unitId: this.getId(),
+      orientation,
+      sectionKeyOrOffset,
+    });
+  }
+
+  cleanUpFormatting(options?: IDocCleanUpFormattingOptions): IDocCleanUpFormattingResult {
+    let result: IDocCleanUpFormattingResult = {
+      removedBlankParagraphs: 0,
+      trimmedParagraphs: 0,
+      indentedParagraphs: 0,
+      normalizedPunctuationCount: 0,
+    };
+    this._commandService.syncExecuteCommand(CleanUpDocFormattingCommand.id, {
+      unitId: this.getId(),
+      options,
+      onResult: (res: IDocCleanUpFormattingResult) => {
+        result = res;
+      },
+    });
+    return result;
+  }
+
+  startMacroRecording(name?: string): void {
+    this._injector.get(IDocActionMacroService).startRecording(name);
+  }
+
+  stopMacroRecording(name?: string): IDocRecordedActionMacro {
+    return this._injector.get(IDocActionMacroService).stopRecording(name);
+  }
+
+  async playActionMacro(macroIdOrName: string): Promise<number> {
+    return this._injector.get(IDocActionMacroService).playMacro(macroIdOrName);
+  }
+
+  getActionMacros(): IDocRecordedActionMacro[] {
+    return this._injector.get(IDocActionMacroService).getMacros();
+  }
+
+  exportActionMacros(): string {
+    return this._injector.get(IDocActionMacroService).exportMacros();
+  }
+
+  importActionMacros(jsonOrList: string | IDocRecordedActionMacro[]): number {
+    return this._injector.get(IDocActionMacroService).importMacros(jsonOrList);
+  }
+
+  compareWithSnapshot(
+    baseSnapshot: IDocumentData | FEnterpriseDoc,
+    options?: IDocVisualComparisonOptions
+  ): IDocVisualComparisonResult | null {
+    const base = baseSnapshot instanceof FEnterpriseDoc ? baseSnapshot.save() : baseSnapshot;
+    let out: IDocVisualComparisonResult | null = null;
+    const ok = this._commandService.syncExecuteCommand(CompareDocSnapshotsToTrackCommand.id, {
+      unitId: this.getId(),
+      baseSnapshot: base,
+      options,
+      onResult: (res: IDocVisualComparisonResult) => {
+        out = res;
+      },
+    });
+    if (!ok) return null;
+    return out;
   }
 }
 

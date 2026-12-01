@@ -6,17 +6,51 @@ import {
 } from '@univerjs/core';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
+  autoCropCanvasToPngDataUrl,
   exportBatchDocPdfBytes,
   exportDocHtmlString,
   FillDocDatasetCommand,
   IDocIoService,
   IDocSdtService,
+  type IDocSignatureStroke,
   inspectDocxExportCapabilities,
+  renderSignatureStrokesToSvgDataUri,
   ReplaceDocUnitSnapshotCommand,
   validateDocForm,
 } from '@yudao/univer-docs';
 import React, { useEffect, useRef, useState } from 'react';
 import { IDocsUIFeatureService } from '../../services/docs-ui-feature.service';
+
+const MODAL_PEN_COLORS = [
+  { hex: '#1B1C1F', label: '墨黑' },
+  { hex: '#2C53F1', label: '签字蓝' },
+  { hex: '#DC2626', label: '朱砂红' },
+] as const;
+
+function repaintModalSignatureCanvas(
+  canvas: HTMLCanvasElement | null,
+  strokes: IDocSignatureStroke[]
+): void {
+  const ctx = canvas?.getContext('2d');
+  if (!canvas || !ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  for (const s of strokes) {
+    if (s.points.length === 0) continue;
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = s.lineWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(s.points[0].x, s.points[0].y);
+    for (let i = 1; i < s.points.length; i++) {
+      ctx.lineTo(s.points[i].x, s.points[i].y);
+    }
+    if (s.points.length === 1) {
+      ctx.lineTo(s.points[0].x + 0.1, s.points[0].y + 0.1);
+    }
+    ctx.stroke();
+  }
+}
 
 export const DocPreviewAndIoModal: React.FC = () => {
   const instanceService = useDependency(IUniverInstanceService);
@@ -47,6 +81,8 @@ export const DocPreviewAndIoModal: React.FC = () => {
   const [showLineNumbers, setShowLineNumbers] = useState(false);
   const [printFieldsOnly, setPrintFieldsOnly] = useState(false);
   const [signatureDataUrl, setSignatureDataUrl] = useState('');
+  const [sigStrokes, setSigStrokes] = useState<IDocSignatureStroke[]>([]);
+  const [sigPenColor, setSigPenColor] = useState('#1B1C1F');
   const [isDrawingSig, setIsDrawingSig] = useState(false);
   const [ioTarget, setIoTarget] = useState<'browser' | 'server'>('browser');
   const [skipDatasetOnExport, setSkipDatasetOnExport] = useState(false);
@@ -72,7 +108,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
     setStatusTip('');
   }, [open, unit, features.datasetBinding, sdtService, ioService, ioAdapter]);
 
-  if (!open || !unit) return null;
+  if (!open || !unit || !features.builtinPreviewModal) return null;
 
   const snapshot = unit.getSnapshot();
   const validation = validateDocForm(snapshot);
@@ -125,7 +161,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
     }
   };
 
-  const handleDownload = async (format: 'docx' | 'html' | 'pdf' | 'rtf' | 'odt') => {
+  const handleDownload = async (format: 'docx' | 'html' | 'pdf' | 'rtf' | 'odt' | 'md') => {
     try {
       const parsedRaw =
         features.datasetBinding && !skipDatasetOnExport ? JSON.parse(datasetText) : undefined;
@@ -136,11 +172,12 @@ export const DocPreviewAndIoModal: React.FC = () => {
         format,
         data: parsedData,
         pdfOptions:
-          format === 'pdf' || format === 'html'
+          format === 'pdf' || format === 'html' || format === 'docx'
             ? {
                 redHeaderText: redHeaderTitle || undefined,
                 watermarkText: watermarkText || undefined,
                 straddleSealText: straddleSealText || undefined,
+                signatureImageDataUrl: signatureDataUrl || undefined,
                 showLineNumbers,
                 printFieldsOnly,
               }
@@ -156,7 +193,9 @@ export const DocPreviewAndIoModal: React.FC = () => {
               ? 'application/rtf'
               : format === 'odt'
                 ? 'application/vnd.oasis.opendocument.text'
-                : 'text/html;charset=utf-8';
+                : format === 'md'
+                  ? 'text/markdown;charset=utf-8'
+                  : 'text/html;charset=utf-8';
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -193,6 +232,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
         redHeaderText: redHeaderTitle || undefined,
         watermarkText: watermarkText || undefined,
         straddleSealText: straddleSealText || undefined,
+        signatureImageDataUrl: signatureDataUrl || undefined,
         showLineNumbers,
         printFieldsOnly,
       });
@@ -212,7 +252,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
   const handleImportBySelectedTarget = () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.docx,.doc,.rtf,.odt,.xml,.json,.txt,.html';
+    input.accept = '.docx,.doc,.rtf,.odt,.xml,.md,.html,.txt,.json';
     input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) return;
@@ -437,22 +477,67 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
                     <span style={{ fontWeight: 600, color: '#31363f' }}>落款手写签名板</span>
-                    <button
-                      type="button"
-                      className="yudao-doc-mini-btn"
-                      style={{ padding: '1px 6px', fontSize: 10.5 }}
-                      onClick={() => {
-                        const cvs = sigCanvasRef.current;
-                        if (cvs) {
-                          const ctx = cvs.getContext('2d');
-                          ctx?.clearRect(0, 0, cvs.width, cvs.height);
-                        }
-                        setSignatureDataUrl('');
-                        refreshHtmlPreview({ sig: '' });
-                      }}
-                    >
-                      清空签名
-                    </button>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      <button
+                        type="button"
+                        className="yudao-doc-mini-btn"
+                        style={{ padding: '1px 6px', fontSize: 10.5 }}
+                        disabled={sigStrokes.length === 0}
+                        onClick={() => {
+                          const next = sigStrokes.slice(0, -1);
+                          setSigStrokes(next);
+                          repaintModalSignatureCanvas(sigCanvasRef.current, next);
+                          const nextUrl =
+                            next.length === 0
+                              ? ''
+                              : (sigCanvasRef.current
+                                  ? autoCropCanvasToPngDataUrl(sigCanvasRef.current)
+                                  : '') ||
+                                renderSignatureStrokesToSvgDataUri(next)?.dataUri ||
+                                '';
+                          setSignatureDataUrl(nextUrl);
+                          refreshHtmlPreview({ sig: nextUrl });
+                        }}
+                      >
+                        撤销
+                      </button>
+                      <button
+                        type="button"
+                        className="yudao-doc-mini-btn"
+                        style={{ padding: '1px 6px', fontSize: 10.5 }}
+                        onClick={() => {
+                          setSigStrokes([]);
+                          repaintModalSignatureCanvas(sigCanvasRef.current, []);
+                          setSignatureDataUrl('');
+                          refreshHtmlPreview({ sig: '' });
+                        }}
+                      >
+                        清空签名
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    {MODAL_PEN_COLORS.map((pen) => (
+                      <button
+                        key={pen.hex}
+                        type="button"
+                        className={`yudao-doc-mini-btn ${sigPenColor === pen.hex ? 'is-soft-primary' : ''}`}
+                        style={{ padding: '1px 6px', fontSize: 10.5 }}
+                        onClick={() => setSigPenColor(pen.hex)}
+                      >
+                        <span
+                          style={{
+                            display: 'inline-block',
+                            width: 7,
+                            height: 7,
+                            borderRadius: 999,
+                            background: pen.hex,
+                            marginRight: 4,
+                          }}
+                        />
+                        {pen.label}
+                      </button>
+                    ))}
                   </div>
                   <canvas
                     ref={sigCanvasRef}
@@ -467,31 +552,52 @@ export const DocPreviewAndIoModal: React.FC = () => {
                     }}
                     onPointerDown={(e) => {
                       const cvs = sigCanvasRef.current;
-                      const ctx = cvs?.getContext('2d');
-                      if (!cvs || !ctx) return;
+                      if (!cvs) return;
                       const rect = cvs.getBoundingClientRect();
-                      ctx.strokeStyle = '#1b1c1f';
-                      ctx.lineWidth = 2.2;
-                      ctx.lineCap = 'round';
-                      ctx.beginPath();
-                      ctx.moveTo(e.clientX - rect.left, e.clientY - rect.top);
+                      const pt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+                      const next: IDocSignatureStroke[] = [
+                        ...sigStrokes,
+                        { points: [pt], color: sigPenColor, lineWidth: 2.2 },
+                      ];
+                      setSigStrokes(next);
                       setIsDrawingSig(true);
+                      repaintModalSignatureCanvas(cvs, next);
                     }}
                     onPointerMove={(e) => {
                       if (!isDrawingSig) return;
                       const cvs = sigCanvasRef.current;
-                      const ctx = cvs?.getContext('2d');
-                      if (!cvs || !ctx) return;
+                      if (!cvs || sigStrokes.length === 0) return;
                       const rect = cvs.getBoundingClientRect();
-                      ctx.lineTo(e.clientX - rect.left, e.clientY - rect.top);
-                      ctx.stroke();
+                      const pt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+                      const next = [...sigStrokes];
+                      const last = next[next.length - 1];
+                      next[next.length - 1] = { ...last, points: [...last.points, pt] };
+                      setSigStrokes(next);
+                      repaintModalSignatureCanvas(cvs, next);
                     }}
                     onPointerUp={() => {
                       if (!isDrawingSig) return;
                       setIsDrawingSig(false);
-                      const url = sigCanvasRef.current?.toDataURL('image/png') || '';
-                      setSignatureDataUrl(url);
-                      refreshHtmlPreview({ sig: url });
+                      const cropped =
+                        (sigCanvasRef.current
+                          ? autoCropCanvasToPngDataUrl(sigCanvasRef.current)
+                          : '') ||
+                        renderSignatureStrokesToSvgDataUri(sigStrokes)?.dataUri ||
+                        '';
+                      setSignatureDataUrl(cropped);
+                      refreshHtmlPreview({ sig: cropped });
+                    }}
+                    onPointerLeave={() => {
+                      if (!isDrawingSig) return;
+                      setIsDrawingSig(false);
+                      const cropped =
+                        (sigCanvasRef.current
+                          ? autoCropCanvasToPngDataUrl(sigCanvasRef.current)
+                          : '') ||
+                        renderSignatureStrokesToSvgDataUri(sigStrokes)?.dataUri ||
+                        '';
+                      setSignatureDataUrl(cropped);
+                      refreshHtmlPreview({ sig: cropped });
                     }}
                   />
                 </div>
@@ -618,17 +724,24 @@ export const DocPreviewAndIoModal: React.FC = () => {
                   >
                     导出 (.html)
                   </button>
+                  <button
+                    type="button"
+                    className="yudao-doc-mini-btn yudao-doc-export-btn"
+                    onClick={() => handleDownload('md')}
+                  >
+                    导出 Markdown (.md)
+                  </button>
+                  <button
+                    type="button"
+                    className="yudao-doc-mini-btn yudao-doc-export-btn"
+                    onClick={() => {
+                      iframeRef.current?.contentWindow?.focus();
+                      iframeRef.current?.contentWindow?.print();
+                    }}
+                  >
+                    A4 矢量打印
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className="yudao-doc-mini-btn yudao-doc-export-btn"
-                  onClick={() => {
-                    iframeRef.current?.contentWindow?.focus();
-                    iframeRef.current?.contentWindow?.print();
-                  }}
-                >
-                  A4 矢量打印
-                </button>
                 {ioAdapter.onSave && (
                   <button
                     type="button"

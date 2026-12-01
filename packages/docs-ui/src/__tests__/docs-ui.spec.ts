@@ -5,8 +5,11 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DocsUIFeatureService,
   IDocsUIFeatureService,
+  isDocSdtKindAllowed,
+  OpenDocModalOperation,
   QuickInsertDocSdtOperation,
   resolveDocsUIFeatures,
+  resolveEffectiveSdtDatasetBinding,
 } from '../index';
 
 describe('@yudao/univer-docs-ui multi-instance isolation & bundle hygiene', () => {
@@ -72,6 +75,73 @@ describe('@yudao/univer-docs-ui multi-instance isolation & bundle hygiene', () =
       const src = readFileSync(file, 'utf8');
       expect(/\p{Extended_Pictographic}/u.test(src)).toBe(false);
     }
+    injector.dispose();
+  });
+
+  it('supports <w:tag> dataset binding fallback, granular IUniverDocsUIFeatures flags, and allowedSdtKinds filtering', () => {
+    const datasets = [
+      {
+        id: 'contract',
+        name: '合同主表',
+        fields: [
+          { key: 'partyAName', label: '甲方名称' },
+          { key: 'contract.totalAmount', label: '合同总额' },
+        ],
+      },
+    ];
+
+    // Item 6: `<w:tag>` fallback when `bindingPath` is empty and `tag` matches `setCode.fieldCode`
+    const fallbackHit = resolveEffectiveSdtDatasetBinding(
+      { bindingPath: '', tag: 'contract.partyAName' },
+      datasets
+    );
+    expect(fallbackHit.matchedByTagFallback).toBe(true);
+    expect(fallbackHit.effectiveBindingPath).toBe('partyAName');
+
+    const dotTagHit = resolveEffectiveSdtDatasetBinding(
+      { bindingPath: undefined, tag: 'contract.totalAmount' },
+      datasets
+    );
+    expect(dotTagHit.matchedByTagFallback).toBe(true);
+    expect(dotTagHit.effectiveBindingPath).toBe('contract.totalAmount');
+
+    // Item 7: Granular flags default to `true` when omitted, and respect explicit `false` + `allowedSdtKinds`
+    const defaults = resolveDocsUIFeatures({ sdtControls: true, datasetBinding: true });
+    expect(defaults.sampleFill).toBe(true);
+    expect(defaults.fieldDrag).toBe(true);
+    expect(defaults.builtinPreviewModal).toBe(true);
+    expect(defaults.tableFormulas).toBe(true);
+    expect(defaults.inlineFormulas).toBe(true);
+    expect(defaults.trackChanges).toBe(true);
+    expect(defaults.aiCopilot).toBe(true);
+    expect(defaults.versionHistory).toBe(true);
+    expect(defaults.coSigningRoles).toBe(true);
+    expect(defaults.specialBlocks).toBe(true);
+    expect(defaults.v204Blocks).toBe(true);
+    expect(defaults.controlComputedAndVisibleIf).toBe(true);
+    expect(defaults.controlVisualChrome).toBe(true);
+    expect(defaults.controlValidator).toBe(true);
+    expect(isDocSdtKindAllowed(defaults, 'picture')).toBe(true);
+
+    const restrictedFeatures = new DocsUIFeatureService({
+      sdtControls: true,
+      builtinPreviewModal: false,
+      allowedSdtKinds: ['text', 'picture', 'group'],
+    });
+    const syncExecuteCommand = vi.fn(() => true);
+    const injector = new Injector([
+      [IDocsUIFeatureService, { useValue: restrictedFeatures }],
+      [ICommandService, { useValue: { syncExecuteCommand } as unknown as ICommandService }],
+    ]);
+
+    expect(injector.invoke(OpenDocModalOperation.handler, { tab: 'preview' })).toBe(false);
+    expect(injector.invoke(QuickInsertDocSdtOperation.handler, { kind: 'cascader' })).toBe(false);
+    expect(injector.invoke(QuickInsertDocSdtOperation.handler, { kind: 'picture' })).toBe(true);
+    expect(injector.invoke(QuickInsertDocSdtOperation.handler, { kind: 'group' })).toBe(true);
+
+    const opSrc = readFileSync(resolve(__dirname, '../operations/docs-ui.operation.ts'), 'utf8');
+    expect(opSrc).toContain('.docx,.doc,.rtf,.odt,.xml,.md,.html,.txt,.json');
+
     injector.dispose();
   });
 });

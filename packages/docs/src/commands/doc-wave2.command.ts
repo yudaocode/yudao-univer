@@ -423,6 +423,7 @@ export interface IInsertDocSectionBreakCommandParams {
   unitId?: string;
   breakType?: DocSectionBreakKind;
   offset?: number;
+  orientation?: 'portrait' | 'landscape';
 }
 
 export const InsertDocSectionBreakCommand: ICommand<IInsertDocSectionBreakCommandParams> = {
@@ -435,7 +436,8 @@ export const InsertDocSectionBreakCommand: ICommand<IInsertDocSectionBreakComman
     const res = insertSectionBreakInSnapshot(
       ctx.workingSnap,
       params?.breakType ?? 'nextPage',
-      offset
+      offset,
+      params?.orientation
     );
     if (!res) return false;
     return executeWave2SnapshotUpdateWithUndoRedo(

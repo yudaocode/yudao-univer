@@ -1,4 +1,5 @@
 import { createIdentifier, Disposable } from '@univerjs/core';
+import type { DocSdtKind } from '@yudao/univer-docs';
 import { BehaviorSubject, type Observable } from 'rxjs';
 
 export type DocModalTabMode = 'preview' | 'form' | 'json';
@@ -10,15 +11,72 @@ export interface IUniverDocsUIFeatures {
   datasetBinding?: boolean;
   /** Enable print headers/footers & pagination helper shortcuts. Default: `false` */
   printPagination?: boolean;
+  /** Show one-click sample dataset fill button in dataset sidebar. Default: `true` */
+  sampleFill?: boolean;
+  /** Allow HTML5 drag-and-drop of dataset fields onto document canvas. Default: `true` */
+  fieldDrag?: boolean;
+  /** Enable built-in preview & IO modal. Default: `true` */
+  builtinPreviewModal?: boolean;
+  /** Show table formula (`SUM`/`CNMONEY`) evaluation entry in inspector. Default: `true` */
+  tableFormulas?: boolean;
+  /** Show inline data formula (`IDocInlineFormula`) card in inspector. Default: `true` */
+  inlineFormulas?: boolean;
+  /** Show track changes (`修订留痕`) card in inspector. Default: `true` */
+  trackChanges?: boolean;
+  /** Show AI contract risk audit & clause copilot card in inspector. Default: `true` */
+  aiCopilot?: boolean;
+  /** Show version snapshot history card in inspector. Default: `true` */
+  versionHistory?: boolean;
+  /** Show multi-party co-signing role (`activeRole` / `editableRoles`) controls. Default: `true` */
+  coSigningRoles?: boolean;
+  /** Show medical formula / code block / QR & barcode quick insert section. Default: `true` */
+  specialBlocks?: boolean;
+  /** Show typesetting blocks / LaTeX / chart / shape / SmartArt / TOC quick insert section. Default: `true` */
+  v204Blocks?: boolean;
+  /** Show `computedExpr` / `visibleIf` / risk highlight rules section on SDT inspector. Default: `true` */
+  controlComputedAndVisibleIf?: boolean;
+  /** Show `visualChrome` / `prefix` / `postfix` / `preText` / `postText` section on SDT inspector. Default: `true` */
+  controlVisualChrome?: boolean;
+  /** Show format validator presets & length/precision/date bounds on SDT inspector. Default: `true` */
+  controlValidator?: boolean;
+  /** Optional allow-list of permitted SDT control kinds (all kinds allowed when omitted) */
+  allowedSdtKinds?: DocSdtKind[];
 }
 
-export type IResolvedDocsUIFeatures = Required<IUniverDocsUIFeatures>;
+export type IResolvedDocsUIFeatures = Required<
+  Omit<IUniverDocsUIFeatures, 'allowedSdtKinds'>
+> & {
+  allowedSdtKinds?: DocSdtKind[];
+};
+
+export function isDocSdtKindAllowed(
+  features: Pick<IUniverDocsUIFeatures, 'allowedSdtKinds'> | undefined,
+  kind: DocSdtKind
+): boolean {
+  if (!features?.allowedSdtKinds || features.allowedSdtKinds.length === 0) return true;
+  return features.allowedSdtKinds.includes(kind);
+}
 
 export function resolveDocsUIFeatures(raw?: IUniverDocsUIFeatures): IResolvedDocsUIFeatures {
   return {
     sdtControls: Boolean(raw?.sdtControls),
     datasetBinding: Boolean(raw?.datasetBinding),
     printPagination: Boolean(raw?.printPagination),
+    sampleFill: raw?.sampleFill ?? true,
+    fieldDrag: raw?.fieldDrag ?? true,
+    builtinPreviewModal: raw?.builtinPreviewModal ?? true,
+    tableFormulas: raw?.tableFormulas ?? true,
+    inlineFormulas: raw?.inlineFormulas ?? true,
+    trackChanges: raw?.trackChanges ?? true,
+    aiCopilot: raw?.aiCopilot ?? true,
+    versionHistory: raw?.versionHistory ?? true,
+    coSigningRoles: raw?.coSigningRoles ?? true,
+    specialBlocks: raw?.specialBlocks ?? true,
+    v204Blocks: raw?.v204Blocks ?? true,
+    controlComputedAndVisibleIf: raw?.controlComputedAndVisibleIf ?? true,
+    controlVisualChrome: raw?.controlVisualChrome ?? true,
+    controlValidator: raw?.controlValidator ?? true,
+    ...(raw?.allowedSdtKinds ? { allowedSdtKinds: [...raw.allowedSdtKinds] } : {}),
   };
 }
 

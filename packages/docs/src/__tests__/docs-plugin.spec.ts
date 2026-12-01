@@ -521,16 +521,28 @@ describe('@yudao/univer-docs SDT controls, table row loops, view mode, multi-ins
     expect(warningCodes).toContain('UNSUPPORTED_TEXTBOX');
     expect(warningCodes).toContain('MULTI_SECTION_FLATTENED');
 
-    // Simulated old environment without DecompressionStream -> explicit DECOMPRESSION_UNSUPPORTED error
+    // Simulated environment without DecompressionStream -> falls back cleanly to pure-TS inflateRawSync
     const origDS = globalThis.DecompressionStream;
     (globalThis as any).DecompressionStream = undefined;
     try {
-      await expect(parseDocxBytesToDocData(deflatedDocx)).rejects.toMatchObject({
-        code: 'DECOMPRESSION_UNSUPPORTED',
-      });
+      const fallbackParsed = await parseDocxBytesToDocData(deflatedDocx);
+      expect(fallbackParsed.body?.dataStream).toContain('Deflated Hello');
     } finally {
       globalThis.DecompressionStream = origDS;
     }
+
+    // Unsupported non-DEFLATE ZIP method (e.g. method=99 AES/BZIP2) -> explicit DECOMPRESSION_UNSUPPORTED error
+    const unsupportedMethodZip = new Uint8Array(deflatedDocx);
+    const uzView = new DataView(unsupportedMethodZip.buffer);
+    uzView.setUint16(8, 99, true);
+    for (let p = 0; p + 12 < unsupportedMethodZip.length; p++) {
+      if (uzView.getUint32(p, true) === 0x02014b50) {
+        uzView.setUint16(p + 10, 99, true);
+      }
+    }
+    await expect(parseDocxBytesToDocData(unsupportedMethodZip)).rejects.toMatchObject({
+      code: 'DECOMPRESSION_UNSUPPORTED',
+    });
 
     // Print HTML includes rendered table + page break + red header + watermark
     const html = exportDocHtmlString(

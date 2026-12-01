@@ -14,6 +14,7 @@ import {
 import { DocSelectionManagerService } from '@univerjs/docs';
 import {
   ALL_DOC_BATCH3_COMMANDS,
+  ALL_DOC_ROUND1_COMMANDS,
   ALL_DOC_WAVE2_COMMANDS,
   ConvertTextToDocTableCommand,
   DeleteDocSdtCommand,
@@ -32,6 +33,7 @@ import {
   InsertDocSdtCommand,
   InsertDocShapeCommand,
   InsertDocTableOfContentsCommand,
+  JumpDocSdtControlCommand,
   RecalculateDocInlineFormulasCommand,
   RecordDocRevisionCommand,
   RefreshDocTableOfContentsCommand,
@@ -65,6 +67,13 @@ import { DocIoService, type IDocIoAdapter, IDocIoService } from './services/doc-
 import { DocSdtService, IDocSdtService } from './services/doc-sdt.service';
 import type { DocWorkMode, IDocAiCopilotAdapter } from './types/doc-sdt';
 import { isOffsetReadonlyByArea } from './utils/doc-areas-and-badges';
+import {
+  DocActionMacroService,
+  IDocActionMacroService,
+  isOffsetInLockedTableCell,
+} from './utils/doc-bidi-and-editing';
+import { renumberDocNotesInPlace } from './utils/doc-notes-and-lists';
+import { isOffsetLockedByGroupSdt } from './utils/doc-sdt-utils';
 import { reconcileTemplateMetadataWithLiveSnapshot } from './utils/doc-v204-enhancements';
 
 export interface IUniverDocsExtConfig {
@@ -132,6 +141,9 @@ const VIEW_MODE_BLOCKED_IDS = new Set<string>([
   RefreshDocTableOfContentsCommand.id,
   ...ALL_DOC_WAVE2_COMMANDS.map((cmd) => cmd.id),
   ...ALL_DOC_BATCH3_COMMANDS.map((cmd) => cmd.id),
+  ...ALL_DOC_ROUND1_COMMANDS.filter((cmd) => cmd.id !== JumpDocSdtControlCommand.id).map(
+    (cmd) => cmd.id
+  ),
 ]);
 
 export const UNIVER_DOCS_EXT_PLUGIN_NAME = 'YUDAO_UNIVER_DOCS_EXT_PLUGIN';
@@ -154,8 +166,10 @@ export class UniverDocsExtPlugin extends Plugin {
       [IDocIoService, { useClass: DocIoService }],
       [IDocSdtService, { useClass: DocSdtService }],
       [IDocAiCopilotService, { useClass: DocAiCopilotService }],
+      [IDocActionMacroService, { useClass: DocActionMacroService }],
     ];
     dependencies.forEach((dep) => this._injector.add(dep));
+    this._injector.get(IDocActionMacroService);
 
     if (this._config.io) {
       this._injector.get(IDocIoService).setAdapter(this._config.io);
@@ -228,8 +242,17 @@ export class UniverDocsExtPlugin extends Plugin {
             const selService = this._injector.get(DocSelectionManagerService);
             const activeRange = selService.getActiveTextRange();
             if (docUnit && activeRange && typeof activeRange.startOffset === 'number') {
+              const snap = docUnit.getSnapshot();
               const globalMode = sdtService.getDocMode(targetUnitId);
-              if (isOffsetReadonlyByArea(docUnit.getSnapshot(), activeRange.startOffset, globalMode)) {
+              const endOffset =
+                typeof activeRange.endOffset === 'number'
+                  ? activeRange.endOffset
+                  : activeRange.startOffset;
+              if (
+                isOffsetReadonlyByArea(snap, activeRange.startOffset, globalMode) ||
+                isOffsetInLockedTableCell(snap, activeRange.startOffset) ||
+                isOffsetLockedByGroupSdt(snap, activeRange.startOffset, endOffset)
+              ) {
                 throw new CanceledError();
               }
             }
@@ -287,6 +310,7 @@ export class UniverDocsExtPlugin extends Plugin {
       RefreshDocTableOfContentsCommand,
       ...ALL_DOC_WAVE2_COMMANDS,
       ...ALL_DOC_BATCH3_COMMANDS,
+      ...ALL_DOC_ROUND1_COMMANDS,
     ];
     for (const cmd of commands) {
       this.disposeWithMe(this._commandService.registerCommand(cmd));
@@ -301,8 +325,10 @@ export class UniverDocsExtPlugin extends Plugin {
         );
         if (!unit) return;
         const unitId = unit.getUnitId();
+        const liveSnap = unit.getSnapshot();
+        renumberDocNotesInPlace(liveSnap);
         const prevMeta = sdtService.getTemplateMetadata(unitId);
-        const reconciled = reconcileTemplateMetadataWithLiveSnapshot(unit.getSnapshot(), prevMeta);
+        const reconciled = reconcileTemplateMetadataWithLiveSnapshot(liveSnap, prevMeta);
         sdtService.setTemplateMetadata(unitId, reconciled);
       })
     );

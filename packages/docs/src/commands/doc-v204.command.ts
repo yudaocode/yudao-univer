@@ -1184,6 +1184,7 @@ export const InsertDocTableOfContentsCommand: ICommand<IInsertDocTableOfContents
 
 export interface IRefreshDocTableOfContentsCommandParams {
   unitId?: string;
+  spec?: IDocTableOfContentsSpec;
 }
 
 export const RefreshDocTableOfContentsCommand: ICommand<IRefreshDocTableOfContentsCommandParams> = {
@@ -1198,7 +1199,7 @@ export const RefreshDocTableOfContentsCommand: ICommand<IRefreshDocTableOfConten
 
     const workingSnap = Tools.deepClone(docModel.getSnapshot());
     writeDocTemplateMetadataToSnapshot(workingSnap, sdtService.getTemplateMetadata(unitId));
-    const refreshed = refreshTableOfContentsInSnapshot(workingSnap);
+    const refreshed = refreshTableOfContentsInSnapshot(workingSnap, params?.spec);
     if (!refreshed) return false;
 
     sdtService.setTemplateMetadata(unitId, readDocTemplateMetadataFromSnapshot(refreshed.snapshot));

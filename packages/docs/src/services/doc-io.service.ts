@@ -6,6 +6,10 @@ import {
   importLegacyDocBytes,
 } from '../exporter/doc-legacy-compat';
 import {
+  exportDocToMarkdown,
+  importMarkdownToDocData,
+} from '../exporter/doc-markdown';
+import {
   exportDocToPdfBytes,
   type IDocPdfExportOptions,
 } from '../exporter/doc-pdf-exporter';
@@ -17,7 +21,7 @@ import {
 import type { IDocImportWarning } from '../types/doc-sdt';
 import { buildStructuredDocData, fillDatasetIntoDocSnapshot } from '../utils/doc-sdt-utils';
 
-export type DocExportFormat = 'docx' | 'html' | 'pdf' | 'json' | 'rtf' | 'odt' | 'doc';
+export type DocExportFormat = 'docx' | 'html' | 'pdf' | 'json' | 'rtf' | 'odt' | 'doc' | 'md';
 
 /**
  * Per-operation IO execution target:
@@ -44,6 +48,8 @@ export interface IDocIoCapabilities {
     exportDocx: true;
     exportHtml: true;
     exportPdf: true;
+    importMarkdown: true;
+    exportMarkdown: true;
   };
   server: {
     adapterName: string;
@@ -146,6 +152,8 @@ export class DocIoService extends Disposable implements IDocIoService {
         exportDocx: true,
         exportHtml: true,
         exportPdf: true,
+        importMarkdown: true,
+        exportMarkdown: true,
       },
       server: {
         adapterName: adapter.name || 'frontend-default',
@@ -183,6 +191,9 @@ export class DocIoService extends Disposable implements IDocIoService {
       const text = await f.text();
       if (lower.endsWith('.json')) {
         return JSON.parse(text) as Partial<IDocumentData>;
+      }
+      if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
+        return importMarkdownToDocData(text, baseTitle);
       }
       const lines = text.replace(/\r\n/g, '\n').split('\n');
       return buildStructuredDocData({
@@ -249,7 +260,9 @@ export class DocIoService extends Disposable implements IDocIoService {
     const format = params.format ?? 'docx';
     const defaultExport = async (): Promise<Uint8Array> => {
       if (format === 'docx') {
-        return exportDocxBytes(params.snapshot, params.data);
+        return exportDocxBytes(params.snapshot, params.data, {
+          signatureImageDataUrl: params.pdfOptions?.signatureImageDataUrl,
+        });
       }
       if (format === 'html') {
         const htmlPrintOpts = params.pdfOptions
@@ -257,10 +270,22 @@ export class DocIoService extends Disposable implements IDocIoService {
               watermarkText: params.pdfOptions.watermarkText,
               imageWatermarkDataUrl: params.pdfOptions.imageWatermarkDataUrl,
               imageWatermarkOpacity: params.pdfOptions.imageWatermarkOpacity,
+              imageWatermarkRotationDeg: params.pdfOptions.imageWatermarkRotationDeg,
+              imageWatermarkRepeat: params.pdfOptions.imageWatermarkRepeat,
+              imageWatermarkGapPt: params.pdfOptions.imageWatermarkGapPt,
               redHeaderTitle: params.pdfOptions.redHeaderTitle || params.pdfOptions.redHeaderText,
               straddleSealText: params.pdfOptions.straddleSealText,
+              signatureImageDataUrl: params.pdfOptions.signatureImageDataUrl,
               showLineNumbers: params.pdfOptions.showLineNumbers,
+              lineNumberStart: params.pdfOptions.lineNumberStart,
+              lineNumberStep: params.pdfOptions.lineNumberStep,
+              lineNumberRestart: params.pdfOptions.lineNumberRestart,
               showPageFooter: params.pdfOptions.showPageFooter,
+              pageNumberFormat: params.pdfOptions.pageNumberFormat,
+              pageNumberType: params.pdfOptions.pageNumberType,
+              pageNumberAlign: params.pdfOptions.pageNumberAlign,
+              fromPageNo: params.pdfOptions.fromPageNo,
+              startPageNo: params.pdfOptions.startPageNo,
               printFieldsOnly: params.pdfOptions.printFieldsOnly,
               pageBorder: params.pdfOptions.pageBorder,
               gutterPt: params.pdfOptions.gutterPt,
@@ -278,6 +303,9 @@ export class DocIoService extends Disposable implements IDocIoService {
           ...params.pdfOptions,
           data: params.data ?? params.pdfOptions?.data,
         });
+      }
+      if (format === 'md') {
+        return new TextEncoder().encode(exportDocToMarkdown(params.snapshot, params.data));
       }
       if (format === 'rtf' || format === 'doc') {
         const targetSnapshot = params.data

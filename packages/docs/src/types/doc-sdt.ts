@@ -28,9 +28,20 @@ export type DocSdtControlKind =
   | 'multiSelect'
   | 'cascader'
   | 'number'
-  | 'repeatingSection';
+  | 'repeatingSection'
+  | 'picture'
+  | 'group'
+  | 'signature';
 
+export type DocSdtKind = DocSdtControlKind;
 export type DocSdtType = DocSdtControlKind;
+
+export type DocUnderlineStyle = 'single' | 'double' | 'dashed' | 'dotted' | 'wave';
+
+export interface IDocSdtOptionItem {
+  label: string;
+  value: string;
+}
 
 export interface IDocCascaderNode {
   label: string;
@@ -124,6 +135,43 @@ export interface IDocSdtControlSpec {
   editableRoles?: string[];
   /** Repeating section item template text when `kind === 'repeatingSection'` (supports `${field}` and `#{#list.field}`) */
   templateText?: string;
+  /** Multi-option checkbox mark symbol ('check' or 'cross') */
+  checkboxMarkType?: 'check' | 'cross';
+  /** Option layout direction for multi-option `checkbox` / `radio` */
+  layoutDirection?: 'row' | 'column';
+  /** Concise `{ label, value }` option items (normalized alongside `listItems`) */
+  options?: IDocSdtOptionItem[];
+  /** Conditional prefix rendered ONLY when control value is non-empty */
+  preText?: string;
+  /** Conditional postfix rendered ONLY when control value is non-empty */
+  postText?: string;
+  /** Minimum blank underline width in points when empty */
+  minWidthPt?: number;
+  /** Pad blank underline to `minWidthPt` when empty */
+  underlineBlank?: boolean;
+  /** Block clipboard paste into this control */
+  pasteDisabled?: boolean;
+  /** Tooltip / helper hint displayed in popup & inspector */
+  hint?: string;
+  /** Enable inline arithmetic calculator keypad in canvas popup */
+  calculatorEnabled?: boolean;
+  /** String length bounds */
+  minLength?: number;
+  maxLength?: number;
+  /** Numeric integer & decimal precision rules */
+  integer?: boolean;
+  precision?: number;
+  /** ISO date bounds (`YYYY-MM-DD`) */
+  minDate?: string;
+  maxDate?: string;
+  /** Multi-option checked count bounds */
+  minChecked?: number;
+  maxChecked?: number;
+  /** Optional display dimensions in points for `'picture'` / `'signature'` controls */
+  widthPt?: number;
+  heightPt?: number;
+  /** Highlight flag applied by `HighlightInvalidDocSdtCommand` */
+  invalidHighlight?: boolean;
 }
 
 export type IDocSdtControlMeta = IDocSdtControlSpec;
@@ -136,6 +184,8 @@ export interface IDocResolvedSdtControl extends IDocSdtControlSpec {
   value: string | boolean;
   showingPlaceholder: boolean;
   matchedHighlight?: IDocSdtHighlightRule;
+  /** Header or footer story `segmentId` (`undefined` when in main `body`) */
+  segmentId?: string;
 }
 
 export interface IDocFormValidationIssue {
@@ -549,12 +599,17 @@ export interface IDocInsertBookmarkSpec {
 export interface IDocTableOfContentsSpec {
   title?: string;
   maxLevel?: number;
+  showPageNumbers?: boolean;
+  rightAlignPageNumbers?: boolean;
+  mode?: 'entireTable' | 'pageNumbersOnly';
 }
 
 export interface IDocTableOfContentsEntry {
   id: string;
   title: string;
   maxLevel: number;
+  showPageNumbers?: boolean;
+  rightAlignPageNumbers?: boolean;
   startIndex: number;
   endIndex: number;
 }
@@ -669,11 +724,19 @@ export interface IDocPageBorderConfig {
 
 export interface IDocPrintConfig {
   watermarkText?: string;
+  watermarkGapPt?: number;
   imageWatermarkDataUrl?: string;
   imageWatermarkOpacity?: number;
+  imageWatermarkRotationDeg?: number;
+  imageWatermarkRepeat?: boolean;
+  imageWatermarkGapPt?: number;
   redHeaderTitle?: string;
   showPageFooter?: boolean;
   showLineNumbers?: boolean;
+  lineNumberStart?: number;
+  lineNumberCountBy?: number;
+  lineNumberStep?: number;
+  lineNumberRestart?: 'newPage' | 'newSection' | 'continuous';
   straddleSealText?: string;
   signatureImageDataUrl?: string;
   printFieldsOnly?: boolean;
@@ -682,12 +745,18 @@ export interface IDocPrintConfig {
   gutterPosition?: 'left' | 'top';
   autoHyphenation?: boolean;
   pagelessMode?: boolean;
+  pageNumberFormat?: string;
+  pageNumberType?: 'arabic' | 'chinese';
+  pageNumberAlign?: 'left' | 'center' | 'right';
+  fromPageNo?: number;
+  startPageNo?: number;
 }
 
 export type DocImageWrapType =
   | 'inline'
   | 'square'
   | 'tight'
+  | 'topAndBottom'
   | 'behindText'
   | 'inFrontOfText';
 
@@ -702,6 +771,16 @@ export interface IDocImageTransformSpec {
   crop?: IDocImageCropSpec;
   rotationDeg?: number;
   wrapType?: DocImageWrapType;
+  posOffsetH?: number;
+  posOffsetV?: number;
+  relativeFromH?: string;
+  relativeFromV?: string;
+  distT?: number;
+  distB?: number;
+  distL?: number;
+  distR?: number;
+  behindDoc?: boolean;
+  wrapText?: string;
 }
 
 export type DocSmartArtLayout = 'process' | 'hierarchy' | 'cycle' | 'pyramid' | 'matrix';
@@ -730,7 +809,10 @@ export type DocFieldType =
   | 'AUTHOR'
   | 'FILENAME'
   | 'SEQ'
-  | 'REF';
+  | 'REF'
+  | 'DOCPROPERTY'
+  | 'COMPANY'
+  | 'TITLE';
 
 export interface IDocFieldContext {
   page?: number;
@@ -739,6 +821,9 @@ export interface IDocFieldContext {
   time?: string;
   author?: string;
   fileName?: string;
+  company?: string;
+  title?: string;
+  customProperties?: Record<string, string | number | boolean>;
 }
 
 export interface IDocFieldEntry {
@@ -882,17 +967,43 @@ export interface IDocTemplateMetadata {
   /** Batch 3: Extended SDT control specs keyed by `id` for lossless `.docx` round-trip */
   sdtExtendedSpecs?: Record<
     string,
-    {
+    Partial<IDocSdtControlSpec> & {
       id: string;
       tag: string;
       kind: DocSdtControlKind;
-      conceptId?: string;
-      deletable?: boolean;
-      cascaderOptions?: IDocCascaderNode[];
-      cascaderSeparator?: string;
       sdtValue?: string | boolean;
+      segmentId?: string;
     }
   >;
+  /** Round 1: Footnote & Endnote numbering settings */
+  noteSettings?: {
+    footnote?: IDocNoteSettings;
+    endnote?: IDocNoteSettings;
+  };
+  /** Round 1: Structured note entries cache */
+  docNotes?: IDocNoteEntry[];
+  /** Round 1: Document company metadata (`docProps/app.xml`) */
+  company?: string;
+  /** Round 1: Custom document properties (`docProps/custom.xml`) */
+  customProperties?: Record<string, string | number | boolean>;
+  /** Round 1: Copy / Paste governance policy */
+  copyPastePolicy?: IDocCopyPastePolicy;
+  /** Round 1: Per-section page orientation keyed by `paragraphId`, `sectionId`, or `'__trailing__'` */
+  sectionOrientations?: Record<string, DocPageOrientation>;
+  /** Round 1: Recorded command-level action macros */
+  actionMacros?: IDocRecordedActionMacro[];
+  /** Round 1: Paragraph text directions (`ltr | rtl | auto`) keyed by `paragraphId` */
+  paragraphDirections?: Record<string, DocTextDirection>;
+  /** Round 1: Table text directions (`ltr | rtl | auto`) keyed by `tableId` */
+  tableDirections?: Record<string, DocTextDirection>;
+  /** Round 1: Table border presets keyed by `tableId` */
+  tableBorderPresets?: Record<string, DocTableBorderPreset>;
+  /** Round 1: Table cell extended properties (`slashType`, `verticalAlign`, `locked`, `hint`) keyed by `${tableId}:${rowIndex}:${colIndex}` */
+  tableCellProperties?: Record<string, IDocTableCellProperties>;
+  /** Round 1: Multi-level list definitions keyed by `listId` */
+  listDefinitions?: Record<string, { glyphType: DocListGlyphType; levels?: Record<number, DocListGlyphType> }>;
+  /** Round 1: Task/checkbox list checked state keyed by `paragraphId` */
+  listParagraphChecks?: Record<string, boolean>;
 }
 
 // ============================================================================
@@ -993,12 +1104,18 @@ export interface IDocCascadeTarget {
   conceptId?: string;
   headingTitle?: string;
   effects: IDocCascadeTargetEffects;
+  /** Optional fallback effects applied when `conditionExpr` evaluates to `false` */
+  elseEffects?: IDocCascadeTargetEffects;
 }
 
 export interface IDocCascadeRule {
   id: string;
   conditionExpr: string;
   targets: IDocCascadeTarget[];
+  /** Optional rule-level fallback effects applied to `targets` when `conditionExpr` is `false` */
+  elseEffects?: IDocCascadeTargetEffects;
+  /** Optional explicit fallback targets/actions applied when `conditionExpr` is `false` */
+  elseActions?: IDocCascadeTarget[];
 }
 
 export interface IDocControlCascadeBaseline {
@@ -1107,3 +1224,131 @@ export interface IDocImportWarning {
   message: string;
   count?: number;
 }
+
+// ============================================================================
+// Round 1 Notes, Lists, Bidi/RTL, Table Cell Slash, WordTool, Macros & Diff Types
+// ============================================================================
+
+export type DocNoteType = 'footnote' | 'endnote';
+export type DocNoteNumberFormat = 'decimal' | 'lowerRoman' | 'circled';
+export type DocNoteRestartRule = 'continuous' | 'eachPage' | 'eachSection';
+
+export interface IDocNoteEntry {
+  id: string;
+  noteType: DocNoteType;
+  number: number;
+  formattedMark?: string;
+  text: string;
+  startIndex: number;
+  endIndex?: number;
+}
+
+export interface IDocNoteSettings {
+  numberFormat: DocNoteNumberFormat;
+  startAt: number;
+  restartRule: DocNoteRestartRule;
+}
+
+export type DocListGlyphType =
+  | 'bullet'
+  | 'decimal'
+  | 'lowerLetter'
+  | 'upperRoman'
+  | 'chineseCounting'
+  | 'checkbox';
+
+export interface IDocListInsertSpec {
+  listId?: string;
+  glyphType?: DocListGlyphType;
+  nestingLevel?: number;
+  startOffset?: number;
+  endOffset?: number;
+  checked?: boolean;
+  text?: string;
+}
+
+export interface IDocListParagraphInfo {
+  paragraphId: string;
+  paragraphIndex: number;
+  startIndex: number;
+  listId: string;
+  nestingLevel: number;
+  glyphType: DocListGlyphType;
+  marker: string;
+  checked?: boolean;
+  text: string;
+}
+
+export type DocTextDirection = 'ltr' | 'rtl' | 'auto';
+
+export interface IDocCopyPastePolicy {
+  copyDisabled?: boolean;
+  copyCopyrightSuffix?: string;
+  pastePlainTextOnly?: boolean;
+}
+
+export type DocTableBorderPreset = 'all' | 'empty' | 'external' | 'internal' | 'dash';
+export type DocTableCellSlashType = 'none' | 'forward' | 'back' | 'both';
+export type DocTableAutoFitMode = 'content' | 'window';
+
+export interface IDocTableCellProperties {
+  slashType?: DocTableCellSlashType;
+  verticalAlign?: 'top' | 'center' | 'bottom';
+  locked?: boolean;
+  hint?: string;
+  backgroundColor?: string;
+}
+
+export type DocPageOrientation = 'portrait' | 'landscape';
+
+export interface IDocCleanUpFormattingOptions {
+  removeConsecutiveBlankParagraphs?: boolean;
+  trimLeadingWhitespace?: boolean;
+  firstLineIndentTwoChars?: boolean;
+  normalizePunctuation?: boolean;
+}
+
+export interface IDocCleanUpFormattingResult {
+  removedBlankParagraphs: number;
+  trimmedParagraphs: number;
+  indentedParagraphs: number;
+  normalizedPunctuationCount: number;
+}
+
+export interface IDocActionMacroStep {
+  commandId: string;
+  params?: Record<string, unknown>;
+  timestamp: number;
+}
+
+export interface IDocRecordedActionMacro {
+  id: string;
+  name: string;
+  createdAt: string;
+  steps: IDocActionMacroStep[];
+}
+
+export interface IDocSignatureStrokePoint {
+  x: number;
+  y: number;
+}
+
+export interface IDocSignatureStroke {
+  points: IDocSignatureStrokePoint[];
+  color: string;
+  lineWidth: number;
+}
+
+export interface IDocVisualComparisonOptions {
+  baseAuthor?: string;
+  revisedAuthor?: string;
+  createdAt?: string;
+}
+
+export interface IDocVisualComparisonResult {
+  snapshot: import('@univerjs/core').IDocumentData;
+  revisions: IDocTrackRevision[];
+  insertCount: number;
+  deleteCount: number;
+}
+

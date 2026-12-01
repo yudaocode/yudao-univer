@@ -6,7 +6,7 @@ import { DocsExtUIController, type IUniverDocsExtUIConfig } from './controllers/
 import {
   DocsUIFeatureService,
   IDocsUIFeatureService,
-  type IUniverDocsUIFeatures,
+  type IResolvedDocsUIFeatures,
   resolveDocsUIFeatures,
 } from './services/docs-ui-feature.service';
 
@@ -41,7 +41,7 @@ export class UniverDocsExtUIPlugin extends Plugin {
     this._injector.get(DocsExtUIController);
   }
 
-  getResolvedFeatures(): Required<IUniverDocsUIFeatures> {
+  getResolvedFeatures(): IResolvedDocsUIFeatures {
     return resolveDocsUIFeatures(this._config.features);
   }
 }

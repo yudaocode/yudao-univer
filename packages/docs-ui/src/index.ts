@@ -16,10 +16,17 @@ export {
   DocsUIFeatureService,
   IDocsUIFeatureService,
   type IResolvedDocsUIFeatures,
+  isDocSdtKindAllowed,
   type IUniverDocsUIFeatures,
   resolveDocsUIFeatures,
 } from './services/docs-ui-feature.service';
-export { DocInspectorPanel } from './views/inspector/DocInspectorPanel';
-export { DocLeftSidebar } from './views/left-sidebar/DocLeftSidebar';
+export {
+  DocInspectorPanel,
+  resolveEffectiveSdtDatasetBinding,
+} from './views/inspector/DocInspectorPanel';
+export {
+  DocLeftSidebar,
+  YUDAO_DOC_FIELD_DND_MIME,
+} from './views/left-sidebar/DocLeftSidebar';
 export { DocPreviewAndIoModal } from './views/modal/DocPreviewAndIoModal';
 export { DocSdtCanvasPopupHost } from './views/popup/DocSdtCanvasPopupHost';

@@ -7,6 +7,7 @@ import {
 import { DocSelectionManagerService, RichTextEditingMutation } from '@univerjs/docs';
 import { ISidebarService, useDependency, useObservable } from '@univerjs/ui';
 import {
+  type DocSdtKind,
   extractDocCatalog,
   getCollapsedHeadingsFromSnapshot,
   getDocumentStats,
@@ -21,9 +22,12 @@ import {
   InsertDocChartCommand,
   InsertDocCodeBlockCommand,
   InsertDocColumnGroupCommand,
+  InsertDocEndnoteCommand,
   InsertDocFieldCommand,
+  InsertDocFootnoteCommand,
   InsertDocLabelBadgeCommand,
   InsertDocLatexFormulaCommand,
+  InsertDocListCommand,
   InsertDocMedicalFormulaCommand,
   InsertDocPageBreakCommand,
   InsertDocQrOrBarcodeBlockCommand,
@@ -36,6 +40,7 @@ import {
   InsertStyledSeparatorCommand,
   listDocSdtControls,
   RefreshDocTableOfContentsCommand,
+  RemoveDocTableOfContentsCommand,
   ToggleHeadingCollapseCommand,
 } from '@yudao/univer-docs';
 import React, { useEffect, useState } from 'react';
@@ -45,7 +50,12 @@ import {
   openDocInspectorSidebar,
   QuickInsertDocSdtOperation,
 } from '../../operations/docs-ui.operation';
-import { IDocsUIFeatureService } from '../../services/docs-ui-feature.service';
+import {
+  IDocsUIFeatureService,
+  isDocSdtKindAllowed,
+} from '../../services/docs-ui-feature.service';
+
+export const YUDAO_DOC_FIELD_DND_MIME = 'application/x-yudao-doc-field';
 
 const KIND_BADGE: Record<string, string> = {
   text: '文本',
@@ -59,6 +69,9 @@ const KIND_BADGE: Record<string, string> = {
   multiSelect: '多选',
   cascader: '级联选择',
   number: '数值',
+  picture: '图片',
+  signature: '签名',
+  group: '组合锁定',
   repeatingSection: '明细列表',
 };
 
@@ -110,7 +123,9 @@ export const DocLeftSidebar: React.FC = () => {
   void metaVersion;
 
   const liveSnapshot = unit.getSnapshot();
-  const controls: IDocResolvedSdtControl[] = listDocSdtControls(liveSnapshot);
+  const controls: IDocResolvedSdtControl[] = listDocSdtControls(liveSnapshot, {
+    includeSegments: true,
+  });
   const catalogItems: IDocCatalogItem[] = extractDocCatalog(liveSnapshot);
   const collapsedHeadings = getCollapsedHeadingsFromSnapshot(liveSnapshot);
   const collapsedParaSet = new Set(collapsedHeadings.map((h) => h.paragraphIndex));
@@ -118,6 +133,7 @@ export const DocLeftSidebar: React.FC = () => {
   const completionPct = Math.round(docStats.completionRate * 100);
   const metadata = sdtService.getTemplateMetadata(unit.getUnitId());
   const datasets = metadata.datasets ?? [];
+  const canUseKind = (kind: DocSdtKind) => isDocSdtKindAllowed(features, kind);
 
   const handleJumpCatalog = (item: IDocCatalogItem) => {
     try {
@@ -140,21 +156,23 @@ export const DocLeftSidebar: React.FC = () => {
   };
 
   const handleFocusControl = (ctrl: IDocResolvedSdtControl) => {
-    try {
-      selectionManagerService.replaceDocRanges(
-        [
+    if (!ctrl.segmentId) {
+      try {
+        selectionManagerService.replaceDocRanges(
+          [
+            {
+              startOffset: ctrl.startIndex,
+              endOffset: ctrl.endIndex + 1,
+            },
+          ],
           {
-            startOffset: ctrl.startIndex,
-            endOffset: ctrl.endIndex + 1,
-          },
-        ],
-        {
-          unitId: unit.getUnitId(),
-          subUnitId: unit.getUnitId(),
-        }
-      );
-    } catch {
-      // Ignore selection sync errors if canvas not focused yet
+            unitId: unit.getUnitId(),
+            subUnitId: unit.getUnitId(),
+          }
+        );
+      } catch {
+        // Ignore selection sync errors if canvas not focused yet
+      }
     }
     sdtService.setActiveControlId(ctrl.id);
     if (!sidebarService.visible || sidebarService.options?.id !== DOC_INSPECTOR_SIDEBAR_ID) {
@@ -163,10 +181,12 @@ export const DocLeftSidebar: React.FC = () => {
   };
 
   const handleInsertBoundField = (field: IDocDatasetField) => {
+    const resolvedKind = field.kind ?? 'text';
+    if (!canUseKind(resolvedKind)) return;
     commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
       unitId: unit.getUnitId(),
       spec: {
-        kind: field.kind ?? 'text',
+        kind: resolvedKind,
         alias: field.label,
         tag: field.key.replace(/\./g, '_'),
         bindingPath: field.key,
@@ -272,6 +292,19 @@ export const DocLeftSidebar: React.FC = () => {
             >
               刷新目录
             </button>
+            {metadata.tocConfig && (
+              <button
+                type="button"
+                className="yudao-doc-mini-btn is-danger"
+                onClick={() =>
+                  commandService.syncExecuteCommand(RemoveDocTableOfContentsCommand.id, {
+                    unitId: unit.getUnitId(),
+                  })
+                }
+              >
+                移除目录
+              </button>
+            )}
           </div>
           <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600 }}>
             文档章节大纲（点击定位章节，支持一键折叠与展开）：
@@ -350,89 +383,38 @@ export const DocLeftSidebar: React.FC = () => {
         <div className="yudao-doc-left-body">
           <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600 }}>光标处快速插入控件：</div>
           <div className="yudao-doc-quick-grid">
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, { kind: 'text' })
-              }
-            >
-              + 文本填写项
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, { kind: 'date' })
-              }
-            >
-              + 日期控件
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, {
-                  kind: 'dropDownList',
-                })
-              }
-            >
-              + 下拉单选
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, { kind: 'checkbox' })
-              }
-            >
-              + 复选框
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, { kind: 'radio' })
-              }
-            >
-              + 单选组
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, { kind: 'multiSelect' })
-              }
-            >
-              + 多选下拉
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, { kind: 'number' })
-              }
-            >
-              + 数值域
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, { kind: 'dateRange' })
-              }
-            >
-              + 起止日期区间
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, { kind: 'cascader' })
-              }
-            >
-              + 级联选择控件
-            </button>
+            {(
+              [
+                { kind: 'text' as const, label: '+ 文本填写项' },
+                { kind: 'richText' as const, label: '+ 富文本域' },
+                { kind: 'date' as const, label: '+ 日期控件' },
+                { kind: 'dateRange' as const, label: '+ 起止日期区间' },
+                { kind: 'dropDownList' as const, label: '+ 下拉单选' },
+                { kind: 'checkbox' as const, label: '+ 复选框' },
+                { kind: 'radio' as const, label: '+ 单选组' },
+                { kind: 'multiSelect' as const, label: '+ 多选下拉' },
+                { kind: 'cascader' as const, label: '+ 级联选择控件' },
+                { kind: 'number' as const, label: '+ 数值域' },
+                { kind: 'picture' as const, label: '+ 图片占位域' },
+                { kind: 'signature' as const, label: '+ 手写签名域' },
+                { kind: 'group' as const, label: '+ 组合锁定组' },
+              ] as const
+            )
+              .filter((item) => canUseKind(item.kind))
+              .map((item) => (
+                <button
+                  key={item.kind}
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(QuickInsertDocSdtOperation.id, {
+                      kind: item.kind,
+                    })
+                  }
+                >
+                  {item.label}
+                </button>
+              ))}
             <button
               type="button"
               className="yudao-doc-mini-btn"
@@ -482,304 +464,370 @@ export const DocLeftSidebar: React.FC = () => {
             </button>
           </div>
 
-          <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600, marginTop: 4 }}>
-            专科公式 / 代码块 / 条码插入：
-          </div>
-          <div className="yudao-doc-quick-grid">
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocMedicalFormulaCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: {
-                    kind: 'dentalQuadrant',
-                    upperLeft: '87',
-                    upperRight: '6',
-                    lowerLeft: '5',
-                    lowerRight: '4',
-                  },
-                })
-              }
-            >
-              + 牙位十字图
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocMedicalFormulaCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: {
-                    kind: 'menstrualHistory',
-                    menarcheAge: 14,
-                    durationDays: '5-6',
-                    cycleDays: '28-30',
-                    lastPeriodOrMenopause: '2026-11-15',
-                  },
-                })
-              }
-            >
-              + 月经史公式
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocMedicalFormulaCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: {
-                    kind: 'mathFraction',
-                    prefix: 'BMI =',
-                    numerator: 'W',
-                    denominator: 'H²',
-                  },
-                })
-              }
-            >
-              + 医学/数学分式
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocCodeBlockCommand.id, {
-                  unitId: unit.getUnitId(),
-                  language: 'ts',
-                  code: "const verifySeal = (id: string) => id.startsWith('HT-');",
-                })
-              }
-            >
-              + 语法代码块
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocQrOrBarcodeBlockCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: {
-                    kind: 'qrcode',
-                    bindingPath: 'contractNo',
-                    value: 'HT-2026-0001',
-                    label: '扫码核验',
-                  },
-                })
-              }
-            >
-              + 防伪二维码
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocQrOrBarcodeBlockCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: {
-                    kind: 'barcode',
-                    bindingPath: 'contractNo',
-                    value: 'HT-2026-0001',
-                  },
-                })
-              }
-            >
-              + Code128 条码
-            </button>
-          </div>
+          {features.specialBlocks && (
+            <>
+              <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600, marginTop: 4 }}>
+                专科公式 / 代码块 / 条码插入：
+              </div>
+              <div className="yudao-doc-quick-grid">
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocMedicalFormulaCommand.id, {
+                      unitId: unit.getUnitId(),
+                      spec: {
+                        kind: 'dentalQuadrant',
+                        upperLeft: '87',
+                        upperRight: '6',
+                        lowerLeft: '5',
+                        lowerRight: '4',
+                      },
+                    })
+                  }
+                >
+                  + 牙位十字图
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocMedicalFormulaCommand.id, {
+                      unitId: unit.getUnitId(),
+                      spec: {
+                        kind: 'menstrualHistory',
+                        menarcheAge: 14,
+                        durationDays: '5-6',
+                        cycleDays: '28-30',
+                        lastPeriodOrMenopause: '2026-11-15',
+                      },
+                    })
+                  }
+                >
+                  + 月经史公式
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocMedicalFormulaCommand.id, {
+                      unitId: unit.getUnitId(),
+                      spec: {
+                        kind: 'mathFraction',
+                        prefix: 'BMI =',
+                        numerator: 'W',
+                        denominator: 'H²',
+                      },
+                    })
+                  }
+                >
+                  + 医学/数学分式
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocCodeBlockCommand.id, {
+                      unitId: unit.getUnitId(),
+                      language: 'ts',
+                      code: "const verifySeal = (id: string) => id.startsWith('HT-');",
+                    })
+                  }
+                >
+                  + 语法代码块
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocQrOrBarcodeBlockCommand.id, {
+                      unitId: unit.getUnitId(),
+                      spec: {
+                        kind: 'qrcode',
+                        bindingPath: 'contractNo',
+                        value: 'HT-2026-0001',
+                        label: '扫码核验',
+                      },
+                    })
+                  }
+                >
+                  + 防伪二维码
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocQrOrBarcodeBlockCommand.id, {
+                      unitId: unit.getUnitId(),
+                      spec: {
+                        kind: 'barcode',
+                        bindingPath: 'contractNo',
+                        value: 'HT-2026-0001',
+                      },
+                    })
+                  }
+                >
+                  + Code128 条码
+                </button>
+              </div>
+            </>
+          )}
 
-          <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600, marginTop: 4 }}>
-            排版增强块 / LaTeX / 图表 / 目录：
-          </div>
-          <div className="yudao-doc-quick-grid">
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocLatexFormulaCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: {
-                    latex: '\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}',
-                    displayMode: true,
-                  },
-                })
-              }
-            >
-              + LaTeX 公式
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocCalloutCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: {
-                    preset: 'info',
-                    title: '[提示]',
-                    text: '请在正式签署前核对合同主体资格及收款账户信息。',
-                  },
-                })
-              }
-            >
-              + 标注块
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocQuoteCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: {
-                    text: '当事人采用合同书形式订立合同的，自双方当事人签字或者盖章时合同成立。',
-                    citation: '《中华人民共和国民法典》第四百九十条',
-                  },
-                })
-              }
-            >
-              + 引用块
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocChartCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: {
-                    title: '季度履约金额统计',
-                    chartType: 'bar',
-                    categories: ['Q1', 'Q2', 'Q3', 'Q4'],
-                    series: [{ name: '履约额(万元)', values: [120, 185, 240, 310] }],
-                  },
-                })
-              }
-            >
-              + 内嵌图表
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocShapeCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: {
-                    shapeType: 'roundRect',
-                    text: '法务合规已审',
-                  },
-                })
-              }
-            >
-              + 矢量形状
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocRepeatingSectionCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: {
-                    alias: '连带担保人明细',
-                    bindingPath: 'guarantors',
-                    templateText: '担保人：${name}（联系电话：${phone}）',
-                  },
-                })
-              }
-            >
-              + 重复节控件
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocTableOfContentsCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: { title: '目录', maxLevel: 3 },
-                })
-              }
-            >
-              + 自动目录
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocSmartArtCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: {
-                    title: '合同审批流转图',
-                    layout: 'process',
-                    nodes: [
-                      { id: 'n1', label: '合同起草', subLabel: '业务经办' },
-                      { id: 'n2', label: '法务风控', subLabel: '合规审查' },
-                      { id: 'n3', label: '用印签署', subLabel: '归档生效' },
-                    ],
-                  },
-                })
-              }
-            >
-              + SmartArt 图示
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocColumnGroupCommand.id, {
-                  unitId: unit.getUnitId(),
-                  columnCount: 2,
-                  options: { gapPt: 24, widthRatios: [0.38, 0.62], equalWidth: false, separatorLine: true },
-                })
-              }
-            >
-              + 分栏组
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocPageBreakCommand.id, {
-                  unitId: unit.getUnitId(),
-                })
-              }
-            >
-              + 分页符
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() => {
-                commandService.syncExecuteCommand(InsertDocFieldCommand.id, {
-                  unitId: unit.getUnitId(),
-                  fieldType: 'DATE',
-                });
-                commandService.syncExecuteCommand(InsertDocCaptionCommand.id, {
-                  unitId: unit.getUnitId(),
-                  category: '表',
-                  title: '合同结算明细表',
-                });
-              }}
-            >
-              + 动态域/题注
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() => {
-                const existing = sdtService.getBuildingBlocks(unit.getUnitId());
-                const targetId =
-                  existing[0]?.id ??
-                  sdtService.saveBuildingBlock(unit.getUnitId(), {
-                    name: '标准争议解决条款',
-                    category: '法务条款',
-                    content:
-                      '凡因本合同引起的或与本合同有关的任何争议，双方应友好协商解决；协商不成的，依法向甲方所在地有管辖权的人民法院提起诉讼。',
-                  }).id;
-                commandService.syncExecuteCommand(InsertDocBuildingBlockCommand.id, {
-                  unitId: unit.getUnitId(),
-                  blockId: targetId,
-                });
-              }}
-            >
-              + 构建块复用
-            </button>
-          </div>
+          {features.v204Blocks && (
+            <>
+              <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600, marginTop: 4 }}>
+                排版增强块 / 脚注尾注 / 列表 / 图表：
+              </div>
+              <div className="yudao-doc-quick-grid">
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocFootnoteCommand.id, {
+                      unitId: unit.getUnitId(),
+                      text: '参见附件一《技术规范与验收标准》。',
+                    })
+                  }
+                >
+                  + 页底脚注
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocEndnoteCommand.id, {
+                      unitId: unit.getUnitId(),
+                      text: '本条款释义以最新修订法律法规为准。',
+                    })
+                  }
+                >
+                  + 文末尾注
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocListCommand.id, {
+                      unitId: unit.getUnitId(),
+                      glyphType: 'decimal',
+                      items: [
+                        { text: '第一阶段：需求确认与技术交底', level: 0 },
+                        { text: '第二阶段：联调测试与安全验收', level: 0 },
+                      ],
+                    })
+                  }
+                >
+                  + 多级编号列表
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocListCommand.id, {
+                      unitId: unit.getUnitId(),
+                      glyphType: 'checkbox',
+                      items: [
+                        { text: '营业执照副本核验', checked: true },
+                        { text: '法人授权委托书归档', checked: false },
+                      ],
+                    })
+                  }
+                >
+                  + 任务复选清单
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocLatexFormulaCommand.id, {
+                      unitId: unit.getUnitId(),
+                      spec: {
+                        latex: '\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}',
+                        displayMode: true,
+                      },
+                    })
+                  }
+                >
+                  + LaTeX 公式
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocCalloutCommand.id, {
+                      unitId: unit.getUnitId(),
+                      spec: {
+                        preset: 'info',
+                        title: '[提示]',
+                        text: '请在正式签署前核对合同主体资格及收款账户信息。',
+                      },
+                    })
+                  }
+                >
+                  + 标注块
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocQuoteCommand.id, {
+                      unitId: unit.getUnitId(),
+                      spec: {
+                        text: '当事人采用合同书形式订立合同的，自双方当事人签字或者盖章时合同成立。',
+                        citation: '《中华人民共和国民法典》第四百九十条',
+                      },
+                    })
+                  }
+                >
+                  + 引用块
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocChartCommand.id, {
+                      unitId: unit.getUnitId(),
+                      spec: {
+                        title: '季度履约金额统计',
+                        chartType: 'bar',
+                        categories: ['Q1', 'Q2', 'Q3', 'Q4'],
+                        series: [{ name: '履约额(万元)', values: [120, 185, 240, 310] }],
+                      },
+                    })
+                  }
+                >
+                  + 内嵌图表
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocShapeCommand.id, {
+                      unitId: unit.getUnitId(),
+                      spec: {
+                        shapeType: 'roundRect',
+                        text: '法务合规已审',
+                      },
+                    })
+                  }
+                >
+                  + 矢量形状
+                </button>
+                {canUseKind('repeatingSection') && (
+                  <button
+                    type="button"
+                    className="yudao-doc-mini-btn"
+                    onClick={() =>
+                      commandService.syncExecuteCommand(InsertDocRepeatingSectionCommand.id, {
+                        unitId: unit.getUnitId(),
+                        spec: {
+                          alias: '连带担保人明细',
+                          bindingPath: 'guarantors',
+                          templateText: '担保人：${name}（联系电话：${phone}）',
+                        },
+                      })
+                    }
+                  >
+                    + 重复节控件
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocTableOfContentsCommand.id, {
+                      unitId: unit.getUnitId(),
+                      spec: { title: '目录', maxLevel: 3 },
+                    })
+                  }
+                >
+                  + 自动目录
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocSmartArtCommand.id, {
+                      unitId: unit.getUnitId(),
+                      spec: {
+                        title: '合同审批流转图',
+                        layout: 'process',
+                        nodes: [
+                          { id: 'n1', label: '合同起草', subLabel: '业务经办' },
+                          { id: 'n2', label: '法务风控', subLabel: '合规审查' },
+                          { id: 'n3', label: '用印签署', subLabel: '归档生效' },
+                        ],
+                      },
+                    })
+                  }
+                >
+                  + SmartArt 图示
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocColumnGroupCommand.id, {
+                      unitId: unit.getUnitId(),
+                      columnCount: 2,
+                      options: { gapPt: 24, widthRatios: [0.38, 0.62], equalWidth: false, separatorLine: true },
+                    })
+                  }
+                >
+                  + 分栏组
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(InsertDocPageBreakCommand.id, {
+                      unitId: unit.getUnitId(),
+                    })
+                  }
+                >
+                  + 分页符
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() => {
+                    commandService.syncExecuteCommand(InsertDocFieldCommand.id, {
+                      unitId: unit.getUnitId(),
+                      fieldType: 'DATE',
+                    });
+                    commandService.syncExecuteCommand(InsertDocCaptionCommand.id, {
+                      unitId: unit.getUnitId(),
+                      category: '表',
+                      title: '合同结算明细表',
+                    });
+                  }}
+                >
+                  + 动态域/题注
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() => {
+                    const existing = sdtService.getBuildingBlocks(unit.getUnitId());
+                    const targetId =
+                      existing[0]?.id ??
+                      sdtService.saveBuildingBlock(unit.getUnitId(), {
+                        name: '标准争议解决条款',
+                        category: '法务条款',
+                        content:
+                          '凡因本合同引起的或与本合同有关的任何争议，双方应友好协商解决；协商不成的，依法向甲方所在地有管辖权的人民法院提起诉讼。',
+                      }).id;
+                    commandService.syncExecuteCommand(InsertDocBuildingBlockCommand.id, {
+                      unitId: unit.getUnitId(),
+                      blockId: targetId,
+                    });
+                  }}
+                >
+                  + 构建块复用
+                </button>
+              </div>
+            </>
+          )}
 
           <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600, marginTop: 4 }}>
             文档内控件大纲（点击定位）：
@@ -828,6 +876,11 @@ export const DocLeftSidebar: React.FC = () => {
                 </div>
                 <div style={{ display: 'flex', gap: 6, marginTop: 4, fontSize: 10, color: '#7d8698', flexWrap: 'wrap' }}>
                   <span>#{ctrl.tag}</span>
+                  {ctrl.segmentId && (
+                    <span style={{ color: '#2c53f1', fontWeight: 500 }}>
+                      [{liveSnapshot.headers?.[ctrl.segmentId] ? '页眉' : '页脚'}]
+                    </span>
+                  )}
                   {ctrl.lock !== 'unlocked' && <span>锁定: {ctrl.lock}</span>}
                   {ctrl.bindingPath && (
                     <span
@@ -859,16 +912,20 @@ export const DocLeftSidebar: React.FC = () => {
         </div>
       ) : (
         <div className="yudao-doc-left-body">
-          <button
-            type="button"
-            className="yudao-doc-mini-btn is-soft-primary"
-            onClick={() => commandService.syncExecuteCommand(FillDocSampleDatasetOperation.id)}
-          >
-            一键填充示例业务数据
-          </button>
+          {features.sampleFill && (
+            <button
+              type="button"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() => commandService.syncExecuteCommand(FillDocSampleDatasetOperation.id)}
+            >
+              一键填充示例业务数据
+            </button>
+          )}
 
           <div style={{ fontSize: 11, color: '#4e5565', lineHeight: 1.5 }}>
-            点击下方字段，即可在当前 Word 光标位置插入已绑定数据路径的结构化控件：
+            {features.fieldDrag
+              ? '点击或拖拽下方字段至正文画布，即可插入已绑定数据路径的结构化控件：'
+              : '点击下方字段，即可在当前 Word 光标位置插入已绑定数据路径的结构化控件：'}
           </div>
 
           {datasets.map((group) => (
@@ -879,12 +936,27 @@ export const DocLeftSidebar: React.FC = () => {
                   <button
                     key={field.key}
                     type="button"
+                    draggable={features.fieldDrag}
+                    onDragStart={(e) => {
+                      if (!features.fieldDrag) return;
+                      const payload = JSON.stringify({
+                        key: field.key,
+                        label: field.label,
+                        kind: field.kind ?? 'text',
+                        options: field.options,
+                        groupId: group.id,
+                      });
+                      e.dataTransfer.setData(YUDAO_DOC_FIELD_DND_MIME, payload);
+                      e.dataTransfer.setData('text/plain', payload);
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
                     className="yudao-doc-mini-btn"
                     style={{
                       display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
                       textAlign: 'left',
+                      cursor: features.fieldDrag ? 'grab' : 'pointer',
                     }}
                     onClick={() => handleInsertBoundField(field)}
                   >

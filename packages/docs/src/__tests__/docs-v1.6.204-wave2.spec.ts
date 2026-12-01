@@ -389,22 +389,6 @@ describe('@yudao/univer-docs v1.6.204 Wave 2 deep Word document capabilities', (
       widowControl: true,
     });
 
-    // Configure unequal 3-column group, page borders, binding gutter & auto-hyphenation
-    expect(
-      doc.insertColumnGroup(3, {
-        gapPt: 18,
-        widthRatios: [0.25, 0.5, 0.25],
-        equalWidth: false,
-        separatorLine: true,
-      })
-    ).toBe(true);
-    expect(doc.getColumnGroupConfig()).toMatchObject({
-      columnCount: 3,
-      gapPt: 18,
-      equalWidth: false,
-      separatorLine: true,
-    });
-
     expect(
       doc.setPrintConfig({
         pageBorder: { color: '#2C53F1', widthPt: 1.5, marginPt: 20, style: 'double' },
@@ -423,6 +407,24 @@ describe('@yudao/univer-docs v1.6.204 Wave 2 deep Word document capabilities', (
     expect(keptPages[0]).toContain('% BindingGutter:left:18');
     // Auto-hyphenation splits long English words with trailing `-`
     expect(keptPages.join('\n')).toMatch(/[a-z]{3,}-\)/i);
+
+    // Configure unequal 3-column group (`[0.25, 0.5, 0.25]`) with separator line -> flows across columns on PDF
+    expect(
+      doc.insertColumnGroup(3, {
+        gapPt: 18,
+        widthRatios: [0.25, 0.5, 0.25],
+        equalWidth: false,
+        separatorLine: true,
+      })
+    ).toBe(true);
+    expect(doc.getColumnGroupConfig()).toMatchObject({
+      columnCount: 3,
+      gapPt: 18,
+      equalWidth: false,
+      separatorLine: true,
+    });
+    const multiColPages = extractPdfPageStreamTexts(await doc.exportPdf());
+    expect(multiColPages[0]).toContain('% ColumnSeparator');
 
     // Verify .docx OOXML round-trip for unequal `<w:cols w:equalWidth="0" w:sep="1">`, `<w:keepNext/>`, `<w:pgBorders>`, `w:gutter="360"`, `<w:autoHyphenation/>`
     const docxBytes = await doc.exportDocx();

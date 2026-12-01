@@ -843,9 +843,10 @@ export function insertInlineDrawingIntoSnapshot(
 
   const shiftedBlocks = (body.customBlocks ?? []).map((b) => ({
     ...b,
+    blockType: b.blockType ?? 0,
     startIndex: b.startIndex >= insertAt ? b.startIndex + 1 : b.startIndex,
   }));
-  shiftedBlocks.push({ startIndex: insertAt, blockId });
+  shiftedBlocks.push({ startIndex: insertAt, blockId, blockType: 0 });
   shiftedBlocks.sort((a, b) => a.startIndex - b.startIndex);
   body.customBlocks = shiftedBlocks;
 
@@ -856,8 +857,15 @@ export function insertInlineDrawingIntoSnapshot(
     drawingId: blockId,
     drawingType: 0,
     layoutType: 0,
+    behindDoc: 0,
+    wrapText: 0,
+    distT: 0,
+    distB: 0,
+    distL: 0,
+    distR: 0,
     imageSourceType: 'BASE64',
-    title: params.title || blockId,
+    title: params.title ?? '',
+    description: '',
     source: params.dataUri,
     transform: {
       width: params.widthPt,

@@ -14,6 +14,8 @@ import type {
   IDocAddGraffitiStrokeSpec,
   IDocCascadeEvaluationResult,
   IDocCascadeRule,
+  IDocCascadeTarget,
+  IDocCascadeTargetEffects,
   IDocControlCascadeBaseline,
   IDocEmbedBlock,
   IDocGraffitiStroke,
@@ -34,14 +36,19 @@ import {
   buildSdtPropertiesFromSpec,
   computeSdtVisualStyle,
   evaluateComputedSdtControlsInPlace,
+  evaluateDocDateDiff,
+  evaluateSafeDocExpression,
   extractDocCatalog,
   formatSdtDisplayText,
+  getLocalTodayIso,
   insertSdtControlIntoBody,
   listDocSdtControls,
   matchSdtHighlightRule,
+  parseIsoDateForExpr,
   parseSdtRangeToResolved,
   readDocTemplateMetadataFromSnapshot,
   resolvePathValue,
+  resolveRangeAnchorTypography,
   shiftTrackRevisions,
   spliceDocumentBodySpan,
   toControlSpecSnapshot,
@@ -72,9 +79,13 @@ function escapeXml(str: string): string {
 type CascadeToken =
   | { kind: 'lparen' }
   | { kind: 'rparen' }
+  | { kind: 'lbracket' }
+  | { kind: 'rbracket' }
+  | { kind: 'comma' }
   | { kind: 'and' }
   | { kind: 'or' }
   | { kind: 'not' }
+  | { kind: 'in'; negated?: boolean }
   | { kind: 'op'; value: '===' | '!==' | '==' | '!=' | '>=' | '<=' | '>' | '<' }
   | { kind: 'string'; value: string }
   | { kind: 'number'; value: number }
@@ -99,6 +110,21 @@ function tokenizeCascadeCondition(expr: string): CascadeToken[] {
     }
     if (ch === ')') {
       tokens.push({ kind: 'rparen' });
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      tokens.push({ kind: 'lbracket' });
+      i++;
+      continue;
+    }
+    if (ch === ']') {
+      tokens.push({ kind: 'rbracket' });
+      i++;
+      continue;
+    }
+    if (ch === ',') {
+      tokens.push({ kind: 'comma' });
       i++;
       continue;
     }
@@ -183,6 +209,13 @@ function tokenizeCascadeCondition(expr: string): CascadeToken[] {
       while (i < n && ((expr[i] >= '0' && expr[i] <= '9') || expr[i] === '.')) {
         i++;
       }
+      // Check if it looks like a bare ISO date literal `2026-01-15`
+      if (expr[i] === '-' && /^\d{4}-\d{1,2}-\d{1,2}/.test(expr.slice(start))) {
+        const dateMatch = expr.slice(start).match(/^\d{4}-\d{1,2}-\d{1,2}/)!;
+        i = start + dateMatch[0].length;
+        tokens.push({ kind: 'string', value: dateMatch[0] });
+        continue;
+      }
       tokens.push({ kind: 'number', value: Number(expr.slice(start, i)) });
       continue;
     }
@@ -190,7 +223,7 @@ function tokenizeCascadeCondition(expr: string): CascadeToken[] {
     const idStart = i;
     while (
       i < n &&
-      !/[\s()!&|=<>'"]/.test(expr[i])
+      !/[\s()[\],!&|=<>'"]/.test(expr[i])
     ) {
       i++;
     }
@@ -199,10 +232,21 @@ function tokenizeCascadeCondition(expr: string): CascadeToken[] {
       i++;
       continue;
     }
+    const lower = word.toLowerCase();
     if (word === 'true') {
       tokens.push({ kind: 'boolean', value: true });
     } else if (word === 'false') {
       tokens.push({ kind: 'boolean', value: false });
+    } else if (lower === 'in') {
+      const prev = tokens[tokens.length - 1];
+      if (prev?.kind === 'not') {
+        tokens.pop();
+        tokens.push({ kind: 'in', negated: true });
+      } else {
+        tokens.push({ kind: 'in', negated: false });
+      }
+    } else if (lower === 'not') {
+      tokens.push({ kind: 'not' });
     } else {
       tokens.push({ kind: 'ident', value: word });
     }
@@ -222,8 +266,16 @@ function parseNumericCandidate(val: unknown): number {
   return Number.NaN;
 }
 
+function isCascadeValueEmpty(val: unknown): boolean {
+  if (val === null || val === undefined || val === false) return true;
+  if (Array.isArray(val)) return val.length === 0;
+  if (typeof val === 'string') return val.trim() === '';
+  return false;
+}
+
 /**
- * Evaluates a declarative cascade condition expression (e.g. `contractType == "跨境采购" && amount > 500000`)
+ * Evaluates a declarative cascade condition expression (supporting `&&`, `||`, `!`, `in [...]`,
+ * `'today'`, `datediff`, `empty`, `notEmpty`, `len`, `count`, `contains`, `floor`, `ceil`, `power`, `sqrt`, `if`)
  * against the live document SDT & dataset context without `eval` or `Function`.
  */
 export function evaluateCascadeCondition(
@@ -239,14 +291,146 @@ export function evaluateCascadeCondition(
 
   const displayMap = (context.__displayMap ?? {}) as Record<string, string>;
 
-  const resolveOperand = (
-    tok: CascadeToken | undefined
+  const isTruthyValue = (val: unknown): boolean => {
+    if (val === null || val === undefined) return false;
+    if (typeof val === 'boolean') return val;
+    if (typeof val === 'number') return val !== 0 && !Number.isNaN(val);
+    if (Array.isArray(val)) return val.length > 0;
+    const str = String(val).trim();
+    return Boolean(str && str !== 'false' && str !== '0');
+  };
+
+  const evaluateFunctionCall = (
+    fnName: string,
+    args: Array<{ raw: unknown; altDisplay?: string }>
   ): { raw: unknown; altDisplay?: string } => {
+    const lower = fnName.toLowerCase();
+    const arg0 = args[0]?.raw;
+    const arg1 = args[1]?.raw;
+
+    if (lower === 'empty') {
+      return { raw: isCascadeValueEmpty(arg0) };
+    }
+    if (lower === 'notempty' || lower === 'not_empty') {
+      return { raw: !isCascadeValueEmpty(arg0) };
+    }
+    if (lower === 'len' || lower === 'length') {
+      if (Array.isArray(arg0)) return { raw: arg0.length };
+      return { raw: arg0 == null ? 0 : Array.from(String(arg0)).length };
+    }
+    if (lower === 'count') {
+      if (args.length === 1) {
+        if (Array.isArray(arg0)) return { raw: arg0.length };
+        if (typeof arg0 === 'string') {
+          return {
+            raw: arg0
+              .split(/[,，;；|]/)
+              .map((s) => s.trim())
+              .filter(Boolean).length,
+          };
+        }
+      }
+      return { raw: args.filter((a) => !isCascadeValueEmpty(a.raw)).length };
+    }
+    if (lower === 'contains') {
+      const needle = arg1 == null ? '' : String(arg1).trim();
+      if (!needle) return { raw: false };
+      if (Array.isArray(arg0)) {
+        return { raw: arg0.some((item) => String(item).trim() === needle) };
+      }
+      const hay = arg0 == null ? '' : String(arg0);
+      const alt = args[0]?.altDisplay ?? '';
+      return { raw: hay.includes(needle) || alt.includes(needle) };
+    }
+    if (lower === 'datediff') {
+      const unitStr = args[2]?.raw != null ? String(args[2].raw) : 'd';
+      const diff = evaluateDocDateDiff(arg0, arg1, unitStr);
+      return { raw: diff ?? 0 };
+    }
+    if (lower === 'floor') {
+      const n = parseNumericCandidate(arg0);
+      return { raw: Number.isNaN(n) ? 0 : Math.floor(n) };
+    }
+    if (lower === 'ceil') {
+      const n = parseNumericCandidate(arg0);
+      return { raw: Number.isNaN(n) ? 0 : Math.ceil(n) };
+    }
+    if (lower === 'sqrt') {
+      const n = parseNumericCandidate(arg0);
+      return { raw: Number.isNaN(n) || n < 0 ? 0 : Math.sqrt(n) };
+    }
+    if (lower === 'power' || lower === 'pow') {
+      const b = parseNumericCandidate(arg0);
+      const e = parseNumericCandidate(arg1);
+      return { raw: Number.isNaN(b) || Number.isNaN(e) ? 0 : b ** e };
+    }
+    if (lower === 'if') {
+      const condOk = isTruthyValue(arg0);
+      return condOk ? (args[1] ?? { raw: '' }) : (args[2] ?? { raw: '' });
+    }
+    return { raw: undefined };
+  };
+
+  const parseValueExpr = (): { raw: unknown; altDisplay?: string } => {
+    const tok = tokens[pos];
     if (!tok) return { raw: undefined };
-    if (tok.kind === 'string' || tok.kind === 'number' || tok.kind === 'boolean') {
+
+    if (tok.kind === 'string') {
+      pos++;
+      if (tok.value.toLowerCase() === 'today') {
+        return { raw: getLocalTodayIso() };
+      }
       return { raw: tok.value };
     }
+    if (tok.kind === 'number' || tok.kind === 'boolean') {
+      pos++;
+      return { raw: tok.value };
+    }
+    if (tok.kind === 'lbracket') {
+      pos++;
+      const arr: unknown[] = [];
+      while (pos < tokens.length && tokens[pos]?.kind !== 'rbracket') {
+        if (tokens[pos]?.kind === 'comma') {
+          pos++;
+          continue;
+        }
+        const item = parseValueExpr();
+        arr.push(item.raw);
+      }
+      if (tokens[pos]?.kind === 'rbracket') pos++;
+      return { raw: arr };
+    }
     if (tok.kind === 'ident') {
+      pos++;
+      if (tok.value.toLowerCase() === 'today') {
+        return { raw: getLocalTodayIso() };
+      }
+      if (tokens[pos]?.kind === 'lparen') {
+        pos++;
+        const fnArgs: Array<{ raw: unknown; altDisplay?: string }> = [];
+        while (pos < tokens.length && tokens[pos]?.kind !== 'rparen') {
+          if (tokens[pos]?.kind === 'comma') {
+            pos++;
+            continue;
+          }
+          // Support boolean sub-condition as arg0 of `if(...)`
+          if (tok.value.toLowerCase() === 'if' && fnArgs.length === 0) {
+            const subCond = parseOr();
+            fnArgs.push({ raw: subCond });
+          } else {
+            fnArgs.push(parseValueExpr());
+          }
+        }
+        if (tokens[pos]?.kind === 'rparen') pos++;
+        return evaluateFunctionCall(tok.value, fnArgs);
+      }
+      // Check if ident contains arithmetic operators like `a+b`
+      if (/[+\-*/]/.test(tok.value) && !Object.prototype.hasOwnProperty.call(context, tok.value)) {
+        const evalNum = evaluateSafeDocExpression(tok.value, context);
+        if (evalNum !== null) {
+          return { raw: Number(evalNum) };
+        }
+      }
       const resolved = resolvePathValue(context, tok.value);
       const val = resolved !== undefined ? resolved : context[tok.value];
       return {
@@ -254,15 +438,29 @@ export function evaluateCascadeCondition(
         altDisplay: displayMap[tok.value],
       };
     }
+    pos++;
     return { raw: undefined };
   };
 
-  const isTruthyValue = (val: unknown): boolean => {
-    if (val === null || val === undefined) return false;
-    if (typeof val === 'boolean') return val;
-    if (typeof val === 'number') return val !== 0 && !Number.isNaN(val);
-    const str = String(val).trim();
-    return Boolean(str && str !== 'false' && str !== '0');
+  const valuesMatch = (
+    left: { raw: unknown; altDisplay?: string },
+    right: { raw: unknown; altDisplay?: string }
+  ): boolean => {
+    const leftStr = left.raw == null ? '' : String(left.raw).trim();
+    const rightStr = right.raw == null ? '' : String(right.raw).trim();
+    const numL = parseNumericCandidate(left.raw);
+    const numR = parseNumericCandidate(right.raw);
+    const numericEqual =
+      !Number.isNaN(numL) &&
+      !Number.isNaN(numR) &&
+      leftStr !== '' &&
+      rightStr !== '' &&
+      numL === numR;
+    const stringEqual =
+      leftStr === rightStr ||
+      (typeof left.altDisplay === 'string' && left.altDisplay.trim() === rightStr) ||
+      (typeof right.altDisplay === 'string' && right.altDisplay.trim() === leftStr);
+    return stringEqual || numericEqual;
   };
 
   const parsePrimary = (): boolean => {
@@ -281,47 +479,53 @@ export function evaluateCascadeCondition(
       return inner;
     }
 
-    const leftTok = tokens[pos++];
+    const left = parseValueExpr();
     const maybeOp = tokens[pos];
+
+    if (maybeOp?.kind === 'in') {
+      pos++;
+      const right = parseValueExpr();
+      const list = Array.isArray(right.raw)
+        ? right.raw
+        : typeof right.raw === 'string'
+          ? right.raw.split(/[,，]/).map((s) => s.trim())
+          : [];
+      // Also support multi-value comma-separated left operand (e.g. checkbox/multiSelect)
+      const hit = list.some((item) => valuesMatch(left, { raw: item }));
+      return maybeOp.negated ? !hit : hit;
+    }
+
     if (maybeOp?.kind === 'op') {
       pos++;
-      const rightTok = tokens[pos++];
-      const left = resolveOperand(leftTok);
-      const right = resolveOperand(rightTok);
+      const right = parseValueExpr();
       const op = maybeOp.value;
 
       if (op === '==' || op === '===' || op === '!=' || op === '!==') {
-        const leftStr = left.raw == null ? '' : String(left.raw).trim();
-        const rightStr = right.raw == null ? '' : String(right.raw).trim();
-        const numL = parseNumericCandidate(left.raw);
-        const numR = parseNumericCandidate(right.raw);
-        const numericEqual =
-          !Number.isNaN(numL) &&
-          !Number.isNaN(numR) &&
-          leftStr !== '' &&
-          rightStr !== '' &&
-          numL === numR;
-        const stringEqual =
-          leftStr === rightStr ||
-          (typeof left.altDisplay === 'string' && left.altDisplay.trim() === rightStr) ||
-          (typeof right.altDisplay === 'string' && right.altDisplay.trim() === leftStr);
-        const eq = stringEqual || numericEqual;
+        const eq = valuesMatch(left, right);
         return op === '==' || op === '===' ? eq : !eq;
       }
 
       const leftNum = parseNumericCandidate(left.raw);
       const rightNum = parseNumericCandidate(right.raw);
-      if (Number.isNaN(leftNum) || Number.isNaN(rightNum)) {
-        return false;
+      if (!Number.isNaN(leftNum) && !Number.isNaN(rightNum)) {
+        if (op === '>=') return leftNum >= rightNum;
+        if (op === '<=') return leftNum <= rightNum;
+        if (op === '>') return leftNum > rightNum;
+        if (op === '<') return leftNum < rightNum;
       }
-      if (op === '>=') return leftNum >= rightNum;
-      if (op === '<=') return leftNum <= rightNum;
-      if (op === '>') return leftNum > rightNum;
-      if (op === '<') return leftNum < rightNum;
+
+      const dL = parseIsoDateForExpr(left.raw);
+      const dR = parseIsoDateForExpr(right.raw);
+      if (dL && dR) {
+        if (op === '>=') return dL.getTime() >= dR.getTime();
+        if (op === '<=') return dL.getTime() <= dR.getTime();
+        if (op === '>') return dL.getTime() > dR.getTime();
+        if (op === '<') return dL.getTime() < dR.getTime();
+      }
+      return false;
     }
 
-    const single = resolveOperand(leftTok);
-    return isTruthyValue(single.raw);
+    return isTruthyValue(left.raw);
   };
 
   const parseAnd = (): boolean => {
@@ -472,12 +676,16 @@ export function evaluateDocCascadeRulesInPlace(
     let iterChanged = false;
     const iterApplied: string[] = [];
 
-    const liveControls: IDocResolvedSdtControl[] = listDocSdtControls(snapshot);
+    const liveControls: IDocResolvedSdtControl[] = listDocSdtControls(snapshot).filter(
+      (c) => !c.segmentId
+    );
 
-    // 1. Capture baseline snapshots for any live control targeted by any rule (before first cascade mutation)
+    // 1. Capture baseline snapshots for any live control targeted by any rule or `elseActions` (before first cascade mutation)
     liveControls.forEach((ctrl, idx) => {
-      const isTargeted = rules.some((rule) =>
-        rule.targets.some((t) => doesRuleTargetMatchControl(t, ctrl))
+      const isTargeted = rules.some(
+        (rule) =>
+          rule.targets.some((t) => doesRuleTargetMatchControl(t, ctrl)) ||
+          (rule.elseActions ?? []).some((t) => doesRuleTargetMatchControl(t, ctrl))
       );
       if (!isTargeted && !baselines[ctrl.id]) return;
 
@@ -513,10 +721,10 @@ export function evaluateDocCascadeRulesInPlace(
       }
     });
 
-    // Capture heading baselines for any `headingTitle` targets
+    // Capture heading baselines for any `headingTitle` targets (including `elseActions`)
     const currentCollapsed = getCollapsedHeadingsFromSnapshot(snapshot);
     for (const rule of rules) {
-      for (const t of rule.targets) {
+      for (const t of [...rule.targets, ...(rule.elseActions ?? [])]) {
         if (t.headingTitle && !headingBaselines[t.headingTitle]) {
           const isCurrentlyCollapsed = currentCollapsed.some(
             (h) => h.title === t.headingTitle || h.title.includes(t.headingTitle!)
@@ -542,59 +750,79 @@ export function evaluateDocCascadeRulesInPlace(
       desiredHeadingCollapsed.set(hTitle, hBase.collapsed);
     }
 
-    // 3. Evaluate all rules against live context and overlay matching effects
+    // 3. Evaluate all rules against live context and overlay matching effects (or `elseEffects` / `elseActions`)
     const metaForCtx = readDocTemplateMetadataFromSnapshot(snapshot);
     const evalCtx = buildLiveDocFormContext(snapshot, {
       ...(metaForCtx.sampleData ?? {}),
       ...(extraData ?? {}),
     });
 
+    const applyTargetEffectToDesired = (
+      target: Pick<IDocCascadeTarget, 'controlId' | 'conceptId' | 'headingTitle'>,
+      eff: IDocCascadeTargetEffects
+    ) => {
+      for (const [ctrlId, base] of Object.entries(baselines)) {
+        const liveCtrl = liveControls.find((c) => c.id === ctrlId);
+        const candidate = {
+          id: ctrlId,
+          tag: liveCtrl?.tag ?? base.cachedSdtSpec?.tag,
+          conceptId: liveCtrl?.conceptId ?? base.conceptId ?? base.cachedSdtSpec?.conceptId,
+        };
+        if (!doesRuleTargetMatchControl(target, candidate)) continue;
+
+        const curDesired = desiredMap.get(ctrlId)!;
+        let activeDisabled: boolean | undefined;
+        if (eff.hide !== undefined) {
+          curDesired.visible = !eff.hide;
+        }
+        if (eff.required !== undefined) {
+          curDesired.required = Boolean(eff.required);
+        }
+        if (eff.deletable !== undefined) {
+          curDesired.deletable = Boolean(eff.deletable);
+        }
+        if (eff.disabled !== undefined) {
+          activeDisabled = Boolean(eff.disabled);
+        }
+        if (eff.disabled !== undefined || eff.deletable !== undefined) {
+          curDesired.lock = computeLockFromDisabledAndDeletable(
+            base.lock,
+            activeDisabled,
+            curDesired.deletable
+          );
+        }
+        if (eff.setValue !== undefined) {
+          curDesired.setValue = eff.setValue;
+        }
+      }
+
+      if (target.headingTitle && eff.hide !== undefined) {
+        desiredHeadingCollapsed.set(target.headingTitle, Boolean(eff.hide));
+      }
+    };
+
     for (const rule of rules) {
       const matched = evaluateCascadeCondition(rule.conditionExpr, evalCtx);
-      if (!matched) continue;
-      iterApplied.push(rule.id);
-
-      for (const target of rule.targets) {
-        for (const [ctrlId, base] of Object.entries(baselines)) {
-          const liveCtrl = liveControls.find((c) => c.id === ctrlId);
-          const candidate = {
-            id: ctrlId,
-            tag: liveCtrl?.tag ?? base.cachedSdtSpec?.tag,
-            conceptId: liveCtrl?.conceptId ?? base.conceptId ?? base.cachedSdtSpec?.conceptId,
-          };
-          if (!doesRuleTargetMatchControl(target, candidate)) continue;
-
-          const curDesired = desiredMap.get(ctrlId)!;
-          let activeDisabled: boolean | undefined;
-          if (target.effects.hide !== undefined) {
-            curDesired.visible = !target.effects.hide;
-          }
-          if (target.effects.required !== undefined) {
-            curDesired.required = Boolean(target.effects.required);
-          }
-          if (target.effects.deletable !== undefined) {
-            curDesired.deletable = Boolean(target.effects.deletable);
-          }
-          if (target.effects.disabled !== undefined) {
-            activeDisabled = Boolean(target.effects.disabled);
-          }
-          if (
-            target.effects.disabled !== undefined ||
-            target.effects.deletable !== undefined
-          ) {
-            curDesired.lock = computeLockFromDisabledAndDeletable(
-              base.lock,
-              activeDisabled,
-              curDesired.deletable
-            );
-          }
-          if (target.effects.setValue !== undefined) {
-            curDesired.setValue = target.effects.setValue;
+      if (matched) {
+        iterApplied.push(rule.id);
+        for (const target of rule.targets) {
+          applyTargetEffectToDesired(target, target.effects);
+        }
+      } else {
+        let hadElse = false;
+        for (const target of rule.targets) {
+          const fallbackEff = target.elseEffects ?? rule.elseEffects;
+          if (fallbackEff) {
+            applyTargetEffectToDesired(target, fallbackEff);
+            hadElse = true;
           }
         }
-
-        if (target.headingTitle && target.effects.hide !== undefined) {
-          desiredHeadingCollapsed.set(target.headingTitle, Boolean(target.effects.hide));
+        for (const elseAct of rule.elseActions ?? []) {
+          applyTargetEffectToDesired(elseAct, elseAct.effects);
+          hadElse = true;
+        }
+        if (hadElse) {
+          iterApplied.push(`${rule.id}:else`);
         }
       }
     }
@@ -666,17 +894,21 @@ export function evaluateDocCascadeRulesInPlace(
 
       if (!propsDiffer) continue;
 
+      const anchorTypo = resolveRangeAnchorTypography(body, range);
       const mergedSpec = {
         ...resolved,
         required: desired.required,
         lock: desired.lock,
         deletable: desired.deletable,
+        anchorTextStyle: anchorTypo,
       };
       const effectiveRawVal =
         desired.setValue !== undefined
           ? desired.setValue
           : mergedSpec.kind === 'checkbox'
-            ? Boolean(resolved.checked)
+            ? mergedSpec.listItems?.length
+              ? String(resolved.value)
+              : Boolean(resolved.checked)
             : resolved.showingPlaceholder
               ? ''
               : resolved.value;
@@ -695,7 +927,13 @@ export function evaluateDocCascadeRulesInPlace(
         showingPlaceholder,
         Boolean(mergedSpec.bindingPath),
         matchedHighlight,
-        mergedSpec.visualChrome
+        mergedSpec.visualChrome,
+        anchorTypo,
+        {
+          underlineBlank: mergedSpec.underlineBlank,
+          minWidthPt: mergedSpec.minWidthPt,
+          invalidHighlight: mergedSpec.invalidHighlight,
+        }
       );
 
       snapshot.body = spliceDocumentBodySpan(body, range.startIndex, range.endIndex, text, {

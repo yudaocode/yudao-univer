@@ -14,13 +14,17 @@ import { useDependency, useObservable } from '@univerjs/ui';
 import {
   AddDocCascadeRuleCommand,
   ApplyDocMacrosCommand,
+  AutoFitDocTableCommand,
   checkDocumentSpellingAndTerms,
+  CleanUpDocFormattingCommand,
   DeleteDocAreaCommand,
+  DeleteDocNoteCommand,
   DeleteDocSdtCommand,
   DeleteDocTableColumnCommand,
   DeleteDocTableRowCommand,
   type DocAreaMode,
   type DocInlineFormulaFormat,
+  type DocNoteNumberFormat,
   type DocSdtControlKind,
   type DocSdtLockPolicy,
   type DocSdtValidatorPreset,
@@ -29,20 +33,28 @@ import {
   FindAndReplaceDocTextCommand,
   getDocAreasFromSnapshot,
   getDocCascadeRulesFromSnapshot,
+  getDocNoteSettingsFromSnapshot,
   getDocumentStatistics,
   getParagraphPagination,
+  HighlightInvalidDocSdtCommand,
   type IDocAiRiskFinding,
   IDocAiCopilotService,
+  type IDocDatasetGroup,
   IDocIoService,
+  type IDocSdtControlSpec,
   IDocSdtService,
   InsertDocAreaCommand,
   InsertDocBookmarkCommand,
+  InsertDocEndnoteCommand,
+  InsertDocFootnoteCommand,
   InsertDocInlineFormulaCommand,
+  InsertDocSdtCommand,
   InsertDocTableColumnCommand,
   InsertDocTableRowCommand,
   InsertHorizontalDividerCommand,
   listDocBookmarks,
   listDocInlineFormulas,
+  listDocNotesFromSnapshot,
   listDocSdtControls,
   listDocTables,
   MergeDocTableCellsCommand,
@@ -59,7 +71,11 @@ import {
   SetDocActiveRoleCommand,
   SetDocAreaPropertiesCommand,
   SetDocModeCommand,
+  SetDocNoteSettingsCommand,
+  SetDocTableBorderPresetCommand,
+  SetDocTableCellPropertiesCommand,
   SetDocTableRepeatHeaderCommand,
+  SetDocTextDirectionCommand,
   SetDocTrackChangesCommand,
   SetParagraphBorderAndShadingCommand,
   SetParagraphPaginationCommand,
@@ -67,13 +83,77 @@ import {
   SortDocTableCommand,
   SplitDocTableCellCommand,
   UpdateAllDocFieldsCommand,
+  UpdateDocNoteCommand,
   UpdateDocSdtPropertiesCommand,
   UpdateDocSdtValueCommand,
   validateDocForm,
 } from '@yudao/univer-docs';
 import React, { useEffect, useState } from 'react';
 import { OpenDocModalOperation } from '../../operations/docs-ui.operation';
-import { IDocsUIFeatureService } from '../../services/docs-ui-feature.service';
+import {
+  IDocsUIFeatureService,
+  isDocSdtKindAllowed,
+} from '../../services/docs-ui-feature.service';
+
+export function resolveEffectiveSdtDatasetBinding(
+  ctrl: Pick<IDocSdtControlSpec, 'bindingPath' | 'tag'>,
+  datasets?: IDocDatasetGroup[]
+): {
+  effectiveBindingPath: string;
+  matchedByTagFallback: boolean;
+  options: Array<{ value: string; label: string }>;
+} {
+  const options: Array<{ value: string; label: string }> = [];
+  const seenValues = new Set<string>();
+  const lookupMap = new Map<string, string>();
+
+  for (const group of datasets ?? []) {
+    for (const field of group.fields ?? []) {
+      const canonical = field.key;
+      const qualified =
+        group.id && !field.key.includes('.') ? `${group.id}.${field.key}` : field.key;
+      if (!seenValues.has(canonical)) {
+        seenValues.add(canonical);
+        options.push({
+          value: canonical,
+          label: `${field.label} (${qualified})`,
+        });
+      }
+      lookupMap.set(canonical, canonical);
+      lookupMap.set(qualified, canonical);
+      lookupMap.set(canonical.replace(/\./g, '_'), canonical);
+      lookupMap.set(qualified.replace(/\./g, '_'), canonical);
+    }
+  }
+
+  const explicitPath = ctrl.bindingPath?.trim() || '';
+  if (explicitPath) {
+    const mapped = lookupMap.get(explicitPath) || explicitPath;
+    if (!seenValues.has(mapped)) {
+      options.unshift({ value: mapped, label: `${mapped} (自定义路径)` });
+    }
+    return {
+      effectiveBindingPath: mapped,
+      matchedByTagFallback: false,
+      options,
+    };
+  }
+
+  const rawTag = ctrl.tag?.trim() || '';
+  if (rawTag && lookupMap.has(rawTag)) {
+    return {
+      effectiveBindingPath: lookupMap.get(rawTag)!,
+      matchedByTagFallback: true,
+      options,
+    };
+  }
+
+  return {
+    effectiveBindingPath: '',
+    matchedByTagFallback: false,
+    options,
+  };
+}
 
 export const DocInspectorPanel: React.FC = () => {
   const instanceService = useDependency(IUniverInstanceService);
@@ -119,6 +199,7 @@ export const DocInspectorPanel: React.FC = () => {
   const [newAreaName, setNewAreaName] = useState('补充协议区域');
   const [newCascadeCond, setNewCascadeCond] = useState('contractType == "跨境采购" && amount > 500000');
   const [newCascadeConcept, setNewCascadeConcept] = useState('taxClause');
+  const [newNoteText, setNewNoteText] = useState('');
   const versionsTick = useObservable(sdtService.versionsChange$, '');
 
   useEffect(() => {
@@ -136,18 +217,23 @@ export const DocInspectorPanel: React.FC = () => {
   void versionsTick;
 
   const snapshot = unit.getSnapshot();
-  const controls = listDocSdtControls(snapshot);
+  const controls = listDocSdtControls(snapshot, { includeSegments: true });
   const tables = listDocTables(snapshot);
   const inlineFormulas = listDocInlineFormulas(snapshot);
   const bookmarks = listDocBookmarks(snapshot);
+  const docNotes = listDocNotesFromSnapshot(snapshot);
+  const fnSettings = getDocNoteSettingsFromSnapshot(snapshot, 'footnote');
   const docAreas = getDocAreasFromSnapshot(snapshot);
   const cascadeRules = getDocCascadeRulesFromSnapshot(snapshot);
   const activeCtrl = controls.find((c) => c.id === activeControlId) ?? null;
   const metadata = sdtService.getTemplateMetadata(unit.getUnitId());
   const activeRole = sdtService.getActiveRole(unit.getUnitId()) || '';
   const currentMode = sdtService.getDocMode(unit.getUnitId());
-  const allDatasetFields = (metadata.datasets ?? []).flatMap((g) => g.fields);
   const versions = sdtService.listVersionSnapshots(unit.getUnitId());
+  const headerFooterSegments = [
+    ...Object.keys(snapshot.headers ?? {}).map((id) => ({ id, label: `页眉 (${id})` })),
+    ...Object.keys(snapshot.footers ?? {}).map((id) => ({ id, label: `页脚 (${id})` })),
+  ];
 
   const renderRoleSwitcherCard = () => (
     <div className="yudao-doc-section">
@@ -236,7 +322,7 @@ export const DocInspectorPanel: React.FC = () => {
     const safeParaIdx = Math.min(targetParaIdx, paraCount - 1);
     const activeParaPagination = getParagraphPagination(snapshot, safeParaIdx);
 
-    const triggerLegacyDownload = async (fmt: 'rtf' | 'odt') => {
+    const triggerLegacyDownload = async (fmt: 'rtf' | 'odt' | 'md') => {
       try {
         const bytes = await ioService.exportDoc({
           unitId: unit.getUnitId(),
@@ -248,7 +334,9 @@ export const DocInspectorPanel: React.FC = () => {
         const mime =
           fmt === 'rtf'
             ? 'application/rtf'
-            : 'application/vnd.oasis.opendocument.text';
+            : fmt === 'odt'
+              ? 'application/vnd.oasis.opendocument.text'
+              : 'text/markdown;charset=utf-8';
         const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -265,7 +353,7 @@ export const DocInspectorPanel: React.FC = () => {
     const triggerLegacyImport = () => {
       const input = document.createElement('input');
       input.type = 'file';
-      input.accept = '.doc,.rtf,.odt,.xml,.docx';
+      input.accept = '.docx,.doc,.rtf,.odt,.xml,.md,.html,.txt,.json';
       input.onchange = async () => {
         const file = input.files?.[0];
         if (!file) return;
@@ -357,17 +445,39 @@ export const DocInspectorPanel: React.FC = () => {
             >
               + 编辑页脚
             </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(EvaluateDocTableFormulasCommand.id, {
-                  unitId: unit.getUnitId(),
-                })
-              }
-            >
-              ∑ 计算表内公式 (SUM/CNMONEY)
-            </button>
+            {headerFooterSegments.length > 0 && features.sdtControls && (
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() =>
+                  commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+                    unitId: unit.getUnitId(),
+                    segmentId: headerFooterSegments[0].id,
+                    spec: {
+                      kind: 'text',
+                      alias: '页眉编号',
+                      tag: 'header_doc_no',
+                      lock: 'sdtLocked',
+                    },
+                  })
+                }
+              >
+                + 页眉/页脚控件
+              </button>
+            )}
+            {features.tableFormulas && (
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() =>
+                  commandService.syncExecuteCommand(EvaluateDocTableFormulasCommand.id, {
+                    unitId: unit.getUnitId(),
+                  })
+                }
+              >
+                计算表内公式 (SUM/CNMONEY)
+              </button>
+            )}
             <button
               type="button"
               className="yudao-doc-mini-btn"
@@ -378,6 +488,45 @@ export const DocInspectorPanel: React.FC = () => {
               }
             >
               刷新全部动态域
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(CleanUpDocFormattingCommand.id, {
+                  unitId: unit.getUnitId(),
+                  options: {
+                    removeConsecutiveBlankParagraphs: true,
+                    trimLeadingWhitespace: true,
+                  },
+                })
+              }
+            >
+              一键排版清理
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(SetDocTextDirectionCommand.id, {
+                  unitId: unit.getUnitId(),
+                  direction: 'ltr',
+                })
+              }
+            >
+              LTR
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(SetDocTextDirectionCommand.id, {
+                  unitId: unit.getUnitId(),
+                  direction: 'rtl',
+                })
+              }
+            >
+              RTL
             </button>
           </div>
         </div>
@@ -449,7 +598,133 @@ export const DocInspectorPanel: React.FC = () => {
           </div>
         </div>
 
-        {renderRoleSwitcherCard()}
+        {features.coSigningRoles && renderRoleSwitcherCard()}
+
+        <div className="yudao-doc-section">
+          <div className="yudao-doc-section-title">
+            <span>脚注与尾注管理 ({docNotes.length})</span>
+            <select
+              value={fnSettings.numberFormat}
+              onChange={(e) =>
+                commandService.syncExecuteCommand(SetDocNoteSettingsCommand.id, {
+                  unitId: unit.getUnitId(),
+                  noteType: 'footnote',
+                  settings: { numberFormat: e.target.value as DocNoteNumberFormat },
+                })
+              }
+              style={{
+                width: 88,
+                fontSize: 10.5,
+                padding: '2px 4px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 4,
+                color: '#31363f',
+                background: '#ffffff',
+              }}
+            >
+              <option value="decimal">1, 2, 3</option>
+              <option value="lowerRoman">i, ii, iii</option>
+              <option value="circled">圆圈序号</option>
+            </select>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              placeholder="输入脚注或尾注注释正文"
+              value={newNoteText}
+              onChange={(e) => setNewNoteText(e.target.value)}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
+            />
+            <button
+              type="button"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() => {
+                const txt = newNoteText.trim() || '参见附件说明。';
+                commandService.syncExecuteCommand(InsertDocFootnoteCommand.id, {
+                  unitId: unit.getUnitId(),
+                  text: txt,
+                });
+                setNewNoteText('');
+              }}
+            >
+              + 脚注
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() => {
+                const txt = newNoteText.trim() || '参见参考文献汇编。';
+                commandService.syncExecuteCommand(InsertDocEndnoteCommand.id, {
+                  unitId: unit.getUnitId(),
+                  text: txt,
+                });
+                setNewNoteText('');
+              }}
+            >
+              + 尾注
+            </button>
+          </div>
+          {docNotes.map((nt) => (
+            <div
+              key={nt.id}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '4px 6px',
+                borderRadius: 6,
+                border: '1px solid #e3e5ea',
+                background: '#ffffff',
+                fontSize: 11,
+              }}
+            >
+              <span style={{ fontWeight: 600, color: '#2c53f1', flexShrink: 0 }}>
+                [{nt.noteType === 'endnote' ? '尾' : '脚'}{nt.formattedMark || nt.number}]
+              </span>
+              <input
+                type="text"
+                value={nt.text}
+                onChange={(e) =>
+                  commandService.syncExecuteCommand(UpdateDocNoteCommand.id, {
+                    unitId: unit.getUnitId(),
+                    noteId: nt.id,
+                    text: e.target.value,
+                  })
+                }
+                style={{
+                  flex: 1,
+                  fontSize: 11,
+                  padding: '2px 5px',
+                  border: '1px solid #eeeff1',
+                  borderRadius: 4,
+                  color: '#1b1c1f',
+                  background: '#f9fafb',
+                }}
+              />
+              <button
+                type="button"
+                className="yudao-doc-mini-btn is-danger"
+                style={{ padding: '1px 5px', fontSize: 10, flexShrink: 0 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(DeleteDocNoteCommand.id, {
+                    unitId: unit.getUnitId(),
+                    noteId: nt.id,
+                  })
+                }
+              >
+                删除
+              </button>
+            </div>
+          ))}
+        </div>
 
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
@@ -874,6 +1149,73 @@ export const DocInspectorPanel: React.FC = () => {
                     ? '已开启跨页表头'
                     : '设为跨页重复表头'}
                 </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(SetDocTableBorderPresetCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                      preset: 'all',
+                    })
+                  }
+                >
+                  全框线
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(SetDocTableBorderPresetCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                      preset: 'external',
+                    })
+                  }
+                >
+                  外框线
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(SetDocTableBorderPresetCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                      preset: 'empty',
+                    })
+                  }
+                >
+                  无框线
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(SetDocTableCellPropertiesCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                      rowIndex: 0,
+                      colIndex: 0,
+                      properties: { slashType: 'forward' },
+                    })
+                  }
+                >
+                  首格斜线
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(AutoFitDocTableCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                      mode: 'window',
+                    })
+                  }
+                >
+                  自适应页宽
+                </button>
               </div>
             </>
           )}
@@ -1013,10 +1355,18 @@ export const DocInspectorPanel: React.FC = () => {
             >
               导出 .odt
             </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() => triggerLegacyDownload('md')}
+            >
+              导出 .md
+            </button>
           </div>
         </div>
 
-        <div className="yudao-doc-section">
+        {features.inlineFormulas && (
+          <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
             <span>行内数据计算公式 ({inlineFormulas.length})</span>
             <button
@@ -1103,7 +1453,8 @@ export const DocInspectorPanel: React.FC = () => {
               <span style={{ fontWeight: 600, color: '#2c53f1' }}>{fml.value}</span>
             </div>
           ))}
-        </div>
+          </div>
+        )}
 
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
@@ -1244,9 +1595,10 @@ export const DocInspectorPanel: React.FC = () => {
           </div>
         )}
 
-        <div className="yudao-doc-section">
-          <div className="yudao-doc-section-title">
-            <span>修订留痕 (Track Changes)</span>
+        {features.trackChanges && (
+          <div className="yudao-doc-section">
+            <div className="yudao-doc-section-title">
+              <span>修订留痕 (Track Changes)</span>
             <span
               style={{
                 fontSize: 10.5,
@@ -1444,11 +1796,13 @@ export const DocInspectorPanel: React.FC = () => {
               </div>
             );
           })()}
-        </div>
+          </div>
+        )}
 
-        <div className="yudao-doc-section">
-          <div className="yudao-doc-section-title">
-            <span>AI 合同风控审查与起草</span>
+        {features.aiCopilot && (
+          <div className="yudao-doc-section">
+            <div className="yudao-doc-section-title">
+              <span>AI 合同风控审查与起草</span>
             <button
               type="button"
               className="yudao-doc-mini-btn is-soft-primary"
@@ -1572,11 +1926,13 @@ export const DocInspectorPanel: React.FC = () => {
               </button>
             </div>
           )}
-        </div>
+          </div>
+        )}
 
-        <div className="yudao-doc-section">
-          <div className="yudao-doc-section-title">
-            <span>历史版本记录 ({versions.length})</span>
+        {features.versionHistory && (
+          <div className="yudao-doc-section">
+            <div className="yudao-doc-section-title">
+              <span>历史版本记录 ({versions.length})</span>
           </div>
           <div style={{ display: 'flex', gap: 4 }}>
             <input
@@ -1640,7 +1996,8 @@ export const DocInspectorPanel: React.FC = () => {
               </button>
             </div>
           ))}
-        </div>
+          </div>
+        )}
 
         {features.sdtControls && (
           <div className="yudao-doc-section">
@@ -1698,15 +2055,32 @@ export const DocInspectorPanel: React.FC = () => {
             >
               {JSON.stringify(validation.values, null, 2)}
             </pre>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn is-soft-primary"
-              onClick={() =>
-                commandService.syncExecuteCommand(OpenDocModalOperation.id, { tab: 'preview' })
-              }
-            >
-              打开套打预览与 Word (.docx) 导出
-            </button>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() =>
+                  commandService.syncExecuteCommand(HighlightInvalidDocSdtCommand.id, {
+                    unitId: unit.getUnitId(),
+                    clear: validation.valid,
+                  })
+                }
+              >
+                {validation.valid ? '清除校验标红' : '标红未通过控件'}
+              </button>
+              {features.builtinPreviewModal && (
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn is-soft-primary"
+                  style={{ flex: 1 }}
+                  onClick={() =>
+                    commandService.syncExecuteCommand(OpenDocModalOperation.id, { tab: 'preview' })
+                  }
+                >
+                  打开套打预览与 Word (.docx) 导出
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -1717,15 +2091,39 @@ export const DocInspectorPanel: React.FC = () => {
     commandService.syncExecuteCommand(UpdateDocSdtPropertiesCommand.id, {
       unitId: unit.getUnitId(),
       controlId: activeCtrl.id,
+      segmentId: activeCtrl.segmentId,
       patch,
     });
   };
+
+  const bindingInfo = resolveEffectiveSdtDatasetBinding(activeCtrl, metadata.datasets);
+  const allKindOptions: Array<{ value: DocSdtControlKind; label: string }> = [
+    { value: 'text', label: '单行/多行文本域 (Text)' },
+    { value: 'richText', label: '富文本格式域 (RichText)' },
+    { value: 'number', label: '数值校验域 (Number)' },
+    { value: 'date', label: '日期时间选择 (Date)' },
+    { value: 'dateRange', label: '起止日期区间 (DateRange)' },
+    { value: 'dropDownList', label: '下拉字典单选 (Dropdown)' },
+    { value: 'cascader', label: '多级级联选择 (Cascader)' },
+    { value: 'radio', label: '行内平铺单选组 (Radio)' },
+    { value: 'multiSelect', label: '多选标签组 (MultiSelect)' },
+    { value: 'checkbox', label: '复选框/多选框组 (Checkbox)' },
+    { value: 'picture', label: '图片绑定域 (Picture)' },
+    { value: 'signature', label: '手写签名域 (Signature)' },
+    { value: 'group', label: '组合外层锁定域 (Group)' },
+    { value: 'repeatingSection', label: '数组重复节控件 (RepeatingSection)' },
+  ];
 
   return (
     <div className="yudao-doc-inspector">
       <div className="yudao-doc-section">
         <div className="yudao-doc-section-title">
-          <span>控件基础配置</span>
+          <span>
+            控件基础配置
+            {activeCtrl.segmentId
+              ? ` (${snapshot.headers?.[activeCtrl.segmentId] ? '页眉' : '页脚'})`
+              : ''}
+          </span>
           <button
             type="button"
             className="yudao-doc-mini-btn"
@@ -1760,16 +2158,16 @@ export const DocInspectorPanel: React.FC = () => {
             value={activeCtrl.kind}
             onChange={(e) => updateProps({ kind: e.target.value as DocSdtControlKind })}
           >
-            <option value="text">单行/多行文本域 (Text)</option>
-            <option value="number">数值校验域 (Number)</option>
-            <option value="date">日期日历选择 (Date)</option>
-            <option value="dateRange">起止日期区间 (DateRange)</option>
-            <option value="dropDownList">下拉字典单选 (Dropdown)</option>
-            <option value="cascader">多级级联选择 (Cascader)</option>
-            <option value="radio">行内平铺单选组 (Radio)</option>
-            <option value="multiSelect">多选标签组 (MultiSelect)</option>
-            <option value="checkbox">复选框开关 (Checkbox)</option>
-            <option value="repeatingSection">数组重复节控件 (RepeatingSection)</option>
+            {allKindOptions
+              .filter(
+                (opt) =>
+                  opt.value === activeCtrl.kind || isDocSdtKindAllowed(features, opt.value)
+              )
+              .map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
           </select>
         </label>
 
@@ -1780,6 +2178,16 @@ export const DocInspectorPanel: React.FC = () => {
             placeholder="如 taxClause（同一 conceptId 共享级联规则）"
             value={activeCtrl.conceptId || ''}
             onChange={(e) => updateProps({ conceptId: e.target.value.trim() || undefined })}
+          />
+        </label>
+
+        <label className="yudao-doc-field-row">
+          <span>填写辅助提示 (hint)</span>
+          <input
+            type="text"
+            placeholder="点击控件时弹出的填写说明提示"
+            value={activeCtrl.hint || ''}
+            onChange={(e) => updateProps({ hint: e.target.value || undefined })}
           />
         </label>
 
@@ -1797,7 +2205,7 @@ export const DocInspectorPanel: React.FC = () => {
 
         <label className="yudao-doc-field-row">
           <span>当前控件值</span>
-          {activeCtrl.kind === 'checkbox' ? (
+          {activeCtrl.kind === 'checkbox' && !(activeCtrl.options?.length || activeCtrl.listItems?.length) ? (
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
               <input
                 type="checkbox"
@@ -1806,6 +2214,7 @@ export const DocInspectorPanel: React.FC = () => {
                   commandService.syncExecuteCommand(UpdateDocSdtValueCommand.id, {
                     unitId: unit.getUnitId(),
                     controlId: activeCtrl.id,
+                    segmentId: activeCtrl.segmentId,
                     value: e.target.checked,
                     force: true,
                   })
@@ -1829,6 +2238,7 @@ export const DocInspectorPanel: React.FC = () => {
                       commandService.syncExecuteCommand(UpdateDocSdtValueCommand.id, {
                         unitId: unit.getUnitId(),
                         controlId: activeCtrl.id,
+                        segmentId: activeCtrl.segmentId,
                         value: `${nextStart} 至 ${endVal || nextStart}`,
                         force: true,
                       });
@@ -1845,6 +2255,7 @@ export const DocInspectorPanel: React.FC = () => {
                       commandService.syncExecuteCommand(UpdateDocSdtValueCommand.id, {
                         unitId: unit.getUnitId(),
                         controlId: activeCtrl.id,
+                        segmentId: activeCtrl.segmentId,
                         value: `${startVal || nextEnd} 至 ${nextEnd}`,
                         force: true,
                       });
@@ -1856,13 +2267,14 @@ export const DocInspectorPanel: React.FC = () => {
             })()
           ) : (
             <input
-              type={activeCtrl.kind === 'date' ? 'date' : 'text'}
+              type={activeCtrl.kind === 'date' && (!activeCtrl.dateFormat || activeCtrl.dateFormat === 'YYYY-MM-DD') ? 'date' : 'text'}
               value={typeof activeCtrl.value === 'string' ? activeCtrl.value : ''}
               placeholder={activeCtrl.placeholder}
               onChange={(e) =>
                 commandService.syncExecuteCommand(UpdateDocSdtValueCommand.id, {
                   unitId: unit.getUnitId(),
                   controlId: activeCtrl.id,
+                  segmentId: activeCtrl.segmentId,
                   value: e.target.value,
                   force: true,
                 })
@@ -1872,49 +2284,106 @@ export const DocInspectorPanel: React.FC = () => {
         </label>
       </div>
 
-      <div className="yudao-doc-section">
-        <div className="yudao-doc-section-title">外观样式与前后缀 (Visual Chrome)</div>
+      {features.controlVisualChrome && (
+        <div className="yudao-doc-section">
+          <div className="yudao-doc-section-title">外观样式与前后缀 (Visual Chrome)</div>
 
-        <label className="yudao-doc-field-row">
-          <span>外观样式</span>
-          <select
-            value={activeCtrl.visualChrome || 'highlight'}
-            onChange={(e) =>
-              updateProps({ visualChrome: e.target.value as DocSdtVisualChrome })
-            }
-          >
-            <option value="highlight">高亮框 (Highlight 底色块)</option>
-            <option value="underline">填空下划线 ___ (经典合同横线)</option>
-            <option value="brackets">括号域 【】 (自动包裹前后缀)</option>
-            <option value="clean">纯净无边框 (打印/导出隐去外框)</option>
-          </select>
-        </label>
+          <label className="yudao-doc-field-row">
+            <span>外观样式</span>
+            <select
+              value={activeCtrl.visualChrome || 'highlight'}
+              onChange={(e) =>
+                updateProps({ visualChrome: e.target.value as DocSdtVisualChrome })
+              }
+            >
+              <option value="highlight">高亮框 (Highlight 底色块)</option>
+              <option value="underline">填空下划线 ___ (经典合同横线)</option>
+              <option value="brackets">括号域 【】 (自动包裹前后缀)</option>
+              <option value="clean">纯净无边框 (打印/导出隐去外框)</option>
+            </select>
+          </label>
 
-        <div style={{ display: 'flex', gap: 6 }}>
-          <label className="yudao-doc-field-row" style={{ flex: 1 }}>
-            <span>前缀 (Prefix)</span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+              <span>常驻前缀 (Prefix)</span>
+              <input
+                type="text"
+                placeholder={activeCtrl.visualChrome === 'brackets' ? '【' : '如 ¥ 或 【'}
+                value={activeCtrl.prefix ?? ''}
+                onChange={(e) =>
+                  updateProps({ prefix: e.target.value === '' ? undefined : e.target.value })
+                }
+              />
+            </label>
+            <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+              <span>常驻后缀 (Postfix)</span>
+              <input
+                type="text"
+                placeholder={activeCtrl.visualChrome === 'brackets' ? '】' : '如 元 或 】'}
+                value={activeCtrl.postfix ?? ''}
+                onChange={(e) =>
+                  updateProps({ postfix: e.target.value === '' ? undefined : e.target.value })
+                }
+              />
+            </label>
+          </div>
+
+          <div style={{ display: 'flex', gap: 6 }}>
+            <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+              <span>非空前置词 (preText)</span>
+              <input
+                type="text"
+                placeholder="仅非空时显示"
+                value={activeCtrl.preText ?? ''}
+                onChange={(e) =>
+                  updateProps({ preText: e.target.value === '' ? undefined : e.target.value })
+                }
+              />
+            </label>
+            <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+              <span>非空后置词 (postText)</span>
+              <input
+                type="text"
+                placeholder="仅非空时显示"
+                value={activeCtrl.postText ?? ''}
+                onChange={(e) =>
+                  updateProps({ postText: e.target.value === '' ? undefined : e.target.value })
+                }
+              />
+            </label>
+          </div>
+
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, cursor: 'pointer', flex: 1 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(activeCtrl.underlineBlank)}
+                onChange={(e) => updateProps({ underlineBlank: e.target.checked })}
+              />
+              <span>空值补齐横线 (underlineBlank)</span>
+            </label>
             <input
-              type="text"
-              placeholder={activeCtrl.visualChrome === 'brackets' ? '【' : '如 ¥ 或 【'}
-              value={activeCtrl.prefix ?? ''}
+              type="number"
+              placeholder="最小宽度 pt"
+              value={activeCtrl.minWidthPt ?? ''}
               onChange={(e) =>
-                updateProps({ prefix: e.target.value === '' ? undefined : e.target.value })
+                updateProps({
+                  minWidthPt: e.target.value === '' ? undefined : Number(e.target.value),
+                })
               }
+              style={{
+                width: 90,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
             />
-          </label>
-          <label className="yudao-doc-field-row" style={{ flex: 1 }}>
-            <span>后缀 (Postfix)</span>
-            <input
-              type="text"
-              placeholder={activeCtrl.visualChrome === 'brackets' ? '】' : '如 元 或 】'}
-              value={activeCtrl.postfix ?? ''}
-              onChange={(e) =>
-                updateProps({ postfix: e.target.value === '' ? undefined : e.target.value })
-              }
-            />
-          </label>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="yudao-doc-section">
         <div className="yudao-doc-section-title">局部保护与格式校验规则</div>
@@ -1932,16 +2401,36 @@ export const DocInspectorPanel: React.FC = () => {
           </select>
         </label>
 
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={Boolean(activeCtrl.required)}
-            onChange={(e) => updateProps({ required: e.target.checked })}
-          />
-          <span>设为表单必填项（未填时校验拦截）</span>
-        </label>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={Boolean(activeCtrl.required)}
+              onChange={(e) => updateProps({ required: e.target.checked })}
+            />
+            <span>设为表单必填项（未填时校验拦截）</span>
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={Boolean(activeCtrl.pasteDisabled)}
+              onChange={(e) => updateProps({ pasteDisabled: e.target.checked })}
+            />
+            <span>禁止粘贴输入 (pasteDisabled)</span>
+          </label>
+          {(activeCtrl.kind === 'number' || activeCtrl.kind === 'text') && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={Boolean(activeCtrl.calculatorEnabled)}
+                onChange={(e) => updateProps({ calculatorEnabled: e.target.checked })}
+              />
+              <span>弹窗启用内联四则计算器 (Calculator)</span>
+            </label>
+          )}
+        </div>
 
-        {activeCtrl.kind !== 'checkbox' && (
+        {features.controlValidator && activeCtrl.kind !== 'checkbox' && (
           <>
             <label className="yudao-doc-field-row">
               <span>格式校验规则 (Validator)</span>
@@ -1993,6 +2482,35 @@ export const DocInspectorPanel: React.FC = () => {
               </label>
             )}
 
+            {activeCtrl.kind === 'text' && (
+              <div style={{ display: 'flex', gap: 6 }}>
+                <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+                  <span>最小字数 (minLength)</span>
+                  <input
+                    type="number"
+                    value={activeCtrl.minLength ?? ''}
+                    onChange={(e) =>
+                      updateProps({
+                        minLength: e.target.value === '' ? undefined : Number(e.target.value),
+                      })
+                    }
+                  />
+                </label>
+                <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+                  <span>最大字数 (maxLength)</span>
+                  <input
+                    type="number"
+                    value={activeCtrl.maxLength ?? ''}
+                    onChange={(e) =>
+                      updateProps({
+                        maxLength: e.target.value === '' ? undefined : Number(e.target.value),
+                      })
+                    }
+                  />
+                </label>
+              </div>
+            )}
+
             <label className="yudao-doc-field-row">
               <span>空值占位提示语</span>
               <input
@@ -2004,73 +2522,129 @@ export const DocInspectorPanel: React.FC = () => {
           </>
         )}
 
-        <div className="yudao-doc-field-row">
-          <span>可填写角色 (editableRoles · 多方协同签署权限)</span>
-          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
-            {[
-              { id: 'partyA', label: '甲方 (partyA)' },
-              { id: 'partyB', label: '乙方 (partyB)' },
-              { id: 'lawyer', label: '法务 (lawyer)' },
-            ].map((roleOpt) => {
-              const checked = Boolean(activeCtrl.editableRoles?.includes(roleOpt.id));
-              return (
-                <button
-                  key={roleOpt.id}
-                  type="button"
-                  className={`yudao-doc-mini-btn ${checked ? 'is-soft-primary' : ''}`}
-                  style={{ fontSize: 10.5, padding: '2px 7px' }}
-                  onClick={() => {
-                    const set = new Set(activeCtrl.editableRoles ?? []);
-                    if (set.has(roleOpt.id)) set.delete(roleOpt.id);
-                    else set.add(roleOpt.id);
-                    const arr = Array.from(set);
-                    updateProps({ editableRoles: arr.length > 0 ? arr : undefined });
-                  }}
-                >
-                  {checked ? '已选: ' : '+ '}
-                  {roleOpt.label}
-                </button>
-              );
-            })}
+        {features.coSigningRoles && (
+          <div className="yudao-doc-field-row">
+            <span>可填写角色 (editableRoles · 多方协同签署权限)</span>
+            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 2 }}>
+              {[
+                { id: 'partyA', label: '甲方 (partyA)' },
+                { id: 'partyB', label: '乙方 (partyB)' },
+                { id: 'lawyer', label: '法务 (lawyer)' },
+              ].map((roleOpt) => {
+                const checked = Boolean(activeCtrl.editableRoles?.includes(roleOpt.id));
+                return (
+                  <button
+                    key={roleOpt.id}
+                    type="button"
+                    className={`yudao-doc-mini-btn ${checked ? 'is-soft-primary' : ''}`}
+                    style={{ fontSize: 10.5, padding: '2px 7px' }}
+                    onClick={() => {
+                      const set = new Set(activeCtrl.editableRoles ?? []);
+                      if (set.has(roleOpt.id)) set.delete(roleOpt.id);
+                      else set.add(roleOpt.id);
+                      const arr = Array.from(set);
+                      updateProps({ editableRoles: arr.length > 0 ? arr : undefined });
+                    }}
+                  >
+                    {checked ? '已选: ' : '+ '}
+                    {roleOpt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              type="text"
+              placeholder="留空则所有角色可填；多个角色逗号分隔"
+              value={(activeCtrl.editableRoles ?? []).join(',')}
+              onChange={(e) => {
+                const parsed = e.target.value
+                  .split(/[,，\s]+/)
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                updateProps({ editableRoles: parsed.length > 0 ? parsed : undefined });
+              }}
+              style={{ marginTop: 4 }}
+            />
           </div>
-          <input
-            type="text"
-            placeholder="留空则所有角色可填；多个角色逗号分隔"
-            value={(activeCtrl.editableRoles ?? []).join(',')}
-            onChange={(e) => {
-              const parsed = e.target.value
-                .split(/[,，\s]+/)
-                .map((s) => s.trim())
-                .filter(Boolean);
-              updateProps({ editableRoles: parsed.length > 0 ? parsed : undefined });
-            }}
-            style={{ marginTop: 4 }}
-          />
-        </div>
+        )}
       </div>
 
-      {renderRoleSwitcherCard()}
+      {features.coSigningRoles && renderRoleSwitcherCard()}
 
       {(activeCtrl.kind === 'date' || activeCtrl.kind === 'dateRange') && (
         <div className="yudao-doc-section">
-          <div className="yudao-doc-section-title">日期格式</div>
+          <div className="yudao-doc-section-title">日期时间格式与范围</div>
           <select
             value={activeCtrl.dateFormat || 'YYYY-MM-DD'}
             onChange={(e) => updateProps({ dateFormat: e.target.value })}
           >
             <option value="YYYY-MM-DD">2026-11-30 (YYYY-MM-DD)</option>
+            <option value="YYYY-MM-DD HH:mm:ss">2026-11-30 14:30:00 (YYYY-MM-DD HH:mm:ss)</option>
+            <option value="YYYY-MM">2026-11 (YYYY-MM 年月)</option>
+            <option value="YYYY">2026 (YYYY 年度)</option>
             <option value="YYYY年MM月DD日">2026年11月30日 (中文公文格式)</option>
             <option value="YYYY/MM/DD">2026/11/30 (YYYY/MM/DD)</option>
           </select>
+          {features.controlValidator && (
+            <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+              <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+                <span>最早日期 (minDate)</span>
+                <input
+                  type="date"
+                  value={activeCtrl.minDate || ''}
+                  onChange={(e) => updateProps({ minDate: e.target.value || undefined })}
+                />
+              </label>
+              <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+                <span>最晚日期 (maxDate)</span>
+                <input
+                  type="date"
+                  value={activeCtrl.maxDate || ''}
+                  onChange={(e) => updateProps({ maxDate: e.target.value || undefined })}
+                />
+              </label>
+            </div>
+          )}
         </div>
       )}
 
       {(activeCtrl.kind === 'dropDownList' ||
         activeCtrl.kind === 'comboBox' ||
         activeCtrl.kind === 'radio' ||
+        activeCtrl.kind === 'checkbox' ||
         activeCtrl.kind === 'multiSelect') && (
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">候选选项字典配置</div>
+          {(activeCtrl.kind === 'checkbox' || activeCtrl.kind === 'radio') && (
+            <div style={{ display: 'flex', gap: 6 }}>
+              {activeCtrl.kind === 'checkbox' && (
+                <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+                  <span>勾选标记样式</span>
+                  <select
+                    value={activeCtrl.checkboxMarkType || 'check'}
+                    onChange={(e) =>
+                      updateProps({ checkboxMarkType: e.target.value as 'check' | 'cross' })
+                    }
+                  >
+                    <option value="check">对勾框</option>
+                    <option value="cross">交叉框</option>
+                  </select>
+                </label>
+              )}
+              <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+                <span>排列方向</span>
+                <select
+                  value={activeCtrl.layoutDirection || 'row'}
+                  onChange={(e) =>
+                    updateProps({ layoutDirection: e.target.value as 'row' | 'column' })
+                  }
+                >
+                  <option value="row">横向平铺 (row)</option>
+                  <option value="column">纵向排列 (column)</option>
+                </select>
+              </label>
+            </div>
+          )}
           {(activeCtrl.listItems ?? []).map((item, idx) => (
             <div key={idx} style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
               <input
@@ -2151,12 +2725,40 @@ export const DocInspectorPanel: React.FC = () => {
               添加
             </button>
           </div>
+          {features.controlValidator && (activeCtrl.kind === 'checkbox' || activeCtrl.kind === 'multiSelect') && (
+            <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+              <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+                <span>最少勾选数 (minChecked)</span>
+                <input
+                  type="number"
+                  value={activeCtrl.minChecked ?? ''}
+                  onChange={(e) =>
+                    updateProps({
+                      minChecked: e.target.value === '' ? undefined : Number(e.target.value),
+                    })
+                  }
+                />
+              </label>
+              <label className="yudao-doc-field-row" style={{ flex: 1 }}>
+                <span>最多勾选数 (maxChecked)</span>
+                <input
+                  type="number"
+                  value={activeCtrl.maxChecked ?? ''}
+                  onChange={(e) =>
+                    updateProps({
+                      maxChecked: e.target.value === '' ? undefined : Number(e.target.value),
+                    })
+                  }
+                />
+              </label>
+            </div>
+          )}
         </div>
       )}
 
-      {activeCtrl.kind === 'number' && (
+      {features.controlValidator && activeCtrl.kind === 'number' && (
         <div className="yudao-doc-section">
-          <div className="yudao-doc-section-title">＃ 数值上下限校验</div>
+          <div className="yudao-doc-section-title">数值上下限与精度校验</div>
           <div style={{ display: 'flex', gap: 6 }}>
             <label className="yudao-doc-field-row" style={{ flex: 1 }}>
               <span>最小值 (Min)</span>
@@ -2179,93 +2781,124 @@ export const DocInspectorPanel: React.FC = () => {
               />
             </label>
           </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, cursor: 'pointer', flex: 1 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(activeCtrl.integer)}
+                onChange={(e) => updateProps({ integer: e.target.checked })}
+              />
+              <span>仅允许整数 (integer)</span>
+            </label>
+            <input
+              type="number"
+              placeholder="小数位 precision"
+              value={activeCtrl.precision ?? ''}
+              onChange={(e) =>
+                updateProps({
+                  precision: e.target.value === '' ? undefined : Number(e.target.value),
+                })
+              }
+              style={{
+                width: 110,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
+            />
+          </div>
         </div>
       )}
 
-      <div className="yudao-doc-section">
-        <div className="yudao-doc-section-title">合同/病历风控敏感词标红与条件显隐</div>
-        <label className="yudao-doc-field-row">
-          <span>联动计算公式 (computedExpr)</span>
-          <input
-            type="text"
-            placeholder="如 =price * qty 或 =CNMONEY(totalAmount)"
-            value={activeCtrl.computedExpr || ''}
-            onChange={(e) => updateProps({ computedExpr: e.target.value || undefined })}
-          />
-        </label>
-        <label className="yudao-doc-field-row">
-          <span>条件显隐表达式 (visibleIf)</span>
-          <input
-            type="text"
-            placeholder="如 payMode==stage 或 amount>50000"
-            value={activeCtrl.visibleIf || ''}
-            onChange={(e) => updateProps({ visibleIf: e.target.value || undefined })}
-          />
-        </label>
-        <div style={{ fontSize: 11, color: '#4e5565' }}>命中以下关键词时控件自动标红预警：</div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-          {(activeCtrl.highlightRules ?? []).map((rule, idx) => (
-            <span
-              key={`${rule.keyword}_${idx}`}
-              style={{
-                fontSize: 11,
-                background: '#eeeff1',
-                color: '#31363f',
-                border: '1px solid #e3e5ea',
-                padding: '2px 6px',
-                borderRadius: 4,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-              }}
-            >
-              {rule.keyword}
-              <button
-                type="button"
-                style={{ border: 'none', background: 'transparent', color: '#7d8698', cursor: 'pointer', padding: 0 }}
-                onClick={() => {
-                  const next = (activeCtrl.highlightRules ?? []).filter((_, i) => i !== idx);
-                  updateProps({ highlightRules: next });
+      {features.controlComputedAndVisibleIf && (
+        <div className="yudao-doc-section">
+          <div className="yudao-doc-section-title">合同/病历风控敏感词标红与条件显隐</div>
+          <label className="yudao-doc-field-row">
+            <span>联动计算公式 (computedExpr)</span>
+            <input
+              type="text"
+              placeholder="如 =price * qty 或 =CNMONEY(totalAmount)"
+              value={activeCtrl.computedExpr || ''}
+              onChange={(e) => updateProps({ computedExpr: e.target.value || undefined })}
+            />
+          </label>
+          <label className="yudao-doc-field-row">
+            <span>条件显隐表达式 (visibleIf)</span>
+            <input
+              type="text"
+              placeholder="如 payMode==stage 或 amount>50000"
+              value={activeCtrl.visibleIf || ''}
+              onChange={(e) => updateProps({ visibleIf: e.target.value || undefined })}
+            />
+          </label>
+          <div style={{ fontSize: 11, color: '#4e5565' }}>命中以下关键词时控件自动标红预警：</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+            {(activeCtrl.highlightRules ?? []).map((rule, idx) => (
+              <span
+                key={`${rule.keyword}_${idx}`}
+                style={{
+                  fontSize: 11,
+                  background: '#eeeff1',
+                  color: '#31363f',
+                  border: '1px solid #e3e5ea',
+                  padding: '2px 6px',
+                  borderRadius: 4,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
                 }}
               >
-                ×
-              </button>
-            </span>
-          ))}
+                {rule.keyword}
+                <button
+                  type="button"
+                  style={{ border: 'none', background: 'transparent', color: '#7d8698', cursor: 'pointer', padding: 0 }}
+                  onClick={() => {
+                    const next = (activeCtrl.highlightRules ?? []).filter((_, i) => i !== idx);
+                    updateProps({ highlightRules: next });
+                  }}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              placeholder="新增风控词（如：违约 / 无限连带 / 危急）"
+              value={newRiskKw}
+              onChange={(e) => setNewRiskKw(e.target.value)}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
+            />
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() => {
+                if (!newRiskKw.trim()) return;
+                const next = [
+                  ...(activeCtrl.highlightRules ?? []),
+                  { keyword: newRiskKw.trim(), level: 'danger' as const },
+                ];
+                updateProps({ highlightRules: next });
+                setNewRiskKw('');
+              }}
+            >
+              + 预警词
+            </button>
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: 4 }}>
-          <input
-            type="text"
-            placeholder="新增风控词（如：违约 / 无限连带 / 危急）"
-            value={newRiskKw}
-            onChange={(e) => setNewRiskKw(e.target.value)}
-            style={{
-              flex: 1,
-              fontSize: 11.5,
-              padding: '4px 6px',
-              border: '1px solid #e3e5ea',
-              borderRadius: 6,
-              color: '#1b1c1f',
-              background: '#ffffff',
-            }}
-          />
-          <button
-            type="button"
-            className="yudao-doc-mini-btn"
-            onClick={() => {
-              if (!newRiskKw.trim()) return;
-              const next = [
-                ...(activeCtrl.highlightRules ?? []),
-                { keyword: newRiskKw.trim(), level: 'danger' as const },
-              ];
-              updateProps({ highlightRules: next });
-              setNewRiskKw('');
-            }}
-          >
-            + 预警词
-          </button>
-        </div>
-      </div>
+      )}
 
       {features.datasetBinding && (
         <div className="yudao-doc-section">
@@ -2273,17 +2906,29 @@ export const DocInspectorPanel: React.FC = () => {
           <label className="yudao-doc-field-row">
             <span>绑定数据路径 (bindingPath)</span>
             <select
-              value={activeCtrl.bindingPath || ''}
-              onChange={(e) => updateProps({ bindingPath: e.target.value || undefined })}
+              value={bindingInfo.effectiveBindingPath}
+              onChange={(e) => {
+                const nextPath = e.target.value || undefined;
+                if (!nextPath && bindingInfo.matchedByTagFallback) {
+                  updateProps({ bindingPath: undefined, tag: `${activeCtrl.tag}_manual` });
+                } else {
+                  updateProps({ bindingPath: nextPath });
+                }
+              }}
             >
               <option value="">-- 未绑定（人工填写） --</option>
-              {allDatasetFields.map((f) => (
-                <option key={f.key} value={f.key}>
-                  {f.label} ({f.key})
+              {bindingInfo.options.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
                 </option>
               ))}
             </select>
           </label>
+          {bindingInfo.matchedByTagFallback && (
+            <div style={{ fontSize: 11, color: '#2c53f1', lineHeight: 1.4 }}>
+              已通过标签键名 ({activeCtrl.tag}) 自动关联数据集字段「{bindingInfo.effectiveBindingPath}」
+            </div>
+          )}
         </div>
       )}
 
@@ -2296,6 +2941,7 @@ export const DocInspectorPanel: React.FC = () => {
             commandService.syncExecuteCommand(DeleteDocSdtCommand.id, {
               unitId: unit.getUnitId(),
               controlId: activeCtrl.id,
+              segmentId: activeCtrl.segmentId,
               keepText: true,
             })
           }
@@ -2310,6 +2956,7 @@ export const DocInspectorPanel: React.FC = () => {
             commandService.syncExecuteCommand(DeleteDocSdtCommand.id, {
               unitId: unit.getUnitId(),
               controlId: activeCtrl.id,
+              segmentId: activeCtrl.segmentId,
               keepText: false,
             })
           }
