@@ -35,6 +35,8 @@ import {
   AddOrUpdateSheetSlicerCommand,
   AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
+  ApplySheetFilterViewCommand,
+  ApplySheetScenarioCommand,
   ApplySheetSlicerSelectionCommand,
   ApplySheetTimelineFilterCommand,
   BindSheetCellDatasetCommand,
@@ -43,15 +45,23 @@ import {
   DrillDownSheetPivotCellCommand,
   ExpandSheetOutlineToLevelCommand,
   FillSheetDatasetCommand,
+  FilterSheetRowsByColorCommand,
   GenerateSheetPivotCommand,
+  GoalSeekSheetCommand,
   GroupSheetOutlineCommand,
+  InsertChartSheetCommand,
   InsertSheetFillRowCommand,
+  RemoveSheetFilterViewCommand,
   RemoveSheetShapeCommand,
   RemoveSheetSlicerCommand,
   RemoveSheetTimelineCommand,
   RestoreSheetVersionCommand,
+  SaveSheetFilterViewCommand,
   SaveSheetVersionCommand,
   SetSheetCellMetaCommand,
+  SetSheetCellNoteCommand,
+  SetWorkbookStructureLockCommand,
+  SortSheetRangeByColorCommand,
   SplitSheetTextToColumnsCommand,
   ToggleSheetGroupCollapseCommand,
   ToggleSheetOutlineCommand,
@@ -75,7 +85,11 @@ import {
   hasCellPlaceholder,
 } from './utils/sheet-dataset-engine';
 import { ensureSheetFillBaseline } from './utils/sheet-fill-engine';
-import { formatCnMoney, getCellYudaoMeta } from './utils/sheet-pro-analytics';
+import {
+  canMutateWorkbookStructure,
+  formatCnMoney,
+  getCellYudaoMeta,
+} from './utils/sheet-pro-analytics';
 
 export interface IUniverSheetsExtConfig {
   /** Optional pluggable frontend/backend XLSX, CSV, HTML, PDF, DrillDown & Fill IO adapter */
@@ -107,6 +121,16 @@ const PROTECTED_EDIT_COMMAND_IDS = new Set<string>([
   'sheet.command.paste',
   'sheet.command.cut',
   BindSheetCellDatasetCommand.id,
+]);
+
+const WORKBOOK_STRUCTURE_COMMAND_IDS = new Set<string>([
+  'sheet.command.insert-sheet',
+  'sheet.command.remove-sheet',
+  'sheet.command.set-worksheet-name',
+  'sheet.command.set-worksheet-order',
+  'sheet.command.copy-sheet',
+  InsertChartSheetCommand.id,
+  GenerateSheetPivotCommand.id,
 ]);
 
 function unwrapFirstCell(variant?: BaseValueObject): BaseValueObject | undefined {
@@ -263,6 +287,23 @@ export class UniverSheetsExtPlugin extends Plugin {
     commandInfo: ICommandInfo,
     templateService: ISheetTemplateService
   ): boolean {
+    if (WORKBOOK_STRUCTURE_COMMAND_IDS.has(commandInfo.id)) {
+      const p = (commandInfo.params ?? {}) as Record<string, any>;
+      const wb = p.unitId
+        ? this._univerInstanceService.getUnit<Workbook>(p.unitId, UniverInstanceType.UNIVER_SHEET)
+        : this._univerInstanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+      if (wb) {
+        const uId = wb.getUnitId();
+        if (!canMutateWorkbookStructure(templateService.getTemplateMetadata(uId))) {
+          templateService.notifyProtectionBlocked(
+            uId,
+            '当前工作簿已开启结构锁定保护，禁止增删、重命名或移动工作表'
+          );
+          return false;
+        }
+      }
+    }
+
     if (!PROTECTED_EDIT_COMMAND_IDS.has(commandInfo.id)) {
       return true;
     }
@@ -432,6 +473,16 @@ export class UniverSheetsExtPlugin extends Plugin {
       DeduplicateSheetRowsCommand,
       SplitSheetTextToColumnsCommand,
       TrimSheetRangeWhitespaceCommand,
+      InsertChartSheetCommand,
+      SaveSheetFilterViewCommand,
+      ApplySheetFilterViewCommand,
+      RemoveSheetFilterViewCommand,
+      SortSheetRangeByColorCommand,
+      FilterSheetRowsByColorCommand,
+      GoalSeekSheetCommand,
+      ApplySheetScenarioCommand,
+      SetSheetCellNoteCommand,
+      SetWorkbookStructureLockCommand,
     ];
     for (const cmd of commands) {
       this.disposeWithMe(this._commandService.registerCommand(cmd));

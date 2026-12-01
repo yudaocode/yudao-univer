@@ -223,7 +223,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
     }
   };
 
-  const handleDownload = async (format: 'xlsx' | 'csv' | 'pdf') => {
+  const handleDownload = async (format: 'xlsx' | 'xls' | 'csv' | 'pdf') => {
     try {
       const parsedData =
         features.datasetBinding && !skipDatasetOnExport ? JSON.parse(datasetText) : undefined;
@@ -238,9 +238,11 @@ export const SheetPreviewAndIoModal: React.FC = () => {
       const mime =
         format === 'xlsx'
           ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-          : format === 'pdf'
-            ? 'application/pdf'
-            : 'text/csv;charset=utf-8';
+          : format === 'xls'
+            ? 'application/vnd.ms-excel'
+            : format === 'pdf'
+              ? 'application/pdf'
+              : 'text/csv;charset=utf-8';
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -263,7 +265,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   const handleImportBySelectedTarget = () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.xlsx,.csv,.json';
+    input.accept = '.xlsx,.xls,.csv,.json';
     input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) return;
@@ -895,13 +897,22 @@ export const SheetPreviewAndIoModal: React.FC = () => {
               )}
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <button
-                  type="button"
-                  className={`yudao-sheet-btn ${tab !== 'print' ? 'is-primary' : ''}`}
-                  onClick={() => handleDownload('xlsx')}
-                >
-                  导出 Excel (.xlsx)
-                </button>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`yudao-sheet-btn ${tab !== 'print' ? 'is-primary' : ''}`}
+                    onClick={() => handleDownload('xlsx')}
+                  >
+                    导出 Excel (.xlsx)
+                  </button>
+                  <button
+                    type="button"
+                    className="yudao-sheet-btn"
+                    onClick={() => handleDownload('xls')}
+                  >
+                    导出兼容 (.xls)
+                  </button>
+                </div>
                 <button
                   type="button"
                   className={`yudao-sheet-btn ${tab === 'print' ? 'is-primary' : ''}`}
@@ -911,7 +922,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                 </button>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                   <button type="button" className="yudao-sheet-btn" onClick={handleImportBySelectedTarget}>
-                    按所选方式导入
+                    导入 (.xlsx/.xls/.csv)
                   </button>
                   <button
                     type="button"

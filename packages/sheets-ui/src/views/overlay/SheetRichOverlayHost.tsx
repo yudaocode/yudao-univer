@@ -35,6 +35,7 @@ import {
   RemoveSheetSlicerCommand,
   RemoveSheetTimelineCommand,
   renderIndustrialBarcodeDataUri,
+  renderSheetChartSvg,
   resolveShapeDisplayText,
   resolveSheetChartData,
   type SheetTimelineGranularity,
@@ -150,6 +151,27 @@ const UNIVER_CHART_PALETTE = [
   '#94A3B8',
 ];
 
+const LEGACY_INLINE_CHART_TYPES = new Set<string>([
+  'bar',
+  'stackedBar',
+  'horizontalBar',
+  'line',
+  'area',
+  'dualAxis',
+  'pie',
+  'doughnut',
+  'rose',
+  'funnel',
+  'radar',
+  'gauge',
+  'histogram',
+  'boxplot',
+  'pareto',
+  'treemap',
+  'sankey',
+  'heatmap',
+]);
+
 const BuiltinSvgChart: React.FC<{
   chart: ISheetFloatingChart;
   data: ISheetResolvedChartData;
@@ -174,6 +196,41 @@ const BuiltinSvgChart: React.FC<{
       index,
     });
   };
+
+  const hasWave2Config =
+    (Boolean(chart.trendline) && chart.trendline !== 'none') ||
+    Boolean(chart.errorBars && chart.errorBars.length > 0) ||
+    chart.yAxisScale === 'log' ||
+    Boolean(chart.threeD) ||
+    chart.radarShape === 'circle' ||
+    chart.radarFill !== undefined;
+
+  if (!LEGACY_INLINE_CHART_TYPES.has(cType) || hasWave2Config) {
+    const svgHtml = renderSheetChartSvg(chart, data).replace(
+      '<svg ',
+      '<svg style="width:100%;height:100%;display:block;" '
+    );
+    return (
+      <div
+        style={{ width: '100%', height: '100%', cursor: 'pointer' }}
+        onClick={(e) => {
+          const target = e.target as Element | null;
+          const catNode = target?.closest?.('[data-category]');
+          const idxNode = target?.closest?.('[data-series-index]');
+          const catAttr = catNode?.getAttribute('data-category');
+          const rawIdx = Number(idxNode?.getAttribute('data-series-index') ?? 0);
+          const safeIdx = Number.isFinite(rawIdx) && rawIdx >= 0 ? rawIdx : 0;
+          const catIdx =
+            catAttr && cats.indexOf(catAttr) >= 0
+              ? cats.indexOf(catAttr)
+              : Math.min(safeIdx, Math.max(0, (cats.length || vals.length) - 1));
+          const v = vals[catIdx] ?? vals[0] ?? 0;
+          fireSelect(catIdx, v, primaryName);
+        }}
+        dangerouslySetInnerHTML={{ __html: svgHtml }}
+      />
+    );
+  }
 
   if (cType === 'pie' || cType === 'doughnut' || cType === 'rose') {
     const total = vals.reduce((a, b) => a + Math.max(0, b), 0) || 1;
@@ -1719,6 +1776,7 @@ export const SheetRichOverlayHost: React.FC = () => {
       unitId,
       sheetId: activeSheetId,
       sheetCfg,
+      workbookSnapshot: workbook.save(),
       viewportBox: {
         left: canvasRect.left + rowHeaderW * scaleX,
         top: canvasRect.top + colHeaderH * scaleY,
@@ -2109,7 +2167,7 @@ export const SheetRichOverlayHost: React.FC = () => {
             left: ch.left - overlayState.scrollX,
             top: ch.top - overlayState.scrollY,
           }}
-          data={resolveSheetChartData(sheetCfg, ch)}
+          data={resolveSheetChartData(sheetCfg, ch, overlayState.workbookSnapshot)}
           customRenderer={ioAdapter.renderChart}
           onMove={(nextVisL, nextVisT) => {
             templateService.addOrUpdateChart(unitId, {

@@ -17,9 +17,11 @@ import {
   AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
   BindSheetCellDatasetCommand,
+  buildWatchWindowSnapshot,
   cellCoordsToA1,
   colIndexToLetter,
   DeleteSheetFillRowCommand,
+  evaluateFormulaSteps,
   ExpandSheetOutlineToLevelCommand,
   exportSheetReportPackage,
   extractSheetFillChangeset,
@@ -28,20 +30,26 @@ import {
   generateSheetFormulaByPrompt,
   generateSheetReportByPrompt,
   getCellYudaoMeta,
+  GoalSeekSheetCommand,
   GroupSheetOutlineCommand,
   importExcelIntoFillWorkbook,
   importSheetReportPackage,
+  InsertChartSheetCommand,
   InsertSheetFillRowCommand,
   type ISheetCellYudaoMeta,
   type ISheetDataAlertRule,
+  type ISheetGoalSeekResult,
   ISheetIoService,
   ISheetTemplateService,
   RestoreSheetVersionCommand,
   SaveSheetVersionCommand,
   scanWorkbookBoundCells,
   SetSheetCellMetaCommand,
+  SetWorkbookStructureLockCommand,
+  SHEET_CHART_TYPE_GROUPS,
   type SheetBarcodeFormat,
   type SheetCalcExcludeMode,
+  type SheetChartTrendlineType,
   type SheetFillWidgetType,
   type SheetFloatingChartType,
   type SheetFloatingShapeType,
@@ -55,6 +63,8 @@ import {
   type SheetValidatorPreset,
   ToggleSheetGroupCollapseCommand,
   ToggleSheetTreeNodeCommand,
+  traceFormulaDependents,
+  traceFormulaPrecedents,
   UngroupSheetOutlineCommand,
   validateSheetFillFormAsync,
 } from '@yudao/univer-sheets';
@@ -85,10 +95,17 @@ export const SheetInspectorPanel: React.FC = () => {
 
   const [subTab, setSubTab] = useState<InspectorSubTab>('bind');
   const [selTick, setSelTick] = useState(0);
-  const [chartType, setChartType] = useState<SheetFloatingChartType>('bar');
+  const [chartType, setChartType] = useState<SheetFloatingChartType>('column');
   const [chartTitle, setChartTitle] = useState('明细金额趋势对比');
   const [chartCatRange, setChartCatRange] = useState('B6:B6');
   const [chartValRange, setChartValRange] = useState('F6:F6');
+  const [chartTrendline, setChartTrendline] = useState<SheetChartTrendlineType>('none');
+  const [chartLogScale, setChartLogScale] = useState(false);
+  const [chartThreeD, setChartThreeD] = useState(false);
+  const [auditOutput, setAuditOutput] = useState('');
+  const [goalTargetCell, setGoalTargetCell] = useState('F10');
+  const [goalTargetValue, setGoalTargetValue] = useState('1000');
+  const [goalVariableCell, setGoalVariableCell] = useState('D6');
   const [pivotRowCol, setPivotRowCol] = useState(1);
   const [pivotColCol, setPivotColCol] = useState(-1);
   const [pivotValCol, setPivotValCol] = useState(5);
@@ -1230,30 +1247,21 @@ export const SheetInspectorPanel: React.FC = () => {
           </div>
 
           <label className="yudao-sheet-field-row">
-            <span>新增浮动图表（支持 18 种统计与业务图表联动）</span>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+            <span>新增浮动图表（支持 8 大类 45 种专业矢量图表）</span>
+            <div style={{ display: 'grid', gridTemplateColumns: '1.15fr 0.85fr', gap: 4 }}>
               <select
                 value={chartType}
                 onChange={(e) => setChartType(e.target.value as SheetFloatingChartType)}
               >
-                <option value="bar">柱状图 (Bar)</option>
-                <option value="stackedBar">堆叠柱状图 (StackedBar)</option>
-                <option value="horizontalBar">条形图 (HorizontalBar)</option>
-                <option value="line">折线图 (Line)</option>
-                <option value="area">面积图 (Area)</option>
-                <option value="dualAxis">双轴组合图 (DualAxis)</option>
-                <option value="pie">饼图 (Pie)</option>
-                <option value="doughnut">环形图 (Doughnut)</option>
-                <option value="rose">玫瑰图 (Rose)</option>
-                <option value="funnel">漏斗图 (Funnel)</option>
-                <option value="radar">雷达图 (Radar)</option>
-                <option value="gauge">仪表盘 (Gauge)</option>
-                <option value="histogram">直方分布图 (Histogram)</option>
-                <option value="boxplot">箱线分布图 (Boxplot)</option>
-                <option value="pareto">帕累托图 (Pareto)</option>
-                <option value="treemap">矩形树图 (Treemap)</option>
-                <option value="sankey">桑基流向图 (Sankey)</option>
-                <option value="heatmap">矩阵热力图 (Heatmap)</option>
+                {SHEET_CHART_TYPE_GROUPS.map((grp) => (
+                  <optgroup key={grp.category} label={grp.label}>
+                    {grp.options.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
               </select>
               <input
                 type="text"
@@ -1283,26 +1291,91 @@ export const SheetInspectorPanel: React.FC = () => {
             </label>
           </div>
 
-          <button
-            type="button"
-            className="yudao-sheet-btn is-soft-primary"
-            onClick={() => {
-              templateService.addOrUpdateChart(unitId, {
-                id: `chart-${generateRandomId(5)}`,
-                sheetId: sheet.getSheetId(),
-                title: chartTitle || '业务统计图',
-                chartType,
-                categoryRange: chartCatRange || 'B6:B9',
-                valueRange: chartValRange || 'F6:F9',
-                left: 520,
-                top: 48 + charts.length * 24,
-                width: 280,
-                height: 175,
-              });
-            }}
-          >
-            + 插入可拖拽浮动图表
-          </button>
+          <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 0.9fr', gap: 4, alignItems: 'end' }}>
+            <label className="yudao-sheet-field-row">
+              <span>趋势拟合线 (Trendline)</span>
+              <select
+                value={chartTrendline}
+                onChange={(e) => setChartTrendline(e.target.value as SheetChartTrendlineType)}
+              >
+                <option value="none">无趋势线</option>
+                <option value="linear">线性回归 (Linear)</option>
+                <option value="movingAverage">移动平均 (MA)</option>
+                <option value="exponential">指数拟合 (Exp)</option>
+              </select>
+            </label>
+            <div style={{ display: 'flex', gap: 8, paddingBottom: 4, fontSize: 11, color: '#31363F' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={chartLogScale}
+                  onChange={(e) => setChartLogScale(e.target.checked)}
+                />
+                <span>对数轴</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={chartThreeD}
+                  onChange={(e) => setChartThreeD(e.target.checked)}
+                />
+                <span>3D 投影</span>
+              </label>
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+            <button
+              type="button"
+              className="yudao-sheet-btn is-soft-primary"
+              onClick={() => {
+                templateService.addOrUpdateChart(unitId, {
+                  id: `chart-${generateRandomId(5)}`,
+                  sheetId: sheet.getSheetId(),
+                  title: chartTitle || '业务统计图',
+                  chartType,
+                  categoryRange: chartCatRange || 'B6:B9',
+                  valueRange: chartValRange || 'F6:F9',
+                  trendline: chartTrendline !== 'none' ? chartTrendline : undefined,
+                  yAxisScale: chartLogScale ? 'log' : 'linear',
+                  threeD: chartThreeD ? { rotX: 15, rotY: 20 } : undefined,
+                  left: 520,
+                  top: 48 + charts.length * 24,
+                  width: 280,
+                  height: 175,
+                });
+              }}
+            >
+              + 插入浮动图表
+            </button>
+            <button
+              type="button"
+              className="yudao-sheet-btn"
+              onClick={() => {
+                commandService.syncExecuteCommand(InsertChartSheetCommand.id, {
+                  unitId,
+                  name: chartTitle || '图表工作表',
+                  chart: {
+                    id: `chart-${generateRandomId(5)}`,
+                    sourceSheetId: sheet.getSheetId(),
+                    title: chartTitle || '独立图表页',
+                    chartType,
+                    categoryRange: chartCatRange || 'B6:B9',
+                    valueRange: chartValRange || 'F6:F9',
+                    trendline: chartTrendline !== 'none' ? chartTrendline : undefined,
+                    yAxisScale: chartLogScale ? 'log' : 'linear',
+                    threeD: chartThreeD ? { rotX: 15, rotY: 20 } : undefined,
+                    left: 24,
+                    top: 24,
+                    width: 640,
+                    height: 380,
+                  },
+                });
+              }}
+            >
+              + 新建图表工作表
+            </button>
+          </div>
 
           <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
 
@@ -1532,6 +1605,206 @@ export const SheetInspectorPanel: React.FC = () => {
           >
             + 插入日期时间轴 (Timeline)
           </button>
+
+          <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
+
+          {/* Formula Auditing, Watch Window & Goal Seek */}
+          <div style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
+            公式审核 · 监视窗口 · 单变量求解 ({activeRef})
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+            <button
+              type="button"
+              className="yudao-sheet-btn"
+              onClick={() => {
+                const nodes = traceFormulaPrecedents(
+                  workbook.save(),
+                  sheet.getSheetId(),
+                  activeRow,
+                  activeCol
+                );
+                setAuditOutput(
+                  nodes.length > 0
+                    ? `引用源: ${nodes.map((n) => `${n.sheetName}!${n.cellRef}`).join(' -> ')}`
+                    : `${activeRef} 无前置公式引用单元格`
+                );
+              }}
+            >
+              追踪引用单元格
+            </button>
+            <button
+              type="button"
+              className="yudao-sheet-btn"
+              onClick={() => {
+                const nodes = traceFormulaDependents(
+                  workbook.save(),
+                  sheet.getSheetId(),
+                  activeRow,
+                  activeCol
+                );
+                setAuditOutput(
+                  nodes.length > 0
+                    ? `从属项: ${nodes.map((n) => `${n.sheetName}!${n.cellRef}`).join(', ')}`
+                    : `${activeRef} 无从属依赖公式`
+                );
+              }}
+            >
+              追踪从属单元格
+            </button>
+            <button
+              type="button"
+              className="yudao-sheet-btn"
+              onClick={() => {
+                const steps = evaluateFormulaSteps(
+                  workbook.save(),
+                  sheet.getSheetId(),
+                  activeRow,
+                  activeCol
+                );
+                setAuditOutput(steps.join(' => '));
+              }}
+            >
+              公式分步求值
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+            <span style={{ fontSize: 11, color: '#4E5565' }}>
+              监视窗口 ({(metadata.watchCells ?? []).length} 项)
+            </span>
+            <button
+              type="button"
+              className="yudao-sheet-btn"
+              style={{ padding: '2px 8px', fontSize: 10.5 }}
+              onClick={() => {
+                const curList = metadata.watchCells ?? [];
+                const sid = sheet.getSheetId();
+                if (curList.some((w) => w.sheetId === sid && w.row === activeRow && w.col === activeCol)) {
+                  return;
+                }
+                templateService.setTemplateMetadata(unitId, {
+                  ...metadata,
+                  watchCells: [
+                    ...curList,
+                    {
+                      id: `watch-${generateRandomId(5)}`,
+                      sheetId: sid,
+                      row: activeRow,
+                      col: activeCol,
+                      cellRef: activeRef,
+                    },
+                  ],
+                });
+              }}
+            >
+              + 监视当前单元格 {activeRef}
+            </button>
+          </div>
+
+          {(metadata.watchCells ?? []).length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 3,
+                padding: '5px 6px',
+                borderRadius: 6,
+                background: '#F9FAFB',
+                border: '1px solid #E3E5EA',
+                fontSize: 10.5,
+              }}
+            >
+              {buildWatchWindowSnapshot(workbook.save(), metadata.watchCells ?? []).map((item) => (
+                <div
+                  key={item.id}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}
+                >
+                  <span style={{ color: '#1B1C1F', fontWeight: 500 }}>
+                    {item.sheetName}!{item.cellRef}: <code>{String(item.value ?? '')}</code>
+                    {item.formula ? <span style={{ color: '#7D8698' }}> ({item.formula})</span> : null}
+                  </span>
+                  <button
+                    type="button"
+                    className="yudao-sheet-btn"
+                    style={{ padding: '1px 5px', fontSize: 10 }}
+                    onClick={() => {
+                      templateService.setTemplateMetadata(unitId, {
+                        ...metadata,
+                        watchCells: (metadata.watchCells ?? []).filter((w) => w.id !== item.id),
+                      });
+                    }}
+                  >
+                    移除
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr auto', gap: 4, alignItems: 'end' }}>
+            <label className="yudao-sheet-field-row">
+              <span>目标格</span>
+              <input
+                type="text"
+                value={goalTargetCell}
+                onChange={(e) => setGoalTargetCell(e.target.value)}
+              />
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>目标值</span>
+              <input
+                type="number"
+                value={goalTargetValue}
+                onChange={(e) => setGoalTargetValue(e.target.value)}
+              />
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>可变格</span>
+              <input
+                type="text"
+                value={goalVariableCell}
+                onChange={(e) => setGoalVariableCell(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="yudao-sheet-btn is-soft-primary"
+              style={{ height: 26 }}
+              onClick={() => {
+                commandService.syncExecuteCommand(GoalSeekSheetCommand.id, {
+                  unitId,
+                  sheetId: sheet.getSheetId(),
+                  targetCell: goalTargetCell,
+                  targetValue: Number(goalTargetValue) || 0,
+                  variableCell: goalVariableCell,
+                  onResult: (res: ISheetGoalSeekResult) => {
+                    setAuditOutput(
+                      `单变量求解: ${goalVariableCell} = ${Math.round(res.solution * 10000) / 10000} (${res.converged ? '已收敛' : '近似解'}, 迭代 ${res.iterations} 次)`
+                    );
+                  },
+                });
+              }}
+            >
+              求解
+            </button>
+          </div>
+
+          {auditOutput && (
+            <div
+              style={{
+                fontSize: 10.5,
+                padding: '5px 7px',
+                borderRadius: 6,
+                background: '#F3F5FF',
+                border: '1px solid #D2DAFA',
+                color: '#31363F',
+                lineHeight: 1.4,
+                wordBreak: 'break-all',
+              }}
+            >
+              {auditOutput}
+            </div>
+          )}
         </div>
       )}
 
@@ -1778,6 +2051,20 @@ export const SheetInspectorPanel: React.FC = () => {
               }}
             />
             <span>区域保护（锁定非填报区域禁止修改）</span>
+          </label>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontWeight: 600 }}>
+            <input
+              type="checkbox"
+              checked={Boolean(metadata.workbookStructureLocked)}
+              onChange={(e) => {
+                commandService.syncExecuteCommand(SetWorkbookStructureLockCommand.id, {
+                  unitId,
+                  locked: e.target.checked,
+                });
+              }}
+            />
+            <span>工作簿结构锁定（禁止增删/重命名/移动工作表）</span>
           </label>
 
           {protectionCfg?.enabled && (

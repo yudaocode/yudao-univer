@@ -34,8 +34,13 @@ import {
 import { ISheetIoService } from '../services/sheet-io.service';
 import { ISheetTemplateService } from '../services/sheet-template.service';
 import type {
+  ISheetCellNote,
   ISheetCellYudaoMeta,
+  ISheetFilterView,
+  ISheetFloatingChart,
   ISheetFloatingShape,
+  ISheetGoalSeekOptions,
+  ISheetGoalSeekResult,
   ISheetOutlineGroup,
   ISheetPivotConfig,
   ISheetSlicerConfig,
@@ -49,7 +54,15 @@ import {
   splitWorksheetTextToColumns,
   trimWorksheetRangeWhitespace,
 } from '../utils/sheet-bi-workbench';
+import { buildChartSheetWorksheetData } from '../utils/sheet-chart-engine';
 import {
+  buildSortedWorksheetByColor,
+  computeColorFilteredRowHiddenMap,
+  evaluateFilterViewVisibleRows,
+} from '../utils/sheet-conditional-and-views';
+import {
+  a1ToCellCoords,
+  cellCoordsToA1,
   compileWorksheetWithDataset,
   expandChartsWithRowRecords,
   type ISheetRowExpansionRecord,
@@ -63,9 +76,14 @@ import {
   setSheetFillTracking,
 } from '../utils/sheet-fill-engine';
 import {
+  applyScenarioToWorkbookData,
+  goalSeekWorkbookData,
+} from '../utils/sheet-formula-auditing';
+import {
   buildPivotDrillDownSheetData,
   buildPivotLinkedChart,
   buildPivotTableSheetData,
+  canMutateWorkbookStructure,
   getCellYudaoMeta,
 } from '../utils/sheet-pro-analytics';
 
@@ -1654,5 +1672,446 @@ export const TrimSheetRangeWhitespaceCommand: ICommand<ITrimSheetRangeWhitespace
     params.onResult?.(trimmedCount);
     if (trimmedCount === 0) return true;
     return applyCompiledWorksheetAtomically(accessor, workbook, sheet.getSheetId(), nextSheet);
+  },
+};
+
+export interface IInsertChartSheetCommandParams {
+  unitId?: string;
+  chart: Partial<ISheetFloatingChart> & Pick<ISheetFloatingChart, 'chartType' | 'categoryRange' | 'valueRange'>;
+  name?: string;
+  chartSheetId?: string;
+  onResult?: (chartSheetId: string | null) => void;
+}
+
+export const InsertChartSheetCommand: ICommand<IInsertChartSheetCommandParams> = {
+  id: 'yudao-sheets.command.insert-chart-sheet',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const workbook = getTargetWorkbook(accessor, params?.unitId);
+    if (!workbook || !params?.chart) {
+      params?.onResult?.(null);
+      return false;
+    }
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = tplSvc.getTemplateMetadata(unitId);
+    if (!canMutateWorkbookStructure(prevMeta)) {
+      tplSvc.notifyProtectionBlocked(unitId, '工作簿结构已锁定，无法新建图表工作表');
+      params.onResult?.(null);
+      return false;
+    }
+
+    const srcSheetId =
+      params.chart.sourceSheetId ||
+      params.chart.sheetId ||
+      workbook.getActiveSheet()?.getSheetId() ||
+      workbook.save().sheetOrder?.[0] ||
+      '';
+    const chartSheetId = params.chartSheetId || `chart-sheet-${generateRandomId(5)}`;
+    const chartId = params.chart.id || `chart_${chartSheetId}`;
+
+    const existingNames = new Set(
+      Object.values(workbook.save().sheets ?? {}).map((s) => s?.name ?? '')
+    );
+    let targetName = params.name?.trim() || params.chart.title?.trim() || '图表1';
+    let idx = 2;
+    while (existingNames.has(targetName)) {
+      targetName = `${params.name?.trim() || '图表'}${idx++}`;
+    }
+
+    const normalizedChart: ISheetFloatingChart = {
+      ...Tools.deepClone(params.chart),
+      id: chartId,
+      sheetId: chartSheetId,
+      sourceSheetId: srcSheetId,
+      isChartSheet: true,
+      title: params.chart.title || targetName,
+      chartType: params.chart.chartType,
+      categoryRange: params.chart.categoryRange,
+      valueRange: params.chart.valueRange,
+      left: params.chart.left ?? 24,
+      top: params.chart.top ?? 24,
+      width: params.chart.width ?? 640,
+      height: params.chart.height ?? 380,
+    };
+
+    const wsData = buildChartSheetWorksheetData(chartSheetId, targetName, normalizedChart);
+    try {
+      accessor.get(LocaleService).t('__probe__');
+    } catch {
+      accessor.get(LocaleService).load({ [LocaleType.ZH_CN]: {}, [LocaleType.EN_US]: {} });
+    }
+    const cmdSvc = accessor.get(ICommandService);
+    const inserted = cmdSvc.syncExecuteCommand(InsertSheetCommand.id, {
+      unitId,
+      index: workbook.getSheetSize(),
+      sheet: wsData,
+    });
+    if (!inserted) {
+      params.onResult?.(null);
+      return false;
+    }
+
+    const nextCharts = [...(prevMeta.charts ?? []).filter((c) => c.id !== chartId), normalizedChart];
+    tplSvc.setTemplateMetadata(unitId, {
+      ...prevMeta,
+      charts: nextCharts,
+      chartSheets: {
+        ...(prevMeta.chartSheets ?? {}),
+        [chartSheetId]: {
+          isChartSheet: true,
+          chartId,
+          sourceSheetId: srcSheetId,
+        },
+      },
+    });
+
+    cmdSvc.syncExecuteCommand(SetWorksheetActiveOperation.id, {
+      unitId,
+      subUnitId: chartSheetId,
+    });
+    params.onResult?.(chartSheetId);
+    return true;
+  },
+};
+
+export interface ISaveSheetFilterViewCommandParams {
+  unitId?: string;
+  view: ISheetFilterView;
+}
+
+export const SaveSheetFilterViewCommand: ICommand<ISaveSheetFilterViewCommandParams> = {
+  id: 'yudao-sheets.command.save-filter-view',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.view?.id) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const targetSheetId = params.view.sheetId || workbook.getActiveSheet()?.getSheetId() || '';
+    const nextView: ISheetFilterView = {
+      ...Tools.deepClone(params.view),
+      sheetId: targetSheetId,
+    };
+    const nextViews = [...(prevMeta.filterViews ?? [])];
+    const idx = nextViews.findIndex((v) => v.id === nextView.id);
+    if (idx >= 0) nextViews[idx] = nextView;
+    else nextViews.push(nextView);
+    return executeMetadataAndVisibilityAtomically(
+      accessor,
+      workbook,
+      prevMeta,
+      { ...prevMeta, filterViews: nextViews },
+      []
+    );
+  },
+};
+
+export interface IApplySheetFilterViewCommandParams {
+  unitId?: string;
+  viewId: string;
+}
+
+export const ApplySheetFilterViewCommand: ICommand<IApplySheetFilterViewCommandParams> = {
+  id: 'yudao-sheets.command.apply-filter-view',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.viewId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const meta = tplSvc.getTemplateMetadata(unitId);
+    const view = (meta.filterViews ?? []).find((v) => v.id === params.viewId);
+    if (!view) return false;
+    const sheet = workbook.getSheetBySheetId(view.sheetId) ?? workbook.getActiveSheet();
+    if (!sheet) return false;
+
+    const cfg = sheet.getConfig();
+    const evalRes = evaluateFilterViewVisibleRows(cfg, view, workbook.save().styles);
+    const nextRowHidden: Record<number, number> = {};
+    const prevRowHidden: Record<number, number> = {};
+    for (const r of evalRes.visibleRows) {
+      prevRowHidden[r] = cfg.rowData?.[r]?.hd === 1 ? 1 : 0;
+      nextRowHidden[r] = 0;
+    }
+    for (const r of evalRes.hiddenRows) {
+      prevRowHidden[r] = cfg.rowData?.[r]?.hd === 1 ? 1 : 0;
+      nextRowHidden[r] = 1;
+    }
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const subUnitId = sheet.getSheetId();
+    const redoParams = { unitId, subUnitId, rowHiddenMap: nextRowHidden };
+    const undoParams = { unitId, subUnitId, rowHiddenMap: prevRowHidden };
+    const ok = commandService.syncExecuteCommand(UpdateSheetRowColHiddenMutation.id, redoParams);
+    if (ok) {
+      undoRedoService.pushUndoRedo({
+        unitID: unitId,
+        undoMutations: [{ id: UpdateSheetRowColHiddenMutation.id, params: undoParams }],
+        redoMutations: [{ id: UpdateSheetRowColHiddenMutation.id, params: redoParams }],
+      });
+    }
+    return ok;
+  },
+};
+
+export interface IRemoveSheetFilterViewCommandParams {
+  unitId?: string;
+  viewId: string;
+}
+
+export const RemoveSheetFilterViewCommand: ICommand<IRemoveSheetFilterViewCommandParams> = {
+  id: 'yudao-sheets.command.remove-filter-view',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.viewId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    if (!(prevMeta.filterViews ?? []).some((v) => v.id === params.viewId)) return false;
+    const nextMeta: ISheetTemplateMetadata = {
+      ...prevMeta,
+      filterViews: (prevMeta.filterViews ?? []).filter((v) => v.id !== params.viewId),
+    };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, []);
+  },
+};
+
+export interface ISortSheetRangeByColorCommandParams {
+  unitId?: string;
+  sheetId?: string;
+  range: string;
+  colIndex: number;
+  mode: 'bg' | 'fg';
+  targetColor: string;
+}
+
+export const SortSheetRangeByColorCommand: ICommand<ISortSheetRangeByColorCommandParams> = {
+  id: 'yudao-sheets.command.sort-range-by-color',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.range || !params.targetColor) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    const sheet = params.sheetId
+      ? workbook?.getSheetBySheetId(params.sheetId)
+      : workbook?.getActiveSheet();
+    if (!workbook || !sheet) return false;
+
+    const { nextSheet } = buildSortedWorksheetByColor(
+      sheet.getConfig(),
+      params.range,
+      params.colIndex,
+      params.mode,
+      params.targetColor,
+      { stylesMap: workbook.save().styles }
+    );
+    return applyCompiledWorksheetAtomically(accessor, workbook, sheet.getSheetId(), nextSheet);
+  },
+};
+
+export interface IFilterSheetRowsByColorCommandParams {
+  unitId?: string;
+  sheetId?: string;
+  range: string;
+  colIndex: number;
+  mode: 'bg' | 'fg';
+  targetColor: string;
+}
+
+export const FilterSheetRowsByColorCommand: ICommand<IFilterSheetRowsByColorCommandParams> = {
+  id: 'yudao-sheets.command.filter-rows-by-color',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.range || !params.targetColor) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    const sheet = params.sheetId
+      ? workbook?.getSheetBySheetId(params.sheetId)
+      : workbook?.getActiveSheet();
+    if (!workbook || !sheet) return false;
+
+    const cfg = sheet.getConfig();
+    const { rowHiddenMap } = computeColorFilteredRowHiddenMap(
+      cfg,
+      params.range,
+      params.colIndex,
+      params.mode,
+      params.targetColor,
+      { stylesMap: workbook.save().styles }
+    );
+    if (Object.keys(rowHiddenMap).length === 0) return false;
+
+    const prevRowHidden: Record<number, number> = {};
+    for (const rk of Object.keys(rowHiddenMap)) {
+      const r = Number(rk);
+      prevRowHidden[r] = cfg.rowData?.[r]?.hd === 1 ? 1 : 0;
+    }
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const unitId = workbook.getUnitId();
+    const subUnitId = sheet.getSheetId();
+    const redoParams = { unitId, subUnitId, rowHiddenMap };
+    const undoParams = { unitId, subUnitId, rowHiddenMap: prevRowHidden };
+    const ok = commandService.syncExecuteCommand(UpdateSheetRowColHiddenMutation.id, redoParams);
+    if (ok) {
+      undoRedoService.pushUndoRedo({
+        unitID: unitId,
+        undoMutations: [{ id: UpdateSheetRowColHiddenMutation.id, params: undoParams }],
+        redoMutations: [{ id: UpdateSheetRowColHiddenMutation.id, params: redoParams }],
+      });
+    }
+    return ok;
+  },
+};
+
+export interface IGoalSeekSheetCommandParams extends ISheetGoalSeekOptions {
+  unitId?: string;
+  onResult?: (res: ISheetGoalSeekResult) => void;
+}
+
+export const GoalSeekSheetCommand: ICommand<IGoalSeekSheetCommandParams> = {
+  id: 'yudao-sheets.command.goal-seek',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.targetCell || !params.variableCell) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+
+    const snap = workbook.save();
+    const targetSheetId =
+      params.sheetId ?? workbook.getActiveSheet()?.getSheetId() ?? snap.sheetOrder?.[0] ?? '';
+    const { nextWorkbook, result } = goalSeekWorkbookData(snap, {
+      ...params,
+      sheetId: targetSheetId,
+    });
+    params.onResult?.(result);
+    if (!Number.isFinite(result.solution)) return false;
+
+    const varRefPart = params.variableCell.includes('!')
+      ? params.variableCell.slice(params.variableCell.indexOf('!') + 1)
+      : params.variableCell;
+    const coords = a1ToCellCoords(varRefPart);
+    const sheet = workbook.getSheetBySheetId(targetSheetId) ?? workbook.getActiveSheet();
+    if (!coords || !sheet) return false;
+
+    const updatedSheetData = nextWorkbook.sheets?.[sheet.getSheetId()];
+    if (updatedSheetData) {
+      return applyCompiledWorksheetAtomically(
+        accessor,
+        workbook,
+        sheet.getSheetId(),
+        updatedSheetData
+      );
+    }
+    return setSingleCellAtomically(accessor, workbook, sheet.getSheetId(), coords.row, coords.col, {
+      v: result.solution,
+      t: CellValueType.NUMBER,
+    });
+  },
+};
+
+export interface IApplySheetScenarioCommandParams {
+  unitId?: string;
+  scenarioId: string;
+}
+
+export const ApplySheetScenarioCommand: ICommand<IApplySheetScenarioCommandParams> = {
+  id: 'yudao-sheets.command.apply-scenario',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.scenarioId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const meta = accessor.get(ISheetTemplateService).getTemplateMetadata(unitId);
+    const sc = (meta.scenarios ?? []).find(
+      (s) => s.id === params.scenarioId || s.name === params.scenarioId
+    );
+    if (!sc) return false;
+    const nextWb = applyScenarioToWorkbookData(workbook.save(), sc);
+    const nextSheet = nextWb.sheets?.[sc.sheetId];
+    if (!nextSheet) return false;
+    return applyCompiledWorksheetAtomically(accessor, workbook, sc.sheetId, nextSheet);
+  },
+};
+
+export interface ISetSheetCellNoteCommandParams {
+  unitId?: string;
+  sheetId?: string;
+  row: number;
+  col: number;
+  noteText: string | null;
+}
+
+export const SetSheetCellNoteCommand: ICommand<ISetSheetCellNoteCommandParams> = {
+  id: 'yudao-sheets.command.set-cell-note',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    const sheet = params.sheetId
+      ? workbook?.getSheetBySheetId(params.sheetId)
+      : workbook?.getActiveSheet();
+    if (!workbook || !sheet) return false;
+
+    const unitId = workbook.getUnitId();
+    const sid = sheet.getSheetId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const trimmed = params.noteText?.trim() ?? '';
+    const ref = cellCoordsToA1(params.row, params.col);
+
+    const existingNotes = (prevMeta.cellNotes ?? []).filter(
+      (n) => !(n.sheetId === sid && n.row === params.row && n.col === params.col)
+    );
+    const nextNotes: ISheetCellNote[] = trimmed
+      ? [...existingNotes, { sheetId: sid, row: params.row, col: params.col, cellRef: ref, text: trimmed }]
+      : existingNotes;
+
+    tplSvc.setTemplateMetadata(unitId, {
+      ...prevMeta,
+      cellNotes: nextNotes,
+    });
+
+    const curCell = sheet.getCellRaw(params.row, params.col);
+    const nextCustom: Record<string, unknown> = {
+      ...((curCell?.custom as Record<string, unknown> | undefined) ?? {}),
+    };
+    if (trimmed) nextCustom.yudaoNote = trimmed;
+    else delete nextCustom.yudaoNote;
+
+    return setSingleCellAtomically(accessor, workbook, sid, params.row, params.col, {
+      ...Tools.deepClone(curCell ?? {}),
+      custom: nextCustom,
+    });
+  },
+};
+
+export interface ISetWorkbookStructureLockCommandParams {
+  unitId?: string;
+  locked: boolean;
+}
+
+export const SetWorkbookStructureLockCommand: ICommand<ISetWorkbookStructureLockCommandParams> = {
+  id: 'yudao-sheets.command.set-workbook-structure-lock',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const nextMeta: ISheetTemplateMetadata = {
+      ...prevMeta,
+      workbookStructureLocked: Boolean(params.locked),
+    };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, []);
   },
 };

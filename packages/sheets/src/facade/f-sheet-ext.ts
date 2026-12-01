@@ -12,40 +12,67 @@ import {
   AddOrUpdateSheetSlicerCommand,
   AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
+  applyNamedFunctionsToSheet,
+  ApplySheetFilterViewCommand,
+  ApplySheetScenarioCommand,
   ApplySheetSlicerSelectionCommand,
   ApplySheetTimelineFilterCommand,
   BindSheetCellDatasetCommand,
   bindWorkbookToHtml,
+  buildWatchWindowSnapshot,
+  cellCoordsToA1,
   compareWorkbooks,
+  computeWhatIfDataTable,
   DeduplicateSheetRowsCommand,
   DeleteSheetFillRowCommand,
   DrillDownSheetPivotCellCommand,
+  evaluateConditionalFormatChain,
+  evaluateFilterViewVisibleRows,
+  evaluateFormulaSteps,
+  expandNamedFunctionsInFormula,
   ExpandSheetOutlineToLevelCommand,
   exportSheetReportPackage,
+  exportWorkbookChartSvg,
+  exportWorkbookToLegacyXlsBytes,
+  type ExternalSheetValuesInput,
   extractSheetFillChangeset,
   extractSheetFillValues,
   FillSheetDatasetCommand,
+  FilterSheetRowsByColorCommand,
   GenerateSheetPivotCommand,
   generateSheetFormulaByPrompt,
   generateSheetReportByPrompt,
+  GoalSeekSheetCommand,
   GroupSheetOutlineCommand,
+  type IConditionalFormatEvalResult,
+  type IFilterViewEvalResult,
   type IImportExcelToFillOptions,
   type IImportExcelToFillResult,
   importExcelIntoFillWorkbook,
+  importLegacyXlsToWorkbook,
   importSheetReportPackage,
+  InsertChartSheetCommand,
   InsertSheetFillRowCommand,
+  type ISheetAuditingCellNode,
   type ISheetBoundCellInfo,
+  type ISheetCellNote,
   type ISheetCellYudaoMeta,
+  type ISheetConditionalRule,
+  type ISheetDefinedName,
   type ISheetDictOption,
   type ISheetFillChangeset,
   type ISheetFillSubmitPayload,
   type ISheetFillValidationResult,
+  type ISheetFilterView,
   type ISheetFloatingChart,
   type ISheetFloatingShape,
+  type ISheetGoalSeekOptions,
+  type ISheetGoalSeekResult,
   type ISheetImportOutcomeReport,
   type ISheetIoCapabilities,
   ISheetIoService,
   type ISheetLoopBlockConfig,
+  type ISheetNamedFunction,
   type ISheetOutlineGroup,
   type ISheetPaginationOptions,
   type ISheetPaginationResult,
@@ -54,24 +81,41 @@ import {
   type ISheetProtectionConfig,
   type ISheetReportPackage,
   type ISheetSlicerConfig,
+  type ISheetStructuredTable,
   type ISheetTemplateMetadata,
   ISheetTemplateService,
   type ISheetTimelineConfig,
   type ISheetVersionSnapshot,
+  type ISheetWatchItem,
+  type ISheetWatchSnapshotItem,
+  type ISheetWhatIfScenario,
   type ISheetWorkbookDiffResult,
+  type IWhatIfDataTableOptions,
+  type IWhatIfDataTableResult,
   paginateWorkbookSnapshot,
+  registerNamedFunction,
+  RemoveSheetFilterViewCommand,
   RemoveSheetShapeCommand,
   RemoveSheetSlicerCommand,
   RemoveSheetTimelineCommand,
+  resolveExternalWorkbookLinks,
+  resolveStructuredTableFormula,
   RestoreSheetVersionCommand,
+  SaveSheetFilterViewCommand,
   SaveSheetVersionCommand,
   scanWorkbookBoundCells,
+  setExternalWorkbookCache,
   SetSheetCellMetaCommand,
+  SetSheetCellNoteCommand,
+  SetWorkbookStructureLockCommand,
   type SheetIoTarget,
+  SortSheetRangeByColorCommand,
   SplitSheetTextToColumnsCommand,
   ToggleSheetGroupCollapseCommand,
   ToggleSheetOutlineCommand,
   ToggleSheetTreeNodeCommand,
+  traceFormulaDependents,
+  traceFormulaPrecedents,
   TrimSheetRangeWhitespaceCommand,
   UngroupSheetOutlineCommand,
   validateSheetFillForm,
@@ -613,7 +657,19 @@ export class FEnterpriseWorkbook {
       unitId: this.getId(),
       target: options?.target,
     });
-    const imported = outcome.workbookData;
+    const imported = outcome.workbookData as Partial<IWorkbookData> & Record<string, any>;
+    const tplSvc = this._injector.get(ISheetTemplateService);
+    const prevMeta = tplSvc.getTemplateMetadata(this.getId());
+    tplSvc.setTemplateMetadata(this.getId(), {
+      ...prevMeta,
+      ...(imported.definedNames ? { definedNames: imported.definedNames } : {}),
+      ...(typeof imported.workbookStructureLocked === 'boolean'
+        ? { workbookStructureLocked: imported.workbookStructureLocked }
+        : {}),
+      ...(imported.conditionalRules ? { conditionalRules: imported.conditionalRules } : {}),
+      ...(imported.cellNotes ? { cellNotes: imported.cellNotes } : {}),
+    });
+
     const firstSheetId = imported.sheetOrder?.[0] ?? Object.keys(imported.sheets ?? {})[0];
     const firstSheet = firstSheetId ? imported.sheets?.[firstSheetId] : undefined;
     if (firstSheet) {
@@ -634,17 +690,428 @@ export class FEnterpriseWorkbook {
     return outcome.workbookData;
   }
 
+  private _buildExportSnapshot(): IWorkbookData {
+    const base = this.save() as IWorkbookData & Record<string, any>;
+    const meta = this.getTemplateMetadata();
+    if (meta.definedNames?.length && !base.definedNames) {
+      base.definedNames = meta.definedNames;
+    }
+    if (meta.workbookStructureLocked && base.workbookStructureLocked === undefined) {
+      base.workbookStructureLocked = true;
+    }
+    if (meta.conditionalRules && !base.conditionalRules) {
+      base.conditionalRules = meta.conditionalRules;
+    }
+    if (meta.cellNotes?.length && !base.cellNotes) {
+      base.cellNotes = meta.cellNotes;
+    }
+    return base;
+  }
+
   async exportXlsx(
     data?: Record<string, unknown>,
     options?: { target?: SheetIoTarget }
   ): Promise<Uint8Array> {
     return this._injector.get(ISheetIoService).exportSheet({
       unitId: this.getId(),
-      snapshot: this.save(),
+      snapshot: this._buildExportSnapshot(),
       format: 'xlsx',
       data,
       target: options?.target,
     });
+  }
+
+  async exportLegacyXls(
+    data?: Record<string, unknown>,
+    options?: { target?: SheetIoTarget }
+  ): Promise<Uint8Array> {
+    if (!options?.target && !data) {
+      return exportWorkbookToLegacyXlsBytes(this._buildExportSnapshot());
+    }
+    return this._injector.get(ISheetIoService).exportSheet({
+      unitId: this.getId(),
+      snapshot: this._buildExportSnapshot(),
+      format: 'xls',
+      data,
+      target: options?.target,
+    });
+  }
+
+  async importLegacyXls(bytesOrFile: Uint8Array | File): Promise<IWorkbookData> {
+    const bytes =
+      bytesOrFile instanceof Uint8Array
+        ? bytesOrFile
+        : new Uint8Array(await bytesOrFile.arrayBuffer());
+    const name =
+      bytesOrFile instanceof Uint8Array
+        ? this.getName() || 'Imported Legacy Workbook'
+        : bytesOrFile.name.replace(/\.[^.]+$/, '');
+    const imported = importLegacyXlsToWorkbook(bytes, name);
+    const firstSheetId = imported.sheetOrder?.[0] ?? Object.keys(imported.sheets ?? {})[0];
+    const firstSheet = firstSheetId ? imported.sheets?.[firstSheetId] : undefined;
+    if (firstSheet) {
+      this._commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
+        unitId: this.getId(),
+        worksheetData: firstSheet,
+        styles: imported.styles,
+      });
+    }
+    return imported;
+  }
+
+  insertChartSheet(
+    chartConfig: Partial<ISheetFloatingChart> &
+      Pick<ISheetFloatingChart, 'chartType' | 'categoryRange' | 'valueRange'>,
+    options?: { name?: string }
+  ): string | null {
+    let chartSheetId: string | null = null;
+    this._commandService.syncExecuteCommand(InsertChartSheetCommand.id, {
+      unitId: this.getId(),
+      chart: chartConfig,
+      name: options?.name,
+      onResult: (newId: string | null) => {
+        chartSheetId = newId;
+      },
+    });
+    return chartSheetId;
+  }
+
+  exportChartSvg(sheetId: string, chartId?: string): string {
+    return exportWorkbookChartSvg(this.save(), this.getCharts(), sheetId, chartId);
+  }
+
+  setConditionalRules(sheetId: string, rules: ISheetConditionalRule[]): void {
+    const prev = this.getTemplateMetadata();
+    this.setTemplateMetadata({
+      ...prev,
+      conditionalRules: {
+        ...(prev.conditionalRules ?? {}),
+        [sheetId]: [...rules],
+      },
+    });
+  }
+
+  getConditionalRules(sheetId: string): ISheetConditionalRule[] {
+    return this.getTemplateMetadata().conditionalRules?.[sheetId] ?? [];
+  }
+
+  evaluateConditionalFormat(
+    sheetId: string,
+    row: number,
+    col: number
+  ): IConditionalFormatEvalResult {
+    const sheet = this._workbook.getSheetBySheetId(sheetId) ?? this._workbook.getActiveSheet();
+    const rules = this.getConditionalRules(sheet?.getSheetId() ?? sheetId);
+    return evaluateConditionalFormatChain(sheet?.getConfig() ?? {}, rules, row, col);
+  }
+
+  saveFilterView(view: ISheetFilterView): boolean {
+    return this._commandService.syncExecuteCommand(SaveSheetFilterViewCommand.id, {
+      unitId: this.getId(),
+      view,
+    });
+  }
+
+  getFilterViews(sheetId?: string): ISheetFilterView[] {
+    const all = this.getTemplateMetadata().filterViews ?? [];
+    return sheetId ? all.filter((v) => v.sheetId === sheetId) : all;
+  }
+
+  evaluateFilterViewVisibleRows(viewOrId: string | ISheetFilterView): IFilterViewEvalResult {
+    const view =
+      typeof viewOrId === 'string'
+        ? this.getFilterViews().find((v) => v.id === viewOrId)
+        : viewOrId;
+    if (!view) {
+      return { visibleRows: [], hiddenRows: [], sortedVisibleRows: [] };
+    }
+    const sheet = this._workbook.getSheetBySheetId(view.sheetId) ?? this._workbook.getActiveSheet();
+    return evaluateFilterViewVisibleRows(
+      sheet?.getConfig() ?? {},
+      view,
+      this.save().styles
+    );
+  }
+
+  applyFilterView(viewId: string): boolean {
+    return this._commandService.syncExecuteCommand(ApplySheetFilterViewCommand.id, {
+      unitId: this.getId(),
+      viewId,
+    });
+  }
+
+  removeFilterView(viewId: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveSheetFilterViewCommand.id, {
+      unitId: this.getId(),
+      viewId,
+    });
+  }
+
+  sortRangeByColor(
+    sheetId: string,
+    range: string,
+    colIndex: number,
+    mode: 'bg' | 'fg',
+    targetColor: string
+  ): boolean {
+    return this._commandService.syncExecuteCommand(SortSheetRangeByColorCommand.id, {
+      unitId: this.getId(),
+      sheetId,
+      range,
+      colIndex,
+      mode,
+      targetColor,
+    });
+  }
+
+  filterRowsByColor(
+    sheetId: string,
+    range: string,
+    colIndex: number,
+    mode: 'bg' | 'fg',
+    targetColor: string
+  ): boolean {
+    return this._commandService.syncExecuteCommand(FilterSheetRowsByColorCommand.id, {
+      unitId: this.getId(),
+      sheetId,
+      range,
+      colIndex,
+      mode,
+      targetColor,
+    });
+  }
+
+  registerStructuredTable(table: ISheetStructuredTable): void {
+    const prev = this.getTemplateMetadata();
+    const cur = [...(prev.structuredTables ?? [])];
+    const idx = cur.findIndex(
+      (t) => t.id === table.id || t.name.toLowerCase() === table.name.toLowerCase()
+    );
+    if (idx >= 0) cur[idx] = table;
+    else cur.push(table);
+    this.setTemplateMetadata({ ...prev, structuredTables: cur });
+  }
+
+  getStructuredTables(sheetId?: string): ISheetStructuredTable[] {
+    const all = this.getTemplateMetadata().structuredTables ?? [];
+    return sheetId ? all.filter((t) => t.sheetId === sheetId) : all;
+  }
+
+  resolveStructuredTableFormula(formula: string, currentRow = 1): string {
+    return resolveStructuredTableFormula(
+      formula,
+      this.getStructuredTables(),
+      currentRow,
+      this.save()
+    );
+  }
+
+  setDefinedNames(definedNames: ISheetDefinedName[]): void {
+    const prev = this.getTemplateMetadata();
+    this.setTemplateMetadata({
+      ...prev,
+      definedNames: [...definedNames],
+    });
+  }
+
+  getDefinedNames(): ISheetDefinedName[] {
+    return this.getTemplateMetadata().definedNames ?? [];
+  }
+
+  registerNamedFunction(fn: ISheetNamedFunction): void {
+    const prev = this.getTemplateMetadata();
+    const nextList = registerNamedFunction(fn, [...(prev.namedFunctions ?? [])]);
+    this.setTemplateMetadata({
+      ...prev,
+      namedFunctions: nextList,
+    });
+  }
+
+  getNamedFunctions(): ISheetNamedFunction[] {
+    return this.getTemplateMetadata().namedFunctions ?? [];
+  }
+
+  expandNamedFunctions(formula: string): string {
+    return expandNamedFunctionsInFormula(formula, this.getNamedFunctions());
+  }
+
+  applyNamedFunctions(sheetId?: string): boolean {
+    const sheet = sheetId
+      ? this._workbook.getSheetBySheetId(sheetId)
+      : this._workbook.getActiveSheet();
+    if (!sheet) return false;
+    const nextSheet = applyNamedFunctionsToSheet(sheet.getConfig(), this.getNamedFunctions());
+    return this._commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
+      unitId: this.getId(),
+      subUnitId: sheet.getSheetId(),
+      worksheetData: nextSheet,
+    });
+  }
+
+  tracePrecedents(row: number, col: number, sheetId?: string): ISheetAuditingCellNode[] {
+    const sid =
+      sheetId ?? this._workbook.getActiveSheet()?.getSheetId() ?? this.save().sheetOrder?.[0] ?? '';
+    return traceFormulaPrecedents(this.save(), sid, row, col);
+  }
+
+  traceDependents(row: number, col: number, sheetId?: string): ISheetAuditingCellNode[] {
+    const sid =
+      sheetId ?? this._workbook.getActiveSheet()?.getSheetId() ?? this.save().sheetOrder?.[0] ?? '';
+    return traceFormulaDependents(this.save(), sid, row, col);
+  }
+
+  evaluateFormulaSteps(row: number, col: number, sheetId?: string): string[] {
+    const sid =
+      sheetId ?? this._workbook.getActiveSheet()?.getSheetId() ?? this.save().sheetOrder?.[0] ?? '';
+    return evaluateFormulaSteps(this.save(), sid, row, col, {
+      namedFunctions: this.getNamedFunctions(),
+      definedNames: this.getDefinedNames(),
+    });
+  }
+
+  addWatchCell(sheetId: string, row: number, col: number): string {
+    const prev = this.getTemplateMetadata();
+    const cur = [...(prev.watchCells ?? [])];
+    const existing = cur.find((w) => w.sheetId === sheetId && w.row === row && w.col === col);
+    if (existing) return existing.id;
+    const item: ISheetWatchItem = {
+      id: `watch_${generateRandomId(6)}`,
+      sheetId,
+      row,
+      col,
+      cellRef: cellCoordsToA1(row, col),
+    };
+    cur.push(item);
+    this.setTemplateMetadata({ ...prev, watchCells: cur });
+    return item.id;
+  }
+
+  removeWatchCell(watchId: string): boolean {
+    const prev = this.getTemplateMetadata();
+    const cur = prev.watchCells ?? [];
+    if (!cur.some((w) => w.id === watchId)) return false;
+    this.setTemplateMetadata({
+      ...prev,
+      watchCells: cur.filter((w) => w.id !== watchId),
+    });
+    return true;
+  }
+
+  getWatchWindowSnapshot(): ISheetWatchSnapshotItem[] {
+    return buildWatchWindowSnapshot(this.save(), this.getTemplateMetadata().watchCells ?? []);
+  }
+
+  setExternalWorkbookCache(
+    bookName: string,
+    sheetValuesMap: Record<string, ExternalSheetValuesInput>
+  ): void {
+    const prev = this.getTemplateMetadata();
+    const nextCache = { ...(prev.externalWorkbookCache ?? {}) };
+    setExternalWorkbookCache(bookName, sheetValuesMap, nextCache);
+    setExternalWorkbookCache(bookName, sheetValuesMap);
+    this.setTemplateMetadata({
+      ...prev,
+      externalWorkbookCache: nextCache,
+    });
+  }
+
+  resolveExternalLinks(): boolean {
+    const cache = this.getTemplateMetadata().externalWorkbookCache;
+    const resolvedWb = resolveExternalWorkbookLinks(this.save(), cache);
+    for (const sid of resolvedWb.sheetOrder ?? Object.keys(resolvedWb.sheets ?? {})) {
+      const sh = resolvedWb.sheets?.[sid];
+      if (sh) {
+        this._commandService.syncExecuteCommand(ApplyImportedSheetDataCommand.id, {
+          unitId: this.getId(),
+          subUnitId: sid,
+          worksheetData: sh,
+        });
+      }
+    }
+    return true;
+  }
+
+  goalSeek(options: ISheetGoalSeekOptions): ISheetGoalSeekResult {
+    let out: ISheetGoalSeekResult = {
+      converged: false,
+      solution: Number.NaN,
+      achievedValue: Number.NaN,
+      error: Number.POSITIVE_INFINITY,
+      iterations: 0,
+    };
+    this._commandService.syncExecuteCommand(GoalSeekSheetCommand.id, {
+      unitId: this.getId(),
+      ...options,
+      onResult: (res: ISheetGoalSeekResult) => {
+        out = res;
+      },
+    });
+    return out;
+  }
+
+  computeWhatIfDataTable(options: IWhatIfDataTableOptions): IWhatIfDataTableResult {
+    return computeWhatIfDataTable(this.save(), options);
+  }
+
+  saveScenario(scenario: ISheetWhatIfScenario): ISheetWhatIfScenario {
+    const prev = this.getTemplateMetadata();
+    const cur = [...(prev.scenarios ?? [])];
+    const idx = cur.findIndex((s) => s.id === scenario.id);
+    if (idx >= 0) cur[idx] = scenario;
+    else cur.push(scenario);
+    this.setTemplateMetadata({ ...prev, scenarios: cur });
+    return scenario;
+  }
+
+  applyScenario(scenarioId: string): boolean {
+    return this._commandService.syncExecuteCommand(ApplySheetScenarioCommand.id, {
+      unitId: this.getId(),
+      scenarioId,
+    });
+  }
+
+  getScenarios(sheetId?: string): ISheetWhatIfScenario[] {
+    const all = this.getTemplateMetadata().scenarios ?? [];
+    return sheetId ? all.filter((s) => s.sheetId === sheetId) : all;
+  }
+
+  setWorkbookStructureLocked(locked: boolean): boolean {
+    return this._commandService.syncExecuteCommand(SetWorkbookStructureLockCommand.id, {
+      unitId: this.getId(),
+      locked,
+    });
+  }
+
+  isWorkbookStructureLocked(): boolean {
+    return Boolean(this.getTemplateMetadata().workbookStructureLocked);
+  }
+
+  setCellNote(sheetId: string, row: number, col: number, noteText: string | null): boolean {
+    return this._commandService.syncExecuteCommand(SetSheetCellNoteCommand.id, {
+      unitId: this.getId(),
+      sheetId,
+      row,
+      col,
+      noteText,
+    });
+  }
+
+  getCellNote(sheetId: string, row: number, col: number): string | undefined {
+    const hit = (this.getTemplateMetadata().cellNotes ?? []).find(
+      (n) => n.sheetId === sheetId && n.row === row && n.col === col
+    );
+    if (hit) return hit.text;
+    const rawNote = (
+      this._workbook.getSheetBySheetId(sheetId)?.getCellRaw(row, col)?.custom as
+        | Record<string, any>
+        | undefined
+    )?.yudaoNote;
+    return typeof rawNote === 'string' ? rawNote : undefined;
+  }
+
+  getCellNotes(sheetId?: string): ISheetCellNote[] {
+    const all = this.getTemplateMetadata().cellNotes ?? [];
+    return sheetId ? all.filter((n) => n.sheetId === sheetId) : all;
   }
 
   async exportCsv(
