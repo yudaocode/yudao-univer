@@ -1831,12 +1831,179 @@ export function listDocBookmarks(snapshot: Partial<IDocumentData> | null | undef
 // 7. In-Document Table of Contents (`insertTableOfContents` & `refreshTableOfContents`)
 // ============================================================================
 
-function buildTocBlockLines(
+/**
+ * Estimates the 1-based physical page number at `targetOffset` in `snapshot.body` using real
+ * page dimensions, margins, paragraph wrapped line heights, inline drawings, table rows,
+ * explicit `\f` (`PAGE_BREAK`) tokens, `pageBreakBefore` flags, and section breaks!
+ */
+export function estimateDocOffsetPageNumber(
+  snapshot: Partial<IDocumentData>,
+  targetOffset: number,
+  extraLeadingHeightPt = 0
+): number {
+  const body = snapshot.body;
+  if (!body?.dataStream) return 1;
+
+  const docStyle = snapshot.documentStyle;
+  const basePageW = docStyle?.pageSize?.width ?? 595.28;
+  const basePageH = docStyle?.pageSize?.height ?? 841.89;
+  const marTop = docStyle?.marginTop ?? 56;
+  const marBottom = docStyle?.marginBottom ?? 56;
+  const marLeft = docStyle?.marginLeft ?? 64;
+  const marRight = docStyle?.marginRight ?? 64;
+  const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+  const orientations = meta.sectionOrientations ?? {};
+
+  const getSectionBox = (orient: 'portrait' | 'landscape') => {
+    const minSide = Math.min(basePageW, basePageH);
+    const maxSide = Math.max(basePageW, basePageH);
+    const w = orient === 'landscape' ? maxSide : minSide;
+    const h = orient === 'landscape' ? minSide : maxSide;
+    return {
+      contentW: Math.max(120, w - marLeft - marRight),
+      usableH: Math.max(120, h - marTop - marBottom),
+    };
+  };
+
+  let curOrient: 'portrait' | 'landscape' =
+    basePageW > basePageH ? 'landscape' : (orientations.__default__ ?? 'portrait');
+  let { contentW, usableH } = getSectionBox(curOrient);
+
+  let pageNo = 1;
+  let usedH = Math.max(0, extraLeadingHeightPt);
+  while (usedH > usableH) {
+    pageNo++;
+    usedH -= usableH;
+  }
+
+  const stream = body.dataStream;
+  const clampedTarget = Math.max(0, Math.min(targetOffset, stream.length));
+  const sortedParas = [...(body.paragraphs ?? [])].sort((a, b) => a.startIndex - b.startIndex);
+  const tables = body.tables ?? [];
+  const drawings = (snapshot.drawings ?? {}) as Record<string, any>;
+  const customBlocks = body.customBlocks ?? [];
+
+  for (let pIdx = 0; pIdx < sortedParas.length; pIdx++) {
+    const p = sortedParas[pIdx];
+    const pStart = pIdx === 0 ? 0 : sortedParas[pIdx - 1].startIndex + 1;
+    if (pStart >= clampedTarget) break;
+
+    const pStyle = (p.paragraphStyle ?? {}) as Record<string, any>;
+    const pagination = pStyle.yudaoPagination ?? (p.paragraphId ? meta.paragraphPagination?.[p.paragraphId] : undefined);
+
+    if (pagination?.pageBreakBefore && pStart > 0) {
+      pageNo++;
+      usedH = 0;
+    }
+
+    const scanEnd = Math.min(p.startIndex, clampedTarget);
+    const rawSlice = stream.slice(pStart, scanEnd);
+
+    // Count explicit `\f` (`PAGE_BREAK`) tokens inside this slice
+    const pbSegments = rawSlice.split(DataStreamTreeTokenType.PAGE_BREAK);
+    for (let sIdx = 0; sIdx < pbSegments.length; sIdx++) {
+      if (sIdx > 0) {
+        pageNo++;
+        usedH = 0;
+      }
+      const seg = pbSegments[sIdx];
+      const inTable = tables.some((t) => pStart >= t.startIndex && p.startIndex < t.endIndex);
+      if (inTable) {
+        // Table cell paragraph: count height only on last cell of the row to avoid multiplying by columns
+        const nextCh = stream[p.startIndex + 2];
+        if (nextCh === DataStreamTreeTokenType.TABLE_ROW_END) {
+          const rowH = 24;
+          if (usedH + rowH > usableH && usedH > 0) {
+            pageNo++;
+            usedH = rowH;
+          } else {
+            usedH += rowH;
+          }
+        }
+        continue;
+      }
+
+      const cleanChars = seg.replace(/[\r\n\u0000-\u001F]/g, '');
+      const hitRun = body.textRuns?.find((r) => r.st <= pStart && r.ed > pStart);
+      const fs =
+        hitRun?.ts?.fs ??
+        (pStyle.namedStyleType === 1 ? 18 : pStyle.namedStyleType === 2 ? 15 : 11);
+
+      let visualWidthPt = 0;
+      for (const ch of cleanChars) {
+        visualWidthPt += ch.charCodeAt(0) > 255 ? fs : fs * 0.55;
+      }
+      const wrappedLines = Math.max(1, Math.ceil(visualWidthPt / contentW));
+      const spaceAbove = Number(pStyle.spaceAbove?.v ?? 0);
+      const spaceBelow = Number(pStyle.spaceBelow?.v ?? 4);
+      let blockH = wrappedLines * (fs * 1.45) + spaceAbove + spaceBelow;
+
+      // Add height of any inline drawings inside `[pStart, scanEnd]`
+      for (const cb of customBlocks) {
+        if (cb.startIndex >= pStart && cb.startIndex < scanEnd) {
+          const drw = drawings[cb.blockId];
+          const dh = Number(drw?.docTransform?.size?.height ?? drw?.transform?.height ?? 0);
+          if (dh > 0) blockH = Math.max(blockH, dh + 6);
+        }
+      }
+
+      if (p.startIndex <= clampedTarget) {
+        if (usedH + blockH > usableH && usedH > 0) {
+          pageNo++;
+          usedH = blockH;
+        } else {
+          usedH += blockH;
+        }
+      }
+    }
+
+    // Check section break at end of paragraph `p` (when `p.startIndex < clampedTarget`)
+    if (p.startIndex < clampedTarget) {
+      const sbType =
+        pStyle.yudaoSectionBreakType ??
+        (p.paragraphId ? meta.sectionBreakTypes?.[p.paragraphId] : undefined);
+      const nextOrient =
+        pStyle.yudaoSectionOrientation ??
+        (p.paragraphId ? orientations[p.paragraphId] : undefined);
+      if (nextOrient === 'landscape' || nextOrient === 'portrait') {
+        curOrient = nextOrient;
+        ({ contentW, usableH } = getSectionBox(curOrient));
+      }
+      if (sbType && sbType !== 'continuous') {
+        // Note: if `\f` was already emitted right before `\r`, avoid double-counting unless parity requires another page
+        const hadExplicitPb = p.startIndex > 0 && stream[p.startIndex - 1] === DataStreamTreeTokenType.PAGE_BREAK;
+        if (!hadExplicitPb) {
+          pageNo++;
+          usedH = 0;
+        }
+        if (sbType === 'evenPage' && pageNo % 2 !== 0) {
+          pageNo++;
+          usedH = 0;
+        } else if (sbType === 'oddPage' && pageNo % 2 === 0) {
+          pageNo++;
+          usedH = 0;
+        }
+      }
+    }
+  }
+
+  return Math.max(1, pageNo);
+}
+
+export function buildTocBlockLines(
   snapshot: Partial<IDocumentData>,
   title: string,
   maxLevel: number,
-  excludeRange?: { startIndex: number; endIndex: number }
+  excludeRange?: { startIndex: number; endIndex: number },
+  options?: {
+    showPageNumbers?: boolean;
+    rightAlignPageNumbers?: boolean;
+    tocInsertOffset?: number;
+  }
 ): string[] {
+  const showPageNumbers = options?.showPageNumbers ?? true;
+  const rightAlign = options?.rightAlignPageNumbers ?? true;
+
   const rawOutline = extractDocCatalog(snapshot).filter((item) => {
     if (item.level > maxLevel) return false;
     if (
@@ -1858,9 +2025,20 @@ function buildTocBlockLines(
     return lines;
   }
 
-  rawOutline.forEach((item, idx) => {
+  // If inserting a new TOC before headings (when `excludeRange` is not yet in body), account for the TOC's own height
+  const tocOwnHeightPt = !excludeRange ? (rawOutline.length + 1) * 18 : 0;
+  const tocAnchor = options?.tocInsertOffset ?? excludeRange?.startIndex ?? 0;
+
+  rawOutline.forEach((item) => {
     const indent = '  '.repeat(Math.max(0, item.level - 1));
-    lines.push(`${indent}${item.title}${DataStreamTreeTokenType.TAB}${idx + 1}`);
+    if (!showPageNumbers) {
+      lines.push(`${indent}${item.title}`);
+      return;
+    }
+    const extraH = !excludeRange && item.startIndex >= tocAnchor ? tocOwnHeightPt : 0;
+    const realPageNo = estimateDocOffsetPageNumber(snapshot, item.startIndex, extraH);
+    const sep = rightAlign ? DataStreamTreeTokenType.TAB : '  ';
+    lines.push(`${indent}${item.title}${sep}${realPageNo}`);
   });
 
   return lines;
@@ -1875,21 +2053,33 @@ export function insertTableOfContentsIntoSnapshot(
   const body = nextSnapshot.body!;
   const tocTitle = spec?.title?.trim() || '目录';
   const maxLevel = Math.max(1, Math.min(6, spec?.maxLevel ?? 3));
+  const showPageNumbers = spec?.showPageNumbers ?? true;
+  const rightAlignPageNumbers = spec?.rightAlignPageNumbers ?? true;
 
   // If a TOC already exists, update it in-place when no explicit offset is requested
   const existingTocRange = (body.customRanges ?? []).find(
     (r) => (r.properties as any)?.yudaoBlockKind === 'toc'
   );
   if (existingTocRange && offset === undefined) {
-    const refreshed = refreshTableOfContentsInSnapshot(nextSnapshot, { title: tocTitle, maxLevel });
+    const refreshed = refreshTableOfContentsInSnapshot(nextSnapshot, {
+      title: tocTitle,
+      maxLevel,
+      showPageNumbers,
+      rightAlignPageNumbers,
+      mode: spec?.mode,
+    });
     if (refreshed) return refreshed;
   }
 
   const tocId = `toc_${generateRandomId(6)}`;
-  const lines = buildTocBlockLines(nextSnapshot, tocTitle, maxLevel);
+  const insertAt = clampSafeInsertOffset(body, offset ?? 0);
+  const lines = buildTocBlockLines(nextSnapshot, tocTitle, maxLevel, undefined, {
+    showPageNumbers,
+    rightAlignPageNumbers,
+    tocInsertOffset: insertAt,
+  });
   const tocStream = lines.join(DataStreamTreeTokenType.PARAGRAPH);
 
-  const insertAt = clampSafeInsertOffset(body, offset ?? 0);
   const sortedParas = [...(body.paragraphs ?? [])].sort((a, b) => a.startIndex - b.startIndex);
   const hostParaIdx = sortedParas.findIndex((p) => p.startIndex >= insertAt);
   const hostParaStart = hostParaIdx > 0 ? sortedParas[hostParaIdx - 1].startIndex + 1 : 0;
@@ -1911,7 +2101,7 @@ export function insertTableOfContentsIntoSnapshot(
   const tocStart = needsLeadingBreak ? insertAt + 1 : insertAt;
   const tocEndInclusive = tocStart + tocStream.length - 1;
 
-  // Bold style on TOC title line + automatic right dot-leader tab stops on TOC item paragraphs
+  // Bold style on TOC title line + automatic right dot-leader tab stops on TOC item paragraphs when rightAlignPageNumbers
   const titleEnd = tocStart + lines[0].length;
   if (titleEnd > tocStart) {
     updatedBody.textRuns = [
@@ -1923,7 +2113,7 @@ export function insertTableOfContentsIntoSnapshot(
       },
     ].sort((a, b) => a.st - b.st || a.ed - b.ed);
   }
-  if (updatedBody.paragraphs) {
+  if (updatedBody.paragraphs && showPageNumbers && rightAlignPageNumbers) {
     updatedBody.paragraphs = updatedBody.paragraphs.map((p) =>
       p.startIndex > titleEnd && p.startIndex <= tocEndInclusive + 1
         ? {
@@ -1942,6 +2132,8 @@ export function insertTableOfContentsIntoSnapshot(
     id: tocId,
     title: tocTitle,
     maxLevel,
+    showPageNumbers,
+    rightAlignPageNumbers,
     startIndex: tocStart,
     endIndex: tocEndInclusive,
   };
@@ -1987,17 +2179,55 @@ export function refreshTableOfContentsInSnapshot(
   const prevProps = ((tocRange.properties as any)?.toc ?? {}) as Partial<IDocTableOfContentsEntry>;
   const tocTitle = overrideSpec?.title?.trim() || prevProps.title || '目录';
   const maxLevel = Math.max(1, Math.min(6, overrideSpec?.maxLevel ?? prevProps.maxLevel ?? 3));
+  const showPageNumbers = overrideSpec?.showPageNumbers ?? prevProps.showPageNumbers ?? true;
+  const rightAlignPageNumbers =
+    overrideSpec?.rightAlignPageNumbers ?? prevProps.rightAlignPageNumbers ?? true;
+  const mode = overrideSpec?.mode ?? 'entireTable';
 
-  const lines = buildTocBlockLines(nextSnapshot, tocTitle, maxLevel, {
-    startIndex: tocRange.startIndex,
-    endIndex: tocRange.endIndex,
-  });
+  let lines: string[];
+  if (mode === 'pageNumbersOnly') {
+    const existingLines = body.dataStream
+      .slice(tocRange.startIndex, tocRange.endIndex + 1)
+      .split(DataStreamTreeTokenType.PARAGRAPH);
+    const liveOutline = extractDocCatalog(nextSnapshot).filter(
+      (item) =>
+        item.level <= maxLevel &&
+        !(item.startIndex >= tocRange.startIndex && item.startIndex <= tocRange.endIndex) &&
+        item.title.trim() !== tocTitle.trim()
+    );
+    lines = existingLines.map((ln, idx) => {
+      if (idx === 0) return ln;
+      const heading = liveOutline[idx - 1];
+      if (!heading || !showPageNumbers) return ln;
+      const pg = estimateDocOffsetPageNumber(nextSnapshot, heading.startIndex);
+      if (ln.includes(DataStreamTreeTokenType.TAB)) {
+        return ln.replace(/\t\d*$/, `${DataStreamTreeTokenType.TAB}${pg}`);
+      }
+      return ln.replace(/\s+\d+$/, `  ${pg}`);
+    });
+  } else {
+    lines = buildTocBlockLines(
+      nextSnapshot,
+      tocTitle,
+      maxLevel,
+      {
+        startIndex: tocRange.startIndex,
+        endIndex: tocRange.endIndex,
+      },
+      {
+        showPageNumbers,
+        rightAlignPageNumbers,
+      }
+    );
+  }
   const tocStream = lines.join(DataStreamTreeTokenType.PARAGRAPH);
 
   const tocEntry: IDocTableOfContentsEntry = {
     id: tocRange.rangeId,
     title: tocTitle,
     maxLevel,
+    showPageNumbers,
+    rightAlignPageNumbers,
     startIndex: tocRange.startIndex,
     endIndex: tocRange.startIndex + Math.max(0, tocStream.length - 1),
   };
@@ -2032,17 +2262,16 @@ export function refreshTableOfContentsInSnapshot(
     ].sort((a, b) => a.st - b.st || a.ed - b.ed);
   }
   if (updatedBody.paragraphs) {
-    updatedBody.paragraphs = updatedBody.paragraphs.map((p) =>
-      p.startIndex > titleEnd && p.startIndex <= tocEntry.endIndex + 1
-        ? {
-            ...p,
-            paragraphStyle: {
-              ...((p.paragraphStyle as Record<string, unknown>) ?? {}),
-              yudaoTabStops: [{ positionPt: 440, alignment: 'right', leader: 'dot' }],
-            } as any,
-          }
-        : p
-    );
+    updatedBody.paragraphs = updatedBody.paragraphs.map((p) => {
+      if (p.startIndex <= titleEnd || p.startIndex > tocEntry.endIndex + 1) return p;
+      const nextStyle = { ...((p.paragraphStyle as Record<string, unknown>) ?? {}) };
+      if (showPageNumbers && rightAlignPageNumbers) {
+        nextStyle.yudaoTabStops = [{ positionPt: 440, alignment: 'right', leader: 'dot' }];
+      } else {
+        delete nextStyle.yudaoTabStops;
+      }
+      return { ...p, paragraphStyle: nextStyle as any };
+    });
   }
 
   nextSnapshot.body = updatedBody;
@@ -2057,6 +2286,41 @@ export function refreshTableOfContentsInSnapshot(
     toc: tocEntry,
     endOffset: tocEntry.endIndex + 1,
   };
+}
+
+export function removeTableOfContentsFromSnapshot(
+  sourceSnapshot: IDocumentData
+): { snapshot: IDocumentData; removed: boolean } {
+  const nextSnapshot = Tools.deepClone(sourceSnapshot);
+  const body = nextSnapshot.body;
+  if (!body) return { snapshot: nextSnapshot, removed: false };
+
+  const tocRange = (body.customRanges ?? []).find(
+    (r) => (r.properties as any)?.yudaoBlockKind === 'toc'
+  );
+  if (!tocRange) return { snapshot: nextSnapshot, removed: false };
+
+  let removeEnd = tocRange.endIndex;
+  // Also consume trailing `\r` paragraph break if followed by another paragraph before `\r\n`
+  if (
+    removeEnd + 1 < body.dataStream.length - 2 &&
+    body.dataStream[removeEnd + 1] === DataStreamTreeTokenType.PARAGRAPH
+  ) {
+    removeEnd += 1;
+  }
+
+  const updatedBody = spliceMultiParagraphBodySpan(body, tocRange.startIndex, removeEnd, '');
+  updatedBody.customRanges = (updatedBody.customRanges ?? []).filter(
+    (r) => r.rangeId !== tocRange.rangeId
+  );
+  nextSnapshot.body = updatedBody;
+
+  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  const nextMeta = { ...meta };
+  delete nextMeta.tocConfig;
+  writeDocTemplateMetadataToSnapshot(nextSnapshot, nextMeta);
+
+  return { snapshot: nextSnapshot, removed: true };
 }
 
 // ============================================================================

@@ -893,7 +893,8 @@ export function insertPageBreakInSnapshot(
 export function insertSectionBreakInSnapshot(
   sourceSnapshot: IDocumentData,
   type: DocSectionBreakKind = 'nextPage',
-  offset?: number
+  offset?: number,
+  orientation?: 'portrait' | 'landscape'
 ): { snapshot: IDocumentData; sectionId: string; endOffset: number } | null {
   const body = sourceSnapshot.body;
   if (!body) return null;
@@ -923,7 +924,9 @@ export function insertSectionBreakInSnapshot(
         paragraphId: hostParaId,
         paragraphStyle: {
           ...((p.paragraphStyle as Record<string, unknown>) ?? {}),
+          yudaoSectionBreak: true,
           yudaoSectionBreakType: type,
+          ...(orientation ? { yudaoSectionOrientation: orientation } : {}),
         } as any,
       };
     });
@@ -937,6 +940,14 @@ export function insertSectionBreakInSnapshot(
       ...(meta.sectionBreakTypes ?? {}),
       [hostParaId]: type,
     },
+    ...(orientation
+      ? {
+          sectionOrientations: {
+            ...(meta.sectionOrientations ?? {}),
+            [hostParaId]: orientation,
+          },
+        }
+      : {}),
   });
 
   return {
@@ -944,6 +955,57 @@ export function insertSectionBreakInSnapshot(
     sectionId,
     endOffset: Math.min(Math.max(0, spliced.dataStream.length - 2), crPos + 1),
   };
+}
+
+export function setSectionOrientationInSnapshot(
+  sourceSnapshot: IDocumentData,
+  orientation: 'portrait' | 'landscape',
+  sectionKeyOrOffset?: string | number
+): IDocumentData {
+  const nextSnapshot = Tools.deepClone(sourceSnapshot);
+  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  const orientations = { ...(meta.sectionOrientations ?? {}) };
+
+  let resolvedKey = '__trailing__';
+  if (typeof sectionKeyOrOffset === 'string' && sectionKeyOrOffset.trim()) {
+    resolvedKey = sectionKeyOrOffset.trim();
+  } else if (typeof sectionKeyOrOffset === 'number' && nextSnapshot.body?.paragraphs) {
+    const sorted = [...nextSnapshot.body.paragraphs].sort((a, b) => a.startIndex - b.startIndex);
+    const sbHit = sorted.find(
+      (p) =>
+        p.startIndex >= sectionKeyOrOffset &&
+        Boolean((p.paragraphStyle as Record<string, unknown> | undefined)?.yudaoSectionBreakType)
+    );
+    if (sbHit?.paragraphId) {
+      resolvedKey = sbHit.paragraphId;
+      sbHit.paragraphStyle = {
+        ...((sbHit.paragraphStyle as Record<string, unknown>) ?? {}),
+        yudaoSectionOrientation: orientation,
+      } as any;
+    }
+  }
+
+  orientations[resolvedKey] = orientation;
+  if (resolvedKey === '__trailing__' || resolvedKey === '__default__') {
+    const pageSize = nextSnapshot.documentStyle?.pageSize ?? { width: 595.28, height: 841.89 };
+    const minSide = Math.min(pageSize.width ?? 595.28, pageSize.height ?? 841.89);
+    const maxSide = Math.max(pageSize.width ?? 595.28, pageSize.height ?? 841.89);
+    if (Object.keys(meta.sectionBreakTypes ?? {}).length === 0) {
+      nextSnapshot.documentStyle = {
+        ...(nextSnapshot.documentStyle ?? {}),
+        pageSize:
+          orientation === 'landscape'
+            ? { width: maxSide, height: minSide }
+            : { width: minSide, height: maxSide },
+      };
+    }
+  }
+
+  writeDocTemplateMetadataToSnapshot(nextSnapshot, {
+    ...meta,
+    sectionOrientations: orientations,
+  });
+  return nextSnapshot;
 }
 
 export function insertColumnGroupInSnapshot(
@@ -1056,6 +1118,50 @@ export function getColumnGroupConfigFromSnapshot(
     };
   }
   return undefined;
+}
+
+export function updateColumnGroupInSnapshot(
+  sourceSnapshot: IDocumentData,
+  patch: Partial<IDocColumnGroupConfig>
+): { snapshot: IDocumentData; config: IDocColumnGroupConfig } | null {
+  const existing = getColumnGroupConfigFromSnapshot(sourceSnapshot);
+  const nextCount = (patch.columnCount ?? existing?.columnCount ?? 2) as 2 | 3 | 4 | 5;
+  return insertColumnGroupInSnapshot(sourceSnapshot, nextCount, {
+    gapPt: patch.gapPt ?? existing?.gapPt ?? 24,
+    widthRatios: patch.widthRatios ?? existing?.widthRatios,
+    equalWidth: patch.equalWidth ?? existing?.equalWidth,
+    separatorLine: patch.separatorLine ?? existing?.separatorLine ?? false,
+  });
+}
+
+export function deleteColumnGroupFromSnapshot(
+  sourceSnapshot: IDocumentData
+): { snapshot: IDocumentData; deleted: boolean } {
+  const nextSnapshot = Tools.deepClone(sourceSnapshot);
+  const existing = getColumnGroupConfigFromSnapshot(nextSnapshot);
+  if (!existing) {
+    return { snapshot: nextSnapshot, deleted: false };
+  }
+  if (nextSnapshot.documentStyle) {
+    delete (nextSnapshot.documentStyle as any).columnProperties;
+    delete (nextSnapshot.documentStyle as any).columnSeparatorType;
+  }
+  if (nextSnapshot.body?.columnGroups) {
+    delete nextSnapshot.body.columnGroups;
+  }
+  if (nextSnapshot.body?.sectionBreaks) {
+    nextSnapshot.body.sectionBreaks = nextSnapshot.body.sectionBreaks.map((sb) => {
+      const cloned = { ...sb } as any;
+      delete cloned.columnProperties;
+      delete cloned.columnSeparatorType;
+      return cloned;
+    });
+  }
+  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  const nextMeta = { ...meta };
+  delete nextMeta.columnGroupConfig;
+  writeDocTemplateMetadataToSnapshot(nextSnapshot, nextMeta);
+  return { snapshot: nextSnapshot, deleted: true };
 }
 
 export function setParagraphPaginationInSnapshot(

@@ -1111,6 +1111,9 @@ export function parseFieldInstrString(rawInstr: string): {
     'FILENAME',
     'SEQ',
     'REF',
+    'DOCPROPERTY',
+    'COMPANY',
+    'TITLE',
   ];
   const fieldType: DocFieldType = allowed.includes(head as DocFieldType)
     ? (head as DocFieldType)
@@ -1149,6 +1152,37 @@ function evaluateSingleFieldValue(
       return context?.author || meta.trackAuthor || '法务起草人';
     case 'FILENAME':
       return context?.fileName || `${snapshot.title || 'document'}.docx`;
+    case 'TITLE':
+      return context?.title || snapshot.title || '未命名文档';
+    case 'COMPANY':
+      return (
+        context?.company ||
+        meta.company ||
+        String(meta.customProperties?.Company ?? meta.customProperties?.company ?? '')
+      );
+    case 'DOCPROPERTY': {
+      const propKey = (instructionArgs || '').trim().replace(/^["']|["']$/g, '').split(/\s+/)[0] || '';
+      if (!propKey) return '';
+      const mergedProps = {
+        ...(meta.customProperties ?? {}),
+        ...(context?.customProperties ?? {}),
+      };
+      if (Object.prototype.hasOwnProperty.call(mergedProps, propKey)) {
+        return String(mergedProps[propKey]);
+      }
+      const lowerTarget = propKey.toLowerCase();
+      if (lowerTarget === 'company') {
+        return context?.company || meta.company || '';
+      }
+      if (lowerTarget === 'title') {
+        return context?.title || snapshot.title || '';
+      }
+      if (lowerTarget === 'author') {
+        return context?.author || meta.trackAuthor || '';
+      }
+      const caseHit = Object.entries(mergedProps).find(([k]) => k.toLowerCase() === lowerTarget);
+      return caseHit ? String(caseHit[1]) : '';
+    }
     case 'SEQ': {
       const seqKey = (instructionArgs || 'Figure').trim().split(/\s+/)[0] || 'Figure';
       const nextVal = (seqCounters.get(seqKey) ?? 0) + 1;
@@ -1259,6 +1293,39 @@ export function insertDocFieldIntoSnapshot(
     snapshot: nextSnapshot,
     field: entry,
     endOffset: insertAt + displayText.length,
+  };
+}
+
+export function setDocCustomPropertiesInSnapshot(
+  sourceSnapshot: IDocumentData,
+  customProperties: Record<string, string | number | boolean>,
+  company?: string
+): IDocumentData {
+  const nextSnapshot = Tools.deepClone(sourceSnapshot);
+  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  const nextCustom = {
+    ...(meta.customProperties ?? {}),
+    ...customProperties,
+  };
+  writeDocTemplateMetadataToSnapshot(nextSnapshot, {
+    ...meta,
+    ...(company !== undefined ? { company } : {}),
+    customProperties: nextCustom,
+  });
+  updateAllDocFieldsInSnapshot(nextSnapshot);
+  return nextSnapshot;
+}
+
+export function getDocCustomPropertiesFromSnapshot(
+  snapshot: Partial<IDocumentData> | null | undefined
+): {
+  company?: string;
+  customProperties: Record<string, string | number | boolean>;
+} {
+  const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+  return {
+    ...(meta.company ? { company: meta.company } : {}),
+    customProperties: { ...(meta.customProperties ?? {}) },
   };
 }
 
