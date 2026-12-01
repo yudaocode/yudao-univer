@@ -1155,3 +1155,581 @@ export function createUnitRuntimePool<T>(
     },
   };
 }
+
+// ============================================================================
+// Agent Collaboration `pull() / execute({ mode }) / commit()` State Machine
+// ============================================================================
+
+export type AgentExecutionMode = 'read' | 'write';
+
+export type AgentCommitStatus =
+  | 'confirmed'
+  | 'nothing-to-commit'
+  | 'pull-required'
+  | 'retry'
+  | 'conflict';
+
+export class AgentReadOnlyGuardError extends Error {
+  readonly code = 'AGENT_READ_ONLY_GUARD' as const;
+
+  constructor(
+    message = 'State mutation is forbidden inside execute({ mode: "read" }); use execute({ mode: "write" }) instead.'
+  ) {
+    super(message);
+    this.name = 'AgentReadOnlyGuardError';
+  }
+}
+
+export interface IAwaitingAgentChangeset<TState = unknown, TMutation = unknown> {
+  sessionId: string;
+  reqId: string;
+  unitId: string;
+  baseRevision: number;
+  mutations: TMutation[];
+  snapshot: TState;
+  createdAt: number;
+  attempts: number;
+}
+
+export interface IAgentExecutionContext<TState = unknown, TMutation = unknown> {
+  readonly mode: AgentExecutionMode;
+  readonly baseRevision: number;
+  readonly knownHeadRevision: number;
+  readonly state: TState;
+  getSnapshot(): TState;
+  recordMutation(mutation: TMutation): void;
+  mutate(recipe: (draft: TState) => void, mutationMeta?: TMutation): TState;
+  setState(nextState: TState, mutationMeta?: TMutation): void;
+}
+
+export interface IAgentPullPayload<TState = unknown> {
+  revision: number;
+  snapshot: TState;
+}
+
+export interface IAgentCommitTransportRequest<TState = unknown, TMutation = unknown> {
+  sessionId: string;
+  reqId: string;
+  unitId: string;
+  baseRevision: number;
+  mutations: TMutation[];
+  snapshot: TState;
+  attempt: number;
+}
+
+export interface IAgentCommitTransportResponse<TState = unknown> {
+  status: Exclude<AgentCommitStatus, 'nothing-to-commit'>;
+  revision?: number;
+  headRevision?: number;
+  snapshot?: TState;
+  reason?: string;
+}
+
+export interface IAgentCommitResult<TState = unknown> {
+  status: AgentCommitStatus;
+  sessionId: string;
+  reqId?: string;
+  baseRevision: number;
+  knownHeadRevision: number;
+  confirmedRevision?: number;
+  snapshot: TState;
+  reason?: string;
+}
+
+export interface IAgentCollabRuntimeState<TState = unknown, TMutation = unknown> {
+  sessionId: string;
+  unitId: string;
+  baseRevision: number;
+  knownHeadRevision: number;
+  pendingMutationCount: number;
+  awaitingChangeset: IAwaitingAgentChangeset<TState, TMutation> | null;
+  snapshot: TState;
+}
+
+export interface IAgentCollabRuntimeOptions<TState = unknown, TMutation = unknown> {
+  unitId?: string;
+  sessionId?: string;
+  initialState: TState;
+  initialRevision?: number;
+  initialKnownHeadRevision?: number;
+  fetchHead?: () => Promise<IAgentPullPayload<TState>> | IAgentPullPayload<TState>;
+  submitCommit?: (
+    request: IAgentCommitTransportRequest<TState, TMutation>
+  ) =>
+    | Promise<IAgentCommitTransportResponse<TState> | AgentCommitStatus>
+    | IAgentCommitTransportResponse<TState>
+    | AgentCommitStatus;
+  reqIdFactory?: (seq: number, sessionId: string) => string;
+}
+
+export interface IAgentCollabRuntime<TState = unknown, TMutation = unknown> {
+  readonly sessionId: string;
+  readonly unitId: string;
+  readonly baseRevision: number;
+  readonly knownHeadRevision: number;
+  readonly pendingMutationCount: number;
+  readonly awaitingChangeset: IAwaitingAgentChangeset<TState, TMutation> | null;
+  getSnapshot(): TState;
+  getState(): IAgentCollabRuntimeState<TState, TMutation>;
+  notifyHeadRevision(headRevision: number): void;
+  pull(): Promise<IAgentPullPayload<TState>>;
+  execute<TResult>(
+    options: { mode: AgentExecutionMode },
+    fn: (ctx: IAgentExecutionContext<TState, TMutation>) => Promise<TResult>
+  ): Promise<TResult>;
+  execute<TResult>(
+    options: { mode: AgentExecutionMode },
+    fn: (ctx: IAgentExecutionContext<TState, TMutation>) => TResult
+  ): TResult;
+  commit(): Promise<IAgentCommitResult<TState>>;
+}
+
+const ARRAY_MUTATOR_METHODS = new Set<PropertyKey>([
+  'push',
+  'pop',
+  'shift',
+  'unshift',
+  'splice',
+  'sort',
+  'reverse',
+  'fill',
+  'copyWithin',
+]);
+
+function createDeepReadOnlyProxy<T>(target: T, cache = new WeakMap<object, unknown>()): T {
+  if (target === null || typeof target !== 'object') {
+    return target;
+  }
+  const existing = cache.get(target as object);
+  if (existing) {
+    return existing as T;
+  }
+
+  const proxy = new Proxy(target as object, {
+    get(obj, prop, receiver) {
+      if (Array.isArray(obj) && ARRAY_MUTATOR_METHODS.has(prop)) {
+        return () => {
+          throw new AgentReadOnlyGuardError(
+            `Array.${String(prop)}() is forbidden inside execute({ mode: "read" }).`
+          );
+        };
+      }
+      const value = Reflect.get(obj, prop, receiver);
+      if (value !== null && typeof value === 'object') {
+        return createDeepReadOnlyProxy(value, cache);
+      }
+      return typeof value === 'function' ? value.bind(obj) : value;
+    },
+    set(_obj, prop) {
+      throw new AgentReadOnlyGuardError(
+        `Cannot assign property "${String(prop)}" inside execute({ mode: "read" }).`
+      );
+    },
+    deleteProperty(_obj, prop) {
+      throw new AgentReadOnlyGuardError(
+        `Cannot delete property "${String(prop)}" inside execute({ mode: "read" }).`
+      );
+    },
+    defineProperty(_obj, prop) {
+      throw new AgentReadOnlyGuardError(
+        `Cannot define property "${String(prop)}" inside execute({ mode: "read" }).`
+      );
+    },
+    setPrototypeOf() {
+      throw new AgentReadOnlyGuardError(
+        'Cannot mutate prototype inside execute({ mode: "read" }).'
+      );
+    },
+  });
+
+  cache.set(target as object, proxy);
+  return proxy as T;
+}
+
+export function createAgentCollabRuntime<TState = Record<string, unknown>, TMutation = unknown>(
+  options: IAgentCollabRuntimeOptions<TState, TMutation>
+): IAgentCollabRuntime<TState, TMutation> {
+  const unitId = options.unitId ?? 'default-unit';
+  const sessionId =
+    options.sessionId ?? `agent-sess-${Math.random().toString(36).slice(2, 10)}`;
+  let currentState: TState = deepCloneSnapshot(options.initialState);
+  let baseRevision = options.initialRevision ?? 0;
+  let knownHeadRevision = Math.max(
+    baseRevision,
+    options.initialKnownHeadRevision ?? baseRevision
+  );
+  const pendingMutations: TMutation[] = [];
+  let awaitingChangeset: IAwaitingAgentChangeset<TState, TMutation> | null = null;
+  let reqSeq = 0;
+
+  // Built-in idempotent commit ledger used when custom `submitCommit` is omitted
+  const defaultServerConfirmedByKey = new Map<string, number>();
+
+  const generateReqId = (): string => {
+    reqSeq += 1;
+    if (options.reqIdFactory) {
+      return options.reqIdFactory(reqSeq, sessionId);
+    }
+    return `${sessionId}-req-${reqSeq}`;
+  };
+
+  function execute<TResult>(
+    execOpts: { mode: AgentExecutionMode },
+    fn: (ctx: IAgentExecutionContext<TState, TMutation>) => Promise<TResult>
+  ): Promise<TResult>;
+  function execute<TResult>(
+    execOpts: { mode: AgentExecutionMode },
+    fn: (ctx: IAgentExecutionContext<TState, TMutation>) => TResult
+  ): TResult;
+  function execute<TResult>(
+    execOpts: { mode: AgentExecutionMode },
+    fn: (ctx: IAgentExecutionContext<TState, TMutation>) => TResult | Promise<TResult>
+  ): TResult | Promise<TResult> {
+    const mode = execOpts?.mode;
+    if (mode !== 'read' && mode !== 'write') {
+      throw new Error(`Invalid execution mode "${String(mode)}"; expected "read" or "write".`);
+    }
+
+    if (mode === 'read') {
+      const readSnapshotClone = deepCloneSnapshot(currentState);
+      const beforeJson = JSON.stringify(currentState);
+      const guardedState = createDeepReadOnlyProxy(readSnapshotClone);
+
+      const readCtx: IAgentExecutionContext<TState, TMutation> = {
+        mode: 'read',
+        baseRevision,
+        knownHeadRevision,
+        state: guardedState,
+        getSnapshot: () => createDeepReadOnlyProxy(deepCloneSnapshot(currentState)),
+        recordMutation() {
+          throw new AgentReadOnlyGuardError(
+            'recordMutation() is forbidden inside execute({ mode: "read" }).'
+          );
+        },
+        mutate() {
+          throw new AgentReadOnlyGuardError(
+            'mutate() is forbidden inside execute({ mode: "read" }).'
+          );
+        },
+        setState() {
+          throw new AgentReadOnlyGuardError(
+            'setState() is forbidden inside execute({ mode: "read" }).'
+          );
+        },
+      };
+
+      const verifyUnchangedAfterRead = () => {
+        if (JSON.stringify(currentState) !== beforeJson) {
+          currentState = readSnapshotClone;
+          throw new AgentReadOnlyGuardError(
+            'External state mutation detected during execute({ mode: "read" }); state was rolled back.'
+          );
+        }
+      };
+
+      const out = fn(readCtx);
+      if (isThenable(out)) {
+        return Promise.resolve(out).then((resolved) => {
+          verifyUnchangedAfterRead();
+          return resolved;
+        });
+      }
+      verifyUnchangedAfterRead();
+      return out;
+    }
+
+    // mode === 'write'
+    if (awaitingChangeset !== null) {
+      throw new Error(
+        `Cannot execute new write mutations while changeset "${awaitingChangeset.reqId}" is awaiting retry; finish commit() or pull() first.`
+      );
+    }
+
+    const rollbackSnapshot = deepCloneSnapshot(currentState);
+    const beforeWriteJson = JSON.stringify(currentState);
+    const prevMutationCount = pendingMutations.length;
+    let recordedExplicitly = false;
+
+    const writeCtx: IAgentExecutionContext<TState, TMutation> = {
+      mode: 'write',
+      baseRevision,
+      knownHeadRevision,
+      get state() {
+        return currentState;
+      },
+      getSnapshot: () => deepCloneSnapshot(currentState),
+      recordMutation(mutation: TMutation) {
+        recordedExplicitly = true;
+        pendingMutations.push(deepCloneSnapshot(mutation));
+      },
+      mutate(recipe: (draft: TState) => void, mutationMeta?: TMutation): TState {
+        recipe(currentState);
+        recordedExplicitly = true;
+        pendingMutations.push(
+          deepCloneSnapshot(
+            (mutationMeta ?? {
+              kind: 'mutate',
+              timestamp: Date.now(),
+            }) as TMutation
+          )
+        );
+        return currentState;
+      },
+      setState(nextState: TState, mutationMeta?: TMutation) {
+        currentState = deepCloneSnapshot(nextState);
+        recordedExplicitly = true;
+        pendingMutations.push(
+          deepCloneSnapshot(
+            (mutationMeta ?? {
+              kind: 'set-state',
+              timestamp: Date.now(),
+            }) as TMutation
+          )
+        );
+      },
+    };
+
+    const finalizeWriteSuccess = () => {
+      if (!recordedExplicitly && JSON.stringify(currentState) !== beforeWriteJson) {
+        pendingMutations.push(
+          deepCloneSnapshot({
+            kind: 'in-place-write',
+            timestamp: Date.now(),
+          } as unknown as TMutation)
+        );
+      }
+    };
+
+    const rollbackWriteOnError = (err: unknown): never => {
+      currentState = rollbackSnapshot;
+      pendingMutations.length = prevMutationCount;
+      throw err;
+    };
+
+    try {
+      const out = fn(writeCtx);
+      if (isThenable(out)) {
+        return Promise.resolve(out).then(
+          (resolved) => {
+            finalizeWriteSuccess();
+            return resolved;
+          },
+          (err) => rollbackWriteOnError(err)
+        );
+      }
+      finalizeWriteSuccess();
+      return out;
+    } catch (err) {
+      return rollbackWriteOnError(err);
+    }
+  }
+
+  return {
+    get sessionId() {
+      return sessionId;
+    },
+    get unitId() {
+      return unitId;
+    },
+    get baseRevision() {
+      return baseRevision;
+    },
+    get knownHeadRevision() {
+      return knownHeadRevision;
+    },
+    get pendingMutationCount() {
+      return awaitingChangeset ? awaitingChangeset.mutations.length : pendingMutations.length;
+    },
+    get awaitingChangeset() {
+      return awaitingChangeset ? deepCloneSnapshot(awaitingChangeset) : null;
+    },
+
+    getSnapshot() {
+      return deepCloneSnapshot(currentState);
+    },
+
+    getState() {
+      return {
+        sessionId,
+        unitId,
+        baseRevision,
+        knownHeadRevision,
+        pendingMutationCount: awaitingChangeset
+          ? awaitingChangeset.mutations.length
+          : pendingMutations.length,
+        awaitingChangeset: awaitingChangeset ? deepCloneSnapshot(awaitingChangeset) : null,
+        snapshot: deepCloneSnapshot(currentState),
+      };
+    },
+
+    notifyHeadRevision(headRevision: number) {
+      if (Number.isFinite(headRevision) && headRevision > knownHeadRevision) {
+        knownHeadRevision = headRevision;
+      }
+    },
+
+    async pull(): Promise<IAgentPullPayload<TState>> {
+      if (options.fetchHead) {
+        const remote = await options.fetchHead();
+        currentState = deepCloneSnapshot(remote.snapshot);
+        baseRevision = remote.revision;
+        knownHeadRevision = Math.max(knownHeadRevision, remote.revision);
+      } else {
+        baseRevision = knownHeadRevision;
+      }
+      pendingMutations.length = 0;
+      awaitingChangeset = null;
+      return {
+        revision: baseRevision,
+        snapshot: deepCloneSnapshot(currentState),
+      };
+    },
+
+    execute,
+
+    async commit(): Promise<IAgentCommitResult<TState>> {
+      if (awaitingChangeset === null && pendingMutations.length === 0) {
+        return {
+          status: 'nothing-to-commit',
+          sessionId,
+          baseRevision,
+          knownHeadRevision,
+          snapshot: deepCloneSnapshot(currentState),
+        };
+      }
+
+      if (awaitingChangeset === null && knownHeadRevision > baseRevision) {
+        return {
+          status: 'pull-required',
+          sessionId,
+          baseRevision,
+          knownHeadRevision,
+          snapshot: deepCloneSnapshot(currentState),
+          reason: `Local baseRevision (${baseRevision}) is behind knownHeadRevision (${knownHeadRevision}); pull() required before commit.`,
+        };
+      }
+
+      if (awaitingChangeset === null) {
+        awaitingChangeset = {
+          sessionId,
+          reqId: generateReqId(),
+          unitId,
+          baseRevision,
+          mutations: deepCloneSnapshot(pendingMutations),
+          snapshot: deepCloneSnapshot(currentState),
+          createdAt: Date.now(),
+          attempts: 0,
+        };
+      }
+
+      awaitingChangeset.attempts += 1;
+      const activeCs = awaitingChangeset;
+
+      let normalizedResp: IAgentCommitTransportResponse<TState>;
+      if (options.submitCommit) {
+        try {
+          const rawResp = await options.submitCommit({
+            sessionId: activeCs.sessionId,
+            reqId: activeCs.reqId,
+            unitId: activeCs.unitId,
+            baseRevision: activeCs.baseRevision,
+            mutations: deepCloneSnapshot(activeCs.mutations),
+            snapshot: deepCloneSnapshot(activeCs.snapshot),
+            attempt: activeCs.attempts,
+          });
+          normalizedResp =
+            typeof rawResp === 'string'
+              ? { status: rawResp as Exclude<AgentCommitStatus, 'nothing-to-commit'> }
+              : rawResp;
+        } catch (err) {
+          normalizedResp = {
+            status: 'retry',
+            reason: err instanceof Error ? err.message : String(err),
+          };
+        }
+      } else {
+        const dedupKey = `${activeCs.sessionId}:${activeCs.reqId}`;
+        const prevRev = defaultServerConfirmedByKey.get(dedupKey);
+        const nextRev = prevRev ?? Math.max(knownHeadRevision, baseRevision) + 1;
+        defaultServerConfirmedByKey.set(dedupKey, nextRev);
+        normalizedResp = {
+          status: 'confirmed',
+          revision: nextRev,
+        };
+      }
+
+      if (normalizedResp.status === 'confirmed') {
+        const confirmedRev =
+          normalizedResp.revision ?? Math.max(knownHeadRevision, activeCs.baseRevision + 1);
+        if (normalizedResp.snapshot !== undefined) {
+          currentState = deepCloneSnapshot(normalizedResp.snapshot);
+        }
+        baseRevision = confirmedRev;
+        knownHeadRevision = Math.max(knownHeadRevision, confirmedRev);
+        pendingMutations.length = 0;
+        awaitingChangeset = null;
+        return {
+          status: 'confirmed',
+          sessionId,
+          reqId: activeCs.reqId,
+          baseRevision,
+          knownHeadRevision,
+          confirmedRevision: confirmedRev,
+          snapshot: deepCloneSnapshot(currentState),
+        };
+      }
+
+      if (normalizedResp.status === 'retry') {
+        if (
+          normalizedResp.headRevision !== undefined &&
+          normalizedResp.headRevision > knownHeadRevision
+        ) {
+          knownHeadRevision = normalizedResp.headRevision;
+        }
+        // Preserve `awaitingChangeset` (including identical `(sessionId, reqId)` & `mutations`) across retry!
+        return {
+          status: 'retry',
+          sessionId,
+          reqId: activeCs.reqId,
+          baseRevision,
+          knownHeadRevision,
+          snapshot: deepCloneSnapshot(currentState),
+          reason: normalizedResp.reason,
+        };
+      }
+
+      if (normalizedResp.status === 'pull-required') {
+        knownHeadRevision = Math.max(
+          knownHeadRevision,
+          normalizedResp.headRevision ?? activeCs.baseRevision + 1
+        );
+        awaitingChangeset = null;
+        return {
+          status: 'pull-required',
+          sessionId,
+          reqId: activeCs.reqId,
+          baseRevision,
+          knownHeadRevision,
+          snapshot: deepCloneSnapshot(currentState),
+          reason: normalizedResp.reason,
+        };
+      }
+
+      // normalizedResp.status === 'conflict'
+      knownHeadRevision = Math.max(
+        knownHeadRevision,
+        normalizedResp.headRevision ?? activeCs.baseRevision + 1
+      );
+      awaitingChangeset = null;
+      return {
+        status: 'conflict',
+        sessionId,
+        reqId: activeCs.reqId,
+        baseRevision,
+        knownHeadRevision,
+        snapshot: deepCloneSnapshot(currentState),
+        reason: normalizedResp.reason,
+      };
+    },
+  };
+}

@@ -3,6 +3,7 @@ import type { FUniver } from '@univerjs/core/facade';
 import type { DocIoTarget, IDocIoAdapter, IDocTemplateMetadata } from '@yudao/univer-docs';
 import type { IPdfIoAdapter, IPdfUnitData, PdfIoTarget } from '@yudao/univer-pdfs';
 import type { ISheetIoAdapter, ISheetTemplateMetadata, SheetIoTarget } from '@yudao/univer-sheets';
+import type { EmbedUnitLoader, IEmbedRegistry } from './embed-manager';
 
 export type DesignerType = 'excel' | 'word' | 'pdf';
 export type DesignerMode = 'workbench' | 'canvas' | 'view' | 'form' | 'fill';
@@ -61,6 +62,8 @@ export interface IUniverHostAdapter<TSnapshot = unknown> {
     target?: 'auto' | 'browser' | 'server';
   }) => Promise<Uint8Array | Blob | string | void>;
   renderChart?: (container: HTMLElement, chartConfig: Record<string, unknown>) => (() => void) | void;
+  embedRegistry?: IEmbedRegistry;
+  embedUnitLoader?: EmbedUnitLoader;
 }
 
 export interface IMountWorkbookOptions extends IUniverHostAdapter<Partial<IWorkbookData>> {

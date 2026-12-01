@@ -35,6 +35,7 @@ import {
   resolveUniverLocale,
   resolveUniverTheme,
 } from './collab-and-automation';
+import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
 import { deepCloneSnapshot } from './history-compare';
 import type {
   DesignerMode,
@@ -180,7 +181,12 @@ export function mountPdf(
   };
   univer.registerPlugin(UniverPdfsUIPlugin, pdfsUiConfig as Partial<IUniverPdfsUIConfig>);
 
-  const univerAPI = FUniver.newAPI(univer);
+  const embedRegistry = options.embedRegistry ?? getSharedEmbedRegistry();
+  const univerAPI = attachEmbedFacade(
+    FUniver.newAPI(univer),
+    embedRegistry,
+    options.embedUnitLoader
+  );
   const initialInteractionMode = mapDesignerModeToPdfInteractionMode(mode, options.readOnly);
   const initialData: Partial<IPdfUnitData> = deepCloneSnapshot(options.snapshot ?? {});
 
@@ -279,6 +285,9 @@ export function mountPdf(
       await pdf.saveToHost();
     },
     dispose: () => {
+      for (const emb of embedRegistry.listEmbeds(unitId)) {
+        embedRegistry.removeEmbed(emb.id);
+      }
       univer.dispose();
     },
   };

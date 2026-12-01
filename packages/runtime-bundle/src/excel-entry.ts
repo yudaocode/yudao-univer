@@ -116,6 +116,7 @@ import {
   resolveUniverLocale,
   resolveUniverTheme,
 } from './collab-and-automation';
+import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
 import { deepCloneSnapshot } from './history-compare';
 import type {
   DesignerMode,
@@ -318,7 +319,12 @@ export function mountWorkbook(
       : { datasetBinding: false, printTemplate: false },
   });
 
-  const univerAPI = FUniver.newAPI(univer);
+  const embedRegistry = options.embedRegistry ?? getSharedEmbedRegistry();
+  const univerAPI = attachEmbedFacade(
+    FUniver.newAPI(univer),
+    embedRegistry,
+    options.embedUnitLoader
+  );
   const dictRecord = Object.fromEntries(
     (options.dicts ?? []).map((d) => [d.dictType, d.options])
   );
@@ -536,6 +542,9 @@ export function mountWorkbook(
       await currentWb.saveToHost();
     },
     dispose: () => {
+      for (const emb of embedRegistry.listEmbeds(currentUnitId)) {
+        embedRegistry.removeEmbed(emb.id);
+      }
       univer.dispose();
     },
   };

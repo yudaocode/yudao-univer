@@ -9,6 +9,7 @@ import type {
 } from '@univerjs/core';
 import { listDocSdtControls, listDocTables } from '@yudao/univer-docs';
 import {
+  type IPdfBarcodeElement,
   type IPdfElementTransform,
   type IPdfPageElement,
   type IPdfTableElement,
@@ -16,7 +17,11 @@ import {
   type IPdfUnitData,
   wrapPdfTextLines,
 } from '@yudao/univer-pdfs';
-import { cellCoordsToA1, extractCellPlaceholders } from '@yudao/univer-sheets';
+import {
+  cellCoordsToA1,
+  computeGs1Mod10CheckDigit,
+  extractCellPlaceholders,
+} from '@yudao/univer-sheets';
 import { isSheetCellNonEmpty } from './history-compare';
 import type { DesignerType } from './types';
 
@@ -29,6 +34,8 @@ export type VisualHealthIssueCode =
   | 'UNFILLED_REQUIRED_SDT'
   | 'EMPTY_REQUIRED_FIELD'
   | 'EMPTY_TABLE_HEADER'
+  | 'INVALID_BARCODE_PAYLOAD'
+  | 'DUPLICATE_FORM_FIELD_KEY'
   | 'OUT_OF_PAGE_BOUNDS'
   | 'OVERLAPPING_ELEMENTS'
   | 'TINY_FONT_SIZE';
@@ -53,6 +60,7 @@ export interface IVisualHealthIssueLocation {
   pageId?: string;
   elementId?: string;
   otherElementId?: string;
+  fieldKey?: string;
 }
 
 export interface IVisualHealthIssue {
@@ -462,6 +470,121 @@ function isPdfRequiredElementEmpty(el: IPdfPageElement): boolean {
   }
 }
 
+const PDF_INTERACTIVE_FORM_ELEMENT_TYPES = new Set<string>([
+  'text',
+  'checkbox',
+  'circleMark',
+  'radioGroup',
+  'select',
+  'dateTime',
+  'signature',
+]);
+
+function expandUpcESixToUpcA11(sixDigits: string, nsDigit = '0'): string {
+  const [d1, d2, d3, d4, d5, d6] = sixDigits;
+  if (d6 === '0' || d6 === '1' || d6 === '2') {
+    return `${nsDigit}${d1}${d2}${d6}0000${d3}${d4}${d5}`;
+  }
+  if (d6 === '3') {
+    return `${nsDigit}${d1}${d2}${d3}00000${d4}${d5}`;
+  }
+  if (d6 === '4') {
+    return `${nsDigit}${d1}${d2}${d3}${d4}00000${d5}`;
+  }
+  return `${nsDigit}${d1}${d2}${d3}${d4}${d5}0000${d6}`;
+}
+
+function validateStrictBarcodePayload(
+  rawFormat: string | undefined,
+  rawContent: string | undefined
+): string | null {
+  const formatKey = (rawFormat ?? 'CODE128').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  const payload = (rawContent ?? '').trim();
+
+  // Skip pure dynamic template placeholders (handled by UNEXPANDED_PLACEHOLDER)
+  if (/^(?:\{\{[^{}]+\}\}|\$\{[^{}]+\}|#\{[^{}]+\})$/.test(payload)) {
+    return null;
+  }
+
+  if (formatKey === 'ean13') {
+    if (!/^\d{12,13}$/.test(payload)) {
+      return 'EAN13 requires 12 or 13 numeric digits';
+    }
+    if (payload.length === 13) {
+      const expected = computeGs1Mod10CheckDigit(payload.slice(0, 12));
+      if (Number(payload[12]) !== expected) {
+        return `EAN13 check digit mismatch (expected ${expected}, got ${payload[12]})`;
+      }
+    }
+    return null;
+  }
+
+  if (formatKey === 'ean8') {
+    if (!/^\d{7,8}$/.test(payload)) {
+      return 'EAN8 requires 7 or 8 numeric digits';
+    }
+    if (payload.length === 8) {
+      const expected = computeGs1Mod10CheckDigit(payload.slice(0, 7));
+      if (Number(payload[7]) !== expected) {
+        return `EAN8 check digit mismatch (expected ${expected}, got ${payload[7]})`;
+      }
+    }
+    return null;
+  }
+
+  if (formatKey === 'upc' || formatKey === 'upca') {
+    if (!/^\d{11,12}$/.test(payload)) {
+      return 'UPC-A requires 11 or 12 numeric digits';
+    }
+    if (payload.length === 12) {
+      const expected = computeGs1Mod10CheckDigit(payload.slice(0, 11));
+      if (Number(payload[11]) !== expected) {
+        return `UPC-A check digit mismatch (expected ${expected}, got ${payload[11]})`;
+      }
+    }
+    return null;
+  }
+
+  if (formatKey === 'upce') {
+    if (!/^\d{6,8}$/.test(payload)) {
+      return 'UPC-E requires 6, 7, or 8 numeric digits';
+    }
+    if (payload.length >= 7 && payload[0] !== '0' && payload[0] !== '1') {
+      return 'UPC-E number system digit must be 0 or 1';
+    }
+    if (payload.length === 8) {
+      const upcA11 = expandUpcESixToUpcA11(payload.slice(1, 7), payload[0]);
+      const expected = computeGs1Mod10CheckDigit(upcA11);
+      if (Number(payload[7]) !== expected) {
+        return `UPC-E check digit mismatch (expected ${expected}, got ${payload[7]})`;
+      }
+    }
+    return null;
+  }
+
+  if (formatKey === 'itf14') {
+    if (!/^\d{13,14}$/.test(payload)) {
+      return 'ITF-14 requires 13 or 14 numeric digits';
+    }
+    if (payload.length === 14) {
+      const expected = computeGs1Mod10CheckDigit(payload.slice(0, 13));
+      if (Number(payload[13]) !== expected) {
+        return `ITF-14 check digit mismatch (expected ${expected}, got ${payload[13]})`;
+      }
+    }
+    return null;
+  }
+
+  if (formatKey === 'nw7' || formatKey === 'codabar') {
+    if (!payload || !/^(?:[ABCDTN*E][0-9\-$:/.+]+[ABCDTN*E]|[0-9\-$:/.+]+)$/i.test(payload)) {
+      return 'NW-7/Codabar requires digits or [-$:/.+] optionally framed by A-D/T/N/*/E start/stop symbols';
+    }
+    return null;
+  }
+
+  return null;
+}
+
 function inspectPdfHealth(pdf: Partial<IPdfUnitData>): IVisualHealthIssue[] {
   const issues: IVisualHealthIssue[] = [];
   const defaultPageSize = pdf?.document?.pageSize ?? { width: 595.28, height: 841.89 };
@@ -469,6 +592,8 @@ function inspectPdfHealth(pdf: Partial<IPdfUnitData>): IVisualHealthIssue[] {
   const pageIds = Array.from(
     new Set([...(pdf?.document?.pageOrder ?? []), ...Object.keys(elementsByPage)])
   );
+  const seenFormFieldsByKey = new Map<string, { el: IPdfPageElement; pageId: string }>();
+  const emittedIncompatiblePairs = new Set<string>();
 
   for (const pageId of pageIds) {
     const pageSize = pdf?.document?.pages?.[pageId]?.pageSize ?? defaultPageSize;
@@ -577,9 +702,82 @@ function inspectPdfHealth(pdf: Partial<IPdfUnitData>): IVisualHealthIssue[] {
           }
         }
       }
+
+      // 6. PDF Table blank header check (`showHead !== false` and any column header label is blank)
+      if (el.type === 'table') {
+        const tableEl = el as IPdfTableElement & { showHead?: boolean };
+        const metaShowHead = (tableEl.metadata as Record<string, unknown> | undefined)?.showHead;
+        const showHeadEnabled = tableEl.showHead !== false && metaShowHead !== false;
+        if (showHeadEnabled) {
+          const cols = tableEl.columns ?? [];
+          const hasBlankHeader =
+            cols.length > 0 && cols.some((col) => String(col?.header ?? '').trim().length === 0);
+          if (hasBlankHeader) {
+            issues.push({
+              code: 'EMPTY_TABLE_HEADER',
+              severity: 'warning',
+              unitType: 'pdf',
+              message: `Table "${tableEl.id}" on page "${pageId}" contains one or more blank header column labels while showHead is enabled.`,
+              location: { pageId, elementId: tableEl.id, tableId: tableEl.id },
+            });
+          }
+        }
+      }
+
+      // 7. Strict numeric/charset barcode symbology payload check
+      if (el.type === 'barcode') {
+        const barcodeEl = el as IPdfBarcodeElement;
+        const barcodeError = validateStrictBarcodePayload(
+          barcodeEl.barcodeFormat,
+          barcodeEl.content
+        );
+        if (barcodeError) {
+          issues.push({
+            code: 'INVALID_BARCODE_PAYLOAD',
+            severity: 'error',
+            unitType: 'pdf',
+            message: `Invalid barcode payload "${barcodeEl.content ?? ''}" for symbology "${barcodeEl.barcodeFormat ?? 'CODE128'}" on element "${barcodeEl.id}": ${barcodeError}.`,
+            location: { pageId, elementId: barcodeEl.id },
+          });
+        }
+      }
+
+      // 8. Duplicate form field key with incompatible interactive element types (e.g. TEXT vs CHECKBOX)
+      if (PDF_INTERACTIVE_FORM_ELEMENT_TYPES.has(el.type)) {
+        const formKeys = Array.from(
+          new Set(
+            [el.fieldKey?.trim(), el.formFieldName?.trim()].filter(
+              (k): k is string => Boolean(k && k.length > 0)
+            )
+          )
+        );
+        for (const key of formKeys) {
+          const prev = seenFormFieldsByKey.get(key);
+          if (!prev) {
+            seenFormFieldsByKey.set(key, { el, pageId });
+          } else if (prev.el.id !== el.id && prev.el.type !== el.type) {
+            const pairSig = `${key}:${prev.el.id}:${el.id}`;
+            if (!emittedIncompatiblePairs.has(pairSig)) {
+              emittedIncompatiblePairs.add(pairSig);
+              issues.push({
+                code: 'DUPLICATE_FORM_FIELD_KEY',
+                severity: 'error',
+                unitType: 'pdf',
+                message: `Interactive form field key "${key}" is shared by incompatible element types "${prev.el.type}" ("${prev.el.id}") and "${el.type}" ("${el.id}").`,
+                location: {
+                  pageId,
+                  elementId: el.id,
+                  otherElementId: prev.el.id,
+                  fieldKey: key,
+                },
+              });
+            }
+          }
+        }
+      }
     }
 
-    // 6. Rotation-aware unintentional overlapping text/table/list boxes
+    // 9. Rotation-aware unintentional overlapping text/table/list boxes
     const boxCandidates = pageEls.filter(isBoxOverlapCandidate);
     for (let i = 0; i < boxCandidates.length; i++) {
       const a = boxCandidates[i];

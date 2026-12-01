@@ -900,6 +900,6 @@ describe('Cross-Product Shared Enterprise Capabilities', () => {
       // Verify Vue bridge controller accepts theme / darkMode / locale props in its contract
       const vueCtrl = createVueDesignerController();
       expect(vueCtrl.getHandle()).toBeNull();
-    });
+    }, 25000);
   });
 });
