@@ -1,9 +1,12 @@
-import { ICommandService, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
+import { generateRandomId, ICommandService, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
 import { ISidebarService, useDependency, useObservable } from '@univerjs/ui';
 import {
   AddPdfElementCommand,
   computeAutoFitFontSize,
+  computeDynamicFontSize,
   computeExpandedTextHeightPt,
+  computePasteCascadeOffset,
+  computeSmartSnapWithEqualGap,
   DeleteSelectedPdfElementsCommand,
   DuplicateSelectedPdfElementsCommand,
   formatPdfDateTimeValue,
@@ -27,10 +30,12 @@ import {
   type IPdfSignatureElement,
   type IPdfStampElement,
   type IPdfSvgElement,
+  type IPdfTableCellStyle,
   type IPdfTableElement,
   type IPdfTextElement,
   isAspectRatioLockedBarcodeType,
   isCircleMarkChecked,
+  type ISnapGuideLine,
   mayBeJson,
   mmToPt,
   normalizeImageCrop,
@@ -43,6 +48,7 @@ import {
   renderQrCodeDataUrl,
   resolveMultiVariableText,
   resolvePolygonNormalizedPoints,
+  smoothSignatureStrokeQuadratic,
   toggleCircleMarkState,
   toHtmlDateTimeInputValue,
   UpdatePdfElementsCommand,
@@ -67,11 +73,6 @@ import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
 import { renderSourcePdfPageToCanvas } from './pdf-bg-renderer';
 
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
-
-interface ISnapGuide {
-  axis: 'x' | 'y';
-  posPt: number;
-}
 
 interface IMarqueeBox {
   left: number;
@@ -116,6 +117,8 @@ const BarcodePreview: React.FC<{ element: IPdfBarcodeElement }> = ({ element }) 
       element.barcodeFormat,
       element.displayValue,
       element.foregroundColor,
+      element.barColor,
+      element.textColor,
       element.backgroundColor,
       element.transform.height,
     ]
@@ -218,10 +221,35 @@ export const PdfCanvasView: React.FC = () => {
   );
 
   const [draftTransforms, setDraftTransforms] = useState<Record<string, IPdfElementTransform>>({});
-  const [snapGuides, setSnapGuides] = useState<ISnapGuide[]>([]);
+  const [snapGuides, setSnapGuides] = useState<ISnapGuideLine[]>([]);
   const [marqueeBox, setMarqueeBox] = useState<IMarqueeBox | null>(null);
   const [liveInkPoints, setLiveInkPoints] = useState<IPdfInkPoint[] | null>(null);
   const [isPanning, setIsPanning] = useState(false);
+  const [signaturePadElementId, setSignaturePadElementId] = useState<string | null>(null);
+
+  const triggerDirectImageUpload = useCallback(
+    (elementId: string) => {
+      if (typeof document === 'undefined') return;
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*';
+      input.onchange = () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUri = typeof reader.result === 'string' ? reader.result : '';
+          if (!dataUri) return;
+          commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+            updates: [{ id: elementId, patch: { src: dataUri } as any }],
+          });
+        };
+        reader.readAsDataURL(file);
+      };
+      input.click();
+    },
+    [commandService]
+  );
 
   const bgCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pageSurfaceRef = useRef<HTMLDivElement | null>(null);
@@ -323,19 +351,27 @@ export const PdfCanvasView: React.FC = () => {
         const clip = selectionService.getClipboard();
         if (clip.length > 0) {
           e.preventDefault();
+          const pasteStep = selectionService.nextPasteStep();
+          const cascade = computePasteCascadeOffset(pasteStep, 14);
+          const pastedIds: string[] = [];
           for (const item of clip) {
+            const newId = `el-${generateRandomId(6)}`;
+            pastedIds.push(newId);
             commandService.syncExecuteCommand(AddPdfElementCommand.id, {
               elementType: item.type,
               element: {
                 ...item,
-                id: undefined,
+                id: newId,
                 transform: {
                   ...item.transform,
-                  left: item.transform.left + 14,
-                  top: item.transform.top + 14,
+                  left: item.transform.left + cascade.dx,
+                  top: item.transform.top + cascade.dy,
                 },
               },
             });
+          }
+          if (pastedIds.length > 0) {
+            selectionService.selectElements(pastedIds);
           }
         }
         return;
@@ -378,72 +414,30 @@ export const PdfCanvasView: React.FC = () => {
       candidateTop: number,
       width: number,
       height: number
-    ): { left: number; top: number; guides: ISnapGuide[] } => {
+    ): { left: number; top: number; guides: ISnapGuideLine[] } => {
       if (!snapEnabled) return { left: candidateLeft, top: candidateTop, guides: [] };
-      const threshold = 4;
-      const guides: ISnapGuide[] = [];
-
-      const marginPt = mmToPt(10);
-      const xTargets = [0, pageSize.width / 2, pageSize.width, marginPt, pageSize.width - marginPt];
-      const yTargets = [0, pageSize.height / 2, pageSize.height, marginPt, pageSize.height - marginPt];
-
-      for (const other of elements) {
-        if (movingIds.has(other.id) || isHiddenByLayer(other)) continue;
-        xTargets.push(
-          other.transform.left,
-          other.transform.left + other.transform.width / 2,
-          other.transform.left + other.transform.width
-        );
-        yTargets.push(
-          other.transform.top,
-          other.transform.top + other.transform.height / 2,
-          other.transform.top + other.transform.height
-        );
-      }
-
-      let snappedLeft = candidateLeft;
-      const xAnchors = [
-        { offset: 0, val: candidateLeft },
-        { offset: width / 2, val: candidateLeft + width / 2 },
-        { offset: width, val: candidateLeft + width },
-      ];
-      let bestDx = threshold + 1;
-      let matchedX: number | null = null;
-      for (const anchor of xAnchors) {
-        for (const t of xTargets) {
-          const dist = Math.abs(anchor.val - t);
-          if (dist < bestDx && dist <= threshold) {
-            bestDx = dist;
-            snappedLeft = t - anchor.offset;
-            matchedX = t;
-          }
-        }
-      }
-      if (matchedX !== null) guides.push({ axis: 'x', posPt: matchedX });
-
-      let snappedTop = candidateTop;
-      const yAnchors = [
-        { offset: 0, val: candidateTop },
-        { offset: height / 2, val: candidateTop + height / 2 },
-        { offset: height, val: candidateTop + height },
-      ];
-      let bestDy = threshold + 1;
-      let matchedY: number | null = null;
-      for (const anchor of yAnchors) {
-        for (const t of yTargets) {
-          const dist = Math.abs(anchor.val - t);
-          if (dist < bestDy && dist <= threshold) {
-            bestDy = dist;
-            snappedTop = t - anchor.offset;
-            matchedY = t;
-          }
-        }
-      }
-      if (matchedY !== null) guides.push({ axis: 'y', posPt: matchedY });
-
-      return { left: snappedLeft, top: snappedTop, guides };
+      const stationaryBoxes = elements
+        .filter((other) => !movingIds.has(other.id) && !isHiddenByLayer(other))
+        .map((other) => ({
+          id: other.id,
+          left: other.transform.left,
+          top: other.transform.top,
+          width: other.transform.width,
+          height: other.transform.height,
+        }));
+      return computeSmartSnapWithEqualGap({
+        stationaryBoxes,
+        candidateLeft,
+        candidateTop,
+        width,
+        height,
+        pageWidth: pageSize.width,
+        pageHeight: pageSize.height,
+        snapEnabled,
+        thresholdPt: 4,
+      });
     },
-    [elements, pageSize.height, pageSize.width, snapEnabled]
+    [elements, isHiddenByLayer, pageSize.height, pageSize.width, snapEnabled]
   );
 
   // Hand-Pan, Freehand Ink Drawing, or Blank-Area Rubber-band Marquee Selection!
@@ -593,7 +587,7 @@ export const PdfCanvasView: React.FC = () => {
     if (interactionMode === 'pan' || interactionMode === 'ink') return;
     if (interactionMode === 'form') {
       e.stopPropagation();
-      if (clickedEl.type === PdfElementType.CHECKBOX) {
+      if (clickedEl.type === PdfElementType.CHECKBOX && !clickedEl.locked) {
         commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
           updates: [{ id: clickedEl.id, patch: { checked: !clickedEl.checked } as any }],
         });
@@ -602,6 +596,8 @@ export const PdfCanvasView: React.FC = () => {
         commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
           updates: [{ id: clickedEl.id, patch: toggled as any }],
         });
+      } else if (clickedEl.type === PdfElementType.SIGNATURE && !clickedEl.locked) {
+        setSignaturePadElementId(clickedEl.id);
       } else if (clickedEl.type === PdfElementType.TEXT && !clickedEl.locked) {
         selectionService.selectElements([clickedEl.id], clickedEl.id);
       }
@@ -1127,6 +1123,12 @@ export const PdfCanvasView: React.FC = () => {
                         if (!editorEnabled) return;
                         if ((el.type === PdfElementType.TEXT || el.type === PdfElementType.LIST) && !elLocked) {
                           selectionService.selectElements([el.id], el.id);
+                        } else if (el.type === PdfElementType.SIGNATURE && !elLocked) {
+                          selectionService.selectElements([el.id]);
+                          setSignaturePadElementId(el.id);
+                        } else if (el.type === PdfElementType.IMAGE && !elLocked) {
+                          selectionService.selectElements([el.id]);
+                          triggerDirectImageUpload(el.id);
                         } else {
                           selectionService.selectElements([el.id]);
                           openPdfInspectorSidebar(sidebarService);
@@ -1141,32 +1143,38 @@ export const PdfCanvasView: React.FC = () => {
                       )}
 
                       {/* Hyperlink Action Indicator Pill */}
-                      {isSelected && editorEnabled && (el.linkUrl || typeof el.linkPageIndex === 'number') && (
-                        <div
-                          style={{
-                            position: 'absolute',
-                            bottom: -18,
-                            left: 0,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 3,
-                            fontSize: 10,
-                            padding: '1px 5px',
-                            borderRadius: 3,
-                            background: '#F3F5FF',
-                            color: '#2C53F1',
-                            border: '1px solid #D2DAFA',
-                            whiteSpace: 'nowrap',
-                            pointerEvents: 'none',
-                            zIndex: 25,
-                          }}
-                        >
-                          <UiLinkIcon style={{ width: 11, height: 11 }} />
-                          <span>
-                            {el.linkUrl ? el.linkUrl : `跳转第 ${(el.linkPageIndex ?? 0) + 1} 页`}
-                          </span>
-                        </div>
-                      )}
+                      {isSelected &&
+                        editorEnabled &&
+                        (el.linkUrl || el.linkDest || typeof el.linkPageIndex === 'number') && (
+                          <div
+                            style={{
+                              position: 'absolute',
+                              bottom: -18,
+                              left: 0,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 3,
+                              fontSize: 10,
+                              padding: '1px 5px',
+                              borderRadius: 3,
+                              background: '#F3F5FF',
+                              color: '#2C53F1',
+                              border: '1px solid #D2DAFA',
+                              whiteSpace: 'nowrap',
+                              pointerEvents: 'none',
+                              zIndex: 25,
+                            }}
+                          >
+                            <UiLinkIcon style={{ width: 11, height: 11 }} />
+                            <span>
+                              {el.linkUrl
+                                ? el.linkUrl
+                                : el.linkDest
+                                  ? `#${el.linkDest.replace(/^#/, '')}`
+                                  : `跳转第 ${(el.linkPageIndex ?? 0) + 1} 页`}
+                            </span>
+                          </div>
+                        )}
 
                       {/* Quick Inspector Trigger when single selected */}
                       {editorEnabled && isSelected && selState.selectedElementIds.length === 1 && !isEditing && (
@@ -1437,22 +1445,122 @@ export const PdfCanvasView: React.FC = () => {
                   />
                 )}
 
-                {/* Smart Magnetic Alignment Guides */}
-                {snapGuides.map((g, idx) =>
-                  g.axis === 'x' ? (
+                {/* Smart Magnetic Alignment & Equal-Gap Distribution Guides */}
+                {snapGuides.map((g, idx) => {
+                  if (g.kind === 'gap' && g.gapStartPt !== undefined && g.gapEndPt !== undefined) {
+                    const startPx = Math.min(g.gapStartPt, g.gapEndPt) * zoom;
+                    const endPx = Math.max(g.gapStartPt, g.gapEndPt) * zoom;
+                    const spanPx = Math.max(2, endPx - startPx);
+                    const crossPx = (g.crossPosPt ?? (g.axis === 'x' ? pageSize.height / 2 : pageSize.width / 2)) * zoom;
+                    return g.axis === 'x' ? (
+                      <div
+                        key={`gapx-${idx}`}
+                        style={{
+                          position: 'absolute',
+                          left: startPx,
+                          top: crossPx - 4,
+                          width: spanPx,
+                          height: 8,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          pointerEvents: 'none',
+                          zIndex: 48,
+                        }}
+                      >
+                        <div
+                          style={{
+                            position: 'absolute',
+                            left: 0,
+                            right: 0,
+                            top: 3.5,
+                            borderTop: '1px dashed #2C53F1',
+                          }}
+                        />
+                        <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: 1, background: '#2C53F1' }} />
+                        <div style={{ position: 'absolute', right: 0, top: 0, bottom: 0, width: 1, background: '#2C53F1' }} />
+                      </div>
+                    ) : (
+                      <div
+                        key={`gapy-${idx}`}
+                        style={{
+                          position: 'absolute',
+                          left: crossPx - 4,
+                          top: startPx,
+                          width: 8,
+                          height: spanPx,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          pointerEvents: 'none',
+                          zIndex: 48,
+                        }}
+                      >
+                        <div
+                          style={{
+                            position: 'absolute',
+                            top: 0,
+                            bottom: 0,
+                            left: 3.5,
+                            borderLeft: '1px dashed #2C53F1',
+                          }}
+                        />
+                        <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 1, background: '#2C53F1' }} />
+                        <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, background: '#2C53F1' }} />
+                      </div>
+                    );
+                  }
+                  return g.axis === 'x' ? (
                     <div key={`gx-${idx}`} className="univer-pdf-snap-guide-v" style={{ left: g.posPt * zoom }} />
                   ) : (
                     <div key={`gy-${idx}`} className="univer-pdf-snap-guide-h" style={{ top: g.posPt * zoom }} />
-                  )
-                )}
+                  );
+                })}
               </div>
             </div>
           </div>
         </div>
       </div>
+
+      {/* Handwritten Signature Pad Modal */}
+      {signaturePadElementId && (() => {
+        const sigTarget = elements.find(
+          (item): item is IPdfSignatureElement =>
+            item.id === signaturePadElementId && item.type === PdfElementType.SIGNATURE
+        );
+        if (!sigTarget) return null;
+        return (
+          <SignaturePadModal
+            element={sigTarget}
+            onClose={() => setSignaturePadElementId(null)}
+            onConfirm={(pngDataUri, signerName) => {
+              commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
+                updates: [
+                  {
+                    id: sigTarget.id,
+                    patch: {
+                      signatureDataUri: pngDataUri,
+                      signedAt: new Date().toISOString(),
+                      ...(signerName ? { signerName } : {}),
+                    } as Partial<IPdfSignatureElement>,
+                  },
+                ],
+              });
+              setSignaturePadElementId(null);
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };
+
+function formatCssTextDecoration(underline?: boolean, strikethrough?: boolean): string {
+  const parts: string[] = [];
+  if (underline) parts.push('underline');
+  if (strikethrough) parts.push('line-through');
+  return parts.length > 0 ? parts.join(' ') : 'none';
+}
 
 const TextElementView: React.FC<{
   element: IPdfTextElement;
@@ -1461,10 +1569,32 @@ const TextElementView: React.FC<{
   isEditing: boolean;
   onCommit: (next: string) => void;
 }> = ({ element, sampleData, zoom, isEditing, onCommit }) => {
+  const selectionService = useDependency(IPdfSelectionService);
   const [draft, setDraft] = useState(element.content);
+  const draftRef = useRef(draft);
+  const onCommitRef = useRef(onCommit);
+  const committedRef = useRef(false);
+
+  draftRef.current = draft;
+  onCommitRef.current = onCommit;
+
   useEffect(() => {
     setDraft(element.content);
+    if (isEditing) {
+      committedRef.current = false;
+    }
   }, [element.content, isEditing]);
+
+  useEffect(() => {
+    if (!isEditing) return;
+    const disposable = selectionService.registerActiveEditorCommitter(() => {
+      if (!committedRef.current) {
+        committedRef.current = true;
+        onCommitRef.current(draftRef.current);
+      }
+    });
+    return () => disposable.dispose();
+  }, [isEditing, selectionService]);
 
   const resolvedDisplayContent = useMemo(() => {
     if (!sampleData) return element.content;
@@ -1479,21 +1609,37 @@ const TextElementView: React.FC<{
   }, [element.bindingField, element.content, element.fieldKey, element.formFieldName, sampleData]);
 
   const st = element.style;
+  const hasDynFont = Boolean(
+    element.dynamicFontSize &&
+      Number.isFinite(element.dynamicFontSize.min) &&
+      Number.isFinite(element.dynamicFontSize.max)
+  );
   const shouldShrink =
-    element.overflow === 'shrink' || (element.autoFitFontSize && element.overflow !== 'expand');
-  const effectivePt = shouldShrink
-    ? computeAutoFitFontSize(
+    !hasDynFont &&
+    (element.overflow === 'shrink' || (element.autoFitFontSize && element.overflow !== 'expand'));
+  const effectivePt = hasDynFont
+    ? computeDynamicFontSize(
         resolvedDisplayContent,
         element.transform.width,
         element.transform.height,
-        st?.fontSize ?? 12,
-        element.minFontSize ?? 6,
-        st?.padding ?? 4,
-        st?.lineHeight ?? 1.4
+        element.dynamicFontSize!,
+        st
       )
-    : (st?.fontSize ?? 12);
+    : shouldShrink
+      ? computeAutoFitFontSize(
+          resolvedDisplayContent,
+          element.transform.width,
+          element.transform.height,
+          st?.fontSize ?? 12,
+          element.minFontSize ?? 6,
+          st?.padding ?? 4,
+          st?.lineHeight ?? 1.4
+        )
+      : (st?.fontSize ?? 12);
   const fontSizePx = effectivePt * zoom;
   const paddingPx = (st?.padding ?? 4) * zoom;
+  const letterSpacingPx = st?.characterSpacing ? `${st.characterSpacing * zoom}px` : undefined;
+  const textDeco = formatCssTextDecoration(st?.underline, st?.strikethrough);
   const justifyContent =
     st?.verticalAlign === 'middle' ? 'center' : st?.verticalAlign === 'bottom' ? 'flex-end' : 'flex-start';
 
@@ -1503,15 +1649,24 @@ const TextElementView: React.FC<{
         autoFocus
         className="univer-pdf-inline-textarea"
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => onCommit(draft)}
+        onChange={(e) => {
+          draftRef.current = e.target.value;
+          setDraft(e.target.value);
+        }}
+        onBlur={() => {
+          if (!committedRef.current) {
+            committedRef.current = true;
+            onCommit(draftRef.current);
+          }
+        }}
         onPointerDown={(e) => e.stopPropagation()}
         style={{
           fontSize: fontSizePx,
           fontFamily: st?.fontFamily || 'inherit',
           fontWeight: st?.fontWeight || 'normal',
           fontStyle: st?.italic ? 'italic' : 'normal',
-          textDecoration: st?.underline ? 'underline' : 'none',
+          textDecoration: textDeco,
+          letterSpacing: letterSpacingPx,
           color: st?.color || '#1B1C1F',
           backgroundColor: st?.backgroundColor || '#FFFFFF',
           textAlign: st?.textAlign || 'left',
@@ -1530,7 +1685,8 @@ const TextElementView: React.FC<{
         fontFamily: st?.fontFamily || 'inherit',
         fontWeight: st?.fontWeight || 'normal',
         fontStyle: st?.italic ? 'italic' : 'normal',
-        textDecoration: st?.underline ? 'underline' : 'none',
+        textDecoration: textDeco,
+        letterSpacing: letterSpacingPx,
         color: st?.color || '#1B1C1F',
         backgroundColor: st?.backgroundColor || 'transparent',
         border: st?.borderWidth ? `${st.borderWidth * zoom}px solid ${st.borderColor || '#E3E5EA'}` : undefined,
@@ -1544,8 +1700,8 @@ const TextElementView: React.FC<{
       <div
         style={{
           width: '100%',
-          whiteSpace: 'pre-wrap',
-          wordBreak: 'break-word',
+          whiteSpace: element.dynamicFontSize?.fit === 'horizontal' ? 'pre' : 'pre-wrap',
+          wordBreak: element.dynamicFontSize?.fit === 'horizontal' ? 'normal' : 'break-word',
           ...(element.columns && element.columns > 1
             ? {
                 columnCount: Math.min(3, Math.max(1, Math.floor(element.columns))),
@@ -1561,8 +1717,12 @@ const TextElementView: React.FC<{
                 style={{
                   fontWeight: span.bold ? 'bold' : st?.fontWeight || 'normal',
                   fontStyle: span.italic ? 'italic' : st?.italic ? 'italic' : 'normal',
-                  textDecoration: span.underline ? 'underline' : st?.underline ? 'underline' : 'none',
+                  textDecoration: formatCssTextDecoration(
+                    span.underline ?? st?.underline,
+                    span.strikethrough ?? st?.strikethrough
+                  ),
                   color: span.color || st?.color || '#1B1C1F',
+                  backgroundColor: span.backgroundColor,
                   fontSize: span.fontSize ? span.fontSize * zoom : fontSizePx,
                 }}
               >
@@ -1581,14 +1741,39 @@ const ListElementView: React.FC<{
   isEditing: boolean;
   onCommit: (next: string[]) => void;
 }> = ({ element, zoom, isEditing, onCommit }) => {
+  const selectionService = useDependency(IPdfSelectionService);
   const [draft, setDraft] = useState(element.items.join('\n'));
+  const draftRef = useRef(draft);
+  const onCommitRef = useRef(onCommit);
+  const committedRef = useRef(false);
+
+  draftRef.current = draft;
+  onCommitRef.current = onCommit;
+
   useEffect(() => {
     setDraft(element.items.join('\n'));
+    if (isEditing) {
+      committedRef.current = false;
+    }
   }, [element.items, isEditing]);
+
+  useEffect(() => {
+    if (!isEditing) return;
+    const disposable = selectionService.registerActiveEditorCommitter(() => {
+      if (!committedRef.current) {
+        committedRef.current = true;
+        onCommitRef.current(
+          draftRef.current.split('\n').filter((s) => s.trim().length > 0)
+        );
+      }
+    });
+    return () => disposable.dispose();
+  }, [isEditing, selectionService]);
 
   const st = element.style;
   const fontSizePx = (st?.fontSize ?? 10.5) * zoom;
   const paddingPx = (st?.padding ?? 6) * zoom;
+  const baseStartNum = Math.max(1, Math.floor(element.startNumber ?? 1));
 
   if (isEditing) {
     return (
@@ -1596,8 +1781,16 @@ const ListElementView: React.FC<{
         autoFocus
         className="univer-pdf-inline-textarea"
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => onCommit(draft.split('\n').filter((s) => s.trim().length > 0))}
+        onChange={(e) => {
+          draftRef.current = e.target.value;
+          setDraft(e.target.value);
+        }}
+        onBlur={() => {
+          if (!committedRef.current) {
+            committedRef.current = true;
+            onCommit(draftRef.current.split('\n').filter((s) => s.trim().length > 0));
+          }
+        }}
         onPointerDown={(e) => e.stopPropagation()}
         style={{ fontSize: fontSizePx, padding: paddingPx }}
       />
@@ -1615,30 +1808,43 @@ const ListElementView: React.FC<{
         padding: paddingPx,
       }}
     >
-      {element.items.map((item, idx) => (
-        <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: 5 * zoom }}>
-          <span style={{ fontWeight: 600, color: '#2C53F1', display: 'inline-flex', alignItems: 'center' }}>
-            {element.listType === 'ordered' ? (
-              `${idx + 1}.`
-            ) : element.listType === 'check' ? (
-              <svg
-                viewBox="0 0 14 14"
-                width={11 * zoom}
-                height={11 * zoom}
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-              >
-                <rect x="1.5" y="1.5" width="11" height="11" rx="2" />
-                <path d="M4 7.2L6.2 9.4L10.2 4.8" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            ) : (
-              '•'
-            )}
-          </span>
-          <span>{item}</span>
-        </div>
-      ))}
+      {element.items.map((item, idx) => {
+        const lvl = Math.max(0, Math.min(8, Math.floor(element.itemLevels?.[idx] ?? 0)));
+        return (
+          <div
+            key={idx}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 5 * zoom,
+              paddingLeft: lvl * 14 * zoom,
+            }}
+          >
+            <span style={{ fontWeight: 600, color: '#2C53F1', display: 'inline-flex', alignItems: 'center' }}>
+              {element.listType === 'ordered' ? (
+                `${baseStartNum + idx}.`
+              ) : element.listType === 'check' ? (
+                <svg
+                  viewBox="0 0 14 14"
+                  width={11 * zoom}
+                  height={11 * zoom}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                >
+                  <rect x="1.5" y="1.5" width="11" height="11" rx="2" />
+                  <path d="M4 7.2L6.2 9.4L10.2 4.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              ) : lvl % 2 === 1 ? (
+                '◦'
+              ) : (
+                '•'
+              )}
+            </span>
+            <span>{item}</span>
+          </div>
+        );
+      })}
     </div>
   );
 };
@@ -2104,24 +2310,82 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
   pageHeight,
   zoom,
 }) => {
-  const headerH = (element.headerHeight ?? 26) * zoom;
+  const showHead = element.showHead !== false;
+  const headerH = showHead ? (element.headerHeight ?? 26) * zoom : 0;
   const rowH = (element.rowHeight ?? 24) * zoom;
   const rawRows = element.rows ?? [];
   const stripeBg = element.zebraStripeColor ?? element.stripedColor;
+  const baseBorderStyle = element.borderStyle ?? 'solid';
+  const baseBorderColor = element.borderColor || '#E3E5EA';
+  const baseBorderW = Math.max(0, (element.borderWidth ?? 0.85) * zoom);
+  const bw = element.borderWidths;
 
   const chunks = useMemo(
     () => paginatePdfTableRows(element, rawRows, pageHeight),
     [element, rawRows, pageHeight]
   );
   const firstChunk = chunks[0];
+  const bodyRows = firstChunk?.formattedRows ?? [];
+  const colCount = element.columns.length;
   const grandTotalPreviewRow =
     element.showGrandTotal && chunks.length > 0 ? chunks[chunks.length - 1].grandTotalRow : undefined;
+
+  const { anchorMerges, coveredCells } = useMemo(() => {
+    const anchors = new Map<string, { rowSpan: number; colSpan: number }>();
+    const covered = new Set<string>();
+    if (!element.merges?.length || bodyRows.length === 0 || colCount === 0) {
+      return { anchorMerges: anchors, coveredCells: covered };
+    }
+    for (const m of element.merges) {
+      const r = Math.max(0, Math.floor(m.row));
+      const c = Math.max(0, Math.floor(m.col));
+      const rs = Math.max(1, Math.floor(m.rowSpan || 1));
+      const cs = Math.max(1, Math.floor(m.colSpan || 1));
+      if ((rs <= 1 && cs <= 1) || r >= bodyRows.length || c >= colCount) continue;
+      const effRs = Math.min(bodyRows.length - r, rs);
+      const effCs = Math.min(colCount - c, cs);
+      let overlap = false;
+      for (let rr = r; rr < r + effRs && !overlap; rr++) {
+        for (let cc = c; cc < c + effCs; cc++) {
+          const k = `${rr}:${cc}`;
+          if (covered.has(k) || anchors.has(k)) {
+            overlap = true;
+            break;
+          }
+        }
+      }
+      if (overlap) continue;
+      anchors.set(`${r}:${c}`, { rowSpan: effRs, colSpan: effCs });
+      for (let rr = r; rr < r + effRs; rr++) {
+        for (let cc = c; cc < c + effCs; cc++) {
+          if (rr === r && cc === c) continue;
+          covered.add(`${rr}:${cc}`);
+        }
+      }
+    }
+    return { anchorMerges: anchors, coveredCells: covered };
+  }, [bodyRows.length, colCount, element.merges]);
+
+  const metaVertAligns = (element.metadata?.cellVerticalAligns ?? {}) as Record<
+    string,
+    'top' | 'middle' | 'bottom'
+  >;
+
+  const outerBorderCss = (side: 'top' | 'right' | 'bottom' | 'left') => {
+    const sideW = bw?.[side] !== undefined ? Math.max(0, bw[side] * zoom) : baseBorderW;
+    return sideW > 0 ? `${Math.max(0.8, sideW)}px ${baseBorderStyle} ${element.borderColor || '#D5D8DF'}` : 'none';
+  };
+
+  const gridTemplateCols = element.columns.map((c) => `${c.widthRatio || 1}fr`).join(' ');
 
   return (
     <div
       className="univer-pdf-table-box"
       style={{
-        border: `${Math.max(1, (element.borderWidth ?? 1) * zoom)}px solid ${element.borderColor || '#D5D8DF'}`,
+        borderTop: outerBorderCss('top'),
+        borderRight: outerBorderCss('right'),
+        borderBottom: outerBorderCss('bottom'),
+        borderLeft: outerBorderCss('left'),
         position: 'relative',
       }}
     >
@@ -2143,63 +2407,116 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
           自动跨页 · 共 {chunks.length} 页
         </div>
       )}
-      <div
-        className="univer-pdf-table-header"
-        style={{
-          height: headerH,
-          backgroundColor: element.headerStyle?.backgroundColor || '#F9FAFB',
-          color: element.headerStyle?.color || '#1B1C1F',
-          fontSize: (element.headerStyle?.fontSize ?? 10) * zoom,
-          fontWeight: element.headerStyle?.fontWeight || 'bold',
-          borderBottom: `1px solid ${element.borderColor || '#E3E5EA'}`,
-        }}
-      >
-        {element.columns.map((col, idx) => (
-          <div
-            key={col.id || idx}
-            className="univer-pdf-table-cell"
-            style={{
-              flex: `${col.widthRatio || 1} 1 0%`,
-              justifyContent:
-                col.align === 'center' ? 'center' : col.align === 'right' ? 'flex-end' : 'flex-start',
-              borderRight:
-                idx < element.columns.length - 1 ? `1px solid ${element.borderColor || '#E3E5EA'}` : undefined,
-            }}
-          >
-            <span>{col.header}</span>
-          </div>
-        ))}
-      </div>
 
-      {(firstChunk?.formattedRows ?? []).map((r, rIdx) => (
+      {showHead && (
         <div
-          key={rIdx}
-          className="univer-pdf-table-row"
+          className="univer-pdf-table-header"
           style={{
-            height: rowH,
-            backgroundColor: rIdx % 2 === 1 && stripeBg ? stripeBg : '#FFFFFF',
-            color: element.bodyStyle?.color || '#31363F',
-            fontSize: (element.bodyStyle?.fontSize ?? 9.5) * zoom,
-            borderBottom: `1px solid ${element.borderColor || '#E3E5EA'}`,
+            height: headerH,
+            backgroundColor: element.headerStyle?.backgroundColor || '#F9FAFB',
+            color: element.headerStyle?.color || '#1B1C1F',
+            fontSize: (element.headerStyle?.fontSize ?? 10) * zoom,
+            fontWeight: element.headerStyle?.fontWeight || 'bold',
+            borderBottom: `${Math.max(0.8, bw?.bottom !== undefined ? bw.bottom * zoom : baseBorderW)}px ${baseBorderStyle} ${baseBorderColor}`,
           }}
         >
-          {element.columns.map((col, cIdx) => (
+          {element.columns.map((col, idx) => (
             <div
-              key={col.id || cIdx}
+              key={col.id || idx}
               className="univer-pdf-table-cell"
               style={{
                 flex: `${col.widthRatio || 1} 1 0%`,
                 justifyContent:
                   col.align === 'center' ? 'center' : col.align === 'right' ? 'flex-end' : 'flex-start',
                 borderRight:
-                  cIdx < element.columns.length - 1 ? `1px solid ${element.borderColor || '#E3E5EA'}` : undefined,
+                  idx < colCount - 1 && (bw?.right === undefined || bw.right > 0)
+                    ? `${Math.max(0.8, (bw?.right ?? (element.borderWidth ?? 0.85)) * zoom)}px ${baseBorderStyle} ${baseBorderColor}`
+                    : undefined,
               }}
             >
-              <span>{r[cIdx] || `\${${col.field}}`}</span>
+              <span>{col.header}</span>
             </div>
           ))}
         </div>
-      ))}
+      )}
+
+      {bodyRows.length > 0 && (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: gridTemplateCols,
+            gridAutoRows: `${rowH}px`,
+            width: '100%',
+          }}
+        >
+          {bodyRows.map((r, rIdx) =>
+            element.columns.map((col, cIdx) => {
+              const key = `${rIdx}:${cIdx}`;
+              if (coveredCells.has(key)) return null;
+              const merge = anchorMerges.get(key);
+              const spanRows = merge?.rowSpan ?? 1;
+              const spanCols = merge?.colSpan ?? 1;
+              const endCol = cIdx + spanCols - 1;
+              const endRow = rIdx + spanRows - 1;
+
+              const cellStyle: IPdfTableCellStyle | undefined = element.cellStyles?.[key];
+              const vAlign =
+                cellStyle?.verticalAlign ??
+                metaVertAligns[key] ??
+                col.verticalAlign ??
+                element.bodyStyle?.verticalAlign ??
+                'middle';
+              const hAlign = cellStyle?.textAlign ?? col.align ?? element.bodyStyle?.textAlign ?? 'left';
+              const cellBStyle = cellStyle?.borderStyle ?? baseBorderStyle;
+              const cellBColor = cellStyle?.borderColor ?? baseBorderColor;
+              const cellBW = cellStyle?.borderWidths ?? bw;
+              const rightW = cellBW?.right !== undefined ? cellBW.right * zoom : baseBorderW;
+              const bottomW = cellBW?.bottom !== undefined ? cellBW.bottom * zoom : baseBorderW;
+
+              return (
+                <div
+                  key={key}
+                  className="univer-pdf-table-cell"
+                  style={{
+                    gridColumn: `${cIdx + 1} / span ${spanCols}`,
+                    gridRow: `${rIdx + 1} / span ${spanRows}`,
+                    backgroundColor:
+                      cellStyle?.backgroundColor ??
+                      (rIdx % 2 === 1 && stripeBg ? stripeBg : '#FFFFFF'),
+                    color: cellStyle?.color ?? element.bodyStyle?.color ?? '#31363F',
+                    fontSize: ((cellStyle?.fontSize ?? element.bodyStyle?.fontSize ?? 9.5) * zoom),
+                    fontWeight: cellStyle?.fontWeight ?? element.bodyStyle?.fontWeight ?? 'normal',
+                    fontStyle: (cellStyle?.italic ?? element.bodyStyle?.italic) ? 'italic' : 'normal',
+                    textDecoration: formatCssTextDecoration(
+                      cellStyle?.underline ?? element.bodyStyle?.underline,
+                      cellStyle?.strikethrough ?? element.bodyStyle?.strikethrough
+                    ),
+                    display: 'flex',
+                    alignItems:
+                      vAlign === 'top' ? 'flex-start' : vAlign === 'bottom' ? 'flex-end' : 'center',
+                    justifyContent:
+                      hAlign === 'center' ? 'center' : hAlign === 'right' ? 'flex-end' : 'flex-start',
+                    borderRight:
+                      endCol < colCount - 1 && rightW > 0
+                        ? `${Math.max(0.8, rightW)}px ${cellBStyle} ${cellBColor}`
+                        : undefined,
+                    borderBottom:
+                      (endRow < bodyRows.length - 1 ||
+                        Boolean(firstChunk?.subtotalRow) ||
+                        Boolean(grandTotalPreviewRow && chunks.length === 1)) &&
+                      bottomW > 0
+                        ? `${Math.max(0.8, bottomW)}px ${cellBStyle} ${cellBColor}`
+                        : undefined,
+                    boxSizing: 'border-box',
+                  }}
+                >
+                  <span>{r[cIdx] || `\${${col.field}}`}</span>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
 
       {firstChunk?.subtotalRow && (
         <div
@@ -2210,7 +2527,7 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
             color: '#1B1C1F',
             fontWeight: 700,
             fontSize: (element.bodyStyle?.fontSize ?? 9.5) * zoom,
-            borderBottom: `1px solid ${element.borderColor || '#E3E5EA'}`,
+            borderBottom: `${Math.max(0.8, baseBorderW)}px ${baseBorderStyle} ${baseBorderColor}`,
           }}
         >
           {element.columns.map((col, cIdx) => (
@@ -2226,7 +2543,9 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
                       ? 'center'
                       : 'flex-end',
                 borderRight:
-                  cIdx < element.columns.length - 1 ? `1px solid ${element.borderColor || '#E3E5EA'}` : undefined,
+                  cIdx < colCount - 1
+                    ? `${Math.max(0.8, baseBorderW)}px ${baseBorderStyle} ${baseBorderColor}`
+                    : undefined,
               }}
             >
               <span>{firstChunk.subtotalRow![cIdx] ?? ''}</span>
@@ -2244,7 +2563,7 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
             color: '#1B1C1F',
             fontWeight: 700,
             fontSize: (element.bodyStyle?.fontSize ?? 10) * zoom,
-            borderBottom: `1px solid ${element.borderColor || '#D2DAFA'}`,
+            borderBottom: `${Math.max(0.8, baseBorderW)}px ${baseBorderStyle} ${element.borderColor || '#D2DAFA'}`,
           }}
         >
           {element.columns.map((col, cIdx) => (
@@ -2260,7 +2579,9 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
                       ? 'center'
                       : 'flex-end',
                 borderRight:
-                  cIdx < element.columns.length - 1 ? `1px solid ${element.borderColor || '#D2DAFA'}` : undefined,
+                  cIdx < colCount - 1
+                    ? `${Math.max(0.8, baseBorderW)}px ${baseBorderStyle} ${element.borderColor || '#D2DAFA'}`
+                    : undefined,
               }}
             >
               <span>{grandTotalPreviewRow[cIdx] ?? ''}</span>
@@ -2622,3 +2943,330 @@ const SignatureElementView: React.FC<{ element: IPdfSignatureElement; zoom: numb
     <div style={{ width: '100%', borderBottom: `${Math.max(1, 0.8 * zoom)}px solid #7D8698` }} />
   </div>
 );
+
+const SIGNATURE_PEN_COLORS: ReadonlyArray<{ hex: '#1B1C1F' | '#2C53F1' | '#DC2626'; label: string }> = [
+  { hex: '#1B1C1F', label: '墨黑' },
+  { hex: '#2C53F1', label: '签批蓝' },
+  { hex: '#DC2626', label: '印泥红' },
+];
+
+interface ISignatureStroke {
+  color: string;
+  points: Array<{ x: number; y: number }>;
+}
+
+const SignaturePadModal: React.FC<{
+  element: IPdfSignatureElement;
+  onClose: () => void;
+  onConfirm: (pngDataUri: string, signerName?: string) => void;
+}> = ({ element, onClose, onConfirm }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const strokesRef = useRef<ISignatureStroke[]>([]);
+  const activeStrokeRef = useRef<ISignatureStroke | null>(null);
+  const [penColor, setPenColor] = useState<'#1B1C1F' | '#2C53F1' | '#DC2626'>('#1B1C1F');
+  const [signerName, setSignerName] = useState(element.signerName ?? '');
+  const [hasStrokes, setHasStrokes] = useState(false);
+
+  const logicalW = 460;
+  const logicalH = 180;
+  const dpr = 2;
+
+  const redrawCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, logicalW, logicalH);
+
+    const allStrokes = activeStrokeRef.current
+      ? [...strokesRef.current, activeStrokeRef.current]
+      : strokesRef.current;
+
+    for (const stroke of allStrokes) {
+      const segs = smoothSignatureStrokeQuadratic(stroke.points);
+      if (segs.length === 0) continue;
+      ctx.beginPath();
+      ctx.strokeStyle = stroke.color;
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const seg of segs) {
+        if (seg.type === 'M') {
+          ctx.moveTo(seg.x, seg.y);
+        } else if (seg.type === 'L') {
+          ctx.lineTo(seg.x, seg.y);
+        } else {
+          ctx.quadraticCurveTo(seg.cx, seg.cy, seg.x, seg.y);
+        }
+      }
+      ctx.stroke();
+    }
+  }, []);
+
+  useEffect(() => {
+    redrawCanvas();
+  }, [redrawCanvas]);
+
+  const toCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const scaleX = rect.width > 0 ? logicalW / rect.width : 1;
+    const scaleY = rect.height > 0 ? logicalH / rect.height : 1;
+    return {
+      x: Math.max(0, Math.min(logicalW, (e.clientX - rect.left) * scaleX)),
+      y: Math.max(0, Math.min(logicalH, (e.clientY - rect.top) * scaleY)),
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer events without active capture
+    }
+    const pt = toCanvasPoint(e);
+    activeStrokeRef.current = { color: penColor, points: [pt] };
+    redrawCanvas();
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!activeStrokeRef.current) return;
+    e.stopPropagation();
+    const pt = toCanvasPoint(e);
+    const pts = activeStrokeRef.current.points;
+    const prev = pts[pts.length - 1];
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.2) {
+      pts.push(pt);
+      redrawCanvas();
+    }
+  };
+
+  const finishActiveStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!activeStrokeRef.current) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer events
+    }
+    if (activeStrokeRef.current.points.length > 0) {
+      strokesRef.current.push(activeStrokeRef.current);
+      setHasStrokes(true);
+    }
+    activeStrokeRef.current = null;
+    redrawCanvas();
+  };
+
+  const handleClear = () => {
+    strokesRef.current = [];
+    activeStrokeRef.current = null;
+    setHasStrokes(false);
+    redrawCanvas();
+  };
+
+  const handleConfirm = () => {
+    const canvas = canvasRef.current;
+    if (!canvas || strokesRef.current.length === 0) return;
+    const pngDataUri = canvas.toDataURL('image/png');
+    onConfirm(pngDataUri, signerName.trim() || undefined);
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="手写签名板"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) onClose();
+      }}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        background: 'rgba(27, 28, 31, 0.42)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 1200,
+      }}
+    >
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        style={{
+          width: 504,
+          maxWidth: 'calc(100vw - 32px)',
+          background: '#FFFFFF',
+          border: '1px solid #E3E5EA',
+          borderRadius: 8,
+          boxShadow: '0 12px 32px rgba(27, 28, 31, 0.18)',
+          padding: '16px 20px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+          color: '#1B1C1F',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ fontSize: 14, fontWeight: 600, color: '#1B1C1F' }}>
+            手写签名板 · {element.label || element.name || '签署区域'}
+          </div>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ fontSize: 12, color: '#4E5565' }}>笔迹颜色</span>
+            {SIGNATURE_PEN_COLORS.map((item) => {
+              const active = penColor === item.hex;
+              return (
+                <button
+                  key={item.hex}
+                  type="button"
+                  title={item.label}
+                  onClick={() => setPenColor(item.hex)}
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: '50%',
+                    background: item.hex,
+                    border: active ? '2px solid #2C53F1' : '1px solid #E3E5EA',
+                    boxShadow: active ? '0 0 0 2px #F3F5FF' : undefined,
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                />
+              );
+            })}
+          </div>
+        </div>
+
+        <div
+          style={{
+            position: 'relative',
+            border: '1px dashed #7D8698',
+            borderRadius: 6,
+            background: '#F9FAFB',
+            overflow: 'hidden',
+          }}
+        >
+          {!hasStrokes && (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: 12.5,
+                color: '#7D8698',
+                pointerEvents: 'none',
+              }}
+            >
+              请在此区域按住鼠标或触控笔手写签名
+            </div>
+          )}
+          <div
+            style={{
+              position: 'absolute',
+              left: 20,
+              right: 20,
+              bottom: 28,
+              borderBottom: '1px solid #E3E5EA',
+              pointerEvents: 'none',
+            }}
+          />
+          <canvas
+            ref={canvasRef}
+            width={logicalW * dpr}
+            height={logicalH * dpr}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishActiveStroke}
+            onPointerCancel={finishActiveStroke}
+            style={{
+              display: 'block',
+              width: '100%',
+              height: logicalH,
+              touchAction: 'none',
+              cursor: 'crosshair',
+            }}
+          />
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: 12, color: '#4E5565', flexShrink: 0 }}>签署人姓名</span>
+          <input
+            type="text"
+            value={signerName}
+            placeholder="可选，例如：张三"
+            onChange={(e) => setSignerName(e.target.value)}
+            style={{
+              flex: 1,
+              height: 28,
+              padding: '0 8px',
+              fontSize: 12,
+              color: '#1B1C1F',
+              background: '#FFFFFF',
+              border: '1px solid #E3E5EA',
+              borderRadius: 4,
+              outline: 'none',
+            }}
+          />
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 }}>
+          <button
+            type="button"
+            onClick={handleClear}
+            style={{
+              height: 30,
+              padding: '0 12px',
+              fontSize: 12,
+              color: '#31363F',
+              background: '#F9FAFB',
+              border: '1px solid #E3E5EA',
+              borderRadius: 4,
+              cursor: 'pointer',
+            }}
+          >
+            清空重写
+          </button>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <button
+              type="button"
+              onClick={onClose}
+              style={{
+                height: 30,
+                padding: '0 14px',
+                fontSize: 12,
+                color: '#31363F',
+                background: '#FFFFFF',
+                border: '1px solid #E3E5EA',
+                borderRadius: 4,
+                cursor: 'pointer',
+              }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={!hasStrokes}
+              onClick={handleConfirm}
+              style={{
+                height: 30,
+                padding: '0 16px',
+                fontSize: 12,
+                fontWeight: 500,
+                color: '#FFFFFF',
+                background: hasStrokes ? '#2C53F1' : '#7D8698',
+                border: 'none',
+                borderRadius: 4,
+                cursor: hasStrokes ? 'pointer' : 'not-allowed',
+              }}
+            >
+              确认签署
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

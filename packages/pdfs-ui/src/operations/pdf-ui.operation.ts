@@ -63,6 +63,8 @@ export const OpenPdfPreviewOperation: IOperation<{ tab?: PdfModalTabMode }> = {
   type: CommandType.OPERATION,
   handler: (accessor: IAccessor, params) => {
     const selectionService = accessor.get(IPdfSelectionService);
+    selectionService.commitActiveEditing();
+    selectionService.setEditingElement(null);
     accessor.get(IPdfsUIFeatureService).setModalTab(params?.tab ?? 'preview');
     selectionService.setPreviewOpen(true);
     return true;
@@ -132,6 +134,8 @@ export const SavePdfToHostOperation: IOperation = {
   id: 'pdfs-ui.operation.save-to-host',
   type: CommandType.OPERATION,
   handler: (accessor: IAccessor) => {
+    const selectionService = accessor.get(IPdfSelectionService);
+    selectionService.commitActiveEditing();
     const instanceService = accessor.get(IUniverInstanceService);
     const ioService = accessor.get(IPdfIoService);
     const unit = instanceService.getCurrentUnitOfType<PdfUnitModel>(UniverInstanceType.UNIVER_PDF);
@@ -163,6 +167,7 @@ export const PrintPdfOperation: IOperation<IPrintPdfOperationParams, Promise<boo
     if (!featureService.getFeatures().print) return false;
 
     const selectionService = accessor.get(IPdfSelectionService);
+    selectionService.commitActiveEditing();
     selectionService.setEditingElement(null);
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -173,6 +178,19 @@ export const PrintPdfOperation: IOperation<IPrintPdfOperationParams, Promise<boo
     const unit = params?.unitId
       ? instanceService.getUnit<PdfUnitModel>(params.unitId, UniverInstanceType.UNIVER_PDF)
       : instanceService.getCurrentUnitOfType<PdfUnitModel>(UniverInstanceType.UNIVER_PDF);
+
+    if (unit) {
+      const cancelled = ioService.runBeforePrintHooks({
+        unitId: unit.getUnitId(),
+        snapshot: unit.save(),
+        mode: 'browser',
+        options: params?.options,
+        cancel: false,
+      });
+      if (cancelled) {
+        return false;
+      }
+    }
 
     let bytes = params?.pdfBytes;
     if (!bytes) {

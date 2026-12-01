@@ -1320,7 +1320,7 @@ export const PdfInspectorPanel: React.FC = () => {
           </div>
         )}
 
-      {/* Hyperlink Action (`linkUrl` / `linkPageIndex`) */}
+      {/* Hyperlink Action (`linkUrl` / `linkDest` / `linkPageIndex`) */}
       {features.links && (
         <div className="univer-pdf-inspector-section">
           <div className="univer-pdf-inspector-heading" style={{ justifyContent: 'flex-start', gap: 5 }}>
@@ -1328,12 +1328,21 @@ export const PdfInspectorPanel: React.FC = () => {
             <span>超链接与跳转动作 (/Subtype /Link)</span>
           </div>
           <label className="univer-pdf-form-row">
-            <span>外部链接 URL</span>
+            <span>外部链接或锚点</span>
             <input
               type="text"
-              placeholder="https://..."
+              placeholder="https://... 或 #元素名称"
               value={element.linkUrl || ''}
               onChange={(e) => updateElement({ linkUrl: e.target.value || undefined })}
+            />
+          </label>
+          <label className="univer-pdf-form-row">
+            <span>目标元素锚点</span>
+            <input
+              type="text"
+              placeholder="#targetElementName"
+              value={element.linkDest || ''}
+              onChange={(e) => updateElement({ linkDest: e.target.value || undefined })}
             />
           </label>
           <label className="univer-pdf-form-row">
@@ -1590,6 +1599,81 @@ export const PdfInspectorPanel: React.FC = () => {
             />
             <span>溢出自动缩小字号 (Auto-Fit Dynamic Font)</span>
           </label>
+          <label className="univer-pdf-checkbox-row">
+            <input
+              type="checkbox"
+              checked={Boolean(element.dynamicFontSize)}
+              onChange={(e) =>
+                updateElement({
+                  dynamicFontSize: e.target.checked
+                    ? {
+                        min: Math.max(4, Math.min(element.style?.fontSize ?? 12, 8)),
+                        max: Math.max(element.style?.fontSize ?? 12, 24),
+                        fit: 'vertical',
+                      }
+                    : undefined,
+                } as any)
+              }
+            />
+            <span>双向动态字号 (dynamicFontSize)</span>
+          </label>
+          {element.dynamicFontSize && (
+            <div className="univer-pdf-grid-2">
+              <label className="univer-pdf-form-col">
+                <span>最小字号 (min)</span>
+                <input
+                  type="number"
+                  min={4}
+                  max={96}
+                  step={0.5}
+                  value={element.dynamicFontSize.min}
+                  onChange={(e) =>
+                    updateElement({
+                      dynamicFontSize: {
+                        ...element.dynamicFontSize!,
+                        min: Math.max(4, Number(e.target.value) || 6),
+                      },
+                    } as any)
+                  }
+                />
+              </label>
+              <label className="univer-pdf-form-col">
+                <span>最大字号 (max)</span>
+                <input
+                  type="number"
+                  min={4}
+                  max={144}
+                  step={0.5}
+                  value={element.dynamicFontSize.max}
+                  onChange={(e) =>
+                    updateElement({
+                      dynamicFontSize: {
+                        ...element.dynamicFontSize!,
+                        max: Math.max(element.dynamicFontSize!.min, Number(e.target.value) || 24),
+                      },
+                    } as any)
+                  }
+                />
+              </label>
+              <label className="univer-pdf-form-col" style={{ gridColumn: '1 / -1' }}>
+                <span>动态适配方向 (fit)</span>
+                <select
+                  value={element.dynamicFontSize.fit ?? 'vertical'}
+                  onChange={(e) =>
+                    updateElement({
+                      dynamicFontSize: {
+                        ...element.dynamicFontSize!,
+                        fit: e.target.value as 'vertical' | 'horizontal',
+                      },
+                    } as any)
+                  }
+                >
+                  <option value="vertical">纵向多行撑满 (vertical)</option>
+                  <option value="horizontal">横向单行适配 (horizontal)</option>
+                </select>
+              </label>
+            </div>
+          )}
           {(() => {
             const builtinFonts = [
               { value: 'Helvetica', label: 'Helvetica (西文无衬线)' },
@@ -1706,6 +1790,24 @@ export const PdfInspectorPanel: React.FC = () => {
                 }
               />
             </label>
+            <label className="univer-pdf-form-col">
+              <span>字间距 (pt)</span>
+              <input
+                type="number"
+                step="0.25"
+                min={-2}
+                max={24}
+                value={element.style?.characterSpacing ?? 0}
+                onChange={(e) =>
+                  updateElement({
+                    style: {
+                      ...element.style,
+                      characterSpacing: Number(e.target.value) || 0,
+                    },
+                  } as any)
+                }
+              />
+            </label>
             {features.textColumns && (
               <>
                 <label className="univer-pdf-form-col">
@@ -1766,6 +1868,15 @@ export const PdfInspectorPanel: React.FC = () => {
             >
               U 下划线
             </button>
+            <button
+              type="button"
+              className={`univer-pdf-mini-btn ${element.style?.strikethrough ? 'is-soft-primary' : ''}`}
+              onClick={() =>
+                updateElement({ style: { ...element.style, strikethrough: !element.style?.strikethrough } } as any)
+              }
+            >
+              S 删除线
+            </button>
           </div>
           <div className="univer-pdf-grid-2">
             <label className="univer-pdf-form-col">
@@ -1779,6 +1890,7 @@ export const PdfInspectorPanel: React.FC = () => {
                 <option value="left">左对齐</option>
                 <option value="center">居中</option>
                 <option value="right">右对齐</option>
+                <option value="justify">两端对齐 (justify)</option>
               </select>
             </label>
             <label className="univer-pdf-form-col">
@@ -2091,14 +2203,40 @@ export const PdfInspectorPanel: React.FC = () => {
             </>
           )}
           <div className="univer-pdf-grid-2">
-            <label className="univer-pdf-form-col">
-              <span>前景色</span>
-              <input
-                type="color"
-                value={element.foregroundColor || '#1B1C1F'}
-                onChange={(e) => updateElement({ foregroundColor: e.target.value } as any)}
-              />
-            </label>
+            {element.type === PdfElementType.BARCODE ? (
+              <>
+                <label className="univer-pdf-form-col">
+                  <span>条码颜色 (barColor)</span>
+                  <input
+                    type="color"
+                    value={element.barColor || element.foregroundColor || '#1B1C1F'}
+                    onChange={(e) =>
+                      updateElement({
+                        barColor: e.target.value,
+                        foregroundColor: e.target.value,
+                      } as any)
+                    }
+                  />
+                </label>
+                <label className="univer-pdf-form-col">
+                  <span>字符颜色 (textColor)</span>
+                  <input
+                    type="color"
+                    value={element.textColor || element.foregroundColor || '#1B1C1F'}
+                    onChange={(e) => updateElement({ textColor: e.target.value } as any)}
+                  />
+                </label>
+              </>
+            ) : (
+              <label className="univer-pdf-form-col">
+                <span>前景色</span>
+                <input
+                  type="color"
+                  value={element.foregroundColor || '#1B1C1F'}
+                  onChange={(e) => updateElement({ foregroundColor: e.target.value } as any)}
+                />
+              </label>
+            )}
             <label className="univer-pdf-form-col">
               <span>背景色</span>
               <input
@@ -2601,6 +2739,29 @@ export const PdfInspectorPanel: React.FC = () => {
       {element.type === PdfElementType.TABLE && (
         <div className="univer-pdf-inspector-section">
           <div className="univer-pdf-inspector-heading">票据明细汇总与斑马纹</div>
+          <label className="univer-pdf-checkbox-row">
+            <input
+              type="checkbox"
+              checked={element.showHead !== false}
+              onChange={(e) => updateElement({ showHead: e.target.checked } as any)}
+            />
+            <span>显示表头行 (showHead)</span>
+          </label>
+          <label className="univer-pdf-form-row">
+            <span>边框线型</span>
+            <select
+              value={element.borderStyle ?? 'solid'}
+              onChange={(e) =>
+                updateElement({
+                  borderStyle: e.target.value as 'solid' | 'dashed' | 'dotted',
+                } as any)
+              }
+            >
+              <option value="solid">实线边框 (solid)</option>
+              <option value="dashed">虚线边框 (dashed)</option>
+              <option value="dotted">点线边框 (dotted)</option>
+            </select>
+          </label>
           {features.tableTotals && (
             <>
               <label className="univer-pdf-checkbox-row">
@@ -2742,9 +2903,9 @@ export const PdfInspectorPanel: React.FC = () => {
                   </button>
                 )}
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
                 <select
-                  title="对齐方式"
+                  title="水平对齐"
                   value={col.align ?? 'left'}
                   onChange={(e) => {
                     const next = [...element.columns];
@@ -2756,6 +2917,20 @@ export const PdfInspectorPanel: React.FC = () => {
                   <option value="left">居左</option>
                   <option value="center">居中</option>
                   <option value="right">居右</option>
+                </select>
+                <select
+                  title="垂直对齐"
+                  value={col.verticalAlign ?? 'middle'}
+                  onChange={(e) => {
+                    const next = [...element.columns];
+                    next[idx] = { ...col, verticalAlign: e.target.value as any };
+                    updateElement({ columns: next } as any);
+                  }}
+                  style={{ fontSize: 10.5 }}
+                >
+                  <option value="top">顶对齐</option>
+                  <option value="middle">垂直居中</option>
+                  <option value="bottom">底对齐</option>
                 </select>
                 <select
                   title="数据格式"

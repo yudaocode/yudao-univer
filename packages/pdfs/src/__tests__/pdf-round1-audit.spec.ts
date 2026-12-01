@@ -923,7 +923,7 @@ describe('@yudao/univer-pdfs Round 1 Deep Audit comprehensive verification suite
     expect(cell01.getVerticalAlign()).toBe(PdfTableCellVerticalAlign.BOTTOM);
 
     const pngUri = makeSolidRgbPngDataUri(4, 4);
-    const img = page1
+    const imgInfo = page1
       .newImage()
       .setSource(pngUri)
       .setPosition(380, 40)
@@ -932,6 +932,9 @@ describe('@yudao/univer-pdfs Round 1 Deep Audit comprehensive verification suite
       .setObjectPosition('top right')
       .setAltText('Company Emblem')
       .build();
+    expect(imgInfo.getFit()).toBe('contain');
+    expect(imgInfo.getObjectPosition()).toBe('top right');
+    const img = page1.insertImage(imgInfo);
     expect(img.getFit()).toBe('contain');
     expect(img.getObjectPosition()).toBe('top right');
 
