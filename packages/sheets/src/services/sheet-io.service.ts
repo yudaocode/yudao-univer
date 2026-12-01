@@ -9,6 +9,10 @@ import {
 import { BehaviorSubject, type Observable } from 'rxjs';
 import { exportWorkbookToPdfBytes } from '../exporter/sheet-pdf-exporter';
 import {
+  exportWorkbookToLegacyXlsBytes,
+  importLegacyXlsToWorkbook,
+} from '../exporter/xls-compat';
+import {
   exportSheetPrintHtml,
   exportWorksheetCsv,
   exportXlsxBytes,
@@ -27,7 +31,7 @@ import type {
 } from '../types/sheet-report';
 import { compileWorkbookWithDataset } from '../utils/sheet-dataset-engine';
 
-export type SheetExportFormat = 'xlsx' | 'csv' | 'html' | 'pdf' | 'json';
+export type SheetExportFormat = 'xlsx' | 'xls' | 'csv' | 'html' | 'pdf' | 'json';
 
 /**
  * Per-operation IO execution target:
@@ -51,8 +55,10 @@ export class SheetIoTargetError extends Error {
 export interface ISheetIoCapabilities {
   browser: {
     importXlsx: true;
+    importXls: true;
     importCsv: true;
     exportXlsx: true;
+    exportXls: true;
     exportCsv: true;
     exportHtml: true;
     exportPdf: true;
@@ -187,8 +193,10 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     return {
       browser: {
         importXlsx: true,
+        importXls: true,
         importCsv: true,
         exportXlsx: true,
+        exportXls: true,
         exportCsv: true,
         exportHtml: true,
         exportPdf: true,
@@ -217,6 +225,11 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         const report = await parseXlsxBytesWithReport(new Uint8Array(ab), baseName);
         browserWarnings = report.warnings;
         return report.workbookData;
+      }
+
+      if (lower.endsWith('.xls')) {
+        const ab = await f.arrayBuffer();
+        return importLegacyXlsToWorkbook(new Uint8Array(ab), baseName);
       }
 
       const text = await f.text();
@@ -318,6 +331,12 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     const defaultExport = async (): Promise<Uint8Array> => {
       if (format === 'xlsx') {
         return exportXlsxBytes(params.snapshot, params.data);
+      }
+      if (format === 'xls') {
+        const outWb = params.data
+          ? compileWorkbookWithDataset(params.snapshot, params.data)
+          : params.snapshot;
+        return exportWorkbookToLegacyXlsBytes(outWb);
       }
       if (format === 'csv') {
         return new TextEncoder().encode(exportWorksheetCsv(params.snapshot, params.data));

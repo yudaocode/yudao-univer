@@ -11,7 +11,14 @@ import {
   LocaleType,
   type Nullable,
 } from '@univerjs/core';
-import type { ISheetDiagonalHeaderConfig, ISheetPrintConfig, ISheetSparklineConfig } from '../types/sheet-report';
+import type {
+  ISheetCellNote,
+  ISheetConditionalRule,
+  ISheetDefinedName,
+  ISheetDiagonalHeaderConfig,
+  ISheetPrintConfig,
+  ISheetSparklineConfig,
+} from '../types/sheet-report';
 import {
   a1ToCellCoords,
   cellCoordsToA1,
@@ -497,6 +504,7 @@ export function exportXlsxBytes(
   const dvBySheet: Record<string, any[]> = {};
   const cfBySheet: Record<string, any[]> = {};
   const drawingBySheet: Record<string, any> = {};
+  const snapshotAny = snapshot as Record<string, any>;
 
   for (const res of snapshot.resources ?? []) {
     if (!res?.data) continue;
@@ -512,13 +520,60 @@ export function exportXlsxBytes(
         res.name.includes('CONDITIONAL_FORMATTING')
       ) {
         for (const [sid, list] of Object.entries(parsed as Record<string, unknown>)) {
-          if (Array.isArray(list)) cfBySheet[sid] = list;
+          if (Array.isArray(list)) cfBySheet[sid] = [...list];
         }
       } else if (res.name === 'SHEET_DRAWING_PLUGIN') {
         Object.assign(drawingBySheet, parsed);
       }
     } catch {
       // Ignore malformed JSON resource
+    }
+  }
+
+  // Also merge typed `ISheetConditionalRule[]` from `snapshot.conditionalRules` or `sheet.conditionalRules`
+  const convertConditionalRuleToRaw = (rule: ISheetConditionalRule) => ({
+    cfId: rule.id,
+    sqref: rule.range,
+    priority: rule.priority,
+    stopIfTrue: rule.stopIfTrue,
+    style: {
+      ...(rule.style?.bg ? { bg: { rgb: rule.style.bg } } : {}),
+      ...(rule.style?.fg ? { cl: { rgb: rule.style.fg } } : {}),
+      ...(rule.style?.bold ? { bl: 1 } : {}),
+      ...(rule.style?.italic ? { it: 1 } : {}),
+    } as Partial<IStyleData>,
+    rule: {
+      type: rule.ruleType,
+      operator:
+        rule.operator === '>'
+          ? 'greaterThan'
+          : rule.operator === '>='
+            ? 'greaterThanOrEqual'
+            : rule.operator === '<'
+              ? 'lessThan'
+              : rule.operator === '<='
+                ? 'lessThanOrEqual'
+                : rule.operator === '=='
+                  ? 'equal'
+                  : rule.operator === '!='
+                    ? 'notEqual'
+                    : rule.operator,
+      value: rule.value,
+      text: rule.ruleType === 'containsText' ? String(rule.value ?? '') : undefined,
+      formula: rule.formula,
+    },
+  });
+
+  if (snapshotAny.conditionalRules && typeof snapshotAny.conditionalRules === 'object') {
+    for (const [sid, list] of Object.entries(snapshotAny.conditionalRules as Record<string, unknown>)) {
+      if (Array.isArray(list)) {
+        cfBySheet[sid] = [
+          ...(cfBySheet[sid] ?? []),
+          ...(list as ISheetConditionalRule[]).map((item) =>
+            'ruleType' in item ? convertConditionalRuleToRaw(item) : item
+          ),
+        ];
+      }
     }
   }
 
@@ -666,6 +721,7 @@ export function exportXlsxBytes(
   const worksheetFiles: Array<{ name: string; content: string; title: string; sheetIdx: number }> = [];
   const extraZipFiles: Array<{ name: string; content: string | Uint8Array }> = [];
   const drawingPartNames: string[] = [];
+  const commentPartNames: string[] = [];
   const usedImageExts = new Set<string>();
   let nextMediaIdx = 1;
   let nextDrawingIdx = 1;
@@ -726,14 +782,20 @@ export function exportXlsxBytes(
 
         const formula = cell.f && cell.f.startsWith('=') ? cell.f.slice(1) : cell.f;
         if (formula) {
+          const arrayRef =
+            (cell as Record<string, any>).arrayFormulaRef ??
+            (cell.custom as Record<string, any> | undefined)?.arrayFormulaRef;
+          const fOpen = arrayRef
+            ? `<f t="array" ref="${escapeXml(String(arrayRef))}">`
+            : '<f>';
           if (typeof cell.v === 'number' && Number.isFinite(cell.v)) {
-            cellXmlList.push(`<c r="${ref}"${sAttr}><f>${escapeXml(formula)}</f><v>${cell.v}</v></c>`);
+            cellXmlList.push(`<c r="${ref}"${sAttr}>${fOpen}${escapeXml(formula)}</f><v>${cell.v}</v></c>`);
           } else if (typeof cell.v === 'string' && cell.v !== '') {
             cellXmlList.push(
-              `<c r="${ref}"${sAttr} t="str"><f>${escapeXml(formula)}</f><v>${escapeXml(cell.v)}</v></c>`
+              `<c r="${ref}"${sAttr} t="str">${fOpen}${escapeXml(formula)}</f><v>${escapeXml(cell.v)}</v></c>`
             );
           } else {
-            cellXmlList.push(`<c r="${ref}"${sAttr}><f>${escapeXml(formula)}</f></c>`);
+            cellXmlList.push(`<c r="${ref}"${sAttr}>${fOpen}${escapeXml(formula)}</f></c>`);
           }
           continue;
         }
@@ -1050,19 +1112,79 @@ export function exportXlsxBytes(
   ${drawingRelsList.join('\n  ')}
 </Relationships>`;
 
-        const sheetRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rIdDrawing1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${dIdx}.xml"/>
-</Relationships>`;
-
         extraZipFiles.push({ name: drawingPartPath, content: drawingXml });
         extraZipFiles.push({ name: `xl/drawings/_rels/drawing${dIdx}.xml.rels`, content: drawingRelsXml });
-        extraZipFiles.push({
-          name: `xl/worksheets/_rels/sheet${idx + 1}.xml.rels`,
-          content: sheetRelsXml,
-        });
-        drawingTagXml = '<drawing r:id="rIdDrawing1"/>';
+        drawingTagXml = `<drawing r:id="rIdDrawing1" data-target="../drawings/drawing${dIdx}.xml"/>`;
       }
+    }
+
+    const sheetRelsItems: string[] = [];
+    if (drawingTagXml) {
+      const targetMatch = drawingTagXml.match(/data-target="([^"]+)"/);
+      if (targetMatch) {
+        sheetRelsItems.push(
+          `<Relationship Id="rIdDrawing1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="${targetMatch[1]}"/>`
+        );
+      }
+      drawingTagXml = '<drawing r:id="rIdDrawing1"/>';
+    }
+
+    // Static Cell Notes (`xl/commentsN.xml`)
+    const sheetNotesMap = new Map<string, { ref: string; text: string; author?: string }>();
+    const rawGlobalNotes = Array.isArray(snapshotAny.cellNotes)
+      ? (snapshotAny.cellNotes as ISheetCellNote[])
+      : [];
+    for (const n of rawGlobalNotes) {
+      if (n.sheetId === sid && n.text) {
+        const ref = n.cellRef || cellCoordsToA1(n.row, n.col);
+        sheetNotesMap.set(ref, { ref, text: n.text, author: n.author });
+      }
+    }
+    for (const r of rowNumbers) {
+      const rowObj = cells[r];
+      if (!rowObj) continue;
+      for (const [ck, cell] of Object.entries(rowObj)) {
+        const c = Number(ck);
+        if (Number.isNaN(c) || !cell) continue;
+        const noteText = (cell.custom as Record<string, any> | undefined)?.yudaoNote;
+        if (typeof noteText === 'string' && noteText.trim() !== '') {
+          const ref = cellCoordsToA1(r, c);
+          if (!sheetNotesMap.has(ref)) {
+            sheetNotesMap.set(ref, { ref, text: noteText });
+          }
+        }
+      }
+    }
+
+    if (sheetNotesMap.size > 0) {
+      const commentsPartPath = `xl/comments${idx + 1}.xml`;
+      commentPartNames.push(commentsPartPath);
+      const commentEntriesXml = Array.from(sheetNotesMap.values())
+        .map(
+          (nt) =>
+            `<comment ref="${escapeXml(nt.ref)}" authorId="0"><text><t xml:space="preserve">${escapeXml(nt.text)}</t></text></comment>`
+        )
+        .join('');
+      const commentsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <authors><author>Spreadsheet Author</author></authors>
+  <commentList>${commentEntriesXml}</commentList>
+</comments>`;
+      extraZipFiles.push({ name: commentsPartPath, content: commentsXml });
+      sheetRelsItems.push(
+        `<Relationship Id="rIdComments1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments${idx + 1}.xml"/>`
+      );
+    }
+
+    if (sheetRelsItems.length > 0) {
+      const sheetRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  ${sheetRelsItems.join('\n  ')}
+</Relationships>`;
+      extraZipFiles.push({
+        name: `xl/worksheets/_rels/sheet${idx + 1}.xml.rels`,
+        content: sheetRelsXml,
+      });
     }
 
     const wsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1105,8 +1227,31 @@ export function exportXlsxBytes(
   ${dxfsSectionXml}
 </styleSheet>`;
 
+  const lockStruct = Boolean(
+    snapshotAny.workbookStructureLocked || snapshotAny.custom?.workbookStructureLocked
+  );
+  const workbookProtectionXml = lockStruct ? '<workbookProtection lockStructure="1"/>' : '';
+
+  const rawDefinedNames = (snapshotAny.definedNames ??
+    snapshotAny.custom?.definedNames ??
+    []) as ISheetDefinedName[];
+  const definedNamesXml =
+    Array.isArray(rawDefinedNames) && rawDefinedNames.length > 0
+      ? `<definedNames>${rawDefinedNames
+          .filter((dn) => dn?.name && dn?.refersTo)
+          .map((dn) => {
+            const localAttr =
+              typeof dn.localSheetId === 'number' ? ` localSheetId="${dn.localSheetId}"` : '';
+            const commentAttr = dn.comment ? ` comment="${escapeXml(dn.comment)}"` : '';
+            const cleanRef = dn.refersTo.startsWith('=') ? dn.refersTo.slice(1) : dn.refersTo;
+            return `<definedName name="${escapeXml(dn.name)}"${localAttr}${commentAttr}>${escapeXml(cleanRef)}</definedName>`;
+          })
+          .join('')}</definedNames>`
+      : '';
+
   const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  ${workbookProtectionXml}
   <sheets>
     ${worksheetFiles
       .map(
@@ -1115,6 +1260,7 @@ export function exportXlsxBytes(
       )
       .join('')}
   </sheets>
+  ${definedNamesXml}
 </workbook>`;
 
   const wbRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1157,6 +1303,13 @@ export function exportXlsxBytes(
     )
     .join('\n  ');
 
+  const commentOverridesXml = commentPartNames
+    .map(
+      (cp) =>
+        `<Override PartName="/${cp}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>`
+    )
+    .join('\n  ');
+
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -1172,6 +1325,7 @@ export function exportXlsxBytes(
     )
     .join('')}
   ${drawingOverridesXml}
+  ${commentOverridesXml}
 </Types>`;
 
   return packStoreZip([
@@ -1497,6 +1651,27 @@ export async function parseXlsxBytesWithReport(
     sheetMetaList.push({ name: 'Sheet1', targetPath: 'xl/worksheets/sheet1.xml', index: 1 });
   }
 
+  // Parse `<workbookProtection lockStructure="1"/>` and `<definedNames>`
+  const workbookStructureLocked = /<workbookProtection\b[^>]*\blockStructure="(?:1|true)"/i.test(
+    workbookXml
+  );
+  const parsedDefinedNames: ISheetDefinedName[] = [];
+  const dnBlock = workbookXml.match(/<definedNames\b[^>]*>([\s\S]*?)<\/definedNames>/)?.[1] ?? '';
+  for (const dnm of dnBlock.matchAll(/<definedName\b([^>]*)>([\s\S]*?)<\/definedName>/g)) {
+    const dAttrs = dnm[1];
+    const dBody = unescapeXml(dnm[2].trim());
+    const name = dAttrs.match(/\bname="([^"]+)"/)?.[1];
+    if (!name || !dBody) continue;
+    const localSheetIdStr = dAttrs.match(/\blocalSheetId="(\d+)"/)?.[1];
+    const commentStr = dAttrs.match(/\bcomment="([^"]*)"/)?.[1];
+    parsedDefinedNames.push({
+      name: unescapeXml(name),
+      refersTo: dBody.startsWith('=') ? dBody : `=${dBody}`,
+      ...(localSheetIdStr !== undefined ? { localSheetId: Number(localSheetIdStr) } : {}),
+      ...(commentStr !== undefined ? { comment: unescapeXml(commentStr) } : {}),
+    });
+  }
+
   const warnings: IXlsxImportWarning[] = [];
   const chartPartCount = allEntryNames.filter((n) => n.startsWith('xl/charts/')).length;
   if (chartPartCount > 0) {
@@ -1519,6 +1694,8 @@ export async function parseXlsxBytesWithReport(
   const sheets: Record<string, Partial<IWorksheetData>> = {};
   const dvOutBySheet: Record<string, any[]> = {};
   const cfOutBySheet: Record<string, any[]> = {};
+  const conditionalRulesOut: Record<string, ISheetConditionalRule[]> = {};
+  const parsedCellNotes: ISheetCellNote[] = [];
   const drawingOutBySheet: Record<string, { data: Record<string, any>; order: string[] }> = {};
   let cfRuleSeq = 1;
   let dvRuleSeq = 1;
@@ -1584,7 +1761,9 @@ export async function parseXlsxBytesWithReport(
 
       const tAttr = attrs.match(/\bt="([^"]*)"/)?.[1];
       const sAttr = attrs.match(/\bs="(\d+)"/)?.[1];
-      const fText = inner.match(/<f[^>]*>([\s\S]*?)<\/f>/)?.[1];
+      const fMatch = inner.match(/<f\b([^>]*)>([\s\S]*?)<\/f>/);
+      const fAttrs = fMatch?.[1] ?? '';
+      const fText = fMatch?.[2];
       const vText = inner.match(/<v[^>]*>([\s\S]*?)<\/v>/)?.[1];
       const isBlock = inner.match(/<is[\s>]([\s\S]*?)<\/is>/)?.[1];
 
@@ -1595,6 +1774,14 @@ export async function parseXlsxBytesWithReport(
       }
       if (fText !== undefined) {
         cell.f = `=${unescapeXml(fText)}`;
+        if (/\bt="array"/.test(fAttrs)) {
+          const arrayRef = fAttrs.match(/\bref="([^"]+)"/)?.[1] || ref;
+          (cell as Record<string, any>).arrayFormulaRef = unescapeXml(arrayRef);
+          cell.custom = {
+            ...((cell.custom as Record<string, unknown> | undefined) ?? {}),
+            arrayFormulaRef: unescapeXml(arrayRef),
+          };
+        }
       }
 
       if (tAttr === 's' && vText !== undefined) {
@@ -1767,8 +1954,9 @@ export async function parseXlsxBytesWithReport(
           };
         }
 
+        const cfId = `cf_${cfRuleSeq++}`;
         parsedSheetCf.push({
-          cfId: `cf_${cfRuleSeq++}`,
+          cfId,
           ranges,
           sqref,
           ...(priorityStr ? { priority: Number(priorityStr) } : {}),
@@ -1776,6 +1964,26 @@ export async function parseXlsxBytesWithReport(
           rule: rulePayload,
           ...(style ? { style } : {}),
         });
+
+        if (rType === 'cellIs' || rType === 'containsText' || rType === 'expression') {
+          if (!conditionalRulesOut[sheetId]) conditionalRulesOut[sheetId] = [];
+          conditionalRulesOut[sheetId].push({
+            id: cfId,
+            range: sqref,
+            priority: priorityStr ? Number(priorityStr) : cfRuleSeq - 1,
+            ...(stopIfTrue ? { stopIfTrue: true } : {}),
+            ruleType: rType,
+            ...(operator ? { operator: operator as ISheetConditionalRule['operator'] } : {}),
+            ...(rulePayload.value !== undefined ? { value: rulePayload.value } : {}),
+            ...(rulePayload.formula !== undefined ? { formula: rulePayload.formula } : {}),
+            style: {
+              ...(style?.bg?.rgb ? { bg: style.bg.rgb } : {}),
+              ...(style?.cl?.rgb ? { fg: style.cl.rgb } : {}),
+              ...(style?.bl === 1 ? { bold: true } : {}),
+              ...(style?.it === 1 ? { italic: true } : {}),
+            },
+          });
+        }
       }
     }
     if (parsedSheetCf.length > 0) {
@@ -1950,6 +2158,54 @@ export async function parseXlsxBytesWithReport(
       }
     }
 
+    // Parse `xl/commentsN.xml` static cell notes (via worksheet `.rels` or `xl/comments${index}.xml`)
+    const sheetRelsXmlRaw = files.get(getRelsPathForPart(meta.targetPath));
+    let commentsXmlPath: string | undefined;
+    if (sheetRelsXmlRaw) {
+      for (const rm of sheetRelsXmlRaw.matchAll(/<Relationship\b([^>]*)\/?>/g)) {
+        const rAttrs = rm[1];
+        const rType = rAttrs.match(/\bType="([^"]+)"/)?.[1] ?? '';
+        const rTarget = rAttrs.match(/\bTarget="([^"]+)"/)?.[1];
+        if (rTarget && rType.endsWith('/comments')) {
+          commentsXmlPath = resolveZipRelativePath(meta.targetPath, rTarget);
+          break;
+        }
+      }
+    }
+    if (!commentsXmlPath && files.has(`xl/comments${meta.index}.xml`)) {
+      commentsXmlPath = `xl/comments${meta.index}.xml`;
+    }
+    const commentsXml = commentsXmlPath ? files.get(commentsXmlPath) : undefined;
+    if (commentsXml) {
+      for (const cm of commentsXml.matchAll(/<comment\b([^>]*)>([\s\S]*?)<\/comment>/g)) {
+        const cRef = cm[1].match(/\bref="([A-Za-z]+\d+)"/)?.[1];
+        if (!cRef) continue;
+        const coords = a1ToCellCoords(cRef);
+        if (!coords) continue;
+        const noteParts = Array.from(cm[2].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)).map((tm) =>
+          unescapeXml(tm[1])
+        );
+        const noteText = noteParts.join('');
+        if (!noteText) continue;
+        if (!cellData[coords.row]) cellData[coords.row] = {};
+        const existingCell = cellData[coords.row][coords.col] ?? {};
+        cellData[coords.row][coords.col] = {
+          ...existingCell,
+          custom: {
+            ...((existingCell.custom as Record<string, unknown> | undefined) ?? {}),
+            yudaoNote: noteText,
+          },
+        };
+        parsedCellNotes.push({
+          sheetId,
+          row: coords.row,
+          col: coords.col,
+          cellRef: cRef.toUpperCase(),
+          text: noteText,
+        });
+      }
+    }
+
     sheets[sheetId] = {
       id: sheetId,
       name: meta.name,
@@ -1983,17 +2239,25 @@ export async function parseXlsxBytesWithReport(
     });
   }
 
+  const outWorkbookData: Partial<IWorkbookData> & Record<string, any> = {
+    id: wbId,
+    name: workbookName,
+    appVersion: '1.6.204',
+    locale: LocaleType.ZH_CN,
+    styles: stylesMap,
+    sheetOrder,
+    sheets,
+    ...(resources.length > 0 ? { resources } : {}),
+    ...(workbookStructureLocked ? { workbookStructureLocked: true } : {}),
+    ...(parsedDefinedNames.length > 0 ? { definedNames: parsedDefinedNames } : {}),
+    ...(Object.keys(conditionalRulesOut).length > 0
+      ? { conditionalRules: conditionalRulesOut }
+      : {}),
+    ...(parsedCellNotes.length > 0 ? { cellNotes: parsedCellNotes } : {}),
+  };
+
   return {
-    workbookData: {
-      id: wbId,
-      name: workbookName,
-      appVersion: '1.6.202',
-      locale: LocaleType.ZH_CN,
-      styles: stylesMap,
-      sheetOrder,
-      sheets,
-      ...(resources.length > 0 ? { resources } : {}),
-    },
+    workbookData: outWorkbookData,
     warnings,
   };
 }
