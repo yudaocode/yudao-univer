@@ -542,6 +542,239 @@ export interface IDocTableOfContentsEntry {
   endIndex: number;
 }
 
+// ============================================================================
+// v1.6.204 Wave 2 Layout, Typography, SmartArt, Fields, Building Blocks & IO Types
+// ============================================================================
+
+export type DocHorizontalDividerStyle = 'single' | 'double' | 'dashed';
+
+export interface IDocParagraphBorderShadingSpec {
+  topBorder?: string;
+  bottomBorder?: string;
+  leftBorder?: string;
+  rightBorder?: string;
+  shadingFill?: string;
+  paddingPt?: number;
+}
+
+export type DocTabStopAlignment = 'left' | 'center' | 'right' | 'decimal';
+export type DocTabStopLeader = 'none' | 'dot' | 'hyphen' | 'underscore';
+
+export interface IDocTabStop {
+  positionPt: number;
+  alignment: DocTabStopAlignment;
+  leader?: DocTabStopLeader;
+}
+
+export interface IDocCollapsedHeadingSlice {
+  dataStream: string;
+  paragraphs: import('@univerjs/core').IParagraph[];
+  sectionBreaks: import('@univerjs/core').ISectionBreak[];
+  tables: NonNullable<import('@univerjs/core').IDocumentBody['tables']>;
+  customRanges: import('@univerjs/core').ICustomRange[];
+  customBlocks: NonNullable<import('@univerjs/core').IDocumentBody['customBlocks']>;
+  textRuns: import('@univerjs/core').ITextRun[];
+  tableSourceEntries?: Record<string, import('@univerjs/core').ITable>;
+}
+
+export interface IDocCollapsedHeadingEntry {
+  id: string;
+  paragraphId: string;
+  paragraphIndex: number;
+  level: number;
+  title: string;
+  hiddenCharCount: number;
+  cachedSlice: IDocCollapsedHeadingSlice;
+}
+
+export interface IDocFindReplaceOptions {
+  matchCase?: boolean;
+  wholeWord?: boolean;
+  useRegex?: boolean;
+}
+
+export interface IDocReadabilityStatistics {
+  charCount: number;
+  charCountNoSpaces: number;
+  wordCount: number;
+  cjkCharCount: number;
+  paragraphCount: number;
+  tableCount: number;
+  estimatedReadingMinutes: number;
+}
+
+export interface IDocCustomGlossaryRule {
+  wrong: string;
+  preferred: string;
+  message?: string;
+}
+
+export type DocCustomGlossaryInput = Record<string, string> | IDocCustomGlossaryRule[];
+
+export interface IDocTermDiagnostic {
+  type: 'spelling' | 'terminology' | 'inconsistency';
+  term: string;
+  suggestion: string;
+  offset: number;
+  message: string;
+}
+
+export type DocSectionBreakKind = 'nextPage' | 'continuous' | 'evenPage' | 'oddPage';
+
+export interface IDocColumnGroupOptions {
+  gapPt?: number;
+  widthRatios?: number[];
+  equalWidth?: boolean;
+  separatorLine?: boolean;
+}
+
+export interface IDocColumnGroupConfig {
+  columnCount: 2 | 3 | 4 | 5;
+  gapPt: number;
+  widthRatios: number[];
+  equalWidth: boolean;
+  separatorLine: boolean;
+}
+
+export interface IDocParagraphPaginationSpec {
+  keepLines?: boolean;
+  keepNext?: boolean;
+  widowControl?: boolean;
+  pageBreakBefore?: boolean;
+}
+
+export interface IDocPageBorderConfig {
+  color: string;
+  widthPt: number;
+  marginPt?: number;
+  style?: 'single' | 'double';
+}
+
+export interface IDocPrintConfig {
+  watermarkText?: string;
+  imageWatermarkDataUrl?: string;
+  imageWatermarkOpacity?: number;
+  redHeaderTitle?: string;
+  showPageFooter?: boolean;
+  showLineNumbers?: boolean;
+  straddleSealText?: string;
+  signatureImageDataUrl?: string;
+  printFieldsOnly?: boolean;
+  pageBorder?: IDocPageBorderConfig;
+  gutterPt?: number;
+  gutterPosition?: 'left' | 'top';
+  autoHyphenation?: boolean;
+  pagelessMode?: boolean;
+}
+
+export type DocImageWrapType =
+  | 'inline'
+  | 'square'
+  | 'tight'
+  | 'behindText'
+  | 'inFrontOfText';
+
+export interface IDocImageCropSpec {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface IDocImageTransformSpec {
+  crop?: IDocImageCropSpec;
+  rotationDeg?: number;
+  wrapType?: DocImageWrapType;
+}
+
+export type DocSmartArtLayout = 'process' | 'hierarchy' | 'cycle' | 'pyramid' | 'matrix';
+
+export interface IDocSmartArtNode {
+  id: string;
+  label: string;
+  subLabel?: string;
+  parentId?: string;
+}
+
+export interface IDocSmartArtSpec {
+  id?: string;
+  title?: string;
+  layout: DocSmartArtLayout;
+  nodes: IDocSmartArtNode[];
+  width?: number;
+  height?: number;
+}
+
+export type DocFieldType =
+  | 'PAGE'
+  | 'NUMPAGES'
+  | 'DATE'
+  | 'TIME'
+  | 'AUTHOR'
+  | 'FILENAME'
+  | 'SEQ'
+  | 'REF';
+
+export interface IDocFieldContext {
+  page?: number;
+  numPages?: number;
+  date?: string;
+  time?: string;
+  author?: string;
+  fileName?: string;
+}
+
+export interface IDocFieldEntry {
+  id: string;
+  fieldType: DocFieldType;
+  instructionArgs?: string;
+  instrText: string;
+  value: string;
+  startIndex?: number;
+  endIndex?: number;
+}
+
+export type DocCaptionCategory = '图' | '表' | '公式';
+
+export interface IDocCaptionEntry {
+  id: string;
+  category: DocCaptionCategory;
+  number: number;
+  title: string;
+  fullText: string;
+  bookmarkName: string;
+  fieldId: string;
+  startIndex?: number;
+  endIndex?: number;
+}
+
+export interface IDocCitationSource {
+  id: string;
+  author: string;
+  title: string;
+  year: string;
+  publisher?: string;
+}
+
+export interface IDocBuildingBlockSpec {
+  id?: string;
+  name: string;
+  category: string;
+  content: string;
+  sdtSpecs?: Array<Partial<IDocSdtControlSpec> & { alias: string }>;
+}
+
+export interface IDocBuildingBlockEntry extends IDocBuildingBlockSpec {
+  id: string;
+}
+
+export type DocMailMergeBatchFormat = 'docx' | 'pdf' | 'html';
+
+export interface IDocMailMergeBatchResultItem {
+  index: number;
+  output: Uint8Array | string;
+}
+
 export interface IDocTemplateMetadata {
   datasets?: IDocDatasetGroup[];
   sampleData?: Record<string, unknown>;
@@ -583,6 +816,32 @@ export interface IDocTemplateMetadata {
   bookmarks?: IDocBookmark[];
   /** In-document generated Table of Contents block state */
   tocConfig?: IDocTableOfContentsEntry;
+  /** Wave 2: Paragraph borders & shading keyed by `paragraphId` */
+  paragraphBorders?: Record<string, IDocParagraphBorderShadingSpec>;
+  /** Wave 2: Paragraph custom tab stops & leaders keyed by `paragraphId` */
+  paragraphTabStops?: Record<string, IDocTabStop[]>;
+  /** Wave 2: Paragraph pagination control (`keepLines/keepNext/widowControl/pageBreakBefore`) keyed by `paragraphId` */
+  paragraphPagination?: Record<string, IDocParagraphPaginationSpec>;
+  /** Wave 2: Currently collapsed headings with lossless cached slices */
+  collapsedHeadings?: IDocCollapsedHeadingEntry[];
+  /** Wave 2: Proportional multi-column group configuration (`2..5` columns) */
+  columnGroupConfig?: IDocColumnGroupConfig;
+  /** Wave 2: Section breaks recorded by `sectionId` or `paragraphId` */
+  sectionBreakTypes?: Record<string, DocSectionBreakKind>;
+  /** Wave 2: Page setup & print configuration (`pageBorder`, `gutterPt`, `autoHyphenation`, `pagelessMode`, `imageWatermarkDataUrl`) */
+  printConfig?: IDocPrintConfig;
+  /** Wave 2: Image crop, rotation & wrap transforms keyed by `drawingId` */
+  imageTransforms?: Record<string, IDocImageTransformSpec>;
+  /** Wave 2: Embedded SmartArt structured diagrams keyed by `id` */
+  smartArts?: Record<string, IDocSmartArtSpec & { id: string }>;
+  /** Wave 2: Word dynamic fields (`PAGE/NUMPAGES/DATE/TIME/AUTHOR/FILENAME/SEQ/REF`) keyed by `id` */
+  docFields?: Record<string, IDocFieldEntry>;
+  /** Wave 2: Auto-numbered captions (`图/表/公式`) */
+  captions?: IDocCaptionEntry[];
+  /** Wave 2: Citation sources for bibliography generation */
+  citationSources?: IDocCitationSource[];
+  /** Wave 2: Reusable building blocks library */
+  buildingBlocks?: IDocBuildingBlockEntry[];
 }
 
 export type IDocReportTemplateMetadata = IDocTemplateMetadata;
