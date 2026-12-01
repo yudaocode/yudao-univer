@@ -1,11 +1,15 @@
 import { CommandType, type IAccessor, type IMutation, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
 import type { PdfUnitModel } from '../../models/pdf-unit-model';
 import type {
+  IPdfAttachment,
   IPdfDocument,
+  IPdfLayer,
   IPdfPage,
   IPdfPageElement,
   IPdfPageSize,
   IPdfResourceBinding,
+  IPdfSecurityPermissions,
+  IPdfSignatureEnvelope,
   IPdfSourceDocumentRef,
   IPdfUnitData,
   IPdfUnitMetadata,
@@ -167,6 +171,12 @@ export interface IUpdatePdfUnitPropsMutationParams {
     replaceMetadata?: boolean;
     document?: IPdfDocument;
     editState?: IPdfUnitData['editState'];
+    layers?: IPdfLayer[] | null;
+    attachments?: IPdfAttachment[] | null;
+    securityPermissions?: IPdfSecurityPermissions | null;
+    signatureEnvelope?: IPdfSignatureEnvelope | null;
+    pdfACompliant?: boolean | null;
+    accessibilityTagged?: boolean | null;
   };
 }
 

@@ -12,9 +12,12 @@ import {
 import type { PdfUnitModel } from '../../models/pdf-unit-model';
 import { IPdfSelectionService } from '../../services/pdf-selection.service';
 import {
+  type IPdfAttachment,
   type IPdfBatesConfig,
   type IPdfBookmarkItem,
   type IPdfCropBox,
+  type IPdfHeaderFooterConfig,
+  type IPdfLayer,
   type IPdfNativeTextSpan,
   type IPdfPage,
   type IPdfPageElement,
@@ -24,6 +27,8 @@ import {
   type IPdfTextElement,
   type IPdfTextStyle,
   type IPdfUnitData,
+  type IPdfWatermarkConfig,
+  normalizeImageCrop,
   type PdfAnnotationType,
   PdfElementType,
   type PdfPageRotation,
@@ -58,7 +63,14 @@ export function createDefaultElement(type: PdfElementType, partial?: Partial<IPd
     ...(partial?.locked !== undefined ? { locked: partial.locked } : {}),
     ...(partial?.hidden !== undefined ? { hidden: partial.hidden } : {}),
     ...(partial?.opacity !== undefined ? { opacity: partial.opacity } : {}),
+    ...(partial?.layerId !== undefined ? { layerId: partial.layerId } : {}),
+    ...(partial?.altText !== undefined ? { altText: partial.altText } : {}),
+    ...(partial?.formFieldName !== undefined ? { formFieldName: partial.formFieldName } : {}),
     ...(partial?.required !== undefined ? { required: partial.required } : {}),
+    ...(partial?.validationPattern !== undefined ? { validationPattern: partial.validationPattern } : {}),
+    ...(partial?.calcExpression !== undefined ? { calcExpression: partial.calcExpression } : {}),
+    ...(partial?.valueFormat !== undefined ? { valueFormat: partial.valueFormat } : {}),
+    ...(partial?.decimals !== undefined ? { decimals: partial.decimals } : {}),
     ...(partial?.linkUrl !== undefined ? { linkUrl: partial.linkUrl } : {}),
     ...(partial?.linkPageIndex !== undefined ? { linkPageIndex: partial.linkPageIndex } : {}),
     ...(partial?.metadata !== undefined ? { metadata: partial.metadata } : {}),
@@ -113,6 +125,7 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         name: partial?.name ?? 'Image',
         src: (partial as any)?.src ?? '',
         fit: (partial as any)?.fit ?? 'contain',
+        ...((partial as any)?.crop ? { crop: normalizeImageCrop((partial as any).crop) } : {}),
         bindingField: partial?.bindingField,
         transform: {
           ...baseTransform,
@@ -328,6 +341,26 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
           ...baseTransform,
           width: partial?.transform?.width ?? 176,
           height: partial?.transform?.height ?? 26,
+        },
+      };
+    case PdfElementType.SIGNATURE:
+      return {
+        id,
+        type: PdfElementType.SIGNATURE,
+        name: partial?.name ?? '签名域',
+        fieldKey: partial?.fieldKey ?? partial?.formFieldName ?? `sig_${generateRandomId(3)}`,
+        formFieldName: partial?.formFieldName ?? partial?.fieldKey ?? `sig_${generateRandomId(3)}`,
+        label: (partial as any)?.label ?? 'Authorized Signature',
+        ...((partial as any)?.signerName !== undefined ? { signerName: (partial as any).signerName } : {}),
+        ...((partial as any)?.signedAt !== undefined ? { signedAt: (partial as any).signedAt } : {}),
+        ...((partial as any)?.reason !== undefined ? { reason: (partial as any).reason } : {}),
+        ...((partial as any)?.signatureDataUri !== undefined
+          ? { signatureDataUri: (partial as any).signatureDataUri }
+          : {}),
+        transform: {
+          ...baseTransform,
+          width: partial?.transform?.width ?? 160,
+          height: partial?.transform?.height ?? 44,
         },
       };
     case PdfElementType.LINE:
@@ -566,7 +599,7 @@ export const DeleteSelectedPdfElementsCommand: ICommand<IDeleteSelectedPdfElemen
     const idSet = new Set(targetIds);
     const removedEntries: Array<{ element: IPdfPageElement; index: number }> = [];
     ordered.forEach((el, idx) => {
-      if (idSet.has(el.id) && !el.locked) {
+      if (idSet.has(el.id) && !ctx.unit.isElementLocked(el)) {
         removedEntries.push({ element: Tools.deepClone(el), index: idx });
       }
     });
@@ -664,7 +697,9 @@ export const AlignSelectedPdfElementsCommand: ICommand<{ mode: PdfAlignMode }> =
   handler: (accessor, params) => {
     const ctx = resolveContext(accessor);
     if (!ctx || !params?.mode) return false;
-    const selected = ctx.selectionService.getSelectedElements().filter((el) => !el.locked);
+    const selected = ctx.selectionService
+      .getSelectedElements()
+      .filter((el) => !ctx.unit.isElementLocked(el));
     if (selected.length === 0) return false;
 
     const pageSize = ctx.unit.getEffectivePageSize(ctx.pageId);
@@ -748,7 +783,7 @@ export const DistributeSelectedPdfElementsCommand: ICommand<IDistributeSelectedP
           .filter((el): el is IPdfPageElement => Boolean(el))
       : ctx.selectionService.getSelectedElements();
 
-    const targetElements = rawElements.filter((el) => !el.locked);
+    const targetElements = rawElements.filter((el) => !ctx.unit.isElementLocked(el));
     if (targetElements.length < 3) return false;
 
     const updates: Array<{ id: string; patch: Partial<IPdfPageElement> }> = [];
@@ -1186,6 +1221,12 @@ export const ReplacePdfSnapshotCommand: ICommand<{ unitId?: string; snapshot: IP
       sourceDocumentRef: next.sourceDocumentRef ?? null,
       document: next.document,
       editState: next.editState,
+      layers: next.layers ?? null,
+      attachments: next.attachments ?? null,
+      securityPermissions: next.securityPermissions ?? null,
+      signatureEnvelope: next.signatureEnvelope ?? null,
+      pdfACompliant: next.pdfACompliant ?? null,
+      accessibilityTagged: next.accessibilityTagged ?? null,
       resourceBindings: next.resourceBindings ?? {},
       metadata: next.metadata ?? {},
       replaceMetadata: true,
@@ -1195,6 +1236,12 @@ export const ReplacePdfSnapshotCommand: ICommand<{ unitId?: string; snapshot: IP
       sourceDocumentRef: prev.sourceDocumentRef ?? null,
       document: prev.document,
       editState: prev.editState,
+      layers: prev.layers ?? null,
+      attachments: prev.attachments ?? null,
+      securityPermissions: prev.securityPermissions ?? null,
+      signatureEnvelope: prev.signatureEnvelope ?? null,
+      pdfACompliant: prev.pdfACompliant ?? null,
+      accessibilityTagged: prev.accessibilityTagged ?? null,
       resourceBindings: prev.resourceBindings ?? {},
       metadata: prev.metadata ?? {},
       replaceMetadata: true,
@@ -1702,6 +1749,340 @@ export const SetPdfBatesConfigCommand: ICommand<ISetPdfBatesConfigCommandParams>
     const undoRedoService = accessor.get(IUndoRedoService);
     const redoPatch = { metadata: nextMetadata, replaceMetadata: true };
     const undoPatch = { metadata: prevMetadata, replaceMetadata: true };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+export interface IAddPdfLayerCommandParams {
+  unitId?: string;
+  layer: Partial<IPdfLayer> & { name: string };
+  onCreated?: (created: IPdfLayer) => void;
+}
+
+export const AddPdfLayerCommand: ICommand<IAddPdfLayerCommandParams> = {
+  id: 'pdfs.command.add-layer',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId);
+    if (!ctx || !params?.layer?.name?.trim()) return false;
+
+    const prevLayers = Tools.deepClone(ctx.unit.getLayers());
+    const newLayer: IPdfLayer = {
+      id: params.layer.id || `layer-${generateRandomId(6)}`,
+      name: params.layer.name.trim(),
+      visible: params.layer.visible ?? true,
+      locked: Boolean(params.layer.locked ?? false),
+      printable: params.layer.printable ?? true,
+    };
+    const nextLayers = [...prevLayers.filter((l) => l.id !== newLayer.id), newLayer];
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoPatch = { layers: nextLayers };
+    const undoPatch = { layers: prevLayers.length > 0 ? prevLayers : null };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+      params.onCreated?.(Tools.deepClone(newLayer));
+    }
+    return Boolean(result);
+  },
+};
+
+export interface IUpdatePdfLayerCommandParams {
+  unitId?: string;
+  layerId: string;
+  patch: Partial<Omit<IPdfLayer, 'id'>>;
+}
+
+export const UpdatePdfLayerCommand: ICommand<IUpdatePdfLayerCommandParams> = {
+  id: 'pdfs.command.update-layer',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId);
+    if (!ctx || !params?.layerId || !params?.patch) return false;
+
+    const prevLayers = Tools.deepClone(ctx.unit.getLayers());
+    const targetIdx = prevLayers.findIndex((l) => l.id === params.layerId);
+    if (targetIdx === -1) return false;
+
+    const nextLayers = Tools.deepClone(prevLayers);
+    nextLayers[targetIdx] = {
+      ...nextLayers[targetIdx],
+      ...Tools.deepClone(params.patch),
+      id: params.layerId,
+    };
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoPatch = { layers: nextLayers };
+    const undoPatch = { layers: prevLayers };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+export interface IRemovePdfLayerCommandParams {
+  unitId?: string;
+  layerId: string;
+}
+
+export const RemovePdfLayerCommand: ICommand<IRemovePdfLayerCommandParams> = {
+  id: 'pdfs.command.remove-layer',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId);
+    if (!ctx || !params?.layerId) return false;
+
+    const prevSnap = ctx.unit.save();
+    const prevLayers = Tools.deepClone(prevSnap.layers ?? []);
+    if (!prevLayers.some((l) => l.id === params.layerId)) return false;
+
+    const nextLayers = prevLayers.filter((l) => l.id !== params.layerId);
+    const nextEditState = Tools.deepClone(prevSnap.editState);
+    for (const pageMap of Object.values(nextEditState.elementsByPage)) {
+      for (const el of Object.values(pageMap)) {
+        if (el.layerId === params.layerId) {
+          delete el.layerId;
+        }
+      }
+    }
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoPatch = {
+      layers: nextLayers.length > 0 ? nextLayers : null,
+      editState: nextEditState,
+    };
+    const undoPatch = {
+      layers: prevLayers,
+      editState: prevSnap.editState,
+    };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+export interface IAssignPdfElementLayerCommandParams {
+  unitId?: string;
+  pageId?: string;
+  elementIds: string[];
+  layerId?: string;
+}
+
+export const AssignPdfElementLayerCommand: ICommand<IAssignPdfElementLayerCommandParams> = {
+  id: 'pdfs.command.assign-element-layer',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId, params?.pageId);
+    if (!ctx || !params?.elementIds?.length) return false;
+
+    const prevSnap = ctx.unit.save();
+    if (params.layerId && !(prevSnap.layers ?? []).some((l) => l.id === params.layerId)) {
+      return false;
+    }
+
+    const idSet = new Set(params.elementIds);
+    const targetPages = params.pageId ? [params.pageId] : prevSnap.document.pageOrder;
+    const nextEditState = Tools.deepClone(prevSnap.editState);
+    let touched = 0;
+
+    for (const pid of targetPages) {
+      const pageMap = nextEditState.elementsByPage[pid];
+      if (!pageMap) continue;
+      for (const [elId, el] of Object.entries(pageMap)) {
+        if (!idSet.has(elId)) continue;
+        if (params.layerId) {
+          el.layerId = params.layerId;
+        } else {
+          delete el.layerId;
+        }
+        touched++;
+      }
+    }
+
+    if (touched === 0) return false;
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoPatch = { editState: nextEditState };
+    const undoPatch = { editState: prevSnap.editState };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+export interface ISetPdfHeaderFooterConfigCommandParams {
+  unitId?: string;
+  headerFooterConfig?: IPdfHeaderFooterConfig;
+}
+
+export const SetPdfHeaderFooterConfigCommand: ICommand<ISetPdfHeaderFooterConfigCommandParams> = {
+  id: 'pdfs.command.set-header-footer-config',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId);
+    if (!ctx) return false;
+
+    const prevMetadata = Tools.deepClone(ctx.unit.save().metadata ?? {});
+    const nextMetadata = Tools.deepClone(prevMetadata);
+    if (params?.headerFooterConfig) {
+      nextMetadata.headerFooterConfig = Tools.deepClone(params.headerFooterConfig);
+    } else {
+      delete nextMetadata.headerFooterConfig;
+    }
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoPatch = { metadata: nextMetadata, replaceMetadata: true };
+    const undoPatch = { metadata: prevMetadata, replaceMetadata: true };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+export interface ISetPdfWatermarkConfigCommandParams {
+  unitId?: string;
+  watermarkConfig?: IPdfWatermarkConfig;
+}
+
+export const SetPdfWatermarkConfigCommand: ICommand<ISetPdfWatermarkConfigCommandParams> = {
+  id: 'pdfs.command.set-watermark-config',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId);
+    if (!ctx) return false;
+
+    const prevMetadata = Tools.deepClone(ctx.unit.save().metadata ?? {});
+    const nextMetadata = Tools.deepClone(prevMetadata);
+    if (params?.watermarkConfig) {
+      nextMetadata.watermarkConfig = Tools.deepClone(params.watermarkConfig);
+      if (params.watermarkConfig.text !== undefined) {
+        nextMetadata.watermarkText = params.watermarkConfig.enabled === false ? '' : params.watermarkConfig.text;
+      }
+    } else {
+      delete nextMetadata.watermarkConfig;
+    }
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoPatch = { metadata: nextMetadata, replaceMetadata: true };
+    const undoPatch = { metadata: prevMetadata, replaceMetadata: true };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+export interface ISetPdfAttachmentsCommandParams {
+  unitId?: string;
+  attachments: IPdfAttachment[];
+}
+
+export const SetPdfAttachmentsCommand: ICommand<ISetPdfAttachmentsCommandParams> = {
+  id: 'pdfs.command.set-attachments',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId);
+    if (!ctx || !Array.isArray(params?.attachments)) return false;
+
+    const prevSnap = ctx.unit.save();
+    const prevAttachments = Tools.deepClone(prevSnap.attachments ?? prevSnap.metadata?.attachments ?? []);
+    const nextAttachments = Tools.deepClone(params.attachments);
+    const prevMetadata = Tools.deepClone(prevSnap.metadata ?? {});
+    const nextMetadata = Tools.deepClone(prevMetadata);
+    if (nextAttachments.length > 0) {
+      nextMetadata.attachments = Tools.deepClone(nextAttachments);
+    } else {
+      delete nextMetadata.attachments;
+    }
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoPatch = {
+      attachments: nextAttachments.length > 0 ? nextAttachments : null,
+      metadata: nextMetadata,
+      replaceMetadata: true,
+    };
+    const undoPatch = {
+      attachments: prevAttachments.length > 0 ? prevAttachments : null,
+      metadata: prevMetadata,
+      replaceMetadata: true,
+    };
 
     const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
       unitId: ctx.unitId,

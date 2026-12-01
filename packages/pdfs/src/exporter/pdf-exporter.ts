@@ -2,24 +2,35 @@ import { Tools } from '@univerjs/core';
 import JsBarcode from 'jsbarcode';
 import {
   beginText,
+  clip,
+  concatTransformationMatrix,
   degrees,
+  drawObject,
+  endPath,
   endText,
   moveText,
+  PDFArray,
   PDFBool,
   PDFCheckBox,
+  PDFDict,
   PDFDocument,
   PDFDropdown,
   type PDFFont,
   PDFHexString,
   type PDFImage,
   PDFName,
+  PDFNumber,
+  PDFOperator,
   type PDFPage,
   PDFRadioGroup,
-  type PDFRef,
+  PDFRawStream,
+  PDFRef,
+  PDFStream,
   PDFString,
   PDFTextField,
   popGraphicsState,
   pushGraphicsState,
+  rectangle,
   rgb,
   rotateAndSkewTextDegreesAndTranslate,
   setFillingRgbColor,
@@ -31,12 +42,16 @@ import {
 import QRCode from 'qrcode';
 import {
   type IPdfAnnotationElement,
+  type IPdfAttachment,
   type IPdfBarcodeElement,
   type IPdfBatesConfig,
   type IPdfBookmarkItem,
   type IPdfCheckboxElement,
   type IPdfEllipseElement,
+  type IPdfHeaderFooterConfig,
+  type IPdfLayer,
   type IPdfLineElement,
+  type IPdfNativeTextSpan,
   type IPdfPageElement,
   type IPdfPageSize,
   type IPdfPolygonElement,
@@ -44,13 +59,16 @@ import {
   type IPdfRedactionElement,
   type IPdfRichTextSpan,
   type IPdfSelectElement,
+  type IPdfSignatureElement,
   type IPdfSvgElement,
   type IPdfTableColumn,
   type IPdfTableElement,
   type IPdfTextElement,
   type IPdfTextStyle,
   type IPdfUnitData,
+  type IPdfWatermarkConfig,
   mmToPt,
+  normalizeImageCrop,
   PDF_PAGE_PRESETS,
   type PdfBarcodeFormat,
   PdfElementType,
@@ -103,6 +121,12 @@ export interface IPdfExportOptions {
   printerOffsetXMm?: number;
   /** Vertical needle/thermal printer feed offset compensation in millimeters (shifts output without mutating snapshot) */
   printerOffsetYMm?: number;
+  /** Emits PDF/A-1b XMP Dublin Core `/Metadata` stream & sRGB `/OutputIntents` */
+  pdfACompliant?: boolean;
+  /** Emits PDF/UA `/MarkInfo << /Marked true >>`, `/StructTreeRoot`, & `/Alt` element tagging */
+  accessibilityTagged?: boolean;
+  /** Compresses uncompressed streams with FlateDecode & prunes unreferenced indirect objects */
+  optimizeSize?: boolean;
 }
 
 interface IVectorCjkEmbedState {
@@ -939,8 +963,18 @@ async function draw2dOrIndustrialVectorBarcode(
   return true;
 }
 
+const EMBEDDED_IMAGE_CACHE = new WeakMap<PDFDocument, Map<string, PDFImage>>();
+
 async function embedImageFromSrc(pdfDoc: PDFDocument, src: string): Promise<PDFImage | null> {
   if (!src) return null;
+  let docCache = EMBEDDED_IMAGE_CACHE.get(pdfDoc);
+  if (!docCache) {
+    docCache = new Map();
+    EMBEDDED_IMAGE_CACHE.set(pdfDoc, docCache);
+  }
+  const cached = docCache.get(src);
+  if (cached) return cached;
+
   try {
     let bytes: Uint8Array;
     const isPng = src.startsWith('data:image/png') || src.toLowerCase().endsWith('.png');
@@ -953,7 +987,9 @@ async function embedImageFromSrc(pdfDoc: PDFDocument, src: string): Promise<PDFI
     } else {
       return null;
     }
-    return isPng ? await pdfDoc.embedPng(bytes) : await pdfDoc.embedJpg(bytes);
+    const embedded = isPng ? await pdfDoc.embedPng(bytes) : await pdfDoc.embedJpg(bytes);
+    docCache.set(src, embedded);
+    return embedded;
   } catch {
     return null;
   }
@@ -1883,6 +1919,484 @@ function attachPdfOutlinesTree(pdfDoc: PDFDocument, bookmarks: IPdfBookmarkItem[
   pdfDoc.catalog.set(PDFName.of('Outlines'), outlinesRef);
 }
 
+interface IOcgLayerExportState {
+  layer: IPdfLayer;
+  ocgRef: PDFRef;
+  propName: string;
+}
+
+interface ITaggedStructItem {
+  pageRef: PDFRef;
+  pageIndex: number;
+  mcid: number;
+  role: string;
+  altText?: string;
+  title?: string;
+}
+
+function ensurePagePropertiesDict(pdfDoc: PDFDocument, pdfPage: PDFPage): PDFDict {
+  pdfPage.node.normalize();
+  const res = pdfPage.node.Resources()!;
+  let props = pdfDoc.context.lookupMaybe(res.get(PDFName.of('Properties')), PDFDict);
+  if (!props) {
+    props = pdfDoc.context.obj({});
+    res.set(PDFName.of('Properties'), props);
+  }
+  return props;
+}
+
+function attachOptionalContentLayers(
+  pdfDoc: PDFDocument,
+  layers: IPdfLayer[]
+): Map<string, IOcgLayerExportState> {
+  const map = new Map<string, IOcgLayerExportState>();
+  if (!layers.length) return map;
+
+  const allRefs: PDFRef[] = [];
+  const onRefs: PDFRef[] = [];
+  const offRefs: PDFRef[] = [];
+  const lockedRefs: PDFRef[] = [];
+
+  layers.forEach((layer, idx) => {
+    const isVis = layer.visible !== false;
+    const isPrint = layer.printable !== false;
+    const ocgDict = pdfDoc.context.obj({
+      Type: 'OCG',
+      Name: PDFHexString.fromText(layer.name || layer.id),
+      Intent: [PDFName.of('View'), PDFName.of('Design')],
+      Usage: {
+        View: { ViewState: PDFName.of(isVis ? 'ON' : 'OFF') },
+        Print: { PrintState: PDFName.of(isPrint ? 'ON' : 'OFF') },
+      },
+    });
+    const ocgRef = pdfDoc.context.register(ocgDict);
+    allRefs.push(ocgRef);
+    if (isVis) onRefs.push(ocgRef);
+    else offRefs.push(ocgRef);
+    if (layer.locked) lockedRefs.push(ocgRef);
+
+    map.set(layer.id, {
+      layer,
+      ocgRef,
+      propName: `OC_${idx}`,
+    });
+  });
+
+  pdfDoc.catalog.set(
+    PDFName.of('OCProperties'),
+    pdfDoc.context.obj({
+      OCGs: allRefs,
+      D: {
+        BaseState: PDFName.of('ON'),
+        ON: onRefs,
+        OFF: offRefs,
+        Order: allRefs,
+        Locked: lockedRefs,
+      },
+    })
+  );
+
+  return map;
+}
+
+function attachEmbeddedFileAttachments(pdfDoc: PDFDocument, attachments: IPdfAttachment[]): void {
+  if (!attachments.length) return;
+  const sorted = [...attachments].sort((a, b) => (a.fileName || '').localeCompare(b.fileName || ''));
+  const namesArr: Array<PDFHexString | PDFRef> = [];
+
+  for (const att of sorted) {
+    const fileBytes = dataUriToBytes(att.dataBase64 || '');
+    const subtypeSafe = (att.mimeType || 'application/octet-stream').replace(/\//g, '#2F');
+    const efStream = pdfDoc.context.flateStream(fileBytes, {
+      Type: 'EmbeddedFile',
+      Subtype: PDFName.of(subtypeSafe),
+      Params: {
+        Size: fileBytes.byteLength,
+      },
+    });
+    const efRef = pdfDoc.context.register(efStream);
+
+    const filespecObj: Record<string, any> = {
+      Type: 'Filespec',
+      F: PDFString.of((att.fileName || 'attachment.bin').replace(/[^\x20-\x7E]/g, '_')),
+      UF: PDFHexString.fromText(att.fileName || 'attachment.bin'),
+      EF: {
+        F: efRef,
+        UF: efRef,
+      },
+    };
+    if (att.description) {
+      filespecObj.Desc = PDFHexString.fromText(att.description);
+    }
+    const filespecRef = pdfDoc.context.register(pdfDoc.context.obj(filespecObj));
+    namesArr.push(PDFHexString.fromText(att.fileName || 'attachment.bin'), filespecRef);
+  }
+
+  const efTreeRef = pdfDoc.context.register(
+    pdfDoc.context.obj({
+      Names: namesArr,
+    })
+  );
+
+  const existingNames = pdfDoc.context.lookupMaybe(pdfDoc.catalog.get(PDFName.of('Names')), PDFDict);
+  if (existingNames) {
+    existingNames.set(PDFName.of('EmbeddedFiles'), efTreeRef);
+  } else {
+    pdfDoc.catalog.set(
+      PDFName.of('Names'),
+      pdfDoc.context.obj({
+        EmbeddedFiles: efTreeRef,
+      })
+    );
+  }
+}
+
+function escapeXmlChars(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function attachPdfAComplianceMetadata(
+  pdfDoc: PDFDocument,
+  snapshot: IPdfUnitData,
+  includePdfUa: boolean
+): void {
+  const isoNow = new Date().toISOString();
+  const docTitle = escapeXmlChars(snapshot.name || 'Untitled PDF');
+  const creator = snapshot.metadata?.sanitized ? '' : 'Univer PDFs';
+  const uaNs = includePdfUa ? '\n      xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/"' : '';
+  const uaBody = includePdfUa ? '\n      <pdfuaid:part>1</pdfuaid:part>' : '';
+
+  const xmpXml = [
+    '<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>',
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/">',
+    '  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">',
+    '    <rdf:Description rdf:about=""',
+    '      xmlns:dc="http://purl.org/dc/elements/1.1/"',
+    '      xmlns:xmp="http://ns.adobe.com/xap/1.0/"',
+    `      xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"${uaNs}>`,
+    '      <dc:format>application/pdf</dc:format>',
+    `      <dc:title><rdf:Alt><rdf:li xml:lang="x-default">${docTitle}</rdf:li></rdf:Alt></dc:title>`,
+    ...(creator ? [`      <dc:creator><rdf:Seq><rdf:li>${escapeXmlChars(creator)}</rdf:li></rdf:Seq></dc:creator>`] : []),
+    `      <xmp:CreateDate>${isoNow}</xmp:CreateDate>`,
+    `      <xmp:ModifyDate>${isoNow}</xmp:ModifyDate>`,
+    ...(creator ? [`      <xmp:CreatorTool>${escapeXmlChars(creator)}</xmp:CreatorTool>`] : []),
+    '      <pdfaid:part>1</pdfaid:part>',
+    `      <pdfaid:conformance>B</pdfaid:conformance>${uaBody}`,
+    '    </rdf:Description>',
+    '  </rdf:RDF>',
+    '</x:xmpmeta>',
+    '<?xpacket end="w"?>',
+  ].join('\n');
+
+  const xmpBytes = new TextEncoder().encode(xmpXml);
+  const metadataStream = pdfDoc.context.stream(xmpBytes, {
+    Type: 'Metadata',
+    Subtype: 'XML',
+    Length: xmpBytes.byteLength,
+  });
+  const metadataRef = pdfDoc.context.register(metadataStream);
+  pdfDoc.catalog.set(PDFName.of('Metadata'), metadataRef);
+
+  // Minimal sRGB ICC profile header descriptor stream for PDF/A-1b GTS_PDFA1 OutputIntent
+  const srgbHeaderBytes = new TextEncoder().encode('sRGB IEC61966-2.1 ICC Output Profile');
+  const iccStream = pdfDoc.context.flateStream(srgbHeaderBytes, {
+    N: 3,
+    Alternate: 'DeviceRGB',
+  });
+  const iccRef = pdfDoc.context.register(iccStream);
+  const outputIntentRef = pdfDoc.context.register(
+    pdfDoc.context.obj({
+      Type: 'OutputIntent',
+      S: 'GTS_PDFA1',
+      OutputConditionIdentifier: PDFString.of('sRGB IEC61966-2.1'),
+      RegistryName: PDFString.of('http://www.color.org'),
+      Info: PDFString.of('sRGB IEC61966-2.1'),
+      DestOutputProfile: iccRef,
+    })
+  );
+  pdfDoc.catalog.set(PDFName.of('OutputIntents'), pdfDoc.context.obj([outputIntentRef]));
+}
+
+function resolveElementStructRole(el: IPdfPageElement): string {
+  switch (el.type) {
+    case PdfElementType.IMAGE:
+    case PdfElementType.SVG:
+    case PdfElementType.QRCODE:
+    case PdfElementType.BARCODE:
+    case PdfElementType.STAMP:
+      return 'Figure';
+    case PdfElementType.TABLE:
+      return 'Table';
+    case PdfElementType.LIST:
+      return 'L';
+    case PdfElementType.TEXT: {
+      const fs = el.style?.fontSize ?? 12;
+      if (fs >= 18) return 'H1';
+      if (fs >= 14) return 'H2';
+      return 'P';
+    }
+    case PdfElementType.CHECKBOX:
+    case PdfElementType.RADIO_GROUP:
+    case PdfElementType.SELECT:
+    case PdfElementType.SIGNATURE:
+      return 'Form';
+    default:
+      return 'Div';
+  }
+}
+
+function attachTaggedStructTreeRoot(
+  pdfDoc: PDFDocument,
+  snapshot: IPdfUnitData,
+  items: ITaggedStructItem[],
+  totalPages: number
+): void {
+  pdfDoc.catalog.set(PDFName.of('Lang'), PDFString.of(snapshot.locale ? String(snapshot.locale) : 'zh-CN'));
+  pdfDoc.catalog.set(PDFName.of('MarkInfo'), pdfDoc.context.obj({ Marked: PDFBool.True }));
+  pdfDoc.catalog.set(PDFName.of('ViewerPreferences'), pdfDoc.context.obj({ DisplayDocTitle: PDFBool.True }));
+  if (!snapshot.metadata?.sanitized && snapshot.name) {
+    pdfDoc.setTitle(snapshot.name);
+  }
+
+  const structTreeRootRef = pdfDoc.context.nextRef();
+  const docElemRef = pdfDoc.context.nextRef();
+  const childElemRefs: PDFRef[] = [];
+  const byPageMcid = new Map<number, PDFRef[]>();
+
+  for (const item of items) {
+    const elemRef = pdfDoc.context.nextRef();
+    const elemDict: Record<string, any> = {
+      Type: 'StructElem',
+      S: PDFName.of(item.role),
+      P: docElemRef,
+      Pg: item.pageRef,
+      K: PDFNumber.of(item.mcid),
+    };
+    if (item.altText) {
+      elemDict.Alt = PDFHexString.fromText(item.altText);
+    }
+    if (item.title) {
+      elemDict.T = PDFHexString.fromText(item.title);
+    }
+    pdfDoc.context.assign(elemRef, pdfDoc.context.obj(elemDict));
+    childElemRefs.push(elemRef);
+
+    let pageArr = byPageMcid.get(item.pageIndex);
+    if (!pageArr) {
+      pageArr = [];
+      byPageMcid.set(item.pageIndex, pageArr);
+    }
+    pageArr[item.mcid] = elemRef;
+  }
+
+  pdfDoc.context.assign(
+    docElemRef,
+    pdfDoc.context.obj({
+      Type: 'StructElem',
+      S: PDFName.of('Document'),
+      P: structTreeRootRef,
+      K: childElemRefs,
+    })
+  );
+
+  const numsList: Array<PDFNumber | PDFArray> = [];
+  for (let p = 0; p < totalPages; p++) {
+    const refsForPage = (byPageMcid.get(p) ?? []).filter(Boolean);
+    numsList.push(PDFNumber.of(p), pdfDoc.context.obj(refsForPage));
+  }
+  const parentTreeRef = pdfDoc.context.register(pdfDoc.context.obj({ Nums: numsList }));
+
+  pdfDoc.context.assign(
+    structTreeRootRef,
+    pdfDoc.context.obj({
+      Type: 'StructTreeRoot',
+      K: [docElemRef],
+      ParentTree: parentTreeRef,
+      ParentTreeNextKey: totalPages,
+    })
+  );
+  pdfDoc.catalog.set(PDFName.of('StructTreeRoot'), structTreeRootRef);
+}
+
+function pruneUnreferencedObjectsAndCompressStreams(pdfDoc: PDFDocument): void {
+  // Compress any uncompressed non-Metadata PDFStream objects with FlateDecode
+  for (const [ref, obj] of pdfDoc.context.enumerateIndirectObjects()) {
+    if (obj instanceof PDFRawStream) {
+      const typeName = obj.dict.get(PDFName.of('Type'));
+      const isMetadata = typeName instanceof PDFName && typeName.decodeText() === 'Metadata';
+      const hasFilter = Boolean(obj.dict.get(PDFName.of('Filter')));
+      if (!isMetadata && !hasFilter && obj.contents.byteLength > 64) {
+        const compressed = pdfDoc.context.flateStream(obj.contents);
+        for (const [k, v] of obj.dict.entries()) {
+          const keyStr = k.decodeText();
+          if (keyStr !== 'Length' && keyStr !== 'Filter') {
+            compressed.dict.set(k, v);
+          }
+        }
+        pdfDoc.context.assign(ref, compressed);
+      }
+    }
+  }
+
+  // Mark-and-sweep reachable PDFRef graph starting from trailer roots
+  const reachable = new Set<string>();
+  const refToString = (r: PDFRef) => `${r.objectNumber}:${r.generationNumber}`;
+
+  const visit = (node: unknown) => {
+    if (!node) return;
+    if (node instanceof PDFRef) {
+      const key = refToString(node);
+      if (reachable.has(key)) return;
+      reachable.add(key);
+      visit(pdfDoc.context.lookup(node));
+      return;
+    }
+    if (node instanceof PDFDict) {
+      for (const [, val] of node.entries()) {
+        visit(val);
+      }
+      return;
+    }
+    if (node instanceof PDFArray) {
+      for (let i = 0; i < node.size(); i++) {
+        visit(node.get(i));
+      }
+      return;
+    }
+    if (node instanceof PDFRawStream || node instanceof PDFStream) {
+      visit(node.dict);
+    }
+  };
+
+  visit(pdfDoc.context.trailerInfo.Root);
+  visit(pdfDoc.context.trailerInfo.Info);
+  visit(pdfDoc.context.trailerInfo.Encrypt);
+
+  for (const [ref] of pdfDoc.context.enumerateIndirectObjects()) {
+    if (!reachable.has(refToString(ref))) {
+      pdfDoc.context.delete(ref);
+    }
+  }
+}
+
+async function drawInvisibleSearchableOcrSpans(
+  pdfDoc: PDFDocument,
+  pdfPage: PDFPage,
+  pageHeight: number,
+  spans: IPdfNativeTextSpan[],
+  cjkState: IVectorCjkEmbedState | null
+): Promise<void> {
+  if (!spans.length) return;
+  let helvFont: PDFFont | null = null;
+  let localCjkState = cjkState;
+
+  for (const span of spans) {
+    const txt = (span.text || '').trim();
+    if (!txt) continue;
+    const fs = Math.max(4, span.fontSize || span.height * 0.8 || 10);
+    const baselineY = Math.max(2, pageHeight - span.top - fs * 0.85);
+
+    if (hasNonAscii(txt)) {
+      if (!localCjkState) {
+        localCjkState = initVectorCjkEmbedState(pdfDoc, {} as IPdfUnitData, undefined, {
+          cjkTextMode: 'cid-vector',
+        });
+      }
+      const fontKey = getOrRegisterPageCjkFontKey(pdfPage, localCjkState!);
+      const hexStr = encodeVectorCjkLineHex(txt, localCjkState!);
+      pdfPage.pushOperators(
+        pushGraphicsState(),
+        beginText(),
+        PDFOperator.of('Tr' as any, [PDFNumber.of(3)]),
+        setFontAndSize(fontKey, fs),
+        moveText(span.left, baselineY),
+        showText(PDFHexString.of(hexStr)),
+        endText(),
+        popGraphicsState()
+      );
+    } else {
+      if (!helvFont) {
+        helvFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
+      }
+      const fontKey = pdfPage.node.newFontDictionary('FOcr', helvFont.ref);
+      const asciiHex = Array.from(txt)
+        .map((c) => (c.charCodeAt(0) & 0xff).toString(16).padStart(2, '0').toUpperCase())
+        .join('');
+      pdfPage.pushOperators(
+        pushGraphicsState(),
+        beginText(),
+        PDFOperator.of('Tr' as any, [PDFNumber.of(3)]),
+        setFontAndSize(fontKey, fs),
+        moveText(span.left, baselineY),
+        showText(PDFHexString.of(asciiHex)),
+        endText(),
+        popGraphicsState()
+      );
+    }
+  }
+}
+
+async function drawPageHeaderAndFooter(
+  pdfDoc: PDFDocument,
+  pdfPage: PDFPage,
+  pageWidth: number,
+  pageHeight: number,
+  cfg: IPdfHeaderFooterConfig,
+  pageCtx: { pageNumber: number; totalPages: number },
+  docTitle: string,
+  effectiveData: Record<string, unknown> | undefined,
+  cjkState: IVectorCjkEmbedState | null
+): Promise<void> {
+  const margin = Math.max(12, cfg.marginPt ?? 20);
+  const fs = Math.max(6, Math.min(18, cfg.fontSize ?? 9));
+  const color = cfg.color ?? '#4E5565';
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const expandHf = (raw?: string) => {
+    if (!raw) return '';
+    return resolveTemplateString(raw, undefined, effectiveData, pageCtx)
+      .replace(/\{\{\s*title\s*\}\}/gi, docTitle)
+      .replace(/\{\{\s*date\s*\}\}/gi, dateStr);
+  };
+
+  const slots: Array<{ text: string; top: number; align: 'left' | 'center' | 'right' }> = [
+    { text: expandHf(cfg.headerLeft), top: margin * 0.45, align: 'left' },
+    { text: expandHf(cfg.headerCenter), top: margin * 0.45, align: 'center' },
+    { text: expandHf(cfg.headerRight), top: margin * 0.45, align: 'right' },
+    { text: expandHf(cfg.footerLeft), top: Math.max(4, pageHeight - margin - fs * 0.6), align: 'left' },
+    { text: expandHf(cfg.footerCenter), top: Math.max(4, pageHeight - margin - fs * 0.6), align: 'center' },
+    { text: expandHf(cfg.footerRight), top: Math.max(4, pageHeight - margin - fs * 0.6), align: 'right' },
+  ];
+
+  const usableW = Math.max(40, pageWidth - margin * 2);
+  for (const s of slots) {
+    if (!s.text.trim()) continue;
+    await drawTextBox(
+      pdfDoc,
+      pdfPage,
+      pageHeight,
+      s.text,
+      margin,
+      s.top,
+      usableW,
+      fs + 6,
+      {
+        fontSize: fs,
+        color,
+        textAlign: s.align,
+        verticalAlign: 'middle',
+        padding: 0,
+      },
+      cjkState,
+      { noWrapSingleLine: true }
+    );
+  }
+}
+
 /**
  * Compiles a Univer `IPdfUnitData` snapshot (plus optional dataset values & export options) into standard PDF bytes.
  */
@@ -1893,12 +2407,34 @@ export async function exportPdfBytes(
 ): Promise<Uint8Array> {
   const effectiveData = runtimeData ?? snapshot.metadata?.sampleData;
   const excludeBasePdf = Boolean(snapshot.metadata?.excludeBasePdfOnExport);
-  const watermarkText = String(snapshot.metadata?.watermarkText ?? '').trim();
+  const wmCfg: IPdfWatermarkConfig | undefined = snapshot.metadata?.watermarkConfig;
+  const watermarkText =
+    wmCfg?.enabled === false
+      ? ''
+      : String(wmCfg?.text ?? snapshot.metadata?.watermarkText ?? '').trim();
+  const headerFooterConfig: IPdfHeaderFooterConfig | undefined = snapshot.metadata?.headerFooterConfig;
   const startPageOffset = Math.max(1, Number(snapshot.metadata?.startPageNumber ?? 1) || 1);
   const interactiveForm = Boolean(options?.interactiveForm);
+  const pdfACompliant = Boolean(
+    options?.pdfACompliant ?? snapshot.pdfACompliant ?? snapshot.metadata?.pdfACompliant
+  );
+  const accessibilityTagged = Boolean(
+    options?.accessibilityTagged ?? snapshot.accessibilityTagged ?? snapshot.metadata?.accessibilityTagged
+  );
+  const optimizeSize = Boolean(options?.optimizeSize);
 
   const pdfDoc = await PDFDocument.create();
+  if (snapshot.metadata?.sanitized) {
+    pdfDoc.setTitle('');
+    pdfDoc.setAuthor('');
+    pdfDoc.setSubject('');
+    pdfDoc.setKeywords([]);
+    pdfDoc.setCreator('');
+    pdfDoc.setProducer('');
+  }
   const cjkState = initVectorCjkEmbedState(pdfDoc, snapshot, effectiveData, options);
+  const ocgLayerMap = attachOptionalContentLayers(pdfDoc, snapshot.layers ?? []);
+  const taggedStructItems: ITaggedStructItem[] = [];
   const usedAcroFieldNames = new Set<string>();
   let hasNonAsciiAcroValue = false;
   let acroHelveticaFont: PDFFont | null = null;
@@ -2014,6 +2550,25 @@ export async function exportPdfBytes(
     if (isCopiedBasePage && sourcePdfDoc && pageMeta.sourcePageNumber) {
       const [copied] = await pdfDoc.copyPages(sourcePdfDoc, [pageMeta.sourcePageNumber - 1]);
       pdfPage = pdfDoc.addPage(copied);
+      if (snapshot.metadata?.importedAcroFormBase) {
+        const existingAnnots = pdfDoc.context.lookupMaybe(pdfPage.node.get(PDFName.of('Annots')), PDFArray);
+        if (existingAnnots) {
+          const filtered: any[] = [];
+          for (let ai = 0; ai < existingAnnots.size(); ai++) {
+            const aRef = existingAnnots.get(ai);
+            const aDict = pdfDoc.context.lookupMaybe(aRef, PDFDict);
+            const sub = aDict?.get(PDFName.of('Subtype'));
+            if (!(sub instanceof PDFName && sub.decodeText() === 'Widget')) {
+              filtered.push(aRef);
+            }
+          }
+          if (filtered.length > 0) {
+            pdfPage.node.set(PDFName.of('Annots'), pdfDoc.context.obj(filtered));
+          } else {
+            pdfPage.node.delete(PDFName.of('Annots'));
+          }
+        }
+      }
       if (redactionRects.length > 0 || suppressedNativeRects.length > 0) {
         stripPdfPageNativeTextInRects(pdfDoc, pdfPage, [...redactionRects, ...suppressedNativeRects]);
       }
@@ -2069,26 +2624,68 @@ export async function exportPdfBytes(
       }
     }
 
+    if (accessibilityTagged) {
+      pdfPage.node.set(PDFName.of('StructParents'), PDFNumber.of(pIndex));
+      pdfPage.node.set(PDFName.of('Tabs'), PDFName.of('S'));
+    }
+    let nextPageMcid = 0;
+
     for (const elementId of order) {
       const el: IPdfPageElement | undefined = map[elementId];
       if (!el || el.hidden) continue;
 
-      const left = el.transform.left + offsetXPt;
-      const top = el.transform.top + offsetYPt;
-      const { width, height } = el.transform;
-      const pdfY = pageHeight - top - height;
+      const ocgEntry = el.layerId ? ocgLayerMap.get(el.layerId) : undefined;
+      if (ocgEntry && ocgEntry.layer.visible === false && ocgEntry.layer.printable === false) {
+        continue;
+      }
 
-      if (el.linkUrl || typeof el.linkPageIndex === 'number') {
-        deferredLinkAnnotations.push({
-          hostPageIndex: pIndex,
-          left,
-          pdfY,
-          width,
-          height,
-          linkUrl: el.linkUrl,
-          linkPageIndex: el.linkPageIndex,
+      let openBdcCount = 0;
+      if (ocgEntry) {
+        const propsDict = ensurePagePropertiesDict(pdfDoc, pdfPage);
+        propsDict.set(PDFName.of(ocgEntry.propName), ocgEntry.ocgRef);
+        pdfPage.pushOperators(
+          PDFOperator.of('BDC' as any, [PDFName.of('OC'), PDFName.of(ocgEntry.propName)])
+        );
+        openBdcCount++;
+      }
+
+      if (accessibilityTagged && el.type !== PdfElementType.REDACTION) {
+        const mcid = nextPageMcid++;
+        const mcPropName = `MC_${mcid}`;
+        const propsDict = ensurePagePropertiesDict(pdfDoc, pdfPage);
+        propsDict.set(PDFName.of(mcPropName), pdfDoc.context.obj({ MCID: PDFNumber.of(mcid) }));
+        const role = resolveElementStructRole(el);
+        pdfPage.pushOperators(
+          PDFOperator.of('BDC' as any, [PDFName.of(role), PDFName.of(mcPropName)])
+        );
+        openBdcCount++;
+        taggedStructItems.push({
+          pageRef: pdfPage.ref,
+          pageIndex: pIndex,
+          mcid,
+          role,
+          altText: el.altText || (el.type === PdfElementType.IMAGE ? el.name || 'Image' : undefined),
+          title: el.name,
         });
       }
+
+      try {
+        const left = el.transform.left + offsetXPt;
+        const top = el.transform.top + offsetYPt;
+        const { width, height } = el.transform;
+        const pdfY = pageHeight - top - height;
+
+        if (el.linkUrl || typeof el.linkPageIndex === 'number') {
+          deferredLinkAnnotations.push({
+            hostPageIndex: pIndex,
+            left,
+            pdfY,
+            width,
+            height,
+            linkUrl: el.linkUrl,
+            linkPageIndex: el.linkPageIndex,
+          });
+        }
 
       if (el.type === PdfElementType.SHAPE) {
         const fill = parseHexColor(el.fillColor);
@@ -2280,7 +2877,7 @@ export async function exportPdfBytes(
         }
       } else if (el.type === PdfElementType.TEXT) {
         const textEl = el as IPdfTextElement;
-        const formKey = textEl.fieldKey || textEl.bindingField;
+        const formKey = textEl.formFieldName || textEl.fieldKey || textEl.bindingField;
         const rawResolved = resolveTemplateString(textEl.content, formKey, effectiveData, pageCtx);
         const resolved = maskRedactedTextContent(
           rawResolved,
@@ -2296,9 +2893,10 @@ export async function exportPdfBytes(
           continue;
         }
 
-        if (interactiveForm && textEl.fieldKey) {
+        const interactiveTextKey = textEl.formFieldName || textEl.fieldKey;
+        if (interactiveForm && interactiveTextKey) {
           const form = pdfDoc.getForm();
-          const fieldName = allocateUniqueAcroFieldName(textEl.fieldKey, usedAcroFieldNames);
+          const fieldName = allocateUniqueAcroFieldName(interactiveTextKey, usedAcroFieldNames);
           const tf = form.createTextField(fieldName);
           if (resolved.includes('\n') || height >= 38) {
             tf.enableMultiline();
@@ -2436,7 +3034,7 @@ export async function exportPdfBytes(
         }
       } else if (el.type === PdfElementType.CHECKBOX) {
         const cbEl = el as IPdfCheckboxElement;
-        const key = cbEl.fieldKey || cbEl.bindingField;
+        const key = cbEl.formFieldName || cbEl.fieldKey || cbEl.bindingField;
         const bound = key && effectiveData ? getByPath(effectiveData, key) : undefined;
         const isChecked =
           bound !== undefined
@@ -2447,7 +3045,7 @@ export async function exportPdfBytes(
         if (interactiveForm) {
           const form = pdfDoc.getForm();
           const fieldName = allocateUniqueAcroFieldName(
-            cbEl.fieldKey || cbEl.bindingField || cbEl.name || cbEl.id,
+            cbEl.formFieldName || cbEl.fieldKey || cbEl.bindingField || cbEl.name || cbEl.id,
             usedAcroFieldNames
           );
           const cb = form.createCheckBox(fieldName);
@@ -2505,7 +3103,7 @@ export async function exportPdfBytes(
         }
       } else if (el.type === PdfElementType.RADIO_GROUP) {
         const rgEl = el as IPdfRadioGroupElement & { selectedValue?: string };
-        const key = rgEl.fieldKey || rgEl.bindingField;
+        const key = rgEl.formFieldName || rgEl.fieldKey || rgEl.bindingField;
         const bound = key && effectiveData ? getByPath(effectiveData, key) : undefined;
         const curVal =
           bound !== undefined && bound !== null ? String(bound) : (rgEl.selectedValue ?? rgEl.value ?? '');
@@ -2513,7 +3111,7 @@ export async function exportPdfBytes(
         if (interactiveForm) {
           const form = pdfDoc.getForm();
           const fieldName = allocateUniqueAcroFieldName(
-            rgEl.fieldKey || rgEl.bindingField || rgEl.name || rgEl.id,
+            rgEl.formFieldName || rgEl.fieldKey || rgEl.bindingField || rgEl.name || rgEl.id,
             usedAcroFieldNames
           );
           const rg = form.createRadioGroup(fieldName);
@@ -2605,14 +3203,14 @@ export async function exportPdfBytes(
         }
       } else if (el.type === PdfElementType.SELECT) {
         const selEl = el as IPdfSelectElement;
-        const key = selEl.fieldKey || selEl.bindingField;
+        const key = selEl.formFieldName || selEl.fieldKey || selEl.bindingField;
         const bound = key && effectiveData ? getByPath(effectiveData, key) : undefined;
         const curVal = bound !== undefined && bound !== null ? String(bound) : selEl.value;
 
         if (interactiveForm) {
           const form = pdfDoc.getForm();
           const fieldName = allocateUniqueAcroFieldName(
-            selEl.fieldKey || selEl.bindingField || selEl.name || selEl.id,
+            selEl.formFieldName || selEl.fieldKey || selEl.bindingField || selEl.name || selEl.id,
             usedAcroFieldNames
           );
           const dd = form.createDropdown(fieldName);
@@ -2662,6 +3260,65 @@ export async function exportPdfBytes(
             cjkState
           );
         }
+      } else if (el.type === PdfElementType.SIGNATURE) {
+        const sigEl = el as IPdfSignatureElement;
+        const sigKey = sigEl.formFieldName || sigEl.fieldKey || sigEl.bindingField || sigEl.name || sigEl.id;
+        pdfPage.drawRectangle({
+          x: left,
+          y: pdfY,
+          width,
+          height,
+          color: rgb(0.98, 0.985, 0.995),
+          borderColor: rgb(0.55, 0.62, 0.72),
+          borderWidth: 0.9,
+          borderDashArray: sigEl.signerName ? undefined : [3, 2],
+        });
+        pdfPage.drawLine({
+          start: { x: left + 6, y: pdfY + 8 },
+          end: { x: left + Math.max(12, width - 6), y: pdfY + 8 },
+          thickness: 0.65,
+          color: rgb(0.45, 0.52, 0.62),
+        });
+        const sigLabel = sigEl.signerName
+          ? `Signed: ${sigEl.signerName}${sigEl.signedAt ? ` (${sigEl.signedAt.slice(0, 10)})` : ''}`
+          : (sigEl.label || 'Signature');
+        await drawTextBox(
+          pdfDoc,
+          pdfPage,
+          pageHeight,
+          sigLabel,
+          left + 4,
+          top + 2,
+          Math.max(16, width - 8),
+          Math.max(12, height - 10),
+          {
+            fontSize: 9.5,
+            color: sigEl.signerName ? '#1B1C1F' : '#4E5565',
+            textAlign: 'left',
+            verticalAlign: 'middle',
+            padding: 2,
+            ...sigEl.style,
+          },
+          cjkState
+        );
+
+        if (interactiveForm) {
+          const form = pdfDoc.getForm();
+          const fieldName = allocateUniqueAcroFieldName(sigKey, usedAcroFieldNames);
+          const sigWidgetObj: Record<string, any> = {
+            Type: 'Annot',
+            Subtype: 'Widget',
+            FT: 'Sig',
+            T: PDFHexString.fromText(fieldName),
+            Rect: [left, pdfY, left + width, pdfY + height],
+            P: pdfPage.ref,
+            F: 4,
+            Ff: (sigEl.locked ? 1 : 0) | (sigEl.required ? 2 : 0),
+          };
+          const sigRef = pdfDoc.context.register(pdfDoc.context.obj(sigWidgetObj));
+          pdfPage.node.addAnnot(sigRef);
+          form.acroForm.addField(sigRef);
+        }
       } else if (el.type === PdfElementType.IMAGE) {
         let src = el.src ?? '';
         if (el.resourceId && snapshot.resourceBindings?.[el.resourceId]) {
@@ -2672,7 +3329,32 @@ export async function exportPdfBytes(
           if (typeof boundSrc === 'string' && boundSrc) src = boundSrc;
         }
         const img = await embedImageFromSrc(pdfDoc, src);
-        if (img) {
+        const crop = el.crop ? normalizeImageCrop(el.crop) : null;
+        const hasCrop = Boolean(
+          crop && (crop.left > 0 || crop.top > 0 || crop.right > 0 || crop.bottom > 0)
+        );
+        if (img && hasCrop && crop) {
+          const visW = Math.max(0.05, 1 - crop.left - crop.right);
+          const visH = Math.max(0.05, 1 - crop.top - crop.bottom);
+          const clipX = Math.round(left * 100) / 100;
+          const clipY = Math.round(pdfY * 100) / 100;
+          const clipW = Math.round(width * 100) / 100;
+          const clipH = Math.round(height * 100) / 100;
+          const drawW = Math.round((clipW / visW) * 100) / 100;
+          const drawH = Math.round((clipH / visH) * 100) / 100;
+          const drawX = Math.round((clipX - crop.left * drawW) * 100) / 100;
+          const drawY = Math.round((clipY - crop.bottom * drawH) * 100) / 100;
+          const imgKey = pdfPage.node.newXObject('ImCrop', img.ref);
+          pdfPage.pushOperators(
+            pushGraphicsState(),
+            rectangle(clipX, clipY, clipW, clipH),
+            clip(),
+            endPath(),
+            concatTransformationMatrix(drawW, 0, 0, drawH, drawX, drawY),
+            drawObject(imgKey),
+            popGraphicsState()
+          );
+        } else if (img) {
           pdfPage.drawImage(img, { x: left, y: pdfY, width, height });
         }
       } else if (el.type === PdfElementType.QRCODE) {
@@ -2910,6 +3592,35 @@ export async function exportPdfBytes(
           );
         }
       }
+      } finally {
+        while (openBdcCount > 0) {
+          pdfPage.pushOperators(PDFOperator.of('EMC' as any));
+          openBdcCount--;
+        }
+      }
+    }
+
+    // Emit invisible searchable OCR text layer (`3 Tr`) when OCR spans exist on this page
+    const ocrSpansOnPage = (allNativeSpansByPage[pageId] ?? []).filter(
+      (s) => s.ocrSearchable && !s.suppressed && !suppressedSourceSet.has(s.id)
+    );
+    if (ocrSpansOnPage.length > 0) {
+      await drawInvisibleSearchableOcrSpans(pdfDoc, pdfPage, pageHeight, ocrSpansOnPage, cjkState);
+    }
+
+    // Draw Page Header & Footer when configured
+    if (headerFooterConfig?.enabled && !(headerFooterConfig.skipFirstPage && pIndex === 0)) {
+      await drawPageHeaderAndFooter(
+        pdfDoc,
+        pdfPage,
+        pageWidth,
+        pageHeight,
+        headerFooterConfig,
+        pageCtx,
+        snapshot.name || 'Untitled PDF',
+        effectiveData,
+        cjkState
+      );
     }
 
     // Stamp Legal / Archive Bates Numbering when enabled
@@ -2957,35 +3668,53 @@ export async function exportPdfBytes(
       }
     }
 
-    // Draw semi-transparent tiled diagonal watermark across page when configured
+    // Draw semi-transparent tiled (or centered) diagonal watermark across page when configured
     if (watermarkText) {
       const pageWidth = pdfPage.getWidth();
+      const wmSize = Math.max(8, Math.min(72, wmCfg?.fontSize ?? 16));
+      const wmOpacity = Math.max(0.03, Math.min(0.95, wmCfg?.opacity ?? 0.14));
+      const wmAngle = wmCfg?.angle ?? 28;
+      const wmRgb = parseHexColor(wmCfg?.color) ?? { r: 0.4, g: 0.45, b: 0.55 };
+      const isTiled = wmCfg?.tiled !== false;
+
       if (!hasNonAscii(watermarkText)) {
         const wmFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-        for (let wy = 90; wy < pageHeight - 40; wy += 180) {
-          for (let wx = 50; wx < pageWidth - 40; wx += 220) {
-            pdfPage.drawText(watermarkText, {
-              x: wx,
-              y: wy,
-              size: 16,
-              font: wmFont,
-              color: rgb(0.4, 0.45, 0.55),
-              opacity: 0.14,
-              rotate: degrees(28),
-            });
+        if (isTiled) {
+          for (let wy = 90; wy < pageHeight - 40; wy += 180) {
+            for (let wx = 50; wx < pageWidth - 40; wx += 220) {
+              pdfPage.drawText(watermarkText, {
+                x: wx,
+                y: wy,
+                size: wmSize,
+                font: wmFont,
+                color: rgb(wmRgb.r, wmRgb.g, wmRgb.b),
+                opacity: wmOpacity,
+                rotate: degrees(wmAngle),
+              });
+            }
           }
+        } else {
+          pdfPage.drawText(watermarkText, {
+            x: Math.max(24, pageWidth * 0.25),
+            y: Math.max(40, pageHeight * 0.45),
+            size: wmSize * 1.5,
+            font: wmFont,
+            color: rgb(wmRgb.r, wmRgb.g, wmRgb.b),
+            opacity: wmOpacity,
+            rotate: degrees(wmAngle),
+          });
         }
       } else if (cjkState) {
         const fontKey = getOrRegisterPageCjkFontKey(pdfPage, cjkState);
         const hexWm = encodeVectorCjkLineHex(watermarkText, cjkState);
-        for (let wy = 90; wy < pageHeight - 40; wy += 185) {
-          for (let wx = 45; wx < pageWidth - 50; wx += 225) {
+        for (let wy = 90; wy < pageHeight - 40; wy += isTiled ? 185 : pageHeight) {
+          for (let wx = 45; wx < pageWidth - 50; wx += isTiled ? 225 : pageWidth) {
             pdfPage.pushOperators(
               pushGraphicsState(),
               beginText(),
               setFillingRgbColor(0.78, 0.81, 0.86),
-              setFontAndSize(fontKey, 15),
-              rotateAndSkewTextDegreesAndTranslate(26, 0, 0, wx, wy),
+              setFontAndSize(fontKey, wmSize),
+              rotateAndSkewTextDegreesAndTranslate(wmAngle, 0, 0, wx, wy),
               showText(PDFHexString.of(hexWm)),
               endText(),
               popGraphicsState()
@@ -3065,6 +3794,60 @@ export async function exportPdfBytes(
     attachPdfOutlinesTree(pdfDoc, snapshot.metadata.bookmarks);
   }
 
+  // Attach Embedded File Attachments (`/Names << /EmbeddedFiles ... >>`)
+  const attachments = snapshot.attachments ?? snapshot.metadata?.attachments ?? [];
+  if (attachments.length > 0) {
+    attachEmbeddedFileAttachments(pdfDoc, attachments);
+  }
+
+  // Attach Digital Signature Envelope & Security Permissions metadata when present
+  const sigEnv = snapshot.signatureEnvelope ?? snapshot.metadata?.signatureEnvelope;
+  const secPerms = snapshot.securityPermissions ?? snapshot.metadata?.securityPermissions;
+  if (sigEnv || secPerms) {
+    const pieceDict: Record<string, any> = {};
+    if (sigEnv) {
+      pieceDict.UniverSignature = {
+        LastModified: PDFString.of(sigEnv.signedAt || new Date().toISOString()),
+        Private: pdfDoc.context.obj({
+          Algorithm: PDFName.of('SHA-256'),
+          Signer: PDFHexString.fromText(sigEnv.signerName),
+          CertificateSubject: PDFHexString.fromText(sigEnv.certificateSubject),
+          ContentDigest: PDFString.of(sigEnv.contentDigestHex),
+          EnvelopeDigest: PDFString.of(sigEnv.envelopeDigestHex),
+        }),
+      };
+    }
+    if (secPerms) {
+      pieceDict.UniverSecurity = {
+        LastModified: PDFString.of(new Date().toISOString()),
+        Private: pdfDoc.context.obj({
+          AllowPrint: secPerms.allowPrint !== false ? PDFBool.True : PDFBool.False,
+          AllowCopy: secPerms.allowCopy !== false ? PDFBool.True : PDFBool.False,
+          AllowModify: secPerms.allowModify !== false ? PDFBool.True : PDFBool.False,
+          ...(secPerms.openPasswordHash
+            ? { OpenPasswordHash: PDFString.of(secPerms.openPasswordHash) }
+            : {}),
+        }),
+      };
+    }
+    pdfDoc.catalog.set(PDFName.of('PieceInfo'), pdfDoc.context.obj(pieceDict));
+  }
+
+  // Attach PDF/UA Tagged Accessibility Tree (`/MarkInfo` & `/StructTreeRoot`)
+  if (accessibilityTagged) {
+    attachTaggedStructTreeRoot(pdfDoc, snapshot, taggedStructItems, totalPhysicalPages);
+  }
+
+  // Attach PDF/A-1b XMP Dublin Core `/Metadata` & sRGB `/OutputIntents`
+  if (pdfACompliant) {
+    attachPdfAComplianceMetadata(pdfDoc, snapshot, accessibilityTagged);
+  }
+
+  // Compress raw streams & prune unreferenced indirect objects when `optimizeSize` is requested
+  if (optimizeSize) {
+    pruneUnreferencedObjectsAndCompressStreams(pdfDoc);
+  }
+
   if (interactiveForm && hasNonAsciiAcroValue) {
     pdfDoc.getForm().acroForm.dict.set(PDFName.of('NeedAppearances'), PDFBool.True);
     return await pdfDoc.save({ updateFieldAppearances: false });
@@ -3114,12 +3897,14 @@ export function extractPdfFormValues(snapshot: IPdfUnitData): Record<string, str
     for (const id of order) {
       const el = map[id];
       if (!el || el.hidden) continue;
-      const key = el.fieldKey || el.bindingField || el.name || el.id;
+      const key = el.formFieldName || el.fieldKey || el.bindingField || el.name || el.id;
       if (el.type === PdfElementType.CHECKBOX) {
         out[key] = Boolean(el.checked);
       } else if (el.type === PdfElementType.RADIO_GROUP || el.type === PdfElementType.SELECT) {
         out[key] = el.value ?? '';
-      } else if (el.type === PdfElementType.TEXT && (el.fieldKey || el.bindingField)) {
+      } else if (el.type === PdfElementType.SIGNATURE) {
+        out[key] = el.signerName ?? '';
+      } else if (el.type === PdfElementType.TEXT && (el.formFieldName || el.fieldKey || el.bindingField)) {
         out[key] = el.content ?? '';
       }
     }
@@ -3138,13 +3923,15 @@ export function fillPdfFormValues(
   for (const pageId of next.document.pageOrder) {
     const map = next.editState.elementsByPage[pageId] ?? {};
     for (const el of Object.values(map)) {
-      const key = el.fieldKey || el.bindingField || el.name || el.id;
+      const key = el.formFieldName || el.fieldKey || el.bindingField || el.name || el.id;
       const val = getByPath(values, key);
       if (val === undefined) continue;
       if (el.type === PdfElementType.CHECKBOX) {
-        el.checked = val === true || val === 'true' || val === '1';
+        el.checked = val === true || val === 'true' || val === '1' || val === 'Yes' || val === 'On';
       } else if (el.type === PdfElementType.RADIO_GROUP || el.type === PdfElementType.SELECT) {
         el.value = val == null ? '' : String(val);
+      } else if (el.type === PdfElementType.SIGNATURE) {
+        el.signerName = val == null ? '' : String(val);
       } else if (el.type === PdfElementType.TEXT) {
         el.content = val == null ? '' : String(val);
       }

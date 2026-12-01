@@ -6,6 +6,11 @@ import {
   type IPdfAiCopilotAdapter,
   type IPdfOcrFieldInput,
 } from '../adapters/pdf-ai-copilot';
+import {
+  getRegisteredOcrAdapter,
+  type IPdfOcrAdapter,
+  registerOcrAdapter,
+} from '../exporter/pdf-convert-and-compliance';
 import { exportPdfBytes, type IPdfExportOptions } from '../exporter/pdf-exporter';
 import type { IPdfPageSize, IPdfSourceDocumentRef, IPdfUnitData } from '../types/pdf-data';
 
@@ -205,6 +210,9 @@ export interface IPdfIoService {
   generateTemplateByAi(prompt: string): Promise<IPdfUnitData>;
   recognizeReceiptByAi(fields: IPdfOcrFieldInput[]): Promise<IPdfUnitData>;
 
+  getOcrAdapter(): IPdfOcrAdapter | null;
+  setOcrAdapter(adapter: IPdfOcrAdapter): void;
+
   importPdf(
     file: File,
     context: {
@@ -287,6 +295,7 @@ export class PdfIoService extends Disposable implements IPdfIoService {
   private readonly _adapter$ = new BehaviorSubject<IPdfIoAdapter>({ name: 'frontend-default' });
   readonly adapter$ = this._adapter$.asObservable();
   private _aiCopilotAdapter: IPdfAiCopilotAdapter = { name: 'builtin-mm-layout-engine' };
+  private _ocrAdapter: IPdfOcrAdapter | null = null;
 
   constructor() {
     super();
@@ -336,6 +345,15 @@ export class PdfIoService extends Disposable implements IPdfIoService {
       return this._aiCopilotAdapter.recognizeReceiptLayout(fields);
     }
     return buildPdfTemplateFromOcrFields(fields);
+  }
+
+  getOcrAdapter(): IPdfOcrAdapter | null {
+    return this._ocrAdapter ?? getRegisteredOcrAdapter();
+  }
+
+  setOcrAdapter(adapter: IPdfOcrAdapter): void {
+    this._ocrAdapter = adapter;
+    registerOcrAdapter(adapter);
   }
 
   getIoCapabilities(): IPdfIoCapabilities {

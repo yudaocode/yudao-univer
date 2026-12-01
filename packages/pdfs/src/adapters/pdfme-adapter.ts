@@ -188,6 +188,10 @@ export function toPdfmeTemplate(unitData: IPdfUnitData): IPdfmeTemplate {
         base.type = 'select';
         base.content = el.value;
         base.options = el.options;
+      } else if (el.type === PdfElementType.SIGNATURE) {
+        base.type = 'text';
+        base.content = el.signerName ? `Signed: ${el.signerName}` : (el.label ?? 'Signature');
+        base.fontSize = el.style?.fontSize ?? 10;
       } else if (el.type === PdfElementType.LIST) {
         // Graceful fallback for pdfme (which lacks a native list plugin)
         base.type = 'text';

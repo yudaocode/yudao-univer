@@ -1,11 +1,15 @@
 import { generateRandomId, Tools, UnitModel, UniverInstanceType } from '@univerjs/core';
 import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import {
+  type IPdfAttachment,
   type IPdfDocument,
+  type IPdfLayer,
   type IPdfPage,
   type IPdfPageElement,
   type IPdfPageSize,
   type IPdfResourceBinding,
+  type IPdfSecurityPermissions,
+  type IPdfSignatureEnvelope,
   type IPdfSourceDocumentRef,
   type IPdfUnitData,
   type IPdfUnitMetadata,
@@ -60,6 +64,7 @@ export function createDefaultPdfUnitData(partial?: Partial<IPdfUnitData>): IPdfU
     sourceDocumentRef: partial?.sourceDocumentRef ? Tools.deepClone(partial.sourceDocumentRef) : undefined,
     document: {
       pageSize,
+      ...(partial?.document?.margins ? { margins: [...partial.document.margins] } : {}),
       pages,
       pageOrder,
     },
@@ -75,6 +80,16 @@ export function createDefaultPdfUnitData(partial?: Partial<IPdfUnitData>): IPdfU
           ? Tools.deepClone(partial.metadata.nativeTextSpansByPage)
           : undefined,
     },
+    ...(partial?.layers !== undefined ? { layers: Tools.deepClone(partial.layers) } : {}),
+    ...(partial?.attachments !== undefined ? { attachments: Tools.deepClone(partial.attachments) } : {}),
+    ...(partial?.securityPermissions !== undefined
+      ? { securityPermissions: Tools.deepClone(partial.securityPermissions) }
+      : {}),
+    ...(partial?.signatureEnvelope !== undefined
+      ? { signatureEnvelope: Tools.deepClone(partial.signatureEnvelope) }
+      : {}),
+    ...(partial?.pdfACompliant !== undefined ? { pdfACompliant: partial.pdfACompliant } : {}),
+    ...(partial?.accessibilityTagged !== undefined ? { accessibilityTagged: partial.accessibilityTagged } : {}),
     resourceBindings: partial?.resourceBindings ? Tools.deepClone(partial.resourceBindings) : {},
     metadata: partial?.metadata ? Tools.deepClone(partial.metadata) : {},
   };
@@ -179,6 +194,19 @@ export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNI
     return this._snapshot.editState.elementsByPage[pageId]?.[elementId];
   }
 
+  getLayers(): IPdfLayer[] {
+    return Tools.deepClone(this._snapshot.layers ?? []);
+  }
+
+  isElementLocked(el: IPdfPageElement): boolean {
+    if (el.locked) return true;
+    if (el.layerId && this._snapshot.layers?.length) {
+      const layer = this._snapshot.layers.find((l) => l.id === el.layerId);
+      if (layer?.locked) return true;
+    }
+    return false;
+  }
+
   /** Internal synchronous mutators invoked exclusively by IMutation handlers */
   __addElement(pageId: string, element: IPdfPageElement, index?: number): void {
     if (!this._snapshot.editState.elementsByPage[pageId]) {
@@ -277,6 +305,12 @@ export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNI
     replaceMetadata?: boolean;
     document?: IPdfDocument;
     editState?: IPdfUnitData['editState'];
+    layers?: IPdfLayer[] | null;
+    attachments?: IPdfAttachment[] | null;
+    securityPermissions?: IPdfSecurityPermissions | null;
+    signatureEnvelope?: IPdfSignatureEnvelope | null;
+    pdfACompliant?: boolean | null;
+    accessibilityTagged?: boolean | null;
   }): void {
     if (patch.name !== undefined) {
       this._snapshot.name = patch.name;
@@ -318,6 +352,30 @@ export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNI
     }
     if (patch.editState) {
       this._snapshot.editState = Tools.deepClone(patch.editState);
+    }
+    if (patch.layers !== undefined) {
+      this._snapshot.layers = patch.layers ? Tools.deepClone(patch.layers) : undefined;
+    }
+    if (patch.attachments !== undefined) {
+      this._snapshot.attachments = patch.attachments ? Tools.deepClone(patch.attachments) : undefined;
+    }
+    if (patch.securityPermissions !== undefined) {
+      this._snapshot.securityPermissions = patch.securityPermissions
+        ? Tools.deepClone(patch.securityPermissions)
+        : undefined;
+    }
+    if (patch.signatureEnvelope !== undefined) {
+      this._snapshot.signatureEnvelope = patch.signatureEnvelope
+        ? Tools.deepClone(patch.signatureEnvelope)
+        : undefined;
+    }
+    if (patch.pdfACompliant !== undefined) {
+      if (patch.pdfACompliant === null) delete this._snapshot.pdfACompliant;
+      else this._snapshot.pdfACompliant = patch.pdfACompliant;
+    }
+    if (patch.accessibilityTagged !== undefined) {
+      if (patch.accessibilityTagged === null) delete this._snapshot.accessibilityTagged;
+      else this._snapshot.accessibilityTagged = patch.accessibilityTagged;
     }
     this.incrementRev();
     this._notifyChange();
