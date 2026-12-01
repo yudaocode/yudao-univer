@@ -238,31 +238,92 @@ export interface ISheetCellYudaoMeta {
 export type IYudaoCellReportMeta = ISheetCellYudaoMeta;
 
 export type SheetFloatingChartType =
+  // 1. Column & Bar (12)
+  | 'column'
+  | 'columnStacked'
+  | 'columnPercentStacked'
+  | 'column3d'
+  | 'columnStacked3d'
+  | 'columnPercentStacked3d'
   | 'bar'
-  | 'stackedBar'
-  | 'horizontalBar'
+  | 'barStacked'
+  | 'barPercentStacked'
+  | 'bar3d'
+  | 'barStacked3d'
+  | 'barPercentStacked3d'
+  // 2. Line & Area (10)
   | 'line'
+  | 'lineStacked'
+  | 'linePercentStacked'
+  | 'line3d'
   | 'area'
-  | 'dualAxis'
+  | 'areaStacked'
+  | 'areaPercentStacked'
+  | 'area3d'
+  | 'areaStacked3d'
+  | 'areaPercentStacked3d'
+  // 3. Pie & Donut (5)
   | 'pie'
   | 'doughnut'
-  | 'rose'
-  | 'funnel'
+  | 'pieOfPie'
+  | 'barOfPie'
+  | 'pie3d'
+  // 4. Scatter, Bubble, Radar, Combo (4)
+  | 'scatter'
+  | 'bubble'
   | 'radar'
-  | 'gauge'
+  | 'combo'
+  // 5. Statistical (4)
   | 'histogram'
   | 'boxplot'
   | 'pareto'
+  | 'candlestick'
+  // 6. Hierarchical & Flow (4)
   | 'treemap'
+  | 'sunburst'
+  | 'funnel'
+  | 'waterfall'
+  // 7. Relational (3)
+  | 'relation'
   | 'sankey'
-  | 'heatmap';
+  | 'chord'
+  // 8. Heatmap, WordCloud, Gauge (3)
+  | 'heatmap'
+  | 'wordcloud'
+  | 'gauge'
+  // Backward-compatible legacy aliases
+  | 'stackedBar'
+  | 'horizontalBar'
+  | 'dualAxis'
+  | 'rose';
 
-/** Alias for `SheetFloatingChartType` (18 enterprise SVG chart types) */
+/** Alias for `SheetFloatingChartType` (45 enterprise SVG chart types + legacy aliases) */
 export type SheetChartType = SheetFloatingChartType;
+
+export type SheetChartTrendlineType = 'none' | 'linear' | 'movingAverage' | 'exponential';
+
+export interface ISheetChartErrorBarConfig {
+  seriesIndex: number;
+  direction?: 'x' | 'y';
+  type?: 'both' | 'plus' | 'minus';
+  valueType: 'percentage' | 'fixed' | 'stdev';
+  value?: number;
+}
+
+export interface ISheetChartThreeDConfig {
+  rotX?: number;
+  rotY?: number;
+  perspective?: number;
+  gapDepth?: number;
+}
 
 export interface ISheetFloatingChart {
   id: string;
   sheetId?: string;
+  /** Optional source worksheet ID (used by dedicated Chart Sheets or cross-sheet charts) */
+  sourceSheetId?: string;
+  /** Marks a full-tab dedicated Chart Sheet chart */
+  isChartSheet?: boolean;
   title: string;
   chartType: SheetFloatingChartType;
   /** Category label range, e.g. `'B6:B9'` */
@@ -278,6 +339,26 @@ export interface ISheetFloatingChart {
   activeFilterCategory?: string;
   /** Optional drill-down target triggered when clicking a chart series/item */
   drillDown?: ISheetDrillDownConfig;
+  /** Optional statistical trendline overlay */
+  trendline?: SheetChartTrendlineType;
+  /** Optional per-series error bar whiskers */
+  errorBars?: ISheetChartErrorBarConfig[];
+  /** Value axis scaling mode (`'linear'` default or `'log'`) */
+  yAxisScale?: 'linear' | 'log';
+  /** Logarithmic axis base (default `10`, clamped to `2..1000`, skips `<= 0` points) */
+  logBase?: number;
+  /** Isometric 3D projection parameters */
+  threeD?: ISheetChartThreeDConfig;
+  /** Multi-column category field indices */
+  categoryFields?: number[];
+  /** Render hierarchical multi-level category labels */
+  multiLevelCategoryAxis?: boolean;
+  /** Plot visible cells only (`true` default; when `false`, includes `hd === 1` hidden rows) */
+  plotVisibleOnly?: boolean;
+  /** Radar grid shape (`'polygon'` default or `'circle'`) */
+  radarShape?: 'polygon' | 'circle';
+  /** Fill radar series polygon interior (`true` default) */
+  radarFill?: boolean;
 }
 
 export interface ISheetResolvedChartData {
@@ -325,6 +406,11 @@ export interface ISheetPivotNumberGroup {
   step: number;
 }
 
+export interface ISheetPivotCalculatedField {
+  name: string;
+  formula: string;
+}
+
 export interface ISheetPivotConfig {
   /** Optional A1 source range (defaults to full populated sheet range, row 0 = header) */
   sourceRange?: string;
@@ -343,6 +429,8 @@ export interface ISheetPivotConfig {
   /** Automatically generate a Pivot-driven floating chart on the new Pivot Sheet */
   withPivotChart?: boolean;
   pivotChartType?: SheetFloatingChartType;
+  /** Calculated fields computed per group from summed source field totals, e.g. `{ name: '毛利率', formula: 'profit / amount' }` */
+  calculatedFields?: ISheetPivotCalculatedField[];
 }
 
 export interface ISheetPivotProvenance {
@@ -521,6 +609,181 @@ export interface ISheetVersionSnapshot {
   snapshot: import('@univerjs/core').IWorkbookData;
 }
 
+export interface ISheetChartSheetMeta {
+  isChartSheet: true;
+  chartId: string;
+  sourceSheetId: string;
+}
+
+export interface ISheetConditionalStyle {
+  bg?: string;
+  fg?: string;
+  bold?: boolean;
+  italic?: boolean;
+}
+
+export interface ISheetConditionalRule {
+  id: string;
+  range: string;
+  priority: number;
+  stopIfTrue?: boolean;
+  ruleType: 'cellIs' | 'containsText' | 'expression';
+  operator?:
+    | 'greaterThan'
+    | 'greaterThanOrEqual'
+    | 'lessThan'
+    | 'lessThanOrEqual'
+    | 'equal'
+    | 'notEqual'
+    | 'between'
+    | 'notBetween'
+    | 'containsText'
+    | '>'
+    | '>='
+    | '<'
+    | '<='
+    | '=='
+    | '!=';
+  value?: number | string | [number | string, number | string];
+  formula?: string;
+  style: ISheetConditionalStyle;
+}
+
+export interface ISheetFilterCriterion {
+  values?: Array<string | number>;
+  operator?:
+    | '>'
+    | '>='
+    | '<'
+    | '<='
+    | '=='
+    | '!='
+    | 'gt'
+    | 'gte'
+    | 'lt'
+    | 'lte'
+    | 'eq'
+    | 'neq'
+    | 'greaterThan'
+    | 'greaterThanOrEqual'
+    | 'lessThan'
+    | 'lessThanOrEqual'
+    | 'equal'
+    | 'notEqual'
+    | 'contains'
+    | 'notContains';
+  threshold?: number | string;
+  value?: number | string;
+  colorMode?: 'bg' | 'fg';
+  targetColor?: string;
+}
+
+export interface ISheetFilterView {
+  id: string;
+  name: string;
+  sheetId: string;
+  range: string;
+  criteriaByCol: Record<number, ISheetFilterCriterion | Array<string | number>>;
+  sortSpec?: {
+    colIndex: number;
+    order?: 'asc' | 'desc';
+    ascending?: boolean;
+  };
+}
+
+export interface ISheetStructuredTable {
+  id: string;
+  name: string;
+  sheetId: string;
+  range: string;
+  hasHeader: boolean;
+  hasTotalsRow: boolean;
+  columns: string[];
+}
+
+export interface ISheetDefinedName {
+  name: string;
+  refersTo: string;
+  localSheetId?: number;
+  comment?: string;
+}
+
+export interface ISheetNamedFunction {
+  name: string;
+  params: string[];
+  bodyExpr: string;
+  description?: string;
+}
+
+export interface ISheetSpillRange {
+  sheetId?: string;
+  originRef: string;
+  spilledRange: string;
+}
+
+export interface ISheetAuditingCellNode {
+  sheetId: string;
+  sheetName: string;
+  row: number;
+  col: number;
+  cellRef: string;
+  qualifiedRef: string;
+  depth: number;
+  formula?: string;
+  value?: unknown;
+}
+
+export interface ISheetWatchItem {
+  id: string;
+  sheetId: string;
+  row: number;
+  col: number;
+  cellRef?: string;
+}
+
+export interface ISheetWatchSnapshotItem {
+  id: string;
+  sheetId: string;
+  sheetName: string;
+  cellRef: string;
+  formula: string;
+  value: unknown;
+}
+
+export interface ISheetGoalSeekOptions {
+  sheetId?: string;
+  targetCell: string;
+  targetValue: number;
+  variableCell: string;
+  maxIterations?: number;
+  tolerance?: number;
+}
+
+export interface ISheetGoalSeekResult {
+  converged: boolean;
+  solution: number;
+  achievedValue: number;
+  error: number;
+  iterations: number;
+}
+
+export interface ISheetWhatIfScenario {
+  id: string;
+  name: string;
+  sheetId: string;
+  cells: Record<string, number | string>;
+  comment?: string;
+}
+
+export interface ISheetCellNote {
+  sheetId: string;
+  row: number;
+  col: number;
+  cellRef: string;
+  text: string;
+  author?: string;
+}
+
 export interface ISheetTemplateMetadata {
   datasets?: ISheetDatasetGroup[];
   dicts?: Record<string, ISheetDictOption[]>;
@@ -528,6 +791,7 @@ export interface ISheetTemplateMetadata {
   printConfig?: Partial<ISheetPrintConfig>;
   protection?: ISheetProtectionConfig;
   charts?: ISheetFloatingChart[];
+  chartSheets?: Record<string, ISheetChartSheetMeta>;
   loopBlocks?: ISheetLoopBlockConfig[];
   slicers?: ISheetSlicerConfig[];
   timelines?: ISheetTimelineConfig[];
@@ -535,6 +799,16 @@ export interface ISheetTemplateMetadata {
   shapes?: ISheetFloatingShape[];
   pivotSources?: Record<string, ISheetPivotProvenance>;
   placeholderSyntax?: 'dollar' | 'hash';
+  conditionalRules?: Record<string, ISheetConditionalRule[]>;
+  filterViews?: ISheetFilterView[];
+  structuredTables?: ISheetStructuredTable[];
+  definedNames?: ISheetDefinedName[];
+  namedFunctions?: ISheetNamedFunction[];
+  watchCells?: ISheetWatchItem[];
+  scenarios?: ISheetWhatIfScenario[];
+  externalWorkbookCache?: Record<string, Record<string, Record<string, unknown>>>;
+  workbookStructureLocked?: boolean;
+  cellNotes?: ISheetCellNote[];
 }
 
 /** Alias for `ISheetTemplateMetadata` */
