@@ -10,6 +10,8 @@ import {
 import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import type {
   DocWorkMode,
+  IDocBuildingBlockEntry,
+  IDocBuildingBlockSpec,
   IDocTableRowLoopConfig,
   IDocTemplateMetadata,
   IDocVersionSnapshot,
@@ -45,6 +47,10 @@ export interface IDocSdtService {
   saveVersionSnapshot(unitId: string, label?: string): IDocVersionSnapshot | null;
   listVersionSnapshots(unitId: string): IDocVersionSnapshot[];
   getVersionSnapshot(unitId: string, versionId: string): IDocVersionSnapshot | null;
+
+  saveBuildingBlock(unitId: string, spec: IDocBuildingBlockSpec): IDocBuildingBlockEntry;
+  getBuildingBlocks(unitId?: string): IDocBuildingBlockEntry[];
+  removeBuildingBlock(unitId: string, blockId: string): boolean;
 }
 
 export const IDocSdtService = createIdentifier<IDocSdtService>('yudao.univer-docs.sdt.service');
@@ -58,6 +64,7 @@ export class DocSdtService extends Disposable implements IDocSdtService {
   private readonly _metadataByUnit = new Map<string, IDocTemplateMetadata>();
   private readonly _modeByUnit = new Map<string, DocWorkMode>();
   private readonly _versionsByUnit = new Map<string, IDocVersionSnapshot[]>();
+  private readonly _buildingBlocks = new Map<string, IDocBuildingBlockEntry>();
   private _defaultMode: DocWorkMode = 'design';
 
   readonly activeControlId$ = this._activeControlId$.asObservable();
@@ -141,6 +148,21 @@ export class DocSdtService extends Disposable implements IDocSdtService {
         : {}),
       ...(cached.repeatingSections !== undefined || fromSnap.repeatingSections
         ? { repeatingSections: cached.repeatingSections ?? fromSnap.repeatingSections }
+        : {}),
+      ...(cached.smartArts !== undefined || fromSnap.smartArts
+        ? { smartArts: cached.smartArts ?? fromSnap.smartArts }
+        : {}),
+      ...(cached.docFields !== undefined || fromSnap.docFields
+        ? { docFields: cached.docFields ?? fromSnap.docFields }
+        : {}),
+      ...(cached.imageTransforms !== undefined || fromSnap.imageTransforms
+        ? { imageTransforms: cached.imageTransforms ?? fromSnap.imageTransforms }
+        : {}),
+      ...(cached.printConfig !== undefined || fromSnap.printConfig
+        ? { printConfig: cached.printConfig ?? fromSnap.printConfig }
+        : {}),
+      ...(cached.columnGroupConfig !== undefined || fromSnap.columnGroupConfig
+        ? { columnGroupConfig: cached.columnGroupConfig ?? fromSnap.columnGroupConfig }
         : {}),
     };
   }
@@ -251,5 +273,58 @@ export class DocSdtService extends Disposable implements IDocSdtService {
 
   getVersionSnapshot(unitId: string, versionId: string): IDocVersionSnapshot | null {
     return (this._versionsByUnit.get(unitId) ?? []).find((v) => v.id === versionId) ?? null;
+  }
+
+  saveBuildingBlock(unitId: string, spec: IDocBuildingBlockSpec): IDocBuildingBlockEntry {
+    const id = spec.id?.trim() || `bb_${generateRandomId(6)}`;
+    const entry: IDocBuildingBlockEntry = {
+      ...Tools.deepClone(spec),
+      id,
+      name: spec.name.trim() || '未命名构建块',
+      category: spec.category.trim() || '通用条款',
+      content: spec.content ?? '',
+    };
+    this._buildingBlocks.set(id, entry);
+    if (unitId) {
+      const prev = this.getTemplateMetadata(unitId);
+      const nextList = [...(prev.buildingBlocks ?? []).filter((b) => b.id !== id), entry];
+      this.setTemplateMetadata(unitId, {
+        ...prev,
+        buildingBlocks: nextList,
+      });
+    }
+    return entry;
+  }
+
+  getBuildingBlocks(unitId?: string): IDocBuildingBlockEntry[] {
+    const merged = new Map<string, IDocBuildingBlockEntry>();
+    for (const [id, blk] of this._buildingBlocks.entries()) {
+      merged.set(id, Tools.deepClone(blk));
+    }
+    const resolvedUnit = unitId || this._getDocModel()?.getUnitId();
+    if (resolvedUnit) {
+      for (const blk of this.getTemplateMetadata(resolvedUnit).buildingBlocks ?? []) {
+        merged.set(blk.id, Tools.deepClone(blk));
+      }
+    }
+    return Array.from(merged.values());
+  }
+
+  removeBuildingBlock(unitId: string, blockId: string): boolean {
+    const existedGlobal = this._buildingBlocks.delete(blockId);
+    let existedUnit = false;
+    if (unitId) {
+      const prev = this.getTemplateMetadata(unitId);
+      const beforeLen = prev.buildingBlocks?.length ?? 0;
+      const nextList = (prev.buildingBlocks ?? []).filter((b) => b.id !== blockId);
+      if (nextList.length !== beforeLen) {
+        existedUnit = true;
+        this.setTemplateMetadata(unitId, {
+          ...prev,
+          buildingBlocks: nextList,
+        });
+      }
+    }
+    return existedGlobal || existedUnit;
   }
 }

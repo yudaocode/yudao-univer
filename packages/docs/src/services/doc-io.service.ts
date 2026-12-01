@@ -1,6 +1,11 @@
 import { createIdentifier, Disposable, type IDocumentData } from '@univerjs/core';
 import { BehaviorSubject, type Observable } from 'rxjs';
 import {
+  exportDocToOdtBytes,
+  exportDocToRtf,
+  importLegacyDocBytes,
+} from '../exporter/doc-legacy-compat';
+import {
   exportDocToPdfBytes,
   type IDocPdfExportOptions,
 } from '../exporter/doc-pdf-exporter';
@@ -12,7 +17,7 @@ import {
 import type { IDocImportWarning } from '../types/doc-sdt';
 import { buildStructuredDocData, fillDatasetIntoDocSnapshot } from '../utils/doc-sdt-utils';
 
-export type DocExportFormat = 'docx' | 'html' | 'pdf' | 'json';
+export type DocExportFormat = 'docx' | 'html' | 'pdf' | 'json' | 'rtf' | 'odt' | 'doc';
 
 /**
  * Per-operation IO execution target:
@@ -166,6 +171,15 @@ export class DocIoService extends Disposable implements IDocIoService {
         browserWarnings = report.warnings;
         return report.documentData;
       }
+      if (
+        lower.endsWith('.rtf') ||
+        lower.endsWith('.odt') ||
+        lower.endsWith('.doc') ||
+        lower.endsWith('.xml')
+      ) {
+        const ab = await f.arrayBuffer();
+        return importLegacyDocBytes(new Uint8Array(ab), baseTitle);
+      }
       const text = await f.text();
       if (lower.endsWith('.json')) {
         return JSON.parse(text) as Partial<IDocumentData>;
@@ -241,11 +255,18 @@ export class DocIoService extends Disposable implements IDocIoService {
         const htmlPrintOpts = params.pdfOptions
           ? {
               watermarkText: params.pdfOptions.watermarkText,
+              imageWatermarkDataUrl: params.pdfOptions.imageWatermarkDataUrl,
+              imageWatermarkOpacity: params.pdfOptions.imageWatermarkOpacity,
               redHeaderTitle: params.pdfOptions.redHeaderTitle || params.pdfOptions.redHeaderText,
               straddleSealText: params.pdfOptions.straddleSealText,
               showLineNumbers: params.pdfOptions.showLineNumbers,
               showPageFooter: params.pdfOptions.showPageFooter,
               printFieldsOnly: params.pdfOptions.printFieldsOnly,
+              pageBorder: params.pdfOptions.pageBorder,
+              gutterPt: params.pdfOptions.gutterPt,
+              gutterPosition: params.pdfOptions.gutterPosition,
+              pagelessMode: params.pdfOptions.pagelessMode,
+              autoHyphenation: params.pdfOptions.autoHyphenation,
             }
           : undefined;
         return new TextEncoder().encode(
@@ -257,6 +278,18 @@ export class DocIoService extends Disposable implements IDocIoService {
           ...params.pdfOptions,
           data: params.data ?? params.pdfOptions?.data,
         });
+      }
+      if (format === 'rtf' || format === 'doc') {
+        const targetSnapshot = params.data
+          ? fillDatasetIntoDocSnapshot(params.snapshot, params.data)
+          : params.snapshot;
+        return new TextEncoder().encode(exportDocToRtf(targetSnapshot));
+      }
+      if (format === 'odt') {
+        const targetSnapshot = params.data
+          ? fillDatasetIntoDocSnapshot(params.snapshot, params.data)
+          : params.snapshot;
+        return exportDocToOdtBytes(targetSnapshot);
       }
       const targetSnapshot = params.data
         ? fillDatasetIntoDocSnapshot(params.snapshot, params.data)
