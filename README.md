@@ -44,10 +44,10 @@
 
 | 对应办公文档形态 | 核心内核包 (Model / Engine / IO SPI) | 可开关工作台 UI 包 (Ribbon / Sidebar / Canvas) | 统一挂载 `type` | 开源增强项 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Excel 电子表格与复杂报表 (`.xlsx / .xls`)** | `@yudao/univer-sheets` | `@yudao/univer-sheets-ui` | `'excel'` | **52 项** |
-| **PDF 票据套打、编辑器与合规签批 (`.pdf`)** | `@yudao/univer-pdfs` | `@yudao/univer-pdfs-ui` | `'pdf'` | **40 项** |
-| **Word 分页合同、病历与红头公文 (`.docx / .doc`)** | `@yudao/univer-docs` | `@yudao/univer-docs-ui` | `'word'` | **42 项** |
-| **跨单元协同、动态分包与多端宿主桥接包** | `@yudao/univer-runtime-bundle` | 输出 `excel / word / pdf` 独立块 + Worktree/历史对比/权限/嵌入/MCP | `mountDesigner` | **首屏零负担 + 8 大跨端引擎** |
+| **Excel 电子表格与复杂报表 (`.xlsx / .xls / .xml`)** | `@yudao/univer-sheets` | `@yudao/univer-sheets-ui` | `'excel'` | **64 项** |
+| **PDF 票据套打、编辑器、JSX 布局与合规签批 (`.pdf`)** | `@yudao/univer-pdfs` | `@yudao/univer-pdfs-ui` | `'pdf'` | **52 项** |
+| **Word 分页合同、病历、Markdown 与红头公文 (`.docx / .md`)** | `@yudao/univer-docs` | `@yudao/univer-docs-ui` | `'word'` | **56 项** |
+| **跨单元协同、动态分包与多端宿主桥接包** | `@yudao/univer-runtime-bundle` | 输出 `excel / word / pdf` 独立块 + Worktree/分页对比/权限/嵌入/MCP/热实例池 | `mountDesigner` | **首屏零负担 + 10 大跨端引擎** |
 
 ---
 
