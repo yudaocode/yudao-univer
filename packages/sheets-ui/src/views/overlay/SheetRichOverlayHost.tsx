@@ -11,18 +11,34 @@ import { SetRangeValuesMutation, SetWorksheetActiveOperation } from '@univerjs/s
 import { SheetScrollManagerService, SheetSkeletonManagerService } from '@univerjs/sheets-ui';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
+  AddOrUpdateSheetShapeCommand,
+  AddOrUpdateSheetSlicerCommand,
+  AddOrUpdateSheetTimelineCommand,
+  ApplySheetSlicerSelectionCommand,
+  ApplySheetTimelineFilterCommand,
   cellCoordsToA1,
   colIndexToLetter,
+  extractSlicerMembers,
   getCellYudaoMeta,
   hasCellPlaceholder,
   type ISheetCellYudaoMeta,
   type ISheetFloatingChart,
+  type ISheetFloatingShape,
   ISheetIoService,
+  type ISheetOutlineGroup,
   type ISheetResolvedChartData,
+  type ISheetSlicerConfig,
   ISheetTemplateService,
+  type ISheetTimelineConfig,
   parseA1Range,
+  RemoveSheetShapeCommand,
+  RemoveSheetSlicerCommand,
+  RemoveSheetTimelineCommand,
   renderIndustrialBarcodeDataUri,
+  resolveShapeDisplayText,
   resolveSheetChartData,
+  type SheetTimelineGranularity,
+  ToggleSheetOutlineCommand,
 } from '@yudao/univer-sheets';
 import JsBarcode from 'jsbarcode';
 import QRCode from 'qrcode';
@@ -490,6 +506,388 @@ const BuiltinSvgChart: React.FC<{
     );
   }
 
+  if (cType === 'histogram') {
+    const plotW = 216;
+    const plotH = 88;
+    const ox = 26;
+    const oy = 18;
+    const rawNums = vals.length > 0 ? vals : [0];
+    const minN = Math.min(...rawNums);
+    const maxN = Math.max(...rawNums);
+    const binCount = Math.max(3, Math.min(7, Math.ceil(Math.sqrt(rawNums.length)) || 3));
+    const span = maxN - minN || 1;
+    const step = span / binCount;
+    const counts = new Array<number>(binCount).fill(0);
+    for (const v of rawNums) {
+      let idx = Math.floor((v - minN) / step);
+      if (idx >= binCount) idx = binCount - 1;
+      if (idx < 0) idx = 0;
+      counts[idx]++;
+    }
+    const maxFreq = Math.max(1, ...counts);
+    const bw = plotW / binCount;
+    return (
+      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
+        <line x1={ox} y1={oy + plotH} x2={ox + plotW} y2={oy + plotH} stroke="#E3E5EA" />
+        {counts.map((freq, i) => {
+          const bh = Math.max(2, (freq / maxFreq) * plotH);
+          const bx = ox + i * bw;
+          const by = oy + plotH - bh;
+          const lowLbl = Math.round((minN + i * step) * 10) / 10;
+          const highLbl = Math.round((minN + (i + 1) * step) * 10) / 10;
+          return (
+            <g key={i} style={{ cursor: 'pointer' }} onClick={() => fireSelect(i, freq)}>
+              <rect
+                x={bx}
+                y={by}
+                width={Math.max(2, bw - 1)}
+                height={bh}
+                fill={primaryColor}
+                stroke="#FFFFFF"
+                strokeWidth={1}
+              />
+              <text x={bx + bw / 2} y={Math.max(11, by - 3)} textAnchor="middle" fontSize={8} fill="#31363F">
+                {freq}
+              </text>
+              <text x={bx + bw / 2} y={oy + plotH + 13} textAnchor="middle" fontSize={7.5} fill="#7D8698">
+                {lowLbl}-{highLbl}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    );
+  }
+
+  if (cType === 'boxplot') {
+    const plotW = 212;
+    const plotH = 88;
+    const ox = 28;
+    const oy = 16;
+    const seriesList = data.series.length > 0 ? data.series : [{ name: '样本', values: [0] }];
+    const allNums = seriesList.flatMap((s) => (s.values.length > 0 ? s.values : [0]));
+    const gMin = Math.min(...allNums);
+    const gMax = Math.max(...allNums);
+    const gSpan = gMax - gMin || 1;
+    const toY = (v: number) => oy + plotH - ((v - gMin) / gSpan) * plotH;
+    const quantile = (sorted: number[], q: number) => {
+      if (sorted.length === 0) return 0;
+      const pos = (sorted.length - 1) * q;
+      const base = Math.floor(pos);
+      const rest = pos - base;
+      const next = sorted[base + 1] ?? sorted[base];
+      return sorted[base] + rest * (next - sorted[base]);
+    };
+    const slotW = plotW / seriesList.length;
+    const boxW = Math.min(34, Math.max(12, slotW * 0.45));
+    return (
+      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
+        <line x1={ox} y1={oy + plotH} x2={ox + plotW} y2={oy + plotH} stroke="#E3E5EA" />
+        {seriesList.map((ser, idx) => {
+          const sorted = [...(ser.values.length > 0 ? ser.values : [0])].sort((a, b) => a - b);
+          const sMin = sorted[0];
+          const q1 = quantile(sorted, 0.25);
+          const med = quantile(sorted, 0.5);
+          const q3 = quantile(sorted, 0.75);
+          const sMax = sorted[sorted.length - 1];
+          const cx = ox + idx * slotW + slotW / 2;
+          const yMin = toY(sMin);
+          const yQ1 = toY(q1);
+          const yMed = toY(med);
+          const yQ3 = toY(q3);
+          const yMax = toY(sMax);
+          const boxTop = Math.min(yQ1, yQ3);
+          const boxH = Math.max(2, Math.abs(yQ1 - yQ3));
+          return (
+            <g key={idx} style={{ cursor: 'pointer' }} onClick={() => fireSelect(idx, med, ser.name)}>
+              <line x1={cx} y1={yMax} x2={cx} y2={yMin} stroke="#4E5565" strokeWidth={1.2} />
+              <line x1={cx - boxW * 0.35} y1={yMax} x2={cx + boxW * 0.35} y2={yMax} stroke="#4E5565" strokeWidth={1.2} />
+              <line x1={cx - boxW * 0.35} y1={yMin} x2={cx + boxW * 0.35} y2={yMin} stroke="#4E5565" strokeWidth={1.2} />
+              <rect
+                x={cx - boxW / 2}
+                y={boxTop}
+                width={boxW}
+                height={boxH}
+                rx={2}
+                fill="#F3F5FF"
+                stroke="#2C53F1"
+                strokeWidth={1.4}
+              />
+              <line x1={cx - boxW / 2} y1={yMed} x2={cx + boxW / 2} y2={yMed} stroke="#1B1C1F" strokeWidth={2} />
+              <text x={cx} y={oy + plotH + 14} textAnchor="middle" fontSize={8.5} fill="#4E5565">
+                {ser.name.slice(0, 6)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    );
+  }
+
+  if (cType === 'pareto') {
+    const plotW = 204;
+    const plotH = 86;
+    const ox = 24;
+    const oy = 18;
+    const items = vals
+      .map((v, i) => ({ cat: cats[i] ?? `项${i + 1}`, val: Math.max(0, v), origIdx: i }))
+      .sort((a, b) => b.val - a.val);
+    const safeItems = items.length > 0 ? items : [{ cat: '项1', val: 1, origIdx: 0 }];
+    const total = safeItems.reduce((acc, it) => acc + it.val, 0) || 1;
+    const pMax = Math.max(1, safeItems[0].val);
+    const slotW = plotW / safeItems.length;
+    const barW = Math.min(26, Math.max(8, slotW * 0.56));
+    let cum = 0;
+    const pts = safeItems.map((it, i) => {
+      cum += it.val;
+      const pct = cum / total;
+      const lx = ox + i * slotW + slotW / 2;
+      const ly = oy + plotH - pct * plotH;
+      return { ...it, i, pct, lx, ly };
+    });
+    const polyPts = pts.map((p) => `${p.lx.toFixed(1)},${p.ly.toFixed(1)}`).join(' ');
+    return (
+      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
+        <line x1={ox} y1={oy + plotH} x2={ox + plotW} y2={oy + plotH} stroke="#E3E5EA" />
+        <line x1={ox} y1={oy + plotH * 0.2} x2={ox + plotW} y2={oy + plotH * 0.2} stroke="#D2DAFA" strokeDasharray="3 2" />
+        {pts.map((p) => {
+          const bh = Math.max(2, (p.val / pMax) * plotH);
+          const bx = ox + p.i * slotW + (slotW - barW) / 2;
+          const by = oy + plotH - bh;
+          return (
+            <g key={p.i} style={{ cursor: 'pointer' }} onClick={() => fireSelect(p.origIdx, p.val)}>
+              <rect x={bx} y={by} width={barW} height={bh} rx={2} fill={primaryColor} />
+              <text x={p.lx} y={oy + plotH + 14} textAnchor="middle" fontSize={8} fill="#7D8698">
+                {p.cat.slice(0, 5)}
+              </text>
+            </g>
+          );
+        })}
+        {polyPts && <polyline fill="none" stroke="#31363F" strokeWidth={1.8} points={polyPts} />}
+        {pts.map((p) => (
+          <g key={`d_${p.i}`}>
+            <circle cx={p.lx} cy={p.ly} r={2.8} fill="#31363F" />
+            <text x={p.lx} y={Math.max(10, p.ly - 4)} textAnchor="middle" fontSize={7.5} fill="#31363F">
+              {Math.round(p.pct * 100)}%
+            </text>
+          </g>
+        ))}
+      </svg>
+    );
+  }
+
+  if (cType === 'treemap') {
+    const slatePalette = ['#2C53F1', '#4E5565', '#7D8698', '#31363F', '#D2DAFA'];
+    const items = vals
+      .map((v, i) => ({ cat: cats[i] ?? `项${i + 1}`, val: Math.max(0.01, v), idx: i }))
+      .sort((a, b) => b.val - a.val);
+    const safeItems = items.length > 0 ? items : [{ cat: '项1', val: 1, idx: 0 }];
+    const rects: Array<{ x: number; y: number; w: number; h: number; cat: string; val: number; idx: number }> = [];
+    const layoutSlice = (
+      list: typeof safeItems,
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      horizontal: boolean
+    ) => {
+      if (list.length === 0) return;
+      if (list.length === 1) {
+        rects.push({ x, y, w, h, ...list[0] });
+        return;
+      }
+      const sum = list.reduce((s, it) => s + it.val, 0) || 1;
+      let halfAcc = 0;
+      let splitIdx = 1;
+      for (let i = 0; i < list.length - 1; i++) {
+        halfAcc += list[i].val;
+        splitIdx = i + 1;
+        if (halfAcc >= sum * 0.5) break;
+      }
+      const leftList = list.slice(0, splitIdx);
+      const rightList = list.slice(splitIdx);
+      const ratio = leftList.reduce((s, it) => s + it.val, 0) / sum;
+      if (horizontal) {
+        const w1 = w * ratio;
+        layoutSlice(leftList, x, y, w1, h, false);
+        layoutSlice(rightList, x + w1, y, w - w1, h, false);
+      } else {
+        const h1 = h * ratio;
+        layoutSlice(leftList, x, y, w, h1, true);
+        layoutSlice(rightList, x, y + h1, w, h - h1, true);
+      }
+    };
+    layoutSlice(safeItems, 10, 8, 240, 118, true);
+    return (
+      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
+        {rects.map((r, i) => {
+          const fill = slatePalette[i % slatePalette.length];
+          const isLightTile = fill === '#D2DAFA';
+          return (
+            <g key={i} style={{ cursor: 'pointer' }} onClick={() => fireSelect(r.idx, vals[r.idx] ?? r.val)}>
+              <rect
+                x={r.x}
+                y={r.y}
+                width={Math.max(2, r.w - 1.5)}
+                height={Math.max(2, r.h - 1.5)}
+                rx={3}
+                fill={fill}
+                stroke="#FFFFFF"
+                strokeWidth={1.2}
+              />
+              {r.w > 28 && r.h > 18 && (
+                <text
+                  x={r.x + 5}
+                  y={r.y + 13}
+                  fontSize={8.5}
+                  fontWeight={600}
+                  fill={isLightTile ? '#1B1C1F' : '#FFFFFF'}
+                >
+                  {r.cat.slice(0, 6)}
+                </text>
+              )}
+              {r.w > 34 && r.h > 30 && (
+                <text x={r.x + 5} y={r.y + 24} fontSize={8} fill={isLightTile ? '#31363F' : '#F3F5FF'}>
+                  {Math.round(vals[r.idx] ?? r.val)}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    );
+  }
+
+  if (cType === 'sankey') {
+    const items = vals.map((v, i) => ({
+      cat: cats[i] ?? `源${i + 1}`,
+      val: Math.max(1, Math.abs(v)),
+      idx: i,
+    }));
+    const safeItems = items.length > 0 ? items : [{ cat: '源1', val: 10, idx: 0 }];
+    const total = safeItems.reduce((s, it) => s + it.val, 0) || 1;
+    const availH = 104;
+    const leftX = 38;
+    const rightX = 206;
+    const nodeW = 12;
+    let curLeftY = 14;
+    let curRightY = 18;
+    const totalBandH = Math.max(20, availH - (safeItems.length - 1) * 4);
+    const rendered = safeItems.map((it) => {
+      const h = Math.max(6, (it.val / total) * totalBandH);
+      const ly = curLeftY;
+      const ry = curRightY;
+      curLeftY += h + 4;
+      curRightY += h;
+      return { ...it, h, ly, ry };
+    });
+    const rightNodeH = Math.max(16, curRightY - 18);
+    return (
+      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
+        {rendered.map((it) => {
+          const x1 = leftX + nodeW;
+          const y1 = it.ly + it.h / 2;
+          const x2 = rightX;
+          const y2 = it.ry + it.h / 2;
+          const cx1 = x1 + (x2 - x1) * 0.45;
+          const cx2 = x1 + (x2 - x1) * 0.55;
+          return (
+            <g key={it.idx} style={{ cursor: 'pointer' }} onClick={() => fireSelect(it.idx, vals[it.idx] ?? it.val)}>
+              <path
+                d={`M ${x1} ${y1.toFixed(1)} C ${cx1.toFixed(1)} ${y1.toFixed(1)}, ${cx2.toFixed(1)} ${y2.toFixed(1)}, ${x2} ${y2.toFixed(1)}`}
+                fill="none"
+                stroke="#D2DAFA"
+                strokeWidth={Math.max(2, it.h - 1)}
+              />
+              <rect x={leftX} y={it.ly} width={nodeW} height={it.h} rx={2} fill="#2C53F1" />
+              <text x={leftX - 4} y={it.ly + it.h / 2 + 3} textAnchor="end" fontSize={8} fill="#31363F">
+                {it.cat.slice(0, 5)}
+              </text>
+            </g>
+          );
+        })}
+        <rect x={rightX} y={18} width={nodeW} height={rightNodeH} rx={2} fill="#4E5565" />
+        <text x={rightX + nodeW + 4} y={18 + rightNodeH / 2 + 3} fontSize={8.5} fontWeight={600} fill="#1B1C1F">
+          {primaryName.slice(0, 5)}
+        </text>
+      </svg>
+    );
+  }
+
+  if (cType === 'heatmap') {
+    const heatRamp = ['#F3F5FF', '#D2DAFA', '#7D8698', '#4E5565', '#2C53F1'];
+    const seriesList = data.series.length > 0 ? data.series : [{ name: '系列1', values: [0] }];
+    const rowCount = seriesList.length;
+    const colCount = Math.max(1, cats.length || vals.length);
+    const allV = seriesList.flatMap((s) => s.values);
+    const minH = allV.length > 0 ? Math.min(...allV) : 0;
+    const maxH = allV.length > 0 ? Math.max(...allV) : 1;
+    const spanH = maxH - minH || 1;
+    const ox = 46;
+    const oy = 14;
+    const cellW = Math.min(44, 196 / colCount);
+    const cellH = Math.min(28, 92 / rowCount);
+    return (
+      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
+        {seriesList.map((ser, rIdx) => {
+          const y = oy + rIdx * cellH;
+          return (
+            <g key={rIdx}>
+              <text x={ox - 4} y={y + cellH / 2 + 3} textAnchor="end" fontSize={8} fill="#4E5565">
+                {ser.name.slice(0, 5)}
+              </text>
+              {Array.from({ length: colCount }, (_, cIdx) => {
+                const v = ser.values[cIdx] ?? 0;
+                const norm = Math.min(1, Math.max(0, (v - minH) / spanH));
+                const rampIdx = Math.min(heatRamp.length - 1, Math.floor(norm * heatRamp.length));
+                const fill = heatRamp[rampIdx];
+                const textFill = rampIdx >= 2 ? '#FFFFFF' : '#1B1C1F';
+                const x = ox + cIdx * cellW;
+                return (
+                  <g
+                    key={cIdx}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => fireSelect(cIdx, v, ser.name)}
+                  >
+                    <rect
+                      x={x}
+                      y={y}
+                      width={Math.max(4, cellW - 2)}
+                      height={Math.max(4, cellH - 2)}
+                      rx={2}
+                      fill={fill}
+                    />
+                    <text
+                      x={x + (cellW - 2) / 2}
+                      y={y + (cellH - 2) / 2 + 3}
+                      textAnchor="middle"
+                      fontSize={8}
+                      fill={textFill}
+                    >
+                      {Math.round(v * 10) / 10}
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
+          );
+        })}
+        {Array.from({ length: colCount }, (_, cIdx) => (
+          <text
+            key={cIdx}
+            x={ox + cIdx * cellW + (cellW - 2) / 2}
+            y={oy + rowCount * cellH + 12}
+            textAnchor="middle"
+            fontSize={8}
+            fill="#7D8698"
+          >
+            {(cats[cIdx] ?? `C${cIdx + 1}`).slice(0, 5)}
+          </text>
+        ))}
+      </svg>
+    );
+  }
+
   // Default Bar
   const plotW = 220;
   const plotH = 88;
@@ -655,6 +1053,456 @@ type ISheetIoAdapterRenderFn = NonNullable<
   ReturnType<ISheetIoService['getAdapter']>['renderChart']
 >;
 
+const FloatingSlicerCard: React.FC<{
+  slicer: ISheetSlicerConfig;
+  members: string[];
+  onMove: (left: number, top: number) => void;
+  onRemove: () => void;
+  onChangeSelection: (selectedValues?: string[]) => void;
+}> = ({ slicer, members, onMove, onRemove, onChangeSelection }) => {
+  const selectedSet = new Set(slicer.selectedValues ?? []);
+  const hasActiveFilter = selectedSet.size > 0;
+
+  const handleDragStart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origL = slicer.left;
+    const origT = slicer.top;
+    const onMouseMove = (ev: MouseEvent) => {
+      onMove(Math.max(8, origL + (ev.clientX - startX)), Math.max(8, origT + (ev.clientY - startY)));
+    };
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const toggleMember = (val: string) => {
+    const next = new Set(selectedSet);
+    if (next.has(val)) {
+      next.delete(val);
+    } else {
+      next.add(val);
+    }
+    onChangeSelection(next.size > 0 ? Array.from(next) : undefined);
+  };
+
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        left: slicer.left,
+        top: slicer.top,
+        width: slicer.width,
+        height: slicer.height,
+        background: '#FFFFFF',
+        border: '1px solid #E3E5EA',
+        borderRadius: 8,
+        boxShadow: '0 4px 16px rgba(27, 28, 31, 0.08)',
+        display: 'flex',
+        flexDirection: 'column',
+        pointerEvents: 'auto',
+        overflow: 'hidden',
+        zIndex: 26,
+      }}
+    >
+      <div
+        onMouseDown={handleDragStart}
+        style={{
+          padding: '6px 10px',
+          background: '#F9FAFB',
+          borderBottom: '1px solid #E3E5EA',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          cursor: 'move',
+          fontSize: 11.5,
+          fontWeight: 600,
+          color: '#1B1C1F',
+        }}
+      >
+        <span>{slicer.title}</span>
+        <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+          <button
+            type="button"
+            disabled={!hasActiveFilter}
+            onClick={() => onChangeSelection(undefined)}
+            style={{
+              border: '1px solid #D2DAFA',
+              background: hasActiveFilter ? '#F3F5FF' : '#FFFFFF',
+              color: hasActiveFilter ? '#2C53F1' : '#7D8698',
+              fontSize: 10,
+              borderRadius: 4,
+              padding: '1px 5px',
+              cursor: hasActiveFilter ? 'pointer' : 'default',
+            }}
+          >
+            清除
+          </button>
+          <button
+            type="button"
+            onClick={onRemove}
+            title="移除切片器"
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: '#7D8698',
+              cursor: 'pointer',
+              fontSize: 13,
+              lineHeight: 1,
+            }}
+          >
+            ×
+          </button>
+        </span>
+      </div>
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          padding: 8,
+          overflowY: 'auto',
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignContent: 'flex-start',
+          gap: 5,
+        }}
+      >
+        {members.length === 0 ? (
+          <span style={{ fontSize: 11, color: '#7D8698' }}>暂无可筛选成员</span>
+        ) : (
+          members.map((m) => {
+            const active = selectedSet.has(m);
+            return (
+              <button
+                key={m}
+                type="button"
+                onClick={() => toggleMember(m)}
+                style={{
+                  border: `1px solid ${active ? '#2C53F1' : '#E3E5EA'}`,
+                  background: active ? '#F3F5FF' : '#F9FAFB',
+                  color: active ? '#2C53F1' : '#31363F',
+                  fontWeight: active ? 600 : 400,
+                  fontSize: 11,
+                  borderRadius: 5,
+                  padding: '3px 8px',
+                  cursor: 'pointer',
+                }}
+              >
+                {m}
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+};
+
+const FloatingTimelineCard: React.FC<{
+  timeline: ISheetTimelineConfig;
+  onMove: (left: number, top: number) => void;
+  onRemove: () => void;
+  onUpdateGranularity: (granularity: SheetTimelineGranularity) => void;
+  onApplyFilter: (startDate?: string, endDate?: string) => void;
+}> = ({ timeline, onMove, onRemove, onUpdateGranularity, onApplyFilter }) => {
+  const hasActiveRange = Boolean(timeline.startDate || timeline.endDate);
+
+  const handleDragStart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origL = timeline.left;
+    const origT = timeline.top;
+    const onMouseMove = (ev: MouseEvent) => {
+      onMove(Math.max(8, origL + (ev.clientX - startX)), Math.max(8, origT + (ev.clientY - startY)));
+    };
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const placeholderHint =
+    timeline.granularity === 'year'
+      ? '2026'
+      : timeline.granularity === 'quarter'
+        ? '2026-Q1'
+        : timeline.granularity === 'month'
+          ? '2026-01'
+          : '2026-01-01';
+
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        left: timeline.left,
+        top: timeline.top,
+        width: timeline.width,
+        height: timeline.height,
+        background: '#FFFFFF',
+        border: '1px solid #E3E5EA',
+        borderRadius: 8,
+        boxShadow: '0 4px 16px rgba(27, 28, 31, 0.08)',
+        display: 'flex',
+        flexDirection: 'column',
+        pointerEvents: 'auto',
+        overflow: 'hidden',
+        zIndex: 26,
+      }}
+    >
+      <div
+        onMouseDown={handleDragStart}
+        style={{
+          padding: '6px 10px',
+          background: '#F9FAFB',
+          borderBottom: '1px solid #E3E5EA',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          cursor: 'move',
+          fontSize: 11.5,
+          fontWeight: 600,
+          color: '#1B1C1F',
+        }}
+      >
+        <span>{timeline.title}</span>
+        <span style={{ display: 'inline-flex', gap: 5, alignItems: 'center' }}>
+          <select
+            value={timeline.granularity}
+            onMouseDown={(e) => e.stopPropagation()}
+            onChange={(e) => onUpdateGranularity(e.target.value as SheetTimelineGranularity)}
+            style={{
+              fontSize: 10.5,
+              border: '1px solid #E3E5EA',
+              background: '#FFFFFF',
+              color: '#31363F',
+              borderRadius: 4,
+              padding: '1px 4px',
+            }}
+          >
+            <option value="year">按年</option>
+            <option value="quarter">按季</option>
+            <option value="month">按月</option>
+            <option value="day">按日</option>
+          </select>
+          <button
+            type="button"
+            disabled={!hasActiveRange}
+            onClick={() => onApplyFilter(undefined, undefined)}
+            style={{
+              border: '1px solid #D2DAFA',
+              background: hasActiveRange ? '#F3F5FF' : '#FFFFFF',
+              color: hasActiveRange ? '#2C53F1' : '#7D8698',
+              fontSize: 10,
+              borderRadius: 4,
+              padding: '1px 5px',
+              cursor: hasActiveRange ? 'pointer' : 'default',
+            }}
+          >
+            清除
+          </button>
+          <button
+            type="button"
+            onClick={onRemove}
+            title="移除时间轴"
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: '#7D8698',
+              cursor: 'pointer',
+              fontSize: 13,
+              lineHeight: 1,
+            }}
+          >
+            ×
+          </button>
+        </span>
+      </div>
+      <div
+        style={{
+          flex: 1,
+          padding: '8px 10px',
+          display: 'grid',
+          gridTemplateColumns: '1fr auto 1fr',
+          gap: 6,
+          alignItems: 'center',
+        }}
+      >
+        <input
+          type={timeline.granularity === 'day' ? 'date' : 'text'}
+          value={timeline.startDate ?? ''}
+          placeholder={`起始 (${placeholderHint})`}
+          onChange={(e) => onApplyFilter(e.target.value || undefined, timeline.endDate)}
+          style={{
+            width: '100%',
+            boxSizing: 'border-box',
+            fontSize: 11,
+            padding: '4px 6px',
+            borderRadius: 5,
+            border: '1px solid #E3E5EA',
+            background: '#FFFFFF',
+            color: '#1B1C1F',
+          }}
+        />
+        <span style={{ fontSize: 11, color: '#7D8698' }}>至</span>
+        <input
+          type={timeline.granularity === 'day' ? 'date' : 'text'}
+          value={timeline.endDate ?? ''}
+          placeholder={`结束 (${placeholderHint})`}
+          onChange={(e) => onApplyFilter(timeline.startDate, e.target.value || undefined)}
+          style={{
+            width: '100%',
+            boxSizing: 'border-box',
+            fontSize: 11,
+            padding: '4px 6px',
+            borderRadius: 5,
+            border: '1px solid #E3E5EA',
+            background: '#FFFFFF',
+            color: '#1B1C1F',
+          }}
+        />
+      </div>
+    </div>
+  );
+};
+
+const FloatingShapeCard: React.FC<{
+  shape: ISheetFloatingShape;
+  displayText: string;
+  onMove: (left: number, top: number) => void;
+  onRemove: () => void;
+}> = ({ shape, displayText, onMove, onRemove }) => {
+  const fill = shape.fillColor || '#F3F5FF';
+  const stroke = shape.strokeColor || '#2C53F1';
+  const textColor = shape.textColor || '#1B1C1F';
+
+  const handleDragStart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origL = shape.left;
+    const origT = shape.top;
+    const onMouseMove = (ev: MouseEvent) => {
+      onMove(Math.max(4, origL + (ev.clientX - startX)), Math.max(4, origT + (ev.clientY - startY)));
+    };
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const renderShapeGeometry = () => {
+    switch (shape.shapeType) {
+      case 'roundRect':
+        return <rect x={2} y={2} width={96} height={96} rx={14} fill={fill} stroke={stroke} strokeWidth={2} />;
+      case 'ellipse':
+        return <ellipse cx={50} cy={50} rx={48} ry={46} fill={fill} stroke={stroke} strokeWidth={2} />;
+      case 'diamond':
+        return <polygon points="50,3 97,50 50,97 3,50" fill={fill} stroke={stroke} strokeWidth={2} />;
+      case 'arrow':
+        return (
+          <polygon
+            points="3,28 66,28 66,8 97,50 66,92 66,72 3,72"
+            fill={fill}
+            stroke={stroke}
+            strokeWidth={2}
+          />
+        );
+      case 'callout':
+        return (
+          <polygon
+            points="4,4 96,4 96,74 42,74 22,96 26,74 4,74"
+            fill={fill}
+            stroke={stroke}
+            strokeWidth={2}
+          />
+        );
+      case 'rect':
+      default:
+        return <rect x={2} y={2} width={96} height={96} rx={3} fill={fill} stroke={stroke} strokeWidth={2} />;
+    }
+  };
+
+  return (
+    <div
+      onMouseDown={handleDragStart}
+      style={{
+        position: 'absolute',
+        left: shape.left,
+        top: shape.top,
+        width: shape.width,
+        height: shape.height,
+        pointerEvents: 'auto',
+        cursor: 'move',
+        zIndex: 24,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <svg
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
+      >
+        {renderShapeGeometry()}
+      </svg>
+      <span
+        style={{
+          position: 'relative',
+          padding: '4px 8px',
+          color: textColor,
+          fontSize: 12,
+          fontWeight: 600,
+          textAlign: 'center',
+          lineHeight: 1.3,
+          wordBreak: 'break-word',
+          pointerEvents: 'none',
+        }}
+      >
+        {displayText}
+      </span>
+      <button
+        type="button"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onRemove();
+        }}
+        title="移除浮动图形"
+        style={{
+          position: 'absolute',
+          top: 2,
+          right: 2,
+          width: 16,
+          height: 16,
+          borderRadius: 4,
+          border: '1px solid #E3E5EA',
+          background: '#FFFFFF',
+          color: '#7D8698',
+          fontSize: 11,
+          lineHeight: 1,
+          padding: 0,
+          cursor: 'pointer',
+        }}
+      >
+        ×
+      </button>
+    </div>
+  );
+};
+
 export const SheetRichOverlayHost: React.FC = () => {
   const instanceService = useDependency(IUniverInstanceService);
   const commandService = useDependency(ICommandService);
@@ -818,6 +1666,41 @@ export const SheetRichOverlayHost: React.FC = () => {
     const charts = (metadata.charts ?? []).filter(
       (ch) => !ch.sheetId || ch.sheetId === activeSheetId
     );
+    const slicers = (metadata.slicers ?? []).filter(
+      (sl) => !sl.sheetId || sl.sheetId === activeSheetId
+    );
+    const timelines = (metadata.timelines ?? []).filter(
+      (tl) => !tl.sheetId || tl.sheetId === activeSheetId
+    );
+    const shapes = (metadata.shapes ?? []).filter(
+      (sh) => !sh.sheetId || sh.sheetId === activeSheetId
+    );
+    const outlines = (metadata.outlines ?? []).filter((o) => o.sheetId === activeSheetId);
+
+    const outlinePills: Array<{
+      outline: ISheetOutlineGroup;
+      left: number;
+      top: number;
+    }> = [];
+    for (const o of outlines) {
+      if (o.dimension === 'row') {
+        const anchorRow = Math.max(0, o.startIndex - 1);
+        const coord = skeleton.getCellWithCoordByIndex(anchorRow, 0);
+        const top = (coord.startY - colHeaderH - vpScrollXY.y) * scaleY + 2;
+        const left = Math.max(2, (o.level - 1) * 18 + 2);
+        if (top >= -16 && top <= canvasRect.height) {
+          outlinePills.push({ outline: o, left, top });
+        }
+      } else {
+        const anchorCol = Math.max(0, o.startIndex - 1);
+        const coord = skeleton.getCellWithCoordByIndex(0, anchorCol);
+        const left = (coord.startX - rowHeaderW - vpScrollXY.x) * scaleX + 2;
+        const top = Math.max(2, (o.level - 1) * 18 + 2);
+        if (left >= -16 && left <= canvasRect.width) {
+          outlinePills.push({ outline: o, left, top });
+        }
+      }
+    }
 
     const printOrientation = metadata.printConfig?.paperOrientation ?? 'A4_LANDSCAPE';
     const showPageBreakLines =
@@ -846,6 +1729,10 @@ export const SheetRichOverlayHost: React.FC = () => {
       scrollY,
       boxes,
       charts,
+      slicers,
+      timelines,
+      shapes,
+      outlinePills,
       overlayBackgroundUrl: metadata.printConfig?.overlayBackgroundUrl ?? '',
       showPageBreakLines,
       pageBreakX,
@@ -863,7 +1750,19 @@ export const SheetRichOverlayHost: React.FC = () => {
 
   if (!overlayState) return null;
 
-  const { viewportBox, boxes, charts, sheetCfg, unitId, sheetId, overlayBackgroundUrl } = overlayState;
+  const {
+    viewportBox,
+    boxes,
+    charts,
+    slicers,
+    timelines,
+    shapes,
+    outlinePills,
+    sheetCfg,
+    unitId,
+    sheetId,
+    overlayBackgroundUrl,
+  } = overlayState;
 
   const renderSparklineNode = (box: IOverlayCellBox) => {
     const spark = box.meta.sparkline!;
@@ -878,27 +1777,42 @@ export const SheetRichOverlayHost: React.FC = () => {
     }
     if (vals.length === 0) return null;
     const color = spark.color || '#2C53F1';
-    const negColor = spark.negativeColor || '#94A3B8';
-    const min = Math.min(0, ...vals);
-    const max = Math.max(1, ...vals);
+    const negColor = spark.negativeColor || '#7D8698';
+    const highVal = Math.max(...vals);
+    const lowVal = Math.min(...vals);
+    const highIdx = vals.indexOf(highVal);
+    const lowIdx = vals.indexOf(lowVal);
+    const min = Math.min(0, lowVal);
+    const max = Math.max(1, highVal);
     const span = max - min || 1;
+    const isWinLoss = spark.type === 'winLoss' || spark.type === 'winloss';
 
-    if (spark.type === 'bar' || spark.type === 'winloss') {
+    const isHighlighted = (idx: number) =>
+      (spark.showHighPoint && idx === highIdx) ||
+      (spark.showLowPoint && idx === lowIdx) ||
+      (spark.showFirstPoint && idx === 0) ||
+      (spark.showLastPoint && idx === vals.length - 1);
+
+    if (spark.type === 'bar' || isWinLoss) {
       const bw = Math.max(4, Math.floor(82 / vals.length) - 2);
       return (
         <svg viewBox="0 0 96 24" style={{ width: '92%', height: '78%' }}>
+          {isWinLoss && <line x1={4} y1={12} x2={92} y2={12} stroke="#E3E5EA" strokeWidth={0.8} />}
           {vals.map((v, i) => {
             const x = 6 + i * (bw + 2);
-            if (spark.type === 'winloss') {
+            const marker = isHighlighted(i);
+            const barFill = marker ? '#1B1C1F' : v >= 0 ? color : negColor;
+            if (isWinLoss) {
+              if (v === 0) return null;
               return (
                 <rect
                   key={i}
                   x={x}
-                  y={v >= 0 ? 4 : 13}
+                  y={v > 0 ? 3.5 : 13}
                   width={bw}
-                  height={8}
+                  height={7.5}
                   rx={1}
-                  fill={v >= 0 ? color : negColor}
+                  fill={barFill}
                 />
               );
             }
@@ -911,7 +1825,7 @@ export const SheetRichOverlayHost: React.FC = () => {
                 width={bw}
                 height={h}
                 rx={1}
-                fill={v >= 0 ? color : negColor}
+                fill={barFill}
               />
             );
           })}
@@ -919,16 +1833,28 @@ export const SheetRichOverlayHost: React.FC = () => {
       );
     }
 
-    const pts = vals
-      .map((v, i) => {
-        const x = vals.length === 1 ? 48 : 6 + (i / (vals.length - 1)) * 84;
-        const y = 20 - ((v - min) / span) * 16;
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
+    const coords = vals.map((v, i) => {
+      const x = vals.length === 1 ? 48 : 6 + (i / (vals.length - 1)) * 84;
+      const y = 20 - ((v - min) / span) * 16;
+      return { x, y, v, i };
+    });
+    const pts = coords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
     return (
       <svg viewBox="0 0 96 24" style={{ width: '92%', height: '78%' }}>
         <polyline fill="none" stroke={color} strokeWidth={1.6} points={pts} />
+        {coords.map((p) => {
+          const marker = isHighlighted(p.i);
+          if (!marker && !(p.v < 0 && spark.negativeColor)) return null;
+          return (
+            <circle
+              key={p.i}
+              cx={p.x}
+              cy={p.y}
+              r={2.3}
+              fill={p.v < 0 && spark.negativeColor ? negColor : '#1B1C1F'}
+            />
+          );
+        })}
       </svg>
     );
   };
@@ -1242,6 +2168,152 @@ export const SheetRichOverlayHost: React.FC = () => {
                 : `已取消图表筛选`
             );
             setTimeout(() => setDrillToast(null), 2600);
+          }}
+        />
+      ))}
+
+      {/* Row & Column Outline +/- Toggle Pills */}
+      {outlinePills.map(({ outline, left, top }) => (
+        <button
+          key={outline.id}
+          type="button"
+          title={`${outline.dimension === 'row' ? '行' : '列'}分级组合 L${outline.level} (${outline.startIndex + 1}-${outline.endIndex + 1})`}
+          onClick={(e) => {
+            e.stopPropagation();
+            commandService.syncExecuteCommand(ToggleSheetOutlineCommand.id, {
+              unitId,
+              outlineId: outline.id,
+            });
+          }}
+          style={{
+            position: 'absolute',
+            left,
+            top,
+            width: 16,
+            height: 16,
+            borderRadius: 4,
+            border: '1px solid #D2DAFA',
+            background: outline.collapsed ? '#F3F5FF' : '#FFFFFF',
+            color: '#2C53F1',
+            fontSize: 11,
+            fontWeight: 700,
+            lineHeight: 1,
+            padding: 0,
+            cursor: 'pointer',
+            pointerEvents: 'auto',
+            zIndex: 22,
+          }}
+        >
+          {outline.collapsed ? '+' : '-'}
+        </button>
+      ))}
+
+      {/* Formula-Backed Floating Shapes Layer */}
+      {shapes.map((sh) => (
+        <FloatingShapeCard
+          key={sh.id}
+          shape={{
+            ...sh,
+            left: sh.left - overlayState.scrollX,
+            top: sh.top - overlayState.scrollY,
+          }}
+          displayText={resolveShapeDisplayText(sheetCfg, sh)}
+          onMove={(nextVisL, nextVisT) => {
+            commandService.syncExecuteCommand(AddOrUpdateSheetShapeCommand.id, {
+              unitId,
+              shape: {
+                ...sh,
+                left: nextVisL + overlayState.scrollX,
+                top: nextVisT + overlayState.scrollY,
+              },
+            });
+          }}
+          onRemove={() => {
+            commandService.syncExecuteCommand(RemoveSheetShapeCommand.id, {
+              unitId,
+              shapeId: sh.id,
+            });
+          }}
+        />
+      ))}
+
+      {/* Interactive Slicer Cards Layer */}
+      {slicers.map((sl) => (
+        <FloatingSlicerCard
+          key={sl.id}
+          slicer={{
+            ...sl,
+            left: sl.left - overlayState.scrollX,
+            top: sl.top - overlayState.scrollY,
+          }}
+          members={extractSlicerMembers(sheetCfg, sl)}
+          onMove={(nextVisL, nextVisT) => {
+            commandService.syncExecuteCommand(AddOrUpdateSheetSlicerCommand.id, {
+              unitId,
+              slicer: {
+                ...sl,
+                left: nextVisL + overlayState.scrollX,
+                top: nextVisT + overlayState.scrollY,
+              },
+            });
+          }}
+          onRemove={() => {
+            commandService.syncExecuteCommand(RemoveSheetSlicerCommand.id, {
+              unitId,
+              slicerId: sl.id,
+            });
+          }}
+          onChangeSelection={(selectedValues) => {
+            commandService.syncExecuteCommand(ApplySheetSlicerSelectionCommand.id, {
+              unitId,
+              slicerId: sl.id,
+              selectedValues,
+            });
+          }}
+        />
+      ))}
+
+      {/* Interactive Date Timeline Cards Layer */}
+      {timelines.map((tl) => (
+        <FloatingTimelineCard
+          key={tl.id}
+          timeline={{
+            ...tl,
+            left: tl.left - overlayState.scrollX,
+            top: tl.top - overlayState.scrollY,
+          }}
+          onMove={(nextVisL, nextVisT) => {
+            commandService.syncExecuteCommand(AddOrUpdateSheetTimelineCommand.id, {
+              unitId,
+              timeline: {
+                ...tl,
+                left: nextVisL + overlayState.scrollX,
+                top: nextVisT + overlayState.scrollY,
+              },
+            });
+          }}
+          onRemove={() => {
+            commandService.syncExecuteCommand(RemoveSheetTimelineCommand.id, {
+              unitId,
+              timelineId: tl.id,
+            });
+          }}
+          onUpdateGranularity={(granularity) => {
+            commandService.syncExecuteCommand(AddOrUpdateSheetTimelineCommand.id, {
+              unitId,
+              timeline: {
+                ...tl,
+                granularity,
+              },
+            });
+          }}
+          onApplyFilter={(startDate, endDate) => {
+            commandService.syncExecuteCommand(ApplySheetTimelineFilterCommand.id, {
+              unitId,
+              timelineId: tl.id,
+              startDate,
+              endDate,
+            });
           }}
         />
       ))}

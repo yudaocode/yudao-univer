@@ -12,11 +12,15 @@ import {
 } from '@univerjs/sheets';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
+  AddOrUpdateSheetShapeCommand,
+  AddOrUpdateSheetSlicerCommand,
+  AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
   BindSheetCellDatasetCommand,
   cellCoordsToA1,
   colIndexToLetter,
   DeleteSheetFillRowCommand,
+  ExpandSheetOutlineToLevelCommand,
   exportSheetReportPackage,
   extractSheetFillChangeset,
   extractSheetFillValues,
@@ -24,6 +28,7 @@ import {
   generateSheetFormulaByPrompt,
   generateSheetReportByPrompt,
   getCellYudaoMeta,
+  GroupSheetOutlineCommand,
   importExcelIntoFillWorkbook,
   importSheetReportPackage,
   InsertSheetFillRowCommand,
@@ -39,13 +44,18 @@ import {
   type SheetCalcExcludeMode,
   type SheetFillWidgetType,
   type SheetFloatingChartType,
+  type SheetFloatingShapeType,
   type SheetPivotAggFunc,
+  type SheetPivotDateGroupBy,
+  type SheetPivotValueShowAs,
   type SheetPrintPaperPreset,
   type SheetPrintScaleMode,
   type SheetRichRenderType,
+  type SheetTimelineGranularity,
   type SheetValidatorPreset,
   ToggleSheetGroupCollapseCommand,
   ToggleSheetTreeNodeCommand,
+  UngroupSheetOutlineCommand,
   validateSheetFillFormAsync,
 } from '@yudao/univer-sheets';
 import React, { useEffect, useState } from 'react';
@@ -83,7 +93,18 @@ export const SheetInspectorPanel: React.FC = () => {
   const [pivotColCol, setPivotColCol] = useState(-1);
   const [pivotValCol, setPivotValCol] = useState(5);
   const [pivotAgg, setPivotAgg] = useState<SheetPivotAggFunc>('SUM');
+  const [pivotShowAs, setPivotShowAs] = useState<SheetPivotValueShowAs>('normal');
+  const [pivotDateGroup, setPivotDateGroup] = useState<'' | SheetPivotDateGroupBy>('');
   const [withPivotChart, setWithPivotChart] = useState(true);
+  const [slicerRange, setSlicerRange] = useState('A5:F15');
+  const [slicerCol, setSlicerCol] = useState(0);
+  const [slicerTitle, setSlicerTitle] = useState('维度筛选');
+  const [timelineRange, setTimelineRange] = useState('A5:F15');
+  const [timelineCol, setTimelineCol] = useState(0);
+  const [timelineGranularity, setTimelineGranularity] = useState<SheetTimelineGranularity>('month');
+  const [shapeType, setShapeType] = useState<SheetFloatingShapeType>('roundRect');
+  const [shapeFormula, setShapeFormula] = useState('=SUM(F6:F9)');
+  const [shapeText, setShapeText] = useState('汇总指标');
   const [fillResultMsg, setFillResultMsg] = useState('');
   const [fillResultOk, setFillResultOk] = useState(true);
   const [verLabel, setVerLabel] = useState('');
@@ -743,6 +764,110 @@ export const SheetInspectorPanel: React.FC = () => {
               树折叠切换
             </button>
           </div>
+
+          <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
+
+          <div style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
+            行列分级大纲组合 (Outline Levels)
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+            <button
+              type="button"
+              className="yudao-sheet-btn"
+              onClick={() => {
+                const lastSel = selections[selections.length - 1]?.range;
+                const sRow = lastSel ? lastSel.startRow : activeRow;
+                const eRow = lastSel ? lastSel.endRow : activeRow + 2;
+                commandService.syncExecuteCommand(GroupSheetOutlineCommand.id, {
+                  unitId,
+                  sheetId: sheet.getSheetId(),
+                  dimension: 'row',
+                  startIndex: sRow,
+                  endIndex: eRow,
+                });
+              }}
+            >
+              组合选区行
+            </button>
+            <button
+              type="button"
+              className="yudao-sheet-btn"
+              onClick={() => {
+                const lastSel = selections[selections.length - 1]?.range;
+                const sCol = lastSel ? lastSel.startColumn : activeCol;
+                const eCol = lastSel ? lastSel.endColumn : activeCol + 1;
+                commandService.syncExecuteCommand(GroupSheetOutlineCommand.id, {
+                  unitId,
+                  sheetId: sheet.getSheetId(),
+                  dimension: 'column',
+                  startIndex: sCol,
+                  endIndex: eCol,
+                });
+              }}
+            >
+              组合选区列
+            </button>
+            <button
+              type="button"
+              className="yudao-sheet-btn"
+              onClick={() => {
+                const sheetOutlines = templateService.getOutlines(unitId, sheet.getSheetId());
+                const hit = sheetOutlines[sheetOutlines.length - 1];
+                if (hit) {
+                  commandService.syncExecuteCommand(UngroupSheetOutlineCommand.id, {
+                    unitId,
+                    outlineId: hit.id,
+                  });
+                }
+              }}
+            >
+              取消组合
+            </button>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, color: '#4E5565' }}>
+            <span>行大纲层级:</span>
+            <span style={{ display: 'inline-flex', gap: 4 }}>
+              {[1, 2, 3].map((lvl) => (
+                <button
+                  key={`r_${lvl}`}
+                  type="button"
+                  className="yudao-sheet-btn"
+                  style={{ padding: '2px 8px', fontSize: 10.5 }}
+                  onClick={() =>
+                    commandService.syncExecuteCommand(ExpandSheetOutlineToLevelCommand.id, {
+                      unitId,
+                      sheetId: sheet.getSheetId(),
+                      dimension: 'row',
+                      maxVisibleLevel: lvl,
+                    })
+                  }
+                >
+                  {lvl}
+                </button>
+              ))}
+            </span>
+            <span>列大纲层级:</span>
+            <span style={{ display: 'inline-flex', gap: 4 }}>
+              {[1, 2, 3].map((lvl) => (
+                <button
+                  key={`c_${lvl}`}
+                  type="button"
+                  className="yudao-sheet-btn"
+                  style={{ padding: '2px 8px', fontSize: 10.5 }}
+                  onClick={() =>
+                    commandService.syncExecuteCommand(ExpandSheetOutlineToLevelCommand.id, {
+                      unitId,
+                      sheetId: sheet.getSheetId(),
+                      dimension: 'column',
+                      maxVisibleLevel: lvl,
+                    })
+                  }
+                >
+                  {lvl}
+                </button>
+              ))}
+            </span>
+          </div>
         </div>
       )}
 
@@ -843,7 +968,11 @@ export const SheetInspectorPanel: React.FC = () => {
             <div style={{ display: 'flex', gap: 4 }}>
               <select
                 style={{ width: 98 }}
-                value={cellMeta.sparkline?.type ?? 'none'}
+                value={
+                  cellMeta.sparkline?.type === 'winloss'
+                    ? 'winLoss'
+                    : (cellMeta.sparkline?.type ?? 'none')
+                }
                 onChange={(e) => {
                   const t = e.target.value;
                   if (t === 'none') {
@@ -851,9 +980,11 @@ export const SheetInspectorPanel: React.FC = () => {
                   } else {
                     patchCellMeta({
                       sparkline: {
-                        type: t as 'line' | 'bar' | 'winloss',
+                        ...cellMeta.sparkline,
+                        type: t as 'line' | 'bar' | 'winLoss',
                         dataRange: cellMeta.sparkline?.dataRange || 'D6:F6',
-                        color: '#2C53F1',
+                        color: cellMeta.sparkline?.color || '#2C53F1',
+                        negativeColor: cellMeta.sparkline?.negativeColor || '#7D8698',
                       },
                     });
                   }
@@ -862,7 +993,7 @@ export const SheetInspectorPanel: React.FC = () => {
                 <option value="none">无迷你图</option>
                 <option value="line">折线图</option>
                 <option value="bar">柱状图</option>
-                <option value="winloss">盈亏图</option>
+                <option value="winLoss">盈亏图 (Win/Loss)</option>
               </select>
               <input
                 type="text"
@@ -873,6 +1004,7 @@ export const SheetInspectorPanel: React.FC = () => {
                 onChange={(e) =>
                   patchCellMeta({
                     sparkline: {
+                      ...cellMeta.sparkline,
                       type: cellMeta.sparkline?.type ?? 'line',
                       dataRange: e.target.value,
                     },
@@ -881,6 +1013,104 @@ export const SheetInspectorPanel: React.FC = () => {
               />
             </div>
           </label>
+
+          {cellMeta.sparkline && (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4, fontSize: 11, color: '#4E5565' }}>
+              {[
+                { key: 'showHighPoint' as const, label: '高点' },
+                { key: 'showLowPoint' as const, label: '低点' },
+                { key: 'showFirstPoint' as const, label: '首点' },
+                { key: 'showLastPoint' as const, label: '末点' },
+              ].map((pt) => (
+                <label key={pt.key} style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(cellMeta.sparkline?.[pt.key])}
+                    onChange={(e) =>
+                      patchCellMeta({
+                        sparkline: {
+                          ...cellMeta.sparkline!,
+                          [pt.key]: e.target.checked || undefined,
+                        },
+                      })
+                    }
+                  />
+                  <span>{pt.label}</span>
+                </label>
+              ))}
+            </div>
+          )}
+
+          <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
+
+          <div style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
+            公式驱动浮动图形 (Formula Shapes)
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+            <label className="yudao-sheet-field-row">
+              <span>图形样式</span>
+              <select
+                value={shapeType}
+                onChange={(e) => setShapeType(e.target.value as SheetFloatingShapeType)}
+              >
+                <option value="rect">矩形 (Rect)</option>
+                <option value="roundRect">圆角卡 (RoundRect)</option>
+                <option value="ellipse">椭圆 (Ellipse)</option>
+                <option value="diamond">菱形 (Diamond)</option>
+                <option value="arrow">右向箭头 (Arrow)</option>
+                <option value="callout">标注气泡 (Callout)</option>
+              </select>
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>公式或静态文本</span>
+              <input
+                type="text"
+                placeholder="如 =SUM(F6:F9) 或 =F10"
+                value={shapeFormula}
+                onChange={(e) => setShapeFormula(e.target.value)}
+              />
+            </label>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              style={{ flex: 1, minWidth: 0, fontSize: 11, padding: '4px 6px', border: '1px solid #E3E5EA', borderRadius: 6 }}
+              placeholder="前缀模板如 合计: {value}"
+              value={shapeText}
+              onChange={(e) => setShapeText(e.target.value)}
+            />
+            <button
+              type="button"
+              className="yudao-sheet-btn is-soft-primary"
+              onClick={() => {
+                const rawF = shapeFormula.trim();
+                const isF = rawF.startsWith('=');
+                commandService.syncExecuteCommand(AddOrUpdateSheetShapeCommand.id, {
+                  unitId,
+                  shape: {
+                    id: `shape-${generateRandomId(5)}`,
+                    sheetId: sheet.getSheetId(),
+                    shapeType,
+                    formula: isF ? rawF : undefined,
+                    text: isF
+                      ? shapeText.includes('{value}')
+                        ? shapeText
+                        : undefined
+                      : rawF || shapeText,
+                    fillColor: '#F3F5FF',
+                    strokeColor: '#2C53F1',
+                    textColor: '#1B1C1F',
+                    left: 360,
+                    top: 56,
+                    width: 148,
+                    height: 60,
+                  },
+                });
+              }}
+            >
+              + 插入图形
+            </button>
+          </div>
 
           <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
 
@@ -1000,7 +1230,7 @@ export const SheetInspectorPanel: React.FC = () => {
           </div>
 
           <label className="yudao-sheet-field-row">
-            <span>新增浮动图表（支持 12 种图表与点击联动）</span>
+            <span>新增浮动图表（支持 18 种统计与业务图表联动）</span>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
               <select
                 value={chartType}
@@ -1018,6 +1248,12 @@ export const SheetInspectorPanel: React.FC = () => {
                 <option value="funnel">漏斗图 (Funnel)</option>
                 <option value="radar">雷达图 (Radar)</option>
                 <option value="gauge">仪表盘 (Gauge)</option>
+                <option value="histogram">直方分布图 (Histogram)</option>
+                <option value="boxplot">箱线分布图 (Boxplot)</option>
+                <option value="pareto">帕累托图 (Pareto)</option>
+                <option value="treemap">矩形树图 (Treemap)</option>
+                <option value="sankey">桑基流向图 (Sankey)</option>
+                <option value="heatmap">矩阵热力图 (Heatmap)</option>
               </select>
               <input
                 type="text"
@@ -1071,7 +1307,7 @@ export const SheetInspectorPanel: React.FC = () => {
           <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
 
           <div style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
-            一键生成 2D 数据透视表
+            一键生成 2D 数据透视表（11 种统计聚合 + 值显示方式）
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
             <label className="yudao-sheet-field-row">
@@ -1106,16 +1342,48 @@ export const SheetInspectorPanel: React.FC = () => {
               </select>
             </label>
             <label className="yudao-sheet-field-row">
-              <span>聚合函数</span>
+              <span>聚合函数 (11 种)</span>
               <select
                 value={pivotAgg}
                 onChange={(e) => setPivotAgg(e.target.value as SheetPivotAggFunc)}
               >
                 <option value="SUM">求和 (SUM)</option>
+                <option value="COUNT">数值计数 (COUNT)</option>
+                <option value="COUNTA">非空计数 (COUNTA)</option>
                 <option value="AVG">均值 (AVG)</option>
                 <option value="MAX">最大值 (MAX)</option>
                 <option value="MIN">最小值 (MIN)</option>
-                <option value="COUNT">计数 (COUNT)</option>
+                <option value="PRODUCT">乘积 (PRODUCT)</option>
+                <option value="STDEV">样本标准差 (STDEV)</option>
+                <option value="STDEVP">总体标准差 (STDEVP)</option>
+                <option value="VAR">样本方差 (VAR)</option>
+                <option value="VARP">总体方差 (VARP)</option>
+              </select>
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>值显示方式</span>
+              <select
+                value={pivotShowAs}
+                onChange={(e) => setPivotShowAs(e.target.value as SheetPivotValueShowAs)}
+              >
+                <option value="normal">常规汇总值</option>
+                <option value="percentOfGrandTotal">占总计百分比</option>
+                <option value="percentOfRow">占行汇总百分比</option>
+                <option value="percentOfColumn">占列汇总百分比</option>
+                <option value="runningTotal">按列累计值</option>
+                <option value="rankDesc">降序排名</option>
+              </select>
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>行维度日期分组</span>
+              <select
+                value={pivotDateGroup}
+                onChange={(e) => setPivotDateGroup(e.target.value as '' | SheetPivotDateGroupBy)}
+              >
+                <option value="">不按日期分组</option>
+                <option value="year">按年份 (YYYY年)</option>
+                <option value="quarter">按季度 (YYYY-QN)</option>
+                <option value="month">按月份 (YYYY-MM)</option>
               </select>
             </label>
           </div>
@@ -1139,6 +1407,8 @@ export const SheetInspectorPanel: React.FC = () => {
                   colDimCols: pivotColCol >= 0 ? [pivotColCol] : [],
                   valueCol: pivotValCol,
                   aggFunc: pivotAgg,
+                  valueShowAs: pivotShowAs,
+                  ...(pivotDateGroup ? { dateGroupBy: pivotDateGroup } : {}),
                   showSubtotals: true,
                   withPivotChart,
                   pivotChartType: chartType,
@@ -1147,6 +1417,120 @@ export const SheetInspectorPanel: React.FC = () => {
             }
           >
             生成交叉透视表 Sheet{withPivotChart ? ' + 联动透视图' : ''}
+          </button>
+
+          <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
+
+          <div style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
+            交互式切片器 & 日期时间轴筛选
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr 1fr', gap: 4 }}>
+            <label className="yudao-sheet-field-row">
+              <span>数据区间</span>
+              <input
+                type="text"
+                value={slicerRange}
+                onChange={(e) => setSlicerRange(e.target.value)}
+              />
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>筛选列</span>
+              <select value={slicerCol} onChange={(e) => setSlicerCol(Number(e.target.value))}>
+                {[0, 1, 2, 3, 4, 5].map((c) => (
+                  <option key={c} value={c}>
+                    {colIndexToLetter(c)} 列
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>切片器标题</span>
+              <input
+                type="text"
+                value={slicerTitle}
+                onChange={(e) => setSlicerTitle(e.target.value)}
+              />
+            </label>
+          </div>
+          <button
+            type="button"
+            className="yudao-sheet-btn is-soft-primary"
+            onClick={() => {
+              const curSlicers = templateService.getSlicers(unitId);
+              commandService.syncExecuteCommand(AddOrUpdateSheetSlicerCommand.id, {
+                unitId,
+                slicer: {
+                  id: `slicer-${generateRandomId(5)}`,
+                  sheetId: sheet.getSheetId(),
+                  title: slicerTitle || `${colIndexToLetter(slicerCol)} 列切片器`,
+                  sourceRange: slicerRange || 'A5:F15',
+                  columnIndex: slicerCol,
+                  left: 520,
+                  top: 240 + curSlicers.length * 24,
+                  width: 220,
+                  height: 132,
+                },
+              });
+            }}
+          >
+            + 插入交互切片器 (Slicer)
+          </button>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr 1fr', gap: 4 }}>
+            <label className="yudao-sheet-field-row">
+              <span>日期区间</span>
+              <input
+                type="text"
+                value={timelineRange}
+                onChange={(e) => setTimelineRange(e.target.value)}
+              />
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>日期列</span>
+              <select value={timelineCol} onChange={(e) => setTimelineCol(Number(e.target.value))}>
+                {[0, 1, 2, 3, 4, 5].map((c) => (
+                  <option key={c} value={c}>
+                    {colIndexToLetter(c)} 列
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>时间粒度</span>
+              <select
+                value={timelineGranularity}
+                onChange={(e) => setTimelineGranularity(e.target.value as SheetTimelineGranularity)}
+              >
+                <option value="year">按年 (Year)</option>
+                <option value="quarter">按季 (Quarter)</option>
+                <option value="month">按月 (Month)</option>
+                <option value="day">按日 (Day)</option>
+              </select>
+            </label>
+          </div>
+          <button
+            type="button"
+            className="yudao-sheet-btn"
+            onClick={() => {
+              const curTimelines = templateService.getTimelines(unitId);
+              commandService.syncExecuteCommand(AddOrUpdateSheetTimelineCommand.id, {
+                unitId,
+                timeline: {
+                  id: `timeline-${generateRandomId(5)}`,
+                  sheetId: sheet.getSheetId(),
+                  title: '日期时间轴',
+                  sourceRange: timelineRange || 'A5:F15',
+                  dateColumnIndex: timelineCol,
+                  granularity: timelineGranularity,
+                  left: 520,
+                  top: 384 + curTimelines.length * 24,
+                  width: 260,
+                  height: 86,
+                },
+              });
+            }}
+          >
+            + 插入日期时间轴 (Timeline)
           </button>
         </div>
       )}

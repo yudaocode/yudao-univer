@@ -1,8 +1,26 @@
-import { ICommandService, Inject, Injector, type IWorkbookData, type Workbook } from '@univerjs/core';
 import {
+  generateRandomId,
+  ICommandService,
+  type IDisposable,
+  Inject,
+  Injector,
+  type IWorkbookData,
+  type Workbook,
+} from '@univerjs/core';
+import {
+  AddOrUpdateSheetShapeCommand,
+  AddOrUpdateSheetSlicerCommand,
+  AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
+  ApplySheetSlicerSelectionCommand,
+  ApplySheetTimelineFilterCommand,
   BindSheetCellDatasetCommand,
+  bindWorkbookToHtml,
+  compareWorkbooks,
+  DeduplicateSheetRowsCommand,
   DeleteSheetFillRowCommand,
+  DrillDownSheetPivotCellCommand,
+  ExpandSheetOutlineToLevelCommand,
   exportSheetReportPackage,
   extractSheetFillChangeset,
   extractSheetFillValues,
@@ -10,6 +28,7 @@ import {
   GenerateSheetPivotCommand,
   generateSheetFormulaByPrompt,
   generateSheetReportByPrompt,
+  GroupSheetOutlineCommand,
   type IImportExcelToFillOptions,
   type IImportExcelToFillResult,
   importExcelIntoFillWorkbook,
@@ -22,27 +41,39 @@ import {
   type ISheetFillSubmitPayload,
   type ISheetFillValidationResult,
   type ISheetFloatingChart,
+  type ISheetFloatingShape,
   type ISheetImportOutcomeReport,
   type ISheetIoCapabilities,
   ISheetIoService,
   type ISheetLoopBlockConfig,
+  type ISheetOutlineGroup,
   type ISheetPaginationOptions,
   type ISheetPaginationResult,
   type ISheetPivotConfig,
   type ISheetPrintConfig,
   type ISheetProtectionConfig,
   type ISheetReportPackage,
+  type ISheetSlicerConfig,
   type ISheetTemplateMetadata,
   ISheetTemplateService,
+  type ISheetTimelineConfig,
   type ISheetVersionSnapshot,
+  type ISheetWorkbookDiffResult,
   paginateWorkbookSnapshot,
+  RemoveSheetShapeCommand,
+  RemoveSheetSlicerCommand,
+  RemoveSheetTimelineCommand,
   RestoreSheetVersionCommand,
   SaveSheetVersionCommand,
   scanWorkbookBoundCells,
   SetSheetCellMetaCommand,
   type SheetIoTarget,
+  SplitSheetTextToColumnsCommand,
   ToggleSheetGroupCollapseCommand,
+  ToggleSheetOutlineCommand,
   ToggleSheetTreeNodeCommand,
+  TrimSheetRangeWhitespaceCommand,
+  UngroupSheetOutlineCommand,
   validateSheetFillForm,
   validateSheetFillFormAsync,
 } from '@yudao/univer-sheets';
@@ -60,6 +91,18 @@ export class FEnterpriseWorkbook {
 
   getName(): string {
     return this._workbook.name;
+  }
+
+  getWorkbook(): Workbook {
+    return this._workbook;
+  }
+
+  getInjector(): Injector {
+    return this._injector;
+  }
+
+  getCommandService(): ICommandService {
+    return this._commandService;
   }
 
   save(): IWorkbookData {
@@ -134,6 +177,208 @@ export class FEnterpriseWorkbook {
       sourceSubUnitId,
       pivotConfig,
     });
+  }
+
+  drillDownPivotCell(pivotSheetId: string, row: number, col: number): string | null {
+    let detailId: string | null = null;
+    this._commandService.syncExecuteCommand(DrillDownSheetPivotCellCommand.id, {
+      unitId: this.getId(),
+      pivotSheetId,
+      row,
+      col,
+      onResult: (newSheetId: string | null) => {
+        detailId = newSheetId;
+      },
+    });
+    return detailId;
+  }
+
+  addOrUpdateSlicer(slicer: ISheetSlicerConfig): boolean {
+    return this._commandService.syncExecuteCommand(AddOrUpdateSheetSlicerCommand.id, {
+      unitId: this.getId(),
+      slicer,
+    });
+  }
+
+  removeSlicer(slicerId: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveSheetSlicerCommand.id, {
+      unitId: this.getId(),
+      slicerId,
+    });
+  }
+
+  getSlicers(sheetId?: string): ISheetSlicerConfig[] {
+    return this._injector.get(ISheetTemplateService).getSlicers(this.getId(), sheetId);
+  }
+
+  applySlicerSelection(slicerId: string, selectedValues?: string[]): boolean {
+    return this._commandService.syncExecuteCommand(ApplySheetSlicerSelectionCommand.id, {
+      unitId: this.getId(),
+      slicerId,
+      selectedValues,
+    });
+  }
+
+  addOrUpdateTimeline(timeline: ISheetTimelineConfig): boolean {
+    return this._commandService.syncExecuteCommand(AddOrUpdateSheetTimelineCommand.id, {
+      unitId: this.getId(),
+      timeline,
+    });
+  }
+
+  removeTimeline(timelineId: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveSheetTimelineCommand.id, {
+      unitId: this.getId(),
+      timelineId,
+    });
+  }
+
+  getTimelines(sheetId?: string): ISheetTimelineConfig[] {
+    return this._injector.get(ISheetTemplateService).getTimelines(this.getId(), sheetId);
+  }
+
+  applyTimelineFilter(timelineId: string, startDate?: string, endDate?: string): boolean {
+    return this._commandService.syncExecuteCommand(ApplySheetTimelineFilterCommand.id, {
+      unitId: this.getId(),
+      timelineId,
+      startDate,
+      endDate,
+    });
+  }
+
+  groupRows(startRow: number, endRow: number, sheetId?: string): string {
+    const outlineId = `outline_${generateRandomId(6)}`;
+    this._commandService.syncExecuteCommand(GroupSheetOutlineCommand.id, {
+      unitId: this.getId(),
+      sheetId,
+      outlineId,
+      dimension: 'row',
+      startIndex: startRow,
+      endIndex: endRow,
+    });
+    return outlineId;
+  }
+
+  groupColumns(startCol: number, endCol: number, sheetId?: string): string {
+    const outlineId = `outline_${generateRandomId(6)}`;
+    this._commandService.syncExecuteCommand(GroupSheetOutlineCommand.id, {
+      unitId: this.getId(),
+      sheetId,
+      outlineId,
+      dimension: 'column',
+      startIndex: startCol,
+      endIndex: endCol,
+    });
+    return outlineId;
+  }
+
+  ungroupOutline(outlineId: string): boolean {
+    return this._commandService.syncExecuteCommand(UngroupSheetOutlineCommand.id, {
+      unitId: this.getId(),
+      outlineId,
+    });
+  }
+
+  toggleOutlineGroup(outlineId: string, collapsed?: boolean): boolean {
+    return this._commandService.syncExecuteCommand(ToggleSheetOutlineCommand.id, {
+      unitId: this.getId(),
+      outlineId,
+      collapsed,
+    });
+  }
+
+  expandOutlineToLevel(
+    dimension: 'row' | 'column',
+    maxVisibleLevel: number,
+    sheetId?: string
+  ): boolean {
+    return this._commandService.syncExecuteCommand(ExpandSheetOutlineToLevelCommand.id, {
+      unitId: this.getId(),
+      sheetId,
+      dimension,
+      maxVisibleLevel,
+    });
+  }
+
+  getOutlines(sheetId?: string): ISheetOutlineGroup[] {
+    return this._injector.get(ISheetTemplateService).getOutlines(this.getId(), sheetId);
+  }
+
+  addOrUpdateShape(shape: ISheetFloatingShape): boolean {
+    return this._commandService.syncExecuteCommand(AddOrUpdateSheetShapeCommand.id, {
+      unitId: this.getId(),
+      shape,
+    });
+  }
+
+  removeShape(shapeId: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveSheetShapeCommand.id, {
+      unitId: this.getId(),
+      shapeId,
+    });
+  }
+
+  getShapes(sheetId?: string): ISheetFloatingShape[] {
+    return this._injector.get(ISheetTemplateService).getShapes(this.getId(), sheetId);
+  }
+
+  deduplicateRows(
+    rangeA1: string,
+    keyColOffsets?: number[],
+    hasHeader?: boolean,
+    sheetId?: string
+  ): number {
+    let removed = 0;
+    this._commandService.syncExecuteCommand(DeduplicateSheetRowsCommand.id, {
+      unitId: this.getId(),
+      sheetId,
+      rangeA1,
+      keyColOffsets,
+      hasHeader,
+      onResult: (n: number) => {
+        removed = n;
+      },
+    });
+    return removed;
+  }
+
+  splitTextToColumns(rangeA1: string, delimiter: string, sheetId?: string): number {
+    let splitCount = 0;
+    this._commandService.syncExecuteCommand(SplitSheetTextToColumnsCommand.id, {
+      unitId: this.getId(),
+      sheetId,
+      rangeA1,
+      delimiter,
+      onResult: (n: number) => {
+        splitCount = n;
+      },
+    });
+    return splitCount;
+  }
+
+  trimRangeWhitespace(rangeA1: string, sheetId?: string): number {
+    let trimmed = 0;
+    this._commandService.syncExecuteCommand(TrimSheetRangeWhitespaceCommand.id, {
+      unitId: this.getId(),
+      sheetId,
+      rangeA1,
+      onResult: (n: number) => {
+        trimmed = n;
+      },
+    });
+    return trimmed;
+  }
+
+  compareWith(other: Partial<IWorkbookData> | FEnterpriseWorkbook): ISheetWorkbookDiffResult {
+    const otherSnap =
+      other && typeof (other as FEnterpriseWorkbook).save === 'function'
+        ? (other as FEnterpriseWorkbook).save()
+        : (other as Partial<IWorkbookData>);
+    return compareWorkbooks(this.save(), otherSnap);
+  }
+
+  bindToHtml(root: HTMLElement): IDisposable {
+    return bindWorkbookToHtml(this, root);
   }
 
   toggleGroupCollapse(collapsed: boolean, subUnitId?: string): boolean {
