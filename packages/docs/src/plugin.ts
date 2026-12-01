@@ -12,6 +12,7 @@ import {
   UniverInstanceType,
 } from '@univerjs/core';
 import {
+  ALL_DOC_WAVE2_COMMANDS,
   ConvertTextToDocTableCommand,
   DeleteDocSdtCommand,
   EvaluateDocTableFormulasCommand,
@@ -126,6 +127,7 @@ const VIEW_MODE_BLOCKED_IDS = new Set<string>([
   RemoveDocBookmarkCommand.id,
   InsertDocTableOfContentsCommand.id,
   RefreshDocTableOfContentsCommand.id,
+  ...ALL_DOC_WAVE2_COMMANDS.map((cmd) => cmd.id),
 ]);
 
 export const UNIVER_DOCS_EXT_PLUGIN_NAME = 'YUDAO_UNIVER_DOCS_EXT_PLUGIN';
@@ -259,6 +261,7 @@ export class UniverDocsExtPlugin extends Plugin {
       RemoveDocBookmarkCommand,
       InsertDocTableOfContentsCommand,
       RefreshDocTableOfContentsCommand,
+      ...ALL_DOC_WAVE2_COMMANDS,
     ];
     for (const cmd of commands) {
       this.disposeWithMe(this._commandService.registerCommand(cmd));

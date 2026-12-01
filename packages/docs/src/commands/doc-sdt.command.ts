@@ -1063,3 +1063,4 @@ export const InsertDocQrOrBarcodeBlockCommand: ICommand<IInsertDocQrOrBarcodeBlo
 };
 
 export * from './doc-v204.command';
+export * from './doc-wave2.command';

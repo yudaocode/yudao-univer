@@ -60,6 +60,11 @@ import {
 export interface ISyncDocAuxStateMutationParams {
   unitId: string;
   tableSource?: Record<string, any>;
+  drawings?: Record<string, any>;
+  drawingsOrder?: string[];
+  documentStyle?: Record<string, any>;
+  headers?: Record<string, any>;
+  footers?: Record<string, any>;
   metadata?: IDocTemplateMetadata;
 }
 
@@ -73,8 +78,25 @@ export const SyncDocAuxStateMutation: IMutation<ISyncDocAuxStateMutationParams> 
     if (params.tableSource !== undefined) {
       snap.tableSource = Tools.deepClone(params.tableSource);
     }
+    if (params.drawings !== undefined) {
+      snap.drawings = Tools.deepClone(params.drawings);
+    }
+    if (params.drawingsOrder !== undefined) {
+      snap.drawingsOrder = Tools.deepClone(params.drawingsOrder);
+    }
+    if (params.documentStyle !== undefined) {
+      snap.documentStyle = Tools.deepClone(params.documentStyle);
+    }
+    if (params.headers !== undefined) {
+      snap.headers = Tools.deepClone(params.headers);
+    }
+    if (params.footers !== undefined) {
+      snap.footers = Tools.deepClone(params.footers);
+    }
     if (params.metadata !== undefined) {
-      accessor.get(IDocSdtService).setTemplateMetadata(docModel.getUnitId(), Tools.deepClone(params.metadata));
+      const nextMeta = Tools.deepClone(params.metadata);
+      accessor.get(IDocSdtService).setTemplateMetadata(docModel.getUnitId(), nextMeta);
+      writeDocTemplateMetadataToSnapshot(snap, nextMeta);
     }
     return true;
   },

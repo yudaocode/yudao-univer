@@ -125,7 +125,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
     }
   };
 
-  const handleDownload = async (format: 'docx' | 'html' | 'pdf') => {
+  const handleDownload = async (format: 'docx' | 'html' | 'pdf' | 'rtf' | 'odt') => {
     try {
       const parsedRaw =
         features.datasetBinding && !skipDatasetOnExport ? JSON.parse(datasetText) : undefined;
@@ -152,7 +152,11 @@ export const DocPreviewAndIoModal: React.FC = () => {
           ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
           : format === 'pdf'
             ? 'application/pdf'
-            : 'text/html;charset=utf-8';
+            : format === 'rtf'
+              ? 'application/rtf'
+              : format === 'odt'
+                ? 'application/vnd.oasis.opendocument.text'
+                : 'text/html;charset=utf-8';
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -208,7 +212,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
   const handleImportBySelectedTarget = () => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.docx,.json,.txt,.html';
+    input.accept = '.docx,.doc,.rtf,.odt,.xml,.json,.txt,.html';
     input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) return;

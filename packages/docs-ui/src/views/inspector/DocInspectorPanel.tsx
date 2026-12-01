@@ -12,34 +12,52 @@ import {
 } from '@univerjs/docs';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
+  checkDocumentSpellingAndTerms,
   DeleteDocSdtCommand,
+  DeleteDocTableColumnCommand,
+  DeleteDocTableRowCommand,
   type DocInlineFormulaFormat,
   type DocSdtControlKind,
   type DocSdtLockPolicy,
   type DocSdtValidatorPreset,
   type DocSdtVisualChrome,
   EvaluateDocTableFormulasCommand,
+  FindAndReplaceDocTextCommand,
+  getDocumentStatistics,
+  getParagraphPagination,
   type IDocAiRiskFinding,
   IDocAiCopilotService,
+  IDocIoService,
   IDocSdtService,
   InsertDocBookmarkCommand,
   InsertDocInlineFormulaCommand,
+  InsertDocTableColumnCommand,
+  InsertDocTableRowCommand,
+  InsertHorizontalDividerCommand,
   listDocBookmarks,
   listDocInlineFormulas,
   listDocSdtControls,
   listDocTables,
+  MergeDocTableCellsCommand,
   parseDateRangePair,
   RecalculateDocInlineFormulasCommand,
   RecordDocRevisionCommand,
   RemoveDocBookmarkCommand,
+  ReplaceDocUnitSnapshotCommand,
   ResolveDocRevisionCommand,
   RestoreDocVersionCommand,
+  runMailMergeBatchOnSnapshot,
   SaveDocVersionCommand,
   SetDocActiveRoleCommand,
   SetDocModeCommand,
   SetDocTableRepeatHeaderCommand,
   SetDocTrackChangesCommand,
+  SetParagraphBorderAndShadingCommand,
+  SetParagraphPaginationCommand,
+  SetParagraphTabStopsCommand,
   SortDocTableCommand,
+  SplitDocTableCellCommand,
+  UpdateAllDocFieldsCommand,
   UpdateDocSdtPropertiesCommand,
   UpdateDocSdtValueCommand,
   validateDocForm,
@@ -53,6 +71,7 @@ export const DocInspectorPanel: React.FC = () => {
   const commandService = useDependency(ICommandService);
   const selectionManagerService = useDependency(DocSelectionManagerService);
   const sdtService = useDependency(IDocSdtService);
+  const ioService = useDependency(IDocIoService);
   const aiService = useDependency(IDocAiCopilotService);
   const featureService = useDependency(IDocsUIFeatureService);
 
@@ -82,6 +101,12 @@ export const DocInspectorPanel: React.FC = () => {
   const [inlineFormulaInput, setInlineFormulaInput] = useState('=price * qty * 1.13');
   const [inlineFormulaFormat, setInlineFormulaFormat] = useState<DocInlineFormulaFormat>('currency');
   const [bookmarkNameInput, setBookmarkNameInput] = useState('');
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [matchCase, setMatchCase] = useState(false);
+  const [replaceTip, setReplaceTip] = useState('');
+  const [targetParaIdx, setTargetParaIdx] = useState(0);
+  const [wave2IoTip, setWave2IoTip] = useState('');
   const versionsTick = useObservable(sdtService.versionsChange$, '');
 
   useEffect(() => {
@@ -191,11 +216,95 @@ export const DocInspectorPanel: React.FC = () => {
 
   if (!activeCtrl) {
     const validation = validateDocForm(snapshot);
+    const readStats = getDocumentStatistics(snapshot);
+    const termDiags = checkDocumentSpellingAndTerms(snapshot);
+    const paraCount = Math.max(1, snapshot.body?.paragraphs?.length ?? 1);
+    const safeParaIdx = Math.min(targetParaIdx, paraCount - 1);
+    const activeParaPagination = getParagraphPagination(snapshot, safeParaIdx);
+
+    const triggerLegacyDownload = async (fmt: 'rtf' | 'odt') => {
+      try {
+        const bytes = await ioService.exportDoc({
+          unitId: unit.getUnitId(),
+          snapshot: unit.getSnapshot(),
+          format: fmt,
+          data: metadata.sampleData,
+          target: 'browser',
+        });
+        const mime =
+          fmt === 'rtf'
+            ? 'application/rtf'
+            : 'application/vnd.oasis.opendocument.text';
+        const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${snapshot.title || 'document'}.${fmt}`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setWave2IoTip(`已导出 .${fmt} 文件`);
+      } catch (err: any) {
+        setWave2IoTip(`导出失败: ${err?.message || String(err)}`);
+      }
+    };
+
+    const triggerLegacyImport = () => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.doc,.rtf,.odt,.xml,.docx';
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        try {
+          const outcome = await ioService.importDocWithReport(file, {
+            unitId: unit.getUnitId(),
+            target: 'browser',
+          });
+          if (outcome.documentData.body) {
+            commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
+              unitId: unit.getUnitId(),
+              snapshot: outcome.documentData,
+            });
+          }
+          setWave2IoTip(`已导入「${file.name}」`);
+        } catch (err: any) {
+          setWave2IoTip(`导入失败: ${err?.message || String(err)}`);
+        }
+      };
+      input.click();
+    };
+
+    const triggerMailMergeBatch = async () => {
+      try {
+        const sampleRecord = metadata.sampleData ?? {};
+        const batch = await runMailMergeBatchOnSnapshot(
+          unit.getSnapshot(),
+          [sampleRecord],
+          'html'
+        );
+        setWave2IoTip(`邮件合并已完成 (${batch.length} 份记录)`);
+      } catch (err: any) {
+        setWave2IoTip(`邮件合并失败: ${err?.message || String(err)}`);
+      }
+    };
+
     return (
       <div className="yudao-doc-inspector">
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
             <span>文档与结构化概览</span>
+            <span
+              style={{
+                fontSize: 10.5,
+                padding: '1px 6px',
+                borderRadius: 999,
+                background: '#f3f5ff',
+                color: '#2c53f1',
+                fontWeight: 600,
+              }}
+            >
+              {readStats.wordCount} 词 · 约 {readStats.estimatedReadingMinutes} 分钟
+            </span>
           </div>
           <div style={{ fontSize: 12, color: '#4e5565', lineHeight: 1.6 }}>
             <div>
@@ -203,6 +312,10 @@ export const DocInspectorPanel: React.FC = () => {
             </div>
             <div>
               结构化控件总数：<strong style={{ color: '#1b1c1f', fontWeight: 600 }}>{controls.length} 个</strong>
+            </div>
+            <div style={{ fontSize: 11, color: '#7d8698' }}>
+              字符 {readStats.charCountNoSpaces}（中文 {readStats.cjkCharCount}）· 段落 {readStats.paragraphCount} · 表格 {readStats.tableCount}
+              {termDiags.length > 0 ? ` · 术语/拼写建议 ${termDiags.length} 项` : ''}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
@@ -241,6 +354,84 @@ export const DocInspectorPanel: React.FC = () => {
             >
               ∑ 计算表内公式 (SUM/CNMONEY)
             </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(UpdateAllDocFieldsCommand.id, {
+                  unitId: unit.getUnitId(),
+                })
+              }
+            >
+              刷新全部动态域
+            </button>
+          </div>
+        </div>
+
+        <div className="yudao-doc-section">
+          <div className="yudao-doc-section-title">
+            <span>查找与替换 (Find & Replace)</span>
+            {replaceTip && (
+              <span style={{ fontSize: 10.5, color: '#2c53f1', fontWeight: 500 }}>{replaceTip}</span>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              placeholder="查找内容"
+              value={findQuery}
+              onChange={(e) => setFindQuery(e.target.value)}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
+            />
+            <input
+              type="text"
+              placeholder="替换为"
+              value={replaceText}
+              onChange={(e) => setReplaceText(e.target.value)}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
+            />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: '#4e5565' }}>
+              <input
+                type="checkbox"
+                checked={matchCase}
+                onChange={(e) => setMatchCase(e.target.checked)}
+              />
+              区分大小写
+            </label>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() => {
+                if (!findQuery) return;
+                commandService.syncExecuteCommand(FindAndReplaceDocTextCommand.id, {
+                  unitId: unit.getUnitId(),
+                  query: findQuery,
+                  replacement: replaceText,
+                  options: { matchCase },
+                  onResult: (cnt: number) => setReplaceTip(`已替换 ${cnt} 处`),
+                });
+              }}
+            >
+              全部替换
+            </button>
           </div>
         </div>
 
@@ -248,11 +439,11 @@ export const DocInspectorPanel: React.FC = () => {
 
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
-            <span>表格列排序与跨页重复表头 ({tables.length})</span>
+            <span>表格操作、排序与跨页表头 ({tables.length})</span>
           </div>
           {tables.length === 0 ? (
             <div style={{ fontSize: 11, color: '#7d8698' }}>
-              当前文档无表格；插入表格后可按列升/降序排序及配置跨页重复表头。
+              当前文档无表格；插入表格后可执行行列增删、合并拆分、列排序及跨页重复表头设置。
             </div>
           ) : (
             <>
@@ -300,6 +491,98 @@ export const DocInspectorPanel: React.FC = () => {
                 </select>
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() => {
+                    const idx = Math.min(sortTableIdx, tables.length - 1);
+                    const lastRow = Math.max(0, (tables[idx]?.rowCount ?? 1) - 1);
+                    commandService.syncExecuteCommand(InsertDocTableRowCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndex: idx,
+                      rowIndex: lastRow,
+                      position: 'below',
+                    });
+                  }}
+                >
+                  + 下方加行
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() => {
+                    const idx = Math.min(sortTableIdx, tables.length - 1);
+                    const lastRow = Math.max(0, (tables[idx]?.rowCount ?? 1) - 1);
+                    commandService.syncExecuteCommand(DeleteDocTableRowCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndex: idx,
+                      rowIndex: lastRow,
+                    });
+                  }}
+                >
+                  - 删末行
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() => {
+                    const idx = Math.min(sortTableIdx, tables.length - 1);
+                    commandService.syncExecuteCommand(InsertDocTableColumnCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndex: idx,
+                      colIndex: sortColIdx,
+                      position: 'right',
+                    });
+                  }}
+                >
+                  + 右侧加列
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() => {
+                    const idx = Math.min(sortTableIdx, tables.length - 1);
+                    commandService.syncExecuteCommand(DeleteDocTableColumnCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndex: idx,
+                      colIndex: sortColIdx,
+                    });
+                  }}
+                >
+                  - 删当前列
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() => {
+                    const idx = Math.min(sortTableIdx, tables.length - 1);
+                    commandService.syncExecuteCommand(MergeDocTableCellsCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndex: idx,
+                      startRow: 0,
+                      startCol: 0,
+                      endRow: 0,
+                      endCol: Math.min(1, Math.max(0, (tables[idx]?.colCount ?? 2) - 1)),
+                    });
+                  }}
+                >
+                  合并首两格
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() => {
+                    const idx = Math.min(sortTableIdx, tables.length - 1);
+                    commandService.syncExecuteCommand(SplitDocTableCellCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndex: idx,
+                      row: 0,
+                      col: 0,
+                    });
+                  }}
+                >
+                  拆分首格
+                </button>
                 <button
                   type="button"
                   className="yudao-doc-mini-btn"
@@ -353,6 +636,143 @@ export const DocInspectorPanel: React.FC = () => {
               </div>
             </>
           )}
+        </div>
+
+        <div className="yudao-doc-section">
+          <div className="yudao-doc-section-title">
+            <span>段落分页控制与制表位前导符</span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <span style={{ fontSize: 11, color: '#4e5565' }}>目标段落：</span>
+            <select
+              value={safeParaIdx}
+              onChange={(e) => setTargetParaIdx(Number(e.target.value))}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '3px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
+            >
+              {Array.from({ length: Math.min(30, paraCount) }, (_, idx) => (
+                <option key={idx} value={idx}>
+                  第 {idx + 1} 段
+                </option>
+              ))}
+            </select>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`yudao-doc-mini-btn ${activeParaPagination.keepNext ? 'is-soft-primary' : ''}`}
+              onClick={() =>
+                commandService.syncExecuteCommand(SetParagraphPaginationCommand.id, {
+                  unitId: unit.getUnitId(),
+                  paragraphIndex: safeParaIdx,
+                  spec: { keepNext: !activeParaPagination.keepNext },
+                })
+              }
+            >
+              与下段同页 (keepNext)
+            </button>
+            <button
+              type="button"
+              className={`yudao-doc-mini-btn ${activeParaPagination.keepLines ? 'is-soft-primary' : ''}`}
+              onClick={() =>
+                commandService.syncExecuteCommand(SetParagraphPaginationCommand.id, {
+                  unitId: unit.getUnitId(),
+                  paragraphIndex: safeParaIdx,
+                  spec: { keepLines: !activeParaPagination.keepLines },
+                })
+              }
+            >
+              段中不分页 (keepLines)
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(SetParagraphTabStopsCommand.id, {
+                  unitId: unit.getUnitId(),
+                  paragraphIndex: safeParaIdx,
+                  tabStops: [{ positionPt: 440, alignment: 'right', leader: 'dot' }],
+                })
+              }
+            >
+              点状制表位前导符
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(SetParagraphBorderAndShadingCommand.id, {
+                  unitId: unit.getUnitId(),
+                  paragraphIndex: safeParaIdx,
+                  spec: {
+                    leftBorder: '2pt single #2C53F1',
+                    shadingFill: '#F9FAFB',
+                    paddingPt: 6,
+                  },
+                })
+              }
+            >
+              段落边框底纹
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertHorizontalDividerCommand.id, {
+                  unitId: unit.getUnitId(),
+                  style: 'single',
+                })
+              }
+            >
+              + 水平分隔线
+            </button>
+          </div>
+        </div>
+
+        <div className="yudao-doc-section">
+          <div className="yudao-doc-section-title">
+            <span>邮件合并与多格式兼容 (.doc/.rtf/.odt)</span>
+            {wave2IoTip && (
+              <span style={{ fontSize: 10.5, color: '#2c53f1', fontWeight: 500 }}>{wave2IoTip}</span>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={triggerMailMergeBatch}
+            >
+              邮件合并批量生成
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={triggerLegacyImport}
+            >
+              导入 .doc/.rtf/.odt
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() => triggerLegacyDownload('rtf')}
+            >
+              导出 .rtf
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() => triggerLegacyDownload('odt')}
+            >
+              导出 .odt
+            </button>
+          </div>
         </div>
 
         <div className="yudao-doc-section">

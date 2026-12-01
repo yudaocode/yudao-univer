@@ -108,6 +108,73 @@ import {
   UpdateDocSdtValueCommand,
   UpdateDocShapeCommand,
   validateDocForm,
+  checkDocumentSpellingAndTerms,
+  DeleteDocTableColumnCommand,
+  DeleteDocTableRowCommand,
+  type DocCaptionCategory,
+  type DocCustomGlossaryInput,
+  type DocFieldType,
+  type DocHorizontalDividerStyle,
+  type DocMailMergeBatchFormat,
+  type DocSectionBreakKind,
+  FindAndReplaceDocTextCommand,
+  getCollapsedHeadingsFromSnapshot,
+  getColumnGroupConfigFromSnapshot,
+  getDocImageTransformFromSnapshot,
+  getDocPrintConfigFromSnapshot,
+  getDocumentStatistics,
+  getParagraphBorderAndShading,
+  getParagraphPagination,
+  getParagraphTabStops,
+  type IDocBuildingBlockEntry,
+  type IDocBuildingBlockSpec,
+  type IDocCaptionEntry,
+  type IDocCitationSource,
+  type IDocCollapsedHeadingEntry,
+  type IDocColumnGroupConfig,
+  type IDocColumnGroupOptions,
+  type IDocFieldContext,
+  type IDocFieldEntry,
+  type IDocFindReplaceOptions,
+  type IDocImageTransformSpec,
+  type IDocMailMergeBatchResultItem,
+  type IDocParagraphBorderShadingSpec,
+  type IDocParagraphPaginationSpec,
+  type IDocPrintConfig,
+  type IDocReadabilityStatistics,
+  type IDocSmartArtSpec,
+  type IDocTabStop,
+  type IDocTermDiagnostic,
+  importLegacyDocBytes,
+  InsertDocBibliographyCommand,
+  InsertDocBuildingBlockCommand,
+  InsertDocCaptionCommand,
+  InsertDocCitationCommand,
+  InsertDocColumnGroupCommand,
+  InsertDocCrossReferenceCommand,
+  InsertDocFieldCommand,
+  InsertDocPageBreakCommand,
+  InsertDocSectionBreakCommand,
+  InsertDocSmartArtCommand,
+  InsertDocTableColumnCommand,
+  InsertDocTableRowCommand,
+  InsertHorizontalDividerCommand,
+  listDocCaptions,
+  listDocCitations,
+  listDocFields,
+  listLiveSmartArts,
+  MergeDocTableCellsCommand,
+  RemoveDocSmartArtCommand,
+  runMailMergeBatchOnSnapshot,
+  SetDocPrintConfigCommand,
+  SetParagraphBorderAndShadingCommand,
+  SetParagraphPaginationCommand,
+  SetParagraphTabStopsCommand,
+  SplitDocTableCellCommand,
+  ToggleHeadingCollapseCommand,
+  UpdateAllDocFieldsCommand,
+  UpdateDocImageTransformCommand,
+  UpdateDocSmartArtCommand,
 } from '@yudao/univer-docs';
 
 export class FEnterpriseDoc {
@@ -773,6 +840,413 @@ export class FEnterpriseDoc {
   refreshTableOfContents(): boolean {
     return this._commandService.syncExecuteCommand(RefreshDocTableOfContentsCommand.id, {
       unitId: this.getId(),
+    });
+  }
+
+  // ---- v1.6.204 Wave 2: Paragraph Borders/Shading/Divider, Tab Stops, Collapsible Headings & Find/Replace ----
+
+  setParagraphBorderAndShading(
+    paragraphIndex: number,
+    spec: IDocParagraphBorderShadingSpec
+  ): boolean {
+    return this._commandService.syncExecuteCommand(SetParagraphBorderAndShadingCommand.id, {
+      unitId: this.getId(),
+      paragraphIndex,
+      spec,
+    });
+  }
+
+  getParagraphBorderAndShading(paragraphIndex: number): IDocParagraphBorderShadingSpec | undefined {
+    return getParagraphBorderAndShading(this.save(), paragraphIndex);
+  }
+
+  insertHorizontalDivider(
+    style: DocHorizontalDividerStyle = 'single',
+    offset?: number
+  ): boolean {
+    return this._commandService.syncExecuteCommand(InsertHorizontalDividerCommand.id, {
+      unitId: this.getId(),
+      style,
+      offset,
+    });
+  }
+
+  setParagraphTabStops(paragraphIndex: number, tabStops: IDocTabStop[]): boolean {
+    return this._commandService.syncExecuteCommand(SetParagraphTabStopsCommand.id, {
+      unitId: this.getId(),
+      paragraphIndex,
+      tabStops,
+    });
+  }
+
+  getParagraphTabStops(paragraphIndex: number): IDocTabStop[] {
+    return getParagraphTabStops(this.save(), paragraphIndex);
+  }
+
+  toggleHeadingCollapse(headingParagraphIndex: number): boolean {
+    return this._commandService.syncExecuteCommand(ToggleHeadingCollapseCommand.id, {
+      unitId: this.getId(),
+      headingParagraphIndex,
+    });
+  }
+
+  getCollapsedHeadings(): IDocCollapsedHeadingEntry[] {
+    return getCollapsedHeadingsFromSnapshot(this.save());
+  }
+
+  findAndReplaceDocText(
+    query: string,
+    replacement: string,
+    options?: IDocFindReplaceOptions
+  ): number {
+    let count = 0;
+    this._commandService.syncExecuteCommand(FindAndReplaceDocTextCommand.id, {
+      unitId: this.getId(),
+      query,
+      replacement,
+      options,
+      onResult: (n: number) => {
+        count = n;
+      },
+    });
+    return count;
+  }
+
+  getDocumentStatistics(): IDocReadabilityStatistics {
+    return getDocumentStatistics(this.save());
+  }
+
+  checkDocumentSpellingAndTerms(customGlossary?: DocCustomGlossaryInput): IDocTermDiagnostic[] {
+    return checkDocumentSpellingAndTerms(this.save(), customGlossary);
+  }
+
+  // ---- v1.6.204 Wave 2: Breaks, Proportional Column Groups (`2..5`), Pagination & Print Setup ----
+
+  insertPageBreak(offset?: number): boolean {
+    return this._commandService.syncExecuteCommand(InsertDocPageBreakCommand.id, {
+      unitId: this.getId(),
+      offset,
+    });
+  }
+
+  insertSectionBreak(type: DocSectionBreakKind = 'nextPage', offset?: number): boolean {
+    return this._commandService.syncExecuteCommand(InsertDocSectionBreakCommand.id, {
+      unitId: this.getId(),
+      breakType: type,
+      offset,
+    });
+  }
+
+  insertColumnGroup(
+    columnCount: 2 | 3 | 4 | 5,
+    options?: IDocColumnGroupOptions
+  ): boolean {
+    return this._commandService.syncExecuteCommand(InsertDocColumnGroupCommand.id, {
+      unitId: this.getId(),
+      columnCount,
+      options,
+    });
+  }
+
+  getColumnGroupConfig(): IDocColumnGroupConfig | undefined {
+    return getColumnGroupConfigFromSnapshot(this.save());
+  }
+
+  setParagraphPagination(paragraphIndex: number, spec: IDocParagraphPaginationSpec): boolean {
+    return this._commandService.syncExecuteCommand(SetParagraphPaginationCommand.id, {
+      unitId: this.getId(),
+      paragraphIndex,
+      spec,
+    });
+  }
+
+  getParagraphPagination(paragraphIndex: number): IDocParagraphPaginationSpec {
+    return getParagraphPagination(this.save(), paragraphIndex);
+  }
+
+  setPrintConfig(config: Partial<IDocPrintConfig>): boolean {
+    return this._commandService.syncExecuteCommand(SetDocPrintConfigCommand.id, {
+      unitId: this.getId(),
+      config,
+    });
+  }
+
+  getPrintConfig(): IDocPrintConfig {
+    return getDocPrintConfigFromSnapshot(this.save());
+  }
+
+  // ---- v1.6.204 Wave 2: Image Transform, SmartArt Diagrams & Programmatic Table Manipulation ----
+
+  updateDocImageTransform(drawingId: string, spec: IDocImageTransformSpec): boolean {
+    return this._commandService.syncExecuteCommand(UpdateDocImageTransformCommand.id, {
+      unitId: this.getId(),
+      drawingId,
+      spec,
+    });
+  }
+
+  getDocImageTransform(drawingId: string): IDocImageTransformSpec | undefined {
+    return getDocImageTransformFromSnapshot(this.save(), drawingId);
+  }
+
+  insertSmartArt(
+    spec: IDocSmartArtSpec,
+    offset?: number
+  ): (IDocSmartArtSpec & { id: string }) | null {
+    const id = spec.id || `smartart_${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(InsertDocSmartArtCommand.id, {
+      unitId: this.getId(),
+      offset,
+      spec: { ...spec, id },
+    });
+    if (!ok) return null;
+    return this.getSmartArts().find((s) => s.id === id) ?? null;
+  }
+
+  updateSmartArt(id: string, patch: Partial<IDocSmartArtSpec>): boolean {
+    return this._commandService.syncExecuteCommand(UpdateDocSmartArtCommand.id, {
+      unitId: this.getId(),
+      id,
+      patch,
+    });
+  }
+
+  removeSmartArt(id: string): boolean {
+    return this._commandService.syncExecuteCommand(RemoveDocSmartArtCommand.id, {
+      unitId: this.getId(),
+      id,
+    });
+  }
+
+  getSmartArts(): Array<IDocSmartArtSpec & { id: string }> {
+    return listLiveSmartArts(this.save());
+  }
+
+  insertTableRow(
+    tableIndex: number,
+    rowIndex: number,
+    position: 'above' | 'below' = 'below'
+  ): boolean {
+    return this._commandService.syncExecuteCommand(InsertDocTableRowCommand.id, {
+      unitId: this.getId(),
+      tableIndex,
+      rowIndex,
+      position,
+    });
+  }
+
+  deleteTableRow(tableIndex: number, rowIndex: number): boolean {
+    return this._commandService.syncExecuteCommand(DeleteDocTableRowCommand.id, {
+      unitId: this.getId(),
+      tableIndex,
+      rowIndex,
+    });
+  }
+
+  insertTableColumn(
+    tableIndex: number,
+    colIndex: number,
+    position: 'left' | 'right' = 'right'
+  ): boolean {
+    return this._commandService.syncExecuteCommand(InsertDocTableColumnCommand.id, {
+      unitId: this.getId(),
+      tableIndex,
+      colIndex,
+      position,
+    });
+  }
+
+  deleteTableColumn(tableIndex: number, colIndex: number): boolean {
+    return this._commandService.syncExecuteCommand(DeleteDocTableColumnCommand.id, {
+      unitId: this.getId(),
+      tableIndex,
+      colIndex,
+    });
+  }
+
+  mergeTableCells(
+    tableIndex: number,
+    startRow: number,
+    startCol: number,
+    endRow: number,
+    endCol: number
+  ): boolean {
+    return this._commandService.syncExecuteCommand(MergeDocTableCellsCommand.id, {
+      unitId: this.getId(),
+      tableIndex,
+      startRow,
+      startCol,
+      endRow,
+      endCol,
+    });
+  }
+
+  splitTableCell(tableIndex: number, row: number, col: number): boolean {
+    return this._commandService.syncExecuteCommand(SplitDocTableCellCommand.id, {
+      unitId: this.getId(),
+      tableIndex,
+      row,
+      col,
+    });
+  }
+
+  // ---- v1.6.204 Wave 2: Word Dynamic Fields, Captions, Cross-References, Citations, Building Blocks, Mail Merge & Legacy IO ----
+
+  insertDocField(
+    fieldType: DocFieldType,
+    instructionArgs?: string,
+    offset?: number,
+    context?: IDocFieldContext
+  ): IDocFieldEntry | null {
+    let fieldId = '';
+    const ok = this._commandService.syncExecuteCommand(InsertDocFieldCommand.id, {
+      unitId: this.getId(),
+      fieldType,
+      instructionArgs,
+      offset,
+      context,
+      fieldIdOut: (id: string) => {
+        fieldId = id;
+      },
+    });
+    if (!ok) return null;
+    return this.getDocFields().find((f) => f.id === fieldId) ?? null;
+  }
+
+  updateAllDocFields(context?: IDocFieldContext): boolean {
+    return this._commandService.syncExecuteCommand(UpdateAllDocFieldsCommand.id, {
+      unitId: this.getId(),
+      context,
+    });
+  }
+
+  getDocFields(): IDocFieldEntry[] {
+    return listDocFields(this.save());
+  }
+
+  insertCaption(
+    category: DocCaptionCategory,
+    title: string,
+    offset?: number
+  ): IDocCaptionEntry | null {
+    let captionId = '';
+    const ok = this._commandService.syncExecuteCommand(InsertDocCaptionCommand.id, {
+      unitId: this.getId(),
+      category,
+      title,
+      offset,
+      captionIdOut: (id: string) => {
+        captionId = id;
+      },
+    });
+    if (!ok) return null;
+    return this.getCaptions().find((c) => c.id === captionId) ?? null;
+  }
+
+  getCaptions(): IDocCaptionEntry[] {
+    return listDocCaptions(this.save());
+  }
+
+  insertCrossReference(
+    targetBookmarkOrCaptionId: string,
+    offset?: number
+  ): IDocFieldEntry | null {
+    let fieldId = '';
+    const ok = this._commandService.syncExecuteCommand(InsertDocCrossReferenceCommand.id, {
+      unitId: this.getId(),
+      targetBookmarkOrCaptionId,
+      offset,
+      fieldIdOut: (id: string) => {
+        fieldId = id;
+      },
+    });
+    if (!ok) return null;
+    return this.getDocFields().find((f) => f.id === fieldId) ?? null;
+  }
+
+  insertCitation(source: IDocCitationSource, offset?: number): boolean {
+    return this._commandService.syncExecuteCommand(InsertDocCitationCommand.id, {
+      unitId: this.getId(),
+      source,
+      offset,
+    });
+  }
+
+  getCitations(): IDocCitationSource[] {
+    return listDocCitations(this.save());
+  }
+
+  insertBibliography(offset?: number, title?: string): boolean {
+    return this._commandService.syncExecuteCommand(InsertDocBibliographyCommand.id, {
+      unitId: this.getId(),
+      offset,
+      title,
+    });
+  }
+
+  saveBuildingBlock(spec: IDocBuildingBlockSpec): IDocBuildingBlockEntry {
+    return this._injector.get(IDocSdtService).saveBuildingBlock(this.getId(), spec);
+  }
+
+  insertBuildingBlock(blockId: string, offset?: number): boolean {
+    return this._commandService.syncExecuteCommand(InsertDocBuildingBlockCommand.id, {
+      unitId: this.getId(),
+      blockId,
+      offset,
+    });
+  }
+
+  getBuildingBlocks(): IDocBuildingBlockEntry[] {
+    return this._injector.get(IDocSdtService).getBuildingBlocks(this.getId());
+  }
+
+  removeBuildingBlock(blockId: string): boolean {
+    return this._injector.get(IDocSdtService).removeBuildingBlock(this.getId(), blockId);
+  }
+
+  async runMailMergeBatch(
+    records: Array<Record<string, unknown>>,
+    format: DocMailMergeBatchFormat
+  ): Promise<IDocMailMergeBatchResultItem[]> {
+    const workingSnap = this.save();
+    return runMailMergeBatchOnSnapshot(workingSnap, records, format);
+  }
+
+  importLegacyDocBytes(bytes: Uint8Array, title?: string): IDocumentData {
+    const parsed = importLegacyDocBytes(bytes, title || this.getTitle() || '导入文档');
+    if (parsed.body) {
+      this._commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
+        unitId: this.getId(),
+        snapshot: parsed,
+      });
+    }
+    return parsed;
+  }
+
+  async exportRtf(
+    data?: Record<string, unknown>,
+    options?: { target?: DocIoTarget }
+  ): Promise<string> {
+    const bytes = await this._injector.get(IDocIoService).exportDoc({
+      unitId: this.getId(),
+      snapshot: this.save(),
+      format: 'rtf',
+      data,
+      target: options?.target,
+    });
+    return new TextDecoder().decode(bytes);
+  }
+
+  async exportOdt(
+    data?: Record<string, unknown>,
+    options?: { target?: DocIoTarget }
+  ): Promise<Uint8Array> {
+    return this._injector.get(IDocIoService).exportDoc({
+      unitId: this.getId(),
+      snapshot: this.save(),
+      format: 'odt',
+      data,
+      target: options?.target,
     });
   }
 }

@@ -8,24 +8,32 @@ import { DocSelectionManagerService, RichTextEditingMutation } from '@univerjs/d
 import { ISidebarService, useDependency, useObservable } from '@univerjs/ui';
 import {
   extractDocCatalog,
+  getCollapsedHeadingsFromSnapshot,
   getDocumentStats,
   type IDocCatalogItem,
   type IDocDatasetField,
   type IDocResolvedSdtControl,
   IDocSdtService,
+  InsertDocBuildingBlockCommand,
   InsertDocCalloutCommand,
+  InsertDocCaptionCommand,
   InsertDocChartCommand,
   InsertDocCodeBlockCommand,
+  InsertDocColumnGroupCommand,
+  InsertDocFieldCommand,
   InsertDocLatexFormulaCommand,
   InsertDocMedicalFormulaCommand,
+  InsertDocPageBreakCommand,
   InsertDocQrOrBarcodeBlockCommand,
   InsertDocQuoteCommand,
   InsertDocRepeatingSectionCommand,
   InsertDocSdtCommand,
   InsertDocShapeCommand,
+  InsertDocSmartArtCommand,
   InsertDocTableOfContentsCommand,
   listDocSdtControls,
   RefreshDocTableOfContentsCommand,
+  ToggleHeadingCollapseCommand,
 } from '@yudao/univer-docs';
 import React, { useEffect, useState } from 'react';
 import {
@@ -100,6 +108,8 @@ export const DocLeftSidebar: React.FC = () => {
   const liveSnapshot = unit.getSnapshot();
   const controls: IDocResolvedSdtControl[] = listDocSdtControls(liveSnapshot);
   const catalogItems: IDocCatalogItem[] = extractDocCatalog(liveSnapshot);
+  const collapsedHeadings = getCollapsedHeadingsFromSnapshot(liveSnapshot);
+  const collapsedParaSet = new Set(collapsedHeadings.map((h) => h.paragraphIndex));
   const docStats = getDocumentStats(liveSnapshot);
   const completionPct = Math.round(docStats.completionRate * 100);
   const metadata = sdtService.getTemplateMetadata(unit.getUnitId());
@@ -267,44 +277,69 @@ export const DocLeftSidebar: React.FC = () => {
               未检测到标题或「一、 / 第一条 / 1.1」章节结构。
             </div>
           ) : (
-            catalogItems.map((item, idx) => (
-              <div
-                key={`${item.startIndex}_${idx}`}
-                className="yudao-doc-ctrl-card"
-                style={{
-                  paddingLeft: 8 + (item.level - 1) * 12,
-                  cursor: 'pointer',
-                }}
-                onClick={() => handleJumpCatalog(item)}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span
-                    style={{
-                      fontSize: 9.5,
-                      padding: '1px 4px',
-                      borderRadius: 3,
-                      background: item.level === 1 ? '#f3f5ff' : '#eeeff1',
-                      color: item.level === 1 ? '#2c53f1' : '#4e5565',
-                      fontWeight: 600,
-                    }}
-                  >
-                    H{item.level}
-                  </span>
-                  <span
-                    style={{
-                      fontSize: item.level === 1 ? 12 : 11.5,
-                      fontWeight: item.level === 1 ? 600 : 500,
-                      color: item.level === 1 ? '#1b1c1f' : '#31363f',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {item.title}
-                  </span>
+            catalogItems.map((item, idx) => {
+              const sortedParas = [...(liveSnapshot.body?.paragraphs ?? [])].sort(
+                (a, b) => a.startIndex - b.startIndex
+              );
+              const paraIdx = sortedParas.findIndex((p) => p.startIndex >= item.startIndex);
+              const isCollapsed = paraIdx >= 0 && collapsedParaSet.has(paraIdx);
+              return (
+                <div
+                  key={`${item.startIndex}_${idx}`}
+                  className="yudao-doc-ctrl-card"
+                  style={{
+                    paddingLeft: 8 + (item.level - 1) * 12,
+                    cursor: 'pointer',
+                  }}
+                  onClick={() => handleJumpCatalog(item)}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <span
+                        style={{
+                          fontSize: 9.5,
+                          padding: '1px 4px',
+                          borderRadius: 3,
+                          background: item.level === 1 ? '#f3f5ff' : '#eeeff1',
+                          color: item.level === 1 ? '#2c53f1' : '#4e5565',
+                          fontWeight: 600,
+                        }}
+                      >
+                        H{item.level}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: item.level === 1 ? 12 : 11.5,
+                          fontWeight: item.level === 1 ? 600 : 500,
+                          color: item.level === 1 ? '#1b1c1f' : '#31363f',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {item.title}
+                      </span>
+                    </div>
+                    {paraIdx >= 0 && (
+                      <button
+                        type="button"
+                        className="yudao-doc-mini-btn"
+                        style={{ padding: '1px 5px', fontSize: 10, flexShrink: 0 }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          commandService.syncExecuteCommand(ToggleHeadingCollapseCommand.id, {
+                            unitId: unit.getUnitId(),
+                            headingParagraphIndex: paraIdx,
+                          });
+                        }}
+                      >
+                        {isCollapsed ? '展开' : '折叠'}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       ) : tab === 'controls' && features.sdtControls ? (
@@ -601,6 +636,88 @@ export const DocLeftSidebar: React.FC = () => {
               }
             >
               + 自动目录
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocSmartArtCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    title: '合同审批流转图',
+                    layout: 'process',
+                    nodes: [
+                      { id: 'n1', label: '合同起草', subLabel: '业务经办' },
+                      { id: 'n2', label: '法务风控', subLabel: '合规审查' },
+                      { id: 'n3', label: '用印签署', subLabel: '归档生效' },
+                    ],
+                  },
+                })
+              }
+            >
+              + SmartArt 图示
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocColumnGroupCommand.id, {
+                  unitId: unit.getUnitId(),
+                  columnCount: 2,
+                  options: { gapPt: 24, widthRatios: [0.38, 0.62], equalWidth: false, separatorLine: true },
+                })
+              }
+            >
+              + 分栏组
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocPageBreakCommand.id, {
+                  unitId: unit.getUnitId(),
+                })
+              }
+            >
+              + 分页符
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() => {
+                commandService.syncExecuteCommand(InsertDocFieldCommand.id, {
+                  unitId: unit.getUnitId(),
+                  fieldType: 'DATE',
+                });
+                commandService.syncExecuteCommand(InsertDocCaptionCommand.id, {
+                  unitId: unit.getUnitId(),
+                  category: '表',
+                  title: '合同结算明细表',
+                });
+              }}
+            >
+              + 动态域/题注
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() => {
+                const existing = sdtService.getBuildingBlocks(unit.getUnitId());
+                const targetId =
+                  existing[0]?.id ??
+                  sdtService.saveBuildingBlock(unit.getUnitId(), {
+                    name: '标准争议解决条款',
+                    category: '法务条款',
+                    content:
+                      '凡因本合同引起的或与本合同有关的任何争议，双方应友好协商解决；协商不成的，依法向甲方所在地有管辖权的人民法院提起诉讼。',
+                  }).id;
+                commandService.syncExecuteCommand(InsertDocBuildingBlockCommand.id, {
+                  unitId: unit.getUnitId(),
+                  blockId: targetId,
+                });
+              }}
+            >
+              + 构建块复用
             </button>
           </div>
 
