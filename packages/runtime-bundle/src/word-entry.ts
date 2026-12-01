@@ -1,27 +1,36 @@
 import { LocaleType, mergeLocales, Univer, type IDocumentData } from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
+import DesignEnUS from '@univerjs/design/locale/en-US';
 import DesignZhCN from '@univerjs/design/locale/zh-CN';
 import { UniverDocsPlugin } from '@univerjs/docs';
 import { UniverDocsDrawingPlugin } from '@univerjs/docs-drawing';
 import { UniverDocsDrawingUIPlugin } from '@univerjs/docs-drawing-ui';
+import DocsDrawingUIEnUS from '@univerjs/docs-drawing-ui/locale/en-US';
 import DocsDrawingUIZhCN from '@univerjs/docs-drawing-ui/locale/zh-CN';
 import { UniverDocsHyperLinkUIPlugin } from '@univerjs/docs-hyper-link-ui';
+import DocsHyperLinkUIEnUS from '@univerjs/docs-hyper-link-ui/locale/en-US';
 import DocsHyperLinkUIZhCN from '@univerjs/docs-hyper-link-ui/locale/zh-CN';
 import { UniverDocsThreadCommentPlugin } from '@univerjs/docs-thread-comment';
 import { UniverDocsThreadCommentUIPlugin } from '@univerjs/docs-thread-comment-ui';
+import DocsThreadCommentUIEnUS from '@univerjs/docs-thread-comment-ui/locale/en-US';
 import DocsThreadCommentUIZhCN from '@univerjs/docs-thread-comment-ui/locale/zh-CN';
 import { UniverDocsUIPlugin } from '@univerjs/docs-ui';
+import DocsUIEnUS from '@univerjs/docs-ui/locale/en-US';
 import DocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN';
 import { UniverDrawingPlugin } from '@univerjs/drawing';
 import { UniverDrawingUIPlugin } from '@univerjs/drawing-ui';
+import DrawingUIEnUS from '@univerjs/drawing-ui/locale/en-US';
 import DrawingUIZhCN from '@univerjs/drawing-ui/locale/zh-CN';
 import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { UniverFindReplacePlugin } from '@univerjs/find-replace';
+import FindReplaceEnUS from '@univerjs/find-replace/locale/en-US';
 import FindReplaceZhCN from '@univerjs/find-replace/locale/zh-CN';
 import { UniverThreadCommentPlugin } from '@univerjs/thread-comment';
 import { UniverThreadCommentUIPlugin } from '@univerjs/thread-comment-ui';
+import ThreadCommentUIEnUS from '@univerjs/thread-comment-ui/locale/en-US';
 import ThreadCommentUIZhCN from '@univerjs/thread-comment-ui/locale/zh-CN';
 import { UniverUIPlugin } from '@univerjs/ui';
+import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import { UniverWatermarkPlugin } from '@univerjs/watermark';
 import {
@@ -45,10 +54,19 @@ import {
   UpdateDocsUIFeaturesOperation,
 } from '@yudao/univer-docs-ui';
 import YudaoDocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN';
+import YudaoDocsExtEnUS from '@yudao/univer-docs-ui/locale/en-US';
 import YudaoDocsExtZhCN from '@yudao/univer-docs-ui/locale/zh-CN';
+import {
+  defaultTheme,
+  greenTheme,
+  resolveUniverLocale,
+  resolveUniverTheme,
+} from './collab-and-automation';
 import type { DesignerMode, IDesignerHandle, IMountDocOptions } from './types';
 
 export {
+  defaultTheme,
+  greenTheme,
   exportDocxBytes as encodeDocx,
   parseDocxBytesToDocData as decodeDocx,
   parseDocxBytesWithReport as decodeDocxWithReport,
@@ -99,7 +117,9 @@ export function mountDoc(
   const showWorkbench = mode === 'workbench';
 
   const univer = new Univer({
-    locale: LocaleType.ZH_CN,
+    theme: resolveUniverTheme(options.theme),
+    darkMode: Boolean(options.darkMode),
+    locale: resolveUniverLocale(options.locale),
     locales: {
       [LocaleType.ZH_CN]: mergeLocales(
         DesignZhCN,
@@ -113,6 +133,18 @@ export function mountDoc(
         DocsThreadCommentUIZhCN,
         YudaoDocsUIZhCN,
         YudaoDocsExtZhCN
+      ),
+      [LocaleType.EN_US]: mergeLocales(
+        DesignEnUS,
+        UIEnUS,
+        DrawingUIEnUS,
+        DocsUIEnUS,
+        DocsDrawingUIEnUS,
+        DocsHyperLinkUIEnUS,
+        FindReplaceEnUS,
+        ThreadCommentUIEnUS,
+        DocsThreadCommentUIEnUS,
+        YudaoDocsExtEnUS
       ),
     },
   });

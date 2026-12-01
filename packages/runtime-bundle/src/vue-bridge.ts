@@ -6,6 +6,8 @@ import type {
   IHostDictDefinition,
   IMountDesignerOptions,
   PlaceholderSyntax,
+  UniverSupportedLocale,
+  UniverThemePreset,
 } from './types';
 import { mountDesigner } from './index';
 
@@ -17,6 +19,9 @@ export interface IVueUniverBridgeProps<TSnapshot = unknown> {
   dicts?: IHostDictDefinition[];
   placeholderSyntax?: PlaceholderSyntax;
   defaultIoTarget?: 'auto' | 'browser' | 'server';
+  theme?: UniverThemePreset;
+  darkMode?: boolean;
+  locale?: UniverSupportedLocale;
 }
 
 export interface IVueDesignerController<TSnapshot = unknown> {
@@ -60,6 +65,9 @@ export function createVueDesignerController<TSnapshot = unknown>(callbacks?: {
         dicts: props.dicts,
         placeholderSyntax: props.placeholderSyntax,
         defaultIoTarget: props.defaultIoTarget,
+        theme: props.theme,
+        darkMode: props.darkMode,
+        locale: props.locale,
         onSave: callbacks?.onSave as any,
         onImport: callbacks?.onImport as any,
         onExport: callbacks?.onExport as any,

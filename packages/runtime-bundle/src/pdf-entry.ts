@@ -1,8 +1,10 @@
 import { LocaleType, mergeLocales, Univer } from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
+import DesignEnUS from '@univerjs/design/locale/en-US';
 import DesignZhCN from '@univerjs/design/locale/zh-CN';
 import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { UniverUIPlugin } from '@univerjs/ui';
+import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import {
   exportBatchPdfBytes,
@@ -21,10 +23,19 @@ import {
   UniverPdfsUIPlugin,
   UpdatePdfUIFeaturesOperation,
 } from '@yudao/univer-pdfs-ui';
+import PdfsUIEnUS from '@yudao/univer-pdfs-ui/locale/en-US';
 import PdfsUIZhCN from '@yudao/univer-pdfs-ui/locale/zh-CN';
+import {
+  defaultTheme,
+  greenTheme,
+  resolveUniverLocale,
+  resolveUniverTheme,
+} from './collab-and-automation';
 import type { DesignerMode, IDesignerHandle, IMountPdfOptions } from './types';
 
 export {
+  defaultTheme,
+  greenTheme,
   exportPdfBytes as encodePdf,
   exportBatchPdfBytes as encodeBatchPdf,
   toPdfmeTemplate,
@@ -70,9 +81,12 @@ export function mountPdf(
   const showWorkbench = mode === 'workbench';
 
   const univer = new Univer({
-    locale: LocaleType.ZH_CN,
+    theme: resolveUniverTheme(options.theme),
+    darkMode: Boolean(options.darkMode),
+    locale: resolveUniverLocale(options.locale),
     locales: {
       [LocaleType.ZH_CN]: mergeLocales(DesignZhCN, UIZhCN, PdfsUIZhCN),
+      [LocaleType.EN_US]: mergeLocales(DesignEnUS, UIEnUS, PdfsUIEnUS),
     },
   });
 

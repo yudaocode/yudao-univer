@@ -6,6 +6,13 @@ export {
   type IVueDesignerController,
   type IVueUniverBridgeProps,
 } from './vue-bridge';
+export * from './worktree-manager';
+export * from './history-compare';
+export * from './embed-manager';
+export * from './permission-engine';
+export * from './visual-inspection';
+export * from './mcp-agent-tools';
+export * from './collab-and-automation';
 
 /**
  * Dynamically loads only the requested engine chunk (`excel` | `word` | `pdf`)

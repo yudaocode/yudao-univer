@@ -1,0 +1,807 @@
+import { LocaleType, type Univer } from '@univerjs/core';
+import { deepCloneSnapshot } from './history-compare';
+import type { UniverSupportedLocale, UniverThemePreset } from './types';
+
+export type UniverRuntimeTheme = NonNullable<
+  NonNullable<ConstructorParameters<typeof Univer>[0]>['theme']
+>;
+
+export const defaultTheme: UniverRuntimeTheme = {
+  primary: {
+    50: '#F3F5FF',
+    100: '#E9EDFF',
+    200: '#D2DAFA',
+    300: '#BAC6F8',
+    400: '#6280F9',
+    500: '#466AF7',
+    600: '#2C53F1',
+    700: '#143EE3',
+    800: '#083AD1',
+    900: '#1033BF',
+  },
+  gray: {
+    0: '#FFFFFF',
+    50: '#F9FAFB',
+    100: '#EEEFF1',
+    200: '#E3E5EA',
+    300: '#A8B0BD',
+    400: '#7D8698',
+    500: '#4E5565',
+    600: '#31363F',
+    700: '#272A2F',
+    800: '#1F2124',
+    900: '#1B1C1F',
+    1000: '#000000',
+  },
+  blue: {
+    50: '#EBF5FF',
+    100: '#E1EFFE',
+    200: '#C3DDFD',
+    300: '#A4CAFE',
+    400: '#76A9FA',
+    500: '#3F83F8',
+    600: '#1C64F2',
+    700: '#1A56DB',
+    800: '#1E429F',
+    900: '#233876',
+  },
+  red: {
+    50: '#FDF2F2',
+    100: '#FDE8E8',
+    200: '#FBD5D5',
+    300: '#F8B4B4',
+    400: '#F98080',
+    500: '#F05252',
+    600: '#E02424',
+    700: '#C81E1E',
+    800: '#9B1C1C',
+    900: '#771D1D',
+  },
+  orange: {
+    50: '#FFF8F1',
+    100: '#FEECDC',
+    200: '#FCD9BD',
+    300: '#FDBA8C',
+    400: '#FF8A4C',
+    500: '#FF5A1F',
+    600: '#D03801',
+    700: '#B43403',
+    800: '#8A2C0D',
+    900: '#771D1D',
+  },
+  yellow: {
+    50: '#FDFCEA',
+    100: '#FFF4B9',
+    200: '#FCDC6A',
+    300: '#FAC815',
+    400: '#F1B312',
+    500: '#D49D0F',
+    600: '#AB7F0E',
+    700: '#9A6D15',
+    800: '#725213',
+    900: '#634312',
+  },
+  green: {
+    50: '#F3FAF7',
+    100: '#DEF7EC',
+    200: '#BCF0DA',
+    300: '#84E1BC',
+    400: '#31C48D',
+    500: '#0DA471',
+    600: '#057A55',
+    700: '#046C4E',
+    800: '#03543F',
+    900: '#014737',
+  },
+  jiqing: {
+    50: '#EDFAFA',
+    100: '#D5F5F6',
+    200: '#AFECEF',
+    300: '#7EDCE2',
+    400: '#16BDCA',
+    500: '#0694A2',
+    600: '#047481',
+    700: '#036672',
+    800: '#05505C',
+    900: '#014451',
+  },
+  indigo: {
+    50: '#F3F5FF',
+    100: '#E9EDFF',
+    200: '#D2DAFA',
+    300: '#BAC6F8',
+    400: '#6280F9',
+    500: '#466AF7',
+    600: '#2C53F1',
+    700: '#143EE3',
+    800: '#083AD1',
+    900: '#1033BF',
+  },
+  purple: {
+    50: '#F6F5FF',
+    100: '#EDEBFE',
+    200: '#DCD7FE',
+    300: '#CABFFD',
+    400: '#AC94FA',
+    500: '#9061F9',
+    600: '#7E3AF2',
+    700: '#6C2BD9',
+    800: '#5521B5',
+    900: '#4A1D96',
+  },
+  pink: {
+    50: '#FDF2F8',
+    100: '#FCE8F3',
+    200: '#FAD1E8',
+    300: '#F8B4D9',
+    400: '#F17EB8',
+    500: '#E74694',
+    600: '#D61F69',
+    700: '#BF125D',
+    800: '#99154B',
+    900: '#751A3D',
+  },
+  'loop-color': {
+    1: 'purple.400',
+    2: 'green.500',
+    3: 'blue.500',
+    4: 'yellow.400',
+    5: 'pink.300',
+    6: 'jiqing.600',
+    7: 'orange.400',
+    8: 'gray.800',
+    9: 'indigo.500',
+    10: 'red.300',
+    11: 'green.600',
+    12: 'yellow.700',
+  },
+  highlight: {
+    background: {
+      1: { color: 'purple.500', alpha: 0.3 },
+      2: { color: 'red.500', alpha: 0.3 },
+      3: { color: 'orange.400', alpha: 0.3 },
+      4: { color: 'green.400', alpha: 0.3 },
+      5: { color: 'blue.500', alpha: 0.3 },
+      6: { color: 'primary.500', alpha: 0.3 },
+      7: { color: 'pink.500', alpha: 0.3 },
+      8: { color: 'gray.400', alpha: 0.3 },
+      9: { color: 'purple.500', alpha: 0.15 },
+      10: { color: 'red.500', alpha: 0.15 },
+      11: { color: 'orange.400', alpha: 0.15 },
+      12: { color: 'green.400', alpha: 0.15 },
+      13: { color: 'blue.500', alpha: 0.15 },
+      14: { color: 'primary.500', alpha: 0.15 },
+      15: { color: 'pink.500', alpha: 0.15 },
+      16: { color: 'gray.400', alpha: 0.15 },
+    },
+  },
+};
+
+export const greenTheme: UniverRuntimeTheme = {
+  primary: {
+    50: '#ECFDF5',
+    100: '#D1FAE5',
+    200: '#A7F3D0',
+    300: '#6EE7B7',
+    400: '#34D399',
+    500: '#0C875E',
+    600: '#047857',
+    700: '#065F46',
+    800: '#064E3B',
+    900: '#022C22',
+  },
+  gray: {
+    0: '#FFFFFF',
+    50: '#F8FAF9',
+    100: '#EEF4F1',
+    200: '#DDE8E2',
+    300: '#B7C7BF',
+    400: '#82968C',
+    500: '#60736A',
+    600: '#46584F',
+    700: '#33443B',
+    800: '#25332D',
+    900: '#1A2621',
+    1000: '#000000',
+  },
+  blue: {
+    50: '#F0F9FF',
+    100: '#E0F2FE',
+    200: '#BAE6FD',
+    300: '#7DD3FC',
+    400: '#38BDF8',
+    500: '#0EA5E9',
+    600: '#0284C7',
+    700: '#0369A1',
+    800: '#075985',
+    900: '#0C4A6E',
+  },
+  red: {
+    50: '#FFF1F2',
+    100: '#FFE4E6',
+    200: '#FECDD3',
+    300: '#FDA4AF',
+    400: '#FB7185',
+    500: '#F43F5E',
+    600: '#E11D48',
+    700: '#BE123C',
+    800: '#9F1239',
+    900: '#881337',
+  },
+  orange: {
+    50: '#FFF7ED',
+    100: '#FFEDD5',
+    200: '#FED7AA',
+    300: '#FDBA74',
+    400: '#FB923C',
+    500: '#F97316',
+    600: '#EA580C',
+    700: '#C2410C',
+    800: '#9A3412',
+    900: '#7C2D12',
+  },
+  yellow: {
+    50: '#FEFCE8',
+    100: '#FEF9C3',
+    200: '#FEF08A',
+    300: '#FDE047',
+    400: '#FACC15',
+    500: '#EAB308',
+    600: '#CA8A04',
+    700: '#A16207',
+    800: '#854D0E',
+    900: '#713F12',
+  },
+  green: {
+    50: '#F0FDF4',
+    100: '#DCFCE7',
+    200: '#BBF7D0',
+    300: '#86EFAC',
+    400: '#4ADE80',
+    500: '#22C55E',
+    600: '#16A34A',
+    700: '#15803D',
+    800: '#166534',
+    900: '#14532D',
+  },
+  jiqing: {
+    50: '#ECFEFF',
+    100: '#CFFAFE',
+    200: '#A5F3FC',
+    300: '#67E8F9',
+    400: '#22D3EE',
+    500: '#06B6D4',
+    600: '#0891B2',
+    700: '#0E7490',
+    800: '#155E75',
+    900: '#164E63',
+  },
+  indigo: {
+    50: '#F0FDF9',
+    100: '#CCFBF1',
+    200: '#99F6E4',
+    300: '#5EEAD4',
+    400: '#2DD4BF',
+    500: '#14B8A6',
+    600: '#0D9488',
+    700: '#0F766E',
+    800: '#115E59',
+    900: '#134E4A',
+  },
+  purple: {
+    50: '#F5F3FF',
+    100: '#EDE9FE',
+    200: '#DDD6FE',
+    300: '#C4B5FD',
+    400: '#A78BFA',
+    500: '#8B5CF6',
+    600: '#7C3AED',
+    700: '#6D28D9',
+    800: '#5B21B6',
+    900: '#4C1D95',
+  },
+  pink: {
+    50: '#FDF2F8',
+    100: '#FCE7F3',
+    200: '#FBCFE8',
+    300: '#F9A8D4',
+    400: '#F472B6',
+    500: '#EC4899',
+    600: '#DB2777',
+    700: '#BE185D',
+    800: '#9D174D',
+    900: '#831843',
+  },
+  'loop-color': {
+    1: 'primary.400',
+    2: 'jiqing.500',
+    3: 'green.500',
+    4: 'yellow.400',
+    5: 'blue.500',
+    6: 'orange.400',
+    7: 'purple.400',
+    8: 'gray.700',
+    9: 'pink.400',
+    10: 'red.400',
+    11: 'indigo.600',
+    12: 'yellow.700',
+  },
+  highlight: {
+    background: {
+      1: { color: 'green.500', alpha: 0.28 },
+      2: { color: 'jiqing.500', alpha: 0.28 },
+      3: { color: 'blue.400', alpha: 0.28 },
+      4: { color: 'yellow.400', alpha: 0.28 },
+      5: { color: 'orange.400', alpha: 0.28 },
+      6: { color: 'purple.400', alpha: 0.28 },
+      7: { color: 'pink.400', alpha: 0.28 },
+      8: { color: 'gray.400', alpha: 0.3 },
+      9: { color: 'green.500', alpha: 0.14 },
+      10: { color: 'jiqing.500', alpha: 0.14 },
+      11: { color: 'blue.400', alpha: 0.14 },
+      12: { color: 'yellow.400', alpha: 0.14 },
+      13: { color: 'orange.400', alpha: 0.14 },
+      14: { color: 'purple.400', alpha: 0.14 },
+      15: { color: 'pink.400', alpha: 0.14 },
+      16: { color: 'gray.400', alpha: 0.15 },
+    },
+  },
+};
+
+export function resolveUniverTheme(preset?: UniverThemePreset): UniverRuntimeTheme {
+  return preset === 'green' ? greenTheme : defaultTheme;
+}
+
+export function resolveUniverLocale(locale?: UniverSupportedLocale): LocaleType {
+  return locale === 'en-US' ? LocaleType.EN_US : LocaleType.ZH_CN;
+}
+
+// ============================================================================
+// Offline Collaboration Sync Queue & Collaborator Presence
+// ============================================================================
+
+export interface ICollabChangesetInput<TPayload = unknown> {
+  id?: string;
+  unitId: string;
+  author?: string;
+  baseRevision?: number;
+  payload: TPayload;
+  timestamp?: number;
+}
+
+export interface ICollabQueuedChangeset<TPayload = unknown> {
+  id: string;
+  localSeq: number;
+  unitId: string;
+  author: string;
+  baseRevision?: number;
+  payload: TPayload;
+  timestamp: number;
+  status: 'queued' | 'synced';
+  syncedAt?: number;
+}
+
+export interface ICollaboratorCursor {
+  sheetId?: string;
+  row?: number;
+  col?: number;
+  offset?: number;
+  pageId?: string;
+  elementId?: string;
+}
+
+export interface ICollaboratorPresenceInput {
+  userId: string;
+  userName?: string;
+  color?: string;
+  unitId?: string;
+  role?: string;
+  cursor?: ICollaboratorCursor;
+  active?: boolean;
+  updatedAt?: number;
+}
+
+export interface ICollaboratorPresence {
+  userId: string;
+  userName: string;
+  color: string;
+  unitId?: string;
+  role?: string;
+  cursor?: ICollaboratorCursor;
+  active: boolean;
+  updatedAt: number;
+}
+
+export interface ICollabTransportAdapter {
+  sendChangeset?: (changeset: ICollabQueuedChangeset) => Promise<unknown> | unknown;
+  onPresenceUpdate?: (presence: ICollaboratorPresence) => void;
+}
+
+export type CollabTransport =
+  | ((changeset: ICollabQueuedChangeset) => Promise<unknown> | unknown)
+  | ICollabTransportAdapter;
+
+export interface ICollabFlushResult {
+  flushedCount: number;
+  remainingCount: number;
+  flushedItems: ICollabQueuedChangeset[];
+}
+
+export interface IOfflineCollabClient {
+  isOnline(): boolean;
+  setOnline(online: boolean): Promise<ICollabFlushResult>;
+  submitChangeset<TPayload = unknown>(
+    input: ICollabChangesetInput<TPayload>
+  ): Promise<ICollabQueuedChangeset<TPayload>>;
+  enqueueChangeset<TPayload = unknown>(
+    input: ICollabChangesetInput<TPayload>
+  ): Promise<ICollabQueuedChangeset<TPayload>>;
+  flush(): Promise<ICollabFlushResult>;
+  getPendingQueue(): ICollabQueuedChangeset[];
+  getSyncedChangesets(): ICollabQueuedChangeset[];
+  updatePresence(presence: ICollaboratorPresenceInput): ICollaboratorPresence;
+  removePresence(userId: string): boolean;
+  getActiveCollaborators(options?: {
+    unitId?: string;
+    ttlMs?: number;
+    now?: number;
+  }): ICollaboratorPresence[];
+}
+
+const COLLABORATOR_PALETTE = [
+  '#2563EB',
+  '#059669',
+  '#D97706',
+  '#7C3AED',
+  '#DB2777',
+  '#0891B2',
+];
+
+function isThenable(val: unknown): val is PromiseLike<unknown> {
+  return Boolean(val && typeof (val as { then?: unknown }).then === 'function');
+}
+
+export function createOfflineCollabClient(
+  transport?: CollabTransport,
+  options?: { initialOnline?: boolean }
+): IOfflineCollabClient {
+  let online = options?.initialOnline ?? true;
+  let nextSeq = 1;
+  const pendingQueue: ICollabQueuedChangeset[] = [];
+  const syncedHistory: ICollabQueuedChangeset[] = [];
+  const presenceMap = new Map<string, ICollaboratorPresence>();
+
+  const invokeSend = (item: ICollabQueuedChangeset): Promise<unknown> | unknown => {
+    if (!transport) return undefined;
+    if (typeof transport === 'function') {
+      return transport(deepCloneSnapshot(item));
+    }
+    return transport.sendChangeset?.(deepCloneSnapshot(item));
+  };
+
+  const notifyPresence = (presence: ICollaboratorPresence) => {
+    if (transport && typeof transport === 'object') {
+      transport.onPresenceUpdate?.(deepCloneSnapshot(presence));
+    }
+  };
+
+  function flushSyncOrAsync(): Promise<ICollabFlushResult> {
+    const flushedItems: ICollabQueuedChangeset[] = [];
+
+    if (!online || pendingQueue.length === 0) {
+      return Promise.resolve({
+        flushedCount: 0,
+        remainingCount: pendingQueue.length,
+        flushedItems: [],
+      });
+    }
+
+    const markFrontSynced = (item: ICollabQueuedChangeset) => {
+      pendingQueue.shift();
+      item.status = 'synced';
+      item.syncedAt = Date.now();
+      const snapshot = deepCloneSnapshot(item);
+      syncedHistory.push(snapshot);
+      flushedItems.push(snapshot);
+    };
+
+    const continueAsync = async (): Promise<ICollabFlushResult> => {
+      while (online && pendingQueue.length > 0) {
+        const head = pendingQueue[0];
+        await invokeSend(head);
+        markFrontSynced(head);
+      }
+      return {
+        flushedCount: flushedItems.length,
+        remainingCount: pendingQueue.length,
+        flushedItems,
+      };
+    };
+
+    // Synchronously drain whenever transport is synchronous so non-awaited callers observe immediate flush
+    while (online && pendingQueue.length > 0) {
+      const head = pendingQueue[0];
+      const sendRes = invokeSend(head);
+      if (isThenable(sendRes)) {
+        return Promise.resolve(sendRes).then(() => {
+          markFrontSynced(head);
+          return continueAsync();
+        });
+      }
+      markFrontSynced(head);
+    }
+
+    return Promise.resolve({
+      flushedCount: flushedItems.length,
+      remainingCount: pendingQueue.length,
+      flushedItems,
+    });
+  }
+
+  function submitChangeset<TPayload = unknown>(
+    input: ICollabChangesetInput<TPayload>
+  ): Promise<ICollabQueuedChangeset<TPayload>> {
+    const seq = nextSeq++;
+    const item: ICollabQueuedChangeset<TPayload> = {
+      id: input.id ?? `cs-${input.unitId}-${seq}`,
+      localSeq: seq,
+      unitId: input.unitId,
+      author: input.author ?? 'anonymous',
+      baseRevision: input.baseRevision,
+      payload: deepCloneSnapshot(input.payload),
+      timestamp: input.timestamp ?? Date.now(),
+      status: 'queued',
+    };
+
+    pendingQueue.push(item as ICollabQueuedChangeset);
+
+    if (!online) {
+      return Promise.resolve(deepCloneSnapshot(item));
+    }
+
+    return flushSyncOrAsync().then(() => deepCloneSnapshot(item));
+  }
+
+  return {
+    isOnline: () => online,
+
+    setOnline(nextOnline: boolean): Promise<ICollabFlushResult> {
+      online = nextOnline;
+      if (online) {
+        return flushSyncOrAsync();
+      }
+      return Promise.resolve({
+        flushedCount: 0,
+        remainingCount: pendingQueue.length,
+        flushedItems: [],
+      });
+    },
+
+    submitChangeset,
+    enqueueChangeset: submitChangeset,
+
+    flush: () => flushSyncOrAsync(),
+
+    getPendingQueue: () => pendingQueue.map((item) => deepCloneSnapshot(item)),
+
+    getSyncedChangesets: () => syncedHistory.map((item) => deepCloneSnapshot(item)),
+
+    updatePresence(input: ICollaboratorPresenceInput): ICollaboratorPresence {
+      const existing = presenceMap.get(input.userId);
+      const colorIndex = presenceMap.size % COLLABORATOR_PALETTE.length;
+      const record: ICollaboratorPresence = {
+        userId: input.userId,
+        userName: input.userName ?? existing?.userName ?? input.userId,
+        color: input.color ?? existing?.color ?? COLLABORATOR_PALETTE[colorIndex],
+        unitId: input.unitId ?? existing?.unitId,
+        role: input.role ?? existing?.role,
+        cursor: input.cursor ? deepCloneSnapshot(input.cursor) : existing?.cursor,
+        active: input.active ?? true,
+        updatedAt: input.updatedAt ?? Date.now(),
+      };
+      presenceMap.set(input.userId, record);
+      notifyPresence(record);
+      return deepCloneSnapshot(record);
+    },
+
+    removePresence(userId: string): boolean {
+      return presenceMap.delete(userId);
+    },
+
+    getActiveCollaborators(filterOpts): ICollaboratorPresence[] {
+      const now = filterOpts?.now ?? Date.now();
+      const ttlMs = filterOpts?.ttlMs;
+      const result: ICollaboratorPresence[] = [];
+      for (const p of presenceMap.values()) {
+        if (!p.active) continue;
+        if (filterOpts?.unitId && p.unitId && p.unitId !== filterOpts.unitId) continue;
+        if (ttlMs !== undefined && now - p.updatedAt > ttlMs) continue;
+        result.push(deepCloneSnapshot(p));
+      }
+      return result;
+    },
+  };
+}
+
+// ============================================================================
+// Action Macro Recorder & Command Replay Engine
+// ============================================================================
+
+export interface IRecordedAction {
+  commandId: string;
+  params?: Record<string, unknown>;
+  timestamp: number;
+}
+
+export interface IActionMacroScript {
+  version: 1;
+  name: string;
+  description?: string;
+  createdAt: string;
+  actions: IRecordedAction[];
+}
+
+export interface ICommandExecutionTarget {
+  executeCommand: (id: string, params?: Record<string, unknown>) => Promise<unknown> | unknown;
+}
+
+export interface ICommandListenTarget {
+  onCommandExecuted: (
+    listener: (commandInfo: { id: string; params?: unknown }) => void
+  ) => { dispose: () => void };
+}
+
+export interface IActionReplayResult {
+  executedCount: number;
+  results: unknown[];
+}
+
+export interface IActionRecorder {
+  isRecording(): boolean;
+  startRecording(): void;
+  stopRecording(): void;
+  record(
+    commandIdOrAction:
+      | string
+      | { commandId: string; params?: Record<string, unknown>; timestamp?: number },
+    params?: Record<string, unknown>,
+    timestamp?: number
+  ): IRecordedAction | null;
+  recordCommand(
+    commandId: string,
+    params?: Record<string, unknown>,
+    timestamp?: number
+  ): IRecordedAction | null;
+  attach(target: ICommandListenTarget, filter?: (commandId: string) => boolean): () => void;
+  getActions(): IRecordedAction[];
+  clear(): void;
+  exportMacroJson(meta?: { name?: string; description?: string }): string;
+  importMacroJson(scriptJson: string | IActionMacroScript): IActionMacroScript;
+  replay(
+    target: ICommandExecutionTarget,
+    scriptOrJson?: string | IActionMacroScript | IRecordedAction[]
+  ): Promise<IActionReplayResult>;
+}
+
+export function createActionRecorder(options?: { autoStart?: boolean }): IActionRecorder {
+  let recording = options?.autoStart ?? true;
+  const actions: IRecordedAction[] = [];
+
+  function record(
+    commandIdOrAction:
+      | string
+      | { commandId: string; params?: Record<string, unknown>; timestamp?: number },
+    params?: Record<string, unknown>,
+    timestamp?: number
+  ): IRecordedAction | null {
+    if (!recording) return null;
+    const entry: IRecordedAction =
+      typeof commandIdOrAction === 'string'
+        ? {
+            commandId: commandIdOrAction,
+            params: params ? deepCloneSnapshot(params) : undefined,
+            timestamp: timestamp ?? Date.now(),
+          }
+        : {
+            commandId: commandIdOrAction.commandId,
+            params: commandIdOrAction.params
+              ? deepCloneSnapshot(commandIdOrAction.params)
+              : undefined,
+            timestamp: commandIdOrAction.timestamp ?? Date.now(),
+          };
+
+    actions.push(entry);
+    return deepCloneSnapshot(entry);
+  }
+
+  function parseScriptInput(
+    scriptOrJson?: string | IActionMacroScript | IRecordedAction[]
+  ): IRecordedAction[] {
+    if (!scriptOrJson) {
+      return actions.map((a) => deepCloneSnapshot(a));
+    }
+    if (Array.isArray(scriptOrJson)) {
+      return scriptOrJson.map((a) => deepCloneSnapshot(a));
+    }
+    const parsed: IActionMacroScript =
+      typeof scriptOrJson === 'string'
+        ? (JSON.parse(scriptOrJson) as IActionMacroScript)
+        : scriptOrJson;
+    if (!parsed || !Array.isArray(parsed.actions)) {
+      throw new Error('Invalid macro script JSON: expected an "actions" array.');
+    }
+    return parsed.actions.map((a) => deepCloneSnapshot(a));
+  }
+
+  return {
+    isRecording: () => recording,
+
+    startRecording() {
+      recording = true;
+    },
+
+    stopRecording() {
+      recording = false;
+    },
+
+    record,
+
+    recordCommand(commandId, params, timestamp) {
+      return record(commandId, params, timestamp);
+    },
+
+    attach(target, filter) {
+      const disposable = target.onCommandExecuted((cmd) => {
+        if (!recording) return;
+        if (filter && !filter(cmd.id)) return;
+        record(cmd.id, cmd.params as Record<string, unknown> | undefined);
+      });
+      return () => disposable.dispose();
+    },
+
+    getActions: () => actions.map((a) => deepCloneSnapshot(a)),
+
+    clear() {
+      actions.length = 0;
+    },
+
+    exportMacroJson(meta) {
+      const payload: IActionMacroScript = {
+        version: 1,
+        name: meta?.name ?? 'Recorded Macro',
+        description: meta?.description,
+        createdAt: new Date().toISOString(),
+        actions: actions.map((a) => deepCloneSnapshot(a)),
+      };
+      return JSON.stringify(payload, null, 2);
+    },
+
+    importMacroJson(scriptJson) {
+      const parsed: IActionMacroScript =
+        typeof scriptJson === 'string'
+          ? (JSON.parse(scriptJson) as IActionMacroScript)
+          : deepCloneSnapshot(scriptJson);
+      if (!parsed || !Array.isArray(parsed.actions)) {
+        throw new Error('Invalid macro script: missing "actions" array.');
+      }
+      actions.length = 0;
+      for (const act of parsed.actions) {
+        actions.push(deepCloneSnapshot(act));
+      }
+      return deepCloneSnapshot(parsed);
+    },
+
+    async replay(target, scriptOrJson) {
+      const steps = parseScriptInput(scriptOrJson);
+      const results: unknown[] = [];
+      for (const step of steps) {
+        const res = await target.executeCommand(step.commandId, step.params);
+        results.push(res);
+      }
+      return {
+        executedCount: steps.length,
+        results,
+      };
+    },
+  };
+}

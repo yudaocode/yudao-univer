@@ -1,62 +1,84 @@
 import { LocaleType, mergeLocales, Univer, type IWorkbookData } from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
+import DesignEnUS from '@univerjs/design/locale/en-US';
 import DesignZhCN from '@univerjs/design/locale/zh-CN';
 import { UniverDocsPlugin } from '@univerjs/docs';
 import { UniverDocsUIPlugin } from '@univerjs/docs-ui';
+import DocsUIEnUS from '@univerjs/docs-ui/locale/en-US';
 import DocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN';
 import { UniverDrawingPlugin } from '@univerjs/drawing';
 import { UniverDrawingUIPlugin } from '@univerjs/drawing-ui';
+import DrawingUIEnUS from '@univerjs/drawing-ui/locale/en-US';
 import DrawingUIZhCN from '@univerjs/drawing-ui/locale/zh-CN';
 import { UniverFormulaEnginePlugin } from '@univerjs/engine-formula';
 import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { UniverFindReplacePlugin } from '@univerjs/find-replace';
+import FindReplaceEnUS from '@univerjs/find-replace/locale/en-US';
 import FindReplaceZhCN from '@univerjs/find-replace/locale/zh-CN';
 import { UniverSheetsPlugin } from '@univerjs/sheets';
 import { UniverSheetsConditionalFormattingPlugin } from '@univerjs/sheets-conditional-formatting';
 import { UniverSheetsConditionalFormattingUIPlugin } from '@univerjs/sheets-conditional-formatting-ui';
+import SheetsCFUIEnUS from '@univerjs/sheets-conditional-formatting-ui/locale/en-US';
 import SheetsCFUIZhCN from '@univerjs/sheets-conditional-formatting-ui/locale/zh-CN';
 import { UniverSheetsCrosshairHighlightPlugin } from '@univerjs/sheets-crosshair-highlight';
+import SheetsCrosshairEnUS from '@univerjs/sheets-crosshair-highlight/locale/en-US';
 import SheetsCrosshairZhCN from '@univerjs/sheets-crosshair-highlight/locale/zh-CN';
 import { UniverSheetsDataValidationPlugin } from '@univerjs/sheets-data-validation';
 import { UniverSheetsDataValidationUIPlugin } from '@univerjs/sheets-data-validation-ui';
+import SheetsDVUIEnUS from '@univerjs/sheets-data-validation-ui/locale/en-US';
 import SheetsDVUIZhCN from '@univerjs/sheets-data-validation-ui/locale/zh-CN';
 import { UniverSheetsDrawingPlugin } from '@univerjs/sheets-drawing';
 import { UniverSheetsDrawingUIPlugin } from '@univerjs/sheets-drawing-ui';
+import SheetsDrawingUIEnUS from '@univerjs/sheets-drawing-ui/locale/en-US';
 import SheetsDrawingUIZhCN from '@univerjs/sheets-drawing-ui/locale/zh-CN';
 import { UniverSheetsFilterPlugin } from '@univerjs/sheets-filter';
 import { UniverSheetsFilterUIPlugin } from '@univerjs/sheets-filter-ui';
+import SheetsFilterUIEnUS from '@univerjs/sheets-filter-ui/locale/en-US';
 import SheetsFilterUIZhCN from '@univerjs/sheets-filter-ui/locale/zh-CN';
 import { UniverSheetsFindReplacePlugin } from '@univerjs/sheets-find-replace';
 import { UniverSheetsFormulaPlugin } from '@univerjs/sheets-formula';
 import { UniverSheetsFormulaUIPlugin } from '@univerjs/sheets-formula-ui';
+import SheetsFormulaUIEnUS from '@univerjs/sheets-formula-ui/locale/en-US';
 import SheetsFormulaUIZhCN from '@univerjs/sheets-formula-ui/locale/zh-CN';
 import { UniverSheetsHyperLinkPlugin } from '@univerjs/sheets-hyper-link';
 import { UniverSheetsHyperLinkUIPlugin } from '@univerjs/sheets-hyper-link-ui';
+import SheetsHyperLinkUIEnUS from '@univerjs/sheets-hyper-link-ui/locale/en-US';
 import SheetsHyperLinkUIZhCN from '@univerjs/sheets-hyper-link-ui/locale/zh-CN';
 import { UniverSheetsNotePlugin } from '@univerjs/sheets-note';
 import { UniverSheetsNoteUIPlugin } from '@univerjs/sheets-note-ui';
+import SheetsNoteUIEnUS from '@univerjs/sheets-note-ui/locale/en-US';
 import SheetsNoteUIZhCN from '@univerjs/sheets-note-ui/locale/zh-CN';
 import { UniverSheetsNumfmtPlugin } from '@univerjs/sheets-numfmt';
 import { UniverSheetsNumfmtUIPlugin } from '@univerjs/sheets-numfmt-ui';
+import SheetsNumfmtUIEnUS from '@univerjs/sheets-numfmt-ui/locale/en-US';
 import SheetsNumfmtUIZhCN from '@univerjs/sheets-numfmt-ui/locale/zh-CN';
 import { UniverSheetsSortPlugin } from '@univerjs/sheets-sort';
 import { UniverSheetsSortUIPlugin } from '@univerjs/sheets-sort-ui';
+import SheetsSortUIEnUS from '@univerjs/sheets-sort-ui/locale/en-US';
 import SheetsSortUIZhCN from '@univerjs/sheets-sort-ui/locale/zh-CN';
 import { UniverSheetsTablePlugin } from '@univerjs/sheets-table';
+import SheetsTableEnUS from '@univerjs/sheets-table/locale/en-US';
 import SheetsTableZhCN from '@univerjs/sheets-table/locale/zh-CN';
 import { UniverSheetsTableUIPlugin } from '@univerjs/sheets-table-ui';
+import SheetsTableUIEnUS from '@univerjs/sheets-table-ui/locale/en-US';
 import SheetsTableUIZhCN from '@univerjs/sheets-table-ui/locale/zh-CN';
 import { UniverSheetsThreadCommentPlugin } from '@univerjs/sheets-thread-comment';
+import SheetsThreadCommentEnUS from '@univerjs/sheets-thread-comment/locale/en-US';
 import SheetsThreadCommentZhCN from '@univerjs/sheets-thread-comment/locale/zh-CN';
 import { UniverSheetsThreadCommentUIPlugin } from '@univerjs/sheets-thread-comment-ui';
+import SheetsThreadCommentUIEnUS from '@univerjs/sheets-thread-comment-ui/locale/en-US';
 import SheetsThreadCommentUIZhCN from '@univerjs/sheets-thread-comment-ui/locale/zh-CN';
 import { UniverSheetsUIPlugin } from '@univerjs/sheets-ui';
+import SheetsUIEnUS from '@univerjs/sheets-ui/locale/en-US';
 import SheetsUIZhCN from '@univerjs/sheets-ui/locale/zh-CN';
+import SheetsEnUS from '@univerjs/sheets/locale/en-US';
 import SheetsZhCN from '@univerjs/sheets/locale/zh-CN';
 import { UniverThreadCommentPlugin } from '@univerjs/thread-comment';
 import { UniverThreadCommentUIPlugin } from '@univerjs/thread-comment-ui';
+import ThreadCommentUIEnUS from '@univerjs/thread-comment-ui/locale/en-US';
 import ThreadCommentUIZhCN from '@univerjs/thread-comment-ui/locale/zh-CN';
 import { UniverUIPlugin } from '@univerjs/ui';
+import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import { UniverWatermarkPlugin } from '@univerjs/watermark';
 import {
@@ -77,10 +99,19 @@ import {
   UniverSheetsExtUIPlugin,
   UpdateSheetsUIFeaturesOperation,
 } from '@yudao/univer-sheets-ui';
+import YudaoSheetsUIEnUS from '@yudao/univer-sheets-ui/locale/en-US';
 import YudaoSheetsUIZhCN from '@yudao/univer-sheets-ui/locale/zh-CN';
+import {
+  defaultTheme,
+  greenTheme,
+  resolveUniverLocale,
+  resolveUniverTheme,
+} from './collab-and-automation';
 import type { IDesignerHandle, DesignerMode, IMountWorkbookOptions } from './types';
 
 export {
+  defaultTheme,
+  greenTheme,
   exportXlsxBytes as encodeXlsx,
   parseXlsxBytesToWorkbookData as decodeXlsx,
   parseXlsxBytesWithReport as decodeXlsxWithReport,
@@ -130,7 +161,9 @@ export function mountWorkbook(
   const showWorkbench = mode === 'workbench';
 
   const univer = new Univer({
-    locale: LocaleType.ZH_CN,
+    theme: resolveUniverTheme(options.theme),
+    darkMode: Boolean(options.darkMode),
+    locale: resolveUniverLocale(options.locale),
     locales: {
       [LocaleType.ZH_CN]: mergeLocales(
         DesignZhCN,
@@ -156,6 +189,31 @@ export function mountWorkbook(
         SheetsThreadCommentZhCN,
         SheetsThreadCommentUIZhCN,
         YudaoSheetsUIZhCN
+      ),
+      [LocaleType.EN_US]: mergeLocales(
+        DesignEnUS,
+        UIEnUS,
+        DocsUIEnUS,
+        DrawingUIEnUS,
+        SheetsEnUS,
+        SheetsUIEnUS,
+        SheetsDrawingUIEnUS,
+        SheetsFormulaUIEnUS,
+        SheetsNumfmtUIEnUS,
+        SheetsFilterUIEnUS,
+        SheetsSortUIEnUS,
+        SheetsDVUIEnUS,
+        SheetsCFUIEnUS,
+        SheetsHyperLinkUIEnUS,
+        SheetsNoteUIEnUS,
+        SheetsCrosshairEnUS,
+        FindReplaceEnUS,
+        SheetsTableEnUS,
+        SheetsTableUIEnUS,
+        ThreadCommentUIEnUS,
+        SheetsThreadCommentEnUS,
+        SheetsThreadCommentUIEnUS,
+        YudaoSheetsUIEnUS
       ),
     },
   });
