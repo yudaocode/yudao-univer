@@ -2193,3 +2193,202 @@ export function regroupDatasetByBuckets<T extends Record<string, unknown>>(
   }
   return out;
 }
+
+export interface IPrintHeaderFooterSlotsInput {
+  left?: string;
+  center?: string;
+  right?: string;
+  combined?: string;
+}
+
+export interface IPrintHeaderFooterMacroContext {
+  pageNumber?: number;
+  totalPages?: number;
+  date?: Date | string;
+  workbookName?: string;
+  sheetName?: string;
+}
+
+export interface IResolvedPrintHeaderFooterSlots {
+  left: string;
+  center: string;
+  right: string;
+  hasContent: boolean;
+  hasAny: boolean;
+}
+
+const AMP_SENTINEL = '\x00YUDAO_AMP\x00';
+
+/**
+ * Splits an OOXML header/footer format string containing `&L` / `&C` / `&R` section markers
+ * into `{ left, center, right }` while preserving `&&` escaped ampersands and macro tokens (`&P`, `&N`, etc.).
+ */
+export function parseOoxmlHeaderFooterSlots(raw: string): {
+  left: string;
+  center: string;
+  right: string;
+} {
+  if (!raw) return { left: '', center: '', right: '' };
+  const masked = raw.replace(/&&/g, AMP_SENTINEL);
+  if (!/&[LCRlcr]/.test(masked)) {
+    return {
+      left: '',
+      center: masked.replaceAll(AMP_SENTINEL, '&&'),
+      right: '',
+    };
+  }
+
+  const out = { left: '', center: '', right: '' };
+  let activeSlot: 'left' | 'center' | 'right' = 'center';
+  let cursor = 0;
+  const re = /&([LCRlcr])/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(masked)) !== null) {
+    const chunk = masked.slice(cursor, m.index);
+    if (chunk) out[activeSlot] += chunk;
+    const code = m[1].toUpperCase();
+    activeSlot = code === 'L' ? 'left' : code === 'R' ? 'right' : 'center';
+    cursor = m.index + m[0].length;
+  }
+  if (cursor < masked.length) {
+    out[activeSlot] += masked.slice(cursor);
+  }
+  return {
+    left: out.left.replaceAll(AMP_SENTINEL, '&&'),
+    center: out.center.replaceAll(AMP_SENTINEL, '&&'),
+    right: out.right.replaceAll(AMP_SENTINEL, '&&'),
+  };
+}
+
+/**
+ * Serializes 3-slot `{ left, center, right }` into an ECMA-376 `<oddHeader>` / `<oddFooter>` string,
+ * normalizing `#[PAGE]` -> `&P` and `#[PAGES]` -> `&N`.
+ */
+export function buildOoxmlHeaderFooterString(slots: {
+  left?: string;
+  center?: string;
+  right?: string;
+}): string {
+  const normSlot = (s?: string): string => {
+    if (!s) return '';
+    return s
+      .replace(/#\[PAGE\]/gi, '&P')
+      .replace(/#\[PAGES\]/gi, '&N');
+  };
+  const l = normSlot(slots.left);
+  const c = normSlot(slots.center);
+  const r = normSlot(slots.right);
+  if (!l && !c && !r) return '';
+  return `${l ? `&L${l}` : ''}${c ? `&C${c}` : ''}${r ? `&R${r}` : ''}`;
+}
+
+function formatMacroDateParts(rawDate?: Date | string): { dateStr: string; timeStr: string } {
+  if (typeof rawDate === 'string' && rawDate.trim() !== '') {
+    const trimmed = rawDate.trim();
+    const parts = trimmed.split(/[T\s]+/);
+    if (parts.length >= 2) {
+      return { dateStr: parts[0], timeStr: parts[1].replace(/\.\d+Z?$/, '') };
+    }
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      return formatMacroDateParts(parsed);
+    }
+    return { dateStr: trimmed, timeStr: '00:00:00' };
+  }
+  const d = rawDate instanceof Date && !Number.isNaN(rawDate.getTime()) ? rawDate : new Date();
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const dateStr = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const timeStr = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  return { dateStr, timeStr };
+}
+
+/**
+ * Resolves 3-slot (`left` / `center` / `right`) print header/footer strings and expands
+ * standard spreadsheet & report macros:
+ * - `&P` / `#[PAGE]` -> current 1-based page number
+ * - `&N` / `#[PAGES]` -> total page count
+ * - `&D` -> current date (`YYYY-MM-DD`)
+ * - `&T` -> current time (`HH:mm:ss`)
+ * - `&F` -> workbook name
+ * - `&A` -> worksheet tab name
+ * - `&&` -> literal `&`
+ * - `&L` / `&C` / `&R` -> left / center / right slot section markers
+ */
+export function formatPrintHeaderFooterSlots(
+  input: string | IPrintHeaderFooterSlotsInput | undefined,
+  context?: IPrintHeaderFooterMacroContext
+): IResolvedPrintHeaderFooterSlots {
+  if (!input) {
+    return { left: '', center: '', right: '', hasContent: false, hasAny: false };
+  }
+
+  let rawLeft = '';
+  let rawCenter = '';
+  let rawRight = '';
+
+  if (typeof input === 'string') {
+    const split = parseOoxmlHeaderFooterSlots(input);
+    rawLeft = split.left;
+    rawCenter = split.center;
+    rawRight = split.right;
+  } else {
+    if (input.combined) {
+      const split = parseOoxmlHeaderFooterSlots(input.combined);
+      rawLeft = split.left;
+      rawCenter = split.center;
+      rawRight = split.right;
+    }
+    if (input.left !== undefined) rawLeft = input.left;
+    if (input.center !== undefined) rawCenter = input.center;
+    if (input.right !== undefined) rawRight = input.right;
+
+    // Also split if any individual slot (e.g. `center: headerTitle`) embedded `&L/&C/&R`
+    for (const slotVal of [rawLeft, rawCenter, rawRight]) {
+      const maskedCheck = slotVal.replace(/&&/g, AMP_SENTINEL);
+      if (/&[LCRlcr]/.test(maskedCheck)) {
+        const parsed = parseOoxmlHeaderFooterSlots(slotVal);
+        if (slotVal === rawCenter && !input.left && !input.right) {
+          rawLeft = parsed.left;
+          rawCenter = parsed.center;
+          rawRight = parsed.right;
+        }
+        break;
+      }
+    }
+  }
+
+  const pageStr = String(context?.pageNumber ?? 1);
+  const totalStr = String(context?.totalPages ?? 1);
+  const { dateStr, timeStr } = formatMacroDateParts(context?.date);
+  const wbName = context?.workbookName ?? 'Workbook';
+  const shName = context?.sheetName ?? 'Sheet1';
+
+  const expandText = (src: string): string => {
+    if (!src) return '';
+    return src
+      .replace(/&&/g, AMP_SENTINEL)
+      .replace(/&"[^"]*"/g, '')
+      .replace(/&[LCRlcr]/g, '')
+      .replace(/#\[PAGES\]/gi, totalStr)
+      .replace(/#\[PAGE\]/gi, pageStr)
+      .replace(/&[Pp]/g, pageStr)
+      .replace(/&[Nn]/g, totalStr)
+      .replace(/&[Dd]/g, dateStr)
+      .replace(/&[Tt]/g, timeStr)
+      .replace(/&[Ff]/g, wbName)
+      .replace(/&[Aa]/g, shName)
+      .replaceAll(AMP_SENTINEL, '&');
+  };
+
+  const left = expandText(rawLeft);
+  const center = expandText(rawCenter);
+  const right = expandText(rawRight);
+  const hasContent = Boolean(left || center || right);
+  return {
+    left,
+    center,
+    right,
+    hasContent,
+    hasAny: hasContent,
+  };
+}

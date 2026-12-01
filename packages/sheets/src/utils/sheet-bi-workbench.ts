@@ -33,6 +33,7 @@ import {
   cellCoordsToA1,
   evaluateBasicSheetFormulas,
   parseA1Range,
+  shiftDownstreamFormulaAfterExpansion,
 } from './sheet-dataset-engine';
 
 export interface IParsedSheetDate {
@@ -1113,25 +1114,193 @@ export function compareWorkbooks(
   };
 }
 
-interface IParsedHtmlCellSpec {
+export interface IParsedHtmlBindingSpec {
+  unitId?: string;
+  unitQualifier?: string;
   sheetQualifier?: string;
+  range: string;
+  startRow: number;
+  endRow: number;
+  startColumn: number;
+  endColumn: number;
   row: number;
   col: number;
+  isRange: boolean;
 }
 
-function parseHtmlCellBindingSpec(spec: string): IParsedHtmlCellSpec | null {
-  const trimmed = spec.trim();
-  if (!trimmed) return null;
-  const sepIdx = trimmed.indexOf(':') >= 0 ? trimmed.indexOf(':') : trimmed.indexOf('!');
-  if (sepIdx > 0) {
-    const sheetQual = trimmed.slice(0, sepIdx).trim();
-    const a1Part = trimmed.slice(sepIdx + 1).trim();
-    const coords = a1ToCellCoords(a1Part);
-    if (!coords) return null;
-    return { sheetQualifier: sheetQual, ...coords };
+export interface IHtmlBoundCellState {
+  value: unknown;
+  formula: string | null;
+  displayValue: string;
+  row: number;
+  col: number;
+  sheetId: string;
+  cellRef: string;
+}
+
+export interface IHtmlBoundRangeState {
+  values: unknown[][];
+  formulas: Array<Array<string | null>>;
+  displayValues: string[][];
+  rows: number;
+  cols: number;
+  startRow: number;
+  endRow: number;
+  startColumn: number;
+  endColumn: number;
+  sheetId: string;
+  range: string;
+}
+
+export interface IHtmlInsertRowsInput {
+  sheetId?: string;
+  rowIndex: number;
+  startCol?: number;
+  values: unknown[][];
+}
+
+export interface IHtmlWorkbookBindingHandle extends IDisposable {
+  flush(): Promise<void>;
+  prepareToLeave(): Promise<void>;
+  resume(): void;
+  isPaused(): boolean;
+  getCellState(spec: string): IHtmlBoundCellState;
+  getRangeState(spec: string): IHtmlBoundRangeState;
+  setCellValue(spec: string, value: unknown): void;
+  insertRowsWithValues(
+    specOrSheetOrInput: string | IHtmlInsertRowsInput,
+    rowIndexOrValues?: number | unknown[][],
+    rowsValues?: unknown[][],
+    startCol0Based?: number
+  ): void;
+  subscribeCellById(
+    elementIdOrSpec: string,
+    callback: (state: IHtmlBoundCellState) => void
+  ): IDisposable;
+  subscribeRangeById(
+    elementIdOrSpec: string,
+    callback: (state: IHtmlBoundRangeState) => void
+  ): IDisposable;
+}
+
+const STRICT_A1_CELL_RE = /^\$?[A-Za-z]{1,3}\$?[1-9]\d*$/;
+const STRICT_A1_RANGE_RE = /^\$?[A-Za-z]{1,3}\$?[1-9]\d*(?::\$?[A-Za-z]{1,3}\$?[1-9]\d*)?$/;
+
+function unquoteSheetQualifier(raw: string): string {
+  const t = raw.trim();
+  if (t.startsWith("'") && t.endsWith("'") && t.length >= 2) {
+    return t.slice(1, -1).replace(/''/g, "'");
   }
-  const coords = a1ToCellCoords(trimmed);
-  return coords ? { ...coords } : null;
+  return t;
+}
+
+function makeParsedHtmlBindingSpec(
+  rangeStr: string,
+  sheetQualifier?: string,
+  unitId?: string
+): IParsedHtmlBindingSpec | null {
+  const cleanRange = rangeStr.trim();
+  if (!STRICT_A1_RANGE_RE.test(cleanRange)) return null;
+  const parsed = parseA1Range(cleanRange);
+  if (!parsed) return null;
+  const hasColon = cleanRange.includes(':');
+  return {
+    ...(unitId ? { unitId, unitQualifier: unitId } : {}),
+    ...(sheetQualifier ? { sheetQualifier } : {}),
+    range: cleanRange.replace(/\$/g, '').toUpperCase(),
+    startRow: parsed.startRow,
+    endRow: parsed.endRow,
+    startColumn: parsed.startColumn,
+    endColumn: parsed.endColumn,
+    row: parsed.startRow,
+    col: parsed.startColumn,
+    isRange:
+      hasColon || parsed.endRow > parsed.startRow || parsed.endColumn > parsed.startColumn,
+  };
+}
+
+/**
+ * Parses declarative HTML cell/range binding specifications:
+ * - `"B2"` / `"A1:C5"`
+ * - `"Sheet1!B2"` / `"Sheet1!A1:C5"` / `"unitId:Sheet1!A1:C5"`
+ * - `"sheetId:B2"` / `"sheetId:A1:C5"` / `"unitId:sheetId:A1:C5"` / `"unitId:sheetId:B2"`
+ * Detects the trailing `A1[:C5]` range BEFORE splitting `unitId:sheetId` on `:`!
+ */
+export function parseHtmlBindingSpec(
+  spec: string,
+  knownSheets?: ReadonlySet<string>,
+  preferRangeWhenTwoA1Parts = false
+): IParsedHtmlBindingSpec | null {
+  const trimmed = String(spec ?? '').trim();
+  if (!trimmed) return null;
+
+  // 1. Explicit `!` sheet qualifier (`Sheet1!A1:C5` or `unitId:Sheet1!A1:C5`)
+  const bangIdx = trimmed.lastIndexOf('!');
+  if (bangIdx > 0) {
+    const rawPrefix = trimmed.slice(0, bangIdx).trim();
+    const rangePart = trimmed.slice(bangIdx + 1).trim();
+    const colonInPrefix = rawPrefix.indexOf(':');
+    if (colonInPrefix > 0 && !rawPrefix.startsWith("'")) {
+      const unitPart = rawPrefix.slice(0, colonInPrefix).trim();
+      const sheetPart = unquoteSheetQualifier(rawPrefix.slice(colonInPrefix + 1));
+      return makeParsedHtmlBindingSpec(rangePart, sheetPart || undefined, unitPart || undefined);
+    }
+    const sheetPart = unquoteSheetQualifier(rawPrefix);
+    return makeParsedHtmlBindingSpec(rangePart, sheetPart || undefined);
+  }
+
+  // 2. No colon -> single A1 cell (`"B2"`)
+  if (!trimmed.includes(':')) {
+    return makeParsedHtmlBindingSpec(trimmed);
+  }
+
+  const parts = trimmed.split(':').map((s) => s.trim());
+  if (parts.some((p) => p === '')) return null;
+
+  // 3. 4+ parts (`unitId:sheetId:A1:C5`): trailing 2 parts form `A1:C5`
+  if (parts.length >= 4) {
+    const tailRange = `${parts[parts.length - 2]}:${parts[parts.length - 1]}`;
+    if (STRICT_A1_CELL_RE.test(parts[parts.length - 2]) && STRICT_A1_CELL_RE.test(parts[parts.length - 1])) {
+      const unitPart = parts[0];
+      const sheetPart = unquoteSheetQualifier(parts.slice(1, parts.length - 2).join(':'));
+      return makeParsedHtmlBindingSpec(tailRange, sheetPart || undefined, unitPart || undefined);
+    }
+    return null;
+  }
+
+  // 4. 3 parts: either `sheetId:A1:C5` OR `unitId:sheetId:A1`
+  if (parts.length === 3) {
+    const [p0, p1, p2] = parts;
+    if (!STRICT_A1_CELL_RE.test(p2)) return null;
+    const p1IsStrictA1 = STRICT_A1_CELL_RE.test(p1);
+    const p1IsKnownSheet = Boolean(knownSheets?.has(p1));
+    if (p1IsStrictA1 && !p1IsKnownSheet) {
+      return makeParsedHtmlBindingSpec(`${p1}:${p2}`, unquoteSheetQualifier(p0));
+    }
+    return makeParsedHtmlBindingSpec(p2, unquoteSheetQualifier(p1), p0);
+  }
+
+  // 5. 2 parts: either `A1:C5` (range) OR `sheetId:A1` (single cell on `sheetId`)
+  const [left, right] = parts;
+  if (!STRICT_A1_CELL_RE.test(right)) return null;
+  const leftIsStrictA1 = STRICT_A1_CELL_RE.test(left);
+  if (!leftIsStrictA1) {
+    return makeParsedHtmlBindingSpec(right, unquoteSheetQualifier(left));
+  }
+  if (knownSheets?.has(left) && !preferRangeWhenTwoA1Parts) {
+    return makeParsedHtmlBindingSpec(right, unquoteSheetQualifier(left));
+  }
+  return makeParsedHtmlBindingSpec(`${left}:${right}`);
+}
+
+export const parseHtmlCellBindingSpec = parseHtmlBindingSpec;
+
+function escapeHtmlText(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
 function getAttrValue(el: any, attrName: string, datasetKey: string): string | null {
@@ -1148,8 +1317,10 @@ function getAttrValue(el: any, attrName: string, datasetKey: string): string | n
 function collectBoundHtmlElements(
   root: any,
   attrName: string,
-  datasetKey: string
-): Array<{ el: any; spec: IParsedHtmlCellSpec }> {
+  datasetKey: string,
+  knownSheets?: ReadonlySet<string>,
+  preferRange = false
+): Array<{ el: any; spec: IParsedHtmlBindingSpec }> {
   const found: any[] = [];
   const seen = new Set<any>();
 
@@ -1184,11 +1355,11 @@ function collectBoundHtmlElements(
     walk(root);
   }
 
-  const bindings: Array<{ el: any; spec: IParsedHtmlCellSpec }> = [];
+  const bindings: Array<{ el: any; spec: IParsedHtmlBindingSpec }> = [];
   for (const el of found) {
     const rawSpec = getAttrValue(el, attrName, datasetKey);
     if (!rawSpec) continue;
-    const parsed = parseHtmlCellBindingSpec(rawSpec);
+    const parsed = parseHtmlBindingSpec(rawSpec, knownSheets, preferRange);
     if (parsed) {
       bindings.push({ el, spec: parsed });
     }
@@ -1196,16 +1367,56 @@ function collectBoundHtmlElements(
   return bindings;
 }
 
+function findElementByIdInSubtree(root: any, targetId: string): any | null {
+  if (!root || !targetId) return null;
+  const readId = (node: any): string | null => {
+    if (typeof node?.id === 'string' && node.id) return node.id;
+    if (typeof node?.getAttribute === 'function') return node.getAttribute('id');
+    return null;
+  };
+  if (readId(root) === targetId) return root;
+  if (typeof root?.querySelector === 'function') {
+    try {
+      const hit = root.querySelector(`#${targetId}`);
+      if (hit) return hit;
+    } catch {
+      // Fallback to tree walk
+    }
+  }
+  const walk = (node: any): any | null => {
+    if (!node) return null;
+    if (readId(node) === targetId) return node;
+    if (typeof node?.querySelectorAll === 'function' && !node.children) {
+      const allWithId = node.querySelectorAll('[id]');
+      if (allWithId) {
+        for (const item of Array.from(allWithId)) {
+          if (readId(item) === targetId) return item;
+        }
+      }
+    }
+    const kids = node.children ?? node.childNodes;
+    if (Array.isArray(kids) || (kids && typeof kids.length === 'number')) {
+      for (let i = 0; i < kids.length; i++) {
+        const found = walk(kids[i]);
+        if (found) return found;
+      }
+    }
+    return null;
+  };
+  return walk(root);
+}
+
 /**
- * Declarative HTML Two-Way Binding:
- * Binds `[data-univer-cell-text="sheetId:A1"]` (or `"A1"`) for live text rendering and
- * `[data-univer-cell-model="sheetId:A1"]` on `<input>/<select>/<textarea>` for two-way live sync
- * with worksheet cells and formulas.
+ * Declarative HTML Two-Way & 2D Range Binding:
+ * - `[data-univer-cell-text="Sheet1!A1"]` for live cell text rendering
+ * - `[data-univer-cell-model="Sheet1!A1"]` on `<input>/<select>/<textarea>` for two-way live sync
+ * - `[data-univer-range-text="Sheet1!A1:C5"]` for 2D `<table>` (`<tbody><tr><td>`) or TSV rendering
+ * - `[data-univer-range-subscribe="Sheet1!A1:C5"]` for reactive 2D range event/callback notifications
  */
 export function bindWorkbookToHtml(
   workbook: FWorkbook,
   root: HTMLElement
-): IDisposable {
+): IHtmlWorkbookBindingHandle {
   const anyWb = workbook as Record<string, any>;
   const coreWorkbook: Workbook | undefined =
     typeof anyWb.getWorkbook === 'function'
@@ -1237,6 +1448,16 @@ export function bindWorkbookToHtml(
     coreWorkbook?.getUnitId?.() ??
     workbook.save().id;
 
+  const getKnownSheetQualifiers = (): Set<string> => {
+    const set = new Set<string>();
+    const snap = workbook.save();
+    for (const [sid, sh] of Object.entries(snap.sheets ?? {})) {
+      if (sid) set.add(sid);
+      if (sh?.name) set.add(sh.name);
+    }
+    return set;
+  };
+
   const resolveWorksheet = (sheetQualifier?: string) => {
     if (!coreWorkbook) return undefined;
     if (!sheetQualifier) return coreWorkbook.getActiveSheet();
@@ -1245,6 +1466,36 @@ export function bindWorkbookToHtml(
       coreWorkbook.getSheetBySheetName(sheetQualifier) ??
       undefined
     );
+  };
+
+  const resolveSheetConfigAndId = (
+    sheetQualifier: string | undefined,
+    evaluatedSheets: Set<string>
+  ): { sheetId: string; sheetCfg: Partial<IWorksheetData> | undefined } => {
+    const sheet = resolveWorksheet(sheetQualifier);
+    if (sheet) {
+      const cfg = sheet.getConfig();
+      const sid = sheet.getSheetId();
+      if (!evaluatedSheets.has(sid)) {
+        evaluateLiveSheetCells(cfg);
+        evaluatedSheets.add(sid);
+      }
+      return { sheetId: sid, sheetCfg: cfg };
+    }
+    const snap = workbook.save();
+    const sid =
+      sheetQualifier && snap.sheets?.[sheetQualifier]
+        ? sheetQualifier
+        : Object.entries(snap.sheets ?? {}).find(([, s]) => s?.name === sheetQualifier)?.[0] ??
+          snap.sheetOrder?.[0] ??
+          Object.keys(snap.sheets ?? {})[0] ??
+          '';
+    const sheetSnap = sid ? snap.sheets?.[sid] : undefined;
+    if (sheetSnap && sid && !evaluatedSheets.has(sid)) {
+      evaluateLiveSheetCells(sheetSnap);
+      evaluatedSheets.add(sid);
+    }
+    return { sheetId: sid, sheetCfg: sheetSnap };
   };
 
   const evaluateLiveSheetCells = (sheetCfg: Partial<IWorksheetData>) => {
@@ -1266,57 +1517,235 @@ export function bindWorkbookToHtml(
     }
   };
 
-  const readBoundCellString = (spec: IParsedHtmlCellSpec, evaluatedSheets: Set<string>): string => {
-    const sheet = resolveWorksheet(spec.sheetQualifier);
-    if (sheet) {
-      const cfg = sheet.getConfig();
-      const sid = sheet.getSheetId();
-      if (!evaluatedSheets.has(sid)) {
-        evaluateLiveSheetCells(cfg);
-        evaluatedSheets.add(sid);
+  const buildCellStateFromSpec = (
+    spec: IParsedHtmlBindingSpec,
+    evaluatedSheets: Set<string>
+  ): IHtmlBoundCellState => {
+    const { sheetId, sheetCfg } = resolveSheetConfigAndId(spec.sheetQualifier, evaluatedSheets);
+    const rawVal = sheetCfg ? resolveSheetCellRawValue(sheetCfg, spec.row, spec.col) : undefined;
+    const rawCell = sheetCfg?.cellData?.[spec.row]?.[spec.col];
+    const formula =
+      rawCell?.f && String(rawCell.f).trim() !== '' ? String(rawCell.f) : null;
+    const displayValue = rawVal == null ? '' : String(rawVal);
+    return {
+      value: rawVal ?? null,
+      formula,
+      displayValue,
+      row: spec.row,
+      col: spec.col,
+      sheetId,
+      cellRef: cellCoordsToA1(spec.row, spec.col),
+    };
+  };
+
+  const buildRangeStateFromSpec = (
+    spec: IParsedHtmlBindingSpec,
+    evaluatedSheets: Set<string>
+  ): IHtmlBoundRangeState => {
+    const { sheetId, sheetCfg } = resolveSheetConfigAndId(spec.sheetQualifier, evaluatedSheets);
+    const rows = Math.max(0, spec.endRow - spec.startRow + 1);
+    const cols = Math.max(0, spec.endColumn - spec.startColumn + 1);
+    const values: unknown[][] = [];
+    const formulas: Array<Array<string | null>> = [];
+    const displayValues: string[][] = [];
+
+    for (let r = spec.startRow; r <= spec.endRow; r++) {
+      const vRow: unknown[] = [];
+      const fRow: Array<string | null> = [];
+      const dRow: string[] = [];
+      for (let c = spec.startColumn; c <= spec.endColumn; c++) {
+        const rawVal = sheetCfg ? resolveSheetCellRawValue(sheetCfg, r, c) : undefined;
+        const rawCell = sheetCfg?.cellData?.[r]?.[c];
+        const f = rawCell?.f && String(rawCell.f).trim() !== '' ? String(rawCell.f) : null;
+        vRow.push(rawVal ?? null);
+        fRow.push(f);
+        dRow.push(rawVal == null ? '' : String(rawVal));
       }
-      const val = resolveSheetCellRawValue(cfg, spec.row, spec.col);
-      return val == null ? '' : String(val);
+      values.push(vRow);
+      formulas.push(fRow);
+      displayValues.push(dRow);
     }
 
-    const snap = workbook.save();
-    const sid =
-      spec.sheetQualifier && snap.sheets?.[spec.sheetQualifier]
-        ? spec.sheetQualifier
-        : Object.entries(snap.sheets ?? {}).find(([, s]) => s?.name === spec.sheetQualifier)?.[0] ??
-          snap.sheetOrder?.[0] ??
-          Object.keys(snap.sheets ?? {})[0];
-    const sheetSnap = sid ? snap.sheets?.[sid] : undefined;
-    if (!sheetSnap) return '';
-    if (sid && !evaluatedSheets.has(sid)) {
-      evaluateLiveSheetCells(sheetSnap);
-      evaluatedSheets.add(sid);
+    return {
+      values,
+      formulas,
+      displayValues,
+      rows,
+      cols,
+      startRow: spec.startRow,
+      endRow: spec.endRow,
+      startColumn: spec.startColumn,
+      endColumn: spec.endColumn,
+      sheetId,
+      range: `${cellCoordsToA1(spec.startRow, spec.startColumn)}:${cellCoordsToA1(spec.endRow, spec.endColumn)}`,
+    };
+  };
+
+  const buildTypedCellPatch = (rawValue: unknown): ICellData => {
+    if (typeof rawValue === 'boolean') {
+      return { v: rawValue ? 1 : 0, t: CellValueType.BOOLEAN, f: null };
     }
-    const val = resolveSheetCellRawValue(sheetSnap, spec.row, spec.col);
-    return val == null ? '' : String(val);
+    if (typeof rawValue === 'number' && Number.isFinite(rawValue)) {
+      return { v: rawValue, t: CellValueType.NUMBER, f: null };
+    }
+    const str = rawValue == null ? '' : String(rawValue);
+    const trimmed = str.trim();
+    if (trimmed.startsWith('=') && trimmed.length > 1) {
+      return { f: trimmed, v: 0, t: CellValueType.NUMBER };
+    }
+    if (
+      trimmed !== '' &&
+      !/^0\d+/.test(trimmed) &&
+      /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(trimmed) &&
+      Number.isFinite(Number(trimmed))
+    ) {
+      return { v: Number(trimmed), t: CellValueType.NUMBER, f: null };
+    }
+    return { v: str, t: CellValueType.STRING, f: null };
+  };
+
+  const renderRangeIntoElement = (el: any, rangeState: IHtmlBoundRangeState) => {
+    const tag = String(el?.tagName ?? el?.nodeName ?? '').toUpperCase();
+    if (tag === 'TABLE') {
+      const trHtml = rangeState.displayValues
+        .map(
+          (rowVals) =>
+            `<tr>${rowVals.map((cellTxt) => `<td>${escapeHtmlText(cellTxt)}</td>`).join('')}</tr>`
+        )
+        .join('');
+      const tbodyHtml = `<tbody>${trHtml}</tbody>`;
+      if (el.innerHTML !== tbodyHtml) {
+        el.innerHTML = tbodyHtml;
+      }
+      // Also populate lightweight mock children when running in non-DOM test harnesses
+      if (!el.ownerDocument && Array.isArray(el.children)) {
+        const mockTbody: any = {
+          tagName: 'TBODY',
+          textContent: rangeState.displayValues.map((r) => r.join('\t')).join('\n'),
+          children: rangeState.displayValues.map((rowVals) => ({
+            tagName: 'TR',
+            textContent: rowVals.join('\t'),
+            children: rowVals.map((cellTxt) => ({
+              tagName: 'TD',
+              textContent: cellTxt,
+              children: [],
+            })),
+          })),
+        };
+        el.children.length = 0;
+        el.children.push(mockTbody);
+      }
+    } else {
+      const tsv = rangeState.displayValues.map((rowVals) => rowVals.join('\t')).join('\n');
+      if (el.textContent !== tsv) {
+        el.textContent = tsv;
+      }
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        el.value = tsv;
+      }
+    }
+  };
+
+  const dispatchRangeSubscribeOnElement = (el: any, payload: IHtmlBoundRangeState) => {
+    el.__lastUniverRangeState = payload;
+    if (typeof el.onUniverRangeChange === 'function') {
+      el.onUniverRangeChange(payload);
+    }
+    if (typeof el.dispatchEvent === 'function') {
+      try {
+        if (typeof CustomEvent === 'function' && el.ownerDocument) {
+          el.dispatchEvent(new CustomEvent('univer:range-change', { detail: payload }));
+        } else {
+          // Support lightweight mock elements whose `dispatchEvent` accepts event name or object
+          el.dispatchEvent(
+            typeof CustomEvent === 'function' && typeof EventTarget !== 'undefined' && el instanceof EventTarget
+              ? new CustomEvent('univer:range-change', { detail: payload })
+              : ('univer:range-change' as any)
+          );
+        }
+      } catch {
+        try {
+          el.dispatchEvent('univer:range-change');
+        } catch {
+          // ignore
+        }
+      }
+    }
   };
 
   let isSyncing = false;
   let disposed = false;
+  let paused = false;
+  const dirtyModelInputs = new Map<any, { spec: IParsedHtmlBindingSpec; value: unknown }>();
+  const prevDomRangeSubscribeSig = new WeakMap<object, string>();
 
-  const syncWorkbookToDom = (activeSourceEl?: any) => {
-    if (disposed || isSyncing) return;
+  const cellSubscribers = new Set<{
+    spec: IParsedHtmlBindingSpec;
+    lastSig: string;
+    cb: (state: IHtmlBoundCellState) => void;
+  }>();
+  const rangeSubscribers = new Set<{
+    spec: IParsedHtmlBindingSpec;
+    lastSig: string;
+    cb: (state: IHtmlBoundRangeState) => void;
+  }>();
+
+  const notifyProgrammaticSubscribers = (evaluatedSheets: Set<string>) => {
+    for (const sub of cellSubscribers) {
+      const st = buildCellStateFromSpec(sub.spec, evaluatedSheets);
+      const sig = JSON.stringify([st.value, st.formula, st.displayValue]);
+      if (sig !== sub.lastSig) {
+        sub.lastSig = sig;
+        sub.cb(st);
+      }
+    }
+    for (const sub of rangeSubscribers) {
+      const st = buildRangeStateFromSpec(sub.spec, evaluatedSheets);
+      const sig = JSON.stringify([st.values, st.formulas, st.displayValues]);
+      if (sig !== sub.lastSig) {
+        sub.lastSig = sig;
+        sub.cb(st);
+      }
+    }
+  };
+
+  const syncWorkbookToDom = (activeSourceEl?: any, forceEvenIfPaused = false) => {
+    if (disposed || isSyncing || (paused && !forceEvenIfPaused)) return;
     isSyncing = true;
     try {
+      const knownSheets = getKnownSheetQualifiers();
       const evaluatedSheets = new Set<string>();
       const textBindings = collectBoundHtmlElements(
         root,
         'data-univer-cell-text',
-        'univerCellText'
+        'univerCellText',
+        knownSheets,
+        false
       );
       const modelBindings = collectBoundHtmlElements(
         root,
         'data-univer-cell-model',
-        'univerCellModel'
+        'univerCellModel',
+        knownSheets,
+        false
+      );
+      const rangeTextBindings = collectBoundHtmlElements(
+        root,
+        'data-univer-range-text',
+        'univerRangeText',
+        knownSheets,
+        true
+      );
+      const rangeSubBindings = collectBoundHtmlElements(
+        root,
+        'data-univer-range-subscribe',
+        'univerRangeSubscribe',
+        knownSheets,
+        true
       );
 
       for (const { el, spec } of textBindings) {
-        const display = readBoundCellString(spec, evaluatedSheets);
+        const display = buildCellStateFromSpec(spec, evaluatedSheets).displayValue;
         if (el.textContent !== display) {
           el.textContent = display;
         }
@@ -1324,96 +1753,111 @@ export function bindWorkbookToHtml(
 
       for (const { el, spec } of modelBindings) {
         if (el === activeSourceEl) continue;
-        const display = readBoundCellString(spec, evaluatedSheets);
+        const display = buildCellStateFromSpec(spec, evaluatedSheets).displayValue;
         if (String(el.type ?? '').toLowerCase() === 'checkbox') {
           el.checked = display === 'true' || display === '1' || display === 'TRUE';
         } else if (el.value !== display) {
           el.value = display;
         }
       }
+
+      for (const { el, spec } of rangeTextBindings) {
+        const rangeState = buildRangeStateFromSpec(spec, evaluatedSheets);
+        renderRangeIntoElement(el, rangeState);
+      }
+
+      for (const { el, spec } of rangeSubBindings) {
+        const rangeState = buildRangeStateFromSpec(spec, evaluatedSheets);
+        const sig = JSON.stringify([
+          rangeState.values,
+          rangeState.formulas,
+          rangeState.displayValues,
+        ]);
+        if (el && typeof el === 'object' && prevDomRangeSubscribeSig.get(el) !== sig) {
+          prevDomRangeSubscribeSig.set(el, sig);
+          dispatchRangeSubscribeOnElement(el, rangeState);
+        }
+      }
+
+      notifyProgrammaticSubscribers(evaluatedSheets);
     } finally {
       isSyncing = false;
     }
   };
 
-  const writeDomValueToWorkbook = (spec: IParsedHtmlCellSpec, rawDomValue: unknown, sourceEl: any) => {
+  const applyCellPatchToWorkbook = (
+    spec: IParsedHtmlBindingSpec,
+    rawDomValue: unknown,
+    sourceEl?: any,
+    forceEvenIfPaused = false
+  ) => {
     if (disposed || isSyncing) return;
-    const sheet = resolveWorksheet(spec.sheetQualifier);
-    if (!sheet) return;
-    const subUnitId = sheet.getSheetId();
-
-    const str = rawDomValue == null ? '' : String(rawDomValue);
-    const trimmed = str.trim();
-    let cellPatch: ICellData;
-
-    if (typeof rawDomValue === 'boolean') {
-      cellPatch = { v: rawDomValue ? 1 : 0, t: CellValueType.BOOLEAN, f: null };
-    } else if (trimmed.startsWith('=') && trimmed.length > 1) {
-      cellPatch = { f: trimmed, v: 0, t: CellValueType.NUMBER };
-    } else if (
-      trimmed !== '' &&
-      !/^0\d+/.test(trimmed) &&
-      /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(trimmed) &&
-      Number.isFinite(Number(trimmed))
-    ) {
-      cellPatch = { v: Number(trimmed), t: CellValueType.NUMBER, f: null };
-    } else {
-      cellPatch = { v: str, t: CellValueType.STRING, f: null };
+    if (paused && !forceEvenIfPaused) {
+      if (sourceEl) dirtyModelInputs.set(sourceEl, { spec, value: rawDomValue });
+      return;
     }
+    const sheet = resolveWorksheet(spec.sheetQualifier);
+    const cellPatch = buildTypedCellPatch(rawDomValue);
 
     isSyncing = true;
     try {
-      if (commandService?.hasCommand?.(SetRangeValuesCommand.id)) {
-        commandService.syncExecuteCommand(SetRangeValuesCommand.id, {
-          unitId,
-          subUnitId,
-          range: {
-            startRow: spec.row,
-            endRow: spec.row,
-            startColumn: spec.col,
-            endColumn: spec.col,
-          },
-          value: cellPatch,
-        });
-      } else if (commandService?.hasCommand?.(SetRangeValuesMutation.id)) {
-        commandService.syncExecuteCommand(SetRangeValuesMutation.id, {
-          unitId,
-          subUnitId,
-          cellValue: {
-            [spec.row]: {
-              [spec.col]: cellPatch,
+      if (sheet) {
+        const subUnitId = sheet.getSheetId();
+        if (commandService?.hasCommand?.(SetRangeValuesCommand.id)) {
+          commandService.syncExecuteCommand(SetRangeValuesCommand.id, {
+            unitId,
+            subUnitId,
+            range: {
+              startRow: spec.row,
+              endRow: spec.row,
+              startColumn: spec.col,
+              endColumn: spec.col,
             },
-          },
-        });
-      } else {
-        const cfg = sheet.getConfig();
-        cfg.cellData = cfg.cellData ?? {};
-        cfg.cellData[spec.row] = cfg.cellData[spec.row] ?? {};
-        cfg.cellData[spec.row][spec.col] = {
-          ...(cfg.cellData[spec.row][spec.col] ?? {}),
-          ...cellPatch,
-        };
+            value: cellPatch,
+          });
+        } else if (commandService?.hasCommand?.(SetRangeValuesMutation.id)) {
+          commandService.syncExecuteCommand(SetRangeValuesMutation.id, {
+            unitId,
+            subUnitId,
+            cellValue: {
+              [spec.row]: {
+                [spec.col]: cellPatch,
+              },
+            },
+          });
+        } else {
+          const cfg = sheet.getConfig();
+          cfg.cellData = cfg.cellData ?? {};
+          cfg.cellData[spec.row] = cfg.cellData[spec.row] ?? {};
+          cfg.cellData[spec.row][spec.col] = {
+            ...(cfg.cellData[spec.row][spec.col] ?? {}),
+            ...cellPatch,
+          };
+        }
+        evaluateLiveSheetCells(sheet.getConfig());
       }
-      evaluateLiveSheetCells(sheet.getConfig());
     } finally {
       isSyncing = false;
     }
 
-    syncWorkbookToDom(sourceEl);
+    syncWorkbookToDom(sourceEl, forceEvenIfPaused);
   };
 
   const domCleanupFns: Array<() => void> = [];
+  const initialKnownSheets = getKnownSheetQualifiers();
   const modelBindings = collectBoundHtmlElements(
     root,
     'data-univer-cell-model',
-    'univerCellModel'
+    'univerCellModel',
+    initialKnownSheets,
+    false
   );
 
   for (const { el, spec } of modelBindings) {
     const handler = () => {
       const nextVal =
         String(el.type ?? '').toLowerCase() === 'checkbox' ? Boolean(el.checked) : el.value;
-      writeDomValueToWorkbook(spec, nextVal, el);
+      applyCellPatchToWorkbook(spec, nextVal, el);
     };
     if (typeof el.addEventListener === 'function') {
       el.addEventListener('input', handler);
@@ -1428,7 +1872,7 @@ export function bindWorkbookToHtml(
   let cmdSub: IDisposable | undefined;
   if (commandService?.onCommandExecuted) {
     cmdSub = commandService.onCommandExecuted(() => {
-      if (!isSyncing && !disposed) {
+      if (!isSyncing && !disposed && !paused) {
         syncWorkbookToDom();
       }
     });
@@ -1437,7 +1881,7 @@ export function bindWorkbookToHtml(
   let metaSub: { unsubscribe(): void } | undefined;
   if (templateService?.metadataChange$) {
     metaSub = templateService.metadataChange$.subscribe(() => {
-      if (!isSyncing && !disposed) {
+      if (!isSyncing && !disposed && !paused) {
         syncWorkbookToDom();
       }
     });
@@ -1446,15 +1890,246 @@ export function bindWorkbookToHtml(
   // Initial hydration from workbook -> HTML
   syncWorkbookToDom();
 
+  const resolveElementOrDirectSpec = (
+    elementIdOrSpec: string,
+    preferRange: boolean
+  ): IParsedHtmlBindingSpec | null => {
+    const known = getKnownSheetQualifiers();
+    const targetEl = findElementByIdInSubtree(root, elementIdOrSpec);
+    if (targetEl) {
+      const rawAttr = preferRange
+        ? (getAttrValue(targetEl, 'data-univer-range-subscribe', 'univerRangeSubscribe') ??
+          getAttrValue(targetEl, 'data-univer-range-text', 'univerRangeText'))
+        : (getAttrValue(targetEl, 'data-univer-cell-subscribe', 'univerCellSubscribe') ??
+          getAttrValue(targetEl, 'data-univer-cell-text', 'univerCellText') ??
+          getAttrValue(targetEl, 'data-univer-cell-model', 'univerCellModel'));
+      if (rawAttr) {
+        return parseHtmlBindingSpec(rawAttr, known, preferRange);
+      }
+    }
+    return parseHtmlBindingSpec(elementIdOrSpec, known, preferRange);
+  };
+
+  const flush = async (): Promise<void> => {
+    if (disposed) return;
+    if (dirtyModelInputs.size > 0) {
+      const pending = Array.from(dirtyModelInputs.entries());
+      dirtyModelInputs.clear();
+      for (const [el, item] of pending) {
+        applyCellPatchToWorkbook(item.spec, item.value, el, true);
+      }
+    }
+    syncWorkbookToDom(undefined, true);
+  };
+
   return {
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      dirtyModelInputs.clear();
+      cellSubscribers.clear();
+      rangeSubscribers.clear();
       for (const fn of domCleanupFns) {
         fn();
       }
       cmdSub?.dispose();
       metaSub?.unsubscribe();
+    },
+    flush,
+    prepareToLeave: async (): Promise<void> => {
+      await flush();
+      paused = true;
+    },
+    resume: (): void => {
+      if (disposed) return;
+      paused = false;
+      void flush();
+    },
+    isPaused: (): boolean => paused,
+    getCellState: (specStr: string): IHtmlBoundCellState => {
+      const parsed = parseHtmlBindingSpec(specStr, getKnownSheetQualifiers(), false);
+      if (!parsed) {
+        throw new Error(`Invalid cell binding spec: "${specStr}"`);
+      }
+      return buildCellStateFromSpec(parsed, new Set());
+    },
+    getRangeState: (specStr: string): IHtmlBoundRangeState => {
+      const parsed = parseHtmlBindingSpec(specStr, getKnownSheetQualifiers(), true);
+      if (!parsed) {
+        throw new Error(`Invalid range binding spec: "${specStr}"`);
+      }
+      return buildRangeStateFromSpec(parsed, new Set());
+    },
+    setCellValue: (specStr: string, value: unknown): void => {
+      const parsed = parseHtmlBindingSpec(specStr, getKnownSheetQualifiers(), false);
+      if (!parsed) {
+        throw new Error(`Invalid cell binding spec: "${specStr}"`);
+      }
+      applyCellPatchToWorkbook(parsed, value, undefined, true);
+    },
+    insertRowsWithValues: (
+      specOrSheetOrInput: string | IHtmlInsertRowsInput,
+      rowIndexOrValues?: number | unknown[][],
+      rowsValuesArg?: unknown[][],
+      startCol0Based = 0
+    ): void => {
+      if (disposed) return;
+      let sheetQual: string | undefined;
+      let insertAtRow = 0;
+      let startCol = startCol0Based;
+      let matrix: unknown[][] = [];
+
+      if (typeof specOrSheetOrInput === 'object' && specOrSheetOrInput !== null) {
+        sheetQual = specOrSheetOrInput.sheetId;
+        insertAtRow = Math.max(0, Math.floor(specOrSheetOrInput.rowIndex));
+        startCol = Math.max(0, Math.floor(specOrSheetOrInput.startCol ?? 0));
+        matrix = specOrSheetOrInput.values ?? [];
+      } else if (Array.isArray(rowIndexOrValues)) {
+        const parsed = parseHtmlBindingSpec(specOrSheetOrInput, getKnownSheetQualifiers(), true);
+        if (!parsed) {
+          throw new Error(`Invalid target spec for insertRowsWithValues: "${specOrSheetOrInput}"`);
+        }
+        sheetQual = parsed.sheetQualifier;
+        insertAtRow = parsed.startRow;
+        startCol = parsed.startColumn;
+        matrix = rowIndexOrValues;
+      } else {
+        const parsedMaybeCell = parseHtmlBindingSpec(
+          specOrSheetOrInput,
+          getKnownSheetQualifiers(),
+          false
+        );
+        if (parsedMaybeCell && rowIndexOrValues === undefined) {
+          sheetQual = parsedMaybeCell.sheetQualifier;
+          insertAtRow = parsedMaybeCell.startRow;
+          startCol = parsedMaybeCell.startColumn;
+          matrix = rowsValuesArg ?? [];
+        } else {
+          sheetQual = specOrSheetOrInput || undefined;
+          insertAtRow = Math.max(0, Math.floor(Number(rowIndexOrValues ?? 0)));
+          matrix = rowsValuesArg ?? [];
+        }
+      }
+
+      if (!Array.isArray(matrix) || matrix.length === 0) return;
+      const sheet = resolveWorksheet(sheetQual);
+      if (!sheet) return;
+      const cfg = sheet.getConfig();
+      const subUnitId = sheet.getSheetId();
+      const rowDelta = matrix.length;
+
+      isSyncing = true;
+      try {
+        const srcCells = cfg.cellData ?? {};
+        const nextCells: IObjectMatrixPrimitiveType<ICellData> = {};
+        const existingRowNums = Object.keys(srcCells)
+          .map(Number)
+          .filter((n) => !Number.isNaN(n))
+          .sort((a, b) => a - b);
+
+        // Shift rows `>= insertAtRow` down by `rowDelta` & widen aggregate formulas referencing `insertAtRow`
+        const anchor1Based = Math.max(1, insertAtRow);
+        for (const rk of existingRowNums) {
+          if (rk < insertAtRow) {
+            const rowClone: Record<number, ICellData> = {};
+            for (const [ck, cVal] of Object.entries(srcCells[rk] ?? {})) {
+              const cNum = Number(ck);
+              if (Number.isNaN(cNum) || !cVal) continue;
+              const cloned = Tools.deepClone(cVal);
+              if (cloned.f && insertAtRow > 0) {
+                cloned.f = shiftDownstreamFormulaAfterExpansion(cloned.f, anchor1Based, rowDelta);
+              }
+              rowClone[cNum] = cloned;
+            }
+            nextCells[rk] = rowClone;
+          } else {
+            const shiftedR = rk + rowDelta;
+            const rowClone: Record<number, ICellData> = {};
+            for (const [ck, cVal] of Object.entries(srcCells[rk] ?? {})) {
+              const cNum = Number(ck);
+              if (Number.isNaN(cNum) || !cVal) continue;
+              const cloned = Tools.deepClone(cVal);
+              if (cloned.f) {
+                cloned.f = shiftDownstreamFormulaAfterExpansion(
+                  cloned.f,
+                  insertAtRow > 0 ? anchor1Based : 1,
+                  rowDelta
+                );
+              }
+              rowClone[cNum] = cloned;
+            }
+            nextCells[shiftedR] = rowClone;
+          }
+        }
+
+        // Write newly inserted rows
+        matrix.forEach((rowVals, rOffset) => {
+          const dstR = insertAtRow + rOffset;
+          nextCells[dstR] = nextCells[dstR] ?? {};
+          rowVals.forEach((val, cOffset) => {
+            nextCells[dstR][startCol + cOffset] = buildTypedCellPatch(val);
+          });
+        });
+
+        cfg.cellData = nextCells;
+        cfg.rowCount = Math.max(cfg.rowCount ?? 50, insertAtRow + rowDelta + 15);
+        if (commandService?.hasCommand?.(SetRangeValuesMutation.id)) {
+          commandService.syncExecuteCommand(SetRangeValuesMutation.id, {
+            unitId,
+            subUnitId,
+            cellValue: nextCells,
+          });
+        }
+        evaluateLiveSheetCells(cfg);
+      } finally {
+        isSyncing = false;
+      }
+
+      syncWorkbookToDom(undefined, true);
+    },
+    subscribeCellById: (
+      elementIdOrSpec: string,
+      callback: (state: IHtmlBoundCellState) => void
+    ): IDisposable => {
+      const spec = resolveElementOrDirectSpec(elementIdOrSpec, false);
+      if (!spec) {
+        throw new Error(`Cannot resolve cell binding for "${elementIdOrSpec}"`);
+      }
+      const initial = buildCellStateFromSpec(spec, new Set());
+      const entry = {
+        spec,
+        lastSig: JSON.stringify([initial.value, initial.formula, initial.displayValue]),
+        cb: callback,
+      };
+      cellSubscribers.add(entry);
+      callback(initial);
+      return {
+        dispose: () => {
+          cellSubscribers.delete(entry);
+        },
+      };
+    },
+    subscribeRangeById: (
+      elementIdOrSpec: string,
+      callback: (state: IHtmlBoundRangeState) => void
+    ): IDisposable => {
+      const spec = resolveElementOrDirectSpec(elementIdOrSpec, true);
+      if (!spec) {
+        throw new Error(`Cannot resolve range binding for "${elementIdOrSpec}"`);
+      }
+      const initial = buildRangeStateFromSpec(spec, new Set());
+      const entry = {
+        spec,
+        lastSig: JSON.stringify([initial.values, initial.formulas, initial.displayValues]),
+        cb: callback,
+      };
+      rangeSubscribers.add(entry);
+      callback(initial);
+      return {
+        dispose: () => {
+          rangeSubscribers.delete(entry);
+        },
+      };
     },
   };
 }

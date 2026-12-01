@@ -10,6 +10,7 @@ import {
   type Nullable,
 } from '@univerjs/core';
 import type {
+  ISheetCellDatasetFilterCondition,
   ISheetCellYudaoMeta,
   ISheetConditionCellStyle,
   ISheetConditionItem,
@@ -24,6 +25,7 @@ import type {
   ISheetQueryParamField,
   ISheetTemplateMetadata,
   SheetBarcodeFormat,
+  SheetCellFilterOperator,
   SheetConditionOperator,
 } from '../types/sheet-report';
 import { a1ToCellCoords, cellCoordsToA1 } from '../utils/sheet-dataset-engine';
@@ -132,6 +134,65 @@ function mapConditionOpToXml(op: SheetConditionOperator): string {
   if (op === 'notIn') return 'notIn';
   if (op === 'like') return 'like';
   return '==';
+}
+
+function mapXmlOpToCellFilterOp(rawOp?: string): SheetCellFilterOperator {
+  const norm = (rawOp ?? '==').trim().toLowerCase();
+  if (norm === '==' || norm === '=' || norm === 'eq' || norm === 'equals') return '==';
+  if (norm === '!=' || norm === '<>' || norm === 'ne' || norm === 'neq' || norm === 'notequals') return '!=';
+  if (norm === '>' || norm === 'gt' || norm === 'greaterthan') return '>';
+  if (norm === '>=' || norm === 'gte' || norm === 'equalgreatthan') return '>=';
+  if (norm === '<' || norm === 'lt' || norm === 'lessthan') return '<';
+  if (norm === '<=' || norm === 'lte' || norm === 'equallessthan') return '<=';
+  if (norm === 'in') return 'in';
+  if (norm === 'notin' || norm === 'not in' || norm === 'not_in') return 'notIn';
+  if (norm === 'contains') return 'contains';
+  if (norm === 'like') return 'like';
+  return '==';
+}
+
+function parseDatasetCellFilterConditions(
+  xmlFragment: string,
+  defaultProp: string
+): ISheetCellDatasetFilterCondition[] {
+  const items: ISheetCellDatasetFilterCondition[] = [];
+  for (const m of xmlFragment.matchAll(
+    /<condition\b([^>]*?)(?:\/>|>([\s\S]*?)<\/condition>)/gi
+  )) {
+    const cAttrs = m[1];
+    const cInner = m[2] ?? '';
+    const prop =
+      readAttr(cAttrs, 'property') ??
+      readAttr(cAttrs, 'left') ??
+      (cInner.match(/<left\b[^>]*>([\s\S]*?)<\/left>/i)?.[1]
+        ? unescapeXmlText(cInner.match(/<left\b[^>]*>([\s\S]*?)<\/left>/i)![1]).trim()
+        : undefined) ??
+      defaultProp;
+    if (!prop) continue;
+    const idAttr = readAttr(cAttrs, 'id');
+    const opRaw = readAttr(cAttrs, 'op') ?? readAttr(cAttrs, 'operation');
+    const rightAttr = readAttr(cAttrs, 'value') ?? readAttr(cAttrs, 'right');
+    const rightChild = cInner.match(/<(?:right|value)\b[^>]*>([\s\S]*?)<\/(?:right|value)>/i)?.[1];
+    const joinRaw = (readAttr(cAttrs, 'join') ?? 'and').toLowerCase();
+    const rawValStr =
+      rightAttr ?? (rightChild !== undefined ? unescapeXmlText(rightChild).trim() : '');
+    let parsedVal: unknown = rawValStr;
+    if (
+      rawValStr !== '' &&
+      !/^0\d+$/.test(rawValStr) &&
+      /^-?\d+(?:\.\d+)?$/.test(rawValStr)
+    ) {
+      parsedVal = Number(rawValStr);
+    }
+    items.push({
+      ...(idAttr ? { id: idAttr } : {}),
+      property: prop,
+      operator: mapXmlOpToCellFilterOp(opRaw),
+      value: parsedVal,
+      join: joinRaw === 'or' ? 'or' : 'and',
+    });
+  }
+  return items;
 }
 
 function mapZxingFormatToBarcodeFormat(raw?: string): SheetBarcodeFormat {
@@ -387,12 +448,18 @@ export function importXmlReportTemplateToWorkbook(
       printConfig.paperOrientation = 'A4_PORTRAIT';
     }
     const pagingMode = (readAttr(pAttrs, 'paging-mode') ?? '').toLowerCase();
+    const fixRowsAttr = Number(readAttr(pAttrs, 'fixrows') ?? 0);
     if (pagingMode === 'fitpage') {
       printConfig.scaleMode = 'fitSinglePage';
     } else if (pagingMode === 'fixrows') {
       printConfig.scaleMode = 'all';
-      const fixRows = Number(readAttr(pAttrs, 'fixrows') ?? 0);
-      if (fixRows > 0) paperFixedRows = fixRows;
+      if (fixRowsAttr > 0) {
+        paperFixedRows = fixRowsAttr;
+        printConfig.fixedRowsPerPage = fixRowsAttr;
+      }
+    } else if (fixRowsAttr > 0) {
+      paperFixedRows = fixRowsAttr;
+      printConfig.fixedRowsPerPage = fixRowsAttr;
     }
     const bgImg = readAttr(pAttrs, 'bg-image');
     if (bgImg) {
@@ -400,34 +467,50 @@ export function importXmlReportTemplateToWorkbook(
       printConfig.overlayBackgroundUrl = bgImg;
     }
 
+    const colMarginRaw = readAttr(pAttrs, 'column-margin');
+    if (colMarginRaw !== undefined && Number.isFinite(Number(colMarginRaw)) && Number(colMarginRaw) >= 0) {
+      printConfig.columnMarginPt = Number(colMarginRaw);
+    }
+
     if (readAttr(pAttrs, 'column-enabled') === 'true') {
       const colCountRaw = Math.max(2, Math.min(4, Number(readAttr(pAttrs, 'column-count') ?? 2)));
       printConfig.multiColumnCount = colCountRaw as 2 | 3 | 4;
       if (paperFixedRows > 0) {
         printConfig.multiColumnRowsPerCol = paperFixedRows;
+        printConfig.fixedRowsPerPage = paperFixedRows;
       }
     }
   }
+
+  const readSlotChild = (inner: string, tagName: string): string | undefined => {
+    const m = inner.match(new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}>`, 'i'));
+    return m ? unescapeXmlText(m[1]).trim() : undefined;
+  };
 
   const headerMatch = xml.match(/<header\b([^>]*?)(?:\/>|>([\s\S]*?)<\/header>)/i);
   if (headerMatch) {
     const hAttrs = headerMatch[1];
     const hInner = headerMatch[2] ?? '';
-    const centerNode = hInner.match(/<center[^>]*>([\s\S]*?)<\/center>/i)?.[1];
-    const title =
-      readAttr(hAttrs, 'center') ??
-      readAttr(hAttrs, 'left') ??
-      readAttr(hAttrs, 'right') ??
-      (centerNode ? unescapeXmlText(centerNode).trim() : undefined);
+    const hLeft = readAttr(hAttrs, 'left') ?? readSlotChild(hInner, 'left');
+    const hCenter = readAttr(hAttrs, 'center') ?? readSlotChild(hInner, 'center');
+    const hRight = readAttr(hAttrs, 'right') ?? readSlotChild(hInner, 'right');
+    if (hLeft) printConfig.headerLeft = hLeft;
+    if (hCenter) printConfig.headerCenter = hCenter;
+    if (hRight) printConfig.headerRight = hRight;
+    const title = hCenter || hLeft || hRight;
     if (title) printConfig.headerTitle = title;
   }
 
   const footerMatch = xml.match(/<footer\b([^>]*?)(?:\/>|>([\s\S]*?)<\/footer>)/i);
   if (footerMatch) {
     const fAttrs = footerMatch[1];
-    const fLeft = readAttr(fAttrs, 'left') ?? '';
-    const fCenter = readAttr(fAttrs, 'center') ?? '';
-    const fRight = readAttr(fAttrs, 'right') ?? '';
+    const fInner = footerMatch[2] ?? '';
+    const fLeft = readAttr(fAttrs, 'left') ?? readSlotChild(fInner, 'left') ?? '';
+    const fCenter = readAttr(fAttrs, 'center') ?? readSlotChild(fInner, 'center') ?? '';
+    const fRight = readAttr(fAttrs, 'right') ?? readSlotChild(fInner, 'right') ?? '';
+    if (fLeft) printConfig.footerLeft = fLeft;
+    if (fCenter) printConfig.footerCenter = fCenter;
+    if (fRight) printConfig.footerRight = fRight;
     if (fLeft || fCenter || fRight) {
       printConfig.showPageFooter = true;
       printConfig.showPageNumbers = true;
@@ -602,6 +685,14 @@ export function importXmlReportTemplateToWorkbook(
       const orderRaw = (readAttr(dvAttrs, 'order') ?? '').toLowerCase();
       if (orderRaw === 'asc' || orderRaw === 'desc') {
         yudaoMeta.sortOrder = orderRaw;
+      }
+
+      const dvDirectInner = dvInner
+        .replace(/<group-item\b[\s\S]*?<\/group-item>/gi, '')
+        .replace(/<group-item\b[^>]*\/>/gi, '');
+      const parsedCellFilters = parseDatasetCellFilterConditions(dvDirectInner, prop);
+      if (parsedCellFilters.length > 0) {
+        yudaoMeta.cellFilterConditions = parsedCellFilters;
       }
 
       if (agg === 'customgroup') {
@@ -1079,7 +1170,7 @@ export function exportWorkbookToXmlReportTemplate(
 
       const rawV = cell?.v != null ? String(cell.v) : '';
       const dsTokenMatch = rawV.match(
-        /^\s*(?:#|\$)\{#?([a-zA-Z0-9_]+)\.(?:(group|sum|count|max|min|avg)\(\s*([a-zA-Z0-9_.]+)\s*\)|([a-zA-Z0-9_.]+))\}\s*$/
+        /^\s*(?:#|\$)\{#?([\p{L}\p{N}_-]+)\.(?:(group|groupRight|select|sum|count|max|min|avg|average)\(\s*([^)]*?)\s*\)|([\p{L}\p{N}_.-]+))\}\s*$/iu
       );
 
       if (meta?.diagonal) {
@@ -1110,8 +1201,16 @@ export function exportWorkbookToXmlReportTemplate(
         );
       } else if (dsTokenMatch) {
         const dsCode = dsTokenMatch[1];
-        const fnAgg = dsTokenMatch[2]?.toLowerCase();
-        const prop = dsTokenMatch[3] ?? dsTokenMatch[4];
+        const rawFnAgg = dsTokenMatch[2]?.toLowerCase();
+        const fnAgg =
+          rawFnAgg === 'average'
+            ? 'avg'
+            : rawFnAgg === 'groupright'
+              ? 'group'
+              : rawFnAgg === 'select'
+                ? 'select'
+                : rawFnAgg;
+        const prop = (dsTokenMatch[3] ?? dsTokenMatch[4]).trim();
         const bucketKey = `${dsCode}.${prop}`;
         const buckets = meta?.customGroupBuckets ?? metadata.customGroupBuckets?.[bucketKey];
         const aggAttr =
@@ -1126,19 +1225,30 @@ export function exportWorkbookToXmlReportTemplate(
         if (meta?.sortOrder && meta.sortOrder !== 'none') {
           dvAttrs.push(`order="${meta.sortOrder}"`);
         }
-        if (aggAttr === 'customgroup' && buckets && buckets.length > 0) {
-          const giXml = buckets
-            .map((b) => {
-              const cTags = (b.conditions ?? [])
-                .map(
-                  (ci) =>
-                    `<condition property="${escapeXml(ci.expr ?? prop)}" op="${escapeXml(mapConditionOpToXml(ci.op))}" value="${escapeXml(ci.right ?? '')}" join="${ci.join ?? 'and'}"/>`
-                )
-                .join('');
-              return `<group-item name="${escapeXml(b.label)}">${cTags}</group-item>`;
-            })
-            .join('');
-          children.push(`<dataset-value ${dvAttrs.join(' ')}>${giXml}</dataset-value>`);
+        const giXml =
+          aggAttr === 'customgroup' && buckets && buckets.length > 0
+            ? buckets
+                .map((b) => {
+                  const cTags = (b.conditions ?? [])
+                    .map(
+                      (ci) =>
+                        `<condition property="${escapeXml(ci.expr ?? prop)}" op="${escapeXml(mapConditionOpToXml(ci.op))}" value="${escapeXml(ci.right ?? '')}" join="${ci.join ?? 'and'}"/>`
+                    )
+                    .join('');
+                  return `<group-item name="${escapeXml(b.label)}">${cTags}</group-item>`;
+                })
+                .join('')
+            : '';
+        const filterCondXml = (meta?.cellFilterConditions ?? [])
+          .filter((fc) => Boolean(fc && fc.property))
+          .map(
+            (fc) =>
+              `<condition${fc.id ? ` id="${escapeXml(fc.id)}"` : ''} property="${escapeXml(fc.property)}" op="${escapeXml(fc.operator)}" value="${escapeXml(fc.value ?? '')}" join="${fc.join ?? 'and'}"/>`
+          )
+          .join('');
+        const dvInnerXml = `${giXml}${filterCondXml}`;
+        if (dvInnerXml) {
+          children.push(`<dataset-value ${dvAttrs.join(' ')}>${dvInnerXml}</dataset-value>`);
         } else {
           children.push(`<dataset-value ${dvAttrs.join(' ')}/>`);
         }
@@ -1217,8 +1327,9 @@ export function exportWorkbookToXmlReportTemplate(
     `orientation="${orient}"`,
     `paging-mode="${pagingMode}"`,
   ];
-  if (pCfg.multiColumnRowsPerCol) {
-    paperAttrs.push(`fixrows="${pCfg.multiColumnRowsPerCol}"`);
+  const fixRowsOut = pCfg.fixedRowsPerPage ?? pCfg.multiColumnRowsPerCol;
+  if (fixRowsOut && fixRowsOut > 0) {
+    paperAttrs.push(`fixrows="${fixRowsOut}"`);
   }
   const bgUrl = pCfg.backgroundImageUrl || pCfg.overlayBackgroundUrl;
   if (bgUrl) {
@@ -1228,12 +1339,32 @@ export function exportWorkbookToXmlReportTemplate(
     paperAttrs.push('column-enabled="true"');
     paperAttrs.push(`column-count="${pCfg.multiColumnCount}"`);
   }
+  if (pCfg.columnMarginPt !== undefined && Number.isFinite(pCfg.columnMarginPt)) {
+    paperAttrs.push(`column-margin="${pCfg.columnMarginPt}"`);
+  }
   lines.push(`  <paper ${paperAttrs.join(' ')}/>`);
 
-  if (pCfg.headerTitle) {
-    lines.push(`  <header center="${escapeXml(pCfg.headerTitle)}"/>`);
+  const hLeft = pCfg.headerLeft;
+  const hCenter = pCfg.headerCenter ?? pCfg.headerTitle;
+  const hRight = pCfg.headerRight;
+  if (hLeft || hCenter || hRight) {
+    const hAttrs: string[] = [];
+    if (hLeft) hAttrs.push(`left="${escapeXml(hLeft)}"`);
+    if (hCenter) hAttrs.push(`center="${escapeXml(hCenter)}"`);
+    if (hRight) hAttrs.push(`right="${escapeXml(hRight)}"`);
+    lines.push(`  <header ${hAttrs.join(' ')}/>`);
   }
-  if (pCfg.showPageFooter || pCfg.showPageNumbers) {
+
+  const fLeft = pCfg.footerLeft;
+  const fCenter = pCfg.footerCenter;
+  const fRight = pCfg.footerRight;
+  if (fLeft || fCenter || fRight) {
+    const fAttrs: string[] = [];
+    if (fLeft) fAttrs.push(`left="${escapeXml(fLeft)}"`);
+    if (fCenter) fAttrs.push(`center="${escapeXml(fCenter)}"`);
+    if (fRight) fAttrs.push(`right="${escapeXml(fRight)}"`);
+    lines.push(`  <footer ${fAttrs.join(' ')}/>`);
+  } else if (pCfg.showPageFooter || pCfg.showPageNumbers) {
     const alignAttr = pCfg.pageNumberAlign ?? 'right';
     lines.push(`  <footer ${alignAttr}="Page #[PAGE] / #[PAGES]"/>`);
   }

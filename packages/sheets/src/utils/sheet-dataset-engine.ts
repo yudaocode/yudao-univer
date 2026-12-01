@@ -11,6 +11,7 @@ import {
 } from '@univerjs/core';
 import type {
   ISheetBoundCellInfo,
+  ISheetCellDatasetFilterCondition,
   ISheetConditionPropertyRule,
   ISheetCustomGroupBucket,
   ISheetDataAlertRule,
@@ -23,6 +24,7 @@ import type {
   ISheetPaginationOptions,
   ISheetPaginationResult,
   ISheetPhysicalPageSlice,
+  ISheetPrintConfig,
   ISheetQueryCondition,
   ISheetQueryParamField,
   ISheetTemplateMetadata,
@@ -193,8 +195,13 @@ export function resolveSelectionMasterCell(
 export function resolveSheetPath(source: Record<string, unknown> | undefined, rawPath: string): unknown {
   if (!source || !rawPath) return undefined;
   const trimmed = rawPath.trim();
-  if (trimmed.startsWith('$param.') || trimmed.startsWith('param.')) {
-    const paramName = trimmed.replace(/^\$?param\./, '');
+  if (
+    trimmed.startsWith('$param.') ||
+    trimmed.startsWith('param.') ||
+    trimmed.startsWith('$params.') ||
+    trimmed.startsWith('params.')
+  ) {
+    const paramName = trimmed.replace(/^\$?params?\./, '');
     const dollarBag =
       source.$param && typeof source.$param === 'object'
         ? (source.$param as Record<string, unknown>)
@@ -203,8 +210,14 @@ export function resolveSheetPath(source: Record<string, unknown> | undefined, ra
       source.param && typeof source.param === 'object'
         ? (source.param as Record<string, unknown>)
         : undefined;
-    const hit = resolveSheetPath(dollarBag ?? paramBag, paramName);
-    if (hit !== undefined) return hit;
+    const paramsBag =
+      source.params && typeof source.params === 'object'
+        ? (source.params as Record<string, unknown>)
+        : undefined;
+    for (const bag of [dollarBag, paramBag, paramsBag]) {
+      const hit = bag ? resolveSheetPath(bag, paramName) : undefined;
+      if (hit !== undefined) return hit;
+    }
   }
   const cleanPath = trimmed.replace(/^[#$]/, '').replace(/\[\]/g, '');
   const aggCallMatch = cleanPath.match(
@@ -253,6 +266,136 @@ export function resolveSheetPath(source: Record<string, unknown> | undefined, ra
     cur = (cur as Record<string, unknown>)[p];
   }
   return cur;
+}
+
+function resolveCellFilterTargetValue(
+  rawVal: unknown,
+  globalData?: Record<string, unknown>,
+  rowContext?: Record<string, unknown>
+): unknown {
+  if (typeof rawVal !== 'string') return rawVal;
+  const trimmed = rawVal.trim();
+  const mergedCtx: Record<string, unknown> = {
+    ...(globalData ?? {}),
+    ...(rowContext ?? {}),
+  };
+  if (trimmed.startsWith('$param.') || trimmed.startsWith('param.')) {
+    const resolved = resolveSheetPath(mergedCtx, trimmed);
+    if (resolved !== undefined) return resolved;
+    const bareParamKey = trimmed.replace(/^\$?params?\./, '');
+    const rootFallback = resolveSheetPath(mergedCtx, bareParamKey);
+    return rootFallback !== undefined ? rootFallback : trimmed;
+  }
+  const singleWrapped = trimmed.match(/^(?:\$|#)\{([^}]+)\}$/);
+  if (singleWrapped) {
+    const resolved = resolveSheetPath(mergedCtx, singleWrapped[1].trim());
+    return resolved !== undefined ? resolved : '';
+  }
+  if (trimmed.includes('${') || trimmed.includes('#{')) {
+    return trimmed.replace(/(?:\$|#)\{([^}]+)\}/g, (_m, expr) => {
+      const v = resolveSheetPath(mergedCtx, String(expr).trim());
+      return v == null ? '' : String(v);
+    });
+  }
+  return rawVal;
+}
+
+function matchesSingleCellFilterCondition(
+  leftVal: unknown,
+  operator: ISheetCellDatasetFilterCondition['operator'],
+  rightVal: unknown
+): boolean {
+  const ls = leftVal === undefined || leftVal === null ? '' : String(leftVal);
+  const rs = rightVal === undefined || rightVal === null ? '' : String(rightVal);
+  const ln = Number(ls);
+  const rn = Number(rs);
+  const bothNum =
+    ls.trim() !== '' &&
+    rs.trim() !== '' &&
+    typeof leftVal !== 'boolean' &&
+    typeof rightVal !== 'boolean' &&
+    Number.isFinite(ln) &&
+    Number.isFinite(rn);
+
+  switch (operator) {
+    case '==':
+      return bothNum ? ln === rn : ls === rs;
+    case '!=':
+      return bothNum ? ln !== rn : ls !== rs;
+    case '>':
+      return bothNum ? ln > rn : ls > rs;
+    case '>=':
+      return bothNum ? ln >= rn : ls >= rs;
+    case '<':
+      return bothNum ? ln < rn : ls < rs;
+    case '<=':
+      return bothNum ? ln <= rn : ls <= rs;
+    case 'in':
+    case 'notIn': {
+      const list = Array.isArray(rightVal)
+        ? rightVal.map((v) => String(v ?? '').trim())
+        : rs
+            .split(',')
+            .map((s) => s.trim())
+            .filter((s) => s !== '');
+      const hit = list.some((cand) => {
+        const cn = Number(cand);
+        if (ls.trim() !== '' && cand !== '' && Number.isFinite(ln) && Number.isFinite(cn)) {
+          return ln === cn;
+        }
+        return ls.trim() === cand;
+      });
+      return operator === 'in' ? hit : !hit;
+    }
+    case 'like': {
+      if (!rs) return false;
+      if (rs.includes('%')) {
+        const pattern = `^${rs
+          .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+          .replace(/%/g, '.*')}$`;
+        return new RegExp(pattern, 'i').test(ls);
+      }
+      return ls.toLowerCase().includes(rs.toLowerCase());
+    }
+    case 'contains':
+      return rs !== '' && ls.toLowerCase().includes(rs.toLowerCase());
+    default:
+      return bothNum ? ln === rn : ls === rs;
+  }
+}
+
+/**
+ * Filters a dataset array against per-cell `ISheetCellDatasetFilterCondition[]` rules,
+ * supporting `$param.xxx` substitution and `and` / `or` combinators.
+ */
+export function filterDatasetItemsByCellConditions<T extends Record<string, unknown>>(
+  items: T[],
+  conditions: ISheetCellDatasetFilterCondition[] | undefined,
+  globalData?: Record<string, unknown>,
+  rowContext?: Record<string, unknown>
+): T[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  if (!Array.isArray(conditions) || conditions.length === 0) return items;
+
+  const validConds = conditions.filter((c) => Boolean(c && c.property && c.property.trim()));
+  if (validConds.length === 0) return items;
+
+  return items.filter((item) => {
+    let acc = false;
+    for (let i = 0; i < validConds.length; i++) {
+      const cond = validConds[i];
+      const leftVal = resolveSheetPath(item, cond.property.trim());
+      const rightVal = resolveCellFilterTargetValue(cond.value, globalData, rowContext);
+      const matched = matchesSingleCellFilterCondition(leftVal, cond.operator, rightVal);
+      if (i === 0) {
+        acc = matched;
+      } else {
+        const joinOp = cond.join ?? validConds[i - 1]?.join ?? 'and';
+        acc = joinOp === 'or' ? acc || matched : acc && matched;
+      }
+    }
+    return acc;
+  });
 }
 
 export type ISheetExpandedTreeRow<T extends Record<string, unknown> = Record<string, unknown>> = T & {
@@ -537,6 +680,100 @@ function shiftInlineFormulasInMixedCellValue(
   return out;
 }
 
+const AGGREGATE_REWRITE_FN_NAMES = new Set([
+  'SUM',
+  'AVERAGE',
+  'AVG',
+  'COUNT',
+  'COUNTA',
+  'MAX',
+  'MIN',
+  'PRODUCT',
+  'STDEV',
+  'STDEVP',
+  'VAR',
+  'VARP',
+  'SUBTOTAL',
+]);
+
+const BARE_MASKED_CELL_ARG_RE =
+  /^((?:__YUDAO_QLIT_\d+__|[A-Za-z0-9_\u4e00-\u9fa5]+)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)$/;
+
+function expandSingleCellRefsInAggregates(
+  maskedFormula: string,
+  rewriteSingleCell: (
+    sheetPrefix: string,
+    colDollar: string,
+    colLetters: string,
+    rowDollar: string,
+    rowDigits: string
+  ) => string | null
+): string {
+  if (!maskedFormula.includes('(')) return maskedFormula;
+  let out = '';
+  let cursor = 0;
+  const callRe = /([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
+  let m: RegExpExecArray | null;
+
+  while ((m = callRe.exec(maskedFormula)) !== null) {
+    const fnStart = m.index;
+    const fnName = m[1];
+    const openParenIdx = fnStart + m[0].length - 1;
+    let depth = 1;
+    let closeParenIdx = -1;
+    for (let i = openParenIdx + 1; i < maskedFormula.length; i++) {
+      const ch = maskedFormula[i];
+      if (ch === '(') depth++;
+      else if (ch === ')') {
+        depth--;
+        if (depth === 0) {
+          closeParenIdx = i;
+          break;
+        }
+      }
+    }
+    if (closeParenIdx < 0) break;
+
+    out += maskedFormula.slice(cursor, fnStart);
+    const fnHead = maskedFormula.slice(fnStart, openParenIdx);
+    const inner = maskedFormula.slice(openParenIdx + 1, closeParenIdx);
+    const fnUpper = fnName.toUpperCase();
+
+    if (AGGREGATE_REWRITE_FN_NAMES.has(fnUpper)) {
+      const topArgs = splitFormulaTopArgs(inner);
+      const rewrittenArgs = topArgs.map((rawArg, argIdx) => {
+        const nestedDone = expandSingleCellRefsInAggregates(rawArg, rewriteSingleCell);
+        if (fnUpper === 'SUBTOTAL' && argIdx === 0) {
+          return nestedDone;
+        }
+        const leadWs = nestedDone.match(/^\s*/)?.[0] ?? '';
+        const trailWs = nestedDone.match(/\s*$/)?.[0] ?? '';
+        const core = nestedDone.trim();
+        const cellMatch = core.match(BARE_MASKED_CELL_ARG_RE);
+        if (!cellMatch) return nestedDone;
+        const [, sheetPrefix = '', colDollar, colLetters, rowDollar, rowDigits] = cellMatch;
+        const expanded = rewriteSingleCell(
+          sheetPrefix,
+          colDollar,
+          colLetters,
+          rowDollar,
+          rowDigits
+        );
+        return expanded !== null ? `${leadWs}${expanded}${trailWs}` : nestedDone;
+      });
+      out += `${fnHead}(${rewrittenArgs.join(',')})`;
+    } else {
+      out += `${fnHead}(${expandSingleCellRefsInAggregates(inner, rewriteSingleCell)})`;
+    }
+
+    cursor = closeParenIdx + 1;
+    callRe.lastIndex = cursor;
+  }
+
+  out += maskedFormula.slice(cursor);
+  return out;
+}
+
 export function shiftDownstreamFormulaAfterExpansion(
   formula: string,
   expandedRow1Based: number,
@@ -566,7 +803,24 @@ export function shiftDownstreamFormulaAfterExpansion(
       }
     );
 
-    const shiftedCells = withSavedRanges.replace(
+    const withExpandedAggCells =
+      delta > 0
+        ? expandSingleCellRefsInAggregates(
+            withSavedRanges,
+            (sheetPrefix, colDollar, colLetters, rowDollar, rowDigits) => {
+              if (rowDollar === '$') return null;
+              const r = Number(rowDigits);
+              if (r !== expandedRow1Based) return null;
+              const idx = savedRanges.length;
+              savedRanges.push(
+                `${sheetPrefix}${colDollar}${colLetters}${r}:${colDollar}${colLetters}${r + delta}`
+              );
+              return `${RANGE_PLACEHOLDER_PREFIX}${idx}__`;
+            }
+          )
+        : withSavedRanges;
+
+    const shiftedCells = withExpandedAggCells.replace(
       /(?<![A-Za-z0-9_#])(\$?[A-Za-z]{1,3})(\$?)(\d+)(?![A-Za-z0-9_]|\s*\()/g,
       (full, colPart, rowDollar, rowDigits) => {
         if (rowDollar === '$') return full;
@@ -582,56 +836,137 @@ export function shiftDownstreamFormulaAfterExpansion(
   });
 }
 
-function shiftColLocalFormula(formula: string, templateCol0Based: number, targetCol0Based: number): string {
+export function shiftColLocalFormula(
+  formula: string,
+  templateCol0Based: number,
+  targetCol0Based: number
+): string {
   if (templateCol0Based === targetCol0Based) return formula;
-  return formula.replace(/(\$?)([A-Za-z]+)(\$?\d+)/g, (full, colDollar, colLetters, rowPart) => {
-    if (colDollar === '$') return full;
-    const c = letterToColIndex(colLetters);
-    if (c === templateCol0Based) {
-      return `${colIndexToLetter(targetCol0Based)}${rowPart}`;
-    }
-    return full;
-  });
+  return maskQuotedFormulaLiterals(formula, (masked) =>
+    masked.replace(
+      /(?<![A-Za-z0-9_#])(\$?)([A-Za-z]{1,3})(\$?\d+)(?![A-Za-z0-9_]|\s*\()/g,
+      (full, colDollar, colLetters, rowPart) => {
+        if (colDollar === '$') return full;
+        const c = letterToColIndex(colLetters);
+        if (c === templateCol0Based) {
+          return `${colIndexToLetter(targetCol0Based)}${rowPart}`;
+        }
+        return full;
+      }
+    )
+  );
 }
 
-function shiftRightFormulaAfterColExpansion(
+export function shiftRightFormulaAfterColExpansion(
   formula: string,
   expandedCol0Based: number,
   colDelta: number
 ): string {
   if (colDelta === 0) return formula;
-  const saved: string[] = [];
-  const withRanges = formula.replace(
-    /(\$?)([A-Za-z]+)(\$?\d+):(\$?)([A-Za-z]+)(\$?\d+)/g,
-    (_f, d1, c1Str, r1Part, d2, c2Str, r2Part) => {
-      const c1 = letterToColIndex(c1Str);
-      const c2 = letterToColIndex(c2Str);
-      const nextC1 = d1 === '$' ? c1 : c1 > expandedCol0Based ? c1 + colDelta : c1;
-      const nextC2 =
-        d2 === '$'
-          ? c2
-          : c2 >= expandedCol0Based
-            ? Math.max(nextC1, c2 + colDelta)
-            : c2;
-      const idx = saved.length;
-      saved.push(`${d1}${colIndexToLetter(nextC1)}${r1Part}:${d2}${colIndexToLetter(nextC2)}${r2Part}`);
-      return `__YUDAO_CRNG_${idx}__`;
-    }
-  );
-
-  const shifted = withRanges.replace(
-    /(\$?)([A-Za-z]+)(\$?\d+)/g,
-    (full, colDollar, colLetters, rowPart) => {
-      if (colDollar === '$') return full;
-      const c = letterToColIndex(colLetters);
-      if (c > expandedCol0Based) {
-        return `${colIndexToLetter(c + colDelta)}${rowPart}`;
+  return maskQuotedFormulaLiterals(formula, (maskedFormula) => {
+    const saved: string[] = [];
+    const withRanges = maskedFormula.replace(
+      /(?<![A-Za-z0-9_#])(\$?)([A-Za-z]{1,3})(\$?\d+):(\$?)([A-Za-z]{1,3})(\$?\d+)(?![A-Za-z0-9_]|\s*\()/g,
+      (_f, d1, c1Str, r1Part, d2, c2Str, r2Part) => {
+        const c1 = letterToColIndex(c1Str);
+        const c2 = letterToColIndex(c2Str);
+        const nextC1 = d1 === '$' ? c1 : c1 > expandedCol0Based ? Math.max(0, c1 + colDelta) : c1;
+        const nextC2 =
+          d2 === '$'
+            ? c2
+            : c2 >= expandedCol0Based
+              ? Math.max(nextC1, c2 + colDelta)
+              : c2;
+        const idx = saved.length;
+        saved.push(
+          `${d1}${colIndexToLetter(nextC1)}${r1Part}:${d2}${colIndexToLetter(nextC2)}${r2Part}`
+        );
+        return `__YUDAO_CRNG_${idx}__`;
       }
-      return full;
-    }
-  );
+    );
 
-  return shifted.replace(/__YUDAO_CRNG_(\d+)__/g, (_m, idxStr) => saved[Number(idxStr)]);
+    const withExpandedAggCells =
+      colDelta > 0
+        ? expandSingleCellRefsInAggregates(
+            withRanges,
+            (sheetPrefix, colDollar, colLetters, rowDollar, rowDigits) => {
+              if (colDollar === '$') return null;
+              const c = letterToColIndex(colLetters);
+              if (c !== expandedCol0Based) return null;
+              const idx = saved.length;
+              const rowPart = `${rowDollar}${rowDigits}`;
+              saved.push(
+                `${sheetPrefix}${colIndexToLetter(c)}${rowPart}:${colIndexToLetter(c + colDelta)}${rowPart}`
+              );
+              return `__YUDAO_CRNG_${idx}__`;
+            }
+          )
+        : withRanges;
+
+    const shifted = withExpandedAggCells.replace(
+      /(?<![A-Za-z0-9_#])(\$?)([A-Za-z]{1,3})(\$?\d+)(?![A-Za-z0-9_]|\s*\()/g,
+      (full, colDollar, colLetters, rowPart) => {
+        if (colDollar === '$') return full;
+        const c = letterToColIndex(colLetters);
+        if (c > expandedCol0Based) {
+          return `${colIndexToLetter(Math.max(0, c + colDelta))}${rowPart}`;
+        }
+        return full;
+      }
+    );
+
+    return shifted.replace(/__YUDAO_CRNG_(\d+)__/g, (_m, idxStr) => saved[Number(idxStr)]);
+  });
+}
+
+function shiftRangeOrSingleCellHorizontally(
+  rangeOrCell: string,
+  expandedCol0Based: number,
+  colDelta: number
+): string {
+  if (!rangeOrCell || colDelta === 0) return rangeOrCell;
+  const trimmed = rangeOrCell.trim();
+  const singleMatch = trimmed.match(
+    /^((?:'[^']+'|[A-Za-z0-9_\u4e00-\u9fa5]+)!)?(\$?)([A-Za-z]{1,3})(\$?\d+)$/
+  );
+  if (singleMatch) {
+    const [, sheetPrefix = '', colDollar, colLetters, rowPart] = singleMatch;
+    if (colDollar === '$') return rangeOrCell;
+    const c = letterToColIndex(colLetters);
+    if (colDelta > 0 && c === expandedCol0Based) {
+      return `${sheetPrefix}${colIndexToLetter(c)}${rowPart}:${colIndexToLetter(c + colDelta)}${rowPart}`;
+    }
+    if (c > expandedCol0Based) {
+      return `${sheetPrefix}${colIndexToLetter(Math.max(0, c + colDelta))}${rowPart}`;
+    }
+    return rangeOrCell;
+  }
+  return shiftRightFormulaAfterColExpansion(rangeOrCell, expandedCol0Based, colDelta);
+}
+
+function shiftRangeOrSingleCellVertically(
+  rangeOrCell: string,
+  expandedRow1Based: number,
+  rowDelta: number
+): string {
+  if (!rangeOrCell || rowDelta === 0) return rangeOrCell;
+  const trimmed = rangeOrCell.trim();
+  const singleMatch = trimmed.match(
+    /^((?:'[^']+'|[A-Za-z0-9_\u4e00-\u9fa5]+)!)?(\$?[A-Za-z]{1,3})(\$?)(\d+)$/
+  );
+  if (singleMatch) {
+    const [, sheetPrefix = '', colPart, rowDollar, rowDigits] = singleMatch;
+    if (rowDollar === '$') return rangeOrCell;
+    const r = Number(rowDigits);
+    if (rowDelta > 0 && r === expandedRow1Based) {
+      return `${sheetPrefix}${colPart}${r}:${colPart}${r + rowDelta}`;
+    }
+    if (r > expandedRow1Based) {
+      return `${sheetPrefix}${colPart}${Math.max(1, r + rowDelta)}`;
+    }
+    return rangeOrCell;
+  }
+  return shiftDownstreamFormulaAfterExpansion(rangeOrCell, expandedRow1Based, rowDelta);
 }
 
 function toTypedCellPatch(rawText: string, resolveFn: (expr: string) => unknown): Pick<ICellData, 'v' | 't'> {
@@ -3325,24 +3660,156 @@ function groupSortItemsHierarchically<T>(
   return sortLevel(items, 0);
 }
 
+export interface ISheetColExpansionRecord {
+  expandedCol0Based: number;
+  delta: number;
+}
+
+interface ICellColSliceFilter {
+  listKey: string;
+  field: string;
+  value: unknown;
+  customBuckets?: ISheetCustomGroupBucket[];
+  sourceField?: string;
+}
+
+interface IHorizontalColSlice {
+  representativeItem: Record<string, unknown>;
+  sliceItems: Array<Record<string, unknown>>;
+  filters: ICellColSliceFilter[];
+}
+
+function unwrapDatasetFieldBinding(
+  rawAfterDot: string
+): { kind: 'agg' | 'group' | 'detail'; fn?: string; field: string } {
+  const trimmed = rawAfterDot.trim();
+  const aggM = trimmed.match(/^(sum|avg|average|max|min|count)\(\s*([^)]*)\s*\)$/i);
+  if (aggM) {
+    return { kind: 'agg', fn: aggM[1].toLowerCase(), field: aggM[2].trim() };
+  }
+  const grpM = trimmed.match(/^(group|groupRight)\(\s*([^,)]+)/i);
+  if (grpM) {
+    return { kind: 'group', fn: grpM[1].toLowerCase(), field: grpM[2].trim() };
+  }
+  const selM = trimmed.match(/^select\(\s*([^,)]+)/i);
+  if (selM) {
+    return { kind: 'detail', fn: 'select', field: selM[1].trim() };
+  }
+  return { kind: 'detail', field: trimmed };
+}
+
+function getCellColSliceFilters(cell: Nullable<ICellData>): ICellColSliceFilter[] {
+  const raw = (cell?.custom as Record<string, unknown> | undefined)?._yudaoColSliceFilters;
+  return Array.isArray(raw) ? (raw as ICellColSliceFilter[]) : [];
+}
+
+function applyColSliceFiltersToItems<T extends Record<string, unknown>>(
+  candidateItems: T[],
+  listKey: string,
+  filters: ICellColSliceFilter[]
+): T[] {
+  if (!filters || filters.length === 0 || candidateItems.length === 0) return candidateItems;
+  let cur = candidateItems;
+  for (const f of filters) {
+    if (f.listKey !== listKey || !f.field) continue;
+    if (f.customBuckets && f.customBuckets.length > 0) {
+      const srcField = f.sourceField || f.field;
+      const tagged = cur.map((orig, idx) => ({ ...orig, __yudaoOrigIdx: idx }));
+      const regrouped = regroupDatasetByBuckets(tagged, srcField, f.customBuckets, {
+        targetField: '__yudaoBucketLabel',
+      });
+      const matchedIndices = new Set<number>();
+      for (const rg of regrouped) {
+        if (String(rg.__yudaoBucketLabel ?? '') === String(f.value ?? '')) {
+          matchedIndices.add(Number(rg.__yudaoOrigIdx));
+        }
+      }
+      cur = cur.filter((_, idx) => matchedIndices.has(idx));
+    } else {
+      const targetStr = String(f.value ?? '');
+      cur = cur.filter((it) => String(resolveSheetPath(it, f.field) ?? '') === targetStr);
+    }
+  }
+  return cur;
+}
+
+function buildScopedGlobalDataForCell(
+  globalData: Record<string, unknown>,
+  cell: Nullable<ICellData>,
+  rowContext?: Record<string, unknown>
+): Record<string, unknown> {
+  const meta = getCellYudaoMeta(cell);
+  const colFilters = getCellColSliceFilters(cell);
+  const cellConds = meta?.cellFilterConditions;
+  if ((!colFilters || colFilters.length === 0) && (!cellConds || cellConds.length === 0)) {
+    return globalData;
+  }
+  const scoped: Record<string, unknown> = { ...globalData };
+  const touchedKeys = new Set<string>();
+  for (const expr of extractCellPlaceholders(cell)) {
+    const clean = expr.replace(/^[#$]/, '').replace(/\[\]/g, '');
+    const root = clean.split('.')[0];
+    if (root && Array.isArray(globalData[root])) {
+      touchedKeys.add(root);
+    }
+  }
+  for (const cf of colFilters) {
+    if (Array.isArray(globalData[cf.listKey])) touchedKeys.add(cf.listKey);
+  }
+  for (const dsKey of touchedKeys) {
+    let arr = globalData[dsKey] as Array<Record<string, unknown>>;
+    arr = applyColSliceFiltersToItems(arr, dsKey, colFilters);
+    arr = filterDatasetItemsByCellConditions(arr, cellConds, globalData, rowContext);
+    scoped[dsKey] = arr;
+    // If non-aggregate scalar path `${dsKey}.field` is used with cell filter, expose first matched record fields via array fallback
+  }
+  return scoped;
+}
+
+function resolvePathWithArrayScalarFallback(
+  scopedData: Record<string, unknown>,
+  expr: string
+): unknown {
+  const direct = resolveSheetPath(scopedData, expr);
+  if (direct !== undefined) return direct;
+  const clean = expr.trim().replace(/^[#$]/, '').replace(/\[\]/g, '');
+  const dotIdx = clean.indexOf('.');
+  if (dotIdx > 0) {
+    const dsKey = clean.slice(0, dotIdx);
+    const tail = clean.slice(dotIdx + 1);
+    const arr = scopedData[dsKey];
+    if (Array.isArray(arr) && !/^(sum|avg|average|max|min|count)\s*\(/i.test(tail)) {
+      const parsed = unwrapDatasetFieldBinding(tail);
+      const first = arr[0] as Record<string, unknown> | undefined;
+      return first ? resolveSheetPath(first, parsed.field) : '';
+    }
+  }
+  return undefined;
+}
+
 /**
- * Expands any horizontal cross-tab columns (`yudaoMeta.expand === 'h'`) rightwards across `workingCells`,
- * supporting multi-level `topParentCell` hierarchical header grouping and horizontal cell merging.
+ * Expands any horizontal cross-tab columns (`yudaoMeta.expand === 'h'` or `groupRight(...)`) rightwards
+ * across `workingCells`, deduplicating horizontal group keys, preserving 2D `leftParentCell × topParentCell`
+ * matrix intersection slices, and shifting/widening formulas, merges, and sparklines.
  */
 function expandHorizontalCrossTabColumns(
   workingCells: IObjectMatrixPrimitiveType<ICellData>,
   columnData: Record<number, any>,
-  data: Record<string, unknown>
+  initialMerges: IRange[],
+  data: Record<string, unknown>,
+  customGroupBucketsMap?: Record<string, ISheetCustomGroupBucket[]>
 ): {
   cells: IObjectMatrixPrimitiveType<ICellData>;
   columnData: Record<number, any>;
+  merges: IRange[];
   extraCols: number;
-  horizontalMerges: IRange[];
+  colExpansionRecords: ISheetColExpansionRecord[];
 } {
   let cells = workingCells;
   let colsMeta = columnData;
+  let currentMerges = initialMerges.map((m) => ({ ...m }));
   let extraCols = 0;
-  const horizontalMerges: IRange[] = [];
+  const colExpansionRecords: ISheetColExpansionRecord[] = [];
 
   const hTargets: Array<{ row: number; col: number; listKey: string }> = [];
   for (const rk of Object.keys(cells).map(Number).sort((a, b) => a - b)) {
@@ -3351,10 +3818,12 @@ function expandHorizontalCrossTabColumns(
     for (const ck of Object.keys(rowObj).map(Number).sort((a, b) => a - b)) {
       const cell = rowObj[ck];
       const meta = getCellYudaoMeta(cell);
-      if (meta?.expand !== 'h') continue;
+      if (meta?.expand === 'none') continue;
       const exprs = extractCellPlaceholders(cell);
+      const hasGroupRight = exprs.some((e) => /\.groupRight\s*\(/i.test(e));
+      if (meta?.expand !== 'h' && !hasGroupRight) continue;
       for (const expr of exprs) {
-        const root = expr.replace(/^#/, '').split('.')[0].replace(/\[\]$/, '');
+        const root = expr.replace(/^[#$]/, '').split('.')[0].replace(/\[\]$/, '');
         if (Array.isArray(data[root])) {
           hTargets.push({ row: rk, col: ck, listKey: root });
           break;
@@ -3376,13 +3845,88 @@ function expandHorizontalCrossTabColumns(
     if (items.length === 0) continue;
 
     const curCol = origCol + colShift;
+    const hTargetRowSet = new Set(colTargets.map((t) => t.row));
 
-    // Detect `topParentCell` chain or `group: true` among horizontal cells in `curCol`
+    // Apply optional cell filter conditions & customGroupBuckets on horizontal header cells
+    let activeHeaderBuckets: {
+      buckets: ISheetCustomGroupBucket[];
+      sourceField: string;
+      targetField: string;
+    } | null = null;
+
+    for (const ht of colTargets) {
+      const hCell = cells[ht.row]?.[curCol];
+      const hMeta = getCellYudaoMeta(hCell);
+      if (hMeta?.cellFilterConditions && hMeta.cellFilterConditions.length > 0) {
+        items = filterDatasetItemsByCellConditions(items, hMeta.cellFilterConditions, data);
+      }
+      if (!activeHeaderBuckets && hMeta?.customGroupBuckets && hMeta.customGroupBuckets.length > 0) {
+        const expr0 = extractCellPlaceholders(hCell)[0] ?? '';
+        const clean0 = expr0.replace(/^[#$]/, '').replace(/\[\]/g, '');
+        const sub0 = clean0.startsWith(`${targetInfo.listKey}.`)
+          ? unwrapDatasetFieldBinding(clean0.slice(targetInfo.listKey.length + 1)).field
+          : '';
+        if (sub0) {
+          activeHeaderBuckets = {
+            buckets: hMeta.customGroupBuckets,
+            sourceField: hMeta.customGroupSourceField || sub0,
+            targetField: sub0,
+          };
+        }
+      }
+    }
+    if (!activeHeaderBuckets && customGroupBucketsMap) {
+      for (const ht of colTargets) {
+        const expr0 = extractCellPlaceholders(cells[ht.row]?.[curCol])[0] ?? '';
+        const clean0 = expr0.replace(/^[#$]/, '').replace(/\[\]/g, '');
+        const sub0 = clean0.startsWith(`${targetInfo.listKey}.`)
+          ? unwrapDatasetFieldBinding(clean0.slice(targetInfo.listKey.length + 1)).field
+          : '';
+        const bList = sub0 ? customGroupBucketsMap[`${targetInfo.listKey}.${sub0}`] : undefined;
+        if (sub0 && bList && bList.length > 0) {
+          activeHeaderBuckets = {
+            buckets: bList,
+            sourceField: sub0,
+            targetField: sub0,
+          };
+          break;
+        }
+      }
+    }
+    if (activeHeaderBuckets && items.length > 0) {
+      items = regroupDatasetByBuckets(
+        items,
+        activeHeaderBuckets.sourceField,
+        activeHeaderBuckets.buckets,
+        { targetField: activeHeaderBuckets.targetField }
+      );
+    }
+    if (items.length === 0) continue;
+
+    // Detect `topParentCell` chain or `group: true` / `groupRight(...)` among horizontal cells in `curCol`
     const topParentOfRow = new Map<number, number>();
     const groupedHeaderRows = new Set<number>();
+    const extractHeaderSubField = (hr: number): string => {
+      const exprs = extractCellPlaceholders(cells[hr]?.[curCol]);
+      if (!exprs[0]) return '';
+      const clean = exprs[0].replace(/^[#$]/, '').replace(/\[\]/g, '');
+      if (!clean.startsWith(`${targetInfo.listKey}.`)) return '';
+      return unwrapDatasetFieldBinding(clean.slice(targetInfo.listKey.length + 1)).field;
+    };
+
     for (const ht of colTargets) {
-      const cMeta = getCellYudaoMeta(cells[ht.row]?.[curCol]);
-      if (cMeta?.group) groupedHeaderRows.add(ht.row);
+      const hCell = cells[ht.row]?.[curCol];
+      const cMeta = getCellYudaoMeta(hCell);
+      const exprs = extractCellPlaceholders(hCell);
+      const hasGroupExpr = exprs.some((e) => /\.(?:group|groupRight)\s*\(/i.test(e));
+      if (
+        cMeta?.group ||
+        hasGroupExpr ||
+        Boolean(cMeta?.customGroupBuckets && cMeta.customGroupBuckets.length > 0) ||
+        Boolean(activeHeaderBuckets)
+      ) {
+        groupedHeaderRows.add(ht.row);
+      }
       if (
         cMeta?.topParentCell &&
         cMeta.topParentCell.toLowerCase() !== 'none' &&
@@ -3396,27 +3940,159 @@ function expandHorizontalCrossTabColumns(
       }
     }
 
-    if (groupedHeaderRows.size > 0) {
-      const orderedHeaderRows = Array.from(groupedHeaderRows).sort((a, b) => a - b);
+    // Optional sortOrder on horizontal header
+    if (items.length > 1) {
+      for (const ht of colTargets) {
+        const sMeta = getCellYudaoMeta(cells[ht.row]?.[curCol]);
+        if (sMeta?.sortOrder === 'asc' || sMeta?.sortOrder === 'desc') {
+          const subField = extractHeaderSubField(ht.row);
+          if (subField) {
+            const dir = sMeta.sortOrder === 'desc' ? -1 : 1;
+            items = [...items].sort((a, b) => {
+              const va = resolveSheetPath(a, subField);
+              const vb = resolveSheetPath(b, subField);
+              const na = Number(va);
+              const nb = Number(vb);
+              if (
+                va != null &&
+                vb != null &&
+                String(va) !== '' &&
+                String(vb) !== '' &&
+                Number.isFinite(na) &&
+                Number.isFinite(nb)
+              ) {
+                return (na - nb) * dir;
+              }
+              return String(va ?? '').localeCompare(String(vb ?? ''), 'zh-CN') * dir;
+            });
+          }
+          break;
+        }
+      }
+    }
+
+    const orderedHeaderRows = Array.from(groupedHeaderRows).sort((a, b) => a - b);
+    if (orderedHeaderRows.length > 0) {
       const keyFns = orderedHeaderRows.map((hr) => {
-        const exprs = extractCellPlaceholders(cells[hr]?.[curCol]);
-        const subField = exprs[0]
-          ? exprs[0].replace(/^#/, '').replace(/\[\]/g, '').slice(targetInfo.listKey.length + 1)
-          : '';
+        const subField = extractHeaderSubField(hr);
         return (item: Record<string, unknown>) =>
           subField ? String(resolveSheetPath(item, subField) ?? '') : '';
       });
       items = groupSortItemsHierarchically(items, keyFns);
     }
 
-    const colDelta = items.length - 1;
+    // Build column slices: deduplicate distinct horizontal group tuples when all `colTargets` are grouped
+    const allTargetsGrouped =
+      groupedHeaderRows.size > 0 && colTargets.every((ht) => groupedHeaderRows.has(ht.row));
+    const colSlices: IHorizontalColSlice[] = [];
+
+    if (allTargetsGrouped) {
+      const bucketByTuple = new Map<string, Array<Record<string, unknown>>>();
+      const tupleOrder: string[] = [];
+      for (const it of items) {
+        const tupleKey = orderedHeaderRows
+          .map((hr) => {
+            const sf = extractHeaderSubField(hr);
+            return sf ? String(resolveSheetPath(it, sf) ?? '') : '';
+          })
+          .join('\x00');
+        let b = bucketByTuple.get(tupleKey);
+        if (!b) {
+          b = [];
+          bucketByTuple.set(tupleKey, b);
+          tupleOrder.push(tupleKey);
+        }
+        b.push(it);
+      }
+      for (const tk of tupleOrder) {
+        const bucket = bucketByTuple.get(tk)!;
+        const rep = bucket[0]!;
+        const filters: ICellColSliceFilter[] = orderedHeaderRows
+          .map((hr) => {
+            const sf = extractHeaderSubField(hr);
+            if (!sf) return null;
+            const hrMeta = getCellYudaoMeta(cells[hr]?.[curCol]);
+            const hrBuckets =
+              hrMeta?.customGroupBuckets ??
+              (activeHeaderBuckets && activeHeaderBuckets.targetField === sf
+                ? activeHeaderBuckets.buckets
+                : undefined);
+            return {
+              listKey: targetInfo.listKey,
+              field: sf,
+              value: resolveSheetPath(rep, sf),
+              ...(hrBuckets
+                ? {
+                    customBuckets: hrBuckets,
+                    sourceField:
+                      hrMeta?.customGroupSourceField ?? activeHeaderBuckets?.sourceField ?? sf,
+                  }
+                : {}),
+            } as ICellColSliceFilter;
+          })
+          .filter((x): x is ICellColSliceFilter => x !== null);
+        colSlices.push({
+          representativeItem: rep,
+          sliceItems: bucket,
+          filters,
+        });
+      }
+    } else {
+      for (const it of items) {
+        const filters: ICellColSliceFilter[] = colTargets
+          .map((ht) => {
+            const sf = extractHeaderSubField(ht.row);
+            return sf
+              ? {
+                  listKey: targetInfo.listKey,
+                  field: sf,
+                  value: resolveSheetPath(it, sf),
+                }
+              : null;
+          })
+          .filter((x): x is ICellColSliceFilter => x !== null);
+        colSlices.push({
+          representativeItem: it,
+          sliceItems: [it],
+          filters,
+        });
+      }
+    }
+
+    const colDelta = colSlices.length - 1;
+    colExpansionRecords.push({ expandedCol0Based: curCol, delta: colDelta });
+
+    // Determine which rows ALSO participate in vertical expansion (`leftParentCell` or vertical list/group cell)
+    const rowHasVerticalExpansion = (rk: number): boolean => {
+      if (hTargetRowSet.has(rk)) return false;
+      const rowObj = cells[rk];
+      if (!rowObj) return false;
+      const pivotCell = rowObj[curCol];
+      const pivotMeta = getCellYudaoMeta(pivotCell);
+      if (
+        pivotMeta?.leftParentCell &&
+        pivotMeta.leftParentCell.toLowerCase() !== 'none' &&
+        pivotMeta.leftParentCell.toLowerCase() !== 'root'
+      ) {
+        return true;
+      }
+      for (const ckStr of Object.keys(rowObj)) {
+        const cIdx = Number(ckStr);
+        if (cIdx === curCol || Number.isNaN(cIdx)) continue;
+        if (detectCellListKey(rowObj[cIdx], data)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     const nextCells: IObjectMatrixPrimitiveType<ICellData> = {};
     const nextColData: Record<number, any> = {};
 
     for (const ck of Object.keys(colsMeta).map(Number)) {
       if (ck < curCol) nextColData[ck] = colsMeta[ck];
       else if (ck === curCol) {
-        for (let k = 0; k < items.length; k++) {
+        for (let k = 0; k < colSlices.length; k++) {
           nextColData[curCol + k] = Tools.deepClone(colsMeta[curCol]);
         }
       } else {
@@ -3424,29 +4100,129 @@ function expandHorizontalCrossTabColumns(
       }
     }
 
+    const updateCellSparklineHorizontal = (
+      targetCell: ICellData,
+      mode: 'local' | 'shift',
+      destCol?: number
+    ) => {
+      const cMeta = getCellYudaoMeta(targetCell);
+      if (!cMeta?.sparkline?.dataRange || !targetCell.custom) return;
+      const nextRange =
+        mode === 'local' && destCol !== undefined
+          ? shiftColLocalFormula(cMeta.sparkline.dataRange, curCol, destCol)
+          : shiftRangeOrSingleCellHorizontally(cMeta.sparkline.dataRange, curCol, colDelta);
+      if (nextRange !== cMeta.sparkline.dataRange) {
+        (targetCell.custom as Record<string, any>).yudaoMeta = {
+          ...cMeta,
+          sparkline: { ...cMeta.sparkline, dataRange: nextRange },
+        };
+      }
+    };
+
     for (const rk of Object.keys(cells).map(Number)) {
       const rowObj = cells[rk];
       if (!rowObj) continue;
       nextCells[rk] = {};
+      const deferRowToVertical = rowHasVerticalExpansion(rk);
 
       for (const ck of Object.keys(rowObj).map(Number).sort((a, b) => a - b)) {
         if (ck < curCol) {
-          nextCells[rk][ck] = rowObj[ck];
+          const cloned = cloneCellFast(rowObj[ck]);
+          if (!cloned) continue;
+          if (cloned.f) {
+            cloned.f = shiftRightFormulaAfterColExpansion(cloned.f, curCol, colDelta);
+          } else if (typeof cloned.v === 'string' && !cloned.v.startsWith('=')) {
+            cloned.v = shiftInlineFormulasInMixedCellValue(cloned.v, (inlineF) =>
+              shiftRightFormulaAfterColExpansion(inlineF, curCol, colDelta)
+            );
+          }
+          updateCellSparklineHorizontal(cloned, 'shift');
+          nextCells[rk][ck] = cloned;
         } else if (ck === curCol) {
-          items.forEach((itemObj, k) => {
+          const curCellMeta = getCellYudaoMeta(rowObj[curCol]);
+          const isWideStaticMergeMaster =
+            !groupedHeaderRows.has(rk) &&
+            curCellMeta?.expand !== 'h' &&
+            !curCellMeta?.topParentCell &&
+            !(typeof rowObj[curCol]?.v === 'string' && hasCellPlaceholder(rowObj[curCol]!.v as string)) &&
+            currentMerges.some(
+              (m) =>
+                rk >= m.startRow &&
+                rk <= m.endRow &&
+                m.startColumn <= curCol &&
+                m.endColumn > curCol
+            );
+          if (isWideStaticMergeMaster) {
+            const cloned = cloneCellFast(rowObj[curCol]);
+            if (cloned) {
+              if (cloned.f) {
+                cloned.f = shiftRightFormulaAfterColExpansion(cloned.f, curCol, colDelta);
+              } else if (typeof cloned.v === 'string' && !cloned.v.startsWith('=')) {
+                cloned.v = shiftInlineFormulasInMixedCellValue(cloned.v, (inlineF) =>
+                  shiftRightFormulaAfterColExpansion(inlineF, curCol, colDelta)
+                );
+              }
+              updateCellSparklineHorizontal(cloned, 'shift');
+              nextCells[rk][curCol] = cloned;
+            }
+            continue;
+          }
+          colSlices.forEach((slice, k) => {
             const destCol = curCol + k;
             const cloned = cloneCellFast(rowObj[curCol]);
             if (!cloned) return;
+
             if (cloned.f) {
               cloned.f = shiftColLocalFormula(cloned.f, curCol, destCol);
+            } else if (typeof cloned.v === 'string' && !cloned.v.startsWith('=')) {
+              cloned.v = shiftInlineFormulasInMixedCellValue(cloned.v, (inlineF) =>
+                shiftColLocalFormula(inlineF, curCol, destCol)
+              );
             }
-            if (typeof cloned.v === 'string' && hasCellPlaceholder(cloned.v)) {
+            updateCellSparklineHorizontal(cloned, 'local', destCol);
+
+            const clonedMeta = getCellYudaoMeta(cloned);
+            if (clonedMeta?.topParentCell && cloned.custom) {
+              const pCoords = a1ToCellCoords(clonedMeta.topParentCell);
+              if (pCoords && (pCoords.col === origCol || pCoords.col === curCol)) {
+                (cloned.custom as Record<string, any>).yudaoMeta = {
+                  ...getCellYudaoMeta(cloned),
+                  topParentCell: cellCoordsToA1(pCoords.row, destCol),
+                };
+              }
+            }
+
+            if (deferRowToVertical) {
+              if (slice.filters.length > 0) {
+                const prevFilters = getCellColSliceFilters(cloned);
+                cloned.custom = {
+                  ...((cloned.custom as Record<string, unknown> | undefined) ?? {}),
+                  _yudaoColSliceFilters: [...prevFilters, ...slice.filters],
+                };
+              }
+            } else if (typeof cloned.v === 'string' && hasCellPlaceholder(cloned.v)) {
+              const cellConds = clonedMeta?.cellFilterConditions;
+              const filteredSlice = filterDatasetItemsByCellConditions(
+                slice.sliceItems,
+                cellConds,
+                data,
+                slice.representativeItem
+              );
+              const scopedData = { ...data, [targetInfo.listKey]: filteredSlice };
+              const repItem = filteredSlice[0] ?? (cellConds?.length ? {} : slice.representativeItem);
               const patched = toTypedCellPatch(cloned.v, (expr) => {
-                const clean = expr.replace(/^#/, '').replace(/\[\]/g, '');
-                if (clean.startsWith(`${targetInfo.listKey}.`)) {
-                  return resolveSheetPath(itemObj, clean.slice(targetInfo.listKey.length + 1));
+                if (expr.startsWith('$param.') || expr.startsWith('param.')) {
+                  return resolveSheetPath(data, expr);
                 }
-                return resolveSheetPath(data, clean);
+                const clean = expr.replace(/^[#$]/, '').replace(/\[\]/g, '');
+                if (clean.startsWith(`${targetInfo.listKey}.`)) {
+                  const sub = unwrapDatasetFieldBinding(clean.slice(targetInfo.listKey.length + 1));
+                  if (sub.kind === 'agg') {
+                    return resolveSheetPath(scopedData, `${targetInfo.listKey}.${sub.fn}(${sub.field})`);
+                  }
+                  return resolveSheetPath(repItem, sub.field);
+                }
+                return resolvePathWithArrayScalarFallback(scopedData, clean);
               });
               cloned.v = patched.v;
               cloned.t = patched.t;
@@ -3455,24 +4231,76 @@ function expandHorizontalCrossTabColumns(
           });
         } else {
           const cloned = cloneCellFast(rowObj[ck]);
-          if (cloned?.f) {
+          if (!cloned) continue;
+          if (cloned.f) {
             cloned.f = shiftRightFormulaAfterColExpansion(cloned.f, curCol, colDelta);
+          } else if (typeof cloned.v === 'string' && !cloned.v.startsWith('=')) {
+            cloned.v = shiftInlineFormulasInMixedCellValue(cloned.v, (inlineF) =>
+              shiftRightFormulaAfterColExpansion(inlineF, curCol, colDelta)
+            );
           }
-          if (cloned) nextCells[rk][ck + colDelta] = cloned;
+          updateCellSparklineHorizontal(cloned, 'shift');
+          const cMeta = getCellYudaoMeta(cloned);
+          if ((cMeta?.leftParentCell || cMeta?.topParentCell) && cloned.custom) {
+            let nextLeft = cMeta.leftParentCell;
+            let nextTop = cMeta.topParentCell;
+            if (nextLeft) {
+              const lc = a1ToCellCoords(nextLeft);
+              if (lc && lc.col > curCol) nextLeft = cellCoordsToA1(lc.row, lc.col + colDelta);
+            }
+            if (nextTop) {
+              const tc = a1ToCellCoords(nextTop);
+              if (tc && tc.col > curCol) nextTop = cellCoordsToA1(tc.row, tc.col + colDelta);
+            }
+            if (nextLeft !== cMeta.leftParentCell || nextTop !== cMeta.topParentCell) {
+              (cloned.custom as Record<string, any>).yudaoMeta = {
+                ...getCellYudaoMeta(cloned),
+                ...(nextLeft ? { leftParentCell: nextLeft } : {}),
+                ...(nextTop ? { topParentCell: nextTop } : {}),
+              };
+            }
+          }
+          nextCells[rk][ck + colDelta] = cloned;
         }
       }
     }
 
-    // Shift previously recorded horizontal merges if they lie to the right of `curCol`
-    for (const hm of horizontalMerges) {
-      if (hm.startColumn > curCol) {
-        hm.startColumn += colDelta;
-        hm.endColumn += colDelta;
+    // Shift/widen existing merges (`sheet.mergeData` + previously emitted horizontal merges)
+    const nextMerges: IRange[] = [];
+    for (const m of currentMerges) {
+      if (m.endColumn < curCol) {
+        nextMerges.push(m);
+      } else if (m.startColumn > curCol) {
+        nextMerges.push({
+          ...m,
+          startColumn: m.startColumn + colDelta,
+          endColumn: m.endColumn + colDelta,
+        });
+      } else if (m.startColumn === curCol && m.endColumn === curCol) {
+        if (m.startRow !== m.endRow && !groupedHeaderRows.has(m.startRow)) {
+          for (let k = 0; k < colSlices.length; k++) {
+            nextMerges.push({
+              ...m,
+              startColumn: curCol + k,
+              endColumn: curCol + k,
+            });
+          }
+        } else if (!groupedHeaderRows.has(m.startRow)) {
+          nextMerges.push({
+            ...m,
+            endColumn: m.endColumn + colDelta,
+          });
+        }
+      } else {
+        nextMerges.push({
+          ...m,
+          endColumn: m.endColumn + colDelta,
+        });
       }
     }
 
     // Emit horizontal group merges for `topParentCell` / `group: true` header rows
-    for (const hr of Array.from(groupedHeaderRows).sort((a, b) => a - b)) {
+    for (const hr of orderedHeaderRows) {
       const ancestors: number[] = [];
       let p = topParentOfRow.get(hr);
       const seen = new Set<number>();
@@ -3487,9 +4315,9 @@ function expandHorizontalCrossTabColumns(
       let spanStart = curCol;
       let prevSig = getGroupSig(curCol);
       let prevOwn = String(nextCells[hr]?.[curCol]?.v ?? '');
-      for (let cc = curCol + 1; cc <= curCol + items.length; cc++) {
-        const curSig = cc < curCol + items.length ? getGroupSig(cc) : '__END__';
-        const curOwn = cc < curCol + items.length ? String(nextCells[hr]?.[cc]?.v ?? '') : '';
+      for (let cc = curCol + 1; cc <= curCol + colSlices.length; cc++) {
+        const curSig = cc < curCol + colSlices.length ? getGroupSig(cc) : '__END__';
+        const curOwn = cc < curCol + colSlices.length ? String(nextCells[hr]?.[cc]?.v ?? '') : '';
         if (curSig !== prevSig || prevOwn === '') {
           if (cc - 1 > spanStart && prevOwn !== '') {
             for (let clearC = spanStart + 1; clearC <= cc - 1; clearC++) {
@@ -3497,7 +4325,7 @@ function expandHorizontalCrossTabColumns(
                 nextCells[hr][clearC] = { ...nextCells[hr][clearC], v: '' };
               }
             }
-            horizontalMerges.push({
+            nextMerges.push({
               startRow: hr,
               endRow: hr,
               startColumn: spanStart,
@@ -3513,11 +4341,12 @@ function expandHorizontalCrossTabColumns(
 
     cells = nextCells;
     colsMeta = nextColData;
+    currentMerges = nextMerges;
     colShift += colDelta;
     extraCols += Math.max(0, colDelta);
   }
 
-  return { cells, columnData: colsMeta, extraCols, horizontalMerges };
+  return { cells, columnData: colsMeta, merges: currentMerges, extraCols, colExpansionRecords };
 }
 
 export interface ISheetRowExpansionRecord {
@@ -3737,14 +4566,17 @@ export interface ICompileWorksheetOptions {
   queryMatchType?: 'AND' | 'OR';
   queryConditions?: ISheetQueryCondition[];
   datasetLinks?: ISheetDatasetJoinLink[];
+  pageBreakAfterGroup?: boolean;
+  printConfig?: Partial<ISheetPrintConfig>;
+  colExpansionRecordsOut?: ISheetColExpansionRecord[];
 }
 
 /**
  * Compiles a single worksheet against `data`, performing:
- * 1. Horizontal cross-tab dynamic column expansion (`expand: 'h'`) + `topParentCell` multi-level cross headers
+ * 1. Horizontal cross-tab dynamic column expansion (`expand: 'h'` / `groupRight`) + `topParentCell` multi-level cross headers
  * 2. Multi-row repeating block cloning (`LoopBlock`, Master-Sub nested LoopBlock, and `tileColumns` horizontal tiled cards)
  * 3. Zoned side-by-side independent sub-table expansion (`zoneId` / `independentZone` / `zoneMode: 'independent'`)
- * 4. Stepped cross-row & same-row FineReport `leftParentCell` nested group-by expansion + `treeConfig` collapsible tree reports
+ * 4. Stepped cross-row & same-row `leftParentCell` nested group-by expansion + `treeConfig` collapsible tree reports
  * 5. Group auto-merging (`group: true`), `=SEQ` per-group serials, `yudaoGroupEnd` markers, and per-group `Subtotal` rows
  * 6. Pre-printed invoice blank row padding (`padBlankRowsToMultipleOf`) & conditional row hiding (`hideIf`)
  * 7. Sparkline & formula reference auto-rewriting (`=D6*E6`, `=SUM(F6:F9)`, `=CASE`, `=DBSUM`, `=CNMONEY`) + `alertRules` & `ConditionProperty`
@@ -3810,16 +4642,21 @@ export function compileWorksheetWithDataset(
     }
   }
 
-  // Step 0: Horizontal cross-tab expansion (`expand === 'h'` + `topParentCell`)
+  // Step 0: Horizontal cross-tab expansion (`expand === 'h'` / `groupRight` + `topParentCell`)
   const hResult = expandHorizontalCrossTabColumns(
     initialCells,
     sheet.columnData ?? {},
-    data
+    sheet.mergeData ?? [],
+    data,
+    options?.customGroupBuckets
   );
+  if (options?.colExpansionRecordsOut && hResult.colExpansionRecords.length > 0) {
+    options.colExpansionRecordsOut.push(...hResult.colExpansionRecords);
+  }
 
   let workingCells: IObjectMatrixPrimitiveType<ICellData> = hResult.cells;
   const workingColData = hResult.columnData;
-  let workingMerges: IRange[] = [...(sheet.mergeData ?? []), ...hResult.horizontalMerges];
+  let workingMerges: IRange[] = hResult.merges;
   let workingRowData = sheet.rowData ?? {};
   let extraTiledColsMax = 0;
 
@@ -4958,7 +5795,14 @@ export function compileWorksheetWithDataset(
     }
 
     let listKey: string | null = null;
-    let padMultiple = 0;
+    const cfgPadMultiple = Number(
+      options?.printConfig?.padBlankRowsToMultipleOf ??
+        (sourceSheet.custom as Record<string, any> | undefined)?.printConfig
+          ?.padBlankRowsToMultipleOf ??
+        0
+    );
+    let padMultiple =
+      Number.isFinite(cfgPadMultiple) && cfgPadMultiple > 1 ? Math.floor(cfgPadMultiple) : 0;
     const groupCols: number[] = [];
     const subtotalCols: Array<{ col: number; fn: 'SUM' | 'AVG' | 'MAX' | 'MIN' | 'COUNT' }> = [];
     const hideRules: Array<{ col: number; rule: string }> = [];
@@ -5034,6 +5878,9 @@ export function compileWorksheetWithDataset(
             sourceField: meta.customGroupSourceField || boundSubField,
             targetField: boundSubField,
           };
+          if (!groupCols.includes(cNum)) {
+            groupCols.push(cNum);
+          }
         }
         if (expr.startsWith('#')) {
           listKey = listKey ?? expr.slice(1).split('.')[0];
@@ -5049,7 +5896,7 @@ export function compileWorksheetWithDataset(
 
     if (!listKey) continue;
 
-    // Columns referenced as someone else's `leftParentCell` implicitly act as parent group columns in FineReport
+    // Columns referenced as someone else's `leftParentCell` implicitly act as parent group columns
     const hasLeftParentHierarchy = leftParentOfCol.size > 0;
     if (hasLeftParentHierarchy) {
       for (const parentCol of leftParentOfCol.values()) {
@@ -5085,6 +5932,91 @@ export function compileWorksheetWithDataset(
       ? (rawList as Array<Record<string, unknown>>)
       : [];
 
+    // Inspect dataset token kinds (`agg` vs `detail`) and per-cell `cellFilterConditions` across `curRow`
+    const rowColIndices = Object.keys(rowCells)
+      .map(Number)
+      .sort((a, b) => a - b);
+    const groupColSet = new Set(groupCols);
+    let hasAggBindingOnRow = false;
+    let hasPlainDetailBindingOnRow = false;
+    const detailOrGroupFilterEntries: Array<{
+      col: number;
+      sig: string;
+      conds: ISheetCellDatasetFilterCondition[];
+      isGroupCol: boolean;
+    }> = [];
+    let hasUnfilteredDetailOrGroupCol = false;
+
+    for (const ck of rowColIndices) {
+      const cCell = rowCells[ck];
+      const cMeta = getCellYudaoMeta(cCell);
+      if (cMeta?.expand === 'h' || cMeta?.expand === 'none') continue;
+      const exprs = extractCellPlaceholders(cCell);
+      const colHasSameDsSlice = getCellColSliceFilters(cCell).some((cf) => cf.listKey === listKey);
+      let cellHasListDetail = false;
+      let cellHasListGroup = groupColSet.has(ck);
+
+      for (const expr of exprs) {
+        const clean = expr.replace(/^[#$]/, '').replace(/\[\]/g, '');
+        if (!clean.startsWith(`${listKey}.`)) continue;
+        const sub = clean.slice(listKey.length + 1);
+        if (sub === '_index') continue;
+        const parsed = unwrapDatasetFieldBinding(sub);
+        if (parsed.kind === 'agg') {
+          hasAggBindingOnRow = true;
+        } else if (!groupColSet.has(ck)) {
+          cellHasListDetail = true;
+          if (!colHasSameDsSlice) {
+            hasPlainDetailBindingOnRow = true;
+          }
+        } else {
+          cellHasListGroup = true;
+        }
+      }
+
+      if (cellHasListDetail || cellHasListGroup) {
+        if (cMeta?.cellFilterConditions && cMeta.cellFilterConditions.length > 0) {
+          detailOrGroupFilterEntries.push({
+            col: ck,
+            sig: JSON.stringify(cMeta.cellFilterConditions),
+            conds: cMeta.cellFilterConditions,
+            isGroupCol: cellHasListGroup,
+          });
+        } else {
+          hasUnfilteredDetailOrGroupCol = true;
+        }
+      }
+    }
+
+    // Apply cell-driven list filtering or same-row heterogeneous detail slicing (`C3` PAID vs `D3` REFUND)
+    const distinctFilterSigs = Array.from(new Set(detailOrGroupFilterEntries.map((e) => e.sig)));
+    const perColHeterogeneousItems = new Map<number, Array<Record<string, unknown>>>();
+    if (items.length > 0 && distinctFilterSigs.length === 1) {
+      const onlyEntry = detailOrGroupFilterEntries[0]!;
+      const hasUnfilteredGroup = groupCols.some((gc) => {
+        const gm = getCellYudaoMeta(rowCells[gc]);
+        return !gm?.cellFilterConditions || gm.cellFilterConditions.length === 0;
+      });
+      if (!hasUnfilteredGroup || onlyEntry.isGroupCol) {
+        items = filterDatasetItemsByCellConditions(items, onlyEntry.conds, data);
+      } else if (!onlyEntry.isGroupCol) {
+        // Group column is unfiltered while a detail column has its own filter -> scope per column
+        for (const entry of detailOrGroupFilterEntries) {
+          perColHeterogeneousItems.set(
+            entry.col,
+            filterDatasetItemsByCellConditions(items, entry.conds, data)
+          );
+        }
+      }
+    } else if (items.length > 0 && distinctFilterSigs.length >= 2) {
+      for (const entry of detailOrGroupFilterEntries) {
+        perColHeterogeneousItems.set(
+          entry.col,
+          filterDatasetItemsByCellConditions(items, entry.conds, data)
+        );
+      }
+    }
+
     // Apply optional `customGroupBuckets` regrouping (from cell `yudaoMeta` or `options.customGroupBuckets`)
     if (items.length > 0) {
       if (cellBucketSpec) {
@@ -5116,7 +6048,7 @@ export function compileWorksheetWithDataset(
         const expr = extractCellPlaceholders(rowCells[hc])[0] ?? '';
         const clean = expr.replace(/^#/, '').replace(/\[\]/g, '');
         const subPath = clean.startsWith(`${listKey!}.`)
-          ? clean.slice(listKey!.length + 1)
+          ? unwrapDatasetFieldBinding(clean.slice(listKey!.length + 1)).field
           : clean;
         return (it: Record<string, unknown>) => String(resolveSheetPath(it, subPath) ?? '');
       });
@@ -5125,12 +6057,14 @@ export function compileWorksheetWithDataset(
 
     // Optional cell-level `sortOrder` ('asc' | 'desc') on bound list columns
     if (items.length > 1) {
-      for (const ck of Object.keys(rowCells).map(Number).sort((a, b) => a - b)) {
+      for (const ck of rowColIndices) {
         const sMeta = getCellYudaoMeta(rowCells[ck]);
         if (sMeta?.sortOrder === 'asc' || sMeta?.sortOrder === 'desc') {
           const expr = extractCellPlaceholders(rowCells[ck])[0] ?? '';
           const clean = expr.replace(/^[#$]/, '').replace(/\[\]/g, '');
-          const subPath = clean.startsWith(`${listKey!}.`) ? clean.slice(listKey!.length + 1) : clean;
+          const subPath = clean.startsWith(`${listKey!}.`)
+            ? unwrapDatasetFieldBinding(clean.slice(listKey!.length + 1)).field
+            : clean;
           if (subPath) {
             const dir = sMeta.sortOrder === 'desc' ? -1 : 1;
             items = [...items].sort((a, b) => {
@@ -5149,21 +6083,110 @@ export function compileWorksheetWithDataset(
       }
     }
 
-    const effectiveItems = items.length > 0 ? items : [{}];
+    const evalGroupColValueOnItem = (gCol: number, rec: Record<string, unknown>): string => {
+      const gc = rowCells[gCol];
+      if (!gc || typeof gc.v !== 'string') return String(gc?.v ?? '');
+      if (!hasCellPlaceholder(gc.v)) return gc.v;
+      const p = toTypedCellPatch(gc.v, (expr) => {
+        const clean = expr.replace(/^[#$]/, '').replace(/\[\]/g, '');
+        if (clean.startsWith(`${listKey!}.`)) {
+          return resolveSheetPath(
+            rec,
+            unwrapDatasetFieldBinding(clean.slice(listKey!.length + 1)).field
+          );
+        }
+        return resolveSheetPath(data, expr);
+      });
+      return String(p.v ?? '');
+    };
+
+    // Determine whether `curRow` collapses into 1 summary row per distinct group tuple
+    // (or 1 summary row total when `groupCols` is empty and all dataset tokens are aggregates)
+    const shouldCollapseGroupedSummary =
+      !activeTreeConfig &&
+      perColHeterogeneousItems.size === 0 &&
+      groupCols.length > 0 &&
+      !hasPlainDetailBindingOnRow;
+    const shouldCollapsePureAggregateRow =
+      !activeTreeConfig &&
+      perColHeterogeneousItems.size === 0 &&
+      groupCols.length === 0 &&
+      hasAggBindingOnRow &&
+      !hasPlainDetailBindingOnRow;
+
+    let effectiveItems: Array<Record<string, unknown>>;
+    let collapsedSlicesByRowIdx: Array<Array<Record<string, unknown>>> | null = null;
+
+    if (shouldCollapseGroupedSummary && items.length > 0) {
+      const bucketMap = new Map<string, Array<Record<string, unknown>>>();
+      const tupleOrder: string[] = [];
+      for (const it of items) {
+        const tupleKey = groupCols.map((gc) => evalGroupColValueOnItem(gc, it)).join('\x00');
+        let b = bucketMap.get(tupleKey);
+        if (!b) {
+          b = [];
+          bucketMap.set(tupleKey, b);
+          tupleOrder.push(tupleKey);
+        }
+        b.push(it);
+      }
+      effectiveItems = tupleOrder.map((tk) => bucketMap.get(tk)![0]!);
+      collapsedSlicesByRowIdx = tupleOrder.map((tk) => bucketMap.get(tk)!);
+    } else if (shouldCollapsePureAggregateRow) {
+      effectiveItems = [items[0] ?? {}];
+      collapsedSlicesByRowIdx = [items];
+    } else if (perColHeterogeneousItems.size > 0 && !hasUnfilteredDetailOrGroupCol) {
+      const maxHetLen = Math.max(
+        0,
+        ...Array.from(perColHeterogeneousItems.values()).map((arr) => arr.length)
+      );
+      effectiveItems =
+        maxHetLen > 0
+          ? Array.from({ length: maxHetLen }, (_, idx) => items[idx] ?? {})
+          : [{}];
+    } else {
+      effectiveItems = items.length > 0 ? items : [{}];
+    }
+
+    // Precompute contiguous group slices per `itemIdx` when `groupCols.length > 0` and NOT collapsed
+    const precomputedGroupSliceByIdx: Array<Array<Record<string, unknown>>> = [];
+    if (!collapsedSlicesByRowIdx && groupCols.length > 0 && items.length > 0) {
+      const primaryCol = groupCols[0];
+      const sigOfIdx = (idx: number): string => {
+        const chain = hasLeftParentHierarchy ? [...getAncestorsOfCol(primaryCol), primaryCol] : [primaryCol];
+        return chain.map((c) => evalGroupColValueOnItem(c, effectiveItems[idx] ?? {})).join('\x00');
+      };
+      let gStart = 0;
+      while (gStart < effectiveItems.length) {
+        const sig = sigOfIdx(gStart);
+        let gEnd = gStart;
+        while (gEnd + 1 < effectiveItems.length && sigOfIdx(gEnd + 1) === sig) {
+          gEnd++;
+        }
+        const slice = effectiveItems.slice(gStart, gEnd + 1);
+        for (let k = gStart; k <= gEnd; k++) {
+          precomputedGroupSliceByIdx[k] = slice;
+        }
+        gStart = gEnd + 1;
+      }
+    }
 
     const templateRow1Based = curRow + 1;
     const materializedDetailRows: Array<{
       cells: Record<number, ICellData>;
       rowMeta?: any;
       isSubtotal?: boolean;
+      isPadRow?: boolean;
     }> = [];
-
-    const rowColIndices = Object.keys(rowCells).map(Number);
 
     // Materialize each item row
     effectiveItems.forEach((itemObj, itemIdx) => {
       const rowMap: Record<number, ICellData> = {};
       const treeRowInfo = treeMetadataList?.[itemIdx];
+      const baseRowGroupSlice =
+        collapsedSlicesByRowIdx?.[itemIdx] ??
+        precomputedGroupSliceByIdx[itemIdx] ??
+        (items.length > 0 ? items : []);
 
       for (const ck of rowColIndices) {
         const tplCell = cloneCellFast(rowCells[ck]);
@@ -5181,21 +6204,58 @@ export function compileWorksheetWithDataset(
           continue;
         }
 
+        const colFilters = getCellColSliceFilters(tplCell);
+        const hasSameDsColSlice = colFilters.some((cf) => cf.listKey === listKey);
+        let intersectedSlice = applyColSliceFiltersToItems(baseRowGroupSlice, listKey!, colFilters);
+        intersectedSlice = filterDatasetItemsByCellConditions(
+          intersectedSlice,
+          ckMeta?.cellFilterConditions,
+          data,
+          itemObj
+        );
+        const baseScopedGlobal = buildScopedGlobalDataForCell(data, tplCell, itemObj);
+        const cellScopedGlobal: Record<string, unknown> = {
+          ...baseScopedGlobal,
+          [listKey!]: intersectedSlice,
+        };
+
+        const evalExprForRowCell = (rawExpr: string): unknown => {
+          const trimmed = String(rawExpr).trim();
+          if (trimmed.startsWith('$param.') || trimmed.startsWith('param.')) {
+            return resolveSheetPath(data, trimmed);
+          }
+          const clean = trimmed.replace(/^[#$]/, '').replace(/\[\]/g, '');
+          if (clean === `${listKey}._index` || clean === '_index') {
+            return itemIdx + 1;
+          }
+          if (clean.startsWith(`${listKey}.`)) {
+            const rawSub = clean.slice(listKey!.length + 1);
+            const parsed = unwrapDatasetFieldBinding(rawSub);
+            if (parsed.kind === 'agg') {
+              return resolveSheetPath(cellScopedGlobal, `${listKey}.${rawSub}`);
+            }
+            if (perColHeterogeneousItems.has(ck)) {
+              const hetList = perColHeterogeneousItems.get(ck)!;
+              return itemIdx < hetList.length ? resolveSheetPath(hetList[itemIdx], parsed.field) : '';
+            }
+            if (hasSameDsColSlice && !groupColSet.has(ck)) {
+              return intersectedSlice.length > 0
+                ? resolveSheetPath(intersectedSlice[0], parsed.field)
+                : '';
+            }
+            if (!groupColSet.has(ck) && ckMeta?.cellFilterConditions && ckMeta.cellFilterConditions.length > 0) {
+              return intersectedSlice.length > 0
+                ? resolveSheetPath(intersectedSlice[0], parsed.field)
+                : '';
+            }
+            return resolveSheetPath(itemObj, parsed.field);
+          }
+          return resolvePathWithArrayScalarFallback(cellScopedGlobal, trimmed);
+        };
+
         if (typeof tplCell.f === 'string' && hasCellPlaceholder(tplCell.f)) {
           tplCell.f = tplCell.f.replace(PLACEHOLDER_REGEX, (_full, expr) => {
-            const clean = String(expr).replace(/^[#$]/, '').replace(/\[\]/g, '');
-            let val: unknown;
-            if (String(expr).startsWith('$param.') || String(expr).startsWith('param.')) {
-              val = resolveSheetPath(data, String(expr));
-            } else if (clean === `${listKey}._index` || clean === '_index') {
-              val = itemIdx + 1;
-            } else if (clean.startsWith(`${listKey}.`)) {
-              const rawSub = clean.slice(listKey!.length + 1);
-              const fnWrap = rawSub.match(/^(?:group|groupRight|select)\(\s*([^,)]+)/i);
-              val = resolveSheetPath(itemObj, fnWrap ? fnWrap[1].trim() : rawSub);
-            } else {
-              val = resolveSheetPath(data, clean);
-            }
+            const val = evalExprForRowCell(String(expr));
             if (typeof val === 'number' && Number.isFinite(val)) return String(val);
             if (typeof val === 'boolean') return val ? 'true' : 'false';
             return JSON.stringify(val == null ? '' : String(val));
@@ -5203,18 +6263,7 @@ export function compileWorksheetWithDataset(
         }
 
         if (typeof tplCell.v === 'string' && hasCellPlaceholder(tplCell.v)) {
-          const patched = toTypedCellPatch(tplCell.v, (expr) => {
-            const clean = expr.replace(/^#/, '').replace(/\[\]/g, '');
-            if (clean === `${listKey}._index` || clean === '_index') {
-              return itemIdx + 1;
-            }
-            if (clean.startsWith(`${listKey}.`)) {
-              const rawSub = clean.slice(listKey!.length + 1);
-              const fnWrap = rawSub.match(/^(?:group|groupRight|select)\(\s*([^,)]+)/i);
-              return resolveSheetPath(itemObj, fnWrap ? fnWrap[1].trim() : rawSub);
-            }
-            return resolveSheetPath(data, clean);
-          });
+          const patched = toTypedCellPatch(tplCell.v, (expr) => evalExprForRowCell(expr));
           tplCell.v = patched.v;
           tplCell.t = patched.t;
         }
@@ -5268,7 +6317,11 @@ export function compileWorksheetWithDataset(
 
     // Precompute active group item slices per `itemIdx` when `groupCols.length > 0`
     const groupItemsByItemIdx: Array<Array<Record<string, unknown>>> = [];
-    if (groupCols.length > 0 && materializedDetailRows.length > 0) {
+    if (collapsedSlicesByRowIdx) {
+      for (let k = 0; k < collapsedSlicesByRowIdx.length; k++) {
+        groupItemsByItemIdx[k] = collapsedSlicesByRowIdx[k];
+      }
+    } else if (groupCols.length > 0 && materializedDetailRows.length > 0) {
       const primaryCol = groupCols[0];
       let gStart = 0;
       while (gStart < materializedDetailRows.length) {
@@ -5298,10 +6351,71 @@ export function compileWorksheetWithDataset(
       getRowGroupSignature,
     });
 
+    const effectivePageBreakAfterGroup = Boolean(
+      options?.pageBreakAfterGroup ||
+        options?.printConfig?.pageBreakAfterGroup ||
+        (sourceSheet.custom as Record<string, any> | undefined)?.printConfig?.pageBreakAfterGroup ||
+        (sourceSheet.custom as Record<string, any> | undefined)?.pageBreakAfterGroup
+    );
+    const enablePerGroupPad =
+      padMultiple > 1 &&
+      effectivePageBreakAfterGroup &&
+      groupCols.length > 0 &&
+      materializedDetailRows.length > 0;
+
+    const makeBlankBorderedPadRow = (extraRowMeta?: Record<string, unknown>) => {
+      const padCells: Record<number, ICellData> = {};
+      for (const ck of rowColIndices) {
+        const tplCell = rowCells[ck];
+        if (!tplCell) continue;
+        padCells[ck] = {
+          v: '',
+          t: CellValueType.STRING,
+          s: tplCell.s ? Tools.deepClone(tplCell.s) : undefined,
+        };
+      }
+      const baseMeta = workingRowData[curRow] ? Tools.deepClone(workingRowData[curRow]) : undefined;
+      return {
+        cells: padCells,
+        isPadRow: true,
+        rowMeta: extraRowMeta ? { ...(baseMeta ?? {}), ...extraRowMeta } : baseMeta,
+      };
+    };
+
     // Optional Group Subtotal insertion (`groupCols.length > 0 && subtotalCols.length > 0`)
     const enableSubtotals = groupCols.length > 0 && subtotalCols.length > 0 && items.length > 0;
     const finalRowsSequence: typeof materializedDetailRows = [];
     const groupMergeSpans: Array<{ col: number; startOffset: number; endOffset: number }> = [];
+
+    const recordGroupMergesForSpan = (outStartOffset: number, outEndOffset: number, grpLabel: string) => {
+      if (outEndOffset > outStartOffset && grpLabel !== '') {
+        for (const gCol of groupCols) {
+          let subStart = outStartOffset;
+          let prevSig = getRowGroupSignature(finalRowsSequence[outStartOffset].cells, gCol);
+          let prevOwn = String(finalRowsSequence[outStartOffset].cells[gCol]?.v ?? '');
+          for (let idx = outStartOffset + 1; idx <= outEndOffset + 1; idx++) {
+            const curSig =
+              idx <= outEndOffset
+                ? getRowGroupSignature(finalRowsSequence[idx].cells, gCol)
+                : '__END__';
+            const curOwn =
+              idx <= outEndOffset ? String(finalRowsSequence[idx].cells[gCol]?.v ?? '') : '';
+            if (curSig !== prevSig || prevOwn === '') {
+              if (idx - 1 > subStart && prevOwn !== '') {
+                groupMergeSpans.push({
+                  col: gCol,
+                  startOffset: subStart,
+                  endOffset: idx - 1,
+                });
+              }
+              subStart = idx;
+              prevSig = curSig;
+              prevOwn = curOwn;
+            }
+          }
+        }
+      }
+    };
 
     if (enableSubtotals) {
       const primaryGCol = groupCols[0];
@@ -5322,34 +6436,7 @@ export function compileWorksheetWithDataset(
           finalRowsSequence.push(materializedDetailRows[k]);
         }
         const outEndOffset = finalRowsSequence.length - 1;
-        if (outEndOffset > outStartOffset && grpLabel !== '') {
-          // Compute merges for all `groupCols` within `[outStartOffset .. outEndOffset]` respecting `leftParentCell`
-          for (const gCol of groupCols) {
-            let subStart = outStartOffset;
-            let prevSig = getRowGroupSignature(finalRowsSequence[outStartOffset].cells, gCol);
-            let prevOwn = String(finalRowsSequence[outStartOffset].cells[gCol]?.v ?? '');
-            for (let idx = outStartOffset + 1; idx <= outEndOffset + 1; idx++) {
-              const curSig =
-                idx <= outEndOffset
-                  ? getRowGroupSignature(finalRowsSequence[idx].cells, gCol)
-                  : '__END__';
-              const curOwn =
-                idx <= outEndOffset ? String(finalRowsSequence[idx].cells[gCol]?.v ?? '') : '';
-              if (curSig !== prevSig || prevOwn === '') {
-                if (idx - 1 > subStart && prevOwn !== '') {
-                  groupMergeSpans.push({
-                    col: gCol,
-                    startOffset: subStart,
-                    endOffset: idx - 1,
-                  });
-                }
-                subStart = idx;
-                prevSig = curSig;
-                prevOwn = curOwn;
-              }
-            }
-          }
-        }
+        recordGroupMergesForSpan(outStartOffset, outEndOffset, grpLabel);
 
         // Build subtotal row for `[grpStartIdx .. grpEndIdx]`
         const subCells: Record<number, ICellData> = {};
@@ -5387,11 +6474,65 @@ export function compileWorksheetWithDataset(
             custom: { _yudaoSubtotalRow: true, yudaoSubtotalRow: true },
           };
         }
+
+        const chunkBeforePad = finalRowsSequence.length - outStartOffset + 1;
+        const grpPadNeed =
+          enablePerGroupPad && chunkBeforePad % padMultiple !== 0
+            ? padMultiple - (chunkBeforePad % padMultiple)
+            : 0;
+
         finalRowsSequence.push({
           cells: subCells,
           isSubtotal: true,
-          rowMeta: { yudaoGroupEnd: true },
+          rowMeta: grpPadNeed === 0 ? { yudaoGroupEnd: true } : undefined,
         });
+
+        for (let p = 0; p < grpPadNeed; p++) {
+          finalRowsSequence.push(
+            makeBlankBorderedPadRow(p === grpPadNeed - 1 ? { yudaoGroupEnd: true } : undefined)
+          );
+        }
+
+        grpStartIdx = grpEndIdx + 1;
+      }
+    } else if (enablePerGroupPad) {
+      const primaryGCol = groupCols[0];
+      let grpStartIdx = 0;
+      while (grpStartIdx < materializedDetailRows.length) {
+        const grpLabel = String(materializedDetailRows[grpStartIdx].cells[primaryGCol]?.v ?? '');
+        const grpSig = getRowGroupSignature(materializedDetailRows[grpStartIdx].cells, primaryGCol);
+        let grpEndIdx = grpStartIdx;
+        while (
+          grpEndIdx + 1 < materializedDetailRows.length &&
+          getRowGroupSignature(materializedDetailRows[grpEndIdx + 1].cells, primaryGCol) === grpSig
+        ) {
+          grpEndIdx++;
+        }
+
+        const outStartOffset = finalRowsSequence.length;
+        for (let k = grpStartIdx; k <= grpEndIdx; k++) {
+          finalRowsSequence.push(materializedDetailRows[k]);
+        }
+        const outEndOffset = finalRowsSequence.length - 1;
+        recordGroupMergesForSpan(outStartOffset, outEndOffset, grpLabel);
+
+        const chunkLen = outEndOffset - outStartOffset + 1;
+        const grpPadNeed = chunkLen % padMultiple !== 0 ? padMultiple - (chunkLen % padMultiple) : 0;
+        if (grpPadNeed > 0) {
+          for (let p = 0; p < grpPadNeed; p++) {
+            finalRowsSequence.push(
+              makeBlankBorderedPadRow(p === grpPadNeed - 1 ? { yudaoGroupEnd: true } : undefined)
+            );
+          }
+        } else if (grpLabel !== '') {
+          finalRowsSequence[outEndOffset] = {
+            ...finalRowsSequence[outEndOffset],
+            rowMeta: {
+              ...(finalRowsSequence[outEndOffset].rowMeta ?? {}),
+              yudaoGroupEnd: true,
+            },
+          };
+        }
 
         grpStartIdx = grpEndIdx + 1;
       }
@@ -5417,9 +6558,27 @@ export function compileWorksheetWithDataset(
     const bandStartRow = curRow;
     const bandEndRow = curRow + Math.max(0, finalRowsSequence.length - 1);
 
-    // 1. Copy rows strictly above `curRow`
+    // 1. Copy rows strictly above `curRow` (also widening any KPI aggregate formulas referencing `curRow`)
     for (const rk of Object.keys(workingCells).map(Number)) {
-      if (rk < curRow) nextCells[rk] = workingCells[rk];
+      if (rk >= curRow) continue;
+      if (delta === 0) {
+        nextCells[rk] = workingCells[rk];
+        continue;
+      }
+      const clonedAboveRow: Record<number, ICellData> = {};
+      for (const ck of Object.keys(workingCells[rk]).map(Number)) {
+        const cell = cloneCellFast(workingCells[rk][ck]);
+        if (!cell) continue;
+        if (cell.f) {
+          const prevF = cell.f;
+          cell.f = shiftDownstreamFormulaAfterExpansion(cell.f, templateRow1Based, delta);
+          if (enableSubtotals && cell.f !== prevF) {
+            cell.f = upgradeAggregateFormulaToSubtotal(cell.f);
+          }
+        }
+        clonedAboveRow[ck] = cell;
+      }
+      nextCells[rk] = clonedAboveRow;
     }
     for (const rk of Object.keys(workingRowData).map(Number)) {
       if (rk < curRow) nextRowData[rk] = workingRowData[rk];
@@ -5432,7 +6591,7 @@ export function compileWorksheetWithDataset(
       if (seqItem.rowMeta) {
         nextRowData[targetRow] = seqItem.rowMeta;
       }
-      if (!seqItem.isSubtotal) {
+      if (!seqItem.isSubtotal && !seqItem.isPadRow) {
         const recItemIdx =
           typeof (seqItem as any).itemIndex === 'number' ? ((seqItem as any).itemIndex as number) : seqIdx;
         const itemObj = effectiveItems[recItemIdx] ?? {};
@@ -5449,7 +6608,7 @@ export function compileWorksheetWithDataset(
       }
       for (const ck of Object.keys(seqItem.cells).map(Number)) {
         const cell = seqItem.cells[ck];
-        if (!seqItem.isSubtotal) {
+        if (!seqItem.isSubtotal && !seqItem.isPadRow) {
           if (cell.f) {
             cell.f = shiftRowLocalFormula(cell.f, templateRow1Based, targetRow + 1);
           }
@@ -5551,7 +6710,7 @@ export function compileWorksheetWithDataset(
     }
 
     // 5. Dynamic vertical merging for `group: true` & `leftParentCell` parent columns
-    if (enableSubtotals) {
+    if (enableSubtotals || enablePerGroupPad) {
       for (const gm of groupMergeSpans) {
         const sR = curRow + gm.startOffset;
         const eR = curRow + gm.endOffset;
@@ -5656,29 +6815,33 @@ export function compileWorksheetWithDataset(
   }
 
   // Scalar substitution pass across all remaining `${...}` / `#{...}` / `$param.xxx` cells & formulas
+  // (honoring per-cell `cellFilterConditions` and horizontal `_yudaoColSliceFilters`)
   for (const rk of Object.keys(workingCells).map(Number)) {
     const rObj = workingCells[rk];
     if (!rObj) continue;
     for (const ck of Object.keys(rObj).map(Number)) {
       const cell = rObj[ck];
       if (!cell) continue;
+      const scopedGlobal = buildScopedGlobalDataForCell(data, cell);
       if (typeof cell.f === 'string' && hasCellPlaceholder(cell.f)) {
         cell.f = cell.f
           .replace(PLACEHOLDER_REGEX, (_full, expr) => {
-            const v = resolveSheetPath(data, String(expr));
+            const v = resolvePathWithArrayScalarFallback(scopedGlobal, String(expr));
             if (typeof v === 'number' && Number.isFinite(v)) return String(v);
             if (typeof v === 'boolean') return v ? 'true' : 'false';
             return JSON.stringify(v == null ? '' : String(v));
           })
           .replace(BARE_DOLLAR_PARAM_REGEX, (_full, pName) => {
-            const v = resolveSheetPath(data, `$param.${pName}`);
+            const v = resolveSheetPath(scopedGlobal, `$param.${pName}`);
             if (typeof v === 'number' && Number.isFinite(v)) return String(v);
             if (typeof v === 'boolean') return v ? 'true' : 'false';
             return JSON.stringify(v == null ? '' : String(v));
           });
       }
       if (typeof cell.v === 'string' && hasCellPlaceholder(cell.v)) {
-        const patched = toTypedCellPatch(cell.v, (expr) => resolveSheetPath(data, expr));
+        const patched = toTypedCellPatch(cell.v, (expr) =>
+          resolvePathWithArrayScalarFallback(scopedGlobal, expr)
+        );
         cell.v = patched.v;
         cell.t = patched.t;
       }
@@ -5878,8 +7041,32 @@ export function expandChartsWithRowRecords(
     let val = chart.valueRange;
     for (const rec of records) {
       if (rec.delta === 0) continue;
-      cat = shiftDownstreamFormulaAfterExpansion(cat, rec.templateRow0Based + 1, rec.delta);
-      val = shiftDownstreamFormulaAfterExpansion(val, rec.templateRow0Based + 1, rec.delta);
+      cat = shiftRangeOrSingleCellVertically(cat, rec.templateRow0Based + 1, rec.delta);
+      val = shiftRangeOrSingleCellVertically(val, rec.templateRow0Based + 1, rec.delta);
+    }
+    return {
+      ...chart,
+      categoryRange: cat,
+      valueRange: val,
+    };
+  });
+}
+
+/**
+ * Automatically expands floating chart `categoryRange` & `valueRange` when horizontal cross-tab columns expand!
+ */
+export function expandChartsWithColRecords(
+  charts: ISheetFloatingChart[] | undefined,
+  records: ISheetColExpansionRecord[]
+): ISheetFloatingChart[] {
+  if (!charts || charts.length === 0 || records.length === 0) return charts ?? [];
+  return charts.map((chart) => {
+    let cat = chart.categoryRange;
+    let val = chart.valueRange;
+    for (const rec of records) {
+      if (rec.delta === 0) continue;
+      cat = shiftRangeOrSingleCellHorizontally(cat, rec.expandedCol0Based, rec.delta);
+      val = shiftRangeOrSingleCellHorizontally(val, rec.expandedCol0Based, rec.delta);
     }
     return {
       ...chart,
@@ -5901,6 +7088,9 @@ export interface ICompileWorkbookOptions extends ISheetLifecycleHooks {
   datasetLinks?: ISheetDatasetJoinLink[];
   subReports?: ISheetEmbeddedSubReport[];
   metadata?: ISheetTemplateMetadata;
+  printConfig?: Partial<ISheetPrintConfig>;
+  pageBreakAfterGroup?: boolean;
+  chartsOut?: ISheetFloatingChart[];
 }
 
 function extractEmbeddedWorkbookMetadata(snapshot: IWorkbookData): ISheetTemplateMetadata | undefined {
@@ -6014,11 +7204,20 @@ export function compileWorkbookWithDataset(
 
   let workingData: Record<string, unknown> = { ...(data ?? {}) };
   if (onBeforeCompile) {
-    const transformed = onBeforeCompile({
+    const beforeCtx: {
+      snapshot: IWorkbookData;
+      data: Record<string, unknown>;
+      metadata?: ISheetTemplateMetadata;
+      cancel?: boolean;
+    } = {
       snapshot,
       data: workingData,
       metadata: embeddedMeta,
-    });
+    };
+    const transformed = onBeforeCompile(beforeCtx);
+    if (beforeCtx.cancel === true) {
+      return Tools.deepClone(snapshot);
+    }
     if (transformed && typeof transformed === 'object') {
       workingData = transformed;
     }
@@ -6044,21 +7243,37 @@ export function compileWorkbookWithDataset(
     workingData = applyDatasetJoinLinks(workingData, dsLinks);
   }
 
+  const resolvedPrintConfig = options?.printConfig ?? embeddedMeta?.printConfig;
+  const resolvedPageBreakAfterGroup =
+    options?.pageBreakAfterGroup ?? resolvedPrintConfig?.pageBreakAfterGroup;
+
   const next: IWorkbookData = {
     ...snapshot,
     sheets: { ...(snapshot.sheets ?? {}) },
   };
+
+  let workingCharts: ISheetFloatingChart[] = embeddedMeta?.charts
+    ? Tools.deepClone(embeddedMeta.charts)
+    : [];
+  const primarySheetId =
+    snapshot.sheetOrder?.[0] ?? Object.keys(snapshot.sheets ?? {})[0];
+
   for (const sheetId of Object.keys(next.sheets)) {
+    const rowRecords: ISheetRowExpansionRecord[] = [];
+    const colRecords: ISheetColExpansionRecord[] = [];
     next.sheets[sheetId] = compileWorksheetWithDataset(
       next.sheets[sheetId],
       workingData,
-      undefined,
+      rowRecords,
       {
         ...options,
         loopBlocks: options?.loopBlocks ?? embeddedMeta?.loopBlocks,
         conditionProperties: options?.conditionProperties ?? embeddedMeta?.conditionProperties,
         drillLinks: options?.drillLinks ?? embeddedMeta?.drillLinks,
         customGroupBuckets: options?.customGroupBuckets ?? embeddedMeta?.customGroupBuckets,
+        printConfig: resolvedPrintConfig,
+        pageBreakAfterGroup: resolvedPageBreakAfterGroup,
+        colExpansionRecordsOut: colRecords,
         queryParamFields: undefined,
         queryValues: undefined,
         queryConditions: undefined,
@@ -6066,6 +7281,58 @@ export function compileWorkbookWithDataset(
         stylesMap: snapshot.styles,
       }
     ) as IWorksheetData;
+
+    if (workingCharts.length > 0 && (colRecords.length > 0 || rowRecords.length > 0)) {
+      workingCharts = workingCharts.map((chart) => {
+        const belongsToSheet =
+          chart.sheetId === sheetId || (!chart.sheetId && sheetId === primarySheetId);
+        if (!belongsToSheet) return chart;
+        const [afterCols] = expandChartsWithColRecords([chart], colRecords);
+        const [afterRows] = expandChartsWithRowRecords([afterCols], rowRecords);
+        return afterRows;
+      });
+    }
+    const shCustom = next.sheets[sheetId]?.custom as Record<string, any> | undefined;
+    if (shCustom && Array.isArray(shCustom.charts) && (colRecords.length > 0 || rowRecords.length > 0)) {
+      next.sheets[sheetId].custom = {
+        ...shCustom,
+        charts: expandChartsWithRowRecords(
+          expandChartsWithColRecords(shCustom.charts as ISheetFloatingChart[], colRecords),
+          rowRecords
+        ),
+      };
+    }
+  }
+
+  if (workingCharts.length > 0) {
+    if (options?.chartsOut) {
+      options.chartsOut.push(...workingCharts);
+    }
+    (next as any).__templateMetadata = {
+      ...(embeddedMeta ?? {}),
+      ...(((next as any).__templateMetadata as Record<string, unknown> | undefined) ?? {}),
+      charts: workingCharts,
+    };
+    if (Array.isArray(next.resources)) {
+      next.resources = next.resources.map((res) => {
+        if (
+          (res.name !== 'SHEET_TEMPLATE_METADATA_PLUGIN' &&
+            res.name !== 'YUDAO_SHEET_TEMPLATE_META') ||
+          !res.data
+        ) {
+          return res;
+        }
+        try {
+          const parsed = JSON.parse(res.data);
+          return {
+            ...res,
+            data: JSON.stringify({ ...parsed, charts: workingCharts }),
+          };
+        } catch {
+          return res;
+        }
+      });
+    }
   }
 
   const subReports = options?.subReports ?? embeddedMeta?.subReports;
