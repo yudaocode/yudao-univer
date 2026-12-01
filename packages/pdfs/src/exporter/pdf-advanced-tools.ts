@@ -23,6 +23,7 @@ import {
   type IPdfPageElement,
   type IPdfPageSize,
   mmToPt,
+  type PdfDateTimeKind,
   PdfElementType,
   ptToMm,
 } from '../types/pdf-data';
@@ -93,6 +94,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 function summarizeElementText(el: IPdfPageElement): string {
   if (el.type === PdfElementType.TEXT) return el.content ?? '';
+  if (el.type === PdfElementType.DATE_TIME) return el.value ?? '';
   if (el.type === PdfElementType.CHECKBOX) return `${el.label ?? ''}:${el.checked ? 'true' : 'false'}`;
   if (el.type === PdfElementType.RADIO_GROUP || el.type === PdfElementType.SELECT) return el.value ?? '';
   if (el.type === PdfElementType.SIGNATURE) return el.signerName ?? el.label ?? '';
@@ -627,6 +629,33 @@ export async function importAcroFormPdfToUnit(
     elementOrderByPage[pid].push(el.id);
   };
 
+  const readWidgetRotationDeg = (fieldOrWidgetDict: PDFDict, altWidgetDict?: PDFDict): number => {
+    for (const d of [fieldOrWidgetDict, altWidgetDict]) {
+      if (!d) continue;
+      const meta = doc.context.lookupMaybe(d.get(PDFName.of('YudaoMeta')), PDFDict);
+      const metaAngle = meta?.get(PDFName.of('Angle'));
+      if (metaAngle instanceof PDFNumber) return metaAngle.asNumber();
+      const mkDict = doc.context.lookupMaybe(d.get(PDFName.of('MK')), PDFDict);
+      const mkR = mkDict?.get(PDFName.of('R'));
+      if (mkR instanceof PDFNumber) return mkR.asNumber();
+    }
+    return 0;
+  };
+
+  const readYudaoMetaDict = (fieldOrWidgetDict: PDFDict, altWidgetDict?: PDFDict): PDFDict | undefined => {
+    return (
+      doc.context.lookupMaybe(fieldOrWidgetDict.get(PDFName.of('YudaoMeta')), PDFDict) ??
+      (altWidgetDict
+        ? doc.context.lookupMaybe(altWidgetDict.get(PDFName.of('YudaoMeta')), PDFDict)
+        : undefined)
+    );
+  };
+
+  const readMetaNumber = (meta: PDFDict | undefined, key: string): number | undefined => {
+    const v = meta?.get(PDFName.of(key));
+    return v instanceof PDFNumber ? v.asNumber() : undefined;
+  };
+
   // 1. High-level pdf-lib AcroForm fields (`PDFTextField`, `PDFCheckBox`, `PDFRadioGroup`, `PDFDropdown`, `PDFOptionList`)
   try {
     const form = doc.getForm();
@@ -665,16 +694,25 @@ export async function importAcroFormPdfToUnit(
           }
         }
 
+        const rgMeta = readYudaoMetaDict(field.acroField.dict, firstWidget.dict);
+        const rgAngle = readWidgetRotationDeg(field.acroField.dict, firstWidget.dict);
+        const metaDir = rgMeta ? decodePdfNameOrText(rgMeta.get(PDFName.of('Direction'))) : '';
         const spanX = Math.max(24, maxX2 - minX1);
         const spanY = Math.max(16, maxY2 - minY1);
         const direction: 'horizontal' | 'vertical' =
-          widgets.length > 1 && spanY > spanX ? 'vertical' : 'horizontal';
-        const leftPt = Math.max(0, minX1 - mb.x);
-        const topPt = Math.max(0, mb.height - (minY1 - mb.y) - spanY);
+          metaDir === 'vertical' || metaDir === 'horizontal'
+            ? metaDir
+            : widgets.length > 1 && spanY > spanX
+              ? 'vertical'
+              : 'horizontal';
+        const leftPt = readMetaNumber(rgMeta, 'Left') ?? Math.max(0, minX1 - mb.x);
+        const topPt = readMetaNumber(rgMeta, 'Top') ?? Math.max(0, mb.height - (minY1 - mb.y) - spanY);
+        const fullWPt = readMetaNumber(rgMeta, 'Width') ?? Math.max(80, spanX);
+        const fullHPt = readMetaNumber(rgMeta, 'Height') ?? spanY;
         const xMm = ptToMm(leftPt);
         const yMm = ptToMm(topPt);
-        const widthMm = ptToMm(Math.max(80, spanX));
-        const heightMm = ptToMm(spanY);
+        const widthMm = ptToMm(fullWPt);
+        const heightMm = ptToMm(fullHPt);
         const opts = field.getOptions();
 
         pushElement(pIdx, {
@@ -694,7 +732,7 @@ export async function importAcroFormPdfToUnit(
             top: mmToPt(yMm),
             width: mmToPt(widthMm),
             height: mmToPt(heightMm),
-            angle: 0,
+            angle: rgAngle,
           },
         });
         continue;
@@ -705,44 +743,102 @@ export async function importAcroFormPdfToUnit(
       const pIdx = resolveWidgetPageIndex(w0.dict);
       const mb = pageMediaBoxes[pIdx] ?? pageMediaBoxes[0];
       const rect = w0.getRectangle();
-      const leftPt = Math.max(0, rect.x - mb.x);
-      const topPt = Math.max(0, mb.height - (rect.y - mb.y) - rect.height);
+      const yMeta = readYudaoMetaDict(field.acroField.dict, w0.dict);
+      const rotAngle = readWidgetRotationDeg(field.acroField.dict, w0.dict);
+
+      const leftPt = readMetaNumber(yMeta, 'Left') ?? Math.max(0, rect.x - mb.x);
+      const topPt = readMetaNumber(yMeta, 'Top') ?? Math.max(0, mb.height - (rect.y - mb.y) - rect.height);
+      const widthPt = readMetaNumber(yMeta, 'Width') ?? Math.max(8, rect.width);
+      const heightPt = readMetaNumber(yMeta, 'Height') ?? Math.max(8, rect.height);
+
       const xMm = ptToMm(leftPt);
       const yMm = ptToMm(topPt);
-      const widthMm = ptToMm(Math.max(8, rect.width));
-      const heightMm = ptToMm(Math.max(8, rect.height));
+      const widthMm = ptToMm(widthPt);
+      const heightMm = ptToMm(heightPt);
       const baseTransform = {
         left: mmToPt(xMm),
         top: mmToPt(yMm),
         width: mmToPt(widthMm),
         height: mmToPt(heightMm),
-        angle: 0,
+        angle: rotAngle,
       };
+      const metaElemType = yMeta ? decodePdfNameOrText(yMeta.get(PDFName.of('ElementType'))) : '';
+      const tuTooltip = decodePdfNameOrText(lookupInheritedDictEntry(doc, field.acroField.dict, 'TU'));
 
       if (field instanceof PDFTextField) {
         handledFieldNames.add(name);
-        pushElement(pIdx, {
-          id: `el-${generateRandomId(6)}`,
-          type: PdfElementType.TEXT,
-          name,
-          fieldKey: name,
-          formFieldName: name,
-          locked: isReadOnly,
-          required: isRequired,
-          content: field.getText() ?? '',
-          metadata: { xMm, yMm, widthMm, heightMm, acroFieldType: 'Tx' },
-          style: {
-            fontSize: 11,
-            color: '#1B1C1F',
-            backgroundColor: '#FFFFFF',
-            borderColor: '#CBD5E1',
-            borderWidth: 0.75,
-            padding: 3,
-          },
-          transform: baseTransform,
-        });
+        if (metaElemType === 'dateTime' || tuTooltip.startsWith('dateTime:')) {
+          let dateKind: PdfDateTimeKind = 'date';
+          let dtFormat = 'YYYY-MM-DD';
+          let dtLocale: string | undefined;
+          if (metaElemType === 'dateTime' && yMeta) {
+            const dk = decodePdfNameOrText(yMeta.get(PDFName.of('DateKind')));
+            if (dk === 'date' || dk === 'time' || dk === 'dateTime') dateKind = dk;
+            dtFormat = decodePdfNameOrText(yMeta.get(PDFName.of('Format'))) || 'YYYY-MM-DD';
+            const loc = decodePdfNameOrText(yMeta.get(PDFName.of('Locale')));
+            if (loc) dtLocale = loc;
+          } else if (tuTooltip.startsWith('dateTime:')) {
+            const parts = tuTooltip.slice('dateTime:'.length).split('|');
+            if (parts[0] === 'date' || parts[0] === 'time' || parts[0] === 'dateTime') {
+              dateKind = parts[0];
+            }
+            if (parts[1]) dtFormat = parts[1];
+            if (parts[2]) dtLocale = parts[2];
+          }
+          const rawMetaVal = yMeta ? decodePdfNameOrText(yMeta.get(PDFName.of('RawValue'))) : '';
+          const dtVal = rawMetaVal || field.getText() || '';
+          const metaAlign = yMeta ? decodePdfNameOrText(yMeta.get(PDFName.of('Align'))) : '';
+          const metaFs = readMetaNumber(yMeta, 'FontSize');
+          const metaTc = readMetaNumber(yMeta, 'CharacterSpacing');
+
+          pushElement(pIdx, {
+            id: `el-${generateRandomId(6)}`,
+            type: PdfElementType.DATE_TIME,
+            name,
+            fieldKey: name,
+            formFieldName: name,
+            locked: isReadOnly,
+            required: isRequired,
+            dateKind,
+            format: dtFormat,
+            value: dtVal,
+            ...(dtLocale ? { locale: dtLocale } : {}),
+            ...(metaAlign === 'left' || metaAlign === 'center' || metaAlign === 'right'
+              ? { align: metaAlign }
+              : {}),
+            ...(metaFs !== undefined ? { fontSize: metaFs } : {}),
+            ...(metaTc !== undefined ? { characterSpacing: metaTc } : {}),
+            metadata: { xMm, yMm, widthMm, heightMm, acroFieldType: 'Tx' },
+            transform: baseTransform,
+          });
+        } else {
+          pushElement(pIdx, {
+            id: `el-${generateRandomId(6)}`,
+            type: PdfElementType.TEXT,
+            name,
+            fieldKey: name,
+            formFieldName: name,
+            locked: isReadOnly,
+            required: isRequired,
+            content: field.getText() ?? '',
+            metadata: { xMm, yMm, widthMm, heightMm, acroFieldType: 'Tx' },
+            style: {
+              fontSize: 11,
+              color: '#1B1C1F',
+              backgroundColor: '#FFFFFF',
+              borderColor: '#CBD5E1',
+              borderWidth: 0.75,
+              padding: 3,
+            },
+            transform: baseTransform,
+          });
+        }
       } else if (field instanceof PDFCheckBox) {
         handledFieldNames.add(name);
+        const restoredLabel = yMeta
+          ? decodePdfNameOrText(yMeta.get(PDFName.of('Label')))
+          : (tuTooltip || name);
+        const boxWidthPt = readMetaNumber(yMeta, 'BoxWidth') ?? Math.max(8, rect.width);
         pushElement(pIdx, {
           id: `el-${generateRandomId(6)}`,
           type: PdfElementType.CHECKBOX,
@@ -751,18 +847,27 @@ export async function importAcroFormPdfToUnit(
           formFieldName: name,
           locked: isReadOnly,
           required: isRequired,
-          label: name,
+          label: restoredLabel,
           checked: field.isChecked(),
-          metadata: { xMm, yMm, widthMm, heightMm, acroFieldType: 'Btn' },
+          metadata: {
+            xMm,
+            yMm,
+            widthMm,
+            heightMm,
+            acroFieldType: 'Btn',
+            boxWidth: boxWidthPt,
+            boxWidthPt,
+          },
           transform: {
             ...baseTransform,
-            width: Math.max(baseTransform.width, mmToPt(12)),
+            width: yMeta ? baseTransform.width : Math.max(baseTransform.width, mmToPt(12)),
           },
         });
       } else if (field instanceof PDFDropdown || field instanceof PDFOptionList) {
         handledFieldNames.add(name);
         const opts = field.getOptions();
         const sel = field.getSelected();
+        const placeholder = yMeta ? decodePdfNameOrText(yMeta.get(PDFName.of('Placeholder'))) : '';
         pushElement(pIdx, {
           id: `el-${generateRandomId(6)}`,
           type: PdfElementType.SELECT,
@@ -773,6 +878,7 @@ export async function importAcroFormPdfToUnit(
           required: isRequired,
           options: opts.length > 0 ? opts : ['Option1'],
           value: sel[0] ?? '',
+          ...(placeholder ? { placeholder } : {}),
           metadata: { xMm, yMm, widthMm, heightMm, acroFieldType: 'Ch' },
           transform: baseTransform,
         });
@@ -805,33 +911,50 @@ export async function importAcroFormPdfToUnit(
       const geom = parseRectBottomUpToTopDownMm(rectArr, mb);
       if (!geom) continue;
 
+      const yMeta = readYudaoMetaDict(wDict);
+      const rotAngle = readWidgetRotationDeg(wDict);
+
       const ffObj = lookupInheritedDictEntry(doc, wDict, 'Ff');
       const ff = ffObj instanceof PDFNumber ? ffObj.asNumber() : 0;
       const isReadOnly = Boolean(ff & 1);
       const isRequired = Boolean(ff & 2);
       const rawVal = lookupInheritedDictEntry(doc, wDict, 'V');
 
+      const leftPt = readMetaNumber(yMeta, 'Left') ?? geom.leftPt;
+      const topPt = readMetaNumber(yMeta, 'Top') ?? geom.topPt;
+      const widthPt = readMetaNumber(yMeta, 'Width') ?? geom.widthPt;
+      const heightPt = readMetaNumber(yMeta, 'Height') ?? geom.heightPt;
+
       const baseTransform = {
-        left: geom.leftPt,
-        top: geom.topPt,
-        width: geom.widthPt,
-        height: geom.heightPt,
-        angle: 0,
+        left: mmToPt(ptToMm(leftPt)),
+        top: mmToPt(ptToMm(topPt)),
+        width: mmToPt(ptToMm(widthPt)),
+        height: mmToPt(ptToMm(heightPt)),
+        angle: rotAngle,
       };
       const meta = {
-        xMm: geom.xMm,
-        yMm: geom.yMm,
-        widthMm: geom.widthMm,
-        heightMm: geom.heightMm,
+        xMm: ptToMm(leftPt),
+        yMm: ptToMm(topPt),
+        widthMm: ptToMm(widthPt),
+        heightMm: ptToMm(heightPt),
         acroFieldType: ft || 'Tx',
       };
 
       if (ft === 'Sig') {
         handledFieldNames.add(fieldName);
-        let signerName: string | undefined;
+        let signerName = yMeta ? decodePdfNameOrText(yMeta.get(PDFName.of('SignerName'))) : '';
+        let signedAt = yMeta ? decodePdfNameOrText(yMeta.get(PDFName.of('SignedAt'))) : '';
+        let reason = yMeta ? decodePdfNameOrText(yMeta.get(PDFName.of('Reason'))) : '';
+        const sigDataUri = yMeta ? decodePdfNameOrText(yMeta.get(PDFName.of('SignatureDataUri'))) : '';
+        const sigLabel = yMeta
+          ? decodePdfNameOrText(yMeta.get(PDFName.of('Label'))) || fieldName
+          : (decodePdfNameOrText(wDict.get(PDFName.of('TU'))) || fieldName);
+
         const sigDict = doc.context.lookupMaybe(rawVal, PDFDict);
         if (sigDict) {
-          signerName = decodePdfNameOrText(sigDict.get(PDFName.of('Name'))) || undefined;
+          if (!signerName) signerName = decodePdfNameOrText(sigDict.get(PDFName.of('Name')));
+          if (!signedAt) signedAt = decodePdfNameOrText(sigDict.get(PDFName.of('M')));
+          if (!reason) reason = decodePdfNameOrText(sigDict.get(PDFName.of('Reason')));
         }
         pushElement(pIdx, {
           id: `el-${generateRandomId(6)}`,
@@ -841,8 +964,11 @@ export async function importAcroFormPdfToUnit(
           formFieldName: fieldName,
           locked: isReadOnly,
           required: isRequired,
-          label: fieldName,
+          label: sigLabel,
           ...(signerName ? { signerName } : {}),
+          ...(signedAt ? { signedAt } : {}),
+          ...(reason ? { reason } : {}),
+          ...(sigDataUri ? { signatureDataUri: sigDataUri } : {}),
           metadata: meta,
           transform: baseTransform,
         });

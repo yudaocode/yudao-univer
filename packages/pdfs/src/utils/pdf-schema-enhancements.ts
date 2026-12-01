@@ -338,9 +338,522 @@ export function safeLookupVariablePath(dict: Record<string, unknown>, path: stri
   return cur;
 }
 
+const RESERVED_SYSTEM_BRACE_NAMES = new Set(['page', 'currentPage', 'totalPages']);
+
+type SafeExprToken =
+  | { kind: 'num'; value: number }
+  | { kind: 'str'; value: string }
+  | { kind: 'bool'; value: boolean }
+  | { kind: 'null'; value: null | undefined }
+  | { kind: 'ident'; name: string }
+  | { kind: 'op'; op: string }
+  | { kind: 'punc'; ch: '(' | ')' | ',' | '?' | ':' };
+
+function tokenizeSafeExpression(expr: string): SafeExprToken[] | null {
+  const tokens: SafeExprToken[] = [];
+  const n = expr.length;
+  let i = 0;
+
+  while (i < n) {
+    const ch = expr[i];
+    if (ch <= ' ') {
+      i++;
+      continue;
+    }
+
+    // String literal ('...' or "...")
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      i++;
+      let buf = '';
+      let closed = false;
+      while (i < n) {
+        const c = expr[i++];
+        if (c === quote) {
+          closed = true;
+          break;
+        }
+        if (c === '\\' && i < n) {
+          const esc = expr[i++];
+          if (esc === 'n') buf += '\n';
+          else if (esc === 'r') buf += '\r';
+          else if (esc === 't') buf += '\t';
+          else buf += esc;
+        } else {
+          buf += c;
+        }
+      }
+      if (!closed) return null;
+      tokens.push({ kind: 'str', value: buf });
+      continue;
+    }
+
+    // Numeric literal
+    const code = ch.charCodeAt(0);
+    if ((code >= 48 && code <= 57) || (ch === '.' && i + 1 < n && expr.charCodeAt(i + 1) >= 48 && expr.charCodeAt(i + 1) <= 57)) {
+      let numStr = '';
+      let hasDot = false;
+      while (i < n) {
+        const nc = expr[i];
+        const nCode = nc.charCodeAt(0);
+        if (nCode >= 48 && nCode <= 57) {
+          numStr += nc;
+          i++;
+        } else if (nc === '.' && !hasDot) {
+          hasDot = true;
+          numStr += nc;
+          i++;
+        } else {
+          break;
+        }
+      }
+      const parsed = Number(numStr);
+      if (!Number.isFinite(parsed)) return null;
+      tokens.push({ kind: 'num', value: parsed });
+      continue;
+    }
+
+    // 3-char & 2-char operators
+    const three = expr.slice(i, i + 3);
+    if (three === '===' || three === '!==') {
+      tokens.push({ kind: 'op', op: three });
+      i += 3;
+      continue;
+    }
+    const two = expr.slice(i, i + 2);
+    if (two === '==' || two === '!=' || two === '>=' || two === '<=' || two === '&&' || two === '||') {
+      tokens.push({ kind: 'op', op: two });
+      i += 2;
+      continue;
+    }
+
+    // Single-char operators & punctuation
+    if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '%' || ch === '>' || ch === '<' || ch === '!') {
+      tokens.push({ kind: 'op', op: ch });
+      i++;
+      continue;
+    }
+    if (ch === '(' || ch === ')' || ch === ',' || ch === '?' || ch === ':') {
+      tokens.push({ kind: 'punc', ch });
+      i++;
+      continue;
+    }
+
+    // Identifier or dotted path (ASCII alpha, `_`, `$`, non-ASCII, digits, `.`, `[0]`)
+    const isStart =
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      ch === '_' ||
+      ch === '$' ||
+      code > 127;
+    if (isStart) {
+      let ident = '';
+      while (i < n) {
+        const ic = expr[i];
+        const iCode = ic.charCodeAt(0);
+        const ok =
+          (iCode >= 65 && iCode <= 90) ||
+          (iCode >= 97 && iCode <= 122) ||
+          (iCode >= 48 && iCode <= 57) ||
+          ic === '_' ||
+          ic === '$' ||
+          ic === '.' ||
+          iCode > 127;
+        if (!ok) break;
+        ident += ic;
+        i++;
+      }
+      if (ident === 'true') tokens.push({ kind: 'bool', value: true });
+      else if (ident === 'false') tokens.push({ kind: 'bool', value: false });
+      else if (ident === 'null') tokens.push({ kind: 'null', value: null });
+      else if (ident === 'undefined') tokens.push({ kind: 'null', value: undefined });
+      else tokens.push({ kind: 'ident', name: ident });
+      continue;
+    }
+
+    return null;
+  }
+
+  return tokens;
+}
+
+function coerceFiniteNumber(val: unknown): number {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  if (typeof val === 'boolean') return val ? 1 : 0;
+  if (val === null || val === undefined || val === '') return 0;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : 0;
+}
+
+const SAFE_MATH_FUNCTIONS: Record<string, (...args: number[]) => number> = {
+  'Math.round': (x = 0) => Math.round(x),
+  'Math.floor': (x = 0) => Math.floor(x),
+  'Math.ceil': (x = 0) => Math.ceil(x),
+  'Math.abs': (x = 0) => Math.abs(x),
+  'Math.min': (...xs) => (xs.length > 0 ? Math.min(...xs) : 0),
+  'Math.max': (...xs) => (xs.length > 0 ? Math.max(...xs) : 0),
+  round: (x = 0) => Math.round(x),
+  floor: (x = 0) => Math.floor(x),
+  ceil: (x = 0) => Math.ceil(x),
+  abs: (x = 0) => Math.abs(x),
+  min: (...xs) => (xs.length > 0 ? Math.min(...xs) : 0),
+  max: (...xs) => (xs.length > 0 ? Math.max(...xs) : 0),
+};
+
 /**
- * Substitutes `{var}`, `${var}`, and `#{var}` variables in `template` using either a JSON-encoded
- * key-value string (`{"name":"Alice"}`) or a record object, with O(n) scanning and prototype-pollution protection.
+ * Zero-`eval` safe recursive-descent expression evaluator supporting variable paths,
+ * `+ - * / %`, `== != > >= < <= && ||`, ternary `? :`, string concatenation, and
+ * `Math.round / floor / ceil / min / max / abs` with full prototype-pollution protection.
+ */
+export function evaluateSafeTemplateExpression(
+  rawExpr: string,
+  dict: Record<string, unknown>
+): { ok: boolean; value: unknown } {
+  const expr = rawExpr.trim();
+  if (!expr) return { ok: false, value: undefined };
+  if (DANGEROUS_PROTO_KEYS.has(expr)) {
+    return { ok: true, value: undefined };
+  }
+  if (isValidBraceVarName(expr, true)) {
+    if (expr === 'true') {
+      return Object.prototype.hasOwnProperty.call(dict, 'true')
+        ? { ok: true, value: dict.true }
+        : { ok: true, value: true };
+    }
+    if (expr === 'false') {
+      return Object.prototype.hasOwnProperty.call(dict, 'false')
+        ? { ok: true, value: dict.false }
+        : { ok: true, value: false };
+    }
+    return { ok: true, value: safeLookupVariablePath(dict, expr) };
+  }
+
+  const tokens = tokenizeSafeExpression(expr);
+  if (!tokens || tokens.length === 0) {
+    return { ok: false, value: undefined };
+  }
+
+  let pos = 0;
+  let aborted = false;
+  const peek = () => tokens[pos];
+  const consume = () => tokens[pos++];
+
+  const parseTernary = (): unknown => {
+    const cond = parseLogicalOr();
+    const next = peek();
+    if (next?.kind === 'punc' && next.ch === '?') {
+      consume();
+      const truthyBranch = parseTernary();
+      const colon = peek();
+      if (!colon || colon.kind !== 'punc' || colon.ch !== ':') {
+        aborted = true;
+        return undefined;
+      }
+      consume();
+      const falsyBranch = parseTernary();
+      return cond ? truthyBranch : falsyBranch;
+    }
+    return cond;
+  };
+
+  const parseLogicalOr = (): unknown => {
+    let left = parseLogicalAnd();
+    while (peek()?.kind === 'op' && (peek() as { op: string }).op === '||') {
+      consume();
+      const right = parseLogicalAnd();
+      left = left || right;
+    }
+    return left;
+  };
+
+  const parseLogicalAnd = (): unknown => {
+    let left = parseEquality();
+    while (peek()?.kind === 'op' && (peek() as { op: string }).op === '&&') {
+      consume();
+      const right = parseEquality();
+      left = left && right;
+    }
+    return left;
+  };
+
+  const parseEquality = (): unknown => {
+    let left = parseRelational();
+    while (peek()?.kind === 'op') {
+      const op = (peek() as { op: string }).op;
+      if (op !== '==' && op !== '===' && op !== '!=' && op !== '!==') break;
+      consume();
+      const right = parseRelational();
+      if (op === '===') left = left === right;
+      else if (op === '!==') left = left !== right;
+      else if (op === '==') left = left == right; // eslint-disable-line eqeqeq
+      else left = left != right; // eslint-disable-line eqeqeq
+    }
+    return left;
+  };
+
+  const parseRelational = (): unknown => {
+    let left = parseAdditive();
+    while (peek()?.kind === 'op') {
+      const op = (peek() as { op: string }).op;
+      if (op !== '>' && op !== '>=' && op !== '<' && op !== '<=') break;
+      consume();
+      const right = parseAdditive();
+      const bothStrings = typeof left === 'string' && typeof right === 'string' && Number.isNaN(Number(left));
+      const lv = bothStrings ? (left as string) : coerceFiniteNumber(left);
+      const rv = bothStrings ? (right as string) : coerceFiniteNumber(right);
+      if (op === '>') left = lv > rv;
+      else if (op === '>=') left = lv >= rv;
+      else if (op === '<') left = lv < rv;
+      else left = lv <= rv;
+    }
+    return left;
+  };
+
+  const parseAdditive = (): unknown => {
+    let left = parseMultiplicative();
+    while (peek()?.kind === 'op') {
+      const op = (peek() as { op: string }).op;
+      if (op !== '+' && op !== '-') break;
+      consume();
+      const right = parseMultiplicative();
+      if (op === '+') {
+        const leftIsNumeric =
+          typeof left === 'number' ||
+          (typeof left === 'string' && left.trim() !== '' && !Number.isNaN(Number(left)));
+        const rightIsNumeric =
+          typeof right === 'number' ||
+          (typeof right === 'string' && right.trim() !== '' && !Number.isNaN(Number(right)));
+        if (typeof left === 'string' && typeof right === 'string' && (!leftIsNumeric || !rightIsNumeric)) {
+          left = `${left}${right}`;
+        } else if ((typeof left === 'string' && !leftIsNumeric) || (typeof right === 'string' && !rightIsNumeric)) {
+          left = `${left ?? ''}${right ?? ''}`;
+        } else {
+          const sum = coerceFiniteNumber(left) + coerceFiniteNumber(right);
+          left = Math.round(sum * 1e10) / 1e10;
+        }
+      } else {
+        const diff = coerceFiniteNumber(left) - coerceFiniteNumber(right);
+        left = Math.round(diff * 1e10) / 1e10;
+      }
+    }
+    return left;
+  };
+
+  const parseMultiplicative = (): unknown => {
+    let left = parseUnary();
+    while (peek()?.kind === 'op') {
+      const op = (peek() as { op: string }).op;
+      if (op !== '*' && op !== '/' && op !== '%') break;
+      consume();
+      const right = parseUnary();
+      const lv = coerceFiniteNumber(left);
+      const rv = coerceFiniteNumber(right);
+      if (op === '*') {
+        left = Math.round(lv * rv * 1e10) / 1e10;
+      } else if (op === '/') {
+        left = rv === 0 ? 0 : Math.round((lv / rv) * 1e10) / 1e10;
+      } else {
+        left = rv === 0 ? 0 : Math.round((lv % rv) * 1e10) / 1e10;
+      }
+    }
+    return left;
+  };
+
+  const parseUnary = (): unknown => {
+    const tok = peek();
+    if (tok?.kind === 'op') {
+      if (tok.op === '!') {
+        consume();
+        return !parseUnary();
+      }
+      if (tok.op === '-') {
+        consume();
+        return -coerceFiniteNumber(parseUnary());
+      }
+      if (tok.op === '+') {
+        consume();
+        return coerceFiniteNumber(parseUnary());
+      }
+    }
+    return parsePrimary();
+  };
+
+  const parsePrimary = (): unknown => {
+    const tok = peek();
+    if (!tok) {
+      aborted = true;
+      return undefined;
+    }
+    if (tok.kind === 'num' || tok.kind === 'str' || tok.kind === 'bool' || tok.kind === 'null') {
+      consume();
+      return tok.value;
+    }
+    if (tok.kind === 'punc' && tok.ch === '(') {
+      consume();
+      const inner = parseTernary();
+      const close = peek();
+      if (!close || close.kind !== 'punc' || close.ch !== ')') {
+        aborted = true;
+        return undefined;
+      }
+      consume();
+      return inner;
+    }
+    if (tok.kind === 'ident') {
+      consume();
+      if (tok.name.split('.').some((seg) => DANGEROUS_PROTO_KEYS.has(seg))) {
+        return undefined;
+      }
+      if (peek()?.kind === 'punc' && (peek() as { ch: string }).ch === '(') {
+        consume(); // '('
+        const args: number[] = [];
+        if (!(peek()?.kind === 'punc' && (peek() as { ch: string }).ch === ')')) {
+          args.push(coerceFiniteNumber(parseTernary()));
+          while (peek()?.kind === 'punc' && (peek() as { ch: string }).ch === ',') {
+            consume();
+            args.push(coerceFiniteNumber(parseTernary()));
+          }
+        }
+        const closeParen = peek();
+        if (!closeParen || closeParen.kind !== 'punc' || closeParen.ch !== ')') {
+          aborted = true;
+          return undefined;
+        }
+        consume();
+        const fn = Object.prototype.hasOwnProperty.call(SAFE_MATH_FUNCTIONS, tok.name)
+          ? SAFE_MATH_FUNCTIONS[tok.name]
+          : undefined;
+        if (!fn) {
+          aborted = true;
+          return undefined;
+        }
+        const res = fn(...args);
+        return Number.isFinite(res) ? Math.round(res * 1e10) / 1e10 : 0;
+      }
+      if (tok.name === 'Math.PI') return Math.PI;
+      return safeLookupVariablePath(dict, tok.name);
+    }
+
+    aborted = true;
+    return undefined;
+  };
+
+  const value = parseTernary();
+  if (aborted || pos !== tokens.length) {
+    return { ok: false, value: undefined };
+  }
+  return { ok: true, value };
+}
+
+/**
+ * Linear O(n) non-backtracking scanner for `{expr}`, `${expr}`, and `#{expr}` tokens
+ * (both simple variable paths and safe arithmetic/ternary expressions).
+ */
+export function scanTemplateExpressionTokens(template: string): ITemplateVariableMatch[] {
+  const matches: ITemplateVariableMatch[] = [];
+  if (!template) return matches;
+
+  const n = template.length;
+  let i = 0;
+
+  const findClosingBrace = (startIdx: number): number => {
+    let j = startIdx;
+    let inQuote = 0;
+    while (j < n) {
+      const cj = template.charCodeAt(j);
+      if (cj === 0x0a /* \n */ || cj === 0x0d /* \r */) return -j;
+      if (inQuote) {
+        if (cj === 0x5c /* \ */ && j + 1 < n) {
+          j += 2;
+          continue;
+        }
+        if (cj === inQuote) inQuote = 0;
+        j++;
+        continue;
+      }
+      if (cj === 0x27 /* ' */ || cj === 0x22 /* " */) {
+        inQuote = cj;
+        j++;
+        continue;
+      }
+      if (cj === 0x7d /* } */) return j;
+      if (cj === 0x7b /* { */ || ((cj === 0x24 || cj === 0x23) && j + 1 < n && template.charCodeAt(j + 1) === 0x7b)) {
+        return -j;
+      }
+      j++;
+    }
+    return -n;
+  };
+
+  while (i < n) {
+    const ch = template.charCodeAt(i);
+
+    if ((ch === 0x24 /* $ */ || ch === 0x23 /* # */) && i + 2 < n && template.charCodeAt(i + 1) === 0x7b /* { */) {
+      const closeIdx = findClosingBrace(i + 2);
+      if (closeIdx > i + 1) {
+        const inner = String(template.slice(i + 2, closeIdx)).trim();
+        if (inner && !RESERVED_SYSTEM_BRACE_NAMES.has(inner)) {
+          matches.push({
+            name: inner,
+            rawToken: String(template.slice(i, closeIdx + 1)),
+            start: i,
+            end: closeIdx + 1,
+            syntax: ch === 0x24 ? 'dollar' : 'hash',
+          });
+        }
+        i = closeIdx + 1;
+        continue;
+      }
+      i = Math.max(i + 2, -closeIdx);
+      continue;
+    }
+
+    if (ch === 0x7b /* { */) {
+      if (i + 1 < n && template.charCodeAt(i + 1) === 0x7b /* {{ */) {
+        let k = i + 2;
+        while (k < n) {
+          const ck = template.charCodeAt(k);
+          if (ck === 0x7d || ck === 0x7b || ck === 0x0a || ck === 0x0d) break;
+          k++;
+        }
+        if (k > i + 2 && k + 1 < n && template.charCodeAt(k) === 0x7d && template.charCodeAt(k + 1) === 0x7d) {
+          i = k + 2;
+          continue;
+        }
+        i++;
+        continue;
+      }
+
+      const closeIdx = findClosingBrace(i + 1);
+      if (closeIdx > i && (closeIdx + 1 >= n || template.charCodeAt(closeIdx + 1) !== 0x7d)) {
+        const inner = String(template.slice(i + 1, closeIdx)).trim();
+        if (inner && !RESERVED_SYSTEM_BRACE_NAMES.has(inner)) {
+          matches.push({
+            name: inner,
+            rawToken: String(template.slice(i, closeIdx + 1)),
+            start: i,
+            end: closeIdx + 1,
+            syntax: 'brace',
+          });
+        }
+        i = closeIdx + 1;
+        continue;
+      }
+
+      i = Math.max(i + 1, -closeIdx);
+      continue;
+    }
+
+    i++;
+  }
+
+  return matches;
+}
+
+/**
+ * Substitutes `{var}`, `${var}`, `#{var}`, and safe expressions (`{price * qty}`, `{a > b ? 'Y' : 'N'}`)
+ * in `template` using either a JSON-encoded key-value string (`{"name":"Alice"}`) or a record object,
+ * with O(n) scanning, zero `eval`, and prototype-pollution protection.
  */
 export function resolveMultiVariableText(
   template: string,
@@ -348,7 +861,7 @@ export function resolveMultiVariableText(
   fallbackData?: Record<string, unknown>
 ): string {
   if (!template) return '';
-  const tokens = visitTemplateVariables(template);
+  const tokens = scanTemplateExpressionTokens(template);
   if (tokens.length === 0) return template;
 
   const hasValidRawSource =
@@ -365,9 +878,11 @@ export function resolveMultiVariableText(
     if (tok.start > cursor) {
       chunks.push(template.slice(cursor, tok.start));
     }
-    const val = safeLookupVariablePath(dict, tok.name);
-    if (val !== undefined && val !== null && typeof val !== 'object') {
-      chunks.push(String(val));
+    const evaluated = evaluateSafeTemplateExpression(tok.name, dict);
+    if (!evaluated.ok) {
+      chunks.push(tok.rawToken);
+    } else if (evaluated.value !== undefined && evaluated.value !== null && typeof evaluated.value !== 'object') {
+      chunks.push(String(evaluated.value));
     } else {
       chunks.push('');
     }
@@ -388,7 +903,8 @@ export function wrapPdfTextLines(
   text: string,
   innerWidthPt: number,
   fontSizePt = 12,
-  bold = false
+  bold = false,
+  characterSpacingPt = 0
 ): string[] {
   const safeMaxW = Math.max(8, innerWidthPt);
   const paragraphs = (text ?? '').split('\n');
@@ -404,13 +920,14 @@ export function wrapPdfTextLines(
     for (const ch of para) {
       const cp = ch.codePointAt(0) ?? 0x20;
       const charW = cp > 127 ? fontSizePt : fontSizePt * (bold ? 0.58 : 0.56);
-      if (curW + charW > safeMaxW && curLine.length > 0) {
+      const spacingDelta = curLine.length > 0 ? characterSpacingPt : 0;
+      if (curW + spacingDelta + charW > safeMaxW && curLine.length > 0) {
         lines.push(curLine);
         curLine = ch;
         curW = charW;
       } else {
         curLine += ch;
-        curW += charW;
+        curW += spacingDelta + charW;
       }
     }
     if (curLine) {
@@ -440,7 +957,13 @@ export function computeExpandedTextHeightPt(
 
   const innerW = Math.max(8, element.transform.width - padPt * 2);
   const colW = Math.max(8, (innerW - (colCount - 1) * gapPt) / colCount);
-  const wrapped = wrapPdfTextLines(resolvedText, colW, fontSizePt, bold);
+  const wrapped = wrapPdfTextLines(
+    resolvedText,
+    colW,
+    fontSizePt,
+    bold,
+    element.style?.characterSpacing ?? 0
+  );
   const linesPerCol = Math.max(1, Math.ceil(wrapped.length / colCount));
   const neededHeightPt = linesPerCol * lineHeightPt + padPt * 2;
 
@@ -1438,4 +1961,392 @@ export function paginatePdfListItems(
   }
 
   return chunks;
+}
+
+// ============================================================================
+// 9. Equal-Gap Distribution Snap Guides, Cascade Paste & Signature Smoothing
+// ============================================================================
+
+export interface ISnapGuideLine {
+  axis: 'x' | 'y';
+  posPt: number;
+  kind?: 'align' | 'gap';
+  gapStartPt?: number;
+  gapEndPt?: number;
+  crossPosPt?: number;
+  gapValuePt?: number;
+}
+
+export interface ISmartSnapBox {
+  id: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface IComputeSmartSnapParams {
+  stationaryBoxes: ReadonlyArray<ISmartSnapBox>;
+  candidateLeft: number;
+  candidateTop: number;
+  width: number;
+  height: number;
+  pageWidth: number;
+  pageHeight: number;
+  snapEnabled?: boolean;
+  thresholdPt?: number;
+}
+
+/**
+ * Computes magnetic edge/center alignment snap guides AND equal-spacing distribution guides
+ * (`gap(A, B) === gap(B, C)` along both horizontal and vertical axes).
+ */
+export function computeSmartSnapWithEqualGap(
+  params: IComputeSmartSnapParams
+): { left: number; top: number; guides: ISnapGuideLine[] } {
+  const {
+    stationaryBoxes,
+    candidateLeft,
+    candidateTop,
+    width,
+    height,
+    pageWidth,
+    pageHeight,
+    snapEnabled = true,
+    thresholdPt = 4,
+  } = params;
+
+  if (!snapEnabled) {
+    return { left: candidateLeft, top: candidateTop, guides: [] };
+  }
+
+  const guides: ISnapGuideLine[] = [];
+  const marginPt = mmToPt(10);
+  const xTargets = [0, pageWidth / 2, pageWidth, marginPt, pageWidth - marginPt];
+  const yTargets = [0, pageHeight / 2, pageHeight, marginPt, pageHeight - marginPt];
+
+  for (const other of stationaryBoxes) {
+    xTargets.push(other.left, other.left + other.width / 2, other.left + other.width);
+    yTargets.push(other.top, other.top + other.height / 2, other.top + other.height);
+  }
+
+  // 1. Horizontal edge/center alignment + equal-gap distribution (`gap(A,B) === gap(B,C)`)
+  let snappedLeft = candidateLeft;
+  let bestDx = thresholdPt + 1;
+  let alignXGuide: ISnapGuideLine | null = null;
+  let gapXGuides: ISnapGuideLine[] | null = null;
+
+  const xAnchors = [
+    { offset: 0, val: candidateLeft },
+    { offset: width / 2, val: candidateLeft + width / 2 },
+    { offset: width, val: candidateLeft + width },
+  ];
+  for (const anchor of xAnchors) {
+    for (const t of xTargets) {
+      const dist = Math.abs(anchor.val - t);
+      if (dist < bestDx && dist <= thresholdPt) {
+        bestDx = dist;
+        snappedLeft = t - anchor.offset;
+        alignXGuide = { axis: 'x', posPt: t, kind: 'align' };
+        gapXGuides = null;
+      }
+    }
+  }
+
+  const sortedX = [...stationaryBoxes].sort((a, b) => a.left - b.left || a.top - b.top);
+  for (let i = 0; i < sortedX.length; i++) {
+    const a = sortedX[i];
+    const aRight = a.left + a.width;
+    for (let j = i + 1; j < sortedX.length; j++) {
+      const b = sortedX[j];
+      if (b.left < aRight - 0.01) continue;
+      const bRight = b.left + b.width;
+      const gap = b.left - aRight;
+      const crossY = (a.top + a.height / 2 + b.top + b.height / 2 + candidateTop + height / 2) / 3;
+
+      // Case X1: A --gap-- B --gap-- Moving
+      const targetAfterB = bRight + gap;
+      const distAfter = Math.abs(candidateLeft - targetAfterB);
+      if (distAfter < bestDx && distAfter <= thresholdPt) {
+        bestDx = distAfter;
+        snappedLeft = Math.round(targetAfterB * 100) / 100;
+        alignXGuide = null;
+        gapXGuides = [
+          {
+            axis: 'x',
+            posPt: (aRight + b.left) / 2,
+            kind: 'gap',
+            gapStartPt: aRight,
+            gapEndPt: b.left,
+            crossPosPt: crossY,
+            gapValuePt: Math.round(gap * 100) / 100,
+          },
+          {
+            axis: 'x',
+            posPt: (bRight + snappedLeft) / 2,
+            kind: 'gap',
+            gapStartPt: bRight,
+            gapEndPt: snappedLeft,
+            crossPosPt: crossY,
+            gapValuePt: Math.round(gap * 100) / 100,
+          },
+        ];
+      }
+
+      // Case X2: Moving --gap-- A --gap-- B
+      const targetBeforeA = a.left - gap - width;
+      const distBefore = Math.abs(candidateLeft - targetBeforeA);
+      if (distBefore < bestDx && distBefore <= thresholdPt) {
+        bestDx = distBefore;
+        snappedLeft = Math.round(targetBeforeA * 100) / 100;
+        alignXGuide = null;
+        gapXGuides = [
+          {
+            axis: 'x',
+            posPt: (snappedLeft + width + a.left) / 2,
+            kind: 'gap',
+            gapStartPt: snappedLeft + width,
+            gapEndPt: a.left,
+            crossPosPt: crossY,
+            gapValuePt: Math.round(gap * 100) / 100,
+          },
+          {
+            axis: 'x',
+            posPt: (aRight + b.left) / 2,
+            kind: 'gap',
+            gapStartPt: aRight,
+            gapEndPt: b.left,
+            crossPosPt: crossY,
+            gapValuePt: Math.round(gap * 100) / 100,
+          },
+        ];
+      }
+
+      // Case X3: A --gapMid-- Moving --gapMid-- B
+      if (gap > width) {
+        const targetMid = (aRight + b.left - width) / 2;
+        const distMid = Math.abs(candidateLeft - targetMid);
+        if (distMid < bestDx && distMid <= thresholdPt) {
+          bestDx = distMid;
+          snappedLeft = Math.round(targetMid * 100) / 100;
+          const midGap = (gap - width) / 2;
+          alignXGuide = null;
+          gapXGuides = [
+            {
+              axis: 'x',
+              posPt: (aRight + snappedLeft) / 2,
+              kind: 'gap',
+              gapStartPt: aRight,
+              gapEndPt: snappedLeft,
+              crossPosPt: crossY,
+              gapValuePt: Math.round(midGap * 100) / 100,
+            },
+            {
+              axis: 'x',
+              posPt: (snappedLeft + width + b.left) / 2,
+              kind: 'gap',
+              gapStartPt: snappedLeft + width,
+              gapEndPt: b.left,
+              crossPosPt: crossY,
+              gapValuePt: Math.round(midGap * 100) / 100,
+            },
+          ];
+        }
+      }
+    }
+  }
+  if (alignXGuide) guides.push(alignXGuide);
+  if (gapXGuides) guides.push(...gapXGuides);
+
+  // 2. Vertical edge/center alignment + equal-gap distribution (`gap(A,B) === gap(B,C)`)
+  let snappedTop = candidateTop;
+  let bestDy = thresholdPt + 1;
+  let alignYGuide: ISnapGuideLine | null = null;
+  let gapYGuides: ISnapGuideLine[] | null = null;
+
+  const yAnchors = [
+    { offset: 0, val: candidateTop },
+    { offset: height / 2, val: candidateTop + height / 2 },
+    { offset: height, val: candidateTop + height },
+  ];
+  for (const anchor of yAnchors) {
+    for (const t of yTargets) {
+      const dist = Math.abs(anchor.val - t);
+      if (dist < bestDy && dist <= thresholdPt) {
+        bestDy = dist;
+        snappedTop = t - anchor.offset;
+        alignYGuide = { axis: 'y', posPt: t, kind: 'align' };
+        gapYGuides = null;
+      }
+    }
+  }
+
+  const sortedY = [...stationaryBoxes].sort((a, b) => a.top - b.top || a.left - b.left);
+  for (let i = 0; i < sortedY.length; i++) {
+    const a = sortedY[i];
+    const aBottom = a.top + a.height;
+    for (let j = i + 1; j < sortedY.length; j++) {
+      const b = sortedY[j];
+      if (b.top < aBottom - 0.01) continue;
+      const bBottom = b.top + b.height;
+      const gap = b.top - aBottom;
+      const crossX = (a.left + a.width / 2 + b.left + b.width / 2 + snappedLeft + width / 2) / 3;
+
+      // Case Y1: A --gap-- B --gap-- Moving
+      const targetBelowB = bBottom + gap;
+      const distBelow = Math.abs(candidateTop - targetBelowB);
+      if (distBelow < bestDy && distBelow <= thresholdPt) {
+        bestDy = distBelow;
+        snappedTop = Math.round(targetBelowB * 100) / 100;
+        alignYGuide = null;
+        gapYGuides = [
+          {
+            axis: 'y',
+            posPt: (aBottom + b.top) / 2,
+            kind: 'gap',
+            gapStartPt: aBottom,
+            gapEndPt: b.top,
+            crossPosPt: crossX,
+            gapValuePt: Math.round(gap * 100) / 100,
+          },
+          {
+            axis: 'y',
+            posPt: (bBottom + snappedTop) / 2,
+            kind: 'gap',
+            gapStartPt: bBottom,
+            gapEndPt: snappedTop,
+            crossPosPt: crossX,
+            gapValuePt: Math.round(gap * 100) / 100,
+          },
+        ];
+      }
+
+      // Case Y2: Moving --gap-- A --gap-- B
+      const targetAboveA = a.top - gap - height;
+      const distAbove = Math.abs(candidateTop - targetAboveA);
+      if (distAbove < bestDy && distAbove <= thresholdPt) {
+        bestDy = distAbove;
+        snappedTop = Math.round(targetAboveA * 100) / 100;
+        alignYGuide = null;
+        gapYGuides = [
+          {
+            axis: 'y',
+            posPt: (snappedTop + height + a.top) / 2,
+            kind: 'gap',
+            gapStartPt: snappedTop + height,
+            gapEndPt: a.top,
+            crossPosPt: crossX,
+            gapValuePt: Math.round(gap * 100) / 100,
+          },
+          {
+            axis: 'y',
+            posPt: (aBottom + b.top) / 2,
+            kind: 'gap',
+            gapStartPt: aBottom,
+            gapEndPt: b.top,
+            crossPosPt: crossX,
+            gapValuePt: Math.round(gap * 100) / 100,
+          },
+        ];
+      }
+
+      // Case Y3: A --gapMid-- Moving --gapMid-- B
+      if (gap > height) {
+        const targetMid = (aBottom + b.top - height) / 2;
+        const distMid = Math.abs(candidateTop - targetMid);
+        if (distMid < bestDy && distMid <= thresholdPt) {
+          bestDy = distMid;
+          snappedTop = Math.round(targetMid * 100) / 100;
+          const midGap = (gap - height) / 2;
+          alignYGuide = null;
+          gapYGuides = [
+            {
+              axis: 'y',
+              posPt: (aBottom + snappedTop) / 2,
+              kind: 'gap',
+              gapStartPt: aBottom,
+              gapEndPt: snappedTop,
+              crossPosPt: crossX,
+              gapValuePt: Math.round(midGap * 100) / 100,
+            },
+            {
+              axis: 'y',
+              posPt: (snappedTop + height + b.top) / 2,
+              kind: 'gap',
+              gapStartPt: snappedTop + height,
+              gapEndPt: b.top,
+              crossPosPt: crossX,
+              gapValuePt: Math.round(midGap * 100) / 100,
+            },
+          ];
+        }
+      }
+    }
+  }
+  if (alignYGuide) guides.push(alignYGuide);
+  if (gapYGuides) guides.push(...gapYGuides);
+
+  return { left: snappedLeft, top: snappedTop, guides };
+}
+
+/**
+ * Computes cascade paste offset `(14 * pasteStep, 14 * pasteStep)` in points so repeated
+ * `Ctrl+V` pastes stagger cleanly without stacking on top of each other.
+ */
+export function computePasteCascadeOffset(
+  pasteStep: number,
+  baseStepPt = 14
+): { dx: number; dy: number } {
+  const step = Math.max(1, Math.floor(pasteStep || 1));
+  const delta = Math.round(step * baseStepPt * 100) / 100;
+  return { dx: delta, dy: delta };
+}
+
+export type SignatureQuadraticSegment =
+  | { type: 'M'; x: number; y: number }
+  | { type: 'L'; x: number; y: number }
+  | { type: 'Q'; cx: number; cy: number; x: number; y: number };
+
+/**
+ * Converts a raw pointer stroke into midpoint-interpolated quadratic Bezier segments
+ * for silky-smooth handwritten signature rendering on HTML5 `<canvas>`.
+ */
+export function smoothSignatureStrokeQuadratic(
+  points: ReadonlyArray<{ x: number; y: number }>
+): SignatureQuadraticSegment[] {
+  if (!points || points.length === 0) return [];
+  if (points.length === 1) {
+    return [
+      { type: 'M', x: points[0].x, y: points[0].y },
+      { type: 'L', x: points[0].x + 0.1, y: points[0].y + 0.1 },
+    ];
+  }
+  if (points.length === 2) {
+    return [
+      { type: 'M', x: points[0].x, y: points[0].y },
+      { type: 'L', x: points[1].x, y: points[1].y },
+    ];
+  }
+  const cmds: SignatureQuadraticSegment[] = [{ type: 'M', x: points[0].x, y: points[0].y }];
+  for (let i = 1; i < points.length - 1; i++) {
+    const midX = (points[i].x + points[i + 1].x) / 2;
+    const midY = (points[i].y + points[i + 1].y) / 2;
+    cmds.push({
+      type: 'Q',
+      cx: points[i].x,
+      cy: points[i].y,
+      x: midX,
+      y: midY,
+    });
+  }
+  const penult = points[points.length - 2];
+  const last = points[points.length - 1];
+  cmds.push({
+    type: 'Q',
+    cx: penult.x,
+    cy: penult.y,
+    x: last.x,
+    y: last.y,
+  });
+  return cmds;
 }

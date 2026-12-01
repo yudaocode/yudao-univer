@@ -303,15 +303,69 @@ export interface IPdfTextStyle {
   italic?: boolean;
   underline?: boolean;
   strikethrough?: boolean;
+  characterSpacing?: number;
   color?: string;
   backgroundColor?: string;
   borderColor?: string;
   borderWidth?: number;
   borderRadius?: number;
-  textAlign?: 'left' | 'center' | 'right';
+  textAlign?: 'left' | 'center' | 'right' | 'justify';
   verticalAlign?: 'top' | 'middle' | 'bottom';
   lineHeight?: number;
   padding?: number;
+}
+
+export type PdfDynamicFontFitMode = 'horizontal' | 'vertical';
+
+export interface IPdfDynamicFontSizeConfig {
+  min: number;
+  max: number;
+  fit?: PdfDynamicFontFitMode;
+}
+
+export interface IPdfParagraphBlock {
+  text: string;
+  style?: Partial<IPdfTextStyle>;
+}
+
+export const PdfImageSourceType = {
+  DATA_URI: 'data-uri',
+  URL: 'url',
+  RESOURCE: 'resource',
+  EMPTY: 'empty',
+} as const;
+
+export type PdfImageSourceType = (typeof PdfImageSourceType)[keyof typeof PdfImageSourceType];
+
+export const PdfTableBorderStyle = {
+  SOLID: 'solid',
+  DASHED: 'dashed',
+  DOTTED: 'dotted',
+} as const;
+
+export type PdfTableBorderStyle = (typeof PdfTableBorderStyle)[keyof typeof PdfTableBorderStyle];
+
+export interface IPdfTableBorderWidths {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export interface IPdfTableMerge {
+  /** 0-based body row index */
+  row: number;
+  /** 0-based column index */
+  col: number;
+  /** Number of spanned rows (>= 1) */
+  rowSpan: number;
+  /** Number of spanned columns (>= 1) */
+  colSpan: number;
+}
+
+export interface IPdfTableCellStyle extends IPdfTextStyle {
+  borderStyle?: PdfTableBorderStyle;
+  borderWidths?: Partial<IPdfTableBorderWidths>;
 }
 
 export interface IPdfRichTextSpan {
@@ -413,8 +467,10 @@ export interface IPdfPageElementBase {
   valueFormat?: 'text' | 'number' | 'currency' | 'percent';
   /** Optional decimal precision for calculated/formatted form fields */
   decimals?: number;
-  /** Optional external URI action (`/Annot /Subtype /Link`) */
+  /** Optional external URI action (`/Annot /Subtype /Link`) or `#elementName` internal anchor */
   linkUrl?: string;
+  /** Optional internal element name/ID or bookmark destination (`/GoTo`) */
+  linkDest?: string;
   /** Optional 0-based internal target page destination (`/Annot /Subtype /Link`) */
   linkPageIndex?: number;
   /** Optional element-level horizontal mirror flag */
@@ -442,6 +498,8 @@ export interface IPdfTextElement extends IPdfPageElementBase {
   /** Automatically shrink font size when text exceeds box dimensions (`pdfme` `dynamicFontSize` parity) */
   autoFitFontSize?: boolean;
   minFontSize?: number;
+  /** Bidirectional dynamic font sizing configuration (`{ min, max, fit: 'horizontal' | 'vertical' }`) */
+  dynamicFontSize?: IPdfDynamicFontSizeConfig;
   /** Inline mixed-style rich text spans (`@pdfme/schemas` `multiVariableText` parity) */
   richSpans?: IPdfRichTextSpan[];
   /** Multi-column text flow inside the bounding box (`1 | 2 | 3`) */
@@ -474,10 +532,20 @@ export interface IPdfTableElement extends IPdfPageElementBase {
   columns: IPdfTableColumn[];
   /** Sample/static rows when no dynamic dataset rows are supplied */
   rows?: string[][];
+  /** Whether to display and reserve space for the table header row (`true` by default) */
+  showHead?: boolean;
   headerHeight?: number;
   rowHeight?: number;
   borderColor?: string;
   borderWidth?: number;
+  /** Table grid line style (`'solid'` default, `'dashed'`, or `'dotted'`) */
+  borderStyle?: PdfTableBorderStyle;
+  /** Optional per-side cell border widths in PostScript points (`{ top, right, bottom, left }`) */
+  borderWidths?: IPdfTableBorderWidths;
+  /** Cell span merge descriptors (`row`, `col`, `rowSpan`, `colSpan`) */
+  merges?: IPdfTableMerge[];
+  /** Per-cell style overrides keyed by `'rowIndex:colIndex'` (e.g. `'0:1'`) */
+  cellStyles?: Record<string, IPdfTableCellStyle>;
   stripedColor?: string;
   /** Alternating even/odd body row background fill color */
   zebraStripeColor?: string;
@@ -508,6 +576,10 @@ export interface IPdfBarcodeElement extends IPdfPageElementBase {
   barcodeFormat?: PdfBarcodeFormat;
   displayValue?: boolean;
   foregroundColor?: string;
+  /** Optional explicit bar color alias (falls back to `foregroundColor`) */
+  barColor?: string;
+  /** Independent human-readable label text color (falls back to `foregroundColor`) */
+  textColor?: string;
   backgroundColor?: string;
 }
 
@@ -649,6 +721,10 @@ export interface IPdfListElement extends IPdfPageElementBase {
   listType: 'bullet' | 'ordered' | 'check';
   presetId?: PdfListPresetId;
   overflow?: 'clip' | 'expand';
+  /** Starting sequence number for `'ordered'` lists (`1` by default) */
+  startNumber?: number;
+  /** Per-item nesting indentation level (`0..8`) */
+  itemLevels?: number[];
   items: string[];
   style?: IPdfTextStyle;
 }

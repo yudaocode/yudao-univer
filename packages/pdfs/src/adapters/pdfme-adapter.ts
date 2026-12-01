@@ -1,16 +1,21 @@
 import { generateRandomId } from '@univerjs/core';
 import { createDefaultPdfUnitData } from '../models/pdf-unit-model';
 import {
+  type IPdfDynamicFontSizeConfig,
   type IPdfPage,
   type IPdfPageElement,
   type IPdfPolygonPoint,
   type IPdfRichTextSpan,
+  type IPdfTableBorderWidths,
+  type IPdfTableCellStyle,
   type IPdfTableColumn,
+  type IPdfTableMerge,
   type IPdfUnitData,
   mmToPt,
   type PdfBarcodeFormat,
   type PdfDateTimeKind,
   PdfElementType,
+  type PdfTableBorderStyle,
   type PdfTextOverflowMode,
   ptToMm,
   resolvePolygonNormalizedPoints,
@@ -74,7 +79,7 @@ export interface IPdfmeSchemaItem {
   fontSize?: number;
   fontColor?: string;
   backgroundColor?: string;
-  alignment?: 'left' | 'center' | 'right';
+  alignment?: 'left' | 'center' | 'right' | 'justify';
   verticalAlignment?: 'top' | 'middle' | 'bottom';
   lineHeight?: number;
   head?: string[];
@@ -172,6 +177,31 @@ function convertElementToPdfmeItem(
     base.alignment = el.style?.textAlign ?? 'left';
     base.verticalAlignment = el.style?.verticalAlign ?? 'middle';
     base.lineHeight = el.style?.lineHeight ?? 1.4;
+    if (el.style?.fontFamily) {
+      base.fontName = el.style.fontFamily;
+    }
+    if (el.style?.fontWeight === 'bold') {
+      base.fontWeight = 'bold';
+      base.bold = true;
+    }
+    if (el.style?.italic) {
+      base.italic = true;
+    }
+    if (el.style?.underline) {
+      base.underline = true;
+    }
+    if (el.style?.strikethrough) {
+      base.strikethrough = true;
+    }
+    if (el.style?.characterSpacing !== undefined) {
+      base.characterSpacing = el.style.characterSpacing;
+    }
+    if (el.linkUrl) {
+      base.linkUrl = el.linkUrl;
+    }
+    if (el.linkDest) {
+      base.linkDest = el.linkDest;
+    }
     if (el.textFormat) {
       base.textFormat = el.textFormat;
     }
@@ -182,7 +212,13 @@ function convertElementToPdfmeItem(
       base.columns = el.columns;
       base.columnGapPt = el.columnGapPt ?? 12;
     }
-    if (el.autoFitFontSize || el.overflow === 'shrink') {
+    if (el.dynamicFontSize) {
+      base.dynamicFontSize = {
+        min: el.dynamicFontSize.min,
+        max: el.dynamicFontSize.max,
+        fit: el.dynamicFontSize.fit ?? 'vertical',
+      };
+    } else if (el.autoFitFontSize || el.overflow === 'shrink') {
       base.dynamicFontSize = {
         min: el.minFontSize ?? 6,
         max: el.style?.fontSize ?? 12,
@@ -284,9 +320,14 @@ function convertElementToPdfmeItem(
     };
     base.type = pdfmeBarcodeTypeMap[rawFmt] ?? rawFmt;
     base.content = el.content;
-    if (el.foregroundColor) {
-      base.barColor = el.foregroundColor;
-      base.fontColor = el.foregroundColor;
+    const barColor = el.barColor ?? el.foregroundColor;
+    const textColor = el.textColor ?? el.foregroundColor;
+    if (barColor) {
+      base.barColor = barColor;
+    }
+    if (textColor) {
+      base.textColor = textColor;
+      base.fontColor = textColor;
     }
     if (el.backgroundColor) {
       base.backgroundColor = el.backgroundColor;
@@ -297,29 +338,47 @@ function convertElementToPdfmeItem(
   } else if (el.type === PdfElementType.TABLE) {
     base.type = 'table';
     const totalRatio = el.columns.reduce((sum, c) => sum + (c.widthRatio || 1), 0) || 1;
-    base.showHead = true;
+    base.showHead = el.showHead !== false;
     base.head = el.columns.map((c) => c.header);
     base.headWidthPercentages = el.columns.map((c) => Math.round(((c.widthRatio || 1) / totalRatio) * 10000) / 100);
     base.content = JSON.stringify(el.rows ?? []);
+    const defaultBwPt = el.borderWidth ?? 0.75;
+    const bwMm = el.borderWidths
+      ? {
+          top: ptToMm(el.borderWidths.top),
+          right: ptToMm(el.borderWidths.right),
+          bottom: ptToMm(el.borderWidths.bottom),
+          left: ptToMm(el.borderWidths.left),
+        }
+      : { top: ptToMm(defaultBwPt), right: ptToMm(defaultBwPt), bottom: ptToMm(defaultBwPt), left: ptToMm(defaultBwPt) };
     base.tableStyles = {
-      borderWidth: 0.3,
+      borderWidth: ptToMm(defaultBwPt),
       borderColor: el.borderColor ?? '#cbd5e1',
+      ...(el.borderStyle ? { borderStyle: el.borderStyle } : {}),
     };
+    if (el.borderStyle) base.borderStyle = el.borderStyle;
+    if (el.borderWidths) base.borderWidths = { ...el.borderWidths };
+    if (el.merges?.length) base.merges = el.merges.map((m) => ({ ...m }));
+    if (el.cellStyles && Object.keys(el.cellStyles).length > 0) {
+      base.cellStyles = { ...el.cellStyles };
+    }
+    if (el.headerHeight !== undefined) base.headerHeight = el.headerHeight;
+    if (el.rowHeight !== undefined) base.rowHeight = el.rowHeight;
     base.headStyles = {
       fontSize: el.headerStyle?.fontSize ?? 10,
-      characterSpacing: 0,
+      characterSpacing: el.headerStyle?.characterSpacing ?? 0,
       alignment: 'left',
       verticalAlignment: 'middle',
       lineHeight: 1,
       fontColor: el.headerStyle?.color ?? '#1f2329',
       borderColor: el.borderColor ?? '#cbd5e1',
       backgroundColor: el.headerStyle?.backgroundColor ?? '#f1f5f9',
-      borderWidth: { top: 0.3, right: 0.3, bottom: 0.3, left: 0.3 },
+      borderWidth: bwMm,
       padding: { top: 2, right: 3, bottom: 2, left: 3 },
     };
     base.bodyStyles = {
       fontSize: el.bodyStyle?.fontSize ?? 9.5,
-      characterSpacing: 0,
+      characterSpacing: el.bodyStyle?.characterSpacing ?? 0,
       alignment: 'left',
       verticalAlignment: 'middle',
       lineHeight: 1,
@@ -327,7 +386,7 @@ function convertElementToPdfmeItem(
       borderColor: el.borderColor ?? '#cbd5e1',
       backgroundColor: '#ffffff',
       alternateBackgroundColor: el.zebraStripeColor ?? el.stripedColor ?? '#f8fafc',
-      borderWidth: { top: 0.3, right: 0.3, bottom: 0.3, left: 0.3 },
+      borderWidth: bwMm,
       padding: { top: 2, right: 3, bottom: 2, left: 3 },
     };
     if (el.avoidOrphanHeader !== undefined) base.avoidOrphanHeader = el.avoidOrphanHeader;
@@ -528,6 +587,20 @@ function convertPdfmeItemToElement(
           'pdf-417': 'PDF417',
           pdf_417: 'PDF417',
         };
+        const resolvedBarColor =
+          typeof item.barColor === 'string'
+            ? item.barColor
+            : typeof item.foregroundColor === 'string'
+              ? item.foregroundColor
+              : typeof item.fontColor === 'string'
+                ? item.fontColor
+                : undefined;
+        const resolvedTextColor =
+          typeof item.textColor === 'string'
+            ? item.textColor
+            : typeof item.fontColor === 'string'
+              ? item.fontColor
+              : undefined;
         element = {
           id,
           type: PdfElementType.BARCODE,
@@ -536,11 +609,8 @@ function convertPdfmeItemToElement(
           content: item.content || '1234567890',
           barcodeFormat: fmtMap[t] ?? 'CODE128',
           displayValue: typeof item.includetext === 'boolean' ? item.includetext : true,
-          ...(typeof item.barColor === 'string'
-            ? { foregroundColor: item.barColor }
-            : typeof item.fontColor === 'string'
-              ? { foregroundColor: item.fontColor }
-              : {}),
+          ...(resolvedBarColor ? { foregroundColor: resolvedBarColor, barColor: resolvedBarColor } : {}),
+          ...(resolvedTextColor ? { textColor: resolvedTextColor } : {}),
           ...(typeof item.backgroundColor === 'string' && item.backgroundColor
             ? { backgroundColor: item.backgroundColor }
             : {}),
@@ -678,7 +748,48 @@ function convertPdfmeItemToElement(
           }
         }
         const savedColDefs = Array.isArray(item.columnDefs) ? (item.columnDefs as IPdfTableColumn[]) : undefined;
-        const bodyStyles = item.bodyStyles as { alternateBackgroundColor?: string } | undefined;
+        const tableStyles = item.tableStyles as
+          | { borderWidth?: number; borderColor?: string; borderStyle?: PdfTableBorderStyle }
+          | undefined;
+        const headStyles = item.headStyles as
+          | { fontSize?: number; fontColor?: string; backgroundColor?: string; characterSpacing?: number }
+          | undefined;
+        const bodyStyles = item.bodyStyles as
+          | {
+              fontSize?: number;
+              fontColor?: string;
+              backgroundColor?: string;
+              alternateBackgroundColor?: string;
+              characterSpacing?: number;
+              borderColor?: string;
+              borderWidth?: { top?: number; right?: number; bottom?: number; left?: number };
+            }
+          | undefined;
+        const rawBorderStyle = item.borderStyle ?? tableStyles?.borderStyle;
+        const borderStyle: PdfTableBorderStyle | undefined =
+          rawBorderStyle === 'solid' || rawBorderStyle === 'dashed' || rawBorderStyle === 'dotted'
+            ? rawBorderStyle
+            : undefined;
+        const savedBorderWidths = item.borderWidths as IPdfTableBorderWidths | undefined;
+        const resolvedBorderWidths: IPdfTableBorderWidths | undefined =
+          savedBorderWidths &&
+          typeof savedBorderWidths.top === 'number' &&
+          typeof savedBorderWidths.right === 'number' &&
+          typeof savedBorderWidths.bottom === 'number' &&
+          typeof savedBorderWidths.left === 'number'
+            ? { ...savedBorderWidths }
+            : bodyStyles?.borderWidth &&
+                typeof bodyStyles.borderWidth.top === 'number' &&
+                typeof bodyStyles.borderWidth.right === 'number' &&
+                typeof bodyStyles.borderWidth.bottom === 'number' &&
+                typeof bodyStyles.borderWidth.left === 'number'
+              ? {
+                  top: mmToPt(bodyStyles.borderWidth.top),
+                  right: mmToPt(bodyStyles.borderWidth.right),
+                  bottom: mmToPt(bodyStyles.borderWidth.bottom),
+                  left: mmToPt(bodyStyles.borderWidth.left),
+                }
+              : undefined;
         element = {
           id,
           type: PdfElementType.TABLE,
@@ -695,10 +806,41 @@ function convertPdfmeItemToElement(
                   align: 'left',
                 })),
           rows: parsedRows,
-          headerHeight: 24,
-          rowHeight: 22,
-          borderColor: '#cbd5e1',
-          borderWidth: 1,
+          showHead: typeof item.showHead === 'boolean' ? item.showHead : true,
+          headerHeight: typeof item.headerHeight === 'number' ? item.headerHeight : 24,
+          rowHeight: typeof item.rowHeight === 'number' ? item.rowHeight : 22,
+          borderColor: tableStyles?.borderColor ?? bodyStyles?.borderColor ?? '#cbd5e1',
+          borderWidth: typeof tableStyles?.borderWidth === 'number' ? mmToPt(tableStyles.borderWidth) : 1,
+          ...(borderStyle ? { borderStyle } : {}),
+          ...(resolvedBorderWidths ? { borderWidths: resolvedBorderWidths } : {}),
+          ...(Array.isArray(item.merges) ? { merges: (item.merges as IPdfTableMerge[]).map((m) => ({ ...m })) } : {}),
+          ...(item.cellStyles && typeof item.cellStyles === 'object'
+            ? { cellStyles: { ...(item.cellStyles as Record<string, IPdfTableCellStyle>) } }
+            : {}),
+          ...(headStyles
+            ? {
+                headerStyle: {
+                  fontSize: headStyles.fontSize ?? 10,
+                  fontWeight: 'bold',
+                  color: headStyles.fontColor ?? '#1f2329',
+                  backgroundColor: headStyles.backgroundColor ?? '#f1f5f9',
+                  ...(typeof headStyles.characterSpacing === 'number'
+                    ? { characterSpacing: headStyles.characterSpacing }
+                    : {}),
+                },
+              }
+            : {}),
+          ...(bodyStyles
+            ? {
+                bodyStyle: {
+                  fontSize: bodyStyles.fontSize ?? 9.5,
+                  color: bodyStyles.fontColor ?? '#334155',
+                  ...(typeof bodyStyles.characterSpacing === 'number'
+                    ? { characterSpacing: bodyStyles.characterSpacing }
+                    : {}),
+                },
+              }
+            : {}),
           ...(bodyStyles?.alternateBackgroundColor
             ? {
                 stripedColor: bodyStyles.alternateBackgroundColor,
@@ -747,7 +889,16 @@ function convertPdfmeItemToElement(
           transform,
         };
       } else if (t === 'multivariabletext') {
-        const dynFs = item.dynamicFontSize as { min?: number; max?: number } | undefined;
+        const dynFs = item.dynamicFontSize as
+          | { min?: number; max?: number; fit?: 'horizontal' | 'vertical' }
+          | undefined;
+        const normalizedDynFs: IPdfDynamicFontSizeConfig | undefined = dynFs
+          ? {
+              min: typeof dynFs.min === 'number' ? dynFs.min : 6,
+              max: typeof dynFs.max === 'number' ? dynFs.max : (item.fontSize ?? 12),
+              fit: dynFs.fit === 'horizontal' ? 'horizontal' : 'vertical',
+            }
+          : undefined;
         const rawText = typeof item.text === 'string' ? item.text : (item.content ?? item.name ?? '');
         if (typeof item.text === 'string' && mayBeJson(item.content)) {
           const safeDefaults = parseSafeKeyValueRecord(item.content);
@@ -778,7 +929,10 @@ function convertPdfmeItemToElement(
           ...(Array.isArray(item.richSpans) ? { richSpans: item.richSpans as IPdfRichTextSpan[] } : {}),
           ...(typeof item.columns === 'number' ? { columns: item.columns } : {}),
           ...(typeof item.columnGapPt === 'number' ? { columnGapPt: item.columnGapPt } : {}),
+          ...(normalizedDynFs ? { dynamicFontSize: normalizedDynFs } : {}),
           ...(dynFs || overflow === 'shrink' ? { autoFitFontSize: true, minFontSize: dynFs?.min ?? 6 } : {}),
+          ...(typeof item.linkUrl === 'string' ? { linkUrl: item.linkUrl } : {}),
+          ...(typeof item.linkDest === 'string' ? { linkDest: item.linkDest } : {}),
           opacity: item.opacity ?? 1,
           metadata: {
             pdfmeSourceType: 'multiVariableText',
@@ -787,7 +941,13 @@ function convertPdfmeItemToElement(
               : {}),
           },
           style: {
+            ...(typeof item.fontName === 'string' ? { fontFamily: item.fontName } : {}),
             fontSize: dynFs?.max ?? item.fontSize ?? 12,
+            ...(item.fontWeight === 'bold' || item.bold === true ? { fontWeight: 'bold' as const } : {}),
+            ...(item.italic === true ? { italic: true } : {}),
+            ...(item.underline === true ? { underline: true } : {}),
+            ...(item.strikethrough === true ? { strikethrough: true } : {}),
+            ...(typeof item.characterSpacing === 'number' ? { characterSpacing: item.characterSpacing } : {}),
             color: item.fontColor ?? '#1f2329',
             backgroundColor: item.backgroundColor || undefined,
             textAlign: item.alignment ?? 'left',
@@ -800,6 +960,8 @@ function convertPdfmeItemToElement(
       } else if (t === 'datetime' || t === 'date' || t === 'time') {
         const dateKind: PdfDateTimeKind = t === 'date' ? 'date' : t === 'time' ? 'time' : 'dateTime';
         const defaultDateFmt = getDefaultDateTimeFormat(dateKind);
+        const dtAlign: 'left' | 'center' | 'right' =
+          item.alignment === 'center' || item.alignment === 'right' ? item.alignment : 'left';
         element = {
           id,
           type: PdfElementType.DATE_TIME,
@@ -812,7 +974,7 @@ function convertPdfmeItemToElement(
           fontSize: item.fontSize ?? 11,
           color: item.fontColor ?? '#1B1C1F',
           backgroundColor: item.backgroundColor || undefined,
-          align: item.alignment ?? 'left',
+          align: dtAlign,
           ...(typeof item.characterSpacing === 'number' ? { characterSpacing: item.characterSpacing } : {}),
           ...(typeof item.locale === 'string' ? { locale: item.locale } : {}),
           opacity: item.opacity ?? 1,
@@ -820,7 +982,7 @@ function convertPdfmeItemToElement(
             fontSize: item.fontSize ?? 11,
             color: item.fontColor ?? '#1B1C1F',
             backgroundColor: item.backgroundColor || undefined,
-            textAlign: item.alignment ?? 'left',
+            textAlign: dtAlign,
             verticalAlign: item.verticalAlignment ?? 'middle',
             lineHeight: item.lineHeight ?? 1.4,
             padding: 4,
@@ -828,7 +990,16 @@ function convertPdfmeItemToElement(
           transform,
         };
       } else {
-        const dynFs = item.dynamicFontSize as { min?: number; max?: number } | undefined;
+        const dynFs = item.dynamicFontSize as
+          | { min?: number; max?: number; fit?: 'horizontal' | 'vertical' }
+          | undefined;
+        const normalizedDynFs: IPdfDynamicFontSizeConfig | undefined = dynFs
+          ? {
+              min: typeof dynFs.min === 'number' ? dynFs.min : 6,
+              max: typeof dynFs.max === 'number' ? dynFs.max : (item.fontSize ?? 12),
+              fit: dynFs.fit === 'horizontal' ? 'horizontal' : 'vertical',
+            }
+          : undefined;
         const rawOverflow = item.overflow;
         const overflow: PdfTextOverflowMode | undefined =
           rawOverflow === 'expand' || rawOverflow === 'shrink' || rawOverflow === 'clip'
@@ -850,10 +1021,19 @@ function convertPdfmeItemToElement(
           ...(overflow ? { overflow } : {}),
           ...(typeof item.columns === 'number' ? { columns: item.columns } : {}),
           ...(typeof item.columnGapPt === 'number' ? { columnGapPt: item.columnGapPt } : {}),
+          ...(normalizedDynFs ? { dynamicFontSize: normalizedDynFs } : {}),
           ...(dynFs || overflow === 'shrink' ? { autoFitFontSize: true, minFontSize: dynFs?.min ?? 6 } : {}),
+          ...(typeof item.linkUrl === 'string' ? { linkUrl: item.linkUrl } : {}),
+          ...(typeof item.linkDest === 'string' ? { linkDest: item.linkDest } : {}),
           opacity: item.opacity ?? 1,
           style: {
+            ...(typeof item.fontName === 'string' ? { fontFamily: item.fontName } : {}),
             fontSize: dynFs?.max ?? item.fontSize ?? 12,
+            ...(item.fontWeight === 'bold' || item.bold === true ? { fontWeight: 'bold' as const } : {}),
+            ...(item.italic === true ? { italic: true } : {}),
+            ...(item.underline === true ? { underline: true } : {}),
+            ...(item.strikethrough === true ? { strikethrough: true } : {}),
+            ...(typeof item.characterSpacing === 'number' ? { characterSpacing: item.characterSpacing } : {}),
             color: item.fontColor ?? '#1f2329',
             backgroundColor: item.backgroundColor || undefined,
             textAlign: item.alignment ?? 'left',

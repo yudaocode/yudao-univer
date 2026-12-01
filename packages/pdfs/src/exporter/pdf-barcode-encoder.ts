@@ -950,11 +950,13 @@ export function renderBarcodeSvgByFormat(
   options?: {
     displayValue?: boolean;
     foregroundColor?: string;
+    textColor?: string;
     backgroundColor?: string;
     height?: number;
   }
 ): string {
   const fg = options?.foregroundColor || '#1B1C1F';
+  const txtCol = options?.textColor || fg;
   const bg = options?.backgroundColor || '#FFFFFF';
   const unified = encodeBarcodeByFormat(format, raw);
 
@@ -1001,7 +1003,7 @@ export function renderBarcodeSvgByFormat(
       })
       .join('');
     const labelSvg = showText
-      ? `<text x="${(viewW / 2).toFixed(1)}" y="${trackH + padY + 12}" text-anchor="middle" font-family="monospace, sans-serif" font-size="9" fill="${escapeXml(fg)}">${escapeXml(encoded.normalizedInput)}</text>`
+      ? `<text x="${(viewW / 2).toFixed(1)}" y="${trackH + padY + 12}" text-anchor="middle" font-family="monospace, sans-serif" font-size="9" fill="${escapeXml(txtCol)}">${escapeXml(encoded.normalizedInput)}</text>`
       : '';
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewW} ${totalH}" preserveAspectRatio="none" shape-rendering="crispEdges"><rect width="${viewW}" height="${totalH}" fill="${escapeXml(bg)}"/>${rects}${labelSvg}</svg>`;
   }
@@ -1014,7 +1016,7 @@ export function renderBarcodeSvgByFormat(
     .map((r) => `<rect x="${r.x}" y="2" width="${r.w}" height="${barH - 2}" fill="${escapeXml(fg)}"/>`)
     .join('');
   const labelSvg = showText
-    ? `<text x="${(viewW / 2).toFixed(1)}" y="${barH + 13}" text-anchor="middle" font-family="monospace, sans-serif" font-size="10" fill="${escapeXml(fg)}">${escapeXml(unified.humanReadable)}</text>`
+    ? `<text x="${(viewW / 2).toFixed(1)}" y="${barH + 13}" text-anchor="middle" font-family="monospace, sans-serif" font-size="10" fill="${escapeXml(txtCol)}">${escapeXml(unified.humanReadable)}</text>`
     : '';
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewW} ${totalH}" preserveAspectRatio="none" shape-rendering="crispEdges"><rect width="${viewW}" height="${totalH}" fill="${escapeXml(bg)}"/>${rects}${labelSvg}</svg>`;
 }
@@ -1025,6 +1027,7 @@ export function renderBarcodeSvgDataUrlByFormat(
   options?: {
     displayValue?: boolean;
     foregroundColor?: string;
+    textColor?: string;
     backgroundColor?: string;
     height?: number;
   }
