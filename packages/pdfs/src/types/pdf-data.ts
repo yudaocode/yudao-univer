@@ -108,6 +108,7 @@ export enum PdfElementType {
   CHECKBOX = 'checkbox',
   RADIO_GROUP = 'radioGroup',
   SELECT = 'select',
+  SIGNATURE = 'signature',
   ANNOTATION = 'annotation',
   REDACTION = 'redaction',
 }
@@ -178,6 +179,48 @@ export interface IPdfTableColumn {
   summaryType?: 'none' | 'sum' | 'avg' | 'count';
 }
 
+export interface IPdfImageCrop {
+  /** Left inset ratio (0..0.9) */
+  left: number;
+  /** Top inset ratio (0..0.9) */
+  top: number;
+  /** Right inset ratio (0..0.9) */
+  right: number;
+  /** Bottom inset ratio (0..0.9) */
+  bottom: number;
+}
+
+export function normalizeImageCrop(crop?: Partial<IPdfImageCrop> | null): IPdfImageCrop {
+  const clampEdge = (v: unknown) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return Math.round(Math.max(0, Math.min(0.9, n)) * 10000) / 10000;
+  };
+  let left = clampEdge(crop?.left);
+  let right = clampEdge(crop?.right);
+  let top = clampEdge(crop?.top);
+  let bottom = clampEdge(crop?.bottom);
+  if (left + right > 0.95) {
+    const scale = 0.95 / (left + right);
+    left = Math.round(left * scale * 10000) / 10000;
+    right = Math.round(right * scale * 10000) / 10000;
+  }
+  if (top + bottom > 0.95) {
+    const scale = 0.95 / (top + bottom);
+    top = Math.round(top * scale * 10000) / 10000;
+    bottom = Math.round(bottom * scale * 10000) / 10000;
+  }
+  return { left, top, right, bottom };
+}
+
+export interface IPdfLayer {
+  id: string;
+  name: string;
+  visible: boolean;
+  locked?: boolean;
+  printable?: boolean;
+}
+
 export interface IPdfPageElementBase {
   id: string;
   type: PdfElementType;
@@ -186,17 +229,33 @@ export interface IPdfPageElementBase {
   opacity?: number;
   locked?: boolean;
   hidden?: boolean;
+  /** Optional Optional-Content-Group (`/OCProperties`) layer assignment */
+  layerId?: string;
+  /** Optional accessibility `/Alt` alternate text description (PDF/UA) */
+  altText?: string;
   /** Optional report dataset binding path, e.g. 'order.orderNo' or 'items' */
   bindingField?: string;
   /** Optional interactive form field key (`pdfme` Form parity) */
   fieldKey?: string;
+  /** Optional explicit AcroForm field name (`/T`) */
+  formFieldName?: string;
   required?: boolean;
+  /** Optional regex validation pattern for interactive form fields */
+  validationPattern?: string;
+  /** Optional arithmetic calculation formula across named form fields, e.g. `=qty * price` */
+  calcExpression?: string;
+  /** Optional numeric formatting mode for calculated/formatted form fields */
+  valueFormat?: 'text' | 'number' | 'currency' | 'percent';
+  /** Optional decimal precision for calculated/formatted form fields */
+  decimals?: number;
   /** Optional external URI action (`/Annot /Subtype /Link`) */
   linkUrl?: string;
   /** Optional 0-based internal target page destination (`/Annot /Subtype /Link`) */
   linkPageIndex?: number;
   metadata?: Record<string, unknown>;
 }
+
+export type IPdfElementBase = IPdfPageElementBase;
 
 export interface IPdfTextElement extends IPdfPageElementBase {
   type: PdfElementType.TEXT;
@@ -220,6 +279,8 @@ export interface IPdfImageElement extends IPdfPageElementBase {
   src?: string;
   resourceId?: string;
   fit?: 'contain' | 'cover' | 'fill';
+  /** Non-destructive display area crop inset ratios (`0..0.9` from each edge) */
+  crop?: IPdfImageCrop;
   borderColor?: string;
   borderWidth?: number;
   borderRadius?: number;
@@ -427,6 +488,16 @@ export interface IPdfAnnotationElement extends IPdfPageElementBase {
   replies?: IPdfAnnotationReply[];
 }
 
+export interface IPdfSignatureElement extends IPdfPageElementBase {
+  type: PdfElementType.SIGNATURE;
+  label?: string;
+  signerName?: string;
+  signedAt?: string;
+  reason?: string;
+  signatureDataUri?: string;
+  style?: IPdfTextStyle;
+}
+
 export interface IPdfRedactionElement extends IPdfPageElementBase {
   type: PdfElementType.REDACTION;
   fillColor?: string;
@@ -450,6 +521,7 @@ export type IPdfPageElement =
   | IPdfCheckboxElement
   | IPdfRadioGroupElement
   | IPdfSelectElement
+  | IPdfSignatureElement
   | IPdfAnnotationElement
   | IPdfRedactionElement;
 
@@ -466,6 +538,9 @@ export interface IPdfNativeTextSpan {
   height: number;
   fontSize: number;
   suppressed?: boolean;
+  /** True when injected by OCR `searchable` mode so exporter emits invisible `3 Tr` searchable text */
+  ocrSearchable?: boolean;
+  confidence?: number;
 }
 
 export interface IPdfBookmarkItem {
@@ -487,6 +562,75 @@ export interface IPdfBatesConfig {
   startNumber?: number;
   digits?: number;
   position?: PdfBatesPosition;
+}
+
+export interface IPdfHeaderFooterConfig {
+  enabled?: boolean;
+  headerLeft?: string;
+  headerCenter?: string;
+  headerRight?: string;
+  footerLeft?: string;
+  footerCenter?: string;
+  footerRight?: string;
+  fontSize?: number;
+  color?: string;
+  marginPt?: number;
+  skipFirstPage?: boolean;
+}
+
+export interface IPdfWatermarkConfig {
+  enabled?: boolean;
+  text?: string;
+  fontSize?: number;
+  color?: string;
+  opacity?: number;
+  angle?: number;
+  tiled?: boolean;
+}
+
+export interface IPdfAttachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  dataBase64: string;
+  description?: string;
+}
+
+export interface IPdfSecurityPermissions {
+  openPasswordHash?: string;
+  ownerPasswordHash?: string;
+  allowPrint?: boolean;
+  allowCopy?: boolean;
+  allowModify?: boolean;
+  allowAnnotate?: boolean;
+}
+
+export interface IPdfSignerInfo {
+  signerName: string;
+  certificateSubject?: string;
+  certificateIssuer?: string;
+  certificateSerial?: string;
+  certificateFingerprintSha256?: string;
+  reason?: string;
+  location?: string;
+  contactInfo?: string;
+  signedAt?: string;
+}
+
+export interface IPdfSignatureEnvelope {
+  version: 1;
+  algorithm: 'SHA-256';
+  contentDigestHex: string;
+  envelopeDigestHex: string;
+  signerName: string;
+  certificateSubject: string;
+  certificateIssuer: string;
+  certificateSerial: string;
+  certificateFingerprintSha256: string;
+  reason?: string;
+  location?: string;
+  contactInfo?: string;
+  signedAt: string;
 }
 
 export interface IPdfDurableEditState {
@@ -520,6 +664,10 @@ export interface IPdfUnitMetadata {
   sampleData?: Record<string, unknown>;
   /** Semi-transparent diagonal anti-tamper watermark text stamped across exported pages */
   watermarkText?: string;
+  /** Structured watermark configuration */
+  watermarkConfig?: IPdfWatermarkConfig;
+  /** Structured page header & footer configuration */
+  headerFooterConfig?: IPdfHeaderFooterConfig;
   /** Strip imported base PDF background on export/print (needle-printer physical pre-printed form mode) */
   excludeBasePdfOnExport?: boolean;
   /** Starting page number offset for `{{page}} / {{totalPages}}` tokens */
@@ -530,13 +678,25 @@ export interface IPdfUnitMetadata {
   bookmarks?: IPdfBookmarkItem[];
   /** Automatic legal & archive Bates numbering configuration */
   batesConfig?: IPdfBatesConfig;
+  /** Embedded file attachments (`/EmbeddedFiles`) */
+  attachments?: IPdfAttachment[];
+  /** Document security & permission restrictions */
+  securityPermissions?: IPdfSecurityPermissions;
+  /** Digital signature SHA-256 envelope */
+  signatureEnvelope?: IPdfSignatureEnvelope;
+  /** Emit PDF/A-1b XMP Dublin Core metadata & `/OutputIntents` */
+  pdfACompliant?: boolean;
+  /** Emit PDF/UA `/MarkInfo << /Marked true >>` & `/StructTreeRoot` tagged accessibility tree */
+  accessibilityTagged?: boolean;
+  /** True after `sanitizePdfUnit` strips hidden metadata */
+  sanitized?: boolean;
   [key: string]: unknown;
 }
 
 export type IPdfDocumentMetadata = IPdfUnitMetadata;
 
 /**
- * Core Univer PDF Unit Snapshot Contract (`IPdfUnitData`).
+ * Core Univer PDF Unit Snapshot Contract (`IPdfUnitData` / `IPdfDocumentData`).
  * Decouples immutable `document` & `sourceDocumentRef` baseline from `editState` & `resourceBindings`.
  */
 export interface IPdfUnitData {
@@ -549,9 +709,23 @@ export interface IPdfUnitData {
   sourceDocumentRef?: IPdfSourceDocumentRef;
   document: IPdfDocument;
   editState: IPdfDurableEditState;
+  /** Optional named PDF Optional Content Group (`/OCProperties`) layers */
+  layers?: IPdfLayer[];
+  /** Optional embedded file attachments (`/Names /EmbeddedFiles`) */
+  attachments?: IPdfAttachment[];
+  /** Optional document security & permission restrictions */
+  securityPermissions?: IPdfSecurityPermissions;
+  /** Optional deterministic SHA-256 digital signature envelope */
+  signatureEnvelope?: IPdfSignatureEnvelope;
+  /** Emit PDF/A-1b XMP Dublin Core metadata & `/OutputIntents` */
+  pdfACompliant?: boolean;
+  /** Emit PDF/UA `/MarkInfo << /Marked true >>` & `/StructTreeRoot` tagged accessibility tree */
+  accessibilityTagged?: boolean;
   resourceBindings?: Record<string, IPdfResourceBinding>;
   metadata?: IPdfUnitMetadata;
 }
+
+export type IPdfDocumentData = IPdfUnitData;
 
 export interface IPdfVersionSnapshot {
   id: string;
