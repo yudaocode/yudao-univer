@@ -14,7 +14,7 @@ export type DocEmptyRowStrategy = 'keep-blank' | 'remove' | 'placeholder';
 
 /**
  * Structured Document Tag (SDT) control types aligned with `@univerjs/core` `ISdtCustomRange`
- * and `canvas-editor` structured form/contract/EMR control capabilities.
+ * and structured enterprise form, contract, and clinical EMR control capabilities.
  */
 export type DocSdtControlKind =
   | 'text'
@@ -26,8 +26,17 @@ export type DocSdtControlKind =
   | 'checkbox'
   | 'radio'
   | 'multiSelect'
+  | 'cascader'
   | 'number'
   | 'repeatingSection';
+
+export type DocSdtType = DocSdtControlKind;
+
+export interface IDocCascaderNode {
+  label: string;
+  value: string;
+  children?: IDocCascaderNode[];
+}
 
 export type DocSdtLockPolicy =
   | 'unlocked'
@@ -36,7 +45,7 @@ export type DocSdtLockPolicy =
   | 'sdtContentLocked';
 
 /**
- * Visual chrome rendering mode for SDT controls (`canvas-editor` & Chinese contract parity):
+ * Visual chrome rendering mode for SDT controls (Chinese contract & clinical form style):
  * - `'highlight'`: colored background box (default)
  * - `'underline'`: classic Chinese contract fill-in-the-blank bottom border `_______` without colored background box
  * - `'brackets'`: wraps display text with `prefix` / `postfix` (e.g. `【...】` or `{...}`) without background fill
@@ -56,7 +65,7 @@ export type DocSdtValidatorPreset =
   | 'regex';
 
 /**
- * Automatic risk/alert keyword highlighting rule (`canvas-editor` control highlight rule parity).
+ * Automatic risk/alert keyword highlighting rule.
  * Example: highlight red `#fee2e2` when a contract clause contains `"违约"` / `"无限连带"`, or EMR contains `"危急"` / `"阳性"`.
  */
 export interface IDocSdtHighlightRule {
@@ -72,6 +81,14 @@ export interface IDocSdtControlSpec {
   kind: DocSdtControlKind;
   alias: string;
   tag: string;
+  /** Shared semantic concept identifier for group-level cascade rules */
+  conceptId?: string;
+  /** Whether the control shell is allowed to be deleted (`false` blocks deletion unless forced) */
+  deletable?: boolean;
+  /** Multi-level hierarchical options tree when `kind === 'cascader'` */
+  cascaderOptions?: IDocCascaderNode[];
+  /** Path separator when `kind === 'cascader'` (default `' / '`) */
+  cascaderSeparator?: string;
   placeholder?: string;
   bindingPath?: string;
   required?: boolean;
@@ -89,7 +106,7 @@ export interface IDocSdtControlSpec {
   min?: number;
   /** Maximum value when `kind === 'number'` */
   max?: number;
-  /** Zone protection tag (`canvas-editor` Area parity) */
+  /** Zone protection tag */
   zoneLock?: 'editableZone' | 'lockedZone';
   /** Visual chrome rendering mode (`highlight | underline | brackets | clean`) */
   visualChrome?: DocSdtVisualChrome;
@@ -842,6 +859,235 @@ export interface IDocTemplateMetadata {
   citationSources?: IDocCitationSource[];
   /** Wave 2: Reusable building blocks library */
   buildingBlocks?: IDocBuildingBlockEntry[];
+  /** Batch 3: Named document sub-regions (`Area` / `Zone`) */
+  docAreas?: IDocAreaRegion[];
+  /** Batch 3: Document top corner badge on Page 1 */
+  mainBadge?: IDocCornerBadge | null;
+  /** Batch 3: Inline status pill label badges keyed by `id` */
+  labelBadges?: Record<string, IDocLabelBadge>;
+  /** Batch 3: Declarative cross-control & heading cascade rules */
+  cascadeRules?: IDocCascadeRule[];
+  /** Batch 3: Baseline control property snapshots for lossless cascade restoration */
+  cascadeBaselines?: Record<string, IDocControlCascadeBaseline>;
+  /** Batch 3: Baseline heading collapse states keyed by `headingTitle` */
+  cascadeHeadingBaselines?: Record<string, { collapsed: boolean }>;
+  /** Batch 3: Styled line-dash horizontal separators keyed by `id` */
+  styledSeparators?: Record<string, IDocStyledSeparatorEntry>;
+  /** Batch 3: Embedded iframe / video blocks keyed by `id` */
+  embedBlocks?: Record<string, IDocEmbedBlock>;
+  /** Batch 3: Static document macro variables (`{{MACRO_NAME}}` -> value) */
+  macros?: Record<string, string>;
+  /** Batch 3: Freehand graffiti vector annotation strokes */
+  graffitiStrokes?: IDocGraffitiStroke[];
+  /** Batch 3: Extended SDT control specs keyed by `id` for lossless `.docx` round-trip */
+  sdtExtendedSpecs?: Record<
+    string,
+    {
+      id: string;
+      tag: string;
+      kind: DocSdtControlKind;
+      conceptId?: string;
+      deletable?: boolean;
+      cascaderOptions?: IDocCascaderNode[];
+      cascaderSeparator?: string;
+      sdtValue?: string | boolean;
+    }
+  >;
+}
+
+// ============================================================================
+// v1.6.204 Batch 3 Sub-Regions, Badges, Cascade Engine & Particle Types
+// ============================================================================
+
+export type DocAreaMode = 'edit' | 'readonly' | 'form';
+
+export interface IDocCornerBadge {
+  text?: string;
+  imageDataUrl?: string;
+  leftPt?: number;
+  topPt?: number;
+  widthPt?: number;
+  heightPt?: number;
+  color?: string;
+  backgroundColor?: string;
+  borderColor?: string;
+  position?: 'top-right' | 'top-left';
+}
+
+export interface IDocAreaHiddenSlice extends IDocCollapsedHeadingSlice {
+  paragraphCount: number;
+  drawingEntries?: Record<string, unknown>;
+  beforeParagraphId?: string;
+  insertedTempAnchorParaId?: string;
+}
+
+export interface IDocAreaRegion {
+  id: string;
+  name: string;
+  mode: DocAreaMode;
+  backgroundColor?: string;
+  borderColor?: string;
+  placeholder?: string;
+  deletable?: boolean;
+  hide?: boolean;
+  startParagraphIndex: number;
+  endParagraphIndex: number;
+  startParagraphId?: string;
+  endParagraphId?: string;
+  startIndex?: number;
+  endIndex?: number;
+  badge?: IDocCornerBadge | null;
+  cachedHiddenSlice?: IDocAreaHiddenSlice;
+}
+
+export interface IDocInsertAreaSpec {
+  id?: string;
+  name: string;
+  text?: string;
+  mode?: DocAreaMode;
+  backgroundColor?: string;
+  borderColor?: string;
+  placeholder?: string;
+  deletable?: boolean;
+}
+
+export interface IDocAreaValueResult {
+  id: string;
+  name: string;
+  text: string;
+  paragraphs: string[];
+  sdtValues: Record<string, string | boolean>;
+}
+
+export type DocLabelBadgeTone = 'primary' | 'neutral' | 'success' | 'warning' | 'danger';
+
+export interface IDocLabelBadge {
+  id: string;
+  text: string;
+  tone: DocLabelBadgeTone;
+  color: string;
+  backgroundColor: string;
+  borderColor: string;
+  widthPt: number;
+  heightPt: number;
+}
+
+export interface IDocInsertLabelBadgeSpec {
+  id?: string;
+  text: string;
+  tone?: DocLabelBadgeTone;
+  color?: string;
+  backgroundColor?: string;
+}
+
+export interface IDocCascadeTargetEffects {
+  hide?: boolean;
+  required?: boolean;
+  disabled?: boolean;
+  deletable?: boolean;
+  setValue?: string | boolean;
+}
+
+export interface IDocCascadeTarget {
+  controlId?: string;
+  conceptId?: string;
+  headingTitle?: string;
+  effects: IDocCascadeTargetEffects;
+}
+
+export interface IDocCascadeRule {
+  id: string;
+  conditionExpr: string;
+  targets: IDocCascadeTarget[];
+}
+
+export interface IDocControlCascadeBaseline {
+  controlId: string;
+  conceptId?: string;
+  required: boolean;
+  lock: DocSdtLockPolicy;
+  deletable: boolean;
+  visible: boolean;
+  cachedSdtSpec?: IDocSdtControlSpec;
+  cachedSdtValue?: string | boolean;
+  anchorOffset?: number;
+  afterControlId?: string;
+}
+
+export interface IDocCascadeEvaluationResult {
+  snapshot: import('@univerjs/core').IDocumentData;
+  iterations: number;
+  hitMaxIterations: boolean;
+  appliedRuleIds: string[];
+  changed: boolean;
+}
+
+export type DocSeparatorDashStyle =
+  | 'single'
+  | 'double'
+  | 'dot'
+  | 'dashSmallGap'
+  | 'dashLargeGap'
+  | 'dashDot'
+  | 'dashDotDot'
+  | 'wavy';
+
+export interface IDocStyledSeparatorEntry {
+  id: string;
+  dashStyle: DocSeparatorDashStyle;
+  color: string;
+  strokeWidthPt: number;
+  spanWidthPt: number;
+  paragraphId?: string;
+}
+
+export type DocEmbedBlockKind = 'iframe' | 'video';
+
+export interface IDocEmbedBlock {
+  id: string;
+  kind: DocEmbedBlockKind;
+  url: string;
+  title: string;
+  widthPt: number;
+  heightPt: number;
+  posterDataUrl?: string;
+}
+
+export interface IDocInsertEmbedBlockSpec {
+  id?: string;
+  kind: DocEmbedBlockKind;
+  url: string;
+  title?: string;
+  widthPt?: number;
+  heightPt?: number;
+  posterDataUrl?: string;
+}
+
+export type DocMacroResolver =
+  | string
+  | number
+  | boolean
+  | ((ctx: { unitId?: string; snapshot: import('@univerjs/core').IDocumentData; now: Date }) => string | number | boolean);
+
+export interface IDocGraffitiPoint {
+  xPt: number;
+  yPt: number;
+}
+
+export interface IDocGraffitiStroke {
+  id: string;
+  pageIndex: number;
+  points: IDocGraffitiPoint[];
+  color: string;
+  widthPt: number;
+}
+
+export interface IDocAddGraffitiStrokeSpec {
+  id?: string;
+  pageIndex: number;
+  points: IDocGraffitiPoint[];
+  color?: string;
+  widthPt?: number;
 }
 
 export type IDocReportTemplateMetadata = IDocTemplateMetadata;
