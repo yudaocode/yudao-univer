@@ -36,6 +36,7 @@ const locale: IPdfsUILocale = {
       jsonExchange: 'JSON / pdfme',
       inspector: 'Inspector',
       previewPdf: 'Preview / Export PDF',
+      printPdf: 'Print PDF',
       toggleRuler: 'Ruler',
       toggleGrid: 'Grid',
       toggleMargins: 'Margins',

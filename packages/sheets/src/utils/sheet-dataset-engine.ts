@@ -5782,7 +5782,7 @@ export function compileWorksheetWithDataset(
 }
 
 /**
- * Multi-Column Newspaper/Catalog Split helper (FineReport 分栏报表 parity):
+ * Multi-Column Newspaper/Catalog Split helper:
  * Splits a tall narrow list (`headerRowCount` header rows + `N` detail rows) into `splitColumns`
  * side-by-side column groups wrapping every `rowsPerColumn` detail rows.
  */

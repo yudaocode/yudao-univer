@@ -2019,7 +2019,7 @@ export const SheetRichOverlayHost: React.FC = () => {
         />
       )}
 
-      {/* Real-time Print Page-Break Dashed Guide Line (FineReport print helper parity) */}
+      {/* Real-time Print Page-Break Dashed Guide Line */}
       {overlayState.showPageBreakLines &&
         overlayState.pageBreakX > 20 &&
         overlayState.pageBreakX < viewportBox.width && (
