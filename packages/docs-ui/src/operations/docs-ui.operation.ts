@@ -20,7 +20,7 @@ import {
   IDocSdtService,
   InsertDocSdtCommand,
   ReplaceDocUnitSnapshotCommand,
-} from '@yudao/univer-docs';
+} from '@yudaocode/univer-docs';
 import {
   type DocModalTabMode,
   IDocsUIFeatureService,

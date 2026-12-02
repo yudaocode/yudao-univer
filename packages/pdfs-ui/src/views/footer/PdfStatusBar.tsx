@@ -1,6 +1,6 @@
 import { ICommandService, IUniverInstanceService, LocaleService, UniverInstanceType } from '@univerjs/core';
 import { useDependency, useObservable } from '@univerjs/ui';
-import { IPdfSelectionService, type PdfUnitModel } from '@yudao/univer-pdfs';
+import { IPdfSelectionService, type PdfUnitModel } from '@yudaocode/univer-pdfs';
 import React, { useEffect, useState } from 'react';
 import { of } from 'rxjs';
 import { UiFormIcon, UiPenIcon } from '../../icons/pdf-icons';

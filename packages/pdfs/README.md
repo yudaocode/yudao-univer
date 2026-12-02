@@ -1,4 +1,4 @@
-# @yudao/univer-pdfs
+# @yudaocode/univer-pdfs
 
 为 [Univer 1.6.2](https://github.com/dream-num/univer) 开源生态从零构建的 `UNIVER_PDF` 单元内核、物理毫米套打、交互式 `AcroForm` 表单、声明式 JSX 排版与电子签批引擎（Apache-2.0）。
 
@@ -12,14 +12,14 @@
 ## 安装
 
 ```bash
-pnpm add @yudao/univer-pdfs @yudao/univer-pdfs-ui
+pnpm add @yudaocode/univer-pdfs @yudaocode/univer-pdfs-ui
 ```
 
 ## 子路径导出
 
-- `@yudao/univer-pdfs`：核心插件、单元模型、PDF 导出器、模板诊断器与转换工具
-- `@yudao/univer-pdfs/facade`：`FPdfDocument` / `FPdfPage` / `FPdfAnnotation` 等面向对象 Facade API 与事件总线
-- `@yudao/univer-pdfs/jsx` & `@yudao/univer-pdfs/jsx-runtime`：声明式 JSX 流式排版引擎
+- `@yudaocode/univer-pdfs`：核心插件、单元模型、PDF 导出器、模板诊断器与转换工具
+- `@yudaocode/univer-pdfs/facade`：`FPdfDocument` / `FPdfPage` / `FPdfAnnotation` 等面向对象 Facade API 与事件总线
+- `@yudaocode/univer-pdfs/jsx` & `@yudaocode/univer-pdfs/jsx-runtime`：声明式 JSX 流式排版引擎
 
 ## 文档与源码
 

@@ -6,7 +6,7 @@ import type {
   IWorksheetData,
   Nullable,
 } from '@univerjs/core';
-import { listDocSdtControls } from '@yudao/univer-docs';
+import { listDocSdtControls } from '@yudaocode/univer-docs';
 import type {
   IPdfAttachment,
   IPdfLayer,
@@ -14,8 +14,8 @@ import type {
   IPdfPage,
   IPdfPageElement,
   IPdfUnitData,
-} from '@yudao/univer-pdfs';
-import { cellCoordsToA1 } from '@yudao/univer-sheets';
+} from '@yudaocode/univer-pdfs';
+import { cellCoordsToA1 } from '@yudaocode/univer-sheets';
 import type { DesignerType } from './types';
 
 export type UnitDiffChangeType = 'added' | 'removed' | 'modified';

@@ -153,7 +153,7 @@ try {
     const packedPkg = JSON.parse(packedPkgRaw);
     for (const section of ['dependencies', 'peerDependencies']) {
       for (const [dep, range] of Object.entries(packedPkg[section] || {})) {
-        if (dep.startsWith('@yudao/univer-') && !range.includes(rootVersion)) {
+        if (dep.startsWith('@yudaocode/univer-') && !range.includes(rootVersion)) {
           errors.push(`${pkgJson.name}: ${section}[${dep}] = ${range} (expected ${rootVersion})`);
         }
       }

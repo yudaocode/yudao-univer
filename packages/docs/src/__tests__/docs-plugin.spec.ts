@@ -109,7 +109,7 @@ function makeTestZip(
   return out;
 }
 
-describe('@yudao/univer-docs SDT controls, table row loops, view mode, multi-instance & DOCX IO', () => {
+describe('@yudaocode/univer-docs SDT controls, table row loops, view mode, multi-instance & DOCX IO', () => {
   it('creates structured SDT controls, enforces validation/form extraction, supports undo/redo, and fills datasets', async () => {
     const univer = new Univer({ locale: LocaleType.ZH_CN });
     univer.registerPlugin(UniverRenderEnginePlugin);

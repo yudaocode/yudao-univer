@@ -4,7 +4,7 @@ import {
   PdfElementType,
   UNIVER_PDF_SCHEMA,
   UNIVER_PDF_SCHEMA_VERSION,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 
 export const PURE_DOCUMENT_PDF_UNIT: IPdfUnitData = {
   schema: UNIVER_PDF_SCHEMA,

@@ -8,7 +8,7 @@ import {
   ISidebarService,
   IUIPartsService,
 } from '@univerjs/ui';
-import { ISheetTemplateService } from '@yudao/univer-sheets';
+import { ISheetTemplateService } from '@yudaocode/univer-sheets';
 import { SHEET_EXT_ICON_MAP } from '../icons/sheet-icons';
 import {
   FillSheetSampleDatasetOperation,

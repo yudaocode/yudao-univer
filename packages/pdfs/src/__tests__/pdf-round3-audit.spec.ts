@@ -137,7 +137,7 @@ function decodePageContentStreams(doc: PDFDocument, pageIndex: number): string {
   return decodeOne(contents);
 }
 
-describe('@yudao/univer-pdfs Round 3 Deep Audit end-to-end verification suite', () => {
+describe('@yudaocode/univer-pdfs Round 3 Deep Audit end-to-end verification suite', () => {
   it('1. emits explicit /AP /N Form XObjects + CJK /DR + /DA without /NeedAppearances, rotates widgets, and round-trips AcroForm metadata losslessly', async () => {
     const snap = createDefaultPdfUnitData({ id: 'r3-acroform', name: 'AcroForm Round 3' });
     const pageId = snap.document.pageOrder[0];

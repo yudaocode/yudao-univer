@@ -8,7 +8,7 @@ import {
   PdfTableBorderStyle,
   PdfTableCellVerticalAlign,
   PdfTextAnchor,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 
 export interface IFEnumPdfsMixin {
   PdfElementType: typeof PdfElementType;

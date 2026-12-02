@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ICommandService, Injector, IUniverInstanceService, LocaleType, Univer, UniverInstanceType } from '@univerjs/core';
-import { IPdfSelectionService, PdfElementType, type PdfUnitModel, UniverPdfsPlugin } from '@yudao/univer-pdfs';
+import { IPdfSelectionService, PdfElementType, type PdfUnitModel, UniverPdfsPlugin } from '@yudaocode/univer-pdfs';
 import { describe, expect, it } from 'vitest';
 import {
   computePdfDocumentCacheKey,
@@ -17,7 +17,7 @@ import {
   TogglePdfCalibrationGridOperation,
 } from '../index';
 
-describe('@yudao/univer-pdfs-ui multi-instance isolation & bundle hygiene', () => {
+describe('@yudaocode/univer-pdfs-ui multi-instance isolation & bundle hygiene', () => {
   it('isolates modalTab$ and features$ across multiple DI instances', () => {
     const injectorA = new Injector([
       [IPdfsUIFeatureService, { useFactory: () => new PdfsUIFeatureService({ reportWidgets: true }) }],

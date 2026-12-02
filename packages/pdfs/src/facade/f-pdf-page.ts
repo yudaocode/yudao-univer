@@ -27,7 +27,7 @@ import {
   RemovePdfPageCommand,
   RotatePdfPageCommand,
   UpdatePdfPagePropsCommand,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import {
   encodeUint8ToBase64,
   FPdfAnnotation,

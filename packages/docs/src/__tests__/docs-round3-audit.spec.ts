@@ -76,7 +76,7 @@ function readZipTextEntries(zipBytes: Uint8Array): Map<string, string> {
   return out;
 }
 
-describe('@yudao/univer-docs Round 3 Deep Audit (All 11 Capabilities)', () => {
+describe('@yudaocode/univer-docs Round 3 Deep Audit (All 11 Capabilities)', () => {
   it('1) Hyperlinks full-lifecycle: Facade CRUD, .docx r:id/w:anchor round-trip, HTML XSS sanitization & Vector PDF /Subtype /Link /Annots', async () => {
     const { univer, univerAPI } = createRound3TestHost();
     const doc = univerAPI.createEnterpriseDoc(

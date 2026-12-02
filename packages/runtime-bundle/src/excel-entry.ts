@@ -102,14 +102,14 @@ import {
   type ISheetTemplateMetadata,
   type SheetIoTarget,
   UniverSheetsExtPlugin,
-} from '@yudao/univer-sheets';
-import '@yudao/univer-sheets/facade';
+} from '@yudaocode/univer-sheets';
+import '@yudaocode/univer-sheets/facade';
 import {
   UniverSheetsExtUIPlugin,
   UpdateSheetsUIFeaturesOperation,
-} from '@yudao/univer-sheets-ui';
-import YudaoSheetsUIEnUS from '@yudao/univer-sheets-ui/locale/en-US';
-import YudaoSheetsUIZhCN from '@yudao/univer-sheets-ui/locale/zh-CN';
+} from '@yudaocode/univer-sheets-ui';
+import YudaoSheetsUIEnUS from '@yudaocode/univer-sheets-ui/locale/en-US';
+import YudaoSheetsUIZhCN from '@yudaocode/univer-sheets-ui/locale/zh-CN';
 import {
   defaultTheme,
   greenTheme,

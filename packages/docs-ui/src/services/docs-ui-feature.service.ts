@@ -1,5 +1,5 @@
 import { createIdentifier, Disposable } from '@univerjs/core';
-import type { DocSdtKind } from '@yudao/univer-docs';
+import type { DocSdtKind } from '@yudaocode/univer-docs';
 import { BehaviorSubject, type Observable } from 'rxjs';
 
 export type DocModalTabMode = 'preview' | 'form' | 'json';

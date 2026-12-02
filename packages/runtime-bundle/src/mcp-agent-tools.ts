@@ -9,7 +9,7 @@ import {
   listDocTables,
   matchSdtHighlightRule,
   spliceDocumentBodySpan,
-} from '@yudao/univer-docs';
+} from '@yudaocode/univer-docs';
 import {
   createDefaultElement,
   extractPdfFormValues,
@@ -25,14 +25,14 @@ import {
   type PdfPageRotation,
   validatePdfFormFields,
   validatePdfTemplateVariables,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import {
   a1ToCellCoords,
   cellCoordsToA1,
   evaluateBasicSheetFormulas,
   evaluateSafeArithmetic,
   parseA1Range,
-} from '@yudao/univer-sheets';
+} from '@yudaocode/univer-sheets';
 import { createEmbedRegistry, type IEmbedRegistry } from './embed-manager';
 import {
   compareUnitSnapshots,
@@ -397,10 +397,10 @@ function applyPdfFormValuesToUnitInPlace(
 }
 
 export type UniverApiPackageName =
-  | '@yudao/univer-sheets'
-  | '@yudao/univer-docs'
-  | '@yudao/univer-pdfs'
-  | '@yudao/univer-runtime-bundle';
+  | '@yudaocode/univer-sheets'
+  | '@yudaocode/univer-docs'
+  | '@yudaocode/univer-pdfs'
+  | '@yudaocode/univer-runtime-bundle';
 
 export interface IUniverFacadeApiCatalogEntry {
   package: UniverApiPackageName;
@@ -412,9 +412,9 @@ export interface IUniverFacadeApiCatalogEntry {
 }
 
 export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEntry> = [
-  // @yudao/univer-sheets
+  // @yudaocode/univer-sheets
   {
-    package: '@yudao/univer-sheets',
+    package: '@yudaocode/univer-sheets',
     owner: 'FUniver',
     name: 'createEnterpriseWorkbook',
     signature:
@@ -424,7 +424,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['excel', 'workbook', 'create', 'template', 'dataset'],
   },
   {
-    package: '@yudao/univer-sheets',
+    package: '@yudaocode/univer-sheets',
     owner: 'FUniver',
     name: 'getActiveEnterpriseWorkbook',
     signature: 'getActiveEnterpriseWorkbook(): FEnterpriseWorkbook | null',
@@ -432,7 +432,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['excel', 'workbook', 'active', 'facade'],
   },
   {
-    package: '@yudao/univer-sheets',
+    package: '@yudaocode/univer-sheets',
     owner: 'FEnterpriseWorkbook',
     name: 'compileWithDataset',
     signature:
@@ -442,7 +442,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['excel', 'dataset', 'compile', 'expand', 'report', 'crosstab'],
   },
   {
-    package: '@yudao/univer-sheets',
+    package: '@yudaocode/univer-sheets',
     owner: 'FEnterpriseWorkbook',
     name: 'exportXlsx',
     signature:
@@ -452,7 +452,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['excel', 'xlsx', 'export', 'io'],
   },
   {
-    package: '@yudao/univer-sheets',
+    package: '@yudaocode/univer-sheets',
     owner: 'FEnterpriseWorkbook',
     name: 'exportPdf',
     signature:
@@ -462,7 +462,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['excel', 'pdf', 'print', 'export'],
   },
   {
-    package: '@yudao/univer-sheets',
+    package: '@yudaocode/univer-sheets',
     owner: 'Module',
     name: 'exportWorkbookToLegacyXlsBytes',
     signature: 'exportWorkbookToLegacyXlsBytes(workbookData: IWorkbookData): Uint8Array',
@@ -470,7 +470,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['excel', 'xls', 'biff8', 'legacy', 'export'],
   },
   {
-    package: '@yudao/univer-sheets',
+    package: '@yudaocode/univer-sheets',
     owner: 'Module',
     name: 'exportSheetToDocxBytes',
     signature: 'exportSheetToDocxBytes(workbookData: IWorkbookData, sheetId?: string): Uint8Array',
@@ -478,7 +478,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['excel', 'docx', 'word', 'export', 'table'],
   },
   {
-    package: '@yudao/univer-sheets',
+    package: '@yudaocode/univer-sheets',
     owner: 'FEnterpriseWorkbook',
     name: 'generatePivotTable',
     signature: 'generatePivotTable(config: ISheetPivotConfig, sourceSheetId?: string): string | null',
@@ -487,7 +487,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['excel', 'pivot', 'bi', 'analytics', 'chart'],
   },
   {
-    package: '@yudao/univer-sheets',
+    package: '@yudaocode/univer-sheets',
     owner: 'FEnterpriseWorkbook',
     name: 'goalSeek',
     signature: 'goalSeek(options: ISheetGoalSeekOptions): ISheetGoalSeekResult',
@@ -496,7 +496,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['excel', 'formula', 'goalseek', 'what-if', 'solver'],
   },
   {
-    package: '@yudao/univer-sheets',
+    package: '@yudaocode/univer-sheets',
     owner: 'FEnterpriseWorkbook',
     name: 'validateFillForm',
     signature: 'validateFillForm(sheetId?: string): ISheetFillValidationResult',
@@ -505,7 +505,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['excel', 'form', 'fill', 'validation', 'data-entry'],
   },
   {
-    package: '@yudao/univer-sheets',
+    package: '@yudaocode/univer-sheets',
     owner: 'FEnterpriseWorkbook',
     name: 'getFillChangeset',
     signature: 'getFillChangeset(sheetId?: string): ISheetFillChangeset',
@@ -513,9 +513,9 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
       'Computes inserted, updated, and deleted row records relative to the data-entry fill baseline.',
     tags: ['excel', 'form', 'fill', 'changeset', 'diff'],
   },
-  // @yudao/univer-docs
+  // @yudaocode/univer-docs
   {
-    package: '@yudao/univer-docs',
+    package: '@yudaocode/univer-docs',
     owner: 'FUniver',
     name: 'createEnterpriseDoc',
     signature:
@@ -525,7 +525,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['word', 'docs', 'create', 'sdt', 'emr', 'contract'],
   },
   {
-    package: '@yudao/univer-docs',
+    package: '@yudaocode/univer-docs',
     owner: 'FEnterpriseDoc',
     name: 'insertSdtControl',
     signature: 'insertSdtControl(spec: IDocInsertSdtSpec, insertIndex?: number): string | null',
@@ -534,7 +534,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['word', 'docs', 'sdt', 'control', 'form'],
   },
   {
-    package: '@yudao/univer-docs',
+    package: '@yudaocode/univer-docs',
     owner: 'FEnterpriseDoc',
     name: 'updateSdtValue',
     signature: 'updateSdtValue(controlIdOrTag: string, value: string | boolean): boolean',
@@ -543,7 +543,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['word', 'docs', 'sdt', 'value', 'form', 'cascade'],
   },
   {
-    package: '@yudao/univer-docs',
+    package: '@yudaocode/univer-docs',
     owner: 'FEnterpriseDoc',
     name: 'validateForm',
     signature: 'validateForm(): IDocFormValidationResult',
@@ -552,7 +552,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['word', 'docs', 'sdt', 'validation', 'risk'],
   },
   {
-    package: '@yudao/univer-docs',
+    package: '@yudaocode/univer-docs',
     owner: 'FEnterpriseDoc',
     name: 'fillDataset',
     signature: 'fillDataset(data: Record<string, unknown>): boolean',
@@ -561,7 +561,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['word', 'docs', 'dataset', 'template', 'mail-merge'],
   },
   {
-    package: '@yudao/univer-docs',
+    package: '@yudaocode/univer-docs',
     owner: 'FEnterpriseDoc',
     name: 'exportDocx',
     signature:
@@ -570,7 +570,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['word', 'docs', 'docx', 'export', 'io'],
   },
   {
-    package: '@yudao/univer-docs',
+    package: '@yudaocode/univer-docs',
     owner: 'FEnterpriseDoc',
     name: 'exportPdf',
     signature:
@@ -579,7 +579,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['word', 'docs', 'pdf', 'export', 'print'],
   },
   {
-    package: '@yudao/univer-docs',
+    package: '@yudaocode/univer-docs',
     owner: 'FEnterpriseDoc',
     name: 'setTrackChanges',
     signature: 'setTrackChanges(enabled: boolean, author?: string): boolean',
@@ -588,7 +588,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['word', 'docs', 'track-changes', 'revision', 'review'],
   },
   {
-    package: '@yudao/univer-docs',
+    package: '@yudaocode/univer-docs',
     owner: 'FEnterpriseDoc',
     name: 'runMailMergeBatch',
     signature:
@@ -596,9 +596,9 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     description: 'Generates batch merged documents across an array of recipient/business records.',
     tags: ['word', 'docs', 'mail-merge', 'batch', 'export'],
   },
-  // @yudao/univer-pdfs
+  // @yudaocode/univer-pdfs
   {
-    package: '@yudao/univer-pdfs',
+    package: '@yudaocode/univer-pdfs',
     owner: 'FUniver',
     name: 'createPdf',
     signature: 'createPdf(data?: Partial<IPdfUnitData>, options?: ICreateUnitOptions): FPdf',
@@ -607,7 +607,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['pdf', 'create', 'template', 'facade'],
   },
   {
-    package: '@yudao/univer-pdfs',
+    package: '@yudaocode/univer-pdfs',
     owner: 'FUniver',
     name: 'importAcroFormPdf',
     signature:
@@ -617,7 +617,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['pdf', 'acroform', 'import', 'form'],
   },
   {
-    package: '@yudao/univer-pdfs',
+    package: '@yudaocode/univer-pdfs',
     owner: 'FPdf',
     name: 'addElement',
     signature:
@@ -627,7 +627,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['pdf', 'element', 'barcode', 'qrcode', 'table', 'add'],
   },
   {
-    package: '@yudao/univer-pdfs',
+    package: '@yudaocode/univer-pdfs',
     owner: 'FPdf',
     name: 'exportPdf',
     signature:
@@ -637,7 +637,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['pdf', 'export', 'dataset', 'barcode', 'io'],
   },
   {
-    package: '@yudao/univer-pdfs',
+    package: '@yudaocode/univer-pdfs',
     owner: 'FPdf',
     name: 'exportInteractiveFormPdf',
     signature:
@@ -647,7 +647,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['pdf', 'acroform', 'form', 'export'],
   },
   {
-    package: '@yudao/univer-pdfs',
+    package: '@yudaocode/univer-pdfs',
     owner: 'FPdf',
     name: 'exportSignedPdf',
     signature:
@@ -657,7 +657,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['pdf', 'signature', 'audit', 'sha256', 'compliance'],
   },
   {
-    package: '@yudao/univer-pdfs',
+    package: '@yudaocode/univer-pdfs',
     owner: 'FPdf',
     name: 'loadBasePdfWithNativeText',
     signature: 'loadBasePdfWithNativeText(pdfBytes: Uint8Array | string): Promise<IPdfNativeTextSpan[]>',
@@ -666,7 +666,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['pdf', 'native-text', 'import', 'overlay'],
   },
   {
-    package: '@yudao/univer-pdfs',
+    package: '@yudaocode/univer-pdfs',
     owner: 'FPdf',
     name: 'replaceNativeText',
     signature:
@@ -676,7 +676,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['pdf', 'native-text', 'replace', 'edit'],
   },
   {
-    package: '@yudao/univer-pdfs',
+    package: '@yudaocode/univer-pdfs',
     owner: 'FPdf',
     name: 'rotatePage',
     signature: 'rotatePage(pageId: string, rotation: 0 | 90 | 180 | 270): boolean',
@@ -684,7 +684,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['pdf', 'page', 'rotate', 'manipulate'],
   },
   {
-    package: '@yudao/univer-pdfs',
+    package: '@yudaocode/univer-pdfs',
     owner: 'FPdf',
     name: 'reorderPages',
     signature: 'reorderPages(newPageOrder: string[]): boolean',
@@ -692,7 +692,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['pdf', 'page', 'reorder', 'manipulate'],
   },
   {
-    package: '@yudao/univer-pdfs',
+    package: '@yudaocode/univer-pdfs',
     owner: 'FPdf',
     name: 'setPageCropBox',
     signature: 'setPageCropBox(pageId: string, cropBox?: IPdfCropBox): boolean',
@@ -700,16 +700,16 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['pdf', 'page', 'crop', 'cropbox', 'manipulate'],
   },
   {
-    package: '@yudao/univer-pdfs',
+    package: '@yudaocode/univer-pdfs',
     owner: 'FPdf',
     name: 'fillFormValues',
     signature: 'fillFormValues(values: Record<string, unknown>): boolean',
     description: 'Populates interactive PDF form elements by fieldKey/formFieldName and recalculates formulas.',
     tags: ['pdf', 'form', 'fill', 'values'],
   },
-  // @yudao/univer-runtime-bundle
+  // @yudaocode/univer-runtime-bundle
   {
-    package: '@yudao/univer-runtime-bundle',
+    package: '@yudaocode/univer-runtime-bundle',
     owner: 'RuntimeBundle',
     name: 'mountDesigner',
     signature:
@@ -719,7 +719,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['runtime', 'mount', 'excel', 'word', 'pdf', 'vue'],
   },
   {
-    package: '@yudao/univer-runtime-bundle',
+    package: '@yudaocode/univer-runtime-bundle',
     owner: 'RuntimeBundle',
     name: 'createWorktreeManager',
     signature: 'createWorktreeManager(): IWorktreeManager',
@@ -728,7 +728,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['runtime', 'worktree', 'merge', 'branch', 'agent'],
   },
   {
-    package: '@yudao/univer-runtime-bundle',
+    package: '@yudaocode/univer-runtime-bundle',
     owner: 'RuntimeBundle',
     name: 'prepareUnitComparison',
     signature:
@@ -738,7 +738,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['runtime', 'compare', 'diff', 'pagination', 'history'],
   },
   {
-    package: '@yudao/univer-runtime-bundle',
+    package: '@yudaocode/univer-runtime-bundle',
     owner: 'RuntimeBundle',
     name: 'inspectUnitVisualHealth',
     signature:
@@ -748,7 +748,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['runtime', 'inspect', 'visual', 'health', 'validation'],
   },
   {
-    package: '@yudao/univer-runtime-bundle',
+    package: '@yudaocode/univer-runtime-bundle',
     owner: 'RuntimeBundle',
     name: 'createOfflineCollabClient',
     signature:
@@ -758,7 +758,7 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     tags: ['runtime', 'collab', 'offline', 'presence', 'idempotency'],
   },
   {
-    package: '@yudao/univer-runtime-bundle',
+    package: '@yudaocode/univer-runtime-bundle',
     owner: 'RuntimeBundle',
     name: 'createUnitRuntimePool',
     signature:
@@ -1128,7 +1128,7 @@ const MCP_TOOL_DEFINITIONS: IMcpToolDefinition[] = [
   {
     name: 'univer_find_api',
     description:
-      'Search the offline catalog of @yudao/univer-sheets, @yudao/univer-docs, @yudao/univer-pdfs, and @yudao/univer-runtime-bundle Facade & SDK APIs.',
+      'Search the offline catalog of @yudaocode/univer-sheets, @yudaocode/univer-docs, @yudaocode/univer-pdfs, and @yudaocode/univer-runtime-bundle Facade & SDK APIs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1136,10 +1136,10 @@ const MCP_TOOL_DEFINITIONS: IMcpToolDefinition[] = [
         package: {
           type: 'string',
           enum: [
-            '@yudao/univer-sheets',
-            '@yudao/univer-docs',
-            '@yudao/univer-pdfs',
-            '@yudao/univer-runtime-bundle',
+            '@yudaocode/univer-sheets',
+            '@yudaocode/univer-docs',
+            '@yudaocode/univer-pdfs',
+            '@yudaocode/univer-runtime-bundle',
           ],
         },
         limit: { type: 'number' },

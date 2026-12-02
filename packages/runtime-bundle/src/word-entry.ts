@@ -86,14 +86,14 @@ import {
   spliceDocumentBodySpan,
   UniverDocsExtPlugin,
   writeDocTemplateMetadataToSnapshot,
-} from '@yudao/univer-docs';
-import '@yudao/univer-docs/facade';
+} from '@yudaocode/univer-docs';
+import '@yudaocode/univer-docs/facade';
 import {
   UniverDocsExtUIPlugin,
   UpdateDocsUIFeaturesOperation,
-} from '@yudao/univer-docs-ui';
-import YudaoDocsExtEnUS from '@yudao/univer-docs-ui/locale/en-US';
-import YudaoDocsExtZhCN from '@yudao/univer-docs-ui/locale/zh-CN';
+} from '@yudaocode/univer-docs-ui';
+import YudaoDocsExtEnUS from '@yudaocode/univer-docs-ui/locale/en-US';
+import YudaoDocsExtZhCN from '@yudaocode/univer-docs-ui/locale/zh-CN';
 import { BehaviorSubject, Subject } from 'rxjs';
 import {
   defaultTheme,

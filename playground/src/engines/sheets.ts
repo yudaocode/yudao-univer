@@ -59,15 +59,15 @@ import ThreadCommentUIZhCN from '@univerjs/thread-comment-ui/locale/zh-CN';
 import { UniverUIPlugin } from '@univerjs/ui';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import { UniverWatermarkPlugin } from '@univerjs/watermark';
-import { type ISheetIoAdapter, UniverSheetsExtPlugin } from '@yudao/univer-sheets';
+import { type ISheetIoAdapter, UniverSheetsExtPlugin } from '@yudaocode/univer-sheets';
 import {
   type IUniverSheetsUIFeatures,
   UniverSheetsExtUIPlugin,
   UpdateSheetsUIFeaturesOperation,
-} from '@yudao/univer-sheets-ui';
-import YudaoSheetsUIZhCN from '@yudao/univer-sheets-ui/locale/zh-CN';
+} from '@yudaocode/univer-sheets-ui';
+import YudaoSheetsUIZhCN from '@yudaocode/univer-sheets-ui/locale/zh-CN';
 
-import '@yudao/univer-sheets/facade';
+import '@yudaocode/univer-sheets/facade';
 
 import '@univerjs/design/lib/index.css';
 import '@univerjs/ui/lib/index.css';
@@ -88,7 +88,7 @@ import '@univerjs/find-replace/lib/index.css';
 import '@univerjs/sheets-table-ui/lib/index.css';
 import '@univerjs/thread-comment-ui/lib/index.css';
 import '@univerjs/sheets-thread-comment-ui/lib/index.css';
-import '@yudao/univer-sheets-ui/lib/index.css';
+import '@yudaocode/univer-sheets-ui/lib/index.css';
 
 import {
   PURE_WORKBOOK_UNIT,

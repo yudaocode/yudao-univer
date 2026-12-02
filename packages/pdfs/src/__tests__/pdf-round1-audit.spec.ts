@@ -176,7 +176,7 @@ function decodePageContentStreamText(doc: PDFDocument, pageIdx = 0): string {
   return parts.join('\n');
 }
 
-describe('@yudao/univer-pdfs Round 1 Deep Audit comprehensive verification suite', () => {
+describe('@yudaocode/univer-pdfs Round 1 Deep Audit comprehensive verification suite', () => {
   it('1. hardens __updateUnitProps & UpdatePdfUnitPropsCommand undo/redo, completes BehaviorSubjects on dispose, prevents cache-key collisions, and strictly validates PDF imports', async () => {
     const model = new PdfUnitModel(createDefaultPdfUnitData({ id: 'u-guard', name: 'Initial Name' }));
     expect(model.__updateUnitProps(undefined as any)).toBe(false);

@@ -11,20 +11,20 @@ import {
 } from '@univerjs/core';
 import { FindReplaceService, IFindReplaceService, UniverFindReplacePlugin } from '@univerjs/find-replace';
 import { UniverUIPlugin } from '@univerjs/ui';
-import { buildStructuredDocData } from '@yudao/univer-docs';
+import { buildStructuredDocData } from '@yudaocode/univer-docs';
 import {
   createDefaultElement,
   createDefaultPdfUnitData,
   PdfElementType,
   type IPdfUnitData,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import {
   IPdfsUIFeatureService,
   PdfsUIFeatureService,
   SetPdfInteractionModeOperation,
   UniverPdfsUIPlugin,
   UpdatePdfUIFeaturesOperation,
-} from '@yudao/univer-pdfs-ui';
+} from '@yudaocode/univer-pdfs-ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   compareUnitSnapshots,
@@ -941,14 +941,14 @@ describe('Runtime Bundle Round 1 Deep Audit Capabilities & Bugfixes', () => {
       // 5. univer_find_api offline Facade & SDK catalog search
       const pivotApis = agent.callTool('univer_find_api', {
         query: 'pivot table',
-        package: '@yudao/univer-sheets',
+        package: '@yudaocode/univer-sheets',
       });
       expect(pivotApis.isError).toBe(false);
       expect((pivotApis.structuredResult as any).apis[0].name).toBe('generatePivotTable');
 
       const acroApis = searchUniverApiCatalog({
         query: 'acroform',
-        package: '@yudao/univer-pdfs',
+        package: '@yudaocode/univer-pdfs',
       });
       expect(acroApis.length).toBeGreaterThanOrEqual(2);
       expect(acroApis.map((a) => a.name)).toContain('exportInteractiveFormPdf');

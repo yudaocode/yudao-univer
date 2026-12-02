@@ -96,7 +96,7 @@ export interface IDocSaveContext {
 }
 
 /**
- * Pluggable Import / Export / Save IO adapter for `@yudao/univer-docs`.
+ * Pluggable Import / Export / Save IO adapter for `@yudaocode/univer-docs`.
  * Built-in pure frontend engine supports `.docx` (with `<w:sdt>` Structured Document Tags),
  * `.html`, and `.json` out of the box; host apps can override any hook to delegate to backend APIs.
  */

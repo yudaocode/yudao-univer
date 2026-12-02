@@ -17,7 +17,7 @@ import {
   DuplicateSelectedPdfElementsCommand,
   IPdfSelectionService,
   PdfElementType,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import { combineLatest, map } from 'rxjs';
 import {
   AdjustPdfZoomOperation,

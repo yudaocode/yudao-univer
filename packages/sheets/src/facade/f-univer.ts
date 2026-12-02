@@ -24,7 +24,7 @@ import {
   type ISheetTemplateMetadata,
   ISheetTemplateService,
   type IXmlReportImportResult,
-} from '@yudao/univer-sheets';
+} from '@yudaocode/univer-sheets';
 import { FEnterpriseWorkbook } from './f-sheet-ext';
 
 export interface IFUniverSheetsExtMixin {

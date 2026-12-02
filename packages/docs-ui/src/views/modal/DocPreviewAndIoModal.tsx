@@ -17,7 +17,7 @@ import {
   renderSignatureStrokesToSvgDataUri,
   ReplaceDocUnitSnapshotCommand,
   validateDocForm,
-} from '@yudao/univer-docs';
+} from '@yudaocode/univer-docs';
 import React, { useEffect, useRef, useState } from 'react';
 import { IDocsUIFeatureService } from '../../services/docs-ui-feature.service';
 

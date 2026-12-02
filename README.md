@@ -26,14 +26,14 @@
 
 为此，`yudao-univer` 站在 Univer 开源微内核肩膀上，严格遵循 `@univerjs/design` 原生极简视觉规范，采用 **100% Clean-Room 独立研发（Apache-2.0 开源协议，纯宽松协议依赖、零 GPL 传染依赖）**，补齐开源生态拼图并贯通三大核心办公引擎：
 
-1. **① Excel 的深度优化（`@yudao/univer-sheets` · 标准 `.xlsx / .xls / .docx / .pdf`）**：补齐开源版满血 `.xlsx / .xls / .csv / .pdf` 与工作表转 `.docx` 读写、4 种缩放打印模式、折线/柱形/盈亏迷你图、**45 类全量矢量图表与独立图表工作表**、11 种聚合数据透视表（含计算字段与下钻）与透视图、浮动切片器与日期时间线、`1..8` 级行列分级大纲、公式审计/引用追踪/单变量目标求解、条件格式优先级 `Stop-If-True` 与独立协作筛选视图、工作簿结构锁；同时深度融合中国式复杂报表（左/上父格多级嵌套、自定义分桶重分组、分版并排子表、主子嵌套与平铺循环块、交互式顶部查询筛选栏、`=CNMONEY / =SEQ / =CASE / =DBSUM / =MOM / =YOY / =RATIO / =RANK / =PAGESUM / =PAGENUM / =JSON / =CHN` 全量报表与物理页级统计函数、动态条件新值映射与条件分页、20 类填报控件与唯一性校验）。
-2. **② PDF 的从零新增（`@yudao/univer-pdfs` · 标准 `.pdf`）**：为 Univer 开源生态新增完整的 `UNIVER_PDF` 单元引擎，支持导入 PDF 原生文字层提取与原位编辑替换、五类审阅批注线程、双版本差异比对、`REDACTION` 永久涂黑与元数据脱敏、页面旋转裁切合并拆分、`/OCProperties` 可选内容图层、多级书签 `/Outlines` 与 Bates 编号、已有 `AcroForm` 逆向解析与 `XFDF/FDF` 表单读写、结构化转 Word/Excel 与双模 OCR 注入、PDF/A-1b 归档与 PDF/UA 无障碍合规；全面融合 **[pdfme](https://github.com/pdfme/pdfme)** 物理毫米（`mm`）套打与模板双向互转（含圈选椭圆标记 `circleMark`、安全多变量替换、动态增高自动跨页、格式化日期时间、JPEG EXIF 方向自动校正、**13 类一维/二维工业条码含 `NW7 / JapanPost / GS1-DataMatrix` 等比居中**、免字体包中文高清渲染与纯 TS TTF 子集化、本页小计与尾页总计、电子红章与 SHA-256 验签）。
-3. **③ Word 的结构化优化（`@yudao/univer-docs` · 标准 `.docx / .doc / .rtf / .odt` 引擎）**：*(注：包名沿用上游 `@univerjs/docs` 命名体系，实质为完整的 **A4 分页 Word 文档与 `.docx` 引擎**)* 补齐开源版多部件 `.docx` 及旧版 `.doc / RTF / ODT` 双向读写、通用 LaTeX 数学公式引擎、内嵌矢量图表与几何形状、五类结构化图示、段落边框底纹与不等宽比例分栏组、防孤行分页、Word 动态域与题注交叉引用、构建块复用库与多记录邮件合并；深度融合 **[@hufe921/canvas-editor](https://github.com/Hufe921/canvas-editor)** 结构化合同与电子病历体验，底层落地于 **ECMA-376 OOXML `<w:sdt>`**（支持多级级联选择 `cascader`、声明式跨控件/概念组 `Cascade` 级联规则引擎、命名局部子区域 `Area` 读写权限隔离、文档角标签章与行内徽章、8 类线型分隔线、宏变量替换、自由批注笔迹、专科医学公式、修订留痕与切片跨页骑缝章）。
+1. **① Excel 的深度优化（`@yudaocode/univer-sheets` · 标准 `.xlsx / .xls / .docx / .pdf`）**：补齐开源版满血 `.xlsx / .xls / .csv / .pdf` 与工作表转 `.docx` 读写、4 种缩放打印模式、折线/柱形/盈亏迷你图、**45 类全量矢量图表与独立图表工作表**、11 种聚合数据透视表（含计算字段与下钻）与透视图、浮动切片器与日期时间线、`1..8` 级行列分级大纲、公式审计/引用追踪/单变量目标求解、条件格式优先级 `Stop-If-True` 与独立协作筛选视图、工作簿结构锁；同时深度融合中国式复杂报表（左/上父格多级嵌套、自定义分桶重分组、分版并排子表、主子嵌套与平铺循环块、交互式顶部查询筛选栏、`=CNMONEY / =SEQ / =CASE / =DBSUM / =MOM / =YOY / =RATIO / =RANK / =PAGESUM / =PAGENUM / =JSON / =CHN` 全量报表与物理页级统计函数、动态条件新值映射与条件分页、20 类填报控件与唯一性校验）。
+2. **② PDF 的从零新增（`@yudaocode/univer-pdfs` · 标准 `.pdf`）**：为 Univer 开源生态新增完整的 `UNIVER_PDF` 单元引擎，支持导入 PDF 原生文字层提取与原位编辑替换、五类审阅批注线程、双版本差异比对、`REDACTION` 永久涂黑与元数据脱敏、页面旋转裁切合并拆分、`/OCProperties` 可选内容图层、多级书签 `/Outlines` 与 Bates 编号、已有 `AcroForm` 逆向解析与 `XFDF/FDF` 表单读写、结构化转 Word/Excel 与双模 OCR 注入、PDF/A-1b 归档与 PDF/UA 无障碍合规；全面融合 **[pdfme](https://github.com/pdfme/pdfme)** 物理毫米（`mm`）套打与模板双向互转（含圈选椭圆标记 `circleMark`、安全多变量替换、动态增高自动跨页、格式化日期时间、JPEG EXIF 方向自动校正、**13 类一维/二维工业条码含 `NW7 / JapanPost / GS1-DataMatrix` 等比居中**、免字体包中文高清渲染与纯 TS TTF 子集化、本页小计与尾页总计、电子红章与 SHA-256 验签）。
+3. **③ Word 的结构化优化（`@yudaocode/univer-docs` · 标准 `.docx / .doc / .rtf / .odt` 引擎）**：*(注：包名沿用上游 `@univerjs/docs` 命名体系，实质为完整的 **A4 分页 Word 文档与 `.docx` 引擎**)* 补齐开源版多部件 `.docx` 及旧版 `.doc / RTF / ODT` 双向读写、通用 LaTeX 数学公式引擎、内嵌矢量图表与几何形状、五类结构化图示、段落边框底纹与不等宽比例分栏组、防孤行分页、Word 动态域与题注交叉引用、构建块复用库与多记录邮件合并；深度融合 **[@hufe921/canvas-editor](https://github.com/Hufe921/canvas-editor)** 结构化合同与电子病历体验，底层落地于 **ECMA-376 OOXML `<w:sdt>`**（支持多级级联选择 `cascader`、声明式跨控件/概念组 `Cascade` 级联规则引擎、命名局部子区域 `Area` 读写权限隔离、文档角标签章与行内徽章、8 类线型分隔线、宏变量替换、自由批注笔迹、专科医学公式、修订留痕与切片跨页骑缝章）。
 
 ### 四大核心工程设计
 - **双模按需开关（`features`）**：默认关闭增强开关时即 **100% 纯净通用 Office 编辑器**；按需开启 `features` 即刻切换为 **企业级报表 / 合同 / 套打设计器工作台**。
 - **前后端双通道按次可选导入导出（`target: 'browser' | 'server'`）**：每次导入导出均支持按操作自由选择 **浏览器纯前端处理**（内置零依赖纯 TS `.xlsx / .docx / .pdf` 编解码器，离线可用）或 **服务端处理**（无缝委托后端 Spring Boot Apache POI / FastExcel / PDFBox），内置**导出前快照体积与保真预检、导入降级提示清单及 `*IoTargetError` 零静默降级保护**。
-- **首屏零负担动态按需分包（`@yudao/univer-runtime-bundle`）**：提供直观统一的 `mountDesigner({ type: 'excel' | 'word' | 'pdf' })` 入口与无框架 `Vue 3 / Vben 5` 桥接控制器，按路由动态加载对应引擎分片。
+- **首屏零负担动态按需分包（`@yudaocode/univer-runtime-bundle`）**：提供直观统一的 `mountDesigner({ type: 'excel' | 'word' | 'pdf' })` 入口与无框架 `Vue 3 / Vben 5` 桥接控制器，按路由动态加载对应引擎分片。
 - **单元测试 + Playwright 真实浏览器 E2E 双重保障**：内置全量 Vitest 单测与 5 大套件真实 Chrome E2E 回归测试（`pnpm test:e2e`），持续守护迭代稳定性。
 
 ---
@@ -44,18 +44,18 @@
 
 | 对应办公文档形态 | 核心内核包 (Model / Engine / IO SPI) | 可开关工作台 UI 包 (Ribbon / Sidebar / Canvas) | 统一挂载 `type` | 开源增强项 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Excel 电子表格与复杂报表 (`.xlsx / .xls / .xml`)** | `@yudao/univer-sheets` | `@yudao/univer-sheets-ui` | `'excel'` | **75 项** |
-| **PDF 票据套打、编辑器、JSX 布局与合规签批 (`.pdf`)** | `@yudao/univer-pdfs` | `@yudao/univer-pdfs-ui` | `'pdf'` | **60 项** |
-| **Word 分页合同、病历、Markdown 与红头公文 (`.docx / .md`)** | `@yudao/univer-docs` | `@yudao/univer-docs-ui` | `'word'` | **67 项** |
-| **跨单元协同、动态分包与多端宿主桥接包** | `@yudao/univer-runtime-bundle` | 输出 `excel / word / pdf` 独立块 + Worktree/分页对比/权限/FEmbed/MCP/协同状态机 | `mountDesigner` | **首屏零负担 + 13 大跨端引擎** |
+| **Excel 电子表格与复杂报表 (`.xlsx / .xls / .xml`)** | `@yudaocode/univer-sheets` | `@yudaocode/univer-sheets-ui` | `'excel'` | **75 项** |
+| **PDF 票据套打、编辑器、JSX 布局与合规签批 (`.pdf`)** | `@yudaocode/univer-pdfs` | `@yudaocode/univer-pdfs-ui` | `'pdf'` | **60 项** |
+| **Word 分页合同、病历、Markdown 与红头公文 (`.docx / .md`)** | `@yudaocode/univer-docs` | `@yudaocode/univer-docs-ui` | `'word'` | **67 项** |
+| **跨单元协同、动态分包与多端宿主桥接包** | `@yudaocode/univer-runtime-bundle` | 输出 `excel / word / pdf` 独立块 + Worktree/分页对比/权限/FEmbed/MCP/协同状态机 | `mountDesigner` | **首屏零负担 + 13 大跨端引擎** |
 
 ---
 
-## ① Excel 的深度优化（`@yudao/univer-sheets`）
+## ① Excel 的深度优化（`@yudaocode/univer-sheets`）
 
 ### 1.1 能力补齐与横向对比（对比 `@univerjs/sheets` 基础底座 / 帆软 FineReport / UReport2）
 
-| 能力维度 | `@univerjs/sheets` 通用开源底座 | 帆软 FineReport / UReport2 等报表方案 | `@yudao/univer-sheets` (`1.6.204`) |
+| 能力维度 | `@univerjs/sheets` 通用开源底座 | 帆软 FineReport / UReport2 等报表方案 | `@yudaocode/univer-sheets` (`1.6.204`) |
 | :--- | :--- | :--- | :--- |
 | **现代电子表格基础体验** | ✔ 提供公式、验证、条件格式、筛选、超级表等独立包 | ⚠ 偏传统报表设计，现代协同交互较重 | ✔ **一站式预装配官方插件 + 条件格式优先级 `Stop-If-True` + 独立协作筛选视图 + 按色排序 + `1..8` 级行列大纲 + 区域去重分列** |
 | **`.xlsx / .xls / .docx / .pdf / .json` 读写** | ➖ 开源底座未内置文件编解码 | ⚠ 强依赖后端导出，前端无法离线独立运行 | ✔ **按次可选 `browser`（纯 TS 满血 `.xlsx`、旧版 `.xls` 双向读写、工作表转 `.docx`、直出矢量 `.pdf` 与迁移包）或 `server`** |
@@ -67,7 +67,7 @@
 
 ### 1.2 实机超清运行截图（2880×1800 Retina 采样，点击图片可查看原图）
 
-**增强全开态：`@yudao/univer-sheets` 中国式复杂报表与填报工作台**（左侧双语法数据集树 + 画布斜线表头 / 分组合并 / 钻取角标 / 迷你图 / 二维码 / 联动图表 + 右侧纯净无 Emoji 属性检查器）
+**增强全开态：`@yudaocode/univer-sheets` 中国式复杂报表与填报工作台**（左侧双语法数据集树 + 画布斜线表头 / 分组合并 / 钻取角标 / 迷你图 / 二维码 / 联动图表 + 右侧纯净无 Emoji 属性检查器）
 
 ![yudao-univer Sheets 中国式复杂报表全开态](./assets/screenshots/08-sheets-enhanced.png)
 
@@ -90,11 +90,11 @@
 
 ---
 
-## ② PDF 的从零新增（`@yudao/univer-pdfs`）
+## ② PDF 的从零新增（`@yudaocode/univer-pdfs`）
 
 ### 2.1 能力补齐与横向对比（对比 Univer 开源底座 / `pdfme`）
 
-| 能力维度 | Univer 官方开源底座 | `pdfme` (`@pdfme/ui` / `@pdfme/schemas`, MIT) | `@yudao/univer-pdfs` (`1.6.204`) |
+| 能力维度 | Univer 官方开源底座 | `pdfme` (`@pdfme/ui` / `@pdfme/schemas`, MIT) | `@yudaocode/univer-pdfs` (`1.6.204`) |
 | :--- | :--- | :--- | :--- |
 | **微内核统一性与原生文字编辑** | ➖ 开源仓暂未包含 PDF 模块 | ⚠ 仅叠加图层，无法编辑底图既有文字与页面 | ✔ **原生构建 `UNIVER_PDF` + 底图原生文字层提取与原位替换 + 页面旋转裁切合并拆分 + `/OCProperties` 图层 + 多级书签与 Bates 编号** |
 | **物理毫米标尺、硬件偏移补偿与剥离底图** | ➖ 无 | ⚠ 支持 `mm` 与底图，缺硬件进纸补偿与剥离底图 | ✔ **`0.01mm/pt` 标尺、`240×140mm` 三联单预设、导出自动剥离底图、针式硬件 `X/Y (mm)` 偏移补偿与 `1mm/10mm` 校准测试尺 PDF** |
@@ -105,7 +105,7 @@
 
 ### 2.2 实机超清运行截图（2880×1800 Retina 采样，点击图片可查看原图）
 
-**自研全开态：`@yudao/univer-pdfs` 物理毫米套打、交互表单与电子签批工作台**（左侧视口联动缩略图与数据集拖拽树 + 顶部 `0~210mm` 标尺 + 动态跨页表 / 工业条码 / 电子红章 / 手写签批 + 右侧单色线性 SVG 图标检查器）
+**自研全开态：`@yudaocode/univer-pdfs` 物理毫米套打、交互表单与电子签批工作台**（左侧视口联动缩略图与数据集拖拽树 + 顶部 `0~210mm` 标尺 + 动态跨页表 / 工业条码 / 电子红章 / 手写签批 + 右侧单色线性 SVG 图标检查器）
 
 ![yudao-univer PDFs 毫米套打全开态](./assets/screenshots/02-pdfs-enhanced.png)
 
@@ -128,13 +128,13 @@
 
 ---
 
-## ③ Word 的结构化优化（`@yudao/univer-docs` · 标准 `.docx` 引擎）
+## ③ Word 的结构化优化（`@yudaocode/univer-docs` · 标准 `.docx` 引擎）
 
-> **关于命名说明**：上游 Univer 将电子表格命名为 `sheets`、将分页文字处理文档命名为 `docs`（`@univerjs/docs`）。为保持插件生态命名一致，本包命名为 `@yudao/univer-docs`，其本质即是 **完整的 Microsoft Word 分页文档（`.docx`）结构化合同、电子病历与红头公文引擎**；在 `@yudao/univer-runtime-bundle` 统一挂载入口中直接使用更直观的 `type: 'word'`。
+> **关于命名说明**：上游 Univer 将电子表格命名为 `sheets`、将分页文字处理文档命名为 `docs`（`@univerjs/docs`）。为保持插件生态命名一致，本包命名为 `@yudaocode/univer-docs`，其本质即是 **完整的 Microsoft Word 分页文档（`.docx`）结构化合同、电子病历与红头公文引擎**；在 `@yudaocode/univer-runtime-bundle` 统一挂载入口中直接使用更直观的 `type: 'word'`。
 
 ### 3.1 能力补齐与横向对比（对比 `@univerjs/docs` 基础底座 / `canvas-editor`）
 
-| 能力维度 | `@univerjs/docs` 通用开源底座 | `@hufe921/canvas-editor` (MIT) | `@yudao/univer-docs` (`1.6.204`) |
+| 能力维度 | `@univerjs/docs` 通用开源底座 | `@hufe921/canvas-editor` (MIT) | `@yudaocode/univer-docs` (`1.6.204`) |
 | :--- | :--- | :--- | :--- |
 | **`.docx` 与旧版 `.doc / RTF / ODT` 双向读写** | ➖ 开源底座未内置文档编解码 | ⚠ 采用私有 JSON 契约，三方转换易丢控件锁 | ✔ **按次可选 `browser`（纯 TS 多部件 `.docx` 及旧版 `.doc / RTF / ODT` 双向无损读写，完整保留 `<w:sdt>`/区域/徽章/公式）或 `server`** |
 | **全量 `<w:sdt>` 控件、多级级联与 LaTeX 公式** | ➖ 底层预留 `SDT` 接口，未暴露业务 UI | ✔ 核心强项（控件、级联与医疗病历公式） | ✔ **17 类结构化控件（含多级级联 `cascader`、图片 `picture`、组合锁区 `group`、重复节 `repeatingSection`）+ 通用 LaTeX 数学公式 + 牙位/月经史专科公式 + 内嵌图表图示** |
@@ -145,7 +145,7 @@
 
 ### 3.2 实机超清运行截图（2880×1800 Retina 采样，点击图片可查看原图）
 
-**自研全开态：`@yudao/univer-docs` 原生 Word `<w:sdt>` 结构化合同与电子病历工作台**（左侧控件插入器、专科公式工具、控件导航树与字数完成度统计 + 画布彩色语义控件与日历/下拉浮层 + 右侧 4 级锁定、分角色权限与修订留痕审阅面板）
+**自研全开态：`@yudaocode/univer-docs` 原生 Word `<w:sdt>` 结构化合同与电子病历工作台**（左侧控件插入器、专科公式工具、控件导航树与字数完成度统计 + 画布彩色语义控件与日历/下拉浮层 + 右侧 4 级锁定、分角色权限与修订留痕审阅面板）
 
 ![yudao-univer Docs 结构化合同全开态](./assets/screenshots/05-docs-enhanced.png)
 
@@ -189,12 +189,12 @@ pnpm test
 pnpm test:e2e
 ```
 
-### 2. 通过 `@yudao/univer-runtime-bundle` 统一挂载三端（Vue 3 / React / Vben 5 通用）
+### 2. 通过 `@yudaocode/univer-runtime-bundle` 统一挂载三端（Vue 3 / React / Vben 5 通用）
 
 无论是 Element Plus、Ant Design Vue、Naive UI 还是 TDesign 宿主，均只需 ~25 行代码按需动态加载指定引擎，首屏零包体积负担：
 
 ```ts
-import { mountDesigner } from '@yudao/univer-runtime-bundle';
+import { mountDesigner } from '@yudaocode/univer-runtime-bundle';
 
 const handle = await mountDesigner(containerEl, {
   type: 'word',                  // 'excel' | 'word' | 'pdf' 直观统一的三端类型
@@ -216,9 +216,9 @@ const pdfBytes  = await handle.exportFile({ format: 'pdf',  target: 'browser' })
 
 ### 3. 按子包独立引入（精细化定制场景）
 
-- **Excel 报表套件**：`@yudao/univer-sheets` + `@yudao/univer-sheets-ui`（含 `@yudao/univer-sheets/facade`）
-- **PDF 套打签批套件**：`@yudao/univer-pdfs` + `@yudao/univer-pdfs-ui`（含 `@yudao/univer-pdfs/facade`）
-- **Word 合同公文套件**：`@yudao/univer-docs` + `@yudao/univer-docs-ui`（含 `@yudao/univer-docs/facade`）
+- **Excel 报表套件**：`@yudaocode/univer-sheets` + `@yudaocode/univer-sheets-ui`（含 `@yudaocode/univer-sheets/facade`）
+- **PDF 套打签批套件**：`@yudaocode/univer-pdfs` + `@yudaocode/univer-pdfs-ui`（含 `@yudaocode/univer-pdfs/facade`）
+- **Word 合同公文套件**：`@yudaocode/univer-docs` + `@yudaocode/univer-docs-ui`（含 `@yudaocode/univer-docs/facade`）
 
 ---
 

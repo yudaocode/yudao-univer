@@ -9,7 +9,7 @@ import {
 } from '@univerjs/core';
 import { UniverSheetsPlugin } from '@univerjs/sheets';
 import { UniverSheetsUIPlugin } from '@univerjs/sheets-ui';
-import { UniverSheetsExtPlugin } from '@yudao/univer-sheets';
+import { UniverSheetsExtPlugin } from '@yudaocode/univer-sheets';
 import { type IUniverSheetsExtUIConfig, SheetsExtUIController } from './controllers/sheets-ui.controller';
 import enUS from './locale/en-US';
 import zhCN from './locale/zh-CN';
@@ -25,7 +25,7 @@ export const UNIVER_SHEETS_EXT_UI_PLUGIN_NAME = 'YUDAO_UNIVER_SHEETS_EXT_UI_PLUG
 @DependentOn(UniverSheetsPlugin, UniverSheetsUIPlugin, UniverSheetsExtPlugin)
 export class UniverSheetsExtUIPlugin extends Plugin {
   static override pluginName = UNIVER_SHEETS_EXT_UI_PLUGIN_NAME;
-  static override packageName = '@yudao/univer-sheets-ui';
+  static override packageName = '@yudaocode/univer-sheets-ui';
   static override type = UniverInstanceType.UNIVER_SHEET;
 
   constructor(

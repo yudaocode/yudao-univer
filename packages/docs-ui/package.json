@@ -1,5 +1,5 @@
 {
-  "name": "@yudao/univer-docs-ui",
+  "name": "@yudaocode/univer-docs-ui",
   "version": "1.6.204",
   "description": "Univer Docs UI enhancement plugin: on-demand SDT structured controls, table row loop binding, per-instance canvas popups, and DOCX/HTML/PDF IO modal",
   "license": "Apache-2.0",
@@ -64,7 +64,7 @@
     "@univerjs/docs-ui": "^1.6.2",
     "@univerjs/engine-render": "^1.6.2",
     "@univerjs/ui": "^1.6.2",
-    "@yudao/univer-docs": "workspace:^",
+    "@yudaocode/univer-docs": "workspace:^",
     "react": ">=18.0.0",
     "react-dom": ">=18.0.0",
     "rxjs": ">=7.0.0"
@@ -77,7 +77,7 @@
     "@univerjs/engine-render": "1.6.2",
     "@univerjs/icons": "^1.50.3",
     "@univerjs/ui": "1.6.2",
-    "@yudao/univer-docs": "workspace:*",
+    "@yudaocode/univer-docs": "workspace:*",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "rxjs": "^7.8.2"

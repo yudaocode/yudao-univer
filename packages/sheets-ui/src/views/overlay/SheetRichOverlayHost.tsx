@@ -47,7 +47,7 @@ import {
   resolveSheetChartData,
   type SheetTimelineGranularity,
   ToggleSheetOutlineCommand,
-} from '@yudao/univer-sheets';
+} from '@yudaocode/univer-sheets';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSheetsUILocale } from '../../locale/use-sheets-ui-locale';
 import { ISheetsUIFeatureService } from '../../services/sheets-ui-feature.service';

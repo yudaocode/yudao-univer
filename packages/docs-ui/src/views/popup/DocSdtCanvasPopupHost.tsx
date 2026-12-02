@@ -54,7 +54,7 @@ import {
   UpdateDocLatexFormulaCommand,
   UpdateDocSdtValueCommand,
   UpdateDocSmartArtCommand,
-} from '@yudao/univer-docs';
+} from '@yudaocode/univer-docs';
 import React, { useEffect, useRef, useState } from 'react';
 import { PrintDocOperation } from '../../operations/docs-ui.operation';
 import {

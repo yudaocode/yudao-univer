@@ -8,7 +8,7 @@ const EXTERNALS = [
   '@univerjs/engine-render',
   '@univerjs/icons',
   '@univerjs/ui',
-  '@yudao/univer-pdfs',
+  '@yudaocode/univer-pdfs',
   'react',
   'react-dom',
   'react/jsx-runtime',

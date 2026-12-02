@@ -157,7 +157,7 @@ export const UNIVER_DOCS_EXT_PLUGIN_NAME = 'YUDAO_UNIVER_DOCS_EXT_PLUGIN';
 
 export class UniverDocsExtPlugin extends Plugin {
   static override pluginName = UNIVER_DOCS_EXT_PLUGIN_NAME;
-  static override packageName = '@yudao/univer-docs';
+  static override packageName = '@yudaocode/univer-docs';
 
   constructor(
     private readonly _config: Partial<IUniverDocsExtConfig> = {},

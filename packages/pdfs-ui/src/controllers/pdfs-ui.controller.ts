@@ -7,7 +7,7 @@ import {
   ISidebarService,
   IUIPartsService,
 } from '@univerjs/ui';
-import type { IPdfjsAssetsConfig } from '@yudao/univer-pdfs';
+import type { IPdfjsAssetsConfig } from '@yudaocode/univer-pdfs';
 import { PDF_ICON_MAP } from '../icons/pdf-icons';
 import {
   AdjustPdfZoomOperation,

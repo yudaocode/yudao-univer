@@ -34,7 +34,7 @@ import {
   type PdfUnitModel,
   ReplacePdfSnapshotCommand,
   UpdatePdfElementsCommand,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import './f-event';
 import type {
   IBeforePdfExportEventParams,

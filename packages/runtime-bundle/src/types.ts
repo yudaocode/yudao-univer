@@ -1,8 +1,8 @@
 import type { IDocumentData, IWorkbookData, Univer } from '@univerjs/core';
 import type { FUniver } from '@univerjs/core/facade';
-import type { DocIoTarget, IDocIoAdapter, IDocTemplateMetadata } from '@yudao/univer-docs';
-import type { IPdfIoAdapter, IPdfUnitData, PdfIoTarget } from '@yudao/univer-pdfs';
-import type { ISheetIoAdapter, ISheetTemplateMetadata, SheetIoTarget } from '@yudao/univer-sheets';
+import type { DocIoTarget, IDocIoAdapter, IDocTemplateMetadata } from '@yudaocode/univer-docs';
+import type { IPdfIoAdapter, IPdfUnitData, PdfIoTarget } from '@yudaocode/univer-pdfs';
+import type { ISheetIoAdapter, ISheetTemplateMetadata, SheetIoTarget } from '@yudaocode/univer-sheets';
 import type { EmbedUnitLoader, IEmbedRegistry } from './embed-manager';
 
 export type DesignerType = 'excel' | 'word' | 'pdf';

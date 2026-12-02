@@ -1,5 +1,5 @@
 {
-  "name": "@yudao/univer-pdfs",
+  "name": "@yudaocode/univer-pdfs",
   "version": "1.6.204",
   "description": "Univer PDFs core unit model, commands, PDF exporter, JSX layout DSL, and template adapter",
   "license": "Apache-2.0",

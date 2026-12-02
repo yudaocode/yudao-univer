@@ -45,7 +45,7 @@ import {
   RefreshDocTableOfContentsCommand,
   RemoveDocTableOfContentsCommand,
   ToggleHeadingCollapseCommand,
-} from '@yudao/univer-docs';
+} from '@yudaocode/univer-docs';
 import React, { useEffect, useState } from 'react';
 import {
   DOC_INSPECTOR_SIDEBAR_ID,

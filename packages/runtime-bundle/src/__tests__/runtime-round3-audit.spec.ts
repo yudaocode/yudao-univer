@@ -16,22 +16,22 @@ import {
   IDocSdtService,
   insertCalloutIntoSnapshot,
   readDocTemplateMetadataFromSnapshot,
-} from '@yudao/univer-docs';
+} from '@yudaocode/univer-docs';
 import {
   createDefaultElement,
   createDefaultPdfUnitData,
   PdfElementType,
   type IPdfTableElement,
   type IPdfUnitData,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import {
   IPdfsUIFeatureService,
   PdfsUIFeatureService,
   SetPdfInteractionModeOperation,
   UniverPdfsUIPlugin,
   UpdatePdfUIFeaturesOperation,
-} from '@yudao/univer-pdfs-ui';
-import { computeGs1Mod10CheckDigit } from '@yudao/univer-sheets';
+} from '@yudaocode/univer-pdfs-ui';
+import { computeGs1Mod10CheckDigit } from '@yudaocode/univer-sheets';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AgentReadOnlyGuardError,

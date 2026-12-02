@@ -39,7 +39,7 @@ export interface IVueDesignerController<TSnapshot = unknown> {
  * and `UniverPdf.vue` across `yudao-ui-admin-vue3` (Element Plus) and all 5 `yudao-ui-admin-vben`
  * sub-applications (`web-antd`, `web-antdv-next`, `web-ele`, `web-naive`, `web-tdesign`).
  *
- * Keeps React 18/19 isolated inside the `@yudao/univer-runtime-bundle` chunk with zero `vue` runtime coupling.
+ * Keeps React 18/19 isolated inside the `@yudaocode/univer-runtime-bundle` chunk with zero `vue` runtime coupling.
  */
 export function createVueDesignerController<TSnapshot = unknown>(callbacks?: {
   onSave?: (snapshot: TSnapshot) => Promise<void> | void;

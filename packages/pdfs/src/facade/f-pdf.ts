@@ -118,7 +118,7 @@ import {
   type IPdfTemplateSchemaValidationResult,
   type ITemplateCjkReport,
   type IValidatePdfTemplateSchemaOptions,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import { FPdfPage } from './f-pdf-page';
 
 export interface IFPdfHealthDiagnosisReport {

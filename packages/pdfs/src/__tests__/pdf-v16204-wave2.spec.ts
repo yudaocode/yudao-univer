@@ -76,7 +76,7 @@ function decodePageContentStreamText(doc: PDFDocument, pageIdx = 0): string {
   return parts.join('\n');
 }
 
-describe('@yudao/univer-pdfs v1.6.204 Wave 2 advanced PDF capabilities suite', () => {
+describe('@yudaocode/univer-pdfs v1.6.204 Wave 2 advanced PDF capabilities suite', () => {
   it('1. renders cropped images with PDF clip path operators (re W n ... cm Do Q), manages named OCG layers (/OCProperties) with visibility & locking, and stamps header/footer/watermark configs', async () => {
     const univer = new Univer({ locale: LocaleType.ZH_CN });
     univer.registerPlugin(UniverPdfsPlugin);

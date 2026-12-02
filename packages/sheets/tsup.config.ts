@@ -7,7 +7,7 @@ const BASE_EXTERNALS = [
   '@univerjs/sheets',
   'rxjs',
 ];
-const FACADE_EXTERNALS = [...BASE_EXTERNALS, '@yudao/univer-sheets'];
+const FACADE_EXTERNALS = [...BASE_EXTERNALS, '@yudaocode/univer-sheets'];
 
 export default defineConfig([
   {

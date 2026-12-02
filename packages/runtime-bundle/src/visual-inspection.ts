@@ -7,7 +7,7 @@ import type {
   IWorksheetData,
   Nullable,
 } from '@univerjs/core';
-import { listDocSdtControls, listDocTables } from '@yudao/univer-docs';
+import { listDocSdtControls, listDocTables } from '@yudaocode/univer-docs';
 import {
   type IPdfBarcodeElement,
   type IPdfElementTransform,
@@ -16,12 +16,12 @@ import {
   type IPdfTextElement,
   type IPdfUnitData,
   wrapPdfTextLines,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import {
   cellCoordsToA1,
   computeGs1Mod10CheckDigit,
   extractCellPlaceholders,
-} from '@yudao/univer-sheets';
+} from '@yudaocode/univer-sheets';
 import { isSheetCellNonEmpty } from './history-compare';
 import type { DesignerType } from './types';
 

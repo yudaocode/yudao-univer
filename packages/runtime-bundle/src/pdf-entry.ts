@@ -19,16 +19,16 @@ import {
   type PdfIoTarget,
   toPdfmeTemplate,
   UniverPdfsPlugin,
-} from '@yudao/univer-pdfs';
-import '@yudao/univer-pdfs/facade';
+} from '@yudaocode/univer-pdfs';
+import '@yudaocode/univer-pdfs/facade';
 import {
   type IUniverPdfsUIConfig,
   SetPdfInteractionModeOperation,
   UniverPdfsUIPlugin,
   UpdatePdfUIFeaturesOperation,
-} from '@yudao/univer-pdfs-ui';
-import PdfsUIEnUS from '@yudao/univer-pdfs-ui/locale/en-US';
-import PdfsUIZhCN from '@yudao/univer-pdfs-ui/locale/zh-CN';
+} from '@yudaocode/univer-pdfs-ui';
+import PdfsUIEnUS from '@yudaocode/univer-pdfs-ui/locale/en-US';
+import PdfsUIZhCN from '@yudaocode/univer-pdfs-ui/locale/zh-CN';
 import {
   defaultTheme,
   greenTheme,

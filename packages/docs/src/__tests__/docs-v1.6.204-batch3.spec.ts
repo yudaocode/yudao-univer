@@ -30,7 +30,7 @@ function createTestDocEnv() {
   return { univer, univerAPI, commandService };
 }
 
-describe('@yudao/univer-docs v1.6.204 Batch 3: Sub-Regions, Badges, Cascade Engine & Particles', () => {
+describe('@yudaocode/univer-docs v1.6.204 Batch 3: Sub-Regions, Badges, Cascade Engine & Particles', () => {
   it('1) supports Named Document Sub-Regions (insertDocArea, getDocAreaValue, setDocAreaValue shifting downstream blocks/tables/SDTs/areas, hide/restore, deletable guard, isOffsetReadonlyByArea, and .docx/HTML/PDF export)', async () => {
     const { univer, univerAPI, commandService } = createTestDocEnv();
 

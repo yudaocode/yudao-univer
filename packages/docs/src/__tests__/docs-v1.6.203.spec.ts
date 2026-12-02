@@ -71,7 +71,7 @@ function createDocTestHost() {
   return { univer, univerAPI };
 }
 
-describe('@yudao/univer-docs v1.6.203 deep enhancements', () => {
+describe('@yudaocode/univer-docs v1.6.203 deep enhancements', () => {
   it('1) builds 4 medical/scientific formula SVGs and embeds formula, syntax code block, QR/Code128 barcode & dateRange SDT with DOCX/HTML/PDF round-trip', async () => {
     // 1.1 All 4 medical & scientific formula SVG + data URI builders
     const dentalSvg = buildMedicalFormulaSvg({

@@ -113,7 +113,7 @@ function makeTestZip(
   return out;
 }
 
-describe('@yudao/univer-sheets dynamic list expansion, AJ contract, CSP-safe formulas & high-fidelity XLSX IO', () => {
+describe('@yudaocode/univer-sheets dynamic list expansion, AJ contract, CSP-safe formulas & high-fidelity XLSX IO', () => {
   it('expands list rows vertically, rewrites row & SUM formulas, and supports atomic undo/redo', async () => {
     const univer = new Univer({ locale: LocaleType.ZH_CN });
     univer.registerPlugin(UniverRenderEnginePlugin);

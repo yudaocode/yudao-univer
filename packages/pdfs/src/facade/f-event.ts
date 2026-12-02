@@ -3,7 +3,7 @@ import type {
   IPdfExportOptions,
   IPdfUnitData,
   ISilentPrintOptions,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import type { FPdf } from './f-pdf';
 import type { FPdfPageElement } from './f-pdf-elements';
 import type { FPdfPage } from './f-pdf-page';

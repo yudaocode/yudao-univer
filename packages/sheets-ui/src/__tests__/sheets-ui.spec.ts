@@ -46,7 +46,7 @@ function collectSourceFiles(dir: string): string[] {
   return out;
 }
 
-describe('@yudao/univer-sheets-ui multi-instance isolation & bundle hygiene', () => {
+describe('@yudaocode/univer-sheets-ui multi-instance isolation & bundle hygiene', () => {
   it('isolates modalOpen$, modalTab$, and features$ across multiple DI instances', () => {
     const injectorA = new Injector([[ISheetsUIFeatureService, { useFactory: () => new SheetsUIFeatureService({ datasetBinding: true }) }]]);
     const injectorB = new Injector([[ISheetsUIFeatureService, { useFactory: () => new SheetsUIFeatureService({ datasetBinding: false }) }]]);

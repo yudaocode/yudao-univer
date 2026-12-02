@@ -1,5 +1,5 @@
 import type { IDocumentData } from '@univerjs/core';
-import { buildStructuredDocData, type IDocTemplateMetadata } from '@yudao/univer-docs';
+import { buildStructuredDocData, type IDocTemplateMetadata } from '@yudaocode/univer-docs';
 
 export const PURE_DOC_UNIT: IDocumentData = buildStructuredDocData({
   id: 'doc-pure-memo',

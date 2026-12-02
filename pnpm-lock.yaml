@@ -71,7 +71,7 @@ importers:
       '@univerjs/ui':
         specifier: 1.6.2
         version: 1.6.2(@types/react-dom@18.3.7(@types/react@18.3.32))(@types/react@18.3.32)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
-      '@yudao/univer-docs':
+      '@yudaocode/univer-docs':
         specifier: workspace:*
         version: link:../docs
       react:
@@ -130,7 +130,7 @@ importers:
       '@univerjs/ui':
         specifier: 1.6.2
         version: 1.6.2(@types/react-dom@18.3.7(@types/react@18.3.32))(@types/react@18.3.32)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
-      '@yudao/univer-pdfs':
+      '@yudaocode/univer-pdfs':
         specifier: workspace:*
         version: link:../pdfs
       react:
@@ -280,22 +280,22 @@ importers:
       '@univerjs/watermark':
         specifier: 1.6.2
         version: 1.6.2(react@18.3.1)(rxjs@7.8.2)
-      '@yudao/univer-docs':
+      '@yudaocode/univer-docs':
         specifier: workspace:^
         version: link:../docs
-      '@yudao/univer-docs-ui':
+      '@yudaocode/univer-docs-ui':
         specifier: workspace:^
         version: link:../docs-ui
-      '@yudao/univer-pdfs':
+      '@yudaocode/univer-pdfs':
         specifier: workspace:^
         version: link:../pdfs
-      '@yudao/univer-pdfs-ui':
+      '@yudaocode/univer-pdfs-ui':
         specifier: workspace:^
         version: link:../pdfs-ui
-      '@yudao/univer-sheets':
+      '@yudaocode/univer-sheets':
         specifier: workspace:^
         version: link:../sheets
-      '@yudao/univer-sheets-ui':
+      '@yudaocode/univer-sheets-ui':
         specifier: workspace:^
         version: link:../sheets-ui
       react:
@@ -362,7 +362,7 @@ importers:
       '@univerjs/ui':
         specifier: 1.6.2
         version: 1.6.2(@types/react-dom@18.3.7(@types/react@18.3.32))(@types/react@18.3.32)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(rxjs@7.8.2)
-      '@yudao/univer-sheets':
+      '@yudaocode/univer-sheets':
         specifier: workspace:*
         version: link:../sheets
       react:
@@ -512,22 +512,22 @@ importers:
       '@univerjs/watermark':
         specifier: 1.6.2
         version: 1.6.2(react@18.3.1)(rxjs@7.8.2)
-      '@yudao/univer-docs':
+      '@yudaocode/univer-docs':
         specifier: workspace:*
         version: link:../packages/docs
-      '@yudao/univer-docs-ui':
+      '@yudaocode/univer-docs-ui':
         specifier: workspace:*
         version: link:../packages/docs-ui
-      '@yudao/univer-pdfs':
+      '@yudaocode/univer-pdfs':
         specifier: workspace:*
         version: link:../packages/pdfs
-      '@yudao/univer-pdfs-ui':
+      '@yudaocode/univer-pdfs-ui':
         specifier: workspace:*
         version: link:../packages/pdfs-ui
-      '@yudao/univer-sheets':
+      '@yudaocode/univer-sheets':
         specifier: workspace:*
         version: link:../packages/sheets
-      '@yudao/univer-sheets-ui':
+      '@yudaocode/univer-sheets-ui':
         specifier: workspace:*
         version: link:../packages/sheets-ui
       react:

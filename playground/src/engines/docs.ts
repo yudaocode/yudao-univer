@@ -24,15 +24,15 @@ import ThreadCommentUIZhCN from '@univerjs/thread-comment-ui/locale/zh-CN';
 import { UniverUIPlugin } from '@univerjs/ui';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import { UniverWatermarkPlugin } from '@univerjs/watermark';
-import { type IDocIoAdapter, UniverDocsExtPlugin } from '@yudao/univer-docs';
+import { type IDocIoAdapter, UniverDocsExtPlugin } from '@yudaocode/univer-docs';
 import {
   type IUniverDocsUIFeatures,
   UniverDocsExtUIPlugin,
   UpdateDocsUIFeaturesOperation,
-} from '@yudao/univer-docs-ui';
-import YudaoDocsUIZhCN from '@yudao/univer-docs-ui/locale/zh-CN';
+} from '@yudaocode/univer-docs-ui';
+import YudaoDocsUIZhCN from '@yudaocode/univer-docs-ui/locale/zh-CN';
 
-import '@yudao/univer-docs/facade';
+import '@yudaocode/univer-docs/facade';
 
 import '@univerjs/design/lib/index.css';
 import '@univerjs/ui/lib/index.css';
@@ -43,7 +43,7 @@ import '@univerjs/docs-hyper-link-ui/lib/index.css';
 import '@univerjs/find-replace/lib/index.css';
 import '@univerjs/thread-comment-ui/lib/index.css';
 import '@univerjs/docs-thread-comment-ui/lib/index.css';
-import '@yudao/univer-docs-ui/lib/index.css';
+import '@yudaocode/univer-docs-ui/lib/index.css';
 
 import {
   PURE_DOC_UNIT,

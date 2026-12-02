@@ -1,5 +1,5 @@
 import { createIdentifier, Disposable } from '@univerjs/core';
-import type { PdfElementType } from '@yudao/univer-pdfs';
+import type { PdfElementType } from '@yudaocode/univer-pdfs';
 import { BehaviorSubject, type Observable } from 'rxjs';
 
 export type PdfModalTabMode = 'preview' | 'json';

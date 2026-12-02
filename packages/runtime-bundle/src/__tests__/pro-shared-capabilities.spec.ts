@@ -1,12 +1,12 @@
 import { LocaleType, Univer, type IWorkbookData } from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
-import { buildStructuredDocData, extractDocFormValues } from '@yudao/univer-docs';
+import { buildStructuredDocData, extractDocFormValues } from '@yudaocode/univer-docs';
 import {
   createDefaultElement,
   createDefaultPdfUnitData,
   PdfElementType,
   type IPdfUnitData,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import { describe, expect, it } from 'vitest';
 import {
   compareUnitSnapshots,

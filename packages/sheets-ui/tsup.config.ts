@@ -10,7 +10,7 @@ const EXTERNALS = [
   '@univerjs/sheets',
   '@univerjs/sheets-ui',
   '@univerjs/ui',
-  '@yudao/univer-sheets',
+  '@yudaocode/univer-sheets',
   'react',
   'react-dom',
   'react/jsx-runtime',

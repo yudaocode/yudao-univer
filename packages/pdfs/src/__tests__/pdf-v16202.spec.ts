@@ -27,7 +27,7 @@ import {
   UniverPdfsPlugin,
 } from '../index';
 
-describe('@yudao/univer-pdfs v1.6.202 industrial capabilities', () => {
+describe('@yudaocode/univer-pdfs v1.6.202 industrial capabilities', () => {
   it('1. exports interactive AcroForm PDFs (TEXT, CHECKBOX, RADIO_GROUP, SELECT), disambiguates duplicate keys, and round-trips edited values', async () => {
     const univer = new Univer({ locale: LocaleType.ZH_CN });
     univer.registerPlugin(UniverPdfsPlugin);

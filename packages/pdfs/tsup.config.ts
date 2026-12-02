@@ -9,7 +9,7 @@ const BASE_EXTERNALS = [
   'qrcode',
   'jsbarcode',
 ];
-const FACADE_EXTERNALS = [...BASE_EXTERNALS, '@yudao/univer-pdfs'];
+const FACADE_EXTERNALS = [...BASE_EXTERNALS, '@yudaocode/univer-pdfs'];
 
 const MAIN_ENTRIES = {
   index: 'src/index.ts',

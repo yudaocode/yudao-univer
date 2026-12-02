@@ -1,5 +1,5 @@
 {
-  "name": "@yudao/univer-pdfs-ui",
+  "name": "@yudaocode/univer-pdfs-ui",
   "version": "1.6.204",
   "description": "Univer PDFs UI plugin with native Univer Ribbon, Left Thumbnail Sidebar, Canvas Designer, and Inspector Sidebar",
   "license": "Apache-2.0",
@@ -63,7 +63,7 @@
     "@univerjs/design": "^1.6.2",
     "@univerjs/engine-render": "^1.6.2",
     "@univerjs/ui": "^1.6.2",
-    "@yudao/univer-pdfs": "workspace:^",
+    "@yudaocode/univer-pdfs": "workspace:^",
     "react": ">=18.0.0",
     "react-dom": ">=18.0.0",
     "rxjs": ">=7.0.0"
@@ -74,7 +74,7 @@
     "@univerjs/engine-render": "1.6.2",
     "@univerjs/icons": "^1.50.0",
     "@univerjs/ui": "1.6.2",
-    "@yudao/univer-pdfs": "workspace:*",
+    "@yudaocode/univer-pdfs": "workspace:*",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "rxjs": "^7.8.1"

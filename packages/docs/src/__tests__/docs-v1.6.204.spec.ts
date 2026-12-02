@@ -67,7 +67,7 @@ function createDocTestHost() {
   return { univer, univerAPI, commandService };
 }
 
-describe('@yudao/univer-docs v1.6.204 deep Word document enhancements', () => {
+describe('@yudaocode/univer-docs v1.6.204 deep Word document enhancements', () => {
   it('1) supports Callout Blocks & Quote Blocks with Undo/Redo and full .docx / HTML / Vector PDF round-trip', async () => {
     const { univer, univerAPI, commandService } = createDocTestHost();
     const doc = univerAPI.createEnterpriseDoc(

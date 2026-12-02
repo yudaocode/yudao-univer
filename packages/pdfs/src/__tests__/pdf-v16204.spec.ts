@@ -26,7 +26,7 @@ function asciiPdfHeader(bytes: Uint8Array): string {
   return String.fromCharCode(...bytes.subarray(0, 5));
 }
 
-describe('@yudao/univer-pdfs v1.6.204 editing, review annotations & document organization suite', () => {
+describe('@yudaocode/univer-pdfs v1.6.204 editing, review annotations & document organization suite', () => {
   it('1. extracts base-PDF native text (Tj/TJ/Td/Tm, hex & literal strings), promotes in-place replacements, and runs atomic findAndReplaceText with full Undo/Redo', async () => {
     // Build a 2-page base PDF exercising both pdf-lib StandardFont hex Tj and raw literal (...) / [...] TJ operators
     const srcDoc = await PDFDocument.create();

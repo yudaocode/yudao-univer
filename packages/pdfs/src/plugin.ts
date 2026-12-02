@@ -76,7 +76,7 @@ export const UNIVER_PDFS_PLUGIN_NAME = 'UNIVER_PDFS_PLUGIN';
 
 export class UniverPdfsPlugin extends Plugin {
   static override pluginName = UNIVER_PDFS_PLUGIN_NAME;
-  static override packageName = '@yudao/univer-pdfs';
+  static override packageName = '@yudaocode/univer-pdfs';
 
   constructor(
     private readonly _config: Partial<IUniverPdfsConfig> = {},

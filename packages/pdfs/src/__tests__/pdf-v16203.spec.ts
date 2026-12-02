@@ -33,7 +33,7 @@ import {
   verifyPdfAuditSeal,
 } from '../index';
 
-describe('@yudao/univer-pdfs v1.6.203 deep-optimization suite', () => {
+describe('@yudaocode/univer-pdfs v1.6.203 deep-optimization suite', () => {
   it('1. renders ELLIPSE, POLYGON, arrow-head/dashed LINE, richSpans, multi-column text flow, validates variables, and round-trips pdfme v5 schemas', async () => {
     const univer = new Univer({ locale: LocaleType.ZH_CN });
     univer.registerPlugin(UniverPdfsPlugin);

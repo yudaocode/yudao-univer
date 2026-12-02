@@ -77,7 +77,7 @@ import {
   traceFormulaPrecedents,
   UngroupSheetOutlineCommand,
   validateSheetFillFormAsync,
-} from '@yudao/univer-sheets';
+} from '@yudaocode/univer-sheets';
 import React, { useEffect, useState } from 'react';
 import { useSheetsUILocale } from '../../locale/use-sheets-ui-locale';
 import { OpenSheetModalOperation } from '../../operations/sheets-ui.operation';

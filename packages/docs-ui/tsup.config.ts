@@ -10,7 +10,7 @@ const EXTERNALS = [
   '@univerjs/engine-render',
   '@univerjs/icons',
   '@univerjs/ui',
-  '@yudao/univer-docs',
+  '@yudaocode/univer-docs',
   'react',
   'react-dom',
   'react/jsx-runtime',

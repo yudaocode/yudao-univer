@@ -23,7 +23,7 @@ import {
   ISheetTemplateService,
   paginateWorkbookSnapshot,
   type SheetPrintScaleMode,
-} from '@yudao/univer-sheets';
+} from '@yudaocode/univer-sheets';
 import React, { useEffect, useRef, useState } from 'react';
 import { useSheetsUILocale } from '../../locale/use-sheets-ui-locale';
 import { ISheetsUIFeatureService } from '../../services/sheets-ui-feature.service';

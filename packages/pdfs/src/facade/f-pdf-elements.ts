@@ -40,7 +40,7 @@ import {
   ReorderPdfLayerCommand,
   ReplacePdfNativeTextCommand,
   UpdatePdfElementsCommand,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 
 export function encodeUint8ToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== 'undefined') {

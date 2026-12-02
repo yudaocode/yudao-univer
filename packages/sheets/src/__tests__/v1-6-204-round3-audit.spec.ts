@@ -61,7 +61,7 @@ function countPdfPages(pdfBytes: Uint8Array): number {
   return matches ? matches.length : 0;
 }
 
-describe('@yudao/univer-sheets v1.6.204 Round 3 Deep Audit end-to-end suite', () => {
+describe('@yudaocode/univer-sheets v1.6.204 Round 3 Deep Audit end-to-end suite', () => {
   it('1) executes true 2D dept x quarter matrix cross-tab intersection, grouped aggregate row collapse, and horizontal/vertical formula & range rewriting', () => {
     void expandChartsWithColRecords;
     const template: IWorkbookData = {

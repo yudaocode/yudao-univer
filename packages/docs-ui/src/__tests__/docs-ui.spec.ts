@@ -7,7 +7,7 @@ import {
   LocaleService,
   LocaleType,
 } from '@univerjs/core';
-import { buildStructuredDocData } from '@yudao/univer-docs';
+import { buildStructuredDocData } from '@yudaocode/univer-docs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DocsUIFeatureService,
@@ -22,7 +22,7 @@ import {
   zhCN,
 } from '../index';
 
-describe('@yudao/univer-docs-ui multi-instance isolation & bundle hygiene', () => {
+describe('@yudaocode/univer-docs-ui multi-instance isolation & bundle hygiene', () => {
   it('isolates modalOpen$, modalTab$, and features$ across multiple DI instances', () => {
     const injectorA = new Injector([[IDocsUIFeatureService, { useFactory: () => new DocsUIFeatureService({ sdtControls: true }) }]]);
     const injectorB = new Injector([[IDocsUIFeatureService, { useFactory: () => new DocsUIFeatureService({ sdtControls: false }) }]]);

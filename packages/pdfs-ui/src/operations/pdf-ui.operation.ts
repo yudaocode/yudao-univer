@@ -20,7 +20,7 @@ import {
   type PdfInteractionMode,
   type PdfUnitModel,
   ReplacePdfSnapshotCommand,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import {
   IPdfsUIFeatureService,
   type IResolvedPdfsUIFeatures,

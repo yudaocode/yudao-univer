@@ -220,7 +220,7 @@ function buildRealTestPngDataUrl(): string {
   return `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
 }
 
-describe('@yudao/univer-docs Round 1 Deep Audit (12 Capabilities & Chrome 158 Bugfixes)', () => {
+describe('@yudaocode/univer-docs Round 1 Deep Audit (12 Capabilities & Chrome 158 Bugfixes)', () => {
   it('Items 1, 2, 3 & 4: large DEFLATE DecompressionStream pipeThrough + inflateRawSync fallback, Word2003XML <w:t> boundary, <wp:anchor> floating drawings & zero emoji placeholders', async () => {
     // Item 1: > 160 KB DEFLATE stream that deadlocks sequential writer.write + writer.close before Response(ds.readable)
     const repeatedParagraphs = Array.from(

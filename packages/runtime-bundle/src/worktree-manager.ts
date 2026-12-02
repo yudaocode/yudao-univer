@@ -1,5 +1,5 @@
 import type { IDocumentBody, IDocumentData, IWorkbookData, IWorksheetData } from '@univerjs/core';
-import { spliceDocumentBodySpan } from '@yudao/univer-docs';
+import { spliceDocumentBodySpan } from '@yudaocode/univer-docs';
 import type {
   IPdfAttachment,
   IPdfLayer,
@@ -7,8 +7,8 @@ import type {
   IPdfPage,
   IPdfPageElement,
   IPdfUnitData,
-} from '@yudao/univer-pdfs';
-import { cellCoordsToA1 } from '@yudao/univer-sheets';
+} from '@yudaocode/univer-pdfs';
+import { cellCoordsToA1 } from '@yudaocode/univer-sheets';
 import {
   canonicalJson,
   compareUnitSnapshots,

@@ -160,7 +160,7 @@ function bytesToDataUri(bytes: Uint8Array, mime: string): string {
 const ONE_BY_ONE_PNG_URI =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
-describe('@yudao/univer-pdfs Batch 2 Schemas, Barcodes & Dynamic Template Capabilities', () => {
+describe('@yudaocode/univer-pdfs Batch 2 Schemas, Barcodes & Dynamic Template Capabilities', () => {
   it('1. encodes NW7 (Codabar), JapanPost 4-state postal customer codes, GS1 DataMatrix, and all 12 BARCODE_TYPES with aspect-ratio letterboxing', async () => {
     expect(BARCODE_TYPES).toEqual([
       'qrcode',

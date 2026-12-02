@@ -1,7 +1,7 @@
 import { DependentOn, Inject, Injector, Plugin, UniverInstanceType } from '@univerjs/core';
 import { UniverDocsPlugin } from '@univerjs/docs';
 import { UniverDocsUIPlugin } from '@univerjs/docs-ui';
-import { UniverDocsExtPlugin } from '@yudao/univer-docs';
+import { UniverDocsExtPlugin } from '@yudaocode/univer-docs';
 import { DocsExtUIController, type IUniverDocsExtUIConfig } from './controllers/docs-ui.controller';
 import {
   DocsUIFeatureService,
@@ -15,7 +15,7 @@ export const UNIVER_DOCS_EXT_UI_PLUGIN_NAME = 'YUDAO_UNIVER_DOCS_EXT_UI_PLUGIN';
 @DependentOn(UniverDocsPlugin, UniverDocsUIPlugin, UniverDocsExtPlugin)
 export class UniverDocsExtUIPlugin extends Plugin {
   static override pluginName = UNIVER_DOCS_EXT_UI_PLUGIN_NAME;
-  static override packageName = '@yudao/univer-docs-ui';
+  static override packageName = '@yudaocode/univer-docs-ui';
   static override type = UniverInstanceType.UNIVER_DOC;
 
   constructor(

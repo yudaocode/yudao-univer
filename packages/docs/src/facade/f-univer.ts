@@ -20,7 +20,7 @@ import {
   type IDocTemplateMetadata,
   type IDocTrackRevision,
   ReplaceDocUnitSnapshotCommand,
-} from '@yudao/univer-docs';
+} from '@yudaocode/univer-docs';
 import { FEnterpriseDoc } from './f-doc-ext';
 
 export interface IDocAsyncImportOptions {

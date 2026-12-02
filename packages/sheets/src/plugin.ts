@@ -162,7 +162,7 @@ export interface IUniverSheetsExtConfig {
    * - `'aj'`: strict AJ-Report compatibility (`expand`, `group: '1'|'0'`, `hideIf`, `auto: '1'|'0'`, never writes `yudaoMeta`)
    */
   snapshotContract?: SheetSnapshotContract;
-  /** Enable cell corner markers directly on core plugin startup (helpful when mounting without `@yudao/univer-sheets-ui`) */
+  /** Enable cell corner markers directly on core plugin startup (helpful when mounting without `@yudaocode/univer-sheets-ui`) */
   datasetMarkers?: boolean;
   /** Whether to forcibly focus every newly switched workbook. Defaults to `false` for multi-instance safety */
   autoFocus?: boolean;
@@ -375,7 +375,7 @@ class GenericEnterpriseFormulaExecutor extends BaseFunction {
 
 export class UniverSheetsExtPlugin extends Plugin {
   static override pluginName = UNIVER_SHEETS_EXT_PLUGIN_NAME;
-  static override packageName = '@yudao/univer-sheets';
+  static override packageName = '@yudaocode/univer-sheets';
 
   constructor(
     private readonly _config: Partial<IUniverSheetsExtConfig> = {},

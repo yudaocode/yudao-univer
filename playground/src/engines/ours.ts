@@ -4,19 +4,19 @@ import DesignZhCN from '@univerjs/design/locale/zh-CN';
 import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { UniverUIPlugin } from '@univerjs/ui';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
-import { type IPdfIoAdapter, UniverPdfsPlugin } from '@yudao/univer-pdfs';
+import { type IPdfIoAdapter, UniverPdfsPlugin } from '@yudaocode/univer-pdfs';
 import {
   type IUniverPdfsUIFeatures,
   UniverPdfsUIPlugin,
   UpdatePdfUIFeaturesOperation,
-} from '@yudao/univer-pdfs-ui';
-import PdfsUIZhCN from '@yudao/univer-pdfs-ui/locale/zh-CN';
+} from '@yudaocode/univer-pdfs-ui';
+import PdfsUIZhCN from '@yudaocode/univer-pdfs-ui/locale/zh-CN';
 
-import '@yudao/univer-pdfs/facade';
+import '@yudaocode/univer-pdfs/facade';
 
 import '@univerjs/design/lib/index.css';
 import '@univerjs/ui/lib/index.css';
-import '@yudao/univer-pdfs-ui/lib/index.css';
+import '@yudaocode/univer-pdfs-ui/lib/index.css';
 
 import { PURE_DOCUMENT_PDF_UNIT, SAMPLE_ORDER_PDF_UNIT } from '../sample-invoice';
 

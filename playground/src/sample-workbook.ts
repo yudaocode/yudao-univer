@@ -4,7 +4,7 @@ import {
   type IWorkbookData,
   LocaleType,
 } from '@univerjs/core';
-import type { ISheetTemplateMetadata } from '@yudao/univer-sheets';
+import type { ISheetTemplateMetadata } from '@yudaocode/univer-sheets';
 
 const THIN_BORDER = {
   s: BorderStyleTypes.THIN,

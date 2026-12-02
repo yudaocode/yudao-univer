@@ -4,7 +4,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   resolve: {
     alias: {
-      '@yudao/univer-sheets': resolve(__dirname, './src/index.ts'),
+      '@yudaocode/univer-sheets': resolve(__dirname, './src/index.ts'),
     },
   },
   test: {

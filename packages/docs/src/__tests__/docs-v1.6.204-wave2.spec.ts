@@ -194,7 +194,7 @@ function createDocTestHost() {
   return { univer, univerAPI, commandService, ioService };
 }
 
-describe('@yudao/univer-docs v1.6.204 Wave 2 deep Word document capabilities', () => {
+describe('@yudaocode/univer-docs v1.6.204 Wave 2 deep Word document capabilities', () => {
   it('1) supports Paragraph Borders/Shading/Divider, Tab Stops & TOC Dot Leaders, Collapsible Headings, Find/Replace & Readability/Term Diagnostics', async () => {
     const { univer, univerAPI, commandService } = createDocTestHost();
     const doc = univerAPI.createEnterpriseDoc(

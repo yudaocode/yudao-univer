@@ -1,13 +1,13 @@
 import type { ICellData, IDocumentData, IWorkbookData, IWorksheetData } from '@univerjs/core';
-import { listDocTables } from '@yudao/univer-docs';
-import type { IPdfTableElement, IPdfUnitData } from '@yudao/univer-pdfs';
+import { listDocTables } from '@yudaocode/univer-docs';
+import type { IPdfTableElement, IPdfUnitData } from '@yudaocode/univer-pdfs';
 import {
   a1ToCellCoords,
   evaluateBasicSheetFormulas,
   evaluateSafeArithmetic,
   parseA1Range,
   splitFormulaTopArgs,
-} from '@yudao/univer-sheets';
+} from '@yudaocode/univer-sheets';
 import { deepCloneSnapshot, extractDocParagraphs } from './history-compare';
 import type { DesignerType } from './types';
 

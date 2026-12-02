@@ -1,6 +1,6 @@
 import type { DesignerType, IDesignerHandle, IMountDesignerOptions } from './types';
 
-export { bindWorkbookToHtml } from '@yudao/univer-sheets';
+export { bindWorkbookToHtml } from '@yudaocode/univer-sheets';
 export * from './types';
 export {
   createVueDesignerController,

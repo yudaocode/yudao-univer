@@ -20,7 +20,7 @@ import {
   UniverPdfsPlugin,
 } from '../index';
 
-describe('@yudao/univer-pdfs core plugin & facade', () => {
+describe('@yudaocode/univer-pdfs core plugin & facade', () => {
   it('registers UniverPdfsPlugin, creates UNIVER_PDF unit via FUniver, and supports undo/redo', async () => {
     const univer = new Univer({ locale: LocaleType.ZH_CN });
     univer.registerPlugin(UniverPdfsPlugin);

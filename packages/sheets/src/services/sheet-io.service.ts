@@ -116,7 +116,7 @@ export interface ISheetSaveContext {
 }
 
 /**
- * Pluggable Import / Export / Save / DrillDown / FillSubmit / ChartRender adapter for `@yudao/univer-sheets`.
+ * Pluggable Import / Export / Save / DrillDown / FillSubmit / ChartRender adapter for `@yudaocode/univer-sheets`.
  * Built-in pure frontend engine supports `.xlsx`, `.csv`, `.html` print, and SVG charts out of the box;
  * host apps (`yudao-ui-admin-vue3` / `yudao-ui-admin-vben`) can override any hook to connect Spring Boot & ECharts.
  */

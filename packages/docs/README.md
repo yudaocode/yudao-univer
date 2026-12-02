@@ -1,4 +1,4 @@
-# @yudao/univer-docs
+# @yudaocode/univer-docs
 
 基于 [Univer 1.6.2](https://github.com/dream-num/univer) 构建的企业级分页 Word 文档、结构化合同、电子病历与红头公文核心增强插件（Apache-2.0）。
 
@@ -11,13 +11,13 @@
 ## 安装
 
 ```bash
-pnpm add @yudao/univer-docs @yudao/univer-docs-ui
+pnpm add @yudaocode/univer-docs @yudaocode/univer-docs-ui
 ```
 
 ## 子路径导出
 
-- `@yudao/univer-docs`：核心插件、`<w:sdt>` 模型、模板填充与多格式 IO 引擎
-- `@yudao/univer-docs/facade`：`FUniver` / `FDocumentData` 面向对象增强 API
+- `@yudaocode/univer-docs`：核心插件、`<w:sdt>` 模型、模板填充与多格式 IO 引擎
+- `@yudaocode/univer-docs/facade`：`FUniver` / `FDocumentData` 面向对象增强 API
 
 ## 文档与源码
 

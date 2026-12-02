@@ -2,7 +2,7 @@ import {
   computePdfPayloadDigest,
   type IPdfjsAssetsConfig,
   type IPdfPageSize,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import * as pdfjsLib from 'pdfjs-dist';
 
 const MAX_PDF_DOC_CACHE_ENTRIES = 8;

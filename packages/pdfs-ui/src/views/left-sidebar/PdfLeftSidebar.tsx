@@ -19,7 +19,7 @@ import {
   RotatePdfPageCommand,
   SetPdfAttachmentsCommand,
   UpdatePdfLayerCommand,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import React, { useEffect, useRef, useState } from 'react';
 import { of } from 'rxjs';
 import {

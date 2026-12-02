@@ -19,7 +19,7 @@ import {
   splitPdfBytes,
   toPdfmeTemplate,
   UNIVER_PDF_SCHEMA,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   UiBrowserIcon,

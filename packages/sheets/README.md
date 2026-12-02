@@ -1,4 +1,4 @@
-# @yudao/univer-sheets
+# @yudaocode/univer-sheets
 
 基于 [Univer 1.6.2](https://github.com/dream-num/univer) 构建的企业级电子表格与复杂报表核心增强插件（Apache-2.0）。
 
@@ -12,15 +12,15 @@
 ## 安装
 
 ```bash
-pnpm add @yudao/univer-sheets @yudao/univer-sheets-ui
+pnpm add @yudaocode/univer-sheets @yudaocode/univer-sheets-ui
 ```
 
-> 如需在 Vue 3 / Vben 5 / React 中一行代码按需挂载三端设计器，推荐直接使用 [`@yudao/univer-runtime-bundle`](https://www.npmjs.com/package/@yudao/univer-runtime-bundle)。
+> 如需在 Vue 3 / Vben 5 / React 中一行代码按需挂载三端设计器，推荐直接使用 [`@yudaocode/univer-runtime-bundle`](https://www.npmjs.com/package/@yudaocode/univer-runtime-bundle)。
 
 ## 子路径导出
 
-- `@yudao/univer-sheets`：核心插件、报表展开引擎、多格式编解码器与服务令牌
-- `@yudao/univer-sheets/facade`：`FUniver` / `FWorkbook` / `FWorksheet` 面向对象增强 API
+- `@yudaocode/univer-sheets`：核心插件、报表展开引擎、多格式编解码器与服务令牌
+- `@yudaocode/univer-sheets/facade`：`FUniver` / `FWorkbook` / `FWorksheet` 面向对象增强 API
 
 ## 文档与源码
 

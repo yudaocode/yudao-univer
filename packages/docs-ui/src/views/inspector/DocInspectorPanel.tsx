@@ -87,7 +87,7 @@ import {
   UpdateDocSdtPropertiesCommand,
   UpdateDocSdtValueCommand,
   validateDocForm,
-} from '@yudao/univer-docs';
+} from '@yudaocode/univer-docs';
 import React, { useEffect, useState } from 'react';
 import { OpenDocModalOperation } from '../../operations/docs-ui.operation';
 import {

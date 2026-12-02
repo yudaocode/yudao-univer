@@ -55,7 +55,7 @@ const manifest = {
       '@univerjs/sheets-table-ui/lib/index.css',
       '@univerjs/thread-comment-ui/lib/index.css',
       '@univerjs/sheets-thread-comment-ui/lib/index.css',
-      '@yudao/univer-sheets-ui/lib/index.css',
+      '@yudaocode/univer-sheets-ui/lib/index.css',
     ],
     word: [
       '@univerjs/drawing-ui/lib/index.css',
@@ -65,9 +65,9 @@ const manifest = {
       '@univerjs/find-replace/lib/index.css',
       '@univerjs/thread-comment-ui/lib/index.css',
       '@univerjs/docs-thread-comment-ui/lib/index.css',
-      '@yudao/univer-docs-ui/lib/index.css',
+      '@yudaocode/univer-docs-ui/lib/index.css',
     ],
-    pdf: ['@yudao/univer-pdfs-ui/lib/index.css'],
+    pdf: ['@yudaocode/univer-pdfs-ui/lib/index.css'],
   },
 };
 

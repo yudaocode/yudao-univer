@@ -6,9 +6,9 @@
   "license": "Apache-2.0",
   "packageManager": "pnpm@10.34.5",
   "scripts": {
-    "dev": "pnpm --filter @yudao/univer-playground dev",
-    "build": "pnpm --filter @yudao/univer-pdfs build && pnpm --filter @yudao/univer-pdfs-ui build && pnpm --filter @yudao/univer-docs build && pnpm --filter @yudao/univer-docs-ui build && pnpm --filter @yudao/univer-sheets build && pnpm --filter @yudao/univer-sheets-ui build && pnpm --filter @yudao/univer-runtime-bundle build",
-    "build:all": "pnpm run build && pnpm --filter @yudao/univer-playground build",
+    "dev": "pnpm --filter @yudaocode/univer-playground dev",
+    "build": "pnpm --filter @yudaocode/univer-pdfs build && pnpm --filter @yudaocode/univer-pdfs-ui build && pnpm --filter @yudaocode/univer-docs build && pnpm --filter @yudaocode/univer-docs-ui build && pnpm --filter @yudaocode/univer-sheets build && pnpm --filter @yudaocode/univer-sheets-ui build && pnpm --filter @yudaocode/univer-runtime-bundle build",
+    "build:all": "pnpm run build && pnpm --filter @yudaocode/univer-playground build",
     "test": "pnpm --filter \"./packages/*\" test",
     "test:e2e": "playwright test",
     "typecheck": "pnpm -r run typecheck",

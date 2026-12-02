@@ -84,7 +84,7 @@ export interface IHttpSilentPrintAdapterConfig {
 }
 
 /**
- * Pluggable Import / Export / Save / Silent-Print SPI for `@yudao/univer-pdfs`.
+ * Pluggable Import / Export / Save / Silent-Print SPI for `@yudaocode/univer-pdfs`.
  * By default, all operations run purely in the browser. Host applications (e.g. Spring Boot / Node.js / Local Print Agent)
  * can override any hook to delegate heavy parsing, rendering, silent printing, or persistence.
  */
@@ -118,7 +118,7 @@ function uint8ToBase64(bytes: Uint8Array): string {
 }
 
 /**
- * Creates a ready-to-use HTTP Silent Print Bridge adapter connecting `@yudao/univer-pdfs`
+ * Creates a ready-to-use HTTP Silent Print Bridge adapter connecting `@yudaocode/univer-pdfs`
  * to local print daemons (`lodop`, `qz-tray`, or `yudao-print-agent`).
  */
 export function createHttpSilentPrintAdapter(config: IHttpSilentPrintAdapterConfig): IPdfIoAdapter {

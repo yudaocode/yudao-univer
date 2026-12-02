@@ -1,6 +1,6 @@
 import { DependentOn, Inject, Injector, LocaleService, LocaleType, Plugin, UniverInstanceType } from '@univerjs/core';
 import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
-import { IPdfIoService, UniverPdfsPlugin } from '@yudao/univer-pdfs';
+import { IPdfIoService, UniverPdfsPlugin } from '@yudaocode/univer-pdfs';
 import { type IUniverPdfsUIConfig, PdfsUIController } from './controllers/pdfs-ui.controller';
 import enUS from './locale/en-US';
 import zhCN from './locale/zh-CN';
@@ -12,7 +12,7 @@ export const UNIVER_PDFS_UI_PLUGIN_NAME = 'UNIVER_PDFS_UI_PLUGIN';
 @DependentOn(UniverRenderEnginePlugin, UniverPdfsPlugin)
 export class UniverPdfsUIPlugin extends Plugin {
   static override pluginName = UNIVER_PDFS_UI_PLUGIN_NAME;
-  static override packageName = '@yudao/univer-pdfs-ui';
+  static override packageName = '@yudaocode/univer-pdfs-ui';
   static override type = UniverInstanceType.UNIVER_PDF;
 
   constructor(

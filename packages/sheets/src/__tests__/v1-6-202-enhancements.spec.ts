@@ -51,7 +51,7 @@ function createHeadlessUniver(config?: ConstructorParameters<typeof UniverSheets
   return { univer, univerAPI };
 }
 
-describe('@yudao/univer-sheets v1.6.202 enterprise enhancements', () => {
+describe('@yudaocode/univer-sheets v1.6.202 enterprise enhancements', () => {
   it('1) round-trips browser .xlsx <dataValidations>, <conditionalFormatting> (<dxfs>), and floating images (xl/drawings + xl/media) with zero false warnings', async () => {
     const sourceWorkbook: IWorkbookData = {
       id: 'wb-xlsx-full',

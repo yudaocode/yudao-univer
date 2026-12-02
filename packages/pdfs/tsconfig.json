@@ -4,7 +4,7 @@
     "rootDir": "./src",
     "outDir": "./lib",
     "paths": {
-      "@yudao/univer-pdfs": ["./src/index.ts"]
+      "@yudaocode/univer-pdfs": ["./src/index.ts"]
     }
   },
   "include": ["src"]

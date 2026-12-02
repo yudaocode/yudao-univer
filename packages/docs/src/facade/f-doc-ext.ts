@@ -312,7 +312,7 @@ import {
   ToggleDocSubscriptCommand,
   ToggleDocSuperscriptCommand,
   UpdateDocHyperlinkCommand,
-} from '@yudao/univer-docs';
+} from '@yudaocode/univer-docs';
 
 export class FEnterpriseDoc {
   constructor(

@@ -55,7 +55,7 @@ import {
   SetPdfPageSizeCommand,
   UpdatePdfElementsCommand,
   UpdatePdfUnitPropsCommand,
-} from '@yudao/univer-pdfs';
+} from '@yudaocode/univer-pdfs';
 import React, { useState } from 'react';
 import { of } from 'rxjs';
 import {

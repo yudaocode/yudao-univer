@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createVueDesignerController, loadUniverRuntime } from '../index';
 
-describe('@yudao/univer-runtime-bundle', () => {
+describe('@yudaocode/univer-runtime-bundle', () => {
   it(
     'lazily resolves excel, word, and pdf entry modules with pure codec helpers',
     async () => {

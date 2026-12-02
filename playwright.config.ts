@@ -46,7 +46,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'pnpm --filter @yudao/univer-playground exec vite --port 5188 --strictPort',
+    command: 'pnpm --filter @yudaocode/univer-playground exec vite --port 5188 --strictPort',
     url: 'http://localhost:5188',
     reuseExistingServer: true,
     timeout: 60_000,

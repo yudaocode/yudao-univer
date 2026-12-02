@@ -50,7 +50,7 @@ function extractStoreZipEntriesForTest(zipBytes: Uint8Array): Map<string, string
   return map;
 }
 
-describe('@yudao/univer-docs v1.6.202 enhancements', () => {
+describe('@yudaocode/univer-docs v1.6.202 enhancements', () => {
   it('1) supports Contract Track Changes (insert/delete styling, accept/reject offset updates, and genuine OOXML <w:ins>/<w:del> .docx round-trip)', async () => {
     const univer = new Univer({ locale: LocaleType.ZH_CN });
     univer.registerPlugin(UniverRenderEnginePlugin);
