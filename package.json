@@ -13,7 +13,7 @@
     "test:e2e": "playwright test",
     "typecheck": "pnpm -r run typecheck",
     "release:check": "pnpm run build && pnpm run typecheck && node ./scripts/verify-release.mjs",
-    "release:publish": "pnpm run release:check && pnpm -r --filter \"./packages/*\" publish --access public --registry https://registry.npmjs.org/ --no-git-checks"
+    "release:publish": "pnpm run release:check && pnpm publish -r --filter \"./packages/*\" --access public --registry https://registry.npmjs.org/ --no-git-checks"
   },
   "devDependencies": {
     "@playwright/test": "1.64.1",
