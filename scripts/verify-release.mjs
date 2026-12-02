@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,7 +36,7 @@ const BUILTINS = new Set([
 
 function collectTargetPaths(target, out = []) {
   if (typeof target === 'string') {
-    out.push(target);
+    if (!target.includes('*')) out.push(target);
   } else if (target && typeof target === 'object') {
     for (const v of Object.values(target)) {
       collectTargetPaths(v, out);
@@ -65,6 +66,74 @@ function scanExternalImports(dir, declared, undeclared, baseDir) {
         }
       }
     }
+  }
+}
+
+function verifySelfContainedBrowserDir(pkgDir, rootVersion, errors) {
+  const browserDir = path.join(pkgDir, 'browser');
+  const manifestPath = path.join(browserDir, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    errors.push('@yudaocode/univer-runtime-bundle: missing browser/manifest.json');
+    return;
+  }
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (manifest.version !== rootVersion) {
+    errors.push(`browser/manifest.json version ${manifest.version} !== ${rootVersion}`);
+  }
+  const requiredEntries = ['sheets', 'sheets-workbench', 'docs', 'docs-workbench', 'pdf', 'pdf-workbench'];
+  for (const entryName of requiredEntries) {
+    const entryMeta = manifest.entries?.[entryName];
+    if (!entryMeta) {
+      errors.push(`browser/manifest.json missing entry "${entryName}"`);
+      continue;
+    }
+    if (!fs.existsSync(path.join(browserDir, entryMeta.entry))) {
+      errors.push(`browser/ missing entry script ${entryMeta.entry}`);
+    }
+    if (entryMeta.style && !fs.existsSync(path.join(browserDir, entryMeta.style))) {
+      errors.push(`browser/ missing entry style ${entryMeta.style}`);
+    }
+  }
+  if (!fs.existsSync(path.join(browserDir, 'pdfjs/pdf.worker.min.js'))) {
+    errors.push('browser/ missing pdfjs/pdf.worker.min.js');
+  }
+  if (!fs.existsSync(path.join(browserDir, 'pdfjs/cmaps'))) {
+    errors.push('browser/ missing pdfjs/cmaps');
+  }
+  if (!fs.existsSync(path.join(browserDir, 'pdfjs/standard_fonts'))) {
+    errors.push('browser/ missing pdfjs/standard_fonts');
+  }
+
+  // Verify SRI sha384 integrity of every listed file and ensure top-level ESM imports are relative
+  const bareImportErrors = [];
+  for (const [relFile, meta] of Object.entries(manifest.files || {})) {
+    const full = path.join(browserDir, relFile);
+    if (!fs.existsSync(full)) {
+      errors.push(`browser/manifest.json lists missing file: ${relFile}`);
+      continue;
+    }
+    const buf = fs.readFileSync(full);
+    if (buf.length !== meta.size) {
+      errors.push(`browser/${relFile} size ${buf.length} !== manifest ${meta.size}`);
+    }
+    const actualIntegrity = `sha384-${crypto.createHash('sha384').update(buf).digest('base64')}`;
+    if (actualIntegrity !== meta.integrity) {
+      errors.push(`browser/${relFile} SRI mismatch: ${actualIntegrity} !== ${meta.integrity}`);
+    }
+    if (relFile.endsWith('.js') && !relFile.startsWith('pdfjs/')) {
+      const head = buf.toString('utf8', 0, Math.min(buf.length, 4096));
+      const importStmtRe = /(?:^|;)\s*import(?:[\s\w{},*$]+from)?\s*["']([^"']+)["']/g;
+      let m;
+      while ((m = importStmtRe.exec(head))) {
+        const spec = m[1];
+        if (!spec.startsWith('./') && !spec.startsWith('../')) {
+          bareImportErrors.push(`${spec} in browser/${relFile}`);
+        }
+      }
+    }
+  }
+  if (bareImportErrors.length > 0) {
+    errors.push(`browser/ contains unbundled bare imports: ${bareImportErrors.slice(0, 10).join(', ')}`);
   }
 }
 
@@ -115,6 +184,10 @@ try {
       errors.push(`${pkgJson.name}: undeclared runtime imports -> ${[...undeclared].join(', ')}`);
     }
 
+    if (shortName === 'runtime-bundle') {
+      verifySelfContainedBrowserDir(pkgDir, rootVersion, errors);
+    }
+
     execFileSync('pnpm', ['--dir', pkgDir, 'pack', '--pack-destination', tmpDir], {
       stdio: 'pipe',
     });
@@ -134,6 +207,7 @@ try {
       (f) =>
         f.includes('ajreport') ||
         f.startsWith('package/src/') ||
+        f.startsWith('package/browser-src/') ||
         f.includes('__tests__') ||
         f.includes('node_modules')
     );
@@ -142,6 +216,9 @@ try {
     }
     if (!tarList.includes('package/README.md') || !tarList.includes('package/LICENSE')) {
       errors.push(`${pkgJson.name}: tarball missing README.md or LICENSE`);
+    }
+    if (shortName === 'runtime-bundle' && !tarList.includes('package/browser/manifest.json')) {
+      errors.push(`${pkgJson.name}: tarball missing package/browser/manifest.json`);
     }
 
     const packedPkgRaw = execFileSync('tar', ['-xzf', tgzPath, '-O', 'package/package.json'], {

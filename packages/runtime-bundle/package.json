@@ -1,7 +1,7 @@
 {
   "name": "@yudaocode/univer-runtime-bundle",
-  "version": "1.6.204",
-  "description": "On-demand ESM split runtime bundle & framework-agnostic Vue3/Vben5 HostAdapter bridge for yudao-univer (Excel, Word, PDF)",
+  "version": "1.6.205",
+  "description": "On-demand ESM split runtime bundle, self-contained CDN browser bundle, & framework-agnostic Vue3/Vben5 HostAdapter bridge for yudao-univer (Excel, Word, PDF)",
   "license": "Apache-2.0",
   "type": "module",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",
@@ -20,6 +20,7 @@
     "excel",
     "word",
     "pdf",
+    "cdn",
     "vue3",
     "vben"
   ],
@@ -29,7 +30,8 @@
   },
   "files": [
     "dist",
-    "lib"
+    "lib",
+    "browser"
   ],
   "main": "./lib/cjs/index.cjs",
   "module": "./lib/es/index.js",
@@ -86,10 +88,13 @@
       }
     },
     "./manifest.json": "./dist/manifest.json",
+    "./browser/manifest.json": "./browser/manifest.json",
+    "./browser/*": "./browser/*",
     "./package.json": "./package.json"
   },
   "scripts": {
-    "build": "tsup && node ./scripts/write-manifest.mjs",
+    "build": "tsup && node ./scripts/write-manifest.mjs && node ./scripts/build-browser.mjs",
+    "build:browser": "node ./scripts/build-browser.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "build:ajreport": "cd ajreport && npm ci && bash prepare-source.sh && node build.mjs"
@@ -149,5 +154,11 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "rxjs": "^7.8.1"
+  },
+  "devDependencies": {
+    "jsbarcode": "3.12.3",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "4.10.38",
+    "qrcode": "1.5.4"
   }
 }

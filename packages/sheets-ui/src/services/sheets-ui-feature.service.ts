@@ -26,6 +26,14 @@ export interface IUniverSheetsUIFeatures {
   outlines?: boolean;
   /** Show Query Parameter Bar configurator inside Bind sub-tab */
   queryParamsConfig?: boolean;
+  /** Allow HTML5 drag-and-drop of dataset fields onto cells. Default: `true` */
+  fieldDrag?: boolean;
+  /** Show placeholder syntax (`${}` vs `#{}`) selector inside Bind sub-tab. Default: `true` */
+  syntaxSelector?: boolean;
+  /** Show advanced parent-cell / filter / zone / tree / subtotal controls inside Bind sub-tab. Default: `true` */
+  advancedCellBinding?: boolean;
+  /** Show built-in dynamic expansion preview & export modal entry button. Default: `true` */
+  builtinPreviewModal?: boolean;
 }
 
 export type IResolvedSheetsUIFeatures = Required<IUniverSheetsUIFeatures>;
@@ -45,6 +53,10 @@ export function resolveSheetsUIFeatures(raw?: IUniverSheetsUIFeatures): IResolve
     loopBlocks: raw?.loopBlocks ?? datasetBinding,
     outlines: raw?.outlines ?? datasetBinding,
     queryParamsConfig: raw?.queryParamsConfig ?? datasetBinding,
+    fieldDrag: raw?.fieldDrag ?? true,
+    syntaxSelector: raw?.syntaxSelector ?? true,
+    advancedCellBinding: raw?.advancedCellBinding ?? true,
+    builtinPreviewModal: raw?.builtinPreviewModal ?? true,
   };
 }
 

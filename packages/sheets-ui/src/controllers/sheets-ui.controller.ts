@@ -75,7 +75,18 @@ export class SheetsExtUIController extends Disposable {
       this._config.defaultOpenInspector &&
       (this._config.features?.datasetBinding || this._config.features?.printTemplate)
     ) {
-      setTimeout(() => openSheetInspectorSidebar(this._sidebarService), 120);
+      let disposed = false;
+      const timer = setTimeout(() => {
+        if (!disposed) {
+          openSheetInspectorSidebar(this._sidebarService);
+        }
+      }, 120);
+      this.disposeWithMe({
+        dispose: () => {
+          disposed = true;
+          clearTimeout(timer);
+        },
+      });
     }
   }
 

@@ -1,0 +1,363 @@
+import {
+  ICommandService,
+  type IDocumentData,
+  LocaleType,
+  mergeLocales,
+  Univer,
+} from '@univerjs/core';
+import { FUniver } from '@univerjs/core/facade';
+import DesignEnUS from '@univerjs/design/locale/en-US';
+import DesignZhCN from '@univerjs/design/locale/zh-CN';
+import { DocSelectionManagerService, UniverDocsPlugin } from '@univerjs/docs';
+import '@univerjs/docs/facade';
+import { UniverDocsHyperLinkPlugin } from '@univerjs/docs-hyper-link';
+import { UniverDocsHyperLinkUIPlugin } from '@univerjs/docs-hyper-link-ui';
+import DocsHyperLinkUIEnUS from '@univerjs/docs-hyper-link-ui/locale/en-US';
+import DocsHyperLinkUIZhCN from '@univerjs/docs-hyper-link-ui/locale/zh-CN';
+import { UniverDocsUIPlugin } from '@univerjs/docs-ui';
+import DocsUIEnUS from '@univerjs/docs-ui/locale/en-US';
+import DocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN';
+import '@univerjs/docs-ui/facade';
+import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
+import { UniverFindReplacePlugin } from '@univerjs/find-replace';
+import FindReplaceEnUS from '@univerjs/find-replace/locale/en-US';
+import FindReplaceZhCN from '@univerjs/find-replace/locale/zh-CN';
+import { UniverUIPlugin } from '@univerjs/ui';
+import UIEnUS from '@univerjs/ui/locale/en-US';
+import UIZhCN from '@univerjs/ui/locale/zh-CN';
+import '@univerjs/ui/facade';
+import {
+  exportDocHtmlString,
+  exportDocToMarkdown,
+  exportDocToPdfBytes,
+  exportDocxBytes,
+  IDocSdtService,
+  type IDocTableRowLoopConfig,
+  inspectDocxExportCapabilities,
+  parseDocxBytesWithReport,
+  parseTableRowsInStream,
+  SetDocTableRowLoopCommand,
+  UniverDocsExtPlugin,
+  writeDocTemplateMetadataToSnapshot,
+} from '@yudaocode/univer-docs';
+import '@yudaocode/univer-docs/facade';
+import { defaultTheme } from '../src/collab-and-automation';
+import {
+  BROWSER_RUNTIME_VERSION,
+  buildHiddenMenuConfig,
+  cloneSnapshot,
+  type ICommandGuardOptions,
+  installCommandGuard,
+  UNIVER_BASE_VERSION,
+} from './shared-hooks';
+
+import '@univerjs/design/lib/index.css';
+import '@univerjs/ui/lib/index.css';
+import '@univerjs/drawing-ui/lib/index.css';
+import '@univerjs/docs-ui/lib/index.css';
+import '@univerjs/docs-drawing-ui/lib/index.css';
+import '@univerjs/docs-hyper-link-ui/lib/index.css';
+import '@univerjs/find-replace/lib/index.css';
+
+export const RUNTIME = Object.freeze({
+  univer: UNIVER_BASE_VERSION,
+  version: BROWSER_RUNTIME_VERSION,
+  api: 1,
+  entry: 'docs',
+});
+
+const DOCUMENT_FLAVOR_TRADITIONAL = 1;
+const TOKEN_RE = /[$#]\{#?([\p{L}\p{N}_.[\]-]+)\}/gu;
+
+export function createEmptyDocument(overrides?: Partial<IDocumentData>): IDocumentData {
+  return {
+    id: overrides?.id || 'doc-1',
+    title: overrides?.title ?? '',
+    body: {
+      dataStream: '\r\n',
+      paragraphs: [{ startIndex: 0 }],
+      sectionBreaks: [{ startIndex: 1 }],
+      textRuns: [],
+      customBlocks: [],
+      tables: [],
+      customRanges: [],
+    },
+    documentStyle: {
+      pageSize: { width: 595.28, height: 841.89 },
+      marginTop: 56,
+      marginBottom: 56,
+      marginLeft: 64,
+      marginRight: 64,
+      documentFlavor: DOCUMENT_FLAVOR_TRADITIONAL,
+    },
+    tableSource: {},
+    drawings: {},
+    drawingsOrder: [],
+    headers: {},
+    footers: {},
+    resources: [],
+    ...(overrides ?? {}),
+  } as IDocumentData;
+}
+
+export const io = {
+  encodeDocx: (snapshot: IDocumentData) => exportDocxBytes(snapshot),
+  decodeDocx: async (bytes: Uint8Array | ArrayBuffer, name?: string) => {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const report = await parseDocxBytesWithReport(u8, name);
+    return { snapshot: report.documentData, warnings: report.warnings ?? [] };
+  },
+  inspectDocx: (snapshot: IDocumentData) => inspectDocxExportCapabilities(snapshot),
+  encodeMarkdown: (snapshot: IDocumentData) => exportDocToMarkdown(snapshot),
+  encodeHtml: (snapshot: IDocumentData) => exportDocHtmlString(snapshot),
+  encodePdf: (snapshot: IDocumentData) => exportDocToPdfBytes(snapshot),
+};
+
+export function extractReferencedDatasetCodes(text: string): string[] {
+  const codes: string[] = [];
+  for (const match of String(text || '').matchAll(TOKEN_RE)) {
+    const code = match[1].split('.')[0];
+    if (code && !codes.includes(code)) codes.push(code);
+  }
+  return codes;
+}
+
+export interface IBrowserDocsMountOptions extends ICommandGuardOptions {
+  mode?: 'edit' | 'view';
+  snapshot?: Partial<IDocumentData> | null;
+  locale?: 'zh-CN' | 'en-US';
+  onSelection?: (info: {
+    segmentId: string;
+    offset: number;
+    row: {
+      tableId: string;
+      rowIndex: number;
+      rowCount: number;
+      text: string;
+      setCodes: string[];
+      loop: IDocTableRowLoopConfig | null;
+    } | null;
+  }) => void;
+  prepareSnapshot?: (snapshot: IDocumentData, context: { mode: 'edit' | 'view' }) => IDocumentData;
+  transformSavedSnapshot?: (snapshot: IDocumentData) => IDocumentData;
+  hiddenMenus?: string[];
+}
+
+function normalizeDocsArgs(
+  snapshotOrOptions?: Partial<IDocumentData> | IBrowserDocsMountOptions | null,
+  maybeOptions?: IBrowserDocsMountOptions
+): { snapshot: Partial<IDocumentData> | null; options: IBrowserDocsMountOptions } {
+  if (
+    snapshotOrOptions &&
+    typeof snapshotOrOptions === 'object' &&
+    !('body' in snapshotOrOptions) &&
+    !('documentStyle' in snapshotOrOptions) &&
+    maybeOptions === undefined
+  ) {
+    const opts = snapshotOrOptions as IBrowserDocsMountOptions;
+    return { snapshot: opts.snapshot ?? null, options: opts };
+  }
+  return {
+    snapshot: (snapshotOrOptions as Partial<IDocumentData> | null) ?? maybeOptions?.snapshot ?? null,
+    options: maybeOptions ?? {},
+  };
+}
+
+export async function mountDocument(
+  container: HTMLElement,
+  snapshotOrOptions?: Partial<IDocumentData> | IBrowserDocsMountOptions | null,
+  maybeOptions?: IBrowserDocsMountOptions
+) {
+  const { snapshot: rawSnapshot, options } = normalizeDocsArgs(snapshotOrOptions, maybeOptions);
+  const mode: 'edit' | 'view' = options.mode === 'edit' ? 'edit' : 'view';
+
+  let data = cloneSnapshot((rawSnapshot as IDocumentData) || createEmptyDocument());
+  data.documentStyle = data.documentStyle || {};
+  if (!data.documentStyle.documentFlavor) {
+    data.documentStyle.documentFlavor = DOCUMENT_FLAVOR_TRADITIONAL;
+  }
+  if (mode === 'view') {
+    (data as any).disabled = true;
+  }
+  if (options.prepareSnapshot) {
+    data = options.prepareSnapshot(data, { mode });
+  }
+
+  const withDrawing = mode === 'edit' || Object.keys(data.drawings ?? {}).length > 0;
+  const drawingMod = withDrawing ? await import('./docs-lazy-drawing') : null;
+
+  const zhLocale = mergeLocales(
+    DesignZhCN,
+    UIZhCN,
+    DocsUIZhCN,
+    DocsHyperLinkUIZhCN,
+    FindReplaceZhCN,
+    ...(drawingMod ? [drawingMod.DrawingUIZhCN, drawingMod.DocsDrawingUIZhCN] : [])
+  );
+  const enLocale = mergeLocales(
+    DesignEnUS,
+    UIEnUS,
+    DocsUIEnUS,
+    DocsHyperLinkUIEnUS,
+    FindReplaceEnUS,
+    ...(drawingMod ? [drawingMod.DrawingUIEnUS, drawingMod.DocsDrawingUIEnUS] : [])
+  );
+
+  const univer = new Univer({
+    theme: defaultTheme,
+    locale: options.locale === 'en-US' ? LocaleType.EN_US : LocaleType.ZH_CN,
+    locales: {
+      [LocaleType.ZH_CN]: zhLocale,
+      [LocaleType.EN_US]: enLocale,
+    },
+  });
+
+  try {
+    univer.registerPlugin(UniverRenderEnginePlugin);
+    univer.registerPlugin(UniverUIPlugin, {
+      container,
+      header: mode === 'edit',
+      toolbar: mode === 'edit',
+      contextMenu: mode === 'edit',
+      footer: false,
+      menu: buildHiddenMenuConfig(options.hiddenMenus),
+    } as any);
+    univer.registerPlugin(UniverDocsPlugin);
+    univer.registerPlugin(UniverDocsUIPlugin, {
+      container,
+      layout: { docContainerConfig: { footer: false } },
+    } as any);
+    if (drawingMod) {
+      univer.registerPlugin(drawingMod.UniverDrawingPlugin);
+      univer.registerPlugin(drawingMod.UniverDrawingUIPlugin);
+      univer.registerPlugin(drawingMod.UniverDocsDrawingPlugin);
+      univer.registerPlugin(drawingMod.UniverDocsDrawingUIPlugin);
+    }
+    univer.registerPlugin(UniverDocsHyperLinkPlugin);
+    univer.registerPlugin(UniverDocsHyperLinkUIPlugin);
+    univer.registerPlugin(UniverFindReplacePlugin);
+    univer.registerPlugin(UniverDocsExtPlugin, {
+      mode: mode === 'view' ? 'view' : 'design',
+    });
+
+    const injector = univer.__getInjector();
+    const univerAPI = FUniver.newAPI(univer) as any;
+    let docHandle: any = null;
+
+    const guard = installCommandGuard(univer, {
+      ...options,
+      getSnapshot: () => docHandle?.save(),
+    });
+
+    docHandle = univerAPI.createDocument(data);
+    const unitId = docHandle.getId();
+    const sdtService = injector.get(IDocSdtService);
+    const selections = injector.get(DocSelectionManagerService);
+    const disposables: Array<{ dispose?: () => void }> = [guard.disposable];
+
+    const getBody = () => docHandle.getDocumentDataModel().getSnapshot().body || { dataStream: '' };
+    const getRowLoops = () => cloneSnapshot(sdtService.getTemplateMetadata(unitId).tableRowLoops || {});
+
+    const findRowAtOffset = (offset: number) => {
+      const body = getBody();
+      const table = (body.tables || []).find((t: any) => offset >= t.startIndex && offset < t.endIndex);
+      if (!table) return null;
+      const rows = parseTableRowsInStream(body.dataStream || '', table.startIndex, table.endIndex);
+      const row = rows.find((r) => offset >= r.rowStart && offset <= r.rowEndInclusive);
+      if (!row) return null;
+      const text = row.cells.map((c) => c.rawText).join('\t');
+      const loop = getRowLoops()[`${table.tableId}:${row.rowIndex}`] || null;
+      return {
+        tableId: table.tableId,
+        rowIndex: row.rowIndex,
+        rowCount: rows.length,
+        text,
+        setCodes: extractReferencedDatasetCodes(text),
+        loop,
+      };
+    };
+
+    const getActiveRange = () => {
+      const r = selections.getActiveTextRange();
+      return r ? { offset: r.startOffset, endOffset: r.endOffset, segmentId: r.segmentId || '' } : null;
+    };
+
+    const getActiveRow = () => {
+      const r = getActiveRange();
+      return r && !r.segmentId ? findRowAtOffset(r.offset) : null;
+    };
+
+    if (options.onSelection) {
+      const sub = selections.textSelection$.subscribe((param: any) => {
+        if (param?.unitId && param.unitId !== unitId) return;
+        const r = getActiveRange();
+        if (!r) return;
+        options.onSelection!({
+          segmentId: r.segmentId,
+          offset: r.offset,
+          row: r.segmentId ? null : findRowAtOffset(r.offset),
+        });
+      });
+      disposables.push({ dispose: () => sub.unsubscribe() });
+    }
+
+    const saveSnapshot = (): IDocumentData => {
+      let saved: IDocumentData = cloneSnapshot(docHandle.save());
+      writeDocTemplateMetadataToSnapshot(saved, sdtService.getTemplateMetadata(unitId));
+      if (options.transformSavedSnapshot) {
+        saved = options.transformSavedSnapshot(saved);
+      }
+      return saved;
+    };
+
+    return {
+      type: 'word' as const,
+      mode,
+      univerAPI,
+      document: docHandle,
+      getSnapshot: saveSnapshot,
+      save: saveSnapshot,
+      getBlocked: guard.getBlocked,
+      dispose() {
+        for (const d of disposables) d?.dispose?.();
+        univer.dispose();
+      },
+      insertText(text: string) {
+        if (mode !== 'edit' || !text) return false;
+        const r = getActiveRange();
+        if (r) {
+          const inserted = docHandle.insertText(r.offset, text, r.segmentId || undefined);
+          if (inserted && !r.segmentId && docHandle.setSelection) {
+            const caret = r.offset + text.length;
+            docHandle.setSelection(caret, caret);
+          }
+          return inserted;
+        }
+        const len = (getBody().dataStream || '').length;
+        return docHandle.insertText(Math.max(0, len - 2), text);
+      },
+      getActiveRow,
+      setRowLoop(tableId: string, rowIndex: number, config: IDocTableRowLoopConfig | null) {
+        if (mode !== 'edit') return false;
+        return injector.get(ICommandService).syncExecuteCommand(SetDocTableRowLoopCommand.id, {
+          unitId,
+          tableId,
+          rowIndex,
+          config: config || null,
+        });
+      },
+      getRowLoops,
+      async exportFile(exportOptions: { format?: 'docx' | 'md' | 'html' | 'pdf' } = {}) {
+        const snap = saveSnapshot();
+        const fmt = exportOptions.format ?? 'docx';
+        if (fmt === 'md') return new TextEncoder().encode(io.encodeMarkdown(snap));
+        if (fmt === 'html') return new TextEncoder().encode(io.encodeHtml(snap));
+        if (fmt === 'pdf') return io.encodePdf(snap);
+        return io.encodeDocx(snap);
+      },
+    };
+  } catch (err) {
+    univer.dispose();
+    throw err;
+  }
+}

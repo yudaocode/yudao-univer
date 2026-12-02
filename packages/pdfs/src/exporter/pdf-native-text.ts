@@ -833,10 +833,17 @@ async function tryExtractViaPdfjsFallback(
   if (!pdfjsLib || typeof pdfjsLib.getDocument !== 'function') return null;
 
   try {
+    const globalAssets = (globalThis as Record<string, any>)?.__YUDAO_UNIVER_PDFJS_ASSETS__;
     const loadingTask = pdfjsLib.getDocument({
       data: pdfBytes.slice(),
       disableWorker: true,
       isEvalSupported: false,
+      ...(globalAssets?.cMapUrl
+        ? { cMapUrl: globalAssets.cMapUrl, cMapPacked: globalAssets.cMapPacked ?? true }
+        : {}),
+      ...(globalAssets?.standardFontDataUrl
+        ? { standardFontDataUrl: globalAssets.standardFontDataUrl }
+        : {}),
     });
     const pdfDoc = await loadingTask.promise;
     const out: Record<string, IPdfNativeTextSpan[]> = {};

@@ -18,8 +18,14 @@ export function configurePdfjsAssets(assets?: IPdfjsAssetsConfig): void {
   }
 }
 
+function resolveGlobalPdfjsAssets(): IPdfjsAssetsConfig | undefined {
+  const g = (globalThis as Record<string, any>)?.__YUDAO_UNIVER_PDFJS_ASSETS__;
+  return g && typeof g === 'object' ? (g as IPdfjsAssetsConfig) : undefined;
+}
+
 export function getPdfjsAssetsConfig(): IPdfjsAssetsConfig | undefined {
-  return configuredAssets ? { ...configuredAssets } : undefined;
+  const eff = configuredAssets ?? resolveGlobalPdfjsAssets();
+  return eff ? { ...eff } : undefined;
 }
 
 function ensurePdfjsWorker(assets?: IPdfjsAssetsConfig): void {
@@ -115,7 +121,7 @@ function loadPdfDocument(
   dataUri: string,
   overrideAssets?: IPdfjsAssetsConfig
 ): Promise<pdfjsLib.PDFDocumentProxy> {
-  const effectiveAssets = overrideAssets ?? configuredAssets;
+  const effectiveAssets = overrideAssets ?? configuredAssets ?? resolveGlobalPdfjsAssets();
   ensurePdfjsWorker(effectiveAssets);
 
   const bytes = dataUriToUint8Array(dataUri);

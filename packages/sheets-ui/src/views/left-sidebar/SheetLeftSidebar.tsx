@@ -227,11 +227,18 @@ export const SheetLeftSidebar: React.FC = () => {
                     <button
                       key={field.key}
                       type="button"
-                      draggable
+                      draggable={features.fieldDrag}
+                      data-sheet-field={fieldExpr}
                       className="yudao-sheet-field-btn"
                       onDragStart={(e) => {
+                        if (!features.fieldDrag) return;
                         e.dataTransfer.setData('application/x-yudao-sheet-field', fieldExpr);
-                        e.dataTransfer.setData('text/plain', fieldExpr);
+                        e.dataTransfer.setData(
+                          'text/plain',
+                          metadata.placeholderSyntax === 'hash'
+                            ? `#{${fieldExpr.replace(/^#/, '')}}`
+                            : fieldExpr
+                        );
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
                       onClick={() =>

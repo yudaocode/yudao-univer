@@ -1960,10 +1960,17 @@ export async function renderPdfBytesToImages(
       const pdfjsLib: any = await import('pdfjs-dist');
       const getDoc = pdfjsLib?.getDocument ?? pdfjsLib?.default?.getDocument;
       if (typeof getDoc === 'function') {
+        const globalAssets = (globalThis as Record<string, any>)?.__YUDAO_UNIVER_PDFJS_ASSETS__;
         const loadingTask = getDoc({
           data: pdfBytes.slice(),
           disableWorker: true,
           isEvalSupported: false,
+          ...(globalAssets?.cMapUrl
+            ? { cMapUrl: globalAssets.cMapUrl, cMapPacked: globalAssets.cMapPacked ?? true }
+            : {}),
+          ...(globalAssets?.standardFontDataUrl
+            ? { standardFontDataUrl: globalAssets.standardFontDataUrl }
+            : {}),
         });
         const pdfJsDoc = await loadingTask.promise;
         try {

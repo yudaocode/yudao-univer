@@ -1,0 +1,567 @@
+import {
+  ICommandService,
+  type IWorkbookData,
+  LocaleType,
+  mergeLocales,
+  Univer,
+} from '@univerjs/core';
+import { FUniver } from '@univerjs/core/facade';
+import DesignEnUS from '@univerjs/design/locale/en-US';
+import DesignZhCN from '@univerjs/design/locale/zh-CN';
+import { UniverDocsPlugin } from '@univerjs/docs';
+import { UniverDocsUIPlugin } from '@univerjs/docs-ui';
+import DocsUIEnUS from '@univerjs/docs-ui/locale/en-US';
+import DocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN';
+import { UniverFormulaEnginePlugin } from '@univerjs/engine-formula';
+import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
+import { SheetsSelectionsService, UniverSheetsPlugin } from '@univerjs/sheets';
+import SheetsEnUS from '@univerjs/sheets/locale/en-US';
+import SheetsZhCN from '@univerjs/sheets/locale/zh-CN';
+import { CalculationMode, UniverSheetsFormulaPlugin } from '@univerjs/sheets-formula';
+import { UniverSheetsFormulaUIPlugin } from '@univerjs/sheets-formula-ui';
+import SheetsFormulaUIEnUS from '@univerjs/sheets-formula-ui/locale/en-US';
+import SheetsFormulaUIZhCN from '@univerjs/sheets-formula-ui/locale/zh-CN';
+import { UniverSheetsNumfmtPlugin } from '@univerjs/sheets-numfmt';
+import { UniverSheetsNumfmtUIPlugin } from '@univerjs/sheets-numfmt-ui';
+import SheetsNumfmtUIEnUS from '@univerjs/sheets-numfmt-ui/locale/en-US';
+import SheetsNumfmtUIZhCN from '@univerjs/sheets-numfmt-ui/locale/zh-CN';
+import { UniverSheetsUIPlugin } from '@univerjs/sheets-ui';
+import SheetsUIEnUS from '@univerjs/sheets-ui/locale/en-US';
+import SheetsUIZhCN from '@univerjs/sheets-ui/locale/zh-CN';
+import { ISidebarService, UniverUIPlugin } from '@univerjs/ui';
+import UIEnUS from '@univerjs/ui/locale/en-US';
+import UIZhCN from '@univerjs/ui/locale/zh-CN';
+import '@univerjs/ui/facade';
+import '@univerjs/sheets/facade';
+import '@univerjs/sheets-ui/facade';
+import '@univerjs/sheets-formula/facade';
+import '@univerjs/sheets-numfmt/facade';
+import {
+  BindSheetCellDatasetCommand,
+  type ISheetIoAdapter,
+  ISheetTemplateService,
+  scanWorkbookBoundCells,
+  UniverSheetsExtPlugin,
+} from '@yudaocode/univer-sheets';
+import '@yudaocode/univer-sheets/facade';
+import {
+  type IUniverSheetsUIFeatures,
+  openSheetInspectorSidebar,
+  SHEET_INSPECTOR_SIDEBAR_ID,
+  UniverSheetsExtUIPlugin,
+} from '@yudaocode/univer-sheets-ui';
+import YudaoSheetsUIEnUS from '@yudaocode/univer-sheets-ui/locale/en-US';
+import YudaoSheetsUIZhCN from '@yudaocode/univer-sheets-ui/locale/zh-CN';
+import { distinctUntilChanged, map, merge } from 'rxjs';
+import { defaultTheme } from '../src/collab-and-automation';
+import { createEmptySnapshot, type IBrowserSheetsMountOptions, io, listCharts } from './sheets';
+import {
+  BROWSER_RUNTIME_VERSION,
+  buildHiddenMenuConfig,
+  cloneSnapshot,
+  type HostDatasetInput,
+  installCommandGuard,
+  normalizeHostDatasetsForSheets,
+  registerExtraChineseFonts,
+  UNIVER_BASE_VERSION,
+} from './shared-hooks';
+
+import '@univerjs/design/lib/index.css';
+import '@univerjs/ui/lib/index.css';
+import '@univerjs/docs-ui/lib/index.css';
+import '@univerjs/drawing-ui/lib/index.css';
+import '@univerjs/sheets-ui/lib/index.css';
+import '@univerjs/sheets-drawing-ui/lib/index.css';
+import '@univerjs/sheets-formula-ui/lib/index.css';
+import '@univerjs/sheets-numfmt-ui/lib/index.css';
+import '@univerjs/sheets-filter-ui/lib/index.css';
+import '@univerjs/sheets-sort-ui/lib/index.css';
+import '@univerjs/sheets-data-validation-ui/lib/index.css';
+import '@univerjs/sheets-conditional-formatting-ui/lib/index.css';
+import '@univerjs/sheets-hyper-link-ui/lib/index.css';
+import '@univerjs/find-replace/lib/index.css';
+import '@yudaocode/univer-sheets-ui/styles.css';
+
+export const RUNTIME = Object.freeze({
+  univer: UNIVER_BASE_VERSION,
+  version: BROWSER_RUNTIME_VERSION,
+  api: 1,
+  entry: 'sheets-workbench',
+});
+
+export { createEmptySnapshot, io, listCharts };
+
+const DEFAULT_CHART_COMPONENT_KEY = 'ExternalSheetChart';
+
+export interface IBrowserSheetsWorkbenchOptions extends IBrowserSheetsMountOptions {
+  datasets?: HostDatasetInput[];
+  sampleData?: Record<string, unknown>;
+  placeholderSyntax?: 'dollar' | 'hash';
+  features?: IUniverSheetsUIFeatures;
+  defaultOpenInspector?: boolean;
+  ioAdapter?: ISheetIoAdapter;
+  dragFieldMimeTypes?: string[];
+  localeOverrides?: Record<string, any>;
+}
+
+function normalizeWorkbenchArgs(
+  snapshotOrOptions?: Partial<IWorkbookData> | IBrowserSheetsWorkbenchOptions | null,
+  maybeOptions?: IBrowserSheetsWorkbenchOptions
+): { snapshot: Partial<IWorkbookData> | null; options: IBrowserSheetsWorkbenchOptions } {
+  if (
+    snapshotOrOptions &&
+    typeof snapshotOrOptions === 'object' &&
+    !('sheets' in snapshotOrOptions) &&
+    !('sheetOrder' in snapshotOrOptions) &&
+    maybeOptions === undefined
+  ) {
+    const opts = snapshotOrOptions as IBrowserSheetsWorkbenchOptions;
+    return { snapshot: opts.snapshot ?? null, options: opts };
+  }
+  return {
+    snapshot: (snapshotOrOptions as Partial<IWorkbookData> | null) ?? maybeOptions?.snapshot ?? null,
+    options: maybeOptions ?? {},
+  };
+}
+
+export async function mountWorkbench(
+  container: HTMLElement,
+  snapshotOrOptions?: Partial<IWorkbookData> | IBrowserSheetsWorkbenchOptions | null,
+  maybeOptions?: IBrowserSheetsWorkbenchOptions
+) {
+  const { snapshot: rawSnapshot, options } = normalizeWorkbenchArgs(snapshotOrOptions, maybeOptions);
+  const syntax: 'dollar' | 'hash' = options.placeholderSyntax ?? (options.snapshotContract === 'aj' ? 'hash' : 'dollar');
+  const contract: 'default' | 'aj' = options.snapshotContract ?? (syntax === 'hash' ? 'aj' : 'default');
+  const chartKey = options.chartComponentKey || DEFAULT_CHART_COMPONENT_KEY;
+
+  let data = cloneSnapshot((rawSnapshot as IWorkbookData) || createEmptySnapshot());
+  if (options.prepareSnapshot) {
+    data = options.prepareSnapshot(data, { mode: 'edit' });
+  }
+
+  const drawingMod = await import('./sheets-lazy-drawing');
+  const featureMod = await import('./sheets-lazy-features');
+
+  const zhLocale = mergeLocales(
+    DesignZhCN,
+    UIZhCN,
+    DocsUIZhCN,
+    SheetsZhCN,
+    SheetsUIZhCN,
+    SheetsFormulaUIZhCN,
+    SheetsNumfmtUIZhCN,
+    drawingMod.DrawingUIZhCN,
+    drawingMod.SheetsDrawingUIZhCN,
+    featureMod.SheetsCFUIZhCN,
+    featureMod.SheetsDVUIZhCN,
+    featureMod.SheetsFilterUIZhCN,
+    featureMod.SheetsSortUIZhCN,
+    featureMod.SheetsHyperLinkUIZhCN,
+    featureMod.FindReplaceZhCN,
+    YudaoSheetsUIZhCN,
+    ...(options.localeOverrides ? [options.localeOverrides] : [])
+  );
+  const enLocale = mergeLocales(
+    DesignEnUS,
+    UIEnUS,
+    DocsUIEnUS,
+    SheetsEnUS,
+    SheetsUIEnUS,
+    SheetsFormulaUIEnUS,
+    SheetsNumfmtUIEnUS,
+    drawingMod.DrawingUIEnUS,
+    drawingMod.SheetsDrawingUIEnUS,
+    featureMod.SheetsCFUIEnUS,
+    featureMod.SheetsDVUIEnUS,
+    featureMod.SheetsFilterUIEnUS,
+    featureMod.SheetsSortUIEnUS,
+    featureMod.SheetsHyperLinkUIEnUS,
+    featureMod.FindReplaceEnUS,
+    YudaoSheetsUIEnUS
+  );
+
+  const univer = new Univer({
+    theme: defaultTheme,
+    locale: options.locale === 'en-US' ? LocaleType.EN_US : LocaleType.ZH_CN,
+    locales: {
+      [LocaleType.ZH_CN]: zhLocale,
+      [LocaleType.EN_US]: enLocale,
+    },
+  });
+
+  try {
+    univer.registerPlugin(UniverRenderEnginePlugin);
+    univer.registerPlugin(UniverFormulaEnginePlugin);
+    univer.registerPlugin(UniverUIPlugin, {
+      container,
+      header: true,
+      toolbar: true,
+      contextMenu: true,
+      footer: true,
+      menu: buildHiddenMenuConfig(options.hiddenMenus),
+    } as any);
+    univer.registerPlugin(UniverDocsPlugin);
+    univer.registerPlugin(UniverDocsUIPlugin);
+    univer.registerPlugin(UniverSheetsPlugin);
+    univer.registerPlugin(UniverSheetsUIPlugin, { formulaBar: true } as any);
+    univer.registerPlugin(UniverSheetsFormulaPlugin, {
+      initialFormulaComputing: CalculationMode.WHEN_EMPTY,
+    });
+    univer.registerPlugin(UniverSheetsFormulaUIPlugin);
+    univer.registerPlugin(UniverSheetsNumfmtPlugin);
+    univer.registerPlugin(UniverSheetsNumfmtUIPlugin);
+    univer.registerPlugin(drawingMod.UniverDrawingPlugin);
+    univer.registerPlugin(drawingMod.UniverDrawingUIPlugin);
+    univer.registerPlugin(drawingMod.UniverSheetsDrawingPlugin);
+    univer.registerPlugin(drawingMod.UniverSheetsDrawingUIPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsConditionalFormattingPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsConditionalFormattingUIPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsDataValidationPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsDataValidationUIPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsFilterPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsFilterUIPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsSortPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsSortUIPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsHyperLinkPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsHyperLinkUIPlugin);
+    univer.registerPlugin(featureMod.UniverFindReplacePlugin);
+    univer.registerPlugin(featureMod.UniverSheetsFindReplacePlugin);
+
+    univer.registerPlugin(UniverSheetsExtPlugin, {
+      snapshotContract: contract,
+      datasetMarkers: options.datasetMarkers ?? true,
+      ...(options.ioAdapter ? { io: options.ioAdapter } : {}),
+    });
+    univer.registerPlugin(UniverSheetsExtUIPlugin, {
+      defaultOpenInspector: options.defaultOpenInspector ?? true,
+      features: options.features ?? { datasetBinding: true, printTemplate: true },
+    });
+
+    const injector = univer.__getInjector();
+    const commandService = injector.get(ICommandService);
+    const univerAPI = FUniver.newAPI(univer) as any;
+    let workbook: any = null;
+    let internalDepth = 0;
+
+    const runInternal = <T>(fn: () => T): T => {
+      internalDepth++;
+      try {
+        return fn();
+      } finally {
+        internalDepth--;
+      }
+    };
+
+    const guard = installCommandGuard(univer, {
+      ...options,
+      getSnapshot: () => workbook?.save(),
+      isInternal: () => internalDepth > 0,
+    });
+
+    registerExtraChineseFonts(univerAPI);
+
+    if (options.renderChart) {
+      const { createElement, useEffect, useRef } = drawingMod;
+      const ChartHost = function ExternalSheetChartHost(props: any) {
+        const elementRef = useRef<HTMLDivElement | null>(null);
+        const instanceRef = useRef<{ update?: (c: any) => void; dispose?: () => void } | null>(null);
+        useEffect(() => {
+          const chart = props.data || {};
+          if (elementRef.current) {
+            instanceRef.current =
+              (options.renderChart!(elementRef.current, chart, {
+                mode: 'edit',
+                chartId: chart.chart_id || chart.id || '',
+                sheetId: props.subUnitId || '',
+              }) as any) || null;
+          }
+          return () => {
+            instanceRef.current?.dispose?.();
+            instanceRef.current = null;
+          };
+        }, []);
+        const mountedRef = useRef(false);
+        useEffect(() => {
+          if (!mountedRef.current) {
+            mountedRef.current = true;
+            return;
+          }
+          instanceRef.current?.update?.(props.data || {});
+        }, [props.data]);
+        return createElement('div', {
+          ref: elementRef,
+          'data-sheet-chart': (props.data && (props.data.chart_id || props.data.id)) || '',
+          style: {
+            width: '100%',
+            height: '100%',
+            background: '#fff',
+            overflow: 'hidden',
+            border: '1px solid #c5c5c5',
+            boxSizing: 'border-box',
+          },
+        });
+      };
+      univerAPI.registerComponent(chartKey, ChartHost);
+    }
+
+    workbook = univerAPI.createWorkbook(data);
+    const unitId = workbook.getId();
+    const disposables: Array<{ dispose?: () => void }> = [guard.disposable];
+
+    const templateService = injector.get(ISheetTemplateService);
+    const setDatasets = (datasets?: HostDatasetInput[]) => {
+      const current = templateService.getTemplateMetadata(unitId);
+      templateService.setTemplateMetadata(unitId, {
+        ...current,
+        placeholderSyntax: syntax,
+        datasets: normalizeHostDatasetsForSheets(datasets, { defaultIsList: true }),
+        ...(options.sampleData !== undefined ? { sampleData: cloneSnapshot(options.sampleData) } : {}),
+      });
+    };
+    setDatasets(options.datasets ?? []);
+
+    const buildCellInfo = (sheet: any, row: number, column: number) => {
+      const range = sheet.getRange(row, column);
+      const cell = range.getCellData() || {};
+      const merged = (sheet.getMergeData() ?? []).some((item: any) => {
+        const r = item.getRange ? item.getRange() : item;
+        return row >= r.startRow && row <= r.endRow && column >= r.startColumn && column <= r.endColumn;
+      });
+      return {
+        sheetId: sheet.getSheetId(),
+        row,
+        column,
+        value: cell.v == null ? (cell.p ? range.getDisplayValue() : '') : cell.v,
+        formula: cell.f || '',
+        custom: cloneSnapshot(cell.custom) || {},
+        merged,
+      };
+    };
+
+    const getActiveCellPos = () => {
+      const cell = workbook.getActiveCell();
+      if (!cell) return null;
+      const r = cell.getRange();
+      return { row: r.startRow, column: r.startColumn };
+    };
+
+    const getActiveCell = () => {
+      const sheet = workbook.getActiveSheet();
+      const pos = sheet && getActiveCellPos();
+      return pos ? buildCellInfo(sheet, pos.row, pos.column) : null;
+    };
+
+    if (options.onSelection) {
+      const selections = injector.get(SheetsSelectionsService);
+      const sub = merge(selections.selectionMoveEnd$, selections.selectionSet$)
+        .pipe(
+          map(() => {
+            const sheet = workbook.getActiveSheet();
+            const pos = sheet && getActiveCellPos();
+            return pos ? `${sheet.getSheetId()}:${pos.row}:${pos.column}` : '';
+          }),
+          distinctUntilChanged()
+        )
+        .subscribe(() => {
+          const cell = getActiveCell();
+          if (cell) options.onSelection!(cell);
+        });
+      disposables.push({ dispose: () => sub.unsubscribe() });
+    }
+
+    const dragMimeTypes = options.dragFieldMimeTypes ?? [
+      'application/x-yudao-sheet-field',
+      'application/x-aj-field',
+    ];
+    if (univerAPI.Event?.Drop) {
+      disposables.push(
+        univerAPI.addEvent(univerAPI.Event.Drop, (params: any) => {
+          const sheetId = params.worksheet
+            ? params.worksheet.getSheetId()
+            : workbook.getActiveSheet().getSheetId();
+          let fieldExpr = '';
+          for (const mime of dragMimeTypes) {
+            try {
+              fieldExpr = params.dataTransfer?.getData(mime) || '';
+              if (fieldExpr) break;
+            } catch {
+              fieldExpr = '';
+            }
+          }
+          if (fieldExpr) {
+            const sheet = workbook.getSheetBySheetId(sheetId);
+            const mergedRange = sheet
+              ? (sheet.getMergeData() ?? [])
+                  .map((m: any) => (m.getRange ? m.getRange() : m))
+                  .find(
+                    (r: any) =>
+                      params.row >= r.startRow &&
+                      params.row <= r.endRow &&
+                      params.column >= r.startColumn &&
+                      params.column <= r.endColumn
+                  )
+              : null;
+            runInternal(() =>
+              commandService.syncExecuteCommand(BindSheetCellDatasetCommand.id, {
+                unitId,
+                subUnitId: sheetId,
+                row: mergedRange ? mergedRange.startRow : params.row,
+                col: mergedRange ? mergedRange.startColumn : params.column,
+                expression: fieldExpr,
+                syntax,
+              })
+            );
+            return;
+          }
+          options.onDrop?.({
+            row: params.row,
+            column: params.column,
+            sheetId,
+            dataTransfer: params.dataTransfer,
+          });
+        })
+      );
+    }
+
+    const findChartSheet = (id: string) => {
+      for (const sh of workbook.getSheets()) {
+        if (sh.getFloatDomById?.(id)) return sh;
+      }
+      return null;
+    };
+
+    const saveSnapshot = (): IWorkbookData => {
+      let saved: IWorkbookData = cloneSnapshot(workbook.save());
+      if (options.materializeSharedFormulas !== false) {
+        for (const sheetId of Object.keys(saved.sheets ?? {})) {
+          const cellData = (saved.sheets as any)[sheetId]?.cellData ?? {};
+          const sh = workbook.getSheetBySheetId(sheetId);
+          for (const r of Object.keys(cellData)) {
+            for (const c of Object.keys(cellData[r] ?? {})) {
+              const cell = cellData[r][c];
+              if (cell?.si && !cell.f && sh) {
+                const formula = sh.getRange(Number(r), Number(c)).getFormula();
+                if (formula) cell.f = formula;
+              }
+            }
+          }
+        }
+      }
+      if (options.transformSavedSnapshot) {
+        saved = options.transformSavedSnapshot(saved);
+      }
+      return saved;
+    };
+
+    const sidebarService = injector.get(ISidebarService);
+    const isInspectorOpen = () =>
+      Boolean(sidebarService.visible && sidebarService.options?.id === SHEET_INSPECTOR_SIDEBAR_ID);
+
+    return {
+      type: 'excel' as const,
+      mode: 'workbench' as const,
+      univerAPI,
+      workbook,
+      getActiveCell,
+      isInspectorOpen,
+      setInspectorOpen(open: boolean) {
+        if (open === isInspectorOpen()) return;
+        if (open) openSheetInspectorSidebar(sidebarService);
+        else sidebarService.close(SHEET_INSPECTOR_SIDEBAR_ID);
+      },
+      getSnapshot: saveSnapshot,
+      save: saveSnapshot,
+      setDatasets,
+      getBlocked: guard.getBlocked,
+      listBoundCells: () => scanWorkbookBoundCells(workbook.save(), undefined),
+      async endEditing() {
+        if (workbook.endEditingAsync) await workbook.endEditingAsync(true);
+      },
+      dispose() {
+        for (const d of disposables) d?.dispose?.();
+        univer.dispose();
+      },
+      setCellValue(row: number, column: number, value: unknown) {
+        workbook.getActiveSheet().getRange(row, column).setValue(value);
+      },
+      setCellCustom(row: number, column: number, patch: Record<string, unknown>) {
+        const range = workbook.getActiveSheet().getRange(row, column);
+        const custom: Record<string, unknown> = { ...((range.getCellData() || {}).custom || {}) };
+        for (const key of Object.keys(patch || {})) {
+          if (patch[key] == null || patch[key] === '') delete custom[key];
+          else custom[key] = patch[key];
+        }
+        range.setCustomMetaData(Object.keys(custom).length ? custom : null);
+      },
+      getSelectionRange() {
+        const sheet = workbook.getActiveSheet();
+        const range = sheet?.getActiveRange();
+        if (!range) return null;
+        const r = range.getRange();
+        return { sheetId: sheet.getSheetId(), row: [r.startRow, r.endRow], column: [r.startColumn, r.endColumn] };
+      },
+      getRangeValues(sheetId: string, range: { row: [number, number]; column: [number, number] }) {
+        const sheet = workbook.getSheetBySheetId(sheetId) || workbook.getActiveSheet();
+        const target = sheet.getRange(
+          range.row[0],
+          range.column[0],
+          range.row[1] - range.row[0] + 1,
+          range.column[1] - range.column[0] + 1
+        );
+        const values = target.getValues();
+        const displays = target.getDisplayValues();
+        return values.map((line: unknown[], r: number) =>
+          line.map((v: unknown, c: number) => ({ v: v == null ? null : v, m: displays[r][c] }))
+        );
+      },
+      listCharts: () => listCharts(workbook.save(), chartKey),
+      addChart(chart: any, box: { left: number; top: number; width: number; height: number }) {
+        const sheet = workbook.getActiveSheet();
+        const id = chart?.chart_id || chart?.id || `chart-${Date.now()}`;
+        const offsetX = 46;
+        const offsetY = 20;
+        const added = sheet.addFloatDomToPosition(
+          {
+            componentKey: chartKey,
+            allowTransform: true,
+            initPosition: {
+              startX: box.left + offsetX,
+              startY: box.top + offsetY,
+              endX: box.left + box.width + offsetX,
+              endY: box.top + box.height + offsetY,
+            },
+            data: chart,
+          },
+          id
+        );
+        return added ? id : null;
+      },
+      updateChart(id: string, chart: any) {
+        const sheet = findChartSheet(id);
+        if (!sheet) return false;
+        sheet.updateFloatDom(id, { data: chart });
+        return true;
+      },
+      removeChart(id: string) {
+        const sheet = findChartSheet(id);
+        if (!sheet) return false;
+        sheet.removeFloatDom(id);
+        return true;
+      },
+      async exportFile(exportOptions: { format?: 'xlsx' | 'csv' | 'pdf' | 'docx' | 'xls' } = {}) {
+        const snap = saveSnapshot();
+        const fmt = exportOptions.format ?? 'xlsx';
+        if (fmt === 'csv') return new TextEncoder().encode(io.encodeCsv(snap));
+        if (fmt === 'pdf') return io.encodePdf(snap);
+        if (fmt === 'docx') return io.encodeDocx(snap);
+        if (fmt === 'xls') return io.encodeXls(snap);
+        return io.encodeXlsx(snap);
+      },
+    };
+  } catch (err) {
+    univer.dispose();
+    throw err;
+  }
+}
+
+export { mountWorkbench as mountWorkbook };

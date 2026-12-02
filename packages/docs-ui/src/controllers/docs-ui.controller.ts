@@ -80,7 +80,18 @@ export class DocsExtUIController extends Disposable {
     this._initWorkbenchParts();
 
     if (this._config.defaultOpenInspector && this._config.features?.sdtControls) {
-      setTimeout(() => openDocInspectorSidebar(this._sidebarService), 120);
+      let disposed = false;
+      const timer = setTimeout(() => {
+        if (!disposed) {
+          openDocInspectorSidebar(this._sidebarService);
+        }
+      }, 120);
+      this.disposeWithMe({
+        dispose: () => {
+          disposed = true;
+          clearTimeout(timer);
+        },
+      });
     }
   }
 

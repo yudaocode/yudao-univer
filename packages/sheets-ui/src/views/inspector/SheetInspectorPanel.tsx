@@ -485,21 +485,23 @@ export const SheetInspectorPanel: React.FC = () => {
             </span>
           </div>
 
-          <label className="yudao-sheet-field-row">
-            <span>占位符语法规范</span>
-            <select
-              value={metadata.placeholderSyntax ?? 'dollar'}
-              onChange={(e) =>
-                templateService.setTemplateMetadata(unitId, {
-                  ...metadata,
-                  placeholderSyntax: e.target.value as 'dollar' | 'hash',
-                })
-              }
-            >
-              <option value="dollar">${'{set.field}'}（标准模板语法）</option>
-              <option value="hash">#{'{set.field}'}（兼容 AJ-Report / 中国式报表）</option>
-            </select>
-          </label>
+          {features.syntaxSelector && (
+            <label className="yudao-sheet-field-row">
+              <span>占位符语法规范</span>
+              <select
+                value={metadata.placeholderSyntax ?? 'dollar'}
+                onChange={(e) =>
+                  templateService.setTemplateMetadata(unitId, {
+                    ...metadata,
+                    placeholderSyntax: e.target.value as 'dollar' | 'hash',
+                  })
+                }
+              >
+                <option value="dollar">${'{set.field}'}（标准模板语法）</option>
+                <option value="hash">#{'{set.field}'}（兼容 AJ-Report / 中国式报表）</option>
+              </select>
+            </label>
+          )}
 
           <label className="yudao-sheet-field-row">
             <span>绑定字段写入 {activeRef}</span>
@@ -517,6 +519,9 @@ export const SheetInspectorPanel: React.FC = () => {
               }}
             >
               <option value="">-- 未绑定（普通单元格） --</option>
+              {currentBoundKey && !allFields.some((f) => f.key === currentBoundKey) && (
+                <option value={currentBoundKey}>{currentBoundKey}（当前已绑定字段）</option>
+              )}
               {allFields.map((f) => (
                 <option key={f.key} value={f.key}>
                   {f.label} ({f.key})
@@ -535,10 +540,14 @@ export const SheetInspectorPanel: React.FC = () => {
             >
               <option value="v">纵向向下扩展行 (List)</option>
               <option value="h">横向向右扩展列 (Cross-Tab 交叉表)</option>
-              <option value="none">不扩展（静态单值替换）</option>
+              {features.advancedCellBinding && (
+                <option value="none">不扩展（静态单值替换）</option>
+              )}
             </select>
           </label>
 
+          {features.advancedCellBinding && (
+          <>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
             <label className="yudao-sheet-field-row">
               <span>左父格 (leftParentCell)</span>
@@ -719,6 +728,8 @@ export const SheetInspectorPanel: React.FC = () => {
               </select>
             </label>
           </div>
+          </>
+          )}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
@@ -730,14 +741,16 @@ export const SheetInspectorPanel: React.FC = () => {
               <span>相邻相同分组值自动纵向合并单元格 (Group)</span>
             </label>
 
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={Boolean(cellMeta.autoSeq)}
-                onChange={(e) => patchCellMeta({ autoSeq: e.target.checked || undefined })}
-              />
-              <span>自动生成递增序号 (=SEQ / 按组重排)</span>
-            </label>
+            {features.advancedCellBinding && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(cellMeta.autoSeq)}
+                  onChange={(e) => patchCellMeta({ autoSeq: e.target.checked || undefined })}
+                />
+                <span>自动生成递增序号 (=SEQ / 按组重排)</span>
+              </label>
+            )}
 
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
               <input
@@ -748,31 +761,33 @@ export const SheetInspectorPanel: React.FC = () => {
               <span>伴随同行列表自动复制扩展 (auto)</span>
             </label>
 
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={Boolean(cellMeta.treeConfig?.enabled)}
-                onChange={(e) => {
-                  if (!e.target.checked) {
-                    patchCellMeta({ treeConfig: undefined });
-                  } else {
-                    patchCellMeta({
-                      treeConfig: {
-                        enabled: true,
-                        idField: cellMeta.treeConfig?.idField || 'id',
-                        parentIdField: cellMeta.treeConfig?.parentIdField || 'parentId',
-                        indentSpaces: 2,
-                        defaultCollapsed: false,
-                      },
-                    });
-                  }
-                }}
-              />
-              <span>启用树形折叠报表 (左父格/树形折叠)</span>
-            </label>
+            {features.advancedCellBinding && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(cellMeta.treeConfig?.enabled)}
+                  onChange={(e) => {
+                    if (!e.target.checked) {
+                      patchCellMeta({ treeConfig: undefined });
+                    } else {
+                      patchCellMeta({
+                        treeConfig: {
+                          enabled: true,
+                          idField: cellMeta.treeConfig?.idField || 'id',
+                          parentIdField: cellMeta.treeConfig?.parentIdField || 'parentId',
+                          indentSpaces: 2,
+                          defaultCollapsed: false,
+                        },
+                      });
+                    }
+                  }}
+                />
+                <span>启用树形折叠报表 (左父格/树形折叠)</span>
+              </label>
+            )}
           </div>
 
-          {cellMeta.treeConfig?.enabled && (
+          {features.advancedCellBinding && cellMeta.treeConfig?.enabled && (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
               <label className="yudao-sheet-field-row">
                 <span>节点主键字段 (idField)</span>
@@ -801,49 +816,53 @@ export const SheetInspectorPanel: React.FC = () => {
             </div>
           )}
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-            <label className="yudao-sheet-field-row">
-              <span>分组小计 (Subtotal)</span>
-              <select
-                value={cellMeta.subtotal ?? 'NONE'}
-                onChange={(e) =>
-                  patchCellMeta({
-                    subtotal:
-                      e.target.value === 'NONE'
-                        ? undefined
-                        : (e.target.value as ISheetCellYudaoMeta['subtotal']),
-                  })
-                }
-              >
-                <option value="NONE">无分组小计</option>
-                <option value="SUM">组末求和 (SUM)</option>
-                <option value="AVG">组末均值 (AVG)</option>
-                <option value="MAX">组末最大 (MAX)</option>
-                <option value="MIN">组末最小 (MIN)</option>
-                <option value="COUNT">组末计数 (COUNT)</option>
-              </select>
-            </label>
-            {features.loopBlocks && (
-              <label className="yudao-sheet-field-row">
-                <span>区域循环块行数 (LoopBlock)</span>
-                <select
-                  value={cellMeta.loopBlockSpanRows ?? 1}
-                  onChange={(e) => {
-                    const n = Number(e.target.value);
-                    patchCellMeta({
-                      loopBlockSpanRows: n > 1 ? n : undefined,
-                      loopBlockGapRows: n > 1 ? 1 : undefined,
-                    });
-                  }}
-                >
-                  <option value={1}>1 行（常规单行列表）</option>
-                  <option value={2}>2 行块循环（标签卡）</option>
-                  <option value={3}>3 行块循环（标准工资条）</option>
-                  <option value={4}>4 行块循环（凭证/工牌）</option>
-                </select>
-              </label>
-            )}
-          </div>
+          {(features.advancedCellBinding || features.loopBlocks) && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+              {features.advancedCellBinding && (
+                <label className="yudao-sheet-field-row">
+                  <span>分组小计 (Subtotal)</span>
+                  <select
+                    value={cellMeta.subtotal ?? 'NONE'}
+                    onChange={(e) =>
+                      patchCellMeta({
+                        subtotal:
+                          e.target.value === 'NONE'
+                            ? undefined
+                            : (e.target.value as ISheetCellYudaoMeta['subtotal']),
+                      })
+                    }
+                  >
+                    <option value="NONE">无分组小计</option>
+                    <option value="SUM">组末求和 (SUM)</option>
+                    <option value="AVG">组末均值 (AVG)</option>
+                    <option value="MAX">组末最大 (MAX)</option>
+                    <option value="MIN">组末最小 (MIN)</option>
+                    <option value="COUNT">组末计数 (COUNT)</option>
+                  </select>
+                </label>
+              )}
+              {features.loopBlocks && (
+                <label className="yudao-sheet-field-row">
+                  <span>区域循环块行数 (LoopBlock)</span>
+                  <select
+                    value={cellMeta.loopBlockSpanRows ?? 1}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      patchCellMeta({
+                        loopBlockSpanRows: n > 1 ? n : undefined,
+                        loopBlockGapRows: n > 1 ? 1 : undefined,
+                      });
+                    }}
+                  >
+                    <option value={1}>1 行（常规单行列表）</option>
+                    <option value={2}>2 行块循环（标签卡）</option>
+                    <option value={3}>3 行块循环（标准工资条）</option>
+                    <option value={4}>4 行块循环（凭证/工牌）</option>
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
 
           {features.loopBlocks && (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
@@ -883,7 +902,13 @@ export const SheetInspectorPanel: React.FC = () => {
             </div>
           )}
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: features.advancedCellBinding ? '1fr 1fr' : '1fr',
+              gap: 6,
+            }}
+          >
             <label className="yudao-sheet-field-row">
               <span>条件隐藏行 (hideIf)</span>
               <input
@@ -893,65 +918,69 @@ export const SheetInspectorPanel: React.FC = () => {
                 onChange={(e) => patchCellMeta({ hideIf: e.target.value || undefined })}
               />
             </label>
-            <label className="yudao-sheet-field-row">
-              <span>票据补足 N 倍数空行</span>
-              <input
-                type="number"
-                min={0}
-                max={50}
-                placeholder="0 不补"
-                value={cellMeta.padBlankRowsToMultipleOf ?? 0}
-                onChange={(e) => {
-                  const n = Number(e.target.value);
-                  patchCellMeta({ padBlankRowsToMultipleOf: n > 1 ? n : undefined });
-                }}
-              />
-            </label>
+            {features.advancedCellBinding && (
+              <label className="yudao-sheet-field-row">
+                <span>票据补足 N 倍数空行</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  placeholder="0 不补"
+                  value={cellMeta.padBlankRowsToMultipleOf ?? 0}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    patchCellMeta({ padBlankRowsToMultipleOf: n > 1 ? n : undefined });
+                  }}
+                />
+              </label>
+            )}
           </div>
 
-          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="yudao-sheet-btn"
-              style={{ flex: 1 }}
-              onClick={() =>
-                commandService.syncExecuteCommand(ToggleSheetGroupCollapseCommand.id, {
-                  unitId,
-                  collapsed: true,
-                })
-              }
-            >
-              收起分组
-            </button>
-            <button
-              type="button"
-              className="yudao-sheet-btn"
-              style={{ flex: 1 }}
-              onClick={() =>
-                commandService.syncExecuteCommand(ToggleSheetGroupCollapseCommand.id, {
-                  unitId,
-                  collapsed: false,
-                })
-              }
-            >
-              展开分组
-            </button>
-            <button
-              type="button"
-              className="yudao-sheet-btn"
-              style={{ flex: 1 }}
-              title="折叠或展开当前选中行的树形子节点"
-              onClick={() =>
-                commandService.syncExecuteCommand(ToggleSheetTreeNodeCommand.id, {
-                  unitId,
-                  sheetId: sheet.getSheetId(),
-                  rowIndex: activeRow,
-                })
-              }
-            >
-              树折叠切换
-            </button>
-          </div>
+          {features.advancedCellBinding && (
+            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="yudao-sheet-btn"
+                style={{ flex: 1 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(ToggleSheetGroupCollapseCommand.id, {
+                    unitId,
+                    collapsed: true,
+                  })
+                }
+              >
+                收起分组
+              </button>
+              <button
+                type="button"
+                className="yudao-sheet-btn"
+                style={{ flex: 1 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(ToggleSheetGroupCollapseCommand.id, {
+                    unitId,
+                    collapsed: false,
+                  })
+                }
+              >
+                展开分组
+              </button>
+              <button
+                type="button"
+                className="yudao-sheet-btn"
+                style={{ flex: 1 }}
+                title="折叠或展开当前选中行的树形子节点"
+                onClick={() =>
+                  commandService.syncExecuteCommand(ToggleSheetTreeNodeCommand.id, {
+                    unitId,
+                    sheetId: sheet.getSheetId(),
+                    rowIndex: activeRow,
+                  })
+                }
+              >
+                树折叠切换
+              </button>
+            </div>
+          )}
 
           {features.outlines && (
             <>
@@ -3055,15 +3084,17 @@ export const SheetInspectorPanel: React.FC = () => {
         </div>
       )}
 
-      <button
-        type="button"
-        className="yudao-sheet-btn"
-        onClick={() =>
-          commandService.syncExecuteCommand(OpenSheetModalOperation.id, { tab: 'export' })
-        }
-      >
-        打开动态展开预览 & 导出 XLSX / PDF
-      </button>
+      {features.builtinPreviewModal && (
+        <button
+          type="button"
+          className="yudao-sheet-btn"
+          onClick={() =>
+            commandService.syncExecuteCommand(OpenSheetModalOperation.id, { tab: 'export' })
+          }
+        >
+          打开动态展开预览 & 导出 XLSX / PDF
+        </button>
+      )}
     </div>
   );
 };

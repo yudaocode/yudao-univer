@@ -1,45 +1,67 @@
 # @yudaocode/univer-runtime-bundle
 
-`yudao-univer` 跨框架统一按需动态分包入口与宿主桥接包（Apache-2.0），面向 **Vue 3 / Vben Admin 5 / React**（Element Plus、Ant Design Vue、Naive UI、TDesign 等）提供一行安装、首屏零负担的 Excel / Word / PDF 三端在线设计与预览能力。
+`yudao-univer` 跨框架统一按需动态分包入口、公共 CDN 外置自包含产物（`browser/`）与宿主桥接包（Apache-2.0），面向 **Vue 3 / Vben Admin 5 / React / 独立 HTML** 提供一行接入、首屏零负担的 Excel / Word / PDF 三端在线编辑与查看能力。
 
-## 安装
+## 方式一：通过公共 CDN 直接按需加载（`browser/` 外置自包含产物）
 
-只需安装一个包即可自动就绪三端所需的全部核心与 UI 依赖：
+无需在宿主工程安装 `@univerjs/*`、`react`、`pdfjs-dist` 等依赖，所有 JS、CSS、共享分片、PDF Worker（`.js`）、CMap 与标准字体均随 `browser/` 目录自包含分发，并内置 `sha384` SRI 完整性清单：
+
+- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.205/browser/`
+- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.205/browser/`
+
+### 1. 使用内置轻量引导器（`browser/index.js`，首屏仅 ~3 KB）
+
+```html
+<div id="app" style="width: 100%; height: 100vh;"></div>
+<script type="module">
+  import { mountBrowserDesigner } from 'https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.205/browser/index.js';
+
+  const handle = await mountBrowserDesigner(document.getElementById('app'), {
+    type: 'excel',        // 'excel' | 'word' | 'pdf'
+    mode: 'workbench',    // 'workbench' (完整工作台) | 'edit' (经典编辑器) | 'view' (严格只读查看)
+  });
+</script>
+```
+
+### 2. 按 `browser/manifest.json` 独立加载六大入口
+
+`browser/manifest.json` 提供 6 个共享底层分片的独立入口（均导出 `RUNTIME = { univer, version, api, entry }` 与纯编解码 `io`）：
+
+| 入口键名 | 脚本 / 样式 | `api` | 用途 |
+| :--- | :--- | :---: | :--- |
+| `sheets` | `sheets.js` / `sheets.css` | `2` | Excel 严格只读查看（`view`）与经典编辑器（`edit`） |
+| `sheets-workbench` | `sheets-workbench.js` / `sheets-workbench.css` | `1` | Excel 报表设计器工作台（字段树、单元格属性面板） |
+| `docs` | `docs.js` / `docs.css` | `1` | Word 分页只读查看（`view`）与经典编辑器（`edit`） |
+| `docs-workbench` | `docs-workbench.js` / `docs-workbench.css` | `1` | Word 结构化控件与模板设计器工作台 |
+| `pdf` | `pdf.js` / `pdf.css` | `1` | PDF 严格只读查看器（懒加载渲染 PDF 字节或快照，零编辑 UI） |
+| `pdf-workbench` | `pdf-workbench.js` / `pdf-workbench.css` | `1` | PDF 套打与签批工作台（支持切换 `view` 预览模式） |
+
+---
+
+## 方式二：通过 npm 工程化按需分片引入（保留原有方式）
 
 ```bash
 pnpm add @yudaocode/univer-runtime-bundle
 ```
 
-## 快速上手
-
 ```ts
 import { mountDesigner } from '@yudaocode/univer-runtime-bundle';
 
 const handle = await mountDesigner(containerEl, {
-  type: 'excel',                 // 'excel' | 'word' | 'pdf' 按需动态加载对应分片
+  type: 'excel',                 // 'excel' | 'word' | 'pdf'
   mode: 'workbench',             // 'workbench' | 'canvas' | 'form' | 'view'
   placeholderSyntax: 'hash',     // 'hash' (#{ds.field}) | 'dollar' (${ds.field})
   defaultIoTarget: 'auto',       // 'browser' | 'server' | 'auto'
   snapshot: initialSnapshot,
   datasets: reportDatasets,
-  dicts: systemDicts,
-  onSave: async (snapshot) => {
-    await saveReportTemplate(snapshot);
-  },
 });
-
-// 导出文件（支持 browser 纯前端编解码或 server 后端委托）
-const pdfBytes = await handle.exportFile({ format: 'pdf', target: 'browser' });
 ```
 
 ## 子路径导出
 
-- `@yudaocode/univer-runtime-bundle`：`mountDesigner`、多实例池、三向合并 Worktree、分页差异对比、分享鉴权、`FEmbed` 嵌入与 MCP/Agent 协同工具集
-- `@yudaocode/univer-runtime-bundle/excel`：Excel 独立分片入口（`mountWorkbook`）
-- `@yudaocode/univer-runtime-bundle/word`：Word 独立分片入口（`mountDocument`）
-- `@yudaocode/univer-runtime-bundle/pdf`：PDF 独立分片入口（`mountPdf`）
-- `@yudaocode/univer-runtime-bundle/vue`：无框架依赖的 Vue 3 / Vben 5 响应式控制器桥接器
-- `@yudaocode/univer-runtime-bundle/manifest.json`：三端 ESM 分片与按需 CSS 清单
+- `@yudaocode/univer-runtime-bundle`：标准 npm 入口（`mountDesigner`、多实例池、Worktree、差异对比、权限、MCP 工具集）
+- `@yudaocode/univer-runtime-bundle/excel` · `/word` · `/pdf` · `/vue` · `/manifest.json`：标准 npm 分片入口
+- `@yudaocode/univer-runtime-bundle/browser/*` · `/browser/manifest.json`：浏览器自包含外置 CDN 产物
 
 ## 文档与源码
 

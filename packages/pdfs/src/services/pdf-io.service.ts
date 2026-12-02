@@ -490,11 +490,18 @@ export async function importPdfSource(
           pdfjsLib = await import('pdfjs-dist').catch(() => null);
         }
         if (pdfjsLib && typeof pdfjsLib.getDocument === 'function') {
+          const globalAssets = (globalThis as Record<string, any>)?.__YUDAO_UNIVER_PDFJS_ASSETS__;
           const task = pdfjsLib.getDocument({
             data: bytes.slice(),
             password: options.password,
             disableWorker: true,
             isEvalSupported: false,
+            ...(globalAssets?.cMapUrl
+              ? { cMapUrl: globalAssets.cMapUrl, cMapPacked: globalAssets.cMapPacked ?? true }
+              : {}),
+            ...(globalAssets?.standardFontDataUrl
+              ? { standardFontDataUrl: globalAssets.standardFontDataUrl }
+              : {}),
           });
           const pdfDoc = await task.promise;
           try {
