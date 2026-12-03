@@ -56,9 +56,11 @@ export function createVueDesignerController<TSnapshot = unknown>(callbacks?: {
   renderChart?: (container: HTMLElement, chartConfig: Record<string, unknown>) => (() => void) | void;
 }): IVueDesignerController<TSnapshot> {
   let activeHandle: IDesignerHandle<TSnapshot> | null = null;
+  let mountSeq = 0;
 
   return {
     async mount(container, props) {
+      const seq = ++mountSeq;
       if (activeHandle) {
         activeHandle.dispose();
         activeHandle = null;
@@ -83,7 +85,12 @@ export function createVueDesignerController<TSnapshot = unknown>(callbacks?: {
         renderChart: callbacks?.renderChart,
       } as IMountDesignerOptions;
 
-      activeHandle = (await mountDesigner(container, mountOpts)) as IDesignerHandle<TSnapshot>;
+      const handle = (await mountDesigner(container, mountOpts)) as IDesignerHandle<TSnapshot>;
+      if (seq !== mountSeq) {
+        handle.dispose();
+        return handle;
+      }
+      activeHandle = handle;
       return activeHandle;
     },
     async updateMode(mode) {
@@ -103,6 +110,7 @@ export function createVueDesignerController<TSnapshot = unknown>(callbacks?: {
       return activeHandle;
     },
     unmount() {
+      mountSeq++;
       if (activeHandle) {
         activeHandle.dispose();
         activeHandle = null;

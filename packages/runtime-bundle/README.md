@@ -2,33 +2,61 @@
 
 `yudao-univer` 跨框架统一按需动态分包入口、公共 CDN 外置自包含产物（`browser/`）与宿主桥接包（Apache-2.0），面向 **Vue 3 / Vben Admin 5 / React / 独立 HTML** 提供一行接入、首屏零负担的 Excel / Word / PDF 三端在线编辑与查看能力。
 
-## 方式一：通过公共 CDN 直接按需加载（`browser/` 外置自包含产物）
+## 方式一：通过公共 CDN 或自托管按需加载（`browser/` 外置自包含产物）
 
 无需在宿主工程安装 `@univerjs/*`、`react`、`pdfjs-dist` 等依赖，所有 JS、CSS、共享分片、PDF Worker（`.js`）、CMap 与标准字体均随 `browser/` 目录自包含分发，并内置 `sha384` SRI 完整性清单：
 
-- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.208/browser/`
-- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.208/browser/`
+- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.209/browser/`
+- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.209/browser/`
+- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.209/browser/`
 
-### 1. 使用内置轻量引导器（`browser/index.js`，首屏仅 ~3 KB）
+### 1. 使用内置轻量加载器（`browser/index.js`，首屏仅 ~5 KB）
 
-```html
-<div id="app" style="width: 100%; height: 100vh;"></div>
-<script type="module">
-  import { mountBrowserDesigner } from 'https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.208/browser/index.js';
+`createBrowserLoader` 与 `mountBrowserDesigner` 原生内置：
+- **入口 JS 与 CSS 双向 `sha384` SRI 完整性校验**：样式走 `<link rel="stylesheet" integrity>`，入口脚本走 `<link rel="modulepreload" integrity>`，并在 `import()` 后二次核对模块 `RUNTIME.{version, entry, api}` 与 `manifest.json` 一致。
+- **失败清理与可重试恢复**：清单、样式或入口脚本因网络抖动或完整性不匹配加载失败时，自动移除异常 DOM 节点并清理内存缓存，再次调用会自动规避浏览器 `ModuleMap` 失败缓存重新拉取。
+- **按实例引用计数释放工作台样式**：同一入口被多个实例（如多页签 / 弹窗）共用时，关闭其中一个实例保留样式；当最后一个实例调用 `dispose()` 销毁时，自动移除工作台 `<link rel="stylesheet">`（默认 `styleReleasePolicy: 'workbench'`，可选 `'all' | 'never'`）。
+- **异步挂载取消保护**：支持传入标准 `signal?: AbortSignal`，组件在异步分片加载期间卸载并 `abort()` 时，晚到实例会自动销毁并归还样式引用计数。
 
-  const handle = await mountBrowserDesigner(document.getElementById('app'), {
-    type: 'excel',              // 'excel' | 'word' | 'pdf'
-    mode: 'workbench',          // 'workbench' (完整工作台) | 'edit' (经典编辑器) | 'view' (严格只读查看)
-    cellMetaLayout: 'nested',   // 'nested' (默认) | 'flat' (仅顶层 expand/group/hideIf/auto，不写 yudaoMeta)
-    placeholderSyntax: 'dollar',// 'dollar' (默认 ${...}) | 'hash' (#{...})
-    implicitExpand: 'none',     // 'none' (默认) | 'v' (未显式设置 expand 的占位符默认按纵向列表处理)
-  });
-</script>
+```ts
+import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.209/browser/index.js';
+
+const loader = createBrowserLoader(
+  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.209/browser/',
+  {
+    verifyIntegrity: true,
+    styleReleasePolicy: 'workbench', // 'workbench' (默认) | 'all' | 'never'
+    expectedApis: {
+      sheets: 3,
+      'sheets-workbench': 2,
+      docs: 1,
+      'docs-workbench': 1,
+      pdf: 1,
+      'pdf-workbench': 1,
+    },
+  }
+);
+
+const abortController = new AbortController();
+const handle = await loader.mountDesigner(containerEl, {
+  type: 'excel',               // 'excel' | 'word' | 'pdf'
+  mode: 'workbench',           // 'workbench' (设计器工作台) | 'edit' (经典编辑器) | 'view' (严格只读查看)
+  signal: abortController.signal,
+  cellMetaLayout: 'nested',    // 'nested' (默认) | 'flat' (仅顶层 expand/group/hideIf/auto，不写 yudaoMeta)
+  placeholderSyntax: 'dollar', // 'dollar' (默认 ${...}) | 'hash' (#{...})
+  implicitExpand: 'none',      // 'none' (默认) | 'v' (未显式设置 expand 的占位符默认按纵向列表处理)
+  snapshot: initialSnapshot,
+  datasets: hostDatasets,
+});
+
+// 页面卸载时：中断未完成挂载并销毁已挂载实例（最后一个工作台实例销毁后自动移除工作台 CSS）
+// abortController.abort();
+// await handle.dispose();
 ```
 
-### 2. 按 `browser/manifest.json` 独立加载六大入口
+若宿主需要直接按入口名挂载（例如回退经典设计器 `sheets` / `docs`），也可直接调用 `await loader.mountEntry('sheets-workbench', containerEl, options)`；若宿主自行调用 `await loader.loadEntry(entryName, { loadStyle: false })`，可配合 `const releaseStyle = await loader.acquireEntryStyle(entryName)` 手动管理样式引用计数。
 
-`browser/manifest.json` 提供 6 个共享底层分片的独立入口（均导出 `RUNTIME = { univer, version, api, entry }` 与纯编解码 `io`）：
+### 2. `browser/manifest.json` 六大入口清单
 
 | 入口键名 | 脚本 / 样式 | `api` | 用途 |
 | :--- | :--- | :---: | :--- |
@@ -59,8 +87,28 @@ const handle = await mountDesigner(containerEl, {
   defaultIoTarget: 'auto',       // 'browser' | 'server' | 'auto'
   snapshot: initialSnapshot,
   datasets: reportDatasets,
+  onSave: async (snap) => {
+    await saveTemplateApi(snap);
+  },
 });
 ```
+
+Vue 3 / Vben 宿主也可导入 `@yudaocode/univer-runtime-bundle/vue` 的 `createVueDesignerController`（内置重入与组件卸载时的晚到句柄自动销毁保护）。
+
+---
+
+## CDN 与 npm 挂载句柄（Handle）行为约定对照
+
+不同接入方式与入口返回的挂载句柄在读取快照、保存回调、更新数据集与销毁上的现有行为约定如下（推荐宿主跨入口复用时优先调用右侧统一写法）：
+
+| 操作场景 | CDN `sheets` / `sheets-workbench` | CDN `docs` / `docs-workbench` | CDN `pdf` / `pdf-workbench` | npm `mountDesigner`（三端统一） | 宿主跨入口推荐写法 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **读取当前快照** | `getSnapshot()` 与 `save()` 均同步返回克隆后的 `IWorkbookData`（编辑态建议先 `await handle.endEditing()` 提交活动单元格输入） | `getSnapshot()` 与 `save()` 均同步返回含模板元数据的 `IDocumentData` | `getSnapshot()` 同步返回 `IPdfUnitData \| null`（仅传服务端 `pdf` 二进制且未附带 `snapshot` 时为 `null`） | `getSnapshot()` 同步返回当前完整快照（自动合并插件资源） | 先 `await handle.endEditing?.()`，再统一调 **`handle.getSnapshot()`** |
+| **执行保存 / `onSave` 回调** | `save()` **仅返回快照**，不触发网络或宿主回调；由宿主拿到快照后调后端保存接口 | `save()` **仅返回快照**，不触发宿主回调 | `pdf-workbench` 的 `await save()` 会依次执行 `await options.onSave?.(snapshot)` 并返回快照；只读 `pdf` 调 `save()` 抛 `READONLY` | `await save()` 触发挂载时传入的 `options.onSave(snapshot)` 回调，返回 `Promise<void>` | 宿主顶部保存按钮统一用 `const snap = handle.getSnapshot()` 自行提交；若依赖组件内保存按钮再配 `onSave` |
+| **动态更新数据集** | `sheets-workbench` 提供同步 `setDatasets(datasets)`（仅更新内存字段树，不进撤销栈）；经典 `sheets` 无侧栏故无此方法 | `docs-workbench` 提供同步 `setDatasets(datasets)`；经典 `docs` 无侧栏故无此方法 | `pdf-workbench` 提供同步 `setDatasets(datasets)`（处于 `view` 模式时暂存，切回 `workbench` 自动生效）；只读 `pdf` 无此方法 | 三端句柄均提供同步 `setDatasets?(datasets)` | 统一调用 **`handle.setDatasets?.(datasets)`** |
+| **销毁实例与样式释放** | `dispose()` 同步返回 `void` | `dispose()` 同步返回 `void` | `dispose()` 异步释放 `pdfjs` 任务与画布观察器，返回 `Promise<void>` | `dispose()` 同步返回 `void` | 统一使用 **`await handle.dispose()`**（经 `createBrowserLoader` / `mountBrowserDesigner` 挂载时，幂等递减样式引用计数，末个实例销毁自动移除工作台 CSS） |
+
+---
 
 ## 子路径导出
 

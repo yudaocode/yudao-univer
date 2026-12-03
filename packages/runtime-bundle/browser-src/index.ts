@@ -1,12 +1,12 @@
 /**
  * Lightweight zero-dependency CDN bootstrap & manifest-verified dynamic loader (`browser/index.js`).
- * Statically imports ZERO Univer / React / PDF.js modules so initial page load is ~3 KB.
+ * Statically imports ZERO Univer / React / PDF.js modules so initial page load stays ~5 KB.
  */
 
 declare const __YUDAO_RUNTIME_VERSION__: string;
 
 const RUNTIME_VERSION: string =
-  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.208';
+  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.209';
 
 export const RUNTIME = Object.freeze({
   univer: '1.6.2',
@@ -22,6 +22,8 @@ export type BrowserEntryName =
   | 'docs-workbench'
   | 'pdf'
   | 'pdf-workbench';
+
+export type BrowserStyleReleasePolicy = 'workbench' | 'all' | 'never';
 
 export interface IBrowserManifestEntry {
   api: number;
@@ -49,13 +51,39 @@ export interface IBrowserManifest {
   files: Record<string, { size: number; integrity: string }>;
 }
 
+const WORKBENCH_ENTRIES = new Set<BrowserEntryName>([
+  'sheets-workbench',
+  'docs-workbench',
+  'pdf-workbench',
+]);
+
 const DEFAULT_BASE_URL = new URL('./', import.meta.url).href;
 const manifestCache = new Map<string, Promise<IBrowserManifest>>();
 const styleCache = new Map<string, Promise<HTMLLinkElement>>();
+const styleRefState = new Map<string, { refCount: number; link?: HTMLLinkElement }>();
+const moduleCache = new Map<string, Promise<any>>();
+const modulePreloadCache = new Map<string, Promise<void>>();
+const moduleRetryCounter = new Map<string, number>();
+
+export function isWorkbenchEntry(entryName: BrowserEntryName): boolean {
+  return WORKBENCH_ENTRIES.has(entryName);
+}
+
+export function shouldReleaseEntryStyle(
+  entryName: BrowserEntryName,
+  policy: BrowserStyleReleasePolicy = 'workbench'
+): boolean {
+  if (policy === 'all') return true;
+  if (policy === 'never') return false;
+  return isWorkbenchEntry(entryName);
+}
 
 export function normalizeBaseUrl(baseUrl?: string): string {
   if (!baseUrl) return DEFAULT_BASE_URL;
-  const resolved = new URL(baseUrl, typeof location !== 'undefined' ? location.href : DEFAULT_BASE_URL).href;
+  const resolved = new URL(
+    baseUrl,
+    typeof location !== 'undefined' ? location.href : DEFAULT_BASE_URL
+  ).href;
   return resolved.endsWith('/') ? resolved : `${resolved}/`;
 }
 
@@ -117,16 +145,124 @@ export function ensureStylesheetLoaded(
   return task;
 }
 
+export async function acquireStylesheet(
+  href: string,
+  integrity?: string
+): Promise<(removeWhenUnused?: boolean) => void> {
+  let state = styleRefState.get(href);
+  if (!state) {
+    state = { refCount: 0 };
+    styleRefState.set(href, state);
+  }
+  state.refCount += 1;
+
+  try {
+    const link = await ensureStylesheetLoaded(href, integrity);
+    state.link = link;
+  } catch (err) {
+    state.refCount = Math.max(0, state.refCount - 1);
+    if (state.refCount === 0) {
+      styleRefState.delete(href);
+    }
+    throw err;
+  }
+
+  let released = false;
+  return (removeWhenUnused = true) => {
+    if (released) return;
+    released = true;
+    const current = styleRefState.get(href);
+    if (!current) return;
+    current.refCount = Math.max(0, current.refCount - 1);
+    if (current.refCount === 0 && removeWhenUnused) {
+      styleCache.delete(href);
+      current.link?.remove?.();
+      if (typeof document !== 'undefined') {
+        for (const el of Array.from(document.querySelectorAll('link[rel="stylesheet"]'))) {
+          if ((el as HTMLLinkElement).href === href) {
+            el.remove();
+          }
+        }
+      }
+      styleRefState.delete(href);
+    }
+  };
+}
+
+export function getStylesheetRefCount(href: string): number {
+  return styleRefState.get(href)?.refCount ?? 0;
+}
+
+export function ensureModulePreloaded(href: string, integrity?: string): Promise<void> {
+  if (typeof document === 'undefined') {
+    return Promise.resolve();
+  }
+  const cacheKey = `${href}::${integrity ?? ''}`;
+  const cached = modulePreloadCache.get(cacheKey);
+  if (cached) return cached;
+
+  const task = new Promise<void>((resolve, reject) => {
+    const probe = document.createElement('link');
+    const supportsModulePreload =
+      typeof probe.relList?.supports === 'function'
+        ? probe.relList.supports('modulepreload')
+        : true;
+
+    if (!supportsModulePreload) {
+      fetch(href, {
+        mode: 'cors',
+        credentials: 'omit',
+        ...(integrity ? { integrity } : {}),
+      })
+        .then((res) => {
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          resolve();
+        })
+        .catch((err) => {
+          modulePreloadCache.delete(cacheKey);
+          reject(new Error(`入口脚本加载或 SRI 完整性校验失败: ${href} (${err?.message || String(err)})`));
+        });
+      return;
+    }
+
+    probe.rel = 'modulepreload';
+    probe.href = href;
+    probe.crossOrigin = 'anonymous';
+    if (integrity) {
+      probe.integrity = integrity;
+    }
+    probe.onload = () => resolve();
+    probe.onerror = () => {
+      modulePreloadCache.delete(cacheKey);
+      probe.remove();
+      reject(new Error(`入口脚本加载或 SRI 完整性校验失败: ${href}`));
+    };
+    document.head.appendChild(probe);
+  });
+
+  modulePreloadCache.set(cacheKey, task);
+  return task;
+}
+
 export interface ILoadBrowserEntryOptions {
   baseUrl?: string;
   expectedApi?: number;
   verifyIntegrity?: boolean;
+  /** Set `false` when caller manages stylesheet lifecycle separately via `acquireEntryStyle`. Default: `true` */
+  loadStyle?: boolean;
 }
 
 export async function loadBrowserEntry<T = any>(
   entryName: BrowserEntryName,
   options: ILoadBrowserEntryOptions = {}
-): Promise<T & { RUNTIME: { univer: string; version: string; api: number; entry: string }; manifest: IBrowserManifest }> {
+): Promise<
+  T & {
+    RUNTIME: { univer: string; version: string; api: number; entry: string };
+    manifest: IBrowserManifest;
+  }
+> {
   const base = normalizeBaseUrl(options.baseUrl);
   const manifest = await fetchBrowserManifest(base);
   const entryMeta = manifest.entries[entryName];
@@ -140,7 +276,7 @@ export async function loadBrowserEntry<T = any>(
   }
 
   const useSri = options.verifyIntegrity !== false;
-  if (entryMeta.style) {
+  if (options.loadStyle !== false && entryMeta.style) {
     const styleInfo = manifest.files[entryMeta.style];
     await ensureStylesheetLoaded(
       `${base}${entryMeta.style}`,
@@ -148,23 +284,191 @@ export async function loadBrowserEntry<T = any>(
     );
   }
 
-  const entryUrl = `${base}${entryMeta.entry}`;
-  const mod = await import(entryUrl);
-  if (
-    !mod?.RUNTIME ||
-    mod.RUNTIME.version !== manifest.version ||
-    mod.RUNTIME.entry !== entryName ||
-    mod.RUNTIME.api !== entryMeta.api
-  ) {
-    throw new Error(
-      `入口模块 ${entryUrl} 的 RUNTIME 元数据与清单不一致：${JSON.stringify(mod?.RUNTIME)}`
-    );
+  const canonicalEntryUrl = `${base}${entryMeta.entry}`;
+  const entryInfo = manifest.files[entryMeta.entry];
+  const entryIntegrity = useSri ? entryInfo?.integrity : undefined;
+  const moduleKey = `${canonicalEntryUrl}::${entryIntegrity ?? ''}`;
+
+  let loadTask = moduleCache.get(moduleKey);
+  if (!loadTask) {
+    const retryCount = moduleRetryCounter.get(canonicalEntryUrl) ?? 0;
+    const importUrl =
+      retryCount > 0
+        ? `${canonicalEntryUrl}${canonicalEntryUrl.includes('?') ? '&' : '?'}__retry=${retryCount}`
+        : canonicalEntryUrl;
+
+    loadTask = (async () => {
+      if (useSri && entryIntegrity) {
+        await ensureModulePreloaded(importUrl, entryIntegrity);
+      }
+      const mod = await import(importUrl);
+      if (
+        !mod?.RUNTIME ||
+        mod.RUNTIME.version !== manifest.version ||
+        mod.RUNTIME.entry !== entryName ||
+        mod.RUNTIME.api !== entryMeta.api
+      ) {
+        throw new Error(
+          `入口模块 ${canonicalEntryUrl} 的 RUNTIME 元数据与清单不一致：${JSON.stringify(mod?.RUNTIME)}`
+        );
+      }
+      return mod;
+    })().catch((err) => {
+      moduleCache.delete(moduleKey);
+      modulePreloadCache.delete(`${importUrl}::${entryIntegrity ?? ''}`);
+      if (typeof document !== 'undefined') {
+        for (const el of Array.from(document.querySelectorAll('link[rel="modulepreload"]'))) {
+          if ((el as HTMLLinkElement).href === importUrl) {
+            el.remove();
+          }
+        }
+      }
+      moduleRetryCounter.set(canonicalEntryUrl, retryCount + 1);
+      throw err;
+    });
+
+    moduleCache.set(moduleKey, loadTask);
   }
 
+  const mod = await loadTask;
   return Object.assign({}, mod, { manifest });
 }
 
-export interface IMountBrowserDesignerOptions {
+function createAbortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('The mount operation was aborted.', 'AbortError');
+  }
+  const err = new Error('The mount operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function wrapHandleDisposeWithStyleRelease<THandle extends { dispose?: () => unknown }>(
+  handle: THandle,
+  releaseStyle: (removeWhenUnused?: boolean) => void,
+  removeWhenUnused: boolean
+): THandle {
+  if (!handle || typeof handle !== 'object') {
+    releaseStyle(removeWhenUnused);
+    return handle;
+  }
+  const origDispose = typeof handle.dispose === 'function' ? handle.dispose.bind(handle) : null;
+  let disposed = false;
+
+  handle.dispose = (() => {
+    if (disposed) return;
+    disposed = true;
+    if (!origDispose) {
+      releaseStyle(removeWhenUnused);
+      return;
+    }
+    let result: unknown;
+    try {
+      result = origDispose();
+    } catch (err) {
+      releaseStyle(removeWhenUnused);
+      throw err;
+    }
+    if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+      return Promise.resolve(result).finally(() => {
+        releaseStyle(removeWhenUnused);
+      });
+    }
+    releaseStyle(removeWhenUnused);
+    return result;
+  }) as THandle['dispose'];
+
+  return handle;
+}
+
+export interface IMountBrowserEntryOptions {
+  baseUrl?: string;
+  expectedApi?: number;
+  verifyIntegrity?: boolean;
+  styleReleasePolicy?: BrowserStyleReleasePolicy;
+  signal?: AbortSignal;
+  snapshot?: any;
+  pdf?: Uint8Array | ArrayBuffer | Blob | string;
+  mode?: 'workbench' | 'edit' | 'view';
+  [key: string]: any;
+}
+
+export async function mountBrowserEntry<THandle = any>(
+  entryName: BrowserEntryName,
+  container: HTMLElement,
+  options: IMountBrowserEntryOptions = {}
+): Promise<THandle> {
+  if (options.signal?.aborted) {
+    throw createAbortError();
+  }
+
+  const base = normalizeBaseUrl(options.baseUrl);
+  const manifest = await fetchBrowserManifest(base);
+  const entryMeta = manifest.entries[entryName];
+  if (!entryMeta) {
+    throw new Error(`清单 ${base}manifest.json 中不存在入口 "${entryName}"`);
+  }
+
+  const useSri = options.verifyIntegrity !== false;
+  const policy = options.styleReleasePolicy ?? 'workbench';
+  const removeOnZero = shouldReleaseEntryStyle(entryName, policy);
+
+  let releaseStyle: (removeWhenUnused?: boolean) => void = () => {};
+  if (entryMeta.style) {
+    const styleInfo = manifest.files[entryMeta.style];
+    releaseStyle = await acquireStylesheet(
+      `${base}${entryMeta.style}`,
+      useSri ? styleInfo?.integrity : undefined
+    );
+  }
+
+  try {
+    if (options.signal?.aborted) {
+      throw createAbortError();
+    }
+
+    const mod: any = await loadBrowserEntry(entryName, {
+      baseUrl: base,
+      expectedApi: options.expectedApi,
+      verifyIntegrity: options.verifyIntegrity,
+      loadStyle: false,
+    });
+
+    if (options.signal?.aborted) {
+      throw createAbortError();
+    }
+
+    let rawHandle: any;
+    if (entryName === 'sheets-workbench' || entryName === 'docs-workbench') {
+      rawHandle = await mod.mountWorkbench(container, options.snapshot ?? null, options);
+    } else if (entryName === 'sheets') {
+      const mode = options.mode === 'edit' ? 'edit' : 'view';
+      rawHandle = await mod.mountWorkbook(container, options.snapshot ?? null, { ...options, mode });
+    } else if (entryName === 'docs') {
+      const mode = options.mode === 'edit' ? 'edit' : 'view';
+      rawHandle = await mod.mountDocument(container, options.snapshot ?? null, { ...options, mode });
+    } else if (entryName === 'pdf') {
+      rawHandle = await mod.mountPdf(container, { ...options, mode: 'view' });
+    } else {
+      const mode = options.mode === 'view' ? 'view' : 'workbench';
+      rawHandle = await mod.mountPdf(container, { ...options, mode });
+    }
+
+    const wrapped = wrapHandleDisposeWithStyleRelease(rawHandle, releaseStyle, removeOnZero);
+
+    if (options.signal?.aborted) {
+      await wrapped?.dispose?.();
+      throw createAbortError();
+    }
+
+    return wrapped as THandle;
+  } catch (err) {
+    releaseStyle(removeOnZero);
+    throw err;
+  }
+}
+
+export interface IMountBrowserDesignerOptions extends IMountBrowserEntryOptions {
   type: 'excel' | 'word' | 'pdf';
   /**
    * - `'workbench'`: Full designer with left dataset/control sidebar & right property inspector
@@ -172,14 +476,9 @@ export interface IMountBrowserDesignerOptions {
    * - `'view'`: Strict read-only viewer
    */
   mode?: 'workbench' | 'edit' | 'view';
-  baseUrl?: string;
-  verifyIntegrity?: boolean;
-  snapshot?: any;
-  pdf?: Uint8Array | ArrayBuffer | Blob | string;
   cellMetaLayout?: 'nested' | 'flat';
   placeholderSyntax?: 'dollar' | 'hash';
   implicitExpand?: 'none' | 'v';
-  [key: string]: any;
 }
 
 export function resolveEntryForMount(
@@ -195,37 +494,90 @@ export function resolveEntryForMount(
   return mode === 'view' ? 'pdf' : 'pdf-workbench';
 }
 
-export async function mountBrowserDesigner(
+export async function mountBrowserDesigner<THandle = any>(
   container: HTMLElement,
   options: IMountBrowserDesignerOptions
-) {
+): Promise<THandle> {
   const mode = options.mode ?? 'workbench';
   const entryName = resolveEntryForMount(options.type, mode);
-  const mod: any = await loadBrowserEntry(entryName, {
-    baseUrl: options.baseUrl,
-    verifyIntegrity: options.verifyIntegrity,
-  });
-
-  if (entryName === 'sheets-workbench' || entryName === 'docs-workbench') {
-    return mod.mountWorkbench(container, options.snapshot ?? null, options);
-  }
-  if (entryName === 'sheets') {
-    return mod.mountWorkbook(container, options.snapshot ?? null, { ...options, mode });
-  }
-  if (entryName === 'docs') {
-    return mod.mountDocument(container, options.snapshot ?? null, { ...options, mode });
-  }
-  return mod.mountPdf(container, { ...options, mode: mode === 'view' ? 'view' : 'workbench' });
+  return mountBrowserEntry<THandle>(entryName, container, { ...options, mode });
 }
 
-export function createBrowserLoader(baseUrl?: string) {
+export interface IBrowserLoaderOptions {
+  verifyIntegrity?: boolean;
+  styleReleasePolicy?: BrowserStyleReleasePolicy;
+  expectedApis?: Partial<Record<BrowserEntryName, number>>;
+}
+
+export function createBrowserLoader(baseUrl?: string, loaderOptions: IBrowserLoaderOptions = {}) {
   const base = normalizeBaseUrl(baseUrl);
+  const defaultVerify = loaderOptions.verifyIntegrity;
+  const defaultPolicy = loaderOptions.styleReleasePolicy ?? 'workbench';
+  const expectedApis = loaderOptions.expectedApis ?? {};
+
   return {
     baseUrl: base,
     getManifest: () => fetchBrowserManifest(base),
-    loadEntry: <T = any>(entryName: BrowserEntryName, opts?: Omit<ILoadBrowserEntryOptions, 'baseUrl'>) =>
-      loadBrowserEntry<T>(entryName, { ...opts, baseUrl: base }),
-    mountDesigner: (container: HTMLElement, opts: Omit<IMountBrowserDesignerOptions, 'baseUrl'>) =>
-      mountBrowserDesigner(container, { ...opts, baseUrl: base }),
+    loadEntry: <T = any>(
+      entryName: BrowserEntryName,
+      opts?: Omit<ILoadBrowserEntryOptions, 'baseUrl'>
+    ) =>
+      loadBrowserEntry<T>(entryName, {
+        verifyIntegrity: defaultVerify,
+        expectedApi: expectedApis[entryName],
+        ...opts,
+        baseUrl: base,
+      }),
+    acquireEntryStyle: async (
+      entryName: BrowserEntryName,
+      opts?: { verifyIntegrity?: boolean; styleReleasePolicy?: BrowserStyleReleasePolicy }
+    ) => {
+      const manifest = await fetchBrowserManifest(base);
+      const entryMeta = manifest.entries[entryName];
+      if (!entryMeta) {
+        throw new Error(`清单 ${base}manifest.json 中不存在入口 "${entryName}"`);
+      }
+      if (!entryMeta.style) {
+        return () => {};
+      }
+      const useSri = (opts?.verifyIntegrity ?? defaultVerify) !== false;
+      const policy = opts?.styleReleasePolicy ?? defaultPolicy;
+      const removeOnZero = shouldReleaseEntryStyle(entryName, policy);
+      const styleInfo = manifest.files[entryMeta.style];
+      const release = await acquireStylesheet(
+        `${base}${entryMeta.style}`,
+        useSri ? styleInfo?.integrity : undefined
+      );
+      return () => release(removeOnZero);
+    },
+    getStyleRefCount: async (entryName: BrowserEntryName) => {
+      const manifest = await fetchBrowserManifest(base);
+      const entryMeta = manifest.entries[entryName];
+      if (!entryMeta?.style) return 0;
+      return getStylesheetRefCount(`${base}${entryMeta.style}`);
+    },
+    mountEntry: <THandle = any>(
+      entryName: BrowserEntryName,
+      container: HTMLElement,
+      opts?: Omit<IMountBrowserEntryOptions, 'baseUrl'>
+    ) =>
+      mountBrowserEntry<THandle>(entryName, container, {
+        verifyIntegrity: defaultVerify,
+        styleReleasePolicy: defaultPolicy,
+        expectedApi: expectedApis[entryName],
+        ...opts,
+        baseUrl: base,
+      }),
+    mountDesigner: <THandle = any>(
+      container: HTMLElement,
+      opts: Omit<IMountBrowserDesignerOptions, 'baseUrl'>
+    ) =>
+      mountBrowserDesigner<THandle>(container, {
+        verifyIntegrity: defaultVerify,
+        styleReleasePolicy: defaultPolicy,
+        expectedApi: expectedApis[resolveEntryForMount(opts.type, opts.mode ?? 'workbench')],
+        ...opts,
+        baseUrl: base,
+      }),
   };
 }

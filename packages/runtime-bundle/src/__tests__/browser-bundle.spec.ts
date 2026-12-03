@@ -122,4 +122,117 @@ describe('@yudaocode/univer-runtime-bundle self-contained browser/ artifact', ()
       code: 'PDF_PAGE_UNSUPPORTED',
     });
   });
+
+  it('verifies entry JS SRI via modulepreload with failure retry and ref-counts workbench stylesheets per instance', async () => {
+    const indexPath = path.join(browserDir, 'index.js');
+    const mod: any = await import(pathToFileURL(indexPath).href);
+
+    expect(mod.shouldReleaseEntryStyle('sheets-workbench', 'workbench')).toBe(true);
+    expect(mod.shouldReleaseEntryStyle('docs-workbench', 'workbench')).toBe(true);
+    expect(mod.shouldReleaseEntryStyle('pdf-workbench', 'workbench')).toBe(true);
+    expect(mod.shouldReleaseEntryStyle('sheets', 'workbench')).toBe(false);
+    expect(mod.shouldReleaseEntryStyle('sheets', 'all')).toBe(true);
+    expect(mod.shouldReleaseEntryStyle('sheets-workbench', 'never')).toBe(false);
+
+    // Stub minimal DOM head/link to exercise ensureModulePreloaded + acquireStylesheet deterministically
+    const prevDoc = (globalThis as any).document;
+    const headLinks: any[] = [];
+    let failNextPreload = true;
+
+    const fakeDocument = {
+      head: {
+        appendChild(link: any) {
+          headLinks.push(link);
+          queueMicrotask(() => {
+            if (link.rel === 'modulepreload' && failNextPreload) {
+              failNextPreload = false;
+              link.onerror?.();
+            } else {
+              link.onload?.();
+            }
+          });
+          return link;
+        },
+      },
+      createElement(tag: string) {
+        const node: any = {
+          tagName: tag.toUpperCase(),
+          rel: '',
+          href: '',
+          crossOrigin: '',
+          integrity: '',
+          relList: { supports: (token: string) => token === 'modulepreload' },
+          remove() {
+            const idx = headLinks.indexOf(node);
+            if (idx >= 0) headLinks.splice(idx, 1);
+          },
+        };
+        return node;
+      },
+      querySelectorAll(selector: string) {
+        if (selector === 'link[rel="stylesheet"]') {
+          return headLinks.filter((l) => l.rel === 'stylesheet');
+        }
+        if (selector === 'link[rel="modulepreload"]') {
+          return headLinks.filter((l) => l.rel === 'modulepreload');
+        }
+        return [];
+      },
+    };
+
+    (globalThis as any).document = fakeDocument;
+    try {
+      const testScriptUrl = 'https://cdn.example.com/browser/sheets-workbench.js';
+      const testSri = 'sha384-testIntegrityDigestValue1234567890';
+
+      // 1st attempt fails SRI / network -> removes <link rel="modulepreload"> and clears cache
+      await expect(mod.ensureModulePreloaded(testScriptUrl, testSri)).rejects.toThrow(
+        /SRI 完整性校验失败/
+      );
+      expect(headLinks.filter((l) => l.rel === 'modulepreload')).toHaveLength(0);
+
+      // 2nd attempt retries cleanly and succeeds with integrity + anonymous CORS
+      await expect(mod.ensureModulePreloaded(testScriptUrl, testSri)).resolves.toBeUndefined();
+      const preloadLink = headLinks.find((l) => l.rel === 'modulepreload');
+      expect(preloadLink?.integrity).toBe(testSri);
+      expect(preloadLink?.crossOrigin).toBe('anonymous');
+
+      // Per-instance reference-counted workbench stylesheet lifecycle
+      const wbCssUrl = 'https://cdn.example.com/browser/sheets-workbench.css';
+      const wbCssSri = 'sha384-testCssDigest';
+
+      const releaseA = await mod.acquireStylesheet(wbCssUrl, wbCssSri);
+      expect(mod.getStylesheetRefCount(wbCssUrl)).toBe(1);
+      expect(headLinks.filter((l) => l.rel === 'stylesheet' && l.href === wbCssUrl)).toHaveLength(1);
+
+      const releaseB = await mod.acquireStylesheet(wbCssUrl, wbCssSri);
+      expect(mod.getStylesheetRefCount(wbCssUrl)).toBe(2);
+      // Reuses single <link> in head
+      expect(headLinks.filter((l) => l.rel === 'stylesheet' && l.href === wbCssUrl)).toHaveLength(1);
+
+      // Disposing first instance (even twice!) keeps stylesheet alive for second instance
+      releaseA(true);
+      releaseA(true);
+      expect(mod.getStylesheetRefCount(wbCssUrl)).toBe(1);
+      expect(headLinks.filter((l) => l.rel === 'stylesheet' && l.href === wbCssUrl)).toHaveLength(1);
+
+      // Disposing last instance removes workbench stylesheet from DOM
+      releaseB(true);
+      expect(mod.getStylesheetRefCount(wbCssUrl)).toBe(0);
+      expect(headLinks.filter((l) => l.rel === 'stylesheet' && l.href === wbCssUrl)).toHaveLength(0);
+
+      // Subsequent mount cleanly re-attaches stylesheet
+      const releaseC = await mod.acquireStylesheet(wbCssUrl, wbCssSri);
+      expect(mod.getStylesheetRefCount(wbCssUrl)).toBe(1);
+      expect(headLinks.filter((l) => l.rel === 'stylesheet' && l.href === wbCssUrl)).toHaveLength(1);
+      releaseC(true);
+      expect(mod.getStylesheetRefCount(wbCssUrl)).toBe(0);
+    } finally {
+      if (prevDoc === undefined) {
+        delete (globalThis as any).document;
+      } else {
+        (globalThis as any).document = prevDoc;
+      }
+    }
+  });
 });
