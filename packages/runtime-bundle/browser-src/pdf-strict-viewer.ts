@@ -4,6 +4,7 @@ import {
   inspectPdfExportCapabilities,
   type IPdfjsAssetsConfig,
   type IPdfUnitData,
+  type PdfCjkTextMode,
   PdfIoTargetError,
   UNIVER_PDF_SCHEMA,
 } from '@yudaocode/univer-pdfs';
@@ -305,6 +306,9 @@ export async function decodePdfBaseOverlay(
     const rot = ((page.getRotation().angle % 360) + 360) % 360;
     if (options?.rejectRotatedOrCroppedPages) {
       if (rot !== 0) pageProblems.push(`第 ${idx + 1} 页包含旋转 ${rot}°`);
+      if (Math.abs(media.x) > 0.01 || Math.abs(media.y) > 0.01) {
+        pageProblems.push(`第 ${idx + 1} 页页面框原点非 (0, 0)`);
+      }
       if (
         Math.abs(media.x - crop.x) >= 0.01 ||
         Math.abs(media.y - crop.y) >= 0.01 ||
@@ -333,7 +337,14 @@ export async function decodePdfBaseOverlay(
     const form = doc.getForm();
     const count = form.getFields().length;
     if (count > 0) {
-      form.flatten();
+      try {
+        form.flatten();
+      } catch (err: any) {
+        throw new BrowserPdfRuntimeError(
+          'PDF_FORM_FLATTEN',
+          `${name} 中的 ${count} 个表单域无法固化为底图（${err?.message || String(err)}）`
+        );
+      }
       warnings.push(`已将 ${count} 个表单域固化为底图`);
     }
     doc.catalog.delete(PDFName.of('AcroForm'));
@@ -368,7 +379,7 @@ export async function encodePdfFromSnapshot(
   options?: {
     data?: Record<string, unknown>;
     validator?: PdfSnapshotValidator;
-    cjkTextMode?: 'raster-hd' | 'vector-ascii-fallback' | 'auto';
+    cjkTextMode?: PdfCjkTextMode;
     stripSampleDataWhenNoData?: boolean;
   }
 ): Promise<Uint8Array> {

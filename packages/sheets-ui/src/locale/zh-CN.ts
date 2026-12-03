@@ -26,6 +26,7 @@ const zhCN = {
       kindList: '列表自动下推',
       kindCrossTab: '横向交叉扩展',
       kindScalar: '单值填充',
+      hiddenSheetBadge: '隐藏表',
     },
     inspector: {
       activeCellLabel: '当前单元格：',
@@ -40,6 +41,7 @@ const zhCN = {
       subTabAnalytics: '透视',
       subTabFill: '填报',
       datasetSectionTitle: '数据集与交叉扩展',
+      mergedCellExpandHint: '合并单元格仅支持纵向扩展且不分组',
       cellFilterTitle: '单元格数据过滤条件 (cellFilterConditions)',
       cellFilterAddBtn: '+ 添加过滤',
       cellFilterEmptyHint: '未配置单元格级过滤条件（支持按字段或 $param.xxx 动态筛选）',

@@ -139,4 +139,25 @@ describe('@yudaocode/univer-sheets-ui multi-instance isolation & bundle hygiene'
 
     localeService.dispose();
   });
+
+  it('supports contextualCellBinding feature toggle and preserves hidden worksheet bindings badge in left sidebar', () => {
+    expect(resolveSheetsUIFeatures({ datasetBinding: true }).contextualCellBinding).toBe(false);
+    expect(
+      resolveSheetsUIFeatures({ datasetBinding: true, contextualCellBinding: true }).contextualCellBinding
+    ).toBe(true);
+
+    const leftSrc = readFileSync(
+      resolve(__dirname, '../views/left-sidebar/SheetLeftSidebar.tsx'),
+      'utf8'
+    );
+    expect(leftSrc).toContain('yudaoSheets.leftSidebar.hiddenSheetBadge');
+    expect(leftSrc).not.toContain('return sh ? !sh.isSheetHidden() : true;');
+
+    const inspectorSrc = readFileSync(
+      resolve(__dirname, '../views/inspector/SheetInspectorPanel.tsx'),
+      'utf8'
+    );
+    expect(inspectorSrc).toContain('features.contextualCellBinding');
+    expect(inspectorSrc).toContain('checked={Boolean(cellMeta.auto)}');
+  });
 });

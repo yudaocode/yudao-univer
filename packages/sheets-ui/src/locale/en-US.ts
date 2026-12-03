@@ -28,6 +28,7 @@ const enUS: ISheetsUILocale = {
       kindList: 'Vertical List',
       kindCrossTab: 'Cross-Tab Horizontal',
       kindScalar: 'Scalar Value',
+      hiddenSheetBadge: 'Hidden',
     },
     inspector: {
       activeCellLabel: 'Active Cell: ',
@@ -42,6 +43,7 @@ const enUS: ISheetsUILocale = {
       subTabAnalytics: 'Analytics',
       subTabFill: 'Form Fill',
       datasetSectionTitle: 'Dataset & Cross-Tab Expansion',
+      mergedCellExpandHint: 'Merged cells only support vertical expansion without grouping',
       cellFilterTitle: 'Cell Dataset Filter (cellFilterConditions)',
       cellFilterAddBtn: '+ Add Filter',
       cellFilterEmptyHint: 'No cell-level filter configured (supports field or $param.xxx rules)',

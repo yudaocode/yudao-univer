@@ -220,6 +220,15 @@ export const SheetInspectorPanel: React.FC = () => {
       ? activeCell.v.trim().match(/^(?:\$|#)\{(#?[\p{L}\p{N}_.\[\]-]+)\}$/u)
       : null;
   const currentBoundKey = currentExprMatch?.[1] ?? '';
+  const activeCellText = activeCell?.v == null ? '' : String(activeCell.v);
+  const isMergedCell = Boolean(resolvedMaster.mergeRange);
+  const restrictMergedExpand = features.contextualCellBinding && isMergedCell;
+  const isDynamicBoundCell = features.contextualCellBinding
+    ? effectiveSyntax === 'hash'
+      ? activeCellText.includes('#{')
+      : activeCellText.includes('${') || activeCellText.includes('#{')
+    : true;
+  const showStaticAutoOption = !features.contextualCellBinding || !isDynamicBoundCell;
   const hasExplicitListToken =
     typeof activeCell?.v === 'string' &&
     (activeCell.v.includes('${#') || activeCell.v.includes('#{#') || activeCell.v.includes('[].'));
@@ -539,23 +548,27 @@ export const SheetInspectorPanel: React.FC = () => {
             </select>
           </label>
 
-          <label className="yudao-sheet-field-row">
-            <span>扩展方向（支持交叉表横向裂变列）</span>
-            <select
-              value={resolvedExpandValue}
-              onChange={(e) =>
-                patchCellMeta({ expand: e.target.value as ISheetCellYudaoMeta['expand'] })
-              }
-            >
-              <option value="v">纵向向下扩展行 (List)</option>
-              <option value="h">横向向右扩展列 (Cross-Tab 交叉表)</option>
-              {(features.advancedCellBinding || resolvedExpandValue === 'none') && (
-                <option value="none">不扩展（静态单值替换）</option>
-              )}
-            </select>
-          </label>
+          {isDynamicBoundCell && (
+            <label className="yudao-sheet-field-row">
+              <span>扩展方向（支持交叉表横向裂变列）</span>
+              <select
+                value={resolvedExpandValue}
+                onChange={(e) =>
+                  patchCellMeta({ expand: e.target.value as ISheetCellYudaoMeta['expand'] })
+                }
+              >
+                <option value="v">纵向向下扩展行 (List)</option>
+                <option value="h" disabled={restrictMergedExpand && resolvedExpandValue !== 'h'}>
+                  横向向右扩展列 (Cross-Tab 交叉表)
+                </option>
+                {(features.advancedCellBinding || resolvedExpandValue === 'none') && (
+                  <option value="none">不扩展（静态单值替换）</option>
+                )}
+              </select>
+            </label>
+          )}
 
-          {features.advancedCellBinding && (
+          {features.advancedCellBinding && isDynamicBoundCell && (
           <>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
             <label className="yudao-sheet-field-row">
@@ -741,16 +754,24 @@ export const SheetInspectorPanel: React.FC = () => {
           )}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={Boolean(cellMeta.group)}
-                onChange={(e) => patchCellMeta({ group: e.target.checked })}
-              />
-              <span>相邻相同分组值自动纵向合并单元格 (Group)</span>
-            </label>
+            {isDynamicBoundCell && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(cellMeta.group)}
+                  disabled={restrictMergedExpand && !cellMeta.group}
+                  onChange={(e) => patchCellMeta({ group: e.target.checked })}
+                />
+                <span>相邻相同分组值自动纵向合并单元格 (Group)</span>
+              </label>
+            )}
+            {isDynamicBoundCell && restrictMergedExpand && (
+              <div style={{ fontSize: 11, color: '#7D8698' }}>
+                {t('yudaoSheets.inspector.mergedCellExpandHint')}
+              </div>
+            )}
 
-            {features.advancedCellBinding && (
+            {features.advancedCellBinding && isDynamicBoundCell && (
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                 <input
                   type="checkbox"
@@ -761,16 +782,25 @@ export const SheetInspectorPanel: React.FC = () => {
               </label>
             )}
 
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={Boolean(cellMeta.auto || (activeCell?.custom as Record<string, any> | undefined)?.auto)}
-                onChange={(e) => patchCellMeta({ auto: e.target.checked || undefined })}
-              />
-              <span>伴随同行列表自动复制扩展 (auto)</span>
-            </label>
+            {showStaticAutoOption && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(cellMeta.auto)}
+                  onChange={(e) =>
+                    patchCellMeta({
+                      auto:
+                        templateService.getCellMetaLayout(unitId) === 'flat'
+                          ? e.target.checked
+                          : e.target.checked || undefined,
+                    })
+                  }
+                />
+                <span>伴随同行列表自动复制扩展 (auto)</span>
+              </label>
+            )}
 
-            {features.advancedCellBinding && (
+            {features.advancedCellBinding && isDynamicBoundCell && (
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                 <input
                   type="checkbox"
@@ -911,39 +941,41 @@ export const SheetInspectorPanel: React.FC = () => {
             </div>
           )}
 
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: features.advancedCellBinding ? '1fr 1fr' : '1fr',
-              gap: 6,
-            }}
-          >
-            <label className="yudao-sheet-field-row">
-              <span>条件隐藏行 (hideIf)</span>
-              <input
-                type="text"
-                placeholder="如 ==0 或 <=0"
-                value={cellMeta.hideIf ?? ''}
-                onChange={(e) => patchCellMeta({ hideIf: e.target.value || undefined })}
-              />
-            </label>
-            {features.advancedCellBinding && (
+          {isDynamicBoundCell && (!features.contextualCellBinding || resolvedExpandValue !== 'h') && (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: features.advancedCellBinding ? '1fr 1fr' : '1fr',
+                gap: 6,
+              }}
+            >
               <label className="yudao-sheet-field-row">
-                <span>票据补足 N 倍数空行</span>
+                <span>条件隐藏行 (hideIf)</span>
                 <input
-                  type="number"
-                  min={0}
-                  max={50}
-                  placeholder="0 不补"
-                  value={cellMeta.padBlankRowsToMultipleOf ?? 0}
-                  onChange={(e) => {
-                    const n = Number(e.target.value);
-                    patchCellMeta({ padBlankRowsToMultipleOf: n > 1 ? n : undefined });
-                  }}
+                  type="text"
+                  placeholder="如 ==0 或 <=0"
+                  value={cellMeta.hideIf ?? ''}
+                  onChange={(e) => patchCellMeta({ hideIf: e.target.value || undefined })}
                 />
               </label>
-            )}
-          </div>
+              {features.advancedCellBinding && (
+                <label className="yudao-sheet-field-row">
+                  <span>票据补足 N 倍数空行</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    placeholder="0 不补"
+                    value={cellMeta.padBlankRowsToMultipleOf ?? 0}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      patchCellMeta({ padBlankRowsToMultipleOf: n > 1 ? n : undefined });
+                    }}
+                  />
+                </label>
+              )}
+            </div>
+          )}
 
           {features.advancedCellBinding && (
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>

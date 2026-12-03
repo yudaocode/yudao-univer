@@ -7,7 +7,7 @@
 *补齐 **Univer 开源生态** 高阶办公与导入导出能力 · 深度拓展 **中国式复杂报表 / 物理毫米套打 / 结构化合同与红头公文** 场景*
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-2563eb.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.6.206-059669.svg)](./package.json)
+[![Version](https://img.shields.io/badge/Version-1.6.207-059669.svg)](./package.json)
 [![Univer](https://img.shields.io/badge/Univer-1.6.2-274fee.svg)](https://github.com/dream-num/univer)
 [![E2E](https://img.shields.io/badge/Playwright-E2E%20Verified-16a34a.svg)](./e2e)
 
@@ -40,7 +40,7 @@
 
 ## Monorepo 子包矩阵与版本号约定
 
-> **版本号规则**：采用标准三段式 SemVer `Major.Minor.(Patch×100 + 修订号)` 与上游版本对齐。当前 **`1.6.206`** 表示基于 **`@univerjs/*@1.6.2`** 官方开源底座构建的第 `06` 个修订版本（后续迭代依次为 `1.6.207`、`1.6.208`）。
+> **版本号规则**：采用标准三段式 SemVer `Major.Minor.(Patch×100 + 修订号)` 与上游版本对齐。当前 **`1.6.207`** 表示基于 **`@univerjs/*@1.6.2`** 官方开源底座构建的第 `07` 个修订版本（后续迭代依次为 `1.6.208`、`1.6.209`）。
 
 | 对应办公文档形态 | 核心内核包 (Model / Engine / IO SPI) | 可开关工作台 UI 包 (Ribbon / Sidebar / Canvas) | 统一挂载 `type` | 开源增强项 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -55,7 +55,7 @@
 
 ### 1.1 能力补齐与横向对比（对比 `@univerjs/sheets` 基础底座 / 帆软 FineReport / UReport2）
 
-| 能力维度 | `@univerjs/sheets` 通用开源底座 | 帆软 FineReport / UReport2 等报表方案 | `@yudaocode/univer-sheets` (`1.6.206`) |
+| 能力维度 | `@univerjs/sheets` 通用开源底座 | 帆软 FineReport / UReport2 等报表方案 | `@yudaocode/univer-sheets` (`1.6.207`) |
 | :--- | :--- | :--- | :--- |
 | **现代电子表格基础体验** | ✔ 提供公式、验证、条件格式、筛选、超级表等独立包 | ⚠ 偏传统报表设计，现代协同交互较重 | ✔ **一站式预装配官方插件 + 条件格式优先级 `Stop-If-True` + 独立协作筛选视图 + 按色排序 + `1..8` 级行列大纲 + 区域去重分列** |
 | **`.xlsx / .xls / .docx / .pdf / .json` 读写** | ➖ 开源底座未内置文件编解码 | ⚠ 强依赖后端导出，前端无法离线独立运行 | ✔ **按次可选 `browser`（纯 TS 满血 `.xlsx`、旧版 `.xls` 双向读写、工作表转 `.docx`、直出矢量 `.pdf` 与迁移包）或 `server`** |
@@ -94,7 +94,7 @@
 
 ### 2.1 能力补齐与横向对比（对比 Univer 开源底座 / `pdfme`）
 
-| 能力维度 | Univer 官方开源底座 | `pdfme` (`@pdfme/ui` / `@pdfme/schemas`, MIT) | `@yudaocode/univer-pdfs` (`1.6.206`) |
+| 能力维度 | Univer 官方开源底座 | `pdfme` (`@pdfme/ui` / `@pdfme/schemas`, MIT) | `@yudaocode/univer-pdfs` (`1.6.207`) |
 | :--- | :--- | :--- | :--- |
 | **微内核统一性与原生文字编辑** | ➖ 开源仓暂未包含 PDF 模块 | ⚠ 仅叠加图层，无法编辑底图既有文字与页面 | ✔ **原生构建 `UNIVER_PDF` + 底图原生文字层提取与原位替换 + 页面旋转裁切合并拆分 + `/OCProperties` 图层 + 多级书签与 Bates 编号** |
 | **物理毫米标尺、硬件偏移补偿与剥离底图** | ➖ 无 | ⚠ 支持 `mm` 与底图，缺硬件进纸补偿与剥离底图 | ✔ **`0.01mm/pt` 标尺、`240×140mm` 三联单预设、导出自动剥离底图、针式硬件 `X/Y (mm)` 偏移补偿与 `1mm/10mm` 校准测试尺 PDF** |
@@ -134,7 +134,7 @@
 
 ### 3.1 能力补齐与横向对比（对比 `@univerjs/docs` 基础底座 / `canvas-editor`）
 
-| 能力维度 | `@univerjs/docs` 通用开源底座 | `@hufe921/canvas-editor` (MIT) | `@yudaocode/univer-docs` (`1.6.206`) |
+| 能力维度 | `@univerjs/docs` 通用开源底座 | `@hufe921/canvas-editor` (MIT) | `@yudaocode/univer-docs` (`1.6.207`) |
 | :--- | :--- | :--- | :--- |
 | **`.docx` 与旧版 `.doc / RTF / ODT` 双向读写** | ➖ 开源底座未内置文档编解码 | ⚠ 采用私有 JSON 契约，三方转换易丢控件锁 | ✔ **按次可选 `browser`（纯 TS 多部件 `.docx` 及旧版 `.doc / RTF / ODT` 双向无损读写，完整保留 `<w:sdt>`/区域/徽章/公式）或 `server`** |
 | **全量 `<w:sdt>` 控件、多级级联与 LaTeX 公式** | ➖ 底层预留 `SDT` 接口，未暴露业务 UI | ✔ 核心强项（控件、级联与医疗病历公式） | ✔ **17 类结构化控件（含多级级联 `cascader`、图片 `picture`、组合锁区 `group`、重复节 `repeatingSection`）+ 通用 LaTeX 数学公式 + 牙位/月经史专科公式 + 内嵌图表图示** |

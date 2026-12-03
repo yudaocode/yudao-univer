@@ -6,15 +6,15 @@
 
 无需在宿主工程安装 `@univerjs/*`、`react`、`pdfjs-dist` 等依赖，所有 JS、CSS、共享分片、PDF Worker（`.js`）、CMap 与标准字体均随 `browser/` 目录自包含分发，并内置 `sha384` SRI 完整性清单：
 
-- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.206/browser/`
-- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.206/browser/`
+- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.207/browser/`
+- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.207/browser/`
 
 ### 1. 使用内置轻量引导器（`browser/index.js`，首屏仅 ~3 KB）
 
 ```html
 <div id="app" style="width: 100%; height: 100vh;"></div>
 <script type="module">
-  import { mountBrowserDesigner } from 'https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.206/browser/index.js';
+  import { mountBrowserDesigner } from 'https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.207/browser/index.js';
 
   const handle = await mountBrowserDesigner(document.getElementById('app'), {
     type: 'excel',              // 'excel' | 'word' | 'pdf'

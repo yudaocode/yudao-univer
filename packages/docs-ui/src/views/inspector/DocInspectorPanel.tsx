@@ -445,7 +445,7 @@ export const DocInspectorPanel: React.FC = () => {
             >
               + 编辑页脚
             </button>
-            {headerFooterSegments.length > 0 && features.sdtControls && (
+            {headerFooterSegments.length > 0 && features.sdtControls && features.headerFooterSdt && (
               <button
                 type="button"
                 className="yudao-doc-mini-btn"
@@ -478,17 +478,19 @@ export const DocInspectorPanel: React.FC = () => {
                 计算表内公式 (SUM/CNMONEY)
               </button>
             )}
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(UpdateAllDocFieldsCommand.id, {
-                  unitId: unit.getUnitId(),
-                })
-              }
-            >
-              刷新全部动态域
-            </button>
+            {features.dynamicFields && (
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() =>
+                  commandService.syncExecuteCommand(UpdateAllDocFieldsCommand.id, {
+                    unitId: unit.getUnitId(),
+                  })
+                }
+              >
+                刷新全部动态域
+              </button>
+            )}
             <button
               type="button"
               className="yudao-doc-mini-btn"
@@ -504,30 +506,34 @@ export const DocInspectorPanel: React.FC = () => {
             >
               一键排版清理
             </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(SetDocTextDirectionCommand.id, {
-                  unitId: unit.getUnitId(),
-                  direction: 'ltr',
-                })
-              }
-            >
-              LTR
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(SetDocTextDirectionCommand.id, {
-                  unitId: unit.getUnitId(),
-                  direction: 'rtl',
-                })
-              }
-            >
-              RTL
-            </button>
+            {features.textDirection && (
+              <>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(SetDocTextDirectionCommand.id, {
+                      unitId: unit.getUnitId(),
+                      direction: 'ltr',
+                    })
+                  }
+                >
+                  LTR
+                </button>
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(SetDocTextDirectionCommand.id, {
+                      unitId: unit.getUnitId(),
+                      direction: 'rtl',
+                    })
+                  }
+                >
+                  RTL
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -600,6 +606,7 @@ export const DocInspectorPanel: React.FC = () => {
 
         {features.coSigningRoles && renderRoleSwitcherCard()}
 
+        {features.footnotes && (
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
             <span>脚注与尾注管理 ({docNotes.length})</span>
@@ -725,7 +732,9 @@ export const DocInspectorPanel: React.FC = () => {
             </div>
           ))}
         </div>
+        )}
 
+        {features.docAreas && (
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
             <span>命名子区域 (Area / Zone) ({docAreas.length})</span>
@@ -859,7 +868,9 @@ export const DocInspectorPanel: React.FC = () => {
             </div>
           )}
         </div>
+        )}
 
+        {features.cascadeRules && (
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
             <span>控件级联规则引擎 (Cascade) ({cascadeRules.length})</span>
@@ -952,6 +963,7 @@ export const DocInspectorPanel: React.FC = () => {
             </div>
           ))}
         </div>
+        )}
 
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
@@ -1149,78 +1161,83 @@ export const DocInspectorPanel: React.FC = () => {
                     ? '已开启跨页表头'
                     : '设为跨页重复表头'}
                 </button>
-                <button
-                  type="button"
-                  className="yudao-doc-mini-btn"
-                  onClick={() =>
-                    commandService.syncExecuteCommand(SetDocTableBorderPresetCommand.id, {
-                      unitId: unit.getUnitId(),
-                      tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
-                      preset: 'all',
-                    })
-                  }
-                >
-                  全框线
-                </button>
-                <button
-                  type="button"
-                  className="yudao-doc-mini-btn"
-                  onClick={() =>
-                    commandService.syncExecuteCommand(SetDocTableBorderPresetCommand.id, {
-                      unitId: unit.getUnitId(),
-                      tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
-                      preset: 'external',
-                    })
-                  }
-                >
-                  外框线
-                </button>
-                <button
-                  type="button"
-                  className="yudao-doc-mini-btn"
-                  onClick={() =>
-                    commandService.syncExecuteCommand(SetDocTableBorderPresetCommand.id, {
-                      unitId: unit.getUnitId(),
-                      tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
-                      preset: 'empty',
-                    })
-                  }
-                >
-                  无框线
-                </button>
-                <button
-                  type="button"
-                  className="yudao-doc-mini-btn"
-                  onClick={() =>
-                    commandService.syncExecuteCommand(SetDocTableCellPropertiesCommand.id, {
-                      unitId: unit.getUnitId(),
-                      tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
-                      rowIndex: 0,
-                      colIndex: 0,
-                      properties: { slashType: 'forward' },
-                    })
-                  }
-                >
-                  首格斜线
-                </button>
-                <button
-                  type="button"
-                  className="yudao-doc-mini-btn"
-                  onClick={() =>
-                    commandService.syncExecuteCommand(AutoFitDocTableCommand.id, {
-                      unitId: unit.getUnitId(),
-                      tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
-                      mode: 'window',
-                    })
-                  }
-                >
-                  自适应页宽
-                </button>
+                {features.extendedTableBorders && (
+                  <>
+                    <button
+                      type="button"
+                      className="yudao-doc-mini-btn"
+                      onClick={() =>
+                        commandService.syncExecuteCommand(SetDocTableBorderPresetCommand.id, {
+                          unitId: unit.getUnitId(),
+                          tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                          preset: 'all',
+                        })
+                      }
+                    >
+                      全框线
+                    </button>
+                    <button
+                      type="button"
+                      className="yudao-doc-mini-btn"
+                      onClick={() =>
+                        commandService.syncExecuteCommand(SetDocTableBorderPresetCommand.id, {
+                          unitId: unit.getUnitId(),
+                          tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                          preset: 'external',
+                        })
+                      }
+                    >
+                      外框线
+                    </button>
+                    <button
+                      type="button"
+                      className="yudao-doc-mini-btn"
+                      onClick={() =>
+                        commandService.syncExecuteCommand(SetDocTableBorderPresetCommand.id, {
+                          unitId: unit.getUnitId(),
+                          tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                          preset: 'empty',
+                        })
+                      }
+                    >
+                      无框线
+                    </button>
+                    <button
+                      type="button"
+                      className="yudao-doc-mini-btn"
+                      onClick={() =>
+                        commandService.syncExecuteCommand(SetDocTableCellPropertiesCommand.id, {
+                          unitId: unit.getUnitId(),
+                          tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                          rowIndex: 0,
+                          colIndex: 0,
+                          properties: { slashType: 'forward' },
+                        })
+                      }
+                    >
+                      首格斜线
+                    </button>
+                    <button
+                      type="button"
+                      className="yudao-doc-mini-btn"
+                      onClick={() =>
+                        commandService.syncExecuteCommand(AutoFitDocTableCommand.id, {
+                          unitId: unit.getUnitId(),
+                          tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                          mode: 'window',
+                        })
+                      }
+                    >
+                      自适应页宽
+                    </button>
+                  </>
+                )}
               </div>
             </>
           )}
         </div>
 
+        {features.paragraphAdvancedLayout && (
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
             <span>段落分页控制与制表位前导符</span>
@@ -1318,7 +1335,9 @@ export const DocInspectorPanel: React.FC = () => {
             </button>
           </div>
         </div>
+        )}
 
+        {features.legacyFormatIo && (
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
             <span>邮件合并与多格式兼容 (.doc/.rtf/.odt)</span>
@@ -1364,6 +1383,7 @@ export const DocInspectorPanel: React.FC = () => {
             </button>
           </div>
         </div>
+        )}
 
         {features.inlineFormulas && (
           <div className="yudao-doc-section">
@@ -1456,6 +1476,7 @@ export const DocInspectorPanel: React.FC = () => {
           </div>
         )}
 
+        {features.bookmarks && (
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
             <span>文档书签管理 ({bookmarks.length})</span>
@@ -1561,11 +1582,12 @@ export const DocInspectorPanel: React.FC = () => {
                   }
                 >
                   删除
-                </button>
+                  </button>
               </div>
             ))
           )}
         </div>
+        )}
 
         {(validation.riskAlerts?.length ?? 0) > 0 && (
           <div className="yudao-doc-section" style={{ background: '#ffffff', borderColor: '#e3e5ea' }}>
@@ -2171,25 +2193,29 @@ export const DocInspectorPanel: React.FC = () => {
           </select>
         </label>
 
-        <label className="yudao-doc-field-row">
-          <span>联动概念组标识 (conceptId)</span>
-          <input
-            type="text"
-            placeholder="如 taxClause（同一 conceptId 共享级联规则）"
-            value={activeCtrl.conceptId || ''}
-            onChange={(e) => updateProps({ conceptId: e.target.value.trim() || undefined })}
-          />
-        </label>
+        {features.cascadeRules && (
+          <label className="yudao-doc-field-row">
+            <span>联动概念组标识 (conceptId)</span>
+            <input
+              type="text"
+              placeholder="如 taxClause（同一 conceptId 共享级联规则）"
+              value={activeCtrl.conceptId || ''}
+              onChange={(e) => updateProps({ conceptId: e.target.value.trim() || undefined })}
+            />
+          </label>
+        )}
 
-        <label className="yudao-doc-field-row">
-          <span>填写辅助提示 (hint)</span>
-          <input
-            type="text"
-            placeholder="点击控件时弹出的填写说明提示"
-            value={activeCtrl.hint || ''}
-            onChange={(e) => updateProps({ hint: e.target.value || undefined })}
-          />
-        </label>
+        {features.controlFormExtras && (
+          <label className="yudao-doc-field-row">
+            <span>填写辅助提示 (hint)</span>
+            <input
+              type="text"
+              placeholder="点击控件时弹出的填写说明提示"
+              value={activeCtrl.hint || ''}
+              onChange={(e) => updateProps({ hint: e.target.value || undefined })}
+            />
+          </label>
+        )}
 
         {activeCtrl.kind === 'repeatingSection' && (
           <label className="yudao-doc-field-row">
@@ -2410,23 +2436,27 @@ export const DocInspectorPanel: React.FC = () => {
             />
             <span>设为表单必填项（未填时校验拦截）</span>
           </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={Boolean(activeCtrl.pasteDisabled)}
-              onChange={(e) => updateProps({ pasteDisabled: e.target.checked })}
-            />
-            <span>禁止粘贴输入 (pasteDisabled)</span>
-          </label>
-          {(activeCtrl.kind === 'number' || activeCtrl.kind === 'text') && (
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={Boolean(activeCtrl.calculatorEnabled)}
-                onChange={(e) => updateProps({ calculatorEnabled: e.target.checked })}
-              />
-              <span>弹窗启用内联四则计算器 (Calculator)</span>
-            </label>
+          {features.controlFormExtras && (
+            <>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(activeCtrl.pasteDisabled)}
+                  onChange={(e) => updateProps({ pasteDisabled: e.target.checked })}
+                />
+                <span>禁止粘贴输入 (pasteDisabled)</span>
+              </label>
+              {(activeCtrl.kind === 'number' || activeCtrl.kind === 'text') && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(activeCtrl.calculatorEnabled)}
+                    onChange={(e) => updateProps({ calculatorEnabled: e.target.checked })}
+                  />
+                  <span>弹窗启用内联四则计算器 (Calculator)</span>
+                </label>
+              )}
+            </>
           )}
         </div>
 
@@ -2510,16 +2540,18 @@ export const DocInspectorPanel: React.FC = () => {
                 </label>
               </div>
             )}
-
-            <label className="yudao-doc-field-row">
-              <span>空值占位提示语</span>
-              <input
-                type="text"
-                value={activeCtrl.placeholder || ''}
-                onChange={(e) => updateProps({ placeholder: e.target.value })}
-              />
-            </label>
           </>
+        )}
+
+        {activeCtrl.kind !== 'checkbox' && (
+          <label className="yudao-doc-field-row">
+            <span>空值占位提示语</span>
+            <input
+              type="text"
+              value={activeCtrl.placeholder || ''}
+              onChange={(e) => updateProps({ placeholder: e.target.value })}
+            />
+          </label>
         )}
 
         {features.coSigningRoles && (

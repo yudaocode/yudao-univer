@@ -212,14 +212,12 @@ export async function mountWorkbench(
       commandGuard: (info, ctx) => {
         const hostReason = options.commandGuard?.(info, ctx);
         if (hostReason) return hostReason;
-        if (
-          options.blockHeaderFooterSdtInsert &&
-          info.id === InsertDocSdtCommand.id &&
-          typeof (info.params as any)?.offset !== 'number' &&
-          !(info.params as any)?.segmentId
-        ) {
-          const r = getActiveRange();
-          if (r?.segmentId) {
+        if (options.blockHeaderFooterSdtInsert && info.id === InsertDocSdtCommand.id) {
+          const explicitSegmentId = (info.params as any)?.segmentId;
+          const inHeaderOrFooter =
+            Boolean(explicitSegmentId) ||
+            (typeof (info.params as any)?.offset !== 'number' && Boolean(getActiveRange()?.segmentId));
+          if (inHeaderOrFooter) {
             return typeof options.blockHeaderFooterSdtInsert === 'string'
               ? options.blockHeaderFooterSdtInsert
               : '结构化绑定控件仅允许插入正文；页眉/页脚请使用行内占位符';

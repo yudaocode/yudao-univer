@@ -79,5 +79,47 @@ describe('@yudaocode/univer-runtime-bundle self-contained browser/ artifact', ()
     expect(wbJs).not.toContain('application/x-aj-field');
     expect(wbJs).not.toContain('AJ-Report');
     expect(wbJs).not.toContain('snapshotContract');
+
+    const docsWbJs = fs.readFileSync(path.join(browserDir, 'docs-workbench.js'), 'utf8');
+    expect(docsWbJs).not.toContain('application/x-aj-word-sdt-field');
+    expect(docsWbJs).not.toContain('AJ-Report');
+
+    const docsWbSrc = fs.readFileSync(path.join(pkgRoot, 'browser-src/docs-workbench.ts'), 'utf8');
+    expect(docsWbSrc).toContain('Boolean(explicitSegmentId)');
+  });
+
+  it('rejects non-zero MediaBox origin when rejectRotatedOrCroppedPages is enabled in browser/pdf.js io.decodePdf', async () => {
+    const pdfEntry: any = await import(pathToFileURL(path.join(browserDir, 'pdf.js')).href);
+    expect(pdfEntry.RUNTIME.version).toBe(pkgJson.version);
+
+    // Minimal valid 1-page PDF with both MediaBox and CropBox shifted identically to [12 24 607 866]
+    const rawPdf = [
+      '%PDF-1.4',
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+      '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [12 24 607 866] /CropBox [12 24 607 866] >> endobj',
+      'xref',
+      '0 4',
+      '0000000000 65535 f ',
+      '0000000009 00000 n ',
+      '0000000058 00000 n ',
+      '0000000115 00000 n ',
+      'trailer << /Size 4 /Root 1 0 R >>',
+      'startxref',
+      '214',
+      '%%EOF',
+    ].join('\n');
+    const shiftedBytes = new TextEncoder().encode(rawPdf);
+
+    // Permissive by default
+    const okRes = await pdfEntry.io.decodePdf(shiftedBytes, 'shifted.pdf');
+    expect(okRes.outcome.pageSizes).toHaveLength(1);
+
+    // Rejected when host opts into strict coordinate origin check
+    await expect(
+      pdfEntry.io.decodePdf(shiftedBytes, 'shifted.pdf', { rejectRotatedOrCroppedPages: true })
+    ).rejects.toMatchObject({
+      code: 'PDF_PAGE_UNSUPPORTED',
+    });
   });
 });

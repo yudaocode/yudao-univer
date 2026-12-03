@@ -287,45 +287,47 @@ export const DocLeftSidebar: React.FC = () => {
 
       {tab === 'toc' ? (
         <div className="yudao-doc-left-body">
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn is-soft-primary"
-              style={{ flex: 1 }}
-              onClick={() =>
-                commandService.syncExecuteCommand(InsertDocTableOfContentsCommand.id, {
-                  unitId: unit.getUnitId(),
-                  spec: { title: '目录', maxLevel: 3 },
-                })
-              }
-            >
-              {t('yudaoDocs.sidebar.insertAutoToc', '+ 插入自动目录')}
-            </button>
-            <button
-              type="button"
-              className="yudao-doc-mini-btn"
-              onClick={() =>
-                commandService.syncExecuteCommand(RefreshDocTableOfContentsCommand.id, {
-                  unitId: unit.getUnitId(),
-                })
-              }
-            >
-              {t('yudaoDocs.sidebar.refreshToc', '刷新目录')}
-            </button>
-            {metadata.tocConfig && (
+          {features.tocInsert && (
+            <div style={{ display: 'flex', gap: 6 }}>
               <button
                 type="button"
-                className="yudao-doc-mini-btn is-danger"
+                className="yudao-doc-mini-btn is-soft-primary"
+                style={{ flex: 1 }}
                 onClick={() =>
-                  commandService.syncExecuteCommand(RemoveDocTableOfContentsCommand.id, {
+                  commandService.syncExecuteCommand(InsertDocTableOfContentsCommand.id, {
+                    unitId: unit.getUnitId(),
+                    spec: { title: '目录', maxLevel: 3 },
+                  })
+                }
+              >
+                {t('yudaoDocs.sidebar.insertAutoToc', '+ 插入自动目录')}
+              </button>
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                onClick={() =>
+                  commandService.syncExecuteCommand(RefreshDocTableOfContentsCommand.id, {
                     unitId: unit.getUnitId(),
                   })
                 }
               >
-                {t('yudaoDocs.sidebar.removeToc', '移除目录')}
+                {t('yudaoDocs.sidebar.refreshToc', '刷新目录')}
               </button>
-            )}
-          </div>
+              {metadata.tocConfig && (
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn is-danger"
+                  onClick={() =>
+                    commandService.syncExecuteCommand(RemoveDocTableOfContentsCommand.id, {
+                      unitId: unit.getUnitId(),
+                    })
+                  }
+                >
+                  {t('yudaoDocs.sidebar.removeToc', '移除目录')}
+                </button>
+              )}
+            </div>
+          )}
           <div style={{ fontSize: 11, color: '#4e5565', fontWeight: 600 }}>
             {t('yudaoDocs.sidebar.outlineGuide', '文档章节大纲（点击定位章节，支持折叠与展开）：')}
           </div>
@@ -393,7 +395,7 @@ export const DocLeftSidebar: React.FC = () => {
                             >
                               {pageBadgeText}
                             </span>
-                            {paraIdx >= 0 && (
+                            {features.headingCollapse && paraIdx >= 0 && (
                               <button
                                 type="button"
                                 className="yudao-doc-mini-btn"

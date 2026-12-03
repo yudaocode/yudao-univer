@@ -215,4 +215,70 @@ describe('@yudaocode/univer-docs-ui multi-instance isolation & bundle hygiene', 
     localeService.dispose();
     injector.dispose();
   });
+
+  it('resolves all orthogonal Word workbench feature switches independently and preserves placeholder outside controlValidator', () => {
+    const defaults = resolveDocsUIFeatures({});
+    expect(defaults.controlFormExtras).toBe(true);
+    expect(defaults.tocInsert).toBe(true);
+    expect(defaults.headingCollapse).toBe(true);
+    expect(defaults.headerFooterSdt).toBe(true);
+    expect(defaults.dynamicFields).toBe(true);
+    expect(defaults.textDirection).toBe(true);
+    expect(defaults.footnotes).toBe(true);
+    expect(defaults.docAreas).toBe(true);
+    expect(defaults.cascadeRules).toBe(true);
+    expect(defaults.extendedTableBorders).toBe(true);
+    expect(defaults.paragraphAdvancedLayout).toBe(true);
+    expect(defaults.legacyFormatIo).toBe(true);
+    expect(defaults.bookmarks).toBe(true);
+
+    const selective = resolveDocsUIFeatures({
+      sdtControls: true,
+      datasetBinding: true,
+      controlValidator: false,
+      controlFormExtras: false,
+      tocInsert: false,
+      headingCollapse: false,
+      headerFooterSdt: false,
+      dynamicFields: false,
+      textDirection: false,
+      footnotes: false,
+      docAreas: false,
+      cascadeRules: false,
+      extendedTableBorders: false,
+      paragraphAdvancedLayout: false,
+      legacyFormatIo: false,
+      bookmarks: false,
+    });
+    expect(selective.controlValidator).toBe(false);
+    expect(selective.controlFormExtras).toBe(false);
+    expect(selective.tocInsert).toBe(false);
+    expect(selective.headingCollapse).toBe(false);
+    expect(selective.headerFooterSdt).toBe(false);
+    expect(selective.dynamicFields).toBe(false);
+    expect(selective.textDirection).toBe(false);
+    expect(selective.footnotes).toBe(false);
+    expect(selective.docAreas).toBe(false);
+    expect(selective.cascadeRules).toBe(false);
+    expect(selective.extendedTableBorders).toBe(false);
+    expect(selective.paragraphAdvancedLayout).toBe(false);
+    expect(selective.legacyFormatIo).toBe(false);
+    expect(selective.bookmarks).toBe(false);
+    // Unspecified flags stay at their independent defaults (no hidden cross-derivation)
+    expect(selective.fieldDrag).toBe(true);
+    expect(selective.sampleFill).toBe(true);
+
+    const inspectorSrc = readFileSync(
+      resolve(__dirname, '../views/inspector/DocInspectorPanel.tsx'),
+      'utf8'
+    );
+    const validatorIdx = inspectorSrc.indexOf('features.controlValidator && activeCtrl.kind !== \'checkbox\'');
+    const placeholderIdx = inspectorSrc.indexOf('<span>空值占位提示语</span>');
+    const rolesIdx = inspectorSrc.indexOf('features.coSigningRoles && (');
+    expect(validatorIdx).toBeGreaterThan(0);
+    expect(placeholderIdx).toBeGreaterThan(validatorIdx);
+    expect(placeholderIdx).toBeLessThan(rolesIdx);
+    // Confirm `空值占位提示语` sits in its own `activeCtrl.kind !== 'checkbox'` guard after the validator block closes
+    expect(inspectorSrc).toContain("{activeCtrl.kind !== 'checkbox' && (\n          <label className=\"yudao-doc-field-row\">\n            <span>空值占位提示语</span>");
+  });
 });

@@ -32,6 +32,8 @@ export interface IUniverSheetsUIFeatures {
   syntaxSelector?: boolean;
   /** Show advanced parent-cell / filter / zone / tree / subtotal controls inside Bind sub-tab. Default: `true` */
   advancedCellBinding?: boolean;
+  /** Contextually split dynamic bound cell props (`expand`/`group`/`hideIf`) vs static cell `auto`, and guard merged cells against horizontal expand/grouping. Default: `false` */
+  contextualCellBinding?: boolean;
   /** Show built-in dynamic expansion preview & export modal entry button. Default: `true` */
   builtinPreviewModal?: boolean;
 }
@@ -56,6 +58,7 @@ export function resolveSheetsUIFeatures(raw?: IUniverSheetsUIFeatures): IResolve
     fieldDrag: raw?.fieldDrag ?? true,
     syntaxSelector: raw?.syntaxSelector ?? true,
     advancedCellBinding: raw?.advancedCellBinding ?? true,
+    contextualCellBinding: Boolean(raw?.contextualCellBinding),
     builtinPreviewModal: raw?.builtinPreviewModal ?? true,
   };
 }

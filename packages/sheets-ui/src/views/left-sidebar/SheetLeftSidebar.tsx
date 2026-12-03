@@ -94,9 +94,6 @@ export const SheetLeftSidebar: React.FC = () => {
   const datasets = metadata.datasets ?? [];
   const boundCells = scanWorkbookBoundCells(workbook.save(), metadata.sampleData, {
     implicitExpand: effectiveImplicitExpand,
-  }).filter((item) => {
-    const sh = workbook.getSheetBySheetId(item.sheetId);
-    return sh ? !sh.isSheetHidden() : true;
   });
 
   const handleJumpToCell = (item: ISheetBoundCellInfo) => {
@@ -271,41 +268,50 @@ export const SheetLeftSidebar: React.FC = () => {
               {t('yudaoSheets.leftSidebar.emptyBoundCells')}
             </div>
           ) : (
-            boundCells.map((item) => (
-              <div
-                key={`${item.sheetId}_${item.row}_${item.col}`}
-                className="yudao-sheet-section"
-                style={{ padding: '8px 10px', cursor: 'pointer', background: '#FFFFFF' }}
-                onClick={() => handleJumpToCell(item)}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ color: '#1B1C1F', fontSize: 12 }}>
-                    {item.sheetName}!{item.cellRef}
-                  </strong>
-                  <span
-                    style={{
-                      fontSize: 10,
-                      fontWeight: 500,
-                      padding: '1px 6px',
-                      borderRadius: 999,
-                      background:
-                        item.kind === 'list' || item.kind === 'crossTab' ? '#F3F5FF' : '#EEEFF1',
-                      color:
-                        item.kind === 'list' || item.kind === 'crossTab' ? '#2C53F1' : '#4E5565',
-                    }}
-                  >
-                    {item.kind === 'crossTab'
-                      ? t('yudaoSheets.leftSidebar.kindCrossTab')
-                      : item.kind === 'list'
-                        ? t('yudaoSheets.leftSidebar.kindList')
-                        : t('yudaoSheets.leftSidebar.kindScalar')}
-                  </span>
+            boundCells.map((item) => {
+              const isHiddenSheet = Boolean(workbook.getSheetBySheetId(item.sheetId)?.isSheetHidden());
+              return (
+                <div
+                  key={`${item.sheetId}_${item.row}_${item.col}`}
+                  className="yudao-sheet-section"
+                  style={{
+                    padding: '8px 10px',
+                    cursor: isHiddenSheet ? 'not-allowed' : 'pointer',
+                    opacity: isHiddenSheet ? 0.72 : 1,
+                    background: '#FFFFFF',
+                  }}
+                  onClick={() => handleJumpToCell(item)}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <strong style={{ color: '#1B1C1F', fontSize: 12 }}>
+                      {item.sheetName}!{item.cellRef}
+                    </strong>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 500,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        background:
+                          item.kind === 'list' || item.kind === 'crossTab' ? '#F3F5FF' : '#EEEFF1',
+                        color:
+                          item.kind === 'list' || item.kind === 'crossTab' ? '#2C53F1' : '#4E5565',
+                      }}
+                    >
+                      {isHiddenSheet ? `${t('yudaoSheets.leftSidebar.hiddenSheetBadge')} · ` : ''}
+                      {item.kind === 'crossTab'
+                        ? t('yudaoSheets.leftSidebar.kindCrossTab')
+                        : item.kind === 'list'
+                          ? t('yudaoSheets.leftSidebar.kindList')
+                          : t('yudaoSheets.leftSidebar.kindScalar')}
+                    </span>
+                  </div>
+                  <code style={{ fontSize: 11, color: '#7D8698', wordBreak: 'break-all' }}>
+                    {item.rawText}
+                  </code>
                 </div>
-                <code style={{ fontSize: 11, color: '#7D8698', wordBreak: 'break-all' }}>
-                  {item.rawText}
-                </code>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}

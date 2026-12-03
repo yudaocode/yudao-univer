@@ -41,6 +41,32 @@ export interface IUniverDocsUIFeatures {
   controlVisualChrome?: boolean;
   /** Show format validator presets & length/precision/date bounds on SDT inspector. Default: `true` */
   controlValidator?: boolean;
+  /** Show extra form-interaction properties (`hint`, `pasteDisabled`, `calculatorEnabled`) on SDT inspector. Default: `true` */
+  controlFormExtras?: boolean;
+  /** Show auto Table of Contents insert/refresh buttons in Outline sidebar tab. Default: `true` */
+  tocInsert?: boolean;
+  /** Show heading collapse/expand toggle buttons in Outline sidebar tab. Default: `true` */
+  headingCollapse?: boolean;
+  /** Show quick "+ Header/Footer SDT Control" shortcut in overview inspector. Default: `true` */
+  headerFooterSdt?: boolean;
+  /** Show "Refresh All Dynamic Fields" shortcut in overview inspector. Default: `true` */
+  dynamicFields?: boolean;
+  /** Show LTR / RTL text direction toggle buttons in overview inspector. Default: `true` */
+  textDirection?: boolean;
+  /** Show footnotes & endnotes management card in overview inspector. Default: `true` */
+  footnotes?: boolean;
+  /** Show named sub-area (`docAreas`) & macro variable card in overview inspector. Default: `true` */
+  docAreas?: boolean;
+  /** Show control cascade rules (`cascadeRules` & `conceptId`) in inspector. Default: `true` */
+  cascadeRules?: boolean;
+  /** Show extended table border preset / diagonal cell / auto-fit actions in table card. Default: `true` */
+  extendedTableBorders?: boolean;
+  /** Show paragraph pagination, tab-stop leader, border/shading & divider card in overview inspector. Default: `true` */
+  paragraphAdvancedLayout?: boolean;
+  /** Show mail-merge batch & legacy format (`.doc`/`.rtf`/`.odt`/`.md`) browser IO card in overview inspector. Default: `true` */
+  legacyFormatIo?: boolean;
+  /** Show document bookmarks management card in overview inspector. Default: `true` */
+  bookmarks?: boolean;
   /** Optional allow-list of permitted SDT control kinds (all kinds allowed when omitted) */
   allowedSdtKinds?: DocSdtKind[];
 }
@@ -79,6 +105,19 @@ export function resolveDocsUIFeatures(raw?: IUniverDocsUIFeatures): IResolvedDoc
     controlComputedAndVisibleIf: raw?.controlComputedAndVisibleIf ?? true,
     controlVisualChrome: raw?.controlVisualChrome ?? true,
     controlValidator: raw?.controlValidator ?? true,
+    controlFormExtras: raw?.controlFormExtras ?? true,
+    tocInsert: raw?.tocInsert ?? true,
+    headingCollapse: raw?.headingCollapse ?? true,
+    headerFooterSdt: raw?.headerFooterSdt ?? true,
+    dynamicFields: raw?.dynamicFields ?? true,
+    textDirection: raw?.textDirection ?? true,
+    footnotes: raw?.footnotes ?? true,
+    docAreas: raw?.docAreas ?? true,
+    cascadeRules: raw?.cascadeRules ?? true,
+    extendedTableBorders: raw?.extendedTableBorders ?? true,
+    paragraphAdvancedLayout: raw?.paragraphAdvancedLayout ?? true,
+    legacyFormatIo: raw?.legacyFormatIo ?? true,
+    bookmarks: raw?.bookmarks ?? true,
     ...(raw?.allowedSdtKinds ? { allowedSdtKinds: [...raw.allowedSdtKinds] } : {}),
   };
 }
