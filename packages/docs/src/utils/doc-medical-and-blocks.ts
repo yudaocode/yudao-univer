@@ -15,6 +15,7 @@ import type {
   IDocEmbeddedMedicalFormulaEntry,
   IDocMedicalFormulaSpec,
 } from '../types/doc-sdt';
+import { normalizeDocDrawingsAndPluginResource } from './doc-sdt-utils';
 
 function escapeSvgXml(raw: string): string {
   return raw
@@ -887,6 +888,7 @@ export function insertInlineDrawingIntoSnapshot(
     order.push(blockId);
   }
   nextSnapshot.drawingsOrder = order;
+  normalizeDocDrawingsAndPluginResource(nextSnapshot);
 
   return {
     snapshot: nextSnapshot,

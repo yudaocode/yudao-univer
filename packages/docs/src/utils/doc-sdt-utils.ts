@@ -55,6 +55,7 @@ import {
   type IDocTemplateMetadata,
   type IDocTrackRevision,
   type IDocVisibilityClause,
+  DOC_DRAWING_PLUGIN_RESOURCE,
   YUDAO_DOCS_TEMPLATE_RESOURCE,
 } from '../types/doc-sdt';
 import { buildQrOrBarcodeDataUri, encodeUtf8Base64DataUri } from './doc-medical-and-blocks';
@@ -183,6 +184,168 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
     });
   }
   snapshot.resources = resources;
+  return snapshot;
+}
+
+const WRAP_TEXT_STRING_TO_CODE: Record<string, number> = {
+  bothSides: 0,
+  left: 1,
+  right: 2,
+  largest: 3,
+};
+
+/**
+ * Reconciles `snapshot.drawings` / `snapshot.drawingsOrder` with the `DOC_DRAWING_PLUGIN` entry
+ * in `snapshot.resources`, normalizing `unitId`/`subUnitId`, header/footer `isMultiTransform` + `transforms`,
+ * and numeric `wrapText` codes without mutating `resources` when no drawings exist.
+ */
+export function normalizeDocDrawingsAndPluginResource<T extends Partial<IDocumentData>>(
+  snapshot: T
+): T {
+  if (!snapshot || typeof snapshot !== 'object') return snapshot;
+
+  for (const segMap of [snapshot.headers, snapshot.footers]) {
+    if (!segMap || typeof segMap !== 'object') continue;
+    for (const seg of Object.values(segMap) as Array<any>) {
+      const segTables = seg?.body?.tables;
+      if (!Array.isArray(segTables) || segTables.length === 0) continue;
+      for (const tbl of segTables) {
+        const tid = tbl?.tableId;
+        if (!tid) continue;
+        if (snapshot.tableSource?.[tid] && !seg.tableSource?.[tid]) {
+          seg.tableSource = { ...(seg.tableSource ?? {}), [tid]: Tools.deepClone(snapshot.tableSource[tid]) };
+        } else if (seg.tableSource?.[tid] && !snapshot.tableSource?.[tid]) {
+          snapshot.tableSource = {
+            ...(snapshot.tableSource ?? {}),
+            [tid]: Tools.deepClone(seg.tableSource[tid]),
+          };
+        }
+      }
+    }
+  }
+
+  const existingResources = snapshot.resources;
+  const pluginIdx = Array.isArray(existingResources)
+    ? existingResources.findIndex((r) => r.name === DOC_DRAWING_PLUGIN_RESOURCE)
+    : -1;
+
+  let parsedPlugin: { data?: Record<string, any>; order?: string[] } | undefined;
+  if (pluginIdx >= 0 && existingResources?.[pluginIdx]?.data) {
+    try {
+      const raw = JSON.parse(existingResources[pluginIdx]!.data);
+      if (raw && typeof raw === 'object') {
+        parsedPlugin = raw;
+      }
+    } catch {
+      parsedPlugin = undefined;
+    }
+  }
+
+  const snapDrawings =
+    snapshot.drawings && typeof snapshot.drawings === 'object'
+      ? (snapshot.drawings as Record<string, any>)
+      : undefined;
+  const snapKeys = Object.keys(snapDrawings ?? {});
+  const pluginData =
+    parsedPlugin?.data && typeof parsedPlugin.data === 'object' ? parsedPlugin.data : {};
+  const pluginKeys = Object.keys(pluginData);
+
+  if (snapKeys.length === 0 && pluginKeys.length === 0) {
+    if (pluginIdx >= 0 && Array.isArray(existingResources)) {
+      snapshot.resources = existingResources.filter((r) => r.name !== DOC_DRAWING_PLUGIN_RESOURCE);
+    }
+    return snapshot;
+  }
+
+  const mergedDrawings: Record<string, any> =
+    snapKeys.length > 0
+      ? { ...Tools.deepClone(pluginData), ...Tools.deepClone(snapDrawings!) }
+      : Tools.deepClone(pluginData);
+
+  const hfBlockIds = new Set<string>();
+  for (const hdr of Object.values(snapshot.headers ?? {})) {
+    for (const blk of hdr?.body?.customBlocks ?? []) {
+      if (blk?.blockId) hfBlockIds.add(blk.blockId);
+    }
+  }
+  for (const ftr of Object.values(snapshot.footers ?? {})) {
+    for (const blk of ftr?.body?.customBlocks ?? []) {
+      if (blk?.blockId) hfBlockIds.add(blk.blockId);
+    }
+  }
+
+  const unitId =
+    typeof snapshot.id === 'string' && snapshot.id.length > 0 ? snapshot.id : undefined;
+
+  for (const [drawingId, drw] of Object.entries(mergedDrawings)) {
+    if (!drw || typeof drw !== 'object') continue;
+    drw.drawingId = drw.drawingId || drawingId;
+    if (unitId) {
+      drw.unitId = unitId;
+      drw.subUnitId = unitId;
+    }
+    if (typeof drw.wrapText === 'string' && drw.wrapText in WRAP_TEXT_STRING_TO_CODE) {
+      drw.wrapText = WRAP_TEXT_STRING_TO_CODE[drw.wrapText];
+    }
+    if (
+      drw.docTransform &&
+      typeof drw.docTransform === 'object' &&
+      typeof drw.docTransform.wrapText === 'string' &&
+      drw.docTransform.wrapText in WRAP_TEXT_STRING_TO_CODE
+    ) {
+      drw.docTransform.wrapText = WRAP_TEXT_STRING_TO_CODE[drw.docTransform.wrapText];
+    }
+    if (hfBlockIds.has(drawingId)) {
+      drw.isMultiTransform = BooleanNumber.TRUE;
+      drw.transforms =
+        Array.isArray(drw.transforms) && drw.transforms.length > 0
+          ? drw.transforms
+          : drw.transform
+            ? [Tools.deepClone(drw.transform)]
+            : [];
+    }
+  }
+
+  snapshot.drawings = mergedDrawings;
+
+  const seedOrder =
+    Array.isArray(snapshot.drawingsOrder) && snapshot.drawingsOrder.length > 0
+      ? snapshot.drawingsOrder
+      : Array.isArray(parsedPlugin?.order)
+        ? parsedPlugin!.order!
+        : [];
+  const seenOrder = new Set<string>();
+  const normalizedOrder: string[] = [];
+  for (const id of seedOrder) {
+    if (typeof id === 'string' && id in mergedDrawings && !seenOrder.has(id)) {
+      seenOrder.add(id);
+      normalizedOrder.push(id);
+    }
+  }
+  for (const id of Object.keys(mergedDrawings)) {
+    if (!seenOrder.has(id)) {
+      seenOrder.add(id);
+      normalizedOrder.push(id);
+    }
+  }
+  snapshot.drawingsOrder = normalizedOrder;
+
+  const serializedPluginEntry = {
+    id: DOC_DRAWING_PLUGIN_RESOURCE,
+    name: DOC_DRAWING_PLUGIN_RESOURCE,
+    data: JSON.stringify({
+      data: snapshot.drawings,
+      order: snapshot.drawingsOrder,
+    }),
+  };
+  const nextResources = [...(existingResources ?? [])];
+  if (pluginIdx >= 0) {
+    nextResources[pluginIdx] = serializedPluginEntry;
+  } else {
+    nextResources.push(serializedPluginEntry);
+  }
+  snapshot.resources = nextResources;
+
   return snapshot;
 }
 
@@ -354,6 +517,20 @@ export function extractAnchorTypography(ts: ITextStyle | undefined): Partial<ITe
   let has = false;
   if (ts.ff !== undefined) {
     out.ff = ts.ff;
+    has = true;
+  }
+  if (ts.eastAsiaFontFamily !== undefined) {
+    out.eastAsiaFontFamily = ts.eastAsiaFontFamily;
+    has = true;
+  }
+  if (ts.fontHint !== undefined) {
+    out.fontHint = ts.fontHint;
+    has = true;
+  }
+  if ((ts as Record<string, unknown>).yudaoRFonts !== undefined) {
+    (out as Record<string, unknown>).yudaoRFonts = Tools.deepClone(
+      (ts as Record<string, unknown>).yudaoRFonts
+    );
     has = true;
   }
   if (ts.fs !== undefined) {
@@ -1989,6 +2166,15 @@ export function applyPictureOrSignatureSdtValueInSnapshot(
       textStyle: style,
     });
     writeSegmentBodyInSnapshot(snapshot, nextBody, targetSegId);
+    if (prevBlockId && snapshot.drawings && prevBlockId in snapshot.drawings) {
+      const nextDrawings = { ...(snapshot.drawings as Record<string, any>) };
+      delete nextDrawings[prevBlockId];
+      snapshot.drawings = nextDrawings;
+      if (Array.isArray(snapshot.drawingsOrder)) {
+        snapshot.drawingsOrder = snapshot.drawingsOrder.filter((id) => id !== prevBlockId);
+      }
+      normalizeDocDrawingsAndPluginResource(snapshot);
+    }
     return true;
   }
 
@@ -2053,6 +2239,7 @@ export function applyPictureOrSignatureSdtValueInSnapshot(
   const order = [...(snapshot.drawingsOrder ?? [])];
   if (!order.includes(blockId)) order.push(blockId);
   snapshot.drawingsOrder = order;
+  normalizeDocDrawingsAndPluginResource(snapshot);
   return true;
 }
 
@@ -2609,6 +2796,36 @@ function expandDocTableRowLoopsInPlace(
             tblSource.tableRows[0] = { ...tblSource.tableRows[0], isFirstRow: BooleanNumber.TRUE };
           }
         }
+        if (snapMeta.tableCellProperties) {
+          const tblPrefix = `${tblRef.tableId}:`;
+          const hasTblCellProps = Object.keys(snapMeta.tableCellProperties).some((k) =>
+            k.startsWith(tblPrefix)
+          );
+          if (hasTblCellProps) {
+            const shiftedCellProps: Record<string, IDocTableCellProperties> = {};
+            for (const [k, v] of Object.entries(snapMeta.tableCellProperties)) {
+              if (!k.startsWith(tblPrefix)) {
+                shiftedCellProps[k] = v;
+                continue;
+              }
+              const rest = k.slice(tblPrefix.length);
+              const sepIdx = rest.indexOf(':');
+              if (sepIdx <= 0) {
+                shiftedCellProps[k] = v;
+                continue;
+              }
+              const oldRow = Number(rest.slice(0, sepIdx));
+              const colPart = rest.slice(sepIdx + 1);
+              if (!Number.isFinite(oldRow) || oldRow === rIdx) {
+                continue;
+              }
+              const newRow = oldRow > rIdx ? oldRow - 1 : oldRow;
+              shiftedCellProps[`${tblPrefix}${newRow}:${colPart}`] = v;
+            }
+            snapMeta.tableCellProperties = shiftedCellProps;
+            metaChanged = true;
+          }
+        }
         continue;
       }
 
@@ -2824,6 +3041,50 @@ function expandDocTableRowLoopsInPlace(
         });
         tblSource.tableRows.splice(rIdx, 1, ...clonedRowDefs);
       }
+
+      if (snapMeta.tableCellProperties && effectiveRows.length !== 1) {
+        const tblPrefix = `${tblRef.tableId}:`;
+        const hasTblCellProps = Object.keys(snapMeta.tableCellProperties).some((k) =>
+          k.startsWith(tblPrefix)
+        );
+        if (hasTblCellProps) {
+          const rowDelta = effectiveRows.length - 1;
+          const shiftedCellProps: Record<string, IDocTableCellProperties> = {};
+          const tplRowCellProps: Array<{ colPart: string; prop: IDocTableCellProperties }> = [];
+          for (const [k, v] of Object.entries(snapMeta.tableCellProperties)) {
+            if (!k.startsWith(tblPrefix)) {
+              shiftedCellProps[k] = v;
+              continue;
+            }
+            const rest = k.slice(tblPrefix.length);
+            const sepIdx = rest.indexOf(':');
+            if (sepIdx <= 0) {
+              shiftedCellProps[k] = v;
+              continue;
+            }
+            const oldRow = Number(rest.slice(0, sepIdx));
+            const colPart = rest.slice(sepIdx + 1);
+            if (!Number.isFinite(oldRow)) {
+              shiftedCellProps[k] = v;
+              continue;
+            }
+            if (oldRow === rIdx) {
+              tplRowCellProps.push({ colPart, prop: v });
+            } else if (oldRow > rIdx) {
+              shiftedCellProps[`${tblPrefix}${oldRow + rowDelta}:${colPart}`] = v;
+            } else {
+              shiftedCellProps[k] = v;
+            }
+          }
+          for (let cloneIdx = 0; cloneIdx < effectiveRows.length; cloneIdx++) {
+            for (const { colPart, prop } of tplRowCellProps) {
+              shiftedCellProps[`${tblPrefix}${rIdx + cloneIdx}:${colPart}`] = Tools.deepClone(prop);
+            }
+          }
+          snapMeta.tableCellProperties = shiftedCellProps;
+          metaChanged = true;
+        }
+      }
     }
   }
 
@@ -2835,6 +3096,9 @@ function expandDocTableRowLoopsInPlace(
     const nextRepeatHeaders = snapMeta.tableRepeatHeaders
       ? { ...snapMeta.tableRepeatHeaders }
       : undefined;
+    const nextCellProps = snapMeta.tableCellProperties
+      ? { ...snapMeta.tableCellProperties }
+      : undefined;
     writeDocTemplateMetadataToSnapshot(nextSnapshot, {
       ...snapMeta,
       tableRowLoops: Object.keys(nextLoops).length > 0 ? nextLoops : undefined,
@@ -2842,6 +3106,8 @@ function expandDocTableRowLoopsInPlace(
         nextRepeatHeaders && Object.keys(nextRepeatHeaders).length > 0
           ? nextRepeatHeaders
           : undefined,
+      tableCellProperties:
+        nextCellProps && Object.keys(nextCellProps).length > 0 ? nextCellProps : undefined,
     });
   }
 }
@@ -3273,6 +3539,13 @@ export function fillDatasetIntoDocSnapshot(
     }
   }
 
+  const hasDrawingsToNormalize =
+    (nextSnapshot.drawings && Object.keys(nextSnapshot.drawings).length > 0) ||
+    (nextSnapshot.resources ?? []).some((r) => r.name === DOC_DRAWING_PLUGIN_RESOURCE);
+  if (hasDrawingsToNormalize) {
+    normalizeDocDrawingsAndPluginResource(nextSnapshot);
+  }
+
   return nextSnapshot;
 }
 
@@ -3325,6 +3598,9 @@ export type DocBuilderSegment =
         instructionArgs?: string;
         instrText: string;
         value: string;
+        sourceKind?: 'simple' | 'complex';
+        preserveStyle?: boolean;
+        style?: ITextStyle;
       };
     }
   | {
@@ -3358,6 +3634,7 @@ export type DocBuilderSegment =
 export interface IDocBuilderParagraphInput {
   kind?: 'paragraph';
   segments: DocBuilderSegment[];
+  styleId?: string;
   paragraphStyle?: Record<string, unknown>;
   bullet?: IParagraph['bullet'];
   callout?: IDocCalloutBlock;
@@ -3371,6 +3648,9 @@ export interface IDocBuilderTableCellInput {
   rowSpan?: number;
   backgroundRgb?: string;
   borders?: IDocTableCellBorders;
+  tcWidthType?: 'auto' | 'dxa' | 'nil' | 'pct';
+  cellSize?: ITableCell['size'];
+  yudaoTcWidthPct?: number;
   /** Optional rich multi-paragraph cell content (preserving multi-run styles & nested SDT controls) */
   paragraphs?: IDocBuilderParagraphInput[];
 }
@@ -3382,6 +3662,15 @@ export interface IDocBuilderTableInput {
   repeatHeaderRow?: boolean;
   headerRowCount?: number;
   rows: Array<Array<string | IDocBuilderTableCellInput>>;
+  rowMeta?: Array<{
+    trHeight?: ITableRow['trHeight'];
+    cantSplit?: BooleanNumber;
+  }>;
+  tableSize?: ITable['size'];
+  tableLayout?: ITable['layout'];
+  yudaoTblWidthType?: 'dxa' | 'pct' | 'auto' | 'nil';
+  yudaoTblWidthDxa?: number;
+  yudaoTblWidthPct?: number;
   rowLoop?: Omit<IDocTableRowLoopConfig, 'tableId'>;
 }
 
@@ -3489,14 +3778,26 @@ export function buildStructuredDocData(params: {
           ...(seg.docField.instructionArgs ? { instructionArgs: seg.docField.instructionArgs } : {}),
           instrText: seg.docField.instrText,
           value: valStr,
+          ...(seg.docField.sourceKind ? { sourceKind: seg.docField.sourceKind } : {}),
+          ...(seg.docField.preserveStyle ? { preserveStyle: true } : {}),
           startIndex: st,
           endIndex: ed - 1,
         };
-        textRuns.push({
-          st,
-          ed,
-          ts: { cl: { rgb: '#2C53F1' }, bg: { rgb: '#F3F5FF' } },
-        });
+        if (seg.docField.preserveStyle) {
+          if (seg.docField.style && ed > st) {
+            textRuns.push({
+              st,
+              ed,
+              ts: Tools.deepClone(seg.docField.style),
+            });
+          }
+        } else {
+          textRuns.push({
+            st,
+            ed,
+            ts: { cl: { rgb: '#2C53F1' }, bg: { rgb: '#F3F5FF' } },
+          });
+        }
         customRanges.push({
           rangeId: fldId,
           rangeType: CustomRangeType.CUSTOM,
@@ -3825,6 +4126,7 @@ export function buildStructuredDocData(params: {
     paragraphs.push({
       startIndex: pIdx,
       paragraphId: `p_${generateRandomId(6)}`,
+      ...(para.styleId ? { styleId: para.styleId } : {}),
       ...(para.paragraphStyle ? { paragraphStyle: para.paragraphStyle as any } : {}),
       ...(para.bullet ? { bullet: para.bullet } : {}),
     });
@@ -3899,6 +4201,11 @@ export function buildStructuredDocData(params: {
             },
             rowSpan: cellObj.rowSpan ?? 1,
             columnSpan: cellObj.colSpan ?? 1,
+            ...(cellObj.tcWidthType ? { tcWidthType: cellObj.tcWidthType } : {}),
+            ...(cellObj.cellSize ? { size: Tools.deepClone(cellObj.cellSize) } : {}),
+            ...(cellObj.yudaoTcWidthPct !== undefined
+              ? ({ yudaoTcWidthPct: cellObj.yudaoTcWidthPct } as any)
+              : {}),
             ...(cellObj.backgroundRgb ? { backgroundColor: { rgb: cellObj.backgroundRgb } } : {}),
             borderTop: toCellBorderObj(cellObj.borders?.top),
             borderBottom: toCellBorderObj(cellObj.borders?.bottom),
@@ -3916,12 +4223,16 @@ export function buildStructuredDocData(params: {
           repeatHeaderMeta[tableId] = block.headerRowCount;
         }
         dataStream += DataStreamTreeTokenType.TABLE_ROW_END;
+        const rMeta = block.rowMeta?.[rIdx];
         tableRows.push({
           tableCells: cellDefs,
-          trHeight: {
-            val: { v: 24, u: NumberUnitType.POINT },
-            hRule: TableRowHeightRule.AT_LEAST,
-          },
+          trHeight: rMeta?.trHeight
+            ? Tools.deepClone(rMeta.trHeight)
+            : {
+                val: { v: 24, u: NumberUnitType.POINT },
+                hRule: TableRowHeightRule.AT_LEAST,
+              },
+          ...(rMeta?.cantSplit !== undefined ? { cantSplit: rMeta.cantSplit } : {}),
           isFirstRow: rIdx === 0 ? BooleanNumber.TRUE : BooleanNumber.FALSE,
           repeatHeaderRow: rIdx < effectiveHdrCount ? BooleanNumber.TRUE : BooleanNumber.FALSE,
         });
@@ -3936,7 +4247,7 @@ export function buildStructuredDocData(params: {
         endIndex: tblEndExclusive,
       });
 
-      tableSource[tableId] = {
+      const tblEntry: ITable & Record<string, unknown> = {
         tableId,
         tableRows,
         tableColumns: colWidths.map((w) => ({
@@ -3950,14 +4261,21 @@ export function buildStructuredDocData(params: {
           positionV: { relativeFrom: 0 as any, posOffset: 0 },
         },
         dist: { distT: 0, distB: 0, distL: 0, distR: 0 },
-        size: {
-          width: {
-            v: colWidths.reduce((a, b) => a + b, 0),
-            u: NumberUnitType.POINT,
-          },
-          type: 0 as any,
-        },
+        size: block.tableSize
+          ? Tools.deepClone(block.tableSize)
+          : {
+              width: {
+                v: colWidths.reduce((a, b) => a + b, 0),
+                u: NumberUnitType.POINT,
+              },
+              type: 0 as any,
+            },
+        ...(block.tableLayout !== undefined ? { layout: block.tableLayout } : {}),
+        ...(block.yudaoTblWidthType ? { yudaoTblWidthType: block.yudaoTblWidthType } : {}),
+        ...(block.yudaoTblWidthDxa !== undefined ? { yudaoTblWidthDxa: block.yudaoTblWidthDxa } : {}),
+        ...(block.yudaoTblWidthPct !== undefined ? { yudaoTblWidthPct: block.yudaoTblWidthPct } : {}),
       };
+      tableSource[tableId] = tblEntry;
 
       if (block.rowLoop) {
         rowLoopMeta[`${tableId}:${block.rowLoop.rowIndex}`] = {
@@ -4040,6 +4358,10 @@ export function buildStructuredDocData(params: {
           }
         : {}),
     });
+  }
+
+  if (docData.drawings && Object.keys(docData.drawings).length > 0) {
+    normalizeDocDrawingsAndPluginResource(docData);
   }
 
   return docData;

@@ -6,3 +6,4 @@ export { UniverDrawingPlugin } from '@univerjs/drawing';
 export { UniverDrawingUIPlugin } from '@univerjs/drawing-ui';
 export { default as DrawingUIEnUS } from '@univerjs/drawing-ui/locale/en-US';
 export { default as DrawingUIZhCN } from '@univerjs/drawing-ui/locale/zh-CN';
+export { bindDocDrawingImportRender } from '../src/doc-drawing-import-render';

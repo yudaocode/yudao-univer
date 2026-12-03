@@ -39,6 +39,7 @@ import {
   IDocSdtService,
   type IDocTableRowLoopConfig,
   inspectDocxExportCapabilities,
+  normalizeDocDrawingsAndPluginResource,
   parseDocxBytesWithReport,
   parseTableRowsInStream,
   ReplaceDocUnitSnapshotCommand,
@@ -192,11 +193,15 @@ function normalizeDocsArgs(
     snapshotOrOptions &&
     typeof snapshotOrOptions === 'object' &&
     !('body' in snapshotOrOptions) &&
-    !('documentStyle' in snapshotOrOptions) &&
-    maybeOptions === undefined
+    !('documentStyle' in snapshotOrOptions)
   ) {
-    const opts = snapshotOrOptions as IBrowserDocsMountOptions;
-    return { snapshot: opts.snapshot ?? null, options: opts };
+    if (maybeOptions === undefined) {
+      const opts = snapshotOrOptions as IBrowserDocsMountOptions;
+      return { snapshot: opts.snapshot ?? null, options: opts };
+    }
+    if ('snapshot' in snapshotOrOptions && (snapshotOrOptions as any).snapshot) {
+      return { snapshot: (snapshotOrOptions as any).snapshot, options: maybeOptions };
+    }
   }
   return {
     snapshot: (snapshotOrOptions as Partial<IDocumentData> | null) ?? maybeOptions?.snapshot ?? null,
@@ -224,9 +229,9 @@ export async function mountDocument(
   if (options.prepareSnapshot) {
     data = options.prepareSnapshot(data, { mode });
   }
+  normalizeDocDrawingsAndPluginResource(data);
 
-  const withDrawing = mode === 'edit' || Object.keys(data.drawings ?? {}).length > 0;
-  const drawingMod = withDrawing ? await import('./docs-lazy-drawing') : null;
+  const drawingMod = await import('./docs-lazy-drawing');
 
   const zhLocale = mergeLocales(
     DesignZhCN,
@@ -234,7 +239,8 @@ export async function mountDocument(
     DocsUIZhCN,
     DocsHyperLinkUIZhCN,
     FindReplaceZhCN,
-    ...(drawingMod ? [drawingMod.DrawingUIZhCN, drawingMod.DocsDrawingUIZhCN] : [])
+    drawingMod.DrawingUIZhCN,
+    drawingMod.DocsDrawingUIZhCN
   );
   const enLocale = mergeLocales(
     DesignEnUS,
@@ -242,7 +248,8 @@ export async function mountDocument(
     DocsUIEnUS,
     DocsHyperLinkUIEnUS,
     FindReplaceEnUS,
-    ...(drawingMod ? [drawingMod.DrawingUIEnUS, drawingMod.DocsDrawingUIEnUS] : [])
+    drawingMod.DrawingUIEnUS,
+    drawingMod.DocsDrawingUIEnUS
   );
 
   const univer = new Univer({
@@ -264,17 +271,15 @@ export async function mountDocument(
       footer: false,
       menu: buildHiddenMenuConfig(options.hiddenMenus),
     } as any);
+    univer.registerPlugin(drawingMod.UniverDrawingPlugin);
+    univer.registerPlugin(drawingMod.UniverDrawingUIPlugin);
     univer.registerPlugin(UniverDocsPlugin);
     univer.registerPlugin(UniverDocsUIPlugin, {
       container,
       layout: { docContainerConfig: { footer: false } },
     } as any);
-    if (drawingMod) {
-      univer.registerPlugin(drawingMod.UniverDrawingPlugin);
-      univer.registerPlugin(drawingMod.UniverDrawingUIPlugin);
-      univer.registerPlugin(drawingMod.UniverDocsDrawingPlugin);
-      univer.registerPlugin(drawingMod.UniverDocsDrawingUIPlugin);
-    }
+    univer.registerPlugin(drawingMod.UniverDocsDrawingPlugin);
+    univer.registerPlugin(drawingMod.UniverDocsDrawingUIPlugin);
     univer.registerPlugin(UniverDocsHyperLinkPlugin);
     univer.registerPlugin(UniverDocsHyperLinkUIPlugin);
     univer.registerPlugin(UniverFindReplacePlugin);
@@ -298,6 +303,7 @@ export async function mountDocument(
     });
 
     const injector = univer.__getInjector();
+    const drawingSyncDisp = drawingMod.bindDocDrawingImportRender(injector);
     const univerAPI = FUniver.newAPI(univer) as any;
     let docHandle: any = null;
 
@@ -310,7 +316,7 @@ export async function mountDocument(
     const unitId = docHandle.getId();
     const sdtService = injector.get(IDocSdtService);
     const selections = injector.get(DocSelectionManagerService);
-    const disposables: Array<{ dispose?: () => void }> = [guard.disposable];
+    const disposables: Array<{ dispose?: () => void }> = [guard.disposable, drawingSyncDisp];
 
     const getBody = () => docHandle.getDocumentDataModel().getSnapshot().body || { dataStream: '' };
     const getRowLoops = () => cloneSnapshot(sdtService.getTemplateMetadata(unitId).tableRowLoops || {});
@@ -374,6 +380,7 @@ export async function mountDocument(
         prepared = stripDocEditorChromeForView(prepared);
         (prepared as any).disabled = true;
       }
+      normalizeDocDrawingsAndPluginResource(prepared);
       await injector.get(ICommandService).executeCommand(ReplaceDocUnitSnapshotCommand.id, {
         unitId,
         snapshot: prepared,

@@ -165,6 +165,24 @@ function collectTemplateCharts(
   return [];
 }
 
+function isUniverChartDrawingItem(item: Record<string, any> | null | undefined): boolean {
+  if (!item || typeof item !== 'object') return false;
+  if (item.chart || item.chartOptions || item.drawingType === 'chart' || item.drawingType === 2) {
+    return true;
+  }
+  if (item.drawingType === 8) {
+    const compKey = String(item.componentKey ?? '').toLowerCase();
+    if (compKey.includes('chart')) return true;
+    const d = item.data;
+    if (d && typeof d === 'object') {
+      if (d.chart || d.chartOptions || d.chartType || d.chartId || d.series) return true;
+    } else if (typeof d === 'string' && /"chart(?:Type|Id|Options)?"/i.test(d)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Pre-export capability scanner for host UI menus (e.g. "服务端处理 / 浏览器处理" selector).
  * Browser XLSX exporter natively supports floating images, conditional formatting, data validations and
@@ -188,9 +206,9 @@ export function inspectWorkbookExportCapabilities(
           const dataMap = sheetDrawings?.data ?? sheetDrawings;
           if (dataMap && typeof dataMap === 'object') {
             for (const item of Object.values(dataMap as Record<string, any>)) {
-              if (item?.chart || item?.chartOptions || item?.drawingType === 'chart') {
+              if (isUniverChartDrawingItem(item)) {
                 chartCount++;
-              } else {
+              } else if (item && typeof item === 'object' && item.drawingType !== 8) {
                 drawingImageCount++;
               }
             }
@@ -1422,7 +1440,7 @@ export function exportXlsxBytes(
 
       for (const dId of orderedIds) {
         const item = drawingDataMap[dId];
-        if (!item || item.chart || item.chartOptions || item.drawingType === 'chart') continue;
+        if (!item || isUniverChartDrawingItem(item)) continue;
         const srcUri = String(item.source ?? item.src ?? item.dataUri ?? '').trim();
         const dataUriMatch = srcUri.match(/^data:image\/(png|jpe?g|gif|webp|bmp);base64,([\s\S]+)$/i);
         if (!dataUriMatch) continue;

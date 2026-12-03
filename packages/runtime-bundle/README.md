@@ -6,9 +6,9 @@
 
 无需在宿主工程安装 `@univerjs/*`、`react`、`pdfjs-dist` 等依赖，所有 JS、CSS、共享分片、PDF Worker（`.js`）、CMap 与标准字体均随 `browser/` 目录自包含分发，并内置 `sha384` SRI 完整性清单：
 
-- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.211/browser/`
-- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.211/browser/`
-- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.211/browser/`
+- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.212/browser/`
+- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.212/browser/`
+- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.212/browser/`
 
 ### 1. 使用内置轻量加载器（`browser/index.js`，首屏仅 ~5 KB）
 
@@ -20,13 +20,13 @@
 - **异步挂载取消保护**：支持传入标准 `signal?: AbortSignal`，组件在异步分片加载期间卸载并 `abort()` 时，晚到实例会自动销毁并归还样式引用计数。
 
 ```ts
-import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.211/browser/index.js';
+import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.212/browser/index.js';
 
 const loader = createBrowserLoader(
-  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.211/browser/',
+  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.212/browser/',
   {
     manifest: preVerifiedManifest, // 可选：宿主已读取并用于校验 index.js 的清单，传入后不再重复请求 manifest.json
-    expectedVersion: '1.6.211',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
+    expectedVersion: '1.6.212',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
     verifyIntegrity: true,
     styleReleasePolicy: 'workbench', // 'workbench' (默认) | 'all' | 'never'
     expectedApis: {
@@ -116,11 +116,37 @@ Vue 3 / Vben 宿主也可导入 `@yudaocode/univer-runtime-bundle/vue` 的 `crea
 
 ## Word 模板协议与跨语言（TypeScript / Java）对照样本
 
-- 协议规范文档：`@yudaocode/univer-docs/WORD_TEMPLATE_PROTOCOL.md`（公开 `IDocumentData` 流控制符、`${...}` / `#{...}` 与 `<w:sdt>` 字段绑定、单层 `tableRowLoops` 明细行循环约定）。
+- 协议规范文档：`@yudaocode/univer-docs/WORD_TEMPLATE_PROTOCOL.md`（公开 `IDocumentData` 流控制符、`${...}` / `#{...}` 与 `<w:sdt>` 字段绑定、单层 `tableRowLoops` 明细行循环约定，以及固定／自动表宽、最小／精确行高、中西文字体分离、行不跨页、行距、页眉页脚边距、文档图片资源同步与 `PAGE` / `NUMPAGES` 动态域往返映射）。
 - 跨语言黄金样本：`@yudaocode/univer-docs/fixtures/word-template-protocol-v1.json`（覆盖显式 `listKey`、`0 / 1 / 多行`、`repeatHeaderRow` 开关及 `keep-blank` / `placeholder` / `remove` 三种空数据策略的 `inputSnapshot`、`data` 与 `expectedSnapshot`）。
 - 后端查询并填充生成 `filledSnapshot` 后：
-  - **只读查看器**：直接传入 `mountDocument(el, filledSnapshot, { mode: 'view' })`（或 `mountDesigner(el, { type: 'word', mode: 'view', snapshot: filledSnapshot })`），自动清理设计态占位底色并只读分页渲染。
+  - **只读查看器**：直接传入 `mountDocument(el, filledSnapshot, { mode: 'view' })`（或 `mountDesigner(el, { type: 'word', mode: 'view', snapshot: filledSnapshot })`），自动同步正文与页眉页脚图片资源、清理设计态占位底色并只读分页渲染。
   - **浏览器直出 DOCX**：直接调用 `await io.encodeDocx(filledSnapshot)`（或 `encodeDocx(filledSnapshot)`），无需二次传入数据集即可编码导出与预览完全一致的 `.docx`（且 `filledSnapshot` 已移除消费完的 `tableRowLoops`，重复调用幂等安全）。
+
+---
+
+## Excel 原生图表（`.xlsx` DrawingML）映射与平滑折线往返约定
+
+`decodeXlsx` / `encodeXlsx` / `inspectXlsx` 与表格设计器工作台支持原生 OOXML 图表（`xl/charts/chart*.xml`）与快照 `ISheetFloatingChart`（存储于 `YUDAO_SHEETS_TEMPLATE_RESOURCE.charts` 及浮动图表图层）双向无损往返：
+
+- **平滑折线（Smooth Line）**：
+  - `chartType: 'lineSmooth' | 'lineStackedSmooth' | 'linePercentStackedSmooth'` 或在折线图上设置 `smooth: true`（也可按序列设置 `series[i].smooth`），对应 OOXML `<c:lineChart>` 内 `<c:smooth val="1"/>`（普通折线显式写出 `<c:smooth val="0"/>`，并兼容读取 `<c:smooth/>` 简写）。
+- **图例显隐与位置（Legend）**：
+  - `showLegend?: boolean` 控制是否输出 `<c:legend>`；`legendPosition?: 'right' | 'left' | 'top' | 'bottom' | 'topRight'` 对应 `<c:legendPos val="r|l|t|b|tr"/>`（`legendOverlay?: boolean` 对应 `<c:overlay val="1|0"/>`）。
+- **分类轴与多序列引用表达（Category & Series References）**：
+  - **连续矩形区（紧凑表达）**：当所有序列共享同一分类轴且数值区为连续列／行、标题紧邻首行／首列时，解码后归一为 `categoryRange` + `valueRange`（如 `categoryRange: "'月度趋势'!$A$2:$A$13"`, `valueRange: "'月度趋势'!$B$2:$D$13"`，配合 `seriesOrientation?: 'columns' | 'rows'`、`hasSeriesHeader?: boolean` 与 `palette?: string[]`）；编码时亦可直接传入 `dataRange`（如 `'月度趋势!A1:D13'`）。
+  - **非连续／跨表／自定义标题序列（显式 `series?: ISheetChartSeries[]`）**：当存在非相邻列（如 `B` 列与 `D` 列）、跨工作表引用、自定义标题单元格 `nameRef`、纯文本序列名 `name`、混合 `smooth` 或自定义 `showMarker` 时，解码自动保留 `series` 数组（编码时若同时提供 `series`，优先按 `series` 逐条写出）：
+    ```ts
+    interface ISheetChartSeries {
+      name?: string;          // 纯文本序列名（无 nameRef 时写入 <c:tx><c:v>）
+      nameRef?: string;       // 标题单元格公式引用，如 "'月度趋势'!$B$1"（<c:tx><c:strRef><c:f>）
+      categoryRange?: string; // 分类轴引用，如 "'月度趋势'!$A$2:$A$13"（<c:cat><c:strRef|numRef><c:f>）
+      valueRange: string;     // 数值序列引用，如 "'月度趋势'!$B$2:$B$13"（<c:val><c:numRef><c:f>）
+      color?: string;         // 序列配色，如 "#2563eb"（<c:spPr><a:solidFill>）
+      smooth?: boolean;       // 序列级平滑曲线开关（<c:smooth val="1|0"/>）
+      showMarker?: boolean;   // 数据点标记显隐（<c:marker><c:symbol val="circle|none"/></c:marker>）
+    }
+    ```
+  - 导出 `.xlsx` 时自动同步写入公式引用 `<c:f>` 与当前单元格缓存值（`<c:strCache>` / `<c:numCache>`），Excel / LibreOffice 打开无需重算即可立即可编辑展示。
 
 ---
 

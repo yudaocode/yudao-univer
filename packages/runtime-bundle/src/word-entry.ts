@@ -79,6 +79,7 @@ import {
   isOffsetLockedByGroupSdt,
   isOffsetReadonlyByArea,
   listDocSdtControls,
+  normalizeDocDrawingsAndPluginResource,
   parseDocxBytesToDocData,
   parseDocxBytesWithReport,
   readDocTemplateMetadataFromSnapshot,
@@ -106,6 +107,7 @@ import {
   resolveUniverTheme,
 } from './collab-and-automation';
 import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
+import { bindDocDrawingImportRender } from './doc-drawing-import-render';
 import { deepCloneSnapshot } from './history-compare';
 import type {
   DesignerMode,
@@ -775,6 +777,7 @@ export function mountDoc(
   });
 
   ensureDocsFindReplaceProviderRegistered(univer);
+  const drawingSyncDisp = bindDocDrawingImportRender(univer.__getInjector());
 
   const embedRegistry = options.embedRegistry ?? getSharedEmbedRegistry();
   const univerAPI = attachEmbedFacade(
@@ -806,7 +809,13 @@ export function mountDoc(
   };
 
   const metadataFromHost = buildDocHostMetadata(options.datasets);
-  const doc = univerAPI.createEnterpriseDoc(options.snapshot ?? {}, metadataFromHost);
+  let initialDocSnap = deepCloneSnapshot(options.snapshot ?? {});
+  if (isReadOnly) {
+    initialDocSnap = stripDocEditorChromeForView(initialDocSnap as IDocumentData);
+    (initialDocSnap as any).disabled = true;
+  }
+  normalizeDocDrawingsAndPluginResource(initialDocSnap);
+  const doc = univerAPI.createEnterpriseDoc(initialDocSnap, metadataFromHost);
   const unitId = doc.getId();
 
   return {
@@ -919,6 +928,7 @@ export function mountDoc(
       await doc.saveToHost();
     },
     dispose: () => {
+      drawingSyncDisp.dispose();
       for (const emb of embedRegistry.listEmbeds(unitId)) {
         embedRegistry.removeEmbed(emb.id);
       }

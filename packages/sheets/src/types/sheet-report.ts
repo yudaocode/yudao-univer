@@ -323,10 +323,13 @@ export type SheetFloatingChartType =
   | 'bar3d'
   | 'barStacked3d'
   | 'barPercentStacked3d'
-  // 2. Line & Area (10)
+  // 2. Line & Area (13)
   | 'line'
   | 'lineStacked'
   | 'linePercentStacked'
+  | 'lineSmooth'
+  | 'lineStackedSmooth'
+  | 'linePercentStackedSmooth'
   | 'line3d'
   | 'area'
   | 'areaStacked'
@@ -389,6 +392,25 @@ export interface ISheetChartThreeDConfig {
   gapDepth?: number;
 }
 
+export type SheetChartLegendPosition = 'right' | 'top' | 'bottom' | 'left' | 'topRight';
+
+export interface ISheetChartSeries {
+  /** Literal series title (`<c:tx><c:v>...</c:v></c:tx>`) when `nameRef` is not used */
+  name?: string;
+  /** Cell A1 ref for series title (`<c:tx><c:strRef><c:f>...</c:f></c:strRef></c:tx>`); `null` or `''` suppresses `<c:tx>` */
+  nameRef?: string | null;
+  /** Optional per-series category range (`<c:cat>`); defaults to `chart.categoryRange` */
+  categoryRange?: string;
+  /** Single-column or single-row A1 range for `<c:val>` */
+  valueRange: string;
+  /** Optional series hex color (`#RRGGBB` or `RRGGBB`) */
+  color?: string;
+  /** Per-series smooth curve flag on `<c:lineChart>` (`<c:smooth val="1|0"/>`) */
+  smooth?: boolean;
+  /** Per-series marker visibility on `<c:lineChart>` */
+  showMarker?: boolean;
+}
+
 export interface ISheetFloatingChart {
   id: string;
   sheetId?: string;
@@ -407,6 +429,20 @@ export interface ISheetFloatingChart {
   width: number;
   height: number;
   palette?: string[];
+  /** Smooth curve flag on line charts (`<c:smooth val="1|0"/>`) */
+  smooth?: boolean;
+  /** Legend visibility (`true` default; `false` omits `<c:legend>`) */
+  showLegend?: boolean;
+  /** Legend dock position (`'right'` default -> `r | t | b | l | tr`) */
+  legendPosition?: SheetChartLegendPosition;
+  /** Whether legend overlays the plot area (`<c:overlay val="1"/>`) */
+  legendOverlay?: boolean;
+  /** Series slicing orientation for rectangular `valueRange` (`'columns'` default) */
+  seriesOrientation?: 'columns' | 'rows';
+  /** Whether series have an implicit adjacent header cell (`false` suppresses implicit `<c:tx>` lookup) */
+  hasSeriesHeader?: boolean;
+  /** Explicit per-series definitions; takes precedence when non-empty while keeping `categoryRange` & `valueRange` populated */
+  series?: ISheetChartSeries[];
   /** Active linkage filter highlighted via cell or series click */
   activeFilterCategory?: string;
   /** Optional drill-down target triggered when clicking a chart series/item */

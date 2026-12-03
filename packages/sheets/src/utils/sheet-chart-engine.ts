@@ -4,6 +4,7 @@ import type {
   ISheetChartThreeDConfig,
   ISheetFloatingChart,
   ISheetResolvedChartData,
+  SheetChartLegendPosition,
   SheetChartTrendlineType,
   SheetFloatingChartType,
 } from '../types/sheet-report';
@@ -35,11 +36,14 @@ export const SHEET_CHART_TYPE_GROUPS: readonly ISheetChartTypeGroup[] = [
   },
   {
     category: 'lineArea',
-    label: '折线与面积图 (10)',
+    label: '折线与面积图 (13)',
     options: [
       { value: 'line', label: '折线图 (Line)' },
       { value: 'lineStacked', label: '堆积折线图 (LineStacked)' },
       { value: 'linePercentStacked', label: '百分比堆积折线图 (LinePercentStacked)' },
+      { value: 'lineSmooth', label: '平滑折线图 (LineSmooth)' },
+      { value: 'lineStackedSmooth', label: '平滑堆积折线图 (LineStackedSmooth)' },
+      { value: 'linePercentStackedSmooth', label: '平滑百分比堆积折线图 (LinePercentStackedSmooth)' },
       { value: 'line3d', label: '三维折线图 (Line3D)' },
       { value: 'area', label: '面积图 (Area)' },
       { value: 'areaStacked', label: '堆积面积图 (AreaStacked)' },
@@ -111,6 +115,11 @@ export const SHEET_CHART_TYPE_GROUPS: readonly ISheetChartTypeGroup[] = [
 ];
 
 export const ALL_45_SHEET_CHART_TYPES: readonly SheetFloatingChartType[] =
+  SHEET_CHART_TYPE_GROUPS.flatMap((g) =>
+    g.options.map((o) => o.value).filter((v) => !v.endsWith('Smooth'))
+  );
+
+export const ALL_SHEET_CHART_TYPES: readonly SheetFloatingChartType[] =
   SHEET_CHART_TYPE_GROUPS.flatMap((g) => g.options.map((o) => o.value));
 
 const DEFAULT_NEUTRAL_BLUE_PALETTE = [
@@ -130,17 +139,47 @@ function escapeSvg(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function getCellPrimitive(cell: ICellData | null | undefined): unknown {
+  if (!cell) return undefined;
+  if (cell.v !== undefined && cell.v !== null) return cell.v;
+  const ds = cell.p?.body?.dataStream;
+  if (typeof ds === 'string') {
+    return ds.replace(/\r\n/g, '').replace(/\r$/g, '').replace(/\r/g, '\n');
+  }
+  return undefined;
+}
+
+function getMergedOrDirectCellPrimitive(
+  sheet: Partial<IWorksheetData> | undefined,
+  row: number,
+  col: number
+): unknown {
+  const direct = getCellPrimitive(sheet?.cellData?.[row]?.[col]);
+  if (direct !== undefined && direct !== '') return direct;
+  const hitMerge = sheet?.mergeData?.find(
+    (m) => row >= m.startRow && row <= m.endRow && col >= m.startColumn && col <= m.endColumn
+  );
+  if (hitMerge) {
+    return getCellPrimitive(sheet?.cellData?.[hitMerge.startRow]?.[hitMerge.startColumn]);
+  }
+  return direct;
+}
+
 function parseChartRange(
   rangeStr: string | undefined,
   cellData: IObjectMatrixPrimitiveType<ICellData>
 ): { sheetQualifier?: string; range: IRange } {
   if (rangeStr) {
     let clean = rangeStr.trim();
+    while (clean.startsWith('(') && clean.endsWith(')')) {
+      clean = clean.slice(1, -1).trim();
+    }
     let sheetQualifier: string | undefined;
-    const bangIdx = clean.indexOf('!');
-    if (bangIdx > 0) {
-      sheetQualifier = clean.slice(0, bangIdx).replace(/^'|'$/g, '');
-      clean = clean.slice(bangIdx + 1);
+    const sqMatch = clean.match(/^(?:'((?:[^']|'')+)'|([^'!]+))!(.+)$/);
+    if (sqMatch) {
+      sheetQualifier =
+        sqMatch[1] !== undefined ? sqMatch[1].replace(/''/g, "'") : sqMatch[2];
+      clean = sqMatch[3];
     }
     const m = clean.match(/^\$?([A-Za-z]+)\$?(\d+)(?::\$?([A-Za-z]+)\$?(\d+))?$/);
     if (m) {
@@ -198,7 +237,9 @@ function findSheetByIdOrName(
 /**
  * Resolves `ISheetFloatingChart` data ranges against worksheet cells, honoring:
  * - `sourceSheetId` or `'Sheet1'!A2:A10` cross-sheet references (for Chart Sheets),
- * - `plotVisibleOnly` (`true` default skips `hd === 1` rows; `false` includes hidden rows),
+ * - explicit `chart.series`, `seriesOrientation === 'rows'`, `hasSeriesHeader === false`,
+ * - rich-text cells (`cell.p.body.dataStream`),
+ * - `plotVisibleOnly` (`true` default skips `hd === 1` rows/cols; `false` includes hidden rows/cols),
  * - `categoryFields` & `multiLevelCategoryAxis` hierarchical category labels,
  * - `activeFilterCategory` linkage filtering.
  */
@@ -211,58 +252,196 @@ export function resolveSheetChartData(
     (chart.sourceSheetId ? findSheetByIdOrName(workbookData, chart.sourceSheetId) : undefined) ??
     sheet;
   const baseCells = baseSheet?.cellData ?? {};
-  const parsedCat = parseChartRange(chart.categoryRange, baseCells);
-  const parsedVal = parseChartRange(chart.valueRange, baseCells);
-
-  const catSheet =
-    (parsedCat.sheetQualifier
-      ? findSheetByIdOrName(workbookData, parsedCat.sheetQualifier)
-      : undefined) ?? baseSheet;
-  const valSheet =
-    (parsedVal.sheetQualifier
-      ? findSheetByIdOrName(workbookData, parsedVal.sheetQualifier)
-      : undefined) ?? baseSheet;
-
-  const catCells = catSheet?.cellData ?? {};
-  const valCells = valSheet?.cellData ?? {};
-  const catRng = parsedCat.range;
-  const valRng = parsedVal.range;
   const plotVisibleOnly = chart.plotVisibleOnly !== false;
 
-  const categories: string[] = [];
-  for (let r = catRng.startRow; r <= catRng.endRow; r++) {
-    if (plotVisibleOnly && catSheet?.rowData?.[r]?.hd === 1) continue;
-    if (Array.isArray(chart.categoryFields) && chart.categoryFields.length > 0) {
-      const parts = chart.categoryFields.map((colIdx) => {
-        const raw = catCells[r]?.[colIdx]?.v;
-        return raw == null ? '' : String(raw).trim();
-      });
-      const joined = parts.filter(Boolean).join(chart.multiLevelCategoryAxis ? ' / ' : '-');
-      categories.push(joined || `项${r - catRng.startRow + 1}`);
-    } else if (chart.multiLevelCategoryAxis && catRng.endColumn > catRng.startColumn) {
-      const parts: string[] = [];
-      for (let c = catRng.startColumn; c <= catRng.endColumn; c++) {
-        const raw = catCells[r]?.[c]?.v;
-        if (raw != null && String(raw).trim() !== '') parts.push(String(raw).trim());
+  const series: Array<{ name: string; values: number[] }> = [];
+  if (Array.isArray(chart.series) && chart.series.length > 0) {
+    chart.series.forEach((serCfg, sIdx) => {
+      const sVal = parseChartRange(serCfg.valueRange, baseCells);
+      const sSheet =
+        (sVal.sheetQualifier ? findSheetByIdOrName(workbookData, sVal.sheetQualifier) : undefined) ??
+        baseSheet;
+      const sCells = sSheet?.cellData ?? {};
+      const rRng = sVal.range;
+      const isRowSeries =
+        (rRng.startRow === rRng.endRow && rRng.endColumn > rRng.startColumn) ||
+        (rRng.startRow === rRng.endRow &&
+          rRng.startColumn === rRng.endColumn &&
+          chart.seriesOrientation === 'rows');
+
+      const values: number[] = [];
+      if (isRowSeries) {
+        for (let c = rRng.startColumn; c <= rRng.endColumn; c++) {
+          if (plotVisibleOnly && sSheet?.columnData?.[c]?.hd === 1) continue;
+          const raw = Number(getCellPrimitive(sCells[rRng.startRow]?.[c]) ?? 0);
+          values.push(Number.isFinite(raw) ? raw : 0);
+        }
+      } else {
+        for (let r = rRng.startRow; r <= rRng.endRow; r++) {
+          if (plotVisibleOnly && sSheet?.rowData?.[r]?.hd === 1) continue;
+          const raw = Number(getCellPrimitive(sCells[r]?.[rRng.startColumn]) ?? 0);
+          values.push(Number.isFinite(raw) ? raw : 0);
+        }
       }
-      categories.push(parts.join(' / ') || `项${r - catRng.startRow + 1}`);
+
+      let name: string;
+      if (typeof serCfg.nameRef === 'string' && serCfg.nameRef.trim() !== '') {
+        const txParsed = parseChartRange(serCfg.nameRef, sCells);
+        const txSheet =
+          (txParsed.sheetQualifier
+            ? findSheetByIdOrName(workbookData, txParsed.sheetQualifier)
+            : undefined) ?? sSheet;
+        const txVal = getMergedOrDirectCellPrimitive(
+          txSheet,
+          txParsed.range.startRow,
+          txParsed.range.startColumn
+        );
+        name =
+          txVal != null && String(txVal) !== ''
+            ? String(txVal)
+            : serCfg.name || `系列${sIdx + 1}`;
+      } else if (serCfg.name !== undefined && serCfg.name !== '') {
+        name = serCfg.name;
+      } else if (
+        serCfg.nameRef === null ||
+        serCfg.nameRef === '' ||
+        chart.hasSeriesHeader === false
+      ) {
+        name = `系列${sIdx + 1}`;
+      } else if (isRowSeries) {
+        const hVal =
+          rRng.startColumn > 0
+            ? getCellPrimitive(sCells[rRng.startRow]?.[rRng.startColumn - 1])
+            : undefined;
+        name = hVal != null && String(hVal) !== '' ? String(hVal) : `系列${sIdx + 1}`;
+      } else {
+        const hVal =
+          rRng.startRow > 0
+            ? getCellPrimitive(sCells[rRng.startRow - 1]?.[rRng.startColumn])
+            : undefined;
+        name = hVal != null && String(hVal) !== '' ? String(hVal) : `系列${sIdx + 1}`;
+      }
+
+      series.push({ name, values });
+    });
+  } else {
+    const parsedVal = parseChartRange(chart.valueRange, baseCells);
+    const valSheet =
+      (parsedVal.sheetQualifier
+        ? findSheetByIdOrName(workbookData, parsedVal.sheetQualifier)
+        : undefined) ?? baseSheet;
+    const valCells = valSheet?.cellData ?? {};
+    const valRng = parsedVal.range;
+
+    if (chart.seriesOrientation === 'rows') {
+      for (let r = valRng.startRow; r <= valRng.endRow; r++) {
+        if (plotVisibleOnly && valSheet?.rowData?.[r]?.hd === 1) continue;
+        const headerMaybe =
+          chart.hasSeriesHeader !== false && valRng.startColumn > 0
+            ? getCellPrimitive(valCells[r]?.[valRng.startColumn - 1])
+            : undefined;
+        const name =
+          headerMaybe != null && String(headerMaybe) !== ''
+            ? String(headerMaybe)
+            : `系列${r - valRng.startRow + 1}`;
+        const values: number[] = [];
+        for (let c = valRng.startColumn; c <= valRng.endColumn; c++) {
+          if (plotVisibleOnly && valSheet?.columnData?.[c]?.hd === 1) continue;
+          const raw = Number(getCellPrimitive(valCells[r]?.[c]) ?? 0);
+          values.push(Number.isFinite(raw) ? raw : 0);
+        }
+        series.push({ name, values });
+      }
     } else {
-      const v = catCells[r]?.[catRng.startColumn]?.v;
-      categories.push(v == null ? `项${r - catRng.startRow + 1}` : String(v));
+      for (let c = valRng.startColumn; c <= valRng.endColumn; c++) {
+        const headerMaybe =
+          chart.hasSeriesHeader !== false && valRng.startRow > 0
+            ? getCellPrimitive(valCells[valRng.startRow - 1]?.[c])
+            : undefined;
+        const name =
+          headerMaybe != null && String(headerMaybe) !== ''
+            ? String(headerMaybe)
+            : `系列${c - valRng.startColumn + 1}`;
+        const values: number[] = [];
+        for (let r = valRng.startRow; r <= valRng.endRow; r++) {
+          if (plotVisibleOnly && valSheet?.rowData?.[r]?.hd === 1) continue;
+          const raw = Number(getCellPrimitive(valCells[r]?.[c]) ?? 0);
+          values.push(Number.isFinite(raw) ? raw : 0);
+        }
+        series.push({ name, values });
+      }
     }
   }
 
-  const series: Array<{ name: string; values: number[] }> = [];
-  for (let c = valRng.startColumn; c <= valRng.endColumn; c++) {
-    const headerMaybe = valRng.startRow > 0 ? valCells[valRng.startRow - 1]?.[c]?.v : undefined;
-    const name = headerMaybe != null ? String(headerMaybe) : `系列${c - valRng.startColumn + 1}`;
-    const values: number[] = [];
-    for (let r = valRng.startRow; r <= valRng.endRow; r++) {
-      if (plotVisibleOnly && valSheet?.rowData?.[r]?.hd === 1) continue;
-      const raw = Number(valCells[r]?.[c]?.v ?? 0);
-      values.push(Number.isFinite(raw) ? raw : 0);
+  const effectiveCatRangeStr =
+    chart.categoryRange && chart.categoryRange.trim() !== ''
+      ? chart.categoryRange
+      : chart.series?.find((s) => s.categoryRange && s.categoryRange.trim() !== '')?.categoryRange ??
+        chart.categoryRange;
+
+  const categories: string[] = [];
+  if (
+    effectiveCatRangeStr === '' &&
+    !(Array.isArray(chart.categoryFields) && chart.categoryFields.length > 0)
+  ) {
+    const maxLen = Math.max(0, ...series.map((s) => s.values.length));
+    for (let i = 0; i < maxLen; i++) {
+      categories.push(String(i + 1));
     }
-    series.push({ name, values });
+  } else {
+    const parsedCat = parseChartRange(effectiveCatRangeStr, baseCells);
+    const catSheet =
+      (parsedCat.sheetQualifier
+        ? findSheetByIdOrName(workbookData, parsedCat.sheetQualifier)
+        : undefined) ?? baseSheet;
+    const catCells = catSheet?.cellData ?? {};
+    const catRng = parsedCat.range;
+
+    const isHorizontalCat =
+      !(Array.isArray(chart.categoryFields) && chart.categoryFields.length > 0) &&
+      (chart.seriesOrientation === 'rows' ||
+        (catRng.startRow === catRng.endRow &&
+          catRng.endColumn > catRng.startColumn &&
+          !chart.multiLevelCategoryAxis));
+
+    if (isHorizontalCat) {
+      for (let c = catRng.startColumn; c <= catRng.endColumn; c++) {
+        if (plotVisibleOnly && catSheet?.columnData?.[c]?.hd === 1) continue;
+        if (chart.multiLevelCategoryAxis && catRng.endRow > catRng.startRow) {
+          const parts: string[] = [];
+          for (let r = catRng.startRow; r <= catRng.endRow; r++) {
+            const raw = getCellPrimitive(catCells[r]?.[c]);
+            if (raw != null && String(raw).trim() !== '') parts.push(String(raw).trim());
+          }
+          categories.push(parts.join(' / ') || `项${c - catRng.startColumn + 1}`);
+        } else {
+          const v = getCellPrimitive(catCells[catRng.startRow]?.[c]);
+          categories.push(v == null || v === '' ? `项${c - catRng.startColumn + 1}` : String(v));
+        }
+      }
+    } else {
+      for (let r = catRng.startRow; r <= catRng.endRow; r++) {
+        if (plotVisibleOnly && catSheet?.rowData?.[r]?.hd === 1) continue;
+        if (Array.isArray(chart.categoryFields) && chart.categoryFields.length > 0) {
+          const parts = chart.categoryFields.map((colIdx) => {
+            const raw = getCellPrimitive(catCells[r]?.[colIdx]);
+            return raw == null ? '' : String(raw).trim();
+          });
+          const joined = parts.filter(Boolean).join(chart.multiLevelCategoryAxis ? ' / ' : '-');
+          categories.push(joined || `项${r - catRng.startRow + 1}`);
+        } else if (chart.multiLevelCategoryAxis && catRng.endColumn > catRng.startColumn) {
+          const parts: string[] = [];
+          for (let c = catRng.startColumn; c <= catRng.endColumn; c++) {
+            const raw = getCellPrimitive(catCells[r]?.[c]);
+            if (raw != null && String(raw).trim() !== '') parts.push(String(raw).trim());
+          }
+          categories.push(parts.join(' / ') || `项${r - catRng.startRow + 1}`);
+        } else {
+          const v = getCellPrimitive(catCells[r]?.[catRng.startColumn]);
+          categories.push(v == null ? `项${r - catRng.startRow + 1}` : String(v));
+        }
+      }
+    }
   }
 
   if (chart.activeFilterCategory) {
@@ -491,6 +670,95 @@ function renderErrorBarsSvg(
   return `<g data-error-bars="true">${parts.join('')}</g>`;
 }
 
+function buildSmoothCubicPath(pts: ReadonlyArray<{ x: number; y: number }>): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  const segs: string[] = [`M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    segs.push(
+      `C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`
+    );
+  }
+  return segs.join(' ');
+}
+
+function resolveSeriesStrokeOrFillColor(
+  chart: ISheetFloatingChart,
+  palette: readonly string[],
+  sIdx: number
+): string {
+  const explicit = chart.series?.[sIdx]?.color;
+  if (explicit && explicit.trim() !== '') {
+    const trimmed = explicit.trim();
+    return trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+  }
+  return palette[sIdx % palette.length];
+}
+
+function renderChartLegendGroupSvg(
+  chart: ISheetFloatingChart,
+  items: ReadonlyArray<{ label: string; color: string }>
+): {
+  svg: string;
+  insets: { left: number; right: number; top: number; bottom: number };
+} {
+  if (chart.showLegend === false || items.length === 0) {
+    return { svg: '', insets: { left: 0, right: 0, top: 0, bottom: 0 } };
+  }
+  const pos: SheetChartLegendPosition = chart.legendPosition ?? 'right';
+  const overlay = Boolean(chart.legendOverlay);
+  const visible = items.slice(0, 5);
+
+  if (pos === 'top' || pos === 'bottom') {
+    const y = pos === 'top' ? 4 : 124;
+    const slotW = Math.min(64, Math.max(36, 232 / visible.length));
+    const startX = Math.max(12, 130 - (visible.length * slotW) / 2);
+    const nodes = visible
+      .map(
+        (it, i) =>
+          `<g transform="translate(${(startX + i * slotW).toFixed(1)}, ${y})"><rect width="8" height="8" rx="1.5" fill="${it.color}"/><text x="11" y="7.5" font-size="8" fill="#31363F">${escapeSvg(it.label.slice(0, 6))}</text></g>`
+      )
+      .join('');
+    return {
+      svg: `<g data-legend="${pos}">${nodes}</g>`,
+      insets: {
+        left: 0,
+        right: 0,
+        top: !overlay && pos === 'top' ? 10 : 0,
+        bottom: !overlay && pos === 'bottom' ? 10 : 0,
+      },
+    };
+  }
+
+  const x = pos === 'left' ? 6 : pos === 'topRight' ? 196 : 198;
+  const baseY = pos === 'topRight' ? 8 : 20;
+  const rowStep = pos === 'topRight' ? 14 : 17;
+  const nodes = visible
+    .map(
+      (it, i) =>
+        `<g transform="translate(${x}, ${baseY + i * rowStep})"><rect width="8" height="8" rx="1.5" fill="${it.color}"/><text x="12" y="7.5" font-size="8" fill="#31363F">${escapeSvg(it.label.slice(0, 7))}</text></g>`
+    )
+    .join('');
+
+  return {
+    svg: `<g data-legend="${pos}">${nodes}</g>`,
+    insets: {
+      left: !overlay && pos === 'left' ? 44 : 0,
+      right: !overlay && (pos === 'right' || pos === 'topRight') ? 54 : 0,
+      top: 0,
+      bottom: 0,
+    },
+  };
+}
+
 function renderExtruded3dRect(
   x: number,
   y: number,
@@ -629,8 +897,10 @@ export function renderSheetChartSvg(
     }
 
     if (cType === 'pie3d') {
-      const cx = 86;
-      const cy = 62;
+      const showLeg = chart.showLegend !== false;
+      const legPos: SheetChartLegendPosition = chart.legendPosition ?? 'right';
+      const cx = !showLeg || legPos === 'top' || legPos === 'bottom' ? 130 : legPos === 'left' ? 168 : 86;
+      const cy = legPos === 'top' && showLeg ? 68 : legPos === 'bottom' && showLeg ? 56 : 62;
       const rx = 52;
       const ry = 30;
       const depth = 14;
@@ -653,20 +923,24 @@ export function renderSheetChartSvg(
           return `<path data-series-index="${i}" data-category="${escapeSvg(cats[i] ?? '')}" d="${d}" fill="${palette[i % palette.length]}" stroke="#FFFFFF" stroke-width="1"/>`;
         })
         .join('');
-      const legend = cats
-        .slice(0, 4)
-        .map(
-          (c, i) =>
-            `<g transform="translate(154, ${24 + i * 22})"><rect width="9" height="9" rx="2" fill="${palette[i % palette.length]}"/><text x="14" y="8" font-size="9" fill="#31363F">${escapeSvg(c.slice(0, 7))}</text></g>`
-        )
-        .join('');
+      const { svg: legend } = renderChartLegendGroupSvg(
+        chart,
+        cats.map((c, i) => ({ label: c, color: palette[i % palette.length] }))
+      );
       return `${svgOpen}${rimWall}${slices}${legend}</svg>`;
     }
 
     let accAngle = -Math.PI / 2;
-    const cx = 75;
-    const cy = 68;
-    const maxR = 48;
+    const showPieLeg = chart.showLegend !== false;
+    const pieLegPos: SheetChartLegendPosition = chart.legendPosition ?? 'right';
+    const cx =
+      !showPieLeg || pieLegPos === 'top' || pieLegPos === 'bottom'
+        ? 130
+        : pieLegPos === 'left'
+          ? 172
+          : 75;
+    const cy = showPieLeg && pieLegPos === 'top' ? 76 : showPieLeg && pieLegPos === 'bottom' ? 60 : 68;
+    const maxR = showPieLeg && (pieLegPos === 'top' || pieLegPos === 'bottom') ? 42 : 48;
     const count = Math.max(1, posVals.length);
     const slices = posVals
       .map((v, i) => {
@@ -687,15 +961,17 @@ export function renderSheetChartSvg(
         return `<path data-series-index="${i}" data-category="${escapeSvg(cats[i] ?? '')}" d="${d}" fill="${palette[i % palette.length]}" stroke="#FFFFFF" stroke-width="1.2"/>`;
       })
       .join('');
-    const legend = cats
-      .slice(0, 5)
-      .map(
-        (c, i) =>
-          `<g transform="translate(142, ${20 + i * 22})"><rect width="10" height="10" rx="2" fill="${palette[i % palette.length]}"/><text x="15" y="9" font-size="9.5" fill="#31363F">${escapeSvg(c.slice(0, 8))} (${primaryVals[i] ?? 0})</text></g>`
-      )
-      .join('');
+    const { svg: legend } = renderChartLegendGroupSvg(
+      chart,
+      cats.map((c, i) => ({
+        label: `${c.slice(0, 6)} (${primaryVals[i] ?? 0})`,
+        color: palette[i % palette.length],
+      }))
+    );
     const innerHole =
-      cType === 'doughnut' ? `<circle cx="${cx}" cy="${cy}" r="24" fill="#FFFFFF"/>` : '';
+      cType === 'doughnut'
+        ? `<circle cx="${cx}" cy="${cy}" r="${Math.round(maxR * 0.5)}" fill="#FFFFFF"/>`
+        : '';
     return `${svgOpen}${slices}${innerHole}${legend}</svg>`;
   }
 
@@ -1350,18 +1626,28 @@ export function renderSheetChartSvg(
     return `${svgOpen}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${bars}${linePts ? `<polyline fill="none" stroke="#4E5565" stroke-width="2" points="${linePts}"/>` : ''}${lineDots}${errSvg}${trendSvg}</svg>`;
   }
 
-  // 13. LINE & AREA FAMILY (10 types: line, lineStacked, linePercentStacked, line3d, area, areaStacked, areaPercentStacked, area3d, areaStacked3d, areaPercentStacked3d)
+  // 13. LINE & AREA FAMILY (13 types: line, lineStacked, linePercentStacked, lineSmooth, lineStackedSmooth, linePercentStackedSmooth, line3d, area, areaStacked, areaPercentStacked, area3d, areaStacked3d, areaPercentStacked3d)
   if (cType.startsWith('line') || cType.startsWith('area')) {
     const isArea = cType.startsWith('area');
     const isStacked = cType.includes('Stacked');
     const isPercent = cType.includes('Percent');
     const is3d = cType.endsWith('3d');
+    const isSmoothChartType =
+      cType === 'lineSmooth' ||
+      cType === 'lineStackedSmooth' ||
+      cType === 'linePercentStackedSmooth';
     const { dx, dy } = is3d ? computeThreeDOffset(chart.threeD) : { dx: 0, dy: 0 };
 
-    const plotW = 208;
-    const plotH = 84;
-    const ox = 30;
-    const oy = 18;
+    const legendItems = seriesList.map((ser, sIdx) => ({
+      label: ser.name,
+      color: resolveSeriesStrokeOrFillColor(chart, palette, sIdx),
+    }));
+    const { svg: legendSvg, insets } = renderChartLegendGroupSvg(chart, legendItems);
+
+    const ox = 28 + insets.left;
+    const oy = 16 + insets.top;
+    const plotW = Math.max(80, 212 - insets.left - insets.right);
+    const plotH = Math.max(48, 86 - insets.top - insets.bottom);
     const count = Math.max(1, cats.length || primaryVals.length);
 
     const catTotals = Array.from({ length: count }, (_, i) =>
@@ -1383,7 +1669,10 @@ export function renderSheetChartSvg(
     const layers: string[] = [];
 
     seriesList.forEach((ser, sIdx) => {
-      const color = palette[sIdx % palette.length];
+      const color = resolveSeriesStrokeOrFillColor(chart, palette, sIdx);
+      const serSmooth =
+        !isArea && Boolean(chart.series?.[sIdx]?.smooth ?? chart.smooth ?? isSmoothChartType);
+      const showMarker = chart.series?.[sIdx]?.showMarker !== false;
       const coords: Array<{ x: number; y: number; baseY: number; rawVal: number }> = [];
       for (let i = 0; i < count; i++) {
         const raw = ser.values[i] ?? 0;
@@ -1437,13 +1726,25 @@ export function renderSheetChartSvg(
         layers.push(`<polygon data-3d-ribbon="true" points="${ribbonPts}" fill="${color}" fill-opacity="0.85"/>`);
       }
 
-      const poly = coords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-      layers.push(`<polyline fill="none" stroke="${color}" stroke-width="2" points="${poly}"/>`);
-      coords.forEach((p, idx) => {
+      if (serSmooth) {
+        const dPath = buildSmoothCubicPath(coords);
         layers.push(
-          `<circle data-series-index="${sIdx === 0 ? idx : sIdx}" data-category="${escapeSvg(cats[idx] ?? '')}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.8" fill="${color}"/>`
+          `<path data-smooth="true" data-series-index="${sIdx}" fill="none" stroke="${color}" stroke-width="2" d="${dPath}"/>`
         );
-      });
+      } else {
+        const poly = coords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+        layers.push(
+          `<polyline data-series-index="${sIdx}" fill="none" stroke="${color}" stroke-width="2" points="${poly}"/>`
+        );
+      }
+
+      if (showMarker) {
+        coords.forEach((p, idx) => {
+          layers.push(
+            `<circle data-series-index="${sIdx === 0 ? idx : sIdx}" data-category="${escapeSvg(cats[idx] ?? '')}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.8" fill="${color}"/>`
+          );
+        });
+      }
     });
 
     const xLabels = cats
@@ -1460,7 +1761,7 @@ export function renderSheetChartSvg(
       seriesList.map((s) => s.values),
       valToY
     );
-    return `${svgOpen}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${layers.join('')}${xLabels}${errSvg}${trendSvg}</svg>`;
+    return `${svgOpen}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${layers.join('')}${xLabels}${errSvg}${trendSvg}${legendSvg}</svg>`;
   }
 
   // 14. HORIZONTAL BAR FAMILY (`bar`, `horizontalBar`, `barStacked`, `barPercentStacked`, `bar3d`, `barStacked3d`, `barPercentStacked3d`)
@@ -1479,10 +1780,15 @@ export function renderSheetChartSvg(
     const is3d = cType.endsWith('3d');
     const { dx, dy } = is3d ? computeThreeDOffset(chart.threeD) : { dx: 0, dy: 0 };
     const count = Math.max(1, cats.length || primaryVals.length);
-    const ox = 56;
-    const oy = 14;
-    const plotW = 174;
-    const plotH = 104;
+    const legendItems = seriesList.map((ser, sIdx) => ({
+      label: ser.name,
+      color: resolveSeriesStrokeOrFillColor(chart, palette, sIdx),
+    }));
+    const { svg: legendSvg, insets } = renderChartLegendGroupSvg(chart, legendItems);
+    const ox = 52 + insets.left;
+    const oy = 14 + insets.top;
+    const plotW = Math.max(72, 178 - insets.left - insets.right);
+    const plotH = Math.max(48, 104 - insets.top - insets.bottom);
     const slotH = plotH / count;
     const catTotals = Array.from({ length: count }, (_, i) =>
       seriesList.reduce((acc, s) => acc + Math.max(0, s.values[i] ?? 0), 0)
@@ -1516,7 +1822,7 @@ export function renderSheetChartSvg(
             const bx = curX;
             curX += bw;
             seriesCoords[sIdx].push({ x: bx + bw, y: by + barH / 2, rawVal: raw });
-            const fill = palette[sIdx % palette.length];
+            const fill = resolveSeriesStrokeOrFillColor(chart, palette, sIdx);
             return is3d
               ? renderExtruded3dRect(
                   bx,
@@ -1545,7 +1851,10 @@ export function renderSheetChartSvg(
             const bw = Math.max(2, ratio * plotW);
             const by = startY + sIdx * subH;
             seriesCoords[sIdx].push({ x: ox + bw, y: by + subH / 2, rawVal: raw });
-            const fill = palette[(sCount > 1 ? sIdx : i) % palette.length];
+            const fill =
+              sCount > 1 || chart.series?.[sIdx]?.color
+                ? resolveSeriesStrokeOrFillColor(chart, palette, sIdx)
+                : palette[i % palette.length];
             return is3d
               ? renderExtruded3dRect(
                   ox,
@@ -1572,7 +1881,7 @@ export function renderSheetChartSvg(
       true,
       valToX
     );
-    return `${svgOpen}<line x1="${ox}" y1="${oy - 2}" x2="${ox}" y2="${oy + plotH + 2}" stroke="#E3E5EA"/>${groups.join('')}${errSvg}</svg>`;
+    return `${svgOpen}<line x1="${ox}" y1="${oy - 2}" x2="${ox}" y2="${oy + plotH + 2}" stroke="#E3E5EA"/>${groups.join('')}${errSvg}${legendSvg}</svg>`;
   }
 
   // 15. VERTICAL COLUMN FAMILY (`column`, `columnStacked`, `columnPercentStacked`, `column3d`, `columnStacked3d`, `columnPercentStacked3d`, `bar`, `stackedBar`)
@@ -1582,10 +1891,16 @@ export function renderSheetChartSvg(
   const is3d = cType.endsWith('3d') || Boolean(chart.threeD);
   const { dx, dy } = is3d ? computeThreeDOffset(chart.threeD) : { dx: 0, dy: 0 };
 
-  const plotW = 214;
-  const plotH = 86;
-  const ox = 26;
-  const oy = 18;
+  const colLegendItems = seriesList.map((ser, sIdx) => ({
+    label: ser.name,
+    color: resolveSeriesStrokeOrFillColor(chart, palette, sIdx),
+  }));
+  const { svg: colLegendSvg, insets: colInsets } = renderChartLegendGroupSvg(chart, colLegendItems);
+
+  const ox = 26 + colInsets.left;
+  const oy = 18 + colInsets.top;
+  const plotW = Math.max(80, 214 - colInsets.left - colInsets.right);
+  const plotH = Math.max(48, 86 - colInsets.top - colInsets.bottom);
   const count = Math.max(1, cats.length || primaryVals.length);
   const slotW = plotW / count;
   const catTotals = Array.from({ length: count }, (_, i) =>
@@ -1619,7 +1934,7 @@ export function renderSheetChartSvg(
           const bh = Math.max(1.5, ratio * plotH);
           curBottom -= bh;
           seriesCoords[sIdx].push({ x: bx + barW / 2, y: curBottom, rawVal: raw });
-          const fill = palette[sIdx % palette.length];
+          const fill = resolveSeriesStrokeOrFillColor(chart, palette, sIdx);
           return is3d
             ? renderExtruded3dRect(
                 bx,
@@ -1649,7 +1964,10 @@ export function renderSheetChartSvg(
           const bx = startX + sIdx * subW;
           const by = oy + plotH - bh;
           seriesCoords[sIdx].push({ x: bx + subW / 2, y: by, rawVal: raw });
-          const fill = palette[(sCount > 1 ? sIdx : i) % palette.length];
+          const fill =
+            sCount > 1 || chart.series?.[sIdx]?.color
+              ? resolveSeriesStrokeOrFillColor(chart, palette, sIdx)
+              : palette[i % palette.length];
           return is3d
             ? renderExtruded3dRect(
                 bx,
@@ -1675,7 +1993,7 @@ export function renderSheetChartSvg(
     seriesList.map((s) => s.values),
     valToY
   );
-  return `${svgOpen}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${colGroups.join('')}${errSvg}${trendSvg}</svg>`;
+  return `${svgOpen}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${colGroups.join('')}${errSvg}${trendSvg}${colLegendSvg}</svg>`;
 }
 
 /**

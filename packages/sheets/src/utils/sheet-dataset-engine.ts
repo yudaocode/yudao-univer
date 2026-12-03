@@ -7117,8 +7117,120 @@ export function buildMultiColumnSplitSheetData(
   };
 }
 
+function shiftChartDataRangeVertically(
+  rangeOrCell: string,
+  expandedRow1Based: number,
+  rowDelta: number
+): string {
+  if (!rangeOrCell || rowDelta === 0) return rangeOrCell;
+  const trimmed = rangeOrCell.trim();
+  const singleMatch = trimmed.match(
+    /^((?:'(?:[^']|'')+'|[A-Za-z0-9_.\u4e00-\u9fa5]+)!)?(\$?[A-Za-z]{1,3})(\$?)(\d+)$/
+  );
+  if (singleMatch) {
+    const [, sheetPrefix = '', colPart, rowDollar, rowDigits] = singleMatch;
+    const r = Number(rowDigits);
+    if (rowDelta > 0 && r === expandedRow1Based) {
+      return `${sheetPrefix}${colPart}${rowDollar}${r}:${colPart}${rowDollar}${r + rowDelta}`;
+    }
+    if (r > expandedRow1Based) {
+      return `${sheetPrefix}${colPart}${rowDollar}${Math.max(1, r + rowDelta)}`;
+    }
+    return rangeOrCell;
+  }
+  const rangeMatch = trimmed.match(
+    /^((?:'(?:[^']|'')+'|[A-Za-z0-9_.\u4e00-\u9fa5]+)!)?(\$?[A-Za-z]{1,3})(\$?)(\d+):(\$?[A-Za-z]{1,3})(\$?)(\d+)$/
+  );
+  if (rangeMatch) {
+    const [, sheetPrefix = '', c1, d1, r1Digits, c2, d2, r2Digits] = rangeMatch;
+    const r1 = Number(r1Digits);
+    const r2 = Number(r2Digits);
+    const nextR1 = r1 > expandedRow1Based ? Math.max(1, r1 + rowDelta) : r1;
+    const nextR2 = r2 >= expandedRow1Based ? Math.max(nextR1, r2 + rowDelta) : r2;
+    return `${sheetPrefix}${c1}${d1}${nextR1}:${c2}${d2}${nextR2}`;
+  }
+  return shiftRangeOrSingleCellVertically(rangeOrCell, expandedRow1Based, rowDelta);
+}
+
+function shiftChartHeaderCellVertically(
+  cellRef: string,
+  expandedRow1Based: number,
+  rowDelta: number
+): string {
+  if (!cellRef || rowDelta === 0) return cellRef;
+  const trimmed = cellRef.trim();
+  const singleMatch = trimmed.match(
+    /^((?:'(?:[^']|'')+'|[A-Za-z0-9_.\u4e00-\u9fa5]+)!)?(\$?[A-Za-z]{1,3})(\$?)(\d+)$/
+  );
+  if (singleMatch) {
+    const [, sheetPrefix = '', colPart, rowDollar, rowDigits] = singleMatch;
+    const r = Number(rowDigits);
+    if (r > expandedRow1Based) {
+      return `${sheetPrefix}${colPart}${rowDollar}${Math.max(1, r + rowDelta)}`;
+    }
+    return cellRef;
+  }
+  return shiftChartDataRangeVertically(cellRef, expandedRow1Based, rowDelta);
+}
+
+function shiftChartDataRangeHorizontally(
+  rangeOrCell: string,
+  expandedCol0Based: number,
+  colDelta: number
+): string {
+  if (!rangeOrCell || colDelta === 0) return rangeOrCell;
+  const trimmed = rangeOrCell.trim();
+  const singleMatch = trimmed.match(
+    /^((?:'(?:[^']|'')+'|[A-Za-z0-9_.\u4e00-\u9fa5]+)!)?(\$?)([A-Za-z]{1,3})(\$?\d+)$/
+  );
+  if (singleMatch) {
+    const [, sheetPrefix = '', colDollar, colLetters, rowPart] = singleMatch;
+    const c = letterToColIndex(colLetters);
+    if (colDelta > 0 && c === expandedCol0Based) {
+      return `${sheetPrefix}${colDollar}${colIndexToLetter(c)}${rowPart}:${colDollar}${colIndexToLetter(c + colDelta)}${rowPart}`;
+    }
+    if (c > expandedCol0Based) {
+      return `${sheetPrefix}${colDollar}${colIndexToLetter(Math.max(0, c + colDelta))}${rowPart}`;
+    }
+    return rangeOrCell;
+  }
+  const rangeMatch = trimmed.match(
+    /^((?:'(?:[^']|'')+'|[A-Za-z0-9_.\u4e00-\u9fa5]+)!)?(\$?)([A-Za-z]{1,3})(\$?\d+):(\$?)([A-Za-z]{1,3})(\$?\d+)$/
+  );
+  if (rangeMatch) {
+    const [, sheetPrefix = '', d1, c1Str, r1Part, d2, c2Str, r2Part] = rangeMatch;
+    const c1 = letterToColIndex(c1Str);
+    const c2 = letterToColIndex(c2Str);
+    const nextC1 = c1 > expandedCol0Based ? Math.max(0, c1 + colDelta) : c1;
+    const nextC2 = c2 >= expandedCol0Based ? Math.max(nextC1, c2 + colDelta) : c2;
+    return `${sheetPrefix}${d1}${colIndexToLetter(nextC1)}${r1Part}:${d2}${colIndexToLetter(nextC2)}${r2Part}`;
+  }
+  return shiftRangeOrSingleCellHorizontally(rangeOrCell, expandedCol0Based, colDelta);
+}
+
+function shiftChartHeaderCellHorizontally(
+  cellRef: string,
+  expandedCol0Based: number,
+  colDelta: number
+): string {
+  if (!cellRef || colDelta === 0) return cellRef;
+  const trimmed = cellRef.trim();
+  const singleMatch = trimmed.match(
+    /^((?:'(?:[^']|'')+'|[A-Za-z0-9_.\u4e00-\u9fa5]+)!)?(\$?)([A-Za-z]{1,3})(\$?\d+)$/
+  );
+  if (singleMatch) {
+    const [, sheetPrefix = '', colDollar, colLetters, rowPart] = singleMatch;
+    const c = letterToColIndex(colLetters);
+    if (c > expandedCol0Based) {
+      return `${sheetPrefix}${colDollar}${colIndexToLetter(Math.max(0, c + colDelta))}${rowPart}`;
+    }
+    return cellRef;
+  }
+  return shiftChartDataRangeHorizontally(cellRef, expandedCol0Based, colDelta);
+}
+
 /**
- * Automatically expands floating chart `categoryRange` & `valueRange` when detail rows expand!
+ * Automatically expands floating chart `categoryRange`, `valueRange`, and `series` when detail rows expand!
  */
 export function expandChartsWithRowRecords(
   charts: ISheetFloatingChart[] | undefined,
@@ -7128,21 +7240,36 @@ export function expandChartsWithRowRecords(
   return charts.map((chart) => {
     let cat = chart.categoryRange;
     let val = chart.valueRange;
+    let nextSeries = chart.series ? chart.series.map((s) => ({ ...s })) : undefined;
     for (const rec of records) {
       if (rec.delta === 0) continue;
-      cat = shiftRangeOrSingleCellVertically(cat, rec.templateRow0Based + 1, rec.delta);
-      val = shiftRangeOrSingleCellVertically(val, rec.templateRow0Based + 1, rec.delta);
+      const expRow1 = rec.templateRow0Based + 1;
+      cat = shiftChartDataRangeVertically(cat, expRow1, rec.delta);
+      val = shiftChartDataRangeVertically(val, expRow1, rec.delta);
+      if (nextSeries) {
+        nextSeries = nextSeries.map((s) => ({
+          ...s,
+          valueRange: shiftChartDataRangeVertically(s.valueRange, expRow1, rec.delta),
+          ...(s.categoryRange
+            ? { categoryRange: shiftChartDataRangeVertically(s.categoryRange, expRow1, rec.delta) }
+            : {}),
+          ...(typeof s.nameRef === 'string' && s.nameRef.trim() !== ''
+            ? { nameRef: shiftChartHeaderCellVertically(s.nameRef, expRow1, rec.delta) }
+            : {}),
+        }));
+      }
     }
     return {
       ...chart,
       categoryRange: cat,
       valueRange: val,
+      ...(nextSeries ? { series: nextSeries } : {}),
     };
   });
 }
 
 /**
- * Automatically expands floating chart `categoryRange` & `valueRange` when horizontal cross-tab columns expand!
+ * Automatically expands floating chart `categoryRange`, `valueRange`, and `series` when horizontal cross-tab columns expand!
  */
 export function expandChartsWithColRecords(
   charts: ISheetFloatingChart[] | undefined,
@@ -7152,15 +7279,45 @@ export function expandChartsWithColRecords(
   return charts.map((chart) => {
     let cat = chart.categoryRange;
     let val = chart.valueRange;
+    let nextSeries = chart.series ? chart.series.map((s) => ({ ...s })) : undefined;
     for (const rec of records) {
       if (rec.delta === 0) continue;
-      cat = shiftRangeOrSingleCellHorizontally(cat, rec.expandedCol0Based, rec.delta);
-      val = shiftRangeOrSingleCellHorizontally(val, rec.expandedCol0Based, rec.delta);
+      cat = shiftChartDataRangeHorizontally(cat, rec.expandedCol0Based, rec.delta);
+      val = shiftChartDataRangeHorizontally(val, rec.expandedCol0Based, rec.delta);
+      if (nextSeries) {
+        nextSeries = nextSeries.map((s) => ({
+          ...s,
+          valueRange: shiftChartDataRangeHorizontally(
+            s.valueRange,
+            rec.expandedCol0Based,
+            rec.delta
+          ),
+          ...(s.categoryRange
+            ? {
+                categoryRange: shiftChartDataRangeHorizontally(
+                  s.categoryRange,
+                  rec.expandedCol0Based,
+                  rec.delta
+                ),
+              }
+            : {}),
+          ...(typeof s.nameRef === 'string' && s.nameRef.trim() !== ''
+            ? {
+                nameRef: shiftChartHeaderCellHorizontally(
+                  s.nameRef,
+                  rec.expandedCol0Based,
+                  rec.delta
+                ),
+              }
+            : {}),
+        }));
+      }
     }
     return {
       ...chart,
       categoryRange: cat,
       valueRange: val,
+      ...(nextSeries ? { series: nextSeries } : {}),
     };
   });
 }
@@ -7375,8 +7532,9 @@ export function compileWorkbookWithDataset(
 
     if (workingCharts.length > 0 && (colRecords.length > 0 || rowRecords.length > 0)) {
       workingCharts = workingCharts.map((chart) => {
-        const belongsToSheet =
-          chart.sheetId === sheetId || (!chart.sheetId && sheetId === primarySheetId);
+        const belongsToSheet = chart.sourceSheetId
+          ? chart.sourceSheetId === sheetId
+          : chart.sheetId === sheetId || (!chart.sheetId && sheetId === primarySheetId);
         if (!belongsToSheet) return chart;
         const [afterCols] = expandChartsWithColRecords([chart], colRecords);
         const [afterRows] = expandChartsWithRowRecords([afterCols], rowRecords);

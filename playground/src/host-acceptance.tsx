@@ -45,6 +45,7 @@ import {
   fillDatasetIntoDocSnapshot,
   type IDocIoAdapter,
   listDocTables,
+  normalizeDocDrawingsAndPluginResource,
   parseDocxBytesWithReport,
   readDocTemplateMetadataFromSnapshot,
   SetDocTableRowLoopCommand,
@@ -442,6 +443,7 @@ const HostAcceptanceApp: React.FC = () => {
 
       const univerAPI = FUniver.newAPI(univer) as any;
       const seedWord = cloneData(repoRef.current.word);
+      normalizeDocDrawingsAndPluginResource(seedWord);
       const doc = univerAPI.createEnterpriseDoc(seedWord, readDocTemplateMetadataFromSnapshot(seedWord));
       const commandService = univer.__getInjector().get(ICommandService);
 
@@ -547,6 +549,7 @@ const HostAcceptanceApp: React.FC = () => {
 
     const cleanFilled = stripDocEditorChromeForView(cloneData(wordPreviewState.filledSnapshot));
     cleanFilled.id = 'doc-filled-preview-unit';
+    normalizeDocDrawingsAndPluginResource(cleanFilled);
     (cleanFilled as any).disabled = true;
 
     const viewerUniver = new Univer({

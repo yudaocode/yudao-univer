@@ -149,13 +149,15 @@ const TEMPLATE_METADATA_RESOURCE_KEYS = new Set([
   'YUDAO_UNIVER_SHEETS_EXT_PLUGIN',
   'YUDAO_SHEETS_TEMPLATE_RESOURCE',
   'SHEET_TEMPLATE_METADATA',
+  'SHEET_TEMPLATE_METADATA_PLUGIN',
 ]);
 
 function extractEmbeddedSheetTemplateMetadata(
   snapshot: Partial<IWorkbookData> | undefined
 ): ISheetTemplateMetadata | undefined {
   if (!snapshot) return undefined;
-  const direct = (snapshot as Record<string, unknown>).templateMetadata as
+  const rec = snapshot as Record<string, unknown>;
+  const direct = (rec.templateMetadata ?? rec.__templateMetadata) as
     | ISheetTemplateMetadata
     | undefined;
   if (direct && typeof direct === 'object') {

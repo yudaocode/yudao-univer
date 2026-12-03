@@ -37,6 +37,7 @@ import {
   type IDocTableRowLoopConfig,
   InsertDocSdtCommand,
   listDocSdtControls,
+  normalizeDocDrawingsAndPluginResource,
   parseTableRowsInStream,
   readDocTemplateMetadataFromSnapshot,
   ReplaceDocUnitSnapshotCommand,
@@ -133,6 +134,7 @@ export async function mountWorkbench(
   if (options.prepareSnapshot) {
     data = options.prepareSnapshot(data, { mode: 'edit' });
   }
+  normalizeDocDrawingsAndPluginResource(data);
   const storedMetadata = cloneSnapshot(readDocTemplateMetadataFromSnapshot(data));
 
   const drawingMod = await import('./docs-lazy-drawing');
@@ -177,13 +179,13 @@ export async function mountWorkbench(
       footer: false,
       menu: buildHiddenMenuConfig(options.hiddenMenus),
     } as any);
+    univer.registerPlugin(drawingMod.UniverDrawingPlugin);
+    univer.registerPlugin(drawingMod.UniverDrawingUIPlugin);
     univer.registerPlugin(UniverDocsPlugin);
     univer.registerPlugin(UniverDocsUIPlugin, {
       container,
       layout: { docContainerConfig: { footer: false } },
     } as any);
-    univer.registerPlugin(drawingMod.UniverDrawingPlugin);
-    univer.registerPlugin(drawingMod.UniverDrawingUIPlugin);
     univer.registerPlugin(drawingMod.UniverDocsDrawingPlugin);
     univer.registerPlugin(drawingMod.UniverDocsDrawingUIPlugin);
     univer.registerPlugin(UniverDocsHyperLinkPlugin);
@@ -214,6 +216,7 @@ export async function mountWorkbench(
     });
 
     const injector = univer.__getInjector();
+    const drawingSyncDisp = drawingMod.bindDocDrawingImportRender(injector);
     const commandService = injector.get(ICommandService);
     const univerAPI = FUniver.newAPI(univer) as any;
     let docHandle: any = null;
@@ -249,7 +252,7 @@ export async function mountWorkbench(
     const unitId = docHandle.getId();
     const sdtService = injector.get(IDocSdtService);
     selections = injector.get(DocSelectionManagerService);
-    const disposables: Array<{ dispose?: () => void }> = [guard.disposable];
+    const disposables: Array<{ dispose?: () => void }> = [guard.disposable, drawingSyncDisp];
 
     const setDatasets = (datasets?: HostDatasetInput[]) => {
       const current = sdtService.getTemplateMetadata(unitId);
@@ -391,6 +394,7 @@ export async function mountWorkbench(
 
     const loadSnapshot = async (nextSnap: Partial<IDocumentData>) => {
       const prepared = cloneSnapshot((nextSnap as IDocumentData) || createEmptyDocument());
+      normalizeDocDrawingsAndPluginResource(prepared);
       const incomingMeta = readDocTemplateMetadataFromSnapshot(prepared);
       if (Object.prototype.hasOwnProperty.call(incomingMeta, 'datasets')) {
         (storedMetadata as any).datasets = cloneSnapshot(incomingMeta.datasets);

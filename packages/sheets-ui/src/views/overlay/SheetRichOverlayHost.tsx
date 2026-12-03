@@ -196,7 +196,15 @@ const BuiltinSvgChart: React.FC<{
     chart.yAxisScale === 'log' ||
     Boolean(chart.threeD) ||
     chart.radarShape === 'circle' ||
-    chart.radarFill !== undefined;
+    chart.radarFill !== undefined ||
+    Boolean(chart.smooth) ||
+    cType === 'lineSmooth' ||
+    cType === 'lineStackedSmooth' ||
+    cType === 'linePercentStackedSmooth' ||
+    chart.showLegend !== undefined ||
+    Boolean(chart.legendPosition) ||
+    Boolean(chart.seriesOrientation) ||
+    Boolean(chart.series && chart.series.length > 0);
 
   if (!LEGACY_INLINE_CHART_TYPES.has(cType) || hasWave2Config) {
     const svgHtml = renderSheetChartSvg(chart, data).replace(

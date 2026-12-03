@@ -71,6 +71,7 @@ import {
   type ICommandGuardOptions,
   installCommandGuard,
   registerExtraChineseFonts,
+  syncSavedTemplateCharts,
   UNIVER_BASE_VERSION,
 } from './shared-hooks';
 
@@ -524,6 +525,10 @@ export async function mountWorkbook(
     }
 
     workbook = univerAPI.createWorkbook(data);
+    const embeddedCharts = (data as any)?.__templateMetadata?.charts;
+    if (Array.isArray(embeddedCharts) && embeddedCharts.length > 0) {
+      templateService.setCharts(workbook.getId(), cloneSnapshot(embeddedCharts));
+    }
     if (mode === 'view') {
       await workbook.getWorkbookPermission().setReadOnly();
     }
@@ -639,6 +644,7 @@ export async function mountWorkbook(
           }
         }
       }
+      syncSavedTemplateCharts(saved, templateService.getCharts(workbook.getId()));
       if (options.transformSavedSnapshot) {
         saved = options.transformSavedSnapshot(saved);
       }
@@ -652,6 +658,10 @@ export async function mountWorkbook(
         unitId: workbook.getId(),
         workbookData: prepared,
       });
+      const nextCharts = (prepared as any)?.__templateMetadata?.charts;
+      if (Array.isArray(nextCharts)) {
+        templateService.setCharts(workbook.getId(), cloneSnapshot(nextCharts));
+      }
       return saveSnapshot();
     };
 

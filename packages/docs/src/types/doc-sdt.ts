@@ -1,6 +1,7 @@
 import type { ISdtListItem } from '@univerjs/core';
 
 export const YUDAO_DOCS_TEMPLATE_RESOURCE = 'YUDAO_DOCS_TEMPLATE_RESOURCE';
+export const DOC_DRAWING_PLUGIN_RESOURCE = 'DOC_DRAWING_PLUGIN';
 
 /**
  * Document working mode:
@@ -772,6 +773,8 @@ export type DocImageWrapType =
   | 'inline'
   | 'square'
   | 'tight'
+  | 'through'
+  | 'polygon'
   | 'topAndBottom'
   | 'behindText'
   | 'inFrontOfText';
@@ -789,6 +792,8 @@ export interface IDocImageTransformSpec {
   wrapType?: DocImageWrapType;
   posOffsetH?: number;
   posOffsetV?: number;
+  alignH?: 'left' | 'center' | 'right' | 'inside' | 'outside';
+  alignV?: 'top' | 'center' | 'bottom' | 'inside' | 'outside';
   relativeFromH?: string;
   relativeFromV?: string;
   distT?: number;
@@ -820,6 +825,7 @@ export interface IDocSmartArtSpec {
 export type DocFieldType =
   | 'PAGE'
   | 'NUMPAGES'
+  | 'SECTIONPAGES'
   | 'DATE'
   | 'TIME'
   | 'AUTHOR'
@@ -848,6 +854,9 @@ export interface IDocFieldEntry {
   instructionArgs?: string;
   instrText: string;
   value: string;
+  sourceKind?: 'simple' | 'complex';
+  preserveStyle?: boolean;
+  segmentId?: string;
   startIndex?: number;
   endIndex?: number;
 }

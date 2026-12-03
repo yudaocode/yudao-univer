@@ -110,6 +110,15 @@ export {
   type IXmlReportImportResult,
 } from './exporter/xml-report-adapter';
 export {
+  buildXlsxChartPartXml,
+  formatQualifiedRangeRef,
+  isXlsxNativeChartType,
+  isXlsxNativeExportableChart,
+  type IXlsxChartPartInfo,
+  parseQualifiedRangeRef,
+  parseXlsxChartPart,
+} from './exporter/xlsx-chart-ooxml';
+export {
   exportSheetPrintHtml,
   exportWorksheetCsv,
   exportXlsxBytes,
@@ -268,6 +277,7 @@ export {
 } from './utils/sheet-bi-workbench';
 export {
   ALL_45_SHEET_CHART_TYPES,
+  ALL_SHEET_CHART_TYPES,
   buildChartSheetWorksheetData,
   exportWorkbookChartSvg,
   type ISheetChartTypeGroup,

@@ -37,10 +37,13 @@ import {
   evaluateDocTableFormulas,
   fillDatasetIntoDocSnapshot,
   insertSdtControlIntoBody,
+  normalizeDocDrawingsAndPluginResource,
   parseTableRowsInStream,
   readDocTemplateMetadataFromSnapshot,
+  resolveSegmentBodyInSnapshot,
   spliceDocumentBodySpan,
   writeDocTemplateMetadataToSnapshot,
+  writeSegmentBodyInSnapshot,
 } from './doc-sdt-utils';
 import {
   clampSafeInsertOffset,
@@ -127,6 +130,7 @@ export function updateDocImageTransformInSnapshot(
       [drawingId]: mergedTransform,
     },
   });
+  normalizeDocDrawingsAndPluginResource(nextSnapshot);
 
   return nextSnapshot;
 }
@@ -1105,6 +1109,7 @@ export function parseFieldInstrString(rawInstr: string): {
   const allowed: DocFieldType[] = [
     'PAGE',
     'NUMPAGES',
+    'SECTIONPAGES',
     'DATE',
     'TIME',
     'AUTHOR',
@@ -1135,7 +1140,8 @@ function evaluateSingleFieldValue(
   switch (fieldType) {
     case 'PAGE':
       return String(context?.page ?? 1);
-    case 'NUMPAGES': {
+    case 'NUMPAGES':
+    case 'SECTIONPAGES': {
       if (typeof context?.numPages === 'number') return String(context.numPages);
       const stream = snapshot.body?.dataStream ?? '';
       let breaks = 1;
@@ -1330,26 +1336,40 @@ export function getDocCustomPropertiesFromSnapshot(
 }
 
 export function listDocFields(snapshot: Partial<IDocumentData> | null | undefined): IDocFieldEntry[] {
-  const body = snapshot?.body;
-  const stream = body?.dataStream ?? '';
   const out: IDocFieldEntry[] = [];
 
-  for (const r of body?.customRanges ?? []) {
-    const props = r.properties as Record<string, any> | undefined;
-    if (props?.yudaoBlockKind === 'docField' && props.field) {
-      const f = props.field as IDocFieldEntry;
-      const liveVal = stream.slice(r.startIndex, r.endIndex + 1).replace(/[\r\n\u0000-\u001F]/g, '');
-      out.push({
-        ...Tools.deepClone(f),
-        id: r.rangeId,
-        value: liveVal || f.value,
-        startIndex: r.startIndex,
-        endIndex: r.endIndex,
-      });
+  const scanStoryBody = (storyBody: IDocumentBody | undefined, segmentId?: string) => {
+    if (!storyBody) return;
+    const stream = storyBody.dataStream ?? '';
+    const items: IDocFieldEntry[] = [];
+    for (const r of storyBody.customRanges ?? []) {
+      const props = r.properties as Record<string, any> | undefined;
+      if (props?.yudaoBlockKind === 'docField' && props.field) {
+        const f = props.field as IDocFieldEntry;
+        const liveVal = stream.slice(r.startIndex, r.endIndex + 1).replace(/[\r\n\u0000-\u001F]/g, '');
+        items.push({
+          ...Tools.deepClone(f),
+          id: r.rangeId,
+          value: liveVal || f.value,
+          ...(segmentId ? { segmentId } : {}),
+          startIndex: r.startIndex,
+          endIndex: r.endIndex,
+        });
+      }
     }
+    items.sort((a, b) => (a.startIndex ?? 0) - (b.startIndex ?? 0));
+    out.push(...items);
+  };
+
+  scanStoryBody(snapshot?.body, undefined);
+  for (const [hdrId, hdr] of Object.entries(snapshot?.headers ?? {})) {
+    scanStoryBody(hdr?.body, hdrId);
+  }
+  for (const [ftrId, ftr] of Object.entries(snapshot?.footers ?? {})) {
+    scanStoryBody(ftr?.body, ftrId);
   }
 
-  return out.sort((a, b) => (a.startIndex ?? 0) - (b.startIndex ?? 0));
+  return out;
 }
 
 export function updateAllDocFieldsInSnapshot(
@@ -1366,7 +1386,8 @@ export function updateAllDocFieldsInSnapshot(
   // Pass 1: Update non-REF fields (especially SEQ numbers in document order!)
   for (const fld of initialFields) {
     if (fld.fieldType === 'REF') continue;
-    const liveBody = snapshot.body!;
+    const liveBody = resolveSegmentBodyInSnapshot(snapshot, fld.segmentId);
+    if (!liveBody) continue;
     const range = (liveBody.customRanges ?? []).find(
       (r) => r.rangeId === fld.id && (r.properties as any)?.yudaoBlockKind === 'docField'
     );
@@ -1391,7 +1412,7 @@ export function updateAllDocFieldsInSnapshot(
     };
 
     if (curVal !== nextVal) {
-      snapshot.body = spliceDocumentBodySpan(
+      const nextBody = spliceDocumentBodySpan(
         liveBody,
         range.startIndex,
         range.endIndex,
@@ -1402,9 +1423,12 @@ export function updateAllDocFieldsInSnapshot(
             yudaoBlockKind: 'docField',
             field: Tools.deepClone(updatedEntry),
           },
-          textStyle: { cl: { rgb: '#2C53F1' }, bg: { rgb: '#F3F5FF' } },
+          textStyle: fld.preserveStyle
+            ? undefined
+            : { cl: { rgb: '#2C53F1' }, bg: { rgb: '#F3F5FF' } },
         }
       );
+      writeSegmentBodyInSnapshot(snapshot, nextBody, fld.segmentId);
       changed = true;
     }
   }
@@ -1422,7 +1446,8 @@ export function updateAllDocFieldsInSnapshot(
   // Pass 2: Update REF cross-reference fields
   for (const fld of listDocFields(snapshot)) {
     if (fld.fieldType !== 'REF') continue;
-    const liveBody = snapshot.body!;
+    const liveBody = resolveSegmentBodyInSnapshot(snapshot, fld.segmentId);
+    if (!liveBody) continue;
     const range = (liveBody.customRanges ?? []).find(
       (r) => r.rangeId === fld.id && (r.properties as any)?.yudaoBlockKind === 'docField'
     );
@@ -1447,7 +1472,7 @@ export function updateAllDocFieldsInSnapshot(
     };
 
     if (curVal !== nextVal) {
-      snapshot.body = spliceDocumentBodySpan(
+      const nextBody = spliceDocumentBodySpan(
         liveBody,
         range.startIndex,
         range.endIndex,
@@ -1458,9 +1483,12 @@ export function updateAllDocFieldsInSnapshot(
             yudaoBlockKind: 'docField',
             field: Tools.deepClone(updatedEntry),
           },
-          textStyle: { cl: { rgb: '#2C53F1' }, bg: { rgb: '#F3F5FF' } },
+          textStyle: fld.preserveStyle
+            ? undefined
+            : { cl: { rgb: '#2C53F1' }, bg: { rgb: '#F3F5FF' } },
         }
       );
+      writeSegmentBodyInSnapshot(snapshot, nextBody, fld.segmentId);
       changed = true;
     }
   }

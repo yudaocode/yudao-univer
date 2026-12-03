@@ -143,6 +143,7 @@ export {
   listDocSdtControls,
   listDocTables,
   matchSdtHighlightRule,
+  normalizeDocDrawingsAndPluginResource,
   normalizeImageDataUriForSdt,
   normalizeSdtListItems,
   numberToChineseUpperMoney,

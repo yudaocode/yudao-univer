@@ -53,7 +53,9 @@ import {
 import {
   executeBodyUpdateViaRichTextMutation,
   getTargetDocModel,
+  reinitializeDocHeaderFooterModels,
   resolveActiveInsertOffset,
+  syncDocDrawingsToUniverServices,
   syncSnapshotAuxFields,
 } from './doc-sdt.command';
 
@@ -93,10 +95,16 @@ export const SyncDocAuxStateMutation: IMutation<ISyncDocAuxStateMutationParams> 
     if (params.footers !== undefined) {
       snap.footers = Tools.deepClone(params.footers);
     }
+    if (params.headers !== undefined || params.footers !== undefined) {
+      reinitializeDocHeaderFooterModels(docModel);
+    }
     if (params.metadata !== undefined) {
       const nextMeta = Tools.deepClone(params.metadata);
       accessor.get(IDocSdtService).setTemplateMetadata(docModel.getUnitId(), nextMeta);
       writeDocTemplateMetadataToSnapshot(snap, nextMeta);
+    }
+    if (params.drawings !== undefined || params.drawingsOrder !== undefined) {
+      syncDocDrawingsToUniverServices(accessor, docModel.getUnitId(), snap);
     }
     return true;
   },

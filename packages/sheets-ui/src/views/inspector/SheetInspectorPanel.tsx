@@ -58,6 +58,7 @@ import {
   type SheetBarcodeFormat,
   type SheetCalcExcludeMode,
   type SheetCellFilterOperator,
+  type SheetChartLegendPosition,
   type SheetChartTrendlineType,
   type SheetFillWidgetType,
   type SheetFloatingChartType,
@@ -115,6 +116,9 @@ export const SheetInspectorPanel: React.FC = () => {
   const [chartTrendline, setChartTrendline] = useState<SheetChartTrendlineType>('none');
   const [chartLogScale, setChartLogScale] = useState(false);
   const [chartThreeD, setChartThreeD] = useState(false);
+  const [chartSmooth, setChartSmooth] = useState(false);
+  const [chartShowLegend, setChartShowLegend] = useState(true);
+  const [chartLegendPos, setChartLegendPos] = useState<SheetChartLegendPosition>('right');
   const [auditOutput, setAuditOutput] = useState('');
   const [goalTargetCell, setGoalTargetCell] = useState('F10');
   const [goalTargetValue, setGoalTargetValue] = useState('1000');
@@ -1868,7 +1872,15 @@ export const SheetInspectorPanel: React.FC = () => {
                 <option value="exponential">指数拟合 (Exp)</option>
               </select>
             </label>
-            <div style={{ display: 'flex', gap: 8, paddingBottom: 4, fontSize: 11, color: '#31363F' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, paddingBottom: 4, fontSize: 11, color: '#31363F' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={chartSmooth || chartType.endsWith('Smooth')}
+                  onChange={(e) => setChartSmooth(e.target.checked)}
+                />
+                <span>平滑曲线</span>
+              </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
                 <input
                   type="checkbox"
@@ -1888,11 +1900,48 @@ export const SheetInspectorPanel: React.FC = () => {
             </div>
           </div>
 
+          <div style={{ display: 'grid', gridTemplateColumns: '0.9fr 1.1fr', gap: 4, alignItems: 'end' }}>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                paddingBottom: 4,
+                fontSize: 11,
+                color: '#31363F',
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={chartShowLegend}
+                onChange={(e) => setChartShowLegend(e.target.checked)}
+              />
+              <span>显示图例</span>
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>图例位置</span>
+              <select
+                value={chartLegendPos}
+                disabled={!chartShowLegend}
+                onChange={(e) => setChartLegendPos(e.target.value as SheetChartLegendPosition)}
+              >
+                <option value="right">右侧 (Right)</option>
+                <option value="top">顶部 (Top)</option>
+                <option value="bottom">底部 (Bottom)</option>
+                <option value="left">左侧 (Left)</option>
+                <option value="topRight">右上角 (TopRight)</option>
+              </select>
+            </label>
+          </div>
+
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
             <button
               type="button"
               className="yudao-sheet-btn is-soft-primary"
               onClick={() => {
+                const isSmoothEnabled =
+                  chartType.startsWith('line') && (chartSmooth || chartType.endsWith('Smooth'));
                 templateService.addOrUpdateChart(unitId, {
                   id: `chart-${generateRandomId(5)}`,
                   sheetId: sheet.getSheetId(),
@@ -1900,6 +1949,9 @@ export const SheetInspectorPanel: React.FC = () => {
                   chartType,
                   categoryRange: chartCatRange || 'B6:B9',
                   valueRange: chartValRange || 'F6:F9',
+                  smooth: isSmoothEnabled ? true : undefined,
+                  showLegend: chartShowLegend,
+                  legendPosition: chartShowLegend ? chartLegendPos : undefined,
                   trendline: chartTrendline !== 'none' ? chartTrendline : undefined,
                   yAxisScale: chartLogScale ? 'log' : 'linear',
                   threeD: chartThreeD ? { rotX: 15, rotY: 20 } : undefined,
@@ -1916,6 +1968,8 @@ export const SheetInspectorPanel: React.FC = () => {
               type="button"
               className="yudao-sheet-btn"
               onClick={() => {
+                const isSmoothEnabled =
+                  chartType.startsWith('line') && (chartSmooth || chartType.endsWith('Smooth'));
                 commandService.syncExecuteCommand(InsertChartSheetCommand.id, {
                   unitId,
                   name: chartTitle || '图表工作表',
@@ -1926,6 +1980,9 @@ export const SheetInspectorPanel: React.FC = () => {
                     chartType,
                     categoryRange: chartCatRange || 'B6:B9',
                     valueRange: chartValRange || 'F6:F9',
+                    smooth: isSmoothEnabled ? true : undefined,
+                    showLegend: chartShowLegend,
+                    legendPosition: chartShowLegend ? chartLegendPos : undefined,
                     trendline: chartTrendline !== 'none' ? chartTrendline : undefined,
                     yAxisScale: chartLogScale ? 'log' : 'linear',
                     threeD: chartThreeD ? { rotX: 15, rotY: 20 } : undefined,

@@ -1,14 +1,33 @@
 import {
+  AlignTypeH,
+  AlignTypeV,
   BooleanNumber,
   CustomRangeType,
   DataStreamTreeTokenType,
+  DocStyleType,
   generateRandomId,
+  GridType,
+  type IDocStyle,
+  type IDocStyles,
   type IDocumentBody,
   type IDocumentData,
   type IDocumentNote,
+  type IParagraphStyle,
+  type ITable,
+  type ITableCell,
+  type ITableRow,
   type ITextStyle,
   NumberUnitType,
+  ObjectRelativeFromH,
+  ObjectRelativeFromV,
+  PositionedObjectLayoutType,
+  SpacingRule,
+  TableLayoutType,
+  TableRowHeightRule,
+  TableSizeType,
   TextDecoration,
+  Tools,
+  WrapTextType,
 } from '@univerjs/core';
 import type {
   DocCalloutPreset,
@@ -101,7 +120,9 @@ import {
   flattenCascaderLeafItems,
   type IDocBuilderParagraphInput,
   type IDocBuilderTableCellInput,
+  type IDocBuilderTableInput,
   listDocSdtControls,
+  normalizeDocDrawingsAndPluginResource,
   parseSdtRangeToResolved,
   parseTableRowsInStream,
   readDocTemplateMetadataFromSnapshot,
@@ -374,12 +395,141 @@ export function resolveUnderlineCssStyle(ul?: ITextStyle['ul']): {
   return { style, ...(color ? { color } : {}) };
 }
 
+function dxaToPt(dxa: number): number {
+  return Math.round((dxa / 20) * 100) / 100;
+}
+
+function toPoints(nu?: { v: number; u?: NumberUnitType } | null): number {
+  if (!nu || typeof nu.v !== 'number' || !Number.isFinite(nu.v)) return 0;
+  return nu.v;
+}
+
+const OOXML_REL_H_TO_CODE: Record<string, ObjectRelativeFromH> = {
+  page: ObjectRelativeFromH.PAGE,
+  column: ObjectRelativeFromH.COLUMN,
+  character: ObjectRelativeFromH.CHARACTER,
+  margin: ObjectRelativeFromH.MARGIN,
+  insideMargin: ObjectRelativeFromH.INSIDE_MARGIN,
+  outsideMargin: ObjectRelativeFromH.OUTSIDE_MARGIN,
+  leftMargin: ObjectRelativeFromH.LEFT_MARGIN,
+  rightMargin: ObjectRelativeFromH.RIGHT_MARGIN,
+};
+
+const CODE_TO_OOXML_REL_H: Record<number, string> = {
+  [ObjectRelativeFromH.PAGE]: 'page',
+  [ObjectRelativeFromH.COLUMN]: 'column',
+  [ObjectRelativeFromH.CHARACTER]: 'character',
+  [ObjectRelativeFromH.MARGIN]: 'margin',
+  [ObjectRelativeFromH.INSIDE_MARGIN]: 'insideMargin',
+  [ObjectRelativeFromH.OUTSIDE_MARGIN]: 'outsideMargin',
+  [ObjectRelativeFromH.LEFT_MARGIN]: 'leftMargin',
+  [ObjectRelativeFromH.RIGHT_MARGIN]: 'rightMargin',
+};
+
+const OOXML_REL_V_TO_CODE: Record<string, ObjectRelativeFromV> = {
+  page: ObjectRelativeFromV.PAGE,
+  paragraph: ObjectRelativeFromV.PARAGRAPH,
+  line: ObjectRelativeFromV.LINE,
+  margin: ObjectRelativeFromV.MARGIN,
+  topMargin: ObjectRelativeFromV.TOP_MARGIN,
+  bottomMargin: ObjectRelativeFromV.BOTTOM_MARGIN,
+  insideMargin: ObjectRelativeFromV.INSIDE_MARGIN,
+  outsideMargin: ObjectRelativeFromV.OUTSIDE_MARGIN,
+};
+
+const CODE_TO_OOXML_REL_V: Record<number, string> = {
+  [ObjectRelativeFromV.PAGE]: 'page',
+  [ObjectRelativeFromV.PARAGRAPH]: 'paragraph',
+  [ObjectRelativeFromV.LINE]: 'line',
+  [ObjectRelativeFromV.MARGIN]: 'margin',
+  [ObjectRelativeFromV.TOP_MARGIN]: 'topMargin',
+  [ObjectRelativeFromV.BOTTOM_MARGIN]: 'bottomMargin',
+  [ObjectRelativeFromV.INSIDE_MARGIN]: 'insideMargin',
+  [ObjectRelativeFromV.OUTSIDE_MARGIN]: 'outsideMargin',
+};
+
+const OOXML_ALIGN_H_TO_CODE: Record<string, AlignTypeH> = {
+  center: AlignTypeH.CENTER,
+  inside: AlignTypeH.INSIDE,
+  left: AlignTypeH.LEFT,
+  outside: AlignTypeH.OUTSIDE,
+  right: AlignTypeH.RIGHT,
+};
+
+const CODE_TO_OOXML_ALIGN_H: Record<number, string> = {
+  [AlignTypeH.CENTER]: 'center',
+  [AlignTypeH.INSIDE]: 'inside',
+  [AlignTypeH.LEFT]: 'left',
+  [AlignTypeH.OUTSIDE]: 'outside',
+  [AlignTypeH.RIGHT]: 'right',
+};
+
+const OOXML_ALIGN_V_TO_CODE: Record<string, AlignTypeV> = {
+  bottom: AlignTypeV.BOTTOM,
+  center: AlignTypeV.CENTER,
+  inside: AlignTypeV.INSIDE,
+  outside: AlignTypeV.OUTSIDE,
+  top: AlignTypeV.TOP,
+};
+
+const CODE_TO_OOXML_ALIGN_V: Record<number, string> = {
+  [AlignTypeV.BOTTOM]: 'bottom',
+  [AlignTypeV.CENTER]: 'center',
+  [AlignTypeV.INSIDE]: 'inside',
+  [AlignTypeV.OUTSIDE]: 'outside',
+  [AlignTypeV.TOP]: 'top',
+};
+
+const OOXML_WRAP_TEXT_TO_CODE: Record<string, WrapTextType> = {
+  bothSides: WrapTextType.BOTH_SIDES,
+  left: WrapTextType.LEFT,
+  right: WrapTextType.RIGHT,
+  largest: WrapTextType.LARGEST,
+};
+
+const CODE_TO_OOXML_WRAP_TEXT: Record<number, 'bothSides' | 'left' | 'right' | 'largest'> = {
+  [WrapTextType.BOTH_SIDES]: 'bothSides',
+  [WrapTextType.LEFT]: 'left',
+  [WrapTextType.RIGHT]: 'right',
+  [WrapTextType.LARGEST]: 'largest',
+};
+
 function buildRunPrXml(ts?: ITextStyle): string {
   if (!ts) return '';
   const rPrParts: string[] = [];
-  if (ts.ff) {
-    const ff = escapeXml(ts.ff);
-    rPrParts.push(`<w:rFonts w:ascii="${ff}" w:hAnsi="${ff}" w:eastAsia="${ff}" w:cs="${ff}"/>`);
+  const rFonts = (ts as Record<string, any>).yudaoRFonts as
+    | { ascii?: string; hAnsi?: string; eastAsia?: string; cs?: string; hint?: string }
+    | undefined;
+  const ea = ts.eastAsiaFontFamily || rFonts?.eastAsia;
+  const latin = rFonts
+    ? ts.ff && ts.ff !== rFonts.eastAsia
+      ? ts.ff
+      : rFonts.ascii || rFonts.hAnsi
+    : ts.ff;
+  const cs = rFonts?.cs || (!rFonts ? latin || ea : undefined);
+  const hint = ts.fontHint || rFonts?.hint;
+  if (latin || ea || cs || hint) {
+    const fontAttrs: string[] = [];
+    if (latin) {
+      fontAttrs.push(`w:ascii="${escapeXml(latin)}"`);
+      const hAnsi = rFonts?.hAnsi && (!ts.ff || ts.ff === rFonts.ascii) ? rFonts.hAnsi : latin;
+      fontAttrs.push(`w:hAnsi="${escapeXml(hAnsi)}"`);
+    } else if (rFonts?.hAnsi) {
+      fontAttrs.push(`w:hAnsi="${escapeXml(rFonts.hAnsi)}"`);
+    }
+    const effEa = ea || (!rFonts ? latin : undefined);
+    if (effEa) {
+      fontAttrs.push(`w:eastAsia="${escapeXml(effEa)}"`);
+    }
+    if (cs) {
+      fontAttrs.push(`w:cs="${escapeXml(cs)}"`);
+    }
+    if (hint) {
+      fontAttrs.push(`w:hint="${escapeXml(hint)}"`);
+    }
+    if (fontAttrs.length > 0) {
+      rPrParts.push(`<w:rFonts ${fontAttrs.join(' ')}/>`);
+    }
   }
   if (ts.bl === 1) rPrParts.push('<w:b/>');
   if (ts.it === 1) rPrParts.push('<w:i/>');
@@ -459,7 +609,8 @@ function buildInlineImageDrawingXml(
   widthPt: number,
   heightPt: number,
   blockId?: string,
-  transform?: IDocImageTransformSpec
+  transform?: IDocImageTransformSpec,
+  drawingObj?: Record<string, any>
 ): string {
   const cx = Math.max(91440, Math.round(widthPt * 12700));
   const cy = Math.max(91440, Math.round(heightPt * 12700));
@@ -470,20 +621,43 @@ function buildInlineImageDrawingXml(
     crop && (crop.left || crop.top || crop.right || crop.bottom)
       ? `<a:srcRect l="${toOoxmlCropPct1000(crop.left)}" t="${toOoxmlCropPct1000(crop.top)}" r="${toOoxmlCropPct1000(crop.right)}" b="${toOoxmlCropPct1000(crop.bottom)}"/>`
       : '';
-  const rotAttr =
-    typeof transform?.rotationDeg === 'number' && transform.rotationDeg !== 0
-      ? ` rot="${Math.round(transform.rotationDeg * 60000)}"`
-      : '';
+  const effRotDeg =
+    typeof transform?.rotationDeg === 'number'
+      ? transform.rotationDeg
+      : typeof drawingObj?.docTransform?.angle === 'number'
+        ? drawingObj.docTransform.angle
+        : 0;
+  const rotAttr = effRotDeg !== 0 ? ` rot="${Math.round(effRotDeg * 60000)}"` : '';
 
   const graphicXml = `<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${docPrId}" name="${picName}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${relId}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"/>${srcRectXml}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm${rotAttr}><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>`;
 
-  const wrapType = transform?.wrapType ?? 'inline';
-  const distTEmu = Math.max(0, Math.round((transform?.distT ?? 0) * 12700));
-  const distBEmu = Math.max(0, Math.round((transform?.distB ?? 0) * 12700));
-  const distLEmu = Math.max(0, Math.round((transform?.distL ?? (wrapType === 'inline' ? 0 : 9)) * 12700));
-  const distREmu = Math.max(0, Math.round((transform?.distR ?? (wrapType === 'inline' ? 0 : 9)) * 12700));
+  let layoutCode =
+    typeof drawingObj?.layoutType === 'number'
+      ? drawingObj.layoutType
+      : PositionedObjectLayoutType.INLINE;
+  if (transform?.wrapType) {
+    if (transform.wrapType === 'inline') layoutCode = PositionedObjectLayoutType.INLINE;
+    else if (transform.wrapType === 'square') layoutCode = PositionedObjectLayoutType.WRAP_SQUARE;
+    else if (transform.wrapType === 'tight') layoutCode = PositionedObjectLayoutType.WRAP_TIGHT;
+    else if (transform.wrapType === 'through') layoutCode = PositionedObjectLayoutType.WRAP_THROUGH;
+    else if (transform.wrapType === 'polygon') layoutCode = PositionedObjectLayoutType.WRAP_POLYGON;
+    else if (transform.wrapType === 'topAndBottom') layoutCode = PositionedObjectLayoutType.WRAP_TOP_AND_BOTTOM;
+    else layoutCode = PositionedObjectLayoutType.WRAP_NONE;
+  }
 
-  if (wrapType === 'inline') {
+  const isInline = layoutCode === PositionedObjectLayoutType.INLINE;
+  const distTEmu = Math.max(0, Math.round((transform?.distT ?? drawingObj?.distT ?? 0) * 12700));
+  const distBEmu = Math.max(0, Math.round((transform?.distB ?? drawingObj?.distB ?? 0) * 12700));
+  const distLEmu = Math.max(
+    0,
+    Math.round((transform?.distL ?? drawingObj?.distL ?? (isInline ? 0 : 9)) * 12700)
+  );
+  const distREmu = Math.max(
+    0,
+    Math.round((transform?.distR ?? drawingObj?.distR ?? (isInline ? 0 : 9)) * 12700)
+  );
+
+  if (isInline) {
     return `<w:r><w:drawing><wp:inline distT="${distTEmu}" distB="${distBEmu}" distL="${distLEmu}" distR="${distREmu}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${docPrId}" name="${picName}"/>${graphicXml}</wp:inline></w:drawing></w:r>`;
   }
 
@@ -492,26 +666,77 @@ function buildInlineImageDrawingXml(
       ? transform.behindDoc
         ? '1'
         : '0'
-      : wrapType === 'behindText'
+      : transform?.wrapType === 'behindText'
         ? '1'
-        : '0';
-  const wrapTextAttr = escapeXml(transform?.wrapText || 'bothSides');
+        : transform?.wrapType === 'inFrontOfText'
+          ? '0'
+          : drawingObj?.behindDoc === BooleanNumber.TRUE
+            ? '1'
+            : '0';
+  const resolvedWrapText =
+    transform?.wrapText ||
+    (typeof drawingObj?.wrapText === 'number'
+      ? CODE_TO_OOXML_WRAP_TEXT[drawingObj.wrapText]
+      : typeof drawingObj?.wrapText === 'string'
+        ? drawingObj.wrapText
+        : undefined) ||
+    'bothSides';
+  const wrapTextAttr = escapeXml(resolvedWrapText);
+
   let wrapNodeXml = '<wp:wrapNone/>';
-  if (wrapType === 'square') {
+  if (layoutCode === PositionedObjectLayoutType.WRAP_SQUARE) {
     wrapNodeXml = `<wp:wrapSquare wrapText="${wrapTextAttr}"/>`;
-  } else if (wrapType === 'topAndBottom') {
+  } else if (layoutCode === PositionedObjectLayoutType.WRAP_TOP_AND_BOTTOM) {
     wrapNodeXml = '<wp:wrapTopAndBottom/>';
-  } else if (wrapType === 'tight') {
-    wrapNodeXml =
-      `<wp:wrapTight wrapText="${wrapTextAttr}"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon></wp:wrapTight>`;
+  } else if (layoutCode === PositionedObjectLayoutType.WRAP_THROUGH) {
+    wrapNodeXml = `<wp:wrapThrough wrapText="${wrapTextAttr}"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon></wp:wrapThrough>`;
+  } else if (
+    layoutCode === PositionedObjectLayoutType.WRAP_TIGHT ||
+    layoutCode === PositionedObjectLayoutType.WRAP_POLYGON
+  ) {
+    wrapNodeXml = `<wp:wrapTight wrapText="${wrapTextAttr}"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon></wp:wrapTight>`;
   }
 
-  const relH = escapeXml(transform?.relativeFromH || 'column');
-  const relV = escapeXml(transform?.relativeFromV || 'paragraph');
-  const posHEmu = Math.round((transform?.posOffsetH ?? 0) * 12700);
-  const posVEmu = Math.round((transform?.posOffsetV ?? 0) * 12700);
+  const modelPosH = drawingObj?.docTransform?.positionH;
+  const modelPosV = drawingObj?.docTransform?.positionV;
+  const relH = escapeXml(
+    transform?.relativeFromH ||
+      (typeof modelPosH?.relativeFrom === 'number'
+        ? CODE_TO_OOXML_REL_H[modelPosH.relativeFrom]
+        : undefined) ||
+      'column'
+  );
+  const relV = escapeXml(
+    transform?.relativeFromV ||
+      (typeof modelPosV?.relativeFrom === 'number'
+        ? CODE_TO_OOXML_REL_V[modelPosV.relativeFrom]
+        : undefined) ||
+      'paragraph'
+  );
+  const alignH =
+    transform?.alignH ||
+    (typeof modelPosH?.align === 'number' ? CODE_TO_OOXML_ALIGN_H[modelPosH.align] : undefined);
+  const alignV =
+    transform?.alignV ||
+    (typeof modelPosV?.align === 'number' ? CODE_TO_OOXML_ALIGN_V[modelPosV.align] : undefined);
 
-  return `<w:r><w:drawing><wp:anchor distT="${distTEmu}" distB="${distBEmu}" distL="${distLEmu}" distR="${distREmu}" simplePos="0" relativeHeight="251658240" behindDoc="${behindDoc}" locked="0" layoutInCell="1" allowOverlap="1" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="${relH}"><wp:posOffset>${posHEmu}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="${relV}"><wp:posOffset>${posVEmu}</wp:posOffset></wp:positionV><wp:extent cx="${cx}" cy="${cy}"/>${wrapNodeXml}<wp:docPr id="${docPrId}" name="${picName}"/>${graphicXml}</wp:anchor></w:drawing></w:r>`;
+  const posHInnerXml =
+    alignH && transform?.posOffsetH === undefined && modelPosH?.posOffset === undefined
+      ? `<wp:align>${escapeXml(alignH)}</wp:align>`
+      : `<wp:posOffset>${Math.round((transform?.posOffsetH ?? modelPosH?.posOffset ?? 0) * 12700)}</wp:posOffset>`;
+  const posVInnerXml =
+    alignV && transform?.posOffsetV === undefined && modelPosV?.posOffset === undefined
+      ? `<wp:align>${escapeXml(alignV)}</wp:align>`
+      : `<wp:posOffset>${Math.round((transform?.posOffsetV ?? modelPosV?.posOffset ?? 0) * 12700)}</wp:posOffset>`;
+
+  const relHeight =
+    typeof drawingObj?.relativeHeight === 'number' ? drawingObj.relativeHeight : 251658240;
+  const layoutInCell =
+    drawingObj?.layoutInCell !== undefined ? (drawingObj.layoutInCell ? '1' : '0') : '1';
+  const allowOverlap =
+    drawingObj?.allowOverlap !== undefined ? (drawingObj.allowOverlap ? '1' : '0') : '1';
+
+  return `<w:r><w:drawing><wp:anchor distT="${distTEmu}" distB="${distBEmu}" distL="${distLEmu}" distR="${distREmu}" simplePos="0" relativeHeight="${relHeight}" behindDoc="${behindDoc}" locked="0" layoutInCell="${layoutInCell}" allowOverlap="${allowOverlap}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="${relH}">${posHInnerXml}</wp:positionH><wp:positionV relativeFrom="${relV}">${posVInnerXml}</wp:positionV><wp:extent cx="${cx}" cy="${cy}"/>${wrapNodeXml}<wp:docPr id="${docPrId}" name="${picName}"/>${graphicXml}</wp:anchor></w:drawing></w:r>`;
 }
 
 function decodeDataUriImage(dataUri: string): { bytes: Uint8Array; ext: string; mime: string } | null {
@@ -559,6 +784,7 @@ function uint8ToBase64(bytes: Uint8Array): string {
 
 interface IStoryExportContext {
   drawingXmlByOffset?: Map<number, string>;
+  storyTableSource?: Record<string, ITable>;
   pendingRevisions?: Array<IDocTrackRevision & { ooxmlId: number }>;
   fnOoxmlIdMap?: Map<string, number>;
   enOoxmlIdMap?: Map<string, number>;
@@ -714,9 +940,21 @@ function serializeSpanToRunsAndSdtXml(
         .slice(fieldAtCursor.startIndex, fieldAtCursor.endIndex + 1)
         .replace(/[\r\n\u0000-\u001F]/g, '');
       const fldStyle = findStyleAtBody(body, fieldAtCursor.startIndex);
-      innerXml.push(
-        `<w:fldSimple w:instr=" ${escapeXml(instrText)} ">${buildRunXmlWithBreaks(fldValText, fldStyle)}</w:fldSimple>`
-      );
+      if (fldObj?.sourceKind === 'complex') {
+        const rPr = buildRunPrXml(fldStyle);
+        const valRuns = buildRunXmlWithBreaks(fldValText, fldStyle);
+        innerXml.push(
+          `<w:r>${rPr}<w:fldChar w:fldCharType="begin"/></w:r>` +
+            `<w:r>${rPr}<w:instrText xml:space="preserve"> ${escapeXml(instrText)} </w:instrText></w:r>` +
+            `<w:r>${rPr}<w:fldChar w:fldCharType="separate"/></w:r>` +
+            (valRuns || `<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(fldValText)}</w:t></w:r>`) +
+            `<w:r>${rPr}<w:fldChar w:fldCharType="end"/></w:r>`
+        );
+      } else {
+        innerXml.push(
+          `<w:fldSimple w:instr=" ${escapeXml(instrText)} ">${buildRunXmlWithBreaks(fldValText, fldStyle)}</w:fldSimple>`
+        );
+      }
       cursor = fieldAtCursor.endIndex + 1;
       continue;
     }
@@ -931,9 +1169,16 @@ function buildTcBordersOoxml(
   rowCount: number,
   colCount: number,
   slashType?: DocTableCellSlashType,
-  cellBorders?: IDocTableCellBorders
+  cellBorders?: IDocTableCellBorders,
+  cellDef?: any
 ): string {
   const edgeVal = preset === 'dash' ? 'dashed' : 'single';
+  const defEdgeMap: Record<'top' | 'left' | 'bottom' | 'right', string> = {
+    top: 'borderTop',
+    left: 'borderLeft',
+    bottom: 'borderBottom',
+    right: 'borderRight',
+  };
   const mk = (active: boolean, tag: 'top' | 'left' | 'bottom' | 'right') => {
     const customEdge = cellBorders?.[tag];
     if (customEdge) {
@@ -951,6 +1196,18 @@ function buildTcBordersOoxml(
       const wSz = Math.max(2, Math.round((customEdge.widthPt ?? 1) * 8));
       const wCol = normalizeHex6(customEdge.color) || 'CBD5E1';
       return `<w:${tag} w:val="${wVal}" w:sz="${wSz}" w:space="0" w:color="${wCol}"/>`;
+    }
+    if (!preset && cellDef) {
+      const defBorder = cellDef[defEdgeMap[tag]];
+      const defWidthPt = defBorder?.width?.v;
+      if (typeof defWidthPt === 'number') {
+        if (defWidthPt <= 0) {
+          return `<w:${tag} w:val="none" w:sz="0" w:space="0" w:color="auto"/>`;
+        }
+        const wSz = Math.max(2, Math.round(defWidthPt * 8));
+        const wCol = normalizeHex6(defBorder?.color?.rgb) || 'CBD5E1';
+        return `<w:${tag} w:val="${edgeVal}" w:sz="${wSz}" w:space="0" w:color="${wCol}"/>`;
+      }
     }
     return active
       ? `<w:${tag} w:val="${edgeVal}" w:sz="4" w:space="0" w:color="CBD5E1"/>`
@@ -1005,8 +1262,25 @@ function buildParagraphOpenPrXml(
 ): string {
   const pStyle = para?.paragraphStyle;
   const pPrParts: string[] = [];
-  if (pStyle?.namedStyleType >= 1 && pStyle?.namedStyleType <= 6) {
+  if (para?.styleId) {
+    pPrParts.push(`<w:pStyle w:val="${escapeXml(String(para.styleId))}"/>`);
+  } else if (pStyle?.namedStyleType >= 1 && pStyle?.namedStyleType <= 6) {
     pPrParts.push(`<w:pStyle w:val="Heading${Number(pStyle.namedStyleType)}"/>`);
+  }
+  const pag = pStyle?.yudaoPagination as IDocParagraphPaginationSpec | undefined;
+  if (pag?.keepNext || pStyle?.keepNext) {
+    pPrParts.push('<w:keepNext/>');
+  }
+  if (pag?.keepLines || pStyle?.keepLines) {
+    pPrParts.push('<w:keepLines/>');
+  }
+  if (pag?.pageBreakBefore || pStyle?.pageBreakBefore) {
+    pPrParts.push('<w:pageBreakBefore/>');
+  }
+  if (pag?.widowControl !== undefined) {
+    pPrParts.push(pag.widowControl ? '<w:widowControl/>' : '<w:widowControl w:val="0"/>');
+  } else if (pStyle?.widowControl !== undefined) {
+    pPrParts.push(pStyle.widowControl ? '<w:widowControl/>' : '<w:widowControl w:val="0"/>');
   }
   if (para?.bullet?.listId) {
     const ilvl = Math.max(0, Number(para.bullet.nestingLevel ?? 0));
@@ -1014,9 +1288,6 @@ function buildParagraphOpenPrXml(
     const numId =
       mappedNumId ?? (String(para.bullet.listId).toLowerCase().includes('order') ? 2 : 1);
     pPrParts.push(`<w:numPr><w:ilvl w:val="${ilvl}"/><w:numId w:val="${numId}"/></w:numPr>`);
-  }
-  if (opts?.isRtl || pStyle?.yudaoTextDirection === 'rtl' || pStyle?.textDirection === 2) {
-    pPrParts.push('<w:bidi/>');
   }
   if (opts?.callout) {
     const bdrHex = normalizeHex6(opts.callout.borderColor) || '2C53F1';
@@ -1030,7 +1301,6 @@ function buildParagraphOpenPrXml(
     pPrParts.push(
       `<w:pBdr><w:left w:val="single" w:sz="24" w:space="8" w:color="${lineHex}"/></w:pBdr>`
     );
-    pPrParts.push('<w:ind w:left="480"/>');
   } else if (opts?.isCodeBlockPara) {
     pPrParts.push(
       '<w:pBdr><w:top w:val="single" w:sz="4" w:space="2" w:color="CBD5E1"/><w:left w:val="single" w:sz="12" w:space="6" w:color="3B82F6"/><w:bottom w:val="single" w:sz="4" w:space="2" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:space="4" w:color="CBD5E1"/></w:pBdr>'
@@ -1082,21 +1352,6 @@ function buildParagraphOpenPrXml(
       pPrParts.push(`<w:shd w:val="clear" w:color="auto" w:fill="${shdHex}"/>`);
     }
   }
-  const pag = pStyle?.yudaoPagination as IDocParagraphPaginationSpec | undefined;
-  if (pag?.keepNext || pStyle?.keepNext) {
-    pPrParts.push('<w:keepNext/>');
-  }
-  if (pag?.keepLines || pStyle?.keepLines) {
-    pPrParts.push('<w:keepLines/>');
-  }
-  if (pag?.pageBreakBefore || pStyle?.pageBreakBefore) {
-    pPrParts.push('<w:pageBreakBefore/>');
-  }
-  if (pag?.widowControl !== undefined) {
-    pPrParts.push(pag.widowControl ? '<w:widowControl/>' : '<w:widowControl w:val="0"/>');
-  } else if (pStyle?.widowControl) {
-    pPrParts.push('<w:widowControl/>');
-  }
   const tabStops = pStyle?.yudaoTabStops as IDocTabStop[] | undefined;
   if (Array.isArray(tabStops) && tabStops.length > 0) {
     const tabTags = tabStops
@@ -1109,30 +1364,78 @@ function buildParagraphOpenPrXml(
       .join('');
     pPrParts.push(`<w:tabs>${tabTags}</w:tabs>`);
   }
+  if (pStyle?.snapToGrid !== undefined) {
+    pPrParts.push(pStyle.snapToGrid ? '<w:snapToGrid/>' : '<w:snapToGrid w:val="0"/>');
+  }
+  if (opts?.isRtl || pStyle?.yudaoTextDirection === 'rtl' || pStyle?.textDirection === 2) {
+    pPrParts.push('<w:bidi/>');
+  }
+  const spacingAttrs: string[] = [];
+  if (typeof pStyle?.spaceAbove?.v === 'number') {
+    spacingAttrs.push(`w:before="${Math.max(0, Math.round(pStyle.spaceAbove.v * 20))}"`);
+  }
+  if (pStyle?.beforeAutoSpacing !== undefined) {
+    spacingAttrs.push(`w:beforeAutospacing="${pStyle.beforeAutoSpacing ? '1' : '0'}"`);
+  }
+  if (typeof pStyle?.spaceBelow?.v === 'number') {
+    spacingAttrs.push(`w:after="${Math.max(0, Math.round(pStyle.spaceBelow.v * 20))}"`);
+  }
+  if (pStyle?.afterAutoSpacing !== undefined) {
+    spacingAttrs.push(`w:afterAutospacing="${pStyle.afterAutoSpacing ? '1' : '0'}"`);
+  }
+  if (typeof pStyle?.lineSpacing === 'number' && pStyle.lineSpacing > 0) {
+    if (pStyle.spacingRule === SpacingRule.EXACT) {
+      spacingAttrs.push(`w:line="${Math.max(1, Math.round(pStyle.lineSpacing * 20))}"`);
+      spacingAttrs.push('w:lineRule="exact"');
+    } else if (pStyle.spacingRule === SpacingRule.AT_LEAST) {
+      spacingAttrs.push(`w:line="${Math.max(1, Math.round(pStyle.lineSpacing * 20))}"`);
+      spacingAttrs.push('w:lineRule="atLeast"');
+    } else {
+      spacingAttrs.push(`w:line="${Math.max(1, Math.round(pStyle.lineSpacing * 240))}"`);
+      spacingAttrs.push('w:lineRule="auto"');
+    }
+  }
+  if (spacingAttrs.length > 0) {
+    pPrParts.push(`<w:spacing ${spacingAttrs.join(' ')}/>`);
+  }
+  if (opts?.quote) {
+    pPrParts.push('<w:ind w:left="480"/>');
+  } else {
+    const indAttrs: string[] = [];
+    if (typeof pStyle?.indentStart?.v === 'number') {
+      indAttrs.push(`w:left="${Math.max(0, Math.round(pStyle.indentStart.v * 20))}"`);
+    }
+    if (typeof pStyle?.indentEnd?.v === 'number') {
+      indAttrs.push(`w:right="${Math.max(0, Math.round(pStyle.indentEnd.v * 20))}"`);
+    }
+    if (typeof pStyle?.hanging?.v === 'number' && pStyle.hanging.v > 0) {
+      indAttrs.push(`w:hanging="${Math.max(0, Math.round(pStyle.hanging.v * 20))}"`);
+    } else if (typeof pStyle?.indentFirstLine?.v === 'number') {
+      if (pStyle.indentFirstLine.u === NumberUnitType.CHARACTER) {
+        indAttrs.push(
+          `w:firstLineChars="${Math.max(0, Math.round(pStyle.indentFirstLine.v * 100))}"`
+        );
+      } else if (pStyle.indentFirstLine.v > 0) {
+        indAttrs.push(`w:firstLine="${Math.max(0, Math.round(pStyle.indentFirstLine.v * 20))}"`);
+      } else if (indAttrs.length === 0) {
+        indAttrs.push('w:left="0"');
+      }
+    }
+    if (indAttrs.length > 0) {
+      pPrParts.push(`<w:ind ${indAttrs.join(' ')}/>`);
+    }
+  }
+  if (pStyle?.contextualSpacing !== undefined) {
+    pPrParts.push(
+      pStyle.contextualSpacing ? '<w:contextualSpacing/>' : '<w:contextualSpacing w:val="0"/>'
+    );
+  }
   if (pStyle?.horizontalAlign === 2) {
     pPrParts.push('<w:jc w:val="center"/>');
   } else if (pStyle?.horizontalAlign === 3) {
     pPrParts.push('<w:jc w:val="right"/>');
   } else if (pStyle?.horizontalAlign === 4) {
     pPrParts.push('<w:jc w:val="both"/>');
-  }
-  const spaceAbove = pStyle?.spaceAbove?.v;
-  const spaceBelow = pStyle?.spaceBelow?.v;
-  if (typeof spaceAbove === 'number' || typeof spaceBelow === 'number') {
-    const before = Math.max(0, Math.round((spaceAbove ?? 0) * 20));
-    const after = Math.max(0, Math.round((spaceBelow ?? 0) * 20));
-    pPrParts.push(`<w:spacing w:before="${before}" w:after="${after}"/>`);
-  }
-  if (!opts?.quote) {
-    const indentFirst = pStyle?.indentFirstLine?.v;
-    const indentStart = pStyle?.indentStart?.v;
-    if (typeof indentFirst === 'number' || typeof indentStart === 'number') {
-      const left = Math.max(0, Math.round((indentStart ?? 0) * 20));
-      const firstLine = Math.max(0, Math.round((indentFirst ?? 0) * 20));
-      pPrParts.push(
-        firstLine > 0 ? `<w:ind w:left="${left}" w:firstLine="${firstLine}"/>` : `<w:ind w:left="${left}"/>`
-      );
-    }
   }
   if (pStyle?.yudaoSectionBreakType) {
     const orient = opts?.sectionOrientation ?? (pStyle?.yudaoSectionOrientation as DocPageOrientation | undefined);
@@ -1254,7 +1557,8 @@ function serializeStoryBodyXml(
 
       // Serialize `<w:tbl>`
       const parsedRows = parseTableRowsInStream(stream, nextTbl.startIndex, nextTbl.endIndex);
-      const tblDef = snapshot.tableSource?.[nextTbl.tableId];
+      const tblDef =
+        exportCtx?.storyTableSource?.[nextTbl.tableId] ?? snapshot.tableSource?.[nextTbl.tableId];
       const hdrRowCount = resolveTableHeaderRowCount(snapshot, nextTbl.tableId);
       const tblDir = getDocTableDirection(snapshot as IDocumentData, nextTbl.tableId);
       const tblBorderPreset = templateMeta.tableBorderPresets?.[nextTbl.tableId];
@@ -1262,18 +1566,66 @@ function serializeStoryBodyXml(
       const colCount =
         tblDef?.tableColumns?.length || Math.max(1, ...parsedRows.map((r) => r.cells.length));
       const gridColsXml = Array.from({ length: colCount }, (_, cIdx) => {
-        const wPt = tblDef?.tableColumns?.[cIdx]?.size?.width?.v ?? Math.floor(460 / colCount);
-        return `<w:gridCol w:w="${Math.max(400, Math.round(wPt * 20))}"/>`;
+        const colW = toPoints(tblDef?.tableColumns?.[cIdx]?.size?.width);
+        const wPt = colW > 0 ? colW : Math.floor(460 / colCount);
+        return `<w:gridCol w:w="${Math.max(20, Math.round(wPt * 20))}"/>`;
       }).join('');
+
+      const buildTcWXml = (
+        targetCellDef: ITableCell | undefined,
+        cIdx: number,
+        spanCols: number
+      ): string => {
+        const tcWType = targetCellDef?.tcWidthType;
+        if (tcWType === 'pct') {
+          const pctVal =
+            typeof (targetCellDef as any)?.yudaoTcWidthPct === 'number'
+              ? Math.max(1, Math.round((targetCellDef as any).yudaoTcWidthPct))
+              : Math.max(1, Math.round(toPoints(targetCellDef?.size?.width) * 50));
+          return `<w:tcW w:w="${pctVal}" w:type="pct"/>`;
+        }
+        if (tcWType === 'auto') {
+          return '<w:tcW w:w="0" w:type="auto"/>';
+        }
+        if (tcWType === 'nil') {
+          return '<w:tcW w:w="0" w:type="nil"/>';
+        }
+        if (tcWType === 'dxa' || targetCellDef?.size?.type === TableSizeType.SPECIFIED) {
+          const wPt = toPoints(targetCellDef?.size?.width);
+          if (wPt > 0) {
+            return `<w:tcW w:w="${Math.max(20, Math.round(wPt * 20))}" w:type="dxa"/>`;
+          }
+        }
+        if (tblDef?.layout === TableLayoutType.FIXED && tblDef.tableColumns?.length) {
+          let sumPt = 0;
+          for (let k = 0; k < spanCols; k++) {
+            sumPt += toPoints(tblDef.tableColumns[cIdx + k]?.size?.width);
+          }
+          if (sumPt > 0) {
+            return `<w:tcW w:w="${Math.max(20, Math.round(sumPt * 20))}" w:type="dxa"/>`;
+          }
+        }
+        return '';
+      };
 
       const trXmlList = parsedRows.map((rSpan, rIdx) => {
         const rowDef = tblDef?.tableRows?.[rIdx];
         const trPrParts: string[] = [];
+        if (rowDef?.cantSplit === BooleanNumber.TRUE) {
+          trPrParts.push('<w:cantSplit/>');
+        } else if (rowDef?.cantSplit === BooleanNumber.FALSE) {
+          trPrParts.push('<w:cantSplit w:val="0"/>');
+        }
+        const hValPt = toPoints(rowDef?.trHeight?.val);
+        const hRule = rowDef?.trHeight?.hRule;
+        if (hValPt > 0 && hRule !== TableRowHeightRule.AUTO) {
+          const wRule = hRule === TableRowHeightRule.EXACT ? 'exact' : 'atLeast';
+          trPrParts.push(
+            `<w:trHeight w:val="${Math.max(1, Math.round(hValPt * 20))}" w:hRule="${wRule}"/>`
+          );
+        }
         if (rowDef?.repeatHeaderRow === BooleanNumber.TRUE || rIdx < hdrRowCount) {
           trPrParts.push('<w:tblHeader/>');
-        }
-        if (rowDef?.trHeight?.val?.v) {
-          trPrParts.push(`<w:trHeight w:val="${Math.round(rowDef.trHeight.val.v * 20)}"/>`);
         }
         const trPrXml = trPrParts.length ? `<w:trPr>${trPrParts.join('')}</w:trPr>` : '';
 
@@ -1292,6 +1644,11 @@ function serializeStoryBodyXml(
           }
           if (master && rIdx > master.row && cIdx === master.col) {
             const contPr: string[] = [];
+            const contCellDef = cellDef ?? tblDef?.tableRows?.[master.row]?.tableCells?.[master.col];
+            const contTcW = buildTcWXml(contCellDef, cIdx, master.colSpan);
+            if (contTcW) {
+              contPr.push(contTcW);
+            }
             if (master.colSpan > 1) {
               contPr.push(`<w:gridSpan w:val="${master.colSpan}"/>`);
             }
@@ -1305,6 +1662,10 @@ function serializeStoryBodyXml(
           const tcPrParts: string[] = [];
           const colSpan = cellDef?.columnSpan ?? 1;
           const rowSpan = cellDef?.rowSpan ?? 1;
+          const tcWXml = buildTcWXml(cellDef, cIdx, colSpan);
+          if (tcWXml) {
+            tcPrParts.push(tcWXml);
+          }
           if (colSpan > 1) {
             tcPrParts.push(`<w:gridSpan w:val="${colSpan}"/>`);
           }
@@ -1326,7 +1687,8 @@ function serializeStoryBodyXml(
               parsedRows.length,
               colCount,
               cellProps?.slashType,
-              cellProps?.borders
+              cellProps?.borders,
+              cellDef
             )
           );
 
@@ -1378,13 +1740,38 @@ function serializeStoryBodyXml(
         return `<w:tr>${trPrXml}${tcXmlList.join('')}</w:tr>`;
       });
 
+      const yudaoTblWType = (tblDef as any)?.yudaoTblWidthType as
+        | 'dxa'
+        | 'pct'
+        | 'auto'
+        | 'nil'
+        | undefined;
+      let tblWXml: string;
+      if (tblAutoFitWindow || yudaoTblWType === 'pct') {
+        const pctVal = Math.max(1, Math.round(Number((tblDef as any)?.yudaoTblWidthPct ?? 5000)));
+        tblWXml = `<w:tblW w:w="${pctVal}" w:type="pct"/>`;
+      } else if (yudaoTblWType === 'nil') {
+        tblWXml = '<w:tblW w:w="0" w:type="nil"/>';
+      } else if (yudaoTblWType === 'dxa' || tblDef?.size?.type === TableSizeType.SPECIFIED) {
+        const rawDxa =
+          typeof (tblDef as any)?.yudaoTblWidthDxa === 'number'
+            ? Math.max(20, Math.round((tblDef as any).yudaoTblWidthDxa))
+            : Math.max(20, Math.round(toPoints(tblDef?.size?.width) * 20));
+        tblWXml = `<w:tblW w:w="${rawDxa}" w:type="dxa"/>`;
+      } else {
+        tblWXml = '<w:tblW w:w="0" w:type="auto"/>';
+      }
+      const tblLayoutXml =
+        tblDef?.layout === TableLayoutType.FIXED
+          ? '<w:tblLayout w:type="fixed"/>'
+          : tblDef?.layout === TableLayoutType.AUTO_FIT
+            ? '<w:tblLayout w:type="autofit"/>'
+            : '';
       const tblPrExtra = [
         tblDir === 'rtl' ? '<w:bidiVisual/>' : '',
         buildTableBordersOoxml(tblBorderPreset),
+        tblLayoutXml,
       ].join('');
-      const tblWXml = tblAutoFitWindow
-        ? '<w:tblW w:w="5000" w:type="pct"/>'
-        : '<w:tblW w:w="0" w:type="auto"/>';
 
       blocksXml.push(
         `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/>${tblWXml}${tblPrExtra}</w:tblPr><w:tblGrid>${gridColsXml}</w:tblGrid>${trXmlList.join('')}</w:tbl>`
@@ -1423,9 +1810,17 @@ export function exportDocxBytes(
     imageWatermarkDataUrl?: string;
   }
 ): Uint8Array {
-  const snapshot = evaluateDocTableFormulas(
+  const evaluatedSnapshot = evaluateDocTableFormulas(
     data ? fillDatasetIntoDocSnapshot(rawSnapshot, data) : rawSnapshot
   );
+  const snapshot: IDocumentData =
+    Object.keys(evaluatedSnapshot.drawings ?? {}).length === 0 &&
+    (evaluatedSnapshot.resources ?? []).some((r) => r.name === 'DOC_DRAWING_PLUGIN')
+      ? (normalizeDocDrawingsAndPluginResource({
+          ...evaluatedSnapshot,
+          resources: evaluatedSnapshot.resources ? [...evaluatedSnapshot.resources] : undefined,
+        }) as IDocumentData)
+      : evaluatedSnapshot;
   const body: IDocumentBody = snapshot.body ?? {
     dataStream: '\r\n',
     paragraphs: [{ startIndex: 0, paragraphId: 'p0' }],
@@ -1527,7 +1922,8 @@ export function exportDocxBytes(
           wPt,
           hPt,
           block.blockId,
-          drwTransform
+          drwTransform,
+          drawing
         );
         const embedSpec = exportMeta.embedBlocks?.[block.blockId];
         if (embedSpec?.url) {
@@ -1629,6 +2025,9 @@ export function exportDocxBytes(
           const mediaName = `media/image${imgSeq}.${dec.ext}`;
           const wPt = drw?.docTransform?.size?.width ?? 90;
           const hPt = drw?.docTransform?.size?.height ?? 36;
+          const hfDrwTransform =
+            exportMeta.imageTransforms?.[blk.blockId] ??
+            (drw?.yudaoTransform as IDocImageTransformSpec | undefined);
           extraZipFiles.push({ name: `word/${mediaName}`, content: dec.bytes });
           imageExts.set(dec.ext, dec.mime);
           hfRels.push(
@@ -1636,7 +2035,7 @@ export function exportDocxBytes(
           );
           hfDrawingMap.set(
             blk.startIndex,
-            buildInlineImageDrawingXml(rId, imgSeq, wPt, hPt, blk.blockId)
+            buildInlineImageDrawingXml(rId, imgSeq, wPt, hPt, blk.blockId, hfDrwTransform, drw)
           );
           imgSeq++;
         }
@@ -1668,6 +2067,7 @@ export function exportDocxBytes(
     const hfDrw = collectHfDrawings(entry.body!, target);
     const hdrBodyXml = serializeStoryBodyXml(snapshot, entry.body!, {
       drawingXmlByOffset: hfDrw,
+      storyTableSource: (entry as any).tableSource,
     });
     extraZipFiles.push({
       name: `word/${target}`,
@@ -1689,6 +2089,7 @@ export function exportDocxBytes(
     const hfDrw = collectHfDrawings(entry.body!, target);
     const ftrBodyXml = serializeStoryBodyXml(snapshot, entry.body!, {
       drawingXmlByOffset: hfDrw,
+      storyTableSource: (entry as any).tableSource,
     });
     extraZipFiles.push({
       name: `word/${target}`,
@@ -1778,16 +2179,27 @@ export function exportDocxBytes(
     });
   }
 
+  const explicitUseFirstHf =
+    docStyle?.useFirstPageHeaderFooter ?? firstSectionBreak?.useFirstPageHeaderFooter;
   const hasFirstPageHf =
-    resolvedHeaders.some((h) => h.slot === 'first') ||
-    resolvedFooters.some((f) => f.slot === 'first') ||
-    docStyle?.useFirstPageHeaderFooter === BooleanNumber.TRUE;
+    explicitUseFirstHf === BooleanNumber.TRUE ||
+    (explicitUseFirstHf === undefined &&
+      (resolvedHeaders.some((h) => h.slot === 'first') ||
+        resolvedFooters.some((f) => f.slot === 'first')));
 
+  const explicitEvenOdd =
+    docStyle?.evenAndOddHeaders ?? firstSectionBreak?.evenAndOddHeaders;
   const hasEvenPageHf =
-    resolvedHeaders.some((h) => h.slot === 'even') ||
-    resolvedFooters.some((f) => f.slot === 'even') ||
-    docStyle?.evenAndOddHeaders === BooleanNumber.TRUE;
+    explicitEvenOdd === BooleanNumber.TRUE ||
+    (explicitEvenOdd === undefined &&
+      (resolvedHeaders.some((h) => h.slot === 'even') ||
+        resolvedFooters.some((f) => f.slot === 'even')));
 
+  const liveDocFields = listDocFields(snapshot);
+  const hasTocField = Boolean(
+    (body.customRanges ?? []).some((r) => (r.properties as any)?.yudaoBlockKind === 'toc')
+  );
+  const wantUpdateFields = liveDocFields.length > 0 || hasTocField;
   const wantAutoHyphenation = Boolean(exportMeta.printConfig?.autoHyphenation);
   const wantGutterAtTop = exportMeta.printConfig?.gutterPosition === 'top';
   const fnSettings = exportMeta.noteSettings?.footnote;
@@ -1795,7 +2207,14 @@ export function exportDocxBytes(
   const mapNoteFmtOoxml = (fmt?: DocNoteNumberFormat) =>
     fmt === 'lowerRoman' ? 'lowerRoman' : fmt === 'circled' ? 'chicago' : 'decimal';
 
-  if (hasEvenPageHf || wantAutoHyphenation || wantGutterAtTop || fnSettings || enSettings) {
+  if (
+    hasEvenPageHf ||
+    wantAutoHyphenation ||
+    wantGutterAtTop ||
+    fnSettings ||
+    enSettings ||
+    wantUpdateFields
+  ) {
     relEntries.push({
       id: 'rIdSettings',
       type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings',
@@ -1812,6 +2231,7 @@ export function exportDocxBytes(
       hasEvenPageHf ? '  <w:evenAndOddHeaders/>' : '',
       wantAutoHyphenation ? '  <w:autoHyphenation/>' : '',
       wantGutterAtTop ? '  <w:gutterAtTop/>' : '',
+      wantUpdateFields ? '  <w:updateFields w:val="true"/>' : '',
       fnPrXml,
       enPrXml,
     ]
@@ -1912,7 +2332,6 @@ export function exportDocxBytes(
   const liveShapesArr = listLiveDocShapes(snapshot);
   const liveInlineFormulas = listDocInlineFormulas(snapshot);
   const liveSmartArtsArr = listLiveSmartArts(snapshot);
-  const liveDocFields = listDocFields(snapshot);
   const liveCaptions = listDocCaptions(snapshot);
   const liveCitations = listDocCitations(snapshot);
 
@@ -2249,10 +2668,18 @@ export function exportDocxBytes(
         ? Math.max(basePageWTw, basePageHTw)
         : basePageHTw;
   const orientAttr = pageW > pageH ? ' w:orient="landscape"' : '';
-  const marTop = Math.round((docStyle?.marginTop ?? 56) * 20);
-  const marBottom = Math.round((docStyle?.marginBottom ?? 56) * 20);
-  const marLeft = Math.round((docStyle?.marginLeft ?? 64) * 20);
-  const marRight = Math.round((docStyle?.marginRight ?? 64) * 20);
+  const marTop = Math.round((docStyle?.marginTop ?? firstSectionBreak?.marginTop ?? 56) * 20);
+  const marBottom = Math.round(
+    (docStyle?.marginBottom ?? firstSectionBreak?.marginBottom ?? 56) * 20
+  );
+  const marLeft = Math.round((docStyle?.marginLeft ?? firstSectionBreak?.marginLeft ?? 64) * 20);
+  const marRight = Math.round((docStyle?.marginRight ?? firstSectionBreak?.marginRight ?? 64) * 20);
+  const marHeader = Math.round(
+    (docStyle?.marginHeader ?? firstSectionBreak?.marginHeader ?? 36) * 20
+  );
+  const marFooter = Math.round(
+    (docStyle?.marginFooter ?? firstSectionBreak?.marginFooter ?? 36) * 20
+  );
   const gutterTwips = Math.max(0, Math.round((templateMeta.printConfig?.gutterPt ?? 0) * 20));
   const gutterAttr = gutterTwips > 0 ? ` w:gutter="${gutterTwips}"` : '';
 
@@ -2308,6 +2735,50 @@ export function exportDocxBytes(
     }
   }
   const titlePgXml = hasFirstPageHf ? '\n      <w:titlePg/>' : '';
+  let docGridXml = '';
+  const savedGrid = (docStyle as any)?.yudaoDocGrid as
+    | { type?: string; linePitch?: number; charSpace?: number }
+    | undefined;
+  const effGridType = firstSectionBreak?.gridType ?? (docStyle as any)?.gridType;
+  const effLinePitch = firstSectionBreak?.linePitch ?? (docStyle as any)?.linePitch;
+  const effCharSpace = firstSectionBreak?.charSpace ?? (docStyle as any)?.charSpace;
+  if (
+    savedGrid ||
+    effGridType !== undefined ||
+    typeof effLinePitch === 'number' ||
+    typeof effCharSpace === 'number'
+  ) {
+    const gAttrs: string[] = [];
+    const gTypeStr =
+      savedGrid?.type ??
+      (effGridType === GridType.LINES
+        ? 'lines'
+        : effGridType === GridType.LINES_AND_CHARS
+          ? 'linesAndChars'
+          : effGridType === GridType.SNAP_TO_CHARS
+            ? 'snapToChars'
+            : effGridType === GridType.DEFAULT
+              ? 'default'
+              : undefined);
+    if (gTypeStr) gAttrs.push(`w:type="${escapeXml(gTypeStr)}"`);
+    const lpTwips =
+      typeof savedGrid?.linePitch === 'number'
+        ? Math.round(savedGrid.linePitch)
+        : typeof effLinePitch === 'number' && effLinePitch > 0
+          ? Math.round(effLinePitch * 20)
+          : undefined;
+    if (lpTwips !== undefined) gAttrs.push(`w:linePitch="${lpTwips}"`);
+    const csVal =
+      typeof savedGrid?.charSpace === 'number'
+        ? Math.round(savedGrid.charSpace)
+        : typeof effCharSpace === 'number' && effCharSpace !== 0
+          ? Math.round(effCharSpace)
+          : undefined;
+    if (csVal !== undefined) gAttrs.push(`w:charSpace="${csVal}"`);
+    if (gAttrs.length > 0) {
+      docGridXml = `\n      <w:docGrid ${gAttrs.join(' ')}/>`;
+    }
+  }
 
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/wordprocessingml" xmlns:w06="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">`.replace(
@@ -2319,33 +2790,141 @@ export function exportDocxBytes(
     <w:sectPr>
       ${sectHeaderFooterRefs}${titlePgXml}
       <w:pgSz w:w="${pageW}" w:h="${pageH}"${orientAttr}/>
-      <w:pgMar w:top="${marTop}" w:right="${marRight}" w:bottom="${marBottom}" w:left="${marLeft}" w:header="720" w:footer="720"${gutterAttr}/>${pgBordersXml}${lnNumXml}${colsXml}
+      <w:pgMar w:top="${marTop}" w:right="${marRight}" w:bottom="${marBottom}" w:left="${marLeft}" w:header="${marHeader}" w:footer="${marFooter}"${gutterAttr}/>${pgBordersXml}${lnNumXml}${colsXml}${docGridXml}
     </w:sectPr>
   </w:body>
 </w:document>`;
 
-  const headingStylesXml = [1, 2, 3, 4, 5, 6]
-    .map(
-      (lvl) =>
-        `  <w:style w:type="paragraph" w:styleId="Heading${lvl}"><w:name w:val="heading ${lvl}"/><w:pPr><w:outlineLvl w:val="${lvl - 1}"/></w:pPr></w:style>`
-    )
-    .join('\n');
+  const defTs = docStyle?.textStyle;
+  const defRFonts = (defTs as any)?.yudaoRFonts as
+    | { ascii?: string; hAnsi?: string; eastAsia?: string; cs?: string; hint?: string }
+    | undefined;
+  const defLatin =
+    defTs?.ff &&
+    (!defRFonts?.eastAsia || defTs.ff !== defRFonts.eastAsia || defRFonts.ascii || defRFonts.hAnsi)
+      ? defTs.ff
+      : defRFonts?.ascii || defRFonts?.hAnsi || 'Calibri';
+  const defHAnsi = defRFonts?.hAnsi || defLatin;
+  const defEa = defTs?.eastAsiaFontFamily || defRFonts?.eastAsia || 'Microsoft YaHei';
+  const defCs = defRFonts?.cs || (defTs?.ff ? defLatin : 'Times New Roman');
+  const defHintAttr =
+    defTs?.fontHint || defRFonts?.hint
+      ? ` w:hint="${escapeXml(String(defTs?.fontHint || defRFonts?.hint))}"`
+      : '';
+  const defSzHalfPt = Math.max(2, Math.round((defTs?.fs ?? 11) * 2));
+  const defExtraRPr = defTs
+    ? buildRunPrXml({
+        ...defTs,
+        ff: undefined,
+        eastAsiaFontFamily: undefined,
+        fontHint: undefined,
+        fs: undefined,
+        ...({ yudaoRFonts: undefined } as any),
+      }).replace(/^<w:rPr>|<\/w:rPr>$/g, '')
+    : '';
+  const pPrDefaultInner = docStyle?.defaultParagraphStyle
+    ? buildParagraphOpenPrXml({ paragraphStyle: docStyle.defaultParagraphStyle })
+    : '';
+  const pPrDefaultXml = pPrDefaultInner
+    ? `\n    <w:pPrDefault>\n      ${pPrDefaultInner}\n    </w:pPrDefault>`
+    : '';
+
+  const defaultParaStyleId = docStyle?.defaultParagraphStyleId || 'Normal';
+  const snapshotStyles = snapshot.styles ?? {};
+  const serializeNamedStyleXml = (
+    styleId: string,
+    st: {
+      name?: string;
+      type?: DocStyleType;
+      basedOn?: string;
+      link?: string;
+      customStyle?: boolean;
+      paragraphStyle?: any;
+      textStyle?: ITextStyle;
+    },
+    isDefault = false,
+    outlineLvl?: number
+  ): string => {
+    const wType =
+      st.type === DocStyleType.character
+        ? 'character'
+        : st.type === DocStyleType.table
+          ? 'table'
+          : st.type === DocStyleType.numbering
+            ? 'numbering'
+            : 'paragraph';
+    const defAttr = isDefault ? ' w:default="1"' : '';
+    const customAttr = st.customStyle ? ' w:customStyle="1"' : '';
+    const nameXml = `<w:name w:val="${escapeXml(st.name || styleId)}"/>`;
+    const basedOnXml = st.basedOn ? `<w:basedOn w:val="${escapeXml(st.basedOn)}"/>` : '';
+    const linkXml = st.link ? `<w:link w:val="${escapeXml(st.link)}"/>` : '';
+    let pPrXml = st.paragraphStyle
+      ? buildParagraphOpenPrXml({ paragraphStyle: st.paragraphStyle })
+      : '';
+    if (typeof outlineLvl === 'number') {
+      const outlineTag = `<w:outlineLvl w:val="${outlineLvl}"/>`;
+      if (pPrXml) {
+        pPrXml = pPrXml.replace(/^<w:pPr>/, `<w:pPr>${outlineTag}`);
+      } else {
+        pPrXml = `<w:pPr>${outlineTag}</w:pPr>`;
+      }
+    }
+    const rPrXml = st.textStyle ? buildRunPrXml(st.textStyle) : '';
+    return `  <w:style w:type="${wType}"${defAttr}${customAttr} w:styleId="${escapeXml(styleId)}">${nameXml}${basedOnXml}${linkXml}${pPrXml}${rPrXml}</w:style>`;
+  };
+
+  const styleBlocksXml: string[] = [];
+  const emittedStyleIds = new Set<string>();
+  if (snapshotStyles[defaultParaStyleId]) {
+    styleBlocksXml.push(
+      serializeNamedStyleXml(defaultParaStyleId, snapshotStyles[defaultParaStyleId], true)
+    );
+    emittedStyleIds.add(defaultParaStyleId);
+  } else {
+    styleBlocksXml.push(
+      `  <w:style w:type="paragraph" w:default="1" w:styleId="${escapeXml(defaultParaStyleId)}"><w:name w:val="Normal"/></w:style>`
+    );
+    emittedStyleIds.add(defaultParaStyleId);
+  }
+  if (!emittedStyleIds.has('Normal')) {
+    if (snapshotStyles.Normal) {
+      styleBlocksXml.push(serializeNamedStyleXml('Normal', snapshotStyles.Normal, false));
+    } else {
+      styleBlocksXml.push(
+        '  <w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+      );
+    }
+    emittedStyleIds.add('Normal');
+  }
+  for (let lvl = 1; lvl <= 6; lvl++) {
+    const hId = `Heading${lvl}`;
+    if (snapshotStyles[hId]) {
+      styleBlocksXml.push(serializeNamedStyleXml(hId, snapshotStyles[hId], false, lvl - 1));
+    } else {
+      styleBlocksXml.push(
+        `  <w:style w:type="paragraph" w:styleId="${hId}"><w:name w:val="heading ${lvl}"/><w:pPr><w:outlineLvl w:val="${lvl - 1}"/></w:pPr></w:style>`
+      );
+    }
+    emittedStyleIds.add(hId);
+  }
+  for (const [sId, st] of Object.entries(snapshotStyles)) {
+    if (emittedStyleIds.has(sId) || sId === 'TableGrid' || !st) continue;
+    styleBlocksXml.push(serializeNamedStyleXml(sId, st, false));
+    emittedStyleIds.add(sId);
+  }
 
   const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:docDefaults>
     <w:rPrDefault>
       <w:rPr>
-        <w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Microsoft YaHei" w:cs="Times New Roman"/>
-        <w:sz w:val="22"/>
-        <w:szCs w:val="22"/>
+        <w:rFonts w:ascii="${escapeXml(defLatin)}" w:hAnsi="${escapeXml(defHAnsi)}" w:eastAsia="${escapeXml(defEa)}" w:cs="${escapeXml(defCs)}"${defHintAttr}/>${defExtraRPr}
+        <w:sz w:val="${defSzHalfPt}"/>
+        <w:szCs w:val="${defSzHalfPt}"/>
       </w:rPr>
-    </w:rPrDefault>
+    </w:rPrDefault>${pPrDefaultXml}
   </w:docDefaults>
-  <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
-    <w:name w:val="Normal"/>
-  </w:style>
-${headingStylesXml}
+${styleBlocksXml.join('\n')}
   <w:style w:type="table" w:styleId="TableGrid">
     <w:name w:val="Table Grid"/>
     <w:tblPr>
@@ -3639,8 +4218,93 @@ async function extractAllDocxZipEntries(bytes: Uint8Array): Promise<Map<string, 
   return out;
 }
 
-function parseRunStyleFromXml(rXml: string): ITextStyle | undefined {
-  const rPrMatch = rXml.match(/<w:rPr[\s>][\s\S]*?<\/w:rPr>/);
+interface IParsedThemeFonts {
+  majorLatin?: string;
+  minorLatin?: string;
+  majorEastAsia?: string;
+  minorEastAsia?: string;
+}
+
+function parseThemeFontsFromXml(themeXml: string): IParsedThemeFonts {
+  const extractSlot = (tag: 'majorFont' | 'minorFont') => {
+    const block = themeXml.match(new RegExp(`<a:${tag}[\\s>][\\s\\S]*?<\\/a:${tag}>`))?.[0] || '';
+    if (!block) return {};
+    const latin = block.match(/<a:latin\b[^>]*\btypeface="([^"]*)"/)?.[1]?.trim() || undefined;
+    const eaDirect = block.match(/<a:ea\b[^>]*\btypeface="([^"]*)"/)?.[1]?.trim() || undefined;
+    const hans =
+      block.match(/<a:font\b[^>]*\bscript="Hans"[^>]*\btypeface="([^"]+)"/)?.[1]?.trim() ||
+      block.match(/<a:font\b[^>]*\btypeface="([^"]+)"[^>]*\bscript="Hans"/)?.[1]?.trim() ||
+      undefined;
+    return {
+      latin: latin ? unescapeXml(latin) : undefined,
+      eastAsia: eaDirect ? unescapeXml(eaDirect) : hans ? unescapeXml(hans) : undefined,
+    };
+  };
+  const major = extractSlot('majorFont');
+  const minor = extractSlot('minorFont');
+  return {
+    ...(major.latin ? { majorLatin: major.latin } : {}),
+    ...(minor.latin ? { minorLatin: minor.latin } : {}),
+    ...(major.eastAsia ? { majorEastAsia: major.eastAsia } : {}),
+    ...(minor.eastAsia ? { minorEastAsia: minor.eastAsia } : {}),
+  };
+}
+
+function resolveThemeFontToken(
+  token: string | undefined,
+  theme?: IParsedThemeFonts
+): string | undefined {
+  if (!token || !theme) return undefined;
+  const lower = token.toLowerCase();
+  if (lower === 'majoreastasia') return theme.majorEastAsia || theme.majorLatin;
+  if (lower === 'minoreastasia') return theme.minorEastAsia || theme.minorLatin;
+  if (lower.startsWith('major')) return theme.majorLatin;
+  if (lower.startsWith('minor')) return theme.minorLatin;
+  return undefined;
+}
+
+function mergeDocTextStyles(
+  base: ITextStyle | undefined,
+  override: ITextStyle | undefined
+): ITextStyle | undefined {
+  if (!base && !override) return undefined;
+  if (!base) return override ? { ...override } : undefined;
+  if (!override) return { ...base };
+  const baseRF = (base as any).yudaoRFonts as
+    | { ascii?: string; hAnsi?: string; eastAsia?: string; cs?: string; hint?: string }
+    | undefined;
+  const overRF = (override as any).yudaoRFonts as
+    | { ascii?: string; hAnsi?: string; eastAsia?: string; cs?: string; hint?: string }
+    | undefined;
+  const mergedRF =
+    baseRF || overRF
+      ? {
+          ...(baseRF ?? {}),
+          ...(overRF ?? {}),
+        }
+      : undefined;
+  const merged: ITextStyle = {
+    ...base,
+    ...override,
+  };
+  if (mergedRF) {
+    (merged as any).yudaoRFonts = mergedRF;
+    const latin = mergedRF.ascii || mergedRF.hAnsi || mergedRF.cs;
+    const ea = override.eastAsiaFontFamily || base.eastAsiaFontFamily || mergedRF.eastAsia;
+    if (ea) merged.eastAsiaFontFamily = ea;
+    if (latin) merged.ff = latin;
+    else if (ea) merged.ff = ea;
+  }
+  return merged;
+}
+
+function parseRunStyleFromXml(
+  rXml: string,
+  themeFonts?: IParsedThemeFonts
+): ITextStyle | undefined {
+  const rPrMatch = rXml.startsWith('<w:rPr')
+    ? [rXml]
+    : rXml.match(/<w:rPr[\s>][\s\S]*?<\/w:rPr>/);
   if (!rPrMatch) return undefined;
   const rPr = rPrMatch[0];
   const style: ITextStyle = {};
@@ -3696,16 +4360,58 @@ function parseRunStyleFromXml(rXml: string): ITextStyle | undefined {
       hasAny = true;
     }
   }
-  const szMatch = rPr.match(/<w:sz\s[^>]*w:val="(\d+)"/);
+  const szMatch =
+    rPr.match(/<w:sz\b[^>]*w:val="(\d+)"/) || rPr.match(/<w:szCs\b[^>]*w:val="(\d+)"/);
   if (szMatch) {
-    style.fs = Math.max(6, Math.round((Number(szMatch[1]) / 2) * 10) / 10);
+    style.fs = Math.max(6, Math.round((Number(szMatch[1]) / 2) * 100) / 100);
     hasAny = true;
   }
-  const fontMatch =
-    rPr.match(/w:eastAsia="([^"]+)"/) || rPr.match(/w:ascii="([^"]+)"/);
-  if (fontMatch) {
-    style.ff = unescapeXml(fontMatch[1]);
-    hasAny = true;
+  const rFontsMatch = rPr.match(/<w:rFonts\b([^>]*)\/?>/);
+  if (rFontsMatch) {
+    const rfAttrs = rFontsMatch[1] || '';
+    const rawAscii = rfAttrs.match(/\bw:ascii="([^"]+)"/)?.[1];
+    const rawHAnsi = rfAttrs.match(/\bw:hAnsi="([^"]+)"/)?.[1];
+    const rawEa = rfAttrs.match(/\bw:eastAsia="([^"]+)"/)?.[1];
+    const rawCs = rfAttrs.match(/\bw:cs="([^"]+)"/)?.[1];
+    const rawHint = rfAttrs.match(/\bw:hint="([^"]+)"/)?.[1];
+    const ascii =
+      (rawAscii ? unescapeXml(rawAscii) : undefined) ??
+      resolveThemeFontToken(rfAttrs.match(/\bw:asciiTheme="([^"]+)"/)?.[1], themeFonts);
+    const hAnsi =
+      (rawHAnsi ? unescapeXml(rawHAnsi) : undefined) ??
+      resolveThemeFontToken(rfAttrs.match(/\bw:hAnsiTheme="([^"]+)"/)?.[1], themeFonts);
+    const eastAsia =
+      (rawEa ? unescapeXml(rawEa) : undefined) ??
+      resolveThemeFontToken(rfAttrs.match(/\bw:eastAsiaTheme="([^"]+)"/)?.[1], themeFonts);
+    const cs =
+      (rawCs ? unescapeXml(rawCs) : undefined) ??
+      resolveThemeFontToken(rfAttrs.match(/\bw:csTheme="([^"]+)"/)?.[1], themeFonts);
+    const hint = rawHint ? unescapeXml(rawHint) : undefined;
+    const latin = ascii || hAnsi || cs;
+    if (eastAsia) {
+      style.eastAsiaFontFamily = eastAsia;
+      hasAny = true;
+    }
+    if (latin) {
+      style.ff = latin;
+      hasAny = true;
+    } else if (eastAsia) {
+      style.ff = eastAsia;
+      hasAny = true;
+    }
+    if (hint === 'default' || hint === 'eastAsia' || hint === 'cs') {
+      style.fontHint = hint;
+      hasAny = true;
+    }
+    const yudaoRFonts: Record<string, string> = {};
+    if (ascii) yudaoRFonts.ascii = ascii;
+    if (hAnsi) yudaoRFonts.hAnsi = hAnsi;
+    if (eastAsia) yudaoRFonts.eastAsia = eastAsia;
+    if (cs) yudaoRFonts.cs = cs;
+    if (hint) yudaoRFonts.hint = hint;
+    if (Object.keys(yudaoRFonts).length > 0) {
+      (style as any).yudaoRFonts = yudaoRFonts;
+    }
   }
   const colorMatch = rPr.match(/<w:color\s[^>]*w:val="([0-9a-fA-F]{6})"/);
   if (colorMatch) {
@@ -3788,6 +4494,12 @@ interface INumberingImportContext {
   docUnitId: string;
   commentsMap?: Map<string, IParsedOoxmlCommentInfo>;
   openedCommentIds?: Set<string>;
+  themeFonts?: IParsedThemeFonts;
+}
+
+interface IDocImportWarningsCounter {
+  floatingImages: number;
+  dynamicFields?: number;
 }
 
 function extractDrawingFromXmlChunk(
@@ -3796,7 +4508,7 @@ function extractDrawingFromXmlChunk(
   entries: Map<string, Uint8Array>,
   collectedDrawings: Record<string, any>,
   inlineBlocksQueue: Array<{ blockId: string }>,
-  warningsCounter: { floatingImages: number },
+  warningsCounter: IDocImportWarningsCounter,
   docUnitId: string
 ): { blockId: string; dataUri: string } | null {
   const isAnchor = /<wp:anchor[\s>]/.test(chunk);
@@ -3822,10 +4534,13 @@ function extractDrawingFromXmlChunk(
         ? 'image/svg+xml'
         : `image/${ext}`;
   const docPrName = chunk.match(/<wp:docPr\s[^>]*name="([^"]+)"/)?.[1];
-  const blockId =
+  let blockId =
     docPrName && !docPrName.startsWith('Picture_') && !docPrName.startsWith('Picture ')
       ? unescapeXml(docPrName)
       : `img_${generateRandomId(6)}`;
+  if (collectedDrawings[blockId]) {
+    blockId = `${blockId}_${generateRandomId(4)}`;
+  }
   const extMatch = chunk.match(/<wp:extent\s[^>]*cx="(\d+)"[^>]*cy="(\d+)"/);
   const wPt = extMatch ? Math.round((Number(extMatch[1]) / 12700) * 100) / 100 : 140;
   const hPt = extMatch ? Math.round((Number(extMatch[2]) / 12700) * 100) / 100 : 90;
@@ -3859,30 +4574,42 @@ function extractDrawingFromXmlChunk(
   let posOffsetVPt = 0;
   let relFromHStr = 'column';
   let relFromVStr = 'paragraph';
+  let alignHCode: AlignTypeH | undefined;
+  let alignVCode: AlignTypeV | undefined;
   let behindDocBool = false;
   let wrapTextStr: 'bothSides' | 'left' | 'right' | 'largest' = 'bothSides';
-  let layoutType = 0; // 0 = INLINE
+  let layoutType: PositionedObjectLayoutType = PositionedObjectLayoutType.INLINE;
 
   if (isAnchor) {
     behindDocBool = /\bbehindDoc="(?:1|true)"/.test(containerTag);
     parsedTransform.behindDoc = behindDocBool;
-    const posHMatch = chunk.match(
-      /<wp:positionH\b([^>]*)>[\s\S]*?(?:<wp:posOffset>(-?\d+)<\/wp:posOffset>)?[\s\S]*?<\/wp:positionH>/
-    );
+    const posHMatch = chunk.match(/<wp:positionH\b([^>]*)>([\s\S]*?)<\/wp:positionH>/);
     if (posHMatch) {
       relFromHStr = posHMatch[1]?.match(/\brelativeFrom="([^"]+)"/)?.[1] || 'column';
-      posOffsetHPt = posHMatch[2] ? Math.round((Number(posHMatch[2]) / 12700) * 100) / 100 : 0;
       parsedTransform.relativeFromH = relFromHStr;
-      parsedTransform.posOffsetH = posOffsetHPt;
+      const alignHRaw = posHMatch[2]?.match(/<wp:align>\s*([^<\s]+)\s*<\/wp:align>/)?.[1];
+      const offsetHEmu = posHMatch[2]?.match(/<wp:posOffset>\s*(-?\d+)\s*<\/wp:posOffset>/)?.[1];
+      if (alignHRaw && OOXML_ALIGN_H_TO_CODE[alignHRaw] !== undefined) {
+        alignHCode = OOXML_ALIGN_H_TO_CODE[alignHRaw];
+        parsedTransform.alignH = alignHRaw as IDocImageTransformSpec['alignH'];
+      } else {
+        posOffsetHPt = offsetHEmu ? Math.round((Number(offsetHEmu) / 12700) * 100) / 100 : 0;
+        parsedTransform.posOffsetH = posOffsetHPt;
+      }
     }
-    const posVMatch = chunk.match(
-      /<wp:positionV\b([^>]*)>[\s\S]*?(?:<wp:posOffset>(-?\d+)<\/wp:posOffset>)?[\s\S]*?<\/wp:positionV>/
-    );
+    const posVMatch = chunk.match(/<wp:positionV\b([^>]*)>([\s\S]*?)<\/wp:positionV>/);
     if (posVMatch) {
       relFromVStr = posVMatch[1]?.match(/\brelativeFrom="([^"]+)"/)?.[1] || 'paragraph';
-      posOffsetVPt = posVMatch[2] ? Math.round((Number(posVMatch[2]) / 12700) * 100) / 100 : 0;
       parsedTransform.relativeFromV = relFromVStr;
-      parsedTransform.posOffsetV = posOffsetVPt;
+      const alignVRaw = posVMatch[2]?.match(/<wp:align>\s*([^<\s]+)\s*<\/wp:align>/)?.[1];
+      const offsetVEmu = posVMatch[2]?.match(/<wp:posOffset>\s*(-?\d+)\s*<\/wp:posOffset>/)?.[1];
+      if (alignVRaw && OOXML_ALIGN_V_TO_CODE[alignVRaw] !== undefined) {
+        alignVCode = OOXML_ALIGN_V_TO_CODE[alignVRaw];
+        parsedTransform.alignV = alignVRaw as IDocImageTransformSpec['alignV'];
+      } else {
+        posOffsetVPt = offsetVEmu ? Math.round((Number(offsetVEmu) / 12700) * 100) / 100 : 0;
+        parsedTransform.posOffsetV = posOffsetVPt;
+      }
     }
     const wrapTextAttr = chunk.match(/\bwrapText="([^"]+)"/)?.[1];
     if (
@@ -3896,26 +4623,44 @@ function extractDrawingFromXmlChunk(
     }
     if (/<wp:wrapSquare[\s/>]/.test(chunk)) {
       parsedTransform.wrapType = 'square';
-      layoutType = 3;
+      layoutType = PositionedObjectLayoutType.WRAP_SQUARE;
     } else if (/<wp:wrapTopAndBottom[\s/>]/.test(chunk)) {
       parsedTransform.wrapType = 'topAndBottom';
-      layoutType = 4;
+      layoutType = PositionedObjectLayoutType.WRAP_TOP_AND_BOTTOM;
     } else if (/<wp:wrapTight[\s/>]/.test(chunk)) {
       parsedTransform.wrapType = 'tight';
-      layoutType = 3;
+      layoutType = PositionedObjectLayoutType.WRAP_TIGHT;
+    } else if (/<wp:wrapThrough[\s/>]/.test(chunk)) {
+      parsedTransform.wrapType = 'through';
+      layoutType = PositionedObjectLayoutType.WRAP_THROUGH;
+    } else if (/<wp:wrapPolygon[\s/>]/.test(chunk)) {
+      parsedTransform.wrapType = 'polygon';
+      layoutType = PositionedObjectLayoutType.WRAP_POLYGON;
+    } else if (/<wp:wrapNone[\s/>]/.test(chunk)) {
+      parsedTransform.wrapType = behindDocBool ? 'behindText' : 'inFrontOfText';
+      layoutType = PositionedObjectLayoutType.WRAP_NONE;
     } else if (behindDocBool) {
       parsedTransform.wrapType = 'behindText';
-      layoutType = 2;
+      layoutType = PositionedObjectLayoutType.WRAP_NONE;
     } else {
       parsedTransform.wrapType = 'inFrontOfText';
-      layoutType = 1;
+      layoutType = PositionedObjectLayoutType.WRAP_NONE;
     }
   } else if (Object.keys(parsedTransform).length > 0) {
     parsedTransform.wrapType = 'inline';
   }
 
-  const relHCode = relFromHStr === 'page' ? 1 : relFromHStr === 'margin' ? 2 : 0;
-  const relVCode = relFromVStr === 'page' ? 1 : relFromVStr === 'line' ? 2 : 0;
+  const relHCode = OOXML_REL_H_TO_CODE[relFromHStr] ?? ObjectRelativeFromH.COLUMN;
+  const relVCode = OOXML_REL_V_TO_CODE[relFromVStr] ?? ObjectRelativeFromV.PARAGRAPH;
+  const wrapTextCode = OOXML_WRAP_TEXT_TO_CODE[wrapTextStr] ?? WrapTextType.BOTH_SIDES;
+  const positionH =
+    alignHCode !== undefined
+      ? { relativeFrom: relHCode, align: alignHCode }
+      : { relativeFrom: relHCode, posOffset: posOffsetHPt };
+  const positionV =
+    alignVCode !== undefined
+      ? { relativeFrom: relVCode, align: alignVCode }
+      : { relativeFrom: relVCode, posOffset: posOffsetVPt };
   const dataUri = `data:${mime};base64,${uint8ToBase64(imgBytes)}`;
 
   collectedDrawings[blockId] = {
@@ -3928,8 +4673,8 @@ function extractDrawingFromXmlChunk(
     title: '',
     description: '',
     layoutType,
-    behindDoc: behindDocBool ? 1 : 0,
-    wrapText: wrapTextStr,
+    behindDoc: behindDocBool ? BooleanNumber.TRUE : BooleanNumber.FALSE,
+    wrapText: wrapTextCode,
     distT: distTPt,
     distB: distBPt,
     distL: distLPt,
@@ -3947,14 +4692,302 @@ function extractDrawingFromXmlChunk(
     },
     docTransform: {
       size: { width: wPt, height: hPt },
-      positionH: { relativeFrom: relHCode, posOffset: posOffsetHPt },
-      positionV: { relativeFrom: relVCode, posOffset: posOffsetVPt },
+      positionH,
+      positionV,
       angle: rotDeg,
+      wrapText: wrapTextCode,
     },
     ...(Object.keys(parsedTransform).length > 0 ? { yudaoTransform: parsedTransform } : {}),
   };
   inlineBlocksQueue.push({ blockId });
   return { blockId, dataUri };
+}
+
+function applyParagraphSpacingAndIndentFromPrXml(
+  pPrXml: string,
+  pStyle: Record<string, unknown>,
+  includeIndentation = true
+): void {
+  if (!pPrXml) return;
+
+  const spacingMatch = pPrXml.match(/<w:spacing\b([^>]*)\/?>/);
+  if (spacingMatch) {
+    const spAttrs = spacingMatch[1] || '';
+    const beforeVal = spAttrs.match(/\bw:before="(-?\d+)"/)?.[1];
+    if (beforeVal !== undefined) {
+      pStyle.spaceAbove = {
+        v: dxaToPt(Math.max(0, Number(beforeVal))),
+        u: NumberUnitType.POINT,
+      };
+    }
+    const beforeAutoVal = spAttrs.match(/\bw:beforeAutospacing="([^"]+)"/)?.[1];
+    if (beforeAutoVal !== undefined) {
+      const autoOn = /^(?:1|true|on)$/i.test(beforeAutoVal);
+      pStyle.beforeAutoSpacing = autoOn ? BooleanNumber.TRUE : BooleanNumber.FALSE;
+    }
+    const afterVal = spAttrs.match(/\bw:after="(-?\d+)"/)?.[1];
+    if (afterVal !== undefined) {
+      pStyle.spaceBelow = {
+        v: dxaToPt(Math.max(0, Number(afterVal))),
+        u: NumberUnitType.POINT,
+      };
+    }
+    const afterAutoVal = spAttrs.match(/\bw:afterAutospacing="([^"]+)"/)?.[1];
+    if (afterAutoVal !== undefined) {
+      const autoOn = /^(?:1|true|on)$/i.test(afterAutoVal);
+      pStyle.afterAutoSpacing = autoOn ? BooleanNumber.TRUE : BooleanNumber.FALSE;
+    }
+    const lineVal = spAttrs.match(/\bw:line="(-?\d+)"/)?.[1];
+    if (lineVal !== undefined) {
+      const rawLine = Number(lineVal);
+      const rawRule = (spAttrs.match(/\bw:lineRule="([^"]+)"/)?.[1] || '').toLowerCase();
+      if (rawRule === 'exact' || rawLine < 0) {
+        pStyle.lineSpacing = dxaToPt(Math.abs(rawLine));
+        pStyle.spacingRule = SpacingRule.EXACT;
+      } else if (rawRule === 'atleast') {
+        pStyle.lineSpacing = dxaToPt(Math.abs(rawLine));
+        pStyle.spacingRule = SpacingRule.AT_LEAST;
+      } else if (rawLine > 0) {
+        pStyle.lineSpacing = Math.round((rawLine / 240) * 10000) / 10000;
+        pStyle.spacingRule = SpacingRule.AUTO;
+      }
+    }
+  }
+
+  const ctxSpMatch = pPrXml.match(/<w:contextualSpacing\b([^>]*)\/?>/);
+  if (ctxSpMatch) {
+    const off = /\bw:val="(?:0|false|off)"/i.test(ctxSpMatch[1] || '');
+    pStyle.contextualSpacing = off ? BooleanNumber.FALSE : BooleanNumber.TRUE;
+  }
+
+  const snapMatch = pPrXml.match(/<w:snapToGrid\b([^>]*)\/?>/);
+  if (snapMatch) {
+    const off = /\bw:val="(?:0|false|off)"/i.test(snapMatch[1] || '');
+    pStyle.snapToGrid = off ? BooleanNumber.FALSE : BooleanNumber.TRUE;
+  }
+
+  if (includeIndentation) {
+    const indMatch = pPrXml.match(/<w:ind\b([^>]*)\/?>/);
+    if (indMatch) {
+      const indAttrs = indMatch[1] || '';
+      const leftRaw =
+        indAttrs.match(/\bw:left="(-?\d+)"/)?.[1] ??
+        indAttrs.match(/\bw:start="(-?\d+)"/)?.[1];
+      const rightRaw =
+        indAttrs.match(/\bw:right="(-?\d+)"/)?.[1] ??
+        indAttrs.match(/\bw:end="(-?\d+)"/)?.[1];
+      const hangingRaw = indAttrs.match(/\bw:hanging="(\d+)"/)?.[1];
+      const firstCharsRaw = indAttrs.match(/\bw:firstLineChars="(\d+)"/)?.[1];
+      const firstLineRaw = indAttrs.match(/\bw:firstLine="(\d+)"/)?.[1];
+      if (leftRaw !== undefined) {
+        pStyle.indentStart = {
+          v: dxaToPt(Math.max(0, Number(leftRaw))),
+          u: NumberUnitType.POINT,
+        };
+      }
+      if (rightRaw !== undefined) {
+        pStyle.indentEnd = {
+          v: dxaToPt(Math.max(0, Number(rightRaw))),
+          u: NumberUnitType.POINT,
+        };
+      }
+      if (hangingRaw !== undefined && Number(hangingRaw) > 0) {
+        pStyle.hanging = {
+          v: dxaToPt(Number(hangingRaw)),
+          u: NumberUnitType.POINT,
+        };
+      } else if (firstCharsRaw !== undefined && Number(firstCharsRaw) > 0) {
+        pStyle.indentFirstLine = {
+          v: Math.round((Number(firstCharsRaw) / 100) * 100) / 100,
+          u: NumberUnitType.CHARACTER,
+        };
+      } else if (firstLineRaw !== undefined) {
+        pStyle.indentFirstLine = {
+          v: dxaToPt(Number(firstLineRaw)),
+          u: NumberUnitType.POINT,
+        };
+      }
+    }
+  }
+}
+
+function parseStyleParagraphPropsFromPrXml(pPrXml: string): Record<string, unknown> | undefined {
+  if (!pPrXml) return undefined;
+  const pStyle: Record<string, unknown> = {};
+  const jcMatch = pPrXml.match(/<w:jc\s[^>]*w:val="([^"]+)"/);
+  if (jcMatch) {
+    if (jcMatch[1] === 'center') pStyle.horizontalAlign = 2;
+    else if (jcMatch[1] === 'right') pStyle.horizontalAlign = 3;
+    else if (jcMatch[1] === 'both' || jcMatch[1] === 'distribute') pStyle.horizontalAlign = 4;
+  }
+  const outLvl = pPrXml.match(/<w:outlineLvl\s[^>]*w:val="([0-5])"/)?.[1];
+  if (outLvl !== undefined) {
+    pStyle.namedStyleType = Number(outLvl) + 1;
+  }
+  if (/<w:keepLines(?:\s|\/|>)/.test(pPrXml) && !/<w:keepLines\s[^>]*w:val="(?:0|false)"/.test(pPrXml)) {
+    pStyle.keepLines = 1;
+  }
+  if (/<w:keepNext(?:\s|\/|>)/.test(pPrXml) && !/<w:keepNext\s[^>]*w:val="(?:0|false)"/.test(pPrXml)) {
+    pStyle.keepNext = 1;
+  }
+  if (/<w:pageBreakBefore(?:\s|\/|>)/.test(pPrXml) && !/<w:pageBreakBefore\s[^>]*w:val="(?:0|false)"/.test(pPrXml)) {
+    pStyle.pageBreakBefore = 1;
+  }
+  if (/<w:widowControl(?:\s|\/|>)/.test(pPrXml)) {
+    const wcOff = /<w:widowControl\s[^>]*w:val="(?:0|false)"/.test(pPrXml);
+    pStyle.widowControl = wcOff ? 0 : 1;
+  }
+  applyParagraphSpacingAndIndentFromPrXml(pPrXml, pStyle, true);
+  return Object.keys(pStyle).length > 0 ? pStyle : undefined;
+}
+
+function parseStylesXmlIntoDoc(
+  stylesXml: string,
+  themeFonts: IParsedThemeFonts | undefined,
+  docData: IDocumentData
+): void {
+  const docDefaultsXml = stylesXml.match(/<w:docDefaults[\s>][\s\S]*?<\/w:docDefaults>/)?.[0] || '';
+  const rPrDefXml = docDefaultsXml.match(/<w:rPrDefault[\s>][\s\S]*?<\/w:rPrDefault>/)?.[0] || '';
+  const pPrDefXml = docDefaultsXml.match(/<w:pPrDefault[\s>][\s\S]*?<\/w:pPrDefault>/)?.[0] || '';
+  const docDefaultTextStyle = rPrDefXml ? parseRunStyleFromXml(rPrDefXml, themeFonts) : undefined;
+  const docDefaultParaPPr = pPrDefXml.match(/<w:pPr[\s>][\s\S]*?<\/w:pPr>/)?.[0] || '';
+  const docDefaultParaStyle = parseStyleParagraphPropsFromPrXml(docDefaultParaPPr);
+
+  interface IRawStyleItem {
+    styleId: string;
+    name: string;
+    type: DocStyleType;
+    wType: string;
+    isDefault: boolean;
+    customStyle?: boolean;
+    basedOn?: string;
+    link?: string;
+    paragraphStyle?: Record<string, unknown>;
+    textStyle?: ITextStyle;
+  }
+  const rawStyles = new Map<string, IRawStyleItem>();
+  let defaultParaStyleId: string | undefined;
+
+  for (const sm of stylesXml.matchAll(/<w:style\b([^>]*)>([\s\S]*?)<\/w:style>/g)) {
+    const attrs = sm[1] || '';
+    const inner = sm[2] || '';
+    const styleId = unescapeXml(attrs.match(/\bw:styleId="([^"]+)"/)?.[1] || '');
+    if (!styleId) continue;
+    const wType = (attrs.match(/\bw:type="([^"]+)"/)?.[1] || 'paragraph').toLowerCase();
+    const type =
+      wType === 'character'
+        ? DocStyleType.character
+        : wType === 'table'
+          ? DocStyleType.table
+          : wType === 'numbering'
+            ? DocStyleType.numbering
+            : DocStyleType.paragraph;
+    const isDefault = /\bw:default="(?:1|true|on)"/i.test(attrs);
+    const customStyle = /\bw:customStyle="(?:1|true|on)"/i.test(attrs);
+    const name = unescapeXml(inner.match(/<w:name\b[^>]*\bw:val="([^"]+)"/)?.[1] || styleId);
+    const basedOnRaw = inner.match(/<w:basedOn\b[^>]*\bw:val="([^"]+)"/)?.[1];
+    const basedOn = basedOnRaw ? unescapeXml(basedOnRaw) : undefined;
+    const linkRaw = inner.match(/<w:link\b[^>]*\bw:val="([^"]+)"/)?.[1];
+    const link = linkRaw ? unescapeXml(linkRaw) : undefined;
+
+    const strippedTblStylePr = inner.replace(/<w:tblStylePr[\s>][\s\S]*?<\/w:tblStylePr>/g, '');
+    const stylePPrXml = strippedTblStylePr.match(/<w:pPr[\s>][\s\S]*?<\/w:pPr>/)?.[0] || '';
+    const withoutPPr = stylePPrXml ? strippedTblStylePr.replace(stylePPrXml, '') : strippedTblStylePr;
+    const styleRPrXml = withoutPPr.match(/<w:rPr[\s>][\s\S]*?<\/w:rPr>/)?.[0] || '';
+
+    const paragraphStyle = parseStyleParagraphPropsFromPrXml(stylePPrXml);
+    const textStyle = styleRPrXml ? parseRunStyleFromXml(styleRPrXml, themeFonts) : undefined;
+
+    if (wType === 'paragraph' && isDefault && !defaultParaStyleId) {
+      defaultParaStyleId = styleId;
+    }
+    rawStyles.set(styleId, {
+      styleId,
+      name,
+      type,
+      wType,
+      isDefault,
+      ...(customStyle ? { customStyle: true } : {}),
+      ...(basedOn ? { basedOn } : {}),
+      ...(link ? { link } : {}),
+      ...(paragraphStyle ? { paragraphStyle } : {}),
+      ...(textStyle ? { textStyle } : {}),
+    });
+  }
+
+  if (!defaultParaStyleId) {
+    if (rawStyles.has('Normal')) {
+      defaultParaStyleId = 'Normal';
+    } else {
+      for (const [sId, st] of rawStyles.entries()) {
+        if (st.wType === 'paragraph' && st.name.toLowerCase() === 'normal') {
+          defaultParaStyleId = sId;
+          break;
+        }
+      }
+    }
+  }
+
+  const resolvedCache = new Map<
+    string,
+    { paragraphStyle?: Record<string, unknown>; textStyle?: ITextStyle }
+  >();
+  const resolveStyleChain = (
+    sId: string,
+    visited = new Set<string>()
+  ): { paragraphStyle?: Record<string, unknown>; textStyle?: ITextStyle } => {
+    if (resolvedCache.has(sId)) return resolvedCache.get(sId)!;
+    const item = rawStyles.get(sId);
+    if (!item || visited.has(sId)) return {};
+    visited.add(sId);
+    const parent =
+      item.basedOn && item.basedOn !== sId ? resolveStyleChain(item.basedOn, visited) : {};
+    const mergedP =
+      parent.paragraphStyle || item.paragraphStyle
+        ? { ...(parent.paragraphStyle ?? {}), ...(item.paragraphStyle ?? {}) }
+        : undefined;
+    const mergedT = mergeDocTextStyles(parent.textStyle, item.textStyle);
+    const out = {
+      ...(mergedP ? { paragraphStyle: mergedP } : {}),
+      ...(mergedT ? { textStyle: mergedT } : {}),
+    };
+    resolvedCache.set(sId, out);
+    return out;
+  };
+
+  const docStylesOut: NonNullable<IDocumentData['styles']> = {};
+  for (const [sId, item] of rawStyles.entries()) {
+    if (item.wType === 'table' && !item.paragraphStyle && !item.textStyle) continue;
+    const resolved = resolveStyleChain(sId);
+    docStylesOut[sId] = {
+      name: item.name,
+      type: item.type,
+      ...(item.customStyle ? { customStyle: true } : {}),
+      ...(item.basedOn ? { basedOn: item.basedOn } : {}),
+      ...(item.link ? { link: item.link } : {}),
+      ...(resolved.paragraphStyle ? { paragraphStyle: resolved.paragraphStyle as any } : {}),
+      ...(resolved.textStyle ? { textStyle: resolved.textStyle } : {}),
+    };
+  }
+  if (Object.keys(docStylesOut).length > 0) {
+    docData.styles = docStylesOut;
+  }
+
+  const normalResolved = defaultParaStyleId ? resolveStyleChain(defaultParaStyleId) : {};
+  const effectiveDocTextStyle = mergeDocTextStyles(docDefaultTextStyle, normalResolved.textStyle);
+  if (effectiveDocTextStyle && docData.documentStyle) {
+    docData.documentStyle.textStyle = effectiveDocTextStyle;
+  }
+  const effectiveDocParaStyle =
+    docDefaultParaStyle || normalResolved.paragraphStyle
+      ? { ...(docDefaultParaStyle ?? {}), ...(normalResolved.paragraphStyle ?? {}) }
+      : undefined;
+  if (effectiveDocParaStyle && Object.keys(effectiveDocParaStyle).length > 0 && docData.documentStyle) {
+    docData.documentStyle.defaultParagraphStyle = effectiveDocParaStyle as any;
+  }
+  if (defaultParaStyleId && docData.documentStyle) {
+    docData.documentStyle.defaultParagraphStyleId = defaultParaStyleId;
+  }
 }
 
 function parseParagraphXmlToBuilder(
@@ -3963,10 +4996,11 @@ function parseParagraphXmlToBuilder(
   entries: Map<string, Uint8Array>,
   collectedDrawings: Record<string, any>,
   inlineBlocksQueue: Array<{ blockId: string }>,
-  warningsCounter: { floatingImages: number },
+  warningsCounter: IDocImportWarningsCounter,
   numCtx?: INumberingImportContext
 ): IDocBuilderParagraphInput {
   const docUnitId = numCtx?.docUnitId || 'doc-imported';
+  const themeFonts = numCtx?.themeFonts;
   const pStyle: Record<string, unknown> = {};
   let parsedBullet: IDocBuilderParagraphInput['bullet'];
 
@@ -3977,11 +5011,12 @@ function parseParagraphXmlToBuilder(
   if (jcMatch) {
     if (jcMatch[1] === 'center') pStyle.horizontalAlign = 2;
     else if (jcMatch[1] === 'right') pStyle.horizontalAlign = 3;
-    else if (jcMatch[1] === 'both') pStyle.horizontalAlign = 4;
+    else if (jcMatch[1] === 'both' || jcMatch[1] === 'distribute') pStyle.horizontalAlign = 4;
   }
 
-  // Heading level (`<w:pStyle w:val="Heading1..6"/>` or `<w:outlineLvl w:val="0..5"/>`)
-  const pStyleVal = pPrXml.match(/<w:pStyle\s[^>]*w:val="([^"]+)"/)?.[1] || '';
+  // Heading level & styleId (`<w:pStyle w:val="Heading1..6"/>` or `<w:outlineLvl w:val="0..5"/>`)
+  const rawPStyleVal = pPrXml.match(/<w:pStyle\s[^>]*w:val="([^"]+)"/)?.[1] || '';
+  const pStyleVal = rawPStyleVal ? unescapeXml(rawPStyleVal) : '';
   const hMatch = pStyleVal.match(/^(?:Heading|heading\s*)([1-6])$/i);
   if (hMatch) {
     pStyle.namedStyleType = Number(hMatch[1]);
@@ -4044,6 +5079,9 @@ function parseParagraphXmlToBuilder(
     pStyle.yudaoPagination = parsedPag;
   }
 
+  // Parse `<w:spacing>`, `<w:contextualSpacing/>`, `<w:snapToGrid/>` (indentation applied after quote check)
+  applyParagraphSpacingAndIndentFromPrXml(pPrXml, pStyle, false);
+
   // Parse `<w:tabs><w:tab w:val="..." w:leader="..." w:pos="..."/></w:tabs>`
   const tabsXml = pPrXml.match(/<w:tabs[\s>][\s\S]*?<\/w:tabs>/)?.[0] || '';
   if (tabsXml) {
@@ -4104,7 +5142,149 @@ function parseParagraphXmlToBuilder(
   const parseInlineSegments = (srcXml: string): IDocBuilderParagraphInput['segments'] => {
     const outSegs: IDocBuilderParagraphInput['segments'] = [];
     const chunks = tokenizeParagraphInlineChunks(srcXml);
+    let fieldDepth = 0;
+    let fldInstrParts: string[] = [];
+    let fldResultParts: string[] = [];
+    let fldBeginStyle: ITextStyle | undefined;
+    let fldResultStyle: ITextStyle | undefined;
+    let fldHasSeparate = false;
+
+    const finalizeComplexField = () => {
+      const instrRaw = fldInstrParts.join('').trim();
+      const resultText = fldResultParts.join('');
+      const effStyle = fldResultStyle ?? fldBeginStyle;
+      if (!instrRaw) {
+        if (resultText) {
+          outSegs.push(effStyle ? { text: resultText, style: effStyle } : resultText);
+        }
+        return;
+      }
+      const upperFirstTok = (instrRaw.split(/\s+/)[0] || '').toUpperCase();
+      const isDynamicPageField =
+        upperFirstTok === 'PAGE' ||
+        upperFirstTok === 'NUMPAGES' ||
+        upperFirstTok === 'SECTIONPAGES';
+      const supportedStaticComplex = new Set([
+        'DATE',
+        'TIME',
+        'AUTHOR',
+        'FILENAME',
+        'TITLE',
+        'COMPANY',
+        'DOCPROPERTY',
+      ]);
+      const isPassthroughComplex =
+        upperFirstTok === 'TOC' || upperFirstTok === 'HYPERLINK';
+      if (
+        isDynamicPageField ||
+        (!supportedStaticComplex.has(upperFirstTok) && !isPassthroughComplex)
+      ) {
+        warningsCounter.dynamicFields = (warningsCounter.dynamicFields ?? 0) + 1;
+      }
+      if (isPassthroughComplex) {
+        if (resultText) {
+          outSegs.push(effStyle ? { text: resultText, style: effStyle } : resultText);
+        }
+        return;
+      }
+      const parsedInstr = parseFieldInstrString(instrRaw);
+      const fallbackVal = resultText || (isDynamicPageField ? '1' : `{${upperFirstTok}}`);
+      outSegs.push({
+        docField: {
+          fieldType: parsedInstr.fieldType,
+          instructionArgs: parsedInstr.instructionArgs,
+          instrText: instrRaw,
+          value: fallbackVal,
+          sourceKind: 'complex',
+          preserveStyle: true,
+          ...(effStyle ? { style: effStyle } : {}),
+        },
+      });
+    };
+
     for (const chunk of chunks) {
+      if (
+        chunk.startsWith('<w:r') &&
+        (fieldDepth > 0 || /<w:fldChar\b/.test(chunk))
+      ) {
+        const runStyle = parseRunStyleFromXml(chunk, themeFonts);
+        const tokenRe =
+          /<w:fldChar\b([^>]*)\/?>|<w:instrText(?=[\s>])[^>]*>([\s\S]*?)<\/w:instrText>|<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>|<w:tab(?:\s|\/|>)|<w:br\s[^>]*w:type="page"/g;
+        let tm: RegExpExecArray | null;
+        while ((tm = tokenRe.exec(chunk)) !== null) {
+          const fullTok = tm[0];
+          if (fullTok.startsWith('<w:fldChar')) {
+            const fcType = (tm[1]?.match(/\bw:fldCharType="([^"]+)"/)?.[1] || '').toLowerCase();
+            if (fcType === 'begin') {
+              fieldDepth++;
+              if (fieldDepth === 1) {
+                fldInstrParts = [];
+                fldResultParts = [];
+                fldBeginStyle = runStyle;
+                fldResultStyle = undefined;
+                fldHasSeparate = false;
+              }
+            } else if (fcType === 'separate') {
+              if (fieldDepth === 1) {
+                fldHasSeparate = true;
+              }
+            } else if (fcType === 'end') {
+              if (fieldDepth > 0) {
+                fieldDepth--;
+                if (fieldDepth === 0) {
+                  finalizeComplexField();
+                }
+              }
+            }
+          } else if (fullTok.startsWith('<w:instrText')) {
+            if (fieldDepth === 1 && !fldHasSeparate) {
+              fldInstrParts.push(unescapeXml(tm[2] || ''));
+            }
+          } else if (fullTok.startsWith('<w:t')) {
+            const txt = unescapeXml(tm[3] || '');
+            if (fieldDepth > 0) {
+              if (fldHasSeparate) {
+                const isTocInstr = fldInstrParts.join('').trim().toUpperCase().startsWith('TOC');
+                if (isTocInstr) {
+                  if (txt) outSegs.push(runStyle ? { text: txt, style: runStyle } : txt);
+                } else if (txt) {
+                  fldResultParts.push(txt);
+                  if (!fldResultStyle && runStyle) {
+                    fldResultStyle = runStyle;
+                  }
+                }
+              }
+            } else if (txt) {
+              outSegs.push(runStyle ? { text: txt, style: runStyle } : txt);
+            }
+          } else if (fullTok.startsWith('<w:tab')) {
+            if (fieldDepth === 0 || (fldHasSeparate && fldInstrParts.join('').trim().toUpperCase().startsWith('TOC'))) {
+              outSegs.push({ tab: true });
+            }
+          } else if (fullTok.startsWith('<w:br')) {
+            if (fieldDepth === 0) {
+              outSegs.push({ pageBreak: true });
+            }
+          }
+        }
+        continue;
+      }
+
+      if (
+        fieldDepth > 0 &&
+        !fldInstrParts.join('').trim().toUpperCase().startsWith('TOC')
+      ) {
+        if (fldHasSeparate) {
+          const innerTexts = Array.from(
+            chunk.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g)
+          ).map((m) => unescapeXml(m[1]));
+          if (innerTexts.length > 0) {
+            fldResultParts.push(innerTexts.join(''));
+          }
+        }
+        continue;
+      }
+
       if (chunk.startsWith('<w:bookmarkStart')) {
         const bmId = chunk.match(/w:id="([^"]*)"/)?.[1] || '';
         const bmName = unescapeXml(chunk.match(/w:name="([^"]*)"/)?.[1] || '');
@@ -4187,16 +5367,28 @@ function parseParagraphXmlToBuilder(
       }
       if (chunk.startsWith('<w:fldSimple')) {
         const instrRaw = unescapeXml(chunk.match(/w:instr="([^"]*)"/)?.[1] || 'PAGE').trim();
+        const upperFirst = (instrRaw.split(/\s+/)[0] || '').toUpperCase();
+        if (
+          upperFirst === 'PAGE' ||
+          upperFirst === 'NUMPAGES' ||
+          upperFirst === 'SECTIONPAGES'
+        ) {
+          warningsCounter.dynamicFields = (warningsCounter.dynamicFields ?? 0) + 1;
+        }
         const parsedInstr = parseFieldInstrString(instrRaw);
         const fldTexts = Array.from(chunk.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g)).map((m) =>
           unescapeXml(m[1])
         );
+        const firstFldRun = chunk.match(/<w:r[\s>][\s\S]*?<\/w:r>/)?.[0];
+        const fldStyle = firstFldRun ? parseRunStyleFromXml(firstFldRun, themeFonts) : undefined;
         outSegs.push({
           docField: {
             fieldType: parsedInstr.fieldType,
             instructionArgs: parsedInstr.instructionArgs,
             instrText: instrRaw,
             value: fldTexts.join('') || '1',
+            sourceKind: 'simple',
+            ...(fldStyle ? { preserveStyle: true, style: fldStyle } : {}),
           },
         });
         continue;
@@ -4210,7 +5402,7 @@ function parseParagraphXmlToBuilder(
             ? chunk.slice((cStartMatch.index ?? 0) + cStartMatch[0].length, cEndIdx)
             : '';
 
-        const sdtPrStyle = parseRunStyleFromXml(sdtPrXml);
+        const sdtPrStyle = parseRunStyleFromXml(sdtPrXml, themeFonts);
         const aliasMatch = sdtPrXml.match(/<w:alias[^>]*w:val="([^"]*)"/);
         const tagMatch = sdtPrXml.match(/<w:tag[^>]*w:val="([^"]*)"/);
         const lockMatch = sdtPrXml.match(/<w:lock[^>]*w:val="([^"]*)"/);
@@ -4436,9 +5628,14 @@ function parseParagraphXmlToBuilder(
       );
       const plain = textMatches.join('');
       if (plain) {
-        const style = parseRunStyleFromXml(chunk);
+        const style = parseRunStyleFromXml(chunk, themeFonts);
         outSegs.push(style ? { text: plain, style } : plain);
       }
+    }
+
+    if (fieldDepth > 0) {
+      fieldDepth = 0;
+      finalizeComplexField();
     }
     return outSegs;
   };
@@ -4500,6 +5697,10 @@ function parseParagraphXmlToBuilder(
     }
   }
 
+  if (!detectedQuote) {
+    applyParagraphSpacingAndIndentFromPrXml(pPrXml, pStyle, true);
+  }
+
   // Parse general paragraph borders & shading (`<w:pBdr>` / `<w:shd>`) when not a Callout or Quote
   if (!detectedCallout && !detectedQuote) {
     const shdFillOnly = pPrXml.match(/<w:shd\b[^>]*w:fill="([0-9a-fA-F]{6})"/);
@@ -4549,6 +5750,7 @@ function parseParagraphXmlToBuilder(
   return {
     kind: 'paragraph',
     segments: segments.length > 0 ? segments : [''],
+    ...(pStyleVal ? { styleId: pStyleVal } : {}),
     ...(Object.keys(pStyle).length > 0 ? { paragraphStyle: pStyle } : {}),
     ...(parsedBullet ? { bullet: parsedBullet } : {}),
     ...(detectedCallout ? { callout: detectedCallout } : {}),
@@ -4614,7 +5816,62 @@ function tokenizeBodyTopLevelBlocks(bodyXml: string): Array<{ tag: 'p' | 'tbl' |
   return blocks;
 }
 
-function scanUnsupportedDocxFeatures(xml: string, floatingImages: number): IDocImportWarning[] {
+function tokenizeNestedTagBlocks(xml: string, tagName: 'tr' | 'tc'): string[] {
+  const out: string[] = [];
+  const tagRe = new RegExp(`<\\/?w:${tagName}(?=[\\s/>])[^>]*>`, 'g');
+  let depth = 0;
+  let startIdx = -1;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(xml)) !== null) {
+    const full = m[0];
+    const isClose = full.startsWith('</');
+    const isSelfClose = full.endsWith('/>');
+    if (depth === 0) {
+      if (!isClose) {
+        if (isSelfClose) {
+          out.push(full);
+        } else {
+          depth = 1;
+          startIdx = m.index;
+        }
+      }
+      continue;
+    }
+    if (isSelfClose) continue;
+    depth += isClose ? -1 : 1;
+    if (depth === 0 && startIdx >= 0) {
+      out.push(xml.slice(startIdx, m.index + full.length));
+      startIdx = -1;
+    }
+  }
+  return out;
+}
+
+function unwrapCellParagraphBlocks(xml: string): string[] {
+  const out: string[] = [];
+  for (const blk of tokenizeBodyTopLevelBlocks(xml)) {
+    if (blk.tag === 'p') {
+      out.push(blk.xml);
+    } else if (blk.tag === 'sdt') {
+      const cStart = blk.xml.match(/<w:sdtContent(?=[\s>])[^>]*>/);
+      const cEnd = blk.xml.lastIndexOf('</w:sdtContent>');
+      const inner =
+        cStart && cEnd > (cStart.index ?? 0)
+          ? blk.xml.slice((cStart.index ?? 0) + cStart[0].length, cEnd)
+          : '';
+      if (inner) {
+        out.push(...unwrapCellParagraphBlocks(inner));
+      }
+    }
+  }
+  return out;
+}
+
+function scanUnsupportedDocxFeatures(
+  xml: string,
+  floatingImages: number,
+  dynamicFields = 0
+): IDocImportWarning[] {
   const warnings: IDocImportWarning[] = [];
   const check = (
     re: RegExp,
@@ -4649,6 +5906,14 @@ function scanUnsupportedDocxFeatures(xml: string, floatingImages: number): IDocI
       code: 'FLOATING_IMAGE_INLINE',
       count: floatingImages,
       message: `${floatingImages} 张浮动锚定图片已自动降级为行内嵌入图片`,
+    });
+  }
+  if (dynamicFields > 0) {
+    warnings.push({
+      code: 'UNSUPPORTED_FIELD',
+      count: dynamicFields,
+      message:
+        '检测到动态页码/文档域（如 PAGE / NUMPAGES），浏览器画布预览将显示缓存静态文本，导出 DOCX 时保留动态域指令',
     });
   }
 
@@ -4814,32 +6079,32 @@ export async function parseDocxBytesWithReport(
       });
     }
   }
+  const themeBytes = entries.get('word/theme/theme1.xml');
+  const themeFonts = themeBytes ? parseThemeFontsFromXml(decoder.decode(themeBytes)) : undefined;
   const numCtx: INumberingImportContext = {
     numIdToInfo,
     docUnitId,
     commentsMap,
     openedCommentIds: new Set<string>(),
+    themeFonts,
   };
 
   const bodyInnerMatch = xml.match(/<w:body[\s>]([\s\S]*?)<\/w:body>/);
   const bodyXml = bodyInnerMatch ? bodyInnerMatch[1] : xml;
-  const rawBlocks = tokenizeBodyTopLevelBlocks(bodyXml);
 
   const collectedDrawings: Record<string, any> = {};
   const inlineBlocksQueue: Array<{ blockId: string }> = [];
-  const warningsCounter = { floatingImages: 0 };
-  const builderBlocks: DocBuilderBlockInput[] = [];
+  const warningsCounter: IDocImportWarningsCounter = { floatingImages: 0, dynamicFields: 0 };
   const xmlTableDirections: Record<string, DocTextDirection> = {};
   const xmlTableBorderPresets: Record<string, DocTableBorderPreset> = {};
   const xmlTableCellProperties: Record<string, IDocTableCellProperties> = {};
   const xmlTableAutoFitWindow = new Set<string>();
-  let detectedTocSpan: {
+  let detectedTocSpan = null as {
     startTopParaIdx: number;
     endTopParaIdx: number;
     maxLevel: number;
     showPageNumbers: boolean;
-  } | null = null;
-  let topLevelParaCounter = 0;
+  } | null;
 
   const parseTblBordersPreset = (tblPrXml: string): DocTableBorderPreset | undefined => {
     const bXml = tblPrXml.match(/<w:tblBorders[\s>][\s\S]*?<\/w:tblBorders>/)?.[0];
@@ -4860,262 +6125,539 @@ export async function parseDocxBytesWithReport(
     return 'all';
   };
 
-  for (const item of rawBlocks) {
-    if (item.tag === 'p') {
-      builderBlocks.push(
-        parseParagraphXmlToBuilder(
-          item.xml,
-          relsMap,
-          entries,
-          collectedDrawings,
-          inlineBlocksQueue,
-          warningsCounter,
-          numCtx
-        )
-      );
-      topLevelParaCounter++;
-    } else if (item.tag === 'sdt') {
-      const isTocSdt =
-        /<w:docPartGallery\s[^>]*w:val="Table of Contents"/i.test(item.xml) ||
-        /\bTOC\s+\\o\b/.test(item.xml);
-      const cStart = item.xml.match(/<w:sdtContent(?=[\s>])[^>]*>/);
-      const cEnd = item.xml.lastIndexOf('</w:sdtContent>');
-      const innerContent =
-        cStart && cEnd > (cStart.index ?? 0)
-          ? item.xml.slice((cStart.index ?? 0) + cStart[0].length, cEnd)
-          : item.xml;
-      const innerBlocks = tokenizeBodyTopLevelBlocks(innerContent);
-      if (isTocSdt) {
-        const instrMatch = item.xml.match(/TOC\s+\\o\s+(?:&quot;|")1-(\d+)(?:&quot;|")/);
-        const maxLvl = instrMatch ? Math.max(1, Math.min(6, Number(instrMatch[1]))) : 3;
-        const hidePg = /\s\\n\b/.test(item.xml);
-        const startIdx = topLevelParaCounter;
-        for (const ib of innerBlocks) {
-          if (ib.tag !== 'p') continue;
-          if (/<w:fldChar\b/.test(ib.xml) && !/<w:t(?=[\s>])/.test(ib.xml)) {
-            continue;
+  const parseTableXmlToBuilder = (
+    tblXml: string,
+    storyRelsMap: Map<string, string>,
+    storyInlineQueue: Array<{ blockId: string }>
+  ): IDocBuilderTableInput | null => {
+    const tableId = `tbl_${generateRandomId(6)}`;
+    const firstTrMatch = tblXml.match(/<w:tr(?=[\s>])/);
+    const tblHeadXml =
+      firstTrMatch && typeof firstTrMatch.index === 'number'
+        ? tblXml.slice(0, firstTrMatch.index)
+        : tblXml;
+    const tblPrXml = tblHeadXml.match(/<w:tblPr[\s>][\s\S]*?<\/w:tblPr>/)?.[0] || '';
+    const tblGridXml = tblHeadXml.match(/<w:tblGrid[\s>][\s\S]*?<\/w:tblGrid>/)?.[0] || '';
+
+    if (
+      /<w:bidiVisual(?:\s|\/|>)/.test(tblPrXml) &&
+      !/<w:bidiVisual\s[^>]*w:val="(?:0|false)"/.test(tblPrXml)
+    ) {
+      xmlTableDirections[tableId] = 'rtl';
+    }
+    const detectedPreset = parseTblBordersPreset(tblPrXml);
+    if (detectedPreset) {
+      xmlTableBorderPresets[tableId] = detectedPreset;
+    }
+    const tblBordersBlockXml = tblPrXml.match(/<w:tblBorders[\s>][\s\S]*?<\/w:tblBorders>/)?.[0] || '';
+    const parseOoxmlBorderTag = (
+      containerXml: string,
+      edgeTag: string
+    ): IDocCellBorderEdgeSpec | undefined => {
+      if (!containerXml) return undefined;
+      const em = containerXml.match(new RegExp(`<w:${edgeTag}\\b([^>]*)\\/?>`));
+      if (!em) return undefined;
+      const eAttrs = em[1] || '';
+      const rawVal = (eAttrs.match(/w:val="([^"]+)"/)?.[1] || 'single').toLowerCase();
+      if (rawVal === 'none' || rawVal === 'nil') {
+        return { style: 'none', widthPt: 0 };
+      }
+      const szEighths = Number(eAttrs.match(/w:sz="(\d+)"/)?.[1] ?? 4);
+      const widthPt = Math.max(0.25, Math.round((szEighths / 8) * 100) / 100);
+      const rawColor = (eAttrs.match(/w:color="([0-9a-fA-F]{6})"/)?.[1] || 'CBD5E1').toUpperCase();
+      const style: IDocCellBorderEdgeSpec['style'] =
+        rawVal === 'double'
+          ? 'double'
+          : rawVal.includes('dash')
+            ? 'dashed'
+            : rawVal.includes('dot')
+              ? 'dotted'
+              : 'single';
+      return { style, widthPt, color: `#${rawColor}` };
+    };
+    const defaultGridEdge: IDocCellBorderEdgeSpec = {
+      style: 'single',
+      widthPt: 0.5,
+      color: '#CBD5E1',
+    };
+    const noneGridEdge: IDocCellBorderEdgeSpec = { style: 'none', widthPt: 0 };
+    const tblLevelBorders = tblBordersBlockXml
+      ? {
+          top: parseOoxmlBorderTag(tblBordersBlockXml, 'top') ?? noneGridEdge,
+          bottom: parseOoxmlBorderTag(tblBordersBlockXml, 'bottom') ?? noneGridEdge,
+          left: parseOoxmlBorderTag(tblBordersBlockXml, 'left') ?? noneGridEdge,
+          right: parseOoxmlBorderTag(tblBordersBlockXml, 'right') ?? noneGridEdge,
+          insideH: parseOoxmlBorderTag(tblBordersBlockXml, 'insideH') ?? noneGridEdge,
+          insideV: parseOoxmlBorderTag(tblBordersBlockXml, 'insideV') ?? noneGridEdge,
+        }
+      : {
+          top: defaultGridEdge,
+          bottom: defaultGridEdge,
+          left: defaultGridEdge,
+          right: defaultGridEdge,
+          insideH: defaultGridEdge,
+          insideV: defaultGridEdge,
+        };
+
+    let yudaoTblWidthType: 'dxa' | 'pct' | 'auto' | 'nil' | undefined;
+    let yudaoTblWidthDxa: number | undefined;
+    let yudaoTblWidthPct: number | undefined;
+    let tableSize:
+      | { type: TableSizeType; width: { v: number; u: NumberUnitType } }
+      | undefined;
+    const tblWMatch = tblPrXml.match(/<w:tblW\b([^>]*)\/?>/);
+    if (tblWMatch) {
+      const tblWAttrs = tblWMatch[1] || '';
+      const rawWVal = Number(tblWAttrs.match(/\bw:w="(-?\d+)"/)?.[1] ?? 0);
+      const rawWType = (
+        tblWAttrs.match(/\bw:type="([^"]+)"/)?.[1] || (rawWVal > 0 ? 'dxa' : 'auto')
+      ).toLowerCase();
+      if (rawWType === 'pct') {
+        yudaoTblWidthType = 'pct';
+        yudaoTblWidthPct = rawWVal > 0 ? rawWVal : 5000;
+        xmlTableAutoFitWindow.add(tableId);
+        tableSize = {
+          type: TableSizeType.UNSPECIFIED,
+          width: { v: 0, u: NumberUnitType.POINT },
+        };
+      } else if (rawWType === 'nil') {
+        yudaoTblWidthType = 'nil';
+        tableSize = {
+          type: TableSizeType.SPECIFIED,
+          width: { v: 0, u: NumberUnitType.POINT },
+        };
+      } else if (rawWType === 'auto') {
+        yudaoTblWidthType = 'auto';
+        tableSize = {
+          type: TableSizeType.UNSPECIFIED,
+          width: { v: 0, u: NumberUnitType.POINT },
+        };
+      } else {
+        yudaoTblWidthType = 'dxa';
+        yudaoTblWidthDxa = Math.max(20, Math.round(rawWVal));
+        tableSize = {
+          type: TableSizeType.SPECIFIED,
+          width: { v: Math.max(1, dxaToPt(rawWVal)), u: NumberUnitType.POINT },
+        };
+      }
+    }
+
+    let tableLayout: TableLayoutType | undefined;
+    const tblLayoutMatch = tblPrXml.match(/<w:tblLayout\b[^>]*\bw:type="(fixed|autofit)"/i);
+    if (tblLayoutMatch) {
+      tableLayout =
+        tblLayoutMatch[1].toLowerCase() === 'fixed'
+          ? TableLayoutType.FIXED
+          : TableLayoutType.AUTO_FIT;
+    }
+
+    let colWidthsPt = Array.from(tblGridXml.matchAll(/<w:gridCol\b[^>]*\bw:w="(\d+)"/g)).map((m) =>
+      Math.max(1, dxaToPt(Number(m[1])))
+    );
+
+    const trMatches = tokenizeNestedTagBlocks(tblXml, 'tr');
+    const trHeadList = trMatches.map((trXml) => {
+      const firstTc = trXml.match(/<w:tc(?=[\s>])/);
+      const head =
+        firstTc && typeof firstTc.index === 'number' ? trXml.slice(0, firstTc.index) : trXml;
+      return head.match(/<w:trPr[\s>][\s\S]*?<\/w:trPr>/)?.[0] || '';
+    });
+
+    let headerRowCount = 0;
+    while (
+      headerRowCount < trHeadList.length &&
+      /<w:tblHeader(?:\s|\/|>)/.test(trHeadList[headerRowCount]) &&
+      !/<w:tblHeader\s[^>]*w:val="(?:0|false|off)"/i.test(trHeadList[headerRowCount])
+    ) {
+      headerRowCount++;
+    }
+    const repeatHeaderRow = headerRowCount > 0;
+    const rows: Array<Array<IDocBuilderTableCellInput>> = [];
+    const rowMeta: NonNullable<IDocBuilderTableInput['rowMeta']> = [];
+    const activeVMerges = new Map<number, { startRow: number; colSpan: number }>();
+
+    trMatches.forEach((trXml, trIdx) => {
+      const trPrXml = trHeadList[trIdx] || '';
+      let rowCantSplit: BooleanNumber | undefined;
+      const cantSplitMatch = trPrXml.match(/<w:cantSplit\b([^>]*)\/?>/);
+      if (cantSplitMatch) {
+        const csOff = /\bw:val="(?:0|false|off)"/i.test(cantSplitMatch[1] || '');
+        rowCantSplit = csOff ? BooleanNumber.FALSE : BooleanNumber.TRUE;
+      }
+
+      let rowTrHeight: { val: { v: number; u: NumberUnitType }; hRule: TableRowHeightRule };
+      const trHeightMatch = trPrXml.match(/<w:trHeight\b([^>]*)\/?>/);
+      if (trHeightMatch) {
+        const hAttrs = trHeightMatch[1] || '';
+        const hDxa = Number(hAttrs.match(/\bw:val="(\d+)"/)?.[1] ?? 0);
+        const rawHRule = (hAttrs.match(/\bw:hRule="([^"]+)"/)?.[1] || '').toLowerCase();
+        if (rawHRule === 'auto') {
+          rowTrHeight = {
+            val: { v: 0, u: NumberUnitType.POINT },
+            hRule: TableRowHeightRule.AUTO,
+          };
+        } else if (rawHRule === 'exact') {
+          rowTrHeight = {
+            val: { v: dxaToPt(hDxa), u: NumberUnitType.POINT },
+            hRule: TableRowHeightRule.EXACT,
+          };
+        } else {
+          rowTrHeight = {
+            val: { v: dxaToPt(hDxa), u: NumberUnitType.POINT },
+            hRule: TableRowHeightRule.AT_LEAST,
+          };
+        }
+      } else {
+        rowTrHeight = {
+          val: { v: 0, u: NumberUnitType.POINT },
+          hRule: TableRowHeightRule.AUTO,
+        };
+      }
+
+      const tcMatches = tokenizeNestedTagBlocks(trXml, 'tc');
+      const rowIdx = rows.length;
+      const rowCells: IDocBuilderTableCellInput[] = [];
+      let gridCol = 0;
+
+      for (const tcXml of tcMatches) {
+        const firstTcBodyMatch = tcXml.match(/<w:(?:p|tbl|sdt)(?=[\s/>])/);
+        const tcHeadXml =
+          firstTcBodyMatch && typeof firstTcBodyMatch.index === 'number'
+            ? tcXml.slice(0, firstTcBodyMatch.index)
+            : tcXml;
+        const tcPrXml = tcHeadXml.match(/<w:tcPr[\s>][\s\S]*?<\/w:tcPr>/)?.[0] || '';
+        const spanMatch = tcPrXml.match(/<w:gridSpan\s[^>]*w:val="(\d+)"/);
+        const colSpan = spanMatch ? Math.max(1, Number(spanMatch[1])) : 1;
+        const vMergeTag = tcPrXml.match(/<w:vMerge\b([^>]*)\/?>/);
+        const isVMergeRestart = Boolean(vMergeTag && /w:val="restart"/.test(vMergeTag[1] || ''));
+        const isVMergeContinue = Boolean(vMergeTag && !isVMergeRestart);
+
+        let tcWidthType: 'dxa' | 'pct' | 'auto' | 'nil' | undefined;
+        let cellSize:
+          | { type: TableSizeType; width: { v: number; u: NumberUnitType } }
+          | undefined;
+        let yudaoTcWidthPct: number | undefined;
+        const tcWMatch = tcPrXml.match(/<w:tcW\b([^>]*)\/?>/);
+        if (tcWMatch) {
+          const tcWAttrs = tcWMatch[1] || '';
+          const rawTcWVal = Number(tcWAttrs.match(/\bw:w="(-?\d+)"/)?.[1] ?? 0);
+          const rawTcWType = (
+            tcWAttrs.match(/\bw:type="([^"]+)"/)?.[1] || (rawTcWVal > 0 ? 'dxa' : 'auto')
+          ).toLowerCase();
+          if (rawTcWType === 'pct') {
+            tcWidthType = 'pct';
+            yudaoTcWidthPct = rawTcWVal > 0 ? rawTcWVal : undefined;
+            cellSize = {
+              type: TableSizeType.UNSPECIFIED,
+              width: { v: 0, u: NumberUnitType.POINT },
+            };
+          } else if (rawTcWType === 'nil') {
+            tcWidthType = 'nil';
+            cellSize = {
+              type: TableSizeType.SPECIFIED,
+              width: { v: 0, u: NumberUnitType.POINT },
+            };
+          } else if (rawTcWType === 'auto') {
+            tcWidthType = 'auto';
+            cellSize = {
+              type: TableSizeType.UNSPECIFIED,
+              width: { v: 0, u: NumberUnitType.POINT },
+            };
+          } else {
+            tcWidthType = 'dxa';
+            cellSize = {
+              type: TableSizeType.SPECIFIED,
+              width: { v: Math.max(1, dxaToPt(rawTcWVal)), u: NumberUnitType.POINT },
+            };
           }
-          builderBlocks.push(
+        }
+
+        const shdMatch = tcPrXml.match(/<w:shd\s[^>]*w:fill="([0-9a-fA-F]{6})"/);
+        const vAlignMatch = tcPrXml.match(/<w:vAlign\s[^>]*w:val="([^"]+)"/)?.[1];
+        const tcBordersXml = tcPrXml.match(/<w:tcBorders[\s>][\s\S]*?<\/w:tcBorders>/)?.[0] || '';
+        const parseTcBorderEdge = (
+          edgeTag: 'top' | 'bottom' | 'left' | 'right'
+        ): IDocCellBorderEdgeSpec | undefined => {
+          const em = tcBordersXml.match(new RegExp(`<w:${edgeTag}\\b([^>]*)\\/?>`));
+          if (!em) return undefined;
+          const eAttrs = em[1] || '';
+          const rawVal = (eAttrs.match(/w:val="([^"]+)"/)?.[1] || 'single').toLowerCase();
+          if (rawVal === 'none' || rawVal === 'nil') {
+            return { style: 'none', widthPt: 0 };
+          }
+          const szEighths = Number(eAttrs.match(/w:sz="(\d+)"/)?.[1] ?? 4);
+          const widthPt = Math.max(0.25, Math.round((szEighths / 8) * 100) / 100);
+          const rawColor = (
+            eAttrs.match(/w:color="([0-9a-fA-F]{6})"/)?.[1] || 'CBD5E1'
+          ).toUpperCase();
+          const style: IDocCellBorderEdgeSpec['style'] =
+            rawVal === 'double'
+              ? 'double'
+              : rawVal.includes('dash')
+                ? 'dashed'
+                : rawVal.includes('dot')
+                  ? 'dotted'
+                  : 'single';
+          return { style, widthPt, color: `#${rawColor}` };
+        };
+        const parsedCellBorders: IDocTableCellBorders = {};
+        const effectiveColCount = Math.max(colWidthsPt.length, tcMatches.length, gridCol + colSpan);
+        const inhTop = trIdx === 0 ? tblLevelBorders.top : tblLevelBorders.insideH;
+        const inhBot =
+          trIdx === trMatches.length - 1 ? tblLevelBorders.bottom : tblLevelBorders.insideH;
+        const inhLeft = gridCol === 0 ? tblLevelBorders.left : tblLevelBorders.insideV;
+        const inhRight =
+          gridCol + colSpan >= effectiveColCount ? tblLevelBorders.right : tblLevelBorders.insideV;
+        const bTop = tcBordersXml ? parseTcBorderEdge('top') : undefined;
+        const bBot = tcBordersXml ? parseTcBorderEdge('bottom') : undefined;
+        const bLeft = tcBordersXml ? parseTcBorderEdge('left') : undefined;
+        const bRight = tcBordersXml ? parseTcBorderEdge('right') : undefined;
+        parsedCellBorders.top = bTop ?? inhTop;
+        parsedCellBorders.bottom = bBot ?? inhBot;
+        parsedCellBorders.left = bLeft ?? inhLeft;
+        parsedCellBorders.right = bRight ?? inhRight;
+        const hasExplicitCellBorders = Boolean(bTop || bBot || bLeft || bRight);
+        const hasTl2Br =
+          /<w:tl2br\b/.test(tcBordersXml) &&
+          !/<w:tl2br\b[^>]*w:val="(?:none|nil)"/.test(tcBordersXml);
+        const hasTr2Bl =
+          /<w:tr2bl\b/.test(tcBordersXml) &&
+          !/<w:tr2bl\b[^>]*w:val="(?:none|nil)"/.test(tcBordersXml);
+        const cellProps: IDocTableCellProperties = {};
+        if (hasTl2Br && hasTr2Bl) cellProps.slashType = 'both';
+        else if (hasTl2Br) cellProps.slashType = 'back';
+        else if (hasTr2Bl) cellProps.slashType = 'forward';
+        if (vAlignMatch === 'top' || vAlignMatch === 'center' || vAlignMatch === 'bottom') {
+          cellProps.verticalAlign = vAlignMatch;
+        }
+        if (shdMatch) {
+          cellProps.backgroundColor = `#${shdMatch[1].toUpperCase()}`;
+        }
+        if (hasExplicitCellBorders) {
+          cellProps.borders = {
+            ...(bTop ? { top: bTop } : {}),
+            ...(bBot ? { bottom: bBot } : {}),
+            ...(bLeft ? { left: bLeft } : {}),
+            ...(bRight ? { right: bRight } : {}),
+          };
+        }
+        if (Object.keys(cellProps).length > 0) {
+          xmlTableCellProperties[`${tableId}:${rowIdx}:${gridCol}`] = cellProps;
+        }
+
+        if (isVMergeContinue && activeVMerges.has(gridCol)) {
+          const masterInfo = activeVMerges.get(gridCol)!;
+          const masterCell = rows[masterInfo.startRow]?.[gridCol];
+          if (masterCell) {
+            masterCell.rowSpan = (masterCell.rowSpan ?? 1) + 1;
+          }
+          rowCells.push({
+            text: '',
+            colSpan,
+            rowSpan: 0,
+            borders: parsedCellBorders,
+            ...(tcWidthType ? { tcWidthType } : {}),
+            ...(cellSize ? { cellSize } : {}),
+            ...(yudaoTcWidthPct !== undefined ? { yudaoTcWidthPct } : {}),
+          });
+          for (let k = 1; k < colSpan; k++) {
+            rowCells.push({ text: '', colSpan: 0, rowSpan: 0 });
+          }
+        } else {
+          if (isVMergeRestart) {
+            activeVMerges.set(gridCol, { startRow: rowIdx, colSpan });
+          } else {
+            activeVMerges.delete(gridCol);
+          }
+          const tcBodyOnly = tcPrXml ? tcXml.replace(tcPrXml, '') : tcXml;
+          const tcInnerMatch = tcBodyOnly.match(/^<w:tc(?=[\s>])[^>]*>([\s\S]*)<\/w:tc>$/);
+          const tcInnerXml = tcInnerMatch ? tcInnerMatch[1] : tcBodyOnly;
+          const tcPXmlList = unwrapCellParagraphBlocks(tcInnerXml);
+          const tcParas =
+            tcPXmlList.length > 0
+              ? tcPXmlList.map((pXmlItem) =>
+                  parseParagraphXmlToBuilder(
+                    pXmlItem,
+                    storyRelsMap,
+                    entries,
+                    collectedDrawings,
+                    storyInlineQueue,
+                    warningsCounter,
+                    numCtx
+                  )
+                )
+              : undefined;
+          const cellTexts = Array.from(
+            tcXml.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g)
+          ).map((m) => unescapeXml(m[1]));
+          const firstRunMatch = tcXml.match(/<w:r[\s>][\s\S]*?<\/w:r>/);
+
+          rowCells.push({
+            text: cellTexts.join('\n'),
+            style: firstRunMatch
+              ? parseRunStyleFromXml(firstRunMatch[0], themeFonts)
+              : undefined,
+            colSpan,
+            rowSpan: 1,
+            backgroundRgb: shdMatch ? `#${shdMatch[1]}` : undefined,
+            borders: parsedCellBorders,
+            ...(tcWidthType ? { tcWidthType } : {}),
+            ...(cellSize ? { cellSize } : {}),
+            ...(yudaoTcWidthPct !== undefined ? { yudaoTcWidthPct } : {}),
+            ...(tcParas ? { paragraphs: tcParas } : {}),
+          });
+          for (let k = 1; k < colSpan; k++) {
+            rowCells.push({ text: '', colSpan: 0, rowSpan: 1 });
+          }
+        }
+
+        gridCol += colSpan;
+      }
+
+      if (rowCells.length > 0) {
+        rows.push(rowCells);
+        rowMeta.push({
+          ...(rowCantSplit !== undefined ? { cantSplit: rowCantSplit } : {}),
+          trHeight: rowTrHeight,
+        });
+      }
+    });
+
+    if (colWidthsPt.length === 0 && rows[0]?.length) {
+      const derivedCols: number[] = [];
+      let cCursor = 0;
+      while (cCursor < rows[0].length) {
+        const cell = rows[0][cCursor];
+        const span = Math.max(1, cell.colSpan ?? 1);
+        const wPt = cell.cellSize?.width?.v;
+        if (typeof wPt === 'number' && wPt > 0) {
+          const each = Math.max(1, Math.round((wPt / span) * 100) / 100);
+          for (let k = 0; k < span; k++) derivedCols.push(each);
+        } else {
+          derivedCols.length = 0;
+          break;
+        }
+        cCursor += span;
+      }
+      if (derivedCols.length > 0) {
+        colWidthsPt = derivedCols;
+      }
+    }
+
+    if (rows.length === 0) return null;
+    return {
+      kind: 'table',
+      tableId,
+      columnWidthsPt: colWidthsPt.length > 0 ? colWidthsPt : undefined,
+      repeatHeaderRow,
+      headerRowCount,
+      rows,
+      rowMeta,
+      ...(tableSize ? { tableSize } : {}),
+      ...(tableLayout !== undefined ? { tableLayout } : {}),
+      ...(yudaoTblWidthType ? { yudaoTblWidthType } : {}),
+      ...(yudaoTblWidthDxa !== undefined ? { yudaoTblWidthDxa } : {}),
+      ...(yudaoTblWidthPct !== undefined ? { yudaoTblWidthPct } : {}),
+    };
+  };
+
+  const parseStoryBlocksFromXml = (
+    storyXml: string,
+    storyRelsMap: Map<string, string>,
+    storyInlineQueue: Array<{ blockId: string }>,
+    allowTocDetection: boolean
+  ): DocBuilderBlockInput[] => {
+    const storyBlocks: DocBuilderBlockInput[] = [];
+    let topLevelParaCounter = 0;
+
+    const appendBlocksFromXml = (containerXml: string) => {
+      const items = tokenizeBodyTopLevelBlocks(containerXml);
+      for (const item of items) {
+        if (item.tag === 'p') {
+          storyBlocks.push(
             parseParagraphXmlToBuilder(
-              ib.xml,
-              relsMap,
+              item.xml,
+              storyRelsMap,
               entries,
               collectedDrawings,
-              inlineBlocksQueue,
+              storyInlineQueue,
               warningsCounter,
               numCtx
             )
           );
           topLevelParaCounter++;
-        }
-        if (topLevelParaCounter > startIdx) {
-          detectedTocSpan = {
-            startTopParaIdx: startIdx,
-            endTopParaIdx: topLevelParaCounter - 1,
-            maxLevel: maxLvl,
-            showPageNumbers: !hidePg,
-          };
-        }
-      } else {
-        for (const ib of innerBlocks) {
-          if (ib.tag === 'p') {
-            builderBlocks.push(
-              parseParagraphXmlToBuilder(
-                ib.xml,
-                relsMap,
-                entries,
-                collectedDrawings,
-                inlineBlocksQueue,
-                warningsCounter,
-                numCtx
-              )
-            );
-            topLevelParaCounter++;
-          }
-        }
-      }
-    } else if (item.tag === 'tbl') {
-      const tableId = `tbl_${generateRandomId(6)}`;
-      const tblPrXml = item.xml.match(/<w:tblPr[\s>][\s\S]*?<\/w:tblPr>/)?.[0] || '';
-      if (/<w:bidiVisual(?:\s|\/|>)/.test(tblPrXml) && !/<w:bidiVisual\s[^>]*w:val="(?:0|false)"/.test(tblPrXml)) {
-        xmlTableDirections[tableId] = 'rtl';
-      }
-      if (/<w:tblW\b[^>]*w:type="pct"/.test(tblPrXml)) {
-        xmlTableAutoFitWindow.add(tableId);
-      }
-      const detectedPreset = parseTblBordersPreset(tblPrXml);
-      if (detectedPreset) {
-        xmlTableBorderPresets[tableId] = detectedPreset;
-      }
-
-      const colWidthsPt = Array.from(item.xml.matchAll(/<w:gridCol\s[^>]*w:w="(\d+)"/g)).map((m) =>
-        Math.max(24, Math.round(Number(m[1]) / 20))
-      );
-      const trMatches = item.xml.match(/<w:tr[\s>][\s\S]*?<\/w:tr>/g) ?? [];
-      let headerRowCount = 0;
-      while (
-        headerRowCount < trMatches.length &&
-        /<w:tblHeader(?:\s|\/|>)/.test(trMatches[headerRowCount])
-      ) {
-        headerRowCount++;
-      }
-      const repeatHeaderRow = headerRowCount > 0;
-      const rows: Array<Array<IDocBuilderTableCellInput>> = [];
-      const activeVMerges = new Map<number, { startRow: number; colSpan: number }>();
-
-      trMatches.forEach((trXml) => {
-        const tcMatches = trXml.match(/<w:tc[\s>][\s\S]*?<\/w:tc>/g) ?? [];
-        const rowIdx = rows.length;
-        const rowCells: IDocBuilderTableCellInput[] = [];
-        let gridCol = 0;
-
-        for (const tcXml of tcMatches) {
-          const tcPrXml = tcXml.match(/<w:tcPr[\s>][\s\S]*?<\/w:tcPr>/)?.[0] || '';
-          const spanMatch = tcPrXml.match(/<w:gridSpan\s[^>]*w:val="(\d+)"/);
-          const colSpan = spanMatch ? Math.max(1, Number(spanMatch[1])) : 1;
-          const vMergeTag = tcPrXml.match(/<w:vMerge\b([^>]*)\/?>/);
-          const isVMergeRestart = Boolean(vMergeTag && /w:val="restart"/.test(vMergeTag[1] || ''));
-          const isVMergeContinue = Boolean(vMergeTag && !isVMergeRestart);
-
-          const shdMatch = tcPrXml.match(/<w:shd\s[^>]*w:fill="([0-9a-fA-F]{6})"/);
-          const vAlignMatch = tcPrXml.match(/<w:vAlign\s[^>]*w:val="([^"]+)"/)?.[1];
-          const tcBordersXml = tcPrXml.match(/<w:tcBorders[\s>][\s\S]*?<\/w:tcBorders>/)?.[0] || '';
-          const parseTcBorderEdge = (edgeTag: 'top' | 'bottom' | 'left' | 'right'): IDocCellBorderEdgeSpec | undefined => {
-            const em = tcBordersXml.match(new RegExp(`<w:${edgeTag}\\b([^>]*)\\/?>`));
-            if (!em) return undefined;
-            const eAttrs = em[1] || '';
-            const rawVal = (eAttrs.match(/w:val="([^"]+)"/)?.[1] || 'single').toLowerCase();
-            if (rawVal === 'none' || rawVal === 'nil') {
-              return { style: 'none', widthPt: 0 };
+        } else if (item.tag === 'sdt') {
+          const isTocSdt =
+            allowTocDetection &&
+            (/<w:docPartGallery\s[^>]*w:val="Table of Contents"/i.test(item.xml) ||
+              /\bTOC\s+\\o\b/.test(item.xml));
+          const cStart = item.xml.match(/<w:sdtContent(?=[\s>])[^>]*>/);
+          const cEnd = item.xml.lastIndexOf('</w:sdtContent>');
+          const innerContent =
+            cStart && cEnd > (cStart.index ?? 0)
+              ? item.xml.slice((cStart.index ?? 0) + cStart[0].length, cEnd)
+              : item.xml;
+          if (isTocSdt) {
+            const innerBlocks = tokenizeBodyTopLevelBlocks(innerContent);
+            const instrMatch = item.xml.match(/TOC\s+\\o\s+(?:&quot;|")1-(\d+)(?:&quot;|")/);
+            const maxLvl = instrMatch ? Math.max(1, Math.min(6, Number(instrMatch[1]))) : 3;
+            const hidePg = /\s\\n\b/.test(item.xml);
+            const startIdx = topLevelParaCounter;
+            for (const ib of innerBlocks) {
+              if (ib.tag !== 'p') continue;
+              if (/<w:fldChar\b/.test(ib.xml) && !/<w:t(?=[\s>])/.test(ib.xml)) {
+                continue;
+              }
+              storyBlocks.push(
+                parseParagraphXmlToBuilder(
+                  ib.xml,
+                  storyRelsMap,
+                  entries,
+                  collectedDrawings,
+                  storyInlineQueue,
+                  warningsCounter,
+                  numCtx
+                )
+              );
+              topLevelParaCounter++;
             }
-            const szEighths = Number(eAttrs.match(/w:sz="(\d+)"/)?.[1] ?? 4);
-            const widthPt = Math.max(0.25, Math.round((szEighths / 8) * 100) / 100);
-            const rawColor = (eAttrs.match(/w:color="([0-9a-fA-F]{6})"/)?.[1] || 'CBD5E1').toUpperCase();
-            const style: IDocCellBorderEdgeSpec['style'] =
-              rawVal === 'double'
-                ? 'double'
-                : rawVal.includes('dash')
-                  ? 'dashed'
-                  : rawVal.includes('dot')
-                    ? 'dotted'
-                    : 'single';
-            return { style, widthPt, color: `#${rawColor}` };
-          };
-          const parsedCellBorders: IDocTableCellBorders = {};
-          if (tcBordersXml) {
-            const bTop = parseTcBorderEdge('top');
-            const bBot = parseTcBorderEdge('bottom');
-            const bLeft = parseTcBorderEdge('left');
-            const bRight = parseTcBorderEdge('right');
-            if (bTop) parsedCellBorders.top = bTop;
-            if (bBot) parsedCellBorders.bottom = bBot;
-            if (bLeft) parsedCellBorders.left = bLeft;
-            if (bRight) parsedCellBorders.right = bRight;
-          }
-          const hasCellBorders = Object.keys(parsedCellBorders).length > 0;
-          const hasTl2Br =
-            /<w:tl2br\b/.test(tcBordersXml) && !/<w:tl2br\b[^>]*w:val="(?:none|nil)"/.test(tcBordersXml);
-          const hasTr2Bl =
-            /<w:tr2bl\b/.test(tcBordersXml) && !/<w:tr2bl\b[^>]*w:val="(?:none|nil)"/.test(tcBordersXml);
-          const cellProps: IDocTableCellProperties = {};
-          if (hasTl2Br && hasTr2Bl) cellProps.slashType = 'both';
-          else if (hasTl2Br) cellProps.slashType = 'back';
-          else if (hasTr2Bl) cellProps.slashType = 'forward';
-          if (vAlignMatch === 'top' || vAlignMatch === 'center' || vAlignMatch === 'bottom') {
-            cellProps.verticalAlign = vAlignMatch;
-          }
-          if (shdMatch) {
-            cellProps.backgroundColor = `#${shdMatch[1].toUpperCase()}`;
-          }
-          if (hasCellBorders) {
-            cellProps.borders = parsedCellBorders;
-          }
-          if (Object.keys(cellProps).length > 0) {
-            xmlTableCellProperties[`${tableId}:${rowIdx}:${gridCol}`] = cellProps;
-          }
-
-          if (isVMergeContinue && activeVMerges.has(gridCol)) {
-            const masterInfo = activeVMerges.get(gridCol)!;
-            const masterCell = rows[masterInfo.startRow]?.[gridCol];
-            if (masterCell) {
-              masterCell.rowSpan = (masterCell.rowSpan ?? 1) + 1;
-            }
-            rowCells.push({
-              text: '',
-              colSpan,
-              rowSpan: 0,
-            });
-            for (let k = 1; k < colSpan; k++) {
-              rowCells.push({ text: '', colSpan: 0, rowSpan: 0 });
+            if (topLevelParaCounter > startIdx) {
+              detectedTocSpan = {
+                startTopParaIdx: startIdx,
+                endTopParaIdx: topLevelParaCounter - 1,
+                maxLevel: maxLvl,
+                showPageNumbers: !hidePg,
+              };
             }
           } else {
-            if (isVMergeRestart) {
-              activeVMerges.set(gridCol, { startRow: rowIdx, colSpan });
-            } else {
-              activeVMerges.delete(gridCol);
-            }
-            const tcBodyOnly = tcPrXml ? tcXml.replace(tcPrXml, '') : tcXml;
-            const tcInnerMatch = tcBodyOnly.match(/^<w:tc(?=[\s>])[^>]*>([\s\S]*)<\/w:tc>$/);
-            const tcInnerXml = tcInnerMatch ? tcInnerMatch[1] : tcBodyOnly;
-            const tcPBlocks = tokenizeBodyTopLevelBlocks(tcInnerXml).filter((b) => b.tag === 'p');
-            const tcParas =
-              tcPBlocks.length > 0
-                ? tcPBlocks.map((pb) =>
-                    parseParagraphXmlToBuilder(
-                      pb.xml,
-                      relsMap,
-                      entries,
-                      collectedDrawings,
-                      inlineBlocksQueue,
-                      warningsCounter,
-                      numCtx
-                    )
-                  )
-                : undefined;
-            const cellTexts = Array.from(
-              tcXml.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g)
-            ).map((m) => unescapeXml(m[1]));
-            const firstRunMatch = tcXml.match(/<w:r[\s>][\s\S]*?<\/w:r>/);
-
-            rowCells.push({
-              text: cellTexts.join('\n'),
-              style: firstRunMatch ? parseRunStyleFromXml(firstRunMatch[0]) : undefined,
-              colSpan,
-              rowSpan: 1,
-              backgroundRgb: shdMatch ? `#${shdMatch[1]}` : undefined,
-              ...(hasCellBorders ? { borders: parsedCellBorders } : {}),
-              ...(tcParas ? { paragraphs: tcParas } : {}),
-            });
-            for (let k = 1; k < colSpan; k++) {
-              rowCells.push({ text: '', colSpan: 0, rowSpan: 1 });
-            }
+            appendBlocksFromXml(innerContent);
           }
-
-          gridCol += colSpan;
+        } else if (item.tag === 'tbl') {
+          const builtTbl = parseTableXmlToBuilder(item.xml, storyRelsMap, storyInlineQueue);
+          if (builtTbl) {
+            storyBlocks.push(builtTbl);
+          }
         }
-
-        if (rowCells.length > 0) {
-          rows.push(rowCells);
-        }
-      });
-
-      if (rows.length > 0) {
-        builderBlocks.push({
-          kind: 'table',
-          tableId,
-          columnWidthsPt: colWidthsPt.length > 0 ? colWidthsPt : undefined,
-          repeatHeaderRow,
-          headerRowCount,
-          rows,
-        });
       }
-    }
-  }
+    };
+
+    appendBlocksFromXml(storyXml);
+    return storyBlocks;
+  };
+
+  const builderBlocks = parseStoryBlocksFromXml(bodyXml, relsMap, inlineBlocksQueue, true);
 
   // Page size & margins from `<w:sectPr>`
-  const pgSzMatch = xml.match(/<w:pgSz\s[^>]*w:w="(\d+)"[^>]*w:h="(\d+)"/);
-  const pageWidthPt = pgSzMatch ? Math.round((Number(pgSzMatch[1]) / 20) * 100) / 100 : 595.28;
-  const pageHeightPt = pgSzMatch ? Math.round((Number(pgSzMatch[2]) / 20) * 100) / 100 : 841.89;
+  const trailingSectMatch = bodyXml.match(
+    /<w:sectPr(?=[\s>])(?![\s\S]*<w:sectPr)([\s\S]*?)<\/w:sectPr>/
+  );
+  const sectPrXml = trailingSectMatch ? trailingSectMatch[0] : xml;
+  const pgSzTag = sectPrXml.match(/<w:pgSz\b([^>]*)\/?>/) ?? xml.match(/<w:pgSz\b([^>]*)\/?>/);
+  const pgSzAttrs = pgSzTag?.[1] || '';
+  const pgSzW = pgSzAttrs.match(/\bw:w="(\d+)"/)?.[1];
+  const pgSzH = pgSzAttrs.match(/\bw:h="(\d+)"/)?.[1];
+  const pageWidthPt = pgSzW ? dxaToPt(Number(pgSzW)) : 595.28;
+  const pageHeightPt = pgSzH ? dxaToPt(Number(pgSzH)) : 841.89;
 
   const docData = buildStructuredDocData({
     id: docUnitId,
@@ -5125,20 +6667,91 @@ export async function parseDocxBytesWithReport(
     pageHeightPt,
   });
 
+  if (themeFonts && docData.documentStyle) {
+    if (themeFonts.majorLatin || themeFonts.minorLatin) {
+      docData.documentStyle.latinFontScheme = {
+        ...(themeFonts.majorLatin ? { major: themeFonts.majorLatin } : {}),
+        ...(themeFonts.minorLatin ? { minor: themeFonts.minorLatin } : {}),
+      };
+    }
+    if (themeFonts.majorEastAsia || themeFonts.minorEastAsia) {
+      docData.documentStyle.eastAsiaFontScheme = {
+        major: { ...(themeFonts.majorEastAsia ? { fontFamily: themeFonts.majorEastAsia } : {}) },
+        minor: { ...(themeFonts.minorEastAsia ? { fontFamily: themeFonts.minorEastAsia } : {}) },
+      };
+    }
+  }
+
+  const stylesBytes = entries.get('word/styles.xml');
+  if (stylesBytes) {
+    parseStylesXmlIntoDoc(decoder.decode(stylesBytes), themeFonts, docData);
+  }
+
   for (const autoTblId of xmlTableAutoFitWindow) {
     if (docData.tableSource?.[autoTblId]) {
       (docData.tableSource[autoTblId] as any).yudaoAutoFitMode = 'window';
     }
   }
 
-  const pgMarMatch = xml.match(
-    /<w:pgMar\s[^>]*w:top="(\d+)"[^>]*w:right="(\d+)"[^>]*w:bottom="(\d+)"[^>]*w:left="(\d+)"/
-  );
-  if (pgMarMatch && docData.documentStyle) {
-    docData.documentStyle.marginTop = Math.round(Number(pgMarMatch[1]) / 20);
-    docData.documentStyle.marginRight = Math.round(Number(pgMarMatch[2]) / 20);
-    docData.documentStyle.marginBottom = Math.round(Number(pgMarMatch[3]) / 20);
-    docData.documentStyle.marginLeft = Math.round(Number(pgMarMatch[4]) / 20);
+  const pgMarTag = sectPrXml.match(/<w:pgMar\b([^>]*)\/?>/) ?? xml.match(/<w:pgMar\b([^>]*)\/?>/);
+  if (pgMarTag && docData.documentStyle) {
+    const pmAttrs = pgMarTag[1] || '';
+    const pmTop = pmAttrs.match(/\bw:top="(-?\d+)"/)?.[1];
+    const pmRight = pmAttrs.match(/\bw:right="(-?\d+)"/)?.[1];
+    const pmBottom = pmAttrs.match(/\bw:bottom="(-?\d+)"/)?.[1];
+    const pmLeft = pmAttrs.match(/\bw:left="(-?\d+)"/)?.[1];
+    const pmHeader = pmAttrs.match(/\bw:header="(-?\d+)"/)?.[1];
+    const pmFooter = pmAttrs.match(/\bw:footer="(-?\d+)"/)?.[1];
+    if (pmTop !== undefined) docData.documentStyle.marginTop = dxaToPt(Math.max(0, Number(pmTop)));
+    if (pmRight !== undefined) {
+      docData.documentStyle.marginRight = dxaToPt(Math.max(0, Number(pmRight)));
+    }
+    if (pmBottom !== undefined) {
+      docData.documentStyle.marginBottom = dxaToPt(Math.max(0, Number(pmBottom)));
+    }
+    if (pmLeft !== undefined) docData.documentStyle.marginLeft = dxaToPt(Math.max(0, Number(pmLeft)));
+    if (pmHeader !== undefined) {
+      docData.documentStyle.marginHeader = dxaToPt(Math.max(0, Number(pmHeader)));
+    }
+    if (pmFooter !== undefined) {
+      docData.documentStyle.marginFooter = dxaToPt(Math.max(0, Number(pmFooter)));
+    }
+  }
+
+  if (docData.documentStyle) {
+    (docData.documentStyle as any).documentFlavor = 1;
+  }
+  const docGridTag =
+    sectPrXml.match(/<w:docGrid\b([^>]*)\/?>/) ?? xml.match(/<w:docGrid\b([^>]*)\/?>/);
+  if (docGridTag && docData.documentStyle) {
+    const dgAttrs = docGridTag[1] || '';
+    const dgTypeRaw = dgAttrs.match(/\bw:type="([^"]+)"/)?.[1];
+    const dgLinePitchRaw = dgAttrs.match(/\bw:linePitch="(-?\d+)"/)?.[1];
+    const dgCharSpaceRaw = dgAttrs.match(/\bw:charSpace="(-?\d+)"/)?.[1];
+    const savedGrid: { type?: string; linePitch?: number; charSpace?: number } = {};
+    if (dgTypeRaw) {
+      savedGrid.type = dgTypeRaw;
+      const lowerDg = dgTypeRaw.toLowerCase();
+      (docData.documentStyle as any).gridType =
+        lowerDg === 'lines'
+          ? GridType.LINES
+          : lowerDg === 'linesandchars'
+            ? GridType.LINES_AND_CHARS
+            : lowerDg === 'snaptochars'
+              ? GridType.SNAP_TO_CHARS
+              : GridType.DEFAULT;
+    }
+    if (dgLinePitchRaw !== undefined) {
+      savedGrid.linePitch = Number(dgLinePitchRaw);
+      (docData.documentStyle as any).linePitch = dxaToPt(Math.max(0, Number(dgLinePitchRaw)));
+    }
+    if (dgCharSpaceRaw !== undefined) {
+      savedGrid.charSpace = Number(dgCharSpaceRaw);
+      (docData.documentStyle as any).charSpace = Number(dgCharSpaceRaw);
+    }
+    if (Object.keys(savedGrid).length > 0) {
+      (docData.documentStyle as any).yudaoDocGrid = savedGrid;
+    }
   }
 
   // Multi-column section (`<w:cols w:num="..." w:equalWidth="0" w:sep="1"><w:col w:w="..." w:space="..."/></w:cols>`)
@@ -5333,7 +6946,10 @@ export async function parseDocxBytesWithReport(
   }
 
   // Parse Multi-Header & Multi-Footer parts (`default`, `first`, `even` + `titlePg` + `settings.xml`)
-  const parseHfBodyFromZip = (rId: string, fallbackZipName: string): IDocumentBody | null => {
+  const parseHfBodyFromZip = (
+    rId: string,
+    fallbackZipName: string
+  ): { body: IDocumentBody; tableSource?: Record<string, ITable> } | null => {
     const target = relsMap.get(rId);
     const key = target
       ? target.startsWith('word/')
@@ -5343,6 +6959,8 @@ export async function parseDocxBytesWithReport(
     const hfBytes = entries.get(key);
     if (!hfBytes) return null;
     const hfXml = decoder.decode(hfBytes);
+    const hfInnerMatch = hfXml.match(/<w:(?:hdr|ftr)[\s>]([\s\S]*?)<\/w:(?:hdr|ftr)>/);
+    const hfBodyXml = hfInnerMatch ? hfInnerMatch[1] : hfXml;
     const hfFileName = key.split('/').pop() || 'header1.xml';
     const hfRelsBytes = entries.get(`word/_rels/${hfFileName}.rels`);
     const hfRelsMap = new Map<string, string>(relsMap);
@@ -5353,48 +6971,71 @@ export async function parseDocxBytesWithReport(
       }
     }
     const hfQueue: Array<{ blockId: string }> = [];
-    const pBlocks = tokenizeBodyTopLevelBlocks(hfXml).filter((b) => b.tag === 'p');
-    const paras: IDocBuilderParagraphInput[] =
-      pBlocks.length > 0
-        ? pBlocks.map((pb) =>
-            parseParagraphXmlToBuilder(
-              pb.xml,
-              hfRelsMap,
-              entries,
-              collectedDrawings,
-              hfQueue,
-              { floatingImages: 0 },
-              numCtx
-            )
-          )
-        : [
-            {
-              segments: [
-                Array.from(hfXml.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g))
-                  .map((m) => unescapeXml(m[1]))
-                  .join(''),
-              ],
-            },
-          ];
-    const hfDoc = buildStructuredDocData({ title: key, paragraphs: paras });
+    const hfBlocks = parseStoryBlocksFromXml(hfBodyXml, hfRelsMap, hfQueue, false);
+    const hfDoc = buildStructuredDocData({
+      id: docUnitId,
+      title: key,
+      blocks:
+        hfBlocks.length > 0
+          ? hfBlocks
+          : [
+              {
+                segments: [
+                  Array.from(hfBodyXml.matchAll(/<w:t(?=[\s>])[^>]*>([\s\S]*?)<\/w:t>/g))
+                    .map((m) => unescapeXml(m[1]))
+                    .join(''),
+                ],
+              },
+            ],
+      pageWidthPt,
+      pageHeightPt,
+    });
+    if (hfDoc.tableSource && Object.keys(hfDoc.tableSource).length > 0) {
+      for (const autoTblId of xmlTableAutoFitWindow) {
+        if (hfDoc.tableSource[autoTblId]) {
+          (hfDoc.tableSource[autoTblId] as any).yudaoAutoFitMode = 'window';
+        }
+      }
+      docData.tableSource = {
+        ...(docData.tableSource ?? {}),
+        ...hfDoc.tableSource,
+      };
+    }
     if (hfDoc.body && hfQueue.length > 0) {
       const hfStream = hfDoc.body.dataStream;
       const hfCustomBlocks: NonNullable<IDocumentBody['customBlocks']> = [];
       let hq = 0;
       for (let i = 0; i < hfStream.length && hq < hfQueue.length; i++) {
         if (hfStream[i] === DataStreamTreeTokenType.CUSTOM_BLOCK) {
+          const blkId = hfQueue[hq++].blockId;
           hfCustomBlocks.push({
             startIndex: i,
-            blockId: hfQueue[hq++].blockId,
+            blockId: blkId,
             blockType: 0,
           });
+          const drw = collectedDrawings[blkId];
+          if (drw) {
+            drw.isMultiTransform = BooleanNumber.TRUE;
+            drw.transforms =
+              Array.isArray(drw.transforms) && drw.transforms.length > 0
+                ? drw.transforms
+                : drw.transform
+                  ? [Tools.deepClone(drw.transform)]
+                  : [];
+          }
         }
       }
       hfDoc.body.customBlocks = hfCustomBlocks;
       docData.drawings = collectedDrawings;
       docData.drawingsOrder = Object.keys(collectedDrawings);
     }
-    return hfDoc.body ?? null;
+    if (!hfDoc.body) return null;
+    return {
+      body: hfDoc.body,
+      ...(hfDoc.tableSource && Object.keys(hfDoc.tableSource).length > 0
+        ? { tableSource: hfDoc.tableSource }
+        : {}),
+    };
   };
 
   const parsedHeaders: NonNullable<IDocumentData['headers']> = {};
@@ -5404,16 +7045,28 @@ export async function parseDocxBytesWithReport(
     if (!rId) continue;
     if (relsMap.get(rId)?.endsWith('header_wm.xml')) continue;
     const rawType = (attrs.match(/w:type="([^"]+)"/)?.[1] || 'default').toLowerCase();
-    const headerBody = parseHfBodyFromZip(rId, 'word/header1.xml');
-    if (!headerBody) continue;
+    const headerRes = parseHfBodyFromZip(rId, 'word/header1.xml');
+    if (!headerRes) continue;
     if (rawType === 'first') {
-      parsedHeaders.firstPageHeader = { headerId: 'firstPageHeader', body: headerBody };
+      parsedHeaders.firstPageHeader = {
+        headerId: 'firstPageHeader',
+        body: headerRes.body,
+        ...(headerRes.tableSource ? ({ tableSource: headerRes.tableSource } as any) : {}),
+      };
       docData.documentStyle.firstPageHeaderId = 'firstPageHeader';
     } else if (rawType === 'even') {
-      parsedHeaders.evenPageHeader = { headerId: 'evenPageHeader', body: headerBody };
+      parsedHeaders.evenPageHeader = {
+        headerId: 'evenPageHeader',
+        body: headerRes.body,
+        ...(headerRes.tableSource ? ({ tableSource: headerRes.tableSource } as any) : {}),
+      };
       docData.documentStyle.evenPageHeaderId = 'evenPageHeader';
     } else {
-      parsedHeaders.defaultHeader = { headerId: 'defaultHeader', body: headerBody };
+      parsedHeaders.defaultHeader = {
+        headerId: 'defaultHeader',
+        body: headerRes.body,
+        ...(headerRes.tableSource ? ({ tableSource: headerRes.tableSource } as any) : {}),
+      };
       docData.documentStyle.defaultHeaderId = 'defaultHeader';
     }
   }
@@ -5427,16 +7080,28 @@ export async function parseDocxBytesWithReport(
     const rId = attrs.match(/r:id="([^"]+)"/)?.[1];
     if (!rId) continue;
     const rawType = (attrs.match(/w:type="([^"]+)"/)?.[1] || 'default').toLowerCase();
-    const footerBody = parseHfBodyFromZip(rId, 'word/footer1.xml');
-    if (!footerBody) continue;
+    const footerRes = parseHfBodyFromZip(rId, 'word/footer1.xml');
+    if (!footerRes) continue;
     if (rawType === 'first') {
-      parsedFooters.firstPageFooter = { footerId: 'firstPageFooter', body: footerBody };
+      parsedFooters.firstPageFooter = {
+        footerId: 'firstPageFooter',
+        body: footerRes.body,
+        ...(footerRes.tableSource ? ({ tableSource: footerRes.tableSource } as any) : {}),
+      };
       docData.documentStyle.firstPageFooterId = 'firstPageFooter';
     } else if (rawType === 'even') {
-      parsedFooters.evenPageFooter = { footerId: 'evenPageFooter', body: footerBody };
+      parsedFooters.evenPageFooter = {
+        footerId: 'evenPageFooter',
+        body: footerRes.body,
+        ...(footerRes.tableSource ? ({ tableSource: footerRes.tableSource } as any) : {}),
+      };
       docData.documentStyle.evenPageFooterId = 'evenPageFooter';
     } else {
-      parsedFooters.defaultFooter = { footerId: 'defaultFooter', body: footerBody };
+      parsedFooters.defaultFooter = {
+        footerId: 'defaultFooter',
+        body: footerRes.body,
+        ...(footerRes.tableSource ? ({ tableSource: footerRes.tableSource } as any) : {}),
+      };
       docData.documentStyle.defaultFooterId = 'defaultFooter';
     }
   }
@@ -5444,19 +7109,62 @@ export async function parseDocxBytesWithReport(
     docData.footers = parsedFooters;
   }
 
-  if (/<w:titlePg(?:\s|\/|>)/.test(xml) || docData.documentStyle.firstPageHeaderId || docData.documentStyle.firstPageFooterId) {
+  const titlePgTag =
+    sectPrXml.match(/<w:titlePg\b([^>]*)\/?>/) ?? xml.match(/<w:titlePg\b([^>]*)\/?>/);
+  const hasActiveTitlePg = Boolean(
+    titlePgTag && !/\bw:val="(?:0|false|off)"/i.test(titlePgTag[1] || '')
+  );
+  if (hasActiveTitlePg) {
     docData.documentStyle.useFirstPageHeaderFooter = BooleanNumber.TRUE;
+  } else if (
+    titlePgTag ||
+    docData.documentStyle.firstPageHeaderId ||
+    docData.documentStyle.firstPageFooterId
+  ) {
+    docData.documentStyle.useFirstPageHeaderFooter = BooleanNumber.FALSE;
   }
 
   const settingsBytes = entries.get('word/settings.xml');
   const settingsXml = settingsBytes ? decoder.decode(settingsBytes) : '';
+  const evenOddTag =
+    settingsXml.match(/<w:evenAndOddHeaders\b([^>]*)\/?>/) ??
+    xml.match(/<w:evenAndOddHeaders\b([^>]*)\/?>/);
+  const hasActiveEvenOdd = Boolean(
+    evenOddTag && !/\bw:val="(?:0|false|off)"/i.test(evenOddTag[1] || '')
+  );
   if (
-    /<w:evenAndOddHeaders(?:\s|\/|>)/.test(settingsXml) ||
-    /<w:evenAndOddHeaders(?:\s|\/|>)/.test(xml) ||
-    docData.documentStyle.evenPageHeaderId ||
-    docData.documentStyle.evenPageFooterId
+    hasActiveEvenOdd ||
+    (!evenOddTag &&
+      (docData.documentStyle.evenPageHeaderId || docData.documentStyle.evenPageFooterId))
   ) {
     docData.documentStyle.evenAndOddHeaders = BooleanNumber.TRUE;
+  }
+
+  if (docData.body?.sectionBreaks?.length && docData.documentStyle) {
+    const ds = docData.documentStyle;
+    for (const sb of docData.body.sectionBreaks) {
+      if (ds.useFirstPageHeaderFooter !== undefined) {
+        sb.useFirstPageHeaderFooter = ds.useFirstPageHeaderFooter;
+      }
+      if (ds.evenAndOddHeaders !== undefined) {
+        sb.evenAndOddHeaders = ds.evenAndOddHeaders;
+      }
+      if (ds.defaultHeaderId !== undefined) sb.defaultHeaderId = ds.defaultHeaderId;
+      if (ds.defaultFooterId !== undefined) sb.defaultFooterId = ds.defaultFooterId;
+      if (ds.firstPageHeaderId !== undefined) sb.firstPageHeaderId = ds.firstPageHeaderId;
+      if (ds.firstPageFooterId !== undefined) sb.firstPageFooterId = ds.firstPageFooterId;
+      if (ds.evenPageHeaderId !== undefined) sb.evenPageHeaderId = ds.evenPageHeaderId;
+      if (ds.evenPageFooterId !== undefined) sb.evenPageFooterId = ds.evenPageFooterId;
+      if (ds.marginTop !== undefined) sb.marginTop = ds.marginTop;
+      if (ds.marginBottom !== undefined) sb.marginBottom = ds.marginBottom;
+      if (ds.marginLeft !== undefined) sb.marginLeft = ds.marginLeft;
+      if (ds.marginRight !== undefined) sb.marginRight = ds.marginRight;
+      if (ds.marginHeader !== undefined) sb.marginHeader = ds.marginHeader;
+      if (ds.marginFooter !== undefined) sb.marginFooter = ds.marginFooter;
+      if ((ds as any).gridType !== undefined) sb.gridType = (ds as any).gridType;
+      if ((ds as any).linePitch !== undefined) sb.linePitch = (ds as any).linePitch;
+      if ((ds as any).charSpace !== undefined) sb.charSpace = (ds as any).charSpace;
+    }
   }
 
   // Parse `<w:pgBorders>`, `<w:lnNumType/>`, `<w:pgMar w:gutter="..."/>`, `<w:autoHyphenation/>`, `<w:gutterAtTop/>` from OOXML
@@ -5584,7 +7292,6 @@ export async function parseDocxBytesWithReport(
   const xmlParaPagination: Record<string, IDocParagraphPaginationSpec> = {};
   const xmlParaDirections: Record<string, DocTextDirection> = {};
   const xmlSectionOrientations: Record<string, DocPageOrientation> = {};
-  const trailingSectMatch = bodyXml.match(/<w:sectPr(?=[\s>])(?![\s\S]*<w:sectPr)([\s\S]*?)<\/w:sectPr>/);
   if (trailingSectMatch) {
     const tPgSz = trailingSectMatch[1].match(/<w:pgSz\b([^>]*)\/?>/);
     if (tPgSz && /\bw:orient="landscape"/.test(tPgSz[1] || '')) {
@@ -6119,8 +7826,13 @@ export async function parseDocxBytesWithReport(
   }
 
   renumberDocNotesInPlace(docData);
+  normalizeDocDrawingsAndPluginResource(docData);
 
-  const warnings = scanUnsupportedDocxFeatures(xml, warningsCounter.floatingImages);
+  const warnings = scanUnsupportedDocxFeatures(
+    xml,
+    warningsCounter.floatingImages,
+    warningsCounter.dynamicFields ?? 0
+  );
   return {
     documentData: docData,
     warnings,
