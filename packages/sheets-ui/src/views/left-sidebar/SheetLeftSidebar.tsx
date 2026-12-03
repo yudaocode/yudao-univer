@@ -94,6 +94,7 @@ export const SheetLeftSidebar: React.FC = () => {
   const datasets = metadata.datasets ?? [];
   const boundCells = scanWorkbookBoundCells(workbook.save(), metadata.sampleData, {
     implicitExpand: effectiveImplicitExpand,
+    placeholderSyntax: features.contextualCellBinding ? effectiveSyntax : 'any',
   });
 
   const handleJumpToCell = (item: ISheetBoundCellInfo) => {

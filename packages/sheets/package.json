@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-sheets",
-  "version": "1.6.207",
+  "version": "1.6.208",
   "description": "Univer Sheets enterprise enhancement core plugin: zero-dependency OOXML XLSX/XLS/CSV/HTML/PDF IO, cross-tab dataset expansion, pivot/chart engine & backend IO SPI",
   "license": "Apache-2.0",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",

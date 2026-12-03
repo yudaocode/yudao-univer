@@ -30,6 +30,7 @@ import type {
   ISheetTemplateMetadata,
   ISheetTreeConfig,
   SheetImplicitExpand,
+  SheetPlaceholderSyntax,
 } from '../types/sheet-report';
 import {
   applyConditionPropertiesToWorksheet,
@@ -498,29 +499,65 @@ function cloneCellFast(cell: Nullable<ICellData>): ICellData | undefined {
 }
 
 /** Supports `${order.no}`, `${#items.name}`, `${$param.dept}`, `$param.dept`, `#{items.group(dept)}`, and `#{销售明细.含税金额-元}` */
-const PLACEHOLDER_REGEX = /(?:\$|#)\{([#$]?[\p{L}\p{N}_.\[\](),\s-]+)\}/gu;
-const SINGLE_PLACEHOLDER_REGEX = /^(?:\$|#)\{([#$]?[\p{L}\p{N}_.\[\](),\s-]+)\}$/u;
+const PLACEHOLDER_INNER_PATTERN = '[#$]?\\s*[\\p{L}\\p{N}_][\\p{L}\\p{N}_.\\[\\](),\\s-]*';
+const PLACEHOLDER_REGEX = new RegExp(`(?:\\$|#)\\{(${PLACEHOLDER_INNER_PATTERN})\\}`, 'gu');
+const PLACEHOLDER_TEST_REGEX = new RegExp(`(?:\\$|#)\\{(${PLACEHOLDER_INNER_PATTERN})\\}`, 'u');
+const DOLLAR_PLACEHOLDER_REGEX = new RegExp(`\\$\\{(${PLACEHOLDER_INNER_PATTERN})\\}`, 'gu');
+const DOLLAR_PLACEHOLDER_TEST_REGEX = new RegExp(`\\$\\{(${PLACEHOLDER_INNER_PATTERN})\\}`, 'u');
+const HASH_PLACEHOLDER_REGEX = new RegExp(`#\\{(${PLACEHOLDER_INNER_PATTERN})\\}`, 'gu');
+const HASH_PLACEHOLDER_TEST_REGEX = new RegExp(`#\\{(${PLACEHOLDER_INNER_PATTERN})\\}`, 'u');
+const SINGLE_PLACEHOLDER_REGEX = new RegExp(`^(?:\\$|#)\\{(${PLACEHOLDER_INNER_PATTERN})\\}$`, 'u');
 const BARE_DOLLAR_PARAM_REGEX = /\$param\.([\p{L}\p{N}_.\[\]-]+)/gu;
+const BARE_DOLLAR_PARAM_TEST_REGEX = /\$param\.([\p{L}\p{N}_.\[\]-]+)/u;
 const SINGLE_BARE_DOLLAR_PARAM_REGEX = /^\$param\.([\p{L}\p{N}_.\[\]-]+)$/u;
 
-export function hasCellPlaceholder(raw: unknown): boolean {
-  if (typeof raw !== 'string') return false;
-  return raw.includes('${') || raw.includes('#{') || raw.includes('$param.');
+export interface IPlaceholderParseOptions {
+  syntax?: SheetPlaceholderSyntax | 'any';
 }
 
-export function extractCellPlaceholders(cell: Nullable<ICellData>): string[] {
+export function hasCellPlaceholder(
+  raw: unknown,
+  options?: IPlaceholderParseOptions
+): boolean {
+  if (typeof raw !== 'string') return false;
+  const syntax = options?.syntax ?? 'any';
+  if (syntax === 'hash') {
+    if (!raw.includes('#{')) return false;
+    return HASH_PLACEHOLDER_TEST_REGEX.test(raw);
+  }
+  if (syntax === 'dollar') {
+    if (!raw.includes('${') && !raw.includes('$param.')) return false;
+    return DOLLAR_PLACEHOLDER_TEST_REGEX.test(raw) || BARE_DOLLAR_PARAM_TEST_REGEX.test(raw);
+  }
+  if (!raw.includes('${') && !raw.includes('#{') && !raw.includes('$param.')) return false;
+  return PLACEHOLDER_TEST_REGEX.test(raw) || BARE_DOLLAR_PARAM_TEST_REGEX.test(raw);
+}
+
+export function extractCellPlaceholders(
+  cell: Nullable<ICellData>,
+  options?: IPlaceholderParseOptions
+): string[] {
   if (!cell || cell.v == null) return [];
   const str = String(cell.v);
-  if (!hasCellPlaceholder(str)) return [];
+  const syntax = options?.syntax ?? 'any';
+  if (!hasCellPlaceholder(str, options)) return [];
   const matches: string[] = [];
   let m: RegExpExecArray | null;
-  PLACEHOLDER_REGEX.lastIndex = 0;
-  while ((m = PLACEHOLDER_REGEX.exec(str)) !== null) {
-    matches.push(m[1]);
+  const tokenRe =
+    syntax === 'hash'
+      ? HASH_PLACEHOLDER_REGEX
+      : syntax === 'dollar'
+        ? DOLLAR_PLACEHOLDER_REGEX
+        : PLACEHOLDER_REGEX;
+  tokenRe.lastIndex = 0;
+  while ((m = tokenRe.exec(str)) !== null) {
+    matches.push(m[1].trim());
   }
-  BARE_DOLLAR_PARAM_REGEX.lastIndex = 0;
-  while ((m = BARE_DOLLAR_PARAM_REGEX.exec(str)) !== null) {
-    matches.push(`$param.${m[1]}`);
+  if (syntax !== 'hash') {
+    BARE_DOLLAR_PARAM_REGEX.lastIndex = 0;
+    while ((m = BARE_DOLLAR_PARAM_REGEX.exec(str)) !== null) {
+      matches.push(`$param.${m[1]}`);
+    }
   }
   return matches;
 }
@@ -531,11 +568,15 @@ export function extractCellPlaceholders(cell: Nullable<ICellData>): string[] {
 export function scanWorkbookBoundCells(
   workbook: IWorkbookData | null | undefined,
   sampleData?: Record<string, unknown>,
-  options?: { implicitExpand?: SheetImplicitExpand }
+  options?: {
+    implicitExpand?: SheetImplicitExpand;
+    placeholderSyntax?: SheetPlaceholderSyntax | 'any';
+  }
 ): ISheetBoundCellInfo[] {
   if (!workbook?.sheets) return [];
   const results: ISheetBoundCellInfo[] = [];
   const implicitExpand = options?.implicitExpand ?? 'none';
+  const parseSyntax = options?.placeholderSyntax ?? 'any';
 
   for (const sheetId of workbook.sheetOrder ?? Object.keys(workbook.sheets)) {
     const sheet = workbook.sheets[sheetId];
@@ -556,7 +597,7 @@ export function scanWorkbookBoundCells(
 
       for (const c of colKeys) {
         const cell = rowObj[c];
-        const exprs = extractCellPlaceholders(cell);
+        const exprs = extractCellPlaceholders(cell, { syntax: parseSyntax });
         if (exprs.length === 0) continue;
         const meta = getCellYudaoMeta(cell);
         const isParamOnly = exprs.every(

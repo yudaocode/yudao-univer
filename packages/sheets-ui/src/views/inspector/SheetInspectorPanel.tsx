@@ -26,6 +26,7 @@ import {
   evaluateFormulaSteps,
   ExpandSheetOutlineToLevelCommand,
   exportSheetReportPackage,
+  extractCellPlaceholders,
   extractSheetFillChangeset,
   extractSheetFillValues,
   GenerateSheetPivotCommand,
@@ -206,27 +207,31 @@ export const SheetInspectorPanel: React.FC = () => {
   const metadata = templateService.getTemplateMetadata(unitId);
   const effectiveSyntax = templateService.getPlaceholderSyntax(unitId);
   const effectiveImplicitExpand = templateService.getImplicitExpand(unitId);
+  const parseSyntax = features.contextualCellBinding ? effectiveSyntax : 'any';
   const allFields = (metadata.datasets ?? []).flatMap((g) => g.fields);
   const boundCount = scanWorkbookBoundCells(workbook.save(), metadata.sampleData, {
     implicitExpand: effectiveImplicitExpand,
+    placeholderSyntax: parseSyntax,
   }).length;
   const printCfg = metadata.printConfig ?? {};
   const protectionCfg = metadata.protection;
   const charts = metadata.charts ?? [];
   const activeAlertRule = cellMeta.alertRules?.[0];
 
+  const singleExprRe =
+    features.contextualCellBinding && effectiveSyntax === 'hash'
+      ? /^#\{([#$]?\s*[\p{L}\p{N}_][\p{L}\p{N}_.\[\]-]*)\}$/u
+      : features.contextualCellBinding && effectiveSyntax === 'dollar'
+        ? /^\$\{([#$]?\s*[\p{L}\p{N}_][\p{L}\p{N}_.\[\]-]*)\}$/u
+        : /^(?:\$|#)\{([#$]?\s*[\p{L}\p{N}_][\p{L}\p{N}_.\[\]-]*)\}$/u;
   const currentExprMatch =
-    typeof activeCell?.v === 'string'
-      ? activeCell.v.trim().match(/^(?:\$|#)\{(#?[\p{L}\p{N}_.\[\]-]+)\}$/u)
-      : null;
-  const currentBoundKey = currentExprMatch?.[1] ?? '';
-  const activeCellText = activeCell?.v == null ? '' : String(activeCell.v);
+    typeof activeCell?.v === 'string' ? activeCell.v.trim().match(singleExprRe) : null;
+  const currentBoundKey = currentExprMatch?.[1]?.trim() ?? '';
   const isMergedCell = Boolean(resolvedMaster.mergeRange);
   const restrictMergedExpand = features.contextualCellBinding && isMergedCell;
+  const cellPlaceholders = extractCellPlaceholders(activeCell, { syntax: parseSyntax });
   const isDynamicBoundCell = features.contextualCellBinding
-    ? effectiveSyntax === 'hash'
-      ? activeCellText.includes('#{')
-      : activeCellText.includes('${') || activeCellText.includes('#{')
+    ? cellPlaceholders.length > 0
     : true;
   const showStaticAutoOption = !features.contextualCellBinding || !isDynamicBoundCell;
   const hasExplicitListToken =
@@ -941,7 +946,7 @@ export const SheetInspectorPanel: React.FC = () => {
             </div>
           )}
 
-          {isDynamicBoundCell && (!features.contextualCellBinding || resolvedExpandValue !== 'h') && (
+          {(isDynamicBoundCell || Boolean(cellMeta.hideIf)) && (
             <div
               style={{
                 display: 'grid',

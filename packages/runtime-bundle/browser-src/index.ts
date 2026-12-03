@@ -6,7 +6,7 @@
 declare const __YUDAO_RUNTIME_VERSION__: string;
 
 const RUNTIME_VERSION: string =
-  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.207';
+  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.208';
 
 export const RUNTIME = Object.freeze({
   univer: '1.6.2',

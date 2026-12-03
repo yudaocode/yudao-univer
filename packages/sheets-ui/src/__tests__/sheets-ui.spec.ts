@@ -159,5 +159,9 @@ describe('@yudaocode/univer-sheets-ui multi-instance isolation & bundle hygiene'
     );
     expect(inspectorSrc).toContain('features.contextualCellBinding');
     expect(inspectorSrc).toContain('checked={Boolean(cellMeta.auto)}');
+    expect(inspectorSrc).toContain('extractCellPlaceholders(activeCell, { syntax: parseSyntax })');
+    expect(inspectorSrc).not.toContain("activeCellText.includes('#{')");
+    expect(inspectorSrc).not.toContain("(!features.contextualCellBinding || resolvedExpandValue !== 'h')");
+    expect(inspectorSrc).toContain('{(isDynamicBoundCell || Boolean(cellMeta.hideIf)) && (');
   });
 });

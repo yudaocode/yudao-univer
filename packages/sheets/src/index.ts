@@ -203,6 +203,7 @@ export {
   hasCellPlaceholder,
   type ICompileWorkbookOptions,
   type ICompileWorksheetOptions,
+  type IPlaceholderParseOptions,
   type ISheetColExpansionRecord,
   type ISheetExpandedRowFormulaContext,
   type ISheetExpandedTreeRow,

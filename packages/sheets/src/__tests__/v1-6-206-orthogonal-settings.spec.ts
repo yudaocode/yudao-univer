@@ -17,6 +17,8 @@ import {
   exportWorkbookToPdfBytes,
   exportWorksheetCsv,
   exportXlsxBytes,
+  extractCellPlaceholders,
+  hasCellPlaceholder,
   ISheetTemplateService,
   parseXlsxBytesWithReport,
   scanWorkbookBoundCells,
@@ -474,5 +476,87 @@ describe('v1.6.206 Sheets orthogonal settings (cellMetaLayout × placeholderSynt
       { ref: 'A1', kind: 'scalar' },
       { ref: 'B1', kind: 'list' },
     ]);
+  });
+
+  it('recognizes only complete placeholders (rejecting "示例 #{" / "#{}") and executes hideIf on expand:"h" cells in grouped rows', () => {
+    // 1. Incomplete or empty braces are never recognized as placeholders
+    for (const nonPlaceholder of ['示例 #{', '示例 ${', '#{', '${', '#{}', '#{   }', '${}', '${   }']) {
+      expect(hasCellPlaceholder(nonPlaceholder)).toBe(false);
+      expect(hasCellPlaceholder(nonPlaceholder, { syntax: 'hash' })).toBe(false);
+      expect(hasCellPlaceholder(nonPlaceholder, { syntax: 'dollar' })).toBe(false);
+      expect(extractCellPlaceholders({ v: nonPlaceholder })).toEqual([]);
+      expect(extractCellPlaceholders({ v: nonPlaceholder }, { syntax: 'hash' })).toEqual([]);
+    }
+
+    // 2. Syntax-scoped parsing strictly distinguishes hash vs dollar complete tokens
+    expect(extractCellPlaceholders({ v: '合计：#{sales.amount} 元' }, { syntax: 'hash' })).toEqual([
+      'sales.amount',
+    ]);
+    expect(extractCellPlaceholders({ v: '合计：${sales.amount} 元' }, { syntax: 'hash' })).toEqual([]);
+    expect(extractCellPlaceholders({ v: '合计：${sales.amount} 元' }, { syntax: 'dollar' })).toEqual([
+      'sales.amount',
+    ]);
+    expect(extractCellPlaceholders({ v: '合计：#{sales.amount} 元' }, { syntax: 'dollar' })).toEqual([]);
+
+    // 3. Canvas corner marker does not trigger on incomplete "示例 #{"
+    const session = createSheetUniver({
+      cellMetaLayout: 'flat',
+      placeholderSyntax: 'hash',
+      implicitExpand: 'v',
+    });
+    const wb = session.univerAPI.createEnterpriseWorkbook({
+      id: 'wb-incomplete-token',
+      name: 'IncompleteTokenTest',
+      sheetOrder: ['s1'],
+      sheets: {
+        s1: {
+          id: 's1',
+          name: 'Sheet1',
+          rowCount: 10,
+          columnCount: 5,
+          cellData: {
+            0: {
+              0: { v: '示例 #{', t: CellValueType.STRING },
+              1: { v: '#{sales.amount}', t: CellValueType.STRING },
+            },
+          },
+        } as any,
+      },
+    });
+    expect(readInterceptedCell(session.univer, wb.getId(), 's1', 0, 0)?.markers?.tl).toBeUndefined();
+    expect(readInterceptedCell(session.univer, wb.getId(), 's1', 0, 1)?.markers?.tl?.color).toBe(
+      '#2C53F1'
+    );
+    session.univer.dispose();
+
+    // 4. Horizontal expand:'h' cell preserves editable hideIf round-trip in both flat and nested layouts
+    const hSession = createSheetUniver({
+      cellMetaLayout: 'flat',
+      placeholderSyntax: 'hash',
+      implicitExpand: 'v',
+    });
+    const hWb = hSession.univerAPI.createEnterpriseWorkbook({
+      id: 'wb-h-hideif',
+      name: 'HorizontalHideIf',
+      sheetOrder: ['s1'],
+      sheets: {
+        s1: {
+          id: 's1',
+          name: 'S1',
+          rowCount: 10,
+          columnCount: 5,
+          cellData: {},
+        },
+      },
+    });
+    hWb.bindCellDataset('items.amount', 0, 1, 's1');
+    hWb.setCellMeta({ expand: 'h', hideIf: '<=0' }, 0, 1, 's1');
+    expect(hWb.save().sheets.s1.cellData?.[0]?.[1]).toMatchObject({
+      v: '#{items.amount}',
+      custom: { expand: 'h', hideIf: '<=0' },
+    });
+    hWb.setCellMeta({ hideIf: '' }, 0, 1, 's1');
+    expect(hWb.save().sheets.s1.cellData?.[0]?.[1]?.custom).toEqual({ expand: 'h' });
+    hSession.univer.dispose();
   });
 });

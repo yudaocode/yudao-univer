@@ -481,7 +481,12 @@ export async function mountWorkbench(
         scanWorkbookBoundCells(
           workbook.save(),
           templateService.getTemplateMetadata(unitId).sampleData,
-          { implicitExpand: templateService.getImplicitExpand(unitId) }
+          {
+            implicitExpand: templateService.getImplicitExpand(unitId),
+            placeholderSyntax: options.features?.contextualCellBinding
+              ? templateService.getPlaceholderSyntax(unitId)
+              : 'any',
+          }
         ),
       bindCellDataset(
         row: number,
