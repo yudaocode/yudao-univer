@@ -113,7 +113,7 @@ function makeTestZip(
   return out;
 }
 
-describe('@yudaocode/univer-sheets dynamic list expansion, AJ contract, CSP-safe formulas & high-fidelity XLSX IO', () => {
+describe('@yudaocode/univer-sheets dynamic list expansion, flat cellMetaLayout, CSP-safe formulas & high-fidelity XLSX IO', () => {
   it('expands list rows vertically, rewrites row & SUM formulas, and supports atomic undo/redo', async () => {
     const univer = new Univer({ locale: LocaleType.ZH_CN });
     univer.registerPlugin(UniverRenderEnginePlugin);
@@ -188,7 +188,7 @@ describe('@yudaocode/univer-sheets dynamic list expansion, AJ contract, CSP-safe
     univer.dispose();
   });
 
-  it('honors snapshotContract: "aj" (group: "1"|"0", zero yudaoMeta pollution, Chinese/hyphen #{数据集.字段-1}) and strict CSP arithmetic', async () => {
+  it('honors cellMetaLayout: "flat" (group: "1"|"0", zero yudaoMeta pollution, Chinese/hyphen #{数据集.字段-1}) and strict CSP arithmetic', async () => {
     // 1. CSP compliance check: evaluateSafeArithmetic handles complex expressions with zero Function/eval
     expect(evaluateSafeArithmetic('(100 + 25 * (4 - 1)) / 2')).toBe(87.5);
     expect(evaluateSafeArithmetic('-5 * (2 + 3)')).toBe(-25);
@@ -212,7 +212,7 @@ describe('@yudaocode/univer-sheets dynamic list expansion, AJ contract, CSP-safe
       expect(code).not.toMatch(/\beval\s*\(/);
     }
 
-    // 2. AJ snapshot contract verification
+    // 2. Flat cellMetaLayout + hash placeholderSyntax + implicitExpand: 'v' verification
     expect(getCellYudaoMeta({ custom: { expand: 'v', group: '1', hideIf: 'row.qty == 0' } })).toMatchObject({
       expand: 'v',
       group: true,
@@ -225,16 +225,21 @@ describe('@yudaocode/univer-sheets dynamic list expansion, AJ contract, CSP-safe
     univer.registerPlugin(UniverFormulaEnginePlugin);
     univer.registerPlugin(UniverSheetsPlugin);
     univer.registerPlugin(UniverSheetsExtPlugin, {
-      snapshotContract: 'aj',
+      cellMetaLayout: 'flat',
+      placeholderSyntax: 'hash',
+      implicitExpand: 'v',
       autoFocus: false,
     });
 
-    expect(univer.__getInjector().get(ISheetTemplateService).getSnapshotContract()).toBe('aj');
+    const tplService = univer.__getInjector().get(ISheetTemplateService);
+    expect(tplService.getCellMetaLayout()).toBe('flat');
+    expect(tplService.getPlaceholderSyntax()).toBe('hash');
+    expect(tplService.getImplicitExpand()).toBe('v');
 
     const univerAPI = FUniver.newAPI(univer);
     const wb = univerAPI.createEnterpriseWorkbook({
-      id: 'wb-aj',
-      name: 'AJ Contract Sheet',
+      id: 'wb-flat',
+      name: 'Flat Layout Sheet',
       appVersion: '0.2.0',
       locale: LocaleType.ZH_CN,
       styles: {},
@@ -242,7 +247,7 @@ describe('@yudaocode/univer-sheets dynamic list expansion, AJ contract, CSP-safe
       sheets: {
         s1: {
           id: 's1',
-          name: 'AJ兼容报表',
+          name: '扁平元数据报表',
           rowCount: 20,
           columnCount: 10,
           cellData: {
@@ -262,7 +267,7 @@ describe('@yudaocode/univer-sheets dynamic list expansion, AJ contract, CSP-safe
     const cmdSrv = univer.__getInjector().get(ICommandService);
     expect(
       cmdSrv.syncExecuteCommand(SetSheetCellMetaCommand.id, {
-        unitId: 'wb-aj',
+        unitId: 'wb-flat',
         subUnitId: 's1',
         row: 1,
         col: 0,
@@ -271,11 +276,11 @@ describe('@yudaocode/univer-sheets dynamic list expansion, AJ contract, CSP-safe
     ).toBe(true);
 
     const templateSnap = wb.save();
-    const ajCustom = templateSnap.sheets.s1.cellData?.[1]?.[0]?.custom as Record<string, unknown>;
-    expect(ajCustom).toEqual({ expand: 'v', group: '1' });
-    expect('yudaoMeta' in ajCustom).toBe(false);
+    const flatCustom = templateSnap.sheets.s1.cellData?.[1]?.[0]?.custom as Record<string, unknown>;
+    expect(flatCustom).toEqual({ expand: 'v', group: '1' });
+    expect('yudaoMeta' in flatCustom).toBe(false);
 
-    // Fill dataset with AJ-style #{销售集.字段-含税} (without # list prefix, inferred from Array + expand:'v')
+    // Fill dataset with hash-style #{销售集.字段-含税} (without # list prefix)
     expect(
       wb.fillDataset({
         销售集: [
@@ -835,7 +840,7 @@ describe('@yudaocode/univer-sheets dynamic list expansion, AJ contract, CSP-safe
     const serverImportSpy = vi.fn(async () => ({ id: 'srv-wb', sheets: {} }));
     const serverExportSpy = vi.fn(async () => new TextEncoder().encode('PK-POI-SERVER'));
     univer.__getInjector().get(ISheetIoService).setAdapter({
-      name: 'aj-poi-backend',
+      name: 'custom-poi-backend',
       importSheet: serverImportSpy,
       exportSheet: serverExportSpy,
     });

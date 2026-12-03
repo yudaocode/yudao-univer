@@ -140,6 +140,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
       ? compileWorkbookWithDataset(snap, effectiveData, {
           metadata: tplMeta,
           printConfig: cfg,
+          implicitExpand: unitId ? templateService.getImplicitExpand(unitId) : undefined,
           loopBlocks,
           conditionProperties,
           drillLinks,
@@ -366,6 +367,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
         data: parsedData,
         printConfig: printCfg,
         metadata: templateService.getTemplateMetadata(unitId),
+        implicitExpand: templateService.getImplicitExpand(unitId),
         target: ioTarget,
       });
       const mime =

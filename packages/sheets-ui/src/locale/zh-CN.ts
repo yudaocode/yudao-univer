@@ -24,6 +24,7 @@ const zhCN = {
       listExpandBadge: '列表展开',
       emptyBoundCells: '当前工作簿暂无绑定表达式（或已完成数据填充，按 Ctrl+Z 可回到模板态）。',
       kindList: '列表自动下推',
+      kindCrossTab: '横向交叉扩展',
       kindScalar: '单值填充',
     },
     inspector: {

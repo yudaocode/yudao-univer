@@ -204,8 +204,12 @@ export const SheetInspectorPanel: React.FC = () => {
   }
 
   const metadata = templateService.getTemplateMetadata(unitId);
+  const effectiveSyntax = templateService.getPlaceholderSyntax(unitId);
+  const effectiveImplicitExpand = templateService.getImplicitExpand(unitId);
   const allFields = (metadata.datasets ?? []).flatMap((g) => g.fields);
-  const boundCount = scanWorkbookBoundCells(workbook.save(), metadata.sampleData).length;
+  const boundCount = scanWorkbookBoundCells(workbook.save(), metadata.sampleData, {
+    implicitExpand: effectiveImplicitExpand,
+  }).length;
   const printCfg = metadata.printConfig ?? {};
   const protectionCfg = metadata.protection;
   const charts = metadata.charts ?? [];
@@ -213,9 +217,14 @@ export const SheetInspectorPanel: React.FC = () => {
 
   const currentExprMatch =
     typeof activeCell?.v === 'string'
-      ? activeCell.v.trim().match(/^(?:\$|#)\{(#?[a-zA-Z0-9_.\[\]]+)\}$/)
+      ? activeCell.v.trim().match(/^(?:\$|#)\{(#?[\p{L}\p{N}_.\[\]-]+)\}$/u)
       : null;
   const currentBoundKey = currentExprMatch?.[1] ?? '';
+  const hasExplicitListToken =
+    typeof activeCell?.v === 'string' &&
+    (activeCell.v.includes('${#') || activeCell.v.includes('#{#') || activeCell.v.includes('[].'));
+  const resolvedExpandValue: NonNullable<ISheetCellYudaoMeta['expand']> =
+    cellMeta.expand ?? (hasExplicitListToken ? 'v' : effectiveImplicitExpand);
 
   const patchCellMeta = (patch: Partial<ISheetCellYudaoMeta> | null) => {
     commandService.syncExecuteCommand(SetSheetCellMetaCommand.id, {
@@ -489,7 +498,7 @@ export const SheetInspectorPanel: React.FC = () => {
             <label className="yudao-sheet-field-row">
               <span>占位符语法规范</span>
               <select
-                value={metadata.placeholderSyntax ?? 'dollar'}
+                value={effectiveSyntax}
                 onChange={(e) =>
                   templateService.setTemplateMetadata(unitId, {
                     ...metadata,
@@ -497,8 +506,8 @@ export const SheetInspectorPanel: React.FC = () => {
                   })
                 }
               >
-                <option value="dollar">${'{set.field}'}（标准模板语法）</option>
-                <option value="hash">#{'{set.field}'}（兼容 AJ-Report / 中国式报表）</option>
+                <option value="dollar">${'{set.field}'}（美元花括号语法）</option>
+                <option value="hash">#{'{set.field}'}（井号花括号语法）</option>
               </select>
             </label>
           )}
@@ -533,14 +542,14 @@ export const SheetInspectorPanel: React.FC = () => {
           <label className="yudao-sheet-field-row">
             <span>扩展方向（支持交叉表横向裂变列）</span>
             <select
-              value={cellMeta.expand ?? 'v'}
+              value={resolvedExpandValue}
               onChange={(e) =>
                 patchCellMeta({ expand: e.target.value as ISheetCellYudaoMeta['expand'] })
               }
             >
               <option value="v">纵向向下扩展行 (List)</option>
               <option value="h">横向向右扩展列 (Cross-Tab 交叉表)</option>
-              {features.advancedCellBinding && (
+              {(features.advancedCellBinding || resolvedExpandValue === 'none') && (
                 <option value="none">不扩展（静态单值替换）</option>
               )}
             </select>

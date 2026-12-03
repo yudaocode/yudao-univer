@@ -22,10 +22,13 @@ import type {
   ISheetTemplateMetadata,
   ISheetTimelineConfig,
   ISheetVersionSnapshot,
+  SheetCellMetaLayout,
+  SheetImplicitExpand,
+  SheetPlaceholderSyntax,
 } from '../types/sheet-report';
 import { parseA1Range } from '../utils/sheet-dataset-engine';
 
-export type SheetSnapshotContract = 'default' | 'aj';
+export type { SheetCellMetaLayout, SheetImplicitExpand, SheetPlaceholderSyntax };
 
 export interface ISheetProtectionWarningEvent {
   unitId: string;
@@ -146,8 +149,14 @@ export interface ISheetTemplateService {
   getDatasetMarkersEnabled(): boolean;
   setDatasetMarkersEnabled(enabled: boolean): void;
 
-  getSnapshotContract(): SheetSnapshotContract;
-  setSnapshotContract(contract: SheetSnapshotContract): void;
+  getCellMetaLayout(unitId?: string): SheetCellMetaLayout;
+  setCellMetaLayout(layout: SheetCellMetaLayout): void;
+
+  getPlaceholderSyntax(unitId?: string): SheetPlaceholderSyntax;
+  setPlaceholderSyntax(syntax: SheetPlaceholderSyntax): void;
+
+  getImplicitExpand(unitId?: string): SheetImplicitExpand;
+  setImplicitExpand(mode: SheetImplicitExpand): void;
 
   notifyCanvasRefresh(unitId?: string): void;
 }
@@ -171,7 +180,9 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
   private readonly _datasetByUnit = new Map<string, Record<string, unknown>>();
   private readonly _printRenderConfigByUnit = new Map<string, ISheetPrintRenderConfig>();
   private readonly _printDialogOpenByUnit = new Map<string, boolean>();
-  private _snapshotContract: SheetSnapshotContract = 'default';
+  private _cellMetaLayout: SheetCellMetaLayout = 'nested';
+  private _placeholderSyntax: SheetPlaceholderSyntax = 'dollar';
+  private _implicitExpand: SheetImplicitExpand = 'none';
   private _aiCopilotAdapter?: ISheetAiCopilotAdapter;
 
   readonly metadataChange$ = this._metadataChange$.asObservable();
@@ -714,12 +725,45 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
     }
   }
 
-  getSnapshotContract(): SheetSnapshotContract {
-    return this._snapshotContract;
+  getCellMetaLayout(unitId?: string): SheetCellMetaLayout {
+    const unitLayout = unitId ? this.getTemplateMetadata(unitId).cellMetaLayout : undefined;
+    return unitLayout === 'flat' || unitLayout === 'nested' ? unitLayout : this._cellMetaLayout;
   }
 
-  setSnapshotContract(contract: SheetSnapshotContract): void {
-    this._snapshotContract = contract;
+  setCellMetaLayout(layout: SheetCellMetaLayout): void {
+    const next: SheetCellMetaLayout = layout === 'flat' ? 'flat' : 'nested';
+    if (this._cellMetaLayout !== next) {
+      this._cellMetaLayout = next;
+      this.notifyCanvasRefresh();
+    }
+  }
+
+  getPlaceholderSyntax(unitId?: string): SheetPlaceholderSyntax {
+    const unitSyntax = unitId ? this.getTemplateMetadata(unitId).placeholderSyntax : undefined;
+    return unitSyntax === 'hash' || unitSyntax === 'dollar'
+      ? unitSyntax
+      : this._placeholderSyntax;
+  }
+
+  setPlaceholderSyntax(syntax: SheetPlaceholderSyntax): void {
+    const next: SheetPlaceholderSyntax = syntax === 'hash' ? 'hash' : 'dollar';
+    if (this._placeholderSyntax !== next) {
+      this._placeholderSyntax = next;
+      this.notifyCanvasRefresh();
+    }
+  }
+
+  getImplicitExpand(unitId?: string): SheetImplicitExpand {
+    const unitExpand = unitId ? this.getTemplateMetadata(unitId).implicitExpand : undefined;
+    return unitExpand === 'v' || unitExpand === 'none' ? unitExpand : this._implicitExpand;
+  }
+
+  setImplicitExpand(mode: SheetImplicitExpand): void {
+    const next: SheetImplicitExpand = mode === 'v' ? 'v' : 'none';
+    if (this._implicitExpand !== next) {
+      this._implicitExpand = next;
+      this.notifyCanvasRefresh();
+    }
   }
 
   notifyCanvasRefresh(unitId = 'active'): void {

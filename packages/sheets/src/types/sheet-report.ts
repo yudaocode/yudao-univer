@@ -205,9 +205,13 @@ export interface ISheetLoopBlockConfig {
   tileGapCols?: number;
 }
 
+export type SheetCellMetaLayout = 'nested' | 'flat';
+export type SheetPlaceholderSyntax = 'dollar' | 'hash';
+export type SheetImplicitExpand = 'none' | 'v';
+
 /**
- * Per-cell enterprise report & BI enhancement metadata stored under `cell.custom.yudaoMeta`.
- * Also compatible with top-level `cell.custom` keys (`expand`, `group`, `hideIf`) used by `ajreport`.
+ * Per-cell enterprise report & BI enhancement metadata stored under `cell.custom.yudaoMeta` (`cellMetaLayout: 'nested'`)
+ * or top-level `cell.custom` keys `expand`, `group`, `hideIf`, `auto` (`cellMetaLayout: 'flat'`).
  */
 export interface ISheetCellYudaoMeta {
   /** Expansion direction: `'v'` vertical down, `'h'` horizontal right (cross-tab), `'none'` static */
@@ -1128,7 +1132,9 @@ export interface ISheetTemplateMetadata extends ISheetLifecycleHooks {
   outlines?: ISheetOutlineGroup[];
   shapes?: ISheetFloatingShape[];
   pivotSources?: Record<string, ISheetPivotProvenance>;
-  placeholderSyntax?: 'dollar' | 'hash';
+  cellMetaLayout?: SheetCellMetaLayout;
+  placeholderSyntax?: SheetPlaceholderSyntax;
+  implicitExpand?: SheetImplicitExpand;
   conditionalRules?: Record<string, ISheetConditionalRule[]>;
   filterViews?: ISheetFilterView[];
   structuredTables?: ISheetStructuredTable[];

@@ -38,9 +38,15 @@ import '@univerjs/sheets-formula/facade';
 import '@univerjs/sheets-numfmt/facade';
 import {
   BindSheetCellDatasetCommand,
+  compileWorkbookWithDataset,
+  type ISheetCellYudaoMeta,
   type ISheetIoAdapter,
   ISheetTemplateService,
   scanWorkbookBoundCells,
+  SetSheetCellMetaCommand,
+  type SheetCellMetaLayout,
+  type SheetImplicitExpand,
+  type SheetPlaceholderSyntax,
   UniverSheetsExtPlugin,
 } from '@yudaocode/univer-sheets';
 import '@yudaocode/univer-sheets/facade';
@@ -85,7 +91,7 @@ import '@yudaocode/univer-sheets-ui/styles.css';
 export const RUNTIME = Object.freeze({
   univer: UNIVER_BASE_VERSION,
   version: BROWSER_RUNTIME_VERSION,
-  api: 1,
+  api: 2,
   entry: 'sheets-workbench',
 });
 
@@ -96,7 +102,6 @@ const DEFAULT_CHART_COMPONENT_KEY = 'ExternalSheetChart';
 export interface IBrowserSheetsWorkbenchOptions extends IBrowserSheetsMountOptions {
   datasets?: HostDatasetInput[];
   sampleData?: Record<string, unknown>;
-  placeholderSyntax?: 'dollar' | 'hash';
   features?: IUniverSheetsUIFeatures;
   defaultOpenInspector?: boolean;
   ioAdapter?: ISheetIoAdapter;
@@ -130,8 +135,9 @@ export async function mountWorkbench(
   maybeOptions?: IBrowserSheetsWorkbenchOptions
 ) {
   const { snapshot: rawSnapshot, options } = normalizeWorkbenchArgs(snapshotOrOptions, maybeOptions);
-  const syntax: 'dollar' | 'hash' = options.placeholderSyntax ?? (options.snapshotContract === 'aj' ? 'hash' : 'dollar');
-  const contract: 'default' | 'aj' = options.snapshotContract ?? (syntax === 'hash' ? 'aj' : 'default');
+  const cellMetaLayout: SheetCellMetaLayout = options.cellMetaLayout ?? 'nested';
+  const placeholderSyntax: SheetPlaceholderSyntax = options.placeholderSyntax ?? 'dollar';
+  const implicitExpand: SheetImplicitExpand = options.implicitExpand ?? 'none';
   const chartKey = options.chartComponentKey || DEFAULT_CHART_COMPONENT_KEY;
 
   let data = cloneSnapshot((rawSnapshot as IWorkbookData) || createEmptySnapshot());
@@ -228,7 +234,9 @@ export async function mountWorkbench(
     univer.registerPlugin(featureMod.UniverSheetsFindReplacePlugin);
 
     univer.registerPlugin(UniverSheetsExtPlugin, {
-      snapshotContract: contract,
+      cellMetaLayout,
+      placeholderSyntax,
+      implicitExpand,
       datasetMarkers: options.datasetMarkers ?? true,
       ...(options.ioAdapter ? { io: options.ioAdapter } : {}),
     });
@@ -313,7 +321,7 @@ export async function mountWorkbench(
       const current = templateService.getTemplateMetadata(unitId);
       templateService.setTemplateMetadata(unitId, {
         ...current,
-        placeholderSyntax: syntax,
+        placeholderSyntax: current.placeholderSyntax ?? placeholderSyntax,
         datasets: normalizeHostDatasetsForSheets(datasets, { defaultIsList: true }),
         ...(options.sampleData !== undefined ? { sampleData: cloneSnapshot(options.sampleData) } : {}),
       });
@@ -369,10 +377,7 @@ export async function mountWorkbench(
       disposables.push({ dispose: () => sub.unsubscribe() });
     }
 
-    const dragMimeTypes = options.dragFieldMimeTypes ?? [
-      'application/x-yudao-sheet-field',
-      'application/x-aj-field',
-    ];
+    const dragMimeTypes = options.dragFieldMimeTypes ?? ['application/x-yudao-sheet-field'];
     if (univerAPI.Event?.Drop) {
       disposables.push(
         univerAPI.addEvent(univerAPI.Event.Drop, (params: any) => {
@@ -408,7 +413,6 @@ export async function mountWorkbench(
                 row: mergedRange ? mergedRange.startRow : params.row,
                 col: mergedRange ? mergedRange.startColumn : params.column,
                 expression: fieldExpr,
-                syntax,
               })
             );
             return;
@@ -473,7 +477,44 @@ export async function mountWorkbench(
       save: saveSnapshot,
       setDatasets,
       getBlocked: guard.getBlocked,
-      listBoundCells: () => scanWorkbookBoundCells(workbook.save(), undefined),
+      listBoundCells: () =>
+        scanWorkbookBoundCells(
+          workbook.save(),
+          templateService.getTemplateMetadata(unitId).sampleData,
+          { implicitExpand: templateService.getImplicitExpand(unitId) }
+        ),
+      bindCellDataset(
+        row: number,
+        column: number,
+        expression: string,
+        syntax?: SheetPlaceholderSyntax
+      ) {
+        return runInternal(() =>
+          commandService.syncExecuteCommand(BindSheetCellDatasetCommand.id, {
+            unitId,
+            subUnitId: workbook.getActiveSheet().getSheetId(),
+            row,
+            col: column,
+            expression,
+            ...(syntax ? { syntax } : {}),
+          })
+        );
+      },
+      setCellMeta(
+        row: number,
+        column: number,
+        meta: Partial<ISheetCellYudaoMeta> | null
+      ) {
+        return runInternal(() =>
+          commandService.syncExecuteCommand(SetSheetCellMetaCommand.id, {
+            unitId,
+            subUnitId: workbook.getActiveSheet().getSheetId(),
+            row,
+            col: column,
+            meta,
+          })
+        );
+      },
       async endEditing() {
         if (workbook.endEditingAsync) await workbook.endEditingAsync(true);
       },
@@ -548,10 +589,22 @@ export async function mountWorkbench(
         sheet.removeFloatDom(id);
         return true;
       },
-      async exportFile(exportOptions: { format?: 'xlsx' | 'csv' | 'pdf' | 'docx' | 'xls' } = {}) {
-        const snap = saveSnapshot();
+      async exportFile(
+        exportOptions: {
+          format?: 'xlsx' | 'csv' | 'pdf' | 'docx' | 'xls' | 'html';
+          data?: Record<string, unknown>;
+        } = {}
+      ) {
+        const rawSnap = saveSnapshot();
+        const snap = exportOptions.data
+          ? compileWorkbookWithDataset(rawSnap, exportOptions.data, {
+              metadata: templateService.getTemplateMetadata(unitId),
+              implicitExpand: templateService.getImplicitExpand(unitId),
+            })
+          : rawSnap;
         const fmt = exportOptions.format ?? 'xlsx';
         if (fmt === 'csv') return new TextEncoder().encode(io.encodeCsv(snap));
+        if (fmt === 'html') return new TextEncoder().encode(io.encodeHtml(snap));
         if (fmt === 'pdf') return io.encodePdf(snap);
         if (fmt === 'docx') return io.encodeDocx(snap);
         if (fmt === 'xls') return io.encodeXls(snap);

@@ -6,7 +6,7 @@ import type { ISheetDatasetField, ISheetDatasetGroup } from '@yudaocode/univer-s
 declare const __YUDAO_RUNTIME_VERSION__: string;
 
 export const BROWSER_RUNTIME_VERSION: string =
-  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.205';
+  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.206';
 
 export const UNIVER_BASE_VERSION = '1.6.2';
 

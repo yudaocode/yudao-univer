@@ -2144,7 +2144,7 @@ function replaceRowCellTokens(
 /**
  * Expands detail table rows (`body.tables` + `snapshot.tableSource`) in-place on `nextSnapshot`
  * with full support for `0 / 1 / N` rows, `repeatHeaderRow` (`tblHeader`), merged cell metadata,
- * and both `${#items.field}` and AJ-style `#{set.field}` (including Chinese & hyphenated keys).
+ * and both `${#items.field}` and hash-style `#{set.field}` (including Chinese & hyphenated keys).
  */
 function expandDocTableRowLoopsInPlace(
   nextSnapshot: IDocumentData,

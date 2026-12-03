@@ -29,6 +29,7 @@ import type {
   ISheetQueryParamField,
   ISheetTemplateMetadata,
   ISheetTreeConfig,
+  SheetImplicitExpand,
 } from '../types/sheet-report';
 import {
   applyConditionPropertiesToWorksheet,
@@ -496,7 +497,7 @@ function cloneCellFast(cell: Nullable<ICellData>): ICellData | undefined {
   return cloned;
 }
 
-/** Supports `${order.no}`, `${#items.name}`, `${$param.dept}`, `$param.dept`, `#{items.group(dept)}`, and AJ-Report `#{销售明细.含税金额-元}` */
+/** Supports `${order.no}`, `${#items.name}`, `${$param.dept}`, `$param.dept`, `#{items.group(dept)}`, and `#{销售明细.含税金额-元}` */
 const PLACEHOLDER_REGEX = /(?:\$|#)\{([#$]?[\p{L}\p{N}_.\[\](),\s-]+)\}/gu;
 const SINGLE_PLACEHOLDER_REGEX = /^(?:\$|#)\{([#$]?[\p{L}\p{N}_.\[\](),\s-]+)\}$/u;
 const BARE_DOLLAR_PARAM_REGEX = /\$param\.([\p{L}\p{N}_.\[\]-]+)/gu;
@@ -529,10 +530,12 @@ export function extractCellPlaceholders(cell: Nullable<ICellData>): string[] {
  */
 export function scanWorkbookBoundCells(
   workbook: IWorkbookData | null | undefined,
-  sampleData?: Record<string, unknown>
+  sampleData?: Record<string, unknown>,
+  options?: { implicitExpand?: SheetImplicitExpand }
 ): ISheetBoundCellInfo[] {
   if (!workbook?.sheets) return [];
   const results: ISheetBoundCellInfo[] = [];
+  const implicitExpand = options?.implicitExpand ?? 'none';
 
   for (const sheetId of workbook.sheetOrder ?? Object.keys(workbook.sheets)) {
     const sheet = workbook.sheets[sheetId];
@@ -556,26 +559,52 @@ export function scanWorkbookBoundCells(
         const exprs = extractCellPlaceholders(cell);
         if (exprs.length === 0) continue;
         const meta = getCellYudaoMeta(cell);
+        const isParamOnly = exprs.every(
+          (e) =>
+            e.startsWith('$param.') ||
+            e.startsWith('param.') ||
+            e.startsWith('$params.') ||
+            e.startsWith('params.')
+        );
 
         let listKey: string | undefined;
-        for (const expr of exprs) {
-          if (expr.startsWith('#')) {
-            listKey = expr.slice(1).split('.')[0];
-            break;
-          }
-          const rootKey = expr.split('.')[0].replace(/\[\]$/, '');
-          if (expr.includes('[]') || (sampleData && Array.isArray(sampleData[rootKey]))) {
-            listKey = rootKey;
-            break;
+        if (meta?.expand !== 'none') {
+          for (const expr of exprs) {
+            if (
+              expr.startsWith('$param.') ||
+              expr.startsWith('param.') ||
+              expr.startsWith('$params.') ||
+              expr.startsWith('params.')
+            ) {
+              continue;
+            }
+            if (expr.startsWith('#')) {
+              listKey = expr.slice(1).split('.')[0];
+              break;
+            }
+            const rootKey = expr.split('.')[0].replace(/\[\]$/, '');
+            if (
+              expr.includes('[]') ||
+              (sampleData && Array.isArray(sampleData[rootKey])) ||
+              (implicitExpand === 'v' && meta?.expand === undefined && Boolean(rootKey))
+            ) {
+              listKey = rootKey;
+              break;
+            }
           }
         }
 
         const kind =
-          meta?.expand === 'h'
-            ? 'crossTab'
-            : listKey || meta?.expand === 'v'
-              ? 'list'
-              : 'scalar';
+          meta?.expand === 'none'
+            ? 'scalar'
+            : meta?.expand === 'h'
+              ? 'crossTab'
+              : listKey ||
+                  meta?.expand === 'v' ||
+                  meta?.group === true ||
+                  (implicitExpand === 'v' && meta?.expand === undefined && !isParamOnly)
+                ? 'list'
+                : 'scalar';
 
         results.push({
           sheetId,
@@ -3797,7 +3826,8 @@ function expandHorizontalCrossTabColumns(
   columnData: Record<number, any>,
   initialMerges: IRange[],
   data: Record<string, unknown>,
-  customGroupBucketsMap?: Record<string, ISheetCustomGroupBucket[]>
+  customGroupBucketsMap?: Record<string, ISheetCustomGroupBucket[]>,
+  implicitExpand?: SheetImplicitExpand
 ): {
   cells: IObjectMatrixPrimitiveType<ICellData>;
   columnData: Record<number, any>;
@@ -4079,7 +4109,7 @@ function expandHorizontalCrossTabColumns(
       for (const ckStr of Object.keys(rowObj)) {
         const cIdx = Number(ckStr);
         if (cIdx === curCol || Number.isNaN(cIdx)) continue;
-        if (detectCellListKey(rowObj[cIdx], data)) {
+        if (detectCellListKey(rowObj[cIdx], data, implicitExpand)) {
           return true;
         }
       }
@@ -4447,11 +4477,20 @@ function computeSubtotalNumber(
 
 function detectCellListKey(
   cell: Nullable<ICellData>,
-  data: Record<string, unknown>
+  data: Record<string, unknown>,
+  _implicitExpand?: SheetImplicitExpand
 ): string | null {
   const meta = getCellYudaoMeta(cell);
   if (meta?.expand === 'h' || meta?.expand === 'none') return null;
   for (const expr of extractCellPlaceholders(cell)) {
+    if (
+      expr.startsWith('$param.') ||
+      expr.startsWith('param.') ||
+      expr.startsWith('$params.') ||
+      expr.startsWith('params.')
+    ) {
+      continue;
+    }
     if (expr.startsWith('#')) {
       return expr.slice(1).split('.')[0];
     }
@@ -4465,11 +4504,12 @@ function detectCellListKey(
 
 function detectListKeyInRow(
   rowCells: Record<number, Nullable<ICellData>> | undefined,
-  data: Record<string, unknown>
+  data: Record<string, unknown>,
+  implicitExpand?: SheetImplicitExpand
 ): string | null {
   if (!rowCells) return null;
   for (const cKey of Object.keys(rowCells)) {
-    const lk = detectCellListKey(rowCells[Number(cKey)], data);
+    const lk = detectCellListKey(rowCells[Number(cKey)], data, implicitExpand);
     if (lk) return lk;
   }
   return null;
@@ -4566,6 +4606,7 @@ export interface ICompileWorksheetOptions {
   queryMatchType?: 'AND' | 'OR';
   queryConditions?: ISheetQueryCondition[];
   datasetLinks?: ISheetDatasetJoinLink[];
+  implicitExpand?: SheetImplicitExpand;
   pageBreakAfterGroup?: boolean;
   printConfig?: Partial<ISheetPrintConfig>;
   colExpansionRecordsOut?: ISheetColExpansionRecord[];
@@ -4643,12 +4684,14 @@ export function compileWorksheetWithDataset(
   }
 
   // Step 0: Horizontal cross-tab expansion (`expand === 'h'` / `groupRight` + `topParentCell`)
+  const effectiveImplicitExpand = options?.implicitExpand;
   const hResult = expandHorizontalCrossTabColumns(
     initialCells,
     sheet.columnData ?? {},
     sheet.mergeData ?? [],
     data,
-    options?.customGroupBuckets
+    options?.customGroupBuckets,
+    effectiveImplicitExpand
   );
   if (options?.colExpansionRecordsOut && hResult.colExpansionRecords.length > 0) {
     options.colExpansionRecordsOut.push(...hResult.colExpansionRecords);
@@ -4718,7 +4761,11 @@ export function compileWorksheetWithDataset(
       const curEndRow = curRow + blockSpan - 1;
       if (!detectedBlockListKey) {
         for (let br = curRow; br <= curEndRow && !detectedBlockListKey; br++) {
-          detectedBlockListKey = detectListKeyInRow(workingCells[br], data);
+          detectedBlockListKey = detectListKeyInRow(
+            workingCells[br],
+            data,
+            effectiveImplicitExpand
+          );
         }
       }
 
@@ -5170,7 +5217,7 @@ export function compileWorksheetWithDataset(
         const cell = rowCells[cNum];
         const m = getCellYudaoMeta(cell);
         if (m?.expand === 'h' || m?.expand === 'none') continue;
-        const cellLk = detectCellListKey(cell, data);
+        const cellLk = detectCellListKey(cell, data, effectiveImplicitExpand);
         const expZid = m?.zoneId?.trim() || undefined;
         if (!expZid && !cellLk) continue;
 
@@ -5648,8 +5695,9 @@ export function compileWorksheetWithDataset(
     }
 
     if (steppedChildCol !== null && steppedParentCol !== null && nextRowCells) {
-      const parentListKey = detectListKeyInRow(rowCells, data);
-      const childListKey = detectListKeyInRow(nextRowCells, data) ?? parentListKey;
+      const parentListKey = detectListKeyInRow(rowCells, data, effectiveImplicitExpand);
+      const childListKey =
+        detectListKeyInRow(nextRowCells, data, effectiveImplicitExpand) ?? parentListKey;
       if (parentListKey && childListKey && parentListKey === childListKey) {
         const rawList = data[parentListKey];
         const items: Array<Record<string, unknown>> = Array.isArray(rawList)
@@ -5886,9 +5934,9 @@ export function compileWorksheetWithDataset(
           listKey = listKey ?? expr.slice(1).split('.')[0];
           break;
         }
-        const root = expr.split('.')[0].replace(/\[\]$/, '');
-        if (Array.isArray(data[root])) {
-          listKey = listKey ?? root;
+        const detectedLk = detectCellListKey(cell, data, effectiveImplicitExpand);
+        if (detectedLk) {
+          listKey = listKey ?? detectedLk;
           break;
         }
       }
@@ -7088,6 +7136,7 @@ export interface ICompileWorkbookOptions extends ISheetLifecycleHooks {
   datasetLinks?: ISheetDatasetJoinLink[];
   subReports?: ISheetEmbeddedSubReport[];
   metadata?: ISheetTemplateMetadata;
+  implicitExpand?: SheetImplicitExpand;
   printConfig?: Partial<ISheetPrintConfig>;
   pageBreakAfterGroup?: boolean;
   chartsOut?: ISheetFloatingChart[];
@@ -7271,6 +7320,7 @@ export function compileWorkbookWithDataset(
         conditionProperties: options?.conditionProperties ?? embeddedMeta?.conditionProperties,
         drillLinks: options?.drillLinks ?? embeddedMeta?.drillLinks,
         customGroupBuckets: options?.customGroupBuckets ?? embeddedMeta?.customGroupBuckets,
+        implicitExpand: options?.implicitExpand ?? embeddedMeta?.implicitExpand,
         printConfig: resolvedPrintConfig,
         pageBreakAfterGroup: resolvedPageBreakAfterGroup,
         colExpansionRecordsOut: colRecords,

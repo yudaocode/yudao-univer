@@ -82,7 +82,9 @@ import {
 import { type ISheetIoAdapter, ISheetIoService, SheetIoService } from './services/sheet-io.service';
 import {
   ISheetTemplateService,
-  type SheetSnapshotContract,
+  type SheetCellMetaLayout,
+  type SheetImplicitExpand,
+  type SheetPlaceholderSyntax,
   SheetTemplateService,
 } from './services/sheet-template.service';
 import type { ISheetAiCopilotAdapter } from './types/sheet-report';
@@ -157,11 +159,22 @@ export interface IUniverSheetsExtConfig {
   /** Optional pluggable AI Copilot formula & report template generator */
   aiCopilot?: ISheetAiCopilotAdapter;
   /**
-   * Snapshot custom metadata contract:
-   * - `'default'`: full `cell.custom.yudaoMeta` + top-level sync
-   * - `'aj'`: strict AJ-Report compatibility (`expand`, `group: '1'|'0'`, `hideIf`, `auto: '1'|'0'`, never writes `yudaoMeta`)
+   * Cell custom metadata storage layout:
+   * - `'nested'` (default): stores structured metadata under `cell.custom.yudaoMeta`
+   * - `'flat'`: stores top-level `cell.custom` keys `expand`, `group`, `hideIf`, `auto` without writing `yudaoMeta`
    */
-  snapshotContract?: SheetSnapshotContract;
+  cellMetaLayout?: SheetCellMetaLayout;
+  /**
+   * Default placeholder syntax when binding dataset fields (`'dollar'` = `${...}`, `'hash'` = `#{...}`).
+   * Default: `'dollar'`. Orthogonal to `cellMetaLayout` and `implicitExpand`.
+   */
+  placeholderSyntax?: SheetPlaceholderSyntax;
+  /**
+   * Default expansion direction for placeholders without explicit `expand`:
+   * - `'none'` (default): plain placeholders without `#`/`[]` stay scalar unless `expand` is set
+   * - `'v'`: placeholders without explicit `expand` default to vertical list expansion
+   */
+  implicitExpand?: SheetImplicitExpand;
   /** Enable cell corner markers directly on core plugin startup (helpful when mounting without `@yudaocode/univer-sheets-ui`) */
   datasetMarkers?: boolean;
   /** Whether to forcibly focus every newly switched workbook. Defaults to `false` for multi-instance safety */
@@ -389,9 +402,11 @@ export class UniverSheetsExtPlugin extends Plugin {
   }
 
   private _selectionHookInitializer?: () => void;
+  private _sheetInterceptorInitializer?: () => void;
 
   override onReady(): void {
     this._selectionHookInitializer?.();
+    this._sheetInterceptorInitializer?.();
   }
 
   private _checkCommandAllowedByProtection(
@@ -535,8 +550,14 @@ export class UniverSheetsExtPlugin extends Plugin {
     if (this._config.aiCopilot) {
       templateService.setAiCopilotAdapter(this._config.aiCopilot);
     }
-    if (this._config.snapshotContract) {
-      templateService.setSnapshotContract(this._config.snapshotContract);
+    if (this._config.cellMetaLayout) {
+      templateService.setCellMetaLayout(this._config.cellMetaLayout);
+    }
+    if (this._config.placeholderSyntax) {
+      templateService.setPlaceholderSyntax(this._config.placeholderSyntax);
+    }
+    if (this._config.implicitExpand) {
+      templateService.setImplicitExpand(this._config.implicitExpand);
     }
     if (typeof this._config.datasetMarkers === 'boolean') {
       templateService.setDatasetMarkersEnabled(this._config.datasetMarkers);
@@ -546,6 +567,8 @@ export class UniverSheetsExtPlugin extends Plugin {
       .getCurrentTypeOfUnit$<Workbook>(UniverInstanceType.UNIVER_SHEET)
       .subscribe((unit) => {
         if (!unit) return;
+        this._selectionHookInitializer?.();
+        this._sheetInterceptorInitializer?.();
         const currentFocused = this._univerInstanceService.getFocusedUnit();
         if (this._config.autoFocus === true || currentFocused == null) {
           if (currentFocused?.getUnitId() !== unit.getUnitId()) {
@@ -705,15 +728,31 @@ export class UniverSheetsExtPlugin extends Plugin {
       })
     );
 
-    if (this._sheetInterceptorService) {
+    let hasBeforeCommandInterceptor = false;
+    let hasCellContentInterceptor = false;
+    const resolveSheetInterceptorService = (): SheetInterceptorService | undefined => {
+      if (this._sheetInterceptorService) return this._sheetInterceptorService;
+      try {
+        return this._injector.get(SheetInterceptorService);
+      } catch {
+        return undefined;
+      }
+    };
+
+    const bindBeforeCommandInterceptor = () => {
+      if (hasBeforeCommandInterceptor) return;
+      const svc = resolveSheetInterceptorService();
+      if (!svc) return;
+      hasBeforeCommandInterceptor = true;
       this.disposeWithMe(
-        this._sheetInterceptorService.interceptBeforeCommand({
+        svc.interceptBeforeCommand({
           priority: 100,
           performCheck: async (info) =>
             this._checkCommandAllowedByProtection(info, templateService),
         })
       );
-    }
+    };
+    bindBeforeCommandInterceptor();
 
     // Register native enterprise report formula executors (all 54+ functions)
     if (this._functionService) {
@@ -1063,9 +1102,13 @@ export class UniverSheetsExtPlugin extends Plugin {
     }
 
     // Draw rich cell corner indicators & format CNMONEY / diagonal suppressed text / formatCellDisplay
-    if (this._sheetInterceptorService) {
+    const bindCellContentInterceptor = () => {
+      if (hasCellContentInterceptor) return;
+      const svc = resolveSheetInterceptorService();
+      if (!svc) return;
+      hasCellContentInterceptor = true;
       this.disposeWithMe(
-        this._sheetInterceptorService.intercept(INTERCEPTOR_POINT.CELL_CONTENT, {
+        svc.intercept(INTERCEPTOR_POINT.CELL_CONTENT, {
           priority: 20,
           handler: (cell, context, next) => {
             const rawCell = context.rawData;
@@ -1081,7 +1124,7 @@ export class UniverSheetsExtPlugin extends Plugin {
               return next(cell);
             }
 
-            const isAjContract = templateService.getSnapshotContract() === 'aj';
+            const implicitExpand = templateService.getImplicitExpand(context.unitId);
             const markers: ICellDataForSheetInterceptor['markers'] = {
               ...(cell?.markers ?? {}),
             };
@@ -1092,14 +1135,18 @@ export class UniverSheetsExtPlugin extends Plugin {
               if (typeof rawVal === 'string' && hasCellPlaceholder(rawVal)) {
                 const isHorizontal = meta?.expand === 'h';
                 const isGrouped = meta?.group === true;
+                const isParamOnly =
+                  !/(\$|#)\{(?!\$?params?\.)/.test(rawVal) &&
+                  (rawVal.includes('$param.') || /(\$|#)\{\$?params?\./.test(rawVal));
                 const isList =
                   isHorizontal ||
                   isGrouped ||
-                  rawVal.includes('${#') ||
-                  rawVal.includes('#{#') ||
-                  rawVal.includes('[].') ||
-                  meta?.expand === 'v' ||
-                  (isAjContract && rawVal.includes('#{') && meta?.expand !== 'none');
+                  (meta?.expand !== 'none' &&
+                    (rawVal.includes('${#') ||
+                      rawVal.includes('#{#') ||
+                      rawVal.includes('[].') ||
+                      meta?.expand === 'v' ||
+                      (implicitExpand === 'v' && meta?.expand === undefined && !isParamOnly)));
 
                 markers.tl = {
                   color: isHorizontal
@@ -1178,6 +1225,11 @@ export class UniverSheetsExtPlugin extends Plugin {
           },
         })
       );
-    }
+    };
+    bindCellContentInterceptor();
+    this._sheetInterceptorInitializer = () => {
+      bindBeforeCommandInterceptor();
+      bindCellContentInterceptor();
+    };
   }
 }

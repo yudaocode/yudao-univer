@@ -207,7 +207,8 @@ export class FEnterpriseWorkbook {
 
   getBoundCells(): ISheetBoundCellInfo[] {
     const meta = this.getTemplateMetadata();
-    return scanWorkbookBoundCells(this.save(), meta.sampleData);
+    const implicitExpand = this._injector.get(ISheetTemplateService).getImplicitExpand(this.getId());
+    return scanWorkbookBoundCells(this.save(), meta.sampleData, { implicitExpand });
   }
 
   bindCellDataset(expression: string, row?: number, col?: number, subUnitId?: string): boolean {
@@ -863,11 +864,14 @@ export class FEnterpriseWorkbook {
     data?: Record<string, unknown>,
     options?: { target?: SheetIoTarget }
   ): Promise<Uint8Array> {
+    const tplSvc = this._injector.get(ISheetTemplateService);
     return this._injector.get(ISheetIoService).exportSheet({
       unitId: this.getId(),
       snapshot: this._buildExportSnapshot(),
       format: 'xlsx',
       data,
+      metadata: this.getTemplateMetadata(),
+      implicitExpand: tplSvc.getImplicitExpand(this.getId()),
       target: options?.target,
     });
   }
@@ -879,11 +883,14 @@ export class FEnterpriseWorkbook {
     if (!options?.target && !data) {
       return exportWorkbookToLegacyXlsBytes(this._buildExportSnapshot());
     }
+    const tplSvc = this._injector.get(ISheetTemplateService);
     return this._injector.get(ISheetIoService).exportSheet({
       unitId: this.getId(),
       snapshot: this._buildExportSnapshot(),
       format: 'xls',
       data,
+      metadata: this.getTemplateMetadata(),
+      implicitExpand: tplSvc.getImplicitExpand(this.getId()),
       target: options?.target,
     });
   }
@@ -1264,11 +1271,14 @@ export class FEnterpriseWorkbook {
     data?: Record<string, unknown>,
     options?: { target?: SheetIoTarget }
   ): Promise<string> {
+    const tplSvc = this._injector.get(ISheetTemplateService);
     const bytes = await this._injector.get(ISheetIoService).exportSheet({
       unitId: this.getId(),
       snapshot: this.save(),
       format: 'csv',
       data,
+      metadata: this.getTemplateMetadata(),
+      implicitExpand: tplSvc.getImplicitExpand(this.getId()),
       target: options?.target,
     });
     return new TextDecoder().decode(bytes);
@@ -1279,12 +1289,15 @@ export class FEnterpriseWorkbook {
     printConfig?: Partial<ISheetPrintConfig>,
     options?: { target?: SheetIoTarget }
   ): Promise<string> {
+    const tplSvc = this._injector.get(ISheetTemplateService);
     const bytes = await this._injector.get(ISheetIoService).exportSheet({
       unitId: this.getId(),
       snapshot: this.save(),
       format: 'html',
       data,
       printConfig,
+      metadata: this.getTemplateMetadata(),
+      implicitExpand: tplSvc.getImplicitExpand(this.getId()),
       target: options?.target,
     });
     return new TextDecoder().decode(bytes);
@@ -1295,12 +1308,15 @@ export class FEnterpriseWorkbook {
     printConfig?: Partial<ISheetPrintConfig>,
     options?: { target?: SheetIoTarget }
   ): Promise<Uint8Array> {
+    const tplSvc = this._injector.get(ISheetTemplateService);
     return this._injector.get(ISheetIoService).exportSheet({
       unitId: this.getId(),
       snapshot: this.save(),
       format: 'pdf',
       data,
       printConfig,
+      metadata: this.getTemplateMetadata(),
+      implicitExpand: tplSvc.getImplicitExpand(this.getId()),
       target: options?.target,
     });
   }
@@ -1310,12 +1326,15 @@ export class FEnterpriseWorkbook {
     sheetId?: string,
     options?: { target?: SheetIoTarget }
   ): Promise<Uint8Array> {
+    const tplSvc = this._injector.get(ISheetTemplateService);
     return this._injector.get(ISheetIoService).exportSheet({
       unitId: this.getId(),
       snapshot: this.save(),
       format: 'docx',
       sheetId,
       data,
+      metadata: this.getTemplateMetadata(),
+      implicitExpand: tplSvc.getImplicitExpand(this.getId()),
       target: options?.target,
     });
   }

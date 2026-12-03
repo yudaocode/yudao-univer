@@ -1,4 +1,5 @@
 import {
+  ICommandService,
   type IWorkbookData,
   LocaleType,
   mergeLocales,
@@ -36,13 +37,23 @@ import '@univerjs/sheets-ui/facade';
 import '@univerjs/sheets-formula/facade';
 import '@univerjs/sheets-numfmt/facade';
 import {
+  BindSheetCellDatasetCommand,
+  compileWorkbookWithDataset,
+  exportSheetPrintHtml,
   exportSheetToDocxBytes,
   exportWorkbookToLegacyXlsBytes,
   exportWorkbookToPdfBytes,
   exportWorksheetCsv,
   exportXlsxBytes,
   inspectWorkbookExportCapabilities,
+  type ISheetCellYudaoMeta,
+  ISheetTemplateService,
   parseXlsxBytesWithReport,
+  scanWorkbookBoundCells,
+  SetSheetCellMetaCommand,
+  type SheetCellMetaLayout,
+  type SheetImplicitExpand,
+  type SheetPlaceholderSyntax,
   UniverSheetsExtPlugin,
 } from '@yudaocode/univer-sheets';
 import '@yudaocode/univer-sheets/facade';
@@ -76,7 +87,7 @@ import '@univerjs/find-replace/lib/index.css';
 export const RUNTIME = Object.freeze({
   univer: UNIVER_BASE_VERSION,
   version: BROWSER_RUNTIME_VERSION,
-  api: 2,
+  api: 3,
   entry: 'sheets',
 });
 
@@ -89,9 +100,11 @@ export const io = {
   },
   inspectXlsx: (snapshot: IWorkbookData) => inspectWorkbookExportCapabilities(snapshot),
   encodeCsv: (snapshot: IWorkbookData) => exportWorksheetCsv(snapshot),
+  encodeHtml: (snapshot: IWorkbookData) => exportSheetPrintHtml(snapshot),
   encodePdf: (snapshot: IWorkbookData) => exportWorkbookToPdfBytes(snapshot),
   encodeDocx: (snapshot: IWorkbookData) => exportSheetToDocxBytes(snapshot),
   encodeXls: (snapshot: IWorkbookData) => exportWorkbookToLegacyXlsBytes(snapshot),
+  compileWithDataset: compileWorkbookWithDataset,
 };
 
 const RESOURCE_DRAWING = 'SHEET_DRAWING_PLUGIN';
@@ -200,7 +213,9 @@ export interface IBrowserSheetsMountOptions extends ICommandGuardOptions {
   locale?: 'zh-CN' | 'en-US';
   hideHeaders?: boolean;
   recalculateFormulasInView?: boolean;
-  snapshotContract?: 'default' | 'aj';
+  cellMetaLayout?: SheetCellMetaLayout;
+  placeholderSyntax?: SheetPlaceholderSyntax;
+  implicitExpand?: SheetImplicitExpand;
   datasetMarkers?: boolean;
   materializeSharedFormulas?: boolean;
   chartComponentKey?: string;
@@ -387,11 +402,20 @@ export async function mountWorkbook(
       univer.registerPlugin(featureMod.UniverSheetsFindReplacePlugin);
     }
 
+    const cellMetaLayout: SheetCellMetaLayout = options.cellMetaLayout ?? 'nested';
+    const placeholderSyntax: SheetPlaceholderSyntax = options.placeholderSyntax ?? 'dollar';
+    const implicitExpand: SheetImplicitExpand = options.implicitExpand ?? 'none';
+
     univer.registerPlugin(UniverSheetsExtPlugin, {
-      snapshotContract: options.snapshotContract ?? 'default',
+      cellMetaLayout,
+      placeholderSyntax,
+      implicitExpand,
       datasetMarkers: options.datasetMarkers ?? mode === 'edit',
     });
 
+    const injector = univer.__getInjector();
+    const commandService = injector.get(ICommandService);
+    const templateService = injector.get(ISheetTemplateService);
     const univerAPI = FUniver.newAPI(univer) as any;
     let workbook: any = null;
 
@@ -579,6 +603,38 @@ export async function mountWorkbook(
       getSnapshot: saveSnapshot,
       save: saveSnapshot,
       getBlocked: guard.getBlocked,
+      listBoundCells: () =>
+        scanWorkbookBoundCells(workbook.save(), undefined, {
+          implicitExpand: templateService.getImplicitExpand(workbook.getId()),
+        }),
+      bindCellDataset(
+        row: number,
+        column: number,
+        expression: string,
+        syntax?: SheetPlaceholderSyntax
+      ) {
+        return commandService.syncExecuteCommand(BindSheetCellDatasetCommand.id, {
+          unitId: workbook.getId(),
+          subUnitId: workbook.getActiveSheet().getSheetId(),
+          row,
+          col: column,
+          expression,
+          ...(syntax ? { syntax } : {}),
+        });
+      },
+      setCellMeta(
+        row: number,
+        column: number,
+        meta: Partial<ISheetCellYudaoMeta> | null
+      ) {
+        return commandService.syncExecuteCommand(SetSheetCellMetaCommand.id, {
+          unitId: workbook.getId(),
+          subUnitId: workbook.getActiveSheet().getSheetId(),
+          row,
+          col: column,
+          meta,
+        });
+      },
       async endEditing() {
         if (workbook.endEditingAsync) await workbook.endEditingAsync(true);
       },
@@ -653,10 +709,21 @@ export async function mountWorkbook(
         sheet.removeFloatDom(id);
         return true;
       },
-      async exportFile(exportOptions: { format?: 'xlsx' | 'csv' | 'pdf' | 'docx' | 'xls' } = {}) {
-        const snap = saveSnapshot();
+      async exportFile(
+        exportOptions: {
+          format?: 'xlsx' | 'csv' | 'pdf' | 'docx' | 'xls' | 'html';
+          data?: Record<string, unknown>;
+        } = {}
+      ) {
+        const rawSnap = saveSnapshot();
+        const snap = exportOptions.data
+          ? compileWorkbookWithDataset(rawSnap, exportOptions.data, {
+              implicitExpand: templateService.getImplicitExpand(workbook.getId()),
+            })
+          : rawSnap;
         const fmt = exportOptions.format ?? 'xlsx';
         if (fmt === 'csv') return new TextEncoder().encode(io.encodeCsv(snap));
+        if (fmt === 'html') return new TextEncoder().encode(io.encodeHtml(snap));
         if (fmt === 'pdf') return io.encodePdf(snap);
         if (fmt === 'docx') return io.encodeDocx(snap);
         if (fmt === 'xls') return io.encodeXls(snap);

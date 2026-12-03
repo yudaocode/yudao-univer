@@ -87,9 +87,14 @@ export const SheetLeftSidebar: React.FC = () => {
   void rev;
   void metaVersion;
 
-  const metadata = templateService.getTemplateMetadata(workbook.getUnitId());
+  const unitId = workbook.getUnitId();
+  const metadata = templateService.getTemplateMetadata(unitId);
+  const effectiveSyntax = templateService.getPlaceholderSyntax(unitId);
+  const effectiveImplicitExpand = templateService.getImplicitExpand(unitId);
   const datasets = metadata.datasets ?? [];
-  const boundCells = scanWorkbookBoundCells(workbook.save(), metadata.sampleData).filter((item) => {
+  const boundCells = scanWorkbookBoundCells(workbook.save(), metadata.sampleData, {
+    implicitExpand: effectiveImplicitExpand,
+  }).filter((item) => {
     const sh = workbook.getSheetBySheetId(item.sheetId);
     return sh ? !sh.isSheetHidden() : true;
   });
@@ -235,9 +240,11 @@ export const SheetLeftSidebar: React.FC = () => {
                         e.dataTransfer.setData('application/x-yudao-sheet-field', fieldExpr);
                         e.dataTransfer.setData(
                           'text/plain',
-                          metadata.placeholderSyntax === 'hash'
-                            ? `#{${fieldExpr.replace(/^#/, '')}}`
-                            : fieldExpr
+                          fieldExpr.startsWith('${') || fieldExpr.startsWith('#{')
+                            ? fieldExpr
+                            : effectiveSyntax === 'hash'
+                              ? `#{${fieldExpr}}`
+                              : `\${${fieldExpr}}`
                         );
                         e.dataTransfer.effectAllowed = 'copy';
                       }}
@@ -281,13 +288,17 @@ export const SheetLeftSidebar: React.FC = () => {
                       fontWeight: 500,
                       padding: '1px 6px',
                       borderRadius: 999,
-                      background: item.kind === 'list' ? '#F3F5FF' : '#EEEFF1',
-                      color: item.kind === 'list' ? '#2C53F1' : '#4E5565',
+                      background:
+                        item.kind === 'list' || item.kind === 'crossTab' ? '#F3F5FF' : '#EEEFF1',
+                      color:
+                        item.kind === 'list' || item.kind === 'crossTab' ? '#2C53F1' : '#4E5565',
                     }}
                   >
-                    {item.kind === 'list'
-                      ? t('yudaoSheets.leftSidebar.kindList')
-                      : t('yudaoSheets.leftSidebar.kindScalar')}
+                    {item.kind === 'crossTab'
+                      ? t('yudaoSheets.leftSidebar.kindCrossTab')
+                      : item.kind === 'list'
+                        ? t('yudaoSheets.leftSidebar.kindList')
+                        : t('yudaoSheets.leftSidebar.kindScalar')}
                   </span>
                 </div>
                 <code style={{ fontSize: 11, color: '#7D8698', wordBreak: 'break-all' }}>

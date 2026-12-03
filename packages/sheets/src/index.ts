@@ -144,7 +144,9 @@ export {
   type ISheetPrintDialogState,
   type ISheetProtectionWarningEvent,
   ISheetTemplateService,
-  type SheetSnapshotContract,
+  type SheetCellMetaLayout,
+  type SheetImplicitExpand,
+  type SheetPlaceholderSyntax,
   SheetTemplateService,
 } from './services/sheet-template.service';
 export * from './types/sheet-report';

@@ -12,6 +12,7 @@ import {
 import { FindReplaceService, IFindReplaceService, UniverFindReplacePlugin } from '@univerjs/find-replace';
 import { UniverUIPlugin } from '@univerjs/ui';
 import { buildStructuredDocData } from '@yudaocode/univer-docs';
+import { ISheetTemplateService } from '@yudaocode/univer-sheets';
 import {
   createDefaultElement,
   createDefaultPdfUnitData,
@@ -1189,6 +1190,88 @@ describe('Runtime Bundle Round 1 Deep Audit Capabilities & Bugfixes', () => {
       pool.disposeAll();
       expect(pool.size()).toBe(0);
       expect(disposedKeys).toEqual(['a#1', 'b#2', 'c#3', 'd#4']);
+    });
+  });
+
+  describe('10. mountWorkbook() Orthogonal Settings (cellMetaLayout, placeholderSyntax, implicitExpand)', () => {
+    it('never cross-derives settings when only one option is set and supports flat/hash/v save-reopen-export', async () => {
+      spyHeadlessRegisterPlugin();
+      const fakeContainer = {} as HTMLElement;
+
+      // Case A: placeholderSyntax: 'hash' alone MUST NOT infer cellMetaLayout: 'flat' or implicitExpand: 'v'
+      const hHashOnly = mountWorkbook(fakeContainer, {
+        placeholderSyntax: 'hash',
+      });
+      try {
+        const svcA = hHashOnly.univer.__getInjector().get(ISheetTemplateService);
+        expect(svcA.getCellMetaLayout(hHashOnly.unitId)).toBe('nested');
+        expect(svcA.getPlaceholderSyntax(hHashOnly.unitId)).toBe('hash');
+        expect(svcA.getImplicitExpand(hHashOnly.unitId)).toBe('none');
+      } finally {
+        hHashOnly.dispose();
+      }
+
+      // Case B: cellMetaLayout: 'flat' alone MUST NOT infer placeholderSyntax: 'hash' or implicitExpand: 'v'
+      const hFlatOnly = mountWorkbook(fakeContainer, {
+        cellMetaLayout: 'flat',
+      });
+      try {
+        const svcB = hFlatOnly.univer.__getInjector().get(ISheetTemplateService);
+        expect(svcB.getCellMetaLayout(hFlatOnly.unitId)).toBe('flat');
+        expect(svcB.getPlaceholderSyntax(hFlatOnly.unitId)).toBe('dollar');
+        expect(svcB.getImplicitExpand(hFlatOnly.unitId)).toBe('none');
+      } finally {
+        hFlatOnly.dispose();
+      }
+
+      // Case C: explicit { cellMetaLayout: 'flat', placeholderSyntax: 'hash', implicitExpand: 'v' } + reopen + export
+      const hCombo = mountWorkbook(fakeContainer, {
+        cellMetaLayout: 'flat',
+        placeholderSyntax: 'hash',
+        implicitExpand: 'v',
+        datasets: [
+          {
+            code: 'sales',
+            name: '销售统计',
+            fields: [
+              { key: 'region', label: '区域' },
+              { key: 'amount', label: '金额' },
+            ],
+          },
+        ],
+      });
+      try {
+        const wb = hCombo.univerAPI.getActiveEnterpriseWorkbook()!;
+        expect(wb.getTemplateMetadata().datasets?.[0]?.fields?.[0]?.key).toBe('sales.region');
+        wb.bindCellDataset('sales.region', 1, 0);
+        wb.setCellMeta({ group: true }, 1, 0);
+        wb.bindCellDataset('sales.amount', 1, 1);
+
+        const snap = hCombo.getSnapshot();
+        const s1Id = snap.sheetOrder?.[0] ?? Object.keys(snap.sheets ?? {})[0];
+        const s1 = snap.sheets?.[s1Id];
+        expect(s1?.cellData?.[1]?.[0]?.v).toBe('#{sales.region}');
+        expect(s1?.cellData?.[1]?.[0]?.custom).toEqual({ group: '1' });
+        expect(JSON.stringify(snap)).not.toContain('yudaoMeta');
+
+        await hCombo.loadSnapshot(snap);
+        const csvOut = (await hCombo.exportFile({
+          format: 'csv',
+          target: 'browser',
+          data: {
+            sales: [
+              { region: '华东', amount: 100 },
+              { region: '华东', amount: 200 },
+              { region: '华北', amount: 300 },
+            ],
+          },
+        })) as string;
+        expect(csvOut).toContain('华东,100');
+        expect(csvOut).toContain(',200');
+        expect(csvOut).toContain('华北,300');
+      } finally {
+        hCombo.dispose();
+      }
     });
   });
 });

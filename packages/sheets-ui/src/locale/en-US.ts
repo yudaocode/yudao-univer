@@ -26,6 +26,7 @@ const enUS: ISheetsUILocale = {
       listExpandBadge: 'List Expand',
       emptyBoundCells: 'No dataset bindings found (or data already expanded; press Ctrl+Z to restore template).',
       kindList: 'Vertical List',
+      kindCrossTab: 'Cross-Tab Horizontal',
       kindScalar: 'Scalar Value',
     },
     inspector: {

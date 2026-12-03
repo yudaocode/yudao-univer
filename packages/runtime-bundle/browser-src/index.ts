@@ -6,7 +6,7 @@
 declare const __YUDAO_RUNTIME_VERSION__: string;
 
 const RUNTIME_VERSION: string =
-  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.205';
+  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.206';
 
 export const RUNTIME = Object.freeze({
   univer: '1.6.2',
@@ -176,6 +176,9 @@ export interface IMountBrowserDesignerOptions {
   verifyIntegrity?: boolean;
   snapshot?: any;
   pdf?: Uint8Array | ArrayBuffer | Blob | string;
+  cellMetaLayout?: 'nested' | 'flat';
+  placeholderSyntax?: 'dollar' | 'hash';
+  implicitExpand?: 'none' | 'v';
   [key: string]: any;
 }
 

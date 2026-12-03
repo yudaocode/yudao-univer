@@ -199,7 +199,7 @@ describe('@yudaocode/univer-docs SDT controls, table row loops, view mode, multi
     univer.dispose();
   });
 
-  it('expands Word detail table rows (0 / 1 / 200 rows) with Chinese/AJ #{set.field} keys and persists YUDAO_DOCS_TEMPLATE_RESOURCE', async () => {
+  it('expands Word detail table rows (0 / 1 / 200 rows) with Chinese hash #{set.field} keys and persists YUDAO_DOCS_TEMPLATE_RESOURCE', async () => {
     const univer = new Univer({ locale: LocaleType.ZH_CN });
     univer.registerPlugin(UniverRenderEnginePlugin);
     univer.registerPlugin(UniverDocsPlugin);
@@ -748,7 +748,7 @@ describe('@yudaocode/univer-docs SDT controls, table row loops, view mode, multi
     const srvDocImport = vi.fn(async () => buildStructuredDocData({ title: 'Server Imported' }));
     const srvDocExport = vi.fn(async () => new TextEncoder().encode('PK-POI-DOCX'));
     univer.__getInjector().get(IDocIoService).setAdapter({
-      name: 'aj-word-poi',
+      name: 'custom-word-poi',
       importDoc: srvDocImport,
       exportDoc: srvDocExport,
     });

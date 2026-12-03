@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-runtime-bundle",
-  "version": "1.6.205",
+  "version": "1.6.206",
   "description": "On-demand ESM split runtime bundle, self-contained CDN browser bundle, & framework-agnostic Vue3/Vben5 HostAdapter bridge for yudao-univer (Excel, Word, PDF)",
   "license": "Apache-2.0",
   "type": "module",
@@ -96,8 +96,7 @@
     "build": "tsup && node ./scripts/write-manifest.mjs && node ./scripts/build-browser.mjs",
     "build:browser": "node ./scripts/build-browser.mjs",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
-    "build:ajreport": "cd ajreport && npm ci && bash prepare-source.sh && node build.mjs"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@univerjs/core": "1.6.2",

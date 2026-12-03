@@ -40,6 +40,7 @@ import type {
   ISheetResolvedChartData,
   ISheetTemplateMetadata,
   ISheetVersionSnapshot,
+  SheetImplicitExpand,
 } from '../types/sheet-report';
 import { resolveSheetImageBytes } from '../utils/sheet-barcode-encoder';
 import { compileWorkbookWithDataset, evaluateBasicSheetFormulas } from '../utils/sheet-dataset-engine';
@@ -167,6 +168,7 @@ export interface ISheetIoService {
     data?: Record<string, unknown>;
     printConfig?: Partial<ISheetPrintConfig>;
     metadata?: ISheetTemplateMetadata;
+    implicitExpand?: SheetImplicitExpand;
     target?: SheetIoTarget;
   }): Promise<Uint8Array>;
   saveToHost(context: ISheetSaveContext): Promise<boolean>;
@@ -411,6 +413,7 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     data?: Record<string, unknown>;
     printConfig?: Partial<ISheetPrintConfig>;
     metadata?: ISheetTemplateMetadata;
+    implicitExpand?: SheetImplicitExpand;
     target?: SheetIoTarget;
   }): Promise<Uint8Array> {
     const format = params.format ?? 'xlsx';
@@ -425,6 +428,7 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         ? compileWorkbookWithDataset(params.snapshot, params.data, {
             metadata: params.metadata,
             printConfig: params.printConfig,
+            implicitExpand: params.implicitExpand,
             onBeforeCompile: adapter.onBeforeCompile,
             onAfterCompile: adapter.onAfterCompile,
             formatCellDisplay: adapter.formatCellDisplay,

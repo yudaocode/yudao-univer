@@ -6,6 +6,8 @@ import type {
   IHostDictDefinition,
   IMountDesignerOptions,
   PlaceholderSyntax,
+  SheetCellMetaLayout,
+  SheetImplicitExpand,
   UniverSupportedLocale,
   UniverThemePreset,
 } from './types';
@@ -18,7 +20,9 @@ export interface IVueUniverBridgeProps<TSnapshot = unknown> {
   snapshot?: TSnapshot;
   datasets?: IHostDatasetDefinition[];
   dicts?: IHostDictDefinition[];
+  cellMetaLayout?: SheetCellMetaLayout;
   placeholderSyntax?: PlaceholderSyntax;
+  implicitExpand?: SheetImplicitExpand;
   defaultIoTarget?: 'auto' | 'browser' | 'server';
   theme?: UniverThemePreset;
   darkMode?: boolean;
@@ -66,7 +70,9 @@ export function createVueDesignerController<TSnapshot = unknown>(callbacks?: {
         snapshot: props.snapshot as any,
         datasets: props.datasets,
         dicts: props.dicts,
+        cellMetaLayout: props.cellMetaLayout,
         placeholderSyntax: props.placeholderSyntax,
+        implicitExpand: props.implicitExpand,
         defaultIoTarget: props.defaultIoTarget,
         theme: props.theme,
         darkMode: props.darkMode,

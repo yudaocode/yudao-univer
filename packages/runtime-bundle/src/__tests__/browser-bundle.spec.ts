@@ -20,8 +20,8 @@ describe('@yudaocode/univer-runtime-bundle self-contained browser/ artifact', ()
     expect(manifest.loader).toBe('index.js');
 
     const expectedApis: Record<string, number> = {
-      sheets: 2,
-      'sheets-workbench': 1,
+      sheets: 3,
+      'sheets-workbench': 2,
       docs: 1,
       'docs-workbench': 1,
       pdf: 1,
@@ -72,5 +72,12 @@ describe('@yudaocode/univer-runtime-bundle self-contained browser/ artifact', ()
     expect(mod.resolveEntryForMount('word', 'view')).toBe('docs');
     expect(mod.resolveEntryForMount('pdf', 'workbench')).toBe('pdf-workbench');
     expect(mod.resolveEntryForMount('pdf', 'view')).toBe('pdf');
+  });
+
+  it('keeps browser/sheets-workbench.js free of AJ-specific drag MIME types or UI copy', () => {
+    const wbJs = fs.readFileSync(path.join(browserDir, 'sheets-workbench.js'), 'utf8');
+    expect(wbJs).not.toContain('application/x-aj-field');
+    expect(wbJs).not.toContain('AJ-Report');
+    expect(wbJs).not.toContain('snapshotContract');
   });
 });

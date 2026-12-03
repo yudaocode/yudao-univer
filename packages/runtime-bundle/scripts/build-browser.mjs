@@ -26,13 +26,13 @@ const ENTRIES = {
   },
   sheets: {
     source: path.join(pkgRoot, 'browser-src/sheets.ts'),
-    api: 2,
+    api: 3,
     hasStyle: true,
     io: { xlsxExport: true, xlsxImport: true, csvExport: true, pdfExport: true },
   },
   'sheets-workbench': {
     source: path.join(pkgRoot, 'browser-src/sheets-workbench.ts'),
-    api: 1,
+    api: 2,
     hasStyle: true,
     io: { xlsxExport: true, xlsxImport: true, csvExport: true, pdfExport: true },
   },

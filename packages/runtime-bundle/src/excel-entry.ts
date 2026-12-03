@@ -96,11 +96,15 @@ import {
   exportWorksheetCsv,
   exportXlsxBytes,
   inspectWorkbookExportCapabilities,
+  ISheetTemplateService,
   parseXlsxBytesToWorkbookData,
   parseXlsxBytesWithReport,
   type ISheetIoAdapter,
   type ISheetTemplateMetadata,
+  type SheetCellMetaLayout,
+  type SheetImplicitExpand,
   type SheetIoTarget,
+  type SheetPlaceholderSyntax,
   UniverSheetsExtPlugin,
 } from '@yudaocode/univer-sheets';
 import '@yudaocode/univer-sheets/facade';
@@ -308,9 +312,15 @@ export function mountWorkbook(
   univer.registerPlugin(UniverSheetsThreadCommentUIPlugin);
   univer.registerPlugin(UniverWatermarkPlugin);
 
+  const cellMetaLayout: SheetCellMetaLayout = options.cellMetaLayout ?? 'nested';
+  const placeholderSyntax: SheetPlaceholderSyntax = options.placeholderSyntax ?? 'dollar';
+  const implicitExpand: SheetImplicitExpand = options.implicitExpand ?? 'none';
+
   univer.registerPlugin(UniverSheetsExtPlugin, {
     io: buildSheetIoAdapterFromOptions(options),
-    snapshotContract: options.placeholderSyntax === 'hash' ? 'aj' : 'default',
+    cellMetaLayout,
+    placeholderSyntax,
+    implicitExpand,
   });
   univer.registerPlugin(UniverSheetsExtUIPlugin, {
     defaultOpenInspector: showWorkbench,
@@ -337,7 +347,7 @@ export function mountWorkbook(
       name: ds.name,
       isList: ds.isList ?? true,
       fields: ds.fields.map((f) => ({
-        key: f.key,
+        key: f.key.includes('.') || f.key.startsWith('#') ? f.key : `${ds.code}.${f.key}`,
         label: f.label,
         isListField: f.isListField ?? ds.isList,
         sampleValue: f.sampleValue,
@@ -347,13 +357,16 @@ export function mountWorkbook(
     if (options.metadata) {
       return {
         ...deepCloneSnapshot(options.metadata),
+        ...(options.placeholderSyntax && !options.metadata.placeholderSyntax
+          ? { placeholderSyntax: options.placeholderSyntax }
+          : {}),
         ...(mappedDatasets && !options.metadata.datasets ? { datasets: mappedDatasets } : {}),
       };
     }
 
     if (datasets || options.dicts) {
       return {
-        placeholderSyntax: options.placeholderSyntax ?? 'dollar',
+        placeholderSyntax,
         dicts: Object.keys(dictRecord).length > 0 ? dictRecord : undefined,
         datasets: mappedDatasets ?? [],
       };
@@ -488,7 +501,12 @@ export function mountWorkbook(
       const compileIfNeeded = (snap: IWorkbookData): IWorkbookData => {
         if (!expOpts?.data) return snap;
         const tplMeta = currentWb.getTemplateMetadata();
+        const effImplicit = currentWb
+          .getInjector()
+          .get(ISheetTemplateService)
+          .getImplicitExpand(currentUnitId);
         return compileWorkbookWithDataset(snap, expOpts.data, {
+          implicitExpand: effImplicit,
           loopBlocks: tplMeta.loopBlocks,
           conditionProperties: tplMeta.conditionProperties,
           drillLinks: tplMeta.drillLinks,

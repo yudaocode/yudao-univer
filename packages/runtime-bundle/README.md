@@ -6,19 +6,22 @@
 
 无需在宿主工程安装 `@univerjs/*`、`react`、`pdfjs-dist` 等依赖，所有 JS、CSS、共享分片、PDF Worker（`.js`）、CMap 与标准字体均随 `browser/` 目录自包含分发，并内置 `sha384` SRI 完整性清单：
 
-- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.205/browser/`
-- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.205/browser/`
+- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.206/browser/`
+- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.206/browser/`
 
 ### 1. 使用内置轻量引导器（`browser/index.js`，首屏仅 ~3 KB）
 
 ```html
 <div id="app" style="width: 100%; height: 100vh;"></div>
 <script type="module">
-  import { mountBrowserDesigner } from 'https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.205/browser/index.js';
+  import { mountBrowserDesigner } from 'https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.206/browser/index.js';
 
   const handle = await mountBrowserDesigner(document.getElementById('app'), {
-    type: 'excel',        // 'excel' | 'word' | 'pdf'
-    mode: 'workbench',    // 'workbench' (完整工作台) | 'edit' (经典编辑器) | 'view' (严格只读查看)
+    type: 'excel',              // 'excel' | 'word' | 'pdf'
+    mode: 'workbench',          // 'workbench' (完整工作台) | 'edit' (经典编辑器) | 'view' (严格只读查看)
+    cellMetaLayout: 'nested',   // 'nested' (默认) | 'flat' (仅顶层 expand/group/hideIf/auto，不写 yudaoMeta)
+    placeholderSyntax: 'dollar',// 'dollar' (默认 ${...}) | 'hash' (#{...})
+    implicitExpand: 'none',     // 'none' (默认) | 'v' (未显式设置 expand 的占位符默认按纵向列表处理)
   });
 </script>
 ```
@@ -29,8 +32,8 @@
 
 | 入口键名 | 脚本 / 样式 | `api` | 用途 |
 | :--- | :--- | :---: | :--- |
-| `sheets` | `sheets.js` / `sheets.css` | `2` | Excel 严格只读查看（`view`）与经典编辑器（`edit`） |
-| `sheets-workbench` | `sheets-workbench.js` / `sheets-workbench.css` | `1` | Excel 报表设计器工作台（字段树、单元格属性面板） |
+| `sheets` | `sheets.js` / `sheets.css` | `3` | Excel 严格只读查看（`view`）与经典编辑器（`edit`） |
+| `sheets-workbench` | `sheets-workbench.js` / `sheets-workbench.css` | `2` | Excel 报表设计器工作台（字段树、单元格属性面板） |
 | `docs` | `docs.js` / `docs.css` | `1` | Word 分页只读查看（`view`）与经典编辑器（`edit`） |
 | `docs-workbench` | `docs-workbench.js` / `docs-workbench.css` | `1` | Word 结构化控件与模板设计器工作台 |
 | `pdf` | `pdf.js` / `pdf.css` | `1` | PDF 严格只读查看器（懒加载渲染 PDF 字节或快照，零编辑 UI） |
@@ -50,7 +53,9 @@ import { mountDesigner } from '@yudaocode/univer-runtime-bundle';
 const handle = await mountDesigner(containerEl, {
   type: 'excel',                 // 'excel' | 'word' | 'pdf'
   mode: 'workbench',             // 'workbench' | 'canvas' | 'form' | 'view'
-  placeholderSyntax: 'hash',     // 'hash' (#{ds.field}) | 'dollar' (${ds.field})
+  cellMetaLayout: 'nested',      // 'nested' | 'flat'（三项配置彼此独立、互不推导）
+  placeholderSyntax: 'dollar',   // 'dollar' (${ds.field}) | 'hash' (#{ds.field})
+  implicitExpand: 'none',        // 'none' | 'v'
   defaultIoTarget: 'auto',       // 'browser' | 'server' | 'auto'
   snapshot: initialSnapshot,
   datasets: reportDatasets,

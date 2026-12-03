@@ -2,12 +2,21 @@ import type { IDocumentData, IWorkbookData, Univer } from '@univerjs/core';
 import type { FUniver } from '@univerjs/core/facade';
 import type { DocIoTarget, IDocIoAdapter, IDocTemplateMetadata } from '@yudaocode/univer-docs';
 import type { IPdfIoAdapter, IPdfUnitData, PdfIoTarget } from '@yudaocode/univer-pdfs';
-import type { ISheetIoAdapter, ISheetTemplateMetadata, SheetIoTarget } from '@yudaocode/univer-sheets';
+import type {
+  ISheetIoAdapter,
+  ISheetTemplateMetadata,
+  SheetCellMetaLayout,
+  SheetImplicitExpand,
+  SheetIoTarget,
+  SheetPlaceholderSyntax,
+} from '@yudaocode/univer-sheets';
 import type { EmbedUnitLoader, IEmbedRegistry } from './embed-manager';
+
+export type { SheetCellMetaLayout, SheetImplicitExpand, SheetPlaceholderSyntax };
 
 export type DesignerType = 'excel' | 'word' | 'pdf';
 export type DesignerMode = 'workbench' | 'canvas' | 'view' | 'form' | 'fill';
-export type PlaceholderSyntax = 'hash' | 'dollar';
+export type PlaceholderSyntax = SheetPlaceholderSyntax;
 export type UniverThemePreset = 'default' | 'green';
 export type UniverSupportedLocale = 'zh-CN' | 'en-US';
 
@@ -71,6 +80,8 @@ export interface IMountWorkbookOptions extends IUniverHostAdapter<Partial<IWorkb
   snapshot?: Partial<IWorkbookData>;
   metadata?: ISheetTemplateMetadata;
   ioAdapter?: ISheetIoAdapter;
+  cellMetaLayout?: SheetCellMetaLayout;
+  implicitExpand?: SheetImplicitExpand;
 }
 
 export interface IMountDocOptions extends IUniverHostAdapter<Partial<IDocumentData>> {

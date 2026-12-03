@@ -376,14 +376,18 @@ export const BindSheetCellDatasetCommand: ICommand<IBindSheetCellDatasetCommandP
     if (raw !== '') {
       const useHash =
         params.syntax === 'hash' ||
-        (() => {
-          try {
-            return accessor.get(ISheetTemplateService).getTemplateMetadata(workbook.getUnitId())
-              .placeholderSyntax === 'hash';
-          } catch {
-            return false;
-          }
-        })();
+        (params.syntax === undefined &&
+          (() => {
+            try {
+              return (
+                accessor
+                  .get(ISheetTemplateService)
+                  .getPlaceholderSyntax(workbook.getUnitId()) === 'hash'
+              );
+            } catch {
+              return false;
+            }
+          })());
 
       token =
         raw.startsWith('${') || raw.startsWith('#{')
@@ -460,7 +464,7 @@ export const SetSheetCellMetaCommand: ICommand<ISetSheetCellMetaCommandParams> =
       Object.keys(mergedRaw).length > 0 ? (mergedRaw as ISheetCellYudaoMeta) : undefined;
 
     const templateService = accessor.get(ISheetTemplateService);
-    const isAjContract = templateService.getSnapshotContract() === 'aj';
+    const isFlatLayout = templateService.getCellMetaLayout(workbook.getUnitId()) === 'flat';
     const nextCustom: Record<string, unknown> = {
       ...((existing?.custom as Record<string, unknown> | undefined) ?? {}),
     };
@@ -472,11 +476,11 @@ export const SetSheetCellMetaCommand: ICommand<ISetSheetCellMetaCommandParams> =
     delete nextCustom.auto;
 
     if (nextMeta) {
-      if (isAjContract) {
+      if (isFlatLayout) {
         if (nextMeta.expand) nextCustom.expand = nextMeta.expand;
         if (typeof nextMeta.group === 'boolean') nextCustom.group = nextMeta.group ? '1' : '0';
         if (nextMeta.hideIf) nextCustom.hideIf = nextMeta.hideIf;
-        if (nextMeta.auto === true) nextCustom.auto = '1';
+        if (typeof nextMeta.auto === 'boolean') nextCustom.auto = nextMeta.auto ? '1' : '0';
       } else {
         nextCustom.yudaoMeta = nextMeta;
         if (nextMeta.expand) nextCustom.expand = nextMeta.expand;
@@ -582,6 +586,7 @@ export const FillSheetDatasetCommand: ICommand<IFillSheetDatasetCommandParams> =
 
     const expansionRecords: ISheetRowExpansionRecord[] = [];
     const colExpansionRecords: ISheetColExpansionRecord[] = [];
+    const implicitExpand = tplSvc ? tplSvc.getImplicitExpand(unitId) : undefined;
     const compiledSheet = compileWorksheetWithDataset(
       sheet.getConfig(),
       workingData,
@@ -591,6 +596,7 @@ export const FillSheetDatasetCommand: ICommand<IFillSheetDatasetCommandParams> =
         conditionProperties,
         drillLinks,
         customGroupBuckets,
+        implicitExpand,
         printConfig: tplMeta?.printConfig,
         pageBreakAfterGroup: tplMeta?.printConfig?.pageBreakAfterGroup,
         colExpansionRecordsOut: colExpansionRecords,

@@ -195,7 +195,7 @@ export function formatCnMoney(rawAmount: number | string, unitCode?: unknown): s
 
 /**
  * Extracts normalized `ISheetCellYudaoMeta` from `cell.custom`, honoring both
- * `cell.custom.yudaoMeta` and legacy top-level `ajreport` fields (`expand`, `group`, `hideIf`).
+ * `cell.custom.yudaoMeta` and flat top-level `cell.custom` fields (`expand`, `group`, `hideIf`, `auto`).
  */
 export function getCellYudaoMeta(cell: Nullable<ICellData>): ISheetCellYudaoMeta | null {
   const custom = cell?.custom as Record<string, unknown> | undefined;
