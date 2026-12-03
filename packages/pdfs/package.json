@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-pdfs",
-  "version": "1.6.209",
+  "version": "1.6.210",
   "description": "Univer PDFs core unit model, commands, PDF exporter, JSX layout DSL, and template adapter",
   "license": "Apache-2.0",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",

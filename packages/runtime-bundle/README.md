@@ -6,24 +6,27 @@
 
 无需在宿主工程安装 `@univerjs/*`、`react`、`pdfjs-dist` 等依赖，所有 JS、CSS、共享分片、PDF Worker（`.js`）、CMap 与标准字体均随 `browser/` 目录自包含分发，并内置 `sha384` SRI 完整性清单：
 
-- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.209/browser/`
-- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.209/browser/`
-- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.209/browser/`
+- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.210/browser/`
+- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.210/browser/`
+- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.210/browser/`
 
 ### 1. 使用内置轻量加载器（`browser/index.js`，首屏仅 ~5 KB）
 
 `createBrowserLoader` 与 `mountBrowserDesigner` 原生内置：
-- **入口 JS 与 CSS 双向 `sha384` SRI 完整性校验**：样式走 `<link rel="stylesheet" integrity>`，入口脚本走 `<link rel="modulepreload" integrity>`，并在 `import()` 后二次核对模块 `RUNTIME.{version, entry, api}` 与 `manifest.json` 一致。
+- **可选复用宿主已读取清单（零二次请求）**：支持通过 `manifest?: IBrowserManifest | Promise<IBrowserManifest>` 直接传入宿主在预检 `index.js` 时已读取的清单对象（不传时仍由加载器自动拉取缓存），并继续按同一份清单严格校验 `expectedVersion` / 加载器 `RUNTIME.version`、入口 `api` 版本以及样式与入口脚本的 `sha384` 完整性摘要。
+- **入口 JS 与 CSS 双向 `sha384` SRI 完整性校验**：样式走 `<link rel="stylesheet" integrity>`，入口脚本走 `<link rel="modulepreload" integrity>`，并在 `import()` 后二次核对模块 `RUNTIME.{version, entry, api}` 与 `manifest.json` 一致；若清单缺失对应文件 `integrity` 摘要则立即失败阻断。
 - **失败清理与可重试恢复**：清单、样式或入口脚本因网络抖动或完整性不匹配加载失败时，自动移除异常 DOM 节点并清理内存缓存，再次调用会自动规避浏览器 `ModuleMap` 失败缓存重新拉取。
 - **按实例引用计数释放工作台样式**：同一入口被多个实例（如多页签 / 弹窗）共用时，关闭其中一个实例保留样式；当最后一个实例调用 `dispose()` 销毁时，自动移除工作台 `<link rel="stylesheet">`（默认 `styleReleasePolicy: 'workbench'`，可选 `'all' | 'never'`）。
 - **异步挂载取消保护**：支持传入标准 `signal?: AbortSignal`，组件在异步分片加载期间卸载并 `abort()` 时，晚到实例会自动销毁并归还样式引用计数。
 
 ```ts
-import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.209/browser/index.js';
+import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.210/browser/index.js';
 
 const loader = createBrowserLoader(
-  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.209/browser/',
+  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.210/browser/',
   {
+    manifest: preVerifiedManifest, // 可选：宿主已读取并用于校验 index.js 的清单，传入后不再重复请求 manifest.json
+    expectedVersion: '1.6.210',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
     verifyIntegrity: true,
     styleReleasePolicy: 'workbench', // 'workbench' (默认) | 'all' | 'never'
     expectedApis: {
