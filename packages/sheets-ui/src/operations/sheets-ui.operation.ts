@@ -60,6 +60,19 @@ export const OpenSheetModalOperation: IOperation<{ tab?: SheetModalTabMode }> = 
   },
 };
 
+/**
+ * Workbook import replaces every sheet: keep the current host metadata, but floating charts
+ * come only from the imported file so the previous workbook's charts never leak into it.
+ */
+export function mergeImportedTemplateMetadata(
+  prevMeta: ISheetTemplateMetadata,
+  importedMeta: Partial<ISheetTemplateMetadata>
+): ISheetTemplateMetadata {
+  const next: ISheetTemplateMetadata = { ...prevMeta, ...importedMeta };
+  if (!importedMeta.charts) delete next.charts;
+  return next;
+}
+
 export const ImportSheetFileOperation: IOperation<{ target?: SheetIoTarget }> = {
   id: 'yudao-sheets-ui.operation.import-file',
   type: CommandType.OPERATION,
@@ -88,7 +101,7 @@ export const ImportSheetFileOperation: IOperation<{ target?: SheetIoTarget }> = 
       commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
         unitId,
         workbookData: imported,
-        metadata: { ...prevMeta, ...xmlMeta },
+        metadata: mergeImportedTemplateMetadata(prevMeta, xmlMeta),
       });
     };
     input.click();

@@ -26,6 +26,7 @@ import {
 } from '@yudaocode/univer-sheets';
 import React, { useEffect, useRef, useState } from 'react';
 import { useSheetsUILocale } from '../../locale/use-sheets-ui-locale';
+import { mergeImportedTemplateMetadata } from '../../operations/sheets-ui.operation';
 import { ISheetsUIFeatureService } from '../../services/sheets-ui-feature.service';
 
 export const SheetPreviewAndIoModal: React.FC = () => {
@@ -421,7 +422,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
         const imported = outcome.workbookData as Record<string, any>;
         const prevMeta = templateService.getTemplateMetadata(unitId);
         const xmlMeta = (imported.__templateMetadata ?? {}) as Partial<ISheetTemplateMetadata>;
-        const nextMeta: ISheetTemplateMetadata = { ...prevMeta, ...xmlMeta };
+        const nextMeta: ISheetTemplateMetadata = mergeImportedTemplateMetadata(prevMeta, xmlMeta);
         commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
           unitId,
           workbookData: imported,

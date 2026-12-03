@@ -1593,15 +1593,30 @@ export const SheetRichOverlayHost: React.FC = () => {
 
     const unitId = workbook.getUnitId();
     const renderUnit = renderManagerService.getRenderUnitById(unitId);
-    let scrollSub: { unsubscribe(): void } | undefined;
-    let skelSub: { unsubscribe(): void } | undefined;
-    try {
-      const scrollMgr = renderUnit?.with(SheetScrollManagerService);
-      scrollSub = scrollMgr?.validViewportScrollInfo$.subscribe(() => setTick((v) => v + 1));
-      const skelMgr = renderUnit?.with(SheetSkeletonManagerService);
-      skelSub = skelMgr?.currentSkeleton$.subscribe(() => setTick((v) => v + 1));
-    } catch {
-      // Render unit may initialize asynchronously
+    const renderSubs: Array<{ unsubscribe(): void }> = [];
+    const bump = () => setTick((v) => v + 1);
+    // Re-layout on scroll, skeleton and canvas size changes (engine ResizeObserver after first DOM layout)
+    const watchRenderUnit = (unit: typeof renderUnit) => {
+      if (!unit) return;
+      try {
+        renderSubs.push(unit.with(SheetScrollManagerService).validViewportScrollInfo$.subscribe(bump));
+        renderSubs.push(unit.with(SheetSkeletonManagerService).currentSkeleton$.subscribe(bump));
+      } catch {
+        // Sheet render services not registered on this unit
+      }
+      renderSubs.push(unit.engine.onTransformChange$.subscribeEvent(bump));
+      bump();
+    };
+    if (renderUnit) {
+      watchRenderUnit(renderUnit);
+    } else {
+      // Render unit is created after this overlay mounts on a fresh page
+      const createdSub = renderManagerService.created$.subscribe((unit) => {
+        if (unit.unitId !== unitId) return;
+        createdSub.unsubscribe();
+        watchRenderUnit(renderManagerService.getRenderUnitById(unitId));
+      });
+      renderSubs.push(createdSub);
     }
 
     const onResize = () => setTick((v) => v + 1);
@@ -1695,8 +1710,7 @@ export const SheetRichOverlayHost: React.FC = () => {
 
     return () => {
       disp.dispose();
-      scrollSub?.unsubscribe();
-      skelSub?.unsubscribe();
+      renderSubs.forEach((sub) => sub.unsubscribe());
       window.removeEventListener('resize', onResize);
       canvasEl?.removeEventListener('dragover', onDragOver);
       canvasEl?.removeEventListener('drop', onDrop);

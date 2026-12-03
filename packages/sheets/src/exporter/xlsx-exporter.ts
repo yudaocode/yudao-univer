@@ -16,11 +16,22 @@ import type {
   ISheetConditionalRule,
   ISheetDefinedName,
   ISheetDiagonalHeaderConfig,
+  ISheetFloatingChart,
   ISheetImageResolvedPayload,
   ISheetPrintConfig,
   ISheetSparklineConfig,
   SheetConditionalIconSetType,
 } from '../types/sheet-report';
+import {
+  anchorCellToSheetPx,
+  buildXlsxChartAnchorXml,
+  buildXlsxChartPartXml,
+  isXlsxNativeExportableChart,
+  parseXlsxChartPart,
+  readXlsxAnchorCell,
+  XLSX_CHART_CONTENT_TYPE,
+  XLSX_CHART_REL_TYPE,
+} from './xlsx-chart-ooxml';
 import {
   decodeDataUriImageSync,
   renderBarcodeOrQrToPngBytes,
@@ -134,10 +145,28 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
+/** Template charts carried by a snapshot (`__templateMetadata.charts` or the template metadata resource) */
+function collectTemplateCharts(
+  snapshot: Partial<IWorkbookData> | null | undefined
+): ISheetFloatingChart[] {
+  const direct = (snapshot as Record<string, any> | null | undefined)?.__templateMetadata?.charts;
+  if (Array.isArray(direct)) return direct;
+  const res = snapshot?.resources?.find((r) => r?.name === 'SHEET_TEMPLATE_METADATA_PLUGIN');
+  if (res?.data) {
+    try {
+      const charts = JSON.parse(res.data)?.charts;
+      if (Array.isArray(charts)) return charts;
+    } catch {
+      // Ignore malformed resource JSON
+    }
+  }
+  return [];
+}
+
 /**
  * Pre-export capability scanner for host UI menus (e.g. AJ's "服务端处理 / 浏览器处理" selector).
- * Browser XLSX exporter natively supports floating images, conditional formatting, and data validations;
- * only native Excel chart drawings emit a browser export degradation warning.
+ * Browser XLSX exporter natively supports floating images, conditional formatting, data validations and
+ * common template charts; chart drawings and other chart types emit a browser export degradation warning.
  */
 export function inspectWorkbookExportCapabilities(
   snapshot: Partial<IWorkbookData> | null | undefined
@@ -186,6 +215,9 @@ export function inspectWorkbookExportCapabilities(
       }
     }
   }
+
+  // Template charts: common column/bar/line/pie/doughnut ones are written as native XLSX charts
+  chartCount += collectTemplateCharts(snapshot).filter((c) => !isXlsxNativeExportableChart(c)).length;
 
   const warnings: string[] = [];
   if (chartCount > 0) warnings.push(`图表 ${chartCount} 项在浏览器端导出将忽略`);
@@ -996,10 +1028,13 @@ export function exportXlsxBytes(
   const extraZipFiles: Array<{ name: string; content: string | Uint8Array }> = [];
   const drawingPartNames: string[] = [];
   const commentPartNames: string[] = [];
+  const chartPartNames: string[] = [];
   const usedImageExts = new Set<string>();
   let nextMediaIdx = 1;
   let nextDrawingIdx = 1;
+  let nextChartIdx = 1;
   let nextCfPriority = 1;
+  const exportableCharts = collectTemplateCharts(snapshot).filter(isXlsxNativeExportableChart);
 
   sheetIds.forEach((sid, idx) => {
     const sheet: Partial<IWorksheetData> = snapshot.sheets?.[sid] ?? { id: sid, name: `Sheet${idx + 1}` };
@@ -1537,6 +1572,22 @@ export function exportXlsxBytes(
       }
     }
 
+    // Native charts (`xl/charts/chartN.xml`) from template `ISheetFloatingChart`s on this sheet
+    for (const chart of exportableCharts) {
+      if (chart.sheetId ? chart.sheetId !== sid : idx !== 0) continue;
+      const chartXml = buildXlsxChartPartXml(chart, sheet, snapshot);
+      if (!chartXml) continue;
+      const chartIdx = nextChartIdx++;
+      const chartPartPath = `xl/charts/chart${chartIdx}.xml`;
+      const rIdChart = `rIdChart${chartIdx}`;
+      chartPartNames.push(chartPartPath);
+      extraZipFiles.push({ name: chartPartPath, content: chartXml });
+      drawingRelsList.push(
+        `<Relationship Id="${rIdChart}" Type="${XLSX_CHART_REL_TYPE}" Target="../charts/chart${chartIdx}.xml"/>`
+      );
+      anchorXmlList.push(buildXlsxChartAnchorXml(chart, sheet, picSeq++, rIdChart));
+    }
+
     if (anchorXmlList.length > 0) {
       const dIdx = nextDrawingIdx++;
       const drawingPartPath = `xl/drawings/drawing${dIdx}.xml`;
@@ -1778,6 +1829,10 @@ export function exportXlsxBytes(
     )
     .join('\n  ');
 
+  const chartOverridesXml = chartPartNames
+    .map((cp) => `<Override PartName="/${cp}" ContentType="${XLSX_CHART_CONTENT_TYPE}"/>`)
+    .join('\n  ');
+
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -1793,6 +1848,7 @@ export function exportXlsxBytes(
     )
     .join('')}
   ${drawingOverridesXml}
+  ${chartOverridesXml}
   ${commentOverridesXml}
 </Types>`;
 
@@ -2163,14 +2219,16 @@ export async function parseXlsxBytesWithReport(
   }
 
   const warnings: IXlsxImportWarning[] = [];
-  const chartPartCount = allEntryNames.filter((n) => n.startsWith('xl/charts/')).length;
-  if (chartPartCount > 0) {
-    warnings.push({
-      code: 'UNSUPPORTED_CHART',
-      count: chartPartCount,
-      message: `检测到 ${chartPartCount} 个原生 Excel 图表，浏览器导入暂不还原图表对象`,
-    });
-  }
+  // Count only `chartSpace` parts: Excel also writes `styleN.xml` / `colorsN.xml` / `_rels` per chart.
+  const chartPartPaths = allEntryNames.filter(
+    (n) =>
+      n.startsWith('xl/charts/') &&
+      !n.includes('/_rels/') &&
+      /<(?:[\w-]+:)?chartSpace\b/.test(files.get(n) ?? '')
+  );
+  // Chart parts restored as template `ISheetFloatingChart`s (the rest stay `UNSUPPORTED_CHART`)
+  const mappedChartPaths = new Set<string>();
+  const importedCharts: ISheetFloatingChart[] = [];
   const pivotPartCount = allEntryNames.filter((n) => n.startsWith('xl/pivotTables/')).length;
   if (pivotPartCount > 0) {
     warnings.push({
@@ -2670,6 +2728,40 @@ export async function parseXlsxBytesWithReport(
           /<(?:xdr:)?(twoCellAnchor|oneCellAnchor)\b[^>]*>([\s\S]*?)<\/(?:xdr:)?\1>/g
         )) {
           const anchorBody = anchorMatch[2];
+
+          // Native chart graphic frame -> template `ISheetFloatingChart` (common types only)
+          const chartRelId = anchorBody.match(/<(?:[\w-]+:)?chart\b[^>]*\br:id="([^"]+)"/)?.[1];
+          if (chartRelId) {
+            const chartPath = drawingRelsMap.get(chartRelId);
+            const chartInfo = chartPath ? parseXlsxChartPart(files.get(chartPath) ?? '') : null;
+            const fromCell = readXlsxAnchorCell(anchorBody, 'from');
+            if (!chartPath || !chartInfo || !fromCell) continue;
+            const geometry = { columnData, rowData };
+            const origin = anchorCellToSheetPx(geometry, fromCell);
+            const isTwoCell = anchorMatch[1] === 'twoCellAnchor';
+            const toCell = isTwoCell ? readXlsxAnchorCell(anchorBody, 'to') : undefined;
+            const extMatch = anchorBody.match(/<(?:xdr:)?ext\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/);
+            let width = extMatch ? Math.max(1, Number(extMatch[1]) / EMU_PER_PIXEL) : 480;
+            let height = extMatch ? Math.max(1, Number(extMatch[2]) / EMU_PER_PIXEL) : 288;
+            if (toCell) {
+              const end = anchorCellToSheetPx(geometry, toCell);
+              width = Math.max(1, end.x - origin.x);
+              height = Math.max(1, end.y - origin.y);
+            }
+            importedCharts.push({
+              id: `chart-${generateRandomId(6)}`,
+              sheetId,
+              ...chartInfo,
+              left: origin.x,
+              top: origin.y,
+              width,
+              height,
+              anchorType: toCell ? 'twoCell' : 'oneCell',
+            });
+            mappedChartPaths.add(chartPath);
+            continue;
+          }
+
           const embedId = anchorBody.match(/<(?:a:)?blip\b[^>]*\br:embed="([^"]+)"/)?.[1];
           if (!embedId) continue;
           const mediaPath = drawingRelsMap.get(embedId);
@@ -2830,6 +2922,15 @@ export async function parseXlsxBytesWithReport(
     };
   }
 
+  const lostChartCount = chartPartPaths.filter((p) => !mappedChartPaths.has(p)).length;
+  if (lostChartCount > 0) {
+    warnings.unshift({
+      code: 'UNSUPPORTED_CHART',
+      count: lostChartCount,
+      message: `检测到 ${lostChartCount} 个原生 Excel 图表，浏览器导入暂不还原图表对象`,
+    });
+  }
+
   const resources: Array<{ name: string; data: string }> = [];
   if (Object.keys(drawingOutBySheet).length > 0) {
     resources.push({
@@ -2872,7 +2973,14 @@ export async function parseXlsxBytesWithReport(
       ? { conditionalRules: conditionalRulesOut }
       : {}),
     ...(parsedCellNotes.length > 0 ? { cellNotes: parsedCellNotes } : {}),
-    ...(firstSheetPrintCfg ? { __templateMetadata: { printConfig: firstSheetPrintCfg } } : {}),
+    ...(firstSheetPrintCfg || importedCharts.length > 0
+      ? {
+          __templateMetadata: {
+            ...(firstSheetPrintCfg ? { printConfig: firstSheetPrintCfg } : {}),
+            ...(importedCharts.length > 0 ? { charts: importedCharts } : {}),
+          },
+        }
+      : {}),
   };
 
   return {

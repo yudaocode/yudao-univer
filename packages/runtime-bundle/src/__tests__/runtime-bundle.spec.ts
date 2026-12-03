@@ -33,4 +33,19 @@ describe('@yudaocode/univer-runtime-bundle', () => {
     expect(ctrl.getHandle()).toBeNull();
     expect(() => ctrl.unmount()).not.toThrow();
   });
+
+  it('workbench save carries current template charts and leaves chart-free snapshots untouched', async () => {
+    // browser-src sits outside this package's tsc rootDir, so load it dynamically
+    const hooksPath = '../../browser-src/shared-hooks';
+    const { syncSavedTemplateCharts } = await import(/* @vite-ignore */ hooksPath);
+    const chart = { id: 'c1', chartType: 'column' };
+    const plain = { id: 'wb', sheets: {} };
+    expect(syncSavedTemplateCharts({ ...plain }, [])).toEqual(plain);
+    expect(syncSavedTemplateCharts({ ...plain }, [chart])).toEqual({ ...plain, __templateMetadata: { charts: [chart] } });
+    const imported = { ...plain, __templateMetadata: { printConfig: { paperSize: 'A4' }, charts: [chart] } };
+    expect(syncSavedTemplateCharts(imported, [])).toEqual({
+      ...plain,
+      __templateMetadata: { printConfig: { paperSize: 'A4' }, charts: [] },
+    });
+  });
 });

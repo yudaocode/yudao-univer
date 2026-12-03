@@ -5,6 +5,7 @@ import {
   BorderStyleTypes,
   CellValueType,
   ICommandService,
+  type IWorkbookData,
   LocaleType,
   Univer,
 } from '@univerjs/core';
@@ -495,6 +496,132 @@ describe('@yudaocode/univer-sheets dynamic list expansion, flat cellMetaLayout, 
     expect(backendExport).toHaveBeenCalledTimes(1);
     expect(new TextDecoder().decode(serverBytes)).toBe('PK-FASTEXCEL-SERVER');
     univer.dispose();
+  });
+
+  it('round-trips common native XLSX charts (column/line/pie) as template charts and warns only for lost ones', async () => {
+    const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const C = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
+    const S = "'销售明细'!";
+    const ref = (kind: 'num' | 'str', f: string) => `<c:${kind}Ref><c:f>${f}</c:f></c:${kind}Ref>`;
+    const ser = (col: string, tx = true) =>
+      `<c:ser>${tx ? `<c:tx>${ref('str', `${S}$${col}$2`)}</c:tx>` : ''}<c:cat>${ref('str', `${S}$A$3:$A$4`)}</c:cat><c:val>${ref('num', `${S}$${col}$3:$${col}$4`)}</c:val></c:ser>`;
+    const chartPart = (plot: string, title = '') =>
+      `<c:chartSpace xmlns:c="${C}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart>${title ? `<c:title><c:tx><c:rich><a:p><a:r><a:t>${title}</a:t></a:r></a:p></c:rich></c:tx></c:title>` : ''}<c:plotArea>${plot}<c:valAx/></c:plotArea></c:chart></c:chartSpace>`;
+    const frame = (rId: string) =>
+      `<graphicFrame><a:graphic><a:graphicData uri="${C}"><c:chart r:id="${rId}"/></a:graphicData></a:graphic></graphicFrame>`;
+    const from = (col: number, row: number, colOff = 0) =>
+      `<from><col>${col}</col><colOff>${colOff}</colOff><row>${row}</row><rowOff>0</rowOff></from>`;
+    const source = makeTestZip([
+      {
+        name: 'xl/workbook.xml',
+        content: `<workbook xmlns:r="${R}"><sheets><sheet name="销售明细" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      },
+      {
+        name: 'xl/_rels/workbook.xml.rels',
+        content: '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+      },
+      {
+        name: 'xl/worksheets/sheet1.xml',
+        content: `<worksheet xmlns:r="${R}"><cols><col min="1" max="1" width="23.5" customWidth="1"/></cols><sheetData><row r="2"><c r="A2" t="inlineStr"><is><t>月份</t></is></c><c r="B2" t="inlineStr"><is><t>金额</t></is></c><c r="C2" t="inlineStr"><is><t>成本</t></is></c></row><row r="3"><c r="A3" t="inlineStr"><is><t>11月</t></is></c><c r="B3"><v>1</v></c><c r="C3"><v>2</v></c></row><row r="4"><c r="A4" t="inlineStr"><is><t>12月</t></is></c><c r="B4"><v>3</v></c><c r="C4"><v>4</v></c></row><row r="5"><c r="B5"><f>SUM(B3:B4)</f></c></row></sheetData><drawing r:id="rId1"/></worksheet>`,
+      },
+      {
+        name: 'xl/worksheets/_rels/sheet1.xml.rels',
+        content: '<Relationships><Relationship Id="rId1" Target="/xl/drawings/drawing1.xml"/></Relationships>',
+      },
+      {
+        name: 'xl/drawings/drawing1.xml',
+        content: `<wsDr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="${C}" xmlns:r="${R}"><oneCellAnchor>${from(4, 2)}<ext cx="5400000" cy="2700000"/>${frame('rId1')}<clientData/></oneCellAnchor><twoCellAnchor>${from(1, 6, 95250)}<to><col>5</col><colOff>0</colOff><row>20</row><rowOff>0</rowOff></to>${frame('rId2')}<clientData/></twoCellAnchor><oneCellAnchor>${from(8, 2)}<ext cx="2857500" cy="1905000"/>${frame('rId3')}<clientData/></oneCellAnchor><oneCellAnchor>${from(8, 12)}<ext cx="2857500" cy="1905000"/>${frame('rId4')}<clientData/></oneCellAnchor><oneCellAnchor>${from(0, 7)}<ext cx="228600" cy="228600"/><pic><nvPicPr><cNvPr id="2" name="Image 2"/></nvPicPr><blipFill><a:blip r:embed="rIdImg"/></blipFill></pic><clientData/></oneCellAnchor></wsDr>`,
+      },
+      {
+        name: 'xl/drawings/_rels/drawing1.xml.rels',
+        content:
+          '<Relationships><Relationship Id="rId1" Target="/xl/charts/chart1.xml"/><Relationship Id="rId2" Target="../charts/chart2.xml"/><Relationship Id="rId3" Target="../charts/chart3.xml"/><Relationship Id="rId4" Target="../charts/chart4.xml"/><Relationship Id="rIdImg" Target="/xl/media/image1.png"/></Relationships>',
+      },
+      // Same shape as the acceptance `rich-source.xlsx`: default namespace, relative series name `B2`
+      {
+        name: 'xl/charts/chart1.xml',
+        content: `<chartSpace xmlns="${C}"><chart><plotArea><barChart><barDir val="col"/><grouping val="clustered"/><ser><idx val="0"/><tx><strRef><f>${S}B2</f></strRef></tx><cat><numRef><f>${S}$A$3:$A$4</f></numRef></cat><val><numRef><f>${S}$B$3:$B$4</f></numRef></val></ser></barChart><catAx/><valAx/></plotArea></chart></chartSpace>`,
+      },
+      { name: 'xl/charts/chart2.xml', content: chartPart(`<c:lineChart><c:grouping val="standard"/>${ser('B')}${ser('C')}</c:lineChart><c:catAx/>`, '趋势') },
+      { name: 'xl/charts/chart3.xml', content: chartPart(`<c:pieChart>${ser('B', false)}</c:pieChart>`) },
+      {
+        name: 'xl/charts/chart4.xml',
+        content: chartPart(`<c:scatterChart><c:ser><c:xVal>${ref('num', `${S}$B$3:$B$4`)}</c:xVal><c:yVal>${ref('num', `${S}$C$3:$C$4`)}</c:yVal></c:ser></c:scatterChart>`),
+      },
+      // Excel 2013+ companion parts of the same chart must not inflate the count
+      { name: 'xl/charts/style1.xml', content: '<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle"/>' },
+      { name: 'xl/charts/colors1.xml', content: '<cs:colorStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle"/>' },
+      {
+        name: 'xl/charts/_rels/chart1.xml.rels',
+        content: '<Relationships><Relationship Id="rId1" Target="style1.xml"/><Relationship Id="rId2" Target="colors1.xml"/></Relationships>',
+      },
+      { name: 'xl/media/image1.png', content: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]) },
+    ]);
+
+    const countDrawings = (wb: Partial<IWorkbookData>) => {
+      const res = (wb.resources ?? []).find((r) => r.name === 'SHEET_DRAWING_PLUGIN');
+      const parsed = res?.data ? JSON.parse(res.data) : {};
+      return Object.values(parsed as Record<string, any>).reduce(
+        (sum, s) => sum + Object.keys(s?.data ?? {}).length,
+        0
+      );
+    };
+    const firstSheet = (wb: Partial<IWorkbookData>) => Object.values(wb.sheets ?? {})[0];
+    const chartsOf = (wb: Partial<IWorkbookData>) =>
+      ((wb as Record<string, any>).__templateMetadata?.charts ?? []) as Array<Record<string, any>>;
+    const shape = (c: Record<string, any>) => ({
+      chartType: c.chartType,
+      title: c.title,
+      categoryRange: c.categoryRange,
+      valueRange: c.valueRange,
+      anchorType: c.anchorType,
+      box: [c.left, c.top, c.width, c.height].map((n: number) => Math.round(n * 9525)),
+    });
+
+    const imported = await parseXlsxBytesWithReport(source, 'rich-source.xlsx');
+    // Only the scatter chart is really lost
+    expect(imported.warnings.filter((w) => w.code === 'UNSUPPORTED_CHART')).toEqual([
+      expect.objectContaining({ count: 1 }),
+    ]);
+    const charts = chartsOf(imported.workbookData);
+    const sheetId = firstSheet(imported.workbookData)?.id;
+    expect(charts.map(shape)).toEqual([
+      {
+        chartType: 'column',
+        title: '',
+        categoryRange: `${S}$A$3:$A$4`,
+        valueRange: `${S}$B$3:$B$4`,
+        anchorType: 'oneCell',
+        // Column A = 23.5 chars (176px) + 3 default columns (88px); rows 1-2 default 24px
+        box: [440 * 9525, 48 * 9525, 5400000, 2700000],
+      },
+      {
+        chartType: 'line',
+        title: '趋势',
+        categoryRange: `${S}$A$3:$A$4`,
+        valueRange: `${S}$B$3:$C$4`,
+        anchorType: 'twoCell',
+        box: [186 * 9525, 144 * 9525, (528 - 186) * 9525, (480 - 144) * 9525],
+      },
+      expect.objectContaining({ chartType: 'pie', valueRange: `${S}$B$3:$B$4`, anchorType: 'oneCell' }),
+    ]);
+    expect(charts.every((c) => c.sheetId === sheetId)).toBe(true);
+    expect(countDrawings(imported.workbookData)).toBe(1);
+    expect(inspectWorkbookExportCapabilities(imported.workbookData).chartCount).toBe(0);
+
+    // Native chart parts are written back: re-import yields the same charts, image and formula
+    const reimported = await parseXlsxBytesWithReport(exportXlsxBytes(imported.workbookData as IWorkbookData));
+    expect(reimported.warnings.map((w) => w.code)).not.toContain('UNSUPPORTED_CHART');
+    expect(chartsOf(reimported.workbookData).map(shape)).toEqual(charts.map(shape));
+    expect(countDrawings(reimported.workbookData)).toBe(1);
+    expect(firstSheet(reimported.workbookData)?.cellData?.[4]?.[1]?.f).toContain('SUM(B3:B4)');
+
+    // Template chart types without a native mapping stay reported before browser export
+    const withScatter = {
+      ...imported.workbookData,
+      __templateMetadata: { charts: [...charts, { ...charts[0], id: 'scatter-1', chartType: 'scatter' }] },
+    };
+    expect(inspectWorkbookExportCapabilities(withScatter).chartCount).toBe(1);
   });
 
   it('supports horizontal cross-tab expansion, group auto-merge, blank-row padding, CNMONEY, pivot table, and fill validation', async () => {

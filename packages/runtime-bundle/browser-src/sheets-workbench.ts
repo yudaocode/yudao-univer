@@ -69,6 +69,7 @@ import {
   installCommandGuard,
   normalizeHostDatasetsForSheets,
   registerExtraChineseFonts,
+  syncSavedTemplateCharts,
   UNIVER_BASE_VERSION,
 } from './shared-hooks';
 
@@ -317,6 +318,11 @@ export async function mountWorkbench(
     const disposables: Array<{ dispose?: () => void }> = [guard.disposable];
 
     const templateService = injector.get(ISheetTemplateService);
+    // Charts restored by the XLSX codec (`__templateMetadata.charts`) render through the built-in overlay
+    const embeddedCharts = (data as any)?.__templateMetadata?.charts;
+    if (Array.isArray(embeddedCharts) && embeddedCharts.length > 0) {
+      templateService.setCharts(unitId, cloneSnapshot(embeddedCharts));
+    }
     const setDatasets = (datasets?: HostDatasetInput[]) => {
       const current = templateService.getTemplateMetadata(unitId);
       templateService.setTemplateMetadata(unitId, {
@@ -451,6 +457,8 @@ export async function mountWorkbench(
           }
         }
       }
+      // Current charts (codec mount, import dialog, edits/removals) ride along; chart-free snapshots keep their shape
+      syncSavedTemplateCharts(saved, templateService.getCharts(unitId));
       if (options.transformSavedSnapshot) {
         saved = options.transformSavedSnapshot(saved);
       }
@@ -613,6 +621,13 @@ export async function mountWorkbench(
         if (fmt === 'pdf') return io.encodePdf(snap);
         if (fmt === 'docx') return io.encodeDocx(snap);
         if (fmt === 'xls') return io.encodeXls(snap);
+        // Live overlay charts are written as native XLSX charts (dataset compile already embeds them)
+        if (!exportOptions.data) {
+          (snap as any).__templateMetadata = {
+            ...((snap as any).__templateMetadata ?? {}),
+            charts: cloneSnapshot(templateService.getCharts(unitId)),
+          };
+        }
         return io.encodeXlsx(snap);
       },
     };

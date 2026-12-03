@@ -431,6 +431,8 @@ export interface ISheetFloatingChart {
   radarShape?: 'polygon' | 'circle';
   /** Fill radar series polygon interior (`true` default) */
   radarFill?: boolean;
+  /** XLSX drawing anchor kind kept for native chart round-trip (`'oneCell'` default) */
+  anchorType?: 'oneCell' | 'twoCell';
 }
 
 export interface ISheetResolvedChartData {

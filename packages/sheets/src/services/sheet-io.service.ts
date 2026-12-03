@@ -436,8 +436,20 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         : params.snapshot;
 
       if (format === 'xlsx') {
-        const resolvedImages = await this._collectResolvedImages(compiledSnap, params.printConfig);
-        return exportXlsxBytes(compiledSnap, undefined, {
+        // Live template charts (dataset compile already embeds them) become native XLSX charts
+        const liveCharts = params.metadata?.charts;
+        const xlsxSnap =
+          !params.data && Array.isArray(liveCharts)
+            ? ({
+                ...compiledSnap,
+                __templateMetadata: {
+                  ...((compiledSnap as Record<string, any>).__templateMetadata ?? {}),
+                  charts: liveCharts,
+                },
+              } as IWorkbookData)
+            : compiledSnap;
+        const resolvedImages = await this._collectResolvedImages(xlsxSnap, params.printConfig);
+        return exportXlsxBytes(xlsxSnap, undefined, {
           resolvedImages,
           printConfig: params.printConfig,
           maxRowsPerSheet: params.printConfig?.maxRowsPerSheet ?? undefined,

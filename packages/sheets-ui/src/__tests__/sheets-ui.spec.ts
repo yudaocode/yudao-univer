@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Injector, LocaleService, LocaleType } from '@univerjs/core';
 import { describe, expect, it } from 'vitest';
+import { mergeImportedTemplateMetadata } from '../operations/sheets-ui.operation';
 import {
   enUS,
   ISheetsUIFeatureService,
@@ -163,5 +164,21 @@ describe('@yudaocode/univer-sheets-ui multi-instance isolation & bundle hygiene'
     expect(inspectorSrc).not.toContain("activeCellText.includes('#{')");
     expect(inspectorSrc).not.toContain("(!features.contextualCellBinding || resolvedExpandValue !== 'h')");
     expect(inspectorSrc).toContain('{(isDynamicBoundCell || Boolean(cellMeta.hideIf)) && (');
+  });
+
+  it('import dialog keeps host metadata but takes charts only from the imported workbook', () => {
+    const chart = { id: 'c1', sheetId: 'sheet-1', title: '', chartType: 'column', categoryRange: 'A3:A4', valueRange: 'B3:B4', left: 0, top: 0, width: 100, height: 80 } as const;
+    const prev = { datasets: [], printConfig: { paperSize: 'A4' }, charts: [chart] } as any;
+    const withoutCharts = mergeImportedTemplateMetadata(prev, {});
+    expect(withoutCharts.charts).toBeUndefined();
+    expect(withoutCharts.printConfig).toEqual(prev.printConfig);
+    const nextChart = { ...chart, id: 'c2' };
+    expect(mergeImportedTemplateMetadata(prev, { charts: [nextChart] }).charts).toEqual([nextChart]);
+  });
+
+  it('overlay relayouts when the render unit is created later or the canvas is first sized', () => {
+    const overlaySrc = readFileSync(resolve(__dirname, '../views/overlay/SheetRichOverlayHost.tsx'), 'utf8');
+    expect(overlaySrc).toContain('renderManagerService.created$.subscribe');
+    expect(overlaySrc).toContain('unit.engine.onTransformChange$.subscribeEvent(bump)');
   });
 });

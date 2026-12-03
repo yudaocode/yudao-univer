@@ -43,6 +43,21 @@ export function cloneSnapshot<T>(value: T): T {
   return value == null ? value : (JSON.parse(JSON.stringify(value)) as T);
 }
 
+/**
+ * Writes the live template charts into a saved snapshot (`__templateMetadata.charts`).
+ * Snapshots that never carried template metadata keep their shape while no chart exists.
+ */
+export function syncSavedTemplateCharts<T extends object>(saved: T, liveCharts: unknown[] | undefined): T {
+  const snap = saved as Record<string, any>;
+  const meta = snap.__templateMetadata;
+  const hasMeta = Boolean(meta) && typeof meta === 'object';
+  const charts = Array.isArray(liveCharts) ? liveCharts : [];
+  if (hasMeta || charts.length > 0) {
+    snap.__templateMetadata = { ...(hasMeta ? meta : {}), charts: cloneSnapshot(charts) };
+  }
+  return saved;
+}
+
 export function buildHiddenMenuConfig(
   hiddenMenus?: string[]
 ): Record<string, { hidden: true }> | undefined {

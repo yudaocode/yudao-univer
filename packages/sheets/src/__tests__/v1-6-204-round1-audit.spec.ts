@@ -1,11 +1,13 @@
 import {
   CellValueType,
   ICommandService,
+  IResourceManagerService,
   type IWorkbookData,
   LocaleType,
   RedoCommand,
   UndoCommand,
   Univer,
+  UniverInstanceType,
 } from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
 import { UniverFormulaEnginePlugin } from '@univerjs/engine-formula';
@@ -330,6 +332,74 @@ describe('v1.6.204 Round 1 Deep Audit: Bugfixes, Barcodes, XML Adapter, BIFF8 & 
       versionId: v1.id,
     });
     expect(wb.save().sheetOrder).toEqual(['sh-a', 'sh-b', 'sh-c']);
+
+    univer.dispose();
+  });
+
+  it('3b. reloads only live drawings on ApplyImportedWorkbookDataCommand (import, image-free overwrite, undo)', async () => {
+    const { univer, wb } = createRound1TestEnv({
+      id: 'wb-res',
+      sheetOrder: ['init-1'],
+      sheets: { 'init-1': { id: 'init-1', name: '初始页' } as any },
+    });
+    const unitId = wb.getId();
+    const resourceManager = wb.getInjector().get(IResourceManagerService);
+    // Live model shaped like `SHEET_DRAWING_PLUGIN`: real saves serialize this store via the hook
+    const store = new Map<string, Record<string, unknown>>();
+    resourceManager.registerPluginResource({
+      pluginName: 'SHEET_DRAWING_PLUGIN',
+      businesses: [UniverInstanceType.UNIVER_SHEET],
+      toJson: (id: string) => JSON.stringify(store.get(id) ?? {}),
+      parseJson: (json: string) => JSON.parse(json),
+      onUnLoad: (id: string) => store.delete(id),
+      onLoad: (id: string, model: Record<string, unknown>) => store.set(id, model),
+    });
+    // Other hooks (e.g. permissions) must not be unloaded
+    let otherUnloads = 0;
+    resourceManager.registerPluginResource({
+      pluginName: 'SHEET_TEST_PERMISSION_PLUGIN',
+      businesses: [UniverInstanceType.UNIVER_SHEET],
+      toJson: () => '{}',
+      parseJson: (json: string) => JSON.parse(json),
+      onUnLoad: () => {
+        otherUnloads++;
+      },
+      onLoad: () => {},
+    });
+    const liveDrawings = () =>
+      JSON.parse(
+        resourceManager
+          .getResources(unitId, UniverInstanceType.UNIVER_SHEET)
+          .find((r) => r.name === 'SHEET_DRAWING_PLUGIN')?.data || '{}',
+      );
+    // Drawings edited live after mount (not present in the static snapshot)
+    const original = { 'init-1': { data: { img0: { drawingId: 'img0' } }, order: ['img0'] } };
+    store.set(unitId, original);
+    const imported = { 'sheet-1': { data: { img1: { drawingId: 'img1' } }, order: ['img1'] } };
+
+    const cmdSvc = wb.getInjector().get(ICommandService);
+    cmdSvc.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+      unitId,
+      workbookData: {
+        sheetOrder: ['sheet-1'],
+        sheets: { 'sheet-1': { id: 'sheet-1', name: '销售明细' } as any },
+        resources: [{ name: 'SHEET_DRAWING_PLUGIN', data: JSON.stringify(imported) }],
+      },
+    });
+    expect(liveDrawings()).toEqual(imported);
+
+    // Image-free file (decoder omits `resources`) must not bring previous images back
+    cmdSvc.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+      unitId,
+      workbookData: { sheetOrder: ['plain-1'], sheets: { 'plain-1': { id: 'plain-1', name: '无图' } as any } },
+    });
+    expect(liveDrawings()).toEqual({});
+
+    await cmdSvc.executeCommand(UndoCommand.id);
+    expect(liveDrawings()).toEqual(imported);
+    await cmdSvc.executeCommand(UndoCommand.id);
+    expect(liveDrawings()).toEqual(original);
+    expect(otherUnloads).toBe(0);
 
     univer.dispose();
   });

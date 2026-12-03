@@ -10,6 +10,7 @@ import {
   type IMutationInfo,
   type IObjectMatrixPrimitiveType,
   type IRange,
+  IResourceManagerService,
   IUndoRedoService,
   IUniverInstanceService,
   type IWorkbookData,
@@ -988,6 +989,8 @@ export const ApplyImportedSheetDataCommand: ICommand<IApplyImportedSheetDataComm
   },
 };
 
+type IResourceList = Array<{ id?: string; name: string; data: string }>;
+
 export interface IReplaceWorkbookExtraConfigMutationParams {
   unitId: string;
   name?: string;
@@ -1022,6 +1025,22 @@ export const ReplaceWorkbookExtraConfigMutation: IMutation<IReplaceWorkbookExtra
       }
       if (params.resources !== undefined) {
         snap.resources = Tools.deepClone(params.resources ?? []);
+        // Reload only the live drawing model so later saves keep images; other hooks (e.g. permissions) stay untouched
+        try {
+          const drawingHook = accessor
+            .get(IResourceManagerService)
+            .getAllResourceHooks()
+            .find((hook) => hook.pluginName === 'SHEET_DRAWING_PLUGIN');
+          if (drawingHook) {
+            drawingHook.onUnLoad(params.unitId);
+            const data = snap.resources.find((r) => r.name === drawingHook.pluginName)?.data;
+            if (data) {
+              drawingHook.onLoad(params.unitId, drawingHook.parseJson(data));
+            }
+          }
+        } catch {
+          // Resource manager or drawing plugin unavailable
+        }
       }
       if (params.custom !== undefined) {
         snap.custom = params.custom ? Tools.deepClone(params.custom) : undefined;
@@ -1108,6 +1127,22 @@ export const ApplyImportedWorkbookDataCommand: ICommand<IApplyImportedWorkbookDa
     if (incomingOrder.length === 0) return false;
 
     const prevSnapshot = workbook.save();
+    // Drawings live in the drawing plugin, not in the static snapshot: redo takes only the imported
+    // file's drawings, undo restores the live drawings captured right now
+    let liveDrawingJson: string | undefined;
+    try {
+      liveDrawingJson = accessor
+        .get(IResourceManagerService)
+        .getAllResourceHooks()
+        .find((hook) => hook.pluginName === 'SHEET_DRAWING_PLUGIN')
+        ?.toJson(unitId);
+    } catch {
+      // Resource manager unavailable
+    }
+    const withDrawing = (resources: IResourceList, drawingJson?: string): IResourceList => [
+      ...resources.filter((r) => r.name !== 'SHEET_DRAWING_PLUGIN'),
+      ...(drawingJson ? [{ name: 'SHEET_DRAWING_PLUGIN', data: drawingJson }] : []),
+    ];
     const prevOrder = (
       prevSnapshot.sheetOrder && prevSnapshot.sheetOrder.length > 0
         ? prevSnapshot.sheetOrder
@@ -1185,7 +1220,10 @@ export const ApplyImportedWorkbookDataCommand: ICommand<IApplyImportedWorkbookDa
           unitId,
           name: params.workbookData.name ?? prevSnapshot.name,
           styles: params.workbookData.styles ?? {},
-          resources: params.workbookData.resources ?? prevSnapshot.resources ?? [],
+          resources: withDrawing(
+            params.workbookData.resources ?? prevSnapshot.resources ?? [],
+            params.workbookData.resources?.find((r) => r.name === 'SHEET_DRAWING_PLUGIN')?.data,
+          ),
           custom: (params.workbookData as any).custom,
           metadata: mergedNextMeta,
         },
@@ -1227,7 +1265,10 @@ export const ApplyImportedWorkbookDataCommand: ICommand<IApplyImportedWorkbookDa
           unitId,
           name: prevSnapshot.name,
           styles: prevSnapshot.styles ?? {},
-          resources: prevSnapshot.resources ?? [],
+          resources: withDrawing(
+            prevSnapshot.resources ?? [],
+            liveDrawingJson ?? prevSnapshot.resources?.find((r) => r.name === 'SHEET_DRAWING_PLUGIN')?.data,
+          ),
           custom: (prevSnapshot as any).custom,
           metadata: prevMeta,
         },
