@@ -2,7 +2,7 @@ import { createIdentifier, Disposable } from '@univerjs/core';
 import type { DocSdtKind } from '@yudaocode/univer-docs';
 import { BehaviorSubject, type Observable } from 'rxjs';
 
-export type DocModalTabMode = 'preview' | 'form' | 'json';
+export type DocModalTabMode = 'import' | 'preview' | 'form' | 'json';
 
 export interface IUniverDocsUIFeatures {
   /** Enable structured SDT form controls (text/date/select/cascader/checkbox/lock). Default: `false` */

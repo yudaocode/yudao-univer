@@ -7,10 +7,12 @@ export {
   AdjustPdfZoomOperation,
   InsertPdfPresetElementOperation,
   type IPrintPdfOperationParams,
+  type IUploadBasePdfOperationParams,
   openPdfInspectorSidebar,
   OpenPdfPreviewOperation,
   PDF_INSPECTOR_COMPONENT_KEY,
   PDF_INSPECTOR_SIDEBAR_ID,
+  type PdfModalTabMode,
   PrintPdfOperation,
   readBrowserFileAsOverlayOutcome,
   SavePdfToHostOperation,
@@ -53,4 +55,10 @@ export { PdfCanvasView } from './views/canvas/PdfCanvasView';
 export { PdfStatusBar } from './views/footer/PdfStatusBar';
 export { PdfInspectorPanel, PdfInspectorPanel as PdfInspectorSidebar } from './views/inspector/PdfInspectorPanel';
 export { PdfLeftSidebar } from './views/left-sidebar/PdfLeftSidebar';
-export { PdfPreviewModal } from './views/preview/PdfPreviewModal';
+export {
+  type IPdfModalIoErrorState,
+  type IPdfUnifiedIoSectionProps,
+  PdfPreviewModal,
+  PdfUnifiedIoSection,
+  resolveInitialModalIoTarget,
+} from './views/preview/PdfPreviewModal';

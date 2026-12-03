@@ -53,13 +53,20 @@ import {
 } from './commands/mutations/pdf.mutation';
 import type { IPdfAiCopilotAdapter } from './adapters/pdf-ai-copilot';
 import { PdfUnitModel } from './models/pdf-unit-model';
-import { type IPdfIoAdapter, IPdfIoService, PdfIoService } from './services/pdf-io.service';
+import {
+  type IPdfIoAdapter,
+  IPdfIoService,
+  PdfIoService,
+  type PdfIoTarget,
+} from './services/pdf-io.service';
 import { IPdfSelectionService, PdfSelectionService } from './services/pdf-selection.service';
 import type { IPdfjsAssetsConfig } from './types/pdf-data';
 
 export interface IUniverPdfsConfig {
   /** Default physical unit displayed in rulers and inspector (`'mm'` or `'pt'`) */
   defaultDisplayUnit?: 'pt' | 'mm';
+  /** Default IO execution target (`'auto' | 'browser' | 'server'`, defaults to `'auto'`) */
+  defaultIoTarget?: PdfIoTarget;
   /**
    * Optional pluggable Import / Export / Save / Silent-Print IO adapter.
    * Defaults to built-in pure frontend engine (`pdfjs-dist` + `pdf-lib`);
@@ -114,6 +121,10 @@ export class UniverPdfsPlugin extends Plugin {
 
     if (this._config.io) {
       this._injector.get(IPdfIoService).setAdapter(this._config.io);
+    }
+
+    if (this._config.defaultIoTarget) {
+      this._injector.get(IPdfIoService).setDefaultIoTarget(this._config.defaultIoTarget);
     }
 
     if (this._config.aiCopilot) {

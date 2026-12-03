@@ -7,8 +7,11 @@ import {
   exportSignedPdfWithAuditSeal,
   fromPdfmeTemplate,
   importFormDataFromXfdf,
+  ImportPdfSourceCommand,
   inspectPdfExportCapabilities,
   type IPdfExportOptions,
+  type IPdfImportOutcomeReport,
+  type IPdfIoCapabilities,
   IPdfIoService,
   IPdfSelectionService,
   mergePdfBytes,
@@ -33,8 +36,35 @@ import {
   UiSplitMergeIcon,
 } from '../../icons/pdf-icons';
 import { PrintPdfOperation } from '../../operations/pdf-ui.operation';
-import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
+import { IPdfsUIFeatureService, type PdfModalTabMode } from '../../services/pdfs-ui-feature.service';
 import { inspectSourcePdfPages, renderSourcePdfPageToCanvas } from '../canvas/pdf-bg-renderer';
+
+export interface IPdfModalIoErrorState {
+  operation: 'import' | 'export' | 'preview';
+  message: string;
+  failedTarget: 'browser' | 'server';
+  fallbackTarget: 'browser' | 'server';
+}
+
+export function resolveInitialModalIoTarget(
+  caps: IPdfIoCapabilities,
+  tab: PdfModalTabMode = 'preview'
+): 'browser' | 'server' {
+  if (caps.defaultIoTarget === 'server') return 'server';
+  if (caps.defaultIoTarget === 'browser') return 'browser';
+  const op = tab === 'import' ? 'import' : 'export';
+  return caps.formats?.[op]?.pdf?.defaultTarget ?? caps.recommendedDefaultTarget;
+}
+
+function resolveFallbackTarget(
+  err: any,
+  attemptedTarget: 'browser' | 'server'
+): 'browser' | 'server' {
+  if (err?.suggestedFallback === 'browser' || err?.suggestedFallback === 'server') {
+    return err.suggestedFallback;
+  }
+  return attemptedTarget === 'server' ? 'browser' : 'server';
+}
 
 function uint8ToDataUri(bytes: Uint8Array): string {
   let binary = '';
@@ -42,10 +72,29 @@ function uint8ToDataUri(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i += chunkSize) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
-  return `data:application/pdf;base64,${btoa(binary)}`;
+  if (typeof btoa === 'function') {
+    return `data:application/pdf;base64,${btoa(binary)}`;
+  }
+  return `data:application/pdf;base64,${Buffer.from(bytes).toString('base64')}`;
 }
 
-const PdfRenderedPagesViewer: React.FC<{ pdfBytes: Uint8Array | null }> = ({ pdfBytes }) => {
+function triggerBlobDownload(bytes: Uint8Array, fileName: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return;
+  }
+  const blob = new Blob([bytes.slice().buffer as ArrayBuffer], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const PdfRenderedPagesViewer: React.FC<{
+  pdfBytes: Uint8Array | null;
+  hasError?: boolean;
+}> = ({ pdfBytes, hasError }) => {
   const [dataUri, setDataUri] = useState<string>('');
   const [pageSizes, setPageSizes] = useState<Array<{ width: number; height: number }>>([]);
   const canvasRefs = useRef<Array<HTMLCanvasElement | null>>([]);
@@ -75,7 +124,13 @@ const PdfRenderedPagesViewer: React.FC<{ pdfBytes: Uint8Array | null }> = ({ pdf
   }, [dataUri, pageSizes]);
 
   if (!pdfBytes || pageSizes.length === 0) {
-    return <div className="univer-pdf-empty-stage">正在编译高清 PDF 页面...</div>;
+    return (
+      <div className="univer-pdf-empty-stage">
+        {hasError
+          ? '当前通道未生成 PDF 预览，请查看左侧提示或切换通道重试'
+          : '正在编译高清 PDF 页面...'}
+      </div>
+    );
   }
 
   return (
@@ -113,6 +168,218 @@ const PdfRenderedPagesViewer: React.FC<{ pdfBytes: Uint8Array | null }> = ({ pdf
   );
 };
 
+export interface IPdfUnifiedIoSectionProps {
+  ioTarget: 'browser' | 'server';
+  browserAvailable: boolean;
+  serverAvailable: boolean;
+  snapSizeKb: string;
+  editorEnabled: boolean;
+  importing: boolean;
+  rendering: boolean;
+  selectedFileName?: string;
+  pendingImport: IPdfImportOutcomeReport | null;
+  ioError: IPdfModalIoErrorState | null;
+  fileInputRef: React.RefObject<HTMLInputElement | null>;
+  onSelectTarget: (target: 'browser' | 'server') => void;
+  onFileInputChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onPickFileClick: () => void;
+  onConfirmImport: () => void;
+  onCancelImport: () => void;
+  onSwitchAndRetry: () => void;
+}
+
+export const PdfUnifiedIoSection: React.FC<IPdfUnifiedIoSectionProps> = ({
+  ioTarget,
+  browserAvailable,
+  serverAvailable,
+  snapSizeKb,
+  editorEnabled,
+  importing,
+  rendering,
+  selectedFileName,
+  pendingImport,
+  ioError,
+  fileInputRef,
+  onSelectTarget,
+  onFileInputChange,
+  onPickFileClick,
+  onConfirmImport,
+  onCancelImport,
+  onSwitchAndRetry,
+}) => {
+  const stagedPageCount = pendingImport
+    ? pendingImport.outcome.mode === 'overlay'
+      ? pendingImport.outcome.pageSizes.length ||
+        pendingImport.outcome.sourceDocumentRef.pageCount ||
+        pendingImport.snapshot.document.pageOrder.length
+      : pendingImport.snapshot.document.pageOrder.length
+    : 0;
+
+  return (
+    <>
+      <div
+        style={{
+          padding: '7px 9px',
+          background: '#FFFFFF',
+          border: '1px solid #E3E5EA',
+          borderRadius: 6,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+          <span style={{ fontWeight: 600, color: '#1B1C1F' }}>导入导出执行通道（按次选择）</span>
+          <span style={{ color: '#7D8698' }}>快照 {snapSizeKb} KB</span>
+        </div>
+        <div className="univer-pdf-segmented">
+          <button
+            type="button"
+            data-testid="yudao-io-target-browser"
+            aria-pressed={ioTarget === 'browser'}
+            className={`univer-pdf-segmented-item ${ioTarget === 'browser' ? 'is-active' : ''}`}
+            onClick={() => onSelectTarget('browser')}
+          >
+            <UiBrowserIcon />
+            <span>浏览器处理</span>
+            <span className={`univer-pdf-io-badge ${browserAvailable ? 'is-ready' : 'is-unconfigured'}`}>
+              {browserAvailable ? '可用' : '未接入'}
+            </span>
+          </button>
+          <button
+            type="button"
+            data-testid="yudao-io-target-server"
+            aria-pressed={ioTarget === 'server'}
+            className={`univer-pdf-segmented-item ${ioTarget === 'server' ? 'is-active' : ''}`}
+            onClick={() => onSelectTarget('server')}
+          >
+            <UiServerIcon />
+            <span>服务端处理</span>
+            <span className={`univer-pdf-io-badge ${serverAvailable ? 'is-ready' : 'is-unconfigured'}`}>
+              {serverAvailable ? '可用' : '未接入'}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {editorEnabled && (
+        <div className="univer-pdf-io-import-box">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>PDF / 模板分阶段导入</span>
+            {selectedFileName && !pendingImport && (
+              <span
+                style={{
+                  fontSize: 10.5,
+                  color: '#4E5565',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  maxWidth: 140,
+                }}
+                title={selectedFileName}
+              >
+                {selectedFileName}
+              </span>
+            )}
+          </div>
+          <input
+            ref={fileInputRef as React.RefObject<HTMLInputElement>}
+            type="file"
+            accept="application/pdf,.pdf,.json"
+            data-testid="yudao-io-file-input"
+            style={{ display: 'none' }}
+            onChange={onFileInputChange}
+          />
+          <button
+            type="button"
+            data-testid="yudao-io-pick-file"
+            className="univer-pdf-mini-btn is-soft-primary"
+            style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}
+            disabled={importing || rendering}
+            onClick={onPickFileClick}
+          >
+            <UiFilePdfIcon />
+            <span>{importing ? '正在解析导入文件...' : '选择 PDF 导入'}</span>
+          </button>
+
+          {pendingImport && (
+            <div className="univer-pdf-io-staged-card" data-testid="yudao-io-staged-result">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    color: '#1B1C1F',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title={pendingImport.fileName || selectedFileName || 'imported.pdf'}
+                >
+                  {pendingImport.fileName || selectedFileName || 'imported.pdf'}
+                </span>
+                <span className="univer-pdf-io-badge is-ready">
+                  {pendingImport.executedBy === 'server' ? '服务端处理' : '浏览器处理'}
+                </span>
+              </div>
+              <div style={{ fontSize: 11, color: '#4E5565' }}>
+                共 {stagedPageCount} 页 · 模式：{pendingImport.outcome.mode === 'overlay' ? '底图叠加' : '完整快照'}（尚未修改当前设计器）
+              </div>
+              <div
+                data-testid="yudao-io-warnings"
+                className={`univer-pdf-io-warnings-box ${pendingImport.warnings.length === 0 ? 'is-clean' : ''}`}
+              >
+                {pendingImport.warnings.length > 0 ? (
+                  pendingImport.warnings.map((w, idx) => (
+                    <div key={`${w.code}-${idx}`} data-warning-code={w.code}>
+                      • {w.message}
+                    </div>
+                  ))
+                ) : (
+                  <span>兼容性检查通过（0 项告警）</span>
+                )}
+              </div>
+              <div className="univer-pdf-btn-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                <button
+                  type="button"
+                  data-testid="yudao-io-confirm-import"
+                  className="univer-pdf-mini-btn is-primary"
+                  onClick={onConfirmImport}
+                >
+                  确认应用到设计器
+                </button>
+                <button
+                  type="button"
+                  data-testid="yudao-io-cancel-import"
+                  className="univer-pdf-mini-btn"
+                  onClick={onCancelImport}
+                >
+                  取消本次导入
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {ioError && (
+        <div className="univer-pdf-io-error-banner" data-testid="yudao-io-error-banner" role="alert">
+          <div>{ioError.message}</div>
+          <button
+            type="button"
+            data-testid="yudao-io-switch-retry"
+            className="univer-pdf-mini-btn is-soft-primary"
+            disabled={importing || rendering}
+            onClick={onSwitchAndRetry}
+          >
+            {`切换为「${ioError.fallbackTarget === 'browser' ? '浏览器处理' : '服务端处理'}」重试`}
+          </button>
+        </div>
+      )}
+    </>
+  );
+};
+
 export const PdfPreviewModal: React.FC = () => {
   const instanceService = useDependency(IUniverInstanceService);
   const commandService = useDependency(ICommandService);
@@ -132,15 +399,22 @@ export const PdfPreviewModal: React.FC = () => {
     [instanceService]
   );
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [sampleJsonText, setSampleJsonText] = useState('{}');
   const [pdfBytesState, setPdfBytesState] = useState<Uint8Array | null>(null);
   const [rendering, setRendering] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [selectedImportFile, setSelectedImportFile] = useState<File | null>(null);
+  const [pendingImport, setPendingImport] = useState<IPdfImportOutcomeReport | null>(null);
+  const [ioError, setIoError] = useState<IPdfModalIoErrorState | null>(null);
   const [jsonFormat, setJsonFormat] = useState<'univer' | 'pdfme'>('univer');
   const [jsonEditorValue, setJsonEditorValue] = useState('');
   const [statusTip, setStatusTip] = useState('');
   const [watermarkText, setWatermarkText] = useState('');
   const [excludeBasePdf, setExcludeBasePdf] = useState(false);
-  const [ioTarget, setIoTarget] = useState<'browser' | 'server'>('browser');
+  const [ioTarget, setIoTarget] = useState<'browser' | 'server'>(() =>
+    resolveInitialModalIoTarget(ioService.getIoCapabilities(), featureService.getModalTab())
+  );
   const [interactiveForm, setInteractiveForm] = useState(false);
   const [cjkTextMode, setCjkTextMode] = useState<PdfCjkTextMode>('raster-hd');
   const [customFontBytes, setCustomFontBytes] = useState<Uint8Array | undefined>(undefined);
@@ -154,34 +428,17 @@ export const PdfPreviewModal: React.FC = () => {
   const [splitStartPage, setSplitStartPage] = useState<number>(1);
   const [splitEndPage, setSplitEndPage] = useState<number>(1);
 
-  useEffect(() => {
-    if (!open || !unit) return;
-    const snap = unit.save();
-    setSampleJsonText(JSON.stringify(snap.metadata?.sampleData ?? {}, null, 2));
-    setWatermarkText(String(snap.metadata?.watermarkText ?? ''));
-    setExcludeBasePdf(Boolean(snap.metadata?.excludeBasePdfOnExport));
-    setPdfACompliant(Boolean(snap.pdfACompliant ?? snap.metadata?.pdfACompliant));
-    setAccessibilityTagged(Boolean(snap.accessibilityTagged ?? snap.metadata?.accessibilityTagged));
-    setIoTarget(ioService.getIoCapabilities().recommendedDefaultTarget);
-    setJsonEditorValue(
-      jsonFormat === 'univer'
-        ? JSON.stringify(snap, null, 2)
-        : JSON.stringify(toPdfmeTemplate(snap), null, 2)
-    );
-    setStatusTip('');
-  }, [open, unit, jsonFormat, ioService, ioAdapter]);
-
-  const generatePreview = async (
+  const compileCurrentPdfBytes = async (
     customDataText?: string,
     overrideWm?: string,
     overrideStripBg?: boolean,
     overrideTarget?: 'browser' | 'server',
     overrideExportOpts?: Partial<IPdfExportOptions>,
     overrideSeal?: boolean
-  ) => {
-    if (!unit) return;
-    setRendering(true);
-    setStatusTip('');
+  ): Promise<{ bytes: Uint8Array; tip: string; target: 'browser' | 'server' }> => {
+    if (!unit) {
+      throw new Error('当前没有活动 PDF 文档实例');
+    }
     const effectiveTarget = overrideTarget ?? ioTarget;
     const useSeal = overrideSeal ?? enableAuditSeal;
     const exportOptions: IPdfExportOptions = {
@@ -193,61 +450,313 @@ export const PdfPreviewModal: React.FC = () => {
       pdfACompliant: overrideExportOpts?.pdfACompliant ?? pdfACompliant,
       accessibilityTagged: overrideExportOpts?.accessibilityTagged ?? accessibilityTagged,
     };
-    try {
-      const parsedData = JSON.parse(customDataText ?? sampleJsonText);
-      const rawSnap = unit.save();
-      const snapWithPrintOpts = {
-        ...rawSnap,
-        metadata: {
-          ...(rawSnap.metadata ?? {}),
-          watermarkText: overrideWm ?? watermarkText,
-          excludeBasePdfOnExport: overrideStripBg ?? excludeBasePdf,
-        },
+
+    const parsedData = JSON.parse(customDataText ?? sampleJsonText);
+    const rawSnap = unit.save();
+    const snapWithPrintOpts = {
+      ...rawSnap,
+      metadata: {
+        ...(rawSnap.metadata ?? {}),
+        watermarkText: overrideWm ?? watermarkText,
+        excludeBasePdfOnExport: overrideStripBg ?? excludeBasePdf,
+      },
+    };
+
+    if (useSeal && !Array.isArray(parsedData) && effectiveTarget === 'browser') {
+      const sealed = await exportSignedPdfWithAuditSeal(snapWithPrintOpts, parsedData, {
+        signer: auditSigner.trim() || 'Univer PDF Audit Seal',
+        reason: 'Document Export Verification',
+        exportOptions,
+      });
+      return {
+        bytes: sealed.pdfBytes,
+        tip: `已生成 SHA-256 防篡改签章 PDF！摘要: ${sealed.digestHex.slice(0, 24)}...`,
+        target: effectiveTarget,
       };
-      if (useSeal && !Array.isArray(parsedData) && effectiveTarget === 'browser') {
-        const sealed = await exportSignedPdfWithAuditSeal(snapWithPrintOpts, parsedData, {
-          signer: auditSigner.trim() || 'Univer PDF Audit Seal',
-          reason: 'Document Export Verification',
-          exportOptions,
-        });
-        setPdfBytesState(sealed.pdfBytes);
-        setStatusTip(`已生成 SHA-256 防篡改签章 PDF！摘要: ${sealed.digestHex.slice(0, 24)}...`);
-      } else if (Array.isArray(parsedData) && effectiveTarget === 'browser') {
-        const bytes = await exportBatchPdfBytes(snapWithPrintOpts, parsedData, exportOptions);
-        setPdfBytesState(bytes);
-        setStatusTip(`已通过浏览器本地引擎批量合并渲染 ${parsedData.length} 条业务单据为连续多页 PDF！`);
-      } else {
-        const bytes = await ioService.exportPdf({
-          unitId: unit.getUnitId(),
-          snapshot: snapWithPrintOpts,
-          data: parsedData,
-          options: exportOptions,
-          target: effectiveTarget,
-        });
-        setPdfBytesState(bytes);
-        const modeBadges = [
-          exportOptions.interactiveForm ? 'AcroForm交互域' : null,
-          exportOptions.cjkTextMode !== 'raster-hd' ? `CJK:${exportOptions.cjkTextMode}` : null,
-          exportOptions.printerOffsetXMm || exportOptions.printerOffsetYMm
-            ? `偏移(${exportOptions.printerOffsetXMm ?? 0},${exportOptions.printerOffsetYMm ?? 0}mm)`
-            : null,
-        ]
-          .filter(Boolean)
-          .join(' + ');
-        setStatusTip(
-          `已通过 ${effectiveTarget === 'server' ? `服务端 (${ioAdapter.name})` : '浏览器本地引擎'} 编译 PDF${modeBadges ? ` [${modeBadges}]` : ''}！`
-        );
-      }
+    }
+
+    if (Array.isArray(parsedData) && effectiveTarget === 'browser') {
+      const bytes = await exportBatchPdfBytes(snapWithPrintOpts, parsedData, exportOptions);
+      return {
+        bytes,
+        tip: `已通过浏览器本地引擎批量合并渲染 ${parsedData.length} 条业务单据为连续多页 PDF！`,
+        target: effectiveTarget,
+      };
+    }
+
+    const bytes = await ioService.exportPdf({
+      unitId: unit.getUnitId(),
+      snapshot: snapWithPrintOpts,
+      data: parsedData,
+      options: exportOptions,
+      target: effectiveTarget,
+    });
+    const modeBadges = [
+      exportOptions.interactiveForm ? 'AcroForm交互域' : null,
+      exportOptions.cjkTextMode !== 'raster-hd' ? `CJK:${exportOptions.cjkTextMode}` : null,
+      exportOptions.printerOffsetXMm || exportOptions.printerOffsetYMm
+        ? `偏移(${exportOptions.printerOffsetXMm ?? 0},${exportOptions.printerOffsetYMm ?? 0}mm)`
+        : null,
+    ]
+      .filter(Boolean)
+      .join(' + ');
+
+    return {
+      bytes,
+      tip: `已通过 ${effectiveTarget === 'server' ? `服务端 (${ioAdapter.name})` : '浏览器本地引擎'} 编译 PDF${modeBadges ? ` [${modeBadges}]` : ''}！`,
+      target: effectiveTarget,
+    };
+  };
+
+  const generatePreview = async (
+    customDataText?: string,
+    overrideWm?: string,
+    overrideStripBg?: boolean,
+    overrideTarget?: 'browser' | 'server',
+    overrideExportOpts?: Partial<IPdfExportOptions>,
+    overrideSeal?: boolean,
+    preserveSuccessTip?: string
+  ) => {
+    if (!unit) return;
+    const effectiveTarget = overrideTarget ?? ioTarget;
+    setRendering(true);
+    setIoError(null);
+    if (!preserveSuccessTip) {
+      setStatusTip('');
+    }
+    try {
+      const compiled = await compileCurrentPdfBytes(
+        customDataText,
+        overrideWm,
+        overrideStripBg,
+        effectiveTarget,
+        overrideExportOpts,
+        overrideSeal
+      );
+      setPdfBytesState(compiled.bytes);
+      setStatusTip(preserveSuccessTip ?? compiled.tip);
     } catch (err: any) {
-      const hint =
-        err?.suggestedFallback === 'server'
-          ? '（未静默降级，可切换为「服务端处理」重试）'
-          : '';
-      setStatusTip(`生成失败: ${err?.message || String(err)}${hint}`);
+      setPdfBytesState(null);
+      const fallbackTarget = resolveFallbackTarget(err, effectiveTarget);
+      const msg = err?.message || String(err);
+      setIoError({
+        operation: 'preview',
+        message: `生成预览失败: ${msg}`,
+        failedTarget: effectiveTarget,
+        fallbackTarget,
+      });
+      setStatusTip('');
     } finally {
       setRendering(false);
     }
   };
+
+  const handleExportAndDownload = async (overrideTarget?: 'browser' | 'server') => {
+    if (!unit) return;
+    const effectiveTarget = overrideTarget ?? ioTarget;
+    setRendering(true);
+    setIoError(null);
+    setStatusTip('');
+    try {
+      const compiled = await compileCurrentPdfBytes(
+        sampleJsonText,
+        watermarkText,
+        excludeBasePdf,
+        effectiveTarget
+      );
+      setPdfBytesState(compiled.bytes);
+      triggerBlobDownload(compiled.bytes, `${unit.getName() || 'document'}.pdf`);
+      setStatusTip(compiled.tip);
+    } catch (err: any) {
+      setPdfBytesState(null);
+      const fallbackTarget = resolveFallbackTarget(err, effectiveTarget);
+      const msg = err?.message || String(err);
+      setIoError({
+        operation: 'export',
+        message: `PDF 导出失败: ${msg}`,
+        failedTarget: effectiveTarget,
+        fallbackTarget,
+      });
+    } finally {
+      setRendering(false);
+    }
+  };
+
+  const runStagedImport = async (file: File, overrideTarget?: 'browser' | 'server') => {
+    if (!unit) return;
+    const effectiveTarget = overrideTarget ?? ioTarget;
+    setImporting(true);
+    setIoError(null);
+    setPendingImport(null);
+    setStatusTip('');
+    try {
+      const report = await ioService.importPdfWithReport(file, {
+        unitId: unit.getUnitId(),
+        target: effectiveTarget,
+      });
+      setPendingImport(report);
+    } catch (err: any) {
+      setPendingImport(null);
+      const fallbackTarget = resolveFallbackTarget(err, effectiveTarget);
+      const msg = err?.message || String(err);
+      setIoError({
+        operation: 'import',
+        message: `PDF 导入解析失败: ${msg}`,
+        failedTarget: effectiveTarget,
+        fallbackTarget,
+      });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleImportFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setSelectedImportFile(file);
+    void runStagedImport(file, ioTarget);
+  };
+
+  const handleConfirmStagedImport = () => {
+    if (!unit || !pendingImport) return;
+    const staged = pendingImport;
+    if (staged.outcome.mode === 'overlay') {
+      commandService.syncExecuteCommand(ImportPdfSourceCommand.id, {
+        unitId: unit.getUnitId(),
+        sourceDocumentRef: staged.outcome.sourceDocumentRef,
+        pageSizes: staged.outcome.pageSizes,
+      });
+    } else {
+      commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+        unitId: unit.getUnitId(),
+        snapshot: staged.snapshot,
+      });
+    }
+
+    setPendingImport(null);
+    setIoError(null);
+    const updatedSnap = unit.save();
+    const nextSampleJson = JSON.stringify(updatedSnap.metadata?.sampleData ?? {}, null, 2);
+    setSampleJsonText(nextSampleJson);
+    setJsonEditorValue(
+      jsonFormat === 'univer'
+        ? JSON.stringify(updatedSnap, null, 2)
+        : JSON.stringify(toPdfmeTemplate(updatedSnap), null, 2)
+    );
+
+    const confirmTip = '已应用到当前设计器，请由宿主保存';
+    setStatusTip(confirmTip);
+
+    const caps = ioService.getIoCapabilities();
+    const refreshTarget: 'browser' | 'server' =
+      ioTarget === 'server' && !caps.formats.export.pdf.server ? 'browser' : ioTarget;
+    void generatePreview(
+      nextSampleJson,
+      String(updatedSnap.metadata?.watermarkText ?? watermarkText),
+      Boolean(updatedSnap.metadata?.excludeBasePdfOnExport ?? excludeBasePdf),
+      refreshTarget,
+      undefined,
+      undefined,
+      confirmTip
+    );
+  };
+
+  const handleCancelStagedImport = () => {
+    setPendingImport(null);
+    setIoError(null);
+    setStatusTip('已取消本次导入，当前设计器内容未变更');
+  };
+
+  const handleSelectTarget = (nextTarget: 'browser' | 'server') => {
+    setIoTarget(nextTarget);
+    setIoError(null);
+    setPdfBytesState(null);
+    if (modalTab === 'preview') {
+      void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, nextTarget);
+    } else if (modalTab === 'import') {
+      const caps = ioService.getIoCapabilities();
+      if (
+        (nextTarget === 'browser' && caps.formats.export.pdf.browser) ||
+        (nextTarget === 'server' && caps.formats.export.pdf.server)
+      ) {
+        void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, nextTarget);
+      }
+    }
+  };
+
+  const handleSwitchAndRetry = async () => {
+    if (!ioError) return;
+    const nextTarget = ioError.fallbackTarget;
+    const failedOp = ioError.operation;
+    setIoTarget(nextTarget);
+    setIoError(null);
+
+    if (failedOp === 'import' && selectedImportFile) {
+      await runStagedImport(selectedImportFile, nextTarget);
+    } else if (failedOp === 'export') {
+      await handleExportAndDownload(nextTarget);
+    } else {
+      await generatePreview(sampleJsonText, watermarkText, excludeBasePdf, nextTarget);
+    }
+  };
+
+  useEffect(() => {
+    if (!open) {
+      setPendingImport(null);
+      setSelectedImportFile(null);
+      setIoError(null);
+      return;
+    }
+    if (!unit) return;
+    const snap = unit.save();
+    const initialSampleText = JSON.stringify(snap.metadata?.sampleData ?? {}, null, 2);
+    const initialWm = String(snap.metadata?.watermarkText ?? '');
+    const initialStripBg = Boolean(snap.metadata?.excludeBasePdfOnExport);
+    const initialPdfA = Boolean(snap.pdfACompliant ?? snap.metadata?.pdfACompliant);
+    const initialPdfUa = Boolean(snap.accessibilityTagged ?? snap.metadata?.accessibilityTagged);
+    const caps = ioService.getIoCapabilities();
+    const initialTarget = resolveInitialModalIoTarget(caps, featureService.getModalTab());
+
+    setSampleJsonText(initialSampleText);
+    setWatermarkText(initialWm);
+    setExcludeBasePdf(initialStripBg);
+    setPdfACompliant(initialPdfA);
+    setAccessibilityTagged(initialPdfUa);
+    setIoTarget(initialTarget);
+    setIoError(null);
+    setStatusTip('');
+
+    const activeTab = featureService.getModalTab();
+    if (activeTab === 'preview') {
+      void generatePreview(initialSampleText, initialWm, initialStripBg, initialTarget, {
+        pdfACompliant: initialPdfA,
+        accessibilityTagged: initialPdfUa,
+      });
+    } else if (activeTab === 'import') {
+      if (
+        (initialTarget === 'browser' && caps.formats.export.pdf.browser) ||
+        (initialTarget === 'server' && caps.formats.export.pdf.server)
+      ) {
+        void generatePreview(initialSampleText, initialWm, initialStripBg, initialTarget, {
+          pdfACompliant: initialPdfA,
+          accessibilityTagged: initialPdfUa,
+        });
+      } else {
+        setPdfBytesState(null);
+      }
+    }
+  }, [open, unit, ioService, ioAdapter]);
+
+  useEffect(() => {
+    if (!open || !unit) return;
+    const snap = unit.save();
+    setJsonEditorValue(
+      jsonFormat === 'univer'
+        ? JSON.stringify(snap, null, 2)
+        : JSON.stringify(toPdfmeTemplate(snap), null, 2)
+    );
+  }, [open, unit, jsonFormat, modalTab]);
 
   const handleSilentPrint = async () => {
     if (!unit) return;
@@ -280,25 +789,7 @@ export const PdfPreviewModal: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    if (open && modalTab === 'preview' && unit) {
-      const snap = unit.save();
-      generatePreview(JSON.stringify(snap.metadata?.sampleData ?? {}, null, 2));
-    }
-  }, [open, modalTab, unit, ioAdapter]);
-
   if (!open || !unit) return null;
-
-  const handleDownloadPdf = () => {
-    if (!pdfBytesState) return;
-    const blob = new Blob([pdfBytesState.buffer as ArrayBuffer], { type: 'application/pdf' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${unit.getName() || 'document'}.pdf`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
 
   const handleBrowserPrint = () => {
     commandService.executeCommand(PrintPdfOperation.id, {
@@ -315,13 +806,10 @@ export const PdfPreviewModal: React.FC = () => {
         { startPage: Math.max(1, splitStartPage), endPage: Math.max(1, splitEndPage) },
       ]);
       setPdfBytesState(rangeBytes);
-      const blob = new Blob([rangeBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${unit.getName() || 'document'}-p${splitStartPage}-${splitEndPage}.pdf`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      triggerBlobDownload(
+        rangeBytes,
+        `${unit.getName() || 'document'}-p${splitStartPage}-${splitEndPage}.pdf`
+      );
       setStatusTip(`已按页码范围 [${splitStartPage}..${splitEndPage}] 拆分并下载独立 PDF！`);
     } catch (err: any) {
       setStatusTip(`拆分失败: ${err?.message || String(err)}`);
@@ -346,13 +834,7 @@ export const PdfPreviewModal: React.FC = () => {
         const list = pdfBytesState ? [pdfBytesState, ...externalBuffers] : externalBuffers;
         const merged = await mergePdfBytes(list);
         setPdfBytesState(merged);
-        const blob = new Blob([merged.buffer as ArrayBuffer], { type: 'application/pdf' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${unit.getName() || 'document'}-merged.pdf`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        triggerBlobDownload(merged, `${unit.getName() || 'document'}-merged.pdf`);
         setStatusTip(`已成功合并 ${list.length} 份 PDF 文档并下载！`);
       } catch (err: any) {
         setStatusTip(`合并失败: ${err?.message || String(err)}`);
@@ -440,13 +922,7 @@ export const PdfPreviewModal: React.FC = () => {
     try {
       const calBytes = await exportCalibrationGridPdfBytes(unit.getDocument().pageSize);
       setPdfBytesState(calBytes);
-      const blob = new Blob([calBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${unit.getName() || 'document'}-calibration-grid.pdf`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      triggerBlobDownload(calBytes, `${unit.getName() || 'document'}-calibration-grid.pdf`);
       setStatusTip('已生成并下载 1mm / 5mm / 10mm 毫米校准测试尺 PDF！可套打至空白联读取偏移量。');
     } catch (err: any) {
       setStatusTip(`校准尺生成失败: ${err?.message || String(err)}`);
@@ -461,7 +937,11 @@ export const PdfPreviewModal: React.FC = () => {
         unitId: unit.getUnitId(),
         snapshot: unit.save(),
       });
-      setStatusTip(ok ? `已通过 IO 钩子 (${ioAdapter.name || 'custom'}) 保存至宿主后端！` : '当前未配置 onSave 后端保存钩子');
+      setStatusTip(
+        ok
+          ? `已通过 IO 钩子 (${ioAdapter.name || 'custom'}) 保存至宿主后端！`
+          : '当前未配置 onSave 后端保存钩子'
+      );
     } catch (err: any) {
       setStatusTip(`宿主保存失败: ${err?.message || String(err)}`);
     }
@@ -492,20 +972,57 @@ export const PdfPreviewModal: React.FC = () => {
   const ioCaps = ioService.getIoCapabilities();
   const pdfCapReport = inspectPdfExportCapabilities(unit.save());
   const snapSizeKb = (pdfCapReport.snapshotByteSize / 1024).toFixed(1);
+  const isUnifiedIoTab = modalTab === 'preview' || modalTab === 'import';
+  const browserAvailable =
+    modalTab === 'import'
+      ? Boolean(ioCaps.formats.import.pdf?.browser)
+      : Boolean(ioCaps.formats.export.pdf?.browser);
+  const serverAvailable =
+    modalTab === 'import'
+      ? Boolean(ioCaps.formats.import.pdf?.server)
+      : Boolean(ioCaps.formats.export.pdf?.server);
+
+  const unifiedIoSection = (
+    <PdfUnifiedIoSection
+      ioTarget={ioTarget}
+      browserAvailable={browserAvailable}
+      serverAvailable={serverAvailable}
+      snapSizeKb={snapSizeKb}
+      editorEnabled={editorEnabled}
+      importing={importing}
+      rendering={rendering}
+      selectedFileName={selectedImportFile?.name}
+      pendingImport={pendingImport}
+      ioError={ioError}
+      fileInputRef={fileInputRef}
+      onSelectTarget={handleSelectTarget}
+      onFileInputChange={handleImportFileChange}
+      onPickFileClick={() => fileInputRef.current?.click()}
+      onConfirmImport={handleConfirmStagedImport}
+      onCancelImport={handleCancelStagedImport}
+      onSwitchAndRetry={() => void handleSwitchAndRetry()}
+    />
+  );
 
   return (
     <div className="univer-pdf-modal-backdrop" onClick={() => selectionService.setPreviewOpen(false)}>
-      <div className="univer-pdf-modal-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="univer-pdf-modal-card"
+        data-testid="yudao-io-modal"
+        role="dialog"
+        aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="univer-pdf-modal-header">
           <div className="univer-pdf-modal-tabs">
             <button
               type="button"
-              className={`univer-pdf-modal-tab ${modalTab === 'preview' ? 'is-active' : ''}`}
+              className={`univer-pdf-modal-tab ${isUnifiedIoTab ? 'is-active' : ''}`}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
               onClick={() => featureService.setModalTab('preview')}
             >
               <UiFilePdfIcon />
-              <span>PDF 动态渲染预览 & 下载</span>
+              <span>PDF 导入 / 预览与导出</span>
             </button>
             <button
               type="button"
@@ -539,19 +1056,21 @@ export const PdfPreviewModal: React.FC = () => {
           </div>
         </div>
 
-        {modalTab === 'preview' ? (
+        {isUnifiedIoTab ? (
           <div className="univer-pdf-modal-body-split">
             {features.datasetBinding ? (
               <div className="univer-pdf-modal-side">
+                {unifiedIoSection}
                 <div className="univer-pdf-modal-label">测试数据集 JSON（实时填充动态文本、表格、二维码）</div>
                 <textarea
                   className="univer-pdf-code-editor"
+                  style={{ minHeight: 96 }}
                   value={sampleJsonText}
                   onChange={(e) => setSampleJsonText(e.target.value)}
                 />
                 <input
                   type="text"
-                  placeholder="防伪斜向水印文字（如：芋道票据 · 复印无效）"
+                  placeholder="防伪斜向水印文字（如：内部单据 · 复印无效）"
                   value={watermarkText}
                   onChange={(e) => setWatermarkText(e.target.value)}
                   style={{
@@ -569,7 +1088,7 @@ export const PdfPreviewModal: React.FC = () => {
                     checked={excludeBasePdf}
                     onChange={(e) => {
                       setExcludeBasePdf(e.target.checked);
-                      generatePreview(sampleJsonText, watermarkText, e.target.checked);
+                      void generatePreview(sampleJsonText, watermarkText, e.target.checked);
                     }}
                   />
                   <span>针式套打模式：导出/打印自动剥离底图 PDF</span>
@@ -582,7 +1101,7 @@ export const PdfPreviewModal: React.FC = () => {
                       onChange={(e) => {
                         const checked = e.target.checked;
                         setInteractiveForm(checked);
-                        generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                        void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
                           interactiveForm: checked,
                         });
                       }}
@@ -597,7 +1116,7 @@ export const PdfPreviewModal: React.FC = () => {
                     onChange={(e) => {
                       const checked = e.target.checked;
                       setPdfACompliant(checked);
-                      generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                      void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
                         pdfACompliant: checked,
                       });
                     }}
@@ -611,7 +1130,7 @@ export const PdfPreviewModal: React.FC = () => {
                     onChange={(e) => {
                       const checked = e.target.checked;
                       setAccessibilityTagged(checked);
-                      generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                      void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
                         accessibilityTagged: checked,
                       });
                     }}
@@ -658,7 +1177,7 @@ export const PdfPreviewModal: React.FC = () => {
                               unitId: unit.getUnitId(),
                               snapshot: next,
                             });
-                            generatePreview();
+                            void generatePreview();
                             setStatusTip('已导入 XFDF 数据并刷新 PDF 预览');
                           };
                           input.click();
@@ -677,7 +1196,7 @@ export const PdfPreviewModal: React.FC = () => {
                             unitId: unit.getUnitId(),
                             snapshot: cleaned,
                           });
-                          generatePreview();
+                          void generatePreview();
                           setStatusTip('已完成元数据与批注清理 (Sanitize)');
                         }}
                       >
@@ -693,7 +1212,7 @@ export const PdfPreviewModal: React.FC = () => {
                     onChange={(e) => {
                       const checked = e.target.checked;
                       setEnableAuditSeal(checked);
-                      generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, undefined, checked);
+                      void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, undefined, checked);
                     }}
                   />
                   <UiShieldSealIcon style={{ color: '#4E5565' }} />
@@ -737,7 +1256,7 @@ export const PdfPreviewModal: React.FC = () => {
                         onChange={(e) => {
                           const nextX = Number(e.target.value) || 0;
                           setPrinterOffsetXMm(nextX);
-                          generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                          void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
                             printerOffsetXMm: nextX,
                           });
                         }}
@@ -761,7 +1280,7 @@ export const PdfPreviewModal: React.FC = () => {
                         onChange={(e) => {
                           const nextY = Number(e.target.value) || 0;
                           setPrinterOffsetYMm(nextY);
-                          generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                          void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
                             printerOffsetYMm: nextY,
                           });
                         }}
@@ -796,7 +1315,7 @@ export const PdfPreviewModal: React.FC = () => {
                       onChange={(e) => {
                         const mode = e.target.value as PdfCjkTextMode;
                         setCjkTextMode(mode);
-                        generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                        void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
                           cjkTextMode: mode,
                         });
                       }}
@@ -828,7 +1347,7 @@ export const PdfPreviewModal: React.FC = () => {
                           const bytes = new Uint8Array(await file.arrayBuffer());
                           setCustomFontBytes(bytes);
                           setCustomFontName(file.name);
-                          generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                          void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
                             cjkTextMode: 'subset-ttf',
                             customFontBytes: bytes,
                           });
@@ -840,53 +1359,13 @@ export const PdfPreviewModal: React.FC = () => {
                     </button>
                   )}
                 </div>
-                <div
-                  style={{
-                    padding: '7px 9px',
-                    background: '#FFFFFF',
-                    border: '1px solid #E3E5EA',
-                    borderRadius: 6,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 6,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
-                    <span style={{ fontWeight: 600, color: '#1B1C1F' }}>编译导出方式（按次选择）</span>
-                    <span style={{ color: '#7D8698' }}>快照 {snapSizeKb} KB</span>
-                  </div>
-                  <div className="univer-pdf-segmented">
-                    <button
-                      type="button"
-                      className={`univer-pdf-segmented-item ${ioTarget === 'browser' ? 'is-active' : ''}`}
-                      onClick={() => {
-                        setIoTarget('browser');
-                        generatePreview(sampleJsonText, watermarkText, excludeBasePdf, 'browser');
-                      }}
-                    >
-                      <UiBrowserIcon />
-                      <span>浏览器处理</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`univer-pdf-segmented-item ${ioTarget === 'server' ? 'is-active' : ''}`}
-                      onClick={() => {
-                        setIoTarget('server');
-                        generatePreview(sampleJsonText, watermarkText, excludeBasePdf, 'server');
-                      }}
-                    >
-                      <UiServerIcon />
-                      <span>服务端{ioCaps.server.exportPdf ? '' : ' (未接入)'}</span>
-                    </button>
-                  </div>
-                </div>
                 {splitMergeQuickBox}
                 <div className="univer-pdf-btn-row">
                   <button
                     type="button"
                     className="univer-pdf-mini-btn is-primary"
                     disabled={rendering}
-                    onClick={() => generatePreview()}
+                    onClick={() => void generatePreview()}
                   >
                     {rendering ? '渲染中...' : '重新生成 PDF'}
                   </button>
@@ -903,17 +1382,18 @@ export const PdfPreviewModal: React.FC = () => {
                       }));
                       const txt = JSON.stringify(batchArr, null, 2);
                       setSampleJsonText(txt);
-                      generatePreview(txt);
+                      void generatePreview(txt);
                     }}
                   >
                     批量套打 (3单合并)
                   </button>
                   <button
                     type="button"
+                    data-testid="yudao-io-export-download"
                     className="univer-pdf-mini-btn"
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                    disabled={!pdfBytesState}
-                    onClick={handleDownloadPdf}
+                    disabled={rendering}
+                    onClick={() => void handleExportAndDownload()}
                   >
                     <UiDownloadIcon />
                     <span>下载 PDF 文件</span>
@@ -957,17 +1437,19 @@ export const PdfPreviewModal: React.FC = () => {
                 {statusTip && <div className="univer-pdf-status-banner">{statusTip}</div>}
               </div>
             ) : (
-              <div className="univer-pdf-modal-side" style={{ width: 220 }}>
-                <div className="univer-pdf-modal-label">通用 PDF 导出预览</div>
-                <div style={{ fontSize: 12, color: '#4E5565', lineHeight: 1.6 }}>
-                  当前处于纯净 PDF 文档/批注模式（未开启数据集绑定）。右侧为通过当前 IO 管道编译的标准 PDF 页面。
+              <div className="univer-pdf-modal-side" style={{ width: 320 }}>
+                <div className="univer-pdf-modal-label">通用 PDF 导入与导出工作台</div>
+                <div style={{ fontSize: 12, color: '#4E5565', lineHeight: 1.55 }}>
+                  当前处于通用 PDF 文档/批注模式（未开启数据集绑定）。可选择浏览器或服务端通道完成 PDF 导入审核与导出下载。
                 </div>
+                {unifiedIoSection}
                 <button
                   type="button"
+                  data-testid="yudao-io-export-download"
                   className="univer-pdf-mini-btn is-primary"
                   style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                  disabled={!pdfBytesState}
-                  onClick={handleDownloadPdf}
+                  disabled={rendering}
+                  onClick={() => void handleExportAndDownload()}
                 >
                   <UiDownloadIcon />
                   <span>下载标准 PDF 文件</span>
@@ -989,7 +1471,7 @@ export const PdfPreviewModal: React.FC = () => {
                     onChange={(e) => {
                       const checked = e.target.checked;
                       setEnableAuditSeal(checked);
-                      generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, undefined, checked);
+                      void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, undefined, checked);
                     }}
                   />
                   <UiShieldSealIcon style={{ color: '#4E5565' }} />
@@ -1006,7 +1488,7 @@ export const PdfPreviewModal: React.FC = () => {
                       onChange={(e) => {
                         const nextX = Number(e.target.value) || 0;
                         setPrinterOffsetXMm(nextX);
-                        generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                        void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
                           printerOffsetXMm: nextX,
                         });
                       }}
@@ -1029,7 +1511,7 @@ export const PdfPreviewModal: React.FC = () => {
                       onChange={(e) => {
                         const nextY = Number(e.target.value) || 0;
                         setPrinterOffsetYMm(nextY);
-                        generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                        void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
                           printerOffsetYMm: nextY,
                         });
                       }}
@@ -1087,7 +1569,7 @@ export const PdfPreviewModal: React.FC = () => {
             )}
 
             <div className="univer-pdf-modal-viewer">
-              <PdfRenderedPagesViewer pdfBytes={pdfBytesState} />
+              <PdfRenderedPagesViewer pdfBytes={pdfBytesState} hasError={Boolean(ioError)} />
             </div>
           </div>
         ) : (

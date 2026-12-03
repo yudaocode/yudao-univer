@@ -23,6 +23,7 @@ import {
   DeleteDocTableColumnCommand,
   DeleteDocTableRowCommand,
   type DocAreaMode,
+  type DocEmptyRowStrategy,
   type DocInlineFormulaFormat,
   type DocNoteNumberFormat,
   type DocSdtControlKind,
@@ -75,6 +76,7 @@ import {
   SetDocTableBorderPresetCommand,
   SetDocTableCellPropertiesCommand,
   SetDocTableRepeatHeaderCommand,
+  SetDocTableRowLoopCommand,
   SetDocTextDirectionCommand,
   SetDocTrackChangesCommand,
   SetParagraphBorderAndShadingCommand,
@@ -200,6 +202,12 @@ export const DocInspectorPanel: React.FC = () => {
   const [newCascadeCond, setNewCascadeCond] = useState('contractType == "跨境采购" && amount > 500000');
   const [newCascadeConcept, setNewCascadeConcept] = useState('taxClause');
   const [newNoteText, setNewNoteText] = useState('');
+  const [loopTableId, setLoopTableId] = useState('');
+  const [loopRowIndex, setLoopRowIndex] = useState(1);
+  const [loopListKey, setLoopListKey] = useState('');
+  const [loopRepeatHeader, setLoopRepeatHeader] = useState(true);
+  const [loopEmptyStrategy, setLoopEmptyStrategy] = useState<DocEmptyRowStrategy>('keep-blank');
+  const [loopEmptyPlaceholder, setLoopEmptyPlaceholder] = useState('暂无明细数据');
   const versionsTick = useObservable(sdtService.versionsChange$, '');
 
   useEffect(() => {
@@ -210,6 +218,35 @@ export const DocInspectorPanel: React.FC = () => {
     });
     return () => disp.dispose();
   }, [commandService]);
+
+  useEffect(() => {
+    if (!unit) return;
+    const tbls = listDocTables(unit.getSnapshot());
+    if (tbls.length === 0) return;
+    const selTbl = tbls.find((t) => t.tableId === loopTableId) ?? tbls[0]!;
+    const defaultRow = selTbl.rowCount > 1 ? 1 : 0;
+    const clampedRow = Math.min(Math.max(0, loopRowIndex), Math.max(0, selTbl.rowCount - 1));
+    const targetRow = loopTableId === selTbl.tableId ? clampedRow : defaultRow;
+    if (loopTableId !== selTbl.tableId) {
+      setLoopTableId(selTbl.tableId);
+      setLoopRowIndex(targetRow);
+    } else if (loopRowIndex !== targetRow) {
+      setLoopRowIndex(targetRow);
+    }
+    const meta = sdtService.getTemplateMetadata(unit.getUnitId());
+    const cfg = meta.tableRowLoops?.[`${selTbl.tableId}:${targetRow}`];
+    if (cfg) {
+      setLoopListKey(cfg.listKey || '');
+      setLoopRepeatHeader(cfg.repeatHeaderRow ?? true);
+      setLoopEmptyStrategy(cfg.emptyStrategy ?? 'keep-blank');
+      setLoopEmptyPlaceholder(cfg.emptyPlaceholderText ?? '暂无明细数据');
+    } else {
+      setLoopListKey('');
+      setLoopRepeatHeader(true);
+      setLoopEmptyStrategy('keep-blank');
+      setLoopEmptyPlaceholder('暂无明细数据');
+    }
+  }, [unit, loopTableId, loopRowIndex, metaVersion, rev, sdtService]);
 
   if (!unit) return null;
   void rev;
@@ -1236,6 +1273,250 @@ export const DocInspectorPanel: React.FC = () => {
             </>
           )}
         </div>
+
+        {tables.length > 0 && (() => {
+          const activeLoopTable = tables.find((t) => t.tableId === loopTableId) ?? tables[0]!;
+          const activeLoopRowIdx = Math.min(
+            Math.max(0, loopRowIndex),
+            Math.max(0, activeLoopTable.rowCount - 1)
+          );
+          const existingLoop = metadata.tableRowLoops?.[`${activeLoopTable.tableId}:${activeLoopRowIdx}`];
+          const suggestedListKeys = Array.from(
+            new Set([
+              ...(metadata.datasets ?? []).map((ds) => ds.id).filter(Boolean),
+              ...Object.entries(metadata.sampleData ?? {})
+                .filter(([, val]) => Array.isArray(val))
+                .map(([key]) => key),
+            ])
+          );
+          const allBoundLoops = Object.values(metadata.tableRowLoops ?? {});
+
+          return (
+            <div className="yudao-doc-section" data-testid="yudao-table-row-loops-card">
+              <div className="yudao-doc-section-title">
+                <span>表格明细行循环 (tableRowLoops)</span>
+                {allBoundLoops.length > 0 && (
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                      background: '#f3f5ff',
+                      color: '#2c53f1',
+                      fontWeight: 500,
+                    }}
+                  >
+                    已绑 {allBoundLoops.length} 行
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: 6 }}>
+                <select
+                  data-testid="yudao-loop-table-select"
+                  value={activeLoopTable.tableId}
+                  onChange={(e) => {
+                    const nextTbl = tables.find((t) => t.tableId === e.target.value) ?? tables[0]!;
+                    setLoopTableId(nextTbl.tableId);
+                    setLoopRowIndex(nextTbl.rowCount > 1 ? 1 : 0);
+                  }}
+                  style={{
+                    flex: 1,
+                    fontSize: 11.5,
+                    padding: '4px 6px',
+                    border: '1px solid #e3e5ea',
+                    borderRadius: 6,
+                    color: '#1b1c1f',
+                    background: '#ffffff',
+                  }}
+                >
+                  {tables.map((t, idx) => (
+                    <option key={t.tableId} value={t.tableId}>
+                      表格 #{idx + 1} ({t.tableId}, {t.rowCount}行)
+                    </option>
+                  ))}
+                </select>
+                <select
+                  data-testid="yudao-loop-row-select"
+                  value={activeLoopRowIdx}
+                  onChange={(e) => setLoopRowIndex(Number(e.target.value))}
+                  style={{
+                    width: 120,
+                    fontSize: 11.5,
+                    padding: '4px 6px',
+                    border: '1px solid #e3e5ea',
+                    borderRadius: 6,
+                    color: '#1b1c1f',
+                    background: '#ffffff',
+                  }}
+                >
+                  {activeLoopTable.rows.map((r) => (
+                    <option key={r.rowIndex} value={r.rowIndex}>
+                      第 {r.rowIndex + 1} 行 (row {r.rowIndex}){r.loopConfig ? ` [${r.loopConfig.listKey}]` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="yudao-doc-field-row">
+                <span>绑定列表数据集键 (listKey)</span>
+                <input
+                  type="text"
+                  data-testid="yudao-loop-listkey-input"
+                  placeholder="如 items 或 order.items"
+                  value={loopListKey}
+                  onChange={(e) => setLoopListKey(e.target.value)}
+                />
+              </label>
+
+              {suggestedListKeys.length > 0 && (
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span style={{ fontSize: 10.5, color: '#7d8698' }}>快捷推荐：</span>
+                  {suggestedListKeys.map((candKey) => (
+                    <button
+                      key={candKey}
+                      type="button"
+                      className={`yudao-doc-mini-btn ${loopListKey === candKey ? 'is-soft-primary' : ''}`}
+                      style={{ padding: '1px 6px', fontSize: 10.5 }}
+                      onClick={() => setLoopListKey(candKey)}
+                    >
+                      {candKey}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 11.5,
+                  color: '#31363f',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  data-testid="yudao-loop-repeat-header"
+                  checked={loopRepeatHeader}
+                  onChange={(e) => setLoopRepeatHeader(e.target.checked)}
+                />
+                <span>重复表头 (repeatHeaderRow)</span>
+              </label>
+
+              <label className="yudao-doc-field-row">
+                <span>空数据策略 (emptyStrategy)</span>
+                <select
+                  data-testid="yudao-loop-empty-strategy"
+                  value={loopEmptyStrategy}
+                  onChange={(e) => setLoopEmptyStrategy(e.target.value as DocEmptyRowStrategy)}
+                >
+                  <option value="keep-blank">保留空行 (keep-blank)</option>
+                  <option value="placeholder">空数据占位文本 (placeholder)</option>
+                  <option value="remove">移除明细行 (remove)</option>
+                </select>
+              </label>
+
+              {loopEmptyStrategy === 'placeholder' && (
+                <label className="yudao-doc-field-row">
+                  <span>空数据占位文本 (emptyPlaceholderText)</span>
+                  <input
+                    type="text"
+                    data-testid="yudao-loop-empty-placeholder"
+                    placeholder="如 暂无明细数据"
+                    value={loopEmptyPlaceholder}
+                    onChange={(e) => setLoopEmptyPlaceholder(e.target.value)}
+                  />
+                </label>
+              )}
+
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  data-testid="yudao-loop-save-btn"
+                  className="yudao-doc-mini-btn is-primary"
+                  style={{ flex: 1 }}
+                  disabled={!loopListKey.trim()}
+                  onClick={() =>
+                    commandService.syncExecuteCommand(SetDocTableRowLoopCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableId: activeLoopTable.tableId,
+                      rowIndex: activeLoopRowIdx,
+                      config: {
+                        listKey: loopListKey.trim(),
+                        repeatHeaderRow: loopRepeatHeader,
+                        emptyStrategy: loopEmptyStrategy,
+                        ...(loopEmptyStrategy === 'placeholder'
+                          ? { emptyPlaceholderText: loopEmptyPlaceholder || '暂无明细数据' }
+                          : {}),
+                      },
+                    })
+                  }
+                >
+                  {existingLoop ? '更新明细循环绑定' : '保存明细循环绑定'}
+                </button>
+                <button
+                  type="button"
+                  data-testid="yudao-loop-clear-btn"
+                  className="yudao-doc-mini-btn"
+                  disabled={!existingLoop}
+                  onClick={() =>
+                    commandService.syncExecuteCommand(SetDocTableRowLoopCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableId: activeLoopTable.tableId,
+                      rowIndex: activeLoopRowIdx,
+                      config: null,
+                    })
+                  }
+                >
+                  清除绑定
+                </button>
+              </div>
+
+              {allBoundLoops.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {allBoundLoops.map((item) => (
+                    <div
+                      key={`${item.tableId}:${item.rowIndex}`}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        fontSize: 10.5,
+                        padding: '3px 6px',
+                        borderRadius: 5,
+                        background: '#f9fafb',
+                        border: '1px solid #e3e5ea',
+                        color: '#4e5565',
+                      }}
+                    >
+                      <span>
+                        <code>{item.tableId}</code> 第 {item.rowIndex + 1} 行 -&gt;{' '}
+                        <code>{item.listKey}</code> ({item.emptyStrategy || 'keep-blank'})
+                      </span>
+                      <button
+                        type="button"
+                        className="yudao-doc-mini-btn is-danger"
+                        style={{ padding: '1px 5px', fontSize: 10 }}
+                        onClick={() =>
+                          commandService.syncExecuteCommand(SetDocTableRowLoopCommand.id, {
+                            unitId: unit.getUnitId(),
+                            tableId: item.tableId,
+                            rowIndex: item.rowIndex,
+                            config: null,
+                          })
+                        }
+                      >
+                        移除
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {features.paragraphAdvancedLayout && (
         <div className="yudao-doc-section">

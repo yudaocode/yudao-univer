@@ -37,15 +37,19 @@ import '@univerjs/sheets-ui/facade';
 import '@univerjs/sheets-formula/facade';
 import '@univerjs/sheets-numfmt/facade';
 import {
+  ApplyImportedWorkbookDataCommand,
   BindSheetCellDatasetCommand,
   compileWorkbookWithDataset,
   type ISheetCellYudaoMeta,
   type ISheetIoAdapter,
+  ISheetIoService,
   ISheetTemplateService,
   scanWorkbookBoundCells,
   SetSheetCellMetaCommand,
   type SheetCellMetaLayout,
+  type SheetExportFormat,
   type SheetImplicitExpand,
+  type SheetIoTarget,
   type SheetPlaceholderSyntax,
   UniverSheetsExtPlugin,
 } from '@yudaocode/univer-sheets';
@@ -234,12 +238,27 @@ export async function mountWorkbench(
     univer.registerPlugin(featureMod.UniverFindReplacePlugin);
     univer.registerPlugin(featureMod.UniverSheetsFindReplacePlugin);
 
+    const resolvedIoAdapter: ISheetIoAdapter | undefined =
+      options.ioAdapter ??
+      (options.io || options.onSave
+        ? {
+            name: 'browser-host-sheet-io',
+            defaultIoTarget: options.defaultIoTarget,
+            browserFormats: options.io?.browserFormats,
+            serverFormats: options.io?.serverFormats,
+            importSheet: options.io?.importSheet,
+            exportSheet: options.io?.exportSheet,
+            onSave: options.onSave ? ({ snapshot }) => options.onSave!(snapshot) : undefined,
+          }
+        : undefined);
+
     univer.registerPlugin(UniverSheetsExtPlugin, {
       cellMetaLayout,
       placeholderSyntax,
       implicitExpand,
+      defaultIoTarget: options.defaultIoTarget,
       datasetMarkers: options.datasetMarkers ?? true,
-      ...(options.ioAdapter ? { io: options.ioAdapter } : {}),
+      ...(resolvedIoAdapter ? { io: resolvedIoAdapter } : {}),
     });
     univer.registerPlugin(UniverSheetsExtUIPlugin, {
       defaultOpenInspector: options.defaultOpenInspector ?? true,
@@ -248,6 +267,7 @@ export async function mountWorkbench(
 
     const injector = univer.__getInjector();
     const commandService = injector.get(ICommandService);
+    drawingMod.bindSheetDrawingImportRender(injector);
     const univerAPI = FUniver.newAPI(univer) as any;
     let workbook: any = null;
     let internalDepth = 0;
@@ -465,6 +485,40 @@ export async function mountWorkbench(
       return saved;
     };
 
+    const ioService = injector.get(ISheetIoService);
+    const toSheetFile = (
+      input: File | Blob | Uint8Array | ArrayBuffer,
+      fallbackName = 'imported.xlsx'
+    ): File => {
+      if (typeof File !== 'undefined' && input instanceof File) return input;
+      const u8 =
+        input instanceof Uint8Array
+          ? input
+          : input instanceof ArrayBuffer
+            ? new Uint8Array(input)
+            : null;
+      const blob = u8 ? new Blob([u8 as BlobPart]) : (input as Blob);
+      if (typeof File !== 'undefined') {
+        return new File([blob], (input as any)?.name || fallbackName);
+      }
+      return Object.assign(blob, { name: (input as any)?.name || fallbackName }) as File;
+    };
+
+    const loadSnapshot = async (nextSnap: Partial<IWorkbookData>) => {
+      const prepared = cloneSnapshot((nextSnap as IWorkbookData) || createEmptySnapshot());
+      await runInternal(() =>
+        commandService.executeCommand(ApplyImportedWorkbookDataCommand.id, {
+          unitId,
+          workbookData: prepared,
+        })
+      );
+      const nextCharts = (prepared as any)?.__templateMetadata?.charts;
+      if (Array.isArray(nextCharts)) {
+        templateService.setCharts(unitId, cloneSnapshot(nextCharts));
+      }
+      return saveSnapshot();
+    };
+
     const sidebarService = injector.get(ISidebarService);
     const isInspectorOpen = () =>
       Boolean(sidebarService.visible && sidebarService.options?.id === SHEET_INSPECTOR_SIDEBAR_ID);
@@ -483,6 +537,29 @@ export async function mountWorkbench(
       },
       getSnapshot: saveSnapshot,
       save: saveSnapshot,
+      loadSnapshot,
+      getIoCapabilities: () => ioService.getIoCapabilities(),
+      stageImport: async (
+        file: File | Blob | Uint8Array | ArrayBuffer,
+        importOptions: { target?: SheetIoTarget; fileName?: string } = {}
+      ) =>
+        ioService.importSheetWithReport(toSheetFile(file, importOptions.fileName), {
+          unitId,
+          target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
+        }),
+      importFile: async (
+        file: File | Blob | Uint8Array | ArrayBuffer,
+        importOptions: { target?: SheetIoTarget; fileName?: string } = {}
+      ) => {
+        const res = await ioService.importSheetWithReport(
+          toSheetFile(file, importOptions.fileName),
+          {
+            unitId,
+            target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
+          }
+        );
+        return loadSnapshot(res.snapshot);
+      },
       setDatasets,
       getBlocked: guard.getBlocked,
       listBoundCells: () =>
@@ -604,30 +681,40 @@ export async function mountWorkbench(
       },
       async exportFile(
         exportOptions: {
-          format?: 'xlsx' | 'csv' | 'pdf' | 'docx' | 'xls' | 'html';
+          format?: SheetExportFormat;
+          target?: SheetIoTarget;
           data?: Record<string, unknown>;
         } = {}
       ) {
         const rawSnap = saveSnapshot();
+        const fmt = (exportOptions.format ?? 'xlsx') as SheetExportFormat;
+        const target = exportOptions.target ?? options.defaultIoTarget ?? 'browser';
+        if (!exportOptions.data) {
+          (rawSnap as any).__templateMetadata = {
+            ...((rawSnap as any).__templateMetadata ?? {}),
+            charts: cloneSnapshot(templateService.getCharts(unitId)),
+          };
+        }
+        if (target !== 'browser') {
+          return ioService.exportSheet({
+            unitId,
+            snapshot: rawSnap,
+            format: fmt,
+            data: exportOptions.data,
+            target,
+          });
+        }
         const snap = exportOptions.data
           ? compileWorkbookWithDataset(rawSnap, exportOptions.data, {
               metadata: templateService.getTemplateMetadata(unitId),
               implicitExpand: templateService.getImplicitExpand(unitId),
             })
           : rawSnap;
-        const fmt = exportOptions.format ?? 'xlsx';
         if (fmt === 'csv') return new TextEncoder().encode(io.encodeCsv(snap));
         if (fmt === 'html') return new TextEncoder().encode(io.encodeHtml(snap));
         if (fmt === 'pdf') return io.encodePdf(snap);
         if (fmt === 'docx') return io.encodeDocx(snap);
         if (fmt === 'xls') return io.encodeXls(snap);
-        // Live overlay charts are written as native XLSX charts (dataset compile already embeds them)
-        if (!exportOptions.data) {
-          (snap as any).__templateMetadata = {
-            ...((snap as any).__templateMetadata ?? {}),
-            charts: cloneSnapshot(templateService.getCharts(unitId)),
-          };
-        }
         return io.encodeXlsx(snap);
       },
     };

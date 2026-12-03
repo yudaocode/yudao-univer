@@ -96,9 +96,11 @@ import {
   exportWorksheetCsv,
   exportXlsxBytes,
   inspectWorkbookExportCapabilities,
+  ISheetIoService,
   ISheetTemplateService,
   parseXlsxBytesToWorkbookData,
   parseXlsxBytesWithReport,
+  SheetIoTargetError,
   type ISheetIoAdapter,
   type ISheetTemplateMetadata,
   type SheetCellMetaLayout,
@@ -122,6 +124,7 @@ import {
 } from './collab-and-automation';
 import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
 import { deepCloneSnapshot } from './history-compare';
+import { bindSheetDrawingImportRender } from './sheet-drawing-import-render';
 import type {
   DesignerMode,
   IDesignerHandle,
@@ -180,6 +183,9 @@ function buildSheetIoAdapterFromOptions(options: IMountWorkbookOptions): ISheetI
   );
   return {
     name: options.onExport || options.onImport ? 'host-bridge-sheet-io' : 'browser-default',
+    defaultIoTarget: options.defaultIoTarget,
+    browserFormats: options.browserFormats,
+    serverFormats: options.serverFormats,
     renderChart: options.renderChart as ISheetIoAdapter['renderChart'],
     loadDictOptions: dictMap.size > 0 ? async (code) => dictMap.get(code) ?? [] : undefined,
     onSave: options.onSave
@@ -188,7 +194,7 @@ function buildSheetIoAdapterFromOptions(options: IMountWorkbookOptions): ISheetI
         }
       : undefined,
     importSheet: options.onImport
-      ? async (file) => options.onImport!(file, 'server')
+      ? async (file) => options.onImport!(file, 'server') as any
       : undefined,
     exportSheet: options.onExport
       ? async (ctx) => {
@@ -198,9 +204,14 @@ function buildSheetIoAdapterFromOptions(options: IMountWorkbookOptions): ISheetI
             target: 'server',
           });
           if (res instanceof Uint8Array) return res;
+          if (res instanceof ArrayBuffer) return new Uint8Array(res);
           if (typeof res === 'string') return new TextEncoder().encode(res);
           if (res instanceof Blob) return new Uint8Array(await res.arrayBuffer());
-          return ctx.defaultExport();
+          throw new SheetIoTargetError('服务端导出未返回有效字节流，请检查导出接口或切换为浏览器处理', {
+            code: 'TARGET_EXECUTION_FAILED',
+            target: 'server',
+            suggestedFallback: 'browser',
+          });
         }
       : undefined,
   };
@@ -318,6 +329,7 @@ export function mountWorkbook(
 
   univer.registerPlugin(UniverSheetsExtPlugin, {
     io: buildSheetIoAdapterFromOptions(options),
+    defaultIoTarget: options.defaultIoTarget,
     cellMetaLayout,
     placeholderSyntax,
     implicitExpand,
@@ -328,6 +340,7 @@ export function mountWorkbook(
       ? { datasetBinding: true, printTemplate: true }
       : { datasetBinding: false, printTemplate: false },
   });
+  bindSheetDrawingImportRender(univer.__getInjector());
 
   const embedRegistry = options.embedRegistry ?? getSharedEmbedRegistry();
   const univerAPI = attachEmbedFacade(
@@ -466,6 +479,26 @@ export function mountWorkbook(
 
       currentWb = univerAPI.createEnterpriseWorkbook(clonedSnapshot, mergedMetadata);
       currentUnitId = currentWb.getId();
+    },
+    applyImportedSnapshot: async (importedSnapshot) => {
+      const clonedSnapshot = prepareWorkbookPayload(importedSnapshot);
+      const embeddedMeta = extractEmbeddedSheetTemplateMetadata(clonedSnapshot);
+      currentWb.importWorkbookData(clonedSnapshot, embeddedMeta);
+    },
+    getIoCapabilities: () => currentWb.getIoCapabilities(),
+    stageImport: async (file, impOpts) => {
+      const target = (impOpts?.target ?? options.defaultIoTarget ?? 'auto') as SheetIoTarget;
+      const ioService = univer.__getInjector().get(ISheetIoService);
+      const res = await ioService.importSheetWithReport(file, {
+        unitId: currentUnitId,
+        target,
+      });
+      return {
+        snapshot: res.snapshot,
+        warnings: res.warnings,
+        executedBy: res.executedBy,
+        fileName: res.fileName,
+      };
     },
     setMode: async (nextMode) => {
       const wantWorkbench = nextMode === 'workbench' && !options.readOnly;

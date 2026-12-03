@@ -18,6 +18,7 @@ import {
   type PdfDisplayUnit,
   PdfElementType,
   type PdfInteractionMode,
+  type PdfIoTarget,
   type PdfUnitModel,
   ReplacePdfSnapshotCommand,
 } from '@yudaocode/univer-pdfs';
@@ -83,50 +84,65 @@ export async function readBrowserFileAsOverlayOutcome(
     mode: 'overlay',
     sourceDocumentRef: validated.sourceDocumentRef,
     pageSizes: validated.pageSizes,
+    ...(validated.warnings?.length ? { warnings: validated.warnings } : {}),
   };
 }
 
-export const UploadBasePdfOperation: IOperation<{ password?: string }> = {
+export interface IUploadBasePdfOperationParams {
+  file?: File;
+  password?: string;
+  target?: PdfIoTarget;
+  unitId?: string;
+}
+
+export const UploadBasePdfOperation: IOperation<
+  IUploadBasePdfOperationParams,
+  boolean | Promise<boolean>
+> = {
   id: 'pdfs-ui.operation.upload-base-pdf',
   type: CommandType.OPERATION,
   handler: (accessor: IAccessor, params) => {
-    if (typeof document === 'undefined') return false;
     const featureService = accessor.get(IPdfsUIFeatureService);
     if (!featureService.isEditorEnabled()) return false;
+
+    const selectionService = accessor.get(IPdfSelectionService);
+    selectionService.commitActiveEditing();
+    selectionService.setEditingElement(null);
+
+    if (!params?.file) {
+      featureService.setModalTab('import');
+      selectionService.setPreviewOpen(true);
+      return true;
+    }
+
     const commandService = accessor.get(ICommandService);
     const instanceService = accessor.get(IUniverInstanceService);
     const ioService = accessor.get(IPdfIoService);
+    const unit = params.unitId
+      ? instanceService.getUnit<PdfUnitModel>(params.unitId, UniverInstanceType.UNIVER_PDF)
+      : instanceService.getCurrentUnitOfType<PdfUnitModel>(UniverInstanceType.UNIVER_PDF);
+    if (!unit) return false;
 
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'application/pdf';
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      const unit = instanceService.getCurrentUnitOfType<PdfUnitModel>(UniverInstanceType.UNIVER_PDF);
-      if (!unit) return;
-
-      const outcome = await ioService.importPdf(file, {
+    return ioService
+      .importPdf(params.file, {
         unitId: unit.getUnitId(),
         snapshot: unit.save(),
-        defaultImport: (f) => readBrowserFileAsOverlayOutcome(f, { password: params?.password }),
-      });
-
-      if (outcome.mode === 'snapshot') {
-        commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
-          unitId: unit.getUnitId(),
-          snapshot: outcome.snapshot,
-        });
-      } else {
-        commandService.syncExecuteCommand(ImportPdfSourceCommand.id, {
+        target: params.target,
+        password: params.password,
+      })
+      .then((outcome) => {
+        if (outcome.mode === 'snapshot') {
+          return commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+            unitId: unit.getUnitId(),
+            snapshot: outcome.snapshot,
+          });
+        }
+        return commandService.syncExecuteCommand(ImportPdfSourceCommand.id, {
           unitId: unit.getUnitId(),
           sourceDocumentRef: outcome.sourceDocumentRef,
           pageSizes: outcome.pageSizes,
         });
-      }
-    };
-    input.click();
-    return true;
+      });
   },
 };
 

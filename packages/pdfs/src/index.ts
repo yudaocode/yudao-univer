@@ -317,6 +317,7 @@ export {
 } from './models/pdf-unit-model';
 export { type IUniverPdfsConfig, UNIVER_PDFS_PLUGIN_NAME, UniverPdfsPlugin } from './plugin';
 export {
+  buildOverlayImportCandidateSnapshot,
   computePdfPayloadDigest,
   createHttpSilentPrintAdapter,
   type IBeforePdfExportHookParams,
@@ -327,19 +328,27 @@ export {
   type IPdfExportedHookParams,
   type IPdfImportContext,
   type IPdfImportOutcome,
+  type IPdfImportOutcomeReport,
   type IPdfImportSourceOptions,
   type IPdfImportSourceResult,
+  type IPdfImportWarning,
+  type IPdfImportWithReportContext,
   type IPdfIoAdapter,
+  type IPdfIoAdapterImportResult,
   type IPdfIoCapabilities,
+  type IPdfIoFormatCapability,
+  type IPdfIoFormatListConfig,
   IPdfIoService,
   type IPdfSaveContext,
   type ISilentPrintOptions,
   type ISilentPrintResult,
+  normalizePdfImportWarnings,
   PdfImportError,
   type PdfImportErrorCode,
   PdfIoService,
   type PdfIoTarget,
   PdfIoTargetError,
+  type PdfRawImportWarning,
   type SilentPrintDriverType,
 } from './services/pdf-io.service';
 export {

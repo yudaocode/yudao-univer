@@ -68,7 +68,12 @@ import {
   DocExtensionRegistryService,
   IDocExtensionRegistryService,
 } from './services/doc-extension-registry.service';
-import { DocIoService, type IDocIoAdapter, IDocIoService } from './services/doc-io.service';
+import {
+  DocIoService,
+  type DocIoTarget,
+  type IDocIoAdapter,
+  IDocIoService,
+} from './services/doc-io.service';
 import { DocSdtService, IDocSdtService } from './services/doc-sdt.service';
 import type { DocWorkMode, IDocAiCopilotAdapter } from './types/doc-sdt';
 import { isOffsetReadonlyByArea } from './utils/doc-areas-and-badges';
@@ -85,6 +90,8 @@ import { reconcileTemplateMetadataWithLiveSnapshot } from './utils/doc-v204-enha
 export interface IUniverDocsExtConfig {
   /** Optional pluggable frontend/backend DOCX, HTML, PDF & JSON IO adapter */
   io?: IDocIoAdapter;
+  /** Default IO execution target (`'auto'` | `'browser'` | `'server'`) */
+  defaultIoTarget?: DocIoTarget;
   /** Optional pluggable AI Contract Risk Audit & Clause Drafting copilot adapter */
   aiCopilot?: IDocAiCopilotAdapter;
   /** Initial document mode (`'design'` | `'form'` | `'view'`). `'view'` enforces strict read-only */
@@ -179,8 +186,12 @@ export class UniverDocsExtPlugin extends Plugin {
     dependencies.forEach((dep) => this._injector.add(dep));
     this._injector.get(IDocActionMacroService);
 
+    const ioService = this._injector.get(IDocIoService);
     if (this._config.io) {
-      this._injector.get(IDocIoService).setAdapter(this._config.io);
+      ioService.setAdapter(this._config.io);
+    }
+    if (this._config.defaultIoTarget) {
+      ioService.setDefaultIoTarget(this._config.defaultIoTarget);
     }
     if (this._config.aiCopilot) {
       this._injector.get(IDocAiCopilotService).setAdapter(this._config.aiCopilot);

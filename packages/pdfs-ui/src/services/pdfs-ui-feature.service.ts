@@ -2,7 +2,7 @@ import { createIdentifier, Disposable } from '@univerjs/core';
 import type { PdfElementType } from '@yudaocode/univer-pdfs';
 import { BehaviorSubject, type Observable } from 'rxjs';
 
-export type PdfModalTabMode = 'preview' | 'json';
+export type PdfModalTabMode = 'preview' | 'import' | 'json';
 export type PdfShapeKind = 'rect' | 'ellipse' | 'line' | 'highlight';
 
 export interface IReportWidgetsConfig {

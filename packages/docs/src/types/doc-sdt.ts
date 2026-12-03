@@ -1240,7 +1240,9 @@ export interface IDocImportWarning {
     | 'UNSUPPORTED_EMBED'
     | 'MULTI_SECTION_FLATTENED'
     | 'FLOATING_IMAGE_INLINE'
-    | 'COMPLEX_NUMBERING_SIMPLIFIED';
+    | 'COMPLEX_NUMBERING_SIMPLIFIED'
+    | 'SERVER_IMPORT_WARNING'
+    | (string & {});
   message: string;
   count?: number;
 }

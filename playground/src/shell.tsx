@@ -341,6 +341,22 @@ const WorkbenchShell: React.FC = () => {
               <option value="backend">委托后端钩子 (Spring Boot 模拟)</option>
             </select>
           </div>
+
+          <a
+            href="/?view=host-acceptance"
+            style={{
+              textDecoration: 'none',
+              background: '#eff6ff',
+              color: '#1d4ed8',
+              border: '1px solid #bfdbfe',
+              borderRadius: 6,
+              padding: '3px 8px',
+              fontSize: 11.5,
+              fontWeight: 600,
+            }}
+          >
+            双宿主验收台
+          </a>
         </div>
       </div>
 

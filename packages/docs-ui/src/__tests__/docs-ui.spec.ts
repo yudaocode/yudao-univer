@@ -6,13 +6,29 @@ import {
   IUniverInstanceService,
   LocaleService,
   LocaleType,
+  Univer,
+  UniverInstanceType,
 } from '@univerjs/core';
-import { buildStructuredDocData } from '@yudaocode/univer-docs';
+import { UniverDocsPlugin } from '@univerjs/docs';
+import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
+import { RediContext } from '@univerjs/ui';
+import {
+  buildStructuredDocData,
+  IDocIoService,
+  IDocSdtService,
+  ReplaceDocUnitSnapshotCommand,
+  UniverDocsExtPlugin,
+} from '@yudaocode/univer-docs';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DocInspectorPanel,
+  DocPreviewAndIoModal,
   DocsUIFeatureService,
   enUS,
   IDocsUIFeatureService,
+  ImportDocFileOperation,
   isDocSdtKindAllowed,
   OpenDocModalOperation,
   PrintDocOperation,
@@ -280,5 +296,123 @@ describe('@yudaocode/univer-docs-ui multi-instance isolation & bundle hygiene', 
     expect(placeholderIdx).toBeLessThan(rolesIdx);
     // Confirm `空值占位提示语` sits in its own `activeCtrl.kind !== 'checkbox'` guard after the validator block closes
     expect(inspectorSrc).toContain("{activeCtrl.kind !== 'checkbox' && (\n          <label className=\"yudao-doc-field-row\">\n            <span>空值占位提示语</span>");
+  });
+
+  it('opens unified IO modal on toolbar ImportDocFileOperation, supports programmatic file import, and renders tableRowLoops card + staged IO modal testids', async () => {
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverRenderEnginePlugin);
+    univer.registerPlugin(UniverDocsPlugin);
+    univer.registerPlugin(UniverDocsExtPlugin, {
+      defaultIoTarget: 'browser',
+      io: {
+        name: 'custom-server-io',
+        serverFormats: { import: ['docx', 'pdf'], export: ['docx', 'pdf'] },
+        importDoc: async () =>
+          buildStructuredDocData({
+            title: 'Server Doc',
+            paragraphs: [{ segments: ['服务端导入文本'] }],
+          }),
+      },
+    });
+
+    const injector = univer.__getInjector();
+    const featureService = new DocsUIFeatureService({
+      sdtControls: true,
+      datasetBinding: true,
+    });
+    injector.add([IDocsUIFeatureService, { useValue: featureService }]);
+
+    const tableDocSnap = buildStructuredDocData({
+      id: 'ui-doc-with-table',
+      title: '带明细表模板',
+      blocks: [
+        { kind: 'paragraph', segments: ['采购明细：'] },
+        {
+          kind: 'table',
+          tableId: 'tbl_ui_1',
+          rows: [
+            ['序号', '品名', '单价'],
+            ['${_index}', '${name}', '${price}'],
+          ],
+        },
+      ],
+    });
+    univer.createUnit(UniverInstanceType.UNIVER_DOC, tableDocSnap);
+    const sdtService = injector.get(IDocSdtService);
+    sdtService.setTemplateMetadata('ui-doc-with-table', {
+      datasets: [{ id: 'items', name: '采购明细集', fields: [{ key: 'name', label: '品名' }] }],
+      sampleData: { orderItems: [{ name: 'A' }] },
+    });
+
+    // 1. Toolbar invocation without `file` opens unified modal on `tab: 'import'` without mutating live doc
+    expect(featureService.isModalOpen()).toBe(false);
+    expect(injector.invoke(ImportDocFileOperation.handler, {})).toBe(true);
+    expect(featureService.isModalOpen()).toBe(true);
+    expect(featureService.getModalTab()).toBe('import');
+
+    // 2. Render `DocPreviewAndIoModal` & verify unified IO modal testids and per-format capability badges
+    const modalHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocPreviewAndIoModal)
+      )
+    );
+    expect(modalHtml).toContain('data-testid="yudao-io-modal"');
+    expect(modalHtml).toContain('data-testid="yudao-io-target-browser"');
+    expect(modalHtml).toContain('浏览器处理');
+    expect(modalHtml).toContain('docx / doc / rtf / odt / md / html / txt / json');
+    expect(modalHtml).toContain('data-testid="yudao-io-target-server"');
+    expect(modalHtml).toContain('服务端处理');
+    expect(modalHtml).toContain('docx / pdf');
+    expect(modalHtml).toContain('data-testid="yudao-io-file-input"');
+    expect(modalHtml).toContain('data-testid="yudao-io-pick-file"');
+    expect(modalHtml).toContain('data-testid="yudao-io-export-download"');
+
+    const modalSrc = readFileSync(
+      resolve(__dirname, '../views/modal/DocPreviewAndIoModal.tsx'),
+      'utf8'
+    );
+    expect(modalSrc).toContain('data-testid="yudao-io-staged-result"');
+    expect(modalSrc).toContain('data-testid="yudao-io-warnings"');
+    expect(modalSrc).toContain('data-testid="yudao-io-confirm-import"');
+    expect(modalSrc).toContain('data-testid="yudao-io-cancel-import"');
+    expect(modalSrc).toContain('data-testid="yudao-io-error-banner"');
+    expect(modalSrc).toContain('data-testid="yudao-io-switch-retry"');
+    expect(modalSrc).toContain('已应用到当前设计器，请由宿主保存');
+
+    // 3. Render `DocInspectorPanel` & verify `tableRowLoops` card when tables.length > 0
+    const inspectorHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocInspectorPanel)
+      )
+    );
+    expect(inspectorHtml).toContain('data-testid="yudao-table-row-loops-card"');
+    expect(inspectorHtml).toContain('表格明细行循环 (tableRowLoops)');
+    expect(inspectorHtml).toContain('data-testid="yudao-loop-table-select"');
+    expect(inspectorHtml).toContain('data-testid="yudao-loop-row-select"');
+    expect(inspectorHtml).toContain('data-testid="yudao-loop-listkey-input"');
+    expect(inspectorHtml).toContain('data-testid="yudao-loop-repeat-header"');
+    expect(inspectorHtml).toContain('data-testid="yudao-loop-empty-strategy"');
+    expect(inspectorHtml).toContain('data-testid="yudao-loop-save-btn"');
+    expect(inspectorHtml).toContain('data-testid="yudao-loop-clear-btn"');
+    expect(inspectorHtml).toContain('orderItems');
+
+    // 4. Programmatic `ImportDocFileOperation` with `params.file` executes direct import
+    const cmdSpy = vi.spyOn(injector.get(ICommandService), 'syncExecuteCommand');
+    const ioSpy = vi.spyOn(injector.get(IDocIoService), 'importDoc');
+    const mdFile = new File(['# 标题\n正文内容'], 'prog.md', { type: 'text/markdown' });
+    expect(injector.invoke(ImportDocFileOperation.handler, { file: mdFile, target: 'browser' })).toBe(true);
+    expect(ioSpy).toHaveBeenCalledWith(mdFile, 'ui-doc-with-table', { target: 'browser' });
+    await vi.waitFor(() => {
+      expect(cmdSpy).toHaveBeenCalledWith(
+        ReplaceDocUnitSnapshotCommand.id,
+        expect.objectContaining({ unitId: 'ui-doc-with-table' })
+      );
+    });
+
+    univer.dispose();
   });
 });

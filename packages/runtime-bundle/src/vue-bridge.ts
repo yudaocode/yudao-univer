@@ -1,6 +1,7 @@
 import type {
   DesignerMode,
   DesignerType,
+  HostImportReturn,
   IDesignerHandle,
   IHostDatasetDefinition,
   IHostDictDefinition,
@@ -24,6 +25,8 @@ export interface IVueUniverBridgeProps<TSnapshot = unknown> {
   placeholderSyntax?: PlaceholderSyntax;
   implicitExpand?: SheetImplicitExpand;
   defaultIoTarget?: 'auto' | 'browser' | 'server';
+  browserFormats?: { import?: string[]; export?: string[] } | boolean;
+  serverFormats?: { import?: string[]; export?: string[] };
   theme?: UniverThemePreset;
   darkMode?: boolean;
   locale?: UniverSupportedLocale;
@@ -47,12 +50,15 @@ export interface IVueDesignerController<TSnapshot = unknown> {
  */
 export function createVueDesignerController<TSnapshot = unknown>(callbacks?: {
   onSave?: (snapshot: TSnapshot) => Promise<void> | void;
-  onImport?: (file: File, target?: 'auto' | 'browser' | 'server') => Promise<TSnapshot>;
+  onImport?: (
+    file: File,
+    target?: 'auto' | 'browser' | 'server'
+  ) => Promise<HostImportReturn<TSnapshot>>;
   onExport?: (params: {
     format: string;
     snapshot: TSnapshot;
     target?: 'auto' | 'browser' | 'server';
-  }) => Promise<Uint8Array | Blob | string | void>;
+  }) => Promise<Uint8Array | ArrayBuffer | Blob | string | void>;
   renderChart?: (container: HTMLElement, chartConfig: Record<string, unknown>) => (() => void) | void;
 }): IVueDesignerController<TSnapshot> {
   let activeHandle: IDesignerHandle<TSnapshot> | null = null;
@@ -76,6 +82,8 @@ export function createVueDesignerController<TSnapshot = unknown>(callbacks?: {
         placeholderSyntax: props.placeholderSyntax,
         implicitExpand: props.implicitExpand,
         defaultIoTarget: props.defaultIoTarget,
+        browserFormats: props.browserFormats,
+        serverFormats: props.serverFormats,
         theme: props.theme,
         darkMode: props.darkMode,
         locale: props.locale,

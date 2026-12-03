@@ -77,7 +77,8 @@ const IDENT_PART = '[\\p{L}\\p{N}_-]+';
 const PATH_PART = '[\\p{L}\\p{N}_.\\[\\]-]+';
 
 const EXPLICIT_LIST_TOKEN_RE = new RegExp(`(?:\\$|#)\\{#(${IDENT_PART})\\.(${PATH_PART})\\}`, 'gu');
-const ANY_DATASET_DOT_TOKEN_RE = new RegExp(`(?:\\$|#)\\{(#?)((?:${IDENT_PART}))\\.(${PATH_PART})\\}`, 'gu');
+const EXPLICIT_NESTED_LIST_TOKEN_RE = new RegExp(`(?:\\$|#)\\{#(${PATH_PART})\\}`, 'gu');
+const ANY_CELL_TOKEN_RE = new RegExp(`(?:\\$|#)\\{(#?)(${PATH_PART})\\}`, 'gu');
 const INLINE_VALUE_TOKEN_RE = new RegExp(`(?:\\$|#)\\{(${PATH_PART})\\}`, 'gu');
 
 export function resolvePathValue(source: Record<string, unknown> | undefined, path?: string): unknown {
@@ -287,7 +288,65 @@ export function stripSdtAffixes(
   return text;
 }
 
-const SDT_CHROME_TEXT_COLORS = new Set(['#7d8698', '#4e5565', '#2c53f1', '#1b1c1f']);
+const SDT_CHROME_TEXT_COLORS = new Set(['#7d8698', '#9ca3af', '#4e5565', '#2c53f1', '#1b1c1f']);
+const SDT_CHROME_BG_COLORS = new Set(['#f3f5ff', '#eeeff1', '#eff6ff']);
+
+function sanitizeLoopCellRunStyle(
+  ts: ITextStyle | undefined,
+  anchorTypo?: Partial<ITextStyle>
+): ITextStyle | undefined {
+  if (!ts && !anchorTypo) return undefined;
+  const out: ITextStyle = {
+    ...(ts ? Tools.deepClone(ts) : {}),
+    ...(anchorTypo ? Tools.deepClone(anchorTypo) : {}),
+  };
+  const bgRgb = out.bg?.rgb?.trim().toLowerCase();
+  if (bgRgb && SDT_CHROME_BG_COLORS.has(bgRgb)) {
+    delete out.bg;
+  }
+  const clRgb = out.cl?.rgb?.trim().toLowerCase();
+  if (clRgb && !anchorTypo?.cl?.rgb && SDT_CHROME_TEXT_COLORS.has(clRgb) && clRgb !== '#1b1c1f') {
+    delete out.cl;
+  }
+  if (out.bl === 0 && anchorTypo?.bl === undefined && (!ts || ts.bl === 0)) {
+    delete out.bl;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Strips editor-only SDT placeholder background/text chrome (`#f3f5ff`, `#eeeff1`, `#7d8698`, `#9ca3af`)
+ * on filled SDTs unless `visualChrome === 'highlight'` was explicitly configured.
+ */
+export function stripDocEditorChromeForView(snapshot: IDocumentData): IDocumentData {
+  const cloned = Tools.deepClone(snapshot);
+  const cleanBody = (body: IDocumentBody | undefined) => {
+    if (!body?.customRanges?.length || !body.textRuns?.length) return;
+    for (const r of body.customRanges) {
+      if (r.rangeType !== CustomRangeType.SDT) continue;
+      const resolved = parseSdtRangeToResolved(body, r);
+      if (!resolved || resolved.showingPlaceholder || resolved.matchedHighlight || resolved.invalidHighlight) {
+        continue;
+      }
+      if (resolved.visualChrome === 'highlight') continue;
+      for (const tr of body.textRuns) {
+        if (tr.ed <= r.startIndex || tr.st > r.endIndex || !tr.ts) continue;
+        const bgRgb = tr.ts.bg?.rgb?.trim().toLowerCase();
+        if (bgRgb && SDT_CHROME_BG_COLORS.has(bgRgb)) {
+          delete tr.ts.bg;
+        }
+        const clRgb = tr.ts.cl?.rgb?.trim().toLowerCase();
+        if (clRgb === '#7d8698' || clRgb === '#9ca3af') {
+          tr.ts.cl = { rgb: '#1b1c1f' };
+        }
+      }
+    }
+  };
+  cleanBody(cloned.body);
+  for (const h of Object.values(cloned.headers ?? {})) cleanBody(h?.body);
+  for (const f of Object.values(cloned.footers ?? {})) cleanBody(f?.body);
+  return cloned;
+}
 
 export function extractAnchorTypography(ts: ITextStyle | undefined): Partial<ITextStyle> | undefined {
   if (!ts) return undefined;
@@ -2119,32 +2178,231 @@ export function listDocTables(snapshot: Partial<IDocumentData> | null | undefine
   });
 }
 
+function resolveCandidateListPrefix(
+  expr: string,
+  data: Record<string, unknown>,
+  fallbackFirstSegment: boolean
+): string {
+  const clean = expr.replace(/^#/, '');
+  const dotPositions: number[] = [];
+  for (let i = clean.length - 1; i > 0; i--) {
+    if (clean[i] === '.') dotPositions.push(i);
+  }
+  if (dotPositions.length === 0) return '';
+
+  for (const pos of dotPositions) {
+    const cand = clean.slice(0, pos);
+    const val = resolvePathValue(data, cand) ?? (data as Record<string, unknown>)?.[cand];
+    if (Array.isArray(val)) return cand;
+  }
+
+  if (fallbackFirstSegment) {
+    for (const pos of dotPositions) {
+      const cand = clean.slice(0, pos);
+      const val = resolvePathValue(data, cand);
+      if (val === null || (val === undefined && Object.prototype.hasOwnProperty.call(data, cand))) {
+        return cand;
+      }
+      const dotInCand = cand.lastIndexOf('.');
+      if (dotInCand > 0) {
+        const parentObj = resolvePathValue(data, cand.slice(0, dotInCand));
+        const leafKey = cand.slice(dotInCand + 1);
+        if (
+          parentObj &&
+          typeof parentObj === 'object' &&
+          Object.prototype.hasOwnProperty.call(parentObj, leafKey) &&
+          ! (typeof (parentObj as Record<string, unknown>)[leafKey] === 'object' &&
+            (parentObj as Record<string, unknown>)[leafKey] !== null &&
+            !Array.isArray((parentObj as Record<string, unknown>)[leafKey]))
+        ) {
+          return cand;
+        }
+      }
+    }
+    return clean.slice(0, dotPositions[dotPositions.length - 1]);
+  }
+  return '';
+}
+
 function replaceRowCellTokens(
   rawCellText: string,
   listKey: string,
   itemObj: Record<string, unknown> | null,
   rowSeqIndex: number,
-  rootData: Record<string, unknown>
+  rootData: Record<string, unknown>,
+  hasExplicitListKey = false
 ): string {
-  return rawCellText.replace(ANY_DATASET_DOT_TOKEN_RE, (full, _hash, setKey: string, fieldPath: string) => {
-    if (setKey === listKey) {
+  return rawCellText.replace(ANY_CELL_TOKEN_RE, (full, hashPrefix: string, expr: string) => {
+    const cleanExpr = expr.trim();
+    if (cleanExpr === `${listKey}._index`) {
+      return itemObj ? String(rowSeqIndex + 1) : '';
+    }
+    if (cleanExpr.startsWith(`${listKey}.`)) {
       if (!itemObj) return '';
+      const fieldPath = cleanExpr.slice(listKey.length + 1);
       if (fieldPath === '_index') return String(rowSeqIndex + 1);
       const val = resolvePathValue(itemObj, fieldPath);
       return val == null ? '' : String(val);
     }
-    const rootVal = resolvePathValue(rootData, `${setKey}.${fieldPath}`);
-    if (rootVal !== undefined && rootVal !== null && typeof rootVal !== 'object') {
-      return String(rootVal);
+
+    if (hasExplicitListKey) {
+      if (!itemObj) return '';
+      if (cleanExpr === '_index') return String(rowSeqIndex + 1);
+      const itemVal = resolvePathValue(itemObj, cleanExpr);
+      if (itemVal !== undefined) {
+        return itemVal == null ? '' : String(itemVal);
+      }
+      const rootVal = resolvePathValue(rootData, cleanExpr);
+      if (rootVal !== undefined && rootVal !== null && typeof rootVal !== 'object') {
+        return String(rootVal);
+      }
+      return '';
+    }
+
+    if (!hashPrefix) {
+      const rootVal = resolvePathValue(rootData, cleanExpr);
+      if (rootVal !== undefined && rootVal !== null && typeof rootVal !== 'object') {
+        return String(rootVal);
+      }
     }
     return full;
   });
 }
 
+interface ICellSdtEntry {
+  range: ICustomRange;
+  resolved: IDocResolvedSdtControl;
+}
+
+function renderLoopCellContent(
+  body: IDocumentBody,
+  cell: IParsedTableCellSpan,
+  cellSdts: ICellSdtEntry[],
+  detectedListKey: string,
+  itemObj: Record<string, unknown> | null,
+  rowSeqIndex: number,
+  rootData: Record<string, unknown>,
+  hasExplicitListKey: boolean
+): string {
+  if (cellSdts.length === 0) {
+    return replaceRowCellTokens(
+      cell.rawText,
+      detectedListKey,
+      itemObj,
+      rowSeqIndex,
+      rootData,
+      hasExplicitListKey
+    );
+  }
+
+  let out = '';
+  let cursor = cell.contentStart;
+  for (const { range, resolved } of cellSdts) {
+    if (range.startIndex < cursor) continue;
+    if (range.startIndex > cursor) {
+      const pre = body.dataStream.slice(cursor, range.startIndex);
+      out += replaceRowCellTokens(
+        pre,
+        detectedListKey,
+        itemObj,
+        rowSeqIndex,
+        rootData,
+        hasExplicitListKey
+      );
+    }
+
+    if (itemObj === null) {
+      out += '';
+    } else {
+      const candidates = [resolved.bindingPath, resolved.tag].filter(
+        (c): c is string => typeof c === 'string' && c.trim().length > 0
+      );
+      let matched = false;
+      let rawVal: unknown = undefined;
+
+      for (const rawCand of candidates) {
+        const cand = rawCand.trim().replace(/^#/, '');
+        if (cand === `${detectedListKey}._index`) {
+          rawVal = String(rowSeqIndex + 1);
+          matched = true;
+          break;
+        }
+        if (cand.startsWith(`${detectedListKey}.`)) {
+          const subPath = cand.slice(detectedListKey.length + 1);
+          rawVal = subPath === '_index' ? String(rowSeqIndex + 1) : resolvePathValue(itemObj, subPath);
+          matched = true;
+          break;
+        }
+      }
+
+      if (!matched) {
+        for (const rawCand of candidates) {
+          const cand = rawCand.trim().replace(/^#/, '');
+          if (cand === '_index') {
+            rawVal = String(rowSeqIndex + 1);
+            matched = true;
+            break;
+          }
+          const directItemVal = resolvePathValue(itemObj, cand);
+          if (directItemVal !== undefined) {
+            rawVal = directItemVal;
+            matched = true;
+            break;
+          }
+        }
+      }
+
+      if (!matched) {
+        for (const rawCand of candidates) {
+          const cand = rawCand.trim().replace(/^#/, '');
+          const rootVal = resolvePathValue(rootData, cand);
+          if (rootVal !== undefined && rootVal !== null && typeof rootVal !== 'object') {
+            rawVal = rootVal;
+            matched = true;
+            break;
+          }
+        }
+      }
+
+      if (!matched && hasExplicitListKey) {
+        rawVal = '';
+        matched = true;
+      }
+
+      if (!matched) {
+        out += resolved.showingPlaceholder ? '' : resolved.displayText;
+      } else if (typeof rawVal === 'boolean') {
+        out += formatSdtDisplayText(resolved, rawVal).text;
+      } else if (rawVal == null || String(rawVal) === '') {
+        out += '';
+      } else {
+        const strVal = Array.isArray(rawVal) ? rawVal.join(',') : String(rawVal);
+        out += formatSdtDisplayText(resolved, strVal).text;
+      }
+    }
+
+    cursor = Math.min(cell.textEndExclusive, range.endIndex + 1);
+  }
+
+  if (cursor < cell.textEndExclusive) {
+    const tail = body.dataStream.slice(cursor, cell.textEndExclusive);
+    out += replaceRowCellTokens(
+      tail,
+      detectedListKey,
+      itemObj,
+      rowSeqIndex,
+      rootData,
+      hasExplicitListKey
+    );
+  }
+
+  return out;
+}
+
 /**
  * Expands detail table rows (`body.tables` + `snapshot.tableSource`) in-place on `nextSnapshot`
  * with full support for `0 / 1 / N` rows, `repeatHeaderRow` (`tblHeader`), merged cell metadata,
- * and both `${#items.field}` and hash-style `#{set.field}` (including Chinese & hyphenated keys).
+ * nested `listKey`, SDT controls inside loop cells, and both `${#items.field}` / `${field}` / `#{set.field}`.
  */
 function expandDocTableRowLoopsInPlace(
   nextSnapshot: IDocumentData,
@@ -2159,6 +2417,8 @@ function expandDocTableRowLoopsInPlace(
     ...(snapMeta.tableRowLoops ?? {}),
     ...(explicitLoops ?? {}),
   };
+  const consumedLoopKeys = new Set<string>();
+  let metaChanged = false;
 
   // Process tables from bottom to top so earlier table offsets remain unaffected
   for (let tIdx = body.tables.length - 1; tIdx >= 0; tIdx--) {
@@ -2167,114 +2427,225 @@ function expandDocTableRowLoopsInPlace(
     if (parsedRows.length === 0) continue;
 
     const tblSource: ITable | undefined = nextSnapshot.tableSource?.[tblRef.tableId];
+    let remainingRowCount = parsedRows.length;
 
     // Process rows from bottom to top within this table
     for (let rIdx = parsedRows.length - 1; rIdx >= 0; rIdx--) {
       const rowSpan = parsedRows[rIdx];
-      const explicitCfg = loopMap[`${tblRef.tableId}:${rIdx}`];
+      const loopKey = `${tblRef.tableId}:${rIdx}`;
+      const explicitCfg = loopMap[loopKey];
+      const hasExplicitListKey = Boolean(explicitCfg?.listKey?.trim());
 
-      let detectedListKey = explicitCfg?.listKey ?? '';
+      // Collect SDTs per cell inside this template row before expansion
+      const rowCellSdts: ICellSdtEntry[][] = rowSpan.cells.map((cell) => {
+        const hits: ICellSdtEntry[] = [];
+        for (const r of body.customRanges ?? []) {
+          if (
+            r.rangeType === CustomRangeType.SDT &&
+            r.startIndex >= cell.contentStart &&
+            r.endIndex < cell.textEndExclusive
+          ) {
+            const parsed = parseSdtRangeToResolved(body, r);
+            if (parsed && parsed.kind !== 'group') {
+              hits.push({ range: r, resolved: parsed });
+            }
+          }
+        }
+        return hits.sort((a, b) => a.range.startIndex - b.range.startIndex);
+      });
+
+      let detectedListKey = explicitCfg?.listKey?.trim() ?? '';
       if (!detectedListKey) {
         const joinedCells = rowSpan.cells.map((c) => c.rawText).join(' ');
-        EXPLICIT_LIST_TOKEN_RE.lastIndex = 0;
-        const explicitMatch = EXPLICIT_LIST_TOKEN_RE.exec(joinedCells);
-        if (explicitMatch) {
-          detectedListKey = explicitMatch[1];
-        } else {
-          ANY_DATASET_DOT_TOKEN_RE.lastIndex = 0;
+        EXPLICIT_NESTED_LIST_TOKEN_RE.lastIndex = 0;
+        const explicitMatch = EXPLICIT_NESTED_LIST_TOKEN_RE.exec(joinedCells);
+        if (explicitMatch && explicitMatch[1].includes('.')) {
+          detectedListKey = resolveCandidateListPrefix(explicitMatch[1], data, true);
+        }
+        if (!detectedListKey) {
+          ANY_CELL_TOKEN_RE.lastIndex = 0;
           let tokMatch: RegExpExecArray | null;
-          while ((tokMatch = ANY_DATASET_DOT_TOKEN_RE.exec(joinedCells)) !== null) {
-            const candidateSet = tokMatch[2];
-            if (Array.isArray(data[candidateSet])) {
-              detectedListKey = candidateSet;
+          while ((tokMatch = ANY_CELL_TOKEN_RE.exec(joinedCells)) !== null) {
+            const expr = tokMatch[2];
+            if (!expr.includes('.')) continue;
+            const cand = resolveCandidateListPrefix(expr, data, false);
+            if (cand) {
+              detectedListKey = cand;
               break;
             }
+          }
+        }
+        if (!detectedListKey) {
+          for (const cellSdts of rowCellSdts) {
+            for (const { resolved } of cellSdts) {
+              for (const rawCand of [resolved.bindingPath, resolved.tag]) {
+                if (rawCand && rawCand.includes('.')) {
+                  const cand = resolveCandidateListPrefix(rawCand, data, false);
+                  if (cand) {
+                    detectedListKey = cand;
+                    break;
+                  }
+                }
+              }
+              if (detectedListKey) break;
+            }
+            if (detectedListKey) break;
           }
         }
       }
 
       if (!detectedListKey) continue;
 
-      const rawItems = data[detectedListKey];
+      consumedLoopKeys.add(loopKey);
+
+      const rawItems =
+        resolvePathValue(data, detectedListKey) ??
+        (data as Record<string, unknown> | undefined)?.[detectedListKey];
       const items: Array<Record<string, unknown>> = Array.isArray(rawItems)
         ? (rawItems as Array<Record<string, unknown>>)
         : [];
       const emptyStrategy = explicitCfg?.emptyStrategy ?? 'keep-blank';
       const repeatHeader = explicitCfg?.repeatHeaderRow ?? true;
 
-      if (repeatHeader && tblSource?.tableRows?.[0] && rIdx > 0) {
-        tblSource.tableRows[0] = {
-          ...tblSource.tableRows[0],
-          isFirstRow: BooleanNumber.TRUE,
-          repeatHeaderRow: BooleanNumber.TRUE,
-        };
+      if (explicitCfg?.repeatHeaderRow === false) {
+        if (tblSource?.tableRows) {
+          const upper = Math.max(1, rIdx);
+          for (let h = 0; h < upper && h < tblSource.tableRows.length; h++) {
+            tblSource.tableRows[h] = {
+              ...tblSource.tableRows[h],
+              repeatHeaderRow: BooleanNumber.FALSE,
+            };
+          }
+        }
+        if (snapMeta.tableRepeatHeaders && tblRef.tableId in snapMeta.tableRepeatHeaders) {
+          delete snapMeta.tableRepeatHeaders[tblRef.tableId];
+          metaChanged = true;
+        }
+      } else if (repeatHeader && rIdx > 0 && tblSource?.tableRows) {
+        for (let h = 0; h < rIdx && h < tblSource.tableRows.length; h++) {
+          tblSource.tableRows[h] = {
+            ...tblSource.tableRows[h],
+            ...(h === 0 ? { isFirstRow: BooleanNumber.TRUE } : {}),
+            repeatHeaderRow: BooleanNumber.TRUE,
+          };
+        }
       }
 
-      // Case A: 0 items + 'remove' (when table has at least 1 other row so table stays valid)
-      if (items.length === 0 && emptyStrategy === 'remove' && parsedRows.length > 1) {
+      // Case A: 0 items + 'remove' (only splice out when `remainingRowCount > 1` so `<w:tbl>` never ends up with 0 rows)
+      if (items.length === 0 && emptyStrategy === 'remove' && remainingRowCount > 1) {
+        remainingRowCount--;
         const removeStart = rowSpan.rowStart;
         const removeEnd = rowSpan.rowEndInclusive;
-        const removedLen = removeEnd - removeStart + 1;
+        const rowEndExclusive = removeEnd + 1;
+        const removedLen = rowEndExclusive - removeStart;
 
         body.dataStream =
-          body.dataStream.slice(0, removeStart) + body.dataStream.slice(removeEnd + 1);
+          body.dataStream.slice(0, removeStart) + body.dataStream.slice(rowEndExclusive);
         body.paragraphs = (body.paragraphs ?? [])
-          .filter((p) => p.startIndex < removeStart || p.startIndex > removeEnd)
+          .filter((p) => p.startIndex < removeStart || p.startIndex >= rowEndExclusive)
           .map((p) => ({
             ...p,
-            startIndex: p.startIndex > removeEnd ? p.startIndex - removedLen : p.startIndex,
+            startIndex: p.startIndex >= rowEndExclusive ? p.startIndex - removedLen : p.startIndex,
           }));
         body.sectionBreaks = (body.sectionBreaks ?? [])
-          .filter((s) => s.startIndex < removeStart || s.startIndex > removeEnd)
+          .filter((s) => s.startIndex < removeStart || s.startIndex >= rowEndExclusive)
           .map((s) => ({
             ...s,
-            startIndex: s.startIndex > removeEnd ? s.startIndex - removedLen : s.startIndex,
+            startIndex: s.startIndex >= rowEndExclusive ? s.startIndex - removedLen : s.startIndex,
           }));
         body.customBlocks = (body.customBlocks ?? [])
-          .filter((b) => b.startIndex < removeStart || b.startIndex > removeEnd)
+          .filter((b) => b.startIndex < removeStart || b.startIndex >= rowEndExclusive)
           .map((b) => ({
             ...b,
-            startIndex: b.startIndex > removeEnd ? b.startIndex - removedLen : b.startIndex,
+            startIndex: b.startIndex >= rowEndExclusive ? b.startIndex - removedLen : b.startIndex,
           }));
-        body.customRanges = (body.customRanges ?? [])
-          .filter((r) => r.endIndex < removeStart || r.startIndex > removeEnd)
-          .map((r) =>
-            r.startIndex > removeEnd
-              ? { ...r, startIndex: r.startIndex - removedLen, endIndex: r.endIndex - removedLen }
-              : r
-          );
-        body.textRuns = (body.textRuns ?? [])
-          .filter((tr) => tr.ed <= removeStart || tr.st > removeEnd)
-          .map((tr) =>
-            tr.st > removeEnd ? { ...tr, st: tr.st - removedLen, ed: tr.ed - removedLen } : tr
-          );
+        const nextRangesOnRemove: ICustomRange[] = [];
+        for (const r of body.customRanges ?? []) {
+          if (r.endIndex < removeStart) {
+            nextRangesOnRemove.push(r);
+          } else if (r.startIndex >= rowEndExclusive) {
+            nextRangesOnRemove.push({
+              ...r,
+              startIndex: r.startIndex - removedLen,
+              endIndex: r.endIndex - removedLen,
+            });
+          } else if (r.startIndex < removeStart && r.endIndex >= rowEndExclusive) {
+            nextRangesOnRemove.push({
+              ...r,
+              endIndex: r.endIndex - removedLen,
+            });
+          }
+        }
+        body.customRanges = nextRangesOnRemove;
+
+        const nextRunsOnRemove: ITextRun[] = [];
+        for (const tr of body.textRuns ?? []) {
+          if (tr.ed <= removeStart) {
+            nextRunsOnRemove.push(tr);
+          } else if (tr.st >= rowEndExclusive) {
+            nextRunsOnRemove.push({ ...tr, st: tr.st - removedLen, ed: tr.ed - removedLen });
+          } else if (tr.st < removeStart && tr.ed > rowEndExclusive) {
+            nextRunsOnRemove.push({ ...tr, ed: tr.ed - removedLen });
+          } else if (tr.st < removeStart) {
+            nextRunsOnRemove.push({ ...tr, ed: removeStart });
+          } else if (tr.ed > rowEndExclusive) {
+            nextRunsOnRemove.push({ ...tr, st: removeStart, ed: tr.ed - removedLen });
+          }
+        }
+        body.textRuns = nextRunsOnRemove.filter((r) => r.ed > r.st);
+
         body.tables = body.tables.map((t, idx) => {
-          if (idx === tIdx) return { ...t, endIndex: t.endIndex - removedLen };
-          if (t.startIndex >= removeEnd) {
+          if (idx === tIdx || (t.startIndex <= removeStart && t.endIndex >= rowEndExclusive)) {
+            return { ...t, endIndex: t.endIndex - removedLen };
+          }
+          if (t.startIndex >= rowEndExclusive) {
             return { ...t, startIndex: t.startIndex - removedLen, endIndex: t.endIndex - removedLen };
           }
           return t;
         });
         if (tblSource?.tableRows?.[rIdx]) {
           tblSource.tableRows.splice(rIdx, 1);
+          if (rIdx === 0 && tblSource.tableRows[0]) {
+            tblSource.tableRows[0] = { ...tblSource.tableRows[0], isFirstRow: BooleanNumber.TRUE };
+          }
         }
         continue;
       }
 
-      // Case B: 0 items ('keep-blank' / 'placeholder') OR 1..N items
+      // Case B: 0 items ('keep-blank' / 'placeholder' / single-row 'remove' fallback) OR 1..N items
       const effectiveRows: Array<Record<string, unknown> | null> =
         items.length > 0 ? items : [null];
+      remainingRowCount += effectiveRows.length - 1;
+      const effectiveEmptyStrategy = emptyStrategy === 'remove' ? 'keep-blank' : emptyStrategy;
 
-      // Capture representative cell styles from original row
-      const cellStyles = rowSpan.cells.map((cell) => {
+      // Capture clean cell typography (stripping editor-only SDT placeholder `#f3f5ff` / `#eeeff1` / `#7d8698` / `#9ca3af`)
+      const cellStyles = rowSpan.cells.map((cell, cIdx) => {
+        const cellSdts = rowCellSdts[cIdx];
+        const nonSdtRun = (body.textRuns ?? []).find((tr) => {
+          if (tr.ed <= cell.contentStart || tr.st >= cell.textEndExclusive) return false;
+          return !cellSdts.some((s) => tr.st >= s.range.startIndex && tr.ed <= s.range.endIndex + 1);
+        });
+        if (nonSdtRun?.ts) {
+          return sanitizeLoopCellRunStyle(nonSdtRun.ts);
+        }
+        const anchorTypo =
+          cellSdts.length > 0
+            ? resolveRangeAnchorTypography(body, cellSdts[0].range)
+            : undefined;
         const hitRun = (body.textRuns ?? []).find(
           (tr) => tr.st <= cell.contentStart && tr.ed > cell.contentStart
         );
-        return hitRun?.ts;
+        return sanitizeLoopCellRunStyle(hitRun?.ts, anchorTypo);
       });
+
       const templateCellParas = rowSpan.cells.map((cell) =>
-        (body.paragraphs ?? []).find(
+        (body.paragraphs ?? []).filter(
           (p) => p.startIndex >= cell.contentStart && p.startIndex < cell.cellEndInclusive
+        )
+      );
+      const templateCellSections = rowSpan.cells.map((cell) =>
+        (body.sectionBreaks ?? []).find(
+          (s) => s.startIndex >= cell.contentStart && s.startIndex < cell.cellEndInclusive
         )
       );
 
@@ -2288,41 +2659,70 @@ function expandDocTableRowLoopsInPlace(
         builtStream += DataStreamTreeTokenType.TABLE_ROW_START;
         rowSpan.cells.forEach((cell, cIdx) => {
           builtStream += DataStreamTreeTokenType.TABLE_CELL_START;
-          const cellTextStart = baseInsertOffset + builtStream.length;
-          let cellText: string;
-          if (itemObj === null && emptyStrategy === 'placeholder') {
-            cellText = cIdx === 0 ? explicitCfg?.emptyPlaceholderText || '暂无明细数据' : '';
+          let rawRendered: string;
+          if (itemObj === null && effectiveEmptyStrategy === 'placeholder') {
+            rawRendered = cIdx === 0 ? explicitCfg?.emptyPlaceholderText || '暂无明细数据' : '';
           } else {
-            cellText = replaceRowCellTokens(cell.rawText, detectedListKey, itemObj, cloneIdx, data);
+            rawRendered = renderLoopCellContent(
+              body,
+              cell,
+              rowCellSdts[cIdx],
+              detectedListKey,
+              itemObj,
+              cloneIdx,
+              data,
+              hasExplicitListKey
+            );
           }
 
-          builtStream += cellText;
-          const cellTextEnd = baseInsertOffset + builtStream.length;
-          if (cellStyles[cIdx] && cellTextEnd > cellTextStart) {
-            builtRuns.push({
-              st: cellTextStart,
-              ed: cellTextEnd,
-              ts: Tools.deepClone(cellStyles[cIdx]!),
+          // Normalize any `\r\n` or `\n` inside cell text to `\r` so every `\r` has a 1:1 `IParagraph` and `\n` never corrupts `sectionBreaks`
+          const normalizedCellText = rawRendered.replace(/\r\n/g, '\r').replace(/\n/g, '\r');
+          const cellLines = normalizedCellText.split('\r');
+          const tplParasInCell = templateCellParas[cIdx];
+          const fallbackTplPara =
+            tplParasInCell.length > 0 ? tplParasInCell[tplParasInCell.length - 1] : undefined;
+
+          cellLines.forEach((lineText, lineIdx) => {
+            const lineStart = baseInsertOffset + builtStream.length;
+            builtStream += lineText;
+            const lineEnd = baseInsertOffset + builtStream.length;
+            if (cellStyles[cIdx] && lineEnd > lineStart) {
+              builtRuns.push({
+                st: lineStart,
+                ed: lineEnd,
+                ts: Tools.deepClone(cellStyles[cIdx]!),
+              });
+            }
+
+            const pOffset = baseInsertOffset + builtStream.length;
+            builtStream += DataStreamTreeTokenType.PARAGRAPH;
+            const tplPara = tplParasInCell[lineIdx] ?? fallbackTplPara;
+            const isFinalLine = lineIdx === cellLines.length - 1;
+            const deterministicParaId =
+              cloneIdx === 0 && tplParasInCell[lineIdx]?.paragraphId
+                ? tplParasInCell[lineIdx]!.paragraphId
+                : cloneIdx === 0 && isFinalLine && fallbackTplPara?.paragraphId && cellLines.length === 1
+                  ? fallbackTplPara.paragraphId
+                  : isFinalLine && cellLines.length === 1
+                    ? `p_loop_${tblRef.tableId}_r${rIdx}_${cloneIdx}_c${cIdx}`
+                    : `p_loop_${tblRef.tableId}_r${rIdx}_${cloneIdx}_c${cIdx}_m${lineIdx}`;
+
+            builtParas.push({
+              ...(tplPara ? Tools.deepClone(tplPara) : {}),
+              paragraphId: deterministicParaId,
+              startIndex: pOffset,
             });
-          }
-
-          // Preserve exact Paragraph (`\r`) + SectionBreak (`\n`) sentinels per cell
-          const pOffset = baseInsertOffset + builtStream.length;
-          builtStream += DataStreamTreeTokenType.PARAGRAPH;
-          const tplPara = templateCellParas[cIdx];
-          builtParas.push({
-            ...(tplPara ? Tools.deepClone(tplPara) : {}),
-            paragraphId:
-              cloneIdx === 0 && tplPara?.paragraphId
-                ? tplPara.paragraphId
-                : `p_tr_${generateRandomId(6)}`,
-            startIndex: pOffset,
           });
 
           const sOffset = baseInsertOffset + builtStream.length;
           builtStream += DataStreamTreeTokenType.SECTION_BREAK;
+          const tplSec = templateCellSections[cIdx];
           builtSections.push({
-            sectionId: `s_tr_${generateRandomId(6)}`,
+            ...(tplSec ? Tools.deepClone(tplSec) : {}),
+            sectionId:
+              cloneIdx === 0 && tplSec?.sectionId
+                ? tplSec.sectionId
+                : `s_loop_${tblRef.tableId}_r${rIdx}_${cloneIdx}_c${cIdx}`,
             startIndex: sOffset,
           });
 
@@ -2333,17 +2733,18 @@ function expandDocTableRowLoopsInPlace(
 
       const oldStart = rowSpan.rowStart;
       const oldEnd = rowSpan.rowEndInclusive;
-      const oldLen = oldEnd - oldStart + 1;
+      const rowEndExclusive = oldEnd + 1;
+      const oldLen = rowEndExclusive - oldStart;
       const delta = builtStream.length - oldLen;
 
       body.dataStream =
-        body.dataStream.slice(0, oldStart) + builtStream + body.dataStream.slice(oldEnd + 1);
+        body.dataStream.slice(0, oldStart) + builtStream + body.dataStream.slice(rowEndExclusive);
 
       body.paragraphs = [
         ...(body.paragraphs ?? []).filter((p) => p.startIndex < oldStart),
         ...builtParas,
         ...(body.paragraphs ?? [])
-          .filter((p) => p.startIndex > oldEnd)
+          .filter((p) => p.startIndex >= rowEndExclusive)
           .map((p) => ({ ...p, startIndex: p.startIndex + delta })),
       ].sort((a, b) => a.startIndex - b.startIndex);
 
@@ -2351,30 +2752,52 @@ function expandDocTableRowLoopsInPlace(
         ...(body.sectionBreaks ?? []).filter((s) => s.startIndex < oldStart),
         ...builtSections,
         ...(body.sectionBreaks ?? [])
-          .filter((s) => s.startIndex > oldEnd)
+          .filter((s) => s.startIndex >= rowEndExclusive)
           .map((s) => ({ ...s, startIndex: s.startIndex + delta })),
       ].sort((a, b) => a.startIndex - b.startIndex);
 
-      body.customBlocks = (body.customBlocks ?? []).map((b) =>
-        b.startIndex > oldEnd ? { ...b, startIndex: b.startIndex + delta } : b
-      );
-
-      body.customRanges = (body.customRanges ?? [])
-        .filter((r) => r.endIndex < oldStart || r.startIndex > oldEnd)
-        .map((r) =>
-          r.startIndex > oldEnd
-            ? { ...r, startIndex: r.startIndex + delta, endIndex: r.endIndex + delta }
-            : r
+      body.customBlocks = (body.customBlocks ?? [])
+        .filter((b) => b.startIndex < oldStart || b.startIndex >= rowEndExclusive)
+        .map((b) =>
+          b.startIndex >= rowEndExclusive ? { ...b, startIndex: b.startIndex + delta } : b
         );
+
+      const nextCustomRanges: ICustomRange[] = [];
+      for (const r of body.customRanges ?? []) {
+        if (r.endIndex < oldStart) {
+          nextCustomRanges.push(r);
+        } else if (r.startIndex >= rowEndExclusive) {
+          nextCustomRanges.push({
+            ...r,
+            startIndex: r.startIndex + delta,
+            endIndex: r.endIndex + delta,
+          });
+        } else if (r.startIndex < oldStart && r.endIndex >= rowEndExclusive) {
+          nextCustomRanges.push({
+            ...r,
+            endIndex: r.endIndex + delta,
+          });
+        }
+      }
+      body.customRanges = nextCustomRanges;
 
       const nextRuns: ITextRun[] = [];
       for (const tr of body.textRuns ?? []) {
         if (tr.ed <= oldStart) {
           nextRuns.push(tr);
-        } else if (tr.st > oldEnd) {
+        } else if (tr.st >= rowEndExclusive) {
           nextRuns.push({ ...tr, st: tr.st + delta, ed: tr.ed + delta });
-        } else if (tr.st < oldStart) {
-          nextRuns.push({ ...tr, ed: oldStart });
+        } else {
+          if (tr.st < oldStart) {
+            nextRuns.push({ ...tr, ed: oldStart });
+          }
+          if (tr.ed > rowEndExclusive) {
+            nextRuns.push({
+              ...tr,
+              st: oldStart + builtStream.length,
+              ed: tr.ed + delta,
+            });
+          }
         }
       }
       nextRuns.push(...builtRuns);
@@ -2382,8 +2805,10 @@ function expandDocTableRowLoopsInPlace(
       body.textRuns = nextRuns.filter((r) => r.ed > r.st);
 
       body.tables = body.tables.map((t, idx) => {
-        if (idx === tIdx) return { ...t, endIndex: t.endIndex + delta };
-        if (t.startIndex > oldEnd) {
+        if (idx === tIdx || (t.startIndex <= oldStart && t.endIndex >= rowEndExclusive)) {
+          return { ...t, endIndex: t.endIndex + delta };
+        }
+        if (t.startIndex >= rowEndExclusive) {
           return { ...t, startIndex: t.startIndex + delta, endIndex: t.endIndex + delta };
         }
         return t;
@@ -2391,15 +2816,33 @@ function expandDocTableRowLoopsInPlace(
 
       if (tblSource?.tableRows?.[rIdx]) {
         const tplRow = tblSource.tableRows[rIdx];
-        const clonedRowDefs: ITableRow[] = effectiveRows.map(() => {
+        const clonedRowDefs: ITableRow[] = effectiveRows.map((_, cloneIdx) => {
           const cloned = Tools.deepClone(tplRow);
-          cloned.isFirstRow = BooleanNumber.FALSE;
+          cloned.isFirstRow = rIdx === 0 && cloneIdx === 0 ? BooleanNumber.TRUE : BooleanNumber.FALSE;
           cloned.repeatHeaderRow = BooleanNumber.FALSE;
           return cloned;
         });
         tblSource.tableRows.splice(rIdx, 1, ...clonedRowDefs);
       }
     }
+  }
+
+  if (consumedLoopKeys.size > 0 || metaChanged) {
+    const nextLoops = { ...(snapMeta.tableRowLoops ?? {}) };
+    for (const k of consumedLoopKeys) {
+      delete nextLoops[k];
+    }
+    const nextRepeatHeaders = snapMeta.tableRepeatHeaders
+      ? { ...snapMeta.tableRepeatHeaders }
+      : undefined;
+    writeDocTemplateMetadataToSnapshot(nextSnapshot, {
+      ...snapMeta,
+      tableRowLoops: Object.keys(nextLoops).length > 0 ? nextLoops : undefined,
+      tableRepeatHeaders:
+        nextRepeatHeaders && Object.keys(nextRepeatHeaders).length > 0
+          ? nextRepeatHeaders
+          : undefined,
+    });
   }
 }
 
@@ -2537,10 +2980,13 @@ export function fillDatasetIntoDocSnapshot(
     tableRowLoops?: Record<string, IDocTableRowLoopConfig>;
     /** Optional output array receiving `[start, end)` character spans of dynamically resolved `${...}` / `#{...}` values */
     dynamicFieldSpansOut?: Array<{ start: number; end: number }>;
+    /** Strip editor-only `#f3f5ff`/`#eeeff1` background chrome on filled SDTs unless `visualChrome === 'highlight'` (default `true`) */
+    cleanFilledChrome?: boolean;
   }
 ): IDocumentData {
   const nextSnapshot = Tools.deepClone(snapshot);
   if (!nextSnapshot.body) return nextSnapshot;
+  const cleanFilledChrome = options?.cleanFilledChrome !== false;
 
   // 1. Expand table row loops first (`#{set.field}` / `${#items.field}` inside table rows)
   expandDocTableRowLoopsInPlace(nextSnapshot, data, options?.tableRowLoops);
@@ -2608,7 +3054,7 @@ export function fillDatasetIntoDocSnapshot(
         false,
         true,
         undefined,
-        ctrl.visualChrome,
+        cleanFilledChrome ? (ctrl.visualChrome ?? 'clean') : ctrl.visualChrome,
         anchorTypo
       );
       const updatedSegBody = spliceMultiParagraphBodySpan(
@@ -2644,13 +3090,15 @@ export function fillDatasetIntoDocSnapshot(
     const matchedHighlight = !showingPlaceholder
       ? matchSdtHighlightRule(ctrl.highlightRules, `${text} ${String(normalizedValue)}`)
       : undefined;
+    const effectiveChrome =
+      !showingPlaceholder && cleanFilledChrome ? (ctrl.visualChrome ?? 'clean') : ctrl.visualChrome;
     const style = computeSdtVisualStyle(
       ctrl.kind,
       ctrl.lock,
       showingPlaceholder,
       Boolean(ctrl.bindingPath),
       matchedHighlight,
-      ctrl.visualChrome,
+      effectiveChrome,
       anchorTypo,
       {
         underlineBlank: ctrl.underlineBlank,
@@ -2703,7 +3151,7 @@ export function fillDatasetIntoDocSnapshot(
     const pStart = matchedParaIdx === 0 ? 0 : paras[matchedParaIdx - 1].startIndex + 1;
     const pEnd = paras[matchedParaIdx].startIndex;
     const rawLine = workingBody.dataStream.slice(pStart, pEnd);
-    const rawArr = data[listKey];
+    const rawArr = resolvePathValue(data, listKey) ?? data[listKey];
     const items: Array<Record<string, unknown>> = Array.isArray(rawArr)
       ? (rawArr as Array<Record<string, unknown>>)
       : [];
@@ -2731,7 +3179,10 @@ export function fillDatasetIntoDocSnapshot(
         const crPos = cursor + line.length;
         newParaEntries.push({
           ...Tools.deepClone(templatePara),
-          paragraphId: k === 0 ? templatePara.paragraphId : `p_loop_${generateRandomId(5)}`,
+          paragraphId:
+            k === 0
+              ? templatePara.paragraphId
+              : `${templatePara.paragraphId || `p_${matchedParaIdx}`}_loop_${k}`,
           startIndex: crPos,
         });
         cursor = crPos + 1;
@@ -2807,7 +3258,7 @@ export function fillDatasetIntoDocSnapshot(
     nextSnapshot.tableSource = cascadeOutcome.snapshot.tableSource;
     nextSnapshot.resources = cascadeOutcome.snapshot.resources;
   }
-  evaluateComputedSdtControlsInPlace(nextSnapshot, data);
+  evaluateComputedSdtControlsInPlace(nextSnapshot, data, cleanFilledChrome);
   recalculateInlineFormulasInPlace(nextSnapshot, data);
   evaluateDocTableFormulasInPlace(nextSnapshot);
 
@@ -4649,7 +5100,8 @@ export function buildLiveDocFormContext(
  */
 export function evaluateComputedSdtControlsInPlace(
   snapshot: IDocumentData,
-  extraData?: Record<string, unknown>
+  extraData?: Record<string, unknown>,
+  cleanFilledChrome = false
 ): boolean {
   if (!snapshot.body) return false;
   const initialControls = listDocSdtControls(snapshot).filter((c) => Boolean(c.computedExpr?.trim()));
@@ -4699,13 +5151,17 @@ export function evaluateComputedSdtControlsInPlace(
       const matchedHighlight = !showingPlaceholder
         ? matchSdtHighlightRule(latestResolved.highlightRules, `${text} ${String(normalizedValue)}`)
         : undefined;
+      const effectiveChrome =
+        !showingPlaceholder && cleanFilledChrome
+          ? (latestResolved.visualChrome ?? 'clean')
+          : latestResolved.visualChrome;
       const style = computeSdtVisualStyle(
         latestResolved.kind,
         latestResolved.lock,
         showingPlaceholder,
         Boolean(latestResolved.bindingPath),
         matchedHighlight,
-        latestResolved.visualChrome,
+        effectiveChrome,
         anchorTypo,
         {
           underlineBlank: latestResolved.underlineBlank,

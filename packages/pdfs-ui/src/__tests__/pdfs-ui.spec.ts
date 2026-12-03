@@ -1,8 +1,19 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ICommandService, Injector, IUniverInstanceService, LocaleType, Univer, UniverInstanceType } from '@univerjs/core';
-import { IPdfSelectionService, PdfElementType, type PdfUnitModel, UniverPdfsPlugin } from '@yudaocode/univer-pdfs';
-import { describe, expect, it } from 'vitest';
+import { connectInjector } from '@univerjs/ui';
+import {
+  exportPdfBytes,
+  createDefaultPdfUnitData,
+  IPdfIoService,
+  IPdfSelectionService,
+  PdfElementType,
+  type PdfUnitModel,
+  UniverPdfsPlugin,
+} from '@yudaocode/univer-pdfs';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
 import {
   computePdfDocumentCacheKey,
   configurePdfjsAssets,
@@ -11,10 +22,15 @@ import {
   IPdfsUIFeatureService,
   isPdfElementTypeAllowed,
   isPdfShapeTypeAllowed,
+  OpenPdfPreviewOperation,
+  PdfPreviewModal,
   PdfsUIFeatureService,
+  PdfUnifiedIoSection,
   PrintPdfOperation,
+  resolveInitialModalIoTarget,
   resolvePdfsUIFeatures,
   TogglePdfCalibrationGridOperation,
+  UploadBasePdfOperation,
 } from '../index';
 
 describe('@yudaocode/univer-pdfs-ui multi-instance isolation & bundle hygiene', () => {
@@ -162,6 +178,162 @@ describe('@yudaocode/univer-pdfs-ui multi-instance isolation & bundle hygiene', 
     expect(printedOk).toBe(true);
     expect(selectionService.getState().editingElementId).toBeNull();
 
+    univer.dispose();
+  });
+
+  it('routes interactive UploadBasePdfOperation to PdfPreviewModal, preserves programmatic file import, and renders unified yudao-io-* UX in both pure and dataset modes', async () => {
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverPdfsPlugin);
+    const injector = univer.__getInjector();
+    const featureSvc = new PdfsUIFeatureService({ datasetBinding: false });
+    injector.add([IPdfsUIFeatureService, { useValue: featureSvc }]);
+
+    const commandService = injector.get(ICommandService);
+    commandService.registerCommand(OpenPdfPreviewOperation);
+    commandService.registerCommand(UploadBasePdfOperation);
+
+    const instanceService = injector.get(IUniverInstanceService);
+    const selectionService = injector.get(IPdfSelectionService);
+    const ioService = injector.get(IPdfIoService);
+
+    const unit = instanceService.createUnit<Record<string, unknown>, PdfUnitModel>(
+      UniverInstanceType.UNIVER_PDF,
+      { id: 'modal-io-unit', name: 'Unified IO Modal Unit' }
+    );
+
+    let previewOpenValue = false;
+    const subPreview = selectionService.previewOpen$.subscribe((v) => {
+      previewOpenValue = v;
+    });
+
+    // 1) Interactive `UploadBasePdfOperation` without `params?.file` opens unified modal on `'import'` tab without mutating unit
+    const revBefore = unit.getRev();
+    expect(commandService.syncExecuteCommand(UploadBasePdfOperation.id)).toBe(true);
+    expect(previewOpenValue).toBe(true);
+    expect(featureSvc.getModalTab()).toBe('import');
+    expect(unit.getRev()).toBe(revBefore);
+
+    // 2) Render `<PdfPreviewModal />` in `pdfs-pure` (`datasetBinding: false`) mode -> target selector + import + export testids present!
+    const origError = console.error;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...args: any[]) => {
+      if (typeof args[0] === 'string' && args[0].includes('useLayoutEffect does nothing on the server')) {
+        return;
+      }
+      origError(...args);
+    });
+    const ConnectedModal = connectInjector(PdfPreviewModal, injector);
+    const pureHtml = renderToStaticMarkup(React.createElement(ConnectedModal));
+    expect(pureHtml).toContain('data-testid="yudao-io-modal"');
+    expect(pureHtml).toContain('data-testid="yudao-io-target-browser"');
+    expect(pureHtml).toContain('data-testid="yudao-io-target-server"');
+    expect(pureHtml).toContain('浏览器处理');
+    expect(pureHtml).toContain('服务端处理');
+    expect(pureHtml).toContain('可用');
+    expect(pureHtml).toContain('未接入');
+    expect(pureHtml).toContain('data-testid="yudao-io-file-input"');
+    expect(pureHtml).toContain('data-testid="yudao-io-pick-file"');
+    expect(pureHtml).toContain('选择 PDF 导入');
+    expect(pureHtml).toContain('data-testid="yudao-io-export-download"');
+
+    // 3) Render `<PdfPreviewModal />` in `datasetBinding: true` with server adapter & `defaultIoTarget: 'server'`
+    featureSvc.setFeatures({ datasetBinding: true });
+    featureSvc.setModalTab('preview');
+    ioService.setAdapter({
+      name: 'enterprise-pdf-backend',
+      defaultIoTarget: 'server',
+      importPdf: async () => createDefaultPdfUnitData({ id: 'srv-1', name: 'Server Imported' }),
+      exportPdf: async () => new TextEncoder().encode('%PDF-1.7'),
+    });
+    expect(resolveInitialModalIoTarget(ioService.getIoCapabilities(), 'preview')).toBe('server');
+
+    const datasetHtml = renderToStaticMarkup(React.createElement(ConnectedModal));
+    expect(datasetHtml).toContain('data-testid="yudao-io-modal"');
+    expect(datasetHtml).toContain('data-testid="yudao-io-target-browser"');
+    expect(datasetHtml).toContain('data-testid="yudao-io-target-server"');
+    expect(datasetHtml).toContain('data-testid="yudao-io-file-input"');
+    expect(datasetHtml).toContain('data-testid="yudao-io-pick-file"');
+    expect(datasetHtml).toContain('data-testid="yudao-io-export-download"');
+    expect(datasetHtml).not.toContain('未接入');
+
+    // 4) Staged import review (`yudao-io-staged-result`, `yudao-io-warnings`, `yudao-io-confirm-import`, `yudao-io-cancel-import`)
+    //    and error banner + one-click switch retry (`yudao-io-error-banner`, `yudao-io-switch-retry`)
+    const samplePdfBytes = await exportPdfBytes(
+      createDefaultPdfUnitData({ id: 'src-pdf', name: 'Source PDF' })
+    );
+    const sampleFile = new File([samplePdfBytes.slice().buffer as ArrayBuffer], 'contract-v2.pdf', {
+      type: 'application/pdf',
+    });
+    const stagedReport = await ioService.importPdfWithReport(sampleFile, {
+      unitId: unit.getUnitId(),
+      target: 'browser',
+    });
+    stagedReport.warnings.push({
+      code: 'ACROFORM_FIELDS_DETECTED',
+      message: '检测到 1 个交互式 AcroForm 表单域',
+      count: 1,
+    });
+
+    const stagedAndErrorHtml = renderToStaticMarkup(
+      React.createElement(PdfUnifiedIoSection, {
+        ioTarget: 'server',
+        browserAvailable: true,
+        serverAvailable: false,
+        snapSizeKb: '1.8',
+        editorEnabled: true,
+        importing: false,
+        rendering: false,
+        selectedFileName: 'contract-v2.pdf',
+        pendingImport: stagedReport,
+        ioError: {
+          operation: 'import',
+          message: '当前未配置服务端 PDF 导入接口',
+          failedTarget: 'server',
+          fallbackTarget: 'browser',
+        },
+        fileInputRef: { current: null },
+        onSelectTarget: () => {},
+        onFileInputChange: () => {},
+        onPickFileClick: () => {},
+        onConfirmImport: () => {},
+        onCancelImport: () => {},
+        onSwitchAndRetry: () => {},
+      })
+    );
+    expect(stagedAndErrorHtml).toContain('data-testid="yudao-io-staged-result"');
+    expect(stagedAndErrorHtml).toContain('contract-v2.pdf');
+    expect(stagedAndErrorHtml).toContain('底图叠加');
+    expect(stagedAndErrorHtml).toContain('data-testid="yudao-io-warnings"');
+    expect(stagedAndErrorHtml).toContain('检测到 1 个交互式 AcroForm 表单域');
+    expect(stagedAndErrorHtml).toContain('data-testid="yudao-io-confirm-import"');
+    expect(stagedAndErrorHtml).toContain('确认应用到设计器');
+    expect(stagedAndErrorHtml).toContain('data-testid="yudao-io-cancel-import"');
+    expect(stagedAndErrorHtml).toContain('取消本次导入');
+    expect(stagedAndErrorHtml).toContain('data-testid="yudao-io-error-banner"');
+    expect(stagedAndErrorHtml).toContain('data-testid="yudao-io-switch-retry"');
+    expect(stagedAndErrorHtml).toContain('切换为「浏览器处理」重试');
+
+    // 5) Programmatic `UploadBasePdfOperation` with explicit `params.file` executes directly
+    ioService.setAdapter({ name: 'frontend-default' });
+    const appliedOk = await commandService.executeCommand(UploadBasePdfOperation.id, {
+      file: sampleFile,
+      target: 'browser',
+    });
+    expect(appliedOk).toBe(true);
+    expect(unit.save().sourceDocumentRef?.fileName).toBe('contract-v2.pdf');
+
+    // 6) Host-neutrality verification
+    const forbiddenToken = ['a', 'j', 'r', 'e', 'p', 'o', 'r', 't'].join('');
+    for (const srcRel of [
+      '../views/preview/PdfPreviewModal.tsx',
+      '../operations/pdf-ui.operation.ts',
+      '../../../pdfs/src/services/pdf-io.service.ts',
+    ]) {
+      const content = readFileSync(resolve(__dirname, srcRel), 'utf8');
+      expect(content.toLowerCase()).not.toContain(forbiddenToken);
+    }
+
+    errSpy.mockRestore();
+    subPreview.unsubscribe();
     univer.dispose();
   });
 });

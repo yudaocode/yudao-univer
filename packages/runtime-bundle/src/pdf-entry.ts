@@ -7,16 +7,20 @@ import { UniverUIPlugin } from '@univerjs/ui';
 import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import {
+  buildOverlayImportCandidateSnapshot,
   exportBatchPdfBytes,
   exportPdfBytes,
   fromPdfmeTemplate,
+  importPdfSource,
   inspectPdfExportCapabilities,
   type IPdfDatasetField,
   type IPdfDatasetSchema,
   type IPdfIoAdapter,
+  IPdfIoService,
   type IPdfUnitData,
   type PdfInteractionMode,
   type PdfIoTarget,
+  PdfIoTargetError,
   toPdfmeTemplate,
   UniverPdfsPlugin,
 } from '@yudaocode/univer-pdfs';
@@ -49,6 +53,8 @@ export {
   greenTheme,
   exportPdfBytes as encodePdf,
   exportBatchPdfBytes as encodeBatchPdf,
+  importPdfSource as decodePdf,
+  buildOverlayImportCandidateSnapshot,
   toPdfmeTemplate,
   fromPdfmeTemplate,
   inspectPdfExportCapabilities,
@@ -117,16 +123,22 @@ function buildPdfIoAdapterFromOptions(options: IMountPdfOptions): IPdfIoAdapter 
   if (options.ioAdapter) return options.ioAdapter;
   return {
     name: options.onExport || options.onImport ? 'host-bridge-pdf-io' : 'browser-default',
+    defaultIoTarget: options.defaultIoTarget,
+    browserFormats: options.browserFormats,
+    serverFormats: options.serverFormats,
     onSave: options.onSave
       ? async ({ snapshot }) => {
           await options.onSave!(snapshot);
         }
       : undefined,
     importPdf: options.onImport
-      ? async (file) => ({
-          mode: 'snapshot',
-          snapshot: await options.onImport!(file, 'server'),
-        })
+      ? async (file) => {
+          const res: any = await options.onImport!(file, 'server');
+          if (res && typeof res === 'object' && ('mode' in res || 'snapshot' in res)) {
+            return res;
+          }
+          return { mode: 'snapshot', snapshot: res };
+        }
       : undefined,
     exportPdf: options.onExport
       ? async (ctx) => {
@@ -136,8 +148,9 @@ function buildPdfIoAdapterFromOptions(options: IMountPdfOptions): IPdfIoAdapter 
             target: 'server',
           });
           if (res instanceof Uint8Array) return res;
+          if (res instanceof ArrayBuffer) return new Uint8Array(res);
           if (res instanceof Blob) return new Uint8Array(await res.arrayBuffer());
-          return ctx.defaultExport();
+          throw new PdfIoTargetError('服务端导出未返回有效 PDF 字节流，请检查导出接口或切换为浏览器处理');
         }
       : undefined,
   };
@@ -168,6 +181,7 @@ export function mountPdf(
   univer.registerPlugin(UniverUIPlugin, { container });
   univer.registerPlugin(UniverPdfsPlugin, {
     defaultDisplayUnit: 'mm',
+    defaultIoTarget: options.defaultIoTarget,
     io: buildPdfIoAdapterFromOptions(options),
   });
 
@@ -234,6 +248,26 @@ export function mountPdf(
         };
       }
       pdf.loadSnapshot(cloned);
+    },
+    applyImportedSnapshot: async (importedSnapshot) => {
+      const cloned = deepCloneSnapshot(importedSnapshot);
+      pdf.loadSnapshot(cloned);
+    },
+    getIoCapabilities: () => univer.__getInjector().get(IPdfIoService).getIoCapabilities(),
+    stageImport: async (file, impOpts) => {
+      const target = (impOpts?.target ?? options.defaultIoTarget ?? 'auto') as PdfIoTarget;
+      const ioService = univer.__getInjector().get(IPdfIoService);
+      const res = await ioService.importPdfWithReport(file, {
+        unitId,
+        snapshot: pdf.save(),
+        target,
+      });
+      return {
+        snapshot: res.snapshot,
+        warnings: res.warnings,
+        executedBy: res.executedBy,
+        fileName: res.fileName,
+      };
     },
     setMode: async (nextMode) => {
       const nextReadOnly = nextMode === 'view' || options.readOnly === true;

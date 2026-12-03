@@ -46,15 +46,20 @@ export {
   IDocAiCopilotService,
 } from './services/doc-ai-copilot.service';
 export {
+  DOC_IO_CAPABILITY_FORMATS,
+  type DocAdapterImportResult,
   type DocExportFormat,
   DocIoService,
+  type DocIoCapabilityFormat,
   type DocIoTarget,
   DocIoTargetError,
+  type IDocAdapterImportEnvelope,
   type IDocExportContext,
   type IDocImportContext,
   type IDocImportOutcomeReport,
   type IDocIoAdapter,
   type IDocIoCapabilities,
+  type IDocIoFormatCapabilityEntry,
   IDocIoService,
   type IDocSaveContext,
 } from './services/doc-io.service';
@@ -156,6 +161,7 @@ export {
   resolveSegmentBodyInSnapshot,
   shiftTrackRevisions,
   spliceDocumentBodySpan,
+  stripDocEditorChromeForView,
   stripSdtAffixes,
   toControlSpecSnapshot,
   validateDocForm,

@@ -171,35 +171,49 @@ export const PrintDocOperation: IOperation<{ unitId?: string; options?: IDocPdfE
   },
 };
 
-export const ImportDocFileOperation: IOperation<{ target?: DocIoTarget }> = {
+export const DOC_IMPORT_ACCEPT_EXTENSIONS = '.docx,.doc,.rtf,.odt,.xml,.md,.html,.txt,.json';
+
+export const ImportDocFileOperation: IOperation<{ file?: File; target?: DocIoTarget }> = {
   id: 'yudao-docs-ui.operation.import-file',
   type: CommandType.OPERATION,
   handler: (accessor: IAccessor, params) => {
-    if (typeof document === 'undefined') return false;
     const commandService = accessor.get(ICommandService);
-    const instanceService = accessor.get(IUniverInstanceService);
-    const ioService = accessor.get(IDocIoService);
 
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.docx,.doc,.rtf,.odt,.xml,.md,.html,.txt,.json';
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      const docModel = instanceService.getCurrentUnitOfType<DocumentDataModel>(UniverInstanceType.UNIVER_DOC);
-      if (!docModel) return;
-      const parsed = await ioService.importDoc(file, docModel.getUnitId(), {
-        target: params?.target,
-      });
-      if (parsed.body) {
-        commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
-          unitId: docModel.getUnitId(),
-          snapshot: parsed,
+    if (params?.file) {
+      const instanceService = accessor.get(IUniverInstanceService);
+      const ioService = accessor.get(IDocIoService);
+      const docModel = instanceService.getCurrentUnitOfType<DocumentDataModel>(
+        UniverInstanceType.UNIVER_DOC
+      );
+      if (!docModel) return false;
+      void ioService
+        .importDoc(params.file, docModel.getUnitId(), {
+          target: params.target,
+        })
+        .then((parsed) => {
+          if (parsed.body) {
+            commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
+              unitId: docModel.getUnitId(),
+              snapshot: parsed,
+            });
+          }
         });
+      return true;
+    }
+
+    try {
+      if (accessor.has(IDocsUIFeatureService)) {
+        const featureService = accessor.get(IDocsUIFeatureService);
+        if (featureService.getFeatures().builtinPreviewModal !== false) {
+          featureService.openModal('import');
+          return true;
+        }
+        return false;
       }
-    };
-    input.click();
-    return true;
+    } catch {
+      // Fall through to OpenDocModalOperation command execution
+    }
+    return commandService.syncExecuteCommand(OpenDocModalOperation.id, { tab: 'import' });
   },
 };
 

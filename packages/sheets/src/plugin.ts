@@ -79,7 +79,12 @@ import {
   UpdateSheetRowColHiddenMutation,
   UpdateSheetTemplateMetadataMutation,
 } from './commands/sheet-template.command';
-import { type ISheetIoAdapter, ISheetIoService, SheetIoService } from './services/sheet-io.service';
+import {
+  type ISheetIoAdapter,
+  ISheetIoService,
+  SheetIoService,
+  type SheetIoTarget,
+} from './services/sheet-io.service';
 import {
   ISheetTemplateService,
   type SheetCellMetaLayout,
@@ -156,6 +161,8 @@ import {
 export interface IUniverSheetsExtConfig {
   /** Optional pluggable frontend/backend XLSX, CSV, HTML, PDF, DrillDown & Fill IO adapter */
   io?: ISheetIoAdapter;
+  /** Default IO execution target (`'auto'` | `'browser'` | `'server'`). Defaults to `'auto'` */
+  defaultIoTarget?: SheetIoTarget;
   /** Optional pluggable AI Copilot formula & report template generator */
   aiCopilot?: ISheetAiCopilotAdapter;
   /**
@@ -542,8 +549,12 @@ export class UniverSheetsExtPlugin extends Plugin {
     ];
     dependencies.forEach((dep) => this._injector.add(dep));
 
+    const ioService = this._injector.get(ISheetIoService);
     if (this._config.io) {
-      this._injector.get(ISheetIoService).setAdapter(this._config.io);
+      ioService.setAdapter(this._config.io);
+    }
+    if (this._config.defaultIoTarget) {
+      ioService.setDefaultIoTarget(this._config.defaultIoTarget);
     }
 
     const templateService = this._injector.get(ISheetTemplateService);

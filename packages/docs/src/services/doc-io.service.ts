@@ -31,11 +31,34 @@ import type {
 } from '../types/doc-sdt';
 import { buildStructuredDocData, fillDatasetIntoDocSnapshot } from '../utils/doc-sdt-utils';
 
-export type DocExportFormat = 'docx' | 'html' | 'pdf' | 'json' | 'rtf' | 'odt' | 'doc' | 'md';
+export type DocExportFormat =
+  | 'docx'
+  | 'html'
+  | 'pdf'
+  | 'json'
+  | 'rtf'
+  | 'odt'
+  | 'doc'
+  | 'md'
+  | 'txt';
+
+export const DOC_IO_CAPABILITY_FORMATS = [
+  'docx',
+  'doc',
+  'rtf',
+  'odt',
+  'md',
+  'html',
+  'pdf',
+  'txt',
+  'json',
+] as const;
+
+export type DocIoCapabilityFormat = (typeof DOC_IO_CAPABILITY_FORMATS)[number];
 
 /**
  * Per-operation IO execution target:
- * - `'auto'` (default): uses `'server'` when a server adapter hook is registered, otherwise `'browser'`
+ * - `'auto'` (default): uses `'server'` when a server adapter hook supports the format, otherwise `'browser'`
  * - `'browser'`: forces local browser engine (zero upload; never silently falls back to server on error)
  * - `'server'`: forces backend adapter hook (throws `DocIoTargetError` if not configured; never silently falls back to browser)
  */
@@ -50,6 +73,12 @@ export class DocIoTargetError extends Error {
     super(message);
     this.name = 'DocIoTargetError';
   }
+}
+
+export interface IDocIoFormatCapabilityEntry {
+  browser: boolean;
+  server: boolean;
+  defaultTarget: 'browser' | 'server';
 }
 
 export interface IDocIoCapabilities {
@@ -67,13 +96,20 @@ export interface IDocIoCapabilities {
     exportDoc: boolean;
     onSave: boolean;
   };
+  defaultIoTarget: DocIoTarget;
   recommendedDefaultTarget: 'server' | 'browser';
+  formats: {
+    import: Record<string, IDocIoFormatCapabilityEntry>;
+    export: Record<string, IDocIoFormatCapabilityEntry>;
+  };
 }
 
 export interface IDocImportOutcomeReport {
+  snapshot: Partial<IDocumentData>;
   documentData: Partial<IDocumentData>;
   warnings: IDocImportWarning[];
   executedBy: 'browser' | 'server';
+  fileName: string;
 }
 
 export interface IDocImportContext {
@@ -95,14 +131,25 @@ export interface IDocSaveContext {
   snapshot: IDocumentData;
 }
 
+export interface IDocAdapterImportEnvelope {
+  snapshot?: Partial<IDocumentData>;
+  documentData?: Partial<IDocumentData>;
+  warnings?: Array<IDocImportWarning | string>;
+}
+
+export type DocAdapterImportResult = Partial<IDocumentData> | IDocAdapterImportEnvelope;
+
 /**
  * Pluggable Import / Export / Save IO adapter for `@yudaocode/univer-docs`.
  * Built-in pure frontend engine supports `.docx` (with `<w:sdt>` Structured Document Tags),
- * `.html`, and `.json` out of the box; host apps can override any hook to delegate to backend APIs.
+ * `.html`, `.md`, `.pdf`, and `.json` out of the box; host apps can override any hook to delegate to backend APIs.
  */
 export interface IDocIoAdapter {
   name?: string;
-  importDoc?: (file: File, context: IDocImportContext) => Promise<Partial<IDocumentData>>;
+  defaultIoTarget?: DocIoTarget;
+  browserFormats?: { import?: string[]; export?: string[] } | boolean;
+  serverFormats?: { import?: string[]; export?: string[] };
+  importDoc?: (file: File, context: IDocImportContext) => Promise<DocAdapterImportResult>;
   exportDoc?: (context: IDocExportContext) => Promise<Uint8Array | ArrayBuffer | Blob>;
   onSave?: (context: IDocSaveContext) => Promise<void> | void;
 }
@@ -112,6 +159,8 @@ export interface IDocIoService {
   readonly saved$: Observable<IDocSavedEvent>;
   getAdapter(): IDocIoAdapter;
   setAdapter(adapter: IDocIoAdapter): void;
+  getDefaultIoTarget(): DocIoTarget;
+  setDefaultIoTarget(target: DocIoTarget): void;
   getIoCapabilities(): IDocIoCapabilities;
   onBeforeSave(
     cb: (ev: IDocBeforeSaveEvent) => void | boolean | Promise<void | boolean>,
@@ -142,9 +191,93 @@ async function normalizeToUint8Array(raw: Uint8Array | ArrayBuffer | Blob): Prom
   return new Uint8Array(await raw.arrayBuffer());
 }
 
+const DEFAULT_BROWSER_IMPORT_SET = new Set<string>([
+  'docx',
+  'doc',
+  'rtf',
+  'odt',
+  'md',
+  'html',
+  'txt',
+  'json',
+]);
+
+const DEFAULT_BROWSER_EXPORT_SET = new Set<string>([
+  'docx',
+  'doc',
+  'rtf',
+  'odt',
+  'md',
+  'html',
+  'pdf',
+  'txt',
+  'json',
+]);
+
+function normalizeFormatKey(raw: string): string {
+  const lower = raw.trim().toLowerCase().replace(/^\./, '');
+  if (lower === 'markdown') return 'md';
+  if (lower === 'htm') return 'html';
+  return lower;
+}
+
+function inferFormatFromFileName(fileName: string): string {
+  const m = fileName.trim().toLowerCase().match(/\.([^.]+)$/);
+  if (!m) return 'txt';
+  return normalizeFormatKey(m[1]);
+}
+
+function normalizeImportWarnings(rawWarnings: unknown): IDocImportWarning[] {
+  if (!Array.isArray(rawWarnings)) return [];
+  return rawWarnings
+    .map((item): IDocImportWarning | null => {
+      if (typeof item === 'string') {
+        const trimmed = item.trim();
+        return trimmed ? { code: 'SERVER_IMPORT_WARNING', message: trimmed } : null;
+      }
+      if (item && typeof item === 'object' && typeof (item as IDocImportWarning).message === 'string') {
+        const w = item as IDocImportWarning;
+        return {
+          code: w.code || 'SERVER_IMPORT_WARNING',
+          message: w.message,
+          ...(typeof w.count === 'number' ? { count: w.count } : {}),
+        };
+      }
+      return null;
+    })
+    .filter((w): w is IDocImportWarning => w !== null);
+}
+
+function unwrapAdapterImportResult(rawResult: DocAdapterImportResult): {
+  documentData: Partial<IDocumentData>;
+  warnings: IDocImportWarning[];
+} {
+  if (
+    rawResult &&
+    typeof rawResult === 'object' &&
+    !('body' in rawResult && (rawResult as Partial<IDocumentData>).body !== undefined) &&
+    ('snapshot' in rawResult || 'documentData' in rawResult)
+  ) {
+    const env = rawResult as IDocAdapterImportEnvelope;
+    const doc = (env.snapshot ?? env.documentData ?? {}) as Partial<IDocumentData>;
+    const envWarnings = normalizeImportWarnings(env.warnings);
+    const attachedWarnings = normalizeImportWarnings((doc as any)?.__importWarnings);
+    return {
+      documentData: doc,
+      warnings: envWarnings.length > 0 ? envWarnings : attachedWarnings,
+    };
+  }
+  const doc = (rawResult ?? {}) as Partial<IDocumentData>;
+  const warnings = normalizeImportWarnings(
+    (rawResult as any)?.warnings ?? (rawResult as any)?.__importWarnings
+  );
+  return { documentData: doc, warnings };
+}
+
 export class DocIoService extends Disposable implements IDocIoService {
   private readonly _adapter$ = new BehaviorSubject<IDocIoAdapter>({ name: 'frontend-default' });
   private readonly _saved$ = new Subject<IDocSavedEvent>();
+  private _serviceDefaultIoTarget?: DocIoTarget;
   private _nextHookId = 1;
   private readonly _beforeSaveHooks = new Map<
     number,
@@ -201,9 +334,96 @@ export class DocIoService extends Disposable implements IDocIoService {
     this._adapter$.next({ name: adapter.name ?? 'custom-adapter', ...adapter });
   }
 
+  getDefaultIoTarget(): DocIoTarget {
+    if (this._serviceDefaultIoTarget !== undefined) {
+      return this._serviceDefaultIoTarget;
+    }
+    return this._adapter$.getValue().defaultIoTarget ?? 'auto';
+  }
+
+  setDefaultIoTarget(target: DocIoTarget): void {
+    this._serviceDefaultIoTarget = target;
+    this._adapter$.next({ ...this._adapter$.getValue() });
+  }
+
   getIoCapabilities(): IDocIoCapabilities {
     const adapter = this._adapter$.getValue();
-    const hasServerIo = Boolean(adapter.importDoc || adapter.exportDoc);
+    const defaultIoTarget = this.getDefaultIoTarget();
+    const hasServerImport = Boolean(adapter.importDoc);
+    const hasServerExport = Boolean(adapter.exportDoc);
+    const hasServerIo = hasServerImport || hasServerExport;
+
+    const recommendedDefaultTarget: 'server' | 'browser' =
+      defaultIoTarget === 'browser'
+        ? 'browser'
+        : defaultIoTarget === 'server'
+          ? 'server'
+          : hasServerIo
+            ? 'server'
+            : 'browser';
+
+    const browserFmtCfg = adapter.browserFormats;
+    const browserImportOverride =
+      typeof browserFmtCfg === 'object' && browserFmtCfg !== null && Array.isArray(browserFmtCfg.import)
+        ? new Set(browserFmtCfg.import.map(normalizeFormatKey))
+        : null;
+    const browserExportOverride =
+      typeof browserFmtCfg === 'object' && browserFmtCfg !== null && Array.isArray(browserFmtCfg.export)
+        ? new Set(browserFmtCfg.export.map(normalizeFormatKey))
+        : null;
+
+    const serverImportOverride = Array.isArray(adapter.serverFormats?.import)
+      ? new Set(adapter.serverFormats!.import!.map(normalizeFormatKey))
+      : null;
+    const serverExportOverride = Array.isArray(adapter.serverFormats?.export)
+      ? new Set(adapter.serverFormats!.export!.map(normalizeFormatKey))
+      : null;
+
+    const computeDefaultTarget = (serverSupported: boolean): 'browser' | 'server' => {
+      if (defaultIoTarget === 'server') return 'server';
+      if (defaultIoTarget === 'browser') return 'browser';
+      return serverSupported ? 'server' : 'browser';
+    };
+
+    const importFormats: Record<string, IDocIoFormatCapabilityEntry> = {};
+    const exportFormats: Record<string, IDocIoFormatCapabilityEntry> = {};
+
+    for (const fmt of DOC_IO_CAPABILITY_FORMATS) {
+      const browserImport =
+        browserFmtCfg === false
+          ? false
+          : browserImportOverride
+            ? browserImportOverride.has(fmt)
+            : DEFAULT_BROWSER_IMPORT_SET.has(fmt);
+      const serverImport = !hasServerImport
+        ? false
+        : serverImportOverride
+          ? serverImportOverride.has(fmt)
+          : true;
+      importFormats[fmt] = {
+        browser: browserImport,
+        server: serverImport,
+        defaultTarget: computeDefaultTarget(serverImport),
+      };
+
+      const browserExport =
+        browserFmtCfg === false
+          ? false
+          : browserExportOverride
+            ? browserExportOverride.has(fmt)
+            : DEFAULT_BROWSER_EXPORT_SET.has(fmt);
+      const serverExport = !hasServerExport
+        ? false
+        : serverExportOverride
+          ? serverExportOverride.has(fmt)
+          : true;
+      exportFormats[fmt] = {
+        browser: browserExport,
+        server: serverExport,
+        defaultTarget: computeDefaultTarget(serverExport),
+      };
+    }
+
     return {
       browser: {
         importDocx: true,
@@ -215,12 +435,33 @@ export class DocIoService extends Disposable implements IDocIoService {
       },
       server: {
         adapterName: adapter.name || 'frontend-default',
-        importDoc: Boolean(adapter.importDoc),
-        exportDoc: Boolean(adapter.exportDoc),
+        importDoc: hasServerImport,
+        exportDoc: hasServerExport,
         onSave: Boolean(adapter.onSave),
       },
-      recommendedDefaultTarget: hasServerIo ? 'server' : 'browser',
+      defaultIoTarget,
+      recommendedDefaultTarget,
+      formats: {
+        import: importFormats,
+        export: exportFormats,
+      },
     };
+  }
+
+  private _resolveEffectiveTarget(
+    operation: 'import' | 'export',
+    formatKey: string,
+    requested?: DocIoTarget
+  ): 'browser' | 'server' {
+    if (requested === 'browser') return 'browser';
+    if (requested === 'server') return 'server';
+    const caps = this.getIoCapabilities();
+    const fmtEntry = caps.formats[operation][formatKey];
+    if (fmtEntry) return fmtEntry.defaultTarget;
+    if (caps.defaultIoTarget === 'server') return 'server';
+    if (caps.defaultIoTarget === 'browser') return 'browser';
+    const hasHook = operation === 'import' ? caps.server.importDoc : caps.server.exportDoc;
+    return hasHook ? 'server' : 'browser';
   }
 
   async importDocWithReport(
@@ -230,6 +471,11 @@ export class DocIoService extends Disposable implements IDocIoService {
     let browserWarnings: IDocImportWarning[] = [];
     const defaultImport = async (f: File): Promise<Partial<IDocumentData>> => {
       const lower = f.name.toLowerCase();
+      const fmtKey = inferFormatFromFileName(f.name);
+      const caps = this.getIoCapabilities();
+      if (fmtKey === 'pdf' || (fmtKey in caps.formats.import && !caps.formats.import[fmtKey].browser)) {
+        throw new Error(`当前浏览器本地引擎不支持直接导入 .${fmtKey} 格式文件`);
+      }
       const baseTitle = f.name.replace(/\.[^.]+$/, '') || '未命名文档';
       if (lower.endsWith('.docx')) {
         const ab = await f.arrayBuffer();
@@ -264,9 +510,8 @@ export class DocIoService extends Disposable implements IDocIoService {
     };
 
     const adapter = this._adapter$.getValue();
-    const requested = options?.target ?? 'auto';
-    const effective: 'browser' | 'server' =
-      requested === 'auto' ? (adapter.importDoc ? 'server' : 'browser') : requested;
+    const fmtKey = inferFormatFromFileName(file.name);
+    const effective = this._resolveEffectiveTarget('import', fmtKey, options?.target);
 
     if (effective === 'server') {
       if (!adapter.importDoc) {
@@ -274,24 +519,35 @@ export class DocIoService extends Disposable implements IDocIoService {
           '当前未配置服务端 Word 导入接口（importDoc），未自动降级至浏览器端；请先接入服务端适配器或改选「浏览器处理」'
         );
       }
-      const documentData = await adapter.importDoc(file, {
-        unitId: options?.unitId,
-        defaultImport,
-      });
-      const serverWarnings = ((documentData as any)?.__importWarnings ?? []) as IDocImportWarning[];
-      return {
-        documentData,
-        warnings: serverWarnings.length > 0 ? serverWarnings : browserWarnings,
-        executedBy: 'server',
-      };
+      try {
+        const rawOutcome = await adapter.importDoc(file, {
+          unitId: options?.unitId,
+          defaultImport,
+        });
+        const unwrapped = unwrapAdapterImportResult(rawOutcome);
+        return {
+          snapshot: unwrapped.documentData,
+          documentData: unwrapped.documentData,
+          warnings: unwrapped.warnings.length > 0 ? unwrapped.warnings : browserWarnings,
+          executedBy: 'server',
+          fileName: file.name,
+        };
+      } catch (err: any) {
+        if (err && typeof err === 'object' && !err.suggestedFallback) {
+          err.suggestedFallback = 'browser';
+        }
+        throw err;
+      }
     }
 
     try {
       const documentData = await defaultImport(file);
       return {
+        snapshot: documentData,
         documentData,
         warnings: browserWarnings,
         executedBy: 'browser',
+        fileName: file.name,
       };
     } catch (err: any) {
       if (err && typeof err === 'object') {
@@ -320,6 +576,10 @@ export class DocIoService extends Disposable implements IDocIoService {
   }): Promise<Uint8Array> {
     const format = params.format ?? 'docx';
     const defaultExport = async (): Promise<Uint8Array> => {
+      const caps = this.getIoCapabilities();
+      if (format in caps.formats.export && !caps.formats.export[format].browser) {
+        throw new Error(`当前浏览器本地引擎未启用 .${format} 格式导出`);
+      }
       if (format === 'docx') {
         return exportDocxBytes(params.snapshot, params.data, {
           signatureImageDataUrl: params.pdfOptions?.signatureImageDataUrl,
@@ -391,6 +651,17 @@ export class DocIoService extends Disposable implements IDocIoService {
           : params.snapshot;
         return exportDocToOdtBytes(targetSnapshot);
       }
+      if (format === 'txt') {
+        const targetSnapshot = params.data
+          ? fillDatasetIntoDocSnapshot(params.snapshot, params.data)
+          : params.snapshot;
+        const plain = (targetSnapshot.body?.dataStream ?? '')
+          .replace(/\u001D\u001C/g, '\t')
+          .replace(/\r/g, '\n')
+          .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+          .replace(/\n+$/g, '\n');
+        return new TextEncoder().encode(plain);
+      }
       const targetSnapshot = params.data
         ? fillDatasetIntoDocSnapshot(params.snapshot, params.data)
         : params.snapshot;
@@ -398,9 +669,7 @@ export class DocIoService extends Disposable implements IDocIoService {
     };
 
     const adapter = this._adapter$.getValue();
-    const requested = params.target ?? 'auto';
-    const effective: 'browser' | 'server' =
-      requested === 'auto' ? (adapter.exportDoc ? 'server' : 'browser') : requested;
+    const effective = this._resolveEffectiveTarget('export', format, params.target);
 
     if (effective === 'server') {
       if (!adapter.exportDoc) {
@@ -408,15 +677,22 @@ export class DocIoService extends Disposable implements IDocIoService {
           '当前未配置服务端 Word/PDF 导出接口（exportDoc），未自动降级至浏览器端；请先接入服务端适配器或改选「浏览器处理」'
         );
       }
-      const raw = await adapter.exportDoc({
-        unitId: params.unitId,
-        snapshot: params.snapshot,
-        format,
-        data: params.data,
-        pdfOptions: params.pdfOptions,
-        defaultExport,
-      });
-      return normalizeToUint8Array(raw);
+      try {
+        const raw = await adapter.exportDoc({
+          unitId: params.unitId,
+          snapshot: params.snapshot,
+          format,
+          data: params.data,
+          pdfOptions: params.pdfOptions,
+          defaultExport,
+        });
+        return normalizeToUint8Array(raw);
+      } catch (err: any) {
+        if (err && typeof err === 'object' && !err.suggestedFallback) {
+          err.suggestedFallback = 'browser';
+        }
+        throw err;
+      }
     }
 
     try {

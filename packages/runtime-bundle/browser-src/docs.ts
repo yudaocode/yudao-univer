@@ -27,16 +27,23 @@ import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import '@univerjs/ui/facade';
 import {
+  type DocExportFormat,
+  type DocIoTarget,
   exportDocHtmlString,
   exportDocToMarkdown,
   exportDocToPdfBytes,
   exportDocxBytes,
+  fillDatasetIntoDocSnapshot,
+  type IDocIoAdapter,
+  IDocIoService,
   IDocSdtService,
   type IDocTableRowLoopConfig,
   inspectDocxExportCapabilities,
   parseDocxBytesWithReport,
   parseTableRowsInStream,
+  ReplaceDocUnitSnapshotCommand,
   SetDocTableRowLoopCommand,
+  stripDocEditorChromeForView,
   UniverDocsExtPlugin,
   writeDocTemplateMetadataToSnapshot,
 } from '@yudaocode/univer-docs';
@@ -101,17 +108,47 @@ export function createEmptyDocument(overrides?: Partial<IDocumentData>): IDocume
 }
 
 export const io = {
-  encodeDocx: (snapshot: IDocumentData) => exportDocxBytes(snapshot),
+  encodeDocx: (snapshot: IDocumentData, data?: Record<string, unknown>) =>
+    exportDocxBytes(snapshot, data),
   decodeDocx: async (bytes: Uint8Array | ArrayBuffer, name?: string) => {
     const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     const report = await parseDocxBytesWithReport(u8, name);
     return { snapshot: report.documentData, warnings: report.warnings ?? [] };
   },
   inspectDocx: (snapshot: IDocumentData) => inspectDocxExportCapabilities(snapshot),
-  encodeMarkdown: (snapshot: IDocumentData) => exportDocToMarkdown(snapshot),
-  encodeHtml: (snapshot: IDocumentData) => exportDocHtmlString(snapshot),
+  fillTemplate: fillDatasetIntoDocSnapshot,
+  stripEditorChrome: stripDocEditorChromeForView,
+  encodeMarkdown: (snapshot: IDocumentData, data?: Record<string, unknown>) =>
+    exportDocToMarkdown(snapshot, data),
+  encodeHtml: (snapshot: IDocumentData, data?: Record<string, unknown>) =>
+    exportDocHtmlString(snapshot, data),
   encodePdf: (snapshot: IDocumentData) => exportDocToPdfBytes(snapshot),
 };
+
+function coerceBrowserDocFile(
+  input: File | Blob | Uint8Array | ArrayBuffer,
+  fallbackName = 'imported.docx'
+): File {
+  if (typeof File !== 'undefined' && input instanceof File) return input;
+  const u8 =
+    input instanceof Uint8Array
+      ? input
+      : input instanceof ArrayBuffer
+        ? new Uint8Array(input)
+        : null;
+  const blob = u8 ? new Blob([u8 as BlobPart]) : (input as Blob);
+  if (typeof File !== 'undefined') {
+    return new File([blob], (input as any)?.name || fallbackName);
+  }
+  return Object.assign(blob, { name: (input as any)?.name || fallbackName }) as File;
+}
+
+export interface IBrowserDocsHostIo {
+  importDoc?: IDocIoAdapter['importDoc'];
+  exportDoc?: IDocIoAdapter['exportDoc'];
+  browserFormats?: IDocIoAdapter['browserFormats'];
+  serverFormats?: IDocIoAdapter['serverFormats'];
+}
 
 export function extractReferencedDatasetCodes(text: string): string[] {
   const codes: string[] = [];
@@ -126,6 +163,10 @@ export interface IBrowserDocsMountOptions extends ICommandGuardOptions {
   mode?: 'edit' | 'view';
   snapshot?: Partial<IDocumentData> | null;
   locale?: 'zh-CN' | 'en-US';
+  defaultIoTarget?: DocIoTarget;
+  io?: IBrowserDocsHostIo;
+  ioAdapter?: IDocIoAdapter;
+  onSave?: (snapshot: IDocumentData) => void | Promise<void>;
   onSelection?: (info: {
     segmentId: string;
     offset: number;
@@ -177,6 +218,7 @@ export async function mountDocument(
     data.documentStyle.documentFlavor = DOCUMENT_FLAVOR_TRADITIONAL;
   }
   if (mode === 'view') {
+    data = stripDocEditorChromeForView(data);
     (data as any).disabled = true;
   }
   if (options.prepareSnapshot) {
@@ -236,8 +278,23 @@ export async function mountDocument(
     univer.registerPlugin(UniverDocsHyperLinkPlugin);
     univer.registerPlugin(UniverDocsHyperLinkUIPlugin);
     univer.registerPlugin(UniverFindReplacePlugin);
+    const resolvedIoAdapter: IDocIoAdapter | undefined =
+      options.ioAdapter ??
+      (options.io || options.onSave
+        ? {
+            name: 'browser-host-doc-io',
+            defaultIoTarget: options.defaultIoTarget,
+            browserFormats: options.io?.browserFormats,
+            serverFormats: options.io?.serverFormats,
+            importDoc: options.io?.importDoc,
+            exportDoc: options.io?.exportDoc,
+            onSave: options.onSave ? ({ snapshot }) => options.onSave!(snapshot) : undefined,
+          }
+        : undefined);
     univer.registerPlugin(UniverDocsExtPlugin, {
       mode: mode === 'view' ? 'view' : 'design',
+      defaultIoTarget: options.defaultIoTarget,
+      ...(resolvedIoAdapter ? { io: resolvedIoAdapter } : {}),
     });
 
     const injector = univer.__getInjector();
@@ -310,6 +367,21 @@ export async function mountDocument(
       return saved;
     };
 
+    const ioService = injector.get(IDocIoService);
+    const loadSnapshot = async (nextSnap: Partial<IDocumentData>) => {
+      let prepared = cloneSnapshot((nextSnap as IDocumentData) || createEmptyDocument());
+      if (mode === 'view') {
+        prepared = stripDocEditorChromeForView(prepared);
+        (prepared as any).disabled = true;
+      }
+      await injector.get(ICommandService).executeCommand(ReplaceDocUnitSnapshotCommand.id, {
+        unitId,
+        snapshot: prepared,
+        allowInViewMode: true,
+      });
+      return saveSnapshot();
+    };
+
     return {
       type: 'word' as const,
       mode,
@@ -317,6 +389,29 @@ export async function mountDocument(
       document: docHandle,
       getSnapshot: saveSnapshot,
       save: saveSnapshot,
+      loadSnapshot,
+      getIoCapabilities: () => ioService.getIoCapabilities(),
+      stageImport: async (
+        file: File | Blob | Uint8Array | ArrayBuffer,
+        importOptions: { target?: DocIoTarget; fileName?: string } = {}
+      ) =>
+        ioService.importDocWithReport(coerceBrowserDocFile(file, importOptions.fileName), {
+          unitId,
+          target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
+        }),
+      importFile: async (
+        file: File | Blob | Uint8Array | ArrayBuffer,
+        importOptions: { target?: DocIoTarget; fileName?: string } = {}
+      ) => {
+        const res = await ioService.importDocWithReport(
+          coerceBrowserDocFile(file, importOptions.fileName),
+          {
+            unitId,
+            target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
+          }
+        );
+        return loadSnapshot(res.snapshot);
+      },
       getBlocked: guard.getBlocked,
       dispose() {
         for (const d of disposables) d?.dispose?.();
@@ -347,13 +442,23 @@ export async function mountDocument(
         });
       },
       getRowLoops,
-      async exportFile(exportOptions: { format?: 'docx' | 'md' | 'html' | 'pdf' } = {}) {
+      async exportFile(
+        exportOptions: {
+          format?: DocExportFormat;
+          target?: DocIoTarget;
+          data?: Record<string, unknown>;
+        } = {}
+      ) {
         const snap = saveSnapshot();
-        const fmt = exportOptions.format ?? 'docx';
-        if (fmt === 'md') return new TextEncoder().encode(io.encodeMarkdown(snap));
-        if (fmt === 'html') return new TextEncoder().encode(io.encodeHtml(snap));
-        if (fmt === 'pdf') return io.encodePdf(snap);
-        return io.encodeDocx(snap);
+        const fmt = (exportOptions.format ?? 'docx') as DocExportFormat;
+        const target = exportOptions.target ?? options.defaultIoTarget ?? 'browser';
+        return ioService.exportDoc({
+          unitId,
+          snapshot: snap,
+          format: fmt,
+          data: exportOptions.data,
+          target,
+        });
       },
     };
   } catch (err) {

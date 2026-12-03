@@ -66,6 +66,7 @@ const zhCN = {
       tagColorLabel: '标签主题色',
     },
     modal: {
+      tabImport: '导入工作簿 (.xlsx/.xls/.csv/.xml)',
       tabExport: '动态展开预览 & 导出 Excel (.xlsx)',
       tabPrint: '票据套打 · 多栏 · 分页打印预览',
       tabJson: '{ } Univer IWorkbookData 契约',
@@ -80,7 +81,7 @@ const zhCN = {
       resetBtn: '重置',
       allOption: '全部',
       browserModeBtn: '浏览器处理',
-      serverModeBtn: '服务端',
+      serverModeBtn: '服务端处理',
       serverNotConnected: ' (未接入)',
       refreshPreviewBtn: '刷新右侧预览',
       mockDatasetBtn: '生成模拟数据',

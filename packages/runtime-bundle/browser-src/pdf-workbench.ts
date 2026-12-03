@@ -96,7 +96,7 @@ export interface IBrowserPdfWorkbenchOptions extends ICommandGuardOptions {
   features?: IUniverPdfsUIFeatures;
   io?: IBrowserPdfHostIo;
   ioAdapter?: IPdfIoAdapter;
-  defaultIoTarget?: 'browser' | 'server';
+  defaultIoTarget?: 'auto' | 'browser' | 'server';
   requireExplicitIoTarget?: boolean;
   stripTransientMetadataOnSave?: boolean;
   stripSampleDataWhenNoData?: boolean;
@@ -114,8 +114,16 @@ export interface IBrowserPdfWorkbenchOptions extends ICommandGuardOptions {
   transformSavedSnapshot?: (snapshot: IPdfUnitData) => IPdfUnitData;
 }
 
-function buildServerHostAdapter(hostIo?: IBrowserPdfHostIo): IPdfIoAdapter {
-  const adapter: IPdfIoAdapter = { name: 'browser-host-pdf-io' };
+function buildServerHostAdapter(
+  hostIo?: IBrowserPdfHostIo,
+  defaultIoTarget?: 'auto' | 'browser' | 'server'
+): IPdfIoAdapter {
+  const adapter: IPdfIoAdapter = {
+    name: 'browser-host-pdf-io',
+    defaultIoTarget,
+    browserFormats: hostIo?.browserFormats,
+    serverFormats: hostIo?.serverFormats,
+  };
   if (hostIo?.importPdf) {
     adapter.importPdf = async (file) => {
       const result: any = await hostIo.importPdf!(file);
@@ -125,13 +133,14 @@ function buildServerHostAdapter(hostIo?: IBrowserPdfHostIo): IPdfIoAdapter {
       if (result.mode === 'overlay' || result.mode === 'snapshot') {
         return result;
       }
+      const warnings = Array.isArray(result.warnings) ? result.warnings : undefined;
       let snap = result.schema ? result : result.content !== undefined ? result.content : result.snapshot;
       if (typeof snap === 'string') {
         snap = JSON.parse(snap);
       }
       assertValidPdfSnapshot(snap, '服务端导入结果');
       if (!snap.sourceDocumentRef?.dataUri) {
-        return { mode: 'snapshot', snapshot: snap };
+        return { mode: 'snapshot', snapshot: snap, ...(warnings ? { warnings } : {}) };
       }
       const pageSizes = snap.document.pageOrder.map((pid: string) => {
         const pg = snap.document.pages[pid];
@@ -146,6 +155,7 @@ function buildServerHostAdapter(hostIo?: IBrowserPdfHostIo): IPdfIoAdapter {
           pageCount: pageSizes.length,
         },
         pageSizes,
+        ...(warnings ? { warnings } : {}),
       } as any;
     };
   }
@@ -221,7 +231,8 @@ export async function mountPdf(
       } as any);
       univer.registerPlugin(UniverPdfsPlugin, {
         defaultDisplayUnit: options.defaultDisplayUnit ?? 'mm',
-        io: options.ioAdapter ?? buildServerHostAdapter(options.io),
+        defaultIoTarget: options.defaultIoTarget,
+        io: options.ioAdapter ?? buildServerHostAdapter(options.io, options.defaultIoTarget),
       });
       univer.registerPlugin(UniverPdfsUIPlugin, {
         defaultOpenInspector: false,
@@ -342,24 +353,24 @@ export async function mountPdf(
         return getSnapshot();
       };
 
-      const importFile = async (
+      const stageImport = async (
         file: File | Blob | Uint8Array | ArrayBuffer,
-        importOptions: { target?: 'browser' | 'server' } = {}
+        importOptions: { target?: 'auto' | 'browser' | 'server' } = {}
       ) => {
-        const target =
-          importOptions.target ??
-          (options.requireExplicitIoTarget ? undefined : options.defaultIoTarget ?? 'browser');
-        if (target !== 'browser' && target !== 'server') {
-          throw new BrowserPdfRuntimeError('TARGET_REQUIRED', '导入 PDF 必须指定 target 为 browser 或 server');
-        }
         if (!file) {
           throw new BrowserPdfRuntimeError('INVALID_INPUT', '未传入要导入的 PDF 文件');
         }
+        const rawTarget =
+          importOptions.target ??
+          (options.requireExplicitIoTarget ? undefined : options.defaultIoTarget ?? 'browser');
+        if (options.requireExplicitIoTarget && rawTarget !== 'browser' && rawTarget !== 'server') {
+          throw new BrowserPdfRuntimeError('TARGET_REQUIRED', '导入 PDF 必须指定 target 为 browser 或 server');
+        }
         const before = pdfUnit.save();
-        const outcome: any = await ioService.importPdf(file as File, {
+        return ioService.importPdfWithReport(file as File, {
           unitId,
           snapshot: before,
-          target,
+          target: rawTarget ?? 'auto',
           defaultImport: async (input) => {
             const decoded = await decodePdfBaseOverlay(input, (input as any)?.name, {
               maxBytes: options.maxImportBytes,
@@ -369,6 +380,14 @@ export async function mountPdf(
             return { ...decoded.outcome, warnings: decoded.warnings } as any;
           },
         });
+      };
+
+      const importFile = async (
+        file: File | Blob | Uint8Array | ArrayBuffer,
+        importOptions: { target?: 'auto' | 'browser' | 'server' } = {}
+      ) => {
+        const report = await stageImport(file, importOptions);
+        const outcome: any = report.outcome;
         if (outcome?.mode === 'snapshot' && outcome.snapshot) {
           return loadSnapshot(outcome.snapshot);
         }
@@ -385,23 +404,29 @@ export async function mountPdf(
         if (!ok) {
           throw new BrowserPdfRuntimeError('IMPORT_NOT_APPLIED', '底图未能应用到当前模板');
         }
-        const warnings: string[] = Array.isArray(outcome.warnings) ? outcome.warnings : [];
+        const warningMsgs = (report.warnings ?? []).map((w: any) =>
+          typeof w === 'string' ? w : w.message
+        );
         shared.lastImport = {
-          target,
+          target: report.executedBy,
           fileName: outcome.sourceDocumentRef.fileName || (file as any)?.name || '',
           pageCount: outcome.pageSizes.length,
-          warnings,
+          warnings: warningMsgs,
         };
-        for (const w of warnings) options.onNotice?.(w);
+        for (const w of warningMsgs) options.onNotice?.(w);
         return getSnapshot();
       };
 
       const exportFile = async (
-        exportOptions: { target?: 'browser' | 'server'; data?: Record<string, unknown> } = {}
+        exportOptions: { target?: 'auto' | 'browser' | 'server'; data?: Record<string, unknown> } = {}
       ) => {
-        const target =
+        const rawTarget =
           exportOptions.target ??
           (options.requireExplicitIoTarget ? undefined : options.defaultIoTarget ?? 'browser');
+        const target =
+          rawTarget === 'auto'
+            ? ioService.getIoCapabilities().formats.export.pdf?.defaultTarget ?? 'browser'
+            : rawTarget;
         if (target !== 'browser' && target !== 'server') {
           throw new BrowserPdfRuntimeError('TARGET_REQUIRED', '导出 PDF 必须指定 target 为 browser 或 server');
         }
@@ -419,6 +444,8 @@ export async function mountPdf(
       return {
         getSnapshot,
         loadSnapshot,
+        getIoCapabilities: () => ioService.getIoCapabilities(),
+        stageImport,
         importFile,
         exportFile,
         setDatasets,
@@ -443,7 +470,8 @@ export async function mountPdf(
     pdf: options.pdf,
     snapshot: options.snapshot ?? undefined,
     io: options.io,
-    defaultIoTarget: options.defaultIoTarget,
+    defaultIoTarget:
+      options.defaultIoTarget === 'auto' ? undefined : options.defaultIoTarget,
     requireExplicitIoTarget: options.requireExplicitIoTarget,
     validator: options.browserValidator ?? options.validator,
     stripSampleDataWhenNoData: options.stripSampleDataWhenNoData,
@@ -513,10 +541,22 @@ export async function mountPdf(
     },
     getSnapshot: () => current.getSnapshot(),
     loadSnapshot: (snapshot: IPdfUnitData) => current.loadSnapshot(snapshot),
+    getIoCapabilities: () =>
+      typeof current.getIoCapabilities === 'function' ? current.getIoCapabilities() : null,
+    stageImport: (
+      file: File | Blob | Uint8Array | ArrayBuffer,
+      importOptions?: { target?: 'auto' | 'browser' | 'server' }
+    ) => {
+      if (mode !== 'workbench') throw new BrowserPdfRuntimeError('READONLY', '只读查看模式不允许导入底图');
+      return current.stageImport(file, importOptions);
+    },
     setMode,
-    exportFile: (exportOptions?: { target?: 'browser' | 'server'; data?: Record<string, unknown> }) =>
+    exportFile: (exportOptions?: { target?: 'auto' | 'browser' | 'server'; data?: Record<string, unknown> }) =>
       current.exportFile(exportOptions),
-    importFile: (file: File | Blob | Uint8Array | ArrayBuffer, importOptions?: { target?: 'browser' | 'server' }) => {
+    importFile: (
+      file: File | Blob | Uint8Array | ArrayBuffer,
+      importOptions?: { target?: 'auto' | 'browser' | 'server' }
+    ) => {
       if (mode !== 'workbench') throw new BrowserPdfRuntimeError('READONLY', '只读查看模式不允许导入底图');
       return current.importFile(file, importOptions);
     },

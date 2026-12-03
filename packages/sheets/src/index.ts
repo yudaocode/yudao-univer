@@ -128,17 +128,25 @@ export {
   UniverSheetsExtPlugin,
 } from './plugin';
 export {
+  inferSheetFileFormat,
+  type ISheetAdapterImportResult,
   type ISheetExportContext,
   type ISheetImportContext,
   type ISheetImportOutcomeReport,
+  type ISheetImportWarning,
+  type ISheetImportWarningInput,
   type ISheetIoAdapter,
   type ISheetIoCapabilities,
+  type ISheetIoFormatTargetCapability,
   ISheetIoService,
   type ISheetSaveContext,
+  normalizeSheetImportWarnings,
+  SHEET_IO_FORMAT_LIST,
   type SheetExportFormat,
   SheetIoService,
   type SheetIoTarget,
   SheetIoTargetError,
+  type SheetIoTargetErrorCode,
 } from './services/sheet-io.service';
 export {
   type ISheetPrintDialogState,

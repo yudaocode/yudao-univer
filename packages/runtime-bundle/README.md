@@ -6,9 +6,9 @@
 
 无需在宿主工程安装 `@univerjs/*`、`react`、`pdfjs-dist` 等依赖，所有 JS、CSS、共享分片、PDF Worker（`.js`）、CMap 与标准字体均随 `browser/` 目录自包含分发，并内置 `sha384` SRI 完整性清单：
 
-- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.210/browser/`
-- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.210/browser/`
-- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.210/browser/`
+- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.211/browser/`
+- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.211/browser/`
+- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.211/browser/`
 
 ### 1. 使用内置轻量加载器（`browser/index.js`，首屏仅 ~5 KB）
 
@@ -20,13 +20,13 @@
 - **异步挂载取消保护**：支持传入标准 `signal?: AbortSignal`，组件在异步分片加载期间卸载并 `abort()` 时，晚到实例会自动销毁并归还样式引用计数。
 
 ```ts
-import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.210/browser/index.js';
+import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.211/browser/index.js';
 
 const loader = createBrowserLoader(
-  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.210/browser/',
+  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.211/browser/',
   {
     manifest: preVerifiedManifest, // 可选：宿主已读取并用于校验 index.js 的清单，传入后不再重复请求 manifest.json
-    expectedVersion: '1.6.210',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
+    expectedVersion: '1.6.211',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
     verifyIntegrity: true,
     styleReleasePolicy: 'workbench', // 'workbench' (默认) | 'all' | 'never'
     expectedApis: {
@@ -109,7 +109,18 @@ Vue 3 / Vben 宿主也可导入 `@yudaocode/univer-runtime-bundle/vue` 的 `crea
 | **读取当前快照** | `getSnapshot()` 与 `save()` 均同步返回克隆后的 `IWorkbookData`（编辑态建议先 `await handle.endEditing()` 提交活动单元格输入） | `getSnapshot()` 与 `save()` 均同步返回含模板元数据的 `IDocumentData` | `getSnapshot()` 同步返回 `IPdfUnitData \| null`（仅传服务端 `pdf` 二进制且未附带 `snapshot` 时为 `null`） | `getSnapshot()` 同步返回当前完整快照（自动合并插件资源） | 先 `await handle.endEditing?.()`，再统一调 **`handle.getSnapshot()`** |
 | **执行保存 / `onSave` 回调** | `save()` **仅返回快照**，不触发网络或宿主回调；由宿主拿到快照后调后端保存接口 | `save()` **仅返回快照**，不触发宿主回调 | `pdf-workbench` 的 `await save()` 会依次执行 `await options.onSave?.(snapshot)` 并返回快照；只读 `pdf` 调 `save()` 抛 `READONLY` | `await save()` 触发挂载时传入的 `options.onSave(snapshot)` 回调，返回 `Promise<void>` | 宿主顶部保存按钮统一用 `const snap = handle.getSnapshot()` 自行提交；若依赖组件内保存按钮再配 `onSave` |
 | **动态更新数据集** | `sheets-workbench` 提供同步 `setDatasets(datasets)`（仅更新内存字段树，不进撤销栈）；经典 `sheets` 无侧栏故无此方法 | `docs-workbench` 提供同步 `setDatasets(datasets)`；经典 `docs` 无侧栏故无此方法 | `pdf-workbench` 提供同步 `setDatasets(datasets)`（处于 `view` 模式时暂存，切回 `workbench` 自动生效）；只读 `pdf` 无此方法 | 三端句柄均提供同步 `setDatasets?(datasets)` | 统一调用 **`handle.setDatasets?.(datasets)`** |
+| **统一能力查询与暂存导入** | `getIoCapabilities()`、`stageImport(file, { target }) -> { snapshot, warnings, executedBy }`（不改动当前工作簿）、`loadSnapshot(snap)`（原位应用，不触发 `onSave`）、`exportFile({ format, target, data })` | `getIoCapabilities()`、`stageImport(file, { target }) -> { snapshot, warnings, executedBy }`、`loadSnapshot(snap)`、`exportFile({ format, target, data })` | `getIoCapabilities()`、`stageImport(file, { target }) -> { snapshot, warnings, executedBy }`、`loadSnapshot(snap)`、`exportFile({ target, data })` | 三端句柄统一提供 `getIoCapabilities()`、`stageImport()`、`loadSnapshot()` / `applyImportedSnapshot()`、`exportFile({ format, target, data })` | 工作台内置弹窗自动完成「选方式 -> 暂存并展示兼容警告 -> 用户确认应用或取消 -> 失败手动切换重试」；编程调用可用 `stageImport()` + `loadSnapshot()` |
 | **销毁实例与样式释放** | `dispose()` 同步返回 `void` | `dispose()` 同步返回 `void` | `dispose()` 异步释放 `pdfjs` 任务与画布观察器，返回 `Promise<void>` | `dispose()` 同步返回 `void` | 统一使用 **`await handle.dispose()`**（经 `createBrowserLoader` / `mountBrowserDesigner` 挂载时，幂等递减样式引用计数，末个实例销毁自动移除工作台 CSS） |
+
+---
+
+## Word 模板协议与跨语言（TypeScript / Java）对照样本
+
+- 协议规范文档：`@yudaocode/univer-docs/WORD_TEMPLATE_PROTOCOL.md`（公开 `IDocumentData` 流控制符、`${...}` / `#{...}` 与 `<w:sdt>` 字段绑定、单层 `tableRowLoops` 明细行循环约定）。
+- 跨语言黄金样本：`@yudaocode/univer-docs/fixtures/word-template-protocol-v1.json`（覆盖显式 `listKey`、`0 / 1 / 多行`、`repeatHeaderRow` 开关及 `keep-blank` / `placeholder` / `remove` 三种空数据策略的 `inputSnapshot`、`data` 与 `expectedSnapshot`）。
+- 后端查询并填充生成 `filledSnapshot` 后：
+  - **只读查看器**：直接传入 `mountDocument(el, filledSnapshot, { mode: 'view' })`（或 `mountDesigner(el, { type: 'word', mode: 'view', snapshot: filledSnapshot })`），自动清理设计态占位底色并只读分页渲染。
+  - **浏览器直出 DOCX**：直接调用 `await io.encodeDocx(filledSnapshot)`（或 `encodeDocx(filledSnapshot)`），无需二次传入数据集即可编码导出与预览完全一致的 `.docx`（且 `filledSnapshot` 已移除消费完的 `tableRowLoops`，重复调用幂等安全）。
 
 ---
 

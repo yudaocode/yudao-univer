@@ -54,22 +54,47 @@ export interface IHostDictDefinition {
   options: IHostDictOption[];
 }
 
+export interface IUnifiedIoWarning {
+  code: string;
+  message: string;
+  count?: number;
+}
+
+export interface IUnifiedImportResult<TSnapshot = unknown> {
+  snapshot: TSnapshot;
+  warnings: IUnifiedIoWarning[];
+  executedBy: 'browser' | 'server';
+  fileName?: string;
+}
+
+export type HostImportReturn<TSnapshot = unknown> =
+  | TSnapshot
+  | {
+      snapshot: TSnapshot;
+      warnings?: Array<IUnifiedIoWarning | string>;
+    };
+
 export interface IUniverHostAdapter<TSnapshot = unknown> {
   datasets?: IHostDatasetDefinition[];
   dicts?: IHostDictDefinition[];
   placeholderSyntax?: PlaceholderSyntax;
   defaultIoTarget?: 'auto' | 'browser' | 'server';
+  browserFormats?: { import?: string[]; export?: string[] } | boolean;
+  serverFormats?: { import?: string[]; export?: string[] };
   readOnly?: boolean;
   theme?: UniverThemePreset;
   darkMode?: boolean;
   locale?: UniverSupportedLocale;
   onSave?: (snapshot: TSnapshot) => Promise<void> | void;
-  onImport?: (file: File, target?: 'auto' | 'browser' | 'server') => Promise<TSnapshot>;
+  onImport?: (
+    file: File,
+    target?: 'auto' | 'browser' | 'server'
+  ) => Promise<HostImportReturn<TSnapshot>>;
   onExport?: (params: {
     format: string;
     snapshot: TSnapshot;
     target?: 'auto' | 'browser' | 'server';
-  }) => Promise<Uint8Array | Blob | string | void>;
+  }) => Promise<Uint8Array | ArrayBuffer | Blob | string | void>;
   renderChart?: (container: HTMLElement, chartConfig: Record<string, unknown>) => (() => void) | void;
   embedRegistry?: IEmbedRegistry;
   embedUnitLoader?: EmbedUnitLoader;
@@ -109,6 +134,12 @@ export interface IDesignerHandle<TSnapshot = unknown> {
   readonly unitId: string;
   getSnapshot(): TSnapshot;
   loadSnapshot(snapshot: TSnapshot): Promise<void>;
+  applyImportedSnapshot?(snapshot: TSnapshot): Promise<void>;
+  getIoCapabilities?(): unknown;
+  stageImport?(
+    file: File,
+    options?: { target?: SheetIoTarget | DocIoTarget | PdfIoTarget }
+  ): Promise<IUnifiedImportResult<TSnapshot>>;
   setMode(mode: DesignerMode): Promise<void>;
   setDatasets?(datasets: IHostDatasetDefinition[]): void;
   exportFile(options?: {

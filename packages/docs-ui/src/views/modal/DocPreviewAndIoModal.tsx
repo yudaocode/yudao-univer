@@ -1,15 +1,20 @@
 import {
   type DocumentDataModel,
   ICommandService,
+  type IDocumentData,
   IUniverInstanceService,
   UniverInstanceType,
 } from '@univerjs/core';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
   autoCropCanvasToPngDataUrl,
+  DOC_IO_CAPABILITY_FORMATS,
+  type DocExportFormat,
   exportBatchDocPdfBytes,
   exportDocHtmlString,
   FillDocDatasetCommand,
+  getDocumentStats,
+  type IDocImportWarning,
   IDocIoService,
   IDocSdtService,
   type IDocSignatureStroke,
@@ -19,6 +24,7 @@ import {
   validateDocForm,
 } from '@yudaocode/univer-docs';
 import React, { useEffect, useRef, useState } from 'react';
+import { DOC_IMPORT_ACCEPT_EXTENSIONS } from '../../operations/docs-ui.operation';
 import { IDocsUIFeatureService } from '../../services/docs-ui-feature.service';
 
 const MODAL_PEN_COLORS = [
@@ -26,6 +32,28 @@ const MODAL_PEN_COLORS = [
   { hex: '#2C53F1', label: '签字蓝' },
   { hex: '#DC2626', label: '朱砂红' },
 ] as const;
+
+interface IPendingImportState {
+  snapshot: Partial<IDocumentData>;
+  warnings: IDocImportWarning[];
+  executedBy: 'browser' | 'server';
+  fileName: string;
+}
+
+interface IIoErrorState {
+  operation: 'import' | 'export';
+  failedTarget: 'browser' | 'server';
+  message: string;
+  exportFormat?: DocExportFormat;
+}
+
+function inferExtFromFileName(fileName: string): string {
+  const m = fileName.trim().toLowerCase().match(/\.([^.]+)$/);
+  if (!m) return 'docx';
+  if (m[1] === 'markdown') return 'md';
+  if (m[1] === 'htm') return 'html';
+  return m[1];
+}
 
 function repaintModalSignatureCanvas(
   canvas: HTMLCanvasElement | null,
@@ -85,8 +113,13 @@ export const DocPreviewAndIoModal: React.FC = () => {
   const [sigPenColor, setSigPenColor] = useState('#1B1C1F');
   const [isDrawingSig, setIsDrawingSig] = useState(false);
   const [ioTarget, setIoTarget] = useState<'browser' | 'server'>('browser');
+  const [exportFormat, setExportFormat] = useState<DocExportFormat>('docx');
   const [skipDatasetOnExport, setSkipDatasetOnExport] = useState(false);
-  const [importWarnings, setImportWarnings] = useState<string[]>([]);
+  const [selectedImportFile, setSelectedImportFile] = useState<File | null>(null);
+  const [pendingImport, setPendingImport] = useState<IPendingImportState | null>(null);
+  const [ioError, setIoError] = useState<IIoErrorState | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sigCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -103,8 +136,19 @@ export const DocPreviewAndIoModal: React.FC = () => {
       })
     );
     setJsonEditorText(JSON.stringify(snap, null, 2));
-    setIoTarget(ioService.getIoCapabilities().recommendedDefaultTarget);
-    setImportWarnings([]);
+
+    const caps = ioService.getIoCapabilities();
+    const activeOp = tab === 'import' ? 'import' : 'export';
+    const activeFmt = tab === 'import' ? 'docx' : exportFormat;
+    const resolvedDefault =
+      caps.defaultIoTarget === 'browser'
+        ? 'browser'
+        : caps.defaultIoTarget === 'server'
+          ? 'server'
+          : (caps.formats[activeOp]?.[activeFmt]?.defaultTarget ?? caps.recommendedDefaultTarget);
+    setIoTarget(resolvedDefault);
+    setPendingImport(null);
+    setIoError(null);
     setStatusTip('');
   }, [open, unit, features.datasetBinding, sdtService, ioService, ioAdapter]);
 
@@ -117,6 +161,15 @@ export const DocPreviewAndIoModal: React.FC = () => {
   const snapSizeKb = (exportCapReport.snapshotByteSize / 1024).toFixed(1);
   const isCustomBackendAdapter = Boolean(
     ioAdapter.exportDoc || ioAdapter.importDoc || ioAdapter.onSave
+  );
+
+  const activeCapabilityOp: 'import' | 'export' = tab === 'import' ? 'import' : 'export';
+  const activeFormatMatrix = ioCaps.formats[activeCapabilityOp];
+  const browserSupportedFormats = DOC_IO_CAPABILITY_FORMATS.filter(
+    (fmt) => activeFormatMatrix[fmt]?.browser
+  );
+  const serverSupportedFormats = DOC_IO_CAPABILITY_FORMATS.filter(
+    (fmt) => activeFormatMatrix[fmt]?.server
   );
 
   const refreshHtmlPreview = (overrides?: {
@@ -161,7 +214,38 @@ export const DocPreviewAndIoModal: React.FC = () => {
     }
   };
 
-  const handleDownload = async (format: 'docx' | 'html' | 'pdf' | 'rtf' | 'odt' | 'md') => {
+  const triggerBlobDownload = (bytes: Uint8Array, mime: string, downloadName: string) => {
+    if (
+      typeof document !== 'undefined' &&
+      typeof URL !== 'undefined' &&
+      typeof URL.createObjectURL === 'function'
+    ) {
+      const ab = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength
+      ) as ArrayBuffer;
+      const blob = new Blob([ab], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = downloadName;
+      a.click();
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      }, 1000);
+    }
+  };
+
+  const runExport = async (
+    format: DocExportFormat,
+    targetOverride?: 'browser' | 'server'
+  ): Promise<void> => {
+    const activeTarget = targetOverride ?? ioTarget;
+    setIoError(null);
     try {
       const parsedRaw =
         features.datasetBinding && !skipDatasetOnExport ? JSON.parse(datasetText) : undefined;
@@ -182,36 +266,37 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 printFieldsOnly,
               }
             : undefined,
-        target: ioTarget,
+        target: activeTarget,
       });
       const mime =
         format === 'docx'
           ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
           : format === 'pdf'
             ? 'application/pdf'
-            : format === 'rtf'
+            : format === 'rtf' || format === 'doc'
               ? 'application/rtf'
               : format === 'odt'
                 ? 'application/vnd.oasis.opendocument.text'
                 : format === 'md'
                   ? 'text/markdown;charset=utf-8'
-                  : 'text/html;charset=utf-8';
-      const blob = new Blob([bytes.buffer as ArrayBuffer], { type: mime });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${snapshot.title || 'document'}.${format}`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                  : format === 'txt'
+                    ? 'text/plain;charset=utf-8'
+                    : format === 'json'
+                      ? 'application/json;charset=utf-8'
+                      : 'text/html;charset=utf-8';
+      triggerBlobDownload(bytes, mime, `${snapshot.title || 'document'}.${format}`);
       const channelLabel =
-        ioTarget === 'server' ? `服务端 (${ioAdapter.name})` : '浏览器本地引擎';
+        activeTarget === 'server' ? `服务端处理 (${ioAdapter.name})` : '浏览器处理';
       setStatusTip(`已通过 ${channelLabel} 导出 .${format} 文件`);
     } catch (err: any) {
-      const hint =
-        err?.suggestedFallback === 'server'
-          ? '（未自动静默降级，可切换为「服务端处理」重试）'
-          : '';
-      setStatusTip(`导出失败: ${err?.message || String(err)}${hint}`);
+      const message = err?.message || String(err);
+      setIoError({
+        operation: 'export',
+        failedTarget: activeTarget,
+        message,
+        exportFormat: format,
+      });
+      setStatusTip(`导出失败: ${message}`);
     }
   };
 
@@ -236,53 +321,102 @@ export const DocPreviewAndIoModal: React.FC = () => {
         showLineNumbers,
         printFieldsOnly,
       });
-      const blob = new Blob([pdfBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${snapshot.title || 'document'}_batch_${records.length}.pdf`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      triggerBlobDownload(
+        pdfBytes,
+        'application/pdf',
+        `${snapshot.title || 'document'}_batch_${records.length}.pdf`
+      );
       setStatusTip(`已批量套打合并导出 ${records.length} 份记录为单份连续 PDF`);
     } catch (err: any) {
       setStatusTip(`批量合并导出 PDF 失败: ${err?.message || String(err)}`);
     }
   };
 
-  const handleImportBySelectedTarget = () => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.docx,.doc,.rtf,.odt,.xml,.md,.html,.txt,.json';
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      setImportWarnings([]);
-      try {
-        const outcome = await ioService.importDocWithReport(file, {
-          unitId: unit.getUnitId(),
-          target: ioTarget,
-        });
-        if (outcome.documentData.body) {
-          commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
-            unitId: unit.getUnitId(),
-            snapshot: outcome.documentData,
-          });
-        }
-        setImportWarnings(outcome.warnings.map((w) => w.message));
-        setJsonEditorText(JSON.stringify(unit.getSnapshot(), null, 2));
-        setPreviewHtml(exportDocHtmlString(unit.getSnapshot(), undefined, { printFieldsOnly }));
-        setStatusTip(
-          `已通过 ${outcome.executedBy === 'server' ? '服务端处理' : '浏览器处理'} 导入「${file.name}」（未落库，点保存生效）`
+  const runImportFile = async (
+    file: File,
+    targetOverride?: 'browser' | 'server'
+  ): Promise<void> => {
+    const activeTarget = targetOverride ?? ioTarget;
+    setSelectedImportFile(file);
+    setIoError(null);
+    setPendingImport(null);
+    try {
+      const outcome = await ioService.importDocWithReport(file, {
+        unitId: unit.getUnitId(),
+        target: activeTarget,
+      });
+      const stagedSnap = outcome.snapshot ?? outcome.documentData;
+      setPendingImport({
+        snapshot: stagedSnap,
+        warnings: outcome.warnings,
+        executedBy: outcome.executedBy,
+        fileName: outcome.fileName || file.name,
+      });
+      if (stagedSnap.body) {
+        setPreviewHtml(
+          exportDocHtmlString(stagedSnap as IDocumentData, undefined, { printFieldsOnly })
         );
-      } catch (err: any) {
-        const hint =
-          err?.suggestedFallback === 'server'
-            ? '（未静默降级，建议改选「服务端处理」重试）'
-            : '';
-        setStatusTip(`导入失败: ${err?.message || String(err)}${hint}`);
       }
-    };
-    input.click();
+      setStatusTip(
+        `已完成「${outcome.fileName || file.name}」预解析（尚未覆盖当前设计器文档，请确认后应用）`
+      );
+    } catch (err: any) {
+      const message = err?.message || String(err);
+      setIoError({
+        operation: 'import',
+        failedTarget: activeTarget,
+        message,
+      });
+      setStatusTip(`导入失败: ${message}`);
+    }
+  };
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (ioCaps.defaultIoTarget === 'auto') {
+      const ext = inferExtFromFileName(file.name);
+      const fmtDef = ioCaps.formats.import[ext]?.defaultTarget;
+      if (fmtDef && fmtDef !== ioTarget) {
+        setIoTarget(fmtDef);
+        void runImportFile(file, fmtDef);
+        return;
+      }
+    }
+    void runImportFile(file, ioTarget);
+  };
+
+  const handleConfirmStagedImport = () => {
+    if (!pendingImport) return;
+    if (pendingImport.snapshot.body) {
+      commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
+        unitId: unit.getUnitId(),
+        snapshot: pendingImport.snapshot,
+      });
+    }
+    setPendingImport(null);
+    setJsonEditorText(JSON.stringify(unit.getSnapshot(), null, 2));
+    setPreviewHtml(exportDocHtmlString(unit.getSnapshot(), undefined, { printFieldsOnly }));
+    setStatusTip('已应用到当前设计器，请由宿主保存');
+  };
+
+  const handleCancelStagedImport = () => {
+    setPendingImport(null);
+    setPreviewHtml(exportDocHtmlString(unit.getSnapshot(), undefined, { printFieldsOnly }));
+    setStatusTip('已取消本次导入，当前设计器文档未做修改');
+  };
+
+  const handleSwitchTargetAndRetry = () => {
+    if (!ioError) return;
+    const nextTarget: 'browser' | 'server' =
+      ioError.failedTarget === 'browser' ? 'server' : 'browser';
+    setIoTarget(nextTarget);
+    setIoError(null);
+    if (ioError.operation === 'import' && selectedImportFile) {
+      void runImportFile(selectedImportFile, nextTarget);
+    } else if (ioError.operation === 'export') {
+      void runExport(ioError.exportFormat ?? exportFormat, nextTarget);
+    }
   };
 
   const handleSaveToHost = async () => {
@@ -301,11 +435,255 @@ export const DocPreviewAndIoModal: React.FC = () => {
     }
   };
 
+  const stagedStats = pendingImport?.snapshot?.body
+    ? getDocumentStats(pendingImport.snapshot as IDocumentData)
+    : null;
+
+  const renderIoControlCard = () => (
+    <div
+      style={{
+        padding: '8px 10px',
+        background: '#ffffff',
+        border: '1px solid #e3e5ea',
+        borderRadius: 8,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 6,
+      }}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+        <span style={{ fontWeight: 600, color: '#1b1c1f' }}>
+          导入/导出处理通道（默认: {ioCaps.defaultIoTarget}）
+        </span>
+        <span style={{ fontSize: 10.5, color: '#7d8698' }}>快照 {snapSizeKb} KB</span>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+        <button
+          type="button"
+          data-testid="yudao-io-target-browser"
+          className={`yudao-doc-segmented-btn ${ioTarget === 'browser' ? 'is-active' : ''}`}
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'flex-start',
+            gap: 3,
+            padding: '6px 8px',
+            border: `1px solid ${ioTarget === 'browser' ? '#2c53f1' : '#e3e5ea'}`,
+            borderRadius: 6,
+            background: ioTarget === 'browser' ? '#f3f5ff' : '#f9fafb',
+            textAlign: 'left',
+          }}
+          onClick={() => setIoTarget('browser')}
+        >
+          <span style={{ fontWeight: 600, fontSize: 11.5, color: '#1b1c1f' }}>浏览器处理</span>
+          <span style={{ fontSize: 9.5, color: '#4e5565', lineHeight: 1.3 }}>
+            {browserSupportedFormats.length > 0
+              ? browserSupportedFormats.join(' / ')
+              : '未启用本地格式'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="yudao-io-target-server"
+          className={`yudao-doc-segmented-btn ${ioTarget === 'server' ? 'is-active' : ''}`}
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'flex-start',
+            gap: 3,
+            padding: '6px 8px',
+            border: `1px solid ${ioTarget === 'server' ? '#2c53f1' : '#e3e5ea'}`,
+            borderRadius: 6,
+            background: ioTarget === 'server' ? '#f3f5ff' : '#f9fafb',
+            textAlign: 'left',
+          }}
+          onClick={() => setIoTarget('server')}
+        >
+          <span style={{ fontWeight: 600, fontSize: 11.5, color: '#1b1c1f' }}>服务端处理</span>
+          <span style={{ fontSize: 9.5, color: '#4e5565', lineHeight: 1.3 }}>
+            {serverSupportedFormats.length > 0
+              ? serverSupportedFormats.join(' / ')
+              : '未接入'}
+          </span>
+        </button>
+      </div>
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        data-testid="yudao-io-file-input"
+        accept={DOC_IMPORT_ACCEPT_EXTENSIONS}
+        style={{ display: 'none' }}
+        onChange={handleFileInputChange}
+      />
+
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <button
+          type="button"
+          data-testid="yudao-io-pick-file"
+          className="yudao-doc-mini-btn"
+          style={{ flex: 1 }}
+          onClick={() => {
+            if (fileInputRef.current) {
+              fileInputRef.current.value = '';
+              fileInputRef.current.click();
+            }
+          }}
+        >
+          选择文件预导入
+        </button>
+        {selectedImportFile && !pendingImport && (
+          <span
+            style={{
+              fontSize: 10.5,
+              color: '#4e5565',
+              maxWidth: 130,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+            title={selectedImportFile.name}
+          >
+            {selectedImportFile.name}
+          </span>
+        )}
+      </div>
+
+      {pendingImport && (
+        <div
+          data-testid="yudao-io-staged-result"
+          style={{
+            padding: '8px',
+            borderRadius: 6,
+            background: '#f3f5ff',
+            border: '1px solid #d2dafa',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            fontSize: 11,
+            color: '#1b1c1f',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+            <strong style={{ wordBreak: 'break-all' }}>{pendingImport.fileName}</strong>
+            <span
+              style={{
+                fontSize: 10,
+                padding: '1px 6px',
+                borderRadius: 999,
+                background: '#ffffff',
+                border: '1px solid #d2dafa',
+                color: '#2c53f1',
+                flexShrink: 0,
+              }}
+            >
+              {pendingImport.executedBy === 'server' ? '服务端处理' : '浏览器处理'}
+            </span>
+          </div>
+          {stagedStats && (
+            <div style={{ fontSize: 10.5, color: '#4e5565' }}>
+              段落 {stagedStats.paragraphCount} · 表格 {stagedStats.tableCount} · 控件{' '}
+              {stagedStats.sdtTotalCount}
+            </div>
+          )}
+          <ul
+            data-testid="yudao-io-warnings"
+            style={{
+              margin: 0,
+              paddingLeft: pendingImport.warnings.length > 0 ? 16 : 0,
+              listStyle: pendingImport.warnings.length > 0 ? 'disc' : 'none',
+              fontSize: 10.5,
+              color: '#4e5565',
+            }}
+          >
+            {pendingImport.warnings.length === 0 ? (
+              <li>无格式降级告警</li>
+            ) : (
+              pendingImport.warnings.map((w, idx) => (
+                <li key={`${w.code}-${idx}`}>{w.message}</li>
+              ))
+            )}
+          </ul>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <button
+              type="button"
+              data-testid="yudao-io-confirm-import"
+              className="yudao-doc-mini-btn is-primary"
+              style={{ flex: 1 }}
+              onClick={handleConfirmStagedImport}
+            >
+              确认应用到设计器
+            </button>
+            <button
+              type="button"
+              data-testid="yudao-io-cancel-import"
+              className="yudao-doc-mini-btn"
+              onClick={handleCancelStagedImport}
+            >
+              取消本次导入
+            </button>
+          </div>
+        </div>
+      )}
+
+      {ioError && (
+        <div
+          data-testid="yudao-io-error-banner"
+          style={{
+            padding: '7px 8px',
+            borderRadius: 6,
+            background: '#fef2f2',
+            border: '1px solid #fecaca',
+            color: '#b91c1c',
+            fontSize: 11,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <div style={{ lineHeight: 1.4 }}>{ioError.message}</div>
+          <button
+            type="button"
+            data-testid="yudao-io-switch-retry"
+            className="yudao-doc-mini-btn"
+            onClick={handleSwitchTargetAndRetry}
+          >
+            {`切换为「${ioError.failedTarget === 'browser' ? '服务端处理' : '浏览器处理'}」重试`}
+          </button>
+        </div>
+      )}
+
+      {features.datasetBinding && ioTarget === 'browser' && (
+        <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: '#31363f', cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={skipDatasetOnExport}
+            onChange={(e) => setSkipDatasetOnExport(e.target.checked)}
+          />
+          <span>仅编码当前快照（不重复执行数据集填数）</span>
+        </label>
+      )}
+    </div>
+  );
+
   return (
     <div className="yudao-doc-modal-backdrop" onClick={() => featureService.closeModal()}>
-      <div className="yudao-doc-modal-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="yudao-doc-modal-card"
+        data-testid="yudao-io-modal"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="yudao-doc-modal-header">
           <div className="yudao-doc-modal-tabs">
+            <button
+              type="button"
+              className={`yudao-doc-modal-tab ${tab === 'import' ? 'is-active' : ''}`}
+              onClick={() => featureService.setModalTab('import')}
+            >
+              文档导入
+            </button>
             <button
               type="button"
               className={`yudao-doc-modal-tab ${tab === 'preview' ? 'is-active' : ''}`}
@@ -355,19 +733,22 @@ export const DocPreviewAndIoModal: React.FC = () => {
           </div>
         </div>
 
-        {tab === 'preview' ? (
+        {tab === 'import' || tab === 'preview' ? (
           <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
             <div
               style={{
-                width: features.datasetBinding ? 340 : 230,
+                width: features.datasetBinding ? 356 : 290,
                 borderRight: '1px solid #e3e5ea',
                 padding: 14,
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 8,
                 background: '#f9fafb',
+                overflowY: 'auto',
               }}
             >
+              {tab === 'import' && renderIoControlCard()}
+
               {features.datasetBinding ? (
                 <>
                   <div style={{ fontSize: 12, fontWeight: 600, color: '#1b1c1f' }}>
@@ -393,15 +774,14 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 </>
               ) : (
                 <div style={{ fontSize: 12, color: '#4e5565', lineHeight: 1.6 }}>
-                  当前处于纯净 Word 编辑模式。可一键导出兼容 Microsoft Word / WPS 的标准 <code>.docx</code>{' '}
-                  或独立 <code>.html</code> 文件。
+                  支持按次选择浏览器本地引擎或服务端接口导入/导出标准 <code>.docx</code>、<code>.pdf</code>、<code>.html</code>、<code>.md</code> 等文档格式。
                 </div>
               )}
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, borderTop: '1px solid #e3e5ea' }}>
                 <input
                   type="text"
-                  placeholder="公文红头版头（如：芋道集团文件）"
+                  placeholder="公文红头版头（如：集团红头文件）"
                   value={redHeaderTitle}
                   onChange={(e) => {
                     setRedHeaderTitle(e.target.value);
@@ -435,7 +815,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 />
                 <input
                   type="text"
-                  placeholder="跨页骑缝章主体（如：芋道科技合同章）"
+                  placeholder="跨页骑缝章主体（如：公司合同专用章）"
                   value={straddleSealText}
                   onChange={(e) => {
                     setStraddleSealText(e.target.value);
@@ -603,102 +983,49 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 </div>
               </div>
 
-              <div
-                style={{
-                  padding: '8px 10px',
-                  background: '#ffffff',
-                  border: '1px solid #e3e5ea',
-                  borderRadius: 8,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
-                  <span style={{ fontWeight: 600, color: '#1b1c1f' }}>导入/导出处理方式（按次选择）</span>
-                  <span style={{ fontSize: 10.5, color: '#7d8698' }}>快照 {snapSizeKb} KB</span>
-                </div>
-                <div className="yudao-doc-segmented">
-                  <button
-                    type="button"
-                    className={`yudao-doc-segmented-btn ${ioTarget === 'browser' ? 'is-active' : ''}`}
-                    onClick={() => setIoTarget('browser')}
-                  >
-                    浏览器处理
-                  </button>
-                  <button
-                    type="button"
-                    className={`yudao-doc-segmented-btn ${ioTarget === 'server' ? 'is-active' : ''}`}
-                    onClick={() => setIoTarget('server')}
-                  >
-                    服务端{ioCaps.server.exportDoc || ioCaps.server.importDoc ? '' : ' (未接入)'}
-                  </button>
-                </div>
-                {ioTarget === 'browser' ? (
-                  exportCapReport.warnings.length > 0 ? (
-                    <div
-                      style={{
-                        fontSize: 10.5,
-                        color: '#4e5565',
-                        background: '#f9fafb',
-                        border: '1px solid #e3e5ea',
-                        padding: '4px 6px',
-                        borderRadius: 5,
-                        lineHeight: 1.4,
-                      }}
-                    >
-                      浏览器端提示：{exportCapReport.warnings.join('；')}
-                    </div>
-                  ) : (
-                    <div style={{ fontSize: 10.5, color: '#4e5565', lineHeight: 1.4 }}>
-                      浏览器本地处理：零上传，完整保留表格/SDT/脚注尾注/多栏/多页眉页脚/修订留痕与矢量骑缝章 PDF。
-                    </div>
-                  )
-                ) : (
-                  <div style={{ fontSize: 10.5, color: '#4e5565', lineHeight: 1.4 }}>
-                    服务端处理：走后端 Apache POI / poi-tl 高保真读写（失败不静默转前端）。
-                  </div>
-                )}
-                {features.datasetBinding && ioTarget === 'browser' && (
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: '#31363f', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={skipDatasetOnExport}
-                      onChange={(e) => setSkipDatasetOnExport(e.target.checked)}
-                    />
-                    <span>仅编码当前快照（不重复执行数据集填数）</span>
-                  </label>
-                )}
-              </div>
-
-              {importWarnings.length > 0 && (
-                <div
-                  style={{
-                    fontSize: 10.5,
-                    color: '#4e5565',
-                    background: '#f9fafb',
-                    border: '1px solid #e3e5ea',
-                    padding: '5px 7px',
-                    borderRadius: 6,
-                    lineHeight: 1.4,
-                  }}
-                >
-                  导入降级清单：{importWarnings.join('；')}
-                </div>
-              )}
+              {tab !== 'import' && renderIoControlCard()}
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
-                <button
-                  type="button"
-                  className="yudao-doc-mini-btn is-primary yudao-doc-export-btn"
-                  onClick={() => handleDownload('docx')}
-                >
-                  导出 Word (.docx)
-                </button>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <select
+                    data-testid="yudao-io-export-format"
+                    value={exportFormat}
+                    onChange={(e) => setExportFormat(e.target.value as DocExportFormat)}
+                    style={{
+                      width: 110,
+                      fontSize: 11.5,
+                      padding: '4px 6px',
+                      border: '1px solid #e3e5ea',
+                      borderRadius: 6,
+                      color: '#1b1c1f',
+                      background: '#ffffff',
+                    }}
+                  >
+                    <option value="docx">.docx (Word)</option>
+                    <option value="pdf">.pdf (PDF)</option>
+                    <option value="html">.html (HTML)</option>
+                    <option value="md">.md (Markdown)</option>
+                    <option value="rtf">.rtf (RTF)</option>
+                    <option value="odt">.odt (ODT)</option>
+                    <option value="doc">.doc (兼容)</option>
+                    <option value="txt">.txt (纯文本)</option>
+                    <option value="json">.json (快照)</option>
+                  </select>
+                  <button
+                    type="button"
+                    data-testid="yudao-io-export-download"
+                    className="yudao-doc-mini-btn is-primary yudao-doc-export-btn"
+                    style={{ flex: 1 }}
+                    onClick={() => void runExport(exportFormat)}
+                  >
+                    {`导出下载 (.${exportFormat})`}
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   className="yudao-doc-mini-btn yudao-doc-export-btn"
-                  onClick={() => handleDownload('pdf')}
+                  onClick={() => void runExport('pdf')}
                 >
                   导出正式骑缝章 PDF
                 </button>
@@ -713,27 +1040,21 @@ export const DocPreviewAndIoModal: React.FC = () => {
                   <button
                     type="button"
                     className="yudao-doc-mini-btn yudao-doc-export-btn"
-                    onClick={handleImportBySelectedTarget}
-                  >
-                    按所选方式导入
-                  </button>
-                  <button
-                    type="button"
-                    className="yudao-doc-mini-btn yudao-doc-export-btn"
-                    onClick={() => handleDownload('html')}
+                    onClick={() => void runExport('html')}
                   >
                     导出 (.html)
                   </button>
                   <button
                     type="button"
                     className="yudao-doc-mini-btn yudao-doc-export-btn"
-                    onClick={() => handleDownload('md')}
+                    onClick={() => void runExport('md')}
                   >
                     导出 Markdown (.md)
                   </button>
                   <button
                     type="button"
                     className="yudao-doc-mini-btn yudao-doc-export-btn"
+                    style={{ gridColumn: '1 / -1' }}
                     onClick={() => {
                       iframeRef.current?.contentWindow?.focus();
                       iframeRef.current?.contentWindow?.print();
@@ -755,6 +1076,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
 
               {statusTip && (
                 <div
+                  data-testid="yudao-io-status-tip"
                   style={{
                     fontSize: 11.5,
                     color: '#2c53f1',

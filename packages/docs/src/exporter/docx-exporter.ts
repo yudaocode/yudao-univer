@@ -44,6 +44,7 @@ import type {
   IDocStyledSeparatorEntry,
   IDocTableCellBorders,
   IDocTableCellProperties,
+  IDocTableRowLoopConfig,
   IDocTabStop,
   IDocTitleProperties,
   IDocTrackRevision,
@@ -730,17 +731,27 @@ function serializeSpanToRunsAndSdtXml(
       const sdtSliceRaw = stream.slice(sdtAtCursor.startIndex, sdtAtCursor.endIndex + 1);
       const rawTs = findStyleAtBody(body, sdtAtCursor.startIndex);
       let sdtRunStyle: ITextStyle | undefined = rawTs;
-      if (resolved && !resolved.matchedHighlight) {
+      if (resolved && !resolved.matchedHighlight && !resolved.invalidHighlight) {
         if (resolved.visualChrome === 'underline') {
           sdtRunStyle = {
             ...(rawTs ?? {}),
             bg: undefined,
             ul: rawTs?.ul?.s ? rawTs.ul : { s: 1 },
           };
-        } else if (resolved.visualChrome === 'brackets' || resolved.visualChrome === 'clean') {
+        } else if (
+          resolved.visualChrome === 'brackets' ||
+          resolved.visualChrome === 'clean' ||
+          (!resolved.showingPlaceholder && resolved.visualChrome !== 'highlight')
+        ) {
+          const rawBgLower = rawTs?.bg?.rgb?.trim().toLowerCase();
+          const isEditorChromeBg =
+            rawBgLower === '#f3f5ff' || rawBgLower === '#eeeff1' || rawBgLower === '#eff6ff';
           sdtRunStyle = {
             ...(rawTs ?? {}),
-            bg: undefined,
+            bg:
+              resolved.visualChrome === 'brackets' || resolved.visualChrome === 'clean' || isEditorChromeBg
+                ? undefined
+                : rawTs?.bg,
             ul: resolved.visualChrome === 'clean' ? undefined : rawTs?.ul,
           };
         }
@@ -1966,6 +1977,9 @@ export function exportDocxBytes(
       ctrl.deletable !== undefined ||
       ctrl.cascaderOptions?.length ||
       ctrl.cascaderSeparator !== undefined ||
+      ctrl.visualChrome !== undefined ||
+      ctrl.prefix !== undefined ||
+      ctrl.postfix !== undefined ||
       ctrl.preText !== undefined ||
       ctrl.postText !== undefined ||
       ctrl.minWidthPt !== undefined ||
@@ -1991,6 +2005,9 @@ export function exportDocxBytes(
         ...(ctrl.options?.length ? { options: ctrl.options } : {}),
         ...(ctrl.checkboxMarkType ? { checkboxMarkType: ctrl.checkboxMarkType } : {}),
         ...(ctrl.layoutDirection ? { layoutDirection: ctrl.layoutDirection } : {}),
+        ...(ctrl.visualChrome ? { visualChrome: ctrl.visualChrome } : {}),
+        ...(ctrl.prefix !== undefined ? { prefix: ctrl.prefix } : {}),
+        ...(ctrl.postfix !== undefined ? { postfix: ctrl.postfix } : {}),
         ...(ctrl.preText !== undefined ? { preText: ctrl.preText } : {}),
         ...(ctrl.postText !== undefined ? { postText: ctrl.postText } : {}),
         ...(ctrl.minWidthPt !== undefined ? { minWidthPt: ctrl.minWidthPt } : {}),
@@ -2050,6 +2067,7 @@ export function exportDocxBytes(
     Boolean(serializedSmartArtMap && Object.keys(serializedSmartArtMap).length > 0) ||
     Boolean(serializedInlineFmlMap && Object.keys(serializedInlineFmlMap).length > 0) ||
     Boolean(serializedFieldsMap && Object.keys(serializedFieldsMap).length > 0) ||
+    Boolean(templateMeta.tableRowLoops && Object.keys(templateMeta.tableRowLoops).length > 0) ||
     Boolean(templateMeta.tableRepeatHeaders && Object.keys(templateMeta.tableRepeatHeaders).length > 0) ||
     Boolean(templateMeta.repeatingSections && Object.keys(templateMeta.repeatingSections).length > 0) ||
     Boolean(templateMeta.tocConfig) ||
@@ -2108,6 +2126,7 @@ export function exportDocxBytes(
         imageTransforms: templateMeta.imageTransforms,
         printConfig: templateMeta.printConfig,
         columnGroupConfig: templateMeta.columnGroupConfig,
+        tableRowLoops: templateMeta.tableRowLoops,
         tableRepeatHeaders: templateMeta.tableRepeatHeaders,
         repeatingSections: templateMeta.repeatingSections,
         tocConfig: templateMeta.tocConfig,
@@ -5841,6 +5860,9 @@ export async function parseDocxBytesWithReport(
                   ...(hit.options ? { options: hit.options } : {}),
                   ...(hit.checkboxMarkType ? { checkboxMarkType: hit.checkboxMarkType } : {}),
                   ...(hit.layoutDirection ? { layoutDirection: hit.layoutDirection } : {}),
+                  ...(hit.visualChrome ? { visualChrome: hit.visualChrome } : {}),
+                  ...(hit.prefix !== undefined ? { prefix: hit.prefix } : {}),
+                  ...(hit.postfix !== undefined ? { postfix: hit.postfix } : {}),
                   ...(hit.preText !== undefined ? { preText: hit.preText } : {}),
                   ...(hit.postText !== undefined ? { postText: hit.postText } : {}),
                   ...(hit.minWidthPt !== undefined ? { minWidthPt: hit.minWidthPt } : {}),
@@ -5909,6 +5931,55 @@ export async function parseDocxBytesWithReport(
             oldToNewTblId.set(oldId, liveTables[idx]!.tableId);
           }
         });
+        const remappedRowLoops: Record<string, IDocTableRowLoopConfig> = {
+          ...(curMeta.tableRowLoops ?? {}),
+        };
+        if (extraMeta.tableRowLoops && typeof extraMeta.tableRowLoops === 'object') {
+          for (const [k, cfg] of Object.entries(
+            extraMeta.tableRowLoops as Record<string, IDocTableRowLoopConfig>
+          )) {
+            if (!cfg || typeof cfg !== 'object') continue;
+            const colonIdx = k.lastIndexOf(':');
+            const rawTblId = cfg.tableId || (colonIdx > 0 ? k.slice(0, colonIdx) : k);
+            const rawRowIdx =
+              typeof cfg.rowIndex === 'number'
+                ? cfg.rowIndex
+                : colonIdx > 0
+                  ? Number(k.slice(colonIdx + 1))
+                  : 0;
+            const mappedTblId =
+              oldToNewTblId.get(rawTblId) ??
+              (liveTables.length === 1 ? liveTables[0]!.tableId : rawTblId);
+            const mappedKey = `${mappedTblId}:${rawRowIdx}`;
+            remappedRowLoops[mappedKey] = {
+              ...cfg,
+              tableId: mappedTblId,
+              rowIndex: rawRowIdx,
+            };
+          }
+        }
+
+        const remappedRepeatHeaders: Record<string, number> = {
+          ...(curMeta.tableRepeatHeaders ?? {}),
+        };
+        if (extraMeta.tableRepeatHeaders && typeof extraMeta.tableRepeatHeaders === 'object') {
+          for (const [oldTblId, hdrCount] of Object.entries(
+            extraMeta.tableRepeatHeaders as Record<string, number>
+          )) {
+            if (typeof hdrCount !== 'number') continue;
+            const mappedTblId =
+              oldToNewTblId.get(oldTblId) ??
+              (liveTables.length === 1 ? liveTables[0]!.tableId : oldTblId);
+            remappedRepeatHeaders[mappedTblId] = hdrCount;
+            const rows = docData.tableSource?.[mappedTblId]?.tableRows;
+            if (rows) {
+              rows.forEach((r, idx) => {
+                r.repeatHeaderRow = idx < hdrCount ? BooleanNumber.TRUE : BooleanNumber.FALSE;
+              });
+            }
+          }
+        }
+
         const remappedCellProps: Record<string, IDocTableCellProperties> = {
           ...(curMeta.tableCellProperties ?? {}),
         };
@@ -5998,6 +6069,10 @@ export async function parseDocxBytesWithReport(
           ...(extraMeta.imageTransforms ? { imageTransforms: { ...(curMeta.imageTransforms ?? {}), ...extraMeta.imageTransforms } } : {}),
           ...(extraMeta.printConfig ? { printConfig: { ...(curMeta.printConfig ?? {}), ...extraMeta.printConfig } } : {}),
           ...(extraMeta.columnGroupConfig ? { columnGroupConfig: extraMeta.columnGroupConfig } : {}),
+          ...(Object.keys(remappedRowLoops).length > 0 ? { tableRowLoops: remappedRowLoops } : {}),
+          ...(Object.keys(remappedRepeatHeaders).length > 0
+            ? { tableRepeatHeaders: remappedRepeatHeaders }
+            : {}),
           ...(extraMeta.repeatingSections ? { repeatingSections: extraMeta.repeatingSections } : {}),
           ...(extraMeta.tocConfig ? { tocConfig: extraMeta.tocConfig } : {}),
           ...(Array.isArray(extraMeta.docAreas) ? { docAreas: extraMeta.docAreas } : {}),

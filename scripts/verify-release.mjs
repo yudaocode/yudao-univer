@@ -203,8 +203,18 @@ try {
       .trim()
       .split('\n')
       .filter(Boolean);
-    const allowedTopPrefixes = ['package/lib/', 'package/dist/', 'package/browser/'];
-    const allowedTopFiles = new Set(['package/package.json', 'package/README.md', 'package/LICENSE']);
+    const allowedTopPrefixes = [
+      'package/lib/',
+      'package/dist/',
+      'package/browser/',
+      'package/fixtures/',
+    ];
+    const allowedTopFiles = new Set([
+      'package/package.json',
+      'package/README.md',
+      'package/LICENSE',
+      'package/WORD_TEMPLATE_PROTOCOL.md',
+    ]);
     const forbidden = tarList.filter(
       (f) =>
         (!allowedTopFiles.has(f) && !allowedTopPrefixes.some((p) => f.startsWith(p))) ||

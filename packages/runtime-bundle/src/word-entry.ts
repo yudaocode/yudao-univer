@@ -57,6 +57,7 @@ import { UniverWatermarkPlugin } from '@univerjs/watermark';
 import {
   canRoleEditSdtControl,
   type DocIoTarget,
+  DocIoTargetError,
   type DocSdtService,
   type DocWorkMode,
   exportDocHtmlString,
@@ -65,10 +66,12 @@ import {
   exportDocToPdfBytes,
   exportDocToRtf,
   exportDocxBytes,
+  fillDatasetIntoDocSnapshot,
   findAndReplaceDocTextInSnapshot,
   FindAndReplaceDocTextCommand,
   type IDocFindReplaceOptions,
   type IDocIoAdapter,
+  IDocIoService,
   IDocSdtService,
   type IDocTemplateMetadata,
   inspectDocxExportCapabilities,
@@ -84,6 +87,7 @@ import {
   SetDocModeCommand,
   shiftTrackRevisions,
   spliceDocumentBodySpan,
+  stripDocEditorChromeForView,
   UniverDocsExtPlugin,
   writeDocTemplateMetadataToSnapshot,
 } from '@yudaocode/univer-docs';
@@ -121,6 +125,9 @@ export {
   parseDocxBytesWithReport as decodeDocxWithReport,
   exportDocHtmlString as encodeDocHtml,
   exportDocToPdfBytes as encodeDocPdf,
+  fillDatasetIntoDocSnapshot as fillDocTemplate,
+  fillDatasetIntoDocSnapshot,
+  stripDocEditorChromeForView,
   inspectDocxExportCapabilities,
 };
 
@@ -662,13 +669,16 @@ function buildDocIoAdapterFromOptions(options: IMountDocOptions): IDocIoAdapter 
   if (options.ioAdapter) return options.ioAdapter;
   return {
     name: options.onExport || options.onImport ? 'host-bridge-doc-io' : 'browser-default',
+    defaultIoTarget: options.defaultIoTarget,
+    browserFormats: options.browserFormats,
+    serverFormats: options.serverFormats,
     onSave: options.onSave
       ? async ({ snapshot }) => {
           await options.onSave!(snapshot);
         }
       : undefined,
     importDoc: options.onImport
-      ? async (file) => (await options.onImport!(file, 'server')) as IDocumentData
+      ? async (file) => (await options.onImport!(file, 'server')) as any
       : undefined,
     exportDoc: options.onExport
       ? async (ctx) => {
@@ -678,9 +688,10 @@ function buildDocIoAdapterFromOptions(options: IMountDocOptions): IDocIoAdapter 
             target: 'server',
           });
           if (res instanceof Uint8Array) return res;
+          if (res instanceof ArrayBuffer) return new Uint8Array(res);
           if (typeof res === 'string') return new TextEncoder().encode(res);
           if (res instanceof Blob) return new Uint8Array(await res.arrayBuffer());
-          return ctx.defaultExport();
+          throw new DocIoTargetError('服务端导出未返回有效字节流，请检查导出接口或切换为浏览器处理');
         }
       : undefined,
   };
@@ -753,6 +764,7 @@ export function mountDoc(
   univer.registerPlugin(UniverWatermarkPlugin);
   univer.registerPlugin(UniverDocsExtPlugin, {
     io: buildDocIoAdapterFromOptions(options),
+    defaultIoTarget: options.defaultIoTarget,
     mode: mapDesignerModeToDocWorkMode(mode, options.readOnly),
   });
   univer.registerPlugin(UniverDocsExtUIPlugin, {
@@ -807,7 +819,27 @@ export function mountDoc(
       await univerAPI.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
         unitId,
         snapshot: nextSnapshot,
+        allowInViewMode: true,
       });
+    },
+    applyImportedSnapshot: async (importedSnapshot) => {
+      await univerAPI.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
+        unitId,
+        snapshot: importedSnapshot,
+        allowInViewMode: true,
+      });
+    },
+    getIoCapabilities: () => univer.__getInjector().get(IDocIoService).getIoCapabilities(),
+    stageImport: async (file, impOpts) => {
+      const target = (impOpts?.target ?? options.defaultIoTarget ?? 'auto') as DocIoTarget;
+      const ioService = univer.__getInjector().get(IDocIoService);
+      const res = await ioService.importDocWithReport(file, { unitId, target });
+      return {
+        snapshot: res.snapshot,
+        warnings: res.warnings,
+        executedBy: res.executedBy,
+        fileName: res.fileName,
+      };
     },
     setMode: async (nextMode) => {
       const nextReadOnly = nextMode === 'view' || options.readOnly === true;
@@ -865,11 +897,16 @@ export function mountDoc(
         return serializeDocSnapshotToMarkdown(snap, expOpts?.data);
       }
 
-      if (format === 'rtf') {
-        return exportDocToRtf(doc.save(), expOpts?.data);
-      }
-      if (format === 'odt') {
-        return exportDocToOdtBytes(doc.save(), expOpts?.data);
+      if (format === 'rtf' || format === 'odt') {
+        const ioService = univer.__getInjector().get(IDocIoService);
+        const bytes = await ioService.exportDoc({
+          unitId,
+          snapshot: doc.save(),
+          format: format as 'rtf' | 'odt',
+          data: expOpts?.data,
+          target,
+        });
+        return format === 'rtf' ? new TextDecoder().decode(bytes) : bytes;
       }
 
       return doc.exportDocx(expOpts?.data, { target });

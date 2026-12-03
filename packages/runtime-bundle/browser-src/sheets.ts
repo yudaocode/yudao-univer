@@ -37,6 +37,7 @@ import '@univerjs/sheets-ui/facade';
 import '@univerjs/sheets-formula/facade';
 import '@univerjs/sheets-numfmt/facade';
 import {
+  ApplyImportedWorkbookDataCommand,
   BindSheetCellDatasetCommand,
   compileWorkbookWithDataset,
   exportSheetPrintHtml,
@@ -47,12 +48,16 @@ import {
   exportXlsxBytes,
   inspectWorkbookExportCapabilities,
   type ISheetCellYudaoMeta,
+  type ISheetIoAdapter,
+  ISheetIoService,
   ISheetTemplateService,
   parseXlsxBytesWithReport,
   scanWorkbookBoundCells,
   SetSheetCellMetaCommand,
   type SheetCellMetaLayout,
+  type SheetExportFormat,
   type SheetImplicitExpand,
+  type SheetIoTarget,
   type SheetPlaceholderSyntax,
   UniverSheetsExtPlugin,
 } from '@yudaocode/univer-sheets';
@@ -207,12 +212,41 @@ function workbookUsesDrawings(snapshot: Partial<IWorkbookData>): boolean {
   return Object.keys(drawings).some((sid) => Object.keys(drawings[sid]?.data ?? {}).length > 0);
 }
 
+export interface IBrowserSheetsHostIo {
+  importSheet?: ISheetIoAdapter['importSheet'];
+  exportSheet?: ISheetIoAdapter['exportSheet'];
+  browserFormats?: ISheetIoAdapter['browserFormats'];
+  serverFormats?: ISheetIoAdapter['serverFormats'];
+}
+
+function coerceBrowserSheetFile(
+  input: File | Blob | Uint8Array | ArrayBuffer,
+  fallbackName = 'imported.xlsx'
+): File {
+  if (typeof File !== 'undefined' && input instanceof File) return input;
+  const u8 =
+    input instanceof Uint8Array
+      ? input
+      : input instanceof ArrayBuffer
+        ? new Uint8Array(input)
+        : null;
+  const blob = u8 ? new Blob([u8 as BlobPart]) : (input as Blob);
+  if (typeof File !== 'undefined') {
+    return new File([blob], (input as any)?.name || fallbackName);
+  }
+  return Object.assign(blob, { name: (input as any)?.name || fallbackName }) as File;
+}
+
 export interface IBrowserSheetsMountOptions extends ICommandGuardOptions {
   mode?: 'edit' | 'view';
   snapshot?: Partial<IWorkbookData> | null;
   locale?: 'zh-CN' | 'en-US';
   hideHeaders?: boolean;
   recalculateFormulasInView?: boolean;
+  defaultIoTarget?: SheetIoTarget;
+  io?: IBrowserSheetsHostIo;
+  ioAdapter?: ISheetIoAdapter;
+  onSave?: (snapshot: IWorkbookData) => void | Promise<void>;
   cellMetaLayout?: SheetCellMetaLayout;
   placeholderSyntax?: SheetPlaceholderSyntax;
   implicitExpand?: SheetImplicitExpand;
@@ -406,15 +440,32 @@ export async function mountWorkbook(
     const placeholderSyntax: SheetPlaceholderSyntax = options.placeholderSyntax ?? 'dollar';
     const implicitExpand: SheetImplicitExpand = options.implicitExpand ?? 'none';
 
+    const resolvedIoAdapter: ISheetIoAdapter | undefined =
+      options.ioAdapter ??
+      (options.io || options.onSave
+        ? {
+            name: 'browser-host-sheet-io',
+            defaultIoTarget: options.defaultIoTarget,
+            browserFormats: options.io?.browserFormats,
+            serverFormats: options.io?.serverFormats,
+            importSheet: options.io?.importSheet,
+            exportSheet: options.io?.exportSheet,
+            onSave: options.onSave ? ({ snapshot }) => options.onSave!(snapshot) : undefined,
+          }
+        : undefined);
+
     univer.registerPlugin(UniverSheetsExtPlugin, {
       cellMetaLayout,
       placeholderSyntax,
       implicitExpand,
+      defaultIoTarget: options.defaultIoTarget,
       datasetMarkers: options.datasetMarkers ?? mode === 'edit',
+      ...(resolvedIoAdapter ? { io: resolvedIoAdapter } : {}),
     });
 
     const injector = univer.__getInjector();
     const commandService = injector.get(ICommandService);
+    drawingMod?.bindSheetDrawingImportRender(injector);
     const templateService = injector.get(ISheetTemplateService);
     const univerAPI = FUniver.newAPI(univer) as any;
     let workbook: any = null;
@@ -594,6 +645,16 @@ export async function mountWorkbook(
       return saved;
     };
 
+    const ioService = injector.get(ISheetIoService);
+    const loadSnapshot = async (nextSnap: Partial<IWorkbookData>) => {
+      const prepared = cloneSnapshot((nextSnap as IWorkbookData) || createEmptySnapshot());
+      await commandService.executeCommand(ApplyImportedWorkbookDataCommand.id, {
+        unitId: workbook.getId(),
+        workbookData: prepared,
+      });
+      return saveSnapshot();
+    };
+
     return {
       type: 'excel' as const,
       mode,
@@ -602,6 +663,29 @@ export async function mountWorkbook(
       getActiveCell,
       getSnapshot: saveSnapshot,
       save: saveSnapshot,
+      loadSnapshot,
+      getIoCapabilities: () => ioService.getIoCapabilities(),
+      stageImport: async (
+        file: File | Blob | Uint8Array | ArrayBuffer,
+        importOptions: { target?: SheetIoTarget; fileName?: string } = {}
+      ) =>
+        ioService.importSheetWithReport(coerceBrowserSheetFile(file, importOptions.fileName), {
+          unitId: workbook.getId(),
+          target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
+        }),
+      importFile: async (
+        file: File | Blob | Uint8Array | ArrayBuffer,
+        importOptions: { target?: SheetIoTarget; fileName?: string } = {}
+      ) => {
+        const res = await ioService.importSheetWithReport(
+          coerceBrowserSheetFile(file, importOptions.fileName),
+          {
+            unitId: workbook.getId(),
+            target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
+          }
+        );
+        return loadSnapshot(res.snapshot);
+      },
       getBlocked: guard.getBlocked,
       listBoundCells: () =>
         scanWorkbookBoundCells(workbook.save(), undefined, {
@@ -711,17 +795,28 @@ export async function mountWorkbook(
       },
       async exportFile(
         exportOptions: {
-          format?: 'xlsx' | 'csv' | 'pdf' | 'docx' | 'xls' | 'html';
+          format?: SheetExportFormat;
+          target?: SheetIoTarget;
           data?: Record<string, unknown>;
         } = {}
       ) {
         const rawSnap = saveSnapshot();
+        const fmt = (exportOptions.format ?? 'xlsx') as SheetExportFormat;
+        const target = exportOptions.target ?? options.defaultIoTarget ?? 'browser';
+        if (target !== 'browser') {
+          return ioService.exportSheet({
+            unitId: workbook.getId(),
+            snapshot: rawSnap,
+            format: fmt,
+            data: exportOptions.data,
+            target,
+          });
+        }
         const snap = exportOptions.data
           ? compileWorkbookWithDataset(rawSnap, exportOptions.data, {
               implicitExpand: templateService.getImplicitExpand(workbook.getId()),
             })
           : rawSnap;
-        const fmt = exportOptions.format ?? 'xlsx';
         if (fmt === 'csv') return new TextEncoder().encode(io.encodeCsv(snap));
         if (fmt === 'html') return new TextEncoder().encode(io.encodeHtml(snap));
         if (fmt === 'pdf') return io.encodePdf(snap);

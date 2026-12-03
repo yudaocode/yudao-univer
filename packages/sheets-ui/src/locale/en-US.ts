@@ -68,6 +68,7 @@ const enUS: ISheetsUILocale = {
       tagColorLabel: 'Tag Accent Color',
     },
     modal: {
+      tabImport: 'Import Workbook (.xlsx/.xls/.csv/.xml)',
       tabExport: 'Live Expansion Preview & Export (.xlsx)',
       tabPrint: 'Pre-Printed Form · Multi-Column · Print Preview',
       tabJson: '{ } Univer IWorkbookData Contract',

@@ -29,13 +29,17 @@ import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import '@univerjs/ui/facade';
 import { UniverWatermarkPlugin } from '@univerjs/watermark';
 import {
+  type DocExportFormat,
+  type DocIoTarget,
   type IDocIoAdapter,
+  IDocIoService,
   IDocSdtService,
   type IDocTableRowLoopConfig,
   InsertDocSdtCommand,
   listDocSdtControls,
   parseTableRowsInStream,
   readDocTemplateMetadataFromSnapshot,
+  ReplaceDocUnitSnapshotCommand,
   SetDocTableRowLoopCommand,
   UniverDocsExtPlugin,
   writeDocTemplateMetadataToSnapshot,
@@ -186,9 +190,23 @@ export async function mountWorkbench(
     univer.registerPlugin(UniverDocsHyperLinkUIPlugin);
     univer.registerPlugin(UniverFindReplacePlugin);
     univer.registerPlugin(UniverWatermarkPlugin);
+    const resolvedIoAdapter: IDocIoAdapter | undefined =
+      options.ioAdapter ??
+      (options.io || options.onSave
+        ? {
+            name: 'browser-host-doc-io',
+            defaultIoTarget: options.defaultIoTarget,
+            browserFormats: options.io?.browserFormats,
+            serverFormats: options.io?.serverFormats,
+            importDoc: options.io?.importDoc,
+            exportDoc: options.io?.exportDoc,
+            onSave: options.onSave ? ({ snapshot }) => options.onSave!(snapshot) : undefined,
+          }
+        : undefined);
     univer.registerPlugin(UniverDocsExtPlugin, {
       mode: 'design',
-      ...(options.ioAdapter ? { io: options.ioAdapter } : {}),
+      defaultIoTarget: options.defaultIoTarget,
+      ...(resolvedIoAdapter ? { io: resolvedIoAdapter } : {}),
     });
     univer.registerPlugin(UniverDocsExtUIPlugin, {
       defaultOpenInspector: options.defaultOpenInspector ?? true,
@@ -235,13 +253,17 @@ export async function mountWorkbench(
 
     const setDatasets = (datasets?: HostDatasetInput[]) => {
       const current = sdtService.getTemplateMetadata(unitId);
+      const nextDatasets =
+        datasets !== undefined
+          ? normalizeHostDatasetsForDocs(datasets)
+          : current.datasets ?? storedMetadata.datasets ?? [];
       sdtService.setTemplateMetadata(unitId, {
         ...current,
-        datasets: normalizeHostDatasetsForDocs(datasets),
+        datasets: nextDatasets,
         ...(options.sampleData !== undefined ? { sampleData: cloneSnapshot(options.sampleData) } : {}),
       });
     };
-    setDatasets(options.datasets ?? []);
+    setDatasets(options.datasets);
 
     const getBody = () => docHandle.getDocumentDataModel().getSnapshot().body || { dataStream: '' };
     const getRowLoops = () => cloneSnapshot(sdtService.getTemplateMetadata(unitId).tableRowLoops || {});
@@ -348,6 +370,45 @@ export async function mountWorkbench(
       return saved;
     };
 
+    const ioService = injector.get(IDocIoService);
+    const toDocFile = (
+      input: File | Blob | Uint8Array | ArrayBuffer,
+      fallbackName = 'imported.docx'
+    ): File => {
+      if (typeof File !== 'undefined' && input instanceof File) return input;
+      const u8 =
+        input instanceof Uint8Array
+          ? input
+          : input instanceof ArrayBuffer
+            ? new Uint8Array(input)
+            : null;
+      const blob = u8 ? new Blob([u8 as BlobPart]) : (input as Blob);
+      if (typeof File !== 'undefined') {
+        return new File([blob], (input as any)?.name || fallbackName);
+      }
+      return Object.assign(blob, { name: (input as any)?.name || fallbackName }) as File;
+    };
+
+    const loadSnapshot = async (nextSnap: Partial<IDocumentData>) => {
+      const prepared = cloneSnapshot((nextSnap as IDocumentData) || createEmptyDocument());
+      const incomingMeta = readDocTemplateMetadataFromSnapshot(prepared);
+      if (Object.prototype.hasOwnProperty.call(incomingMeta, 'datasets')) {
+        (storedMetadata as any).datasets = cloneSnapshot(incomingMeta.datasets);
+      }
+      if (Object.prototype.hasOwnProperty.call(incomingMeta, 'sampleData')) {
+        (storedMetadata as any).sampleData = cloneSnapshot(incomingMeta.sampleData);
+      }
+      await commandService.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
+        unitId,
+        snapshot: prepared,
+        allowInViewMode: true,
+      });
+      if (options.datasets !== undefined && (!incomingMeta.datasets || incomingMeta.datasets.length === 0)) {
+        setDatasets(options.datasets);
+      }
+      return saveSnapshot();
+    };
+
     return {
       type: 'word' as const,
       mode: 'workbench' as const,
@@ -355,6 +416,29 @@ export async function mountWorkbench(
       document: docHandle,
       getSnapshot: saveSnapshot,
       save: saveSnapshot,
+      loadSnapshot,
+      getIoCapabilities: () => ioService.getIoCapabilities(),
+      stageImport: async (
+        file: File | Blob | Uint8Array | ArrayBuffer,
+        importOptions: { target?: DocIoTarget; fileName?: string } = {}
+      ) =>
+        ioService.importDocWithReport(toDocFile(file, importOptions.fileName), {
+          unitId,
+          target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
+        }),
+      importFile: async (
+        file: File | Blob | Uint8Array | ArrayBuffer,
+        importOptions: { target?: DocIoTarget; fileName?: string } = {}
+      ) => {
+        const res = await ioService.importDocWithReport(
+          toDocFile(file, importOptions.fileName),
+          {
+            unitId,
+            target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
+          }
+        );
+        return loadSnapshot(res.snapshot);
+      },
       setDatasets,
       getActiveRow,
       getRowLoops,
@@ -372,13 +456,23 @@ export async function mountWorkbench(
         for (const d of disposables) d?.dispose?.();
         univer.dispose();
       },
-      async exportFile(exportOptions: { format?: 'docx' | 'md' | 'html' | 'pdf' } = {}) {
+      async exportFile(
+        exportOptions: {
+          format?: DocExportFormat;
+          target?: DocIoTarget;
+          data?: Record<string, unknown>;
+        } = {}
+      ) {
         const snap = saveSnapshot();
-        const fmt = exportOptions.format ?? 'docx';
-        if (fmt === 'md') return new TextEncoder().encode(io.encodeMarkdown(snap));
-        if (fmt === 'html') return new TextEncoder().encode(io.encodeHtml(snap));
-        if (fmt === 'pdf') return io.encodePdf(snap);
-        return io.encodeDocx(snap);
+        const fmt = (exportOptions.format ?? 'docx') as DocExportFormat;
+        const target = exportOptions.target ?? options.defaultIoTarget ?? 'browser';
+        return ioService.exportDoc({
+          unitId,
+          snapshot: snap,
+          format: fmt,
+          data: exportOptions.data,
+          target,
+        });
       },
     };
   } catch (err) {

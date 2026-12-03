@@ -1,4 +1,14 @@
-import { CanceledError, createIdentifier, Disposable, generateRandomId, type IDisposable } from '@univerjs/core';
+import {
+  CanceledError,
+  createIdentifier,
+  Disposable,
+  generateRandomId,
+  type IDisposable,
+  IUniverInstanceService,
+  Optional,
+  Tools,
+  UniverInstanceType,
+} from '@univerjs/core';
 import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import {
   buildPdfTemplateFromOcrFields,
@@ -6,18 +16,30 @@ import {
   type IPdfAiCopilotAdapter,
   type IPdfOcrFieldInput,
 } from '../adapters/pdf-ai-copilot';
+import { fromPdfmeTemplate } from '../adapters/pdfme-adapter';
 import {
   getRegisteredOcrAdapter,
   type IPdfOcrAdapter,
   registerOcrAdapter,
 } from '../exporter/pdf-convert-and-compliance';
 import { exportPdfBytes, type IPdfExportOptions } from '../exporter/pdf-exporter';
-import type {
-  IPdfjsAssetsConfig,
-  IPdfPageSize,
-  IPdfSourceDocumentRef,
-  IPdfUnitData,
+import { createDefaultPdfUnitData, type PdfUnitModel } from '../models/pdf-unit-model';
+import {
+  type IPdfjsAssetsConfig,
+  type IPdfPage,
+  type IPdfPageSize,
+  type IPdfSourceDocumentRef,
+  type IPdfUnitData,
+  UNIVER_PDF_SCHEMA,
 } from '../types/pdf-data';
+
+export interface IPdfImportWarning {
+  code: string;
+  message: string;
+  count?: number;
+}
+
+export type PdfRawImportWarning = IPdfImportWarning | string;
 
 export type IPdfImportOutcome =
   | {
@@ -25,12 +47,43 @@ export type IPdfImportOutcome =
       mode: 'overlay';
       sourceDocumentRef: IPdfSourceDocumentRef;
       pageSizes: IPdfPageSize[];
+      warnings?: IPdfImportWarning[];
     }
   | {
       /** Replace the entire editable `IPdfUnitData` unit snapshot (e.g. parsed by backend PDF parser) */
       mode: 'snapshot';
       snapshot: IPdfUnitData;
+      warnings?: IPdfImportWarning[];
     };
+
+export type IPdfIoAdapterImportResult =
+  | (Omit<Extract<IPdfImportOutcome, { mode: 'overlay' }>, 'warnings'> & {
+      warnings?: PdfRawImportWarning[];
+    })
+  | (Omit<Extract<IPdfImportOutcome, { mode: 'snapshot' }>, 'warnings'> & {
+      warnings?: PdfRawImportWarning[];
+    })
+  | {
+      snapshot: IPdfUnitData;
+      warnings?: PdfRawImportWarning[];
+    }
+  | IPdfUnitData;
+
+export interface IPdfImportOutcomeReport {
+  snapshot: IPdfUnitData;
+  outcome: IPdfImportOutcome;
+  warnings: IPdfImportWarning[];
+  executedBy: 'browser' | 'server';
+  fileName?: string;
+}
+
+export interface IPdfImportWithReportContext {
+  unitId?: string;
+  snapshot?: IPdfUnitData;
+  target?: PdfIoTarget;
+  password?: string;
+  defaultImport?: (file: File) => Promise<any>;
+}
 
 export interface IPdfImportContext {
   unitId: string;
@@ -83,6 +136,11 @@ export interface IHttpSilentPrintAdapterConfig {
   fetchImpl?: typeof fetch;
 }
 
+export interface IPdfIoFormatListConfig {
+  import?: string[];
+  export?: string[];
+}
+
 /**
  * Pluggable Import / Export / Save / Silent-Print SPI for `@yudaocode/univer-pdfs`.
  * By default, all operations run purely in the browser. Host applications (e.g. Spring Boot / Node.js / Local Print Agent)
@@ -91,8 +149,14 @@ export interface IHttpSilentPrintAdapterConfig {
 export interface IPdfIoAdapter {
   /** Optional human-readable adapter label (e.g. `'frontend-default'` or `'yudao-spring-boot'`) */
   name?: string;
-  /** Custom PDF import hook (supports returning either an `overlay` base PDF or a parsed `snapshot`) */
-  importPdf?: (file: File, context: IPdfImportContext) => Promise<IPdfImportOutcome>;
+  /** Optional default IO target preference (`'auto' | 'browser' | 'server'`) */
+  defaultIoTarget?: PdfIoTarget;
+  /** Optional browser-side supported formats override (`boolean` or `{ import?: string[]; export?: string[] }`) */
+  browserFormats?: IPdfIoFormatListConfig | boolean;
+  /** Optional server-side supported formats declaration (`{ import?: string[]; export?: string[] }`) */
+  serverFormats?: IPdfIoFormatListConfig;
+  /** Custom PDF import hook (supports returning an `overlay` base PDF, a `snapshot` outcome, `{ snapshot, warnings }`, or raw `IPdfUnitData`) */
+  importPdf?: (file: File, context: IPdfImportContext) => Promise<IPdfIoAdapterImportResult>;
   /** Custom PDF export hook (can call backend PDF engine or wrap `context.defaultExport()`) */
   exportPdf?: (context: IPdfExportContext) => Promise<Uint8Array | ArrayBuffer | Blob>;
   /** Custom template persistence hook triggered when saving template snapshot to host system */
@@ -241,6 +305,12 @@ export function computePdfPayloadDigest(input: string | Uint8Array): string {
   return `fnv64:${d1}${d2}:${approxBytes}:${len}`;
 }
 
+export interface IPdfIoFormatCapability {
+  browser: boolean;
+  server: boolean;
+  defaultTarget: 'browser' | 'server';
+}
+
 export interface IPdfIoCapabilities {
   browser: {
     importOverlayPdf: true;
@@ -254,7 +324,12 @@ export interface IPdfIoCapabilities {
     onSave: boolean;
     silentPrint: boolean;
   };
+  defaultIoTarget: PdfIoTarget;
   recommendedDefaultTarget: 'server' | 'browser';
+  formats: {
+    import: Record<string, IPdfIoFormatCapability>;
+    export: Record<string, IPdfIoFormatCapability>;
+  };
 }
 
 export interface IPdfIoService {
@@ -262,6 +337,8 @@ export interface IPdfIoService {
   getAdapter(): IPdfIoAdapter;
   setAdapter(adapter: IPdfIoAdapter): void;
   patchAdapter(patch: Partial<IPdfIoAdapter>): void;
+  getDefaultIoTarget(): PdfIoTarget;
+  setDefaultIoTarget(target: PdfIoTarget): void;
   getIoCapabilities(): IPdfIoCapabilities;
 
   getAiCopilotAdapter(): IPdfAiCopilotAdapter;
@@ -285,6 +362,11 @@ export interface IPdfIoService {
       password?: string;
     }
   ): Promise<IPdfImportOutcome>;
+
+  importPdfWithReport(
+    file: File,
+    context?: IPdfImportWithReportContext
+  ): Promise<IPdfImportOutcomeReport>;
 
   exportPdf(params: {
     unitId: string;
@@ -389,7 +471,320 @@ export interface IPdfImportSourceOptions {
 export type IPdfImportSourceResult = IPdfImportOutcome & {
   mode: 'overlay';
   bytes: Uint8Array;
+  warnings?: IPdfImportWarning[];
 };
+
+function countJsInActionDict(
+  actionDict: any,
+  doc: any,
+  PDFArrayCtor: any,
+  PDFDictCtor: any,
+  PDFNameCtor: any,
+  visited = new Set<unknown>()
+): number {
+  if (!actionDict || visited.has(actionDict)) return 0;
+  visited.add(actionDict);
+
+  let count = 0;
+  const actionType = actionDict.get?.(PDFNameCtor.of('S'))?.toString?.() || '';
+  const hasJsEntry = actionDict.get?.(PDFNameCtor.of('JS')) !== undefined;
+  if (actionType === '/JavaScript' || hasJsEntry) {
+    count += 1;
+  }
+
+  const nextObj = actionDict.lookup?.(PDFNameCtor.of('Next'));
+  if (nextObj instanceof PDFDictCtor) {
+    count += countJsInActionDict(nextObj, doc, PDFArrayCtor, PDFDictCtor, PDFNameCtor, visited);
+  } else if (nextObj instanceof PDFArrayCtor) {
+    for (let i = 0; i < nextObj.size(); i++) {
+      const sub = nextObj.lookupMaybe(i, PDFDictCtor);
+      if (sub) {
+        count += countJsInActionDict(sub, doc, PDFArrayCtor, PDFDictCtor, PDFNameCtor, visited);
+      }
+    }
+  }
+  return count;
+}
+
+function inspectPdfDocumentImportWarnings(
+  doc: any,
+  pdfLib: { PDFArray: any; PDFDict: any; PDFName: any }
+): IPdfImportWarning[] {
+  const { PDFArray, PDFDict, PDFName } = pdfLib;
+  const warnings: IPdfImportWarning[] = [];
+
+  let acroFieldCount = 0;
+  const acroFormDict = doc.catalog.lookupMaybe(PDFName.of('AcroForm'), PDFDict);
+  if (acroFormDict) {
+    try {
+      acroFieldCount = doc.getForm().getFields().length;
+    } catch {
+      const fieldsArr = acroFormDict.lookupMaybe(PDFName.of('Fields'), PDFArray);
+      if (fieldsArr) {
+        acroFieldCount = fieldsArr.size();
+      }
+    }
+  }
+
+  let jsCount = 0;
+  const namesDict = doc.catalog.lookupMaybe(PDFName.of('Names'), PDFDict);
+  const jsNameTree = namesDict?.lookupMaybe(PDFName.of('JavaScript'), PDFDict);
+  if (jsNameTree) {
+    const namesArr = jsNameTree.lookupMaybe(PDFName.of('Names'), PDFArray);
+    jsCount += namesArr ? Math.max(1, Math.floor(namesArr.size() / 2)) : 1;
+  }
+
+  const openAction = doc.catalog.lookupMaybe(PDFName.of('OpenAction'), PDFDict);
+  if (openAction) {
+    jsCount += countJsInActionDict(openAction, doc, PDFArray, PDFDict, PDFName);
+  }
+
+  const catalogAA = doc.catalog.lookupMaybe(PDFName.of('AA'), PDFDict);
+  if (catalogAA) {
+    for (const [, actionRef] of catalogAA.entries()) {
+      const act = doc.context.lookupMaybe(actionRef, PDFDict);
+      if (act) {
+        jsCount += countJsInActionDict(act, doc, PDFArray, PDFDict, PDFName);
+      }
+    }
+  }
+
+  let activeAnnotationCount = 0;
+  let orphanWidgetCount = 0;
+  for (const page of doc.getPages()) {
+    const pageAA = page.node.lookupMaybe(PDFName.of('AA'), PDFDict);
+    if (pageAA) {
+      for (const [, actionRef] of pageAA.entries()) {
+        const act = doc.context.lookupMaybe(actionRef, PDFDict);
+        if (act) {
+          jsCount += countJsInActionDict(act, doc, PDFArray, PDFDict, PDFName);
+        }
+      }
+    }
+    const annots = page.node.Annots();
+    if (annots instanceof PDFArray) {
+      for (let i = 0; i < annots.size(); i++) {
+        const annot = annots.lookupMaybe(i, PDFDict);
+        if (!annot) continue;
+        const subtypeObj = annot.get(PDFName.of('Subtype'));
+        const subtype = subtypeObj ? subtypeObj.toString() : '';
+        if (subtype === '/Widget') {
+          orphanWidgetCount += 1;
+        } else if (subtype !== '/Popup') {
+          activeAnnotationCount += 1;
+        }
+
+        const annotAction = annot.lookupMaybe(PDFName.of('A'), PDFDict);
+        if (annotAction) {
+          jsCount += countJsInActionDict(annotAction, doc, PDFArray, PDFDict, PDFName);
+        }
+        const annotAA = annot.lookupMaybe(PDFName.of('AA'), PDFDict);
+        if (annotAA) {
+          for (const [, actionRef] of annotAA.entries()) {
+            const act = doc.context.lookupMaybe(actionRef, PDFDict);
+            if (act) {
+              jsCount += countJsInActionDict(act, doc, PDFArray, PDFDict, PDFName);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const totalAcroFields = acroFieldCount > 0 ? acroFieldCount : orphanWidgetCount;
+  if (totalAcroFields > 0) {
+    warnings.push({
+      code: 'ACROFORM_FIELDS_DETECTED',
+      message: `检测到 ${totalAcroFields} 个交互式 AcroForm 表单域，底图叠加模式下将按静态页面保留。`,
+      count: totalAcroFields,
+    });
+  }
+  if (jsCount > 0) {
+    warnings.push({
+      code: 'EMBEDDED_JAVASCRIPT_DETECTED',
+      message: `检测到 ${jsCount} 处内嵌 PDF JavaScript 脚本，导入与导出时已禁用脚本执行。`,
+      count: jsCount,
+    });
+  }
+  if (activeAnnotationCount > 0) {
+    warnings.push({
+      code: 'ACTIVE_ANNOTATIONS_DETECTED',
+      message: `检测到 ${activeAnnotationCount} 个活动批注或链接对象，底图叠加模式下将按静态外观保留。`,
+      count: activeAnnotationCount,
+    });
+  }
+
+  return warnings;
+}
+
+export function normalizePdfImportWarnings(
+  raw?: ReadonlyArray<IPdfImportWarning | string> | null
+): IPdfImportWarning[] {
+  if (!Array.isArray(raw)) return [];
+  const normalized: IPdfImportWarning[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed) {
+        normalized.push({
+          code: `IMPORT_WARNING_${i + 1}`,
+          message: trimmed,
+        });
+      }
+    } else if (item && typeof item === 'object' && typeof item.message === 'string') {
+      normalized.push({
+        code: item.code || `IMPORT_WARNING_${i + 1}`,
+        message: item.message,
+        ...(typeof item.count === 'number' ? { count: item.count } : {}),
+      });
+    }
+  }
+  return normalized;
+}
+
+export function buildOverlayImportCandidateSnapshot(
+  baseSnapshot: IPdfUnitData,
+  outcome: Extract<IPdfImportOutcome, { mode: 'overlay' }>
+): IPdfUnitData {
+  const prevSnapshot = Tools.deepClone(baseSnapshot);
+  const existingOrder = prevSnapshot.document?.pageOrder ?? [];
+  const pageSizes = outcome.pageSizes ?? [];
+  const totalPages = Math.max(1, pageSizes.length || outcome.sourceDocumentRef.pageCount || 1);
+
+  const nextPages: Record<string, IPdfPage> = {};
+  const nextPageOrder: string[] = [];
+  const nextElementsByPage = Tools.deepClone(prevSnapshot.editState?.elementsByPage ?? {});
+  const nextElementOrderByPage = Tools.deepClone(prevSnapshot.editState?.elementOrderByPage ?? {});
+
+  for (let i = 0; i < totalPages; i++) {
+    const pid = existingOrder[i] || `page-${generateRandomId(6)}`;
+    nextPageOrder.push(pid);
+    const resolvedSize = pageSizes[i] ?? pageSizes[0] ?? prevSnapshot.document.pageSize;
+    nextPages[pid] = {
+      id: pid,
+      title: `Page ${i + 1}`,
+      sourcePageNumber: i + 1,
+      pageSize: Tools.deepClone(resolvedSize),
+      backgroundColor: '#ffffff',
+    };
+    if (!nextElementsByPage[pid]) nextElementsByPage[pid] = {};
+    if (!nextElementOrderByPage[pid]) nextElementOrderByPage[pid] = [];
+  }
+
+  return {
+    ...prevSnapshot,
+    sourceDocumentRef: Tools.deepClone(outcome.sourceDocumentRef),
+    document: {
+      ...prevSnapshot.document,
+      pageSize: Tools.deepClone(pageSizes[0] ?? prevSnapshot.document.pageSize),
+      pages: nextPages,
+      pageOrder: nextPageOrder,
+    },
+    editState: {
+      ...prevSnapshot.editState,
+      elementsByPage: nextElementsByPage,
+      elementOrderByPage: nextElementOrderByPage,
+    },
+  };
+}
+
+function normalizeAdapterImportResult(raw: unknown): {
+  outcome: IPdfImportOutcome;
+  warnings: IPdfImportWarning[];
+} {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('[UniverPdfs] Invalid importPdf result: expected an IPdfImportOutcome or IPdfUnitData object.');
+  }
+
+  const record = raw as Record<string, any>;
+  if (record.mode === 'overlay') {
+    const warnings = normalizePdfImportWarnings(record.warnings);
+    return {
+      outcome: {
+        mode: 'overlay',
+        sourceDocumentRef: Tools.deepClone(record.sourceDocumentRef),
+        pageSizes: Tools.deepClone(record.pageSizes ?? []),
+        ...(warnings.length > 0 ? { warnings } : {}),
+      },
+      warnings,
+    };
+  }
+
+  if (record.mode === 'snapshot') {
+    const warnings = normalizePdfImportWarnings(record.warnings);
+    const clonedSnapshot = Tools.deepClone(record.snapshot as IPdfUnitData);
+    return {
+      outcome: {
+        mode: 'snapshot',
+        snapshot: clonedSnapshot,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      },
+      warnings,
+    };
+  }
+
+  if (record.snapshot && typeof record.snapshot === 'object') {
+    const warnings = normalizePdfImportWarnings(record.warnings);
+    const clonedSnapshot = Tools.deepClone(record.snapshot as IPdfUnitData);
+    return {
+      outcome: {
+        mode: 'snapshot',
+        snapshot: clonedSnapshot,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      },
+      warnings,
+    };
+  }
+
+  if ('schema' in record || 'document' in record) {
+    const warnings = normalizePdfImportWarnings(record.warnings);
+    const clonedSnapshot = Tools.deepClone(record as unknown as IPdfUnitData);
+    delete (clonedSnapshot as unknown as Record<string, unknown>).warnings;
+    return {
+      outcome: {
+        mode: 'snapshot',
+        snapshot: clonedSnapshot,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      },
+      warnings,
+    };
+  }
+
+  throw new Error('[UniverPdfs] Unsupported importPdf adapter return payload.');
+}
+
+function normalizeFormatKeys(formats?: string[]): string[] {
+  if (!Array.isArray(formats)) return [];
+  return formats
+    .map((f) => String(f || '').trim().replace(/^\./, '').toLowerCase())
+    .filter(Boolean);
+}
+
+function detectImportFileFormat(file: File): 'pdf' | 'json' {
+  const lowerName = String(file?.name || '').toLowerCase();
+  const mime = String(file?.type || '').toLowerCase();
+  if (lowerName.endsWith('.json') || mime === 'application/json') {
+    return 'json';
+  }
+  return 'pdf';
+}
+
+function attachSuggestedFallbackAndThrow(err: unknown, fallback: 'browser' | 'server'): never {
+  if (err && typeof err === 'object') {
+    if (!(err as Record<string, unknown>).suggestedFallback) {
+      try {
+        (err as Record<string, unknown>).suggestedFallback = fallback;
+      } catch {
+        // Ignore non-extensible error instances
+      }
+    }
+    throw err;
+  }
+  const wrapped: Error & { suggestedFallback?: 'browser' | 'server' } = new Error(String(err));
+  wrapped.suggestedFallback = fallback;
+  throw wrapped;
+}
 
 /**
  * Validates and imports a PDF source (`File`, `Blob`, `ArrayBuffer`, `Uint8Array`, or Base64 / Data URI string).
@@ -446,8 +841,9 @@ export async function importPdfSource(
     );
   }
 
-  const { PDFDocument } = await import('pdf-lib');
+  const { PDFArray, PDFDict, PDFDocument, PDFName } = await import('pdf-lib');
   let pageSizes: IPdfPageSize[] = [];
+  let warnings: IPdfImportWarning[] = [];
 
   try {
     const doc = await PDFDocument.load(bytes);
@@ -465,6 +861,7 @@ export async function importPdfSource(
       const { width, height } = p.getSize();
       return { width, height, preset: 'CUSTOM' };
     });
+    warnings = inspectPdfDocumentImportWarnings(doc, { PDFArray, PDFDict, PDFName });
   } catch (err: any) {
     if (err instanceof PdfImportError) {
       throw err;
@@ -541,6 +938,7 @@ export async function importPdfSource(
             const { width, height } = p.getSize();
             return { width, height, preset: 'CUSTOM' };
           });
+          warnings = inspectPdfDocumentImportWarnings(doc, { PDFArray, PDFDict, PDFName });
         } catch (fallbackErr: any) {
           if (fallbackErr instanceof PdfImportError) throw fallbackErr;
           throw new PdfImportError(
@@ -568,11 +966,63 @@ export async function importPdfSource(
       pageCount: pageSizes.length,
     },
     pageSizes,
+    warnings,
   };
 }
 
-async function fallbackReadFileAsOverlay(file: File, password?: string): Promise<IPdfImportOutcome> {
-  return importPdfSource(file, { fileName: file.name || 'imported.pdf', password });
+async function fallbackReadFileAsOutcome(
+  file: File,
+  baseSnapshot: IPdfUnitData,
+  password?: string
+): Promise<IPdfImportOutcome> {
+  if (detectImportFileFormat(file) === 'json') {
+    const rawText =
+      typeof file.text === 'function'
+        ? await file.text()
+        : new TextDecoder().decode(await file.arrayBuffer());
+    let parsed: any;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch (err: any) {
+      throw new PdfImportError(
+        'INVALID_PDF_HEADER',
+        `JSON 模板解析失败: ${err?.message || String(err)}`
+      );
+    }
+
+    if (parsed?.schema === UNIVER_PDF_SCHEMA || (parsed?.document && parsed?.editState)) {
+      return {
+        mode: 'snapshot',
+        snapshot: createDefaultPdfUnitData({
+          ...parsed,
+          id: parsed.id || baseSnapshot.id,
+        }),
+      };
+    }
+
+    if (parsed?.schemas && Array.isArray(parsed.schemas)) {
+      return {
+        mode: 'snapshot',
+        snapshot: fromPdfmeTemplate(parsed, {
+          id: baseSnapshot.id,
+          name: (file.name || baseSnapshot.name || 'Imported Template').replace(/\.json$/i, ''),
+        }),
+      };
+    }
+
+    throw new PdfImportError(
+      'INVALID_PDF_HEADER',
+      '未识别的 JSON 模板格式：请提供标准 IPdfUnitData 或 pdfme Template JSON。'
+    );
+  }
+
+  const imported = await importPdfSource(file, { fileName: file.name || 'imported.pdf', password });
+  return {
+    mode: 'overlay',
+    sourceDocumentRef: imported.sourceDocumentRef,
+    pageSizes: imported.pageSizes,
+    ...(imported.warnings?.length ? { warnings: imported.warnings } : {}),
+  };
 }
 
 export class PdfIoService extends Disposable implements IPdfIoService {
@@ -585,8 +1035,12 @@ export class PdfIoService extends Disposable implements IPdfIoService {
   private _aiCopilotAdapter: IPdfAiCopilotAdapter = { name: 'builtin-mm-layout-engine' };
   private _ocrAdapter: IPdfOcrAdapter | null = null;
   private _pdfjsAssets?: IPdfjsAssetsConfig;
+  private _serviceDefaultIoTarget?: PdfIoTarget;
 
-  constructor() {
+  constructor(
+    @Optional(IUniverInstanceService)
+    private readonly _univerInstanceService?: IUniverInstanceService
+  ) {
     super();
     this.disposeWithMe({
       dispose: () => {
@@ -639,6 +1093,9 @@ export class PdfIoService extends Disposable implements IPdfIoService {
   }
 
   setAdapter(adapter: IPdfIoAdapter): void {
+    if (adapter.defaultIoTarget !== undefined) {
+      this._serviceDefaultIoTarget = undefined;
+    }
     this._adapter$.next({
       name: adapter.name ?? 'custom-adapter',
       ...adapter,
@@ -646,9 +1103,25 @@ export class PdfIoService extends Disposable implements IPdfIoService {
   }
 
   patchAdapter(patch: Partial<IPdfIoAdapter>): void {
+    if (patch.defaultIoTarget !== undefined) {
+      this._serviceDefaultIoTarget = undefined;
+    }
     this._adapter$.next({
       ...this._adapter$.getValue(),
       ...patch,
+    });
+  }
+
+  getDefaultIoTarget(): PdfIoTarget {
+    return this._serviceDefaultIoTarget ?? this._adapter$.getValue().defaultIoTarget ?? 'auto';
+  }
+
+  setDefaultIoTarget(target: PdfIoTarget): void {
+    const normalized: PdfIoTarget =
+      target === 'browser' || target === 'server' || target === 'auto' ? target : 'auto';
+    this._serviceDefaultIoTarget = normalized;
+    this._adapter$.next({
+      ...this._adapter$.getValue(),
     });
   }
 
@@ -696,7 +1169,97 @@ export class PdfIoService extends Disposable implements IPdfIoService {
 
   getIoCapabilities(): IPdfIoCapabilities {
     const adapter = this._adapter$.getValue();
-    const hasServerIo = Boolean(adapter.importPdf || adapter.exportPdf);
+    const defaultIoTarget = this.getDefaultIoTarget();
+    const serverImportPdf = Boolean(adapter.importPdf);
+    const serverExportPdf = Boolean(adapter.exportPdf);
+    const hasServerIo = serverImportPdf || serverExportPdf;
+
+    const recommendedDefaultTarget: 'server' | 'browser' =
+      defaultIoTarget === 'browser'
+        ? 'browser'
+        : defaultIoTarget === 'server'
+          ? 'server'
+          : hasServerIo
+            ? 'server'
+            : 'browser';
+
+    const browserFmtCfg =
+      adapter.browserFormats && typeof adapter.browserFormats === 'object'
+        ? adapter.browserFormats
+        : undefined;
+    const browserImportList = browserFmtCfg?.import
+      ? normalizeFormatKeys(browserFmtCfg.import)
+      : null;
+    const browserExportList = browserFmtCfg?.export
+      ? normalizeFormatKeys(browserFmtCfg.export)
+      : null;
+    const serverImportList = adapter.serverFormats?.import
+      ? normalizeFormatKeys(adapter.serverFormats.import)
+      : null;
+    const serverExportList = adapter.serverFormats?.export
+      ? normalizeFormatKeys(adapter.serverFormats.export)
+      : null;
+
+    const importFormatKeys = new Set<string>([
+      'pdf',
+      'json',
+      ...(browserImportList ?? []),
+      ...(serverImportList ?? []),
+    ]);
+    const exportFormatKeys = new Set<string>([
+      'pdf',
+      'json',
+      ...(browserExportList ?? []),
+      ...(serverExportList ?? []),
+    ]);
+
+    const resolveTargetForCap = (serverSupported: boolean): 'browser' | 'server' => {
+      if (defaultIoTarget === 'server') return 'server';
+      if (defaultIoTarget === 'browser') return 'browser';
+      return serverSupported ? 'server' : 'browser';
+    };
+
+    const importFormats: Record<string, IPdfIoFormatCapability> = {};
+    for (const fmt of importFormatKeys) {
+      const browserSupported =
+        adapter.browserFormats === false
+          ? false
+          : browserImportList !== null
+            ? browserImportList.includes(fmt)
+            : fmt === 'pdf' || fmt === 'json';
+      const serverSupported = !serverImportPdf
+        ? false
+        : serverImportList !== null
+          ? serverImportList.includes(fmt)
+          : fmt === 'pdf';
+      importFormats[fmt] = {
+        browser: browserSupported,
+        server: serverSupported,
+        defaultTarget: resolveTargetForCap(serverSupported),
+      };
+    }
+
+    const exportFormats: Record<string, IPdfIoFormatCapability> = {};
+    for (const fmt of exportFormatKeys) {
+      const browserSupported =
+        adapter.browserFormats === false
+          ? false
+          : browserExportList !== null
+            ? browserExportList.includes(fmt)
+            : fmt === 'pdf' || fmt === 'json';
+      const serverSupported =
+        fmt === 'pdf'
+          ? serverExportPdf && (serverExportList !== null ? serverExportList.includes('pdf') : true)
+          : Boolean(adapter.exportPdf || adapter.onSave) &&
+            serverExportList !== null &&
+            serverExportList.includes(fmt);
+      exportFormats[fmt] = {
+        browser: browserSupported,
+        server: serverSupported,
+        defaultTarget: resolveTargetForCap(serverSupported),
+      };
+    }
+
     return {
       browser: {
         importOverlayPdf: true,
@@ -705,12 +1268,55 @@ export class PdfIoService extends Disposable implements IPdfIoService {
       },
       server: {
         adapterName: adapter.name || 'frontend-default',
-        importPdf: Boolean(adapter.importPdf),
-        exportPdf: Boolean(adapter.exportPdf),
+        importPdf: serverImportPdf,
+        exportPdf: serverExportPdf,
         onSave: Boolean(adapter.onSave),
         silentPrint: Boolean(adapter.onSilentPrint),
       },
-      recommendedDefaultTarget: hasServerIo ? 'server' : 'browser',
+      defaultIoTarget,
+      recommendedDefaultTarget,
+      formats: {
+        import: importFormats,
+        export: exportFormats,
+      },
+    };
+  }
+
+  private _resolveBaseSnapshotForImport(context?: {
+    unitId?: string;
+    snapshot?: IPdfUnitData;
+  }): { unitId: string; baseSnapshot: IPdfUnitData } {
+    if (context?.snapshot) {
+      const cloned = Tools.deepClone(context.snapshot);
+      return {
+        unitId: context.unitId || cloned.id,
+        baseSnapshot: cloned,
+      };
+    }
+
+    if (this._univerInstanceService) {
+      const unit = context?.unitId
+        ? this._univerInstanceService.getUnit<PdfUnitModel>(
+            context.unitId,
+            UniverInstanceType.UNIVER_PDF
+          )
+        : this._univerInstanceService.getCurrentUnitOfType<PdfUnitModel>(
+            UniverInstanceType.UNIVER_PDF
+          );
+      if (unit) {
+        return {
+          unitId: unit.getUnitId(),
+          baseSnapshot: unit.save(),
+        };
+      }
+    }
+
+    const fallback = createDefaultPdfUnitData(
+      context?.unitId ? { id: context.unitId } : undefined
+    );
+    return {
+      unitId: fallback.id,
+      baseSnapshot: fallback,
     };
   }
 
@@ -724,34 +1330,82 @@ export class PdfIoService extends Disposable implements IPdfIoService {
       password?: string;
     }
   ): Promise<IPdfImportOutcome> {
-    const defaultImport =
-      context.defaultImport ?? ((f: File) => fallbackReadFileAsOverlay(f, context.password));
-    const adapter = this._adapter$.getValue();
-    const requested = context.target ?? 'auto';
-    const effective: 'browser' | 'server' =
-      requested === 'auto' ? (adapter.importPdf ? 'server' : 'browser') : requested;
+    const report = await this.importPdfWithReport(file, context);
+    return report.outcome;
+  }
 
+  async importPdfWithReport(
+    file: File,
+    context?: IPdfImportWithReportContext
+  ): Promise<IPdfImportOutcomeReport> {
+    const { unitId, baseSnapshot } = this._resolveBaseSnapshotForImport(context);
+    const adapter = this._adapter$.getValue();
+    const caps = this.getIoCapabilities();
+    const fmt = detectImportFileFormat(file);
+    const fmtCap = caps.formats.import[fmt] ?? caps.formats.import.pdf;
+
+    const requested = context?.target ?? this.getDefaultIoTarget();
+    const effective: 'browser' | 'server' =
+      requested === 'auto' ? fmtCap.defaultTarget : requested;
+
+    const defaultImport = async (f: File): Promise<IPdfImportOutcome> => {
+      if (context?.defaultImport) {
+        const customRaw = await context.defaultImport(f);
+        return normalizeAdapterImportResult(customRaw).outcome;
+      }
+      return fallbackReadFileAsOutcome(f, baseSnapshot, context?.password);
+    };
+
+    let rawResult: unknown;
     if (effective === 'server') {
-      if (!adapter.importPdf) {
+      if (!adapter.importPdf || !fmtCap.server) {
         throw new PdfIoTargetError(
           '当前未配置服务端 PDF 导入接口（importPdf），未自动降级至浏览器端；请先接入服务端适配器或改选「浏览器处理」'
         );
       }
-      return adapter.importPdf(file, {
-        unitId: context.unitId,
-        snapshot: context.snapshot,
-        defaultImport,
-      });
+      try {
+        rawResult = await adapter.importPdf(file, {
+          unitId,
+          snapshot: Tools.deepClone(baseSnapshot),
+          defaultImport,
+        });
+      } catch (err) {
+        attachSuggestedFallbackAndThrow(err, 'browser');
+      }
+    } else {
+      if (!context?.defaultImport && !fmtCap.browser) {
+        attachSuggestedFallbackAndThrow(
+          new Error(`当前浏览器端未启用 .${fmt} 格式导入；请切换为「服务端处理」重试`),
+          'server'
+        );
+      }
+      try {
+        rawResult = context?.defaultImport
+          ? await context.defaultImport(file)
+          : await fallbackReadFileAsOutcome(file, baseSnapshot, context?.password);
+      } catch (err) {
+        attachSuggestedFallbackAndThrow(err, 'server');
+      }
     }
 
-    try {
-      return await defaultImport(file);
-    } catch (err: any) {
-      if (err && typeof err === 'object') {
-        err.suggestedFallback = 'server';
-      }
-      throw err;
-    }
+    const { outcome, warnings } = normalizeAdapterImportResult(rawResult);
+    const candidateSnapshot =
+      outcome.mode === 'snapshot'
+        ? Tools.deepClone(outcome.snapshot)
+        : buildOverlayImportCandidateSnapshot(baseSnapshot, outcome);
+
+    return {
+      snapshot: candidateSnapshot,
+      outcome,
+      warnings,
+      executedBy: effective,
+      fileName:
+        file?.name ||
+        (outcome.mode === 'overlay'
+          ? outcome.sourceDocumentRef.fileName
+          : candidateSnapshot.name) ||
+        undefined,
+    };
   }
 
   async exportPdf(params: {
@@ -774,24 +1428,31 @@ export class PdfIoService extends Disposable implements IPdfIoService {
 
     const defaultExport = () => exportPdfBytes(params.snapshot, params.data, params.options);
     const adapter = this._adapter$.getValue();
-    const requested = params.target ?? 'auto';
+    const caps = this.getIoCapabilities();
+    const pdfExportCap = caps.formats.export.pdf;
+    const requested = params.target ?? this.getDefaultIoTarget();
     const effective: 'browser' | 'server' =
-      requested === 'auto' ? (adapter.exportPdf ? 'server' : 'browser') : requested;
+      requested === 'auto' ? pdfExportCap.defaultTarget : requested;
 
     if (effective === 'server') {
-      if (!adapter.exportPdf) {
+      if (!adapter.exportPdf || !pdfExportCap.server) {
         throw new PdfIoTargetError(
           '当前未配置服务端 PDF 导出接口（exportPdf），未自动降级至浏览器端；请先接入服务端适配器或改选「浏览器处理」'
         );
       }
-      const raw = await adapter.exportPdf({
-        unitId: params.unitId,
-        snapshot: params.snapshot,
-        data: params.data,
-        options: params.options,
-        defaultExport,
-      });
-      const bytes = await normalizeBinaryToUint8Array(raw);
+      let bytes: Uint8Array;
+      try {
+        const raw = await adapter.exportPdf({
+          unitId: params.unitId,
+          snapshot: params.snapshot,
+          data: params.data,
+          options: params.options,
+          defaultExport,
+        });
+        bytes = await normalizeBinaryToUint8Array(raw);
+      } catch (err) {
+        attachSuggestedFallbackAndThrow(err, 'browser');
+      }
       this.notifyExported({
         unitId: params.unitId,
         bytes,
@@ -799,6 +1460,13 @@ export class PdfIoService extends Disposable implements IPdfIoService {
         options: params.options,
       });
       return bytes;
+    }
+
+    if (!pdfExportCap.browser) {
+      attachSuggestedFallbackAndThrow(
+        new Error('当前浏览器端未启用 PDF 导出；请切换为「服务端处理」重试'),
+        'server'
+      );
     }
 
     try {
@@ -810,11 +1478,8 @@ export class PdfIoService extends Disposable implements IPdfIoService {
         options: params.options,
       });
       return bytes;
-    } catch (err: any) {
-      if (err && typeof err === 'object') {
-        err.suggestedFallback = 'server';
-      }
-      throw err;
+    } catch (err) {
+      attachSuggestedFallbackAndThrow(err, 'server');
     }
   }
 

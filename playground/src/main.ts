@@ -4,7 +4,10 @@ const compact = params.get('compact') === '1';
 const container = document.getElementById('app')!;
 
 async function main() {
-  if (engine === 'pdfs' || engine === 'ours') {
+  if (engine === 'host-acceptance' || params.get('view') === 'host-acceptance') {
+    const { bootstrapHostAcceptanceDemo } = await import('./host-acceptance');
+    bootstrapHostAcceptanceDemo(container);
+  } else if (engine === 'pdfs' || engine === 'ours') {
     const { bootstrapOurs } = await import('./engines/ours');
     bootstrapOurs(container, compact);
   } else if (engine === 'docs') {

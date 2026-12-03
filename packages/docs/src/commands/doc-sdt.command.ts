@@ -55,6 +55,7 @@ import {
   writeSegmentBodyInSnapshot,
 } from '../utils/doc-sdt-utils';
 import { recalculateInlineFormulasInPlace } from '../utils/doc-v204-enhancements';
+import { executeWave2SnapshotUpdateWithUndoRedo } from './doc-wave2.command';
 
 export function getTargetDocModel(accessor: IAccessor, unitId?: string): DocumentDataModel | null {
   const instanceService = accessor.get(IUniverInstanceService);
@@ -835,17 +836,22 @@ export const FillDocDatasetCommand: ICommand<IFillDocDatasetCommandParams> = {
     if (sdtService.getDocMode(docModel.getUnitId()) === 'view') return false;
 
     const unitId = docModel.getUnitId();
-    const meta = sdtService.getTemplateMetadata(unitId);
-    const baseSnap = Tools.deepClone(docModel.getSnapshot());
-    writeDocTemplateMetadataToSnapshot(baseSnap, meta);
+    const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+    const prevSnap = Tools.deepClone(docModel.getSnapshot());
+    const baseSnap = Tools.deepClone(prevSnap);
+    writeDocTemplateMetadataToSnapshot(baseSnap, prevMeta);
     const filledSnapshot = fillDatasetIntoDocSnapshot(baseSnap, params.data, {
-      tableRowLoops: meta.tableRowLoops,
+      tableRowLoops: prevMeta.tableRowLoops,
     });
     if (!filledSnapshot.body) return false;
 
-    syncSnapshotAuxFields(docModel, filledSnapshot);
-    sdtService.setTemplateMetadata(unitId, readDocTemplateMetadataFromSnapshot(filledSnapshot));
-    return executeBodyUpdateViaRichTextMutation(accessor, docModel, filledSnapshot.body, undefined, true);
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      docModel,
+      prevSnap,
+      prevMeta,
+      filledSnapshot
+    );
   },
 };
 

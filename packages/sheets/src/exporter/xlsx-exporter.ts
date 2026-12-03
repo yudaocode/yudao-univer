@@ -47,8 +47,10 @@ import {
 import {
   a1ToCellCoords,
   cellCoordsToA1,
+  colIndexToLetter,
   compileWorkbookWithDataset,
   evaluateBasicSheetFormulas,
+  letterToColIndex,
   parseA1Range,
 } from '../utils/sheet-dataset-engine';
 import {
@@ -164,7 +166,7 @@ function collectTemplateCharts(
 }
 
 /**
- * Pre-export capability scanner for host UI menus (e.g. AJ's "服务端处理 / 浏览器处理" selector).
+ * Pre-export capability scanner for host UI menus (e.g. "服务端处理 / 浏览器处理" selector).
  * Browser XLSX exporter natively supports floating images, conditional formatting, data validations and
  * common template charts; chart drawings and other chart types emit a browser export degradation warning.
  */
@@ -211,7 +213,7 @@ export function inspectWorkbookExportCapabilities(
   for (const sheet of Object.values(snapshot?.sheets ?? {})) {
     for (const rowObj of Object.values(sheet?.cellData ?? {})) {
       for (const cell of Object.values((rowObj ?? {}) as Record<string, Nullable<ICellData>>)) {
-        if (cell?.f) formulaCount++;
+        if (cell?.f || cell?.si) formulaCount++;
       }
     }
   }
@@ -258,6 +260,26 @@ function unescapeXml(str: string): string {
     .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCodePoint(parseInt(hex, 16)))
     .replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10)))
     .replace(/&amp;/g, '&');
+}
+
+function shiftSharedFormulaBody(formulaBody: string, dRow: number, dCol: number): string {
+  if (!formulaBody || (dRow === 0 && dCol === 0)) return formulaBody;
+  return formulaBody
+    .split(/("(?:""|[^"])*")/g)
+    .map((segment, idx) => {
+      if (idx % 2 === 1) return segment;
+      return segment.replace(
+        /(^|[^A-Za-z0-9_.$!])((?:'(?:[^']|'')+'|[A-Za-z0-9_.\u4e00-\u9fa5]+)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d+)(?!\s*\()/g,
+        (full, prefix: string, sheetPart: string | undefined, colDollar: string, colStr: string, rowDollar: string, rowStr: string) => {
+          const rawColIdx = letterToColIndex(colStr.toUpperCase());
+          if (rawColIdx < 0 || rawColIdx > 16383) return full;
+          const nextCol = colDollar ? colStr : colIndexToLetter(Math.max(0, rawColIdx + dCol));
+          const nextRow = rowDollar ? rowStr : String(Math.max(1, Number(rowStr) + dRow));
+          return `${prefix}${sheetPart ?? ''}${colDollar}${nextCol}${rowDollar}${nextRow}`;
+        }
+      );
+    })
+    .join('');
 }
 
 const CRC32_TABLE = (() => {
@@ -1065,31 +1087,65 @@ export function exportXlsxBytes(
             .join('')}</cols>`
         : '';
 
-    const rowNumbers = Object.keys(cells)
-      .map(Number)
-      .filter((n) => !Number.isNaN(n))
-      .sort((a, b) => a - b);
+    const rowNumberSet = new Set<number>();
+    for (const k of Object.keys(cells)) {
+      const n = Number(k);
+      if (!Number.isNaN(n)) rowNumberSet.add(n);
+    }
+    for (const [rk, rv] of Object.entries(sheet.rowData ?? {})) {
+      const n = Number(rk);
+      if (!Number.isNaN(n) && (typeof rv?.h === 'number' || rv?.hd === 1)) {
+        rowNumberSet.add(n);
+      }
+    }
+    const rowNumbers = Array.from(rowNumberSet).sort((a, b) => a - b);
+
+    const sharedFormulaMasters = new Map<string, { row: number; col: number; formula: string }>();
+    for (const r of rowNumbers) {
+      const rowObj = cells[r];
+      if (!rowObj) continue;
+      for (const [ck, cell] of Object.entries(rowObj)) {
+        const c = Number(ck);
+        if (Number.isNaN(c) || !cell?.si || !cell.f) continue;
+        if (!sharedFormulaMasters.has(cell.si)) {
+          sharedFormulaMasters.set(cell.si, {
+            row: r,
+            col: c,
+            formula: cell.f.startsWith('=') ? cell.f.slice(1) : cell.f,
+          });
+        }
+      }
+    }
 
     const rowXmlList: string[] = [];
     for (const r of rowNumbers) {
       const rowObj = cells[r];
-      if (!rowObj) continue;
-      const colNumbers = Object.keys(rowObj)
-        .map(Number)
-        .filter((n) => !Number.isNaN(n))
-        .sort((a, b) => a - b);
-      if (colNumbers.length === 0) continue;
+      const colNumbers = rowObj
+        ? Object.keys(rowObj)
+            .map(Number)
+            .filter((n) => !Number.isNaN(n))
+            .sort((a, b) => a - b)
+        : [];
+      const rh = sheet.rowData?.[r]?.h;
+      const hiddenAttr = sheet.rowData?.[r]?.hd === 1 ? ' hidden="1"' : '';
+      if (colNumbers.length === 0 && typeof rh !== 'number' && !hiddenAttr) continue;
 
       const cellXmlList: string[] = [];
       for (const c of colNumbers) {
-        const cell = rowObj[c];
+        const cell = rowObj?.[c];
         if (!cell) continue;
         const ref = cellCoordsToA1(r, c);
         const st = resolveCellStyle(cell, stylesMap);
         const sIdx = getStyleXfIndex(st);
         const sAttr = sIdx > 0 ? ` s="${sIdx}"` : '';
 
-        const formula = cell.f && cell.f.startsWith('=') ? cell.f.slice(1) : cell.f;
+        let formula = cell.f && cell.f.startsWith('=') ? cell.f.slice(1) : cell.f;
+        if (!formula && cell.si) {
+          const master = sharedFormulaMasters.get(cell.si);
+          if (master) {
+            formula = shiftSharedFormulaBody(master.formula, r - master.row, c - master.col);
+          }
+        }
         if (formula) {
           const arrayRef =
             (cell as Record<string, any>).arrayFormulaRef ??
@@ -1102,6 +1158,10 @@ export function exportXlsxBytes(
           } else if (typeof cell.v === 'string' && cell.v !== '') {
             cellXmlList.push(
               `<c r="${ref}"${sAttr} t="str">${fOpen}${escapeXml(formula)}</f><v>${escapeXml(cell.v)}</v></c>`
+            );
+          } else if (typeof cell.v === 'boolean' || cell.t === CellValueType.BOOLEAN) {
+            cellXmlList.push(
+              `<c r="${ref}"${sAttr} t="b">${fOpen}${escapeXml(formula)}</f><v>${cell.v ? 1 : 0}</v></c>`
             );
           } else {
             cellXmlList.push(`<c r="${ref}"${sAttr}>${fOpen}${escapeXml(formula)}</f></c>`);
@@ -1126,8 +1186,6 @@ export function exportXlsxBytes(
         }
       }
 
-      const rh = sheet.rowData?.[r]?.h;
-      const hiddenAttr = sheet.rowData?.[r]?.hd === 1 ? ' hidden="1"' : '';
       const htAttr = typeof rh === 'number' ? ` ht="${Math.round(rh * 0.75 * 10) / 10}" customHeight="1"` : '';
       rowXmlList.push(`<row r="${r + 1}"${htAttr}${hiddenAttr}>${cellXmlList.join('')}</row>`);
     }
@@ -2095,6 +2153,11 @@ function parseStylesXmlToUniverStyles(stylesXml: string): {
     else if (hAlign === 'right') style.ht = 3;
     else if (hAlign === 'left') style.ht = 1;
 
+    const vAlign = inner.match(/\bvertical="([^"]+)"/)?.[1];
+    if (vAlign === 'top') style.vt = 1;
+    else if (vAlign === 'center') style.vt = 2;
+    else if (vAlign === 'bottom') style.vt = 3;
+
     if (inner.includes('wrapText="1"') || inner.includes('wrapText="true"')) {
       style.tb = 3;
     }
@@ -2295,7 +2358,8 @@ export async function parseXlsxBytesWithReport(
       }
     }
 
-    // Cells
+    // Cells (supports normal formulas, array formulas, and OOXML `<f t="shared" si="..."/>` shared formulas)
+    const sharedMasters = new Map<string, { row: number; col: number; formula: string }>();
     for (const cMatch of wsXml.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
       const attrs = cMatch[1];
       const inner = cMatch[2] ?? '';
@@ -2309,9 +2373,9 @@ export async function parseXlsxBytesWithReport(
 
       const tAttr = attrs.match(/\bt="([^"]*)"/)?.[1];
       const sAttr = attrs.match(/\bs="(\d+)"/)?.[1];
-      const fMatch = inner.match(/<f\b([^>]*)>([\s\S]*?)<\/f>/);
-      const fAttrs = fMatch?.[1] ?? '';
-      const fText = fMatch?.[2];
+      const fTagMatch = inner.match(/<f\b([^>]*?)(?:\/>|>([\s\S]*?)<\/f>)/);
+      const fAttrs = fTagMatch?.[1] ?? '';
+      const fText = fTagMatch?.[2];
       const vText = inner.match(/<v[^>]*>([\s\S]*?)<\/v>/)?.[1];
       const isBlock = inner.match(/<is[\s>]([\s\S]*?)<\/is>/)?.[1];
 
@@ -2320,15 +2384,38 @@ export async function parseXlsxBytesWithReport(
         const mappedStyleId = xfToStyleId.get(Number(sAttr));
         if (mappedStyleId) cell.s = mappedStyleId;
       }
-      if (fText !== undefined) {
-        cell.f = `=${unescapeXml(fText)}`;
-        if (/\bt="array"/.test(fAttrs)) {
-          const arrayRef = fAttrs.match(/\bref="([^"]+)"/)?.[1] || ref;
-          (cell as Record<string, any>).arrayFormulaRef = unescapeXml(arrayRef);
-          cell.custom = {
-            ...((cell.custom as Record<string, unknown> | undefined) ?? {}),
-            arrayFormulaRef: unescapeXml(arrayRef),
-          };
+      if (fTagMatch) {
+        const fType = fAttrs.match(/\bt="([^"]+)"/)?.[1];
+        const siAttr = fAttrs.match(/\bsi="([^"]+)"/)?.[1];
+        if (fType === 'shared' && siAttr !== undefined) {
+          cell.si = siAttr;
+          const unescapedBody = fText !== undefined ? unescapeXml(fText).trim() : '';
+          if (unescapedBody !== '') {
+            const rawBody = unescapedBody.startsWith('=') ? unescapedBody.slice(1) : unescapedBody;
+            sharedMasters.set(siAttr, { row: coords.row, col: coords.col, formula: rawBody });
+            cell.f = `=${rawBody}`;
+          } else {
+            const master = sharedMasters.get(siAttr);
+            if (master) {
+              const shifted = shiftSharedFormulaBody(
+                master.formula,
+                coords.row - master.row,
+                coords.col - master.col
+              );
+              cell.f = `=${shifted}`;
+            }
+          }
+        } else if (fText !== undefined) {
+          const unesc = unescapeXml(fText);
+          cell.f = unesc.startsWith('=') ? unesc : `=${unesc}`;
+          if (fType === 'array') {
+            const arrayRef = fAttrs.match(/\bref="([^"]+)"/)?.[1] || ref;
+            (cell as Record<string, any>).arrayFormulaRef = unescapeXml(arrayRef);
+            cell.custom = {
+              ...((cell.custom as Record<string, unknown> | undefined) ?? {}),
+              arrayFormulaRef: unescapeXml(arrayRef),
+            };
+          }
         }
       }
 

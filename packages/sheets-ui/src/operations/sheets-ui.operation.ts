@@ -73,39 +73,52 @@ export function mergeImportedTemplateMetadata(
   return next;
 }
 
-export const ImportSheetFileOperation: IOperation<{ target?: SheetIoTarget }> = {
+export const ImportSheetFileOperation: IOperation<{ file?: File; target?: SheetIoTarget }> = {
   id: 'yudao-sheets-ui.operation.import-file',
   type: CommandType.OPERATION,
   handler: (accessor: IAccessor, params) => {
-    if (typeof document === 'undefined') return false;
     const commandService = accessor.get(ICommandService);
+    if (!params?.file) {
+      if (commandService.hasCommand(OpenSheetModalOperation.id)) {
+        return commandService.syncExecuteCommand(OpenSheetModalOperation.id, { tab: 'import' });
+      }
+      accessor.get(ISheetsUIFeatureService).openModal('import');
+      return true;
+    }
+
+    const file = params.file;
     const instanceService = accessor.get(IUniverInstanceService);
     const ioService = accessor.get(ISheetIoService);
     const templateService = accessor.get(ISheetTemplateService);
+    const workbook = instanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
+    if (!workbook) return false;
 
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.xlsx,.xls,.xml,.csv,.json';
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      const workbook = instanceService.getCurrentUnitOfType<Workbook>(UniverInstanceType.UNIVER_SHEET);
-      if (!workbook) return;
-
-      const unitId = workbook.getUnitId();
-      const imported = (await ioService.importSheet(file, unitId, {
-        target: params?.target,
-      })) as Record<string, any>;
-      const prevMeta = templateService.getTemplateMetadata(unitId);
-      const xmlMeta = (imported.__templateMetadata ?? {}) as Partial<ISheetTemplateMetadata>;
-      commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+    const unitId = workbook.getUnitId();
+    return ioService
+      .importSheetWithReport(file, {
         unitId,
-        workbookData: imported,
-        metadata: mergeImportedTemplateMetadata(prevMeta, xmlMeta),
-      });
-    };
-    input.click();
-    return true;
+        target: params.target,
+      })
+      .then((outcome) => {
+        const imported = (outcome.snapshot ?? outcome.workbookData) as Record<string, any>;
+        const prevMeta = templateService.getTemplateMetadata(unitId);
+        const xmlMeta = (imported.__templateMetadata ?? {}) as Partial<ISheetTemplateMetadata>;
+        const mergedBase = mergeImportedTemplateMetadata(prevMeta, xmlMeta);
+        const nextMeta: ISheetTemplateMetadata = {
+          ...mergedBase,
+          ...(imported.definedNames ? { definedNames: imported.definedNames } : {}),
+          ...(typeof imported.workbookStructureLocked === 'boolean'
+            ? { workbookStructureLocked: imported.workbookStructureLocked }
+            : {}),
+          ...(imported.conditionalRules ? { conditionalRules: imported.conditionalRules } : {}),
+          ...(imported.cellNotes ? { cellNotes: imported.cellNotes } : {}),
+        };
+        return commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+          unitId,
+          workbookData: imported,
+          metadata: nextMeta,
+        });
+      }) as unknown as boolean;
   },
 };
 

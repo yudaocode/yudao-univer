@@ -1,5 +1,7 @@
 import { PDFArray, PDFDict, PDFDocument, PDFName } from 'pdf-lib';
 import {
+  buildOverlayImportCandidateSnapshot,
+  createDefaultPdfUnitData,
   exportPdfBytes,
   inspectPdfExportCapabilities,
   type IPdfjsAssetsConfig,
@@ -40,6 +42,8 @@ export type PdfSnapshotValidator = (
 export interface IBrowserPdfHostIo {
   importPdf?: (file: File | Blob | Uint8Array | ArrayBuffer) => Promise<unknown>;
   exportPdf?: (params: { snapshot: IPdfUnitData | null; data?: Record<string, unknown> }) => Promise<Uint8Array | ArrayBuffer | Blob>;
+  browserFormats?: { import?: string[]; export?: string[] } | boolean;
+  serverFormats?: { import?: string[]; export?: string[] };
 }
 
 const PDF_DATA_URI_PREFIX = 'data:application/pdf;base64,';
@@ -258,6 +262,7 @@ export async function decodePdfBaseOverlay(
     rejectRotatedOrCroppedPages?: boolean;
   }
 ): Promise<{
+  snapshot: IPdfUnitData;
   outcome: {
     mode: 'overlay';
     sourceDocumentRef: {
@@ -358,18 +363,24 @@ export async function decodePdfBaseOverlay(
     }
   }
   const finalBytes = modified ? await doc.save({ updateFieldAppearances: false }) : bytes;
-  return {
-    outcome: {
-      mode: 'overlay',
-      sourceDocumentRef: {
-        id: `src-${Math.random().toString(36).slice(2, 10)}`,
-        fileName: name,
-        mimeType: 'application/pdf',
-        dataUri: PDF_DATA_URI_PREFIX + bytesToBase64(finalBytes),
-        pageCount: pageSizes.length,
-      },
-      pageSizes,
+  const outcome = {
+    mode: 'overlay' as const,
+    sourceDocumentRef: {
+      id: `src-${Math.random().toString(36).slice(2, 10)}`,
+      fileName: name,
+      mimeType: 'application/pdf' as const,
+      dataUri: PDF_DATA_URI_PREFIX + bytesToBase64(finalBytes),
+      pageCount: pageSizes.length,
     },
+    pageSizes,
+  };
+  const snapshot = buildOverlayImportCandidateSnapshot(
+    createDefaultPdfUnitData({ id: 'pdf-1', name }),
+    outcome
+  );
+  return {
+    snapshot,
+    outcome,
     warnings,
   };
 }

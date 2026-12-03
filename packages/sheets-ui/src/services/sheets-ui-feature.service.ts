@@ -1,7 +1,7 @@
 import { createIdentifier, Disposable } from '@univerjs/core';
 import { BehaviorSubject, type Observable } from 'rxjs';
 
-export type SheetModalTabMode = 'export' | 'print' | 'json';
+export type SheetModalTabMode = 'import' | 'export' | 'print' | 'json';
 
 export interface IUniverSheetsUIFeatures {
   /** Enable dataset tree binding, template cell corner markers & dynamic vertical list expansion. Default: `false` */

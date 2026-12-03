@@ -2,6 +2,7 @@ export { DocsExtUIController, type IUniverDocsExtUIConfig } from './controllers/
 export { default as enUS } from './locale/en-US';
 export { default as zhCN, type IDocsUILocale } from './locale/zh-CN';
 export {
+  DOC_IMPORT_ACCEPT_EXTENSIONS,
   DOC_INSPECTOR_COMPONENT_KEY,
   DOC_INSPECTOR_SIDEBAR_ID,
   type DocModalTabMode,
