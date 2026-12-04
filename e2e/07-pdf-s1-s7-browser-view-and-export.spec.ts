@@ -66,11 +66,18 @@ test.describe('Browser PDF S1–S7 unified view & export fidelity', () => {
     page,
   }) => {
     const fontBytes: Uint8Array = buildMinimalTestTrueTypeFont();
+    const boldFontBytes: Uint8Array = buildMinimalTestTrueTypeFont([0x2460]);
     const fontBuf = Buffer.from(fontBytes);
+    const boldFontBuf = Buffer.from(boldFontBytes);
     const fontSri = `sha384-${crypto.createHash('sha384').update(fontBuf).digest('base64')}`;
+    const boldFontSri = `sha384-${crypto.createHash('sha384').update(boldFontBuf).digest('base64')}`;
+    const fontRequestLog: string[] = [];
 
     const server = http.createServer((req, res) => {
       const reqUrl = (req.url || '/').split('?')[0];
+      if (reqUrl.startsWith('/pkg-fonts/') || reqUrl.startsWith('/fonts/')) {
+        fontRequestLog.push(reqUrl);
+      }
       if (reqUrl === '/host.html') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         res.end(`<!doctype html>
@@ -86,7 +93,7 @@ test.describe('Browser PDF S1–S7 unified view & export fidelity', () => {
 </html>`);
         return;
       }
-      if (reqUrl === '/fonts/test-cjk.ttf') {
+      if (reqUrl === '/fonts/test-cjk.ttf' || reqUrl === '/pkg-fonts/NotoSansSC-Regular.ttf') {
         res.writeHead(200, {
           'Content-Type': 'font/ttf',
           'Access-Control-Allow-Origin': '*',
@@ -94,8 +101,24 @@ test.describe('Browser PDF S1–S7 unified view & export fidelity', () => {
         res.end(fontBuf);
         return;
       }
-      if (reqUrl === '/fonts/missing.ttf') {
-        res.writeHead(404, { 'Content-Type': 'text/plain' });
+      if (reqUrl === '/pkg-fonts/NotoSansSC-Bold.ttf') {
+        res.writeHead(200, {
+          'Content-Type': 'font/ttf',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(boldFontBuf);
+        return;
+      }
+      if (reqUrl === '/fonts/corrupt.ttf') {
+        res.writeHead(200, {
+          'Content-Type': 'font/ttf',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(Buffer.from([0x00, 0x01, 0x00, 0x00, 0xde, 0xad, 0xbe, 0xef]));
+        return;
+      }
+      if (reqUrl === '/fonts/missing.ttf' || reqUrl.startsWith('/bad-cmaps/')) {
+        res.writeHead(404, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
         res.end('Not Found');
         return;
       }
@@ -131,7 +154,7 @@ test.describe('Browser PDF S1–S7 unified view & export fidelity', () => {
       await page.goto(`${baseUrl}/host.html`);
 
       const result = await page.evaluate(
-        async ({ fontUrl, sri, missingUrl }) => {
+        async ({ fontUrl, sri, boldSri, missingUrl, corruptUrl, pkgFontsBase, badCmapBase, embeddedFontDataUri }) => {
           const loaderMod: any = await import('/browser/index.js');
           const loader = loaderMod.createBrowserLoader('/browser/');
           const pdfMod: any = await loader.loadEntry('pdf');
@@ -313,6 +336,105 @@ test.describe('Browser PDF S1–S7 unified view & export fidelity', () => {
             },
           });
 
+          // Acceptance #1: Explicit render.fonts failure MUST throw FONT_UNAVAILABLE even when snapshot contains an embedded font
+          const snapWithEmbedded = JSON.parse(JSON.stringify(samples.s1ShortCjk));
+          snapWithEmbedded.resourceBindings = {
+            'snap-font': {
+              id: 'snap-font',
+              type: 'font',
+              name: 'EmbeddedFont',
+              dataUri: embeddedFontDataUri,
+            },
+          };
+          let embeddedSnapExplicitFailCode = '';
+          let embeddedSnapFailedCount = 0;
+          try {
+            await pdfMod.io.encodePdf(snapWithEmbedded, {
+              render: {
+                fonts: [
+                  { family: 'Missing404', url: missingUrl },
+                  { family: 'BadSri', url: fontUrl, integrity: 'sha384-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' },
+                  { family: 'Corrupt', url: corruptUrl },
+                ],
+              },
+            });
+          } catch (e: any) {
+            embeddedSnapExplicitFailCode = e?.code || '';
+            embeddedSnapFailedCount = Array.isArray(e?.failedFonts) ? e.failedFonts.length : 0;
+          }
+
+          // Acceptance #2: Explicit render.fonts with missingGlyph OMITTED throws MISSING_GLYPH with page/element/codePoints
+          let defaultMissingGlyphErr: any = null;
+          try {
+            await pdfMod.io.encodePdf(samples.s6MissingGlyphs, {
+              render: {
+                fonts: [{ url: fontUrl, integrity: sri }],
+              },
+            });
+          } catch (e: any) {
+            defaultMissingGlyphErr = {
+              code: e?.code,
+              message: e?.message,
+              missingGlyphs: e?.missingGlyphs,
+            };
+          }
+
+          // Acceptance #3 & #5: `createCjkFontSources` helper parity + S5 multi-page preview === exportFile with zero extraneous font requests
+          pdfMod.io.clearFontUrlCache();
+          const helperFonts = pdfMod.io.createCjkFontSources({
+            version: '1.0.0',
+            baseUrl: pkgFontsBase,
+            weights: 'normal',
+            integrity: { normal: sri, bold: boldSri },
+          });
+          const s5HelperHandle = await pdfMod.mountPdf(paneA, {
+            mode: 'view',
+            snapshot: samples.s5MultiPageTable,
+            render: {
+              fonts: helperFonts,
+              creationDate: '2026-02-01T00:00:00.000Z',
+            },
+          });
+          const s5HelperExportBytes: Uint8Array = await s5HelperHandle.exportFile({ target: 'browser' });
+          const s5HandwrittenBytes: Uint8Array = await pdfMod.io.encodePdf(samples.s5MultiPageTable, {
+            render: {
+              fonts: [
+                {
+                  url: `${pkgFontsBase}/NotoSansSC-Regular.ttf`,
+                  family: 'Noto Sans SC',
+                  weight: 'normal',
+                  integrity: sri,
+                },
+              ],
+              creationDate: '2026-02-01T00:00:00.000Z',
+            },
+          });
+          await s5HelperHandle.dispose();
+
+          // Acceptance #4: cid-vector (no fonts) on S1 and S5 + CMap 404 explicit error
+          const cidS1ViewHandle = await pdfMod.mountPdf(paneA, {
+            mode: 'view',
+            snapshot: samples.s1ShortCjk,
+            cjkTextMode: 'cid-vector',
+          });
+          const cidS1Bytes: Uint8Array = await cidS1ViewHandle.exportFile({ target: 'browser' });
+          await cidS1ViewHandle.dispose();
+
+          const cidS5Bytes: Uint8Array = await pdfMod.io.encodePdf(samples.s5MultiPageTable, {
+            cjkTextMode: 'cid-vector',
+          });
+
+          let cmapFailCode = '';
+          try {
+            await pdfMod.mountPdf(paneB, {
+              mode: 'view',
+              pdf: cidS1Bytes,
+              pdfjsAssets: { cMapUrl: badCmapBase },
+            });
+          } catch (e: any) {
+            cmapFailCode = e?.code || '';
+          }
+
           return {
             runtime: pdfMod.RUNTIME,
             sampleChecks,
@@ -324,12 +446,25 @@ test.describe('Browser PDF S1–S7 unified view & export fidelity', () => {
             fbByteLen: fbBytes.byteLength,
             missingGlyphErr,
             missingGlyphWarnings,
+            embeddedSnapExplicitFailCode,
+            embeddedSnapFailedCount,
+            defaultMissingGlyphErr,
+            s5HelperExportBytes: Array.from(s5HelperExportBytes),
+            s5HandwrittenBytes: Array.from(s5HandwrittenBytes),
+            cidS1Bytes: Array.from(cidS1Bytes),
+            cidS5Bytes: Array.from(cidS5Bytes),
+            cmapFailCode,
           };
         },
         {
           fontUrl: `${baseUrl}/fonts/test-cjk.ttf`,
           sri: fontSri,
+          boldSri: boldFontSri,
           missingUrl: `${baseUrl}/fonts/missing.ttf`,
+          corruptUrl: `${baseUrl}/fonts/corrupt.ttf`,
+          pkgFontsBase: `${baseUrl}/pkg-fonts`,
+          badCmapBase: `${baseUrl}/bad-cmaps/`,
+          embeddedFontDataUri: `data:font/ttf;base64,${fontBuf.toString('base64')}`,
         }
       );
 
@@ -373,11 +508,19 @@ test.describe('Browser PDF S1–S7 unified view & export fidelity', () => {
         }
       }
 
-      // Verify pdfjs-dist text extraction on S1, S3, S5 in Node
+      // Verify pdfjs-dist text extraction on S1, S3, S5, and cid-vector in Node
       const pdfjsEntryUrl = pathToFileURL(requireFromRuntime.resolve('pdfjs-dist/legacy/build/pdf.mjs')).href;
+      const cMapDirPath = `${path.resolve(BROWSER_DIR, 'pdfjs/cmaps')}/`;
+      const standardFontDirPath = `${path.resolve(BROWSER_DIR, 'pdfjs/standard_fonts')}/`;
       const pdfjsLib: any = await import(pdfjsEntryUrl);
       const extractAllText = async (bytes: Uint8Array) => {
-        const loadingTask = pdfjsLib.getDocument({ data: bytes.slice(), disableFontFace: true });
+        const loadingTask = pdfjsLib.getDocument({
+          data: bytes.slice(),
+          disableFontFace: true,
+          cMapUrl: cMapDirPath,
+          cMapPacked: true,
+          standardFontDataUrl: standardFontDirPath,
+        });
         const pdfDoc = await loadingTask.promise;
         const pageTexts: string[] = [];
         for (let i = 1; i <= pdfDoc.numPages; i++) {
@@ -435,6 +578,45 @@ test.describe('Browser PDF S1–S7 unified view & export fidelity', () => {
         pageId: 'page-1',
         elementId: 's6-missing-note',
       });
+
+      // Acceptance #1–#5 browser E2E checks
+      expect(result.embeddedSnapExplicitFailCode).toBe('FONT_UNAVAILABLE');
+      expect(result.embeddedSnapFailedCount).toBe(3);
+
+      expect(result.defaultMissingGlyphErr.code).toBe('MISSING_GLYPH');
+      expect(result.defaultMissingGlyphErr.message).toContain('page-1/s6-missing-note');
+      expect(result.defaultMissingGlyphErr.message).toContain('U+9F98');
+      expect(result.defaultMissingGlyphErr.missingGlyphs[0]).toMatchObject({
+        pageId: 'page-1',
+        elementId: 's6-missing-note',
+        codePoints: ['U+9F98', 'U+1F680'],
+      });
+
+      expect(sha256Hex(new Uint8Array(result.s5HelperExportBytes))).toBe(
+        sha256Hex(new Uint8Array(result.s5HandwrittenBytes))
+      );
+      // Only NotoSansSC-Regular.ttf was requested under `/pkg-fonts/` (0 Bold requests, 0 duplicate requests on exportFile)
+      const pkgFontRequests = fontRequestLog.filter((u) => u.startsWith('/pkg-fonts/'));
+      expect(pkgFontRequests).toEqual(['/pkg-fonts/NotoSansSC-Regular.ttf']);
+
+      // Acceptance #4: cid-vector extracted via PDF.js has exact Chinese ('一月', '表后签收栏') and zero U+FFFD / BOM
+      const cidS1Texts = await extractAllText(new Uint8Array(result.cidS1Bytes));
+      expect(cidS1Texts[0]).toContain('一月（2026Q1）');
+      expect(cidS1Texts[0]).not.toContain('\uFFFD');
+      expect(cidS1Texts[0]).not.toContain('\uFEFF');
+
+      const cidS5Texts = await extractAllText(new Uint8Array(result.cidS5Bytes));
+      expect(cidS5Texts).toHaveLength(3);
+      expect(cidS5Texts[0]).toContain('订单编号');
+      expect(cidS5Texts[1]).toContain('订单编号');
+      expect(cidS5Texts[2]).toContain('订单编号');
+      expect(cidS5Texts[0]).not.toContain('表后签收栏');
+      expect(cidS5Texts[1]).not.toContain('表后签收栏');
+      expect(cidS5Texts[2]).toContain('表后签收栏');
+      expect(cidS5Texts.join('\n')).not.toContain('\uFFFD');
+      expect(cidS5Texts.join('\n')).not.toContain('\uFEFF');
+
+      expect(result.cmapFailCode).toBe('CMAP_LOAD_FAILED');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

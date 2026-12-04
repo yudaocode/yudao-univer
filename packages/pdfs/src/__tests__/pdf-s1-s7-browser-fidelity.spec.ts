@@ -14,6 +14,11 @@ import {
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
   createPdfBrowserFidelitySamples,
+  createPdfCjkFontSources,
+  DEFAULT_PDF_CJK_FONT_FAMILY,
+  DEFAULT_PDF_CJK_FONT_FILES,
+  DEFAULT_PDF_CJK_FONT_PACKAGE,
+  DEFAULT_PDF_CJK_FONT_VERSION,
   exportPdfBytes,
   type IPdfRenderWarning,
   type IPdfTableElement,
@@ -478,5 +483,191 @@ describe('PDF browser preview & export fidelity suite (S1–S7, A1–A4, T1–T1
     const { fonts } = inspectPageResources(doc, 0);
     // No Type0 subset font embedded when no font/mode is passed
     expect(fonts.filter((f) => f.subtype === '/Type0')).toHaveLength(0);
+  });
+
+  it('Acceptance 1–4: strict explicit render.fonts isolation (never falls back to snapshot font), default MISSING_GLYPH error, createPdfCjkFontSources on-demand weight requests, and BOM-free cid-vector + ToUnicode', async () => {
+    clearPdfFontUrlCache();
+    const { s1ShortCjk, s5MultiPageTable, s6MissingGlyphs } = createPdfBrowserFidelitySamples();
+    const corruptBytes = new Uint8Array([0x00, 0x01, 0x00, 0x00, 0xde, 0xad, 0xbe, 0xef]);
+    const embeddedFontDataUri = `data:font/ttf;base64,${Buffer.from(testFontBytes).toString('base64')}`;
+
+    // Snapshot carrying an embedded font resource
+    const snapWithEmbeddedFont = JSON.parse(JSON.stringify(s1ShortCjk));
+    snapWithEmbeddedFont.resourceBindings = {
+      'embedded-cjk': {
+        id: 'embedded-cjk',
+        type: 'font',
+        name: 'SnapshotEmbeddedFont',
+        dataUri: embeddedFontDataUri,
+      },
+    };
+
+    // Baseline: when `render.fonts` is NOT explicitly passed, snapshot embedded font continues to work
+    const snapFontBytes = await exportPdfBytes(snapWithEmbeddedFont, undefined, {
+      cjkTextMode: 'subset-ttf',
+    });
+    const snapFontDoc = await PDFDocument.load(snapFontBytes);
+    expect(inspectPageResources(snapFontDoc, 0).fonts.some((f) => f.hasFontFile2)).toBe(true);
+
+    // Acceptance #1: Explicit `render.fonts` fails (404 + SRI mismatch + corrupt) EVEN WHEN snapshot carries a valid font -> MUST throw FONT_UNAVAILABLE and never use snapshot font!
+    const prevFetch = globalThis.fetch;
+    const requestedUrls: string[] = [];
+    globalThis.fetch = (async (input: any) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/404.ttf')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (url.endsWith('/NotoSansSC-Regular.ttf')) {
+        return new Response(Buffer.from(testFontBytes), { status: 200 });
+      }
+      if (url.endsWith('/NotoSansSC-Bold.ttf')) {
+        return new Response(Buffer.from(testBoldFontBytes), { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      let explicitFailErr: unknown;
+      try {
+        await exportPdfBytes(snapWithEmbeddedFont, undefined, {
+          render: {
+            fonts: [
+              { family: 'Missing404', url: 'https://host.example/fonts/404.ttf' },
+              {
+                family: 'SriMismatch',
+                url: 'https://host.example/fonts/NotoSansSC-Regular.ttf',
+                integrity: 'sha384-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+              },
+              { family: 'BrokenBytes', bytes: corruptBytes },
+            ],
+          },
+        });
+      } catch (err) {
+        explicitFailErr = err;
+      }
+      expect(explicitFailErr).toBeInstanceOf(PdfRenderError);
+      const fontErr = explicitFailErr as PdfRenderError;
+      expect(fontErr.code).toBe('FONT_UNAVAILABLE');
+      expect(fontErr.failedFonts).toHaveLength(3);
+      expect(fontErr.failedFonts?.[0].reason).toContain('HTTP 404');
+      expect(fontErr.failedFonts?.[1].reason).toMatch(/integrity mismatch/i);
+      expect(fontErr.failedFonts?.[2].family).toBe('BrokenBytes');
+
+      // Acceptance #2: Explicit `render.fonts` with missing glyphs throws `MISSING_GLYPH` by default (even without `missingGlyph: 'error'`), pinpointing page, element, and code points
+      let defaultMissingErr: unknown;
+      try {
+        await exportPdfBytes(s6MissingGlyphs, undefined, {
+          render: {
+            fonts: [{ family: 'UniverTestSans', bytes: testFontBytes }],
+          },
+        });
+      } catch (err) {
+        defaultMissingErr = err;
+      }
+      expect(defaultMissingErr).toBeInstanceOf(PdfRenderError);
+      const mgErr = defaultMissingErr as PdfRenderError;
+      expect(mgErr.code).toBe('MISSING_GLYPH');
+      expect(mgErr.message).toContain('page-1/s6-missing-note');
+      expect(mgErr.message).toContain('U+9F98');
+      expect(mgErr.message).toContain('U+1F680');
+      expect(mgErr.missingGlyphs?.[0]).toMatchObject({
+        pageId: 'page-1',
+        elementId: 's6-missing-note',
+        chars: ['龘', '🚀'],
+        codePoints: ['U+9F98', 'U+1F680'],
+      });
+
+      // Acceptance #3: `createPdfCjkFontSources` matches hand-written `render.fonts` output & SHA-256, and only fetches required weights
+      const defaultSources = createPdfCjkFontSources();
+      expect(defaultSources).toEqual([
+        {
+          url: `https://cdn.jsdmirror.com/npm/${DEFAULT_PDF_CJK_FONT_PACKAGE}@${DEFAULT_PDF_CJK_FONT_VERSION}/fonts/${DEFAULT_PDF_CJK_FONT_FILES.normal.file}`,
+          family: DEFAULT_PDF_CJK_FONT_FAMILY,
+          weight: 'normal',
+          integrity: DEFAULT_PDF_CJK_FONT_FILES.normal.integrity,
+        },
+      ]);
+
+      const regSri384 = `sha384-${crypto.createHash('sha384').update(testFontBytes).digest('base64')}`;
+      const boldSri384 = `sha384-${crypto.createHash('sha384').update(testBoldFontBytes).digest('base64')}`;
+      clearPdfFontUrlCache();
+      requestedUrls.length = 0;
+
+      const helperEntries = createPdfCjkFontSources({
+        version: '1.0.0',
+        baseUrl: 'https://host.example/fonts/',
+        weights: 'normal',
+        integrity: { normal: regSri384 },
+      });
+      const handwrittenEntries = [
+        {
+          url: 'https://host.example/fonts/NotoSansSC-Regular.ttf',
+          family: 'Noto Sans SC',
+          weight: 'normal' as const,
+          integrity: regSri384,
+        },
+      ];
+      expect(helperEntries).toEqual(handwrittenEntries);
+
+      const helperPdf = await exportPdfBytes(s1ShortCjk, undefined, {
+        render: { fonts: helperEntries, creationDate: '2026-02-01T00:00:00.000Z' },
+      });
+      const handwrittenPdf = await exportPdfBytes(s1ShortCjk, undefined, {
+        render: { fonts: handwrittenEntries, creationDate: '2026-02-01T00:00:00.000Z' },
+      });
+      expect(sha256HexNode(helperPdf)).toBe(sha256HexNode(handwrittenPdf));
+      // Only Regular was requested (0 Bold requests)
+      expect(requestedUrls).toEqual(['https://host.example/fonts/NotoSansSC-Regular.ttf']);
+
+      // When `weights: 'bold'` is specified, ONLY Bold is requested
+      clearPdfFontUrlCache();
+      requestedUrls.length = 0;
+      const boldOnlyEntries = createPdfCjkFontSources({
+        baseUrl: 'https://host.example/fonts',
+        weights: 'bold',
+        integrity: { bold: boldSri384 },
+      });
+      await exportPdfBytes(s1ShortCjk, undefined, { render: { fonts: boldOnlyEntries } });
+      expect(requestedUrls).toEqual(['https://host.example/fonts/NotoSansSC-Bold.ttf']);
+
+      // When `weights: 'both'` is passed to a normal-weight-only document, ONLY Regular is fetched (Bold is skipped)
+      clearPdfFontUrlCache();
+      requestedUrls.length = 0;
+      const normalOnlySnap = JSON.parse(JSON.stringify(s1ShortCjk));
+      for (const el of Object.values<any>(normalOnlySnap.editState.elementsByPage['page-1'])) {
+        if (el?.style?.fontWeight === 'bold') {
+          el.style.fontWeight = 'normal';
+        }
+      }
+      const bothEntries = createPdfCjkFontSources({
+        baseUrl: 'https://host.example/fonts',
+        weights: 'both',
+        integrity: { normal: regSri384, bold: boldSri384 },
+      });
+      await exportPdfBytes(normalOnlySnap, undefined, { render: { fonts: bothEntries } });
+      expect(requestedUrls).toEqual(['https://host.example/fonts/NotoSansSC-Regular.ttf']);
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+
+    // Acceptance #4: Fixed `cid-vector` omits UTF-16BE BOM (`FEFF`) in content streams and attaches valid `/ToUnicode` on both S1 and S5 (35-row 3-page table + trailing footer)
+    for (const [sampleSnap, expectedPages] of [
+      [s1ShortCjk, 1],
+      [s5MultiPageTable, 3],
+    ] as const) {
+      const cidBytes = await exportPdfBytes(sampleSnap, undefined, { cjkTextMode: 'cid-vector' });
+      const cidDoc = await PDFDocument.load(cidBytes, { updateMetadata: false });
+      expect(cidDoc.getPageCount()).toBe(expectedPages);
+      for (let p = 0; p < expectedPages; p++) {
+        const stream = readPageContentStreamText(cidDoc, p);
+        expect(stream).not.toContain('<FEFF');
+        const pageFonts = inspectPageResources(cidDoc, p).fonts.filter((f) => f.subtype === '/Type0');
+        expect(pageFonts).toHaveLength(1);
+        expect(pageFonts[0].baseFont).toBe('/STSong-Light');
+        expect(pageFonts[0].hasToUnicode).toBe(true);
+        expect(pageFonts[0].toUnicodeText).toContain('beginbfchar');
+      }
+    }
   });
 });

@@ -13,3 +13,4 @@ playground/public/yudao-univer-*.html
 playground/public/screenshots/
 playwright-report/
 test-results/
+optional-packages/pdf-fonts/fonts/*.ttf

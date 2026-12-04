@@ -5,10 +5,16 @@ import {
   clearPdfFontUrlCache,
   createDefaultPdfUnitData,
   createPdfBrowserFidelitySamples,
+  createPdfCjkFontSources,
+  DEFAULT_PDF_CJK_FONT_FAMILY,
+  DEFAULT_PDF_CJK_FONT_FILES,
+  DEFAULT_PDF_CJK_FONT_PACKAGE,
+  DEFAULT_PDF_CJK_FONT_VERSION,
   exportPdfBytes,
   inspectPdfExportCapabilities,
   type IPdfBrowserFidelitySampleSet,
   type IPdfBrowserRenderOptions,
+  type IPdfCjkFontSourcesOptions,
   type IPdfFailedFontEntry,
   type IPdfFontSource,
   type IPdfjsAssetsConfig,
@@ -25,7 +31,12 @@ import {
   type PdfZebraParityMode,
   UNIVER_PDF_SCHEMA,
 } from '@yudaocode/univer-pdfs';
-import { configureBrowserPdfjs, getBrowserPdfjsDocumentParams } from './pdfjs-assets';
+import {
+  configureBrowserPdfjs,
+  createTrackedCMapReaderFactory,
+  getBrowserPdfjsDocumentParams,
+  type ICMapFailureRecord,
+} from './pdfjs-assets';
 import { cloneSnapshot } from './shared-hooks';
 
 export class BrowserPdfRuntimeError extends Error {
@@ -404,8 +415,14 @@ export {
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
   createPdfBrowserFidelitySamples,
+  createPdfCjkFontSources,
+  DEFAULT_PDF_CJK_FONT_FAMILY,
+  DEFAULT_PDF_CJK_FONT_FILES,
+  DEFAULT_PDF_CJK_FONT_PACKAGE,
+  DEFAULT_PDF_CJK_FONT_VERSION,
   type IPdfBrowserFidelitySampleSet,
   type IPdfBrowserRenderOptions,
+  type IPdfCjkFontSourcesOptions,
   type IPdfFailedFontEntry,
   type IPdfFontSource,
   type IPdfRenderWarning,
@@ -479,6 +496,7 @@ export const browserPdfIo = {
   inspectPdf: (snapshot: IPdfUnitData) => inspectPdfExportCapabilities(snapshot),
   calculateTableRowCapacity: calculatePdfTableRowCapacity,
   clearFontUrlCache: clearPdfFontUrlCache,
+  createCjkFontSources: createPdfCjkFontSources,
   createFidelitySamples: createPdfBrowserFidelitySamples,
 };
 
@@ -501,6 +519,7 @@ export function createStrictPdfCanvasViewer(
   container.appendChild(root);
 
   let loadingTask: any = null;
+  let cMapFailures: ICMapFailureRecord[] = [];
   let pages: Array<{
     el: HTMLDivElement;
     page: any;
@@ -529,6 +548,14 @@ export function createStrictPdfCanvasViewer(
     item.task = task;
     try {
       await task.promise;
+      if (cMapFailures.length > 0) {
+        const f = cMapFailures[0];
+        throw new BrowserPdfRuntimeError(
+          'CMAP_LOAD_FAILED',
+          `PDF 中文字体 CMap 资源加载失败（${f.name}：${f.url || '未配置 cMapUrl'}，${f.reason}）`,
+          { failures: cMapFailures.slice() }
+        );
+      }
     } catch (err: any) {
       if (err?.name === 'RenderingCancelledException') return;
       item.el.classList.add('is-error');
@@ -605,16 +632,33 @@ export function createStrictPdfCanvasViewer(
       const pdfjs = await ensureBundledPdfjs(pdfjsAssets);
       if (disposed) return 0;
       await releaseDoc();
+      const docParams = getBrowserPdfjsDocumentParams(pdfjsAssets);
+      const localCMapFailures: ICMapFailureRecord[] = [];
+      cMapFailures = localCMapFailures;
+      const CMapReaderFactory = createTrackedCMapReaderFactory(
+        docParams.cMapUrl,
+        docParams.cMapPacked,
+        localCMapFailures
+      );
       const task = pdfjs.getDocument({
         data: bytes.slice(),
         enableXfa: false,
-        ...getBrowserPdfjsDocumentParams(pdfjsAssets),
+        ...docParams,
+        CMapReaderFactory,
       } as any);
       loadingTask = task;
       let loaded: any;
       try {
         loaded = await task.promise;
       } catch (err: any) {
+        if (localCMapFailures.length > 0) {
+          const f = localCMapFailures[0];
+          throw new BrowserPdfRuntimeError(
+            'CMAP_LOAD_FAILED',
+            `PDF 中文字体 CMap 资源加载失败（${f.name}：${f.url || '未配置 cMapUrl'}，${f.reason}）`,
+            { failures: localCMapFailures.slice() }
+          );
+        }
         throw new BrowserPdfRuntimeError('PDF_RENDER_FAILED', `PDF 无法渲染：${err?.message || String(err)}`);
       }
       if (disposed || loadingTask !== task) {
@@ -639,6 +683,19 @@ export function createStrictPdfCanvasViewer(
           task: null,
           scale: 1,
         });
+      }
+      if (nextPages.length > 0 && typeof nextPages[0].page?.getOperatorList === 'function') {
+        await nextPages[0].page.getOperatorList();
+        if (localCMapFailures.length > 0) {
+          const f = localCMapFailures[0];
+          await task.destroy?.().catch(() => {});
+          loadingTask = null;
+          throw new BrowserPdfRuntimeError(
+            'CMAP_LOAD_FAILED',
+            `PDF 中文字体 CMap 资源加载失败（${f.name}：${f.url || '未配置 cMapUrl'}，${f.reason}）`,
+            { failures: localCMapFailures.slice() }
+          );
+        }
       }
       if (disposed || loadingTask !== task) return 0;
       pages = nextPages;

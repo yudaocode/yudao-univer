@@ -234,8 +234,8 @@ export interface IPdfBrowserRenderOptions {
   fallback?: PdfFontFallbackPolicy;
   /**
    * Action when embedded subset TrueType font lacks glyphs present in the document:
-   * - `'warn'` (default): emit `MISSING_GLYPH` warning with `pageId`, `elementId`, `chars`, `codePoints`
-   * - `'error'`: throw `PdfRenderError('MISSING_GLYPH', ...)`
+   * - `'error'` (default when `fonts` is explicitly provided): throw `PdfRenderError('MISSING_GLYPH', ...)`
+   * - `'warn'` (default when `fonts` is omitted): emit `MISSING_GLYPH` warning with `pageId`, `elementId`, `chars`, `codePoints`
    */
   missingGlyph?: PdfMissingGlyphPolicy;
   /** Structured diagnostic warning callback */
@@ -248,6 +248,103 @@ export interface IPdfBrowserRenderOptions {
   zebraParity?: PdfZebraParityMode;
   /** Optional deterministic creation/modification timestamp for reproducible byte output */
   creationDate?: Date | string;
+}
+
+export const DEFAULT_PDF_CJK_FONT_PACKAGE = '@yudaocode/univer-pdf-fonts';
+export const DEFAULT_PDF_CJK_FONT_VERSION = '1.0.0';
+export const DEFAULT_PDF_CJK_FONT_FAMILY = 'Noto Sans SC';
+
+export const DEFAULT_PDF_CJK_FONT_FILES = Object.freeze({
+  normal: Object.freeze({
+    file: 'NotoSansSC-Regular.ttf',
+    family: DEFAULT_PDF_CJK_FONT_FAMILY,
+    weight: 'normal' as const,
+    integrity: 'sha384-WYgE+CQjxrXCFCynsUOYE86llni41IspZsiH2huo8yxlgR2GKNE5fzeurmHXRfIe',
+  }),
+  bold: Object.freeze({
+    file: 'NotoSansSC-Bold.ttf',
+    family: DEFAULT_PDF_CJK_FONT_FAMILY,
+    weight: 'bold' as const,
+    integrity: 'sha384-jI+dGvcJGGgO8RayO+x2LHDI85inVoe36tfbBKtSD6SQ0A8VKi5s+0lG+of4qB6j',
+  }),
+});
+
+export interface IPdfCjkFontSourcesOptions {
+  /** Fixed version of `@yudaocode/univer-pdf-fonts` when using the default CDN path (default `'1.0.0'`) */
+  version?: string;
+  /**
+   * Custom base URL directory containing `NotoSansSC-Regular.ttf` / `NotoSansSC-Bold.ttf`
+   * (defaults to `'https://cdn.jsdmirror.com/npm/@yudaocode/univer-pdf-fonts@${version}/fonts'`).
+   */
+  baseUrl?: string;
+  /**
+   * Font weights to generate `IPdfFontSource` entries for:
+   * - `'normal'` / `['normal']` (default: Regular only)
+   * - `'bold'` / `['bold']` (Bold only)
+   * - `'both'` / `['normal', 'bold']` (both Regular and Bold)
+   */
+  weights?: Array<'normal' | 'bold'> | 'normal' | 'bold' | 'both';
+  /** Font family label recorded on each `IPdfFontSource` (default `'Noto Sans SC'`) */
+  family?: string;
+  /**
+   * Subresource integrity behavior:
+   * - `true` (default when `version` matches `'1.0.0'`): attaches built-in `sha384` hashes
+   * - `false`: omits `integrity`
+   * - `{ normal?: string; bold?: string }`: attaches custom integrity hashes per weight
+   */
+  integrity?: boolean | Partial<Record<'normal' | 'bold', string>>;
+}
+
+/**
+ * Pure helper generating standard `render.fonts` (`IPdfFontSource[]`) entries for the standalone
+ * open-licensed `@yudaocode/univer-pdf-fonts` package (or a host-overridden `baseUrl`).
+ * Performs zero network I/O until passed to `exportPdfBytes` / `encodePdf` / `mountPdf`.
+ */
+export function createPdfCjkFontSources(options?: IPdfCjkFontSourcesOptions): IPdfFontSource[] {
+  const ver = (options?.version ?? DEFAULT_PDF_CJK_FONT_VERSION).trim() || DEFAULT_PDF_CJK_FONT_VERSION;
+  const family = options?.family ?? DEFAULT_PDF_CJK_FONT_FAMILY;
+  const rawBase = (
+    options?.baseUrl ??
+    `https://cdn.jsdmirror.com/npm/${DEFAULT_PDF_CJK_FONT_PACKAGE}@${ver}/fonts`
+  ).replace(/\{version\}/g, ver);
+  const cleanBase = rawBase.replace(/\/+$/, '');
+
+  let requestedWeights: Array<'normal' | 'bold'>;
+  if (options?.weights === 'both') {
+    requestedWeights = ['normal', 'bold'];
+  } else if (options?.weights === 'normal' || options?.weights === 'bold') {
+    requestedWeights = [options.weights];
+  } else if (Array.isArray(options?.weights) && options.weights.length > 0) {
+    requestedWeights = [];
+    for (const w of options.weights) {
+      if ((w === 'normal' || w === 'bold') && !requestedWeights.includes(w)) {
+        requestedWeights.push(w);
+      }
+    }
+    if (requestedWeights.length === 0) {
+      requestedWeights = ['normal'];
+    }
+  } else {
+    requestedWeights = ['normal'];
+  }
+
+  return requestedWeights.map((weight) => {
+    const preset = DEFAULT_PDF_CJK_FONT_FILES[weight];
+    let integrity: string | undefined;
+    if (options?.integrity && typeof options.integrity === 'object') {
+      integrity = options.integrity[weight];
+    } else if (options?.integrity === false) {
+      integrity = undefined;
+    } else if (options?.integrity === true || (options?.integrity === undefined && ver === DEFAULT_PDF_CJK_FONT_VERSION)) {
+      integrity = preset.integrity;
+    }
+    return {
+      url: `${cleanBase}/${preset.file}`,
+      family,
+      weight,
+      ...(integrity ? { integrity } : {}),
+    };
+  });
 }
 
 const pdfFontUrlByteCache = new Map<string, Uint8Array>();
@@ -723,56 +820,176 @@ function registerSubsetType0FontInDoc(
   return { type0FontRef, subset };
 }
 
+function buildCidUtf16ToUnicodeCmapString(usedCodePoints: number[]): string {
+  const bmpHexList: string[] = [];
+  const suppHexList: string[] = [];
+  const seen = new Set<number>();
+
+  for (const cp of usedCodePoints) {
+    if (!Number.isInteger(cp) || cp <= 0 || cp === 0xfeff || seen.has(cp)) continue;
+    seen.add(cp);
+    const hex = toUtf16BeHex(String.fromCodePoint(cp), false);
+    if (cp <= 0xffff) {
+      bmpHexList.push(hex);
+    } else {
+      suppHexList.push(hex);
+    }
+  }
+  bmpHexList.sort();
+  suppHexList.sort();
+
+  const bfBlocks: string[] = [];
+  for (const list of [bmpHexList, suppHexList]) {
+    for (let i = 0; i < list.length; i += 100) {
+      const chunk = list.slice(i, i + 100);
+      const lines = chunk.map((h) => `<${h}> <${h}>`).join('\n');
+      bfBlocks.push(`${chunk.length} beginbfchar\n${lines}\nendbfchar`);
+    }
+  }
+
+  const codespaceLines =
+    suppHexList.length > 0
+      ? ['2 begincodespacerange', '<0000> <FFFF>', '<D800DC00> <DBFFDFFF>', 'endcodespacerange']
+      : ['1 begincodespacerange', '<0000> <FFFF>', 'endcodespacerange'];
+
+  return [
+    '/CIDInit /ProcSet findresource begin',
+    '12 dict begin',
+    'begincmap',
+    '/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def',
+    '/CMapName /Adobe-Identity-UCS def',
+    '/CMapType 2 def',
+    ...codespaceLines,
+    ...bfBlocks,
+    'endcmap',
+    'CMapName currentdict /CMap defineresource pop',
+    'end',
+    'end',
+  ].join('\n');
+}
+
+function detectUsedPdfTextWeights(
+  snapshot: IPdfUnitData,
+  effectiveData?: Record<string, unknown>
+): { usesNormal: boolean; usesBold: boolean } {
+  let usesNormal = false;
+  let usesBold = false;
+
+  if (snapshot.metadata?.watermarkText && snapshot.metadata?.watermarkConfig?.enabled !== false) {
+    usesNormal = true;
+  }
+  if (snapshot.metadata?.batesConfig?.enabled) {
+    usesNormal = true;
+  }
+
+  const totalPages = snapshot.document.pageOrder.length;
+  const startPageOffset = Math.max(1, Number(snapshot.metadata?.startPageNumber ?? 1) || 1);
+
+  snapshot.document.pageOrder.forEach((pageId, pIdx) => {
+    const pageCtx = { pageNumber: startPageOffset + pIdx, totalPages: startPageOffset + totalPages - 1 };
+    const map = snapshot.editState.elementsByPage[pageId] ?? {};
+    const order = snapshot.editState.elementOrderByPage[pageId] ?? Object.keys(map);
+
+    for (const id of order) {
+      const el = map[id];
+      if (!el || el.hidden) continue;
+
+      if (el.type === PdfElementType.TEXT) {
+        if (el.richSpans?.length) {
+          for (const span of el.richSpans) {
+            const t = resolveTemplateString(span.text, undefined, effectiveData, pageCtx);
+            if (!t) continue;
+            const spanIsBold = span.bold !== undefined ? span.bold : el.style?.fontWeight === 'bold';
+            if (spanIsBold) usesBold = true;
+            else usesNormal = true;
+          }
+        } else {
+          const t = resolveTemplateString(el.content, el.fieldKey || el.bindingField, effectiveData, pageCtx);
+          if (t) {
+            if (el.style?.fontWeight === 'bold') usesBold = true;
+            else usesNormal = true;
+          }
+        }
+      } else if (el.type === PdfElementType.LIST) {
+        if (el.items?.length) {
+          if (el.style?.fontWeight === 'bold') usesBold = true;
+          else usesNormal = true;
+        }
+      } else if (el.type === PdfElementType.STAMP) {
+        if (el.primaryText) usesBold = true;
+        if (el.secondaryText) usesNormal = true;
+      } else if (el.type === PdfElementType.TABLE) {
+        if (el.showHead !== false && el.columns?.length) {
+          if ((el.headerStyle?.fontWeight ?? 'bold') === 'bold') usesBold = true;
+          else usesNormal = true;
+        }
+        if ((el.rows && el.rows.length > 0) || Boolean(el.bindingField && effectiveData)) {
+          if (el.bodyStyle?.fontWeight === 'bold') usesBold = true;
+          else usesNormal = true;
+        }
+        if (el.showPageSubtotal || el.showGrandTotal) {
+          usesBold = true;
+        }
+      } else if (
+        el.type === PdfElementType.CHECKBOX ||
+        el.type === PdfElementType.RADIO_GROUP ||
+        el.type === PdfElementType.SELECT ||
+        el.type === PdfElementType.DATE_TIME ||
+        el.type === PdfElementType.BARCODE ||
+        el.type === PdfElementType.REDACTION ||
+        el.type === PdfElementType.ANNOTATION
+      ) {
+        usesNormal = true;
+      }
+    }
+  });
+
+  return { usesNormal, usesBold };
+}
+
 async function resolveRenderFontsForExport(
   snapshot: IPdfUnitData,
+  effectiveData: Record<string, unknown> | undefined,
   options?: IPdfExportOptions
 ): Promise<{
   effectiveMode: PdfCjkTextMode;
   normalFontBytes?: Uint8Array;
   boldFontBytes?: Uint8Array;
+  hasExplicitRenderFonts: boolean;
 }> {
   const renderCfg = options?.render;
-  const hasHostFonts = Boolean(renderCfg?.fonts && renderCfg.fonts.length > 0);
+  const hasExplicitRenderFonts = Array.isArray(renderCfg?.fonts);
   const explicitMode = renderCfg?.cjkTextMode ?? options?.cjkTextMode;
-  const requestedMode: PdfCjkTextMode = explicitMode ?? (hasHostFonts ? 'subset-ttf' : 'raster-hd');
+  const requestedMode: PdfCjkTextMode =
+    explicitMode ?? (hasExplicitRenderFonts ? 'subset-ttf' : 'raster-hd');
 
   if (requestedMode === 'raster-hd' || requestedMode === 'cid-vector') {
-    return { effectiveMode: requestedMode };
+    return { effectiveMode: requestedMode, hasExplicitRenderFonts };
   }
 
-  // requestedMode === 'subset-ttf': try render.fonts in array order -> customFontBytes -> snapshot.resourceBindings
   const failedFonts: IPdfFailedFontEntry[] = [];
   let normalFontBytes: Uint8Array | undefined;
-  let boldFontBytes: Uint8Array | undefined = options?.customBoldFontBytes;
+  let boldFontBytes: Uint8Array | undefined;
 
-  if (hasHostFonts && renderCfg?.fonts) {
+  if (hasExplicitRenderFonts && renderCfg?.fonts) {
+    // Explicit `render.fonts` contract:
+    // - Never fall through to `customFontBytes` or `snapshot.resourceBindings`
+    // - Only request candidate weights actually required by the document
+    // - If all candidates of a required weight fail (or `fonts` is empty), fail strictly with `FONT_UNAVAILABLE`
     const normalCandidates = renderCfg.fonts
       .map((f, index) => ({ f, index }))
       .filter(({ f }) => f.weight !== 'bold');
     const boldCandidates = renderCfg.fonts
       .map((f, index) => ({ f, index }))
       .filter(({ f }) => f.weight === 'bold');
-    const primaryOrder = normalCandidates.length > 0 ? normalCandidates : boldCandidates;
 
-    for (const { f, index } of primaryOrder) {
-      try {
-        normalFontBytes = await loadSingleFontCandidate(f);
-        break;
-      } catch (err) {
-        failedFonts.push({
-          index,
-          family: f.family,
-          weight: f.weight,
-          url: f.url,
-          reason: (err as Error)?.message || String(err),
-        });
-      }
-    }
+    const { usesNormal, usesBold } = detectUsedPdfTextWeights(snapshot, effectiveData);
+    let requiredWeightsFailed = renderCfg.fonts.length === 0;
 
-    if (normalFontBytes && !boldFontBytes && boldCandidates.length > 0 && normalCandidates.length > 0) {
-      for (const { f, index } of boldCandidates) {
+    if (normalCandidates.length > 0 && boldCandidates.length === 0) {
+      for (const { f, index } of normalCandidates) {
         try {
-          boldFontBytes = await loadSingleFontCandidate(f);
+          normalFontBytes = await loadSingleFontCandidate(f);
           break;
         } catch (err) {
           failedFonts.push({
@@ -784,49 +1001,126 @@ async function resolveRenderFontsForExport(
           });
         }
       }
-    }
-  }
+      if (!normalFontBytes) requiredWeightsFailed = true;
+    } else if (normalCandidates.length === 0 && boldCandidates.length > 0) {
+      for (const { f, index } of boldCandidates) {
+        try {
+          const loadedBold = await loadSingleFontCandidate(f);
+          normalFontBytes = loadedBold;
+          boldFontBytes = loadedBold;
+          break;
+        } catch (err) {
+          failedFonts.push({
+            index,
+            family: f.family,
+            weight: f.weight,
+            url: f.url,
+            reason: (err as Error)?.message || String(err),
+          });
+        }
+      }
+      if (!normalFontBytes) requiredWeightsFailed = true;
+    } else if (normalCandidates.length > 0 && boldCandidates.length > 0) {
+      const needNormal = usesNormal || !usesBold;
+      const needBold = usesBold;
 
-  if (!normalFontBytes && options?.customFontBytes && options.customFontBytes.byteLength > 0) {
-    try {
-      inspectTrueTypeFont(options.customFontBytes);
-      normalFontBytes = options.customFontBytes;
-    } catch (err) {
-      failedFonts.push({
-        index: failedFonts.length,
-        reason: (err as Error)?.message || String(err),
-      });
-    }
-  }
+      if (needNormal) {
+        for (const { f, index } of normalCandidates) {
+          try {
+            normalFontBytes = await loadSingleFontCandidate(f);
+            break;
+          } catch (err) {
+            failedFonts.push({
+              index,
+              family: f.family,
+              weight: f.weight,
+              url: f.url,
+              reason: (err as Error)?.message || String(err),
+            });
+          }
+        }
+        if (!normalFontBytes) requiredWeightsFailed = true;
+      }
 
-  if (!normalFontBytes && snapshot?.resourceBindings) {
-    const fontBinding = Object.values(snapshot.resourceBindings).find(
-      (b) => b.type === 'font' && Boolean(b.dataUri)
-    );
-    if (fontBinding?.dataUri) {
+      if (!requiredWeightsFailed && needBold) {
+        for (const { f, index } of boldCandidates) {
+          try {
+            boldFontBytes = await loadSingleFontCandidate(f);
+            break;
+          } catch (err) {
+            failedFonts.push({
+              index,
+              family: f.family,
+              weight: f.weight,
+              url: f.url,
+              reason: (err as Error)?.message || String(err),
+            });
+          }
+        }
+        if (!boldFontBytes) requiredWeightsFailed = true;
+        if (!needNormal && boldFontBytes) {
+          normalFontBytes = boldFontBytes;
+        }
+      }
+    }
+
+    if (!requiredWeightsFailed && normalFontBytes && normalFontBytes.byteLength > 0) {
+      return {
+        effectiveMode: 'subset-ttf',
+        normalFontBytes,
+        boldFontBytes,
+        hasExplicitRenderFonts: true,
+      };
+    }
+  } else {
+    // No explicit `render.fonts`: preserve existing `customFontBytes` -> `snapshot.resourceBindings` behavior
+    boldFontBytes = options?.customBoldFontBytes;
+    if (options?.customFontBytes && options.customFontBytes.byteLength > 0) {
       try {
-        const decoded = dataUriToBytes(fontBinding.dataUri);
-        inspectTrueTypeFont(decoded);
-        normalFontBytes = decoded;
+        inspectTrueTypeFont(options.customFontBytes);
+        normalFontBytes = options.customFontBytes;
       } catch (err) {
         failedFonts.push({
           index: failedFonts.length,
-          family: fontBinding.name,
           reason: (err as Error)?.message || String(err),
         });
       }
     }
-  }
 
-  if (normalFontBytes && normalFontBytes.byteLength > 0) {
-    if (boldFontBytes) {
-      try {
-        inspectTrueTypeFont(boldFontBytes);
-      } catch {
-        boldFontBytes = undefined;
+    if (!normalFontBytes && snapshot?.resourceBindings) {
+      const fontBinding = Object.values(snapshot.resourceBindings).find(
+        (b) => b.type === 'font' && Boolean(b.dataUri)
+      );
+      if (fontBinding?.dataUri) {
+        try {
+          const decoded = dataUriToBytes(fontBinding.dataUri);
+          inspectTrueTypeFont(decoded);
+          normalFontBytes = decoded;
+        } catch (err) {
+          failedFonts.push({
+            index: failedFonts.length,
+            family: fontBinding.name,
+            reason: (err as Error)?.message || String(err),
+          });
+        }
       }
     }
-    return { effectiveMode: 'subset-ttf', normalFontBytes, boldFontBytes };
+
+    if (normalFontBytes && normalFontBytes.byteLength > 0) {
+      if (boldFontBytes) {
+        try {
+          inspectTrueTypeFont(boldFontBytes);
+        } catch {
+          boldFontBytes = undefined;
+        }
+      }
+      return {
+        effectiveMode: 'subset-ttf',
+        normalFontBytes,
+        boldFontBytes,
+        hasExplicitRenderFonts: false,
+      };
+    }
   }
 
   const fallbackPolicy: PdfFontFallbackPolicy = renderCfg?.fallback ?? 'error';
@@ -835,7 +1129,7 @@ async function resolveRenderFontsForExport(
       ? failedFonts
           .map(
             (e) =>
-              `#${e.index}${e.family ? ` (${e.family})` : ''}${e.url ? ` [${e.url}]` : ''}: ${e.reason}`
+              `#${e.index}${e.family ? ` (${e.family})` : ''}${e.weight ? ` [${e.weight}]` : ''}${e.url ? ` [${e.url}]` : ''}: ${e.reason}`
           )
           .join('; ')
       : '未提供可用的 TrueType (.ttf) 字体字节或地址';
@@ -846,7 +1140,7 @@ async function resolveRenderFontsForExport(
       message: `中文字体加载失败，已按显式回退策略切换至 '${fallbackPolicy}'：${detailSummary}`,
       details: { fallback: fallbackPolicy, failedFonts },
     });
-    return { effectiveMode: fallbackPolicy };
+    return { effectiveMode: fallbackPolicy, hasExplicitRenderFonts };
   }
 
   throw new PdfRenderError(
@@ -865,13 +1159,26 @@ function initVectorCjkEmbedState(
     effectiveMode: PdfCjkTextMode;
     normalFontBytes?: Uint8Array;
     boldFontBytes?: Uint8Array;
+    hasExplicitRenderFonts?: boolean;
   }
 ): IVectorCjkEmbedState | null {
   const requested = preResolved?.effectiveMode ?? options?.render?.cjkTextMode ?? options?.cjkTextMode ?? 'raster-hd';
   if (requested === 'raster-hd') return null;
 
-  let resolvedFontBytes = preResolved?.normalFontBytes ?? options?.customFontBytes;
-  if ((!resolvedFontBytes || resolvedFontBytes.byteLength === 0) && !preResolved && snapshot?.resourceBindings) {
+  const hasExplicitRenderFonts = Boolean(
+    preResolved?.hasExplicitRenderFonts ?? Array.isArray(options?.render?.fonts)
+  );
+  let resolvedFontBytes = preResolved
+    ? preResolved.normalFontBytes
+    : hasExplicitRenderFonts
+      ? undefined
+      : options?.customFontBytes;
+  if (
+    (!resolvedFontBytes || resolvedFontBytes.byteLength === 0) &&
+    !preResolved &&
+    !hasExplicitRenderFonts &&
+    snapshot?.resourceBindings
+  ) {
     const fontBinding = Object.values(snapshot.resourceBindings).find(
       (b) => b.type === 'font' && Boolean(b.dataUri)
     );
@@ -899,7 +1206,30 @@ function initVectorCjkEmbedState(
       'UNVPDF+SubsetTTF'
     );
 
-    // Missing glyph diagnostics (`F5`)
+    let boldType0FontRef: PDFRef | undefined;
+    let boldSubset: ISubsetFontResult | undefined;
+    const boldBytes = preResolved
+      ? preResolved.boldFontBytes
+      : hasExplicitRenderFonts
+        ? undefined
+        : options?.customBoldFontBytes;
+    if (boldBytes && boldBytes.byteLength > 0) {
+      if (boldBytes === resolvedFontBytes) {
+        boldType0FontRef = type0FontRef;
+        boldSubset = subset;
+      } else {
+        const regBold = registerSubsetType0FontInDoc(
+          pdfDoc,
+          boldBytes,
+          usedCodePoints,
+          'UNVPDF+SubsetTTFBold'
+        );
+        boldType0FontRef = regBold.type0FontRef;
+        boldSubset = regBold.subset;
+      }
+    }
+
+    // Missing glyph diagnostics (`F5` — defaults to `'error'` when `render.fonts` was explicitly supplied)
     const missingItems = collectMissingGlyphsFromPdfUnit(
       snapshot,
       (cp) => (subset.codePointToGid[cp] ?? 0) > 0,
@@ -907,7 +1237,8 @@ function initVectorCjkEmbedState(
       formatPdfTableCell
     );
     if (missingItems.length > 0) {
-      const missingPolicy: PdfMissingGlyphPolicy = options?.render?.missingGlyph ?? 'warn';
+      const missingPolicy: PdfMissingGlyphPolicy =
+        options?.render?.missingGlyph ?? (hasExplicitRenderFonts ? 'error' : 'warn');
       if (missingPolicy === 'error') {
         const desc = missingItems
           .map(
@@ -938,20 +1269,6 @@ function initVectorCjkEmbedState(
       }
     }
 
-    let boldType0FontRef: PDFRef | undefined;
-    let boldSubset: ISubsetFontResult | undefined;
-    const boldBytes = preResolved?.boldFontBytes ?? options?.customBoldFontBytes;
-    if (boldBytes && boldBytes.byteLength > 0) {
-      const regBold = registerSubsetType0FontInDoc(
-        pdfDoc,
-        boldBytes,
-        usedCodePoints,
-        'UNVPDF+SubsetTTFBold'
-      );
-      boldType0FontRef = regBold.type0FontRef;
-      boldSubset = regBold.subset;
-    }
-
     return {
       mode: 'subset-ttf',
       type0FontRef,
@@ -963,7 +1280,11 @@ function initVectorCjkEmbedState(
     };
   }
 
-  // Lightweight 0KB CIDFontType2 /STSong-Light + /UniGB-UTF16-H vector mode
+  // Lightweight 0KB CIDFontType2 /STSong-Light + /UniGB-UTF16-H + /ToUnicode vector mode
+  const usedCidCodePoints = collectUsedCodePointsFromPdfUnit(snapshot, effectiveData);
+  const cidToUnicodeCmap = buildCidUtf16ToUnicodeCmapString(usedCidCodePoints);
+  const cidToUnicodeRef = pdfDoc.context.register(pdfDoc.context.flateStream(cidToUnicodeCmap));
+
   const fontDescriptorRef = pdfDoc.context.register(
     pdfDoc.context.obj({
       Type: 'FontDescriptor',
@@ -1000,6 +1321,7 @@ function initVectorCjkEmbedState(
       BaseFont: 'STSong-Light',
       Encoding: 'UniGB-UTF16-H',
       DescendantFonts: [cidFontRef],
+      ToUnicode: cidToUnicodeRef,
     })
   );
 
@@ -1194,7 +1516,7 @@ function encodeVectorCjkLineHex(
     }
     return hex;
   }
-  return toUtf16BeHex(line, true);
+  return toUtf16BeHex(line.replace(/\uFEFF/g, ''), false);
 }
 
 function drawVectorCjkTextBox(
@@ -3975,7 +4297,7 @@ export async function exportPdfBytes(
   );
   const optimizeSize = Boolean(options?.optimizeSize);
 
-  const preResolvedFonts = await resolveRenderFontsForExport(snapshot, options);
+  const preResolvedFonts = await resolveRenderFontsForExport(snapshot, effectiveData, options);
 
   const pdfDoc = await PDFDocument.create();
   if (snapshot.metadata?.sanitized) {

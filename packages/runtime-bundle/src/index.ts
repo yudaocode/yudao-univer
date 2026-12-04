@@ -3,6 +3,12 @@ import type { DesignerType, IDesignerHandle, IMountDesignerOptions } from './typ
 export {
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
+  createPdfCjkFontSources,
+  DEFAULT_PDF_CJK_FONT_FAMILY,
+  DEFAULT_PDF_CJK_FONT_FILES,
+  DEFAULT_PDF_CJK_FONT_PACKAGE,
+  DEFAULT_PDF_CJK_FONT_VERSION,
+  type IPdfCjkFontSourcesOptions,
   PdfRenderError,
 } from '@yudaocode/univer-pdfs';
 export { bindWorkbookToHtml } from '@yudaocode/univer-sheets';

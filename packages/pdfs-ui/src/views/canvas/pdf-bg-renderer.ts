@@ -72,6 +72,7 @@ export function computePdfDocumentCacheKey(input: string | Uint8Array): string {
 interface ICachedPdfDocEntry {
   promise: Promise<pdfjsLib.PDFDocumentProxy>;
   resolvedDoc?: pdfjsLib.PDFDocumentProxy;
+  cMapFailures: Array<{ name: string; url: string; reason: string }>;
 }
 
 const docCache = new Map<string, ICachedPdfDocEntry>();
@@ -120,25 +121,61 @@ function evictOverflowCacheEntries(): void {
 function loadPdfDocument(
   dataUri: string,
   overrideAssets?: IPdfjsAssetsConfig
-): Promise<pdfjsLib.PDFDocumentProxy> {
+): { promise: Promise<pdfjsLib.PDFDocumentProxy>; entry: ICachedPdfDocEntry; cacheKey: string } {
   const effectiveAssets = overrideAssets ?? configuredAssets ?? resolveGlobalPdfjsAssets();
   ensurePdfjsWorker(effectiveAssets);
 
   const bytes = dataUriToUint8Array(dataUri);
-  const cacheKey = computePdfPayloadDigest(bytes);
+  const cacheKey = `${computePdfPayloadDigest(bytes)}|${effectiveAssets?.cMapUrl ?? ''}`;
   const existing = docCache.get(cacheKey);
-  if (existing) {
+  if (existing && existing.cMapFailures.length === 0) {
     touchCacheEntry(cacheKey, existing);
-    return existing.promise;
+    return { promise: existing.promise, entry: existing, cacheKey };
   }
 
+  const cMapFailures: Array<{ name: string; url: string; reason: string }> = [];
   const docInitParams: Record<string, unknown> = {
     data: bytes.slice(),
     isEvalSupported: false,
   };
   if (effectiveAssets?.cMapUrl) {
-    docInitParams.cMapUrl = effectiveAssets.cMapUrl;
-    docInitParams.cMapPacked = effectiveAssets.cMapPacked ?? true;
+    const cMapUrl = effectiveAssets.cMapUrl;
+    const cMapPacked = effectiveAssets.cMapPacked ?? true;
+    const normalizedBase = cMapUrl.endsWith('/') ? cMapUrl : `${cMapUrl}/`;
+    docInitParams.cMapUrl = normalizedBase;
+    docInitParams.cMapPacked = cMapPacked;
+    docInitParams.CMapReaderFactory = class BgTrackedCMapReaderFactory {
+      baseUrl: string;
+      isCompressed: boolean;
+      constructor(params?: { baseUrl?: string | null; isCompressed?: boolean }) {
+        this.baseUrl = params?.baseUrl ?? normalizedBase;
+        this.isCompressed = params?.isCompressed ?? cMapPacked;
+      }
+      async fetch({ name }: { name: string }) {
+        const base = this.baseUrl.endsWith('/') ? this.baseUrl : `${this.baseUrl}/`;
+        const url = `${base}${name}${this.isCompressed ? '.bcmap' : ''}`;
+        let resp: Response;
+        try {
+          resp = await fetch(url);
+        } catch (err) {
+          const reason = (err as Error)?.message || String(err);
+          cMapFailures.push({ name, url, reason });
+          throw new Error(`Unable to load CMap at ${url}: ${reason}`);
+        }
+        if (!resp.ok) {
+          const reason = `HTTP ${resp.status}`;
+          cMapFailures.push({ name, url, reason });
+          throw new Error(`Unable to load CMap at ${url}: ${reason}`);
+        }
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        if (buf.byteLength === 0) {
+          const reason = 'Empty CMap payload';
+          cMapFailures.push({ name, url, reason });
+          throw new Error(`Unable to load CMap at ${url}: ${reason}`);
+        }
+        return { cMapData: buf, isCompressed: this.isCompressed };
+      }
+    };
   }
   if (effectiveAssets?.standardFontDataUrl) {
     docInitParams.standardFontDataUrl = effectiveAssets.standardFontDataUrl;
@@ -149,6 +186,7 @@ function loadPdfDocument(
 
   const loadingTask = pdfjsLib.getDocument(docInitParams as any);
   const entry: ICachedPdfDocEntry = {
+    cMapFailures,
     promise: loadingTask.promise
       .then((doc) => {
         entry.resolvedDoc = doc;
@@ -165,14 +203,15 @@ function loadPdfDocument(
 
   docCache.set(cacheKey, entry);
   evictOverflowCacheEntries();
-  return entry.promise;
+  return { promise: entry.promise, entry, cacheKey };
 }
 
 export async function inspectSourcePdfPages(
   dataUri: string,
   assets?: IPdfjsAssetsConfig
 ): Promise<IPdfPageSize[]> {
-  const doc = await loadPdfDocument(dataUri, assets);
+  const { promise: docPromise } = loadPdfDocument(dataUri, assets);
+  const doc = await docPromise;
   const sizes: IPdfPageSize[] = [];
   for (let i = 1; i <= doc.numPages; i++) {
     const page = await doc.getPage(i);
@@ -218,7 +257,8 @@ export async function renderSourcePdfPageToCanvas(
     }
   }
 
-  const doc = await loadPdfDocument(dataUri, assets);
+  const { promise: docPromise, entry: docEntry, cacheKey } = loadPdfDocument(dataUri, assets);
+  const doc = await docPromise;
   // Check if another render superseded us while `loadPdfDocument` was awaiting
   if (activeCanvasRenderTasks.has(canvas)) {
     return;
@@ -244,6 +284,17 @@ export async function renderSourcePdfPageToCanvas(
   activeCanvasRenderTasks.set(canvas, renderTask);
   try {
     await renderTask.promise;
+    if (docEntry.cMapFailures.length > 0) {
+      const f = docEntry.cMapFailures[0];
+      if (docCache.get(cacheKey) === docEntry) {
+        docCache.delete(cacheKey);
+      }
+      const err = new Error(
+        `PDF 中文字体 CMap 资源加载失败（${f.name}：${f.url}，${f.reason}）`
+      ) as Error & { code: string };
+      err.code = 'CMAP_LOAD_FAILED';
+      throw err;
+    }
   } catch (err) {
     if (isRenderingCancelledError(err)) {
       return;

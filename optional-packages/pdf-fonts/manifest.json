@@ -1,0 +1,22 @@
+{
+  "name": "@yudaocode/univer-pdf-fonts",
+  "version": "1.0.0",
+  "license": "OFL-1.1",
+  "family": "Noto Sans SC",
+  "fonts": {
+    "normal": {
+      "file": "fonts/NotoSansSC-Regular.ttf",
+      "family": "Noto Sans SC",
+      "weight": "normal",
+      "size": 10540644,
+      "integrity": "sha384-WYgE+CQjxrXCFCynsUOYE86llni41IspZsiH2huo8yxlgR2GKNE5fzeurmHXRfIe"
+    },
+    "bold": {
+      "file": "fonts/NotoSansSC-Bold.ttf",
+      "family": "Noto Sans SC",
+      "weight": "bold",
+      "size": 10530408,
+      "integrity": "sha384-jI+dGvcJGGgO8RayO+x2LHDI85inVoe36tfbBKtSD6SQ0A8VKi5s+0lG+of4qB6j"
+    }
+  }
+}

@@ -80,20 +80,24 @@ export interface IPdfBrowserRenderOptions {
 
 ## 3. 中文字体加载、回退顺序、缺字诊断与粗斜体约定（F1–F6）
 
-1. **宿主提供字体，上游零捆绑（F1、F2）**：
-   - 包内不捆绑任何中文字体文件；宿主通过 `render.fonts` 传入 `bytes` 或 `url`（可选附带 `integrity` 摘要校验），仅支持标准轮廓 TrueType（`.ttf`，含 `glyf`/`loca`/`cmap` 表）。
+1. **宿主提供字体与可选字库包辅助函数（F1、F2）**：
+   - 运行时包内不捆绑任何中文字体文件，也不在 `dependencies` 中引入字库依赖；常规安装与非 PDF 功能零字库下载。
+   - 宿主可直接传入自托管 `render.fonts`，或调用纯辅助函数 `createPdfCjkFontSources({ version, baseUrl, weights, family, integrity })`（浏览器入口亦挂载为 `io.createCjkFontSources`）生成指向独立开放许可字库包 `@yudaocode/univer-pdf-fonts`（默认固定版本 `1.0.0`，`SIL Open Font License 1.1` 静态 TrueType `NotoSansSC-Regular.ttf` / `NotoSansSC-Bold.ttf`，自带 `sha384` SRI）或宿主自定义 `baseUrl` 的标准 `IPdfFontSource[]` 条目，并仅请求所需字重（默认 `weights: 'normal'`，仅请求常规体；同时传入常规与粗体时，仅当文档存在粗体文本才请求粗体文件）。
    - 启用 `subset-ttf` 时，按文档实际用到的 Unicode 码位提取子集并写入 `Type0` + `CIDFontType2` + 内嵌 `FontFile2` + `ToUnicode` 映射表；中文、西文、数字与全角标点统一走同一套矢量字形度量，文字可选中、可搜索、可复制，不产生文本 PNG 位图。
-2. **明确回退顺序与失败错误码（F3、F4）**：
-   - 常规字重候选字体（`weight !== 'bold'`）按 `fonts[0] -> fonts[1] -> ...` 顺序依次尝试加载与解析；任一候选成功即采用该字体。
-   - 若所有候选字体均失败（网络异常、HTTP 非 2xx、`integrity` 校验不匹配、空字节、损坏文件或非 TrueType `glyf` 格式如 CFF `.otf` / `.ttc`）：
-     - 默认 `fallback: 'error'`：**立即抛出 `PdfRenderError`**，`err.code === 'FONT_UNAVAILABLE'`，`err.failedFonts` 列出每一个失败候选字体的索引、`family`、`url` 与具体原因，绝不静默改变输出模式。
-     - 仅当宿主显式设置 `fallback: 'raster-hd'` 或 `fallback: 'cid-vector'` 时，才切换至指定后备模式，并通过 `onWarning` 发出 `code: 'FONT_FALLBACK_ACTIVATED'` 警告。
+2. **显式 `render.fonts` 严格隔离与失败错误码（F3、F4）**：
+   - 当宿主显式传入 `render.fonts` 时：
+     - 候选字体按数组顺序依次尝试加载与解析，任一候选成功即使用该字体；
+     - **绝不回退读取** `customFontBytes` 或快照内嵌的 `resourceBindings` 字体资源；
+     - 所需字重的候选全部失败（网络异常、HTTP 非 2xx、`integrity` 校验不匹配、空字节、损坏文件或非 TrueType `glyf` 格式）时，默认 `fallback: 'error'` **立即抛出 `PdfRenderError`**（`err.code === 'FONT_UNAVAILABLE'`，`err.failedFonts` 列出每个候选的索引、`family`、`weight`、`url` 与具体原因），不静默改用其他输出方式。
+   - 未显式传入 `render.fonts` 时，保持原有行为不变。
 3. **缺字诊断（F5）**：
-   - 在 `subset-ttf` 下，生成前扫描全部页面可见文本与表格单元格（含数值／货币／百分比格式化后的符号），对比所选字体 `cmap`：
-     - 若存在字体未收录的码位（如生僻字、Emoji），按 `(pageId, elementId)` 聚合缺失字符数组 `chars` 与码位列表 `codePoints`（如 `'U+9F98'`、`'U+1F680'`）。
-     - `missingGlyph: 'error'`：抛出 `PdfRenderError`（`err.code === 'MISSING_GLYPH'`，`err.missingGlyphs` 含完整定位明细）。
-     - `missingGlyph: 'warn'`（默认）：逐元素调用 `onWarning({ code: 'MISSING_GLYPH', pageId, elementId, details })` 明确告警，不静默输出无提示 `.notdef` 方框。
-4. **粗体与斜体实现方式（F6）**：
+   - 在 `subset-ttf` 下，生成前扫描全部页面可见文本与表格单元格（含数值／货币／百分比格式化后的符号），对比所选字体 `cmap`，按 `(pageId, elementId)` 聚合缺失字符数组 `chars` 与码位列表 `codePoints`（如 `'U+9F98'`、`'U+1F680'`）：
+     - **显式传入 `render.fonts` 时默认 `missingGlyph: 'error'`**（未显式传入 `render.fonts` 时默认 `'warn'`）：抛出 `PdfRenderError`（`err.code === 'MISSING_GLYPH'`，`err.message` 与 `err.missingGlyphs` 均定位到具体页面、元素与码位）。
+     - 显式传 `missingGlyph: 'warn'` 时：逐元素调用 `onWarning({ code: 'MISSING_GLYPH', pageId, elementId, details })` 明确告警。
+4. **免字库 `cid-vector` 与 CMap 失败诊断**：
+   - `cid-vector` 默认不启用，仅在显式指定 `cjkTextMode: 'cid-vector'` 时输出未嵌入轮廓的 `STSong-Light` + `/UniGB-UTF16-H` + `/ToUnicode` CMap 流，内容流 `Tj` 不写入前导 UTF-16BE BOM（`FEFF`），确保 PDFBox 与 PDF.js 提取文本无替代字符。
+   - 浏览器查看器与底图渲染器通过受控 `CMapReaderFactory` 监控 `.bcmap` 加载；一旦 CMap 拉取失败立即抛出 `BrowserPdfRuntimeError('CMAP_LOAD_FAILED')`，避免静默渲染空白。
+5. **粗体与斜体实现方式（F6）**：
    - **粗体（`fontWeight: 'bold'`）**：若 `render.fonts` 中同时提供了可用的 `weight: 'bold'` TrueType 字体文件，则单独子集嵌入第二套粗体 `Type0` 字体并使用真实粗体字形；若未提供独立粗体字库，则采用 PDF 内容流描边加粗模拟（`2 Tr` 填充并描边，线宽 `fontSize * 0.032`）。
    - **斜体（`italic: true`）**：矢量路径统一采用 PDF 文本仿射倾斜矩阵（`[1, 0, 0.2126, 1, x, y] Tm`，约 `12°` 斜切）模拟。
 

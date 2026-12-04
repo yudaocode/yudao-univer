@@ -6,9 +6,9 @@
 
 无需在宿主工程安装 `@univerjs/*`、`react`、`pdfjs-dist` 等依赖，所有 JS、CSS、共享分片、PDF Worker（`.js`）、CMap 与标准字体均随 `browser/` 目录自包含分发，并内置 `sha384` SRI 完整性清单：
 
-- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.214/browser/`
-- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.214/browser/`
-- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.214/browser/`
+- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.215/browser/`
+- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.215/browser/`
+- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.215/browser/`
 
 ### 1. 使用内置轻量加载器（`browser/index.js`，首屏仅 ~5 KB）
 
@@ -20,13 +20,13 @@
 - **异步挂载取消保护**：支持传入标准 `signal?: AbortSignal`，组件在异步分片加载期间卸载并 `abort()` 时，晚到实例会自动销毁并归还样式引用计数。
 
 ```ts
-import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.214/browser/index.js';
+import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.215/browser/index.js';
 
 const loader = createBrowserLoader(
-  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.214/browser/',
+  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.215/browser/',
   {
     manifest: preVerifiedManifest, // 可选：宿主已读取并用于校验 index.js 的清单，传入后不再重复请求 manifest.json
-    expectedVersion: '1.6.214',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
+    expectedVersion: '1.6.215',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
     verifyIntegrity: true,
     styleReleasePolicy: 'workbench', // 'workbench' (默认) | 'all' | 'never'
     expectedApis: {
@@ -156,10 +156,12 @@ Vue 3 / Vben 宿主也可导入 `@yudaocode/univer-runtime-bundle/vue` 的 `crea
 - **同一条生成链路与预览字节直出**：
   - `mountPdf(el, { mode: 'view', snapshot, render })` 与 `io.encodePdf(snapshot, { validator, data, render })` 接收同一组可选 `IPdfBrowserRenderOptions`（不传时保持原有 `cjkTextMode: 'raster-hd'`，入口 `api: 1` 不变），且宿主传入的字体与回调**绝不写入或污染** `snapshot`。
   - 从快照渲染只读预览后，调用 `await handle.exportFile({ target: 'browser' })`（不传 `data` / `render` 覆盖）直接返回屏幕正在显示的同一份 PDF 字节（SHA-256 完全相同）。
-- **宿主字体加载、回退顺序与缺字诊断**：
-  - 宿主通过 `render.fonts: [{ family, weight, bytes, url, integrity }]` 按顺序提供 TrueType（`.ttf`）字体（上游不捆绑任何中文字体），启用 `subset-ttf` 输出 `Type0` + `CIDFontType2` + `FontFile2` + `ToUnicode` 可选中可搜索矢量文本。
-  - 默认 `fallback: 'error'` 在候选字体全部不可用时抛 `PdfRenderError('FONT_UNAVAILABLE')` 并指明失败字体；仅显式配置 `fallback: 'raster-hd' | 'cid-vector'` 时降级并回调 `onWarning({ code: 'FONT_FALLBACK_ACTIVATED', ... })`。
-  - 缺字通过 `missingGlyph: 'warn' | 'error'` 输出结构化 `MISSING_GLYPH`（含 `pageId`、`elementId`、缺失字符与码位）。
+- **宿主字体加载、严格报错与独立可选字库辅助函数**：
+  - 宿主通过 `render.fonts: [{ family, weight, bytes, url, integrity }]` 按顺序提供 TrueType（`.ttf`）字体（运行时不捆绑任何中文字体），启用 `subset-ttf` 输出 `Type0` + `CIDFontType2` + `FontFile2` + `ToUnicode` 可选中可搜索矢量文本。
+  - 显式传入 `render.fonts` 时：按字重依次尝试候选，任一可用即采用；全部失败立即抛 `PdfRenderError('FONT_UNAVAILABLE')` 并列出每个候选的失败原因（不再尝试 `customFontBytes` 或快照内嵌字体，也不静默切换其他输出方式）；缺字默认抛 `PdfRenderError('MISSING_GLYPH')`（含 `pageId`、`elementId`、缺失字符与码位）。未显式传入 `render.fonts` 时保持原有行为不变。
+  - 独立开放许可字库包 `@yudaocode/univer-pdf-fonts@1.0.0`（`OFL-1.1` 静态 `NotoSansSC-Regular.ttf` / `NotoSansSC-Bold.ttf`，不进入运行时依赖）：可通过纯函数 `createPdfCjkFontSources({ version, baseUrl, weights, family, integrity })`（外置入口同步暴露为 `io.createCjkFontSources`）生成标准 `render.fonts` 条目，并仅按文档实际用到的字重发起请求。
+- **免字库 `cid-vector` 与 PDF.js CMap 诊断**：
+  - 显式设置 `cjkTextMode: 'cid-vector'`（非默认）时，内容流不写入 `FEFF` 字节序标记并附带标准 `/ToUnicode` 映射流，PDFBox 与内置 PDF.js 均可正常提取中文；只读查看器与设计器底图在 `.bcmap` 加载失败时明确上报 `CMAP_LOAD_FAILED`。
 - **三模式统一断行与单元格框内裁切承诺**：
   - `subset-ttf`、`cid-vector`、`raster-hd` 共用 `wrapMixedCjkAndLatinLines`（中文与全角标点按字断行、西文按词断行、超长单词按字符切分）。
   - 全部模式对文本框与表格单元格执行垂直行基线截断 + PDF 矩形裁切（`re W n`），绝不溢出到邻格或下一行；可选开启表格／列级 `autoFitFontSize` + `minFontSize`、跨页重复表头 `repeatHeader`、跨页连续斑马纹 `zebraParity: 'continuous'`，以及关闭分页 `tablePagination: 'none'`（触发 `TABLE_OVERFLOW` 诊断，并公开 `io.calculateTableRowCapacity` 容量计算函数）。

@@ -1,0 +1,23 @@
+{
+  "name": "@yudaocode/univer-pdf-fonts",
+  "version": "1.0.0",
+  "description": "Standalone optional open-licensed static TrueType CJK font assets (Noto Sans SC Regular & Bold, OFL-1.1) for on-demand PDF subset embedding",
+  "license": "OFL-1.1",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/YunaiV/yudao-univer.git",
+    "directory": "optional-packages/pdf-fonts"
+  },
+  "files": [
+    "fonts",
+    "manifest.json",
+    "OFL.txt",
+    "README.md"
+  ],
+  "scripts": {
+    "prepare:fonts": "node ./scripts/prepare-fonts.mjs"
+  }
+}

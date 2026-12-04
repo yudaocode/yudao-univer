@@ -59,6 +59,71 @@ export function configureBrowserPdfjs(
   return defaults;
 }
 
+export interface ICMapFailureRecord {
+  name: string;
+  url: string;
+  reason: string;
+}
+
+export function createTrackedCMapReaderFactory(
+  cMapUrl: string,
+  cMapPacked: boolean,
+  failuresOut: ICMapFailureRecord[]
+) {
+  const normalizedBase = cMapUrl ? (cMapUrl.endsWith('/') ? cMapUrl : `${cMapUrl}/`) : '';
+  return class TrackedCMapReaderFactory {
+    baseUrl: string;
+    isCompressed: boolean;
+
+    constructor(params?: { baseUrl?: string | null; isCompressed?: boolean }) {
+      this.baseUrl = params?.baseUrl ?? normalizedBase;
+      this.isCompressed = params?.isCompressed ?? cMapPacked;
+    }
+
+    async fetch({ name }: { name: string }): Promise<{ cMapData: Uint8Array; isCompressed: boolean }> {
+      if (!this.baseUrl) {
+        const reason = 'Missing cMapUrl configuration';
+        failuresOut.push({ name: name || '', url: '', reason });
+        throw new Error(reason);
+      }
+      if (!name) {
+        throw new Error('CMap name must be specified.');
+      }
+      const base = this.baseUrl.endsWith('/') ? this.baseUrl : `${this.baseUrl}/`;
+      const url = `${base}${name}${this.isCompressed ? '.bcmap' : ''}`;
+      let resp: Response;
+      try {
+        resp = await fetch(url);
+      } catch (err) {
+        const reason = (err as Error)?.message || String(err);
+        failuresOut.push({ name, url, reason });
+        throw new Error(`Unable to load ${this.isCompressed ? 'binary ' : ''}CMap at: ${url} (${reason})`);
+      }
+      if (!resp.ok) {
+        const reason = `HTTP ${resp.status}`;
+        failuresOut.push({ name, url, reason });
+        throw new Error(`Unable to load ${this.isCompressed ? 'binary ' : ''}CMap at: ${url} (${reason})`);
+      }
+      if (this.isCompressed) {
+        const data = new Uint8Array(await resp.arrayBuffer());
+        if (data.byteLength === 0) {
+          const reason = 'Empty binary CMap response';
+          failuresOut.push({ name, url, reason });
+          throw new Error(`Unable to load binary CMap at: ${url} (${reason})`);
+        }
+        return { cMapData: data, isCompressed: true };
+      }
+      const text = await resp.text();
+      if (!text) {
+        const reason = 'Empty CMap response';
+        failuresOut.push({ name, url, reason });
+        throw new Error(`Unable to load CMap at: ${url} (${reason})`);
+      }
+      return { cMapData: new TextEncoder().encode(text), isCompressed: false };
+    }
+  };
+}
+
 export function getBrowserPdfjsDocumentParams(overrides?: Partial<IPdfjsAssetsConfig>): {
   cMapUrl: string;
   cMapPacked: boolean;
