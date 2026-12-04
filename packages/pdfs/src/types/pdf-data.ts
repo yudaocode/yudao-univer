@@ -396,6 +396,10 @@ export interface IPdfTableColumn {
   decimals?: number;
   currencySymbol?: string;
   summaryType?: 'none' | 'sum' | 'avg' | 'count';
+  /** Optional column-level shrink-to-fit when cell text overflows row height (`T6`) */
+  autoFitFontSize?: boolean;
+  /** Minimum shrunk font size in points when `autoFitFontSize` is enabled (default `6`) */
+  minFontSize?: number;
 }
 
 export interface IPdfImageCrop {
@@ -559,6 +563,16 @@ export interface IPdfTableElement extends IPdfPageElementBase {
   showGrandTotal?: boolean;
   /** Label for the grand-total row (default `'总计'`) */
   grandTotalLabel?: string;
+  /** Repeat header row on continuation pages when paginated (`true` by default when `showHead !== false`) */
+  repeatHeader?: boolean;
+  /** Table overflow pagination mode (`'auto'` default, or `'none'` to clip to single-page capacity and emit `TABLE_OVERFLOW` diagnostic) */
+  pagination?: 'auto' | 'none';
+  /** Zebra stripe parity across continuation pages (`'continuous'` global row index default, or `'chunk'` per-page reset) */
+  zebraParity?: 'continuous' | 'chunk';
+  /** Optional table-level shrink-to-fit for overflowing cell text (`T6`) */
+  autoFitFontSize?: boolean;
+  /** Minimum shrunk font size in points when `autoFitFontSize` is enabled (default `6`) */
+  minFontSize?: number;
   headerStyle?: IPdfTextStyle;
   bodyStyle?: IPdfTextStyle;
 }

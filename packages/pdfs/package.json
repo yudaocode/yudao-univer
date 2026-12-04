@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-pdfs",
-  "version": "1.6.212",
+  "version": "1.6.213",
   "description": "Univer PDFs core unit model, commands, PDF exporter, JSX layout DSL, and template adapter",
   "license": "Apache-2.0",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",
@@ -26,7 +26,8 @@
     "registry": "https://registry.npmjs.org/"
   },
   "files": [
-    "lib"
+    "lib",
+    "PDF_BROWSER_RENDERING_CONTRACT.md"
   ],
   "main": "./lib/cjs/index.js",
   "module": "./lib/es/index.js",

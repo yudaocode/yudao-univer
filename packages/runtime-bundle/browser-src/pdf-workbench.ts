@@ -40,14 +40,32 @@ import {
   assertValidPdfSnapshot,
   browserPdfIo,
   BrowserPdfRuntimeError,
+  calculatePdfTableRowCapacity,
+  clearPdfFontUrlCache,
+  createPdfBrowserFidelitySamples,
   decodePdfBaseOverlay,
   encodePdfFromSnapshot,
   ensureBundledPdfjs,
   ensurePdfBinary,
   type IBrowserPdfHostIo,
+  type IEncodePdfFromSnapshotOptions,
+  type IPdfBrowserFidelitySampleSet,
+  type IPdfBrowserRenderOptions,
+  type IPdfFailedFontEntry,
+  type IPdfFontSource,
+  type IPdfRenderWarning,
+  type IPdfTablePaginationOptions,
+  type IPdfTableRowCapacity,
+  mergeBrowserRenderOptions,
   mountStrictPdfView,
+  type PdfCjkTextMode,
+  type PdfFontFallbackPolicy,
+  type PdfMissingGlyphPolicy,
+  PdfRenderError,
   pdfSourceToBytes,
   type PdfSnapshotValidator,
+  type PdfTablePaginationMode,
+  type PdfZebraParityMode,
 } from './pdf-strict-viewer';
 import { getBrowserPdfjsAssetUrls } from './pdfjs-assets';
 import {
@@ -75,7 +93,27 @@ export const RUNTIME = Object.freeze({
   entry: 'pdf-workbench',
 });
 
-export { browserPdfIo as io, BrowserPdfRuntimeError };
+export {
+  browserPdfIo as io,
+  BrowserPdfRuntimeError,
+  calculatePdfTableRowCapacity,
+  clearPdfFontUrlCache,
+  createPdfBrowserFidelitySamples,
+  type IEncodePdfFromSnapshotOptions,
+  type IPdfBrowserFidelitySampleSet,
+  type IPdfBrowserRenderOptions,
+  type IPdfFailedFontEntry,
+  type IPdfFontSource,
+  type IPdfRenderWarning,
+  type IPdfTablePaginationOptions,
+  type IPdfTableRowCapacity,
+  type PdfCjkTextMode,
+  type PdfFontFallbackPolicy,
+  type PdfMissingGlyphPolicy,
+  PdfRenderError,
+  type PdfTablePaginationMode,
+  type PdfZebraParityMode,
+};
 
 export function createEmptySnapshot(overrides?: Partial<IPdfUnitData>): IPdfUnitData {
   return {
@@ -88,6 +126,9 @@ export interface IBrowserPdfWorkbenchOptions extends ICommandGuardOptions {
   mode?: 'workbench' | 'view';
   snapshot?: IPdfUnitData | null;
   pdf?: Uint8Array | ArrayBuffer | Blob | string;
+  data?: Record<string, unknown>;
+  cjkTextMode?: PdfCjkTextMode;
+  render?: IPdfBrowserRenderOptions;
   datasets?: HostDatasetInput[];
   sampleData?: Record<string, unknown>;
   locale?: 'zh-CN' | 'en-US';
@@ -418,7 +459,12 @@ export async function mountPdf(
       };
 
       const exportFile = async (
-        exportOptions: { target?: 'auto' | 'browser' | 'server'; data?: Record<string, unknown> } = {}
+        exportOptions: {
+          target?: 'auto' | 'browser' | 'server';
+          data?: Record<string, unknown>;
+          cjkTextMode?: PdfCjkTextMode;
+          render?: IPdfBrowserRenderOptions;
+        } = {}
       ) => {
         const rawTarget =
           exportOptions.target ??
@@ -431,14 +477,27 @@ export async function mountPdf(
           throw new BrowserPdfRuntimeError('TARGET_REQUIRED', '导出 PDF 必须指定 target 为 browser 或 server');
         }
         const snapshot = getSnapshot();
+        const effectiveData = exportOptions.data ?? options.data;
+        const effectiveCjkMode = exportOptions.cjkTextMode ?? options.cjkTextMode;
+        const effectiveRender = exportOptions.render ?? options.render;
         if (target === 'browser') {
           return encodePdfFromSnapshot(snapshot, {
-            data: exportOptions.data,
+            data: effectiveData,
             validator: options.browserValidator ?? options.validator,
             stripSampleDataWhenNoData: options.stripSampleDataWhenNoData,
+            cjkTextMode: effectiveCjkMode,
+            render: effectiveRender,
+            phase: 'export',
           });
         }
-        return ioService.exportPdf({ unitId, snapshot, data: exportOptions.data, target: 'server' });
+        const mergedRender = mergeBrowserRenderOptions(effectiveRender, effectiveCjkMode);
+        return ioService.exportPdf({
+          unitId,
+          snapshot,
+          data: effectiveData,
+          options: mergedRender ? { render: mergedRender } : undefined,
+          target: 'server',
+        });
       };
 
       return {
@@ -469,9 +528,11 @@ export async function mountPdf(
   const viewOpts = {
     pdf: options.pdf,
     snapshot: options.snapshot ?? undefined,
+    data: options.data,
+    cjkTextMode: options.cjkTextMode,
+    render: options.render,
     io: options.io,
-    defaultIoTarget:
-      options.defaultIoTarget === 'auto' ? undefined : options.defaultIoTarget,
+    defaultIoTarget: options.defaultIoTarget,
     requireExplicitIoTarget: options.requireExplicitIoTarget,
     validator: options.browserValidator ?? options.validator,
     stripSampleDataWhenNoData: options.stripSampleDataWhenNoData,
@@ -487,7 +548,12 @@ export async function mountPdf(
 
   const setMode = async (
     nextMode: 'workbench' | 'view',
-    modeOptions: { pdf?: Uint8Array | ArrayBuffer | Blob | string } = {}
+    modeOptions: {
+      pdf?: Uint8Array | ArrayBuffer | Blob | string;
+      data?: Record<string, unknown>;
+      cjkTextMode?: PdfCjkTextMode;
+      render?: IPdfBrowserRenderOptions;
+    } = {}
   ) => {
     if (nextMode !== 'workbench' && nextMode !== 'view') {
       throw new BrowserPdfRuntimeError('INVALID_INPUT', `不支持的 PDF 模式：${nextMode}`);
@@ -497,16 +563,30 @@ export async function mountPdf(
     switching = (async () => {
       const snap = current.getSnapshot();
       if (nextMode === 'view') {
+        const effectiveCjkMode = modeOptions.cjkTextMode ?? options.cjkTextMode;
+        const effectiveRender = modeOptions.render ?? options.render;
         const prepared =
           modeOptions.pdf != null
-            ? { snapshot: snap, bytes: await pdfSourceToBytes(modeOptions.pdf), source: 'pdf' as const }
+            ? {
+                snapshot: snap,
+                bytes: await pdfSourceToBytes(modeOptions.pdf),
+                source: 'pdf' as const,
+                cjkTextMode: effectiveCjkMode,
+                render: effectiveRender,
+              }
             : {
                 snapshot: snap,
                 bytes: await encodePdfFromSnapshot(snap, {
+                  data: modeOptions.data ?? options.data,
                   validator: options.browserValidator ?? options.validator,
                   stripSampleDataWhenNoData: options.stripSampleDataWhenNoData,
+                  cjkTextMode: effectiveCjkMode,
+                  render: effectiveRender,
+                  phase: 'view',
                 }),
                 source: 'snapshot' as const,
+                cjkTextMode: effectiveCjkMode,
+                render: effectiveRender,
               };
         await current.dispose();
         current = await mountStrictPdfView(container, viewOpts, prepared);
@@ -551,8 +631,12 @@ export async function mountPdf(
       return current.stageImport(file, importOptions);
     },
     setMode,
-    exportFile: (exportOptions?: { target?: 'auto' | 'browser' | 'server'; data?: Record<string, unknown> }) =>
-      current.exportFile(exportOptions),
+    exportFile: (exportOptions?: {
+      target?: 'auto' | 'browser' | 'server';
+      data?: Record<string, unknown>;
+      cjkTextMode?: PdfCjkTextMode;
+      render?: IPdfBrowserRenderOptions;
+    }) => current.exportFile(exportOptions),
     importFile: (
       file: File | Blob | Uint8Array | ArrayBuffer,
       importOptions?: { target?: 'auto' | 'browser' | 'server' }

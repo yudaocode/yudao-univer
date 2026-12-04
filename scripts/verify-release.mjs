@@ -214,6 +214,7 @@ try {
       'package/README.md',
       'package/LICENSE',
       'package/WORD_TEMPLATE_PROTOCOL.md',
+      'package/PDF_BROWSER_RENDERING_CONTRACT.md',
     ]);
     const forbidden = tarList.filter(
       (f) =>

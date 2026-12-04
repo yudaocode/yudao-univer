@@ -1,5 +1,10 @@
 import type { DesignerType, IDesignerHandle, IMountDesignerOptions } from './types';
 
+export {
+  calculatePdfTableRowCapacity,
+  clearPdfFontUrlCache,
+  PdfRenderError,
+} from '@yudaocode/univer-pdfs';
 export { bindWorkbookToHtml } from '@yudaocode/univer-sheets';
 export * from './types';
 export {

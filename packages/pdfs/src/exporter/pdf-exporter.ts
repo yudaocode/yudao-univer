@@ -135,7 +135,10 @@ import {
   renderBarcodeSvgDataUrlByFormat,
 } from './pdf-barcode-encoder';
 import {
+  collectMissingGlyphsFromPdfUnit,
   collectUsedCodePointsFromPdfUnit,
+  inspectTrueTypeFont,
+  type IPdfMissingGlyphItem,
   type ISubsetFontResult,
   subsetTrueTypeFont,
 } from './pdf-font-subsetter';
@@ -166,6 +169,170 @@ export {
 };
 
 export type PdfCjkTextMode = 'raster-hd' | 'cid-vector' | 'subset-ttf';
+export type PdfFontFallbackPolicy = 'error' | 'raster-hd' | 'cid-vector';
+export type PdfMissingGlyphPolicy = 'error' | 'warn';
+export type PdfTablePaginationMode = 'auto' | 'none';
+export type PdfZebraParityMode = 'continuous' | 'chunk';
+
+export interface IPdfFontSource {
+  /** Optional font family label (used in diagnostics and optional family matching) */
+  family?: string;
+  /** Font weight ('normal' default, or 'bold' for dedicated bold glyph embedding) */
+  weight?: 'normal' | 'bold';
+  /** Raw TrueType (.ttf) font bytes supplied by host */
+  bytes?: Uint8Array | ArrayBuffer;
+  /** Same-origin or CDN URL to a TrueType (.ttf) font file hosted by host */
+  url?: string;
+  /** Optional SRI digest ('sha256-...', 'sha384-...', or 'sha512-...') verified before parsing */
+  integrity?: string;
+}
+
+export interface IPdfFailedFontEntry {
+  index: number;
+  family?: string;
+  weight?: 'normal' | 'bold';
+  url?: string;
+  reason: string;
+}
+
+export interface IPdfRenderWarning {
+  code: 'FONT_FALLBACK_ACTIVATED' | 'MISSING_GLYPH' | 'TABLE_OVERFLOW';
+  message: string;
+  pageId?: string;
+  elementId?: string;
+  details?: Record<string, unknown>;
+}
+
+export class PdfRenderError extends Error {
+  readonly code: 'FONT_UNAVAILABLE' | 'MISSING_GLYPH';
+  readonly failedFonts?: IPdfFailedFontEntry[];
+  readonly missingGlyphs?: IPdfMissingGlyphItem[];
+
+  constructor(
+    code: 'FONT_UNAVAILABLE' | 'MISSING_GLYPH',
+    message: string,
+    extra?: { failedFonts?: IPdfFailedFontEntry[]; missingGlyphs?: IPdfMissingGlyphItem[] }
+  ) {
+    super(message);
+    this.name = 'PdfRenderError';
+    this.code = code;
+    if (extra?.failedFonts) this.failedFonts = extra.failedFonts;
+    if (extra?.missingGlyphs) this.missingGlyphs = extra.missingGlyphs;
+  }
+}
+
+export interface IPdfBrowserRenderOptions {
+  /** Default: 'raster-hd' when omitted and no `fonts` are supplied; defaults to 'subset-ttf' when `fonts` is non-empty */
+  cjkTextMode?: PdfCjkTextMode;
+  /** Host-provided TrueType fonts tried in array order (never written into snapshot) */
+  fonts?: IPdfFontSource[];
+  /**
+   * Action when `subset-ttf` is requested or `fonts` are provided and all candidate fonts fail:
+   * - `'error'` (default): throw `PdfRenderError('FONT_UNAVAILABLE', ...)` naming failed font(s)
+   * - `'raster-hd' | 'cid-vector'`: explicitly fall back and emit `FONT_FALLBACK_ACTIVATED` via `onWarning`
+   */
+  fallback?: PdfFontFallbackPolicy;
+  /**
+   * Action when embedded subset TrueType font lacks glyphs present in the document:
+   * - `'warn'` (default): emit `MISSING_GLYPH` warning with `pageId`, `elementId`, `chars`, `codePoints`
+   * - `'error'`: throw `PdfRenderError('MISSING_GLYPH', ...)`
+   */
+  missingGlyph?: PdfMissingGlyphPolicy;
+  /** Structured diagnostic warning callback */
+  onWarning?: (warning: IPdfRenderWarning) => void;
+  /** Table overflow pagination mode (`'auto'` default, or `'none'` to keep 1 page and emit `TABLE_OVERFLOW`) */
+  tablePagination?: PdfTablePaginationMode;
+  /** Whether paginated tables repeat their header row on continuation pages (`true` default) */
+  repeatHeader?: boolean;
+  /** Zebra stripe parity across continuation pages (`'continuous'` default or `'chunk'`) */
+  zebraParity?: PdfZebraParityMode;
+  /** Optional deterministic creation/modification timestamp for reproducible byte output */
+  creationDate?: Date | string;
+}
+
+const pdfFontUrlByteCache = new Map<string, Uint8Array>();
+
+export function clearPdfFontUrlCache(): void {
+  pdfFontUrlByteCache.clear();
+}
+
+function bytesToBase64Standard(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let bin = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+async function verifyFontSubresourceIntegrity(bytes: Uint8Array, integrity: string): Promise<void> {
+  const trimmed = integrity.trim();
+  if (!trimmed) return;
+  const m = trimmed.match(/^(sha256|sha384|sha512)-([A-Za-z0-9+/=_-]+)$/i);
+  if (!m) {
+    throw new Error(`Unsupported integrity format '${trimmed}' (expected sha256-/sha384-/sha512-).`);
+  }
+  const algoMap: Record<string, string> = {
+    sha256: 'SHA-256',
+    sha384: 'SHA-384',
+    sha512: 'SHA-512',
+  };
+  const algo = algoMap[m[1].toLowerCase()];
+  const expectedB64 = m[2].replace(/-/g, '+').replace(/_/g, '/');
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    throw new Error('Web Crypto API is unavailable to verify font integrity.');
+  }
+  const digestBuf = await subtle.digest(
+    algo,
+    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+  );
+  const actualB64 = bytesToBase64Standard(new Uint8Array(digestBuf)).replace(/=+$/, '');
+  const normExpected = expectedB64.replace(/=+$/, '');
+  if (actualB64 !== normExpected) {
+    throw new Error(`Font SRI integrity mismatch (${m[1]}).`);
+  }
+}
+
+async function loadSingleFontCandidate(src: IPdfFontSource): Promise<Uint8Array> {
+  let rawBytes: Uint8Array;
+  if (src.bytes != null) {
+    rawBytes = src.bytes instanceof Uint8Array ? src.bytes : new Uint8Array(src.bytes);
+    if (src.integrity) {
+      await verifyFontSubresourceIntegrity(rawBytes, src.integrity);
+    }
+  } else if (src.url) {
+    const cacheKey = `${src.url}|${src.integrity ?? ''}`;
+    const cached = pdfFontUrlByteCache.get(cacheKey);
+    if (cached) {
+      rawBytes = cached;
+    } else {
+      let resp: Response;
+      try {
+        resp = await fetch(src.url);
+      } catch (err) {
+        throw new Error(`Network error fetching '${src.url}': ${(err as Error)?.message || String(err)}`);
+      }
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status} fetching '${src.url}'.`);
+      }
+      const ab = await resp.arrayBuffer();
+      rawBytes = new Uint8Array(ab);
+      if (src.integrity) {
+        await verifyFontSubresourceIntegrity(rawBytes, src.integrity);
+      }
+      inspectTrueTypeFont(rawBytes);
+      pdfFontUrlByteCache.set(cacheKey, rawBytes);
+      return rawBytes;
+    }
+  } else {
+    throw new Error('Font source has neither bytes nor url.');
+  }
+  inspectTrueTypeFont(rawBytes);
+  return rawBytes;
+}
 
 export interface IDiagnosticGridOverlayOptions {
   /** Minor grid step in millimeters (default `5`) */
@@ -200,6 +367,10 @@ export interface IPdfExportOptions {
   cjkTextMode?: PdfCjkTextMode;
   /** Custom TrueType (`.ttf`) font bytes used when `cjkTextMode === 'subset-ttf'` */
   customFontBytes?: Uint8Array;
+  /** Optional dedicated bold TrueType (`.ttf`) font bytes used when `fontWeight === 'bold'` in `subset-ttf` */
+  customBoldFontBytes?: Uint8Array;
+  /** Unified browser/export rendering, font fallback, missing-glyph, and table pagination options */
+  render?: IPdfBrowserRenderOptions;
   /** Color space emission mode (`'rgb'` default or print `'cmyk'`) */
   colorType?: PdfColorSpaceType;
   /** Overlays a minor/major millimeter diagnostic grid + dashed element bounding boxes & `fieldName (type)` labels */
@@ -221,6 +392,9 @@ interface IVectorCjkEmbedState {
   type0FontRef: PDFRef;
   subset?: ISubsetFontResult;
   pageFontKeys: WeakMap<PDFPage, PDFName>;
+  boldType0FontRef?: PDFRef;
+  boldSubset?: ISubsetFontResult;
+  boldPageFontKeys?: WeakMap<PDFPage, PDFName>;
 }
 
 function getByPath(data: Record<string, unknown> | undefined, path?: string): unknown {
@@ -485,17 +659,219 @@ function buildToUnicodeCmapString(codePointToGid: Record<number, number>): strin
   ].join('\n');
 }
 
+function registerSubsetType0FontInDoc(
+  pdfDoc: PDFDocument,
+  fontBytes: Uint8Array,
+  usedCodePoints: number[],
+  fontTag: string
+): { type0FontRef: PDFRef; subset: ISubsetFontResult } {
+  const subset = subsetTrueTypeFont(fontBytes, usedCodePoints);
+  const scale = 1000 / (subset.unitsPerEm || 1000);
+
+  const fontFileStream = pdfDoc.context.flateStream(subset.subsetBytes, {
+    Length1: subset.subsetBytes.byteLength,
+  });
+  const fontFileRef = pdfDoc.context.register(fontFileStream);
+
+  const scaledWidths = subset.gidAdvanceWidths.map((w) => Math.round(w * scale));
+  const fontDescriptorRef = pdfDoc.context.register(
+    pdfDoc.context.obj({
+      Type: 'FontDescriptor',
+      FontName: fontTag,
+      Flags: 32,
+      FontBBox: subset.bbox.map((v) => Math.round(v * scale)),
+      ItalicAngle: 0,
+      Ascent: Math.round(subset.ascent * scale),
+      Descent: Math.round(subset.descent * scale),
+      CapHeight: Math.round(subset.ascent * scale),
+      StemV: fontTag.includes('Bold') ? 140 : 80,
+      FontFile2: fontFileRef,
+    })
+  );
+
+  const cidFontRef = pdfDoc.context.register(
+    pdfDoc.context.obj({
+      Type: 'Font',
+      Subtype: 'CIDFontType2',
+      BaseFont: fontTag,
+      CIDSystemInfo: {
+        Registry: PDFString.of('Adobe'),
+        Ordering: PDFString.of('Identity'),
+        Supplement: 0,
+      },
+      FontDescriptor: fontDescriptorRef,
+      DW: 1000,
+      W: [0, scaledWidths],
+      CIDToGIDMap: 'Identity',
+    })
+  );
+
+  const toUnicodeCmap = buildToUnicodeCmapString(subset.codePointToGid);
+  const toUnicodeRef = pdfDoc.context.register(pdfDoc.context.flateStream(toUnicodeCmap));
+
+  const type0FontRef = pdfDoc.context.register(
+    pdfDoc.context.obj({
+      Type: 'Font',
+      Subtype: 'Type0',
+      BaseFont: fontTag,
+      Encoding: 'Identity-H',
+      DescendantFonts: [cidFontRef],
+      ToUnicode: toUnicodeRef,
+    })
+  );
+
+  return { type0FontRef, subset };
+}
+
+async function resolveRenderFontsForExport(
+  snapshot: IPdfUnitData,
+  options?: IPdfExportOptions
+): Promise<{
+  effectiveMode: PdfCjkTextMode;
+  normalFontBytes?: Uint8Array;
+  boldFontBytes?: Uint8Array;
+}> {
+  const renderCfg = options?.render;
+  const hasHostFonts = Boolean(renderCfg?.fonts && renderCfg.fonts.length > 0);
+  const explicitMode = renderCfg?.cjkTextMode ?? options?.cjkTextMode;
+  const requestedMode: PdfCjkTextMode = explicitMode ?? (hasHostFonts ? 'subset-ttf' : 'raster-hd');
+
+  if (requestedMode === 'raster-hd' || requestedMode === 'cid-vector') {
+    return { effectiveMode: requestedMode };
+  }
+
+  // requestedMode === 'subset-ttf': try render.fonts in array order -> customFontBytes -> snapshot.resourceBindings
+  const failedFonts: IPdfFailedFontEntry[] = [];
+  let normalFontBytes: Uint8Array | undefined;
+  let boldFontBytes: Uint8Array | undefined = options?.customBoldFontBytes;
+
+  if (hasHostFonts && renderCfg?.fonts) {
+    const normalCandidates = renderCfg.fonts
+      .map((f, index) => ({ f, index }))
+      .filter(({ f }) => f.weight !== 'bold');
+    const boldCandidates = renderCfg.fonts
+      .map((f, index) => ({ f, index }))
+      .filter(({ f }) => f.weight === 'bold');
+    const primaryOrder = normalCandidates.length > 0 ? normalCandidates : boldCandidates;
+
+    for (const { f, index } of primaryOrder) {
+      try {
+        normalFontBytes = await loadSingleFontCandidate(f);
+        break;
+      } catch (err) {
+        failedFonts.push({
+          index,
+          family: f.family,
+          weight: f.weight,
+          url: f.url,
+          reason: (err as Error)?.message || String(err),
+        });
+      }
+    }
+
+    if (normalFontBytes && !boldFontBytes && boldCandidates.length > 0 && normalCandidates.length > 0) {
+      for (const { f, index } of boldCandidates) {
+        try {
+          boldFontBytes = await loadSingleFontCandidate(f);
+          break;
+        } catch (err) {
+          failedFonts.push({
+            index,
+            family: f.family,
+            weight: f.weight,
+            url: f.url,
+            reason: (err as Error)?.message || String(err),
+          });
+        }
+      }
+    }
+  }
+
+  if (!normalFontBytes && options?.customFontBytes && options.customFontBytes.byteLength > 0) {
+    try {
+      inspectTrueTypeFont(options.customFontBytes);
+      normalFontBytes = options.customFontBytes;
+    } catch (err) {
+      failedFonts.push({
+        index: failedFonts.length,
+        reason: (err as Error)?.message || String(err),
+      });
+    }
+  }
+
+  if (!normalFontBytes && snapshot?.resourceBindings) {
+    const fontBinding = Object.values(snapshot.resourceBindings).find(
+      (b) => b.type === 'font' && Boolean(b.dataUri)
+    );
+    if (fontBinding?.dataUri) {
+      try {
+        const decoded = dataUriToBytes(fontBinding.dataUri);
+        inspectTrueTypeFont(decoded);
+        normalFontBytes = decoded;
+      } catch (err) {
+        failedFonts.push({
+          index: failedFonts.length,
+          family: fontBinding.name,
+          reason: (err as Error)?.message || String(err),
+        });
+      }
+    }
+  }
+
+  if (normalFontBytes && normalFontBytes.byteLength > 0) {
+    if (boldFontBytes) {
+      try {
+        inspectTrueTypeFont(boldFontBytes);
+      } catch {
+        boldFontBytes = undefined;
+      }
+    }
+    return { effectiveMode: 'subset-ttf', normalFontBytes, boldFontBytes };
+  }
+
+  const fallbackPolicy: PdfFontFallbackPolicy = renderCfg?.fallback ?? 'error';
+  const detailSummary =
+    failedFonts.length > 0
+      ? failedFonts
+          .map(
+            (e) =>
+              `#${e.index}${e.family ? ` (${e.family})` : ''}${e.url ? ` [${e.url}]` : ''}: ${e.reason}`
+          )
+          .join('; ')
+      : '未提供可用的 TrueType (.ttf) 字体字节或地址';
+
+  if (fallbackPolicy === 'raster-hd' || fallbackPolicy === 'cid-vector') {
+    renderCfg?.onWarning?.({
+      code: 'FONT_FALLBACK_ACTIVATED',
+      message: `中文字体加载失败，已按显式回退策略切换至 '${fallbackPolicy}'：${detailSummary}`,
+      details: { fallback: fallbackPolicy, failedFonts },
+    });
+    return { effectiveMode: fallbackPolicy };
+  }
+
+  throw new PdfRenderError(
+    'FONT_UNAVAILABLE',
+    `PDF 子集字体不可用（cjkTextMode='subset-ttf'）：${detailSummary}`,
+    { failedFonts }
+  );
+}
+
 function initVectorCjkEmbedState(
   pdfDoc: PDFDocument,
   snapshot: IPdfUnitData,
   effectiveData: Record<string, unknown> | undefined,
-  options?: IPdfExportOptions
+  options?: IPdfExportOptions,
+  preResolved?: {
+    effectiveMode: PdfCjkTextMode;
+    normalFontBytes?: Uint8Array;
+    boldFontBytes?: Uint8Array;
+  }
 ): IVectorCjkEmbedState | null {
-  const requested = options?.cjkTextMode ?? 'raster-hd';
+  const requested = preResolved?.effectiveMode ?? options?.render?.cjkTextMode ?? options?.cjkTextMode ?? 'raster-hd';
   if (requested === 'raster-hd') return null;
 
-  let resolvedFontBytes = options?.customFontBytes;
-  if ((!resolvedFontBytes || resolvedFontBytes.byteLength === 0) && snapshot?.resourceBindings) {
+  let resolvedFontBytes = preResolved?.normalFontBytes ?? options?.customFontBytes;
+  if ((!resolvedFontBytes || resolvedFontBytes.byteLength === 0) && !preResolved && snapshot?.resourceBindings) {
     const fontBinding = Object.values(snapshot.resourceBindings).find(
       (b) => b.type === 'font' && Boolean(b.dataUri)
     );
@@ -508,68 +884,82 @@ function initVectorCjkEmbedState(
     }
   }
 
-  if (requested === 'subset-ttf' && resolvedFontBytes && resolvedFontBytes.byteLength > 0) {
+  if (requested === 'subset-ttf') {
+    if (!resolvedFontBytes || resolvedFontBytes.byteLength === 0) {
+      throw new PdfRenderError(
+        'FONT_UNAVAILABLE',
+        "PDF 子集字体不可用（cjkTextMode='subset-ttf'）：未提供有效的 TrueType (.ttf) 字体数据。"
+      );
+    }
     const usedCodePoints = collectUsedCodePointsFromPdfUnit(snapshot, effectiveData);
-    const subset = subsetTrueTypeFont(resolvedFontBytes, usedCodePoints);
-    const scale = 1000 / (subset.unitsPerEm || 1000);
-
-    const fontFileStream = pdfDoc.context.flateStream(subset.subsetBytes, {
-      Length1: subset.subsetBytes.byteLength,
-    });
-    const fontFileRef = pdfDoc.context.register(fontFileStream);
-
-    const scaledWidths = subset.gidAdvanceWidths.map((w) => Math.round(w * scale));
-    const fontDescriptorRef = pdfDoc.context.register(
-      pdfDoc.context.obj({
-        Type: 'FontDescriptor',
-        FontName: 'UNVPDF+SubsetTTF',
-        Flags: 32,
-        FontBBox: subset.bbox.map((v) => Math.round(v * scale)),
-        ItalicAngle: 0,
-        Ascent: Math.round(subset.ascent * scale),
-        Descent: Math.round(subset.descent * scale),
-        CapHeight: Math.round(subset.ascent * scale),
-        StemV: 80,
-        FontFile2: fontFileRef,
-      })
+    const { type0FontRef, subset } = registerSubsetType0FontInDoc(
+      pdfDoc,
+      resolvedFontBytes,
+      usedCodePoints,
+      'UNVPDF+SubsetTTF'
     );
 
-    const cidFontRef = pdfDoc.context.register(
-      pdfDoc.context.obj({
-        Type: 'Font',
-        Subtype: 'CIDFontType2',
-        BaseFont: 'UNVPDF+SubsetTTF',
-        CIDSystemInfo: {
-          Registry: PDFString.of('Adobe'),
-          Ordering: PDFString.of('Identity'),
-          Supplement: 0,
-        },
-        FontDescriptor: fontDescriptorRef,
-        DW: 1000,
-        W: [0, scaledWidths],
-        CIDToGIDMap: 'Identity',
-      })
+    // Missing glyph diagnostics (`F5`)
+    const missingItems = collectMissingGlyphsFromPdfUnit(
+      snapshot,
+      (cp) => (subset.codePointToGid[cp] ?? 0) > 0,
+      effectiveData,
+      formatPdfTableCell
     );
+    if (missingItems.length > 0) {
+      const missingPolicy: PdfMissingGlyphPolicy = options?.render?.missingGlyph ?? 'warn';
+      if (missingPolicy === 'error') {
+        const desc = missingItems
+          .map(
+            (m) =>
+              `${m.pageId ? `${m.pageId}/` : ''}${m.elementId}: ${m.chars
+                .map((c, idx) => `'${c}' (${m.codePoints[idx]})`)
+                .join(', ')}`
+          )
+          .join('; ');
+        throw new PdfRenderError(
+          'MISSING_GLYPH',
+          `PDF 子集字体缺少文档所需字形：${desc}`,
+          { missingGlyphs: missingItems }
+        );
+      }
+      if (options?.render?.onWarning) {
+        for (const item of missingItems) {
+          options.render.onWarning({
+            code: 'MISSING_GLYPH',
+            pageId: item.pageId,
+            elementId: item.elementId,
+            message: `元素 ${item.elementId} 含当前字体缺失的字形：${item.chars
+              .map((c, idx) => `'${c}' (${item.codePoints[idx]})`)
+              .join(', ')}`,
+            details: { chars: item.chars, codePoints: item.codePoints },
+          });
+        }
+      }
+    }
 
-    const toUnicodeCmap = buildToUnicodeCmapString(subset.codePointToGid);
-    const toUnicodeRef = pdfDoc.context.register(pdfDoc.context.flateStream(toUnicodeCmap));
-
-    const type0FontRef = pdfDoc.context.register(
-      pdfDoc.context.obj({
-        Type: 'Font',
-        Subtype: 'Type0',
-        BaseFont: 'UNVPDF+SubsetTTF',
-        Encoding: 'Identity-H',
-        DescendantFonts: [cidFontRef],
-        ToUnicode: toUnicodeRef,
-      })
-    );
+    let boldType0FontRef: PDFRef | undefined;
+    let boldSubset: ISubsetFontResult | undefined;
+    const boldBytes = preResolved?.boldFontBytes ?? options?.customBoldFontBytes;
+    if (boldBytes && boldBytes.byteLength > 0) {
+      const regBold = registerSubsetType0FontInDoc(
+        pdfDoc,
+        boldBytes,
+        usedCodePoints,
+        'UNVPDF+SubsetTTFBold'
+      );
+      boldType0FontRef = regBold.type0FontRef;
+      boldSubset = regBold.subset;
+    }
 
     return {
       mode: 'subset-ttf',
       type0FontRef,
       subset,
       pageFontKeys: new WeakMap(),
+      ...(boldType0FontRef
+        ? { boldType0FontRef, boldSubset, boldPageFontKeys: new WeakMap() }
+        : {}),
     };
   }
 
@@ -620,30 +1010,164 @@ function initVectorCjkEmbedState(
   };
 }
 
-function getOrRegisterPageCjkFontKey(page: PDFPage, state: IVectorCjkEmbedState): PDFName {
+function getOrRegisterPageCjkFontKey(
+  page: PDFPage,
+  state: IVectorCjkEmbedState,
+  wantBold = false
+): { fontKey: PDFName; activeSubset: ISubsetFontResult | undefined; usedDedicatedBold: boolean } {
+  if (wantBold && state.boldType0FontRef && state.boldSubset && state.boldPageFontKeys) {
+    const existingBold = state.boldPageFontKeys.get(page);
+    if (existingBold) {
+      return { fontKey: existingBold, activeSubset: state.boldSubset, usedDedicatedBold: true };
+    }
+    const boldKey = page.node.newFontDictionary('FSubB', state.boldType0FontRef);
+    state.boldPageFontKeys.set(page, boldKey);
+    return { fontKey: boldKey, activeSubset: state.boldSubset, usedDedicatedBold: true };
+  }
   const existing = state.pageFontKeys.get(page);
-  if (existing) return existing;
+  if (existing) {
+    return { fontKey: existing, activeSubset: state.subset, usedDedicatedBold: false };
+  }
   const key = page.node.newFontDictionary(state.mode === 'subset-ttf' ? 'FSub' : 'FCid', state.type0FontRef);
   state.pageFontKeys.set(page, key);
-  return key;
+  return { fontKey: key, activeSubset: state.subset, usedDedicatedBold: false };
+}
+
+function isIdeographOrFullwidthCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x2e80 && cp <= 0x9fff) ||
+    (cp >= 0xac00 && cp <= 0xd7af) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe6f) ||
+    (cp >= 0xff00 && cp <= 0xffef) ||
+    cp >= 0x1f000
+  );
+}
+
+/**
+ * Canonical line-breaking engine shared across `subset-ttf`, `cid-vector`, `raster-hd`, and Western ASCII paths:
+ * - Normalizes `\r\n` / `\r` -> `\n`
+ * - Breaks CJK ideographs & fullwidth punctuation per character
+ * - Breaks Western runs on whitespace word boundaries (trimming leading spaces on wrapped lines)
+ * - Splits overlong single Western words character-by-character so lines never exceed `maxWidthPt`
+ */
+export function wrapMixedCjkAndLatinLines(
+  rawText: string,
+  maxWidthPt: number,
+  measureFn: (s: string) => number
+): Array<{ text: string; isLastInParagraph: boolean }> {
+  const normalized = rawText.replace(/\r\n?/g, '\n');
+  const limit = Math.max(1, maxWidthPt);
+  const out: Array<{ text: string; isLastInParagraph: boolean }> = [];
+
+  const tokenizeParagraph = (para: string): Array<{ kind: 'space' | 'cjk' | 'word'; text: string }> => {
+    const tokens: Array<{ kind: 'space' | 'cjk' | 'word'; text: string }> = [];
+    let buf = '';
+    let bufKind: 'space' | 'word' | null = null;
+    for (const ch of para) {
+      const cp = ch.codePointAt(0) ?? 0x20;
+      if (ch === ' ' || ch === '\t') {
+        if (bufKind === 'space') {
+          buf += ch;
+        } else {
+          if (buf) tokens.push({ kind: bufKind!, text: buf });
+          buf = ch;
+          bufKind = 'space';
+        }
+      } else if (isIdeographOrFullwidthCodePoint(cp)) {
+        if (buf) {
+          tokens.push({ kind: bufKind!, text: buf });
+          buf = '';
+          bufKind = null;
+        }
+        tokens.push({ kind: 'cjk', text: ch });
+      } else {
+        if (bufKind === 'word') {
+          buf += ch;
+        } else {
+          if (buf) tokens.push({ kind: bufKind!, text: buf });
+          buf = ch;
+          bufKind = 'word';
+        }
+      }
+    }
+    if (buf && bufKind) {
+      tokens.push({ kind: bufKind, text: buf });
+    }
+    return tokens;
+  };
+
+  for (const para of normalized.split('\n')) {
+    if (!para) {
+      out.push({ text: '', isLastInParagraph: true });
+      continue;
+    }
+    const tokens = tokenizeParagraph(para);
+    let current = '';
+    for (const tok of tokens) {
+      if (tok.kind === 'space') {
+        if (!current) continue;
+        const candidate = current + tok.text;
+        if (measureFn(candidate) <= limit) {
+          current = candidate;
+        } else {
+          out.push({ text: current.replace(/[ \t]+$/g, ''), isLastInParagraph: false });
+          current = '';
+        }
+        continue;
+      }
+
+      const candidate = current + tok.text;
+      if (measureFn(candidate) <= limit) {
+        current = candidate;
+        continue;
+      }
+
+      if (current) {
+        out.push({ text: current.replace(/[ \t]+$/g, ''), isLastInParagraph: false });
+        current = '';
+      }
+
+      if (measureFn(tok.text) <= limit || Array.from(tok.text).length <= 1) {
+        current = tok.text;
+      } else {
+        let charBuf = '';
+        for (const ch of tok.text) {
+          const nextBuf = charBuf + ch;
+          if (measureFn(nextBuf) > limit && charBuf.length > 0) {
+            out.push({ text: charBuf, isLastInParagraph: false });
+            charBuf = ch;
+          } else {
+            charBuf = nextBuf;
+          }
+        }
+        current = charBuf;
+      }
+    }
+    out.push({ text: current.replace(/[ \t]+$/g, ''), isLastInParagraph: true });
+  }
+
+  return out;
 }
 
 function measureVectorCjkLine(
   line: string,
   fontSize: number,
   state: IVectorCjkEmbedState,
-  characterSpacing = 0
+  characterSpacing = 0,
+  overrideSubset?: ISubsetFontResult
 ): number {
   if (!line) return 0;
   const glyphCount = Array.from(line).length;
   const extraTc = glyphCount > 1 ? (glyphCount - 1) * characterSpacing : 0;
-  if (state.mode === 'subset-ttf' && state.subset) {
-    const upem = state.subset.unitsPerEm || 1000;
+  const sub = overrideSubset ?? state.subset;
+  if (state.mode === 'subset-ttf' && sub) {
+    const upem = sub.unitsPerEm || 1000;
     let totalUnits = 0;
     for (const ch of line) {
       const cp = ch.codePointAt(0) ?? 0x3f;
-      const gid = state.subset.codePointToGid[cp] ?? 0;
-      totalUnits += state.subset.gidAdvanceWidths[gid] ?? upem;
+      const gid = sub.codePointToGid[cp] ?? 0;
+      totalUnits += sub.gidAdvanceWidths[gid] ?? upem;
     }
     return (totalUnits * fontSize) / upem + extraTc;
   }
@@ -655,12 +1179,17 @@ function measureVectorCjkLine(
   return width + extraTc;
 }
 
-function encodeVectorCjkLineHex(line: string, state: IVectorCjkEmbedState): string {
-  if (state.mode === 'subset-ttf' && state.subset) {
+function encodeVectorCjkLineHex(
+  line: string,
+  state: IVectorCjkEmbedState,
+  overrideSubset?: ISubsetFontResult
+): string {
+  const sub = overrideSubset ?? state.subset;
+  if (state.mode === 'subset-ttf' && sub) {
     let hex = '';
     for (const ch of line) {
       const cp = ch.codePointAt(0) ?? 0x3f;
-      const gid = state.subset.codePointToGid[cp] ?? 0;
+      const gid = sub.codePointToGid[cp] ?? 0;
       hex += gid.toString(16).padStart(4, '0').toUpperCase();
     }
     return hex;
@@ -682,39 +1211,22 @@ function drawVectorCjkTextBox(
   colorType?: PdfColorSpaceType,
   overrideCharacterSpacing?: number
 ): void {
-  const fontKey = getOrRegisterPageCjkFontKey(page, state);
+  const wantBold = style?.fontWeight === 'bold';
+  const { fontKey, activeSubset, usedDedicatedBold } = getOrRegisterPageCjkFontKey(page, state, wantBold);
   const fontSize = style?.fontSize ?? 12;
   const pad = style?.padding ?? 4;
-  const maxWidth = Math.max(8, width - pad * 2);
+  const maxWidth = Math.max(1, width - pad * 2);
   const lineHeight = fontSize * (style?.lineHeight ?? 1.38);
   const color = parseHexColor(style?.color) ?? { r: 0.12, g: 0.14, b: 0.16, a: 1 };
   const charSpacing = overrideCharacterSpacing ?? style?.characterSpacing ?? 0;
   const pdfY = pageHeight - top - height;
 
-  const lines: Array<{ text: string; isLastInParagraph: boolean }> = [];
-  if (noWrapSingleLine) {
-    for (const para of text.split('\n')) {
-      lines.push({ text: para, isLastInParagraph: true });
-    }
-  } else {
-    for (const para of text.split('\n')) {
-      if (!para) {
-        lines.push({ text: '', isLastInParagraph: true });
-        continue;
-      }
-      let current = '';
-      for (const ch of para) {
-        const candidate = current + ch;
-        if (measureVectorCjkLine(candidate, fontSize, state, charSpacing) > maxWidth && current.length > 0) {
-          lines.push({ text: current, isLastInParagraph: false });
-          current = ch;
-        } else {
-          current = candidate;
-        }
-      }
-      if (current) lines.push({ text: current, isLastInParagraph: true });
-    }
-  }
+  const normalized = text.replace(/\r\n?/g, '\n');
+  const lines: Array<{ text: string; isLastInParagraph: boolean }> = noWrapSingleLine
+    ? normalized.split('\n').map((para) => ({ text: para, isLastInParagraph: true }))
+    : wrapMixedCjkAndLatinLines(normalized, maxWidth, (s) =>
+        measureVectorCjkLine(s, fontSize, state, charSpacing, activeSubset)
+      );
 
   const totalH = lines.length * lineHeight;
   let firstBaselineFromTop = pad + fontSize * 0.85;
@@ -731,13 +1243,42 @@ function drawVectorCjkTextBox(
           return setFillingCmykColor(cm.c, cm.m, cm.y, cm.k);
         })()
       : setFillingRgbColor(color.r, color.g, color.b);
+  const syntheticBoldOps: PDFOperator[] =
+    wantBold && !usedDedicatedBold
+      ? [
+          PDFOperator.of('Tr' as any, [PDFNumber.of(2)]),
+          setLineWidth(Math.max(0.25, fontSize * 0.032)),
+          colorType === 'cmyk'
+            ? (() => {
+                const cm = rgbToCmyk(color.r, color.g, color.b);
+                return setStrokingCmykColor(cm.c, cm.m, cm.y, cm.k);
+              })()
+            : setStrokingRgbColor(color.r, color.g, color.b),
+        ]
+      : [];
   const decoCol = toPdfLibColor(color, colorType);
   const decoThickness = Math.max(0.6, fontSize * 0.065);
+
+  const applyClip = !noWrapSingleLine && width > 0 && height > 0;
+  if (applyClip) {
+    page.pushOperators(
+      pushGraphicsState(),
+      rectangle(left, pdfY, width, height),
+      clip(),
+      endPath()
+    );
+  }
 
   for (let i = 0; i < lines.length; i++) {
     const { text: line, isLastInParagraph } = lines[i];
     if (!line) continue;
-    const lineW = measureVectorCjkLine(line, fontSize, state, charSpacing);
+    const drawY = pageHeight - top - (firstBaselineFromTop + i * lineHeight);
+    if (!noWrapSingleLine) {
+      if (i === 0 && height < fontSize * 0.55) break;
+      if (i > 0 && drawY - fontSize * 0.14 < pdfY) break;
+    }
+
+    const lineW = measureVectorCjkLine(line, fontSize, state, charSpacing, activeSubset);
     let drawX = left + pad;
     let effectiveLineW = lineW;
     let extraJustifyTc = 0;
@@ -753,10 +1294,8 @@ function drawVectorCjkTextBox(
         effectiveLineW = maxWidth;
       }
     }
-    const drawY = pageHeight - top - (firstBaselineFromTop + i * lineHeight);
-    if (drawY < pdfY - 2 && !noWrapSingleLine) break;
 
-    const hexStr = encodeVectorCjkLineHex(line, state);
+    const hexStr = encodeVectorCjkLineHex(line, state, activeSubset);
     const totalTc = charSpacing + extraJustifyTc;
     const posOp = style?.italic
       ? PDFOperator.of('Tm' as any, [
@@ -773,6 +1312,7 @@ function drawVectorCjkTextBox(
       pushGraphicsState(),
       beginText(),
       fillOp,
+      ...syntheticBoldOps,
       setFontAndSize(fontKey, fontSize),
       ...(totalTc !== 0 ? [setCharacterSpacing(totalTc)] : []),
       posOp,
@@ -802,6 +1342,10 @@ function drawVectorCjkTextBox(
       });
     }
   }
+
+  if (applyClip) {
+    page.pushOperators(popGraphicsState());
+  }
 }
 
 function renderTextToPngBytesInBrowser(
@@ -828,28 +1372,11 @@ function renderTextToPngBytesInBrowser(
   ctx.textBaseline = 'top';
 
   const pad = style?.padding ?? 4;
-  const maxWidth = Math.max(4, widthPt - pad * 2);
-  const lineHeight = fontSize * (style?.lineHeight ?? 1.4);
+  const maxWidth = Math.max(1, widthPt - pad * 2);
+  const lineHeight = fontSize * (style?.lineHeight ?? 1.38);
 
-  const paragraphs = text.split('\n');
-  const lines: string[] = [];
-  for (const para of paragraphs) {
-    if (!para) {
-      lines.push('');
-      continue;
-    }
-    let current = '';
-    for (const ch of para) {
-      const test = current + ch;
-      if (ctx.measureText(test).width > maxWidth && current.length > 0) {
-        lines.push(current);
-        current = ch;
-      } else {
-        current = test;
-      }
-    }
-    if (current) lines.push(current);
-  }
+  const wrapped = wrapMixedCjkAndLatinLines(text, maxWidth, (s) => ctx.measureText(s).width);
+  const lines = wrapped.map((w) => w.text);
 
   const totalTextHeight = lines.length * lineHeight;
   let startY = pad;
@@ -861,15 +1388,17 @@ function renderTextToPngBytesInBrowser(
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (!line) continue;
+    const y = startY + i * lineHeight;
+    if (i === 0 && heightPt < fontSize * 0.55) break;
+    if (i > 0 && y + fontSize > heightPt + 1) break;
     const lineWidth = ctx.measureText(line).width;
     let x = pad;
     if (style?.textAlign === 'center') {
-      x = (widthPt - lineWidth) / 2;
+      x = Math.max(pad, (widthPt - lineWidth) / 2);
     } else if (style?.textAlign === 'right') {
-      x = widthPt - pad - lineWidth;
+      x = Math.max(pad, widthPt - pad - lineWidth);
     }
-    const y = startY + i * lineHeight;
-    if (y + fontSize > heightPt + 2) break;
     ctx.fillText(line, x, y);
     if (style?.underline) {
       ctx.beginPath();
@@ -1448,59 +1977,18 @@ async function drawTextBox(
   const pad = style?.padding ?? 4;
   const color = parseHexColor(style?.color) ?? { r: 0.12, g: 0.14, b: 0.16, a: 1 };
   const pdfCol = toPdfLibColor(color, colorType);
-  const maxLineW = Math.max(10, bgWidth - pad * 2);
-  const lineHeight = fontSize * (style?.lineHeight ?? 1.35);
+  const maxLineW = Math.max(1, bgWidth - pad * 2);
+  const lineHeight = fontSize * (style?.lineHeight ?? 1.38);
+  const normalizedText = text.replace(/\r\n?/g, '\n');
 
   const measureAscii = (s: string): number => {
     if (!s) return 0;
     return font.widthOfTextAtSize(s, fontSize) + (s.length > 1 ? (s.length - 1) * charSpacing : 0);
   };
 
-  const wrappedLines: Array<{ text: string; isLastInParagraph: boolean }> = [];
-  if (extraOpts?.noWrapSingleLine) {
-    for (const para of text.split('\n')) {
-      wrappedLines.push({ text: para, isLastInParagraph: true });
-    }
-  } else {
-    for (const para of text.split('\n')) {
-      if (!para) {
-        wrappedLines.push({ text: '', isLastInParagraph: true });
-        continue;
-      }
-      const tokens = para.split(/( +)/).filter((t) => t.length > 0);
-      let current = '';
-      for (const tok of tokens) {
-        const candidate = current ? current + tok : tok.replace(/^ +/, '');
-        if (!candidate) continue;
-        if (measureAscii(candidate) <= maxLineW) {
-          current = candidate;
-          continue;
-        }
-        if (current) {
-          wrappedLines.push({ text: current.trimEnd(), isLastInParagraph: false });
-          current = '';
-        }
-        const trimmedTok = tok.replace(/^ +/, '');
-        if (!trimmedTok) continue;
-        if (measureAscii(trimmedTok) <= maxLineW) {
-          current = trimmedTok;
-        } else {
-          let charBuf = '';
-          for (const ch of trimmedTok) {
-            const nextBuf = charBuf + ch;
-            if (measureAscii(nextBuf) > maxLineW && charBuf.length > 0) {
-              wrappedLines.push({ text: charBuf, isLastInParagraph: false });
-              charBuf = ch;
-            } else {
-              charBuf = nextBuf;
-            }
-          }
-          current = charBuf;
-        }
-      }
-      wrappedLines.push({ text: current.trimEnd(), isLastInParagraph: true });
-    }
-  }
+  const wrappedLines: Array<{ text: string; isLastInParagraph: boolean }> = extraOpts?.noWrapSingleLine
+    ? normalizedText.split('\n').map((para) => ({ text: para, isLastInParagraph: true }))
+    : wrapMixedCjkAndLatinLines(normalizedText, maxLineW, measureAscii);
 
   let singleLineDrawY = pageHeight - top - pad - fontSize * 0.85;
   if (style?.verticalAlign === 'middle') {
@@ -1518,6 +2006,15 @@ async function drawTextBox(
   }
 
   const decoThickness = Math.max(0.6, fontSize * 0.065);
+  const applyAsciiClip = !extraOpts?.noWrapSingleLine && bgWidth > 0 && height > 0;
+  if (applyAsciiClip) {
+    page.pushOperators(
+      pushGraphicsState(),
+      rectangle(left, pdfY, bgWidth, height),
+      clip(),
+      endPath()
+    );
+  }
 
   for (let i = 0; i < wrappedLines.length; i++) {
     const { text: lineText, isLastInParagraph } = wrappedLines[i];
@@ -1527,8 +2024,9 @@ async function drawTextBox(
       wrappedLines.length === 1
         ? singleLineDrawY
         : pageHeight - top - (firstBaselineFromTop + i * lineHeight);
-    if (wrappedLines.length > 1 && !extraOpts?.noWrapSingleLine && baselineY < pdfY - 2) {
-      break;
+    if (!extraOpts?.noWrapSingleLine) {
+      if (i === 0 && height < fontSize * 0.55) break;
+      if (i > 0 && baselineY - fontSize * 0.14 < pdfY) break;
     }
 
     const rawLineW = measureAscii(lineText);
@@ -1606,6 +2104,10 @@ async function drawTextBox(
         opacity: color.a,
       });
     }
+  }
+
+  if (applyAsciiClip) {
+    page.pushOperators(popGraphicsState());
   }
 }
 
@@ -1762,31 +2264,100 @@ export interface IPdfTablePageChunk {
  * for `showPageSubtotal` (on every page) and `showGrandTotal` (on the final page), and protecting
  * against orphan headers when `avoidOrphanHeader` is active.
  */
+export interface IPdfTableRowCapacity {
+  /** Single-page body row capacity (alias of `firstPageRows`) */
+  capacityRows: number;
+  firstPageRows: number;
+  continuationPageRows: number;
+  headerHeight: number;
+  rowHeight: number;
+  availableFirstPageHeight: number;
+}
+
+export interface IPdfTablePaginationOptions {
+  marginTopPt?: number;
+  marginBottomPt?: number;
+  tablePagination?: PdfTablePaginationMode;
+  repeatHeader?: boolean;
+  onOverflow?: (info: {
+    capacityRows: number;
+    actualRows: number;
+    overflowRows: number;
+  }) => void;
+}
+
+/**
+ * Pure helper computing single-page and continuation-page body row capacity for an `IPdfTableElement`,
+ * allowing hosts to validate table row counts before saving or exporting (`T9`).
+ */
+export function calculatePdfTableRowCapacity(
+  el: IPdfTableElement,
+  pageHeight: number,
+  marginsPt?: { top?: number; bottom?: number }
+): IPdfTableRowCapacity {
+  const showHead = el.showHead !== false;
+  const repeatHeader = el.repeatHeader !== false;
+  const headerH = showHead ? (el.headerHeight ?? 26) : 0;
+  const rowH = el.rowHeight ?? 24;
+  const subtotalSlot = el.showPageSubtotal ? 1 : 0;
+  const grandTotalSlot = el.showGrandTotal ? 1 : 0;
+  const bottomGuard = Math.max(8, marginsPt?.bottom ?? 0);
+  const maxPageSpan = Math.max(headerH + rowH, pageHeight - el.transform.top - bottomGuard);
+  const availableFirstPageHeight =
+    el.transform.height > 0 ? Math.min(el.transform.height, maxPageSpan) : maxPageSpan;
+  const firstBodySlots = Math.max(
+    1 + subtotalSlot + grandTotalSlot,
+    Math.floor((availableFirstPageHeight - headerH) / rowH)
+  );
+  const firstPageRows = Math.max(1, firstBodySlots - subtotalSlot - grandTotalSlot);
+  const contHeaderH = showHead && repeatHeader ? headerH : 0;
+  const contBodySlots = Math.max(
+    1 + subtotalSlot,
+    Math.floor((availableFirstPageHeight - contHeaderH) / rowH)
+  );
+  const continuationPageRows = Math.max(1, contBodySlots - subtotalSlot);
+  return {
+    capacityRows: firstPageRows,
+    firstPageRows,
+    continuationPageRows,
+    headerHeight: headerH,
+    rowHeight: rowH,
+    availableFirstPageHeight,
+  };
+}
+
 export function paginatePdfTableRows(
   el: IPdfTableElement,
   rawRows: unknown[][],
-  pageHeight: number
+  pageHeight: number,
+  paginationOpts?: IPdfTablePaginationOptions
 ): IPdfTablePageChunk[] {
   const showHead = el.showHead !== false;
+  const repeatHeader = paginationOpts?.repeatHeader ?? el.repeatHeader ?? true;
+  const tablePagination: PdfTablePaginationMode =
+    paginationOpts?.tablePagination ?? el.pagination ?? 'auto';
   const headerH = showHead ? (el.headerHeight ?? 26) : 0;
   const rowH = el.rowHeight ?? 24;
   const subtotalLabel = el.pageSubtotalLabel || '本页小计';
   const grandTotalLabel = el.grandTotalLabel || '总计';
   const subtotalSlot = el.showPageSubtotal ? 1 : 0;
   const grandTotalSlot = el.showGrandTotal ? 1 : 0;
+  const marginTopGuard = Math.max(36, paginationOpts?.marginTopPt ?? 0);
+  const bottomGuard = Math.max(8, paginationOpts?.marginBottomPt ?? 0);
 
-  const remainingOnStartPage = pageHeight - el.transform.top - 4;
+  const remainingOnStartPage = pageHeight - el.transform.top - Math.max(4, paginationOpts?.marginBottomPt ?? 0);
   const minRequiredForHeaderPlusOneRow = headerH + rowH * (1 + subtotalSlot);
   const shouldDeferOrphanHeader =
+    tablePagination !== 'none' &&
     showHead &&
     el.avoidOrphanHeader !== false &&
     rawRows.length > 0 &&
-    el.transform.top > 36 &&
+    el.transform.top > marginTopGuard &&
     (remainingOnStartPage < headerH + rowH ||
       (el.avoidOrphanHeader === true && remainingOnStartPage < minRequiredForHeaderPlusOneRow));
 
-  const effectiveTop = shouldDeferOrphanHeader ? 36 : el.transform.top;
-  const maxPageSpan = Math.max(headerH + rowH, pageHeight - effectiveTop - 8);
+  const effectiveTop = shouldDeferOrphanHeader ? marginTopGuard : el.transform.top;
+  const maxPageSpan = Math.max(headerH + rowH, pageHeight - effectiveTop - bottomGuard);
   const availableHeight =
     !shouldDeferOrphanHeader && el.transform.height > 0
       ? Math.min(el.transform.height, maxPageSpan)
@@ -1799,26 +2370,50 @@ export function paginatePdfTableRows(
   const maxDataRegular = Math.max(1, totalBodySlots - subtotalSlot);
   const maxDataFinal = Math.max(1, totalBodySlots - subtotalSlot - grandTotalSlot);
 
+  const contHeaderH = showHead && repeatHeader ? headerH : 0;
+  const contBodySlots = Math.max(
+    totalBodySlots,
+    Math.floor((availableHeight - contHeaderH) / rowH)
+  );
+  const maxContRegular = Math.max(1, contBodySlots - subtotalSlot);
+  const maxContFinal = Math.max(1, contBodySlots - subtotalSlot - grandTotalSlot);
+
   const slices: Array<{ startRowIndex: number; rows: unknown[][]; deferred?: boolean }> = [];
-  if (shouldDeferOrphanHeader) {
-    slices.push({ startRowIndex: 0, rows: [], deferred: true });
-  }
-  if (rawRows.length === 0) {
-    slices.push({ startRowIndex: 0, rows: [] });
+  if (tablePagination === 'none') {
+    const cap = maxDataFinal;
+    if (rawRows.length > cap) {
+      paginationOpts?.onOverflow?.({
+        capacityRows: cap,
+        actualRows: rawRows.length,
+        overflowRows: rawRows.length - cap,
+      });
+    }
+    slices.push({ startRowIndex: 0, rows: rawRows.slice(0, cap) });
   } else {
-    let cursor = 0;
-    while (cursor < rawRows.length) {
-      const remaining = rawRows.length - cursor;
-      if (remaining <= maxDataFinal) {
-        slices.push({ startRowIndex: cursor, rows: rawRows.slice(cursor) });
-        break;
+    if (shouldDeferOrphanHeader) {
+      slices.push({ startRowIndex: 0, rows: [], deferred: true });
+    }
+    if (rawRows.length === 0) {
+      slices.push({ startRowIndex: 0, rows: [] });
+    } else {
+      let cursor = 0;
+      let isFirstDataChunk = true;
+      while (cursor < rawRows.length) {
+        const remaining = rawRows.length - cursor;
+        const activeFinalCap = isFirstDataChunk ? maxDataFinal : maxContFinal;
+        const activeRegularCap = isFirstDataChunk ? maxDataRegular : maxContRegular;
+        if (remaining <= activeFinalCap) {
+          slices.push({ startRowIndex: cursor, rows: rawRows.slice(cursor) });
+          break;
+        }
+        const takeCount =
+          remaining <= activeRegularCap
+            ? Math.max(1, Math.min(activeRegularCap, remaining - 1))
+            : activeRegularCap;
+        slices.push({ startRowIndex: cursor, rows: rawRows.slice(cursor, cursor + takeCount) });
+        cursor += takeCount;
+        isFirstDataChunk = false;
       }
-      const takeCount =
-        remaining <= maxDataRegular
-          ? Math.max(1, Math.min(maxDataRegular, remaining - 1))
-          : maxDataRegular;
-      slices.push({ startRowIndex: cursor, rows: rawRows.slice(cursor, cursor + takeCount) });
-      cursor += takeCount;
     }
   }
 
@@ -1870,6 +2465,48 @@ function resolveBorderDashArray(
   return undefined;
 }
 
+function computeShrunkCellFontSize(
+  text: string,
+  width: number,
+  height: number,
+  baseStyle: IPdfTextStyle,
+  minFontSizePt: number,
+  cjkState?: IVectorCjkEmbedState | null
+): number {
+  const maxFs = baseStyle.fontSize ?? 9.5;
+  const minFs = Math.max(4, Math.min(maxFs, minFontSizePt));
+  if (!text || maxFs <= minFs) return maxFs;
+  const pad = baseStyle.padding ?? 5;
+  const innerW = Math.max(1, width - pad * 2);
+  const innerH = Math.max(1, height - pad * 2);
+  const lhMul = baseStyle.lineHeight ?? 1.38;
+  const charSp = baseStyle.characterSpacing ?? 0;
+
+  let candidate = maxFs;
+  while (candidate > minFs) {
+    const measureFn = (s: string): number => {
+      if (cjkState) {
+        return measureVectorCjkLine(s, candidate, cjkState, charSp);
+      }
+      let w = 0;
+      for (const ch of s) {
+        const cp = ch.codePointAt(0) ?? 0x20;
+        w += cp > 127 ? candidate : candidate * 0.56;
+      }
+      const len = Array.from(s).length;
+      return w + (len > 1 ? (len - 1) * charSp : 0);
+    };
+    const wrapped = wrapMixedCjkAndLatinLines(text, innerW, measureFn);
+    const totalH = wrapped.length * candidate * lhMul;
+    const anyWider = wrapped.some((ln) => ln.text.length > 0 && measureFn(ln.text) > innerW + 0.5);
+    if (totalH <= innerH + 1.5 && !anyWider) {
+      return Math.round(candidate * 100) / 100;
+    }
+    candidate = Math.max(minFs, Math.round((candidate - 0.5) * 100) / 100);
+  }
+  return minFs;
+}
+
 async function drawTableCellWithBorders(
   pdfDoc: PDFDocument,
   page: PDFPage,
@@ -1887,7 +2524,8 @@ async function drawTableCellWithBorders(
     borderStyle?: PdfTableBorderStyle;
   },
   cjkState?: IVectorCjkEmbedState | null,
-  colorType?: PdfColorSpaceType
+  colorType?: PdfColorSpaceType,
+  autoFitOpts?: { enabled?: boolean; minFontSize?: number }
 ): Promise<void> {
   const pdfY = pageHeight - top - height;
   const bg = parseHexColor(style.backgroundColor);
@@ -1903,6 +2541,10 @@ async function drawTableCellWithBorders(
     });
   }
 
+  const effectiveFontSize = autoFitOpts?.enabled
+    ? computeShrunkCellFontSize(text, width, height, style, autoFitOpts.minFontSize ?? 6, cjkState)
+    : style.fontSize;
+
   await drawTextBox(
     pdfDoc,
     page,
@@ -1914,6 +2556,7 @@ async function drawTableCellWithBorders(
     height,
     {
       ...style,
+      fontSize: effectiveFontSize,
       backgroundColor: undefined,
       borderWidth: 0,
       borderColor: undefined,
@@ -1990,12 +2633,18 @@ async function drawTableChunk(
   el: IPdfTableElement,
   chunk: IPdfTablePageChunk,
   cjkState?: IVectorCjkEmbedState | null,
-  colorType?: PdfColorSpaceType
+  colorType?: PdfColorSpaceType,
+  tableRenderOpts?: {
+    repeatHeader?: boolean;
+    zebraParity?: PdfZebraParityMode;
+  }
 ) {
   if (chunk.deferredOrphanHeader) return;
   const { left, top, width } = el.transform;
-  const showHead = el.showHead !== false;
-  const headerH = showHead ? (el.headerHeight ?? 26) : 0;
+  const repeatHeader = tableRenderOpts?.repeatHeader ?? el.repeatHeader ?? true;
+  const showHeadOnThisChunk =
+    el.showHead !== false && (chunk.chunkIndex === 0 || repeatHeader);
+  const headerH = showHeadOnThisChunk ? (el.headerHeight ?? 26) : 0;
   const rowH = el.rowHeight ?? 24;
   const colCount = el.columns.length;
   const totalRatio = el.columns.reduce((s, c) => s + (c.widthRatio || 1), 0) || 1;
@@ -2009,11 +2658,13 @@ async function drawTableChunk(
     }
   }
   const stripeBg = el.zebraStripeColor ?? el.stripedColor;
+  const zebraParity: PdfZebraParityMode =
+    tableRenderOpts?.zebraParity ?? el.zebraParity ?? 'continuous';
   const defaultBorderW = el.borderWidth ?? 0.75;
   const defaultBorderCol = el.borderColor ?? '#cbd5e1';
 
-  // Draw Header Row when `showHead !== false`
-  if (showHead && headerH > 0) {
+  // Draw Header Row when active on this chunk
+  if (showHeadOnThisChunk && headerH > 0) {
     for (let c = 0; c < colCount; c++) {
       const col = el.columns[c];
       const cw = colWidths[c];
@@ -2112,8 +2763,8 @@ async function drawTableChunk(
   for (let r = 0; r < visibleBodyRows; r++) {
     const rowY = top + headerH + r * rowH;
     const rowCells = chunk.formattedRows[r];
-    const isZebra = r % 2 === 1;
     const globalR = chunk.startRowIndex + r;
+    const isZebra = (zebraParity === 'chunk' ? r : globalR) % 2 === 1;
 
     for (let c = 0; c < colCount; c++) {
       const localKey = `${r}:${c}`;
@@ -2146,6 +2797,11 @@ async function drawTableChunk(
         mergeInfo && mergeInfo.sourceGlobalRow < chunk.startRowIndex
           ? ''
           : (rowCells[c] ?? '');
+      const resolvedCellBg =
+        cellStyle?.backgroundColor ??
+        (isZebra && stripeBg ? stripeBg : (el.bodyStyle?.backgroundColor ?? '#ffffff'));
+      const autoFitEnabled = Boolean(col.autoFitFontSize ?? el.autoFitFontSize);
+      const autoFitMinFs = col.minFontSize ?? el.minFontSize ?? 6;
 
       await drawTableCellWithBorders(
         pdfDoc,
@@ -2158,10 +2814,10 @@ async function drawTableChunk(
         mergedH,
         {
           fontSize: 9.5,
-          backgroundColor: isZebra && stripeBg ? stripeBg : '#ffffff',
           padding: 5,
           ...el.bodyStyle,
           ...cellStyle,
+          backgroundColor: resolvedCellBg,
           textAlign: hAlign,
           verticalAlign: vAlign,
         },
@@ -2172,7 +2828,8 @@ async function drawTableChunk(
           borderStyle: cellStyle?.borderStyle ?? el.borderStyle,
         },
         cjkState,
-        colorType
+        colorType,
+        autoFitEnabled ? { enabled: true, minFontSize: autoFitMinFs } : undefined
       );
     }
     currentRowSlot += 1;
@@ -2548,8 +3205,12 @@ async function drawRichOrColumnTextBox(
         const pdfCol = toPdfLibColor(col, colorType);
 
         if ((hasNonAscii(seg.text) && cjkState) || cjkState?.mode === 'subset-ttf') {
-          const fontKey = getOrRegisterPageCjkFontKey(page, cjkState);
-          const hexStr = encodeVectorCjkLineHex(seg.text, cjkState);
+          const { fontKey, activeSubset, usedDedicatedBold } = getOrRegisterPageCjkFontKey(
+            page,
+            cjkState,
+            Boolean(seg.bold)
+          );
+          const hexStr = encodeVectorCjkLineHex(seg.text, cjkState, activeSubset);
           const fillOp =
             colorType === 'cmyk'
               ? (() => {
@@ -2557,12 +3218,36 @@ async function drawRichOrColumnTextBox(
                   return setFillingCmykColor(cm.c, cm.m, cm.y, cm.k);
                 })()
               : setFillingRgbColor(col.r, col.g, col.b);
+          const boldOps: PDFOperator[] =
+            seg.bold && !usedDedicatedBold
+              ? [
+                  PDFOperator.of('Tr' as any, [PDFNumber.of(2)]),
+                  setLineWidth(Math.max(0.25, seg.fontSize * 0.032)),
+                  colorType === 'cmyk'
+                    ? (() => {
+                        const cm = rgbToCmyk(col.r, col.g, col.b);
+                        return setStrokingCmykColor(cm.c, cm.m, cm.y, cm.k);
+                      })()
+                    : setStrokingRgbColor(col.r, col.g, col.b),
+                ]
+              : [];
+          const posOp = seg.italic
+            ? PDFOperator.of('Tm' as any, [
+                PDFNumber.of(1),
+                PDFNumber.of(0),
+                PDFNumber.of(0.2126),
+                PDFNumber.of(1),
+                PDFNumber.of(segX),
+                PDFNumber.of(baselineY),
+              ])
+            : moveText(segX, baselineY);
           page.pushOperators(
             pushGraphicsState(),
             beginText(),
             fillOp,
+            ...boldOps,
             setFontAndSize(fontKey, seg.fontSize),
-            moveText(segX, baselineY),
+            posOp,
             showText(PDFHexString.of(hexStr)),
             endText(),
             popGraphicsState()
@@ -3174,7 +3859,7 @@ async function drawInvisibleSearchableOcrSpans(
           cjkTextMode: 'cid-vector',
         });
       }
-      const fontKey = getOrRegisterPageCjkFontKey(pdfPage, localCjkState!);
+      const { fontKey } = getOrRegisterPageCjkFontKey(pdfPage, localCjkState!);
       const hexStr = encodeVectorCjkLineHex(txt, localCjkState!);
       pdfPage.pushOperators(
         pushGraphicsState(),
@@ -3290,6 +3975,8 @@ export async function exportPdfBytes(
   );
   const optimizeSize = Boolean(options?.optimizeSize);
 
+  const preResolvedFonts = await resolveRenderFontsForExport(snapshot, options);
+
   const pdfDoc = await PDFDocument.create();
   if (snapshot.metadata?.sanitized) {
     pdfDoc.setTitle('');
@@ -3298,8 +3985,19 @@ export async function exportPdfBytes(
     pdfDoc.setKeywords([]);
     pdfDoc.setCreator('');
     pdfDoc.setProducer('');
+  } else {
+    pdfDoc.setProducer('Univer PDF Engine (@yudaocode/univer-pdfs)');
+    pdfDoc.setCreator('Univer PDF Engine (@yudaocode/univer-pdfs)');
   }
-  const cjkState = initVectorCjkEmbedState(pdfDoc, snapshot, effectiveData, options);
+  const fixedDateRaw = options?.render?.creationDate;
+  if (fixedDateRaw !== undefined) {
+    const fixedDate = fixedDateRaw instanceof Date ? fixedDateRaw : new Date(fixedDateRaw);
+    if (!Number.isNaN(fixedDate.getTime())) {
+      pdfDoc.setCreationDate(fixedDate);
+      pdfDoc.setModificationDate(fixedDate);
+    }
+  }
+  const cjkState = initVectorCjkEmbedState(pdfDoc, snapshot, effectiveData, options, preResolvedFonts);
   const ocgLayerMap = attachOptionalContentLayers(pdfDoc, snapshot.layers ?? []);
   const taggedStructItems: ITaggedStructItem[] = [];
   const usedAcroFieldNames = new Set<string>();
@@ -3556,12 +4254,21 @@ export async function exportPdfBytes(
   const offsetXPt = options?.printerOffsetXMm ? mmToPt(options.printerOffsetXMm) : 0;
   const offsetYPt = options?.printerOffsetYMm ? mmToPt(options.printerOffsetYMm) : 0;
 
+  interface ITableFlowPagePlan {
+    aboveOnceIds: Set<string>;
+    trailingIds: Set<string>;
+    trailingTargetChunk: number;
+    topOverrides: Record<string, number>;
+    continuationTableTop: number;
+  }
+
   interface IPhysicalPagePlan {
     pageId: string;
     chunkIndex: number;
     tableChunksByElementId: Record<string, IPdfTablePageChunk[]>;
     listChunksByElementId: Record<string, IPdfListPageChunk[]>;
     dynamicSplitRanges?: IDynamicLayoutSplitRange[];
+    tableFlowPlan?: ITableFlowPagePlan;
   }
 
   const docMarginsPt = snapshot.document.margins;
@@ -3582,6 +4289,7 @@ export async function exportPdfBytes(
     const tableChunksByElementId: Record<string, IPdfTablePageChunk[]> = {};
     const listChunksByElementId: Record<string, IPdfListPageChunk[]> = {};
     let maxChunksOnPage = 1;
+    let primaryPaginatedTable: IPdfTableElement | null = null;
 
     const visibleElements: IPdfPageElement[] = [];
     let hasExpandText = false;
@@ -3595,10 +4303,33 @@ export async function exportPdfBytes(
       }
       if (el.type === PdfElementType.TABLE) {
         const rawRows = resolveDynamicTableRawRows(el, effectiveData);
-        const chunks = paginatePdfTableRows(el, rawRows, estSize.height);
+        const chunks = paginatePdfTableRows(el, rawRows, estSize.height, {
+          marginTopPt,
+          marginBottomPt,
+          tablePagination: options?.render?.tablePagination ?? el.pagination,
+          repeatHeader: options?.render?.repeatHeader ?? el.repeatHeader,
+          onOverflow: ({ capacityRows, actualRows, overflowRows }) => {
+            options?.render?.onWarning?.({
+              code: 'TABLE_OVERFLOW',
+              pageId,
+              elementId,
+              message: `表格 ${elementId} 数据行数（${actualRows}）超出单页可容纳行数（${capacityRows}），已截断超出 ${overflowRows} 行`,
+              details: {
+                pageId,
+                elementId,
+                capacityRows,
+                actualRows,
+                overflowRows,
+              },
+            });
+          },
+        });
         tableChunksByElementId[elementId] = chunks;
         if (chunks.length > maxChunksOnPage) {
           maxChunksOnPage = chunks.length;
+        }
+        if (chunks.length > 1 && !primaryPaginatedTable) {
+          primaryPaginatedTable = el;
         }
       }
       if (el.type === PdfElementType.LIST && el.overflow !== 'clip') {
@@ -3638,6 +4369,92 @@ export async function exportPdfBytes(
       }
     }
 
+    let tableFlowPlan: ITableFlowPagePlan | undefined;
+    if (primaryPaginatedTable && !hasExpandText) {
+      const tChunks = tableChunksByElementId[primaryPaginatedTable.id] ?? [];
+      if (tChunks.length > 1) {
+        const origTop = primaryPaginatedTable.transform.top;
+        const origBot = origTop + primaryPaginatedTable.transform.height;
+        const aboveOnceIds = new Set<string>();
+        const trailingEls: IPdfPageElement[] = [];
+        let hasRepeatingAbove = false;
+
+        for (const other of visibleElements) {
+          if (other.id === primaryPaginatedTable.id) continue;
+          if (other.type === PdfElementType.TABLE || other.type === PdfElementType.LIST) continue;
+          const isPageTokenBanner =
+            other.type === PdfElementType.TEXT &&
+            /\{\{\s*(?:page|totalPages)\s*\}\}/.test(other.content || '');
+          if (isPageTokenBanner) {
+            if (other.transform.top < origTop) {
+              hasRepeatingAbove = true;
+            }
+            continue;
+          }
+          if (other.transform.top < origTop) {
+            aboveOnceIds.add(other.id);
+          } else {
+            trailingEls.push(other);
+          }
+        }
+
+        const continuationTableTop = hasRepeatingAbove
+          ? origTop
+          : Math.max(24, marginTopPt || 36);
+        const lastTableChunkIdx = tChunks.length - 1;
+        const lastChunk = tChunks[lastTableChunkIdx];
+        const effRepeatHdr = options?.render?.repeatHeader ?? primaryPaginatedTable.repeatHeader ?? true;
+        const lastShowHead =
+          primaryPaginatedTable.showHead !== false && (lastTableChunkIdx === 0 || effRepeatHdr);
+        const lastHdrH = lastShowHead ? (primaryPaginatedTable.headerHeight ?? 26) : 0;
+        const lastSlots =
+          lastChunk.formattedRows.length +
+          (lastChunk.subtotalRow ? 1 : 0) +
+          (lastChunk.grandTotalRow ? 1 : 0);
+        const lastTableStart = lastTableChunkIdx === 0 ? origTop : continuationTableTop;
+        const lastTableBottom =
+          lastTableStart + lastHdrH + lastSlots * (primaryPaginatedTable.rowHeight ?? 24);
+
+        const trailingIds = new Set<string>();
+        const topOverrides: Record<string, number> = {};
+        let trailingTargetChunk = lastTableChunkIdx;
+
+        if (trailingEls.length > 0) {
+          const gapFor = (o: IPdfPageElement) =>
+            o.transform.top >= origBot
+              ? o.transform.top - origBot
+              : Math.max(12, o.transform.top - origTop);
+          const bottomLimit = estSize.height - Math.max(8, marginBottomPt);
+          const fitsOnLastTablePage = trailingEls.every(
+            (o) => lastTableBottom + gapFor(o) + o.transform.height <= bottomLimit
+          );
+          if (fitsOnLastTablePage) {
+            for (const o of trailingEls) {
+              trailingIds.add(o.id);
+              topOverrides[o.id] = lastTableBottom + gapFor(o);
+            }
+          } else {
+            trailingTargetChunk = maxChunksOnPage;
+            maxChunksOnPage += 1;
+            const minTop = Math.min(...trailingEls.map((o) => o.transform.top));
+            const baseStart = Math.max(24, marginTopPt || 36);
+            for (const o of trailingEls) {
+              trailingIds.add(o.id);
+              topOverrides[o.id] = baseStart + (o.transform.top - minTop);
+            }
+          }
+        }
+
+        tableFlowPlan = {
+          aboveOnceIds,
+          trailingIds,
+          trailingTargetChunk,
+          topOverrides,
+          continuationTableTop,
+        };
+      }
+    }
+
     for (let cIdx = 0; cIdx < maxChunksOnPage; cIdx++) {
       physicalPlan.push({
         pageId,
@@ -3645,6 +4462,7 @@ export async function exportPdfBytes(
         tableChunksByElementId,
         listChunksByElementId,
         dynamicSplitRanges,
+        tableFlowPlan,
       });
     }
   }
@@ -3807,6 +4625,30 @@ export async function exportPdfBytes(
     for (const { elementId, el, isStaticSchema } of renderQueue) {
       if (
         !isStaticSchema &&
+        planItem.tableFlowPlan &&
+        el.type !== PdfElementType.TABLE &&
+        el.type !== PdfElementType.LIST
+      ) {
+        if (planItem.tableFlowPlan.aboveOnceIds.has(elementId) && chunkIndex !== 0) {
+          continue;
+        }
+        if (
+          planItem.tableFlowPlan.trailingIds.has(elementId) &&
+          chunkIndex !== planItem.tableFlowPlan.trailingTargetChunk
+        ) {
+          continue;
+        }
+      }
+
+      if (!isStaticSchema && el.type === PdfElementType.TABLE && tableChunksByElementId[elementId]) {
+        const tChunk = tableChunksByElementId[elementId][chunkIndex];
+        if (!tChunk || tChunk.deferredOrphanHeader) {
+          continue;
+        }
+      }
+
+      if (
+        !isStaticSchema &&
         planItem.dynamicSplitRanges &&
         planItem.dynamicSplitRanges.length > 1 &&
         el.type !== PdfElementType.TABLE &&
@@ -3873,7 +4715,13 @@ export async function exportPdfBytes(
         const placement = !isStaticSchema
           ? activeDynamicRange?.placements.find((p) => p.id === elementId)
           : undefined;
-        let top = el.transform.top + offsetYPt;
+        let top =
+          (!isStaticSchema &&
+          planItem.tableFlowPlan &&
+          planItem.tableFlowPlan.topOverrides[elementId] !== undefined &&
+          chunkIndex === planItem.tableFlowPlan.trailingTargetChunk
+            ? planItem.tableFlowPlan.topOverrides[elementId]
+            : el.transform.top) + offsetYPt;
         let height = el.transform.height;
         const left = el.transform.left + offsetXPt;
         const width = el.transform.width;
@@ -5178,13 +6026,20 @@ export async function exportPdfBytes(
       } else if (el.type === PdfElementType.TABLE) {
         const chunks =
           tableChunksByElementId[elementId] ??
-          paginatePdfTableRows(el, resolveDynamicTableRawRows(el, effectiveData), pageHeight);
+          paginatePdfTableRows(el, resolveDynamicTableRawRows(el, effectiveData), pageHeight, {
+            marginTopPt,
+            marginBottomPt,
+            tablePagination: options?.render?.tablePagination ?? el.pagination,
+            repeatHeader: options?.render?.repeatHeader ?? el.repeatHeader,
+          });
         const activeChunk = chunks[chunkIndex];
         if (activeChunk && !activeChunk.deferredOrphanHeader) {
           const tableTop =
-            chunkIndex > 0 && chunks[0]?.deferredOrphanHeader
-              ? Math.max(24, marginTopPt || 36) + offsetYPt
-              : top;
+            chunkIndex > 0 && planItem.tableFlowPlan
+              ? planItem.tableFlowPlan.continuationTableTop + offsetYPt
+              : chunkIndex > 0 && chunks[0]?.deferredOrphanHeader
+                ? Math.max(24, marginTopPt || 36) + offsetYPt
+                : top;
           const shiftedTableEl: IPdfTableElement = {
             ...el,
             transform: { ...el.transform, left, top: tableTop },
@@ -5196,7 +6051,11 @@ export async function exportPdfBytes(
             shiftedTableEl,
             activeChunk,
             cjkState,
-            elColorType
+            elColorType,
+            {
+              repeatHeader: options?.render?.repeatHeader,
+              zebraParity: options?.render?.zebraParity,
+            }
           );
         }
       } else if (el.type === PdfElementType.ANNOTATION) {
@@ -5482,7 +6341,7 @@ export async function exportPdfBytes(
           });
         }
       } else if (cjkState) {
-        const fontKey = getOrRegisterPageCjkFontKey(pdfPage, cjkState);
+        const { fontKey } = getOrRegisterPageCjkFontKey(pdfPage, cjkState);
         const hexWm = encodeVectorCjkLineHex(watermarkText, cjkState);
         for (let wy = 90; wy < pageHeight - 40; wy += isTiled ? 185 : pageHeight) {
           for (let wx = 45; wx < pageWidth - 50; wx += isTiled ? 225 : pageWidth) {

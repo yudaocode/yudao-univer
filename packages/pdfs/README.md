@@ -8,6 +8,7 @@
 - **13 类工业条码、SVG 矢量与电子签章**：支持 `QRCode`（含 CMYK 矢量输出）、`Code128`、`EAN13`、`NW7`、`JapanPost`、`GS1-DataMatrix` 等 13 类条码，原生 `<svg>` 路径矢量解析，电子红章与 SHA-256 防篡改验签。
 - **原生 PDF 编辑、表单与合规归档**：支持底图文字提取与原位替换、`AcroForm` 显式外观流双向往返、`XFDF/FDF` 数据读写、`REDACTION` 涂黑脱敏、图层/书签/Bates 编号、PDF/A-1b 与 PDF/UA 合规导出。
 - **零 React 依赖声明式 JSX 排版 DSL**：内置 Flexbox 风格 `<Document>` / `<Page>` / `<Row>` / `<Stack>` / `<Text>` 跨页流式布局编译器。
+- **浏览器统一预览与导出契约（中文字体子集与表格保真）**：支持宿主注入 TrueType（`.ttf`）字节或 URL（含 `sha256`/`sha384`/`sha512` SRI 校验）生成可选中可搜索的 `Type0` + `CIDFontType2` + `FontFile2` + `ToUnicode` 矢量中文 PDF，内置明确回退顺序、`FONT_UNAVAILABLE` / `MISSING_GLYPH` / `TABLE_OVERFLOW` 诊断、三模式统一断行规则（`wrapMixedCjkAndLatinLines`）、框内硬件裁切（`re W n`）与多页表头重复／连续斑马纹；详见 [`PDF_BROWSER_RENDERING_CONTRACT.md`](./PDF_BROWSER_RENDERING_CONTRACT.md)。
 
 ## 安装
 

@@ -1,4 +1,4 @@
-import { type IPdfUnitData, PdfElementType } from '../types/pdf-data';
+import { type IPdfTableElement, type IPdfUnitData, PdfElementType } from '../types/pdf-data';
 import { formatPdfDateTimeValue } from '../utils/pdf-schema-enhancements';
 import { resolveTemplateString } from './pdf-exporter';
 
@@ -196,6 +196,136 @@ export function collectUsedCodePointsFromPdfUnit(
   return Array.from(codePoints).sort((a, b) => a - b);
 }
 
+export interface IPdfMissingGlyphItem {
+  pageId?: string;
+  elementId: string;
+  chars: string[];
+  codePoints: string[];
+}
+
+/**
+ * Inspects resolved visible text across all pages & elements of `unitData` against a parsed TrueType
+ * font's Unicode `cmap` (or `subset.codePointToGid`), returning per-element missing glyph diagnostics.
+ */
+export function collectMissingGlyphsFromPdfUnit(
+  unitData: IPdfUnitData,
+  hasGlyph: (codePoint: number) => boolean,
+  data?: Record<string, unknown>,
+  formatTableCell?: (rawValue: unknown, col: IPdfTableElement['columns'][number]) => string
+): IPdfMissingGlyphItem[] {
+  const effectiveData = data ?? unitData.metadata?.sampleData;
+  const results: IPdfMissingGlyphItem[] = [];
+
+  const checkStrings = (pageId: string | undefined, elementId: string, strings: Array<string | undefined>) => {
+    const missingSet = new Set<number>();
+    for (const s of strings) {
+      if (!s) continue;
+      for (const ch of s) {
+        const cp = ch.codePointAt(0);
+        if (cp === undefined || cp < 0x20 || cp === 0x7f) continue;
+        if (!hasGlyph(cp)) {
+          missingSet.add(cp);
+        }
+      }
+    }
+    if (missingSet.size > 0) {
+      const sorted = Array.from(missingSet).sort((a, b) => a - b);
+      results.push({
+        ...(pageId ? { pageId } : {}),
+        elementId,
+        chars: sorted.map((cp) => String.fromCodePoint(cp)),
+        codePoints: sorted.map((cp) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`),
+      });
+    }
+  };
+
+  if (unitData.metadata?.watermarkText && unitData.metadata?.watermarkConfig?.enabled !== false) {
+    checkStrings(undefined, '__watermark__', [String(unitData.metadata.watermarkText)]);
+  }
+
+  const totalPages = unitData.document.pageOrder.length;
+  const startPageOffset = Math.max(1, Number(unitData.metadata?.startPageNumber ?? 1) || 1);
+
+  unitData.document.pageOrder.forEach((pageId, pIdx) => {
+    const pageCtx = { pageNumber: startPageOffset + pIdx, totalPages: startPageOffset + totalPages - 1 };
+    const map = unitData.editState.elementsByPage[pageId] ?? {};
+    const order = unitData.editState.elementOrderByPage[pageId] ?? Object.keys(map);
+
+    for (const id of order) {
+      const el = map[id];
+      if (!el || el.hidden) continue;
+
+      if (el.type === PdfElementType.TEXT) {
+        const texts = [
+          resolveTemplateString(el.content, el.fieldKey || el.bindingField, effectiveData, pageCtx),
+        ];
+        if (el.richSpans?.length) {
+          for (const span of el.richSpans) {
+            texts.push(resolveTemplateString(span.text, undefined, effectiveData, pageCtx));
+          }
+        }
+        checkStrings(pageId, id, texts);
+      } else if (el.type === PdfElementType.LIST) {
+        checkStrings(
+          pageId,
+          id,
+          el.items.map((item) => resolveTemplateString(item, undefined, effectiveData, pageCtx))
+        );
+      } else if (el.type === PdfElementType.STAMP) {
+        checkStrings(pageId, id, [el.primaryText, el.secondaryText]);
+      } else if (el.type === PdfElementType.TABLE) {
+        const texts: Array<string | undefined> = [];
+        if (el.showHead !== false) {
+          for (const col of el.columns) {
+            texts.push(col.header);
+          }
+        }
+        if (el.showPageSubtotal) texts.push(el.pageSubtotalLabel || '本页小计');
+        if (el.showGrandTotal) texts.push(el.grandTotalLabel || '总计');
+
+        const rawRows: unknown[][] = [];
+        if (effectiveData && el.bindingField) {
+          const bound = getByPathLocal(effectiveData, el.bindingField);
+          if (Array.isArray(bound)) {
+            for (const rowObj of bound) {
+              if (Array.isArray(rowObj)) {
+                rawRows.push(rowObj);
+              } else if (rowObj && typeof rowObj === 'object') {
+                rawRows.push(el.columns.map((col) => (rowObj as any)[col.field]));
+              }
+            }
+          }
+        }
+        const effectiveRows = rawRows.length > 0 ? rawRows : (el.rows ?? []);
+        for (const row of effectiveRows) {
+          el.columns.forEach((col, cIdx) => {
+            const rawVal = row[cIdx];
+            texts.push(formatTableCell ? formatTableCell(rawVal, col) : String(rawVal ?? ''));
+          });
+        }
+        checkStrings(pageId, id, texts);
+      } else if (el.type === PdfElementType.CHECKBOX) {
+        checkStrings(pageId, id, [el.label]);
+      } else if (el.type === PdfElementType.RADIO_GROUP) {
+        checkStrings(pageId, id, [...el.options, el.value]);
+      } else if (el.type === PdfElementType.SELECT) {
+        checkStrings(pageId, id, [...el.options, el.value, el.placeholder]);
+      } else if (el.type === PdfElementType.DATE_TIME) {
+        const key = el.formFieldName || el.fieldKey || el.bindingField;
+        const bound = key ? getByPathLocal(effectiveData, key) : undefined;
+        const rawVal = bound !== undefined && bound !== null ? String(bound) : (el.value ?? '');
+        checkStrings(pageId, id, [formatPdfDateTimeValue(rawVal, el.format, el.dateKind, el.locale)]);
+      } else if (el.type === PdfElementType.REDACTION) {
+        checkStrings(pageId, id, [el.overlayLabel]);
+      } else if (el.type === PdfElementType.ANNOTATION) {
+        checkStrings(pageId, id, [el.author, el.comment]);
+      }
+    }
+  });
+
+  return results;
+}
+
 function readTag(bytes: Uint8Array, offset: number): string {
   return String.fromCharCode(
     bytes[offset],
@@ -347,6 +477,9 @@ function parseTrueTypeInternal(ttfBytes: Uint8Array): IParsedTrueTypeFont {
   }
 
   const head = tableSlices.get('head')!;
+  if (head.byteLength < 54) {
+    throw new Error('[UniverPdfs] Invalid TrueType font: truncated head table.');
+  }
   const headView = new DataView(head.buffer, head.byteOffset, head.byteLength);
   const unitsPerEm = headView.getUint16(18, false) || 1000;
   const xMin = headView.getInt16(36, false);
@@ -356,10 +489,19 @@ function parseTrueTypeInternal(ttfBytes: Uint8Array): IParsedTrueTypeFont {
   const indexToLocFormat = (headView.getInt16(50, false) === 1 ? 1 : 0) as 0 | 1;
 
   const maxp = tableSlices.get('maxp')!;
+  if (maxp.byteLength < 6) {
+    throw new Error('[UniverPdfs] Invalid TrueType font: truncated maxp table.');
+  }
   const maxpView = new DataView(maxp.buffer, maxp.byteOffset, maxp.byteLength);
   const numGlyphs = maxpView.getUint16(4, false);
+  if (numGlyphs <= 0) {
+    throw new Error('[UniverPdfs] Invalid TrueType font: numGlyphs is 0.');
+  }
 
   const hhea = tableSlices.get('hhea')!;
+  if (hhea.byteLength < 36) {
+    throw new Error('[UniverPdfs] Invalid TrueType font: truncated hhea table.');
+  }
   const hheaView = new DataView(hhea.buffer, hhea.byteOffset, hhea.byteLength);
   const ascent = hheaView.getInt16(4, false);
   const descent = hheaView.getInt16(6, false);
@@ -405,6 +547,9 @@ function parseTrueTypeInternal(ttfBytes: Uint8Array): IParsedTrueTypeFont {
   }
 
   const cmapMap = parseCmapTable(tableSlices.get('cmap')!);
+  if (cmapMap.size === 0) {
+    throw new Error('[UniverPdfs] Invalid TrueType font: empty or unreadable cmap table.');
+  }
 
   return {
     inspection: {
@@ -794,7 +939,7 @@ export function subsetTrueTypeFont(ttfBytes: Uint8Array, codePoints: number[]): 
 
   for (const cp of uniqueCps) {
     const oldGid = cmapMap.get(cp);
-    if (oldGid !== undefined && oldGid > 0) {
+    if (oldGid !== undefined && oldGid > 0 && oldGid < inspection.numGlyphs) {
       const newGid = enqueueOldGid(oldGid);
       codePointToGid[cp] = newGid;
       cmapPairs.push({ cp, gid: newGid });
@@ -975,7 +1120,7 @@ function buildCompositeTestGlyph(compGidA: number, compGidB: number): Uint8Array
 }
 
 const DEFAULT_FIXTURE_CJK_TEXT =
-  '顺丰电子面单三联采购出库套打模板含追溯码明细表与签收红章芋道企业级报表订单编号客户名称收货地址商品规格数量单价金额合计已核验保价运输次日达陆运专票普票上海浦东张江高科技园区北京深圳杭州中文矢量可检索字体子集化测试一二三四五六七八九十百千万零元角分年月日时分秒页共第内部资料复印无效财务专用章仓库签章★';
+  '顺丰电子面单三联采购出库套打模板含追溯码明细表与签收红章芋道企业级报表订单编号客户名称收货地址商品规格数量单价金额合计已核验保价运输次日达陆运专票普票上海浦东张江高科技园区北京深圳杭州中文矢量可检索字体子集化测试一二三四五六七八九十百千万零元角分年月日时分秒页共第内部资料复印无效财务专用章仓库签章项目摘要审批人日期说明状态通过待审比例增长率完成度月度季度年度工业传感器模块控制器精密组件华东华南华北经营简报核心正常行出裁切外溢邻格张工据态入跨表头斑马纹连续性证序左对齐顶部底右缩小字自适应多段混排长文本示例全角标点备注生僻图标缺诊断差错交付固高将在严绝向下方元素位边之居垂直率当紧凑动至低保留收编备品套首侵入仅末尾现重叠栏准版地定容倍后×¥￥，。：；！？（）【】《》％—·“”‘’｜★';
 
 /**
  * Deterministically builds a valid, self-contained TrueType (`sfnt` `0x00010000`) font fixture

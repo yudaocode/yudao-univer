@@ -1,7 +1,21 @@
 import type { IDocumentData, IWorkbookData, Univer } from '@univerjs/core';
 import type { FUniver } from '@univerjs/core/facade';
 import type { DocIoTarget, IDocIoAdapter, IDocTemplateMetadata } from '@yudaocode/univer-docs';
-import type { IPdfIoAdapter, IPdfUnitData, PdfIoTarget } from '@yudaocode/univer-pdfs';
+import type {
+  IPdfBrowserRenderOptions,
+  IPdfFailedFontEntry,
+  IPdfFontSource,
+  IPdfIoAdapter,
+  IPdfRenderWarning,
+  IPdfTableRowCapacity,
+  IPdfUnitData,
+  PdfCjkTextMode,
+  PdfFontFallbackPolicy,
+  PdfIoTarget,
+  PdfMissingGlyphPolicy,
+  PdfTablePaginationMode,
+  PdfZebraParityMode,
+} from '@yudaocode/univer-pdfs';
 import type {
   ISheetIoAdapter,
   ISheetTemplateMetadata,
@@ -12,7 +26,21 @@ import type {
 } from '@yudaocode/univer-sheets';
 import type { EmbedUnitLoader, IEmbedRegistry } from './embed-manager';
 
-export type { SheetCellMetaLayout, SheetImplicitExpand, SheetPlaceholderSyntax };
+export type {
+  IPdfBrowserRenderOptions,
+  IPdfFailedFontEntry,
+  IPdfFontSource,
+  IPdfRenderWarning,
+  IPdfTableRowCapacity,
+  PdfCjkTextMode,
+  PdfFontFallbackPolicy,
+  PdfMissingGlyphPolicy,
+  PdfTablePaginationMode,
+  PdfZebraParityMode,
+  SheetCellMetaLayout,
+  SheetImplicitExpand,
+  SheetPlaceholderSyntax,
+};
 
 export type DesignerType = 'excel' | 'word' | 'pdf';
 export type DesignerMode = 'workbench' | 'canvas' | 'view' | 'form' | 'fill';
@@ -93,6 +121,7 @@ export interface IUniverHostAdapter<TSnapshot = unknown> {
   onExport?: (params: {
     format: string;
     snapshot: TSnapshot;
+    data?: Record<string, unknown>;
     target?: 'auto' | 'browser' | 'server';
   }) => Promise<Uint8Array | ArrayBuffer | Blob | string | void>;
   renderChart?: (container: HTMLElement, chartConfig: Record<string, unknown>) => (() => void) | void;
@@ -119,6 +148,8 @@ export interface IMountDocOptions extends IUniverHostAdapter<Partial<IDocumentDa
 export interface IMountPdfOptions extends IUniverHostAdapter<IPdfUnitData> {
   mode?: DesignerMode;
   snapshot?: Partial<IPdfUnitData>;
+  data?: Record<string, unknown>;
+  render?: IPdfBrowserRenderOptions;
   ioAdapter?: IPdfIoAdapter;
 }
 
@@ -146,6 +177,7 @@ export interface IDesignerHandle<TSnapshot = unknown> {
     format?: string;
     target?: SheetIoTarget | DocIoTarget | PdfIoTarget;
     data?: Record<string, unknown>;
+    render?: IPdfBrowserRenderOptions;
   }): Promise<Uint8Array | string>;
   importFile(
     file: File,

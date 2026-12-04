@@ -2,9 +2,26 @@ import { createDefaultPdfUnitData, type IPdfUnitData } from '@yudaocode/univer-p
 import {
   browserPdfIo,
   BrowserPdfRuntimeError,
+  calculatePdfTableRowCapacity,
+  clearPdfFontUrlCache,
+  createPdfBrowserFidelitySamples,
   createStrictPdfCanvasViewer,
+  type IEncodePdfFromSnapshotOptions,
   type IMountStrictPdfViewOptions,
+  type IPdfBrowserFidelitySampleSet,
+  type IPdfBrowserRenderOptions,
+  type IPdfFailedFontEntry,
+  type IPdfFontSource,
+  type IPdfRenderWarning,
+  type IPdfTablePaginationOptions,
+  type IPdfTableRowCapacity,
   mountStrictPdfView,
+  type PdfCjkTextMode,
+  type PdfFontFallbackPolicy,
+  type PdfMissingGlyphPolicy,
+  PdfRenderError,
+  type PdfTablePaginationMode,
+  type PdfZebraParityMode,
 } from './pdf-strict-viewer';
 import { BROWSER_RUNTIME_VERSION, UNIVER_BASE_VERSION } from './shared-hooks';
 import './pdf-strict-viewer.css';
@@ -19,7 +36,24 @@ export const RUNTIME = Object.freeze({
 export {
   browserPdfIo as io,
   BrowserPdfRuntimeError,
+  calculatePdfTableRowCapacity,
+  clearPdfFontUrlCache,
+  createPdfBrowserFidelitySamples,
   createStrictPdfCanvasViewer,
+  type IEncodePdfFromSnapshotOptions,
+  type IPdfBrowserFidelitySampleSet,
+  type IPdfBrowserRenderOptions,
+  type IPdfFailedFontEntry,
+  type IPdfFontSource,
+  type IPdfRenderWarning,
+  type IPdfTablePaginationOptions,
+  type IPdfTableRowCapacity,
+  type PdfCjkTextMode,
+  type PdfFontFallbackPolicy,
+  type PdfMissingGlyphPolicy,
+  PdfRenderError,
+  type PdfTablePaginationMode,
+  type PdfZebraParityMode,
 };
 
 export function createEmptySnapshot(overrides?: Partial<IPdfUnitData>): IPdfUnitData {

@@ -8,6 +8,8 @@ import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import {
   buildOverlayImportCandidateSnapshot,
+  calculatePdfTableRowCapacity,
+  clearPdfFontUrlCache,
   exportBatchPdfBytes,
   exportPdfBytes,
   fromPdfmeTemplate,
@@ -21,8 +23,10 @@ import {
   type PdfInteractionMode,
   type PdfIoTarget,
   PdfIoTargetError,
+  PdfRenderError,
   toPdfmeTemplate,
   UniverPdfsPlugin,
+  wrapMixedCjkAndLatinLines,
 } from '@yudaocode/univer-pdfs';
 import '@yudaocode/univer-pdfs/facade';
 import {
@@ -55,6 +59,10 @@ export {
   exportBatchPdfBytes as encodeBatchPdf,
   importPdfSource as decodePdf,
   buildOverlayImportCandidateSnapshot,
+  calculatePdfTableRowCapacity,
+  clearPdfFontUrlCache,
+  PdfRenderError,
+  wrapMixedCjkAndLatinLines,
   toPdfmeTemplate,
   fromPdfmeTemplate,
   inspectPdfExportCapabilities,
@@ -145,6 +153,7 @@ function buildPdfIoAdapterFromOptions(options: IMountPdfOptions): IPdfIoAdapter 
           const res = await options.onExport!({
             format: 'pdf',
             snapshot: ctx.snapshot,
+            data: ctx.data,
             target: 'server',
           });
           if (res instanceof Uint8Array) return res;
@@ -308,7 +317,11 @@ export function mountPdf(
     },
     exportFile: async (expOpts) => {
       const target = (expOpts?.target ?? options.defaultIoTarget ?? 'auto') as PdfIoTarget;
-      return pdf.exportPdf(expOpts?.data, { target });
+      const mergedRender = expOpts?.render ?? options.render;
+      return pdf.exportPdf(expOpts?.data ?? options.data, {
+        target,
+        ...(mergedRender ? { render: mergedRender } : {}),
+      });
     },
     importFile: async (file, impOpts) => {
       const target = (impOpts?.target ?? options.defaultIoTarget ?? 'auto') as PdfIoTarget;
