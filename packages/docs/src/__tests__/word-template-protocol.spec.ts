@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { inflateRawSync as nodeInflateRawSync } from 'node:zlib';
 import {
   BooleanNumber,
   DataStreamTreeTokenType,
@@ -57,13 +58,16 @@ function extractZipEntryText(zipBytes: Uint8Array, entryName: string): string | 
   while (pos + 30 <= zipBytes.length) {
     const sig = view.getUint32(pos, true);
     if (sig !== 0x04034b50) break;
+    const method = view.getUint16(pos + 8, true);
     const compSize = view.getUint32(pos + 18, true);
     const nameLen = view.getUint16(pos + 26, true);
     const extraLen = view.getUint16(pos + 28, true);
     const name = decoder.decode(zipBytes.subarray(pos + 30, pos + 30 + nameLen));
     const dataStart = pos + 30 + nameLen + extraLen;
     if (name === entryName) {
-      return decoder.decode(zipBytes.subarray(dataStart, dataStart + compSize));
+      const slice = zipBytes.subarray(dataStart, dataStart + compSize);
+      const raw = method === 8 ? new Uint8Array(nodeInflateRawSync(slice)) : slice;
+      return decoder.decode(raw);
     }
     pos = dataStart + compSize;
   }

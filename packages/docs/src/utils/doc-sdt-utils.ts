@@ -452,7 +452,7 @@ export function stripSdtAffixes(
 }
 
 const SDT_CHROME_TEXT_COLORS = new Set(['#7d8698', '#9ca3af', '#4e5565', '#2c53f1', '#1b1c1f']);
-const SDT_CHROME_BG_COLORS = new Set(['#f3f5ff', '#eeeff1', '#eff6ff']);
+const SDT_CHROME_BG_COLORS = new Set(['#f3f5ff', '#eeeff1']);
 
 function sanitizeLoopCellRunStyle(
   ts: ITextStyle | undefined,
@@ -564,6 +564,11 @@ export function extractAnchorTypography(ts: ITextStyle | undefined): Partial<ITe
   const rgb = ts.cl?.rgb?.trim();
   if (rgb && !SDT_CHROME_TEXT_COLORS.has(rgb.toLowerCase())) {
     out.cl = { rgb };
+    has = true;
+  }
+  const bgRgb = ts.bg?.rgb?.trim();
+  if (bgRgb && !SDT_CHROME_BG_COLORS.has(bgRgb.toLowerCase())) {
+    out.bg = { rgb: bgRgb };
     has = true;
   }
   return has ? out : undefined;
@@ -680,7 +685,10 @@ export function computeSdtVisualStyle(
     };
   }
 
-  const bgRgb = isReadOnly ? '#eeeff1' : '#f3f5ff';
+  const rawBaseBg = baseTypo.bg?.rgb?.trim();
+  const hasAuthorBg = Boolean(rawBaseBg && !SDT_CHROME_BG_COLORS.has(rawBaseBg.toLowerCase()));
+  const bgRgb =
+    !showingPlaceholder && hasAuthorBg ? rawBaseBg! : isReadOnly ? '#eeeff1' : '#f3f5ff';
 
   return {
     ...baseTypo,
@@ -3641,6 +3649,13 @@ export interface IDocBuilderParagraphInput {
   quote?: IDocQuoteBlock;
 }
 
+export interface IDocBuilderCellMarginPt {
+  top: number;
+  bottom: number;
+  start: number;
+  end: number;
+}
+
 export interface IDocBuilderTableCellInput {
   text: string;
   style?: ITextStyle;
@@ -3648,6 +3663,11 @@ export interface IDocBuilderTableCellInput {
   rowSpan?: number;
   backgroundRgb?: string;
   borders?: IDocTableCellBorders;
+  /** Explicit cell-only border overrides (when omitted on DOCX import, cell inherits `table.borderDefaults`) */
+  explicitBorders?: Partial<IDocTableCellBorders>;
+  /** Resolved 4-side cell margins in points (`1 pt = 20 twip`) */
+  marginPt?: IDocBuilderCellMarginPt;
+  vAlign?: ITableCell['vAlign'];
   tcWidthType?: 'auto' | 'dxa' | 'nil' | 'pct';
   cellSize?: ITableCell['size'];
   yudaoTcWidthPct?: number;
@@ -3658,6 +3678,8 @@ export interface IDocBuilderTableCellInput {
 export interface IDocBuilderTableInput {
   kind: 'table';
   tableId?: string;
+  styleId?: string;
+  fromDocxImport?: boolean;
   columnWidthsPt?: number[];
   repeatHeaderRow?: boolean;
   headerRowCount?: number;
@@ -3665,9 +3687,12 @@ export interface IDocBuilderTableInput {
   rowMeta?: Array<{
     trHeight?: ITableRow['trHeight'];
     cantSplit?: BooleanNumber;
+    cellMarginPt?: IDocBuilderCellMarginPt;
   }>;
   tableSize?: ITable['size'];
   tableLayout?: ITable['layout'];
+  tableCellMarginPt?: IDocBuilderCellMarginPt;
+  tableBorderDefaults?: ITable['borderDefaults'];
   yudaoTblWidthType?: 'dxa' | 'pct' | 'auto' | 'nil';
   yudaoTblWidthDxa?: number;
   yudaoTblWidthPct?: number;
@@ -4186,31 +4211,56 @@ export function buildStructuredDocData(params: {
               width: { v: edge.widthPt ?? 1, u: NumberUnitType.POINT },
             };
           };
-          if (cellObj.borders) {
+          if (cellObj.borders && !block.fromDocxImport) {
             builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] = {
               ...(builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] ?? {}),
               borders: Tools.deepClone(cellObj.borders),
             };
+          } else if (cellObj.explicitBorders && Object.keys(cellObj.explicitBorders).length > 0) {
+            builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] = {
+              ...(builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] ?? {}),
+              borders: Tools.deepClone(cellObj.explicitBorders as IDocTableCellBorders),
+            };
           }
+          const resolvedCellMarginPt = cellObj.marginPt ?? block.tableCellMarginPt;
+          const cellMarginObj = resolvedCellMarginPt
+            ? {
+                start: { v: resolvedCellMarginPt.start, u: NumberUnitType.POINT },
+                end: { v: resolvedCellMarginPt.end, u: NumberUnitType.POINT },
+                top: { v: resolvedCellMarginPt.top, u: NumberUnitType.POINT },
+                bottom: { v: resolvedCellMarginPt.bottom, u: NumberUnitType.POINT },
+              }
+            : {
+                start: { v: 8, u: NumberUnitType.POINT },
+                end: { v: 8, u: NumberUnitType.POINT },
+                top: { v: 4, u: NumberUnitType.POINT },
+                bottom: { v: 4, u: NumberUnitType.POINT },
+              };
+          const borderSrc = block.fromDocxImport ? cellObj.explicitBorders : cellObj.borders;
           cellDefs.push({
-            margin: {
-              start: { v: 8, u: NumberUnitType.POINT },
-              end: { v: 8, u: NumberUnitType.POINT },
-              top: { v: 4, u: NumberUnitType.POINT },
-              bottom: { v: 4, u: NumberUnitType.POINT },
-            },
+            margin: cellMarginObj,
             rowSpan: cellObj.rowSpan ?? 1,
             columnSpan: cellObj.colSpan ?? 1,
+            ...(cellObj.vAlign !== undefined ? { vAlign: cellObj.vAlign } : {}),
             ...(cellObj.tcWidthType ? { tcWidthType: cellObj.tcWidthType } : {}),
             ...(cellObj.cellSize ? { size: Tools.deepClone(cellObj.cellSize) } : {}),
             ...(cellObj.yudaoTcWidthPct !== undefined
               ? ({ yudaoTcWidthPct: cellObj.yudaoTcWidthPct } as any)
               : {}),
             ...(cellObj.backgroundRgb ? { backgroundColor: { rgb: cellObj.backgroundRgb } } : {}),
-            borderTop: toCellBorderObj(cellObj.borders?.top),
-            borderBottom: toCellBorderObj(cellObj.borders?.bottom),
-            borderLeft: toCellBorderObj(cellObj.borders?.left),
-            borderRight: toCellBorderObj(cellObj.borders?.right),
+            ...(block.fromDocxImport
+              ? {
+                  ...(borderSrc?.top ? { borderTop: toCellBorderObj(borderSrc.top) } : {}),
+                  ...(borderSrc?.bottom ? { borderBottom: toCellBorderObj(borderSrc.bottom) } : {}),
+                  ...(borderSrc?.left ? { borderLeft: toCellBorderObj(borderSrc.left) } : {}),
+                  ...(borderSrc?.right ? { borderRight: toCellBorderObj(borderSrc.right) } : {}),
+                }
+              : {
+                  borderTop: toCellBorderObj(cellObj.borders?.top),
+                  borderBottom: toCellBorderObj(cellObj.borders?.bottom),
+                  borderLeft: toCellBorderObj(cellObj.borders?.left),
+                  borderRight: toCellBorderObj(cellObj.borders?.right),
+                }),
           });
         }
         const effectiveHdrCount =
@@ -4226,6 +4276,16 @@ export function buildStructuredDocData(params: {
         const rMeta = block.rowMeta?.[rIdx];
         tableRows.push({
           tableCells: cellDefs,
+          ...(rMeta?.cellMarginPt
+            ? {
+                cellMargin: {
+                  start: { v: rMeta.cellMarginPt.start, u: NumberUnitType.POINT },
+                  end: { v: rMeta.cellMarginPt.end, u: NumberUnitType.POINT },
+                  top: { v: rMeta.cellMarginPt.top, u: NumberUnitType.POINT },
+                  bottom: { v: rMeta.cellMarginPt.bottom, u: NumberUnitType.POINT },
+                },
+              }
+            : {}),
           trHeight: rMeta?.trHeight
             ? Tools.deepClone(rMeta.trHeight)
             : {
@@ -4270,6 +4330,20 @@ export function buildStructuredDocData(params: {
               },
               type: 0 as any,
             },
+        ...(block.styleId ? { styleId: block.styleId } : {}),
+        ...(block.tableCellMarginPt
+          ? {
+              cellMargin: {
+                start: { v: block.tableCellMarginPt.start, u: NumberUnitType.POINT },
+                end: { v: block.tableCellMarginPt.end, u: NumberUnitType.POINT },
+                top: { v: block.tableCellMarginPt.top, u: NumberUnitType.POINT },
+                bottom: { v: block.tableCellMarginPt.bottom, u: NumberUnitType.POINT },
+              },
+            }
+          : {}),
+        ...(block.tableBorderDefaults
+          ? { borderDefaults: Tools.deepClone(block.tableBorderDefaults) }
+          : {}),
         ...(block.tableLayout !== undefined ? { layout: block.tableLayout } : {}),
         ...(block.yudaoTblWidthType ? { yudaoTblWidthType: block.yudaoTblWidthType } : {}),
         ...(block.yudaoTblWidthDxa !== undefined ? { yudaoTblWidthDxa: block.yudaoTblWidthDxa } : {}),

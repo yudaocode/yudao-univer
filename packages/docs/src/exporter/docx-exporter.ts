@@ -3,6 +3,7 @@ import {
   AlignTypeV,
   BooleanNumber,
   CustomRangeType,
+  DashStyleType,
   DataStreamTreeTokenType,
   DocStyleType,
   generateRandomId,
@@ -14,7 +15,9 @@ import {
   type IDocumentNote,
   type IParagraphStyle,
   type ITable,
+  type ITableBorderDefaults,
   type ITableCell,
+  type ITableCellBorder,
   type ITableRow,
   type ITextStyle,
   NumberUnitType,
@@ -27,6 +30,7 @@ import {
   TableSizeType,
   TextDecoration,
   Tools,
+  VerticalAlignmentType,
   WrapTextType,
 } from '@univerjs/core';
 import type {
@@ -118,6 +122,7 @@ import {
   evaluateDocTableFormulas,
   fillDatasetIntoDocSnapshot,
   flattenCascaderLeafItems,
+  type IDocBuilderCellMarginPt,
   type IDocBuilderParagraphInput,
   type IDocBuilderTableCellInput,
   type IDocBuilderTableInput,
@@ -252,17 +257,194 @@ interface IZipEntryInput {
   content: string | Uint8Array;
 }
 
+const DEFLATE_LEN_BASE = [
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+  163, 195, 227, 258,
+];
+const DEFLATE_LEN_EXTRA = [
+  0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DEFLATE_DIST_BASE = [
+  1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049,
+  3073, 4097, 6145, 8193, 12289, 16385, 24577,
+];
+const DEFLATE_DIST_EXTRA = [
+  0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+];
+
 /**
- * Packs text and binary files into a standard ZIP container (`.docx`).
+ * Pure-TS synchronous RFC 1951 raw DEFLATE compressor (Fixed Huffman + 32 KB LZ77 hash chain).
+ * Works identically in browser and Node without external dependencies.
+ */
+function deflateRawSyncPure(src: Uint8Array): Uint8Array {
+  const out: number[] = [];
+  let bitBuf = 0;
+  let bitCount = 0;
+
+  const writeBitsLsb = (val: number, n: number) => {
+    for (let i = 0; i < n; i++) {
+      bitBuf |= ((val >>> i) & 1) << bitCount;
+      bitCount++;
+      if (bitCount === 8) {
+        out.push(bitBuf);
+        bitBuf = 0;
+        bitCount = 0;
+      }
+    }
+  };
+
+  const writeCodeMsb = (code: number, n: number) => {
+    for (let i = n - 1; i >= 0; i--) {
+      bitBuf |= ((code >>> i) & 1) << bitCount;
+      bitCount++;
+      if (bitCount === 8) {
+        out.push(bitBuf);
+        bitBuf = 0;
+        bitCount = 0;
+      }
+    }
+  };
+
+  const writeFixedSym = (sym: number) => {
+    if (sym <= 143) {
+      writeCodeMsb(0x30 + sym, 8);
+    } else if (sym <= 255) {
+      writeCodeMsb(0x190 + (sym - 144), 9);
+    } else if (sym <= 279) {
+      writeCodeMsb(sym - 256, 7);
+    } else {
+      writeCodeMsb(0xc0 + (sym - 280), 8);
+    }
+  };
+
+  const findLenCode = (len: number): number => {
+    if (len === 258) return 28;
+    let lo = 0;
+    let hi = 27;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1;
+      if (DEFLATE_LEN_BASE[mid] <= len) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+
+  const findDistCode = (dist: number): number => {
+    let lo = 0;
+    let hi = 29;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >>> 1;
+      if (DEFLATE_DIST_BASE[mid] <= dist) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+
+  // Single final Fixed-Huffman block (`BFINAL = 1`, `BTYPE = 01`)
+  writeBitsLsb(1, 1);
+  writeBitsLsb(1, 2);
+
+  const n = src.length;
+  const HASH_BITS = 15;
+  const HASH_MASK = (1 << HASH_BITS) - 1;
+  const head = new Int32Array(1 << HASH_BITS);
+  head.fill(-1);
+  const prev = new Int32Array(Math.min(n, 32768) || 1);
+  prev.fill(-1);
+
+  const hash3 = (p: number) =>
+    (((src[p] << 10) ^ (src[p + 1] << 5) ^ src[p + 2]) * 0x9e37) & HASH_MASK;
+
+  let pos = 0;
+  while (pos < n) {
+    let bestLen = 0;
+    let bestDist = 0;
+    if (pos + 3 <= n) {
+      const h = hash3(pos);
+      let cand = head[h];
+      head[h] = pos;
+      prev[pos & 32767] = cand;
+      const minPos = Math.max(0, pos - 32768);
+      const maxMatch = Math.min(258, n - pos);
+      let chain = 0;
+      while (cand >= minPos && chain < 48) {
+        chain++;
+        if (src[cand + bestLen] === src[pos + bestLen] && src[cand] === src[pos]) {
+          let mLen = 0;
+          while (mLen < maxMatch && src[cand + mLen] === src[pos + mLen]) {
+            mLen++;
+          }
+          if (mLen >= 3 && mLen > bestLen && (mLen >= 4 || pos - cand <= 4096)) {
+            bestLen = mLen;
+            bestDist = pos - cand;
+            if (bestLen === maxMatch) break;
+          }
+        }
+        const nextCand = prev[cand & 32767];
+        if (nextCand >= cand) break;
+        cand = nextCand;
+      }
+    }
+
+    if (bestLen >= 3) {
+      const lIdx = findLenCode(bestLen);
+      writeFixedSym(257 + lIdx);
+      const lExtra = DEFLATE_LEN_EXTRA[lIdx];
+      if (lExtra > 0) {
+        writeBitsLsb(bestLen - DEFLATE_LEN_BASE[lIdx], lExtra);
+      }
+      const dIdx = findDistCode(bestDist);
+      writeCodeMsb(dIdx, 5);
+      const dExtra = DEFLATE_DIST_EXTRA[dIdx];
+      if (dExtra > 0) {
+        writeBitsLsb(bestDist - DEFLATE_DIST_BASE[dIdx], dExtra);
+      }
+      for (let step = 1; step < bestLen; step++) {
+        const adv = pos + step;
+        if (adv + 3 <= n) {
+          const hAdv = hash3(adv);
+          prev[adv & 32767] = head[hAdv];
+          head[hAdv] = adv;
+        }
+      }
+      pos += bestLen;
+    } else {
+      writeFixedSym(src[pos]);
+      pos++;
+    }
+  }
+
+  writeFixedSym(256);
+  if (bitCount > 0) {
+    out.push(bitBuf);
+  }
+  return Uint8Array.from(out);
+}
+
+/**
+ * Packs text and binary files into a standard DEFLATE-compressed ZIP container (`.docx`),
+ * automatically falling back to STORE (`method = 0`) for already-compressed media or tiny entries.
  */
 function packStoreZip(files: IZipEntryInput[]): Uint8Array {
   const encoder = new TextEncoder();
   const entries = files.map((f) => {
     const nameBytes = encoder.encode(f.name);
     const dataBytes = typeof f.content === 'string' ? encoder.encode(f.content) : f.content;
+    const isPrecompressedMedia = /\.(?:png|jpe?g|gif|webp)$/i.test(f.name);
+    let payloadBytes = dataBytes;
+    let method = 0;
+    if (!isPrecompressedMedia && dataBytes.length >= 64) {
+      const deflated = deflateRawSyncPure(dataBytes);
+      if (deflated.length < dataBytes.length) {
+        payloadBytes = deflated;
+        method = 8;
+      }
+    }
     return {
       nameBytes,
       dataBytes,
+      payloadBytes,
+      method,
       crc: crc32(dataBytes),
       offset: 0,
     };
@@ -271,7 +453,7 @@ function packStoreZip(files: IZipEntryInput[]): Uint8Array {
   let localTotal = 0;
   for (const e of entries) {
     e.offset = localTotal;
-    localTotal += 30 + e.nameBytes.length + e.dataBytes.length;
+    localTotal += 30 + e.nameBytes.length + e.payloadBytes.length;
   }
 
   let centralTotal = 0;
@@ -288,19 +470,19 @@ function packStoreZip(files: IZipEntryInput[]): Uint8Array {
     view.setUint32(pos, 0x04034b50, true);
     view.setUint16(pos + 4, 20, true);
     view.setUint16(pos + 6, 0x0800, true);
-    view.setUint16(pos + 8, 0, true);
+    view.setUint16(pos + 8, e.method, true);
     view.setUint16(pos + 10, 0, true);
     view.setUint16(pos + 12, 0x5821, true);
     view.setUint32(pos + 14, e.crc, true);
-    view.setUint32(pos + 18, e.dataBytes.length, true);
+    view.setUint32(pos + 18, e.payloadBytes.length, true);
     view.setUint32(pos + 22, e.dataBytes.length, true);
     view.setUint16(pos + 26, e.nameBytes.length, true);
     view.setUint16(pos + 28, 0, true);
     pos += 30;
     out.set(e.nameBytes, pos);
     pos += e.nameBytes.length;
-    out.set(e.dataBytes, pos);
-    pos += e.dataBytes.length;
+    out.set(e.payloadBytes, pos);
+    pos += e.payloadBytes.length;
   }
 
   const centralDirOffset = pos;
@@ -309,11 +491,11 @@ function packStoreZip(files: IZipEntryInput[]): Uint8Array {
     view.setUint16(pos + 4, 20, true);
     view.setUint16(pos + 6, 20, true);
     view.setUint16(pos + 8, 0x0800, true);
-    view.setUint16(pos + 10, 0, true);
+    view.setUint16(pos + 10, e.method, true);
     view.setUint16(pos + 12, 0, true);
     view.setUint16(pos + 14, 0x5821, true);
     view.setUint32(pos + 16, e.crc, true);
-    view.setUint32(pos + 20, e.dataBytes.length, true);
+    view.setUint32(pos + 20, e.payloadBytes.length, true);
     view.setUint32(pos + 24, e.dataBytes.length, true);
     view.setUint16(pos + 28, e.nameBytes.length, true);
     view.setUint16(pos + 30, 0, true);
@@ -982,8 +1164,7 @@ function serializeSpanToRunsAndSdtXml(
           (!resolved.showingPlaceholder && resolved.visualChrome !== 'highlight')
         ) {
           const rawBgLower = rawTs?.bg?.rgb?.trim().toLowerCase();
-          const isEditorChromeBg =
-            rawBgLower === '#f3f5ff' || rawBgLower === '#eeeff1' || rawBgLower === '#eff6ff';
+          const isEditorChromeBg = rawBgLower === '#f3f5ff' || rawBgLower === '#eeeff1';
           sdtRunStyle = {
             ...(rawTs ?? {}),
             bg:
@@ -1145,7 +1326,110 @@ function serializeSpanToRunsAndSdtXml(
   return innerXml.join('');
 }
 
-function buildTableBordersOoxml(preset?: DocTableBorderPreset): string {
+interface IOoxmlMarginTwips {
+  top?: number;
+  left?: number;
+  bottom?: number;
+  right?: number;
+}
+
+function readMarginSideTwips(rawSide: unknown): number | undefined {
+  if (rawSide === null || rawSide === undefined) return undefined;
+  if (typeof rawSide === 'number') {
+    return Number.isFinite(rawSide) ? Math.max(0, Math.round(rawSide * 20)) : undefined;
+  }
+  if (typeof rawSide === 'object') {
+    const val = (rawSide as { v?: unknown }).v;
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return Math.max(0, Math.round(val * 20));
+    }
+  }
+  return undefined;
+}
+
+function extractCellMarginTwips(rawMargin: unknown): IOoxmlMarginTwips | null {
+  if (!rawMargin || typeof rawMargin !== 'object') return null;
+  const m = rawMargin as Record<string, unknown>;
+  const top = readMarginSideTwips(m.top);
+  const left = readMarginSideTwips(m.start !== undefined ? m.start : m.left);
+  const bottom = readMarginSideTwips(m.bottom);
+  const right = readMarginSideTwips(m.end !== undefined ? m.end : m.right);
+  if (top === undefined && left === undefined && bottom === undefined && right === undefined) {
+    return null;
+  }
+  return { top, left, bottom, right };
+}
+
+function marginTwipsEqual(a: IOoxmlMarginTwips, b: IOoxmlMarginTwips): boolean {
+  return (
+    a.top === b.top &&
+    a.left === b.left &&
+    a.bottom === b.bottom &&
+    a.right === b.right
+  );
+}
+
+/**
+ * Serializes `<w:tblCellMar>` or `<w:tcMar>` in ECMA-376 `CT_TblCellMar` / `CT_TcMar` order
+ * (`w:top`, `w:left`, `w:bottom`, `w:right`), explicitly writing `w:w="0"` when a side is `0`.
+ */
+function buildOoxmlMarginXml(tag: 'tblCellMar' | 'tcMar', twips: IOoxmlMarginTwips | null): string {
+  if (!twips) return '';
+  const parts: string[] = [];
+  if (twips.top !== undefined) {
+    parts.push(`<w:top w:w="${twips.top}" w:type="dxa"/>`);
+  }
+  if (twips.left !== undefined) {
+    parts.push(`<w:left w:w="${twips.left}" w:type="dxa"/>`);
+  }
+  if (twips.bottom !== undefined) {
+    parts.push(`<w:bottom w:w="${twips.bottom}" w:type="dxa"/>`);
+  }
+  if (twips.right !== undefined) {
+    parts.push(`<w:right w:w="${twips.right}" w:type="dxa"/>`);
+  }
+  return parts.length > 0 ? `<w:${tag}>${parts.join('')}</w:${tag}>` : '';
+}
+
+function serializeCoreTableBorderTag(
+  tag: 'top' | 'left' | 'bottom' | 'right' | 'insideH' | 'insideV',
+  edge: ITableCellBorder | undefined,
+  fallbackVal = 'single',
+  fallbackColor = 'CBD5E1',
+  fallbackSz = 4
+): string {
+  if (!edge) {
+    return `<w:${tag} w:val="${fallbackVal}" w:sz="${fallbackSz}" w:space="0" w:color="${fallbackColor}"/>`;
+  }
+  const widthPt = typeof edge.width?.v === 'number' ? edge.width.v : 0.5;
+  if (widthPt <= 0 || edge.dashStyle === DashStyleType.DASH_STYLE_UNSPECIFIED && widthPt === 0) {
+    return `<w:${tag} w:val="none" w:sz="0" w:space="0" w:color="auto"/>`;
+  }
+  const wVal =
+    edge.dashStyle === DashStyleType.DOT
+      ? 'dotted'
+      : edge.dashStyle === DashStyleType.DASH
+        ? 'dashed'
+        : fallbackVal;
+  const wSz = Math.max(2, Math.round(widthPt * 8));
+  const wCol = normalizeHex6(edge.color?.rgb) || fallbackColor;
+  return `<w:${tag} w:val="${wVal}" w:sz="${wSz}" w:space="0" w:color="${wCol}"/>`;
+}
+
+function buildTableBordersOoxml(
+  preset?: DocTableBorderPreset,
+  borderDefaults?: ITableBorderDefaults
+): string {
+  if ((!preset || preset === 'all') && borderDefaults) {
+    return `<w:tblBorders>${[
+      serializeCoreTableBorderTag('top', borderDefaults.top),
+      serializeCoreTableBorderTag('left', borderDefaults.left),
+      serializeCoreTableBorderTag('bottom', borderDefaults.bottom),
+      serializeCoreTableBorderTag('right', borderDefaults.right),
+      serializeCoreTableBorderTag('insideH', borderDefaults.insideHorizontal),
+      serializeCoreTableBorderTag('insideV', borderDefaults.insideVertical),
+    ].join('')}</w:tblBorders>`;
+  }
   const solid = '<w:top w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>';
   if (!preset || preset === 'all') {
     return `<w:tblBorders>${solid}<w:left w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/></w:tblBorders>`;
@@ -1170,8 +1454,33 @@ function buildTcBordersOoxml(
   colCount: number,
   slashType?: DocTableCellSlashType,
   cellBorders?: IDocTableCellBorders,
-  cellDef?: any
+  cellDef?: any,
+  borderDefaults?: ITableBorderDefaults,
+  forceEmit = false
 ): string {
+  const hasRestrictivePreset =
+    preset === 'empty' || preset === 'external' || preset === 'internal' || preset === 'dash';
+  const hasCustomCellBorders = Boolean(
+    cellBorders &&
+      (cellBorders.top || cellBorders.left || cellBorders.bottom || cellBorders.right)
+  );
+  const hasCellDefBorders = Boolean(
+    cellDef &&
+      (typeof cellDef.borderTop?.width?.v === 'number' ||
+        typeof cellDef.borderLeft?.width?.v === 'number' ||
+        typeof cellDef.borderBottom?.width?.v === 'number' ||
+        typeof cellDef.borderRight?.width?.v === 'number')
+  );
+  if (
+    !forceEmit &&
+    !hasRestrictivePreset &&
+    !slashType &&
+    !hasCustomCellBorders &&
+    !hasCellDefBorders
+  ) {
+    return '';
+  }
+
   const edgeVal = preset === 'dash' ? 'dashed' : 'single';
   const defEdgeMap: Record<'top' | 'left' | 'bottom' | 'right', string> = {
     top: 'borderTop',
@@ -1179,6 +1488,19 @@ function buildTcBordersOoxml(
     bottom: 'borderBottom',
     right: 'borderRight',
   };
+  const isTop = rIdx === 0;
+  const isBot = rIdx === rowCount - 1;
+  const isLeft = cIdx === 0;
+  const isRight = cIdx === colCount - 1;
+
+  const resolveDefaultEdge = (tag: 'top' | 'left' | 'bottom' | 'right'): ITableCellBorder | undefined => {
+    if (!borderDefaults) return undefined;
+    if (tag === 'top') return isTop ? borderDefaults.top : borderDefaults.insideHorizontal;
+    if (tag === 'bottom') return isBot ? borderDefaults.bottom : borderDefaults.insideHorizontal;
+    if (tag === 'left') return isLeft ? borderDefaults.left : borderDefaults.insideVertical;
+    return isRight ? borderDefaults.right : borderDefaults.insideVertical;
+  };
+
   const mk = (active: boolean, tag: 'top' | 'left' | 'bottom' | 'right') => {
     const customEdge = cellBorders?.[tag];
     if (customEdge) {
@@ -1197,27 +1519,33 @@ function buildTcBordersOoxml(
       const wCol = normalizeHex6(customEdge.color) || 'CBD5E1';
       return `<w:${tag} w:val="${wVal}" w:sz="${wSz}" w:space="0" w:color="${wCol}"/>`;
     }
-    if (!preset && cellDef) {
+    if (!hasRestrictivePreset && cellDef) {
       const defBorder = cellDef[defEdgeMap[tag]];
       const defWidthPt = defBorder?.width?.v;
       if (typeof defWidthPt === 'number') {
         if (defWidthPt <= 0) {
           return `<w:${tag} w:val="none" w:sz="0" w:space="0" w:color="auto"/>`;
         }
+        const defVal =
+          defBorder?.dashStyle === DashStyleType.DOT
+            ? 'dotted'
+            : defBorder?.dashStyle === DashStyleType.DASH
+              ? 'dashed'
+              : edgeVal;
         const wSz = Math.max(2, Math.round(defWidthPt * 8));
         const wCol = normalizeHex6(defBorder?.color?.rgb) || 'CBD5E1';
-        return `<w:${tag} w:val="${edgeVal}" w:sz="${wSz}" w:space="0" w:color="${wCol}"/>`;
+        return `<w:${tag} w:val="${defVal}" w:sz="${wSz}" w:space="0" w:color="${wCol}"/>`;
       }
     }
-    return active
-      ? `<w:${tag} w:val="${edgeVal}" w:sz="4" w:space="0" w:color="CBD5E1"/>`
-      : `<w:${tag} w:val="none" w:sz="0" w:space="0" w:color="auto"/>`;
+    if (!active) {
+      return `<w:${tag} w:val="none" w:sz="0" w:space="0" w:color="auto"/>`;
+    }
+    const tblFallbackEdge = resolveDefaultEdge(tag);
+    if (tblFallbackEdge && !hasRestrictivePreset) {
+      return serializeCoreTableBorderTag(tag, tblFallbackEdge, edgeVal);
+    }
+    return `<w:${tag} w:val="${edgeVal}" w:sz="4" w:space="0" w:color="CBD5E1"/>`;
   };
-
-  const isTop = rIdx === 0;
-  const isBot = rIdx === rowCount - 1;
-  const isLeft = cIdx === 0;
-  const isRight = cIdx === colCount - 1;
 
   let topOn = true;
   let botOn = true;
@@ -1608,6 +1936,29 @@ function serializeStoryBodyXml(
         return '';
       };
 
+      const tblCellMarginTwips = extractCellMarginTwips(tblDef?.cellMargin);
+      const resolveCellTcMarXml = (targetCellDef?: ITableCell): string => {
+        const cellTwips = extractCellMarginTwips(targetCellDef?.margin);
+        if (!cellTwips) return '';
+        if (tblCellMarginTwips && marginTwipsEqual(cellTwips, tblCellMarginTwips)) {
+          return '';
+        }
+        return buildOoxmlMarginXml('tcMar', cellTwips);
+      };
+      const resolveCellVAlignStr = (
+        cellProps?: IDocTableCellProperties,
+        targetCellDef?: ITableCell
+      ): string | undefined => {
+        if (cellProps?.verticalAlign) {
+          return cellProps.verticalAlign;
+        }
+        if (targetCellDef?.vAlign === VerticalAlignmentType.TOP) return 'top';
+        if (targetCellDef?.vAlign === VerticalAlignmentType.CENTER) return 'center';
+        if (targetCellDef?.vAlign === VerticalAlignmentType.BOTTOM) return 'bottom';
+        if (targetCellDef?.vAlign === VerticalAlignmentType.BOTH) return 'both';
+        return undefined;
+      };
+
       const trXmlList = parsedRows.map((rSpan, rIdx) => {
         const rowDef = tblDef?.tableRows?.[rIdx];
         const trPrParts: string[] = [];
@@ -1653,12 +2004,38 @@ function serializeStoryBodyXml(
               contPr.push(`<w:gridSpan w:val="${master.colSpan}"/>`);
             }
             contPr.push('<w:vMerge/>');
-            contPr.push(
-              buildTcBordersOoxml(tblBorderPreset, rIdx, cIdx, parsedRows.length, colCount)
+            const contBordersXml = buildTcBordersOoxml(
+              tblBorderPreset,
+              rIdx,
+              cIdx,
+              parsedRows.length,
+              colCount,
+              undefined,
+              undefined,
+              contCellDef,
+              tblDef?.borderDefaults,
+              true
             );
+            if (contBordersXml) {
+              contPr.push(contBordersXml);
+            }
+            const contFillHex = normalizeHex6(contCellDef?.backgroundColor?.rgb);
+            if (contFillHex) {
+              contPr.push(`<w:shd w:val="clear" w:color="auto" w:fill="${contFillHex}"/>`);
+            }
+            const contTcMarXml = resolveCellTcMarXml(contCellDef);
+            if (contTcMarXml) {
+              contPr.push(contTcMarXml);
+            }
+            const contVAlign = resolveCellVAlignStr(cellProps, contCellDef);
+            if (contVAlign) {
+              contPr.push(`<w:vAlign w:val="${escapeXml(contVAlign)}"/>`);
+            }
             tcXmlList.push(`<w:tc><w:tcPr>${contPr.join('')}</w:tcPr><w:p/></w:tc>`);
             return;
           }
+          // Strict ECMA-376 CT_TcPr element order:
+          // w:tcW -> w:gridSpan -> w:vMerge -> w:tcBorders -> w:shd -> w:tcMar -> w:vAlign
           const tcPrParts: string[] = [];
           const colSpan = cellDef?.columnSpan ?? 1;
           const rowSpan = cellDef?.rowSpan ?? 1;
@@ -1672,25 +2049,33 @@ function serializeStoryBodyXml(
           if (rowSpan > 1) {
             tcPrParts.push('<w:vMerge w:val="restart"/>');
           }
-          if (cellProps?.verticalAlign) {
-            tcPrParts.push(`<w:vAlign w:val="${escapeXml(cellProps.verticalAlign)}"/>`);
+          const tcBordersXml = buildTcBordersOoxml(
+            tblBorderPreset,
+            rIdx,
+            cIdx,
+            parsedRows.length,
+            colCount,
+            cellProps?.slashType,
+            cellProps?.borders,
+            cellDef,
+            tblDef?.borderDefaults,
+            false
+          );
+          if (tcBordersXml) {
+            tcPrParts.push(tcBordersXml);
           }
           const fillHex = normalizeHex6(cellDef?.backgroundColor?.rgb);
           if (fillHex) {
             tcPrParts.push(`<w:shd w:val="clear" w:color="auto" w:fill="${fillHex}"/>`);
           }
-          tcPrParts.push(
-            buildTcBordersOoxml(
-              tblBorderPreset,
-              rIdx,
-              cIdx,
-              parsedRows.length,
-              colCount,
-              cellProps?.slashType,
-              cellProps?.borders,
-              cellDef
-            )
-          );
+          const tcMarXml = resolveCellTcMarXml(cellDef);
+          if (tcMarXml) {
+            tcPrParts.push(tcMarXml);
+          }
+          const vAlignStr = resolveCellVAlignStr(cellProps, cellDef);
+          if (vAlignStr) {
+            tcPrParts.push(`<w:vAlign w:val="${escapeXml(vAlignStr)}"/>`);
+          }
 
           // Multi-paragraph, multi-run, and nested SDT support inside `<w:tc>`
           const cellParas = paragraphs.filter(
@@ -1767,14 +2152,19 @@ function serializeStoryBodyXml(
           : tblDef?.layout === TableLayoutType.AUTO_FIT
             ? '<w:tblLayout w:type="autofit"/>'
             : '';
-      const tblPrExtra = [
+      const tblCellMarXml = buildOoxmlMarginXml('tblCellMar', tblCellMarginTwips);
+      const tblStyleIdXml = escapeXml(tblDef?.styleId || 'TableGrid');
+      const tblPrInner = [
+        `<w:tblStyle w:val="${tblStyleIdXml}"/>`,
         tblDir === 'rtl' ? '<w:bidiVisual/>' : '',
-        buildTableBordersOoxml(tblBorderPreset),
+        tblWXml,
+        buildTableBordersOoxml(tblBorderPreset, tblDef?.borderDefaults),
         tblLayoutXml,
+        tblCellMarXml,
       ].join('');
 
       blocksXml.push(
-        `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/>${tblWXml}${tblPrExtra}</w:tblPr><w:tblGrid>${gridColsXml}</w:tblGrid>${trXmlList.join('')}</w:tbl>`
+        `<w:tbl><w:tblPr>${tblPrInner}</w:tblPr><w:tblGrid>${gridColsXml}</w:tblGrid>${trXmlList.join('')}</w:tbl>`
       );
 
       cursor = nextTbl.endIndex;
@@ -4500,6 +4890,7 @@ interface INumberingImportContext {
 interface IDocImportWarningsCounter {
   floatingImages: number;
   dynamicFields?: number;
+  pctCellMargins?: number;
 }
 
 function extractDrawingFromXmlChunk(
@@ -5461,7 +5852,10 @@ function parseParagraphXmlToBuilder(
           kind: kind as any,
           lock: (lockMatch?.[1] as any) || (isGroupSdt ? 'contentLocked' : 'sdtLocked'),
           dateFormat: dateFmtMatch ? unescapeXml(dateFmtMatch[1]) : undefined,
-          anchorTextStyle: sdtPrStyle ?? firstRunStyle,
+          anchorTextStyle:
+            sdtPrStyle || firstRunStyle
+              ? { ...(sdtPrStyle ?? {}), ...(firstRunStyle ?? {}) }
+              : undefined,
           ...(isRepeatingSec ? { templateText: valText } : {}),
           listItems:
             listItemMatches.length > 0
@@ -5870,7 +6264,8 @@ function unwrapCellParagraphBlocks(xml: string): string[] {
 function scanUnsupportedDocxFeatures(
   xml: string,
   floatingImages: number,
-  dynamicFields = 0
+  dynamicFields = 0,
+  pctCellMargins = 0
 ): IDocImportWarning[] {
   const warnings: IDocImportWarning[] = [];
   const check = (
@@ -5914,6 +6309,14 @@ function scanUnsupportedDocxFeatures(
       count: dynamicFields,
       message:
         '检测到动态页码/文档域（如 PAGE / NUMPAGES），浏览器画布预览将显示缓存静态文本，导出 DOCX 时保留动态域指令',
+    });
+  }
+  if (pctCellMargins > 0) {
+    warnings.push({
+      code: 'PCT_CELL_MARGIN_APPROXIMATED',
+      count: pctCellMargins,
+      message:
+        '检测到百分比类型的表格单元格边距（w:type="pct"），已按 dxa 近似换算为固定磅值',
     });
   }
 
@@ -6094,7 +6497,11 @@ export async function parseDocxBytesWithReport(
 
   const collectedDrawings: Record<string, any> = {};
   const inlineBlocksQueue: Array<{ blockId: string }> = [];
-  const warningsCounter: IDocImportWarningsCounter = { floatingImages: 0, dynamicFields: 0 };
+  const warningsCounter: IDocImportWarningsCounter = {
+    floatingImages: 0,
+    dynamicFields: 0,
+    pctCellMargins: 0,
+  };
   const xmlTableDirections: Record<string, DocTextDirection> = {};
   const xmlTableBorderPresets: Record<string, DocTableBorderPreset> = {};
   const xmlTableCellProperties: Record<string, IDocTableCellProperties> = {};
@@ -6105,6 +6512,262 @@ export async function parseDocxBytesWithReport(
     maxLevel: number;
     showPageNumbers: boolean;
   } | null;
+
+  // ECMA-376 §17.4.42 / Word Normal Table default cell margins: top/bottom = 0, start/end = 108 dxa (5.4 pt)
+  const OOXML_DEFAULT_CELL_MARGIN_PT: IDocBuilderCellMarginPt = {
+    top: 0,
+    bottom: 0,
+    start: 5.4,
+    end: 5.4,
+  };
+
+  type PartialCellMarginPt = Partial<IDocBuilderCellMarginPt>;
+
+  const parseOoxmlBorderTag = (
+    containerXml: string,
+    edgeTag: string
+  ): IDocCellBorderEdgeSpec | undefined => {
+    if (!containerXml) return undefined;
+    const em = containerXml.match(new RegExp(`<w:${edgeTag}\\b([^>]*)\\/?>`));
+    if (!em) return undefined;
+    const eAttrs = em[1] || '';
+    const rawVal = (eAttrs.match(/w:val="([^"]+)"/)?.[1] || 'single').toLowerCase();
+    if (rawVal === 'none' || rawVal === 'nil') {
+      return { style: 'none', widthPt: 0 };
+    }
+    const szEighths = Number(eAttrs.match(/w:sz="(\d+)"/)?.[1] ?? 4);
+    const widthPt = Math.max(0.25, Math.round((szEighths / 8) * 100) / 100);
+    const rawColor = (eAttrs.match(/w:color="([0-9a-fA-F]{6})"/)?.[1] || 'CBD5E1').toUpperCase();
+    const style: IDocCellBorderEdgeSpec['style'] =
+      rawVal === 'double'
+        ? 'double'
+        : rawVal.includes('dash')
+          ? 'dashed'
+          : rawVal.includes('dot')
+            ? 'dotted'
+            : 'single';
+    return { style, widthPt, color: `#${rawColor}` };
+  };
+
+  const parseOoxmlCellMarginXml = (
+    containerXml: string,
+    warnOut?: IDocImportWarningsCounter
+  ): PartialCellMarginPt | undefined => {
+    if (!containerXml) return undefined;
+    const marBlock =
+      containerXml.match(/<w:(?:tcMar|tblCellMar)[\s>][\s\S]*?<\/w:(?:tcMar|tblCellMar)>/)?.[0] ||
+      '';
+    if (!marBlock) return undefined;
+
+    const readSidePt = (tagCandidates: string[]): number | undefined => {
+      for (const tag of tagCandidates) {
+        const m = marBlock.match(new RegExp(`<w:${tag}\\b([^>]*)\\/?>`));
+        if (!m) continue;
+        const attrs = m[1] || '';
+        const rawType = (attrs.match(/\bw:type="([^"]+)"/)?.[1] || '').toLowerCase();
+        const rawW = attrs.match(/\bw:w="(-?\d+(?:\.\d+)?)"/)?.[1];
+        if (rawType === 'nil') {
+          return 0;
+        }
+        if (rawType === 'auto' && (rawW === undefined || Number(rawW) === 0)) {
+          return undefined;
+        }
+        if (rawType === 'pct') {
+          if (warnOut) {
+            warnOut.pctCellMargins = (warnOut.pctCellMargins ?? 0) + 1;
+          }
+          const numPct = rawW !== undefined ? Number(rawW) : 0;
+          return Number.isFinite(numPct)
+            ? Math.max(0, Math.round((numPct / 20) * 1000) / 1000)
+            : 0;
+        }
+        if (rawW === undefined) {
+          return undefined;
+        }
+        const numDxa = Number(rawW);
+        if (!Number.isFinite(numDxa)) return undefined;
+        return Math.max(0, Math.round((numDxa / 20) * 1000) / 1000);
+      }
+      return undefined;
+    };
+
+    const top = readSidePt(['top']);
+    const bottom = readSidePt(['bottom']);
+    const start = readSidePt(['start', 'left']);
+    const end = readSidePt(['end', 'right']);
+    if (top === undefined && bottom === undefined && start === undefined && end === undefined) {
+      return undefined;
+    }
+    return {
+      ...(top !== undefined ? { top } : {}),
+      ...(bottom !== undefined ? { bottom } : {}),
+      ...(start !== undefined ? { start } : {}),
+      ...(end !== undefined ? { end } : {}),
+    };
+  };
+
+  const hasAnyMarginSide = (m?: PartialCellMarginPt): boolean =>
+    Boolean(
+      m &&
+        (m.top !== undefined ||
+          m.bottom !== undefined ||
+          m.start !== undefined ||
+          m.end !== undefined)
+    );
+
+  const resolveCascadedMarginPt = (
+    tcMar?: PartialCellMarginPt,
+    trMar?: PartialCellMarginPt,
+    tblMar?: PartialCellMarginPt,
+    styleMar?: PartialCellMarginPt
+  ): IDocBuilderCellMarginPt => ({
+    top:
+      tcMar?.top ??
+      trMar?.top ??
+      tblMar?.top ??
+      styleMar?.top ??
+      OOXML_DEFAULT_CELL_MARGIN_PT.top,
+    bottom:
+      tcMar?.bottom ??
+      trMar?.bottom ??
+      tblMar?.bottom ??
+      styleMar?.bottom ??
+      OOXML_DEFAULT_CELL_MARGIN_PT.bottom,
+    start:
+      tcMar?.start ??
+      trMar?.start ??
+      tblMar?.start ??
+      styleMar?.start ??
+      OOXML_DEFAULT_CELL_MARGIN_PT.start,
+    end:
+      tcMar?.end ??
+      trMar?.end ??
+      tblMar?.end ??
+      styleMar?.end ??
+      OOXML_DEFAULT_CELL_MARGIN_PT.end,
+  });
+
+  // Pre-parse `word/styles.xml` `<w:style w:type="table">` for 4-level table margin & border inheritance
+  interface IRawTableStyleDef {
+    basedOn?: string;
+    cellMargin?: PartialCellMarginPt;
+    pctCount: number;
+    borders?: Partial<
+      Record<'top' | 'bottom' | 'left' | 'right' | 'insideH' | 'insideV', IDocCellBorderEdgeSpec>
+    >;
+  }
+  const stylesBytes = entries.get('word/styles.xml');
+  const stylesXmlText = stylesBytes ? decoder.decode(stylesBytes) : '';
+  const rawTableStyles = new Map<string, IRawTableStyleDef>();
+  let defaultTableStyleId = '';
+  if (stylesXmlText) {
+    for (const sm of stylesXmlText.matchAll(/<w:style\b([^>]*)>([\s\S]*?)<\/w:style>/g)) {
+      const sAttrs = sm[1] || '';
+      const sType = (sAttrs.match(/\bw:type="([^"]+)"/)?.[1] || '').toLowerCase();
+      if (sType !== 'table') continue;
+      const sId = unescapeXml(sAttrs.match(/\bw:styleId="([^"]+)"/)?.[1] || '');
+      if (!sId) continue;
+      if (/\bw:default="(?:1|true|on)"/i.test(sAttrs) || (!defaultTableStyleId && sId === 'TableNormal')) {
+        defaultTableStyleId = sId;
+      }
+      // Strip conditional `<w:tblStylePr>` overrides so only the style's base `<w:tblPr>` is inherited
+      const baseInner = (sm[2] || '').replace(/<w:tblStylePr[\s>][\s\S]*?<\/w:tblStylePr>/g, '');
+      const basedOn = unescapeXml(
+        baseInner.match(/<w:basedOn\b[^>]*\bw:val="([^"]+)"/)?.[1] || ''
+      ) || undefined;
+      const sTblPr = baseInner.match(/<w:tblPr[\s>][\s\S]*?<\/w:tblPr>/)?.[0] || '';
+      const styleWarnCounter: IDocImportWarningsCounter = { floatingImages: 0, pctCellMargins: 0 };
+      const cellMargin = parseOoxmlCellMarginXml(sTblPr, styleWarnCounter);
+      const sBordersXml =
+        sTblPr.match(/<w:tblBorders[\s>][\s\S]*?<\/w:tblBorders>/)?.[0] || '';
+      let borders: IRawTableStyleDef['borders'];
+      if (sBordersXml) {
+        borders = {
+          top: parseOoxmlBorderTag(sBordersXml, 'top'),
+          bottom: parseOoxmlBorderTag(sBordersXml, 'bottom'),
+          left: parseOoxmlBorderTag(sBordersXml, 'left'),
+          right: parseOoxmlBorderTag(sBordersXml, 'right'),
+          insideH: parseOoxmlBorderTag(sBordersXml, 'insideH'),
+          insideV: parseOoxmlBorderTag(sBordersXml, 'insideV'),
+        };
+      }
+      rawTableStyles.set(sId, {
+        basedOn,
+        cellMargin,
+        pctCount: styleWarnCounter.pctCellMargins ?? 0,
+        borders,
+      });
+    }
+  }
+
+  const countedStylePctIds = new Set<string>();
+  const resolveTableStyleCascade = (
+    styleId: string
+  ): {
+    cellMargin?: PartialCellMarginPt;
+    borders?: Partial<
+      Record<'top' | 'bottom' | 'left' | 'right' | 'insideH' | 'insideV', IDocCellBorderEdgeSpec>
+    >;
+  } | undefined => {
+    if (!styleId || !rawTableStyles.has(styleId)) return undefined;
+    const chain: Array<{ id: string; def: IRawTableStyleDef }> = [];
+    const visited = new Set<string>();
+    let cur: string | undefined = styleId;
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
+      const d = rawTableStyles.get(cur);
+      if (!d) break;
+      chain.push({ id: cur, def: d });
+      cur = d.basedOn;
+    }
+    if (chain.length === 0) return undefined;
+    const mergedMargin: PartialCellMarginPt = {};
+    const mergedBorders: NonNullable<IRawTableStyleDef['borders']> = {};
+    // Walk from root ancestor -> leaf child so child overrides parent per side
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const { id, def } = chain[i];
+      if (def.pctCount > 0 && !countedStylePctIds.has(id)) {
+        countedStylePctIds.add(id);
+        warningsCounter.pctCellMargins = (warningsCounter.pctCellMargins ?? 0) + def.pctCount;
+      }
+      if (def.cellMargin) {
+        if (def.cellMargin.top !== undefined) mergedMargin.top = def.cellMargin.top;
+        if (def.cellMargin.bottom !== undefined) mergedMargin.bottom = def.cellMargin.bottom;
+        if (def.cellMargin.start !== undefined) mergedMargin.start = def.cellMargin.start;
+        if (def.cellMargin.end !== undefined) mergedMargin.end = def.cellMargin.end;
+      }
+      if (def.borders) {
+        for (const edge of ['top', 'bottom', 'left', 'right', 'insideH', 'insideV'] as const) {
+          if (def.borders[edge]) mergedBorders[edge] = def.borders[edge];
+        }
+      }
+    }
+    return {
+      cellMargin: hasAnyMarginSide(mergedMargin) ? mergedMargin : undefined,
+      borders: Object.keys(mergedBorders).length > 0 ? mergedBorders : undefined,
+    };
+  };
+
+  const toCoreTableBorder = (edge: IDocCellBorderEdgeSpec): ITableCellBorder => {
+    if (edge.style === 'none' || edge.widthPt === 0) {
+      return {
+        color: { rgb: '#ffffff' },
+        width: { v: 0, u: NumberUnitType.POINT },
+        dashStyle: DashStyleType.DASH_STYLE_UNSPECIFIED,
+      };
+    }
+    const dashStyle =
+      edge.style === 'dotted'
+        ? DashStyleType.DOT
+        : edge.style === 'dashed'
+          ? DashStyleType.DASH
+          : DashStyleType.SOLID;
+    return {
+      color: { rgb: (edge.color || '#CBD5E1').toUpperCase() },
+      width: { v: edge.widthPt ?? 0.5, u: NumberUnitType.POINT },
+      dashStyle,
+    };
+  };
 
   const parseTblBordersPreset = (tblPrXml: string): DocTableBorderPreset | undefined => {
     const bXml = tblPrXml.match(/<w:tblBorders[\s>][\s\S]*?<\/w:tblBorders>/)?.[0];
@@ -6139,6 +6802,19 @@ export async function parseDocxBytesWithReport(
     const tblPrXml = tblHeadXml.match(/<w:tblPr[\s>][\s\S]*?<\/w:tblPr>/)?.[0] || '';
     const tblGridXml = tblHeadXml.match(/<w:tblGrid[\s>][\s\S]*?<\/w:tblGrid>/)?.[0] || '';
 
+    const rawTblStyleId = unescapeXml(
+      tblPrXml.match(/<w:tblStyle\b[^>]*\bw:val="([^"]+)"/)?.[1] || ''
+    );
+    const effectiveTblStyleId = rawTblStyleId || defaultTableStyleId;
+    const inheritedTblStyle = effectiveTblStyleId
+      ? resolveTableStyleCascade(effectiveTblStyleId)
+      : undefined;
+    const tblCellMar = parseOoxmlCellMarginXml(tblPrXml, warningsCounter);
+    const tableCellMarginPt =
+      hasAnyMarginSide(tblCellMar) || hasAnyMarginSide(inheritedTblStyle?.cellMargin)
+        ? resolveCascadedMarginPt(undefined, undefined, tblCellMar, inheritedTblStyle?.cellMargin)
+        : undefined;
+
     if (
       /<w:bidiVisual(?:\s|\/|>)/.test(tblPrXml) &&
       !/<w:bidiVisual\s[^>]*w:val="(?:0|false)"/.test(tblPrXml)
@@ -6150,54 +6826,60 @@ export async function parseDocxBytesWithReport(
       xmlTableBorderPresets[tableId] = detectedPreset;
     }
     const tblBordersBlockXml = tblPrXml.match(/<w:tblBorders[\s>][\s\S]*?<\/w:tblBorders>/)?.[0] || '';
-    const parseOoxmlBorderTag = (
-      containerXml: string,
-      edgeTag: string
-    ): IDocCellBorderEdgeSpec | undefined => {
-      if (!containerXml) return undefined;
-      const em = containerXml.match(new RegExp(`<w:${edgeTag}\\b([^>]*)\\/?>`));
-      if (!em) return undefined;
-      const eAttrs = em[1] || '';
-      const rawVal = (eAttrs.match(/w:val="([^"]+)"/)?.[1] || 'single').toLowerCase();
-      if (rawVal === 'none' || rawVal === 'nil') {
-        return { style: 'none', widthPt: 0 };
-      }
-      const szEighths = Number(eAttrs.match(/w:sz="(\d+)"/)?.[1] ?? 4);
-      const widthPt = Math.max(0.25, Math.round((szEighths / 8) * 100) / 100);
-      const rawColor = (eAttrs.match(/w:color="([0-9a-fA-F]{6})"/)?.[1] || 'CBD5E1').toUpperCase();
-      const style: IDocCellBorderEdgeSpec['style'] =
-        rawVal === 'double'
-          ? 'double'
-          : rawVal.includes('dash')
-            ? 'dashed'
-            : rawVal.includes('dot')
-              ? 'dotted'
-              : 'single';
-      return { style, widthPt, color: `#${rawColor}` };
-    };
     const defaultGridEdge: IDocCellBorderEdgeSpec = {
       style: 'single',
       widthPt: 0.5,
       color: '#CBD5E1',
     };
     const noneGridEdge: IDocCellBorderEdgeSpec = { style: 'none', widthPt: 0 };
+    const styleBorders = inheritedTblStyle?.borders;
     const tblLevelBorders = tblBordersBlockXml
       ? {
-          top: parseOoxmlBorderTag(tblBordersBlockXml, 'top') ?? noneGridEdge,
-          bottom: parseOoxmlBorderTag(tblBordersBlockXml, 'bottom') ?? noneGridEdge,
-          left: parseOoxmlBorderTag(tblBordersBlockXml, 'left') ?? noneGridEdge,
-          right: parseOoxmlBorderTag(tblBordersBlockXml, 'right') ?? noneGridEdge,
-          insideH: parseOoxmlBorderTag(tblBordersBlockXml, 'insideH') ?? noneGridEdge,
-          insideV: parseOoxmlBorderTag(tblBordersBlockXml, 'insideV') ?? noneGridEdge,
+          top: parseOoxmlBorderTag(tblBordersBlockXml, 'top') ?? styleBorders?.top ?? noneGridEdge,
+          bottom:
+            parseOoxmlBorderTag(tblBordersBlockXml, 'bottom') ??
+            styleBorders?.bottom ??
+            noneGridEdge,
+          left:
+            parseOoxmlBorderTag(tblBordersBlockXml, 'left') ?? styleBorders?.left ?? noneGridEdge,
+          right:
+            parseOoxmlBorderTag(tblBordersBlockXml, 'right') ??
+            styleBorders?.right ??
+            noneGridEdge,
+          insideH:
+            parseOoxmlBorderTag(tblBordersBlockXml, 'insideH') ??
+            styleBorders?.insideH ??
+            noneGridEdge,
+          insideV:
+            parseOoxmlBorderTag(tblBordersBlockXml, 'insideV') ??
+            styleBorders?.insideV ??
+            noneGridEdge,
         }
-      : {
-          top: defaultGridEdge,
-          bottom: defaultGridEdge,
-          left: defaultGridEdge,
-          right: defaultGridEdge,
-          insideH: defaultGridEdge,
-          insideV: defaultGridEdge,
-        };
+      : styleBorders
+        ? {
+            top: styleBorders.top ?? noneGridEdge,
+            bottom: styleBorders.bottom ?? noneGridEdge,
+            left: styleBorders.left ?? noneGridEdge,
+            right: styleBorders.right ?? noneGridEdge,
+            insideH: styleBorders.insideH ?? noneGridEdge,
+            insideV: styleBorders.insideV ?? noneGridEdge,
+          }
+        : {
+            top: defaultGridEdge,
+            bottom: defaultGridEdge,
+            left: defaultGridEdge,
+            right: defaultGridEdge,
+            insideH: defaultGridEdge,
+            insideV: defaultGridEdge,
+          };
+    const tableBorderDefaults: ITableBorderDefaults = {
+      top: toCoreTableBorder(tblLevelBorders.top),
+      left: toCoreTableBorder(tblLevelBorders.left),
+      bottom: toCoreTableBorder(tblLevelBorders.bottom),
+      right: toCoreTableBorder(tblLevelBorders.right),
+      insideHorizontal: toCoreTableBorder(tblLevelBorders.insideH),
+      insideVertical: toCoreTableBorder(tblLevelBorders.insideV),
+    };
 
     let yudaoTblWidthType: 'dxa' | 'pct' | 'auto' | 'nil' | undefined;
     let yudaoTblWidthDxa: number | undefined;
@@ -6256,12 +6938,13 @@ export async function parseDocxBytesWithReport(
     );
 
     const trMatches = tokenizeNestedTagBlocks(tblXml, 'tr');
-    const trHeadList = trMatches.map((trXml) => {
+    const trHeadFullList = trMatches.map((trXml) => {
       const firstTc = trXml.match(/<w:tc(?=[\s>])/);
-      const head =
-        firstTc && typeof firstTc.index === 'number' ? trXml.slice(0, firstTc.index) : trXml;
-      return head.match(/<w:trPr[\s>][\s\S]*?<\/w:trPr>/)?.[0] || '';
+      return firstTc && typeof firstTc.index === 'number' ? trXml.slice(0, firstTc.index) : trXml;
     });
+    const trHeadList = trHeadFullList.map(
+      (head) => head.match(/<w:trPr[\s>][\s\S]*?<\/w:trPr>/)?.[0] || ''
+    );
 
     let headerRowCount = 0;
     while (
@@ -6278,6 +6961,12 @@ export async function parseDocxBytesWithReport(
 
     trMatches.forEach((trXml, trIdx) => {
       const trPrXml = trHeadList[trIdx] || '';
+      const tblPrExXml =
+        (trHeadFullList[trIdx] || '').match(/<w:tblPrEx[\s>][\s\S]*?<\/w:tblPrEx>/)?.[0] || '';
+      const trCellMar = parseOoxmlCellMarginXml(tblPrExXml, warningsCounter);
+      const resolvedRowCellMarginPt = hasAnyMarginSide(trCellMar)
+        ? resolveCascadedMarginPt(undefined, trCellMar, tblCellMar, inheritedTblStyle?.cellMargin)
+        : undefined;
       let rowCantSplit: BooleanNumber | undefined;
       const cantSplitMatch = trPrXml.match(/<w:cantSplit\b([^>]*)\/?>/);
       if (cantSplitMatch) {
@@ -6374,6 +7063,23 @@ export async function parseDocxBytesWithReport(
 
         const shdMatch = tcPrXml.match(/<w:shd\s[^>]*w:fill="([0-9a-fA-F]{6})"/);
         const vAlignMatch = tcPrXml.match(/<w:vAlign\s[^>]*w:val="([^"]+)"/)?.[1];
+        const tcMar = parseOoxmlCellMarginXml(tcPrXml, warningsCounter);
+        const resolvedCellMarginPt = resolveCascadedMarginPt(
+          tcMar,
+          trCellMar,
+          tblCellMar,
+          inheritedTblStyle?.cellMargin
+        );
+        const resolvedVAlign =
+          vAlignMatch === 'top'
+            ? VerticalAlignmentType.TOP
+            : vAlignMatch === 'center'
+              ? VerticalAlignmentType.CENTER
+              : vAlignMatch === 'bottom'
+                ? VerticalAlignmentType.BOTTOM
+                : vAlignMatch === 'both'
+                  ? VerticalAlignmentType.BOTH
+                  : undefined;
         const tcBordersXml = tcPrXml.match(/<w:tcBorders[\s>][\s\S]*?<\/w:tcBorders>/)?.[0] || '';
         const parseTcBorderEdge = (
           edgeTag: 'top' | 'bottom' | 'left' | 'right'
@@ -6456,12 +7162,20 @@ export async function parseDocxBytesWithReport(
             colSpan,
             rowSpan: 0,
             borders: parsedCellBorders,
+            ...(hasExplicitCellBorders ? { explicitBorders: cellProps.borders } : {}),
+            marginPt: resolvedCellMarginPt,
+            ...(resolvedVAlign !== undefined ? { vAlign: resolvedVAlign } : {}),
             ...(tcWidthType ? { tcWidthType } : {}),
             ...(cellSize ? { cellSize } : {}),
             ...(yudaoTcWidthPct !== undefined ? { yudaoTcWidthPct } : {}),
           });
           for (let k = 1; k < colSpan; k++) {
-            rowCells.push({ text: '', colSpan: 0, rowSpan: 0 });
+            rowCells.push({
+              text: '',
+              colSpan: 0,
+              rowSpan: 0,
+              marginPt: resolvedCellMarginPt,
+            });
           }
         } else {
           if (isVMergeRestart) {
@@ -6501,13 +7215,21 @@ export async function parseDocxBytesWithReport(
             rowSpan: 1,
             backgroundRgb: shdMatch ? `#${shdMatch[1]}` : undefined,
             borders: parsedCellBorders,
+            ...(hasExplicitCellBorders ? { explicitBorders: cellProps.borders } : {}),
+            marginPt: resolvedCellMarginPt,
+            ...(resolvedVAlign !== undefined ? { vAlign: resolvedVAlign } : {}),
             ...(tcWidthType ? { tcWidthType } : {}),
             ...(cellSize ? { cellSize } : {}),
             ...(yudaoTcWidthPct !== undefined ? { yudaoTcWidthPct } : {}),
             ...(tcParas ? { paragraphs: tcParas } : {}),
           });
           for (let k = 1; k < colSpan; k++) {
-            rowCells.push({ text: '', colSpan: 0, rowSpan: 1 });
+            rowCells.push({
+              text: '',
+              colSpan: 0,
+              rowSpan: 1,
+              marginPt: resolvedCellMarginPt,
+            });
           }
         }
 
@@ -6518,6 +7240,7 @@ export async function parseDocxBytesWithReport(
         rows.push(rowCells);
         rowMeta.push({
           ...(rowCantSplit !== undefined ? { cantSplit: rowCantSplit } : {}),
+          ...(resolvedRowCellMarginPt ? { cellMarginPt: resolvedRowCellMarginPt } : {}),
           trHeight: rowTrHeight,
         });
       }
@@ -6548,11 +7271,15 @@ export async function parseDocxBytesWithReport(
     return {
       kind: 'table',
       tableId,
+      fromDocxImport: true,
+      ...(rawTblStyleId ? { styleId: rawTblStyleId } : {}),
       columnWidthsPt: colWidthsPt.length > 0 ? colWidthsPt : undefined,
       repeatHeaderRow,
       headerRowCount,
       rows,
       rowMeta,
+      ...(tableCellMarginPt ? { tableCellMarginPt } : {}),
+      tableBorderDefaults,
       ...(tableSize ? { tableSize } : {}),
       ...(tableLayout !== undefined ? { tableLayout } : {}),
       ...(yudaoTblWidthType ? { yudaoTblWidthType } : {}),
@@ -6682,9 +7409,8 @@ export async function parseDocxBytesWithReport(
     }
   }
 
-  const stylesBytes = entries.get('word/styles.xml');
-  if (stylesBytes) {
-    parseStylesXmlIntoDoc(decoder.decode(stylesBytes), themeFonts, docData);
+  if (stylesXmlText) {
+    parseStylesXmlIntoDoc(stylesXmlText, themeFonts, docData);
   }
 
   for (const autoTblId of xmlTableAutoFitWindow) {
@@ -7831,7 +8557,8 @@ export async function parseDocxBytesWithReport(
   const warnings = scanUnsupportedDocxFeatures(
     xml,
     warningsCounter.floatingImages,
-    warningsCounter.dynamicFields ?? 0
+    warningsCounter.dynamicFields ?? 0,
+    warningsCounter.pctCellMargins ?? 0
   );
   return {
     documentData: docData,

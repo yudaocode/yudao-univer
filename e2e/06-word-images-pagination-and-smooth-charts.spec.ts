@@ -215,7 +215,7 @@ function buildImageDocxBytes(): Uint8Array {
 function buildMultiPageContractDocxBytes(detailRows: number): Uint8Array {
   const colWidths = [900, 2926, 2200, 1300, 1700];
   const makeCell = (w: number, text: string, bold = false) =>
-    `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:spacing w:line="300" w:lineRule="auto" w:before="0" w:after="0"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="宋体"/>${bold ? '<w:b/>' : ''}<w:sz w:val="21"/></w:rPr><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+    `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/><w:tcMar><w:top w:w="80" w:type="dxa"/><w:left w:w="160" w:type="dxa"/><w:bottom w:w="80" w:type="dxa"/><w:right w:w="160" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:pPr><w:spacing w:line="300" w:lineRule="auto" w:before="0" w:after="0"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="宋体"/>${bold ? '<w:b/>' : ''}<w:sz w:val="21"/></w:rPr><w:t>${text}</w:t></w:r></w:p></w:tc>`;
 
   const rows: string[] = [
     `<w:tr><w:trPr><w:tblHeader/><w:cantSplit/><w:trHeight w:val="460" w:hRule="exact"/></w:trPr>${makeCell(colWidths[0], '序号', true)}${makeCell(colWidths[1], '物资名称', true)}${makeCell(colWidths[2], '编码', true)}${makeCell(colWidths[3], '数量', true)}${makeCell(colWidths[4], '金额', true)}</w:tr>`,
@@ -515,6 +515,9 @@ test.describe('External Browser Runtime: Word Drawings, Multi-Page Pagination & 
       expect(docXml).toMatch(/<w:cantSplit\s*\/>/);
       expect(docXml).toMatch(/w:eastAsia="宋体"/);
       expect(docXml).toMatch(/w:line="300"/);
+      expect(docXml).toContain(
+        '<w:tcMar><w:top w:w="80" w:type="dxa"/><w:left w:w="160" w:type="dxa"/><w:bottom w:w="80" w:type="dxa"/><w:right w:w="160" w:type="dxa"/></w:tcMar>'
+      );
 
       expect(res.hasBezier).toBe(true);
       expect(res.chartAfter?.smooth).toBe(true);

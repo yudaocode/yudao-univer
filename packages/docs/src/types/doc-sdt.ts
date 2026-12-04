@@ -1250,6 +1250,7 @@ export interface IDocImportWarning {
     | 'MULTI_SECTION_FLATTENED'
     | 'FLOATING_IMAGE_INLINE'
     | 'COMPLEX_NUMBERING_SIMPLIFIED'
+    | 'PCT_CELL_MARGIN_APPROXIMATED'
     | 'SERVER_IMPORT_WARNING'
     | (string & {});
   message: string;

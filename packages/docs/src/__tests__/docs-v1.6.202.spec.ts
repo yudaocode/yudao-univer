@@ -1,3 +1,4 @@
+import { inflateRawSync as nodeInflateRawSync } from 'node:zlib';
 import { BooleanNumber, LocaleType, NumberUnitType, Univer } from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
 import { UniverDocsPlugin } from '@univerjs/docs';
@@ -35,6 +36,7 @@ function extractStoreZipEntriesForTest(zipBytes: Uint8Array): Map<string, string
   let cd = view.getUint32(eocd + 16, true);
   const map = new Map<string, string>();
   for (let idx = 0; idx < count; idx++) {
+    const method = view.getUint16(cd + 10, true);
     const compSize = view.getUint32(cd + 20, true);
     const nameLen = view.getUint16(cd + 28, true);
     const extraLen = view.getUint16(cd + 30, true);
@@ -44,7 +46,9 @@ function extractStoreZipEntriesForTest(zipBytes: Uint8Array): Map<string, string
     const localNameLen = view.getUint16(lhOffset + 26, true);
     const localExtraLen = view.getUint16(lhOffset + 28, true);
     const dataStart = lhOffset + 30 + localNameLen + localExtraLen;
-    map.set(name, decoder.decode(zipBytes.subarray(dataStart, dataStart + compSize)));
+    const slice = zipBytes.subarray(dataStart, dataStart + compSize);
+    const raw = method === 8 ? new Uint8Array(nodeInflateRawSync(slice)) : slice;
+    map.set(name, decoder.decode(raw));
     cd += 46 + nameLen + extraLen + commentLen;
   }
   return map;
