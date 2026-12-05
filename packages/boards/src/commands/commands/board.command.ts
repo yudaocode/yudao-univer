@@ -1,0 +1,823 @@
+import {
+  CommandType,
+  generateRandomId,
+  type IAccessor,
+  type ICommand,
+  ICommandService,
+  IUndoRedoService,
+  IUniverInstanceService,
+  Tools,
+  UniverInstanceType,
+} from '@univerjs/core';
+import { getMindmapDescendantIds, layoutBoardMindmap } from '../../engine/mindmap-layout';
+import {
+  type FlowchartDirection,
+  parseMermaidToBoardElements,
+} from '../../mermaid/mermaid-codec';
+import type { BoardUnitModel, IBoardUnitPropsPatch } from '../../models/board-unit-model';
+import { IBoardSelectionService } from '../../services/board-selection.service';
+import {
+  type BoardElementType,
+  createDefaultBoardElement,
+  type IBoardCommentPin,
+  type IBoardElement,
+  type IBoardFrameElement,
+  type IBoardMindmapElement,
+  type IBoardUnitData,
+  type IBoardViewport,
+  MINDMAP_BRANCH_PALETTE,
+} from '../../types/board-data';
+import {
+  ApplyBoardSnapshotMutation,
+  SetBoardViewportMutation,
+} from '../mutations/board.mutation';
+
+function resolveBoardUnit(accessor: IAccessor, explicitUnitId?: string): BoardUnitModel | null {
+  const instanceService = accessor.get(IUniverInstanceService);
+  const resolved = explicitUnitId
+    ? instanceService.getUnit<BoardUnitModel>(explicitUnitId, UniverInstanceType.UNIVER_BOARD)
+    : instanceService.getCurrentUnitOfType<BoardUnitModel>(UniverInstanceType.UNIVER_BOARD);
+  return resolved ?? null;
+}
+
+function commitUndoableSnapshot(
+  accessor: IAccessor,
+  unit: BoardUnitModel,
+  beforeSnapshot: IBoardUnitData,
+  afterSnapshot: IBoardUnitData
+): boolean {
+  const commandService = accessor.get(ICommandService);
+  const undoRedoService = accessor.get(IUndoRedoService);
+  const unitId = unit.getUnitId();
+
+  const ok = commandService.syncExecuteCommand(ApplyBoardSnapshotMutation.id, {
+    unitId,
+    snapshot: afterSnapshot,
+  });
+
+  if (ok) {
+    undoRedoService.pushUndoRedo({
+      unitID: unitId,
+      undoMutations: [
+        {
+          id: ApplyBoardSnapshotMutation.id,
+          params: { unitId, snapshot: beforeSnapshot },
+        },
+      ],
+      redoMutations: [
+        {
+          id: ApplyBoardSnapshotMutation.id,
+          params: { unitId, snapshot: afterSnapshot },
+        },
+      ],
+    });
+  }
+  return Boolean(ok);
+}
+
+// ============================================================================
+// 1. AddBoardElementsCommand
+// ============================================================================
+
+export interface IAddBoardElementsCommandParams {
+  unitId?: string;
+  elements?: Array<Partial<IBoardElement> & { type: BoardElementType }>;
+  element?: Partial<IBoardElement> & { type: BoardElementType };
+  selectAdded?: boolean;
+}
+
+export const AddBoardElementsCommand: ICommand<IAddBoardElementsCommandParams> = {
+  id: 'boards.command.add-elements',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const rawList = params?.elements ?? (params?.element ? [params.element] : []);
+    if (rawList.length === 0) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    const createdIds: string[] = [];
+
+    for (const raw of rawList) {
+      const full = createDefaultBoardElement(raw.type, raw as Partial<IBoardElement> & Record<string, unknown>);
+      afterSnapshot.elements[full.id] = full;
+      afterSnapshot.elementOrder = afterSnapshot.elementOrder.filter((id) => id !== full.id);
+      if (full.type === 'frame') {
+        const firstNonFrame = afterSnapshot.elementOrder.findIndex(
+          (id) => afterSnapshot.elements[id]?.type !== 'frame'
+        );
+        if (firstNonFrame === -1) {
+          afterSnapshot.elementOrder.push(full.id);
+        } else {
+          afterSnapshot.elementOrder.splice(firstNonFrame, 0, full.id);
+        }
+        if (!afterSnapshot.frameOrder.includes(full.id)) {
+          afterSnapshot.frameOrder.push(full.id);
+        }
+      } else {
+        afterSnapshot.elementOrder.push(full.id);
+      }
+      createdIds.push(full.id);
+    }
+
+    const ok = commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+    if (ok && params?.selectAdded !== false && accessor.has(IBoardSelectionService)) {
+      accessor.get(IBoardSelectionService).selectElements(createdIds);
+    }
+    return ok;
+  },
+};
+
+// ============================================================================
+// 2. UpdateBoardElementsCommand
+// ============================================================================
+
+export interface IUpdateBoardElementsCommandParams {
+  unitId?: string;
+  updates: Array<{
+    id: string;
+    patch?: Partial<IBoardElement> & Record<string, unknown>;
+    element?: IBoardElement;
+  }>;
+}
+
+export const UpdateBoardElementsCommand: ICommand<IUpdateBoardElementsCommandParams> = {
+  id: 'boards.command.update-elements',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.updates?.length) return false;
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    let changed = false;
+
+    for (const item of params.updates) {
+      const existing = afterSnapshot.elements[item.id];
+      if (!existing) continue;
+      if (item.element) {
+        afterSnapshot.elements[item.id] = Tools.deepClone(item.element);
+        changed = true;
+      } else if (item.patch) {
+        afterSnapshot.elements[item.id] = {
+          ...existing,
+          ...Tools.deepClone(item.patch),
+          id: existing.id,
+          type: existing.type,
+        } as IBoardElement;
+        changed = true;
+      }
+    }
+
+    if (!changed) return false;
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+// ============================================================================
+// 3. DeleteBoardElementsCommand
+// ============================================================================
+
+export interface IDeleteBoardElementsCommandParams {
+  unitId?: string;
+  elementIds?: string[];
+}
+
+export const DeleteBoardElementsCommand: ICommand<IDeleteBoardElementsCommandParams> = {
+  id: 'boards.command.delete-elements',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const targetIds =
+      params?.elementIds && params.elementIds.length > 0
+        ? params.elementIds
+        : accessor.has(IBoardSelectionService)
+          ? accessor.get(IBoardSelectionService).getSelectedIds()
+          : [];
+    if (targetIds.length === 0) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+
+    const removeSet = new Set<string>(targetIds);
+    // Cascade delete mindmap descendants when a mindmap branch node is deleted
+    for (const id of targetIds) {
+      const el = afterSnapshot.elements[id];
+      if (el && el.type === 'mindmap') {
+        for (const descId of getMindmapDescendantIds(afterSnapshot.elements, id)) {
+          removeSet.add(descId);
+        }
+      }
+    }
+
+    // Also remove connectors strictly attached to deleted nodes unless explicitly preserved
+    for (const el of Object.values(afterSnapshot.elements)) {
+      if (el.type === 'connector') {
+        const fromDeleted = el.from?.elementId && removeSet.has(el.from.elementId);
+        const toDeleted = el.to?.elementId && removeSet.has(el.to.elementId);
+        if (fromDeleted || toDeleted) {
+          removeSet.add(el.id);
+        }
+      }
+    }
+
+    let removedAny = false;
+    for (const id of removeSet) {
+      if (afterSnapshot.elements[id] && !afterSnapshot.elements[id].locked) {
+        delete afterSnapshot.elements[id];
+        removedAny = true;
+      }
+    }
+    if (!removedAny) return false;
+
+    afterSnapshot.elementOrder = afterSnapshot.elementOrder.filter(
+      (id) => Boolean(afterSnapshot.elements[id])
+    );
+    afterSnapshot.frameOrder = afterSnapshot.frameOrder.filter(
+      (id) => Boolean(afterSnapshot.elements[id])
+    );
+    for (const el of Object.values(afterSnapshot.elements)) {
+      if (el.frameId && !afterSnapshot.elements[el.frameId]) {
+        delete el.frameId;
+      }
+    }
+
+    const ok = commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+    if (ok && accessor.has(IBoardSelectionService)) {
+      accessor.get(IBoardSelectionService).clearSelection();
+    }
+    return ok;
+  },
+};
+
+// ============================================================================
+// 4. AlignBoardElementsCommand
+// ============================================================================
+
+export type BoardAlignmentMode =
+  | 'left'
+  | 'center'
+  | 'right'
+  | 'top'
+  | 'middle'
+  | 'bottom'
+  | 'distribute-h'
+  | 'distribute-v';
+
+export interface IAlignBoardElementsCommandParams {
+  unitId?: string;
+  elementIds?: string[];
+  alignment?: BoardAlignmentMode;
+  mode?: BoardAlignmentMode;
+}
+
+export const AlignBoardElementsCommand: ICommand<IAlignBoardElementsCommandParams> = {
+  id: 'boards.command.align-elements',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const alignment = params?.alignment ?? params?.mode ?? 'left';
+    const ids =
+      params?.elementIds && params.elementIds.length > 0
+        ? params.elementIds
+        : accessor.has(IBoardSelectionService)
+          ? accessor.get(IBoardSelectionService).getSelectedIds()
+          : [];
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+
+    const targets = ids
+      .map((id) => afterSnapshot.elements[id])
+      .filter(
+        (el): el is IBoardElement =>
+          Boolean(el && !el.locked && el.type !== 'connector' && el.type !== 'ink')
+      );
+
+    if (targets.length < 2) return false;
+
+    const minX = Math.min(...targets.map((t) => t.x));
+    const maxX = Math.max(...targets.map((t) => t.x + t.width));
+    const minY = Math.min(...targets.map((t) => t.y));
+    const maxY = Math.max(...targets.map((t) => t.y + t.height));
+    const midX = (minX + maxX) / 2;
+    const midY = (minY + maxY) / 2;
+
+    if (alignment === 'distribute-h') {
+      if (targets.length < 3) return false;
+      const sorted = [...targets].sort((a, b) => a.x - b.x);
+      const totalWidth = sorted.reduce((acc, el) => acc + el.width, 0);
+      const gap = (maxX - minX - totalWidth) / (sorted.length - 1);
+      let cursor = minX;
+      for (const el of sorted) {
+        el.x = Math.round(cursor);
+        cursor += el.width + gap;
+      }
+    } else if (alignment === 'distribute-v') {
+      if (targets.length < 3) return false;
+      const sorted = [...targets].sort((a, b) => a.y - b.y);
+      const totalHeight = sorted.reduce((acc, el) => acc + el.height, 0);
+      const gap = (maxY - minY - totalHeight) / (sorted.length - 1);
+      let cursor = minY;
+      for (const el of sorted) {
+        el.y = Math.round(cursor);
+        cursor += el.height + gap;
+      }
+    } else {
+      for (const el of targets) {
+        if (alignment === 'left') el.x = minX;
+        else if (alignment === 'center') el.x = Math.round(midX - el.width / 2);
+        else if (alignment === 'right') el.x = Math.round(maxX - el.width);
+        else if (alignment === 'top') el.y = minY;
+        else if (alignment === 'middle') el.y = Math.round(midY - el.height / 2);
+        else if (alignment === 'bottom') el.y = Math.round(maxY - el.height);
+      }
+    }
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+// ============================================================================
+// 5. GroupBoardElementsInFrameCommand
+// ============================================================================
+
+export interface IGroupBoardElementsInFrameCommandParams {
+  unitId?: string;
+  elementIds?: string[];
+  title?: string;
+  padding?: number;
+  frameId?: string;
+}
+
+export const GroupBoardElementsInFrameCommand: ICommand<IGroupBoardElementsInFrameCommandParams> = {
+  id: 'boards.command.group-in-frame',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const ids =
+      params?.elementIds && params.elementIds.length > 0
+        ? params.elementIds
+        : accessor.has(IBoardSelectionService)
+          ? accessor.get(IBoardSelectionService).getSelectedIds()
+          : [];
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+
+    const members = ids
+      .map((id) => afterSnapshot.elements[id])
+      .filter((el): el is IBoardElement => Boolean(el && el.type !== 'frame'));
+
+    if (members.length === 0) return false;
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const m of members) {
+      minX = Math.min(minX, m.x);
+      minY = Math.min(minY, m.y);
+      maxX = Math.max(maxX, m.x + m.width);
+      maxY = Math.max(maxY, m.y + m.height);
+    }
+
+    const pad = params?.padding ?? 32;
+    const topHeader = 48;
+    const frameId = params?.frameId || `frame-${generateRandomId(6)}`;
+    const frameIndex = afterSnapshot.frameOrder.length + 1;
+
+    const frame: IBoardFrameElement = {
+      id: frameId,
+      type: 'frame',
+      title: params?.title ?? `分组画框 0${frameIndex}`,
+      x: Math.round(minX - pad),
+      y: Math.round(minY - topHeader),
+      width: Math.round(maxX - minX + pad * 2),
+      height: Math.round(maxY - minY + topHeader + pad),
+      backgroundColor: '#FFFFFF',
+      borderColor: '#93C5FD',
+    };
+
+    for (const m of members) {
+      m.frameId = frameId;
+    }
+
+    afterSnapshot.elements[frameId] = frame;
+    const firstNonFrame = afterSnapshot.elementOrder.findIndex(
+      (id) => afterSnapshot.elements[id]?.type !== 'frame'
+    );
+    if (firstNonFrame === -1) {
+      afterSnapshot.elementOrder.unshift(frameId);
+    } else {
+      afterSnapshot.elementOrder.splice(firstNonFrame, 0, frameId);
+    }
+    afterSnapshot.frameOrder.push(frameId);
+
+    const ok = commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+    if (ok && accessor.has(IBoardSelectionService)) {
+      accessor.get(IBoardSelectionService).selectElements([frameId]);
+    }
+    return ok;
+  },
+};
+
+// ============================================================================
+// 6. AddMindmapChildCommand & 7. AddMindmapSiblingCommand & 8. LayoutBoardMindmapCommand
+// ============================================================================
+
+function findRootMindmapId(
+  nodeId: string,
+  elements: Record<string, IBoardElement>
+): string {
+  let currId = nodeId;
+  const visited = new Set<string>([currId]);
+  while (currId) {
+    const node = elements[currId];
+    if (!node || node.type !== 'mindmap' || !node.parentId || visited.has(node.parentId)) {
+      return currId;
+    }
+    visited.add(node.parentId);
+    currId = node.parentId;
+  }
+  return nodeId;
+}
+
+export interface IAddMindmapChildCommandParams {
+  unitId?: string;
+  parentId?: string;
+  text?: string;
+  id?: string;
+}
+
+export const AddMindmapChildCommand: ICommand<IAddMindmapChildCommandParams> = {
+  id: 'boards.command.add-mindmap-child',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const selected = accessor.has(IBoardSelectionService)
+      ? accessor.get(IBoardSelectionService).getSelectedIds()[0]
+      : undefined;
+    const parentId = params?.parentId ?? selected;
+    if (!parentId) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+
+    const parent = afterSnapshot.elements[parentId];
+    if (!parent || parent.type !== 'mindmap') return false;
+    parent.collapsed = false;
+
+    const existingChildren = Object.values(afterSnapshot.elements).filter(
+      (el): el is IBoardMindmapElement => el.type === 'mindmap' && el.parentId === parentId
+    );
+    const childId = params?.id || `mindmap-${generateRandomId(6)}`;
+    const color =
+      !parent.parentId
+        ? MINDMAP_BRANCH_PALETTE[existingChildren.length % MINDMAP_BRANCH_PALETTE.length]
+        : parent.branchColor || '#2563EB';
+
+    const child: IBoardMindmapElement = {
+      id: childId,
+      type: 'mindmap',
+      text: params?.text ?? `子主题 ${existingChildren.length + 1}`,
+      parentId,
+      collapsed: false,
+      branchColor: color,
+      direction: parent.direction === 'left' ? 'left' : 'right',
+      fill: '#FFFFFF',
+      textColor: '#0F172A',
+      x: parent.x + parent.width + 64,
+      y: parent.y,
+      width: 148,
+      height: 42,
+      ...(parent.frameId ? { frameId: parent.frameId } : {}),
+    };
+
+    afterSnapshot.elements[childId] = child;
+    afterSnapshot.elementOrder.push(childId);
+
+    const rootId = findRootMindmapId(parentId, afterSnapshot.elements);
+    afterSnapshot.elements = layoutBoardMindmap(afterSnapshot.elements, rootId);
+
+    const ok = commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+    if (ok && accessor.has(IBoardSelectionService)) {
+      accessor.get(IBoardSelectionService).selectElements([childId]);
+    }
+    return ok;
+  },
+};
+
+export interface IAddMindmapSiblingCommandParams {
+  unitId?: string;
+  nodeId?: string;
+  text?: string;
+  id?: string;
+}
+
+export const AddMindmapSiblingCommand: ICommand<IAddMindmapSiblingCommandParams> = {
+  id: 'boards.command.add-mindmap-sibling',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const selected = accessor.has(IBoardSelectionService)
+      ? accessor.get(IBoardSelectionService).getSelectedIds()[0]
+      : undefined;
+    const nodeId = params?.nodeId ?? selected;
+    if (!nodeId) return false;
+
+    const node = unit.getElement(nodeId);
+    if (!node || node.type !== 'mindmap') return false;
+
+    // If invoked on root node (no parentId), add a top-level child branch under root
+    const targetParentId = node.parentId ?? node.id;
+    return accessor.get(ICommandService).syncExecuteCommand(AddMindmapChildCommand.id, {
+      unitId: unit.getUnitId(),
+      parentId: targetParentId,
+      text: params?.text ?? '同级主题',
+      id: params?.id,
+    });
+  },
+};
+
+export interface ILayoutBoardMindmapCommandParams {
+  unitId?: string;
+  rootId?: string;
+  horizontalGap?: number;
+  verticalGap?: number;
+}
+
+export const LayoutBoardMindmapCommand: ICommand<ILayoutBoardMindmapCommandParams> = {
+  id: 'boards.command.layout-mindmap',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    afterSnapshot.elements = layoutBoardMindmap(afterSnapshot.elements, params?.rootId, {
+      horizontalGap: params?.horizontalGap,
+      verticalGap: params?.verticalGap,
+    });
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+// ============================================================================
+// 9. VoteBoardStickyCommand
+// ============================================================================
+
+export interface IVoteBoardStickyCommandParams {
+  unitId?: string;
+  elementId: string;
+  voterId?: string;
+  /** When `true` (default `false` increments or toggles per voterId), toggles voter presence */
+  toggle?: boolean;
+}
+
+export const VoteBoardStickyCommand: ICommand<IVoteBoardStickyCommandParams> = {
+  id: 'boards.command.vote-sticky',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.elementId) return false;
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    const sticky = afterSnapshot.elements[params.elementId];
+    if (!sticky || sticky.type !== 'sticky') return false;
+
+    if (params.voterId) {
+      const idx = sticky.votes.indexOf(params.voterId);
+      if (idx >= 0 && params.toggle !== false) {
+        sticky.votes.splice(idx, 1);
+      } else if (idx === -1) {
+        sticky.votes.push(params.voterId);
+      } else {
+        sticky.votes.push(`${params.voterId}#${sticky.votes.length + 1}`);
+      }
+    } else {
+      sticky.votes.push(`vote-${sticky.votes.length + 1}`);
+    }
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+// ============================================================================
+// 10. ImportMermaidToBoardCommand
+// ============================================================================
+
+export interface IImportMermaidToBoardCommandParams {
+  unitId?: string;
+  mermaidCode: string;
+  originX?: number;
+  originY?: number;
+  direction?: FlowchartDirection;
+  replaceExisting?: boolean;
+}
+
+export const ImportMermaidToBoardCommand: ICommand<IImportMermaidToBoardCommandParams> = {
+  id: 'boards.command.import-mermaid',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.mermaidCode?.trim()) return false;
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const parsedElements = parseMermaidToBoardElements(params.mermaidCode, {
+      originX: params.originX ?? 100,
+      originY: params.originY ?? 100,
+      direction: params.direction,
+    });
+    if (parsedElements.length === 0) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+
+    if (params.replaceExisting) {
+      afterSnapshot.elements = {};
+      afterSnapshot.elementOrder = [];
+      afterSnapshot.frameOrder = [];
+    }
+
+    const importedIds: string[] = [];
+    for (const el of parsedElements) {
+      afterSnapshot.elements[el.id] = el;
+      if (el.type === 'frame') {
+        const firstNonFrame = afterSnapshot.elementOrder.findIndex(
+          (id) => afterSnapshot.elements[id]?.type !== 'frame'
+        );
+        if (firstNonFrame === -1) {
+          afterSnapshot.elementOrder.push(el.id);
+        } else {
+          afterSnapshot.elementOrder.splice(firstNonFrame, 0, el.id);
+        }
+        if (!afterSnapshot.frameOrder.includes(el.id)) {
+          afterSnapshot.frameOrder.push(el.id);
+        }
+      } else {
+        afterSnapshot.elementOrder.push(el.id);
+      }
+      importedIds.push(el.id);
+    }
+
+    const ok = commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+    if (ok && accessor.has(IBoardSelectionService)) {
+      accessor.get(IBoardSelectionService).selectElements(importedIds);
+    }
+    return ok;
+  },
+};
+
+// ============================================================================
+// 11. SetBoardViewportCommand
+// ============================================================================
+
+export interface ISetBoardViewportCommandParams {
+  unitId?: string;
+  panX?: number;
+  panY?: number;
+  zoom?: number;
+  viewport?: Partial<IBoardViewport>;
+}
+
+export const SetBoardViewportCommand: ICommand<ISetBoardViewportCommandParams> = {
+  id: 'boards.command.set-viewport',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const patch: Partial<IBoardViewport> = {
+      ...(params?.viewport ?? {}),
+      ...(params?.panX !== undefined ? { panX: params.panX } : {}),
+      ...(params?.panY !== undefined ? { panY: params.panY } : {}),
+      ...(params?.zoom !== undefined ? { zoom: params.zoom } : {}),
+    };
+
+    return accessor.get(ICommandService).syncExecuteCommand(SetBoardViewportMutation.id, {
+      unitId: unit.getUnitId(),
+      viewport: patch,
+    });
+  },
+};
+
+// ============================================================================
+// 12. AddBoardCommentCommand
+// ============================================================================
+
+export interface IAddBoardCommentCommandParams {
+  unitId?: string;
+  id?: string;
+  x: number;
+  y: number;
+  text: string;
+  author?: string;
+  elementId?: string;
+}
+
+export const AddBoardCommentCommand: ICommand<IAddBoardCommentCommandParams> = {
+  id: 'boards.command.add-comment',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params || typeof params.x !== 'number' || typeof params.y !== 'number') return false;
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+
+    const comment: IBoardCommentPin = {
+      id: params.id || `comment-${generateRandomId(6)}`,
+      x: Math.round(params.x),
+      y: Math.round(params.y),
+      author: params.author ?? '协作成员',
+      text: params.text || '请确认此处设计方案',
+      createdAt: Date.now(),
+      ...(params.elementId ? { elementId: params.elementId } : {}),
+    };
+    afterSnapshot.comments.push(comment);
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+// ============================================================================
+// 13. ReplaceBoardSnapshotCommand & 14. UpdateBoardPropsCommand
+// ============================================================================
+
+export interface IReplaceBoardSnapshotCommandParams {
+  unitId?: string;
+  snapshot: IBoardUnitData;
+}
+
+export const ReplaceBoardSnapshotCommand: ICommand<IReplaceBoardSnapshotCommandParams> = {
+  id: 'boards.command.replace-snapshot',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.snapshot) return false;
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = Tools.deepClone(params.snapshot);
+    afterSnapshot.id = unit.getUnitId();
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+export interface IUpdateBoardPropsCommandParams {
+  unitId?: string;
+  patch: IBoardUnitPropsPatch;
+}
+
+export const UpdateBoardPropsCommand: ICommand<IUpdateBoardPropsCommandParams> = {
+  id: 'boards.command.update-props',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.patch) return false;
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    if (params.patch.name !== undefined) afterSnapshot.name = params.patch.name;
+    if (params.patch.gridStyle !== undefined) afterSnapshot.gridStyle = params.patch.gridStyle;
+    if (params.patch.backgroundColor !== undefined) {
+      afterSnapshot.backgroundColor = params.patch.backgroundColor;
+    }
+    if (params.patch.snapToGrid !== undefined) afterSnapshot.snapToGrid = params.patch.snapToGrid;
+    if (params.patch.frameOrder !== undefined) {
+      afterSnapshot.frameOrder = [...params.patch.frameOrder];
+    }
+    if (params.patch.elementOrder !== undefined) {
+      afterSnapshot.elementOrder = [...params.patch.elementOrder];
+    }
+    if (params.patch.viewport) {
+      afterSnapshot.viewport = {
+        ...afterSnapshot.viewport,
+        ...params.patch.viewport,
+      };
+    }
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};

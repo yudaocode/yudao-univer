@@ -1,0 +1,23 @@
+export const VERSION = '1.6.217';
+
+export * from './plugin';
+export * from './controllers/bases-ui.controller';
+export * from './controllers/menu.schema';
+export * from './operations/base-ui.operation';
+export * from './icons/base-icons';
+export * from './views/BasesMainView';
+export * from './views/left-sidebar/BasesLeftSidebar';
+export * from './views/footer/BasesStatusBar';
+export * from './views/inspector/BasesInspectorPanel';
+export * from './views/modals/BasesModalsHost';
+export * from './views/toolbar/BasesViewToolbar';
+export * from './views/grid/GridView';
+export * from './views/grid/GridCellEditor';
+export * from './views/grid/FieldConfigPopover';
+export * from './views/kanban/KanbanView';
+export * from './views/calendar/CalendarView';
+export * from './views/gallery/GalleryView';
+export * from './views/gantt/GanttTimelineView';
+export * from './views/form/FormView';
+export * from './views/dashboard/DashboardView';
+export * from './views/drawer/RecordDetailDrawer';

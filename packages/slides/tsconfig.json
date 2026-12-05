@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "./src",
+    "outDir": "./lib",
+    "paths": {
+      "@yudaocode/univer-slides": [
+        "./src/index.ts"
+      ]
+    }
+  },
+  "include": [
+    "src"
+  ]
+}

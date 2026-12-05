@@ -1,0 +1,40 @@
+const zhCN = {
+  slides: {
+    ribbon: {
+      slideShowTab: '幻灯片放映',
+      newSlide: '新建幻灯片',
+      duplicateSlide: '复制幻灯片',
+      insertText: '文本框',
+      insertShape: '形状',
+      insertConnector: '连接线',
+      insertTable: '表格',
+      insertChart: '图表',
+      insertSmartArt: '智能图示',
+      insertImage: '图片',
+      alignLeft: '左对齐',
+      alignCenter: '水平居中',
+      alignRight: '右对齐',
+      deleteElement: '删除元素',
+      findReplace: '查找替换',
+      inspector: '属性与动画',
+      importPptx: '导入 PPTX',
+      exportPptx: '导出 PPTX',
+      exportPdf: '导出 PDF',
+      playFromStart: '从头放映',
+      playCurrent: '当前页放映',
+      presenterView: '演讲者视图',
+      toggleGrid: '显示网格',
+      toggleSnap: '智能吸附',
+      toggleNotes: '演讲者备注',
+      zoomReset: '重置缩放',
+    },
+    sidebar: {
+      inspectorTitle: '幻灯片属性与动画',
+      sorterTitle: '幻灯片导航',
+      newSlide: '新建幻灯片',
+      newSection: '章节分组',
+    },
+  },
+};
+
+export default zhCN;

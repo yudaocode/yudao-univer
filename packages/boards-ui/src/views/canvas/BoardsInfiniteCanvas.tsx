@@ -1,0 +1,2026 @@
+import {
+  generateRandomId,
+  ICommandService,
+  IUniverInstanceService,
+  UniverInstanceType,
+} from '@univerjs/core';
+import { useDependency, useObservable } from '@univerjs/ui';
+import {
+  AddBoardCommentCommand,
+  AddBoardElementsCommand,
+  AddMindmapChildCommand,
+  AddMindmapSiblingCommand,
+  type BoardActiveTool,
+  type BoardPortSide,
+  type BoardShapeType,
+  type BoardUnitModel,
+  buildShapeSvgPath,
+  computeBoardBounds,
+  computeBoardConnectorPath,
+  DeleteBoardElementsCommand,
+  getElementPortPoint,
+  type IBoardChartElement,
+  type IBoardConnectorElement,
+  type IBoardElement,
+  type IBoardEntityCardElement,
+  type IBoardFrameElement,
+  type IBoardInkPoint,
+  type IBoardMindmapElement,
+  type IBoardShapeElement,
+  type IBoardStickyElement,
+  type IBoardSwimlaneElement,
+  type IBoardTableElement,
+  IBoardSelectionService,
+  isMindmapNodeCollapsedHidden,
+  resolveStickyPalette,
+  SetBoardViewportCommand,
+  UpdateBoardElementsCommand,
+  VoteBoardStickyCommand,
+} from '@yudaocode/univer-boards';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { of } from 'rxjs';
+import {
+  BoardChartTableIcon,
+  BoardCommentIcon,
+  BoardConnectorIcon,
+  BoardDownloadIcon,
+  BoardEntityCardIcon,
+  BoardFitScreenIcon,
+  BoardFrameIcon,
+  BoardHandIcon,
+  BoardInkIcon,
+  BoardInspectorIcon,
+  BoardLaserIcon,
+  BoardMermaidIcon,
+  BoardMindmapIcon,
+  BoardPlayTourIcon,
+  BoardSelectIcon,
+  BoardShapeIcon,
+  BoardStickyIcon,
+  BoardSwimlaneIcon,
+  BoardTimerIcon,
+  BoardVoteThumbIcon,
+} from '../../icons/board-icons';
+import {
+  ExportBoardFileOperation,
+  FitBoardToScreenOperation,
+  OpenBoardMermaidModalOperation,
+  StartBoardPresentationOperation,
+  ToggleBoardInspectorOperation,
+} from '../../operations/board-ui.operation';
+
+type ResizeHandleDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+
+const RESIZE_HANDLES: ResizeHandleDir[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+const PORT_SIDES: BoardPortSide[] = ['top', 'right', 'bottom', 'left'];
+
+const QUICK_SHAPES: Array<{ type: BoardShapeType; label: string }> = [
+  { type: 'roundRect', label: '圆角节点' },
+  { type: 'rect', label: '矩形模块' },
+  { type: 'diamond', label: '条件菱形' },
+  { type: 'cylinder', label: '存储数据库' },
+  { type: 'hexagon', label: '网关六边形' },
+  { type: 'ellipse', label: '起止椭圆' },
+  { type: 'parallelogram', label: '输入输出' },
+  { type: 'cloud', label: '外部云服务' },
+  { type: 'document', label: '单据文档' },
+  { type: 'actor', label: '业务角色' },
+  { type: 'callout', label: '说明标注' },
+];
+
+function formatCountdown(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = String(Math.floor(safe / 60)).padStart(2, '0');
+  const s = String(safe % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+export const BoardsInfiniteCanvas: React.FC = () => {
+  const instanceService = useDependency(IUniverInstanceService);
+  const commandService = useDependency(ICommandService);
+  const selectionService = useDependency(IBoardSelectionService);
+
+  const unit = useObservable(
+    () => instanceService.getCurrentTypeOfUnit$<BoardUnitModel>(UniverInstanceType.UNIVER_BOARD),
+    instanceService.getCurrentUnitOfType<BoardUnitModel>(UniverInstanceType.UNIVER_BOARD),
+    false,
+    [instanceService]
+  );
+
+  const snapshot = useObservable(
+    () => (unit ? unit.snapshotChanged$ : of(null)),
+    unit ? unit.getSnapshot() : null,
+    false,
+    [unit]
+  );
+
+  const selectedIds = useObservable(
+    selectionService.selectedIds$,
+    selectionService.getSelectedIds()
+  );
+  const editingId = useObservable(
+    selectionService.editingElementId$,
+    selectionService.getEditingElementId()
+  );
+  const activeTool = useObservable(
+    selectionService.activeTool$,
+    selectionService.getActiveTool()
+  );
+  const activeShapeType = useObservable(
+    selectionService.activeShapeType$,
+    selectionService.getActiveShapeType()
+  );
+  const activeStickyColor = useObservable(
+    selectionService.activeStickyColor$,
+    selectionService.getActiveStickyColor()
+  );
+  const presentation = useObservable(
+    selectionService.presentation$,
+    selectionService.getPresentationState()
+  );
+  const timer = useObservable(selectionService.timer$, selectionService.getTimerState());
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [hoveredElementId, setHoveredElementId] = useState<string | null>(null);
+  const [shapeMenuOpen, setShapeMenuOpen] = useState(false);
+  const [widgetMenuOpen, setWidgetMenuOpen] = useState(false);
+  const [editingDraft, setEditingDraft] = useState('');
+
+  // Transient interactive gestures
+  const [dragDelta, setDragDelta] = useState<{
+    ids: Set<string>;
+    dx: number;
+    dy: number;
+  } | null>(null);
+  const [resizeDraft, setResizeDraft] = useState<{
+    id: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [marqueeBox, setMarqueeBox] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+  const [connectingDraft, setConnectingDraft] = useState<{
+    fromElementId: string;
+    fromPort: BoardPortSide;
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+  } | null>(null);
+  const [inkDraft, setInkDraft] = useState<IBoardInkPoint[] | null>(null);
+  const [laserTrail, setLaserTrail] = useState<Array<{ x: number; y: number; ts: number }>>([]);
+
+  const gestureRef = useRef<
+    | { kind: 'pan'; startClientX: number; startClientY: number; origPanX: number; origPanY: number }
+    | {
+        kind: 'move';
+        startBoardX: number;
+        startBoardY: number;
+        movableIds: string[];
+        origPositions: Map<string, { x: number; y: number }>;
+      }
+    | {
+        kind: 'resize';
+        id: string;
+        dir: ResizeHandleDir;
+        startBoardX: number;
+        startBoardY: number;
+        origRect: { x: number; y: number; width: number; height: number };
+      }
+    | { kind: 'marquee'; startBoardX: number; startBoardY: number }
+    | {
+        kind: 'connect';
+        fromElementId: string;
+        fromPort: BoardPortSide;
+        startX: number;
+        startY: number;
+      }
+    | { kind: 'ink'; points: IBoardInkPoint[] }
+    | null
+  >(null);
+
+  const currentSnap = snapshot ?? unit?.getSnapshot() ?? null;
+
+  // Workshop Countdown Timer Tick
+  useEffect(() => {
+    if (!timer.running) return undefined;
+    const handle = setInterval(() => {
+      const latest = selectionService.getTimerState();
+      if (!latest.running) return;
+      if (latest.remainingSec <= 1) {
+        selectionService.setTimerState({ remainingSec: 0, running: false });
+      } else {
+        selectionService.setTimerState({ remainingSec: latest.remainingSec - 1 });
+      }
+    }, 1000);
+    return () => clearInterval(handle);
+  }, [timer.running, selectionService]);
+
+  // Laser trail decay
+  useEffect(() => {
+    if (!presentation.laserActive || laserTrail.length === 0) return undefined;
+    const timerId = setInterval(() => {
+      const cutoff = Date.now() - 800;
+      setLaserTrail((prev) => prev.filter((pt) => pt.ts >= cutoff));
+    }, 80);
+    return () => clearInterval(timerId);
+  }, [presentation.laserActive, laserTrail.length]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (e.code === 'Space') {
+        setSpacePressed(true);
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'v') selectionService.setActiveTool('select');
+      else if (key === 'h') selectionService.setActiveTool('hand');
+      else if (key === 'f') selectionService.setActiveTool('frame');
+      else if (key === 's' && !e.metaKey && !e.ctrlKey) selectionService.setActiveTool('swimlane');
+      else if (key === 'n') selectionService.setActiveTool('sticky');
+      else if (key === 'l') selectionService.setActiveTool('connector');
+      else if (key === 'p') selectionService.setActiveTool('ink');
+      else if (key === 'm') selectionService.setActiveTool('mindmap');
+      else if (key === 'e') selectionService.setActiveTool('entityCard');
+      else if ((e.key === 'Delete' || e.key === 'Backspace') && unit) {
+        const ids = selectionService.getSelectedIds();
+        if (ids.length > 0) {
+          commandService.syncExecuteCommand(DeleteBoardElementsCommand.id, {
+            unitId: unit.getUnitId(),
+            elementIds: ids,
+          });
+        }
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePressed(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [selectionService, commandService, unit]);
+
+  const screenToBoard = useCallback(
+    (clientX: number, clientY: number): { x: number; y: number } => {
+      const rect = stageRef.current?.getBoundingClientRect() ?? { left: 0, top: 0 };
+      const vp = currentSnap?.viewport ?? { panX: 0, panY: 0, zoom: 1 };
+      return {
+        x: (clientX - rect.left - vp.panX) / vp.zoom,
+        y: (clientY - rect.top - vp.panY) / vp.zoom,
+      };
+    },
+    [currentSnap?.viewport]
+  );
+
+  const effectiveElementsMap = useMemo(() => {
+    if (!currentSnap) return {} as Record<string, IBoardElement>;
+    if (!dragDelta && !resizeDraft) return currentSnap.elements;
+    const next: Record<string, IBoardElement> = { ...currentSnap.elements };
+    if (dragDelta) {
+      for (const id of dragDelta.ids) {
+        const orig = next[id];
+        if (orig) {
+          next[id] = { ...orig, x: orig.x + dragDelta.dx, y: orig.y + dragDelta.dy };
+        }
+      }
+    }
+    if (resizeDraft && next[resizeDraft.id]) {
+      next[resizeDraft.id] = {
+        ...next[resizeDraft.id],
+        x: resizeDraft.x,
+        y: resizeDraft.y,
+        width: resizeDraft.width,
+        height: resizeDraft.height,
+      };
+    }
+    return next;
+  }, [currentSnap, dragDelta, resizeDraft]);
+
+  if (!currentSnap || !unit) {
+    return (
+      <div className="yudao-boards-canvas-empty" data-testid="boards-canvas-empty">
+        正在准备无限协作白板画布...
+      </div>
+    );
+  }
+
+  const unitId = unit.getUnitId();
+  const { panX, panY, zoom } = currentSnap.viewport;
+  const framesOrdered = unit.getFramesOrdered();
+
+  const orderedElements = (
+    currentSnap.elementOrder.length
+      ? currentSnap.elementOrder
+      : Object.keys(currentSnap.elements)
+  )
+    .map((id) => effectiveElementsMap[id])
+    .filter((el): el is IBoardElement => Boolean(el && !el.hidden));
+
+  const visibleMindmaps = orderedElements.filter(
+    (el): el is IBoardMindmapElement =>
+      el.type === 'mindmap' && !isMindmapNodeCollapsedHidden(el, effectiveElementsMap)
+  );
+  const connectors = orderedElements.filter(
+    (el): el is IBoardConnectorElement => el.type === 'connector'
+  );
+
+  // Minimap geometry calculation
+  const worldBounds = computeBoardBounds(currentSnap, undefined, 80);
+  const minimapW = 196;
+  const minimapH = 128;
+  const mmScale = Math.min(
+    minimapW / Math.max(1, worldBounds.width),
+    minimapH / Math.max(1, worldBounds.height)
+  );
+  const stageW = stageRef.current?.clientWidth || 1120;
+  const stageH = stageRef.current?.clientHeight || 700;
+  const viewWorldX = -panX / zoom;
+  const viewWorldY = -panY / zoom;
+  const viewWorldW = stageW / zoom;
+  const viewWorldH = stageH / zoom;
+
+  const commitInlineEdit = () => {
+    if (!editingId) return;
+    const el = currentSnap.elements[editingId];
+    if (el) {
+      if (el.type === 'frame' || el.type === 'swimlane' || el.type === 'entityCard' || el.type === 'chart') {
+        commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+          unitId,
+          updates: [{ id: el.id, patch: { title: editingDraft } }],
+        });
+      } else if (el.type === 'sticky' || el.type === 'shape' || el.type === 'mindmap' || el.type === 'text') {
+        commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+          unitId,
+          updates: [{ id: el.id, patch: { text: editingDraft } }],
+        });
+      }
+    }
+    selectionService.setEditingElement(null);
+  };
+
+  const startInlineEdit = (el: IBoardElement) => {
+    const initial =
+      el.type === 'frame' || el.type === 'swimlane' || el.type === 'entityCard' || el.type === 'chart'
+        ? el.title
+        : el.type === 'sticky' || el.type === 'shape' || el.type === 'mindmap' || el.type === 'text'
+          ? el.text
+          : '';
+    setEditingDraft(initial);
+    selectionService.setEditingElement(el.id);
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const rect = stageRef.current?.getBoundingClientRect() ?? { left: 0, top: 0 };
+    const cursorX = e.clientX - rect.left;
+    const cursorY = e.clientY - rect.top;
+
+    const factor = e.deltaY < 0 ? 1.1 : 0.9;
+    const nextZoom = Math.max(0.1, Math.min(4, Number((zoom * factor).toFixed(3))));
+    const nextPanX = Math.round(cursorX - ((cursorX - panX) / zoom) * nextZoom);
+    const nextPanY = Math.round(cursorY - ((cursorY - panY) / zoom) * nextZoom);
+
+    commandService.syncExecuteCommand(SetBoardViewportCommand.id, {
+      unitId,
+      viewport: { panX: nextPanX, panY: nextPanY, zoom: nextZoom },
+    });
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (editingId) {
+      commitInlineEdit();
+    }
+    setShapeMenuOpen(false);
+    setWidgetMenuOpen(false);
+
+    const boardPt = screenToBoard(e.clientX, e.clientY);
+
+    if (spacePressed || activeTool === 'hand' || e.button === 1) {
+      gestureRef.current = {
+        kind: 'pan',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origPanX: panX,
+        origPanY: panY,
+      };
+      return;
+    }
+
+    if (activeTool === 'ink') {
+      const startPt: IBoardInkPoint = { x: boardPt.x, y: boardPt.y, pressure: e.pressure || 0.5 };
+      gestureRef.current = { kind: 'ink', points: [startPt] };
+      setInkDraft([startPt]);
+      return;
+    }
+
+    if (activeTool === 'comment') {
+      commandService.syncExecuteCommand(AddBoardCommentCommand.id, {
+        unitId,
+        x: boardPt.x,
+        y: boardPt.y,
+        text: '新增团队评审意见',
+      });
+      selectionService.setActiveTool('select');
+      return;
+    }
+
+    if (
+      activeTool === 'frame' ||
+      activeTool === 'swimlane' ||
+      activeTool === 'sticky' ||
+      activeTool === 'shape' ||
+      activeTool === 'text' ||
+      activeTool === 'mindmap' ||
+      activeTool === 'entityCard' ||
+      activeTool === 'table' ||
+      activeTool === 'chart'
+    ) {
+      const extra: Record<string, unknown> = {
+        x: Math.round(boardPt.x - 80),
+        y: Math.round(boardPt.y - 40),
+      };
+      if (activeTool === 'shape') extra.shapeType = activeShapeType;
+      if (activeTool === 'sticky') extra.color = activeStickyColor;
+      commandService.syncExecuteCommand(AddBoardElementsCommand.id, {
+        unitId,
+        element: {
+          type: activeTool,
+          ...extra,
+        } as Partial<IBoardElement> & { type: typeof activeTool },
+      });
+      selectionService.setActiveTool('select');
+      return;
+    }
+
+    if (activeTool === 'connector') {
+      const fromId = `conn-free-${generateRandomId(5)}`;
+      commandService.syncExecuteCommand(AddBoardElementsCommand.id, {
+        unitId,
+        element: {
+          id: fromId,
+          type: 'connector',
+          routeType: 'orthogonal',
+          from: { x: Math.round(boardPt.x), y: Math.round(boardPt.y) },
+          to: { x: Math.round(boardPt.x + 180), y: Math.round(boardPt.y + 60) },
+          x: Math.round(boardPt.x),
+          y: Math.round(boardPt.y),
+          width: 180,
+          height: 60,
+        },
+      });
+      selectionService.setActiveTool('select');
+      return;
+    }
+
+    // Marquee selection on empty canvas
+    if (!e.shiftKey) {
+      selectionService.clearSelection();
+    }
+    gestureRef.current = {
+      kind: 'marquee',
+      startBoardX: boardPt.x,
+      startBoardY: boardPt.y,
+    };
+    setMarqueeBox({
+      x1: boardPt.x,
+      y1: boardPt.y,
+      x2: boardPt.x,
+      y2: boardPt.y,
+    });
+  };
+
+  const handleElementPointerDown = (e: React.PointerEvent, el: IBoardElement) => {
+    if (spacePressed || activeTool === 'hand') return;
+    e.stopPropagation();
+
+    if (activeTool === 'connector') {
+      const startPt = getElementPortPoint(el, 'right');
+      gestureRef.current = {
+        kind: 'connect',
+        fromElementId: el.id,
+        fromPort: 'right',
+        startX: startPt.x,
+        startY: startPt.y,
+      };
+      setConnectingDraft({
+        fromElementId: el.id,
+        fromPort: 'right',
+        startX: startPt.x,
+        startY: startPt.y,
+        currX: startPt.x,
+        currY: startPt.y,
+      });
+      return;
+    }
+
+    let nextSel = selectedIds;
+    if (e.shiftKey) {
+      selectionService.toggleSelectElement(el.id);
+      nextSel = selectionService.getSelectedIds();
+    } else if (!selectedIds.includes(el.id)) {
+      selectionService.selectElements([el.id]);
+      nextSel = [el.id];
+    }
+
+    if (el.locked) return;
+
+    const boardPt = screenToBoard(e.clientX, e.clientY);
+    const movableSet = new Set<string>(nextSel);
+
+    // Dragging a `frame` moves all enclosed elements together!
+    for (const id of nextSel) {
+      const item = currentSnap.elements[id];
+      if (item && item.type === 'frame') {
+        for (const child of unit.getElementsInFrame(item.id)) {
+          if (!child.locked) {
+            movableSet.add(child.id);
+          }
+        }
+      }
+    }
+
+    const origPositions = new Map<string, { x: number; y: number }>();
+    for (const id of movableSet) {
+      const target = currentSnap.elements[id];
+      if (target && !target.locked) {
+        origPositions.set(id, { x: target.x, y: target.y });
+      }
+    }
+
+    gestureRef.current = {
+      kind: 'move',
+      startBoardX: boardPt.x,
+      startBoardY: boardPt.y,
+      movableIds: Array.from(origPositions.keys()),
+      origPositions,
+    };
+  };
+
+  const handlePortPointerDown = (
+    e: React.PointerEvent,
+    el: IBoardElement,
+    port: BoardPortSide
+  ) => {
+    e.stopPropagation();
+    const pt = getElementPortPoint(el, port);
+    gestureRef.current = {
+      kind: 'connect',
+      fromElementId: el.id,
+      fromPort: port,
+      startX: pt.x,
+      startY: pt.y,
+    };
+    setConnectingDraft({
+      fromElementId: el.id,
+      fromPort: port,
+      startX: pt.x,
+      startY: pt.y,
+      currX: pt.x,
+      currY: pt.y,
+    });
+  };
+
+  const handleResizePointerDown = (
+    e: React.PointerEvent,
+    el: IBoardElement,
+    dir: ResizeHandleDir
+  ) => {
+    e.stopPropagation();
+    if (el.locked) return;
+    const boardPt = screenToBoard(e.clientX, e.clientY);
+    gestureRef.current = {
+      kind: 'resize',
+      id: el.id,
+      dir,
+      startBoardX: boardPt.x,
+      startBoardY: boardPt.y,
+      origRect: { x: el.x, y: el.y, width: el.width, height: el.height },
+    };
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const boardPt = screenToBoard(e.clientX, e.clientY);
+
+    if (presentation.laserActive || activeTool === 'laser') {
+      setLaserTrail((prev) => [...prev.slice(-18), { x: boardPt.x, y: boardPt.y, ts: Date.now() }]);
+    }
+
+    const g = gestureRef.current;
+    if (!g) return;
+
+    if (g.kind === 'pan') {
+      const dx = e.clientX - g.startClientX;
+      const dy = e.clientY - g.startClientY;
+      commandService.syncExecuteCommand(SetBoardViewportCommand.id, {
+        unitId,
+        viewport: { panX: g.origPanX + dx, panY: g.origPanY + dy },
+      });
+    } else if (g.kind === 'move') {
+      let dx = boardPt.x - g.startBoardX;
+      let dy = boardPt.y - g.startBoardY;
+      if (currentSnap.snapToGrid !== false) {
+        dx = Math.round(dx / 8) * 8;
+        dy = Math.round(dy / 8) * 8;
+      }
+      setDragDelta({ ids: new Set(g.movableIds), dx, dy });
+    } else if (g.kind === 'resize') {
+      const dx = boardPt.x - g.startBoardX;
+      const dy = boardPt.y - g.startBoardY;
+      let { x, y, width, height } = g.origRect;
+      if (g.dir.includes('e')) width = Math.max(36, width + dx);
+      if (g.dir.includes('s')) height = Math.max(28, height + dy);
+      if (g.dir.includes('w')) {
+        const nextW = Math.max(36, width - dx);
+        x += width - nextW;
+        width = nextW;
+      }
+      if (g.dir.includes('n')) {
+        const nextH = Math.max(28, height - dy);
+        y += height - nextH;
+        height = nextH;
+      }
+      setResizeDraft({
+        id: g.id,
+        x: Math.round(x),
+        y: Math.round(y),
+        width: Math.round(width),
+        height: Math.round(height),
+      });
+    } else if (g.kind === 'marquee') {
+      setMarqueeBox({
+        x1: g.startBoardX,
+        y1: g.startBoardY,
+        x2: boardPt.x,
+        y2: boardPt.y,
+      });
+    } else if (g.kind === 'connect') {
+      setConnectingDraft((prev) =>
+        prev ? { ...prev, currX: boardPt.x, currY: boardPt.y } : null
+      );
+    } else if (g.kind === 'ink') {
+      const pt: IBoardInkPoint = { x: boardPt.x, y: boardPt.y, pressure: e.pressure || 0.5 };
+      g.points.push(pt);
+      setInkDraft([...g.points]);
+    }
+  };
+
+  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const g = gestureRef.current;
+    gestureRef.current = null;
+    if (!g) return;
+
+    const boardPt = screenToBoard(e.clientX, e.clientY);
+
+    if (g.kind === 'move') {
+      if (dragDelta && (Math.abs(dragDelta.dx) >= 1 || Math.abs(dragDelta.dy) >= 1)) {
+        const updates = g.movableIds
+          .map((id) => {
+            const orig = g.origPositions.get(id);
+            if (!orig) return null;
+            return {
+              id,
+              patch: {
+                x: Math.round(orig.x + dragDelta.dx),
+                y: Math.round(orig.y + dragDelta.dy),
+              },
+            };
+          })
+          .filter((u): u is { id: string; patch: { x: number; y: number } } => u !== null);
+        if (updates.length > 0) {
+          commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+            unitId,
+            updates,
+          });
+        }
+      }
+      setDragDelta(null);
+    } else if (g.kind === 'resize') {
+      if (resizeDraft) {
+        commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+          unitId,
+          updates: [
+            {
+              id: resizeDraft.id,
+              patch: {
+                x: resizeDraft.x,
+                y: resizeDraft.y,
+                width: resizeDraft.width,
+                height: resizeDraft.height,
+              },
+            },
+          ],
+        });
+      }
+      setResizeDraft(null);
+    } else if (g.kind === 'marquee') {
+      if (marqueeBox) {
+        const minX = Math.min(marqueeBox.x1, marqueeBox.x2);
+        const maxX = Math.max(marqueeBox.x1, marqueeBox.x2);
+        const minY = Math.min(marqueeBox.y1, marqueeBox.y2);
+        const maxY = Math.max(marqueeBox.y1, marqueeBox.y2);
+        if (maxX - minX > 4 || maxY - minY > 4) {
+          const hit = orderedElements
+            .filter(
+              (el) =>
+                el.type !== 'frame' &&
+                el.x + el.width >= minX &&
+                el.x <= maxX &&
+                el.y + el.height >= minY &&
+                el.y <= maxY
+            )
+            .map((el) => el.id);
+          selectionService.selectElements(hit);
+        }
+      }
+      setMarqueeBox(null);
+    } else if (g.kind === 'connect') {
+      // Find target element under pointer release
+      const targetEl = [...orderedElements]
+        .reverse()
+        .find(
+          (el) =>
+            el.id !== g.fromElementId &&
+            el.type !== 'connector' &&
+            el.type !== 'frame' &&
+            el.type !== 'ink' &&
+            boardPt.x >= el.x - 14 &&
+            boardPt.x <= el.x + el.width + 14 &&
+            boardPt.y >= el.y - 14 &&
+            boardPt.y <= el.y + el.height + 14
+        );
+
+      let toEndpoint: IBoardConnectorElement['to'] = {
+        x: Math.round(boardPt.x),
+        y: Math.round(boardPt.y),
+      };
+      if (targetEl) {
+        let bestPort: BoardPortSide = 'left';
+        let bestDist = Infinity;
+        for (const pSide of PORT_SIDES) {
+          const pp = getElementPortPoint(targetEl, pSide);
+          const d = Math.hypot(pp.x - boardPt.x, pp.y - boardPt.y);
+          if (d < bestDist) {
+            bestDist = d;
+            bestPort = pSide;
+          }
+        }
+        toEndpoint = { elementId: targetEl.id, port: bestPort };
+      }
+
+      if (Math.hypot(boardPt.x - g.startX, boardPt.y - g.startY) > 12) {
+        commandService.syncExecuteCommand(AddBoardElementsCommand.id, {
+          unitId,
+          element: {
+            type: 'connector',
+            routeType: 'orthogonal',
+            from: { elementId: g.fromElementId, port: g.fromPort },
+            to: toEndpoint,
+            stroke: '#2563EB',
+            strokeWidth: 2,
+            endMarker: 'arrow',
+            x: Math.min(g.startX, boardPt.x),
+            y: Math.min(g.startY, boardPt.y),
+            width: Math.max(20, Math.abs(boardPt.x - g.startX)),
+            height: Math.max(20, Math.abs(boardPt.y - g.startY)),
+          },
+        });
+      }
+      setConnectingDraft(null);
+    } else if (g.kind === 'ink') {
+      if (g.points.length >= 2) {
+        const xs = g.points.map((p) => p.x);
+        const ys = g.points.map((p) => p.y);
+        const minX = Math.min(...xs);
+        const minY = Math.min(...ys);
+        commandService.syncExecuteCommand(AddBoardElementsCommand.id, {
+          unitId,
+          element: {
+            type: 'ink',
+            points: g.points.map((p) => ({
+              x: Number(p.x.toFixed(1)),
+              y: Number(p.y.toFixed(1)),
+              pressure: p.pressure,
+            })),
+            stroke: '#2563EB',
+            strokeWidth: 3,
+            opacity: 0.95,
+            x: Math.round(minX),
+            y: Math.round(minY),
+            width: Math.max(8, Math.round(Math.max(...xs) - minX)),
+            height: Math.max(8, Math.round(Math.max(...ys) - minY)),
+          },
+          selectAdded: false,
+        });
+      }
+      setInkDraft(null);
+    }
+  };
+
+  const stepPresentationFrame = (delta: number) => {
+    if (framesOrdered.length === 0) return;
+    const nextIdx =
+      (presentation.frameIndex + delta + framesOrdered.length) % framesOrdered.length;
+    commandService.syncExecuteCommand(StartBoardPresentationOperation.id, {
+      active: true,
+      frameIndex: nextIdx,
+    });
+  };
+
+  const setTimerPreset = (minutes: number) => {
+    const sec = minutes * 60;
+    selectionService.setTimerState({
+      durationSec: sec,
+      remainingSec: sec,
+      running: false,
+    });
+  };
+
+  const handleMinimapClick = (e: React.MouseEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const targetWorldX = worldBounds.x + mx / mmScale;
+    const targetWorldY = worldBounds.y + my / mmScale;
+    const nextPanX = Math.round(stageW / 2 - targetWorldX * zoom);
+    const nextPanY = Math.round(stageH / 2 - targetWorldY * zoom);
+    commandService.syncExecuteCommand(SetBoardViewportCommand.id, {
+      unitId,
+      viewport: { panX: nextPanX, panY: nextPanY },
+    });
+  };
+
+  const renderShapeNode = (el: IBoardShapeElement) => {
+    const { width: w, height: h, fill, stroke, strokeWidth } = el;
+    const dash = el.dashed ? '6 4' : undefined;
+    if (el.shapeType === 'rect') {
+      return (
+        <rect
+          x={1}
+          y={1}
+          width={Math.max(2, w - 2)}
+          height={Math.max(2, h - 2)}
+          rx={4}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={strokeWidth}
+          strokeDasharray={dash}
+        />
+      );
+    }
+    if (el.shapeType === 'roundRect') {
+      return (
+        <rect
+          x={1}
+          y={1}
+          width={Math.max(2, w - 2)}
+          height={Math.max(2, h - 2)}
+          rx={Math.min(18, h / 2)}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={strokeWidth}
+          strokeDasharray={dash}
+        />
+      );
+    }
+    if (el.shapeType === 'ellipse') {
+      return (
+        <ellipse
+          cx={w / 2}
+          cy={h / 2}
+          rx={Math.max(2, w / 2 - 1)}
+          ry={Math.max(2, h / 2 - 1)}
+          fill={fill}
+          stroke={stroke}
+          strokeWidth={strokeWidth}
+          strokeDasharray={dash}
+        />
+      );
+    }
+    if (el.shapeType === 'cylinder') {
+      const ry = Math.min(11, h * 0.18);
+      return (
+        <>
+          <path
+            d={`M 1 ${ry} L 1 ${h - ry} A ${w / 2 - 1} ${ry} 0 0 0 ${w - 1} ${h - ry} L ${w - 1} ${ry} Z`}
+            fill={fill}
+            stroke={stroke}
+            strokeWidth={strokeWidth}
+            strokeDasharray={dash}
+          />
+          <ellipse
+            cx={w / 2}
+            cy={ry}
+            rx={Math.max(2, w / 2 - 1)}
+            ry={ry}
+            fill={fill}
+            stroke={stroke}
+            strokeWidth={strokeWidth}
+            strokeDasharray={dash}
+          />
+        </>
+      );
+    }
+    if (el.shapeType === 'actor') {
+      const cx = w / 2;
+      return (
+        <>
+          <rect
+            x={1}
+            y={1}
+            width={w - 2}
+            height={h - 2}
+            rx={10}
+            fill={fill}
+            stroke={stroke}
+            strokeWidth={strokeWidth}
+          />
+          <circle cx={cx} cy={14} r={6.5} fill="none" stroke={stroke} strokeWidth={1.8} />
+          <path
+            d={`M ${cx} 20.5 L ${cx} 33 M ${cx - 10} 25 L ${cx + 10} 25 M ${cx} 33 L ${cx - 8} 42 M ${cx} 33 L ${cx + 8} 42`}
+            stroke={stroke}
+            strokeWidth={1.8}
+            strokeLinecap="round"
+          />
+        </>
+      );
+    }
+    const pathD = buildShapeSvgPath(el.shapeType, 1, 1, w - 2, h - 2);
+    return (
+      <path
+        d={pathD}
+        fill={fill}
+        stroke={stroke}
+        strokeWidth={strokeWidth}
+        strokeLinejoin="round"
+        strokeDasharray={dash}
+      />
+    );
+  };
+
+  const renderInlineChart = (el: IBoardChartElement) => {
+    const plotW = Math.max(80, el.width - 40);
+    const plotH = Math.max(60, el.height - 58);
+    const allVals = el.series.flatMap((s) => s.values);
+    const maxVal = Math.max(1, ...allVals);
+
+    return (
+      <div className="yudao-boards-chart-card">
+        <div className="yudao-boards-chart-title">{el.title}</div>
+        <svg width={plotW + 20} height={plotH + 22} viewBox={`0 0 ${plotW + 20} ${plotH + 22}`}>
+          <line x1={12} y1={plotH} x2={plotW + 12} y2={plotH} stroke="#CBD5E1" strokeWidth={1} />
+          {el.categories.map((cat, cIdx) => {
+            const groupW = plotW / Math.max(1, el.categories.length);
+            const barW = Math.max(6, (groupW * 0.66) / Math.max(1, el.series.length));
+            return (
+              <g key={`${cat}-${cIdx}`}>
+                {el.series.map((s, sIdx) => {
+                  const val = s.values[cIdx] ?? 0;
+                  const bh = (val / maxVal) * (plotH - 8);
+                  const bx = 12 + cIdx * groupW + groupW * 0.16 + sIdx * barW;
+                  const by = plotH - bh;
+                  return (
+                    <rect
+                      key={`${s.name}-${sIdx}`}
+                      x={bx}
+                      y={by}
+                      width={Math.max(4, barW - 2)}
+                      height={Math.max(2, bh)}
+                      rx={2}
+                      fill={s.color ?? (sIdx === 0 ? '#93C5FD' : '#2563EB')}
+                    />
+                  );
+                })}
+                <text
+                  x={12 + cIdx * groupW + groupW / 2}
+                  y={plotH + 14}
+                  fontSize={10}
+                  fill="#64748B"
+                  textAnchor="middle"
+                >
+                  {cat}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    );
+  };
+
+  const renderInlineTable = (el: IBoardTableElement) => (
+    <div className="yudao-boards-table-card">
+      {el.title && <div className="yudao-boards-table-title">{el.title}</div>}
+      <table className="yudao-boards-inline-table">
+        <thead>
+          <tr style={{ backgroundColor: el.headerFill ?? '#EFF6FF' }}>
+            {el.headers.map((h, idx) => (
+              <th key={`${h}-${idx}`}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {el.rows.map((row, rIdx) => (
+            <tr key={`r-${rIdx}`}>
+              {el.headers.map((_, cIdx) => (
+                <td key={`c-${cIdx}`}>{row[cIdx] ?? ''}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  const gridBgClass =
+    currentSnap.gridStyle === 'dots'
+      ? 'is-grid-dots'
+      : currentSnap.gridStyle === 'lines'
+        ? 'is-grid-lines'
+        : 'is-grid-none';
+
+  const dockItems: Array<{
+    tool: BoardActiveTool;
+    label: string;
+    icon: React.ReactNode;
+    onClick?: () => void;
+  }> = [
+    { tool: 'select', label: '选择 (V)', icon: <BoardSelectIcon /> },
+    { tool: 'hand', label: '抓手 (H)', icon: <BoardHandIcon /> },
+    { tool: 'frame', label: '画框 (F)', icon: <BoardFrameIcon /> },
+    { tool: 'swimlane', label: '泳道 (S)', icon: <BoardSwimlaneIcon /> },
+    { tool: 'sticky', label: '便签 (N)', icon: <BoardStickyIcon /> },
+    {
+      tool: 'shape',
+      label: '形状',
+      icon: <BoardShapeIcon />,
+      onClick: () => {
+        selectionService.setActiveTool('shape');
+        setShapeMenuOpen((v) => !v);
+        setWidgetMenuOpen(false);
+      },
+    },
+    { tool: 'connector', label: '智能连线 (L)', icon: <BoardConnectorIcon /> },
+    { tool: 'ink', label: '自由画笔 (P)', icon: <BoardInkIcon /> },
+    { tool: 'mindmap', label: '思维导图 (M)', icon: <BoardMindmapIcon /> },
+    { tool: 'entityCard', label: '实体模型卡 (E)', icon: <BoardEntityCardIcon /> },
+    {
+      tool: 'chart',
+      label: '内嵌图表/表格',
+      icon: <BoardChartTableIcon />,
+      onClick: () => {
+        setWidgetMenuOpen((v) => !v);
+        setShapeMenuOpen(false);
+      },
+    },
+    { tool: 'comment', label: '评论图钉', icon: <BoardCommentIcon /> },
+  ];
+
+  return (
+    <div
+      ref={stageRef}
+      className={`yudao-boards-stage ${gridBgClass} ${
+        spacePressed || activeTool === 'hand' ? 'is-panning' : ''
+      } ${presentation.laserActive || activeTool === 'laser' ? 'is-laser' : ''}`}
+      data-testid="boards-infinite-canvas"
+      style={{
+        backgroundColor: currentSnap.backgroundColor || '#F8FAFC',
+        backgroundPosition: `${panX}px ${panY}px`,
+        backgroundSize: `${Math.max(8, 24 * zoom)}px ${Math.max(8, 24 * zoom)}px`,
+      }}
+      onWheel={handleWheel}
+      onPointerDown={handleStagePointerDown}
+      onPointerMove={handleStagePointerMove}
+      onPointerUp={handleStagePointerUp}
+    >
+      {/* Top Collaboration, Frame Presentation Tour, Workshop Timer & Multi-Format Export Bar */}
+      <div
+        className="yudao-boards-top-bar"
+        data-testid="boards-top-bar"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <div className="yudao-boards-tour-group">
+          <button
+            type="button"
+            className={`yudao-boards-top-btn ${presentation.active ? 'is-active' : ''}`}
+            data-testid="boards-tour-toggle"
+            onClick={() =>
+              commandService.syncExecuteCommand(StartBoardPresentationOperation.id, {
+                active: !presentation.active,
+                frameIndex: 0,
+              })
+            }
+          >
+            <BoardPlayTourIcon />
+            <span>
+              {presentation.active
+                ? `画框放映 (${presentation.frameIndex + 1}/${Math.max(1, framesOrdered.length)})`
+                : '画框演示放映'}
+            </span>
+          </button>
+
+          {presentation.active && framesOrdered.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="yudao-boards-top-btn"
+                onClick={() => stepPresentationFrame(-1)}
+              >
+                上一帧
+              </button>
+              <button
+                type="button"
+                className="yudao-boards-top-btn"
+                onClick={() => stepPresentationFrame(1)}
+              >
+                下一帧
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            className={`yudao-boards-top-btn ${presentation.laserActive ? 'is-laser-active' : ''}`}
+            data-testid="boards-laser-toggle"
+            onClick={() =>
+              selectionService.setPresentationState({
+                laserActive: !presentation.laserActive,
+              })
+            }
+          >
+            <BoardLaserIcon />
+            <span>激光笔</span>
+          </button>
+        </div>
+
+        <div className="yudao-boards-timer-group" data-testid="boards-workshop-timer">
+          <BoardTimerIcon />
+          <span className="yudao-boards-timer-clock">{formatCountdown(timer.remainingSec)}</span>
+          <button type="button" onClick={() => setTimerPreset(3)}>
+            3m
+          </button>
+          <button type="button" onClick={() => setTimerPreset(5)}>
+            5m
+          </button>
+          <button type="button" onClick={() => setTimerPreset(10)}>
+            10m
+          </button>
+          <button
+            type="button"
+            className="is-accent"
+            onClick={() => selectionService.setTimerState({ running: !timer.running })}
+          >
+            {timer.running ? '暂停' : '开始'}
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              selectionService.setTimerState({
+                remainingSec: timer.durationSec,
+                running: false,
+              })
+            }
+          >
+            重置
+          </button>
+        </div>
+
+        <div className="yudao-boards-export-group" data-testid="boards-export-bar">
+          <BoardDownloadIcon />
+          {(['svg', 'png', 'pdf', 'pptx', 'csv'] as const).map((fmt) => (
+            <button
+              key={fmt}
+              type="button"
+              className="yudao-boards-export-chip"
+              data-testid={`boards-export-${fmt}`}
+              onClick={() =>
+                void commandService.executeCommand(ExportBoardFileOperation.id, { format: fmt })
+              }
+            >
+              {fmt.toUpperCase()}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="yudao-boards-top-btn"
+            onClick={() => commandService.syncExecuteCommand(ToggleBoardInspectorOperation.id)}
+            title="切换右侧属性检查器"
+          >
+            <BoardInspectorIcon />
+          </button>
+        </div>
+      </div>
+
+      {/* Floating Left Creation Dock */}
+      <div
+        className="yudao-boards-creation-dock"
+        data-testid="boards-creation-dock"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        {dockItems.map((item) => {
+          const isActive = activeTool === item.tool;
+          return (
+            <button
+              key={item.tool}
+              type="button"
+              className={`yudao-boards-dock-btn ${isActive ? 'is-active' : ''}`}
+              title={item.label}
+              data-testid={`boards-dock-${item.tool}`}
+              onClick={() => {
+                if (item.onClick) {
+                  item.onClick();
+                } else {
+                  selectionService.setActiveTool(item.tool);
+                  setShapeMenuOpen(false);
+                  setWidgetMenuOpen(false);
+                }
+              }}
+            >
+              {item.icon}
+              <span className="yudao-boards-dock-label">{item.label}</span>
+            </button>
+          );
+        })}
+
+        <div className="yudao-boards-dock-divider" />
+
+        <button
+          type="button"
+          className="yudao-boards-dock-btn is-mermaid"
+          data-testid="boards-dock-mermaid"
+          title="流程图代码互转 (Mermaid)"
+          onClick={() =>
+            commandService.syncExecuteCommand(OpenBoardMermaidModalOperation.id, { open: true })
+          }
+        >
+          <BoardMermaidIcon />
+          <span className="yudao-boards-dock-label">流程图代码互转 (Mermaid)</span>
+        </button>
+
+        {shapeMenuOpen && (
+          <div className="yudao-boards-dock-popover" data-testid="boards-shape-popover">
+            {QUICK_SHAPES.map((s) => (
+              <button
+                key={s.type}
+                type="button"
+                className={activeShapeType === s.type ? 'is-selected' : ''}
+                onClick={() => {
+                  selectionService.setActiveShapeType(s.type);
+                  selectionService.setActiveTool('shape');
+                  setShapeMenuOpen(false);
+                }}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {widgetMenuOpen && (
+          <div className="yudao-boards-dock-popover">
+            <button
+              type="button"
+              onClick={() => {
+                selectionService.setActiveTool('chart');
+                setWidgetMenuOpen(false);
+              }}
+            >
+              插入矢量图表 (Chart)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                selectionService.setActiveTool('table');
+                setWidgetMenuOpen(false);
+              }}
+            >
+              插入数据网格表 (Table)
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Transformed Infinite Canvas World Plane */}
+      <div
+        className="yudao-boards-world"
+        style={{
+          transform: `translate(${panX}px, ${panY}px) scale(${zoom})`,
+          transformOrigin: '0 0',
+        }}
+      >
+        {/* Vector Layer for Mindmap Branches, Smart Connectors, Ink Strokes & Laser Trail */}
+        <svg className="yudao-boards-vector-overlay" overflow="visible">
+          <defs>
+            <marker
+              id="canvas-marker-arrow"
+              viewBox="0 0 10 10"
+              refX="9"
+              refY="5"
+              markerWidth="7"
+              markerHeight="7"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="context-stroke" />
+            </marker>
+            <marker
+              id="canvas-marker-triangle"
+              viewBox="0 0 12 12"
+              refX="11"
+              refY="6"
+              markerWidth="9"
+              markerHeight="9"
+              orient="auto-start-reverse"
+            >
+              <path
+                d="M 1 1.5 L 11 6 L 1 10.5 z"
+                fill="#FFFFFF"
+                stroke="context-stroke"
+                strokeWidth="1.5"
+              />
+            </marker>
+            <marker
+              id="canvas-marker-diamond"
+              viewBox="0 0 14 10"
+              refX="13"
+              refY="5"
+              markerWidth="10"
+              markerHeight="8"
+              orient="auto-start-reverse"
+            >
+              <path
+                d="M 1 5 L 7 1 L 13 5 L 7 9 z"
+                fill="#FFFFFF"
+                stroke="context-stroke"
+                strokeWidth="1.5"
+              />
+            </marker>
+            <marker
+              id="canvas-marker-filledDiamond"
+              viewBox="0 0 14 10"
+              refX="13"
+              refY="5"
+              markerWidth="10"
+              markerHeight="8"
+              orient="auto-start-reverse"
+            >
+              <path d="M 1 5 L 7 1 L 13 5 L 7 9 z" fill="context-stroke" />
+            </marker>
+            <marker
+              id="canvas-marker-crowsFootOne"
+              viewBox="0 0 12 12"
+              refX="10"
+              refY="6"
+              markerWidth="9"
+              markerHeight="9"
+              orient="auto-start-reverse"
+            >
+              <path
+                d="M 6 1 L 6 11 M 10 1 L 10 11"
+                fill="none"
+                stroke="context-stroke"
+                strokeWidth="1.6"
+              />
+            </marker>
+            <marker
+              id="canvas-marker-crowsFootMany"
+              viewBox="0 0 14 12"
+              refX="12"
+              refY="6"
+              markerWidth="10"
+              markerHeight="9"
+              orient="auto-start-reverse"
+            >
+              <path
+                d="M 2 6 L 12 1 M 2 6 L 12 6 M 2 6 L 12 11 M 2 1 L 2 11"
+                fill="none"
+                stroke="context-stroke"
+                strokeWidth="1.5"
+              />
+            </marker>
+          </defs>
+
+          {/* Mindmap Cubic Bezier Branches */}
+          {visibleMindmaps.map((mm) => {
+            if (!mm.parentId) return null;
+            const parent = effectiveElementsMap[mm.parentId];
+            if (!parent || parent.type !== 'mindmap' || parent.collapsed) return null;
+            const isLeft = mm.x + mm.width / 2 < parent.x + parent.width / 2;
+            const sx = isLeft ? parent.x : parent.x + parent.width;
+            const sy = parent.y + parent.height / 2;
+            const ex = isLeft ? mm.x + mm.width : mm.x;
+            const ey = mm.y + mm.height / 2;
+            const mx = (sx + ex) / 2;
+            return (
+              <path
+                key={`mm-branch-${mm.id}`}
+                d={`M ${sx} ${sy} C ${mx} ${sy}, ${mx} ${ey}, ${ex} ${ey}`}
+                fill="none"
+                stroke={mm.branchColor || parent.branchColor || '#2563EB'}
+                strokeWidth={2.4}
+                strokeLinecap="round"
+              />
+            );
+          })}
+
+          {/* Smart Routed Connectors */}
+          {connectors.map((conn) => {
+            const routed = computeBoardConnectorPath(conn, effectiveElementsMap);
+            const isSelected = selectedIds.includes(conn.id);
+            const mStart =
+              conn.startMarker && conn.startMarker !== 'none'
+                ? `url(#canvas-marker-${conn.startMarker})`
+                : undefined;
+            const mEnd =
+              conn.endMarker && conn.endMarker !== 'none'
+                ? `url(#canvas-marker-${conn.endMarker})`
+                : undefined;
+
+            return (
+              <g
+                key={conn.id}
+                data-element-id={conn.id}
+                data-element-type="connector"
+                className="yudao-boards-connector-group"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  selectionService.selectElements([conn.id]);
+                }}
+              >
+                {/* Wide transparent hit target */}
+                <path
+                  d={routed.svgPath}
+                  fill="none"
+                  stroke="transparent"
+                  strokeWidth={14}
+                  style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+                />
+                <path
+                  d={routed.svgPath}
+                  fill="none"
+                  stroke={isSelected ? '#2563EB' : conn.stroke}
+                  strokeWidth={isSelected ? conn.strokeWidth + 1 : conn.strokeWidth}
+                  strokeDasharray={conn.dashed ? '6 4' : undefined}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  markerStart={mStart}
+                  markerEnd={mEnd}
+                />
+                {conn.label && (
+                  <g transform={`translate(${routed.labelPosition.x}, ${routed.labelPosition.y})`}>
+                    <rect
+                      x={-Math.max(24, conn.label.length * 6 + 8)}
+                      y={-11}
+                      width={Math.max(48, conn.label.length * 12 + 16)}
+                      height={22}
+                      rx={6}
+                      fill="#FFFFFF"
+                      stroke={isSelected ? '#2563EB' : '#CBD5E1'}
+                      strokeWidth={1}
+                    />
+                    <text
+                      x={0}
+                      y={4}
+                      textAnchor="middle"
+                      fontSize={11}
+                      fontWeight={600}
+                      fill="#334155"
+                    >
+                      {conn.label}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* Freehand Ink Elements */}
+          {orderedElements
+            .filter((el) => el.type === 'ink')
+            .map((ink) => {
+              if (ink.type !== 'ink' || ink.points.length === 0) return null;
+              const d = ink.points
+                .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x} ${p.y}`)
+                .join(' ');
+              return (
+                <path
+                  key={ink.id}
+                  data-element-id={ink.id}
+                  d={d}
+                  fill="none"
+                  stroke={ink.stroke}
+                  strokeWidth={ink.strokeWidth}
+                  opacity={ink.opacity}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+                  onPointerDown={(e) => handleElementPointerDown(e, ink)}
+                />
+              );
+            })}
+
+          {/* Live Ink Drawing Preview */}
+          {inkDraft && inkDraft.length >= 2 && (
+            <path
+              d={inkDraft.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ')}
+              fill="none"
+              stroke="#2563EB"
+              strokeWidth={3}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+
+          {/* Live Smart Connector Drag Preview */}
+          {connectingDraft && (
+            <line
+              x1={connectingDraft.startX}
+              y1={connectingDraft.startY}
+              x2={connectingDraft.currX}
+              y2={connectingDraft.currY}
+              stroke="#2563EB"
+              strokeWidth={2}
+              strokeDasharray="5 4"
+              markerEnd="url(#canvas-marker-arrow)"
+            />
+          )}
+
+          {/* Laser Pointer Trail */}
+          {laserTrail.length >= 2 && (
+            <polyline
+              points={laserTrail.map((p) => `${p.x},${p.y}`).join(' ')}
+              fill="none"
+              stroke="#EF4444"
+              strokeWidth={4}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              opacity={0.85}
+            />
+          )}
+        </svg>
+
+        {/* DOM Interactive Nodes Layer */}
+        {orderedElements.map((el) => {
+          if (el.type === 'connector' || el.type === 'ink') return null;
+          if (el.type === 'mindmap' && isMindmapNodeCollapsedHidden(el, effectiveElementsMap)) {
+            return null;
+          }
+
+          const isSelected = selectedIds.includes(el.id);
+          const isEditing = editingId === el.id;
+          const isHovered = hoveredElementId === el.id;
+          const showPorts =
+            el.type !== 'frame' &&
+            el.type !== 'swimlane' &&
+            (isHovered || isSelected || activeTool === 'connector');
+
+          return (
+            <div
+              key={el.id}
+              data-element-id={el.id}
+              data-element-type={el.type}
+              className={`yudao-boards-element is-${el.type} ${isSelected ? 'is-selected' : ''}`}
+              style={{
+                left: el.x,
+                top: el.y,
+                width: el.width,
+                height: el.height,
+                transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+              }}
+              onPointerEnter={() => setHoveredElementId(el.id)}
+              onPointerLeave={() =>
+                setHoveredElementId((curr) => (curr === el.id ? null : curr))
+              }
+              onPointerDown={(e) => handleElementPointerDown(e, el)}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                startInlineEdit(el);
+              }}
+            >
+              {/* 1. FRAME */}
+              {el.type === 'frame' && (
+                <div
+                  className="yudao-boards-frame-box"
+                  style={{
+                    backgroundColor: (el as IBoardFrameElement).backgroundColor ?? '#FFFFFF',
+                    borderColor: (el as IBoardFrameElement).borderColor ?? '#CBD5E1',
+                  }}
+                >
+                  <div className="yudao-boards-frame-header-pill">
+                    {isEditing ? (
+                      <input
+                        autoFocus
+                        value={editingDraft}
+                        onChange={(e) => setEditingDraft(e.target.value)}
+                        onBlur={commitInlineEdit}
+                        onKeyDown={(e) => e.key === 'Enter' && commitInlineEdit()}
+                      />
+                    ) : (
+                      <span>{el.title}</span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* 2. SWIMLANE */}
+              {el.type === 'swimlane' && (
+                <div
+                  className="yudao-boards-swimlane-box"
+                  style={{ borderColor: el.borderColor ?? '#94A3B8' }}
+                >
+                  <div className="yudao-boards-swimlane-header">{el.title}</div>
+                  <div
+                    className={`yudao-boards-swimlane-lanes is-${
+                      (el as IBoardSwimlaneElement).orientation
+                    }`}
+                  >
+                    {el.lanes.map((lane) => (
+                      <div
+                        key={lane.id}
+                        className="yudao-boards-swimlane-lane"
+                        style={{ backgroundColor: lane.color ?? '#F8FAFC' }}
+                      >
+                        <div className="yudao-boards-swimlane-lane-title">{lane.title}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 3. STICKY NOTE */}
+              {el.type === 'sticky' && (() => {
+                const sticky = el as IBoardStickyElement;
+                const pal = resolveStickyPalette(sticky.color);
+                return (
+                  <div
+                    className="yudao-boards-sticky-card"
+                    style={{
+                      backgroundColor: pal.fill,
+                      borderColor: pal.border,
+                      color: pal.text,
+                    }}
+                  >
+                    {isEditing ? (
+                      <textarea
+                        autoFocus
+                        className="yudao-boards-inline-editor"
+                        value={editingDraft}
+                        onChange={(e) => setEditingDraft(e.target.value)}
+                        onBlur={commitInlineEdit}
+                      />
+                    ) : (
+                      <div className="yudao-boards-sticky-text">{sticky.text}</div>
+                    )}
+                    <div className="yudao-boards-sticky-footer">
+                      <span className="yudao-boards-sticky-author">{sticky.author ?? ''}</span>
+                      <button
+                        type="button"
+                        className="yudao-boards-vote-btn"
+                        data-testid={`sticky-vote-${sticky.id}`}
+                        style={{ backgroundColor: pal.badgeFill, borderColor: pal.border }}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          commandService.syncExecuteCommand(VoteBoardStickyCommand.id, {
+                            unitId,
+                            elementId: sticky.id,
+                          });
+                        }}
+                      >
+                        <BoardVoteThumbIcon />
+                        <span>+{sticky.votes.length}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* 4. SHAPE */}
+              {el.type === 'shape' && (
+                <div className="yudao-boards-shape-card">
+                  <svg
+                    width={el.width}
+                    height={el.height}
+                    viewBox={`0 0 ${el.width} ${el.height}`}
+                    className="yudao-boards-shape-svg"
+                  >
+                    {renderShapeNode(el)}
+                  </svg>
+                  {isEditing ? (
+                    <textarea
+                      autoFocus
+                      className="yudao-boards-inline-editor is-centered"
+                      value={editingDraft}
+                      onChange={(e) => setEditingDraft(e.target.value)}
+                      onBlur={commitInlineEdit}
+                    />
+                  ) : (
+                    <div
+                      className={`yudao-boards-shape-label ${
+                        el.shapeType === 'actor' ? 'is-actor-label' : ''
+                      }`}
+                      style={{ color: el.textColor, fontSize: el.fontSize ?? 13 }}
+                    >
+                      {el.text}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 5. TEXT */}
+              {el.type === 'text' && (
+                <div
+                  className="yudao-boards-text-block"
+                  style={{
+                    fontSize: el.fontSize,
+                    fontWeight: el.fontWeight,
+                    color: el.color,
+                    textAlign: el.align,
+                  }}
+                >
+                  {isEditing ? (
+                    <textarea
+                      autoFocus
+                      className="yudao-boards-inline-editor"
+                      value={editingDraft}
+                      onChange={(e) => setEditingDraft(e.target.value)}
+                      onBlur={commitInlineEdit}
+                    />
+                  ) : (
+                    el.text
+                  )}
+                </div>
+              )}
+
+              {/* 6. MINDMAP NODE */}
+              {el.type === 'mindmap' && (() => {
+                const mm = el as IBoardMindmapElement;
+                const isRoot = !mm.parentId;
+                const hasChildren = Object.values(currentSnap.elements).some(
+                  (c) => c.type === 'mindmap' && c.parentId === mm.id
+                );
+                return (
+                  <div
+                    className={`yudao-boards-mindmap-pill ${isRoot ? 'is-root' : ''}`}
+                    style={{
+                      backgroundColor: mm.fill ?? (isRoot ? '#2563EB' : '#FFFFFF'),
+                      borderColor: mm.branchColor ?? '#2563EB',
+                      color: mm.textColor ?? (isRoot ? '#FFFFFF' : '#0F172A'),
+                    }}
+                  >
+                    {isEditing ? (
+                      <textarea
+                        autoFocus
+                        className="yudao-boards-inline-editor is-centered"
+                        value={editingDraft}
+                        onChange={(e) => setEditingDraft(e.target.value)}
+                        onBlur={commitInlineEdit}
+                      />
+                    ) : (
+                      <span className="yudao-boards-mindmap-text">{mm.text}</span>
+                    )}
+
+                    {hasChildren && (
+                      <button
+                        type="button"
+                        className="yudao-boards-mm-collapse-btn"
+                        title={mm.collapsed ? '展开子分支' : '折叠子分支'}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+                            unitId,
+                            updates: [{ id: mm.id, patch: { collapsed: !mm.collapsed } }],
+                          });
+                        }}
+                      >
+                        {mm.collapsed ? '+' : '-'}
+                      </button>
+                    )}
+
+                    {isSelected && (
+                      <div
+                        className="yudao-boards-mm-quick-actions"
+                        onPointerDown={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commandService.syncExecuteCommand(AddMindmapChildCommand.id, {
+                              unitId,
+                              parentId: mm.id,
+                            })
+                          }
+                        >
+                          + 子节点
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            commandService.syncExecuteCommand(AddMindmapSiblingCommand.id, {
+                              unitId,
+                              nodeId: mm.id,
+                            })
+                          }
+                        >
+                          + 同级
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* 7. ENTITY CARD (ERD / UML / KANBAN) */}
+              {el.type === 'entityCard' && (() => {
+                const card = el as IBoardEntityCardElement;
+                return (
+                  <div className="yudao-boards-entity-card">
+                    <div
+                      className="yudao-boards-entity-header"
+                      style={{
+                        backgroundColor:
+                          card.headerColor ?? (card.cardKind === 'uml' ? '#7C3AED' : '#1D4ED8'),
+                      }}
+                    >
+                      {card.stereotype && (
+                        <div className="yudao-boards-entity-stereo">&lt;&lt;{card.stereotype}&gt;&gt;</div>
+                      )}
+                      <div className="yudao-boards-entity-title">{card.title}</div>
+                    </div>
+                    <div className="yudao-boards-entity-body">
+                      {card.fields.map((f, idx) => (
+                        <div key={`${f.name}-${idx}`} className="yudao-boards-entity-row">
+                          <span className="yudao-boards-entity-col-name">
+                            {f.pk && <b className="is-pk">PK</b>}
+                            {f.fk && <b className="is-fk">FK</b>}
+                            {f.visibility && <code>{f.visibility}</code>}
+                            {f.name}
+                          </span>
+                          <span className="yudao-boards-entity-col-type">{f.type}</span>
+                        </div>
+                      ))}
+                      {card.methods && card.methods.length > 0 && (
+                        <div className="yudao-boards-entity-methods">
+                          {card.methods.map((m, mIdx) => (
+                            <div key={`${m}-${mIdx}`} className="yudao-boards-entity-method">
+                              {m}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* 8. INLINE TABLE & 9. INLINE CHART & 10. IMAGE */}
+              {el.type === 'table' && renderInlineTable(el)}
+              {el.type === 'chart' && renderInlineChart(el)}
+              {el.type === 'image' && (
+                <img
+                  src={el.src}
+                  alt={el.caption ?? 'board-image'}
+                  className="yudao-boards-image-el"
+                  style={{ objectFit: el.fit ?? 'contain' }}
+                  draggable={false}
+                />
+              )}
+
+              {/* Smart Connector Port Anchor Dots */}
+              {showPorts &&
+                PORT_SIDES.map((pSide) => (
+                  <span
+                    key={pSide}
+                    className={`yudao-boards-port-dot is-${pSide}`}
+                    title={`拖拽从 ${pSide} 端口创建智能连线`}
+                    onPointerDown={(e) => handlePortPointerDown(e, el, pSide)}
+                  />
+                ))}
+
+              {/* 8-Way Resize Handles */}
+              {isSelected &&
+                !el.locked &&
+                RESIZE_HANDLES.map((dir) => (
+                  <span
+                    key={dir}
+                    className={`yudao-boards-resize-handle is-${dir}`}
+                    onPointerDown={(e) => handleResizePointerDown(e, el, dir)}
+                  />
+                ))}
+            </div>
+          );
+        })}
+
+        {/* Collaboration Comment Pins */}
+        {currentSnap.comments.map((pin, idx) => (
+          <div
+            key={pin.id}
+            className="yudao-boards-comment-pin"
+            style={{ left: pin.x, top: pin.y }}
+            title={`${pin.author}: ${pin.text}`}
+          >
+            <span className="yudao-boards-pin-badge">{idx + 1}</span>
+            <div className="yudao-boards-pin-popover">
+              <strong>{pin.author}</strong>
+              <p>{pin.text}</p>
+            </div>
+          </div>
+        ))}
+
+        {/* Marquee Multi-Select Box */}
+        {marqueeBox && (
+          <div
+            className="yudao-boards-marquee"
+            style={{
+              left: Math.min(marqueeBox.x1, marqueeBox.x2),
+              top: Math.min(marqueeBox.y1, marqueeBox.y2),
+              width: Math.abs(marqueeBox.x2 - marqueeBox.x1),
+              height: Math.abs(marqueeBox.y2 - marqueeBox.y1),
+            }}
+          />
+        )}
+      </div>
+
+      {/* Bottom-Right Minimap (鹰眼小地图) */}
+      <div
+        className="yudao-boards-minimap"
+        data-testid="boards-minimap"
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <div className="yudao-boards-minimap-header">
+          <span>鹰眼小地图</span>
+          <button
+            type="button"
+            title="适应屏幕"
+            onClick={() => commandService.syncExecuteCommand(FitBoardToScreenOperation.id)}
+          >
+            <BoardFitScreenIcon />
+          </button>
+        </div>
+        <svg
+          width={minimapW}
+          height={minimapH}
+          viewBox={`0 0 ${minimapW} ${minimapH}`}
+          onClick={handleMinimapClick}
+        >
+          <rect width={minimapW} height={minimapH} rx={6} fill="#F1F5F9" />
+          {orderedElements.map((el) => {
+            if (el.type === 'connector' || el.type === 'ink') return null;
+            const rx = (el.x - worldBounds.x) * mmScale;
+            const ry = (el.y - worldBounds.y) * mmScale;
+            const rw = Math.max(3, el.width * mmScale);
+            const rh = Math.max(2, el.height * mmScale);
+            const fill =
+              el.type === 'frame'
+                ? '#E2E8F0'
+                : el.type === 'sticky'
+                  ? '#FCD34D'
+                  : el.type === 'entityCard'
+                    ? '#C4B5FD'
+                    : el.type === 'mindmap'
+                      ? '#6EE7B7'
+                      : '#93C5FD';
+            return (
+              <rect
+                key={`mm-${el.id}`}
+                x={rx}
+                y={ry}
+                width={rw}
+                height={rh}
+                rx={1.5}
+                fill={fill}
+                stroke="#64748B"
+                strokeWidth={0.4}
+              />
+            );
+          })}
+          <rect
+            x={(viewWorldX - worldBounds.x) * mmScale}
+            y={(viewWorldY - worldBounds.y) * mmScale}
+            width={Math.max(12, viewWorldW * mmScale)}
+            height={Math.max(10, viewWorldH * mmScale)}
+            fill="rgba(37, 99, 235, 0.12)"
+            stroke="#2563EB"
+            strokeWidth={1.4}
+            rx={2}
+          />
+        </svg>
+      </div>
+    </div>
+  );
+};

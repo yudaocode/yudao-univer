@@ -1,0 +1,40 @@
+const enUS = {
+  slides: {
+    ribbon: {
+      slideShowTab: 'Slide Show',
+      newSlide: 'New Slide',
+      duplicateSlide: 'Duplicate Slide',
+      insertText: 'Text Box',
+      insertShape: 'Shape',
+      insertConnector: 'Connector',
+      insertTable: 'Table',
+      insertChart: 'Chart',
+      insertSmartArt: 'SmartArt',
+      insertImage: 'Image',
+      alignLeft: 'Align Left',
+      alignCenter: 'Align Center',
+      alignRight: 'Align Right',
+      deleteElement: 'Delete Element',
+      findReplace: 'Find & Replace',
+      inspector: 'Inspector & Animations',
+      importPptx: 'Import PPTX',
+      exportPptx: 'Export PPTX',
+      exportPdf: 'Export PDF',
+      playFromStart: 'From Beginning',
+      playCurrent: 'From Current Slide',
+      presenterView: 'Presenter View',
+      toggleGrid: 'Toggle Grid',
+      toggleSnap: 'Smart Guides',
+      toggleNotes: 'Speaker Notes',
+      zoomReset: 'Reset Zoom',
+    },
+    sidebar: {
+      inspectorTitle: 'Slide Properties & Animations',
+      sorterTitle: 'Slide Sorter',
+      newSlide: 'New Slide',
+      newSection: 'Add Section',
+    },
+  },
+};
+
+export default enUS;

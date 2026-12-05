@@ -1,0 +1,597 @@
+import { ICommandService, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
+import { useDependency, useObservable } from '@univerjs/ui';
+import {
+  AddMindmapChildCommand,
+  AddMindmapSiblingCommand,
+  AlignBoardElementsCommand,
+  BOARD_STICKY_PALETTE,
+  type BoardAlignmentMode,
+  type BoardConnectorMarker,
+  type BoardEntityCardKind,
+  type BoardGridStyle,
+  type BoardRouteType,
+  type BoardShapeType,
+  type BoardStickyColor,
+  type BoardUnitModel,
+  DeleteBoardElementsCommand,
+  GroupBoardElementsInFrameCommand,
+  type IBoardElement,
+  type IBoardEntityField,
+  IBoardSelectionService,
+  LayoutBoardMindmapCommand,
+  UpdateBoardElementsCommand,
+  UpdateBoardPropsCommand,
+} from '@yudaocode/univer-boards';
+import React from 'react';
+import { of } from 'rxjs';
+import {
+  BoardAlignCenterIcon,
+  BoardAlignLeftIcon,
+  BoardAlignRightIcon,
+  BoardPlusIcon,
+  BoardTrashIcon,
+} from '../../icons/board-icons';
+
+const SHAPE_TYPES: Array<{ value: BoardShapeType; label: string }> = [
+  { value: 'rect', label: '矩形 (Rect)' },
+  { value: 'roundRect', label: '圆角矩形 (Round)' },
+  { value: 'diamond', label: '判定菱形 (Diamond)' },
+  { value: 'ellipse', label: '椭圆/圆 (Ellipse)' },
+  { value: 'parallelogram', label: '平行四边形 (I/O)' },
+  { value: 'cylinder', label: '数据库圆柱 (DB)' },
+  { value: 'hexagon', label: '六边形网关 (Hex)' },
+  { value: 'cloud', label: '云节点 (Cloud)' },
+  { value: 'document', label: '文档节点 (Doc)' },
+  { value: 'actor', label: '参与者 (Actor)' },
+  { value: 'callout', label: '标注气泡 (Callout)' },
+];
+
+const MARKER_OPTIONS: Array<{ value: BoardConnectorMarker; label: string }> = [
+  { value: 'none', label: '无端点 (None)' },
+  { value: 'arrow', label: '标准箭头 (Arrow)' },
+  { value: 'triangle', label: 'UML 继承空心三角' },
+  { value: 'diamond', label: 'UML 聚合空心菱形' },
+  { value: 'filledDiamond', label: 'UML 组合实心菱形' },
+  { value: 'crowsFootOne', label: 'ER 一对一 (||)' },
+  { value: 'crowsFootMany', label: 'ER 一对多 (o{)' },
+];
+
+export const BoardsInspectorPanel: React.FC = () => {
+  const instanceService = useDependency(IUniverInstanceService);
+  const commandService = useDependency(ICommandService);
+  const selectionService = useDependency(IBoardSelectionService);
+
+  const unit = useObservable(
+    () => instanceService.getCurrentTypeOfUnit$<BoardUnitModel>(UniverInstanceType.UNIVER_BOARD),
+    instanceService.getCurrentUnitOfType<BoardUnitModel>(UniverInstanceType.UNIVER_BOARD),
+    false,
+    [instanceService]
+  );
+
+  const snapshot = useObservable(
+    () => (unit ? unit.snapshotChanged$ : of(null)),
+    unit ? unit.getSnapshot() : null,
+    false,
+    [unit]
+  );
+
+  const selectedIds = useObservable(
+    selectionService.selectedIds$,
+    selectionService.getSelectedIds()
+  );
+
+  const currentSnap = snapshot ?? unit?.getSnapshot() ?? null;
+  if (!currentSnap || !unit) {
+    return <div className="yudao-boards-inspector">暂无活跃白板</div>;
+  }
+
+  const unitId = unit.getUnitId();
+  const selectedElements = selectedIds
+    .map((id) => currentSnap.elements[id])
+    .filter((el): el is IBoardElement => Boolean(el));
+
+  const primary = selectedElements[0] ?? null;
+
+  const patchElement = (id: string, patch: Partial<IBoardElement> & Record<string, unknown>) => {
+    commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+      unitId,
+      updates: [{ id, patch }],
+    });
+  };
+
+  const runAlign = (alignment: BoardAlignmentMode) => {
+    commandService.syncExecuteCommand(AlignBoardElementsCommand.id, {
+      unitId,
+      elementIds: selectedIds,
+      alignment,
+    });
+  };
+
+  return (
+    <div className="yudao-boards-inspector" data-testid="boards-inspector-panel">
+      {/* Canvas Global Settings when nothing is selected */}
+      {selectedElements.length === 0 && (
+        <div className="yudao-boards-inspector-group">
+          <div className="yudao-boards-inspector-heading">画布全局设置</div>
+          <label className="yudao-boards-field-row">
+            <span>白板名称</span>
+            <input
+              type="text"
+              value={currentSnap.name}
+              onChange={(e) =>
+                commandService.syncExecuteCommand(UpdateBoardPropsCommand.id, {
+                  unitId,
+                  patch: { name: e.target.value },
+                })
+              }
+            />
+          </label>
+          <label className="yudao-boards-field-row">
+            <span>网格样式</span>
+            <select
+              value={currentSnap.gridStyle}
+              onChange={(e) =>
+                commandService.syncExecuteCommand(UpdateBoardPropsCommand.id, {
+                  unitId,
+                  patch: { gridStyle: e.target.value as BoardGridStyle },
+                })
+              }
+            >
+              <option value="dots">点阵网格 (Dots)</option>
+              <option value="lines">方格辅助线 (Lines)</option>
+              <option value="none">纯色无网格 (None)</option>
+            </select>
+          </label>
+          <label className="yudao-boards-field-row">
+            <span>画布底色</span>
+            <input
+              type="color"
+              value={currentSnap.backgroundColor || '#F8FAFC'}
+              onChange={(e) =>
+                commandService.syncExecuteCommand(UpdateBoardPropsCommand.id, {
+                  unitId,
+                  patch: { backgroundColor: e.target.value },
+                })
+              }
+            />
+          </label>
+          <label className="yudao-boards-checkbox-label">
+            <input
+              type="checkbox"
+              checked={currentSnap.snapToGrid !== false}
+              onChange={(e) =>
+                commandService.syncExecuteCommand(UpdateBoardPropsCommand.id, {
+                  unitId,
+                  patch: { snapToGrid: e.target.checked },
+                })
+              }
+            />
+            <span>启用网格智能吸附对齐</span>
+          </label>
+        </div>
+      )}
+
+      {/* Multi-selection Alignment & Frame Grouping */}
+      {selectedElements.length >= 1 && (
+        <div className="yudao-boards-inspector-group">
+          <div className="yudao-boards-inspector-heading">
+            已选中 {selectedElements.length} 个元素 ({primary?.type})
+          </div>
+          {selectedElements.length >= 2 && (
+            <div className="yudao-boards-align-bar" data-testid="boards-align-bar">
+              <button type="button" title="左对齐" onClick={() => runAlign('left')}>
+                <BoardAlignLeftIcon />
+              </button>
+              <button type="button" title="水平居中" onClick={() => runAlign('center')}>
+                <BoardAlignCenterIcon />
+              </button>
+              <button type="button" title="右对齐" onClick={() => runAlign('right')}>
+                <BoardAlignRightIcon />
+              </button>
+              <button type="button" title="顶对齐" onClick={() => runAlign('top')}>
+                顶
+              </button>
+              <button type="button" title="垂直居中" onClick={() => runAlign('middle')}>
+                中
+              </button>
+              <button type="button" title="底对齐" onClick={() => runAlign('bottom')}>
+                底
+              </button>
+              {selectedElements.length >= 3 && (
+                <>
+                  <button type="button" title="水平等距分布" onClick={() => runAlign('distribute-h')}>
+                    等宽距
+                  </button>
+                  <button type="button" title="垂直等距分布" onClick={() => runAlign('distribute-v')}>
+                    等高距
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          <div className="yudao-boards-inline-actions">
+            <button
+              type="button"
+              className="yudao-boards-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(GroupBoardElementsInFrameCommand.id, {
+                  unitId,
+                  elementIds: selectedIds,
+                })
+              }
+            >
+              打包为演示画框
+            </button>
+            <button
+              type="button"
+              className="yudao-boards-mini-btn is-danger"
+              onClick={() =>
+                commandService.syncExecuteCommand(DeleteBoardElementsCommand.id, {
+                  unitId,
+                  elementIds: selectedIds,
+                })
+              }
+            >
+              <BoardTrashIcon /> 删除
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Geometry Controls */}
+      {primary && (
+        <div className="yudao-boards-inspector-group">
+          <div className="yudao-boards-inspector-heading">坐标与尺寸</div>
+          <div className="yudao-boards-coord-grid">
+            <label>
+              <span>X</span>
+              <input
+                type="number"
+                value={Math.round(primary.x)}
+                onChange={(e) => patchElement(primary.id, { x: Number(e.target.value) || 0 })}
+              />
+            </label>
+            <label>
+              <span>Y</span>
+              <input
+                type="number"
+                value={Math.round(primary.y)}
+                onChange={(e) => patchElement(primary.id, { y: Number(e.target.value) || 0 })}
+              />
+            </label>
+            <label>
+              <span>W</span>
+              <input
+                type="number"
+                value={Math.round(primary.width)}
+                onChange={(e) =>
+                  patchElement(primary.id, { width: Math.max(24, Number(e.target.value) || 24) })
+                }
+              />
+            </label>
+            <label>
+              <span>H</span>
+              <input
+                type="number"
+                value={Math.round(primary.height)}
+                onChange={(e) =>
+                  patchElement(primary.id, { height: Math.max(20, Number(e.target.value) || 20) })
+                }
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* Shape Inspector */}
+      {primary?.type === 'shape' && (
+        <div className="yudao-boards-inspector-group">
+          <div className="yudao-boards-inspector-heading">流程图形状外观</div>
+          <label className="yudao-boards-field-row">
+            <span>几何类型</span>
+            <select
+              value={primary.shapeType}
+              onChange={(e) =>
+                patchElement(primary.id, { shapeType: e.target.value as BoardShapeType })
+              }
+            >
+              {SHAPE_TYPES.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="yudao-boards-field-row">
+            <span>填充色</span>
+            <input
+              type="color"
+              value={primary.fill}
+              onChange={(e) => patchElement(primary.id, { fill: e.target.value })}
+            />
+          </label>
+          <label className="yudao-boards-field-row">
+            <span>描边色</span>
+            <input
+              type="color"
+              value={primary.stroke}
+              onChange={(e) => patchElement(primary.id, { stroke: e.target.value })}
+            />
+          </label>
+          <label className="yudao-boards-field-row">
+            <span>文字色</span>
+            <input
+              type="color"
+              value={primary.textColor}
+              onChange={(e) => patchElement(primary.id, { textColor: e.target.value })}
+            />
+          </label>
+        </div>
+      )}
+
+      {/* Sticky Note Inspector */}
+      {primary?.type === 'sticky' && (
+        <div className="yudao-boards-inspector-group">
+          <div className="yudao-boards-inspector-heading">协作便签样式</div>
+          <div className="yudao-boards-swatch-row">
+            {(Object.keys(BOARD_STICKY_PALETTE) as BoardStickyColor[]).map((cKey) => (
+              <button
+                key={cKey}
+                type="button"
+                className={`yudao-boards-color-dot ${primary.color === cKey ? 'is-selected' : ''}`}
+                style={{ backgroundColor: BOARD_STICKY_PALETTE[cKey].fill, borderColor: BOARD_STICKY_PALETTE[cKey].border }}
+                onClick={() => patchElement(primary.id, { color: cKey })}
+                title={cKey}
+              />
+            ))}
+          </div>
+          <label className="yudao-boards-field-row">
+            <span>署名作者</span>
+            <input
+              type="text"
+              value={primary.author ?? ''}
+              onChange={(e) => patchElement(primary.id, { author: e.target.value })}
+            />
+          </label>
+          <div className="yudao-boards-hint-box">当前赞同票数：{primary.votes.length} 票</div>
+        </div>
+      )}
+
+      {/* Connector Inspector */}
+      {primary?.type === 'connector' && (
+        <div className="yudao-boards-inspector-group">
+          <div className="yudao-boards-inspector-heading">智能连线与箭头标记</div>
+          <label className="yudao-boards-field-row">
+            <span>路由算法</span>
+            <select
+              value={primary.routeType}
+              onChange={(e) =>
+                patchElement(primary.id, { routeType: e.target.value as BoardRouteType })
+              }
+            >
+              <option value="orthogonal">正交曼哈顿路由 (Orthogonal)</option>
+              <option value="curved">平滑贝塞尔曲线 (Curved)</option>
+              <option value="straight">直线连接 (Straight)</option>
+            </select>
+          </label>
+          <label className="yudao-boards-field-row">
+            <span>起点标记</span>
+            <select
+              value={primary.startMarker ?? 'none'}
+              onChange={(e) =>
+                patchElement(primary.id, { startMarker: e.target.value as BoardConnectorMarker })
+              }
+            >
+              {MARKER_OPTIONS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="yudao-boards-field-row">
+            <span>终点标记</span>
+            <select
+              value={primary.endMarker ?? 'arrow'}
+              onChange={(e) =>
+                patchElement(primary.id, { endMarker: e.target.value as BoardConnectorMarker })
+              }
+            >
+              {MARKER_OPTIONS.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="yudao-boards-field-row">
+            <span>连线标签</span>
+            <input
+              type="text"
+              value={primary.label ?? ''}
+              onChange={(e) => patchElement(primary.id, { label: e.target.value })}
+            />
+          </label>
+          <label className="yudao-boards-checkbox-label">
+            <input
+              type="checkbox"
+              checked={Boolean(primary.dashed)}
+              onChange={(e) => patchElement(primary.id, { dashed: e.target.checked })}
+            />
+            <span>虚线样式</span>
+          </label>
+        </div>
+      )}
+
+      {/* EntityCard (ER / UML) Field Editor */}
+      {primary?.type === 'entityCard' && (
+        <div className="yudao-boards-inspector-group" data-testid="boards-entity-card-editor">
+          <div className="yudao-boards-inspector-heading">ER / UML 实体模型字段编辑</div>
+          <label className="yudao-boards-field-row">
+            <span>卡片类型</span>
+            <select
+              value={primary.cardKind}
+              onChange={(e) =>
+                patchElement(primary.id, { cardKind: e.target.value as BoardEntityCardKind })
+              }
+            >
+              <option value="erd">数据库实体表 (ERD)</option>
+              <option value="uml">领域对象类图 (UML)</option>
+              <option value="kanbanCard">敏捷需求卡 (Kanban)</option>
+            </select>
+          </label>
+          <label className="yudao-boards-field-row">
+            <span>实体名称</span>
+            <input
+              type="text"
+              value={primary.title}
+              onChange={(e) => patchElement(primary.id, { title: e.target.value })}
+            />
+          </label>
+          <div className="yudao-boards-entity-fields-list">
+            {primary.fields.map((field, fIdx) => (
+              <div key={`${field.name}-${fIdx}`} className="yudao-boards-entity-field-edit">
+                <input
+                  type="text"
+                  value={field.name}
+                  placeholder="字段名"
+                  onChange={(e) => {
+                    const next: IBoardEntityField[] = primary.fields.map((item, idx) =>
+                      idx === fIdx ? { ...item, name: e.target.value } : item
+                    );
+                    patchElement(primary.id, { fields: next });
+                  }}
+                />
+                <input
+                  type="text"
+                  value={field.type}
+                  placeholder="类型"
+                  onChange={(e) => {
+                    const next: IBoardEntityField[] = primary.fields.map((item, idx) =>
+                      idx === fIdx ? { ...item, type: e.target.value } : item
+                    );
+                    patchElement(primary.id, { fields: next });
+                  }}
+                />
+                <button
+                  type="button"
+                  className={`yudao-boards-flag-chip ${field.pk ? 'is-pk' : ''}`}
+                  onClick={() => {
+                    const next = primary.fields.map((item, idx) =>
+                      idx === fIdx ? { ...item, pk: !item.pk } : item
+                    );
+                    patchElement(primary.id, { fields: next });
+                  }}
+                >
+                  PK
+                </button>
+                <button
+                  type="button"
+                  className="yudao-boards-icon-ghost"
+                  onClick={() => {
+                    const next = primary.fields.filter((_, idx) => idx !== fIdx);
+                    patchElement(primary.id, { fields: next });
+                  }}
+                >
+                  <BoardTrashIcon />
+                </button>
+              </div>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="yudao-boards-secondary-block-btn"
+            onClick={() => {
+              const next: IBoardEntityField[] = [
+                ...primary.fields,
+                { name: `col_${primary.fields.length + 1}`, type: 'varchar(64)' },
+              ];
+              patchElement(primary.id, {
+                fields: next,
+                height: Math.max(primary.height, 64 + next.length * 26),
+              });
+            }}
+          >
+            <BoardPlusIcon /> 新增实体字段
+          </button>
+        </div>
+      )}
+
+      {/* Mindmap Inspector */}
+      {primary?.type === 'mindmap' && (
+        <div className="yudao-boards-inspector-group">
+          <div className="yudao-boards-inspector-heading">思维导图节点控制</div>
+          <label className="yudao-boards-field-row">
+            <span>分支主色</span>
+            <input
+              type="color"
+              value={primary.branchColor ?? '#2563EB'}
+              onChange={(e) => patchElement(primary.id, { branchColor: e.target.value })}
+            />
+          </label>
+          <div className="yudao-boards-inline-actions">
+            <button
+              type="button"
+              className="yudao-boards-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(AddMindmapChildCommand.id, {
+                  unitId,
+                  parentId: primary.id,
+                })
+              }
+            >
+              + 子节点
+            </button>
+            <button
+              type="button"
+              className="yudao-boards-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(AddMindmapSiblingCommand.id, {
+                  unitId,
+                  nodeId: primary.id,
+                })
+              }
+            >
+              + 同级
+            </button>
+            <button
+              type="button"
+              className="yudao-boards-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(LayoutBoardMindmapCommand.id, {
+                  unitId,
+                })
+              }
+            >
+              自动重排
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Frame / Swimlane Inspector */}
+      {(primary?.type === 'frame' || primary?.type === 'swimlane') && (
+        <div className="yudao-boards-inspector-group">
+          <div className="yudao-boards-inspector-heading">容器标题与配色</div>
+          <label className="yudao-boards-field-row">
+            <span>标题</span>
+            <input
+              type="text"
+              value={primary.title}
+              onChange={(e) => patchElement(primary.id, { title: e.target.value })}
+            />
+          </label>
+          <label className="yudao-boards-field-row">
+            <span>边框色</span>
+            <input
+              type="color"
+              value={primary.borderColor ?? '#93C5FD'}
+              onChange={(e) => patchElement(primary.id, { borderColor: e.target.value })}
+            />
+          </label>
+        </div>
+      )}
+    </div>
+  );
+};

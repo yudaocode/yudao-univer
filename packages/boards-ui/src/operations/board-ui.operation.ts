@@ -1,0 +1,216 @@
+import {
+  CommandType,
+  type IAccessor,
+  ICommandService,
+  type IOperation,
+  IUniverInstanceService,
+  UniverInstanceType,
+} from '@univerjs/core';
+import { ISidebarService } from '@univerjs/ui';
+import {
+  type BoardActiveTool,
+  type BoardUnitModel,
+  computeBoardBounds,
+  IBoardIoService,
+  IBoardSelectionService,
+  SetBoardViewportCommand,
+} from '@yudaocode/univer-boards';
+
+export const BOARD_INSPECTOR_SIDEBAR_ID = 'univer.boards.inspector.sidebar';
+export const BOARD_INSPECTOR_COMPONENT_KEY = 'univer.boards.inspector.component';
+
+export function openBoardInspectorSidebar(sidebarService: ISidebarService): void {
+  sidebarService.open({
+    id: BOARD_INSPECTOR_SIDEBAR_ID,
+    header: { title: 'boards.sidebar.inspectorTitle' },
+    children: { label: BOARD_INSPECTOR_COMPONENT_KEY },
+    width: 328,
+  });
+}
+
+export const ToggleBoardInspectorOperation: IOperation = {
+  id: 'boards-ui.operation.toggle-inspector',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor) => {
+    const sidebarService = accessor.get(ISidebarService);
+    if (sidebarService.visible && sidebarService.options?.id === BOARD_INSPECTOR_SIDEBAR_ID) {
+      sidebarService.close(BOARD_INSPECTOR_SIDEBAR_ID);
+    } else {
+      openBoardInspectorSidebar(sidebarService);
+    }
+    return true;
+  },
+};
+
+export const OpenBoardMermaidModalOperation: IOperation<{ open?: boolean }> = {
+  id: 'boards-ui.operation.open-mermaid-modal',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const selService = accessor.get(IBoardSelectionService);
+    selService.setMermaidModalOpen(params?.open ?? true);
+    return true;
+  },
+};
+
+export const SetBoardToolOperation: IOperation<{ tool: BoardActiveTool }> = {
+  id: 'boards-ui.operation.set-tool',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    if (!params?.tool) return false;
+    accessor.get(IBoardSelectionService).setActiveTool(params.tool);
+    return true;
+  },
+};
+
+export const StartBoardPresentationOperation: IOperation<{ active?: boolean; frameIndex?: number }> = {
+  id: 'boards-ui.operation.toggle-presentation',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const sel = accessor.get(IBoardSelectionService);
+    const current = sel.getPresentationState();
+    const nextActive = params?.active ?? !current.active;
+    const nextIndex = params?.frameIndex ?? 0;
+    sel.setPresentationState({
+      active: nextActive,
+      frameIndex: nextIndex,
+      laserActive: nextActive ? current.laserActive : false,
+    });
+
+    if (nextActive) {
+      const instanceService = accessor.get(IUniverInstanceService);
+      const unit = instanceService.getCurrentUnitOfType<BoardUnitModel>(
+        UniverInstanceType.UNIVER_BOARD
+      );
+      const frames = unit?.getFramesOrdered() ?? [];
+      const targetFrame = frames[nextIndex];
+      if (unit && targetFrame) {
+        const stageW = 1080;
+        const stageH = 680;
+        const zoom = Math.max(
+          0.25,
+          Math.min(2, Math.min((stageW - 96) / targetFrame.width, (stageH - 96) / targetFrame.height))
+        );
+        const panX = Math.round((stageW - targetFrame.width * zoom) / 2 - targetFrame.x * zoom);
+        const panY = Math.round((stageH - targetFrame.height * zoom) / 2 - targetFrame.y * zoom);
+        accessor.get(ICommandService).syncExecuteCommand(SetBoardViewportCommand.id, {
+          unitId: unit.getUnitId(),
+          viewport: { panX, panY, zoom: Number(zoom.toFixed(2)) },
+        });
+      }
+    }
+    return true;
+  },
+};
+
+export const FitBoardToScreenOperation: IOperation<{ stageWidth?: number; stageHeight?: number }> = {
+  id: 'boards-ui.operation.fit-screen',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const instanceService = accessor.get(IUniverInstanceService);
+    const unit = instanceService.getCurrentUnitOfType<BoardUnitModel>(
+      UniverInstanceType.UNIVER_BOARD
+    );
+    if (!unit) return false;
+    const snap = unit.getSnapshot();
+    const bounds = computeBoardBounds(snap, undefined, 48);
+    const stageW = params?.stageWidth ?? 1120;
+    const stageH = params?.stageHeight ?? 700;
+    const zoom = Math.max(
+      0.15,
+      Math.min(1.5, Math.min(stageW / bounds.width, stageH / bounds.height))
+    );
+    const panX = Math.round((stageW - bounds.width * zoom) / 2 - bounds.x * zoom);
+    const panY = Math.round((stageH - bounds.height * zoom) / 2 - bounds.y * zoom);
+
+    return accessor.get(ICommandService).syncExecuteCommand(SetBoardViewportCommand.id, {
+      unitId: unit.getUnitId(),
+      viewport: { panX, panY, zoom: Number(zoom.toFixed(2)) },
+    });
+  },
+};
+
+export function triggerBrowserDownload(
+  content: Uint8Array | string,
+  fileName: string,
+  mimeType: string
+): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const blobPart =
+    typeof content === 'string'
+      ? content
+      : (content.slice().buffer as ArrayBuffer);
+  const blob = new Blob([blobPart], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = fileName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+export interface IExportBoardFileOperationParams {
+  format: 'svg' | 'png' | 'pdf' | 'pptx' | 'csv';
+  pdfMode?: 'full' | 'frames';
+}
+
+export const ExportBoardFileOperation: IOperation<
+  IExportBoardFileOperationParams,
+  Promise<boolean>
+> = {
+  id: 'boards-ui.operation.export-file',
+  type: CommandType.OPERATION,
+  handler: async (accessor: IAccessor, params) => {
+    const format = params?.format ?? 'svg';
+    const instanceService = accessor.get(IUniverInstanceService);
+    const unit = instanceService.getCurrentUnitOfType<BoardUnitModel>(
+      UniverInstanceType.UNIVER_BOARD
+    );
+    if (!unit) return false;
+
+    const ioService = accessor.get(IBoardIoService);
+    const snap = unit.save();
+    const safeBaseName = (snap.name || 'univer-board').replace(/[\\/:*?"<>|]/g, '_');
+
+    if (format === 'svg') {
+      const svg = ioService.exportSvg(snap);
+      triggerBrowserDownload(svg, `${safeBaseName}.svg`, 'image/svg+xml;charset=utf-8');
+      return true;
+    }
+    if (format === 'csv') {
+      const csv = ioService.exportCsv(snap);
+      triggerBrowserDownload(csv, `${safeBaseName}.csv`, 'text/csv;charset=utf-8');
+      return true;
+    }
+    if (format === 'pptx') {
+      const pptx = ioService.exportPptx(snap);
+      triggerBrowserDownload(
+        pptx,
+        `${safeBaseName}.pptx`,
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+      );
+      return true;
+    }
+    if (format === 'pdf') {
+      const pdfBytes = await ioService.exportPdf(snap, {
+        mode: params?.pdfMode ?? (snap.frameOrder.length > 0 ? 'frames' : 'full'),
+      });
+      triggerBrowserDownload(pdfBytes, `${safeBaseName}.pdf`, 'application/pdf');
+      return true;
+    }
+    if (format === 'png') {
+      const dataUrl = await ioService.exportRasterDataUrl(snap, 'png', 2);
+      if (typeof document !== 'undefined') {
+        const anchor = document.createElement('a');
+        anchor.href = dataUrl;
+        anchor.download = `${safeBaseName}.png`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+      }
+      return true;
+    }
+    return false;
+  },
+};

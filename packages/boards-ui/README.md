@@ -1,0 +1,34 @@
+# @yudaocode/univer-boards-ui
+
+React infinite canvas workbench UI plugin for `@yudaocode/univer-boards` (`UniverInstanceType.UNIVER_BOARD`).
+
+## Features
+
+- **Native Univer Workbench Integration (`UniverBoardsUIPlugin`)**:
+  - Registers `BoardsLeftSidebar` (`LEFT_SIDEBAR`), `BoardsInfiniteCanvas` (`CONTENT`), `BoardsStatusBar` (`FOOTER`), `BoardsModalsHost` (`GLOBAL`), `BoardsInspectorPanel` (`ISidebarService`), Ribbon menu (`IMenuManagerService`), and `zh-CN` / `en-US` locales.
+- **Interactive Infinite Canvas Stage (`BoardsInfiniteCanvas`)**:
+  - Smooth cursor-centered wheel zoom (`10%–400%`), `Space+Drag` / Hand pan, Fit-to-Screen, and bottom-right **Minimap (鹰眼小地图)**.
+  - Floating Left Creation Dock: Select (`V`), Hand (`H`), Frame (`F`), Swimlane (`S`), Sticky (`N`), Flowchart Shapes, Smart Connector (`L`), Freehand Ink (`P`), Mindmap (`M`), Entity Card (`E`), Inline Chart/Table, Comment Pin, and **Mermaid Code Sync**.
+  - Drag-to-move (dragging a `frame` moves enclosed elements together), marquee multi-select, 8-way resize handles, hover port anchor dots for drag-connecting orthogonal lines, double-click inline editing, sticky `+1` voting, and mindmap `+ 子节点` / `+ 同级` / collapse controls.
+  - Top Collaboration & Presentation Bar: **Frame Presentation Tour (画框演示放映)** with **Laser Pointer (激光笔)**, **Workshop Countdown Timer (研讨倒计时器)** (`3m / 5m / 10m`), and one-click export (`SVG` / `PNG` / `PDF` / `PPTX` / `CSV`).
+- **Bidirectional Mermaid Studio Modal (`BoardsMermaidModal`)**:
+  - 5 built-in architecture & product templates, live SVG node layout preview, `解析并插入画布`, and `从当前画布反向生成代码`.
+- **Right Property Inspector (`BoardsInspectorPanel`)**:
+  - Canvas grid/background configuration, shape/connector/marker styling, interactive ER/UML entity card field editor, and alignment/distribution actions.
+
+## Usage
+
+```ts
+import { LocaleType, Univer } from '@univerjs/core';
+import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
+import { UniverUIPlugin } from '@univerjs/ui';
+import { createSampleArchitectureBoardData, UniverBoardsPlugin } from '@yudaocode/univer-boards';
+import { UniverBoardsUIPlugin } from '@yudaocode/univer-boards-ui';
+import '@yudaocode/univer-boards-ui/styles.css';
+
+const univer = new Univer({ locale: LocaleType.ZH_CN });
+univer.registerPlugin(UniverRenderEnginePlugin);
+univer.registerPlugin(UniverUIPlugin, { container: 'app' });
+univer.registerPlugin(UniverBoardsPlugin);
+univer.registerPlugin(UniverBoardsUIPlugin);
+```

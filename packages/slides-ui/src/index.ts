@@ -1,0 +1,13 @@
+export const VERSION = '1.6.217';
+
+export * from './icons/slides-icons';
+export * from './operations/slides-ui.operation';
+export * from './controllers/menu.schema';
+export * from './controllers/slides-ui.controller';
+export * from './views/hooks/useActiveSlideUnit';
+export * from './views/left-sidebar/SlidesLeftSidebar';
+export * from './views/stage/SlidesCanvasStage';
+export * from './views/inspector/SlidesInspectorPanel';
+export * from './views/footer/SlidesStatusBar';
+export * from './views/presenter/SlidesPresenterModal';
+export * from './plugin';

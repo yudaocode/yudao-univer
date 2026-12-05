@@ -1,0 +1,58 @@
+const locale = {
+  bases: {
+    ribbon: {
+      addRecord: '新增记录',
+      addField: '新增字段',
+      addTable: '新建数据表',
+      gridView: '表格视图',
+      kanbanView: '看板视图',
+      calendarView: '日历视图',
+      galleryView: '画廊视图',
+      ganttView: '甘特图',
+      timelineView: '时间轴',
+      formView: '表单视图',
+      dashboardView: '数据仪表盘',
+      importData: '导入 XLSX/CSV',
+      exportData: '导出 XLSX/CSV',
+      inspector: '结构配置面板',
+    },
+    sidebar: {
+      tablesTitle: '数据表目录',
+      dashboardsTitle: '数据仪表盘',
+      presetsTitle: '业务模板库',
+      newTable: '新建数据表',
+      inspectorTitle: '多维表结构与自动化',
+      presetProject: '研发项目与冲刺协同',
+      presetCrm: '政企客户与商机管理',
+    },
+    views: {
+      grid: '表格',
+      kanban: '看板',
+      calendar: '日历',
+      gallery: '画廊',
+      gantt: '甘特图',
+      timeline: '时间轴',
+      form: '表单',
+      dashboard: '仪表盘',
+      newView: '新建视图',
+    },
+    toolbar: {
+      filter: '筛选',
+      sort: '排序',
+      group: '分组',
+      rowColor: '条件着色',
+      searchPlaceholder: '搜索当前表记录...',
+      importBtn: '导入',
+      exportBtn: '导出',
+      addRecord: '新增记录',
+      addField: '新增字段',
+    },
+    status: {
+      records: '条记录',
+      fields: '个字段',
+      selected: '已选中',
+    },
+  },
+};
+
+export default locale;

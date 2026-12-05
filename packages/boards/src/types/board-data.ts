@@ -1,0 +1,586 @@
+import { generateRandomId } from '@univerjs/core';
+
+export type BoardGridStyle = 'dots' | 'lines' | 'none';
+
+export interface IBoardViewport {
+  panX: number;
+  panY: number;
+  zoom: number;
+}
+
+export type BoardStickyColor =
+  | 'yellow'
+  | 'pink'
+  | 'blue'
+  | 'green'
+  | 'purple'
+  | 'orange'
+  | 'mint'
+  | 'gray';
+
+export interface IBoardStickyColorSpec {
+  fill: string;
+  border: string;
+  text: string;
+  badgeFill: string;
+}
+
+export const BOARD_STICKY_PALETTE: Record<BoardStickyColor, IBoardStickyColorSpec> = {
+  yellow: { fill: '#FEF3C7', border: '#F59E0B', text: '#451A03', badgeFill: '#FDE68A' },
+  pink: { fill: '#FCE7F3', border: '#EC4899', text: '#500724', badgeFill: '#FBCFE8' },
+  blue: { fill: '#DBEAFE', border: '#3B82F6', text: '#1E3A8A', badgeFill: '#BFDBFE' },
+  green: { fill: '#DCFCE7', border: '#22C55E', text: '#14532D', badgeFill: '#BBF7D0' },
+  purple: { fill: '#F3E8FF', border: '#A855F7', text: '#3B0764', badgeFill: '#E9D5FF' },
+  orange: { fill: '#FFEDD5', border: '#F97316', text: '#431407', badgeFill: '#FED7AA' },
+  mint: { fill: '#CCFBF1', border: '#14B8A6', text: '#134E4A', badgeFill: '#99F6E4' },
+  gray: { fill: '#F1F5F9', border: '#64748B', text: '#1E293B', badgeFill: '#E2E8F0' },
+};
+
+export function resolveStickyPalette(color?: string): IBoardStickyColorSpec {
+  if (color && color in BOARD_STICKY_PALETTE) {
+    return BOARD_STICKY_PALETTE[color as BoardStickyColor];
+  }
+  if (color && color.startsWith('#')) {
+    return {
+      fill: color,
+      border: '#64748B',
+      text: '#1E293B',
+      badgeFill: 'rgba(15, 23, 42, 0.08)',
+    };
+  }
+  return BOARD_STICKY_PALETTE.yellow;
+}
+
+export type BoardShapeType =
+  | 'rect'
+  | 'roundRect'
+  | 'ellipse'
+  | 'diamond'
+  | 'parallelogram'
+  | 'cylinder'
+  | 'hexagon'
+  | 'cloud'
+  | 'document'
+  | 'actor'
+  | 'callout';
+
+export type BoardRouteType = 'straight' | 'orthogonal' | 'curved';
+
+export type BoardPortSide = 'top' | 'right' | 'bottom' | 'left' | 'center';
+
+export type BoardConnectorMarker =
+  | 'none'
+  | 'arrow'
+  | 'diamond'
+  | 'filledDiamond'
+  | 'triangle'
+  | 'crowsFootOne'
+  | 'crowsFootMany';
+
+export type BoardMindmapDirection = 'right' | 'left' | 'both';
+
+export type BoardEntityCardKind = 'erd' | 'uml' | 'kanbanCard';
+
+export type BoardChartType = 'bar' | 'line' | 'pie' | 'radar';
+
+export type BoardElementType =
+  | 'frame'
+  | 'swimlane'
+  | 'sticky'
+  | 'shape'
+  | 'text'
+  | 'connector'
+  | 'ink'
+  | 'mindmap'
+  | 'entityCard'
+  | 'table'
+  | 'chart'
+  | 'image';
+
+export interface IBoardElementBase {
+  id: string;
+  type: BoardElementType;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation?: number;
+  locked?: boolean;
+  hidden?: boolean;
+  frameId?: string;
+  opacity?: number;
+  metadata?: Record<string, unknown>;
+}
+
+export interface IBoardFrameElement extends IBoardElementBase {
+  type: 'frame';
+  title: string;
+  backgroundColor?: string;
+  borderColor?: string;
+  locked?: boolean;
+}
+
+export interface IBoardSwimlaneItem {
+  id: string;
+  title: string;
+  size: number;
+  color?: string;
+}
+
+export interface IBoardSwimlaneElement extends IBoardElementBase {
+  type: 'swimlane';
+  title: string;
+  orientation: 'horizontal' | 'vertical';
+  lanes: IBoardSwimlaneItem[];
+  backgroundColor?: string;
+  borderColor?: string;
+  headerSize?: number;
+}
+
+export interface IBoardStickyElement extends IBoardElementBase {
+  type: 'sticky';
+  text: string;
+  color: BoardStickyColor | string;
+  author?: string;
+  votes: string[];
+  tags?: string[];
+}
+
+export interface IBoardShapeElement extends IBoardElementBase {
+  type: 'shape';
+  shapeType: BoardShapeType;
+  text: string;
+  fill: string;
+  stroke: string;
+  strokeWidth: number;
+  textColor: string;
+  rotation?: number;
+  dashed?: boolean;
+  fontSize?: number;
+}
+
+export interface IBoardTextElement extends IBoardElementBase {
+  type: 'text';
+  text: string;
+  fontSize: number;
+  fontWeight: 'normal' | 'bold' | number;
+  color: string;
+  align: 'left' | 'center' | 'right';
+}
+
+export interface IBoardConnectorEndpoint {
+  elementId?: string;
+  port?: BoardPortSide;
+  x?: number;
+  y?: number;
+}
+
+export interface IBoardConnectorElement extends IBoardElementBase {
+  type: 'connector';
+  routeType: BoardRouteType;
+  from?: IBoardConnectorEndpoint;
+  to?: IBoardConnectorEndpoint;
+  waypoints?: Array<{ x: number; y: number }>;
+  label?: string;
+  stroke: string;
+  strokeWidth: number;
+  dashed?: boolean;
+  startMarker?: BoardConnectorMarker;
+  endMarker?: BoardConnectorMarker;
+}
+
+export interface IBoardInkPoint {
+  x: number;
+  y: number;
+  pressure?: number;
+}
+
+export interface IBoardInkElement extends IBoardElementBase {
+  type: 'ink';
+  points: IBoardInkPoint[];
+  stroke: string;
+  strokeWidth: number;
+  opacity: number;
+}
+
+export interface IBoardMindmapElement extends IBoardElementBase {
+  type: 'mindmap';
+  text: string;
+  parentId?: string;
+  collapsed?: boolean;
+  branchColor?: string;
+  direction?: BoardMindmapDirection;
+  fill?: string;
+  textColor?: string;
+}
+
+export interface IBoardEntityField {
+  name: string;
+  type: string;
+  pk?: boolean;
+  fk?: boolean;
+  visibility?: '+' | '-' | '#';
+}
+
+export interface IBoardEntityCardElement extends IBoardElementBase {
+  type: 'entityCard';
+  cardKind: BoardEntityCardKind;
+  title: string;
+  stereotype?: string;
+  fields: IBoardEntityField[];
+  methods?: string[];
+  headerColor?: string;
+  assignee?: string;
+  statusTag?: string;
+}
+
+export interface IBoardTableElement extends IBoardElementBase {
+  type: 'table';
+  title?: string;
+  headers: string[];
+  rows: string[][];
+  headerFill?: string;
+  borderColor?: string;
+}
+
+export interface IBoardChartSeries {
+  name: string;
+  values: number[];
+  color?: string;
+}
+
+export interface IBoardChartElement extends IBoardElementBase {
+  type: 'chart';
+  chartType: BoardChartType;
+  title: string;
+  categories: string[];
+  series: IBoardChartSeries[];
+}
+
+export interface IBoardImageElement extends IBoardElementBase {
+  type: 'image';
+  src: string;
+  caption?: string;
+  fit?: 'contain' | 'cover';
+}
+
+export type IBoardElement =
+  | IBoardFrameElement
+  | IBoardSwimlaneElement
+  | IBoardStickyElement
+  | IBoardShapeElement
+  | IBoardTextElement
+  | IBoardConnectorElement
+  | IBoardInkElement
+  | IBoardMindmapElement
+  | IBoardEntityCardElement
+  | IBoardTableElement
+  | IBoardChartElement
+  | IBoardImageElement;
+
+export interface IBoardCommentReply {
+  id: string;
+  author: string;
+  text: string;
+  createdAt: number;
+}
+
+export interface IBoardCommentPin {
+  id: string;
+  x: number;
+  y: number;
+  author: string;
+  text: string;
+  createdAt: number;
+  resolved?: boolean;
+  elementId?: string;
+  replies?: IBoardCommentReply[];
+}
+
+export interface IBoardUnitData {
+  id: string;
+  name: string;
+  rev: number;
+  viewport: IBoardViewport;
+  gridStyle: BoardGridStyle;
+  backgroundColor: string;
+  snapToGrid?: boolean;
+  elementOrder: string[];
+  elements: Record<string, IBoardElement>;
+  frameOrder: string[];
+  comments: IBoardCommentPin[];
+}
+
+export const MINDMAP_BRANCH_PALETTE = [
+  '#2563EB',
+  '#7C3AED',
+  '#059669',
+  '#EA580C',
+  '#DB2777',
+  '#0891B2',
+];
+
+export function createDefaultBoardElement(
+  type: BoardElementType,
+  partial?: Partial<IBoardElement> & Record<string, unknown>
+): IBoardElement {
+  const id = (typeof partial?.id === 'string' && partial.id) || `${type}-${generateRandomId(6)}`;
+  const x = typeof partial?.x === 'number' ? partial.x : 120;
+  const y = typeof partial?.y === 'number' ? partial.y : 120;
+  const baseCommon = {
+    ...(partial?.rotation !== undefined ? { rotation: partial.rotation } : {}),
+    ...(partial?.locked !== undefined ? { locked: partial.locked } : {}),
+    ...(partial?.hidden !== undefined ? { hidden: partial.hidden } : {}),
+    ...(partial?.frameId !== undefined ? { frameId: partial.frameId } : {}),
+    ...(partial?.opacity !== undefined ? { opacity: partial.opacity } : {}),
+    ...(partial?.metadata !== undefined ? { metadata: { ...partial.metadata } } : {}),
+  };
+
+  switch (type) {
+    case 'frame':
+      return {
+        id,
+        type: 'frame',
+        title: (partial?.title as string) ?? '新建画框',
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 720,
+        height: typeof partial?.height === 'number' ? partial.height : 480,
+        backgroundColor: (partial?.backgroundColor as string) ?? '#FFFFFF',
+        borderColor: (partial?.borderColor as string) ?? '#CBD5E1',
+        ...baseCommon,
+      };
+    case 'swimlane':
+      return {
+        id,
+        type: 'swimlane',
+        title: (partial?.title as string) ?? '跨职能业务流程泳道',
+        orientation: (partial?.orientation as 'horizontal' | 'vertical') ?? 'horizontal',
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 760,
+        height: typeof partial?.height === 'number' ? partial.height : 420,
+        lanes: Array.isArray(partial?.lanes)
+          ? (partial.lanes as IBoardSwimlaneItem[])
+          : [
+              { id: `lane-${generateRandomId(4)}`, title: '产品与客户端', size: 140, color: '#EFF6FF' },
+              { id: `lane-${generateRandomId(4)}`, title: '核心业务服务', size: 140, color: '#F5F3FF' },
+              { id: `lane-${generateRandomId(4)}`, title: '数据与基础设施', size: 140, color: '#ECFDF5' },
+            ],
+        backgroundColor: (partial?.backgroundColor as string) ?? '#FFFFFF',
+        borderColor: (partial?.borderColor as string) ?? '#94A3B8',
+        headerSize: typeof partial?.headerSize === 'number' ? partial.headerSize : 40,
+        ...baseCommon,
+      };
+    case 'sticky':
+      return {
+        id,
+        type: 'sticky',
+        text: (partial?.text as string) ?? '双击输入便签想法...',
+        color: (partial?.color as BoardStickyColor) ?? 'yellow',
+        author: (partial?.author as string) ?? '协作成员',
+        votes: Array.isArray(partial?.votes) ? [...(partial.votes as string[])] : [],
+        tags: Array.isArray(partial?.tags) ? [...(partial.tags as string[])] : [],
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 180,
+        height: typeof partial?.height === 'number' ? partial.height : 160,
+        ...baseCommon,
+      };
+    case 'shape':
+      return {
+        id,
+        type: 'shape',
+        shapeType: (partial?.shapeType as BoardShapeType) ?? 'roundRect',
+        text: (partial?.text as string) ?? '流程节点',
+        fill: (partial?.fill as string) ?? '#EFF6FF',
+        stroke: (partial?.stroke as string) ?? '#2563EB',
+        strokeWidth: typeof partial?.strokeWidth === 'number' ? partial.strokeWidth : 2,
+        textColor: (partial?.textColor as string) ?? '#1E293B',
+        ...(partial?.dashed !== undefined ? { dashed: Boolean(partial.dashed) } : {}),
+        ...(typeof partial?.fontSize === 'number' ? { fontSize: partial.fontSize } : {}),
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 160,
+        height: typeof partial?.height === 'number' ? partial.height : 64,
+        ...baseCommon,
+      };
+    case 'text':
+      return {
+        id,
+        type: 'text',
+        text: (partial?.text as string) ?? '自由画布标题文本',
+        fontSize: typeof partial?.fontSize === 'number' ? partial.fontSize : 18,
+        fontWeight: (partial?.fontWeight as 'normal' | 'bold' | number) ?? 'bold',
+        color: (partial?.color as string) ?? '#0F172A',
+        align: (partial?.align as 'left' | 'center' | 'right') ?? 'left',
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 240,
+        height: typeof partial?.height === 'number' ? partial.height : 40,
+        ...baseCommon,
+      };
+    case 'connector': {
+      const from = (partial?.from as IBoardConnectorEndpoint | undefined) ?? { x, y };
+      const to = (partial?.to as IBoardConnectorEndpoint | undefined) ?? { x: x + 180, y: y + 80 };
+      return {
+        id,
+        type: 'connector',
+        routeType: (partial?.routeType as BoardRouteType) ?? 'orthogonal',
+        from: { ...from },
+        to: { ...to },
+        ...(Array.isArray(partial?.waypoints)
+          ? { waypoints: (partial.waypoints as Array<{ x: number; y: number }>).map((p) => ({ ...p })) }
+          : {}),
+        ...(typeof partial?.label === 'string' ? { label: partial.label } : {}),
+        stroke: (partial?.stroke as string) ?? '#475569',
+        strokeWidth: typeof partial?.strokeWidth === 'number' ? partial.strokeWidth : 2,
+        dashed: Boolean(partial?.dashed),
+        startMarker: (partial?.startMarker as BoardConnectorMarker) ?? 'none',
+        endMarker: (partial?.endMarker as BoardConnectorMarker) ?? 'arrow',
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 180,
+        height: typeof partial?.height === 'number' ? partial.height : 80,
+        ...baseCommon,
+      };
+    }
+    case 'ink': {
+      const pts = Array.isArray(partial?.points)
+        ? (partial.points as IBoardInkPoint[]).map((p) => ({ ...p }))
+        : [
+            { x, y },
+            { x: x + 60, y: y - 16 },
+            { x: x + 120, y: y + 8 },
+          ];
+      return {
+        id,
+        type: 'ink',
+        points: pts,
+        stroke: (partial?.stroke as string) ?? '#2563EB',
+        strokeWidth: typeof partial?.strokeWidth === 'number' ? partial.strokeWidth : 3,
+        opacity: typeof partial?.opacity === 'number' ? partial.opacity : 1,
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 120,
+        height: typeof partial?.height === 'number' ? partial.height : 32,
+        ...baseCommon,
+      };
+    }
+    case 'mindmap':
+      return {
+        id,
+        type: 'mindmap',
+        text: (partial?.text as string) ?? '核心主题',
+        ...(typeof partial?.parentId === 'string' ? { parentId: partial.parentId } : {}),
+        collapsed: Boolean(partial?.collapsed),
+        branchColor: (partial?.branchColor as string) ?? '#2563EB',
+        direction: (partial?.direction as BoardMindmapDirection) ?? 'both',
+        fill: (partial?.fill as string) ?? (partial?.parentId ? '#FFFFFF' : '#2563EB'),
+        textColor: (partial?.textColor as string) ?? (partial?.parentId ? '#0F172A' : '#FFFFFF'),
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : partial?.parentId ? 156 : 180,
+        height: typeof partial?.height === 'number' ? partial.height : partial?.parentId ? 44 : 52,
+        ...baseCommon,
+      };
+    case 'entityCard': {
+      const cardKind = (partial?.cardKind as BoardEntityCardKind) ?? 'erd';
+      return {
+        id,
+        type: 'entityCard',
+        cardKind,
+        title: (partial?.title as string) ?? (cardKind === 'uml' ? 'OrderService' : cardKind === 'kanbanCard' ? '网关限流改造' : 'ORDER_RECORD'),
+        ...(typeof partial?.stereotype === 'string' ? { stereotype: partial.stereotype } : {}),
+        fields: Array.isArray(partial?.fields)
+          ? (partial.fields as IBoardEntityField[]).map((f) => ({ ...f }))
+          : cardKind === 'uml'
+            ? [
+                { name: 'orderRepo', type: 'OrderRepository', visibility: '-' },
+                { name: 'timeoutMs', type: 'number', visibility: '+' },
+              ]
+            : [
+                { name: 'id', type: 'bigint', pk: true },
+                { name: 'customer_id', type: 'bigint', fk: true },
+                { name: 'total_amount', type: 'decimal(12,2)' },
+                { name: 'status', type: 'varchar(32)' },
+              ],
+        ...(Array.isArray(partial?.methods)
+          ? { methods: [...(partial.methods as string[])] }
+          : cardKind === 'uml'
+            ? ['+createOrder(dto): Order', '+cancelOrder(id): boolean']
+            : []),
+        headerColor:
+          (partial?.headerColor as string) ??
+          (cardKind === 'uml' ? '#7C3AED' : cardKind === 'kanbanCard' ? '#059669' : '#1D4ED8'),
+        ...(typeof partial?.assignee === 'string' ? { assignee: partial.assignee } : {}),
+        ...(typeof partial?.statusTag === 'string' ? { statusTag: partial.statusTag } : {}),
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 230,
+        height: typeof partial?.height === 'number' ? partial.height : 176,
+        ...baseCommon,
+      };
+    }
+    case 'table':
+      return {
+        id,
+        type: 'table',
+        title: (partial?.title as string) ?? '服务指标矩阵',
+        headers: Array.isArray(partial?.headers)
+          ? [...(partial.headers as string[])]
+          : ['模块名称', '目标延迟', '可用性 SLA', '负责人'],
+        rows: Array.isArray(partial?.rows)
+          ? (partial.rows as string[][]).map((r) => [...r])
+          : [
+              ['API 网关', 'P99 < 25ms', '99.99%', '架构组'],
+              ['订单中心', 'P99 < 60ms', '99.95%', '交易组'],
+              ['支付网关', 'P99 < 80ms', '99.99%', '账务组'],
+            ],
+        headerFill: (partial?.headerFill as string) ?? '#EFF6FF',
+        borderColor: (partial?.borderColor as string) ?? '#CBD5E1',
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 380,
+        height: typeof partial?.height === 'number' ? partial.height : 168,
+        ...baseCommon,
+      };
+    case 'chart':
+      return {
+        id,
+        type: 'chart',
+        chartType: (partial?.chartType as BoardChartType) ?? 'bar',
+        title: (partial?.title as string) ?? '双周迭代吞吐量趋势',
+        categories: Array.isArray(partial?.categories)
+          ? [...(partial.categories as string[])]
+          : ['S1', 'S2', 'S3', 'S4'],
+        series: Array.isArray(partial?.series)
+          ? (partial.series as IBoardChartSeries[]).map((s) => ({ ...s, values: [...s.values] }))
+          : [
+              { name: '计划点数', values: [32, 36, 40, 44], color: '#93C5FD' },
+              { name: '完成点数', values: [30, 38, 42, 46], color: '#2563EB' },
+            ],
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 320,
+        height: typeof partial?.height === 'number' ? partial.height : 210,
+        ...baseCommon,
+      };
+    case 'image':
+    default:
+      return {
+        id,
+        type: 'image',
+        src:
+          (partial?.src as string) ??
+          'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160"><rect width="240" height="160" rx="12" fill="%23EFF6FF"/><circle cx="72" cy="58" r="18" fill="%2393C5FD"/><path d="M24 136 L88 84 L138 120 L176 92 L216 136 Z" fill="%233B82F6"/></svg>',
+        caption: (partial?.caption as string) ?? '参考示意图',
+        fit: (partial?.fit as 'contain' | 'cover') ?? 'contain',
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 240,
+        height: typeof partial?.height === 'number' ? partial.height : 160,
+        ...baseCommon,
+      };
+  }
+}

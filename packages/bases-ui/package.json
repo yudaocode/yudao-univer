@@ -1,0 +1,82 @@
+{
+  "name": "@yudaocode/univer-bases-ui",
+  "version": "1.6.217",
+  "description": "Univer Bases relational multi-dimensional table unit model, 20+ field types, formula/rollup/lookup engine, commands, and XLSX/CSV codecs — React workbench UI plugin",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/yudaocode/yudao-univer#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yudaocode/yudao-univer.git",
+    "directory": "packages/bases-ui"
+  },
+  "bugs": {
+    "url": "https://github.com/yudaocode/yudao-univer/issues"
+  },
+  "keywords": [
+    "univer",
+    "yudao",
+    "bases",
+    "airtable",
+    "relational-table",
+    "kanban",
+    "gantt",
+    "plugin",
+    "ui",
+    "workbench"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "files": [
+    "lib"
+  ],
+  "main": "./lib/cjs/index.js",
+  "module": "./lib/es/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "import": "./lib/es/index.js",
+      "require": "./lib/cjs/index.js"
+    },
+    "./locale/zh-CN": {
+      "types": "./lib/types/locale/zh-CN.d.ts",
+      "import": "./lib/es/locale/zh-CN.js",
+      "require": "./lib/cjs/locale/zh-CN.js"
+    },
+    "./locale/en-US": {
+      "types": "./lib/types/locale/en-US.d.ts",
+      "import": "./lib/es/locale/en-US.js",
+      "require": "./lib/cjs/locale/en-US.js"
+    },
+    "./lib/index.css": "./lib/index.css",
+    "./styles.css": "./lib/index.css",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "tsup",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@univerjs/core": "^1.6.2",
+    "@univerjs/design": "^1.6.2",
+    "@univerjs/engine-render": "^1.6.2",
+    "@univerjs/ui": "^1.6.2",
+    "@yudaocode/univer-bases": "workspace:^",
+    "react": ">=18.0.0",
+    "react-dom": ">=18.0.0",
+    "rxjs": ">=7.0.0"
+  },
+  "devDependencies": {
+    "@univerjs/core": "1.6.2",
+    "@univerjs/design": "1.6.2",
+    "@univerjs/engine-render": "1.6.2",
+    "@univerjs/ui": "1.6.2",
+    "@yudaocode/univer-bases": "workspace:*",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "rxjs": "^7.8.1"
+  }
+}

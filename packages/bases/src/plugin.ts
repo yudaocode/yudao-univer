@@ -1,0 +1,127 @@
+import {
+  type Dependency,
+  ICommandService,
+  Inject,
+  Injector,
+  IUniverInstanceService,
+  Plugin,
+  UniverInstanceType,
+} from '@univerjs/core';
+import {
+  AddBaseDashboardWidgetCommand,
+  AddBaseFieldCommand,
+  AddBaseRecordCommand,
+  AddBaseTableCommand,
+  AddBaseViewCommand,
+  BatchInsertBaseRecordsCommand,
+  DeleteBaseDashboardWidgetCommand,
+  DeleteBaseFieldCommand,
+  DeleteBaseRecordsCommand,
+  DeleteBaseTableCommand,
+  DeleteBaseViewCommand,
+  ReorderBaseFieldsCommand,
+  ReplaceBaseSnapshotCommand,
+  SetActiveBaseTableCommand,
+  SetActiveBaseViewCommand,
+  SetBaseWorkspaceModeCommand,
+  SubmitBaseFormResponseCommand,
+  UpdateBaseDashboardWidgetCommand,
+  UpdateBaseFieldCommand,
+  UpdateBaseRecordCommand,
+  UpdateBaseTableCommand,
+  UpdateBaseViewCommand,
+} from './commands/commands/base.command';
+import {
+  ApplyBaseDashboardsStateMutation,
+  ApplyBaseTablesStateMutation,
+  ReplaceBaseSnapshotMutation,
+  SetBaseActiveNavigationMutation,
+} from './commands/mutations/base.mutation';
+import { BaseUnitModel } from './models/base-unit-model';
+import { BaseIoService, type IBaseIoAdapter, IBaseIoService } from './services/base-io.service';
+import { BaseSelectionService, IBaseSelectionService } from './services/base-selection.service';
+
+export interface IUniverBasesConfig {
+  /** Optional pluggable Import / Export / Save IO adapter */
+  io?: IBaseIoAdapter;
+}
+
+export const UNIVER_BASES_PLUGIN_NAME = 'UNIVER_BASES_PLUGIN';
+
+export class UniverBasesPlugin extends Plugin {
+  static override pluginName = UNIVER_BASES_PLUGIN_NAME;
+  static override packageName = '@yudaocode/univer-bases';
+
+  constructor(
+    private readonly _config: Partial<IUniverBasesConfig> = {},
+    @Inject(Injector) protected override readonly _injector: Injector,
+    @IUniverInstanceService private readonly _univerInstanceService: IUniverInstanceService,
+    @ICommandService private readonly _commandService: ICommandService
+  ) {
+    super();
+  }
+
+  override onStarting(): void {
+    this.disposeWithMe(
+      this._univerInstanceService.registerCtorForType(
+        UniverInstanceType.UNIVER_BASE,
+        BaseUnitModel
+      )
+    );
+
+    // Automatically focus active UNIVER_BASE unit so IUndoRedoService binds immediately
+    const focusSub = this._univerInstanceService
+      .getCurrentTypeOfUnit$<BaseUnitModel>(UniverInstanceType.UNIVER_BASE)
+      .subscribe((unit) => {
+        if (unit && this._univerInstanceService.getFocusedUnit()?.getUnitId() !== unit.getUnitId()) {
+          this._univerInstanceService.focusUnit(unit.getUnitId());
+        }
+      });
+    this.disposeWithMe({ dispose: () => focusSub.unsubscribe() });
+
+    const dependencies: Dependency[] = [
+      [IBaseSelectionService, { useClass: BaseSelectionService }],
+      [IBaseIoService, { useClass: BaseIoService }],
+    ];
+    dependencies.forEach((dep) => this._injector.add(dep));
+
+    if (this._config.io) {
+      this._injector.get(IBaseIoService).setAdapter(this._config.io);
+    }
+
+    const commands = [
+      // Mutations
+      ApplyBaseTablesStateMutation,
+      SetBaseActiveNavigationMutation,
+      ApplyBaseDashboardsStateMutation,
+      ReplaceBaseSnapshotMutation,
+      // Commands
+      AddBaseTableCommand,
+      UpdateBaseTableCommand,
+      DeleteBaseTableCommand,
+      SetActiveBaseTableCommand,
+      SetBaseWorkspaceModeCommand,
+      AddBaseFieldCommand,
+      UpdateBaseFieldCommand,
+      DeleteBaseFieldCommand,
+      ReorderBaseFieldsCommand,
+      AddBaseRecordCommand,
+      UpdateBaseRecordCommand,
+      DeleteBaseRecordsCommand,
+      BatchInsertBaseRecordsCommand,
+      SubmitBaseFormResponseCommand,
+      AddBaseViewCommand,
+      UpdateBaseViewCommand,
+      DeleteBaseViewCommand,
+      SetActiveBaseViewCommand,
+      AddBaseDashboardWidgetCommand,
+      UpdateBaseDashboardWidgetCommand,
+      DeleteBaseDashboardWidgetCommand,
+      ReplaceBaseSnapshotCommand,
+    ];
+
+    for (const cmd of commands) {
+      this.disposeWithMe(this._commandService.registerCommand(cmd));
+    }
+  }
+}
