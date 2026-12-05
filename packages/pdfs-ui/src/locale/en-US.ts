@@ -35,6 +35,7 @@ const locale: IPdfsUILocale = {
       importPdf: 'Import Base PDF',
       jsonExchange: 'JSON / pdfme',
       inspector: 'Inspector',
+      findReplace: 'Find & Replace',
       previewPdf: 'Preview / Export PDF',
       printPdf: 'Print PDF',
       toggleRuler: 'Ruler',
@@ -48,6 +49,8 @@ const locale: IPdfsUILocale = {
     },
     sidebar: {
       pagesTab: 'Pages',
+      bookmarksTab: 'Bookmarks',
+      layersTab: 'Layers',
       datasetsTab: 'Datasets',
       addPage: 'Add Page',
       deletePage: 'Delete',

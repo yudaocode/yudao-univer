@@ -1,7 +1,9 @@
 export {
+  AddOrUpdateSheetChartCommand,
   AddOrUpdateSheetShapeCommand,
   AddOrUpdateSheetSlicerCommand,
   AddOrUpdateSheetTimelineCommand,
+  AddSheetOutlineGroupCommand,
   ApplyImportedSheetDataCommand,
   ApplyImportedWorkbookDataCommand,
   ApplySheetConditionPropertiesCommand,
@@ -45,6 +47,8 @@ export {
   type IInsertSheetFillRowCommandParams,
   InsertChartSheetCommand,
   InsertSheetFillRowCommand,
+  type IRefreshSheetPivotCommandParams,
+  type IRemoveSheetChartCommandParams,
   type IRemoveSheetFilterViewCommandParams,
   type IRemoveSheetShapeCommandParams,
   type IRemoveSheetSlicerCommandParams,
@@ -65,9 +69,12 @@ export {
   type IToggleSheetTreeNodeCommandParams,
   type ITrimSheetRangeWhitespaceCommandParams,
   type IUngroupSheetOutlineCommandParams,
+  type IUpdateSheetChartCommandParams,
   type IUpdateSheetFillTrackingMutationParams,
   type IUpdateSheetRowColHiddenMutationParams,
   type IUpdateSheetTemplateMetadataMutationParams,
+  RefreshSheetPivotCommand,
+  RemoveSheetChartCommand,
   RemoveSheetFilterViewCommand,
   RemoveSheetShapeCommand,
   RemoveSheetSlicerCommand,
@@ -84,12 +91,15 @@ export {
   SortSheetRangeByColorCommand,
   SplitSheetTextToColumnsCommand,
   ToggleSheetGroupCollapseCommand,
+  ToggleSheetOutlineCollapseCommand,
   ToggleSheetOutlineCommand,
   ToggleSheetTreeNodeCommand,
   TrimSheetRangeWhitespaceCommand,
   UngroupSheetOutlineCommand,
+  UpdateSheetChartCommand,
   UpdateSheetFillTrackingMutation,
   UpdateSheetRowColHiddenMutation,
+  UpdateSheetShapeCommand,
   UpdateSheetTemplateMetadataMutation,
 } from './commands/sheet-template.command';
 export {
@@ -139,6 +149,12 @@ export {
   type XlsxChartBuildFailureCode,
 } from './exporter/xlsx-chart-ooxml';
 export {
+  buildXlsxPivotParts,
+  type IXlsxGeneratedPivotBundle,
+  type IXlsxParsedPivotResult,
+  parseXlsxPivotParts,
+} from './exporter/xlsx-pivot-ooxml';
+export {
   decodeXlsx,
   decodeXlsxWithReport,
   encodeXlsx,
@@ -170,6 +186,10 @@ export {
   XlsxImportError,
   type XlsxImportErrorCode,
 } from './exporter/xlsx-exporter';
+export {
+  executeSheetQuery,
+  QueryFormulaFunction,
+} from './formulas/query-function';
 export {
   type IUniverSheetsExtConfig,
   UNIVER_SHEETS_EXT_PLUGIN_NAME,

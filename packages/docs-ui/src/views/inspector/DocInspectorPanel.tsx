@@ -1,4 +1,5 @@
 import {
+  DataStreamTreeTokenType,
   type DocumentDataModel,
   ICommandService,
   IUniverInstanceService,
@@ -17,6 +18,8 @@ import {
   AutoFitDocTableCommand,
   checkDocumentSpellingAndTerms,
   CleanUpDocFormattingCommand,
+  ConvertTableToTextCommand,
+  ConvertTextToTableCommand,
   DeleteDocAreaCommand,
   DeleteDocNoteCommand,
   DeleteDocSdtCommand,
@@ -55,12 +58,15 @@ import {
   InsertHorizontalDividerCommand,
   listDocBookmarks,
   listDocInlineFormulas,
+  listDocMiniSheets,
   listDocNotesFromSnapshot,
   listDocSdtControls,
   listDocTables,
+  listLiveDocCharts,
   MergeDocTableCellsCommand,
   parseDateRangePair,
   RecalculateDocInlineFormulasCommand,
+  RecalculateDocTableFormulasCommand,
   RecordDocRevisionCommand,
   RemoveDocBookmarkCommand,
   RemoveDocCascadeRuleCommand,
@@ -74,6 +80,7 @@ import {
   SetDocModeCommand,
   SetDocNoteSettingsCommand,
   SetDocTableBorderPresetCommand,
+  SetDocTableCellFormulaCommand,
   SetDocTableCellPropertiesCommand,
   SetDocTableRepeatHeaderCommand,
   SetDocTableRowLoopCommand,
@@ -208,6 +215,10 @@ export const DocInspectorPanel: React.FC = () => {
   const [loopRepeatHeader, setLoopRepeatHeader] = useState(true);
   const [loopEmptyStrategy, setLoopEmptyStrategy] = useState<DocEmptyRowStrategy>('keep-blank');
   const [loopEmptyPlaceholder, setLoopEmptyPlaceholder] = useState('暂无明细数据');
+  const [delimChoice, setDelimChoice] = useState<'tab' | ',' | ';' | '|' | 'custom'>('tab');
+  const [customDelim, setCustomDelim] = useState(',');
+  const [delimTextInput, setDelimTextInput] = useState('');
+  const [tableCellFormulaInput, setTableCellFormulaInput] = useState('=SUM(ABOVE)');
   const versionsTick = useObservable(sdtService.versionsChange$, '');
 
   useEffect(() => {
@@ -256,6 +267,8 @@ export const DocInspectorPanel: React.FC = () => {
   const snapshot = unit.getSnapshot();
   const controls = listDocSdtControls(snapshot, { includeSegments: true });
   const tables = listDocTables(snapshot);
+  const liveCharts = listLiveDocCharts(snapshot);
+  const miniSheets = listDocMiniSheets(snapshot);
   const inlineFormulas = listDocInlineFormulas(snapshot);
   const bookmarks = listDocBookmarks(snapshot);
   const docNotes = listDocNotesFromSnapshot(snapshot);
@@ -1256,6 +1269,42 @@ export const DocInspectorPanel: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      data-testid="yudao-table-diag-tl2br"
+                      className="yudao-doc-mini-btn"
+                      onClick={() =>
+                        commandService.syncExecuteCommand(SetDocTableCellPropertiesCommand.id, {
+                          unitId: unit.getUnitId(),
+                          tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                          rowIndex: 0,
+                          colIndex: 0,
+                          properties: {
+                            diagonalDown: { style: 'single', color: '#1B1C1F', sizePt: 0.75 },
+                          },
+                        })
+                      }
+                    >
+                      左上-右下斜线 (tl2br)
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="yudao-table-diag-tr2bl"
+                      className="yudao-doc-mini-btn"
+                      onClick={() =>
+                        commandService.syncExecuteCommand(SetDocTableCellPropertiesCommand.id, {
+                          unitId: unit.getUnitId(),
+                          tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                          rowIndex: 0,
+                          colIndex: 0,
+                          properties: {
+                            diagonalUp: { style: 'single', color: '#1B1C1F', sizePt: 0.75 },
+                          },
+                        })
+                      }
+                    >
+                      右上-左下斜线 (tr2bl)
+                    </button>
+                    <button
+                      type="button"
                       className="yudao-doc-mini-btn"
                       onClick={() =>
                         commandService.syncExecuteCommand(AutoFitDocTableCommand.id, {
@@ -1270,7 +1319,273 @@ export const DocInspectorPanel: React.FC = () => {
                   </>
                 )}
               </div>
+
+              {/* Word Positional Table Formulas (`=SUM(ABOVE)` / `=SUM(LEFT)` / `=AVERAGE(ABOVE)`) */}
+              <div
+                data-testid="yudao-table-positional-formula-bar"
+                style={{
+                  borderTop: '1px dashed #e3e5ea',
+                  paddingTop: 8,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <span style={{ fontSize: 11, color: '#4e5565', fontWeight: 500 }}>
+                  Word 方位单元格公式 (=SUM(ABOVE) / =SUM(LEFT))
+                </span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    type="text"
+                    data-testid="yudao-table-cell-formula-input"
+                    value={tableCellFormulaInput}
+                    onChange={(e) => setTableCellFormulaInput(e.target.value)}
+                    placeholder="=SUM(ABOVE)"
+                    style={{
+                      flex: 1,
+                      fontSize: 11.5,
+                      padding: '4px 6px',
+                      border: '1px solid #e3e5ea',
+                      borderRadius: 6,
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-testid="yudao-apply-table-cell-formula"
+                    className="yudao-doc-mini-btn is-soft-primary"
+                    onClick={() => {
+                      const idx = Math.min(sortTableIdx, tables.length - 1);
+                      const lastRow = Math.max(0, (tables[idx]?.rowCount ?? 1) - 1);
+                      const targetCol = Math.min(
+                        sortColIdx,
+                        Math.max(0, (tables[idx]?.colCount ?? 1) - 1)
+                      );
+                      commandService.syncExecuteCommand(SetDocTableCellFormulaCommand.id, {
+                        unitId: unit.getUnitId(),
+                        tableIndexOrId: idx,
+                        rowIndex: lastRow,
+                        colIndex: targetCol,
+                        formula: tableCellFormulaInput,
+                      });
+                    }}
+                  >
+                    末行设公式
+                  </button>
+                  <button
+                    type="button"
+                    className="yudao-doc-mini-btn"
+                    onClick={() =>
+                      commandService.syncExecuteCommand(RecalculateDocTableFormulasCommand.id, {
+                        unitId: unit.getUnitId(),
+                      })
+                    }
+                  >
+                    重算
+                  </button>
+                </div>
+              </div>
             </>
+          )}
+
+          {/* Text <-> Table Delimiter Conversion */}
+          <div
+            data-testid="yudao-text-table-convert-bar"
+            style={{
+              borderTop: '1px dashed #e3e5ea',
+              paddingTop: 8,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <span style={{ fontSize: 11, color: '#4e5565', fontWeight: 500 }}>
+              文本与表格互转 (Tab / 逗号 / 分号 / 竖线)
+            </span>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <select
+                data-testid="yudao-delim-select"
+                value={delimChoice}
+                onChange={(e) =>
+                  setDelimChoice(e.target.value as 'tab' | ',' | ';' | '|' | 'custom')
+                }
+                style={{
+                  fontSize: 11.5,
+                  padding: '4px 6px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 6,
+                  background: '#ffffff',
+                }}
+              >
+                <option value="tab">制表符 (Tab)</option>
+                <option value=",">逗号 (,)</option>
+                <option value=";">分号 (;)</option>
+                <option value="|">竖线 (|)</option>
+                <option value="custom">自定义分隔符</option>
+              </select>
+              {delimChoice === 'custom' && (
+                <input
+                  type="text"
+                  value={customDelim}
+                  onChange={(e) => setCustomDelim(e.target.value)}
+                  placeholder="分隔符"
+                  style={{
+                    width: 60,
+                    fontSize: 11.5,
+                    padding: '4px 6px',
+                    border: '1px solid #e3e5ea',
+                    borderRadius: 6,
+                  }}
+                />
+              )}
+              <button
+                type="button"
+                data-testid="yudao-convert-text-to-table-btn"
+                className="yudao-doc-mini-btn is-soft-primary"
+                onClick={() => {
+                  const delim =
+                    delimChoice === 'tab'
+                      ? DataStreamTreeTokenType.TAB
+                      : delimChoice === 'custom'
+                        ? customDelim || ','
+                        : delimChoice;
+                  commandService.syncExecuteCommand(ConvertTextToTableCommand.id, {
+                    unitId: unit.getUnitId(),
+                    text: delimTextInput.trim() || undefined,
+                    delimiter: delim,
+                  });
+                }}
+              >
+                文本转表格
+              </button>
+              {tables.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="yudao-convert-table-to-text-btn"
+                  className="yudao-doc-mini-btn"
+                  onClick={() => {
+                    const delim =
+                      delimChoice === 'tab'
+                        ? DataStreamTreeTokenType.TAB
+                        : delimChoice === 'custom'
+                          ? customDelim || ','
+                          : delimChoice;
+                    commandService.syncExecuteCommand(ConvertTableToTextCommand.id, {
+                      unitId: unit.getUnitId(),
+                      tableIndexOrId: Math.min(sortTableIdx, tables.length - 1),
+                      delimiter: delim,
+                    });
+                  }}
+                >
+                  表格转文本
+                </button>
+              )}
+            </div>
+            <textarea
+              rows={2}
+              value={delimTextInput}
+              onChange={(e) => setDelimTextInput(e.target.value)}
+              placeholder="可选：直接粘贴分隔文本（留空则转换当前选区或光标段落）"
+              style={{
+                fontSize: 11,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                background: '#ffffff',
+                resize: 'vertical',
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Embedded Native OOXML Charts & Live Calculable Mini-Sheets Card */}
+        <div className="yudao-doc-section" data-testid="yudao-charts-minisheets-card">
+          <div className="yudao-doc-section-title">
+            <span>
+              内嵌图表与实时计算表 ({liveCharts.length + miniSheets.length})
+            </span>
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button
+                type="button"
+                data-testid="yudao-inspector-new-chart"
+                className="yudao-doc-mini-btn is-soft-primary"
+                style={{ padding: '2px 6px', fontSize: 10.5 }}
+                onClick={() => featureService.openChartEditor('__new__')}
+              >
+                + 图表
+              </button>
+              <button
+                type="button"
+                data-testid="yudao-inspector-new-minisheet"
+                className="yudao-doc-mini-btn is-soft-primary"
+                style={{ padding: '2px 6px', fontSize: 10.5 }}
+                onClick={() => featureService.openMiniSheetEditor('__new__')}
+              >
+                + 计算表
+              </button>
+            </div>
+          </div>
+          {liveCharts.length === 0 && miniSheets.length === 0 ? (
+            <div style={{ fontSize: 11, color: '#7d8698' }}>
+              支持原生 Word OOXML 图表双向往返及可实时公式计算的内嵌电子表格。
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {liveCharts.map((ch) => (
+                <div
+                  key={ch.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '4px 8px',
+                    borderRadius: 6,
+                    background: '#ffffff',
+                    border: '1px solid #e3e5ea',
+                  }}
+                >
+                  <span style={{ fontSize: 11.5, color: '#1b1c1f', fontWeight: 500 }}>
+                    {ch.title || '数据图表'} ({ch.chartType})
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`yudao-inspector-edit-chart-${ch.id}`}
+                    className="yudao-doc-mini-btn is-soft-primary"
+                    style={{ padding: '2px 7px', fontSize: 10.5 }}
+                    onClick={() => featureService.openChartEditor(ch.id)}
+                  >
+                    编辑图表数据
+                  </button>
+                </div>
+              ))}
+              {miniSheets.map((ms) => (
+                <div
+                  key={ms.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '4px 8px',
+                    borderRadius: 6,
+                    background: '#ffffff',
+                    border: '1px solid #e3e5ea',
+                  }}
+                >
+                  <span style={{ fontSize: 11.5, color: '#1b1c1f', fontWeight: 500 }}>
+                    {ms.title || '内嵌计算表'} ({ms.rows}x{ms.cols})
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`yudao-inspector-edit-minisheet-${ms.id}`}
+                    className="yudao-doc-mini-btn is-soft-primary"
+                    style={{ padding: '2px 7px', fontSize: 10.5 }}
+                    onClick={() => featureService.openMiniSheetEditor(ms.id)}
+                  >
+                    编辑计算表
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
         </div>
 

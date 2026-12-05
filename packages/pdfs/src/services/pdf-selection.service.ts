@@ -23,6 +23,23 @@ export interface IPdfViewportRatio {
   height: number;
 }
 
+export interface IPdfSearchHighlight {
+  pageId: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  elementId?: string;
+  spanId?: string;
+  query?: string;
+}
+
+export interface IPdfScrollTarget {
+  pageId?: string;
+  topPt: number;
+  seq: number;
+}
+
 export interface IPdfSelectionState {
   unitId: string | null;
   activePageId: string | null;
@@ -43,6 +60,9 @@ export interface IPdfSelectionService {
   readonly inkColor$: Observable<string>;
   readonly viewportRatio$: Observable<IPdfViewportRatio>;
   readonly previewOpen$: Observable<boolean>;
+  readonly findReplaceOpen$: Observable<boolean>;
+  readonly searchHighlight$: Observable<IPdfSearchHighlight | null>;
+  readonly scrollTarget$: Observable<IPdfScrollTarget | null>;
   readonly clipboard$: Observable<IPdfPageElement[]>;
   readonly versionsChange$: Observable<string>;
 
@@ -78,6 +98,11 @@ export interface IPdfSelectionService {
   setInkColor(color: string): void;
   setViewportRatio(ratio: IPdfViewportRatio): void;
   setPreviewOpen(open: boolean): void;
+  getFindReplaceOpen(): boolean;
+  setFindReplaceOpen(open: boolean): void;
+  getSearchHighlight(): IPdfSearchHighlight | null;
+  setSearchHighlight(highlight: IPdfSearchHighlight | null): void;
+  requestScrollToTopPt(topPt: number, pageId?: string): void;
   setClipboard(elements: IPdfPageElement[]): void;
   getClipboard(): IPdfPageElement[];
   getPasteStep(): number;
@@ -145,6 +170,16 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
   private readonly _previewOpen$ = new BehaviorSubject<boolean>(false);
   readonly previewOpen$ = this._previewOpen$.asObservable();
 
+  private readonly _findReplaceOpen$ = new BehaviorSubject<boolean>(false);
+  readonly findReplaceOpen$ = this._findReplaceOpen$.asObservable();
+
+  private readonly _searchHighlight$ = new BehaviorSubject<IPdfSearchHighlight | null>(null);
+  readonly searchHighlight$ = this._searchHighlight$.asObservable();
+
+  private _scrollSeq = 0;
+  private readonly _scrollTarget$ = new BehaviorSubject<IPdfScrollTarget | null>(null);
+  readonly scrollTarget$ = this._scrollTarget$.asObservable();
+
   private readonly _clipboard$ = new BehaviorSubject<IPdfPageElement[]>([]);
   readonly clipboard$ = this._clipboard$.asObservable();
 
@@ -196,6 +231,9 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
     this._inkColor$.complete();
     this._viewportRatio$.complete();
     this._previewOpen$.complete();
+    this._findReplaceOpen$.complete();
+    this._searchHighlight$.complete();
+    this._scrollTarget$.complete();
     this._clipboard$.complete();
   }
 
@@ -364,6 +402,34 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
 
   setPreviewOpen(open: boolean): void {
     this._previewOpen$.next(open);
+  }
+
+  getFindReplaceOpen(): boolean {
+    return this._findReplaceOpen$.getValue();
+  }
+
+  setFindReplaceOpen(open: boolean): void {
+    this._findReplaceOpen$.next(open);
+    if (!open) {
+      this._searchHighlight$.next(null);
+    }
+  }
+
+  getSearchHighlight(): IPdfSearchHighlight | null {
+    return this._searchHighlight$.getValue();
+  }
+
+  setSearchHighlight(highlight: IPdfSearchHighlight | null): void {
+    this._searchHighlight$.next(highlight);
+  }
+
+  requestScrollToTopPt(topPt: number, pageId?: string): void {
+    this._scrollSeq += 1;
+    this._scrollTarget$.next({
+      pageId,
+      topPt: Math.max(0, Number(topPt) || 0),
+      seq: this._scrollSeq,
+    });
   }
 
   setClipboard(elements: IPdfPageElement[]): void {

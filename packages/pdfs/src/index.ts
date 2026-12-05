@@ -41,6 +41,7 @@ export {
   type ISetPdfHeaderFooterConfigCommandParams,
   type ISetPdfNativeTextSpansCommandParams,
   type ISetPdfPageCropBoxCommandParams,
+  type ISetPdfSecurityConfigCommandParams,
   type ISetPdfWatermarkConfigCommandParams,
   type IUpdatePdfElementsCommandParams,
   type IUpdatePdfLayerCommandParams,
@@ -65,6 +66,7 @@ export {
   SetPdfNativeTextSpansCommand,
   SetPdfPageCropBoxCommand,
   SetPdfPageSizeCommand,
+  SetPdfSecurityConfigCommand,
   SetPdfWatermarkConfigCommand,
   UpdatePdfElementsCommand,
   UpdatePdfLayerCommand,
@@ -261,6 +263,7 @@ export {
   exportBatchPdfBytes,
   exportCalibrationGridPdfBytes,
   exportPdfBytes,
+  exportPdfUnitToBytes,
   extractAcroFormValuesFromPdfBytes,
   extractPdfFormValues,
   fillPdfFormValues,
@@ -322,6 +325,33 @@ export {
   type ITrueTypeFontInspection,
   subsetTrueTypeFont,
 } from './exporter/pdf-font-subsetter';
+export {
+  importPdfBytesToUnit,
+  type IPdfImportBytesOptions,
+} from './exporter/pdf-importer';
+export {
+  applyPdfSecurityToDocument,
+  buildObjectEncryptionKey,
+  bytesToHex,
+  computeFileEncryptionKeyFromPadded,
+  computeOwnerPasswordValue,
+  computeUserPasswordValue,
+  decodePdfPermissionFlags,
+  decryptPdfBytes,
+  encodePdfPermissionFlags,
+  encryptPdfBytes,
+  hexToBytes,
+  inspectPdfEncryption,
+  type IPdfEncryptionInspection,
+  isPdfSecurityActive,
+  md5Bytes,
+  padPdfPassword,
+  PDF_PASSWORD_PADDING,
+  PdfSecurityError,
+  type PdfSecurityErrorCode,
+  rc4Bytes,
+  verifyAndDecryptPdfBytes,
+} from './exporter/pdf-security';
 export {
   extractNativeTextSpansFromPdfBytes,
   insertPdfPagesBytes,
@@ -392,6 +422,8 @@ export {
   type SilentPrintDriverType,
 } from './services/pdf-io.service';
 export {
+  type IPdfScrollTarget,
+  type IPdfSearchHighlight,
   IPdfSelectionService,
   type IPdfSelectionState,
   type IPdfViewportRatio,

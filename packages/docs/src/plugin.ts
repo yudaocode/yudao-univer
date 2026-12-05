@@ -14,6 +14,7 @@ import {
 import { DocSelectionManagerService, RichTextEditingMutation } from '@univerjs/docs';
 import {
   ALL_DOC_BATCH3_COMMANDS,
+  ALL_DOC_PRO_COMMANDS,
   ALL_DOC_ROUND1_COMMANDS,
   ALL_DOC_ROUND3_COMMANDS,
   ALL_DOC_WAVE2_COMMANDS,
@@ -158,6 +159,7 @@ const VIEW_MODE_BLOCKED_IDS = new Set<string>([
     (cmd) => cmd.id
   ),
   ...ALL_DOC_ROUND3_COMMANDS.map((cmd) => cmd.id),
+  ...ALL_DOC_PRO_COMMANDS.map((cmd) => cmd.id),
 ]);
 
 export const UNIVER_DOCS_EXT_PLUGIN_NAME = 'YUDAO_UNIVER_DOCS_EXT_PLUGIN';
@@ -348,6 +350,7 @@ export class UniverDocsExtPlugin extends Plugin {
       ...ALL_DOC_BATCH3_COMMANDS,
       ...ALL_DOC_ROUND1_COMMANDS,
       ...ALL_DOC_ROUND3_COMMANDS,
+      ...ALL_DOC_PRO_COMMANDS,
     ];
     for (const cmd of commands) {
       this.disposeWithMe(this._commandService.registerCommand(cmd));

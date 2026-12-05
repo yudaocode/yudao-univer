@@ -1,6 +1,7 @@
 import { ICommandService, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
+  decryptPdfBytes,
   exportBatchPdfBytes,
   exportCalibrationGridPdfBytes,
   exportFormDataToXfdf,
@@ -8,12 +9,14 @@ import {
   fromPdfmeTemplate,
   importFormDataFromXfdf,
   ImportPdfSourceCommand,
+  inspectPdfEncryption,
   inspectPdfExportCapabilities,
   type IPdfExportOptions,
   type IPdfImportOutcomeReport,
   type IPdfIoCapabilities,
   IPdfIoService,
   IPdfSelectionService,
+  isPdfSecurityActive,
   mergePdfBytes,
   type PdfCjkTextMode,
   type PdfUnitModel,
@@ -32,6 +35,7 @@ import {
   UiRulerGridIcon,
   UiSaveIcon,
   UiServerIcon,
+  UiShieldLockIcon,
   UiShieldSealIcon,
   UiSplitMergeIcon,
 } from '../../icons/pdf-icons';
@@ -48,6 +52,7 @@ export interface IPdfModalIoErrorState {
   message: string;
   failedTarget: 'browser' | 'server';
   fallbackTarget: 'browser' | 'server';
+  requiresPassword?: boolean;
 }
 
 export function resolveInitialModalIoTarget(
@@ -78,6 +83,7 @@ export async function executeGuardedStagedImport(params: {
   file: File;
   unitId: string;
   target: 'browser' | 'server';
+  password?: string;
   ioService: IPdfIoService;
   importReqSeqRef: IStagedImportSeqRef;
   importAbortRef?: { current: AbortController | null };
@@ -97,6 +103,7 @@ export async function executeGuardedStagedImport(params: {
     const report = await params.ioService.importPdfWithReport(params.file, {
       unitId: params.unitId,
       target: params.target,
+      ...(params.password ? { password: params.password } : {}),
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (reqSeq !== params.importReqSeqRef.current || controller?.signal.aborted) {
@@ -114,11 +121,18 @@ export async function executeGuardedStagedImport(params: {
     }
     const fallbackTarget = resolveFallbackTarget(err, params.target);
     const msg = err?.message || String(err);
+    const errCode = String(err?.code || '');
+    const requiresPassword =
+      errCode === 'ENCRYPTED_PDF_PASSWORD_REQUIRED' ||
+      errCode === 'PDF_PASSWORD_REQUIRED' ||
+      errCode === 'PDF_INVALID_PASSWORD' ||
+      /password|密码/i.test(msg);
     params.onError({
       operation: 'import',
       message: `PDF 导入解析失败: ${msg}`,
       failedTarget: params.target,
       fallbackTarget,
+      ...(requiresPassword ? { requiresPassword: true } : {}),
     });
     return null;
   } finally {
@@ -189,24 +203,44 @@ function triggerBlobDownload(bytes: Uint8Array, fileName: string): void {
 
 const PdfRenderedPagesViewer: React.FC<{
   pdfBytes: Uint8Array | null;
+  previewPassword?: string;
   hasError?: boolean;
-}> = ({ pdfBytes, hasError }) => {
+}> = ({ pdfBytes, previewPassword, hasError }) => {
   const [dataUri, setDataUri] = useState<string>('');
   const [pageSizes, setPageSizes] = useState<Array<{ width: number; height: number }>>([]);
   const canvasRefs = useRef<Array<HTMLCanvasElement | null>>([]);
 
   useEffect(() => {
+    let cancelled = false;
     if (!pdfBytes) {
       setDataUri('');
       setPageSizes([]);
       return;
     }
-    const uri = uint8ToDataUri(pdfBytes);
-    setDataUri(uri);
-    inspectSourcePdfPages(uri)
-      .then((sizes) => setPageSizes(sizes))
-      .catch(() => setPageSizes([]));
-  }, [pdfBytes]);
+    (async () => {
+      let renderableBytes = pdfBytes;
+      if (inspectPdfEncryption(pdfBytes).encrypted) {
+        try {
+          renderableBytes = await decryptPdfBytes(pdfBytes, previewPassword || '');
+        } catch {
+          renderableBytes = pdfBytes;
+        }
+      }
+      if (cancelled) return;
+      const uri = uint8ToDataUri(renderableBytes);
+      setDataUri(uri);
+      inspectSourcePdfPages(uri)
+        .then((sizes) => {
+          if (!cancelled) setPageSizes(sizes);
+        })
+        .catch(() => {
+          if (!cancelled) setPageSizes([]);
+        });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfBytes, previewPassword]);
 
   useEffect(() => {
     if (!dataUri || pageSizes.length === 0) return;
@@ -276,6 +310,7 @@ export interface IPdfUnifiedIoSectionProps {
   selectedFileName?: string;
   pendingImport: IPdfImportOutcomeReport | null;
   ioError: IPdfModalIoErrorState | null;
+  importPassword?: string;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   onSelectTarget: (target: 'browser' | 'server') => void;
   onFileInputChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
@@ -283,6 +318,8 @@ export interface IPdfUnifiedIoSectionProps {
   onConfirmImport: () => void;
   onCancelImport: () => void;
   onSwitchAndRetry: () => void;
+  onImportPasswordChange?: (password: string) => void;
+  onUnlockAndRetry?: () => void;
 }
 
 export const PdfUnifiedIoSection: React.FC<IPdfUnifiedIoSectionProps> = ({
@@ -297,6 +334,7 @@ export const PdfUnifiedIoSection: React.FC<IPdfUnifiedIoSectionProps> = ({
   selectedFileName,
   pendingImport,
   ioError,
+  importPassword = '',
   fileInputRef,
   onSelectTarget,
   onFileInputChange,
@@ -304,6 +342,8 @@ export const PdfUnifiedIoSection: React.FC<IPdfUnifiedIoSectionProps> = ({
   onConfirmImport,
   onCancelImport,
   onSwitchAndRetry,
+  onImportPasswordChange,
+  onUnlockAndRetry,
 }) => {
   const stagedPageCount = pendingImport
     ? pendingImport.outcome.mode === 'overlay'
@@ -463,6 +503,44 @@ export const PdfUnifiedIoSection: React.FC<IPdfUnifiedIoSectionProps> = ({
       {ioError && (
         <div className="univer-pdf-io-error-banner" data-testid="yudao-io-error-banner" role="alert">
           <div>{ioError.message}</div>
+          {ioError.requiresPassword && onImportPasswordChange && onUnlockAndRetry && (
+            <div
+              data-testid="yudao-io-password-prompt"
+              style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 4 }}
+            >
+              <input
+                type="password"
+                data-testid="yudao-io-password-input"
+                placeholder="输入加密 PDF 密码解锁..."
+                value={importPassword}
+                onChange={(e) => onImportPasswordChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && importPassword) {
+                    e.preventDefault();
+                    onUnlockAndRetry();
+                  }
+                }}
+                style={{
+                  flex: 1,
+                  border: '1px solid #D5D8DF',
+                  borderRadius: 4,
+                  padding: '4px 7px',
+                  fontSize: 11.5,
+                  color: '#1B1C1F',
+                  background: '#FFFFFF',
+                }}
+              />
+              <button
+                type="button"
+                data-testid="yudao-io-password-submit"
+                className="univer-pdf-mini-btn is-primary"
+                disabled={importing || !importPassword}
+                onClick={onUnlockAndRetry}
+              >
+                解锁并导入
+              </button>
+            </div>
+          )}
           <button
             type="button"
             data-testid="yudao-io-switch-retry"
@@ -506,6 +584,7 @@ export const PdfPreviewModal: React.FC = () => {
   const [rendering, setRendering] = useState(false);
   const [importing, setImporting] = useState(false);
   const [selectedImportFile, setSelectedImportFile] = useState<File | null>(null);
+  const [importPassword, setImportPassword] = useState('');
   const [pendingImport, setPendingImport] = useState<IPdfImportOutcomeReport | null>(null);
   const [ioError, setIoError] = useState<IPdfModalIoErrorState | null>(null);
   const [jsonFormat, setJsonFormat] = useState<'univer' | 'pdfme'>('univer');
@@ -683,13 +762,19 @@ export const PdfPreviewModal: React.FC = () => {
     }
   };
 
-  const runStagedImport = async (file: File, overrideTarget?: 'browser' | 'server') => {
+  const runStagedImport = async (
+    file: File,
+    overrideTarget?: 'browser' | 'server',
+    overridePassword?: string
+  ) => {
     if (!unit) return;
     const effectiveTarget = overrideTarget ?? ioTarget;
+    const effectivePassword = overridePassword ?? importPassword;
     await executeGuardedStagedImport({
       file,
       unitId: unit.getUnitId(),
       target: effectiveTarget,
+      ...(effectivePassword ? { password: effectivePassword } : {}),
       ioService,
       importReqSeqRef,
       importAbortRef,
@@ -817,6 +902,7 @@ export const PdfPreviewModal: React.FC = () => {
       setImporting(false);
       setPendingImport(null);
       setSelectedImportFile(null);
+      setImportPassword('');
       setIoError(null);
       return;
     }
@@ -1121,6 +1207,13 @@ export const PdfPreviewModal: React.FC = () => {
     }
   };
 
+  const currentUnitSnapshot = unit.getSnapshot();
+  const activeSecurity = currentUnitSnapshot.security ?? currentUnitSnapshot.metadata?.security;
+  const securityEnabled = isPdfSecurityActive(activeSecurity);
+  const previewDecryptPassword = securityEnabled
+    ? activeSecurity?.userPassword || activeSecurity?.ownerPassword || ''
+    : '';
+
   const unifiedIoSection = (
     <PdfUnifiedIoSection
       ioTarget={ioTarget}
@@ -1134,6 +1227,7 @@ export const PdfPreviewModal: React.FC = () => {
       selectedFileName={selectedImportFile?.name}
       pendingImport={pendingImport}
       ioError={ioError}
+      importPassword={importPassword}
       fileInputRef={fileInputRef}
       onSelectTarget={handleSelectTarget}
       onFileInputChange={handleImportFileChange}
@@ -1141,6 +1235,12 @@ export const PdfPreviewModal: React.FC = () => {
       onConfirmImport={handleConfirmStagedImport}
       onCancelImport={handleCancelStagedImport}
       onSwitchAndRetry={() => void handleSwitchAndRetry()}
+      onImportPasswordChange={setImportPassword}
+      onUnlockAndRetry={() => {
+        if (selectedImportFile) {
+          void runStagedImport(selectedImportFile, ioTarget, importPassword);
+        }
+      }}
     />
   );
 
@@ -1195,6 +1295,28 @@ export const PdfPreviewModal: React.FC = () => {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {securityEnabled && (
+              <span
+                data-testid="pdf-preview-security-badge"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 11,
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  background: '#FFFBEB',
+                  color: '#B45309',
+                  border: '1px solid #FDE68A',
+                  fontWeight: 500,
+                }}
+              >
+                <UiShieldLockIcon style={{ width: 12, height: 12, color: '#B45309' }} />
+                <span>
+                  {`${activeSecurity?.keyLength ?? 128}-bit 加密${activeSecurity?.userPassword ? ' · 需打开密码' : ' · 权限保护'}`}
+                </span>
+              </span>
+            )}
             {ioModal.showPipelineBadge && (
               <span
                 data-testid="yudao-io-pipeline-badge"
@@ -1749,7 +1871,11 @@ export const PdfPreviewModal: React.FC = () => {
             )}
 
             <div className="univer-pdf-modal-viewer">
-              <PdfRenderedPagesViewer pdfBytes={pdfBytesState} hasError={Boolean(ioError)} />
+              <PdfRenderedPagesViewer
+                pdfBytes={pdfBytesState}
+                previewPassword={previewDecryptPassword}
+                hasError={Boolean(ioError)}
+              />
             </div>
           </div>
         ) : (

@@ -343,7 +343,7 @@ describe('Empirical XLSX Sample Fidelity & Unified SheetIoService Capabilities',
       __templateMetadata: {
         charts: [
           ...chartWorkbook.__templateMetadata.charts,
-          { ...chartWorkbook.__templateMetadata.charts[0], id: 'c-radar', chartType: 'radar' },
+          { ...chartWorkbook.__templateMetadata.charts[0], id: 'c-funnel', chartType: 'funnel' },
           { ...chartWorkbook.__templateMetadata.charts[0], id: 'c-stock', chartType: 'candlestick' },
         ],
       },

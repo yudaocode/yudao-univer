@@ -13,12 +13,14 @@ import {
 } from '@univerjs/sheets';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
+  a1ToCellCoords,
   AddOrUpdateSheetShapeCommand,
   AddOrUpdateSheetSlicerCommand,
   AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
   ApplyImportedWorkbookDataCommand,
   BindSheetCellDatasetCommand,
+  buildPivotLinkedChart,
   buildWatchWindowSnapshot,
   cellCoordsToA1,
   colIndexToLetter,
@@ -41,12 +43,21 @@ import {
   InsertSheetFillRowCommand,
   type ISheetCellDatasetFilterCondition,
   type ISheetCellYudaoMeta,
+  type ISheetChartTrendlineObject,
   type ISheetDataAlertRule,
+  type ISheetFloatingChart,
   type ISheetGoalSeekResult,
   ISheetIoService,
+  type ISheetPivotCalculatedField,
+  type ISheetPivotConfig,
+  type ISheetPivotFilterField,
+  type ISheetPivotValueField,
   type ISheetPrintConfig,
   type ISheetQueryParamField,
   ISheetTemplateService,
+  parseA1Range,
+  RefreshSheetPivotCommand,
+  RemoveSheetChartCommand,
   resolveSelectionMasterCell,
   RestoreSheetVersionCommand,
   SaveSheetVersionCommand,
@@ -59,6 +70,7 @@ import {
   type SheetCalcExcludeMode,
   type SheetCellFilterOperator,
   type SheetChartLegendPosition,
+  type SheetChartLegendPositionInput,
   type SheetChartTrendlineType,
   type SheetFillWidgetType,
   type SheetFloatingChartType,
@@ -78,6 +90,7 @@ import {
   traceFormulaDependents,
   traceFormulaPrecedents,
   UngroupSheetOutlineCommand,
+  UpdateSheetChartCommand,
   validateSheetFillFormAsync,
 } from '@yudaocode/univer-sheets';
 import React, { useEffect, useState } from 'react';
@@ -152,6 +165,23 @@ export const SheetInspectorPanel: React.FC = () => {
   const [qpDatasetCode, setQpDatasetCode] = useState('');
   const [qpTargetField, setQpTargetField] = useState('');
   const [qpDefaultVal, setQpDefaultVal] = useState('');
+  const [selectedChartId, setSelectedChartId] = useState('');
+  const [selectedPivotId, setSelectedPivotId] = useState('__new__');
+  const [pivotSourceRange, setPivotSourceRange] = useState('');
+  const [pivotChipTarget, setPivotChipTarget] = useState<'rows' | 'cols' | 'values' | 'filters'>('rows');
+  const [pivotRowFields, setPivotRowFields] = useState<number[]>([1]);
+  const [pivotColFields, setPivotColFields] = useState<number[]>([]);
+  const [pivotValueFields, setPivotValueFields] = useState<ISheetPivotValueField[]>([
+    { colIndex: 5, aggFunc: 'sum' },
+  ]);
+  const [pivotFilterFields, setPivotFilterFields] = useState<ISheetPivotFilterField[]>([]);
+  const [pivotCalcFields, setPivotCalcFields] = useState<ISheetPivotCalculatedField[]>([]);
+  const [calcFieldName, setCalcFieldName] = useState('');
+  const [calcFieldFormula, setCalcFieldFormula] = useState('');
+  const [watchInputRef, setWatchInputRef] = useState('');
+  const [evalSteps, setEvalSteps] = useState<string[]>([]);
+  const [evalStepIdx, setEvalStepIdx] = useState(0);
+  const [evalCellKey, setEvalCellKey] = useState('');
 
   useEffect(() => {
     const sub = selectionService.selectionChanged$.subscribe(() => setSelTick((v) => v + 1));
@@ -220,6 +250,73 @@ export const SheetInspectorPanel: React.FC = () => {
   const printCfg = metadata.printConfig ?? {};
   const protectionCfg = metadata.protection;
   const charts = metadata.charts ?? [];
+  const pivots = metadata.pivots ?? [];
+  const editingChart: ISheetFloatingChart | undefined =
+    charts.find((c) => c.id === selectedChartId) ?? charts[0];
+  const activePivot: ISheetPivotConfig | undefined =
+    selectedPivotId !== '__new__' ? pivots.find((p) => p.id === selectedPivotId) : undefined;
+  const pivotSrcSheet =
+    (activePivot?.sourceSheetId ? workbook.getSheetBySheetId(activePivot.sourceSheetId) : null) ??
+    sheet;
+  const rawPivotRangePart = (pivotSourceRange || activePivot?.sourceRange || '')
+    .trim()
+    .replace(/^.*!/, '');
+  const parsedPivotRange = rawPivotRangePart ? parseA1Range(rawPivotRangePart) : null;
+  const pivotHeaderRow = parsedPivotRange ? parsedPivotRange.startRow : 0;
+  const pivotStartCol = parsedPivotRange ? parsedPivotRange.startColumn : 0;
+  const pivotEndCol = (() => {
+    if (parsedPivotRange) {
+      return Math.max(parsedPivotRange.startColumn, parsedPivotRange.endColumn);
+    }
+    let maxCol = 6;
+    for (let c = 0; c < 20; c++) {
+      const v = pivotSrcSheet.getCellRaw(0, c)?.v;
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        maxCol = Math.max(maxCol, c);
+      }
+    }
+    return maxCol;
+  })();
+  const pivotSourceColumns: Array<{ colIndex: number; label: string; rawHeader: string }> = [];
+  for (let c = pivotStartCol; c <= pivotEndCol; c++) {
+    const hdrVal = pivotSrcSheet.getCellRaw(pivotHeaderRow, c)?.v;
+    const hdrStr = hdrVal !== undefined && hdrVal !== null ? String(hdrVal).trim() : '';
+    pivotSourceColumns.push({
+      colIndex: c,
+      rawHeader: hdrStr || `${colIndexToLetter(c)}列`,
+      label: hdrStr ? `${hdrStr} (${colIndexToLetter(c)})` : `${colIndexToLetter(c)} 列`,
+    });
+  }
+  const resolvePivotFieldCol = (fieldOrIdx: number | string | undefined, fallback = 0): number => {
+    if (typeof fieldOrIdx === 'number' && Number.isFinite(fieldOrIdx)) return fieldOrIdx;
+    if (typeof fieldOrIdx === 'string') {
+      const tStr = fieldOrIdx.trim();
+      if (/^\d+$/.test(tStr)) return Number(tStr);
+      const hit = pivotSourceColumns.find(
+        (col) => col.rawHeader.toLowerCase() === tStr.toLowerCase()
+      );
+      if (hit) return hit.colIndex;
+    }
+    return fallback;
+  };
+  const getPivotColumnLabel = (colIdx: number): string =>
+    pivotSourceColumns.find((col) => col.colIndex === colIdx)?.rawHeader ??
+    `${colIndexToLetter(Math.max(0, colIdx))}列`;
+  const getPivotFilterChoices = (colIdx: number): string[] => {
+    const startR = pivotHeaderRow + 1;
+    const endR = parsedPivotRange
+      ? Math.min(parsedPivotRange.endRow, startR + 200)
+      : Math.min(pivotSrcSheet.getRowCount() - 1, startR + 150);
+    const seen = new Set<string>();
+    for (let r = startR; r <= endR; r++) {
+      const val = pivotSrcSheet.getCellRaw(r, colIdx)?.v;
+      if (val !== undefined && val !== null && String(val).trim() !== '') {
+        seen.add(String(val).trim());
+        if (seen.size >= 24) break;
+      }
+    }
+    return Array.from(seen);
+  };
   const activeAlertRule = cellMeta.alertRules?.[0];
 
   const singleExprRe =
@@ -1644,6 +1741,8 @@ export const SheetInspectorPanel: React.FC = () => {
                 <option value="diamond">菱形 (Diamond)</option>
                 <option value="arrow">右向箭头 (Arrow)</option>
                 <option value="callout">标注气泡 (Callout)</option>
+                <option value="line">连接直线 (Line)</option>
+                <option value="connector">箭头连接线 (Connector)</option>
               </select>
             </label>
             <label className="yudao-sheet-field-row">
@@ -1688,7 +1787,8 @@ export const SheetInspectorPanel: React.FC = () => {
                     left: 360,
                     top: 56,
                     width: 148,
-                    height: 60,
+                    height: shapeType === 'line' || shapeType === 'connector' ? 36 : 60,
+                    ...(shapeType === 'connector' ? { arrowEnd: true } : {}),
                   },
                 });
               }}
@@ -1942,24 +2042,32 @@ export const SheetInspectorPanel: React.FC = () => {
               onClick={() => {
                 const isSmoothEnabled =
                   chartType.startsWith('line') && (chartSmooth || chartType.endsWith('Smooth'));
-                templateService.addOrUpdateChart(unitId, {
-                  id: `chart-${generateRandomId(5)}`,
-                  sheetId: sheet.getSheetId(),
-                  title: chartTitle || '业务统计图',
-                  chartType,
-                  categoryRange: chartCatRange || 'B6:B9',
-                  valueRange: chartValRange || 'F6:F9',
-                  smooth: isSmoothEnabled ? true : undefined,
-                  showLegend: chartShowLegend,
-                  legendPosition: chartShowLegend ? chartLegendPos : undefined,
-                  trendline: chartTrendline !== 'none' ? chartTrendline : undefined,
-                  yAxisScale: chartLogScale ? 'log' : 'linear',
-                  threeD: chartThreeD ? { rotX: 15, rotY: 20 } : undefined,
-                  left: 520,
-                  top: 48 + charts.length * 24,
-                  width: 280,
-                  height: 175,
+                const newId = `chart-${generateRandomId(5)}`;
+                commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                  unitId,
+                  chart: {
+                    id: newId,
+                    sheetId: sheet.getSheetId(),
+                    title: chartTitle || '业务统计图',
+                    chartType,
+                    categoryRange: chartCatRange || 'B6:B9',
+                    valueRange: chartValRange || 'F6:F9',
+                    smooth: isSmoothEnabled ? true : undefined,
+                    showLegend: chartShowLegend,
+                    legendPosition: chartShowLegend ? chartLegendPos : 'none',
+                    trendline: chartTrendline !== 'none' ? chartTrendline : undefined,
+                    ...(chartType === 'combo'
+                      ? { comboLineSeriesIndices: [1], secondarySeriesIndices: [1] }
+                      : {}),
+                    yAxisScale: chartLogScale ? 'log' : 'linear',
+                    threeD: chartThreeD ? { rotX: 15, rotY: 20 } : undefined,
+                    left: 520,
+                    top: 48 + charts.length * 24,
+                    width: 280,
+                    height: 175,
+                  },
                 });
+                setSelectedChartId(newId);
               }}
             >
               + 插入浮动图表
@@ -1998,120 +2106,1203 @@ export const SheetInspectorPanel: React.FC = () => {
             </button>
           </div>
 
+          {editingChart && (
+            <div
+              data-testid="yudao-chart-inspector"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                padding: '7px 8px',
+                borderRadius: 6,
+                background: '#F9FAFB',
+                border: '1px solid #E3E5EA',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
+                  图表配置器 (Chart Inspector)
+                </span>
+                <button
+                  type="button"
+                  className="yudao-sheet-btn"
+                  style={{ padding: '1px 6px', fontSize: 10.5, color: '#DC2626' }}
+                  onClick={() => {
+                    commandService.syncExecuteCommand(RemoveSheetChartCommand.id, {
+                      unitId,
+                      chartId: editingChart.id,
+                    });
+                  }}
+                >
+                  删除图表
+                </button>
+              </div>
+
+              <label className="yudao-sheet-field-row">
+                <span>选择已有图表</span>
+                <select
+                  data-testid="yudao-chart-inspector-select"
+                  value={editingChart.id}
+                  onChange={(e) => setSelectedChartId(e.target.value)}
+                >
+                  {charts.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.title || c.id} ({c.chartType}
+                      {c.pivotId ? ' · 透视图' : ''})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1.15fr 0.85fr', gap: 4 }}>
+                <label className="yudao-sheet-field-row">
+                  <span>图表类型</span>
+                  <select
+                    data-testid="yudao-chart-inspector-type"
+                    value={editingChart.chartType}
+                    onChange={(e) => {
+                      const nextType = e.target.value as SheetFloatingChartType;
+                      commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                        unitId,
+                        chart: {
+                          ...editingChart,
+                          chartType: nextType,
+                          ...(nextType === 'combo' && !editingChart.comboLineSeriesIndices?.length
+                            ? {
+                                comboLineSeriesIndices: [1],
+                                secondarySeriesIndices: editingChart.secondarySeriesIndices?.length
+                                  ? editingChart.secondarySeriesIndices
+                                  : [1],
+                              }
+                            : {}),
+                        },
+                      });
+                    }}
+                  >
+                    {SHEET_CHART_TYPE_GROUPS.map((grp) => (
+                      <optgroup key={grp.category} label={grp.label}>
+                        {grp.options.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </label>
+                <label className="yudao-sheet-field-row">
+                  <span>标题</span>
+                  <input
+                    type="text"
+                    value={editingChart.title}
+                    onChange={(e) =>
+                      commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                        unitId,
+                        chart: { ...editingChart, title: e.target.value },
+                      })
+                    }
+                  />
+                </label>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                <label className="yudao-sheet-field-row">
+                  <span>X / 分类区间</span>
+                  <input
+                    data-testid="yudao-chart-inspector-cat-range"
+                    type="text"
+                    value={editingChart.categoryRange}
+                    onChange={(e) =>
+                      commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                        unitId,
+                        chart: { ...editingChart, categoryRange: e.target.value },
+                      })
+                    }
+                  />
+                </label>
+                <label className="yudao-sheet-field-row">
+                  <span>Y / 系列区间</span>
+                  <input
+                    data-testid="yudao-chart-inspector-val-range"
+                    type="text"
+                    value={editingChart.valueRange}
+                    onChange={(e) =>
+                      commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                        unitId,
+                        chart: { ...editingChart, valueRange: e.target.value },
+                      })
+                    }
+                  />
+                </label>
+              </div>
+
+              {(() => {
+                const trObj: ISheetChartTrendlineObject | undefined =
+                  typeof editingChart.trendline === 'object' && editingChart.trendline
+                    ? editingChart.trendline
+                    : typeof editingChart.trendline === 'string' && editingChart.trendline !== 'none'
+                      ? {
+                          type:
+                            editingChart.trendline === 'movingAverage'
+                              ? 'movingAvg'
+                              : editingChart.trendline,
+                        }
+                      : undefined;
+                const trType = trObj?.type ?? 'none';
+                const errObj = Array.isArray(editingChart.errorBars)
+                  ? editingChart.errorBars[0]
+                    ? {
+                        type:
+                          editingChart.errorBars[0].valueType === 'fixed'
+                            ? ('fixedVal' as const)
+                            : editingChart.errorBars[0].valueType === 'stdev'
+                              ? ('stdDev' as const)
+                              : ('percentage' as const),
+                        value: editingChart.errorBars[0].value,
+                      }
+                    : undefined
+                  : editingChart.errorBars;
+                const errType = errObj?.type ?? 'none';
+                const legVal: SheetChartLegendPositionInput =
+                  editingChart.showLegend === false || editingChart.legendPosition === 'none'
+                    ? 'none'
+                    : editingChart.legendPosition === 'bottom' || editingChart.legendPosition === 'b'
+                      ? 'b'
+                      : editingChart.legendPosition === 'top' || editingChart.legendPosition === 't'
+                        ? 't'
+                        : editingChart.legendPosition === 'left' || editingChart.legendPosition === 'l'
+                          ? 'l'
+                          : 'r';
+                const hasSecondary = (editingChart.secondarySeriesIndices?.length ?? 0) > 0;
+
+                return (
+                  <>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                      <label className="yudao-sheet-field-row">
+                        <span>趋势线类型</span>
+                        <select
+                          data-testid="yudao-chart-inspector-trendline"
+                          value={trType}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const nextTr: ISheetChartTrendlineObject | undefined =
+                              val === 'none'
+                                ? undefined
+                                : {
+                                    type: val as ISheetChartTrendlineObject['type'],
+                                    ...(val === 'polynomial' ? { order: trObj?.order ?? 2 } : {}),
+                                    ...(val === 'movingAvg' ? { period: trObj?.period ?? 2 } : {}),
+                                    displayEquation: trObj?.displayEquation,
+                                    displayRSqr: trObj?.displayRSqr,
+                                  };
+                            commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                              unitId,
+                              chart: { ...editingChart, trendline: nextTr },
+                            });
+                          }}
+                        >
+                          <option value="none">无趋势线</option>
+                          <option value="linear">线性 (Linear)</option>
+                          <option value="exponential">指数 (Exponential)</option>
+                          <option value="polynomial">多项式 (Polynomial)</option>
+                          <option value="movingAvg">移动平均 (MovingAvg)</option>
+                        </select>
+                      </label>
+
+                      <label className="yudao-sheet-field-row">
+                        <span>误差线 (Error Bars)</span>
+                        <select
+                          data-testid="yudao-chart-inspector-errbars"
+                          value={errType}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                              unitId,
+                              chart: {
+                                ...editingChart,
+                                errorBars:
+                                  val === 'none'
+                                    ? undefined
+                                    : {
+                                        type: val as 'percentage' | 'fixedVal' | 'stdDev',
+                                        value:
+                                          errObj?.value ??
+                                          (val === 'percentage' ? 10 : val === 'fixedVal' ? 5 : 1),
+                                      },
+                              },
+                            });
+                          }}
+                        >
+                          <option value="none">无误差线</option>
+                          <option value="percentage">百分比 (%)</option>
+                          <option value="fixedVal">固定值 (Fixed)</option>
+                          <option value="stdDev">标准差 (StdDev)</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    {(trType === 'polynomial' || trType === 'movingAvg' || errType !== 'none') && (
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                        {trType === 'polynomial' && (
+                          <label className="yudao-sheet-field-row">
+                            <span>多项式阶数 (2-6)</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={6}
+                              value={trObj?.order ?? 2}
+                              onChange={(e) =>
+                                commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                                  unitId,
+                                  chart: {
+                                    ...editingChart,
+                                    trendline: {
+                                      ...trObj!,
+                                      order: Math.max(2, Math.min(6, Number(e.target.value) || 2)),
+                                    },
+                                  },
+                                })
+                              }
+                            />
+                          </label>
+                        )}
+                        {trType === 'movingAvg' && (
+                          <label className="yudao-sheet-field-row">
+                            <span>移动平均周期</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={12}
+                              value={trObj?.period ?? 2}
+                              onChange={(e) =>
+                                commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                                  unitId,
+                                  chart: {
+                                    ...editingChart,
+                                    trendline: {
+                                      ...trObj!,
+                                      period: Math.max(2, Math.min(12, Number(e.target.value) || 2)),
+                                    },
+                                  },
+                                })
+                              }
+                            />
+                          </label>
+                        )}
+                        {errType !== 'none' && (
+                          <label className="yudao-sheet-field-row">
+                            <span>误差数值</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.5"
+                              value={errObj?.value ?? 10}
+                              onChange={(e) =>
+                                commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                                  unitId,
+                                  chart: {
+                                    ...editingChart,
+                                    errorBars: {
+                                      type: errType as 'percentage' | 'fixedVal' | 'stdDev',
+                                      value: Math.max(0, Number(e.target.value) || 0),
+                                    },
+                                  },
+                                })
+                              }
+                            />
+                          </label>
+                        )}
+                      </div>
+                    )}
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 6, alignItems: 'end' }}>
+                      <label className="yudao-sheet-field-row">
+                        <span>图例位置</span>
+                        <select
+                          data-testid="yudao-chart-inspector-legend"
+                          value={legVal}
+                          onChange={(e) => {
+                            const nextPos = e.target.value as SheetChartLegendPositionInput;
+                            commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                              unitId,
+                              chart: {
+                                ...editingChart,
+                                showLegend: nextPos !== 'none',
+                                legendPosition: nextPos,
+                              },
+                            });
+                          }}
+                        >
+                          <option value="r">右侧 (Right)</option>
+                          <option value="t">顶部 (Top)</option>
+                          <option value="b">底部 (Bottom)</option>
+                          <option value="l">左侧 (Left)</option>
+                          <option value="none">隐藏图例 (None)</option>
+                        </select>
+                      </label>
+                      <label className="yudao-sheet-field-row">
+                        <span>主色</span>
+                        <input
+                          type="color"
+                          style={{ width: 38, height: 25, padding: 1 }}
+                          value={editingChart.palette?.[0] ?? '#2C53F1'}
+                          onChange={(e) => {
+                            const rest = editingChart.palette?.slice(1) ?? [
+                              '#10B981',
+                              '#F59E0B',
+                              '#EF4444',
+                              '#8B5CF6',
+                            ];
+                            commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                              unitId,
+                              chart: {
+                                ...editingChart,
+                                palette: [e.target.value, ...rest],
+                              },
+                            });
+                          }}
+                        />
+                      </label>
+                    </div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 11, color: '#31363F' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                        <input
+                          data-testid="yudao-chart-inspector-secondary-axis"
+                          type="checkbox"
+                          checked={hasSecondary}
+                          onChange={(e) =>
+                            commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                              unitId,
+                              chart: {
+                                ...editingChart,
+                                secondarySeriesIndices: e.target.checked ? [1] : undefined,
+                                ...(e.target.checked && editingChart.chartType === 'combo'
+                                  ? {
+                                      comboLineSeriesIndices: editingChart.comboLineSeriesIndices?.length
+                                        ? editingChart.comboLineSeriesIndices
+                                        : [1],
+                                    }
+                                  : {}),
+                              },
+                            })
+                          }
+                        />
+                        <span>双轴次坐标轴 (右侧轴)</span>
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingChart.showDataLabels || editingChart.dataLabels?.showVal)}
+                          onChange={(e) =>
+                            commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                              unitId,
+                              chart: {
+                                ...editingChart,
+                                showDataLabels: e.target.checked,
+                                dataLabels: {
+                                  ...editingChart.dataLabels,
+                                  showVal: e.target.checked,
+                                },
+                              },
+                            })
+                          }
+                        />
+                        <span>显示数据标签</span>
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingChart.smooth)}
+                          onChange={(e) =>
+                            commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                              unitId,
+                              chart: { ...editingChart, smooth: e.target.checked },
+                            })
+                          }
+                        />
+                        <span>平滑曲线</span>
+                      </label>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          )}
+
           <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
 
-          <div style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
-            一键生成 2D 数据透视表（11 种统计聚合 + 值显示方式）
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
-            <label className="yudao-sheet-field-row">
-              <span>行维度列</span>
-              <select value={pivotRowCol} onChange={(e) => setPivotRowCol(Number(e.target.value))}>
-                {[0, 1, 2, 3, 4, 5].map((c) => (
-                  <option key={c} value={c}>
-                    {colIndexToLetter(c)} 列
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="yudao-sheet-field-row">
-              <span>列维度（可选交叉）</span>
-              <select value={pivotColCol} onChange={(e) => setPivotColCol(Number(e.target.value))}>
-                <option value={-1}>无（一维汇总）</option>
-                {[0, 1, 2, 3, 4, 5].map((c) => (
-                  <option key={c} value={c}>
-                    {colIndexToLetter(c)} 列
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="yudao-sheet-field-row">
-              <span>统计数值列</span>
-              <select value={pivotValCol} onChange={(e) => setPivotValCol(Number(e.target.value))}>
-                {[0, 1, 2, 3, 4, 5, 6].map((c) => (
-                  <option key={c} value={c}>
-                    {colIndexToLetter(c)} 列
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="yudao-sheet-field-row">
-              <span>聚合函数 (11 种)</span>
-              <select
-                value={pivotAgg}
-                onChange={(e) => setPivotAgg(e.target.value as SheetPivotAggFunc)}
-              >
-                <option value="SUM">求和 (SUM)</option>
-                <option value="COUNT">数值计数 (COUNT)</option>
-                <option value="COUNTA">非空计数 (COUNTA)</option>
-                <option value="AVG">均值 (AVG)</option>
-                <option value="MAX">最大值 (MAX)</option>
-                <option value="MIN">最小值 (MIN)</option>
-                <option value="PRODUCT">乘积 (PRODUCT)</option>
-                <option value="STDEV">样本标准差 (STDEV)</option>
-                <option value="STDEVP">总体标准差 (STDEVP)</option>
-                <option value="VAR">样本方差 (VAR)</option>
-                <option value="VARP">总体方差 (VARP)</option>
-              </select>
-            </label>
-            <label className="yudao-sheet-field-row">
-              <span>值显示方式</span>
-              <select
-                value={pivotShowAs}
-                onChange={(e) => setPivotShowAs(e.target.value as SheetPivotValueShowAs)}
-              >
-                <option value="normal">常规汇总值</option>
-                <option value="percentOfGrandTotal">占总计百分比</option>
-                <option value="percentOfRow">占行汇总百分比</option>
-                <option value="percentOfColumn">占列汇总百分比</option>
-                <option value="runningTotal">按列累计值</option>
-                <option value="rankDesc">降序排名</option>
-              </select>
-            </label>
-            <label className="yudao-sheet-field-row">
-              <span>行维度日期分组</span>
-              <select
-                value={pivotDateGroup}
-                onChange={(e) => setPivotDateGroup(e.target.value as '' | SheetPivotDateGroupBy)}
-              >
-                <option value="">不按日期分组</option>
-                <option value="year">按年份 (YYYY年)</option>
-                <option value="quarter">按季度 (YYYY-QN)</option>
-                <option value="month">按月份 (YYYY-MM)</option>
-              </select>
-            </label>
-          </div>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 11.5 }}>
-            <input
-              type="checkbox"
-              checked={withPivotChart}
-              onChange={(e) => setWithPivotChart(e.target.checked)}
-            />
-            <span>同步生成透视联动图表 (Pivot Chart)</span>
-          </label>
-          <button
-            type="button"
-            className="yudao-sheet-btn"
-            onClick={() =>
-              commandService.syncExecuteCommand(GenerateSheetPivotCommand.id, {
-                unitId,
-                sourceSubUnitId: sheet.getSheetId(),
-                pivotConfig: {
-                  rowDimCols: [pivotRowCol],
-                  colDimCols: pivotColCol >= 0 ? [pivotColCol] : [],
-                  valueCol: pivotValCol,
-                  aggFunc: pivotAgg,
-                  valueShowAs: pivotShowAs,
-                  ...(pivotDateGroup ? { dateGroupBy: pivotDateGroup } : {}),
-                  showSubtotals: true,
-                  withPivotChart,
-                  pivotChartType: chartType,
-                },
-              })
-            }
+          <div
+            data-testid="yudao-pivot-configurator"
+            style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
           >
-            生成交叉透视表 Sheet{withPivotChart ? ' + 联动透视图' : ''}
-          </button>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
+                四象限数据透视表配置面板
+              </span>
+              {pivots.length > 0 && (
+                <span
+                  style={{
+                    fontSize: 10,
+                    padding: '1px 6px',
+                    borderRadius: 999,
+                    background: '#EEF2FF',
+                    color: '#2C53F1',
+                  }}
+                >
+                  {pivots.length} 个透视表
+                </span>
+              )}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+              <label className="yudao-sheet-field-row">
+                <span>透视表实例</span>
+                <select
+                  data-testid="yudao-pivot-instance-select"
+                  value={activePivot ? activePivot.id! : '__new__'}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedPivotId(nextId);
+                    const found = pivots.find((p) => p.id === nextId);
+                    if (found) {
+                      setPivotSourceRange(found.sourceRange ?? '');
+                      const rows = (found.rowFields ?? found.rowDimCols ?? []).map((f) =>
+                        resolvePivotFieldCol(f, 0)
+                      );
+                      const cols = (found.columnFields ?? found.colDimCols ?? []).map((f) =>
+                        resolvePivotFieldCol(f, 0)
+                      );
+                      const vals: ISheetPivotValueField[] =
+                        found.valueFields && found.valueFields.length > 0
+                          ? found.valueFields.map((vf) => ({
+                              ...vf,
+                              colIndex: resolvePivotFieldCol(vf.colIndex ?? vf.field, 0),
+                            }))
+                          : [{ colIndex: found.valueCol ?? 0, aggFunc: found.aggFunc ?? 'SUM' }];
+                      setPivotRowFields(rows);
+                      setPivotColFields(cols);
+                      setPivotValueFields(vals);
+                      setPivotFilterFields(
+                        (found.filterFields ?? []).map((ff) => ({
+                          ...ff,
+                          colIndex: resolvePivotFieldCol(ff.colIndex ?? ff.field, 0),
+                        }))
+                      );
+                      setPivotCalcFields(found.calculatedFields ?? []);
+                      if (rows[0] !== undefined) setPivotRowCol(rows[0]);
+                      setPivotColCol(cols[0] ?? -1);
+                      if (vals[0]) {
+                        setPivotValCol(resolvePivotFieldCol(vals[0].colIndex ?? vals[0].field, 0));
+                        setPivotAgg(vals[0].aggFunc);
+                      }
+                    }
+                  }}
+                >
+                  <option value="__new__">+ 新建数据透视表</option>
+                  {pivots.map((p, idx) => (
+                    <option key={p.id ?? idx} value={p.id ?? `__idx_${idx}`}>
+                      {p.name || p.targetSheetName || `PivotTable${idx + 1}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="yudao-sheet-field-row">
+                <span>数据源区间 (可选)</span>
+                <input
+                  type="text"
+                  placeholder="默认整表如 A1:F20"
+                  value={pivotSourceRange}
+                  onChange={(e) => setPivotSourceRange(e.target.value)}
+                />
+              </label>
+            </div>
+
+            {/* Source Field Chips with Target Quadrant Picker */}
+            <div
+              style={{
+                padding: '5px 6px',
+                borderRadius: 6,
+                background: '#F8FAFC',
+                border: '1px solid #E2E8F0',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                <span style={{ fontSize: 10.5, fontWeight: 600, color: '#475569' }}>
+                  源字段列表（点击添加至：
+                </span>
+                <div style={{ display: 'flex', gap: 2 }}>
+                  {(
+                    [
+                      { key: 'rows', label: '行' },
+                      { key: 'cols', label: '列' },
+                      { key: 'values', label: '值' },
+                      { key: 'filters', label: '筛选' },
+                    ] as const
+                  ).map((q) => (
+                    <button
+                      key={q.key}
+                      type="button"
+                      onClick={() => setPivotChipTarget(q.key)}
+                      style={{
+                        fontSize: 10,
+                        padding: '1px 5px',
+                        borderRadius: 4,
+                        border: '1px solid',
+                        borderColor: pivotChipTarget === q.key ? '#2C53F1' : '#CBD5E1',
+                        background: pivotChipTarget === q.key ? '#EEF2FF' : '#FFFFFF',
+                        color: pivotChipTarget === q.key ? '#2C53F1' : '#475569',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {pivotSourceColumns.map((col) => (
+                  <button
+                    key={col.colIndex}
+                    type="button"
+                    onClick={() => {
+                      if (pivotChipTarget === 'rows') {
+                        if (!pivotRowFields.includes(col.colIndex)) {
+                          const next = [...pivotRowFields, col.colIndex];
+                          setPivotRowFields(next);
+                          setPivotRowCol(next[0]);
+                        }
+                      } else if (pivotChipTarget === 'cols') {
+                        if (!pivotColFields.includes(col.colIndex)) {
+                          const next = [...pivotColFields, col.colIndex];
+                          setPivotColFields(next);
+                          setPivotColCol(next[0]);
+                        }
+                      } else if (pivotChipTarget === 'values') {
+                        const next = [
+                          ...pivotValueFields,
+                          { colIndex: col.colIndex, aggFunc: 'sum' as SheetPivotAggFunc },
+                        ];
+                        setPivotValueFields(next);
+                        setPivotValCol(col.colIndex);
+                      } else if (!pivotFilterFields.some((f) => f.colIndex === col.colIndex)) {
+                        setPivotFilterFields([...pivotFilterFields, { colIndex: col.colIndex }]);
+                      }
+                    }}
+                    style={{
+                      fontSize: 10.5,
+                      padding: '2px 6px',
+                      borderRadius: 999,
+                      border: '1px solid #CBD5E1',
+                      background: '#FFFFFF',
+                      color: '#1E293B',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    + {col.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 4-Quadrant Matrix: Filters, Columns, Rows, Values */}
+            <div
+              data-testid="yudao-pivot-quadrants"
+              style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}
+            >
+              {/* Quadrant 1: Filters */}
+              <div
+                style={{
+                  padding: '5px 6px',
+                  borderRadius: 6,
+                  border: '1px solid #E2E8F0',
+                  background: '#FFFFFF',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  minHeight: 74,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: 10.5, fontWeight: 600, color: '#334155' }}>筛选器 (Filters)</span>
+                  <select
+                    value=""
+                    style={{ fontSize: 10, padding: '0 2px', maxWidth: 68 }}
+                    onChange={(e) => {
+                      if (e.target.value === '') return;
+                      const c = Number(e.target.value);
+                      if (!pivotFilterFields.some((f) => f.colIndex === c)) {
+                        setPivotFilterFields([...pivotFilterFields, { colIndex: c }]);
+                      }
+                    }}
+                  >
+                    <option value="">+ 字段</option>
+                    {pivotSourceColumns.map((c) => (
+                      <option key={c.colIndex} value={c.colIndex}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {pivotFilterFields.length === 0 && (
+                  <span style={{ fontSize: 10, color: '#94A3B8' }}>未设置报表筛选</span>
+                )}
+                {pivotFilterFields.map((ff, ffIdx) => {
+                  const ffCol = resolvePivotFieldCol(ff.colIndex ?? ff.field, 0);
+                  const choices = getPivotFilterChoices(ffCol);
+                  return (
+                    <div
+                      key={`${ffCol}-${ffIdx}`}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 2,
+                        padding: '3px 4px',
+                        borderRadius: 4,
+                        background: '#F8FAFC',
+                        fontSize: 10,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontWeight: 500, color: '#1E293B' }}>
+                          {getPivotColumnLabel(ffCol)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPivotFilterFields(
+                              pivotFilterFields.filter((_, idx) => idx !== ffIdx)
+                            )
+                          }
+                          style={{
+                            border: 'none',
+                            background: 'transparent',
+                            color: '#64748B',
+                            cursor: 'pointer',
+                            fontSize: 11,
+                            padding: '0 2px',
+                          }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                      <select
+                        value={ff.selectedValues?.length === 1 ? ff.selectedValues[0] : '__all__'}
+                        style={{ fontSize: 10, padding: '1px 2px' }}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setPivotFilterFields(
+                            pivotFilterFields.map((item, idx) =>
+                              idx === ffIdx
+                                ? { ...item, selectedValues: v === '__all__' ? undefined : [v] }
+                                : item
+                            )
+                          );
+                        }}
+                      >
+                        <option value="__all__">(全部值)</option>
+                        {choices.map((val) => (
+                          <option key={val} value={val}>
+                            {val}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Quadrant 2: Columns */}
+              <div
+                style={{
+                  padding: '5px 6px',
+                  borderRadius: 6,
+                  border: '1px solid #E2E8F0',
+                  background: '#FFFFFF',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  minHeight: 74,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: 10.5, fontWeight: 600, color: '#334155' }}>列维度 (Columns)</span>
+                  <select
+                    value=""
+                    style={{ fontSize: 10, padding: '0 2px', maxWidth: 68 }}
+                    onChange={(e) => {
+                      if (e.target.value === '') return;
+                      const c = Number(e.target.value);
+                      if (!pivotColFields.includes(c)) {
+                        const next = [...pivotColFields, c];
+                        setPivotColFields(next);
+                        setPivotColCol(next[0]);
+                      }
+                    }}
+                  >
+                    <option value="">+ 字段</option>
+                    {pivotSourceColumns.map((c) => (
+                      <option key={c.colIndex} value={c.colIndex}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
+                  {pivotColFields.length === 0 && (
+                    <span style={{ fontSize: 10, color: '#94A3B8' }}>无交叉列（一维汇总）</span>
+                  )}
+                  {pivotColFields.map((colIdx) => (
+                    <span
+                      key={colIdx}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 3,
+                        fontSize: 10,
+                        padding: '2px 5px',
+                        borderRadius: 4,
+                        background: '#EEF2FF',
+                        color: '#2C53F1',
+                      }}
+                    >
+                      {getPivotColumnLabel(colIdx)}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = pivotColFields.filter((x) => x !== colIdx);
+                          setPivotColFields(next);
+                          setPivotColCol(next[0] ?? -1);
+                        }}
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          color: '#2C53F1',
+                          cursor: 'pointer',
+                          padding: 0,
+                          fontSize: 11,
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {/* Quadrant 3: Rows */}
+              <div
+                style={{
+                  padding: '5px 6px',
+                  borderRadius: 6,
+                  border: '1px solid #E2E8F0',
+                  background: '#FFFFFF',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  minHeight: 74,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: 10.5, fontWeight: 600, color: '#334155' }}>行维度 (Rows)</span>
+                  <select
+                    value=""
+                    style={{ fontSize: 10, padding: '0 2px', maxWidth: 68 }}
+                    onChange={(e) => {
+                      if (e.target.value === '') return;
+                      const c = Number(e.target.value);
+                      if (!pivotRowFields.includes(c)) {
+                        const next = [...pivotRowFields, c];
+                        setPivotRowFields(next);
+                        setPivotRowCol(next[0]);
+                      }
+                    }}
+                  >
+                    <option value="">+ 字段</option>
+                    {pivotSourceColumns.map((c) => (
+                      <option key={c.colIndex} value={c.colIndex}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
+                  {pivotRowFields.map((colIdx) => (
+                    <span
+                      key={colIdx}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 3,
+                        fontSize: 10,
+                        padding: '2px 5px',
+                        borderRadius: 4,
+                        background: '#ECFDF5',
+                        color: '#047857',
+                      }}
+                    >
+                      {getPivotColumnLabel(colIdx)}
+                      {pivotRowFields.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = pivotRowFields.filter((x) => x !== colIdx);
+                            setPivotRowFields(next);
+                            if (next[0] !== undefined) setPivotRowCol(next[0]);
+                          }}
+                          style={{
+                            border: 'none',
+                            background: 'transparent',
+                            color: '#047857',
+                            cursor: 'pointer',
+                            padding: 0,
+                            fontSize: 11,
+                          }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {/* Quadrant 4: Values */}
+              <div
+                style={{
+                  padding: '5px 6px',
+                  borderRadius: 6,
+                  border: '1px solid #E2E8F0',
+                  background: '#FFFFFF',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                  minHeight: 74,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: 10.5, fontWeight: 600, color: '#334155' }}>值指标 (Values)</span>
+                  <select
+                    value=""
+                    style={{ fontSize: 10, padding: '0 2px', maxWidth: 68 }}
+                    onChange={(e) => {
+                      if (e.target.value === '') return;
+                      const c = Number(e.target.value);
+                      const next = [
+                        ...pivotValueFields,
+                        { colIndex: c, aggFunc: 'sum' as SheetPivotAggFunc },
+                      ];
+                      setPivotValueFields(next);
+                      setPivotValCol(c);
+                    }}
+                  >
+                    <option value="">+ 字段</option>
+                    {pivotSourceColumns.map((c) => (
+                      <option key={c.colIndex} value={c.colIndex}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {pivotValueFields.map((vf, idx) => {
+                  const vfCol = resolvePivotFieldCol(vf.colIndex ?? vf.field, 0);
+                  return (
+                  <div
+                    key={`${vfCol}-${idx}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 2,
+                      padding: '2px 4px',
+                      borderRadius: 4,
+                      background: '#FFFBEB',
+                      fontSize: 10,
+                    }}
+                  >
+                    <span
+                      style={{
+                        color: '#92400E',
+                        fontWeight: 500,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {getPivotColumnLabel(vfCol)}
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                      <select
+                        value={vf.aggFunc.toLowerCase()}
+                        style={{ fontSize: 10, padding: '0 2px' }}
+                        onChange={(e) => {
+                          const nextAgg = e.target.value as SheetPivotAggFunc;
+                          const next = pivotValueFields.map((item, i) =>
+                            i === idx ? { ...item, aggFunc: nextAgg } : item
+                          );
+                          setPivotValueFields(next);
+                          if (idx === 0) setPivotAgg(nextAgg.toUpperCase() as SheetPivotAggFunc);
+                        }}
+                      >
+                        <option value="sum">求和</option>
+                        <option value="count">计数</option>
+                        <option value="avg">平均</option>
+                        <option value="max">最大</option>
+                        <option value="min">最小</option>
+                        <option value="stdev">标准差</option>
+                        <option value="var">方差</option>
+                      </select>
+                      {pivotValueFields.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPivotValueFields(pivotValueFields.filter((_, i) => i !== idx))
+                          }
+                          style={{
+                            border: 'none',
+                            background: 'transparent',
+                            color: '#92400E',
+                            cursor: 'pointer',
+                            padding: 0,
+                            fontSize: 11,
+                          }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+              <label className="yudao-sheet-field-row">
+                <span>值显示方式</span>
+                <select
+                  value={pivotShowAs}
+                  onChange={(e) => setPivotShowAs(e.target.value as SheetPivotValueShowAs)}
+                >
+                  <option value="normal">常规汇总值</option>
+                  <option value="percentOfGrandTotal">占总计百分比</option>
+                  <option value="percentOfRow">占行汇总百分比</option>
+                  <option value="percentOfColumn">占列汇总百分比</option>
+                  <option value="runningTotal">按列累计值</option>
+                  <option value="rankDesc">降序排名</option>
+                </select>
+              </label>
+              <label className="yudao-sheet-field-row">
+                <span>行日期分组</span>
+                <select
+                  value={pivotDateGroup}
+                  onChange={(e) => setPivotDateGroup(e.target.value as '' | SheetPivotDateGroupBy)}
+                >
+                  <option value="">不按日期分组</option>
+                  <option value="year">按年份 (YYYY年)</option>
+                  <option value="quarter">按季度 (YYYY-QN)</option>
+                  <option value="month">按月份 (YYYY-MM)</option>
+                </select>
+              </label>
+            </div>
+
+            {/* Calculated Fields */}
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+                padding: '5px 6px',
+                borderRadius: 6,
+                background: '#F8FAFC',
+                border: '1px solid #E2E8F0',
+              }}
+            >
+              <span style={{ fontSize: 10.5, fontWeight: 600, color: '#334155' }}>
+                计算字段 (Calculated Fields)
+              </span>
+              <div style={{ display: 'grid', gridTemplateColumns: '0.8fr 1.2fr auto', gap: 4 }}>
+                <input
+                  type="text"
+                  placeholder="名称如 毛利率"
+                  style={{ fontSize: 10.5, padding: '3px 5px' }}
+                  value={calcFieldName}
+                  onChange={(e) => setCalcFieldName(e.target.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="公式如 利润 / 销售额"
+                  style={{ fontSize: 10.5, padding: '3px 5px' }}
+                  value={calcFieldFormula}
+                  onChange={(e) => setCalcFieldFormula(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="yudao-sheet-btn"
+                  style={{ padding: '2px 6px', fontSize: 10.5 }}
+                  onClick={() => {
+                    const n = calcFieldName.trim();
+                    const f = calcFieldFormula.trim();
+                    if (!n || !f) return;
+                    setPivotCalcFields([
+                      ...pivotCalcFields.filter((c) => c.name !== n),
+                      { name: n, formula: f },
+                    ]);
+                    setCalcFieldName('');
+                    setCalcFieldFormula('');
+                  }}
+                >
+                  + 添加
+                </button>
+              </div>
+              {pivotCalcFields.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {pivotCalcFields.map((cf) => (
+                    <span
+                      key={cf.name}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        fontSize: 10,
+                        padding: '2px 6px',
+                        borderRadius: 4,
+                        background: '#F3E8FF',
+                        color: '#6B21A8',
+                      }}
+                    >
+                      {cf.name} = {cf.formula}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPivotCalcFields(pivotCalcFields.filter((x) => x.name !== cf.name))
+                        }
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          color: '#6B21A8',
+                          cursor: 'pointer',
+                          padding: 0,
+                          fontSize: 11,
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 11 }}>
+              <input
+                type="checkbox"
+                checked={withPivotChart}
+                onChange={(e) => setWithPivotChart(e.target.checked)}
+              />
+              <span>新建时同步生成联动透视图 (PivotChart)</span>
+            </label>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1.15fr 0.85fr', gap: 4 }}>
+              <button
+                data-testid="yudao-pivot-apply-btn"
+                type="button"
+                className="yudao-sheet-btn is-soft-primary"
+                onClick={() => {
+                  const effectiveRows = pivotRowFields.length > 0 ? pivotRowFields : [pivotRowCol];
+                  const effectiveVals: ISheetPivotValueField[] =
+                    pivotValueFields.length > 0
+                      ? pivotValueFields
+                      : [{ colIndex: pivotValCol, aggFunc: pivotAgg }];
+                  const firstVal = effectiveVals[0];
+                  const builtConfig: ISheetPivotConfig = {
+                    ...(activePivot ?? {}),
+                    ...(pivotSourceRange.trim() ? { sourceRange: pivotSourceRange.trim() } : {}),
+                    rowDimCols: effectiveRows,
+                    rowFields: effectiveRows,
+                    colDimCols: pivotColFields,
+                    columnFields: pivotColFields,
+                    valueCol: firstVal.colIndex,
+                    aggFunc: firstVal.aggFunc.toUpperCase() as SheetPivotAggFunc,
+                    valueFields: effectiveVals,
+                    filterFields: pivotFilterFields.length > 0 ? pivotFilterFields : undefined,
+                    calculatedFields: pivotCalcFields.length > 0 ? pivotCalcFields : undefined,
+                    valueShowAs: pivotShowAs,
+                    ...(pivotDateGroup ? { dateGroupBy: pivotDateGroup } : {}),
+                    showSubtotals: true,
+                    withPivotChart,
+                    pivotChartType: chartType,
+                  };
+                  if (activePivot?.id) {
+                    templateService.addOrUpdatePivot(unitId, builtConfig);
+                    commandService.syncExecuteCommand(RefreshSheetPivotCommand.id, {
+                      unitId,
+                      pivotId: activePivot.id,
+                    });
+                  } else {
+                    commandService.syncExecuteCommand(GenerateSheetPivotCommand.id, {
+                      unitId,
+                      sourceSubUnitId: sheet.getSheetId(),
+                      pivotConfig: builtConfig,
+                    });
+                  }
+                }}
+              >
+                {activePivot ? '应用并刷新透视表' : `生成透视表${withPivotChart ? ' + 透视图' : ''}`}
+              </button>
+              <button
+                data-testid="yudao-pivot-create-chart-btn"
+                type="button"
+                className="yudao-sheet-btn"
+                onClick={() => {
+                  const targetPivot = activePivot ?? pivots[pivots.length - 1];
+                  if (targetPivot?.targetSheetId) {
+                    const pivotSheet = workbook.getSheetBySheetId(targetPivot.targetSheetId);
+                    if (pivotSheet) {
+                      const pSnap = pivotSheet.getConfig();
+                      const linked = buildPivotLinkedChart(
+                        pSnap,
+                        { ...targetPivot, pivotChartType: chartType },
+                        targetPivot.targetSheetId
+                      );
+                      if (linked) {
+                        commandService.syncExecuteCommand(UpdateSheetChartCommand.id, {
+                          unitId,
+                          chart: linked,
+                        });
+                        setSelectedChartId(linked.id);
+                        return;
+                      }
+                    }
+                  }
+                  commandService.syncExecuteCommand(GenerateSheetPivotCommand.id, {
+                    unitId,
+                    sourceSubUnitId: sheet.getSheetId(),
+                    pivotConfig: {
+                      ...(pivotSourceRange.trim() ? { sourceRange: pivotSourceRange.trim() } : {}),
+                      rowDimCols: pivotRowFields.length > 0 ? pivotRowFields : [pivotRowCol],
+                      rowFields: pivotRowFields.length > 0 ? pivotRowFields : [pivotRowCol],
+                      colDimCols: pivotColFields,
+                      columnFields: pivotColFields,
+                      valueCol: pivotValueFields[0]?.colIndex ?? pivotValCol,
+                      aggFunc: (pivotValueFields[0]?.aggFunc ?? pivotAgg).toUpperCase() as SheetPivotAggFunc,
+                      valueFields: pivotValueFields,
+                      filterFields: pivotFilterFields.length > 0 ? pivotFilterFields : undefined,
+                      calculatedFields: pivotCalcFields.length > 0 ? pivotCalcFields : undefined,
+                      showSubtotals: true,
+                      withPivotChart: true,
+                      pivotChartType: chartType,
+                    },
+                  });
+                }}
+              >
+                + 创建透视图
+              </button>
+            </div>
+          </div>
 
           <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
 
@@ -2229,11 +3420,11 @@ export const SheetInspectorPanel: React.FC = () => {
 
           <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
 
-          {/* Formula Auditing, Watch Window & Goal Seek */}
+          {/* Formula Auditing, Step-by-Step Evaluator, Watch Window & Goal Seek */}
           <div style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
-            公式审核 · 监视窗口 · 单变量求解 ({activeRef})
+            公式求值与监视窗口 ({activeRef})
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
             <button
               type="button"
               className="yudao-sheet-btn"
@@ -2272,54 +3463,211 @@ export const SheetInspectorPanel: React.FC = () => {
             >
               追踪从属单元格
             </button>
-            <button
-              type="button"
-              className="yudao-sheet-btn"
-              onClick={() => {
-                const steps = evaluateFormulaSteps(
-                  workbook.save(),
-                  sheet.getSheetId(),
-                  activeRow,
-                  activeCol
-                );
-                setAuditOutput(steps.join(' => '));
-              }}
-            >
-              公式分步求值
-            </button>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-            <span style={{ fontSize: 11, color: '#4E5565' }}>
-              监视窗口 ({(metadata.watchCells ?? []).length} 项)
-            </span>
-            <button
-              type="button"
-              className="yudao-sheet-btn"
-              style={{ padding: '2px 8px', fontSize: 10.5 }}
-              onClick={() => {
-                const curList = metadata.watchCells ?? [];
-                const sid = sheet.getSheetId();
-                if (curList.some((w) => w.sheetId === sid && w.row === activeRow && w.col === activeCol)) {
-                  return;
-                }
-                templateService.setTemplateMetadata(unitId, {
-                  ...metadata,
-                  watchCells: [
-                    ...curList,
-                    {
-                      id: `watch-${generateRandomId(5)}`,
-                      sheetId: sid,
-                      row: activeRow,
-                      col: activeCol,
-                      cellRef: activeRef,
-                    },
-                  ],
-                });
-              }}
-            >
-              + 监视当前单元格 {activeRef}
-            </button>
+          <div
+            data-testid="yudao-formula-step-evaluator"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+              padding: '6px 7px',
+              borderRadius: 6,
+              background: '#F8FAFC',
+              border: '1px solid #E2E8F0',
+            }}
+          >
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 4 }}>
+              <button
+                data-testid="yudao-formula-step-into"
+                type="button"
+                className="yudao-sheet-btn is-soft-primary"
+                onClick={() => {
+                  const key = `${sheet.getSheetId()}:${activeRef}`;
+                  const steps = evaluateFormulaSteps(
+                    workbook.save(),
+                    sheet.getSheetId(),
+                    activeRow,
+                    activeCol
+                  );
+                  setEvalCellKey(key);
+                  setEvalSteps(steps);
+                  const nextIdx =
+                    evalCellKey === key && evalSteps.length === steps.length
+                      ? Math.min(steps.length - 1, evalStepIdx + 1)
+                      : 0;
+                  setEvalStepIdx(nextIdx);
+                  setAuditOutput(steps.join(' => '));
+                }}
+              >
+                步入求值 (Step Into)
+              </button>
+              <button
+                data-testid="yudao-formula-eval-next"
+                type="button"
+                className="yudao-sheet-btn"
+                onClick={() => {
+                  const key = `${sheet.getSheetId()}:${activeRef}`;
+                  const steps =
+                    evalCellKey === key && evalSteps.length > 0
+                      ? evalSteps
+                      : evaluateFormulaSteps(
+                          workbook.save(),
+                          sheet.getSheetId(),
+                          activeRow,
+                          activeCol
+                        );
+                  const nextIdx =
+                    evalCellKey === key ? Math.min(steps.length - 1, evalStepIdx + 1) : 0;
+                  setEvalCellKey(key);
+                  setEvalSteps(steps);
+                  setEvalStepIdx(nextIdx);
+                  setAuditOutput(steps[nextIdx] ?? '');
+                }}
+              >
+                下一步求值 (Next)
+              </button>
+              <button
+                type="button"
+                className="yudao-sheet-btn"
+                style={{ padding: '2px 7px', fontSize: 10.5 }}
+                onClick={() => {
+                  setEvalStepIdx(0);
+                }}
+              >
+                重置
+              </button>
+            </div>
+            {evalSteps.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 10.5 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569' }}>
+                  <span>当前求值子表达式 ({evalCellKey.split(':')[1] ?? activeRef})</span>
+                  <span style={{ fontWeight: 600, color: '#2C53F1' }}>
+                    步骤 {Math.min(evalStepIdx + 1, evalSteps.length)} / {evalSteps.length}
+                  </span>
+                </div>
+                <div
+                  data-testid="yudao-formula-current-step"
+                  style={{
+                    padding: '4px 6px',
+                    borderRadius: 4,
+                    background: '#EEF2FF',
+                    border: '1px solid #C7D2FE',
+                    color: '#1E1B4B',
+                    fontFamily: 'monospace',
+                    wordBreak: 'break-all',
+                  }}
+                >
+                  {evalSteps[Math.min(evalStepIdx, evalSteps.length - 1)]}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div
+            data-testid="yudao-formula-watch-window"
+            style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+              <span style={{ fontSize: 11, fontWeight: 600, color: '#4E5565' }}>
+                监视窗口 ({(metadata.watchCells ?? []).length} 项)
+              </span>
+              <button
+                type="button"
+                className="yudao-sheet-btn"
+                style={{ padding: '2px 8px', fontSize: 10.5 }}
+                onClick={() => {
+                  const curList = metadata.watchCells ?? [];
+                  const sid = sheet.getSheetId();
+                  if (curList.some((w) => w.sheetId === sid && w.row === activeRow && w.col === activeCol)) {
+                    return;
+                  }
+                  templateService.setTemplateMetadata(unitId, {
+                    ...metadata,
+                    watchCells: [
+                      ...curList,
+                      {
+                        id: `watch-${generateRandomId(5)}`,
+                        sheetId: sid,
+                        row: activeRow,
+                        col: activeCol,
+                        cellRef: activeRef,
+                      },
+                    ],
+                  });
+                }}
+              >
+                + 监视当前格 {activeRef}
+              </button>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 4 }}>
+              <input
+                data-testid="yudao-watch-ref-input"
+                type="text"
+                placeholder="输入引用如 Sheet1!D10 或 F10"
+                style={{ fontSize: 11, padding: '3px 6px' }}
+                value={watchInputRef}
+                onChange={(e) => setWatchInputRef(e.target.value)}
+              />
+              <button
+                data-testid="yudao-watch-add-input-btn"
+                type="button"
+                className="yudao-sheet-btn is-soft-primary"
+                style={{ padding: '2px 8px', fontSize: 10.5 }}
+                onClick={() => {
+                  const raw = watchInputRef.trim();
+                  if (!raw) return;
+                  let targetSheet = sheet;
+                  let cellPart = raw;
+                  const bangIdx = raw.lastIndexOf('!');
+                  if (bangIdx > 0) {
+                    const sheetToken = raw
+                      .slice(0, bangIdx)
+                      .trim()
+                      .replace(/^'+|'+$/g, '');
+                    cellPart = raw.slice(bangIdx + 1).trim();
+                    const snap = workbook.save();
+                    for (const sid of snap.sheetOrder ?? Object.keys(snap.sheets ?? {})) {
+                      const ws = workbook.getSheetBySheetId(sid);
+                      if (ws && (ws.getName() === sheetToken || ws.getSheetId() === sheetToken)) {
+                        targetSheet = ws;
+                        break;
+                      }
+                    }
+                  }
+                  const cleanCell = cellPart.replace(/\$/g, '').toUpperCase();
+                  const coords = a1ToCellCoords(cleanCell);
+                  if (!coords) return;
+                  const sid = targetSheet.getSheetId();
+                  const curList = metadata.watchCells ?? [];
+                  if (
+                    curList.some(
+                      (w) => w.sheetId === sid && w.row === coords.row && w.col === coords.col
+                    )
+                  ) {
+                    setWatchInputRef('');
+                    return;
+                  }
+                  templateService.setTemplateMetadata(unitId, {
+                    ...metadata,
+                    watchCells: [
+                      ...curList,
+                      {
+                        id: `watch-${generateRandomId(5)}`,
+                        sheetId: sid,
+                        row: coords.row,
+                        col: coords.col,
+                        cellRef: cellCoordsToA1(coords.row, coords.col),
+                      },
+                    ],
+                  });
+                  setWatchInputRef('');
+                }}
+              >
+                + 添加监视
+              </button>
+            </div>
           </div>
 
           {(metadata.watchCells ?? []).length > 0 && (

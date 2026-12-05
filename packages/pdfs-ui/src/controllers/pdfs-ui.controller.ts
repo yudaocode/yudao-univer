@@ -22,6 +22,7 @@ import {
   SetPdfInteractionModeOperation,
   SwitchPdfDisplayUnitOperation,
   TogglePdfCalibrationGridOperation,
+  TogglePdfFindReplaceOperation,
   TogglePdfGridOperation,
   TogglePdfInspectorOperation,
   TogglePdfMarginsOperation,
@@ -112,6 +113,7 @@ export class PdfsUIController extends Disposable {
   private _initOperations(): void {
     const operations = [
       TogglePdfInspectorOperation,
+      TogglePdfFindReplaceOperation,
       OpenPdfPreviewOperation,
       UploadBasePdfOperation,
       SavePdfToHostOperation,

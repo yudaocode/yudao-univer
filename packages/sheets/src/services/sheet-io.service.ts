@@ -897,15 +897,20 @@ export class SheetIoService extends Disposable implements ISheetIoService {
       throwIfAborted(signal);
 
       if (format === 'xlsx') {
-        // Live template charts (dataset compile already embeds them) become native XLSX charts
-        const liveCharts = params.metadata?.charts;
+        // Live template metadata (charts, outlines, shapes, pivots, sparklines) becomes native XLSX elements
+        const liveMeta = params.metadata;
         const xlsxSnap =
-          !params.data && Array.isArray(liveCharts)
+          !params.data && liveMeta
             ? ({
                 ...compiledSnap,
                 __templateMetadata: {
                   ...((compiledSnap as Record<string, any>).__templateMetadata ?? {}),
-                  charts: liveCharts,
+                  ...(Array.isArray(liveMeta.charts) ? { charts: liveMeta.charts } : {}),
+                  ...(Array.isArray(liveMeta.outlines) ? { outlines: liveMeta.outlines } : {}),
+                  ...(Array.isArray(liveMeta.shapes) ? { shapes: liveMeta.shapes } : {}),
+                  ...(Array.isArray(liveMeta.pivots) ? { pivots: liveMeta.pivots } : {}),
+                  ...(liveMeta.pivotSources ? { pivotSources: liveMeta.pivotSources } : {}),
+                  ...(liveMeta.sparklines ? { sparklines: liveMeta.sparklines } : {}),
                 },
               } as IWorkbookData)
             : compiledSnap;

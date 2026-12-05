@@ -39,11 +39,15 @@ import {
   type IDocCommentReply,
   type IDocCommentThread,
   type IDocDocumentStats,
+  type IDocEmbeddedChart,
+  type IDocEmbeddedCodeBlockEntry,
   type IDocFieldDiffItem,
   type IDocFieldEntry,
   type IDocFormValidationIssue,
   type IDocFormValidationResult,
   type IDocInlinePlaceholderMatch,
+  type IDocMiniSheet,
+  type IDocNoteEntry,
   type IDocParsedBindingKey,
   type IDocQuoteBlock,
   type IDocResolvedSdtControl,
@@ -63,6 +67,11 @@ import {
   type IDocTrackRevision,
   type IDocVisibilityClause,
   DOC_DRAWING_PLUGIN_RESOURCE,
+  YUDAO_DOCS_CALLOUTS,
+  YUDAO_DOCS_CHARTS,
+  YUDAO_DOCS_CODE_BLOCKS,
+  YUDAO_DOCS_FOOTNOTES,
+  YUDAO_DOCS_MINI_SHEETS,
   YUDAO_DOCS_TEMPLATE_RESOURCE,
 } from '../types/doc-sdt';
 import { buildQrOrBarcodeDataUri, encodeUtf8Base64DataUri } from './doc-medical-and-blocks';
@@ -191,24 +200,111 @@ export function resolvePathValue(source: Record<string, unknown> | undefined, pa
   return Object.prototype.hasOwnProperty.call(source, path) ? source[path] : undefined;
 }
 
+function parseNamedDocResourceArray<T>(
+  resources: IDocumentData['resources'] | undefined,
+  resourceName: string
+): T[] {
+  const entry = (resources ?? []).find((r) => r.name === resourceName);
+  if (!entry?.data) return [];
+  try {
+    const parsed = JSON.parse(entry.data);
+    if (Array.isArray(parsed)) return parsed as T[];
+    if (parsed && typeof parsed === 'object') {
+      if (Array.isArray((parsed as { items?: unknown }).items)) {
+        return (parsed as { items: T[] }).items;
+      }
+      return Object.values(parsed as Record<string, T>);
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
 export function readDocTemplateMetadataFromSnapshot(
   snapshot: Partial<IDocumentData> | null | undefined
 ): IDocTemplateMetadata {
-  const entry = (snapshot?.resources ?? []).find((r) => r.name === YUDAO_DOCS_TEMPLATE_RESOURCE);
-  if (!entry?.data) return {};
-  try {
-    const parsed = JSON.parse(entry.data) as IDocTemplateMetadata;
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
+  const resources = snapshot?.resources;
+  const entry = (resources ?? []).find((r) => r.name === YUDAO_DOCS_TEMPLATE_RESOURCE);
+  let base: IDocTemplateMetadata = {};
+  if (entry?.data) {
+    try {
+      const parsed = JSON.parse(entry.data) as IDocTemplateMetadata;
+      if (parsed && typeof parsed === 'object') {
+        base = parsed;
+      }
+    } catch {
+      base = {};
+    }
   }
+
+  const calloutsRes = parseNamedDocResourceArray<IDocCalloutBlock>(resources, YUDAO_DOCS_CALLOUTS);
+  if (calloutsRes.length > 0 && !base.callouts?.length) {
+    base.callouts = calloutsRes;
+  }
+
+  const codeBlocksRes = parseNamedDocResourceArray<IDocEmbeddedCodeBlockEntry>(
+    resources,
+    YUDAO_DOCS_CODE_BLOCKS
+  );
+  if (codeBlocksRes.length > 0 && !base.codeBlocks?.length) {
+    base.codeBlocks = codeBlocksRes;
+  }
+
+  const chartsRes = parseNamedDocResourceArray<IDocEmbeddedChart>(resources, YUDAO_DOCS_CHARTS);
+  if (chartsRes.length > 0) {
+    const mergedCharts: Record<string, IDocEmbeddedChart & { id: string }> = {
+      ...(base.docCharts ?? {}),
+    };
+    chartsRes.forEach((ch, idx) => {
+      if (!ch || typeof ch !== 'object') return;
+      const cid = ch.id || `chart_res_${idx + 1}`;
+      if (!mergedCharts[cid]) {
+        mergedCharts[cid] = { ...ch, id: cid };
+      }
+    });
+    base.docCharts = mergedCharts;
+  }
+
+  const footnotesRes = parseNamedDocResourceArray<IDocNoteEntry>(resources, YUDAO_DOCS_FOOTNOTES);
+  if (footnotesRes.length > 0 && !base.docNotes?.length) {
+    base.docNotes = footnotesRes;
+  }
+
+  const miniSheetsRes = parseNamedDocResourceArray<IDocMiniSheet>(resources, YUDAO_DOCS_MINI_SHEETS);
+  if (miniSheetsRes.length > 0) {
+    const mergedSheets: Record<string, IDocMiniSheet> = {
+      ...(base.miniSheets ?? {}),
+    };
+    miniSheetsRes.forEach((ms, idx) => {
+      if (!ms || typeof ms !== 'object') return;
+      const sid = ms.id || `minisheet_${idx + 1}`;
+      if (!mergedSheets[sid]) {
+        mergedSheets[sid] = { ...ms, id: sid };
+      }
+    });
+    base.miniSheets = mergedSheets;
+  }
+
+  return base;
 }
+
+const SYNCED_NAMED_DOC_RESOURCES = new Set<string>([
+  YUDAO_DOCS_TEMPLATE_RESOURCE,
+  YUDAO_DOCS_CALLOUTS,
+  YUDAO_DOCS_CODE_BLOCKS,
+  YUDAO_DOCS_CHARTS,
+  YUDAO_DOCS_FOOTNOTES,
+  YUDAO_DOCS_MINI_SHEETS,
+]);
 
 export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentData>>(
   snapshot: T,
   metadata: IDocTemplateMetadata
 ): T {
-  const resources = [...(snapshot.resources ?? [])].filter((r) => r.name !== YUDAO_DOCS_TEMPLATE_RESOURCE);
+  const resources = [...(snapshot.resources ?? [])].filter(
+    (r) => !SYNCED_NAMED_DOC_RESOURCES.has(r.name)
+  );
   const hasContent =
     Boolean(metadata.datasets?.length) ||
     Boolean(metadata.sampleData && Object.keys(metadata.sampleData).length > 0) ||
@@ -269,13 +365,49 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
     Boolean(metadata.listDefinitions && Object.keys(metadata.listDefinitions).length > 0) ||
     Boolean(metadata.listParagraphChecks && Object.keys(metadata.listParagraphChecks).length > 0) ||
     Boolean(metadata.comments?.length) ||
-    Boolean(metadata.titleProperties && Object.keys(metadata.titleProperties).length > 0);
+    Boolean(metadata.titleProperties && Object.keys(metadata.titleProperties).length > 0) ||
+    Boolean(metadata.miniSheets && Object.keys(metadata.miniSheets).length > 0);
 
   if (hasContent) {
     resources.push({
       id: YUDAO_DOCS_TEMPLATE_RESOURCE,
       name: YUDAO_DOCS_TEMPLATE_RESOURCE,
       data: JSON.stringify(metadata),
+    });
+  }
+  if (metadata.callouts?.length) {
+    resources.push({
+      id: YUDAO_DOCS_CALLOUTS,
+      name: YUDAO_DOCS_CALLOUTS,
+      data: JSON.stringify(metadata.callouts),
+    });
+  }
+  if (metadata.codeBlocks?.length) {
+    resources.push({
+      id: YUDAO_DOCS_CODE_BLOCKS,
+      name: YUDAO_DOCS_CODE_BLOCKS,
+      data: JSON.stringify(metadata.codeBlocks),
+    });
+  }
+  if (metadata.docCharts && Object.keys(metadata.docCharts).length > 0) {
+    resources.push({
+      id: YUDAO_DOCS_CHARTS,
+      name: YUDAO_DOCS_CHARTS,
+      data: JSON.stringify(Object.values(metadata.docCharts)),
+    });
+  }
+  if (metadata.docNotes?.length) {
+    resources.push({
+      id: YUDAO_DOCS_FOOTNOTES,
+      name: YUDAO_DOCS_FOOTNOTES,
+      data: JSON.stringify(metadata.docNotes),
+    });
+  }
+  if (metadata.miniSheets && Object.keys(metadata.miniSheets).length > 0) {
+    resources.push({
+      id: YUDAO_DOCS_MINI_SHEETS,
+      name: YUDAO_DOCS_MINI_SHEETS,
+      data: JSON.stringify(Object.values(metadata.miniSheets)),
     });
   }
   snapshot.resources = resources;
@@ -3864,6 +3996,9 @@ export interface IDocBuilderTableCellInput {
   rowSpan?: number;
   backgroundRgb?: string;
   borders?: IDocTableCellBorders;
+  diagonalDown?: IDocCellBorderEdgeSpec;
+  diagonalUp?: IDocCellBorderEdgeSpec;
+  formula?: string;
   /** Explicit cell-only border overrides (when omitted on DOCX import, cell inherits `table.borderDefaults`) */
   explicitBorders?: Partial<IDocTableCellBorders>;
   /** Resolved 4-side cell margins in points (`1 pt = 20 twip`) */
@@ -4416,15 +4551,39 @@ export function buildStructuredDocData(params: {
               width: { v: edge.widthPt ?? 1, u: NumberUnitType.POINT },
             };
           };
+          const diagDown =
+            cellObj.diagonalDown ??
+            cellObj.borders?.diagonalDown ??
+            cellObj.explicitBorders?.diagonalDown;
+          const diagUp =
+            cellObj.diagonalUp ??
+            cellObj.borders?.diagonalUp ??
+            cellObj.explicitBorders?.diagonalUp;
           if (cellObj.borders && !block.fromDocxImport) {
             builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] = {
               ...(builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] ?? {}),
               borders: Tools.deepClone(cellObj.borders),
+              ...(diagDown ? { diagonalDown: Tools.deepClone(diagDown) } : {}),
+              ...(diagUp ? { diagonalUp: Tools.deepClone(diagUp) } : {}),
             };
           } else if (cellObj.explicitBorders && Object.keys(cellObj.explicitBorders).length > 0) {
             builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] = {
               ...(builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] ?? {}),
               borders: Tools.deepClone(cellObj.explicitBorders as IDocTableCellBorders),
+              ...(diagDown ? { diagonalDown: Tools.deepClone(diagDown) } : {}),
+              ...(diagUp ? { diagonalUp: Tools.deepClone(diagUp) } : {}),
+            };
+          } else if (diagDown || diagUp) {
+            builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] = {
+              ...(builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] ?? {}),
+              ...(diagDown ? { diagonalDown: Tools.deepClone(diagDown) } : {}),
+              ...(diagUp ? { diagonalUp: Tools.deepClone(diagUp) } : {}),
+            };
+          }
+          if (cellObj.formula) {
+            builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] = {
+              ...(builtTableCellProps[`${tableId}:${rIdx}:${cIdx}`] ?? {}),
+              formula: cellObj.formula,
             };
           }
           const resolvedCellMarginPt = cellObj.marginPt ?? block.tableCellMarginPt;
@@ -4884,24 +5043,35 @@ function colLettersToIndex(letters: string): number {
   return idx - 1;
 }
 
-function evaluateSingleTableFormula(
+export function evaluateSingleTableFormula(
   rawFormula: string,
   rIdx: number,
   cIdx: number,
   gridTexts: string[][]
 ): string | null {
-  const expr = rawFormula.trim().slice(1).trim();
+  const expr = rawFormula.trim().replace(/^=/, '').trim();
   if (!expr) return null;
 
-  const collectDirectionNums = (dir: 'ABOVE' | 'LEFT'): number[] => {
+  const collectDirectionNums = (dir: 'ABOVE' | 'BELOW' | 'LEFT' | 'RIGHT'): number[] => {
     const nums: number[] = [];
     if (dir === 'ABOVE') {
       for (let r = 0; r < rIdx; r++) {
         const v = parseCellNumber(gridTexts[r]?.[cIdx] ?? '');
         if (v !== null) nums.push(v);
       }
-    } else {
+    } else if (dir === 'BELOW') {
+      for (let r = rIdx + 1; r < gridTexts.length; r++) {
+        const v = parseCellNumber(gridTexts[r]?.[cIdx] ?? '');
+        if (v !== null) nums.push(v);
+      }
+    } else if (dir === 'LEFT') {
       for (let c = 0; c < cIdx; c++) {
+        const v = parseCellNumber(gridTexts[rIdx]?.[c] ?? '');
+        if (v !== null) nums.push(v);
+      }
+    } else {
+      const rowLen = gridTexts[rIdx]?.length ?? 0;
+      for (let c = cIdx + 1; c < rowLen; c++) {
         const v = parseCellNumber(gridTexts[rIdx]?.[c] ?? '');
         if (v !== null) nums.push(v);
       }
@@ -4922,20 +5092,43 @@ function evaluateSingleTableFormula(
   };
 
   const resolveAggNumbers = (fnArg: string): number[] | null => {
-    const up = fnArg.trim().toUpperCase();
-    if (up === 'ABOVE' || up === 'LEFT') {
-      return collectDirectionNums(up);
+    const parts = splitTopLevelCommaArgs(fnArg).filter(Boolean);
+    if (parts.length === 0) return [];
+    const collected: number[] = [];
+    for (const part of parts) {
+      const up = part.trim().toUpperCase();
+      if (up === 'ABOVE' || up === 'BELOW' || up === 'LEFT' || up === 'RIGHT') {
+        collected.push(...collectDirectionNums(up));
+        continue;
+      }
+      const rangeMatch = up.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
+      if (rangeMatch) {
+        collected.push(
+          ...collectRangeNums(
+            colLettersToIndex(rangeMatch[1]),
+            Number(rangeMatch[2]) - 1,
+            colLettersToIndex(rangeMatch[3]),
+            Number(rangeMatch[4]) - 1
+          )
+        );
+        continue;
+      }
+      const cellMatch = up.match(/^([A-Z]+)(\d+)$/);
+      if (cellMatch) {
+        const c = colLettersToIndex(cellMatch[1]);
+        const r = Number(cellMatch[2]) - 1;
+        const v = parseCellNumber(gridTexts[r]?.[c] ?? '');
+        if (v !== null) collected.push(v);
+        continue;
+      }
+      const directNum = parseCellNumber(part);
+      if (directNum !== null) {
+        collected.push(directNum);
+        continue;
+      }
+      return null;
     }
-    const rangeMatch = up.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/);
-    if (rangeMatch) {
-      return collectRangeNums(
-        colLettersToIndex(rangeMatch[1]),
-        Number(rangeMatch[2]) - 1,
-        colLettersToIndex(rangeMatch[3]),
-        Number(rangeMatch[4]) - 1
-      );
-    }
-    return null;
+    return collected;
   };
 
   const cnMoneyMatch = expr.match(/^CNMONEY\((.+)\)$/i);
@@ -4951,58 +5144,135 @@ function evaluateSingleTableFormula(
     return null;
   }
 
-  const aggMatch = expr.match(/^(SUM|AVERAGE|AVG|MAX|MIN|COUNT)\(([^)]+)\)$/i);
-  if (aggMatch) {
-    const fn = aggMatch[1].toUpperCase();
-    const nums = resolveAggNumbers(aggMatch[2]);
+  const evalSingleAggCall = (fnName: string, innerArg: string): number | null => {
+    const fn = fnName.toUpperCase();
+    const nums = resolveAggNumbers(innerArg);
     if (!nums) return null;
-    if (fn === 'COUNT') return String(nums.length);
-    if (nums.length === 0) return '0';
-    if (fn === 'SUM') return String(Math.round(nums.reduce((a, b) => a + b, 0) * 100) / 100);
-    if (fn === 'AVERAGE' || fn === 'AVG') {
-      return String(Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 100) / 100);
+    if (fn === 'COUNT') return nums.length;
+    if (nums.length === 0) return 0;
+    if (fn === 'SUM') return nums.reduce((a, b) => a + b, 0);
+    if (fn === 'AVERAGE' || fn === 'AVG') return nums.reduce((a, b) => a + b, 0) / nums.length;
+    if (fn === 'MAX') return Math.max(...nums);
+    if (fn === 'MIN') return Math.min(...nums);
+    return null;
+  };
+
+  const roundMatch = expr.match(/^ROUND\((.+),\s*(\d+)\)$/i);
+  if (roundMatch) {
+    const sub = evaluateSingleTableFormula(`=${roundMatch[1]}`, rIdx, cIdx, gridTexts);
+    const num = sub !== null ? parseCellNumber(sub) : null;
+    if (num !== null) {
+      const factor = 10 ** Math.max(0, Math.min(8, Number(roundMatch[2])));
+      return String(Math.round((num + Number.EPSILON) * factor) / factor);
     }
-    if (fn === 'MAX') return String(Math.max(...nums));
-    if (fn === 'MIN') return String(Math.min(...nums));
   }
 
+  const aggMatch = expr.match(/^(SUM|AVERAGE|AVG|MAX|MIN|COUNT)\(([^()]+)\)$/i);
+  if (aggMatch) {
+    const val = evalSingleAggCall(aggMatch[1], aggMatch[2]);
+    if (val === null) return null;
+    return String(Math.round((val + Number.EPSILON) * 100) / 100);
+  }
+
+  // Replace inline aggregate calls inside compound expressions (e.g. `=SUM(LEFT)+10`)
+  const withAggs = expr.replace(
+    /\b(SUM|AVERAGE|AVG|MAX|MIN|COUNT)\(([^()]+)\)/gi,
+    (_m, fnName: string, innerArg: string) => {
+      const v = evalSingleAggCall(fnName, innerArg);
+      return v === null ? _m : v < 0 ? `(${v})` : String(v);
+    }
+  );
+
   // Cell arithmetic expression, e.g. `=C2*D2` or `=(C2*D2)*1.13`
-  const substituted = expr.replace(/\b([A-Za-z]{1,2})(\d{1,3})\b/g, (_m, colL: string, rowS: string) => {
+  const substituted = withAggs.replace(/\b([A-Za-z]{1,2})(\d{1,3})\b/g, (_m, colL: string, rowS: string) => {
     const c = colLettersToIndex(colL);
     const r = Number(rowS) - 1;
     const v = parseCellNumber(gridTexts[r]?.[c] ?? '');
-    return v === null ? '0' : String(v);
+    return v === null ? '0' : v < 0 ? `(${v})` : String(v);
   });
   const val = evalSafeArithmeticTokens(substituted);
-  return val === null ? null : String(Math.round(val * 100) / 100);
+  return val === null ? null : String(Math.round((val + Number.EPSILON) * 100) / 100);
 }
 
-function evaluateDocTableFormulasInPlace(snapshot: IDocumentData): boolean {
+export function evaluateDocTableFormulasInPlace(snapshot: IDocumentData): boolean {
   const body = snapshot.body;
   if (!body?.tables?.length) return false;
   let mutated = false;
+  const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+  const nextCellPropsMap: Record<string, IDocTableCellProperties> = {
+    ...(meta.tableCellProperties ?? {}),
+  };
+  let metaDirty = false;
 
-  for (let tIdx = body.tables.length - 1; tIdx >= 0; tIdx--) {
-    const tbl = body.tables[tIdx];
-    const parsedRows = parseTableRowsInStream(body.dataStream, tbl.startIndex, tbl.endIndex);
+  const tableCount = body.tables.length;
+  for (let tIdx = tableCount - 1; tIdx >= 0; tIdx--) {
+    const liveBody: IDocumentBody = snapshot.body!;
+    const tbl: NonNullable<IDocumentBody['tables']>[number] | undefined = liveBody.tables?.[tIdx];
+    if (!tbl) continue;
+    const parsedRows = parseTableRowsInStream(liveBody.dataStream, tbl.startIndex, tbl.endIndex);
     if (!parsedRows.length) continue;
 
     const gridTexts: string[][] = parsedRows.map((r) =>
       r.cells.map((c) => c.rawText.replace(/[\r\n\u0000-\u001F]/g, '').trim())
     );
-    const updates: Array<{ r: number; c: number; text: string }> = [];
+    const formulaByCell = new Map<string, { r: number; c: number; formula: string; fieldRangeId?: string }>();
 
     for (let r = 0; r < parsedRows.length; r++) {
       for (let c = 0; c < parsedRows[r].cells.length; c++) {
-        const raw = gridTexts[r][c];
-        if (!raw.startsWith('=')) continue;
-        const computed = evaluateSingleTableFormula(raw, r, c, gridTexts);
-        if (computed !== null) {
-          gridTexts[r][c] = computed;
-          updates.push({ r, c, text: computed });
+        const cellSpan = parsedRows[r].cells[c];
+        const cellKey = `${tbl.tableId}:${r}:${c}`;
+        const propFormula = nextCellPropsMap[cellKey]?.formula?.trim();
+
+        const existingField = (snapshot.body!.customRanges ?? []).find((cr) => {
+          if (cr.startIndex < cellSpan.contentStart || cr.endIndex >= cellSpan.textEndExclusive) {
+            return false;
+          }
+          const instr = extractDocFieldInstruction(cr);
+          return Boolean(instr && instr.trim().startsWith('='));
+        });
+        const fieldFormula = existingField ? extractDocFieldInstruction(existingField)?.trim() : undefined;
+        const rawCell = gridTexts[r][c];
+        const rawFormula = rawCell.startsWith('=')
+          ? rawCell
+          : fieldFormula || propFormula;
+
+        if (rawFormula && rawFormula.startsWith('=')) {
+          formulaByCell.set(`${r}:${c}`, {
+            r,
+            c,
+            formula: rawFormula,
+            fieldRangeId: existingField?.rangeId,
+          });
         }
       }
     }
+
+    if (formulaByCell.size === 0) continue;
+
+    // Multi-pass evaluation so dependent cells (including BELOW/RIGHT or forward cell refs) converge
+    const computedByCell = new Map<string, string>();
+    for (let pass = 0; pass < 3; pass++) {
+      for (const [rcKey, info] of formulaByCell.entries()) {
+        const computed = evaluateSingleTableFormula(info.formula, info.r, info.c, gridTexts);
+        if (computed !== null) {
+          gridTexts[info.r][info.c] = computed;
+          computedByCell.set(rcKey, computed);
+        }
+      }
+    }
+
+    const updates: Array<{ r: number; c: number; text: string; formula: string; fieldRangeId?: string }> = [];
+    for (const [rcKey, computed] of computedByCell.entries()) {
+      const info = formulaByCell.get(rcKey)!;
+      updates.push({
+        r: info.r,
+        c: info.c,
+        text: computed,
+        formula: info.formula,
+        fieldRangeId: info.fieldRangeId,
+      });
+    }
+    updates.sort((a, b) => a.r - b.r || a.c - b.c);
 
     // Apply from bottom-right cell to top-left cell so earlier stream offsets remain valid
     for (let uIdx = updates.length - 1; uIdx >= 0; uIdx--) {
@@ -5011,15 +5281,66 @@ function evaluateDocTableFormulasInPlace(snapshot: IDocumentData): boolean {
       const hitStyle = snapshot.body!.textRuns?.find(
         (tr) => tr.st <= cellSpan.contentStart && tr.ed > cellSpan.contentStart
       )?.ts;
-      snapshot.body = spliceDocumentBodySpan(
+      const rangeId = u.fieldRangeId || `tbl_fml_${tbl.tableId}_${u.r}_${u.c}`;
+      const hadExistingRange = Boolean(
+        u.fieldRangeId && snapshot.body!.customRanges?.some((cr) => cr.rangeId === u.fieldRangeId)
+      );
+
+      let spliced = spliceDocumentBodySpan(
         snapshot.body!,
         cellSpan.contentStart,
         cellSpan.textEndExclusive - 1,
         u.text,
-        { textStyle: hitStyle }
+        {
+          ...(hadExistingRange
+            ? {
+                targetRangeId: rangeId,
+                updatedRangeProperties: {
+                  yudaoBlockKind: 'tableFormulaField',
+                  fieldInstr: ` ${u.formula} `,
+                  fieldSimple: true,
+                  yudaoTableFormula: u.formula,
+                },
+              }
+            : {}),
+          textStyle: hitStyle,
+        }
       );
+
+      if (!hadExistingRange && u.text.length > 0) {
+        if (!spliced.customRanges) spliced.customRanges = [];
+        spliced.customRanges = spliced.customRanges.filter((cr) => cr.rangeId !== rangeId);
+        spliced.customRanges.push({
+          rangeId,
+          rangeType: CustomRangeType.CUSTOM,
+          startIndex: cellSpan.contentStart,
+          endIndex: cellSpan.contentStart + u.text.length - 1,
+          properties: {
+            yudaoBlockKind: 'tableFormulaField',
+            fieldInstr: ` ${u.formula} `,
+            fieldSimple: true,
+            yudaoTableFormula: u.formula,
+          },
+        });
+        spliced.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+      }
+
+      snapshot.body = spliced;
+      const cellKey = `${tbl.tableId}:${u.r}:${u.c}`;
+      nextCellPropsMap[cellKey] = {
+        ...(nextCellPropsMap[cellKey] ?? {}),
+        formula: u.formula,
+      };
+      metaDirty = true;
       mutated = true;
     }
+  }
+
+  if (metaDirty) {
+    writeDocTemplateMetadataToSnapshot(snapshot, {
+      ...meta,
+      tableCellProperties: nextCellPropsMap,
+    });
   }
 
   return mutated;

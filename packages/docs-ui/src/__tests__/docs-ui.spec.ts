@@ -16,6 +16,13 @@ import {
   buildStructuredDocData,
   IDocIoService,
   IDocSdtService,
+  InsertDocBlockquoteCommand,
+  InsertDocCalloutCommand,
+  InsertDocChartCommand,
+  InsertDocCodeBlockCommand,
+  InsertDocEndnoteCommand,
+  InsertDocFootnoteCommand,
+  InsertDocMiniSheetCommand,
   ReplaceDocUnitSnapshotCommand,
   UniverDocsExtPlugin,
 } from '@yudaocode/univer-docs';
@@ -24,8 +31,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
   confirmStagedDocImport,
+  DocCanvasEnhancementsHost,
+  DocChartEditorModal,
   DocInspectorPanel,
+  DocMiniSheetModal,
   DocPreviewAndIoModal,
+  DocSlashMenu,
   DocsUIFeatureService,
   enUS,
   IDocsUIFeatureService,
@@ -608,6 +619,186 @@ describe('@yudaocode/univer-docs-ui multi-instance isolation & bundle hygiene', 
 
     // Verify UniverDocsExtUIPlugin class is exported and accepts ioModal config
     expect(typeof UniverDocsExtUIPlugin).toBe('function');
+
+    univer.dispose();
+  });
+
+  it('renders DocCanvasEnhancementsHost (Callouts, Blockquotes, Code Blocks, Charts, Mini-Sheets, Footnote Strip), Slash Menu, Chart Editor Modal, Mini-Sheet Modal, and Inspector Table/Chart enhancements', () => {
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverRenderEnginePlugin);
+    univer.registerPlugin(UniverDocsPlugin);
+    univer.registerPlugin(UniverDocsExtPlugin);
+
+    const injector = univer.__getInjector();
+    const featureService = new DocsUIFeatureService({
+      sdtControls: true,
+      datasetBinding: true,
+      extendedTableBorders: true,
+    });
+    injector.add([IDocsUIFeatureService, { useValue: featureService }]);
+
+    const docSnap = buildStructuredDocData({
+      id: 'enhancements-ui-doc',
+      title: '增强画布交互测试',
+      blocks: [
+        { kind: 'paragraph', segments: ['正文首段内容'] },
+        {
+          kind: 'table',
+          tableId: 'tbl_enh_1',
+          rows: [
+            ['指标', 'Q1', 'Q2'],
+            ['营收', '120', '180'],
+          ],
+        },
+      ],
+    });
+    univer.createUnit(UniverInstanceType.UNIVER_DOC, docSnap);
+    const cmd = injector.get(ICommandService);
+
+    expect(
+      cmd.syncExecuteCommand(InsertDocCalloutCommand.id, {
+        unitId: 'enhancements-ui-doc',
+        spec: { preset: 'warning', title: '[风险提示]', text: '重点核验付款节点' },
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(InsertDocBlockquoteCommand.id, {
+        unitId: 'enhancements-ui-doc',
+        spec: { text: '引用标准化合同示范文本', citation: '示范条款 3.2' },
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(InsertDocCodeBlockCommand.id, {
+        unitId: 'enhancements-ui-doc',
+        language: 'TypeScript',
+        code: 'export const rate = 0.13;\nconst tax = 1000 * rate;',
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(InsertDocChartCommand.id, {
+        unitId: 'enhancements-ui-doc',
+        spec: {
+          id: 'chart_ui_1',
+          title: '半年度趋势',
+          chartType: 'column',
+          categories: ['Q1', 'Q2'],
+          series: [{ name: '签约额', values: [120, 180], color: '#2C53F1' }],
+        },
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(InsertDocMiniSheetCommand.id, {
+        unitId: 'enhancements-ui-doc',
+        spec: { id: 'ms_ui_1', title: '税费测算表' },
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(InsertDocFootnoteCommand.id, {
+        unitId: 'enhancements-ui-doc',
+        text: '第一条页脚注释说明',
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(InsertDocEndnoteCommand.id, {
+        unitId: 'enhancements-ui-doc',
+        text: '文末附录尾注说明',
+      })
+    ).toBe(true);
+
+    // 1. Render DocCanvasEnhancementsHost (Rich Block Companion Dock + Footnote Bottom Strip + Quick Trigger)
+    const hostHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocCanvasEnhancementsHost)
+      )
+    );
+    expect(hostHtml).toContain('data-testid="yudao-slash-quick-trigger"');
+    expect(hostHtml).toContain('data-testid="yudao-doc-companion-dock"');
+    expect(hostHtml).toContain('[风险提示]');
+    expect(hostHtml).toContain('引用块');
+    expect(hostHtml).toContain('示范条款 3.2');
+    expect(hostHtml).toContain('复制代码');
+    expect(hostHtml).toContain('TypeScript');
+    expect(hostHtml).toContain('data-testid="yudao-chart-card-chart_ui_1"');
+    expect(hostHtml).toContain('data-testid="yudao-minisheet-card-ms_ui_1"');
+    expect(hostHtml).toContain('data-testid="yudao-doc-footnote-strip"');
+    expect(hostHtml).toContain('第一条页脚注释说明');
+    expect(hostHtml).toContain('[i]');
+    expect(hostHtml).toContain('data-testid="yudao-strip-add-footnote"');
+
+    // 2. Render Slash `/` Quick-Insert Menu
+    featureService.openSlashMenu();
+    const slashHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocSlashMenu, {
+          open: true,
+          onClose: () => featureService.closeSlashMenu(),
+        })
+      )
+    );
+    expect(slashHtml).toContain('data-testid="yudao-slash-menu"');
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-h1"');
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-checklist"');
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-callout-info"');
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-blockquote"');
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-code-block"');
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-chart"');
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-mini-sheet"');
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-table"');
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-divider"');
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-footnote"');
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-sdt"');
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-toc"');
+    featureService.closeSlashMenu();
+
+    // 3. Render Interactive Chart Data Editor Modal
+    featureService.openChartEditor('chart_ui_1');
+    const chartModalHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocChartEditorModal)
+      )
+    );
+    expect(chartModalHtml).toContain('data-testid="yudao-chart-editor-modal"');
+    expect(chartModalHtml).toContain('半年度趋势');
+    expect(chartModalHtml).toContain('data-testid="yudao-chart-editor-save"');
+    featureService.closeChartEditor();
+
+    // 4. Render Interactive Calculable Mini-Sheet Modal
+    featureService.openMiniSheetEditor('ms_ui_1');
+    const msModalHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocMiniSheetModal)
+      )
+    );
+    expect(msModalHtml).toContain('data-testid="yudao-minisheet-modal"');
+    expect(msModalHtml).toContain('税费测算表');
+    expect(msModalHtml).toContain('data-testid="yudao-minisheet-save"');
+    featureService.closeMiniSheetEditor();
+
+    // 5. Render DocInspectorPanel & verify Diagonal Borders, Positional Formulas, Text<->Table, and Charts/Mini-Sheets cards
+    const inspectorHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocInspectorPanel)
+      )
+    );
+    expect(inspectorHtml).toContain('data-testid="yudao-table-diag-tl2br"');
+    expect(inspectorHtml).toContain('data-testid="yudao-table-diag-tr2bl"');
+    expect(inspectorHtml).toContain('data-testid="yudao-table-positional-formula-bar"');
+    expect(inspectorHtml).toContain('data-testid="yudao-text-table-convert-bar"');
+    expect(inspectorHtml).toContain('data-testid="yudao-convert-text-to-table-btn"');
+    expect(inspectorHtml).toContain('data-testid="yudao-convert-table-to-text-btn"');
+    expect(inspectorHtml).toContain('data-testid="yudao-charts-minisheets-card"');
+    expect(inspectorHtml).toContain('data-testid="yudao-inspector-edit-chart-chart_ui_1"');
+    expect(inspectorHtml).toContain('data-testid="yudao-inspector-edit-minisheet-ms_ui_1"');
 
     univer.dispose();
   });

@@ -33,6 +33,7 @@ const locale = {
       importPdf: '导入PDF底图',
       jsonExchange: 'JSON / pdfme',
       inspector: '属性与绑定',
+      findReplace: '查找与替换',
       previewPdf: '预览/导出PDF',
       printPdf: '打印PDF',
       toggleRuler: '标尺',
@@ -46,6 +47,8 @@ const locale = {
     },
     sidebar: {
       pagesTab: '页面',
+      bookmarksTab: '书签',
+      layersTab: '图层',
       datasetsTab: '数据集',
       addPage: '新增页',
       deletePage: '删除页',

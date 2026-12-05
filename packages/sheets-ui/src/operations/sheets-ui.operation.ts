@@ -84,6 +84,10 @@ export function mergeImportedTemplateMetadata(
 ): ISheetTemplateMetadata {
   const next: ISheetTemplateMetadata = { ...prevMeta, ...importedMeta };
   if (!importedMeta.charts) delete next.charts;
+  if (!importedMeta.shapes) delete next.shapes;
+  if (!importedMeta.outlines) delete next.outlines;
+  if (!importedMeta.pivots) delete next.pivots;
+  if (!importedMeta.sparklines) delete next.sparklines;
   return next;
 }
 

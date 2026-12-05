@@ -14,12 +14,14 @@ import {
   AddOrUpdateSheetShapeCommand,
   AddOrUpdateSheetSlicerCommand,
   AddOrUpdateSheetTimelineCommand,
+  AddSheetOutlineGroupCommand,
   ApplySheetSlicerSelectionCommand,
   ApplySheetTimelineFilterCommand,
   BindSheetCellDatasetCommand,
   cellCoordsToA1,
   colIndexToLetter,
   evaluateWorksheetConditionalVisuals,
+  ExpandSheetOutlineToLevelCommand,
   extractSlicerMembers,
   getCellYudaoMeta,
   hasCellPlaceholder,
@@ -29,6 +31,7 @@ import {
   type ISheetFloatingShape,
   ISheetIoService,
   type ISheetOutlineGroup,
+  type ISheetPrintConfig,
   type ISheetResolvedChartData,
   type ISheetSlicerConfig,
   ISheetTemplateService,
@@ -45,8 +48,10 @@ import {
   resolveSelectionMasterCell,
   resolveShapeDisplayText,
   resolveSheetChartData,
+  resolveWorksheetPrintConfig,
   type SheetTimelineGranularity,
-  ToggleSheetOutlineCommand,
+  ToggleSheetOutlineCollapseCommand,
+  UpdateSheetShapeCommand,
 } from '@yudaocode/univer-sheets';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSheetsUILocale } from '../../locale/use-sheets-ui-locale';
@@ -192,7 +197,19 @@ const BuiltinSvgChart: React.FC<{
 
   const hasWave2Config =
     (Boolean(chart.trendline) && chart.trendline !== 'none') ||
-    Boolean(chart.errorBars && chart.errorBars.length > 0) ||
+    Boolean(
+      chart.errorBars &&
+        (Array.isArray(chart.errorBars)
+          ? chart.errorBars.length > 0
+          : Boolean(chart.errorBars.type))
+    ) ||
+    Boolean(chart.secondarySeriesIndices && chart.secondarySeriesIndices.length > 0) ||
+    Boolean(chart.comboLineSeriesIndices && chart.comboLineSeriesIndices.length > 0) ||
+    Boolean(chart.showDataLabels) ||
+    cType === 'combo' ||
+    cType === 'bubble' ||
+    cType === 'scatter' ||
+    cType === 'radar' ||
     chart.yAxisScale === 'log' ||
     Boolean(chart.threeD) ||
     chart.radarShape === 'circle' ||
@@ -346,48 +363,6 @@ const BuiltinSvgChart: React.FC<{
               <polygon points={pts} fill={palette[i % palette.length]} />
               <text x={192} y={topY + stageH * 0.68} fontSize={9} fill="#31363F">
                 {(cats[i] ?? '').slice(0, 6)}: {Math.round(v * 10) / 10}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
-    );
-  }
-
-  if (cType === 'radar') {
-    const count = Math.max(3, vals.length);
-    const cx = 130;
-    const cy = 70;
-    const rMax = 46;
-    const dataPoly = Array.from({ length: count }, (_, i) => {
-      const ang = -Math.PI / 2 + (i / count) * Math.PI * 2;
-      const rad = (Math.max(0, vals[i] ?? 0) / maxVal) * rMax;
-      return `${(cx + rad * Math.cos(ang)).toFixed(1)},${(cy + rad * Math.sin(ang)).toFixed(1)}`;
-    }).join(' ');
-
-    return (
-      <svg viewBox="0 0 260 136" style={{ width: '100%', height: '100%', display: 'block' }}>
-        {[0.35, 0.7, 1].map((ratio, rIdx) => {
-          const ringPts = Array.from({ length: count }, (_, i) => {
-            const ang = -Math.PI / 2 + (i / count) * Math.PI * 2;
-            return `${(cx + rMax * ratio * Math.cos(ang)).toFixed(1)},${(cy + rMax * ratio * Math.sin(ang)).toFixed(1)}`;
-          }).join(' ');
-          return <polygon key={rIdx} points={ringPts} fill="none" stroke="#E3E5EA" strokeWidth={0.8} />;
-        })}
-        <polygon points={dataPoly} fill="rgba(44, 83, 241, 0.14)" stroke={primaryColor} strokeWidth={1.8} />
-        {Array.from({ length: count }, (_, i) => {
-          const ang = -Math.PI / 2 + (i / count) * Math.PI * 2;
-          const v = vals[i] ?? 0;
-          const rad = (Math.max(0, v) / maxVal) * rMax;
-          const px = cx + rad * Math.cos(ang);
-          const py = cy + rad * Math.sin(ang);
-          const lx = cx + (rMax + 14) * Math.cos(ang);
-          const ly = cy + (rMax + 11) * Math.sin(ang);
-          return (
-            <g key={i} style={{ cursor: 'pointer' }} onClick={() => fireSelect(i, v)}>
-              <circle cx={px} cy={py} r={2.8} fill={primaryColor} />
-              <text x={lx} y={ly} textAnchor="middle" fontSize={8.5} fill="#4E5565">
-                {(cats[i] ?? `维${i + 1}`).slice(0, 5)}
               </text>
             </g>
           );
@@ -1432,25 +1407,237 @@ const FloatingTimelineCard: React.FC<{
   );
 };
 
+type ShapeResizeDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+
+function getShapeAnchorMidpoints(sh: ISheetFloatingShape): Array<{ x: number; y: number }> {
+  const cx = sh.left + sh.width / 2;
+  const cy = sh.top + sh.height / 2;
+  return [
+    { x: cx, y: sh.top },
+    { x: sh.left + sh.width, y: cy },
+    { x: cx, y: sh.top + sh.height },
+    { x: sh.left, y: cy },
+  ];
+}
+
+function findNearestAnchorMidpoint(
+  px: number,
+  py: number,
+  candidates: ISheetFloatingShape[],
+  excludeId: string,
+  threshold = 22
+): { shapeId: string; x: number; y: number } | null {
+  let best: { shapeId: string; x: number; y: number; dist: number } | null = null;
+  for (const cand of candidates) {
+    if (cand.id === excludeId || cand.shapeType === 'line' || cand.shapeType === 'connector') {
+      continue;
+    }
+    for (const pt of getShapeAnchorMidpoints(cand)) {
+      const d = Math.hypot(pt.x - px, pt.y - py);
+      if (d <= threshold && (!best || d < best.dist)) {
+        best = { shapeId: cand.id, x: pt.x, y: pt.y, dist: d };
+      }
+    }
+  }
+  return best ? { shapeId: best.shapeId, x: best.x, y: best.y } : null;
+}
+
 const FloatingShapeCard: React.FC<{
   shape: ISheetFloatingShape;
+  rawShape: ISheetFloatingShape;
+  allShapes: ISheetFloatingShape[];
+  scrollX: number;
+  scrollY: number;
+  selected: boolean;
   displayText: string;
-  onMove: (left: number, top: number) => void;
+  onSelect: () => void;
+  onUpdate: (nextShape: ISheetFloatingShape) => void;
   onRemove: () => void;
-}> = ({ shape, displayText, onMove, onRemove }) => {
+}> = ({
+  shape,
+  rawShape,
+  allShapes,
+  scrollX,
+  scrollY,
+  selected,
+  displayText,
+  onSelect,
+  onUpdate,
+  onRemove,
+}) => {
   const fill = shape.fillColor || '#F3F5FF';
   const stroke = shape.strokeColor || '#2C53F1';
   const textColor = shape.textColor || '#1B1C1F';
+  const isConnector = shape.shapeType === 'line' || shape.shapeType === 'connector';
+
+  // Resolve snapped endpoints when connected to source/target shapes
+  const resolvedBox = useMemo(() => {
+    if (!isConnector || (!rawShape.startShapeId && !rawShape.endShapeId)) {
+      return { left: shape.left, top: shape.top, width: shape.width, height: shape.height };
+    }
+    let x1 = rawShape.left;
+    let y1 = rawShape.top;
+    let x2 = rawShape.left + rawShape.width;
+    let y2 = rawShape.top + rawShape.height;
+
+    if (rawShape.startShapeId) {
+      const startTarget = allShapes.find((s) => s.id === rawShape.startShapeId);
+      if (startTarget) {
+        const mids = getShapeAnchorMidpoints(startTarget);
+        mids.sort((a, b) => Math.hypot(a.x - x2, a.y - y2) - Math.hypot(b.x - x2, b.y - y2));
+        x1 = mids[0].x;
+        y1 = mids[0].y;
+      }
+    }
+    if (rawShape.endShapeId) {
+      const endTarget = allShapes.find((s) => s.id === rawShape.endShapeId);
+      if (endTarget) {
+        const mids = getShapeAnchorMidpoints(endTarget);
+        mids.sort((a, b) => Math.hypot(a.x - x1, a.y - y1) - Math.hypot(b.x - x1, b.y - y1));
+        x2 = mids[0].x;
+        y2 = mids[0].y;
+      }
+    }
+    const minX = Math.min(x1, x2) - scrollX;
+    const minY = Math.min(y1, y2) - scrollY;
+    return {
+      left: minX,
+      top: minY,
+      width: Math.max(12, Math.abs(x2 - x1)),
+      height: Math.max(12, Math.abs(y2 - y1)),
+    };
+  }, [isConnector, rawShape, allShapes, shape.left, shape.top, shape.width, shape.height, scrollX, scrollY]);
 
   const handleDragStart = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    onSelect();
     const startX = e.clientX;
     const startY = e.clientY;
-    const origL = shape.left;
-    const origT = shape.top;
+    const origL = rawShape.left;
+    const origT = rawShape.top;
     const onMouseMove = (ev: MouseEvent) => {
-      onMove(Math.max(4, origL + (ev.clientX - startX)), Math.max(4, origT + (ev.clientY - startY)));
+      const nextL = Math.max(4, origL + (ev.clientX - startX));
+      const nextT = Math.max(4, origT + (ev.clientY - startY));
+      if (isConnector) {
+        const snapStart = findNearestAnchorMidpoint(nextL, nextT, allShapes, rawShape.id);
+        const snapEnd = findNearestAnchorMidpoint(
+          nextL + rawShape.width,
+          nextT + rawShape.height,
+          allShapes,
+          rawShape.id
+        );
+        onUpdate({
+          ...rawShape,
+          left: snapStart ? snapStart.x : nextL,
+          top: snapStart ? snapStart.y : nextT,
+          startShapeId: snapStart?.shapeId,
+          endShapeId: snapEnd?.shapeId,
+        });
+      } else {
+        onUpdate({ ...rawShape, left: nextL, top: nextT });
+      }
+    };
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const handleResizeStart = (dir: ShapeResizeDir) => (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onSelect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origL = rawShape.left;
+    const origT = rawShape.top;
+    const origW = rawShape.width;
+    const origH = rawShape.height;
+
+    const onMouseMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      let nextL = origL;
+      let nextT = origT;
+      let nextW = origW;
+      let nextH = origH;
+
+      if (dir.includes('e')) nextW = Math.max(20, origW + dx);
+      if (dir.includes('s')) nextH = Math.max(16, origH + dy);
+      if (dir.includes('w')) {
+        const proposedW = Math.max(20, origW - dx);
+        nextL = origL + (origW - proposedW);
+        nextW = proposedW;
+      }
+      if (dir.includes('n')) {
+        const proposedH = Math.max(16, origH - dy);
+        nextT = origT + (origH - proposedH);
+        nextH = proposedH;
+      }
+
+      if (isConnector) {
+        const snapStart = dir.includes('w') || dir.includes('n')
+          ? findNearestAnchorMidpoint(nextL, nextT, allShapes, rawShape.id)
+          : null;
+        const snapEnd = dir.includes('e') || dir.includes('s')
+          ? findNearestAnchorMidpoint(nextL + nextW, nextT + nextH, allShapes, rawShape.id)
+          : null;
+        if (snapStart) {
+          nextW = Math.max(12, nextL + nextW - snapStart.x);
+          nextH = Math.max(12, nextT + nextH - snapStart.y);
+          nextL = snapStart.x;
+          nextT = snapStart.y;
+        }
+        if (snapEnd) {
+          nextW = Math.max(12, snapEnd.x - nextL);
+          nextH = Math.max(12, snapEnd.y - nextT);
+        }
+        onUpdate({
+          ...rawShape,
+          left: Math.round(nextL),
+          top: Math.round(nextT),
+          width: Math.round(nextW),
+          height: Math.round(nextH),
+          ...(dir.includes('w') || dir.includes('n')
+            ? { startShapeId: snapStart?.shapeId }
+            : {}),
+          ...(dir.includes('e') || dir.includes('s') ? { endShapeId: snapEnd?.shapeId } : {}),
+        });
+      } else {
+        onUpdate({
+          ...rawShape,
+          left: Math.round(nextL),
+          top: Math.round(nextT),
+          width: Math.round(nextW),
+          height: Math.round(nextH),
+        });
+      }
+    };
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const handleRotateStart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onSelect();
+    const boxEl = (e.currentTarget as HTMLElement).parentElement;
+    if (!boxEl) return;
+    const rect = boxEl.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const onMouseMove = (ev: MouseEvent) => {
+      const rad = Math.atan2(ev.clientY - cy, ev.clientX - cx);
+      let deg = Math.round(((rad * 180) / Math.PI + 90 + 360) % 360);
+      if (ev.shiftKey) deg = Math.round(deg / 15) * 15;
+      onUpdate({ ...rawShape, rotation: deg });
     };
     const onMouseUp = () => {
       window.removeEventListener('mousemove', onMouseMove);
@@ -1461,7 +1648,40 @@ const FloatingShapeCard: React.FC<{
   };
 
   const renderShapeGeometry = () => {
+    const markerId = `yudao-arrow-${shape.id}`;
     switch (shape.shapeType) {
+      case 'line':
+      case 'connector':
+        return (
+          <>
+            {(shape.arrowEnd || shape.shapeType === 'connector') && (
+              <defs>
+                <marker
+                  id={markerId}
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 0 L 10 5 L 0 10 z" fill={stroke} />
+                </marker>
+              </defs>
+            )}
+            <line
+              x1={4}
+              y1={4}
+              x2={96}
+              y2={96}
+              stroke={stroke}
+              strokeWidth={shape.strokeWidth || 2.2}
+              markerEnd={
+                shape.arrowEnd || shape.shapeType === 'connector' ? `url(#${markerId})` : undefined
+              }
+            />
+          </>
+        );
       case 'roundRect':
         return <rect x={2} y={2} width={96} height={96} rx={14} fill={fill} stroke={stroke} strokeWidth={2} />;
       case 'ellipse':
@@ -1469,6 +1689,7 @@ const FloatingShapeCard: React.FC<{
       case 'diamond':
         return <polygon points="50,3 97,50 50,97 3,50" fill={fill} stroke={stroke} strokeWidth={2} />;
       case 'arrow':
+      case 'rightArrow':
         return (
           <polygon
             points="3,28 66,28 66,8 97,50 66,92 66,72 3,72"
@@ -1478,6 +1699,7 @@ const FloatingShapeCard: React.FC<{
           />
         );
       case 'callout':
+      case 'wedgeRoundRectCallout':
         return (
           <polygon
             points="4,4 96,4 96,74 42,74 22,96 26,74 4,74"
@@ -1492,18 +1714,32 @@ const FloatingShapeCard: React.FC<{
     }
   };
 
+  const handles: Array<{ dir: ShapeResizeDir; style: React.CSSProperties; cursor: string }> = [
+    { dir: 'nw', style: { left: -4, top: -4 }, cursor: 'nwse-resize' },
+    { dir: 'n', style: { left: 'calc(50% - 4px)', top: -4 }, cursor: 'ns-resize' },
+    { dir: 'ne', style: { right: -4, top: -4 }, cursor: 'nesw-resize' },
+    { dir: 'e', style: { right: -4, top: 'calc(50% - 4px)' }, cursor: 'ew-resize' },
+    { dir: 'se', style: { right: -4, bottom: -4 }, cursor: 'nwse-resize' },
+    { dir: 's', style: { left: 'calc(50% - 4px)', bottom: -4 }, cursor: 'ns-resize' },
+    { dir: 'sw', style: { left: -4, bottom: -4 }, cursor: 'nesw-resize' },
+    { dir: 'w', style: { left: -4, top: 'calc(50% - 4px)' }, cursor: 'ew-resize' },
+  ];
+
   return (
     <div
       onMouseDown={handleDragStart}
       style={{
         position: 'absolute',
-        left: shape.left,
-        top: shape.top,
-        width: shape.width,
-        height: shape.height,
+        left: resolvedBox.left,
+        top: resolvedBox.top,
+        width: resolvedBox.width,
+        height: resolvedBox.height,
+        transform: rawShape.rotation ? `rotate(${rawShape.rotation}deg)` : undefined,
+        transformOrigin: 'center center',
+        outline: selected ? '1.5px dashed #2C53F1' : undefined,
         pointerEvents: 'auto',
         cursor: 'move',
-        zIndex: 24,
+        zIndex: selected ? 28 : 24,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -1512,25 +1748,62 @@ const FloatingShapeCard: React.FC<{
       <svg
         viewBox="0 0 100 100"
         preserveAspectRatio="none"
-        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
+        style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible' }}
       >
         {renderShapeGeometry()}
       </svg>
-      <span
-        style={{
-          position: 'relative',
-          padding: '4px 8px',
-          color: textColor,
-          fontSize: 12,
-          fontWeight: 600,
-          textAlign: 'center',
-          lineHeight: 1.3,
-          wordBreak: 'break-word',
-          pointerEvents: 'none',
-        }}
-      >
-        {displayText}
-      </span>
+      {!isConnector && (
+        <span
+          style={{
+            position: 'relative',
+            padding: '4px 8px',
+            color: textColor,
+            fontSize: rawShape.fontSize || 12,
+            fontWeight: 600,
+            textAlign: 'center',
+            lineHeight: 1.3,
+            wordBreak: 'break-word',
+            pointerEvents: 'none',
+          }}
+        >
+          {displayText}
+        </span>
+      )}
+      {selected && (
+        <>
+          <div
+            onMouseDown={handleRotateStart}
+            title={`拖拽旋转图形 (${rawShape.rotation ?? 0}°)`}
+            style={{
+              position: 'absolute',
+              left: 'calc(50% - 5px)',
+              top: -20,
+              width: 10,
+              height: 10,
+              borderRadius: '50%',
+              background: '#FFFFFF',
+              border: '2px solid #2C53F1',
+              cursor: 'grab',
+            }}
+          />
+          {handles.map((h) => (
+            <div
+              key={h.dir}
+              onMouseDown={handleResizeStart(h.dir)}
+              style={{
+                position: 'absolute',
+                width: 8,
+                height: 8,
+                borderRadius: 2,
+                background: '#FFFFFF',
+                border: '1.5px solid #2C53F1',
+                cursor: h.cursor,
+                ...h.style,
+              }}
+            />
+          ))}
+        </>
+      )}
       <button
         type="button"
         onMouseDown={(e) => e.stopPropagation()}
@@ -1583,6 +1856,8 @@ export const SheetRichOverlayHost: React.FC = () => {
 
   const [tick, setTick] = useState(0);
   const [drillToast, setDrillToast] = useState<string | null>(null);
+  const [selectedShapeId, setSelectedShapeId] = useState<string | null>(null);
+  const [pageBreakPreviewMode, setPageBreakPreviewMode] = useState(false);
 
   useEffect(() => {
     if (!workbook) return;
@@ -1864,44 +2139,114 @@ export const SheetRichOverlayHost: React.FC = () => {
       outline: ISheetOutlineGroup;
       left: number;
       top: number;
+      spanSize: number;
     }> = [];
+    let maxRowOutlineLevel = 0;
+    let maxColOutlineLevel = 0;
     for (const o of outlines) {
       if (o.dimension === 'row') {
-        const anchorRow = Math.max(0, o.startIndex - 1);
-        const coord = skeleton.getCellWithCoordByIndex(anchorRow, 0);
-        const top = (coord.startY - colHeaderH - vpScrollXY.y) * scaleY + 2;
+        if (o.level > maxRowOutlineLevel) maxRowOutlineLevel = o.level;
+        const startCoord = skeleton.getCellWithCoordByIndex(Math.max(0, o.startIndex), 0);
+        const endCoord = skeleton.getCellWithCoordByIndex(Math.max(0, o.endIndex), 0);
+        const top = (startCoord.startY - colHeaderH - vpScrollXY.y) * scaleY;
+        const bottom = (endCoord.endY - colHeaderH - vpScrollXY.y) * scaleY;
         const left = Math.max(2, (o.level - 1) * 18 + 2);
-        if (top >= -16 && top <= canvasRect.height) {
-          outlinePills.push({ outline: o, left, top });
+        if (bottom >= -16 && top <= canvasRect.height) {
+          outlinePills.push({
+            outline: o,
+            left,
+            top: Math.max(2, top + 2),
+            spanSize: Math.max(16, bottom - top),
+          });
         }
       } else {
-        const anchorCol = Math.max(0, o.startIndex - 1);
-        const coord = skeleton.getCellWithCoordByIndex(0, anchorCol);
-        const left = (coord.startX - rowHeaderW - vpScrollXY.x) * scaleX + 2;
+        if (o.level > maxColOutlineLevel) maxColOutlineLevel = o.level;
+        const startCoord = skeleton.getCellWithCoordByIndex(0, Math.max(0, o.startIndex));
+        const endCoord = skeleton.getCellWithCoordByIndex(0, Math.max(0, o.endIndex));
+        const left = (startCoord.startX - rowHeaderW - vpScrollXY.x) * scaleX;
+        const right = (endCoord.endX - rowHeaderW - vpScrollXY.x) * scaleX;
         const top = Math.max(2, (o.level - 1) * 18 + 2);
-        if (left >= -16 && left <= canvasRect.width) {
-          outlinePills.push({ outline: o, left, top });
+        if (right >= -16 && left <= canvasRect.width) {
+          outlinePills.push({
+            outline: o,
+            left: Math.max(2, left + 2),
+            top,
+            spanSize: Math.max(16, right - left),
+          });
         }
       }
     }
 
-    const printOrientation = metadata.printConfig?.paperOrientation ?? 'A4_LANDSCAPE';
+    const effectiveSheetPrintCfg = resolveWorksheetPrintConfig(wbSnapWithMeta, activeSheetId, {
+      printConfig: metadata.printConfig,
+    });
+    const printOrientation =
+      effectiveSheetPrintCfg.paperOrientation ??
+      effectiveSheetPrintCfg.orientation ??
+      metadata.printConfig?.paperOrientation ??
+      'A4_LANDSCAPE';
     const showPageBreakLines =
-      features.printTemplate && metadata.printConfig?.showPageBreakLines !== false;
-    const pageWidthPx =
-      printOrientation === 'A4_PORTRAIT'
-        ? 680
-        : printOrientation === 'A3_LANDSCAPE'
-          ? 1360
-          : printOrientation === 'INVOICE_240_140' || printOrientation === 'INVOICE_240_93'
-            ? 820
-            : 980;
+      features.printTemplate &&
+      (pageBreakPreviewMode || effectiveSheetPrintCfg.showPageBreakLines !== false);
+    const isPortrait =
+      printOrientation === 'A4_PORTRAIT' || printOrientation === 'portrait';
+    const pageWidthPx = isPortrait
+      ? 680
+      : printOrientation === 'A3_LANDSCAPE'
+        ? 1360
+        : printOrientation === 'INVOICE_240_140' || printOrientation === 'INVOICE_240_93'
+          ? 820
+          : 980;
+    const pageHeightPx = isPortrait ? 960 : 680;
     const pageBreakX = (pageWidthPx - vpScrollXY.x) * scaleX;
+
+    // Compute manual & automatic row/column page break lines in viewport pixels
+    const manualRowBreaks = Array.isArray(effectiveSheetPrintCfg.rowBreaks)
+      ? effectiveSheetPrintCfg.rowBreaks.filter((n) => Number.isFinite(n) && n >= 1)
+      : [];
+    const manualColBreaks = Array.isArray(effectiveSheetPrintCfg.colBreaks)
+      ? effectiveSheetPrintCfg.colBreaks.filter((n) => Number.isFinite(n) && n >= 1)
+      : [];
+
+    const rowBreakLines: Array<{ y: number; breakId: number; manual: boolean }> = [];
+    for (const brkId of manualRowBreaks) {
+      const c = skeleton.getCellWithCoordByIndex(Math.max(0, brkId - 1), 0);
+      const y = (c.endY - colHeaderH - vpScrollXY.y) * scaleY;
+      rowBreakLines.push({ y, breakId: brkId, manual: true });
+    }
+    if (pageBreakPreviewMode) {
+      for (let p = 1; p <= 4; p++) {
+        const autoY = (p * pageHeightPx - vpScrollXY.y) * scaleY;
+        if (!rowBreakLines.some((l) => Math.abs(l.y - autoY) < 24)) {
+          const estRow = Math.max(1, Math.round((p * pageHeightPx) / 24));
+          rowBreakLines.push({ y: autoY, breakId: estRow, manual: false });
+        }
+      }
+    }
+
+    const colBreakLines: Array<{ x: number; breakId: number; manual: boolean }> = [];
+    for (const brkId of manualColBreaks) {
+      const c = skeleton.getCellWithCoordByIndex(0, Math.max(0, brkId - 1));
+      const x = (c.endX - rowHeaderW - vpScrollXY.x) * scaleX;
+      colBreakLines.push({ x, breakId: brkId, manual: true });
+    }
+    if (!colBreakLines.some((l) => Math.abs(l.x - pageBreakX) < 24)) {
+      const estCol = Math.max(1, Math.round(pageWidthPx / 88));
+      colBreakLines.push({ x: pageBreakX, breakId: estCol, manual: false });
+    }
 
     return {
       unitId,
       sheetId: activeSheetId,
       sheetCfg,
+      metadata,
+      effectiveSheetPrintCfg,
+      skeleton,
+      scaleX,
+      scaleY,
+      vpScrollXY,
+      rowHeaderW,
+      colHeaderH,
       workbookSnapshot: workbook.save(),
       viewportBox: {
         left: canvasRect.left + rowHeaderW * scaleX,
@@ -1917,7 +2262,13 @@ export const SheetRichOverlayHost: React.FC = () => {
       timelines,
       shapes,
       outlinePills,
+      maxRowOutlineLevel,
+      maxColOutlineLevel,
+      rowBreakLines: rowBreakLines.sort((a, b) => a.y - b.y),
+      colBreakLines: colBreakLines.sort((a, b) => a.x - b.x),
       overlayBackgroundUrl:
+        effectiveSheetPrintCfg.overlayBackgroundUrl ||
+        effectiveSheetPrintCfg.backgroundImageUrl ||
         metadata.printConfig?.overlayBackgroundUrl ||
         metadata.printConfig?.backgroundImageUrl ||
         '',
@@ -1929,6 +2280,7 @@ export const SheetRichOverlayHost: React.FC = () => {
     workbook,
     features.datasetBinding,
     features.printTemplate,
+    pageBreakPreviewMode,
     tick,
     metaVersion,
     renderManagerService,
@@ -1953,7 +2305,10 @@ export const SheetRichOverlayHost: React.FC = () => {
 
   const renderSparklineNode = (box: IOverlayCellBox) => {
     const spark = box.meta.sparkline!;
-    const rng = parseA1Range(spark.dataRange);
+    const rawRange = spark.dataRange.includes('!')
+      ? spark.dataRange.slice(spark.dataRange.lastIndexOf('!') + 1)
+      : spark.dataRange;
+    const rng = parseA1Range(rawRange);
     if (!rng) return null;
     const vals: number[] = [];
     for (let r = rng.startRow; r <= rng.endRow; r++) {
@@ -1963,8 +2318,9 @@ export const SheetRichOverlayHost: React.FC = () => {
       }
     }
     if (vals.length === 0) return null;
-    const color = spark.color || '#2C53F1';
-    const negColor = spark.negativeColor || '#7D8698';
+    const color = spark.colorSeries || spark.color || '#2C53F1';
+    const negColor = spark.colorNegative || spark.negativeColor || '#7D8698';
+    const mrkColor = spark.colorMarkers || spark.markerColor || '#1B1C1F';
     const highVal = Math.max(...vals);
     const lowVal = Math.min(...vals);
     const highIdx = vals.indexOf(highVal);
@@ -1975,12 +2331,13 @@ export const SheetRichOverlayHost: React.FC = () => {
     const isWinLoss = spark.type === 'winLoss' || spark.type === 'winloss';
 
     const isHighlighted = (idx: number) =>
+      Boolean(spark.markers) ||
       (spark.showHighPoint && idx === highIdx) ||
       (spark.showLowPoint && idx === lowIdx) ||
       (spark.showFirstPoint && idx === 0) ||
       (spark.showLastPoint && idx === vals.length - 1);
 
-    if (spark.type === 'bar' || isWinLoss) {
+    if (spark.type === 'bar' || spark.type === 'column' || isWinLoss) {
       const bw = Math.max(4, Math.floor(82 / vals.length) - 2);
       return (
         <svg viewBox="0 0 96 24" style={{ width: '92%', height: '78%' }}>
@@ -2028,17 +2385,27 @@ export const SheetRichOverlayHost: React.FC = () => {
     const pts = coords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
     return (
       <svg viewBox="0 0 96 24" style={{ width: '92%', height: '78%' }}>
+        {spark.displayXAxis && (
+          <line
+            x1={4}
+            y1={20 - ((0 - min) / span) * 16}
+            x2={92}
+            y2={20 - ((0 - min) / span) * 16}
+            stroke="#CBD5E1"
+            strokeWidth={0.8}
+          />
+        )}
         <polyline fill="none" stroke={color} strokeWidth={1.6} points={pts} />
         {coords.map((p) => {
           const marker = isHighlighted(p.i);
-          if (!marker && !(p.v < 0 && spark.negativeColor)) return null;
+          if (!marker && !(p.v < 0 && (spark.negativeColor || spark.colorNegative))) return null;
           return (
             <circle
               key={p.i}
               cx={p.x}
               cy={p.y}
               r={2.3}
-              fill={p.v < 0 && spark.negativeColor ? negColor : '#1B1C1F'}
+              fill={p.v < 0 && (spark.negativeColor || spark.colorNegative) ? negColor : mrkColor}
             />
           );
         })}
@@ -2075,40 +2442,211 @@ export const SheetRichOverlayHost: React.FC = () => {
         />
       )}
 
-      {/* Real-time Print Page-Break Dashed Guide Line */}
-      {overlayState.showPageBreakLines &&
-        overlayState.pageBreakX > 20 &&
-        overlayState.pageBreakX < viewportBox.width && (
-          <div
-            style={{
-              position: 'absolute',
-              left: overlayState.pageBreakX,
-              top: 0,
-              bottom: 0,
-              borderLeft: '1px dashed #94A3B8',
-              pointerEvents: 'none',
-              zIndex: 8,
-            }}
-          >
-            <span
-              style={{
-                position: 'absolute',
-                top: 4,
-                right: 4,
-                background: '#F9FAFB',
-                color: '#4E5565',
-                border: '1px solid #E3E5EA',
-                borderRadius: 4,
-                fontSize: 9.5,
-                fontWeight: 500,
-                padding: '1px 5px',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {t('yudaoSheets.overlay.pageBreakBadge')}
-            </span>
-          </div>
-        )}
+      {/* Interactive Page Break Preview Mode Toggle + Draggable Manual/Auto Row & Column Break Lines */}
+      {features.printTemplate && (
+        <button
+          type="button"
+          onClick={() => setPageBreakPreviewMode((v) => !v)}
+          style={{
+            position: 'absolute',
+            top: 6,
+            right: 10,
+            background: pageBreakPreviewMode ? '#2C53F1' : 'rgba(255,255,255,0.92)',
+            color: pageBreakPreviewMode ? '#FFFFFF' : '#4E5565',
+            border: `1px solid ${pageBreakPreviewMode ? '#2C53F1' : '#D2DAFA'}`,
+            borderRadius: 999,
+            fontSize: 10.5,
+            fontWeight: 600,
+            padding: '2px 8px',
+            cursor: 'pointer',
+            pointerEvents: 'auto',
+            zIndex: 30,
+          }}
+        >
+          {pageBreakPreviewMode ? '退出分页预览' : '分页预览'}
+        </button>
+      )}
+
+      {overlayState.showPageBreakLines && (
+        <>
+          {overlayState.colBreakLines.map((cb, cbIdx) => {
+            if (cb.x <= 12 || cb.x >= viewportBox.width) return null;
+            const handleColBreakDrag = (e: React.MouseEvent) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const onUp = (upEv: MouseEvent) => {
+                window.removeEventListener('mouseup', onUp);
+                const localX =
+                  (upEv.clientX - viewportBox.left) / (overlayState.scaleX || 1) +
+                  overlayState.rowHeaderW +
+                  overlayState.vpScrollXY.x;
+                let targetCol = 1;
+                for (let c = 0; c < 120; c++) {
+                  const coord = overlayState.skeleton.getCellWithCoordByIndex(0, c);
+                  if (localX <= coord.endX) {
+                    targetCol = c + 1;
+                    break;
+                  }
+                }
+                const prevList = Array.isArray(overlayState.effectiveSheetPrintCfg.colBreaks)
+                  ? overlayState.effectiveSheetPrintCfg.colBreaks.filter((x) => x !== cb.breakId)
+                  : [];
+                const nextCols = Array.from(new Set([...prevList, targetCol])).sort((a, b) => a - b);
+                const prevPrint: Partial<ISheetPrintConfig> = overlayState.metadata.printConfig ?? {};
+                templateService.patchPrintConfig(unitId, {
+                  colBreaks: nextCols,
+                  bySheetId: {
+                    ...(prevPrint.bySheetId ?? {}),
+                    [sheetId]: {
+                      ...(prevPrint.bySheetId?.[sheetId] ?? {}),
+                      colBreaks: nextCols,
+                    },
+                  },
+                });
+              };
+              window.addEventListener('mouseup', onUp);
+            };
+            return (
+              <div
+                key={`cb-${cbIdx}-${cb.breakId}`}
+                onMouseDown={handleColBreakDrag}
+                title="拖拽调整纵向分页符位置"
+                style={{
+                  position: 'absolute',
+                  left: cb.x,
+                  top: 0,
+                  bottom: 0,
+                  width: 5,
+                  borderLeft: cb.manual ? '2px solid #1D4ED8' : '1.5px dashed #3B82F6',
+                  cursor: 'col-resize',
+                  pointerEvents: pageBreakPreviewMode || cb.manual ? 'auto' : 'none',
+                  zIndex: 9,
+                }}
+              >
+                {cbIdx === 0 && (
+                  <span
+                    style={{
+                      position: 'absolute',
+                      top: 30,
+                      right: 6,
+                      background: '#F3F5FF',
+                      color: '#2C53F1',
+                      border: '1px solid #D2DAFA',
+                      borderRadius: 4,
+                      fontSize: 9.5,
+                      fontWeight: 600,
+                      padding: '1px 5px',
+                      whiteSpace: 'nowrap',
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    {t('yudaoSheets.overlay.pageBreakBadge')}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+
+          {overlayState.rowBreakLines.map((rb, rbIdx) => {
+            if (rb.y <= 12 || rb.y >= viewportBox.height) return null;
+            const handleRowBreakDrag = (e: React.MouseEvent) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const onUp = (upEv: MouseEvent) => {
+                window.removeEventListener('mouseup', onUp);
+                const localY =
+                  (upEv.clientY - viewportBox.top) / (overlayState.scaleY || 1) +
+                  overlayState.colHeaderH +
+                  overlayState.vpScrollXY.y;
+                let targetRow = 1;
+                for (let r = 0; r < 500; r++) {
+                  const coord = overlayState.skeleton.getCellWithCoordByIndex(r, 0);
+                  if (localY <= coord.endY) {
+                    targetRow = r + 1;
+                    break;
+                  }
+                }
+                const prevList = Array.isArray(overlayState.effectiveSheetPrintCfg.rowBreaks)
+                  ? overlayState.effectiveSheetPrintCfg.rowBreaks.filter((x) => x !== rb.breakId)
+                  : [];
+                const nextRows = Array.from(new Set([...prevList, targetRow])).sort((a, b) => a - b);
+                const prevPrint: Partial<ISheetPrintConfig> = overlayState.metadata.printConfig ?? {};
+                templateService.patchPrintConfig(unitId, {
+                  rowBreaks: nextRows,
+                  bySheetId: {
+                    ...(prevPrint.bySheetId ?? {}),
+                    [sheetId]: {
+                      ...(prevPrint.bySheetId?.[sheetId] ?? {}),
+                      rowBreaks: nextRows,
+                    },
+                  },
+                });
+              };
+              window.addEventListener('mouseup', onUp);
+            };
+            return (
+              <div
+                key={`rb-${rbIdx}-${rb.breakId}`}
+                onMouseDown={handleRowBreakDrag}
+                title="拖拽调整横向分页符位置"
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  right: 0,
+                  top: rb.y,
+                  height: 5,
+                  borderTop: rb.manual ? '2px solid #1D4ED8' : '1.5px dashed #3B82F6',
+                  cursor: 'row-resize',
+                  pointerEvents: 'auto',
+                  zIndex: 9,
+                }}
+              />
+            );
+          })}
+
+          {pageBreakPreviewMode &&
+            (() => {
+              const yStops = [0, ...overlayState.rowBreakLines.map((r) => r.y).filter((y) => y > 0)];
+              const xStops = [0, ...overlayState.colBreakLines.map((c) => c.x).filter((x) => x > 0)];
+              const marks: React.ReactNode[] = [];
+              let pageSeq = 1;
+              for (let rIdx = 0; rIdx < Math.min(3, yStops.length); rIdx++) {
+                const y0 = yStops[rIdx];
+                const y1 = yStops[rIdx + 1] ?? viewportBox.height;
+                for (let cIdx = 0; cIdx < Math.min(2, xStops.length); cIdx++) {
+                  const x0 = xStops[cIdx];
+                  const x1 = xStops[cIdx + 1] ?? viewportBox.width;
+                  const cx = (x0 + Math.min(x1, viewportBox.width)) / 2;
+                  const cy = (y0 + Math.min(y1, viewportBox.height)) / 2;
+                  const pNum = pageSeq++;
+                  if (cx > 40 && cy > 30 && cx < viewportBox.width && cy < viewportBox.height) {
+                    marks.push(
+                      <div
+                        key={`wm-${pNum}`}
+                        style={{
+                          position: 'absolute',
+                          left: cx,
+                          top: cy,
+                          transform: 'translate(-50%, -50%)',
+                          fontSize: 28,
+                          fontWeight: 800,
+                          color: 'rgba(37, 99, 235, 0.16)',
+                          letterSpacing: 2,
+                          pointerEvents: 'none',
+                          userSelect: 'none',
+                          zIndex: 7,
+                        }}
+                      >
+                        第 {pNum} 页
+                      </div>
+                    );
+                  }
+                }
+              }
+              return marks;
+            })()}
+        </>
+      )}
 
       {/* Drill-down Feedback Toast */}
       {drillToast && (
@@ -2427,63 +2965,206 @@ export const SheetRichOverlayHost: React.FC = () => {
         />
       ))}
 
-      {/* Row & Column Outline +/- Toggle Pills */}
-      {outlinePills.map(({ outline, left, top }) => (
-        <button
-          key={outline.id}
-          type="button"
-          title={`${outline.dimension === 'row' ? '行' : '列'}分级组合 L${outline.level} (${outline.startIndex + 1}-${outline.endIndex + 1})`}
-          onClick={(e) => {
-            e.stopPropagation();
-            commandService.syncExecuteCommand(ToggleSheetOutlineCommand.id, {
-              unitId,
-              outlineId: outline.id,
-            });
-          }}
+      {/* Compact Row & Column Outline Gutter Bar (Level Quick-Jump Buttons + Span Brackets + +/- Badges) */}
+      {(overlayState.maxRowOutlineLevel > 0 || overlayState.maxColOutlineLevel > 0) && (
+        <div
           style={{
             position: 'absolute',
-            left,
-            top,
-            width: 16,
-            height: 16,
-            borderRadius: 4,
+            left: 4,
+            top: 4,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 3,
+            padding: '2px 5px',
+            borderRadius: 5,
+            background: 'rgba(249, 250, 251, 0.95)',
             border: '1px solid #D2DAFA',
-            background: outline.collapsed ? '#F3F5FF' : '#FFFFFF',
-            color: '#2C53F1',
-            fontSize: 11,
-            fontWeight: 700,
-            lineHeight: 1,
-            padding: 0,
-            cursor: 'pointer',
             pointerEvents: 'auto',
-            zIndex: 22,
+            zIndex: 23,
           }}
         >
-          {outline.collapsed ? '+' : '-'}
-        </button>
+          {overlayState.maxRowOutlineLevel > 0 && (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+              <span style={{ fontSize: 9.5, color: '#4E5565', fontWeight: 600 }}>行级</span>
+              {Array.from({ length: overlayState.maxRowOutlineLevel + 1 }, (_, i) => i + 1).map(
+                (lvl) => (
+                  <button
+                    key={`rlvl-${lvl}`}
+                    type="button"
+                    title={`展开行大纲至第 ${lvl} 级`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      commandService.syncExecuteCommand(ExpandSheetOutlineToLevelCommand.id, {
+                        unitId,
+                        sheetId,
+                        dimension: 'row',
+                        maxVisibleLevel: lvl,
+                      });
+                    }}
+                    style={{
+                      width: 15,
+                      height: 15,
+                      borderRadius: 3,
+                      border: '1px solid #CBD5E1',
+                      background: '#FFFFFF',
+                      color: '#1B1C1F',
+                      fontSize: 9.5,
+                      fontWeight: 700,
+                      padding: 0,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {lvl}
+                  </button>
+                )
+              )}
+            </span>
+          )}
+          {overlayState.maxColOutlineLevel > 0 && (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, marginLeft: 4 }}>
+              <span style={{ fontSize: 9.5, color: '#4E5565', fontWeight: 600 }}>列级</span>
+              {Array.from({ length: overlayState.maxColOutlineLevel + 1 }, (_, i) => i + 1).map(
+                (lvl) => (
+                  <button
+                    key={`clvl-${lvl}`}
+                    type="button"
+                    title={`展开列大纲至第 ${lvl} 级`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      commandService.syncExecuteCommand(ExpandSheetOutlineToLevelCommand.id, {
+                        unitId,
+                        sheetId,
+                        dimension: 'column',
+                        maxVisibleLevel: lvl,
+                      });
+                    }}
+                    style={{
+                      width: 15,
+                      height: 15,
+                      borderRadius: 3,
+                      border: '1px solid #CBD5E1',
+                      background: '#FFFFFF',
+                      color: '#1B1C1F',
+                      fontSize: 9.5,
+                      fontWeight: 700,
+                      padding: 0,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {lvl}
+                  </button>
+                )
+              )}
+            </span>
+          )}
+          <button
+            type="button"
+            title="新增行分组 (AddSheetOutlineGroupCommand)"
+            onClick={(e) => {
+              e.stopPropagation();
+              commandService.syncExecuteCommand(AddSheetOutlineGroupCommand.id, {
+                unitId,
+                sheetId,
+                dimension: 'row',
+                startIndex: 1,
+                endIndex: 3,
+              });
+            }}
+            style={{
+              height: 15,
+              borderRadius: 3,
+              border: '1px solid #D2DAFA',
+              background: '#F3F5FF',
+              color: '#2C53F1',
+              fontSize: 9.5,
+              fontWeight: 600,
+              padding: '0 4px',
+              cursor: 'pointer',
+            }}
+          >
+            +组
+          </button>
+        </div>
+      )}
+
+      {/* Row & Column Outline Span Brackets + +/- Toggle Pills */}
+      {outlinePills.map(({ outline, left, top, spanSize }) => (
+        <React.Fragment key={outline.id}>
+          {!outline.collapsed && spanSize > 20 && (
+            <div
+              style={{
+                position: 'absolute',
+                left: outline.dimension === 'row' ? left + 7 : left + 16,
+                top: outline.dimension === 'row' ? top + 28 : top + 7,
+                width: outline.dimension === 'row' ? 4 : Math.max(4, spanSize - 18),
+                height: outline.dimension === 'row' ? Math.max(4, spanSize - 18) : 4,
+                borderLeft: outline.dimension === 'row' ? '2px solid #93C5FD' : undefined,
+                borderBottom: outline.dimension === 'row' ? '2px solid #93C5FD' : undefined,
+                borderTop: outline.dimension === 'column' ? '2px solid #93C5FD' : undefined,
+                borderRight: outline.dimension === 'column' ? '2px solid #93C5FD' : undefined,
+                pointerEvents: 'none',
+                zIndex: 21,
+              }}
+            />
+          )}
+          <button
+            type="button"
+            title={`${outline.dimension === 'row' ? '行' : '列'}分级组合 L${outline.level} (${outline.startIndex + 1}-${outline.endIndex + 1})`}
+            onClick={(e) => {
+              e.stopPropagation();
+              commandService.syncExecuteCommand(ToggleSheetOutlineCollapseCommand.id, {
+                unitId,
+                outlineId: outline.id,
+              });
+            }}
+            style={{
+              position: 'absolute',
+              left,
+              top: outline.dimension === 'row' ? top + 24 : top,
+              width: 16,
+              height: 16,
+              borderRadius: 4,
+              border: '1px solid #D2DAFA',
+              background: outline.collapsed ? '#F3F5FF' : '#FFFFFF',
+              color: '#2C53F1',
+              fontSize: 11,
+              fontWeight: 700,
+              lineHeight: 1,
+              padding: 0,
+              cursor: 'pointer',
+              pointerEvents: 'auto',
+              zIndex: 22,
+            }}
+          >
+            {outline.collapsed ? '+' : '-'}
+          </button>
+        </React.Fragment>
       ))}
 
-      {/* Formula-Backed Floating Shapes Layer */}
+      {/* Formula-Backed Floating Shapes Layer (Selection + 8-Way Resize + Rotation + Connector Snapping) */}
       {shapes.map((sh) => (
         <FloatingShapeCard
           key={sh.id}
+          rawShape={sh}
+          allShapes={shapes}
+          scrollX={overlayState.scrollX}
+          scrollY={overlayState.scrollY}
+          selected={selectedShapeId === sh.id}
           shape={{
             ...sh,
             left: sh.left - overlayState.scrollX,
             top: sh.top - overlayState.scrollY,
           }}
           displayText={resolveShapeDisplayText(sheetCfg, sh)}
-          onMove={(nextVisL, nextVisT) => {
-            commandService.syncExecuteCommand(AddOrUpdateSheetShapeCommand.id, {
+          onSelect={() => setSelectedShapeId(sh.id)}
+          onUpdate={(nextShape) => {
+            commandService.syncExecuteCommand(UpdateSheetShapeCommand.id, {
               unitId,
-              shape: {
-                ...sh,
-                left: nextVisL + overlayState.scrollX,
-                top: nextVisT + overlayState.scrollY,
-              },
+              shape: nextShape,
             });
           }}
           onRemove={() => {
+            if (selectedShapeId === sh.id) setSelectedShapeId(null);
             commandService.syncExecuteCommand(RemoveSheetShapeCommand.id, {
               unitId,
               shapeId: sh.id,

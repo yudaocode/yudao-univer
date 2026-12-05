@@ -39,6 +39,7 @@ import type {
   IUniverDocsUIFeatures,
 } from '../services/docs-ui-feature.service';
 import { DocInspectorPanel } from '../views/inspector/DocInspectorPanel';
+import { DocCanvasEnhancementsHost } from '../views/enhancements/DocCanvasEnhancementsHost';
 import { DocLeftSidebar } from '../views/left-sidebar/DocLeftSidebar';
 import { DocPreviewAndIoModal } from '../views/modal/DocPreviewAndIoModal';
 import { DocSdtCanvasPopupHost } from '../views/popup/DocSdtCanvasPopupHost';
@@ -58,6 +59,7 @@ const DocsExtGlobalHost: React.FC = () =>
     React.Fragment,
     null,
     React.createElement(DocSdtCanvasPopupHost),
+    React.createElement(DocCanvasEnhancementsHost),
     React.createElement(DocPreviewAndIoModal)
   );
 

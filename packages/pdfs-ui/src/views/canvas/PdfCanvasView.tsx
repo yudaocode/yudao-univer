@@ -68,9 +68,11 @@ import {
   SetPdfInkColorOperation,
   SetPdfInteractionModeOperation,
   SwitchPdfDisplayUnitOperation,
+  TogglePdfFindReplaceOperation,
 } from '../../operations/pdf-ui.operation';
 import { IPdfsUIFeatureService } from '../../services/pdfs-ui-feature.service';
 import { renderSourcePdfPageToCanvas } from './pdf-bg-renderer';
+import { PdfFindReplaceBar } from './PdfFindReplaceBar';
 
 type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
@@ -175,6 +177,11 @@ export const PdfCanvasView: React.FC = () => {
   const snapEnabled = useObservable(selectionService.snapEnabled$, selectionService.getSnapEnabled());
   const interactionMode = useObservable(selectionService.interactionMode$, selectionService.getInteractionMode());
   const inkColor = useObservable(selectionService.inkColor$, selectionService.getInkColor());
+  const searchHighlight = useObservable(
+    selectionService.searchHighlight$,
+    selectionService.getSearchHighlight()
+  );
+  const scrollTarget = useObservable(selectionService.scrollTarget$, null);
 
   const currentSnapshot = snapshot ?? unit?.getSnapshot() ?? null;
   const activePageId = selState.activePageId ?? currentSnapshot?.document.pageOrder[0] ?? null;
@@ -284,6 +291,14 @@ export const PdfCanvasView: React.FC = () => {
     syncViewportRatio();
   }, [zoom, activePageId, syncViewportRatio]);
 
+  useEffect(() => {
+    if (!scrollTarget || !scrollRef.current) return;
+    if (scrollTarget.pageId && activePageId && scrollTarget.pageId !== activePageId) return;
+    const topPadPx = 28 + (showRuler ? 22 : 0);
+    scrollRef.current.scrollTop = Math.max(0, Math.round(topPadPx + scrollTarget.topPt * zoom));
+    syncViewportRatio();
+  }, [scrollTarget, activePageId, showRuler, zoom, syncViewportRatio]);
+
   // Render imported PDF background page via pdfjs-dist
   useEffect(() => {
     const canvas = bgCanvasRef.current;
@@ -300,6 +315,12 @@ export const PdfCanvasView: React.FC = () => {
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && features.findReplace) {
+        e.preventDefault();
+        void commandService.executeCommand(TogglePdfFindReplaceOperation.id, { open: true });
+        return;
+      }
+
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -317,7 +338,9 @@ export const PdfCanvasView: React.FC = () => {
 
       const selectedIds = selectionService.getSelectedElementIds();
       if (e.key === 'Escape') {
-        if (selectionService.getInteractionMode() !== 'select') {
+        if (selectionService.getFindReplaceOpen()) {
+          void commandService.executeCommand(TogglePdfFindReplaceOperation.id, { open: false });
+        } else if (selectionService.getInteractionMode() !== 'select') {
           void commandService.executeCommand(SetPdfInteractionModeOperation.id, { mode: 'select' });
         } else {
           selectionService.clearSelection();
@@ -405,7 +428,7 @@ export const PdfCanvasView: React.FC = () => {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commandService, editorEnabled, isLockedByLayer, selectionService]);
+  }, [commandService, editorEnabled, features.findReplace, isLockedByLayer, selectionService]);
 
   const computeSnap = useCallback(
     (
@@ -587,18 +610,19 @@ export const PdfCanvasView: React.FC = () => {
     if (interactionMode === 'pan' || interactionMode === 'ink') return;
     if (interactionMode === 'form') {
       e.stopPropagation();
-      if (clickedEl.type === PdfElementType.CHECKBOX && !clickedEl.locked) {
+      if (isLockedByLayer(clickedEl)) return;
+      if (clickedEl.type === PdfElementType.CHECKBOX) {
         commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
           updates: [{ id: clickedEl.id, patch: { checked: !clickedEl.checked } as any }],
         });
-      } else if (clickedEl.type === PdfElementType.CIRCLE_MARK && !clickedEl.locked) {
+      } else if (clickedEl.type === PdfElementType.CIRCLE_MARK) {
         const toggled = toggleCircleMarkState(clickedEl);
         commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
           updates: [{ id: clickedEl.id, patch: toggled as any }],
         });
-      } else if (clickedEl.type === PdfElementType.SIGNATURE && !clickedEl.locked) {
+      } else if (clickedEl.type === PdfElementType.SIGNATURE) {
         setSignaturePadElementId(clickedEl.id);
-      } else if (clickedEl.type === PdfElementType.TEXT && !clickedEl.locked) {
+      } else if (clickedEl.type === PdfElementType.TEXT) {
         selectionService.selectElements([clickedEl.id], clickedEl.id);
       }
       return;
@@ -909,6 +933,9 @@ export const PdfCanvasView: React.FC = () => {
         if (interactionMode === 'select') selectionService.clearSelection();
       }}
     >
+      {/* Floating Top-Right Find & Replace Bar */}
+      <PdfFindReplaceBar />
+
       {/* Floating Ink / Form Mode Banner */}
       {interactionMode === 'ink' && editorEnabled && features.ink && (
         <div className="univer-pdf-floating-mode-bar" onPointerDown={(e) => e.stopPropagation()}>
@@ -1314,12 +1341,13 @@ export const PdfCanvasView: React.FC = () => {
                         <CheckboxElementView
                           element={el}
                           zoom={zoom}
-                          interactive={interactionMode === 'form'}
-                          onToggle={() =>
+                          interactive={interactionMode === 'form' && !elLocked}
+                          onToggle={() => {
+                            if (elLocked) return;
                             commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
                               updates: [{ id: el.id, patch: { checked: !el.checked } as any }],
-                            })
-                          }
+                            });
+                          }}
                         />
                       )}
 
@@ -1327,7 +1355,7 @@ export const PdfCanvasView: React.FC = () => {
                         <CircleMarkElementView
                           element={el}
                           zoom={zoom}
-                          interactive={interactionMode === 'form'}
+                          interactive={interactionMode === 'form' && !elLocked}
                           onToggle={() => {
                             if (elLocked) return;
                             const toggled = toggleCircleMarkState(el);
@@ -1343,11 +1371,12 @@ export const PdfCanvasView: React.FC = () => {
                           element={el}
                           zoom={zoom}
                           interactive={interactionMode === 'form' && !elLocked}
-                          onChangeValue={(nextVal) =>
+                          onChangeValue={(nextVal) => {
+                            if (elLocked) return;
                             commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
                               updates: [{ id: el.id, patch: { value: nextVal } as any }],
-                            })
-                          }
+                            });
+                          }}
                         />
                       )}
 
@@ -1355,12 +1384,13 @@ export const PdfCanvasView: React.FC = () => {
                         <RadioGroupElementView
                           element={el}
                           zoom={zoom}
-                          interactive={interactionMode === 'form'}
-                          onSelect={(val) =>
+                          interactive={interactionMode === 'form' && !elLocked}
+                          onSelect={(val) => {
+                            if (elLocked) return;
                             commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
                               updates: [{ id: el.id, patch: { value: val } as any }],
-                            })
-                          }
+                            });
+                          }}
                         />
                       )}
 
@@ -1368,12 +1398,13 @@ export const PdfCanvasView: React.FC = () => {
                         <SelectElementView
                           element={el}
                           zoom={zoom}
-                          interactive={interactionMode === 'form'}
-                          onSelect={(val) =>
+                          interactive={interactionMode === 'form' && !elLocked}
+                          onSelect={(val) => {
+                            if (elLocked) return;
                             commandService.syncExecuteCommand(UpdatePdfElementsCommand.id, {
                               updates: [{ id: el.id, patch: { value: val } as any }],
-                            })
-                          }
+                            });
+                          }}
                         />
                       )}
 
@@ -1408,6 +1439,20 @@ export const PdfCanvasView: React.FC = () => {
                     </div>
                   );
                 })}
+
+                {/* Active Find & Replace Match Highlight Box */}
+                {searchHighlight && searchHighlight.pageId === activePageId && (
+                  <div
+                    className="univer-pdf-search-highlight-box"
+                    data-testid="pdf-search-highlight-box"
+                    style={{
+                      left: searchHighlight.left * zoom - 2,
+                      top: searchHighlight.top * zoom - 2,
+                      width: Math.max(12, searchHighlight.width * zoom + 4),
+                      height: Math.max(12, searchHighlight.height * zoom + 4),
+                    }}
+                  />
+                )}
 
                 {/* Live Freehand Ink Stroke Preview */}
                 {liveInkPoints && liveInkPoints.length > 1 && (

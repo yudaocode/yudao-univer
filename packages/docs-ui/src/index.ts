@@ -43,3 +43,11 @@ export {
   runGuardedStagedImport,
 } from './views/modal/DocPreviewAndIoModal';
 export { DocSdtCanvasPopupHost } from './views/popup/DocSdtCanvasPopupHost';
+export { DocCanvasEnhancementsHost } from './views/enhancements/DocCanvasEnhancementsHost';
+export { DocChartEditorModal } from './views/enhancements/DocChartEditorModal';
+export { DocMiniSheetModal } from './views/enhancements/DocMiniSheetModal';
+export {
+  DocSlashMenu,
+  type IDocSlashMenuProps,
+  type ISlashCommandItem,
+} from './views/enhancements/DocSlashMenu';

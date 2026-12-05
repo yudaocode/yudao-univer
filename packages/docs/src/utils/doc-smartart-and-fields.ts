@@ -1346,6 +1346,9 @@ export function listDocFields(snapshot: Partial<IDocumentData> | null | undefine
     const items: IDocFieldEntry[] = [];
     for (const r of storyBody.customRanges ?? []) {
       const props = r.properties as Record<string, any> | undefined;
+      if (props?.yudaoBlockKind === 'tableFormulaField') continue;
+      const candidateInstr = String(props?.fieldInstr || props?.field?.instrText || '').trim();
+      if (candidateInstr.startsWith('=')) continue;
       if (props?.yudaoBlockKind === 'docField' && props.field) {
         const f = props.field as IDocFieldEntry;
         const liveVal = stream.slice(r.startIndex, r.endIndex + 1).replace(/[\r\n\u0000-\u001F]/g, '');

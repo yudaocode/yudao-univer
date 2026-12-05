@@ -295,12 +295,38 @@ export const SetPdfInteractionModeOperation: IOperation<{ mode: PdfInteractionMo
   },
 };
 
-export const SelectActivePdfPageOperation: IOperation<{ pageId: string }> = {
+export interface ISelectActivePdfPageOperationParams {
+  pageId: string;
+  topPt?: number;
+}
+
+export const SelectActivePdfPageOperation: IOperation<ISelectActivePdfPageOperationParams> = {
   id: 'pdfs-ui.operation.set-active-page',
   type: CommandType.OPERATION,
   handler: (accessor, params) => {
     if (!params?.pageId) return false;
-    accessor.get(IPdfSelectionService).setActivePage(params.pageId);
+    const sel = accessor.get(IPdfSelectionService);
+    sel.setActivePage(params.pageId);
+    if (typeof params.topPt === 'number' && Number.isFinite(params.topPt)) {
+      sel.requestScrollToTopPt(params.topPt, params.pageId);
+    }
+    return true;
+  },
+};
+
+export interface ITogglePdfFindReplaceOperationParams {
+  open?: boolean;
+}
+
+export const TogglePdfFindReplaceOperation: IOperation<ITogglePdfFindReplaceOperationParams> = {
+  id: 'pdfs-ui.operation.toggle-find-replace',
+  type: CommandType.OPERATION,
+  handler: (accessor, params) => {
+    const featureService = accessor.get(IPdfsUIFeatureService);
+    if (!featureService.getFeatures().findReplace) return false;
+    const sel = accessor.get(IPdfSelectionService);
+    const nextOpen = typeof params?.open === 'boolean' ? params.open : !sel.getFindReplaceOpen();
+    sel.setFindReplaceOpen(nextOpen);
     return true;
   },
 };

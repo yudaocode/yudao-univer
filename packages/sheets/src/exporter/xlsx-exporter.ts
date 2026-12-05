@@ -11,19 +11,28 @@ import {
   LocaleType,
   type Nullable,
 } from '@univerjs/core';
-import type {
-  ISheetCellNote,
-  ISheetConditionalRule,
-  ISheetDefinedName,
-  ISheetDiagonalHeaderConfig,
-  ISheetFloatingChart,
-  ISheetImageResolvedPayload,
-  ISheetPrintConfig,
-  ISheetPrintMargins,
-  ISheetSparklineConfig,
-  SheetConditionalIconSetType,
-  SheetFloatingChartType,
-  SheetPrintPaperSize,
+import {
+  type ISheetCellNote,
+  type ISheetConditionalRule,
+  type ISheetDefinedName,
+  type ISheetDiagonalHeaderConfig,
+  type ISheetFloatingChart,
+  type ISheetFloatingShape,
+  type ISheetImageResolvedPayload,
+  type ISheetOutlineGroup,
+  type ISheetPivotConfig,
+  type ISheetPivotProvenance,
+  type ISheetPrintConfig,
+  type ISheetPrintMargins,
+  type ISheetSparklineConfig,
+  type SheetConditionalIconSetType,
+  type SheetFloatingChartType,
+  type SheetFloatingShapeType,
+  type SheetPrintPaperSize,
+  YUDAO_SHEETS_OUTLINES,
+  YUDAO_SHEETS_PIVOTS,
+  YUDAO_SHEETS_SHAPES,
+  YUDAO_SHEETS_SPARKLINES,
 } from '../types/sheet-report';
 import {
   anchorCellToSheetPx,
@@ -36,9 +45,19 @@ import {
   parseXlsxChartPart,
   parseXlsxThemeColors,
   readXlsxAnchorCell,
+  sheetPxToAnchorCell,
   XLSX_CHART_CONTENT_TYPE,
   XLSX_CHART_REL_TYPE,
 } from './xlsx-chart-ooxml';
+import {
+  buildXlsxPivotParts,
+  parseXlsxPivotParts,
+  XLSX_PIVOT_CACHE_DEF_CONTENT_TYPE,
+  XLSX_PIVOT_CACHE_DEF_REL_TYPE,
+  XLSX_PIVOT_CACHE_RECORDS_CONTENT_TYPE,
+  XLSX_PIVOT_TABLE_CONTENT_TYPE,
+  XLSX_PIVOT_TABLE_REL_TYPE,
+} from './xlsx-pivot-ooxml';
 import {
   decodeDataUriImageSync,
   renderBarcodeOrQrToPngBytes,
@@ -67,7 +86,7 @@ import {
   parseOoxmlHeaderFooterSlots,
   rowHasPageScopedExpression,
 } from '../utils/sheet-page-and-conditions';
-import { formatCnMoney, getCellYudaoMeta } from '../utils/sheet-pro-analytics';
+import { buildPivotLinkedChart, formatCnMoney, getCellYudaoMeta } from '../utils/sheet-pro-analytics';
 
 export type XlsxImportErrorCode =
   | 'INVALID_ZIP'
@@ -118,6 +137,7 @@ export interface IXlsxExportReport {
 
 export interface IXlsxFidelityDeclaration {
   readonly supportedChartTypes: readonly SheetFloatingChartType[];
+  readonly charts: readonly SheetFloatingChartType[];
   readonly supportedPrintFields: readonly string[];
   readonly supportedFormulaFeatures: readonly string[];
   readonly supportedColorModes: readonly string[];
@@ -126,6 +146,7 @@ export interface IXlsxFidelityDeclaration {
 
 export const XLSX_FIDELITY_DECLARATION: IXlsxFidelityDeclaration = Object.freeze({
   supportedChartTypes: NATIVE_XLSX_CHART_TYPES,
+  charts: NATIVE_XLSX_CHART_TYPES,
   supportedPrintFields: Object.freeze([
     'paperSize',
     'paperOrientation',
@@ -177,9 +198,9 @@ export const XLSX_FIDELITY_DECLARATION: IXlsxFidelityDeclaration = Object.freeze
     'shade',
   ]),
   knownLimitations: Object.freeze([
-    '3D, radar, scatter, bubble, stock, treemap, sunburst, funnel, waterfall, and dual-axis combo charts are not exported as native OOXML chart parts (reported as UNSUPPORTED_CHART).',
-    'Native PivotTable cache and definition parts (xl/pivotTables/*) are imported as static cell values (reported as UNSUPPORTED_PIVOT).',
-    'Chart trendlines (<c:trendline>) and error bars (<c:errBars>) in imported OOXML charts are reported as CHART_ELEMENT_DROPPED.',
+    '3D, stock, treemap, sunburst, funnel, and waterfall charts are not exported as native OOXML chart parts (reported as UNSUPPORTED_CHART).',
+    'Non-worksheet external OLAP PivotTable caches without a <worksheetSource> are imported as static cell values (reported as UNSUPPORTED_PIVOT).',
+    'Logarithmic/power trendlines and custom formula error bars in imported OOXML charts are reported as CHART_ELEMENT_DROPPED.',
     'VBA macro binaries, ActiveX controls, and external DDE links are not executed in browser mode.',
   ]),
 });
@@ -784,6 +805,11 @@ export interface IXlsxExportOptions {
   repeatHeaderRow?: number | null;
   printConfig?: Partial<ISheetPrintConfig>;
   resolvedImages?: Map<string, ISheetImageResolvedPayload>;
+  charts?: ISheetFloatingChart[];
+  outlines?: ISheetOutlineGroup[];
+  shapes?: ISheetFloatingShape[];
+  pivots?: ISheetPivotConfig[];
+  sparklines?: Record<string, ISheetSparklineConfig[]>;
   strict?: boolean;
   strictCharts?: boolean;
   warningsOut?: IXlsxExportWarning[];
@@ -794,9 +820,22 @@ const KNOWN_XLSX_EXPORT_OPTION_KEYS = new Set<string>([
   'repeatHeaderRow',
   'printConfig',
   'resolvedImages',
+  'charts',
+  'outlines',
+  'shapes',
+  'pivots',
+  'sparklines',
   'strict',
   'strictCharts',
   'warningsOut',
+]);
+
+const ARRAY_XLSX_EXPORT_OPTION_KEYS = new Set<string>([
+  'warningsOut',
+  'charts',
+  'outlines',
+  'shapes',
+  'pivots',
 ]);
 
 function resolveExportDataAndOptions(
@@ -816,7 +855,11 @@ function resolveExportDataAndOptions(
   if (
     keys.length > 0 &&
     keys.every((k) => KNOWN_XLSX_EXPORT_OPTION_KEYS.has(k)) &&
-    !keys.some((k) => Array.isArray((dataOrOptions as Record<string, unknown>)[k]) && k !== 'warningsOut')
+    !keys.some(
+      (k) =>
+        Array.isArray((dataOrOptions as Record<string, unknown>)[k]) &&
+        !ARRAY_XLSX_EXPORT_OPTION_KEYS.has(k)
+    )
   ) {
     return { options: dataOrOptions as IXlsxExportOptions };
   }
@@ -1570,6 +1613,10 @@ export function exportXlsxBytes(
   const cfBySheet: Record<string, any[]> = {};
   const autoFilterBySheet: Record<string, any> = {};
   const drawingBySheet: Record<string, any> = {};
+  const sparklinesResBySheet: Record<string, ISheetSparklineConfig[]> = {};
+  const outlinesResList: ISheetOutlineGroup[] = [];
+  const shapesResList: ISheetFloatingShape[] = [];
+  const pivotsResList: ISheetPivotConfig[] = [];
   const snapshotAny = snapshot as Record<string, any>;
   let resourceTemplateMeta: Record<string, any> | undefined;
 
@@ -1593,6 +1640,58 @@ export function exportXlsxBytes(
         Object.assign(autoFilterBySheet, parsed);
       } else if (res.name === 'SHEET_DRAWING_PLUGIN') {
         Object.assign(drawingBySheet, parsed);
+      } else if (res.name === YUDAO_SHEETS_SPARKLINES) {
+        if (Array.isArray(parsed)) {
+          for (const item of parsed as ISheetSparklineConfig[]) {
+            const sid = item?.sheetId || sheetIds[0] || '';
+            if (sid) (sparklinesResBySheet[sid] ??= []).push(item);
+          }
+        } else {
+          for (const [sid, list] of Object.entries(parsed as Record<string, unknown>)) {
+            if (Array.isArray(list)) {
+              sparklinesResBySheet[sid] = [
+                ...(sparklinesResBySheet[sid] ?? []),
+                ...(list as ISheetSparklineConfig[]),
+              ];
+            }
+          }
+        }
+      } else if (res.name === YUDAO_SHEETS_OUTLINES) {
+        if (Array.isArray(parsed)) {
+          outlinesResList.push(...(parsed as ISheetOutlineGroup[]));
+        } else {
+          for (const [sid, list] of Object.entries(parsed as Record<string, unknown>)) {
+            if (Array.isArray(list)) {
+              for (const g of list as ISheetOutlineGroup[]) {
+                outlinesResList.push({ ...g, sheetId: g.sheetId || sid });
+              }
+            }
+          }
+        }
+      } else if (res.name === YUDAO_SHEETS_SHAPES) {
+        if (Array.isArray(parsed)) {
+          shapesResList.push(...(parsed as ISheetFloatingShape[]));
+        } else {
+          for (const [sid, list] of Object.entries(parsed as Record<string, unknown>)) {
+            if (Array.isArray(list)) {
+              for (const sh of list as ISheetFloatingShape[]) {
+                shapesResList.push({ ...sh, sheetId: sh.sheetId || sid });
+              }
+            }
+          }
+        }
+      } else if (res.name === YUDAO_SHEETS_PIVOTS) {
+        if (Array.isArray(parsed)) {
+          pivotsResList.push(...(parsed as ISheetPivotConfig[]));
+        } else {
+          for (const [sid, list] of Object.entries(parsed as Record<string, unknown>)) {
+            if (Array.isArray(list)) {
+              for (const pv of list as ISheetPivotConfig[]) {
+                pivotsResList.push({ ...pv, targetSheetId: pv.targetSheetId || sid });
+              }
+            }
+          }
+        }
       } else if (
         res.name === 'SHEET_TEMPLATE_METADATA_PLUGIN' ||
         res.name === 'YUDAO_SHEET_TEMPLATE_META' ||
@@ -1930,7 +2029,141 @@ export function exportXlsxBytes(
   let nextDrawingIdx = 1;
   let nextChartIdx = 1;
   let nextCfPriority = 1;
-  const allTemplateCharts = collectTemplateCharts(snapshot);
+
+  // Collect outlines, shapes, sparklines, and pivots from resources + `__templateMetadata` + `options`
+  const metaOutlines = (snapshotAny.__templateMetadata?.outlines ??
+    resourceTemplateMeta?.outlines ??
+    []) as ISheetOutlineGroup[];
+  const allOutlines: ISheetOutlineGroup[] = [];
+  const seenOutlineIds = new Set<string>();
+  for (const g of [
+    ...outlinesResList,
+    ...(Array.isArray(metaOutlines) ? metaOutlines : []),
+    ...(Array.isArray(options?.outlines) ? options.outlines : []),
+  ]) {
+    if (!g) continue;
+    const key = g.id || `${g.sheetId}:${g.dimension}:${g.startIndex}:${g.endIndex}:${g.level}`;
+    if (seenOutlineIds.has(key)) continue;
+    seenOutlineIds.add(key);
+    allOutlines.push(g);
+  }
+
+  const metaShapes = (snapshotAny.__templateMetadata?.shapes ??
+    resourceTemplateMeta?.shapes ??
+    []) as ISheetFloatingShape[];
+  const allShapes: ISheetFloatingShape[] = [];
+  const seenShapeIds = new Set<string>();
+  for (const s of [
+    ...shapesResList,
+    ...(Array.isArray(metaShapes) ? metaShapes : []),
+    ...(Array.isArray(options?.shapes) ? options.shapes : []),
+  ]) {
+    if (!s) continue;
+    const key = s.id || `${s.sheetId}:${s.shapeType}:${s.left}:${s.top}`;
+    if (seenShapeIds.has(key)) continue;
+    seenShapeIds.add(key);
+    allShapes.push(s);
+  }
+
+  const metaSparklines = (snapshotAny.__templateMetadata?.sparklines ??
+    resourceTemplateMeta?.sparklines ??
+    {}) as Record<string, ISheetSparklineConfig[]>;
+  for (const [sid, list] of Object.entries(metaSparklines)) {
+    if (Array.isArray(list)) {
+      sparklinesResBySheet[sid] = [...(sparklinesResBySheet[sid] ?? []), ...list];
+    }
+  }
+  if (options?.sparklines) {
+    for (const [sid, list] of Object.entries(options.sparklines)) {
+      if (Array.isArray(list)) {
+        sparklinesResBySheet[sid] = [...(sparklinesResBySheet[sid] ?? []), ...list];
+      }
+    }
+  }
+
+  const metaPivots = (snapshotAny.__templateMetadata?.pivots ??
+    resourceTemplateMeta?.pivots ??
+    []) as ISheetPivotConfig[];
+  const metaPivotSources = (snapshotAny.__templateMetadata?.pivotSources ??
+    resourceTemplateMeta?.pivotSources ??
+    {}) as Record<string, ISheetPivotProvenance>;
+  const allPivots: ISheetPivotConfig[] = [];
+  const seenPivotKeys = new Set<string>();
+  for (const pv of [
+    ...pivotsResList,
+    ...(Array.isArray(metaPivots) ? metaPivots : []),
+    ...(Array.isArray(options?.pivots) ? options.pivots : []),
+  ]) {
+    if (!pv) continue;
+    const key = pv.id || `${pv.targetSheetId ?? ''}:${pv.targetRow ?? 0}:${pv.targetCol ?? 0}`;
+    if (seenPivotKeys.has(key)) continue;
+    seenPivotKeys.add(key);
+    allPivots.push(pv);
+  }
+  for (const [targetSid, prov] of Object.entries(metaPivotSources)) {
+    if (!prov?.config) continue;
+    const key =
+      prov.config.id || `${targetSid}:${prov.config.targetRow ?? 0}:${prov.config.targetCol ?? 0}`;
+    if (seenPivotKeys.has(key)) continue;
+    seenPivotKeys.add(key);
+    allPivots.push({
+      ...prov.config,
+      sourceSheetId: prov.config.sourceSheetId || prov.sourceSheetId,
+      targetSheetId: prov.config.targetSheetId || targetSid,
+    });
+  }
+
+  // Clone sheets shallowly when materializing PivotTable summary cells so caller's snapshot is not mutated
+  const workingSheets: Record<string, Partial<IWorksheetData>> = {};
+  for (const [k, sh] of Object.entries(snapshot.sheets ?? {})) {
+    workingSheets[k] = sh ? { ...sh, cellData: { ...(sh.cellData ?? {}) } } : sh;
+  }
+  const workingSnapshot: IWorkbookData = {
+    ...snapshot,
+    sheets: workingSheets as IWorkbookData['sheets'],
+  };
+
+  const generatedPivotBundles = buildXlsxPivotParts(allPivots, workingSnapshot);
+  for (const pb of generatedPivotBundles) {
+    extraZipFiles.push(
+      { name: pb.pivotTablePath, content: pb.pivotTableXml },
+      { name: pb.pivotTableRelsPath, content: pb.pivotTableRelsXml },
+      { name: pb.cacheDefPath, content: pb.cacheDefXml },
+      { name: pb.cacheDefRelsPath, content: pb.cacheDefRelsXml },
+      { name: pb.cacheRecordsPath, content: pb.cacheRecordsXml }
+    );
+  }
+
+  const rawCollectedCharts = [
+    ...collectTemplateCharts(snapshot),
+    ...(Array.isArray(options?.charts) ? options.charts : []),
+  ];
+  const seenExportChartIds = new Set<string>();
+  const dedupedCharts = rawCollectedCharts.filter((c) => {
+    if (!c) return false;
+    const k = c.id || `${c.sheetId}:${c.chartType}:${c.categoryRange}:${c.valueRange}`;
+    if (seenExportChartIds.has(k)) return false;
+    seenExportChartIds.add(k);
+    return true;
+  });
+  const allTemplateCharts = dedupedCharts.map((ch) => {
+    if (!ch?.pivotId) return ch;
+    const matchedPivot = allPivots.find((p) => p.id === ch.pivotId);
+    const targetSid = matchedPivot?.targetSheetId ?? ch.sourceSheetId ?? ch.sheetId;
+    const targetSh = targetSid ? findWorksheetInWorkbook(workingSnapshot, targetSid) : undefined;
+    if (matchedPivot && targetSh && targetSh.id) {
+      const rebuilt = buildPivotLinkedChart(targetSh, matchedPivot, targetSh.id);
+      if (rebuilt && (!ch.valueRange || !ch.categoryRange)) {
+        return {
+          ...ch,
+          sourceSheetId: ch.sourceSheetId || targetSh.id,
+          categoryRange: ch.categoryRange || rebuilt.categoryRange,
+          valueRange: ch.valueRange || rebuilt.valueRange,
+        };
+      }
+    }
+    return ch;
+  });
 
   // Validate charts whose owner `sheetId` does not match any worksheet in `snapshot.sheets`
   for (const chart of allTemplateCharts) {
@@ -1955,7 +2188,10 @@ export function exportXlsxBytes(
   }
 
   sheetIds.forEach((sid, idx) => {
-    const sheet: Partial<IWorksheetData> = snapshot.sheets?.[sid] ?? { id: sid, name: `Sheet${idx + 1}` };
+    const sheet: Partial<IWorksheetData> = workingSnapshot.sheets?.[sid] ?? {
+      id: sid,
+      name: `Sheet${idx + 1}`,
+    };
     const cells = sheet.cellData ?? {};
     if (data) {
       evaluateBasicSheetFormulas(cells);
@@ -1970,16 +2206,79 @@ export function exportXlsxBytes(
       sheetViewsXml = `<sheetViews><sheetView workbookViewId="0"><pane${xSplit > 0 ? ` xSplit="${xSplit}"` : ''}${ySplit > 0 ? ` ySplit="${ySplit}"` : ''} topLeftCell="${topLeft}" state="frozen"/></sheetView></sheetViews>`;
     }
 
-    const colEntries = Object.entries(sheet.columnData ?? {})
-      .map(([k, v]) => ({ col: Number(k), w: v?.w }))
-      .filter((x) => !Number.isNaN(x.col) && typeof x.w === 'number');
+    // Worksheet row & column outline grouping (`outlineLevel` & `collapsed`)
+    const sheetOutlines = allOutlines.filter(
+      (o) =>
+        o.sheetId === sid ||
+        (Boolean(sheet.name) && o.sheetId === sheet.name) ||
+        (!o.sheetId && idx === 0)
+    );
+    const rowOutlineLevelMap = new Map<number, number>();
+    const rowCollapsedSet = new Set<number>();
+    const rowHiddenByOutlineSet = new Set<number>();
+    let maxRowOutlineLevel = 0;
+
+    const colOutlineLevelMap = new Map<number, number>();
+    const colCollapsedSet = new Set<number>();
+    const colHiddenByOutlineSet = new Set<number>();
+    let maxColOutlineLevel = 0;
+
+    for (const og of sheetOutlines) {
+      const s = Math.max(0, Math.min(og.startIndex, og.endIndex));
+      const e = Math.max(0, Math.max(og.startIndex, og.endIndex));
+      const lvl = Math.max(1, Math.min(7, Math.round(Number(og.level) || 1)));
+      if (og.dimension === 'row') {
+        if (lvl > maxRowOutlineLevel) maxRowOutlineLevel = lvl;
+        for (let r = s; r <= e; r++) {
+          rowOutlineLevelMap.set(r, Math.max(rowOutlineLevelMap.get(r) ?? 0, lvl));
+          if (og.collapsed) {
+            rowCollapsedSet.add(r);
+            rowHiddenByOutlineSet.add(r);
+          }
+        }
+      } else if (og.dimension === 'column') {
+        if (lvl > maxColOutlineLevel) maxColOutlineLevel = lvl;
+        for (let c = s; c <= e; c++) {
+          colOutlineLevelMap.set(c, Math.max(colOutlineLevelMap.get(c) ?? 0, lvl));
+          if (og.collapsed) {
+            colCollapsedSet.add(c);
+            colHiddenByOutlineSet.add(c);
+          }
+        }
+      }
+    }
+
+    const sheetFormatPrXml =
+      maxRowOutlineLevel > 0 || maxColOutlineLevel > 0
+        ? `<sheetFormatPr defaultRowHeight="18"${maxRowOutlineLevel > 0 ? ` outlineLevelRow="${maxRowOutlineLevel}"` : ''}${maxColOutlineLevel > 0 ? ` outlineLevelCol="${maxColOutlineLevel}"` : ''}/>`
+        : '';
+
+    const colIdxSet = new Set<number>();
+    for (const [k, v] of Object.entries(sheet.columnData ?? {})) {
+      const c = Number(k);
+      if (!Number.isNaN(c) && (typeof v?.w === 'number' || v?.hd === 1)) {
+        colIdxSet.add(c);
+      }
+    }
+    for (const c of colOutlineLevelMap.keys()) {
+      colIdxSet.add(c);
+    }
+    const sortedColIndices = Array.from(colIdxSet).sort((a, b) => a - b);
     const colsXml =
-      colEntries.length > 0
-        ? `<cols>${colEntries
-            .map(
-              (c) =>
-                `<col min="${c.col + 1}" max="${c.col + 1}" width="${Math.max(4, Math.round(((c.w ?? 88) / 7.5) * 100) / 100)}" customWidth="1"/>`
-            )
+      sortedColIndices.length > 0
+        ? `<cols>${sortedColIndices
+            .map((c) => {
+              const colInfo = sheet.columnData?.[c];
+              const w = colInfo?.w ?? 88;
+              const customWAttr = typeof colInfo?.w === 'number' ? ' customWidth="1"' : '';
+              const oLvl = colOutlineLevelMap.get(c);
+              const oAttr = oLvl ? ` outlineLevel="${oLvl}"` : '';
+              const isColCollapsed = colCollapsedSet.has(c);
+              const colCollAttr = isColCollapsed ? ' collapsed="1"' : '';
+              const isColHidden = colInfo?.hd === 1 || colHiddenByOutlineSet.has(c);
+              const colHidAttr = isColHidden ? ' hidden="1"' : '';
+              return `<col min="${c + 1}" max="${c + 1}" width="${Math.max(4, Math.round((w / 7.5) * 100) / 100)}"${customWAttr}${oAttr}${colCollAttr}${colHidAttr}/>`;
+            })
             .join('')}</cols>`
         : '';
 
@@ -1993,6 +2292,9 @@ export function exportXlsxBytes(
       if (!Number.isNaN(n) && (typeof rv?.h === 'number' || rv?.hd === 1)) {
         rowNumberSet.add(n);
       }
+    }
+    for (const r of rowOutlineLevelMap.keys()) {
+      rowNumberSet.add(r);
     }
     const rowNumbers = Array.from(rowNumberSet).sort((a, b) => a - b);
 
@@ -2023,8 +2325,14 @@ export function exportXlsxBytes(
             .sort((a, b) => a - b)
         : [];
       const rh = sheet.rowData?.[r]?.h;
-      const hiddenAttr = sheet.rowData?.[r]?.hd === 1 ? ' hidden="1"' : '';
-      if (colNumbers.length === 0 && typeof rh !== 'number' && !hiddenAttr) continue;
+      const rOutlineLvl = rowOutlineLevelMap.get(r);
+      const rOutlineAttr = rOutlineLvl ? ` outlineLevel="${rOutlineLvl}"` : '';
+      const rCollapsedAttr = rowCollapsedSet.has(r) ? ' collapsed="1"' : '';
+      const hiddenAttr =
+        sheet.rowData?.[r]?.hd === 1 || rowHiddenByOutlineSet.has(r) ? ' hidden="1"' : '';
+      if (colNumbers.length === 0 && typeof rh !== 'number' && !hiddenAttr && !rOutlineAttr) {
+        continue;
+      }
 
       const cellXmlList: string[] = [];
       for (const c of colNumbers) {
@@ -2100,7 +2408,9 @@ export function exportXlsxBytes(
       }
 
       const htAttr = typeof rh === 'number' ? ` ht="${Math.round(rh * 0.75 * 10) / 10}" customHeight="1"` : '';
-      rowXmlList.push(`<row r="${r + 1}"${htAttr}${hiddenAttr}>${cellXmlList.join('')}</row>`);
+      rowXmlList.push(
+        `<row r="${r + 1}"${htAttr}${rOutlineAttr}${rCollapsedAttr}${hiddenAttr}>${cellXmlList.join('')}</row>`
+      );
     }
 
     const merges = sheet.mergeData ?? [];
@@ -2560,7 +2870,7 @@ export function exportXlsxBytes(
         ? chart.sheetId === sid || (Boolean(sheet.name) && chart.sheetId === sheet.name)
         : idx === 0;
       if (!belongsHere) continue;
-      const chartBuild = buildXlsxChartPartXmlWithResult(chart, sheet, snapshot);
+      const chartBuild = buildXlsxChartPartXmlWithResult(chart, sheet, workingSnapshot);
       if (!chartBuild.ok) {
         if (strictMode) {
           throw new XlsxExportError(
@@ -2586,6 +2896,81 @@ export function exportXlsxBytes(
         `<Relationship Id="${rIdChart}" Type="${XLSX_CHART_REL_TYPE}" Target="../charts/chart${chartIdx}.xml"/>`
       );
       anchorXmlList.push(buildXlsxChartAnchorXml(chart, sheet, picSeq++, rIdChart));
+    }
+
+    // Native Floating Shapes (`<xdr:sp>` / `<xdr:cxnSp>`) from `YUDAO_SHEETS_SHAPES` / `__templateMetadata.shapes`
+    const sheetShapes = allShapes.filter(
+      (s) =>
+        s.sheetId === sid ||
+        (Boolean(sheet.name) && s.sheetId === sheet.name) ||
+        (!s.sheetId && idx === 0)
+    );
+    for (const sh of sheetShapes) {
+      const leftPx = Math.max(0, Number(sh.left) || 0);
+      const topPx = Math.max(0, Number(sh.top) || 0);
+      const widthPx = Math.max(1, Number(sh.width) || 120);
+      const heightPx = Math.max(1, Number(sh.height) || 60);
+      const fromAnchor = sheetPxToAnchorCell(sheet, leftPx, topPx);
+      const toAnchor = sheetPxToAnchorCell(sheet, leftPx + widthPx, topPx + heightPx);
+      const fromXml = `<xdr:from><xdr:col>${fromAnchor.col}</xdr:col><xdr:colOff>${fromAnchor.colOffEmu}</xdr:colOff><xdr:row>${fromAnchor.row}</xdr:row><xdr:rowOff>${fromAnchor.rowOffEmu}</xdr:rowOff></xdr:from>`;
+      const toXml = `<xdr:to><xdr:col>${toAnchor.col}</xdr:col><xdr:colOff>${toAnchor.colOffEmu}</xdr:colOff><xdr:row>${toAnchor.row}</xdr:row><xdr:rowOff>${toAnchor.rowOffEmu}</xdr:rowOff></xdr:to>`;
+
+      const wEmu = Math.round(widthPx * EMU_PER_PIXEL);
+      const hEmu = Math.round(heightPx * EMU_PER_PIXEL);
+      const rotAttr =
+        typeof sh.rotation === 'number' && sh.rotation !== 0
+          ? ` rot="${Math.round(sh.rotation * 60000)}"`
+          : '';
+      const fillHex = (toArgbHex(sh.fillColor) || 'FFF3F5FF').slice(-6);
+      const strokeHex = (toArgbHex(sh.strokeColor) || 'FF2C53F1').slice(-6);
+      const textHex = (toArgbHex(sh.textColor) || 'FF1B1C1F').slice(-6);
+      const strokeWidthEmu = Math.max(6350, Math.round((Number(sh.strokeWidth) || 1.5) * 9525));
+      const shapeIdNum = picSeq++;
+      const shapeName = escapeXml(sh.id || `Shape ${shapeIdNum}`);
+      const arrowXml =
+        sh.arrowEnd || sh.shapeType === 'connector' ? '<a:tailEnd type="triangle"/>' : '';
+
+      if (sh.shapeType === 'line' || sh.shapeType === 'connector') {
+        const descrParts = [
+          `yudao-shape:${sh.shapeType}`,
+          sh.startShapeId ? `start=${sh.startShapeId}` : '',
+          sh.endShapeId ? `end=${sh.endShapeId}` : '',
+        ]
+          .filter(Boolean)
+          .join(';');
+        const cxnXml = `<xdr:cxnSp macro=""><xdr:nvCxnSpPr><xdr:cNvPr id="${shapeIdNum}" name="${shapeName}" descr="${escapeXml(descrParts)}"/><xdr:cNvCxnSpPr/></xdr:nvCxnSpPr><xdr:spPr><a:xfrm${rotAttr}><a:off x="0" y="0"/><a:ext cx="${wEmu}" cy="${hEmu}"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom><a:ln w="${strokeWidthEmu}"><a:solidFill><a:srgbClr val="${strokeHex}"/></a:solidFill>${sh.arrowEnd ? '<a:tailEnd type="triangle"/>' : ''}</a:ln></xdr:spPr></xdr:cxnSp>`;
+        anchorXmlList.push(
+          `<xdr:twoCellAnchor>${fromXml}${toXml}${cxnXml}<xdr:clientData/></xdr:twoCellAnchor>`
+        );
+      } else {
+        const prstGeom =
+          sh.shapeType === 'roundRect'
+            ? 'roundRect'
+            : sh.shapeType === 'ellipse'
+              ? 'ellipse'
+              : sh.shapeType === 'diamond'
+                ? 'diamond'
+                : sh.shapeType === 'arrow' || sh.shapeType === 'rightArrow'
+                  ? 'rightArrow'
+                  : sh.shapeType === 'callout' || sh.shapeType === 'wedgeRoundRectCallout'
+                    ? 'wedgeRoundRectCallout'
+                    : 'rect';
+        const fontSzVal = Math.max(600, Math.round((Number(sh.fontSize) || 12) * 100));
+        const hasTextBody =
+          (sh.text !== undefined && sh.text !== '') ||
+          sh.textColor !== undefined ||
+          sh.fontSize !== undefined;
+        const txBodyXml = hasTextBody
+          ? `<xdr:txBody><a:bodyPr vertOverflow="clip" horzOverflow="clip" wrap="square" anchor="ctr"/><a:lstStyle/><a:p><a:r><a:rPr lang="zh-CN" sz="${fontSzVal}"><a:solidFill><a:srgbClr val="${textHex}"/></a:solidFill></a:rPr><a:t>${escapeXml(sh.text ?? '')}</a:t></a:r></a:p></xdr:txBody>`
+          : '';
+        const textLinkAttr = sh.formula
+          ? ` textlink="${escapeXml(sh.formula.replace(/^=/, ''))}"`
+          : '';
+        const spXml = `<xdr:sp macro=""${textLinkAttr}><xdr:nvSpPr><xdr:cNvPr id="${shapeIdNum}" name="${shapeName}"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm${rotAttr}><a:off x="0" y="0"/><a:ext cx="${wEmu}" cy="${hEmu}"/></a:xfrm><a:prstGeom prst="${prstGeom}"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill><a:ln w="${strokeWidthEmu}"><a:solidFill><a:srgbClr val="${strokeHex}"/></a:solidFill>${arrowXml}</a:ln></xdr:spPr>${txBodyXml}</xdr:sp>`;
+        anchorXmlList.push(
+          `<xdr:twoCellAnchor>${fromXml}${toXml}${spXml}<xdr:clientData/></xdr:twoCellAnchor>`
+        );
+      }
     }
 
     if (anchorXmlList.length > 0) {
@@ -2664,6 +3049,15 @@ export function exportXlsxBytes(
       sheetRelsItems.push(
         `<Relationship Id="rIdComments1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments${idx + 1}.xml"/>`
       );
+    }
+
+    // Worksheet relationships to PivotTables hosted on this sheet
+    for (const pb of generatedPivotBundles) {
+      if (pb.targetSheetId === sid) {
+        sheetRelsItems.push(
+          `<Relationship Id="rIdPivot${pb.pivotIndex}" Type="${XLSX_PIVOT_TABLE_REL_TYPE}" Target="../pivotTables/pivotTable${pb.pivotIndex}.xml"/>`
+        );
+      }
     }
 
     if (sheetRelsItems.length > 0) {
@@ -2846,13 +3240,89 @@ export function exportXlsxBytes(
             .join('')}</colBreaks>`
         : '';
 
+    // Excel 2010+ Sparklines (`<extLst><ext ...><x14:sparklineGroups>...</x14:sparklineGroups></ext></extLst>`)
+    const sheetSparklines: ISheetSparklineConfig[] = [];
+    const seenSparkKeys = new Set<string>();
+    const pushSparkline = (sp: ISheetSparklineConfig, fallbackSqref?: string) => {
+      if (!sp?.dataRange) return;
+      const sqref = (
+        sp.sqref ||
+        sp.locationRef ||
+        (sp as { location?: string }).location ||
+        fallbackSqref ||
+        ''
+      ).trim();
+      if (!sqref) return;
+      const key = `${sqref.toUpperCase()}::${sp.dataRange.trim()}`;
+      if (seenSparkKeys.has(key)) return;
+      seenSparkKeys.add(key);
+      sheetSparklines.push({ ...sp, sqref, locationRef: sqref });
+    };
+    for (const sp of sparklinesResBySheet[sid] ?? []) {
+      pushSparkline(sp);
+    }
+    if (sheet.name && sparklinesResBySheet[sheet.name]) {
+      for (const sp of sparklinesResBySheet[sheet.name]) {
+        pushSparkline(sp);
+      }
+    }
+    for (const r of rowNumbers) {
+      const rowObj = cells[r];
+      if (!rowObj) continue;
+      for (const [ck, cell] of Object.entries(rowObj)) {
+        const c = Number(ck);
+        if (Number.isNaN(c) || !cell) continue;
+        const spMeta = getCellYudaoMeta(cell)?.sparkline;
+        if (spMeta) {
+          pushSparkline(spMeta, cellCoordsToA1(r, c));
+        }
+      }
+    }
+
+    let sparklineExtLstXml = '';
+    if (sheetSparklines.length > 0) {
+      const sheetNameForRef = sheet.name || `Sheet${idx + 1}`;
+      const sheetQual = /[^A-Za-z0-9_\u4e00-\u9fa5]/.test(sheetNameForRef)
+        ? `'${sheetNameForRef.replace(/'/g, "''")}'`
+        : sheetNameForRef;
+      const groupsXml = sheetSparklines
+        .map((sp) => {
+          const rawType = String(sp.type || 'line');
+          const ooxmlType =
+            rawType === 'bar' || rawType === 'column'
+              ? 'column'
+              : rawType === 'winloss' || rawType === 'winLoss'
+                ? 'stacked'
+                : 'line';
+          const grpAttrs: string[] = [`type="${ooxmlType}"`];
+          if (sp.displayXAxis) grpAttrs.push('displayXAxis="1"');
+          if (sp.markers) grpAttrs.push('markers="1"');
+          if (sp.showHighPoint) grpAttrs.push('high="1"');
+          if (sp.showLowPoint) grpAttrs.push('low="1"');
+          if (sp.showFirstPoint) grpAttrs.push('first="1"');
+          if (sp.showLastPoint) grpAttrs.push('last="1"');
+
+          const serArgb = toArgbHex(sp.colorSeries ?? sp.color) || 'FF2C53F1';
+          const negArgb = toArgbHex(sp.colorNegative ?? sp.negativeColor) || 'FFDC2626';
+          const mrkArgb = toArgbHex(sp.colorMarkers ?? sp.markerColor) || serArgb;
+          const rawF = sp.dataRange.trim().replace(/^=/, '');
+          const qualifiedF = rawF.includes('!') ? rawF : `${sheetQual}!${rawF}`;
+          const sqref = sp.sqref || sp.locationRef || 'A1';
+
+          return `<x14:sparklineGroup ${grpAttrs.join(' ')}><x14:colorSeries rgb="${serArgb}"/><x14:colorNegative rgb="${negArgb}"/><x14:colorAxis rgb="FF000000"/><x14:colorMarkers rgb="${mrkArgb}"/><x14:sparklines><x14:sparkline><xm:f>${escapeXml(qualifiedF)}</xm:f><xm:sqref>${escapeXml(sqref)}</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup>`;
+        })
+        .join('');
+      sparklineExtLstXml = `<extLst><ext uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:sparklineGroups xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">${groupsXml}</x14:sparklineGroups></ext></extLst>`;
+    }
+
     // Strict ECMA-376 CT_Worksheet sequence:
-    // sheetPr -> sheetViews -> cols -> sheetData -> autoFilter -> mergeCells -> conditionalFormatting
-    // -> dataValidations -> printOptions -> pageMargins -> pageSetup -> headerFooter -> rowBreaks -> colBreaks -> drawing
+    // sheetPr -> sheetViews -> sheetFormatPr -> cols -> sheetData -> autoFilter -> mergeCells -> conditionalFormatting
+    // -> dataValidations -> printOptions -> pageMargins -> pageSetup -> headerFooter -> rowBreaks -> colBreaks -> drawing -> extLst
     const wsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   ${sheetPrXml}
   ${sheetViewsXml}
+  ${sheetFormatPrXml}
   ${colsXml}
   <sheetData>${rowXmlList.join('')}</sheetData>
   ${autoFilterXml}
@@ -2866,6 +3336,7 @@ export function exportXlsxBytes(
   ${rowBreaksXml}
   ${colBreaksXml}
   ${drawingTagXml}
+  ${sparklineExtLstXml}
 </worksheet>`;
 
     worksheetFiles.push({
@@ -2976,6 +3447,13 @@ export function exportXlsxBytes(
           .join('')}</definedNames>`
       : '';
 
+  const pivotCachesXml =
+    generatedPivotBundles.length > 0
+      ? `<pivotCaches>${generatedPivotBundles
+          .map((pb) => `<pivotCache cacheId="${pb.cacheId}" r:id="rIdPivCache${pb.pivotIndex}"/>`)
+          .join('')}</pivotCaches>`
+      : '';
+
   const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   ${workbookProtectionXml}
@@ -2988,7 +3466,15 @@ export function exportXlsxBytes(
       .join('')}
   </sheets>
   ${definedNamesXml}
+  ${pivotCachesXml}
 </workbook>`;
+
+  const wbPivotCacheRelsXml = generatedPivotBundles
+    .map(
+      (pb) =>
+        `<Relationship Id="rIdPivCache${pb.pivotIndex}" Type="${XLSX_PIVOT_CACHE_DEF_REL_TYPE}" Target="pivotCache/pivotCacheDefinition${pb.pivotIndex}.xml"/>`
+    )
+    .join('\n  ');
 
   const wbRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
@@ -3000,6 +3486,7 @@ export function exportXlsxBytes(
     .join('')}
   <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
   <Relationship Id="rIdSst" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>
+  ${wbPivotCacheRelsXml}
 </Relationships>`;
 
   const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -3041,6 +3528,14 @@ export function exportXlsxBytes(
     .map((cp) => `<Override PartName="/${cp}" ContentType="${XLSX_CHART_CONTENT_TYPE}"/>`)
     .join('\n  ');
 
+  const pivotOverridesXml = generatedPivotBundles
+    .flatMap((pb) => [
+      `<Override PartName="/${pb.pivotTablePath}" ContentType="${XLSX_PIVOT_TABLE_CONTENT_TYPE}"/>`,
+      `<Override PartName="/${pb.cacheDefPath}" ContentType="${XLSX_PIVOT_CACHE_DEF_CONTENT_TYPE}"/>`,
+      `<Override PartName="/${pb.cacheRecordsPath}" ContentType="${XLSX_PIVOT_CACHE_RECORDS_CONTENT_TYPE}"/>`,
+    ])
+    .join('\n  ');
+
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -3058,6 +3553,7 @@ export function exportXlsxBytes(
   ${drawingOverridesXml}
   ${chartOverridesXml}
   ${commentOverridesXml}
+  ${pivotOverridesXml}
 </Types>`;
 
   if (options?.warningsOut) {
@@ -3497,14 +3993,9 @@ export async function parseXlsxBytesWithReport(
   // Chart parts restored as template `ISheetFloatingChart`s (the rest stay `UNSUPPORTED_CHART`)
   const mappedChartPaths = new Set<string>();
   const importedCharts: ISheetFloatingChart[] = [];
-  const pivotPartCount = allEntryNames.filter((n) => n.startsWith('xl/pivotTables/')).length;
-  if (pivotPartCount > 0) {
-    warnings.push({
-      code: 'UNSUPPORTED_PIVOT',
-      count: pivotPartCount,
-      message: `检测到 ${pivotPartCount} 个原生数据透视表部件，浏览器导入仅保留静态结果值`,
-    });
-  }
+  const importedShapes: ISheetFloatingShape[] = [];
+  const importedOutlines: ISheetOutlineGroup[] = [];
+  const sparklinesOutBySheet: Record<string, ISheetSparklineConfig[]> = {};
 
   // Extract `_xlnm.Print_Area` and `_xlnm.Print_Titles` per 0-based worksheet index
   const printAreaByZeroIdx = new Map<number, string>();
@@ -3582,29 +4073,44 @@ export async function parseXlsxBytesWithReport(
     sheetOrder.push(sheetId);
 
     const cellData: Record<number, Record<number, ICellData>> = {};
-    const columnData: Record<number, { w: number }> = {};
+    const columnData: Record<number, { w?: number; hd?: 0 | 1 }> = {};
     const rowData: Record<number, { h?: number; hd?: 0 | 1 }> = {};
     const mergeData: IRange[] = [];
     let maxRowSeen = 0;
     let maxColSeen = 0;
 
-    // Column widths
+    const colOutlineMeta = new Map<number, { level: number; collapsed: boolean; hidden: boolean }>();
+    const rowOutlineMeta = new Map<number, { level: number; collapsed: boolean; hidden: boolean }>();
+
+    // Column widths & outline levels
     for (const colMatch of wsXml.matchAll(/<col\b([^>]*)\/?>/g)) {
       const attrs = colMatch[1];
       const min = Number(attrs.match(/\bmin="(\d+)"/)?.[1] ?? 0);
       const max = Math.min(16384, Number(attrs.match(/\bmax="(\d+)"/)?.[1] ?? min));
       const width = Number(attrs.match(/\bwidth="([0-9.]+)"/)?.[1] ?? 0);
+      const oLvl = Number(attrs.match(/\boutlineLevel="(\d+)"/)?.[1] ?? 0);
+      const colCollapsed = /\bcollapsed="(?:1|true)"/i.test(attrs);
+      const colHidden = /\bhidden="(?:1|true)"/i.test(attrs);
       const effectiveMax = max - min > 512 ? min + 255 : max;
-      if (min > 0 && width > 0) {
+      if (min > 0 && (width > 0 || oLvl > 0 || colCollapsed || colHidden)) {
         for (let c = min - 1; c <= effectiveMax - 1; c++) {
-          columnData[c] = { w: Math.round(width * 7.5) };
+          if (width > 0 || colHidden) {
+            columnData[c] = {
+              ...(columnData[c] ?? {}),
+              ...(width > 0 ? { w: Math.round(width * 7.5) } : {}),
+              ...(colHidden ? { hd: 1 } : {}),
+            };
+          }
+          if (oLvl > 0 || colCollapsed) {
+            colOutlineMeta.set(c, { level: oLvl, collapsed: colCollapsed, hidden: colHidden });
+          }
           if (c > maxColSeen && effectiveMax === max) maxColSeen = c;
         }
       }
     }
 
-    // Row heights & hidden flags
-    for (const rMatch of wsXml.matchAll(/<row\b([^>]*)>/g)) {
+    // Row heights, hidden flags & outline levels
+    for (const rMatch of wsXml.matchAll(/<row\b([^>]*?)\/?>/g)) {
       const rAttrs = rMatch[1];
       const rNum = Number(rAttrs.match(/\br="(\d+)"/)?.[1] ?? 0);
       if (rNum <= 0) continue;
@@ -3612,13 +4118,66 @@ export async function parseXlsxBytesWithReport(
       if (rIdx > maxRowSeen) maxRowSeen = rIdx;
       const ht = rAttrs.match(/\bht="([0-9.]+)"/)?.[1];
       const hidden = /\bhidden="(?:1|true)"/.test(rAttrs);
+      const oLvl = Number(rAttrs.match(/\boutlineLevel="(\d+)"/)?.[1] ?? 0);
+      const rCollapsed = /\bcollapsed="(?:1|true)"/i.test(rAttrs);
       if (ht || hidden) {
         rowData[rIdx] = {
           ...(ht ? { h: Math.round((Number(ht) / 0.75) * 10) / 10 } : {}),
           ...(hidden ? { hd: 1 } : {}),
         };
       }
+      if (oLvl > 0 || rCollapsed) {
+        rowOutlineMeta.set(rIdx, { level: oLvl, collapsed: rCollapsed, hidden });
+      }
     }
+
+    const reconstructOutlineGroups = (
+      metaMap: Map<number, { level: number; collapsed: boolean; hidden: boolean }>,
+      dimension: 'row' | 'column'
+    ) => {
+      if (metaMap.size === 0) return;
+      let maxLvl = 0;
+      let maxIdx = 0;
+      for (const [idxKey, info] of metaMap.entries()) {
+        if (info.level > maxLvl) maxLvl = info.level;
+        if (idxKey > maxIdx) maxIdx = idxKey;
+      }
+      for (let lvl = 1; lvl <= maxLvl; lvl++) {
+        let runStart: number | null = null;
+        for (let i = 0; i <= maxIdx + 1; i++) {
+          const curLvl = metaMap.get(i)?.level ?? 0;
+          if (curLvl >= lvl) {
+            if (runStart === null) runStart = i;
+          } else if (runStart !== null) {
+            const runEnd = i - 1;
+            let anyCollapsedInSpan = false;
+            let allHiddenInSpan = true;
+            for (let k = runStart; k <= runEnd; k++) {
+              const info = metaMap.get(k);
+              if (info?.collapsed) anyCollapsedInSpan = true;
+              if (!info?.hidden) allHiddenInSpan = false;
+            }
+            const summaryAfterCollapsed = Boolean(metaMap.get(runEnd + 1)?.collapsed);
+            const summaryBeforeCollapsed =
+              runStart > 0 ? Boolean(metaMap.get(runStart - 1)?.collapsed && allHiddenInSpan) : false;
+            const collapsed =
+              anyCollapsedInSpan || summaryAfterCollapsed || summaryBeforeCollapsed || allHiddenInSpan;
+            importedOutlines.push({
+              id: `outline_${sheetId}_${dimension}_L${lvl}_${runStart}_${runEnd}`,
+              sheetId,
+              dimension,
+              startIndex: runStart,
+              endIndex: runEnd,
+              level: lvl,
+              collapsed,
+            });
+            runStart = null;
+          }
+        }
+      }
+    };
+    reconstructOutlineGroups(rowOutlineMeta, 'row');
+    reconstructOutlineGroups(colOutlineMeta, 'column');
 
     // Cells (supports normal formulas, array formulas, and OOXML `<f t="shared" si="..."/>` shared formulas)
     const sharedMasters = new Map<string, { row: number; col: number; formula: string }>();
@@ -4108,10 +4667,15 @@ export async function parseXlsxBytesWithReport(
               width = Math.max(1, end.x - origin.x);
               height = Math.max(1, end.y - origin.y);
             }
+            const cNvDescr = anchorBody.match(/<(?:xdr:)?cNvPr\b[^>]*\bdescr="([^"]*)"/)?.[1];
+            const pivotDescrMatch = cNvDescr
+              ? unescapeXml(cNvDescr).match(/^yudao-pivot:(.+)$/)
+              : null;
             importedCharts.push({
               id: `chart-${generateRandomId(6)}`,
               sheetId,
               ...chartInfo,
+              ...(pivotDescrMatch?.[1] ? { pivotId: pivotDescrMatch[1] } : {}),
               left: origin.x,
               top: origin.y,
               width,
@@ -4120,6 +4684,137 @@ export async function parseXlsxBytesWithReport(
             });
             mappedChartPaths.add(chartPath);
             continue;
+          }
+
+          // Native Floating Shapes (`<xdr:sp>` / `<xdr:cxnSp>`, excluding `<xdr:pic>` images)
+          const hasPicOrBlip = /<(?:xdr:)?pic\b|<(?:a:)?blip\b/.test(anchorBody);
+          const shapeNodeMatch = !hasPicOrBlip
+            ? anchorBody.match(/<(?:xdr:)?(sp|cxnSp)\b([^>]*)>([\s\S]*?)<\/(?:xdr:)?\1>/)
+            : null;
+          if (shapeNodeMatch) {
+            const shapeKind = shapeNodeMatch[1];
+            const shapeOpenAttrs = shapeNodeMatch[2] ?? '';
+            const shapeInner = shapeNodeMatch[3] ?? '';
+            const fromCell = readXlsxAnchorCell(anchorBody, 'from');
+            if (fromCell) {
+              const geometry = { columnData, rowData };
+              const origin = anchorCellToSheetPx(geometry, fromCell);
+              const isTwoCell = anchorMatch[1] === 'twoCellAnchor';
+              const toCell = isTwoCell ? readXlsxAnchorCell(anchorBody, 'to') : undefined;
+              const extMatch =
+                anchorBody.match(/<(?:xdr:)?ext\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/) ??
+                shapeInner.match(/<(?:a:)?ext\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/);
+              let width = extMatch ? Math.max(1, Number(extMatch[1]) / EMU_PER_PIXEL) : 120;
+              let height = extMatch ? Math.max(1, Number(extMatch[2]) / EMU_PER_PIXEL) : 60;
+              if (toCell) {
+                const end = anchorCellToSheetPx(geometry, toCell);
+                width = Math.max(1, Math.round((end.x - origin.x) * 100) / 100);
+                height = Math.max(1, Math.round((end.y - origin.y) * 100) / 100);
+              }
+
+              const cNvPrAttrs =
+                shapeInner.match(/<(?:xdr:)?cNvPr\b([^>]*)\/?>/)?.[1] ?? '';
+              const rawName = cNvPrAttrs.match(/\bname="([^"]*)"/)?.[1];
+              const rawDescr = cNvPrAttrs.match(/\bdescr="([^"]*)"/)?.[1];
+              const descrStr = rawDescr ? unescapeXml(rawDescr) : '';
+              const prst =
+                shapeInner.match(/<(?:a:)?prstGeom\b[^>]*\bprst="([^"]+)"/)?.[1] ?? 'rect';
+
+              let shapeType: SheetFloatingShapeType = 'rect';
+              let startShapeId: string | undefined;
+              let endShapeId: string | undefined;
+              if (shapeKind === 'cxnSp' || prst === 'line' || prst.startsWith('bentConnector') || prst.startsWith('straightConnector')) {
+                shapeType =
+                  descrStr.includes('yudao-shape:line') || (shapeKind === 'sp' && prst === 'line')
+                    ? 'line'
+                    : shapeKind === 'cxnSp' && !descrStr.includes('yudao-shape:connector')
+                      ? descrStr.includes('start=') || descrStr.includes('end=')
+                        ? 'connector'
+                        : 'line'
+                      : 'connector';
+                const startM = descrStr.match(/(?:^|;)start=([^;]+)/);
+                const endM = descrStr.match(/(?:^|;)end=([^;]+)/);
+                if (startM?.[1]) startShapeId = startM[1];
+                if (endM?.[1]) endShapeId = endM[1];
+              } else if (prst === 'roundRect') {
+                shapeType = 'roundRect';
+              } else if (prst === 'ellipse') {
+                shapeType = 'ellipse';
+              } else if (prst === 'diamond') {
+                shapeType = 'diamond';
+              } else if (prst === 'rightArrow' || prst.toLowerCase().includes('arrow')) {
+                shapeType = 'arrow';
+              } else if (prst.toLowerCase().includes('callout')) {
+                shapeType = 'callout';
+              }
+
+              const spPrBody =
+                shapeInner.match(/<(?:xdr:|a:)?spPr\b[^>]*>([\s\S]*?)<\/(?:xdr:|a:)?spPr>/)?.[1] ??
+                '';
+              const xfrmAttrs = spPrBody.match(/<(?:a:)?xfrm\b([^>]*?)(?:\/>|>)/)?.[1] ?? '';
+              const rotRaw = xfrmAttrs.match(/\brot="(-?\d+)"/)?.[1];
+              const rotation =
+                rotRaw !== undefined ? Math.round((Number(rotRaw) / 60000) * 100) / 100 : undefined;
+
+              const lnBody =
+                spPrBody.match(/<(?:a:)?ln\b([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:a:)?ln>)/) ?? null;
+              const lnAttrs = lnBody?.[1] ?? '';
+              const lnInner = lnBody?.[2] ?? '';
+              const spPrWithoutLn = spPrBody.replace(
+                /<(?:a:)?ln\b(?:[^>]*\/>|[^>]*>[\s\S]*?<\/(?:a:)?ln>)/g,
+                ''
+              );
+
+              const fillRgb = spPrWithoutLn.match(/<(?:a:)?srgbClr\b[^>]*\bval="([0-9A-Fa-f]{6})"/)?.[1];
+              const strokeRgb = lnInner.match(/<(?:a:)?srgbClr\b[^>]*\bval="([0-9A-Fa-f]{6})"/)?.[1];
+              const lnWidthEmu = lnAttrs.match(/\bw="(\d+)"/)?.[1];
+              const strokeWidth = lnWidthEmu
+                ? Math.round((Number(lnWidthEmu) / 9525) * 100) / 100
+                : undefined;
+              const tailType = lnInner.match(/<(?:a:)?tailEnd\b[^>]*\btype="([^"]+)"/)?.[1];
+              const arrowEnd = tailType && tailType !== 'none' ? true : undefined;
+
+              const txBody =
+                shapeInner.match(/<(?:xdr:)?txBody\b[^>]*>([\s\S]*?)<\/(?:xdr:)?txBody>/)?.[1] ?? '';
+              const textRuns = Array.from(
+                txBody.matchAll(/<(?:a:)?t\b[^>]*>([\s\S]*?)<\/(?:a:)?t>/g)
+              ).map((m) => unescapeXml(m[1]));
+              const text = textRuns.length > 0 ? textRuns.join('') : undefined;
+              const rPrAttrs = txBody.match(/<(?:a:)?rPr\b([^>]*?)(?:\/>|>)/)?.[1] ?? '';
+              const szRaw = rPrAttrs.match(/\bsz="(\d+)"/)?.[1];
+              const fontSize = szRaw ? Math.round(Number(szRaw) / 100) : undefined;
+              const rPrBody =
+                txBody.match(/<(?:a:)?rPr\b[^>]*>([\s\S]*?)<\/(?:a:)?rPr>/)?.[1] ?? '';
+              const textRgb = rPrBody.match(/<(?:a:)?srgbClr\b[^>]*\bval="([0-9A-Fa-f]{6})"/)?.[1];
+
+              const textLinkRaw = shapeOpenAttrs.match(/\btextlink="([^"]*)"/)?.[1];
+              const formula =
+                textLinkRaw && textLinkRaw.trim() !== ''
+                  ? `=${unescapeXml(textLinkRaw).replace(/^=/, '')}`
+                  : undefined;
+
+              importedShapes.push({
+                id: rawName ? unescapeXml(rawName) : `shape-${generateRandomId(6)}`,
+                sheetId,
+                shapeType,
+                left: Math.round(origin.x * 100) / 100,
+                top: Math.round(origin.y * 100) / 100,
+                width,
+                height,
+                ...(fillRgb ? { fillColor: `#${fillRgb.toUpperCase()}` } : {}),
+                ...(strokeRgb ? { strokeColor: `#${strokeRgb.toUpperCase()}` } : {}),
+                ...(strokeWidth !== undefined ? { strokeWidth } : {}),
+                ...(text !== undefined ? { text } : {}),
+                ...(textRgb ? { textColor: `#${textRgb.toUpperCase()}` } : {}),
+                ...(fontSize !== undefined ? { fontSize } : {}),
+                ...(formula ? { formula } : {}),
+                ...(rotation !== undefined && rotation !== 0 ? { rotation } : {}),
+                ...(startShapeId ? { startShapeId } : {}),
+                ...(endShapeId ? { endShapeId } : {}),
+                ...(arrowEnd ? { arrowEnd: true } : {}),
+              });
+              continue;
+            }
           }
 
           const embedId = anchorBody.match(/<(?:a:)?blip\b[^>]*\br:embed="([^"]+)"/)?.[1];
@@ -4410,6 +5105,95 @@ export async function parseXlsxBytesWithReport(
     const afRefAttr = wsXml.match(/<autoFilter\b[^>]*\bref="([^"]+)"/i)?.[1];
     const parsedAutoFilterRange = afRefAttr ? parseA1Range(unescapeXml(afRefAttr)) : null;
 
+    // Parse Excel 2010+ `<x14:sparklineGroups>` into `YUDAO_SHEETS_SPARKLINES` & cell `yudaoMeta.sparkline`
+    const sparkGroupsBody = wsXml.match(
+      /<(?:x14:)?sparklineGroups\b[^>]*>([\s\S]*?)<\/(?:x14:)?sparklineGroups>/i
+    )?.[1];
+    if (sparkGroupsBody) {
+      const sheetSparkList: ISheetSparklineConfig[] = [];
+      for (const grpMatch of sparkGroupsBody.matchAll(
+        /<(?:x14:)?sparklineGroup\b([^>]*)>([\s\S]*?)<\/(?:x14:)?sparklineGroup>/gi
+      )) {
+        const gAttrs = grpMatch[1] ?? '';
+        const gInner = grpMatch[2] ?? '';
+        const rawType = gAttrs.match(/\btype="([^"]+)"/i)?.[1]?.toLowerCase() ?? 'line';
+        const spType: ISheetSparklineConfig['type'] =
+          rawType === 'column' ? 'column' : rawType === 'stacked' ? 'winloss' : 'line';
+        const displayXAxis = /\bdisplayXAxis="(?:1|true)"/i.test(gAttrs);
+        const markers = /\bmarkers="(?:1|true)"/i.test(gAttrs);
+        const showHighPoint = /\bhigh="(?:1|true)"/i.test(gAttrs);
+        const showLowPoint = /\blow="(?:1|true)"/i.test(gAttrs);
+        const showFirstPoint = /\bfirst="(?:1|true)"/i.test(gAttrs);
+        const showLastPoint = /\blast="(?:1|true)"/i.test(gAttrs);
+
+        const readSparkColor = (tagName: string): string | undefined => {
+          const rgb = gInner.match(
+            new RegExp(`<(?:x14:)?${tagName}\\b[^>]*\\brgb="([0-9A-Fa-f]{6,8})"`, 'i')
+          )?.[1];
+          return rgb ? `#${rgb.slice(-6).toUpperCase()}` : undefined;
+        };
+        const colorSeries = readSparkColor('colorSeries');
+        const colorNegative = readSparkColor('colorNegative');
+        const colorMarkers = readSparkColor('colorMarkers');
+
+        for (const spMatch of gInner.matchAll(
+          /<(?:x14:)?sparkline\b[^>]*>([\s\S]*?)<\/(?:x14:)?sparkline>/gi
+        )) {
+          const spInner = spMatch[1];
+          const fRaw = spInner.match(/<(?:xm:)?f\b[^>]*>([\s\S]*?)<\/(?:xm:)?f>/i)?.[1];
+          const sqRaw = spInner.match(/<(?:xm:)?sqref\b[^>]*>([\s\S]*?)<\/(?:xm:)?sqref>/i)?.[1];
+          if (!fRaw || !sqRaw) continue;
+          const dataRange = unescapeXml(fRaw).trim();
+          const sqref = unescapeXml(sqRaw).trim();
+          const cfg: ISheetSparklineConfig & { location?: string } = {
+            type: spType,
+            dataRange,
+            location: sqref,
+            locationRef: sqref,
+            sqref,
+            sheetId,
+            ...(colorSeries ? { color: colorSeries, colorSeries } : {}),
+            ...(colorNegative ? { negativeColor: colorNegative, colorNegative } : {}),
+            ...(colorMarkers ? { markerColor: colorMarkers, colorMarkers } : {}),
+            ...(displayXAxis ? { displayXAxis: true } : {}),
+            ...(markers ? { markers: true } : {}),
+            ...(showHighPoint ? { showHighPoint: true } : {}),
+            ...(showLowPoint ? { showLowPoint: true } : {}),
+            ...(showFirstPoint ? { showFirstPoint: true } : {}),
+            ...(showLastPoint ? { showLastPoint: true } : {}),
+          };
+          sheetSparkList.push(cfg);
+
+          // Also attach `yudaoMeta.sparkline` onto target cell(s) for canvas & print rendering
+          for (const token of sqref.split(/\s+/).filter(Boolean)) {
+            const parsedLoc = parseA1Range(token);
+            if (!parsedLoc) continue;
+            for (let r = parsedLoc.startRow; r <= parsedLoc.endRow; r++) {
+              for (let c = parsedLoc.startColumn; c <= parsedLoc.endColumn; c++) {
+                cellData[r] = cellData[r] ?? {};
+                const curCell = cellData[r][c] ?? {};
+                const curCustom = (curCell.custom as Record<string, any> | undefined) ?? {};
+                const curMeta = (curCustom.yudaoMeta as Record<string, any> | undefined) ?? {};
+                cellData[r][c] = {
+                  ...curCell,
+                  custom: {
+                    ...curCustom,
+                    yudaoMeta: {
+                      ...curMeta,
+                      sparkline: cfg,
+                    },
+                  },
+                };
+              }
+            }
+          }
+        }
+      }
+      if (sheetSparkList.length > 0) {
+        sparklinesOutBySheet[sheetId] = sheetSparkList;
+      }
+    }
+
     const parsedSheetPrintConfig: Partial<ISheetPrintConfig> | undefined =
       Object.keys(pCfg).length > 0 ? pCfg : undefined;
 
@@ -4459,11 +5243,58 @@ export async function parseXlsxBytesWithReport(
     });
   }
 
+  // Parse OOXML PivotTables (`xl/pivotTables/pivotTable*.xml` + `xl/pivotCache/pivotCacheDefinition*.xml`)
+  const sheetPathToSheetId = new Map<string, string>(
+    sheetMetaList.map((m) => [m.targetPath, `sheet-${m.index}`])
+  );
+  const parsedPivotResult = parseXlsxPivotParts(files, sheetPathToSheetId, sheets);
+  const importedPivots = parsedPivotResult.pivots;
+  const importedPivotSources: Record<string, ISheetPivotProvenance> = {};
+  for (const pv of importedPivots) {
+    if (pv.targetSheetId && pv.sourceSheetId) {
+      importedPivotSources[pv.targetSheetId] = {
+        sourceSheetId: pv.sourceSheetId,
+        config: pv,
+      };
+    }
+  }
+  if (parsedPivotResult.unparsedCount > 0) {
+    warnings.push({
+      code: 'UNSUPPORTED_PIVOT',
+      count: parsedPivotResult.unparsedCount,
+      message: `检测到 ${parsedPivotResult.unparsedCount} 个原生数据透视表部件，浏览器导入仅保留静态结果值`,
+    });
+  }
+
   const resources: Array<{ name: string; data: string }> = [];
   if (Object.keys(drawingOutBySheet).length > 0) {
     resources.push({
       name: 'SHEET_DRAWING_PLUGIN',
       data: JSON.stringify(drawingOutBySheet),
+    });
+  }
+  if (Object.keys(sparklinesOutBySheet).length > 0) {
+    resources.push({
+      name: YUDAO_SHEETS_SPARKLINES,
+      data: JSON.stringify(sparklinesOutBySheet),
+    });
+  }
+  if (importedOutlines.length > 0) {
+    resources.push({
+      name: YUDAO_SHEETS_OUTLINES,
+      data: JSON.stringify(importedOutlines),
+    });
+  }
+  if (importedShapes.length > 0) {
+    resources.push({
+      name: YUDAO_SHEETS_SHAPES,
+      data: JSON.stringify(importedShapes),
+    });
+  }
+  if (importedPivots.length > 0) {
+    resources.push({
+      name: YUDAO_SHEETS_PIVOTS,
+      data: JSON.stringify(importedPivots),
     });
   }
   if (Object.keys(cfOutBySheet).length > 0) {
@@ -4537,11 +5368,24 @@ export async function parseXlsxBytesWithReport(
       ? { conditionalRules: conditionalRulesOut }
       : {}),
     ...(parsedCellNotes.length > 0 ? { cellNotes: parsedCellNotes } : {}),
-    ...(workbookPrintCfg || importedCharts.length > 0
+    ...(workbookPrintCfg ||
+    importedCharts.length > 0 ||
+    importedShapes.length > 0 ||
+    importedOutlines.length > 0 ||
+    importedPivots.length > 0 ||
+    Object.keys(sparklinesOutBySheet).length > 0
       ? {
-           __templateMetadata: {
+          __templateMetadata: {
             ...(workbookPrintCfg ? { printConfig: workbookPrintCfg } : {}),
             ...(importedCharts.length > 0 ? { charts: importedCharts } : {}),
+            ...(importedShapes.length > 0 ? { shapes: importedShapes } : {}),
+            ...(importedOutlines.length > 0 ? { outlines: importedOutlines } : {}),
+            ...(importedPivots.length > 0
+              ? { pivots: importedPivots, pivotSources: importedPivotSources }
+              : {}),
+            ...(Object.keys(sparklinesOutBySheet).length > 0
+              ? { sparklines: sparklinesOutBySheet }
+              : {}),
           },
         }
       : {}),

@@ -444,6 +444,8 @@ export interface IPdfLayer {
   printable?: boolean;
 }
 
+export type IPdfLayerConfig = IPdfLayer;
+
 export interface IPdfPageElementBase {
   id: string;
   type: PdfElementType;
@@ -859,6 +861,8 @@ export interface IPdfBookmarkItem {
   pageIndex: number;
   /** Optional vertical offset in pt from top of target page */
   topOffsetPt?: number;
+  /** Optional vertical offset alias in pt from top of target page */
+  topPt?: number;
   children?: IPdfBookmarkItem[];
 }
 
@@ -903,6 +907,28 @@ export interface IPdfAttachment {
   mimeType: string;
   dataBase64: string;
   description?: string;
+}
+
+export interface IPdfSecurityPermissionFlags {
+  print?: boolean;
+  highResPrint?: boolean;
+  modify?: boolean;
+  copy?: boolean;
+  annotate?: boolean;
+  fillForms?: boolean;
+  assemble?: boolean;
+}
+
+export interface IPdfSecurityConfig {
+  enabled?: boolean;
+  /** Open password (user password) required to open the PDF */
+  userPassword?: string;
+  /** Permissions/master password (owner password) */
+  ownerPassword?: string;
+  /** Granular PDF Standard Security Handler permission flags */
+  permissions?: IPdfSecurityPermissionFlags;
+  /** RC4 encryption key length in bits (`40` for V=1/R=2, `128` default for PDF 1.4+ V=2/R=3) */
+  keyLength?: 40 | 128;
 }
 
 export interface IPdfSecurityPermissions {
@@ -993,6 +1019,8 @@ export interface IPdfUnitMetadata {
   batesConfig?: IPdfBatesConfig;
   /** Embedded file attachments (`/EmbeddedFiles`) */
   attachments?: IPdfAttachment[];
+  /** Standard PDF password encryption & permission configuration (`/Standard` RC4) */
+  security?: IPdfSecurityConfig;
   /** Document security & permission restrictions */
   securityPermissions?: IPdfSecurityPermissions;
   /** Digital signature SHA-256 envelope */
@@ -1024,8 +1052,12 @@ export interface IPdfUnitData {
   editState: IPdfDurableEditState;
   /** Optional named PDF Optional Content Group (`/OCProperties`) layers */
   layers?: IPdfLayer[];
+  /** Optional navigable PDF outline bookmark tree (`/Outlines`) */
+  bookmarks?: IPdfBookmarkItem[];
   /** Optional embedded file attachments (`/Names /EmbeddedFiles`) */
   attachments?: IPdfAttachment[];
+  /** Optional standard PDF password encryption & permissions (`/Standard` RC4) */
+  security?: IPdfSecurityConfig;
   /** Optional document security & permission restrictions */
   securityPermissions?: IPdfSecurityPermissions;
   /** Optional deterministic SHA-256 digital signature envelope */

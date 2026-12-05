@@ -1,13 +1,22 @@
-import { generateRandomId, ICommandService, IUniverInstanceService, LocaleService, UniverInstanceType } from '@univerjs/core';
+import {
+  generateRandomId,
+  ICommandService,
+  IUniverInstanceService,
+  LocaleService,
+  Tools,
+  UniverInstanceType,
+} from '@univerjs/core';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
   AddPdfElementCommand,
   AddPdfLayerCommand,
   AddPdfPageCommand,
+  AssignPdfElementLayerCommand,
   type IPdfAttachment,
+  type IPdfBookmarkItem,
   type IPdfDatasetField,
   IPdfIoService,
-  type IPdfLayer,
+  type IPdfLayerConfig,
   IPdfSelectionService,
   PdfElementType,
   type PdfPageRotation,
@@ -18,6 +27,7 @@ import {
   ReplacePdfSnapshotCommand,
   RotatePdfPageCommand,
   SetPdfAttachmentsCommand,
+  SetPdfBookmarksCommand,
   UpdatePdfLayerCommand,
 } from '@yudaocode/univer-pdfs';
 import React, { useEffect, useRef, useState } from 'react';
@@ -25,22 +35,132 @@ import { of } from 'rxjs';
 import {
   UiAiLayoutIcon,
   UiArrowLineIcon,
+  UiBookmarkIcon,
   UiCircleMarkIcon,
   UiDatabaseIcon,
   UiDateTimeIcon,
   UiEllipseIcon,
+  UiEyeIcon,
+  UiEyeOffIcon,
   UiHighlightAnnotIcon,
   UiLayersIcon,
+  UiLockIcon,
   UiPaperclipIcon,
   UiPolygonIcon,
+  UiPrinterIcon,
   UiRedactionIcon,
   UiRotateIcon,
   UiSignatureIcon,
   UiStickyNoteIcon,
+  UiUnlockIcon,
 } from '../../icons/pdf-icons';
 import { SelectActivePdfPageOperation } from '../../operations/pdf-ui.operation';
 import { IPdfsUIFeatureService, isPdfElementTypeAllowed } from '../../services/pdfs-ui-feature.service';
 import { renderSourcePdfPageToCanvas } from '../canvas/pdf-bg-renderer';
+
+export type PdfLeftSidebarTab = 'pages' | 'bookmarks' | 'layers' | 'datasets';
+
+export function countBookmarkTreeItems(items: IPdfBookmarkItem[]): number {
+  let total = 0;
+  for (const item of items) {
+    total += 1;
+    if (item.children?.length) {
+      total += countBookmarkTreeItems(item.children);
+    }
+  }
+  return total;
+}
+
+export function appendChildBookmarkToTree(
+  tree: IPdfBookmarkItem[],
+  parentId: string,
+  child: IPdfBookmarkItem
+): IPdfBookmarkItem[] {
+  return tree.map((node) => {
+    if (node.id === parentId) {
+      return {
+        ...Tools.deepClone(node),
+        children: [...Tools.deepClone(node.children ?? []), Tools.deepClone(child)],
+      };
+    }
+    if (node.children?.length) {
+      return {
+        ...Tools.deepClone(node),
+        children: appendChildBookmarkToTree(node.children, parentId, child),
+      };
+    }
+    return Tools.deepClone(node);
+  });
+}
+
+export function patchBookmarkInTree(
+  tree: IPdfBookmarkItem[],
+  targetId: string,
+  patch: Partial<Omit<IPdfBookmarkItem, 'id' | 'children'>>
+): IPdfBookmarkItem[] {
+  return tree.map((node) => {
+    if (node.id === targetId) {
+      return {
+        ...Tools.deepClone(node),
+        ...Tools.deepClone(patch),
+        id: node.id,
+      };
+    }
+    if (node.children?.length) {
+      return {
+        ...Tools.deepClone(node),
+        children: patchBookmarkInTree(node.children, targetId, patch),
+      };
+    }
+    return Tools.deepClone(node);
+  });
+}
+
+export function reorderBookmarkInTree(
+  tree: IPdfBookmarkItem[],
+  targetId: string,
+  delta: -1 | 1
+): IPdfBookmarkItem[] {
+  const idx = tree.findIndex((item) => item.id === targetId);
+  if (idx !== -1) {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= tree.length) {
+      return Tools.deepClone(tree);
+    }
+    const next = Tools.deepClone(tree);
+    const [moved] = next.splice(idx, 1);
+    next.splice(nextIdx, 0, moved);
+    return next;
+  }
+  return tree.map((node) => {
+    if (node.children?.length) {
+      return {
+        ...Tools.deepClone(node),
+        children: reorderBookmarkInTree(node.children, targetId, delta),
+      };
+    }
+    return Tools.deepClone(node);
+  });
+}
+
+export function deleteBookmarkFromTree(
+  tree: IPdfBookmarkItem[],
+  targetId: string
+): IPdfBookmarkItem[] {
+  const filtered = tree.filter((item) => item.id !== targetId);
+  return filtered.map((node) => {
+    const cloned = Tools.deepClone(node);
+    if (cloned.children?.length) {
+      const nextChildren = deleteBookmarkFromTree(cloned.children, targetId);
+      if (nextChildren.length > 0) {
+        cloned.children = nextChildren;
+      } else {
+        delete cloned.children;
+      }
+    }
+    return cloned;
+  });
+}
 
 const LazyBasePdfThumbnailCanvas: React.FC<{
   dataUri: string;
@@ -88,7 +208,11 @@ const LazyBasePdfThumbnailCanvas: React.FC<{
   );
 };
 
-export const PdfLeftSidebar: React.FC = () => {
+export interface IPdfLeftSidebarProps {
+  initialTab?: PdfLeftSidebarTab;
+}
+
+export const PdfLeftSidebar: React.FC<IPdfLeftSidebarProps> = ({ initialTab = 'pages' }) => {
   const instanceService = useDependency(IUniverInstanceService);
   const commandService = useDependency(ICommandService);
   const selectionService = useDependency(IPdfSelectionService);
@@ -96,7 +220,12 @@ export const PdfLeftSidebar: React.FC = () => {
   const localeService = useDependency(LocaleService);
   const featureService = useDependency(IPdfsUIFeatureService);
 
-  const [tab, setTab] = useState<'pages' | 'datasets'>('pages');
+  const [tab, setTab] = useState<PdfLeftSidebarTab>(initialTab);
+  const [collapsedBookmarkIds, setCollapsedBookmarkIds] = useState<Record<string, boolean>>({});
+  const [editingBookmarkId, setEditingBookmarkId] = useState<string | null>(null);
+  const [editingBookmarkTitle, setEditingBookmarkTitle] = useState<string>('');
+  const [editingLayerId, setEditingLayerId] = useState<string | null>(null);
+  const [editingLayerName, setEditingLayerName] = useState<string>('');
   const [aiQuickPrompt, setAiQuickPrompt] = useState('240×140mm 顺丰面单/三联出库套打，含 DataMatrix 追溯码与红章');
   const features = useObservable(featureService.features$, featureService.getFeatures());
   const editorEnabled = useObservable(featureService.editorEnabled$, featureService.isEditorEnabled());
@@ -128,11 +257,16 @@ export const PdfLeftSidebar: React.FC = () => {
 
   const pageOrder = currentSnapshot.document.pageOrder;
   const activePageId = selState.activePageId ?? pageOrder[0];
+  const activePageIndex = Math.max(0, pageOrder.indexOf(activePageId));
   const datasets = currentSnapshot.metadata?.datasets ?? [];
-  const layers: IPdfLayer[] = currentSnapshot.layers ?? [];
+  const bookmarks: IPdfBookmarkItem[] =
+    currentSnapshot.bookmarks ?? currentSnapshot.metadata?.bookmarks ?? [];
+  const totalBookmarkCount = countBookmarkTreeItems(bookmarks);
+  const layers: IPdfLayerConfig[] = currentSnapshot.layers ?? [];
   const attachments: IPdfAttachment[] =
     currentSnapshot.attachments ?? currentSnapshot.metadata?.attachments ?? [];
   const hiddenLayerSet = new Set(layers.filter((l) => l.visible === false).map((l) => l.id));
+  const selectedIds = selState.selectedElementIds;
 
   const handleInsertField = (field: IPdfDatasetField) => {
     if (field.type === 'table') {
@@ -190,32 +324,232 @@ export const PdfLeftSidebar: React.FC = () => {
     commandService.syncExecuteCommand(ReorderPdfPagesCommand.id, { pageOrder: nextOrder });
   };
 
-  const effectiveTab = features.datasetBinding && editorEnabled ? tab : 'pages';
+  const availableTabs: Array<{ key: PdfLeftSidebarTab; label: string }> = [
+    { key: 'pages', label: localeService.t('pdfs.sidebar.pagesTab') || '页面' },
+    ...(features.bookmarks
+      ? [{ key: 'bookmarks' as const, label: localeService.t('pdfs.sidebar.bookmarksTab') || '书签' }]
+      : []),
+    ...(features.layers
+      ? [{ key: 'layers' as const, label: localeService.t('pdfs.sidebar.layersTab') || '图层' }]
+      : []),
+    ...(features.datasetBinding && editorEnabled
+      ? [{ key: 'datasets' as const, label: localeService.t('pdfs.sidebar.datasetsTab') || '数据集' }]
+      : []),
+  ];
+
+  const effectiveTab: PdfLeftSidebarTab = availableTabs.some((t) => t.key === tab) ? tab : 'pages';
+
+  const commitBookmarks = (nextBookmarks: IPdfBookmarkItem[]) => {
+    commandService.syncExecuteCommand(SetPdfBookmarksCommand.id, {
+      unitId: unit.getUnitId(),
+      bookmarks: nextBookmarks,
+    });
+  };
+
+  const handleNavigateBookmark = (item: IPdfBookmarkItem) => {
+    const clampedIdx = Math.max(0, Math.min(pageOrder.length - 1, Math.floor(item.pageIndex || 0)));
+    const targetPageId = pageOrder[clampedIdx];
+    if (!targetPageId) return;
+    const topVal = item.topPt ?? item.topOffsetPt;
+    void commandService.executeCommand(SelectActivePdfPageOperation.id, {
+      pageId: targetPageId,
+      ...(typeof topVal === 'number' ? { topPt: topVal } : {}),
+    });
+  };
+
+  const renderBookmarkItems = (items: IPdfBookmarkItem[], depth = 0): React.ReactNode => {
+    return items.map((item, idx) => {
+      const hasChildren = Boolean(item.children && item.children.length > 0);
+      const isCollapsed = Boolean(collapsedBookmarkIds[item.id]);
+      const isRenaming = editingBookmarkId === item.id;
+      const clampedPageIdx = Math.max(0, Math.min(pageOrder.length - 1, Math.floor(item.pageIndex || 0)));
+      const isTargetActive = pageOrder[clampedPageIdx] === activePageId;
+
+      return (
+        <div key={item.id} className="univer-pdf-bookmark-branch" data-testid={`pdf-bookmark-node-${item.id}`}>
+          <div
+            className={`univer-pdf-bookmark-row ${isTargetActive ? 'is-active' : ''}`}
+            style={{ paddingLeft: 6 + depth * 12 }}
+            onClick={() => {
+              if (!isRenaming) {
+                handleNavigateBookmark(item);
+              }
+            }}
+          >
+            <button
+              type="button"
+              className="univer-pdf-bookmark-chevron"
+              style={{ visibility: hasChildren ? 'visible' : 'hidden' }}
+              title={isCollapsed ? '展开子书签' : '折叠子书签'}
+              onClick={(e) => {
+                e.stopPropagation();
+                setCollapsedBookmarkIds((prev) => ({
+                  ...prev,
+                  [item.id]: !prev[item.id],
+                }));
+              }}
+            >
+              {isCollapsed ? '▸' : '▾'}
+            </button>
+
+            {isRenaming && editorEnabled ? (
+              <input
+                type="text"
+                className="univer-pdf-inline-rename-input"
+                value={editingBookmarkTitle}
+                autoFocus
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => setEditingBookmarkTitle(e.target.value)}
+                onBlur={() => {
+                  const trimmed = editingBookmarkTitle.trim();
+                  if (trimmed && trimmed !== item.title) {
+                    commitBookmarks(patchBookmarkInTree(bookmarks, item.id, { title: trimmed }));
+                  }
+                  setEditingBookmarkId(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    const trimmed = editingBookmarkTitle.trim();
+                    if (trimmed && trimmed !== item.title) {
+                      commitBookmarks(patchBookmarkInTree(bookmarks, item.id, { title: trimmed }));
+                    }
+                    setEditingBookmarkId(null);
+                  } else if (e.key === 'Escape') {
+                    setEditingBookmarkId(null);
+                  }
+                }}
+              />
+            ) : (
+              <span
+                className="univer-pdf-bookmark-title"
+                title={`${item.title} (P${clampedPageIdx + 1})`}
+                onDoubleClick={(e) => {
+                  if (!editorEnabled) return;
+                  e.stopPropagation();
+                  setEditingBookmarkId(item.id);
+                  setEditingBookmarkTitle(item.title);
+                }}
+              >
+                {item.title}
+              </span>
+            )}
+
+            {editorEnabled ? (
+              <select
+                className="univer-pdf-bookmark-page-select"
+                title="目标页码"
+                value={clampedPageIdx}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  const nextPageIndex = Math.max(0, Number(e.target.value) || 0);
+                  commitBookmarks(patchBookmarkInTree(bookmarks, item.id, { pageIndex: nextPageIndex }));
+                }}
+              >
+                {pageOrder.map((pid, pIdx) => (
+                  <option key={pid} value={pIdx}>
+                    P{pIdx + 1}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="univer-pdf-bookmark-page-badge">P{clampedPageIdx + 1}</span>
+            )}
+          </div>
+
+          {editorEnabled && (
+            <div className="univer-pdf-bookmark-actions" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ padding: '1px 4px', fontSize: 9.5 }}
+                title="新增子书签"
+                onClick={() => {
+                  const childCount = (item.children ?? []).length + 1;
+                  const newChild: IPdfBookmarkItem = {
+                    id: `bm-${generateRandomId(5)}`,
+                    title: `${item.title}.${childCount}`,
+                    pageIndex: clampedPageIdx,
+                  };
+                  setCollapsedBookmarkIds((prev) => ({ ...prev, [item.id]: false }));
+                  commitBookmarks(appendChildBookmarkToTree(bookmarks, item.id, newChild));
+                }}
+              >
+                + 子书签
+              </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ padding: '1px 4px', fontSize: 9.5 }}
+                title="重命名书签"
+                onClick={() => {
+                  setEditingBookmarkId(item.id);
+                  setEditingBookmarkTitle(item.title);
+                }}
+              >
+                重命名
+              </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ padding: '1px 4px', fontSize: 9.5 }}
+                disabled={idx === 0}
+                title="上移"
+                onClick={() => commitBookmarks(reorderBookmarkInTree(bookmarks, item.id, -1))}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ padding: '1px 4px', fontSize: 9.5 }}
+                disabled={idx === items.length - 1}
+                title="下移"
+                onClick={() => commitBookmarks(reorderBookmarkInTree(bookmarks, item.id, 1))}
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                className="univer-pdf-mini-btn is-danger"
+                style={{ padding: '1px 4px', fontSize: 9.5 }}
+                title="删除书签"
+                onClick={() => commitBookmarks(deleteBookmarkFromTree(bookmarks, item.id))}
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          {hasChildren && !isCollapsed && (
+            <div className="univer-pdf-bookmark-children">
+              {renderBookmarkItems(item.children!, depth + 1)}
+            </div>
+          )}
+        </div>
+      );
+    });
+  };
 
   return (
     <div className="univer-pdf-left-sidebar">
-      {features.datasetBinding && editorEnabled ? (
-        <div className="univer-pdf-left-tabs">
+      <div className="univer-pdf-left-tabs" role="tablist">
+        {availableTabs.map((item) => (
           <button
+            key={item.key}
             type="button"
-            className={`univer-pdf-left-tab ${effectiveTab === 'pages' ? 'is-active' : ''}`}
-            onClick={() => setTab('pages')}
+            role="tab"
+            aria-selected={effectiveTab === item.key}
+            data-testid={`pdf-sidebar-tab-${item.key}`}
+            className={`univer-pdf-left-tab ${effectiveTab === item.key ? 'is-active' : ''}`}
+            onClick={() => setTab(item.key)}
           >
-            {localeService.t('pdfs.sidebar.pagesTab')} ({pageOrder.length})
+            {item.label}
+            {item.key === 'pages' ? ` (${pageOrder.length})` : ''}
+            {item.key === 'bookmarks' && totalBookmarkCount > 0 ? ` (${totalBookmarkCount})` : ''}
+            {item.key === 'layers' && layers.length > 0 ? ` (${layers.length})` : ''}
           </button>
-          <button
-            type="button"
-            className={`univer-pdf-left-tab ${effectiveTab === 'datasets' ? 'is-active' : ''}`}
-            onClick={() => setTab('datasets')}
-          >
-            {localeService.t('pdfs.sidebar.datasetsTab')}
-          </button>
-        </div>
-      ) : (
-        <div className="univer-pdf-left-pure-header">
-          <span>PDF {localeService.t('pdfs.sidebar.pagesTab')} ({pageOrder.length})</span>
-        </div>
-      )}
+        ))}
+      </div>
 
       {effectiveTab === 'pages' && (
         <div className="univer-pdf-thumb-list">
@@ -496,111 +830,6 @@ export const PdfLeftSidebar: React.FC = () => {
                 </div>
               )}
 
-              {/* Named PDF Layers (`/OCProperties`) Sub-section */}
-              {features.layers && (
-                <div
-                  style={{
-                    padding: '6px 7px',
-                    background: '#F9FAFB',
-                    border: '1px solid #E3E5EA',
-                    borderRadius: 5,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontSize: 10.5, fontWeight: 600, color: '#1B1C1F', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <UiLayersIcon style={{ color: '#4E5565' }} />
-                      <span>图层 (/OCG · {layers.length})</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="univer-pdf-mini-btn"
-                      style={{ padding: '1px 6px', fontSize: 10 }}
-                      onClick={() =>
-                        commandService.syncExecuteCommand(AddPdfLayerCommand.id, {
-                          unitId: unit.getUnitId(),
-                          layer: { name: `图层 ${layers.length + 1}`, visible: true, locked: false, printable: true },
-                        })
-                      }
-                    >
-                      + 图层
-                    </button>
-                  </div>
-                  {layers.map((layer) => (
-                    <div
-                      key={layer.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 3,
-                        padding: '2px 4px',
-                        background: '#FFFFFF',
-                        border: '1px solid #E3E5EA',
-                        borderRadius: 4,
-                        fontSize: 10,
-                      }}
-                    >
-                      <span
-                        style={{
-                          flex: 1,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          color: layer.visible === false ? '#7D8698' : '#1B1C1F',
-                        }}
-                        title={layer.name}
-                      >
-                        {layer.name}
-                      </span>
-                      <button
-                        type="button"
-                        className={`univer-pdf-mini-btn ${layer.visible !== false ? 'is-soft-primary' : ''}`}
-                        style={{ padding: '1px 4px', fontSize: 9.5 }}
-                        onClick={() =>
-                          commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
-                            unitId: unit.getUnitId(),
-                            layerId: layer.id,
-                            patch: { visible: layer.visible === false },
-                          })
-                        }
-                      >
-                        {layer.visible === false ? '隐' : '显'}
-                      </button>
-                      <button
-                        type="button"
-                        className={`univer-pdf-mini-btn ${layer.locked ? 'is-soft-primary' : ''}`}
-                        style={{ padding: '1px 4px', fontSize: 9.5 }}
-                        onClick={() =>
-                          commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
-                            unitId: unit.getUnitId(),
-                            layerId: layer.id,
-                            patch: { locked: !layer.locked },
-                          })
-                        }
-                      >
-                        {layer.locked ? '已锁' : '锁'}
-                      </button>
-                      <button
-                        type="button"
-                        className="univer-pdf-mini-btn is-danger"
-                        style={{ padding: '1px 4px', fontSize: 9.5 }}
-                        onClick={() =>
-                          commandService.syncExecuteCommand(RemovePdfLayerCommand.id, {
-                            unitId: unit.getUnitId(),
-                            layerId: layer.id,
-                          })
-                        }
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
               {/* Embedded File Attachments (`/EmbeddedFiles`) Sub-section */}
               {features.attachments && (
                 <div
@@ -828,6 +1057,245 @@ export const PdfLeftSidebar: React.FC = () => {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {effectiveTab === 'bookmarks' && features.bookmarks && (
+        <div className="univer-pdf-bookmarks-panel" data-testid="pdf-sidebar-bookmarks-panel">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ fontSize: 11, fontWeight: 600, color: '#1B1C1F', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <UiBookmarkIcon style={{ color: '#4E5565' }} />
+              <span>书签目录 (/Outlines)</span>
+            </span>
+            {editorEnabled && (
+              <button
+                type="button"
+                data-testid="pdf-bookmark-add-root"
+                className="univer-pdf-mini-btn is-soft-primary"
+                style={{ padding: '2px 7px', fontSize: 10.5 }}
+                onClick={() => {
+                  const nextRoot: IPdfBookmarkItem = {
+                    id: `bm-${generateRandomId(5)}`,
+                    title: `第 ${bookmarks.length + 1} 节`,
+                    pageIndex: activePageIndex,
+                  };
+                  commitBookmarks([...bookmarks, nextRoot]);
+                }}
+              >
+                + 新增书签
+              </button>
+            )}
+          </div>
+
+          {bookmarks.length === 0 ? (
+            <div className="univer-pdf-empty-note">
+              暂无文档书签，点击「+ 新增书签」建立多级章节大纲
+            </div>
+          ) : (
+            <div className="univer-pdf-bookmark-tree">{renderBookmarkItems(bookmarks, 0)}</div>
+          )}
+        </div>
+      )}
+
+      {effectiveTab === 'layers' && features.layers && (
+        <div className="univer-pdf-layers-panel" data-testid="pdf-sidebar-layers-panel">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ fontSize: 11, fontWeight: 600, color: '#1B1C1F', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <UiLayersIcon style={{ color: '#4E5565' }} />
+              <span>可选图层 (/OCProperties)</span>
+            </span>
+            {editorEnabled && (
+              <button
+                type="button"
+                data-testid="pdf-layer-add-btn"
+                className="univer-pdf-mini-btn is-soft-primary"
+                style={{ padding: '2px 7px', fontSize: 10.5 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(AddPdfLayerCommand.id, {
+                    unitId: unit.getUnitId(),
+                    layer: {
+                      name: `图层 ${layers.length + 1}`,
+                      visible: true,
+                      locked: false,
+                      printable: true,
+                    },
+                  })
+                }
+              >
+                + 新建图层
+              </button>
+            )}
+          </div>
+
+          {layers.length === 0 ? (
+            <div className="univer-pdf-empty-note">
+              暂无自定义图层，点击「+ 新建图层」管理套打背景层、签章层或显隐打印层
+            </div>
+          ) : (
+            <div className="univer-pdf-layer-list">
+              {layers.map((layer) => {
+                const isRenamingLayer = editingLayerId === layer.id;
+                return (
+                  <div
+                    key={layer.id}
+                    className="univer-pdf-layer-card"
+                    data-testid={`pdf-layer-card-${layer.id}`}
+                  >
+                    <div className="univer-pdf-layer-row">
+                      <button
+                        type="button"
+                        data-testid={`pdf-layer-toggle-visible-${layer.id}`}
+                        className={`univer-pdf-layer-icon-btn ${layer.visible !== false ? 'is-on' : 'is-off'}`}
+                        title={layer.visible === false ? '当前隐藏，点击显示图层' : '当前显示，点击隐藏图层'}
+                        onClick={() =>
+                          commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
+                            unitId: unit.getUnitId(),
+                            layerId: layer.id,
+                            patch: { visible: layer.visible === false },
+                          })
+                        }
+                      >
+                        {layer.visible === false ? <UiEyeOffIcon /> : <UiEyeIcon />}
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid={`pdf-layer-toggle-printable-${layer.id}`}
+                        className={`univer-pdf-layer-icon-btn ${layer.printable !== false ? 'is-on' : 'is-off'}`}
+                        disabled={!editorEnabled}
+                        title={layer.printable === false ? '导出打印时隐藏，点击允许打印' : '允许打印，点击设为仅屏幕显示'}
+                        onClick={() =>
+                          commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
+                            unitId: unit.getUnitId(),
+                            layerId: layer.id,
+                            patch: { printable: layer.printable === false },
+                          })
+                        }
+                      >
+                        <UiPrinterIcon style={{ width: 13, height: 13 }} />
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid={`pdf-layer-toggle-locked-${layer.id}`}
+                        className={`univer-pdf-layer-icon-btn ${layer.locked ? 'is-locked' : ''}`}
+                        disabled={!editorEnabled}
+                        title={layer.locked ? '图层已锁定，点击解锁' : '点击锁定此图层元素'}
+                        onClick={() =>
+                          commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
+                            unitId: unit.getUnitId(),
+                            layerId: layer.id,
+                            patch: { locked: !layer.locked },
+                          })
+                        }
+                      >
+                        {layer.locked ? <UiLockIcon /> : <UiUnlockIcon />}
+                      </button>
+
+                      {isRenamingLayer && editorEnabled ? (
+                        <input
+                          type="text"
+                          className="univer-pdf-inline-rename-input"
+                          value={editingLayerName}
+                          autoFocus
+                          onChange={(e) => setEditingLayerName(e.target.value)}
+                          onBlur={() => {
+                            const trimmed = editingLayerName.trim();
+                            if (trimmed && trimmed !== layer.name) {
+                              commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
+                                unitId: unit.getUnitId(),
+                                layerId: layer.id,
+                                patch: { name: trimmed },
+                              });
+                            }
+                            setEditingLayerId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              const trimmed = editingLayerName.trim();
+                              if (trimmed && trimmed !== layer.name) {
+                                commandService.syncExecuteCommand(UpdatePdfLayerCommand.id, {
+                                  unitId: unit.getUnitId(),
+                                  layerId: layer.id,
+                                  patch: { name: trimmed },
+                                });
+                              }
+                              setEditingLayerId(null);
+                            } else if (e.key === 'Escape') {
+                              setEditingLayerId(null);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <span
+                          className={`univer-pdf-layer-name ${layer.visible === false ? 'is-muted' : ''}`}
+                          title={layer.name}
+                          onDoubleClick={() => {
+                            if (!editorEnabled) return;
+                            setEditingLayerId(layer.id);
+                            setEditingLayerName(layer.name);
+                          }}
+                        >
+                          {layer.name}
+                        </span>
+                      )}
+
+                      {editorEnabled && (
+                        <>
+                          <button
+                            type="button"
+                            className="univer-pdf-mini-btn"
+                            style={{ padding: '1px 4px', fontSize: 9.5 }}
+                            title="重命名图层"
+                            onClick={() => {
+                              setEditingLayerId(layer.id);
+                              setEditingLayerName(layer.name);
+                            }}
+                          >
+                            改名
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`pdf-layer-delete-${layer.id}`}
+                            className="univer-pdf-mini-btn is-danger"
+                            style={{ padding: '1px 4px', fontSize: 9.5 }}
+                            title="删除图层"
+                            onClick={() =>
+                              commandService.syncExecuteCommand(RemovePdfLayerCommand.id, {
+                                unitId: unit.getUnitId(),
+                                layerId: layer.id,
+                              })
+                            }
+                          >
+                            ×
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    {editorEnabled && selectedIds.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid={`pdf-layer-assign-selected-${layer.id}`}
+                        className="univer-pdf-mini-btn is-soft-primary"
+                        style={{ width: '100%', padding: '2px 6px', fontSize: 10 }}
+                        onClick={() =>
+                          commandService.syncExecuteCommand(AssignPdfElementLayerCommand.id, {
+                            unitId: unit.getUnitId(),
+                            pageId: activePageId,
+                            elementIds: selectedIds,
+                            layerId: layer.id,
+                          })
+                        }
+                      >
+                        将选中元素移入此图层 ({selectedIds.length})
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

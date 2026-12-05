@@ -39,21 +39,26 @@ import {
 } from '@univerjs/sheets';
 import { ISheetIoService } from '../services/sheet-io.service';
 import { ISheetTemplateService } from '../services/sheet-template.service';
-import type {
-  ISheetCellNote,
-  ISheetCellYudaoMeta,
-  ISheetConditionPropertyRule,
-  ISheetFilterView,
-  ISheetFloatingChart,
-  ISheetFloatingShape,
-  ISheetGoalSeekOptions,
-  ISheetGoalSeekResult,
-  ISheetOutlineGroup,
-  ISheetPivotConfig,
-  ISheetQueryParamField,
-  ISheetSlicerConfig,
-  ISheetTemplateMetadata,
-  ISheetTimelineConfig,
+import {
+  type ISheetCellNote,
+  type ISheetCellYudaoMeta,
+  type ISheetConditionPropertyRule,
+  type ISheetFilterView,
+  type ISheetFloatingChart,
+  type ISheetFloatingShape,
+  type ISheetGoalSeekOptions,
+  type ISheetGoalSeekResult,
+  type ISheetOutlineGroup,
+  type ISheetPivotConfig,
+  type ISheetQueryParamField,
+  type ISheetSlicerConfig,
+  type ISheetSparklineConfig,
+  type ISheetTemplateMetadata,
+  type ISheetTimelineConfig,
+  YUDAO_SHEETS_OUTLINES,
+  YUDAO_SHEETS_PIVOTS,
+  YUDAO_SHEETS_SHAPES,
+  YUDAO_SHEETS_SPARKLINES,
 } from '../types/sheet-report';
 import {
   computeWorksheetVisibilityMaps,
@@ -651,32 +656,47 @@ export const GenerateSheetPivotCommand: ICommand<IGenerateSheetPivotCommandParam
     if (!srcSheet) return false;
 
     const unitId = workbook.getUnitId();
-    const pivotSheetId = params.pivotSheetId || `pivot-${generateRandomId(5)}`;
-    const pivotData = buildPivotTableSheetData(srcSheet.getConfig(), params.pivotConfig, pivotSheetId);
+    const pivotSheetId = params.pivotSheetId || params.pivotConfig.targetSheetId || `pivot-${generateRandomId(5)}`;
+    const pivotId = params.pivotConfig.id || `pivot_${generateRandomId(6)}`;
+    const normalizedPivot: ISheetPivotConfig = {
+      ...Tools.deepClone(params.pivotConfig),
+      id: pivotId,
+      sourceSheetId: params.pivotConfig.sourceSheetId || srcSheet.getSheetId(),
+      targetSheetId: pivotSheetId,
+      targetRow: params.pivotConfig.targetRow ?? 0,
+      targetCol: params.pivotConfig.targetCol ?? 0,
+    };
+    const pivotData = buildPivotTableSheetData(srcSheet.getConfig(), normalizedPivot, pivotSheetId);
     try {
       accessor.get(LocaleService).t('__probe__');
     } catch {
       accessor.get(LocaleService).load({ [LocaleType.ZH_CN]: {}, [LocaleType.EN_US]: {} });
     }
     const cmdSvc = accessor.get(ICommandService);
-    const inserted = cmdSvc.syncExecuteCommand(InsertSheetCommand.id, {
-      unitId,
-      index: workbook.getSheetSize(),
-      sheet: pivotData,
-    });
+    const existingTargetSheet = workbook.getSheetBySheetId(pivotSheetId);
+    const inserted = existingTargetSheet
+      ? applyCompiledWorksheetAtomically(accessor, workbook, pivotSheetId, pivotData)
+      : cmdSvc.syncExecuteCommand(InsertSheetCommand.id, {
+          unitId,
+          index: workbook.getSheetSize(),
+          sheet: pivotData,
+        });
     if (inserted) {
       try {
-        accessor.get(ISheetTemplateService).setPivotSource(unitId, pivotSheetId, {
+        const tplSvc = accessor.get(ISheetTemplateService);
+        tplSvc.setPivotSource(unitId, pivotSheetId, {
           sourceSheetId: srcSheet.getSheetId(),
-          config: Tools.deepClone(params.pivotConfig),
+          config: Tools.deepClone(normalizedPivot),
         });
+        tplSvc.addOrUpdatePivot(unitId, normalizedPivot);
       } catch {
         // Optional template service
       }
       if (params.pivotConfig.withPivotChart !== false) {
         try {
-          const linkedChart = buildPivotLinkedChart(pivotData, params.pivotConfig, pivotSheetId);
+          const linkedChart = buildPivotLinkedChart(pivotData, normalizedPivot, pivotSheetId);
           if (linkedChart) {
+            linkedChart.pivotId = pivotId;
             accessor.get(ISheetTemplateService).addOrUpdateChart(unitId, linkedChart);
           }
         } catch {
@@ -1098,6 +1118,59 @@ function extractImportedWorkbookMetadata(
       definedNames: merged?.definedNames ?? Tools.deepClone(defNames),
     };
   }
+
+  const readJsonResource = (name: string): any => {
+    const item = wbData.resources?.find((r) => r.name === name);
+    if (!item?.data) return undefined;
+    try {
+      return JSON.parse(item.data);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const outlinesRes = readJsonResource(YUDAO_SHEETS_OUTLINES);
+  if (outlinesRes && !merged?.outlines?.length) {
+    const list: ISheetOutlineGroup[] = Array.isArray(outlinesRes)
+      ? outlinesRes
+      : Object.values(outlinesRes).flatMap((v) => (Array.isArray(v) ? v : []));
+    if (list.length > 0) {
+      merged = { ...(merged ?? {}), outlines: Tools.deepClone(list) };
+    }
+  }
+
+  const shapesRes = readJsonResource(YUDAO_SHEETS_SHAPES);
+  if (shapesRes && !merged?.shapes?.length) {
+    const list: ISheetFloatingShape[] = Array.isArray(shapesRes)
+      ? shapesRes
+      : Object.values(shapesRes).flatMap((v) => (Array.isArray(v) ? v : []));
+    if (list.length > 0) {
+      merged = { ...(merged ?? {}), shapes: Tools.deepClone(list) };
+    }
+  }
+
+  const pivotsRes = readJsonResource(YUDAO_SHEETS_PIVOTS);
+  if (pivotsRes && !merged?.pivots?.length) {
+    const list: ISheetPivotConfig[] = Array.isArray(pivotsRes)
+      ? pivotsRes
+      : Object.values(pivotsRes).flatMap((v) => (Array.isArray(v) ? v : []));
+    if (list.length > 0) {
+      merged = { ...(merged ?? {}), pivots: Tools.deepClone(list) };
+    }
+  }
+
+  const sparkRes = readJsonResource(YUDAO_SHEETS_SPARKLINES);
+  if (sparkRes && typeof sparkRes === 'object' && !merged?.sparklines) {
+    const bySheet: Record<string, ISheetSparklineConfig[]> = Array.isArray(sparkRes)
+      ? sparkRes.reduce<Record<string, ISheetSparklineConfig[]>>((acc, s: any) => {
+          const sid = String(s?.sheetId ?? wbData.sheetOrder?.[0] ?? '');
+          if (sid) (acc[sid] ??= []).push(s);
+          return acc;
+        }, {})
+      : (sparkRes as Record<string, ISheetSparklineConfig[]>);
+    merged = { ...(merged ?? {}), sparklines: Tools.deepClone(bySheet) };
+  }
+
   return merged;
 }
 
@@ -1787,6 +1860,9 @@ export const GroupSheetOutlineCommand: ICommand<IGroupSheetOutlineCommandParams>
   },
 };
 
+/** Alias for `GroupSheetOutlineCommand` */
+export const AddSheetOutlineGroupCommand = GroupSheetOutlineCommand;
+
 export interface IUngroupSheetOutlineCommandParams {
   unitId?: string;
   outlineId: string;
@@ -1817,7 +1893,9 @@ export const UngroupSheetOutlineCommand: ICommand<IUngroupSheetOutlineCommandPar
 
 export interface IToggleSheetOutlineCommandParams {
   unitId?: string;
-  outlineId: string;
+  outlineId?: string;
+  /** Optional alias for `outlineId` */
+  groupId?: string;
   collapsed?: boolean;
 }
 
@@ -1825,14 +1903,15 @@ export const ToggleSheetOutlineCommand: ICommand<IToggleSheetOutlineCommandParam
   id: 'yudao-sheets.command.toggle-outline',
   type: CommandType.COMMAND,
   handler: (accessor, params) => {
-    if (!params?.outlineId) return false;
+    const targetOutlineId = params?.outlineId || params?.groupId;
+    if (!targetOutlineId) return false;
     const workbook = getTargetWorkbook(accessor, params.unitId);
     if (!workbook) return false;
     const unitId = workbook.getUnitId();
     const tplSvc = accessor.get(ISheetTemplateService);
     const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
     const curList = [...(prevMeta.outlines ?? [])];
-    const idx = curList.findIndex((o) => o.id === params.outlineId);
+    const idx = curList.findIndex((o) => o.id === targetOutlineId);
     if (idx < 0) return false;
 
     const nextCollapsed =
@@ -1847,6 +1926,9 @@ export const ToggleSheetOutlineCommand: ICommand<IToggleSheetOutlineCommandParam
     ]);
   },
 };
+
+/** Alias for `ToggleSheetOutlineCommand` */
+export const ToggleSheetOutlineCollapseCommand = ToggleSheetOutlineCommand;
 
 export interface IExpandSheetOutlineToLevelCommandParams {
   unitId?: string;
@@ -2001,6 +2083,9 @@ export const AddOrUpdateSheetShapeCommand: ICommand<IAddOrUpdateSheetShapeComman
     return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, []);
   },
 };
+
+/** Alias for `AddOrUpdateSheetShapeCommand` */
+export const UpdateSheetShapeCommand = AddOrUpdateSheetShapeCommand;
 
 export interface IRemoveSheetShapeCommandParams {
   unitId?: string;
@@ -2689,5 +2774,176 @@ export const ApplySheetConditionPropertiesCommand: ICommand<IApplySheetCondition
       dataset: tplSvc.getActiveDataset(unitId),
     });
     return applyCompiledWorksheetAtomically(accessor, workbook, sheet.getSheetId(), nextSheet);
+  },
+};
+
+export interface IUpdateSheetChartCommandParams {
+  unitId?: string;
+  chartId?: string;
+  chart?: ISheetFloatingChart;
+  patch?: Partial<ISheetFloatingChart>;
+}
+
+export const UpdateSheetChartCommand: ICommand<IUpdateSheetChartCommandParams> = {
+  id: 'yudao-sheets.command.update-chart',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.chart && !params?.chartId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    const curCharts = [...(prevMeta.charts ?? [])];
+    const targetId = params.chart?.id ?? params.chartId!;
+    const idx = curCharts.findIndex((c) => c.id === targetId);
+    const activeSid = workbook.getActiveSheet()?.getSheetId() || '';
+
+    if (idx >= 0) {
+      curCharts[idx] = {
+        ...curCharts[idx],
+        ...(params.chart ? Tools.deepClone(params.chart) : {}),
+        ...(params.patch ? Tools.deepClone(params.patch) : {}),
+        id: targetId,
+      };
+    } else if (params.chart) {
+      curCharts.push({
+        ...Tools.deepClone(params.chart),
+        id: targetId,
+        sheetId: params.chart.sheetId || activeSid,
+      });
+    } else {
+      return false;
+    }
+
+    const nextMeta: ISheetTemplateMetadata = { ...prevMeta, charts: curCharts };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, []);
+  },
+};
+
+/** Alias for `UpdateSheetChartCommand` */
+export const AddOrUpdateSheetChartCommand = UpdateSheetChartCommand;
+
+export interface IRemoveSheetChartCommandParams {
+  unitId?: string;
+  chartId: string;
+}
+
+export const RemoveSheetChartCommand: ICommand<IRemoveSheetChartCommandParams> = {
+  id: 'yudao-sheets.command.remove-chart',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.chartId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+    if (!(prevMeta.charts ?? []).some((c) => c.id === params.chartId)) return false;
+    const nextMeta: ISheetTemplateMetadata = {
+      ...prevMeta,
+      charts: (prevMeta.charts ?? []).filter((c) => c.id !== params.chartId),
+    };
+    return executeMetadataAndVisibilityAtomically(accessor, workbook, prevMeta, nextMeta, []);
+  },
+};
+
+export interface IRefreshSheetPivotCommandParams {
+  unitId?: string;
+  pivotId?: string;
+  pivotConfig?: ISheetPivotConfig;
+}
+
+export const RefreshSheetPivotCommand: ICommand<IRefreshSheetPivotCommandParams> = {
+  id: 'yudao-sheets.command.refresh-pivot',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const workbook = getTargetWorkbook(accessor, params?.unitId);
+    if (!workbook) return false;
+    const unitId = workbook.getUnitId();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const allPivots = tplSvc.getPivots(unitId);
+    const basePivot =
+      params?.pivotConfig ??
+      (params?.pivotId ? allPivots.find((p) => p.id === params.pivotId) : allPivots[0]);
+    if (!basePivot) return false;
+
+    const pid = basePivot.id || params?.pivotId || `pivot_${generateRandomId(6)}`;
+    let srcSheetId = basePivot.sourceSheetId;
+    if (!srcSheetId && basePivot.sourceRange?.includes('!')) {
+      const sheetName = basePivot.sourceRange
+        .slice(0, basePivot.sourceRange.indexOf('!'))
+        .replace(/^'|'$/g, '');
+      const hit = Object.values(workbook.save().sheets ?? {}).find(
+        (s) => s?.name === sheetName || s?.id === sheetName
+      );
+      if (hit?.id) srcSheetId = hit.id;
+    }
+    const srcSheet =
+      (srcSheetId ? workbook.getSheetBySheetId(srcSheetId) : undefined) ??
+      workbook.getActiveSheet();
+    if (!srcSheet) return false;
+
+    const targetSheetId = basePivot.targetSheetId || `pivot-${generateRandomId(5)}`;
+    const normalizedPivot: ISheetPivotConfig = {
+      ...Tools.deepClone(basePivot),
+      id: pid,
+      sourceSheetId: srcSheet.getSheetId(),
+      targetSheetId,
+      targetRow: basePivot.targetRow ?? 0,
+      targetCol: basePivot.targetCol ?? 0,
+    };
+
+    const pivotData = buildPivotTableSheetData(srcSheet.getConfig(), normalizedPivot, targetSheetId);
+    const existingTarget = workbook.getSheetBySheetId(targetSheetId);
+    let ok = false;
+    if (existingTarget) {
+      const mergedSheet =
+        (normalizedPivot.targetRow ?? 0) > 0 || (normalizedPivot.targetCol ?? 0) > 0
+          ? {
+              ...Tools.deepClone(existingTarget.getConfig()),
+              cellData: {
+                ...Tools.deepClone(existingTarget.getConfig().cellData ?? {}),
+                ...(pivotData.cellData ?? {}),
+              },
+            }
+          : pivotData;
+      ok = applyCompiledWorksheetAtomically(accessor, workbook, targetSheetId, mergedSheet);
+    } else {
+      const cmdSvc = accessor.get(ICommandService);
+      ok = cmdSvc.syncExecuteCommand(InsertSheetCommand.id, {
+        unitId,
+        index: workbook.getSheetSize(),
+        sheet: pivotData,
+      });
+    }
+
+    if (ok) {
+      tplSvc.addOrUpdatePivot(unitId, normalizedPivot);
+      tplSvc.setPivotSource(unitId, targetSheetId, {
+        sourceSheetId: srcSheet.getSheetId(),
+        config: Tools.deepClone(normalizedPivot),
+      });
+
+      // Refresh any PivotCharts linked via `pivotId`
+      const curCharts = tplSvc.getCharts(unitId);
+      let chartsUpdated = false;
+      const nextCharts = curCharts.map((ch) => {
+        if (ch.pivotId !== pid) return ch;
+        const rebuilt = buildPivotLinkedChart(pivotData, normalizedPivot, targetSheetId);
+        if (!rebuilt) return ch;
+        chartsUpdated = true;
+        return {
+          ...ch,
+          sourceSheetId: targetSheetId,
+          categoryRange: rebuilt.categoryRange,
+          valueRange: rebuilt.valueRange,
+        };
+      });
+      if (chartsUpdated) {
+        tplSvc.setCharts(unitId, nextCharts);
+      }
+    }
+    return ok;
   },
 };

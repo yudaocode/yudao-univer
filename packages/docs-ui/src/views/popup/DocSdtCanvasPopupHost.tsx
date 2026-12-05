@@ -437,7 +437,31 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
       }
     };
 
+    const onDblClick = () => {
+      if (sdtService.getDocMode(unitId) === 'view') return;
+      const snap = unit.getSnapshot();
+      const body = snap.body;
+      if (!body) return;
+      const activeRange = selectionManagerService.getActiveTextRange();
+      const offset = activeRange?.startOffset ?? 0;
+      const endOffset = typeof activeRange?.endOffset === 'number' ? activeRange.endOffset : offset;
+      const stream = body.dataStream ?? '';
+      const candidateBlock = (body.customBlocks ?? []).find(
+        (b) =>
+          !b.noteType &&
+          (b.startIndex === offset ||
+            (endOffset === offset + 1 && b.startIndex === offset) ||
+            (offset > 0 && endOffset === offset && stream[offset - 1] === DataStreamTreeTokenType.CUSTOM_BLOCK && b.startIndex === offset - 1))
+      );
+      if (!candidateBlock) return;
+      const meta = readDocTemplateMetadataFromSnapshot(snap);
+      if (meta.docCharts?.[candidateBlock.blockId]) {
+        featureService.openChartEditor(candidateBlock.blockId);
+      }
+    };
+
     targetNode.addEventListener('pointerdown', onPointerDown, true);
+    targetNode.addEventListener('dblclick', onDblClick);
     targetNode.addEventListener('dragover', onDragOver);
     targetNode.addEventListener('drop', onDrop);
     targetNode.addEventListener('keydown', onKeyDown, true);
@@ -446,6 +470,7 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
     targetNode.addEventListener('paste', onPaste, true);
     return () => {
       targetNode.removeEventListener('pointerdown', onPointerDown, true);
+      targetNode.removeEventListener('dblclick', onDblClick);
       targetNode.removeEventListener('dragover', onDragOver);
       targetNode.removeEventListener('drop', onDrop);
       targetNode.removeEventListener('keydown', onKeyDown, true);
@@ -1105,6 +1130,15 @@ export const DocSdtCanvasPopupHost: React.FC = () => {
                   onClick={handleOpenBlockQuickEdit}
                 >
                   {t('yudaoDocs.blockToolbar.edit', '编辑')}
+                </button>
+              )}
+              {blockBar.kind === 'chart' && (
+                <button
+                  type="button"
+                  className="yudao-doc-mini-btn is-primary"
+                  onClick={() => featureService.openChartEditor(blockBar.blockId)}
+                >
+                  编辑图表数据
                 </button>
               )}
               <button

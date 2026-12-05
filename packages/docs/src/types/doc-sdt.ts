@@ -2,6 +2,11 @@ import type { ISdtListItem } from '@univerjs/core';
 
 export const YUDAO_DOCS_TEMPLATE_RESOURCE = 'YUDAO_DOCS_TEMPLATE_RESOURCE';
 export const DOC_DRAWING_PLUGIN_RESOURCE = 'DOC_DRAWING_PLUGIN';
+export const YUDAO_DOCS_CALLOUTS = 'YUDAO_DOCS_CALLOUTS';
+export const YUDAO_DOCS_CODE_BLOCKS = 'YUDAO_DOCS_CODE_BLOCKS';
+export const YUDAO_DOCS_CHARTS = 'YUDAO_DOCS_CHARTS';
+export const YUDAO_DOCS_FOOTNOTES = 'YUDAO_DOCS_FOOTNOTES';
+export const YUDAO_DOCS_MINI_SHEETS = 'YUDAO_DOCS_MINI_SHEETS';
 
 /**
  * Document working mode:
@@ -546,7 +551,16 @@ export interface IDocInsertInlineFormulaSpec {
   decimals?: number;
 }
 
-export type DocEmbeddedChartType = 'bar' | 'horizontalBar' | 'line' | 'area' | 'pie' | 'doughnut';
+export type DocEmbeddedChartType =
+  | 'bar'
+  | 'column'
+  | 'horizontalBar'
+  | 'line'
+  | 'area'
+  | 'pie'
+  | 'doughnut'
+  | 'scatter'
+  | 'radar';
 
 export interface IDocChartSeries {
   name: string;
@@ -1035,6 +1049,8 @@ export interface IDocTemplateMetadata {
   comments?: IDocCommentThread[];
   /** Round 3: Structured Title concept block properties keyed by `paragraphId` */
   titleProperties?: Record<string, IDocTitleProperties>;
+  /** Embedded live calculable mini-spreadsheets keyed by `id` */
+  miniSheets?: Record<string, IDocMiniSheet>;
 }
 
 // ============================================================================
@@ -1333,15 +1349,22 @@ export interface IDocCellBorderEdgeSpec {
   color?: string;
 }
 
+export type IDocTableBorderSide = IDocCellBorderEdgeSpec;
+
 export interface IDocTableCellBorders {
   top?: IDocCellBorderEdgeSpec;
   bottom?: IDocCellBorderEdgeSpec;
   left?: IDocCellBorderEdgeSpec;
   right?: IDocCellBorderEdgeSpec;
+  diagonalDown?: IDocTableBorderSide;
+  diagonalUp?: IDocTableBorderSide;
 }
 
 export interface IDocTableCellProperties {
   slashType?: DocTableCellSlashType;
+  diagonalDown?: IDocTableBorderSide;
+  diagonalUp?: IDocTableBorderSide;
+  formula?: string;
   verticalAlign?: 'top' | 'center' | 'bottom';
   locked?: boolean;
   hint?: string;
@@ -1638,5 +1661,71 @@ export class DocTemplateProtocolError extends Error {
     this.rowIndex = details?.rowIndex;
   }
 }
+
+// ============================================================================
+// Rich Block Enhancements, Markdown Shortcuts, Mini-Spreadsheet & Table Pro Types
+// ============================================================================
+
+export type DocSupportedCodeLanguage =
+  | 'typescript'
+  | 'javascript'
+  | 'python'
+  | 'java'
+  | 'sql'
+  | 'json'
+  | 'html/css'
+  | 'html'
+  | 'css'
+  | 'bash'
+  | 'go'
+  | 'rust';
+
+export interface IDocMiniSheetCell {
+  raw: string;
+  value?: string | number;
+  bold?: boolean;
+  bg?: string;
+  numFmt?: string;
+}
+
+export interface IDocMiniSheet {
+  id: string;
+  title: string;
+  rows: number;
+  cols: number;
+  cells: Record<string, IDocMiniSheetCell>;
+  anchorIndex?: number;
+  tableId?: string;
+}
+
+export type IDocInsertMiniSheetSpec = Partial<Omit<IDocMiniSheet, 'id'>> & {
+  id?: string;
+};
+
+export type DocMarkdownShortcutKind =
+  | 'heading'
+  | 'blockquote'
+  | 'codeBlock'
+  | 'callout'
+  | 'checklist'
+  | 'divider';
+
+export interface IDocMarkdownShortcutMatch {
+  kind: DocMarkdownShortcutKind;
+  trigger: string;
+  headingLevel?: 1 | 2 | 3 | 4 | 5 | 6;
+  language?: string;
+  calloutPreset?: DocCalloutPreset;
+  checked?: boolean;
+  remainingText: string;
+}
+
+export interface IDocDelimitedTableData {
+  rows: string[][];
+  rowCount: number;
+  colCount: number;
+  delimiter: string;
+}
+
 
 

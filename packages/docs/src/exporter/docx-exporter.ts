@@ -35,6 +35,7 @@ import {
 } from '@univerjs/core';
 import type {
   DocCalloutPreset,
+  DocEmbeddedChartType,
   DocImageWrapType,
   DocListGlyphType,
   DocNoteNumberFormat,
@@ -55,9 +56,11 @@ import type {
   IDocCommentThread,
   IDocCornerBadge,
   IDocEmbedBlock,
+  IDocEmbeddedChart,
   IDocImageTransformSpec,
   IDocImportWarning,
   IDocLabelBadge,
+  IDocMiniSheet,
   IDocNoteSettings,
   IDocPageBorderConfig,
   IDocParagraphBorderShadingSpec,
@@ -65,6 +68,7 @@ import type {
   IDocPrintConfig,
   IDocQuoteBlock,
   IDocStyledSeparatorEntry,
+  IDocTableBorderSide,
   IDocTableCellBorders,
   IDocTableCellProperties,
   IDocTableRowLoopConfig,
@@ -72,6 +76,12 @@ import type {
   IDocTitleProperties,
   IDocTrackRevision,
 } from '../types/doc-sdt';
+import { renderDocChartToSvgDataUri, UNIVER_DOC_CHART_PALETTE } from '../utils/doc-charts-and-shapes';
+import {
+  evaluateDocMiniSheet,
+  insertDocMiniSheetInSnapshot,
+  listDocMiniSheets,
+} from '../utils/doc-pro-enhancements';
 import {
   computeAuthorInitials,
   listDocCommentsFromSnapshot,
@@ -120,6 +130,8 @@ import {
   DOC_TRACK_INSERT_STYLE,
   type DocBuilderBlockInput,
   evaluateDocTableFormulas,
+  evaluateDocTableFormulasInPlace,
+  extractDocFieldInstruction,
   fillDatasetIntoDocSnapshot,
   flattenCascaderLeafItems,
   type IDocBuilderCellMarginPt,
@@ -983,6 +995,7 @@ interface IStoryExportContext {
   quotes?: IDocQuoteBlock[];
   listNumIdMap?: Map<string, number>;
   excludeRangeIds?: Set<string>;
+  miniSheetsByTableId?: Map<string, IDocMiniSheet>;
 }
 
 function serializeSpanToRunsAndSdtXml(
@@ -1450,6 +1463,192 @@ function buildTableBordersOoxml(
   return '<w:tblBorders><w:top w:val="dashed" w:sz="4" w:space="0" w:color="CBD5E1"/><w:left w:val="dashed" w:sz="4" w:space="0" w:color="CBD5E1"/><w:bottom w:val="dashed" w:sz="4" w:space="0" w:color="CBD5E1"/><w:right w:val="dashed" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideH w:val="dashed" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideV w:val="dashed" w:sz="4" w:space="0" w:color="CBD5E1"/></w:tblBorders>';
 }
 
+function buildOoxmlChartSpaceXml(chart: IDocEmbeddedChart): string {
+  const categories = chart.categories?.length ? chart.categories : ['类别 1'];
+  const seriesList = chart.series?.length
+    ? chart.series
+    : [{ name: '数据系列', values: categories.map(() => 0) }];
+  const chartType: DocEmbeddedChartType = chart.chartType || 'column';
+
+  const catPtXml = categories
+    .map((cat, idx) => `<c:pt idx="${idx}"><c:v>${escapeXml(String(cat ?? ''))}</c:v></c:pt>`)
+    .join('');
+  const catCacheXml = `<c:strLit><c:ptCount val="${categories.length}"/>${catPtXml}</c:strLit>`;
+
+  const buildSeriesXml = (isScatter: boolean) =>
+    seriesList
+      .map((s, sIdx) => {
+        const vals = categories.map((_, cIdx) => {
+          const n = Number(s.values?.[cIdx] ?? 0);
+          return Number.isFinite(n) ? n : 0;
+        });
+        const valPtXml = vals
+          .map((v, idx) => `<c:pt idx="${idx}"><c:v>${v}</c:v></c:pt>`)
+          .join('');
+        const numCacheXml = `<c:numLit><c:formatCode>General</c:formatCode><c:ptCount val="${vals.length}"/>${valPtXml}</c:numLit>`;
+        const colorHex = normalizeHex6(
+          s.color || UNIVER_DOC_CHART_PALETTE[sIdx % UNIVER_DOC_CHART_PALETTE.length]
+        );
+        const spPrXml = colorHex
+          ? `<c:spPr><a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill><a:ln w="19050"><a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill></a:ln></c:spPr>`
+          : '';
+        if (isScatter) {
+          return `<c:ser><c:idx val="${sIdx}"/><c:order val="${sIdx}"/><c:tx><c:v>${escapeXml(s.name || `系列 ${sIdx + 1}`)}</c:v></c:tx>${spPrXml}<c:xVal>${catCacheXml}</c:xVal><c:yVal>${numCacheXml}</c:yVal><c:smooth val="0"/></c:ser>`;
+        }
+        return `<c:ser><c:idx val="${sIdx}"/><c:order val="${sIdx}"/><c:tx><c:v>${escapeXml(s.name || `系列 ${sIdx + 1}`)}</c:v></c:tx>${spPrXml}<c:cat>${catCacheXml}</c:cat><c:val>${numCacheXml}</c:val></c:ser>`;
+      })
+      .join('');
+
+  const axesXml =
+    '<c:catAx><c:axId val="101"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="102"/><c:crosses val="autoZero"/></c:catAx>' +
+    '<c:valAx><c:axId val="102"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="101"/><c:crosses val="autoZero"/></c:valAx>';
+
+  let plotInnerXml = '';
+  if (chartType === 'pie') {
+    plotInnerXml = `<c:pieChart><c:varyColors val="1"/>${buildSeriesXml(false)}</c:pieChart>`;
+  } else if (chartType === 'doughnut') {
+    plotInnerXml = `<c:doughnutChart><c:varyColors val="1"/>${buildSeriesXml(false)}<c:holeSize val="55"/></c:doughnutChart>`;
+  } else if (chartType === 'line') {
+    plotInnerXml = `<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${buildSeriesXml(false)}<c:axId val="101"/><c:axId val="102"/></c:lineChart>${axesXml}`;
+  } else if (chartType === 'area') {
+    plotInnerXml = `<c:areaChart><c:grouping val="standard"/><c:varyColors val="0"/>${buildSeriesXml(false)}<c:axId val="101"/><c:axId val="102"/></c:areaChart>${axesXml}`;
+  } else if (chartType === 'scatter') {
+    plotInnerXml = `<c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>${buildSeriesXml(true)}<c:axId val="101"/><c:axId val="102"/></c:scatterChart>${axesXml}`;
+  } else if (chartType === 'radar') {
+    plotInnerXml = `<c:radarChart><c:radarStyle val="marker"/><c:varyColors val="0"/>${buildSeriesXml(false)}<c:axId val="101"/><c:axId val="102"/></c:radarChart>${axesXml}`;
+  } else {
+    const barDir = chartType === 'horizontalBar' ? 'bar' : 'col';
+    plotInnerXml = `<c:barChart><c:barDir val="${barDir}"/><c:grouping val="clustered"/><c:varyColors val="0"/>${buildSeriesXml(false)}<c:axId val="101"/><c:axId val="102"/></c:barChart>${axesXml}`;
+  }
+
+  const titleXml = chart.title
+    ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${escapeXml(chart.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>`
+    : '<c:autoTitleDeleted val="1"/>';
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<!-- yudao-chart-type:${escapeXml(chartType)} -->\n<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:chart>${titleXml}<c:plotArea><c:layout/>${plotInnerXml}</c:plotArea><c:legend><c:legendPos val="r"/><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/></c:chart></c:chartSpace>`;
+}
+
+function buildInlineOoxmlChartDrawingXml(
+  rIdChart: string,
+  docPrId: number,
+  widthPt: number,
+  heightPt: number,
+  chartId: string,
+  chartTitle?: string
+): string {
+  const cx = Math.max(12700, Math.round(widthPt * 12700));
+  const cy = Math.max(12700, Math.round(heightPt * 12700));
+  return `<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${docPrId}" name="${escapeXml(chartId)}" descr="${escapeXml(chartTitle || chartId)}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${rIdChart}"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+}
+
+function parseOoxmlChartSpaceXml(
+  chartXml: string,
+  fallbackId: string,
+  widthPt: number,
+  heightPt: number
+): IDocEmbeddedChart & { id: string } {
+  const commentTypeMatch = chartXml.match(/<!--\s*yudao-chart-type:([a-zA-Z]+)\s*-->/);
+  let chartType: DocEmbeddedChartType = 'column';
+  if (commentTypeMatch) {
+    chartType = commentTypeMatch[1] as DocEmbeddedChartType;
+  } else if (/<c:doughnutChart[\s>]/.test(chartXml)) {
+    chartType = 'doughnut';
+  } else if (/<c:pieChart[\s>]/.test(chartXml)) {
+    chartType = 'pie';
+  } else if (/<c:lineChart[\s>]/.test(chartXml)) {
+    chartType = 'line';
+  } else if (/<c:areaChart[\s>]/.test(chartXml)) {
+    chartType = 'area';
+  } else if (/<c:scatterChart[\s>]/.test(chartXml)) {
+    chartType = 'scatter';
+  } else if (/<c:radarChart[\s>]/.test(chartXml)) {
+    chartType = 'radar';
+  } else if (/<c:barChart[\s>]/.test(chartXml)) {
+    const barDir = chartXml.match(/<c:barDir\b[^>]*val="([^"]+)"/)?.[1];
+    chartType = barDir === 'bar' ? 'bar' : 'column';
+  }
+
+  let title = '';
+  const titleBlock = chartXml.match(/<c:title[\s>]([\s\S]*?)<\/c:title>/)?.[1] || '';
+  if (titleBlock) {
+    const aTexts = Array.from(titleBlock.matchAll(/<a:t(?=[\s>])[^>]*>([\s\S]*?)<\/a:t>/g)).map((m) =>
+      unescapeXml(m[1])
+    );
+    if (aTexts.length > 0) {
+      title = aTexts.join('').trim();
+    } else {
+      const cVal = titleBlock.match(/<c:v>([\s\S]*?)<\/c:v>/)?.[1];
+      if (cVal) title = unescapeXml(cVal).trim();
+    }
+  }
+
+  const extractPts = (blockXml: string): string[] => {
+    const pts: Array<{ idx: number; val: string }> = [];
+    for (const pm of blockXml.matchAll(/<c:pt\b[^>]*idx="(\d+)"[^>]*>\s*<c:v>([\s\S]*?)<\/c:v>\s*<\/c:pt>/g)) {
+      pts.push({ idx: Number(pm[1]), val: unescapeXml(pm[2]) });
+    }
+    if (pts.length === 0) {
+      let seq = 0;
+      for (const vm of blockXml.matchAll(/<c:v>([\s\S]*?)<\/c:v>/g)) {
+        pts.push({ idx: seq++, val: unescapeXml(vm[1]) });
+      }
+    }
+    pts.sort((a, b) => a.idx - b.idx);
+    return pts.map((p) => p.val);
+  };
+
+  let categories: string[] = [];
+  const series: IDocEmbeddedChart['series'] = [];
+
+  for (const serMatch of chartXml.matchAll(/<c:ser[\s>]([\s\S]*?)<\/c:ser>/g)) {
+    const serXml = serMatch[1] || '';
+    const txBlock = serXml.match(/<c:tx[\s>]([\s\S]*?)<\/c:tx>/)?.[1] || '';
+    const txPts = extractPts(txBlock);
+    const serName = txPts[0] || `系列 ${series.length + 1}`;
+
+    const catBlock =
+      serXml.match(/<c:cat[\s>]([\s\S]*?)<\/c:cat>/)?.[1] ||
+      serXml.match(/<c:xVal[\s>]([\s\S]*?)<\/c:xVal>/)?.[1] ||
+      '';
+    const catVals = extractPts(catBlock);
+    if (categories.length === 0 && catVals.length > 0) {
+      categories = catVals;
+    }
+
+    const valBlock =
+      serXml.match(/<c:val[\s>]([\s\S]*?)<\/c:val>/)?.[1] ||
+      serXml.match(/<c:yVal[\s>]([\s\S]*?)<\/c:yVal>/)?.[1] ||
+      '';
+    const rawVals = extractPts(valBlock);
+    const numVals = rawVals.map((v) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    });
+
+    const clrMatch = serXml.match(/<c:spPr[\s\S]*?<a:srgbClr\b[^>]*val="([0-9a-fA-F]{6})"/);
+    series.push({
+      name: serName,
+      values: numVals,
+      ...(clrMatch ? { color: `#${clrMatch[1].toUpperCase()}` } : {}),
+    });
+  }
+
+  if (categories.length === 0) {
+    const maxLen = Math.max(1, ...series.map((s) => s.values.length));
+    categories = Array.from({ length: maxLen }, (_, i) => `类别 ${i + 1}`);
+  }
+
+  return {
+    id: fallbackId,
+    title,
+    chartType,
+    categories,
+    series: series.length > 0 ? series : [{ name: '数据系列', values: categories.map(() => 0) }],
+    width: widthPt,
+    height: heightPt,
+  };
+}
+
 function buildTcBordersOoxml(
   preset: DocTableBorderPreset | undefined,
   rIdx: number,
@@ -1460,13 +1659,19 @@ function buildTcBordersOoxml(
   cellBorders?: IDocTableCellBorders,
   cellDef?: any,
   borderDefaults?: ITableBorderDefaults,
-  forceEmit = false
+  forceEmit = false,
+  diagonalDown?: IDocTableBorderSide,
+  diagonalUp?: IDocTableBorderSide
 ): string {
+  const effDiagDown = diagonalDown ?? cellBorders?.diagonalDown;
+  const effDiagUp = diagonalUp ?? cellBorders?.diagonalUp;
   const hasRestrictivePreset =
     preset === 'empty' || preset === 'external' || preset === 'internal' || preset === 'dash';
   const hasCustomCellBorders = Boolean(
-    cellBorders &&
-      (cellBorders.top || cellBorders.left || cellBorders.bottom || cellBorders.right)
+    effDiagDown ||
+      effDiagUp ||
+      (cellBorders &&
+        (cellBorders.top || cellBorders.left || cellBorders.bottom || cellBorders.right))
   );
   const hasCellDefBorders = Boolean(
     cellDef &&
@@ -1569,13 +1774,34 @@ function buildTcBordersOoxml(
     rightOn = !isRight;
   }
 
-  let diagXml = '';
-  if (slashType === 'back' || slashType === 'both') {
-    diagXml += '<w:tl2br w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>';
-  }
-  if (slashType === 'forward' || slashType === 'both') {
-    diagXml += '<w:tr2bl w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>';
-  }
+  const serializeDiagTag = (
+    tag: 'tl2br' | 'tr2bl',
+    spec: IDocTableBorderSide | undefined,
+    fallbackOn: boolean
+  ): string => {
+    if (spec) {
+      if (spec.style === 'none' || spec.widthPt === 0) return '';
+      const wVal =
+        spec.style === 'double'
+          ? 'double'
+          : spec.style === 'dashed'
+            ? 'dashed'
+            : spec.style === 'dotted'
+              ? 'dotted'
+              : 'single';
+      const wSz = Math.max(2, Math.round((spec.widthPt ?? 0.75) * 8));
+      const wCol = normalizeHex6(spec.color) || 'CBD5E1';
+      return `<w:${tag} w:val="${wVal}" w:sz="${wSz}" w:space="0" w:color="${wCol}"/>`;
+    }
+    if (fallbackOn) {
+      return `<w:${tag} w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/>`;
+    }
+    return '';
+  };
+
+  const diagXml =
+    serializeDiagTag('tl2br', effDiagDown, slashType === 'back' || slashType === 'both') +
+    serializeDiagTag('tr2bl', effDiagUp, slashType === 'forward' || slashType === 'both');
 
   return `<w:tcBorders>${mk(topOn, 'top')}${mk(leftOn, 'left')}${mk(botOn, 'bottom')}${mk(rightOn, 'right')}${diagXml}</w:tcBorders>`;
 }
@@ -2063,7 +2289,9 @@ function serializeStoryBodyXml(
             cellProps?.borders,
             cellDef,
             tblDef?.borderDefaults,
-            false
+            false,
+            cellProps?.diagonalDown,
+            cellProps?.diagonalUp
           );
           if (tcBordersXml) {
             tcPrParts.push(tcBordersXml);
@@ -2158,6 +2386,10 @@ function serializeStoryBodyXml(
             : '';
       const tblCellMarXml = buildOoxmlMarginXml('tblCellMar', tblCellMarginTwips);
       const tblStyleIdXml = escapeXml(tblDef?.styleId || 'TableGrid');
+      const matchedMiniSheet = exportCtx?.miniSheetsByTableId?.get(nextTbl.tableId);
+      const miniSheetPrXml = matchedMiniSheet
+        ? `<w:tblCaption w:val="${escapeXml(`YUDAO_MINI_SHEET:${matchedMiniSheet.id}`)}"/><w:tblDescription w:val="${escapeXml(JSON.stringify(matchedMiniSheet))}"/>`
+        : '';
       const tblPrInner = [
         `<w:tblStyle w:val="${tblStyleIdXml}"/>`,
         tblDir === 'rtl' ? '<w:bidiVisual/>' : '',
@@ -2165,6 +2397,7 @@ function serializeStoryBodyXml(
         buildTableBordersOoxml(tblBorderPreset, tblDef?.borderDefaults),
         tblLayoutXml,
         tblCellMarXml,
+        miniSheetPrXml,
       ].join('');
 
       blocksXml.push(
@@ -2207,14 +2440,35 @@ export function exportDocxBytes(
   const evaluatedSnapshot = evaluateDocTableFormulas(
     data ? fillDatasetIntoDocSnapshot(rawSnapshot, data) : rawSnapshot
   );
+  // Materialize any standalone YUDAO_DOCS_MINI_SHEETS entries that do not yet have a backing body table
+  let workingSnapshotWithMiniSheets = evaluatedSnapshot;
+  const rawMetaForSheets = readDocTemplateMetadataFromSnapshot(evaluatedSnapshot);
+  if (rawMetaForSheets.miniSheets && Object.keys(rawMetaForSheets.miniSheets).length > 0) {
+    const existingTblIds = new Set((evaluatedSnapshot.body?.tables ?? []).map((t) => t.tableId));
+    for (const ms of Object.values(rawMetaForSheets.miniSheets)) {
+      if (!ms) continue;
+      const expectedTblId = ms.tableId || `tbl_ms_${ms.id}`;
+      if (!existingTblIds.has(expectedTblId)) {
+        const ins = insertDocMiniSheetInSnapshot(
+          workingSnapshotWithMiniSheets,
+          { ...ms, tableId: expectedTblId },
+          ms.anchorIndex
+        );
+        workingSnapshotWithMiniSheets = ins.snapshot;
+        existingTblIds.add(ins.miniSheet.tableId!);
+      }
+    }
+  }
   const snapshot: IDocumentData =
-    Object.keys(evaluatedSnapshot.drawings ?? {}).length === 0 &&
-    (evaluatedSnapshot.resources ?? []).some((r) => r.name === 'DOC_DRAWING_PLUGIN')
+    Object.keys(workingSnapshotWithMiniSheets.drawings ?? {}).length === 0 &&
+    (workingSnapshotWithMiniSheets.resources ?? []).some((r) => r.name === 'DOC_DRAWING_PLUGIN')
       ? (normalizeDocDrawingsAndPluginResource({
-          ...evaluatedSnapshot,
-          resources: evaluatedSnapshot.resources ? [...evaluatedSnapshot.resources] : undefined,
+          ...workingSnapshotWithMiniSheets,
+          resources: workingSnapshotWithMiniSheets.resources
+            ? [...workingSnapshotWithMiniSheets.resources]
+            : undefined,
         }) as IDocumentData)
-      : evaluatedSnapshot;
+      : workingSnapshotWithMiniSheets;
   const body: IDocumentBody = snapshot.body ?? {
     dataStream: '\r\n',
     paragraphs: [{ startIndex: 0, paragraphId: 'p0' }],
@@ -2267,7 +2521,21 @@ export function exportDocxBytes(
   });
 
   const exportMeta = readDocTemplateMetadataFromSnapshot(snapshot);
-  // Collect inline images & note customBlocks from `body.customBlocks` + `snapshot.drawings`
+  const liveChartsForExport = listLiveDocCharts(snapshot);
+  const liveChartsById = new Map<string, IDocEmbeddedChart & { id: string }>();
+  for (const ch of liveChartsForExport) {
+    liveChartsById.set(ch.id, ch);
+  }
+  for (const [cid, ch] of Object.entries(exportMeta.docCharts ?? {})) {
+    if (!liveChartsById.has(cid)) {
+      liveChartsById.set(cid, { ...ch, id: cid });
+    }
+  }
+  const emittedChartIds = new Set<string>();
+  const chartContentTypeOverrides: string[] = [];
+  let chartSeq = 1;
+
+  // Collect inline images, native OOXML charts, & note customBlocks from `body.customBlocks` + `snapshot.drawings`
   let imgSeq = 1;
   for (const block of body.customBlocks ?? []) {
     if ((block.noteType === 'footnote' || block.noteType === 'endnote') && block.noteId) {
@@ -2285,6 +2553,41 @@ export function exportDocxBytes(
           `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="${wId}"/></w:r>`
         );
       }
+      continue;
+    }
+
+    const chartSpec = liveChartsById.get(block.blockId);
+    if (chartSpec) {
+      const drawing = (snapshot.drawings as Record<string, any> | undefined)?.[block.blockId];
+      const wPt = chartSpec.width ?? drawing?.docTransform?.size?.width ?? 360;
+      const hPt = chartSpec.height ?? drawing?.docTransform?.size?.height ?? 220;
+      const rIdChart = `rIdChart${chartSeq}`;
+      const chartTarget = `charts/chart${chartSeq}.xml`;
+      relEntries.push({
+        id: rIdChart,
+        type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart',
+        target: chartTarget,
+      });
+      extraZipFiles.push({
+        name: `word/${chartTarget}`,
+        content: buildOoxmlChartSpaceXml(chartSpec),
+      });
+      chartContentTypeOverrides.push(
+        `\n  <Override PartName="/word/${chartTarget}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`
+      );
+      drawingXmlByOffset.set(
+        block.startIndex,
+        buildInlineOoxmlChartDrawingXml(
+          rIdChart,
+          500 + chartSeq,
+          wPt,
+          hPt,
+          block.blockId,
+          chartSpec.title
+        )
+      );
+      emittedChartIds.add(block.blockId);
+      chartSeq++;
       continue;
     }
 
@@ -2345,7 +2648,7 @@ export function exportDocxBytes(
   let contentTypeOverrides = `
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
-  <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>`;
+  <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>${chartContentTypeOverrides.join('')}`;
 
   const docStyle = snapshot.documentStyle;
   const firstSectionBreak = body.sectionBreaks?.[body.sectionBreaks.length - 1];
@@ -2593,7 +2896,10 @@ export function exportDocxBytes(
   const hasTocField = Boolean(
     (body.customRanges ?? []).some((r) => (r.properties as any)?.yudaoBlockKind === 'toc')
   );
-  const wantUpdateFields = liveDocFields.length > 0 || hasTocField;
+  const hasTableFormulaField = Boolean(
+    (body.customRanges ?? []).some((r) => (r.properties as any)?.yudaoBlockKind === 'tableFormulaField')
+  );
+  const wantUpdateFields = liveDocFields.length > 0 || hasTocField || hasTableFormulaField;
   const wantAutoHyphenation = Boolean(exportMeta.printConfig?.autoHyphenation);
   const wantGutterAtTop = exportMeta.printConfig?.gutterPosition === 'top';
   const fnSettings = exportMeta.noteSettings?.footnote;
@@ -2725,6 +3031,17 @@ export function exportDocxBytes(
   const liveChartsArr = listLiveDocCharts(snapshot);
   const liveShapesArr = listLiveDocShapes(snapshot);
   const liveInlineFormulas = listDocInlineFormulas(snapshot);
+  const liveMiniSheetsArr = listDocMiniSheets(snapshot);
+  const miniSheetsByTableId = new Map<string, IDocMiniSheet>();
+  for (const ms of liveMiniSheetsArr) {
+    if (ms.tableId) {
+      miniSheetsByTableId.set(ms.tableId, ms);
+    }
+  }
+  const serializedMiniSheetsMap =
+    liveMiniSheetsArr.length > 0
+      ? Object.fromEntries(liveMiniSheetsArr.map((ms) => [ms.id, ms]))
+      : templateMeta.miniSheets;
   const liveSmartArtsArr = listLiveSmartArts(snapshot);
   const liveCaptions = listDocCaptions(snapshot);
   const liveCitations = listDocCitations(snapshot);
@@ -2912,6 +3229,7 @@ export function exportDocxBytes(
     Boolean(templateMeta.listParagraphChecks && Object.keys(templateMeta.listParagraphChecks).length > 0) ||
     liveComments.length > 0 ||
     Boolean(templateMeta.titleProperties && Object.keys(templateMeta.titleProperties).length > 0) ||
+    Boolean(serializedMiniSheetsMap && Object.keys(serializedMiniSheetsMap).length > 0) ||
     Object.keys(serializedSdtExtendedSpecs).length > 0
   ) {
     extraZipFiles.push({
@@ -2965,6 +3283,7 @@ export function exportDocxBytes(
         tableCellProperties: templateMeta.tableCellProperties,
         listDefinitions: templateMeta.listDefinitions,
         listParagraphChecks: templateMeta.listParagraphChecks,
+        miniSheets: serializedMiniSheetsMap,
       }),
     });
   }
@@ -2986,7 +3305,38 @@ export function exportDocxBytes(
     callouts: liveCallouts,
     quotes: liveQuotes,
     listNumIdMap,
+    miniSheetsByTableId,
   });
+
+  // Emit standalone YUDAO_DOCS_CHARTS entries that were defined via resources without an inline `\b` customBlock
+  for (const [chartId, chartSpec] of liveChartsById.entries()) {
+    if (emittedChartIds.has(chartId)) continue;
+    const wPt = chartSpec.width ?? 360;
+    const hPt = chartSpec.height ?? 220;
+    const rIdChart = `rIdChart${chartSeq}`;
+    const chartTarget = `charts/chart${chartSeq}.xml`;
+    relEntries.push({
+      id: rIdChart,
+      type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart',
+      target: chartTarget,
+    });
+    extraZipFiles.push({
+      name: `word/${chartTarget}`,
+      content: buildOoxmlChartSpaceXml(chartSpec),
+    });
+    contentTypeOverrides += `\n  <Override PartName="/word/${chartTarget}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`;
+    const standaloneChartDrawingXml = buildInlineOoxmlChartDrawingXml(
+      rIdChart,
+      500 + chartSeq,
+      wPt,
+      hPt,
+      chartId,
+      chartSpec.title
+    );
+    bodyBlocksXml += `\n    <w:p>${standaloneChartDrawingXml}</w:p>`;
+    emittedChartIds.add(chartId);
+    chartSeq++;
+  }
 
   // Append handwritten signature image (`signatureImageDataUrl`) at document sign-off when provided
   const sigDataUrl =
@@ -4910,6 +5260,74 @@ function extractDrawingFromXmlChunk(
   if (isAnchor) {
     warningsCounter.floatingImages++;
   }
+
+  // Native Word OOXML Chart (`<c:chart r:id="..."/>` -> `word/charts/chartN.xml`)
+  const chartRelMatch = chunk.match(/<c:chart\b[^>]*\br:id="([^"]+)"/);
+  if (chartRelMatch) {
+    const targetRel = relsMap.get(chartRelMatch[1]);
+    const zipKey = targetRel
+      ? targetRel.startsWith('word/')
+        ? targetRel
+        : `word/${targetRel.replace(/^\.\//, '')}`
+      : '';
+    const chartBytes = zipKey ? entries.get(zipKey) : undefined;
+    if (chartBytes) {
+      const chartXml = new TextDecoder().decode(chartBytes);
+      const docPrName = chunk.match(/<wp:docPr\s[^>]*name="([^"]+)"/)?.[1];
+      let blockId =
+        docPrName && !/^Chart\s*\d*$/i.test(docPrName.trim())
+          ? unescapeXml(docPrName)
+          : `chart_${generateRandomId(6)}`;
+      if (collectedDrawings[blockId]) {
+        blockId = `${blockId}_${generateRandomId(4)}`;
+      }
+      const extMatch = chunk.match(/<wp:extent\s[^>]*cx="(\d+)"[^>]*cy="(\d+)"/);
+      const wPt = extMatch ? Math.round((Number(extMatch[1]) / 12700) * 100) / 100 : 360;
+      const hPt = extMatch ? Math.round((Number(extMatch[2]) / 12700) * 100) / 100 : 220;
+      const parsedChart = parseOoxmlChartSpaceXml(chartXml, blockId, wPt, hPt);
+      const rendered = renderDocChartToSvgDataUri(parsedChart);
+
+      collectedDrawings[blockId] = {
+        unitId: docUnitId,
+        subUnitId: docUnitId,
+        drawingId: blockId,
+        drawingType: 0,
+        imageSourceType: 'BASE64',
+        source: rendered.dataUri,
+        title: parsedChart.title || blockId,
+        description: '',
+        layoutType: PositionedObjectLayoutType.INLINE,
+        behindDoc: BooleanNumber.FALSE,
+        wrapText: WrapTextType.BOTH_SIDES,
+        distT: 0,
+        distB: 0,
+        distL: 0,
+        distR: 0,
+        transform: {
+          width: rendered.widthPt,
+          height: rendered.heightPt,
+          flipX: false,
+          flipY: false,
+          angle: 0,
+          skewX: 0,
+          skewY: 0,
+          left: 0,
+          top: 0,
+        },
+        docTransform: {
+          size: { width: rendered.widthPt, height: rendered.heightPt },
+          positionH: { relativeFrom: ObjectRelativeFromH.COLUMN, posOffset: 0 },
+          positionV: { relativeFrom: ObjectRelativeFromV.PARAGRAPH, posOffset: 0 },
+          angle: 0,
+          wrapText: WrapTextType.BOTH_SIDES,
+        },
+        yudaoParsedChart: parsedChart,
+      };
+      inlineBlocksQueue.push({ blockId });
+      return { blockId, dataUri: rendered.dataUri };
+    }
+  }
+
   const embedMatch = chunk.match(/r:embed="([^"]+)"/);
   if (!embedMatch) return null;
   const targetRel = relsMap.get(embedMatch[1]);
@@ -5570,9 +5988,12 @@ function parseParagraphXmlToBuilder(
       ]);
       const isPassthroughComplex =
         upperFirstTok === 'TOC' || upperFirstTok === 'HYPERLINK';
+      const isFormulaComplex = instrRaw.trim().startsWith('=');
       if (
         isDynamicPageField ||
-        (!supportedStaticComplex.has(upperFirstTok) && !isPassthroughComplex)
+        (!supportedStaticComplex.has(upperFirstTok) &&
+          !isPassthroughComplex &&
+          !isFormulaComplex)
       ) {
         warningsCounter.dynamicFields = (warningsCounter.dynamicFields ?? 0) + 1;
       }
@@ -6509,6 +6930,7 @@ export async function parseDocxBytesWithReport(
   const xmlTableDirections: Record<string, DocTextDirection> = {};
   const xmlTableBorderPresets: Record<string, DocTableBorderPreset> = {};
   const xmlTableCellProperties: Record<string, IDocTableCellProperties> = {};
+  const xmlMiniSheets: Record<string, IDocMiniSheet> = {};
   const xmlTableAutoFitWindow = new Set<string>();
   let detectedTocSpan = null as {
     startTopParaIdx: number;
@@ -6825,6 +7247,27 @@ export async function parseDocxBytesWithReport(
     ) {
       xmlTableDirections[tableId] = 'rtl';
     }
+    const tblCaptionVal = unescapeXml(
+      tblPrXml.match(/<w:tblCaption\b[^>]*\bw:val="([^"]*)"/)?.[1] || ''
+    );
+    const tblDescVal = unescapeXml(
+      tblPrXml.match(/<w:tblDescription\b[^>]*\bw:val="([^"]*)"/)?.[1] || ''
+    );
+    if (tblCaptionVal.startsWith('YUDAO_MINI_SHEET:') && tblDescVal) {
+      try {
+        const parsedMs = JSON.parse(tblDescVal) as IDocMiniSheet;
+        if (parsedMs && typeof parsedMs === 'object') {
+          const msId = parsedMs.id || tblCaptionVal.slice('YUDAO_MINI_SHEET:'.length).trim();
+          xmlMiniSheets[msId] = evaluateDocMiniSheet({
+            ...parsedMs,
+            id: msId,
+            tableId,
+          });
+        }
+      } catch {
+        // Ignore malformed tblDescription JSON
+      }
+    }
     const detectedPreset = parseTblBordersPreset(tblPrXml);
     if (detectedPreset) {
       xmlTableBorderPresets[tableId] = detectedPreset;
@@ -7086,7 +7529,7 @@ export async function parseDocxBytesWithReport(
                   : undefined;
         const tcBordersXml = tcPrXml.match(/<w:tcBorders[\s>][\s\S]*?<\/w:tcBorders>/)?.[0] || '';
         const parseTcBorderEdge = (
-          edgeTag: 'top' | 'bottom' | 'left' | 'right'
+          edgeTag: 'top' | 'bottom' | 'left' | 'right' | 'tl2br' | 'tr2bl'
         ): IDocCellBorderEdgeSpec | undefined => {
           const em = tcBordersXml.match(new RegExp(`<w:${edgeTag}\\b([^>]*)\\/?>`));
           if (!em) return undefined;
@@ -7122,21 +7565,27 @@ export async function parseDocxBytesWithReport(
         const bBot = tcBordersXml ? parseTcBorderEdge('bottom') : undefined;
         const bLeft = tcBordersXml ? parseTcBorderEdge('left') : undefined;
         const bRight = tcBordersXml ? parseTcBorderEdge('right') : undefined;
+        const rawDiagDown = tcBordersXml ? parseTcBorderEdge('tl2br') : undefined;
+        const rawDiagUp = tcBordersXml ? parseTcBorderEdge('tr2bl') : undefined;
+        const bDiagDown = rawDiagDown && rawDiagDown.style !== 'none' ? rawDiagDown : undefined;
+        const bDiagUp = rawDiagUp && rawDiagUp.style !== 'none' ? rawDiagUp : undefined;
         parsedCellBorders.top = bTop ?? inhTop;
         parsedCellBorders.bottom = bBot ?? inhBot;
         parsedCellBorders.left = bLeft ?? inhLeft;
         parsedCellBorders.right = bRight ?? inhRight;
-        const hasExplicitCellBorders = Boolean(bTop || bBot || bLeft || bRight);
-        const hasTl2Br =
-          /<w:tl2br\b/.test(tcBordersXml) &&
-          !/<w:tl2br\b[^>]*w:val="(?:none|nil)"/.test(tcBordersXml);
-        const hasTr2Bl =
-          /<w:tr2bl\b/.test(tcBordersXml) &&
-          !/<w:tr2bl\b[^>]*w:val="(?:none|nil)"/.test(tcBordersXml);
+        if (bDiagDown) parsedCellBorders.diagonalDown = bDiagDown;
+        if (bDiagUp) parsedCellBorders.diagonalUp = bDiagUp;
+        const hasExplicitCellBorders = Boolean(
+          bTop || bBot || bLeft || bRight || bDiagDown || bDiagUp
+        );
+        const hasTl2Br = Boolean(bDiagDown);
+        const hasTr2Bl = Boolean(bDiagUp);
         const cellProps: IDocTableCellProperties = {};
         if (hasTl2Br && hasTr2Bl) cellProps.slashType = 'both';
         else if (hasTl2Br) cellProps.slashType = 'back';
         else if (hasTr2Bl) cellProps.slashType = 'forward';
+        if (bDiagDown) cellProps.diagonalDown = bDiagDown;
+        if (bDiagUp) cellProps.diagonalUp = bDiagUp;
         if (vAlignMatch === 'top' || vAlignMatch === 'center' || vAlignMatch === 'bottom') {
           cellProps.verticalAlign = vAlignMatch;
         }
@@ -7149,6 +7598,8 @@ export async function parseDocxBytesWithReport(
             ...(bBot ? { bottom: bBot } : {}),
             ...(bLeft ? { left: bLeft } : {}),
             ...(bRight ? { right: bRight } : {}),
+            ...(bDiagDown ? { diagonalDown: bDiagDown } : {}),
+            ...(bDiagUp ? { diagonalUp: bDiagUp } : {}),
           };
         }
         if (Object.keys(cellProps).length > 0) {
@@ -8010,11 +8461,63 @@ export async function parseDocxBytesWithReport(
     }
   }
 
-  // Collect XML-parsed imageTransforms & paragraph-level typography/direction/orientation metadata
+  // Collect XML-parsed OOXML charts (`word/charts/chart*.xml`), imageTransforms & paragraph-level metadata
+  const xmlParsedCharts: Record<string, IDocEmbeddedChart & { id: string }> = {};
   const xmlImageTransforms: Record<string, IDocImageTransformSpec> = {};
   for (const [drwId, drwObj] of Object.entries(collectedDrawings)) {
     if (drwObj?.yudaoTransform) {
       xmlImageTransforms[drwId] = drwObj.yudaoTransform;
+    }
+    if (drwObj?.yudaoParsedChart) {
+      xmlParsedCharts[drwId] = drwObj.yudaoParsedChart as IDocEmbeddedChart & { id: string };
+      delete drwObj.yudaoParsedChart;
+    }
+  }
+  if (Object.keys(xmlParsedCharts).length > 0 && docData.body?.customBlocks) {
+    for (const blk of docData.body.customBlocks) {
+      const ch = xmlParsedCharts[blk.blockId];
+      if (ch) {
+        attachDrawingMetaRangeOnBody(docData.body, blk.blockId, blk.startIndex, 'docChart', ch);
+      }
+    }
+  }
+  if (Object.keys(xmlMiniSheets).length > 0 && docData.tableSource) {
+    for (const ms of Object.values(xmlMiniSheets)) {
+      if (ms.tableId && docData.tableSource[ms.tableId]) {
+        (docData.tableSource[ms.tableId] as unknown as Record<string, unknown>).yudaoMiniSheetId = ms.id;
+      }
+    }
+  }
+
+  // Convert any `<w:fldSimple w:instr=" =... ">` / `<w:instrText> =... </w:instrText>` inside tables into live tableFormulaField ranges
+  let hasImportedTableFormula = false;
+  if (docData.body?.tables?.length && docData.body.customRanges?.length) {
+    for (const tbl of docData.body.tables) {
+      const parsedRows = parseTableRowsInStream(docData.body.dataStream, tbl.startIndex, tbl.endIndex);
+      for (const rSpan of parsedRows) {
+        rSpan.cells.forEach((cSpan, cIdx) => {
+          for (const cr of docData.body!.customRanges!) {
+            if (cr.startIndex >= cSpan.contentStart && cr.endIndex < cSpan.textEndExclusive) {
+              const instr = extractDocFieldInstruction(cr);
+              if (instr && instr.trim().startsWith('=')) {
+                const fmlStr = instr.trim();
+                cr.properties = {
+                  ...(cr.properties ?? {}),
+                  yudaoBlockKind: 'tableFormulaField',
+                  fieldInstr: ` ${fmlStr} `,
+                  yudaoTableFormula: fmlStr,
+                };
+                const cellKey = `${tbl.tableId}:${rSpan.rowIndex}:${cIdx}`;
+                xmlTableCellProperties[cellKey] = {
+                  ...(xmlTableCellProperties[cellKey] ?? {}),
+                  formula: fmlStr,
+                };
+                hasImportedTableFormula = true;
+              }
+            }
+          }
+        });
+      }
     }
   }
   const xmlParaBorders: Record<string, IDocParagraphBorderShadingSpec> = {};
@@ -8058,11 +8561,27 @@ export async function parseDocxBytesWithReport(
     Boolean(xmlNoteSettings) ||
     Boolean(xmlCompany) ||
     Object.keys(xmlCustomProperties).length > 0 ||
+    Object.keys(xmlParsedCharts).length > 0 ||
+    Object.keys(xmlMiniSheets).length > 0 ||
     Boolean(xmlTocConfig)
   ) {
     const baseMeta = readDocTemplateMetadataFromSnapshot(docData);
+    const cleanedDocFields = baseMeta.docFields
+      ? Object.fromEntries(
+          Object.entries(baseMeta.docFields).filter(
+            ([, f]) => !String(f?.instrText || '').trim().startsWith('=')
+          )
+        )
+      : undefined;
     writeDocTemplateMetadataToSnapshot(docData, {
       ...baseMeta,
+      ...(cleanedDocFields !== undefined ? { docFields: cleanedDocFields } : {}),
+      ...(Object.keys(xmlParsedCharts).length > 0
+        ? { docCharts: { ...(baseMeta.docCharts ?? {}), ...xmlParsedCharts } }
+        : {}),
+      ...(Object.keys(xmlMiniSheets).length > 0
+        ? { miniSheets: { ...(baseMeta.miniSheets ?? {}), ...xmlMiniSheets } }
+        : {}),
       ...(Object.keys(parsedPrintCfg).length > 0
         ? { printConfig: { ...(baseMeta.printConfig ?? {}), ...parsedPrintCfg } }
         : {}),
@@ -8495,8 +9014,8 @@ export async function parseDocxBytesWithReport(
           ...(extraMeta.codeBlocks ? { codeBlocks: extraMeta.codeBlocks } : {}),
           ...(extraMeta.activeRole ? { activeRole: extraMeta.activeRole } : {}),
           ...(extraMeta.latexFormulas ? { latexFormulas: extraMeta.latexFormulas } : {}),
-          ...(extraMeta.docShapes ? { docCharts: extraMeta.docCharts, docShapes: extraMeta.docShapes } : {}),
-          ...(extraMeta.docCharts ? { docCharts: extraMeta.docCharts } : {}),
+          ...(extraMeta.docShapes ? { docCharts: { ...(curMeta.docCharts ?? {}), ...(extraMeta.docCharts ?? {}) }, docShapes: extraMeta.docShapes } : {}),
+          ...(extraMeta.docCharts ? { docCharts: { ...(curMeta.docCharts ?? {}), ...extraMeta.docCharts } } : {}),
           ...(extraMeta.smartArts ? { smartArts: extraMeta.smartArts } : {}),
           ...(extraMeta.inlineFormulas ? { inlineFormulas: extraMeta.inlineFormulas } : {}),
           ...(extraMeta.docFields ? { docFields: extraMeta.docFields } : {}),
@@ -8545,6 +9064,27 @@ export async function parseDocxBytesWithReport(
           ...(extraMeta.listParagraphChecks ? { listParagraphChecks: extraMeta.listParagraphChecks } : {}),
           ...(mergedComments ? { comments: mergedComments } : {}),
           ...(extraMeta.titleProperties ? { titleProperties: extraMeta.titleProperties } : {}),
+          ...(extraMeta.miniSheets || curMeta.miniSheets
+            ? {
+                miniSheets: (() => {
+                  const mergedMs: Record<string, IDocMiniSheet> = { ...(curMeta.miniSheets ?? {}) };
+                  for (const [msId, rawMs] of Object.entries(
+                    (extraMeta.miniSheets ?? {}) as Record<string, IDocMiniSheet>
+                  )) {
+                    if (!rawMs) continue;
+                    const mappedTblId = rawMs.tableId
+                      ? (oldToNewTblId.get(rawMs.tableId) ?? rawMs.tableId)
+                      : mergedMs[msId]?.tableId;
+                    mergedMs[msId] = evaluateDocMiniSheet({
+                      ...rawMs,
+                      id: msId,
+                      ...(mappedTblId ? { tableId: mappedTblId } : {}),
+                    });
+                  }
+                  return mergedMs;
+                })(),
+              }
+            : {}),
           callouts: listDocCallouts(docData),
           quotes: listDocQuotes(docData),
           bookmarks: listDocBookmarks(docData),
@@ -8555,6 +9095,9 @@ export async function parseDocxBytesWithReport(
     }
   }
 
+  if (hasImportedTableFormula) {
+    evaluateDocTableFormulasInPlace(docData);
+  }
   renumberDocNotesInPlace(docData);
   normalizeDocDrawingsAndPluginResource(docData);
 

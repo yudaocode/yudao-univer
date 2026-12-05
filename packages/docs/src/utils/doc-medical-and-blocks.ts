@@ -659,13 +659,33 @@ export function buildQrOrBarcodeDataUri(
 // ============================================================================
 
 const CODE_KEYWORDS = new Set([
-  'const', 'let', 'var', 'function', 'return', 'if', 'else', 'for', 'while', 'switch', 'case',
+  // TypeScript / JavaScript
+  'const', 'let', 'var', 'function', 'return', 'if', 'else', 'for', 'while', 'do', 'switch', 'case',
   'break', 'continue', 'async', 'await', 'import', 'from', 'export', 'default', 'interface',
   'type', 'class', 'extends', 'implements', 'new', 'try', 'catch', 'finally', 'throw', 'true',
-  'false', 'null', 'undefined', 'public', 'private', 'protected', 'static', 'void', 'int',
-  'string', 'boolean', 'number', 'def', 'elif', 'None', 'True', 'False', 'SELECT', 'FROM',
-  'WHERE', 'JOIN', 'LEFT', 'INNER', 'GROUP', 'BY', 'ORDER', 'INSERT', 'INTO', 'VALUES', 'UPDATE',
-  'SET', 'DELETE', 'AND', 'OR', 'AS', 'LIMIT',
+  'false', 'null', 'undefined', 'readonly', 'keyof', 'typeof', 'instanceof', 'in', 'of', 'as', 'enum',
+  // Java
+  'public', 'private', 'protected', 'static', 'final', 'void', 'int', 'long', 'double', 'float',
+  'boolean', 'char', 'byte', 'short', 'package', 'abstract', 'synchronized', 'volatile', 'throws',
+  'super', 'this', 'String', 'List', 'Map', 'Set',
+  // Python
+  'def', 'elif', 'None', 'True', 'False', 'lambda', 'yield', 'with', 'pass', 'raise', 'except',
+  'global', 'nonlocal', 'assert', 'del', 'and', 'or', 'not', 'is', 'self',
+  // SQL
+  'SELECT', 'FROM', 'WHERE', 'JOIN', 'LEFT', 'RIGHT', 'FULL', 'INNER', 'OUTER', 'ON', 'GROUP',
+  'BY', 'ORDER', 'HAVING', 'INSERT', 'INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE', 'CREATE',
+  'TABLE', 'ALTER', 'DROP', 'INDEX', 'DISTINCT', 'UNION', 'ALL', 'AND', 'OR', 'AS', 'LIMIT',
+  'OFFSET', 'COUNT', 'SUM', 'AVG', 'MIN', 'MAX', 'CASE', 'WHEN', 'THEN', 'END', 'NULL', 'LIKE',
+  // Go
+  'func', 'defer', 'go', 'chan', 'select', 'struct', 'map', 'range', 'fallthrough', 'var', 'type',
+  'nil', 'iota', 'make', 'len', 'cap', 'append', 'error', 'string', 'int64', 'uint64', 'bool',
+  // Rust
+  'fn', 'mut', 'pub', 'impl', 'trait', 'match', 'use', 'mod', 'crate', 'super', 'where', 'move',
+  'ref', 'loop', 'unsafe', 'extern', 'dyn', 'Some', 'Ok', 'Err', 'Option', 'Result', 'Vec', 'usize', 'i32', 'u32', 'f64',
+  // Bash
+  'echo', 'fi', 'then', 'done', 'esac', 'local', 'readonly', 'unset', 'shift', 'exit', 'source',
+  // CSS / JSON
+  'important', 'media', 'keyframes', 'display', 'flex', 'grid', 'color', 'background', 'border', 'margin', 'padding',
 ]);
 
 export interface ICodeSyntaxToken {
@@ -673,25 +693,60 @@ export interface ICodeSyntaxToken {
   color: string;
   bold?: boolean;
   italic?: boolean;
+  kind?: 'keyword' | 'string' | 'comment' | 'number' | 'tag' | 'plain';
 }
 
 /**
- * Lightweight zero-dependency syntax tokenizer for inline code blocks (`ts/js/java/python/sql/json`).
+ * Lightweight zero-dependency syntax tokenizer for inline code blocks
+ * (`TypeScript`, `JavaScript`, `Python`, `Java`, `SQL`, `JSON`, `HTML/CSS`, `Bash`, `Go`, `Rust`).
  */
-export function tokenizeCodeLineForHighlight(line: string): ICodeSyntaxToken[] {
+export function tokenizeCodeLineForHighlight(line: string, language?: string): ICodeSyntaxToken[] {
   if (!line) return [];
+  const lang = (language || '').trim().toLowerCase();
+  const isMarkup = lang === 'html' || lang === 'html/css' || lang === 'xml';
+  const isCss = lang === 'css' || lang === 'html/css';
   const tokens: ICodeSyntaxToken[] = [];
   let i = 0;
 
   while (i < line.length) {
-    // Line comments (`//`, `--`, `#`)
+    // HTML `<!-- ... -->` or CSS/JS `/* ... */` inline block comments
+    if (line.slice(i, i + 4) === '<!--') {
+      const closeIdx = line.indexOf('-->', i + 4);
+      const end = closeIdx >= 0 ? closeIdx + 3 : line.length;
+      tokens.push({ text: line.slice(i, end), color: '#64748b', italic: true, kind: 'comment' });
+      i = end;
+      continue;
+    }
+    if (line.slice(i, i + 2) === '/*') {
+      const closeIdx = line.indexOf('*/', i + 2);
+      const end = closeIdx >= 0 ? closeIdx + 2 : line.length;
+      tokens.push({ text: line.slice(i, end), color: '#64748b', italic: true, kind: 'comment' });
+      i = end;
+      continue;
+    }
+
+    // Line comments (`//`, `--`, `#`) — avoid treating CSS hex colors `#2C53F1` as comments
     if (
       line.slice(i, i + 2) === '//' ||
-      line.slice(i, i + 2) === '--' ||
-      (line[i] === '#' && (i === 0 || /\s/.test(line[i - 1])))
+      (!isMarkup && !isCss && line.slice(i, i + 2) === '--') ||
+      (!isCss && line[i] === '#' && (i === 0 || /\s/.test(line[i - 1])) && !/^#[0-9a-fA-F]{3,8}\b/.test(line.slice(i)))
     ) {
-      tokens.push({ text: line.slice(i), color: '#64748b', italic: true });
+      tokens.push({ text: line.slice(i), color: '#64748b', italic: true, kind: 'comment' });
       break;
+    }
+
+    // HTML / XML tags `<div ...>` or `</div>`
+    if (isMarkup && line[i] === '<' && /^<\/?[A-Za-z!]/.test(line.slice(i, i + 4))) {
+      let end = i + 1;
+      while (
+        end < line.length &&
+        (/[A-Za-z0-9_:!-]/.test(line[end]) || (end === i + 1 && line[end] === '/'))
+      ) {
+        end++;
+      }
+      tokens.push({ text: line.slice(i, end), color: '#2563eb', bold: true, kind: 'tag' });
+      i = end;
+      continue;
     }
 
     // String literals
@@ -709,29 +764,39 @@ export function tokenizeCodeLineForHighlight(line: string): ICodeSyntaxToken[] {
         }
         end++;
       }
-      tokens.push({ text: line.slice(i, end), color: '#059669' });
+      tokens.push({ text: line.slice(i, end), color: '#059669', kind: 'string' });
       i = end;
       continue;
     }
 
-    // Numbers
+    // Numbers (or CSS hex literals `#2C53F1`)
+    if (isCss && line[i] === '#' && /^#[0-9a-fA-F]{3,8}\b/.test(line.slice(i))) {
+      const m = line.slice(i).match(/^#[0-9a-fA-F]{3,8}\b/)!;
+      tokens.push({ text: m[0], color: '#d97706', kind: 'number' });
+      i += m[0].length;
+      continue;
+    }
     if (/[0-9]/.test(line[i]) && (i === 0 || !/[A-Za-z_$]/.test(line[i - 1]))) {
       let end = i + 1;
-      while (end < line.length && /[0-9._xXa-fA-F]/.test(line[end])) end++;
-      tokens.push({ text: line.slice(i, end), color: '#d97706' });
+      while (end < line.length && /[0-9._xXa-fA-F%]/.test(line[end])) end++;
+      tokens.push({ text: line.slice(i, end), color: '#d97706', kind: 'number' });
       i = end;
       continue;
     }
 
-    // Identifiers / Keywords
-    if (/[A-Za-z_$]/.test(line[i])) {
+    // Identifiers / Keywords / Annotations (`@Override`, `$VAR`)
+    if (/[A-Za-z_$@]/.test(line[i])) {
       let end = i + 1;
-      while (end < line.length && /[A-Za-z0-9_$]/.test(line[end])) end++;
+      while (end < line.length && /[A-Za-z0-9_$-]/.test(line[end])) end++;
       const word = line.slice(i, end);
-      if (CODE_KEYWORDS.has(word) || CODE_KEYWORDS.has(word.toUpperCase())) {
-        tokens.push({ text: word, color: '#2563eb', bold: true });
+      if (
+        word.startsWith('@') ||
+        CODE_KEYWORDS.has(word) ||
+        (lang === 'sql' && CODE_KEYWORDS.has(word.toUpperCase()))
+      ) {
+        tokens.push({ text: word, color: '#2563eb', bold: true, kind: 'keyword' });
       } else {
-        tokens.push({ text: word, color: '#0f172a' });
+        tokens.push({ text: word, color: '#0f172a', kind: 'plain' });
       }
       i = end;
       continue;
@@ -741,13 +806,14 @@ export function tokenizeCodeLineForHighlight(line: string): ICodeSyntaxToken[] {
     let end = i + 1;
     while (
       end < line.length &&
-      !/[A-Za-z0-9_$"'`#]/.test(line[end]) &&
+      !/[A-Za-z0-9_$@"'`#<]/.test(line[end]) &&
       line.slice(end, end + 2) !== '//' &&
+      line.slice(end, end + 2) !== '/*' &&
       line.slice(end, end + 2) !== '--'
     ) {
       end++;
     }
-    tokens.push({ text: line.slice(i, end), color: '#334155' });
+    tokens.push({ text: line.slice(i, end), color: '#334155', kind: 'plain' });
     i = end;
   }
 
@@ -952,7 +1018,7 @@ export function insertSyntaxCodeBlockIntoSnapshot(
         });
       }
     } else if (lineEnd > lineStart) {
-      const syntaxTokens = tokenizeCodeLineForHighlight(lineText);
+      const syntaxTokens = tokenizeCodeLineForHighlight(lineText, lang);
       let tokPos = lineStart;
       for (const tok of syntaxTokens) {
         const tokEnd = tokPos + tok.text.length;

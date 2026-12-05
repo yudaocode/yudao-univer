@@ -76,6 +76,7 @@ import {
   type IPdfRadioGroupElement,
   type IPdfRedactionElement,
   type IPdfRichTextSpan,
+  type IPdfSecurityConfig,
   type IPdfSelectElement,
   type IPdfSignatureElement,
   type IPdfSvgElement,
@@ -149,6 +150,11 @@ import {
   splitPdfBytes,
   stripPdfPageNativeTextInRects,
 } from './pdf-native-text';
+import {
+  applyPdfSecurityToDocument,
+  encryptPdfBytes,
+  isPdfSecurityActive,
+} from './pdf-security';
 import {
   computeElementCenterTransformMatrix,
   computeImageFitPlacement,
@@ -590,6 +596,8 @@ export interface IPdfExportOptions {
   accessibilityTagged?: boolean;
   /** Compresses uncompressed streams with FlateDecode & prunes unreferenced indirect objects */
   optimizeSize?: boolean;
+  /** Optional standard PDF password encryption & permission restrictions (`/Standard` RC4) */
+  security?: IPdfSecurityConfig;
   /** Optional `AbortSignal` to cancel PDF compilation before or during async rendering */
   signal?: AbortSignal;
 }
@@ -3848,9 +3856,10 @@ function attachPdfOutlinesTree(pdfDoc: PDFDocument, bookmarks: IPdfBookmarkItem[
       const selfRef = itemRefs[i];
       const clampedPageIdx = Math.max(0, Math.min(allPages.length - 1, Math.floor(item.pageIndex || 0)));
       const targetPage = allPages[clampedPageIdx];
+      const effectiveTopOffset = item.topPt ?? item.topOffsetPt;
       const destY =
-        item.topOffsetPt !== undefined
-          ? Math.round(Math.max(0, targetPage.getHeight() - item.topOffsetPt) * 100) / 100
+        effectiveTopOffset !== undefined
+          ? Math.round(Math.max(0, targetPage.getHeight() - effectiveTopOffset) * 100) / 100
           : null;
 
       const destArray = pdfDoc.context.obj([targetPage.ref, PDFName.of('XYZ'), null, destY, null]);
@@ -6838,7 +6847,7 @@ export async function exportPdfBytes(
         }
         return undefined;
       };
-      return walk(snapshot.metadata?.bookmarks);
+      return walk(snapshot.bookmarks ?? snapshot.metadata?.bookmarks);
     };
 
     for (const linkItem of deferredLinkAnnotations) {
@@ -6952,8 +6961,9 @@ export async function exportPdfBytes(
   }
 
   // Attach navigable PDF `/Outlines` bookmark tree to catalog when configured
-  if (snapshot.metadata?.bookmarks && snapshot.metadata.bookmarks.length > 0) {
-    attachPdfOutlinesTree(pdfDoc, snapshot.metadata.bookmarks);
+  const effectiveBookmarks = snapshot.bookmarks ?? snapshot.metadata?.bookmarks;
+  if (effectiveBookmarks && effectiveBookmarks.length > 0) {
+    attachPdfOutlinesTree(pdfDoc, effectiveBookmarks);
   }
 
   // Attach Embedded File Attachments (`/Names << /EmbeddedFiles ... >>`)
@@ -7035,7 +7045,20 @@ export async function exportPdfBytes(
     pruneUnreferencedObjectsAndCompressStreams(pdfDoc);
   }
 
+  const effectiveSecurity = options?.security ?? snapshot.security ?? snapshot.metadata?.security;
+  const shouldEncrypt = isPdfSecurityActive(effectiveSecurity);
+
   throwIfExportAborted();
+  if (shouldEncrypt && !options?.diagnosticGridOverlay) {
+    await applyPdfSecurityToDocument(pdfDoc, effectiveSecurity!);
+    const encryptedSavedBytes =
+      interactiveForm && hasAnyAcroWidget
+        ? await pdfDoc.save({ useObjectStreams: false, updateFieldAppearances: false })
+        : await pdfDoc.save({ useObjectStreams: false });
+    throwIfExportAborted();
+    return encryptedSavedBytes;
+  }
+
   const savedPdfBytes =
     interactiveForm && hasAnyAcroWidget
       ? await pdfDoc.save({ updateFieldAppearances: false })
@@ -7045,11 +7068,18 @@ export async function exportPdfBytes(
   if (options?.diagnosticGridOverlay) {
     const gridOpts =
       typeof options.diagnosticGridOverlay === 'object' ? options.diagnosticGridOverlay : undefined;
-    return await overlayDiagnosticGridOnPdfBytes(savedPdfBytes, snapshot, gridOpts);
+    const overlaidBytes = await overlayDiagnosticGridOnPdfBytes(savedPdfBytes, snapshot, gridOpts);
+    return shouldEncrypt ? await encryptPdfBytes(overlaidBytes, effectiveSecurity!) : overlaidBytes;
   }
 
   return savedPdfBytes;
 }
+
+/**
+ * Alias for `exportPdfBytes`: compiles an `IPdfUnitData` snapshot (with optional dataset bindings
+ * and `unit.security` / `options.security` encryption) into PDF binary bytes (`Uint8Array`).
+ */
+export const exportPdfUnitToBytes = exportPdfBytes;
 
 function decodePdfObjAsString(obj: unknown): string {
   if (!obj) return '';
@@ -7242,11 +7272,18 @@ export async function exportBatchPdfBytes(
   let runningStartPage = Math.max(1, Number(snapshot.metadata?.startPageNumber ?? 1) || 1);
   let runningBatesNumber = Math.max(0, Math.floor(snapshot.metadata?.batesConfig?.startNumber ?? 1));
 
+  const effectiveSecurity = options?.security ?? snapshot.security ?? snapshot.metadata?.security;
+  const recordOptions: IPdfExportOptions | undefined = isPdfSecurityActive(effectiveSecurity)
+    ? { ...(options ?? {}), security: { enabled: false } }
+    : options;
+
   for (let i = 0; i < records.length; i++) {
     const recordSnap: IPdfUnitData = {
       ...snapshot,
+      ...(isPdfSecurityActive(effectiveSecurity) ? { security: { enabled: false } } : {}),
       metadata: {
         ...(snapshot.metadata ?? {}),
+        ...(isPdfSecurityActive(effectiveSecurity) ? { security: { enabled: false } } : {}),
         startPageNumber: runningStartPage,
         ...(snapshot.metadata?.batesConfig
           ? {
@@ -7258,7 +7295,7 @@ export async function exportBatchPdfBytes(
           : {}),
       },
     };
-    const subBytes = await exportPdfBytes(recordSnap, records[i], options);
+    const subBytes = await exportPdfBytes(recordSnap, records[i], recordOptions);
     const subDoc = await PDFDocument.load(subBytes);
     const copiedPages = await mergedPdf.copyPages(subDoc, subDoc.getPageIndices());
     for (const page of copiedPages) {
@@ -7267,6 +7304,11 @@ export async function exportBatchPdfBytes(
     const subPageCount = Math.max(1, subDoc.getPageCount());
     runningStartPage += subPageCount;
     runningBatesNumber += subPageCount;
+  }
+
+  if (isPdfSecurityActive(effectiveSecurity)) {
+    await applyPdfSecurityToDocument(mergedPdf, effectiveSecurity!);
+    return await mergedPdf.save({ useObjectStreams: false });
   }
 
   return await mergedPdf.save();

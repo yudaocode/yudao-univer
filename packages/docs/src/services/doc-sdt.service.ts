@@ -254,6 +254,14 @@ export class DocSdtService extends Disposable implements IDocSdtService {
             },
           }
         : {}),
+      ...(cached.miniSheets !== undefined || fromSnap.miniSheets
+        ? {
+            miniSheets: {
+              ...(fromSnap.miniSheets ?? {}),
+              ...(cached.miniSheets ?? {}),
+            },
+          }
+        : {}),
     };
   }
 

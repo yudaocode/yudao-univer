@@ -1039,7 +1039,8 @@ export class FPdf {
    * Returns the configured PDF `/Outlines` bookmarks tree.
    */
   getBookmarks(): IPdfBookmarkItem[] {
-    return Tools.deepClone(this.save().metadata?.bookmarks ?? []);
+    const snap = this.save();
+    return Tools.deepClone(snap.bookmarks ?? snap.metadata?.bookmarks ?? []);
   }
 
   /**

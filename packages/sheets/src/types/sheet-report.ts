@@ -73,17 +73,43 @@ export type SheetBarcodeFormat =
   | 'DATAMATRIX'
   | 'PDF417';
 
+export const YUDAO_SHEETS_SPARKLINES = 'YUDAO_SHEETS_SPARKLINES';
+export const YUDAO_SHEETS_OUTLINES = 'YUDAO_SHEETS_OUTLINES';
+export const YUDAO_SHEETS_SHAPES = 'YUDAO_SHEETS_SHAPES';
+export const YUDAO_SHEETS_PIVOTS = 'YUDAO_SHEETS_PIVOTS';
+export const YUDAO_SHEETS_CHARTS = 'YUDAO_SHEETS_CHARTS';
+
 export interface ISheetSparklineConfig {
-  type: 'line' | 'bar' | 'winLoss' | 'winloss';
-  /** A1 range of numeric values, e.g. `'C6:F6'` (row refs auto-shift during vertical list expansion) */
+  type: 'line' | 'bar' | 'column' | 'winLoss' | 'winloss';
+  /** A1 range of numeric values, e.g. `'C6:F6'` or `'Sheet1!A1:D1'` (row refs auto-shift during vertical list expansion) */
   dataRange: string;
+  /** Target cell A1 coordinate (`<xm:sqref>`), e.g. `'E1'` */
+  location?: string;
+  /** Target cell A1 coordinate (`<xm:sqref>`), e.g. `'E1'` */
+  locationRef?: string;
+  /** Alias for `locationRef` (`<xm:sqref>`) */
+  sqref?: string;
+  /** Optional worksheet subUnitId when stored in a flat resource list */
+  sheetId?: string;
   color?: string;
+  /** OOXML `<x14:colorSeries>` alias for `color` */
+  colorSeries?: string;
   negativeColor?: string;
+  /** OOXML `<x14:colorNegative>` alias for `negativeColor` */
+  colorNegative?: string;
+  markerColor?: string;
+  /** OOXML `<x14:colorMarkers>` alias for `markerColor` */
+  colorMarkers?: string;
+  displayXAxis?: boolean;
+  markers?: boolean;
   showHighPoint?: boolean;
   showLowPoint?: boolean;
   showFirstPoint?: boolean;
   showLastPoint?: boolean;
 }
+
+/** Alias for `ISheetSparklineConfig` */
+export type ISheetSparklineEntry = ISheetSparklineConfig;
 
 export interface ISheetDrillDownConfig {
   mode: 'report' | 'url' | 'chart';
@@ -377,14 +403,35 @@ export type SheetFloatingChartType =
 /** Alias for `SheetFloatingChartType` (45 enterprise SVG chart types + legacy aliases) */
 export type SheetChartType = SheetFloatingChartType;
 
-export type SheetChartTrendlineType = 'none' | 'linear' | 'movingAverage' | 'exponential';
+export type SheetChartTrendlineType =
+  | 'none'
+  | 'linear'
+  | 'movingAverage'
+  | 'movingAvg'
+  | 'exponential'
+  | 'polynomial';
+
+export interface ISheetChartTrendlineObject {
+  type: 'linear' | 'exponential' | 'polynomial' | 'movingAvg' | 'movingAverage';
+  order?: number;
+  period?: number;
+  displayEquation?: boolean;
+  displayRSqr?: boolean;
+}
 
 export interface ISheetChartErrorBarConfig {
   seriesIndex: number;
   direction?: 'x' | 'y';
   type?: 'both' | 'plus' | 'minus';
-  valueType: 'percentage' | 'fixed' | 'stdev';
+  valueType: 'percentage' | 'fixed' | 'stdev' | 'fixedVal' | 'stdDev';
   value?: number;
+}
+
+export interface ISheetChartErrorBarsShorthand {
+  type: 'percentage' | 'fixedVal' | 'stdDev' | 'fixed' | 'stdev';
+  value?: number;
+  direction?: 'x' | 'y';
+  barType?: 'both' | 'plus' | 'minus';
 }
 
 export interface ISheetChartThreeDConfig {
@@ -395,6 +442,14 @@ export interface ISheetChartThreeDConfig {
 }
 
 export type SheetChartLegendPosition = 'right' | 'top' | 'bottom' | 'left' | 'topRight';
+
+export type SheetChartLegendPositionInput =
+  | SheetChartLegendPosition
+  | 'b'
+  | 't'
+  | 'l'
+  | 'r'
+  | 'none';
 
 export type SheetChartDataLabelPosition =
   | 'bestFit'
@@ -433,6 +488,10 @@ export interface ISheetChartSeries {
   showMarker?: boolean;
   /** Per-series data label configuration (`<c:dLbls>`) */
   dataLabels?: ISheetChartDataLabels;
+  /** Optional X-value range for `<c:scatterChart>` / `<c:bubbleChart>` */
+  xValueRange?: string;
+  /** Optional bubble size range for `<c:bubbleChart>` (`<c:bubbleSize>`) */
+  bubbleSizeRange?: string;
 }
 
 export interface ISheetFloatingChart {
@@ -459,8 +518,8 @@ export interface ISheetFloatingChart {
   smooth?: boolean;
   /** Legend visibility (`true` default; `false` omits `<c:legend>`) */
   showLegend?: boolean;
-  /** Legend dock position (`'right'` default -> `r | t | b | l | tr`) */
-  legendPosition?: SheetChartLegendPosition;
+  /** Legend dock position (`'right'` default -> `r | t | b | l | tr`, or `'none'` to hide) */
+  legendPosition?: SheetChartLegendPositionInput;
   /** Whether legend overlays the plot area (`<c:overlay val="1"/>`) */
   legendOverlay?: boolean;
   /** Series slicing orientation for rectangular `valueRange` (`'columns'` default) */
@@ -469,16 +528,24 @@ export interface ISheetFloatingChart {
   hasSeriesHeader?: boolean;
   /** Explicit per-series definitions; takes precedence when non-empty while keeping `categoryRange` & `valueRange` populated */
   series?: ISheetChartSeries[];
+  /** 0-based series indices plotted against the right secondary value axis (dual-axis / combo charts) */
+  secondarySeriesIndices?: number[];
+  /** 0-based series indices rendered as line series in `<c:barChart>` + `<c:lineChart>` combo charts */
+  comboLineSeriesIndices?: number[];
   /** Chart-level data label configuration (`<c:dLbls>`) */
   dataLabels?: ISheetChartDataLabels;
+  /** Shorthand boolean toggle for displaying numeric data labels */
+  showDataLabels?: boolean;
+  /** Optional linked PivotTable ID (`ISheetPivotConfig.id`) for dynamic PivotChart refresh */
+  pivotId?: string;
   /** Active linkage filter highlighted via cell or series click */
   activeFilterCategory?: string;
   /** Optional drill-down target triggered when clicking a chart series/item */
   drillDown?: ISheetDrillDownConfig;
-  /** Optional statistical trendline overlay */
-  trendline?: SheetChartTrendlineType;
-  /** Optional per-series error bar whiskers */
-  errorBars?: ISheetChartErrorBarConfig[];
+  /** Optional statistical trendline overlay (string shorthand or structured OOXML spec) */
+  trendline?: SheetChartTrendlineType | ISheetChartTrendlineObject;
+  /** Optional per-series or chart-level error bar whiskers */
+  errorBars?: ISheetChartErrorBarConfig[] | ISheetChartErrorBarsShorthand;
   /** Value axis scaling mode (`'linear'` default or `'log'`) */
   yAxisScale?: 'linear' | 'log';
   /** Logarithmic axis base (default `10`, clamped to `2..1000`, skips `<= 0` points) */
@@ -498,6 +565,9 @@ export interface ISheetFloatingChart {
   /** XLSX drawing anchor kind kept for native chart round-trip (`'oneCell'` default) */
   anchorType?: 'oneCell' | 'twoCell';
 }
+
+/** Alias for `ISheetFloatingChart` */
+export type ISheetChartConfig = ISheetFloatingChart;
 
 export interface ISheetResolvedChartData {
   categories: string[];
@@ -549,16 +619,55 @@ export interface ISheetPivotCalculatedField {
   formula: string;
 }
 
-export interface ISheetPivotConfig {
-  /** Optional A1 source range (defaults to full populated sheet range, row 0 = header) */
-  sourceRange?: string;
-  /** 0-based column indices used as Row Dimensions */
-  rowDimCols: number[];
-  /** 0-based column indices used as Column Dimensions */
-  colDimCols: number[];
-  /** 0-based column index aggregated as Measure */
-  valueCol: number;
+export interface ISheetPivotValueField {
+  /** 0-based source column index (resolved from `field` header name when omitted) */
+  colIndex?: number;
+  /** Source column header name or 0-based index */
+  field?: string | number;
+  /** Display name in pivot output / OOXML `<dataField name="..."/>` */
+  name?: string;
   aggFunc: SheetPivotAggFunc;
+}
+
+export interface ISheetPivotFilterField {
+  /** 0-based source column index (resolved from `field` header name when omitted) */
+  colIndex?: number;
+  /** Source column header name or 0-based index */
+  field?: string | number;
+  /** Allowed filter item strings (empty / undefined = all values) */
+  selectedValues?: string[];
+}
+
+export interface ISheetPivotConfig {
+  /** Unique PivotTable identifier (used by `YUDAO_SHEETS_PIVOTS` and `ISheetChartConfig.pivotId`) */
+  id?: string;
+  /** PivotTable name (`<pivotTableDefinition name="..."/>`) */
+  name?: string;
+  /** Optional A1 source range, e.g. `'Sheet1!A1:E20'` or `'A1:E20'` (defaults to full populated sheet range, row 0 = header) */
+  sourceRange?: string;
+  /** Source worksheet ID when `sourceRange` is unqualified */
+  sourceSheetId?: string;
+  /** Target worksheet ID where the PivotTable is placed */
+  targetSheetId?: string;
+  /** 0-based top-left anchor row on `targetSheetId` (default `0`) */
+  targetRow?: number;
+  /** 0-based top-left anchor column on `targetSheetId` (default `0`) */
+  targetCol?: number;
+  /** Row quadrant fields (header names or 0-based column indices) */
+  rowFields?: Array<string | number>;
+  /** Column quadrant fields (header names or 0-based column indices) */
+  columnFields?: Array<string | number>;
+  /** Values quadrant field specs (`sum`, `count`, `avg`, `max`, `min`, etc.) */
+  valueFields?: ISheetPivotValueField[];
+  /** Filters quadrant (`<pageFields>`) field specs */
+  filterFields?: ISheetPivotFilterField[];
+  /** 0-based column indices used as Row Dimensions */
+  rowDimCols?: number[];
+  /** 0-based column indices used as Column Dimensions */
+  colDimCols?: number[];
+  /** 0-based column index aggregated as primary Measure */
+  valueCol?: number;
+  aggFunc?: SheetPivotAggFunc;
   valueShowAs?: SheetPivotValueShowAs;
   dateGroupBy?: SheetPivotDateGroupBy;
   numberGroup?: ISheetPivotNumberGroup;
@@ -624,7 +733,11 @@ export type SheetFloatingShapeType =
   | 'ellipse'
   | 'diamond'
   | 'arrow'
-  | 'callout';
+  | 'rightArrow'
+  | 'callout'
+  | 'wedgeRoundRectCallout'
+  | 'line'
+  | 'connector';
 
 export interface ISheetFloatingShape {
   id: string;
@@ -634,11 +747,21 @@ export interface ISheetFloatingShape {
   formula?: string;
   fillColor?: string;
   strokeColor?: string;
+  strokeWidth?: number;
   textColor?: string;
+  fontSize?: number;
   left: number;
   top: number;
   width: number;
   height: number;
+  /** Clockwise rotation angle in degrees (`0..360`), mapped to OOXML `<a:xfrm rot="..."/>` (`deg * 60000`) */
+  rotation?: number;
+  /** Optional connected source shape ID for `'line'` / `'connector'` shapes */
+  startShapeId?: string;
+  /** Optional connected target shape ID for `'line'` / `'connector'` shapes */
+  endShapeId?: string;
+  /** Render arrowhead at end of line/connector (`<a:tailEnd type="triangle"/>`) */
+  arrowEnd?: boolean;
 }
 
 export type SheetPrintScaleMode =
@@ -1290,6 +1413,8 @@ export interface ISheetTemplateMetadata extends ISheetLifecycleHooks {
   timelines?: ISheetTimelineConfig[];
   outlines?: ISheetOutlineGroup[];
   shapes?: ISheetFloatingShape[];
+  pivots?: ISheetPivotConfig[];
+  sparklines?: Record<string, ISheetSparklineConfig[]>;
   pivotSources?: Record<string, ISheetPivotProvenance>;
   cellMetaLayout?: SheetCellMetaLayout;
   placeholderSyntax?: SheetPlaceholderSyntax;

@@ -1157,6 +1157,10 @@ export const EvaluateDocTableFormulasCommand: ICommand<IEvaluateDocTableFormulas
 
     const evaluated = evaluateDocTableFormulas(docModel.getSnapshot());
     if (!evaluated.body) return false;
+    sdtService.setTemplateMetadata(
+      docModel.getUnitId(),
+      readDocTemplateMetadataFromSnapshot(evaluated)
+    );
     return executeBodyUpdateViaRichTextMutation(accessor, docModel, evaluated.body, undefined, true);
   },
 };
@@ -1603,3 +1607,4 @@ export * from './doc-wave2.command';
 export * from './doc-batch3.command';
 export * from './doc-round1.command';
 export * from './doc-round3.command';
+export * from './doc-pro.command';

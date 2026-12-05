@@ -1,10 +1,15 @@
 import type { ICellData, IRange, IWorkbookData, IWorksheetData } from '@univerjs/core';
 import type {
   ISheetChartDataLabels,
+  ISheetChartErrorBarConfig,
+  ISheetChartErrorBarsShorthand,
   ISheetChartSeries,
+  ISheetChartTrendlineObject,
   ISheetFloatingChart,
   SheetChartDataLabelPosition,
   SheetChartLegendPosition,
+  SheetChartLegendPositionInput,
+  SheetChartTrendlineType,
   SheetFloatingChartType,
 } from '../types/sheet-report';
 import { colIndexToLetter, parseA1Range } from '../utils/sheet-dataset-engine';
@@ -622,7 +627,16 @@ export const XLSX_CHART_REL_TYPE = `${REL_NS}/chart`;
 type NativeGrouping = 'clustered' | 'stacked' | 'percentStacked' | 'standard';
 
 interface INativeChartSpec {
-  group: 'barChart' | 'lineChart' | 'areaChart' | 'pieChart' | 'doughnutChart';
+  group:
+    | 'barChart'
+    | 'lineChart'
+    | 'areaChart'
+    | 'pieChart'
+    | 'doughnutChart'
+    | 'scatterChart'
+    | 'bubbleChart'
+    | 'radarChart'
+    | 'comboChart';
   barDir?: 'col' | 'bar';
   grouping?: NativeGrouping;
   defaultSmooth?: boolean;
@@ -646,18 +660,27 @@ const NATIVE_CHART_SPECS: Partial<Record<SheetFloatingChartType, INativeChartSpe
   areaPercentStacked: { group: 'areaChart', grouping: 'percentStacked' },
   pie: { group: 'pieChart' },
   doughnut: { group: 'doughnutChart' },
+  scatter: { group: 'scatterChart' },
+  bubble: { group: 'bubbleChart' },
+  radar: { group: 'radarChart' },
+  combo: { group: 'comboChart' },
 };
 
 export const NATIVE_XLSX_CHART_TYPES: readonly SheetFloatingChartType[] = Object.freeze(
   Object.keys(NATIVE_CHART_SPECS) as SheetFloatingChartType[]
 );
 
-const LEGEND_POS_TO_OOXML: Record<SheetChartLegendPosition, string> = {
+const LEGEND_POS_TO_OOXML: Record<SheetChartLegendPositionInput, string> = {
   right: 'r',
   top: 't',
   bottom: 'b',
   left: 'l',
   topRight: 'tr',
+  r: 'r',
+  t: 't',
+  b: 'b',
+  l: 'l',
+  none: 'r',
 };
 
 const OOXML_TO_LEGEND_POS: Record<string, SheetChartLegendPosition> = {
@@ -669,7 +692,9 @@ const OOXML_TO_LEGEND_POS: Record<string, SheetChartLegendPosition> = {
 };
 
 export function isXlsxNativeChartType(chartType: SheetFloatingChartType | undefined): boolean {
-  return Boolean(chartType && NATIVE_CHART_SPECS[chartType]);
+  if (!chartType) return false;
+  if (chartType === 'dualAxis') return true;
+  return Boolean(NATIVE_CHART_SPECS[chartType]);
 }
 
 function isOneDimensionalRange(range: IRange): boolean {
@@ -974,11 +999,17 @@ export interface IXlsxChartPartInfo {
   seriesOrientation?: 'columns' | 'rows';
   hasSeriesHeader?: boolean;
   series?: ISheetChartSeries[];
+  secondarySeriesIndices?: number[];
+  comboLineSeriesIndices?: number[];
+  trendline?: ISheetChartTrendlineObject;
+  errorBars?: ISheetChartErrorBarsShorthand;
   dataLabels?: ISheetChartDataLabels;
+  showDataLabels?: boolean;
   multiLevelCategoryAxis?: boolean;
   plotVisibleOnly?: boolean;
   yAxisScale?: 'log';
   logBase?: number;
+  radarFill?: boolean;
 }
 
 function parseOoxmlDataLabels(
@@ -1037,9 +1068,121 @@ function buildOoxmlDataLabelsXml(dl: ISheetChartDataLabels | undefined): string 
   return `<c:dLbls>${posXml}<c:showLegendKey val="${dl.showLegendKey ? 1 : 0}"/><c:showVal val="${dl.showVal ? 1 : 0}"/><c:showCatName val="${dl.showCatName ? 1 : 0}"/><c:showSerName val="${dl.showSerName ? 1 : 0}"/><c:showPercent val="${dl.showPercent ? 1 : 0}"/><c:showBubbleSize val="0"/></c:dLbls>`;
 }
 
+function buildOoxmlTrendlineXml(
+  rawTrendline: SheetChartTrendlineType | ISheetChartTrendlineObject | undefined
+): string {
+  if (!rawTrendline || rawTrendline === 'none') return '';
+  const spec: ISheetChartTrendlineObject =
+    typeof rawTrendline === 'string' ? { type: rawTrendline } : rawTrendline;
+  const ooxmlType =
+    spec.type === 'linear'
+      ? 'linear'
+      : spec.type === 'exponential'
+        ? 'exp'
+        : spec.type === 'polynomial'
+          ? 'poly'
+          : spec.type === 'movingAvg' || spec.type === 'movingAverage'
+            ? 'movAvg'
+            : null;
+  if (!ooxmlType) return '';
+  const orderXml =
+    ooxmlType === 'poly'
+      ? `<c:order val="${Math.max(2, Math.min(6, Math.round(Number(spec.order) || 2)))}"/>`
+      : '';
+  const periodXml =
+    ooxmlType === 'movAvg'
+      ? `<c:period val="${Math.max(2, Math.round(Number(spec.period) || 2))}"/>`
+      : '';
+  const dispRSqrXml = `<c:dispRSqr val="${spec.displayRSqr ? 1 : 0}"/>`;
+  const dispEqXml = `<c:dispEq val="${spec.displayEquation ? 1 : 0}"/>`;
+  return `<c:trendline><c:trendlineType val="${ooxmlType}"/>${orderXml}${periodXml}${dispRSqrXml}${dispEqXml}</c:trendline>`;
+}
+
+function parseOoxmlTrendlineBlock(
+  trendlineBlock: string
+): ISheetChartTrendlineObject | null {
+  const rawType = tagVal(trendlineBlock, 'trendlineType');
+  let type: ISheetChartTrendlineObject['type'] | null = null;
+  if (rawType === 'linear') type = 'linear';
+  else if (rawType === 'exp') type = 'exponential';
+  else if (rawType === 'poly') type = 'polynomial';
+  else if (rawType === 'movAvg') type = 'movingAvg';
+  if (!type) return null;
+
+  const out: ISheetChartTrendlineObject = { type };
+  if (type === 'polynomial') {
+    const ord = Number(tagVal(trendlineBlock, 'order'));
+    out.order = Number.isFinite(ord) && ord >= 2 ? ord : 2;
+  }
+  if (type === 'movingAvg') {
+    const per = Number(tagVal(trendlineBlock, 'period'));
+    out.period = Number.isFinite(per) && per >= 2 ? per : 2;
+  }
+  const dispEq = parseOoxmlBoolTag(trendlineBlock, 'dispEq');
+  const dispRSqr = parseOoxmlBoolTag(trendlineBlock, 'dispRSqr');
+  if (dispEq !== undefined) out.displayEquation = dispEq;
+  if (dispRSqr !== undefined) out.displayRSqr = dispRSqr;
+  return out;
+}
+
+function buildOoxmlErrorBarsXml(
+  rawErrBars: ISheetChartErrorBarConfig[] | ISheetChartErrorBarsShorthand | undefined,
+  serIdx: number
+): string {
+  if (!rawErrBars) return '';
+  const mapValType = (vt: string): 'percentage' | 'fixedVal' | 'stdDev' => {
+    if (vt === 'percentage') return 'percentage';
+    if (vt === 'stdDev' || vt === 'stdev') return 'stdDev';
+    return 'fixedVal';
+  };
+  if (Array.isArray(rawErrBars)) {
+    return rawErrBars
+      .filter((eb) => eb.seriesIndex === serIdx || eb.seriesIndex === undefined)
+      .map((eb) => {
+        const vt = mapValType(eb.valueType);
+        const valTag =
+          eb.value !== undefined && Number.isFinite(Number(eb.value))
+            ? `<c:val val="${Number(eb.value)}"/>`
+            : vt === 'percentage'
+              ? '<c:val val="10"/>'
+              : vt === 'stdDev'
+                ? '<c:val val="1"/>'
+                : '<c:val val="5"/>';
+        return `<c:errBars><c:errDir val="${eb.direction ?? 'y'}"/><c:errBarType val="${eb.type ?? 'both'}"/><c:errValType val="${vt}"/><c:noEndCap val="0"/>${valTag}</c:errBars>`;
+      })
+      .join('');
+  }
+  const vt = mapValType(rawErrBars.type);
+  const defaultVal = vt === 'percentage' ? 10 : vt === 'stdDev' ? 1 : 5;
+  const numVal =
+    rawErrBars.value !== undefined && Number.isFinite(Number(rawErrBars.value))
+      ? Number(rawErrBars.value)
+      : defaultVal;
+  return `<c:errBars><c:errDir val="${rawErrBars.direction ?? 'y'}"/><c:errBarType val="${rawErrBars.barType ?? 'both'}"/><c:errValType val="${vt}"/><c:noEndCap val="0"/><c:val val="${numVal}"/></c:errBars>`;
+}
+
+function parseOoxmlErrorBarsBlock(
+  errBarsBlock: string
+): ISheetChartErrorBarsShorthand | null {
+  const rawVt = tagVal(errBarsBlock, 'errValType');
+  if (rawVt !== 'percentage' && rawVt !== 'fixedVal' && rawVt !== 'stdDev') {
+    return null;
+  }
+  const out: ISheetChartErrorBarsShorthand = { type: rawVt };
+  const rawVal = tagVal(errBarsBlock, 'val');
+  if (rawVal !== undefined) {
+    const num = Number(rawVal);
+    if (Number.isFinite(num)) out.value = num;
+  }
+  return out;
+}
+
 function resolveChartType(group: string, groupXmlWithoutSer: string): SheetFloatingChartType | null {
   if (group === 'pieChart') return 'pie';
   if (group === 'doughnutChart') return 'doughnut';
+  if (group === 'scatterChart') return 'scatter';
+  if (group === 'bubbleChart') return 'bubble';
+  if (group === 'radarChart') return 'radar';
   const grouping =
     tagVal(groupXmlWithoutSer, 'grouping') ?? (group === 'barChart' ? 'clustered' : 'standard');
   const suffix =
@@ -1071,6 +1214,8 @@ interface IParsedOoxmlSeries {
   valRef: string;
   cat: IQualifiedRange | null;
   catRef: string;
+  bubbleSize?: IQualifiedRange | null;
+  bubbleSizeRef?: string;
   isMultiLvlCat: boolean;
   tx: ParsedSeriesTx;
   color?: string;
@@ -1080,6 +1225,8 @@ interface IParsedOoxmlSeries {
   dataLabels?: ISheetChartDataLabels;
   dPtColors?: string[];
   dPtFromThemeOrTransform?: boolean;
+  fromComboLine?: boolean;
+  fromSecondaryAxis?: boolean;
 }
 
 function extractPrimarySolidFillFromSpPr(
@@ -1111,160 +1258,252 @@ export function parseXlsxChartPart(
   const plotArea = tagBlock(chartBody, 'plotArea');
   if (!chartBody || !plotArea) return null;
 
-  const groups = Array.from(plotArea.matchAll(new RegExp(`<${NS}(\\w+Chart)\\b`, 'g'))).map(
-    (m) => m[1]
+  const groupMatches = Array.from(
+    plotArea.matchAll(new RegExp(`<${NS}(\\w+Chart)\\b[^>]*>([\\s\\S]*?)</${NS}\\1>`, 'g'))
   );
-  if (groups.length !== 1) return null;
-  const group = groups[0];
-  const groupXml = tagBlock(plotArea, group);
-  if (!groupXml) return null;
+  if (groupMatches.length === 0 || groupMatches.length > 2) return null;
 
-  const groupXmlWithoutSer = groupXml.replace(
+  const isCombo =
+    groupMatches.length === 2 &&
+    new Set(groupMatches.map((m) => m[1])).has('barChart') &&
+    new Set(groupMatches.map((m) => m[1])).has('lineChart');
+  if (groupMatches.length === 2 && !isCombo) return null;
+
+  // Identify any secondary right value axes (`axPos val="r"` or `crosses val="max"`)
+  const secondaryAxisIds = new Set<string>();
+  for (const valAxMatch of plotArea.matchAll(
+    new RegExp(`<${NS}valAx\\b[^>]*>([\\s\\S]*?)</${NS}valAx>`, 'g')
+  )) {
+    const axBody = valAxMatch[1];
+    const axId = tagVal(axBody, 'axId');
+    const axPos = tagVal(axBody, 'axPos');
+    const crosses = tagVal(axBody, 'crosses');
+    if (axId && (axPos === 'r' || crosses === 'max')) {
+      secondaryAxisIds.add(axId);
+    }
+  }
+
+  const primaryGroup = groupMatches[0][1];
+  const primaryGroupXml = groupMatches[0][2];
+  const primaryGroupXmlWithoutSer = primaryGroupXml.replace(
     new RegExp(`<${NS}ser\\b(?:[^>]*/>|[^>]*>[\\s\\S]*?</${NS}ser>)`, 'g'),
     ''
   );
-  const chartType = resolveChartType(group, groupXmlWithoutSer);
+  const chartType: SheetFloatingChartType | null = isCombo
+    ? 'combo'
+    : resolveChartType(primaryGroup, primaryGroupXmlWithoutSer);
   if (!chartType) return null;
 
-  const groupSmooth =
-    group === 'lineChart' ? parseOoxmlBoolTag(groupXmlWithoutSer, 'smooth') : undefined;
-  const groupMarker =
-    group === 'lineChart' ? parseOoxmlBoolTag(groupXmlWithoutSer, 'marker') : undefined;
-  const groupDataLabels = parseOoxmlDataLabels(tagBlock(groupXmlWithoutSer, 'dLbls'), false);
+  const radarStyle =
+    primaryGroup === 'radarChart' ? tagVal(primaryGroupXmlWithoutSer, 'radarStyle') : undefined;
+  const radarFill = radarStyle === 'marker' ? false : undefined;
 
+  let groupDataLabels: ISheetChartDataLabels | undefined;
   let droppedTrendlines = 0;
   let droppedErrBars = 0;
+  let parsedTrendline: ISheetChartTrendlineObject | undefined;
+  let parsedErrorBars: ISheetChartErrorBarsShorthand | undefined;
   const droppedColors: string[] = [];
 
   const parsedSeries: IParsedOoxmlSeries[] = [];
   let serXmlIdx = 0;
-  for (const serMatch of groupXml.matchAll(new RegExp(`<${NS}ser\\b[^>]*>([\\s\\S]*?)</${NS}ser>`, 'g'))) {
-    const ser = serMatch[1];
-    const orderRaw = Number(tagVal(ser, 'order'));
-    const order = Number.isFinite(orderRaw) ? orderRaw : serXmlIdx;
-    serXmlIdx++;
 
-    droppedTrendlines += Array.from(
-      ser.matchAll(new RegExp(`<${NS}trendline\\b`, 'g'))
-    ).length;
-    droppedErrBars += Array.from(ser.matchAll(new RegExp(`<${NS}errBars\\b`, 'g'))).length;
-
-    const valBlock = tagBlock(ser, 'val');
-    const val = parseQualifiedRangeRef(refFormula(valBlock));
-    if (!val || !isOneDimensionalRange(val.range)) return null;
-    const valRef = formatQualifiedRangeRef(val.sheetName, val.range);
-
-    const catBlock = tagBlock(ser, 'cat');
-    let cat: IQualifiedRange | null = null;
-    let catRef = '';
-    let isMultiLvlCat = false;
-    if (catBlock) {
-      const multiLvlBlock = tagBlock(catBlock, 'multiLvlStrRef');
-      if (multiLvlBlock !== undefined) {
-        isMultiLvlCat = true;
-      }
-      const catFormula = refFormula(multiLvlBlock ?? catBlock);
-      if (catFormula !== undefined) {
-        cat = parseQualifiedRangeRef(catFormula);
-        if (!cat) return null;
-        catRef = formatQualifiedRangeRef(cat.sheetName, cat.range);
-      }
-    }
-
-    const dPtColors: string[] = [];
-    let dPtFromThemeOrTransform = false;
-    if (group === 'pieChart' || group === 'doughnutChart') {
-      for (const dPtMatch of ser.matchAll(new RegExp(`<${NS}dPt\\b[^>]*>([\\s\\S]*?)</${NS}dPt>`, 'g'))) {
-        const dPtSpPr = tagBlock(dPtMatch[1], 'spPr');
-        const fillInner = extractPrimarySolidFillFromSpPr(dPtSpPr, false);
-        const resolved = resolveSolidFillXml(fillInner, options?.themeColors);
-        if (resolved.color) {
-          dPtColors.push(resolved.color);
-          if (resolved.isThemeOrTransformed) {
-            dPtFromThemeOrTransform = true;
-          }
-        } else if (resolved.droppedTag) {
-          droppedColors.push(resolved.droppedTag);
-        }
-      }
-    }
-
-    const serDataLabels = parseOoxmlDataLabels(
-      tagBlock(ser, 'dLbls'),
-      groupDataLabels !== undefined
-    );
-
-    const serDirectXml = ser.replace(
-      new RegExp(
-        `<${NS}(?:dPt|dLbls|trendline|errBars)\\b(?:[^>]*/>|[^>]*>[\\s\\S]*?</${NS}(?:dPt|dLbls|trendline|errBars)>)`,
-        'g'
-      ),
+  for (const gm of groupMatches) {
+    const group = gm[1];
+    const groupXml = gm[2];
+    const groupXmlWithoutSer = groupXml.replace(
+      new RegExp(`<${NS}ser\\b(?:[^>]*/>|[^>]*>[\\s\\S]*?</${NS}ser>)`, 'g'),
       ''
     );
+    const groupSmooth =
+      group === 'lineChart' || group === 'scatterChart'
+        ? parseOoxmlBoolTag(groupXmlWithoutSer, 'smooth') ??
+          (group === 'scatterChart' &&
+          (tagVal(groupXmlWithoutSer, 'scatterStyle') ?? '').startsWith('smooth')
+            ? true
+            : undefined)
+        : undefined;
+    const groupMarker =
+      group === 'lineChart' ? parseOoxmlBoolTag(groupXmlWithoutSer, 'marker') : undefined;
+    const gDLbls = parseOoxmlDataLabels(tagBlock(groupXmlWithoutSer, 'dLbls'), false);
+    if (!groupDataLabels && gDLbls) {
+      groupDataLabels = gDLbls;
+    }
+    const groupAxIds = Array.from(
+      groupXmlWithoutSer.matchAll(new RegExp(`<${NS}axId\\b[^>]*\\bval="([^"]+)"`, 'g'))
+    ).map((m) => m[1]);
+    const groupUsesSecondaryAxis = groupAxIds.some((id) => secondaryAxisIds.has(id));
 
-    const txBlock = tagBlock(serDirectXml, 'tx');
-    let tx: ParsedSeriesTx = { kind: 'none' };
-    if (txBlock) {
-      const txFormula = refFormula(txBlock);
-      if (txFormula !== undefined) {
-        const txParsed = parseQualifiedRangeRef(txFormula);
-        if (!txParsed) return null;
-        tx = {
-          kind: 'ref',
-          parsed: txParsed,
-          ref: formatQualifiedRangeRef(txParsed.sheetName ?? val.sheetName, txParsed.range),
-        };
-      } else {
-        const richRuns = Array.from(
-          txBlock.matchAll(new RegExp(`<${NS}t>([\\s\\S]*?)</${NS}t>`, 'g'))
-        ).map((m) => unescapeXml(m[1]));
-        const vBody = tagBlock(txBlock, 'v');
-        const literal =
-          richRuns.length > 0 ? richRuns.join('') : vBody !== undefined ? unescapeXml(vBody) : '';
-        if (literal !== '') {
-          tx = { kind: 'literal', text: literal };
+    for (const serMatch of groupXml.matchAll(
+      new RegExp(`<${NS}ser\\b[^>]*>([\\s\\S]*?)</${NS}ser>`, 'g')
+    )) {
+      const ser = serMatch[1];
+      const orderRaw = Number(tagVal(ser, 'order'));
+      const order = Number.isFinite(orderRaw) ? orderRaw : serXmlIdx;
+      serXmlIdx++;
+
+      for (const tlMatch of ser.matchAll(
+        new RegExp(`<${NS}trendline\\b[^>]*>([\\s\\S]*?)</${NS}trendline>`, 'g')
+      )) {
+        const tl = parseOoxmlTrendlineBlock(tlMatch[1]);
+        if (tl) {
+          if (!parsedTrendline) parsedTrendline = tl;
+        } else {
+          droppedTrendlines++;
         }
       }
-    }
-
-    const serSpPr = tagBlock(serDirectXml, 'spPr');
-    const fillInner = extractPrimarySolidFillFromSpPr(serSpPr, group === 'lineChart');
-    const resolvedSerColor = resolveSolidFillXml(fillInner, options?.themeColors);
-    if (resolvedSerColor.droppedTag) {
-      droppedColors.push(resolvedSerColor.droppedTag);
-    }
-    const color = resolvedSerColor.color;
-
-    const rawSmooth = group === 'lineChart' ? parseOoxmlBoolTag(serDirectXml, 'smooth') : undefined;
-
-    let showMarker: boolean | undefined;
-    if (group === 'lineChart') {
-      const markerBlock = tagBlock(serDirectXml, 'marker');
-      const symbolVal = tagVal(markerBlock, 'symbol');
-      if (symbolVal === 'none') {
-        showMarker = false;
-      } else if (symbolVal) {
-        showMarker = true;
-      } else if (groupMarker === false) {
-        showMarker = false;
+      for (const ebMatch of ser.matchAll(
+        new RegExp(`<${NS}errBars\\b[^>]*>([\\s\\S]*?)</${NS}errBars>`, 'g')
+      )) {
+        const eb = parseOoxmlErrorBarsBlock(ebMatch[1]);
+        if (eb) {
+          if (!parsedErrorBars) parsedErrorBars = eb;
+        } else {
+          droppedErrBars++;
+        }
       }
-    }
 
-    parsedSeries.push({
-      order,
-      val,
-      valRef,
-      cat,
-      catRef,
-      isMultiLvlCat,
-      tx,
-      color,
-      colorFromThemeOrTransform: resolvedSerColor.isThemeOrTransformed,
-      rawSmooth,
-      showMarker,
-      ...(serDataLabels ? { dataLabels: serDataLabels } : {}),
-      ...(dPtColors.length > 0 ? { dPtColors, dPtFromThemeOrTransform } : {}),
-    });
+      const isXY = group === 'scatterChart' || group === 'bubbleChart';
+      const valBlock = isXY ? (tagBlock(ser, 'yVal') ?? tagBlock(ser, 'val')) : tagBlock(ser, 'val');
+      const val = parseQualifiedRangeRef(refFormula(valBlock));
+      if (!val || !isOneDimensionalRange(val.range)) return null;
+      const valRef = formatQualifiedRangeRef(val.sheetName, val.range);
+
+      const catBlock = isXY ? (tagBlock(ser, 'xVal') ?? tagBlock(ser, 'cat')) : tagBlock(ser, 'cat');
+      let cat: IQualifiedRange | null = null;
+      let catRef = '';
+      let isMultiLvlCat = false;
+      if (catBlock) {
+        const multiLvlBlock = tagBlock(catBlock, 'multiLvlStrRef');
+        if (multiLvlBlock !== undefined) {
+          isMultiLvlCat = true;
+        }
+        const catFormula = refFormula(multiLvlBlock ?? catBlock);
+        if (catFormula !== undefined) {
+          cat = parseQualifiedRangeRef(catFormula);
+          if (!cat) return null;
+          catRef = formatQualifiedRangeRef(cat.sheetName, cat.range);
+        }
+      }
+
+      let bubbleSize: IQualifiedRange | null = null;
+      let bubbleSizeRef: string | undefined;
+      if (group === 'bubbleChart') {
+        const bBlock = tagBlock(ser, 'bubbleSize');
+        const bFormula = refFormula(bBlock);
+        if (bFormula !== undefined) {
+          bubbleSize = parseQualifiedRangeRef(bFormula);
+          if (bubbleSize) {
+            bubbleSizeRef = formatQualifiedRangeRef(bubbleSize.sheetName, bubbleSize.range);
+          }
+        }
+      }
+
+      const dPtColors: string[] = [];
+      let dPtFromThemeOrTransform = false;
+      if (group === 'pieChart' || group === 'doughnutChart') {
+        for (const dPtMatch of ser.matchAll(
+          new RegExp(`<${NS}dPt\\b[^>]*>([\\s\\S]*?)</${NS}dPt>`, 'g')
+        )) {
+          const dPtSpPr = tagBlock(dPtMatch[1], 'spPr');
+          const fillInner = extractPrimarySolidFillFromSpPr(dPtSpPr, false);
+          const resolved = resolveSolidFillXml(fillInner, options?.themeColors);
+          if (resolved.color) {
+            dPtColors.push(resolved.color);
+            if (resolved.isThemeOrTransformed) {
+              dPtFromThemeOrTransform = true;
+            }
+          } else if (resolved.droppedTag) {
+            droppedColors.push(resolved.droppedTag);
+          }
+        }
+      }
+
+      const serDataLabels = parseOoxmlDataLabels(
+        tagBlock(ser, 'dLbls'),
+        groupDataLabels !== undefined
+      );
+
+      const serDirectXml = ser.replace(
+        new RegExp(
+          `<${NS}(?:dPt|dLbls|trendline|errBars)\\b(?:[^>]*/>|[^>]*>[\\s\\S]*?</${NS}(?:dPt|dLbls|trendline|errBars)>)`,
+          'g'
+        ),
+        ''
+      );
+
+      const txBlock = tagBlock(serDirectXml, 'tx');
+      let tx: ParsedSeriesTx = { kind: 'none' };
+      if (txBlock) {
+        const txFormula = refFormula(txBlock);
+        if (txFormula !== undefined) {
+          const txParsed = parseQualifiedRangeRef(txFormula);
+          if (!txParsed) return null;
+          tx = {
+            kind: 'ref',
+            parsed: txParsed,
+            ref: formatQualifiedRangeRef(txParsed.sheetName ?? val.sheetName, txParsed.range),
+          };
+        } else {
+          const richRuns = Array.from(
+            txBlock.matchAll(new RegExp(`<${NS}t>([\\s\\S]*?)</${NS}t>`, 'g'))
+          ).map((m) => unescapeXml(m[1]));
+          const vBody = tagBlock(txBlock, 'v');
+          const literal =
+            richRuns.length > 0 ? richRuns.join('') : vBody !== undefined ? unescapeXml(vBody) : '';
+          if (literal !== '') {
+            tx = { kind: 'literal', text: literal };
+          }
+        }
+      }
+
+      const serSpPr = tagBlock(serDirectXml, 'spPr');
+      const preferStroke =
+        group === 'lineChart' || group === 'scatterChart' || (group === 'radarChart' && radarFill === false);
+      const fillInner = extractPrimarySolidFillFromSpPr(serSpPr, preferStroke);
+      const resolvedSerColor = resolveSolidFillXml(fillInner, options?.themeColors);
+      if (resolvedSerColor.droppedTag) {
+        droppedColors.push(resolvedSerColor.droppedTag);
+      }
+      const color = resolvedSerColor.color;
+
+      const rawSmooth =
+        group === 'lineChart' || group === 'scatterChart'
+          ? (parseOoxmlBoolTag(serDirectXml, 'smooth') ?? groupSmooth)
+          : undefined;
+
+      let showMarker: boolean | undefined;
+      if (group === 'lineChart') {
+        const markerBlock = tagBlock(serDirectXml, 'marker');
+        const symbolVal = tagVal(markerBlock, 'symbol');
+        if (symbolVal === 'none') {
+          showMarker = false;
+        } else if (symbolVal) {
+          showMarker = true;
+        } else if (groupMarker === false) {
+          showMarker = false;
+        }
+      }
+
+      parsedSeries.push({
+        order,
+        val,
+        valRef,
+        cat,
+        catRef,
+        ...(bubbleSizeRef ? { bubbleSize, bubbleSizeRef } : {}),
+        isMultiLvlCat,
+        tx,
+        color,
+        colorFromThemeOrTransform: resolvedSerColor.isThemeOrTransformed,
+        rawSmooth,
+        showMarker,
+        ...(serDataLabels ? { dataLabels: serDataLabels } : {}),
+        ...(dPtColors.length > 0 ? { dPtColors, dPtFromThemeOrTransform } : {}),
+        ...(isCombo && group === 'lineChart' ? { fromComboLine: true } : {}),
+        ...(groupUsesSecondaryAxis ? { fromSecondaryAxis: true } : {}),
+      });
+    }
   }
 
   if (parsedSeries.length === 0) return null;
@@ -1364,22 +1603,32 @@ export function parseXlsxChartPart(
     parsedSeries.every((s) => matchesAdjacentHeader(s, inferredOrientation));
   const allNoHeader = parsedSeries.every((s) => s.tx.kind === 'none');
 
-  // Smoothness evaluation for `<c:lineChart>`
-  const effSmoothFlags =
-    group === 'lineChart'
-      ? parsedSeries.map((s) => (s.rawSmooth !== undefined ? s.rawSmooth : Boolean(groupSmooth)))
-      : [];
-  const allSmooth = group === 'lineChart' && effSmoothFlags.length > 0 && effSmoothFlags.every(Boolean);
-  const anySmooth = group === 'lineChart' && effSmoothFlags.some(Boolean);
+  // Smoothness evaluation for `<c:lineChart>` / `<c:scatterChart>`
+  const isSmoothCapable = primaryGroup === 'lineChart' || primaryGroup === 'scatterChart';
+  const effSmoothFlags = isSmoothCapable
+    ? parsedSeries.map((s) => Boolean(s.rawSmooth))
+    : [];
+  const allSmooth = isSmoothCapable && effSmoothFlags.length > 0 && effSmoothFlags.every(Boolean);
+  const anySmooth = isSmoothCapable && effSmoothFlags.some(Boolean);
   const hasMixedSmooth = anySmooth && !allSmooth;
 
   const anyMarkerHidden = parsedSeries.some((s) => s.showMarker === false);
   const anySeriesDataLabels = parsedSeries.some((s) => s.dataLabels !== undefined);
+  const anyCustomBubbleSize = parsedSeries.some(
+    (s) => s.bubbleSizeRef !== undefined && s.bubbleSizeRef !== s.valRef
+  );
   const multiLevelCategoryAxis = parsedSeries.some((s) => s.isMultiLvlCat);
+
+  const comboLineIndices: number[] = [];
+  const secondaryIndices: number[] = [];
+  parsedSeries.forEach((s, idx) => {
+    if (s.fromComboLine) comboLineIndices.push(idx);
+    if (s.fromSecondaryAxis) secondaryIndices.push(idx);
+  });
 
   // Palette / custom color detection
   let palette: string[] | undefined;
-  if (group === 'pieChart' || group === 'doughnutChart') {
+  if (primaryGroup === 'pieChart' || primaryGroup === 'doughnutChart') {
     const sliceColors = first.dPtColors;
     if (
       sliceColors &&
@@ -1404,7 +1653,8 @@ export function parseXlsxChartPart(
     !(allStandardHeader || allNoHeader) ||
     hasMixedSmooth ||
     anyMarkerHidden ||
-    anySeriesDataLabels;
+    anySeriesDataLabels ||
+    anyCustomBubbleSize;
 
   const categoryRange = first.catRef;
   let valueRange: string;
@@ -1440,6 +1690,12 @@ export function parseXlsxChartPart(
         };
         if (s.catRef !== categoryRange) {
           item.categoryRange = s.catRef;
+          if (primaryGroup === 'scatterChart' || primaryGroup === 'bubbleChart') {
+            item.xValueRange = s.catRef;
+          }
+        }
+        if (s.bubbleSizeRef) {
+          item.bubbleSizeRange = s.bubbleSizeRef;
         }
         if (s.tx.kind === 'literal') {
           item.name = s.tx.text;
@@ -1518,10 +1774,16 @@ export function parseXlsxChartPart(
     ...(inferredOrientation === 'rows' ? { seriesOrientation: 'rows' as const } : {}),
     ...(!needsExplicitSeries && allNoHeader ? { hasSeriesHeader: false } : {}),
     ...(series ? { series } : {}),
+    ...(comboLineIndices.length > 0 ? { comboLineSeriesIndices: comboLineIndices } : {}),
+    ...(secondaryIndices.length > 0 ? { secondarySeriesIndices: secondaryIndices } : {}),
+    ...(parsedTrendline ? { trendline: parsedTrendline } : {}),
+    ...(parsedErrorBars ? { errorBars: parsedErrorBars } : {}),
     ...(groupDataLabels ? { dataLabels: groupDataLabels } : {}),
+    ...(groupDataLabels?.showVal ? { showDataLabels: true } : {}),
     ...(multiLevelCategoryAxis ? { multiLevelCategoryAxis: true } : {}),
     ...(plotVisOnly === false ? { plotVisibleOnly: false } : {}),
     ...(Number.isFinite(logBase) && logBase >= 2 ? { yAxisScale: 'log' as const, logBase } : {}),
+    ...(radarFill !== undefined ? { radarFill } : {}),
   };
 }
 
@@ -1623,7 +1885,8 @@ export function buildXlsxChartAnchorXml(
   const width = Math.max(1, Number(chart.width) || 480);
   const height = Math.max(1, Number(chart.height) || 288);
   const from = sheetPxToAnchorCell(sheet, left, top);
-  const frameXml = `<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${frameId}" name="${escapeXml(chart.title || `Chart ${frameId}`)}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="${CHART_NS}"><c:chart xmlns:c="${CHART_NS}" r:id="${relId}"/></a:graphicData></a:graphic></xdr:graphicFrame>`;
+  const descrAttr = chart.pivotId ? ` descr="${escapeXml(`yudao-pivot:${chart.pivotId}`)}"` : '';
+  const frameXml = `<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${frameId}" name="${escapeXml(chart.title || `Chart ${frameId}`)}"${descrAttr}/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="${CHART_NS}"><c:chart xmlns:c="${CHART_NS}" r:id="${relId}"/></a:graphicData></a:graphic></xdr:graphicFrame>`;
   if (chart.anchorType === 'twoCell') {
     const to = sheetPxToAnchorCell(sheet, left + width, top + height);
     return `<xdr:twoCellAnchor>${anchorCellXml('from', from)}${anchorCellXml('to', to)}${frameXml}<xdr:clientData/></xdr:twoCellAnchor>`;
@@ -1813,7 +2076,9 @@ export function buildXlsxChartPartXmlWithResult(
       },
     };
   }
-  const spec = NATIVE_CHART_SPECS[chart.chartType];
+  const effectiveChartType: SheetFloatingChartType =
+    chart.chartType === 'dualAxis' ? 'combo' : chart.chartType;
+  const spec = NATIVE_CHART_SPECS[effectiveChartType];
   if (!spec) {
     return {
       ok: false,
@@ -1864,9 +2129,62 @@ export function buildXlsxChartPartXmlWithResult(
     }
   }
 
-  const seriesXml: string[] = [];
-  const serSmoothFlags: boolean[] = [];
-  const serMarkerFlags: Array<boolean | undefined> = [];
+  interface IBuiltSeriesEntry {
+    idx: number;
+    xml: string;
+    asComboBarXml?: string;
+    asComboLineXml?: string;
+    smooth: boolean;
+    showMarker?: boolean;
+  }
+
+  const builtSeries: IBuiltSeriesEntry[] = [];
+
+  const convertCatToXValXml = (catXml: string): string => {
+    if (!catXml) return '';
+    return catXml.replace(/^<c:cat>/, '<c:xVal>').replace(/<\/c:cat>$/, '</c:xVal>');
+  };
+
+  const buildBubbleSizeXml = (
+    rawBubbleRange: string | undefined,
+    fallbackSheetName: string | undefined,
+    fallbackRange: IRange,
+    fallbackValues: unknown[]
+  ): { ok: true; xml: string } | { ok: false; failure: IXlsxChartBuildFailure } => {
+    if (rawBubbleRange && rawBubbleRange.trim() !== '') {
+      const bParsed = parseQualifiedRangeRef(rawBubbleRange);
+      if (!bParsed || !isOneDimensionalRange(bParsed.range)) {
+        return {
+          ok: false,
+          failure: {
+            code: 'CHART_BUILD_SKIPPED',
+            message: `气泡图 bubbleSizeRange 无效: ${rawBubbleRange}`,
+            ref: rawBubbleRange,
+          },
+        };
+      }
+      const bSheetRes = resolveExplicitOrBaseSheet(
+        workbook,
+        bParsed.sheetName,
+        baseSheet,
+        rawBubbleRange
+      );
+      if (!bSheetRes.ok) return bSheetRes;
+      const bVals = cellsInRange(bSheetRes.sheet, bParsed.range);
+      return {
+        ok: true,
+        xml: `<c:bubbleSize><c:numRef><c:f>${escapeXml(
+          formatQualifiedRangeRef(bSheetRes.sheetName, bParsed.range)
+        )}</c:f>${cacheXml('num', bVals)}</c:numRef></c:bubbleSize>`,
+      };
+    }
+    return {
+      ok: true,
+      xml: `<c:bubbleSize><c:numRef><c:f>${escapeXml(
+        formatQualifiedRangeRef(fallbackSheetName, fallbackRange)
+      )}</c:f>${cacheXml('num', fallbackValues)}</c:numRef></c:bubbleSize>`,
+    };
+  };
 
   const appendSeriesXml = (
     idx: number,
@@ -1875,28 +2193,44 @@ export function buildXlsxChartPartXmlWithResult(
     valSheetName: string | undefined,
     sliceRange: IRange,
     valValues: unknown[],
-    serCfg?: ISheetChartSeries
+    serCfg?: ISheetChartSeries,
+    bubbleSizeXml = ''
   ) => {
-    const valXml = `<c:val><c:numRef><c:f>${escapeXml(
+    const isXY = spec.group === 'scatterChart' || spec.group === 'bubbleChart';
+    const valTag = isXY ? 'yVal' : 'val';
+    const valXml = `<c:${valTag}><c:numRef><c:f>${escapeXml(
       formatQualifiedRangeRef(valSheetName, sliceRange)
-    )}</c:f>${cacheXml('num', valValues)}</c:numRef></c:val>`;
+    )}</c:f>${cacheXml('num', valValues)}</c:numRef></c:${valTag}>`;
+    const effectiveCatOrXXml = isXY ? convertCatToXValXml(catXml) : catXml;
     const color =
       normalizeRgbHex6(serCfg?.color) ??
       normalizeRgbHex6(chart.palette?.[idx]) ??
       defaultSeriesColor(idx);
     const serSmooth = Boolean(serCfg?.smooth ?? chart.smooth ?? spec.defaultSmooth);
-    serSmoothFlags.push(serSmooth);
-    serMarkerFlags.push(serCfg?.showMarker);
 
-    // Schema order: tx, spPr, (marker | invertIfNegative), dPt*, dLbls, cat, val, smooth.
+    const trendlineXml = idx === 0 ? buildOoxmlTrendlineXml(chart.trendline) : '';
+    const errBarsXml = buildOoxmlErrorBarsXml(chart.errorBars, idx);
+    const serDLblsXml = buildOoxmlDataLabelsXml(serCfg?.dataLabels);
+
+    const barStyleXml = `<c:spPr>${solidFillXml(color)}</c:spPr><c:invertIfNegative val="0"/>`;
+    const markerXml =
+      serCfg?.showMarker === false ? '<c:marker><c:symbol val="none"/></c:marker>' : '';
+    const lineStyleXml = `<c:spPr><a:ln w="28575" cap="rnd">${solidFillXml(color)}<a:round/></a:ln></c:spPr>${markerXml}`;
+
     let styleXml = '';
     if (spec.group === 'barChart') {
-      styleXml = `<c:spPr>${solidFillXml(color)}</c:spPr><c:invertIfNegative val="0"/>`;
-    } else if (spec.group === 'lineChart') {
-      const markerXml = serCfg?.showMarker === false ? '<c:marker><c:symbol val="none"/></c:marker>' : '';
-      styleXml = `<c:spPr><a:ln w="28575" cap="rnd">${solidFillXml(color)}<a:round/></a:ln></c:spPr>${markerXml}`;
-    } else if (spec.group === 'areaChart') {
+      styleXml = barStyleXml;
+    } else if (spec.group === 'lineChart' || spec.group === 'scatterChart') {
+      styleXml = lineStyleXml;
+    } else if (spec.group === 'radarChart') {
+      styleXml =
+        chart.radarFill === false
+          ? `<c:spPr><a:noFill/><a:ln w="28575" cap="rnd">${solidFillXml(color)}</a:ln></c:spPr>`
+          : `<c:spPr>${solidFillXml(color)}<a:ln w="22225">${solidFillXml(color)}</a:ln></c:spPr>`;
+    } else if (spec.group === 'areaChart' || spec.group === 'bubbleChart') {
       styleXml = `<c:spPr>${solidFillXml(color)}</c:spPr>`;
+    } else if (spec.group === 'comboChart') {
+      styleXml = barStyleXml;
     } else {
       // Pie / doughnut: one color per slice, white separators; no series-level fill.
       styleXml = valValues
@@ -1909,11 +2243,31 @@ export function buildXlsxChartPartXmlWithResult(
         })
         .join('');
     }
-    const serDLblsXml = buildOoxmlDataLabelsXml(serCfg?.dataLabels);
-    const lineExtra = spec.group === 'lineChart' ? `<c:smooth val="${serSmooth ? 1 : 0}"/>` : '';
-    seriesXml.push(
-      `<c:ser><c:idx val="${idx}"/><c:order val="${idx}"/>${txXml}${styleXml}${serDLblsXml}${catXml}${valXml}${lineExtra}</c:ser>`
-    );
+
+    const lineExtra =
+      spec.group === 'lineChart' || spec.group === 'scatterChart'
+        ? `<c:smooth val="${serSmooth ? 1 : 0}"/>`
+        : '';
+    const bubbleExtra = spec.group === 'bubbleChart' ? `${bubbleSizeXml}<c:bubble3D val="0"/>` : '';
+
+    const xml = `<c:ser><c:idx val="${idx}"/><c:order val="${idx}"/>${txXml}${styleXml}${serDLblsXml}${trendlineXml}${errBarsXml}${effectiveCatOrXXml}${valXml}${bubbleExtra}${lineExtra}</c:ser>`;
+    const asComboBarXml =
+      spec.group === 'comboChart'
+        ? `<c:ser><c:idx val="${idx}"/><c:order val="${idx}"/>${txXml}${barStyleXml}${serDLblsXml}${trendlineXml}${errBarsXml}${catXml}${valXml}</c:ser>`
+        : undefined;
+    const asComboLineXml =
+      spec.group === 'comboChart'
+        ? `<c:ser><c:idx val="${idx}"/><c:order val="${idx}"/>${txXml}${lineStyleXml}${serDLblsXml}${trendlineXml}${errBarsXml}${catXml}${valXml}<c:smooth val="${serSmooth ? 1 : 0}"/></c:ser>`
+        : undefined;
+
+    builtSeries.push({
+      idx,
+      xml,
+      asComboBarXml,
+      asComboLineXml,
+      smooth: serSmooth,
+      showMarker: serCfg?.showMarker,
+    });
   };
 
   if (Array.isArray(chart.series) && chart.series.length > 0) {
@@ -1960,13 +2314,25 @@ export function buildXlsxChartPartXmlWithResult(
           valParsed.range.startColumn === valParsed.range.endColumn &&
           chart.seriesOrientation === 'rows');
 
-      const rawCat = serCfg.categoryRange !== undefined ? serCfg.categoryRange : chart.categoryRange;
+      const rawCat =
+        serCfg.xValueRange !== undefined
+          ? serCfg.xValueRange
+          : serCfg.categoryRange !== undefined
+            ? serCfg.categoryRange
+            : chart.categoryRange;
       const catRes = buildCategoryXml(rawCat, baseSheet, workbook, {
         isRowOriented: isRow,
         multiLevelCategoryAxis: chart.multiLevelCategoryAxis,
       });
       if (!catRes.ok) {
         return { ok: false, reason: catRes.failure };
+      }
+
+      let bubbleSizeXml = '';
+      if (spec.group === 'bubbleChart') {
+        const bRes = buildBubbleSizeXml(serCfg.bubbleSizeRange, valName, valParsed.range, valValues);
+        if (!bRes.ok) return { ok: false, reason: bRes.failure };
+        bubbleSizeXml = bRes.xml;
       }
 
       let txXml = '';
@@ -2009,7 +2375,7 @@ export function buildXlsxChartPartXmlWithResult(
         txXml = buildImplicitHeaderTxXml(valSheet, valName, valParsed.range, isRow);
       }
 
-      appendSeriesXml(idx, txXml, catRes.xml, valName, valParsed.range, valValues, serCfg);
+      appendSeriesXml(idx, txXml, catRes.xml, valName, valParsed.range, valValues, serCfg, bubbleSizeXml);
     }
   } else {
     const effectiveValueRange =
@@ -2058,7 +2424,34 @@ export function buildXlsxChartPartXmlWithResult(
     const valSheet = valSheetRes.sheet;
     const valName = valSheetRes.sheetName;
 
-    if (isRows) {
+    if (spec.group === 'bubbleChart' && !isRows && val.range.endColumn - val.range.startColumn + 1 === 2) {
+      // 2-column valueRange on bubble chart: col 0 = Y, col 1 = BubbleSize
+      const yRange: IRange = {
+        startRow: val.range.startRow,
+        endRow: val.range.endRow,
+        startColumn: val.range.startColumn,
+        endColumn: val.range.startColumn,
+      };
+      const szRange: IRange = {
+        startRow: val.range.startRow,
+        endRow: val.range.endRow,
+        startColumn: val.range.endColumn,
+        endColumn: val.range.endColumn,
+      };
+      const txXml =
+        chart.hasSeriesHeader === false
+          ? ''
+          : buildImplicitHeaderTxXml(valSheet, valName, yRange, false);
+      const yVals = cellsInRange(valSheet, yRange);
+      const bRes = buildBubbleSizeXml(
+        formatQualifiedRangeRef(valName, szRange),
+        valName,
+        yRange,
+        yVals
+      );
+      if (!bRes.ok) return { ok: false, reason: bRes.failure };
+      appendSeriesXml(0, txXml, sharedCatXml, valName, yRange, yVals, undefined, bRes.xml);
+    } else if (isRows) {
       for (let r = val.range.startRow; r <= val.range.endRow; r++) {
         const idx = r - val.range.startRow;
         const rowRange: IRange = {
@@ -2072,7 +2465,13 @@ export function buildXlsxChartPartXmlWithResult(
             ? ''
             : buildImplicitHeaderTxXml(valSheet, valName, rowRange, true);
         const rowValues = cellsInRange(valSheet, rowRange);
-        appendSeriesXml(idx, txXml, sharedCatXml, valName, rowRange, rowValues);
+        let bXml = '';
+        if (spec.group === 'bubbleChart') {
+          const bRes = buildBubbleSizeXml(undefined, valName, rowRange, rowValues);
+          if (!bRes.ok) return { ok: false, reason: bRes.failure };
+          bXml = bRes.xml;
+        }
+        appendSeriesXml(idx, txXml, sharedCatXml, valName, rowRange, rowValues, undefined, bXml);
       }
     } else {
       for (let c = val.range.startColumn; c <= val.range.endColumn; c++) {
@@ -2088,17 +2487,63 @@ export function buildXlsxChartPartXmlWithResult(
             ? ''
             : buildImplicitHeaderTxXml(valSheet, valName, colRange, false);
         const colValues = cellsInRange(valSheet, colRange);
-        appendSeriesXml(idx, txXml, sharedCatXml, valName, colRange, colValues);
+        let bXml = '';
+        if (spec.group === 'bubbleChart') {
+          const bRes = buildBubbleSizeXml(undefined, valName, colRange, colValues);
+          if (!bRes.ok) return { ok: false, reason: bRes.failure };
+          bXml = bRes.xml;
+        }
+        appendSeriesXml(idx, txXml, sharedCatXml, valName, colRange, colValues, undefined, bXml);
       }
     }
   }
 
   const catAxId = 500000001;
   const valAxId = 500000002;
+  const catAx2Id = 500000003;
+  const valAx2Id = 500000004;
   const isPie = spec.group === 'pieChart' || spec.group === 'doughnutChart';
-  const chartDLblsXml = buildOoxmlDataLabelsXml(chart.dataLabels);
+  const isXYAxes = spec.group === 'scatterChart' || spec.group === 'bubbleChart';
+  const effectiveDataLabels: ISheetChartDataLabels | undefined =
+    chart.dataLabels ?? (chart.showDataLabels ? { showVal: true } : undefined);
+  const chartDLblsXml = buildOoxmlDataLabelsXml(effectiveDataLabels);
+  const seriesXml = builtSeries.map((s) => s.xml);
+  const serSmoothFlags = builtSeries.map((s) => s.smooth);
+  const serMarkerFlags = builtSeries.map((s) => s.showMarker);
+
   let groupXml: string;
-  if (spec.group === 'barChart') {
+  let useSecondaryRightAxis = false;
+
+  if (spec.group === 'comboChart') {
+    const n = builtSeries.length;
+    const lineSet =
+      chart.comboLineSeriesIndices && chart.comboLineSeriesIndices.length > 0
+        ? new Set(chart.comboLineSeriesIndices)
+        : chart.secondarySeriesIndices && chart.secondarySeriesIndices.length > 0
+          ? new Set(chart.secondarySeriesIndices)
+          : new Set(n >= 2 ? [n - 1] : []);
+    const secSet =
+      chart.secondarySeriesIndices && chart.secondarySeriesIndices.length > 0
+        ? new Set(chart.secondarySeriesIndices)
+        : lineSet;
+    const barEntries = builtSeries.filter((s) => !lineSet.has(s.idx));
+    const lineEntries = builtSeries.filter((s) => lineSet.has(s.idx));
+    useSecondaryRightAxis = secSet.size > 0 && lineEntries.length > 0 && barEntries.length > 0;
+
+    const lineCatAxRef = useSecondaryRightAxis ? catAx2Id : catAxId;
+    const lineValAxRef = useSecondaryRightAxis ? valAx2Id : valAxId;
+    const barXml =
+      barEntries.length > 0
+        ? `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>${barEntries.map((s) => s.asComboBarXml).join('')}${chartDLblsXml}<c:gapWidth val="150"/><c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:barChart>`
+        : '';
+    const lineAllSmooth = lineEntries.length > 0 && lineEntries.every((s) => s.smooth);
+    const lineAnyMarker = lineEntries.some((s) => s.showMarker !== false);
+    const lineXml =
+      lineEntries.length > 0
+        ? `<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${lineEntries.map((s) => s.asComboLineXml).join('')}${barEntries.length === 0 ? chartDLblsXml : ''}<c:marker val="${lineAnyMarker ? 1 : 0}"/><c:smooth val="${lineAllSmooth ? 1 : 0}"/><c:axId val="${lineCatAxRef}"/><c:axId val="${lineValAxRef}"/></c:lineChart>`
+        : '';
+    groupXml = `${barXml}${lineXml}`;
+  } else if (spec.group === 'barChart') {
     const stacked = spec.grouping === 'stacked' || spec.grouping === 'percentStacked';
     groupXml = `<c:barChart><c:barDir val="${spec.barDir}"/><c:grouping val="${spec.grouping}"/><c:varyColors val="0"/>${seriesXml.join('')}${chartDLblsXml}<c:gapWidth val="150"/>${stacked ? '<c:overlap val="100"/>' : ''}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:barChart>`;
   } else if (spec.group === 'lineChart') {
@@ -2107,6 +2552,13 @@ export function buildXlsxChartPartXmlWithResult(
     groupXml = `<c:lineChart><c:grouping val="${spec.grouping}"/><c:varyColors val="0"/>${seriesXml.join('')}${chartDLblsXml}<c:marker val="${anyMarkerShown ? 1 : 0}"/><c:smooth val="${allSmooth ? 1 : 0}"/><c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:lineChart>`;
   } else if (spec.group === 'areaChart') {
     groupXml = `<c:areaChart><c:grouping val="${spec.grouping}"/><c:varyColors val="0"/>${seriesXml.join('')}${chartDLblsXml}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:areaChart>`;
+  } else if (spec.group === 'scatterChart') {
+    const allSmooth = serSmoothFlags.length > 0 && serSmoothFlags.every(Boolean);
+    groupXml = `<c:scatterChart><c:scatterStyle val="${allSmooth ? 'smoothMarker' : 'lineMarker'}"/><c:varyColors val="0"/>${seriesXml.join('')}${chartDLblsXml}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:scatterChart>`;
+  } else if (spec.group === 'bubbleChart') {
+    groupXml = `<c:bubbleChart><c:varyColors val="0"/>${seriesXml.join('')}${chartDLblsXml}<c:bubbleScale val="100"/><c:showNegBubbles val="0"/><c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:bubbleChart>`;
+  } else if (spec.group === 'radarChart') {
+    groupXml = `<c:radarChart><c:radarStyle val="${chart.radarFill === false ? 'marker' : 'filled'}"/><c:varyColors val="0"/>${seriesXml.join('')}${chartDLblsXml}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:radarChart>`;
   } else {
     groupXml = `<c:${spec.group}><c:varyColors val="1"/>${seriesXml.join('')}${chartDLblsXml}<c:firstSliceAng val="0"/>${spec.group === 'doughnutChart' ? '<c:holeSize val="50"/>' : ''}</c:${spec.group}>`;
   }
@@ -2114,19 +2566,32 @@ export function buildXlsxChartPartXmlWithResult(
   const horizontal = spec.barDir === 'bar';
   const logBase =
     chart.yAxisScale === 'log' ? Math.min(1000, Math.max(2, Number(chart.logBase) || 10)) : undefined;
-  const axesXml = isPie
-    ? ''
-    : `<c:catAx><c:axId val="${catAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${horizontal ? 'l' : 'b'}"/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="${valAxId}"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>` +
-      `<c:valAx><c:axId val="${valAxId}"/><c:scaling>${logBase ? `<c:logBase val="${logBase}"/>` : ''}<c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${horizontal ? 'b' : 'l'}"/><c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="${catAxId}"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>`;
+  let axesXml = '';
+  if (!isPie) {
+    if (isXYAxes) {
+      axesXml =
+        `<c:valAx><c:axId val="${catAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="${valAxId}"/><c:crosses val="autoZero"/><c:crossBetween val="midCat"/></c:valAx>` +
+        `<c:valAx><c:axId val="${valAxId}"/><c:scaling>${logBase ? `<c:logBase val="${logBase}"/>` : ''}<c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="${catAxId}"/><c:crosses val="autoZero"/><c:crossBetween val="midCat"/></c:valAx>`;
+    } else {
+      const secondaryAxesXml = useSecondaryRightAxis
+        ? `<c:catAx><c:axId val="${catAx2Id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="t"/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="none"/><c:crossAx val="${valAx2Id}"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/></c:catAx>` +
+          `<c:valAx><c:axId val="${valAx2Id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="${catAx2Id}"/><c:crosses val="max"/><c:crossBetween val="between"/></c:valAx>`
+        : '';
+      axesXml =
+        `<c:catAx><c:axId val="${catAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${horizontal ? 'l' : 'b'}"/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="${valAxId}"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>` +
+        `<c:valAx><c:axId val="${valAxId}"/><c:scaling>${logBase ? `<c:logBase val="${logBase}"/>` : ''}<c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${horizontal ? 'b' : 'l'}"/><c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="${catAxId}"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>` +
+        secondaryAxesXml;
+    }
+  }
 
   const titleXml = chart.title
     ? `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${escapeXml(chart.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>`
     : '';
 
-  const legendXml =
-    chart.showLegend === false
-      ? ''
-      : `<c:legend><c:legendPos val="${LEGEND_POS_TO_OOXML[chart.legendPosition ?? 'right'] ?? 'r'}"/><c:overlay val="${chart.legendOverlay ? 1 : 0}"/></c:legend>`;
+  const hideLegend = chart.showLegend === false || chart.legendPosition === 'none';
+  const legendXml = hideLegend
+    ? ''
+    : `<c:legend><c:legendPos val="${LEGEND_POS_TO_OOXML[chart.legendPosition ?? 'right'] ?? 'r'}"/><c:overlay val="${chart.legendOverlay ? 1 : 0}"/></c:legend>`;
 
   return {
     ok: true,

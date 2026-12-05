@@ -12,6 +12,7 @@ import type {
   ISheetFloatingShape,
   ISheetLoopBlockConfig,
   ISheetOutlineGroup,
+  ISheetPivotConfig,
   ISheetPivotProvenance,
   ISheetPrintConfig,
   ISheetPrintEvent,
@@ -117,6 +118,10 @@ export interface ISheetTemplateService {
 
   getPivotSource(unitId: string, pivotSheetId: string): ISheetPivotProvenance | undefined;
   setPivotSource(unitId: string, pivotSheetId: string, provenance: ISheetPivotProvenance): void;
+  getPivots(unitId: string, sheetId?: string): ISheetPivotConfig[];
+  setPivots(unitId: string, pivots: ISheetPivotConfig[]): void;
+  addOrUpdatePivot(unitId: string, pivot: ISheetPivotConfig): void;
+  removePivot(unitId: string, pivotId: string): void;
 
   getActiveDataset(unitId: string): Record<string, unknown> | undefined;
   setActiveDataset(unitId: string, data: Record<string, unknown> | undefined): void;
@@ -605,6 +610,38 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
         [pivotSheetId]: Tools.deepClone(provenance),
       },
     });
+  }
+
+  getPivots(unitId: string, sheetId?: string): ISheetPivotConfig[] {
+    const all = this.getTemplateMetadata(unitId).pivots ?? [];
+    return sheetId
+      ? all.filter((p) => p.targetSheetId === sheetId || (!p.targetSheetId && p.sourceSheetId === sheetId))
+      : all;
+  }
+
+  setPivots(unitId: string, pivots: ISheetPivotConfig[]): void {
+    const prev = this.getTemplateMetadata(unitId);
+    this.setTemplateMetadata(unitId, {
+      ...prev,
+      pivots: Tools.deepClone(pivots),
+    });
+  }
+
+  addOrUpdatePivot(unitId: string, pivot: ISheetPivotConfig): void {
+    const cur = [...this.getPivots(unitId)];
+    const pid = pivot.id || `pivot_${generateRandomId(6)}`;
+    const nextItem: ISheetPivotConfig = { ...Tools.deepClone(pivot), id: pid };
+    const idx = cur.findIndex((p) => p.id === pid);
+    if (idx >= 0) cur[idx] = nextItem;
+    else cur.push(nextItem);
+    this.setPivots(unitId, cur);
+  }
+
+  removePivot(unitId: string, pivotId: string): void {
+    this.setPivots(
+      unitId,
+      this.getPivots(unitId).filter((p) => p.id !== pivotId)
+    );
   }
 
   getActiveDataset(unitId: string): Record<string, unknown> | undefined {

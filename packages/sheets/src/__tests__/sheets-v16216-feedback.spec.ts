@@ -202,10 +202,10 @@ describe('v1.6.216 Sheets Codec, Chart, Print, IO & Pagination Fidelity Suite', 
               height: 220,
             },
             {
-              id: 'chart-unsupported-radar',
+              id: 'chart-unsupported-funnel',
               sheetId: 's-owner',
-              chartType: 'radar' as any,
-              title: 'Radar Chart',
+              chartType: 'funnel' as any,
+              title: 'Funnel Chart',
               categoryRange: 'A2:A5',
               valueRange: 'B2:B5',
               left: 620,
@@ -1117,10 +1117,10 @@ describe('v1.6.216 Sheets Codec, Chart, Print, IO & Pagination Fidelity Suite', 
         position: 'inEnd',
       });
 
-      // Inject <c:trendline> and <c:errBars> into chart1.xml and verify CHART_ELEMENT_DROPPED warning
+      // Inject unsupported <c:trendline> (log) and incomplete <c:errBars> into chart1.xml and verify CHART_ELEMENT_DROPPED warning
       entries['xl/charts/chart1.xml'] = chartXml.replace(
         '</c:ser>',
-        '<c:trendline><c:trendlineType val="linear"/></c:trendline><c:errBars><c:errBarType val="both"/></c:errBars></c:ser>'
+        '<c:trendline><c:trendlineType val="log"/></c:trendline><c:errBars><c:errBarType val="both"/></c:errBars></c:ser>'
       );
       const zipWithTrendline = createStoreZipBytes(
         Object.entries(entries).map(([name, content]) => ({ name, content }))

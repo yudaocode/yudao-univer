@@ -23,6 +23,7 @@ import {
   type IPdfPageElement,
   type IPdfPageSize,
   type IPdfRichTextSpan,
+  type IPdfSecurityConfig,
   type IPdfSourceDocumentRef,
   type IPdfTextElement,
   type IPdfTextStyle,
@@ -1325,7 +1326,9 @@ export const ReplacePdfSnapshotCommand: ICommand<{ unitId?: string; snapshot: IP
       document: next.document,
       editState: next.editState,
       layers: next.layers ?? null,
+      bookmarks: next.bookmarks ?? next.metadata?.bookmarks ?? null,
       attachments: next.attachments ?? null,
+      security: next.security ?? next.metadata?.security ?? null,
       securityPermissions: next.securityPermissions ?? null,
       signatureEnvelope: next.signatureEnvelope ?? null,
       pdfACompliant: next.pdfACompliant ?? null,
@@ -1340,7 +1343,9 @@ export const ReplacePdfSnapshotCommand: ICommand<{ unitId?: string; snapshot: IP
       document: prev.document,
       editState: prev.editState,
       layers: prev.layers ?? null,
+      bookmarks: prev.bookmarks ?? prev.metadata?.bookmarks ?? null,
       attachments: prev.attachments ?? null,
+      security: prev.security ?? prev.metadata?.security ?? null,
       securityPermissions: prev.securityPermissions ?? null,
       signatureEnvelope: prev.signatureEnvelope ?? null,
       pdfACompliant: prev.pdfACompliant ?? null,
@@ -1802,16 +1807,27 @@ export const SetPdfBookmarksCommand: ICommand<ISetPdfBookmarksCommandParams> = {
     const ctx = resolveContext(accessor, params?.unitId);
     if (!ctx || !Array.isArray(params?.bookmarks)) return false;
 
-    const prevMetadata = Tools.deepClone(ctx.unit.save().metadata ?? {});
+    const prevSnap = ctx.unit.save();
+    const prevBookmarks = Tools.deepClone(prevSnap.bookmarks ?? prevSnap.metadata?.bookmarks ?? []);
+    const nextBookmarks = Tools.deepClone(params.bookmarks);
+    const prevMetadata = Tools.deepClone(prevSnap.metadata ?? {});
     const nextMetadata = {
       ...Tools.deepClone(prevMetadata),
-      bookmarks: Tools.deepClone(params.bookmarks),
+      bookmarks: Tools.deepClone(nextBookmarks),
     };
 
     const commandService = accessor.get(ICommandService);
     const undoRedoService = accessor.get(IUndoRedoService);
-    const redoPatch = { metadata: nextMetadata, replaceMetadata: true };
-    const undoPatch = { metadata: prevMetadata, replaceMetadata: true };
+    const redoPatch = {
+      bookmarks: nextBookmarks,
+      metadata: nextMetadata,
+      replaceMetadata: true,
+    };
+    const undoPatch = {
+      bookmarks: prevSnap.bookmarks !== undefined || prevSnap.metadata?.bookmarks !== undefined ? prevBookmarks : null,
+      metadata: prevMetadata,
+      replaceMetadata: true,
+    };
 
     const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
       unitId: ctx.unitId,
@@ -2202,6 +2218,57 @@ export const SetPdfAttachmentsCommand: ICommand<ISetPdfAttachmentsCommandParams>
   },
 };
 
+export interface ISetPdfSecurityConfigCommandParams {
+  unitId?: string;
+  security?: IPdfSecurityConfig | null;
+}
+
+export const SetPdfSecurityConfigCommand: ICommand<ISetPdfSecurityConfigCommandParams> = {
+  id: 'pdfs.command.set-security-config',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId);
+    if (!ctx) return false;
+
+    const prevSnap = ctx.unit.save();
+    const prevSecurity = prevSnap.security ?? prevSnap.metadata?.security ?? null;
+    const nextSecurity = params?.security ? Tools.deepClone(params.security) : null;
+    const prevMetadata = Tools.deepClone(prevSnap.metadata ?? {});
+    const nextMetadata = Tools.deepClone(prevMetadata);
+    if (nextSecurity) {
+      nextMetadata.security = Tools.deepClone(nextSecurity);
+    } else {
+      delete nextMetadata.security;
+    }
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoPatch = {
+      security: nextSecurity,
+      metadata: nextMetadata,
+      replaceMetadata: true,
+    };
+    const undoPatch = {
+      security: prevSecurity ? Tools.deepClone(prevSecurity) : null,
+      metadata: prevMetadata,
+      replaceMetadata: true,
+    };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+      unitId: ctx.unitId,
+      patch: redoPatch,
+    });
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: undoPatch } }],
+        redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId: ctx.unitId, patch: redoPatch } }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
 export interface IUpdatePdfPagePropsCommandParams {
   unitId?: string;
   pageId?: string;
@@ -2297,8 +2364,16 @@ export const UpdatePdfUnitPropsCommand: ICommand<IUpdatePdfUnitPropsCommandParam
     if (rawPatch.layers !== undefined) {
       undoPatch.layers = prevSnap.layers ? Tools.deepClone(prevSnap.layers) : null;
     }
+    if (rawPatch.bookmarks !== undefined) {
+      const prevBm = prevSnap.bookmarks ?? prevSnap.metadata?.bookmarks;
+      undoPatch.bookmarks = prevBm ? Tools.deepClone(prevBm) : null;
+    }
     if (rawPatch.attachments !== undefined) {
       undoPatch.attachments = prevSnap.attachments ? Tools.deepClone(prevSnap.attachments) : null;
+    }
+    if (rawPatch.security !== undefined) {
+      const prevSec = prevSnap.security ?? prevSnap.metadata?.security;
+      undoPatch.security = prevSec ? Tools.deepClone(prevSec) : null;
     }
     if (rawPatch.securityPermissions !== undefined) {
       undoPatch.securityPermissions = prevSnap.securityPermissions

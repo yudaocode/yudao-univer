@@ -23,6 +23,11 @@ import {
   registerOcrAdapter,
 } from '../exporter/pdf-convert-and-compliance';
 import { exportPdfBytes, type IPdfExportOptions } from '../exporter/pdf-exporter';
+import {
+  inspectPdfEncryption,
+  PdfSecurityError,
+  verifyAndDecryptPdfBytes,
+} from '../exporter/pdf-security';
 import { createDefaultPdfUnitData, type PdfUnitModel } from '../models/pdf-unit-model';
 import {
   type IPdfjsAssetsConfig,
@@ -920,6 +925,21 @@ export async function importPdfSource(
   throwIfSignalAborted(options?.signal);
   let pageSizes: IPdfPageSize[] = [];
   let warnings: IPdfImportWarning[] = [];
+
+  // Decrypt Standard RC4 encrypted PDFs cleanly before PDFDocument.load & canvas dataUri emission
+  const encInspection = inspectPdfEncryption(bytes);
+  if (encInspection.encrypted) {
+    try {
+      bytes = await verifyAndDecryptPdfBytes(bytes, options?.password);
+    } catch (secErr: any) {
+      if (secErr instanceof PdfSecurityError) {
+        if (secErr.code === 'PDF_PASSWORD_REQUIRED' || secErr.code === 'PDF_INVALID_PASSWORD') {
+          throw new PdfImportError('ENCRYPTED_PDF_PASSWORD_REQUIRED', secErr.message);
+        }
+      }
+      // Fall through to pdfjs-dist / PDFDocument.load fallback for AES or non-standard handlers
+    }
+  }
 
   try {
     const doc = await PDFDocument.load(bytes);

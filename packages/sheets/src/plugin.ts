@@ -55,6 +55,8 @@ import {
   GroupSheetOutlineCommand,
   InsertChartSheetCommand,
   InsertSheetFillRowCommand,
+  RefreshSheetPivotCommand,
+  RemoveSheetChartCommand,
   RemoveSheetFilterViewCommand,
   RemoveSheetShapeCommand,
   RemoveSheetSlicerCommand,
@@ -75,10 +77,12 @@ import {
   ToggleSheetTreeNodeCommand,
   TrimSheetRangeWhitespaceCommand,
   UngroupSheetOutlineCommand,
+  UpdateSheetChartCommand,
   UpdateSheetFillTrackingMutation,
   UpdateSheetRowColHiddenMutation,
   UpdateSheetTemplateMetadataMutation,
 } from './commands/sheet-template.command';
+import { QueryFormulaFunction } from './formulas/query-function';
 import {
   type ISheetIoAdapter,
   ISheetIoService,
@@ -619,6 +623,9 @@ export class UniverSheetsExtPlugin extends Plugin {
       ExpandSheetOutlineToLevelCommand,
       AddOrUpdateSheetShapeCommand,
       RemoveSheetShapeCommand,
+      UpdateSheetChartCommand,
+      RemoveSheetChartCommand,
+      RefreshSheetPivotCommand,
       DeduplicateSheetRowsCommand,
       SplitSheetTextToColumnsCommand,
       TrimSheetRangeWhitespaceCommand,
@@ -779,6 +786,7 @@ export class UniverSheetsExtPlugin extends Plugin {
       const scalar = (args: BaseValueObject[], idx: number) => unwrapFirstCell(args[idx])?.getValue?.();
 
       const customExecutors: Array<{ name: string; instance: BaseFunction }> = [
+        { name: 'QUERY', instance: new QueryFormulaFunction('QUERY') },
         { name: 'CNMONEY', instance: new CnMoneyFormulaFunction('CNMONEY') },
         { name: 'RMB', instance: new CnMoneyFormulaFunction('RMB') },
         { name: 'SEQ', instance: new SeqFormulaExecutor('SEQ', this._univerInstanceService) },

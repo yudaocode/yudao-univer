@@ -148,6 +148,9 @@ export interface IDocsUIFeatureService {
   readonly modalOpen$: Observable<boolean>;
   readonly modalTab$: Observable<DocModalTabMode>;
   readonly ioModal$: Observable<IDocIoModalConfig | undefined>;
+  readonly editingChartId$: Observable<string | null>;
+  readonly editingMiniSheetId$: Observable<string | null>;
+  readonly slashMenuOpen$: Observable<boolean>;
 
   getFeatures(): IResolvedDocsUIFeatures;
   setFeatures(features: IUniverDocsUIFeatures): void;
@@ -161,6 +164,18 @@ export interface IDocsUIFeatureService {
   openModal(tab?: DocModalTabMode | string, ioModal?: IDocIoModalConfig): void;
   closeModal(): void;
   setModalTab(tab: DocModalTabMode): void;
+
+  getEditingChartId(): string | null;
+  openChartEditor(chartId: string): void;
+  closeChartEditor(): void;
+
+  getEditingMiniSheetId(): string | null;
+  openMiniSheetEditor(sheetId: string): void;
+  closeMiniSheetEditor(): void;
+
+  isSlashMenuOpen(): boolean;
+  openSlashMenu(): void;
+  closeSlashMenu(): void;
 }
 
 export const IDocsUIFeatureService = createIdentifier<IDocsUIFeatureService>(
@@ -172,12 +187,18 @@ export class DocsUIFeatureService extends Disposable implements IDocsUIFeatureSe
   private readonly _modalOpen$ = new BehaviorSubject<boolean>(false);
   private readonly _modalTab$: BehaviorSubject<DocModalTabMode>;
   private readonly _ioModal$: BehaviorSubject<IDocIoModalConfig | undefined>;
+  private readonly _editingChartId$ = new BehaviorSubject<string | null>(null);
+  private readonly _editingMiniSheetId$ = new BehaviorSubject<string | null>(null);
+  private readonly _slashMenuOpen$ = new BehaviorSubject<boolean>(false);
   private _baseIoModal?: IDocIoModalConfig;
 
   readonly features$: Observable<IResolvedDocsUIFeatures>;
   readonly modalOpen$ = this._modalOpen$.asObservable();
   readonly modalTab$: Observable<DocModalTabMode>;
   readonly ioModal$: Observable<IDocIoModalConfig | undefined>;
+  readonly editingChartId$ = this._editingChartId$.asObservable();
+  readonly editingMiniSheetId$ = this._editingMiniSheetId$.asObservable();
+  readonly slashMenuOpen$ = this._slashMenuOpen$.asObservable();
 
   constructor(initial?: IUniverDocsUIFeatures, initialIoModal?: IDocIoModalConfig) {
     super();
@@ -198,6 +219,9 @@ export class DocsUIFeatureService extends Disposable implements IDocsUIFeatureSe
         this._modalOpen$.complete();
         this._modalTab$.complete();
         this._ioModal$.complete();
+        this._editingChartId$.complete();
+        this._editingMiniSheetId$.complete();
+        this._slashMenuOpen$.complete();
       },
     });
   }
@@ -287,5 +311,41 @@ export class DocsUIFeatureService extends Disposable implements IDocsUIFeatureSe
 
   setModalTab(tab: DocModalTabMode): void {
     this._modalTab$.next(this._resolveValidTab(tab, this._ioModal$.getValue()));
+  }
+
+  getEditingChartId(): string | null {
+    return this._editingChartId$.getValue();
+  }
+
+  openChartEditor(chartId: string): void {
+    this._editingChartId$.next(chartId);
+  }
+
+  closeChartEditor(): void {
+    this._editingChartId$.next(null);
+  }
+
+  getEditingMiniSheetId(): string | null {
+    return this._editingMiniSheetId$.getValue();
+  }
+
+  openMiniSheetEditor(sheetId: string): void {
+    this._editingMiniSheetId$.next(sheetId);
+  }
+
+  closeMiniSheetEditor(): void {
+    this._editingMiniSheetId$.next(null);
+  }
+
+  isSlashMenuOpen(): boolean {
+    return this._slashMenuOpen$.getValue();
+  }
+
+  openSlashMenu(): void {
+    this._slashMenuOpen$.next(true);
+  }
+
+  closeSlashMenu(): void {
+    this._slashMenuOpen$.next(false);
   }
 }

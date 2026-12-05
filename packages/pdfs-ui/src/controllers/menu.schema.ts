@@ -26,6 +26,7 @@ import {
   PrintPdfOperation,
   SetPdfInteractionModeOperation,
   SwitchPdfDisplayUnitOperation,
+  TogglePdfFindReplaceOperation,
   TogglePdfGridOperation,
   TogglePdfInspectorOperation,
   TogglePdfMarginsOperation,
@@ -427,6 +428,21 @@ export const ToggleInspectorMenuFactory = createBtn({
   requiresEditor: true,
 });
 
+export const ToggleFindReplaceMenuFactory = (accessor: IAccessor): IMenuButtonItem => {
+  const sel = accessor.get(IPdfSelectionService);
+  const featService = accessor.get(IPdfsUIFeatureService);
+  return {
+    id: TogglePdfFindReplaceOperation.id,
+    type: MenuItemType.BUTTON,
+    title: 'pdfs.ribbon.findReplace',
+    label: 'pdfs.ribbon.findReplace',
+    tooltip: 'pdfs.ribbon.findReplace',
+    icon: 'PdfFindReplaceIcon',
+    activated$: sel.findReplaceOpen$,
+    hidden$: featService.features$.pipe(map((f) => !f.findReplace)),
+  };
+};
+
 export const OpenPdfPreviewMenuFactory = createBtn({
   id: OpenPdfPreviewOperation.id,
   title: 'pdfs.ribbon.previewPdf',
@@ -528,6 +544,7 @@ export const pdfsMenuSchema: MenuSchemaType = {
     [UploadBasePdfOperation.id]: { order: 1, menuItemFactory: UploadBasePdfMenuFactory },
     ['pdfs-ui.menu.open-json']: { order: 2, menuItemFactory: OpenJsonExchangeMenuFactory },
     [TogglePdfInspectorOperation.id]: { order: 3, menuItemFactory: ToggleInspectorMenuFactory },
+    [TogglePdfFindReplaceOperation.id]: { order: 3.5, menuItemFactory: ToggleFindReplaceMenuFactory },
     [OpenPdfPreviewOperation.id]: { order: 4, menuItemFactory: OpenPdfPreviewMenuFactory },
     [PrintPdfOperation.id]: { order: 5, menuItemFactory: PrintPdfMenuFactory },
   },

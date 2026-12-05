@@ -2,12 +2,14 @@ import { generateRandomId, Tools, UnitModel, UniverInstanceType } from '@univerj
 import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import {
   type IPdfAttachment,
+  type IPdfBookmarkItem,
   type IPdfDocument,
   type IPdfLayer,
   type IPdfPage,
   type IPdfPageElement,
   type IPdfPageSize,
   type IPdfResourceBinding,
+  type IPdfSecurityConfig,
   type IPdfSecurityPermissions,
   type IPdfSignatureEnvelope,
   type IPdfSourceDocumentRef,
@@ -82,7 +84,17 @@ export function createDefaultPdfUnitData(partial?: Partial<IPdfUnitData>): IPdfU
           : undefined,
     },
     ...(partial?.layers !== undefined ? { layers: Tools.deepClone(partial.layers) } : {}),
+    ...(partial?.bookmarks !== undefined
+      ? { bookmarks: Tools.deepClone(partial.bookmarks) }
+      : partial?.metadata?.bookmarks !== undefined
+        ? { bookmarks: Tools.deepClone(partial.metadata.bookmarks) }
+        : {}),
     ...(partial?.attachments !== undefined ? { attachments: Tools.deepClone(partial.attachments) } : {}),
+    ...(partial?.security !== undefined
+      ? { security: Tools.deepClone(partial.security) }
+      : partial?.metadata?.security !== undefined
+        ? { security: Tools.deepClone(partial.metadata.security) }
+        : {}),
     ...(partial?.securityPermissions !== undefined
       ? { securityPermissions: Tools.deepClone(partial.securityPermissions) }
       : {}),
@@ -107,7 +119,9 @@ export interface IPdfUnitPropsPatch {
   document?: IPdfDocument;
   editState?: IPdfUnitData['editState'];
   layers?: IPdfLayer[] | null;
+  bookmarks?: IPdfBookmarkItem[] | null;
   attachments?: IPdfAttachment[] | null;
+  security?: IPdfSecurityConfig | null;
   securityPermissions?: IPdfSecurityPermissions | null;
   signatureEnvelope?: IPdfSignatureEnvelope | null;
   pdfACompliant?: boolean | null;
@@ -374,8 +388,32 @@ export class PdfUnitModel extends UnitModel<IPdfUnitData, UniverInstanceType.UNI
     if (patch.layers !== undefined) {
       this._snapshot.layers = patch.layers ? Tools.deepClone(patch.layers) : undefined;
     }
+    if (patch.bookmarks !== undefined) {
+      this._snapshot.bookmarks = patch.bookmarks ? Tools.deepClone(patch.bookmarks) : undefined;
+      if (!this._snapshot.metadata) {
+        this._snapshot.metadata = {};
+      }
+      if (patch.bookmarks && patch.bookmarks.length > 0) {
+        this._snapshot.metadata.bookmarks = Tools.deepClone(patch.bookmarks);
+      } else if (patch.bookmarks === null || (Array.isArray(patch.bookmarks) && patch.bookmarks.length === 0)) {
+        if (patch.bookmarks === null) {
+          delete this._snapshot.metadata.bookmarks;
+        } else {
+          this._snapshot.metadata.bookmarks = [];
+        }
+      }
+    } else if (patch.metadata !== undefined) {
+      if (this._snapshot.metadata?.bookmarks !== undefined) {
+        this._snapshot.bookmarks = Tools.deepClone(this._snapshot.metadata.bookmarks);
+      } else if (patch.replaceMetadata) {
+        delete this._snapshot.bookmarks;
+      }
+    }
     if (patch.attachments !== undefined) {
       this._snapshot.attachments = patch.attachments ? Tools.deepClone(patch.attachments) : undefined;
+    }
+    if (patch.security !== undefined) {
+      this._snapshot.security = patch.security ? Tools.deepClone(patch.security) : undefined;
     }
     if (patch.securityPermissions !== undefined) {
       this._snapshot.securityPermissions = patch.securityPermissions

@@ -22,6 +22,8 @@ import {
   type IPdfHeaderFooterConfig,
   IPdfIoService,
   type IPdfPageElement,
+  type IPdfSecurityConfig,
+  type IPdfSecurityPermissionFlags,
   IPdfSelectionService,
   type IPdfTableColumn,
   isCircleMarkChecked,
@@ -53,6 +55,7 @@ import {
   SetPdfNativeTextSpansCommand,
   SetPdfPageCropBoxCommand,
   SetPdfPageSizeCommand,
+  SetPdfSecurityConfigCommand,
   UpdatePdfElementsCommand,
   UpdatePdfUnitPropsCommand,
 } from '@yudaocode/univer-pdfs';
@@ -72,6 +75,7 @@ import {
   UiRulerGridIcon,
   UiSanitizeIcon,
   UiSearchReplaceIcon,
+  UiShieldLockIcon,
 } from '../../icons/pdf-icons';
 import {
   SwitchPdfDisplayUnitOperation,
@@ -189,7 +193,49 @@ export const PdfInspectorPanel: React.FC = () => {
     const activePage = activePageId ? currentSnapshot.document.pages[activePageId] : undefined;
     const versions = selectionService.listVersionSnapshots(unit.getUnitId());
     const formValues = extractPdfFormValues(currentSnapshot);
-    const bookmarks: IPdfBookmarkItem[] = currentSnapshot.metadata?.bookmarks ?? [];
+    const bookmarks: IPdfBookmarkItem[] =
+      currentSnapshot.bookmarks ?? currentSnapshot.metadata?.bookmarks ?? [];
+    const securityConfig: IPdfSecurityConfig = currentSnapshot.security ??
+      currentSnapshot.metadata?.security ?? {
+        enabled: false,
+        userPassword: '',
+        ownerPassword: '',
+        keyLength: 128,
+        permissions: {
+          print: true,
+          highResPrint: true,
+          modify: true,
+          copy: true,
+          annotate: true,
+          fillForms: true,
+          assemble: true,
+        },
+      };
+    const secPerms: IPdfSecurityPermissionFlags = {
+      print: securityConfig.permissions?.print !== false,
+      highResPrint:
+        securityConfig.permissions?.highResPrint !== undefined
+          ? Boolean(securityConfig.permissions.highResPrint)
+          : securityConfig.permissions?.print !== false,
+      modify: securityConfig.permissions?.modify !== false,
+      copy: securityConfig.permissions?.copy !== false,
+      annotate: securityConfig.permissions?.annotate !== false,
+      fillForms: securityConfig.permissions?.fillForms !== false,
+      assemble: securityConfig.permissions?.assemble !== false,
+    };
+    const updateSecurityConfig = (patch: Partial<IPdfSecurityConfig>) => {
+      commandService.syncExecuteCommand(SetPdfSecurityConfigCommand.id, {
+        unitId: unit.getUnitId(),
+        security: {
+          ...securityConfig,
+          ...patch,
+          permissions: {
+            ...secPerms,
+            ...(patch.permissions ?? {}),
+          },
+        },
+      });
+    };
     const batesConfig: IPdfBatesConfig = currentSnapshot.metadata?.batesConfig ?? {
       enabled: false,
       prefix: 'YD-DOC-',
@@ -977,6 +1023,160 @@ export const PdfInspectorPanel: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Standard PDF Password Encryption & Permissions */}
+        <div className="univer-pdf-inspector-section" data-testid="pdf-inspector-security-section">
+          <div className="univer-pdf-inspector-heading" style={{ justifyContent: 'space-between' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <UiShieldLockIcon style={{ color: '#4E5565' }} />
+              <span>文档加密与权限控制 (/Standard)</span>
+            </span>
+            {securityConfig.enabled && (
+              <code style={{ color: '#2C53F1' }}>{securityConfig.keyLength ?? 128}-bit RC4</code>
+            )}
+          </div>
+          <label className="univer-pdf-checkbox-row">
+            <input
+              type="checkbox"
+              data-testid="pdf-security-enabled-checkbox"
+              checked={Boolean(securityConfig.enabled)}
+              onChange={(e) => updateSecurityConfig({ enabled: e.target.checked })}
+            />
+            <span>导出 PDF 时启用标准密码加密与权限控制</span>
+          </label>
+          {securityConfig.enabled && (
+            <>
+              <div className="univer-pdf-grid-2">
+                <label className="univer-pdf-form-col">
+                  <span>打开密码 (userPassword)</span>
+                  <input
+                    type="password"
+                    data-testid="pdf-security-user-password"
+                    placeholder="留空则免密打开"
+                    value={securityConfig.userPassword ?? ''}
+                    onChange={(e) => updateSecurityConfig({ userPassword: e.target.value })}
+                  />
+                </label>
+                <label className="univer-pdf-form-col">
+                  <span>权限主密码 (ownerPassword)</span>
+                  <input
+                    type="password"
+                    data-testid="pdf-security-owner-password"
+                    placeholder="主权限控制密码"
+                    value={securityConfig.ownerPassword ?? ''}
+                    onChange={(e) => updateSecurityConfig({ ownerPassword: e.target.value })}
+                  />
+                </label>
+              </div>
+              <label className="univer-pdf-form-row">
+                <span>加密位数</span>
+                <select
+                  data-testid="pdf-security-key-length"
+                  value={securityConfig.keyLength ?? 128}
+                  onChange={(e) =>
+                    updateSecurityConfig({
+                      keyLength: Number(e.target.value) === 40 ? 40 : 128,
+                    })
+                  }
+                >
+                  <option value={128}>128-bit RC4 (PDF 1.4+ V=2, R=3)</option>
+                  <option value={40}>40-bit RC4 (PDF 1.1 V=1, R=2)</option>
+                </select>
+              </label>
+              <div className="univer-pdf-grid-2" style={{ gap: 5 }}>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(secPerms.print)}
+                    onChange={(e) =>
+                      updateSecurityConfig({
+                        permissions: {
+                          ...secPerms,
+                          print: e.target.checked,
+                          ...(!e.target.checked ? { highResPrint: false } : {}),
+                        },
+                      })
+                    }
+                  />
+                  <span>允许打印</span>
+                </label>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(secPerms.highResPrint)}
+                    disabled={!secPerms.print}
+                    onChange={(e) =>
+                      updateSecurityConfig({
+                        permissions: { ...secPerms, highResPrint: e.target.checked },
+                      })
+                    }
+                  />
+                  <span>允许高清打印</span>
+                </label>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(secPerms.copy)}
+                    onChange={(e) =>
+                      updateSecurityConfig({
+                        permissions: { ...secPerms, copy: e.target.checked },
+                      })
+                    }
+                  />
+                  <span>允许复制文本</span>
+                </label>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(secPerms.modify)}
+                    onChange={(e) =>
+                      updateSecurityConfig({
+                        permissions: { ...secPerms, modify: e.target.checked },
+                      })
+                    }
+                  />
+                  <span>允许修改内容</span>
+                </label>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(secPerms.annotate)}
+                    onChange={(e) =>
+                      updateSecurityConfig({
+                        permissions: { ...secPerms, annotate: e.target.checked },
+                      })
+                    }
+                  />
+                  <span>允许批注签批</span>
+                </label>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(secPerms.fillForms)}
+                    onChange={(e) =>
+                      updateSecurityConfig({
+                        permissions: { ...secPerms, fillForms: e.target.checked },
+                      })
+                    }
+                  />
+                  <span>允许填写表单</span>
+                </label>
+                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11, gridColumn: 'span 2' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(secPerms.assemble)}
+                    onChange={(e) =>
+                      updateSecurityConfig({
+                        permissions: { ...secPerms, assemble: e.target.checked },
+                      })
+                    }
+                  />
+                  <span>允许页面组装与书签调整 (assemble)</span>
+                </label>
+              </div>
+            </>
+          )}
+        </div>
 
         {/* Metadata Sanitize Action */}
         {features.sanitize && (

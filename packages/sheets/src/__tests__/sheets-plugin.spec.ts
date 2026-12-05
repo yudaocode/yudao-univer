@@ -546,7 +546,7 @@ describe('@yudaocode/univer-sheets dynamic list expansion, flat cellMetaLayout, 
       { name: 'xl/charts/chart3.xml', content: chartPart(`<c:pieChart>${ser('B', false)}</c:pieChart>`) },
       {
         name: 'xl/charts/chart4.xml',
-        content: chartPart(`<c:scatterChart><c:ser><c:xVal>${ref('num', `${S}$B$3:$B$4`)}</c:xVal><c:yVal>${ref('num', `${S}$C$3:$C$4`)}</c:yVal></c:ser></c:scatterChart>`),
+        content: chartPart(`<c:surfaceChart><c:ser><c:cat>${ref('str', `${S}$A$3:$A$4`)}</c:cat><c:val>${ref('num', `${S}$C$3:$C$4`)}</c:val></c:ser></c:surfaceChart>`),
       },
       // Excel 2013+ companion parts of the same chart must not inflate the count
       { name: 'xl/charts/style1.xml', content: '<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle"/>' },
@@ -617,11 +617,11 @@ describe('@yudaocode/univer-sheets dynamic list expansion, flat cellMetaLayout, 
     expect(firstSheet(reimported.workbookData)?.cellData?.[4]?.[1]?.f).toContain('SUM(B3:B4)');
 
     // Template chart types without a native mapping stay reported before browser export
-    const withScatter = {
+    const withUnsupported = {
       ...imported.workbookData,
-      __templateMetadata: { charts: [...charts, { ...charts[0], id: 'scatter-1', chartType: 'scatter' }] },
+      __templateMetadata: { charts: [...charts, { ...charts[0], id: 'funnel-1', chartType: 'funnel' }] },
     };
-    expect(inspectWorkbookExportCapabilities(withScatter).chartCount).toBe(1);
+    expect(inspectWorkbookExportCapabilities(withUnsupported).chartCount).toBe(1);
   });
 
   it('supports horizontal cross-tab expansion, group auto-merge, blank-row padding, CNMONEY, pivot table, and fill validation', async () => {

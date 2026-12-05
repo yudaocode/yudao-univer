@@ -1,10 +1,13 @@
 import type { ICellData, IObjectMatrixPrimitiveType, IRange, IWorkbookData, IWorksheetData } from '@univerjs/core';
 import type {
   ISheetChartErrorBarConfig,
+  ISheetChartErrorBarsShorthand,
   ISheetChartThreeDConfig,
+  ISheetChartTrendlineObject,
   ISheetFloatingChart,
   ISheetResolvedChartData,
   SheetChartLegendPosition,
+  SheetChartLegendPositionInput,
   SheetChartTrendlineType,
   SheetFloatingChartType,
 } from '../types/sheet-report';
@@ -530,15 +533,43 @@ function shadeHex(hex: string, delta: number): string {
   return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 }
 
+function solveLinearSystem(matrix: number[][], rhs: number[]): number[] {
+  const m = rhs.length;
+  const aug = matrix.map((row, i) => [...row, rhs[i]]);
+  for (let col = 0; col < m; col++) {
+    let maxRow = col;
+    for (let r = col + 1; r < m; r++) {
+      if (Math.abs(aug[r][col]) > Math.abs(aug[maxRow][col])) maxRow = r;
+    }
+    if (maxRow !== col) {
+      const tmp = aug[col];
+      aug[col] = aug[maxRow];
+      aug[maxRow] = tmp;
+    }
+    const pivot = aug[col][col];
+    if (Math.abs(pivot) < 1e-12) continue;
+    for (let c = col; c <= m; c++) aug[col][c] /= pivot;
+    for (let r = 0; r < m; r++) {
+      if (r === col) continue;
+      const factor = aug[r][col];
+      for (let c = col; c <= m; c++) aug[r][c] -= factor * aug[col][c];
+    }
+  }
+  return aug.map((row) => (Number.isFinite(row[m]) ? row[m] : 0));
+}
+
 function computeTrendlinePoints(
   points: Array<{ x: number; y: number; rawVal: number }>,
-  trendType: SheetChartTrendlineType | undefined,
+  rawTrend: SheetChartTrendlineType | ISheetChartTrendlineObject | undefined,
   valToY: (val: number) => number | null
 ): Array<{ x: number; y: number }> {
-  if (!trendType || trendType === 'none' || points.length < 2) return [];
+  if (!rawTrend || rawTrend === 'none' || points.length < 2) return [];
+  const spec: ISheetChartTrendlineObject =
+    typeof rawTrend === 'string' ? { type: rawTrend } : rawTrend;
+  const trendType = spec.type;
 
-  if (trendType === 'movingAverage') {
-    const windowSize = Math.min(3, points.length);
+  if (trendType === 'movingAverage' || trendType === 'movingAvg') {
+    const windowSize = Math.min(Math.max(2, Number(spec.period) || 2), points.length);
     const out: Array<{ x: number; y: number }> = [];
     for (let i = windowSize - 1; i < points.length; i++) {
       let sum = 0;
@@ -546,6 +577,37 @@ function computeTrendlinePoints(
       const avg = sum / windowSize;
       const py = valToY(avg);
       if (py !== null) out.push({ x: points[i].x, y: py });
+    }
+    return out;
+  }
+
+  if (trendType === 'polynomial') {
+    const deg = Math.min(Math.max(2, Math.round(Number(spec.order) || 2)), 6, points.length - 1);
+    const m = deg + 1;
+    const mat = Array.from({ length: m }, () => new Array<number>(m).fill(0));
+    const rhs = new Array<number>(m).fill(0);
+    points.forEach((p, idx) => {
+      for (let j = 0; j < m; j++) {
+        rhs[j] += p.rawVal * idx ** j;
+        for (let k = 0; k < m; k++) {
+          mat[j][k] += idx ** (j + k);
+        }
+      }
+    });
+    const coeffs = solveLinearSystem(mat, rhs);
+    const steps = Math.max(points.length, 16);
+    const xStart = points[0].x;
+    const xEnd = points[points.length - 1].x;
+    const out: Array<{ x: number; y: number }> = [];
+    for (let s = 0; s < steps; s++) {
+      const t = s / (steps - 1);
+      const idxPos = t * (points.length - 1);
+      let pred = 0;
+      for (let k = 0; k < coeffs.length; k++) pred += coeffs[k] * idxPos ** k;
+      const py = valToY(pred);
+      if (py !== null) {
+        out.push({ x: xStart + t * (xEnd - xStart), y: py });
+      }
     }
     return out;
   }
@@ -604,13 +666,15 @@ function computeTrendlinePoints(
 
 function renderTrendlineSvg(
   points: Array<{ x: number; y: number; rawVal: number }>,
-  trendType: SheetChartTrendlineType | undefined,
+  rawTrend: SheetChartTrendlineType | ISheetChartTrendlineObject | undefined,
   valToY: (val: number) => number | null
 ): string {
-  const tPts = computeTrendlinePoints(points, trendType, valToY);
-  if (tPts.length < 2 || !trendType || trendType === 'none') return '';
+  if (!rawTrend || rawTrend === 'none') return '';
+  const trendName = typeof rawTrend === 'string' ? rawTrend : rawTrend.type;
+  const tPts = computeTrendlinePoints(points, rawTrend, valToY);
+  if (tPts.length < 2) return '';
   const poly = tPts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-  return `<polyline data-trendline="${trendType}" fill="none" stroke="#1B1C1F" stroke-width="1.5" stroke-dasharray="4 3" points="${poly}"/>`;
+  return `<polyline data-trendline="${trendName}" fill="none" stroke="#1B1C1F" stroke-width="1.5" stroke-dasharray="4 3" points="${poly}"/>`;
 }
 
 function computeSeriesStdev(values: number[]): number {
@@ -621,14 +685,24 @@ function computeSeriesStdev(values: number[]): number {
 }
 
 function renderErrorBarsSvg(
-  errorBars: ISheetChartErrorBarConfig[] | undefined,
+  rawErrorBars: ISheetChartErrorBarConfig[] | ISheetChartErrorBarsShorthand | undefined,
   seriesCoords: Array<Array<{ x: number; y: number; rawVal: number }>>,
   seriesValues: number[][],
   valToY: (val: number) => number | null,
   horizontal = false,
   valToX?: (val: number) => number | null
 ): string {
-  if (!Array.isArray(errorBars) || errorBars.length === 0) return '';
+  if (!rawErrorBars) return '';
+  const errorBars: ISheetChartErrorBarConfig[] = Array.isArray(rawErrorBars)
+    ? rawErrorBars
+    : seriesCoords.map((_, idx) => ({
+        seriesIndex: idx,
+        direction: rawErrorBars.direction,
+        type: rawErrorBars.barType ?? 'both',
+        valueType: rawErrorBars.type,
+        value: rawErrorBars.value,
+      }));
+  if (errorBars.length === 0) return '';
   const parts: string[] = [];
 
   for (const cfg of errorBars) {
@@ -636,17 +710,18 @@ function renderErrorBarsSvg(
     const coords = seriesCoords[sIdx];
     const vals = seriesValues[sIdx];
     if (!coords || !vals || coords.length === 0) continue;
-    const stdev = cfg.valueType === 'stdev' ? computeSeriesStdev(vals) * (cfg.value ?? 1) : 0;
+    const isStdev = cfg.valueType === 'stdev' || cfg.valueType === 'stdDev';
+    const isFixed = cfg.valueType === 'fixed' || cfg.valueType === 'fixedVal';
+    const stdev = isStdev ? computeSeriesStdev(vals) * (cfg.value ?? 1) : 0;
     const dir = cfg.direction ?? (horizontal ? 'x' : 'y');
     const barType = cfg.type ?? 'both';
 
     for (const pt of coords) {
-      const delta =
-        cfg.valueType === 'fixed'
-          ? Math.abs(cfg.value ?? 5)
-          : cfg.valueType === 'stdev'
-            ? stdev
-            : Math.abs(pt.rawVal) * ((cfg.value ?? 10) / 100);
+      const delta = isFixed
+        ? Math.abs(cfg.value ?? 5)
+        : isStdev
+          ? stdev
+          : Math.abs(pt.rawVal) * ((cfg.value ?? 10) / 100);
       const highVal = barType === 'minus' ? pt.rawVal : pt.rawVal + delta;
       const lowVal = barType === 'plus' ? pt.rawVal : pt.rawVal - delta;
 
@@ -710,10 +785,20 @@ function renderChartLegendGroupSvg(
   svg: string;
   insets: { left: number; right: number; top: number; bottom: number };
 } {
-  if (chart.showLegend === false || items.length === 0) {
+  if (chart.showLegend === false || chart.legendPosition === 'none' || items.length === 0) {
     return { svg: '', insets: { left: 0, right: 0, top: 0, bottom: 0 } };
   }
-  const pos: SheetChartLegendPosition = chart.legendPosition ?? 'right';
+  const rawPos: SheetChartLegendPositionInput = chart.legendPosition ?? 'right';
+  const pos =
+    rawPos === 'b'
+      ? 'bottom'
+      : rawPos === 't'
+        ? 'top'
+        : rawPos === 'l'
+          ? 'left'
+          : rawPos === 'r'
+            ? 'right'
+            : rawPos;
   const overlay = Boolean(chart.legendOverlay);
   const visible = items.slice(0, 5);
 
@@ -898,9 +983,19 @@ export function renderSheetChartSvg(
 
     if (cType === 'pie3d') {
       const showLeg = chart.showLegend !== false;
-      const legPos: SheetChartLegendPosition = chart.legendPosition ?? 'right';
-      const cx = !showLeg || legPos === 'top' || legPos === 'bottom' ? 130 : legPos === 'left' ? 168 : 86;
-      const cy = legPos === 'top' && showLeg ? 68 : legPos === 'bottom' && showLeg ? 56 : 62;
+      const legPos: SheetChartLegendPositionInput = chart.legendPosition ?? 'right';
+      const cx =
+        !showLeg || legPos === 'top' || legPos === 't' || legPos === 'bottom' || legPos === 'b'
+          ? 130
+          : legPos === 'left' || legPos === 'l'
+            ? 168
+            : 86;
+      const cy =
+        (legPos === 'top' || legPos === 't') && showLeg
+          ? 68
+          : (legPos === 'bottom' || legPos === 'b') && showLeg
+            ? 56
+            : 62;
       const rx = 52;
       const ry = 30;
       const depth = 14;
@@ -931,16 +1026,14 @@ export function renderSheetChartSvg(
     }
 
     let accAngle = -Math.PI / 2;
-    const showPieLeg = chart.showLegend !== false;
-    const pieLegPos: SheetChartLegendPosition = chart.legendPosition ?? 'right';
-    const cx =
-      !showPieLeg || pieLegPos === 'top' || pieLegPos === 'bottom'
-        ? 130
-        : pieLegPos === 'left'
-          ? 172
-          : 75;
-    const cy = showPieLeg && pieLegPos === 'top' ? 76 : showPieLeg && pieLegPos === 'bottom' ? 60 : 68;
-    const maxR = showPieLeg && (pieLegPos === 'top' || pieLegPos === 'bottom') ? 42 : 48;
+    const showPieLeg = chart.showLegend !== false && chart.legendPosition !== 'none';
+    const pieLegPos: SheetChartLegendPositionInput = chart.legendPosition ?? 'right';
+    const isPieTop = pieLegPos === 'top' || pieLegPos === 't';
+    const isPieBot = pieLegPos === 'bottom' || pieLegPos === 'b';
+    const isPieLeft = pieLegPos === 'left' || pieLegPos === 'l';
+    const cx = !showPieLeg || isPieTop || isPieBot ? 130 : isPieLeft ? 172 : 75;
+    const cy = showPieLeg && isPieTop ? 76 : showPieLeg && isPieBot ? 60 : 68;
+    const maxR = showPieLeg && (isPieTop || isPieBot) ? 42 : 48;
     const count = Math.max(1, posVals.length);
     const slices = posVals
       .map((v, i) => {
@@ -1581,18 +1674,29 @@ export function renderSheetChartSvg(
 
   // 12. COMBO / DUAL-AXIS
   if (cType === 'combo' || cType === 'dualAxis') {
-    const plotW = 208;
+    const plotW = 188;
     const plotH = 88;
     const ox = 26;
     const oy = 18;
     const count = Math.max(1, primaryVals.length);
     const slotW = plotW / count;
     const barW = Math.min(24, Math.max(8, slotW * 0.5));
-    const yScale1 = buildValueAxisScale(primaryVals, chart);
-    const secondaryVals = seriesList[1]?.values ?? primaryVals;
+    const lineIdx =
+      chart.comboLineSeriesIndices?.[0] ??
+      chart.secondarySeriesIndices?.[0] ??
+      (seriesList.length >= 2 ? seriesList.length - 1 : 0);
+    const barIdx = lineIdx === 0 && seriesList.length >= 2 ? 1 : 0;
+    const barVals = seriesList[barIdx]?.values ?? primaryVals;
+    const secondaryVals = seriesList[lineIdx]?.values ?? primaryVals;
+    const yScale1 = buildValueAxisScale(barVals, chart);
     const maxSec = Math.max(1, ...secondaryVals.map((v) => Math.abs(v)));
+    const barColor = resolveSeriesStrokeOrFillColor(chart, palette, barIdx);
+    const lineColor =
+      seriesList.length >= 2
+        ? resolveSeriesStrokeOrFillColor(chart, palette, lineIdx)
+        : '#EA580C';
     const barCoords: Array<{ x: number; y: number; rawVal: number }> = [];
-    const bars = primaryVals
+    const bars = barVals
       .map((v, i) => {
         const ratio = yScale1.toRatio(v);
         if (ratio === null) return '';
@@ -1600,7 +1704,7 @@ export function renderSheetChartSvg(
         const bx = ox + i * slotW + (slotW - barW) / 2;
         const by = oy + plotH - bh;
         barCoords.push({ x: bx + barW / 2, y: by, rawVal: v });
-        return `<rect data-series-index="${i}" data-category="${escapeSvg(cats[i] ?? '')}" x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${palette[0]}"/>`;
+        return `<rect data-series-index="${i}" data-category="${escapeSvg(cats[i] ?? '')}" x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${barColor}"/>`;
       })
       .join('');
     const linePts = secondaryVals
@@ -1614,16 +1718,18 @@ export function renderSheetChartSvg(
       .map((v, i) => {
         const lx = ox + i * slotW + slotW / 2;
         const ly = oy + plotH - (Math.max(0, v) / maxSec) * plotH;
-        return `<circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3" fill="#4E5565"/>`;
+        return `<circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3" fill="${lineColor}"/>`;
       })
       .join('');
+    const rightAxX = ox + plotW;
+    const rightAxisSvg = `<g data-secondary-axis="right"><line x1="${rightAxX}" y1="${oy}" x2="${rightAxX}" y2="${oy + plotH}" stroke="${lineColor}" stroke-width="1"/><text x="${rightAxX + 4}" y="${oy + 6}" font-size="7.5" fill="${lineColor}">${Math.round(maxSec * 10) / 10}</text><text x="${rightAxX + 4}" y="${oy + plotH / 2 + 3}" font-size="7.5" fill="${lineColor}">${Math.round((maxSec / 2) * 10) / 10}</text><text x="${rightAxX + 4}" y="${oy + plotH}" font-size="7.5" fill="${lineColor}">0</text></g>`;
     const valToY = (v: number) => {
       const r = yScale1.toRatio(v);
       return r === null ? null : oy + plotH - r * plotH;
     };
     const trendSvg = renderTrendlineSvg(barCoords, chart.trendline, valToY);
-    const errSvg = renderErrorBarsSvg(chart.errorBars, [barCoords], [primaryVals], valToY);
-    return `${svgOpen}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${bars}${linePts ? `<polyline fill="none" stroke="#4E5565" stroke-width="2" points="${linePts}"/>` : ''}${lineDots}${errSvg}${trendSvg}</svg>`;
+    const errSvg = renderErrorBarsSvg(chart.errorBars, [barCoords], [barVals], valToY);
+    return `${svgOpen}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${bars}${linePts ? `<polyline fill="none" stroke="${lineColor}" stroke-width="2" points="${linePts}"/>` : ''}${lineDots}${rightAxisSvg}${errSvg}${trendSvg}</svg>`;
   }
 
   // 13. LINE & AREA FAMILY (13 types: line, lineStacked, linePercentStacked, lineSmooth, lineStackedSmooth, linePercentStackedSmooth, line3d, area, areaStacked, areaPercentStacked, area3d, areaStacked3d, areaPercentStacked3d)

@@ -684,7 +684,7 @@ export function evaluateWorkbookFormulas(
           if (val !== null) {
             cell.v = val;
             cell.t = typeof val === 'number' ? CellValueType.NUMBER : CellValueType.STRING;
-            if (cell.f.includes('[')) {
+            if (cell.f.includes('[') || typeof val === 'number') {
               extSaved.set(cell, { v: cell.v, t: cell.t });
             }
           }
@@ -692,8 +692,15 @@ export function evaluateWorkbookFormulas(
       }
       evaluateBasicSheetFormulas(sh.cellData, undefined, sh.mergeData);
       for (const [cell, saved] of extSaved.entries()) {
-        cell.v = saved.v;
-        cell.t = saved.t;
+        if (
+          cell.f?.includes('[') ||
+          (typeof saved.v === 'number' &&
+            typeof cell.v === 'string' &&
+            /[A-Za-z_]\s*\(/.test(cell.v))
+        ) {
+          cell.v = saved.v;
+          cell.t = saved.t;
+        }
       }
     }
   }
@@ -730,34 +737,84 @@ function evaluateSingleFormulaNumericOrText(
     );
   }
 
-  // Evaluate math functions (`ABS`, `SQRT`, `EXP`, `LN`, `POWER`, `ROUND`)
+  // Top-level IF(cond, trueExpr, falseExpr) support for nested formulas
+  const topIfMatch = expr.match(/^IF\s*\(([\s\S]*)\)$/i);
+  if (topIfMatch && findMatchingCloseParen(expr, expr.indexOf('(')) === expr.length - 1) {
+    const ifParts = splitFormulaTopArgs(topIfMatch[1]);
+    if (ifParts.length >= 2) {
+      const condRaw = ifParts[0].trim();
+      const cmpMatch = condRaw.match(/^([\s\S]+?)\s*(>=|<=|<>|!=|==|=|>|<)\s*([\s\S]+)$/);
+      if (cmpMatch) {
+        const lv = Number(
+          evaluateSingleFormulaNumericOrText(workbookData, ownerSheetId, `=${cmpMatch[1]}`, namedFns, definedNames)
+        );
+        const rv = Number(
+          evaluateSingleFormulaNumericOrText(workbookData, ownerSheetId, `=${cmpMatch[3]}`, namedFns, definedNames)
+        );
+        const op = cmpMatch[2];
+        if (Number.isFinite(lv) && Number.isFinite(rv)) {
+          const ok =
+            op === '>'
+              ? lv > rv
+              : op === '>='
+                ? lv >= rv
+                : op === '<'
+                  ? lv < rv
+                  : op === '<='
+                    ? lv <= rv
+                    : op === '=' || op === '=='
+                      ? lv === rv
+                      : lv !== rv;
+          const chosen = (ok ? ifParts[1] : (ifParts[2] ?? '0')).trim();
+          if (
+            (chosen.startsWith('"') && chosen.endsWith('"')) ||
+            (chosen.startsWith("'") && chosen.endsWith("'"))
+          ) {
+            return chosen.slice(1, -1);
+          }
+          return evaluateSingleFormulaNumericOrText(
+            workbookData,
+            ownerSheetId,
+            `=${chosen}`,
+            namedFns,
+            definedNames
+          );
+        }
+      }
+    }
+  }
+
+  // Evaluate math functions (`ABS`, `SQRT`, `EXP`, `LN`, `POWER`, `ROUND`) supporting nested parens in args
   let mathGuard = 0;
   while (/\b(ABS|SQRT|EXP|LN|POWER|ROUND)\s*\(/i.test(expr) && mathGuard++ < 8) {
-    expr = expr.replace(
-      /\b(ABS|SQRT|EXP|LN|POWER|ROUND)\s*\(([^()]*)\)/gi,
-      (full, fnRaw: string, argsStr: string) => {
-        const fn = fnRaw.toUpperCase();
-        const parts = splitFormulaTopArgs(argsStr).map((p) =>
-          evaluateSingleFormulaNumericOrText(workbookData, ownerSheetId, `=${p}`, namedFns, definedNames)
-        );
-        const a = Number(parts[0]);
-        if (!Number.isFinite(a)) return full;
-        if (fn === 'ABS') return String(Math.abs(a));
-        if (fn === 'SQRT') return String(a >= 0 ? Math.sqrt(a) : 0);
-        if (fn === 'EXP') return String(Math.exp(a));
-        if (fn === 'LN') return String(a > 0 ? Math.log(a) : 0);
-        if (fn === 'POWER') {
-          const b = Number(parts[1] ?? 1);
-          return String(a ** (Number.isFinite(b) ? b : 1));
-        }
-        if (fn === 'ROUND') {
-          const digits = Math.max(0, Math.min(8, Number(parts[1] ?? 0)));
-          const factor = 10 ** digits;
-          return String(Math.round(a * factor) / factor);
-        }
-        return full;
-      }
+    const fnMatch = /\b(ABS|SQRT|EXP|LN|POWER|ROUND)\s*\(/i.exec(expr);
+    if (!fnMatch) break;
+    const openParen = expr.indexOf('(', fnMatch.index);
+    const closeParen = openParen >= 0 ? findMatchingCloseParen(expr, openParen) : -1;
+    if (closeParen < 0) break;
+    const fn = fnMatch[1].toUpperCase();
+    const argsStr = expr.slice(openParen + 1, closeParen);
+    const parts = splitFormulaTopArgs(argsStr).map((p) =>
+      evaluateSingleFormulaNumericOrText(workbookData, ownerSheetId, `=${p}`, namedFns, definedNames)
     );
+    const a = Number(parts[0]);
+    if (!Number.isFinite(a)) break;
+    let rep = '';
+    if (fn === 'ABS') rep = String(Math.abs(a));
+    else if (fn === 'SQRT') rep = String(a >= 0 ? Math.sqrt(a) : 0);
+    else if (fn === 'EXP') rep = String(Math.exp(a));
+    else if (fn === 'LN') rep = String(a > 0 ? Math.log(a) : 0);
+    else if (fn === 'POWER') {
+      const b = Number(parts[1] ?? 1);
+      rep = String(a ** (Number.isFinite(b) ? b : 1));
+    } else if (fn === 'ROUND') {
+      const digits = Math.max(0, Math.min(8, Number(parts[1] ?? 0)));
+      const factor = 10 ** digits;
+      rep = String(Math.round(a * factor) / factor);
+    } else {
+      break;
+    }
+    expr = expr.slice(0, fnMatch.index) + rep + expr.slice(closeParen + 1);
   }
 
   // Replace cross-sheet & local scalar cell references
@@ -868,19 +925,89 @@ export function evaluateFormulaSteps(
     pushStep(`=${cur}`);
   }
 
-  // Step: Reduce inner parenthesized arithmetic sub-expressions one by one
-  let parenGuard = 0;
-  while (/\([^()]+\)/.test(cur) && parenGuard++ < 8) {
-    const nextParen = cur.replace(/\(([^()]+)\)/, (full, inner: string) => {
+  // Step: Iteratively reduce inner arithmetic parentheses & math/conditional sub-expressions (`ROUND`, `ABS`, `SQRT`, `POWER`, `IF`)
+  let stepGuard = 0;
+  while (stepGuard++ < 16) {
+    // First reduce any pure arithmetic parentheses `(120+180)` -> `300` not immediately preceded by a function identifier
+    const nextParen = cur.replace(/(?<![A-Za-z0-9_])\(([^()]+)\)/, (full, inner: string) => {
       const subVal = evaluateSafeArithmetic(inner);
       return subVal !== null ? String(Math.round(subVal * 1e6) / 1e6) : full;
     });
-    if (nextParen === cur) break;
-    cur = nextParen;
-    pushStep(`=${cur}`);
+    if (nextParen !== cur) {
+      cur = nextParen;
+      pushStep(`=${cur}`);
+      continue;
+    }
+
+    const nextFn = cur.replace(
+      /\b(ROUND|ABS|SQRT|EXP|LN|POWER|IF)\s*\(([^()]*)\)/i,
+      (full, fnRaw: string, argsStr: string) => {
+        const fn = fnRaw.toUpperCase();
+        const parts = splitFormulaTopArgs(argsStr).map((p) => p.trim());
+        if (fn === 'IF' && parts.length >= 2) {
+          const condMatch = parts[0].match(
+            /^(-?\d+(?:\.\d+)?)\s*(>=|<=|<>|!=|==|=|>|<)\s*(-?\d+(?:\.\d+)?)$/
+          );
+          let condBool: boolean | null = null;
+          if (condMatch) {
+            const lv = Number(condMatch[1]);
+            const op = condMatch[2];
+            const rv = Number(condMatch[3]);
+            condBool =
+              op === '>'
+                ? lv > rv
+                : op === '>='
+                  ? lv >= rv
+                  : op === '<'
+                    ? lv < rv
+                    : op === '<='
+                      ? lv <= rv
+                      : op === '=' || op === '=='
+                        ? lv === rv
+                        : lv !== rv;
+          } else {
+            const numCond = evaluateSafeArithmetic(parts[0]);
+            if (numCond !== null) condBool = numCond !== 0;
+          }
+          if (condBool !== null) {
+            return condBool ? parts[1] : (parts[2] ?? '0');
+          }
+          return full;
+        }
+        const a = evaluateSafeArithmetic(parts[0] ?? '');
+        if (a === null) return full;
+        if (fn === 'ABS') return String(Math.abs(a));
+        if (fn === 'SQRT') return String(a >= 0 ? Math.round(Math.sqrt(a) * 1e6) / 1e6 : 0);
+        if (fn === 'EXP') return String(Math.round(Math.exp(a) * 1e6) / 1e6);
+        if (fn === 'LN') return String(a > 0 ? Math.round(Math.log(a) * 1e6) / 1e6 : 0);
+        if (fn === 'POWER') {
+          const b = evaluateSafeArithmetic(parts[1] ?? '1') ?? 1;
+          return String(Math.round(a ** b * 1e6) / 1e6);
+        }
+        if (fn === 'ROUND') {
+          const digits = Math.max(
+            0,
+            Math.min(8, Math.round(evaluateSafeArithmetic(parts[1] ?? '0') ?? 0))
+          );
+          const factor = 10 ** digits;
+          return String(Math.round(a * factor) / factor);
+        }
+        return full;
+      }
+    );
+    if (nextFn !== cur) {
+      cur = nextFn;
+      pushStep(`=${cur}`);
+      continue;
+    }
+    break;
   }
 
-  const finalVal = cell.v ?? evaluateSafeArithmetic(cur);
+  const reducedNum = evaluateSafeArithmetic(cur);
+  const finalVal =
+    reducedNum !== null && Number.isFinite(reducedNum)
+      ? Math.round(reducedNum * 1e8) / 1e8
+      : cell.v;
   if (finalVal !== null && finalVal !== undefined) {
     pushStep(String(finalVal));
   }

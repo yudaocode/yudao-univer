@@ -202,6 +202,13 @@ export const PdfMarginIcon = createSvgIcon(
   </>
 );
 
+export const PdfFindReplaceIcon = createSvgIcon(
+  <>
+    <circle cx="7" cy="7" r="4.3" strokeWidth="1.35" />
+    <path d="M10.2 10.2L13.8 13.8" strokeWidth="1.45" strokeLinecap="round" />
+  </>
+);
+
 function createInlineIcon(children: React.ReactNode, size = 14): React.FC<{ style?: React.CSSProperties }> {
   return ({ style }) => (
     <svg
@@ -457,6 +464,47 @@ export const UiSignatureIcon = createInlineIcon(
   14
 );
 
+export const UiEyeIcon = createInlineIcon(
+  <>
+    <path d="M1.6 8C2.9 5.2 5.3 3.8 8 3.8C10.7 3.8 13.1 5.2 14.4 8C13.1 10.8 10.7 12.2 8 12.2C5.3 12.2 2.9 10.8 1.6 8Z" />
+    <circle cx="8" cy="8" r="2" />
+  </>,
+  13
+);
+
+export const UiEyeOffIcon = createInlineIcon(
+  <>
+    <path d="M2.2 2.2L13.8 13.8" />
+    <path d="M6.3 4.1C6.8 3.9 7.4 3.8 8 3.8C10.7 3.8 13.1 5.2 14.4 8C13.8 9.2 13 10.2 12 10.9M4.2 5.2C3.1 5.9 2.2 6.8 1.6 8C2.9 10.8 5.3 12.2 8 12.2C9.1 12.2 10.1 11.9 11 11.5" />
+  </>,
+  13
+);
+
+export const UiLockIcon = createInlineIcon(
+  <>
+    <rect x="3.2" y="7.2" width="9.6" height="6.4" rx="1.2" />
+    <path d="M5.2 7.2V5C5.2 3.5 6.4 2.4 8 2.4C9.6 2.4 10.8 3.5 10.8 5V7.2" />
+  </>,
+  13
+);
+
+export const UiUnlockIcon = createInlineIcon(
+  <>
+    <rect x="3.2" y="7.2" width="9.6" height="6.4" rx="1.2" />
+    <path d="M5.2 7.2V4.8C5.2 3.3 6.4 2.2 8 2.2C9.3 2.2 10.3 2.9 10.7 4" />
+  </>,
+  13
+);
+
+export const UiShieldLockIcon = createInlineIcon(
+  <>
+    <path d="M8 2L13 4V7.8C13 11 10.8 13.3 8 14.2C5.2 13.3 3 11 3 7.8V4L8 2Z" />
+    <rect x="6" y="7.6" width="4" height="3.2" rx="0.6" />
+    <path d="M6.8 7.6V6.4C6.8 5.7 7.3 5.2 8 5.2C8.7 5.2 9.2 5.7 9.2 6.4V7.6" />
+  </>,
+  14
+);
+
 export const PDF_ICON_MAP: IconMap = {
   PdfSelectCursorIcon,
   PdfHandPanIcon,
@@ -489,4 +537,5 @@ export const PDF_ICON_MAP: IconMap = {
   PdfRulerIcon,
   PdfGridIcon,
   PdfMarginIcon,
+  PdfFindReplaceIcon,
 };

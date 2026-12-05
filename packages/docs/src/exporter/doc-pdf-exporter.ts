@@ -92,6 +92,7 @@ import {
   listLiveLatexFormulas,
   resolveTableHeaderRowCount,
 } from '../utils/doc-v204-enhancements';
+import { insertDocMiniSheetInSnapshot } from '../utils/doc-pro-enhancements';
 
 export interface IDocPdfExportOptions extends Partial<IDocPrintConfig> {
   /** Optional business dataset filled prior to pagination */
@@ -454,6 +455,7 @@ function emitPdfVectorWidgetOps(
     const ch = widget.docChart;
     const hPt = Math.max(90, ch.height ?? 160);
     const boxBottom = baselineY - 4;
+    ops.push(`% DocChart:${ch.chartType || 'bar'}`);
     // Card background & border
     ops.push('1 1 1 rg');
     ops.push(`${fmtNum(x)} ${fmtNum(boxBottom)} ${fmtNum(widthPt)} ${fmtNum(hPt)} re f`);
@@ -477,16 +479,53 @@ function emitPdfVectorWidgetOps(
     const plotW = Math.max(40, widthPt - 32);
     const plotH = Math.max(30, hPt - 40);
     const slotW = plotW / Math.max(1, vals.length);
-    vals.forEach((v, idx) => {
-      const col = parseHexToPdfRgb(
-        ch.series?.[0]?.color || UNIVER_DOC_CHART_PALETTE[idx % UNIVER_DOC_CHART_PALETTE.length]
-      );
-      const bh = (v / maxV) * plotH;
-      ops.push(`${fmtNum(col.r)} ${fmtNum(col.g)} ${fmtNum(col.b)} rg`);
-      ops.push(
-        `${fmtNum(plotX + idx * slotW + slotW * 0.2)} ${fmtNum(plotY)} ${fmtNum(Math.max(4, slotW * 0.6))} ${fmtNum(Math.max(1, bh))} re f`
-      );
-    });
+    const primaryCol = parseHexToPdfRgb(
+      ch.series?.[0]?.color || UNIVER_DOC_CHART_PALETTE[0]
+    );
+    if (ch.chartType === 'line' || ch.chartType === 'area' || ch.chartType === 'scatter') {
+      ops.push(`${fmtNum(primaryCol.r)} ${fmtNum(primaryCol.g)} ${fmtNum(primaryCol.b)} RG 1.4 w`);
+      ops.push(`${fmtNum(primaryCol.r)} ${fmtNum(primaryCol.g)} ${fmtNum(primaryCol.b)} rg`);
+      vals.forEach((v, idx) => {
+        const px = plotX + (idx + 0.5) * slotW;
+        const py = plotY + (v / maxV) * plotH;
+        if (ch.chartType !== 'scatter') {
+          if (idx === 0) ops.push(`${fmtNum(px)} ${fmtNum(py)} m`);
+          else ops.push(`${fmtNum(px)} ${fmtNum(py)} l`);
+        }
+      });
+      if (ch.chartType !== 'scatter' && vals.length > 0) {
+        ops.push('S');
+      }
+      vals.forEach((v, idx) => {
+        const px = plotX + (idx + 0.5) * slotW;
+        const py = plotY + (v / maxV) * plotH;
+        ops.push(`${fmtNum(px - 2)} ${fmtNum(py - 2)} 4 4 re f`);
+      });
+    } else if (ch.chartType === 'radar' && vals.length >= 3) {
+      const cx = plotX + plotW * 0.5;
+      const cy = plotY + plotH * 0.5;
+      const maxR = Math.min(plotW, plotH) * 0.42;
+      ops.push(`${fmtNum(primaryCol.r)} ${fmtNum(primaryCol.g)} ${fmtNum(primaryCol.b)} RG 1.3 w`);
+      vals.forEach((v, idx) => {
+        const ang = Math.PI / 2 - (idx * Math.PI * 2) / vals.length;
+        const r = (v / maxV) * maxR;
+        const px = cx + r * Math.cos(ang);
+        const py = cy + r * Math.sin(ang);
+        ops.push(`${fmtNum(px)} ${fmtNum(py)} ${idx === 0 ? 'm' : 'l'}`);
+      });
+      ops.push('s');
+    } else {
+      vals.forEach((v, idx) => {
+        const col = parseHexToPdfRgb(
+          ch.series?.[0]?.color || UNIVER_DOC_CHART_PALETTE[idx % UNIVER_DOC_CHART_PALETTE.length]
+        );
+        const bh = (v / maxV) * plotH;
+        ops.push(`${fmtNum(col.r)} ${fmtNum(col.g)} ${fmtNum(col.b)} rg`);
+        ops.push(
+          `${fmtNum(plotX + idx * slotW + slotW * 0.2)} ${fmtNum(plotY)} ${fmtNum(Math.max(4, slotW * 0.6))} ${fmtNum(Math.max(1, bh))} re f`
+        );
+      });
+    }
     return;
   }
 
@@ -1789,13 +1828,30 @@ function paginateSingleDocToPdfPages(
 ): IPdfCompiledPage[] {
   const fieldsOnly = Boolean(options?.printFieldsOnly);
   const dynamicFieldSpans: Array<{ start: number; end: number }> = [];
-  const snapshot = evaluateDocTableFormulas(
+  let snapshot = evaluateDocTableFormulas(
     options?.data
       ? fillDatasetIntoDocSnapshot(rawSnapshot, options.data, {
           dynamicFieldSpansOut: fieldsOnly ? dynamicFieldSpans : undefined,
         })
       : rawSnapshot
   );
+  const initialPdfMeta = readDocTemplateMetadataFromSnapshot(snapshot);
+  if (initialPdfMeta.miniSheets && Object.keys(initialPdfMeta.miniSheets).length > 0) {
+    const existingTblIds = new Set((snapshot.body?.tables ?? []).map((t) => t.tableId));
+    for (const ms of Object.values(initialPdfMeta.miniSheets)) {
+      if (!ms) continue;
+      const expectedTblId = ms.tableId || `tbl_ms_${ms.id}`;
+      if (!existingTblIds.has(expectedTblId)) {
+        const ins = insertDocMiniSheetInSnapshot(
+          snapshot,
+          { ...ms, tableId: expectedTblId },
+          ms.anchorIndex
+        );
+        snapshot = ins.snapshot;
+        existingTblIds.add(ins.miniSheet.tableId!);
+      }
+    }
+  }
   const templateMeta = readDocTemplateMetadataFromSnapshot(snapshot);
   const printCfg = templateMeta.printConfig ?? {};
   const body: IDocumentBody = snapshot.body ?? {
@@ -3261,15 +3317,59 @@ function paginateSingleDocToPdfPages(
               );
             }
 
-            if (!isContinuationAtPageTop && cellProps?.slashType && cellProps.slashType !== 'none') {
+            const diagDownSpec =
+              cellProps?.diagonalDown ??
+              cellBorders?.diagonalDown ??
+              (cellProps?.slashType === 'back' || cellProps?.slashType === 'both'
+                ? { style: 'single' as const, widthPt: 0.7, color: '#94A3B8' }
+                : undefined);
+            const diagUpSpec =
+              cellProps?.diagonalUp ??
+              cellBorders?.diagonalUp ??
+              (cellProps?.slashType === 'forward' || cellProps?.slashType === 'both'
+                ? { style: 'single' as const, widthPt: 0.7, color: '#94A3B8' }
+                : undefined);
+            const hasDiagDown = Boolean(
+              diagDownSpec && diagDownSpec.style !== 'none' && diagDownSpec.widthPt !== 0
+            );
+            const hasDiagUp = Boolean(
+              diagUpSpec && diagUpSpec.style !== 'none' && diagUpSpec.widthPt !== 0
+            );
+
+            if (!isContinuationAtPageTop && (hasDiagDown || hasDiagUp)) {
+              const slashLabel =
+                cellProps?.slashType && cellProps.slashType !== 'none'
+                  ? cellProps.slashType
+                  : hasDiagDown && hasDiagUp
+                    ? 'both'
+                    : hasDiagDown
+                      ? 'tl2br'
+                      : 'tr2bl';
               ops.push('q');
-              ops.push(`% CellSlash:${cellProps.slashType}`);
-              ops.push('0.58 0.64 0.72 RG 0.7 w');
-              if (cellProps.slashType === 'back' || cellProps.slashType === 'both') {
-                ops.push(`${fmtNum(cellLeft)} ${fmtNum(rowTop)} m ${fmtNum(cellLeft + cellW)} ${fmtNum(cellBottom)} l S`);
+              ops.push(`% CellSlash:${slashLabel}`);
+              if (hasDiagDown && diagDownSpec) {
+                const rgb = parseHexToPdfRgb(diagDownSpec.color || '#94A3B8');
+                const w = Math.max(0.4, diagDownSpec.widthPt ?? 0.75);
+                ops.push('q');
+                ops.push(`${fmtNum(rgb.r)} ${fmtNum(rgb.g)} ${fmtNum(rgb.b)} RG ${fmtNum(w)} w`);
+                if (diagDownSpec.style === 'dashed') ops.push('[4 2] 0 d');
+                else if (diagDownSpec.style === 'dotted') ops.push('[1.2 2.4] 0 d');
+                ops.push(
+                  `${fmtNum(cellLeft)} ${fmtNum(rowTop)} m ${fmtNum(cellLeft + cellW)} ${fmtNum(cellBottom)} l S`
+                );
+                ops.push('Q');
               }
-              if (cellProps.slashType === 'forward' || cellProps.slashType === 'both') {
-                ops.push(`${fmtNum(cellLeft + cellW)} ${fmtNum(rowTop)} m ${fmtNum(cellLeft)} ${fmtNum(cellBottom)} l S`);
+              if (hasDiagUp && diagUpSpec) {
+                const rgb = parseHexToPdfRgb(diagUpSpec.color || '#94A3B8');
+                const w = Math.max(0.4, diagUpSpec.widthPt ?? 0.75);
+                ops.push('q');
+                ops.push(`${fmtNum(rgb.r)} ${fmtNum(rgb.g)} ${fmtNum(rgb.b)} RG ${fmtNum(w)} w`);
+                if (diagUpSpec.style === 'dashed') ops.push('[4 2] 0 d');
+                else if (diagUpSpec.style === 'dotted') ops.push('[1.2 2.4] 0 d');
+                ops.push(
+                  `${fmtNum(cellLeft + cellW)} ${fmtNum(rowTop)} m ${fmtNum(cellLeft)} ${fmtNum(cellBottom)} l S`
+                );
+                ops.push('Q');
               }
               ops.push('Q');
             }

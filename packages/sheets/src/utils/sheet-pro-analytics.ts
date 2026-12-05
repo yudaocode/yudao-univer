@@ -365,7 +365,12 @@ function parseSimpleRange(
   cellData: IObjectMatrixPrimitiveType<ICellData>
 ): IRange {
   if (rangeStr) {
-    const m = rangeStr.trim().match(/^\$?([A-Za-z]+)\$?(\d+):\$?([A-Za-z]+)\$?(\d+)$/);
+    let clean = rangeStr.trim();
+    const bangIdx = clean.lastIndexOf('!');
+    if (bangIdx >= 0) {
+      clean = clean.slice(bangIdx + 1).trim();
+    }
+    const m = clean.match(/^\$?([A-Za-z]+)\$?(\d+):\$?([A-Za-z]+)\$?(\d+)$/);
     if (m) {
       const toCol = (s: string) =>
         s
@@ -441,8 +446,9 @@ export function buildPivotTableSheetData(
   const merges = sourceSheet.mergeData ?? [];
   const rng = parseSimpleRange(config.sourceRange, srcCells);
   const headerRow = rng.startRow;
-  const aggFn = normalizePivotAggFunc(config.aggFunc);
   const showAs = config.valueShowAs ?? 'normal';
+  const rOff = Math.max(0, config.targetRow ?? 0);
+  const cOff = Math.max(0, config.targetCol ?? 0);
 
   const resolveCell = (r: number, c: number): Nullable<ICellData> => {
     const direct = srcCells[r]?.[c];
@@ -467,14 +473,79 @@ export function buildPivotTableSheetData(
     return raw != null && String(raw).trim() !== '' ? String(raw) : `列${col + 1}`;
   };
 
-  const rowDimCols = config.rowDimCols.length > 0 ? config.rowDimCols : [rng.startColumn];
-  const colDimCols = config.colDimCols;
-  const valCol = config.valueCol;
+  const resolveFieldColIndex = (fieldOrIdx: string | number | undefined): number | null => {
+    if (typeof fieldOrIdx === 'number' && Number.isFinite(fieldOrIdx) && fieldOrIdx >= 0) {
+      return fieldOrIdx;
+    }
+    if (typeof fieldOrIdx === 'string') {
+      const trimmed = fieldOrIdx.trim();
+      if (/^\d+$/.test(trimmed)) return Number(trimmed);
+      for (let c = rng.startColumn; c <= rng.endColumn; c++) {
+        if (getHeader(c).trim().toLowerCase() === trimmed.toLowerCase()) return c;
+      }
+      if (/^[A-Za-z]{1,3}$/.test(trimmed)) {
+        const colIdx =
+          trimmed
+            .toUpperCase()
+            .split('')
+            .reduce((acc, ch) => acc * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
+        if (colIdx >= rng.startColumn && colIdx <= rng.endColumn) return colIdx;
+      }
+    }
+    return null;
+  };
+
+  const resolvedRowFields = (config.rowFields ?? [])
+    .map(resolveFieldColIndex)
+    .filter((n): n is number => n !== null);
+  const resolvedColFields = (config.columnFields ?? [])
+    .map(resolveFieldColIndex)
+    .filter((n): n is number => n !== null);
+
+  const rowDimCols =
+    config.rowDimCols && config.rowDimCols.length > 0
+      ? config.rowDimCols
+      : resolvedRowFields.length > 0
+        ? resolvedRowFields
+        : [rng.startColumn];
+  const colDimCols =
+    config.colDimCols && config.colDimCols.length > 0 ? config.colDimCols : resolvedColFields;
+
+  const valueSpecs: Array<{ colIndex: number; aggFn: NormalizedPivotAgg; label: string }> =
+    config.valueFields && config.valueFields.length > 0
+      ? config.valueFields.map((vf) => {
+          const ci =
+            resolveFieldColIndex(vf.colIndex ?? vf.field) ??
+            config.valueCol ??
+            rng.endColumn;
+          const af = normalizePivotAggFunc(vf.aggFunc);
+          const lbl = vf.name?.trim() || `${getHeader(ci)} (${af})`;
+          return { colIndex: ci, aggFn: af, label: lbl };
+        })
+      : [
+          (() => {
+            const ci = config.valueCol ?? rng.endColumn;
+            const af = normalizePivotAggFunc(config.aggFunc ?? 'SUM');
+            return { colIndex: ci, aggFn: af, label: `${getHeader(ci)} (${af})` };
+          })(),
+        ];
+
+  const valCol = valueSpecs[0].colIndex;
+  const aggFn = valueSpecs[0].aggFn;
+  const multiValMode = valueSpecs.length > 1;
+  const filterSpecs = (config.filterFields ?? [])
+    .map((ff) => ({
+      colIndex: resolveFieldColIndex(ff.colIndex ?? ff.field),
+      allowed: ff.selectedValues ? new Set(ff.selectedValues.map((s) => String(s).trim())) : null,
+    }))
+    .filter((f): f is { colIndex: number; allowed: Set<string> | null } => f.colIndex !== null);
+
   const showTotals = config.showSubtotals !== false;
 
   const rowKeyOrder: string[] = [];
   const rowKeyLabels = new Map<string, string[]>();
   const colKeyOrder: string[] = [];
+  const colKeyAggMap = new Map<string, NormalizedPivotAgg>();
   const buckets = new Map<string, number[]>();
   const bucketSourceRows = new Map<string, number[]>();
   const calcFields = config.calculatedFields ?? [];
@@ -497,6 +568,19 @@ export function buildPivotTableSheetData(
     const rowObj = srcCells[r];
     if (!rowObj) continue;
 
+    // Apply 4-quadrant filterFields (`<pageFields>`)
+    let filteredOut = false;
+    for (const fs of filterSpecs) {
+      if (fs.allowed && fs.allowed.size > 0) {
+        const cellText = String(resolveCell(r, fs.colIndex)?.v ?? '').trim();
+        if (!fs.allowed.has(cellText)) {
+          filteredOut = true;
+          break;
+        }
+      }
+    }
+    if (filteredOut) continue;
+
     // Skip summary/total rows containing aggregate or CNMONEY formulas
     const hasSummaryFormula = Object.values(rowObj).some((cell) => {
       const f = String(cell?.f ?? '').toUpperCase();
@@ -504,48 +588,69 @@ export function buildPivotTableSheetData(
     });
     if (hasSummaryFormula) continue;
 
-    const valCell = rowObj[valCol];
-    const rawVal = valCell?.v;
-    const rawStr = rawVal == null ? '' : String(rawVal).trim();
-    const numVal = rawStr === '' ? Number.NaN : Number(rawStr.replace(/,/g, ''));
-
-    if (aggFn === 'COUNTA') {
-      if (rawStr === '') continue;
-    } else if (rawStr === '' || !Number.isFinite(numVal)) {
-      continue;
-    }
-
     const rawRowLabels = rowDimCols.map((c) => String(resolveCell(r, c)?.v ?? '').trim());
     if (rawRowLabels.every((v) => v === '' || v.startsWith('${') || v.startsWith('#{'))) continue;
 
-    const rowLabels = rawRowLabels.map((lbl, idx) => formatPivotRowDimLabel(lbl, idx, config));
-    const rKey = rowLabels.join(' / ');
-    if (!rowKeyLabels.has(rKey)) {
-      rowKeyOrder.push(rKey);
-      rowKeyLabels.set(rKey, rowLabels);
+    let anyMeasureMatched = false;
+    for (const vs of valueSpecs) {
+      const valCell = rowObj[vs.colIndex];
+      const rawVal = valCell?.v;
+      const rawStr = rawVal == null ? '' : String(rawVal).trim();
+      const numVal = rawStr === '' ? Number.NaN : Number(rawStr.replace(/,/g, ''));
+
+      if (vs.aggFn === 'COUNTA' || vs.aggFn === 'COUNT') {
+        if (vs.aggFn === 'COUNTA' && rawStr === '') continue;
+        if (vs.aggFn === 'COUNT' && (rawStr === '' || !Number.isFinite(numVal))) continue;
+      } else if (rawStr === '' || !Number.isFinite(numVal)) {
+        continue;
+      }
+
+      if (!anyMeasureMatched) {
+        anyMeasureMatched = true;
+        const rowLabels = rawRowLabels.map((lbl, idx) => formatPivotRowDimLabel(lbl, idx, config));
+        const rKeyInit = rowLabels.join(' / ');
+        if (!rowKeyLabels.has(rKeyInit)) {
+          rowKeyOrder.push(rKeyInit);
+          rowKeyLabels.set(rKeyInit, rowLabels);
+        }
+      }
+
+      const rowLabels = rawRowLabels.map((lbl, idx) => formatPivotRowDimLabel(lbl, idx, config));
+      const rKey = rowLabels.join(' / ');
+      const baseColDimLabel =
+        colDimCols.length > 0
+          ? colDimCols
+              .map((c) => String(resolveCell(r, c)?.v ?? '未分类').trim() || '未分类')
+              .join(' / ')
+          : '';
+      const cKey =
+        colDimCols.length > 0
+          ? multiValMode
+            ? `${baseColDimLabel} · ${vs.label}`
+            : baseColDimLabel
+          : vs.label;
+
+      if (!colKeyOrder.includes(cKey)) {
+        colKeyOrder.push(cKey);
+        colKeyAggMap.set(cKey, vs.aggFn);
+      }
+
+      const bucketId = `${rKey}__||__${cKey}`;
+      if (!buckets.has(bucketId)) buckets.set(bucketId, []);
+      if (!bucketSourceRows.has(bucketId)) bucketSourceRows.set(bucketId, []);
+
+      if (vs.aggFn === 'COUNTA' || vs.aggFn === 'COUNT') {
+        buckets.get(bucketId)!.push(1);
+      } else {
+        buckets.get(bucketId)!.push(numVal);
+      }
+      bucketSourceRows.get(bucketId)!.push(r);
     }
 
-    const cKey =
-      colDimCols.length > 0
-        ? colDimCols.map((c) => String(resolveCell(r, c)?.v ?? '未分类').trim() || '未分类').join(' / ')
-        : `${getHeader(valCol)} (${aggFn})`;
-
-    if (!colKeyOrder.includes(cKey)) {
-      colKeyOrder.push(cKey);
-    }
-
-    const bucketId = `${rKey}__||__${cKey}`;
-    if (!buckets.has(bucketId)) buckets.set(bucketId, []);
-    if (!bucketSourceRows.has(bucketId)) bucketSourceRows.set(bucketId, []);
-
-    if (aggFn === 'COUNTA' || aggFn === 'COUNT') {
-      buckets.get(bucketId)!.push(1);
-    } else {
-      buckets.get(bucketId)!.push(numVal);
-    }
-    bucketSourceRows.get(bucketId)!.push(r);
-
-    if (calcFields.length > 0) {
+    if (anyMeasureMatched && calcFields.length > 0) {
+      const rKey = rawRowLabels
+        .map((lbl, idx) => formatPivotRowDimLabel(lbl, idx, config))
+        .join(' / ');
       let gMap = groupFieldSums.get(rKey);
       if (!gMap) {
         gMap = new Map<string, number>();
@@ -568,7 +673,10 @@ export function buildPivotTableSheetData(
   }
 
   if (colKeyOrder.length === 0) {
-    colKeyOrder.push(`${getHeader(valCol)} (${aggFn})`);
+    for (const vs of valueSpecs) {
+      colKeyOrder.push(vs.label);
+      colKeyAggMap.set(vs.label, vs.aggFn);
+    }
   }
 
   const titleStyle: IStyleData = {
@@ -619,28 +727,42 @@ export function buildPivotTableSheetData(
   const calcColStartIdx = rowDimCols.length + colKeyOrder.length + (showTotals ? 1 : 0);
   const totalCols = calcColStartIdx + calcFields.length;
 
-  // Row 0: Pivot Title Banner
-  outCells[0] = {
-    0: {
-      v: `数据透视表 — 按【${rowDimCols.map(getHeader).join('/')}】汇总【${getHeader(valCol)} (${aggFn})】`,
+  // Row 0 (+ rOff): Pivot Title Banner
+  outCells[rOff] = {
+    [cOff]: {
+      v:
+        config.name ||
+        `数据透视表 — 按【${rowDimCols.map(getHeader).join('/')}】汇总【${valueSpecs.map((v) => v.label).join('、')}】`,
       t: CellValueType.STRING,
       s: titleStyle,
     },
   };
 
-  // Row 1: Column Headers
-  outCells[1] = {};
+  // Row 1 (+ rOff): Column Headers
+  outCells[rOff + 1] = {};
   rowDimCols.forEach((colIdx, i) => {
-    outCells[1][i] = { v: getHeader(colIdx), t: CellValueType.STRING, s: headStyle };
+    outCells[rOff + 1][cOff + i] = { v: getHeader(colIdx), t: CellValueType.STRING, s: headStyle };
   });
   colKeyOrder.forEach((cKey, j) => {
-    outCells[1][rowDimCols.length + j] = { v: cKey, t: CellValueType.STRING, s: headStyle };
+    outCells[rOff + 1][cOff + rowDimCols.length + j] = {
+      v: cKey,
+      t: CellValueType.STRING,
+      s: headStyle,
+    };
   });
   if (showTotals && rowTotalColIdx >= 0) {
-    outCells[1][rowTotalColIdx] = { v: '行总计', t: CellValueType.STRING, s: headStyle };
+    outCells[rOff + 1][cOff + rowTotalColIdx] = {
+      v: '行总计',
+      t: CellValueType.STRING,
+      s: headStyle,
+    };
   }
   calcFields.forEach((cf, k) => {
-    outCells[1][calcColStartIdx + k] = { v: cf.name, t: CellValueType.STRING, s: headStyle };
+    outCells[rOff + 1][cOff + calcColStartIdx + k] = {
+      v: cf.name,
+      t: CellValueType.STRING,
+      s: headStyle,
+    };
   });
 
   // Pre-compute raw aggregated matrix + source row provenance
@@ -661,10 +783,11 @@ export function buildPivotTableSheetData(
     const rowVals: number[] = [];
     const rSrcRows: number[] = [];
     colKeyOrder.forEach((cKey, j) => {
+      const colAgg = colKeyAggMap.get(cKey) ?? aggFn;
       const bId = `${rKey}__||__${cKey}`;
       const vals = buckets.get(bId) ?? [];
       const sRows = bucketSourceRows.get(bId) ?? [];
-      rawMatrix[rIdx][j] = vals.length > 0 ? aggregateNumbers(vals, aggFn) : 0;
+      rawMatrix[rIdx][j] = vals.length > 0 ? aggregateNumbers(vals, colAgg) : 0;
       cellSourceRows[rIdx][j] = sRows;
       rowVals.push(...vals);
       rSrcRows.push(...sRows);
@@ -678,12 +801,13 @@ export function buildPivotTableSheetData(
       grandAllSourceRows.push(...sRows);
     });
     rawRowTotals[rIdx] = rowVals.length > 0 ? aggregateNumbers(rowVals, aggFn) : 0;
-    rowSourceRows[rIdx] = rSrcRows;
+    rowSourceRows[rIdx] = Array.from(new Set(rSrcRows));
   });
 
   const rawColTotals: number[] = colKeyOrder.map((cKey) => {
+    const colAgg = colKeyAggMap.get(cKey) ?? aggFn;
     const vals = colAllValues.get(cKey) ?? [];
-    return vals.length > 0 ? aggregateNumbers(vals, aggFn) : 0;
+    return vals.length > 0 ? aggregateNumbers(vals, colAgg) : 0;
   });
   const rawGrandTotal = grandAllValues.length > 0 ? aggregateNumbers(grandAllValues, aggFn) : 0;
 
@@ -776,15 +900,15 @@ export function buildPivotTableSheetData(
 
   // Write Body Rows
   rowKeyOrder.forEach((rKey, rIdx) => {
-    const targetR = 2 + rIdx;
+    const targetR = rOff + 2 + rIdx;
     outCells[targetR] = {};
     const labels = rowKeyLabels.get(rKey) ?? [rKey];
     labels.forEach((lbl, i) => {
-      outCells[targetR][i] = { v: lbl, t: CellValueType.STRING, s: bodyTextStyle };
+      outCells[targetR][cOff + i] = { v: lbl, t: CellValueType.STRING, s: bodyTextStyle };
     });
 
     colKeyOrder.forEach((_cKey, j) => {
-      outCells[targetR][rowDimCols.length + j] = {
+      outCells[targetR][cOff + rowDimCols.length + j] = {
         v: displayMatrix[rIdx][j],
         t: CellValueType.NUMBER,
         s: bodyNumStyle,
@@ -793,7 +917,7 @@ export function buildPivotTableSheetData(
     });
 
     if (showTotals && rowTotalColIdx >= 0) {
-      outCells[targetR][rowTotalColIdx] = {
+      outCells[targetR][cOff + rowTotalColIdx] = {
         v: displayRowTotals[rIdx],
         t: CellValueType.NUMBER,
         s: totalStyle,
@@ -805,7 +929,7 @@ export function buildPivotTableSheetData(
       const gSums = groupFieldSums.get(rKey) ?? new Map<string, number>();
       calcFields.forEach((cf, k) => {
         const calcVal = evaluatePivotCalculatedFormula(cf.formula, gSums);
-        outCells[targetR][calcColStartIdx + k] = {
+        outCells[targetR][cOff + calcColStartIdx + k] = {
           v: calcVal,
           t: CellValueType.NUMBER,
           s: bodyNumStyle,
@@ -820,14 +944,14 @@ export function buildPivotTableSheetData(
 
   // Bottom Grand Total Row
   if (showTotals) {
-    const sumRow = 2 + rowKeyOrder.length;
+    const sumRow = rOff + 2 + rowKeyOrder.length;
     outCells[sumRow] = {};
-    outCells[sumRow][0] = { v: '列总计', t: CellValueType.STRING, s: { ...totalStyle, ht: 1 } };
+    outCells[sumRow][cOff] = { v: '列总计', t: CellValueType.STRING, s: { ...totalStyle, ht: 1 } };
     for (let i = 1; i < rowDimCols.length; i++) {
-      outCells[sumRow][i] = { v: '', t: CellValueType.STRING, s: totalStyle };
+      outCells[sumRow][cOff + i] = { v: '', t: CellValueType.STRING, s: totalStyle };
     }
     colKeyOrder.forEach((cKey, j) => {
-      outCells[sumRow][rowDimCols.length + j] = {
+      outCells[sumRow][cOff + rowDimCols.length + j] = {
         v: displayColTotals[j],
         t: CellValueType.NUMBER,
         s: totalStyle,
@@ -835,7 +959,7 @@ export function buildPivotTableSheetData(
       };
     });
     if (rowTotalColIdx >= 0) {
-      outCells[sumRow][rowTotalColIdx] = {
+      outCells[sumRow][cOff + rowTotalColIdx] = {
         v: displayGrandTotal,
         t: CellValueType.NUMBER,
         s: totalStyle,
@@ -844,7 +968,7 @@ export function buildPivotTableSheetData(
     }
     calcFields.forEach((cf, k) => {
       const grandCalcVal = evaluatePivotCalculatedFormula(cf.formula, grandFieldSums);
-      outCells[sumRow][calcColStartIdx + k] = {
+      outCells[sumRow][cOff + calcColStartIdx + k] = {
         v: grandCalcVal,
         t: CellValueType.NUMBER,
         s: totalStyle,
@@ -858,7 +982,7 @@ export function buildPivotTableSheetData(
 
   const columnData: Record<number, { w: number }> = {};
   for (let c = 0; c < totalCols; c++) {
-    columnData[c] = { w: c < rowDimCols.length ? 140 : 120 };
+    columnData[cOff + c] = { w: c < rowDimCols.length ? 140 : 120 };
   }
 
   return {
@@ -868,10 +992,10 @@ export function buildPivotTableSheetData(
     columnData,
     mergeData:
       totalCols > 1
-        ? [{ startRow: 0, endRow: 0, startColumn: 0, endColumn: totalCols - 1 }]
+        ? [{ startRow: rOff, endRow: rOff, startColumn: cOff, endColumn: cOff + totalCols - 1 }]
         : [],
-    rowCount: Math.max(40, rowKeyOrder.length + 12),
-    columnCount: Math.max(16, totalCols + 4),
+    rowCount: Math.max(40, rOff + rowKeyOrder.length + 12),
+    columnCount: Math.max(16, cOff + totalCols + 4),
   };
 }
 
@@ -1428,35 +1552,40 @@ export function buildPivotLinkedChart(
   config: ISheetPivotConfig,
   pivotSheetId: string
 ): ISheetFloatingChart | null {
+  const rOff = Math.max(0, config.targetRow ?? 0);
+  const cOff = Math.max(0, config.targetCol ?? 0);
   const cells = pivotSheet.cellData ?? {};
   const rowNums = Object.keys(cells)
     .map(Number)
-    .filter((n) => !Number.isNaN(n) && n >= 1)
+    .filter((n) => !Number.isNaN(n) && n >= rOff + 1)
     .sort((a, b) => a - b);
   if (rowNums.length === 0) return null;
 
   const showTotals = config.showSubtotals !== false;
-  const firstDataRow = rowNums.includes(2) ? 2 : 1;
+  const firstDataRow = rowNums.includes(rOff + 2) ? rOff + 2 : rOff + 1;
   const lastDataRow =
     showTotals && rowNums.length > 1 ? rowNums[rowNums.length - 2] : rowNums[rowNums.length - 1];
-  const headerRowObj = cells[firstDataRow - 1] ?? cells[0] ?? {};
+  const headerRowObj = cells[firstDataRow - 1] ?? cells[rOff] ?? {};
   const maxCol = Math.max(
-    1,
+    cOff + 1,
     ...Object.keys(headerRowObj)
       .map(Number)
       .filter((n) => !Number.isNaN(n))
   );
   const targetValCol = maxCol;
+  const catColLetter = colIdxToA1Letter(cOff);
   const valColLetter = colIdxToA1Letter(targetValCol);
   const startOneBased = firstDataRow + 1;
   const endOneBased = Math.max(startOneBased, lastDataRow + 1);
 
   return {
-    id: `pivot_chart_${pivotSheetId}`,
+    id: `pivot_chart_${config.id || pivotSheetId}`,
     sheetId: pivotSheetId,
+    sourceSheetId: pivotSheetId,
+    ...(config.id ? { pivotId: config.id } : {}),
     title: `${pivotSheet.name || '数据透视表'} · 联动透视图`,
     chartType: config.pivotChartType ?? 'bar',
-    categoryRange: `A${startOneBased}:A${endOneBased}`,
+    categoryRange: `${catColLetter}${startOneBased}:${catColLetter}${endOneBased}`,
     valueRange: `${valColLetter}${startOneBased}:${valColLetter}${endOneBased}`,
     left: Math.min(580, (maxCol + 1) * 115 + 24),
     top: 32,

@@ -8,6 +8,8 @@ export {
   InsertPdfPresetElementOperation,
   type IOpenPdfPreviewOperationParams,
   type IPrintPdfOperationParams,
+  type ISelectActivePdfPageOperationParams,
+  type ITogglePdfFindReplaceOperationParams,
   type IUploadBasePdfOperationParams,
   openPdfInspectorSidebar,
   OpenPdfPreviewOperation,
@@ -22,6 +24,7 @@ export {
   SetPdfInteractionModeOperation,
   SwitchPdfDisplayUnitOperation,
   TogglePdfCalibrationGridOperation,
+  TogglePdfFindReplaceOperation,
   TogglePdfGridOperation,
   TogglePdfInspectorOperation,
   TogglePdfMarginsOperation,
@@ -58,9 +61,24 @@ export {
 export { default as PdfsUIEnUS } from './locale/en-US';
 export { default as PdfsUIZhCN, type IPdfsUILocale } from './locale/zh-CN';
 export { PdfCanvasView } from './views/canvas/PdfCanvasView';
+export {
+  collectPdfFindMatches,
+  type IPdfFindMatchItem,
+  type IPdfFindReplaceBarProps,
+  PdfFindReplaceBar,
+} from './views/canvas/PdfFindReplaceBar';
 export { PdfStatusBar } from './views/footer/PdfStatusBar';
 export { PdfInspectorPanel, PdfInspectorPanel as PdfInspectorSidebar } from './views/inspector/PdfInspectorPanel';
-export { PdfLeftSidebar } from './views/left-sidebar/PdfLeftSidebar';
+export {
+  appendChildBookmarkToTree,
+  countBookmarkTreeItems,
+  deleteBookmarkFromTree,
+  type IPdfLeftSidebarProps,
+  patchBookmarkInTree,
+  PdfLeftSidebar,
+  type PdfLeftSidebarTab,
+  reorderBookmarkInTree,
+} from './views/left-sidebar/PdfLeftSidebar';
 export {
   applyStagedPdfImportToUnit,
   executeGuardedStagedImport,
