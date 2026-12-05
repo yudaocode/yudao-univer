@@ -4,9 +4,9 @@
 
 ## 核心特性
 
-- **多格式双向 IO 编解码**：纯前端零依赖 `.xlsx`、`.xls`、`.csv`、`.html`、`.xml` 报表模板、矢量 `.pdf` 与 `.docx` 表格导出，支持按操作切换 `browser | server` 双通道处理。
+- **标准 `.xlsx` 原生高保真双向往返与多格式 IO**：纯前端零依赖读写 `.xlsx`（支持按工作表严格隔离的页面打印配置、`xl/pivotTables` 原生数据透视表与缓存、散点/气泡/雷达/双轴组合图及 `<c:trendline>` 趋势线与 `<c:errBars>` 误差线、`<x14:sparklineGroups>` 折线/柱形/盈亏迷你图、`<row>/<col>` `outlineLevel` 大纲分级折叠、`<xdr:sp>` 浮动形状与连接线）、`.xls`、`.csv`、`.html`、矢量 `.pdf` 与 `.docx` 表格导出，支持按操作切换 `browser | server` 双通道处理。
 - **二维交叉扩展与分组聚合**：支持 `${set.field}` / `#{set.field}` 双语法、左父格/上父格多级嵌套交叉表、自定义分桶重分组、分版并排子表（`zoneId`）与主子循环块（`LoopBlock`）。
-- **高阶分析与报表函数库**：内置迷你图、45 类矢量图表、11 种聚合数据透视表、切片器、公式审计/单变量求解，以及 `=CNMONEY`、`=SEQ`、`=CASE`、`=DBSUM`、`=MOM`、`=YOY`、`=PAGESUM` 等 50+ 报表与页级统计函数。
+- **类 SQL `=QUERY`、高阶分析与报表函数库**：内置类 SQL `=QUERY(range, sql, [headers])` 函数、公式分步求值与监视窗口、单变量求解、45 类矢量图表、11 种聚合数据透视表与联动透视图、切片器，以及 `=CNMONEY`、`=SEQ`、`=CASE`、`=DBSUM`、`=MOM`、`=YOY`、`=PAGESUM` 等 50+ 报表与页级统计函数。
 - **行式填报与套打引擎**：支持 20 类填报控件、身份证/统一社会信用代码/车牌校验、三态提交 Diff、13 类工业条码与二维码、分栏与固定行数分页打印。
 
 ## 安装
@@ -15,11 +15,11 @@
 pnpm add @yudaocode/univer-sheets @yudaocode/univer-sheets-ui
 ```
 
-> 如需在 Vue 3 / Vben 5 / React 中一行代码按需挂载三端设计器，推荐直接使用 [`@yudaocode/univer-runtime-bundle`](https://www.npmjs.com/package/@yudaocode/univer-runtime-bundle)。
+> 如需在 Vue 3 / Vben 5 / React 中一行代码按需挂载六端办公套件（`excel | word | pdf | bases | slides | boards`）或使用免构建 CDN 分发包，推荐直接使用 [`@yudaocode/univer-runtime-bundle`](https://www.npmjs.com/package/@yudaocode/univer-runtime-bundle)。
 
 ## 子路径导出
 
-- `@yudaocode/univer-sheets`：核心插件、报表展开引擎、多格式编解码器与服务令牌
+- `@yudaocode/univer-sheets`：核心插件、报表展开引擎、原生 `.xlsx` 透视/图表/迷你图/形状编解码器、`=QUERY` 函数与服务令牌
 - `@yudaocode/univer-sheets/facade`：`FUniver` / `FWorkbook` / `FWorksheet` 面向对象增强 API
 
 ## 文档与源码
