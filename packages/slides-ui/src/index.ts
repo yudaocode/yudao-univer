@@ -1,4 +1,4 @@
-export const VERSION = '1.6.217';
+export const VERSION = '1.6.218';
 
 export * from './icons/slides-icons';
 export * from './operations/slides-ui.operation';

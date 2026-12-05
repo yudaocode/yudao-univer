@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-boards",
-  "version": "1.6.217",
+  "version": "1.6.218",
   "description": "Univer Boards infinite canvas whiteboard unit model, bidirectional Mermaid diagram engine, mindmap layout, frames/swimlanes, and SVG/PDF/PPTX/CSV exporters",
   "license": "Apache-2.0",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",

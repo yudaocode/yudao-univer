@@ -37,4 +37,4 @@ export {
 } from './views/modals/BoardsMermaidModal';
 export { BoardsModalsHost } from './views/modals/BoardsModalsHost';
 
-export const VERSION = '1.6.217';
+export const VERSION = '1.6.218';
