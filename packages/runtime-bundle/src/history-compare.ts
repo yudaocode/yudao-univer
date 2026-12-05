@@ -6,6 +6,17 @@ import type {
   IWorksheetData,
   Nullable,
 } from '@univerjs/core';
+import type {
+  IBaseField,
+  IBaseRecord,
+  IBaseUnitData,
+} from '@yudaocode/univer-bases';
+import type {
+  IBoardCommentPin,
+  IBoardElement,
+  IBoardFrameElement,
+  IBoardUnitData,
+} from '@yudaocode/univer-boards';
 import { listDocSdtControls } from '@yudaocode/univer-docs';
 import type {
   IPdfAttachment,
@@ -16,10 +27,30 @@ import type {
   IPdfUnitData,
 } from '@yudaocode/univer-pdfs';
 import { cellCoordsToA1 } from '@yudaocode/univer-sheets';
+import type {
+  ISlideElement,
+  ISlidePage,
+  ISlideUnitData,
+} from '@yudaocode/univer-slides';
 import type { DesignerType } from './types';
 
 export type UnitDiffChangeType = 'added' | 'removed' | 'modified';
 export type UnitDiffColor = 'green' | 'red' | 'blue';
+
+export type UnitDiffTargetType =
+  | 'cell'
+  | 'sheet-meta'
+  | 'paragraph'
+  | 'sdt'
+  | 'pdf-element'
+  | 'pdf-page'
+  | 'base-record'
+  | 'base-field'
+  | 'slide-page'
+  | 'slide-element'
+  | 'board-element'
+  | 'board-frame'
+  | 'property';
 
 export interface IUnitDiffLocation {
   sheetId?: string;
@@ -31,20 +62,22 @@ export interface IUnitDiffLocation {
   controlId?: string;
   pageId?: string;
   elementId?: string;
+  tableId?: string;
+  tableName?: string;
+  fieldId?: string;
+  fieldName?: string;
+  recordId?: string;
+  slideId?: string;
+  slideTitle?: string;
+  frameId?: string;
+  frameTitle?: string;
   path?: string;
 }
 
 export interface IUnitDiffEntry {
   key: string;
   unitType: DesignerType;
-  targetType:
-    | 'cell'
-    | 'sheet-meta'
-    | 'paragraph'
-    | 'sdt'
-    | 'pdf-element'
-    | 'pdf-page'
-    | 'property';
+  targetType: UnitDiffTargetType;
   changeType: UnitDiffChangeType;
   color: UnitDiffColor;
   location: IUnitDiffLocation;
@@ -145,7 +178,16 @@ interface IPdfCompactPatch {
   nativeTextSpansByPage?: Record<string, IPdfNativeTextSpan[]> | null;
 }
 
-export type ICompactChangesetPatch = IExcelCompactPatch | IWordCompactPatch | IPdfCompactPatch;
+interface ISnapshotReplaceCompactPatch {
+  kind: 'bases' | 'slides' | 'boards';
+  snapshot: unknown;
+}
+
+export type ICompactChangesetPatch =
+  | IExcelCompactPatch
+  | IWordCompactPatch
+  | IPdfCompactPatch
+  | ISnapshotReplaceCompactPatch;
 
 export interface IUnitRevisionRecord<TSnapshot = unknown> {
   unitId: string;
@@ -946,6 +988,556 @@ function comparePdfSnapshots(
   return entries;
 }
 
+function compareBasesSnapshots(
+  baseSnapshot: Partial<IBaseUnitData>,
+  targetSnapshot: Partial<IBaseUnitData>
+): IUnitDiffEntry[] {
+  const entries: IUnitDiffEntry[] = [];
+
+  if (
+    baseSnapshot?.name !== undefined &&
+    targetSnapshot?.name !== undefined &&
+    baseSnapshot.name !== targetSnapshot.name
+  ) {
+    entries.push({
+      key: 'base:prop:name',
+      unitType: 'bases',
+      targetType: 'property',
+      changeType: 'modified',
+      color: 'blue',
+      location: { path: 'name' },
+      beforeValue: baseSnapshot.name,
+      afterValue: targetSnapshot.name,
+      description: `Renamed base "${baseSnapshot.name}" to "${targetSnapshot.name}"`,
+    });
+  }
+
+  const bTables = baseSnapshot?.tables ?? {};
+  const tTables = targetSnapshot?.tables ?? {};
+  const allTableIds = Array.from(
+    new Set([
+      ...(baseSnapshot?.tableOrder ?? []),
+      ...Object.keys(bTables),
+      ...(targetSnapshot?.tableOrder ?? []),
+      ...Object.keys(tTables),
+    ])
+  );
+
+  for (const tableId of allTableIds) {
+    const bTable = bTables[tableId];
+    const tTable = tTables[tableId];
+    const tableName = tTable?.name ?? bTable?.name ?? tableId;
+
+    if (!bTable && tTable) {
+      entries.push({
+        key: `base:table:${tableId}`,
+        unitType: 'bases',
+        targetType: 'property',
+        changeType: 'added',
+        color: 'green',
+        location: { tableId, tableName, path: `tables.${tableId}` },
+        beforeValue: null,
+        afterValue: tTable.name,
+        description: `Added table "${tableName}"`,
+      });
+    } else if (bTable && !tTable) {
+      entries.push({
+        key: `base:table:${tableId}`,
+        unitType: 'bases',
+        targetType: 'property',
+        changeType: 'removed',
+        color: 'red',
+        location: { tableId, tableName, path: `tables.${tableId}` },
+        beforeValue: bTable.name,
+        afterValue: null,
+        description: `Removed table "${tableName}"`,
+      });
+      continue;
+    } else if (bTable && tTable && bTable.name !== tTable.name) {
+      entries.push({
+        key: `base:table:${tableId}:name`,
+        unitType: 'bases',
+        targetType: 'property',
+        changeType: 'modified',
+        color: 'blue',
+        location: { tableId, tableName, path: `tables.${tableId}.name` },
+        beforeValue: bTable.name,
+        afterValue: tTable.name,
+        description: `Renamed table "${bTable.name}" to "${tTable.name}"`,
+      });
+    }
+
+    const bFields: Record<string, IBaseField> = bTable?.fields ?? {};
+    const tFields: Record<string, IBaseField> = tTable?.fields ?? {};
+    const allFieldIds = Array.from(
+      new Set([
+        ...(bTable?.fieldOrder ?? []),
+        ...Object.keys(bFields),
+        ...(tTable?.fieldOrder ?? []),
+        ...Object.keys(tFields),
+      ])
+    );
+
+    for (const fieldId of allFieldIds) {
+      const bField = bFields[fieldId];
+      const tField = tFields[fieldId];
+      const fieldName = tField?.name ?? bField?.name ?? fieldId;
+
+      if (!bField && tField) {
+        entries.push({
+          key: `base:table:${tableId}:field:${fieldId}`,
+          unitType: 'bases',
+          targetType: 'base-field',
+          changeType: 'added',
+          color: 'green',
+          location: { tableId, tableName, fieldId, fieldName },
+          beforeValue: null,
+          afterValue: deepCloneSnapshot(tField),
+          description: `Added field "${fieldName}" in "${tableName}"`,
+        });
+      } else if (bField && !tField) {
+        entries.push({
+          key: `base:table:${tableId}:field:${fieldId}`,
+          unitType: 'bases',
+          targetType: 'base-field',
+          changeType: 'removed',
+          color: 'red',
+          location: { tableId, tableName, fieldId, fieldName },
+          beforeValue: deepCloneSnapshot(bField),
+          afterValue: null,
+          description: `Removed field "${fieldName}" in "${tableName}"`,
+        });
+      } else if (bField && tField && canonicalJson(bField) !== canonicalJson(tField)) {
+        entries.push({
+          key: `base:table:${tableId}:field:${fieldId}`,
+          unitType: 'bases',
+          targetType: 'base-field',
+          changeType: 'modified',
+          color: 'blue',
+          location: { tableId, tableName, fieldId, fieldName },
+          beforeValue: deepCloneSnapshot(bField),
+          afterValue: deepCloneSnapshot(tField),
+          description: `Modified field "${fieldName}" in "${tableName}"`,
+        });
+      }
+    }
+
+    const bRecords: Record<string, IBaseRecord> = bTable?.records ?? {};
+    const tRecords: Record<string, IBaseRecord> = tTable?.records ?? {};
+    const allRecordIds = Array.from(
+      new Set([
+        ...(bTable?.recordOrder ?? []),
+        ...Object.keys(bRecords),
+        ...(tTable?.recordOrder ?? []),
+        ...Object.keys(tRecords),
+      ])
+    );
+
+    for (const recordId of allRecordIds) {
+      const bRec = bRecords[recordId];
+      const tRec = tRecords[recordId];
+
+      if (!bRec && tRec) {
+        entries.push({
+          key: `base:table:${tableId}:record:${recordId}`,
+          unitType: 'bases',
+          targetType: 'base-record',
+          changeType: 'added',
+          color: 'green',
+          location: { tableId, tableName, recordId },
+          beforeValue: null,
+          afterValue: deepCloneSnapshot(tRec.cells ?? {}),
+          description: `Added record "${recordId}" in "${tableName}"`,
+        });
+      } else if (bRec && !tRec) {
+        entries.push({
+          key: `base:table:${tableId}:record:${recordId}`,
+          unitType: 'bases',
+          targetType: 'base-record',
+          changeType: 'removed',
+          color: 'red',
+          location: { tableId, tableName, recordId },
+          beforeValue: deepCloneSnapshot(bRec.cells ?? {}),
+          afterValue: null,
+          description: `Removed record "${recordId}" in "${tableName}"`,
+        });
+      } else if (
+        bRec &&
+        tRec &&
+        canonicalJson(bRec.cells ?? {}) !== canonicalJson(tRec.cells ?? {})
+      ) {
+        entries.push({
+          key: `base:table:${tableId}:record:${recordId}`,
+          unitType: 'bases',
+          targetType: 'base-record',
+          changeType: 'modified',
+          color: 'blue',
+          location: { tableId, tableName, recordId },
+          beforeValue: deepCloneSnapshot(bRec.cells ?? {}),
+          afterValue: deepCloneSnapshot(tRec.cells ?? {}),
+          description: `Modified record "${recordId}" in "${tableName}"`,
+        });
+      }
+    }
+  }
+
+  return entries;
+}
+
+const SLIDE_PAGE_COMPARE_PROPS = [
+  'title',
+  'layoutId',
+  'hidden',
+  'speakerNotes',
+  'background',
+  'transition',
+  'animations',
+] as const;
+
+function compareSlidesSnapshots(
+  baseSnapshot: Partial<ISlideUnitData>,
+  targetSnapshot: Partial<ISlideUnitData>
+): IUnitDiffEntry[] {
+  const entries: IUnitDiffEntry[] = [];
+
+  if (
+    baseSnapshot?.name !== undefined &&
+    targetSnapshot?.name !== undefined &&
+    baseSnapshot.name !== targetSnapshot.name
+  ) {
+    entries.push({
+      key: 'slide:deck:name',
+      unitType: 'slides',
+      targetType: 'property',
+      changeType: 'modified',
+      color: 'blue',
+      location: { path: 'name' },
+      beforeValue: baseSnapshot.name,
+      afterValue: targetSnapshot.name,
+      description: `Renamed presentation "${baseSnapshot.name}" to "${targetSnapshot.name}"`,
+    });
+  }
+
+  if (
+    baseSnapshot?.slideSize &&
+    targetSnapshot?.slideSize &&
+    canonicalJson(baseSnapshot.slideSize) !== canonicalJson(targetSnapshot.slideSize)
+  ) {
+    entries.push({
+      key: 'slide:deck:slideSize',
+      unitType: 'slides',
+      targetType: 'property',
+      changeType: 'modified',
+      color: 'blue',
+      location: { path: 'slideSize' },
+      beforeValue: deepCloneSnapshot(baseSnapshot.slideSize),
+      afterValue: deepCloneSnapshot(targetSnapshot.slideSize),
+      description: 'Modified presentation slide dimensions',
+    });
+  }
+
+  if (
+    baseSnapshot?.theme &&
+    targetSnapshot?.theme &&
+    canonicalJson(baseSnapshot.theme) !== canonicalJson(targetSnapshot.theme)
+  ) {
+    entries.push({
+      key: 'slide:deck:theme',
+      unitType: 'slides',
+      targetType: 'property',
+      changeType: 'modified',
+      color: 'blue',
+      location: { path: 'theme' },
+      beforeValue: baseSnapshot.theme.name,
+      afterValue: targetSnapshot.theme.name,
+      description: `Updated presentation theme to "${targetSnapshot.theme.name}"`,
+    });
+  }
+
+  const bSlides: Record<string, ISlidePage> = baseSnapshot?.slides ?? {};
+  const tSlides: Record<string, ISlidePage> = targetSnapshot?.slides ?? {};
+  const bOrder = baseSnapshot?.slideOrder ?? [];
+  const tOrder = targetSnapshot?.slideOrder ?? [];
+
+  if (bOrder.length > 1 && tOrder.length > 1) {
+    const common = new Set(bOrder.filter((id) => tOrder.includes(id)));
+    if (common.size > 1) {
+      const bCommon = bOrder.filter((id) => common.has(id));
+      const tCommon = tOrder.filter((id) => common.has(id));
+      if (canonicalJson(bCommon) !== canonicalJson(tCommon)) {
+        entries.push({
+          key: 'slide:deck:slideOrder',
+          unitType: 'slides',
+          targetType: 'property',
+          changeType: 'modified',
+          color: 'blue',
+          location: { path: 'slideOrder' },
+          beforeValue: [...bOrder],
+          afterValue: [...tOrder],
+          description: 'Reordered presentation slides',
+        });
+      }
+    }
+  }
+
+  const allSlideIds = Array.from(
+    new Set([...bOrder, ...Object.keys(bSlides), ...tOrder, ...Object.keys(tSlides)])
+  );
+
+  for (const slideId of allSlideIds) {
+    const bSlide = bSlides[slideId];
+    const tSlide = tSlides[slideId];
+    const slideTitle = tSlide?.title ?? bSlide?.title ?? slideId;
+
+    if (!bSlide && tSlide) {
+      entries.push({
+        key: `slide:page:${slideId}`,
+        unitType: 'slides',
+        targetType: 'slide-page',
+        changeType: 'added',
+        color: 'green',
+        location: { pageId: slideId, slideId, slideTitle },
+        beforeValue: null,
+        afterValue: slideTitle,
+        description: `Added slide "${slideTitle}"`,
+      });
+      continue;
+    }
+
+    if (bSlide && !tSlide) {
+      entries.push({
+        key: `slide:page:${slideId}`,
+        unitType: 'slides',
+        targetType: 'slide-page',
+        changeType: 'removed',
+        color: 'red',
+        location: { pageId: slideId, slideId, slideTitle },
+        beforeValue: slideTitle,
+        afterValue: null,
+        description: `Removed slide "${slideTitle}"`,
+      });
+      continue;
+    }
+
+    if (!bSlide || !tSlide) continue;
+
+    for (const prop of SLIDE_PAGE_COMPARE_PROPS) {
+      const bVal = prop === 'animations' ? (bSlide.animations ?? []) : (bSlide[prop] ?? null);
+      const tVal = prop === 'animations' ? (tSlide.animations ?? []) : (tSlide[prop] ?? null);
+      if (canonicalJson(bVal) !== canonicalJson(tVal)) {
+        entries.push({
+          key: `slide:page:${slideId}:${prop}`,
+          unitType: 'slides',
+          targetType: 'slide-page',
+          changeType: 'modified',
+          color: 'blue',
+          location: { pageId: slideId, slideId, slideTitle, path: `slides.${slideId}.${prop}` },
+          beforeValue: deepCloneSnapshot(bVal),
+          afterValue: deepCloneSnapshot(tVal),
+          description: `Modified slide "${slideTitle}" ${prop}`,
+        });
+      }
+    }
+
+    const bEls: Record<string, ISlideElement> = bSlide.elements ?? {};
+    const tEls: Record<string, ISlideElement> = tSlide.elements ?? {};
+    const allElIds = Array.from(
+      new Set([
+        ...(bSlide.elementOrder ?? []),
+        ...Object.keys(bEls),
+        ...(tSlide.elementOrder ?? []),
+        ...Object.keys(tEls),
+      ])
+    );
+
+    for (const elementId of allElIds) {
+      const bEl = bEls[elementId];
+      const tEl = tEls[elementId];
+
+      if (!bEl && tEl) {
+        entries.push({
+          key: `slide:page:${slideId}:element:${elementId}`,
+          unitType: 'slides',
+          targetType: 'slide-element',
+          changeType: 'added',
+          color: 'green',
+          location: { pageId: slideId, slideId, slideTitle, elementId },
+          beforeValue: null,
+          afterValue: deepCloneSnapshot(tEl),
+          description: `Added element "${tEl.name || elementId}" on slide "${slideTitle}"`,
+        });
+      } else if (bEl && !tEl) {
+        entries.push({
+          key: `slide:page:${slideId}:element:${elementId}`,
+          unitType: 'slides',
+          targetType: 'slide-element',
+          changeType: 'removed',
+          color: 'red',
+          location: { pageId: slideId, slideId, slideTitle, elementId },
+          beforeValue: deepCloneSnapshot(bEl),
+          afterValue: null,
+          description: `Removed element "${bEl.name || elementId}" on slide "${slideTitle}"`,
+        });
+      } else if (bEl && tEl && canonicalJson(bEl) !== canonicalJson(tEl)) {
+        entries.push({
+          key: `slide:page:${slideId}:element:${elementId}`,
+          unitType: 'slides',
+          targetType: 'slide-element',
+          changeType: 'modified',
+          color: 'blue',
+          location: { pageId: slideId, slideId, slideTitle, elementId },
+          beforeValue: deepCloneSnapshot(bEl),
+          afterValue: deepCloneSnapshot(tEl),
+          description: `Modified element "${tEl.name || elementId}" on slide "${slideTitle}"`,
+        });
+      }
+    }
+  }
+
+  return entries;
+}
+
+function compareBoardsSnapshots(
+  baseSnapshot: Partial<IBoardUnitData>,
+  targetSnapshot: Partial<IBoardUnitData>
+): IUnitDiffEntry[] {
+  const entries: IUnitDiffEntry[] = [];
+
+  for (const prop of ['name', 'gridStyle', 'backgroundColor'] as const) {
+    const bVal = baseSnapshot?.[prop];
+    const tVal = targetSnapshot?.[prop];
+    if (bVal !== undefined && tVal !== undefined && bVal !== tVal) {
+      entries.push({
+        key: `board:prop:${prop}`,
+        unitType: 'boards',
+        targetType: 'property',
+        changeType: 'modified',
+        color: 'blue',
+        location: { path: prop },
+        beforeValue: bVal,
+        afterValue: tVal,
+        description: `Modified board ${prop}`,
+      });
+    }
+  }
+
+  const bEls: Record<string, IBoardElement> = baseSnapshot?.elements ?? {};
+  const tEls: Record<string, IBoardElement> = targetSnapshot?.elements ?? {};
+  const allElIds = Array.from(
+    new Set([
+      ...(baseSnapshot?.elementOrder ?? []),
+      ...Object.keys(bEls),
+      ...(targetSnapshot?.elementOrder ?? []),
+      ...Object.keys(tEls),
+    ])
+  );
+
+  for (const elementId of allElIds) {
+    const bEl = bEls[elementId];
+    const tEl = tEls[elementId];
+    const sample = (tEl ?? bEl)!;
+    const isFrame = sample?.type === 'frame';
+    const targetType = isFrame ? 'board-frame' : 'board-element';
+    const key = isFrame ? `board:frame:${elementId}` : `board:element:${elementId}`;
+    const frameId = isFrame ? elementId : sample?.frameId;
+    const frameTitle = isFrame ? (sample as IBoardFrameElement).title : undefined;
+
+    if (!bEl && tEl) {
+      entries.push({
+        key,
+        unitType: 'boards',
+        targetType,
+        changeType: 'added',
+        color: 'green',
+        location: { elementId, frameId, frameTitle },
+        beforeValue: null,
+        afterValue: deepCloneSnapshot(tEl),
+        description: isFrame
+          ? `Added board frame "${(tEl as IBoardFrameElement).title || elementId}"`
+          : `Added board ${tEl.type} "${elementId}"`,
+      });
+    } else if (bEl && !tEl) {
+      entries.push({
+        key,
+        unitType: 'boards',
+        targetType,
+        changeType: 'removed',
+        color: 'red',
+        location: { elementId, frameId, frameTitle },
+        beforeValue: deepCloneSnapshot(bEl),
+        afterValue: null,
+        description: isFrame
+          ? `Removed board frame "${(bEl as IBoardFrameElement).title || elementId}"`
+          : `Removed board ${bEl.type} "${elementId}"`,
+      });
+    } else if (bEl && tEl && canonicalJson(bEl) !== canonicalJson(tEl)) {
+      entries.push({
+        key,
+        unitType: 'boards',
+        targetType,
+        changeType: 'modified',
+        color: 'blue',
+        location: { elementId, frameId, frameTitle },
+        beforeValue: deepCloneSnapshot(bEl),
+        afterValue: deepCloneSnapshot(tEl),
+        description: isFrame
+          ? `Modified board frame "${(tEl as IBoardFrameElement).title || elementId}"`
+          : `Modified board ${tEl.type} "${elementId}"`,
+      });
+    }
+  }
+
+  const bComments = new Map<string, IBoardCommentPin>(
+    (baseSnapshot?.comments ?? []).map((c) => [c.id, c])
+  );
+  const tComments = new Map<string, IBoardCommentPin>(
+    (targetSnapshot?.comments ?? []).map((c) => [c.id, c])
+  );
+  for (const cid of new Set([...bComments.keys(), ...tComments.keys()])) {
+    const bC = bComments.get(cid);
+    const tC = tComments.get(cid);
+    if (!bC && tC) {
+      entries.push({
+        key: `board:comment:${cid}`,
+        unitType: 'boards',
+        targetType: 'property',
+        changeType: 'added',
+        color: 'green',
+        location: { path: `comments.${cid}` },
+        beforeValue: null,
+        afterValue: deepCloneSnapshot(tC),
+        description: `Added board comment "${cid}"`,
+      });
+    } else if (bC && !tC) {
+      entries.push({
+        key: `board:comment:${cid}`,
+        unitType: 'boards',
+        targetType: 'property',
+        changeType: 'removed',
+        color: 'red',
+        location: { path: `comments.${cid}` },
+        beforeValue: deepCloneSnapshot(bC),
+        afterValue: null,
+        description: `Removed board comment "${cid}"`,
+      });
+    } else if (bC && tC && canonicalJson(bC) !== canonicalJson(tC)) {
+      entries.push({
+        key: `board:comment:${cid}`,
+        unitType: 'boards',
+        targetType: 'property',
+        changeType: 'modified',
+        color: 'blue',
+        location: { path: `comments.${cid}` },
+        beforeValue: deepCloneSnapshot(bC),
+        afterValue: deepCloneSnapshot(tC),
+        description: `Modified board comment "${cid}"`,
+      });
+    }
+  }
+
+  return entries;
+}
+
 function summarizeDiffEntries(entries: IUnitDiffEntry[]): IUnitCompareSummary {
   let added = 0;
   let removed = 0;
@@ -970,6 +1562,16 @@ function matchesComparisonScope(entry: IUnitDiffEntry, scope: string | undefined
   const loc = entry.location;
   if (loc.sheetId === trimmed || loc.sheetName === trimmed) return true;
   if (loc.pageId === trimmed || loc.controlId === trimmed || loc.elementId === trimmed) return true;
+  if (
+    loc.tableId === trimmed ||
+    loc.tableName === trimmed ||
+    loc.fieldId === trimmed ||
+    loc.recordId === trimmed ||
+    loc.slideId === trimmed ||
+    loc.frameId === trimmed
+  ) {
+    return true;
+  }
   if (entry.targetType === trimmed || entry.key === trimmed || entry.key.includes(trimmed)) {
     return true;
   }
@@ -1003,6 +1605,21 @@ export function compareUnitSnapshots(
     entries = comparePdfSnapshots(
       (baseSnapshot ?? {}) as Partial<IPdfUnitData>,
       (targetSnapshot ?? {}) as Partial<IPdfUnitData>
+    );
+  } else if (unitType === 'bases') {
+    entries = compareBasesSnapshots(
+      (baseSnapshot ?? {}) as Partial<IBaseUnitData>,
+      (targetSnapshot ?? {}) as Partial<IBaseUnitData>
+    );
+  } else if (unitType === 'slides') {
+    entries = compareSlidesSnapshots(
+      (baseSnapshot ?? {}) as Partial<ISlideUnitData>,
+      (targetSnapshot ?? {}) as Partial<ISlideUnitData>
+    );
+  } else if (unitType === 'boards') {
+    entries = compareBoardsSnapshots(
+      (baseSnapshot ?? {}) as Partial<IBoardUnitData>,
+      (targetSnapshot ?? {}) as Partial<IBoardUnitData>
     );
   } else {
     throw new Error(`Unsupported unitType for compareUnitSnapshots: ${String(unitType)}`);
@@ -1212,6 +1829,13 @@ function buildCompactPatch(
     return patch;
   }
 
+  if (unitType === 'bases' || unitType === 'slides' || unitType === 'boards') {
+    return {
+      kind: unitType,
+      snapshot: deepCloneSnapshot(nextSnapshot),
+    };
+  }
+
   const prev = (prevSnapshot ?? {}) as Partial<IPdfUnitData>;
   const next = (nextSnapshot ?? {}) as Partial<IPdfUnitData>;
   const patch: IPdfCompactPatch = { kind: 'pdf' };
@@ -1388,6 +2012,10 @@ function applyCompactPatch(baseSnapshot: unknown, patch: ICompactChangesetPatch)
       doc.body = body as unknown as IDocumentData['body'];
     }
     return doc;
+  }
+
+  if (patch.kind !== 'pdf') {
+    return deepCloneSnapshot(patch.snapshot);
   }
 
   const pdf = deepCloneSnapshot((baseSnapshot ?? {}) as IPdfUnitData);

@@ -107,6 +107,29 @@ export function assertValidDocSnapshot(snapshot: unknown): void {
   }
 }
 
+export async function readBrowserSourceBytes(
+  file: File | Blob | Uint8Array | ArrayBuffer | string
+): Promise<Uint8Array> {
+  if (file instanceof Uint8Array) return file;
+  if (file instanceof ArrayBuffer) return new Uint8Array(file);
+  if (typeof file === 'string') return new TextEncoder().encode(file);
+  if (file && typeof (file as Blob).arrayBuffer === 'function') {
+    return new Uint8Array(await (file as Blob).arrayBuffer());
+  }
+  throw new Error('Unsupported import source payload.');
+}
+
+export async function readBrowserSourceText(
+  file: File | Blob | Uint8Array | ArrayBuffer | string
+): Promise<string> {
+  if (typeof file === 'string') return file;
+  if (file && typeof (file as Blob).text === 'function') {
+    return await (file as Blob).text();
+  }
+  const bytes = await readBrowserSourceBytes(file);
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
 export function createIdempotentDispose<TResult extends void | Promise<void>>(
   fn: () => TResult
 ): () => void | Promise<void> {

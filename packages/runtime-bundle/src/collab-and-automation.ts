@@ -356,9 +356,8 @@ export function resolveUniverLocale(locale?: UniverSupportedLocale): LocaleType 
   return locale === 'en-US' ? LocaleType.EN_US : LocaleType.ZH_CN;
 }
 
-// ============================================================================
-// Offline Collaboration Sync Queue & Collaborator Presence
-// ============================================================================
+export * from './realtime-collab';
+
 
 export interface ICollabChangesetInput<TPayload = unknown> {
   id?: string;

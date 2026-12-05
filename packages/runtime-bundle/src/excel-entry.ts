@@ -154,6 +154,7 @@ import {
 } from '../browser-src/shared-hooks';
 import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
 import { deepCloneSnapshot } from './history-compare';
+import { attachMountOverlays } from './mount-overlays';
 import { bindSheetDrawingImportRender } from './sheet-drawing-import-render';
 import type {
   DesignerMode,
@@ -520,7 +521,7 @@ export function mountWorkbook(
     return rawSaved;
   };
 
-  return {
+  const handle: IDesignerHandle<Partial<IWorkbookData>> = {
     type: 'excel',
     univer,
     univerAPI,
@@ -734,4 +735,6 @@ export function mountWorkbook(
       univer.dispose();
     }),
   };
+
+  return attachMountOverlays(container, handle, options);
 }

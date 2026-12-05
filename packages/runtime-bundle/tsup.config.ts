@@ -2,13 +2,12 @@ import { defineConfig } from 'tsup';
 
 const EXTERNALS = [
   /^@univerjs\//,
-  /^@yudaocode\/univer-(pdfs|pdfs-ui|docs|docs-ui|sheets|sheets-ui)/,
-  /^@yudao\/univer-(pdfs|pdfs-ui|docs|docs-ui|sheets|sheets-ui)/,
+  /^@yudaocode\/univer-(pdfs|pdfs-ui|docs|docs-ui|sheets|sheets-ui|bases|bases-ui|slides|slides-ui|boards|boards-ui)/,
+  /^@yudao\/univer-(pdfs|pdfs-ui|docs|docs-ui|sheets|sheets-ui|bases|bases-ui|slides|slides-ui|boards|boards-ui)/,
   'pdf-lib',
   'pdfjs-dist',
-  'react',
-  'react-dom',
-  'react-dom/client',
+  /^react(\/.*)?$/,
+  /^react-dom(\/.*)?$/,
   'rxjs',
 ];
 
@@ -17,6 +16,9 @@ const ENTRY = {
   'excel-entry': 'src/excel-entry.ts',
   'word-entry': 'src/word-entry.ts',
   'pdf-entry': 'src/pdf-entry.ts',
+  'bases-entry': 'src/bases-entry.ts',
+  'slides-entry': 'src/slides-entry.ts',
+  'boards-entry': 'src/boards-entry.ts',
   'vue-bridge': 'src/vue-bridge.ts',
   'browser-types': 'src/browser-types.ts',
 };

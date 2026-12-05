@@ -35,6 +35,9 @@ const sharedChunks = esFiles.filter(
       'excel-entry.js',
       'word-entry.js',
       'pdf-entry.js',
+      'bases-entry.js',
+      'slides-entry.js',
+      'boards-entry.js',
       'vue-bridge.js',
       'browser-types.js',
     ].includes(f)
@@ -50,6 +53,9 @@ const manifest = {
     excel: './lib/es/excel-entry.js',
     word: './lib/es/word-entry.js',
     pdf: './lib/es/pdf-entry.js',
+    bases: './lib/es/bases-entry.js',
+    slides: './lib/es/slides-entry.js',
+    boards: './lib/es/boards-entry.js',
     vue: './lib/es/vue-bridge.js',
     'browser-types': './lib/types/browser-types.d.ts',
   },
@@ -88,6 +94,9 @@ const manifest = {
       '@yudaocode/univer-docs-ui/lib/index.css',
     ],
     pdf: ['@yudaocode/univer-pdfs-ui/lib/index.css'],
+    bases: ['@yudaocode/univer-bases-ui/lib/index.css'],
+    slides: ['@yudaocode/univer-slides-ui/lib/index.css'],
+    boards: ['@yudaocode/univer-boards-ui/lib/index.css'],
   },
 };
 

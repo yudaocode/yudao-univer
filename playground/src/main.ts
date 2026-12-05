@@ -16,6 +16,15 @@ async function main() {
   } else if (engine === 'sheets') {
     const { bootstrapSheets } = await import('./engines/sheets');
     bootstrapSheets(container);
+  } else if (engine === 'bases') {
+    const { bootstrapBases } = await import('./engines/bases');
+    bootstrapBases(container);
+  } else if (engine === 'slides') {
+    const { bootstrapSlides } = await import('./engines/slides');
+    bootstrapSlides(container);
+  } else if (engine === 'boards') {
+    const { bootstrapBoards } = await import('./engines/boards');
+    bootstrapBoards(container);
   } else {
     const { bootstrapWorkbenchShell } = await import('./shell');
     bootstrapWorkbenchShell(container);

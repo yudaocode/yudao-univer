@@ -23,7 +23,13 @@ export type BrowserEntryName =
   | 'docs'
   | 'docs-workbench'
   | 'pdf'
-  | 'pdf-workbench';
+  | 'pdf-workbench'
+  | 'bases'
+  | 'bases-workbench'
+  | 'slides'
+  | 'slides-workbench'
+  | 'boards'
+  | 'boards-workbench';
 
 export type BrowserStyleReleasePolicy = 'workbench' | 'all' | 'never';
 
@@ -73,6 +79,9 @@ const WORKBENCH_ENTRIES = new Set<BrowserEntryName>([
   'sheets-workbench',
   'docs-workbench',
   'pdf-workbench',
+  'bases-workbench',
+  'slides-workbench',
+  'boards-workbench',
 ]);
 
 const DEFAULT_BASE_URL = new URL('./', import.meta.url).href;
@@ -722,7 +731,13 @@ export async function mountBrowserEntry<THandle = any>(
 
     const forwardedOptions = { ...options, manifest };
     let rawHandle: any;
-    if (entryName === 'sheets-workbench' || entryName === 'docs-workbench') {
+    if (
+      entryName === 'sheets-workbench' ||
+      entryName === 'docs-workbench' ||
+      entryName === 'bases-workbench' ||
+      entryName === 'slides-workbench' ||
+      entryName === 'boards-workbench'
+    ) {
       rawHandle = await mod.mountWorkbench(container, options.snapshot ?? null, forwardedOptions);
     } else if (entryName === 'sheets') {
       const mode = options.mode === 'edit' ? 'edit' : 'view';
@@ -733,6 +748,24 @@ export async function mountBrowserEntry<THandle = any>(
     } else if (entryName === 'docs') {
       const mode = options.mode === 'edit' ? 'edit' : 'view';
       rawHandle = await mod.mountDocument(container, options.snapshot ?? null, {
+        ...forwardedOptions,
+        mode,
+      });
+    } else if (entryName === 'bases') {
+      const mode = options.mode === 'edit' ? 'edit' : 'view';
+      rawHandle = await mod.mountBase(container, options.snapshot ?? null, {
+        ...forwardedOptions,
+        mode,
+      });
+    } else if (entryName === 'slides') {
+      const mode = options.mode === 'edit' ? 'edit' : 'view';
+      rawHandle = await mod.mountSlides(container, options.snapshot ?? null, {
+        ...forwardedOptions,
+        mode,
+      });
+    } else if (entryName === 'boards') {
+      const mode = options.mode === 'edit' ? 'edit' : 'view';
+      rawHandle = await mod.mountBoard(container, options.snapshot ?? null, {
         ...forwardedOptions,
         mode,
       });
@@ -758,7 +791,7 @@ export async function mountBrowserEntry<THandle = any>(
 }
 
 export interface IMountBrowserDesignerOptions extends IMountBrowserEntryOptions {
-  type: 'excel' | 'word' | 'pdf';
+  type: 'excel' | 'word' | 'pdf' | 'bases' | 'slides' | 'boards';
   /**
    * - `'workbench'`: Full designer with left dataset/control sidebar & right property inspector
    * - `'edit'`: Classic editor toolbar & canvas without enterprise sidebars (for PDF maps to `'workbench'`)
@@ -771,7 +804,7 @@ export interface IMountBrowserDesignerOptions extends IMountBrowserEntryOptions 
 }
 
 export function resolveEntryForMount(
-  type: 'excel' | 'word' | 'pdf',
+  type: 'excel' | 'word' | 'pdf' | 'bases' | 'slides' | 'boards',
   mode: 'workbench' | 'edit' | 'view' = 'workbench'
 ): BrowserEntryName {
   if (type === 'excel') {
@@ -779,6 +812,15 @@ export function resolveEntryForMount(
   }
   if (type === 'word') {
     return mode === 'workbench' ? 'docs-workbench' : 'docs';
+  }
+  if (type === 'bases') {
+    return mode === 'workbench' ? 'bases-workbench' : 'bases';
+  }
+  if (type === 'slides') {
+    return mode === 'workbench' ? 'slides-workbench' : 'slides';
+  }
+  if (type === 'boards') {
+    return mode === 'workbench' ? 'boards-workbench' : 'boards';
   }
   return mode === 'view' ? 'pdf' : 'pdf-workbench';
 }

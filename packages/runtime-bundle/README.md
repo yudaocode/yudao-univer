@@ -1,6 +1,6 @@
 # @yudaocode/univer-runtime-bundle
 
-`yudao-univer` 跨框架统一按需动态分包入口、公共 CDN 外置自包含产物（`browser/`）与宿主桥接包（Apache-2.0），面向 **Vue 3 / Vben Admin 5 / React / 独立 HTML** 提供一行接入、首屏零负担的 Excel / Word / PDF 三端在线编辑与查看能力。
+`yudao-univer` 跨框架统一按需动态分包入口、公共 CDN 外置自包含产物（`browser/`）与宿主桥接包（Apache-2.0），面向 **Vue 3 / Vben Admin 5 / React / 独立 HTML** 提供一行接入、首屏零负担的 **Excel / Word / PDF / Bases（多维关系表） / Slides（幻灯片演示） / Boards（无限画布白板）** 六端在线设计、协同与查看能力。
 
 ## 方式一：通过公共 CDN 或自托管按需加载（`browser/` 外置自包含产物）
 
@@ -37,13 +37,19 @@ const loader = createBrowserLoader(
       'docs-workbench': 1,
       pdf: 1,
       'pdf-workbench': 1,
+      bases: 1,
+      'bases-workbench': 1,
+      slides: 1,
+      'slides-workbench': 1,
+      boards: 1,
+      'boards-workbench': 1,
     },
   }
 );
 
 const abortController = new AbortController();
 const handle = await loader.mountDesigner(containerEl, {
-  type: 'excel',               // 'excel' | 'word' | 'pdf'
+  type: 'excel',               // 'excel' | 'word' | 'pdf' | 'bases' | 'slides' | 'boards'
   mode: 'workbench',           // 'workbench' (设计器工作台) | 'edit' (经典编辑器) | 'view' (严格只读查看)
   signal: abortController.signal,
   cellMetaLayout: 'nested',    // 'nested' (默认) | 'flat' (仅顶层 expand/group/hideIf/auto，不写 yudaoMeta)
@@ -60,7 +66,7 @@ const handle = await loader.mountDesigner(containerEl, {
 
 若宿主需要直接按入口名挂载（例如回退经典设计器 `sheets` / `docs`），也可直接调用 `await loader.mountEntry('sheets-workbench', containerEl, options)`；若宿主自行调用 `await loader.loadEntry(entryName, { loadStyle: false })`，可配合 `const releaseStyle = await loader.acquireEntryStyle(entryName)` 手动管理样式引用计数。
 
-### 2. `browser/manifest.json` 六大入口清单
+### 2. `browser/manifest.json` 十二大入口清单
 
 | 入口键名 | 脚本 / 样式 | `api` | 用途 |
 | :--- | :--- | :---: | :--- |
@@ -70,6 +76,12 @@ const handle = await loader.mountDesigner(containerEl, {
 | `docs-workbench` | `docs-workbench.js` / `docs-workbench.css` | `1` | Word 结构化控件与模板设计器工作台 |
 | `pdf` | `pdf.js` / `pdf.css` | `1` | PDF 严格只读查看器（懒加载渲染 PDF 字节或快照，零编辑 UI） |
 | `pdf-workbench` | `pdf-workbench.js` / `pdf-workbench.css` | `1` | PDF 套打与签批工作台（支持切换 `view` 预览模式） |
+| `bases` | `bases.js` / `bases.css` | `1` | Bases 多维关系表轻量查看与编辑入口（含 XLSX / CSV 编解码） |
+| `bases-workbench` | `bases-workbench.js` / `bases-workbench.css` | `1` | Bases 多维关系表全功能工作台（7 大视图、仪表盘、字段属性面板） |
+| `slides` | `slides.js` / `slides.css` | `1` | Slides 幻灯片演示查看与编辑入口（含 PPTX / PDF 导出与模板编译） |
+| `slides-workbench` | `slides-workbench.js` / `slides-workbench.css` | `1` | Slides 幻灯片设计工作台（母版、动画、SmartArt、演讲者视图） |
+| `boards` | `boards.js` / `boards.css` | `1` | Boards 无限画布白板查看与编辑入口（含 Mermaid 互转与 SVG / PDF / PPTX / CSV 导出） |
+| `boards-workbench` | `boards-workbench.js` / `boards-workbench.css` | `1` | Boards 无限画布白板协同工作台（画框放映、脑图排布、泳道与属性面板） |
 
 ---
 
@@ -83,12 +95,17 @@ pnpm add @yudaocode/univer-runtime-bundle
 import { mountDesigner } from '@yudaocode/univer-runtime-bundle';
 
 const handle = await mountDesigner(containerEl, {
-  type: 'excel',                 // 'excel' | 'word' | 'pdf'
+  type: 'excel',                 // 'excel' | 'word' | 'pdf' | 'bases' | 'slides' | 'boards'
   mode: 'workbench',             // 'workbench' | 'canvas' | 'form' | 'view'
   cellMetaLayout: 'nested',      // 'nested' | 'flat'（三项配置彼此独立、互不推导）
   placeholderSyntax: 'dollar',   // 'dollar' (${ds.field}) | 'hash' (#{ds.field})
   implicitExpand: 'none',        // 'none' | 'v'
   defaultIoTarget: 'auto',       // 'browser' | 'server' | 'auto'
+  enableWorktreeReview: true,    // 可选：启用右下角「分支审阅」与可视化差异审阅抽屉
+  collab: {                      // 可选：启用右上角多人在线协同头像与光标状态栏
+    wsUrl: 'wss://collab.example.com/rooms/unit-1',
+    user: { userId: 'u_1', userName: '张工' },
+  },
   snapshot: initialSnapshot,
   datasets: reportDatasets,
   onSave: async (snap) => {
@@ -176,12 +193,30 @@ Vue 3 / Vben 宿主也可导入 `@yudaocode/univer-runtime-bundle/vue` 的 `crea
 
 ---
 
+## 智能草稿工作树（Worktree）与六端可视化变更审阅抽屉
+
+`compareUnitSnapshots`、`createWorktreeManager`、`applySelectedDiffEntries` 与 `mountWorktreeReviewDrawer` 原生支持全部六大引擎（`excel`、`word`、`pdf`、`bases`、`slides`、`boards`）：
+
+- **结构化细粒度差异对比**：自动忽略缩放、滚动、视口（`viewport`）等瞬态视图属性，精准输出单元格、段落、PDF 元素、多维表字段／记录（`base-field` / `base-record`）、幻灯片页面／元素（`slide-page` / `slide-element`）及白板画框／图形（`board-frame` / `board-element`）的新增、修改、删除条目。
+- **逐项勾选采纳与三路合并**：支持通过 `applySelectedDiffEntries(baseSnapshot, draftSnapshot, acceptedKeys, unitType)` 仅采纳选定变更项，配合 `WorktreeManager` 三路合并策略（`fail` / `ours` / `theirs`）安全合入最新主干。
+- **即插即用审阅抽屉 UI**：传入 `enableWorktreeReview: true` 或调用 `mountWorktreeReviewDrawer(containerEl, handle, options)`，即可挂载右下角非侵入式「分支审阅」胶囊与右侧滑出抽屉（支持新建草稿分支、主干／草稿切换预览、逐条采纳／退回、冲突策略选择与一键合入主干）。
+
+## 标准 WebSocket 多人实时协同与在线状态栏
+
+`createRealtimeCollabClient`、`createInMemoryCollabHub` 与 `mountCollabPresenceBar` 提供传输层解耦的多人实时协同能力：
+
+- **多传输通道适配**：支持标准 WebSocket（`wsUrl` 或自定义 `webSocketFactory`）、同源多标签页 `BroadcastChannel`（`channelName`）以及内存确定性测试中枢 `createInMemoryCollabHub()`。
+- **断网离线缓存与重连自动合并**：调用 `setOffline(true)` 或网络断开期间，本地编辑自动进入离线队列缓存；恢复连接（`setOffline(false)`）后自动拉取远端最新修订号并按 `three-way-merge` 或 `last-write-wins` 策略冲刷本地队列、广播最新快照。
+- **顶部在线头像与远端光标徽章**：传入 `collab` 挂载配置或调用 `mountCollabPresenceBar(containerEl, handle, options)`，在右上角展示协作者彩色头像、远端光标位置徽章（如 `张工 · Sheet1!B4`）以及实时连接／离线缓存项数状态提示。
+
+---
+
 ## 子路径导出
 
-- `@yudaocode/univer-runtime-bundle`：标准 npm 入口（`mountDesigner`、多实例池、Worktree、差异对比、权限、MCP 工具集）
+- `@yudaocode/univer-runtime-bundle`：标准 npm 入口（`mountDesigner`、多实例池、Worktree 与审阅抽屉、差异对比、实时协同与状态栏、权限、MCP 工具集）
 - `@yudaocode/univer-runtime-bundle/browser-types`：零运行时负担的 `browser/` 公共 TypeScript 类型与生命周期声明入口
-- `@yudaocode/univer-runtime-bundle/excel` · `/word` · `/pdf` · `/vue` · `/manifest.json`：标准 npm 分片入口
-- `@yudaocode/univer-runtime-bundle/browser/*` · `/browser/manifest.json` · `/browser/manifest.integrity.json`：浏览器自包含外置 CDN 产物（含同目录 `.d.ts` 与清单摘要）
+- `@yudaocode/univer-runtime-bundle/excel` · `/word` · `/pdf` · `/bases` · `/slides` · `/boards` · `/vue` · `/manifest.json`：标准 npm 六端分片入口
+- `@yudaocode/univer-runtime-bundle/browser/*` · `/browser/manifest.json` · `/browser/manifest.integrity.json`：十二入口浏览器自包含外置 CDN 产物（含同目录 `.d.ts` 与清单摘要）
 
 ## 文档与源码
 

@@ -1,5 +1,9 @@
 import type { IDocumentData, IWorkbookData, Univer } from '@univerjs/core';
 import type { FUniver } from '@univerjs/core/facade';
+import type { BaseIoFormat, IBaseIoAdapter, IBaseUnitData } from '@yudaocode/univer-bases';
+import type { IUniverBasesUIConfig } from '@yudaocode/univer-bases-ui';
+import type { BoardExportFormat, IBoardIoAdapter, IBoardUnitData } from '@yudaocode/univer-boards';
+import type { IUniverBoardsUIConfig } from '@yudaocode/univer-boards-ui';
 import type { DocIoTarget, IDocIoAdapter, IDocTemplateMetadata } from '@yudaocode/univer-docs';
 import type { IDocIoModalConfig } from '@yudaocode/univer-docs-ui';
 import type {
@@ -31,15 +35,31 @@ import type {
   SheetIoTarget,
   SheetPlaceholderSyntax,
 } from '@yudaocode/univer-sheets';
+import type { ISheetIoModalConfig } from '@yudaocode/univer-sheets-ui';
+import type { ISlideIoAdapter, ISlideUnitData } from '@yudaocode/univer-slides';
+import type { IUniverSlidesUIConfig } from '@yudaocode/univer-slides-ui';
 import type {
   BrowserSaveToken,
   IMarkSavedOptions,
   ISnapshotWithSaveToken,
 } from '../browser-src/shared-hooks';
-import type { ISheetIoModalConfig } from '@yudaocode/univer-sheets-ui';
+import type {
+  ICollabPresenceBarHandle,
+  IMountCollabPresenceOptions,
+} from './collab-presence-ui';
 import type { EmbedUnitLoader, IEmbedRegistry } from './embed-manager';
+import type {
+  IMountWorktreeReviewOptions,
+  IWorktreeReviewDrawerHandle,
+} from './worktree-review-ui';
 
 export type {
+  BaseIoFormat,
+  BoardExportFormat,
+  IBaseIoAdapter,
+  IBaseUnitData,
+  IBoardIoAdapter,
+  IBoardUnitData,
   IDocIoModalConfig,
   IPdfBrowserRenderOptions,
   IPdfFailedFontEntry,
@@ -48,6 +68,11 @@ export type {
   IPdfRenderWarning,
   IPdfTableRowCapacity,
   ISheetIoModalConfig,
+  ISlideIoAdapter,
+  ISlideUnitData,
+  IUniverBasesUIConfig,
+  IUniverBoardsUIConfig,
+  IUniverSlidesUIConfig,
   IXlsxExportOptions,
   IXlsxExportReport,
   IXlsxExportWarning,
@@ -63,7 +88,7 @@ export type {
   SheetPlaceholderSyntax,
 };
 
-export type DesignerType = 'excel' | 'word' | 'pdf';
+export type DesignerType = 'excel' | 'word' | 'pdf' | 'bases' | 'slides' | 'boards';
 export type DesignerMode = 'workbench' | 'canvas' | 'view' | 'form' | 'fill';
 export type PlaceholderSyntax = SheetPlaceholderSyntax;
 export type UniverThemePreset = 'default' | 'green';
@@ -150,6 +175,10 @@ export interface IUniverHostAdapter<TSnapshot = unknown> {
   renderChart?: (container: HTMLElement, chartConfig: Record<string, unknown>) => (() => void) | void;
   embedRegistry?: IEmbedRegistry;
   embedUnitLoader?: EmbedUnitLoader;
+  /** Optional Worktree Visual Diff Review floating trigger + slide-out drawer overlay */
+  enableWorktreeReview?: boolean | IMountWorktreeReviewOptions<TSnapshot>;
+  /** Optional real-time collaboration presence bar + live snapshot sync overlay */
+  collab?: IMountCollabPresenceOptions<TSnapshot>;
 }
 
 export interface IMountWorkbookOptions extends IUniverHostAdapter<Partial<IWorkbookData>> {
@@ -179,16 +208,44 @@ export interface IMountPdfOptions extends IUniverHostAdapter<IPdfUnitData> {
   ioModal?: IPdfIoModalConfig;
 }
 
+export interface IMountBasesOptions extends IUniverHostAdapter<IBaseUnitData> {
+  mode?: DesignerMode;
+  snapshot?: Partial<IBaseUnitData>;
+  ioAdapter?: IBaseIoAdapter;
+  defaultOpenInspector?: boolean;
+}
+
+export interface IMountSlidesOptions extends IUniverHostAdapter<ISlideUnitData> {
+  mode?: DesignerMode;
+  snapshot?: Partial<ISlideUnitData>;
+  data?: Record<string, unknown>;
+  ioAdapter?: ISlideIoAdapter;
+  defaultOpenInspector?: boolean;
+  defaultZoom?: number;
+}
+
+export interface IMountBoardsOptions extends IUniverHostAdapter<IBoardUnitData> {
+  mode?: DesignerMode;
+  snapshot?: Partial<IBoardUnitData>;
+  ioAdapter?: IBoardIoAdapter;
+  defaultOpenInspector?: boolean;
+}
+
 export type IMountDesignerOptions =
   | ({ type: 'excel' } & IMountWorkbookOptions)
   | ({ type: 'word' } & IMountDocOptions)
-  | ({ type: 'pdf' } & IMountPdfOptions);
+  | ({ type: 'pdf' } & IMountPdfOptions)
+  | ({ type: 'bases' } & IMountBasesOptions)
+  | ({ type: 'slides' } & IMountSlidesOptions)
+  | ({ type: 'boards' } & IMountBoardsOptions);
 
 export interface IDesignerHandle<TSnapshot = unknown> {
   readonly type: DesignerType;
   readonly univer: Univer;
   readonly univerAPI: FUniver;
   readonly unitId: string;
+  readonly worktreeReview?: IWorktreeReviewDrawerHandle<TSnapshot>;
+  readonly collabBar?: ICollabPresenceBarHandle<TSnapshot>;
   getSnapshot(): TSnapshot;
   getSnapshotWithSaveToken(): ISnapshotWithSaveToken<TSnapshot>;
   captureSaveToken(): BrowserSaveToken;

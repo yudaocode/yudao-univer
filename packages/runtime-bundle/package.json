@@ -1,7 +1,7 @@
 {
   "name": "@yudaocode/univer-runtime-bundle",
   "version": "1.6.217",
-  "description": "On-demand ESM split runtime bundle, self-contained CDN browser bundle, & framework-agnostic Vue3/Vben5 HostAdapter bridge for yudao-univer (Excel, Word, PDF)",
+  "description": "On-demand ESM split runtime bundle, self-contained CDN browser bundle, & framework-agnostic Vue3/Vben5 HostAdapter bridge for yudao-univer (Excel, Word, PDF, Bases, Slides, Boards)",
   "license": "Apache-2.0",
   "type": "module",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",
@@ -75,6 +75,36 @@
       "require": {
         "types": "./lib/types/pdf-entry.d.cts",
         "default": "./lib/cjs/pdf-entry.cjs"
+      }
+    },
+    "./bases": {
+      "import": {
+        "types": "./lib/types/bases-entry.d.ts",
+        "default": "./lib/es/bases-entry.js"
+      },
+      "require": {
+        "types": "./lib/types/bases-entry.d.cts",
+        "default": "./lib/cjs/bases-entry.cjs"
+      }
+    },
+    "./slides": {
+      "import": {
+        "types": "./lib/types/slides-entry.d.ts",
+        "default": "./lib/es/slides-entry.js"
+      },
+      "require": {
+        "types": "./lib/types/slides-entry.d.cts",
+        "default": "./lib/cjs/slides-entry.cjs"
+      }
+    },
+    "./boards": {
+      "import": {
+        "types": "./lib/types/boards-entry.d.ts",
+        "default": "./lib/es/boards-entry.js"
+      },
+      "require": {
+        "types": "./lib/types/boards-entry.d.cts",
+        "default": "./lib/cjs/boards-entry.cjs"
       }
     },
     "./vue": {
@@ -155,12 +185,18 @@
     "@univerjs/thread-comment-ui": "1.6.2",
     "@univerjs/ui": "1.6.2",
     "@univerjs/watermark": "1.6.2",
+    "@yudaocode/univer-bases": "workspace:^",
+    "@yudaocode/univer-bases-ui": "workspace:^",
+    "@yudaocode/univer-boards": "workspace:^",
+    "@yudaocode/univer-boards-ui": "workspace:^",
     "@yudaocode/univer-docs": "workspace:^",
     "@yudaocode/univer-docs-ui": "workspace:^",
     "@yudaocode/univer-pdfs": "workspace:^",
     "@yudaocode/univer-pdfs-ui": "workspace:^",
     "@yudaocode/univer-sheets": "workspace:^",
     "@yudaocode/univer-sheets-ui": "workspace:^",
+    "@yudaocode/univer-slides": "workspace:^",
+    "@yudaocode/univer-slides-ui": "workspace:^",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "rxjs": "^7.8.1"

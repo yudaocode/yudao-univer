@@ -7,23 +7,64 @@ type SuiteTab =
   | 'docs-pure'
   | 'docs-contract'
   | 'sheets-pure'
-  | 'sheets-report';
+  | 'sheets-report'
+  | 'bases-project'
+  | 'bases-crm'
+  | 'slides-deck'
+  | 'boards-arch';
+
 type IoMode = 'frontend' | 'backend';
+type SlidePreset = 'deck' | 'pure';
+type BoardPreset = 'arch' | 'pure';
+
+function resolveInitialTab(rawView: string | null): SuiteTab {
+  if (rawView === 'pdfs-pure' || rawView === 'ours-pure') return 'pdfs-pure';
+  if (rawView === 'docs-pure') return 'docs-pure';
+  if (rawView === 'docs' || rawView === 'docs-contract') return 'docs-contract';
+  if (rawView === 'sheets-pure') return 'sheets-pure';
+  if (rawView === 'sheets' || rawView === 'sheets-report') return 'sheets-report';
+  if (rawView === 'bases-crm') return 'bases-crm';
+  if (rawView === 'bases' || rawView === 'bases-project') return 'bases-project';
+  if (rawView === 'slides' || rawView === 'slides-deck' || rawView === 'slides-pure') {
+    return 'slides-deck';
+  }
+  if (rawView === 'boards' || rawView === 'boards-arch' || rawView === 'boards-pure') {
+    return 'boards-arch';
+  }
+  return 'pdfs-report';
+}
+
+const BasesIcon: React.FC = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <rect x="1.5" y="2" width="13" height="12" rx="2" stroke="currentColor" strokeWidth="1.4" />
+    <path d="M1.5 6H14.5M6 6V14" stroke="currentColor" strokeWidth="1.3" />
+  </svg>
+);
+
+const SlidesIcon: React.FC = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <rect x="1.5" y="2.5" width="13" height="9" rx="1.8" stroke="currentColor" strokeWidth="1.4" />
+    <path d="M8 11.5V14M5.2 14H10.8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    <path d="M6.6 5.3L10.1 7L6.6 8.7V5.3Z" fill="currentColor" />
+  </svg>
+);
+
+const BoardsIcon: React.FC = () => (
+  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <rect x="1.5" y="2" width="5" height="4.5" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
+    <rect x="9.5" y="9.5" width="5" height="4.5" rx="1.2" stroke="currentColor" strokeWidth="1.4" />
+    <path
+      d="M6.5 4.25H8.5C9.05 4.25 9.5 4.7 9.5 5.25V10.5C9.5 11.05 9.95 11.5 10.5 11.5"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+    />
+  </svg>
+);
 
 const WorkbenchShell: React.FC = () => {
   const rawView = new URLSearchParams(window.location.search).get('view');
-  const initialTab: SuiteTab =
-    rawView === 'pdfs-pure' || rawView === 'ours-pure'
-      ? 'pdfs-pure'
-      : rawView === 'docs-pure'
-        ? 'docs-pure'
-        : rawView === 'docs' || rawView === 'docs-contract'
-          ? 'docs-contract'
-          : rawView === 'sheets-pure'
-            ? 'sheets-pure'
-            : rawView === 'sheets' || rawView === 'sheets-report'
-              ? 'sheets-report'
-              : 'pdfs-report';
+  const initialTab = resolveInitialTab(rawView);
 
   const [tab, setTab] = useState<SuiteTab>(initialTab);
 
@@ -44,13 +85,59 @@ const WorkbenchShell: React.FC = () => {
     initialTab !== 'sheets-pure'
   );
 
+  // Slides & Boards contextual presets
+  const [slidePreset, setSlidePreset] = useState<SlidePreset>(
+    rawView === 'slides-pure' ? 'pure' : 'deck'
+  );
+  const [boardPreset, setBoardPreset] = useState<BoardPreset>(
+    rawView === 'boards-pure' ? 'pure' : 'arch'
+  );
+
   const [ioMode, setIoMode] = useState<IoMode>('frontend');
   const [lastIoLog, setLastIoLog] = useState<string>('');
 
+  // Stable boot URLs for Bases / Slides / Boards so live preset & IO toggles update via postMessage without iframe reload
+  const [baseBootSrc, setBaseBootSrc] = useState<string>(
+    () => `/?engine=bases&preset=${initialTab === 'bases-crm' ? 'crm' : 'project'}&io=frontend`
+  );
+  const [slideBootSrc, setSlideBootSrc] = useState<string>(
+    () => `/?engine=slides&preset=${rawView === 'slides-pure' ? 'pure' : 'deck'}&io=frontend`
+  );
+  const [boardBootSrc, setBoardBootSrc] = useState<string>(
+    () => `/?engine=boards&preset=${rawView === 'boards-pure' ? 'pure' : 'arch'}&io=frontend`
+  );
+
   const activeIframeRef = useRef<HTMLIFrameElement | null>(null);
 
+  const isPdfTab = tab === 'pdfs-pure' || tab === 'pdfs-report';
+  const isDocTab = tab === 'docs-pure' || tab === 'docs-contract';
+  const isSheetTab = tab === 'sheets-pure' || tab === 'sheets-report';
+  const isBaseTab = tab === 'bases-project' || tab === 'bases-crm';
+  const isSlideTab = tab === 'slides-deck';
+  const isBoardTab = tab === 'boards-arch';
+
   const selectSuiteTab = (nextTab: SuiteTab) => {
+    const wasBaseTab = tab === 'bases-project' || tab === 'bases-crm';
+    const wasSlideTab = tab === 'slides-deck';
+    const wasBoardTab = tab === 'boards-arch';
+
+    if ((nextTab === 'bases-project' || nextTab === 'bases-crm') && !wasBaseTab) {
+      const preset = nextTab === 'bases-crm' ? 'crm' : 'project';
+      setBaseBootSrc(`/?engine=bases&preset=${preset}&io=${ioMode}`);
+    } else if ((nextTab === 'bases-project' || nextTab === 'bases-crm') && wasBaseTab) {
+      const preset = nextTab === 'bases-crm' ? 'crm' : 'project';
+      activeIframeRef.current?.contentWindow?.postMessage(
+        { type: 'UNIVER_BASE_SET_PRESET', preset },
+        '*'
+      );
+    } else if (nextTab === 'slides-deck' && !wasSlideTab) {
+      setSlideBootSrc(`/?engine=slides&preset=${slidePreset}&io=${ioMode}`);
+    } else if (nextTab === 'boards-arch' && !wasBoardTab) {
+      setBoardBootSrc(`/?engine=boards&preset=${boardPreset}&io=${ioMode}`);
+    }
+
     setTab(nextTab);
+
     if (nextTab === 'pdfs-pure') {
       setPdfDatasetBinding(false);
       setPdfReportWidgets(false);
@@ -72,6 +159,22 @@ const WorkbenchShell: React.FC = () => {
       setSheetDatasetBinding(true);
       setSheetPrintTemplate(true);
     }
+  };
+
+  const handleSelectSlidePreset = (nextPreset: SlidePreset) => {
+    setSlidePreset(nextPreset);
+    activeIframeRef.current?.contentWindow?.postMessage(
+      { type: 'UNIVER_SLIDE_SET_PRESET', preset: nextPreset },
+      '*'
+    );
+  };
+
+  const handleSelectBoardPreset = (nextPreset: BoardPreset) => {
+    setBoardPreset(nextPreset);
+    activeIframeRef.current?.contentWindow?.postMessage(
+      { type: 'UNIVER_BOARD_SET_PRESET', preset: nextPreset },
+      '*'
+    );
   };
 
   useEffect(() => {
@@ -130,6 +233,12 @@ const WorkbenchShell: React.FC = () => {
       win.postMessage({ type: 'UNIVER_DOC_SET_IO_MODE', ioMode }, '*');
     } else if (tab === 'sheets-pure' || tab === 'sheets-report') {
       win.postMessage({ type: 'UNIVER_SHEET_SET_IO_MODE', ioMode }, '*');
+    } else if (tab === 'bases-project' || tab === 'bases-crm') {
+      win.postMessage({ type: 'UNIVER_BASE_SET_IO_MODE', ioMode }, '*');
+    } else if (tab === 'slides-deck') {
+      win.postMessage({ type: 'UNIVER_SLIDE_SET_IO_MODE', ioMode }, '*');
+    } else if (tab === 'boards-arch') {
+      win.postMessage({ type: 'UNIVER_BOARD_SET_IO_MODE', ioMode }, '*');
     }
   }, [tab, ioMode]);
 
@@ -143,7 +252,28 @@ const WorkbenchShell: React.FC = () => {
     return () => window.removeEventListener('message', onMsg);
   }, []);
 
+  const syncIframeAfterLoad = (
+    bootSrc: string,
+    expectedPreset: string,
+    presetMsgType: string,
+    ioMsgType: string
+  ) => {
+    const win = activeIframeRef.current?.contentWindow;
+    if (!win) return;
+    const queryIndex = bootSrc.indexOf('?');
+    const bootParams = new URLSearchParams(queryIndex >= 0 ? bootSrc.slice(queryIndex + 1) : '');
+    if (bootParams.get('preset') !== expectedPreset) {
+      win.postMessage({ type: presetMsgType, preset: expectedPreset }, '*');
+    }
+    if (bootParams.get('io') !== ioMode) {
+      win.postMessage({ type: ioMsgType, ioMode }, '*');
+    }
+  };
+
   const tabStyle = (active: boolean): React.CSSProperties => ({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 5,
     border: 'none',
     background: active ? '#e9edff' : 'transparent',
     color: active ? '#2c53f1' : '#4e5565',
@@ -156,9 +286,18 @@ const WorkbenchShell: React.FC = () => {
     transition: 'background 0.14s ease, color 0.14s ease',
   });
 
-  const isPdfTab = tab === 'pdfs-pure' || tab === 'pdfs-report';
-  const isDocTab = tab === 'docs-pure' || tab === 'docs-contract';
-  const isSheetTab = tab === 'sheets-pure' || tab === 'sheets-report';
+  const presetBtnStyle = (active: boolean): React.CSSProperties => ({
+    border: active ? '1px solid #bfd0ff' : '1px solid transparent',
+    background: active ? '#e9edff' : '#ffffff',
+    color: active ? '#2c53f1' : '#4e5565',
+    padding: '2px 8px',
+    borderRadius: 4,
+    fontSize: 11.5,
+    fontWeight: active ? 600 : 400,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+    transition: 'all 0.14s ease',
+  });
 
   const groupPillStyle: React.CSSProperties = {
     display: 'flex',
@@ -212,6 +351,7 @@ const WorkbenchShell: React.FC = () => {
               border: '1px solid #e3e5ea',
               padding: 2,
               borderRadius: 6,
+              flexWrap: 'wrap',
             }}
           >
             <button type="button" style={tabStyle(tab === 'pdfs-pure')} onClick={() => selectSuiteTab('pdfs-pure')}>
@@ -239,6 +379,37 @@ const WorkbenchShell: React.FC = () => {
               onClick={() => selectSuiteTab('sheets-report')}
             >
               Sheets·报表态
+            </button>
+            <span
+              aria-hidden="true"
+              style={{ width: 1, height: 14, background: '#e3e5ea', margin: '0 2px' }}
+            />
+            <button
+              type="button"
+              data-testid="suite-tab-bases"
+              style={tabStyle(isBaseTab)}
+              onClick={() => selectSuiteTab(tab === 'bases-crm' ? 'bases-crm' : 'bases-project')}
+            >
+              <BasesIcon />
+              <span>多维表格 (Bases)</span>
+            </button>
+            <button
+              type="button"
+              data-testid="suite-tab-slides"
+              style={tabStyle(isSlideTab)}
+              onClick={() => selectSuiteTab('slides-deck')}
+            >
+              <SlidesIcon />
+              <span>幻灯片 (Slides)</span>
+            </button>
+            <button
+              type="button"
+              data-testid="suite-tab-boards"
+              style={tabStyle(isBoardTab)}
+              onClick={() => selectSuiteTab('boards-arch')}
+            >
+              <BoardsIcon />
+              <span>无限画布 (Boards)</span>
             </button>
           </div>
         </div>
@@ -318,9 +489,82 @@ const WorkbenchShell: React.FC = () => {
             </div>
           )}
 
+          {isBaseTab && (
+            <div style={groupPillStyle}>
+              <span style={{ color: '#7d8698', fontWeight: 500 }}>预设场景:</span>
+              <div style={{ display: 'inline-flex', gap: 4 }}>
+                <button
+                  type="button"
+                  data-testid="bases-preset-project"
+                  style={presetBtnStyle(tab === 'bases-project')}
+                  onClick={() => selectSuiteTab('bases-project')}
+                >
+                  研发排期库
+                </button>
+                <button
+                  type="button"
+                  data-testid="bases-preset-crm"
+                  style={presetBtnStyle(tab === 'bases-crm')}
+                  onClick={() => selectSuiteTab('bases-crm')}
+                >
+                  客户商机库
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isSlideTab && (
+            <div style={groupPillStyle}>
+              <span style={{ color: '#7d8698', fontWeight: 500 }}>预设场景:</span>
+              <div style={{ display: 'inline-flex', gap: 4 }}>
+                <button
+                  type="button"
+                  data-testid="slides-preset-deck"
+                  style={presetBtnStyle(slidePreset === 'deck')}
+                  onClick={() => handleSelectSlidePreset('deck')}
+                >
+                  经营汇报模板
+                </button>
+                <button
+                  type="button"
+                  data-testid="slides-preset-pure"
+                  style={presetBtnStyle(slidePreset === 'pure')}
+                  onClick={() => handleSelectSlidePreset('pure')}
+                >
+                  空白演示
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isBoardTab && (
+            <div style={groupPillStyle}>
+              <span style={{ color: '#7d8698', fontWeight: 500 }}>预设场景:</span>
+              <div style={{ display: 'inline-flex', gap: 4 }}>
+                <button
+                  type="button"
+                  data-testid="boards-preset-arch"
+                  style={presetBtnStyle(boardPreset === 'arch')}
+                  onClick={() => handleSelectBoardPreset('arch')}
+                >
+                  系统架构与共创画布
+                </button>
+                <button
+                  type="button"
+                  data-testid="boards-preset-pure"
+                  style={presetBtnStyle(boardPreset === 'pure')}
+                  onClick={() => handleSelectBoardPreset('pure')}
+                >
+                  空白画布
+                </button>
+              </div>
+            </div>
+          )}
+
           <div style={groupPillStyle}>
             <span style={{ color: '#7d8698', fontWeight: 500 }}>IO 钩子:</span>
             <select
+              data-testid="suite-io-mode-select"
               value={ioMode}
               onChange={(e) => {
                 const next = e.target.value as IoMode;
@@ -424,12 +668,60 @@ const WorkbenchShell: React.FC = () => {
           src={`/?engine=sheets&preset=pure&io=${ioMode}`}
           style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
         />
-      ) : (
+      ) : tab === 'sheets-report' ? (
         <iframe
           key="sheets-report"
           ref={activeIframeRef}
           title="Yudao Univer Sheets Report Mode"
           src={`/?engine=sheets&preset=report&io=${ioMode}`}
+          style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
+        />
+      ) : isBaseTab ? (
+        <iframe
+          key="bases"
+          ref={activeIframeRef}
+          title="Yudao Univer Bases Relational Table Mode"
+          src={baseBootSrc}
+          onLoad={() =>
+            syncIframeAfterLoad(
+              baseBootSrc,
+              tab === 'bases-crm' ? 'crm' : 'project',
+              'UNIVER_BASE_SET_PRESET',
+              'UNIVER_BASE_SET_IO_MODE'
+            )
+          }
+          style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
+        />
+      ) : isSlideTab ? (
+        <iframe
+          key="slides"
+          ref={activeIframeRef}
+          title="Yudao Univer Slides Presentation Mode"
+          src={slideBootSrc}
+          onLoad={() =>
+            syncIframeAfterLoad(
+              slideBootSrc,
+              slidePreset,
+              'UNIVER_SLIDE_SET_PRESET',
+              'UNIVER_SLIDE_SET_IO_MODE'
+            )
+          }
+          style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
+        />
+      ) : (
+        <iframe
+          key="boards"
+          ref={activeIframeRef}
+          title="Yudao Univer Boards Infinite Canvas Mode"
+          src={boardBootSrc}
+          onLoad={() =>
+            syncIframeAfterLoad(
+              boardBootSrc,
+              boardPreset,
+              'UNIVER_BOARD_SET_PRESET',
+              'UNIVER_BOARD_SET_IO_MODE'
+            )
+          }
           style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
         />
       )}

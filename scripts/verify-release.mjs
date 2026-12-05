@@ -11,9 +11,15 @@ const pkgOrder = [
   'pdfs',
   'docs',
   'sheets',
+  'bases',
+  'slides',
+  'boards',
   'pdfs-ui',
   'docs-ui',
   'sheets-ui',
+  'bases-ui',
+  'slides-ui',
+  'boards-ui',
   'runtime-bundle',
 ];
 
@@ -80,7 +86,20 @@ function verifySelfContainedBrowserDir(pkgDir, rootVersion, errors) {
   if (manifest.version !== rootVersion) {
     errors.push(`browser/manifest.json version ${manifest.version} !== ${rootVersion}`);
   }
-  const requiredEntries = ['sheets', 'sheets-workbench', 'docs', 'docs-workbench', 'pdf', 'pdf-workbench'];
+  const requiredEntries = [
+    'sheets',
+    'sheets-workbench',
+    'docs',
+    'docs-workbench',
+    'pdf',
+    'pdf-workbench',
+    'bases',
+    'bases-workbench',
+    'slides',
+    'slides-workbench',
+    'boards',
+    'boards-workbench',
+  ];
   for (const entryName of requiredEntries) {
     const entryMeta = manifest.entries?.[entryName];
     if (!entryMeta) {
@@ -269,4 +288,4 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log('\n[release:check] ALL 7 NPM PACKAGES PASSED VERIFICATION.');
+console.log('\n[release:check] ALL 13 NPM PACKAGES PASSED VERIFICATION.');

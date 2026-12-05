@@ -174,6 +174,10 @@ export class FSlideDeck {
     this._slideModel.setName(name);
   }
 
+  getSnapshot(): ISlideUnitData {
+    return this._slideModel.save();
+  }
+
   save(): ISlideUnitData {
     return this._slideModel.save();
   }

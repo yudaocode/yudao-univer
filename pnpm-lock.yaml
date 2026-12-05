@@ -369,6 +369,18 @@ importers:
       '@univerjs/watermark':
         specifier: 1.6.2
         version: 1.6.2(react@18.3.1)(rxjs@7.8.2)
+      '@yudaocode/univer-bases':
+        specifier: workspace:^
+        version: link:../bases
+      '@yudaocode/univer-bases-ui':
+        specifier: workspace:^
+        version: link:../bases-ui
+      '@yudaocode/univer-boards':
+        specifier: workspace:^
+        version: link:../boards
+      '@yudaocode/univer-boards-ui':
+        specifier: workspace:^
+        version: link:../boards-ui
       '@yudaocode/univer-docs':
         specifier: workspace:^
         version: link:../docs
@@ -387,6 +399,12 @@ importers:
       '@yudaocode/univer-sheets-ui':
         specifier: workspace:^
         version: link:../sheets-ui
+      '@yudaocode/univer-slides':
+        specifier: workspace:^
+        version: link:../slides
+      '@yudaocode/univer-slides-ui':
+        specifier: workspace:^
+        version: link:../slides-ui
       react:
         specifier: ^18.3.1
         version: 18.3.1
@@ -654,6 +672,18 @@ importers:
       '@univerjs/watermark':
         specifier: 1.6.2
         version: 1.6.2(react@18.3.1)(rxjs@7.8.2)
+      '@yudaocode/univer-bases':
+        specifier: workspace:*
+        version: link:../packages/bases
+      '@yudaocode/univer-bases-ui':
+        specifier: workspace:*
+        version: link:../packages/bases-ui
+      '@yudaocode/univer-boards':
+        specifier: workspace:*
+        version: link:../packages/boards
+      '@yudaocode/univer-boards-ui':
+        specifier: workspace:*
+        version: link:../packages/boards-ui
       '@yudaocode/univer-docs':
         specifier: workspace:*
         version: link:../packages/docs
@@ -666,12 +696,21 @@ importers:
       '@yudaocode/univer-pdfs-ui':
         specifier: workspace:*
         version: link:../packages/pdfs-ui
+      '@yudaocode/univer-runtime-bundle':
+        specifier: workspace:*
+        version: link:../packages/runtime-bundle
       '@yudaocode/univer-sheets':
         specifier: workspace:*
         version: link:../packages/sheets
       '@yudaocode/univer-sheets-ui':
         specifier: workspace:*
         version: link:../packages/sheets-ui
+      '@yudaocode/univer-slides':
+        specifier: workspace:*
+        version: link:../packages/slides
+      '@yudaocode/univer-slides-ui':
+        specifier: workspace:*
+        version: link:../packages/slides-ui
       react:
         specifier: ^18.3.1
         version: 18.3.1

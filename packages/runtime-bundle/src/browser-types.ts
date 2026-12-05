@@ -25,6 +25,22 @@
 
 import type { IDocumentData, IWorkbookData } from '@univerjs/core';
 import type {
+  BaseIoFormat,
+  IBaseIoAdapter,
+  IBaseUnitData,
+} from '@yudaocode/univer-bases';
+import type {
+  BoardExportFormat,
+  IBoardElement,
+  IBoardIoAdapter,
+  IBoardUnitData,
+  IExportBoardMermaidOptions,
+  IExportBoardPdfOptions,
+  IExportBoardPptxOptions,
+  IExportBoardSvgOptions,
+  IParseMermaidOptions,
+} from '@yudaocode/univer-boards';
+import type {
   DocExportFormat,
   DocInlinePlaceholderSyntax,
   DocIoTarget,
@@ -92,6 +108,18 @@ import type {
 } from '@yudaocode/univer-sheets';
 import type { ISheetIoModalConfig, IUniverSheetsUIFeatures } from '@yudaocode/univer-sheets-ui';
 import type {
+  ICompileSlideTemplateOptions,
+  IPptxExportOptions,
+  IPptxImportOptions,
+  ISlideIoAdapter,
+  ISlidePdfExportOptions,
+  ISlideUnitData,
+} from '@yudaocode/univer-slides';
+import type { IBrowserBasesMountOptions } from '../browser-src/bases';
+import type { IBrowserBasesWorkbenchOptions } from '../browser-src/bases-workbench';
+import type { IBrowserBoardsMountOptions } from '../browser-src/boards';
+import type { IBrowserBoardsWorkbenchOptions } from '../browser-src/boards-workbench';
+import type {
   IBrowserDocsHostIo,
   IBrowserDocsMountOptions,
 } from '../browser-src/docs';
@@ -134,6 +162,8 @@ import type {
   IBrowserSheetsMountOptions,
 } from '../browser-src/sheets';
 import type { IBrowserSheetsWorkbenchOptions } from '../browser-src/sheets-workbench';
+import type { IBrowserSlidesMountOptions } from '../browser-src/slides';
+import type { IBrowserSlidesWorkbenchOptions } from '../browser-src/slides-workbench';
 
 export type IDocImportReport = Awaited<ReturnType<IDocIoService['importDocWithReport']>>;
 export type IPdfImportReport = Awaited<ReturnType<IPdfIoService['importPdfWithReport']>>;
@@ -142,6 +172,8 @@ export type ISheetBoundCellItem = ReturnType<typeof scanWorkbookBoundCells>[numb
 export type IXlsxExportCapabilitiesReport = IWorkbookExportCapabilitiesReport;
 
 export type {
+  BaseIoFormat,
+  BoardExportFormat,
   BrowserEntryName,
   BrowserSaveToken,
   BrowserSaveTokenErrorCode,
@@ -152,7 +184,16 @@ export type {
   DocIoTarget,
   DocTemplateProtocolErrorCode,
   HostDatasetInput,
+  IBaseIoAdapter,
+  IBaseUnitData,
   IBlockedCommandRecord,
+  IBoardElement,
+  IBoardIoAdapter,
+  IBoardUnitData,
+  IBrowserBasesMountOptions,
+  IBrowserBasesWorkbenchOptions,
+  IBrowserBoardsMountOptions,
+  IBrowserBoardsWorkbenchOptions,
   IBrowserDirtyStateMethods,
   IBrowserDocsHostIo,
   IBrowserDocsMountOptions,
@@ -166,8 +207,11 @@ export type {
   IBrowserSheetsHostIo,
   IBrowserSheetsMountOptions,
   IBrowserSheetsWorkbenchOptions,
+  IBrowserSlidesMountOptions,
+  IBrowserSlidesWorkbenchOptions,
   IBrowserXlsxFidelitySummary,
   ICommandGuardOptions,
+  ICompileSlideTemplateOptions,
   IDocInlinePlaceholderMatch,
   IDocIoAdapter,
   IDocIoCapabilities,
@@ -205,11 +249,16 @@ export type {
   IPdfTableRowCapacity,
   IPdfUnitData,
   IPdfValidationProblem,
+  IPptxExportOptions,
+  IPptxImportOptions,
   ISheetAllWorksheetsPaginationResult,
   ISheetCellYudaoMeta,
   ISheetIoAdapter,
   ISheetIoCapabilities,
   ISheetIoModalConfig,
+  ISlideIoAdapter,
+  ISlidePdfExportOptions,
+  ISlideUnitData,
   ISnapshotWithSaveToken,
   IUniverDocsUIFeatures,
   IUniverPdfsUIFeatures,
@@ -323,6 +372,46 @@ export interface IBrowserPdfIo {
   createCjkFontSources(options?: IPdfCjkFontSourcesOptions): IPdfFontSource[];
   createFidelitySamples(): IPdfBrowserFidelitySampleSet;
   createFidelityExpectations(): IPdfBrowserFidelityExpectationSuite;
+}
+
+export interface IBrowserBasesIo {
+  encodeXlsx(snapshot: IBaseUnitData, options?: { tableIds?: string[] }): Promise<Uint8Array>;
+  decodeXlsx(
+    bytes: Uint8Array | ArrayBuffer,
+    options?: { id?: string; name?: string }
+  ): Promise<IBaseUnitData>;
+  encodeCsv(
+    snapshot: IBaseUnitData,
+    tableId?: string,
+    options?: { delimiter?: ',' | '\t'; viewId?: string; includeBom?: boolean }
+  ): string;
+  decodeCsv(
+    csvText: string,
+    options?: { id?: string; name?: string; tableId?: string; tableName?: string; delimiter?: ',' | '\t' }
+  ): IBaseUnitData;
+}
+
+export interface IBrowserSlidesIo {
+  decodePptx(
+    source: Uint8Array | ArrayBuffer | Blob,
+    options?: IPptxImportOptions
+  ): Promise<ISlideUnitData>;
+  encodePptx(snapshot: ISlideUnitData, options?: IPptxExportOptions): Promise<Uint8Array>;
+  encodePdf(snapshot: ISlideUnitData, options?: ISlidePdfExportOptions): Promise<Uint8Array>;
+  compileTemplate(
+    snapshot: ISlideUnitData,
+    datasets: Record<string, unknown>,
+    options?: ICompileSlideTemplateOptions
+  ): ISlideUnitData;
+}
+
+export interface IBrowserBoardsIo {
+  parseMermaid(mermaidCode: string, options?: IParseMermaidOptions): IBoardElement[];
+  encodeMermaid(snapshot: IBoardUnitData, options?: IExportBoardMermaidOptions): string;
+  encodeSvg(snapshot: IBoardUnitData, options?: IExportBoardSvgOptions): string;
+  encodePdf(snapshot: IBoardUnitData, options?: IExportBoardPdfOptions): Promise<Uint8Array>;
+  encodePptx(snapshot: IBoardUnitData, options?: IExportBoardPptxOptions): Uint8Array;
+  encodeCsv(snapshot: IBoardUnitData): string;
 }
 
 /**
@@ -551,10 +640,111 @@ export interface IBrowserPdfWorkbenchHandle extends IBrowserDirtyStateMethods {
 
 export type BrowserPdfWorkbenchHandle = IBrowserPdfWorkbenchHandle;
 
+export interface IBrowserBasesHandle extends IBrowserDirtyStateMethods {
+  readonly type: 'bases';
+  readonly mode: 'edit' | 'view';
+  readonly univerAPI: any;
+  readonly unitId: string;
+  readonly base: any;
+  getSnapshot(): IBaseUnitData;
+  getSnapshotWithSaveToken(): ISnapshotWithSaveToken<IBaseUnitData>;
+  save(): IBaseUnitData;
+  loadSnapshot(nextSnap: Partial<IBaseUnitData>): Promise<IBaseUnitData>;
+  exportFile(options?: {
+    format?: BaseIoFormat;
+    tableId?: string;
+    signal?: AbortSignal;
+  }): Promise<Uint8Array | string>;
+  importFile(
+    file: File | Blob | Uint8Array | ArrayBuffer | string,
+    options?: { format?: BaseIoFormat; fileName?: string; signal?: AbortSignal }
+  ): Promise<IBaseUnitData>;
+  getBlocked(): IBlockedCommandRecord[];
+  dispose(): void | Promise<void>;
+}
+
+export type BrowserBasesHandle = IBrowserBasesHandle;
+
+export interface IBrowserBasesWorkbenchHandle extends Omit<IBrowserBasesHandle, 'mode'> {
+  readonly mode: 'workbench';
+}
+
+export type BrowserBasesWorkbenchHandle = IBrowserBasesWorkbenchHandle;
+
+export interface IBrowserSlidesHandle extends IBrowserDirtyStateMethods {
+  readonly type: 'slides';
+  readonly mode: 'edit' | 'view';
+  readonly univerAPI: any;
+  readonly unitId: string;
+  readonly deck: any;
+  getSnapshot(): ISlideUnitData;
+  getSnapshotWithSaveToken(): ISnapshotWithSaveToken<ISlideUnitData>;
+  save(): ISlideUnitData;
+  loadSnapshot(nextSnap: Partial<ISlideUnitData>): Promise<ISlideUnitData>;
+  exportFile(options?: {
+    format?: 'pptx' | 'pdf';
+    data?: Record<string, unknown>;
+    signal?: AbortSignal;
+  }): Promise<Uint8Array>;
+  importFile(
+    file: File | Blob | Uint8Array | ArrayBuffer,
+    options?: { fileName?: string; signal?: AbortSignal }
+  ): Promise<ISlideUnitData>;
+  getBlocked(): IBlockedCommandRecord[];
+  dispose(): void | Promise<void>;
+}
+
+export type BrowserSlidesHandle = IBrowserSlidesHandle;
+
+export interface IBrowserSlidesWorkbenchHandle extends Omit<IBrowserSlidesHandle, 'mode'> {
+  readonly mode: 'workbench';
+}
+
+export type BrowserSlidesWorkbenchHandle = IBrowserSlidesWorkbenchHandle;
+
+export interface IBrowserBoardsHandle extends IBrowserDirtyStateMethods {
+  readonly type: 'boards';
+  readonly mode: 'edit' | 'view';
+  readonly univerAPI: any;
+  readonly unitId: string;
+  readonly board: any;
+  getSnapshot(): IBoardUnitData;
+  getSnapshotWithSaveToken(): ISnapshotWithSaveToken<IBoardUnitData>;
+  save(): IBoardUnitData;
+  loadSnapshot(nextSnap: Partial<IBoardUnitData>): Promise<IBoardUnitData>;
+  exportFile(options?: {
+    format?: BoardExportFormat;
+    signal?: AbortSignal;
+  }): Promise<Uint8Array | string>;
+  importFile(
+    file: File | Blob | Uint8Array | ArrayBuffer | string,
+    options?: { fileName?: string; signal?: AbortSignal }
+  ): Promise<IBoardUnitData>;
+  getBlocked(): IBlockedCommandRecord[];
+  dispose(): void | Promise<void>;
+}
+
+export type BrowserBoardsHandle = IBrowserBoardsHandle;
+
+export interface IBrowserBoardsWorkbenchHandle extends Omit<IBrowserBoardsHandle, 'mode'> {
+  readonly mode: 'workbench';
+}
+
+export type BrowserBoardsWorkbenchHandle = IBrowserBoardsWorkbenchHandle;
+
 export type BrowserExcelHandle = BrowserSheetsHandle | BrowserSheetsWorkbenchHandle;
 export type BrowserWordHandle = BrowserDocsHandle | BrowserDocsWorkbenchHandle;
 export type BrowserAnyPdfHandle = BrowserPdfViewHandle | BrowserPdfWorkbenchHandle;
-export type BrowserDesignerHandle = BrowserExcelHandle | BrowserWordHandle | BrowserAnyPdfHandle;
+export type BrowserAnyBasesHandle = BrowserBasesHandle | BrowserBasesWorkbenchHandle;
+export type BrowserAnySlidesHandle = BrowserSlidesHandle | BrowserSlidesWorkbenchHandle;
+export type BrowserAnyBoardsHandle = BrowserBoardsHandle | BrowserBoardsWorkbenchHandle;
+export type BrowserDesignerHandle =
+  | BrowserExcelHandle
+  | BrowserWordHandle
+  | BrowserAnyPdfHandle
+  | BrowserAnyBasesHandle
+  | BrowserAnySlidesHandle
+  | BrowserAnyBoardsHandle;
 
 export interface BrowserEntryHandleMap {
   sheets: BrowserSheetsHandle;
@@ -563,6 +753,12 @@ export interface BrowserEntryHandleMap {
   'docs-workbench': BrowserDocsWorkbenchHandle;
   pdf: BrowserPdfViewHandle;
   'pdf-workbench': BrowserPdfWorkbenchHandle;
+  bases: BrowserBasesHandle;
+  'bases-workbench': BrowserBasesWorkbenchHandle;
+  slides: BrowserSlidesHandle;
+  'slides-workbench': BrowserSlidesWorkbenchHandle;
+  boards: BrowserBoardsHandle;
+  'boards-workbench': BrowserBoardsWorkbenchHandle;
 }
 
 export interface BrowserSheetsEntryModule {
@@ -640,6 +836,75 @@ export interface BrowserPdfWorkbenchEntryModule {
   mountWorkbench: BrowserPdfWorkbenchEntryModule['mountPdf'];
 }
 
+export interface BrowserBasesEntryModule {
+  readonly RUNTIME: IBrowserRuntimeMeta<'bases', 1>;
+  readonly io: IBrowserBasesIo;
+  createEmptySnapshot(overrides?: Partial<IBaseUnitData>): IBaseUnitData;
+  mountBase(
+    container: HTMLElement,
+    snapshotOrOptions?: Partial<IBaseUnitData> | IBrowserBasesMountOptions | null,
+    maybeOptions?: IBrowserBasesMountOptions
+  ): Promise<BrowserBasesHandle>;
+}
+
+export interface BrowserBasesWorkbenchEntryModule {
+  readonly RUNTIME: IBrowserRuntimeMeta<'bases-workbench', 1>;
+  readonly io: IBrowserBasesIo;
+  createEmptySnapshot(overrides?: Partial<IBaseUnitData>): IBaseUnitData;
+  mountWorkbench(
+    container: HTMLElement,
+    snapshotOrOptions?: Partial<IBaseUnitData> | IBrowserBasesWorkbenchOptions | null,
+    maybeOptions?: IBrowserBasesWorkbenchOptions
+  ): Promise<BrowserBasesWorkbenchHandle>;
+  mountBase: BrowserBasesWorkbenchEntryModule['mountWorkbench'];
+}
+
+export interface BrowserSlidesEntryModule {
+  readonly RUNTIME: IBrowserRuntimeMeta<'slides', 1>;
+  readonly io: IBrowserSlidesIo;
+  createEmptySnapshot(overrides?: Partial<ISlideUnitData>): ISlideUnitData;
+  mountSlides(
+    container: HTMLElement,
+    snapshotOrOptions?: Partial<ISlideUnitData> | IBrowserSlidesMountOptions | null,
+    maybeOptions?: IBrowserSlidesMountOptions
+  ): Promise<BrowserSlidesHandle>;
+}
+
+export interface BrowserSlidesWorkbenchEntryModule {
+  readonly RUNTIME: IBrowserRuntimeMeta<'slides-workbench', 1>;
+  readonly io: IBrowserSlidesIo;
+  createEmptySnapshot(overrides?: Partial<ISlideUnitData>): ISlideUnitData;
+  mountWorkbench(
+    container: HTMLElement,
+    snapshotOrOptions?: Partial<ISlideUnitData> | IBrowserSlidesWorkbenchOptions | null,
+    maybeOptions?: IBrowserSlidesWorkbenchOptions
+  ): Promise<BrowserSlidesWorkbenchHandle>;
+  mountSlides: BrowserSlidesWorkbenchEntryModule['mountWorkbench'];
+}
+
+export interface BrowserBoardsEntryModule {
+  readonly RUNTIME: IBrowserRuntimeMeta<'boards', 1>;
+  readonly io: IBrowserBoardsIo;
+  createEmptySnapshot(overrides?: Partial<IBoardUnitData>): IBoardUnitData;
+  mountBoard(
+    container: HTMLElement,
+    snapshotOrOptions?: Partial<IBoardUnitData> | IBrowserBoardsMountOptions | null,
+    maybeOptions?: IBrowserBoardsMountOptions
+  ): Promise<BrowserBoardsHandle>;
+}
+
+export interface BrowserBoardsWorkbenchEntryModule {
+  readonly RUNTIME: IBrowserRuntimeMeta<'boards-workbench', 1>;
+  readonly io: IBrowserBoardsIo;
+  createEmptySnapshot(overrides?: Partial<IBoardUnitData>): IBoardUnitData;
+  mountWorkbench(
+    container: HTMLElement,
+    snapshotOrOptions?: Partial<IBoardUnitData> | IBrowserBoardsWorkbenchOptions | null,
+    maybeOptions?: IBrowserBoardsWorkbenchOptions
+  ): Promise<BrowserBoardsWorkbenchHandle>;
+  mountBoard: BrowserBoardsWorkbenchEntryModule['mountWorkbench'];
+}
+
 export interface BrowserEntryModuleMap {
   sheets: BrowserSheetsEntryModule;
   'sheets-workbench': BrowserSheetsWorkbenchEntryModule;
@@ -647,6 +912,12 @@ export interface BrowserEntryModuleMap {
   'docs-workbench': BrowserDocsWorkbenchEntryModule;
   pdf: BrowserPdfEntryModule;
   'pdf-workbench': BrowserPdfWorkbenchEntryModule;
+  bases: BrowserBasesEntryModule;
+  'bases-workbench': BrowserBasesWorkbenchEntryModule;
+  slides: BrowserSlidesEntryModule;
+  'slides-workbench': BrowserSlidesWorkbenchEntryModule;
+  boards: BrowserBoardsEntryModule;
+  'boards-workbench': BrowserBoardsWorkbenchEntryModule;
 }
 
 export interface IBrowserTypedLoader {
@@ -698,6 +969,30 @@ export interface IBrowserTypedLoader {
     container: HTMLElement,
     opts: IMountBrowserDesignerOptions & { type: 'pdf'; mode: 'view' }
   ): Promise<BrowserPdfViewHandle>;
+  mountDesigner(
+    container: HTMLElement,
+    opts: IMountBrowserDesignerOptions & { type: 'bases'; mode?: 'workbench' }
+  ): Promise<BrowserBasesWorkbenchHandle>;
+  mountDesigner(
+    container: HTMLElement,
+    opts: IMountBrowserDesignerOptions & { type: 'bases'; mode: 'edit' | 'view' }
+  ): Promise<BrowserBasesHandle>;
+  mountDesigner(
+    container: HTMLElement,
+    opts: IMountBrowserDesignerOptions & { type: 'slides'; mode?: 'workbench' }
+  ): Promise<BrowserSlidesWorkbenchHandle>;
+  mountDesigner(
+    container: HTMLElement,
+    opts: IMountBrowserDesignerOptions & { type: 'slides'; mode: 'edit' | 'view' }
+  ): Promise<BrowserSlidesHandle>;
+  mountDesigner(
+    container: HTMLElement,
+    opts: IMountBrowserDesignerOptions & { type: 'boards'; mode?: 'workbench' }
+  ): Promise<BrowserBoardsWorkbenchHandle>;
+  mountDesigner(
+    container: HTMLElement,
+    opts: IMountBrowserDesignerOptions & { type: 'boards'; mode: 'edit' | 'view' }
+  ): Promise<BrowserBoardsHandle>;
   mountDesigner<THandle = BrowserDesignerHandle>(
     container: HTMLElement,
     opts: IMountBrowserDesignerOptions
@@ -743,7 +1038,10 @@ export interface BrowserLoaderIndexModule {
     container: HTMLElement,
     options?: IMountBrowserEntryOptions
   ): Promise<THandle>;
-  resolveEntryForMount(type: 'excel' | 'word' | 'pdf', mode?: 'workbench' | 'edit' | 'view'): BrowserEntryName;
+  resolveEntryForMount(
+    type: 'excel' | 'word' | 'pdf' | 'bases' | 'slides' | 'boards',
+    mode?: 'workbench' | 'edit' | 'view'
+  ): BrowserEntryName;
   mountBrowserDesigner<THandle = BrowserDesignerHandle>(
     container: HTMLElement,
     options: IMountBrowserDesignerOptions
@@ -777,6 +1075,30 @@ type _CheckPdfWb = _AssertAssignable<
   Awaited<ReturnType<typeof import('../browser-src/pdf-workbench').mountPdf>>,
   IBrowserPdfWorkbenchHandle
 >;
+type _CheckBases = _AssertAssignable<
+  Awaited<ReturnType<typeof import('../browser-src/bases').mountBase>>,
+  IBrowserBasesHandle
+>;
+type _CheckBasesWb = _AssertAssignable<
+  Awaited<ReturnType<typeof import('../browser-src/bases-workbench').mountWorkbench>>,
+  IBrowserBasesWorkbenchHandle
+>;
+type _CheckSlides = _AssertAssignable<
+  Awaited<ReturnType<typeof import('../browser-src/slides').mountSlides>>,
+  IBrowserSlidesHandle
+>;
+type _CheckSlidesWb = _AssertAssignable<
+  Awaited<ReturnType<typeof import('../browser-src/slides-workbench').mountWorkbench>>,
+  IBrowserSlidesWorkbenchHandle
+>;
+type _CheckBoards = _AssertAssignable<
+  Awaited<ReturnType<typeof import('../browser-src/boards').mountBoard>>,
+  IBrowserBoardsHandle
+>;
+type _CheckBoardsWb = _AssertAssignable<
+  Awaited<ReturnType<typeof import('../browser-src/boards-workbench').mountWorkbench>>,
+  IBrowserBoardsWorkbenchHandle
+>;
 export type __BrowserTypeParityProof = [
   _CheckSheets,
   _CheckSheetsWb,
@@ -784,4 +1106,10 @@ export type __BrowserTypeParityProof = [
   _CheckDocsWb,
   _CheckPdfView,
   _CheckPdfWb,
+  _CheckBases,
+  _CheckBasesWb,
+  _CheckSlides,
+  _CheckSlidesWb,
+  _CheckBoards,
+  _CheckBoardsWb,
 ];

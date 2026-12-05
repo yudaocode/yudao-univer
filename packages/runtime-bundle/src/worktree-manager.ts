@@ -1,4 +1,21 @@
-import type { IDocumentBody, IDocumentData, IWorkbookData, IWorksheetData } from '@univerjs/core';
+import type {
+  IDocumentBody,
+  IDocumentData,
+  IWorkbookData,
+  IWorksheetData,
+} from '@univerjs/core';
+import type {
+  IBaseField,
+  IBaseRecord,
+  IBaseTable,
+  IBaseUnitData,
+} from '@yudaocode/univer-bases';
+import type {
+  IBoardCommentPin,
+  IBoardElement,
+  IBoardFrameElement,
+  IBoardUnitData,
+} from '@yudaocode/univer-boards';
 import { spliceDocumentBodySpan } from '@yudaocode/univer-docs';
 import type {
   IPdfAttachment,
@@ -9,6 +26,11 @@ import type {
   IPdfUnitData,
 } from '@yudaocode/univer-pdfs';
 import { cellCoordsToA1 } from '@yudaocode/univer-sheets';
+import type {
+  ISlideElement,
+  ISlidePage,
+  ISlideUnitData,
+} from '@yudaocode/univer-slides';
 import {
   canonicalJson,
   compareUnitSnapshots,
@@ -19,6 +41,7 @@ import {
   normalizeComparableCell,
   type IUnitDiffEntry,
   type IUnitDiffLocation,
+  type UnitDiffTargetType,
 } from './history-compare';
 import type { DesignerType } from './types';
 
@@ -63,7 +86,7 @@ export interface ICreateWorktreeOptions<TSnapshot = unknown> {
 export interface IWorktreeMergeConflict {
   key: string;
   unitType: DesignerType;
-  targetType: 'cell' | 'sheet-meta' | 'paragraph' | 'pdf-element' | 'pdf-page' | 'property';
+  targetType: UnitDiffTargetType;
   location: IUnitDiffLocation;
   baselineValue: unknown;
   draftValue: unknown;
@@ -1393,6 +1416,1372 @@ function mergePdfThreeWay(
   return { mergedPreview: merged, appliedChanges, conflicts };
 }
 
+function mergeBasesThreeWay(
+  baseline: Partial<IBaseUnitData>,
+  draft: Partial<IBaseUnitData>,
+  trunk: Partial<IBaseUnitData>,
+  conflictWinner: 'none' | 'ours' | 'theirs'
+): {
+  mergedPreview: Partial<IBaseUnitData>;
+  appliedChanges: IUnitDiffEntry[];
+  conflicts: IWorktreeMergeConflict[];
+} {
+  const merged = deepCloneSnapshot(trunk ?? {});
+  merged.tables = merged.tables ?? {};
+  merged.tableOrder = merged.tableOrder ?? Object.keys(merged.tables);
+
+  const appliedChanges: IUnitDiffEntry[] = [];
+  const conflicts: IWorktreeMergeConflict[] = [];
+
+  if (baseline?.name !== draft?.name && draft?.name !== undefined) {
+    if (baseline?.name === trunk?.name) {
+      const before = merged.name;
+      merged.name = draft.name;
+      appliedChanges.push({
+        key: 'base:prop:name',
+        unitType: 'bases',
+        targetType: 'property',
+        changeType: 'modified',
+        color: 'blue',
+        location: { path: 'name' },
+        beforeValue: before,
+        afterValue: draft.name,
+        description: `Applied draft base rename to "${draft.name}"`,
+      });
+    } else if (draft.name !== trunk?.name) {
+      conflicts.push({
+        key: 'base:prop:name',
+        unitType: 'bases',
+        targetType: 'property',
+        location: { path: 'name' },
+        baselineValue: baseline?.name ?? null,
+        draftValue: draft.name,
+        trunkValue: trunk?.name ?? null,
+        message: 'Concurrent conflicting rename on Base unit.',
+      });
+      if (conflictWinner === 'ours') {
+        merged.name = draft.name;
+      }
+    }
+  }
+
+  const bTables = baseline?.tables ?? {};
+  const dTables = draft?.tables ?? {};
+  const tTables = trunk?.tables ?? {};
+  const allTableIds = Array.from(
+    new Set([
+      ...(baseline?.tableOrder ?? []),
+      ...Object.keys(bTables),
+      ...(draft?.tableOrder ?? []),
+      ...Object.keys(dTables),
+      ...(trunk?.tableOrder ?? []),
+      ...Object.keys(tTables),
+    ])
+  );
+
+  for (const tableId of allTableIds) {
+    const bTable = bTables[tableId];
+    const dTable = dTables[tableId];
+    const tTable = tTables[tableId];
+    const tableName = dTable?.name ?? tTable?.name ?? bTable?.name ?? tableId;
+
+    if (!bTable && dTable) {
+      if (!tTable) {
+        merged.tables[tableId] = deepCloneSnapshot(dTable);
+        if (!merged.tableOrder.includes(tableId)) {
+          merged.tableOrder.push(tableId);
+        }
+        appliedChanges.push({
+          key: `base:table:${tableId}`,
+          unitType: 'bases',
+          targetType: 'property',
+          changeType: 'added',
+          color: 'green',
+          location: { tableId, tableName, path: `tables.${tableId}` },
+          beforeValue: null,
+          afterValue: dTable.name,
+          description: `Added table "${tableName}" from draft`,
+        });
+      } else if (canonicalJson(dTable) !== canonicalJson(tTable)) {
+        conflicts.push({
+          key: `base:table:${tableId}`,
+          unitType: 'bases',
+          targetType: 'property',
+          location: { tableId, tableName, path: `tables.${tableId}` },
+          baselineValue: null,
+          draftValue: dTable.name,
+          trunkValue: tTable.name,
+          message: `Table "${tableName}" was concurrently added with different contents in draft and trunk.`,
+        });
+        if (conflictWinner === 'ours') {
+          merged.tables[tableId] = deepCloneSnapshot(dTable);
+        }
+      }
+      continue;
+    }
+
+    if (bTable && !dTable) {
+      if (!tTable) continue;
+      const trunkSubDiff = compareUnitSnapshots(
+        'bases',
+        { tables: { [tableId]: bTable }, tableOrder: [tableId] },
+        { tables: { [tableId]: tTable }, tableOrder: [tableId] }
+      );
+      const deleteDraftTable = () => {
+        delete merged.tables![tableId];
+        merged.tableOrder = merged.tableOrder!.filter((id) => id !== tableId);
+        appliedChanges.push({
+          key: `base:table:${tableId}`,
+          unitType: 'bases',
+          targetType: 'property',
+          changeType: 'removed',
+          color: 'red',
+          location: { tableId, tableName, path: `tables.${tableId}` },
+          beforeValue: tTable.name,
+          afterValue: null,
+          description: `Removed table "${tableName}" from draft`,
+        });
+      };
+      if (trunkSubDiff.entries.length === 0) {
+        deleteDraftTable();
+      } else {
+        conflicts.push({
+          key: `base:table:${tableId}`,
+          unitType: 'bases',
+          targetType: 'property',
+          location: { tableId, tableName, path: `tables.${tableId}` },
+          baselineValue: bTable.name,
+          draftValue: null,
+          trunkValue: tTable.name,
+          message: `Table "${tableName}" was removed in draft while modified in trunk.`,
+        });
+        if (conflictWinner === 'ours') {
+          deleteDraftTable();
+        }
+      }
+      continue;
+    }
+
+    if (!dTable || !tTable) continue;
+
+    const mTable = merged.tables[tableId] as IBaseTable;
+    mTable.fields = mTable.fields ?? {};
+    mTable.fieldOrder = mTable.fieldOrder ?? Object.keys(mTable.fields);
+    mTable.records = mTable.records ?? {};
+    mTable.recordOrder = mTable.recordOrder ?? Object.keys(mTable.records);
+
+    if (bTable?.name !== dTable.name) {
+      if (bTable?.name === tTable.name) {
+        mTable.name = dTable.name;
+        appliedChanges.push({
+          key: `base:table:${tableId}:name`,
+          unitType: 'bases',
+          targetType: 'property',
+          changeType: 'modified',
+          color: 'blue',
+          location: { tableId, tableName: dTable.name, path: `tables.${tableId}.name` },
+          beforeValue: tTable.name,
+          afterValue: dTable.name,
+          description: `Renamed table to "${dTable.name}" from draft`,
+        });
+      } else if (dTable.name !== tTable.name) {
+        conflicts.push({
+          key: `base:table:${tableId}:name`,
+          unitType: 'bases',
+          targetType: 'property',
+          location: { tableId, tableName: dTable.name, path: `tables.${tableId}.name` },
+          baselineValue: bTable?.name ?? null,
+          draftValue: dTable.name,
+          trunkValue: tTable.name,
+          message: `Concurrent conflicting rename on table "${tableId}".`,
+        });
+        if (conflictWinner === 'ours') {
+          mTable.name = dTable.name;
+        }
+      }
+    }
+
+    // Fields 3-way merge
+    const bFields = bTable?.fields ?? {};
+    const dFields = dTable.fields ?? {};
+    const tFields = tTable.fields ?? {};
+    const allFieldIds = Array.from(
+      new Set([
+        ...(bTable?.fieldOrder ?? []),
+        ...Object.keys(bFields),
+        ...(dTable.fieldOrder ?? []),
+        ...Object.keys(dFields),
+        ...(tTable.fieldOrder ?? []),
+        ...Object.keys(tFields),
+      ])
+    );
+
+    for (const fieldId of allFieldIds) {
+      const bF = bFields[fieldId] ?? null;
+      const dF = dFields[fieldId] ?? null;
+      const tF = tFields[fieldId] ?? null;
+      const bStr = canonicalJson(bF);
+      const dStr = canonicalJson(dF);
+      const tStr = canonicalJson(tF);
+      if (bStr === dStr) continue;
+
+      const fieldName = dF?.name ?? tF?.name ?? bF?.name ?? fieldId;
+      const applyDraftField = () => {
+        if (!dF) {
+          delete mTable.fields[fieldId];
+          mTable.fieldOrder = mTable.fieldOrder.filter((id) => id !== fieldId);
+          for (const rec of Object.values(mTable.records)) {
+            delete rec.cells?.[fieldId];
+          }
+        } else {
+          mTable.fields[fieldId] = deepCloneSnapshot(dF);
+          if (!mTable.fieldOrder.includes(fieldId)) {
+            mTable.fieldOrder.push(fieldId);
+          }
+        }
+        const changeType = !bF ? 'added' : !dF ? 'removed' : 'modified';
+        appliedChanges.push({
+          key: `base:table:${tableId}:field:${fieldId}`,
+          unitType: 'bases',
+          targetType: 'base-field',
+          changeType,
+          color: changeType === 'added' ? 'green' : changeType === 'removed' ? 'red' : 'blue',
+          location: { tableId, tableName, fieldId, fieldName },
+          beforeValue: tF ? deepCloneSnapshot(tF) : null,
+          afterValue: dF ? deepCloneSnapshot(dF) : null,
+          description: `Applied draft ${changeType} on field "${fieldName}"`,
+        });
+      };
+
+      if (bStr === tStr) {
+        applyDraftField();
+      } else if (dStr !== tStr) {
+        conflicts.push({
+          key: `base:table:${tableId}:field:${fieldId}`,
+          unitType: 'bases',
+          targetType: 'base-field',
+          location: { tableId, tableName, fieldId, fieldName },
+          baselineValue: bF ? deepCloneSnapshot(bF) : null,
+          draftValue: dF ? deepCloneSnapshot(dF) : null,
+          trunkValue: tF ? deepCloneSnapshot(tF) : null,
+          message: `Concurrent conflicting edit on field "${fieldName}" in "${tableName}".`,
+        });
+        if (conflictWinner === 'ours') {
+          applyDraftField();
+        }
+      }
+    }
+
+    // Records 3-way merge
+    const bRecords = bTable?.records ?? {};
+    const dRecords = dTable.records ?? {};
+    const tRecords = tTable.records ?? {};
+    const allRecordIds = Array.from(
+      new Set([
+        ...(bTable?.recordOrder ?? []),
+        ...Object.keys(bRecords),
+        ...(dTable.recordOrder ?? []),
+        ...Object.keys(dRecords),
+        ...(tTable.recordOrder ?? []),
+        ...Object.keys(tRecords),
+      ])
+    );
+
+    for (const recordId of allRecordIds) {
+      const bRec = bRecords[recordId];
+      const dRec = dRecords[recordId];
+      const tRec = tRecords[recordId];
+      const bCells = bRec ? (bRec.cells ?? {}) : null;
+      const dCells = dRec ? (dRec.cells ?? {}) : null;
+      const tCells = tRec ? (tRec.cells ?? {}) : null;
+
+      const bStr = canonicalJson(bCells);
+      const dStr = canonicalJson(dCells);
+      const tStr = canonicalJson(tCells);
+      if (bStr === dStr) continue;
+
+      const applyDraftRecordFull = () => {
+        if (!dRec) {
+          delete mTable.records[recordId];
+          mTable.recordOrder = mTable.recordOrder.filter((id) => id !== recordId);
+        } else {
+          mTable.records[recordId] = deepCloneSnapshot(dRec);
+          if (!mTable.recordOrder.includes(recordId)) {
+            mTable.recordOrder.push(recordId);
+          }
+        }
+        const changeType = !bRec ? 'added' : !dRec ? 'removed' : 'modified';
+        appliedChanges.push({
+          key: `base:table:${tableId}:record:${recordId}`,
+          unitType: 'bases',
+          targetType: 'base-record',
+          changeType,
+          color: changeType === 'added' ? 'green' : changeType === 'removed' ? 'red' : 'blue',
+          location: { tableId, tableName, recordId },
+          beforeValue: tCells ? deepCloneSnapshot(tCells) : null,
+          afterValue: dCells ? deepCloneSnapshot(dCells) : null,
+          description: `Applied draft ${changeType} on record "${recordId}"`,
+        });
+      };
+
+      if (bStr === tStr) {
+        applyDraftRecordFull();
+        continue;
+      }
+
+      if (dStr === tStr) {
+        continue;
+      }
+
+      // If both exist in base, draft, and trunk, check per-field cell overlap
+      if (bRec && dRec && tRec) {
+        const cellKeys = Array.from(
+          new Set([
+            ...Object.keys(bCells!),
+            ...Object.keys(dCells!),
+            ...Object.keys(tCells!),
+          ])
+        );
+        let hasCellConflict = false;
+        for (const ck of cellKeys) {
+          const bv = canonicalJson(bCells![ck] ?? null);
+          const dv = canonicalJson(dCells![ck] ?? null);
+          const tv = canonicalJson(tCells![ck] ?? null);
+          if (bv !== dv && bv !== tv && dv !== tv) {
+            hasCellConflict = true;
+            break;
+          }
+        }
+
+        if (!hasCellConflict) {
+          const targetRec = mTable.records[recordId];
+          targetRec.cells = targetRec.cells ?? {};
+          for (const ck of cellKeys) {
+            const bv = canonicalJson(bCells![ck] ?? null);
+            const dv = canonicalJson(dCells![ck] ?? null);
+            if (bv !== dv) {
+              if (dCells![ck] === undefined) {
+                delete targetRec.cells[ck];
+              } else {
+                targetRec.cells[ck] = deepCloneSnapshot(dCells![ck]);
+              }
+            }
+          }
+          appliedChanges.push({
+            key: `base:table:${tableId}:record:${recordId}`,
+            unitType: 'bases',
+            targetType: 'base-record',
+            changeType: 'modified',
+            color: 'blue',
+            location: { tableId, tableName, recordId },
+            beforeValue: deepCloneSnapshot(tCells),
+            afterValue: deepCloneSnapshot(targetRec.cells),
+            description: `Merged non-overlapping field updates on record "${recordId}"`,
+          });
+          continue;
+        }
+      }
+
+      conflicts.push({
+        key: `base:table:${tableId}:record:${recordId}`,
+        unitType: 'bases',
+        targetType: 'base-record',
+        location: { tableId, tableName, recordId },
+        baselineValue: bCells ? deepCloneSnapshot(bCells) : null,
+        draftValue: dCells ? deepCloneSnapshot(dCells) : null,
+        trunkValue: tCells ? deepCloneSnapshot(tCells) : null,
+        message: `Concurrent conflicting edit on record "${recordId}" in "${tableName}".`,
+      });
+      if (conflictWinner === 'ours') {
+        applyDraftRecordFull();
+      } else if (bRec && dRec && tRec && conflictWinner === 'theirs') {
+        // Apply non-conflicting draft cells while keeping trunk on conflicting cells
+        const targetRec = mTable.records[recordId];
+        targetRec.cells = targetRec.cells ?? {};
+        for (const ck of new Set([...Object.keys(bCells!), ...Object.keys(dCells!)])) {
+          const bv = canonicalJson(bCells![ck] ?? null);
+          const dv = canonicalJson(dCells![ck] ?? null);
+          const tv = canonicalJson(tCells![ck] ?? null);
+          if (bv !== dv && bv === tv) {
+            if (dCells![ck] === undefined) delete targetRec.cells[ck];
+            else targetRec.cells[ck] = deepCloneSnapshot(dCells![ck]);
+          }
+        }
+      }
+    }
+  }
+
+  return { mergedPreview: merged, appliedChanges, conflicts };
+}
+
+const SLIDE_MERGE_PAGE_PROPS = [
+  'title',
+  'layoutId',
+  'hidden',
+  'speakerNotes',
+  'background',
+  'transition',
+  'animations',
+] as const;
+
+function mergeSlidesThreeWay(
+  baseline: Partial<ISlideUnitData>,
+  draft: Partial<ISlideUnitData>,
+  trunk: Partial<ISlideUnitData>,
+  conflictWinner: 'none' | 'ours' | 'theirs'
+): {
+  mergedPreview: Partial<ISlideUnitData>;
+  appliedChanges: IUnitDiffEntry[];
+  conflicts: IWorktreeMergeConflict[];
+} {
+  const merged = deepCloneSnapshot(trunk ?? {});
+  merged.slides = merged.slides ?? {};
+  merged.slideOrder = merged.slideOrder ?? Object.keys(merged.slides);
+
+  const appliedChanges: IUnitDiffEntry[] = [];
+  const conflicts: IWorktreeMergeConflict[] = [];
+
+  for (const deckProp of ['name', 'slideSize', 'theme'] as const) {
+    const bVal = baseline?.[deckProp] ?? null;
+    const dVal = draft?.[deckProp] ?? null;
+    const tVal = trunk?.[deckProp] ?? null;
+    const bStr = canonicalJson(bVal);
+    const dStr = canonicalJson(dVal);
+    const tStr = canonicalJson(tVal);
+    if (bStr === dStr || dVal === null) continue;
+
+    const applyDeckProp = () => {
+      (merged as Record<string, unknown>)[deckProp] = deepCloneSnapshot(dVal);
+      appliedChanges.push({
+        key: `slide:deck:${deckProp}`,
+        unitType: 'slides',
+        targetType: 'property',
+        changeType: 'modified',
+        color: 'blue',
+        location: { path: deckProp },
+        beforeValue: deepCloneSnapshot(tVal),
+        afterValue: deepCloneSnapshot(dVal),
+        description: `Applied draft slide deck ${deckProp}`,
+      });
+    };
+
+    if (bStr === tStr) {
+      applyDeckProp();
+    } else if (dStr !== tStr) {
+      conflicts.push({
+        key: `slide:deck:${deckProp}`,
+        unitType: 'slides',
+        targetType: 'property',
+        location: { path: deckProp },
+        baselineValue: deepCloneSnapshot(bVal),
+        draftValue: deepCloneSnapshot(dVal),
+        trunkValue: deepCloneSnapshot(tVal),
+        message: `Concurrent conflicting edit on slide deck "${deckProp}".`,
+      });
+      if (conflictWinner === 'ours') {
+        applyDeckProp();
+      }
+    }
+  }
+
+  const bSlides = baseline?.slides ?? {};
+  const dSlides = draft?.slides ?? {};
+  const tSlides = trunk?.slides ?? {};
+  const allSlideIds = Array.from(
+    new Set([
+      ...(baseline?.slideOrder ?? []),
+      ...Object.keys(bSlides),
+      ...(draft?.slideOrder ?? []),
+      ...Object.keys(dSlides),
+      ...(trunk?.slideOrder ?? []),
+      ...Object.keys(tSlides),
+    ])
+  );
+
+  const commonSurvivingSlides = new Set<string>();
+
+  for (const slideId of allSlideIds) {
+    const bSlide = bSlides[slideId];
+    const dSlide = dSlides[slideId];
+    const tSlide = tSlides[slideId];
+    const slideTitle = dSlide?.title ?? tSlide?.title ?? bSlide?.title ?? slideId;
+
+    // Added in draft
+    if (!bSlide && dSlide) {
+      if (!tSlide) {
+        merged.slides[slideId] = deepCloneSnapshot(dSlide);
+        if (!merged.slideOrder.includes(slideId)) {
+          merged.slideOrder.push(slideId);
+        }
+        appliedChanges.push({
+          key: `slide:page:${slideId}`,
+          unitType: 'slides',
+          targetType: 'slide-page',
+          changeType: 'added',
+          color: 'green',
+          location: { pageId: slideId, slideId, slideTitle },
+          beforeValue: null,
+          afterValue: slideTitle,
+          description: `Added slide "${slideTitle}" from draft`,
+        });
+      } else if (canonicalJson(dSlide) !== canonicalJson(tSlide)) {
+        conflicts.push({
+          key: `slide:page:${slideId}`,
+          unitType: 'slides',
+          targetType: 'slide-page',
+          location: { pageId: slideId, slideId, slideTitle },
+          baselineValue: null,
+          draftValue: dSlide.title,
+          trunkValue: tSlide.title,
+          message: `Slide "${slideId}" was concurrently added with different contents in draft and trunk.`,
+        });
+        if (conflictWinner === 'ours') {
+          merged.slides[slideId] = deepCloneSnapshot(dSlide);
+        }
+      }
+      continue;
+    }
+
+    // Deleted in draft
+    if (bSlide && !dSlide) {
+      if (!tSlide) continue;
+      const trunkModified = canonicalJson(bSlide) !== canonicalJson(tSlide);
+      const deleteDraftSlide = () => {
+        delete merged.slides![slideId];
+        merged.slideOrder = merged.slideOrder!.filter((id) => id !== slideId);
+        appliedChanges.push({
+          key: `slide:page:${slideId}`,
+          unitType: 'slides',
+          targetType: 'slide-page',
+          changeType: 'removed',
+          color: 'red',
+          location: { pageId: slideId, slideId, slideTitle },
+          beforeValue: tSlide.title,
+          afterValue: null,
+          description: `Removed slide "${slideTitle}" from draft`,
+        });
+      };
+      if (!trunkModified) {
+        deleteDraftSlide();
+      } else {
+        conflicts.push({
+          key: `slide:page:${slideId}`,
+          unitType: 'slides',
+          targetType: 'slide-page',
+          location: { pageId: slideId, slideId, slideTitle },
+          baselineValue: bSlide.title,
+          draftValue: null,
+          trunkValue: tSlide.title,
+          message: `Slide "${slideTitle}" was removed in draft while modified in trunk.`,
+        });
+        if (conflictWinner === 'ours') {
+          deleteDraftSlide();
+        }
+      }
+      continue;
+    }
+
+    // Deleted in trunk while modified in draft
+    if (bSlide && dSlide && !tSlide) {
+      if (canonicalJson(bSlide) !== canonicalJson(dSlide)) {
+        conflicts.push({
+          key: `slide:page:${slideId}`,
+          unitType: 'slides',
+          targetType: 'slide-page',
+          location: { pageId: slideId, slideId, slideTitle },
+          baselineValue: bSlide.title,
+          draftValue: dSlide.title,
+          trunkValue: null,
+          message: `Slide "${slideTitle}" was modified in draft while deleted in trunk.`,
+        });
+        if (conflictWinner === 'ours') {
+          merged.slides[slideId] = deepCloneSnapshot(dSlide);
+          if (!merged.slideOrder.includes(slideId)) {
+            merged.slideOrder.push(slideId);
+          }
+          appliedChanges.push({
+            key: `slide:page:${slideId}`,
+            unitType: 'slides',
+            targetType: 'slide-page',
+            changeType: 'added',
+            color: 'green',
+            location: { pageId: slideId, slideId, slideTitle },
+            beforeValue: null,
+            afterValue: dSlide.title,
+            description: `Restored modified slide "${slideTitle}" from draft`,
+          });
+        }
+      }
+      continue;
+    }
+
+    if (!dSlide || !tSlide) continue;
+    commonSurvivingSlides.add(slideId);
+
+    const mSlide = merged.slides[slideId] as ISlidePage;
+    mSlide.elements = mSlide.elements ?? {};
+    mSlide.elementOrder = mSlide.elementOrder ?? Object.keys(mSlide.elements);
+
+    for (const prop of SLIDE_MERGE_PAGE_PROPS) {
+      const bVal = prop === 'animations' ? (bSlide?.animations ?? []) : (bSlide?.[prop] ?? null);
+      const dVal = prop === 'animations' ? (dSlide.animations ?? []) : (dSlide[prop] ?? null);
+      const tVal = prop === 'animations' ? (tSlide.animations ?? []) : (tSlide[prop] ?? null);
+      const bStr = canonicalJson(bVal);
+      const dStr = canonicalJson(dVal);
+      const tStr = canonicalJson(tVal);
+      if (bStr === dStr) continue;
+
+      const applySlideProp = () => {
+        if (dSlide[prop] === undefined) {
+          delete (mSlide as unknown as Record<string, unknown>)[prop];
+        } else {
+          (mSlide as unknown as Record<string, unknown>)[prop] = deepCloneSnapshot(dSlide[prop]);
+        }
+        appliedChanges.push({
+          key: `slide:page:${slideId}:${prop}`,
+          unitType: 'slides',
+          targetType: 'slide-page',
+          changeType: 'modified',
+          color: 'blue',
+          location: { pageId: slideId, slideId, slideTitle, path: `slides.${slideId}.${prop}` },
+          beforeValue: deepCloneSnapshot(tVal),
+          afterValue: deepCloneSnapshot(dVal),
+          description: `Applied draft slide "${slideTitle}" property "${prop}"`,
+        });
+      };
+
+      if (bStr === tStr) {
+        applySlideProp();
+      } else if (dStr !== tStr) {
+        conflicts.push({
+          key: `slide:page:${slideId}:${prop}`,
+          unitType: 'slides',
+          targetType: 'slide-page',
+          location: { pageId: slideId, slideId, slideTitle, path: `slides.${slideId}.${prop}` },
+          baselineValue: deepCloneSnapshot(bVal),
+          draftValue: deepCloneSnapshot(dVal),
+          trunkValue: deepCloneSnapshot(tVal),
+          message: `Concurrent conflicting edit on slide "${slideTitle}" property "${prop}".`,
+        });
+        if (conflictWinner === 'ours') {
+          applySlideProp();
+        }
+      }
+    }
+
+    const bEls = bSlide?.elements ?? {};
+    const dEls = dSlide.elements ?? {};
+    const tEls = tSlide.elements ?? {};
+    const allElIds = Array.from(
+      new Set([
+        ...(bSlide?.elementOrder ?? []),
+        ...Object.keys(bEls),
+        ...(dSlide.elementOrder ?? []),
+        ...Object.keys(dEls),
+        ...(tSlide.elementOrder ?? []),
+        ...Object.keys(tEls),
+      ])
+    );
+
+    for (const elementId of allElIds) {
+      const bEl = bEls[elementId] ?? null;
+      const dEl = dEls[elementId] ?? null;
+      const tEl = tEls[elementId] ?? null;
+      const bStr = canonicalJson(bEl);
+      const dStr = canonicalJson(dEl);
+      const tStr = canonicalJson(tEl);
+      if (bStr === dStr) continue;
+
+      const applySlideEl = () => {
+        if (!dEl) {
+          delete mSlide.elements[elementId];
+          mSlide.elementOrder = mSlide.elementOrder.filter((id) => id !== elementId);
+        } else {
+          mSlide.elements[elementId] = deepCloneSnapshot(dEl);
+          if (!mSlide.elementOrder.includes(elementId)) {
+            mSlide.elementOrder.push(elementId);
+          }
+        }
+        const changeType = !bEl ? 'added' : !dEl ? 'removed' : 'modified';
+        appliedChanges.push({
+          key: `slide:page:${slideId}:element:${elementId}`,
+          unitType: 'slides',
+          targetType: 'slide-element',
+          changeType,
+          color: changeType === 'added' ? 'green' : changeType === 'removed' ? 'red' : 'blue',
+          location: { pageId: slideId, slideId, slideTitle, elementId },
+          beforeValue: tEl ? deepCloneSnapshot(tEl) : null,
+          afterValue: dEl ? deepCloneSnapshot(dEl) : null,
+          description: `Applied draft ${changeType} on slide element "${elementId}"`,
+        });
+      };
+
+      if (bStr === tStr) {
+        applySlideEl();
+      } else if (dStr !== tStr) {
+        conflicts.push({
+          key: `slide:page:${slideId}:element:${elementId}`,
+          unitType: 'slides',
+          targetType: 'slide-element',
+          location: { pageId: slideId, slideId, slideTitle, elementId },
+          baselineValue: bEl ? deepCloneSnapshot(bEl) : null,
+          draftValue: dEl ? deepCloneSnapshot(dEl) : null,
+          trunkValue: tEl ? deepCloneSnapshot(tEl) : null,
+          message: `Concurrent conflicting edit on element "${elementId}" on slide "${slideTitle}".`,
+        });
+        if (conflictWinner === 'ours') {
+          applySlideEl();
+        }
+      }
+    }
+  }
+
+  // Slide order reorder 3-way
+  const bOrder = baseline?.slideOrder ?? [];
+  const dOrder = draft?.slideOrder ?? [];
+  const tOrder = trunk?.slideOrder ?? [];
+  if (commonSurvivingSlides.size > 1) {
+    const bRel = bOrder.filter((id) => commonSurvivingSlides.has(id));
+    const dRel = dOrder.filter((id) => commonSurvivingSlides.has(id));
+    const tRel = tOrder.filter((id) => commonSurvivingSlides.has(id));
+    const draftReordered = canonicalJson(bRel) !== canonicalJson(dRel);
+    const trunkReordered = canonicalJson(bRel) !== canonicalJson(tRel);
+    const applyDraftSlideOrder = () => {
+      const currentSet = new Set(merged.slideOrder);
+      const nextOrder: string[] = [];
+      for (const sid of dOrder) {
+        if (currentSet.has(sid) && !nextOrder.includes(sid)) nextOrder.push(sid);
+      }
+      for (const sid of merged.slideOrder ?? []) {
+        if (!nextOrder.includes(sid)) nextOrder.push(sid);
+      }
+      const prev = [...(merged.slideOrder ?? [])];
+      merged.slideOrder = nextOrder;
+      appliedChanges.push({
+        key: 'slide:deck:slideOrder',
+        unitType: 'slides',
+        targetType: 'property',
+        changeType: 'modified',
+        color: 'blue',
+        location: { path: 'slideOrder' },
+        beforeValue: prev,
+        afterValue: nextOrder,
+        description: 'Applied draft slide order update',
+      });
+    };
+    if (draftReordered) {
+      if (!trunkReordered) {
+        applyDraftSlideOrder();
+      } else if (canonicalJson(dRel) !== canonicalJson(tRel)) {
+        conflicts.push({
+          key: 'slide:deck:slideOrder',
+          unitType: 'slides',
+          targetType: 'property',
+          location: { path: 'slideOrder' },
+          baselineValue: bOrder,
+          draftValue: dOrder,
+          trunkValue: tOrder,
+          message: 'Concurrent conflicting slide reorder.',
+        });
+        if (conflictWinner === 'ours') {
+          applyDraftSlideOrder();
+        }
+      }
+    }
+  }
+
+  return { mergedPreview: merged, appliedChanges, conflicts };
+}
+
+function mergeBoardsThreeWay(
+  baseline: Partial<IBoardUnitData>,
+  draft: Partial<IBoardUnitData>,
+  trunk: Partial<IBoardUnitData>,
+  conflictWinner: 'none' | 'ours' | 'theirs'
+): {
+  mergedPreview: Partial<IBoardUnitData>;
+  appliedChanges: IUnitDiffEntry[];
+  conflicts: IWorktreeMergeConflict[];
+} {
+  const merged = deepCloneSnapshot(trunk ?? {});
+  merged.elements = merged.elements ?? {};
+  merged.elementOrder = merged.elementOrder ?? Object.keys(merged.elements);
+  merged.frameOrder =
+    merged.frameOrder ??
+    merged.elementOrder.filter((id) => merged.elements![id]?.type === 'frame');
+  merged.comments = merged.comments ?? [];
+
+  const appliedChanges: IUnitDiffEntry[] = [];
+  const conflicts: IWorktreeMergeConflict[] = [];
+
+  for (const prop of ['name', 'gridStyle', 'backgroundColor'] as const) {
+    const bVal = baseline?.[prop] ?? null;
+    const dVal = draft?.[prop] ?? null;
+    const tVal = trunk?.[prop] ?? null;
+    if (bVal === dVal || dVal === null) continue;
+
+    const applyBoardProp = () => {
+      (merged as Record<string, unknown>)[prop] = dVal;
+      appliedChanges.push({
+        key: `board:prop:${prop}`,
+        unitType: 'boards',
+        targetType: 'property',
+        changeType: 'modified',
+        color: 'blue',
+        location: { path: prop },
+        beforeValue: tVal,
+        afterValue: dVal,
+        description: `Applied draft board ${prop}`,
+      });
+    };
+
+    if (bVal === tVal) {
+      applyBoardProp();
+    } else if (dVal !== tVal) {
+      conflicts.push({
+        key: `board:prop:${prop}`,
+        unitType: 'boards',
+        targetType: 'property',
+        location: { path: prop },
+        baselineValue: bVal,
+        draftValue: dVal,
+        trunkValue: tVal,
+        message: `Concurrent conflicting edit on board "${prop}".`,
+      });
+      if (conflictWinner === 'ours') {
+        applyBoardProp();
+      }
+    }
+  }
+
+  const bEls = baseline?.elements ?? {};
+  const dEls = draft?.elements ?? {};
+  const tEls = trunk?.elements ?? {};
+  const allElIds = Array.from(
+    new Set([
+      ...(baseline?.elementOrder ?? []),
+      ...Object.keys(bEls),
+      ...(draft?.elementOrder ?? []),
+      ...Object.keys(dEls),
+      ...(trunk?.elementOrder ?? []),
+      ...Object.keys(tEls),
+    ])
+  );
+
+  for (const elementId of allElIds) {
+    const bEl = bEls[elementId] ?? null;
+    const dEl = dEls[elementId] ?? null;
+    const tEl = tEls[elementId] ?? null;
+    const bStr = canonicalJson(bEl);
+    const dStr = canonicalJson(dEl);
+    const tStr = canonicalJson(tEl);
+    if (bStr === dStr) continue;
+
+    const sample = (dEl ?? tEl ?? bEl)!;
+    const isFrame = sample?.type === 'frame';
+    const targetType: UnitDiffTargetType = isFrame ? 'board-frame' : 'board-element';
+    const key = isFrame ? `board:frame:${elementId}` : `board:element:${elementId}`;
+    const frameId = isFrame ? elementId : sample?.frameId;
+    const frameTitle = isFrame ? (sample as IBoardFrameElement).title : undefined;
+
+    const applyBoardEl = () => {
+      if (!dEl) {
+        delete merged.elements![elementId];
+        merged.elementOrder = merged.elementOrder!.filter((id) => id !== elementId);
+        merged.frameOrder = merged.frameOrder!.filter((id) => id !== elementId);
+      } else {
+        merged.elements![elementId] = deepCloneSnapshot(dEl);
+        if (!merged.elementOrder!.includes(elementId)) {
+          if (dEl.type === 'frame') {
+            const firstNonFrame = merged.elementOrder!.findIndex(
+              (id) => merged.elements![id]?.type !== 'frame'
+            );
+            if (firstNonFrame < 0) merged.elementOrder!.push(elementId);
+            else merged.elementOrder!.splice(firstNonFrame, 0, elementId);
+          } else {
+            merged.elementOrder!.push(elementId);
+          }
+        }
+        if (dEl.type === 'frame' && !merged.frameOrder!.includes(elementId)) {
+          merged.frameOrder!.push(elementId);
+        }
+      }
+      const changeType = !bEl ? 'added' : !dEl ? 'removed' : 'modified';
+      appliedChanges.push({
+        key,
+        unitType: 'boards',
+        targetType,
+        changeType,
+        color: changeType === 'added' ? 'green' : changeType === 'removed' ? 'red' : 'blue',
+        location: { elementId, frameId, frameTitle },
+        beforeValue: tEl ? deepCloneSnapshot(tEl) : null,
+        afterValue: dEl ? deepCloneSnapshot(dEl) : null,
+        description: `Applied draft ${changeType} on board ${isFrame ? 'frame' : 'element'} "${elementId}"`,
+      });
+    };
+
+    if (bStr === tStr) {
+      applyBoardEl();
+    } else if (dStr !== tStr) {
+      conflicts.push({
+        key,
+        unitType: 'boards',
+        targetType,
+        location: { elementId, frameId, frameTitle },
+        baselineValue: bEl ? deepCloneSnapshot(bEl) : null,
+        draftValue: dEl ? deepCloneSnapshot(dEl) : null,
+        trunkValue: tEl ? deepCloneSnapshot(tEl) : null,
+        message: `Concurrent conflicting edit on board ${isFrame ? 'frame' : 'element'} "${elementId}".`,
+      });
+      if (conflictWinner === 'ours') {
+        applyBoardEl();
+      }
+    }
+  }
+
+  // Comments 3-way
+  const bComments = new Map<string, IBoardCommentPin>(
+    (baseline?.comments ?? []).map((c) => [c.id, c])
+  );
+  const dComments = new Map<string, IBoardCommentPin>(
+    (draft?.comments ?? []).map((c) => [c.id, c])
+  );
+  const tComments = new Map<string, IBoardCommentPin>(
+    (trunk?.comments ?? []).map((c) => [c.id, c])
+  );
+  const allCommentIds = Array.from(
+    new Set([...bComments.keys(), ...dComments.keys(), ...tComments.keys()])
+  );
+  if (allCommentIds.length > 0) {
+    const mergedMap = new Map<string, IBoardCommentPin>(
+      (merged.comments ?? []).map((c) => [c.id, deepCloneSnapshot(c)])
+    );
+    let mutated = false;
+    for (const cid of allCommentIds) {
+      const bC = bComments.get(cid) ?? null;
+      const dC = dComments.get(cid) ?? null;
+      const tC = tComments.get(cid) ?? null;
+      const bStr = canonicalJson(bC);
+      const dStr = canonicalJson(dC);
+      const tStr = canonicalJson(tC);
+      if (bStr === dStr) continue;
+      const applyComment = () => {
+        mutated = true;
+        if (!dC) mergedMap.delete(cid);
+        else mergedMap.set(cid, deepCloneSnapshot(dC));
+        const changeType = !bC ? 'added' : !dC ? 'removed' : 'modified';
+        appliedChanges.push({
+          key: `board:comment:${cid}`,
+          unitType: 'boards',
+          targetType: 'property',
+          changeType,
+          color: changeType === 'added' ? 'green' : changeType === 'removed' ? 'red' : 'blue',
+          location: { path: `comments.${cid}` },
+          beforeValue: tC ? deepCloneSnapshot(tC) : null,
+          afterValue: dC ? deepCloneSnapshot(dC) : null,
+          description: `Applied draft ${changeType} on board comment "${cid}"`,
+        });
+      };
+      if (bStr === tStr) {
+        applyComment();
+      } else if (dStr !== tStr) {
+        conflicts.push({
+          key: `board:comment:${cid}`,
+          unitType: 'boards',
+          targetType: 'property',
+          location: { path: `comments.${cid}` },
+          baselineValue: bC ? deepCloneSnapshot(bC) : null,
+          draftValue: dC ? deepCloneSnapshot(dC) : null,
+          trunkValue: tC ? deepCloneSnapshot(tC) : null,
+          message: `Concurrent conflicting edit on board comment "${cid}".`,
+        });
+        if (conflictWinner === 'ours') {
+          applyComment();
+        }
+      }
+    }
+    if (mutated) {
+      merged.comments = Array.from(mergedMap.values());
+    }
+  }
+
+  return { mergedPreview: merged, appliedChanges, conflicts };
+}
+
+/**
+ * Selectively applies ONLY the diff entries whose `key` is included in `acceptedKeys`
+ * from `draftSnapshot` onto a deep clone of `baseSnapshot` across all 6 engines
+ * (`excel`, `word`, `pdf`, `bases`, `slides`, `boards`).
+ */
+export function applySelectedDiffEntries<TSnapshot = unknown>(
+  baseSnapshot: TSnapshot,
+  draftSnapshot: TSnapshot,
+  acceptedKeys: Iterable<string>,
+  unitType: DesignerType
+): TSnapshot {
+  const keySet = new Set<string>(acceptedKeys);
+  const out = deepCloneSnapshot(baseSnapshot);
+  if (keySet.size === 0) {
+    return out;
+  }
+
+  const diff = compareUnitSnapshots(unitType, baseSnapshot, draftSnapshot);
+  const chosen = diff.entries.filter((e) => keySet.has(e.key));
+  if (chosen.length === 0) {
+    return out;
+  }
+
+  if (unitType === 'excel') {
+    const wb = out as Partial<IWorkbookData>;
+    const draftWb = (draftSnapshot ?? {}) as Partial<IWorkbookData>;
+    wb.sheets = wb.sheets ?? {};
+
+    const ensureStyle = (styleRef: unknown) => {
+      if (typeof styleRef === 'string' && draftWb.styles?.[styleRef]) {
+        wb.styles = wb.styles ?? {};
+        wb.styles[styleRef] = deepCloneSnapshot(draftWb.styles[styleRef]);
+      }
+    };
+
+    for (const entry of chosen) {
+      const { sheetId, row, col } = entry.location;
+      if (entry.key.startsWith('sheet:') && entry.targetType === 'sheet-meta') {
+        if (!sheetId) continue;
+        if (entry.key.endsWith(':name')) {
+          if (wb.sheets[sheetId] && draftWb.sheets?.[sheetId]) {
+            wb.sheets[sheetId]!.name = draftWb.sheets[sheetId]!.name;
+          }
+        } else if (entry.changeType === 'added' && draftWb.sheets?.[sheetId]) {
+          wb.sheets[sheetId] = deepCloneSnapshot(draftWb.sheets[sheetId]);
+          wb.sheetOrder = wb.sheetOrder ?? Object.keys(wb.sheets);
+          if (!wb.sheetOrder.includes(sheetId)) wb.sheetOrder.push(sheetId);
+        } else if (entry.changeType === 'removed') {
+          delete wb.sheets[sheetId];
+          if (wb.sheetOrder) {
+            wb.sheetOrder = wb.sheetOrder.filter((id) => id !== sheetId);
+          }
+        }
+      } else if (entry.targetType === 'cell' && sheetId !== undefined && row !== undefined && col !== undefined) {
+        const dCell = draftWb.sheets?.[sheetId]?.cellData?.[row]?.[col];
+        wb.sheets[sheetId] = wb.sheets[sheetId] ?? ({ id: sheetId, name: entry.location.sheetName ?? sheetId, cellData: {} } as Partial<IWorksheetData>);
+        const sheet = wb.sheets[sheetId]!;
+        sheet.cellData = sheet.cellData ?? {};
+        sheet.cellData[row] = sheet.cellData[row] ?? {};
+        if (!dCell || !isSheetCellNonEmpty(dCell)) {
+          delete sheet.cellData[row][col];
+          if (Object.keys(sheet.cellData[row]).length === 0) {
+            delete sheet.cellData[row];
+          }
+        } else {
+          ensureStyle(dCell.s);
+          sheet.cellData[row][col] = deepCloneSnapshot(dCell);
+        }
+      }
+    }
+    return wb as TSnapshot;
+  }
+
+  if (unitType === 'word') {
+    let doc = out as Partial<IDocumentData>;
+    const draftDoc = (draftSnapshot ?? {}) as Partial<IDocumentData>;
+    const draftParas = extractDocParagraphs(draftDoc);
+    const paraEdits: Array<{ index: number; nextText: string | undefined }> = [];
+
+    for (const entry of chosen) {
+      if (entry.key === 'doc:property:title') {
+        doc.title = draftDoc.title;
+      } else if (entry.targetType === 'paragraph' && entry.location.paragraphIndex !== undefined) {
+        const idx = entry.location.paragraphIndex;
+        paraEdits.push({
+          index: idx,
+          nextText: idx < draftParas.length ? draftParas[idx] : undefined,
+        });
+      }
+    }
+
+    if (paraEdits.length > 0) {
+      doc = applyParagraphEditsToDocSnapshot(doc, paraEdits);
+    }
+    return doc as TSnapshot;
+  }
+
+  if (unitType === 'pdf') {
+    const pdf = out as IPdfUnitData;
+    const draftPdf = (draftSnapshot ?? {}) as IPdfUnitData;
+    pdf.document = pdf.document ?? {
+      pageSize: draftPdf?.document?.pageSize ?? { width: 595.28, height: 841.89, preset: 'A4' },
+      pages: {},
+      pageOrder: [],
+    };
+    pdf.editState = pdf.editState ?? { elementsByPage: {}, elementOrderByPage: {} };
+
+    for (const entry of chosen) {
+      const { pageId, elementId } = entry.location;
+      if (entry.key === 'pdf:document:pageSize' && draftPdf.document?.pageSize) {
+        pdf.document.pageSize = deepCloneSnapshot(draftPdf.document.pageSize);
+      } else if (entry.key === 'pdf:document:margins') {
+        if (draftPdf.document?.margins) {
+          pdf.document.margins = [...draftPdf.document.margins];
+        } else {
+          delete pdf.document.margins;
+        }
+      } else if (entry.key === 'pdf:document:pageOrder' && draftPdf.document?.pageOrder) {
+        const existing = new Set(pdf.document.pageOrder);
+        const reordered = draftPdf.document.pageOrder.filter((id) => existing.has(id));
+        for (const id of pdf.document.pageOrder) {
+          if (!reordered.includes(id)) reordered.push(id);
+        }
+        pdf.document.pageOrder = reordered;
+      } else if (entry.targetType === 'pdf-page' && pageId) {
+        const dPage = draftPdf.document?.pages?.[pageId];
+        if (!dPage) {
+          delete pdf.document.pages[pageId];
+          pdf.document.pageOrder = pdf.document.pageOrder.filter((id) => id !== pageId);
+          delete pdf.editState.elementsByPage[pageId];
+          delete pdf.editState.elementOrderByPage[pageId];
+        } else {
+          pdf.document.pages[pageId] = deepCloneSnapshot(dPage);
+          if (!pdf.document.pageOrder.includes(pageId)) {
+            pdf.document.pageOrder.push(pageId);
+          }
+          pdf.editState.elementsByPage[pageId] = pdf.editState.elementsByPage[pageId] ?? {};
+          pdf.editState.elementOrderByPage[pageId] = pdf.editState.elementOrderByPage[pageId] ?? [];
+        }
+      } else if (entry.targetType === 'pdf-element' && pageId && elementId) {
+        const dEl = draftPdf.editState?.elementsByPage?.[pageId]?.[elementId];
+        pdf.editState.elementsByPage[pageId] = pdf.editState.elementsByPage[pageId] ?? {};
+        pdf.editState.elementOrderByPage[pageId] = pdf.editState.elementOrderByPage[pageId] ?? [];
+        if (!dEl) {
+          delete pdf.editState.elementsByPage[pageId][elementId];
+          pdf.editState.elementOrderByPage[pageId] = pdf.editState.elementOrderByPage[pageId].filter(
+            (id) => id !== elementId
+          );
+        } else {
+          pdf.editState.elementsByPage[pageId][elementId] = deepCloneSnapshot(dEl);
+          if (!pdf.editState.elementOrderByPage[pageId].includes(elementId)) {
+            pdf.editState.elementOrderByPage[pageId].push(elementId);
+          }
+        }
+      } else if (entry.key.startsWith('pdf:page:') && pageId) {
+        const prop = entry.key.split(':')[3] as keyof IPdfPage;
+        const dPage = draftPdf.document?.pages?.[pageId];
+        if (pdf.document.pages[pageId] && prop) {
+          if (dPage && dPage[prop] !== undefined) {
+            (pdf.document.pages[pageId] as unknown as Record<string, unknown>)[prop] = deepCloneSnapshot(dPage[prop]);
+          } else {
+            delete (pdf.document.pages[pageId] as unknown as Record<string, unknown>)[prop];
+          }
+        }
+      } else if (entry.key.startsWith('pdf:metadata:')) {
+        const metaKey = entry.key.slice('pdf:metadata:'.length);
+        pdf.metadata = pdf.metadata ?? {};
+        const dMetaVal = (draftPdf.metadata as Record<string, unknown> | undefined)?.[metaKey];
+        if (dMetaVal === undefined) {
+          delete (pdf.metadata as Record<string, unknown>)[metaKey];
+        } else {
+          (pdf.metadata as Record<string, unknown>)[metaKey] = deepCloneSnapshot(dMetaVal);
+        }
+      }
+    }
+    return pdf as TSnapshot;
+  }
+
+  if (unitType === 'bases') {
+    const base = out as Partial<IBaseUnitData>;
+    const draftBase = (draftSnapshot ?? {}) as Partial<IBaseUnitData>;
+    base.tables = base.tables ?? {};
+    base.tableOrder = base.tableOrder ?? Object.keys(base.tables);
+
+    for (const entry of chosen) {
+      const { tableId, fieldId, recordId } = entry.location;
+      if (entry.key === 'base:prop:name' && draftBase.name !== undefined) {
+        base.name = draftBase.name;
+      } else if (tableId && entry.key === `base:table:${tableId}`) {
+        const dTbl = draftBase.tables?.[tableId];
+        if (!dTbl) {
+          delete base.tables[tableId];
+          base.tableOrder = base.tableOrder.filter((id) => id !== tableId);
+        } else {
+          base.tables[tableId] = deepCloneSnapshot(dTbl);
+          if (!base.tableOrder.includes(tableId)) {
+            base.tableOrder.push(tableId);
+          }
+        }
+      } else if (tableId && entry.key === `base:table:${tableId}:name`) {
+        if (base.tables[tableId] && draftBase.tables?.[tableId]) {
+          base.tables[tableId].name = draftBase.tables[tableId].name;
+        }
+      } else if (entry.targetType === 'base-field' && tableId && fieldId) {
+        const tbl = base.tables[tableId];
+        const dField: IBaseField | undefined = draftBase.tables?.[tableId]?.fields?.[fieldId];
+        if (!tbl) continue;
+        tbl.fields = tbl.fields ?? {};
+        tbl.fieldOrder = tbl.fieldOrder ?? Object.keys(tbl.fields);
+        if (!dField) {
+          delete tbl.fields[fieldId];
+          tbl.fieldOrder = tbl.fieldOrder.filter((id) => id !== fieldId);
+          for (const rec of Object.values(tbl.records ?? {})) {
+            delete rec.cells?.[fieldId];
+          }
+        } else {
+          tbl.fields[fieldId] = deepCloneSnapshot(dField);
+          if (!tbl.fieldOrder.includes(fieldId)) {
+            tbl.fieldOrder.push(fieldId);
+          }
+        }
+      } else if (entry.targetType === 'base-record' && tableId && recordId) {
+        const tbl = base.tables[tableId];
+        const dRec: IBaseRecord | undefined = draftBase.tables?.[tableId]?.records?.[recordId];
+        if (!tbl) continue;
+        tbl.records = tbl.records ?? {};
+        tbl.recordOrder = tbl.recordOrder ?? Object.keys(tbl.records);
+        if (!dRec) {
+          delete tbl.records[recordId];
+          tbl.recordOrder = tbl.recordOrder.filter((id) => id !== recordId);
+        } else {
+          tbl.records[recordId] = deepCloneSnapshot(dRec);
+          if (!tbl.recordOrder.includes(recordId)) {
+            tbl.recordOrder.push(recordId);
+          }
+        }
+      }
+    }
+    return base as TSnapshot;
+  }
+
+  if (unitType === 'slides') {
+    const deck = out as Partial<ISlideUnitData>;
+    const draftDeck = (draftSnapshot ?? {}) as Partial<ISlideUnitData>;
+    const slidesMap: Record<string, ISlidePage> = deck.slides ?? {};
+    const slideOrder: string[] = deck.slideOrder ?? Object.keys(slidesMap);
+    deck.slides = slidesMap;
+    deck.slideOrder = slideOrder;
+
+    for (const entry of chosen) {
+      const slideId = entry.location.slideId ?? entry.location.pageId;
+      const elementId = entry.location.elementId;
+
+      if (entry.key === 'slide:deck:name' && draftDeck.name !== undefined) {
+        deck.name = draftDeck.name;
+      } else if (entry.key === 'slide:deck:slideSize' && draftDeck.slideSize) {
+        deck.slideSize = deepCloneSnapshot(draftDeck.slideSize);
+      } else if (entry.key === 'slide:deck:theme' && draftDeck.theme) {
+        deck.theme = deepCloneSnapshot(draftDeck.theme);
+      } else if (entry.key === 'slide:deck:slideOrder' && draftDeck.slideOrder) {
+        const curOrder = deck.slideOrder ?? [];
+        const existing = new Set<string>(curOrder);
+        const reordered: string[] = draftDeck.slideOrder.filter((id) => existing.has(id));
+        for (const id of curOrder) {
+          if (!reordered.includes(id)) reordered.push(id);
+        }
+        deck.slideOrder = reordered;
+      } else if (entry.targetType === 'slide-page' && slideId) {
+        if (entry.key === `slide:page:${slideId}`) {
+          const dSlide = draftDeck.slides?.[slideId];
+          if (!dSlide) {
+            delete slidesMap[slideId];
+            deck.slideOrder = (deck.slideOrder ?? []).filter((id) => id !== slideId);
+          } else {
+            slidesMap[slideId] = deepCloneSnapshot(dSlide);
+            deck.slideOrder = deck.slideOrder ?? [];
+            if (!deck.slideOrder.includes(slideId)) {
+              deck.slideOrder.push(slideId);
+            }
+          }
+        } else {
+          const prop = entry.key.slice(`slide:page:${slideId}:`.length) as keyof ISlidePage;
+          const mSlide = slidesMap[slideId];
+          const dSlide = draftDeck.slides?.[slideId];
+          if (mSlide && dSlide && prop) {
+            if (dSlide[prop] === undefined) {
+              delete (mSlide as unknown as Record<string, unknown>)[prop];
+            } else {
+              (mSlide as unknown as Record<string, unknown>)[prop] = deepCloneSnapshot(dSlide[prop]);
+            }
+          }
+        }
+      } else if (entry.targetType === 'slide-element' && slideId && elementId) {
+        const mSlide = slidesMap[slideId];
+        const dEl: ISlideElement | undefined = draftDeck.slides?.[slideId]?.elements?.[elementId];
+        if (!mSlide) continue;
+        mSlide.elements = mSlide.elements ?? {};
+        mSlide.elementOrder = mSlide.elementOrder ?? Object.keys(mSlide.elements);
+        if (!dEl) {
+          delete mSlide.elements[elementId];
+          mSlide.elementOrder = mSlide.elementOrder.filter((id) => id !== elementId);
+        } else {
+          mSlide.elements[elementId] = deepCloneSnapshot(dEl);
+          if (!mSlide.elementOrder.includes(elementId)) {
+            mSlide.elementOrder.push(elementId);
+          }
+        }
+      }
+    }
+    return deck as TSnapshot;
+  }
+
+  if (unitType === 'boards') {
+    const board = out as Partial<IBoardUnitData>;
+    const draftBoard = (draftSnapshot ?? {}) as Partial<IBoardUnitData>;
+    board.elements = board.elements ?? {};
+    board.elementOrder = board.elementOrder ?? Object.keys(board.elements);
+    board.frameOrder =
+      board.frameOrder ??
+      board.elementOrder.filter((id) => board.elements![id]?.type === 'frame');
+    board.comments = board.comments ?? [];
+
+    for (const entry of chosen) {
+      const { elementId } = entry.location;
+      if (entry.key.startsWith('board:prop:')) {
+        const prop = entry.key.slice('board:prop:'.length) as 'name' | 'gridStyle' | 'backgroundColor';
+        if (draftBoard[prop] !== undefined) {
+          (board as Record<string, unknown>)[prop] = draftBoard[prop];
+        }
+      } else if (
+        (entry.targetType === 'board-element' || entry.targetType === 'board-frame') &&
+        elementId
+      ) {
+        const dEl: IBoardElement | undefined = draftBoard.elements?.[elementId];
+        if (!dEl) {
+          delete board.elements[elementId];
+          board.elementOrder = board.elementOrder.filter((id) => id !== elementId);
+          board.frameOrder = board.frameOrder.filter((id) => id !== elementId);
+        } else {
+          board.elements[elementId] = deepCloneSnapshot(dEl);
+          if (!board.elementOrder.includes(elementId)) {
+            if (dEl.type === 'frame') {
+              const firstNonFrame = board.elementOrder.findIndex(
+                (id) => board.elements![id]?.type !== 'frame'
+              );
+              if (firstNonFrame < 0) board.elementOrder.push(elementId);
+              else board.elementOrder.splice(firstNonFrame, 0, elementId);
+            } else {
+              board.elementOrder.push(elementId);
+            }
+          }
+          if (dEl.type === 'frame' && !board.frameOrder.includes(elementId)) {
+            board.frameOrder.push(elementId);
+          }
+        }
+      } else if (entry.key.startsWith('board:comment:')) {
+        const cid = entry.key.slice('board:comment:'.length);
+        const dComment = (draftBoard.comments ?? []).find((c) => c.id === cid);
+        const idx = board.comments.findIndex((c) => c.id === cid);
+        if (!dComment) {
+          if (idx >= 0) board.comments.splice(idx, 1);
+        } else if (idx >= 0) {
+          board.comments[idx] = deepCloneSnapshot(dComment);
+        } else {
+          board.comments.push(deepCloneSnapshot(dComment));
+        }
+      }
+    }
+    return board as TSnapshot;
+  }
+
+  return out;
+}
+
 function runThreeWayMerge<TSnapshot>(
   unitType: DesignerType,
   baselineSnapshot: TSnapshot,
@@ -1433,6 +2822,42 @@ function runThreeWayMerge<TSnapshot>(
       baselineSnapshot as IPdfUnitData,
       draftSnapshot as IPdfUnitData,
       trunkSnapshot as IPdfUnitData,
+      conflictWinner
+    ) as unknown as {
+      mergedPreview: TSnapshot;
+      appliedChanges: IUnitDiffEntry[];
+      conflicts: IWorktreeMergeConflict[];
+    };
+  }
+  if (unitType === 'bases') {
+    return mergeBasesThreeWay(
+      baselineSnapshot as Partial<IBaseUnitData>,
+      draftSnapshot as Partial<IBaseUnitData>,
+      trunkSnapshot as Partial<IBaseUnitData>,
+      conflictWinner
+    ) as unknown as {
+      mergedPreview: TSnapshot;
+      appliedChanges: IUnitDiffEntry[];
+      conflicts: IWorktreeMergeConflict[];
+    };
+  }
+  if (unitType === 'slides') {
+    return mergeSlidesThreeWay(
+      baselineSnapshot as Partial<ISlideUnitData>,
+      draftSnapshot as Partial<ISlideUnitData>,
+      trunkSnapshot as Partial<ISlideUnitData>,
+      conflictWinner
+    ) as unknown as {
+      mergedPreview: TSnapshot;
+      appliedChanges: IUnitDiffEntry[];
+      conflicts: IWorktreeMergeConflict[];
+    };
+  }
+  if (unitType === 'boards') {
+    return mergeBoardsThreeWay(
+      baselineSnapshot as Partial<IBoardUnitData>,
+      draftSnapshot as Partial<IBoardUnitData>,
+      trunkSnapshot as Partial<IBoardUnitData>,
       conflictWinner
     ) as unknown as {
       mergedPreview: TSnapshot;

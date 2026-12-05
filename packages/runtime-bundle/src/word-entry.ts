@@ -128,6 +128,7 @@ import {
   throwIfBrowserAborted,
 } from '../browser-src/shared-hooks';
 import { deepCloneSnapshot } from './history-compare';
+import { attachMountOverlays } from './mount-overlays';
 import type {
   DesignerMode,
   IDesignerHandle,
@@ -895,7 +896,7 @@ export function mountDoc(
     dirtyTracker.markDirty();
   };
 
-  return {
+  const handle: IDesignerHandle<Partial<IDocumentData>> = {
     type: 'word',
     univer,
     univerAPI,
@@ -1035,4 +1036,6 @@ export function mountDoc(
       univer.dispose();
     }),
   };
+
+  return attachMountOverlays(container, handle, options);
 }

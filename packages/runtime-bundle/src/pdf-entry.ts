@@ -64,6 +64,7 @@ import {
   throwIfBrowserAborted,
 } from '../browser-src/shared-hooks';
 import { deepCloneSnapshot } from './history-compare';
+import { attachMountOverlays } from './mount-overlays';
 import type {
   DesignerMode,
   IDesignerHandle,
@@ -316,7 +317,7 @@ export function mountPdf(
     dirtyTracker.markDirty();
   };
 
-  return {
+  const handle: IDesignerHandle<IPdfUnitData> = {
     type: 'pdf',
     univer,
     univerAPI,
@@ -423,4 +424,6 @@ export function mountPdf(
       univer.dispose();
     }),
   };
+
+  return attachMountOverlays(container, handle, options);
 }
