@@ -6,6 +6,7 @@ import {
   type IDocumentData,
   type ITextStyle,
   TextDecoration,
+  Tools,
 } from '@univerjs/core';
 import type {
   DocPageOrientation,
@@ -75,10 +76,12 @@ import {
 } from '../utils/doc-smartart-and-fields';
 import {
   evaluateDocTableFormulas,
+  extractDocFieldInstruction,
   fillDatasetIntoDocSnapshot,
   parseSdtRangeToResolved,
   parseTableRowsInStream,
   readDocTemplateMetadataFromSnapshot,
+  spliceDocumentBodySpan,
 } from '../utils/doc-sdt-utils';
 import {
   listDocBookmarks,
@@ -2166,10 +2169,11 @@ function paginateSingleDocToPdfPages(
     ops: string[],
     tokens: IPdfWrappedToken[],
     startX: number,
-    baselineY: number
+    baselineY: number,
+    explicitPageIndex?: number
   ) => {
     let tokX = startX;
-    const curPageIndex = pageStreams.length - 1;
+    const curPageIndex = explicitPageIndex ?? pageStreams.length - 1;
     for (const tok of tokens) {
       if (tok.bookmarkNames?.length) {
         for (const bmName of tok.bookmarkNames) {
@@ -2186,7 +2190,11 @@ function paginateSingleDocToPdfPages(
         }
       }
 
-      if (tok.noteRefEntry && tok.noteRefEntry.noteType === 'footnote') {
+      if (
+        explicitPageIndex === undefined &&
+        tok.noteRefEntry &&
+        tok.noteRefEntry.noteType === 'footnote'
+      ) {
         if (!emittedFootnoteIds.has(tok.noteRefEntry.id)) {
           emittedFootnoteIds.add(tok.noteRefEntry.id);
           currentPageFootnotes.push(tok.noteRefEntry);
@@ -3491,8 +3499,368 @@ function paginateSingleDocToPdfPages(
     }
     return String(num);
   };
+  const toRomanPageNumber = (num: number, upper: boolean): string => {
+    if (num <= 0 || num >= 4000) return String(num);
+    const pairs: Array<[number, string]> = [
+      [1000, 'M'],
+      [900, 'CM'],
+      [500, 'D'],
+      [400, 'CD'],
+      [100, 'C'],
+      [90, 'XC'],
+      [50, 'L'],
+      [40, 'XL'],
+      [10, 'X'],
+      [9, 'IX'],
+      [5, 'V'],
+      [4, 'IV'],
+      [1, 'I'],
+    ];
+    let rem = Math.floor(num);
+    let out = '';
+    for (const [val, sym] of pairs) {
+      while (rem >= val) {
+        out += sym;
+        rem -= val;
+      }
+    }
+    return upper ? out : out.toLowerCase();
+  };
   const fmtPgToken = (num: number) =>
     pageNumberType === 'chinese' ? toChinesePageNumber(num) : String(num);
+  const formatDynamicFieldPageNumber = (num: number, rawInstr: string): string => {
+    if (/\\?\*\s*ROMAN\b/.test(rawInstr)) return toRomanPageNumber(num, true);
+    if (/\\?\*\s*roman\b/.test(rawInstr)) return toRomanPageNumber(num, false);
+    if (/\\?\*\s*CHINESENUM/i.test(rawInstr)) return toChinesePageNumber(num);
+    if (/\\?\*\s*ARABIC\b/i.test(rawInstr)) return String(num);
+    return fmtPgToken(num);
+  };
+
+  const docStyle = snapshot.documentStyle ?? {};
+  const useFirstPageHf = docStyle.useFirstPageHeaderFooter === BooleanNumber.TRUE;
+  const useEvenOddHf = docStyle.evenAndOddHeaders === BooleanNumber.TRUE;
+
+  const resolvePageHeaderBody = (pageIndex: number): IDocumentBody | undefined => {
+    const hdrs = snapshot.headers;
+    if (!hdrs) return undefined;
+    if (pageIndex === 0 && useFirstPageHf) {
+      const firstId = docStyle.firstPageHeaderId;
+      return (firstId ? hdrs[firstId]?.body : undefined) ?? hdrs.firstPageHeader?.body;
+    }
+    if (useEvenOddHf && (pageIndex + 1) % 2 === 0) {
+      const evenId = docStyle.evenPageHeaderId;
+      const evenBody = (evenId ? hdrs[evenId]?.body : undefined) ?? hdrs.evenPageHeader?.body;
+      if (evenBody) return evenBody;
+    }
+    const defId = docStyle.defaultHeaderId;
+    if (defId && hdrs[defId]?.body) return hdrs[defId]!.body;
+    if (hdrs.defaultHeader?.body) return hdrs.defaultHeader.body;
+    const fallbackKey = Object.keys(hdrs).find(
+      (k) => k !== 'firstPageHeader' && k !== 'evenPageHeader'
+    );
+    return fallbackKey ? hdrs[fallbackKey]?.body : Object.values(hdrs)[0]?.body;
+  };
+
+  const resolvePageFooterBody = (pageIndex: number): IDocumentBody | undefined => {
+    const ftrs = snapshot.footers;
+    if (!ftrs) return undefined;
+    if (pageIndex === 0 && useFirstPageHf) {
+      const firstId = docStyle.firstPageFooterId;
+      return (firstId ? ftrs[firstId]?.body : undefined) ?? ftrs.firstPageFooter?.body;
+    }
+    if (useEvenOddHf && (pageIndex + 1) % 2 === 0) {
+      const evenId = docStyle.evenPageFooterId;
+      const evenBody = (evenId ? ftrs[evenId]?.body : undefined) ?? ftrs.evenPageFooter?.body;
+      if (evenBody) return evenBody;
+    }
+    const defId = docStyle.defaultFooterId;
+    if (defId && ftrs[defId]?.body) return ftrs[defId]!.body;
+    if (ftrs.defaultFooter?.body) return ftrs.defaultFooter.body;
+    const fallbackKey = Object.keys(ftrs).find(
+      (k) => k !== 'firstPageFooter' && k !== 'evenPageFooter'
+    );
+    return fallbackKey ? ftrs[fallbackKey]?.body : Object.values(ftrs)[0]?.body;
+  };
+
+  const materializeHeaderFooterPageFields = (
+    rawStoryBody: IDocumentBody,
+    logicalPageNo: number,
+    totalPageCount: number
+  ): IDocumentBody => {
+    let nextBody = Tools.deepClone(rawStoryBody);
+    const dynamicRanges = [...(nextBody.customRanges ?? [])]
+      .map((r) => ({ range: r, instr: extractDocFieldInstruction(r) }))
+      .filter((item): item is { range: NonNullable<IDocumentBody['customRanges']>[number]; instr: string } => {
+        if (!item.instr) return false;
+        const firstTok = (item.instr.trim().replace(/^\\+/, '').split(/[\s\\]+/)[0] || '').toUpperCase();
+        return firstTok === 'PAGE' || firstTok === 'NUMPAGES' || firstTok === 'SECTIONPAGES';
+      })
+      .sort((a, b) => b.range.startIndex - a.range.startIndex);
+
+    for (const { range, instr } of dynamicRanges) {
+      const firstTok = (instr.trim().replace(/^\\+/, '').split(/[\s\\]+/)[0] || '').toUpperCase();
+      const evaluated =
+        firstTok === 'PAGE'
+          ? formatDynamicFieldPageNumber(logicalPageNo, instr)
+          : formatDynamicFieldPageNumber(totalPageCount, instr);
+      const existingTs = findBodyRunStyle(nextBody, range.startIndex);
+      const isEditorFieldHighlight =
+        existingTs?.bg?.rgb?.toLowerCase() === '#f3f5ff' &&
+        existingTs?.cl?.rgb?.toLowerCase() === '#2c53f1' &&
+        !(range.properties as any)?.field?.preserveStyle;
+      const cleanStyle: ITextStyle | undefined = isEditorFieldHighlight
+        ? {
+            ...existingTs,
+            cl: undefined,
+            bg: undefined,
+          }
+        : existingTs;
+      nextBody = spliceDocumentBodySpan(nextBody, range.startIndex, range.endIndex, evaluated, {
+        targetRangeId: range.rangeId,
+        updatedRangeProperties: range.properties,
+        ...(cleanStyle ? { textStyle: cleanStyle } : {}),
+      });
+    }
+    return nextBody;
+  };
+
+  const renderStorySegmentIntoMarginOps = (
+    targetOps: string[],
+    rawStoryBody: IDocumentBody,
+    role: 'header' | 'footer',
+    pageIndex: number,
+    pgW: number,
+    pgH: number,
+    logicalPageNo: number,
+    totalPageCount: number
+  ): boolean => {
+    const resolvedStory = materializeHeaderFooterPageFields(
+      rawStoryBody,
+      logicalPageNo,
+      totalPageCount
+    );
+    const storyStream = resolvedStory.dataStream || '';
+    const hasVisibleText =
+      storyStream.replace(/[\r\n\u0000-\u001F]/g, '').trim().length > 0;
+    const hasInlineBlocks = (resolvedStory.customBlocks ?? []).length > 0;
+    if (!hasVisibleText && !hasInlineBlocks) return false;
+
+    const availW = Math.max(120, pgW - marginLeft - marginRight);
+    const hfCtx: ISpanBuildContext = {
+      ...spanCtxBase,
+      dynamicFieldSpans: [],
+      bookmarks: [],
+      comments: [],
+      includeComments: false,
+    };
+
+    const collectedRows: Array<
+      | { kind: 'single'; line: IPdfWrappedLine; xBase: number; width: number }
+      | {
+          kind: 'columns';
+          cells: Array<{ line: IPdfWrappedLine; xBase: number; width: number }>;
+          lineHeightPt: number;
+          maxFontSize: number;
+        }
+    > = [];
+
+    const storyTables = [...(resolvedStory.tables ?? [])].sort(
+      (a, b) => a.startIndex - b.startIndex
+    );
+    const isOffsetInStoryTable = (offset: number) =>
+      storyTables.some((t) => offset >= t.startIndex && offset < t.endIndex);
+
+    const storyParas = [...(resolvedStory.paragraphs ?? [])].sort(
+      (a, b) => a.startIndex - b.startIndex
+    );
+
+    type StoryItem =
+      | { kind: 'table'; pos: number; tbl: NonNullable<IDocumentBody['tables']>[number] }
+      | { kind: 'para'; pos: number; pStart: number; pEnd: number; para: any };
+    const storyItems: StoryItem[] = [];
+    for (const tbl of storyTables) {
+      storyItems.push({ kind: 'table', pos: tbl.startIndex, tbl });
+    }
+    for (let pi = 0; pi < storyParas.length; pi++) {
+      const para = storyParas[pi]!;
+      const pEnd = para.startIndex;
+      if (isOffsetInStoryTable(pEnd)) continue;
+      let pStart = pi === 0 ? 0 : storyParas[pi - 1]!.startIndex + 1;
+      for (const tbl of storyTables) {
+        if (tbl.endIndex > pStart && tbl.endIndex <= pEnd) {
+          pStart = tbl.endIndex;
+        }
+      }
+      if (pEnd < pStart) continue;
+      storyItems.push({ kind: 'para', pos: pStart, pStart, pEnd, para });
+    }
+    storyItems.sort((a, b) => a.pos - b.pos);
+
+    const normalizeHfSegments = (segs: Array<IPdfStyledSegment | { pageBreak: true }>): IPdfStyledSegment[] =>
+      segs
+        .filter((it): it is IPdfStyledSegment => 'text' in it)
+        .map((s) => {
+          const isDefaultDark =
+            Math.abs(s.color.r - 0.06) < 0.01 &&
+            Math.abs(s.color.g - 0.09) < 0.01 &&
+            Math.abs(s.color.b - 0.16) < 0.01;
+          return isDefaultDark
+            ? { ...s, color: { r: 0.35, g: 0.41, b: 0.49 } }
+            : s;
+        });
+
+    for (const item of storyItems) {
+      if (item.kind === 'table') {
+        const parsedRows = parseTableRowsInStream(
+          storyStream,
+          item.tbl.startIndex,
+          item.tbl.endIndex
+        );
+        const tblDef = snapshot.tableSource?.[item.tbl.tableId];
+        for (const rSpan of parsedRows) {
+          if (rSpan.cells.length === 0) continue;
+          const rawColWidths = rSpan.cells.map((_, ci) =>
+            Math.max(24, Number(tblDef?.tableColumns?.[ci]?.size?.width?.v ?? availW / rSpan.cells.length))
+          );
+          const sumW = rawColWidths.reduce((a, b) => a + b, 0) || 1;
+          let curCellX = marginLeft;
+          const rowCells: Array<{ line: IPdfWrappedLine; xBase: number; width: number }> = [];
+          let maxLh = 12;
+          let maxFs = 9;
+          rSpan.cells.forEach((cell, ci) => {
+            const cw = (rawColWidths[ci]! / sumW) * availW;
+            const cellParas = storyParas.filter(
+              (cp) => cp.startIndex >= cell.contentStart && cp.startIndex < cell.cellEndInclusive
+            );
+            const hAlign = cellParas[0]?.paragraphStyle?.horizontalAlign;
+            const cellAlign: 'left' | 'center' | 'right' =
+              hAlign === 2 ? 'center' : hAlign === 3 ? 'right' : 'left';
+            const segs = normalizeHfSegments(
+              buildStyledSegmentsForSpan(resolvedStory, cell.contentStart, cell.textEndExclusive, 9, hfCtx)
+            );
+            const wrapped = wrapSegmentsToLines(segs, Math.max(24, cw - 4), cellAlign, autoHyphenation);
+            const firstLine = wrapped[0]!;
+            maxLh = Math.max(maxLh, Math.min(20, firstLine.lineHeightPt * 0.78));
+            maxFs = Math.max(maxFs, firstLine.maxFontSize);
+            rowCells.push({ line: firstLine, xBase: curCellX, width: cw });
+            curCellX += cw;
+          });
+          collectedRows.push({
+            kind: 'columns',
+            cells: rowCells,
+            lineHeightPt: maxLh,
+            maxFontSize: maxFs,
+          });
+        }
+      } else {
+        const rawSlice = storyStream.slice(item.pStart, item.pEnd);
+        if (
+          rawSlice.replace(/[\r\n\u0000-\u001F]/g, '').trim().length === 0 &&
+          !rawSlice.includes(DataStreamTreeTokenType.CUSTOM_BLOCK)
+        ) {
+          continue;
+        }
+        const hAlign = item.para?.paragraphStyle?.horizontalAlign;
+        const align: 'left' | 'center' | 'right' =
+          hAlign === 2 ? 'center' : hAlign === 3 ? 'right' : 'left';
+
+        if (rawSlice.includes('\t')) {
+          const tabRanges: Array<{ start: number; end: number }> = [];
+          let segSt = item.pStart;
+          for (let pos = item.pStart; pos < item.pEnd; pos++) {
+            if (storyStream[pos] === '\t') {
+              tabRanges.push({ start: segSt, end: pos });
+              segSt = pos + 1;
+            }
+          }
+          tabRanges.push({ start: segSt, end: item.pEnd });
+          const zoneCount = tabRanges.length;
+          const zoneCells: Array<{ line: IPdfWrappedLine; xBase: number; width: number }> = [];
+          let maxFs = 9;
+          tabRanges.forEach((rg, zIdx) => {
+            const zAlign: 'left' | 'center' | 'right' =
+              zoneCount === 2
+                ? zIdx === 0
+                  ? 'left'
+                  : 'right'
+                : zIdx === 0
+                  ? 'left'
+                  : zIdx === zoneCount - 1
+                    ? 'right'
+                    : 'center';
+            const segs = normalizeHfSegments(
+              buildStyledSegmentsForSpan(resolvedStory, rg.start, rg.end, 9, hfCtx)
+            );
+            const ln = wrapSegmentsToLines(segs, availW, zAlign, autoHyphenation)[0]!;
+            maxFs = Math.max(maxFs, ln.maxFontSize);
+            zoneCells.push({ line: ln, xBase: marginLeft, width: availW });
+          });
+          collectedRows.push({
+            kind: 'columns',
+            cells: zoneCells,
+            lineHeightPt: Math.max(12, Math.round(maxFs * 1.35)),
+            maxFontSize: maxFs,
+          });
+        } else {
+          const segs = normalizeHfSegments(
+            buildStyledSegmentsForSpan(resolvedStory, item.pStart, item.pEnd, 9, hfCtx)
+          );
+          const wrappedLines = wrapSegmentsToLines(segs, availW, align, autoHyphenation);
+          for (const ln of wrappedLines) {
+            if (ln.tokens.length === 0) continue;
+            collectedRows.push({
+              kind: 'single',
+              line: ln,
+              xBase: marginLeft,
+              width: availW,
+            });
+          }
+        }
+      }
+    }
+
+    if (collectedRows.length === 0) return false;
+
+    targetOps.push('q');
+    targetOps.push(`% DocStory:${role}:page=${pageIndex + 1}`);
+    const marginDist =
+      role === 'header'
+        ? Math.max(16, Math.min(42, Number(docStyle.marginHeader ?? 24) || 24))
+        : Math.max(18, Math.min(40, Number(docStyle.marginFooter ?? 24) || 24));
+    let rowY =
+      role === 'header'
+        ? pgH - marginDist - 9
+        : marginDist + (collectedRows.length - 1) * 12;
+
+    for (const row of collectedRows) {
+      if (row.kind === 'single') {
+        const ln = row.line;
+        let lx = row.xBase;
+        if (ln.align === 'center') {
+          lx = row.xBase + Math.max(0, (row.width - ln.totalWidthPt) / 2);
+        } else if (ln.align === 'right') {
+          lx = row.xBase + Math.max(0, row.width - ln.totalWidthPt);
+        }
+        renderTokensRowAt(targetOps, ln.tokens, lx, rowY, pageIndex);
+        rowY -= Math.max(12, Math.min(18, ln.lineHeightPt * 0.78));
+      } else {
+        for (const cell of row.cells) {
+          const ln = cell.line;
+          if (ln.tokens.length === 0) continue;
+          let lx = cell.xBase;
+          if (ln.align === 'center') {
+            lx = cell.xBase + Math.max(0, (cell.width - ln.totalWidthPt) / 2);
+          } else if (ln.align === 'right') {
+            lx = cell.xBase + Math.max(0, cell.width - ln.totalWidthPt);
+          }
+          renderTokensRowAt(targetOps, ln.tokens, lx, rowY, pageIndex);
+        }
+        rowY -= row.lineHeightPt;
+      }
+    }
+    targetOps.push('Q');
+    return true;
+  };
 
   // Decorate every finalized page with Binding Gutter, Page Border, Real Image/Text Watermark, Header/Footer & Sliced Straddle Seal!
   const totalPages = pageStreams.length;
@@ -3716,8 +4084,41 @@ function paginateSingleDocToPdfPages(
       postOps.push('Q');
     }
 
-    // 4. Page Footer (`Page i / N` or custom `pageNumberFormat`)
+    // 4a. Document Header & Footer Stories (`snapshot.headers` / `snapshot.footers` with per-page `PAGE` & `NUMPAGES`)
+    let renderedExplicitDocFooter = false;
+    if (!fieldsOnly && !pagelessMode) {
+      const pageHdrBody = resolvePageHeaderBody(pageIdx);
+      if (pageHdrBody) {
+        renderStorySegmentIntoMarginOps(
+          postOps,
+          pageHdrBody,
+          'header',
+          pageIdx,
+          pgW,
+          pgH,
+          logicalPageNo,
+          totalPages
+        );
+      }
+      const pageFtrBody = resolvePageFooterBody(pageIdx);
+      if (pageFtrBody) {
+        renderedExplicitDocFooter = renderStorySegmentIntoMarginOps(
+          postOps,
+          pageFtrBody,
+          'footer',
+          pageIdx,
+          pgW,
+          pgH,
+          logicalPageNo,
+          totalPages
+        );
+      }
+    }
+
+    // 4b. Synthetic Page Footer (`Page i / N` or explicit `options.pageNumberFormat`)
+    const hasExplicitOptionPageFormat = Boolean(options?.pageNumberFormat);
     const shouldShowFooter =
+      (!renderedExplicitDocFooter || hasExplicitOptionPageFormat) &&
       (fieldsOnly
         ? options?.showPageFooter === true
         : !pagelessMode && options?.showPageFooter !== false) &&
@@ -3734,11 +4135,12 @@ function paginateSingleDocToPdfPages(
           : pageNumberAlign === 'right'
             ? pgW - marginRight - fw
             : (pgW - fw) / 2;
+      const syntheticFooterY = renderedExplicitDocFooter ? 12 : 26;
       emitPdfMixedTextOps(
         postOps,
         footerLabel,
         fx,
-        26,
+        syntheticFooterY,
         9,
         false,
         { r: 0.45, g: 0.51, b: 0.59 }
@@ -4011,4 +4413,102 @@ export function exportBatchDocPdfBytes(
     allPages,
     `${templateSnapshot.title || 'Batch Mail-Merge'} (${effectiveRecords.length})`
   );
+}
+
+export interface IPdfExtractedPageText {
+  pageIndex: number;
+  pageNumber: number;
+  spans: string[];
+  text: string;
+}
+
+function unescapePdfAsciiLiteral(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '\\' && i + 1 < raw.length) {
+      const next = raw[++i]!;
+      if (next === 'n') out += '\n';
+      else if (next === 'r') out += '\r';
+      else if (next === 't') out += '\t';
+      else out += next;
+    } else {
+      out += raw[i]!;
+    }
+  }
+  return out;
+}
+
+function decodePdfHexUtf16Be(hexRaw: string): string {
+  const clean = hexRaw.replace(/\s+/g, '');
+  const start = clean.toUpperCase().startsWith('FEFF') ? 4 : 0;
+  let out = '';
+  for (let i = start; i + 3 < clean.length; i += 4) {
+    const code = parseInt(clean.slice(i, i + 4), 16);
+    if (!Number.isNaN(code)) {
+      out += String.fromCharCode(code);
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts native PDF 1.4 text spans per page (`(ascii) Tj` and `<FEFF...> Tj` operators)
+ * from compiled PDF bytes in page order (`1..N`).
+ */
+export function extractNativeTextSpansFromPdfBytes(
+  pdfBytes: Uint8Array
+): IPdfExtractedPageText[] {
+  const rawPdf = new TextDecoder('latin1').decode(pdfBytes);
+  const objects = new Map<number, string>();
+  const objRe = /(\d+)\s+0\s+obj\r?\n([\s\S]*?)\r?\nendobj/g;
+  let om: RegExpExecArray | null;
+  while ((om = objRe.exec(rawPdf)) !== null) {
+    objects.set(Number(om[1]), om[2]!);
+  }
+
+  let pageObjIds: number[] = [];
+  for (const bodyStr of objects.values()) {
+    if (/\/Type\s*\/Pages\b/.test(bodyStr)) {
+      const kidsMatch = bodyStr.match(/\/Kids\s*\[([^\]]*)\]/);
+      if (kidsMatch) {
+        pageObjIds = Array.from(kidsMatch[1]!.matchAll(/(\d+)\s+0\s+R/g)).map((m) =>
+          Number(m[1])
+        );
+        break;
+      }
+    }
+  }
+  if (pageObjIds.length === 0) {
+    for (const [id, bodyStr] of objects.entries()) {
+      if (/\/Type\s*\/Page\b/.test(bodyStr)) {
+        pageObjIds.push(id);
+      }
+    }
+    pageObjIds.sort((a, b) => a - b);
+  }
+
+  return pageObjIds.map((pageObjId, pageIndex) => {
+    const pageDict = objects.get(pageObjId) || '';
+    const contentsId = Number(pageDict.match(/\/Contents\s+(\d+)\s+0\s+R/)?.[1] ?? 0);
+    const streamObj = objects.get(contentsId) || '';
+    const streamMatch = streamObj.match(/stream\r?\n([\s\S]*?)\r?\nendstream/);
+    const streamBody = streamMatch ? streamMatch[1]! : '';
+
+    const spans: string[] = [];
+    const tjRe = /\(((?:\\.|[^\\)])*)\)\s*Tj|<([0-9A-Fa-f\s]+)>\s*Tj/g;
+    let tm: RegExpExecArray | null;
+    while ((tm = tjRe.exec(streamBody)) !== null) {
+      if (tm[1] !== undefined) {
+        spans.push(unescapePdfAsciiLiteral(tm[1]));
+      } else if (tm[2] !== undefined) {
+        spans.push(decodePdfHexUtf16Be(tm[2]));
+      }
+    }
+    return {
+      pageIndex,
+      pageNumber: pageIndex + 1,
+      spans,
+      text: spans.join(''),
+    };
+  });
 }

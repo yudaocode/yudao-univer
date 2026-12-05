@@ -19,15 +19,22 @@ import type {
   ISheetFloatingChart,
   ISheetImageResolvedPayload,
   ISheetPrintConfig,
+  ISheetPrintMargins,
   ISheetSparklineConfig,
   SheetConditionalIconSetType,
+  SheetFloatingChartType,
+  SheetPrintPaperSize,
 } from '../types/sheet-report';
 import {
   anchorCellToSheetPx,
   buildXlsxChartAnchorXml,
-  buildXlsxChartPartXml,
-  isXlsxNativeExportableChart,
+  buildXlsxChartPartXmlWithResult,
+  formatQualifiedRangeRef,
+  type IXlsxChartParseWarning,
+  NATIVE_XLSX_CHART_TYPES,
+  parseQualifiedRangeRef,
   parseXlsxChartPart,
+  parseXlsxThemeColors,
   readXlsxAnchorCell,
   XLSX_CHART_CONTENT_TYPE,
   XLSX_CHART_REL_TYPE,
@@ -78,13 +85,112 @@ export class XlsxImportError extends Error {
   }
 }
 
+export type XlsxExportErrorCode =
+  | 'CHART_REF_SHEET_MISSING'
+  | 'CHART_BUILD_SKIPPED'
+  | 'UNSUPPORTED_CHART';
+
+export class XlsxExportError extends Error {
+  readonly code: XlsxExportErrorCode;
+  readonly ref?: string;
+
+  constructor(code: XlsxExportErrorCode, message: string, ref?: string) {
+    super(message);
+    this.name = 'XlsxExportError';
+    this.code = code;
+    if (ref !== undefined) {
+      this.ref = ref;
+    }
+  }
+}
+
+export interface IXlsxExportWarning {
+  code: string;
+  message: string;
+  count: number;
+  ref?: string;
+}
+
+export interface IXlsxExportReport {
+  bytes: Uint8Array;
+  warnings: IXlsxExportWarning[];
+}
+
+export interface IXlsxFidelityDeclaration {
+  readonly supportedChartTypes: readonly SheetFloatingChartType[];
+  readonly supportedPrintFields: readonly string[];
+  readonly supportedFormulaFeatures: readonly string[];
+  readonly supportedColorModes: readonly string[];
+  readonly knownLimitations: readonly string[];
+}
+
+export const XLSX_FIDELITY_DECLARATION: IXlsxFidelityDeclaration = Object.freeze({
+  supportedChartTypes: NATIVE_XLSX_CHART_TYPES,
+  supportedPrintFields: Object.freeze([
+    'paperSize',
+    'paperOrientation',
+    'orientation',
+    'scaleMode',
+    'scale',
+    'fitToWidth',
+    'fitToHeight',
+    'margins',
+    'pageMargins',
+    'horizontalCentered',
+    'verticalCentered',
+    'showGridlines',
+    'headings',
+    'showRowColHeaders',
+    'printArea',
+    'repeatHeaderRow',
+    'repeatHeaderCol',
+    'rowBreaks',
+    'colBreaks',
+    'headerLeft',
+    'headerCenter',
+    'headerRight',
+    'footerLeft',
+    'footerCenter',
+    'footerRight',
+  ]),
+  supportedFormulaFeatures: Object.freeze([
+    'standardFormulas',
+    'sharedFormulas',
+    'arrayFormulas',
+    'crossSheetReferences',
+    'definedNames',
+    'cachedNumericValues',
+    'cachedStringValues',
+    'cachedBooleanValues',
+    'cachedErrorValues',
+  ]),
+  supportedColorModes: Object.freeze([
+    'srgbClr',
+    'schemeClr',
+    'prstClr',
+    'sysClr',
+    'lumMod',
+    'lumOff',
+    'tint',
+    'shade',
+  ]),
+  knownLimitations: Object.freeze([
+    '3D, radar, scatter, bubble, stock, treemap, sunburst, funnel, waterfall, and dual-axis combo charts are not exported as native OOXML chart parts (reported as UNSUPPORTED_CHART).',
+    'Native PivotTable cache and definition parts (xl/pivotTables/*) are imported as static cell values (reported as UNSUPPORTED_PIVOT).',
+    'Chart trendlines (<c:trendline>) and error bars (<c:errBars>) in imported OOXML charts are reported as CHART_ELEMENT_DROPPED.',
+    'VBA macro binaries, ActiveX controls, and external DDE links are not executed in browser mode.',
+  ]),
+});
+
 export interface IXlsxImportWarning {
   code:
     | 'UNSUPPORTED_DRAWING_IMAGE'
     | 'UNSUPPORTED_CHART'
     | 'UNSUPPORTED_CONDITIONAL_FORMAT'
     | 'UNSUPPORTED_DATA_VALIDATION'
-    | 'UNSUPPORTED_PIVOT';
+    | 'UNSUPPORTED_PIVOT'
+    | 'CHART_THEME_COLOR_DROPPED'
+    | 'CHART_ELEMENT_DROPPED';
   message: string;
   count?: number;
 }
@@ -97,11 +203,15 @@ export interface IXlsxImportReport {
 export interface IWorkbookExportCapabilitiesReport {
   drawingImageCount: number;
   chartCount: number;
+  nativeChartCount: number;
+  unsupportedChartCount: number;
+  skippedChartCount: number;
   conditionalFormatCount: number;
   dataValidationCount: number;
   formulaCount: number;
   snapshotByteSize: number;
   warnings: string[];
+  structuredWarnings: IXlsxExportWarning[];
 }
 
 const EMU_PER_PIXEL = 9525;
@@ -153,7 +263,12 @@ function collectTemplateCharts(
 ): ISheetFloatingChart[] {
   const direct = (snapshot as Record<string, any> | null | undefined)?.__templateMetadata?.charts;
   if (Array.isArray(direct)) return direct;
-  const res = snapshot?.resources?.find((r) => r?.name === 'SHEET_TEMPLATE_METADATA_PLUGIN');
+  const res = snapshot?.resources?.find(
+    (r) =>
+      r?.name === 'SHEET_TEMPLATE_METADATA_PLUGIN' ||
+      r?.name === 'YUDAO_SHEET_TEMPLATE_META' ||
+      r?.name === 'YUDAO_SHEETS_TEMPLATE_RESOURCE'
+  );
   if (res?.data) {
     try {
       const charts = JSON.parse(res.data)?.charts;
@@ -163,6 +278,33 @@ function collectTemplateCharts(
     }
   }
   return [];
+}
+
+function findWorksheetInWorkbook(
+  workbook: Partial<IWorkbookData> | null | undefined,
+  idOrName: string | undefined
+): Partial<IWorksheetData> | undefined {
+  if (!workbook?.sheets || !idOrName) return undefined;
+  if (workbook.sheets[idOrName]) return workbook.sheets[idOrName];
+  return Object.values(workbook.sheets).find((sh) => sh?.id === idOrName || sh?.name === idOrName);
+}
+
+function recordExportWarning(
+  list: IXlsxExportWarning[],
+  entry: { code: string; message: string; count?: number; ref?: string }
+): void {
+  const addCount = entry.count ?? 1;
+  const existing = list.find((w) => w.code === entry.code && w.ref === entry.ref);
+  if (existing) {
+    existing.count += addCount;
+    return;
+  }
+  list.push({
+    code: entry.code,
+    message: entry.message,
+    count: addCount,
+    ...(entry.ref !== undefined ? { ref: entry.ref } : {}),
+  });
 }
 
 function isUniverChartDrawingItem(item: Record<string, any> | null | undefined): boolean {
@@ -192,7 +334,10 @@ export function inspectWorkbookExportCapabilities(
   snapshot: Partial<IWorkbookData> | null | undefined
 ): IWorkbookExportCapabilitiesReport {
   let drawingImageCount = 0;
-  let chartCount = 0;
+  let drawingChartCount = 0;
+  let nativeChartCount = 0;
+  let pureUnsupportedChartCount = 0;
+  let skippedChartCount = 0;
   let conditionalFormatCount = 0;
   let dataValidationCount = 0;
   let formulaCount = 0;
@@ -207,7 +352,7 @@ export function inspectWorkbookExportCapabilities(
           if (dataMap && typeof dataMap === 'object') {
             for (const item of Object.values(dataMap as Record<string, any>)) {
               if (isUniverChartDrawingItem(item)) {
-                chartCount++;
+                drawingChartCount++;
               } else if (item && typeof item === 'object' && item.drawingType !== 8) {
                 drawingImageCount++;
               }
@@ -236,11 +381,58 @@ export function inspectWorkbookExportCapabilities(
     }
   }
 
-  // Template charts: common column/bar/line/pie/doughnut ones are written as native XLSX charts
-  chartCount += collectTemplateCharts(snapshot).filter((c) => !isXlsxNativeExportableChart(c)).length;
+  const structuredWarnings: IXlsxExportWarning[] = [];
+  const orderedSids =
+    snapshot?.sheetOrder && snapshot.sheetOrder.length > 0
+      ? snapshot.sheetOrder
+      : Object.keys(snapshot?.sheets ?? {});
+  const defaultSheet = orderedSids[0] ? snapshot?.sheets?.[orderedSids[0]] : undefined;
 
-  const warnings: string[] = [];
-  if (chartCount > 0) warnings.push(`图表 ${chartCount} 项在浏览器端导出将忽略`);
+  for (const chart of collectTemplateCharts(snapshot)) {
+    let ownerSheet = defaultSheet;
+    if (chart?.sheetId) {
+      ownerSheet = findWorksheetInWorkbook(snapshot, chart.sheetId);
+      if (!ownerSheet) {
+        skippedChartCount++;
+        recordExportWarning(structuredWarnings, {
+          code: 'CHART_REF_SHEET_MISSING',
+          message: `图表挂载的工作表 "${chart.sheetId}" 不存在`,
+          ref: chart.sheetId,
+        });
+        continue;
+      }
+    }
+    const buildRes = buildXlsxChartPartXmlWithResult(
+      chart,
+      ownerSheet ?? {},
+      snapshot ?? {}
+    );
+    if (buildRes.ok) {
+      nativeChartCount++;
+    } else if (buildRes.reason.code === 'UNSUPPORTED_CHART') {
+      pureUnsupportedChartCount++;
+    } else {
+      skippedChartCount++;
+      recordExportWarning(structuredWarnings, {
+        code: buildRes.reason.code,
+        message: buildRes.reason.message,
+        ref: buildRes.reason.ref,
+      });
+    }
+  }
+
+  const totalUnsupportedTypeCount = drawingChartCount + pureUnsupportedChartCount;
+  if (totalUnsupportedTypeCount > 0) {
+    structuredWarnings.unshift({
+      code: 'UNSUPPORTED_CHART',
+      message: `图表 ${totalUnsupportedTypeCount} 项在浏览器端导出将忽略`,
+      count: totalUnsupportedTypeCount,
+    });
+  }
+
+  const unsupportedChartCount = totalUnsupportedTypeCount + skippedChartCount;
+  const chartCount = unsupportedChartCount;
+  const warnings = structuredWarnings.map((w) => w.message);
 
   let snapshotByteSize = 0;
   try {
@@ -252,11 +444,15 @@ export function inspectWorkbookExportCapabilities(
   return {
     drawingImageCount,
     chartCount,
+    nativeChartCount,
+    unsupportedChartCount,
+    skippedChartCount,
     conditionalFormatCount,
     dataValidationCount,
     formulaCount,
     snapshotByteSize,
     warnings,
+    structuredWarnings,
   };
 }
 
@@ -580,6 +776,181 @@ export interface IXlsxExportOptions {
   repeatHeaderRow?: number | null;
   printConfig?: Partial<ISheetPrintConfig>;
   resolvedImages?: Map<string, ISheetImageResolvedPayload>;
+  strict?: boolean;
+  strictCharts?: boolean;
+  warningsOut?: IXlsxExportWarning[];
+}
+
+const KNOWN_XLSX_EXPORT_OPTION_KEYS = new Set<string>([
+  'maxRowsPerSheet',
+  'repeatHeaderRow',
+  'printConfig',
+  'resolvedImages',
+  'strict',
+  'strictCharts',
+  'warningsOut',
+]);
+
+function resolveExportDataAndOptions(
+  dataOrOptions?: Record<string, unknown> | IXlsxExportOptions,
+  maybeOptions?: IXlsxExportOptions
+): { data?: Record<string, unknown>; options?: IXlsxExportOptions } {
+  if (maybeOptions !== undefined) {
+    return {
+      data: dataOrOptions as Record<string, unknown> | undefined,
+      options: maybeOptions,
+    };
+  }
+  if (!dataOrOptions || typeof dataOrOptions !== 'object') {
+    return {};
+  }
+  const keys = Object.keys(dataOrOptions);
+  if (
+    keys.length > 0 &&
+    keys.every((k) => KNOWN_XLSX_EXPORT_OPTION_KEYS.has(k)) &&
+    !keys.some((k) => Array.isArray((dataOrOptions as Record<string, unknown>)[k]) && k !== 'warningsOut')
+  ) {
+    return { options: dataOrOptions as IXlsxExportOptions };
+  }
+  return { data: dataOrOptions as Record<string, unknown> };
+}
+
+const EXCEL_FORMULA_ERROR_STRINGS = new Set<string>([
+  '#NULL!',
+  '#DIV/0!',
+  '#VALUE!',
+  '#REF!',
+  '#NAME?',
+  '#NUM!',
+  '#N/A',
+  '#GETTING_DATA',
+  '#CALC!',
+  '#SPILL!',
+]);
+
+const PAPER_SIZE_TO_OOXML_CODE: Record<SheetPrintPaperSize, number> = {
+  Letter: 1,
+  Legal: 5,
+  A3: 8,
+  A4: 9,
+  A5: 11,
+  B5: 13,
+};
+
+const OOXML_CODE_TO_PAPER_SIZE: Record<number, SheetPrintPaperSize> = {
+  1: 'Letter',
+  5: 'Legal',
+  8: 'A3',
+  9: 'A4',
+  11: 'A5',
+  13: 'B5',
+};
+
+function cleanFloat12(n: number): number {
+  return Number(n.toPrecision(12));
+}
+
+function toInchesFromMargin(val: number | undefined, unit: 'mm' | 'in' | 'px', fallbackIn: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallbackIn;
+  if (unit === 'in') return cleanFloat12(val);
+  if (unit === 'px') return cleanFloat12(val / 96);
+  return cleanFloat12(val / 25.4);
+}
+
+function buildOoxmlPageMarginsXml(cfg: Partial<ISheetPrintConfig>): string {
+  const m = cfg.margins;
+  const pm = cfg.pageMargins;
+  if (!m && !pm) return '';
+
+  // Prefer `margins` unless only `pageMargins` is supplied or `margins` matches `pageMargins`
+  let src: ISheetPrintMargins;
+  let unit: 'mm' | 'in' | 'px';
+  if (m && !pm) {
+    src = m;
+    unit = m.unit ?? cfg.marginUnit ?? 'mm';
+  } else if (pm && !m) {
+    src = pm;
+    unit = pm.unit ?? 'in';
+  } else {
+    // Both exist: check if `m` was customized away from `pm`
+    const pmUnit = pm!.unit ?? 'in';
+    const mUnit = m!.unit ?? cfg.marginUnit ?? 'mm';
+    const pmLeftIn = toInchesFromMargin(pm!.left, pmUnit, 0.7);
+    const mLeftIn = toInchesFromMargin(m!.left, mUnit, 0.7);
+    if (Math.abs(pmLeftIn - mLeftIn) > 1e-6) {
+      src = m!;
+      unit = mUnit;
+    } else {
+      src = pm!;
+      unit = pmUnit;
+    }
+  }
+
+  const left = toInchesFromMargin(src.left, unit, 0.7);
+  const right = toInchesFromMargin(src.right, unit, 0.7);
+  const top = toInchesFromMargin(src.top, unit, 0.75);
+  const bottom = toInchesFromMargin(src.bottom, unit, 0.75);
+  const header = toInchesFromMargin(src.header, unit, 0.3);
+  const footer = toInchesFromMargin(src.footer, unit, 0.3);
+  return `<pageMargins left="${left}" right="${right}" top="${top}" bottom="${bottom}" header="${header}" footer="${footer}"/>`;
+}
+
+function formatOoxmlPrintAreaRef(sheetTitle: string, rawPrintArea: string): string | null {
+  const cleaned = rawPrintArea.trim().replace(/^=/, '');
+  if (!cleaned) return null;
+  const parts = cleaned
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const formatted: string[] = [];
+  for (const part of parts) {
+    const parsed = parseQualifiedRangeRef(part);
+    if (!parsed) return null;
+    formatted.push(formatQualifiedRangeRef(parsed.sheetName ?? sheetTitle, parsed.range));
+  }
+  return formatted.length > 0 ? formatted.join(',') : null;
+}
+
+function formatOoxmlPrintTitlesRef(
+  sheetTitle: string,
+  cfg: Partial<ISheetPrintConfig>
+): string | null {
+  const quotedTitle = `'${sheetTitle.replace(/'/g, "''")}'`;
+  const segments: string[] = [];
+
+  if (cfg.repeatHeaderCol !== undefined && cfg.repeatHeaderCol !== null && cfg.repeatHeaderCol !== '') {
+    if (typeof cfg.repeatHeaderCol === 'number' && cfg.repeatHeaderCol >= 1) {
+      const endColLetter = colIndexToLetter(Math.floor(cfg.repeatHeaderCol) - 1);
+      segments.push(`${quotedTitle}!$A:$${endColLetter}`);
+    } else if (typeof cfg.repeatHeaderCol === 'string') {
+      const colStr = cfg.repeatHeaderCol.trim().replace(/^=/, '');
+      const stripSheet = colStr.includes('!') ? colStr.slice(colStr.indexOf('!') + 1) : colStr;
+      const cm = stripSheet.match(/^\$?([A-Za-z]+)(?::\$?([A-Za-z]+))?$/);
+      if (cm) {
+        const c1 = cm[1].toUpperCase();
+        const c2 = (cm[2] ?? cm[1]).toUpperCase();
+        segments.push(`${quotedTitle}!$${c1}:$${c2}`);
+      }
+    }
+  }
+
+  if (typeof cfg.repeatHeaderRowRange === 'string' && cfg.repeatHeaderRowRange.trim() !== '') {
+    const rrStr = cfg.repeatHeaderRowRange.trim().replace(/^=/, '');
+    const stripSheet = rrStr.includes('!') ? rrStr.slice(rrStr.indexOf('!') + 1) : rrStr;
+    const rm = stripSheet.match(/^\$?(\d+)(?::\$?(\d+))?$/);
+    if (rm) {
+      segments.push(`${quotedTitle}!$${rm[1]}:$${rm[2] ?? rm[1]}`);
+    }
+  } else if (
+    typeof cfg.repeatHeaderRow === 'number' &&
+    Number.isFinite(cfg.repeatHeaderRow) &&
+    cfg.repeatHeaderRow >= 1
+  ) {
+    const endRow1Based = Math.floor(cfg.repeatHeaderRow);
+    segments.push(`${quotedTitle}!$1:$${endRow1Based}`);
+  }
+
+  return segments.length > 0 ? segments.join(',') : null;
 }
 
 function splitWorkbookSheetsByMaxRows(
@@ -696,9 +1067,22 @@ function splitWorkbookSheetsByMaxRows(
  */
 export function exportXlsxBytes(
   rawSnapshot: IWorkbookData,
+  options?: IXlsxExportOptions
+): Uint8Array;
+export function exportXlsxBytes(
+  rawSnapshot: IWorkbookData,
   data?: Record<string, unknown>,
   options?: IXlsxExportOptions
+): Uint8Array;
+export function exportXlsxBytes(
+  rawSnapshot: IWorkbookData,
+  dataOrOptions?: Record<string, unknown> | IXlsxExportOptions,
+  maybeOptions?: IXlsxExportOptions
 ): Uint8Array {
+  const { data, options } = resolveExportDataAndOptions(dataOrOptions, maybeOptions);
+  const strictMode = Boolean(options?.strict || options?.strictCharts);
+  const exportWarnings: IXlsxExportWarning[] = [];
+
   const compiled = data
     ? compileWorkbookWithDataset(rawSnapshot, data, { printConfig: options?.printConfig })
     : rawSnapshot;
@@ -717,12 +1101,14 @@ export function exportXlsxBytes(
       ? snapshot.sheetOrder
       : Object.keys(snapshot.sheets ?? {});
 
-  // Parse workbook plugin resources (Data Validation, Conditional Formatting, Drawings, Template Metadata)
+  // Parse workbook plugin resources (Data Validation, Conditional Formatting, AutoFilter, Drawings, Print, Template Metadata)
   const dvBySheet: Record<string, any[]> = {};
   const cfBySheet: Record<string, any[]> = {};
+  const autoFilterBySheet: Record<string, any> = {};
   const drawingBySheet: Record<string, any> = {};
   const snapshotAny = snapshot as Record<string, any>;
   let resourceTemplateMeta: Record<string, any> | undefined;
+  let resourcePrintConfig: Record<string, any> | undefined;
 
   for (const res of snapshot.resources ?? []) {
     if (!res?.data) continue;
@@ -740,10 +1126,18 @@ export function exportXlsxBytes(
         for (const [sid, list] of Object.entries(parsed as Record<string, unknown>)) {
           if (Array.isArray(list)) cfBySheet[sid] = [...list];
         }
+      } else if (res.name === 'SHEET_AUTO_FILTER_PLUGIN' || res.name.includes('AUTO_FILTER')) {
+        Object.assign(autoFilterBySheet, parsed);
       } else if (res.name === 'SHEET_DRAWING_PLUGIN') {
         Object.assign(drawingBySheet, parsed);
-      } else if (res.name === 'SHEET_TEMPLATE_METADATA_PLUGIN') {
+      } else if (
+        res.name === 'SHEET_TEMPLATE_METADATA_PLUGIN' ||
+        res.name === 'YUDAO_SHEET_TEMPLATE_META' ||
+        res.name === 'YUDAO_SHEETS_TEMPLATE_RESOURCE'
+      ) {
         resourceTemplateMeta = parsed;
+      } else if (res.name === 'YUDAO_SHEETS_PRINT_CONFIG') {
+        resourcePrintConfig = parsed;
       }
     } catch {
       // Ignore malformed JSON resource
@@ -1064,6 +1458,7 @@ export function exportXlsxBytes(
     title: string;
     sheetIdx: number;
     hidden?: boolean;
+    printCfg: Partial<ISheetPrintConfig>;
   }> = [];
   const extraZipFiles: Array<{ name: string; content: string | Uint8Array }> = [];
   const drawingPartNames: string[] = [];
@@ -1074,7 +1469,46 @@ export function exportXlsxBytes(
   let nextDrawingIdx = 1;
   let nextChartIdx = 1;
   let nextCfPriority = 1;
-  const exportableCharts = collectTemplateCharts(snapshot).filter(isXlsxNativeExportableChart);
+  const allTemplateCharts = collectTemplateCharts(snapshot);
+
+  // Validate charts whose owner `sheetId` does not match any worksheet in `snapshot.sheets`
+  for (const chart of allTemplateCharts) {
+    if (chart?.sheetId && !findWorksheetInWorkbook(snapshot, chart.sheetId)) {
+      const msg = `图表挂载的工作表 "${chart.sheetId}" 不存在`;
+      if (strictMode) {
+        throw new XlsxExportError('CHART_REF_SHEET_MISSING', msg, chart.sheetId);
+      }
+      recordExportWarning(exportWarnings, {
+        code: 'CHART_REF_SHEET_MISSING',
+        message: msg,
+        ref: chart.sheetId,
+      });
+    }
+  }
+
+  const normalizedResPrintCfg: Partial<ISheetPrintConfig> =
+    resourcePrintConfig && typeof resourcePrintConfig === 'object'
+      ? resourcePrintConfig.printConfig && typeof resourcePrintConfig.printConfig === 'object'
+        ? {
+            ...(resourcePrintConfig.printConfig as Partial<ISheetPrintConfig>),
+            ...(resourcePrintConfig.bySheetId ? { bySheetId: resourcePrintConfig.bySheetId } : {}),
+          }
+        : (resourcePrintConfig as Partial<ISheetPrintConfig>)
+      : {};
+
+  const bySheetPrintMap: Record<string, Partial<ISheetPrintConfig>> = {
+    ...((resourceTemplateMeta?.printConfig?.bySheetId as
+      | Record<string, Partial<ISheetPrintConfig>>
+      | undefined) ?? {}),
+    ...(normalizedResPrintCfg.bySheetId ?? {}),
+    ...((snapshotAny.__templateMetadata?.printConfig?.bySheetId as
+      | Record<string, Partial<ISheetPrintConfig>>
+      | undefined) ?? {}),
+    ...((snapshotAny.printConfig?.bySheetId as
+      | Record<string, Partial<ISheetPrintConfig>>
+      | undefined) ?? {}),
+    ...(options?.printConfig?.bySheetId ?? {}),
+  };
 
   sheetIds.forEach((sid, idx) => {
     const sheet: Partial<IWorksheetData> = snapshot.sheets?.[sid] ?? { id: sid, name: `Sheet${idx + 1}` };
@@ -1171,8 +1605,17 @@ export function exportXlsxBytes(
           const fOpen = arrayRef
             ? `<f t="array" ref="${escapeXml(String(arrayRef))}">`
             : '<f>';
+          const isFormulaErrorVal =
+            typeof cell.v === 'string' &&
+            cell.t !== CellValueType.FORCE_STRING &&
+            (EXCEL_FORMULA_ERROR_STRINGS.has(cell.v.trim().toUpperCase()) ||
+              (cell.custom as Record<string, unknown> | undefined)?.__xlsxErrorValue === true);
           if (typeof cell.v === 'number' && Number.isFinite(cell.v)) {
             cellXmlList.push(`<c r="${ref}"${sAttr}>${fOpen}${escapeXml(formula)}</f><v>${cell.v}</v></c>`);
+          } else if (isFormulaErrorVal) {
+            cellXmlList.push(
+              `<c r="${ref}"${sAttr} t="e">${fOpen}${escapeXml(formula)}</f><v>${escapeXml(String(cell.v).trim())}</v></c>`
+            );
           } else if (typeof cell.v === 'string' && cell.v !== '') {
             cellXmlList.push(
               `<c r="${ref}"${sAttr} t="str">${fOpen}${escapeXml(formula)}</f><v>${escapeXml(cell.v)}</v></c>`
@@ -1194,7 +1637,15 @@ export function exportXlsxBytes(
           continue;
         }
 
-        if (typeof cell.v === 'number' || (cell.t === CellValueType.NUMBER && !Number.isNaN(Number(cell.v)))) {
+        const isDirectErrorVal =
+          typeof cell.v === 'string' &&
+          cell.t !== CellValueType.FORCE_STRING &&
+          (EXCEL_FORMULA_ERROR_STRINGS.has(cell.v.trim().toUpperCase()) ||
+            (cell.custom as Record<string, unknown> | undefined)?.__xlsxErrorValue === true);
+
+        if (isDirectErrorVal) {
+          cellXmlList.push(`<c r="${ref}"${sAttr} t="e"><v>${escapeXml(String(cell.v).trim())}</v></c>`);
+        } else if (typeof cell.v === 'number' || (cell.t === CellValueType.NUMBER && !Number.isNaN(Number(cell.v)))) {
           cellXmlList.push(`<c r="${ref}"${sAttr}><v>${Number(cell.v)}</v></c>`);
         } else if (typeof cell.v === 'boolean' || cell.t === CellValueType.BOOLEAN) {
           cellXmlList.push(`<c r="${ref}"${sAttr} t="b"><v>${cell.v ? 1 : 0}</v></c>`);
@@ -1440,7 +1891,18 @@ export function exportXlsxBytes(
 
       for (const dId of orderedIds) {
         const item = drawingDataMap[dId];
-        if (!item || isUniverChartDrawingItem(item)) continue;
+        if (!item) continue;
+        if (isUniverChartDrawingItem(item)) {
+          const msg = '检测到暂不支持浏览器原生 OOXML 导出的浮动图表组件，已跳过导出';
+          if (strictMode) {
+            throw new XlsxExportError('UNSUPPORTED_CHART', msg);
+          }
+          recordExportWarning(exportWarnings, {
+            code: 'UNSUPPORTED_CHART',
+            message: msg,
+          });
+          continue;
+        }
         const srcUri = String(item.source ?? item.src ?? item.dataUri ?? '').trim();
         const dataUriMatch = srcUri.match(/^data:image\/(png|jpe?g|gif|webp|bmp);base64,([\s\S]+)$/i);
         if (!dataUriMatch) continue;
@@ -1649,10 +2111,28 @@ export function exportXlsxBytes(
     }
 
     // Native charts (`xl/charts/chartN.xml`) from template `ISheetFloatingChart`s on this sheet
-    for (const chart of exportableCharts) {
-      if (chart.sheetId ? chart.sheetId !== sid : idx !== 0) continue;
-      const chartXml = buildXlsxChartPartXml(chart, sheet, snapshot);
-      if (!chartXml) continue;
+    for (const chart of allTemplateCharts) {
+      const belongsHere = chart.sheetId
+        ? chart.sheetId === sid || (Boolean(sheet.name) && chart.sheetId === sheet.name)
+        : idx === 0;
+      if (!belongsHere) continue;
+      const chartBuild = buildXlsxChartPartXmlWithResult(chart, sheet, snapshot);
+      if (!chartBuild.ok) {
+        if (strictMode) {
+          throw new XlsxExportError(
+            chartBuild.reason.code,
+            chartBuild.reason.message,
+            chartBuild.reason.ref
+          );
+        }
+        recordExportWarning(exportWarnings, {
+          code: chartBuild.reason.code,
+          message: chartBuild.reason.message,
+          ref: chartBuild.reason.ref,
+        });
+        continue;
+      }
+      const chartXml = chartBuild.xml;
       const chartIdx = nextChartIdx++;
       const chartPartPath = `xl/charts/chart${chartIdx}.xml`;
       const rIdChart = `rIdChart${chartIdx}`;
@@ -1753,17 +2233,133 @@ export function exportXlsxBytes(
       });
     }
 
-    const tabColorArgb = sheet.tabColor ? toArgbHex(sheet.tabColor) : null;
-    const sheetPrXml = tabColorArgb ? `<sheetPr><tabColor rgb="${tabColorArgb}"/></sheetPr>` : '';
-
     const sheetPrintCfg: Partial<ISheetPrintConfig> = {
       ...(resourceTemplateMeta?.printConfig ?? {}),
+      ...normalizedResPrintCfg,
       ...(snapshotAny.__templateMetadata?.printConfig ?? {}),
+      ...(snapshotAny.printConfig ?? {}),
+      ...(options?.printConfig ?? {}),
+      ...(bySheetPrintMap[sid] ?? (sheet.name ? bySheetPrintMap[sheet.name] : undefined) ?? {}),
       ...(((sheet.custom as Record<string, any> | undefined)?.printConfig as
         | Partial<ISheetPrintConfig>
         | undefined) ?? {}),
-      ...(options?.printConfig ?? {}),
     };
+    delete sheetPrintCfg.bySheetId;
+
+    const isFitMode =
+      sheetPrintCfg.scaleMode === 'fitWidth' ||
+      sheetPrintCfg.scaleMode === 'fitHeight' ||
+      sheetPrintCfg.scaleMode === 'fitPage' ||
+      sheetPrintCfg.scaleMode === 'fitSinglePage';
+
+    const tabColorArgb = sheet.tabColor ? toArgbHex(sheet.tabColor) : null;
+    const tabColorXml = tabColorArgb ? `<tabColor rgb="${tabColorArgb}"/>` : '';
+    const pageSetUpPrXml = isFitMode ? '<pageSetUpPr fitToPage="1"/>' : '';
+    const sheetPrXml =
+      tabColorXml || pageSetUpPrXml ? `<sheetPr>${tabColorXml}${pageSetUpPrXml}</sheetPr>` : '';
+
+    // AutoFilter (`<autoFilter ref="..."/>`)
+    let autoFilterXml = '';
+    const rawAf = autoFilterBySheet[sid];
+    if (rawAf && typeof rawAf === 'object') {
+      const afRange = rawAf.ref ?? rawAf.range ?? ('startRow' in rawAf ? rawAf : undefined);
+      const afSqref =
+        typeof afRange === 'string'
+          ? afRange
+          : afRange && typeof afRange.startRow === 'number'
+            ? rangesToSqref([afRange as IRange])
+            : typeof rawAf.sqref === 'string'
+              ? rawAf.sqref
+              : '';
+      if (afSqref) {
+        autoFilterXml = `<autoFilter ref="${escapeXml(afSqref)}"/>`;
+      }
+    }
+
+    // Print Options (`<printOptions .../>`)
+    const printOptAttrs: string[] = [];
+    if (sheetPrintCfg.horizontalCentered !== undefined) {
+      printOptAttrs.push(`horizontalCentered="${sheetPrintCfg.horizontalCentered ? 1 : 0}"`);
+    }
+    if (sheetPrintCfg.verticalCentered !== undefined) {
+      printOptAttrs.push(`verticalCentered="${sheetPrintCfg.verticalCentered ? 1 : 0}"`);
+    }
+    if (sheetPrintCfg.showGridlines !== undefined) {
+      printOptAttrs.push(`gridLines="${sheetPrintCfg.showGridlines ? 1 : 0}"`, 'gridLinesSet="1"');
+    }
+    const headingsVal = sheetPrintCfg.headings ?? sheetPrintCfg.showRowColHeaders;
+    if (headingsVal !== undefined) {
+      printOptAttrs.push(`headings="${headingsVal ? 1 : 0}"`);
+    }
+    const printOptionsXml =
+      printOptAttrs.length > 0 ? `<printOptions ${printOptAttrs.join(' ')}/>` : '';
+
+    // Page Margins (`<pageMargins .../>`)
+    const pageMarginsXml = buildOoxmlPageMarginsXml(sheetPrintCfg);
+
+    // Page Setup (`<pageSetup .../>`)
+    let paperSizeCode: number | undefined;
+    if (sheetPrintCfg.paperSize && PAPER_SIZE_TO_OOXML_CODE[sheetPrintCfg.paperSize]) {
+      paperSizeCode = PAPER_SIZE_TO_OOXML_CODE[sheetPrintCfg.paperSize];
+    } else if (sheetPrintCfg.paperOrientation === 'A3_LANDSCAPE') {
+      paperSizeCode = 8;
+    } else if (
+      sheetPrintCfg.paperOrientation === 'A4_PORTRAIT' ||
+      sheetPrintCfg.paperOrientation === 'A4_LANDSCAPE'
+    ) {
+      paperSizeCode = 9;
+    }
+
+    let orientationVal: 'portrait' | 'landscape' | undefined;
+    if (
+      sheetPrintCfg.orientation === 'landscape' ||
+      sheetPrintCfg.orientation === 'portrait'
+    ) {
+      orientationVal = sheetPrintCfg.orientation;
+    } else if (
+      sheetPrintCfg.paperOrientation === 'landscape' ||
+      sheetPrintCfg.paperOrientation === 'A4_LANDSCAPE' ||
+      sheetPrintCfg.paperOrientation === 'A3_LANDSCAPE'
+    ) {
+      orientationVal = 'landscape';
+    } else if (
+      sheetPrintCfg.paperOrientation === 'portrait' ||
+      sheetPrintCfg.paperOrientation === 'A4_PORTRAIT'
+    ) {
+      orientationVal = 'portrait';
+    }
+
+    let fitToWidthAttr: number | undefined;
+    let fitToHeightAttr: number | undefined;
+    let scaleAttr: number | undefined;
+    if (sheetPrintCfg.scaleMode === 'fitWidth') {
+      fitToWidthAttr = sheetPrintCfg.fitToWidth ?? 1;
+      fitToHeightAttr = sheetPrintCfg.fitToHeight ?? 0;
+    } else if (sheetPrintCfg.scaleMode === 'fitHeight') {
+      fitToWidthAttr = sheetPrintCfg.fitToWidth ?? 0;
+      fitToHeightAttr = sheetPrintCfg.fitToHeight ?? 1;
+    } else if (
+      sheetPrintCfg.scaleMode === 'fitPage' ||
+      sheetPrintCfg.scaleMode === 'fitSinglePage'
+    ) {
+      fitToWidthAttr = sheetPrintCfg.fitToWidth ?? 1;
+      fitToHeightAttr = sheetPrintCfg.fitToHeight ?? 1;
+    } else if (
+      sheetPrintCfg.scaleMode === 'actual' ||
+      typeof sheetPrintCfg.scale === 'number'
+    ) {
+      scaleAttr = Math.max(10, Math.min(400, Math.round(sheetPrintCfg.scale ?? 100)));
+    }
+
+    const pageSetupAttrs: string[] = [];
+    if (paperSizeCode !== undefined) pageSetupAttrs.push(`paperSize="${paperSizeCode}"`);
+    if (scaleAttr !== undefined) pageSetupAttrs.push(`scale="${scaleAttr}"`);
+    if (orientationVal !== undefined) pageSetupAttrs.push(`orientation="${orientationVal}"`);
+    if (fitToWidthAttr !== undefined) pageSetupAttrs.push(`fitToWidth="${fitToWidthAttr}"`);
+    if (fitToHeightAttr !== undefined) pageSetupAttrs.push(`fitToHeight="${fitToHeightAttr}"`);
+    const pageSetupXml =
+      pageSetupAttrs.length > 0 ? `<pageSetup ${pageSetupAttrs.join(' ')}/>` : '';
+
     const oddHeaderStr = buildOoxmlHeaderFooterString({
       left: sheetPrintCfg.headerLeft,
       center: sheetPrintCfg.headerCenter ?? sheetPrintCfg.headerTitle,
@@ -1779,16 +2375,57 @@ export function exportXlsxBytes(
         ? `<headerFooter>${oddHeaderStr ? `<oddHeader>${escapeXml(oddHeaderStr)}</oddHeader>` : ''}${oddFooterStr ? `<oddFooter>${escapeXml(oddFooterStr)}</oddFooter>` : ''}</headerFooter>`
         : '';
 
+    const validRowBreaks = Array.isArray(sheetPrintCfg.rowBreaks)
+      ? Array.from(
+          new Set(
+            sheetPrintCfg.rowBreaks
+              .map((n) => Math.floor(Number(n)))
+              .filter((n) => Number.isFinite(n) && n >= 1)
+          )
+        ).sort((a, b) => a - b)
+      : [];
+    const rowBreaksXml =
+      validRowBreaks.length > 0
+        ? `<rowBreaks count="${validRowBreaks.length}" manualBreakCount="${validRowBreaks.length}">${validRowBreaks
+            .map((id) => `<brk id="${id}" max="16383" man="1"/>`)
+            .join('')}</rowBreaks>`
+        : '';
+
+    const validColBreaks = Array.isArray(sheetPrintCfg.colBreaks)
+      ? Array.from(
+          new Set(
+            sheetPrintCfg.colBreaks
+              .map((n) => Math.floor(Number(n)))
+              .filter((n) => Number.isFinite(n) && n >= 1)
+          )
+        ).sort((a, b) => a - b)
+      : [];
+    const colBreaksXml =
+      validColBreaks.length > 0
+        ? `<colBreaks count="${validColBreaks.length}" manualBreakCount="${validColBreaks.length}">${validColBreaks
+            .map((id) => `<brk id="${id}" max="1048575" man="1"/>`)
+            .join('')}</colBreaks>`
+        : '';
+
+    // Strict ECMA-376 CT_Worksheet sequence:
+    // sheetPr -> sheetViews -> cols -> sheetData -> autoFilter -> mergeCells -> conditionalFormatting
+    // -> dataValidations -> printOptions -> pageMargins -> pageSetup -> headerFooter -> rowBreaks -> colBreaks -> drawing
     const wsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   ${sheetPrXml}
   ${sheetViewsXml}
   ${colsXml}
   <sheetData>${rowXmlList.join('')}</sheetData>
+  ${autoFilterXml}
   ${mergeXml}
   ${conditionalFormattingXml}
   ${dataValidationsXml}
+  ${printOptionsXml}
+  ${pageMarginsXml}
+  ${pageSetupXml}
   ${headerFooterXml}
+  ${rowBreaksXml}
+  ${colBreaksXml}
   ${drawingTagXml}
 </worksheet>`;
 
@@ -1798,6 +2435,7 @@ export function exportXlsxBytes(
       title: sheet.name || `Sheet${idx + 1}`,
       sheetIdx: idx + 1,
       hidden: Boolean(sheet.hidden),
+      printCfg: sheetPrintCfg,
     });
   });
 
@@ -1830,16 +2468,71 @@ export function exportXlsxBytes(
   const rawDefinedNames = (snapshotAny.definedNames ??
     snapshotAny.custom?.definedNames ??
     []) as ISheetDefinedName[];
+  const mergedDefinedNames: ISheetDefinedName[] = Array.isArray(rawDefinedNames)
+    ? [...rawDefinedNames]
+    : [];
+
+  worksheetFiles.forEach((w, zeroIdx) => {
+    const pCfg = w.printCfg;
+    if (pCfg.printArea !== undefined) {
+      for (let i = mergedDefinedNames.length - 1; i >= 0; i--) {
+        if (
+          mergedDefinedNames[i]?.name === '_xlnm.Print_Area' &&
+          mergedDefinedNames[i]?.localSheetId === zeroIdx
+        ) {
+          mergedDefinedNames.splice(i, 1);
+        }
+      }
+      if (pCfg.printArea && pCfg.printArea.trim() !== '') {
+        const formattedArea = formatOoxmlPrintAreaRef(w.title, pCfg.printArea);
+        if (formattedArea) {
+          mergedDefinedNames.push({
+            name: '_xlnm.Print_Area',
+            localSheetId: zeroIdx,
+            refersTo: formattedArea,
+          });
+        }
+      }
+    }
+
+    const hasPrintTitlesCfg =
+      pCfg.repeatHeaderRow !== undefined ||
+      pCfg.repeatHeaderRowRange !== undefined ||
+      pCfg.repeatHeaderCol !== undefined;
+    if (hasPrintTitlesCfg) {
+      for (let i = mergedDefinedNames.length - 1; i >= 0; i--) {
+        if (
+          mergedDefinedNames[i]?.name === '_xlnm.Print_Titles' &&
+          mergedDefinedNames[i]?.localSheetId === zeroIdx
+        ) {
+          mergedDefinedNames.splice(i, 1);
+        }
+      }
+      const formattedTitles = formatOoxmlPrintTitlesRef(w.title, pCfg);
+      if (formattedTitles) {
+        mergedDefinedNames.push({
+          name: '_xlnm.Print_Titles',
+          localSheetId: zeroIdx,
+          refersTo: formattedTitles,
+        });
+      }
+    }
+  });
+
   const definedNamesXml =
-    Array.isArray(rawDefinedNames) && rawDefinedNames.length > 0
-      ? `<definedNames>${rawDefinedNames
+    mergedDefinedNames.length > 0
+      ? `<definedNames>${mergedDefinedNames
           .filter((dn) => dn?.name && dn?.refersTo)
           .map((dn) => {
             const localAttr =
               typeof dn.localSheetId === 'number' ? ` localSheetId="${dn.localSheetId}"` : '';
             const commentAttr = dn.comment ? ` comment="${escapeXml(dn.comment)}"` : '';
             const cleanRef = dn.refersTo.startsWith('=') ? dn.refersTo.slice(1) : dn.refersTo;
-            return `<definedName name="${escapeXml(dn.name)}"${localAttr}${commentAttr}>${escapeXml(cleanRef)}</definedName>`;
+            const escapedFormulaText = String(cleanRef)
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;');
+            return `<definedName name="${escapeXml(dn.name)}"${localAttr}${commentAttr}>${escapedFormulaText}</definedName>`;
           })
           .join('')}</definedNames>`
       : '';
@@ -1928,6 +2621,10 @@ export function exportXlsxBytes(
   ${commentOverridesXml}
 </Types>`;
 
+  if (options?.warningsOut) {
+    options.warningsOut.push(...exportWarnings);
+  }
+
   return packStoreZip([
     { name: '[Content_Types].xml', content: contentTypesXml },
     { name: '_rels/.rels', content: rootRelsXml },
@@ -1939,6 +2636,37 @@ export function exportXlsxBytes(
     ...extraZipFiles,
   ]);
 }
+
+/**
+ * Encodes a workbook snapshot to `.xlsx` bytes and returns structured fidelity/skip warnings
+ * (`UNSUPPORTED_CHART`, `CHART_REF_SHEET_MISSING`, `CHART_BUILD_SKIPPED`).
+ * Rejects with `XlsxExportError` when `options?.strict` or `options?.strictCharts` is `true`.
+ */
+export async function exportXlsxBytesWithReport(
+  rawSnapshot: IWorkbookData,
+  options?: IXlsxExportOptions
+): Promise<IXlsxExportReport>;
+export async function exportXlsxBytesWithReport(
+  rawSnapshot: IWorkbookData,
+  data: Record<string, unknown> | undefined,
+  options?: IXlsxExportOptions
+): Promise<IXlsxExportReport>;
+export async function exportXlsxBytesWithReport(
+  rawSnapshot: IWorkbookData,
+  dataOrOptions?: Record<string, unknown> | IXlsxExportOptions,
+  maybeOptions?: IXlsxExportOptions
+): Promise<IXlsxExportReport> {
+  const { data, options } = resolveExportDataAndOptions(dataOrOptions, maybeOptions);
+  const warnings: IXlsxExportWarning[] = [];
+  const bytes = exportXlsxBytes(rawSnapshot, data, {
+    ...options,
+    warningsOut: warnings,
+  });
+  return { bytes, warnings };
+}
+
+/** Alias for `exportXlsxBytes` */
+export const encodeXlsx = exportXlsxBytes;
 
 /**
  * Concurrent stream decompression (`pipeThrough` + `Promise.all` fallback) preventing Chrome 158+
@@ -2257,8 +2985,27 @@ export async function parseXlsxBytesWithReport(
     sharedStrings.push(texts.join(''));
   }
 
-  // Resolve relationship ID -> worksheet target path
-  const wbRelsMap = parseRelsXml(files.get('xl/_rels/workbook.xml.rels'), 'xl/workbook.xml');
+  // Resolve relationship ID -> worksheet / theme target path
+  const wbRelsXmlRaw = files.get('xl/_rels/workbook.xml.rels');
+  const wbRelsMap = parseRelsXml(wbRelsXmlRaw, 'xl/workbook.xml');
+  let themePartPath: string | undefined;
+  if (wbRelsXmlRaw) {
+    for (const rm of wbRelsXmlRaw.matchAll(/<Relationship\b([^>]*)\/?>/g)) {
+      const rAttrs = rm[1];
+      const rType = rAttrs.match(/\bType="([^"]+)"/)?.[1] ?? '';
+      const rTarget = rAttrs.match(/\bTarget="([^"]+)"/)?.[1];
+      if (rTarget && rType.endsWith('/theme')) {
+        themePartPath = resolveZipRelativePath('xl/workbook.xml', rTarget);
+        break;
+      }
+    }
+  }
+  if (!themePartPath) {
+    themePartPath = files.has('xl/theme/theme1.xml')
+      ? 'xl/theme/theme1.xml'
+      : allEntryNames.find((n) => /^xl\/theme\/theme\d*\.xml$/i.test(n));
+  }
+  const themeColors = parseXlsxThemeColors(themePartPath ? files.get(themePartPath) : undefined);
 
   const { stylesMap, xfToStyleId, dxfStyles } = parseStylesXmlToUniverStyles(
     files.get('xl/styles.xml') ?? ''
@@ -2300,6 +3047,7 @@ export async function parseXlsxBytesWithReport(
   }
 
   const warnings: IXlsxImportWarning[] = [];
+  const chartParseWarnings: IXlsxChartParseWarning[] = [];
   // Count only `chartSpace` parts: Excel also writes `styleN.xml` / `colorsN.xml` / `_rels` per chart.
   const chartPartPaths = allEntryNames.filter(
     (n) =>
@@ -2317,6 +3065,63 @@ export async function parseXlsxBytesWithReport(
       count: pivotPartCount,
       message: `检测到 ${pivotPartCount} 个原生数据透视表部件，浏览器导入仅保留静态结果值`,
     });
+  }
+
+  // Extract `_xlnm.Print_Area` and `_xlnm.Print_Titles` per 0-based worksheet index
+  const printAreaByZeroIdx = new Map<number, string>();
+  const printTitlesByZeroIdx = new Map<
+    number,
+    { repeatHeaderRow?: number; repeatHeaderRowRange?: string; repeatHeaderCol?: string }
+  >();
+  const resolveZeroIdxFromRef = (rawRef: string, localSheetId?: number): number => {
+    if (typeof localSheetId === 'number' && localSheetId >= 0) return localSheetId;
+    const m = rawRef.replace(/^=/, '').trim().match(/^(?:'((?:[^']|'')+)'|([^'!]+))!/);
+    if (m) {
+      const targetName = m[1] !== undefined ? m[1].replace(/''/g, "'") : m[2];
+      const hitIdx = sheetMetaList.findIndex((sm) => sm.name === targetName);
+      if (hitIdx >= 0) return hitIdx;
+    }
+    return 0;
+  };
+  for (const dn of parsedDefinedNames) {
+    const cleanRef = dn.refersTo.replace(/^=/, '').trim();
+    const zeroIdx = resolveZeroIdxFromRef(cleanRef, dn.localSheetId);
+    if (dn.name === '_xlnm.Print_Area') {
+      const normalizedAreas = cleanRef
+        .split(',')
+        .map((seg) => {
+          const parsed = parseQualifiedRangeRef(seg.trim());
+          if (!parsed) return seg.trim();
+          const startA1 = cellCoordsToA1(parsed.range.startRow, parsed.range.startColumn);
+          const endA1 = cellCoordsToA1(parsed.range.endRow, parsed.range.endColumn);
+          return startA1 === endA1 ? startA1 : `${startA1}:${endA1}`;
+        })
+        .filter(Boolean)
+        .join(',');
+      if (normalizedAreas) {
+        printAreaByZeroIdx.set(zeroIdx, normalizedAreas);
+      }
+    } else if (dn.name === '_xlnm.Print_Titles') {
+      const entry = printTitlesByZeroIdx.get(zeroIdx) ?? {};
+      for (const part of cleanRef.split(',').map((s) => s.trim()).filter(Boolean)) {
+        const afterBang = part.replace(/^(?:'(?:[^']|'')+'|[^'!]+)!/, '');
+        const rowMatch = afterBang.match(/^\$?(\d+):\$?(\d+)$/);
+        if (rowMatch) {
+          const r1 = Number(rowMatch[1]);
+          const r2 = Number(rowMatch[2]);
+          entry.repeatHeaderRow = Math.max(r1, r2);
+          if (Math.min(r1, r2) > 1) {
+            entry.repeatHeaderRowRange = `$${Math.min(r1, r2)}:$${Math.max(r1, r2)}`;
+          }
+          continue;
+        }
+        const colMatch = afterBang.match(/^\$?([A-Za-z]+):\$?([A-Za-z]+)$/);
+        if (colMatch) {
+          entry.repeatHeaderCol = `$${colMatch[1].toUpperCase()}:$${colMatch[2].toUpperCase()}`;
+        }
+      }
+      printTitlesByZeroIdx.set(zeroIdx, entry);
+    }
   }
 
   const sheetOrder: string[] = [];
@@ -2449,9 +3254,15 @@ export async function parseXlsxBytesWithReport(
       } else if (tAttr === 'b' && vText !== undefined) {
         cell.v = vText === '1' ? 1 : 0;
         cell.t = CellValueType.BOOLEAN;
+      } else if (tAttr === 'e') {
+        cell.v = vText !== undefined ? unescapeXml(vText).trim() : '#VALUE!';
+        cell.custom = {
+          ...((cell.custom as Record<string, unknown> | undefined) ?? {}),
+          __xlsxErrorValue: true,
+        };
       } else if (vText !== undefined) {
         const num = Number(vText);
-        if (!Number.isNaN(num) && tAttr !== 'str' && tAttr !== 'e') {
+        if (!Number.isNaN(num) && tAttr !== 'str') {
           cell.v = num;
           cell.t = CellValueType.NUMBER;
         } else {
@@ -2838,7 +3649,12 @@ export async function parseXlsxBytesWithReport(
           const chartRelId = anchorBody.match(/<(?:[\w-]+:)?chart\b[^>]*\br:id="([^"]+)"/)?.[1];
           if (chartRelId) {
             const chartPath = drawingRelsMap.get(chartRelId);
-            const chartInfo = chartPath ? parseXlsxChartPart(files.get(chartPath) ?? '') : null;
+            const chartInfo = chartPath
+              ? parseXlsxChartPart(files.get(chartPath) ?? '', {
+                  themeColors,
+                  warningsOut: chartParseWarnings,
+                })
+              : null;
             const fromCell = readXlsxAnchorCell(anchorBody, 'from');
             if (!chartPath || !chartInfo || !fromCell) continue;
             const geometry = { columnData, rowData };
@@ -2981,12 +3797,123 @@ export async function parseXlsxBytesWithReport(
       }
     }
 
+    const zeroIdx = meta.index - 1;
+    const pCfg: Partial<ISheetPrintConfig> = {};
+
+    // `<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>`
+    const sheetPrBlock = wsXml.match(/<sheetPr\b[^>]*>([\s\S]*?)<\/sheetPr>/i)?.[1];
+    const fitToPageFlag = sheetPrBlock
+      ? /<pageSetUpPr\b[^>]*\bfitToPage="(?:1|true)"/i.test(sheetPrBlock)
+      : false;
+    const fitToPageExplicitOff = sheetPrBlock
+      ? /<pageSetUpPr\b[^>]*\bfitToPage="(?:0|false)"/i.test(sheetPrBlock)
+      : false;
+
+    // `<printOptions .../>`
+    const printOptsAttrs = wsXml.match(/<printOptions\b([^>]*)\/?>/i)?.[1];
+    if (printOptsAttrs) {
+      const hCent = printOptsAttrs.match(/\bhorizontalCentered="([^"]+)"/i)?.[1];
+      if (hCent !== undefined) pCfg.horizontalCentered = hCent === '1' || hCent === 'true';
+      const vCent = printOptsAttrs.match(/\bverticalCentered="([^"]+)"/i)?.[1];
+      if (vCent !== undefined) pCfg.verticalCentered = vCent === '1' || vCent === 'true';
+      const gridSet = printOptsAttrs.match(/\bgridLinesSet="([^"]+)"/i)?.[1];
+      const gridLines = printOptsAttrs.match(/\bgridLines="([^"]+)"/i)?.[1];
+      if (gridLines !== undefined && gridSet !== '0' && gridSet !== 'false') {
+        pCfg.showGridlines = gridLines === '1' || gridLines === 'true';
+      }
+      const headingsAttr = printOptsAttrs.match(/\bheadings="([^"]+)"/i)?.[1];
+      if (headingsAttr !== undefined) {
+        const hv = headingsAttr === '1' || headingsAttr === 'true';
+        pCfg.headings = hv;
+        pCfg.showRowColHeaders = hv;
+      }
+    }
+
+    // `<pageMargins .../>`
+    const pageMarginsAttrs = wsXml.match(/<pageMargins\b([^>]*)\/?>/i)?.[1];
+    if (pageMarginsAttrs) {
+      const readMargin = (attrName: string): number | undefined => {
+        const raw = pageMarginsAttrs.match(new RegExp(`\\b${attrName}="([0-9.+-eE]+)"`, 'i'))?.[1];
+        if (raw === undefined) return undefined;
+        const n = Number(raw);
+        return Number.isFinite(n) ? cleanFloat12(n) : undefined;
+      };
+      const leftIn = readMargin('left');
+      const rightIn = readMargin('right');
+      const topIn = readMargin('top');
+      const bottomIn = readMargin('bottom');
+      const headerIn = readMargin('header');
+      const footerIn = readMargin('footer');
+      if (
+        leftIn !== undefined ||
+        rightIn !== undefined ||
+        topIn !== undefined ||
+        bottomIn !== undefined ||
+        headerIn !== undefined ||
+        footerIn !== undefined
+      ) {
+        pCfg.pageMargins = {
+          ...(leftIn !== undefined ? { left: leftIn } : {}),
+          ...(rightIn !== undefined ? { right: rightIn } : {}),
+          ...(topIn !== undefined ? { top: topIn } : {}),
+          ...(bottomIn !== undefined ? { bottom: bottomIn } : {}),
+          ...(headerIn !== undefined ? { header: headerIn } : {}),
+          ...(footerIn !== undefined ? { footer: footerIn } : {}),
+          unit: 'in',
+        };
+        pCfg.margins = {
+          ...(leftIn !== undefined ? { left: cleanFloat12(leftIn * 25.4) } : {}),
+          ...(rightIn !== undefined ? { right: cleanFloat12(rightIn * 25.4) } : {}),
+          ...(topIn !== undefined ? { top: cleanFloat12(topIn * 25.4) } : {}),
+          ...(bottomIn !== undefined ? { bottom: cleanFloat12(bottomIn * 25.4) } : {}),
+          ...(headerIn !== undefined ? { header: cleanFloat12(headerIn * 25.4) } : {}),
+          ...(footerIn !== undefined ? { footer: cleanFloat12(footerIn * 25.4) } : {}),
+          unit: 'mm',
+        };
+      }
+    }
+
+    // `<pageSetup .../>`
+    const pageSetupAttrs = wsXml.match(/<pageSetup\b([^>]*)\/?>/i)?.[1];
+    if (pageSetupAttrs) {
+      const psCodeStr = pageSetupAttrs.match(/\bpaperSize="(\d+)"/i)?.[1];
+      if (psCodeStr !== undefined) {
+        const mappedSize = OOXML_CODE_TO_PAPER_SIZE[Number(psCodeStr)];
+        if (mappedSize) pCfg.paperSize = mappedSize;
+      }
+      const orientRaw = pageSetupAttrs.match(/\borientation="(portrait|landscape)"/i)?.[1];
+      if (orientRaw === 'portrait' || orientRaw === 'landscape') {
+        pCfg.orientation = orientRaw;
+        pCfg.paperOrientation = orientRaw;
+      }
+      const scaleRaw = pageSetupAttrs.match(/\bscale="(\d+)"/i)?.[1];
+      const fwRaw = pageSetupAttrs.match(/\bfitToWidth="(\d+)"/i)?.[1];
+      const fhRaw = pageSetupAttrs.match(/\bfitToHeight="(\d+)"/i)?.[1];
+      const effectiveFit =
+        fitToPageFlag ||
+        (!fitToPageExplicitOff && scaleRaw === undefined && (fwRaw !== undefined || fhRaw !== undefined));
+      if (effectiveFit) {
+        const fw = fwRaw !== undefined ? Number(fwRaw) : 1;
+        const fh = fhRaw !== undefined ? Number(fhRaw) : 1;
+        pCfg.fitToWidth = fw;
+        pCfg.fitToHeight = fh;
+        if (fw >= 1 && fh === 0) {
+          pCfg.scaleMode = 'fitWidth';
+        } else if (fw === 0 && fh >= 1) {
+          pCfg.scaleMode = 'fitHeight';
+        } else {
+          pCfg.scaleMode = 'fitPage';
+        }
+      } else if (scaleRaw !== undefined) {
+        pCfg.scaleMode = 'actual';
+        pCfg.scale = Number(scaleRaw);
+      }
+    }
+
     const headerFooterBlock = wsXml.match(/<headerFooter\b[^>]*>([\s\S]*?)<\/headerFooter>/i)?.[1];
-    let parsedSheetPrintConfig: Partial<ISheetPrintConfig> | undefined;
     if (headerFooterBlock) {
       const oddHeaderRaw = headerFooterBlock.match(/<oddHeader\b[^>]*>([\s\S]*?)<\/oddHeader>/i)?.[1];
       const oddFooterRaw = headerFooterBlock.match(/<oddFooter\b[^>]*>([\s\S]*?)<\/oddFooter>/i)?.[1];
-      const pCfg: Partial<ISheetPrintConfig> = {};
       if (oddHeaderRaw !== undefined) {
         const hs = parseOoxmlHeaderFooterSlots(unescapeXml(oddHeaderRaw));
         if (hs.left) pCfg.headerLeft = hs.left;
@@ -3005,10 +3932,47 @@ export async function parseXlsxBytesWithReport(
           pCfg.showPageFooter = true;
         }
       }
-      if (Object.keys(pCfg).length > 0) {
-        parsedSheetPrintConfig = pCfg;
+    }
+
+    // `<rowBreaks>` & `<colBreaks>`
+    const rowBreaksBlock = wsXml.match(/<rowBreaks\b[^>]*>([\s\S]*?)<\/rowBreaks>/i)?.[1];
+    if (rowBreaksBlock) {
+      const rb = Array.from(rowBreaksBlock.matchAll(/<brk\b[^>]*\bid="(\d+)"/gi))
+        .map((m) => Number(m[1]))
+        .filter((n) => Number.isFinite(n) && n >= 1);
+      if (rb.length > 0) pCfg.rowBreaks = rb;
+    }
+    const colBreaksBlock = wsXml.match(/<colBreaks\b[^>]*>([\s\S]*?)<\/colBreaks>/i)?.[1];
+    if (colBreaksBlock) {
+      const cb = Array.from(colBreaksBlock.matchAll(/<brk\b[^>]*\bid="(\d+)"/gi))
+        .map((m) => Number(m[1]))
+        .filter((n) => Number.isFinite(n) && n >= 1);
+      if (cb.length > 0) pCfg.colBreaks = cb;
+    }
+
+    const sheetPrintArea = printAreaByZeroIdx.get(zeroIdx);
+    if (sheetPrintArea) {
+      pCfg.printArea = sheetPrintArea;
+    }
+    const sheetPrintTitles = printTitlesByZeroIdx.get(zeroIdx);
+    if (sheetPrintTitles) {
+      if (sheetPrintTitles.repeatHeaderRow !== undefined) {
+        pCfg.repeatHeaderRow = sheetPrintTitles.repeatHeaderRow;
+      }
+      if (sheetPrintTitles.repeatHeaderRowRange !== undefined) {
+        pCfg.repeatHeaderRowRange = sheetPrintTitles.repeatHeaderRowRange;
+      }
+      if (sheetPrintTitles.repeatHeaderCol !== undefined) {
+        pCfg.repeatHeaderCol = sheetPrintTitles.repeatHeaderCol;
       }
     }
+
+    // Parse `<autoFilter ref="..."/>` if present
+    const afRefAttr = wsXml.match(/<autoFilter\b[^>]*\bref="([^"]+)"/i)?.[1];
+    const parsedAutoFilterRange = afRefAttr ? parseA1Range(unescapeXml(afRefAttr)) : null;
+
+    const parsedSheetPrintConfig: Partial<ISheetPrintConfig> | undefined =
+      Object.keys(pCfg).length > 0 ? pCfg : undefined;
 
     const tabColorHex = wsXml.match(/<tabColor\b[^>]*\brgb="([0-9A-Fa-f]{6,8})"/i)?.[1];
     sheets[sheetId] = {
@@ -3021,10 +3985,30 @@ export async function parseXlsxBytesWithReport(
       ...(freeze ? { freeze } : {}),
       ...(meta.hidden ? { hidden: 1 } : {}),
       ...(tabColorHex ? { tabColor: `#${tabColorHex.slice(-6)}` } : {}),
-      ...(parsedSheetPrintConfig ? { custom: { printConfig: parsedSheetPrintConfig } } : {}),
+      ...(parsedSheetPrintConfig || parsedAutoFilterRange
+        ? {
+            custom: {
+              ...(parsedSheetPrintConfig ? { printConfig: parsedSheetPrintConfig } : {}),
+              ...(parsedAutoFilterRange ? { autoFilter: parsedAutoFilterRange } : {}),
+            },
+          }
+        : {}),
       rowCount: Math.max(50, maxRowSeen + 21),
       columnCount: Math.max(26, maxColSeen + 6),
     };
+  }
+
+  for (const cpw of chartParseWarnings) {
+    const existing = warnings.find((w) => w.code === cpw.code);
+    if (existing) {
+      existing.count = (existing.count ?? 1) + (cpw.count ?? 1);
+    } else {
+      warnings.push({
+        code: cpw.code,
+        count: cpw.count ?? 1,
+        message: cpw.message,
+      });
+    }
   }
 
   const lostChartCount = chartPartPaths.filter((p) => !mappedChartPaths.has(p)).length;
@@ -3055,13 +4039,46 @@ export async function parseXlsxBytesWithReport(
       data: JSON.stringify(dvOutBySheet),
     });
   }
+  const afOutBySheet: Record<string, { ref: IRange }> = {};
+  for (const sid of sheetOrder) {
+    const af = (sheets[sid]?.custom as Record<string, any> | undefined)?.autoFilter as
+      | IRange
+      | undefined;
+    if (af) afOutBySheet[sid] = { ref: af };
+  }
+  if (Object.keys(afOutBySheet).length > 0) {
+    resources.push({
+      name: 'SHEET_AUTO_FILTER_PLUGIN',
+      data: JSON.stringify(afOutBySheet),
+    });
+  }
 
-  const firstImportedSid = sheetOrder[0];
-  const firstSheetPrintCfg = firstImportedSid
-    ? ((sheets[firstImportedSid]?.custom as Record<string, any> | undefined)?.printConfig as
-        | Partial<ISheetPrintConfig>
-        | undefined)
-    : undefined;
+  const perSheetPrintCfgMap: Record<string, Partial<ISheetPrintConfig>> = {};
+  for (const sid of sheetOrder) {
+    const sCfg = (sheets[sid]?.custom as Record<string, any> | undefined)?.printConfig as
+      | Partial<ISheetPrintConfig>
+      | undefined;
+    if (sCfg && Object.keys(sCfg).length > 0) {
+      perSheetPrintCfgMap[sid] = sCfg;
+    }
+  }
+  const printSheetKeys = Object.keys(perSheetPrintCfgMap);
+  let workbookPrintCfg: Partial<ISheetPrintConfig> | undefined;
+  if (printSheetKeys.length > 0) {
+    const firstImportedSid = sheetOrder[0];
+    const baseCfg = perSheetPrintCfgMap[firstImportedSid] ?? perSheetPrintCfgMap[printSheetKeys[0]];
+    const hasMultiSheetPrintDiff =
+      printSheetKeys.length > 1 ||
+      (sheetOrder.length > 1 && printSheetKeys.length === 1 && printSheetKeys[0] !== sheetOrder[0]);
+    workbookPrintCfg = {
+      ...baseCfg,
+      ...(hasMultiSheetPrintDiff ? { bySheetId: perSheetPrintCfgMap } : {}),
+    };
+    resources.push({
+      name: 'YUDAO_SHEETS_PRINT_CONFIG',
+      data: JSON.stringify(workbookPrintCfg),
+    });
+  }
 
   const outWorkbookData: Partial<IWorkbookData> & Record<string, any> = {
     id: wbId,
@@ -3078,10 +4095,10 @@ export async function parseXlsxBytesWithReport(
       ? { conditionalRules: conditionalRulesOut }
       : {}),
     ...(parsedCellNotes.length > 0 ? { cellNotes: parsedCellNotes } : {}),
-    ...(firstSheetPrintCfg || importedCharts.length > 0
+    ...(workbookPrintCfg || importedCharts.length > 0
       ? {
-          __templateMetadata: {
-            ...(firstSheetPrintCfg ? { printConfig: firstSheetPrintCfg } : {}),
+           __templateMetadata: {
+            ...(workbookPrintCfg ? { printConfig: workbookPrintCfg } : {}),
             ...(importedCharts.length > 0 ? { charts: importedCharts } : {}),
           },
         }
@@ -3105,6 +4122,17 @@ export async function parseXlsxBytesToWorkbookData(
   const { workbookData } = await parseXlsxBytesWithReport(bytes, workbookName);
   return workbookData;
 }
+
+/** Alias for `parseXlsxBytesToWorkbookData` */
+export const importXlsxToSnapshot = parseXlsxBytesToWorkbookData;
+/** Alias for `parseXlsxBytesWithReport` */
+export const importXlsxToSnapshotWithReport = parseXlsxBytesWithReport;
+/** Alias for `parseXlsxBytesToWorkbookData` */
+export const decodeXlsx = parseXlsxBytesToWorkbookData;
+/** Alias for `parseXlsxBytesWithReport` */
+export const decodeXlsxWithReport = parseXlsxBytesWithReport;
+/** Alias for `parseXlsxBytesWithReport` */
+export const inspectXlsx = parseXlsxBytesWithReport;
 
 export function exportWorksheetCsv(
   rawSnapshot: IWorkbookData,
@@ -3302,16 +4330,25 @@ export function exportSheetPrintHtml(
   let paperMaxW = 740;
   let paperMinH = 1000;
   let paperLabel = 'A4 纵向';
-  if (cfg.paperOrientation === 'A4_LANDSCAPE') {
-    pageSizeCss = 'A4 landscape';
+  if (
+    cfg.paperOrientation === 'A4_LANDSCAPE' ||
+    (cfg.paperOrientation === 'landscape' && mergedInputCfg.paperSize !== 'A3')
+  ) {
+    pageSizeCss = `${mergedInputCfg.paperSize ?? 'A4'} landscape`;
     paperMaxW = 1040;
     paperMinH = 680;
-    paperLabel = 'A4 横向';
-  } else if (cfg.paperOrientation === 'A3_LANDSCAPE') {
+    paperLabel = `${mergedInputCfg.paperSize ?? 'A4'} 横向`;
+  } else if (
+    cfg.paperOrientation === 'A3_LANDSCAPE' ||
+    (cfg.paperOrientation === 'landscape' && mergedInputCfg.paperSize === 'A3')
+  ) {
     pageSizeCss = 'A3 landscape';
     paperMaxW = 1420;
     paperMinH = 960;
     paperLabel = 'A3 横向';
+  } else if (cfg.paperOrientation === 'portrait' && mergedInputCfg.paperSize) {
+    pageSizeCss = `${mergedInputCfg.paperSize} portrait`;
+    paperLabel = `${mergedInputCfg.paperSize} 纵向`;
   } else if (cfg.paperOrientation === 'INVOICE_240_140') {
     pageSizeCss = '240mm 140mm';
     paperMaxW = 880;

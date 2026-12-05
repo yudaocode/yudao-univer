@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import zlib from 'node:zlib';
 import {
   PDFArray,
@@ -13,6 +15,8 @@ import {
   buildMinimalTestTrueTypeFont,
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
+  computeFontUrlCacheKey,
+  createPdfBrowserFidelityExpectations,
   createPdfBrowserFidelitySamples,
   createPdfCjkFontSources,
   DEFAULT_PDF_CJK_FONT_FAMILY,
@@ -20,9 +24,14 @@ import {
   DEFAULT_PDF_CJK_FONT_PACKAGE,
   DEFAULT_PDF_CJK_FONT_VERSION,
   exportPdfBytes,
+  type IPdfBrowserFidelityExpectationSuite,
   type IPdfRenderWarning,
   type IPdfTableElement,
+  paginatePdfTableRows,
+  PDF_S1_S7_FIDELITY_EXPECTATIONS,
+  PdfElementType,
   PdfRenderError,
+  resolveDynamicTableRawRows,
   wrapMixedCjkAndLatinLines,
 } from '../index';
 
@@ -132,6 +141,55 @@ function inspectPageResources(doc: PDFDocument, pageIndex: number) {
 
   return { fonts, imageXObjectCount };
 }
+
+function parseToUnicodeBfCharMap(toUnicodeText: string): Map<string, string> {
+  const map = new Map<string, string>();
+  const pairRe = /<([0-9A-Fa-f]{4})>\s*<([0-9A-Fa-f]+)>/g;
+  let match: RegExpExecArray | null;
+  while ((match = pairRe.exec(toUnicodeText)) !== null) {
+    const gidHex = match[1].toUpperCase();
+    const uniHex = match[2].toUpperCase();
+    if (gidHex === '0000' && uniHex === 'FFFF') continue;
+    const codeUnits: number[] = [];
+    for (let i = 0; i + 4 <= uniHex.length; i += 4) {
+      codeUnits.push(Number.parseInt(uniHex.slice(i, i + 4), 16));
+    }
+    if (codeUnits.length > 0) {
+      map.set(gidHex, String.fromCharCode(...codeUnits));
+    }
+  }
+  return map;
+}
+
+function extractDecodedSubsetTextOnPage(doc: PDFDocument, pageIndex: number): string {
+  const { fonts } = inspectPageResources(doc, pageIndex);
+  const gidToChar = new Map<string, string>();
+  for (const f of fonts) {
+    if (f.subtype === '/Type0' && f.toUnicodeText) {
+      const parsed = parseToUnicodeBfCharMap(f.toUnicodeText);
+      for (const [k, v] of parsed.entries()) {
+        gidToChar.set(k, v);
+      }
+    }
+  }
+  const stream = readPageContentStreamText(doc, pageIndex);
+  const lines: string[] = [];
+  const tjRe = /<([0-9A-Fa-f]+)>\s*Tj/g;
+  let m: RegExpExecArray | null;
+  while ((m = tjRe.exec(stream)) !== null) {
+    const hex = m[1].toUpperCase();
+    let decoded = '';
+    for (let i = 0; i + 4 <= hex.length; i += 4) {
+      const gid = hex.slice(i, i + 4);
+      decoded += gidToChar.get(gid) ?? '\uFFFD';
+    }
+    lines.push(decoded);
+  }
+  return lines.join('\n');
+}
+
+const MINIMAL_1X1_PNG_DATA_URI =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 describe('PDF browser preview & export fidelity suite (S1–S7, A1–A4, T1–T11, F1–F6)', () => {
   const testFontBytes = buildMinimalTestTrueTypeFont();
@@ -667,6 +725,326 @@ describe('PDF browser preview & export fidelity suite (S1–S7, A1–A4, T1–T1
         expect(pageFonts[0].baseFont).toBe('/STSong-Light');
         expect(pageFonts[0].hasToUnicode).toBe(true);
         expect(pageFonts[0].toUnicodeText).toContain('beginbfchar');
+      }
+    }
+  });
+
+  it('U9: classifies failedFonts[] kinds (network/http/integrity/format/empty) and forwards credentials/fetchInit to fetch while keeping cache key url|integrity', async () => {
+    clearPdfFontUrlCache();
+    const { s1ShortCjk } = createPdfBrowserFidelitySamples();
+    const corruptBytes = new Uint8Array([0x00, 0x01, 0x00, 0x00, 0xba, 0xad, 0xf0, 0x0d]);
+
+    expect(computeFontUrlCacheKey('https://fonts.example/cjk.ttf')).toBe('https://fonts.example/cjk.ttf|');
+    expect(computeFontUrlCacheKey('https://fonts.example/cjk.ttf', 'sha256-abc')).toBe(
+      'https://fonts.example/cjk.ttf|sha256-abc'
+    );
+
+    const prevFetch = globalThis.fetch;
+    const fetchCalls: Array<{ url: string; argCount: number; init?: RequestInit }> = [];
+
+    globalThis.fetch = (async (...args: any[]) => {
+      const url = String(args[0]);
+      fetchCalls.push({ url, argCount: args.length, init: args[1] });
+
+      if (url.endsWith('/network-fail.ttf')) {
+        throw new TypeError('Failed to fetch');
+      }
+      if (url.endsWith('/404.ttf')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (url.endsWith('/empty-200.ttf')) {
+        return new Response(new Uint8Array(0), { status: 200 });
+      }
+      if (url.endsWith('/auth-cjk.ttf') || url.endsWith('/NotoSansSC-Regular.ttf')) {
+        return new Response(Buffer.from(testFontBytes), { status: 200 });
+      }
+      return new Response('Internal Server Error', { status: 500 });
+    }) as typeof fetch;
+
+    try {
+      // 1) Structured failure kinds across all 5 categories
+      let caught: unknown;
+      try {
+        await exportPdfBytes(s1ShortCjk, undefined, {
+          render: {
+            fonts: [
+              { family: 'NetErr', url: 'https://auth.example/network-fail.ttf' },
+              { family: 'Http404', url: 'https://auth.example/404.ttf' },
+              {
+                family: 'BadSri',
+                bytes: testFontBytes,
+                integrity: 'sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
+              },
+              { family: 'EmptyHttp', url: 'https://auth.example/empty-200.ttf' },
+              { family: 'EmptyInline', bytes: new Uint8Array(0) },
+              { family: 'NoSource' },
+              { family: 'BadFormat', bytes: corruptBytes },
+            ],
+            fallback: 'error',
+          },
+        });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(PdfRenderError);
+      const fontErr = caught as PdfRenderError;
+      expect(fontErr.code).toBe('FONT_UNAVAILABLE');
+      expect(fontErr.failedFonts).toHaveLength(7);
+
+      expect(fontErr.failedFonts?.[0]).toMatchObject({
+        index: 0,
+        family: 'NetErr',
+        kind: 'network',
+      });
+      expect(fontErr.failedFonts?.[0].status).toBeUndefined();
+
+      expect(fontErr.failedFonts?.[1]).toMatchObject({
+        index: 1,
+        family: 'Http404',
+        kind: 'http',
+        status: 404,
+      });
+
+      expect(fontErr.failedFonts?.[2]).toMatchObject({
+        index: 2,
+        family: 'BadSri',
+        kind: 'integrity',
+      });
+      expect(fontErr.failedFonts?.[2].status).toBeUndefined();
+
+      expect(fontErr.failedFonts?.[3]).toMatchObject({
+        index: 3,
+        family: 'EmptyHttp',
+        kind: 'empty',
+      });
+      expect(fontErr.failedFonts?.[4]).toMatchObject({
+        index: 4,
+        family: 'EmptyInline',
+        kind: 'empty',
+      });
+      expect(fontErr.failedFonts?.[5]).toMatchObject({
+        index: 5,
+        family: 'NoSource',
+        kind: 'empty',
+      });
+      expect(fontErr.failedFonts?.[6]).toMatchObject({
+        index: 6,
+        family: 'BadFormat',
+        kind: 'format',
+      });
+
+      // Zero-init calls invoke single-arg `fetch(url)`
+      expect(fetchCalls[0].argCount).toBe(1);
+      expect(fetchCalls[0].init).toBeUndefined();
+
+      // 2) `credentials` and `fetchInit` forwarding + `url|integrity` cache key invariance
+      clearPdfFontUrlCache();
+      fetchCalls.length = 0;
+      const validSri = sha256SriNode(testFontBytes);
+
+      await exportPdfBytes(s1ShortCjk, undefined, {
+        render: {
+          fonts: [
+            {
+              family: 'AuthSans',
+              url: 'https://auth.example/auth-cjk.ttf',
+              integrity: validSri,
+              credentials: 'include',
+              fetchInit: {
+                credentials: 'omit',
+                headers: { 'X-Font-Token': '1' },
+              },
+            },
+          ],
+        },
+      });
+
+      expect(fetchCalls).toHaveLength(1);
+      expect(fetchCalls[0].argCount).toBe(2);
+      expect(fetchCalls[0].init).toEqual({
+        credentials: 'include',
+        headers: { 'X-Font-Token': '1' },
+      });
+
+      // Second call with identical `url` + `integrity` but different `fetchInit` hits `url|integrity` cache (zero extra fetch!)
+      await exportPdfBytes(s1ShortCjk, undefined, {
+        render: {
+          fonts: [
+            {
+              family: 'AuthSans',
+              url: 'https://auth.example/auth-cjk.ttf',
+              integrity: validSri,
+              fetchInit: { headers: { 'X-Font-Token': '2' } },
+            },
+          ],
+        },
+      });
+      expect(fetchCalls).toHaveLength(1);
+
+      // 3) `createPdfCjkFontSources` forwards `credentials` and `fetchInit` cleanly
+      clearPdfFontUrlCache();
+      fetchCalls.length = 0;
+      const authHelperSources = createPdfCjkFontSources({
+        baseUrl: 'https://auth.example/fonts',
+        integrity: false,
+        credentials: 'include',
+        fetchInit: { headers: { 'X-Font-Token': 'helper-token' } },
+      });
+      expect(authHelperSources[0]).toMatchObject({
+        url: 'https://auth.example/fonts/NotoSansSC-Regular.ttf',
+        credentials: 'include',
+        fetchInit: { headers: { 'X-Font-Token': 'helper-token' } },
+      });
+      await exportPdfBytes(s1ShortCjk, undefined, { render: { fonts: authHelperSources } });
+      expect(fetchCalls).toHaveLength(1);
+      expect(fetchCalls[0].init).toEqual({
+        credentials: 'include',
+        headers: { 'X-Font-Token': 'helper-token' },
+      });
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  });
+
+  it('U4: verifies fixtures/pdf-s1-s7-fidelity-v1.json matches createPdfBrowserFidelityExpectations() and live exportPdfBytes output 100%', async () => {
+    const pkgJson = JSON.parse(readFileSync(resolve(__dirname, '../../package.json'), 'utf8'));
+    expect(pkgJson.files).toContain('fixtures');
+    expect(pkgJson.exports['./fixtures/pdf-s1-s7-fidelity-v1.json']).toBe(
+      './fixtures/pdf-s1-s7-fidelity-v1.json'
+    );
+
+    const fixturePath = resolve(__dirname, '../../fixtures/pdf-s1-s7-fidelity-v1.json');
+    const fixtureFromDisk = JSON.parse(
+      readFileSync(fixturePath, 'utf8')
+    ) as IPdfBrowserFidelityExpectationSuite;
+
+    expect(fixtureFromDisk).toEqual(createPdfBrowserFidelityExpectations());
+    expect(fixtureFromDisk).toEqual(PDF_S1_S7_FIDELITY_EXPECTATIONS);
+    expect(fixtureFromDisk.samples.map((s) => s.id)).toEqual(['S1', 'S2', 'S3', 'S4', 'S5', 'S6', 'S7']);
+
+    const liveSamples = createPdfBrowserFidelitySamples();
+
+    for (const entry of fixtureFromDisk.samples) {
+      expect(entry.inputSnapshot).toEqual(
+        JSON.parse(JSON.stringify(liveSamples[entry.sampleKey]))
+      );
+
+      // Verify strict MISSING_GLYPH error when expected
+      if (entry.expected.expectedErrorWhenStrict) {
+        let strictErr: unknown;
+        try {
+          await exportPdfBytes(entry.inputSnapshot, undefined, {
+            render: {
+              cjkTextMode: entry.renderScenario.cjkTextMode,
+              fonts: [{ family: 'UniverTestSans', bytes: testFontBytes }],
+              missingGlyph: 'error',
+            },
+          });
+        } catch (err) {
+          strictErr = err;
+        }
+        expect(strictErr).toBeInstanceOf(PdfRenderError);
+        const pdfErr = strictErr as PdfRenderError;
+        expect(pdfErr.code).toBe(entry.expected.expectedErrorWhenStrict.code);
+        const allMissingCps = (pdfErr.missingGlyphs ?? []).flatMap((m) => m.codePoints);
+        expect(allMissingCps).toEqual(entry.expected.expectedErrorWhenStrict.missingCodePoints);
+      }
+
+      // Verify table row pagination per page matches `expected.tableRowsPerPage`
+      const pageId = entry.inputSnapshot.document.pageOrder[0];
+      const pageMeta = entry.inputSnapshot.document.pages[pageId];
+      const pageHeight = (pageMeta?.pageSize ?? entry.inputSnapshot.document.pageSize).height;
+      const margins = entry.inputSnapshot.document.margins;
+      const elementsMap = entry.inputSnapshot.editState.elementsByPage[pageId] ?? {};
+      const elementOrder = entry.inputSnapshot.editState.elementOrderByPage[pageId] ?? [];
+      const primaryTable = elementOrder
+        .map((id) => elementsMap[id])
+        .find((el): el is IPdfTableElement => Boolean(el && el.type === PdfElementType.TABLE));
+
+      if (!primaryTable) {
+        expect(entry.expected.tableRowsPerPage).toEqual([]);
+      } else {
+        const chunks = paginatePdfTableRows(
+          primaryTable,
+          resolveDynamicTableRawRows(primaryTable),
+          pageHeight,
+          {
+            marginTopPt: margins?.[0] ?? 0,
+            marginBottomPt: margins?.[2] ?? 0,
+          }
+        );
+        expect(chunks.map((c) => c.rows.length)).toEqual(entry.expected.tableRowsPerPage);
+      }
+
+      // Run live `exportPdfBytes` under the sample's renderScenario
+      const prevDocument = (globalThis as any).document;
+      if (entry.renderScenario.omitsRenderOptions && typeof prevDocument === 'undefined') {
+        // Provide minimal browser `<canvas>` mock so `raster-hd` exercises real PNG `/Image` XObject embedding
+        (globalThis as any).document = {
+          createElement: (tag: string) => {
+            if (tag !== 'canvas') return {};
+            return {
+              width: 1,
+              height: 1,
+              getContext: () => ({
+                scale: () => {},
+                measureText: (s: string) => ({ width: s.length * 10 }),
+                fillText: () => {},
+                beginPath: () => {},
+                moveTo: () => {},
+                lineTo: () => {},
+                stroke: () => {},
+              }),
+              toDataURL: () => MINIMAL_1X1_PNG_DATA_URI,
+            };
+          },
+        };
+      }
+
+      let pdfBytes: Uint8Array;
+      try {
+        pdfBytes = entry.renderScenario.omitsRenderOptions
+          ? await exportPdfBytes(entry.inputSnapshot)
+          : await exportPdfBytes(entry.inputSnapshot, undefined, {
+              render: {
+                cjkTextMode: entry.renderScenario.cjkTextMode,
+                ...(entry.renderScenario.suppliesSubsetFont
+                  ? { fonts: [{ family: 'UniverTestSans', bytes: testFontBytes }] }
+                  : {}),
+                ...(entry.renderScenario.missingGlyph
+                  ? { missingGlyph: entry.renderScenario.missingGlyph }
+                  : {}),
+              },
+            });
+      } finally {
+        if (prevDocument === undefined) {
+          delete (globalThis as any).document;
+        } else {
+          (globalThis as any).document = prevDocument;
+        }
+      }
+
+      const doc = await PDFDocument.load(pdfBytes, { updateMetadata: false });
+      expect(doc.getPageCount()).toBe(entry.expected.pageCount);
+
+      let anySubsetFont = false;
+      let totalRasterImages = 0;
+      for (let p = 0; p < doc.getPageCount(); p++) {
+        const res = inspectPageResources(doc, p);
+        if (res.fonts.some((f) => f.subtype === '/Type0' && f.hasFontFile2 && f.hasToUnicode)) {
+          anySubsetFont = true;
+        }
+        totalRasterImages += res.imageXObjectCount;
+      }
+      expect(anySubsetFont).toBe(entry.expected.embedsType0SubsetFont);
+      expect(totalRasterImages > 0).toBe(entry.expected.usesRasterTextImages);
+
+      for (let p = 0; p < entry.expected.extractableTextSnippetsByPage.length; p++) {
+        const extractedPageText = extractDecodedSubsetTextOnPage(doc, p);
+        for (const expectedSnippet of entry.expected.extractableTextSnippetsByPage[p]) {
+          expect(extractedPageText).toContain(expectedSnippet);
+        }
       }
     }
   });

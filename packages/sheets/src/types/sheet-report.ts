@@ -13,6 +13,8 @@ export interface ISheetDatasetGroup {
   fields: ISheetDatasetField[];
 }
 
+export type SheetPrintPaperSize = 'A4' | 'A3' | 'A5' | 'Letter' | 'Legal' | 'B5';
+
 export type SheetPrintPaperPreset =
   | 'A4_PORTRAIT'
   | 'A4_LANDSCAPE'
@@ -20,8 +22,8 @@ export type SheetPrintPaperPreset =
   | 'INVOICE_240_140'
   | 'INVOICE_240_93';
 
-/** Kept as alias for backwards compatibility */
-export type SheetPrintPaperOrientation = SheetPrintPaperPreset;
+/** Paper preset or OOXML orientation (`'portrait' | 'landscape'`) */
+export type SheetPrintPaperOrientation = SheetPrintPaperPreset | 'portrait' | 'landscape';
 
 export interface ISheetDiagonalHeaderConfig {
   type: 'single' | 'double';
@@ -394,6 +396,26 @@ export interface ISheetChartThreeDConfig {
 
 export type SheetChartLegendPosition = 'right' | 'top' | 'bottom' | 'left' | 'topRight';
 
+export type SheetChartDataLabelPosition =
+  | 'bestFit'
+  | 'b'
+  | 'ctr'
+  | 'inBase'
+  | 'inEnd'
+  | 'l'
+  | 'outEnd'
+  | 'r'
+  | 't';
+
+export interface ISheetChartDataLabels {
+  showVal?: boolean;
+  showCatName?: boolean;
+  showSerName?: boolean;
+  showPercent?: boolean;
+  showLegendKey?: boolean;
+  position?: SheetChartDataLabelPosition;
+}
+
 export interface ISheetChartSeries {
   /** Literal series title (`<c:tx><c:v>...</c:v></c:tx>`) when `nameRef` is not used */
   name?: string;
@@ -409,6 +431,8 @@ export interface ISheetChartSeries {
   smooth?: boolean;
   /** Per-series marker visibility on `<c:lineChart>` */
   showMarker?: boolean;
+  /** Per-series data label configuration (`<c:dLbls>`) */
+  dataLabels?: ISheetChartDataLabels;
 }
 
 export interface ISheetFloatingChart {
@@ -424,6 +448,8 @@ export interface ISheetFloatingChart {
   categoryRange: string;
   /** Value series range, e.g. `'F6:F9'` */
   valueRange: string;
+  /** Optional combined data range reference (`'Sheet1'!$A$1:$C$5`) */
+  dataRange?: string;
   left: number;
   top: number;
   width: number;
@@ -443,6 +469,8 @@ export interface ISheetFloatingChart {
   hasSeriesHeader?: boolean;
   /** Explicit per-series definitions; takes precedence when non-empty while keeping `categoryRange` & `valueRange` populated */
   series?: ISheetChartSeries[];
+  /** Chart-level data label configuration (`<c:dLbls>`) */
+  dataLabels?: ISheetChartDataLabels;
   /** Active linkage filter highlighted via cell or series click */
   activeFilterCategory?: string;
   /** Optional drill-down target triggered when clicking a chart series/item */
@@ -613,16 +641,69 @@ export interface ISheetFloatingShape {
   height: number;
 }
 
-export type SheetPrintScaleMode = 'all' | 'currentPage' | 'fitWidth' | 'fitSinglePage';
+export type SheetPrintScaleMode =
+  | 'all'
+  | 'currentPage'
+  | 'fitWidth'
+  | 'fitHeight'
+  | 'fitPage'
+  | 'fitSinglePage'
+  | 'actual';
+
+export interface ISheetPrintMargins {
+  left?: number;
+  right?: number;
+  top?: number;
+  bottom?: number;
+  header?: number;
+  footer?: number;
+  unit?: 'mm' | 'in' | 'px';
+}
 
 export interface ISheetPrintConfig {
-  paperOrientation: SheetPrintPaperPreset;
-  /** Print & PDF scaling/range mode (`'all'`, `'currentPage'`, `'fitWidth'`, `'fitSinglePage'`) */
+  paperOrientation: SheetPrintPaperOrientation;
+  /** Standard OOXML paper size (`'A4'`, `'A3'`, `'A5'`, `'Letter'`, `'Legal'`, `'B5'`) */
+  paperSize?: SheetPrintPaperSize;
+  /** Explicit page orientation (`'portrait' | 'landscape'`) */
+  orientation?: 'portrait' | 'landscape';
+  /** Print & PDF/XLSX scaling mode (`'all'`, `'currentPage'`, `'fitWidth'`, `'fitHeight'`, `'fitPage'`, `'fitSinglePage'`, `'actual'`) */
   scaleMode?: SheetPrintScaleMode;
+  /** Custom zoom percentage (`10..400`, e.g. `100`) when `scaleMode === 'actual'` */
+  scale?: number;
+  /** Explicit OOXML `<pageSetup fitToWidth="..."/>` count */
+  fitToWidth?: number;
+  /** Explicit OOXML `<pageSetup fitToHeight="..."/>` count */
+  fitToHeight?: number;
+  /** Center worksheet horizontally on page (`<printOptions horizontalCentered="1"/>`) */
+  horizontalCentered?: boolean;
+  /** Center worksheet vertically on page (`<printOptions verticalCentered="1"/>`) */
+  verticalCentered?: boolean;
+  /** Print row & column headings (`<printOptions headings="1"/>`) */
+  headings?: boolean;
+  /** Alias for `headings` (print row & column headers) */
+  showRowColHeaders?: boolean;
+  /** Page margins in `mm` (default), `in`, or `px` */
+  margins?: ISheetPrintMargins;
+  /** OOXML page margins in `in` (default), `mm`, or `px` */
+  pageMargins?: ISheetPrintMargins;
+  /** Default unit when interpreting `margins` (`'mm'` default) */
+  marginUnit?: 'mm' | 'in' | 'px';
+  /** Explicit print area range (`_xlnm.Print_Area`, e.g. `'A1:F40'` or `'$A$1:$F$40'`) */
+  printArea?: string;
   /** 1-based page index exported when `scaleMode === 'currentPage'` (default `1`) */
   currentPageIndex?: number;
-  /** 1-based row index (or null) to repeat as `<thead>` on every printed page */
+  /** 1-based row index (or null) to repeat as `<thead>` / `_xlnm.Print_Titles` (`$1:$N`) on every printed page */
   repeatHeaderRow: number | null;
+  /** Optional explicit row range for `_xlnm.Print_Titles` (e.g. `'$2:$3'`) */
+  repeatHeaderRowRange?: string;
+  /** Optional repeated column count (1-based) or column range (e.g. `'$A:$B'`) for `_xlnm.Print_Titles` */
+  repeatHeaderCol?: number | string | null;
+  /** Manual horizontal row page breaks (`<rowBreaks><brk id="..."/></rowBreaks>`) */
+  rowBreaks?: number[];
+  /** Manual vertical column page breaks (`<colBreaks><brk id="..."/></colBreaks>`) */
+  colBreaks?: number[];
+  /** Optional per-worksheet print config overrides keyed by `sheetId` */
+  bySheetId?: Record<string, Partial<ISheetPrintConfig>>;
   /** 1-based row index (or null) pinned as `<tfoot>` signature/summary tail */
   pinFooterRow?: number | null;
   /** Number of bottom rows repeated as page signature/auditor tail on every printed/PDF page */
@@ -715,6 +796,18 @@ export interface ISheetPaginationResult {
   currentPage: number;
   pageSize: number;
   headerRows: number;
+}
+
+export interface ISheetWorksheetPageSet {
+  pages: Array<import('@univerjs/core').IWorkbookData>;
+  totalPages: number;
+  rowRanges: Array<{ startRow: number; endRow: number }>;
+}
+
+export interface ISheetAllWorksheetsPaginationResult {
+  sheetOrder: string[];
+  activeSheetId: string;
+  bySheetId: Record<string, ISheetWorksheetPageSet>;
 }
 
 export interface ISheetAiCopilotContext {

@@ -41,7 +41,8 @@ export class UniverPdfsUIPlugin extends Plugin {
     this._injector.add([
       IPdfsUIFeatureService,
       {
-        useFactory: () => new PdfsUIFeatureService(this._config.features, editorEnabled),
+        useFactory: () =>
+          new PdfsUIFeatureService(this._config.features, editorEnabled, this._config.ioModal),
       },
     ]);
     this._injector.add([

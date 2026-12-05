@@ -10,6 +10,8 @@ import {
   buildOverlayImportCandidateSnapshot,
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
+  createPdfBrowserFidelityExpectations,
+  createPdfBrowserFidelitySamples,
   createPdfCjkFontSources,
   DEFAULT_PDF_CJK_FONT_FAMILY,
   DEFAULT_PDF_CJK_FONT_FILES,
@@ -20,17 +22,22 @@ import {
   fromPdfmeTemplate,
   importPdfSource,
   inspectPdfExportCapabilities,
+  type IPdfBrowserFidelityExpectationSuite,
   type IPdfCjkFontSourcesOptions,
   type IPdfDatasetField,
   type IPdfDatasetSchema,
   type IPdfIoAdapter,
   IPdfIoService,
   type IPdfUnitData,
+  PDF_S1_S7_FIDELITY_EXPECTATIONS,
+  type PdfFontFailureKind,
   type PdfInteractionMode,
   type PdfIoTarget,
   PdfIoTargetError,
   PdfRenderError,
+  ReplacePdfSnapshotCommand,
   toPdfmeTemplate,
+  UNIVER_PDF_SCHEMA,
   UniverPdfsPlugin,
   wrapMixedCjkAndLatinLines,
 } from '@yudaocode/univer-pdfs';
@@ -50,6 +57,12 @@ import {
   resolveUniverTheme,
 } from './collab-and-automation';
 import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
+import {
+  BrowserSnapshotLoadError,
+  createCommandDirtyTracker,
+  createIdempotentDispose,
+  throwIfBrowserAborted,
+} from '../browser-src/shared-hooks';
 import { deepCloneSnapshot } from './history-compare';
 import type {
   DesignerMode,
@@ -64,12 +77,17 @@ export {
   exportPdfBytes as encodePdf,
   exportBatchPdfBytes as encodeBatchPdf,
   importPdfSource as decodePdf,
+  createPdfBrowserFidelityExpectations,
+  createPdfBrowserFidelitySamples,
   createPdfCjkFontSources,
   DEFAULT_PDF_CJK_FONT_FAMILY,
   DEFAULT_PDF_CJK_FONT_FILES,
   DEFAULT_PDF_CJK_FONT_PACKAGE,
   DEFAULT_PDF_CJK_FONT_VERSION,
+  type IPdfBrowserFidelityExpectationSuite,
   type IPdfCjkFontSourcesOptions,
+  PDF_S1_S7_FIDELITY_EXPECTATIONS,
+  type PdfFontFailureKind,
   buildOverlayImportCandidateSnapshot,
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
@@ -152,8 +170,10 @@ function buildPdfIoAdapterFromOptions(options: IMountPdfOptions): IPdfIoAdapter 
         }
       : undefined,
     importPdf: options.onImport
-      ? async (file) => {
-          const res: any = await options.onImport!(file, 'server');
+      ? async (file, ctx) => {
+          throwIfBrowserAborted(ctx?.signal);
+          const res: any = await options.onImport!(file, 'server', { signal: ctx?.signal });
+          throwIfBrowserAborted(ctx?.signal);
           if (res && typeof res === 'object' && ('mode' in res || 'snapshot' in res)) {
             return res;
           }
@@ -162,12 +182,15 @@ function buildPdfIoAdapterFromOptions(options: IMountPdfOptions): IPdfIoAdapter 
       : undefined,
     exportPdf: options.onExport
       ? async (ctx) => {
+          throwIfBrowserAborted(ctx.signal);
           const res = await options.onExport!({
             format: 'pdf',
             snapshot: ctx.snapshot,
             data: ctx.data,
             target: 'server',
+            signal: ctx.signal,
           });
+          throwIfBrowserAborted(ctx.signal);
           if (res instanceof Uint8Array) return res;
           if (res instanceof ArrayBuffer) return new Uint8Array(res);
           if (res instanceof Blob) return new Uint8Array(await res.arrayBuffer());
@@ -213,6 +236,7 @@ export function mountPdf(
     features: showWorkbench
       ? { datasetBinding: true, reportWidgets: true, basePdfOverlay: true }
       : { datasetBinding: false, reportWidgets: false, basePdfOverlay: false },
+    ...(options.ioModal ? { ioModal: options.ioModal } : {}),
   };
   univer.registerPlugin(UniverPdfsUIPlugin, pdfsUiConfig as Partial<IUniverPdfsUIConfig>);
 
@@ -249,6 +273,48 @@ export function mountPdf(
   pdf.setInteractionMode(initialInteractionMode);
 
   const unitId = pdf.getId();
+  const dirtyTracker = createCommandDirtyTracker(univer, unitId, { readOnly: isReadOnly });
+
+  const validateAndLoadPdfSnapshot = (nextSnapshot: IPdfUnitData, preserveHostDatasets: boolean) => {
+    if (
+      !nextSnapshot ||
+      typeof nextSnapshot !== 'object' ||
+      nextSnapshot.schema !== UNIVER_PDF_SCHEMA ||
+      !Array.isArray(nextSnapshot.document?.pageOrder) ||
+      nextSnapshot.document.pageOrder.length === 0 ||
+      !nextSnapshot.document?.pages ||
+      typeof nextSnapshot.document.pages !== 'object'
+    ) {
+      throw new BrowserSnapshotLoadError('INVALID_SNAPSHOT', 'PDF 快照结构无效：缺少合法的 schema、pages 或 pageOrder');
+    }
+    const prev = deepCloneSnapshot(pdf.save());
+    const cloned = deepCloneSnapshot(nextSnapshot);
+    cloned.id = unitId;
+    if (
+      preserveHostDatasets &&
+      (!cloned.metadata?.datasets || cloned.metadata.datasets.length === 0) &&
+      currentDatasets &&
+      currentDatasets.length > 0
+    ) {
+      cloned.metadata = {
+        ...(cloned.metadata ?? {}),
+        datasets: mapHostDatasetsToPdfSchemas(currentDatasets),
+      };
+    }
+    const ok = dirtyTracker.runIgnored(() =>
+      univerAPI.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+        unitId,
+        snapshot: cloned,
+      })
+    );
+    if (!ok) {
+      dirtyTracker.runIgnored(() => {
+        pdf.loadSnapshot(prev);
+      });
+      throw new BrowserSnapshotLoadError('LOAD_FAILED', 'PDF 模板快照载入失败');
+    }
+    dirtyTracker.markDirty();
+  };
 
   return {
     type: 'pdf',
@@ -257,31 +323,24 @@ export function mountPdf(
     unitId,
     getSnapshot: () => pdf.save(),
     loadSnapshot: async (nextSnapshot) => {
-      const cloned = deepCloneSnapshot(nextSnapshot);
-      if (
-        (!cloned.metadata?.datasets || cloned.metadata.datasets.length === 0) &&
-        currentDatasets &&
-        currentDatasets.length > 0
-      ) {
-        cloned.metadata = {
-          ...(cloned.metadata ?? {}),
-          datasets: mapHostDatasetsToPdfSchemas(currentDatasets),
-        };
-      }
-      pdf.loadSnapshot(cloned);
+      validateAndLoadPdfSnapshot(nextSnapshot, true);
     },
     applyImportedSnapshot: async (importedSnapshot) => {
-      const cloned = deepCloneSnapshot(importedSnapshot);
-      pdf.loadSnapshot(cloned);
+      validateAndLoadPdfSnapshot(importedSnapshot, false);
     },
+    isDirty: () => dirtyTracker.isDirty(),
+    markSaved: () => dirtyTracker.markSaved(),
+    onDirtyChange: (cb) => dirtyTracker.onDirtyChange(cb),
     getIoCapabilities: () => univer.__getInjector().get(IPdfIoService).getIoCapabilities(),
     stageImport: async (file, impOpts) => {
+      throwIfBrowserAborted(impOpts?.signal);
       const target = (impOpts?.target ?? options.defaultIoTarget ?? 'auto') as PdfIoTarget;
       const ioService = univer.__getInjector().get(IPdfIoService);
       const res = await ioService.importPdfWithReport(file, {
         unitId,
         snapshot: pdf.save(),
         target,
+        signal: impOpts?.signal,
       });
       return {
         snapshot: res.snapshot,
@@ -295,59 +354,68 @@ export function mountPdf(
       const wantWorkbench = nextMode === 'workbench' && !nextReadOnly;
       const targetInteractionMode = mapDesignerModeToPdfInteractionMode(nextMode, options.readOnly);
 
-      try {
-        univerAPI.syncExecuteCommand(UpdatePdfUIFeaturesOperation.id, {
-          features: {
-            datasetBinding: wantWorkbench,
-            reportWidgets: wantWorkbench,
-            basePdfOverlay: wantWorkbench,
-          },
-        });
-      } catch {
-        // Optional UI command guard
-      }
+      dirtyTracker.runIgnored(() => {
+        try {
+          univerAPI.syncExecuteCommand(UpdatePdfUIFeaturesOperation.id, {
+            features: {
+              datasetBinding: wantWorkbench,
+              reportWidgets: wantWorkbench,
+              basePdfOverlay: wantWorkbench,
+            },
+          });
+        } catch {
+          // Optional UI command guard
+        }
 
-      try {
-        univerAPI.syncExecuteCommand(SetPdfInteractionModeOperation.id, {
-          mode: targetInteractionMode,
-        });
-      } catch {
-        // Optional UI command guard
-      }
+        try {
+          univerAPI.syncExecuteCommand(SetPdfInteractionModeOperation.id, {
+            mode: targetInteractionMode,
+          });
+        } catch {
+          // Optional UI command guard
+        }
 
-      // Ensure deterministic final interaction mode even if toggle-style UI operation flipped it
-      pdf.setInteractionMode(targetInteractionMode);
+        // Ensure deterministic final interaction mode even if toggle-style UI operation flipped it
+        pdf.setInteractionMode(targetInteractionMode);
+      });
     },
     setDatasets: (datasets) => {
       currentDatasets = deepCloneSnapshot(datasets);
-      const snap = pdf.save();
-      snap.metadata = {
-        ...(snap.metadata ?? {}),
-        datasets: mapHostDatasetsToPdfSchemas(currentDatasets),
-      };
-      pdf.loadSnapshot(snap);
+      dirtyTracker.runIgnored(() => {
+        const snap = pdf.save();
+        snap.metadata = {
+          ...(snap.metadata ?? {}),
+          datasets: mapHostDatasetsToPdfSchemas(currentDatasets),
+        };
+        pdf.loadSnapshot(snap);
+      });
     },
     exportFile: async (expOpts) => {
+      throwIfBrowserAborted(expOpts?.signal);
       const target = (expOpts?.target ?? options.defaultIoTarget ?? 'auto') as PdfIoTarget;
       const mergedRender = expOpts?.render ?? options.render;
       return pdf.exportPdf(expOpts?.data ?? options.data, {
         target,
+        signal: expOpts?.signal,
         ...(mergedRender ? { render: mergedRender } : {}),
       });
     },
     importFile: async (file, impOpts) => {
+      throwIfBrowserAborted(impOpts?.signal);
       const target = (impOpts?.target ?? options.defaultIoTarget ?? 'auto') as PdfIoTarget;
-      await pdf.importPdfFile(file, { target });
+      await pdf.importPdfFile(file, { target, signal: impOpts?.signal });
+      dirtyTracker.markDirty();
       return pdf.save();
     },
     save: async () => {
       await pdf.saveToHost();
     },
-    dispose: () => {
+    dispose: createIdempotentDispose(() => {
+      dirtyTracker.dispose();
       for (const emb of embedRegistry.listEmbeds(unitId)) {
         embedRegistry.removeEmbed(emb.id);
       }
       univer.dispose();
-    },
+    }),
   };
 }

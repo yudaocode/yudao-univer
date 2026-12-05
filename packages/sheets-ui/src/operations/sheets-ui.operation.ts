@@ -17,13 +17,16 @@ import {
   type SheetIoTarget,
 } from '@yudaocode/univer-sheets';
 import {
+  type IOpenSheetModalOptions,
   type IResolvedSheetsUIFeatures,
   ISheetsUIFeatureService,
   type IUniverSheetsUIFeatures,
   type SheetModalTabMode,
 } from '../services/sheets-ui-feature.service';
 
-export type { SheetModalTabMode };
+export type { IOpenSheetModalOptions, SheetModalTabMode };
+
+export type IOpenSheetModalOperationParams = IOpenSheetModalOptions;
 
 export const SHEET_INSPECTOR_SIDEBAR_ID = 'yudao.sheets.inspector.sidebar';
 export const SHEET_INSPECTOR_COMPONENT_KEY = 'yudao.sheets.inspector.component';
@@ -51,13 +54,24 @@ export const ToggleSheetInspectorOperation: IOperation = {
   },
 };
 
-export const OpenSheetModalOperation: IOperation<{ tab?: SheetModalTabMode }> = {
+function handleOpenModalOperation(
+  accessor: IAccessor,
+  params?: IOpenSheetModalOperationParams
+): boolean {
+  accessor.get(ISheetsUIFeatureService).openModal(params);
+  return true;
+}
+
+export const OpenSheetModalOperation: IOperation<IOpenSheetModalOperationParams> = {
   id: 'yudao-sheets-ui.operation.open-modal',
   type: CommandType.OPERATION,
-  handler: (accessor: IAccessor, params) => {
-    accessor.get(ISheetsUIFeatureService).openModal(params?.tab ?? 'export');
-    return true;
-  },
+  handler: handleOpenModalOperation,
+};
+
+export const OpenSheetIoModalOperation: IOperation<IOpenSheetModalOperationParams> = {
+  id: 'yudao-sheets-ui.operation.open-io-modal',
+  type: CommandType.OPERATION,
+  handler: handleOpenModalOperation,
 };
 
 /**
@@ -73,7 +87,11 @@ export function mergeImportedTemplateMetadata(
   return next;
 }
 
-export const ImportSheetFileOperation: IOperation<{ file?: File; target?: SheetIoTarget }> = {
+export const ImportSheetFileOperation: IOperation<{
+  file?: File;
+  target?: SheetIoTarget;
+  signal?: AbortSignal;
+}> = {
   id: 'yudao-sheets-ui.operation.import-file',
   type: CommandType.OPERATION,
   handler: (accessor: IAccessor, params) => {
@@ -98,8 +116,16 @@ export const ImportSheetFileOperation: IOperation<{ file?: File; target?: SheetI
       .importSheetWithReport(file, {
         unitId,
         target: params.target,
+        signal: params.signal,
       })
       .then((outcome) => {
+        if (params.signal?.aborted) {
+          const err =
+            typeof DOMException !== 'undefined'
+              ? new DOMException('The operation was aborted.', 'AbortError')
+              : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+          throw err;
+        }
         const imported = (outcome.snapshot ?? outcome.workbookData) as Record<string, any>;
         const prevMeta = templateService.getTemplateMetadata(unitId);
         const xmlMeta = (imported.__templateMetadata ?? {}) as Partial<ISheetTemplateMetadata>;

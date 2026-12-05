@@ -21,6 +21,7 @@ import type {
   ISheetFloatingChart,
   ISheetLifecycleHooks,
   ISheetLoopBlockConfig,
+  ISheetAllWorksheetsPaginationResult,
   ISheetPaginationOptions,
   ISheetPaginationResult,
   ISheetPhysicalPageSlice,
@@ -29,6 +30,7 @@ import type {
   ISheetQueryParamField,
   ISheetTemplateMetadata,
   ISheetTreeConfig,
+  ISheetWorksheetPageSet,
   SheetImplicitExpand,
   SheetPlaceholderSyntax,
 } from '../types/sheet-report';
@@ -7641,20 +7643,347 @@ export const expandWorkbookWithDataset = compileWorkbookWithDataset;
  * and evaluates page-scoped expressions (`=PAGESUM`, `=PAGEAVG`, `=PAGECOUNT`, `=PAGEMAX`, `=PAGEMIN`,
  * `=PAGENUM`, `=PAGETOTAL`, `=PAGEROWS`) independently per physical page!
  */
-export function paginateWorkbookSnapshot(
+function resolveActiveWorksheetId(snapshot: Partial<IWorkbookData>): string | undefined {
+  const ordered = (
+    snapshot.sheetOrder && snapshot.sheetOrder.length > 0
+      ? snapshot.sheetOrder
+      : Object.keys(snapshot.sheets ?? {})
+  ).filter((sid) => Boolean(snapshot.sheets?.[sid]));
+  const explicitActive = (snapshot as Record<string, any>).activeSheetId;
+  if (typeof explicitActive === 'string' && snapshot.sheets?.[explicitActive]) {
+    return explicitActive;
+  }
+  const statusActive = ordered.find(
+    (sid) => (snapshot.sheets?.[sid] as Record<string, any> | undefined)?.status === 1
+  );
+  return statusActive ?? ordered[0];
+}
+
+function sqrefStringToRanges(sqref: string | undefined): IRange[] {
+  if (!sqref) return [];
+  const out: IRange[] = [];
+  for (const token of sqref.trim().split(/\s+/)) {
+    if (!token) continue;
+    const parsed = parseA1Range(token);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+function rangesListToSqref(ranges: IRange[]): string {
+  return ranges
+    .map((r) => {
+      const a = cellCoordsToA1(r.startRow, r.startColumn);
+      const b = cellCoordsToA1(r.endRow, r.endColumn);
+      return a === b ? a : `${a}:${b}`;
+    })
+    .join(' ');
+}
+
+function intersectRangesWithLocalRowMap(
+  ranges: IRange[],
+  srcToLocalRow: Map<number, number>
+): IRange[] {
+  const out: IRange[] = [];
+  for (const rng of ranges) {
+    const hitLocals: number[] = [];
+    for (let r = rng.startRow; r <= rng.endRow; r++) {
+      const mapped = srcToLocalRow.get(r);
+      if (mapped !== undefined) hitLocals.push(mapped);
+    }
+    if (hitLocals.length === 0) continue;
+    hitLocals.sort((a, b) => a - b);
+    let runStart = hitLocals[0];
+    let runPrev = hitLocals[0];
+    for (let i = 1; i < hitLocals.length; i++) {
+      const cur = hitLocals[i];
+      if (cur === runPrev + 1) {
+        runPrev = cur;
+      } else {
+        out.push({
+          startRow: runStart,
+          endRow: runPrev,
+          startColumn: rng.startColumn,
+          endColumn: rng.endColumn,
+        });
+        runStart = cur;
+        runPrev = cur;
+      }
+    }
+    out.push({
+      startRow: runStart,
+      endRow: runPrev,
+      startColumn: rng.startColumn,
+      endColumn: rng.endColumn,
+    });
+  }
+  return out;
+}
+
+function sheetRowHeightPx(sheet: Partial<IWorksheetData> | undefined, row: number): number {
+  const rm = sheet?.rowData?.[row];
+  if (rm?.hd === 1) return 0;
+  return rm?.h ?? sheet?.defaultRowHeight ?? 24;
+}
+
+function pixelYToRowIndex(sheet: Partial<IWorksheetData> | undefined, yPx: number): {
+  row: number;
+  offsetPx: number;
+} {
+  const clampedY = Math.max(0, Number(yPx) || 0);
+  let r = 0;
+  let accY = 0;
+  while (r < 1048575) {
+    const rh = sheetRowHeightPx(sheet, r);
+    if (accY + rh > clampedY) {
+      return { row: r, offsetPx: clampedY - accY };
+    }
+    accY += rh;
+    r++;
+  }
+  return { row: r, offsetPx: 0 };
+}
+
+function rowIndexToPixelY(sheet: Partial<IWorksheetData> | undefined, targetRow: number): number {
+  let accY = 0;
+  for (let r = 0; r < targetRow; r++) {
+    accY += sheetRowHeightPx(sheet, r);
+  }
+  return accY;
+}
+
+function shiftDrawingItemForPage(
+  item: Record<string, any> | null | undefined,
+  srcToLocalRow: Map<number, number>,
+  srcSheet: Partial<IWorksheetData>,
+  outSheet: Partial<IWorksheetData>
+): Record<string, any> | null {
+  if (!item || typeof item !== 'object') return null;
+
+  const stKey = item.sheetTransform
+    ? 'sheetTransform'
+    : item.docTransform
+      ? 'docTransform'
+      : item.from
+        ? '__direct__'
+        : null;
+
+  if (stKey) {
+    const st = stKey === '__direct__' ? item : item[stKey];
+    const fromRow = typeof st?.from?.row === 'number' ? st.from.row : undefined;
+    if (fromRow !== undefined) {
+      const hasToRow = typeof st?.to?.row === 'number';
+      const endRow = hasToRow ? Math.max(fromRow, st.to.row) : fromRow;
+      const hitLocals: number[] = [];
+      let firstHitSrcRow = fromRow;
+      let foundFirst = false;
+      for (let r = fromRow; r <= endRow; r++) {
+        const mapped = srcToLocalRow.get(r);
+        if (mapped !== undefined) {
+          if (!foundFirst) {
+            firstHitSrcRow = r;
+            foundFirst = true;
+          }
+          hitLocals.push(mapped);
+        }
+      }
+      if (hitLocals.length === 0) return null;
+      hitLocals.sort((a, b) => a - b);
+      const nextFromRow = hitLocals[0];
+      const nextFromRowOffset = firstHitSrcRow > fromRow ? 0 : (st.from.rowOffset ?? 0);
+      const nextSt = {
+        ...st,
+        from: {
+          ...st.from,
+          row: nextFromRow,
+          ...(st.from.rowOffset !== undefined || firstHitSrcRow > fromRow
+            ? { rowOffset: nextFromRowOffset }
+            : {}),
+        },
+        ...(hasToRow
+          ? {
+              to: {
+                ...st.to,
+                row: hitLocals[hitLocals.length - 1],
+              },
+            }
+          : {}),
+      };
+      const cloned = {
+        ...item,
+        ...(stKey === '__direct__' ? nextSt : { [stKey]: nextSt }),
+      };
+      if (cloned.transform && typeof cloned.transform.top === 'number') {
+        cloned.transform = {
+          ...cloned.transform,
+          top: rowIndexToPixelY(outSheet, nextFromRow) + nextFromRowOffset,
+        };
+      }
+      return cloned;
+    }
+  }
+
+  if (typeof item.row === 'number') {
+    const sRow = item.row;
+    const eRow = typeof item.endRow === 'number' ? Math.max(sRow, item.endRow) : sRow;
+    const hitLocals: number[] = [];
+    for (let r = sRow; r <= eRow; r++) {
+      const mapped = srcToLocalRow.get(r);
+      if (mapped !== undefined) hitLocals.push(mapped);
+    }
+    if (hitLocals.length === 0) return null;
+    hitLocals.sort((a, b) => a - b);
+    return {
+      ...item,
+      row: hitLocals[0],
+      ...(typeof item.endRow === 'number' ? { endRow: hitLocals[hitLocals.length - 1] } : {}),
+    };
+  }
+
+  if (typeof item.top === 'number') {
+    const topPos = pixelYToRowIndex(srcSheet, item.top);
+    const h = Math.max(1, Number(item.height) || 24);
+    const botPos = pixelYToRowIndex(srcSheet, item.top + h - 1);
+    const hitSrcRows: number[] = [];
+    for (let r = topPos.row; r <= Math.max(topPos.row, botPos.row); r++) {
+      if (srcToLocalRow.has(r)) hitSrcRows.push(r);
+    }
+    if (hitSrcRows.length === 0) return null;
+    const firstSrc = hitSrcRows[0];
+    const localR = srcToLocalRow.get(firstSrc)!;
+    const nextTop =
+      rowIndexToPixelY(outSheet, localR) + (firstSrc === topPos.row ? topPos.offsetPx : 0);
+    return {
+      ...item,
+      top: nextTop,
+    };
+  }
+
+  return item;
+}
+
+function shiftChartsForPaginatedSheet(
+  charts: ISheetFloatingChart[] | undefined,
+  paginatedSid: string,
+  defaultFirstSid: string | undefined,
+  srcToLocalRow: Map<number, number>,
+  srcSheet: Partial<IWorksheetData>,
+  outSheet: Partial<IWorksheetData>
+): ISheetFloatingChart[] | undefined {
+  if (!Array.isArray(charts)) return charts;
+  const out: ISheetFloatingChart[] = [];
+  for (const chart of charts) {
+    if (!chart) continue;
+    const ownerSid = chart.sheetId || defaultFirstSid;
+    if (ownerSid !== paginatedSid) {
+      out.push(chart);
+      continue;
+    }
+    const shifted = shiftDrawingItemForPage(
+      chart as unknown as Record<string, any>,
+      srcToLocalRow,
+      srcSheet,
+      outSheet
+    );
+    if (shifted) {
+      out.push(shifted as unknown as ISheetFloatingChart);
+    }
+  }
+  return out;
+}
+
+function shiftTypedConditionalRules(
+  rules: any[] | undefined,
+  srcToLocalRow: Map<number, number>
+): any[] {
+  if (!Array.isArray(rules)) return [];
+  const out: any[] = [];
+  for (const rule of rules) {
+    if (!rule || typeof rule !== 'object') continue;
+    const rawRanges: IRange[] =
+      Array.isArray(rule.ranges) && rule.ranges.length > 0
+        ? rule.ranges
+        : sqrefStringToRanges(rule.sqref ?? rule.range);
+    const shiftedRanges = intersectRangesWithLocalRowMap(rawRanges, srcToLocalRow);
+    if (shiftedRanges.length === 0) continue;
+    const nextSqref = rangesListToSqref(shiftedRanges);
+    out.push({
+      ...rule,
+      ...(Array.isArray(rule.ranges) ? { ranges: shiftedRanges } : {}),
+      ...(typeof rule.sqref === 'string' ? { sqref: nextSqref } : {}),
+      ...(typeof rule.range === 'string' ? { range: nextSqref } : {}),
+    });
+  }
+  return out;
+}
+
+function shiftAutoFilterEntryForPage(
+  rawAf: Record<string, any> | null | undefined,
+  srcToLocalRow: Map<number, number>
+): Record<string, any> | null {
+  if (!rawAf || typeof rawAf !== 'object') return null;
+  let afRange: IRange | null = null;
+  let shapeKind: 'refObj' | 'refStr' | 'rangeObj' | 'rangeStr' | 'sqref' | 'direct' = 'refObj';
+
+  if (typeof rawAf.ref === 'string') {
+    afRange = parseA1Range(rawAf.ref);
+    shapeKind = 'refStr';
+  } else if (rawAf.ref && typeof rawAf.ref.startRow === 'number') {
+    afRange = rawAf.ref as IRange;
+    shapeKind = 'refObj';
+  } else if (typeof rawAf.range === 'string') {
+    afRange = parseA1Range(rawAf.range);
+    shapeKind = 'rangeStr';
+  } else if (rawAf.range && typeof rawAf.range.startRow === 'number') {
+    afRange = rawAf.range as IRange;
+    shapeKind = 'rangeObj';
+  } else if (typeof rawAf.sqref === 'string') {
+    afRange = parseA1Range(rawAf.sqref);
+    shapeKind = 'sqref';
+  } else if (typeof rawAf.startRow === 'number' && typeof rawAf.endRow === 'number') {
+    afRange = rawAf as IRange;
+    shapeKind = 'direct';
+  }
+
+  if (!afRange) return null;
+  const shifted = intersectRangesWithLocalRowMap([afRange], srcToLocalRow);
+  if (shifted.length === 0) return null;
+  const mergedShifted: IRange = {
+    startRow: shifted[0].startRow,
+    endRow: shifted[shifted.length - 1].endRow,
+    startColumn: afRange.startColumn,
+    endColumn: afRange.endColumn,
+  };
+  const nextSqref = rangesListToSqref([mergedShifted]);
+
+  const nextEntry: Record<string, any> = { ...rawAf };
+  if (Array.isArray(rawAf.cachedFilteredOut)) {
+    nextEntry.cachedFilteredOut = rawAf.cachedFilteredOut
+      .map((r: number) => srcToLocalRow.get(r))
+      .filter((r: number | undefined): r is number => r !== undefined);
+  }
+  if (shapeKind === 'refStr') nextEntry.ref = nextSqref;
+  else if (shapeKind === 'refObj') nextEntry.ref = mergedShifted;
+  else if (shapeKind === 'rangeStr') nextEntry.range = nextSqref;
+  else if (shapeKind === 'rangeObj') nextEntry.range = mergedShifted;
+  else if (shapeKind === 'sqref') nextEntry.sqref = nextSqref;
+  else Object.assign(nextEntry, mergedShifted);
+
+  return nextEntry;
+}
+
+function paginateSingleSheetInternal(
   snapshot: IWorkbookData,
   options: ISheetPaginationOptions
-): ISheetPaginationResult {
+): ISheetPaginationResult & { rowRanges: Array<{ startRow: number; endRow: number }> } {
   const pageSize = Math.max(1, Math.floor(options.pageSize || 100));
   const headerRows = Math.max(0, Math.floor(options.headerRows ?? 1));
 
-  const targetSheetIds = options.sheetId
-    ? [options.sheetId]
-    : snapshot.sheetOrder && snapshot.sheetOrder.length > 0
-      ? snapshot.sheetOrder
-      : Object.keys(snapshot.sheets ?? {});
-
-  const primarySheetId = targetSheetIds[0];
+  const defaultFirstSid =
+    snapshot.sheetOrder && snapshot.sheetOrder.length > 0
+      ? snapshot.sheetOrder[0]
+      : Object.keys(snapshot.sheets ?? {})[0];
+  const primarySheetId = options.sheetId ?? resolveActiveWorksheetId(snapshot);
   const primarySheet = primarySheetId ? snapshot.sheets?.[primarySheetId] : undefined;
   const primaryCells = primarySheet?.cellData ?? {};
   const primaryRowData = (primarySheet?.rowData ?? {}) as Record<number, Record<string, unknown>>;
@@ -7666,9 +7995,14 @@ export function paginateWorkbookSnapshot(
       maxDataRow = r;
     }
   }
+  for (const m of primarySheet?.mergeData ?? []) {
+    if (typeof m?.endRow === 'number' && m.endRow > maxDataRow) {
+      maxDataRow = m.endRow;
+    }
+  }
 
   // Detect explicit or trailing `=PAGE*` repeated footer rows
-  let footerRowIndices: number[] = [];
+  const footerRowIndices: number[] = [];
   if (typeof options.footerRows === 'number' && options.footerRows > 0 && maxDataRow >= headerRows) {
     const fCount = Math.min(maxDataRow - headerRows + 1, Math.floor(options.footerRows));
     for (let r = maxDataRow - fCount + 1; r <= maxDataRow; r++) {
@@ -7750,118 +8084,345 @@ export function paginateWorkbookSnapshot(
     }
   }
 
+  const getBodySliceForPage = (pageNum1Based: number): number[] => {
+    if (pageBodySlices) {
+      return pageBodySlices[pageNum1Based - 1] ?? [];
+    }
+    const sRow = headerRows + (pageNum1Based - 1) * pageSize;
+    const eRow =
+      totalDataRows > 0 ? Math.min(footerMaxExclusive, sRow + pageSize - 1) : headerRows - 1;
+    const rows: number[] = [];
+    for (let r = sRow; r <= eRow; r++) rows.push(r);
+    return rows;
+  };
+
+  const rowRanges: Array<{ startRow: number; endRow: number }> = [];
+  for (let p = 1; p <= totalPages; p++) {
+    const slice = getBodySliceForPage(p);
+    if (slice.length > 0) {
+      rowRanges.push({ startRow: slice[0], endRow: slice[slice.length - 1] });
+    } else if (maxDataRow >= 0) {
+      rowRanges.push({ startRow: 0, endRow: Math.min(maxDataRow, Math.max(0, headerRows - 1)) });
+    } else {
+      rowRanges.push({ startRow: 0, endRow: -1 });
+    }
+  }
+
   const buildSinglePageWorkbook = (pageNum1Based: number): IWorkbookData => {
+    // Keep ALL other worksheets 100% intact and un-truncated!
     const paginatedSheets: Record<string, Partial<IWorksheetData>> = { ...(snapshot.sheets ?? {}) };
+    if (!primarySheetId || !snapshot.sheets?.[primarySheetId]) {
+      return {
+        ...snapshot,
+        sheets: paginatedSheets as Record<string, IWorksheetData>,
+      };
+    }
 
-    for (const sid of targetSheetIds) {
-      const srcSheet = snapshot.sheets?.[sid];
-      if (!srcSheet) continue;
-      const srcCells = srcSheet.cellData ?? {};
-      const srcRowData = srcSheet.rowData ?? {};
-      const nextCells: IObjectMatrixPrimitiveType<ICellData> = {};
-      const nextRowData: Record<number, any> = {};
+    const sid = primarySheetId;
+    const srcSheet = snapshot.sheets[sid];
+    const srcCells = srcSheet.cellData ?? {};
+    const srcRowData = srcSheet.rowData ?? {};
+    const nextCells: IObjectMatrixPrimitiveType<ICellData> = {};
+    const nextRowData: Record<number, any> = {};
 
-      const headerRowIdxOut: number[] = [];
-      for (let hr = 0; hr < headerRows; hr++) {
-        headerRowIdxOut.push(hr);
-        if (srcCells[hr]) nextCells[hr] = srcCells[hr];
-        if (srcRowData[hr]) nextRowData[hr] = srcRowData[hr];
+    const srcToLocalRow = new Map<number, number>();
+    const headerRowIdxOut: number[] = [];
+    for (let hr = 0; hr < headerRows; hr++) {
+      headerRowIdxOut.push(hr);
+      srcToLocalRow.set(hr, hr);
+      if (srcCells[hr]) nextCells[hr] = { ...srcCells[hr] };
+      if (srcRowData[hr]) nextRowData[hr] = srcRowData[hr];
+    }
+
+    const bodySrcRows = getBodySliceForPage(pageNum1Based);
+    const bodyRowIdxOut: number[] = [];
+    let sliceHasPageExpr = headerOrFooterHasPageExpr;
+    bodySrcRows.forEach((srcR, idx) => {
+      const dstR = headerRows + idx;
+      bodyRowIdxOut.push(dstR);
+      srcToLocalRow.set(srcR, dstR);
+      if (srcCells[srcR]) {
+        nextCells[dstR] = { ...srcCells[srcR] };
+        if (!sliceHasPageExpr && rowHasPageScopedExpression(srcCells[srcR])) {
+          sliceHasPageExpr = true;
+        }
       }
+      if (srcRowData[srcR]) nextRowData[dstR] = srcRowData[srcR];
+    });
 
-      let bodySrcRows: number[];
-      if (pageBodySlices && sid === primarySheetId) {
-        bodySrcRows = pageBodySlices[pageNum1Based - 1] ?? [];
+    const footerRowIdxOut: number[] = [];
+    footerRowIndices.forEach((fSrcR, fIdx) => {
+      const dstR = headerRows + bodySrcRows.length + fIdx;
+      footerRowIdxOut.push(dstR);
+      srcToLocalRow.set(fSrcR, dstR);
+      if (srcCells[fSrcR]) nextCells[dstR] = { ...srcCells[fSrcR] };
+      if (srcRowData[fSrcR]) nextRowData[dstR] = srcRowData[fSrcR];
+    });
+
+    // Remap merges intersecting header, current body slice, or footer & carry continuation values
+    const nextMerges: IRange[] = [];
+    const srcToDstBody = new Map<number, number>();
+    bodySrcRows.forEach((srcR, idx) => srcToDstBody.set(srcR, headerRows + idx));
+    footerRowIndices.forEach((fSrcR, fIdx) =>
+      srcToDstBody.set(fSrcR, headerRows + bodySrcRows.length + fIdx)
+    );
+
+    for (const m of srcSheet.mergeData ?? []) {
+      if (m.endRow < headerRows) {
+        nextMerges.push({ ...m });
       } else {
-        const sRow = headerRows + (pageNum1Based - 1) * pageSize;
-        const eRow =
-          totalDataRows > 0
-            ? Math.min(footerMaxExclusive, sRow + pageSize - 1)
-            : headerRows - 1;
-        bodySrcRows = [];
-        for (let r = sRow; r <= eRow; r++) bodySrcRows.push(r);
-      }
-
-      const bodyRowIdxOut: number[] = [];
-      let sliceHasPageExpr = headerOrFooterHasPageExpr;
-      bodySrcRows.forEach((srcR, idx) => {
-        const dstR = headerRows + idx;
-        bodyRowIdxOut.push(dstR);
-        if (srcCells[srcR]) {
-          nextCells[dstR] = srcCells[srcR];
-          if (!sliceHasPageExpr && rowHasPageScopedExpression(srcCells[srcR])) {
-            sliceHasPageExpr = true;
+        const hitRows: number[] = [];
+        if (m.startRow < headerRows) {
+          for (let hr = m.startRow; hr < headerRows; hr++) {
+            hitRows.push(hr);
           }
         }
-        if (srcRowData[srcR]) nextRowData[dstR] = srcRowData[srcR];
-      });
-
-      const footerRowIdxOut: number[] = [];
-      footerRowIndices.forEach((fSrcR, fIdx) => {
-        const dstR = headerRows + bodySrcRows.length + fIdx;
-        footerRowIdxOut.push(dstR);
-        if (srcCells[fSrcR]) nextCells[dstR] = srcCells[fSrcR];
-        if (srcRowData[fSrcR]) nextRowData[dstR] = srcRowData[fSrcR];
-      });
-
-      // Remap merges intersecting header, current body slice, or footer
-      const nextMerges: IRange[] = [];
-      const srcToDstBody = new Map<number, number>();
-      bodySrcRows.forEach((srcR, idx) => srcToDstBody.set(srcR, headerRows + idx));
-      footerRowIndices.forEach((fSrcR, fIdx) =>
-        srcToDstBody.set(fSrcR, headerRows + bodySrcRows.length + fIdx)
-      );
-
-      for (const m of srcSheet.mergeData ?? []) {
-        if (m.endRow < headerRows) {
-          nextMerges.push({ ...m });
-        } else {
-          const hitRows: number[] = [];
-          for (let rr = m.startRow; rr <= m.endRow; rr++) {
-            const mapped = srcToDstBody.get(rr);
-            if (mapped !== undefined) hitRows.push(mapped);
+        for (let rr = Math.max(headerRows, m.startRow); rr <= m.endRow; rr++) {
+          const mapped = srcToDstBody.get(rr);
+          if (mapped !== undefined) hitRows.push(mapped);
+        }
+        if (hitRows.length > 0) {
+          const clampedStart = hitRows[0];
+          const clampedEnd = hitRows[hitRows.length - 1];
+          if (clampedEnd > clampedStart || m.endColumn > m.startColumn) {
+            nextMerges.push({
+              startRow: clampedStart,
+              endRow: clampedEnd,
+              startColumn: m.startColumn,
+              endColumn: m.endColumn,
+            });
           }
-          if (hitRows.length > 0) {
-            const clampedStart = hitRows[0];
-            const clampedEnd = hitRows[hitRows.length - 1];
-            if (clampedEnd > clampedStart || m.endColumn > m.startColumn) {
-              nextMerges.push({
-                startRow: clampedStart,
-                endRow: clampedEnd,
-                startColumn: m.startColumn,
-                endColumn: m.endColumn,
-              });
+
+          // Cross-page merged cell continuation value carry: if original top-left `m.startRow`
+          // lived on a previous page, copy `{ v, t, s, p, custom }` into `clampedStart`!
+          if (srcToLocalRow.get(m.startRow) !== clampedStart) {
+            const originCell = srcCells[m.startRow]?.[m.startColumn];
+            if (originCell) {
+              if (!nextCells[clampedStart]) {
+                nextCells[clampedStart] = {};
+              } else {
+                nextCells[clampedStart] = { ...nextCells[clampedStart] };
+              }
+              const existingTarget = nextCells[clampedStart][m.startColumn];
+              const carried: ICellData = {
+                ...(existingTarget ?? {}),
+                ...(originCell.v !== undefined ? { v: originCell.v } : {}),
+                ...(originCell.t !== undefined ? { t: originCell.t } : {}),
+                ...(originCell.s !== undefined
+                  ? { s: originCell.s }
+                  : existingTarget?.s !== undefined
+                    ? { s: existingTarget.s }
+                    : {}),
+                ...(originCell.p !== undefined ? { p: Tools.deepClone(originCell.p) } : {}),
+                ...(originCell.custom !== undefined
+                  ? { custom: Tools.deepClone(originCell.custom) }
+                  : {}),
+              };
+              nextCells[clampedStart][m.startColumn] = carried;
             }
           }
         }
       }
-
-      let outSheet: Partial<IWorksheetData> = {
-        ...srcSheet,
-        cellData: nextCells,
-        rowData: nextRowData,
-        mergeData: nextMerges,
-        rowCount: Math.max(20, headerRows + bodySrcRows.length + footerRowIndices.length + 6),
-      };
-
-      if (sliceHasPageExpr) {
-        const sliceDescriptor: ISheetPhysicalPageSlice = {
-          sheet: outSheet,
-          bodyRows: bodyRowIdxOut,
-          headerRows: headerRowIdxOut,
-          footerRows: footerRowIdxOut,
-          pageNumber: pageNum1Based,
-          totalPages,
-        };
-        outSheet = evaluatePageScopedExpressionsOnPages([sliceDescriptor])[0].sheet;
-      }
-
-      paginatedSheets[sid] = outSheet as IWorksheetData;
     }
 
-    return {
-      ...snapshot,
-      sheets: paginatedSheets,
+    let nextSheetCustom = srcSheet.custom
+      ? ({ ...(srcSheet.custom as Record<string, any>) } as Record<string, any>)
+      : undefined;
+    if (nextSheetCustom) {
+      if (Array.isArray(nextSheetCustom.conditionalRules)) {
+        nextSheetCustom.conditionalRules = shiftTypedConditionalRules(
+          nextSheetCustom.conditionalRules,
+          srcToLocalRow
+        );
+      }
+      if (nextSheetCustom.autoFilter) {
+        const shiftedAf = shiftAutoFilterEntryForPage(nextSheetCustom.autoFilter, srcToLocalRow);
+        if (shiftedAf) nextSheetCustom.autoFilter = shiftedAf;
+        else delete nextSheetCustom.autoFilter;
+      }
+    }
+
+    let outSheet: Partial<IWorksheetData> = {
+      ...srcSheet,
+      cellData: nextCells,
+      rowData: nextRowData,
+      mergeData: nextMerges,
+      ...(nextSheetCustom !== undefined ? { custom: nextSheetCustom } : {}),
+      rowCount: Math.max(20, headerRows + bodySrcRows.length + footerRowIndices.length + 6),
     };
+
+    if (sliceHasPageExpr) {
+      const sliceDescriptor: ISheetPhysicalPageSlice = {
+        sheet: outSheet,
+        bodyRows: bodyRowIdxOut,
+        headerRows: headerRowIdxOut,
+        footerRows: footerRowIdxOut,
+        pageNumber: pageNum1Based,
+        totalPages,
+      };
+      outSheet = evaluatePageScopedExpressionsOnPages([sliceDescriptor])[0].sheet;
+    }
+
+    paginatedSheets[sid] = outSheet as IWorksheetData;
+
+    // Shift/clip per-page auxiliary structures (`SHEET_DRAWING_PLUGIN`, `SHEET_CONDITIONAL_FORMATTING_PLUGIN`,
+    // `SHEET_AUTO_FILTER_PLUGIN`, `YUDAO_SHEETS_TEMPLATE_RESOURCE` / template floating charts)
+    const snapshotAny = snapshot as Record<string, any>;
+    let nextResources = snapshot.resources;
+    if (Array.isArray(snapshot.resources) && snapshot.resources.length > 0) {
+      nextResources = snapshot.resources.map((res) => {
+        if (!res?.data) return res;
+        try {
+          const parsed = JSON.parse(res.data);
+          if (!parsed || typeof parsed !== 'object') return res;
+
+          if (res.name === 'SHEET_DRAWING_PLUGIN') {
+            const rawSheetEntry = parsed[sid];
+            if (!rawSheetEntry || typeof rawSheetEntry !== 'object') return res;
+            const hasEnvelope = Boolean(rawSheetEntry.data && typeof rawSheetEntry.data === 'object');
+            const dataMap: Record<string, any> = hasEnvelope ? rawSheetEntry.data : rawSheetEntry;
+            const orderedIds: string[] =
+              hasEnvelope && Array.isArray(rawSheetEntry.order)
+                ? rawSheetEntry.order
+                : Object.keys(dataMap);
+            const nextDataMap: Record<string, any> = {};
+            const nextOrder: string[] = [];
+            for (const dId of orderedIds) {
+              const shiftedItem = shiftDrawingItemForPage(
+                dataMap[dId],
+                srcToLocalRow,
+                srcSheet,
+                outSheet
+              );
+              if (shiftedItem) {
+                nextDataMap[dId] = shiftedItem;
+                nextOrder.push(dId);
+              }
+            }
+            const nextParsed = { ...parsed };
+            if (nextOrder.length > 0) {
+              nextParsed[sid] = hasEnvelope
+                ? { ...rawSheetEntry, data: nextDataMap, order: nextOrder }
+                : nextDataMap;
+            } else {
+              delete nextParsed[sid];
+            }
+            return { ...res, data: JSON.stringify(nextParsed) };
+          }
+
+          if (
+            res.name === 'SHEET_CONDITIONAL_FORMATTING_PLUGIN' ||
+            res.name.includes('CONDITIONAL_FORMATTING')
+          ) {
+            if (!Array.isArray(parsed[sid])) return res;
+            const nextList = shiftTypedConditionalRules(parsed[sid], srcToLocalRow);
+            const nextParsed = { ...parsed };
+            if (nextList.length > 0) nextParsed[sid] = nextList;
+            else delete nextParsed[sid];
+            return { ...res, data: JSON.stringify(nextParsed) };
+          }
+
+          if (res.name === 'SHEET_AUTO_FILTER_PLUGIN' || res.name.includes('AUTO_FILTER')) {
+            if (!parsed[sid]) return res;
+            const nextAf = shiftAutoFilterEntryForPage(parsed[sid], srcToLocalRow);
+            const nextParsed = { ...parsed };
+            if (nextAf) nextParsed[sid] = nextAf;
+            else delete nextParsed[sid];
+            return { ...res, data: JSON.stringify(nextParsed) };
+          }
+
+          if (
+            res.name === 'SHEET_TEMPLATE_METADATA_PLUGIN' ||
+            res.name === 'YUDAO_SHEET_TEMPLATE_META' ||
+            res.name === 'YUDAO_SHEETS_TEMPLATE_RESOURCE'
+          ) {
+            const nextMeta = { ...parsed };
+            let mutated = false;
+            if (Array.isArray(parsed.charts)) {
+              nextMeta.charts = shiftChartsForPaginatedSheet(
+                parsed.charts,
+                sid,
+                defaultFirstSid,
+                srcToLocalRow,
+                srcSheet,
+                outSheet
+              );
+              mutated = true;
+            }
+            if (Array.isArray(parsed.drawings)) {
+              nextMeta.drawings = parsed.drawings
+                .map((d: any) =>
+                  (d?.sheetId ?? defaultFirstSid) === sid
+                    ? shiftDrawingItemForPage(d, srcToLocalRow, srcSheet, outSheet)
+                    : d
+                )
+                .filter(Boolean);
+              mutated = true;
+            }
+            return mutated ? { ...res, data: JSON.stringify(nextMeta) } : res;
+          }
+        } catch {
+          return res;
+        }
+        return res;
+      });
+    }
+
+    const outWb: IWorkbookData & Record<string, any> = {
+      ...snapshot,
+      sheets: paginatedSheets as Record<string, IWorksheetData>,
+      ...(nextResources !== undefined ? { resources: nextResources } : {}),
+    };
+
+    if (snapshotAny.conditionalRules && typeof snapshotAny.conditionalRules === 'object') {
+      if (Array.isArray(snapshotAny.conditionalRules)) {
+        if (sid === defaultFirstSid) {
+          outWb.conditionalRules = shiftTypedConditionalRules(
+            snapshotAny.conditionalRules,
+            srcToLocalRow
+          );
+        }
+      } else if (Array.isArray(snapshotAny.conditionalRules[sid])) {
+        outWb.conditionalRules = {
+          ...snapshotAny.conditionalRules,
+          [sid]: shiftTypedConditionalRules(snapshotAny.conditionalRules[sid], srcToLocalRow),
+        };
+      }
+    }
+
+    if (snapshotAny.__templateMetadata && typeof snapshotAny.__templateMetadata === 'object') {
+      const prevMeta = snapshotAny.__templateMetadata;
+      if (Array.isArray(prevMeta.charts) || Array.isArray(prevMeta.drawings)) {
+        outWb.__templateMetadata = {
+          ...prevMeta,
+          ...(Array.isArray(prevMeta.charts)
+            ? {
+                charts: shiftChartsForPaginatedSheet(
+                  prevMeta.charts,
+                  sid,
+                  defaultFirstSid,
+                  srcToLocalRow,
+                  srcSheet,
+                  outSheet
+                ),
+              }
+            : {}),
+          ...(Array.isArray(prevMeta.drawings)
+            ? {
+                drawings: prevMeta.drawings
+                  .map((d: any) =>
+                    (d?.sheetId ?? defaultFirstSid) === sid
+                      ? shiftDrawingItemForPage(d, srcToLocalRow, srcSheet, outSheet)
+                      : d
+                  )
+                  .filter(Boolean),
+              }
+            : {}),
+        };
+      }
+    }
+
+    return outWb;
   };
 
   // Build all `pages` when `options.page` was omitted or when multi-page count is moderate with page formulas/breaks
@@ -7882,6 +8443,7 @@ export function paginateWorkbookSnapshot(
       currentPage,
       pageSize,
       headerRows,
+      rowRanges,
     };
   }
 
@@ -7892,6 +8454,65 @@ export function paginateWorkbookSnapshot(
     currentPage,
     pageSize,
     headerRows,
+    rowRanges,
+  };
+}
+
+/**
+ * Big-data & physical report pagination slicer (`O(pageSize)` memory & latency).
+ * When `options.sheetId` is omitted, paginates ONLY the active worksheet while leaving all other
+ * worksheets 100% intact. Preserves fixed `headerRows`, carries cross-page merged continuation cell
+ * values/styles, shifts drawings/charts/conditional-formatting/auto-filter ranges to page-local row
+ * coordinates, and evaluates page-scoped expressions independently per page.
+ */
+export function paginateWorkbookSnapshot(
+  snapshot: IWorkbookData,
+  options: ISheetPaginationOptions
+): ISheetPaginationResult {
+  const res = paginateSingleSheetInternal(snapshot, options);
+  return {
+    snapshot: res.snapshot,
+    ...(res.pages ? { pages: res.pages } : {}),
+    totalDataRows: res.totalDataRows,
+    totalPages: res.totalPages,
+    currentPage: res.currentPage,
+    pageSize: res.pageSize,
+    headerRows: res.headerRows,
+  };
+}
+
+/**
+ * Paginates every worksheet in `snapshot` independently in one call for multi-tab host viewers.
+ */
+export function paginateAllWorksheets(
+  snapshot: IWorkbookData,
+  options: Omit<ISheetPaginationOptions, 'sheetId' | 'page'> & { page?: number }
+): ISheetAllWorksheetsPaginationResult {
+  const sheetOrder = (
+    snapshot.sheetOrder && snapshot.sheetOrder.length > 0
+      ? snapshot.sheetOrder
+      : Object.keys(snapshot.sheets ?? {})
+  ).filter((sid) => Boolean(snapshot.sheets?.[sid]));
+  const activeSheetId = resolveActiveWorksheetId(snapshot) ?? '';
+  const bySheetId: Record<string, ISheetWorksheetPageSet> = {};
+
+  for (const sid of sheetOrder) {
+    const paged = paginateSingleSheetInternal(snapshot, {
+      ...options,
+      sheetId: sid,
+      page: undefined,
+    });
+    bySheetId[sid] = {
+      pages: paged.pages ?? [paged.snapshot],
+      totalPages: paged.totalPages,
+      rowRanges: paged.rowRanges,
+    };
+  }
+
+  return {
+    sheetOrder,
+    activeSheetId,
+    bySheetId,
   };
 }
 

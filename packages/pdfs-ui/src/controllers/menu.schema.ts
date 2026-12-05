@@ -35,6 +35,7 @@ import {
 } from '../operations/pdf-ui.operation';
 import {
   IPdfsUIFeatureService,
+  type IResolvedPdfIoModalConfig,
   type IResolvedPdfsUIFeatures,
   isPdfElementTypeAllowed,
 } from '../services/pdfs-ui-feature.service';
@@ -65,7 +66,11 @@ function createBtn(config: {
   params?: Record<string, unknown>;
   requiresEditor?: boolean;
   elementTypeGate?: PdfElementType;
-  hiddenWhen?: (features: IResolvedPdfsUIFeatures, editorEnabled: boolean) => boolean;
+  hiddenWhen?: (
+    features: IResolvedPdfsUIFeatures,
+    editorEnabled: boolean,
+    ioModal: IResolvedPdfIoModalConfig
+  ) => boolean;
 }): (accessor: IAccessor) => IMenuButtonItem {
   return (accessor: IAccessor) => {
     const featService = accessor.get(IPdfsUIFeatureService);
@@ -82,13 +87,17 @@ function createBtn(config: {
       icon: config.icon,
       params: config.params,
       hidden$: needsHiddenObs
-        ? combineLatest([featService.features$, featService.editorEnabled$]).pipe(
-            map(([f, editorEnabled]) => {
+        ? combineLatest([
+            featService.features$,
+            featService.editorEnabled$,
+            featService.ioModal$,
+          ]).pipe(
+            map(([f, editorEnabled, ioModal]) => {
               if (requiresEditor && !editorEnabled) return true;
               if (config.elementTypeGate && !isPdfElementTypeAllowed(config.elementTypeGate, f)) {
                 return true;
               }
-              return config.hiddenWhen ? config.hiddenWhen(f, editorEnabled) : false;
+              return config.hiddenWhen ? config.hiddenWhen(f, editorEnabled, ioModal) : false;
             })
           )
         : undefined,
@@ -396,7 +405,7 @@ export const UploadBasePdfMenuFactory = createBtn({
   label: 'pdfs.ribbon.importPdf',
   icon: 'PdfUploadIcon',
   requiresEditor: true,
-  hiddenWhen: (f) => !f.basePdfOverlay,
+  hiddenWhen: (f, _editor, ioModal) => !f.basePdfOverlay || !ioModal.tabs.includes('import'),
 });
 
 export const OpenJsonExchangeMenuFactory = createBtn({
@@ -407,6 +416,7 @@ export const OpenJsonExchangeMenuFactory = createBtn({
   icon: 'PdfJsonIcon',
   params: { tab: 'json' },
   requiresEditor: true,
+  hiddenWhen: (_f, _editor, ioModal) => !ioModal.tabs.includes('json'),
 });
 
 export const ToggleInspectorMenuFactory = createBtn({
@@ -422,7 +432,6 @@ export const OpenPdfPreviewMenuFactory = createBtn({
   title: 'pdfs.ribbon.previewPdf',
   label: 'pdfs.ribbon.previewPdf',
   icon: 'PdfPreviewIcon',
-  params: { tab: 'preview' },
 });
 
 export const PrintPdfMenuFactory = createBtn({

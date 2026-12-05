@@ -14,27 +14,25 @@ import {
   FillSheetSampleDatasetOperation,
   ImportSheetFileOperation,
   openSheetInspectorSidebar,
+  OpenSheetIoModalOperation,
   OpenSheetModalOperation,
   SHEET_INSPECTOR_COMPONENT_KEY,
   ToggleSheetInspectorOperation,
   UpdateSheetsUIFeaturesOperation,
 } from '../operations/sheets-ui.operation';
-import {
-  ISheetsUIFeatureService,
-  type IUniverSheetsUIFeatures,
-} from '../services/sheets-ui-feature.service';
+import { ISheetsUIFeatureService } from '../services/sheets-ui-feature.service';
 import { SheetInspectorPanel } from '../views/inspector/SheetInspectorPanel';
 import { SheetLeftSidebar } from '../views/left-sidebar/SheetLeftSidebar';
 import { SheetPreviewAndIoModal } from '../views/modal/SheetPreviewAndIoModal';
 import { SheetRichOverlayHost } from '../views/overlay/SheetRichOverlayHost';
+import type {
+  ISheetIoModalConfig,
+  IUniverSheetsExtUIConfig,
+  IUniverSheetsUIConfig,
+} from './config.schema';
 import { yudaoSheetsMenuSchema } from './menu.schema';
 
-export interface IUniverSheetsExtUIConfig {
-  /** Whether to open the right inspector sidebar on startup when report features are enabled */
-  defaultOpenInspector?: boolean;
-  /** On-demand enterprise dataset expansion & print features (all `false` by default) */
-  features?: IUniverSheetsUIFeatures;
-}
+export type { ISheetIoModalConfig, IUniverSheetsExtUIConfig, IUniverSheetsUIConfig };
 
 export class SheetsExtUIController extends Disposable {
   constructor(
@@ -104,6 +102,7 @@ export class SheetsExtUIController extends Disposable {
     const ops = [
       ToggleSheetInspectorOperation,
       OpenSheetModalOperation,
+      OpenSheetIoModalOperation,
       ImportSheetFileOperation,
       FillSheetSampleDatasetOperation,
       UpdateSheetsUIFeaturesOperation,

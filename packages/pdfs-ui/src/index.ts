@@ -6,6 +6,7 @@ export {
 export {
   AdjustPdfZoomOperation,
   InsertPdfPresetElementOperation,
+  type IOpenPdfPreviewOperationParams,
   type IPrintPdfOperationParams,
   type IUploadBasePdfOperationParams,
   openPdfInspectorSidebar,
@@ -31,14 +32,19 @@ export {
 } from './operations/pdf-ui.operation';
 export { UNIVER_PDFS_UI_PLUGIN_NAME, UniverPdfsUIPlugin } from './plugin';
 export {
+  ALL_PDF_IO_MODAL_TABS,
+  clampPdfModalTab,
+  type IPdfIoModalConfig,
   IPdfsUIFeatureService,
   type IReportWidgetsConfig,
+  type IResolvedPdfIoModalConfig,
   type IResolvedPdfsUIFeatures,
   isPdfElementTypeAllowed,
   isPdfShapeTypeAllowed,
   type IUniverPdfsUIFeatures,
   PdfsUIFeatureService,
   type PdfShapeKind,
+  resolvePdfIoModalConfig,
   resolvePdfsUIFeatures,
 } from './services/pdfs-ui-feature.service';
 export {
@@ -56,8 +62,11 @@ export { PdfStatusBar } from './views/footer/PdfStatusBar';
 export { PdfInspectorPanel, PdfInspectorPanel as PdfInspectorSidebar } from './views/inspector/PdfInspectorPanel';
 export { PdfLeftSidebar } from './views/left-sidebar/PdfLeftSidebar';
 export {
+  applyStagedPdfImportToUnit,
+  executeGuardedStagedImport,
   type IPdfModalIoErrorState,
   type IPdfUnifiedIoSectionProps,
+  type IStagedImportSeqRef,
   PdfPreviewModal,
   PdfUnifiedIoSection,
   resolveInitialModalIoTarget,

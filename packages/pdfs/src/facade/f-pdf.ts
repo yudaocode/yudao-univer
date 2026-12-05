@@ -10,6 +10,7 @@ import {
   comparePdfUnits,
   convertPdfBytesToDocxBytes,
   convertPdfUnitToCsv,
+  createPdfAbortError,
   DeleteSelectedPdfElementsCommand,
   detectFormFieldsFromPageSpans,
   DistributeSelectedPdfElementsCommand,
@@ -545,23 +546,33 @@ export class FPdf {
 
   async importPdfFile(
     file: File,
-    options?: { target?: PdfIoTarget }
+    options?: { target?: PdfIoTarget; password?: string; signal?: AbortSignal }
   ): Promise<IPdfImportOutcome> {
+    if (options?.signal?.aborted) {
+      throw createPdfAbortError(options.signal);
+    }
     const ioService = this._injector.get(IPdfIoService);
     const outcome = await ioService.importPdf(file, {
       unitId: this.getId(),
       snapshot: this.save(),
       target: options?.target,
+      password: options?.password,
+      signal: options?.signal,
     });
+    if (options?.signal?.aborted) {
+      throw createPdfAbortError(options.signal);
+    }
 
-    if (outcome.mode === 'snapshot') {
-      this.loadSnapshot(outcome.snapshot);
-    } else {
-      this._commandService.syncExecuteCommand(ImportPdfSourceCommand.id, {
-        unitId: this.getId(),
-        sourceDocumentRef: outcome.sourceDocumentRef,
-        pageSizes: outcome.pageSizes,
-      });
+    const applied =
+      outcome.mode === 'snapshot'
+        ? this.loadSnapshot(outcome.snapshot)
+        : this._commandService.syncExecuteCommand(ImportPdfSourceCommand.id, {
+            unitId: this.getId(),
+            sourceDocumentRef: outcome.sourceDocumentRef,
+            pageSizes: outcome.pageSizes,
+          });
+    if (!applied) {
+      throw new Error(`[UniverPdfs] Failed to apply imported PDF outcome onto unit "${this.getId()}".`);
     }
     return outcome;
   }
@@ -572,7 +583,7 @@ export class FPdf {
    */
   async exportPdf(
     data?: Record<string, unknown>,
-    options?: { target?: PdfIoTarget } & IPdfExportOptions
+    options?: { target?: PdfIoTarget; signal?: AbortSignal } & IPdfExportOptions
   ): Promise<Uint8Array> {
     return this._injector.get(IPdfIoService).exportPdf({
       unitId: this.getId(),
@@ -580,6 +591,7 @@ export class FPdf {
       data,
       options,
       target: options?.target,
+      signal: options?.signal,
     });
   }
 

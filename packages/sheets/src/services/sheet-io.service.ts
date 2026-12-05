@@ -3,10 +3,16 @@ import {
   createIdentifier,
   Disposable,
   generateRandomId,
+  type IAccessor,
   type ICellData,
+  Injector,
+  IUniverInstanceService,
   type IWorkbookData,
   LocaleType,
   type Nullable,
+  Optional,
+  UniverInstanceType,
+  type Workbook,
 } from '@univerjs/core';
 import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import { exportWorkbookToPdfBytes } from '../exporter/sheet-pdf-exporter';
@@ -23,9 +29,12 @@ import {
   exportSheetPrintHtml,
   exportWorksheetCsv,
   exportXlsxBytes,
+  type IXlsxFidelityDeclaration,
   type IXlsxImportWarning,
   parseXlsxBytesWithReport,
+  XLSX_FIDELITY_DECLARATION,
 } from '../exporter/xlsx-exporter';
+import { ISheetTemplateService } from './sheet-template.service';
 import type {
   ISheetDictOption,
   ISheetDrillDownEvent,
@@ -144,6 +153,7 @@ export interface ISheetIoCapabilities {
     import: Record<string, ISheetIoFormatTargetCapability>;
     export: Record<string, ISheetIoFormatTargetCapability>;
   };
+  xlsxFidelity: IXlsxFidelityDeclaration;
 }
 
 export type ISheetImportWarningInput =
@@ -171,8 +181,28 @@ export interface ISheetImportOutcomeReport {
   fileName: string;
 }
 
+export interface ISheetImportOptions {
+  unitId?: string;
+  target?: SheetIoTarget;
+  signal?: AbortSignal;
+}
+
+export interface ISheetExportOptions {
+  unitId?: string;
+  snapshot?: IWorkbookData;
+  format?: SheetExportFormat;
+  sheetId?: string;
+  data?: Record<string, unknown>;
+  printConfig?: Partial<ISheetPrintConfig>;
+  metadata?: ISheetTemplateMetadata;
+  implicitExpand?: SheetImplicitExpand;
+  target?: SheetIoTarget;
+  signal?: AbortSignal;
+}
+
 export interface ISheetImportContext {
   unitId?: string;
+  signal?: AbortSignal;
   defaultImport: (file: File) => Promise<Partial<IWorkbookData>>;
 }
 
@@ -182,6 +212,7 @@ export interface ISheetExportContext {
   format: SheetExportFormat;
   data?: Record<string, unknown>;
   printConfig?: Partial<ISheetPrintConfig>;
+  signal?: AbortSignal;
   defaultExport: () => Promise<Uint8Array>;
 }
 
@@ -238,10 +269,14 @@ export interface ISheetIoService {
   getDefaultIoTarget(): SheetIoTarget;
   setDefaultIoTarget(target: SheetIoTarget): void;
   getIoCapabilities(): ISheetIoCapabilities;
-  importSheet(file: File, unitId?: string, options?: { target?: SheetIoTarget }): Promise<Partial<IWorkbookData>>;
+  importSheet(
+    file: File,
+    unitId?: string,
+    options?: ISheetImportOptions
+  ): Promise<Partial<IWorkbookData>>;
   importSheetWithReport(
     file: File,
-    options?: { unitId?: string; target?: SheetIoTarget }
+    options?: ISheetImportOptions
   ): Promise<ISheetImportOutcomeReport>;
   exportSheet(params: {
     unitId: string;
@@ -253,7 +288,12 @@ export interface ISheetIoService {
     metadata?: ISheetTemplateMetadata;
     implicitExpand?: SheetImplicitExpand;
     target?: SheetIoTarget;
+    signal?: AbortSignal;
   }): Promise<Uint8Array>;
+  exportSheetFromUnit(
+    unitOrOptions?: string | Workbook | ISheetExportOptions,
+    options?: ISheetExportOptions
+  ): Promise<Uint8Array>;
   saveToHost(context: ISheetSaveContext): Promise<boolean>;
   triggerDrillDown(event: ISheetDrillDownEvent): void;
   submitFillData(
@@ -344,6 +384,157 @@ async function normalizeToUint8Array(raw: Uint8Array | ArrayBuffer | Blob): Prom
   return new Uint8Array(await raw.arrayBuffer());
 }
 
+function createAbortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  if (reason instanceof Error && reason.name === 'AbortError') {
+    return reason;
+  }
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('The operation was aborted.', 'AbortError');
+  }
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createAbortError(signal);
+  }
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(createAbortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(createAbortError(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) {
+          reject(createAbortError(signal));
+          return;
+        }
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) {
+          reject(createAbortError(signal));
+          return;
+        }
+        reject(error);
+      }
+    );
+  });
+}
+
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  return Boolean(
+    signal?.aborted ||
+      (err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError')
+  );
+}
+
+export function getSheetIoCapabilities(
+  adapter: ISheetIoAdapter = { name: 'frontend-default' },
+  defaultIoTarget: SheetIoTarget = adapter.defaultIoTarget ?? 'auto'
+): ISheetIoCapabilities {
+  const hasServerImport = Boolean(adapter.importSheet);
+  const hasServerExport = Boolean(adapter.exportSheet);
+  const hasServerIo = hasServerImport || hasServerExport;
+
+  const browserFmtCfg = adapter.browserFormats;
+  const browserImportSet =
+    browserFmtCfg === false
+      ? new Set<string>()
+      : typeof browserFmtCfg === 'object' && Array.isArray(browserFmtCfg.import)
+        ? new Set(browserFmtCfg.import.map(normalizeFormatToken))
+        : DEFAULT_BROWSER_IMPORT_FORMATS;
+  const browserExportSet =
+    browserFmtCfg === false
+      ? new Set<string>()
+      : typeof browserFmtCfg === 'object' && Array.isArray(browserFmtCfg.export)
+        ? new Set(browserFmtCfg.export.map(normalizeFormatToken))
+        : DEFAULT_BROWSER_EXPORT_FORMATS;
+
+  const serverImportSet = Array.isArray(adapter.serverFormats?.import)
+    ? new Set(adapter.serverFormats.import.map(normalizeFormatToken))
+    : null;
+  const serverExportSet = Array.isArray(adapter.serverFormats?.export)
+    ? new Set(adapter.serverFormats.export.map(normalizeFormatToken))
+    : null;
+
+  const resolveOpDefaultTarget = (serverSupported: boolean): 'browser' | 'server' => {
+    if (defaultIoTarget === 'server') return 'server';
+    if (defaultIoTarget === 'browser') return 'browser';
+    return serverSupported ? 'server' : 'browser';
+  };
+
+  const importFormats: Record<string, ISheetIoFormatTargetCapability> = {};
+  const exportFormats: Record<string, ISheetIoFormatTargetCapability> = {};
+  for (const fmt of SHEET_IO_FORMAT_LIST) {
+    const bImp = browserImportSet.has(fmt);
+    const sImp = hasServerImport && (serverImportSet ? serverImportSet.has(fmt) : true);
+    importFormats[fmt] = {
+      browser: bImp,
+      server: sImp,
+      defaultTarget: resolveOpDefaultTarget(sImp),
+    };
+
+    const bExp = browserExportSet.has(fmt);
+    const sExp = hasServerExport && (serverExportSet ? serverExportSet.has(fmt) : true);
+    exportFormats[fmt] = {
+      browser: bExp,
+      server: sExp,
+      defaultTarget: resolveOpDefaultTarget(sExp),
+    };
+  }
+
+  const recommendedDefaultTarget: 'server' | 'browser' =
+    defaultIoTarget === 'browser'
+      ? 'browser'
+      : defaultIoTarget === 'server'
+        ? 'server'
+        : hasServerIo
+          ? 'server'
+          : 'browser';
+
+  return {
+    browser: {
+      importXlsx: true,
+      importXls: true,
+      importCsv: true,
+      importXml: true,
+      exportXlsx: true,
+      exportXls: true,
+      exportCsv: true,
+      exportHtml: true,
+      exportPdf: true,
+      exportDocx: true,
+      exportXml: true,
+    },
+    server: {
+      adapterName: adapter.name || 'frontend-default',
+      importSheet: hasServerImport,
+      exportSheet: hasServerExport,
+      onSave: Boolean(adapter.onSave),
+    },
+    defaultIoTarget,
+    recommendedDefaultTarget,
+    formats: {
+      import: importFormats,
+      export: exportFormats,
+    },
+    xlsxFidelity: XLSX_FIDELITY_DECLARATION,
+  };
+}
+
 export class SheetIoService extends Disposable implements ISheetIoService {
   private readonly _adapter$ = new BehaviorSubject<ISheetIoAdapter>({ name: 'frontend-default' });
   private readonly _defaultIoTarget$ = new BehaviorSubject<SheetIoTarget>('auto');
@@ -354,7 +545,12 @@ export class SheetIoService extends Disposable implements ISheetIoService {
   readonly drillDown$ = this._drillDown$.asObservable();
   readonly fillSubmitted$ = this._fillSubmitted$.asObservable();
 
-  constructor() {
+  constructor(
+    @Optional(IUniverInstanceService)
+    private readonly _univerInstanceService?: IUniverInstanceService,
+    @Optional(ISheetTemplateService)
+    private readonly _templateService?: ISheetTemplateService
+  ) {
     super();
     this.disposeWithMe({
       dispose: () => {
@@ -386,101 +582,15 @@ export class SheetIoService extends Disposable implements ISheetIoService {
   }
 
   getIoCapabilities(): ISheetIoCapabilities {
-    const adapter = this._adapter$.getValue();
-    const defaultIoTarget = this._defaultIoTarget$.getValue();
-    const hasServerImport = Boolean(adapter.importSheet);
-    const hasServerExport = Boolean(adapter.exportSheet);
-    const hasServerIo = hasServerImport || hasServerExport;
-
-    const browserFmtCfg = adapter.browserFormats;
-    const browserImportSet =
-      browserFmtCfg === false
-        ? new Set<string>()
-        : typeof browserFmtCfg === 'object' && Array.isArray(browserFmtCfg.import)
-          ? new Set(browserFmtCfg.import.map(normalizeFormatToken))
-          : DEFAULT_BROWSER_IMPORT_FORMATS;
-    const browserExportSet =
-      browserFmtCfg === false
-        ? new Set<string>()
-        : typeof browserFmtCfg === 'object' && Array.isArray(browserFmtCfg.export)
-          ? new Set(browserFmtCfg.export.map(normalizeFormatToken))
-          : DEFAULT_BROWSER_EXPORT_FORMATS;
-
-    const serverImportSet = Array.isArray(adapter.serverFormats?.import)
-      ? new Set(adapter.serverFormats.import.map(normalizeFormatToken))
-      : null;
-    const serverExportSet = Array.isArray(adapter.serverFormats?.export)
-      ? new Set(adapter.serverFormats.export.map(normalizeFormatToken))
-      : null;
-
-    const resolveOpDefaultTarget = (serverSupported: boolean): 'browser' | 'server' => {
-      if (defaultIoTarget === 'server') return 'server';
-      if (defaultIoTarget === 'browser') return 'browser';
-      return serverSupported ? 'server' : 'browser';
-    };
-
-    const importFormats: Record<string, ISheetIoFormatTargetCapability> = {};
-    const exportFormats: Record<string, ISheetIoFormatTargetCapability> = {};
-    for (const fmt of SHEET_IO_FORMAT_LIST) {
-      const bImp = browserImportSet.has(fmt);
-      const sImp = hasServerImport && (serverImportSet ? serverImportSet.has(fmt) : true);
-      importFormats[fmt] = {
-        browser: bImp,
-        server: sImp,
-        defaultTarget: resolveOpDefaultTarget(sImp),
-      };
-
-      const bExp = browserExportSet.has(fmt);
-      const sExp = hasServerExport && (serverExportSet ? serverExportSet.has(fmt) : true);
-      exportFormats[fmt] = {
-        browser: bExp,
-        server: sExp,
-        defaultTarget: resolveOpDefaultTarget(sExp),
-      };
-    }
-
-    const recommendedDefaultTarget: 'server' | 'browser' =
-      defaultIoTarget === 'browser'
-        ? 'browser'
-        : defaultIoTarget === 'server'
-          ? 'server'
-          : hasServerIo
-            ? 'server'
-            : 'browser';
-
-    return {
-      browser: {
-        importXlsx: true,
-        importXls: true,
-        importCsv: true,
-        importXml: true,
-        exportXlsx: true,
-        exportXls: true,
-        exportCsv: true,
-        exportHtml: true,
-        exportPdf: true,
-        exportDocx: true,
-        exportXml: true,
-      },
-      server: {
-        adapterName: adapter.name || 'frontend-default',
-        importSheet: hasServerImport,
-        exportSheet: hasServerExport,
-        onSave: Boolean(adapter.onSave),
-      },
-      defaultIoTarget,
-      recommendedDefaultTarget,
-      formats: {
-        import: importFormats,
-        export: exportFormats,
-      },
-    };
+    return getSheetIoCapabilities(this._adapter$.getValue(), this._defaultIoTarget$.getValue());
   }
 
   private async _collectResolvedImages(
     snapshot: IWorkbookData,
-    printConfig?: Partial<ISheetPrintConfig>
+    printConfig?: Partial<ISheetPrintConfig>,
+    signal?: AbortSignal
   ): Promise<Map<string, ISheetImageResolvedPayload>> {
+    throwIfAborted(signal);
     const adapter = this._adapter$.getValue();
     const urls = new Set<string>();
     if (printConfig?.backgroundImageUrl?.trim()) {
@@ -507,7 +617,8 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     }
     const map = new Map<string, ISheetImageResolvedPayload>();
     for (const src of urls) {
-      const payload = await resolveSheetImageBytes(src, adapter);
+      throwIfAborted(signal);
+      const payload = await raceWithAbort(resolveSheetImageBytes(src, adapter), signal);
       if (payload) {
         map.set(src, payload);
       }
@@ -517,26 +628,36 @@ export class SheetIoService extends Disposable implements ISheetIoService {
 
   async importSheetWithReport(
     file: File,
-    options?: { unitId?: string; target?: SheetIoTarget }
+    options?: ISheetImportOptions
   ): Promise<ISheetImportOutcomeReport> {
+    const signal = options?.signal;
+    throwIfAborted(signal);
+
     let browserWarnings: IXlsxImportWarning[] = [];
     const defaultImport = async (f: File): Promise<Partial<IWorkbookData>> => {
+      throwIfAborted(signal);
       const lower = f.name.toLowerCase();
       const baseName = f.name.replace(/(?:\.report)?\.[^.]+$/i, '') || 'Imported Workbook';
 
       if (lower.endsWith('.xlsx')) {
-        const ab = await f.arrayBuffer();
-        const report = await parseXlsxBytesWithReport(new Uint8Array(ab), baseName);
+        const ab = await raceWithAbort(f.arrayBuffer(), signal);
+        const report = await raceWithAbort(
+          parseXlsxBytesWithReport(new Uint8Array(ab), baseName),
+          signal
+        );
+        throwIfAborted(signal);
         browserWarnings = report.warnings;
         return report.workbookData;
       }
 
       if (lower.endsWith('.xls')) {
-        const ab = await f.arrayBuffer();
+        const ab = await raceWithAbort(f.arrayBuffer(), signal);
+        throwIfAborted(signal);
         return importLegacyXlsToWorkbook(new Uint8Array(ab), baseName);
       }
 
-      const text = await f.text();
+      const text = await raceWithAbort(f.text(), signal);
+      throwIfAborted(signal);
       if (lower.endsWith('.xml') || isXmlReportTemplateContent(text)) {
         if (/<(?:ss:)?Workbook\b/i.test(text) && !isXmlReportTemplateContent(text)) {
           return importLegacyXlsToWorkbook(new TextEncoder().encode(text), baseName);
@@ -615,10 +736,16 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         );
       }
       try {
-        const rawResult = await adapter.importSheet(file, {
-          unitId: options?.unitId,
-          defaultImport,
-        });
+        throwIfAborted(signal);
+        const rawResult = await raceWithAbort(
+          adapter.importSheet(file, {
+            unitId: options?.unitId,
+            signal,
+            defaultImport,
+          }),
+          signal
+        );
+        throwIfAborted(signal);
         let workbookData: Partial<IWorkbookData>;
         let rawServerWarnings: ISheetImportWarningInput[] | undefined;
         if (isAdapterImportResultEnvelope(rawResult)) {
@@ -650,12 +777,19 @@ export class SheetIoService extends Disposable implements ISheetIoService {
           fileName: file.name,
         };
       } catch (err: any) {
+        if (isAbortError(err, signal)) {
+          throw err?.name === 'AbortError' ? err : createAbortError(signal);
+        }
         if (err instanceof SheetIoTargetError) {
           throw err;
         }
         if (err && typeof err === 'object') {
-          if (!err.target) err.target = 'server';
-          err.suggestedFallback = 'browser';
+          try {
+            if (!err.target) err.target = 'server';
+            err.suggestedFallback = 'browser';
+          } catch {
+            // Ignore immutable error objects
+          }
           throw err;
         }
         throw new SheetIoTargetError(String(err), {
@@ -679,7 +813,8 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     }
 
     try {
-      const workbookData = await defaultImport(file);
+      const workbookData = await raceWithAbort(defaultImport(file), signal);
+      throwIfAborted(signal);
       return {
         snapshot: workbookData,
         workbookData,
@@ -688,12 +823,19 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         fileName: file.name,
       };
     } catch (err: any) {
+      if (isAbortError(err, signal)) {
+        throw err?.name === 'AbortError' ? err : createAbortError(signal);
+      }
       if (err instanceof SheetIoTargetError) {
         throw err;
       }
       if (err && typeof err === 'object') {
-        if (!err.target) err.target = 'browser';
-        err.suggestedFallback = 'server';
+        try {
+          if (!err.target) err.target = 'browser';
+          err.suggestedFallback = 'server';
+        } catch {
+          // Ignore immutable error objects
+        }
         throw err;
       }
       throw new SheetIoTargetError(String(err), {
@@ -708,9 +850,13 @@ export class SheetIoService extends Disposable implements ISheetIoService {
   async importSheet(
     file: File,
     unitId?: string,
-    options?: { target?: SheetIoTarget }
+    options?: ISheetImportOptions
   ): Promise<Partial<IWorkbookData>> {
-    const res = await this.importSheetWithReport(file, { unitId, target: options?.target });
+    const res = await this.importSheetWithReport(file, {
+      unitId: options?.unitId ?? unitId,
+      target: options?.target,
+      signal: options?.signal,
+    });
     return res.workbookData;
   }
 
@@ -724,10 +870,15 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     metadata?: ISheetTemplateMetadata;
     implicitExpand?: SheetImplicitExpand;
     target?: SheetIoTarget;
+    signal?: AbortSignal;
   }): Promise<Uint8Array> {
+    const signal = params.signal;
+    throwIfAborted(signal);
+
     const format = params.format ?? 'xlsx';
     const adapter = this._adapter$.getValue();
     const defaultExport = async (): Promise<Uint8Array> => {
+      throwIfAborted(signal);
       if (format === 'xml') {
         const xmlStr = exportWorkbookToXmlReportTemplate(params.snapshot, params.metadata);
         return new TextEncoder().encode(xmlStr);
@@ -743,6 +894,7 @@ export class SheetIoService extends Disposable implements ISheetIoService {
             formatCellDisplay: adapter.formatCellDisplay,
           })
         : params.snapshot;
+      throwIfAborted(signal);
 
       if (format === 'xlsx') {
         // Live template charts (dataset compile already embeds them) become native XLSX charts
@@ -757,7 +909,8 @@ export class SheetIoService extends Disposable implements ISheetIoService {
                 },
               } as IWorkbookData)
             : compiledSnap;
-        const resolvedImages = await this._collectResolvedImages(xlsxSnap, params.printConfig);
+        const resolvedImages = await this._collectResolvedImages(xlsxSnap, params.printConfig, signal);
+        throwIfAborted(signal);
         return exportXlsxBytes(xlsxSnap, undefined, {
           resolvedImages,
           printConfig: params.printConfig,
@@ -771,7 +924,12 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         return new TextEncoder().encode(exportWorksheetCsv(compiledSnap));
       }
       if (format === 'html') {
-        const resolvedImages = await this._collectResolvedImages(compiledSnap, params.printConfig);
+        const resolvedImages = await this._collectResolvedImages(
+          compiledSnap,
+          params.printConfig,
+          signal
+        );
+        throwIfAborted(signal);
         return new TextEncoder().encode(
           exportSheetPrintHtml(compiledSnap, {
             sheetId: params.sheetId,
@@ -781,7 +939,12 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         );
       }
       if (format === 'pdf') {
-        const resolvedImages = await this._collectResolvedImages(compiledSnap, params.printConfig);
+        const resolvedImages = await this._collectResolvedImages(
+          compiledSnap,
+          params.printConfig,
+          signal
+        );
+        throwIfAborted(signal);
         return exportWorkbookToPdfBytes(compiledSnap, {
           sheetId: params.sheetId,
           printConfig: params.printConfig,
@@ -798,7 +961,12 @@ export class SheetIoService extends Disposable implements ISheetIoService {
             compiledSnap.sheets[targetSid].mergeData
           );
         }
-        const resolvedImages = await this._collectResolvedImages(compiledSnap, params.printConfig);
+        const resolvedImages = await this._collectResolvedImages(
+          compiledSnap,
+          params.printConfig,
+          signal
+        );
+        throwIfAborted(signal);
         return exportSheetToDocxBytes(compiledSnap, params.sheetId, { resolvedImages });
       }
       return new TextEncoder().encode(JSON.stringify(compiledSnap, null, 2));
@@ -833,22 +1001,35 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         );
       }
       try {
-        const raw = await adapter.exportSheet({
-          unitId: params.unitId,
-          snapshot: params.snapshot,
-          format,
-          data: params.data,
-          printConfig: params.printConfig,
-          defaultExport,
-        });
-        return await normalizeToUint8Array(raw);
+        throwIfAborted(signal);
+        const raw = await raceWithAbort(
+          adapter.exportSheet({
+            unitId: params.unitId,
+            snapshot: params.snapshot,
+            format,
+            data: params.data,
+            printConfig: params.printConfig,
+            signal,
+            defaultExport,
+          }),
+          signal
+        );
+        throwIfAborted(signal);
+        return await raceWithAbort(normalizeToUint8Array(raw), signal);
       } catch (err: any) {
+        if (isAbortError(err, signal)) {
+          throw err?.name === 'AbortError' ? err : createAbortError(signal);
+        }
         if (err instanceof SheetIoTargetError) {
           throw err;
         }
         if (err && typeof err === 'object') {
-          if (!err.target) err.target = 'server';
-          err.suggestedFallback = 'browser';
+          try {
+            if (!err.target) err.target = 'server';
+            err.suggestedFallback = 'browser';
+          } catch {
+            // Ignore immutable error objects
+          }
           throw err;
         }
         throw new SheetIoTargetError(String(err), {
@@ -872,14 +1053,23 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     }
 
     try {
-      return await defaultExport();
+      const out = await raceWithAbort(defaultExport(), signal);
+      throwIfAborted(signal);
+      return out;
     } catch (err: any) {
+      if (isAbortError(err, signal)) {
+        throw err?.name === 'AbortError' ? err : createAbortError(signal);
+      }
       if (err instanceof SheetIoTargetError) {
         throw err;
       }
       if (err && typeof err === 'object') {
-        if (!err.target) err.target = 'browser';
-        err.suggestedFallback = 'server';
+        try {
+          if (!err.target) err.target = 'browser';
+          err.suggestedFallback = 'server';
+        } catch {
+          // Ignore immutable error objects
+        }
         throw err;
       }
       throw new SheetIoTargetError(String(err), {
@@ -889,6 +1079,75 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         cause: err,
       });
     }
+  }
+
+  async exportSheetFromUnit(
+    unitOrOptions?: string | Workbook | ISheetExportOptions,
+    maybeOptions?: ISheetExportOptions
+  ): Promise<Uint8Array> {
+    let unitId: string | undefined;
+    let wbObj: Workbook | undefined;
+    let opts: ISheetExportOptions;
+
+    if (typeof unitOrOptions === 'string') {
+      unitId = unitOrOptions;
+      opts = maybeOptions ?? {};
+    } else if (
+      unitOrOptions &&
+      typeof unitOrOptions === 'object' &&
+      typeof (unitOrOptions as Workbook).save === 'function'
+    ) {
+      wbObj = unitOrOptions as Workbook;
+      unitId =
+        typeof (wbObj as any).getUnitId === 'function'
+          ? wbObj.getUnitId()
+          : typeof (wbObj as any).getId === 'function'
+            ? (wbObj as any).getId()
+            : undefined;
+      opts = maybeOptions ?? {};
+    } else {
+      opts = (unitOrOptions as ISheetExportOptions | undefined) ?? maybeOptions ?? {};
+      unitId = opts.unitId;
+    }
+
+    throwIfAborted(opts.signal);
+
+    if (!wbObj && this._univerInstanceService) {
+      wbObj = unitId
+        ? (this._univerInstanceService.getUnit<Workbook>(unitId, UniverInstanceType.UNIVER_SHEET) ??
+          undefined)
+        : (this._univerInstanceService.getCurrentUnitOfType<Workbook>(
+            UniverInstanceType.UNIVER_SHEET
+          ) ?? undefined);
+      if (!unitId && wbObj) {
+        unitId = wbObj.getUnitId();
+      }
+    }
+
+    const snapshot = opts.snapshot ?? wbObj?.save();
+    if (!snapshot) {
+      throw new Error('exportSheetFromUnit: unable to resolve workbook snapshot');
+    }
+    const effectiveUnitId = unitId || snapshot.id || 'workbook';
+    const metadata =
+      opts.metadata ??
+      (this._templateService ? this._templateService.getTemplateMetadata(effectiveUnitId) : undefined);
+    const implicitExpand =
+      opts.implicitExpand ??
+      (this._templateService ? this._templateService.getImplicitExpand(effectiveUnitId) : undefined);
+
+    return this.exportSheet({
+      unitId: effectiveUnitId,
+      snapshot,
+      format: opts.format,
+      sheetId: opts.sheetId ?? wbObj?.getActiveSheet?.()?.getSheetId?.(),
+      data: opts.data,
+      printConfig: opts.printConfig,
+      metadata,
+      implicitExpand,
+      target: opts.target,
+      signal: opts.signal,
+    });
   }
 
   async saveToHost(context: ISheetSaveContext): Promise<boolean> {
@@ -978,4 +1237,104 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     }
     return fallbackDicts?.[dictCode] ?? [];
   }
+}
+
+/**
+ * Standalone helper to export a workbook unit via `ISheetIoService` (honoring `options.signal` AbortSignal).
+ * Accepts a `Univer` instance, `Injector`/`IAccessor`, `Workbook` / `FEnterpriseWorkbook`, or `(unitId, host, options)`.
+ */
+export async function exportSheetFromUnit(
+  hostOrUnit:
+    | ISheetIoService
+    | IAccessor
+    | Injector
+    | { __getInjector(): Injector }
+    | Workbook
+    | { getId(): string; save(): IWorkbookData; getInjector?(): Injector }
+    | ISheetExportOptions
+    | string,
+  optionsOrHost?:
+    | ISheetExportOptions
+    | IAccessor
+    | Injector
+    | { __getInjector(): Injector }
+    | string,
+  maybeOptions?: ISheetExportOptions
+): Promise<Uint8Array> {
+  if (
+    hostOrUnit &&
+    typeof hostOrUnit === 'object' &&
+    typeof (hostOrUnit as ISheetIoService).exportSheetFromUnit === 'function'
+  ) {
+    const svc = hostOrUnit as ISheetIoService;
+    if (typeof optionsOrHost === 'string') {
+      const opts = { ...(maybeOptions ?? {}), unitId: optionsOrHost };
+      throwIfAborted(opts.signal);
+      return svc.exportSheetFromUnit(optionsOrHost, opts);
+    }
+    const opts = (optionsOrHost as ISheetExportOptions | undefined) ?? {};
+    throwIfAborted(opts.signal);
+    return svc.exportSheetFromUnit(opts.unitId, opts);
+  }
+  if (typeof hostOrUnit === 'string') {
+    const host = optionsOrHost as
+      | IAccessor
+      | Injector
+      | { __getInjector(): Injector }
+      | undefined;
+    const opts = { ...(maybeOptions ?? {}), unitId: hostOrUnit };
+    throwIfAborted(opts.signal);
+    const injectorLike =
+      host && typeof (host as { __getInjector?: () => Injector }).__getInjector === 'function'
+        ? (host as { __getInjector: () => Injector }).__getInjector()
+        : (host as IAccessor | Injector | undefined);
+    if (!injectorLike || typeof injectorLike.get !== 'function') {
+      throw new Error('exportSheetFromUnit: valid Univer or Injector host is required');
+    }
+    return injectorLike.get(ISheetIoService).exportSheetFromUnit(hostOrUnit, opts);
+  }
+
+  const opts = (optionsOrHost as ISheetExportOptions | undefined) ?? {};
+  throwIfAborted(opts.signal);
+
+  if (
+    hostOrUnit &&
+    typeof hostOrUnit === 'object' &&
+    typeof (hostOrUnit as { __getInjector?: () => Injector }).__getInjector === 'function'
+  ) {
+    const inj = (hostOrUnit as { __getInjector: () => Injector }).__getInjector();
+    return inj.get(ISheetIoService).exportSheetFromUnit(opts.unitId, opts);
+  }
+
+  if (
+    hostOrUnit &&
+    typeof hostOrUnit === 'object' &&
+    typeof (hostOrUnit as IAccessor).get === 'function'
+  ) {
+    const acc = hostOrUnit as IAccessor;
+    return acc.get(ISheetIoService).exportSheetFromUnit(opts.unitId, opts);
+  }
+
+  if (
+    hostOrUnit &&
+    typeof hostOrUnit === 'object' &&
+    typeof (hostOrUnit as { save?: () => IWorkbookData }).save === 'function'
+  ) {
+    const wbLike = hostOrUnit as Record<string, any>;
+    if (typeof wbLike.getInjector === 'function') {
+      const inj = wbLike.getInjector() as Injector;
+      return inj.get(ISheetIoService).exportSheetFromUnit(wbLike.getId?.(), opts);
+    }
+    const fallbackSvc = new SheetIoService();
+    return fallbackSvc.exportSheetFromUnit(wbLike as Workbook, opts);
+  }
+
+  if (hostOrUnit && typeof hostOrUnit === 'object' && (hostOrUnit as ISheetExportOptions).snapshot) {
+    const directOpts = hostOrUnit as ISheetExportOptions;
+    throwIfAborted(directOpts.signal);
+    const fallbackSvc = new SheetIoService();
+    return fallbackSvc.exportSheetFromUnit(directOpts);
+  }
+
+  throw new Error('exportSheetFromUnit: unable to resolve workbook or IO service');
 }

@@ -805,12 +805,20 @@ export class FEnterpriseWorkbook {
 
   async importFileWithReport(
     file: File,
-    options?: { target?: SheetIoTarget }
+    options?: { target?: SheetIoTarget; signal?: AbortSignal }
   ): Promise<ISheetImportOutcomeReport> {
     const outcome = await this._injector.get(ISheetIoService).importSheetWithReport(file, {
       unitId: this.getId(),
       target: options?.target,
+      signal: options?.signal,
     });
+    if (options?.signal?.aborted) {
+      const err =
+        typeof DOMException !== 'undefined'
+          ? new DOMException('The operation was aborted.', 'AbortError')
+          : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+      throw err;
+    }
     const imported = outcome.workbookData as Partial<IWorkbookData> & Record<string, any>;
     const tplSvc = this._injector.get(ISheetTemplateService);
     const prevMeta = tplSvc.getTemplateMetadata(this.getId());
@@ -836,7 +844,7 @@ export class FEnterpriseWorkbook {
 
   async importFile(
     file: File,
-    options?: { target?: SheetIoTarget }
+    options?: { target?: SheetIoTarget; signal?: AbortSignal }
   ): Promise<Partial<IWorkbookData>> {
     const outcome = await this.importFileWithReport(file, options);
     return outcome.workbookData;
@@ -862,7 +870,7 @@ export class FEnterpriseWorkbook {
 
   async exportXlsx(
     data?: Record<string, unknown>,
-    options?: { target?: SheetIoTarget }
+    options?: { target?: SheetIoTarget; signal?: AbortSignal }
   ): Promise<Uint8Array> {
     const tplSvc = this._injector.get(ISheetTemplateService);
     return this._injector.get(ISheetIoService).exportSheet({
@@ -873,6 +881,7 @@ export class FEnterpriseWorkbook {
       metadata: this.getTemplateMetadata(),
       implicitExpand: tplSvc.getImplicitExpand(this.getId()),
       target: options?.target,
+      signal: options?.signal,
     });
   }
 

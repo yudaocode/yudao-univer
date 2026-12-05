@@ -3,15 +3,53 @@ import type { DesignerType, IDesignerHandle, IMountDesignerOptions } from './typ
 export {
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
+  createPdfBrowserFidelityExpectations,
+  createPdfBrowserFidelitySamples,
   createPdfCjkFontSources,
   DEFAULT_PDF_CJK_FONT_FAMILY,
   DEFAULT_PDF_CJK_FONT_FILES,
   DEFAULT_PDF_CJK_FONT_PACKAGE,
   DEFAULT_PDF_CJK_FONT_VERSION,
+  type IPdfBrowserFidelityExpectationSuite,
   type IPdfCjkFontSourcesOptions,
+  PDF_S1_S7_FIDELITY_EXPECTATIONS,
+  type PdfFontFailureKind,
   PdfRenderError,
 } from '@yudaocode/univer-pdfs';
-export { bindWorkbookToHtml } from '@yudaocode/univer-sheets';
+export {
+  DocTemplateProtocolError,
+  type DocTemplateProtocolErrorCode,
+  extractDocInlinePlaceholders,
+  type IDocTemplateBindingEntry,
+  type IDocTemplateSummary,
+  INLINE_VALUE_TOKEN_RE,
+  parseDocBindingKey,
+  parseSdtRangeToResolved,
+  readDocTemplateMetadataFromSnapshot,
+  summarizeDocTemplate,
+} from '@yudaocode/univer-docs';
+export {
+  anchorCellToSheetPx,
+  bindWorkbookToHtml,
+  exportXlsxBytesWithReport,
+  type ISheetAllWorksheetsPaginationResult,
+  type IXlsxAnchorCell,
+  type IXlsxCellAnchorPoint,
+  type IXlsxExportOptions,
+  type IXlsxExportReport,
+  type IXlsxExportWarning,
+  type IXlsxFidelityDeclaration,
+  paginateAllWorksheets,
+  paginateWorkbookSnapshot,
+  sheetPxToAnchorCell,
+  XLSX_FIDELITY_DECLARATION,
+  XlsxExportError,
+} from '@yudaocode/univer-sheets';
+export {
+  BrowserSnapshotLoadError,
+  type BrowserSnapshotLoadErrorCode,
+  type IBrowserDirtyStateMethods,
+} from '../browser-src/shared-hooks';
 export * from './types';
 export {
   createVueDesignerController,

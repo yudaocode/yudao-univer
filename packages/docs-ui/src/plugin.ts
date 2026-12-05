@@ -29,7 +29,7 @@ export class UniverDocsExtUIPlugin extends Plugin {
     this._injector.add([
       IDocsUIFeatureService,
       {
-        useFactory: () => new DocsUIFeatureService(this._config.features),
+        useFactory: () => new DocsUIFeatureService(this._config.features, this._config.ioModal),
       },
     ]);
     this._injector.add([

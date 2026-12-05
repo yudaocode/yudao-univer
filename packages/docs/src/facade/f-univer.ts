@@ -8,6 +8,7 @@ import {
 import { FUniver } from '@univerjs/core/facade';
 import {
   buildStructuredDocData,
+  createDocAbortError,
   type DocExportFormat,
   type DocIoTarget,
   type IDocAiCopilotAdapter,
@@ -28,12 +29,14 @@ export interface IDocAsyncImportOptions {
   fileName?: string;
   title?: string;
   target?: DocIoTarget;
+  signal?: AbortSignal;
 }
 
 export interface IDocAsyncExportOptions {
   data?: Record<string, unknown>;
   pdfOptions?: IDocPdfExportOptions;
   target?: DocIoTarget;
+  signal?: AbortSignal;
 }
 
 function coerceInputToFile(
@@ -247,6 +250,7 @@ export class FUniverDocsExtMixin extends FUniver implements IFUniverDocsExtMixin
     const file = coerceInputToFile(fileOrInput, options);
     const partial = await this._injector.get(IDocIoService).importDoc(file, undefined, {
       target: options?.target,
+      signal: options?.signal,
     });
     if (partial.body) {
       return {
@@ -275,7 +279,13 @@ export class FUniverDocsExtMixin extends FUniver implements IFUniverDocsExtMixin
     options?: IDocAsyncImportOptions
   ): Promise<boolean> {
     if (!unitId) return false;
+    if (options?.signal?.aborted) {
+      throw createDocAbortError(options.signal);
+    }
     const snapshot = await this.importDocToSnapshotAsync(fileOrInput, options);
+    if (options?.signal?.aborted) {
+      throw createDocAbortError(options.signal);
+    }
     snapshot.id = unitId;
 
     const existing = this._univerInstanceService.getUnit<DocumentDataModel>(
@@ -311,6 +321,7 @@ export class FUniverDocsExtMixin extends FUniver implements IFUniverDocsExtMixin
       data: options?.data,
       pdfOptions: options?.pdfOptions,
       target: options?.target,
+      signal: options?.signal,
     });
   }
 
@@ -319,15 +330,18 @@ export class FUniverDocsExtMixin extends FUniver implements IFUniverDocsExtMixin
     format: DocExportFormat = 'docx',
     options?: IDocAsyncExportOptions
   ): Promise<Uint8Array | null> {
+    if (options?.signal?.aborted) {
+      throw createDocAbortError(options.signal);
+    }
     const doc = this.getEnterpriseDoc(unitId);
     if (!doc) return null;
-    return this._injector.get(IDocIoService).exportDoc({
-      unitId,
+    return this._injector.get(IDocIoService).exportDocFromUnit(unitId, {
       snapshot: doc.save(),
       format,
       data: options?.data,
       pdfOptions: options?.pdfOptions,
       target: options?.target,
+      signal: options?.signal,
     });
   }
 }

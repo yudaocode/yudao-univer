@@ -30,23 +30,37 @@ import '@univerjs/ui/facade';
 import { UniverWatermarkPlugin } from '@univerjs/watermark';
 import {
   type DocExportFormat,
+  type DocInlinePlaceholderSyntax,
   type DocIoTarget,
+  DocTemplateProtocolError,
+  type DocTemplateProtocolErrorCode,
+  extractDocInlinePlaceholders,
+  type IDocInlinePlaceholderMatch,
   type IDocIoAdapter,
   IDocIoService,
+  type IDocParsedBindingKey,
   IDocSdtService,
+  type IDocTableRowLoop,
   type IDocTableRowLoopConfig,
+  type IDocTemplateBindingEntry,
+  type IDocTemplateSummary,
+  INLINE_VALUE_TOKEN_RE,
   InsertDocSdtCommand,
   listDocSdtControls,
   normalizeDocDrawingsAndPluginResource,
+  parseDocBindingKey,
+  parseSdtRangeToResolved,
   parseTableRowsInStream,
   readDocTemplateMetadataFromSnapshot,
   ReplaceDocUnitSnapshotCommand,
   SetDocTableRowLoopCommand,
+  summarizeDocTemplate,
   UniverDocsExtPlugin,
   writeDocTemplateMetadataToSnapshot,
 } from '@yudaocode/univer-docs';
 import '@yudaocode/univer-docs/facade';
 import {
+  type IDocIoModalConfig,
   type IUniverDocsUIFeatures,
   UniverDocsExtUIPlugin,
   YUDAO_DOC_FIELD_DND_MIME,
@@ -54,14 +68,24 @@ import {
 import YudaoDocsUIEnUS from '@yudaocode/univer-docs-ui/locale/en-US';
 import YudaoDocsUIZhCN from '@yudaocode/univer-docs-ui/locale/zh-CN';
 import { defaultTheme } from '../src/collab-and-automation';
-import { createEmptyDocument, extractReferencedDatasetCodes, type IBrowserDocsMountOptions, io } from './docs';
+import {
+  assertValidDocSnapshot,
+  createEmptyDocument,
+  extractReferencedDatasetCodes,
+  type IBrowserDocsMountOptions,
+  io,
+} from './docs';
 import {
   BROWSER_RUNTIME_VERSION,
+  BrowserSnapshotLoadError,
   buildHiddenMenuConfig,
   cloneSnapshot,
+  createCommandDirtyTracker,
+  createIdempotentDispose,
   type HostDatasetInput,
   installCommandGuard,
   normalizeHostDatasetsForDocs,
+  throwIfBrowserAborted,
   UNIVER_BASE_VERSION,
 } from './shared-hooks';
 
@@ -81,7 +105,25 @@ export const RUNTIME = Object.freeze({
   entry: 'docs-workbench',
 });
 
-export { createEmptyDocument, io };
+export {
+  BrowserSnapshotLoadError,
+  createEmptyDocument,
+  type DocInlinePlaceholderSyntax,
+  DocTemplateProtocolError,
+  type DocTemplateProtocolErrorCode,
+  extractDocInlinePlaceholders,
+  type IDocInlinePlaceholderMatch,
+  type IDocParsedBindingKey,
+  type IDocTableRowLoop,
+  type IDocTemplateBindingEntry,
+  type IDocTemplateSummary,
+  INLINE_VALUE_TOKEN_RE,
+  io,
+  parseDocBindingKey,
+  parseSdtRangeToResolved,
+  readDocTemplateMetadataFromSnapshot,
+  summarizeDocTemplate,
+};
 
 const DOCUMENT_FLAVOR_TRADITIONAL = 1;
 
@@ -90,6 +132,7 @@ export interface IBrowserDocsWorkbenchOptions extends IBrowserDocsMountOptions {
   sampleData?: Record<string, unknown>;
   placeholderSyntax?: 'dollar' | 'hash';
   features?: IUniverDocsUIFeatures;
+  ioModal?: IDocIoModalConfig;
   defaultOpenInspector?: boolean;
   ioAdapter?: IDocIoAdapter;
   stripTransientMetadataOnSave?: boolean;
@@ -213,6 +256,7 @@ export async function mountWorkbench(
     univer.registerPlugin(UniverDocsExtUIPlugin, {
       defaultOpenInspector: options.defaultOpenInspector ?? true,
       features: options.features ?? { sdtControls: true, datasetBinding: true },
+      ...(options.ioModal ? { ioModal: options.ioModal } : {}),
     });
 
     const injector = univer.__getInjector();
@@ -252,18 +296,25 @@ export async function mountWorkbench(
     const unitId = docHandle.getId();
     const sdtService = injector.get(IDocSdtService);
     selections = injector.get(DocSelectionManagerService);
-    const disposables: Array<{ dispose?: () => void }> = [guard.disposable, drawingSyncDisp];
+    const dirtyTracker = createCommandDirtyTracker(univer, unitId);
+    const disposables: Array<{ dispose?: () => void }> = [
+      guard.disposable,
+      drawingSyncDisp,
+      { dispose: () => dirtyTracker.dispose() },
+    ];
 
     const setDatasets = (datasets?: HostDatasetInput[]) => {
-      const current = sdtService.getTemplateMetadata(unitId);
-      const nextDatasets =
-        datasets !== undefined
-          ? normalizeHostDatasetsForDocs(datasets)
-          : current.datasets ?? storedMetadata.datasets ?? [];
-      sdtService.setTemplateMetadata(unitId, {
-        ...current,
-        datasets: nextDatasets,
-        ...(options.sampleData !== undefined ? { sampleData: cloneSnapshot(options.sampleData) } : {}),
+      dirtyTracker.runIgnored(() => {
+        const current = sdtService.getTemplateMetadata(unitId);
+        const nextDatasets =
+          datasets !== undefined
+            ? normalizeHostDatasetsForDocs(datasets)
+            : current.datasets ?? storedMetadata.datasets ?? [];
+        sdtService.setTemplateMetadata(unitId, {
+          ...current,
+          datasets: nextDatasets,
+          ...(options.sampleData !== undefined ? { sampleData: cloneSnapshot(options.sampleData) } : {}),
+        });
       });
     };
     setDatasets(options.datasets);
@@ -393,23 +444,70 @@ export async function mountWorkbench(
     };
 
     const loadSnapshot = async (nextSnap: Partial<IDocumentData>) => {
-      const prepared = cloneSnapshot((nextSnap as IDocumentData) || createEmptyDocument());
+      assertValidDocSnapshot(nextSnap);
+      const prevSnap = cloneSnapshot(docHandle.save());
+      const prevSdtMeta = cloneSnapshot(sdtService.getTemplateMetadata(unitId));
+      const prevStoredMeta = cloneSnapshot(storedMetadata);
+
+      const prepared = cloneSnapshot(nextSnap as IDocumentData);
       normalizeDocDrawingsAndPluginResource(prepared);
       const incomingMeta = readDocTemplateMetadataFromSnapshot(prepared);
+
+      let ok = false;
+      try {
+        ok = await dirtyTracker.runIgnoredAsync(() =>
+          commandService.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
+            unitId,
+            snapshot: prepared,
+            allowInViewMode: true,
+          })
+        );
+      } catch (err) {
+        await dirtyTracker.runIgnoredAsync(() =>
+          commandService.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
+            unitId,
+            snapshot: prevSnap,
+            allowInViewMode: true,
+          })
+        );
+        sdtService.setTemplateMetadata(unitId, prevSdtMeta);
+        for (const k of Object.keys(storedMetadata)) delete (storedMetadata as any)[k];
+        Object.assign(storedMetadata, prevStoredMeta);
+        throw new BrowserSnapshotLoadError(
+          'LOAD_FAILED',
+          `Word 文档快照载入失败：${(err as Error)?.message || String(err)}`,
+          err
+        );
+      }
+
+      if (!ok) {
+        await dirtyTracker.runIgnoredAsync(() =>
+          commandService.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
+            unitId,
+            snapshot: prevSnap,
+            allowInViewMode: true,
+          })
+        );
+        sdtService.setTemplateMetadata(unitId, prevSdtMeta);
+        for (const k of Object.keys(storedMetadata)) delete (storedMetadata as any)[k];
+        Object.assign(storedMetadata, prevStoredMeta);
+        throw new BrowserSnapshotLoadError('LOAD_FAILED', 'Word 文档快照载入失败');
+      }
+
       if (Object.prototype.hasOwnProperty.call(incomingMeta, 'datasets')) {
         (storedMetadata as any).datasets = cloneSnapshot(incomingMeta.datasets);
+      } else {
+        delete (storedMetadata as any).datasets;
       }
       if (Object.prototype.hasOwnProperty.call(incomingMeta, 'sampleData')) {
         (storedMetadata as any).sampleData = cloneSnapshot(incomingMeta.sampleData);
+      } else {
+        delete (storedMetadata as any).sampleData;
       }
-      await commandService.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
-        unitId,
-        snapshot: prepared,
-        allowInViewMode: true,
-      });
       if (options.datasets !== undefined && (!incomingMeta.datasets || incomingMeta.datasets.length === 0)) {
         setDatasets(options.datasets);
       }
+      dirtyTracker.markDirty();
       return saveSnapshot();
     };
 
@@ -421,26 +519,35 @@ export async function mountWorkbench(
       getSnapshot: saveSnapshot,
       save: saveSnapshot,
       loadSnapshot,
+      isDirty: () => dirtyTracker.isDirty(),
+      markSaved: () => dirtyTracker.markSaved(),
+      onDirtyChange: (listener: (dirty: boolean) => void) => dirtyTracker.onDirtyChange(listener),
       getIoCapabilities: () => ioService.getIoCapabilities(),
       stageImport: async (
         file: File | Blob | Uint8Array | ArrayBuffer,
-        importOptions: { target?: DocIoTarget; fileName?: string } = {}
-      ) =>
-        ioService.importDocWithReport(toDocFile(file, importOptions.fileName), {
+        importOptions: { target?: DocIoTarget; fileName?: string; signal?: AbortSignal } = {}
+      ) => {
+        throwIfBrowserAborted(importOptions.signal);
+        return ioService.importDocWithReport(toDocFile(file, importOptions.fileName), {
           unitId,
           target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
-        }),
+          signal: importOptions.signal,
+        });
+      },
       importFile: async (
         file: File | Blob | Uint8Array | ArrayBuffer,
-        importOptions: { target?: DocIoTarget; fileName?: string } = {}
+        importOptions: { target?: DocIoTarget; fileName?: string; signal?: AbortSignal } = {}
       ) => {
+        throwIfBrowserAborted(importOptions.signal);
         const res = await ioService.importDocWithReport(
           toDocFile(file, importOptions.fileName),
           {
             unitId,
             target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
+            signal: importOptions.signal,
           }
         );
+        throwIfBrowserAborted(importOptions.signal);
         return loadSnapshot(res.snapshot);
       },
       setDatasets,
@@ -456,17 +563,19 @@ export async function mountWorkbench(
         });
       },
       insertText,
-      dispose() {
+      dispose: createIdempotentDispose(() => {
         for (const d of disposables) d?.dispose?.();
         univer.dispose();
-      },
+      }),
       async exportFile(
         exportOptions: {
           format?: DocExportFormat;
           target?: DocIoTarget;
           data?: Record<string, unknown>;
+          signal?: AbortSignal;
         } = {}
       ) {
+        throwIfBrowserAborted(exportOptions.signal);
         const snap = saveSnapshot();
         const fmt = (exportOptions.format ?? 'docx') as DocExportFormat;
         const target = exportOptions.target ?? options.defaultIoTarget ?? 'browser';
@@ -476,6 +585,7 @@ export async function mountWorkbench(
           format: fmt,
           data: exportOptions.data,
           target,
+          signal: exportOptions.signal,
         });
       },
     };

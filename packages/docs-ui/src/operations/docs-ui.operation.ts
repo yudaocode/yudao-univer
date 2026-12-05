@@ -23,6 +23,7 @@ import {
 } from '@yudaocode/univer-docs';
 import {
   type DocModalTabMode,
+  type IDocIoModalConfig,
   IDocsUIFeatureService,
   type IResolvedDocsUIFeatures,
   isDocSdtKindAllowed,
@@ -57,7 +58,12 @@ export const ToggleDocInspectorOperation: IOperation = {
   },
 };
 
-export const OpenDocModalOperation: IOperation<{ tab?: DocModalTabMode }> = {
+export interface IOpenDocModalOperationParams {
+  tab?: DocModalTabMode | string;
+  ioModal?: IDocIoModalConfig;
+}
+
+export const OpenDocModalOperation: IOperation<IOpenDocModalOperationParams> = {
   id: 'yudao-docs-ui.operation.open-modal',
   type: CommandType.OPERATION,
   handler: (accessor: IAccessor, params) => {
@@ -65,7 +71,7 @@ export const OpenDocModalOperation: IOperation<{ tab?: DocModalTabMode }> = {
     if (featureService.getFeatures().builtinPreviewModal === false) {
       return false;
     }
-    featureService.openModal(params?.tab ?? 'preview');
+    featureService.openModal(params?.tab, params?.ioModal);
     return true;
   },
 };
@@ -173,7 +179,12 @@ export const PrintDocOperation: IOperation<{ unitId?: string; options?: IDocPdfE
 
 export const DOC_IMPORT_ACCEPT_EXTENSIONS = '.docx,.doc,.rtf,.odt,.xml,.md,.html,.txt,.json';
 
-export const ImportDocFileOperation: IOperation<{ file?: File; target?: DocIoTarget }> = {
+export const ImportDocFileOperation: IOperation<{
+  file?: File;
+  target?: DocIoTarget;
+  signal?: AbortSignal;
+  ioModal?: IDocIoModalConfig;
+}> = {
   id: 'yudao-docs-ui.operation.import-file',
   type: CommandType.OPERATION,
   handler: (accessor: IAccessor, params) => {
@@ -187,16 +198,24 @@ export const ImportDocFileOperation: IOperation<{ file?: File; target?: DocIoTar
       );
       if (!docModel) return false;
       void ioService
-        .importDoc(params.file, docModel.getUnitId(), {
-          target: params.target,
-        })
+        .importDoc(
+          params.file,
+          docModel.getUnitId(),
+          params.signal
+            ? { target: params.target, signal: params.signal }
+            : { target: params.target }
+        )
         .then((parsed) => {
+          if (params.signal?.aborted) return;
           if (parsed.body) {
             commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
               unitId: docModel.getUnitId(),
               snapshot: parsed,
             });
           }
+        })
+        .catch(() => {
+          // Aborted or rejected async file import
         });
       return true;
     }
@@ -205,7 +224,7 @@ export const ImportDocFileOperation: IOperation<{ file?: File; target?: DocIoTar
       if (accessor.has(IDocsUIFeatureService)) {
         const featureService = accessor.get(IDocsUIFeatureService);
         if (featureService.getFeatures().builtinPreviewModal !== false) {
-          featureService.openModal('import');
+          featureService.openModal('import', params?.ioModal);
           return true;
         }
         return false;
@@ -213,7 +232,10 @@ export const ImportDocFileOperation: IOperation<{ file?: File; target?: DocIoTar
     } catch {
       // Fall through to OpenDocModalOperation command execution
     }
-    return commandService.syncExecuteCommand(OpenDocModalOperation.id, { tab: 'import' });
+    return commandService.syncExecuteCommand(OpenDocModalOperation.id, {
+      tab: 'import',
+      ...(params?.ioModal ? { ioModal: params.ioModal } : {}),
+    });
   },
 };
 
@@ -444,6 +466,7 @@ export const FillDocSampleDatasetOperation: IOperation = {
 export const UpdateDocsUIFeaturesOperation: IOperation<{
   features?: IUniverDocsUIFeatures;
   patch?: Partial<IResolvedDocsUIFeatures>;
+  ioModal?: IDocIoModalConfig;
 }> = {
   id: 'yudao-docs-ui.operation.update-features',
   type: CommandType.OPERATION,
@@ -453,6 +476,9 @@ export const UpdateDocsUIFeaturesOperation: IOperation<{
       featureService.setFeatures(params.features);
     } else if (params?.patch) {
       featureService.patchFeatures(params.patch);
+    }
+    if (params?.ioModal !== undefined) {
+      featureService.setIoModalConfig(params.ioModal);
     }
     return true;
   },

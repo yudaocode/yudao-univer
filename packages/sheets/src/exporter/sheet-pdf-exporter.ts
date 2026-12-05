@@ -41,7 +41,7 @@ export interface ISheetPdfExportOptions {
   data?: Record<string, unknown>;
   sheetId?: string;
   printConfig?: Partial<ISheetPrintConfig>;
-  paperOrientation?: SheetPrintPaperPreset;
+  paperOrientation?: import('../types/sheet-report').SheetPrintPaperOrientation;
   repeatHeaderRow?: number | null;
   watermarkText?: string;
   headerTitle?: string;
@@ -637,8 +637,16 @@ export function exportWorkbookToPdfBytes(
     ...embeddedPrintCfg,
     ...(options?.printConfig ?? {}),
   };
+  const rawOrientation =
+    options?.paperOrientation ?? pCfg.paperOrientation ?? pCfg.orientation ?? 'A4_LANDSCAPE';
   const preset: SheetPrintPaperPreset =
-    options?.paperOrientation ?? pCfg.paperOrientation ?? 'A4_LANDSCAPE';
+    rawOrientation === 'landscape'
+      ? pCfg.paperSize === 'A3'
+        ? 'A3_LANDSCAPE'
+        : 'A4_LANDSCAPE'
+      : rawOrientation === 'portrait'
+        ? 'A4_PORTRAIT'
+        : rawOrientation;
   const repeatHeaderRow =
     options?.repeatHeaderRow !== undefined
       ? options.repeatHeaderRow

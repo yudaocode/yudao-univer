@@ -47,7 +47,7 @@ export class UniverSheetsExtUIPlugin extends Plugin {
     this._injector.add([
       ISheetsUIFeatureService,
       {
-        useFactory: () => new SheetsUIFeatureService(this._config.features),
+        useFactory: () => new SheetsUIFeatureService(this._config.features, this._config.ioModal),
       },
     ]);
     this._injector.add([

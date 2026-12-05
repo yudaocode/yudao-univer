@@ -25,7 +25,11 @@ import {
 } from '@yudaocode/univer-docs';
 import React, { useEffect, useRef, useState } from 'react';
 import { DOC_IMPORT_ACCEPT_EXTENSIONS } from '../../operations/docs-ui.operation';
-import { IDocsUIFeatureService } from '../../services/docs-ui-feature.service';
+import {
+  type DocIoModalTabKey,
+  type DocModalTabMode,
+  IDocsUIFeatureService,
+} from '../../services/docs-ui-feature.service';
 
 const MODAL_PEN_COLORS = [
   { hex: '#1B1C1F', label: '墨黑' },
@@ -33,18 +37,116 @@ const MODAL_PEN_COLORS = [
   { hex: '#DC2626', label: '朱砂红' },
 ] as const;
 
-interface IPendingImportState {
+export interface IPendingImportState {
   snapshot: Partial<IDocumentData>;
   warnings: IDocImportWarning[];
   executedBy: 'browser' | 'server';
   fileName: string;
 }
 
-interface IIoErrorState {
+export interface IIoErrorState {
   operation: 'import' | 'export';
   failedTarget: 'browser' | 'server';
   message: string;
   exportFormat?: DocExportFormat;
+}
+
+export async function runGuardedStagedImport(params: {
+  file: File;
+  unitId: string;
+  activeTarget: 'browser' | 'server';
+  ioService: IDocIoService;
+  importReqSeqRef: { current: number };
+  importAbortRef: { current: AbortController | null };
+  onStaged: (pending: IPendingImportState) => void;
+  onError: (errState: IIoErrorState) => void;
+}): Promise<void> {
+  const {
+    file,
+    unitId,
+    activeTarget,
+    ioService,
+    importReqSeqRef,
+    importAbortRef,
+    onStaged,
+    onError,
+  } = params;
+  importAbortRef.current?.abort();
+  const abortController = new AbortController();
+  importAbortRef.current = abortController;
+  const reqSeq = ++importReqSeqRef.current;
+
+  try {
+    const outcome = await ioService.importDocWithReport(file, {
+      unitId,
+      target: activeTarget,
+      signal: abortController.signal,
+    });
+    if (reqSeq !== importReqSeqRef.current || abortController.signal.aborted) {
+      return;
+    }
+    const stagedSnap = outcome.snapshot ?? outcome.documentData;
+    onStaged({
+      snapshot: stagedSnap,
+      warnings: outcome.warnings,
+      executedBy: outcome.executedBy,
+      fileName: outcome.fileName || file.name,
+    });
+  } catch (err: any) {
+    if (
+      reqSeq !== importReqSeqRef.current ||
+      abortController.signal.aborted ||
+      err?.name === 'AbortError'
+    ) {
+      return;
+    }
+    const message = err?.message || String(err);
+    onError({
+      operation: 'import',
+      failedTarget: activeTarget,
+      message,
+    });
+  }
+}
+
+export function confirmStagedDocImport(params: {
+  commandService: { syncExecuteCommand: (id: string, params?: any) => boolean };
+  unitId: string;
+  pendingImport: IPendingImportState;
+}): { ok: true; statusTip: string } | { ok: false; ioError: IIoErrorState; statusTip: string } {
+  const { commandService, unitId, pendingImport } = params;
+  if (!pendingImport.snapshot?.body) {
+    const missingBodyMsg = '导入快照缺少有效正文结构（body），无法覆盖当前设计器文档';
+    return {
+      ok: false,
+      ioError: {
+        operation: 'import',
+        failedTarget: pendingImport.executedBy,
+        message: missingBodyMsg,
+      },
+      statusTip: `导入应用失败: ${missingBodyMsg}`,
+    };
+  }
+  const applied = commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
+    unitId,
+    snapshot: pendingImport.snapshot,
+  });
+  if (!applied) {
+    const applyErrMsg = '应用导入快照到当前设计器失败（文档处于只读模式或快照结构不合法）';
+    return {
+      ok: false,
+      ioError: {
+        operation: 'import',
+        failedTarget: pendingImport.executedBy,
+        message: applyErrMsg,
+      },
+      statusTip: `导入应用失败: ${applyErrMsg}`,
+    };
+  }
+  return {
+    ok: true,
+    statusTip: '已应用到当前设计器，请由宿主保存',
+  };
 }
 
 function inferExtFromFileName(fileName: string): string {
@@ -90,6 +192,10 @@ export const DocPreviewAndIoModal: React.FC = () => {
   const open = useObservable(featureService.modalOpen$, featureService.isModalOpen());
   const tab = useObservable(featureService.modalTab$, featureService.getModalTab());
   const features = useObservable(featureService.features$, featureService.getFeatures());
+  const ioModalConfig = useObservable(
+    featureService.ioModal$,
+    featureService.getIoModalConfig()
+  );
   const ioAdapter = useObservable(ioService.adapter$, ioService.getAdapter());
 
   const unit = useObservable(
@@ -122,9 +228,17 @@ export const DocPreviewAndIoModal: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sigCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const importReqSeqRef = useRef<number>(0);
+  const importAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (!open || !unit) return;
+    if (!open) {
+      importReqSeqRef.current += 1;
+      importAbortRef.current?.abort();
+      importAbortRef.current = null;
+      return;
+    }
+    if (!unit) return;
     const snap = unit.getSnapshot();
     const meta = sdtService.getTemplateMetadata(unit.getUnitId());
     const initialData = meta.sampleData ?? {};
@@ -163,7 +277,26 @@ export const DocPreviewAndIoModal: React.FC = () => {
     ioAdapter.exportDoc || ioAdapter.importDoc || ioAdapter.onSave
   );
 
-  const activeCapabilityOp: 'import' | 'export' = tab === 'import' ? 'import' : 'export';
+  const hasCompactTabs = Boolean(ioModalConfig?.tabs && ioModalConfig.tabs.length > 0);
+  const visibleTabs: DocIoModalTabKey[] = hasCompactTabs
+    ? ioModalConfig!.tabs!
+    : [
+        'import',
+        'preview',
+        ...(features.sdtControls ? (['form'] as const) : []),
+        'json',
+      ];
+  const effectiveTab: DocModalTabMode = visibleTabs.includes(tab as DocIoModalTabKey)
+    ? tab
+    : tab === 'preview' && visibleTabs.includes('export')
+      ? 'export'
+      : tab === 'preview' && visibleTabs.includes('print')
+        ? 'print'
+        : ((visibleTabs[0] ?? 'preview') as DocModalTabMode);
+  const showPipelineBadge = ioModalConfig?.showPipelineBadge !== false;
+
+  const activeCapabilityOp: 'import' | 'export' =
+    effectiveTab === 'import' ? 'import' : 'export';
   const activeFormatMatrix = ioCaps.formats[activeCapabilityOp];
   const browserSupportedFormats = DOC_IO_CAPABILITY_FORMATS.filter(
     (fmt) => activeFormatMatrix[fmt]?.browser
@@ -340,35 +473,29 @@ export const DocPreviewAndIoModal: React.FC = () => {
     setSelectedImportFile(file);
     setIoError(null);
     setPendingImport(null);
-    try {
-      const outcome = await ioService.importDocWithReport(file, {
-        unitId: unit.getUnitId(),
-        target: activeTarget,
-      });
-      const stagedSnap = outcome.snapshot ?? outcome.documentData;
-      setPendingImport({
-        snapshot: stagedSnap,
-        warnings: outcome.warnings,
-        executedBy: outcome.executedBy,
-        fileName: outcome.fileName || file.name,
-      });
-      if (stagedSnap.body) {
-        setPreviewHtml(
-          exportDocHtmlString(stagedSnap as IDocumentData, undefined, { printFieldsOnly })
+    await runGuardedStagedImport({
+      file,
+      unitId: unit.getUnitId(),
+      activeTarget,
+      ioService,
+      importReqSeqRef,
+      importAbortRef,
+      onStaged: (staged) => {
+        setPendingImport(staged);
+        if (staged.snapshot.body) {
+          setPreviewHtml(
+            exportDocHtmlString(staged.snapshot as IDocumentData, undefined, { printFieldsOnly })
+          );
+        }
+        setStatusTip(
+          `已完成「${staged.fileName}」预解析（尚未覆盖当前设计器文档，请确认后应用）`
         );
-      }
-      setStatusTip(
-        `已完成「${outcome.fileName || file.name}」预解析（尚未覆盖当前设计器文档，请确认后应用）`
-      );
-    } catch (err: any) {
-      const message = err?.message || String(err);
-      setIoError({
-        operation: 'import',
-        failedTarget: activeTarget,
-        message,
-      });
-      setStatusTip(`导入失败: ${message}`);
-    }
+      },
+      onError: (errState) => {
+        setIoError(errState);
+        setStatusTip(`导入失败: ${errState.message}`);
+      },
+    });
   };
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -388,19 +515,27 @@ export const DocPreviewAndIoModal: React.FC = () => {
 
   const handleConfirmStagedImport = () => {
     if (!pendingImport) return;
-    if (pendingImport.snapshot.body) {
-      commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
-        unitId: unit.getUnitId(),
-        snapshot: pendingImport.snapshot,
-      });
+    const result = confirmStagedDocImport({
+      commandService,
+      unitId: unit.getUnitId(),
+      pendingImport,
+    });
+    if (!result.ok) {
+      setIoError(result.ioError);
+      setStatusTip(result.statusTip);
+      return;
     }
     setPendingImport(null);
+    setIoError(null);
     setJsonEditorText(JSON.stringify(unit.getSnapshot(), null, 2));
     setPreviewHtml(exportDocHtmlString(unit.getSnapshot(), undefined, { printFieldsOnly }));
-    setStatusTip('已应用到当前设计器，请由宿主保存');
+    setStatusTip(result.statusTip);
   };
 
   const handleCancelStagedImport = () => {
+    importReqSeqRef.current += 1;
+    importAbortRef.current?.abort();
+    importAbortRef.current = null;
     setPendingImport(null);
     setPreviewHtml(exportDocHtmlString(unit.getSnapshot(), undefined, { printFieldsOnly }));
     setStatusTip('已取消本次导入，当前设计器文档未做修改');
@@ -439,7 +574,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
     ? getDocumentStats(pendingImport.snapshot as IDocumentData)
     : null;
 
-  const renderIoControlCard = () => (
+  const renderIoControlCard = (opts?: { hideFilePicker?: boolean }) => (
     <div
       style={{
         padding: '8px 10px',
@@ -510,46 +645,50 @@ export const DocPreviewAndIoModal: React.FC = () => {
         </button>
       </div>
 
-      <input
-        ref={fileInputRef}
-        type="file"
-        data-testid="yudao-io-file-input"
-        accept={DOC_IMPORT_ACCEPT_EXTENSIONS}
-        style={{ display: 'none' }}
-        onChange={handleFileInputChange}
-      />
+      {!opts?.hideFilePicker && (
+        <>
+          <input
+            ref={fileInputRef}
+            type="file"
+            data-testid="yudao-io-file-input"
+            accept={DOC_IMPORT_ACCEPT_EXTENSIONS}
+            style={{ display: 'none' }}
+            onChange={handleFileInputChange}
+          />
 
-      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-        <button
-          type="button"
-          data-testid="yudao-io-pick-file"
-          className="yudao-doc-mini-btn"
-          style={{ flex: 1 }}
-          onClick={() => {
-            if (fileInputRef.current) {
-              fileInputRef.current.value = '';
-              fileInputRef.current.click();
-            }
-          }}
-        >
-          选择文件预导入
-        </button>
-        {selectedImportFile && !pendingImport && (
-          <span
-            style={{
-              fontSize: 10.5,
-              color: '#4e5565',
-              maxWidth: 130,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-            title={selectedImportFile.name}
-          >
-            {selectedImportFile.name}
-          </span>
-        )}
-      </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <button
+              type="button"
+              data-testid="yudao-io-pick-file"
+              className="yudao-doc-mini-btn"
+              style={{ flex: 1 }}
+              onClick={() => {
+                if (fileInputRef.current) {
+                  fileInputRef.current.value = '';
+                  fileInputRef.current.click();
+                }
+              }}
+            >
+              选择文件预导入
+            </button>
+            {selectedImportFile && !pendingImport && (
+              <span
+                style={{
+                  fontSize: 10.5,
+                  color: '#4e5565',
+                  maxWidth: 130,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+                title={selectedImportFile.name}
+              >
+                {selectedImportFile.name}
+              </span>
+            )}
+          </div>
+        </>
+      )}
 
       {pendingImport && (
         <div
@@ -668,6 +807,28 @@ export const DocPreviewAndIoModal: React.FC = () => {
     </div>
   );
 
+  const tabLabels: Record<DocIoModalTabKey, string> = {
+    import: '文档导入',
+    export: '文档导出',
+    print: '打印预览',
+    preview: '套打预览与导出',
+    form: '结构化表单校验与取值',
+    json: '{ } Univer IDocumentData 契约',
+  };
+
+  const isSplitPaneTab =
+    effectiveTab === 'import' ||
+    effectiveTab === 'export' ||
+    effectiveTab === 'print' ||
+    effectiveTab === 'preview';
+  const showPrintSettingsSection =
+    !hasCompactTabs || effectiveTab === 'print' || effectiveTab === 'preview';
+  const showExportActionsSection =
+    !hasCompactTabs ||
+    effectiveTab === 'export' ||
+    effectiveTab === 'print' ||
+    effectiveTab === 'preview';
+
   return (
     <div className="yudao-doc-modal-backdrop" onClick={() => featureService.closeModal()}>
       <div
@@ -677,52 +838,36 @@ export const DocPreviewAndIoModal: React.FC = () => {
       >
         <div className="yudao-doc-modal-header">
           <div className="yudao-doc-modal-tabs">
-            <button
-              type="button"
-              className={`yudao-doc-modal-tab ${tab === 'import' ? 'is-active' : ''}`}
-              onClick={() => featureService.setModalTab('import')}
-            >
-              文档导入
-            </button>
-            <button
-              type="button"
-              className={`yudao-doc-modal-tab ${tab === 'preview' ? 'is-active' : ''}`}
-              onClick={() => featureService.setModalTab('preview')}
-            >
-              套打预览与导出
-            </button>
-            {features.sdtControls && (
+            {visibleTabs.map((tabKey) => (
               <button
+                key={tabKey}
                 type="button"
-                className={`yudao-doc-modal-tab ${tab === 'form' ? 'is-active' : ''}`}
-                onClick={() => featureService.setModalTab('form')}
+                data-testid={`yudao-io-tab-${tabKey}`}
+                className={`yudao-doc-modal-tab ${effectiveTab === tabKey ? 'is-active' : ''}`}
+                onClick={() => featureService.setModalTab(tabKey)}
               >
-                结构化表单校验与取值
+                {tabLabels[tabKey]}
               </button>
-            )}
-            <button
-              type="button"
-              className={`yudao-doc-modal-tab ${tab === 'json' ? 'is-active' : ''}`}
-              onClick={() => featureService.setModalTab('json')}
-            >
-              {`{ } Univer IDocumentData 契约`}
-            </button>
+            ))}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span
-              style={{
-                fontSize: 11,
-                padding: '3px 8px',
-                borderRadius: 999,
-                background: isCustomBackendAdapter ? '#f3f5ff' : '#eeeff1',
-                color: isCustomBackendAdapter ? '#2c53f1' : '#4e5565',
-                border: `1px solid ${isCustomBackendAdapter ? '#d2dafa' : '#e3e5ea'}`,
-                fontWeight: 500,
-              }}
-            >
-              IO 管道: {ioAdapter.name || 'frontend-default'}
-            </span>
+            {showPipelineBadge && (
+              <span
+                data-testid="yudao-io-pipeline-badge"
+                style={{
+                  fontSize: 11,
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  background: isCustomBackendAdapter ? '#f3f5ff' : '#eeeff1',
+                  color: isCustomBackendAdapter ? '#2c53f1' : '#4e5565',
+                  border: `1px solid ${isCustomBackendAdapter ? '#d2dafa' : '#e3e5ea'}`,
+                  fontWeight: 500,
+                }}
+              >
+                IO 管道: {ioAdapter.name || 'frontend-default'}
+              </span>
+            )}
             <button
               type="button"
               className="yudao-doc-mini-btn"
@@ -733,7 +878,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
           </div>
         </div>
 
-        {tab === 'import' || tab === 'preview' ? (
+        {isSplitPaneTab ? (
           <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
             <div
               style={{
@@ -747,7 +892,8 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 overflowY: 'auto',
               }}
             >
-              {tab === 'import' && renderIoControlCard()}
+              {effectiveTab === 'import' && renderIoControlCard()}
+              {hasCompactTabs && effectiveTab === 'export' && renderIoControlCard({ hideFilePicker: true })}
 
               {features.datasetBinding ? (
                 <>
@@ -778,6 +924,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
                 </div>
               )}
 
+              {showPrintSettingsSection && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 4, borderTop: '1px solid #e3e5ea' }}>
                 <input
                   type="text"
@@ -982,9 +1129,12 @@ export const DocPreviewAndIoModal: React.FC = () => {
                   />
                 </div>
               </div>
+              )}
 
-              {tab !== 'import' && renderIoControlCard()}
+              {!hasCompactTabs && effectiveTab !== 'import' && renderIoControlCard()}
+              {hasCompactTabs && effectiveTab === 'preview' && renderIoControlCard()}
 
+              {showExportActionsSection && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <select
@@ -1053,6 +1203,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    data-testid="yudao-io-print-btn"
                     className="yudao-doc-mini-btn yudao-doc-export-btn"
                     style={{ gridColumn: '1 / -1' }}
                     onClick={() => {
@@ -1073,6 +1224,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
                   </button>
                 )}
               </div>
+              )}
 
               {statusTip && (
                 <div
@@ -1107,7 +1259,7 @@ export const DocPreviewAndIoModal: React.FC = () => {
               />
             </div>
           </div>
-        ) : tab === 'form' ? (
+        ) : effectiveTab === 'form' ? (
           <div style={{ flex: 1, minHeight: 0, padding: 18, display: 'flex', gap: 16 }}>
             <div style={{ width: 320, display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div
@@ -1176,10 +1328,19 @@ export const DocPreviewAndIoModal: React.FC = () => {
                   onClick={() => {
                     try {
                       const parsed = JSON.parse(jsonEditorText);
-                      commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
-                        unitId: unit.getUnitId(),
-                        snapshot: parsed,
-                      });
+                      const ok = commandService.syncExecuteCommand(
+                        ReplaceDocUnitSnapshotCommand.id,
+                        {
+                          unitId: unit.getUnitId(),
+                          snapshot: parsed,
+                        }
+                      );
+                      if (!ok) {
+                        setStatusTip(
+                          '应用 JSON 快照失败：快照结构不合法或当前文档处于只读模式'
+                        );
+                        return;
+                      }
                       setStatusTip('已应用 JSON 快照（支持 Ctrl+Z 撤销）！');
                     } catch (err: any) {
                       setStatusTip(`JSON 格式有误: ${err?.message || String(err)}`);

@@ -8,6 +8,7 @@ export {
   type DocModalTabMode,
   FillDocSampleDatasetOperation,
   ImportDocFileOperation,
+  type IOpenDocModalOperationParams,
   openDocInspectorSidebar,
   OpenDocModalOperation,
   PrintDocOperation,
@@ -17,7 +18,9 @@ export {
 } from './operations/docs-ui.operation';
 export { UNIVER_DOCS_EXT_UI_PLUGIN_NAME, UniverDocsExtUIPlugin } from './plugin';
 export {
+  type DocIoModalTabKey,
   DocsUIFeatureService,
+  type IDocIoModalConfig,
   IDocsUIFeatureService,
   type IResolvedDocsUIFeatures,
   isDocSdtKindAllowed,
@@ -32,5 +35,11 @@ export {
   DocLeftSidebar,
   YUDAO_DOC_FIELD_DND_MIME,
 } from './views/left-sidebar/DocLeftSidebar';
-export { DocPreviewAndIoModal } from './views/modal/DocPreviewAndIoModal';
+export {
+  confirmStagedDocImport,
+  DocPreviewAndIoModal,
+  type IIoErrorState,
+  type IPendingImportState,
+  runGuardedStagedImport,
+} from './views/modal/DocPreviewAndIoModal';
 export { DocSdtCanvasPopupHost } from './views/popup/DocSdtCanvasPopupHost';

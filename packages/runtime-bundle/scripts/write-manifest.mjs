@@ -1,14 +1,25 @@
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pkgRoot = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(pkgRoot, '../..');
+const req = createRequire(path.join(pkgRoot, 'package.json'));
 const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'));
 const esDir = path.join(pkgRoot, 'lib', 'es');
 const distDir = path.join(pkgRoot, 'dist');
 
 fs.mkdirSync(distDir, { recursive: true });
+
+let xlsxFidelity = undefined;
+try {
+  const sheetsMod = req(path.join(repoRoot, 'packages/sheets/lib/cjs/index.js'));
+  xlsxFidelity = sheetsMod.XLSX_FIDELITY_DECLARATION;
+} catch {
+  // Optional during partial builds
+}
 
 const esFiles = fs.existsSync(esDir)
   ? fs
@@ -19,7 +30,14 @@ const esFiles = fs.existsSync(esDir)
 
 const sharedChunks = esFiles.filter(
   (f) =>
-    !['index.js', 'excel-entry.js', 'word-entry.js', 'pdf-entry.js', 'vue-bridge.js'].includes(f)
+    ![
+      'index.js',
+      'excel-entry.js',
+      'word-entry.js',
+      'pdf-entry.js',
+      'vue-bridge.js',
+      'browser-types.js',
+    ].includes(f)
 );
 
 const manifest = {
@@ -33,8 +51,10 @@ const manifest = {
     word: './lib/es/word-entry.js',
     pdf: './lib/es/pdf-entry.js',
     vue: './lib/es/vue-bridge.js',
+    'browser-types': './lib/types/browser-types.d.ts',
   },
   sharedChunks: sharedChunks.map((c) => `./lib/es/${c}`),
+  ...(xlsxFidelity ? { xlsxFidelity } : {}),
   css: {
     common: ['@univerjs/design/lib/index.css', '@univerjs/ui/lib/index.css'],
     excel: [

@@ -173,6 +173,7 @@ export type PdfFontFallbackPolicy = 'error' | 'raster-hd' | 'cid-vector';
 export type PdfMissingGlyphPolicy = 'error' | 'warn';
 export type PdfTablePaginationMode = 'auto' | 'none';
 export type PdfZebraParityMode = 'continuous' | 'chunk';
+export type PdfFontFailureKind = 'network' | 'http' | 'integrity' | 'format' | 'empty';
 
 export interface IPdfFontSource {
   /** Optional font family label (used in diagnostics and optional family matching) */
@@ -185,6 +186,10 @@ export interface IPdfFontSource {
   url?: string;
   /** Optional SRI digest ('sha256-...', 'sha384-...', or 'sha512-...') verified before parsing */
   integrity?: string;
+  /** Optional fetch credentials mode ('omit' | 'same-origin' | 'include') forwarded when fetching `url` */
+  credentials?: RequestCredentials;
+  /** Optional custom `fetch` init options (e.g. auth headers, mode, cache) merged when fetching `url` */
+  fetchInit?: RequestInit;
 }
 
 export interface IPdfFailedFontEntry {
@@ -192,6 +197,8 @@ export interface IPdfFailedFontEntry {
   family?: string;
   weight?: 'normal' | 'bold';
   url?: string;
+  kind: PdfFontFailureKind;
+  status?: number;
   reason: string;
 }
 
@@ -293,6 +300,10 @@ export interface IPdfCjkFontSourcesOptions {
    * - `{ normal?: string; bold?: string }`: attaches custom integrity hashes per weight
    */
   integrity?: boolean | Partial<Record<'normal' | 'bold', string>>;
+  /** Optional `RequestCredentials` forwarded to each generated `IPdfFontSource` for authenticated endpoints */
+  credentials?: RequestCredentials;
+  /** Optional `RequestInit` forwarded to each generated `IPdfFontSource` for custom headers/options */
+  fetchInit?: RequestInit;
 }
 
 /**
@@ -343,14 +354,54 @@ export function createPdfCjkFontSources(options?: IPdfCjkFontSourcesOptions): IP
       family,
       weight,
       ...(integrity ? { integrity } : {}),
+      ...(options?.credentials !== undefined ? { credentials: options.credentials } : {}),
+      ...(options?.fetchInit !== undefined ? { fetchInit: options.fetchInit } : {}),
     };
   });
 }
 
 const pdfFontUrlByteCache = new Map<string, Uint8Array>();
 
+export function computeFontUrlCacheKey(url: string, integrity?: string): string {
+  return `${url}|${integrity ?? ''}`;
+}
+
 export function clearPdfFontUrlCache(): void {
   pdfFontUrlByteCache.clear();
+}
+
+class PdfFontCandidateLoadError extends Error {
+  readonly kind: PdfFontFailureKind;
+  readonly status?: number;
+
+  constructor(kind: PdfFontFailureKind, message: string, status?: number) {
+    super(message);
+    this.name = 'PdfFontCandidateLoadError';
+    this.kind = kind;
+    if (status !== undefined) {
+      this.status = status;
+    }
+  }
+}
+
+function toFailedFontEntry(
+  index: number,
+  src: Partial<Pick<IPdfFontSource, 'family' | 'weight' | 'url'>>,
+  err: unknown
+): IPdfFailedFontEntry {
+  const kind: PdfFontFailureKind =
+    err instanceof PdfFontCandidateLoadError ? err.kind : 'format';
+  const status =
+    err instanceof PdfFontCandidateLoadError ? err.status : undefined;
+  return {
+    index,
+    ...(src.family !== undefined ? { family: src.family } : {}),
+    ...(src.weight !== undefined ? { weight: src.weight } : {}),
+    ...(src.url !== undefined ? { url: src.url } : {}),
+    kind,
+    ...(status !== undefined ? { status } : {}),
+    reason: (err as Error)?.message || String(err),
+  };
 }
 
 function bytesToBase64Standard(bytes: Uint8Array): string {
@@ -369,7 +420,10 @@ async function verifyFontSubresourceIntegrity(bytes: Uint8Array, integrity: stri
   if (!trimmed) return;
   const m = trimmed.match(/^(sha256|sha384|sha512)-([A-Za-z0-9+/=_-]+)$/i);
   if (!m) {
-    throw new Error(`Unsupported integrity format '${trimmed}' (expected sha256-/sha384-/sha512-).`);
+    throw new PdfFontCandidateLoadError(
+      'integrity',
+      `Unsupported integrity format '${trimmed}' (expected sha256-/sha384-/sha512-).`
+    );
   }
   const algoMap: Record<string, string> = {
     sha256: 'SHA-256',
@@ -380,7 +434,10 @@ async function verifyFontSubresourceIntegrity(bytes: Uint8Array, integrity: stri
   const expectedB64 = m[2].replace(/-/g, '+').replace(/_/g, '/');
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) {
-    throw new Error('Web Crypto API is unavailable to verify font integrity.');
+    throw new PdfFontCandidateLoadError(
+      'integrity',
+      'Web Crypto API is unavailable to verify font integrity.'
+    );
   }
   const digestBuf = await subtle.digest(
     algo,
@@ -389,46 +446,97 @@ async function verifyFontSubresourceIntegrity(bytes: Uint8Array, integrity: stri
   const actualB64 = bytesToBase64Standard(new Uint8Array(digestBuf)).replace(/=+$/, '');
   const normExpected = expectedB64.replace(/=+$/, '');
   if (actualB64 !== normExpected) {
-    throw new Error(`Font SRI integrity mismatch (${m[1]}).`);
+    throw new PdfFontCandidateLoadError('integrity', `Font SRI integrity mismatch (${m[1]}).`);
   }
 }
 
+async function fetchFontBytesWithSri(
+  url: string,
+  options?: {
+    integrity?: string;
+    credentials?: RequestCredentials;
+    fetchInit?: RequestInit;
+  }
+): Promise<Uint8Array> {
+  const cacheKey = computeFontUrlCacheKey(url, options?.integrity);
+  const cached = pdfFontUrlByteCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const mergedInit: RequestInit = {
+    ...(options?.fetchInit ?? {}),
+    ...(options?.credentials !== undefined ? { credentials: options.credentials } : {}),
+  };
+  const hasInitKeys = Object.keys(mergedInit).length > 0;
+
+  let resp: Response;
+  try {
+    resp = hasInitKeys ? await fetch(url, mergedInit) : await fetch(url);
+  } catch (err) {
+    throw new PdfFontCandidateLoadError(
+      'network',
+      `Network error fetching '${url}': ${(err as Error)?.message || String(err)}`
+    );
+  }
+  if (!resp.ok) {
+    throw new PdfFontCandidateLoadError(
+      'http',
+      `HTTP ${resp.status} fetching '${url}'.`,
+      resp.status
+    );
+  }
+
+  let ab: ArrayBuffer;
+  try {
+    ab = await resp.arrayBuffer();
+  } catch (err) {
+    throw new PdfFontCandidateLoadError(
+      'network',
+      `Network error reading font body for '${url}': ${(err as Error)?.message || String(err)}`
+    );
+  }
+
+  const rawBytes = new Uint8Array(ab);
+  if (rawBytes.byteLength === 0) {
+    throw new PdfFontCandidateLoadError('empty', `Font response for '${url}' is empty (0 bytes).`);
+  }
+  if (options?.integrity) {
+    await verifyFontSubresourceIntegrity(rawBytes, options.integrity);
+  }
+  try {
+    inspectTrueTypeFont(rawBytes);
+  } catch (err) {
+    throw new PdfFontCandidateLoadError('format', (err as Error)?.message || String(err));
+  }
+  pdfFontUrlByteCache.set(cacheKey, rawBytes);
+  return rawBytes;
+}
+
 async function loadSingleFontCandidate(src: IPdfFontSource): Promise<Uint8Array> {
-  let rawBytes: Uint8Array;
   if (src.bytes != null) {
-    rawBytes = src.bytes instanceof Uint8Array ? src.bytes : new Uint8Array(src.bytes);
+    const rawBytes = src.bytes instanceof Uint8Array ? src.bytes : new Uint8Array(src.bytes);
+    if (rawBytes.byteLength === 0) {
+      throw new PdfFontCandidateLoadError('empty', 'Font binary is empty (0 bytes).');
+    }
     if (src.integrity) {
       await verifyFontSubresourceIntegrity(rawBytes, src.integrity);
     }
-  } else if (src.url) {
-    const cacheKey = `${src.url}|${src.integrity ?? ''}`;
-    const cached = pdfFontUrlByteCache.get(cacheKey);
-    if (cached) {
-      rawBytes = cached;
-    } else {
-      let resp: Response;
-      try {
-        resp = await fetch(src.url);
-      } catch (err) {
-        throw new Error(`Network error fetching '${src.url}': ${(err as Error)?.message || String(err)}`);
-      }
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status} fetching '${src.url}'.`);
-      }
-      const ab = await resp.arrayBuffer();
-      rawBytes = new Uint8Array(ab);
-      if (src.integrity) {
-        await verifyFontSubresourceIntegrity(rawBytes, src.integrity);
-      }
+    try {
       inspectTrueTypeFont(rawBytes);
-      pdfFontUrlByteCache.set(cacheKey, rawBytes);
-      return rawBytes;
+    } catch (err) {
+      throw new PdfFontCandidateLoadError('format', (err as Error)?.message || String(err));
     }
-  } else {
-    throw new Error('Font source has neither bytes nor url.');
+    return rawBytes;
   }
-  inspectTrueTypeFont(rawBytes);
-  return rawBytes;
+  if (src.url && src.url.trim()) {
+    return fetchFontBytesWithSri(src.url, {
+      integrity: src.integrity,
+      credentials: src.credentials,
+      fetchInit: src.fetchInit,
+    });
+  }
+  throw new PdfFontCandidateLoadError('empty', 'Font source has neither bytes nor url.');
 }
 
 export interface IDiagnosticGridOverlayOptions {
@@ -482,6 +590,8 @@ export interface IPdfExportOptions {
   accessibilityTagged?: boolean;
   /** Compresses uncompressed streams with FlateDecode & prunes unreferenced indirect objects */
   optimizeSize?: boolean;
+  /** Optional `AbortSignal` to cancel PDF compilation before or during async rendering */
+  signal?: AbortSignal;
 }
 
 interface IVectorCjkEmbedState {
@@ -992,13 +1102,7 @@ async function resolveRenderFontsForExport(
           normalFontBytes = await loadSingleFontCandidate(f);
           break;
         } catch (err) {
-          failedFonts.push({
-            index,
-            family: f.family,
-            weight: f.weight,
-            url: f.url,
-            reason: (err as Error)?.message || String(err),
-          });
+          failedFonts.push(toFailedFontEntry(index, f, err));
         }
       }
       if (!normalFontBytes) requiredWeightsFailed = true;
@@ -1010,13 +1114,7 @@ async function resolveRenderFontsForExport(
           boldFontBytes = loadedBold;
           break;
         } catch (err) {
-          failedFonts.push({
-            index,
-            family: f.family,
-            weight: f.weight,
-            url: f.url,
-            reason: (err as Error)?.message || String(err),
-          });
+          failedFonts.push(toFailedFontEntry(index, f, err));
         }
       }
       if (!normalFontBytes) requiredWeightsFailed = true;
@@ -1030,13 +1128,7 @@ async function resolveRenderFontsForExport(
             normalFontBytes = await loadSingleFontCandidate(f);
             break;
           } catch (err) {
-            failedFonts.push({
-              index,
-              family: f.family,
-              weight: f.weight,
-              url: f.url,
-              reason: (err as Error)?.message || String(err),
-            });
+            failedFonts.push(toFailedFontEntry(index, f, err));
           }
         }
         if (!normalFontBytes) requiredWeightsFailed = true;
@@ -1048,13 +1140,7 @@ async function resolveRenderFontsForExport(
             boldFontBytes = await loadSingleFontCandidate(f);
             break;
           } catch (err) {
-            failedFonts.push({
-              index,
-              family: f.family,
-              weight: f.weight,
-              url: f.url,
-              reason: (err as Error)?.message || String(err),
-            });
+            failedFonts.push(toFailedFontEntry(index, f, err));
           }
         }
         if (!boldFontBytes) requiredWeightsFailed = true;
@@ -1075,15 +1161,24 @@ async function resolveRenderFontsForExport(
   } else {
     // No explicit `render.fonts`: preserve existing `customFontBytes` -> `snapshot.resourceBindings` behavior
     boldFontBytes = options?.customBoldFontBytes;
-    if (options?.customFontBytes && options.customFontBytes.byteLength > 0) {
-      try {
-        inspectTrueTypeFont(options.customFontBytes);
-        normalFontBytes = options.customFontBytes;
-      } catch (err) {
+    if (options?.customFontBytes !== undefined) {
+      if (options.customFontBytes.byteLength === 0) {
         failedFonts.push({
           index: failedFonts.length,
-          reason: (err as Error)?.message || String(err),
+          kind: 'empty',
+          reason: 'Font binary is empty (0 bytes).',
         });
+      } else {
+        try {
+          inspectTrueTypeFont(options.customFontBytes);
+          normalFontBytes = options.customFontBytes;
+        } catch (err) {
+          failedFonts.push({
+            index: failedFonts.length,
+            kind: 'format',
+            reason: (err as Error)?.message || String(err),
+          });
+        }
       }
     }
 
@@ -1094,12 +1189,22 @@ async function resolveRenderFontsForExport(
       if (fontBinding?.dataUri) {
         try {
           const decoded = dataUriToBytes(fontBinding.dataUri);
-          inspectTrueTypeFont(decoded);
-          normalFontBytes = decoded;
+          if (decoded.byteLength === 0) {
+            failedFonts.push({
+              index: failedFonts.length,
+              ...(fontBinding.name ? { family: fontBinding.name } : {}),
+              kind: 'empty',
+              reason: 'Font binary is empty (0 bytes).',
+            });
+          } else {
+            inspectTrueTypeFont(decoded);
+            normalFontBytes = decoded;
+          }
         } catch (err) {
           failedFonts.push({
             index: failedFonts.length,
-            family: fontBinding.name,
+            ...(fontBinding.name ? { family: fontBinding.name } : {}),
+            kind: 'format',
             reason: (err as Error)?.message || String(err),
           });
         }
@@ -4279,6 +4384,15 @@ export async function exportPdfBytes(
   runtimeData?: Record<string, unknown>,
   options?: IPdfExportOptions
 ): Promise<Uint8Array> {
+  const throwIfExportAborted = () => {
+    if (options?.signal?.aborted) {
+      throw typeof DOMException === 'function'
+        ? new DOMException('The operation was aborted.', 'AbortError')
+        : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+    }
+  };
+  throwIfExportAborted();
+
   const effectiveData = runtimeData ?? snapshot.metadata?.sampleData;
   const excludeBasePdf = Boolean(snapshot.metadata?.excludeBasePdfOnExport);
   const wmCfg: IPdfWatermarkConfig | undefined = snapshot.metadata?.watermarkConfig;
@@ -4298,6 +4412,7 @@ export async function exportPdfBytes(
   const optimizeSize = Boolean(options?.optimizeSize);
 
   const preResolvedFonts = await resolveRenderFontsForExport(snapshot, effectiveData, options);
+  throwIfExportAborted();
 
   const pdfDoc = await PDFDocument.create();
   if (snapshot.metadata?.sanitized) {
@@ -6920,10 +7035,12 @@ export async function exportPdfBytes(
     pruneUnreferencedObjectsAndCompressStreams(pdfDoc);
   }
 
+  throwIfExportAborted();
   const savedPdfBytes =
     interactiveForm && hasAnyAcroWidget
       ? await pdfDoc.save({ updateFieldAppearances: false })
       : await pdfDoc.save();
+  throwIfExportAborted();
 
   if (options?.diagnosticGridOverlay) {
     const gridOpts =

@@ -28,23 +28,37 @@ import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import '@univerjs/ui/facade';
 import {
   type DocExportFormat,
+  type DocInlinePlaceholderSyntax,
   type DocIoTarget,
+  DocTemplateProtocolError,
+  type DocTemplateProtocolErrorCode,
   exportDocHtmlString,
   exportDocToMarkdown,
   exportDocToPdfBytes,
   exportDocxBytes,
+  extractDocInlinePlaceholders,
   fillDatasetIntoDocSnapshot,
+  type IDocInlinePlaceholderMatch,
   type IDocIoAdapter,
   IDocIoService,
+  type IDocParsedBindingKey,
   IDocSdtService,
+  type IDocTableRowLoop,
   type IDocTableRowLoopConfig,
+  type IDocTemplateBindingEntry,
+  type IDocTemplateSummary,
+  INLINE_VALUE_TOKEN_RE,
   inspectDocxExportCapabilities,
   normalizeDocDrawingsAndPluginResource,
+  parseDocBindingKey,
   parseDocxBytesWithReport,
+  parseSdtRangeToResolved,
   parseTableRowsInStream,
+  readDocTemplateMetadataFromSnapshot,
   ReplaceDocUnitSnapshotCommand,
   SetDocTableRowLoopCommand,
   stripDocEditorChromeForView,
+  summarizeDocTemplate,
   UniverDocsExtPlugin,
   writeDocTemplateMetadataToSnapshot,
 } from '@yudaocode/univer-docs';
@@ -52,10 +66,14 @@ import '@yudaocode/univer-docs/facade';
 import { defaultTheme } from '../src/collab-and-automation';
 import {
   BROWSER_RUNTIME_VERSION,
+  BrowserSnapshotLoadError,
   buildHiddenMenuConfig,
   cloneSnapshot,
+  createCommandDirtyTracker,
+  createIdempotentDispose,
   type ICommandGuardOptions,
   installCommandGuard,
+  throwIfBrowserAborted,
   UNIVER_BASE_VERSION,
 } from './shared-hooks';
 
@@ -108,6 +126,43 @@ export function createEmptyDocument(overrides?: Partial<IDocumentData>): IDocume
   } as IDocumentData;
 }
 
+export {
+  BrowserSnapshotLoadError,
+  type DocInlinePlaceholderSyntax,
+  DocTemplateProtocolError,
+  type DocTemplateProtocolErrorCode,
+  extractDocInlinePlaceholders,
+  type IDocInlinePlaceholderMatch,
+  type IDocParsedBindingKey,
+  type IDocTableRowLoop,
+  type IDocTemplateBindingEntry,
+  type IDocTemplateSummary,
+  INLINE_VALUE_TOKEN_RE,
+  parseDocBindingKey,
+  parseSdtRangeToResolved,
+  readDocTemplateMetadataFromSnapshot,
+  summarizeDocTemplate,
+};
+
+export function assertValidDocSnapshot(snapshot: unknown): asserts snapshot is IDocumentData {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    throw new BrowserSnapshotLoadError('INVALID_SNAPSHOT', 'Word 文档快照无效：必须是非空对象');
+  }
+  const body = (snapshot as Partial<IDocumentData>).body;
+  if (
+    !body ||
+    typeof body !== 'object' ||
+    typeof body.dataStream !== 'string' ||
+    body.dataStream.length < 2 ||
+    !body.dataStream.endsWith('\r\n')
+  ) {
+    throw new BrowserSnapshotLoadError(
+      'INVALID_SNAPSHOT',
+      'Word 文档快照结构无效：缺少以 \\r\\n 结尾的 body.dataStream'
+    );
+  }
+}
+
 export const io = {
   encodeDocx: (snapshot: IDocumentData, data?: Record<string, unknown>) =>
     exportDocxBytes(snapshot, data),
@@ -124,6 +179,12 @@ export const io = {
   encodeHtml: (snapshot: IDocumentData, data?: Record<string, unknown>) =>
     exportDocHtmlString(snapshot, data),
   encodePdf: (snapshot: IDocumentData) => exportDocToPdfBytes(snapshot),
+  INLINE_VALUE_TOKEN_RE,
+  extractInlinePlaceholders: extractDocInlinePlaceholders,
+  parseBindingKey: parseDocBindingKey,
+  parseSdtRange: parseSdtRangeToResolved,
+  readTemplateMetadata: readDocTemplateMetadataFromSnapshot,
+  summarizeTemplate: summarizeDocTemplate,
 };
 
 function coerceBrowserDocFile(
@@ -316,7 +377,13 @@ export async function mountDocument(
     const unitId = docHandle.getId();
     const sdtService = injector.get(IDocSdtService);
     const selections = injector.get(DocSelectionManagerService);
-    const disposables: Array<{ dispose?: () => void }> = [guard.disposable, drawingSyncDisp];
+    const commandService = injector.get(ICommandService);
+    const dirtyTracker = createCommandDirtyTracker(univer, unitId, { readOnly: mode === 'view' });
+    const disposables: Array<{ dispose?: () => void }> = [
+      guard.disposable,
+      drawingSyncDisp,
+      { dispose: () => dirtyTracker.dispose() },
+    ];
 
     const getBody = () => docHandle.getDocumentDataModel().getSnapshot().body || { dataStream: '' };
     const getRowLoops = () => cloneSnapshot(sdtService.getTemplateMetadata(unitId).tableRowLoops || {});
@@ -375,17 +442,56 @@ export async function mountDocument(
 
     const ioService = injector.get(IDocIoService);
     const loadSnapshot = async (nextSnap: Partial<IDocumentData>) => {
-      let prepared = cloneSnapshot((nextSnap as IDocumentData) || createEmptyDocument());
+      assertValidDocSnapshot(nextSnap);
+      const prevSnap = cloneSnapshot(docHandle.save());
+      const prevMeta = cloneSnapshot(sdtService.getTemplateMetadata(unitId));
+      let prepared = cloneSnapshot(nextSnap as IDocumentData);
       if (mode === 'view') {
         prepared = stripDocEditorChromeForView(prepared);
         (prepared as any).disabled = true;
       }
       normalizeDocDrawingsAndPluginResource(prepared);
-      await injector.get(ICommandService).executeCommand(ReplaceDocUnitSnapshotCommand.id, {
-        unitId,
-        snapshot: prepared,
-        allowInViewMode: true,
-      });
+
+      let ok = false;
+      try {
+        ok = await dirtyTracker.runIgnoredAsync(() =>
+          commandService.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
+            unitId,
+            snapshot: prepared,
+            allowInViewMode: true,
+          })
+        );
+      } catch (err) {
+        await dirtyTracker.runIgnoredAsync(() =>
+          commandService.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
+            unitId,
+            snapshot: prevSnap,
+            allowInViewMode: true,
+          })
+        );
+        sdtService.setTemplateMetadata(unitId, prevMeta);
+        throw new BrowserSnapshotLoadError(
+          'LOAD_FAILED',
+          `Word 文档快照载入失败：${(err as Error)?.message || String(err)}`,
+          err
+        );
+      }
+
+      if (!ok) {
+        await dirtyTracker.runIgnoredAsync(() =>
+          commandService.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
+            unitId,
+            snapshot: prevSnap,
+            allowInViewMode: true,
+          })
+        );
+        sdtService.setTemplateMetadata(unitId, prevMeta);
+        throw new BrowserSnapshotLoadError('LOAD_FAILED', 'Word 文档快照载入失败');
+      }
+
+      if (mode === 'edit') {
+        dirtyTracker.markDirty();
+      }
       return saveSnapshot();
     };
 
@@ -397,33 +503,42 @@ export async function mountDocument(
       getSnapshot: saveSnapshot,
       save: saveSnapshot,
       loadSnapshot,
+      isDirty: () => dirtyTracker.isDirty(),
+      markSaved: () => dirtyTracker.markSaved(),
+      onDirtyChange: (listener: (dirty: boolean) => void) => dirtyTracker.onDirtyChange(listener),
       getIoCapabilities: () => ioService.getIoCapabilities(),
       stageImport: async (
         file: File | Blob | Uint8Array | ArrayBuffer,
-        importOptions: { target?: DocIoTarget; fileName?: string } = {}
-      ) =>
-        ioService.importDocWithReport(coerceBrowserDocFile(file, importOptions.fileName), {
+        importOptions: { target?: DocIoTarget; fileName?: string; signal?: AbortSignal } = {}
+      ) => {
+        throwIfBrowserAborted(importOptions.signal);
+        return ioService.importDocWithReport(coerceBrowserDocFile(file, importOptions.fileName), {
           unitId,
           target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
-        }),
+          signal: importOptions.signal,
+        });
+      },
       importFile: async (
         file: File | Blob | Uint8Array | ArrayBuffer,
-        importOptions: { target?: DocIoTarget; fileName?: string } = {}
+        importOptions: { target?: DocIoTarget; fileName?: string; signal?: AbortSignal } = {}
       ) => {
+        throwIfBrowserAborted(importOptions.signal);
         const res = await ioService.importDocWithReport(
           coerceBrowserDocFile(file, importOptions.fileName),
           {
             unitId,
             target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
+            signal: importOptions.signal,
           }
         );
+        throwIfBrowserAborted(importOptions.signal);
         return loadSnapshot(res.snapshot);
       },
       getBlocked: guard.getBlocked,
-      dispose() {
+      dispose: createIdempotentDispose(() => {
         for (const d of disposables) d?.dispose?.();
         univer.dispose();
-      },
+      }),
       insertText(text: string) {
         if (mode !== 'edit' || !text) return false;
         const r = getActiveRange();
@@ -454,8 +569,10 @@ export async function mountDocument(
           format?: DocExportFormat;
           target?: DocIoTarget;
           data?: Record<string, unknown>;
+          signal?: AbortSignal;
         } = {}
       ) {
+        throwIfBrowserAborted(exportOptions.signal);
         const snap = saveSnapshot();
         const fmt = (exportOptions.format ?? 'docx') as DocExportFormat;
         const target = exportOptions.target ?? options.defaultIoTarget ?? 'browser';
@@ -465,6 +582,7 @@ export async function mountDocument(
           format: fmt,
           data: exportOptions.data,
           target,
+          signal: exportOptions.signal,
         });
       },
     };

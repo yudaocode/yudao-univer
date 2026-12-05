@@ -1,11 +1,21 @@
-export { type IUniverSheetsExtUIConfig, SheetsExtUIController } from './controllers/sheets-ui.controller';
+export {
+  defaultPluginConfig,
+  type ISheetIoModalConfig,
+  type IUniverSheetsExtUIConfig,
+  type IUniverSheetsUIConfig,
+  SHEETS_EXT_UI_PLUGIN_CONFIG_KEY,
+} from './controllers/config.schema';
+export { SheetsExtUIController } from './controllers/sheets-ui.controller';
 export { enUS } from './locale/en-US';
 export { useSheetsUILocale } from './locale/use-sheets-ui-locale';
 export { type ISheetsUILocale, zhCN } from './locale/zh-CN';
 export {
   FillSheetSampleDatasetOperation,
   ImportSheetFileOperation,
+  type IOpenSheetModalOperationParams,
+  type IOpenSheetModalOptions,
   openSheetInspectorSidebar,
+  OpenSheetIoModalOperation,
   OpenSheetModalOperation,
   SHEET_INSPECTOR_COMPONENT_KEY,
   SHEET_INSPECTOR_SIDEBAR_ID,

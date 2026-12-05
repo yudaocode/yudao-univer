@@ -1,7 +1,17 @@
 import { createIdentifier, Disposable } from '@univerjs/core';
 import { BehaviorSubject, type Observable } from 'rxjs';
+import type { ISheetIoModalConfig } from '../controllers/config.schema';
 
 export type SheetModalTabMode = 'import' | 'export' | 'print' | 'json';
+
+const VALID_MODAL_TABS: readonly SheetModalTabMode[] = ['import', 'export', 'print', 'json'];
+
+export interface IOpenSheetModalOptions {
+  tab?: SheetModalTabMode;
+  initialTab?: SheetModalTabMode;
+  tabs?: SheetModalTabMode[];
+  showPipelineBadge?: boolean;
+}
 
 export interface IUniverSheetsUIFeatures {
   /** Enable dataset tree binding, template cell corner markers & dynamic vertical list expansion. Default: `false` */
@@ -63,18 +73,33 @@ export function resolveSheetsUIFeatures(raw?: IUniverSheetsUIFeatures): IResolve
   };
 }
 
+function normalizeAllowedTabs(tabs?: SheetModalTabMode[]): SheetModalTabMode[] | undefined {
+  if (!Array.isArray(tabs) || tabs.length === 0) return undefined;
+  const deduped: SheetModalTabMode[] = [];
+  for (const t of tabs) {
+    if (VALID_MODAL_TABS.includes(t) && !deduped.includes(t)) {
+      deduped.push(t);
+    }
+  }
+  return deduped.length > 0 ? deduped : undefined;
+}
+
 export interface ISheetsUIFeatureService {
   readonly features$: Observable<IResolvedSheetsUIFeatures>;
   readonly modalOpen$: Observable<boolean>;
   readonly modalTab$: Observable<SheetModalTabMode>;
+  readonly ioModalConfig$: Observable<ISheetIoModalConfig>;
 
   getFeatures(): IResolvedSheetsUIFeatures;
   setFeatures(features: IUniverSheetsUIFeatures): void;
   patchFeatures(patch: Partial<IResolvedSheetsUIFeatures>): void;
 
+  getIoModalConfig(): ISheetIoModalConfig;
+  setIoModalConfig(config: ISheetIoModalConfig): void;
+
   isModalOpen(): boolean;
   getModalTab(): SheetModalTabMode;
-  openModal(tab?: SheetModalTabMode): void;
+  openModal(tabOrOptions?: SheetModalTabMode | IOpenSheetModalOptions): void;
   closeModal(): void;
   setModalTab(tab: SheetModalTabMode): void;
 }
@@ -86,23 +111,68 @@ export const ISheetsUIFeatureService = createIdentifier<ISheetsUIFeatureService>
 export class SheetsUIFeatureService extends Disposable implements ISheetsUIFeatureService {
   private readonly _features$: BehaviorSubject<IResolvedSheetsUIFeatures>;
   private readonly _modalOpen$ = new BehaviorSubject<boolean>(false);
-  private readonly _modalTab$ = new BehaviorSubject<SheetModalTabMode>('export');
+  private readonly _modalTab$: BehaviorSubject<SheetModalTabMode>;
+  private _baseIoModalConfig: ISheetIoModalConfig;
+  private _invocationOverride: Partial<ISheetIoModalConfig> | null = null;
+  private readonly _ioModalConfig$: BehaviorSubject<ISheetIoModalConfig>;
 
   readonly features$: Observable<IResolvedSheetsUIFeatures>;
   readonly modalOpen$ = this._modalOpen$.asObservable();
-  readonly modalTab$ = this._modalTab$.asObservable();
+  readonly modalTab$: Observable<SheetModalTabMode>;
+  readonly ioModalConfig$: Observable<ISheetIoModalConfig>;
 
-  constructor(initial?: IUniverSheetsUIFeatures) {
+  constructor(initial?: IUniverSheetsUIFeatures, initialIoModal?: ISheetIoModalConfig) {
     super();
     this._features$ = new BehaviorSubject<IResolvedSheetsUIFeatures>(resolveSheetsUIFeatures(initial));
     this.features$ = this._features$.asObservable();
+
+    const normalizedBase: ISheetIoModalConfig = {
+      ...(initialIoModal ?? {}),
+      ...(normalizeAllowedTabs(initialIoModal?.tabs)
+        ? { tabs: normalizeAllowedTabs(initialIoModal?.tabs) }
+        : {}),
+    };
+    this._baseIoModalConfig = normalizedBase;
+    const initDefaultTab = this._clampTabToAllowed(
+      normalizedBase.defaultTab ?? 'export',
+      normalizedBase.tabs
+    );
+    this._modalTab$ = new BehaviorSubject<SheetModalTabMode>(initDefaultTab);
+    this.modalTab$ = this._modalTab$.asObservable();
+    this._ioModalConfig$ = new BehaviorSubject<ISheetIoModalConfig>(normalizedBase);
+    this.ioModalConfig$ = this._ioModalConfig$.asObservable();
+
     this.disposeWithMe({
       dispose: () => {
         this._features$.complete();
         this._modalOpen$.complete();
         this._modalTab$.complete();
+        this._ioModalConfig$.complete();
       },
     });
+  }
+
+  private _clampTabToAllowed(
+    requested: SheetModalTabMode,
+    allowedTabs?: SheetModalTabMode[]
+  ): SheetModalTabMode {
+    const validReq = VALID_MODAL_TABS.includes(requested) ? requested : 'export';
+    if (Array.isArray(allowedTabs) && allowedTabs.length > 0 && !allowedTabs.includes(validReq)) {
+      return allowedTabs[0];
+    }
+    return validReq;
+  }
+
+  private _computeEffectiveIoModalConfig(): ISheetIoModalConfig {
+    const ov = this._invocationOverride;
+    if (!ov) return { ...this._baseIoModalConfig };
+    const overrideTabs = normalizeAllowedTabs(ov.tabs);
+    return {
+      ...this._baseIoModalConfig,
+      ...(overrideTabs ? { tabs: overrideTabs } : {}),
+      ...(ov.defaultTab !== undefined ? { defaultTab: ov.defaultTab } : {}),
+      ...(ov.showPipelineBadge !== undefined ? { showPipelineBadge: ov.showPipelineBadge } : {}),
+    };
   }
 
   getFeatures(): IResolvedSheetsUIFeatures {
@@ -120,6 +190,23 @@ export class SheetsUIFeatureService extends Disposable implements ISheetsUIFeatu
     });
   }
 
+  getIoModalConfig(): ISheetIoModalConfig {
+    return this._computeEffectiveIoModalConfig();
+  }
+
+  setIoModalConfig(config: ISheetIoModalConfig): void {
+    this._baseIoModalConfig = {
+      ...config,
+      ...(normalizeAllowedTabs(config.tabs) ? { tabs: normalizeAllowedTabs(config.tabs) } : {}),
+    };
+    const eff = this._computeEffectiveIoModalConfig();
+    this._ioModalConfig$.next(eff);
+    const clamped = this._clampTabToAllowed(this._modalTab$.getValue(), eff.tabs);
+    if (clamped !== this._modalTab$.getValue()) {
+      this._modalTab$.next(clamped);
+    }
+  }
+
   isModalOpen(): boolean {
     return this._modalOpen$.getValue();
   }
@@ -128,16 +215,45 @@ export class SheetsUIFeatureService extends Disposable implements ISheetsUIFeatu
     return this._modalTab$.getValue();
   }
 
-  openModal(tab: SheetModalTabMode = 'export'): void {
-    this._modalTab$.next(tab);
+  openModal(tabOrOptions?: SheetModalTabMode | IOpenSheetModalOptions): void {
+    if (typeof tabOrOptions === 'string') {
+      this._invocationOverride = null;
+      const eff = this._computeEffectiveIoModalConfig();
+      this._ioModalConfig$.next(eff);
+      this._modalTab$.next(this._clampTabToAllowed(tabOrOptions, eff.tabs));
+      this._modalOpen$.next(true);
+      return;
+    }
+
+    const opts = tabOrOptions ?? {};
+    const overrideTabs = normalizeAllowedTabs(opts.tabs);
+    this._invocationOverride =
+      overrideTabs !== undefined || opts.showPipelineBadge !== undefined
+        ? {
+            ...(overrideTabs !== undefined ? { tabs: overrideTabs } : {}),
+            ...(opts.showPipelineBadge !== undefined
+              ? { showPipelineBadge: opts.showPipelineBadge }
+              : {}),
+          }
+        : null;
+
+    const eff = this._computeEffectiveIoModalConfig();
+    this._ioModalConfig$.next(eff);
+    const requestedTab = opts.initialTab ?? opts.tab ?? eff.defaultTab ?? 'export';
+    this._modalTab$.next(this._clampTabToAllowed(requestedTab, eff.tabs));
     this._modalOpen$.next(true);
   }
 
   closeModal(): void {
     this._modalOpen$.next(false);
+    if (this._invocationOverride !== null) {
+      this._invocationOverride = null;
+      this._ioModalConfig$.next(this._computeEffectiveIoModalConfig());
+    }
   }
 
   setModalTab(tab: SheetModalTabMode): void {
-    this._modalTab$.next(tab);
+    const eff = this._computeEffectiveIoModalConfig();
+    this._modalTab$.next(this._clampTabToAllowed(tab, eff.tabs));
   }
 }

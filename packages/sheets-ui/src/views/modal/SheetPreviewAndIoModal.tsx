@@ -31,7 +31,10 @@ import {
 import React, { useEffect, useRef, useState } from 'react';
 import { useSheetsUILocale } from '../../locale/use-sheets-ui-locale';
 import { mergeImportedTemplateMetadata } from '../../operations/sheets-ui.operation';
-import { ISheetsUIFeatureService } from '../../services/sheets-ui-feature.service';
+import {
+  ISheetsUIFeatureService,
+  type SheetModalTabMode,
+} from '../../services/sheets-ui-feature.service';
 
 interface IPendingStagedImport {
   snapshot: Partial<IWorkbookData>;
@@ -53,9 +56,29 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   const featureService = useDependency(ISheetsUIFeatureService);
 
   const open = useObservable(featureService.modalOpen$, featureService.isModalOpen());
-  const tab = useObservable(featureService.modalTab$, featureService.getModalTab());
+  const rawTab = useObservable(featureService.modalTab$, featureService.getModalTab());
   const features = useObservable(featureService.features$, featureService.getFeatures());
+  const ioModalCfg = useObservable(
+    featureService.ioModalConfig$,
+    featureService.getIoModalConfig()
+  );
   const ioAdapter = useObservable(ioService.adapter$, ioService.getAdapter());
+
+  const visibleTabs: SheetModalTabMode[] =
+    Array.isArray(ioModalCfg.tabs) && ioModalCfg.tabs.length > 0
+      ? ioModalCfg.tabs
+      : [
+          'import',
+          'export',
+          ...(features.printTemplate ? (['print'] as const) : []),
+          'json',
+        ];
+  const tab: SheetModalTabMode = visibleTabs.includes(rawTab)
+    ? rawTab
+    : (visibleTabs[0] ?? 'export');
+  const showPipelineBadge = ioModalCfg.showPipelineBadge !== false;
+  const allowImportSection = visibleTabs.includes('import');
+  const allowExportSection = visibleTabs.includes('export') || visibleTabs.includes('print');
   const defaultIoTargetPref = useObservable(
     ioService.defaultIoTarget$,
     ioService.getDefaultIoTarget()
@@ -93,6 +116,16 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   const userTouchedTargetRef = useRef(false);
   const prevOpenRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const importRequestIdRef = useRef(0);
+  const importAbortControllerRef = useRef<AbortController | null>(null);
+
+  const invalidateInFlightImport = () => {
+    importRequestIdRef.current += 1;
+    if (importAbortControllerRef.current) {
+      importAbortControllerRef.current.abort();
+      importAbortControllerRef.current = null;
+    }
+  };
   const [printCfg, setPrintCfg] = useState<ISheetPrintConfig>({
     paperOrientation: 'A4_LANDSCAPE',
     scaleMode: 'all',
@@ -216,10 +249,27 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   }, [templateService, featureService, workbook]);
 
   useEffect(() => {
+    return () => {
+      importRequestIdRef.current += 1;
+      if (importAbortControllerRef.current) {
+        importAbortControllerRef.current.abort();
+        importAbortControllerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const justOpened = open && !prevOpenRef.current;
+    const justClosed = !open && prevOpenRef.current;
     prevOpenRef.current = open;
+    if (justClosed) {
+      invalidateInFlightImport();
+      return;
+    }
     if (!open || !workbook) return;
     if (!justOpened) return;
+
+    invalidateInFlightImport();
 
     const snap = workbook.save();
     const meta = templateService.getTemplateMetadata(workbook.getUnitId());
@@ -500,6 +550,13 @@ export const SheetPreviewAndIoModal: React.FC = () => {
     file: File,
     targetOverride?: 'browser' | 'server'
   ) => {
+    const requestId = ++importRequestIdRef.current;
+    if (importAbortControllerRef.current) {
+      importAbortControllerRef.current.abort();
+    }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    importAbortControllerRef.current = controller;
+
     const effectiveTarget = targetOverride ?? ioTarget;
     setSelectedImportFile(file);
     setLastIoAction({ kind: 'import', file });
@@ -510,7 +567,11 @@ export const SheetPreviewAndIoModal: React.FC = () => {
       const outcome = await ioService.importSheetWithReport(file, {
         unitId,
         target: effectiveTarget,
+        signal: controller?.signal,
       });
+      if (requestId !== importRequestIdRef.current) {
+        return;
+      }
       const snapshot = outcome.snapshot ?? outcome.workbookData;
       setPendingImport({
         snapshot,
@@ -522,6 +583,9 @@ export const SheetPreviewAndIoModal: React.FC = () => {
         `已通过${outcome.executedBy === 'server' ? '服务端处理' : '浏览器处理'}完成解析「${outcome.fileName || file.name}」，请确认后应用到设计器`
       );
     } catch (err: any) {
+      if (requestId !== importRequestIdRef.current || err?.name === 'AbortError') {
+        return;
+      }
       const exactMessage = err?.message || String(err);
       setIoError(exactMessage);
       setStatusTip(`导入失败: ${exactMessage}`);
@@ -540,7 +604,25 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   const handleConfirmStagedImport = () => {
     if (!pendingImport) return;
     const unitId = workbook.getUnitId();
-    const imported = pendingImport.snapshot as Record<string, any>;
+    const imported = pendingImport.snapshot as Record<string, any> | null | undefined;
+    const sheetsMap =
+      imported && typeof imported === 'object' && imported.sheets && typeof imported.sheets === 'object'
+        ? (imported.sheets as Record<string, unknown>)
+        : null;
+    const validSheetIds = sheetsMap
+      ? (Array.isArray(imported?.sheetOrder) && imported.sheetOrder.length > 0
+          ? (imported.sheetOrder as string[])
+          : Object.keys(sheetsMap)
+        ).filter((sid) => Boolean(sheetsMap[sid]))
+      : [];
+
+    if (!imported || !sheetsMap || validSheetIds.length === 0) {
+      const errMsg = '导入应用失败：暂存的工作簿快照不包含任何有效工作表，已保留当前工作簿内容';
+      setIoError(errMsg);
+      setStatusTip(errMsg);
+      return;
+    }
+
     const prevMeta = templateService.getTemplateMetadata(unitId);
     const xmlMeta = (imported.__templateMetadata ?? {}) as Partial<ISheetTemplateMetadata>;
     const mergedBase = mergeImportedTemplateMetadata(prevMeta, xmlMeta);
@@ -553,11 +635,18 @@ export const SheetPreviewAndIoModal: React.FC = () => {
       ...(imported.conditionalRules ? { conditionalRules: imported.conditionalRules } : {}),
       ...(imported.cellNotes ? { cellNotes: imported.cellNotes } : {}),
     };
-    commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+    const applied = commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
       unitId,
       workbookData: imported,
       metadata: nextMeta,
     });
+    if (!applied) {
+      const errMsg = '导入应用失败：无法写入当前工作簿（快照无效或受保护锁定），当前工作簿未发生变更';
+      setIoError(errMsg);
+      setStatusTip(errMsg);
+      return;
+    }
+
     const effectivePrintCfg = nextMeta.printConfig
       ? { ...printCfg, ...nextMeta.printConfig }
       : printCfg;
@@ -581,6 +670,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   };
 
   const handleCancelStagedImport = () => {
+    invalidateInFlightImport();
     setPendingImport(null);
     setIoError(null);
     setStatusTip('已取消本次导入，当前工作簿未发生变更');
@@ -671,6 +761,7 @@ export const SheetPreviewAndIoModal: React.FC = () => {
   };
 
   const handleCloseModal = () => {
+    invalidateInFlightImport();
     const unitId = workbook.getUnitId();
     if (tab === 'print' || templateService.isPrintDialogOpen(unitId)) {
       templateService.closePrintDialog(unitId, true);
@@ -710,55 +801,50 @@ export const SheetPreviewAndIoModal: React.FC = () => {
     >
       <div className="yudao-sheet-modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="yudao-sheet-modal-header">
-          <div className="yudao-sheet-modal-tabs">
-            <button
-              type="button"
-              className={`yudao-sheet-modal-tab ${tab === 'import' ? 'is-active' : ''}`}
-              onClick={() => featureService.setModalTab('import')}
-            >
-              {t('yudaoSheets.modal.tabImport')}
-            </button>
-            <button
-              type="button"
-              className={`yudao-sheet-modal-tab ${tab === 'export' ? 'is-active' : ''}`}
-              onClick={() => featureService.setModalTab('export')}
-            >
-              {t('yudaoSheets.modal.tabExport')}
-            </button>
-            {features.printTemplate && (
-              <button
-                type="button"
-                className={`yudao-sheet-modal-tab ${tab === 'print' ? 'is-active' : ''}`}
-                onClick={() => featureService.setModalTab('print')}
-              >
-                {t('yudaoSheets.modal.tabPrint')}
-              </button>
-            )}
-            <button
-              type="button"
-              className={`yudao-sheet-modal-tab ${tab === 'json' ? 'is-active' : ''}`}
-              onClick={() => featureService.setModalTab('json')}
-            >
-              {t('yudaoSheets.modal.tabJson')}
-            </button>
+          <div className="yudao-sheet-modal-tabs" data-testid="yudao-io-modal-tabs">
+            {visibleTabs.map((tMode) => {
+              const labelKey =
+                tMode === 'import'
+                  ? 'yudaoSheets.modal.tabImport'
+                  : tMode === 'export'
+                    ? 'yudaoSheets.modal.tabExport'
+                    : tMode === 'print'
+                      ? 'yudaoSheets.modal.tabPrint'
+                      : 'yudaoSheets.modal.tabJson';
+              return (
+                <button
+                  key={tMode}
+                  type="button"
+                  data-testid={`yudao-io-tab-${tMode}`}
+                  className={`yudao-sheet-modal-tab ${tab === tMode ? 'is-active' : ''}`}
+                  onClick={() => featureService.setModalTab(tMode)}
+                >
+                  {t(labelKey)}
+                </button>
+              );
+            })}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span
-              style={{
-                fontSize: 11,
-                padding: '3px 8px',
-                borderRadius: 999,
-                background: isCustomBackendAdapter ? '#F3F5FF' : '#EEEFF1',
-                color: isCustomBackendAdapter ? '#2C53F1' : '#4E5565',
-                border: `1px solid ${isCustomBackendAdapter ? '#D2DAFA' : 'transparent'}`,
-                fontWeight: 500,
-              }}
-            >
-              {t('yudaoSheets.modal.ioPipelinePrefix')}: {ioAdapter.name || 'frontend-default'}
-            </span>
+            {showPipelineBadge && (
+              <span
+                data-testid="yudao-io-pipeline-badge"
+                style={{
+                  fontSize: 11,
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  background: isCustomBackendAdapter ? '#F3F5FF' : '#EEEFF1',
+                  color: isCustomBackendAdapter ? '#2C53F1' : '#4E5565',
+                  border: `1px solid ${isCustomBackendAdapter ? '#D2DAFA' : 'transparent'}`,
+                  fontWeight: 500,
+                }}
+              >
+                {t('yudaoSheets.modal.ioPipelinePrefix')}: {ioAdapter.name || 'frontend-default'}
+              </span>
+            )}
             <button
               type="button"
+              data-testid="yudao-io-close-btn"
               className="yudao-sheet-btn"
               onClick={handleCloseModal}
             >
@@ -1390,162 +1476,166 @@ export const SheetPreviewAndIoModal: React.FC = () => {
                 </div>
               )}
 
-              <div
-                style={{
-                  padding: '8px 10px',
-                  background: '#FFFFFF',
-                  border: '1px solid #E3E5EA',
-                  borderRadius: 8,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
-                  <span style={{ fontWeight: 600, color: '#1B1C1F' }}>工作簿导入（预检暂存）</span>
-                  {selectedImportFile && (
-                    <span
-                      style={{
-                        fontSize: 10.5,
-                        color: '#4E5565',
-                        maxWidth: 155,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                      title={selectedImportFile.name}
-                    >
-                      {selectedImportFile.name}
-                    </span>
-                  )}
-                </div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  data-testid="yudao-io-file-input"
-                  accept=".xlsx,.xls,.xml,.csv,.json"
-                  style={{ display: 'none' }}
-                  onChange={handleFileInputChange}
-                />
-                <button
-                  type="button"
-                  data-testid="yudao-io-pick-file"
-                  className={`yudao-sheet-btn ${tab === 'import' && !pendingImport ? 'is-primary' : ''}`}
-                  onClick={() => fileInputRef.current?.click()}
+              {allowImportSection && (
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    background: '#FFFFFF',
+                    border: '1px solid #E3E5EA',
+                    borderRadius: 8,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
                 >
-                  选择文件导入
-                </button>
-
-                {pendingImport && stagedSheetSummary && (
-                  <div
-                    data-testid="yudao-io-staged-result"
-                    style={{
-                      fontSize: 11,
-                      color: '#31363F',
-                      background: '#F9FAFB',
-                      border: '1px solid #D2DAFA',
-                      padding: '8px',
-                      borderRadius: 6,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 5,
-                      lineHeight: 1.45,
-                    }}
-                  >
-                    <div style={{ fontWeight: 600, color: '#1B1C1F' }}>
-                      待确认文件：{pendingImport.fileName}
-                    </div>
-                    <div>
-                      解析通道：{pendingImport.executedBy === 'server' ? '服务端处理' : '浏览器处理'}
-                    </div>
-                    <div>
-                      工作表概览：共 {stagedSheetSummary.count} 个工作表（
-                      {stagedSheetSummary.names.join('、') || '-'}）
-                    </div>
-                    <div data-testid="yudao-io-warnings" style={{ color: '#4E5565' }}>
-                      {pendingImport.warnings.length > 0 ? (
-                        <ul style={{ margin: '2px 0 0', paddingLeft: 16 }}>
-                          {pendingImport.warnings.map((w, idx) => (
-                            <li key={`${w.code}-${idx}`}>{w.message}</li>
-                          ))}
-                        </ul>
-                      ) : (
-                        '无兼容性警告'
-                      )}
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 2 }}>
-                      <button
-                        type="button"
-                        data-testid="yudao-io-confirm-import"
-                        className="yudao-sheet-btn is-primary"
-                        onClick={handleConfirmStagedImport}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+                    <span style={{ fontWeight: 600, color: '#1B1C1F' }}>工作簿导入（预检暂存）</span>
+                    {selectedImportFile && (
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          color: '#4E5565',
+                          maxWidth: 155,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={selectedImportFile.name}
                       >
-                        确认应用到设计器
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="yudao-io-cancel-import"
-                        className="yudao-sheet-btn"
-                        onClick={handleCancelStagedImport}
-                      >
-                        取消本次导入
-                      </button>
-                    </div>
+                        {selectedImportFile.name}
+                      </span>
+                    )}
                   </div>
-                )}
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '112px 1fr', gap: 6 }}>
-                  <select
-                    data-testid="yudao-io-export-format"
-                    style={{
-                      height: 30,
-                      padding: '0 6px',
-                      fontSize: 11.5,
-                      borderRadius: 6,
-                      border: '1px solid #E3E5EA',
-                      background: '#FFFFFF',
-                      color: '#1B1C1F',
-                    }}
-                    value={exportFormat}
-                    onChange={(e) => setExportFormat(e.target.value as SheetExportFormat)}
-                  >
-                    <option value="xlsx">Excel (.xlsx)</option>
-                    <option value="xls">兼容 (.xls)</option>
-                    <option value="pdf">矢量 (.pdf)</option>
-                    <option value="docx">Word (.docx)</option>
-                    <option value="csv">表格 (.csv)</option>
-                    <option value="xml">报表 (.xml)</option>
-                    <option value="html">网页 (.html)</option>
-                    <option value="json">快照 (.json)</option>
-                  </select>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    data-testid="yudao-io-file-input"
+                    accept=".xlsx,.xls,.xml,.csv,.json"
+                    style={{ display: 'none' }}
+                    onChange={handleFileInputChange}
+                  />
                   <button
                     type="button"
-                    data-testid="yudao-io-export-download"
-                    className={`yudao-sheet-btn ${tab !== 'import' ? 'is-primary' : ''}`}
-                    onClick={() => handleDownload(exportFormat)}
+                    data-testid="yudao-io-pick-file"
+                    className={`yudao-sheet-btn ${tab === 'import' && !pendingImport ? 'is-primary' : ''}`}
+                    onClick={() => fileInputRef.current?.click()}
                   >
-                    导出下载 (.{exportFormat === 'xml' ? 'report.xml' : exportFormat})
+                    选择文件导入
                   </button>
+
+                  {pendingImport && stagedSheetSummary && (
+                    <div
+                      data-testid="yudao-io-staged-result"
+                      style={{
+                        fontSize: 11,
+                        color: '#31363F',
+                        background: '#F9FAFB',
+                        border: '1px solid #D2DAFA',
+                        padding: '8px',
+                        borderRadius: 6,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 5,
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      <div style={{ fontWeight: 600, color: '#1B1C1F' }}>
+                        待确认文件：{pendingImport.fileName}
+                      </div>
+                      <div>
+                        解析通道：{pendingImport.executedBy === 'server' ? '服务端处理' : '浏览器处理'}
+                      </div>
+                      <div>
+                        工作表概览：共 {stagedSheetSummary.count} 个工作表（
+                        {stagedSheetSummary.names.join('、') || '-'}）
+                      </div>
+                      <div data-testid="yudao-io-warnings" style={{ color: '#4E5565' }}>
+                        {pendingImport.warnings.length > 0 ? (
+                          <ul style={{ margin: '2px 0 0', paddingLeft: 16 }}>
+                            {pendingImport.warnings.map((w, idx) => (
+                              <li key={`${w.code}-${idx}`}>{w.message}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          '无兼容性警告'
+                        )}
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 2 }}>
+                        <button
+                          type="button"
+                          data-testid="yudao-io-confirm-import"
+                          className="yudao-sheet-btn is-primary"
+                          onClick={handleConfirmStagedImport}
+                        >
+                          确认应用到设计器
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="yudao-io-cancel-import"
+                          className="yudao-sheet-btn"
+                          onClick={handleCancelStagedImport}
+                        >
+                          取消本次导入
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                  <button type="button" className="yudao-sheet-btn" onClick={handleExportReportPackage}>
-                    导出报表迁移包 (.json)
+              )}
+
+              {allowExportSection && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '112px 1fr', gap: 6 }}>
+                    <select
+                      data-testid="yudao-io-export-format"
+                      style={{
+                        height: 30,
+                        padding: '0 6px',
+                        fontSize: 11.5,
+                        borderRadius: 6,
+                        border: '1px solid #E3E5EA',
+                        background: '#FFFFFF',
+                        color: '#1B1C1F',
+                      }}
+                      value={exportFormat}
+                      onChange={(e) => setExportFormat(e.target.value as SheetExportFormat)}
+                    >
+                      <option value="xlsx">Excel (.xlsx)</option>
+                      <option value="xls">兼容 (.xls)</option>
+                      <option value="pdf">矢量 (.pdf)</option>
+                      <option value="docx">Word (.docx)</option>
+                      <option value="csv">表格 (.csv)</option>
+                      <option value="xml">报表 (.xml)</option>
+                      <option value="html">网页 (.html)</option>
+                      <option value="json">快照 (.json)</option>
+                    </select>
+                    <button
+                      type="button"
+                      data-testid="yudao-io-export-download"
+                      className={`yudao-sheet-btn ${tab !== 'import' ? 'is-primary' : ''}`}
+                      onClick={() => handleDownload(exportFormat)}
+                    >
+                      导出下载 (.{exportFormat === 'xml' ? 'report.xml' : exportFormat})
+                    </button>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                    <button type="button" className="yudao-sheet-btn" onClick={handleExportReportPackage}>
+                      导出报表迁移包 (.json)
+                    </button>
+                    <button type="button" className="yudao-sheet-btn" onClick={handleImportReportPackage}>
+                      导入报表迁移包 (.json)
+                    </button>
+                  </div>
+                  <button type="button" className="yudao-sheet-btn" onClick={handleBrowserPrint}>
+                    {t('yudaoSheets.modal.triggerPrintBtn')}
                   </button>
-                  <button type="button" className="yudao-sheet-btn" onClick={handleImportReportPackage}>
-                    导入报表迁移包 (.json)
-                  </button>
+                  {Boolean(ioAdapter.onSave) && (
+                    <button type="button" className="yudao-sheet-btn" onClick={handleSaveToHost}>
+                      保存模板至业务后端 (onSave)
+                    </button>
+                  )}
                 </div>
-                <button type="button" className="yudao-sheet-btn" onClick={handleBrowserPrint}>
-                  {t('yudaoSheets.modal.triggerPrintBtn')}
-                </button>
-                {Boolean(ioAdapter.onSave) && (
-                  <button type="button" className="yudao-sheet-btn" onClick={handleSaveToHost}>
-                    保存模板至业务后端 (onSave)
-                  </button>
-                )}
-              </div>
+              )}
 
               {statusTip && (
                 <div
@@ -1565,52 +1655,55 @@ export const SheetPreviewAndIoModal: React.FC = () => {
             </div>
 
             <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden' }}>
-              <div
-                className="yudao-sheet-quick-export-bar"
-                style={{
-                  background: '#F9FAFB',
-                  borderBottom: '1px solid #E3E5EA',
-                  padding: '6px 16px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 11.5, fontWeight: 600, color: '#31363F' }}>
-                    {t('yudaoSheets.modal.quickExportLabel')}
-                  </span>
-                  {(
-                    [
-                      ['xlsx', t('yudaoSheets.modal.quickExportXlsx')],
-                      ['pdf', t('yudaoSheets.modal.quickExportPdf')],
-                      ['docx', t('yudaoSheets.modal.quickExportDocx')],
-                      ['csv', t('yudaoSheets.modal.quickExportCsv')],
-                      ['html', t('yudaoSheets.modal.quickExportHtml')],
-                    ] as const
-                  ).map(([fmt, label]) => (
-                    <button
-                      key={fmt}
-                      type="button"
-                      className={`yudao-sheet-btn ${fmt === 'xlsx' ? 'is-primary' : ''}`}
-                      style={{ height: 24, padding: '0 9px', fontSize: 11 }}
-                      onClick={() => handleDownload(fmt)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  className="yudao-sheet-btn"
-                  style={{ height: 24, padding: '0 10px', fontSize: 11 }}
-                  onClick={handleBrowserPrint}
+              {allowExportSection && (
+                <div
+                  className="yudao-sheet-quick-export-bar"
+                  data-testid="yudao-io-quick-export-bar"
+                  style={{
+                    background: '#F9FAFB',
+                    borderBottom: '1px solid #E3E5EA',
+                    padding: '6px 16px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
                 >
-                  {t('yudaoSheets.modal.triggerPrintBtn')}
-                </button>
-              </div>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 600, color: '#31363F' }}>
+                      {t('yudaoSheets.modal.quickExportLabel')}
+                    </span>
+                    {(
+                      [
+                        ['xlsx', t('yudaoSheets.modal.quickExportXlsx')],
+                        ['pdf', t('yudaoSheets.modal.quickExportPdf')],
+                        ['docx', t('yudaoSheets.modal.quickExportDocx')],
+                        ['csv', t('yudaoSheets.modal.quickExportCsv')],
+                        ['html', t('yudaoSheets.modal.quickExportHtml')],
+                      ] as const
+                    ).map(([fmt, label]) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        className={`yudao-sheet-btn ${fmt === 'xlsx' ? 'is-primary' : ''}`}
+                        style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                        onClick={() => handleDownload(fmt)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="yudao-sheet-btn"
+                    style={{ height: 24, padding: '0 10px', fontSize: 11 }}
+                    onClick={handleBrowserPrint}
+                  >
+                    {t('yudaoSheets.modal.triggerPrintBtn')}
+                  </button>
+                </div>
+              )}
               {queryParamFields.length > 0 && (
                 <div
                   className="yudao-sheet-query-bar"

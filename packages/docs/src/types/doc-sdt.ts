@@ -263,6 +263,8 @@ export interface IDocTableRowLoopConfig {
   emptyPlaceholderText?: string;
 }
 
+export type IDocTableRowLoop = IDocTableRowLoopConfig;
+
 export interface IDocTableRowSummary {
   rowIndex: number;
   cellTexts: string[];
@@ -1577,6 +1579,64 @@ export interface IDocModeChangeEvent {
 export interface IDocContentChangeEvent {
   unitId: string;
   snapshot: import('@univerjs/core').IDocumentData;
+}
+
+export type DocInlinePlaceholderSyntax = 'both' | 'dollar' | 'hash';
+
+export interface IDocParsedBindingKey {
+  rawKey: string;
+  datasetCode?: string;
+  fieldPath: string;
+}
+
+export interface IDocInlinePlaceholderMatch {
+  token: string;
+  rawKey: string;
+  syntax: 'dollar' | 'hash';
+  index: number;
+  datasetCode?: string;
+  fieldPath: string;
+}
+
+export interface IDocTemplateBindingEntry {
+  source: 'sdt' | 'placeholder';
+  scope: 'body' | 'header' | 'footer';
+  segmentId?: string;
+  rawKey: string;
+  datasetCode?: string;
+  fieldPath: string;
+  controlId?: string;
+  controlType?: string;
+}
+
+export interface IDocTemplateSummary {
+  datasetCodes: string[];
+  bindings: IDocTemplateBindingEntry[];
+  tableRowLoops: IDocTableRowLoop[];
+  metadataKeys: string[];
+  sdtCount: number;
+  placeholderCount: number;
+  hasDynamicPageFields: boolean;
+}
+
+export type DocTemplateProtocolErrorCode = 'UNSUPPORTED_ROW_LOOP_STRUCTURE';
+
+export class DocTemplateProtocolError extends Error {
+  readonly code: DocTemplateProtocolErrorCode;
+  readonly tableId?: string;
+  readonly rowIndex?: number;
+
+  constructor(
+    code: DocTemplateProtocolErrorCode,
+    message: string,
+    details?: { tableId?: string; rowIndex?: number }
+  ) {
+    super(message);
+    this.name = 'DocTemplateProtocolError';
+    this.code = code;
+    this.tableId = details?.tableId;
+    this.rowIndex = details?.rowIndex;
+  }
 }
 
 

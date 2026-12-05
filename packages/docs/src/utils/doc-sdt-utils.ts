@@ -22,10 +22,12 @@ import {
 } from '@univerjs/core';
 import {
   type DocFieldType,
+  type DocInlinePlaceholderSyntax,
   type DocSdtControlKind,
   type DocSdtLockPolicy,
   type DocSdtValidatorPreset,
   type DocSdtVisualChrome,
+  DocTemplateProtocolError,
   type DocTrackRevisionStatus,
   type DocTrackRevisionType,
   type DocWorkMode,
@@ -41,6 +43,8 @@ import {
   type IDocFieldEntry,
   type IDocFormValidationIssue,
   type IDocFormValidationResult,
+  type IDocInlinePlaceholderMatch,
+  type IDocParsedBindingKey,
   type IDocQuoteBlock,
   type IDocResolvedSdtControl,
   type IDocRiskAlertItem,
@@ -50,9 +54,12 @@ import {
   type IDocSnapshotDiffResult,
   type IDocTableCellBorders,
   type IDocTableCellProperties,
+  type IDocTableRowLoop,
   type IDocTableRowLoopConfig,
   type IDocTableSummary,
+  type IDocTemplateBindingEntry,
   type IDocTemplateMetadata,
+  type IDocTemplateSummary,
   type IDocTrackRevision,
   type IDocVisibilityClause,
   DOC_DRAWING_PLUGIN_RESOURCE,
@@ -80,20 +87,108 @@ const PATH_PART = '[\\p{L}\\p{N}_.\\[\\]-]+';
 const EXPLICIT_LIST_TOKEN_RE = new RegExp(`(?:\\$|#)\\{#(${IDENT_PART})\\.(${PATH_PART})\\}`, 'gu');
 const EXPLICIT_NESTED_LIST_TOKEN_RE = new RegExp(`(?:\\$|#)\\{#(${PATH_PART})\\}`, 'gu');
 const ANY_CELL_TOKEN_RE = new RegExp(`(?:\\$|#)\\{(#?)(${PATH_PART})\\}`, 'gu');
-const INLINE_VALUE_TOKEN_RE = new RegExp(`(?:\\$|#)\\{(${PATH_PART})\\}`, 'gu');
+export const INLINE_VALUE_TOKEN_RE = new RegExp(`(?:\\$|#)\\{(#?${PATH_PART})\\}`, 'gu');
+
+export function parseDocBindingKey(rawKey: string): IDocParsedBindingKey {
+  const trimmed = typeof rawKey === 'string' ? rawKey.trim() : '';
+  let inner = trimmed;
+  const wrappedMatch = inner.match(/^(?:\$|#)\{([\s\S]*)\}$/);
+  if (wrappedMatch) {
+    inner = wrappedMatch[1]!.trim();
+  }
+  inner = inner.replace(/^#/, '').trim();
+  const dotIdx = inner.indexOf('.');
+  if (dotIdx > 0 && dotIdx < inner.length - 1) {
+    const datasetCode = inner.slice(0, dotIdx).replace(/\[\d+\]$/, '').trim();
+    const fieldPath = inner.slice(dotIdx + 1).trim();
+    return {
+      rawKey: trimmed,
+      ...(datasetCode ? { datasetCode } : {}),
+      fieldPath,
+    };
+  }
+  return {
+    rawKey: trimmed,
+    fieldPath: inner,
+  };
+}
+
+/**
+ * Stateless inline placeholder scanner (`${...}` / `#{...}`) that constructs a fresh RegExp
+ * instance per invocation so callers never experience shared `lastIndex` cursor bugs.
+ */
+export function extractDocInlinePlaceholders(
+  text: string,
+  syntax: DocInlinePlaceholderSyntax = 'both'
+): IDocInlinePlaceholderMatch[] {
+  if (typeof text !== 'string' || text.length === 0) return [];
+  const sigilGroup =
+    syntax === 'dollar' ? '(\\$)' : syntax === 'hash' ? '(#)' : '(\\$|#)';
+  const re = new RegExp(`${sigilGroup}\\{(#?${PATH_PART})\\}`, 'gu');
+  const matches: IDocInlinePlaceholderMatch[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const sigil = m[1] === '#' ? 'hash' : 'dollar';
+    const rawKey = m[2]!;
+    const parsed = parseDocBindingKey(rawKey);
+    matches.push({
+      token: m[0]!,
+      rawKey,
+      syntax: sigil,
+      index: m.index,
+      ...(parsed.datasetCode ? { datasetCode: parsed.datasetCode } : {}),
+      fieldPath: parsed.fieldPath,
+    });
+  }
+  return matches;
+}
+
+export function extractDocFieldInstruction(
+  range: Pick<ICustomRange, 'properties'> | null | undefined
+): string | undefined {
+  const props = (range?.properties ?? undefined) as Record<string, any> | undefined;
+  if (!props) return undefined;
+  if (typeof props.fieldInstr === 'string' && props.fieldInstr.trim().length > 0) {
+    return props.fieldInstr.trim();
+  }
+  if (props.yudaoBlockKind === 'docField' || props.field != null) {
+    const fallback = props.instrText ?? props.field?.instrText ?? props.field?.fieldType;
+    if (typeof fallback === 'string' && fallback.trim().length > 0) {
+      return fallback.trim();
+    }
+  }
+  return undefined;
+}
+
+export function isDynamicPageFieldInstruction(instr?: string | null): boolean {
+  if (!instr || typeof instr !== 'string') return false;
+  const firstToken = (instr.trim().replace(/^\\+/, '').split(/[\s\\]+/)[0] || '').toUpperCase();
+  return (
+    firstToken === 'PAGE' ||
+    firstToken === 'NUMPAGES' ||
+    firstToken === 'SECTIONPAGES' ||
+    firstToken === 'PAGEREF'
+  );
+}
 
 export function resolvePathValue(source: Record<string, unknown> | undefined, path?: string): unknown {
   if (!source || !path) return undefined;
-  if (Object.prototype.hasOwnProperty.call(source, path)) {
-    return source[path];
+  if (!path.includes('.') && !path.includes('[')) {
+    return Object.prototype.hasOwnProperty.call(source, path) ? source[path] : undefined;
   }
   const parts = path.replace(/\[(\d+)\]/g, '.$1').split('.').filter(Boolean);
   let cur: unknown = source;
   for (const key of parts) {
-    if (cur == null || typeof cur !== 'object') return undefined;
+    if (cur == null || typeof cur !== 'object') {
+      cur = undefined;
+      break;
+    }
     cur = (cur as Record<string, unknown>)[key];
   }
-  return cur;
+  if (cur !== undefined) {
+    return cur;
+  }
+  return Object.prototype.hasOwnProperty.call(source, path) ? source[path] : undefined;
 }
 
 export function readDocTemplateMetadataFromSnapshot(
@@ -2459,8 +2554,9 @@ function replaceRowCellTokens(
       if (rootVal !== undefined && rootVal !== null && typeof rootVal !== 'object') {
         return String(rootVal);
       }
+      return '';
     }
-    return full;
+    return '';
   });
 }
 
@@ -2594,6 +2690,62 @@ function renderLoopCellContent(
   return out;
 }
 
+function assertRowLoopStructureSupported(
+  body: IDocumentBody,
+  tableId: string,
+  tableIndex: number,
+  rowSpan: IParsedTableRowSpan,
+  rowIndex: number,
+  tblSource?: ITable
+): void {
+  const rowSlice = body.dataStream.slice(rowSpan.rowStart, rowSpan.rowEndInclusive + 1);
+  const hasNestedStreamToken =
+    rowSlice.includes(DataStreamTreeTokenType.TABLE_START) ||
+    rowSlice.includes(DataStreamTreeTokenType.TABLE_END);
+  const hasNestedTableRange = (body.tables ?? []).some(
+    (otherTbl, otherIdx) =>
+      otherIdx !== tableIndex &&
+      otherTbl.startIndex >= rowSpan.rowStart &&
+      otherTbl.startIndex <= rowSpan.rowEndInclusive
+  );
+  if (hasNestedStreamToken || hasNestedTableRange) {
+    throw new DocTemplateProtocolError(
+      'UNSUPPORTED_ROW_LOOP_STRUCTURE',
+      `Detail loop row ${rowIndex} in table "${tableId}" contains a nested table, which is unsupported by single-level tableRowLoops.`,
+      { tableId, rowIndex }
+    );
+  }
+
+  const rowCells = tblSource?.tableRows?.[rowIndex]?.tableCells ?? [];
+  const hasDirectVerticalMerge = rowCells.some((cell) => {
+    if (!cell) return false;
+    const anyCell = cell as unknown as Record<string, unknown>;
+    return (
+      (typeof cell.rowSpan === 'number' && (cell.rowSpan > 1 || cell.rowSpan === 0)) ||
+      anyCell.vMerge !== undefined
+    );
+  });
+
+  let coveredByUpperVerticalMerge = false;
+  if (!hasDirectVerticalMerge && tblSource?.tableRows) {
+    for (let prevR = 0; prevR < rowIndex && prevR < tblSource.tableRows.length; prevR++) {
+      const prevCells = tblSource.tableRows[prevR]?.tableCells ?? [];
+      if (prevCells.some((c) => typeof c?.rowSpan === 'number' && c.rowSpan > rowIndex - prevR)) {
+        coveredByUpperVerticalMerge = true;
+        break;
+      }
+    }
+  }
+
+  if (hasDirectVerticalMerge || coveredByUpperVerticalMerge) {
+    throw new DocTemplateProtocolError(
+      'UNSUPPORTED_ROW_LOOP_STRUCTURE',
+      `Detail loop row ${rowIndex} in table "${tableId}" participates in a vertical cell merge (vMerge / rowSpan), which is unsupported by single-level tableRowLoops.`,
+      { tableId, rowIndex }
+    );
+  }
+}
+
 /**
  * Expands detail table rows (`body.tables` + `snapshot.tableSource`) in-place on `nextSnapshot`
  * with full support for `0 / 1 / N` rows, `repeatHeaderRow` (`tblHeader`), merged cell metadata,
@@ -2624,14 +2776,23 @@ function expandDocTableRowLoopsInPlace(
     const tblSource: ITable | undefined = nextSnapshot.tableSource?.[tblRef.tableId];
     let remainingRowCount = parsedRows.length;
 
-    // Process rows from bottom to top within this table
-    for (let rIdx = parsedRows.length - 1; rIdx >= 0; rIdx--) {
+    const detectedRowLoops = new Map<
+      number,
+      {
+        loopKey: string;
+        explicitCfg?: IDocTableRowLoopConfig;
+        hasExplicitListKey: boolean;
+        detectedListKey: string;
+        rowCellSdts: ICellSdtEntry[][];
+      }
+    >();
+
+    for (let rIdx = 0; rIdx < parsedRows.length; rIdx++) {
       const rowSpan = parsedRows[rIdx];
       const loopKey = `${tblRef.tableId}:${rIdx}`;
       const explicitCfg = loopMap[loopKey];
       const hasExplicitListKey = Boolean(explicitCfg?.listKey?.trim());
 
-      // Collect SDTs per cell inside this template row before expansion
       const rowCellSdts: ICellSdtEntry[][] = rowSpan.cells.map((cell) => {
         const hits: ICellSdtEntry[] = [];
         for (const r of body.customRanges ?? []) {
@@ -2689,7 +2850,57 @@ function expandDocTableRowLoopsInPlace(
         }
       }
 
+      if (explicitCfg || detectedListKey) {
+        assertRowLoopStructureSupported(body, tblRef.tableId, tIdx, rowSpan, rIdx, tblSource);
+      }
+
       if (!detectedListKey) continue;
+      detectedRowLoops.set(rIdx, {
+        loopKey,
+        explicitCfg,
+        hasExplicitListKey,
+        detectedListKey,
+        rowCellSdts,
+      });
+    }
+
+    if (detectedRowLoops.size === 0) continue;
+
+    const firstLoopRowIdx = Math.min(...detectedRowLoops.keys());
+    const firstLoopMeta = detectedRowLoops.get(firstLoopRowIdx)!;
+    const firstRepeatHeader = firstLoopMeta.explicitCfg?.repeatHeaderRow ?? true;
+    if (firstLoopMeta.explicitCfg?.repeatHeaderRow === false) {
+      if (tblSource?.tableRows) {
+        const upper = Math.max(1, firstLoopRowIdx);
+        for (let h = 0; h < upper && h < tblSource.tableRows.length; h++) {
+          tblSource.tableRows[h] = {
+            ...tblSource.tableRows[h],
+            repeatHeaderRow: BooleanNumber.FALSE,
+          };
+        }
+      }
+      if (snapMeta.tableRepeatHeaders && tblRef.tableId in snapMeta.tableRepeatHeaders) {
+        delete snapMeta.tableRepeatHeaders[tblRef.tableId];
+        metaChanged = true;
+      }
+    } else if (firstRepeatHeader && firstLoopRowIdx > 0 && tblSource?.tableRows) {
+      for (let h = 0; h < firstLoopRowIdx && h < tblSource.tableRows.length; h++) {
+        tblSource.tableRows[h] = {
+          ...tblSource.tableRows[h],
+          ...(h === 0 ? { isFirstRow: BooleanNumber.TRUE } : {}),
+          repeatHeaderRow: BooleanNumber.TRUE,
+        };
+      }
+    }
+
+    // Process rows from bottom to top within this table
+    for (let rIdx = parsedRows.length - 1; rIdx >= 0; rIdx--) {
+      const detectedEntry = detectedRowLoops.get(rIdx);
+      if (!detectedEntry) continue;
+
+      const rowSpan = parsedRows[rIdx];
+      const { loopKey, explicitCfg, hasExplicitListKey, detectedListKey, rowCellSdts } =
+        detectedEntry;
 
       consumedLoopKeys.add(loopKey);
 
@@ -2700,31 +2911,6 @@ function expandDocTableRowLoopsInPlace(
         ? (rawItems as Array<Record<string, unknown>>)
         : [];
       const emptyStrategy = explicitCfg?.emptyStrategy ?? 'keep-blank';
-      const repeatHeader = explicitCfg?.repeatHeaderRow ?? true;
-
-      if (explicitCfg?.repeatHeaderRow === false) {
-        if (tblSource?.tableRows) {
-          const upper = Math.max(1, rIdx);
-          for (let h = 0; h < upper && h < tblSource.tableRows.length; h++) {
-            tblSource.tableRows[h] = {
-              ...tblSource.tableRows[h],
-              repeatHeaderRow: BooleanNumber.FALSE,
-            };
-          }
-        }
-        if (snapMeta.tableRepeatHeaders && tblRef.tableId in snapMeta.tableRepeatHeaders) {
-          delete snapMeta.tableRepeatHeaders[tblRef.tableId];
-          metaChanged = true;
-        }
-      } else if (repeatHeader && rIdx > 0 && tblSource?.tableRows) {
-        for (let h = 0; h < rIdx && h < tblSource.tableRows.length; h++) {
-          tblSource.tableRows[h] = {
-            ...tblSource.tableRows[h],
-            ...(h === 0 ? { isFirstRow: BooleanNumber.TRUE } : {}),
-            repeatHeaderRow: BooleanNumber.TRUE,
-          };
-        }
-      }
 
       // Case A: 0 items + 'remove' (only splice out when `remainingRowCount > 1` so `<w:tbl>` never ends up with 0 rows)
       if (items.length === 0 && emptyStrategy === 'remove' && remainingRowCount > 1) {
@@ -3471,20 +3657,35 @@ export function fillDatasetIntoDocSnapshot(
     targetBody: IDocumentBody,
     trackSpans = false
   ): IDocumentBody => {
-    INLINE_VALUE_TOKEN_RE.lastIndex = 0;
+    const protectedRepeatingRanges = (targetBody.customRanges ?? []).filter(
+      (r) =>
+        r.rangeType === CustomRangeType.SDT &&
+        ((r.properties as any)?.yudaoKind === 'repeatingSection' ||
+          (r.properties as any)?.kind === 'repeatingSection')
+    );
+    const tokenRe = new RegExp(INLINE_VALUE_TOKEN_RE.source, INLINE_VALUE_TOKEN_RE.flags);
     let match: RegExpExecArray | null;
     const replacements: Array<{ start: number; endInclusive: number; text: string }> = [];
-    while ((match = INLINE_VALUE_TOKEN_RE.exec(targetBody.dataStream)) !== null) {
+    while ((match = tokenRe.exec(targetBody.dataStream)) !== null) {
       const expr = match[1];
       if (expr.startsWith('#')) continue;
-      const val = resolvePathValue(data, expr);
-      if (val !== undefined && val !== null && typeof val !== 'object') {
-        replacements.push({
-          start: match.index,
-          endInclusive: match.index + match[0].length - 1,
-          text: String(val),
-        });
+      const matchStart = match.index;
+      const matchEndInclusive = match.index + match[0].length - 1;
+      if (
+        protectedRepeatingRanges.some(
+          (r) => matchStart >= r.startIndex && matchEndInclusive <= r.endIndex
+        )
+      ) {
+        continue;
       }
+      const val = resolvePathValue(data, expr);
+      const resolvedText =
+        val !== undefined && val !== null && typeof val !== 'object' ? String(val) : '';
+      replacements.push({
+        start: matchStart,
+        endInclusive: matchEndInclusive,
+        text: resolvedText,
+      });
     }
     let updated = targetBody;
     for (let i = replacements.length - 1; i >= 0; i--) {
@@ -3830,6 +4031,10 @@ export function buildStructuredDocData(params: {
           endIndex: ed - 1,
           properties: {
             yudaoBlockKind: 'docField',
+            fieldInstr: entry.instrText,
+            ...(seg.docField.sourceKind
+              ? { fieldSimple: seg.docField.sourceKind === 'simple' }
+              : {}),
             field: Tools.deepClone(entry),
           },
         });
@@ -6013,5 +6218,106 @@ export function diffDocSnapshots(
     textChanged,
     addedLength,
     removedLength,
+  };
+}
+
+/**
+ * Inspects an `IDocumentData` Word template across `body`, all `headers`, and all `footers`
+ * to summarize bound dataset codes, SDT controls, `${...}` / `#{...}` inline placeholders,
+ * `tableRowLoops`, template metadata keys, and dynamic `PAGE` / `NUMPAGES` fields.
+ */
+export function summarizeDocTemplate(
+  snapshot: Partial<IDocumentData> | null | undefined
+): IDocTemplateSummary {
+  const bindings: IDocTemplateBindingEntry[] = [];
+  const datasetCodeSet = new Set<string>();
+  let sdtCount = 0;
+  let placeholderCount = 0;
+  let hasDynamicPageFields = false;
+
+  const scanStory = (
+    storyBody: IDocumentBody | undefined,
+    scope: 'body' | 'header' | 'footer',
+    segmentId?: string
+  ) => {
+    if (!storyBody) return;
+    const customRanges = storyBody.customRanges ?? [];
+    for (const r of customRanges) {
+      const fldInstr = extractDocFieldInstruction(r);
+      if (fldInstr && isDynamicPageFieldInstruction(fldInstr)) {
+        hasDynamicPageFields = true;
+      }
+      if (r.rangeType !== CustomRangeType.SDT) continue;
+      const resolved = parseSdtRangeToResolved(storyBody, r, segmentId);
+      if (!resolved) continue;
+      sdtCount++;
+      if (resolved.kind === 'group' && !resolved.bindingPath) continue;
+      const rawKey = (resolved.bindingPath || resolved.tag || '').trim();
+      if (!rawKey) continue;
+      const parsed = parseDocBindingKey(rawKey);
+      if (parsed.datasetCode) {
+        datasetCodeSet.add(parsed.datasetCode);
+      }
+      bindings.push({
+        source: 'sdt',
+        scope,
+        ...(segmentId ? { segmentId } : {}),
+        rawKey: parsed.rawKey,
+        ...(parsed.datasetCode ? { datasetCode: parsed.datasetCode } : {}),
+        fieldPath: parsed.fieldPath,
+        controlId: resolved.id,
+        controlType: resolved.kind,
+      });
+    }
+
+    const placeholders = extractDocInlinePlaceholders(storyBody.dataStream ?? '', 'both');
+    for (const ph of placeholders) {
+      placeholderCount++;
+      if (ph.datasetCode) {
+        datasetCodeSet.add(ph.datasetCode);
+      }
+      bindings.push({
+        source: 'placeholder',
+        scope,
+        ...(segmentId ? { segmentId } : {}),
+        rawKey: ph.rawKey,
+        ...(ph.datasetCode ? { datasetCode: ph.datasetCode } : {}),
+        fieldPath: ph.fieldPath,
+      });
+    }
+  };
+
+  scanStory(snapshot?.body, 'body');
+  for (const [segId, hdr] of Object.entries(snapshot?.headers ?? {})) {
+    scanStory(hdr?.body, 'header', segId);
+  }
+  for (const [segId, ftr] of Object.entries(snapshot?.footers ?? {})) {
+    scanStory(ftr?.body, 'footer', segId);
+  }
+
+  const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+  const tableRowLoops: IDocTableRowLoop[] = Object.values(meta.tableRowLoops ?? {}).map((cfg) =>
+    Tools.deepClone(cfg)
+  );
+  for (const loop of tableRowLoops) {
+    if (loop.listKey?.trim()) {
+      const parsedLoop = parseDocBindingKey(loop.listKey);
+      const code = parsedLoop.datasetCode || parsedLoop.fieldPath;
+      if (code) datasetCodeSet.add(code);
+    }
+  }
+
+  const metadataKeys = Object.keys(meta).filter(
+    (k) => (meta as Record<string, unknown>)[k] !== undefined
+  );
+
+  return {
+    datasetCodes: Array.from(datasetCodeSet),
+    bindings,
+    tableRowLoops,
+    metadataKeys,
+    sdtCount,
+    placeholderCount,
+    hasDynamicPageFields,
   };
 }

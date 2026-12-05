@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-runtime-bundle",
-  "version": "1.6.215",
+  "version": "1.6.216",
   "description": "On-demand ESM split runtime bundle, self-contained CDN browser bundle, & framework-agnostic Vue3/Vben5 HostAdapter bridge for yudao-univer (Excel, Word, PDF)",
   "license": "Apache-2.0",
   "type": "module",
@@ -87,8 +87,19 @@
         "default": "./lib/cjs/vue-bridge.cjs"
       }
     },
+    "./browser-types": {
+      "import": {
+        "types": "./lib/types/browser-types.d.ts",
+        "default": "./lib/es/browser-types.js"
+      },
+      "require": {
+        "types": "./lib/types/browser-types.d.cts",
+        "default": "./lib/cjs/browser-types.cjs"
+      }
+    },
     "./manifest.json": "./dist/manifest.json",
     "./browser/manifest.json": "./browser/manifest.json",
+    "./browser/manifest.integrity.json": "./browser/manifest.integrity.json",
     "./browser/*": "./browser/*",
     "./package.json": "./package.json"
   },

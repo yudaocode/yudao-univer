@@ -6,27 +6,28 @@
 
 无需在宿主工程安装 `@univerjs/*`、`react`、`pdfjs-dist` 等依赖，所有 JS、CSS、共享分片、PDF Worker（`.js`）、CMap 与标准字体均随 `browser/` 目录自包含分发，并内置 `sha384` SRI 完整性清单：
 
-- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.215/browser/`
-- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.215/browser/`
-- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.215/browser/`
+- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.216/browser/`
+- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.216/browser/`
+- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.216/browser/`
 
 ### 1. 使用内置轻量加载器（`browser/index.js`，首屏仅 ~5 KB）
 
 `createBrowserLoader` 与 `mountBrowserDesigner` 原生内置：
 - **可选复用宿主已读取清单（零二次请求）**：支持通过 `manifest?: IBrowserManifest | Promise<IBrowserManifest>` 直接传入宿主在预检 `index.js` 时已读取的清单对象（不传时仍由加载器自动拉取缓存），并继续按同一份清单严格校验 `expectedVersion` / 加载器 `RUNTIME.version`、入口 `api` 版本以及样式与入口脚本的 `sha384` 完整性摘要。
-- **入口 JS 与 CSS 双向 `sha384` SRI 完整性校验**：样式走 `<link rel="stylesheet" integrity>`，入口脚本走 `<link rel="modulepreload" integrity>`，并在 `import()` 后二次核对模块 `RUNTIME.{version, entry, api}` 与 `manifest.json` 一致；若清单缺失对应文件 `integrity` 摘要则立即失败阻断。
+- **入口 JS、CSS 与同步依赖分块全链路 `sha384` SRI 校验**：`browser/index.js` 为零静态分块依赖的单文件引导器；`createBrowserLoader` 支持可选固定 `expectedName` 与 `expectedManifestIntegrity`（对应随包发布的 `browser/manifest.integrity.json`），在 `import()` 前对入口脚本及 `entries[name].syncFiles` 中的全部同步共享分块执行 `<link rel="modulepreload" integrity>` 预检（动态分块按带哈希文件名按需加载，不在默认预检范围内），并在加载后二次核对模块 `RUNTIME.{version, entry, api}`。
+- **公共 TypeScript 类型声明与演进承诺**：发布零运行时开销的 `@yudaocode/univer-runtime-bundle/browser-types` 子路径及 `browser/*.d.ts` 同目录声明（覆盖 `IBrowserManifest`、`IBrowserTypedLoader`、六大入口句柄 `BrowserSheetsHandle` / `BrowserSheetsWorkbenchHandle` / `BrowserDocsHandle` / `BrowserDocsWorkbenchHandle` / `BrowserPdfViewHandle` / `BrowserPdfWorkbenchHandle` 与各入口 `io` 工具）；入口 `api` 版本不变时类型只增不改。
 - **失败清理与可重试恢复**：清单、样式或入口脚本因网络抖动或完整性不匹配加载失败时，自动移除异常 DOM 节点并清理内存缓存，再次调用会自动规避浏览器 `ModuleMap` 失败缓存重新拉取。
 - **按实例引用计数释放工作台样式**：同一入口被多个实例（如多页签 / 弹窗）共用时，关闭其中一个实例保留样式；当最后一个实例调用 `dispose()` 销毁时，自动移除工作台 `<link rel="stylesheet">`（默认 `styleReleasePolicy: 'workbench'`，可选 `'all' | 'never'`）。
 - **异步挂载取消保护**：支持传入标准 `signal?: AbortSignal`，组件在异步分片加载期间卸载并 `abort()` 时，晚到实例会自动销毁并归还样式引用计数。
 
 ```ts
-import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.215/browser/index.js';
+import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.216/browser/index.js';
 
 const loader = createBrowserLoader(
-  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.215/browser/',
+  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.216/browser/',
   {
     manifest: preVerifiedManifest, // 可选：宿主已读取并用于校验 index.js 的清单，传入后不再重复请求 manifest.json
-    expectedVersion: '1.6.215',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
+    expectedVersion: '1.6.216',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
     verifyIntegrity: true,
     styleReleasePolicy: 'workbench', // 'workbench' (默认) | 'all' | 'never'
     expectedApis: {
@@ -109,8 +110,9 @@ Vue 3 / Vben 宿主也可导入 `@yudaocode/univer-runtime-bundle/vue` 的 `crea
 | **读取当前快照** | `getSnapshot()` 与 `save()` 均同步返回克隆后的 `IWorkbookData`（编辑态建议先 `await handle.endEditing()` 提交活动单元格输入） | `getSnapshot()` 与 `save()` 均同步返回含模板元数据的 `IDocumentData` | `getSnapshot()` 同步返回 `IPdfUnitData \| null`（仅传服务端 `pdf` 二进制且未附带 `snapshot` 时为 `null`） | `getSnapshot()` 同步返回当前完整快照（自动合并插件资源） | 先 `await handle.endEditing?.()`，再统一调 **`handle.getSnapshot()`** |
 | **执行保存 / `onSave` 回调** | `save()` **仅返回快照**，不触发网络或宿主回调；由宿主拿到快照后调后端保存接口 | `save()` **仅返回快照**，不触发宿主回调 | `pdf-workbench` 的 `await save()` 会依次执行 `await options.onSave?.(snapshot)` 并返回快照；只读 `pdf` 调 `save()` 抛 `READONLY` | `await save()` 触发挂载时传入的 `options.onSave(snapshot)` 回调，返回 `Promise<void>` | 宿主顶部保存按钮统一用 `const snap = handle.getSnapshot()` 自行提交；若依赖组件内保存按钮再配 `onSave` |
 | **动态更新数据集** | `sheets-workbench` 提供同步 `setDatasets(datasets)`（仅更新内存字段树，不进撤销栈）；经典 `sheets` 无侧栏故无此方法 | `docs-workbench` 提供同步 `setDatasets(datasets)`；经典 `docs` 无侧栏故无此方法 | `pdf-workbench` 提供同步 `setDatasets(datasets)`（处于 `view` 模式时暂存，切回 `workbench` 自动生效）；只读 `pdf` 无此方法 | 三端句柄均提供同步 `setDatasets?(datasets)` | 统一调用 **`handle.setDatasets?.(datasets)`** |
-| **统一能力查询与暂存导入** | `getIoCapabilities()`、`stageImport(file, { target }) -> { snapshot, warnings, executedBy }`（不改动当前工作簿）、`loadSnapshot(snap)`（原位应用，不触发 `onSave`）、`exportFile({ format, target, data })` | `getIoCapabilities()`、`stageImport(file, { target }) -> { snapshot, warnings, executedBy }`、`loadSnapshot(snap)`、`exportFile({ format, target, data })` | `getIoCapabilities()`、`stageImport(file, { target }) -> { snapshot, warnings, executedBy }`、`loadSnapshot(snap)`、`exportFile({ target, data })` | 三端句柄统一提供 `getIoCapabilities()`、`stageImport()`、`loadSnapshot()` / `applyImportedSnapshot()`、`exportFile({ format, target, data })` | 工作台内置弹窗自动完成「选方式 -> 暂存并展示兼容警告 -> 用户确认应用或取消 -> 失败手动切换重试」；编程调用可用 `stageImport()` + `loadSnapshot()` |
-| **销毁实例与样式释放** | `dispose()` 同步返回 `void` | `dispose()` 同步返回 `void` | `dispose()` 异步释放 `pdfjs` 任务与画布观察器，返回 `Promise<void>` | `dispose()` 同步返回 `void` | 统一使用 **`await handle.dispose()`**（经 `createBrowserLoader` / `mountBrowserDesigner` 挂载时，幂等递减样式引用计数，末个实例销毁自动移除工作台 CSS） |
+| **统一能力查询、可中止暂存导入与原子应用** | `getIoCapabilities()`（含细粒度 `xlsxFidelity`）、`stageImport(file, { target, signal })`、`loadSnapshot(snap)`（失败抛 `INVALID_SNAPSHOT`/`LOAD_FAILED` 并完整回滚工作表与图表）、`exportFile({ format, target, data, signal })` | `getIoCapabilities()`、`stageImport(file, { target, signal })`、`loadSnapshot(snap)`（失败抛错并回滚正文与模板元数据）、`exportFile({ format, target, data, signal })` | `getIoCapabilities()`、`stageImport(file, { target, signal })`、`loadSnapshot(snap)`（失败抛错并回滚元数据）、`exportFile({ target, data, render, signal })` | 三端句柄统一提供上述接口并透传 `signal?: AbortSignal` 至服务端适配器 | 统一传 `signal` 支持用户取消；`loadSnapshot` 保证原子替换不留半改状态 |
+| **未保存脏状态追踪** | `isDirty()`、`markSaved()`、`onDirtyChange(cb)`（基于命令与撤销栈 O(1) 判定，撤销回保存基线自动恢复 `false`，`setDatasets` 不改变状态，`loadSnapshot` 成功后为 `true`） | 同左 | 同左（`pdf-workbench` 切换 `view` / `workbench` 保持脏状态；只读 `pdf` 恒为 `false`） | 三端句柄均提供 `isDirty()`、`markSaved()`、`onDirtyChange(cb)` | 保存接口落库成功后统一调用 **`handle.markSaved()`** |
+| **销毁实例与样式释放** | `dispose(): void \| Promise<void>`（直接调用或经加载器调用均幂等） | 同左 | `dispose()` 异步释放 `pdfjs` 任务与观察器（幂等） | `dispose(): void \| Promise<void>`（幂等） | 统一使用 **`await handle.dispose()`**（末个工作台实例销毁自动移除工作台 CSS） |
 
 ---
 
@@ -171,8 +173,9 @@ Vue 3 / Vben 宿主也可导入 `@yudaocode/univer-runtime-bundle/vue` 的 `crea
 ## 子路径导出
 
 - `@yudaocode/univer-runtime-bundle`：标准 npm 入口（`mountDesigner`、多实例池、Worktree、差异对比、权限、MCP 工具集）
+- `@yudaocode/univer-runtime-bundle/browser-types`：零运行时负担的 `browser/` 公共 TypeScript 类型与生命周期声明入口
 - `@yudaocode/univer-runtime-bundle/excel` · `/word` · `/pdf` · `/vue` · `/manifest.json`：标准 npm 分片入口
-- `@yudaocode/univer-runtime-bundle/browser/*` · `/browser/manifest.json`：浏览器自包含外置 CDN 产物
+- `@yudaocode/univer-runtime-bundle/browser/*` · `/browser/manifest.json` · `/browser/manifest.integrity.json`：浏览器自包含外置 CDN 产物（含同目录 `.d.ts` 与清单摘要）
 
 ## 文档与源码
 

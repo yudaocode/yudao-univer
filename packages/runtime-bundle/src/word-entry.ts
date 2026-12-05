@@ -56,9 +56,12 @@ import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import { UniverWatermarkPlugin } from '@univerjs/watermark';
 import {
   canRoleEditSdtControl,
+  type DocInlinePlaceholderSyntax,
   type DocIoTarget,
   DocIoTargetError,
   type DocSdtService,
+  DocTemplateProtocolError,
+  type DocTemplateProtocolErrorCode,
   type DocWorkMode,
   exportDocHtmlString,
   exportDocToMarkdown,
@@ -66,22 +69,31 @@ import {
   exportDocToPdfBytes,
   exportDocToRtf,
   exportDocxBytes,
+  extractDocInlinePlaceholders,
   fillDatasetIntoDocSnapshot,
   findAndReplaceDocTextInSnapshot,
   FindAndReplaceDocTextCommand,
   type IDocFindReplaceOptions,
+  type IDocInlinePlaceholderMatch,
   type IDocIoAdapter,
   IDocIoService,
+  type IDocParsedBindingKey,
   IDocSdtService,
+  type IDocTableRowLoop,
+  type IDocTemplateBindingEntry,
   type IDocTemplateMetadata,
+  type IDocTemplateSummary,
+  INLINE_VALUE_TOKEN_RE,
   inspectDocxExportCapabilities,
   isOffsetInLockedTableCell,
   isOffsetLockedByGroupSdt,
   isOffsetReadonlyByArea,
   listDocSdtControls,
   normalizeDocDrawingsAndPluginResource,
+  parseDocBindingKey,
   parseDocxBytesToDocData,
   parseDocxBytesWithReport,
+  parseSdtRangeToResolved,
   readDocTemplateMetadataFromSnapshot,
   recordDocTrackRevisionOnSnapshot,
   ReplaceDocUnitSnapshotCommand,
@@ -89,6 +101,7 @@ import {
   shiftTrackRevisions,
   spliceDocumentBodySpan,
   stripDocEditorChromeForView,
+  summarizeDocTemplate,
   UniverDocsExtPlugin,
   writeDocTemplateMetadataToSnapshot,
 } from '@yudaocode/univer-docs';
@@ -108,6 +121,12 @@ import {
 } from './collab-and-automation';
 import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
 import { bindDocDrawingImportRender } from './doc-drawing-import-render';
+import {
+  BrowserSnapshotLoadError,
+  createCommandDirtyTracker,
+  createIdempotentDispose,
+  throwIfBrowserAborted,
+} from '../browser-src/shared-hooks';
 import { deepCloneSnapshot } from './history-compare';
 import type {
   DesignerMode,
@@ -131,6 +150,20 @@ export {
   fillDatasetIntoDocSnapshot,
   stripDocEditorChromeForView,
   inspectDocxExportCapabilities,
+  INLINE_VALUE_TOKEN_RE,
+  extractDocInlinePlaceholders,
+  parseDocBindingKey,
+  parseSdtRangeToResolved,
+  readDocTemplateMetadataFromSnapshot,
+  summarizeDocTemplate,
+  DocTemplateProtocolError,
+  type DocTemplateProtocolErrorCode,
+  type DocInlinePlaceholderSyntax,
+  type IDocParsedBindingKey,
+  type IDocInlinePlaceholderMatch,
+  type IDocTemplateBindingEntry,
+  type IDocTemplateSummary,
+  type IDocTableRowLoop,
 };
 
 /**
@@ -680,15 +713,23 @@ function buildDocIoAdapterFromOptions(options: IMountDocOptions): IDocIoAdapter 
         }
       : undefined,
     importDoc: options.onImport
-      ? async (file) => (await options.onImport!(file, 'server')) as any
+      ? async (file, ctx) => {
+          throwIfBrowserAborted(ctx?.signal);
+          const res = await options.onImport!(file, 'server', { signal: ctx?.signal });
+          throwIfBrowserAborted(ctx?.signal);
+          return res as any;
+        }
       : undefined,
     exportDoc: options.onExport
       ? async (ctx) => {
+          throwIfBrowserAborted(ctx.signal);
           const res = await options.onExport!({
             format: ctx.format,
             snapshot: ctx.snapshot,
             target: 'server',
+            signal: ctx.signal,
           });
+          throwIfBrowserAborted(ctx.signal);
           if (res instanceof Uint8Array) return res;
           if (res instanceof ArrayBuffer) return new Uint8Array(res);
           if (typeof res === 'string') return new TextEncoder().encode(res);
@@ -774,6 +815,7 @@ export function mountDoc(
     features: showWorkbench
       ? { sdtControls: true, datasetBinding: true }
       : { sdtControls: mode === 'form' || mode === 'fill', datasetBinding: false },
+    ...(options.ioModal ? { ioModal: options.ioModal } : {}),
   });
 
   ensureDocsFindReplaceProviderRegistered(univer);
@@ -817,6 +859,41 @@ export function mountDoc(
   normalizeDocDrawingsAndPluginResource(initialDocSnap);
   const doc = univerAPI.createEnterpriseDoc(initialDocSnap, metadataFromHost);
   const unitId = doc.getId();
+  const dirtyTracker = createCommandDirtyTracker(univer, unitId, { readOnly: isReadOnly });
+
+  const applyDocSnapshotAtomic = async (nextSnapshot: Partial<IDocumentData>) => {
+    if (
+      !nextSnapshot ||
+      typeof nextSnapshot !== 'object' ||
+      typeof nextSnapshot.body?.dataStream !== 'string' ||
+      nextSnapshot.body.dataStream.length < 2 ||
+      !nextSnapshot.body.dataStream.endsWith('\r\n')
+    ) {
+      throw new BrowserSnapshotLoadError(
+        'INVALID_SNAPSHOT',
+        'Word 文档快照结构无效：缺少以 \\r\\n 结尾的 body.dataStream'
+      );
+    }
+    const prevSnap = deepCloneSnapshot(doc.save());
+    const ok = await dirtyTracker.runIgnoredAsync(() =>
+      univerAPI.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
+        unitId,
+        snapshot: nextSnapshot,
+        allowInViewMode: true,
+      })
+    );
+    if (!ok) {
+      await dirtyTracker.runIgnoredAsync(() =>
+        univerAPI.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
+          unitId,
+          snapshot: prevSnap,
+          allowInViewMode: true,
+        })
+      );
+      throw new BrowserSnapshotLoadError('LOAD_FAILED', 'Word 文档快照载入失败');
+    }
+    dirtyTracker.markDirty();
+  };
 
   return {
     type: 'word',
@@ -825,24 +902,24 @@ export function mountDoc(
     unitId,
     getSnapshot: () => doc.save(),
     loadSnapshot: async (nextSnapshot) => {
-      await univerAPI.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
-        unitId,
-        snapshot: nextSnapshot,
-        allowInViewMode: true,
-      });
+      await applyDocSnapshotAtomic(nextSnapshot);
     },
     applyImportedSnapshot: async (importedSnapshot) => {
-      await univerAPI.executeCommand(ReplaceDocUnitSnapshotCommand.id, {
-        unitId,
-        snapshot: importedSnapshot,
-        allowInViewMode: true,
-      });
+      await applyDocSnapshotAtomic(importedSnapshot);
     },
+    isDirty: () => dirtyTracker.isDirty(),
+    markSaved: () => dirtyTracker.markSaved(),
+    onDirtyChange: (cb) => dirtyTracker.onDirtyChange(cb),
     getIoCapabilities: () => univer.__getInjector().get(IDocIoService).getIoCapabilities(),
     stageImport: async (file, impOpts) => {
+      throwIfBrowserAborted(impOpts?.signal);
       const target = (impOpts?.target ?? options.defaultIoTarget ?? 'auto') as DocIoTarget;
       const ioService = univer.__getInjector().get(IDocIoService);
-      const res = await ioService.importDocWithReport(file, { unitId, target });
+      const res = await ioService.importDocWithReport(file, {
+        unitId,
+        target,
+        signal: impOpts?.signal,
+      });
       return {
         snapshot: res.snapshot,
         warnings: res.warnings,
@@ -853,52 +930,65 @@ export function mountDoc(
     setMode: async (nextMode) => {
       const nextReadOnly = nextMode === 'view' || options.readOnly === true;
       const wantWorkbench = nextMode === 'workbench' && !nextReadOnly;
-      await univerAPI.executeCommand(SetDocModeCommand.id, {
-        unitId,
-        mode: mapDesignerModeToDocWorkMode(nextMode, options.readOnly),
+      await dirtyTracker.runIgnoredAsync(() =>
+        univerAPI.executeCommand(SetDocModeCommand.id, {
+          unitId,
+          mode: mapDesignerModeToDocWorkMode(nextMode, options.readOnly),
+        })
+      );
+      dirtyTracker.runIgnored(() => {
+        try {
+          univerAPI.syncExecuteCommand(UpdateDocsUIFeaturesOperation.id, {
+            features: {
+              sdtControls: wantWorkbench || nextMode === 'form' || nextMode === 'fill',
+              datasetBinding: wantWorkbench,
+            },
+          });
+        } catch {
+          // Optional UI command guard
+        }
       });
-      try {
-        univerAPI.syncExecuteCommand(UpdateDocsUIFeaturesOperation.id, {
-          features: {
-            sdtControls: wantWorkbench || nextMode === 'form' || nextMode === 'fill',
-            datasetBinding: wantWorkbench,
-          },
-        });
-      } catch {
-        // Optional UI command guard
-      }
     },
     setDatasets: (datasets) => {
-      try {
-        const sdtService = univer.__getInjector().get(IDocSdtService);
-        const prev = sdtService.getTemplateMetadata(unitId);
-        const hostMeta = buildDocHostMetadata(datasets);
-        sdtService.setTemplateMetadata(unitId, {
-          ...prev,
-          ...(hostMeta ?? {}),
-        });
-      } catch {
-        // Guard when SDT service is unavailable
-      }
+      dirtyTracker.runIgnored(() => {
+        try {
+          const sdtService = univer.__getInjector().get(IDocSdtService);
+          const prev = sdtService.getTemplateMetadata(unitId);
+          const hostMeta = buildDocHostMetadata(datasets);
+          sdtService.setTemplateMetadata(unitId, {
+            ...prev,
+            ...(hostMeta ?? {}),
+          });
+        } catch {
+          // Guard when SDT service is unavailable
+        }
+      });
     },
     exportFile: async (expOpts) => {
+      throwIfBrowserAborted(expOpts?.signal);
       const format = (expOpts?.format ?? 'docx').toLowerCase();
       const target = (expOpts?.target ?? options.defaultIoTarget ?? 'auto') as DocIoTarget;
       const docAny = doc as unknown as Record<string, unknown>;
 
-      if (format === 'html') return doc.exportHtml(expOpts?.data, undefined, { target });
-      if (format === 'pdf') return doc.exportPdf(undefined, { target, data: expOpts?.data });
+      if (format === 'html') return doc.exportHtml(expOpts?.data, undefined, { target, ...(expOpts?.signal ? { signal: expOpts.signal } : {}) } as any);
+      if (format === 'pdf') return doc.exportPdf(undefined, { target, data: expOpts?.data, signal: expOpts?.signal });
 
       if (format === 'md' || format === 'markdown') {
         if (typeof docAny.exportMarkdown === 'function') {
-          return (docAny.exportMarkdown as (d?: Record<string, unknown>, o?: { target?: DocIoTarget }) => Promise<string>)(
+          return (docAny.exportMarkdown as (d?: Record<string, unknown>, o?: { target?: DocIoTarget; signal?: AbortSignal }) => Promise<string>)(
             expOpts?.data,
-            { target }
+            { target, signal: expOpts?.signal }
           );
         }
         const snap = doc.save();
         if (options.onExport && target === 'server') {
-          const hostRes = await options.onExport({ format: 'md', snapshot: snap, target: 'server' });
+          const hostRes = await options.onExport({
+            format: 'md',
+            snapshot: snap,
+            target: 'server',
+            signal: expOpts?.signal,
+          });
+          throwIfBrowserAborted(expOpts?.signal);
           if (typeof hostRes === 'string') return hostRes;
           if (hostRes instanceof Uint8Array) return new TextDecoder().decode(hostRes);
           if (hostRes instanceof Blob) return await hostRes.text();
@@ -914,25 +1004,30 @@ export function mountDoc(
           format: format as 'rtf' | 'odt',
           data: expOpts?.data,
           target,
+          signal: expOpts?.signal,
         });
         return format === 'rtf' ? new TextDecoder().decode(bytes) : bytes;
       }
 
-      return doc.exportDocx(expOpts?.data, { target });
+      return doc.exportDocx(expOpts?.data, { target, signal: expOpts?.signal });
     },
     importFile: async (file, impOpts) => {
+      throwIfBrowserAborted(impOpts?.signal);
       const target = (impOpts?.target ?? options.defaultIoTarget ?? 'auto') as DocIoTarget;
-      return doc.importDocFile(file, { target });
+      const res = await doc.importDocFile(file, { target, signal: impOpts?.signal });
+      dirtyTracker.markDirty();
+      return res;
     },
     save: async () => {
       await doc.saveToHost();
     },
-    dispose: () => {
+    dispose: createIdempotentDispose(() => {
+      dirtyTracker.dispose();
       drawingSyncDisp.dispose();
       for (const emb of embedRegistry.listEmbeds(unitId)) {
         embedRegistry.removeEmbed(emb.id);
       }
       univer.dispose();
-    },
+    }),
   };
 }

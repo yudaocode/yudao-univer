@@ -556,3 +556,283 @@ export function createPdfBrowserFidelitySamples(): IPdfBrowserFidelitySampleSet 
     s7DefaultNoFont,
   };
 }
+
+export type PdfBrowserFidelitySampleKey = keyof IPdfBrowserFidelitySampleSet;
+
+export interface IPdfBrowserFidelityRenderScenario {
+  cjkTextMode: 'subset-ttf' | 'raster-hd' | 'cid-vector';
+  suppliesSubsetFont: boolean;
+  omitsRenderOptions: boolean;
+  missingGlyph?: 'error' | 'warn';
+  description: string;
+}
+
+export interface IPdfBrowserFidelityStrictErrorExpectation {
+  code: 'MISSING_GLYPH';
+  pageId?: string;
+  elementId?: string;
+  missingCodePoints: string[];
+}
+
+export interface IPdfBrowserFidelityExpectedOutcome {
+  pageCount: number;
+  tableRowsPerPage: number[];
+  extractableTextSnippetsByPage: string[][];
+  embedsType0SubsetFont: boolean;
+  usesRasterTextImages: boolean;
+  expectedErrorWhenStrict?: IPdfBrowserFidelityStrictErrorExpectation;
+}
+
+export interface IPdfBrowserFidelityExpectationEntry {
+  id: 'S1' | 'S2' | 'S3' | 'S4' | 'S5' | 'S6' | 'S7';
+  sampleKey: PdfBrowserFidelitySampleKey;
+  title: string;
+  inputSnapshot: IPdfUnitData;
+  renderScenario: IPdfBrowserFidelityRenderScenario;
+  expected: IPdfBrowserFidelityExpectedOutcome;
+}
+
+export interface IPdfBrowserFidelityExpectationSuite {
+  schema: 'univer-pdf-fidelity-expectations';
+  version: 1;
+  samples: IPdfBrowserFidelityExpectationEntry[];
+}
+
+function stripUndefinedDeep<T>(val: T): T {
+  return JSON.parse(JSON.stringify(val)) as T;
+}
+
+/**
+ * Builds the canonical S1–S7 golden expectations suite matching `fixtures/pdf-s1-s7-fidelity-v1.json`.
+ */
+export function createPdfBrowserFidelityExpectations(): IPdfBrowserFidelityExpectationSuite {
+  const samples = createPdfBrowserFidelitySamples();
+  const entries: IPdfBrowserFidelityExpectationEntry[] = [
+    {
+      id: 'S1',
+      sampleKey: 's1ShortCjk',
+      title: samples.s1ShortCjk.name,
+      inputSnapshot: stripUndefinedDeep(samples.s1ShortCjk),
+      renderScenario: {
+        cjkTextMode: 'subset-ttf',
+        suppliesSubsetFont: true,
+        omitsRenderOptions: false,
+        description: 'subset-ttf vector CJK short text, fullwidth punctuation, and mixed CJK/Latin',
+      },
+      expected: {
+        pageCount: 1,
+        tableRowsPerPage: [],
+        extractableTextSnippetsByPage: [
+          [
+            'Monthly Report · 月度经营简报（2026）',
+            'Vector Subset Font & ToUnicode Verification Sample',
+            'Report Period:',
+            '一月（2026Q1）',
+            '华东·上海浦东张江高科技园区',
+            '已核验：专票通过！【批次 A-108】',
+            '核心模块 Controller-V2 完成度 98.5％；次日达正常，“零差错”交付',
+          ],
+        ],
+        embedsType0SubsetFont: true,
+        usesRasterTextImages: false,
+      },
+    },
+    {
+      id: 'S2',
+      sampleKey: 's2LongTextBox',
+      title: samples.s2LongTextBox.name,
+      inputSnapshot: stripUndefinedDeep(samples.s2LongTextBox),
+      renderScenario: {
+        cjkTextMode: 'subset-ttf',
+        suppliesSubsetFont: true,
+        omitsRenderOptions: false,
+        description: 'subset-ttf multi-paragraph wrapping, 3x3 alignment, box clipping, and autoFitFontSize shrink',
+      },
+      expected: {
+        pageCount: 1,
+        tableRowsPerPage: [],
+        extractableTextSnippetsByPage: [
+          [
+            'S2 多段混排长文本框',
+            'English words wrap cleanly while',
+            '居中·垂直居中示例（Center / Middle）',
+            '99.2％',
+            '右对齐·底部示例（Right / Bottom）',
+            '2026-01-31',
+            '缩小字号自适应示例（autoFitFontSize）',
+            'Batch-2026-Q1',
+          ],
+        ],
+        embedsType0SubsetFont: true,
+        usesRasterTextImages: false,
+      },
+    },
+    {
+      id: 'S3',
+      sampleKey: 's3SinglePageTable',
+      title: samples.s3SinglePageTable.name,
+      inputSnapshot: stripUndefinedDeep(samples.s3SinglePageTable),
+      renderScenario: {
+        cjkTextMode: 'subset-ttf',
+        suppliesSubsetFont: true,
+        omitsRenderOptions: false,
+        description: 'subset-ttf single-page 5-column (1:2:1:1:1) formatted table with zebra stripes',
+      },
+      expected: {
+        pageCount: 1,
+        tableRowsPerPage: [6],
+        extractableTextSnippetsByPage: [
+          [
+            'S3 采购出库核验单页明细表',
+            '商品规格说明',
+            'A-01',
+            '工业传感器模块（华东标准版）',
+            '1,200',
+            '¥358.50',
+            '98.5%',
+            'A-06',
+            '¥2,150.40',
+            '95.0%',
+          ],
+        ],
+        embedsType0SubsetFont: true,
+        usesRasterTextImages: false,
+      },
+    },
+    {
+      id: 'S4',
+      sampleKey: 's4CellOverflow',
+      title: samples.s4CellOverflow.name,
+      inputSnapshot: stripUndefinedDeep(samples.s4CellOverflow),
+      renderScenario: {
+        cjkTextMode: 'subset-ttf',
+        suppliesSubsetFont: true,
+        omitsRenderOptions: false,
+        description: 'subset-ttf narrow-column cell overflow clipping and table autoFitFontSize',
+      },
+      expected: {
+        pageCount: 1,
+        tableRowsPerPage: [2],
+        extractableTextSnippetsByPage: [
+          [
+            'S4-A 默认固定行高（24pt）窄列溢出严格裁切',
+            '窄列长中文',
+            '窄列超长西文',
+            '正常邻格 A1',
+            '正常邻格 A2',
+            'S4-B 开启表格单元格缩小字号',
+          ],
+        ],
+        embedsType0SubsetFont: true,
+        usesRasterTextImages: false,
+      },
+    },
+    {
+      id: 'S5',
+      sampleKey: 's5MultiPageTable',
+      title: samples.s5MultiPageTable.name,
+      inputSnapshot: stripUndefinedDeep(samples.s5MultiPageTable),
+      renderScenario: {
+        cjkTextMode: 'subset-ttf',
+        suppliesSubsetFont: true,
+        omitsRenderOptions: false,
+        description: 'subset-ttf 35-row multi-page table (14 + 14 + 7) with repeated headers and trailing footer flow',
+      },
+      expected: {
+        pageCount: 3,
+        tableRowsPerPage: [14, 14, 7],
+        extractableTextSnippetsByPage: [
+          [
+            'S5 多页出入库核验明细表',
+            '单据状态：已核验',
+            '订单编号',
+            'R-01',
+            '华东上海园区·工业传感器模块',
+            '¥125.50',
+            'R-14',
+            '¥1,757.00',
+          ],
+          [
+            '订单编号',
+            'R-15',
+            '¥1,882.50',
+            'R-28',
+            '¥3,514.00',
+          ],
+          [
+            '订单编号',
+            'R-29',
+            '¥3,639.50',
+            'R-35',
+            '¥4,392.50',
+            '表后签收栏：审批人 张工 ｜ 财务专用章 ｜ 仓库签章',
+          ],
+        ],
+        embedsType0SubsetFont: true,
+        usesRasterTextImages: false,
+      },
+    },
+    {
+      id: 'S6',
+      sampleKey: 's6MissingGlyphs',
+      title: samples.s6MissingGlyphs.name,
+      inputSnapshot: stripUndefinedDeep(samples.s6MissingGlyphs),
+      renderScenario: {
+        cjkTextMode: 'subset-ttf',
+        suppliesSubsetFont: true,
+        omitsRenderOptions: false,
+        missingGlyph: 'warn',
+        description: "subset-ttf missing-glyph diagnostics ('error' throws MISSING_GLYPH; 'warn' emits warning and renders)",
+      },
+      expected: {
+        pageCount: 1,
+        tableRowsPerPage: [],
+        extractableTextSnippetsByPage: [
+          [
+            'Monthly Report · 月度经营简报（2026）',
+            '一月（2026Q1）',
+            '缺字诊断备注：生僻字',
+            '与图标',
+            '核验',
+          ],
+        ],
+        embedsType0SubsetFont: true,
+        usesRasterTextImages: false,
+        expectedErrorWhenStrict: {
+          code: 'MISSING_GLYPH',
+          pageId: 'page-1',
+          elementId: 's6-missing-note',
+          missingCodePoints: ['U+9F98', 'U+1F680'],
+        },
+      },
+    },
+    {
+      id: 'S7',
+      sampleKey: 's7DefaultNoFont',
+      title: samples.s7DefaultNoFont.name,
+      inputSnapshot: stripUndefinedDeep(samples.s7DefaultNoFont),
+      renderScenario: {
+        cjkTextMode: 'raster-hd',
+        suppliesSubsetFont: false,
+        omitsRenderOptions: true,
+        description: 'default omitted render options preserving raster-hd compatibility without fonts',
+      },
+      expected: {
+        pageCount: 1,
+        tableRowsPerPage: [],
+        extractableTextSnippetsByPage: [],
+        embedsType0SubsetFont: false,
+        usesRasterTextImages: true,
+      },
+    },
+  ];
+
+  return {
+    schema: 'univer-pdf-fidelity-expectations',
+    version: 1,
+    samples: entries,
+  };
+}
+
+export const PDF_S1_S7_FIDELITY_EXPECTATIONS: Readonly<IPdfBrowserFidelityExpectationSuite> =
+  Object.freeze(createPdfBrowserFidelityExpectations());

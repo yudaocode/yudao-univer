@@ -1280,6 +1280,8 @@ export function insertDocFieldIntoSnapshot(
     endIndex: entry.endIndex!,
     properties: {
       yudaoBlockKind: 'docField',
+      fieldInstr: entry.instrText,
+      fieldSimple: true,
       field: Tools.deepClone(entry),
     },
   });
@@ -1350,7 +1352,22 @@ export function listDocFields(snapshot: Partial<IDocumentData> | null | undefine
         items.push({
           ...Tools.deepClone(f),
           id: r.rangeId,
+          instrText: String(props.fieldInstr || f.instrText || f.fieldType),
           value: liveVal || f.value,
+          ...(segmentId ? { segmentId } : {}),
+          startIndex: r.startIndex,
+          endIndex: r.endIndex,
+        });
+      } else if (typeof props?.fieldInstr === 'string' && props.fieldInstr.trim()) {
+        const parsedInstr = parseFieldInstrString(props.fieldInstr);
+        const liveVal = stream.slice(r.startIndex, r.endIndex + 1).replace(/[\r\n\u0000-\u001F]/g, '');
+        items.push({
+          id: r.rangeId,
+          fieldType: parsedInstr.fieldType,
+          ...(parsedInstr.instructionArgs ? { instructionArgs: parsedInstr.instructionArgs } : {}),
+          instrText: props.fieldInstr.trim(),
+          value: liveVal || '1',
+          sourceKind: props.fieldSimple === false ? 'complex' : 'simple',
           ...(segmentId ? { segmentId } : {}),
           startIndex: r.startIndex,
           endIndex: r.endIndex,
@@ -1389,7 +1406,10 @@ export function updateAllDocFieldsInSnapshot(
     const liveBody = resolveSegmentBodyInSnapshot(snapshot, fld.segmentId);
     if (!liveBody) continue;
     const range = (liveBody.customRanges ?? []).find(
-      (r) => r.rangeId === fld.id && (r.properties as any)?.yudaoBlockKind === 'docField'
+      (r) =>
+        r.rangeId === fld.id &&
+        ((r.properties as any)?.yudaoBlockKind === 'docField' ||
+          typeof (r.properties as any)?.fieldInstr === 'string')
     );
     if (!range) continue;
 
@@ -1421,6 +1441,10 @@ export function updateAllDocFieldsInSnapshot(
           targetRangeId: fld.id,
           updatedRangeProperties: {
             yudaoBlockKind: 'docField',
+            fieldInstr: updatedEntry.instrText,
+            ...(updatedEntry.sourceKind
+              ? { fieldSimple: updatedEntry.sourceKind === 'simple' }
+              : {}),
             field: Tools.deepClone(updatedEntry),
           },
           textStyle: fld.preserveStyle
@@ -1449,7 +1473,10 @@ export function updateAllDocFieldsInSnapshot(
     const liveBody = resolveSegmentBodyInSnapshot(snapshot, fld.segmentId);
     if (!liveBody) continue;
     const range = (liveBody.customRanges ?? []).find(
-      (r) => r.rangeId === fld.id && (r.properties as any)?.yudaoBlockKind === 'docField'
+      (r) =>
+        r.rangeId === fld.id &&
+        ((r.properties as any)?.yudaoBlockKind === 'docField' ||
+          typeof (r.properties as any)?.fieldInstr === 'string')
     );
     if (!range) continue;
 
@@ -1481,6 +1508,10 @@ export function updateAllDocFieldsInSnapshot(
           targetRangeId: fld.id,
           updatedRangeProperties: {
             yudaoBlockKind: 'docField',
+            fieldInstr: updatedEntry.instrText,
+            ...(updatedEntry.sourceKind
+              ? { fieldSimple: updatedEntry.sourceKind === 'simple' }
+              : {}),
             field: Tools.deepClone(updatedEntry),
           },
           textStyle: fld.preserveStyle

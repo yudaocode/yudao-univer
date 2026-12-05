@@ -1,7 +1,9 @@
 import type { ICellData, IRange, IWorkbookData, IWorksheetData } from '@univerjs/core';
 import type {
+  ISheetChartDataLabels,
   ISheetChartSeries,
   ISheetFloatingChart,
+  SheetChartDataLabelPosition,
   SheetChartLegendPosition,
   SheetFloatingChartType,
 } from '../types/sheet-report';
@@ -13,8 +15,9 @@ import { colIndexToLetter, parseA1Range } from '../utils/sheet-dataset-engine';
  * clustered / stacked / percent stacked) / area (standard / stacked / percent stacked),
  * pie and doughnut, with column- or row-oriented series, explicit `ISheetChartSeries[]`
  * (non-contiguous, cross-sheet, custom header `nameRef` or literal `name`, per-series color,
- * smooth curve, marker visibility), and legend visibility/position.
- * Anything else returns `null` and stays reported as `UNSUPPORTED_CHART`.
+ * smooth curve, marker visibility), data labels (`<c:dLbls>`), multi-level category axes
+ * (`<c:multiLvlStrRef>`), theme/preset/system colors + transforms (`lumMod`/`lumOff`/`tint`/`shade`),
+ * and legend visibility/position.
  */
 
 const EMU_PER_PIXEL = 9525;
@@ -29,11 +32,285 @@ const DRAWING_MAIN_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
 /**
- * Office 2007-2010 default accent colors. Written explicitly into every series / data point so
- * consumers that do not resolve theme-based automatic fills (e.g. LibreOffice Calc) still render
- * visible bars, lines, areas and slices.
+ * Office default accent colors written explicitly into series / data points so consumers
+ * that do not resolve theme-based automatic fills still render visible bars, lines, areas and slices.
  */
 const DEFAULT_SERIES_COLORS = ['4F81BD', 'C0504D', '9BBB59', '8064A2', '4BACC6', 'F79646'];
+
+/**
+ * Standard Office OOXML `<a:clrScheme>` fallback palette used when `xl/theme/theme1.xml` is absent.
+ */
+export const DEFAULT_XLSX_THEME_COLORS: Readonly<Record<string, string>> = Object.freeze({
+  dk1: '#000000',
+  lt1: '#FFFFFF',
+  dk2: '#44546A',
+  lt2: '#E7E6E6',
+  accent1: '#4472C4',
+  accent2: '#ED7D31',
+  accent3: '#A5A5A5',
+  accent4: '#FFC000',
+  accent5: '#5B9BD5',
+  accent6: '#70AD47',
+  hlink: '#0563C1',
+  folHlink: '#954F72',
+  tx1: '#000000',
+  bg1: '#FFFFFF',
+  tx2: '#44546A',
+  bg2: '#E7E6E6',
+});
+
+/** Common OOXML `ST_PresetColorVal` (`<a:prstClr val="..."/>`) hex lookup (lowercased keys) */
+const OOXML_PRESET_COLORS: Readonly<Record<string, string>> = {
+  aliceblue: 'F0F8FF',
+  antiquewhite: 'FAEBD7',
+  aqua: '00FFFF',
+  aquamarine: '7FFFD4',
+  azure: 'F0FFFF',
+  beige: 'F5F5DC',
+  bisque: 'FFE4C4',
+  black: '000000',
+  blanchedalmond: 'FFEBCD',
+  blue: '0000FF',
+  blueviolet: '8A2BE2',
+  brown: 'A52A2A',
+  burlywood: 'DEB887',
+  cadetblue: '5F9EA0',
+  chartreuse: '7FFF00',
+  chocolate: 'D2691E',
+  coral: 'FF7F50',
+  cornflowerblue: '6495ED',
+  cornsilk: 'FFF8DC',
+  crimson: 'DC143C',
+  cyan: '00FFFF',
+  darkblue: '00008B',
+  darkcyan: '008B8B',
+  darkgoldenrod: 'B8860B',
+  darkgray: 'A9A9A9',
+  darkgreen: '006400',
+  darkgrey: 'A9A9A9',
+  darkkhaki: 'BDB76B',
+  darkmagenta: '8B008B',
+  darkolivegreen: '556B2F',
+  darkorange: 'FF8C00',
+  darkorchid: '9932CC',
+  darkred: '8B0000',
+  darksalmon: 'E9967A',
+  darkseagreen: '8FBC8F',
+  darkslateblue: '483D8B',
+  darkslategray: '2F4F4F',
+  darkslategrey: '2F4F4F',
+  darkturquoise: '00CED1',
+  darkviolet: '9400D3',
+  deeppink: 'FF1493',
+  deepskyblue: '00BFFF',
+  dimgray: '696969',
+  dimgrey: '696969',
+  dkblue: '00008B',
+  dkcyan: '008B8B',
+  dkgoldenrod: 'B8860B',
+  dkgray: 'A9A9A9',
+  dkgreen: '006400',
+  dkgrey: 'A9A9A9',
+  dkkhaki: 'BDB76B',
+  dkmagenta: '8B008B',
+  dkolivegreen: '556B2F',
+  dkorange: 'FF8C00',
+  dkorchid: '9932CC',
+  dkred: '8B0000',
+  dksalmon: 'E9967A',
+  dkseagreen: '8FBC8F',
+  dkslateblue: '483D8B',
+  dkslategray: '2F4F4F',
+  dkslategrey: '2F4F4F',
+  dkturquoise: '00CED1',
+  dkviolet: '9400D3',
+  dodgerblue: '1E90FF',
+  firebrick: 'B22222',
+  floralwhite: 'FFFAF0',
+  forestgreen: '228B22',
+  fuchsia: 'FF00FF',
+  gainsboro: 'DCDCDC',
+  ghostwhite: 'F8F8FF',
+  gold: 'FFD700',
+  goldenrod: 'DAA520',
+  gray: '808080',
+  green: '008000',
+  greenyellow: 'ADFF2F',
+  grey: '808080',
+  honeydew: 'F0FFF0',
+  hotpink: 'FF69B4',
+  indianred: 'CD5C5C',
+  indigo: '4B0082',
+  ivory: 'FFFFF0',
+  khaki: 'F0E68C',
+  lavender: 'E6E6FA',
+  lavenderblush: 'FFF0F5',
+  lawngreen: '7CFC00',
+  lemonchiffon: 'FFFACD',
+  lightblue: 'ADD8E6',
+  lightcoral: 'F08080',
+  lightcyan: 'E0FFFF',
+  lightgoldenrodyellow: 'FAFAD2',
+  lightgray: 'D3D3D3',
+  lightgreen: '90EE90',
+  lightgrey: 'D3D3D3',
+  lightpink: 'FFB6C1',
+  lightsalmon: 'FFA07A',
+  lightseagreen: '20B2AA',
+  lightskyblue: '87CEFA',
+  lightslategray: '778899',
+  lightslategrey: '778899',
+  lightsteelblue: 'B0C4DE',
+  lightyellow: 'FFFFE0',
+  lime: '00FF00',
+  limegreen: '32CD32',
+  linen: 'FAF0E6',
+  ltblue: 'ADD8E6',
+  ltcoral: 'F08080',
+  ltcyan: 'E0FFFF',
+  ltgoldenrodyellow: 'FAFAD2',
+  ltgray: 'D3D3D3',
+  ltgreen: '90EE90',
+  ltgrey: 'D3D3D3',
+  ltpink: 'FFB6C1',
+  ltsalmon: 'FFA07A',
+  ltseagreen: '20B2AA',
+  ltskyblue: '87CEFA',
+  ltslategray: '778899',
+  ltslategrey: '778899',
+  ltsteelblue: 'B0C4DE',
+  ltyellow: 'FFFFE0',
+  magenta: 'FF00FF',
+  maroon: '800000',
+  medaquamarine: '66CDAA',
+  medblue: '0000CD',
+  mediumaquamarine: '66CDAA',
+  mediumblue: '0000CD',
+  mediumorchid: 'BA55D3',
+  mediumpurple: '9370DB',
+  mediumseagreen: '3CB371',
+  mediumslateblue: '7B68EE',
+  mediumspringgreen: '00FA9A',
+  mediumturquoise: '48D1CC',
+  mediumvioletred: 'C71585',
+  medorchid: 'BA55D3',
+  medpurple: '9370DB',
+  medseagreen: '3CB371',
+  medslateblue: '7B68EE',
+  medspringgreen: '00FA9A',
+  medturquoise: '48D1CC',
+  medvioletred: 'C71585',
+  midnightblue: '191970',
+  mintcream: 'F5FFFA',
+  mistyrose: 'FFE4E1',
+  moccasin: 'FFE4B5',
+  navajowhite: 'FFDEAD',
+  navy: '000080',
+  oldlace: 'FDF5E6',
+  olive: '808000',
+  olivedrab: '6B8E23',
+  orange: 'FFA500',
+  orangered: 'FF4500',
+  orchid: 'DA70D6',
+  palegoldenrod: 'EEE8AA',
+  palegreen: '98FB98',
+  paleturquoise: 'AFEEEE',
+  palevioletred: 'DB7093',
+  papayawhip: 'FFEFD5',
+  peachpuff: 'FFDAB9',
+  peru: 'CD853F',
+  pink: 'FFC0CB',
+  plum: 'DDA0DD',
+  powderblue: 'B0E0E6',
+  purple: '800080',
+  rebeccapurple: '663399',
+  red: 'FF0000',
+  rosybrown: 'BC8F8F',
+  royalblue: '4169E1',
+  saddlebrown: '8B4513',
+  salmon: 'FA8072',
+  sandybrown: 'F4A460',
+  seagreen: '2E8B57',
+  seashell: 'FFF5EE',
+  sienna: 'A0522D',
+  silver: 'C0C0C0',
+  skyblue: '87CEEB',
+  slateblue: '6A5ACD',
+  slategray: '708090',
+  slategrey: '708090',
+  snow: 'FFFAFA',
+  springgreen: '00FF7F',
+  steelblue: '4682B4',
+  tan: 'D2B48C',
+  teal: '008080',
+  thistle: 'D8BFD8',
+  tomato: 'FF6347',
+  turquoise: '40E0D0',
+  violet: 'EE82EE',
+  wheat: 'F5DEB3',
+  white: 'FFFFFF',
+  whitesmoke: 'F5F5F5',
+  yellow: 'FFFF00',
+  yellowgreen: '9ACD32',
+};
+
+const OOXML_SYSTEM_COLORS: Readonly<Record<string, string>> = {
+  windowtext: '000000',
+  window: 'FFFFFF',
+  windowframe: '646464',
+  menutext: '000000',
+  menu: 'F0F0F0',
+  menubar: 'F0F0F0',
+  menuhighlight: '0078D7',
+  captiontext: '000000',
+  activecaption: '99B4D1',
+  inactivecaption: 'BFCDDB',
+  inactivecaptiontext: '000000',
+  activeborder: 'B4B4B4',
+  inactiveborder: 'F4F7FC',
+  appworkspace: 'ABABAB',
+  highlight: '0078D7',
+  highlighttext: 'FFFFFF',
+  hotlight: '0066CC',
+  btntext: '000000',
+  btnface: 'F0F0F0',
+  btnshadow: 'A0A0A0',
+  btnhighlight: 'FFFFFF',
+  graytext: '6D6D6D',
+  infotext: '000000',
+  infobk: 'FFFFE1',
+  scrollbar: 'C8C8C8',
+  background: '000000',
+  '3ddkshadow': '696969',
+  '3dlight': 'E3E3E3',
+};
+
+const THEME_SLOTS = [
+  'dk1',
+  'lt1',
+  'dk2',
+  'lt2',
+  'accent1',
+  'accent2',
+  'accent3',
+  'accent4',
+  'accent5',
+  'accent6',
+  'hlink',
+  'folHlink',
+] as const;
+
+const VALID_DLBL_POSITIONS = new Set<SheetChartDataLabelPosition>([
+  'bestFit',
+  'b',
+  'ctr',
+  'inBase',
+  'inEnd',
+  'l',
+  'outEnd',
+  'r',
+  't',
+]);
 
 function defaultSeriesColor(index: number): string {
   return DEFAULT_SERIES_COLORS[index % DEFAULT_SERIES_COLORS.length];
@@ -54,11 +331,292 @@ function normalizeRgbHex6(raw: string | undefined): string | null {
   return null;
 }
 
+function rgbToHsl(r255: number, g255: number, b255: number): { h: number; s: number; l: number } {
+  const r = r255 / 255;
+  const g = g255 / 255;
+  const b = b255 / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) {
+    return { h: 0, s: 0, l };
+  }
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === r) {
+    h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+  } else if (max === g) {
+    h = ((b - r) / d + 2) / 6;
+  } else {
+    h = ((r - g) / d + 4) / 6;
+  }
+  return { h, s, l };
+}
+
+function hslToRgb(h: number, s: number, lInput: number): { r: number; g: number; b: number } {
+  const l = Math.max(0, Math.min(1, lInput));
+  const sClamped = Math.max(0, Math.min(1, s));
+  if (sClamped === 0) {
+    const gray = Math.round(l * 255);
+    return { r: gray, g: gray, b: gray };
+  }
+  const hue2rgb = (p: number, q: number, tIn: number): number => {
+    let t = tIn;
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  const q = l < 0.5 ? l * (1 + sClamped) : l + sClamped - l * sClamped;
+  const p = 2 * l - q;
+  return {
+    r: Math.round(hue2rgb(p, q, h + 1 / 3) * 255),
+    g: Math.round(hue2rgb(p, q, h) * 255),
+    b: Math.round(hue2rgb(p, q, h - 1 / 3) * 255),
+  };
+}
+
+function parseOoxmlFixedPercent(rawVal: string | undefined): number | null {
+  if (!rawVal) return null;
+  const trimmed = rawVal.trim();
+  if (trimmed.endsWith('%')) {
+    const num = Number.parseFloat(trimmed.slice(0, -1));
+    return Number.isFinite(num) ? num / 100 : null;
+  }
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? num / 100000 : null;
+}
+
+export interface IOoxmlColorTransformSpec {
+  lumMod?: number;
+  lumOff?: number;
+  tint?: number;
+  shade?: number;
+}
+
+/**
+ * Applies DrawingML child color transforms (`<a:lumMod/>`, `<a:lumOff/>`, `<a:tint/>`, `<a:shade/>`)
+ * in document order onto a 6-digit RGB hex color (`RRGGBB` or `#RRGGBB`), returning `#RRGGBB`.
+ */
+export function applyOoxmlColorTransforms(
+  baseHex: string,
+  transforms: string | IOoxmlColorTransformSpec | undefined
+): string {
+  const hex6 = normalizeRgbHex6(baseHex) ?? '000000';
+  if (!transforms) {
+    return `#${hex6}`;
+  }
+  const innerXml =
+    typeof transforms === 'string'
+      ? transforms
+      : [
+          transforms.lumMod !== undefined ? `<a:lumMod val="${transforms.lumMod}"/>` : '',
+          transforms.lumOff !== undefined ? `<a:lumOff val="${transforms.lumOff}"/>` : '',
+          transforms.tint !== undefined ? `<a:tint val="${transforms.tint}"/>` : '',
+          transforms.shade !== undefined ? `<a:shade val="${transforms.shade}"/>` : '',
+        ].join('');
+  if (innerXml.trim() === '') {
+    return `#${hex6}`;
+  }
+  let r = Number.parseInt(hex6.slice(0, 2), 16);
+  let g = Number.parseInt(hex6.slice(2, 4), 16);
+  let b = Number.parseInt(hex6.slice(4, 6), 16);
+
+  const transformRe = new RegExp(
+    `<${NS}(lumMod|lumOff|tint|shade)\\b[^>]*\\bval="([^"]*)"[^>]*/?>`,
+    'g'
+  );
+  let hslState: { h: number; s: number; l: number } | null = null;
+  const flushHsl = () => {
+    if (hslState) {
+      const rgb = hslToRgb(hslState.h, hslState.s, hslState.l);
+      r = rgb.r;
+      g = rgb.g;
+      b = rgb.b;
+      hslState = null;
+    }
+  };
+
+  for (const m of innerXml.matchAll(transformRe)) {
+    const kind = m[1];
+    const factor = parseOoxmlFixedPercent(m[2]);
+    if (factor === null) continue;
+    if (kind === 'lumMod') {
+      if (!hslState) hslState = rgbToHsl(r, g, b);
+      hslState.l *= factor;
+    } else if (kind === 'lumOff') {
+      if (!hslState) hslState = rgbToHsl(r, g, b);
+      hslState.l += factor;
+    } else if (kind === 'shade') {
+      flushHsl();
+      const f = Math.max(0, Math.min(1, factor));
+      r = Math.round(r * f);
+      g = Math.round(g * f);
+      b = Math.round(b * f);
+    } else if (kind === 'tint') {
+      flushHsl();
+      const f = Math.max(0, Math.min(1, factor));
+      r = Math.round(r * f + 255 * (1 - f));
+      g = Math.round(g * f + 255 * (1 - f));
+      b = Math.round(b * f + 255 * (1 - f));
+    }
+  }
+  flushHsl();
+
+  const toHex2 = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, '0')
+      .toUpperCase();
+  return `#${toHex2(r)}${toHex2(g)}${toHex2(b)}`;
+}
+
+/**
+ * Parses `xl/theme/theme1.xml` `<a:clrScheme>` slots (`dk1`, `lt1`, `dk2`, `lt2`, `accent1`..`accent6`,
+ * `hlink`, `folHlink`) plus OOXML aliases (`tx1`->`dk1`, `bg1`->`lt1`, `tx2`->`dk2`, `bg2`->`lt2`),
+ * falling back to `DEFAULT_XLSX_THEME_COLORS` when absent.
+ */
+export function parseXlsxThemeColors(themeXml?: string): Record<string, string> {
+  const map: Record<string, string> = { ...DEFAULT_XLSX_THEME_COLORS };
+  if (!themeXml) return map;
+  const clrScheme = tagBlock(themeXml, 'clrScheme') ?? themeXml;
+
+  for (const slot of THEME_SLOTS) {
+    const slotInner = tagBlock(clrScheme, slot);
+    if (!slotInner) continue;
+    const srgb = slotInner.match(new RegExp(`<${NS}srgbClr\\b[^>]*\\bval="([0-9A-Fa-f]{6})"`))?.[1];
+    if (srgb) {
+      map[slot] = `#${srgb.toUpperCase()}`;
+      continue;
+    }
+    const sysMatch = slotInner.match(new RegExp(`<${NS}sysClr\\b([^>]*)/?>`));
+    if (sysMatch) {
+      const attrs = sysMatch[1];
+      const lastClr = attrs.match(/\blastClr="([0-9A-Fa-f]{6})"/)?.[1];
+      const valName = attrs.match(/\bval="([^"]+)"/)?.[1]?.toLowerCase();
+      const resolved = lastClr ?? (valName ? OOXML_SYSTEM_COLORS[valName] : undefined);
+      if (resolved) {
+        map[slot] = `#${resolved.toUpperCase()}`;
+      }
+    }
+  }
+
+  map.tx1 = map.dk1;
+  map.bg1 = map.lt1;
+  map.tx2 = map.dk2;
+  map.bg2 = map.lt2;
+  return map;
+}
+
+function resolveThemeSlotHex(
+  slotRaw: string | undefined,
+  themeColors?: Record<string, string>
+): string | undefined {
+  if (!slotRaw) return undefined;
+  const theme = themeColors ?? DEFAULT_XLSX_THEME_COLORS;
+  const direct = theme[slotRaw];
+  if (direct) return normalizeRgbHex6(direct) ?? undefined;
+  const lower = slotRaw.trim().toLowerCase();
+  const aliasMap: Record<string, string> = {
+    tx1: 'dk1',
+    bg1: 'lt1',
+    tx2: 'dk2',
+    bg2: 'lt2',
+  };
+  const canonical = aliasMap[lower] ?? lower;
+  for (const [k, v] of Object.entries(theme)) {
+    if (k.toLowerCase() === canonical) {
+      return normalizeRgbHex6(v) ?? undefined;
+    }
+  }
+  return undefined;
+}
+
+interface IResolvedSolidFillResult {
+  color?: string;
+  isThemeOrTransformed?: boolean;
+  droppedTag?: string;
+}
+
+function resolveSolidFillXml(
+  solidFillInner: string | undefined,
+  themeColors?: Record<string, string>
+): IResolvedSolidFillResult {
+  if (!solidFillInner) return {};
+  const colorTagMatch = solidFillInner.match(
+    new RegExp(
+      `<${NS}(srgbClr|schemeClr|prstClr|sysClr|[A-Za-z]+Clr)\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${NS}\\1>)`
+    )
+  );
+  if (!colorTagMatch) return {};
+
+  const tagName = colorTagMatch[1];
+  const attrs = colorTagMatch[2] ?? '';
+  const inner = colorTagMatch[3] ?? '';
+  const hasTransform = Boolean(
+    inner && new RegExp(`<${NS}(?:lumMod|lumOff|tint|shade)\\b`).test(inner)
+  );
+
+  if (tagName === 'srgbClr') {
+    const val = attrs.match(/\bval="([0-9A-Fa-f]{6})"/)?.[1];
+    if (!val) {
+      return { droppedTag: `srgbClr(${attrs.trim()})` };
+    }
+    return {
+      color: applyOoxmlColorTransforms(val, inner),
+      isThemeOrTransformed: hasTransform,
+    };
+  }
+
+  if (tagName === 'schemeClr') {
+    const val = attrs.match(/\bval="([^"]+)"/)?.[1];
+    const baseHex = resolveThemeSlotHex(val, themeColors);
+    if (!baseHex) {
+      return { droppedTag: `schemeClr(val="${val ?? ''}")` };
+    }
+    return {
+      color: applyOoxmlColorTransforms(baseHex, inner),
+      isThemeOrTransformed: true,
+    };
+  }
+
+  if (tagName === 'prstClr') {
+    const val = attrs.match(/\bval="([^"]+)"/)?.[1];
+    const baseHex = val ? OOXML_PRESET_COLORS[val.trim().toLowerCase()] : undefined;
+    if (!baseHex) {
+      return { droppedTag: `prstClr(val="${val ?? ''}")` };
+    }
+    return {
+      color: applyOoxmlColorTransforms(baseHex, inner),
+      isThemeOrTransformed: true,
+    };
+  }
+
+  if (tagName === 'sysClr') {
+    const lastClr = attrs.match(/\blastClr="([0-9A-Fa-f]{6})"/)?.[1];
+    const val = attrs.match(/\bval="([^"]+)"/)?.[1];
+    const baseHex = lastClr ?? (val ? OOXML_SYSTEM_COLORS[val.trim().toLowerCase()] : undefined);
+    if (!baseHex) {
+      return { droppedTag: `sysClr(val="${val ?? ''}")` };
+    }
+    return {
+      color: applyOoxmlColorTransforms(baseHex, inner),
+      isThemeOrTransformed: true,
+    };
+  }
+
+  return { droppedTag: tagName };
+}
+
 function solidFillXml(rgb: string): string {
   return `<a:solidFill><a:srgbClr val="${rgb}"/></a:solidFill>`;
 }
 
-export const XLSX_CHART_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml';
+export const XLSX_CHART_CONTENT_TYPE =
+  'application/vnd.openxmlformats-officedocument.drawingml.chart+xml';
 export const XLSX_CHART_REL_TYPE = `${REL_NS}/chart`;
 
 type NativeGrouping = 'clustered' | 'stacked' | 'percentStacked' | 'standard';
@@ -90,6 +648,10 @@ const NATIVE_CHART_SPECS: Partial<Record<SheetFloatingChartType, INativeChartSpe
   doughnut: { group: 'doughnutChart' },
 };
 
+export const NATIVE_XLSX_CHART_TYPES: readonly SheetFloatingChartType[] = Object.freeze(
+  Object.keys(NATIVE_CHART_SPECS) as SheetFloatingChartType[]
+);
+
 const LEGEND_POS_TO_OOXML: Record<SheetChartLegendPosition, string> = {
   right: 'r',
   top: 't',
@@ -114,30 +676,178 @@ function isOneDimensionalRange(range: IRange): boolean {
   return range.startColumn === range.endColumn || range.startRow === range.endRow;
 }
 
-/** Whether a template chart is written as a native XLSX chart by the browser exporter */
-export function isXlsxNativeExportableChart(chart: Partial<ISheetFloatingChart> | undefined): boolean {
+export type XlsxChartBuildFailureCode =
+  | 'CHART_REF_SHEET_MISSING'
+  | 'UNSUPPORTED_CHART'
+  | 'CHART_BUILD_SKIPPED';
+
+export interface IXlsxChartBuildFailure {
+  code: XlsxChartBuildFailureCode;
+  message: string;
+  ref?: string;
+}
+
+export type IXlsxChartBuildResult =
+  | { ok: true; xml: string }
+  | { ok: false; reason: IXlsxChartBuildFailure };
+
+function findSheet(
+  workbook: Partial<IWorkbookData> | null | undefined,
+  idOrName: string | undefined
+): Partial<IWorksheetData> | undefined {
+  if (!idOrName || !workbook) return undefined;
+  const sheets = workbook.sheets ?? {};
+  if (sheets[idOrName]) return sheets[idOrName];
+  return Object.values(sheets).find((sh) => sh?.name === idOrName || sh?.id === idOrName);
+}
+
+/**
+ * Validates whether a template chart can be exported as a native OOXML chart against `workbook`.
+ * Returns `null` when exportable, or a structured `IXlsxChartBuildFailure` (`UNSUPPORTED_CHART`,
+ * `CHART_REF_SHEET_MISSING`, or `CHART_BUILD_SKIPPED`).
+ */
+export function validateXlsxChartExportability(
+  chart: Partial<ISheetFloatingChart> | undefined,
+  workbook?: Partial<IWorkbookData> | null
+): IXlsxChartBuildFailure | null {
   if (!chart || chart.isChartSheet || !isXlsxNativeChartType(chart.chartType)) {
-    return false;
+    return {
+      code: 'UNSUPPORTED_CHART',
+      message: `图表类型 ${chart?.chartType ?? 'unknown'} 暂不支持原生 OOXML 图表导出`,
+    };
   }
+
+  const checkSheetExists = (
+    sheetName: string | undefined,
+    rawRef: string
+  ): IXlsxChartBuildFailure | null => {
+    if (!workbook || sheetName === undefined) return null;
+    if (!findSheet(workbook, sheetName)) {
+      return {
+        code: 'CHART_REF_SHEET_MISSING',
+        message: `图表数据引用指向不存在的工作表 "${sheetName}": ${rawRef}`,
+        ref: rawRef,
+      };
+    }
+    return null;
+  };
+
+  if (workbook && chart.sourceSheetId && chart.sourceSheetId.trim() !== '') {
+    if (!findSheet(workbook, chart.sourceSheetId)) {
+      return {
+        code: 'CHART_REF_SHEET_MISSING',
+        message: `图表 sourceSheetId 指向不存在的工作表 "${chart.sourceSheetId}"`,
+        ref: chart.sourceSheetId,
+      };
+    }
+  }
+
+  const rawDataRange = (chart as { dataRange?: string }).dataRange;
+  if (typeof rawDataRange === 'string' && rawDataRange.trim() !== '') {
+    const parsedData = parseQualifiedRangeRef(rawDataRange);
+    if (!parsedData) {
+      return {
+        code: 'CHART_BUILD_SKIPPED',
+        message: `图表 dataRange 引用无效: ${rawDataRange}`,
+        ref: rawDataRange,
+      };
+    }
+    const missingData = checkSheetExists(parsedData.sheetName, rawDataRange);
+    if (missingData) return missingData;
+  }
+
   if (Array.isArray(chart.series) && chart.series.length > 0) {
     for (const s of chart.series) {
-      const val = parseQualifiedRangeRef(s?.valueRange);
-      if (!val || !isOneDimensionalRange(val.range)) return false;
+      if (!s || typeof s.valueRange !== 'string' || s.valueRange.trim() === '') {
+        return {
+          code: 'CHART_BUILD_SKIPPED',
+          message: '图表系列缺少有效的 valueRange',
+          ref: s?.valueRange,
+        };
+      }
+      const val = parseQualifiedRangeRef(s.valueRange);
+      if (!val || !isOneDimensionalRange(val.range)) {
+        return {
+          code: 'CHART_BUILD_SKIPPED',
+          message: `图表系列 valueRange 无效或不是一维区间: ${s.valueRange}`,
+          ref: s.valueRange,
+        };
+      }
+      const missingVal = checkSheetExists(val.sheetName, s.valueRange);
+      if (missingVal) return missingVal;
+
       const rawCat = s.categoryRange !== undefined ? s.categoryRange : chart.categoryRange;
-      if (rawCat && rawCat.trim() !== '' && !parseQualifiedRangeRef(rawCat)) return false;
-      if (typeof s.nameRef === 'string' && s.nameRef.trim() !== '' && !parseQualifiedRangeRef(s.nameRef)) {
-        return false;
+      if (rawCat && rawCat.trim() !== '') {
+        const cat = parseQualifiedRangeRef(rawCat);
+        if (!cat) {
+          return {
+            code: 'CHART_BUILD_SKIPPED',
+            message: `图表分类区间 categoryRange 无效: ${rawCat}`,
+            ref: rawCat,
+          };
+        }
+        const missingCat = checkSheetExists(cat.sheetName, rawCat);
+        if (missingCat) return missingCat;
+      }
+
+      if (typeof s.nameRef === 'string' && s.nameRef.trim() !== '') {
+        const tx = parseQualifiedRangeRef(s.nameRef);
+        if (!tx) {
+          return {
+            code: 'CHART_BUILD_SKIPPED',
+            message: `图表系列标题引用 nameRef 无效: ${s.nameRef}`,
+            ref: s.nameRef,
+          };
+        }
+        const missingTx = checkSheetExists(tx.sheetName, s.nameRef);
+        if (missingTx) return missingTx;
       }
     }
-    return true;
+    return null;
   }
-  if (chart.valueRange !== undefined && !parseQualifiedRangeRef(chart.valueRange)) {
-    return false;
+
+  const effectiveValRange =
+    chart.valueRange && chart.valueRange.trim() !== '' ? chart.valueRange : rawDataRange;
+  if (!effectiveValRange || effectiveValRange.trim() === '') {
+    return {
+      code: 'CHART_BUILD_SKIPPED',
+      message: '图表缺少有效的 valueRange 数据区间',
+      ref: chart.valueRange,
+    };
   }
-  if (chart.categoryRange && chart.categoryRange.trim() !== '' && !parseQualifiedRangeRef(chart.categoryRange)) {
-    return false;
+  const valParsed = parseQualifiedRangeRef(effectiveValRange);
+  if (!valParsed) {
+    return {
+      code: 'CHART_BUILD_SKIPPED',
+      message: `图表 valueRange 无效: ${effectiveValRange}`,
+      ref: effectiveValRange,
+    };
   }
-  return true;
+  const missingVal = checkSheetExists(valParsed.sheetName, effectiveValRange);
+  if (missingVal) return missingVal;
+
+  if (chart.categoryRange && chart.categoryRange.trim() !== '') {
+    const catParsed = parseQualifiedRangeRef(chart.categoryRange);
+    if (!catParsed) {
+      return {
+        code: 'CHART_BUILD_SKIPPED',
+        message: `图表 categoryRange 无效: ${chart.categoryRange}`,
+        ref: chart.categoryRange,
+      };
+    }
+    const missingCat = checkSheetExists(catParsed.sheetName, chart.categoryRange);
+    if (missingCat) return missingCat;
+  }
+
+  return null;
+}
+
+/** Whether a template chart is written as a native XLSX chart by the browser exporter */
+export function isXlsxNativeExportableChart(
+  chart: Partial<ISheetFloatingChart> | undefined,
+  workbook?: Partial<IWorkbookData> | null
+): boolean {
+  return validateXlsxChartExportability(chart, workbook) === null;
 }
 
 function escapeXml(str: string): string {
@@ -240,6 +950,17 @@ export function formatQualifiedRangeRef(sheetName: string | undefined, range: IR
   return sheetName ? `'${sheetName.replace(/'/g, "''")}'!${a1}` : a1;
 }
 
+export interface IXlsxChartParseWarning {
+  code: 'CHART_THEME_COLOR_DROPPED' | 'CHART_ELEMENT_DROPPED';
+  message: string;
+  count?: number;
+}
+
+export interface IXlsxChartParseOptions {
+  themeColors?: Record<string, string>;
+  warningsOut?: IXlsxChartParseWarning[];
+}
+
 export interface IXlsxChartPartInfo {
   chartType: SheetFloatingChartType;
   title: string;
@@ -253,9 +974,67 @@ export interface IXlsxChartPartInfo {
   seriesOrientation?: 'columns' | 'rows';
   hasSeriesHeader?: boolean;
   series?: ISheetChartSeries[];
+  dataLabels?: ISheetChartDataLabels;
+  multiLevelCategoryAxis?: boolean;
   plotVisibleOnly?: boolean;
   yAxisScale?: 'log';
   logBase?: number;
+}
+
+function parseOoxmlDataLabels(
+  dLblsBlock: string | undefined,
+  allowAllFalseOverride = false
+): ISheetChartDataLabels | undefined {
+  if (!dLblsBlock) return undefined;
+  const withoutDLbl = dLblsBlock.replace(
+    new RegExp(`<${NS}dLbl\\b(?:[^>]*/>|[^>]*>[\\s\\S]*?</${NS}dLbl>)`, 'g'),
+    ''
+  );
+  if (parseOoxmlBoolTag(withoutDLbl, 'delete') === true) {
+    return undefined;
+  }
+  const showVal = parseOoxmlBoolTag(withoutDLbl, 'showVal');
+  const showCatName = parseOoxmlBoolTag(withoutDLbl, 'showCatName');
+  const showSerName = parseOoxmlBoolTag(withoutDLbl, 'showSerName');
+  const showPercent = parseOoxmlBoolTag(withoutDLbl, 'showPercent');
+  const showLegendKey = parseOoxmlBoolTag(withoutDLbl, 'showLegendKey');
+  const rawPos = tagVal(withoutDLbl, 'dLblPos') as SheetChartDataLabelPosition | undefined;
+  const position = rawPos && VALID_DLBL_POSITIONS.has(rawPos) ? rawPos : undefined;
+
+  const hasAnyTrue =
+    showVal === true ||
+    showCatName === true ||
+    showSerName === true ||
+    showPercent === true ||
+    showLegendKey === true;
+  const hasAnyDefined =
+    showVal !== undefined ||
+    showCatName !== undefined ||
+    showSerName !== undefined ||
+    showPercent !== undefined ||
+    showLegendKey !== undefined;
+
+  if (!hasAnyTrue && !position && !(allowAllFalseOverride && hasAnyDefined)) {
+    return undefined;
+  }
+
+  const out: ISheetChartDataLabels = {};
+  if (showVal !== undefined) out.showVal = showVal;
+  if (showCatName !== undefined) out.showCatName = showCatName;
+  if (showSerName !== undefined) out.showSerName = showSerName;
+  if (showPercent !== undefined) out.showPercent = showPercent;
+  if (showLegendKey !== undefined) out.showLegendKey = showLegendKey;
+  if (position !== undefined) out.position = position;
+  return out;
+}
+
+function buildOoxmlDataLabelsXml(dl: ISheetChartDataLabels | undefined): string {
+  if (!dl) return '';
+  const posXml =
+    dl.position && VALID_DLBL_POSITIONS.has(dl.position)
+      ? `<c:dLblPos val="${dl.position}"/>`
+      : '';
+  return `<c:dLbls>${posXml}<c:showLegendKey val="${dl.showLegendKey ? 1 : 0}"/><c:showVal val="${dl.showVal ? 1 : 0}"/><c:showCatName val="${dl.showCatName ? 1 : 0}"/><c:showSerName val="${dl.showSerName ? 1 : 0}"/><c:showPercent val="${dl.showPercent ? 1 : 0}"/><c:showBubbleSize val="0"/></c:dLbls>`;
 }
 
 function resolveChartType(group: string, groupXmlWithoutSer: string): SheetFloatingChartType | null {
@@ -292,11 +1071,31 @@ interface IParsedOoxmlSeries {
   valRef: string;
   cat: IQualifiedRange | null;
   catRef: string;
+  isMultiLvlCat: boolean;
   tx: ParsedSeriesTx;
   color?: string;
+  colorFromThemeOrTransform?: boolean;
   rawSmooth?: boolean;
   showMarker?: boolean;
+  dataLabels?: ISheetChartDataLabels;
   dPtColors?: string[];
+  dPtFromThemeOrTransform?: boolean;
+}
+
+function extractPrimarySolidFillFromSpPr(
+  spPrXml: string | undefined,
+  preferLineStroke: boolean
+): string | undefined {
+  if (!spPrXml) return undefined;
+  const lnBlock = tagBlock(spPrXml, 'ln');
+  const spPrWithoutLn = spPrXml.replace(
+    new RegExp(`<${NS}ln\\b(?:[^>]*/>|[^>]*>[\\s\\S]*?</${NS}ln>)`, 'g'),
+    ''
+  );
+  if (preferLineStroke) {
+    return tagBlock(lnBlock, 'solidFill') ?? tagBlock(spPrWithoutLn, 'solidFill');
+  }
+  return tagBlock(spPrWithoutLn, 'solidFill') ?? tagBlock(lnBlock, 'solidFill');
 }
 
 /**
@@ -304,12 +1103,17 @@ interface IParsedOoxmlSeries {
  * Returns `null` (caller keeps `UNSUPPORTED_CHART`) for combo/secondary-axis plots, 3D or other
  * unsupported families, 2D series `<c:val>` ranges, or multi-area union references.
  */
-export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null {
+export function parseXlsxChartPart(
+  chartXml: string,
+  options?: IXlsxChartParseOptions
+): IXlsxChartPartInfo | null {
   const chartBody = tagBlock(chartXml, 'chart');
   const plotArea = tagBlock(chartBody, 'plotArea');
   if (!chartBody || !plotArea) return null;
 
-  const groups = Array.from(plotArea.matchAll(new RegExp(`<${NS}(\\w+Chart)\\b`, 'g'))).map((m) => m[1]);
+  const groups = Array.from(plotArea.matchAll(new RegExp(`<${NS}(\\w+Chart)\\b`, 'g'))).map(
+    (m) => m[1]
+  );
   if (groups.length !== 1) return null;
   const group = groups[0];
   const groupXml = tagBlock(plotArea, group);
@@ -322,8 +1126,15 @@ export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null 
   const chartType = resolveChartType(group, groupXmlWithoutSer);
   if (!chartType) return null;
 
-  const groupSmooth = group === 'lineChart' ? parseOoxmlBoolTag(groupXmlWithoutSer, 'smooth') : undefined;
-  const groupMarker = group === 'lineChart' ? parseOoxmlBoolTag(groupXmlWithoutSer, 'marker') : undefined;
+  const groupSmooth =
+    group === 'lineChart' ? parseOoxmlBoolTag(groupXmlWithoutSer, 'smooth') : undefined;
+  const groupMarker =
+    group === 'lineChart' ? parseOoxmlBoolTag(groupXmlWithoutSer, 'marker') : undefined;
+  const groupDataLabels = parseOoxmlDataLabels(tagBlock(groupXmlWithoutSer, 'dLbls'), false);
+
+  let droppedTrendlines = 0;
+  let droppedErrBars = 0;
+  const droppedColors: string[] = [];
 
   const parsedSeries: IParsedOoxmlSeries[] = [];
   let serXmlIdx = 0;
@@ -333,6 +1144,11 @@ export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null 
     const order = Number.isFinite(orderRaw) ? orderRaw : serXmlIdx;
     serXmlIdx++;
 
+    droppedTrendlines += Array.from(
+      ser.matchAll(new RegExp(`<${NS}trendline\\b`, 'g'))
+    ).length;
+    droppedErrBars += Array.from(ser.matchAll(new RegExp(`<${NS}errBars\\b`, 'g'))).length;
+
     const valBlock = tagBlock(ser, 'val');
     const val = parseQualifiedRangeRef(refFormula(valBlock));
     if (!val || !isOneDimensionalRange(val.range)) return null;
@@ -341,8 +1157,13 @@ export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null 
     const catBlock = tagBlock(ser, 'cat');
     let cat: IQualifiedRange | null = null;
     let catRef = '';
+    let isMultiLvlCat = false;
     if (catBlock) {
-      const catFormula = refFormula(catBlock);
+      const multiLvlBlock = tagBlock(catBlock, 'multiLvlStrRef');
+      if (multiLvlBlock !== undefined) {
+        isMultiLvlCat = true;
+      }
+      const catFormula = refFormula(multiLvlBlock ?? catBlock);
       if (catFormula !== undefined) {
         cat = parseQualifiedRangeRef(catFormula);
         if (!cat) return null;
@@ -351,13 +1172,27 @@ export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null 
     }
 
     const dPtColors: string[] = [];
+    let dPtFromThemeOrTransform = false;
     if (group === 'pieChart' || group === 'doughnutChart') {
       for (const dPtMatch of ser.matchAll(new RegExp(`<${NS}dPt\\b[^>]*>([\\s\\S]*?)</${NS}dPt>`, 'g'))) {
         const dPtSpPr = tagBlock(dPtMatch[1], 'spPr');
-        const hex = dPtSpPr?.match(new RegExp(`<${NS}srgbClr\\b[^>]*\\bval="([0-9A-Fa-f]{6})"`))?.[1];
-        if (hex) dPtColors.push(`#${hex.toUpperCase()}`);
+        const fillInner = extractPrimarySolidFillFromSpPr(dPtSpPr, false);
+        const resolved = resolveSolidFillXml(fillInner, options?.themeColors);
+        if (resolved.color) {
+          dPtColors.push(resolved.color);
+          if (resolved.isThemeOrTransformed) {
+            dPtFromThemeOrTransform = true;
+          }
+        } else if (resolved.droppedTag) {
+          droppedColors.push(resolved.droppedTag);
+        }
       }
     }
+
+    const serDataLabels = parseOoxmlDataLabels(
+      tagBlock(ser, 'dLbls'),
+      groupDataLabels !== undefined
+    );
 
     const serDirectXml = ser.replace(
       new RegExp(
@@ -393,8 +1228,12 @@ export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null 
     }
 
     const serSpPr = tagBlock(serDirectXml, 'spPr');
-    const srgbMatch = serSpPr?.match(new RegExp(`<${NS}srgbClr\\b[^>]*\\bval="([0-9A-Fa-f]{6})"`))?.[1];
-    const color = srgbMatch ? `#${srgbMatch.toUpperCase()}` : undefined;
+    const fillInner = extractPrimarySolidFillFromSpPr(serSpPr, group === 'lineChart');
+    const resolvedSerColor = resolveSolidFillXml(fillInner, options?.themeColors);
+    if (resolvedSerColor.droppedTag) {
+      droppedColors.push(resolvedSerColor.droppedTag);
+    }
+    const color = resolvedSerColor.color;
 
     const rawSmooth = group === 'lineChart' ? parseOoxmlBoolTag(serDirectXml, 'smooth') : undefined;
 
@@ -417,16 +1256,40 @@ export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null 
       valRef,
       cat,
       catRef,
+      isMultiLvlCat,
       tx,
       color,
+      colorFromThemeOrTransform: resolvedSerColor.isThemeOrTransformed,
       rawSmooth,
       showMarker,
-      ...(dPtColors.length > 0 ? { dPtColors } : {}),
+      ...(serDataLabels ? { dataLabels: serDataLabels } : {}),
+      ...(dPtColors.length > 0 ? { dPtColors, dPtFromThemeOrTransform } : {}),
     });
   }
 
   if (parsedSeries.length === 0) return null;
   parsedSeries.sort((a, b) => a.order - b.order);
+
+  if (options?.warningsOut) {
+    if (droppedColors.length > 0) {
+      options.warningsOut.push({
+        code: 'CHART_THEME_COLOR_DROPPED',
+        count: droppedColors.length,
+        message: `图表中有 ${droppedColors.length} 处无法解析的颜色节点（${droppedColors.join(', ')}）已回退默认配色`,
+      });
+    }
+    const droppedElemCount = droppedTrendlines + droppedErrBars;
+    if (droppedElemCount > 0) {
+      const parts: string[] = [];
+      if (droppedTrendlines > 0) parts.push(`trendline×${droppedTrendlines}`);
+      if (droppedErrBars > 0) parts.push(`errBars×${droppedErrBars}`);
+      options.warningsOut.push({
+        code: 'CHART_ELEMENT_DROPPED',
+        count: droppedElemCount,
+        message: `图表导入未保留扩展统计元素（${parts.join(', ')}）`,
+      });
+    }
+  }
 
   // Determine orientation & contiguous rectangle eligibility
   const first = parsedSeries[0];
@@ -511,6 +1374,8 @@ export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null 
   const hasMixedSmooth = anySmooth && !allSmooth;
 
   const anyMarkerHidden = parsedSeries.some((s) => s.showMarker === false);
+  const anySeriesDataLabels = parsedSeries.some((s) => s.dataLabels !== undefined);
+  const multiLevelCategoryAxis = parsedSeries.some((s) => s.isMultiLvlCat);
 
   // Palette / custom color detection
   let palette: string[] | undefined;
@@ -518,13 +1383,16 @@ export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null 
     const sliceColors = first.dPtColors;
     if (
       sliceColors &&
-      sliceColors.some((c, i) => c.slice(1).toUpperCase() !== defaultSeriesColor(i))
+      (first.dPtFromThemeOrTransform ||
+        sliceColors.some((c, i) => c.slice(1).toUpperCase() !== defaultSeriesColor(i)))
     ) {
       palette = sliceColors;
     }
   } else {
     const anyCustomSeriesColor = parsedSeries.some(
-      (s, i) => s.color !== undefined && s.color.slice(1).toUpperCase() !== defaultSeriesColor(i)
+      (s, i) =>
+        s.color !== undefined &&
+        (s.colorFromThemeOrTransform || s.color.slice(1).toUpperCase() !== defaultSeriesColor(i))
     );
     if (anyCustomSeriesColor) {
       palette = parsedSeries.map((s, i) => s.color ?? `#${defaultSeriesColor(i)}`);
@@ -535,7 +1403,8 @@ export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null 
     !(isContiguousCols || isContiguousRows) ||
     !(allStandardHeader || allNoHeader) ||
     hasMixedSmooth ||
-    anyMarkerHidden;
+    anyMarkerHidden ||
+    anySeriesDataLabels;
 
   const categoryRange = first.catRef;
   let valueRange: string;
@@ -588,6 +1457,9 @@ export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null 
         if (s.showMarker === false) {
           item.showMarker = false;
         }
+        if (s.dataLabels) {
+          item.dataLabels = s.dataLabels;
+        }
         return item;
       })
     : undefined;
@@ -598,8 +1470,8 @@ export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null 
   const titleXml = tagBlock(head, 'title');
   let title = '';
   if (titleXml) {
-    const runs = Array.from(titleXml.matchAll(new RegExp(`<${NS}t>([\\s\\S]*?)</${NS}t>`, 'g'))).map((m) =>
-      unescapeXml(m[1])
+    const runs = Array.from(titleXml.matchAll(new RegExp(`<${NS}t>([\\s\\S]*?)</${NS}t>`, 'g'))).map(
+      (m) => unescapeXml(m[1])
     );
     title = runs.length > 0 ? runs.join('') : unescapeXml(tagBlock(titleXml, 'v') ?? '');
   }
@@ -646,12 +1518,22 @@ export function parseXlsxChartPart(chartXml: string): IXlsxChartPartInfo | null 
     ...(inferredOrientation === 'rows' ? { seriesOrientation: 'rows' as const } : {}),
     ...(!needsExplicitSeries && allNoHeader ? { hasSeriesHeader: false } : {}),
     ...(series ? { series } : {}),
+    ...(groupDataLabels ? { dataLabels: groupDataLabels } : {}),
+    ...(multiLevelCategoryAxis ? { multiLevelCategoryAxis: true } : {}),
     ...(plotVisOnly === false ? { plotVisibleOnly: false } : {}),
     ...(Number.isFinite(logBase) && logBase >= 2 ? { yAxisScale: 'log' as const, logBase } : {}),
   };
 }
 
-type SheetGeometry = Pick<Partial<IWorksheetData>, 'columnData' | 'rowData' | 'defaultColumnWidth' | 'defaultRowHeight'>;
+/** Alias for `parseXlsxChartPart` */
+export const parseXlsxChartPartXml = parseXlsxChartPart;
+
+export type IXlsxSheetGeometry = Pick<
+  Partial<IWorksheetData>,
+  'columnData' | 'rowData' | 'defaultColumnWidth' | 'defaultRowHeight'
+>;
+
+type SheetGeometry = IXlsxSheetGeometry;
 
 function columnPx(sheet: SheetGeometry, c: number): number {
   const col = sheet.columnData?.[c];
@@ -672,21 +1554,35 @@ export interface IXlsxAnchorCell {
   rowOffEmu: number;
 }
 
+export interface IXlsxCellAnchorPoint {
+  col: number;
+  colOffEmu?: number;
+  row: number;
+  rowOffEmu?: number;
+}
+
 /** Reads `<xdr:from>` / `<xdr:to>` keeping raw EMU offsets */
 export function readXlsxAnchorCell(anchorBody: string, tag: 'from' | 'to'): IXlsxAnchorCell | undefined {
   const sub = tagBlock(anchorBody, tag);
   if (!sub) return undefined;
-  const num = (name: string) => Number(sub.match(new RegExp(`<${NS}${name}>(-?\\d+)</${NS}${name}>`))?.[1] ?? 0);
+  const num = (name: string) =>
+    Number(sub.match(new RegExp(`<${NS}${name}>(-?\\d+)</${NS}${name}>`))?.[1] ?? 0);
   return { col: num('col'), colOffEmu: num('colOff'), row: num('row'), rowOffEmu: num('rowOff') };
 }
 
 /** Converts a cell anchor into sheet content pixels (the overlay coordinate space of `ISheetFloatingChart`) */
-export function anchorCellToSheetPx(sheet: SheetGeometry, cell: IXlsxAnchorCell): { x: number; y: number } {
+export function anchorCellToSheetPx(
+  sheet: SheetGeometry,
+  cell: IXlsxCellAnchorPoint
+): { x: number; y: number } {
   let x = 0;
   for (let c = 0; c < cell.col; c++) x += columnPx(sheet, c);
   let y = 0;
   for (let r = 0; r < cell.row; r++) y += rowPx(sheet, r);
-  return { x: x + cell.colOffEmu / EMU_PER_PIXEL, y: y + cell.rowOffEmu / EMU_PER_PIXEL };
+  return {
+    x: x + (cell.colOffEmu ?? 0) / EMU_PER_PIXEL,
+    y: y + (cell.rowOffEmu ?? 0) / EMU_PER_PIXEL,
+  };
 }
 
 /** Inverse of `anchorCellToSheetPx` using the same column/row metrics */
@@ -735,16 +1631,6 @@ export function buildXlsxChartAnchorXml(
   return `<xdr:oneCellAnchor>${anchorCellXml('from', from)}<xdr:ext cx="${Math.round(width * EMU_PER_PIXEL)}" cy="${Math.round(height * EMU_PER_PIXEL)}"/>${frameXml}<xdr:clientData/></xdr:oneCellAnchor>`;
 }
 
-function findSheet(
-  workbook: Partial<IWorkbookData>,
-  idOrName: string | undefined
-): Partial<IWorksheetData> | undefined {
-  if (!idOrName) return undefined;
-  const sheets = workbook.sheets ?? {};
-  if (sheets[idOrName]) return sheets[idOrName];
-  return Object.values(sheets).find((sh) => sh?.name === idOrName || sh?.id === idOrName);
-}
-
 function extractCellValue(cell: ICellData | null | undefined): unknown {
   if (!cell) return undefined;
   if (cell.v !== undefined && cell.v !== null) return cell.v;
@@ -778,20 +1664,119 @@ function cacheXml(kind: 'num' | 'str', values: unknown[]): string {
     : `<c:strCache><c:ptCount val="${values.length}"/>${pts}</c:strCache>`;
 }
 
+function buildMultiLevelCacheXml(
+  catSheet: Partial<IWorksheetData> | undefined,
+  range: IRange,
+  isRowOriented: boolean
+): string {
+  const numRows = range.endRow - range.startRow + 1;
+  const numCols = range.endColumn - range.startColumn + 1;
+  const lvlsXml: string[] = [];
+
+  if (isRowOriented && numRows >= 2) {
+    const ptCount = numCols;
+    // Innermost level first (bottom row -> top row) per ECMA-376 CT_MultiLvlStrData
+    for (let r = range.endRow; r >= range.startRow; r--) {
+      const pts: string[] = [];
+      for (let c = range.startColumn; c <= range.endColumn; c++) {
+        const val = extractCellValue(catSheet?.cellData?.[r]?.[c]);
+        if (val !== undefined && val !== null && val !== '') {
+          pts.push(`<c:pt idx="${c - range.startColumn}"><c:v>${escapeXml(String(val))}</c:v></c:pt>`);
+        }
+      }
+      lvlsXml.push(`<c:lvl>${pts.join('')}</c:lvl>`);
+    }
+    return `<c:multiLvlStrCache><c:ptCount val="${ptCount}"/>${lvlsXml.join('')}</c:multiLvlStrCache>`;
+  }
+
+  const ptCount = numRows;
+  // Innermost level first (rightmost column -> leftmost column) per ECMA-376 CT_MultiLvlStrData
+  for (let c = range.endColumn; c >= range.startColumn; c--) {
+    const pts: string[] = [];
+    for (let r = range.startRow; r <= range.endRow; r++) {
+      const val = extractCellValue(catSheet?.cellData?.[r]?.[c]);
+      if (val !== undefined && val !== null && val !== '') {
+        pts.push(`<c:pt idx="${r - range.startRow}"><c:v>${escapeXml(String(val))}</c:v></c:pt>`);
+      }
+    }
+    lvlsXml.push(`<c:lvl>${pts.join('')}</c:lvl>`);
+  }
+  return `<c:multiLvlStrCache><c:ptCount val="${ptCount}"/>${lvlsXml.join('')}</c:multiLvlStrCache>`;
+}
+
+function resolveExplicitOrBaseSheet(
+  workbook: Partial<IWorkbookData>,
+  explicitSheetName: string | undefined,
+  fallbackSheet: Partial<IWorksheetData> | undefined,
+  rawRef: string
+):
+  | { ok: true; sheet: Partial<IWorksheetData> | undefined; sheetName: string | undefined }
+  | { ok: false; failure: IXlsxChartBuildFailure } {
+  if (explicitSheetName !== undefined) {
+    const found = findSheet(workbook, explicitSheetName);
+    if (!found) {
+      return {
+        ok: false,
+        failure: {
+          code: 'CHART_REF_SHEET_MISSING',
+          message: `图表数据引用指向不存在的工作表 "${explicitSheetName}": ${rawRef}`,
+          ref: rawRef,
+        },
+      };
+    }
+    return { ok: true, sheet: found, sheetName: found.name ?? explicitSheetName };
+  }
+  return { ok: true, sheet: fallbackSheet, sheetName: fallbackSheet?.name };
+}
+
 function buildCategoryXml(
   rawCatRange: string | undefined,
   baseSheet: Partial<IWorksheetData> | undefined,
-  workbook: Partial<IWorkbookData>
-): string | null {
-  if (!rawCatRange || rawCatRange.trim() === '') return '';
+  workbook: Partial<IWorkbookData>,
+  options: { isRowOriented: boolean; multiLevelCategoryAxis?: boolean }
+): { ok: true; xml: string } | { ok: false; failure: IXlsxChartBuildFailure } {
+  if (!rawCatRange || rawCatRange.trim() === '') return { ok: true, xml: '' };
   const cat = parseQualifiedRangeRef(rawCatRange);
-  if (!cat) return null;
-  const catSheet = findSheet(workbook, cat.sheetName) ?? baseSheet;
-  const catName = catSheet?.name ?? cat.sheetName;
+  if (!cat) {
+    return {
+      ok: false,
+      failure: {
+        code: 'CHART_BUILD_SKIPPED',
+        message: `图表分类区间 categoryRange 无效: ${rawCatRange}`,
+        ref: rawCatRange,
+      },
+    };
+  }
+  const sheetRes = resolveExplicitOrBaseSheet(workbook, cat.sheetName, baseSheet, rawCatRange);
+  if (!sheetRes.ok) return sheetRes;
+
+  const catSheet = sheetRes.sheet;
+  const catName = sheetRes.sheetName;
+  const numCols = cat.range.endColumn - cat.range.startColumn + 1;
+  const numRows = cat.range.endRow - cat.range.startRow + 1;
+
+  const useMultiLvl =
+    (numCols >= 2 && numRows >= 2) ||
+    (!options.isRowOriented && numCols >= 2) ||
+    (options.isRowOriented && numRows >= 2) ||
+    (options.multiLevelCategoryAxis === true && (numCols >= 2 || numRows >= 2));
+
+  const qualifiedRef = escapeXml(formatQualifiedRangeRef(catName, cat.range));
+  if (useMultiLvl) {
+    const mlCache = buildMultiLevelCacheXml(catSheet, cat.range, options.isRowOriented);
+    return {
+      ok: true,
+      xml: `<c:cat><c:multiLvlStrRef><c:f>${qualifiedRef}</c:f>${mlCache}</c:multiLvlStrRef></c:cat>`,
+    };
+  }
+
   const catValues = cellsInRange(catSheet, cat.range);
   const catIsNumeric = catValues.length > 0 && catValues.every((v) => typeof v === 'number');
   const catKind = catIsNumeric ? 'num' : 'str';
-  return `<c:cat><c:${catKind}Ref><c:f>${escapeXml(formatQualifiedRangeRef(catName, cat.range))}</c:f>${cacheXml(catKind, catValues)}</c:${catKind}Ref></c:cat>`;
+  return {
+    ok: true,
+    xml: `<c:cat><c:${catKind}Ref><c:f>${qualifiedRef}</c:f>${cacheXml(catKind, catValues)}</c:${catKind}Ref></c:cat>`,
+  };
 }
 
 function buildImplicitHeaderTxXml(
@@ -811,20 +1796,74 @@ function buildImplicitHeaderTxXml(
 }
 
 /**
- * Builds `xl/charts/chartN.xml` for a native-exportable `ISheetFloatingChart`.
- * Honors `chart.series`, `seriesOrientation: 'rows'`, `hasSeriesHeader: false`,
- * `smooth` / `lineSmooth*`, `showLegend` / `legendPosition` / `legendOverlay`,
- * custom series colors / palette, and rich-text cell values.
+ * Builds `xl/charts/chartN.xml` with explicit structured failure reasons (`CHART_REF_SHEET_MISSING`,
+ * `UNSUPPORTED_CHART`, `CHART_BUILD_SKIPPED`). Never silently rewrites a missing sheet reference!
  */
-export function buildXlsxChartPartXml(
+export function buildXlsxChartPartXmlWithResult(
   chart: ISheetFloatingChart,
   ownerSheet: Partial<IWorksheetData>,
   workbook: Partial<IWorkbookData>
-): string | null {
+): IXlsxChartBuildResult {
+  if (!chart || chart.isChartSheet) {
+    return {
+      ok: false,
+      reason: {
+        code: 'UNSUPPORTED_CHART',
+        message: '独立图表工作表暂不支持作为浮动图表导出',
+      },
+    };
+  }
   const spec = NATIVE_CHART_SPECS[chart.chartType];
-  if (!spec) return null;
+  if (!spec) {
+    return {
+      ok: false,
+      reason: {
+        code: 'UNSUPPORTED_CHART',
+        message: `图表类型 ${chart.chartType} 暂不支持原生 OOXML 导出`,
+      },
+    };
+  }
 
-  const baseSheet = findSheet(workbook, chart.sourceSheetId) ?? ownerSheet;
+  let baseSheet: Partial<IWorksheetData> | undefined = ownerSheet;
+  if (chart.sourceSheetId && chart.sourceSheetId.trim() !== '') {
+    const resolvedSource = findSheet(workbook, chart.sourceSheetId);
+    if (!resolvedSource) {
+      return {
+        ok: false,
+        reason: {
+          code: 'CHART_REF_SHEET_MISSING',
+          message: `图表 sourceSheetId 指向不存在的工作表 "${chart.sourceSheetId}"`,
+          ref: chart.sourceSheetId,
+        },
+      };
+    }
+    baseSheet = resolvedSource;
+  }
+
+  const rawDataRange = chart.dataRange;
+  if (typeof rawDataRange === 'string' && rawDataRange.trim() !== '') {
+    const parsedDataRange = parseQualifiedRangeRef(rawDataRange);
+    if (!parsedDataRange) {
+      return {
+        ok: false,
+        reason: {
+          code: 'CHART_BUILD_SKIPPED',
+          message: `图表 dataRange 引用无效: ${rawDataRange}`,
+          ref: rawDataRange,
+        },
+      };
+    }
+    const dataSheetCheck = resolveExplicitOrBaseSheet(
+      workbook,
+      parsedDataRange.sheetName,
+      baseSheet,
+      rawDataRange
+    );
+    if (!dataSheetCheck.ok) {
+      return { ok: false, reason: dataSheetCheck.failure };
+    }
+  }
+
   const seriesXml: string[] = [];
   const serSmoothFlags: boolean[] = [];
   const serMarkerFlags: Array<boolean | undefined> = [];
@@ -849,7 +1888,7 @@ export function buildXlsxChartPartXml(
     serSmoothFlags.push(serSmooth);
     serMarkerFlags.push(serCfg?.showMarker);
 
-    // Schema order: tx, spPr, (marker | invertIfNegative), dPt*, ..., cat, val, smooth.
+    // Schema order: tx, spPr, (marker | invertIfNegative), dPt*, dLbls, cat, val, smooth.
     let styleXml = '';
     if (spec.group === 'barChart') {
       styleXml = `<c:spPr>${solidFillXml(color)}</c:spPr><c:invertIfNegative val="0"/>`;
@@ -870,31 +1909,90 @@ export function buildXlsxChartPartXml(
         })
         .join('');
     }
+    const serDLblsXml = buildOoxmlDataLabelsXml(serCfg?.dataLabels);
     const lineExtra = spec.group === 'lineChart' ? `<c:smooth val="${serSmooth ? 1 : 0}"/>` : '';
     seriesXml.push(
-      `<c:ser><c:idx val="${idx}"/><c:order val="${idx}"/>${txXml}${styleXml}${catXml}${valXml}${lineExtra}</c:ser>`
+      `<c:ser><c:idx val="${idx}"/><c:order val="${idx}"/>${txXml}${styleXml}${serDLblsXml}${catXml}${valXml}${lineExtra}</c:ser>`
     );
   };
 
   if (Array.isArray(chart.series) && chart.series.length > 0) {
     for (let idx = 0; idx < chart.series.length; idx++) {
       const serCfg = chart.series[idx];
+      if (!serCfg || typeof serCfg.valueRange !== 'string' || serCfg.valueRange.trim() === '') {
+        return {
+          ok: false,
+          reason: {
+            code: 'CHART_BUILD_SKIPPED',
+            message: `图表第 ${idx + 1} 个系列缺少有效的 valueRange`,
+            ref: serCfg?.valueRange,
+          },
+        };
+      }
       const valParsed = parseQualifiedRangeRef(serCfg.valueRange);
-      if (!valParsed || !isOneDimensionalRange(valParsed.range)) return null;
-      const valSheet = findSheet(workbook, valParsed.sheetName) ?? baseSheet;
-      const valName = valSheet?.name ?? valParsed.sheetName;
+      if (!valParsed || !isOneDimensionalRange(valParsed.range)) {
+        return {
+          ok: false,
+          reason: {
+            code: 'CHART_BUILD_SKIPPED',
+            message: `图表系列 valueRange 无效或不是一维区间: ${serCfg.valueRange}`,
+            ref: serCfg.valueRange,
+          },
+        };
+      }
+      const valSheetRes = resolveExplicitOrBaseSheet(
+        workbook,
+        valParsed.sheetName,
+        baseSheet,
+        serCfg.valueRange
+      );
+      if (!valSheetRes.ok) {
+        return { ok: false, reason: valSheetRes.failure };
+      }
+      const valSheet = valSheetRes.sheet;
+      const valName = valSheetRes.sheetName;
       const valValues = cellsInRange(valSheet, valParsed.range);
 
+      const isRow =
+        (valParsed.range.startRow === valParsed.range.endRow &&
+          valParsed.range.endColumn > valParsed.range.startColumn) ||
+        (valParsed.range.startRow === valParsed.range.endRow &&
+          valParsed.range.startColumn === valParsed.range.endColumn &&
+          chart.seriesOrientation === 'rows');
+
       const rawCat = serCfg.categoryRange !== undefined ? serCfg.categoryRange : chart.categoryRange;
-      const catXml = buildCategoryXml(rawCat, baseSheet, workbook);
-      if (catXml === null) return null;
+      const catRes = buildCategoryXml(rawCat, baseSheet, workbook, {
+        isRowOriented: isRow,
+        multiLevelCategoryAxis: chart.multiLevelCategoryAxis,
+      });
+      if (!catRes.ok) {
+        return { ok: false, reason: catRes.failure };
+      }
 
       let txXml = '';
       if (typeof serCfg.nameRef === 'string' && serCfg.nameRef.trim() !== '') {
         const txParsed = parseQualifiedRangeRef(serCfg.nameRef);
-        if (!txParsed) return null;
-        const txSheet = findSheet(workbook, txParsed.sheetName) ?? valSheet;
-        const txSheetName = txSheet?.name ?? txParsed.sheetName;
+        if (!txParsed) {
+          return {
+            ok: false,
+            reason: {
+              code: 'CHART_BUILD_SKIPPED',
+              message: `图表系列标题引用 nameRef 无效: ${serCfg.nameRef}`,
+              ref: serCfg.nameRef,
+            },
+          };
+        }
+        const txSheetRes = resolveExplicitOrBaseSheet(
+          workbook,
+          txParsed.sheetName,
+          valSheet,
+          serCfg.nameRef
+        );
+        if (!txSheetRes.ok) {
+          return { ok: false, reason: txSheetRes.failure };
+        }
+        const txSheet = txSheetRes.sheet;
+        const txSheetName = txSheetRes.sheetName;
         const txVals = cellsInRange(txSheet, txParsed.range);
         const cached =
           txVals[0] !== undefined && txVals[0] !== null && txVals[0] !== ''
@@ -908,26 +2006,57 @@ export function buildXlsxChartPartXml(
       } else if (serCfg.name !== undefined && serCfg.name !== '') {
         txXml = `<c:tx><c:v>${escapeXml(serCfg.name)}</c:v></c:tx>`;
       } else if (serCfg.nameRef !== null && serCfg.nameRef !== '' && chart.hasSeriesHeader !== false) {
-        const isRow =
-          (valParsed.range.startRow === valParsed.range.endRow &&
-            valParsed.range.endColumn > valParsed.range.startColumn) ||
-          (valParsed.range.startRow === valParsed.range.endRow &&
-            valParsed.range.startColumn === valParsed.range.endColumn &&
-            chart.seriesOrientation === 'rows');
         txXml = buildImplicitHeaderTxXml(valSheet, valName, valParsed.range, isRow);
       }
 
-      appendSeriesXml(idx, txXml, catXml, valName, valParsed.range, valValues, serCfg);
+      appendSeriesXml(idx, txXml, catRes.xml, valName, valParsed.range, valValues, serCfg);
     }
   } else {
-    const val = parseQualifiedRangeRef(chart.valueRange);
-    if (!val) return null;
-    const sharedCatXml = buildCategoryXml(chart.categoryRange, baseSheet, workbook);
-    if (sharedCatXml === null) return null;
+    const effectiveValueRange =
+      chart.valueRange && chart.valueRange.trim() !== '' ? chart.valueRange : rawDataRange;
+    if (!effectiveValueRange || effectiveValueRange.trim() === '') {
+      return {
+        ok: false,
+        reason: {
+          code: 'CHART_BUILD_SKIPPED',
+          message: '图表缺少有效的 valueRange 数据区间',
+          ref: chart.valueRange,
+        },
+      };
+    }
+    const val = parseQualifiedRangeRef(effectiveValueRange);
+    if (!val) {
+      return {
+        ok: false,
+        reason: {
+          code: 'CHART_BUILD_SKIPPED',
+          message: `图表 valueRange 无效: ${effectiveValueRange}`,
+          ref: effectiveValueRange,
+        },
+      };
+    }
+    const valSheetRes = resolveExplicitOrBaseSheet(
+      workbook,
+      val.sheetName,
+      baseSheet,
+      effectiveValueRange
+    );
+    if (!valSheetRes.ok) {
+      return { ok: false, reason: valSheetRes.failure };
+    }
 
-    const valSheet = findSheet(workbook, val.sheetName) ?? baseSheet;
-    const valName = valSheet?.name ?? val.sheetName;
     const isRows = chart.seriesOrientation === 'rows';
+    const catRes = buildCategoryXml(chart.categoryRange, baseSheet, workbook, {
+      isRowOriented: isRows,
+      multiLevelCategoryAxis: chart.multiLevelCategoryAxis,
+    });
+    if (!catRes.ok) {
+      return { ok: false, reason: catRes.failure };
+    }
+    const sharedCatXml = catRes.xml;
+
+    const valSheet = valSheetRes.sheet;
+    const valName = valSheetRes.sheetName;
 
     if (isRows) {
       for (let r = val.range.startRow; r <= val.range.endRow; r++) {
@@ -967,22 +2096,24 @@ export function buildXlsxChartPartXml(
   const catAxId = 500000001;
   const valAxId = 500000002;
   const isPie = spec.group === 'pieChart' || spec.group === 'doughnutChart';
+  const chartDLblsXml = buildOoxmlDataLabelsXml(chart.dataLabels);
   let groupXml: string;
   if (spec.group === 'barChart') {
     const stacked = spec.grouping === 'stacked' || spec.grouping === 'percentStacked';
-    groupXml = `<c:barChart><c:barDir val="${spec.barDir}"/><c:grouping val="${spec.grouping}"/><c:varyColors val="0"/>${seriesXml.join('')}<c:gapWidth val="150"/>${stacked ? '<c:overlap val="100"/>' : ''}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:barChart>`;
+    groupXml = `<c:barChart><c:barDir val="${spec.barDir}"/><c:grouping val="${spec.grouping}"/><c:varyColors val="0"/>${seriesXml.join('')}${chartDLblsXml}<c:gapWidth val="150"/>${stacked ? '<c:overlap val="100"/>' : ''}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:barChart>`;
   } else if (spec.group === 'lineChart') {
     const allSmooth = serSmoothFlags.length > 0 && serSmoothFlags.every(Boolean);
     const anyMarkerShown = serMarkerFlags.some((m) => m !== false);
-    groupXml = `<c:lineChart><c:grouping val="${spec.grouping}"/><c:varyColors val="0"/>${seriesXml.join('')}<c:marker val="${anyMarkerShown ? 1 : 0}"/><c:smooth val="${allSmooth ? 1 : 0}"/><c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:lineChart>`;
+    groupXml = `<c:lineChart><c:grouping val="${spec.grouping}"/><c:varyColors val="0"/>${seriesXml.join('')}${chartDLblsXml}<c:marker val="${anyMarkerShown ? 1 : 0}"/><c:smooth val="${allSmooth ? 1 : 0}"/><c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:lineChart>`;
   } else if (spec.group === 'areaChart') {
-    groupXml = `<c:areaChart><c:grouping val="${spec.grouping}"/><c:varyColors val="0"/>${seriesXml.join('')}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:areaChart>`;
+    groupXml = `<c:areaChart><c:grouping val="${spec.grouping}"/><c:varyColors val="0"/>${seriesXml.join('')}${chartDLblsXml}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:areaChart>`;
   } else {
-    groupXml = `<c:${spec.group}><c:varyColors val="1"/>${seriesXml.join('')}<c:firstSliceAng val="0"/>${spec.group === 'doughnutChart' ? '<c:holeSize val="50"/>' : ''}</c:${spec.group}>`;
+    groupXml = `<c:${spec.group}><c:varyColors val="1"/>${seriesXml.join('')}${chartDLblsXml}<c:firstSliceAng val="0"/>${spec.group === 'doughnutChart' ? '<c:holeSize val="50"/>' : ''}</c:${spec.group}>`;
   }
 
   const horizontal = spec.barDir === 'bar';
-  const logBase = chart.yAxisScale === 'log' ? Math.min(1000, Math.max(2, Number(chart.logBase) || 10)) : undefined;
+  const logBase =
+    chart.yAxisScale === 'log' ? Math.min(1000, Math.max(2, Number(chart.logBase) || 10)) : undefined;
   const axesXml = isPie
     ? ''
     : `<c:catAx><c:axId val="${catAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${horizontal ? 'l' : 'b'}"/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="${valAxId}"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>` +
@@ -997,6 +2128,22 @@ export function buildXlsxChartPartXml(
       ? ''
       : `<c:legend><c:legendPos val="${LEGEND_POS_TO_OOXML[chart.legendPosition ?? 'right'] ?? 'r'}"/><c:overlay val="${chart.legendOverlay ? 1 : 0}"/></c:legend>`;
 
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<c:chartSpace xmlns:c="${CHART_NS}" xmlns:a="${DRAWING_MAIN_NS}" xmlns:r="${REL_NS}"><c:roundedCorners val="0"/><c:chart>${titleXml}<c:plotArea><c:layout/>${groupXml}${axesXml}</c:plotArea>${legendXml}<c:plotVisOnly val="${chart.plotVisibleOnly === false ? 0 : 1}"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>`;
+  return {
+    ok: true,
+    xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<c:chartSpace xmlns:c="${CHART_NS}" xmlns:a="${DRAWING_MAIN_NS}" xmlns:r="${REL_NS}"><c:roundedCorners val="0"/><c:chart>${titleXml}<c:plotArea><c:layout/>${groupXml}${axesXml}</c:plotArea>${legendXml}<c:plotVisOnly val="${chart.plotVisibleOnly === false ? 0 : 1}"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>`,
+  };
+}
+
+/**
+ * Builds `xl/charts/chartN.xml` for a native-exportable `ISheetFloatingChart`.
+ * Returns `null` when unsupported or referencing a missing sheet / invalid range.
+ */
+export function buildXlsxChartPartXml(
+  chart: ISheetFloatingChart,
+  ownerSheet: Partial<IWorksheetData>,
+  workbook: Partial<IWorkbookData>
+): string | null {
+  const res = buildXlsxChartPartXmlWithResult(chart, ownerSheet, workbook);
+  return res.ok ? res.xml : null;
 }

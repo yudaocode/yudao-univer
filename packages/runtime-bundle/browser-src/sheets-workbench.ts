@@ -37,13 +37,25 @@ import '@univerjs/sheets-ui/facade';
 import '@univerjs/sheets-formula/facade';
 import '@univerjs/sheets-numfmt/facade';
 import {
+  anchorCellToSheetPx,
   ApplyImportedWorkbookDataCommand,
   BindSheetCellDatasetCommand,
   compileWorkbookWithDataset,
+  exportXlsxBytesWithReport,
+  type ISheetAllWorksheetsPaginationResult,
   type ISheetCellYudaoMeta,
   type ISheetIoAdapter,
   ISheetIoService,
   ISheetTemplateService,
+  type IXlsxAnchorCell,
+  type IXlsxCellAnchorPoint,
+  type IXlsxExportOptions,
+  type IXlsxExportReport,
+  type IXlsxExportWarning,
+  type IXlsxFidelityDeclaration,
+  type IXlsxSheetGeometry,
+  paginateAllWorksheets,
+  paginateWorkbookSnapshot,
   scanWorkbookBoundCells,
   SetSheetCellMetaCommand,
   type SheetCellMetaLayout,
@@ -51,10 +63,14 @@ import {
   type SheetImplicitExpand,
   type SheetIoTarget,
   type SheetPlaceholderSyntax,
+  sheetPxToAnchorCell,
   UniverSheetsExtPlugin,
+  XLSX_FIDELITY_DECLARATION,
+  XlsxExportError,
 } from '@yudaocode/univer-sheets';
 import '@yudaocode/univer-sheets/facade';
 import {
+  type ISheetIoModalConfig,
   type IUniverSheetsUIFeatures,
   openSheetInspectorSidebar,
   SHEET_INSPECTOR_SIDEBAR_ID,
@@ -64,16 +80,26 @@ import YudaoSheetsUIEnUS from '@yudaocode/univer-sheets-ui/locale/en-US';
 import YudaoSheetsUIZhCN from '@yudaocode/univer-sheets-ui/locale/zh-CN';
 import { distinctUntilChanged, map, merge } from 'rxjs';
 import { defaultTheme } from '../src/collab-and-automation';
-import { createEmptySnapshot, type IBrowserSheetsMountOptions, io, listCharts } from './sheets';
+import {
+  assertValidWorkbookSnapshot,
+  createEmptySnapshot,
+  type IBrowserSheetsMountOptions,
+  io,
+  listCharts,
+} from './sheets';
 import {
   BROWSER_RUNTIME_VERSION,
+  BrowserSnapshotLoadError,
   buildHiddenMenuConfig,
   cloneSnapshot,
+  createCommandDirtyTracker,
+  createIdempotentDispose,
   type HostDatasetInput,
   installCommandGuard,
   normalizeHostDatasetsForSheets,
   registerExtraChineseFonts,
   syncSavedTemplateCharts,
+  throwIfBrowserAborted,
   UNIVER_BASE_VERSION,
 } from './shared-hooks';
 
@@ -100,7 +126,27 @@ export const RUNTIME = Object.freeze({
   entry: 'sheets-workbench',
 });
 
-export { createEmptySnapshot, io, listCharts };
+export {
+  anchorCellToSheetPx,
+  BrowserSnapshotLoadError,
+  createEmptySnapshot,
+  exportXlsxBytesWithReport,
+  io,
+  type ISheetAllWorksheetsPaginationResult,
+  type IXlsxAnchorCell,
+  type IXlsxCellAnchorPoint,
+  type IXlsxExportOptions,
+  type IXlsxExportReport,
+  type IXlsxExportWarning,
+  type IXlsxFidelityDeclaration,
+  type IXlsxSheetGeometry,
+  listCharts,
+  paginateAllWorksheets,
+  paginateWorkbookSnapshot,
+  sheetPxToAnchorCell,
+  XLSX_FIDELITY_DECLARATION,
+  XlsxExportError,
+};
 
 const DEFAULT_CHART_COMPONENT_KEY = 'ExternalSheetChart';
 
@@ -108,6 +154,7 @@ export interface IBrowserSheetsWorkbenchOptions extends IBrowserSheetsMountOptio
   datasets?: HostDatasetInput[];
   sampleData?: Record<string, unknown>;
   features?: IUniverSheetsUIFeatures;
+  ioModal?: ISheetIoModalConfig;
   defaultOpenInspector?: boolean;
   ioAdapter?: ISheetIoAdapter;
   dragFieldMimeTypes?: string[];
@@ -263,6 +310,7 @@ export async function mountWorkbench(
     univer.registerPlugin(UniverSheetsExtUIPlugin, {
       defaultOpenInspector: options.defaultOpenInspector ?? true,
       features: options.features ?? { datasetBinding: true, printTemplate: true },
+      ...(options.ioModal ? { ioModal: options.ioModal } : {}),
     });
 
     const injector = univer.__getInjector();
@@ -335,7 +383,11 @@ export async function mountWorkbench(
 
     workbook = univerAPI.createWorkbook(data);
     const unitId = workbook.getId();
-    const disposables: Array<{ dispose?: () => void }> = [guard.disposable];
+    const dirtyTracker = createCommandDirtyTracker(univer, unitId);
+    const disposables: Array<{ dispose?: () => void }> = [
+      guard.disposable,
+      { dispose: () => dirtyTracker.dispose() },
+    ];
 
     const templateService = injector.get(ISheetTemplateService);
     // Charts restored by the XLSX codec (`__templateMetadata.charts`) render through the built-in overlay
@@ -344,12 +396,14 @@ export async function mountWorkbench(
       templateService.setCharts(unitId, cloneSnapshot(embeddedCharts));
     }
     const setDatasets = (datasets?: HostDatasetInput[]) => {
-      const current = templateService.getTemplateMetadata(unitId);
-      templateService.setTemplateMetadata(unitId, {
-        ...current,
-        placeholderSyntax: current.placeholderSyntax ?? placeholderSyntax,
-        datasets: normalizeHostDatasetsForSheets(datasets, { defaultIsList: true }),
-        ...(options.sampleData !== undefined ? { sampleData: cloneSnapshot(options.sampleData) } : {}),
+      dirtyTracker.runIgnored(() => {
+        const current = templateService.getTemplateMetadata(unitId);
+        templateService.setTemplateMetadata(unitId, {
+          ...current,
+          placeholderSyntax: current.placeholderSyntax ?? placeholderSyntax,
+          datasets: normalizeHostDatasetsForSheets(datasets, { defaultIsList: true }),
+          ...(options.sampleData !== undefined ? { sampleData: cloneSnapshot(options.sampleData) } : {}),
+        });
       });
     };
     setDatasets(options.datasets ?? []);
@@ -505,17 +559,54 @@ export async function mountWorkbench(
     };
 
     const loadSnapshot = async (nextSnap: Partial<IWorkbookData>) => {
-      const prepared = cloneSnapshot((nextSnap as IWorkbookData) || createEmptySnapshot());
-      await runInternal(() =>
-        commandService.executeCommand(ApplyImportedWorkbookDataCommand.id, {
-          unitId,
-          workbookData: prepared,
-        })
-      );
-      const nextCharts = (prepared as any)?.__templateMetadata?.charts;
-      if (Array.isArray(nextCharts)) {
-        templateService.setCharts(unitId, cloneSnapshot(nextCharts));
+      assertValidWorkbookSnapshot(nextSnap);
+      const prevSnap = cloneSnapshot(workbook.save());
+      const prevCharts = cloneSnapshot(templateService.getCharts(unitId));
+      const prepared = cloneSnapshot(nextSnap as IWorkbookData);
+
+      let ok = false;
+      try {
+        ok = await dirtyTracker.runIgnoredAsync(() =>
+          runInternal(() =>
+            commandService.executeCommand(ApplyImportedWorkbookDataCommand.id, {
+              unitId,
+              workbookData: prepared,
+            })
+          )
+        );
+      } catch (err) {
+        await dirtyTracker.runIgnoredAsync(() =>
+          runInternal(() =>
+            commandService.executeCommand(ApplyImportedWorkbookDataCommand.id, {
+              unitId,
+              workbookData: prevSnap,
+            })
+          )
+        );
+        templateService.setCharts(unitId, prevCharts);
+        throw new BrowserSnapshotLoadError(
+          'LOAD_FAILED',
+          `Excel 工作簿快照载入失败：${(err as Error)?.message || String(err)}`,
+          err
+        );
       }
+
+      if (!ok) {
+        await dirtyTracker.runIgnoredAsync(() =>
+          runInternal(() =>
+            commandService.executeCommand(ApplyImportedWorkbookDataCommand.id, {
+              unitId,
+              workbookData: prevSnap,
+            })
+          )
+        );
+        templateService.setCharts(unitId, prevCharts);
+        throw new BrowserSnapshotLoadError('LOAD_FAILED', 'Excel 工作簿快照载入失败');
+      }
+
+      const nextCharts = (prepared as any)?.__templateMetadata?.charts;
+      templateService.setCharts(unitId, Array.isArray(nextCharts) ? cloneSnapshot(nextCharts) : []);
+      dirtyTracker.markDirty();
       return saveSnapshot();
     };
 
@@ -538,26 +629,35 @@ export async function mountWorkbench(
       getSnapshot: saveSnapshot,
       save: saveSnapshot,
       loadSnapshot,
+      isDirty: () => dirtyTracker.isDirty(),
+      markSaved: () => dirtyTracker.markSaved(),
+      onDirtyChange: (listener: (dirty: boolean) => void) => dirtyTracker.onDirtyChange(listener),
       getIoCapabilities: () => ioService.getIoCapabilities(),
       stageImport: async (
         file: File | Blob | Uint8Array | ArrayBuffer,
-        importOptions: { target?: SheetIoTarget; fileName?: string } = {}
-      ) =>
-        ioService.importSheetWithReport(toSheetFile(file, importOptions.fileName), {
+        importOptions: { target?: SheetIoTarget; fileName?: string; signal?: AbortSignal } = {}
+      ) => {
+        throwIfBrowserAborted(importOptions.signal);
+        return ioService.importSheetWithReport(toSheetFile(file, importOptions.fileName), {
           unitId,
           target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
-        }),
+          signal: importOptions.signal,
+        });
+      },
       importFile: async (
         file: File | Blob | Uint8Array | ArrayBuffer,
-        importOptions: { target?: SheetIoTarget; fileName?: string } = {}
+        importOptions: { target?: SheetIoTarget; fileName?: string; signal?: AbortSignal } = {}
       ) => {
+        throwIfBrowserAborted(importOptions.signal);
         const res = await ioService.importSheetWithReport(
           toSheetFile(file, importOptions.fileName),
           {
             unitId,
             target: importOptions.target ?? options.defaultIoTarget ?? 'auto',
+            signal: importOptions.signal,
           }
         );
+        throwIfBrowserAborted(importOptions.signal);
         return loadSnapshot(res.snapshot);
       },
       setDatasets,
@@ -608,12 +708,12 @@ export async function mountWorkbench(
       async endEditing() {
         if (workbook.endEditingAsync) await workbook.endEditingAsync(true);
       },
-      dispose() {
+      dispose: createIdempotentDispose(() => {
         for (const d of disposables) d?.dispose?.();
         univer.dispose();
-      },
+      }),
       setCellValue(row: number, column: number, value: unknown) {
-        workbook.getActiveSheet().getRange(row, column).setValue(value);
+        return workbook.getActiveSheet().getRange(row, column).setValue(value);
       },
       setCellCustom(row: number, column: number, patch: Record<string, unknown>) {
         const range = workbook.getActiveSheet().getRange(row, column);
@@ -684,8 +784,10 @@ export async function mountWorkbench(
           format?: SheetExportFormat;
           target?: SheetIoTarget;
           data?: Record<string, unknown>;
+          signal?: AbortSignal;
         } = {}
       ) {
+        throwIfBrowserAborted(exportOptions.signal);
         const rawSnap = saveSnapshot();
         const fmt = (exportOptions.format ?? 'xlsx') as SheetExportFormat;
         const target = exportOptions.target ?? options.defaultIoTarget ?? 'browser';
@@ -702,6 +804,7 @@ export async function mountWorkbench(
             format: fmt,
             data: exportOptions.data,
             target,
+            signal: exportOptions.signal,
           });
         }
         const snap = exportOptions.data
@@ -710,12 +813,15 @@ export async function mountWorkbench(
               implicitExpand: templateService.getImplicitExpand(unitId),
             })
           : rawSnap;
-        if (fmt === 'csv') return new TextEncoder().encode(io.encodeCsv(snap));
-        if (fmt === 'html') return new TextEncoder().encode(io.encodeHtml(snap));
-        if (fmt === 'pdf') return io.encodePdf(snap);
-        if (fmt === 'docx') return io.encodeDocx(snap);
-        if (fmt === 'xls') return io.encodeXls(snap);
-        return io.encodeXlsx(snap);
+        let outBytes: Uint8Array;
+        if (fmt === 'csv') outBytes = new TextEncoder().encode(io.encodeCsv(snap));
+        else if (fmt === 'html') outBytes = new TextEncoder().encode(io.encodeHtml(snap));
+        else if (fmt === 'pdf') outBytes = await io.encodePdf(snap);
+        else if (fmt === 'docx') outBytes = await io.encodeDocx(snap);
+        else if (fmt === 'xls') outBytes = await io.encodeXls(snap);
+        else outBytes = await io.encodeXlsx(snap);
+        throwIfBrowserAborted(exportOptions.signal);
+        return outBytes;
       },
     };
   } catch (err) {

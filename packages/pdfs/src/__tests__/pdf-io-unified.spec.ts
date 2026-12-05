@@ -4,8 +4,11 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   AddPdfElementCommand,
   createDefaultPdfUnitData,
+  exportPdfWithTarget,
   ImportPdfSourceCommand,
   importPdfSource,
+  type IPdfExportContext,
+  type IPdfImportContext,
   IPdfIoService,
   PdfElementType,
   PdfImportError,
@@ -362,5 +365,138 @@ describe('@yudaocode/univer-pdfs unified IO capabilities & non-mutating staged i
     });
 
     io.dispose();
+  });
+
+  it('U3: honors AbortSignal before and during importPdfWithReport and exportPdfWithTarget, passes signal to server adapter context, and never mutates or notifies after abort', async () => {
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverPdfsPlugin);
+    const injector = univer.__getInjector();
+    const instanceService = injector.get(IUniverInstanceService);
+    const ioService = injector.get(IPdfIoService);
+
+    const unit = instanceService.createUnit<Record<string, unknown>, PdfUnitModel>(
+      UniverInstanceType.UNIVER_PDF,
+      { id: 'abort-unit', name: 'Original Unit' }
+    );
+    const initialRev = unit.getRev();
+
+    const doc = await PDFDocument.create();
+    doc.addPage([400, 400]);
+    const validBytes = await doc.save();
+    const validFile = makePdfFile(validBytes, 'abort-test.pdf');
+
+    let exportedEventsCount = 0;
+    const exportedSub = ioService.exported$.subscribe(() => {
+      exportedEventsCount += 1;
+    });
+
+    // 1) Pre-aborted signal BEFORE calling importPdfWithReport / exportPdfWithTarget
+    const preAborted = new AbortController();
+    preAborted.abort();
+
+    const unusedImportSpy = vi.fn();
+    const unusedExportSpy = vi.fn();
+    ioService.setAdapter({
+      name: 'abort-aware-server',
+      importPdf: unusedImportSpy,
+      exportPdf: unusedExportSpy,
+    });
+
+    await expect(
+      ioService.importPdfWithReport(validFile, {
+        unitId: unit.getUnitId(),
+        target: 'server',
+        signal: preAborted.signal,
+      })
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(unusedImportSpy).not.toHaveBeenCalled();
+
+    await expect(
+      exportPdfWithTarget(ioService, {
+        unitId: unit.getUnitId(),
+        snapshot: unit.save(),
+        target: 'server',
+        signal: preAborted.signal,
+      })
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(unusedExportSpy).not.toHaveBeenCalled();
+    expect(exportedEventsCount).toBe(0);
+
+    // Also pre-aborted browser target rejects with AbortError without suggestedFallback decoration
+    let browserPreAbortErr: any;
+    try {
+      await ioService.importPdfWithReport(validFile, {
+        unitId: unit.getUnitId(),
+        target: 'browser',
+        signal: preAborted.signal,
+      });
+    } catch (e) {
+      browserPreAbortErr = e;
+    }
+    expect(browserPreAbortErr?.name).toBe('AbortError');
+    expect(browserPreAbortErr?.suggestedFallback).toBeUndefined();
+
+    // 2) Aborted DURING server adapter execution -> context receives exact AbortSignal, rejects with AbortError, never mutates unit or emits exported$
+    let capturedImportCtx: IPdfImportContext | undefined;
+    let capturedExportCtx: IPdfExportContext | undefined;
+    let resolveSlowImport!: (val: any) => void;
+    let resolveSlowExport!: (val: Uint8Array) => void;
+
+    ioService.setAdapter({
+      name: 'in-flight-server',
+      importPdf: (_file, ctx) => {
+        capturedImportCtx = ctx;
+        return new Promise((resolve) => {
+          resolveSlowImport = resolve;
+        });
+      },
+      exportPdf: (ctx) => {
+        capturedExportCtx = ctx;
+        return new Promise((resolve) => {
+          resolveSlowExport = resolve;
+        });
+      },
+    });
+
+    const inFlightImportCtrl = new AbortController();
+    const pendingImportPromise = ioService.importPdfWithReport(validFile, {
+      unitId: unit.getUnitId(),
+      target: 'server',
+      signal: inFlightImportCtrl.signal,
+    });
+    expect(capturedImportCtx?.signal).toBe(inFlightImportCtrl.signal);
+    expect(capturedImportCtx?.signal?.aborted).toBe(false);
+
+    inFlightImportCtrl.abort();
+    await expect(pendingImportPromise).rejects.toMatchObject({ name: 'AbortError' });
+    expect(capturedImportCtx?.signal?.aborted).toBe(true);
+
+    // Even when late server response resolves afterwards, unit state remains untouched
+    resolveSlowImport(createDefaultPdfUnitData({ id: 'late', name: 'Late Server Snapshot' }));
+    await Promise.resolve();
+    expect(unit.getRev()).toBe(initialRev);
+    expect(unit.getName()).toBe('Original Unit');
+
+    const inFlightExportCtrl = new AbortController();
+    const pendingExportPromise = ioService.exportPdfWithTarget({
+      unitId: unit.getUnitId(),
+      snapshot: unit.save(),
+      target: 'server',
+      signal: inFlightExportCtrl.signal,
+    });
+    expect(capturedExportCtx?.signal).toBe(inFlightExportCtrl.signal);
+    inFlightExportCtrl.abort();
+    await expect(pendingExportPromise).rejects.toMatchObject({ name: 'AbortError' });
+
+    resolveSlowExport(validBytes);
+    await Promise.resolve();
+    expect(exportedEventsCount).toBe(0);
+
+    // 3) Standalone `exportPdfWithTarget(snapshot, { target: 'browser' })` succeeds when not aborted
+    const okBytes = await exportPdfWithTarget(unit.save(), { target: 'browser' });
+    expect(new TextDecoder().decode(okBytes.slice(0, 5))).toBe('%PDF-');
+
+    exportedSub.unsubscribe();
+    univer.dispose();
   });
 });

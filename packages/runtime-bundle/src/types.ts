@@ -1,6 +1,7 @@
 import type { IDocumentData, IWorkbookData, Univer } from '@univerjs/core';
 import type { FUniver } from '@univerjs/core/facade';
 import type { DocIoTarget, IDocIoAdapter, IDocTemplateMetadata } from '@yudaocode/univer-docs';
+import type { IDocIoModalConfig } from '@yudaocode/univer-docs-ui';
 import type {
   IPdfBrowserRenderOptions,
   IPdfFailedFontEntry,
@@ -10,29 +11,44 @@ import type {
   IPdfTableRowCapacity,
   IPdfUnitData,
   PdfCjkTextMode,
+  PdfFontFailureKind,
   PdfFontFallbackPolicy,
   PdfIoTarget,
   PdfMissingGlyphPolicy,
   PdfTablePaginationMode,
   PdfZebraParityMode,
 } from '@yudaocode/univer-pdfs';
+import type { IPdfIoModalConfig } from '@yudaocode/univer-pdfs-ui';
 import type {
   ISheetIoAdapter,
   ISheetTemplateMetadata,
+  IXlsxExportOptions,
+  IXlsxExportReport,
+  IXlsxExportWarning,
+  IXlsxFidelityDeclaration,
   SheetCellMetaLayout,
   SheetImplicitExpand,
   SheetIoTarget,
   SheetPlaceholderSyntax,
 } from '@yudaocode/univer-sheets';
+import type { ISheetIoModalConfig } from '@yudaocode/univer-sheets-ui';
 import type { EmbedUnitLoader, IEmbedRegistry } from './embed-manager';
 
 export type {
+  IDocIoModalConfig,
   IPdfBrowserRenderOptions,
   IPdfFailedFontEntry,
   IPdfFontSource,
+  IPdfIoModalConfig,
   IPdfRenderWarning,
   IPdfTableRowCapacity,
+  ISheetIoModalConfig,
+  IXlsxExportOptions,
+  IXlsxExportReport,
+  IXlsxExportWarning,
+  IXlsxFidelityDeclaration,
   PdfCjkTextMode,
+  PdfFontFailureKind,
   PdfFontFallbackPolicy,
   PdfMissingGlyphPolicy,
   PdfTablePaginationMode,
@@ -116,13 +132,15 @@ export interface IUniverHostAdapter<TSnapshot = unknown> {
   onSave?: (snapshot: TSnapshot) => Promise<void> | void;
   onImport?: (
     file: File,
-    target?: 'auto' | 'browser' | 'server'
+    target?: 'auto' | 'browser' | 'server',
+    options?: { signal?: AbortSignal }
   ) => Promise<HostImportReturn<TSnapshot>>;
   onExport?: (params: {
     format: string;
     snapshot: TSnapshot;
     data?: Record<string, unknown>;
     target?: 'auto' | 'browser' | 'server';
+    signal?: AbortSignal;
   }) => Promise<Uint8Array | ArrayBuffer | Blob | string | void>;
   renderChart?: (container: HTMLElement, chartConfig: Record<string, unknown>) => (() => void) | void;
   embedRegistry?: IEmbedRegistry;
@@ -134,6 +152,7 @@ export interface IMountWorkbookOptions extends IUniverHostAdapter<Partial<IWorkb
   snapshot?: Partial<IWorkbookData>;
   metadata?: ISheetTemplateMetadata;
   ioAdapter?: ISheetIoAdapter;
+  ioModal?: ISheetIoModalConfig;
   cellMetaLayout?: SheetCellMetaLayout;
   implicitExpand?: SheetImplicitExpand;
 }
@@ -143,6 +162,7 @@ export interface IMountDocOptions extends IUniverHostAdapter<Partial<IDocumentDa
   snapshot?: Partial<IDocumentData>;
   metadata?: IDocTemplateMetadata;
   ioAdapter?: IDocIoAdapter;
+  ioModal?: IDocIoModalConfig;
 }
 
 export interface IMountPdfOptions extends IUniverHostAdapter<IPdfUnitData> {
@@ -151,6 +171,7 @@ export interface IMountPdfOptions extends IUniverHostAdapter<IPdfUnitData> {
   data?: Record<string, unknown>;
   render?: IPdfBrowserRenderOptions;
   ioAdapter?: IPdfIoAdapter;
+  ioModal?: IPdfIoModalConfig;
 }
 
 export type IMountDesignerOptions =
@@ -166,10 +187,13 @@ export interface IDesignerHandle<TSnapshot = unknown> {
   getSnapshot(): TSnapshot;
   loadSnapshot(snapshot: TSnapshot): Promise<void>;
   applyImportedSnapshot?(snapshot: TSnapshot): Promise<void>;
+  isDirty(): boolean;
+  markSaved(): void;
+  onDirtyChange(listener: (dirty: boolean) => void): () => void;
   getIoCapabilities?(): unknown;
   stageImport?(
     file: File,
-    options?: { target?: SheetIoTarget | DocIoTarget | PdfIoTarget }
+    options?: { target?: SheetIoTarget | DocIoTarget | PdfIoTarget; signal?: AbortSignal }
   ): Promise<IUnifiedImportResult<TSnapshot>>;
   setMode(mode: DesignerMode): Promise<void>;
   setDatasets?(datasets: IHostDatasetDefinition[]): void;
@@ -178,11 +202,13 @@ export interface IDesignerHandle<TSnapshot = unknown> {
     target?: SheetIoTarget | DocIoTarget | PdfIoTarget;
     data?: Record<string, unknown>;
     render?: IPdfBrowserRenderOptions;
+    signal?: AbortSignal;
   }): Promise<Uint8Array | string>;
   importFile(
     file: File,
-    options?: { target?: SheetIoTarget | DocIoTarget | PdfIoTarget }
+    options?: { target?: SheetIoTarget | DocIoTarget | PdfIoTarget; signal?: AbortSignal }
   ): Promise<TSnapshot>;
   save(): Promise<void>;
-  dispose(): void;
+  /** Idempotent instance teardown (returns `void` or `Promise<void>`). */
+  dispose(): void | Promise<void>;
 }

@@ -23,11 +23,13 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  confirmStagedDocImport,
   DocInspectorPanel,
   DocPreviewAndIoModal,
   DocsUIFeatureService,
   enUS,
   IDocsUIFeatureService,
+  type IPendingImportState,
   ImportDocFileOperation,
   isDocSdtKindAllowed,
   OpenDocModalOperation,
@@ -35,6 +37,8 @@ import {
   QuickInsertDocSdtOperation,
   resolveDocsUIFeatures,
   resolveEffectiveSdtDatasetBinding,
+  runGuardedStagedImport,
+  UniverDocsExtUIPlugin,
   zhCN,
 } from '../index';
 
@@ -412,6 +416,198 @@ describe('@yudaocode/univer-docs-ui multi-instance isolation & bundle hygiene', 
         expect.objectContaining({ unitId: 'ui-doc-with-table' })
       );
     });
+
+    univer.dispose();
+  });
+
+  it('D4: guards staged imports with monotonic importReqSeqRef + AbortController against out-of-order responses and surfaces explicit errors when ReplaceDocUnitSnapshotCommand returns false', async () => {
+    const importReqSeqRef = { current: 0 };
+    const importAbortRef: { current: AbortController | null } = { current: null };
+
+    let resolveSlowFirst!: (val: any) => void;
+    let resolveFastSecond!: (val: any) => void;
+    const capturedSignals: Array<AbortSignal | undefined> = [];
+
+    const mockIoService = {
+      importDocWithReport: vi.fn((file: File, opts?: { signal?: AbortSignal }) => {
+        capturedSignals.push(opts?.signal);
+        if (file.name === 'first-slow.docx') {
+          return new Promise((res) => {
+            resolveSlowFirst = res;
+          });
+        }
+        return new Promise((res) => {
+          resolveFastSecond = res;
+        });
+      }),
+    } as any;
+
+    const stagedLog: IPendingImportState[] = [];
+    const errorLog: any[] = [];
+
+    const p1 = runGuardedStagedImport({
+      file: new File(['1'], 'first-slow.docx'),
+      unitId: 'u1',
+      activeTarget: 'server',
+      ioService: mockIoService,
+      importReqSeqRef,
+      importAbortRef,
+      onStaged: (st) => stagedLog.push(st),
+      onError: (er) => errorLog.push(er),
+    });
+
+    const p2 = runGuardedStagedImport({
+      file: new File(['2'], 'second-fast.docx'),
+      unitId: 'u1',
+      activeTarget: 'server',
+      ioService: mockIoService,
+      importReqSeqRef,
+      importAbortRef,
+      onStaged: (st) => stagedLog.push(st),
+      onError: (er) => errorLog.push(er),
+    });
+
+    // Starting second import immediately aborted the first request's signal
+    expect(capturedSignals[0]?.aborted).toBe(true);
+    expect(capturedSignals[1]?.aborted).toBe(false);
+
+    // Resolve second (newer) first, then resolve first (stale) later — out of order!
+    const newerSnap = buildStructuredDocData({
+      title: 'Newer Doc',
+      paragraphs: [{ segments: ['最新选择的文档'] }],
+    });
+    const staleSnap = buildStructuredDocData({
+      title: 'Stale Doc',
+      paragraphs: [{ segments: ['过期的旧请求结果'] }],
+    });
+
+    resolveFastSecond({
+      snapshot: newerSnap,
+      documentData: newerSnap,
+      warnings: [],
+      executedBy: 'server',
+      fileName: 'second-fast.docx',
+    });
+    await p2;
+
+    resolveSlowFirst({
+      snapshot: staleSnap,
+      documentData: staleSnap,
+      warnings: [],
+      executedBy: 'server',
+      fileName: 'first-slow.docx',
+    });
+    await p1;
+
+    expect(errorLog).toHaveLength(0);
+    expect(stagedLog).toHaveLength(1);
+    expect(stagedLog[0]!.fileName).toBe('second-fast.docx');
+    expect(stagedLog[0]!.snapshot.body?.dataStream).toContain('最新选择的文档');
+
+    // Confirming staged import when ReplaceDocUnitSnapshotCommand returns false reports explicit error instead of success
+    const failingCmdService = {
+      syncExecuteCommand: vi.fn(() => false),
+    };
+    const failedConfirm = confirmStagedDocImport({
+      commandService: failingCmdService,
+      unitId: 'u1',
+      pendingImport: stagedLog[0]!,
+    });
+    expect(failedConfirm.ok).toBe(false);
+    if (!failedConfirm.ok) {
+      expect(failedConfirm.ioError.operation).toBe('import');
+      expect(failedConfirm.statusTip).toContain('导入应用失败');
+      expect(failedConfirm.statusTip).not.toContain('已应用到当前设计器');
+    }
+
+    // Confirming staged import when ReplaceDocUnitSnapshotCommand returns true reports success
+    const okCmdService = {
+      syncExecuteCommand: vi.fn(() => true),
+    };
+    const okConfirm = confirmStagedDocImport({
+      commandService: okCmdService,
+      unitId: 'u1',
+      pendingImport: stagedLog[0]!,
+    });
+    expect(okConfirm).toEqual({
+      ok: true,
+      statusTip: '已应用到当前设计器，请由宿主保存',
+    });
+  });
+
+  it('U10: supports ioModal compact mode (tabs, defaultTab, showPipelineBadge) on plugin config and OpenDocModalOperation params', () => {
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverRenderEnginePlugin);
+    univer.registerPlugin(UniverDocsPlugin);
+    univer.registerPlugin(UniverDocsExtPlugin);
+
+    const injector = univer.__getInjector();
+    const featureService = new DocsUIFeatureService(
+      { sdtControls: true, datasetBinding: false },
+      {
+        tabs: ['import', 'export'],
+        defaultTab: 'export',
+        showPipelineBadge: false,
+      }
+    );
+    injector.add([IDocsUIFeatureService, { useValue: featureService }]);
+
+    univer.createUnit(
+      UniverInstanceType.UNIVER_DOC,
+      buildStructuredDocData({
+        id: 'compact-modal-doc',
+        title: '紧凑弹窗文档',
+        paragraphs: [{ segments: ['紧凑弹窗测试'] }],
+      })
+    );
+
+    // 1. OpenDocModalOperation with empty params honors defaultTab: 'export', tabs: ['import', 'export'], and showPipelineBadge: false
+    expect(injector.invoke(OpenDocModalOperation.handler, {})).toBe(true);
+    expect(featureService.isModalOpen()).toBe(true);
+    expect(featureService.getModalTab()).toBe('export');
+
+    const compactHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocPreviewAndIoModal)
+      )
+    );
+    expect(compactHtml).toContain('data-testid="yudao-io-tab-import"');
+    expect(compactHtml).toContain('data-testid="yudao-io-tab-export"');
+    expect(compactHtml).not.toContain('data-testid="yudao-io-tab-json"');
+    expect(compactHtml).not.toContain('data-testid="yudao-io-tab-form"');
+    expect(compactHtml).not.toContain('data-testid="yudao-io-pipeline-badge"');
+    // Export tab hides file upload input while rendering export format & download button
+    expect(compactHtml).not.toContain('data-testid="yudao-io-pick-file"');
+    expect(compactHtml).toContain('data-testid="yudao-io-export-download"');
+
+    // 2. Per-call OpenDocModalOperation ioModal override can enable print/json tabs and pipeline badge
+    expect(
+      injector.invoke(OpenDocModalOperation.handler, {
+        ioModal: {
+          tabs: ['import', 'export', 'print', 'json'],
+          defaultTab: 'print',
+          showPipelineBadge: true,
+        },
+      })
+    ).toBe(true);
+    expect(featureService.getModalTab()).toBe('print');
+
+    const overrideHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocPreviewAndIoModal)
+      )
+    );
+    expect(overrideHtml).toContain('data-testid="yudao-io-tab-print"');
+    expect(overrideHtml).toContain('data-testid="yudao-io-tab-json"');
+    expect(overrideHtml).toContain('data-testid="yudao-io-pipeline-badge"');
+    expect(overrideHtml).toContain('data-testid="yudao-io-print-btn"');
+
+    // Verify UniverDocsExtUIPlugin class is exported and accepts ioModal config
+    expect(typeof UniverDocsExtUIPlugin).toBe('function');
 
     univer.dispose();
   });

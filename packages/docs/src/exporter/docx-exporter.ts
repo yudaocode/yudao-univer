@@ -1005,7 +1005,8 @@ function serializeSpanToRunsAndSdtXml(
   );
   const docFieldRanges = (body.customRanges ?? []).filter(
     (r) =>
-      (r.properties as any)?.yudaoBlockKind === 'docField' &&
+      ((r.properties as any)?.yudaoBlockKind === 'docField' ||
+        typeof (r.properties as any)?.fieldInstr === 'string') &&
       r.startIndex >= spanStart &&
       r.endIndex < spanEndExclusive
   );
@@ -1116,13 +1117,16 @@ function serializeSpanToRunsAndSdtXml(
 
     const fieldAtCursor = docFieldRanges.find((r) => r.startIndex === cursor);
     if (fieldAtCursor) {
-      const fldObj = (fieldAtCursor.properties as any)?.field;
-      const instrText = String(fldObj?.instrText || fldObj?.fieldType || 'PAGE').trim();
+      const fProps = (fieldAtCursor.properties ?? {}) as Record<string, any>;
+      const fldObj = fProps.field;
+      const instrText = String(
+        fProps.fieldInstr || fldObj?.instrText || fldObj?.fieldType || 'PAGE'
+      ).trim();
       const fldValText = stream
         .slice(fieldAtCursor.startIndex, fieldAtCursor.endIndex + 1)
         .replace(/[\r\n\u0000-\u001F]/g, '');
       const fldStyle = findStyleAtBody(body, fieldAtCursor.startIndex);
-      if (fldObj?.sourceKind === 'complex') {
+      if (fldObj?.sourceKind === 'complex' || fProps.fieldSimple === false) {
         const rPr = buildRunPrXml(fldStyle);
         const valRuns = buildRunXmlWithBreaks(fldValText, fldStyle);
         innerXml.push(

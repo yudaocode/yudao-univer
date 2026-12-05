@@ -30,7 +30,7 @@ import {
   UpdatePdfUIFeaturesOperation,
   UploadBasePdfOperation,
 } from '../operations/pdf-ui.operation';
-import type { IUniverPdfsUIFeatures } from '../services/pdfs-ui-feature.service';
+import type { IPdfIoModalConfig, IUniverPdfsUIFeatures } from '../services/pdfs-ui-feature.service';
 import { PdfCanvasView } from '../views/canvas/PdfCanvasView';
 import { PdfStatusBar } from '../views/footer/PdfStatusBar';
 import { PdfInspectorPanel } from '../views/inspector/PdfInspectorPanel';
@@ -54,6 +54,10 @@ export interface IUniverPdfsUIConfig {
    * Optional enterprise report, print-overlay, and granular UI capability flags.
    */
   features?: IUniverPdfsUIFeatures;
+  /**
+   * Optional compact IO / Preview modal configuration (`tabs`, `defaultTab`, `showPipelineBadge`).
+   */
+  ioModal?: IPdfIoModalConfig;
 }
 
 export class PdfsUIController extends Disposable {

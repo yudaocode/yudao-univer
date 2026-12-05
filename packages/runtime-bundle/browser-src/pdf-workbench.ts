@@ -29,6 +29,7 @@ import {
 import '@yudaocode/univer-pdfs/facade';
 import {
   configurePdfjsAssets,
+  type IPdfIoModalConfig,
   type IUniverPdfsUIFeatures,
   openPdfInspectorSidebar,
   UniverPdfsUIPlugin,
@@ -42,6 +43,7 @@ import {
   BrowserPdfRuntimeError,
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
+  createPdfBrowserFidelityExpectations,
   createPdfBrowserFidelitySamples,
   createPdfCjkFontSources,
   decodePdfBaseOverlay,
@@ -54,6 +56,7 @@ import {
   ensurePdfBinary,
   type IBrowserPdfHostIo,
   type IEncodePdfFromSnapshotOptions,
+  type IPdfBrowserFidelityExpectationSuite,
   type IPdfBrowserFidelitySampleSet,
   type IPdfBrowserRenderOptions,
   type IPdfCjkFontSourcesOptions,
@@ -64,7 +67,9 @@ import {
   type IPdfTableRowCapacity,
   mergeBrowserRenderOptions,
   mountStrictPdfView,
+  PDF_S1_S7_FIDELITY_EXPECTATIONS,
   type PdfCjkTextMode,
+  type PdfFontFailureKind,
   type PdfFontFallbackPolicy,
   type PdfMissingGlyphPolicy,
   PdfRenderError,
@@ -78,10 +83,14 @@ import {
   BROWSER_RUNTIME_VERSION,
   buildHiddenMenuConfig,
   cloneSnapshot,
+  createCommandDirtyTracker,
+  createIdempotentDispose,
   type HostDatasetInput,
+  type ICommandDirtyTracker,
   type ICommandGuardOptions,
   installCommandGuard,
   normalizeHostDatasetsForPdf,
+  throwIfBrowserAborted,
   UNIVER_BASE_VERSION,
 } from './shared-hooks';
 
@@ -104,6 +113,7 @@ export {
   BrowserPdfRuntimeError,
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
+  createPdfBrowserFidelityExpectations,
   createPdfBrowserFidelitySamples,
   createPdfCjkFontSources,
   DEFAULT_PDF_CJK_FONT_FAMILY,
@@ -111,6 +121,7 @@ export {
   DEFAULT_PDF_CJK_FONT_PACKAGE,
   DEFAULT_PDF_CJK_FONT_VERSION,
   type IEncodePdfFromSnapshotOptions,
+  type IPdfBrowserFidelityExpectationSuite,
   type IPdfBrowserFidelitySampleSet,
   type IPdfBrowserRenderOptions,
   type IPdfCjkFontSourcesOptions,
@@ -119,7 +130,9 @@ export {
   type IPdfRenderWarning,
   type IPdfTablePaginationOptions,
   type IPdfTableRowCapacity,
+  PDF_S1_S7_FIDELITY_EXPECTATIONS,
   type PdfCjkTextMode,
+  type PdfFontFailureKind,
   type PdfFontFallbackPolicy,
   type PdfMissingGlyphPolicy,
   PdfRenderError,
@@ -147,6 +160,7 @@ export interface IBrowserPdfWorkbenchOptions extends ICommandGuardOptions {
   defaultDisplayUnit?: 'mm' | 'pt';
   defaultOpenInspector?: boolean;
   features?: IUniverPdfsUIFeatures;
+  ioModal?: IPdfIoModalConfig;
   io?: IBrowserPdfHostIo;
   ioAdapter?: IPdfIoAdapter;
   defaultIoTarget?: 'auto' | 'browser' | 'server';
@@ -178,8 +192,10 @@ function buildServerHostAdapter(
     serverFormats: hostIo?.serverFormats,
   };
   if (hostIo?.importPdf) {
-    adapter.importPdf = async (file) => {
-      const result: any = await hostIo.importPdf!(file);
+    adapter.importPdf = async (file, ctx) => {
+      throwIfBrowserAborted(ctx?.signal);
+      const result: any = await hostIo.importPdf!(file, { signal: ctx?.signal });
+      throwIfBrowserAborted(ctx?.signal);
       if (!result || typeof result !== 'object') {
         throw new BrowserPdfRuntimeError('SERVER_RESULT_INVALID', '服务端导入未返回有效结果');
       }
@@ -213,8 +229,16 @@ function buildServerHostAdapter(
     };
   }
   if (hostIo?.exportPdf) {
-    adapter.exportPdf = async (ctx) =>
-      ensurePdfBinary(await hostIo.exportPdf!({ snapshot: ctx.snapshot, data: ctx.data }));
+    adapter.exportPdf = async (ctx) => {
+      throwIfBrowserAborted(ctx.signal);
+      const raw = await hostIo.exportPdf!({
+        snapshot: ctx.snapshot,
+        data: ctx.data,
+        signal: ctx.signal,
+      });
+      throwIfBrowserAborted(ctx.signal);
+      return ensurePdfBinary(raw);
+    };
   }
   return adapter;
 }
@@ -240,12 +264,27 @@ export async function mountPdf(
   };
   configurePdfjsAssets(resolvedAssets);
 
+  const dirtyListeners = new Set<(dirty: boolean) => void>();
+  let persistedDirty = false;
+  let activeDirtyTracker: ICommandDirtyTracker | null = null;
+  const emitSharedDirty = (nextDirty: boolean) => {
+    if (nextDirty === persistedDirty) return;
+    persistedDirty = nextDirty;
+    for (const cb of Array.from(dirtyListeners)) {
+      try {
+        cb(nextDirty);
+      } catch (err) {
+        console.warn('[yudao-univer/browser] PDF onDirtyChange listener error:', err);
+      }
+    }
+  };
+
   const shared = {
     datasets: options.datasets ?? [],
     lastImport: null as null | { target: string; fileName: string; pageCount: number; warnings: string[] },
   };
 
-  const createWorkbenchSession = async (seedSnapshot?: IPdfUnitData | null) => {
+  const createWorkbenchSession = async (seedSnapshot?: IPdfUnitData | null, initialDirty = false) => {
     await ensureBundledPdfjs(resolvedAssets);
     let data = cloneSnapshot(seedSnapshot || createEmptySnapshot());
     assertValidPdfSnapshot(data);
@@ -294,6 +333,7 @@ export async function mountPdf(
           reportWidgets: true,
           basePdfOverlay: true,
         },
+        ...(options.ioModal ? { ioModal: options.ioModal } : {}),
       });
 
       const injector = univer.__getInjector();
@@ -344,18 +384,33 @@ export async function mountPdf(
         disposables.push({ dispose: () => sub.unsubscribe() });
       }
 
+      const dirtyTracker = createCommandDirtyTracker(univer, unitId, { initialDirty });
+      activeDirtyTracker = dirtyTracker;
+      const unsubDirty = dirtyTracker.onDirtyChange((d) => emitSharedDirty(d));
+      disposables.push({
+        dispose: () => {
+          unsubDirty();
+          dirtyTracker.dispose();
+          if (activeDirtyTracker === dirtyTracker) {
+            activeDirtyTracker = null;
+          }
+        },
+      });
+
       const setDatasets = (datasets?: HostDatasetInput[]) => {
         shared.datasets = datasets ?? [];
-        runInternal(() =>
-          commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
-            unitId,
-            patch: {
-              metadata: {
-                datasets: normalizeHostDatasetsForPdf(shared.datasets),
-                ...(options.sampleData !== undefined ? { sampleData: cloneSnapshot(options.sampleData) } : {}),
+        dirtyTracker.runIgnored(() =>
+          runInternal(() =>
+            commandService.syncExecuteCommand(UpdatePdfUnitPropsMutation.id, {
+              unitId,
+              patch: {
+                metadata: {
+                  datasets: normalizeHostDatasetsForPdf(shared.datasets),
+                  ...(options.sampleData !== undefined ? { sampleData: cloneSnapshot(options.sampleData) } : {}),
+                },
               },
-            },
-          })
+            })
+          )
         );
       };
       setDatasets(shared.datasets);
@@ -380,36 +435,81 @@ export async function mountPdf(
 
       const loadSnapshot = async (nextSnap: IPdfUnitData) => {
         assertValidPdfSnapshot(nextSnap);
+        const prevUnitSnap = cloneSnapshot(pdfUnit.save());
+        const prevStoredMeta = {
+          datasets: cloneSnapshot(storedMeta.datasets),
+          sampleData: cloneSnapshot(storedMeta.sampleData),
+        };
         const next = cloneSnapshot(nextSnap);
-        storedMeta.datasets =
+        const incomingDatasets =
           next.metadata && Object.prototype.hasOwnProperty.call(next.metadata, 'datasets')
             ? cloneSnapshot(next.metadata.datasets)
             : undefined;
-        storedMeta.sampleData =
+        const incomingSampleData =
           next.metadata && Object.prototype.hasOwnProperty.call(next.metadata, 'sampleData')
             ? cloneSnapshot(next.metadata.sampleData)
             : undefined;
+
         next.id = unitId;
         next.metadata = {
           ...(next.metadata ?? {}),
           datasets: normalizeHostDatasetsForPdf(shared.datasets),
         };
-        const ok = runInternal(() =>
-          commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
-            unitId,
-            snapshot: next,
-          })
-        );
+
+        let ok = false;
+        try {
+          ok = dirtyTracker.runIgnored(() =>
+            runInternal(() =>
+              commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+                unitId,
+                snapshot: next,
+              })
+            )
+          );
+        } catch (err) {
+          dirtyTracker.runIgnored(() =>
+            runInternal(() => {
+              commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+                unitId,
+                snapshot: prevUnitSnap,
+              });
+            })
+          );
+          storedMeta.datasets = prevStoredMeta.datasets;
+          storedMeta.sampleData = prevStoredMeta.sampleData;
+          throw new BrowserPdfRuntimeError(
+            'LOAD_FAILED',
+            `PDF 模板快照载入失败：${(err as Error)?.message || String(err)}`,
+            err
+          );
+        }
+
         if (!ok) {
+          dirtyTracker.runIgnored(() =>
+            runInternal(() => {
+              commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+                unitId,
+                snapshot: prevUnitSnap,
+              });
+            })
+          );
+          storedMeta.datasets = prevStoredMeta.datasets;
+          storedMeta.sampleData = prevStoredMeta.sampleData;
           throw new BrowserPdfRuntimeError('LOAD_FAILED', 'PDF 模板快照载入失败');
         }
+
+        storedMeta.datasets = incomingDatasets;
+        storedMeta.sampleData = incomingSampleData;
+        dirtyTracker.markDirty();
+        emitSharedDirty(true);
         return getSnapshot();
       };
 
       const stageImport = async (
         file: File | Blob | Uint8Array | ArrayBuffer,
-        importOptions: { target?: 'auto' | 'browser' | 'server' } = {}
+        importOptions: { target?: 'auto' | 'browser' | 'server'; signal?: AbortSignal } = {}
       ) => {
+        throwIfBrowserAborted(importOptions.signal);
         if (!file) {
           throw new BrowserPdfRuntimeError('INVALID_INPUT', '未传入要导入的 PDF 文件');
         }
@@ -424,12 +524,15 @@ export async function mountPdf(
           unitId,
           snapshot: before,
           target: rawTarget ?? 'auto',
+          signal: importOptions.signal,
           defaultImport: async (input) => {
+            throwIfBrowserAborted(importOptions.signal);
             const decoded = await decodePdfBaseOverlay(input, (input as any)?.name, {
               maxBytes: options.maxImportBytes,
               rejectRotatedOrCroppedPages: options.rejectRotatedOrCroppedBasePdf,
               flattenAcroForm: options.flattenBasePdfAcroForm,
             });
+            throwIfBrowserAborted(importOptions.signal);
             return { ...decoded.outcome, warnings: decoded.warnings } as any;
           },
         });
@@ -437,9 +540,10 @@ export async function mountPdf(
 
       const importFile = async (
         file: File | Blob | Uint8Array | ArrayBuffer,
-        importOptions: { target?: 'auto' | 'browser' | 'server' } = {}
+        importOptions: { target?: 'auto' | 'browser' | 'server'; signal?: AbortSignal } = {}
       ) => {
         const report = await stageImport(file, importOptions);
+        throwIfBrowserAborted(importOptions.signal);
         const outcome: any = report.outcome;
         if (outcome?.mode === 'snapshot' && outcome.snapshot) {
           return loadSnapshot(outcome.snapshot);
@@ -457,6 +561,8 @@ export async function mountPdf(
         if (!ok) {
           throw new BrowserPdfRuntimeError('IMPORT_NOT_APPLIED', '底图未能应用到当前模板');
         }
+        dirtyTracker.markDirty();
+        emitSharedDirty(true);
         const warningMsgs = (report.warnings ?? []).map((w: any) =>
           typeof w === 'string' ? w : w.message
         );
@@ -476,8 +582,10 @@ export async function mountPdf(
           data?: Record<string, unknown>;
           cjkTextMode?: PdfCjkTextMode;
           render?: IPdfBrowserRenderOptions;
+          signal?: AbortSignal;
         } = {}
       ) => {
+        throwIfBrowserAborted(exportOptions.signal);
         const rawTarget =
           exportOptions.target ??
           (options.requireExplicitIoTarget ? undefined : options.defaultIoTarget ?? 'browser');
@@ -493,7 +601,7 @@ export async function mountPdf(
         const effectiveCjkMode = exportOptions.cjkTextMode ?? options.cjkTextMode;
         const effectiveRender = exportOptions.render ?? options.render;
         if (target === 'browser') {
-          return encodePdfFromSnapshot(snapshot, {
+          const bytes = await encodePdfFromSnapshot(snapshot, {
             data: effectiveData,
             validator: options.browserValidator ?? options.validator,
             stripSampleDataWhenNoData: options.stripSampleDataWhenNoData,
@@ -501,6 +609,8 @@ export async function mountPdf(
             render: effectiveRender,
             phase: 'export',
           });
+          throwIfBrowserAborted(exportOptions.signal);
+          return bytes;
         }
         const mergedRender = mergeBrowserRenderOptions(effectiveRender, effectiveCjkMode);
         return ioService.exportPdf({
@@ -509,6 +619,7 @@ export async function mountPdf(
           data: effectiveData,
           options: mergedRender ? { render: mergedRender } : undefined,
           target: 'server',
+          signal: exportOptions.signal,
         });
       };
 
@@ -521,15 +632,20 @@ export async function mountPdf(
         exportFile,
         setDatasets,
         getBlocked: guard.getBlocked,
+        isDirty: () => dirtyTracker.isDirty(),
+        markSaved: () => {
+          dirtyTracker.markSaved();
+          emitSharedDirty(false);
+        },
         async save() {
           const snap = getSnapshot();
           await options.onSave?.(cloneSnapshot(snap));
           return snap;
         },
-        async dispose() {
+        dispose: createIdempotentDispose(async () => {
           for (const d of disposables) d?.dispose?.();
           univer.dispose();
-        },
+        }),
       };
     } catch (err) {
       univer.dispose();
@@ -600,6 +716,8 @@ export async function mountPdf(
                 cjkTextMode: effectiveCjkMode,
                 render: effectiveRender,
               };
+        const wasDirty = activeDirtyTracker ? activeDirtyTracker.isDirty() : persistedDirty;
+        persistedDirty = wasDirty;
         await current.dispose();
         current = await mountStrictPdfView(container, viewOpts, prepared);
         mode = 'view';
@@ -612,7 +730,7 @@ export async function mountPdf(
       const prepared = prevViewer._prepared();
       await prevViewer.dispose();
       try {
-        current = await createWorkbenchSession(snap);
+        current = await createWorkbenchSession(snap, persistedDirty);
         mode = 'workbench';
       } catch (err) {
         current = await mountStrictPdfView(container, viewOpts, prepared);
@@ -637,7 +755,7 @@ export async function mountPdf(
       typeof current.getIoCapabilities === 'function' ? current.getIoCapabilities() : null,
     stageImport: (
       file: File | Blob | Uint8Array | ArrayBuffer,
-      importOptions?: { target?: 'auto' | 'browser' | 'server' }
+      importOptions?: { target?: 'auto' | 'browser' | 'server'; signal?: AbortSignal }
     ) => {
       if (mode !== 'workbench') throw new BrowserPdfRuntimeError('READONLY', '只读查看模式不允许导入底图');
       return current.stageImport(file, importOptions);
@@ -648,10 +766,11 @@ export async function mountPdf(
       data?: Record<string, unknown>;
       cjkTextMode?: PdfCjkTextMode;
       render?: IPdfBrowserRenderOptions;
+      signal?: AbortSignal;
     }) => current.exportFile(exportOptions),
     importFile: (
       file: File | Blob | Uint8Array | ArrayBuffer,
-      importOptions?: { target?: 'auto' | 'browser' | 'server' }
+      importOptions?: { target?: 'auto' | 'browser' | 'server'; signal?: AbortSignal }
     ) => {
       if (mode !== 'workbench') throw new BrowserPdfRuntimeError('READONLY', '只读查看模式不允许导入底图');
       return current.importFile(file, importOptions);
@@ -659,6 +778,20 @@ export async function mountPdf(
     save: async () => {
       if (mode !== 'workbench') throw new BrowserPdfRuntimeError('READONLY', '只读查看模式不允许保存');
       return current.save();
+    },
+    isDirty: () => (mode === 'workbench' && activeDirtyTracker ? activeDirtyTracker.isDirty() : persistedDirty),
+    markSaved: () => {
+      if (mode === 'workbench' && activeDirtyTracker) {
+        activeDirtyTracker.markSaved();
+      }
+      emitSharedDirty(false);
+    },
+    onDirtyChange: (listener: (dirty: boolean) => void) => {
+      if (typeof listener !== 'function') return () => {};
+      dirtyListeners.add(listener);
+      return () => {
+        dirtyListeners.delete(listener);
+      };
     },
     setDatasets(datasets?: HostDatasetInput[]) {
       shared.datasets = datasets ?? [];
@@ -688,10 +821,11 @@ export async function mountPdf(
       return current.setZoom(value);
     },
     getLastImport: () => cloneSnapshot(shared.lastImport),
-    async dispose() {
+    dispose: createIdempotentDispose(async () => {
+      dirtyListeners.clear();
       if (switching) await switching.catch(() => {});
       await current.dispose();
-    },
+    }),
   };
 }
 

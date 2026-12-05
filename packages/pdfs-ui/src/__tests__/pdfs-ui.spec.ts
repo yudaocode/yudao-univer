@@ -15,10 +15,13 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  applyStagedPdfImportToUnit,
   computePdfDocumentCacheKey,
   configurePdfjsAssets,
+  executeGuardedStagedImport,
   getPdfjsAssetsConfig,
   InsertPdfPresetElementOperation,
+  type IPdfModalIoErrorState,
   IPdfsUIFeatureService,
   isPdfElementTypeAllowed,
   isPdfShapeTypeAllowed,
@@ -28,8 +31,11 @@ import {
   PdfUnifiedIoSection,
   PrintPdfOperation,
   resolveInitialModalIoTarget,
+  resolvePdfIoModalConfig,
   resolvePdfsUIFeatures,
   TogglePdfCalibrationGridOperation,
+  UniverPdfsUIPlugin,
+  UpdatePdfUIFeaturesOperation,
   UploadBasePdfOperation,
 } from '../index';
 
@@ -334,6 +340,250 @@ describe('@yudaocode/univer-pdfs-ui multi-instance isolation & bundle hygiene', 
 
     errSpy.mockRestore();
     subPreview.unsubscribe();
+    univer.dispose();
+  });
+
+  it('D4 + U10: enforces monotonic importReqSeqRef sequence guard on staged imports, checks ReplacePdfSnapshotCommand false return on confirm, and supports ioModal compact mode on plugin config & OpenPdfPreviewOperation params', async () => {
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverPdfsPlugin);
+    const injector = univer.__getInjector();
+
+    // U10: Initialize PdfsUIFeatureService with compact `ioModal` config (matching UniverPdfsUIPlugin config.ioModal)
+    expect(UniverPdfsUIPlugin.pluginName).toBe('UNIVER_PDFS_UI_PLUGIN');
+    const resolvedCompact = resolvePdfIoModalConfig({
+      tabs: ['import', 'export'],
+      defaultTab: 'export',
+      showPipelineBadge: false,
+    });
+    expect(resolvedCompact).toEqual({
+      tabs: ['import', 'export'],
+      defaultTab: 'export',
+      showPipelineBadge: false,
+      hasExplicitTabs: true,
+    });
+
+    const featureSvc = new PdfsUIFeatureService({ datasetBinding: false }, true, {
+      tabs: ['import', 'export'],
+      defaultTab: 'export',
+      showPipelineBadge: false,
+    });
+    expect(featureSvc.getModalTab()).toBe('export');
+    injector.add([IPdfsUIFeatureService, { useValue: featureSvc }]);
+
+    const commandService = injector.get(ICommandService);
+    commandService.registerCommand(OpenPdfPreviewOperation);
+    commandService.registerCommand(UpdatePdfUIFeaturesOperation);
+
+    const instanceService = injector.get(IUniverInstanceService);
+    const selectionService = injector.get(IPdfSelectionService);
+    const ioService = injector.get(IPdfIoService);
+
+    const unit = instanceService.createUnit<Record<string, unknown>, PdfUnitModel>(
+      UniverInstanceType.UNIVER_PDF,
+      { id: 'compact-d4-unit', name: 'Compact & Guarded Unit' }
+    );
+
+    const origError = console.error;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...args: any[]) => {
+      if (typeof args[0] === 'string' && args[0].includes('useLayoutEffect does nothing on the server')) {
+        return;
+      }
+      origError(...args);
+    });
+
+    let isOpen = false;
+    const subOpen = selectionService.previewOpen$.subscribe((v) => {
+      isOpen = v;
+    });
+
+    // 1) Open modal with no override -> uses plugin-level `ioModal` (`tabs: ['import', 'export']`, `defaultTab: 'export'`, `showPipelineBadge: false`)
+    expect(commandService.syncExecuteCommand(OpenPdfPreviewOperation.id)).toBe(true);
+    expect(isOpen).toBe(true);
+    expect(featureSvc.getModalTab()).toBe('export');
+
+    const ConnectedModal = connectInjector(PdfPreviewModal, injector);
+    const compactExportHtml = renderToStaticMarkup(React.createElement(ConnectedModal));
+    expect(compactExportHtml).toContain('data-testid="yudao-io-tab-import"');
+    expect(compactExportHtml).toContain('data-testid="yudao-io-tab-export"');
+    expect(compactExportHtml).not.toContain('data-testid="yudao-io-tab-json"');
+    expect(compactExportHtml).not.toContain('data-testid="yudao-io-pipeline-badge"');
+    expect(compactExportHtml).not.toContain('IO 管道:');
+    // On `'export'` tab in compact mode: export button is shown, staged import picker is hidden
+    expect(compactExportHtml).toContain('data-testid="yudao-io-export-download"');
+    expect(compactExportHtml).not.toContain('data-testid="yudao-io-pick-file"');
+
+    // 2) Per-open `OpenPdfPreviewOperation` `ioModal` override (`tabs: ['import']`, `showPipelineBadge: true`)
+    expect(
+      commandService.syncExecuteCommand(OpenPdfPreviewOperation.id, {
+        ioModal: { tabs: ['import'], defaultTab: 'import', showPipelineBadge: true },
+      })
+    ).toBe(true);
+    expect(featureSvc.getModalTab()).toBe('import');
+
+    const compactImportHtml = renderToStaticMarkup(React.createElement(ConnectedModal));
+    expect(compactImportHtml).toContain('data-testid="yudao-io-tab-import"');
+    expect(compactImportHtml).not.toContain('data-testid="yudao-io-tab-export"');
+    expect(compactImportHtml).not.toContain('data-testid="yudao-io-tab-json"');
+    expect(compactImportHtml).toContain('data-testid="yudao-io-pipeline-badge"');
+    expect(compactImportHtml).toContain('data-testid="yudao-io-pick-file"');
+    expect(compactImportHtml).not.toContain('data-testid="yudao-io-export-download"');
+
+    // Subsequent open without `params.ioModal` restores plugin base `ioModal` config cleanly
+    expect(commandService.syncExecuteCommand(OpenPdfPreviewOperation.id)).toBe(true);
+    expect(featureSvc.getModalTab()).toBe('export');
+    expect(featureSvc.getIoModalConfig().showPipelineBadge).toBe(false);
+
+    // 3) D4: Monotonic `importReqSeqRef` guard ensures a slow Request #1 never overwrites a faster Request #2
+    let resolveSlowFirst!: (snap: any) => void;
+    const capturedSignals: Array<AbortSignal | undefined> = [];
+    ioService.setAdapter({
+      name: 'racy-import-server',
+      importPdf: async (file, ctx) => {
+        capturedSignals.push(ctx.signal);
+        if (file.name === 'slow-first.pdf') {
+          return new Promise((resolve) => {
+            resolveSlowFirst = resolve;
+          });
+        }
+        return createDefaultPdfUnitData({ id: 'fast-second', name: 'Fast Second Snapshot' });
+      },
+    });
+
+    const importReqSeqRef = { current: 0 };
+    const importAbortRef: { current: AbortController | null } = { current: null };
+    const appliedReports: string[] = [];
+    const recordedErrors: IPdfModalIoErrorState[] = [];
+    let importingFlag = false;
+
+    const slowFile = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], 'slow-first.pdf', {
+      type: 'application/pdf',
+    });
+    const fastFile = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], 'fast-second.pdf', {
+      type: 'application/pdf',
+    });
+
+    // Simulate even an uncooperative custom ioService whose Promise resolves late without throwing AbortError
+    let resolveUncooperativeFirst!: (val: any) => void;
+    const uncooperativeIoStub = {
+      importPdfWithReport: vi.fn((file: File, ctx?: { signal?: AbortSignal }) => {
+        capturedSignals.push(ctx?.signal);
+        if (file.name === 'slow-first.pdf') {
+          return new Promise((resolve) => {
+            resolveUncooperativeFirst = resolve;
+          });
+        }
+        return Promise.resolve({
+          snapshot: createDefaultPdfUnitData({ id: 'fast-2', name: 'Fast Second Winner' }),
+          outcome: {
+            mode: 'snapshot' as const,
+            snapshot: createDefaultPdfUnitData({ id: 'fast-2', name: 'Fast Second Winner' }),
+          },
+          warnings: [],
+          executedBy: 'server' as const,
+          fileName: 'fast-second.pdf',
+        });
+      }),
+    } as unknown as IPdfIoService;
+
+    const p1 = executeGuardedStagedImport({
+      file: slowFile,
+      unitId: unit.getUnitId(),
+      target: 'server',
+      ioService: uncooperativeIoStub,
+      importReqSeqRef,
+      importAbortRef,
+      onStart: () => {
+        importingFlag = true;
+      },
+      onSuccess: (r) => appliedReports.push(r.snapshot.name),
+      onError: (e) => recordedErrors.push(e),
+      onSettled: () => {
+        importingFlag = false;
+      },
+    });
+
+    const p2 = executeGuardedStagedImport({
+      file: fastFile,
+      unitId: unit.getUnitId(),
+      target: 'server',
+      ioService: uncooperativeIoStub,
+      importReqSeqRef,
+      importAbortRef,
+      onStart: () => {
+        importingFlag = true;
+      },
+      onSuccess: (r) => appliedReports.push(r.snapshot.name),
+      onError: (e) => recordedErrors.push(e),
+      onSettled: () => {
+        importingFlag = false;
+      },
+    });
+
+    // Request #1's AbortSignal was aborted as soon as Request #2 started
+    expect(capturedSignals[0]?.aborted).toBe(true);
+    expect(capturedSignals[1]?.aborted).toBe(false);
+
+    await p2;
+    expect(appliedReports).toEqual(['Fast Second Winner']);
+    expect(importingFlag).toBe(false);
+
+    // Late resolution of Request #1 is dropped by `importReqSeqRef` and never overwrites state!
+    resolveUncooperativeFirst({
+      snapshot: createDefaultPdfUnitData({ id: 'stale-1', name: 'Stale First Loser' }),
+      outcome: {
+        mode: 'snapshot',
+        snapshot: createDefaultPdfUnitData({ id: 'stale-1', name: 'Stale First Loser' }),
+      },
+      warnings: [],
+      executedBy: 'server',
+      fileName: 'slow-first.pdf',
+    });
+    const r1Out = await p1;
+    expect(r1Out).toBeNull();
+    expect(appliedReports).toEqual(['Fast Second Winner']);
+    expect(recordedErrors).toHaveLength(0);
+    void resolveSlowFirst;
+
+    // 4) D4: Checking `ReplacePdfSnapshotCommand` return value on confirm surfaces explicit error when `false`
+    const stagedSnapshotReport = {
+      snapshot: createDefaultPdfUnitData({ id: 'confirmed-snap', name: 'Confirmed Snapshot' }),
+      outcome: {
+        mode: 'snapshot' as const,
+        snapshot: createDefaultPdfUnitData({ id: 'confirmed-snap', name: 'Confirmed Snapshot' }),
+      },
+      warnings: [],
+      executedBy: 'server' as const,
+      fileName: 'confirmed.pdf',
+    };
+
+    const failingCommandStub = {
+      syncExecuteCommand: vi.fn(() => false),
+    } as unknown as ICommandService;
+    const failedConfirm = applyStagedPdfImportToUnit(
+      failingCommandStub,
+      unit.getUnitId(),
+      stagedSnapshotReport
+    );
+    expect(failedConfirm.applied).toBe(false);
+    expect(failedConfirm.error).toMatchObject({
+      operation: 'import',
+      failedTarget: 'server',
+      fallbackTarget: 'browser',
+    });
+    expect(failedConfirm.error?.message).toContain('false');
+
+    // When `ReplacePdfSnapshotCommand` succeeds (`true`), unit snapshot updates cleanly
+    const succeededConfirm = applyStagedPdfImportToUnit(
+      commandService,
+      unit.getUnitId(),
+      stagedSnapshotReport
+    );
+    expect(succeededConfirm.applied).toBe(true);
+    expect(succeededConfirm.error).toBeUndefined();
+    expect(unit.getName()).toBe('Confirmed Snapshot');
+
+    errSpy.mockRestore();
+    subOpen.unsubscribe();
     univer.dispose();
   });
 });

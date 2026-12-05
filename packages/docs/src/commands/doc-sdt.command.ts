@@ -948,55 +948,147 @@ export interface IReplaceDocUnitSnapshotCommandParams {
   allowInViewMode?: boolean;
 }
 
+function isValidReplacementDocSnapshot(snapshot: unknown): snapshot is Partial<IDocumentData> & {
+  body: IDocumentBody;
+} {
+  if (!snapshot || typeof snapshot !== 'object') return false;
+  const candidate = snapshot as Partial<IDocumentData>;
+  const body = candidate.body;
+  if (!body || typeof body !== 'object') return false;
+  if (typeof body.dataStream !== 'string' || body.dataStream.length < 2) return false;
+  if (!body.dataStream.endsWith('\r\n')) return false;
+  if (body.paragraphs !== undefined && !Array.isArray(body.paragraphs)) return false;
+  if (body.sectionBreaks !== undefined && !Array.isArray(body.sectionBreaks)) return false;
+  if (body.tables !== undefined && !Array.isArray(body.tables)) return false;
+  if (body.customRanges !== undefined && !Array.isArray(body.customRanges)) return false;
+  if (body.textRuns !== undefined && !Array.isArray(body.textRuns)) return false;
+  return true;
+}
+
+function restoreDocUnitStateOnFailure(
+  accessor: IAccessor,
+  docModel: DocumentDataModel,
+  unitId: string,
+  prevSnapClone: IDocumentData,
+  prevMetaClone: ReturnType<typeof readDocTemplateMetadataFromSnapshot>
+): void {
+  const commandService = accessor.get(ICommandService);
+  const sdtService = accessor.get(IDocSdtService);
+
+  try {
+    const curBody = docModel.getSnapshot().body;
+    if (curBody && prevSnapClone.body && !Tools.diffValue(curBody, prevSnapClone.body)) {
+      const revertActions = buildBodyReplaceEditOp(curBody, Tools.deepClone(prevSnapClone.body));
+      if (revertActions) {
+        const liveRef = docModel.getSnapshot();
+        const wasDisabled = Boolean(liveRef.disabled);
+        if (wasDisabled) liveRef.disabled = false;
+        try {
+          commandService.syncExecuteCommand(RichTextEditingMutation.id, {
+            unitId,
+            actions: revertActions,
+            noHistory: true,
+            noNeedSetTextRange: true,
+          });
+        } finally {
+          if (wasDisabled) liveRef.disabled = true;
+        }
+      }
+    }
+  } catch {
+    // Ignore mutation revert error; direct snapshot restoration below still enforces exact equality
+  }
+
+  try {
+    syncDocDrawingsToUniverServices(accessor, unitId, Tools.deepClone(prevSnapClone));
+  } catch {
+    // Ignore drawing service restore error in headless mode
+  }
+
+  sdtService.setTemplateMetadata(unitId, Tools.deepClone(prevMetaClone));
+
+  const liveSnap = docModel.getSnapshot() as unknown as Record<string, unknown>;
+  const exactPrev = Tools.deepClone(prevSnapClone) as unknown as Record<string, unknown>;
+  for (const key of Object.keys(liveSnap)) {
+    if (!(key in exactPrev)) {
+      delete liveSnap[key];
+    }
+  }
+  Object.assign(liveSnap, exactPrev);
+  reinitializeDocHeaderFooterModels(docModel);
+}
+
 export const ReplaceDocUnitSnapshotCommand: ICommand<IReplaceDocUnitSnapshotCommandParams> = {
   id: 'yudao-docs.command.replace-snapshot',
   type: CommandType.COMMAND,
   handler: (accessor, params) => {
-    if (!params?.snapshot?.body) return false;
+    if (!isValidReplacementDocSnapshot(params?.snapshot)) return false;
     const docModel = getTargetDocModel(accessor, params.unitId);
     if (!docModel) return false;
     const unitId = docModel.getUnitId();
-    const normalizedSnap = Tools.deepClone(params.snapshot);
-    if (!normalizedSnap.id) {
-      normalizedSnap.id = unitId;
-    }
-    normalizeDocDrawingsAndPluginResource(normalizedSnap);
-
-    const prevSnap = docModel.getSnapshot();
-    const auxChanged =
-      (normalizedSnap.headers !== undefined &&
-        !Tools.diffValue(prevSnap.headers ?? {}, normalizedSnap.headers ?? {})) ||
-      (normalizedSnap.footers !== undefined &&
-        !Tools.diffValue(prevSnap.footers ?? {}, normalizedSnap.footers ?? {})) ||
-      (normalizedSnap.drawings !== undefined &&
-        !Tools.diffValue(prevSnap.drawings ?? {}, normalizedSnap.drawings ?? {})) ||
-      (normalizedSnap.drawingsOrder !== undefined &&
-        !Tools.diffValue(prevSnap.drawingsOrder ?? [], normalizedSnap.drawingsOrder ?? [])) ||
-      (normalizedSnap.documentStyle !== undefined &&
-        !Tools.diffValue(prevSnap.documentStyle ?? {}, normalizedSnap.documentStyle ?? {})) ||
-      (normalizedSnap.styles !== undefined &&
-        !Tools.diffValue(prevSnap.styles ?? {}, normalizedSnap.styles ?? {})) ||
-      (normalizedSnap.tableSource !== undefined &&
-        !Tools.diffValue(prevSnap.tableSource ?? {}, normalizedSnap.tableSource ?? {}));
-
-    syncSnapshotAuxFields(docModel, normalizedSnap);
-    reinitializeDocHeaderFooterModels(docModel);
-    syncDocDrawingsToUniverServices(accessor, unitId, normalizedSnap);
-
-    const snapMeta = readDocTemplateMetadataFromSnapshot(normalizedSnap);
     const sdtService = accessor.get(IDocSdtService);
-    sdtService.setTemplateMetadata(unitId, snapMeta);
-    sdtService.bumpRevision(unitId);
+    const allowInViewMode = Boolean(params.allowInViewMode);
+    if (!allowInViewMode && sdtService.getDocMode(unitId) === 'view') {
+      return false;
+    }
 
-    return executeBodyUpdateViaRichTextMutation(
-      accessor,
-      docModel,
-      normalizedSnap.body!,
-      0,
-      true,
-      Boolean(params.allowInViewMode),
-      auxChanged
-    );
+    const prevSnapClone = Tools.deepClone(docModel.getSnapshot());
+    const prevMetaClone = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+
+    try {
+      const normalizedSnap = Tools.deepClone(params.snapshot);
+      if (!normalizedSnap.id) {
+        normalizedSnap.id = unitId;
+      }
+      normalizeDocDrawingsAndPluginResource(normalizedSnap);
+      if (!isValidReplacementDocSnapshot(normalizedSnap)) {
+        return false;
+      }
+
+      const auxChanged =
+        (normalizedSnap.headers !== undefined &&
+          !Tools.diffValue(prevSnapClone.headers ?? {}, normalizedSnap.headers ?? {})) ||
+        (normalizedSnap.footers !== undefined &&
+          !Tools.diffValue(prevSnapClone.footers ?? {}, normalizedSnap.footers ?? {})) ||
+        (normalizedSnap.drawings !== undefined &&
+          !Tools.diffValue(prevSnapClone.drawings ?? {}, normalizedSnap.drawings ?? {})) ||
+        (normalizedSnap.drawingsOrder !== undefined &&
+          !Tools.diffValue(prevSnapClone.drawingsOrder ?? [], normalizedSnap.drawingsOrder ?? [])) ||
+        (normalizedSnap.documentStyle !== undefined &&
+          !Tools.diffValue(prevSnapClone.documentStyle ?? {}, normalizedSnap.documentStyle ?? {})) ||
+        (normalizedSnap.styles !== undefined &&
+          !Tools.diffValue(prevSnapClone.styles ?? {}, normalizedSnap.styles ?? {})) ||
+        (normalizedSnap.tableSource !== undefined &&
+          !Tools.diffValue(prevSnapClone.tableSource ?? {}, normalizedSnap.tableSource ?? {}));
+
+      syncSnapshotAuxFields(docModel, normalizedSnap);
+      reinitializeDocHeaderFooterModels(docModel);
+      syncDocDrawingsToUniverServices(accessor, unitId, normalizedSnap);
+
+      const snapMeta = readDocTemplateMetadataFromSnapshot(normalizedSnap);
+      sdtService.setTemplateMetadata(unitId, snapMeta);
+
+      const ok = executeBodyUpdateViaRichTextMutation(
+        accessor,
+        docModel,
+        normalizedSnap.body!,
+        0,
+        true,
+        allowInViewMode,
+        auxChanged
+      );
+
+      if (!ok) {
+        restoreDocUnitStateOnFailure(accessor, docModel, unitId, prevSnapClone, prevMetaClone);
+        return false;
+      }
+
+      sdtService.bumpRevision(unitId);
+      return true;
+    } catch {
+      restoreDocUnitStateOnFailure(accessor, docModel, unitId, prevSnapClone, prevMetaClone);
+      return false;
+    }
   },
 };
 

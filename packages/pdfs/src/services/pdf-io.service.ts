@@ -77,19 +77,33 @@ export interface IPdfImportOutcomeReport {
   fileName?: string;
 }
 
-export interface IPdfImportWithReportContext {
+export interface IPdfImportOptions {
   unitId?: string;
   snapshot?: IPdfUnitData;
   target?: PdfIoTarget;
   password?: string;
+  fileName?: string;
+  signal?: AbortSignal;
   defaultImport?: (file: File) => Promise<any>;
 }
+
+export interface IPdfImportWithReportContext extends IPdfImportOptions {}
 
 export interface IPdfImportContext {
   unitId: string;
   snapshot: IPdfUnitData;
+  signal?: AbortSignal;
   /** Built-in pure frontend importer fallback */
   defaultImport: (file: File) => Promise<IPdfImportOutcome>;
+}
+
+export interface IPdfExportUnifiedOptions {
+  unitId?: string;
+  snapshot?: IPdfUnitData;
+  data?: Record<string, unknown>;
+  options?: IPdfExportOptions;
+  target?: PdfIoTarget;
+  signal?: AbortSignal;
 }
 
 export interface IPdfExportContext {
@@ -97,6 +111,7 @@ export interface IPdfExportContext {
   snapshot: IPdfUnitData;
   data?: Record<string, unknown>;
   options?: IPdfExportOptions;
+  signal?: AbortSignal;
   /** Built-in pure frontend PDF generator (`pdf-lib` + CJK rendering + QR/Barcode) */
   defaultExport: () => Promise<Uint8Array>;
 }
@@ -360,6 +375,7 @@ export interface IPdfIoService {
       defaultImport?: (file: File) => Promise<IPdfImportOutcome>;
       target?: PdfIoTarget;
       password?: string;
+      signal?: AbortSignal;
     }
   ): Promise<IPdfImportOutcome>;
 
@@ -374,7 +390,10 @@ export interface IPdfIoService {
     data?: Record<string, unknown>;
     options?: IPdfExportOptions;
     target?: PdfIoTarget;
+    signal?: AbortSignal;
   }): Promise<Uint8Array>;
+
+  exportPdfWithTarget(params: IPdfExportUnifiedOptions): Promise<Uint8Array>;
 
   silentPrint(params: {
     unitId: string;
@@ -466,6 +485,7 @@ function hasPdfMagicHeader(bytes: Uint8Array): boolean {
 export interface IPdfImportSourceOptions {
   fileName?: string;
   password?: string;
+  signal?: AbortSignal;
 }
 
 export type IPdfImportSourceResult = IPdfImportOutcome & {
@@ -770,7 +790,60 @@ function detectImportFileFormat(file: File): 'pdf' | 'json' {
   return 'pdf';
 }
 
-function attachSuggestedFallbackAndThrow(err: unknown, fallback: 'browser' | 'server'): never {
+export function createPdfAbortError(signal?: AbortSignal): DOMException | Error {
+  const reason = signal?.reason;
+  if (reason && typeof reason === 'object' && (reason as { name?: unknown }).name === 'AbortError') {
+    return reason as DOMException | Error;
+  }
+  return typeof DOMException === 'function'
+    ? new DOMException('The operation was aborted.', 'AbortError')
+    : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+}
+
+function isAbortErrorLike(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError');
+}
+
+function throwIfSignalAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createPdfAbortError(signal);
+  }
+}
+
+async function raceWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  throwIfSignalAborted(signal);
+  if (!signal) {
+    return promise;
+  }
+  let onAbort: (() => void) | null = null;
+  const abortPromise = new Promise<never>((_, reject) => {
+    if (signal.aborted) {
+      reject(createPdfAbortError(signal));
+      return;
+    }
+    onAbort = () => reject(createPdfAbortError(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  void promise.catch(() => {});
+  try {
+    const result = await Promise.race([promise, abortPromise]);
+    throwIfSignalAborted(signal);
+    return result;
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+function attachSuggestedFallbackAndThrow(
+  err: unknown,
+  fallback: 'browser' | 'server',
+  signal?: AbortSignal
+): never {
+  if (signal?.aborted || isAbortErrorLike(err)) {
+    throw isAbortErrorLike(err) ? err : createPdfAbortError(signal);
+  }
   if (err && typeof err === 'object') {
     if (!(err as Record<string, unknown>).suggestedFallback) {
       try {
@@ -796,6 +869,7 @@ export async function importPdfSource(
   source: File | Blob | ArrayBuffer | Uint8Array | string,
   options?: IPdfImportSourceOptions
 ): Promise<IPdfImportSourceResult> {
+  throwIfSignalAborted(options?.signal);
   let bytes: Uint8Array;
   let fileName = options?.fileName || 'imported.pdf';
 
@@ -828,7 +902,7 @@ export async function importPdfSource(
     if ('name' in source && typeof (source as File).name === 'string' && (source as File).name) {
       fileName = options?.fileName || (source as File).name;
     }
-    const ab = await (source as Blob).arrayBuffer();
+    const ab = await raceWithAbortSignal((source as Blob).arrayBuffer(), options?.signal);
     bytes = new Uint8Array(ab);
   } else {
     throw new PdfImportError('INVALID_PDF_HEADER', 'Unsupported PDF input source.');
@@ -841,7 +915,9 @@ export async function importPdfSource(
     );
   }
 
+  throwIfSignalAborted(options?.signal);
   const { PDFArray, PDFDict, PDFDocument, PDFName } = await import('pdf-lib');
+  throwIfSignalAborted(options?.signal);
   let pageSizes: IPdfPageSize[] = [];
   let warnings: IPdfImportWarning[] = [];
 
@@ -952,6 +1028,7 @@ export async function importPdfSource(
     }
   }
 
+  throwIfSignalAborted(options?.signal);
   const b64 = uint8ToBase64(bytes);
   const dataUri = `data:application/pdf;base64,${b64}`;
 
@@ -973,13 +1050,17 @@ export async function importPdfSource(
 async function fallbackReadFileAsOutcome(
   file: File,
   baseSnapshot: IPdfUnitData,
-  password?: string
+  password?: string,
+  signal?: AbortSignal,
+  explicitFileName?: string
 ): Promise<IPdfImportOutcome> {
+  throwIfSignalAborted(signal);
   if (detectImportFileFormat(file) === 'json') {
     const rawText =
       typeof file.text === 'function'
-        ? await file.text()
-        : new TextDecoder().decode(await file.arrayBuffer());
+        ? await raceWithAbortSignal(file.text(), signal)
+        : new TextDecoder().decode(await raceWithAbortSignal(file.arrayBuffer(), signal));
+    throwIfSignalAborted(signal);
     let parsed: any;
     try {
       parsed = JSON.parse(rawText);
@@ -1005,7 +1086,10 @@ async function fallbackReadFileAsOutcome(
         mode: 'snapshot',
         snapshot: fromPdfmeTemplate(parsed, {
           id: baseSnapshot.id,
-          name: (file.name || baseSnapshot.name || 'Imported Template').replace(/\.json$/i, ''),
+          name: (explicitFileName || file.name || baseSnapshot.name || 'Imported Template').replace(
+            /\.json$/i,
+            ''
+          ),
         }),
       };
     }
@@ -1016,7 +1100,11 @@ async function fallbackReadFileAsOutcome(
     );
   }
 
-  const imported = await importPdfSource(file, { fileName: file.name || 'imported.pdf', password });
+  const imported = await importPdfSource(file, {
+    fileName: explicitFileName || file.name || 'imported.pdf',
+    password,
+    signal,
+  });
   return {
     mode: 'overlay',
     sourceDocumentRef: imported.sourceDocumentRef,
@@ -1328,6 +1416,7 @@ export class PdfIoService extends Disposable implements IPdfIoService {
       defaultImport?: (file: File) => Promise<IPdfImportOutcome>;
       target?: PdfIoTarget;
       password?: string;
+      signal?: AbortSignal;
     }
   ): Promise<IPdfImportOutcome> {
     const report = await this.importPdfWithReport(file, context);
@@ -1338,6 +1427,9 @@ export class PdfIoService extends Disposable implements IPdfIoService {
     file: File,
     context?: IPdfImportWithReportContext
   ): Promise<IPdfImportOutcomeReport> {
+    const signal = context?.signal;
+    throwIfSignalAborted(signal);
+
     const { unitId, baseSnapshot } = this._resolveBaseSnapshotForImport(context);
     const adapter = this._adapter$.getValue();
     const caps = this.getIoCapabilities();
@@ -1349,11 +1441,12 @@ export class PdfIoService extends Disposable implements IPdfIoService {
       requested === 'auto' ? fmtCap.defaultTarget : requested;
 
     const defaultImport = async (f: File): Promise<IPdfImportOutcome> => {
+      throwIfSignalAborted(signal);
       if (context?.defaultImport) {
-        const customRaw = await context.defaultImport(f);
+        const customRaw = await raceWithAbortSignal(context.defaultImport(f), signal);
         return normalizeAdapterImportResult(customRaw).outcome;
       }
-      return fallbackReadFileAsOutcome(f, baseSnapshot, context?.password);
+      return fallbackReadFileAsOutcome(f, baseSnapshot, context?.password, signal, context?.fileName);
     };
 
     let rawResult: unknown;
@@ -1364,42 +1457,56 @@ export class PdfIoService extends Disposable implements IPdfIoService {
         );
       }
       try {
-        rawResult = await adapter.importPdf(file, {
-          unitId,
-          snapshot: Tools.deepClone(baseSnapshot),
-          defaultImport,
-        });
+        rawResult = await raceWithAbortSignal(
+          adapter.importPdf(file, {
+            unitId,
+            snapshot: Tools.deepClone(baseSnapshot),
+            ...(signal ? { signal } : {}),
+            defaultImport,
+          }),
+          signal
+        );
       } catch (err) {
-        attachSuggestedFallbackAndThrow(err, 'browser');
+        attachSuggestedFallbackAndThrow(err, 'browser', signal);
       }
     } else {
       if (!context?.defaultImport && !fmtCap.browser) {
         attachSuggestedFallbackAndThrow(
           new Error(`当前浏览器端未启用 .${fmt} 格式导入；请切换为「服务端处理」重试`),
-          'server'
+          'server',
+          signal
         );
       }
       try {
         rawResult = context?.defaultImport
-          ? await context.defaultImport(file)
-          : await fallbackReadFileAsOutcome(file, baseSnapshot, context?.password);
+          ? await raceWithAbortSignal(context.defaultImport(file), signal)
+          : await fallbackReadFileAsOutcome(
+              file,
+              baseSnapshot,
+              context?.password,
+              signal,
+              context?.fileName
+            );
       } catch (err) {
-        attachSuggestedFallbackAndThrow(err, 'server');
+        attachSuggestedFallbackAndThrow(err, 'server', signal);
       }
     }
 
+    throwIfSignalAborted(signal);
     const { outcome, warnings } = normalizeAdapterImportResult(rawResult);
     const candidateSnapshot =
       outcome.mode === 'snapshot'
         ? Tools.deepClone(outcome.snapshot)
         : buildOverlayImportCandidateSnapshot(baseSnapshot, outcome);
 
+    throwIfSignalAborted(signal);
     return {
       snapshot: candidateSnapshot,
       outcome,
       warnings,
       executedBy: effective,
       fileName:
+        context?.fileName ||
         file?.name ||
         (outcome.mode === 'overlay'
           ? outcome.sourceDocumentRef.fileName
@@ -1408,25 +1515,55 @@ export class PdfIoService extends Disposable implements IPdfIoService {
     };
   }
 
+  async exportPdfWithTarget(params: IPdfExportUnifiedOptions): Promise<Uint8Array> {
+    const signal = params.signal ?? params.options?.signal;
+    throwIfSignalAborted(signal);
+    const { unitId, baseSnapshot } = this._resolveBaseSnapshotForImport({
+      unitId: params.unitId,
+      snapshot: params.snapshot,
+    });
+    return this.exportPdf({
+      unitId,
+      snapshot: params.snapshot ?? baseSnapshot,
+      data: params.data,
+      options: params.options,
+      target: params.target,
+      signal,
+    });
+  }
+
   async exportPdf(params: {
     unitId: string;
     snapshot: IPdfUnitData;
     data?: Record<string, unknown>;
     options?: IPdfExportOptions;
     target?: PdfIoTarget;
+    signal?: AbortSignal;
   }): Promise<Uint8Array> {
+    const signal = params.signal ?? params.options?.signal;
+    throwIfSignalAborted(signal);
+
+    const effectiveOptions: IPdfExportOptions | undefined = signal
+      ? { ...(params.options ?? {}), signal }
+      : params.options;
+
     const beforeEvent: IBeforePdfExportHookParams = {
       unitId: params.unitId,
       snapshot: params.snapshot,
       data: params.data,
-      options: params.options,
+      options: effectiveOptions,
       cancel: false,
     };
     if (this.runBeforeExportHooks(beforeEvent)) {
       throw new CanceledError();
     }
+    throwIfSignalAborted(signal);
 
-    const defaultExport = () => exportPdfBytes(params.snapshot, params.data, params.options);
+    const defaultExport = () =>
+      raceWithAbortSignal(
+        exportPdfBytes(params.snapshot, params.data, effectiveOptions),
+        signal
+      );
     const adapter = this._adapter$.getValue();
     const caps = this.getIoCapabilities();
     const pdfExportCap = caps.formats.export.pdf;
@@ -1442,17 +1579,22 @@ export class PdfIoService extends Disposable implements IPdfIoService {
       }
       let bytes: Uint8Array;
       try {
-        const raw = await adapter.exportPdf({
-          unitId: params.unitId,
-          snapshot: params.snapshot,
-          data: params.data,
-          options: params.options,
-          defaultExport,
-        });
-        bytes = await normalizeBinaryToUint8Array(raw);
+        const raw = await raceWithAbortSignal(
+          adapter.exportPdf({
+            unitId: params.unitId,
+            snapshot: params.snapshot,
+            data: params.data,
+            options: effectiveOptions,
+            ...(signal ? { signal } : {}),
+            defaultExport,
+          }),
+          signal
+        );
+        bytes = await raceWithAbortSignal(normalizeBinaryToUint8Array(raw), signal);
       } catch (err) {
-        attachSuggestedFallbackAndThrow(err, 'browser');
+        attachSuggestedFallbackAndThrow(err, 'browser', signal);
       }
+      throwIfSignalAborted(signal);
       this.notifyExported({
         unitId: params.unitId,
         bytes,
@@ -1465,12 +1607,14 @@ export class PdfIoService extends Disposable implements IPdfIoService {
     if (!pdfExportCap.browser) {
       attachSuggestedFallbackAndThrow(
         new Error('当前浏览器端未启用 PDF 导出；请切换为「服务端处理」重试'),
-        'server'
+        'server',
+        signal
       );
     }
 
     try {
       const bytes = await defaultExport();
+      throwIfSignalAborted(signal);
       this.notifyExported({
         unitId: params.unitId,
         bytes,
@@ -1479,7 +1623,7 @@ export class PdfIoService extends Disposable implements IPdfIoService {
       });
       return bytes;
     } catch (err) {
-      attachSuggestedFallbackAndThrow(err, 'server');
+      attachSuggestedFallbackAndThrow(err, 'server', signal);
     }
   }
 
@@ -1550,5 +1694,62 @@ export class PdfIoService extends Disposable implements IPdfIoService {
     }
     await adapter.onSave(context);
     return true;
+  }
+}
+
+export async function exportPdfWithTarget(
+  ioService: IPdfIoService,
+  params: IPdfExportUnifiedOptions
+): Promise<Uint8Array>;
+export async function exportPdfWithTarget(
+  snapshot: IPdfUnitData,
+  options?: Omit<IPdfExportUnifiedOptions, 'snapshot'> & { ioService?: IPdfIoService }
+): Promise<Uint8Array>;
+export async function exportPdfWithTarget(
+  params: IPdfExportUnifiedOptions & { snapshot: IPdfUnitData; ioService?: IPdfIoService }
+): Promise<Uint8Array>;
+export async function exportPdfWithTarget(
+  arg1:
+    | IPdfIoService
+    | IPdfUnitData
+    | (IPdfExportUnifiedOptions & { snapshot: IPdfUnitData; ioService?: IPdfIoService }),
+  arg2?: IPdfExportUnifiedOptions & { ioService?: IPdfIoService }
+): Promise<Uint8Array> {
+  if (arg1 && typeof (arg1 as IPdfIoService).exportPdfWithTarget === 'function') {
+    return (arg1 as IPdfIoService).exportPdfWithTarget(arg2 ?? {});
+  }
+  if (arg1 && typeof arg1 === 'object' && 'document' in arg1 && 'editState' in arg1) {
+    const snap = arg1 as IPdfUnitData;
+    const extIo = arg2?.ioService;
+    if (extIo) {
+      return extIo.exportPdfWithTarget({
+        ...arg2,
+        unitId: arg2?.unitId ?? snap.id,
+        snapshot: snap,
+      });
+    }
+    const localIo = new PdfIoService();
+    try {
+      return await localIo.exportPdfWithTarget({
+        ...arg2,
+        unitId: arg2?.unitId ?? snap.id,
+        snapshot: snap,
+      });
+    } finally {
+      localIo.dispose();
+    }
+  }
+  const unified = arg1 as IPdfExportUnifiedOptions & {
+    snapshot: IPdfUnitData;
+    ioService?: IPdfIoService;
+  };
+  if (unified.ioService) {
+    return unified.ioService.exportPdfWithTarget(unified);
+  }
+  const localIo = new PdfIoService();
+  try {
+    return await localIo.exportPdfWithTarget(unified);
+  } finally {
+    localIo.dispose();
   }
 }

@@ -36,7 +36,11 @@ import {
   UiSplitMergeIcon,
 } from '../../icons/pdf-icons';
 import { PrintPdfOperation } from '../../operations/pdf-ui.operation';
-import { IPdfsUIFeatureService, type PdfModalTabMode } from '../../services/pdfs-ui-feature.service';
+import {
+  clampPdfModalTab,
+  IPdfsUIFeatureService,
+  type PdfModalTabMode,
+} from '../../services/pdfs-ui-feature.service';
 import { inspectSourcePdfPages, renderSourcePdfPageToCanvas } from '../canvas/pdf-bg-renderer';
 
 export interface IPdfModalIoErrorState {
@@ -64,6 +68,98 @@ function resolveFallbackTarget(
     return err.suggestedFallback;
   }
   return attemptedTarget === 'server' ? 'browser' : 'server';
+}
+
+export interface IStagedImportSeqRef {
+  current: number;
+}
+
+export async function executeGuardedStagedImport(params: {
+  file: File;
+  unitId: string;
+  target: 'browser' | 'server';
+  ioService: IPdfIoService;
+  importReqSeqRef: IStagedImportSeqRef;
+  importAbortRef?: { current: AbortController | null };
+  onStart?: () => void;
+  onSuccess: (report: IPdfImportOutcomeReport) => void;
+  onError: (errState: IPdfModalIoErrorState) => void;
+  onSettled?: () => void;
+}): Promise<IPdfImportOutcomeReport | null> {
+  params.importAbortRef?.current?.abort();
+  const reqSeq = ++params.importReqSeqRef.current;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  if (params.importAbortRef) {
+    params.importAbortRef.current = controller;
+  }
+  params.onStart?.();
+  try {
+    const report = await params.ioService.importPdfWithReport(params.file, {
+      unitId: params.unitId,
+      target: params.target,
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (reqSeq !== params.importReqSeqRef.current || controller?.signal.aborted) {
+      return null;
+    }
+    params.onSuccess(report);
+    return report;
+  } catch (err: any) {
+    if (
+      reqSeq !== params.importReqSeqRef.current ||
+      controller?.signal.aborted ||
+      err?.name === 'AbortError'
+    ) {
+      return null;
+    }
+    const fallbackTarget = resolveFallbackTarget(err, params.target);
+    const msg = err?.message || String(err);
+    params.onError({
+      operation: 'import',
+      message: `PDF 导入解析失败: ${msg}`,
+      failedTarget: params.target,
+      fallbackTarget,
+    });
+    return null;
+  } finally {
+    if (reqSeq === params.importReqSeqRef.current) {
+      if (params.importAbortRef && params.importAbortRef.current === controller) {
+        params.importAbortRef.current = null;
+      }
+      params.onSettled?.();
+    }
+  }
+}
+
+export function applyStagedPdfImportToUnit(
+  commandService: ICommandService,
+  unitId: string,
+  staged: IPdfImportOutcomeReport
+): { applied: boolean; error?: IPdfModalIoErrorState } {
+  const applied =
+    staged.outcome.mode === 'overlay'
+      ? commandService.syncExecuteCommand(ImportPdfSourceCommand.id, {
+          unitId,
+          sourceDocumentRef: staged.outcome.sourceDocumentRef,
+          pageSizes: staged.outcome.pageSizes,
+        })
+      : commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+          unitId,
+          snapshot: staged.snapshot,
+        });
+
+  if (!applied) {
+    return {
+      applied: false,
+      error: {
+        operation: 'import',
+        message: '应用导入快照到设计器失败：命令执行返回 false，当前文档未被修改。',
+        failedTarget: staged.executedBy,
+        fallbackTarget: staged.executedBy === 'server' ? 'browser' : 'server',
+      },
+    };
+  }
+  return { applied: true };
 }
 
 function uint8ToDataUri(bytes: Uint8Array): string {
@@ -174,6 +270,7 @@ export interface IPdfUnifiedIoSectionProps {
   serverAvailable: boolean;
   snapSizeKb: string;
   editorEnabled: boolean;
+  showImportSection?: boolean;
   importing: boolean;
   rendering: boolean;
   selectedFileName?: string;
@@ -194,6 +291,7 @@ export const PdfUnifiedIoSection: React.FC<IPdfUnifiedIoSectionProps> = ({
   serverAvailable,
   snapSizeKb,
   editorEnabled,
+  showImportSection = true,
   importing,
   rendering,
   selectedFileName,
@@ -262,7 +360,7 @@ export const PdfUnifiedIoSection: React.FC<IPdfUnifiedIoSectionProps> = ({
         </div>
       </div>
 
-      {editorEnabled && (
+      {editorEnabled && showImportSection && (
         <div className="univer-pdf-io-import-box">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
             <span style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>PDF / 模板分阶段导入</span>
@@ -388,6 +486,7 @@ export const PdfPreviewModal: React.FC = () => {
   const featureService = useDependency(IPdfsUIFeatureService);
   const features = useObservable(featureService.features$, featureService.getFeatures());
   const editorEnabled = useObservable(featureService.editorEnabled$, featureService.isEditorEnabled());
+  const ioModal = useObservable(featureService.ioModal$, featureService.getIoModalConfig());
   const ioAdapter = useObservable(ioService.adapter$, ioService.getAdapter());
 
   const open = useObservable(selectionService.previewOpen$, false);
@@ -400,6 +499,8 @@ export const PdfPreviewModal: React.FC = () => {
   );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const importReqSeqRef = useRef<number>(0);
+  const importAbortRef = useRef<AbortController | null>(null);
   const [sampleJsonText, setSampleJsonText] = useState('{}');
   const [pdfBytesState, setPdfBytesState] = useState<Uint8Array | null>(null);
   const [rendering, setRendering] = useState(false);
@@ -585,29 +686,30 @@ export const PdfPreviewModal: React.FC = () => {
   const runStagedImport = async (file: File, overrideTarget?: 'browser' | 'server') => {
     if (!unit) return;
     const effectiveTarget = overrideTarget ?? ioTarget;
-    setImporting(true);
-    setIoError(null);
-    setPendingImport(null);
-    setStatusTip('');
-    try {
-      const report = await ioService.importPdfWithReport(file, {
-        unitId: unit.getUnitId(),
-        target: effectiveTarget,
-      });
-      setPendingImport(report);
-    } catch (err: any) {
-      setPendingImport(null);
-      const fallbackTarget = resolveFallbackTarget(err, effectiveTarget);
-      const msg = err?.message || String(err);
-      setIoError({
-        operation: 'import',
-        message: `PDF 导入解析失败: ${msg}`,
-        failedTarget: effectiveTarget,
-        fallbackTarget,
-      });
-    } finally {
-      setImporting(false);
-    }
+    await executeGuardedStagedImport({
+      file,
+      unitId: unit.getUnitId(),
+      target: effectiveTarget,
+      ioService,
+      importReqSeqRef,
+      importAbortRef,
+      onStart: () => {
+        setImporting(true);
+        setIoError(null);
+        setPendingImport(null);
+        setStatusTip('');
+      },
+      onSuccess: (report) => {
+        setPendingImport(report);
+      },
+      onError: (errState) => {
+        setPendingImport(null);
+        setIoError(errState);
+      },
+      onSettled: () => {
+        setImporting(false);
+      },
+    });
   };
 
   const handleImportFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -621,17 +723,11 @@ export const PdfPreviewModal: React.FC = () => {
   const handleConfirmStagedImport = () => {
     if (!unit || !pendingImport) return;
     const staged = pendingImport;
-    if (staged.outcome.mode === 'overlay') {
-      commandService.syncExecuteCommand(ImportPdfSourceCommand.id, {
-        unitId: unit.getUnitId(),
-        sourceDocumentRef: staged.outcome.sourceDocumentRef,
-        pageSizes: staged.outcome.pageSizes,
-      });
-    } else {
-      commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
-        unitId: unit.getUnitId(),
-        snapshot: staged.snapshot,
-      });
+    const outcomeResult = applyStagedPdfImportToUnit(commandService, unit.getUnitId(), staged);
+    if (!outcomeResult.applied) {
+      setIoError(outcomeResult.error ?? null);
+      setStatusTip('');
+      return;
     }
 
     setPendingImport(null);
@@ -663,6 +759,10 @@ export const PdfPreviewModal: React.FC = () => {
   };
 
   const handleCancelStagedImport = () => {
+    importReqSeqRef.current += 1;
+    importAbortRef.current?.abort();
+    importAbortRef.current = null;
+    setImporting(false);
     setPendingImport(null);
     setIoError(null);
     setStatusTip('已取消本次导入，当前设计器内容未变更');
@@ -672,7 +772,7 @@ export const PdfPreviewModal: React.FC = () => {
     setIoTarget(nextTarget);
     setIoError(null);
     setPdfBytesState(null);
-    if (modalTab === 'preview') {
+    if (modalTab === 'preview' || modalTab === 'export') {
       void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, nextTarget);
     } else if (modalTab === 'import') {
       const caps = ioService.getIoCapabilities();
@@ -702,7 +802,19 @@ export const PdfPreviewModal: React.FC = () => {
   };
 
   useEffect(() => {
+    return () => {
+      importReqSeqRef.current += 1;
+      importAbortRef.current?.abort();
+      importAbortRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     if (!open) {
+      importReqSeqRef.current += 1;
+      importAbortRef.current?.abort();
+      importAbortRef.current = null;
+      setImporting(false);
       setPendingImport(null);
       setSelectedImportFile(null);
       setIoError(null);
@@ -716,7 +828,8 @@ export const PdfPreviewModal: React.FC = () => {
     const initialPdfA = Boolean(snap.pdfACompliant ?? snap.metadata?.pdfACompliant);
     const initialPdfUa = Boolean(snap.accessibilityTagged ?? snap.metadata?.accessibilityTagged);
     const caps = ioService.getIoCapabilities();
-    const initialTarget = resolveInitialModalIoTarget(caps, featureService.getModalTab());
+    const activeTab = clampPdfModalTab(featureService.getModalTab(), ioModal);
+    const initialTarget = resolveInitialModalIoTarget(caps, activeTab);
 
     setSampleJsonText(initialSampleText);
     setWatermarkText(initialWm);
@@ -727,8 +840,7 @@ export const PdfPreviewModal: React.FC = () => {
     setIoError(null);
     setStatusTip('');
 
-    const activeTab = featureService.getModalTab();
-    if (activeTab === 'preview') {
+    if (activeTab === 'preview' || activeTab === 'export') {
       void generatePreview(initialSampleText, initialWm, initialStripBg, initialTarget, {
         pdfACompliant: initialPdfA,
         accessibilityTagged: initialPdfUa,
@@ -961,7 +1073,14 @@ export const PdfPreviewModal: React.FC = () => {
         setStatusTip('未识别的 JSON 格式：请提供 Univer IPdfUnitData 或 pdfme Template JSON');
         return;
       }
-      commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, { snapshot: nextSnapshot });
+      const applied = commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+        unitId: unit.getUnitId(),
+        snapshot: nextSnapshot,
+      });
+      if (!applied) {
+        setStatusTip('应用模板 JSON 失败：ReplacePdfSnapshotCommand 执行返回 false');
+        return;
+      }
       setStatusTip('已成功应用模板 JSON（支持 Ctrl+Z 撤销）！');
     } catch (err: any) {
       setStatusTip(`JSON 解析错误: ${err?.message || String(err)}`);
@@ -972,15 +1091,35 @@ export const PdfPreviewModal: React.FC = () => {
   const ioCaps = ioService.getIoCapabilities();
   const pdfCapReport = inspectPdfExportCapabilities(unit.save());
   const snapSizeKb = (pdfCapReport.snapshotByteSize / 1024).toFixed(1);
-  const isUnifiedIoTab = modalTab === 'preview' || modalTab === 'import';
+  const effectiveModalTab = clampPdfModalTab(modalTab, ioModal);
+  const isUnifiedIoTab = !(effectiveModalTab === 'json' && ioModal.tabs.includes('json'));
+  const showImportControls = !ioModal.hasExplicitTabs
+    ? ioModal.tabs.includes('import')
+    : effectiveModalTab === 'import';
+  const showExportControls = !ioModal.hasExplicitTabs
+    ? ioModal.tabs.includes('export')
+    : effectiveModalTab === 'export';
   const browserAvailable =
-    modalTab === 'import'
+    effectiveModalTab === 'import'
       ? Boolean(ioCaps.formats.import.pdf?.browser)
       : Boolean(ioCaps.formats.export.pdf?.browser);
   const serverAvailable =
-    modalTab === 'import'
+    effectiveModalTab === 'import'
       ? Boolean(ioCaps.formats.import.pdf?.server)
       : Boolean(ioCaps.formats.export.pdf?.server);
+
+  const tabLabelFor = (tabKey: PdfModalTabMode): string => {
+    switch (tabKey) {
+      case 'preview':
+        return 'PDF 预览';
+      case 'import':
+        return 'PDF 导入';
+      case 'export':
+        return 'PDF 导出';
+      case 'json':
+        return '{ } JSON 契约 (IPdfUnitData / pdfme 互转)';
+    }
+  };
 
   const unifiedIoSection = (
     <PdfUnifiedIoSection
@@ -989,6 +1128,7 @@ export const PdfPreviewModal: React.FC = () => {
       serverAvailable={serverAvailable}
       snapSizeKb={snapSizeKb}
       editorEnabled={editorEnabled}
+      showImportSection={showImportControls}
       importing={importing}
       rendering={rendering}
       selectedFileName={selectedImportFile?.name}
@@ -1015,37 +1155,62 @@ export const PdfPreviewModal: React.FC = () => {
       >
         <div className="univer-pdf-modal-header">
           <div className="univer-pdf-modal-tabs">
-            <button
-              type="button"
-              className={`univer-pdf-modal-tab ${isUnifiedIoTab ? 'is-active' : ''}`}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-              onClick={() => featureService.setModalTab('preview')}
-            >
-              <UiFilePdfIcon />
-              <span>PDF 导入 / 预览与导出</span>
-            </button>
-            <button
-              type="button"
-              className={`univer-pdf-modal-tab ${modalTab === 'json' ? 'is-active' : ''}`}
-              onClick={() => featureService.setModalTab('json')}
-            >
-              {`{ } JSON 契约 (IPdfUnitData / pdfme 互转)`}
-            </button>
+            {!ioModal.hasExplicitTabs ? (
+              <>
+                <button
+                  type="button"
+                  data-testid="yudao-io-tab-preview"
+                  className={`univer-pdf-modal-tab ${isUnifiedIoTab ? 'is-active' : ''}`}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  onClick={() => featureService.setModalTab('preview')}
+                >
+                  <UiFilePdfIcon />
+                  <span>PDF 导入 / 预览与导出</span>
+                </button>
+                {ioModal.tabs.includes('json') && (
+                  <button
+                    type="button"
+                    data-testid="yudao-io-tab-json"
+                    className={`univer-pdf-modal-tab ${effectiveModalTab === 'json' ? 'is-active' : ''}`}
+                    onClick={() => featureService.setModalTab('json')}
+                  >
+                    {`{ } JSON 契约 (IPdfUnitData / pdfme 互转)`}
+                  </button>
+                )}
+              </>
+            ) : (
+              ioModal.tabs.map((tabKey) => (
+                <button
+                  key={tabKey}
+                  type="button"
+                  data-testid={`yudao-io-tab-${tabKey}`}
+                  className={`univer-pdf-modal-tab ${effectiveModalTab === tabKey ? 'is-active' : ''}`}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  onClick={() => featureService.setModalTab(tabKey)}
+                >
+                  {tabKey !== 'json' && <UiFilePdfIcon />}
+                  <span>{tabLabelFor(tabKey)}</span>
+                </button>
+              ))
+            )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span
-              style={{
-                fontSize: 11,
-                padding: '3px 8px',
-                borderRadius: 999,
-                background: isCustomBackendAdapter ? '#F3F5FF' : '#EEEFF1',
-                color: isCustomBackendAdapter ? '#2C53F1' : '#4E5565',
-                border: `1px solid ${isCustomBackendAdapter ? '#D2DAFA' : '#E3E5EA'}`,
-                fontWeight: 500,
-              }}
-            >
-              IO 管道: {ioAdapter.name || 'frontend-default'}
-            </span>
+            {ioModal.showPipelineBadge && (
+              <span
+                data-testid="yudao-io-pipeline-badge"
+                style={{
+                  fontSize: 11,
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  background: isCustomBackendAdapter ? '#F3F5FF' : '#EEEFF1',
+                  color: isCustomBackendAdapter ? '#2C53F1' : '#4E5565',
+                  border: `1px solid ${isCustomBackendAdapter ? '#D2DAFA' : '#E3E5EA'}`,
+                  fontWeight: 500,
+                }}
+              >
+                IO 管道: {ioAdapter.name || 'frontend-default'}
+              </span>
+            )}
             <button
               type="button"
               className="univer-pdf-modal-close"
@@ -1359,7 +1524,7 @@ export const PdfPreviewModal: React.FC = () => {
                     </button>
                   )}
                 </div>
-                {splitMergeQuickBox}
+                {showExportControls && splitMergeQuickBox}
                 <div className="univer-pdf-btn-row">
                   <button
                     type="button"
@@ -1369,35 +1534,39 @@ export const PdfPreviewModal: React.FC = () => {
                   >
                     {rendering ? '渲染中...' : '重新生成 PDF'}
                   </button>
-                  <button
-                    type="button"
-                    className="univer-pdf-mini-btn"
-                    disabled={rendering}
-                    onClick={() => {
-                      const baseObj = unit.save().metadata?.sampleData ?? { orderNo: 'SO-2026-001' };
-                      const batchArr = [1, 2, 3].map((n) => ({
-                        ...baseObj,
-                        orderNo: `BATCH-2026-00${n}`,
-                        batchSeq: n,
-                      }));
-                      const txt = JSON.stringify(batchArr, null, 2);
-                      setSampleJsonText(txt);
-                      void generatePreview(txt);
-                    }}
-                  >
-                    批量套打 (3单合并)
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="yudao-io-export-download"
-                    className="univer-pdf-mini-btn"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                    disabled={rendering}
-                    onClick={() => void handleExportAndDownload()}
-                  >
-                    <UiDownloadIcon />
-                    <span>下载 PDF 文件</span>
-                  </button>
+                  {showExportControls && (
+                    <>
+                      <button
+                        type="button"
+                        className="univer-pdf-mini-btn"
+                        disabled={rendering}
+                        onClick={() => {
+                          const baseObj = unit.save().metadata?.sampleData ?? { orderNo: 'SO-2026-001' };
+                          const batchArr = [1, 2, 3].map((n) => ({
+                            ...baseObj,
+                            orderNo: `BATCH-2026-00${n}`,
+                            batchSeq: n,
+                          }));
+                          const txt = JSON.stringify(batchArr, null, 2);
+                          setSampleJsonText(txt);
+                          void generatePreview(txt);
+                        }}
+                      >
+                        批量套打 (3单合并)
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="yudao-io-export-download"
+                        className="univer-pdf-mini-btn"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                        disabled={rendering}
+                        onClick={() => void handleExportAndDownload()}
+                      >
+                        <UiDownloadIcon />
+                        <span>下载 PDF 文件</span>
+                      </button>
+                    </>
+                  )}
                   {features.print && (
                     <button
                       type="button"
@@ -1443,92 +1612,103 @@ export const PdfPreviewModal: React.FC = () => {
                   当前处于通用 PDF 文档/批注模式（未开启数据集绑定）。可选择浏览器或服务端通道完成 PDF 导入审核与导出下载。
                 </div>
                 {unifiedIoSection}
-                <button
-                  type="button"
-                  data-testid="yudao-io-export-download"
-                  className="univer-pdf-mini-btn is-primary"
-                  style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                  disabled={rendering}
-                  onClick={() => void handleExportAndDownload()}
-                >
-                  <UiDownloadIcon />
-                  <span>下载标准 PDF 文件</span>
-                </button>
-                <button
-                  type="button"
-                  className="univer-pdf-mini-btn"
-                  style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                  disabled={rendering}
-                  onClick={handleDownloadCalibrationGrid}
-                >
-                  <UiRulerGridIcon />
-                  <span>下载毫米校准测试尺 PDF</span>
-                </button>
-                <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
-                  <input
-                    type="checkbox"
-                    checked={enableAuditSeal}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      setEnableAuditSeal(checked);
-                      void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, undefined, checked);
-                    }}
-                  />
-                  <UiShieldSealIcon style={{ color: '#4E5565' }} />
-                  <span>附加 SHA-256 防篡改签章摘要</span>
-                </label>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: '#1B1C1F' }}>针式硬件偏移补偿 X/Y (mm)</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
-                    <input
-                      type="number"
-                      step="0.5"
-                      title="水平偏移 X (mm)"
-                      value={printerOffsetXMm}
-                      onChange={(e) => {
-                        const nextX = Number(e.target.value) || 0;
-                        setPrinterOffsetXMm(nextX);
-                        void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
-                          printerOffsetXMm: nextX,
-                        });
-                      }}
-                      style={{
-                        width: '100%',
-                        boxSizing: 'border-box',
-                        border: '1px solid #D5D8DF',
-                        borderRadius: 4,
-                        padding: '2px 4px',
-                        fontSize: 11,
-                        color: '#1B1C1F',
-                        background: '#FFFFFF',
-                      }}
-                    />
-                    <input
-                      type="number"
-                      step="0.5"
-                      title="垂直偏移 Y (mm)"
-                      value={printerOffsetYMm}
-                      onChange={(e) => {
-                        const nextY = Number(e.target.value) || 0;
-                        setPrinterOffsetYMm(nextY);
-                        void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
-                          printerOffsetYMm: nextY,
-                        });
-                      }}
-                      style={{
-                        width: '100%',
-                        boxSizing: 'border-box',
-                        border: '1px solid #D5D8DF',
-                        borderRadius: 4,
-                        padding: '2px 4px',
-                        fontSize: 11,
-                        color: '#1B1C1F',
-                        background: '#FFFFFF',
-                      }}
-                    />
-                  </div>
-                </div>
-                {splitMergeQuickBox}
+                {showExportControls && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="yudao-io-export-download"
+                      className="univer-pdf-mini-btn is-primary"
+                      style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                      disabled={rendering}
+                      onClick={() => void handleExportAndDownload()}
+                    >
+                      <UiDownloadIcon />
+                      <span>下载标准 PDF 文件</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="univer-pdf-mini-btn"
+                      style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                      disabled={rendering}
+                      onClick={handleDownloadCalibrationGrid}
+                    >
+                      <UiRulerGridIcon />
+                      <span>下载毫米校准测试尺 PDF</span>
+                    </button>
+                    <label className="univer-pdf-checkbox-row" style={{ fontSize: 11.5 }}>
+                      <input
+                        type="checkbox"
+                        checked={enableAuditSeal}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setEnableAuditSeal(checked);
+                          void generatePreview(
+                            sampleJsonText,
+                            watermarkText,
+                            excludeBasePdf,
+                            ioTarget,
+                            undefined,
+                            checked
+                          );
+                        }}
+                      />
+                      <UiShieldSealIcon style={{ color: '#4E5565' }} />
+                      <span>附加 SHA-256 防篡改签章摘要</span>
+                    </label>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ fontSize: 11, fontWeight: 600, color: '#1B1C1F' }}>针式硬件偏移补偿 X/Y (mm)</div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                        <input
+                          type="number"
+                          step="0.5"
+                          title="水平偏移 X (mm)"
+                          value={printerOffsetXMm}
+                          onChange={(e) => {
+                            const nextX = Number(e.target.value) || 0;
+                            setPrinterOffsetXMm(nextX);
+                            void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                              printerOffsetXMm: nextX,
+                            });
+                          }}
+                          style={{
+                            width: '100%',
+                            boxSizing: 'border-box',
+                            border: '1px solid #D5D8DF',
+                            borderRadius: 4,
+                            padding: '2px 4px',
+                            fontSize: 11,
+                            color: '#1B1C1F',
+                            background: '#FFFFFF',
+                          }}
+                        />
+                        <input
+                          type="number"
+                          step="0.5"
+                          title="垂直偏移 Y (mm)"
+                          value={printerOffsetYMm}
+                          onChange={(e) => {
+                            const nextY = Number(e.target.value) || 0;
+                            setPrinterOffsetYMm(nextY);
+                            void generatePreview(sampleJsonText, watermarkText, excludeBasePdf, ioTarget, {
+                              printerOffsetYMm: nextY,
+                            });
+                          }}
+                          style={{
+                            width: '100%',
+                            boxSizing: 'border-box',
+                            border: '1px solid #D5D8DF',
+                            borderRadius: 4,
+                            padding: '2px 4px',
+                            fontSize: 11,
+                            color: '#1B1C1F',
+                            background: '#FFFFFF',
+                          }}
+                        />
+                      </div>
+                    </div>
+                    {splitMergeQuickBox}
+                  </>
+                )}
                 {features.print && (
                   <button
                     type="button"

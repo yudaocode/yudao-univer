@@ -6,7 +6,9 @@
 declare const __YUDAO_RUNTIME_VERSION__: string;
 
 const RUNTIME_VERSION: string =
-  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.215';
+  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.216';
+
+export const DEFAULT_BROWSER_PACKAGE_NAME = '@yudaocode/univer-runtime-bundle';
 
 export const RUNTIME = Object.freeze({
   univer: '1.6.2',
@@ -25,11 +27,21 @@ export type BrowserEntryName =
 
 export type BrowserStyleReleasePolicy = 'workbench' | 'all' | 'never';
 
+export interface IBrowserXlsxFidelitySummary {
+  supportedChartTypes: string[];
+  supportedPrintFields: string[];
+  supportedFormulaFeatures: string[];
+  supportedColorModes: string[];
+  knownLimitations?: string[];
+}
+
 export interface IBrowserManifestEntry {
   api: number;
   entry: string;
   style: string;
   io: Record<string, boolean>;
+  /** Synchronous JS chunk relative paths statically imported by `entry`, pre-verified with SRI before `import()` */
+  syncFiles?: string[];
   description?: string;
 }
 
@@ -48,7 +60,13 @@ export interface IBrowserManifest {
       standardFontDataUrl: string;
     };
   };
+  xlsxFidelity?: IBrowserXlsxFidelitySummary;
   files: Record<string, { size: number; integrity: string }>;
+}
+
+export interface IValidateBrowserManifestOptions {
+  expectedVersion?: string;
+  expectedName?: string;
 }
 
 const WORKBENCH_ENTRIES = new Set<BrowserEntryName>([
@@ -87,13 +105,97 @@ export function normalizeBaseUrl(baseUrl?: string): string {
   return resolved.endsWith('/') ? resolved : `${resolved}/`;
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Verifies raw `manifest.json` text or bytes against a pinned W3C SRI digest (`sha256-...`, `sha384-...`, or `sha512-...`).
+ * Throws an `Error` with `code = 'MANIFEST_INTEGRITY_MISMATCH'` when tampered or mismatched.
+ */
+export async function verifyManifestIntegrity(
+  rawManifest: string | Uint8Array | ArrayBuffer,
+  expectedIntegrity: string
+): Promise<void> {
+  const trimmed = String(expectedIntegrity || '').trim();
+  if (!trimmed) {
+    const err = new Error('清单完整性校验失败：expectedManifestIntegrity 不能为空') as Error & {
+      code: string;
+    };
+    err.code = 'MANIFEST_INTEGRITY_MISMATCH';
+    throw err;
+  }
+  const bytes =
+    typeof rawManifest === 'string'
+      ? new TextEncoder().encode(rawManifest)
+      : rawManifest instanceof Uint8Array
+        ? rawManifest
+        : new Uint8Array(rawManifest);
+
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  const algoMap: Record<string, string> = {
+    sha256: 'SHA-256',
+    sha384: 'SHA-384',
+    sha512: 'SHA-512',
+  };
+
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) {
+    const err = new Error('当前运行环境不支持 WebCrypto subtle.digest，无法校验清单完整性摘要') as Error & {
+      code: string;
+    };
+    err.code = 'MANIFEST_INTEGRITY_MISMATCH';
+    throw err;
+  }
+
+  let supportedTokenChecked = false;
+  for (const token of tokens) {
+    const match = /^(sha256|sha384|sha512)-([A-Za-z0-9+/=_-]+)$/.exec(token);
+    if (!match) continue;
+    supportedTokenChecked = true;
+    const [, prefix, expectedB64] = match;
+    const digestBuf = await subtle.digest(algoMap[prefix], bytes as BufferSource);
+    const actualB64 = bytesToBase64(new Uint8Array(digestBuf));
+    const normExpected = expectedB64.replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+    const normActual = actualB64.replace(/=+$/, '');
+    if (normActual === normExpected) {
+      return;
+    }
+  }
+
+  const err = new Error(
+    supportedTokenChecked
+      ? `清单 manifest.json 完整性摘要不匹配：期望 ${trimmed}`
+      : `不支持的清单完整性摘要算法：${trimmed}`
+  ) as Error & { code: string };
+  err.code = 'MANIFEST_INTEGRITY_MISMATCH';
+  throw err;
+}
+
 export function validateBrowserManifest(
   manifest: unknown,
-  expectedVersion?: string
+  expectedVersionOrOptions?: string | IValidateBrowserManifestOptions,
+  maybeExpectedName?: string
 ): IBrowserManifest {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new Error('清单 manifest 无效：必须是非空对象');
   }
+  const expectedVersion =
+    typeof expectedVersionOrOptions === 'string'
+      ? expectedVersionOrOptions
+      : expectedVersionOrOptions?.expectedVersion;
+  const expectedName =
+    typeof expectedVersionOrOptions === 'object' && expectedVersionOrOptions !== null
+      ? expectedVersionOrOptions.expectedName ?? maybeExpectedName
+      : maybeExpectedName;
+
   const m = manifest as Partial<IBrowserManifest>;
   if (
     typeof m.version !== 'string' ||
@@ -106,6 +208,13 @@ export function validateBrowserManifest(
     Array.isArray(m.files)
   ) {
     throw new Error('清单 manifest 结构不完整：缺少 version、entries 或 files');
+  }
+  const requiredName = expectedName ?? DEFAULT_BROWSER_PACKAGE_NAME;
+  if (typeof m.name !== 'string' || !m.name.trim()) {
+    throw new Error('清单 manifest 结构不完整：缺少 name');
+  }
+  if (m.name !== requiredName) {
+    throw new Error(`清单 manifest 包名不匹配：期望 name=${requiredName}，实际 name=${m.name}`);
   }
   if (expectedVersion !== undefined && m.version !== expectedVersion) {
     throw new Error(
@@ -158,41 +267,71 @@ function resolveManifestFileIntegrity(
   return integrity;
 }
 
+export interface IFetchBrowserManifestOptions {
+  expectedVersion?: string;
+  expectedName?: string;
+  expectedManifestIntegrity?: string;
+}
+
 export function fetchBrowserManifest(
   baseUrl?: string,
-  expectedVersion?: string
+  expectedVersionOrOptions?: string | IFetchBrowserManifestOptions
 ): Promise<IBrowserManifest> {
   const base = normalizeBaseUrl(baseUrl);
-  let task = manifestCache.get(base);
+  const opts: IFetchBrowserManifestOptions =
+    typeof expectedVersionOrOptions === 'string'
+      ? { expectedVersion: expectedVersionOrOptions }
+      : expectedVersionOrOptions ?? {};
+  const cacheKey = `${base}::${opts.expectedManifestIntegrity ?? ''}`;
+
+  let task = manifestCache.get(cacheKey);
   if (!task) {
     task = fetch(`${base}manifest.json`, { cache: 'no-cache', mode: 'cors' })
       .then(async (res) => {
         if (!res.ok) {
           throw new Error(`加载 manifest.json 失败 (HTTP ${res.status}): ${base}manifest.json`);
         }
-        return validateBrowserManifest(await res.json());
+        const rawText = await res.text();
+        if (opts.expectedManifestIntegrity) {
+          await verifyManifestIntegrity(rawText, opts.expectedManifestIntegrity);
+        }
+        return validateBrowserManifest(JSON.parse(rawText), {
+          expectedName: opts.expectedName,
+        });
       })
       .catch((err) => {
-        manifestCache.delete(base);
+        manifestCache.delete(cacheKey);
         throw err;
       });
-    manifestCache.set(base, task);
+    manifestCache.set(cacheKey, task);
   }
-  return expectedVersion !== undefined
-    ? task.then((m) => validateBrowserManifest(m, expectedVersion))
+  return opts.expectedVersion !== undefined || opts.expectedName !== undefined
+    ? task.then((m) =>
+        validateBrowserManifest(m, {
+          expectedVersion: opts.expectedVersion,
+          expectedName: opts.expectedName,
+        })
+      )
     : task;
 }
 
 export async function resolveBrowserManifest(
   baseUrl?: string,
   providedManifest?: IBrowserManifest | Promise<IBrowserManifest>,
-  expectedVersion?: string
+  expectedVersionOrOptions?: string | IFetchBrowserManifestOptions
 ): Promise<IBrowserManifest> {
+  const opts: IFetchBrowserManifestOptions =
+    typeof expectedVersionOrOptions === 'string'
+      ? { expectedVersion: expectedVersionOrOptions }
+      : expectedVersionOrOptions ?? {};
   if (providedManifest !== undefined) {
     const resolved = await providedManifest;
-    return validateBrowserManifest(resolved, expectedVersion);
+    return validateBrowserManifest(resolved, {
+      expectedVersion: opts.expectedVersion,
+      expectedName: opts.expectedName,
+    });
   }
-  return fetchBrowserManifest(baseUrl, expectedVersion);
+  return fetchBrowserManifest(baseUrl, opts);
 }
 
 export function ensureStylesheetLoaded(
@@ -282,13 +421,19 @@ export function getStylesheetRefCount(href: string): number {
   return styleRefState.get(href)?.refCount ?? 0;
 }
 
-export function ensureModulePreloaded(href: string, integrity?: string): Promise<void> {
+export function ensureModulePreloaded(
+  href: string,
+  integrity?: string,
+  chunkLabel?: string
+): Promise<void> {
   if (typeof document === 'undefined') {
     return Promise.resolve();
   }
   const cacheKey = `${href}::${integrity ?? ''}`;
   const cached = modulePreloadCache.get(cacheKey);
   if (cached) return cached;
+
+  const targetDesc = chunkLabel ? `同步依赖分块 "${chunkLabel}"` : '入口脚本';
 
   const task = new Promise<void>((resolve, reject) => {
     const probe = document.createElement('link');
@@ -311,7 +456,11 @@ export function ensureModulePreloaded(href: string, integrity?: string): Promise
         })
         .catch((err) => {
           modulePreloadCache.delete(cacheKey);
-          reject(new Error(`入口脚本加载或 SRI 完整性校验失败: ${href} (${err?.message || String(err)})`));
+          reject(
+            new Error(
+              `${targetDesc}加载或 SRI 完整性校验失败: ${href} (${err?.message || String(err)})`
+            )
+          );
         });
       return;
     }
@@ -326,7 +475,7 @@ export function ensureModulePreloaded(href: string, integrity?: string): Promise
     probe.onerror = () => {
       modulePreloadCache.delete(cacheKey);
       probe.remove();
-      reject(new Error(`入口脚本加载或 SRI 完整性校验失败: ${href}`));
+      reject(new Error(`${targetDesc}加载或 SRI 完整性校验失败: ${href}`));
     };
     document.head.appendChild(probe);
   });
@@ -340,6 +489,8 @@ export interface ILoadBrowserEntryOptions {
   /** Optional pre-fetched manifest to reuse directly without a second `manifest.json` request */
   manifest?: IBrowserManifest | Promise<IBrowserManifest>;
   expectedVersion?: string;
+  expectedName?: string;
+  expectedManifestIntegrity?: string;
   expectedApi?: number;
   verifyIntegrity?: boolean;
   /** Set `false` when caller manages stylesheet lifecycle separately via `acquireEntryStyle`. Default: `true` */
@@ -356,7 +507,11 @@ export async function loadBrowserEntry<T = any>(
   }
 > {
   const base = normalizeBaseUrl(options.baseUrl);
-  const manifest = await resolveBrowserManifest(base, options.manifest, options.expectedVersion);
+  const manifest = await resolveBrowserManifest(base, options.manifest, {
+    expectedVersion: options.expectedVersion,
+    expectedName: options.expectedName,
+    expectedManifestIntegrity: options.expectedManifestIntegrity,
+  });
   const entryMeta = resolveManifestEntry(manifest, entryName, base, options.expectedApi);
   const useSri = options.verifyIntegrity !== false;
   const entryIntegrity = resolveManifestFileIntegrity(
@@ -364,6 +519,24 @@ export async function loadBrowserEntry<T = any>(
     entryMeta.entry,
     options.verifyIntegrity
   );
+
+  // Resolve synchronous dependency chunk integrities upfront (fails closed before touching network/DOM)
+  const syncChunks: Array<{ rel: string; url: string; integrity?: string }> = [];
+  if (Array.isArray(entryMeta.syncFiles)) {
+    for (const relChunk of entryMeta.syncFiles) {
+      if (!relChunk || relChunk === entryMeta.entry || relChunk === entryMeta.style) continue;
+      const chunkIntegrity = resolveManifestFileIntegrity(
+        manifest,
+        relChunk,
+        options.verifyIntegrity
+      );
+      syncChunks.push({
+        rel: relChunk,
+        url: `${base}${relChunk}`,
+        integrity: chunkIntegrity,
+      });
+    }
+  }
 
   if (options.loadStyle !== false && entryMeta.style) {
     const styleIntegrity = resolveManifestFileIntegrity(
@@ -386,8 +559,15 @@ export async function loadBrowserEntry<T = any>(
         : canonicalEntryUrl;
 
     loadTask = (async () => {
-      if (useSri && entryIntegrity) {
-        await ensureModulePreloaded(importUrl, entryIntegrity);
+      if (useSri) {
+        for (const chunk of syncChunks) {
+          if (chunk.integrity) {
+            await ensureModulePreloaded(chunk.url, chunk.integrity, chunk.rel);
+          }
+        }
+        if (entryIntegrity) {
+          await ensureModulePreloaded(importUrl, entryIntegrity);
+        }
       }
       const mod = await import(importUrl);
       if (
@@ -404,9 +584,13 @@ export async function loadBrowserEntry<T = any>(
     })().catch((err) => {
       moduleCache.delete(moduleKey);
       modulePreloadCache.delete(`${importUrl}::${entryIntegrity ?? ''}`);
+      for (const chunk of syncChunks) {
+        modulePreloadCache.delete(`${chunk.url}::${chunk.integrity ?? ''}`);
+      }
       if (typeof document !== 'undefined') {
+        const urlsToClean = new Set([importUrl, ...syncChunks.map((c) => c.url)]);
         for (const el of Array.from(document.querySelectorAll('link[rel="modulepreload"]'))) {
-          if ((el as HTMLLinkElement).href === importUrl) {
+          if (urlsToClean.has((el as HTMLLinkElement).href)) {
             el.remove();
           }
         }
@@ -474,6 +658,8 @@ export interface IMountBrowserEntryOptions {
   /** Optional pre-fetched manifest to reuse directly without a second `manifest.json` request */
   manifest?: IBrowserManifest | Promise<IBrowserManifest>;
   expectedVersion?: string;
+  expectedName?: string;
+  expectedManifestIntegrity?: string;
   expectedApi?: number;
   verifyIntegrity?: boolean;
   styleReleasePolicy?: BrowserStyleReleasePolicy;
@@ -494,7 +680,11 @@ export async function mountBrowserEntry<THandle = any>(
   }
 
   const base = normalizeBaseUrl(options.baseUrl);
-  const manifest = await resolveBrowserManifest(base, options.manifest, options.expectedVersion);
+  const manifest = await resolveBrowserManifest(base, options.manifest, {
+    expectedVersion: options.expectedVersion,
+    expectedName: options.expectedName,
+    expectedManifestIntegrity: options.expectedManifestIntegrity,
+  });
   const entryMeta = resolveManifestEntry(manifest, entryName, base, options.expectedApi);
   resolveManifestFileIntegrity(manifest, entryMeta.entry, options.verifyIntegrity);
   const policy = options.styleReleasePolicy ?? 'workbench';
@@ -519,6 +709,8 @@ export async function mountBrowserEntry<THandle = any>(
       baseUrl: base,
       manifest,
       expectedVersion: options.expectedVersion,
+      expectedName: options.expectedName,
+      expectedManifestIntegrity: options.expectedManifestIntegrity,
       expectedApi: options.expectedApi,
       verifyIntegrity: options.verifyIntegrity,
       loadStyle: false,
@@ -604,22 +796,72 @@ export interface IBrowserLoaderOptions {
   /** Optional pre-fetched manifest (object or Promise) reused across all loader operations without fetching `manifest.json` again */
   manifest?: IBrowserManifest | Promise<IBrowserManifest>;
   expectedVersion?: string;
+  /** Optional expected package name in `manifest.name` (defaults to `'@yudaocode/univer-runtime-bundle'`) */
+  expectedName?: string;
+  /** Optional pinned W3C SRI digest (`sha384-...`) verified against raw `manifest.json` bytes before parsing */
+  expectedManifestIntegrity?: string;
   verifyIntegrity?: boolean;
   styleReleasePolicy?: BrowserStyleReleasePolicy;
   expectedApis?: Partial<Record<BrowserEntryName, number>>;
 }
 
-export function createBrowserLoader(baseUrl?: string, loaderOptions: IBrowserLoaderOptions = {}) {
+export interface IBrowserLoader {
+  readonly baseUrl: string;
+  getManifest(): Promise<IBrowserManifest>;
+  loadEntry<T = any>(
+    entryName: BrowserEntryName,
+    opts?: Omit<ILoadBrowserEntryOptions, 'baseUrl'>
+  ): Promise<
+    T & {
+      RUNTIME: { univer: string; version: string; api: number; entry: string };
+      manifest: IBrowserManifest;
+    }
+  >;
+  acquireEntryStyle(
+    entryName: BrowserEntryName,
+    opts?: {
+      manifest?: IBrowserManifest | Promise<IBrowserManifest>;
+      expectedVersion?: string;
+      expectedName?: string;
+      expectedManifestIntegrity?: string;
+      expectedApi?: number;
+      verifyIntegrity?: boolean;
+      styleReleasePolicy?: BrowserStyleReleasePolicy;
+    }
+  ): Promise<() => void>;
+  getStyleRefCount(entryName: BrowserEntryName): Promise<number>;
+  mountEntry<THandle = any>(
+    entryName: BrowserEntryName,
+    container: HTMLElement,
+    opts?: IMountBrowserEntryOptions
+  ): Promise<THandle>;
+  mountDesigner<THandle = any>(
+    container: HTMLElement,
+    opts: IMountBrowserDesignerOptions
+  ): Promise<THandle>;
+}
+
+export function createBrowserLoader(
+  baseUrl?: string,
+  loaderOptions: IBrowserLoaderOptions = {}
+): IBrowserLoader {
   const base = normalizeBaseUrl(baseUrl);
   const defaultManifest = loaderOptions.manifest;
   const defaultExpectedVersion = loaderOptions.expectedVersion;
+  const defaultExpectedName = loaderOptions.expectedName;
+  const defaultExpectedManifestIntegrity = loaderOptions.expectedManifestIntegrity;
   const defaultVerify = loaderOptions.verifyIntegrity;
   const defaultPolicy = loaderOptions.styleReleasePolicy ?? 'workbench';
   const expectedApis = loaderOptions.expectedApis ?? {};
 
   return {
     baseUrl: base,
-    getManifest: () => resolveBrowserManifest(base, defaultManifest, defaultExpectedVersion),
+    getManifest: () =>
+      resolveBrowserManifest(base, defaultManifest, {
+        expectedVersion: defaultExpectedVersion,
+        expectedName: defaultExpectedName,
+        expectedManifestIntegrity: defaultExpectedManifestIntegrity,
+      }),
     loadEntry: <T = any>(
       entryName: BrowserEntryName,
       opts?: Omit<ILoadBrowserEntryOptions, 'baseUrl'>
@@ -627,6 +869,8 @@ export function createBrowserLoader(baseUrl?: string, loaderOptions: IBrowserLoa
       loadBrowserEntry<T>(entryName, {
         manifest: defaultManifest,
         expectedVersion: defaultExpectedVersion,
+        expectedName: defaultExpectedName,
+        expectedManifestIntegrity: defaultExpectedManifestIntegrity,
         verifyIntegrity: defaultVerify,
         expectedApi: expectedApis[entryName],
         ...opts,
@@ -637,16 +881,19 @@ export function createBrowserLoader(baseUrl?: string, loaderOptions: IBrowserLoa
       opts?: {
         manifest?: IBrowserManifest | Promise<IBrowserManifest>;
         expectedVersion?: string;
+        expectedName?: string;
+        expectedManifestIntegrity?: string;
         expectedApi?: number;
         verifyIntegrity?: boolean;
         styleReleasePolicy?: BrowserStyleReleasePolicy;
       }
     ) => {
-      const manifest = await resolveBrowserManifest(
-        base,
-        opts?.manifest ?? defaultManifest,
-        opts?.expectedVersion ?? defaultExpectedVersion
-      );
+      const manifest = await resolveBrowserManifest(base, opts?.manifest ?? defaultManifest, {
+        expectedVersion: opts?.expectedVersion ?? defaultExpectedVersion,
+        expectedName: opts?.expectedName ?? defaultExpectedName,
+        expectedManifestIntegrity:
+          opts?.expectedManifestIntegrity ?? defaultExpectedManifestIntegrity,
+      });
       const entryMeta = resolveManifestEntry(
         manifest,
         entryName,
@@ -667,7 +914,11 @@ export function createBrowserLoader(baseUrl?: string, loaderOptions: IBrowserLoa
       return () => release(removeOnZero);
     },
     getStyleRefCount: async (entryName: BrowserEntryName) => {
-      const manifest = await resolveBrowserManifest(base, defaultManifest, defaultExpectedVersion);
+      const manifest = await resolveBrowserManifest(base, defaultManifest, {
+        expectedVersion: defaultExpectedVersion,
+        expectedName: defaultExpectedName,
+        expectedManifestIntegrity: defaultExpectedManifestIntegrity,
+      });
       const entryMeta = manifest.entries[entryName];
       if (!entryMeta?.style) return 0;
       return getStylesheetRefCount(`${base}${entryMeta.style}`);
@@ -675,11 +926,13 @@ export function createBrowserLoader(baseUrl?: string, loaderOptions: IBrowserLoa
     mountEntry: <THandle = any>(
       entryName: BrowserEntryName,
       container: HTMLElement,
-      opts?: Omit<IMountBrowserEntryOptions, 'baseUrl'>
+      opts?: IMountBrowserEntryOptions
     ) =>
       mountBrowserEntry<THandle>(entryName, container, {
         manifest: defaultManifest,
         expectedVersion: defaultExpectedVersion,
+        expectedName: defaultExpectedName,
+        expectedManifestIntegrity: defaultExpectedManifestIntegrity,
         verifyIntegrity: defaultVerify,
         styleReleasePolicy: defaultPolicy,
         expectedApi: expectedApis[entryName],
@@ -688,11 +941,13 @@ export function createBrowserLoader(baseUrl?: string, loaderOptions: IBrowserLoa
       }),
     mountDesigner: <THandle = any>(
       container: HTMLElement,
-      opts: Omit<IMountBrowserDesignerOptions, 'baseUrl'>
+      opts: IMountBrowserDesignerOptions
     ) =>
       mountBrowserDesigner<THandle>(container, {
         manifest: defaultManifest,
         expectedVersion: defaultExpectedVersion,
+        expectedName: defaultExpectedName,
+        expectedManifestIntegrity: defaultExpectedManifestIntegrity,
         verifyIntegrity: defaultVerify,
         styleReleasePolicy: defaultPolicy,
         expectedApi: expectedApis[resolveEntryForMount(opts.type, opts.mode ?? 'workbench')],

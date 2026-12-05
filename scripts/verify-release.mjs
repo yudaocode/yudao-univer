@@ -53,7 +53,7 @@ function scanExternalImports(dir, declared, undeclared, baseDir) {
       scanExternalImports(full, declared, undeclared, baseDir);
     } else if (/\.(?:js|mjs|cjs)$/.test(ent.name)) {
       const src = fs.readFileSync(full, 'utf8');
-      const re = /(?:from\s+|import\s*\(\s*|require\s*\(\s*)["']([^"']+)["']/g;
+      const re = /(?:(?:^|[;\n])\s*(?:import|export)\s+[^"';\n]*?\bfrom\s+|import\s*\(\s*|require\s*\(\s*)["']([^"']+)["']/g;
       let m;
       while ((m = re.exec(src))) {
         const spec = m[1];

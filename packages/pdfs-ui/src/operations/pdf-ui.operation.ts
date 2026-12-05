@@ -23,6 +23,8 @@ import {
   ReplacePdfSnapshotCommand,
 } from '@yudaocode/univer-pdfs';
 import {
+  clampPdfModalTab,
+  type IPdfIoModalConfig,
   IPdfsUIFeatureService,
   type IResolvedPdfsUIFeatures,
   type IUniverPdfsUIFeatures,
@@ -59,14 +61,21 @@ export const TogglePdfInspectorOperation: IOperation = {
   },
 };
 
-export const OpenPdfPreviewOperation: IOperation<{ tab?: PdfModalTabMode }> = {
+export interface IOpenPdfPreviewOperationParams {
+  tab?: PdfModalTabMode;
+  ioModal?: IPdfIoModalConfig;
+}
+
+export const OpenPdfPreviewOperation: IOperation<IOpenPdfPreviewOperationParams> = {
   id: 'pdfs-ui.operation.open-preview',
   type: CommandType.OPERATION,
   handler: (accessor: IAccessor, params) => {
     const selectionService = accessor.get(IPdfSelectionService);
     selectionService.commitActiveEditing();
     selectionService.setEditingElement(null);
-    accessor.get(IPdfsUIFeatureService).setModalTab(params?.tab ?? 'preview');
+    const featureService = accessor.get(IPdfsUIFeatureService);
+    const effectiveIoModal = featureService.applyModalOpenConfig(params?.ioModal);
+    featureService.setModalTab(clampPdfModalTab(params?.tab, effectiveIoModal));
     selectionService.setPreviewOpen(true);
     return true;
   },
@@ -74,11 +83,12 @@ export const OpenPdfPreviewOperation: IOperation<{ tab?: PdfModalTabMode }> = {
 
 export async function readBrowserFileAsOverlayOutcome(
   file: File,
-  options?: { password?: string }
+  options?: { password?: string; signal?: AbortSignal }
 ): Promise<IPdfImportOutcome> {
   const validated = await importPdfSource(file, {
     fileName: file.name,
     password: options?.password,
+    signal: options?.signal,
   });
   return {
     mode: 'overlay',
@@ -93,6 +103,8 @@ export interface IUploadBasePdfOperationParams {
   password?: string;
   target?: PdfIoTarget;
   unitId?: string;
+  signal?: AbortSignal;
+  ioModal?: IPdfIoModalConfig;
 }
 
 export const UploadBasePdfOperation: IOperation<
@@ -110,7 +122,8 @@ export const UploadBasePdfOperation: IOperation<
     selectionService.setEditingElement(null);
 
     if (!params?.file) {
-      featureService.setModalTab('import');
+      const effectiveIoModal = featureService.applyModalOpenConfig(params?.ioModal);
+      featureService.setModalTab(clampPdfModalTab('import', effectiveIoModal));
       selectionService.setPreviewOpen(true);
       return true;
     }
@@ -129,8 +142,12 @@ export const UploadBasePdfOperation: IOperation<
         snapshot: unit.save(),
         target: params.target,
         password: params.password,
+        signal: params.signal,
       })
       .then((outcome) => {
+        if (params.signal?.aborted) {
+          return false;
+        }
         if (outcome.mode === 'snapshot') {
           return commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
             unitId: unit.getUnitId(),
@@ -453,6 +470,7 @@ export const UpdatePdfUIFeaturesOperation: IOperation<{
   features?: IUniverPdfsUIFeatures;
   patch?: Partial<IResolvedPdfsUIFeatures>;
   editorEnabled?: boolean;
+  ioModal?: IPdfIoModalConfig;
 }> = {
   id: 'pdfs-ui.operation.update-features',
   type: CommandType.OPERATION,
@@ -465,6 +483,9 @@ export const UpdatePdfUIFeaturesOperation: IOperation<{
     }
     if (typeof params?.editorEnabled === 'boolean') {
       featureService.setEditorEnabled(params.editorEnabled);
+    }
+    if (params?.ioModal !== undefined) {
+      featureService.setIoModalConfig(params.ioModal);
     }
     return true;
   },

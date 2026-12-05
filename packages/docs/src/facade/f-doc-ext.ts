@@ -59,6 +59,7 @@ import {
   type IDocTableRowLoopConfig,
   type IDocTableSummary,
   type IDocTemplateMetadata,
+  type IDocTemplateSummary,
   type IDocTrackRevision,
   type IDocVersionSnapshot,
   InsertDocBookmarkCommand,
@@ -309,6 +310,7 @@ import {
   ReplyDocCommentCommand,
   ResolveDocCommentCommand,
   SetDocTitlePropertiesCommand,
+  summarizeDocTemplate,
   ToggleDocSubscriptCommand,
   ToggleDocSuperscriptCommand,
   UpdateDocHyperlinkCommand,
@@ -350,6 +352,10 @@ export class FEnterpriseDoc {
 
   getTemplateMetadata(): IDocTemplateMetadata {
     return this._injector.get(IDocSdtService).getTemplateMetadata(this.getId());
+  }
+
+  summarizeTemplate(): IDocTemplateSummary {
+    return summarizeDocTemplate(this.save());
   }
 
   getTables(): IDocTableSummary[] {
@@ -536,12 +542,20 @@ export class FEnterpriseDoc {
 
   async importDocFileWithReport(
     file: File,
-    options?: { target?: DocIoTarget }
+    options?: { target?: DocIoTarget; signal?: AbortSignal }
   ): Promise<IDocImportOutcomeReport> {
     const outcome = await this._injector.get(IDocIoService).importDocWithReport(file, {
       unitId: this.getId(),
       target: options?.target,
+      signal: options?.signal,
     });
+    if (options?.signal?.aborted) {
+      const err =
+        typeof DOMException !== 'undefined'
+          ? new DOMException('The operation was aborted.', 'AbortError')
+          : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+      throw err;
+    }
     if (outcome.documentData.body) {
       this._commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
         unitId: this.getId(),
@@ -553,7 +567,7 @@ export class FEnterpriseDoc {
 
   async importDocFile(
     file: File,
-    options?: { target?: DocIoTarget }
+    options?: { target?: DocIoTarget; signal?: AbortSignal }
   ): Promise<Partial<IDocumentData>> {
     const outcome = await this.importDocFileWithReport(file, options);
     return outcome.documentData;
@@ -561,7 +575,7 @@ export class FEnterpriseDoc {
 
   async exportDocx(
     data?: Record<string, unknown>,
-    options?: { target?: DocIoTarget; signatureImageDataUrl?: string }
+    options?: { target?: DocIoTarget; signatureImageDataUrl?: string; signal?: AbortSignal }
   ): Promise<Uint8Array> {
     return this._injector.get(IDocIoService).exportDoc({
       unitId: this.getId(),
@@ -572,12 +586,13 @@ export class FEnterpriseDoc {
         ? { signatureImageDataUrl: options.signatureImageDataUrl }
         : undefined,
       target: options?.target,
+      signal: options?.signal,
     });
   }
 
   async exportPdf(
     pdfOptions?: IDocPdfExportOptions,
-    options?: { target?: DocIoTarget; data?: Record<string, unknown> }
+    options?: { target?: DocIoTarget; data?: Record<string, unknown>; signal?: AbortSignal }
   ): Promise<Uint8Array> {
     return this._injector.get(IDocIoService).exportDoc({
       unitId: this.getId(),
@@ -586,6 +601,7 @@ export class FEnterpriseDoc {
       data: options?.data ?? pdfOptions?.data,
       pdfOptions,
       target: options?.target,
+      signal: options?.signal,
     });
   }
 

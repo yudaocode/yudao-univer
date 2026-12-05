@@ -161,8 +161,35 @@ const yudaoWorkspaceSourcePlugin = {
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
+// 1. Build standalone zero-chunk `browser/index.js` so `<link rel="modulepreload" href="index.js" integrity>`
+//    makes zero unverified chunk subrequests.
+const indexResult = await esbuild.build({
+  entryPoints: { index: ENTRIES.index.source },
+  bundle: true,
+  splitting: false,
+  format: 'esm',
+  platform: 'browser',
+  minify: true,
+  target: 'es2020',
+  legalComments: 'none',
+  define: {
+    'process.env.NODE_ENV': '"production"',
+    __YUDAO_RUNTIME_VERSION__: JSON.stringify(VERSION),
+  },
+  metafile: true,
+  logLevel: 'warning',
+  outfile: path.join(outDir, 'index.js'),
+});
+
+// 2. Build the 6 surface entries with shared code-splitting chunks
+const surfaceEntryPoints = Object.fromEntries(
+  Object.entries(ENTRIES)
+    .filter(([name]) => name !== 'index')
+    .map(([name, cfg]) => [name, cfg.source])
+);
+
 const result = await esbuild.build({
-  entryPoints: Object.fromEntries(Object.entries(ENTRIES).map(([name, cfg]) => [name, cfg.source])),
+  entryPoints: surfaceEntryPoints,
   bundle: true,
   splitting: true,
   format: 'esm',
@@ -196,9 +223,14 @@ const result = await esbuild.build({
   },
 });
 
+const combinedOutputs = {
+  ...indexResult.metafile.outputs,
+  ...result.metafile.outputs,
+};
+
 // Verify zero unbundled external imports in any browser JS output
 const externalImports = [];
-for (const [outKey, outMeta] of Object.entries(result.metafile.outputs)) {
+for (const [outKey, outMeta] of Object.entries(combinedOutputs)) {
   if (!outKey.endsWith('.js')) continue;
   for (const imp of outMeta.imports ?? []) {
     if (imp.external) {
@@ -208,6 +240,12 @@ for (const [outKey, outMeta] of Object.entries(result.metafile.outputs)) {
 }
 if (externalImports.length > 0) {
   throw new Error(`Browser bundle has unbundled external imports: ${externalImports.join(', ')}`);
+}
+
+// Verify index.js has zero chunk imports
+const indexCode = fs.readFileSync(path.join(outDir, 'index.js'), 'utf8');
+if (/(?:^|;)\s*import\s*["']/.test(indexCode)) {
+  throw new Error('browser/index.js must be self-contained with zero static chunk imports');
 }
 
 // Verify single @univerjs/core instance across metafile inputs
@@ -258,10 +296,110 @@ if (!workerCode.includes(`"${pdfjsVersion}"`)) {
   throw new Error(`pdf.worker.min.js version mismatch (expected ${pdfjsVersion})`);
 }
 
-// Verify index.js has zero static Univer imports (stays ultra-small < 10 KB)
+// Verify index.js stays ultra-small (< 15 KB)
 const indexStat = fs.statSync(path.join(outDir, 'index.js'));
 if (indexStat.size > 15 * 1024) {
   throw new Error(`browser/index.js should be lightweight bootstrap (<15 KB), got ${indexStat.size} bytes`);
+}
+
+// Emit public `.d.ts` sidecars inside `browser/` for TypeScript / `vue-tsc` resolution (`U1`)
+const browserDtsFiles = {
+  'browser-types.d.ts': `export * from '../lib/types/browser-types';\n`,
+  'index.d.ts': [
+    `import type { BrowserLoaderIndexModule } from './browser-types';`,
+    `export * from './browser-types';`,
+    `export declare const DEFAULT_BROWSER_PACKAGE_NAME: BrowserLoaderIndexModule['DEFAULT_BROWSER_PACKAGE_NAME'];`,
+    `export declare const RUNTIME: BrowserLoaderIndexModule['RUNTIME'];`,
+    `export declare const isWorkbenchEntry: BrowserLoaderIndexModule['isWorkbenchEntry'];`,
+    `export declare const shouldReleaseEntryStyle: BrowserLoaderIndexModule['shouldReleaseEntryStyle'];`,
+    `export declare const normalizeBaseUrl: BrowserLoaderIndexModule['normalizeBaseUrl'];`,
+    `export declare const verifyManifestIntegrity: BrowserLoaderIndexModule['verifyManifestIntegrity'];`,
+    `export declare const validateBrowserManifest: BrowserLoaderIndexModule['validateBrowserManifest'];`,
+    `export declare const fetchBrowserManifest: BrowserLoaderIndexModule['fetchBrowserManifest'];`,
+    `export declare const resolveBrowserManifest: BrowserLoaderIndexModule['resolveBrowserManifest'];`,
+    `export declare const ensureStylesheetLoaded: BrowserLoaderIndexModule['ensureStylesheetLoaded'];`,
+    `export declare const acquireStylesheet: BrowserLoaderIndexModule['acquireStylesheet'];`,
+    `export declare const getStylesheetRefCount: BrowserLoaderIndexModule['getStylesheetRefCount'];`,
+    `export declare const ensureModulePreloaded: BrowserLoaderIndexModule['ensureModulePreloaded'];`,
+    `export declare const loadBrowserEntry: BrowserLoaderIndexModule['loadBrowserEntry'];`,
+    `export declare const mountBrowserEntry: BrowserLoaderIndexModule['mountBrowserEntry'];`,
+    `export declare const resolveEntryForMount: BrowserLoaderIndexModule['resolveEntryForMount'];`,
+    `export declare const mountBrowserDesigner: BrowserLoaderIndexModule['mountBrowserDesigner'];`,
+    `export declare const createBrowserLoader: BrowserLoaderIndexModule['createBrowserLoader'];`,
+    '',
+  ].join('\n'),
+  'sheets.d.ts': [
+    `import type { BrowserSheetsEntryModule } from './browser-types';`,
+    `export type { BrowserSheetsHandle, IBrowserSheetsHandle, IBrowserSheetsIo, IBrowserSheetsMountOptions } from './browser-types';`,
+    `export declare const RUNTIME: BrowserSheetsEntryModule['RUNTIME'];`,
+    `export declare const io: BrowserSheetsEntryModule['io'];`,
+    `export declare const createEmptySnapshot: BrowserSheetsEntryModule['createEmptySnapshot'];`,
+    `export declare const listCharts: BrowserSheetsEntryModule['listCharts'];`,
+    `export declare const mountWorkbook: BrowserSheetsEntryModule['mountWorkbook'];`,
+    `export { anchorCellToSheetPx, BrowserSnapshotLoadError, exportXlsxBytesWithReport, paginateAllWorksheets, paginateWorkbookSnapshot, sheetPxToAnchorCell, XLSX_FIDELITY_DECLARATION, XlsxExportError } from '../lib/types/index';`,
+    '',
+  ].join('\n'),
+  'sheets-workbench.d.ts': [
+    `import type { BrowserSheetsWorkbenchEntryModule } from './browser-types';`,
+    `export type { BrowserSheetsWorkbenchHandle, IBrowserSheetsWorkbenchHandle, IBrowserSheetsIo, IBrowserSheetsWorkbenchOptions } from './browser-types';`,
+    `export declare const RUNTIME: BrowserSheetsWorkbenchEntryModule['RUNTIME'];`,
+    `export declare const io: BrowserSheetsWorkbenchEntryModule['io'];`,
+    `export declare const createEmptySnapshot: BrowserSheetsWorkbenchEntryModule['createEmptySnapshot'];`,
+    `export declare const listCharts: BrowserSheetsWorkbenchEntryModule['listCharts'];`,
+    `export declare const mountWorkbench: BrowserSheetsWorkbenchEntryModule['mountWorkbench'];`,
+    `export declare const mountWorkbook: BrowserSheetsWorkbenchEntryModule['mountWorkbook'];`,
+    `export { anchorCellToSheetPx, BrowserSnapshotLoadError, exportXlsxBytesWithReport, paginateAllWorksheets, paginateWorkbookSnapshot, sheetPxToAnchorCell, XLSX_FIDELITY_DECLARATION, XlsxExportError } from '../lib/types/index';`,
+    '',
+  ].join('\n'),
+  'docs.d.ts': [
+    `import type { BrowserDocsEntryModule } from './browser-types';`,
+    `export type { BrowserDocsHandle, IBrowserDocsHandle, IBrowserDocsIo, IBrowserDocsMountOptions } from './browser-types';`,
+    `export declare const RUNTIME: BrowserDocsEntryModule['RUNTIME'];`,
+    `export declare const io: BrowserDocsEntryModule['io'];`,
+    `export declare const createEmptyDocument: BrowserDocsEntryModule['createEmptyDocument'];`,
+    `export declare const extractReferencedDatasetCodes: BrowserDocsEntryModule['extractReferencedDatasetCodes'];`,
+    `export declare const mountDocument: BrowserDocsEntryModule['mountDocument'];`,
+    `export { BrowserSnapshotLoadError, DocTemplateProtocolError, extractDocInlinePlaceholders, INLINE_VALUE_TOKEN_RE, parseDocBindingKey, parseSdtRangeToResolved, readDocTemplateMetadataFromSnapshot, summarizeDocTemplate } from '../lib/types/index';`,
+    '',
+  ].join('\n'),
+  'docs-workbench.d.ts': [
+    `import type { BrowserDocsWorkbenchEntryModule } from './browser-types';`,
+    `export type { BrowserDocsWorkbenchHandle, IBrowserDocsWorkbenchHandle, IBrowserDocsIo, IBrowserDocsWorkbenchOptions } from './browser-types';`,
+    `export declare const RUNTIME: BrowserDocsWorkbenchEntryModule['RUNTIME'];`,
+    `export declare const io: BrowserDocsWorkbenchEntryModule['io'];`,
+    `export declare const createEmptyDocument: BrowserDocsWorkbenchEntryModule['createEmptyDocument'];`,
+    `export declare const mountWorkbench: BrowserDocsWorkbenchEntryModule['mountWorkbench'];`,
+    `export declare const mountDocument: BrowserDocsWorkbenchEntryModule['mountDocument'];`,
+    `export { BrowserSnapshotLoadError, DocTemplateProtocolError, extractDocInlinePlaceholders, INLINE_VALUE_TOKEN_RE, parseDocBindingKey, parseSdtRangeToResolved, readDocTemplateMetadataFromSnapshot, summarizeDocTemplate } from '../lib/types/index';`,
+    '',
+  ].join('\n'),
+  'pdf.d.ts': [
+    `import type { BrowserPdfEntryModule } from './browser-types';`,
+    `export type { BrowserPdfHandle, BrowserPdfViewHandle, IBrowserPdfViewHandle, IBrowserPdfIo, IBrowserPdfViewOptions } from './browser-types';`,
+    `export declare const RUNTIME: BrowserPdfEntryModule['RUNTIME'];`,
+    `export declare const io: BrowserPdfEntryModule['io'];`,
+    `export declare const createEmptySnapshot: BrowserPdfEntryModule['createEmptySnapshot'];`,
+    `export declare const createPdfCjkFontSources: BrowserPdfEntryModule['createPdfCjkFontSources'];`,
+    `export declare const mountPdf: BrowserPdfEntryModule['mountPdf'];`,
+    `export { calculatePdfTableRowCapacity, clearPdfFontUrlCache, createPdfBrowserFidelityExpectations, createPdfBrowserFidelitySamples, DEFAULT_PDF_CJK_FONT_FAMILY, DEFAULT_PDF_CJK_FONT_FILES, DEFAULT_PDF_CJK_FONT_PACKAGE, DEFAULT_PDF_CJK_FONT_VERSION, PDF_S1_S7_FIDELITY_EXPECTATIONS, PdfRenderError } from '../lib/types/index';`,
+    '',
+  ].join('\n'),
+  'pdf-workbench.d.ts': [
+    `import type { BrowserPdfWorkbenchEntryModule } from './browser-types';`,
+    `export type { BrowserPdfWorkbenchHandle, IBrowserPdfWorkbenchHandle, IBrowserPdfIo, IBrowserPdfWorkbenchOptions } from './browser-types';`,
+    `export declare const RUNTIME: BrowserPdfWorkbenchEntryModule['RUNTIME'];`,
+    `export declare const io: BrowserPdfWorkbenchEntryModule['io'];`,
+    `export declare const createEmptySnapshot: BrowserPdfWorkbenchEntryModule['createEmptySnapshot'];`,
+    `export declare const createPdfCjkFontSources: BrowserPdfWorkbenchEntryModule['createPdfCjkFontSources'];`,
+    `export declare const mountPdf: BrowserPdfWorkbenchEntryModule['mountPdf'];`,
+    `export declare const mountWorkbench: BrowserPdfWorkbenchEntryModule['mountWorkbench'];`,
+    `export { calculatePdfTableRowCapacity, clearPdfFontUrlCache, createPdfBrowserFidelityExpectations, createPdfBrowserFidelitySamples, DEFAULT_PDF_CJK_FONT_FAMILY, DEFAULT_PDF_CJK_FONT_FILES, DEFAULT_PDF_CJK_FONT_PACKAGE, DEFAULT_PDF_CJK_FONT_VERSION, PDF_S1_S7_FIDELITY_EXPECTATIONS, PdfRenderError } from '../lib/types/index';`,
+    '',
+  ].join('\n'),
+};
+
+for (const [dtsRel, dtsContent] of Object.entries(browserDtsFiles)) {
+  fs.writeFileSync(path.join(outDir, dtsRel), dtsContent, 'utf8');
 }
 
 function measureFile(filePath) {
@@ -277,7 +415,7 @@ const allFiles = {};
 const fileStats = {};
 for (const fullPath of walkFiles(outDir).sort()) {
   const rel = path.relative(outDir, fullPath).split(path.sep).join('/');
-  if (rel === 'manifest.json') continue;
+  if (rel === 'manifest.json' || rel === 'manifest.integrity.json') continue;
   const m = measureFile(fullPath);
   fileStats[rel] = m;
   allFiles[rel] = { size: m.size, integrity: m.integrity };
@@ -292,7 +430,7 @@ for (const [name, cfg] of Object.entries(ENTRIES)) {
   }
 }
 
-// Compute static vs lazy closure per surface entry
+// Compute static vs lazy closure per surface entry (`U6`)
 const outputs = result.metafile.outputs;
 const relOut = (k) => path.relative(outDir, path.resolve(k)).split(path.sep).join('/');
 const outKeyOf = (relName) => Object.keys(outputs).find((k) => relOut(k) === relName);
@@ -312,23 +450,39 @@ function computeClosure(startKey, kinds) {
 }
 
 const entryClosure = {};
+const syncFilesByEntry = {};
 for (const [name, cfg] of Object.entries(ENTRIES)) {
   if (name === 'index') continue;
   const startKey = outKeyOf(`${name}.js`);
   const eager = new Set(computeClosure(startKey, ['import-statement']));
+  const syncJsChunks = [...eager]
+    .filter((f) => f !== `${name}.js` && f.endsWith('.js'))
+    .sort();
+  syncFilesByEntry[name] = syncJsChunks;
   if (cfg.hasStyle) eager.add(`${name}.css`);
   const total = new Set(computeClosure(startKey, ['import-statement', 'dynamic-import']));
   if (cfg.hasStyle) total.add(`${name}.css`);
-  const lazy = [...total].filter((f) => !eager.has(f));
+  const lazy = [...total].filter((f) => !eager.has(f)).sort();
   const sumBytes = (list, key) => list.reduce((acc, f) => acc + (fileStats[f]?.[key] ?? 0), 0);
   entryClosure[name] = {
     eagerFiles: eager.size,
     eagerBytes: sumBytes([...eager], 'size'),
     eagerGzipBytes: sumBytes([...eager], 'gzip'),
+    syncJsFiles: syncJsChunks,
     lazyFiles: lazy.length,
     lazyBytes: sumBytes(lazy, 'size'),
     lazyGzipBytes: sumBytes(lazy, 'gzip'),
+    lazyJsFiles: lazy,
   };
+}
+
+// Read XLSX fine-grained fidelity declaration (`U5`)
+let xlsxFidelity = undefined;
+try {
+  const sheetsMod = req(path.join(repoRoot, 'packages/sheets/lib/cjs/index.js'));
+  xlsxFidelity = sheetsMod.XLSX_FIDELITY_DECLARATION;
+} catch {
+  // Optional fallback if sheets CJS build hasn't run yet
 }
 
 // Collect bundled package versions & licenses
@@ -358,6 +512,7 @@ for (const [name, cfg] of Object.entries(ENTRIES)) {
     entry: `${name}.js`,
     style: cfg.hasStyle ? `${name}.css` : '',
     io: cfg.io,
+    syncFiles: syncFilesByEntry[name] ?? [],
   };
 }
 
@@ -376,6 +531,7 @@ const manifest = {
       standardFontDataUrl: `${PDFJS_SUBDIR}/standard_fonts/`,
     },
   },
+  ...(xlsxFidelity ? { xlsxFidelity } : {}),
   entryClosure,
   source: {
     files: sourceInfo.files,
@@ -394,15 +550,34 @@ const manifest = {
 };
 
 // Ensure root LICENSE is copied to runtime-bundle root so pnpm pack includes package/LICENSE
-// even when browser/pdfjs/LICENSE is also present in the tarball
 const repoLicense = path.join(repoRoot, 'LICENSE');
 if (fs.existsSync(repoLicense)) {
   fs.cpSync(repoLicense, path.join(pkgRoot, 'LICENSE'), { preserveTimestamps: false });
 }
 
-fs.writeFileSync(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+const manifestPath = path.join(outDir, 'manifest.json');
+const manifestRaw = `${JSON.stringify(manifest, null, 2)}\n`;
+fs.writeFileSync(manifestPath, manifestRaw, 'utf8');
+
+const manifestBytes = Buffer.from(manifestRaw, 'utf8');
+const manifestIntegrity = `sha384-${crypto.createHash('sha384').update(manifestBytes).digest('base64')}`;
+const manifestSha256 = crypto.createHash('sha256').update(manifestBytes).digest('hex');
+
+const manifestIntegrityMeta = {
+  name: pkgJson.name,
+  version: VERSION,
+  file: 'manifest.json',
+  size: manifestBytes.length,
+  integrity: manifestIntegrity,
+  sha256: manifestSha256,
+};
+fs.writeFileSync(
+  path.join(outDir, 'manifest.integrity.json'),
+  `${JSON.stringify(manifestIntegrityMeta, null, 2)}\n`,
+  'utf8'
+);
 
 const totalBytes = Object.values(fileStats).reduce((a, b) => a + b.size, 0);
 console.log(
-  `[build:browser] Built ${Object.keys(allFiles).length} self-contained browser files (${(totalBytes / 1048576).toFixed(2)} MB raw) -> ${outDir}`
+  `[build:browser] Built ${Object.keys(allFiles).length} self-contained browser files (${(totalBytes / 1048576).toFixed(2)} MB raw) -> ${outDir} | manifest.json ${manifestIntegrity}`
 );

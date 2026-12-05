@@ -34,7 +34,10 @@ import {
   ToggleDocInspectorOperation,
   UpdateDocsUIFeaturesOperation,
 } from '../operations/docs-ui.operation';
-import type { IUniverDocsUIFeatures } from '../services/docs-ui-feature.service';
+import type {
+  IDocIoModalConfig,
+  IUniverDocsUIFeatures,
+} from '../services/docs-ui-feature.service';
 import { DocInspectorPanel } from '../views/inspector/DocInspectorPanel';
 import { DocLeftSidebar } from '../views/left-sidebar/DocLeftSidebar';
 import { DocPreviewAndIoModal } from '../views/modal/DocPreviewAndIoModal';
@@ -46,6 +49,8 @@ export interface IUniverDocsExtUIConfig {
   defaultOpenInspector?: boolean;
   /** On-demand enterprise structured form & dataset features (all `false` by default) */
   features?: IUniverDocsUIFeatures;
+  /** Optional IO modal compact mode configuration (visible tabs, defaultTab, pipeline badge visibility) */
+  ioModal?: IDocIoModalConfig;
 }
 
 const DocsExtGlobalHost: React.FC = () =>

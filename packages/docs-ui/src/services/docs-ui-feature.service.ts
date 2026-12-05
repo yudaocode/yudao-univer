@@ -2,7 +2,15 @@ import { createIdentifier, Disposable } from '@univerjs/core';
 import type { DocSdtKind } from '@yudaocode/univer-docs';
 import { BehaviorSubject, type Observable } from 'rxjs';
 
-export type DocModalTabMode = 'import' | 'preview' | 'form' | 'json';
+export type DocModalTabMode = 'import' | 'export' | 'print' | 'preview' | 'form' | 'json';
+
+export type DocIoModalTabKey = 'import' | 'export' | 'print' | 'preview' | 'form' | 'json';
+
+export interface IDocIoModalConfig {
+  tabs?: DocIoModalTabKey[];
+  defaultTab?: DocModalTabMode | string;
+  showPipelineBadge?: boolean;
+}
 
 export interface IUniverDocsUIFeatures {
   /** Enable structured SDT form controls (text/date/select/cascader/checkbox/lock). Default: `false` */
@@ -69,12 +77,15 @@ export interface IUniverDocsUIFeatures {
   bookmarks?: boolean;
   /** Optional allow-list of permitted SDT control kinds (all kinds allowed when omitted) */
   allowedSdtKinds?: DocSdtKind[];
+  /** Optional IO modal compact mode configuration */
+  ioModal?: IDocIoModalConfig;
 }
 
 export type IResolvedDocsUIFeatures = Required<
-  Omit<IUniverDocsUIFeatures, 'allowedSdtKinds'>
+  Omit<IUniverDocsUIFeatures, 'allowedSdtKinds' | 'ioModal'>
 > & {
   allowedSdtKinds?: DocSdtKind[];
+  ioModal?: IDocIoModalConfig;
 };
 
 export function isDocSdtKindAllowed(
@@ -83,6 +94,15 @@ export function isDocSdtKindAllowed(
 ): boolean {
   if (!features?.allowedSdtKinds || features.allowedSdtKinds.length === 0) return true;
   return features.allowedSdtKinds.includes(kind);
+}
+
+function cloneIoModalConfig(cfg?: IDocIoModalConfig): IDocIoModalConfig | undefined {
+  if (!cfg) return undefined;
+  return {
+    ...(cfg.tabs ? { tabs: [...cfg.tabs] } : {}),
+    ...(cfg.defaultTab !== undefined ? { defaultTab: cfg.defaultTab } : {}),
+    ...(cfg.showPipelineBadge !== undefined ? { showPipelineBadge: cfg.showPipelineBadge } : {}),
+  };
 }
 
 export function resolveDocsUIFeatures(raw?: IUniverDocsUIFeatures): IResolvedDocsUIFeatures {
@@ -119,6 +139,7 @@ export function resolveDocsUIFeatures(raw?: IUniverDocsUIFeatures): IResolvedDoc
     legacyFormatIo: raw?.legacyFormatIo ?? true,
     bookmarks: raw?.bookmarks ?? true,
     ...(raw?.allowedSdtKinds ? { allowedSdtKinds: [...raw.allowedSdtKinds] } : {}),
+    ...(raw?.ioModal ? { ioModal: cloneIoModalConfig(raw.ioModal) } : {}),
   };
 }
 
@@ -126,14 +147,18 @@ export interface IDocsUIFeatureService {
   readonly features$: Observable<IResolvedDocsUIFeatures>;
   readonly modalOpen$: Observable<boolean>;
   readonly modalTab$: Observable<DocModalTabMode>;
+  readonly ioModal$: Observable<IDocIoModalConfig | undefined>;
 
   getFeatures(): IResolvedDocsUIFeatures;
   setFeatures(features: IUniverDocsUIFeatures): void;
   patchFeatures(patch: Partial<IResolvedDocsUIFeatures>): void;
 
+  getIoModalConfig(): IDocIoModalConfig | undefined;
+  setIoModalConfig(config?: IDocIoModalConfig): void;
+
   isModalOpen(): boolean;
   getModalTab(): DocModalTabMode;
-  openModal(tab?: DocModalTabMode): void;
+  openModal(tab?: DocModalTabMode | string, ioModal?: IDocIoModalConfig): void;
   closeModal(): void;
   setModalTab(tab: DocModalTabMode): void;
 }
@@ -145,23 +170,65 @@ export const IDocsUIFeatureService = createIdentifier<IDocsUIFeatureService>(
 export class DocsUIFeatureService extends Disposable implements IDocsUIFeatureService {
   private readonly _features$: BehaviorSubject<IResolvedDocsUIFeatures>;
   private readonly _modalOpen$ = new BehaviorSubject<boolean>(false);
-  private readonly _modalTab$ = new BehaviorSubject<DocModalTabMode>('preview');
+  private readonly _modalTab$: BehaviorSubject<DocModalTabMode>;
+  private readonly _ioModal$: BehaviorSubject<IDocIoModalConfig | undefined>;
+  private _baseIoModal?: IDocIoModalConfig;
 
   readonly features$: Observable<IResolvedDocsUIFeatures>;
   readonly modalOpen$ = this._modalOpen$.asObservable();
-  readonly modalTab$ = this._modalTab$.asObservable();
+  readonly modalTab$: Observable<DocModalTabMode>;
+  readonly ioModal$: Observable<IDocIoModalConfig | undefined>;
 
-  constructor(initial?: IUniverDocsUIFeatures) {
+  constructor(initial?: IUniverDocsUIFeatures, initialIoModal?: IDocIoModalConfig) {
     super();
-    this._features$ = new BehaviorSubject<IResolvedDocsUIFeatures>(resolveDocsUIFeatures(initial));
+    const resolvedFeatures = resolveDocsUIFeatures(initial);
+    this._baseIoModal = cloneIoModalConfig(initialIoModal ?? resolvedFeatures.ioModal);
+    const initTab = this._resolveValidTab(undefined, this._baseIoModal);
+    this._features$ = new BehaviorSubject<IResolvedDocsUIFeatures>(resolvedFeatures);
+    this._modalTab$ = new BehaviorSubject<DocModalTabMode>(initTab);
+    this._ioModal$ = new BehaviorSubject<IDocIoModalConfig | undefined>(
+      cloneIoModalConfig(this._baseIoModal)
+    );
     this.features$ = this._features$.asObservable();
+    this.modalTab$ = this._modalTab$.asObservable();
+    this.ioModal$ = this._ioModal$.asObservable();
     this.disposeWithMe({
       dispose: () => {
         this._features$.complete();
         this._modalOpen$.complete();
         this._modalTab$.complete();
+        this._ioModal$.complete();
       },
     });
+  }
+
+  private _mergeIoModal(override?: IDocIoModalConfig): IDocIoModalConfig | undefined {
+    const featIoModal = this._features$.getValue().ioModal;
+    const base = this._baseIoModal ?? featIoModal;
+    if (!base && !override) return undefined;
+    return cloneIoModalConfig({
+      ...(base ?? {}),
+      ...(override ?? {}),
+    });
+  }
+
+  private _resolveValidTab(
+    requestedTab: DocModalTabMode | string | undefined,
+    cfg?: IDocIoModalConfig
+  ): DocModalTabMode {
+    const raw = (requestedTab || cfg?.defaultTab || 'preview') as DocModalTabMode;
+    const allowed = cfg?.tabs;
+    if (allowed && allowed.length > 0) {
+      if (allowed.includes(raw as DocIoModalTabKey)) {
+        return raw;
+      }
+      if (raw === 'preview') {
+        if (allowed.includes('export')) return 'export';
+        if (allowed.includes('print')) return 'print';
+      }
+      return allowed[0] as DocModalTabMode;
+    }
+    return raw;
   }
 
   getFeatures(): IResolvedDocsUIFeatures {
@@ -169,7 +236,11 @@ export class DocsUIFeatureService extends Disposable implements IDocsUIFeatureSe
   }
 
   setFeatures(features: IUniverDocsUIFeatures): void {
-    this._features$.next(resolveDocsUIFeatures(features));
+    const next = resolveDocsUIFeatures(features);
+    this._features$.next(next);
+    if (features.ioModal !== undefined) {
+      this._ioModal$.next(this._mergeIoModal());
+    }
   }
 
   patchFeatures(patch: Partial<IResolvedDocsUIFeatures>): void {
@@ -177,6 +248,22 @@ export class DocsUIFeatureService extends Disposable implements IDocsUIFeatureSe
       ...this._features$.getValue(),
       ...patch,
     });
+    if (patch.ioModal !== undefined) {
+      this._ioModal$.next(this._mergeIoModal());
+    }
+  }
+
+  getIoModalConfig(): IDocIoModalConfig | undefined {
+    return this._ioModal$.getValue();
+  }
+
+  setIoModalConfig(config?: IDocIoModalConfig): void {
+    this._baseIoModal = cloneIoModalConfig(config);
+    const merged = this._mergeIoModal();
+    this._ioModal$.next(merged);
+    if (!this._modalOpen$.getValue()) {
+      this._modalTab$.next(this._resolveValidTab(undefined, merged));
+    }
   }
 
   isModalOpen(): boolean {
@@ -187,8 +274,10 @@ export class DocsUIFeatureService extends Disposable implements IDocsUIFeatureSe
     return this._modalTab$.getValue();
   }
 
-  openModal(tab: DocModalTabMode = 'preview'): void {
-    this._modalTab$.next(tab);
+  openModal(tab?: DocModalTabMode | string, ioModal?: IDocIoModalConfig): void {
+    const merged = this._mergeIoModal(ioModal);
+    this._ioModal$.next(merged);
+    this._modalTab$.next(this._resolveValidTab(tab, merged));
     this._modalOpen$.next(true);
   }
 
@@ -197,6 +286,6 @@ export class DocsUIFeatureService extends Disposable implements IDocsUIFeatureSe
   }
 
   setModalTab(tab: DocModalTabMode): void {
-    this._modalTab$.next(tab);
+    this._modalTab$.next(this._resolveValidTab(tab, this._ioModal$.getValue()));
   }
 }

@@ -89,25 +89,41 @@ import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import { UniverWatermarkPlugin } from '@univerjs/watermark';
 import {
+  anchorCellToSheetPx,
+  ApplyImportedWorkbookDataCommand,
   compileWorkbookWithDataset,
   exportSheetToDocxBytes,
   exportWorkbookToLegacyXlsBytes,
   exportWorkbookToPdfBytes,
   exportWorksheetCsv,
   exportXlsxBytes,
+  exportXlsxBytesWithReport,
   inspectWorkbookExportCapabilities,
+  type ISheetAllWorksheetsPaginationResult,
+  type ISheetIoAdapter,
   ISheetIoService,
+  type ISheetTemplateMetadata,
   ISheetTemplateService,
+  type IXlsxAnchorCell,
+  type IXlsxCellAnchorPoint,
+  type IXlsxExportOptions,
+  type IXlsxExportReport,
+  type IXlsxExportWarning,
+  type IXlsxFidelityDeclaration,
+  type IXlsxSheetGeometry,
+  paginateAllWorksheets,
+  paginateWorkbookSnapshot,
   parseXlsxBytesToWorkbookData,
   parseXlsxBytesWithReport,
-  SheetIoTargetError,
-  type ISheetIoAdapter,
-  type ISheetTemplateMetadata,
   type SheetCellMetaLayout,
   type SheetImplicitExpand,
   type SheetIoTarget,
+  SheetIoTargetError,
   type SheetPlaceholderSyntax,
+  sheetPxToAnchorCell,
   UniverSheetsExtPlugin,
+  XLSX_FIDELITY_DECLARATION,
+  XlsxExportError,
 } from '@yudaocode/univer-sheets';
 import '@yudaocode/univer-sheets/facade';
 import {
@@ -122,6 +138,14 @@ import {
   resolveUniverLocale,
   resolveUniverTheme,
 } from './collab-and-automation';
+import {
+  assertValidWorkbookSnapshot,
+  BrowserSnapshotLoadError,
+  createCommandDirtyTracker,
+  createIdempotentDispose,
+  type ICommandDirtyTracker,
+  throwIfBrowserAborted,
+} from '../browser-src/shared-hooks';
 import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
 import { deepCloneSnapshot } from './history-compare';
 import { bindSheetDrawingImportRender } from './sheet-drawing-import-render';
@@ -136,6 +160,14 @@ export {
   defaultTheme,
   greenTheme,
   exportXlsxBytes as encodeXlsx,
+  exportXlsxBytesWithReport as encodeXlsxWithReport,
+  exportXlsxBytesWithReport,
+  XLSX_FIDELITY_DECLARATION,
+  XlsxExportError,
+  anchorCellToSheetPx,
+  sheetPxToAnchorCell,
+  paginateWorkbookSnapshot,
+  paginateAllWorksheets,
   exportWorkbookToLegacyXlsBytes as encodeXls,
   exportSheetToDocxBytes as encodeSheetDocx,
   parseXlsxBytesToWorkbookData as decodeXlsx,
@@ -143,6 +175,14 @@ export {
   exportWorksheetCsv as encodeCsv,
   exportWorkbookToPdfBytes as encodeSheetPdf,
   inspectWorkbookExportCapabilities,
+  type ISheetAllWorksheetsPaginationResult,
+  type IXlsxAnchorCell,
+  type IXlsxCellAnchorPoint,
+  type IXlsxExportOptions,
+  type IXlsxExportReport,
+  type IXlsxExportWarning,
+  type IXlsxFidelityDeclaration,
+  type IXlsxSheetGeometry,
 };
 
 const TEMPLATE_METADATA_RESOURCE_KEYS = new Set([
@@ -196,15 +236,23 @@ function buildSheetIoAdapterFromOptions(options: IMountWorkbookOptions): ISheetI
         }
       : undefined,
     importSheet: options.onImport
-      ? async (file) => options.onImport!(file, 'server') as any
+      ? async (file, ctx) => {
+          throwIfBrowserAborted(ctx?.signal);
+          const res = await options.onImport!(file, 'server', { signal: ctx?.signal });
+          throwIfBrowserAborted(ctx?.signal);
+          return res as any;
+        }
       : undefined,
     exportSheet: options.onExport
       ? async (ctx) => {
+          throwIfBrowserAborted(ctx.signal);
           const res = await options.onExport!({
             format: ctx.format,
             snapshot: ctx.snapshot,
             target: 'server',
+            signal: ctx.signal,
           });
+          throwIfBrowserAborted(ctx.signal);
           if (res instanceof Uint8Array) return res;
           if (res instanceof ArrayBuffer) return new Uint8Array(res);
           if (typeof res === 'string') return new TextEncoder().encode(res);
@@ -341,6 +389,7 @@ export function mountWorkbook(
     features: showWorkbench
       ? { datasetBinding: true, printTemplate: true }
       : { datasetBinding: false, printTemplate: false },
+    ...(options.ioModal ? { ioModal: options.ioModal } : {}),
   });
   bindSheetDrawingImportRender(univer.__getInjector());
 
@@ -419,6 +468,35 @@ export function mountWorkbook(
   let currentWb = univerAPI.createEnterpriseWorkbook(initialSnapshot, initialMetadata);
   let currentUnitId = currentWb.getId();
 
+  const dirtyListeners = new Set<(dirty: boolean) => void>();
+  let persistedDirty = false;
+  let dirtyTracker: ICommandDirtyTracker = createCommandDirtyTracker(univer, currentUnitId, {
+    readOnly: Boolean(options.readOnly || mode === 'view'),
+  });
+  let unsubInnerDirty = dirtyTracker.onDirtyChange((d) => {
+    if (d === persistedDirty) return;
+    persistedDirty = d;
+    for (const cb of Array.from(dirtyListeners)) cb(d);
+  });
+
+  const rebindDirtyTracker = (unitId: string, initialDirty: boolean) => {
+    unsubInnerDirty();
+    dirtyTracker.dispose();
+    dirtyTracker = createCommandDirtyTracker(univer, unitId, {
+      readOnly: Boolean(options.readOnly || mode === 'view'),
+      initialDirty,
+    });
+    unsubInnerDirty = dirtyTracker.onDirtyChange((d) => {
+      if (d === persistedDirty) return;
+      persistedDirty = d;
+      for (const cb of Array.from(dirtyListeners)) cb(d);
+    });
+    if (initialDirty !== persistedDirty) {
+      persistedDirty = initialDirty;
+      for (const cb of Array.from(dirtyListeners)) cb(initialDirty);
+    }
+  };
+
   const saveCompleteSnapshot = (): IWorkbookData => {
     const rawSaved = currentWb.save();
     try {
@@ -453,18 +531,12 @@ export function mountWorkbook(
     },
     getSnapshot: () => saveCompleteSnapshot(),
     loadSnapshot: async (nextSnapshot) => {
-      const prevMeta = currentWb.getTemplateMetadata();
+      assertValidWorkbookSnapshot(nextSnapshot);
+      const prevSnap = deepCloneSnapshot(saveCompleteSnapshot());
+      const prevMeta = deepCloneSnapshot(currentWb.getTemplateMetadata());
+      const templateService = univer.__getInjector().get(ISheetTemplateService);
+      const prevCharts = deepCloneSnapshot(templateService.getCharts(currentUnitId));
       const clonedSnapshot = prepareWorkbookPayload(nextSnapshot);
-
-      const disposedViaApi = univerAPI.disposeUnit?.(currentUnitId);
-      if (!disposedViaApi) {
-        try {
-          univer.__getInjector().get(IUniverInstanceService).disposeUnit(currentUnitId);
-        } catch {
-          // Unit already disposed
-        }
-      }
-
       const embeddedMeta = extractEmbeddedSheetTemplateMetadata(clonedSnapshot);
       const hostMeta = buildHostMetadata(currentDatasets);
       const mergedMetadata =
@@ -479,21 +551,67 @@ export function mountWorkbook(
             }
           : undefined;
 
-      currentWb = univerAPI.createEnterpriseWorkbook(clonedSnapshot, mergedMetadata);
-      currentUnitId = currentWb.getId();
+      const disposedViaApi = univerAPI.disposeUnit?.(currentUnitId);
+      if (!disposedViaApi) {
+        try {
+          univer.__getInjector().get(IUniverInstanceService).disposeUnit(currentUnitId);
+        } catch {
+          // Unit already disposed
+        }
+      }
+
+      try {
+        currentWb = univerAPI.createEnterpriseWorkbook(clonedSnapshot, mergedMetadata);
+        currentUnitId = currentWb.getId();
+      } catch (err) {
+        currentWb = univerAPI.createEnterpriseWorkbook(prevSnap, prevMeta);
+        currentUnitId = currentWb.getId();
+        templateService.setCharts(currentUnitId, prevCharts);
+        rebindDirtyTracker(currentUnitId, persistedDirty);
+        throw new BrowserSnapshotLoadError(
+          'LOAD_FAILED',
+          `Excel 工作簿快照载入失败：${(err as Error)?.message || String(err)}`,
+          err
+        );
+      }
+
+      const nextCharts = (clonedSnapshot as any)?.__templateMetadata?.charts ?? embeddedMeta?.charts;
+      if (Array.isArray(nextCharts)) {
+        templateService.setCharts(currentUnitId, deepCloneSnapshot(nextCharts));
+      }
+      rebindDirtyTracker(currentUnitId, true);
     },
     applyImportedSnapshot: async (importedSnapshot) => {
+      assertValidWorkbookSnapshot(importedSnapshot);
       const clonedSnapshot = prepareWorkbookPayload(importedSnapshot);
       const embeddedMeta = extractEmbeddedSheetTemplateMetadata(clonedSnapshot);
-      currentWb.importWorkbookData(clonedSnapshot, embeddedMeta);
+      dirtyTracker.runIgnored(() => currentWb.importWorkbookData(clonedSnapshot, embeddedMeta));
+      rebindDirtyTracker(currentUnitId, true);
+    },
+    isDirty: () => dirtyTracker.isDirty(),
+    markSaved: () => {
+      dirtyTracker.markSaved();
+      if (persistedDirty) {
+        persistedDirty = false;
+        for (const cb of Array.from(dirtyListeners)) cb(false);
+      }
+    },
+    onDirtyChange: (cb) => {
+      if (typeof cb !== 'function') return () => {};
+      dirtyListeners.add(cb);
+      return () => {
+        dirtyListeners.delete(cb);
+      };
     },
     getIoCapabilities: () => currentWb.getIoCapabilities(),
     stageImport: async (file, impOpts) => {
+      throwIfBrowserAborted(impOpts?.signal);
       const target = (impOpts?.target ?? options.defaultIoTarget ?? 'auto') as SheetIoTarget;
       const ioService = univer.__getInjector().get(ISheetIoService);
       const res = await ioService.importSheetWithReport(file, {
         unitId: currentUnitId,
         target,
+        signal: impOpts?.signal,
       });
       return {
         snapshot: res.snapshot,
@@ -504,34 +622,39 @@ export function mountWorkbook(
     },
     setMode: async (nextMode) => {
       const wantWorkbench = nextMode === 'workbench' && !options.readOnly;
-      try {
-        univerAPI.syncExecuteCommand(UpdateSheetsUIFeaturesOperation.id, {
-          features: {
-            datasetBinding: wantWorkbench,
-            printTemplate: wantWorkbench,
-          },
-        });
-      } catch {
-        // Optional UI command guard
-      }
+      dirtyTracker.runIgnored(() => {
+        try {
+          univerAPI.syncExecuteCommand(UpdateSheetsUIFeaturesOperation.id, {
+            features: {
+              datasetBinding: wantWorkbench,
+              printTemplate: wantWorkbench,
+            },
+          });
+        } catch {
+          // Optional UI command guard
+        }
+      });
     },
     setDatasets: (datasets) => {
       currentDatasets = deepCloneSnapshot(datasets);
-      const prev = currentWb.getTemplateMetadata();
-      const hostMeta = buildHostMetadata(currentDatasets);
-      currentWb.setTemplateMetadata({
-        ...prev,
-        ...(hostMeta ?? {}),
+      dirtyTracker.runIgnored(() => {
+        const prev = currentWb.getTemplateMetadata();
+        const hostMeta = buildHostMetadata(currentDatasets);
+        currentWb.setTemplateMetadata({
+          ...prev,
+          ...(hostMeta ?? {}),
+        });
       });
     },
     exportFile: async (expOpts) => {
+      throwIfBrowserAborted(expOpts?.signal);
       const format = (expOpts?.format ?? 'xlsx').toLowerCase();
       const target = (expOpts?.target ?? options.defaultIoTarget ?? 'auto') as SheetIoTarget;
       const wbAny = currentWb as unknown as Record<string, unknown>;
 
-      if (format === 'csv') return currentWb.exportCsv(expOpts?.data, { target });
-      if (format === 'html') return currentWb.exportPrintHtml(expOpts?.data, undefined, { target });
-      if (format === 'pdf') return currentWb.exportPdf(expOpts?.data, undefined, { target });
+      if (format === 'csv') return currentWb.exportCsv(expOpts?.data, { target, signal: expOpts?.signal } as any);
+      if (format === 'html') return currentWb.exportPrintHtml(expOpts?.data, undefined, { target, signal: expOpts?.signal } as any);
+      if (format === 'pdf') return currentWb.exportPdf(expOpts?.data, undefined, { target, signal: expOpts?.signal } as any);
 
       const compileIfNeeded = (snap: IWorkbookData): IWorkbookData => {
         if (!expOpts?.data) return snap;
@@ -552,17 +675,23 @@ export function mountWorkbook(
 
       if (format === 'xls') {
         if (typeof wbAny.exportXls === 'function') {
-          return (wbAny.exportXls as (d?: Record<string, unknown>, o?: { target?: SheetIoTarget }) => Promise<Uint8Array>)(
+          return (wbAny.exportXls as (d?: Record<string, unknown>, o?: { target?: SheetIoTarget; signal?: AbortSignal }) => Promise<Uint8Array>)(
             expOpts?.data,
-            { target }
+            { target, signal: expOpts?.signal }
           );
         }
         if (typeof currentWb.exportLegacyXls === 'function') {
-          return currentWb.exportLegacyXls(expOpts?.data, { target });
+          return currentWb.exportLegacyXls(expOpts?.data, { target, signal: expOpts?.signal } as any);
         }
         const compiled = compileIfNeeded(saveCompleteSnapshot());
         if (options.onExport && target === 'server') {
-          const hostRes = await options.onExport({ format: 'xls', snapshot: compiled, target: 'server' });
+          const hostRes = await options.onExport({
+            format: 'xls',
+            snapshot: compiled,
+            target: 'server',
+            signal: expOpts?.signal,
+          });
+          throwIfBrowserAborted(expOpts?.signal);
           if (hostRes instanceof Uint8Array) return hostRes;
           if (hostRes instanceof Blob) return new Uint8Array(await hostRes.arrayBuffer());
         }
@@ -571,34 +700,50 @@ export function mountWorkbook(
 
       if (format === 'docx') {
         if (typeof wbAny.exportDocx === 'function') {
-          return (wbAny.exportDocx as (d?: Record<string, unknown>, o?: { target?: SheetIoTarget }) => Promise<Uint8Array>)(
+          return (wbAny.exportDocx as (d?: Record<string, unknown>, o?: { target?: SheetIoTarget; signal?: AbortSignal }) => Promise<Uint8Array>)(
             expOpts?.data,
-            { target }
+            { target, signal: expOpts?.signal }
           );
         }
         const compiled = compileIfNeeded(saveCompleteSnapshot());
         if (options.onExport && target === 'server') {
-          const hostRes = await options.onExport({ format: 'docx', snapshot: compiled, target: 'server' });
+          const hostRes = await options.onExport({
+            format: 'docx',
+            snapshot: compiled,
+            target: 'server',
+            signal: expOpts?.signal,
+          });
+          throwIfBrowserAborted(expOpts?.signal);
           if (hostRes instanceof Uint8Array) return hostRes;
           if (hostRes instanceof Blob) return new Uint8Array(await hostRes.arrayBuffer());
         }
         return exportSheetToDocxBytes(compiled);
       }
 
-      return currentWb.exportXlsx(expOpts?.data, { target });
+      return currentWb.exportXlsx(expOpts?.data, { target, signal: expOpts?.signal });
     },
     importFile: async (file, impOpts) => {
+      throwIfBrowserAborted(impOpts?.signal);
       const target = (impOpts?.target ?? options.defaultIoTarget ?? 'auto') as SheetIoTarget;
-      return currentWb.importFile(file, { target });
+      const res = await currentWb.importFile(file, { target, signal: impOpts?.signal });
+      dirtyTracker.markDirty();
+      if (!persistedDirty) {
+        persistedDirty = true;
+        for (const cb of Array.from(dirtyListeners)) cb(true);
+      }
+      return res;
     },
     save: async () => {
       await currentWb.saveToHost();
     },
-    dispose: () => {
+    dispose: createIdempotentDispose(() => {
+      unsubInnerDirty();
+      dirtyTracker.dispose();
+      dirtyListeners.clear();
       for (const emb of embedRegistry.listEmbeds(currentUnitId)) {
         embedRegistry.removeEmbed(emb.id);
       }
       univer.dispose();
-    },
+    }),
   };
 }

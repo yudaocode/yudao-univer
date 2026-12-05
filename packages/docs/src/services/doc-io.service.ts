@@ -1,8 +1,12 @@
 import {
   createIdentifier,
   Disposable,
+  type DocumentDataModel,
   type IDisposable,
   type IDocumentData,
+  IUniverInstanceService,
+  Optional,
+  UniverInstanceType,
 } from '@univerjs/core';
 import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import {
@@ -112,9 +116,36 @@ export interface IDocImportOutcomeReport {
   fileName: string;
 }
 
+export interface IDocImportOptions {
+  unitId?: string;
+  target?: DocIoTarget;
+  signal?: AbortSignal;
+}
+
 export interface IDocImportContext {
   unitId?: string;
+  signal?: AbortSignal;
   defaultImport: (file: File) => Promise<Partial<IDocumentData>>;
+}
+
+export interface IDocExportOptions {
+  unitId: string;
+  snapshot: IDocumentData;
+  format?: DocExportFormat;
+  data?: Record<string, unknown>;
+  pdfOptions?: IDocPdfExportOptions;
+  target?: DocIoTarget;
+  signal?: AbortSignal;
+}
+
+export interface IDocExportFromUnitOptions {
+  unitId?: string;
+  snapshot?: IDocumentData;
+  format?: DocExportFormat;
+  data?: Record<string, unknown>;
+  pdfOptions?: IDocPdfExportOptions;
+  target?: DocIoTarget;
+  signal?: AbortSignal;
 }
 
 export interface IDocExportContext {
@@ -123,6 +154,7 @@ export interface IDocExportContext {
   format: DocExportFormat;
   data?: Record<string, unknown>;
   pdfOptions?: IDocPdfExportOptions;
+  signal?: AbortSignal;
   defaultExport: () => Promise<Uint8Array>;
 }
 
@@ -167,23 +199,68 @@ export interface IDocIoService {
     unitId?: string
   ): IDisposable;
   onSaved(cb: (ev: IDocSavedEvent) => void, unitId?: string): IDisposable;
-  importDoc(file: File, unitId?: string, options?: { target?: DocIoTarget }): Promise<Partial<IDocumentData>>;
-  importDocWithReport(
+  importDoc(
     file: File,
-    options?: { unitId?: string; target?: DocIoTarget }
-  ): Promise<IDocImportOutcomeReport>;
-  exportDoc(params: {
-    unitId: string;
-    snapshot: IDocumentData;
-    format?: DocExportFormat;
-    data?: Record<string, unknown>;
-    pdfOptions?: IDocPdfExportOptions;
-    target?: DocIoTarget;
-  }): Promise<Uint8Array>;
+    unitId?: string,
+    options?: Omit<IDocImportOptions, 'unitId'>
+  ): Promise<Partial<IDocumentData>>;
+  importDocWithReport(file: File, options?: IDocImportOptions): Promise<IDocImportOutcomeReport>;
+  exportDoc(params: IDocExportOptions): Promise<Uint8Array>;
+  exportDocFromUnit(
+    unitIdOrParams?: string | IDocExportFromUnitOptions,
+    options?: Omit<IDocExportFromUnitOptions, 'unitId'>
+  ): Promise<Uint8Array>;
   saveToHost(context: IDocSaveContext): Promise<boolean>;
 }
 
 export const IDocIoService = createIdentifier<IDocIoService>('yudao.univer-docs.io.service');
+
+export function createDocAbortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  if (reason instanceof Error && reason.name === 'AbortError') {
+    return reason;
+  }
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('The operation was aborted.', 'AbortError');
+  }
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function throwIfDocIoAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createDocAbortError(signal);
+  }
+}
+
+async function runWithAbortSignal<T>(
+  executor: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<T> {
+  throwIfDocIoAborted(signal);
+  if (!signal) {
+    return executor();
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_, reject) => {
+    onAbort = () => reject(createDocAbortError(signal));
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    const result = await Promise.race([executor(), abortPromise]);
+    throwIfDocIoAborted(signal);
+    return result;
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
 
 async function normalizeToUint8Array(raw: Uint8Array | ArrayBuffer | Blob): Promise<Uint8Array> {
   if (raw instanceof Uint8Array) return raw;
@@ -291,7 +368,10 @@ export class DocIoService extends Disposable implements IDocIoService {
   readonly adapter$ = this._adapter$.asObservable();
   readonly saved$ = this._saved$.asObservable();
 
-  constructor() {
+  constructor(
+    @Optional(IUniverInstanceService)
+    private readonly _univerInstanceService?: IUniverInstanceService
+  ) {
     super();
     this.disposeWithMe({
       dispose: () => {
@@ -466,10 +546,14 @@ export class DocIoService extends Disposable implements IDocIoService {
 
   async importDocWithReport(
     file: File,
-    options?: { unitId?: string; target?: DocIoTarget }
+    options?: IDocImportOptions
   ): Promise<IDocImportOutcomeReport> {
+    const signal = options?.signal;
+    throwIfDocIoAborted(signal);
+
     let browserWarnings: IDocImportWarning[] = [];
     const defaultImport = async (f: File): Promise<Partial<IDocumentData>> => {
+      throwIfDocIoAborted(signal);
       const lower = f.name.toLowerCase();
       const fmtKey = inferFormatFromFileName(f.name);
       const caps = this.getIoCapabilities();
@@ -479,7 +563,9 @@ export class DocIoService extends Disposable implements IDocIoService {
       const baseTitle = f.name.replace(/\.[^.]+$/, '') || '未命名文档';
       if (lower.endsWith('.docx')) {
         const ab = await f.arrayBuffer();
+        throwIfDocIoAborted(signal);
         const report = await parseDocxBytesWithReport(new Uint8Array(ab), baseTitle);
+        throwIfDocIoAborted(signal);
         browserWarnings = report.warnings;
         return report.documentData;
       }
@@ -490,9 +576,11 @@ export class DocIoService extends Disposable implements IDocIoService {
         lower.endsWith('.xml')
       ) {
         const ab = await f.arrayBuffer();
+        throwIfDocIoAborted(signal);
         return importLegacyDocBytes(new Uint8Array(ab), baseTitle);
       }
       const text = await f.text();
+      throwIfDocIoAborted(signal);
       if (lower.endsWith('.json')) {
         return JSON.parse(text) as Partial<IDocumentData>;
       }
@@ -520,10 +608,15 @@ export class DocIoService extends Disposable implements IDocIoService {
         );
       }
       try {
-        const rawOutcome = await adapter.importDoc(file, {
-          unitId: options?.unitId,
-          defaultImport,
-        });
+        const rawOutcome = await runWithAbortSignal(
+          () =>
+            adapter.importDoc!(file, {
+              unitId: options?.unitId,
+              signal,
+              defaultImport,
+            }),
+          signal
+        );
         const unwrapped = unwrapAdapterImportResult(rawOutcome);
         return {
           snapshot: unwrapped.documentData,
@@ -533,6 +626,9 @@ export class DocIoService extends Disposable implements IDocIoService {
           fileName: file.name,
         };
       } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          throw err;
+        }
         if (err && typeof err === 'object' && !err.suggestedFallback) {
           err.suggestedFallback = 'browser';
         }
@@ -541,7 +637,7 @@ export class DocIoService extends Disposable implements IDocIoService {
     }
 
     try {
-      const documentData = await defaultImport(file);
+      const documentData = await runWithAbortSignal(() => defaultImport(file), signal);
       return {
         snapshot: documentData,
         documentData,
@@ -550,6 +646,9 @@ export class DocIoService extends Disposable implements IDocIoService {
         fileName: file.name,
       };
     } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw err;
+      }
       if (err && typeof err === 'object') {
         err.suggestedFallback = 'server';
       }
@@ -560,22 +659,22 @@ export class DocIoService extends Disposable implements IDocIoService {
   async importDoc(
     file: File,
     unitId?: string,
-    options?: { target?: DocIoTarget }
+    options?: Omit<IDocImportOptions, 'unitId'>
   ): Promise<Partial<IDocumentData>> {
-    const res = await this.importDocWithReport(file, { unitId, target: options?.target });
+    const res = await this.importDocWithReport(file, {
+      unitId,
+      target: options?.target,
+      signal: options?.signal,
+    });
     return res.documentData;
   }
 
-  async exportDoc(params: {
-    unitId: string;
-    snapshot: IDocumentData;
-    format?: DocExportFormat;
-    data?: Record<string, unknown>;
-    pdfOptions?: IDocPdfExportOptions;
-    target?: DocIoTarget;
-  }): Promise<Uint8Array> {
+  async exportDoc(params: IDocExportOptions): Promise<Uint8Array> {
+    const signal = params.signal;
+    throwIfDocIoAborted(signal);
     const format = params.format ?? 'docx';
     const defaultExport = async (): Promise<Uint8Array> => {
+      throwIfDocIoAborted(signal);
       const caps = this.getIoCapabilities();
       if (format in caps.formats.export && !caps.formats.export[format].browser) {
         throw new Error(`当前浏览器本地引擎未启用 .${format} 格式导出`);
@@ -678,16 +777,26 @@ export class DocIoService extends Disposable implements IDocIoService {
         );
       }
       try {
-        const raw = await adapter.exportDoc({
-          unitId: params.unitId,
-          snapshot: params.snapshot,
-          format,
-          data: params.data,
-          pdfOptions: params.pdfOptions,
-          defaultExport,
-        });
-        return normalizeToUint8Array(raw);
+        const raw = await runWithAbortSignal(
+          () =>
+            adapter.exportDoc!({
+              unitId: params.unitId,
+              snapshot: params.snapshot,
+              format,
+              data: params.data,
+              pdfOptions: params.pdfOptions,
+              signal,
+              defaultExport,
+            }),
+          signal
+        );
+        const bytes = await normalizeToUint8Array(raw);
+        throwIfDocIoAborted(signal);
+        return bytes;
       } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          throw err;
+        }
         if (err && typeof err === 'object' && !err.suggestedFallback) {
           err.suggestedFallback = 'browser';
         }
@@ -696,13 +805,60 @@ export class DocIoService extends Disposable implements IDocIoService {
     }
 
     try {
-      return await defaultExport();
+      return await runWithAbortSignal(() => defaultExport(), signal);
     } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw err;
+      }
       if (err && typeof err === 'object') {
         err.suggestedFallback = 'server';
       }
       throw err;
     }
+  }
+
+  async exportDocFromUnit(
+    unitIdOrParams?: string | IDocExportFromUnitOptions,
+    options?: Omit<IDocExportFromUnitOptions, 'unitId'>
+  ): Promise<Uint8Array> {
+    const normalized: IDocExportFromUnitOptions =
+      typeof unitIdOrParams === 'string' || unitIdOrParams === undefined
+        ? { ...(options ?? {}), ...(unitIdOrParams !== undefined ? { unitId: unitIdOrParams } : {}) }
+        : unitIdOrParams;
+
+    throwIfDocIoAborted(normalized.signal);
+
+    let resolvedSnapshot = normalized.snapshot;
+    let resolvedUnitId = normalized.unitId || '';
+    if (!resolvedSnapshot && this._univerInstanceService) {
+      const docModel = normalized.unitId
+        ? this._univerInstanceService.getUnit<DocumentDataModel>(
+            normalized.unitId,
+            UniverInstanceType.UNIVER_DOC
+          )
+        : this._univerInstanceService.getCurrentUnitOfType<DocumentDataModel>(
+            UniverInstanceType.UNIVER_DOC
+          );
+      if (docModel) {
+        resolvedUnitId = docModel.getUnitId();
+        resolvedSnapshot = docModel.getSnapshot();
+      }
+    }
+    if (!resolvedSnapshot) {
+      throw new Error(
+        `无法导出文档：未找到文档实例${resolvedUnitId ? ` (${resolvedUnitId})` : ''}`
+      );
+    }
+
+    return this.exportDoc({
+      unitId: resolvedUnitId || resolvedSnapshot.id || 'doc',
+      snapshot: resolvedSnapshot,
+      format: normalized.format,
+      data: normalized.data,
+      pdfOptions: normalized.pdfOptions,
+      target: normalized.target,
+      signal: normalized.signal,
+    });
   }
 
   async saveToHost(context: IDocSaveContext): Promise<boolean> {

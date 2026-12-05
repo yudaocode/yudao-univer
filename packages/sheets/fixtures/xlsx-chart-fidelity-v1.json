@@ -1,0 +1,345 @@
+{
+  "schemaVersion": "1.0.0",
+  "description": "Cross-language OOXML chart fidelity test cases covering sheet-name quoting, DrawingML schemeClr + luminance transforms, data labels (dLbls), multi-level category axes (multiLvlStrRef), cross-sheet series, and missing-sheet reference guards.",
+  "cases": [
+    {
+      "id": "sheet-name-space-and-apostrophe",
+      "description": "Sheet name containing spaces and single apostrophe quotes cleanly per OOXML formula escaping rules",
+      "inputSnapshot": {
+        "id": "wb-case-1",
+        "name": "Quoted Sheet Ref",
+        "appVersion": "1.6.216",
+        "locale": "zhCN",
+        "styles": {},
+        "sheetOrder": ["s-plan"],
+        "sheets": {
+          "s-plan": {
+            "id": "s-plan",
+            "name": "Q1 'Plan'",
+            "cellData": {
+              "0": {
+                "0": { "v": "Item", "t": 1 },
+                "1": { "v": "Amount", "t": 1 }
+              },
+              "1": {
+                "0": { "v": "Jan", "t": 1 },
+                "1": { "v": 120, "t": 2 }
+              },
+              "2": {
+                "0": { "v": "Feb", "t": 1 },
+                "1": { "v": 150, "t": 2 }
+              },
+              "3": {
+                "0": { "v": "Mar", "t": 1 },
+                "1": { "v": 180, "t": 2 }
+              },
+              "4": {
+                "0": { "v": "Apr", "t": 1 },
+                "1": { "v": 210, "t": 2 }
+              }
+            }
+          }
+        },
+        "__templateMetadata": {
+          "charts": [
+            {
+              "id": "chart-quoted-1",
+              "sheetId": "s-plan",
+              "chartType": "column",
+              "title": "Quarterly Plan",
+              "categoryRange": "'Q1 ''Plan'''!$A$2:$A$5",
+              "valueRange": "'Q1 ''Plan'''!$B$2:$B$5",
+              "left": 300,
+              "top": 24,
+              "width": 420,
+              "height": 260
+            }
+          ]
+        }
+      },
+      "expected": {
+        "nativeChartCount": 1,
+        "warningsCount": 0,
+        "expectedXmlContains": [
+          "<c:f>'Q1 ''Plan'''!$A$2:$A$5</c:f>",
+          "<c:f>'Q1 ''Plan'''!$B$2:$B$5</c:f>"
+        ],
+        "roundTripCategoryRange": "'Q1 ''Plan'''!$A$2:$A$5",
+        "roundTripValueRange": "'Q1 ''Plan'''!$B$2:$B$5"
+      }
+    },
+    {
+      "id": "scheme-clr-theme-luminance-transforms",
+      "description": "Theme schemeClr slots accent1..accent3 with lumMod and lumOff resolve to exact #RRGGBB hex colors",
+      "inputThemeXml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Office Theme\"><a:themeElements><a:clrScheme name=\"Standard\"><a:dk1><a:sysClr val=\"windowText\" lastClr=\"000000\"/></a:dk1><a:lt1><a:sysClr val=\"window\" lastClr=\"FFFFFF\"/></a:lt1><a:dk2><a:srgbClr val=\"44546A\"/></a:dk2><a:lt2><a:srgbClr val=\"E7E6E6\"/></a:lt2><a:accent1><a:srgbClr val=\"4472C4\"/></a:accent1><a:accent2><a:srgbClr val=\"ED7D31\"/></a:accent2><a:accent3><a:srgbClr val=\"70AD47\"/></a:accent3><a:accent4><a:srgbClr val=\"FFC000\"/></a:accent4><a:accent5><a:srgbClr val=\"5B9BD5\"/></a:accent5><a:accent6><a:srgbClr val=\"A5A5A5\"/></a:accent6><a:hlink><a:srgbClr val=\"0563C1\"/></a:hlink><a:folHlink><a:srgbClr val=\"954F72\"/></a:folHlink></a:clrScheme></a:themeElements></a:theme>",
+      "inputChartXml": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><c:chart><c:title><c:tx><c:v>Theme Series</c:v></c:tx></c:title><c:plotArea><c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:tx><c:strRef><c:f>'Metrics'!$B$1</c:f></c:strRef></c:tx><c:spPr><a:solidFill><a:schemeClr val=\"accent1\"><a:lumMod val=\"60000\"/><a:lumOff val=\"40000\"/></a:schemeClr></a:solidFill></c:spPr><c:cat><c:strRef><c:f>'Metrics'!$A$2:$A$4</c:f></c:strRef></c:cat><c:val><c:numRef><c:f>'Metrics'!$B$2:$B$4</c:f></c:numRef></c:val></c:ser><c:ser><c:idx val=\"1\"/><c:order val=\"1\"/><c:tx><c:strRef><c:f>'Metrics'!$C$1</c:f></c:strRef></c:tx><c:spPr><a:solidFill><a:schemeClr val=\"accent2\"/></a:solidFill></c:spPr><c:cat><c:strRef><c:f>'Metrics'!$A$2:$A$4</c:f></c:strRef></c:cat><c:val><c:numRef><c:f>'Metrics'!$C$2:$C$4</c:f></c:numRef></c:val></c:ser><c:ser><c:idx val=\"2\"/><c:order val=\"2\"/><c:tx><c:strRef><c:f>'Metrics'!$D$1</c:f></c:strRef></c:tx><c:spPr><a:solidFill><a:schemeClr val=\"accent3\"><a:lumMod val=\"75000\"/></a:schemeClr></a:solidFill></c:spPr><c:cat><c:strRef><c:f>'Metrics'!$A$2:$A$4</c:f></c:strRef></c:cat><c:val><c:numRef><c:f>'Metrics'!$D$2:$D$4</c:f></c:numRef></c:val></c:ser><c:axId val=\"1\"/><c:axId val=\"2\"/></c:barChart><c:catAx/><c:valAx/></c:plotArea></c:chart></c:chartSpace>",
+      "inputSnapshot": {
+        "id": "wb-case-2",
+        "name": "Theme Colors",
+        "appVersion": "1.6.216",
+        "locale": "zhCN",
+        "styles": {},
+        "sheetOrder": ["s-metrics"],
+        "sheets": {
+          "s-metrics": {
+            "id": "s-metrics",
+            "name": "Metrics",
+            "cellData": {
+              "0": {
+                "0": { "v": "Region", "t": 1 },
+                "1": { "v": "S1", "t": 1 },
+                "2": { "v": "S2", "t": 1 },
+                "3": { "v": "S3", "t": 1 }
+              },
+              "1": {
+                "0": { "v": "North", "t": 1 },
+                "1": { "v": 10, "t": 2 },
+                "2": { "v": 20, "t": 2 },
+                "3": { "v": 30, "t": 2 }
+              },
+              "2": {
+                "0": { "v": "South", "t": 1 },
+                "1": { "v": 15, "t": 2 },
+                "2": { "v": 25, "t": 2 },
+                "3": { "v": 35, "t": 2 }
+              },
+              "3": {
+                "0": { "v": "East", "t": 1 },
+                "1": { "v": 18, "t": 2 },
+                "2": { "v": 28, "t": 2 },
+                "3": { "v": 38, "t": 2 }
+              }
+            }
+          }
+        },
+        "__templateMetadata": {
+          "charts": [
+            {
+              "id": "chart-theme-2",
+              "sheetId": "s-metrics",
+              "chartType": "column",
+              "title": "Theme Series",
+              "categoryRange": "'Metrics'!$A$2:$A$4",
+              "valueRange": "'Metrics'!$B$2:$D$4",
+              "palette": ["#8FAADC", "#ED7D31", "#548235"],
+              "left": 320,
+              "top": 24,
+              "width": 440,
+              "height": 260
+            }
+          ]
+        }
+      },
+      "expected": {
+        "expectedPalette": ["#8FAADC", "#ED7D31", "#548235"],
+        "expectedXmlContains": [
+          "<a:srgbClr val=\"8FAADC\"/>",
+          "<a:srgbClr val=\"ED7D31\"/>",
+          "<a:srgbClr val=\"548235\"/>"
+        ]
+      }
+    },
+    {
+      "id": "dlbls-and-two-level-category-axis",
+      "description": "Data labels (dLbls) and 2-column hierarchical category axis (A2:B9 multiLvlStrRef)",
+      "inputSnapshot": {
+        "id": "wb-case-3",
+        "name": "MultiLevel & DataLabels",
+        "appVersion": "1.6.216",
+        "locale": "zhCN",
+        "styles": {},
+        "sheetOrder": ["s-hier"],
+        "sheets": {
+          "s-hier": {
+            "id": "s-hier",
+            "name": "Hierarchy",
+            "cellData": {
+              "0": {
+                "0": { "v": "Quarter", "t": 1 },
+                "1": { "v": "Month", "t": 1 },
+                "2": { "v": "Revenue", "t": 1 }
+              },
+              "1": { "0": { "v": "Q1", "t": 1 }, "1": { "v": "M1", "t": 1 }, "2": { "v": 100, "t": 2 } },
+              "2": { "1": { "v": "M2", "t": 1 }, "2": { "v": 110, "t": 2 } },
+              "3": { "0": { "v": "Q2", "t": 1 }, "1": { "v": "M3", "t": 1 }, "2": { "v": 130, "t": 2 } },
+              "4": { "1": { "v": "M4", "t": 1 }, "2": { "v": 140, "t": 2 } },
+              "5": { "0": { "v": "Q3", "t": 1 }, "1": { "v": "M5", "t": 1 }, "2": { "v": 150, "t": 2 } },
+              "6": { "1": { "v": "M6", "t": 1 }, "2": { "v": 160, "t": 2 } },
+              "7": { "0": { "v": "Q4", "t": 1 }, "1": { "v": "M7", "t": 1 }, "2": { "v": 170, "t": 2 } },
+              "8": { "1": { "v": "M8", "t": 1 }, "2": { "v": 190, "t": 2 } }
+            }
+          }
+        },
+        "__templateMetadata": {
+          "charts": [
+            {
+              "id": "chart-ml-3",
+              "sheetId": "s-hier",
+              "chartType": "column",
+              "title": "Hierarchical Revenue",
+              "categoryRange": "'Hierarchy'!$A$2:$B$9",
+              "valueRange": "'Hierarchy'!$C$2:$C$9",
+              "multiLevelCategoryAxis": true,
+              "dataLabels": {
+                "showVal": true,
+                "showCatName": false,
+                "showSerName": false,
+                "showPercent": false,
+                "showLegendKey": false,
+                "position": "outEnd"
+              },
+              "left": 300,
+              "top": 24,
+              "width": 480,
+              "height": 280
+            }
+          ]
+        }
+      },
+      "expected": {
+        "nativeChartCount": 1,
+        "warningsCount": 0,
+        "expectedMultiLevelCategoryAxis": true,
+        "expectedDataLabels": {
+          "showVal": true,
+          "position": "outEnd"
+        },
+        "expectedXmlContains": [
+          "<c:multiLvlStrRef><c:f>'Hierarchy'!$A$2:$B$9</c:f><c:multiLvlStrCache><c:ptCount val=\"8\"/>",
+          "<c:lvl>",
+          "<c:dLbls><c:dLblPos val=\"outEnd\"/>",
+          "<c:showVal val=\"1\"/>"
+        ]
+      }
+    },
+    {
+      "id": "cross-sheet-series",
+      "description": "Explicit series referencing two separate worksheets preserve exact worksheet qualifiers",
+      "inputSnapshot": {
+        "id": "wb-case-4",
+        "name": "Cross Sheet Chart",
+        "appVersion": "1.6.216",
+        "locale": "zhCN",
+        "styles": {},
+        "sheetOrder": ["s-actual", "s-target"],
+        "sheets": {
+          "s-actual": {
+            "id": "s-actual",
+            "name": "Actuals",
+            "cellData": {
+              "0": { "0": { "v": "Quarter", "t": 1 }, "1": { "v": "Actual", "t": 1 } },
+              "1": { "0": { "v": "Q1", "t": 1 }, "1": { "v": 210, "t": 2 } },
+              "2": { "0": { "v": "Q2", "t": 1 }, "1": { "v": 260, "t": 2 } },
+              "3": { "0": { "v": "Q3", "t": 1 }, "1": { "v": 310, "t": 2 } }
+            }
+          },
+          "s-target": {
+            "id": "s-target",
+            "name": "Targets",
+            "cellData": {
+              "0": { "0": { "v": "Quarter", "t": 1 }, "1": { "v": "Target", "t": 1 } },
+              "1": { "0": { "v": "Q1", "t": 1 }, "1": { "v": 200, "t": 2 } },
+              "2": { "0": { "v": "Q2", "t": 1 }, "1": { "v": 250, "t": 2 } },
+              "3": { "0": { "v": "Q3", "t": 1 }, "1": { "v": 300, "t": 2 } }
+            }
+          }
+        },
+        "__templateMetadata": {
+          "charts": [
+            {
+              "id": "chart-cross-4",
+              "sheetId": "s-actual",
+              "chartType": "line",
+              "title": "Actual vs Target",
+              "categoryRange": "'Actuals'!$A$2:$A$4",
+              "valueRange": "'Actuals'!$B$2:$B$4",
+              "series": [
+                {
+                  "nameRef": "'Actuals'!$B$1",
+                  "categoryRange": "'Actuals'!$A$2:$A$4",
+                  "valueRange": "'Actuals'!$B$2:$B$4"
+                },
+                {
+                  "nameRef": "'Targets'!$B$1",
+                  "categoryRange": "'Actuals'!$A$2:$A$4",
+                  "valueRange": "'Targets'!$B$2:$B$4"
+                }
+              ],
+              "left": 280,
+              "top": 24,
+              "width": 440,
+              "height": 260
+            }
+          ]
+        }
+      },
+      "expected": {
+        "nativeChartCount": 1,
+        "warningsCount": 0,
+        "expectedXmlContains": [
+          "<c:f>'Actuals'!$B$2:$B$4</c:f>",
+          "<c:f>'Targets'!$B$2:$B$4</c:f>",
+          "<c:f>'Targets'!$B$1</c:f>"
+        ]
+      }
+    },
+    {
+      "id": "missing-sheet-reference-never-rewritten",
+      "description": "Chart series referencing a non-existent worksheet is skipped with CHART_REF_SHEET_MISSING and never rewritten to owner sheet",
+      "inputSnapshot": {
+        "id": "wb-case-5",
+        "name": "Missing Sheet Guard",
+        "appVersion": "1.6.216",
+        "locale": "zhCN",
+        "styles": {},
+        "sheetOrder": ["s-main"],
+        "sheets": {
+          "s-main": {
+            "id": "s-main",
+            "name": "MainSheet",
+            "cellData": {
+              "0": { "0": { "v": "Label", "t": 1 }, "1": { "v": "Val", "t": 1 } },
+              "1": { "0": { "v": "A", "t": 1 }, "1": { "v": 10, "t": 2 } },
+              "2": { "0": { "v": "B", "t": 1 }, "1": { "v": 20, "t": 2 } },
+              "3": { "0": { "v": "C", "t": 1 }, "1": { "v": 30, "t": 2 } },
+              "4": { "0": { "v": "D", "t": 1 }, "1": { "v": 40, "t": 2 } }
+            }
+          }
+        },
+        "__templateMetadata": {
+          "charts": [
+            {
+              "id": "chart-missing-5",
+              "sheetId": "s-main",
+              "chartType": "column",
+              "title": "Broken Ref Chart",
+              "categoryRange": "'MainSheet'!$A$2:$A$5",
+              "valueRange": "'不存在'!$B$2:$B$5",
+              "series": [
+                {
+                  "name": "BrokenSeries",
+                  "valueRange": "'不存在'!$B$2:$B$5"
+                }
+              ],
+              "left": 280,
+              "top": 24,
+              "width": 400,
+              "height": 240
+            }
+          ]
+        }
+      },
+      "expected": {
+        "nativeChartCount": 0,
+        "skippedChartCount": 1,
+        "expectedWarningCode": "CHART_REF_SHEET_MISSING",
+        "expectedRef": "'不存在'!$B$2:$B$5",
+        "expectedStrictErrorCode": "CHART_REF_SHEET_MISSING",
+        "expectedXmlNotContains": [
+          "'MainSheet'!$B$2:$B$5",
+          "'不存在'!$B$2:$B$5"
+        ]
+      }
+    }
+  ]
+}

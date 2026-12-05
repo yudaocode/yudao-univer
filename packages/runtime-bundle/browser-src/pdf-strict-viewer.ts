@@ -4,6 +4,7 @@ import {
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
   createDefaultPdfUnitData,
+  createPdfBrowserFidelityExpectations,
   createPdfBrowserFidelitySamples,
   createPdfCjkFontSources,
   DEFAULT_PDF_CJK_FONT_FAMILY,
@@ -12,6 +13,7 @@ import {
   DEFAULT_PDF_CJK_FONT_VERSION,
   exportPdfBytes,
   inspectPdfExportCapabilities,
+  type IPdfBrowserFidelityExpectationSuite,
   type IPdfBrowserFidelitySampleSet,
   type IPdfBrowserRenderOptions,
   type IPdfCjkFontSourcesOptions,
@@ -22,7 +24,9 @@ import {
   type IPdfTablePaginationOptions,
   type IPdfTableRowCapacity,
   type IPdfUnitData,
+  PDF_S1_S7_FIDELITY_EXPECTATIONS,
   type PdfCjkTextMode,
+  type PdfFontFailureKind,
   type PdfFontFallbackPolicy,
   PdfIoTargetError,
   type PdfMissingGlyphPolicy,
@@ -37,7 +41,7 @@ import {
   getBrowserPdfjsDocumentParams,
   type ICMapFailureRecord,
 } from './pdfjs-assets';
-import { cloneSnapshot } from './shared-hooks';
+import { cloneSnapshot, createIdempotentDispose, throwIfBrowserAborted } from './shared-hooks';
 
 export class BrowserPdfRuntimeError extends Error {
   readonly code: string;
@@ -66,8 +70,15 @@ export type PdfSnapshotValidator = (
 ) => IPdfValidationProblem[];
 
 export interface IBrowserPdfHostIo {
-  importPdf?: (file: File | Blob | Uint8Array | ArrayBuffer) => Promise<unknown>;
-  exportPdf?: (params: { snapshot: IPdfUnitData | null; data?: Record<string, unknown> }) => Promise<Uint8Array | ArrayBuffer | Blob>;
+  importPdf?: (
+    file: File | Blob | Uint8Array | ArrayBuffer,
+    options?: { signal?: AbortSignal }
+  ) => Promise<unknown>;
+  exportPdf?: (params: {
+    snapshot: IPdfUnitData | null;
+    data?: Record<string, unknown>;
+    signal?: AbortSignal;
+  }) => Promise<Uint8Array | ArrayBuffer | Blob>;
   browserFormats?: { import?: string[]; export?: string[] } | boolean;
   serverFormats?: { import?: string[]; export?: string[] };
 }
@@ -414,12 +425,14 @@ export async function decodePdfBaseOverlay(
 export {
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
+  createPdfBrowserFidelityExpectations,
   createPdfBrowserFidelitySamples,
   createPdfCjkFontSources,
   DEFAULT_PDF_CJK_FONT_FAMILY,
   DEFAULT_PDF_CJK_FONT_FILES,
   DEFAULT_PDF_CJK_FONT_PACKAGE,
   DEFAULT_PDF_CJK_FONT_VERSION,
+  type IPdfBrowserFidelityExpectationSuite,
   type IPdfBrowserFidelitySampleSet,
   type IPdfBrowserRenderOptions,
   type IPdfCjkFontSourcesOptions,
@@ -428,7 +441,9 @@ export {
   type IPdfRenderWarning,
   type IPdfTablePaginationOptions,
   type IPdfTableRowCapacity,
+  PDF_S1_S7_FIDELITY_EXPECTATIONS,
   type PdfCjkTextMode,
+  type PdfFontFailureKind,
   type PdfFontFallbackPolicy,
   type PdfMissingGlyphPolicy,
   PdfRenderError,
@@ -498,6 +513,7 @@ export const browserPdfIo = {
   clearFontUrlCache: clearPdfFontUrlCache,
   createCjkFontSources: createPdfCjkFontSources,
   createFidelitySamples: createPdfBrowserFidelitySamples,
+  createFidelityExpectations: createPdfBrowserFidelityExpectations,
 };
 
 const PAGE_GAP_PX = 16;
@@ -866,8 +882,10 @@ export async function mountStrictPdfView(
         data?: Record<string, unknown>;
         cjkTextMode?: PdfCjkTextMode;
         render?: IPdfBrowserRenderOptions;
+        signal?: AbortSignal;
       } = {}
     ) {
+      throwIfBrowserAborted(exportOptions.signal);
       const rawTarget =
         exportOptions.target ??
         (options.requireExplicitIoTarget ? undefined : options.defaultIoTarget ?? 'browser');
@@ -894,7 +912,7 @@ export async function mountStrictPdfView(
         if (state.source === 'snapshot' && !hasRenderOverride) {
           return state.bytes.slice();
         }
-        return encodePdfFromSnapshot(state.snapshot, {
+        const generated = await encodePdfFromSnapshot(state.snapshot, {
           data: exportOptions.data,
           validator: options.validator,
           stripSampleDataWhenNoData: options.stripSampleDataWhenNoData,
@@ -902,18 +920,29 @@ export async function mountStrictPdfView(
           render: exportOptions.render ?? state.render ?? options.render,
           phase: 'export',
         });
+        throwIfBrowserAborted(exportOptions.signal);
+        return generated;
       }
       if (!options.io?.exportPdf) {
         throw new PdfIoTargetError('宿主未配置服务端导出钩子 io.exportPdf，拒绝静默回退到浏览器导出');
       }
-      return ensurePdfBinary(await options.io.exportPdf({ snapshot: cloneSnapshot(state.snapshot), data: exportOptions.data }));
+      const serverRes = await options.io.exportPdf({
+        snapshot: cloneSnapshot(state.snapshot),
+        data: exportOptions.data,
+        signal: exportOptions.signal,
+      });
+      throwIfBrowserAborted(exportOptions.signal);
+      return ensurePdfBinary(serverRes);
     },
     importFile: async () => rejectReadonly('导入'),
     save: async () => rejectReadonly('保存'),
+    isDirty: () => false,
+    markSaved: () => {},
+    onDirtyChange: () => () => {},
     setZoom: (value: number) => viewer.setZoom(value),
     getZoom: () => viewer.getZoom(),
     getPageCount: () => viewer.getPageCount(),
-    dispose: () => viewer.dispose(),
+    dispose: createIdempotentDispose(() => viewer.dispose()),
   };
 
   Object.defineProperty(handle, '_prepared', {

@@ -2,8 +2,97 @@ import { createIdentifier, Disposable } from '@univerjs/core';
 import type { PdfElementType } from '@yudaocode/univer-pdfs';
 import { BehaviorSubject, type Observable } from 'rxjs';
 
-export type PdfModalTabMode = 'preview' | 'import' | 'json';
+export type PdfModalTabMode = 'preview' | 'import' | 'export' | 'json';
 export type PdfShapeKind = 'rect' | 'ellipse' | 'line' | 'highlight';
+
+export const ALL_PDF_IO_MODAL_TABS: readonly PdfModalTabMode[] = [
+  'preview',
+  'import',
+  'export',
+  'json',
+] as const;
+
+export interface IPdfIoModalConfig {
+  /** Allowed tabs in the IO / Preview modal (defaults to `['preview', 'import', 'export', 'json']`) */
+  tabs?: PdfModalTabMode[];
+  /** Default tab selected when opening the modal without an explicit `tab` parameter */
+  defaultTab?: PdfModalTabMode | string;
+  /** Whether to display the `IO 管道: ...` badge in the modal header (default `true`) */
+  showPipelineBadge?: boolean;
+}
+
+export interface IResolvedPdfIoModalConfig {
+  tabs: PdfModalTabMode[];
+  defaultTab: PdfModalTabMode;
+  showPipelineBadge: boolean;
+  hasExplicitTabs: boolean;
+}
+
+function isValidPdfModalTab(val: unknown): val is PdfModalTabMode {
+  return val === 'preview' || val === 'import' || val === 'export' || val === 'json';
+}
+
+export function resolvePdfIoModalConfig(
+  raw?: IPdfIoModalConfig,
+  base?: IResolvedPdfIoModalConfig
+): IResolvedPdfIoModalConfig {
+  let tabs: PdfModalTabMode[];
+  let hasExplicitTabs: boolean;
+
+  if (Array.isArray(raw?.tabs)) {
+    const deduped: PdfModalTabMode[] = [];
+    for (const item of raw.tabs) {
+      if (isValidPdfModalTab(item) && !deduped.includes(item)) {
+        deduped.push(item);
+      }
+    }
+    if (deduped.length > 0) {
+      tabs = deduped;
+      hasExplicitTabs = true;
+    } else {
+      tabs = base?.tabs ? [...base.tabs] : [...ALL_PDF_IO_MODAL_TABS];
+      hasExplicitTabs = Boolean(base?.hasExplicitTabs);
+    }
+  } else {
+    tabs = base?.tabs ? [...base.tabs] : [...ALL_PDF_IO_MODAL_TABS];
+    hasExplicitTabs = Boolean(base?.hasExplicitTabs);
+  }
+
+  const candidateDefault = raw?.defaultTab ?? base?.defaultTab ?? 'preview';
+  let defaultTab: PdfModalTabMode;
+  if (isValidPdfModalTab(candidateDefault) && tabs.includes(candidateDefault)) {
+    defaultTab = candidateDefault;
+  } else if (
+    (candidateDefault === 'import' || candidateDefault === 'export') &&
+    tabs.includes('preview')
+  ) {
+    defaultTab = 'preview';
+  } else {
+    defaultTab = tabs[0] ?? 'preview';
+  }
+
+  return {
+    tabs,
+    defaultTab,
+    showPipelineBadge: raw?.showPipelineBadge ?? base?.showPipelineBadge ?? true,
+    hasExplicitTabs,
+  };
+}
+
+export function clampPdfModalTab(
+  requested: string | undefined,
+  config: IResolvedPdfIoModalConfig
+): PdfModalTabMode {
+  if (isValidPdfModalTab(requested)) {
+    if (config.tabs.includes(requested)) {
+      return requested;
+    }
+    if ((requested === 'import' || requested === 'export') && config.tabs.includes('preview')) {
+      return 'preview';
+    }
+  }
+  return config.defaultTab;
+}
 
 export interface IReportWidgetsConfig {
   qrcode?: boolean;
@@ -140,11 +229,15 @@ export interface IPdfsUIFeatureService {
   readonly features$: Observable<IResolvedPdfsUIFeatures>;
   readonly modalTab$: Observable<PdfModalTabMode>;
   readonly editorEnabled$: Observable<boolean>;
+  readonly ioModal$: Observable<IResolvedPdfIoModalConfig>;
   getFeatures(): IResolvedPdfsUIFeatures;
   setFeatures(features: IUniverPdfsUIFeatures): void;
   patchFeatures(patch: Partial<IResolvedPdfsUIFeatures>): void;
   getModalTab(): PdfModalTabMode;
   setModalTab(tab: PdfModalTabMode): void;
+  getIoModalConfig(): IResolvedPdfIoModalConfig;
+  setIoModalConfig(config?: IPdfIoModalConfig): void;
+  applyModalOpenConfig(override?: IPdfIoModalConfig): IResolvedPdfIoModalConfig;
   isEditorEnabled(): boolean;
   setEditorEnabled(enabled: boolean): void;
 }
@@ -155,19 +248,31 @@ export const IPdfsUIFeatureService = createIdentifier<IPdfsUIFeatureService>(
 
 export class PdfsUIFeatureService extends Disposable implements IPdfsUIFeatureService {
   private readonly _features$: BehaviorSubject<IResolvedPdfsUIFeatures>;
-  private readonly _modalTab$ = new BehaviorSubject<PdfModalTabMode>('preview');
+  private readonly _modalTab$: BehaviorSubject<PdfModalTabMode>;
   private readonly _editorEnabled$: BehaviorSubject<boolean>;
+  private _baseIoModal: IResolvedPdfIoModalConfig;
+  private readonly _ioModal$: BehaviorSubject<IResolvedPdfIoModalConfig>;
 
   readonly features$: Observable<IResolvedPdfsUIFeatures>;
-  readonly modalTab$ = this._modalTab$.asObservable();
+  readonly modalTab$: Observable<PdfModalTabMode>;
   readonly editorEnabled$: Observable<boolean>;
+  readonly ioModal$: Observable<IResolvedPdfIoModalConfig>;
 
-  constructor(initial?: IUniverPdfsUIFeatures, editorEnabled = true) {
+  constructor(
+    initial?: IUniverPdfsUIFeatures,
+    editorEnabled = true,
+    ioModal?: IPdfIoModalConfig
+  ) {
     super();
+    this._baseIoModal = resolvePdfIoModalConfig(ioModal);
     this._features$ = new BehaviorSubject<IResolvedPdfsUIFeatures>(resolvePdfsUIFeatures(initial));
+    this._modalTab$ = new BehaviorSubject<PdfModalTabMode>(this._baseIoModal.defaultTab);
     this._editorEnabled$ = new BehaviorSubject<boolean>(editorEnabled);
+    this._ioModal$ = new BehaviorSubject<IResolvedPdfIoModalConfig>(this._baseIoModal);
     this.features$ = this._features$.asObservable();
+    this.modalTab$ = this._modalTab$.asObservable();
     this.editorEnabled$ = this._editorEnabled$.asObservable();
+    this.ioModal$ = this._ioModal$.asObservable();
   }
 
   override dispose(): void {
@@ -175,6 +280,7 @@ export class PdfsUIFeatureService extends Disposable implements IPdfsUIFeatureSe
     this._features$.complete();
     this._modalTab$.complete();
     this._editorEnabled$.complete();
+    this._ioModal$.complete();
   }
 
   getFeatures(): IResolvedPdfsUIFeatures {
@@ -197,7 +303,32 @@ export class PdfsUIFeatureService extends Disposable implements IPdfsUIFeatureSe
   }
 
   setModalTab(tab: PdfModalTabMode): void {
-    this._modalTab$.next(tab);
+    this._modalTab$.next(clampPdfModalTab(tab, this._ioModal$.getValue()));
+  }
+
+  getIoModalConfig(): IResolvedPdfIoModalConfig {
+    const cur = this._ioModal$.getValue();
+    return {
+      ...cur,
+      tabs: [...cur.tabs],
+    };
+  }
+
+  setIoModalConfig(config?: IPdfIoModalConfig): void {
+    this._baseIoModal = resolvePdfIoModalConfig(config);
+    this._ioModal$.next(this._baseIoModal);
+    this._modalTab$.next(clampPdfModalTab(this._modalTab$.getValue(), this._baseIoModal));
+  }
+
+  applyModalOpenConfig(override?: IPdfIoModalConfig): IResolvedPdfIoModalConfig {
+    const resolved = override
+      ? resolvePdfIoModalConfig(override, this._baseIoModal)
+      : {
+          ...this._baseIoModal,
+          tabs: [...this._baseIoModal.tabs],
+        };
+    this._ioModal$.next(resolved);
+    return resolved;
   }
 
   isEditorEnabled(): boolean {
