@@ -140,10 +140,16 @@ import {
 } from './collab-and-automation';
 import {
   assertValidWorkbookSnapshot,
+  type BrowserSaveToken,
+  BrowserSaveTokenError,
+  type BrowserSaveTokenErrorCode,
   BrowserSnapshotLoadError,
   createCommandDirtyTracker,
+  createDirtyBaselineScope,
   createIdempotentDispose,
   type ICommandDirtyTracker,
+  type IMarkSavedOptions,
+  type ISnapshotWithSaveToken,
   throwIfBrowserAborted,
 } from '../browser-src/shared-hooks';
 import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
@@ -468,33 +474,25 @@ export function mountWorkbook(
   let currentWb = univerAPI.createEnterpriseWorkbook(initialSnapshot, initialMetadata);
   let currentUnitId = currentWb.getId();
 
-  const dirtyListeners = new Set<(dirty: boolean) => void>();
-  let persistedDirty = false;
-  let dirtyTracker: ICommandDirtyTracker = createCommandDirtyTracker(univer, currentUnitId, {
-    readOnly: Boolean(options.readOnly || mode === 'view'),
+  const isReadOnlyMode = Boolean(options.readOnly || mode === 'view');
+  const baselineScope = createDirtyBaselineScope({
+    readOnly: isReadOnlyMode,
   });
-  let unsubInnerDirty = dirtyTracker.onDirtyChange((d) => {
-    if (d === persistedDirty) return;
-    persistedDirty = d;
-    for (const cb of Array.from(dirtyListeners)) cb(d);
+  let dirtyTracker: ICommandDirtyTracker = createCommandDirtyTracker(univer, currentUnitId, {
+    readOnly: isReadOnlyMode,
+    scope: baselineScope,
   });
 
-  const rebindDirtyTracker = (unitId: string, initialDirty: boolean) => {
-    unsubInnerDirty();
+  const rebindDirtyTracker = (unitId: string, opts?: { bumpEpoch?: boolean; preserveIdentity?: boolean }) => {
     dirtyTracker.dispose();
-    dirtyTracker = createCommandDirtyTracker(univer, unitId, {
-      readOnly: Boolean(options.readOnly || mode === 'view'),
-      initialDirty,
-    });
-    unsubInnerDirty = dirtyTracker.onDirtyChange((d) => {
-      if (d === persistedDirty) return;
-      persistedDirty = d;
-      for (const cb of Array.from(dirtyListeners)) cb(d);
-    });
-    if (initialDirty !== persistedDirty) {
-      persistedDirty = initialDirty;
-      for (const cb of Array.from(dirtyListeners)) cb(initialDirty);
+    if (opts?.bumpEpoch) {
+      baselineScope.bumpEpoch();
     }
+    dirtyTracker = createCommandDirtyTracker(univer, unitId, {
+      readOnly: isReadOnlyMode,
+      scope: baselineScope,
+      preserveDetachedIdentity: opts?.preserveIdentity,
+    });
   };
 
   const saveCompleteSnapshot = (): IWorkbookData => {
@@ -530,6 +528,11 @@ export function mountWorkbook(
       return currentUnitId;
     },
     getSnapshot: () => saveCompleteSnapshot(),
+    getSnapshotWithSaveToken: (): ISnapshotWithSaveToken<IWorkbookData> => ({
+      snapshot: saveCompleteSnapshot(),
+      saveToken: baselineScope.captureSaveToken(),
+    }),
+    captureSaveToken: () => baselineScope.captureSaveToken(),
     loadSnapshot: async (nextSnapshot) => {
       assertValidWorkbookSnapshot(nextSnapshot);
       const prevSnap = deepCloneSnapshot(saveCompleteSnapshot());
@@ -551,6 +554,7 @@ export function mountWorkbook(
             }
           : undefined;
 
+      dirtyTracker.dispose();
       const disposedViaApi = univerAPI.disposeUnit?.(currentUnitId);
       if (!disposedViaApi) {
         try {
@@ -567,7 +571,7 @@ export function mountWorkbook(
         currentWb = univerAPI.createEnterpriseWorkbook(prevSnap, prevMeta);
         currentUnitId = currentWb.getId();
         templateService.setCharts(currentUnitId, prevCharts);
-        rebindDirtyTracker(currentUnitId, persistedDirty);
+        rebindDirtyTracker(currentUnitId, { preserveIdentity: true });
         throw new BrowserSnapshotLoadError(
           'LOAD_FAILED',
           `Excel 工作簿快照载入失败：${(err as Error)?.message || String(err)}`,
@@ -579,30 +583,19 @@ export function mountWorkbook(
       if (Array.isArray(nextCharts)) {
         templateService.setCharts(currentUnitId, deepCloneSnapshot(nextCharts));
       }
-      rebindDirtyTracker(currentUnitId, true);
+      rebindDirtyTracker(currentUnitId, { bumpEpoch: true });
     },
     applyImportedSnapshot: async (importedSnapshot) => {
       assertValidWorkbookSnapshot(importedSnapshot);
       const clonedSnapshot = prepareWorkbookPayload(importedSnapshot);
       const embeddedMeta = extractEmbeddedSheetTemplateMetadata(clonedSnapshot);
       dirtyTracker.runIgnored(() => currentWb.importWorkbookData(clonedSnapshot, embeddedMeta));
-      rebindDirtyTracker(currentUnitId, true);
+      rebindDirtyTracker(currentUnitId, { bumpEpoch: true });
     },
-    isDirty: () => dirtyTracker.isDirty(),
-    markSaved: () => {
-      dirtyTracker.markSaved();
-      if (persistedDirty) {
-        persistedDirty = false;
-        for (const cb of Array.from(dirtyListeners)) cb(false);
-      }
-    },
-    onDirtyChange: (cb) => {
-      if (typeof cb !== 'function') return () => {};
-      dirtyListeners.add(cb);
-      return () => {
-        dirtyListeners.delete(cb);
-      };
-    },
+    isDirty: () => baselineScope.isDirty(),
+    markSaved: (token?: BrowserSaveToken, saveOptions?: IMarkSavedOptions) =>
+      baselineScope.markSaved(token, saveOptions),
+    onDirtyChange: (cb) => baselineScope.onDirtyChange(cb),
     getIoCapabilities: () => currentWb.getIoCapabilities(),
     stageImport: async (file, impOpts) => {
       throwIfBrowserAborted(impOpts?.signal);
@@ -727,19 +720,14 @@ export function mountWorkbook(
       const target = (impOpts?.target ?? options.defaultIoTarget ?? 'auto') as SheetIoTarget;
       const res = await currentWb.importFile(file, { target, signal: impOpts?.signal });
       dirtyTracker.markDirty();
-      if (!persistedDirty) {
-        persistedDirty = true;
-        for (const cb of Array.from(dirtyListeners)) cb(true);
-      }
       return res;
     },
     save: async () => {
       await currentWb.saveToHost();
     },
     dispose: createIdempotentDispose(() => {
-      unsubInnerDirty();
       dirtyTracker.dispose();
-      dirtyListeners.clear();
+      baselineScope.clearListeners();
       for (const emb of embedRegistry.listEmbeds(currentUnitId)) {
         embedRegistry.removeEmbed(emb.id);
       }

@@ -68,6 +68,7 @@ import type {
 } from '@yudaocode/univer-pdfs';
 import type { IPdfIoModalConfig, IUniverPdfsUIFeatures } from '@yudaocode/univer-pdfs-ui';
 import type {
+  INormalizedWorkbookPrintConfig,
   ISheetAllWorksheetsPaginationResult,
   ISheetCellYudaoMeta,
   ISheetIoAdapter,
@@ -118,11 +119,15 @@ import type {
 } from '../browser-src/pdf-strict-viewer';
 import type { IBrowserPdfWorkbenchOptions } from '../browser-src/pdf-workbench';
 import type {
+  BrowserSaveToken,
+  BrowserSaveTokenErrorCode,
   BrowserSnapshotLoadErrorCode,
   HostDatasetInput,
   IBlockedCommandRecord,
   IBrowserDirtyStateMethods,
   ICommandGuardOptions,
+  IMarkSavedOptions,
+  ISnapshotWithSaveToken,
 } from '../browser-src/shared-hooks';
 import type {
   IBrowserSheetsHostIo,
@@ -138,6 +143,8 @@ export type IXlsxExportCapabilitiesReport = IWorkbookExportCapabilitiesReport;
 
 export type {
   BrowserEntryName,
+  BrowserSaveToken,
+  BrowserSaveTokenErrorCode,
   BrowserSnapshotLoadErrorCode,
   BrowserStyleReleasePolicy,
   DocExportFormat,
@@ -177,9 +184,11 @@ export type {
   IEncodePdfFromSnapshotOptions,
   IFetchBrowserManifestOptions,
   ILoadBrowserEntryOptions,
+  IMarkSavedOptions,
   IMountBrowserDesignerOptions,
   IMountBrowserEntryOptions,
   IMountStrictPdfViewOptions,
+  INormalizedWorkbookPrintConfig,
   IPdfBrowserFidelityExpectationSuite,
   IPdfBrowserFidelitySampleSet,
   IPdfBrowserRenderOptions,
@@ -201,6 +210,7 @@ export type {
   ISheetIoAdapter,
   ISheetIoCapabilities,
   ISheetIoModalConfig,
+  ISnapshotWithSaveToken,
   IUniverDocsUIFeatures,
   IUniverPdfsUIFeatures,
   IUniverSheetsUIFeatures,
@@ -280,6 +290,8 @@ export interface IBrowserSheetsIo {
   sheetPxToAnchorCell: typeof import('@yudaocode/univer-sheets').sheetPxToAnchorCell;
   paginateWorkbook: typeof import('@yudaocode/univer-sheets').paginateWorkbookSnapshot;
   paginateAllWorksheets: typeof import('@yudaocode/univer-sheets').paginateAllWorksheets;
+  normalizePrintConfig: typeof import('@yudaocode/univer-sheets').normalizeWorkbookPrintConfig;
+  resolveSheetPrintConfig: typeof import('@yudaocode/univer-sheets').resolveWorksheetPrintConfig;
 }
 
 export interface IBrowserDocsIo {
@@ -327,6 +339,8 @@ export interface IBrowserSheetsHandle extends IBrowserDirtyStateMethods {
   getActiveCell(): IBrowserActiveCellInfo | null;
   /** Synchronously returns a deep-cloned `IWorkbookData` (call `await endEditing()` first in edit mode). */
   getSnapshot(): IWorkbookData;
+  /** Synchronously returns `{ snapshot, saveToken }` pairing the snapshot with its exact baseline token. */
+  getSnapshotWithSaveToken(): ISnapshotWithSaveToken<IWorkbookData>;
   /** Alias for `getSnapshot()`; does NOT invoke host network callbacks. */
   save(): IWorkbookData;
   /** Atomically replaces workbook & charts; throws `BrowserSnapshotLoadError` and rolls back on invalid/failed input. */
@@ -398,6 +412,7 @@ export interface IBrowserDocsHandle extends IBrowserDirtyStateMethods {
   readonly univerAPI: any;
   readonly document: any;
   getSnapshot(): IDocumentData;
+  getSnapshotWithSaveToken(): ISnapshotWithSaveToken<IDocumentData>;
   save(): IDocumentData;
   /** Atomically replaces document & template metadata; throws `BrowserSnapshotLoadError` and rolls back on failure. */
   loadSnapshot(nextSnap: Partial<IDocumentData>): Promise<IDocumentData>;
@@ -448,6 +463,7 @@ export interface IBrowserPdfViewHandle extends IBrowserDirtyStateMethods {
   readonly type: 'pdf';
   readonly mode: 'view';
   getSnapshot(): IPdfUnitData | null;
+  getSnapshotWithSaveToken(): ISnapshotWithSaveToken<IPdfUnitData | null>;
   loadSnapshot(
     snapshot: IPdfUnitData,
     data?: Record<string, unknown>,
@@ -487,6 +503,7 @@ export interface IBrowserPdfWorkbenchHandle extends IBrowserDirtyStateMethods {
   readonly type: 'pdf';
   readonly mode: 'workbench' | 'view';
   getSnapshot(): IPdfUnitData | null;
+  getSnapshotWithSaveToken(): ISnapshotWithSaveToken<IPdfUnitData | null>;
   /** Atomically replaces PDF snapshot & metadata; throws `BrowserPdfRuntimeError` and rolls back on failure. */
   loadSnapshot(snapshot: IPdfUnitData): Promise<IPdfUnitData>;
   getIoCapabilities(): IPdfIoCapabilities | null;

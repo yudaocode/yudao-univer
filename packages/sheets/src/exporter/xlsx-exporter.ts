@@ -152,6 +152,8 @@ export const XLSX_FIDELITY_DECLARATION: IXlsxFidelityDeclaration = Object.freeze
     'footerLeft',
     'footerCenter',
     'footerRight',
+    'bySheetId',
+    'workbookDefaults',
   ]),
   supportedFormulaFeatures: Object.freeze([
     'standardFormulas',
@@ -432,6 +434,12 @@ export function inspectWorkbookExportCapabilities(
 
   const unsupportedChartCount = totalUnsupportedTypeCount + skippedChartCount;
   const chartCount = unsupportedChartCount;
+
+  const normalizedPrint = normalizeWorkbookPrintConfig(snapshot);
+  for (const pw of normalizedPrint.warnings) {
+    recordExportWarning(structuredWarnings, pw);
+  }
+
   const warnings = structuredWarnings.map((w) => w.message);
 
   let snapshotByteSize = 0;
@@ -895,6 +903,462 @@ function buildOoxmlPageMarginsXml(cfg: Partial<ISheetPrintConfig>): string {
   return `<pageMargins left="${left}" right="${right}" top="${top}" bottom="${bottom}" header="${header}" footer="${footer}"/>`;
 }
 
+export const PRINT_CONFIG_CONFLICT_WARNING_CODE = 'PRINT_CONFIG_CONFLICT' as const;
+
+export interface INormalizedWorkbookPrintConfig {
+  /** Normalized effective per-worksheet print configuration keyed by worksheet `id` */
+  bySheetId: Record<string, Partial<ISheetPrintConfig>>;
+  /** Explicit workbook-level defaults (only populated when `workbookDefaults` was explicitly set) */
+  workbookDefaults?: Partial<ISheetPrintConfig>;
+  /** True when normalized from a legacy snapshot containing only a root workbook-level `printConfig` */
+  migratedFromLegacyWorkbookConfig: boolean;
+  /** Structured conflict warnings (`code: 'PRINT_CONFIG_CONFLICT'`) when multiple snapshot sources disagree */
+  warnings: IXlsxExportWarning[];
+}
+
+const PRINT_CONTAINER_META_KEYS = new Set(['bySheetId', 'workbookDefaults', 'printConfig']);
+
+function stripPrintMetaFields(raw: unknown): Partial<ISheetPrintConfig> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (PRINT_CONTAINER_META_KEYS.has(k) || v === undefined) continue;
+    out[k] = v;
+  }
+  return out as Partial<ISheetPrintConfig>;
+}
+
+interface IExtractedPrintContainer {
+  label: string;
+  rootFields: Partial<ISheetPrintConfig>;
+  bySheetId?: Record<string, Partial<ISheetPrintConfig>>;
+  workbookDefaults?: Partial<ISheetPrintConfig>;
+}
+
+function extractPrintContainer(label: string, raw: unknown): IExtractedPrintContainer | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const innerPrint =
+    obj.printConfig && typeof obj.printConfig === 'object' && !Array.isArray(obj.printConfig)
+      ? (obj.printConfig as Record<string, unknown>)
+      : null;
+
+  const rootFields: Partial<ISheetPrintConfig> = {
+    ...(innerPrint ? stripPrintMetaFields(innerPrint) : {}),
+    ...stripPrintMetaFields(obj),
+  };
+
+  const rawBySheet =
+    (obj.bySheetId && typeof obj.bySheetId === 'object' && !Array.isArray(obj.bySheetId)
+      ? (obj.bySheetId as Record<string, unknown>)
+      : undefined) ??
+    (innerPrint?.bySheetId &&
+    typeof innerPrint.bySheetId === 'object' &&
+    !Array.isArray(innerPrint.bySheetId)
+      ? (innerPrint.bySheetId as Record<string, unknown>)
+      : undefined);
+
+  let bySheetId: Record<string, Partial<ISheetPrintConfig>> | undefined;
+  if (rawBySheet !== undefined) {
+    bySheetId = {};
+    for (const [sid, val] of Object.entries(rawBySheet)) {
+      if (val && typeof val === 'object' && !Array.isArray(val)) {
+        bySheetId[sid] = stripPrintMetaFields(val);
+      }
+    }
+  }
+
+  const rawDefaults =
+    (obj.workbookDefaults &&
+    typeof obj.workbookDefaults === 'object' &&
+    !Array.isArray(obj.workbookDefaults)
+      ? obj.workbookDefaults
+      : undefined) ??
+    (innerPrint?.workbookDefaults &&
+    typeof innerPrint.workbookDefaults === 'object' &&
+    !Array.isArray(innerPrint.workbookDefaults)
+      ? innerPrint.workbookDefaults
+      : undefined);
+
+  const workbookDefaults =
+    rawDefaults !== undefined ? stripPrintMetaFields(rawDefaults) : undefined;
+
+  if (
+    Object.keys(rootFields).length === 0 &&
+    bySheetId === undefined &&
+    workbookDefaults === undefined
+  ) {
+    return null;
+  }
+
+  return { label, rootFields, bySheetId, workbookDefaults };
+}
+
+function extractEffectiveOrientation(
+  cfg: Partial<ISheetPrintConfig> | undefined
+): 'portrait' | 'landscape' | undefined {
+  if (!cfg) return undefined;
+  if (cfg.orientation === 'portrait' || cfg.orientation === 'landscape') return cfg.orientation;
+  if (cfg.paperOrientation === 'portrait' || cfg.paperOrientation === 'A4_PORTRAIT') {
+    return 'portrait';
+  }
+  if (
+    cfg.paperOrientation === 'landscape' ||
+    cfg.paperOrientation === 'A4_LANDSCAPE' ||
+    cfg.paperOrientation === 'A3_LANDSCAPE'
+  ) {
+    return 'landscape';
+  }
+  return undefined;
+}
+
+function canonicalizePrintFieldValue(val: unknown): string {
+  if (val === null) return 'null';
+  if (typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) return `[${val.map(canonicalizePrintFieldValue).join(',')}]`;
+  const entries = Object.entries(val as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalizePrintFieldValue(v)}`).join(',')}}`;
+}
+
+function arePrintFieldValuesEqual(_key: string, a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  return canonicalizePrintFieldValue(a) === canonicalizePrintFieldValue(b);
+}
+
+function applyPrintConfigLayer(
+  target: Partial<ISheetPrintConfig>,
+  layer: Partial<ISheetPrintConfig> | undefined
+): void {
+  if (!layer) return;
+  for (const [key, val] of Object.entries(layer)) {
+    if (PRINT_CONTAINER_META_KEYS.has(key) || val === undefined) continue;
+    (target as Record<string, unknown>)[key] = Array.isArray(val)
+      ? [...val]
+      : val && typeof val === 'object'
+        ? { ...(val as Record<string, unknown>) }
+        : val;
+
+    if (key === 'repeatHeaderRow' && (val === null || val === 0) && layer.repeatHeaderRowRange === undefined) {
+      target.repeatHeaderRowRange = null;
+    } else if (
+      key === 'repeatHeaderRowRange' &&
+      (val === null || val === '') &&
+      layer.repeatHeaderRow === undefined
+    ) {
+      target.repeatHeaderRow = null;
+    } else if (key === 'headerCenter' && (val === null || val === '') && layer.headerTitle === undefined) {
+      target.headerTitle = '';
+    } else if (key === 'headerTitle' && (val === null || val === '') && layer.headerCenter === undefined) {
+      target.headerCenter = '';
+    } else if (key === 'margins' && val === null && layer.pageMargins === undefined) {
+      target.pageMargins = null;
+    } else if (key === 'pageMargins' && val === null && layer.margins === undefined) {
+      target.margins = null;
+    } else if (
+      key === 'orientation' &&
+      (val === 'portrait' || val === 'landscape') &&
+      layer.paperOrientation === undefined
+    ) {
+      if (
+        val === 'portrait' &&
+        (target.paperOrientation === 'landscape' ||
+          target.paperOrientation === 'A4_LANDSCAPE' ||
+          target.paperOrientation === 'A3_LANDSCAPE')
+      ) {
+        target.paperOrientation =
+          target.paperSize === 'A4' || target.paperOrientation === 'A4_LANDSCAPE'
+            ? 'A4_PORTRAIT'
+            : 'portrait';
+      } else if (
+        val === 'landscape' &&
+        (target.paperOrientation === 'portrait' || target.paperOrientation === 'A4_PORTRAIT')
+      ) {
+        target.paperOrientation =
+          target.paperSize === 'A3'
+            ? 'A3_LANDSCAPE'
+            : target.paperSize === 'A4' || target.paperOrientation === 'A4_PORTRAIT'
+              ? 'A4_LANDSCAPE'
+              : 'landscape';
+      }
+    } else if (key === 'paperOrientation' && val !== undefined && layer.orientation === undefined) {
+      if (val === 'portrait' || val === 'A4_PORTRAIT') {
+        target.orientation = 'portrait';
+      } else if (val === 'landscape' || val === 'A4_LANDSCAPE' || val === 'A3_LANDSCAPE') {
+        target.orientation = 'landscape';
+      }
+    } else if (
+      key === 'scaleMode' &&
+      val === 'actual' &&
+      layer.fitToWidth === undefined &&
+      layer.fitToHeight === undefined
+    ) {
+      delete target.fitToWidth;
+      delete target.fitToHeight;
+    }
+  }
+}
+
+function detectConflictsAcrossPrintLayers(
+  layersHighToLow: Array<{ label: string; cfg: Partial<ISheetPrintConfig> }>
+): string[] {
+  if (layersHighToLow.length < 2) return [];
+  const conflictKeys = new Set<string>();
+  const seenWinner = new Map<string, unknown>();
+
+  for (const { cfg } of layersHighToLow) {
+    for (const [k, v] of Object.entries(cfg)) {
+      if (PRINT_CONTAINER_META_KEYS.has(k) || v === undefined) continue;
+      if (!seenWinner.has(k)) {
+        seenWinner.set(k, v);
+      } else if (!arePrintFieldValuesEqual(k, seenWinner.get(k), v)) {
+        conflictKeys.add(k);
+      }
+    }
+  }
+
+  let winnerOrient: 'portrait' | 'landscape' | undefined;
+  for (const { cfg } of layersHighToLow) {
+    const orient = extractEffectiveOrientation(cfg);
+    if (!orient) continue;
+    if (!winnerOrient) {
+      winnerOrient = orient;
+    } else if (orient !== winnerOrient) {
+      conflictKeys.add('orientation');
+    }
+  }
+
+  return Array.from(conflictKeys);
+}
+
+/**
+ * Normalizes multi-source print settings on a workbook snapshot into isolated per-worksheet configurations.
+ *
+ * Precedence (highest -> lowest):
+ * 1. Runtime call override `options?.printConfig` (`bySheetId[sid]` > scalar fields)
+ * 2. `snapshot.sheets[sid].custom.printConfig`
+ * 3. `snapshot.__templateMetadata.printConfig` (then `snapshot.printConfig` / `SHEET_TEMPLATE_METADATA_PLUGIN`)
+ * 4. `snapshot.resources[YUDAO_SHEETS_PRINT_CONFIG]`
+ * 5. Explicit `workbookDefaults` (inherited only when explicitly set, or migrated from a legacy workbook-only snapshot)
+ */
+export function normalizeWorkbookPrintConfig(
+  snapshot: Partial<IWorkbookData> | null | undefined,
+  options?: { printConfig?: Partial<ISheetPrintConfig> }
+): INormalizedWorkbookPrintConfig {
+  const warnings: IXlsxExportWarning[] = [];
+  if (!snapshot || typeof snapshot !== 'object') {
+    return {
+      bySheetId: {},
+      migratedFromLegacyWorkbookConfig: false,
+      warnings,
+    };
+  }
+
+  const snapshotAny = snapshot as Record<string, any>;
+  const sheetIds =
+    Array.isArray(snapshot.sheetOrder) && snapshot.sheetOrder.length > 0
+      ? snapshot.sheetOrder.filter((sid) => Boolean(sid))
+      : Object.keys(snapshot.sheets ?? {});
+
+  let resTemplatePrintRaw: unknown;
+  let resPrintConfigRaw: unknown;
+  for (const res of snapshot.resources ?? []) {
+    if (!res?.data) continue;
+    try {
+      const parsed = JSON.parse(res.data);
+      if (!parsed || typeof parsed !== 'object') continue;
+      if (
+        res.name === 'SHEET_TEMPLATE_METADATA_PLUGIN' ||
+        res.name === 'YUDAO_SHEET_TEMPLATE_META' ||
+        res.name === 'YUDAO_SHEETS_TEMPLATE_RESOURCE'
+      ) {
+        resTemplatePrintRaw = (parsed as Record<string, unknown>).printConfig;
+      } else if (res.name === 'YUDAO_SHEETS_PRINT_CONFIG') {
+        resPrintConfigRaw = parsed;
+      }
+    } catch {
+      // Ignore malformed resource JSON
+    }
+  }
+
+  const containersHighToLow: IExtractedPrintContainer[] = [
+    extractPrintContainer('__templateMetadata.printConfig', snapshotAny.__templateMetadata?.printConfig),
+    extractPrintContainer('snapshot.printConfig', snapshotAny.printConfig),
+    extractPrintContainer('resources[SHEET_TEMPLATE_METADATA_PLUGIN].printConfig', resTemplatePrintRaw),
+    extractPrintContainer('resources[YUDAO_SHEETS_PRINT_CONFIG]', resPrintConfigRaw),
+  ].filter((c): c is IExtractedPrintContainer => c !== null);
+
+  const sheetCustomBySid: Record<string, Partial<ISheetPrintConfig>> = {};
+  let hasAnySheetCustom = false;
+  for (const sid of sheetIds) {
+    const rawCustom = (snapshot.sheets?.[sid]?.custom as Record<string, unknown> | undefined)
+      ?.printConfig;
+    const stripped = stripPrintMetaFields(rawCustom);
+    if (Object.keys(stripped).length > 0) {
+      sheetCustomBySid[sid] = stripped;
+      hasAnySheetCustom = true;
+    }
+  }
+
+  const hasAnyPerSheetOrExplicitDefault =
+    hasAnySheetCustom ||
+    containersHighToLow.some((c) => c.bySheetId !== undefined || c.workbookDefaults !== undefined);
+
+  const migratedFromLegacyWorkbookConfig =
+    !hasAnyPerSheetOrExplicitDefault &&
+    containersHighToLow.some((c) => Object.keys(c.rootFields).length > 0);
+
+  // Resolve explicit `workbookDefaults` (lowest -> highest among snapshot containers, then runtime options)
+  const wbDefaultLayersHighToLow = containersHighToLow
+    .filter((c) => c.workbookDefaults && Object.keys(c.workbookDefaults).length > 0)
+    .map((c) => ({ label: `${c.label}.workbookDefaults`, cfg: c.workbookDefaults! }));
+
+  const defaultConflicts = detectConflictsAcrossPrintLayers(wbDefaultLayersHighToLow);
+  if (defaultConflicts.length > 0) {
+    recordExportWarning(warnings, {
+      code: PRINT_CONFIG_CONFLICT_WARNING_CODE,
+      ref: 'workbookDefaults',
+      count: defaultConflicts.length,
+      message: `工作簿默认打印配置（workbookDefaults）在多处存储间存在冲突字段（${defaultConflicts.join(', ')}），已按优先级 __templateMetadata.printConfig > resources[YUDAO_SHEETS_PRINT_CONFIG] 取值`,
+    });
+  }
+
+  const optContainer = extractPrintContainer('options.printConfig', options?.printConfig);
+  const resolvedWorkbookDefaults: Partial<ISheetPrintConfig> = {};
+  for (let i = wbDefaultLayersHighToLow.length - 1; i >= 0; i--) {
+    applyPrintConfigLayer(resolvedWorkbookDefaults, wbDefaultLayersHighToLow[i].cfg);
+  }
+  if (optContainer?.workbookDefaults) {
+    applyPrintConfigLayer(resolvedWorkbookDefaults, optContainer.workbookDefaults);
+  }
+  const hasExplicitWorkbookDefaults = Object.keys(resolvedWorkbookDefaults).length > 0;
+
+  // Check for ambiguous unscoped root fields on multi-sheet workbooks when sheet[0] has no custom printConfig
+  const firstSid = sheetIds[0];
+  const firstSheetHasCustom = Boolean(firstSid && sheetCustomBySid[firstSid]);
+  if (sheetIds.length > 1 && hasAnyPerSheetOrExplicitDefault && !firstSheetHasCustom) {
+    for (const c of containersHighToLow) {
+      if (c.bySheetId === undefined && Object.keys(c.rootFields).length > 0) {
+        const keys = Object.keys(c.rootFields);
+        recordExportWarning(warnings, {
+          code: PRINT_CONFIG_CONFLICT_WARNING_CODE,
+          ref: c.label,
+          count: keys.length,
+          message: `${c.label} 存在未绑定工作表的根级打印字段（${keys.join(', ')}），当前工作簿已启用按表隔离打印配置，已忽略该根级副本以防跨表串入（如需全局默认请配置 workbookDefaults）`,
+        });
+      }
+    }
+  }
+
+  const lookupSheetEntry = (
+    map: Record<string, Partial<ISheetPrintConfig>>,
+    sid: string,
+    sheetName?: string
+  ): Partial<ISheetPrintConfig> | undefined => {
+    if (map[sid] !== undefined) return map[sid];
+    if (sheetName && map[sheetName] !== undefined) return map[sheetName];
+    return undefined;
+  };
+
+  const bySheetId: Record<string, Partial<ISheetPrintConfig>> = {};
+
+  sheetIds.forEach((sid, idx) => {
+    const sheetObj = snapshot.sheets?.[sid];
+    const sheetName = sheetObj?.name;
+    const sheetLabel = sheetName || sid;
+
+    const perSheetLayersHighToLow: Array<{ label: string; cfg: Partial<ISheetPrintConfig> }> = [];
+    if (sheetCustomBySid[sid]) {
+      perSheetLayersHighToLow.push({
+        label: `sheets[${sid}].custom.printConfig`,
+        cfg: sheetCustomBySid[sid],
+      });
+    }
+
+    for (const c of containersHighToLow) {
+      if (c.bySheetId !== undefined) {
+        const hit = lookupSheetEntry(c.bySheetId, sid, sheetName);
+        if (hit && Object.keys(hit).length > 0) {
+          perSheetLayersHighToLow.push({ label: `${c.label}.bySheetId[${sid}]`, cfg: hit });
+        } else if (sheetIds.length === 1 && idx === 0 && Object.keys(c.rootFields).length > 0) {
+          perSheetLayersHighToLow.push({ label: c.label, cfg: c.rootFields });
+        }
+      } else if (Object.keys(c.rootFields).length > 0) {
+        if (migratedFromLegacyWorkbookConfig) {
+          perSheetLayersHighToLow.push({ label: c.label, cfg: c.rootFields });
+        } else if (sheetIds.length === 1 && idx === 0) {
+          perSheetLayersHighToLow.push({ label: c.label, cfg: c.rootFields });
+        } else if (idx === 0 && firstSheetHasCustom) {
+          perSheetLayersHighToLow.push({ label: c.label, cfg: c.rootFields });
+        }
+      }
+    }
+
+    const sheetConflicts = detectConflictsAcrossPrintLayers(perSheetLayersHighToLow);
+    if (sheetConflicts.length > 0) {
+      recordExportWarning(warnings, {
+        code: PRINT_CONFIG_CONFLICT_WARNING_CODE,
+        ref: sheetLabel,
+        count: sheetConflicts.length,
+        message: `工作表 "${sheetLabel}" 在多处打印配置中存在冲突字段（${sheetConflicts.join(', ')}），已按优先级 sheets[sid].custom.printConfig > __templateMetadata.printConfig > resources[YUDAO_SHEETS_PRINT_CONFIG] 取值`,
+      });
+    }
+
+    const merged: Partial<ISheetPrintConfig> = {};
+    if (hasExplicitWorkbookDefaults) {
+      applyPrintConfigLayer(merged, resolvedWorkbookDefaults);
+    }
+    for (let i = perSheetLayersHighToLow.length - 1; i >= 0; i--) {
+      applyPrintConfigLayer(merged, perSheetLayersHighToLow[i].cfg);
+    }
+    if (optContainer) {
+      if (Object.keys(optContainer.rootFields).length > 0) {
+        applyPrintConfigLayer(merged, optContainer.rootFields);
+      }
+      if (optContainer.bySheetId) {
+        const optSheetHit = lookupSheetEntry(optContainer.bySheetId, sid, sheetName);
+        if (optSheetHit) {
+          applyPrintConfigLayer(merged, optSheetHit);
+        }
+      }
+    }
+
+    if (Object.keys(merged).length > 0) {
+      bySheetId[sid] = merged;
+    }
+  });
+
+  return {
+    bySheetId,
+    ...(hasExplicitWorkbookDefaults ? { workbookDefaults: resolvedWorkbookDefaults } : {}),
+    migratedFromLegacyWorkbookConfig,
+    warnings,
+  };
+}
+
+/**
+ * Resolves the effective isolated print configuration for a single target worksheet `sheetId`.
+ */
+export function resolveWorksheetPrintConfig(
+  snapshot: Partial<IWorkbookData> | null | undefined,
+  sheetId?: string,
+  options?: { printConfig?: Partial<ISheetPrintConfig> }
+): Partial<ISheetPrintConfig> {
+  const normalized = normalizeWorkbookPrintConfig(snapshot, options);
+  const sheetIds =
+    Array.isArray(snapshot?.sheetOrder) && snapshot!.sheetOrder.length > 0
+      ? snapshot!.sheetOrder
+      : Object.keys(snapshot?.sheets ?? {});
+  const targetSid =
+    sheetId && normalized.bySheetId[sheetId]
+      ? sheetId
+      : sheetId
+        ? (sheetIds.find((sid) => snapshot?.sheets?.[sid]?.name === sheetId) ?? sheetId)
+        : sheetIds[0];
+  return targetSid ? { ...(normalized.bySheetId[targetSid] ?? {}) } : {};
+}
+
 function formatOoxmlPrintAreaRef(sheetTitle: string, rawPrintArea: string): string | null {
   const cleaned = rawPrintArea.trim().replace(/^=/, '');
   if (!cleaned) return null;
@@ -1108,7 +1572,6 @@ export function exportXlsxBytes(
   const drawingBySheet: Record<string, any> = {};
   const snapshotAny = snapshot as Record<string, any>;
   let resourceTemplateMeta: Record<string, any> | undefined;
-  let resourcePrintConfig: Record<string, any> | undefined;
 
   for (const res of snapshot.resources ?? []) {
     if (!res?.data) continue;
@@ -1136,8 +1599,6 @@ export function exportXlsxBytes(
         res.name === 'YUDAO_SHEETS_TEMPLATE_RESOURCE'
       ) {
         resourceTemplateMeta = parsed;
-      } else if (res.name === 'YUDAO_SHEETS_PRINT_CONFIG') {
-        resourcePrintConfig = parsed;
       }
     } catch {
       // Ignore malformed JSON resource
@@ -1486,29 +1947,12 @@ export function exportXlsxBytes(
     }
   }
 
-  const normalizedResPrintCfg: Partial<ISheetPrintConfig> =
-    resourcePrintConfig && typeof resourcePrintConfig === 'object'
-      ? resourcePrintConfig.printConfig && typeof resourcePrintConfig.printConfig === 'object'
-        ? {
-            ...(resourcePrintConfig.printConfig as Partial<ISheetPrintConfig>),
-            ...(resourcePrintConfig.bySheetId ? { bySheetId: resourcePrintConfig.bySheetId } : {}),
-          }
-        : (resourcePrintConfig as Partial<ISheetPrintConfig>)
-      : {};
-
-  const bySheetPrintMap: Record<string, Partial<ISheetPrintConfig>> = {
-    ...((resourceTemplateMeta?.printConfig?.bySheetId as
-      | Record<string, Partial<ISheetPrintConfig>>
-      | undefined) ?? {}),
-    ...(normalizedResPrintCfg.bySheetId ?? {}),
-    ...((snapshotAny.__templateMetadata?.printConfig?.bySheetId as
-      | Record<string, Partial<ISheetPrintConfig>>
-      | undefined) ?? {}),
-    ...((snapshotAny.printConfig?.bySheetId as
-      | Record<string, Partial<ISheetPrintConfig>>
-      | undefined) ?? {}),
-    ...(options?.printConfig?.bySheetId ?? {}),
-  };
+  const normalizedPrintResult = normalizeWorkbookPrintConfig(snapshot, {
+    printConfig: options?.printConfig,
+  });
+  for (const pw of normalizedPrintResult.warnings) {
+    recordExportWarning(exportWarnings, pw);
+  }
 
   sheetIds.forEach((sid, idx) => {
     const sheet: Partial<IWorksheetData> = snapshot.sheets?.[sid] ?? { id: sid, name: `Sheet${idx + 1}` };
@@ -2234,17 +2678,8 @@ export function exportXlsxBytes(
     }
 
     const sheetPrintCfg: Partial<ISheetPrintConfig> = {
-      ...(resourceTemplateMeta?.printConfig ?? {}),
-      ...normalizedResPrintCfg,
-      ...(snapshotAny.__templateMetadata?.printConfig ?? {}),
-      ...(snapshotAny.printConfig ?? {}),
-      ...(options?.printConfig ?? {}),
-      ...(bySheetPrintMap[sid] ?? (sheet.name ? bySheetPrintMap[sheet.name] : undefined) ?? {}),
-      ...(((sheet.custom as Record<string, any> | undefined)?.printConfig as
-        | Partial<ISheetPrintConfig>
-        | undefined) ?? {}),
+      ...(normalizedPrintResult.bySheetId[sid] ?? {}),
     };
-    delete sheetPrintCfg.bySheetId;
 
     const isFitMode =
       sheetPrintCfg.scaleMode === 'fitWidth' ||
@@ -2360,9 +2795,13 @@ export function exportXlsxBytes(
     const pageSetupXml =
       pageSetupAttrs.length > 0 ? `<pageSetup ${pageSetupAttrs.join(' ')}/>` : '';
 
+    const resolvedHeaderCenter =
+      sheetPrintCfg.headerCenter !== undefined
+        ? sheetPrintCfg.headerCenter
+        : sheetPrintCfg.headerTitle;
     const oddHeaderStr = buildOoxmlHeaderFooterString({
       left: sheetPrintCfg.headerLeft,
-      center: sheetPrintCfg.headerCenter ?? sheetPrintCfg.headerTitle,
+      center: resolvedHeaderCenter,
       right: sheetPrintCfg.headerRight,
     });
     const oddFooterStr = buildOoxmlHeaderFooterString({
@@ -4065,15 +4504,18 @@ export async function parseXlsxBytesWithReport(
   const printSheetKeys = Object.keys(perSheetPrintCfgMap);
   let workbookPrintCfg: Partial<ISheetPrintConfig> | undefined;
   if (printSheetKeys.length > 0) {
-    const firstImportedSid = sheetOrder[0];
-    const baseCfg = perSheetPrintCfgMap[firstImportedSid] ?? perSheetPrintCfgMap[printSheetKeys[0]];
-    const hasMultiSheetPrintDiff =
-      printSheetKeys.length > 1 ||
-      (sheetOrder.length > 1 && printSheetKeys.length === 1 && printSheetKeys[0] !== sheetOrder[0]);
-    workbookPrintCfg = {
-      ...baseCfg,
-      ...(hasMultiSheetPrintDiff ? { bySheetId: perSheetPrintCfgMap } : {}),
-    };
+    if (sheetOrder.length === 1) {
+      const onlySid = sheetOrder[0];
+      const onlyCfg = perSheetPrintCfgMap[onlySid] ?? perSheetPrintCfgMap[printSheetKeys[0]];
+      workbookPrintCfg = {
+        ...onlyCfg,
+        bySheetId: perSheetPrintCfgMap,
+      };
+    } else {
+      workbookPrintCfg = {
+        bySheetId: perSheetPrintCfgMap,
+      };
+    }
     resources.push({
       name: 'YUDAO_SHEETS_PRINT_CONFIG',
       data: JSON.stringify(workbookPrintCfg),
@@ -4261,27 +4703,11 @@ export function exportSheetPrintHtml(
     options?.sheetId ?? snapshot.sheetOrder?.[0] ?? Object.keys(snapshot.sheets ?? {})[0];
   const stylesMap = snapshot.styles ?? {};
 
-  let embeddedPrintCfg: Partial<ISheetPrintConfig> =
-    ((snapshot as Record<string, any>).__templateMetadata?.printConfig as
-      | Partial<ISheetPrintConfig>
-      | undefined) ?? {};
-  if (Object.keys(embeddedPrintCfg).length === 0 && Array.isArray(snapshot.resources)) {
-    const metaRes = snapshot.resources.find((r) => r.name === 'SHEET_TEMPLATE_METADATA_PLUGIN');
-    if (metaRes?.data) {
-      try {
-        embeddedPrintCfg = JSON.parse(metaRes.data)?.printConfig ?? {};
-      } catch {
-        // ignore
-      }
-    }
-  }
-  const mergedInputCfg: Partial<ISheetPrintConfig> = {
-    ...embeddedPrintCfg,
-    ...(((primarySheetId ? snapshot.sheets?.[primarySheetId]?.custom : undefined) as
-      | Record<string, any>
-      | undefined)?.printConfig ?? {}),
-    ...(options?.printConfig ?? {}),
-  };
+  const mergedInputCfg: Partial<ISheetPrintConfig> = resolveWorksheetPrintConfig(
+    snapshot,
+    primarySheetId,
+    { printConfig: options?.printConfig }
+  );
 
   const cfg: ISheetPrintConfig = {
     paperOrientation: mergedInputCfg.paperOrientation ?? 'A4_LANDSCAPE',

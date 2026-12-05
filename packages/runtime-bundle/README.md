@@ -6,9 +6,9 @@
 
 无需在宿主工程安装 `@univerjs/*`、`react`、`pdfjs-dist` 等依赖，所有 JS、CSS、共享分片、PDF Worker（`.js`）、CMap 与标准字体均随 `browser/` 目录自包含分发，并内置 `sha384` SRI 完整性清单：
 
-- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.216/browser/`
-- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.216/browser/`
-- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.216/browser/`
+- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.217/browser/`
+- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.217/browser/`
+- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.217/browser/`
 
 ### 1. 使用内置轻量加载器（`browser/index.js`，首屏仅 ~5 KB）
 
@@ -21,13 +21,13 @@
 - **异步挂载取消保护**：支持传入标准 `signal?: AbortSignal`，组件在异步分片加载期间卸载并 `abort()` 时，晚到实例会自动销毁并归还样式引用计数。
 
 ```ts
-import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.216/browser/index.js';
+import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.217/browser/index.js';
 
 const loader = createBrowserLoader(
-  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.216/browser/',
+  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.217/browser/',
   {
     manifest: preVerifiedManifest, // 可选：宿主已读取并用于校验 index.js 的清单，传入后不再重复请求 manifest.json
-    expectedVersion: '1.6.216',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
+    expectedVersion: '1.6.217',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
     verifyIntegrity: true,
     styleReleasePolicy: 'workbench', // 'workbench' (默认) | 'all' | 'never'
     expectedApis: {
@@ -107,11 +107,11 @@ Vue 3 / Vben 宿主也可导入 `@yudaocode/univer-runtime-bundle/vue` 的 `crea
 
 | 操作场景 | CDN `sheets` / `sheets-workbench` | CDN `docs` / `docs-workbench` | CDN `pdf` / `pdf-workbench` | npm `mountDesigner`（三端统一） | 宿主跨入口推荐写法 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **读取当前快照** | `getSnapshot()` 与 `save()` 均同步返回克隆后的 `IWorkbookData`（编辑态建议先 `await handle.endEditing()` 提交活动单元格输入） | `getSnapshot()` 与 `save()` 均同步返回含模板元数据的 `IDocumentData` | `getSnapshot()` 同步返回 `IPdfUnitData \| null`（仅传服务端 `pdf` 二进制且未附带 `snapshot` 时为 `null`） | `getSnapshot()` 同步返回当前完整快照（自动合并插件资源） | 先 `await handle.endEditing?.()`，再统一调 **`handle.getSnapshot()`** |
-| **执行保存 / `onSave` 回调** | `save()` **仅返回快照**，不触发网络或宿主回调；由宿主拿到快照后调后端保存接口 | `save()` **仅返回快照**，不触发宿主回调 | `pdf-workbench` 的 `await save()` 会依次执行 `await options.onSave?.(snapshot)` 并返回快照；只读 `pdf` 调 `save()` 抛 `READONLY` | `await save()` 触发挂载时传入的 `options.onSave(snapshot)` 回调，返回 `Promise<void>` | 宿主顶部保存按钮统一用 `const snap = handle.getSnapshot()` 自行提交；若依赖组件内保存按钮再配 `onSave` |
+| **读取当前快照** | `getSnapshot()` 与 `save()` 同步返回克隆后的 `IWorkbookData`；`getSnapshotWithSaveToken()` 同步返回 `{ snapshot, saveToken }`（编辑态建议先 `await handle.endEditing()`） | `getSnapshot()` / `save()` 返回含模板元数据的 `IDocumentData`；`getSnapshotWithSaveToken()` 返回 `{ snapshot, saveToken }` | `getSnapshot()` 返回 `IPdfUnitData \| null`；`getSnapshotWithSaveToken()` 返回 `{ snapshot, saveToken }` | `getSnapshot()` 返回完整快照；`getSnapshotWithSaveToken()` 返回 `{ snapshot, saveToken }` | 异步保存场景统一使用 **`const { snapshot, saveToken } = handle.getSnapshotWithSaveToken()`** |
+| **执行保存 / `onSave` 回调** | `save()` **仅返回快照**，不触发网络或宿主回调；由宿主拿到快照后调后端保存接口 | `save()` **仅返回快照**，不触发宿主回调 | `pdf-workbench` 的 `await save()` 会依次执行 `await options.onSave?.(snapshot)` 并返回快照；只读 `pdf` 调 `save()` 抛 `READONLY` | `await save()` 触发挂载时传入的 `options.onSave(snapshot)` 回调，返回 `Promise<void>` | 宿主顶部保存按钮统一用 `getSnapshotWithSaveToken()` 提交，落库确认后传回 `markSaved(saveToken)` |
 | **动态更新数据集** | `sheets-workbench` 提供同步 `setDatasets(datasets)`（仅更新内存字段树，不进撤销栈）；经典 `sheets` 无侧栏故无此方法 | `docs-workbench` 提供同步 `setDatasets(datasets)`；经典 `docs` 无侧栏故无此方法 | `pdf-workbench` 提供同步 `setDatasets(datasets)`（处于 `view` 模式时暂存，切回 `workbench` 自动生效）；只读 `pdf` 无此方法 | 三端句柄均提供同步 `setDatasets?(datasets)` | 统一调用 **`handle.setDatasets?.(datasets)`** |
 | **统一能力查询、可中止暂存导入与原子应用** | `getIoCapabilities()`（含细粒度 `xlsxFidelity`）、`stageImport(file, { target, signal })`、`loadSnapshot(snap)`（失败抛 `INVALID_SNAPSHOT`/`LOAD_FAILED` 并完整回滚工作表与图表）、`exportFile({ format, target, data, signal })` | `getIoCapabilities()`、`stageImport(file, { target, signal })`、`loadSnapshot(snap)`（失败抛错并回滚正文与模板元数据）、`exportFile({ format, target, data, signal })` | `getIoCapabilities()`、`stageImport(file, { target, signal })`、`loadSnapshot(snap)`（失败抛错并回滚元数据）、`exportFile({ target, data, render, signal })` | 三端句柄统一提供上述接口并透传 `signal?: AbortSignal` 至服务端适配器 | 统一传 `signal` 支持用户取消；`loadSnapshot` 保证原子替换不留半改状态 |
-| **未保存脏状态追踪** | `isDirty()`、`markSaved()`、`onDirtyChange(cb)`（基于命令与撤销栈 O(1) 判定，撤销回保存基线自动恢复 `false`，`setDatasets` 不改变状态，`loadSnapshot` 成功后为 `true`） | 同左 | 同左（`pdf-workbench` 切换 `view` / `workbench` 保持脏状态；只读 `pdf` 恒为 `false`） | 三端句柄均提供 `isDirty()`、`markSaved()`、`onDirtyChange(cb)` | 保存接口落库成功后统一调用 **`handle.markSaved()`** |
+| **未保存脏状态与基线令牌** | `isDirty()`、`captureSaveToken()`、`markSaved(token?, options?)`、`onDirtyChange(cb)`（保存期间继续编辑保持 `true`、撤销回 `token` 恢复 `false`、晚到的旧回包不覆盖已确认的新基线、跨实例令牌抛 `FOREIGN_SAVE_TOKEN`；保留无参 `markSaved()` 兼容） | 同左 | 同左（`pdf-workbench` 切换 `view` / `workbench` 保持同一基线作用域；只读 `pdf` 恒为 `false`） | 三端句柄均提供相同签名 | 宿主确认某版本落库后调 **`handle.markSaved(saveToken, { persistedVersion })`** |
 | **销毁实例与样式释放** | `dispose(): void \| Promise<void>`（直接调用或经加载器调用均幂等） | 同左 | `dispose()` 异步释放 `pdfjs` 任务与观察器（幂等） | `dispose(): void \| Promise<void>`（幂等） | 统一使用 **`await handle.dispose()`**（末个工作台实例销毁自动移除工作台 CSS） |
 
 ---
@@ -149,6 +149,12 @@ Vue 3 / Vben 宿主也可导入 `@yudaocode/univer-runtime-bundle/vue` 的 `crea
     }
     ```
   - 导出 `.xlsx` 时自动同步写入公式引用 `<c:f>` 与当前单元格缓存值（`<c:strCache>` / `<c:numCache>`），Excel / LibreOffice 打开无需重算即可立即可编辑展示。
+
+### XLSX 打印设置按工作表隔离与多源优先级约定
+
+- **规范化存储**：多工作表工作簿统一按 `bySheetId[sheetId]` 与 `sheets[sheetId].custom.printConfig` 隔离存储，不会将首表配置浅合并至其他工作表；历史仅含根级工作簿 `printConfig`（无 `bySheetId` 且无 `sheets[*].custom.printConfig`）的快照在读取时自动规范化为按表配置（`io.normalizePrintConfig` / `normalizeWorkbookPrintConfig`）。
+- **显式全局默认与显式留空**：仅当显式传入 `workbookDefaults` 时，工作表中为 `undefined`（未设置）的字段才继承 `workbookDefaults`；工作表中显式设为 `null`、`''`、`0`（重复标题行/列）或 `[]`（分页符）时视为「显式留空」，覆盖 `workbookDefaults` 并清除对应 OOXML 输出。
+- **确定性取值优先级（由高到低）**：`options.printConfig`（导出调用时入参）> `sheets[sid].custom.printConfig` > `__templateMetadata.printConfig.bySheetId[sid]` > `resources[YUDAO_SHEETS_PRINT_CONFIG].bySheetId[sid]` > `workbookDefaults`。多处快照存储对同一工作表同一字段给出不同值时，按上述优先级取值并在 `warnings` 中返回 `PRINT_CONFIG_CONFLICT`。
 
 ---
 

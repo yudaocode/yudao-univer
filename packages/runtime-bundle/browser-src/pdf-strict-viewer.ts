@@ -41,7 +41,17 @@ import {
   getBrowserPdfjsDocumentParams,
   type ICMapFailureRecord,
 } from './pdfjs-assets';
-import { cloneSnapshot, createIdempotentDispose, throwIfBrowserAborted } from './shared-hooks';
+import {
+  type BrowserSaveToken,
+  BrowserSaveTokenError,
+  type BrowserSaveTokenErrorCode,
+  cloneSnapshot,
+  createDirtyBaselineScope,
+  createIdempotentDispose,
+  type IMarkSavedOptions,
+  type ISnapshotWithSaveToken,
+  throwIfBrowserAborted,
+} from './shared-hooks';
 
 export class BrowserPdfRuntimeError extends Error {
   readonly code: string;
@@ -829,12 +839,19 @@ export async function mountStrictPdfView(
     throw new BrowserPdfRuntimeError('READONLY', `只读查看模式不允许${action}`);
   };
 
+  const baselineScope = createDirtyBaselineScope({ readOnly: true });
+
   const handle = {
     type: 'pdf' as const,
     get mode() {
       return 'view' as const;
     },
     getSnapshot: () => cloneSnapshot(state.snapshot),
+    getSnapshotWithSaveToken: (): ISnapshotWithSaveToken<IPdfUnitData | null> => ({
+      snapshot: cloneSnapshot(state.snapshot),
+      saveToken: baselineScope.captureSaveToken(),
+    }),
+    captureSaveToken: () => baselineScope.captureSaveToken(),
     async loadSnapshot(
       snapshot: IPdfUnitData,
       data?: Record<string, unknown>,
@@ -936,9 +953,10 @@ export async function mountStrictPdfView(
     },
     importFile: async () => rejectReadonly('导入'),
     save: async () => rejectReadonly('保存'),
-    isDirty: () => false,
-    markSaved: () => {},
-    onDirtyChange: () => () => {},
+    isDirty: () => baselineScope.isDirty(),
+    markSaved: (token?: BrowserSaveToken, saveOptions?: IMarkSavedOptions) =>
+      baselineScope.markSaved(token, saveOptions),
+    onDirtyChange: (listener: (dirty: boolean) => void) => baselineScope.onDirtyChange(listener),
     setZoom: (value: number) => viewer.setZoom(value),
     getZoom: () => viewer.getZoom(),
     getPageCount: () => viewer.getPageCount(),

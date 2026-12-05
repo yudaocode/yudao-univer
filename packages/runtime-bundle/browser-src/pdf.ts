@@ -33,7 +33,15 @@ import {
   type PdfTablePaginationMode,
   type PdfZebraParityMode,
 } from './pdf-strict-viewer';
-import { BROWSER_RUNTIME_VERSION, UNIVER_BASE_VERSION } from './shared-hooks';
+import {
+  BROWSER_RUNTIME_VERSION,
+  type BrowserSaveToken,
+  BrowserSaveTokenError,
+  type BrowserSaveTokenErrorCode,
+  type IMarkSavedOptions,
+  type ISnapshotWithSaveToken,
+  UNIVER_BASE_VERSION,
+} from './shared-hooks';
 import './pdf-strict-viewer.css';
 
 export const RUNTIME = Object.freeze({
@@ -46,6 +54,9 @@ export const RUNTIME = Object.freeze({
 export {
   browserPdfIo as io,
   BrowserPdfRuntimeError,
+  type BrowserSaveToken,
+  BrowserSaveTokenError,
+  type BrowserSaveTokenErrorCode,
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
   createPdfBrowserFidelityExpectations,
@@ -57,6 +68,7 @@ export {
   DEFAULT_PDF_CJK_FONT_PACKAGE,
   DEFAULT_PDF_CJK_FONT_VERSION,
   type IEncodePdfFromSnapshotOptions,
+  type IMarkSavedOptions,
   type IPdfBrowserFidelityExpectationSuite,
   type IPdfBrowserFidelitySampleSet,
   type IPdfBrowserRenderOptions,
@@ -66,6 +78,7 @@ export {
   type IPdfRenderWarning,
   type IPdfTablePaginationOptions,
   type IPdfTableRowCapacity,
+  type ISnapshotWithSaveToken,
   PDF_S1_S7_FIDELITY_EXPECTATIONS,
   type PdfCjkTextMode,
   type PdfFontFailureKind,

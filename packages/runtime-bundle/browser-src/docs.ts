@@ -66,13 +66,18 @@ import '@yudaocode/univer-docs/facade';
 import { defaultTheme } from '../src/collab-and-automation';
 import {
   BROWSER_RUNTIME_VERSION,
+  type BrowserSaveToken,
+  BrowserSaveTokenError,
+  type BrowserSaveTokenErrorCode,
   BrowserSnapshotLoadError,
   buildHiddenMenuConfig,
   cloneSnapshot,
   createCommandDirtyTracker,
   createIdempotentDispose,
   type ICommandGuardOptions,
+  type IMarkSavedOptions,
   installCommandGuard,
+  type ISnapshotWithSaveToken,
   throwIfBrowserAborted,
   UNIVER_BASE_VERSION,
 } from './shared-hooks';
@@ -501,10 +506,16 @@ export async function mountDocument(
       univerAPI,
       document: docHandle,
       getSnapshot: saveSnapshot,
+      getSnapshotWithSaveToken: (): ISnapshotWithSaveToken<IDocumentData> => ({
+        snapshot: saveSnapshot(),
+        saveToken: dirtyTracker.captureSaveToken(),
+      }),
+      captureSaveToken: () => dirtyTracker.captureSaveToken(),
       save: saveSnapshot,
       loadSnapshot,
       isDirty: () => dirtyTracker.isDirty(),
-      markSaved: () => dirtyTracker.markSaved(),
+      markSaved: (token?: BrowserSaveToken, saveOptions?: IMarkSavedOptions) =>
+        dirtyTracker.markSaved(token, saveOptions),
       onDirtyChange: (listener: (dirty: boolean) => void) => dirtyTracker.onDirtyChange(listener),
       getIoCapabilities: () => ioService.getIoCapabilities(),
       stageImport: async (

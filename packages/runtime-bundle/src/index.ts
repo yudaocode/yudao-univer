@@ -32,6 +32,7 @@ export {
   anchorCellToSheetPx,
   bindWorkbookToHtml,
   exportXlsxBytesWithReport,
+  type INormalizedWorkbookPrintConfig,
   type ISheetAllWorksheetsPaginationResult,
   type IXlsxAnchorCell,
   type IXlsxCellAnchorPoint,
@@ -39,16 +40,24 @@ export {
   type IXlsxExportReport,
   type IXlsxExportWarning,
   type IXlsxFidelityDeclaration,
+  normalizeWorkbookPrintConfig,
   paginateAllWorksheets,
   paginateWorkbookSnapshot,
+  PRINT_CONFIG_CONFLICT_WARNING_CODE,
+  resolveWorksheetPrintConfig,
   sheetPxToAnchorCell,
   XLSX_FIDELITY_DECLARATION,
   XlsxExportError,
 } from '@yudaocode/univer-sheets';
 export {
+  type BrowserSaveToken,
+  BrowserSaveTokenError,
+  type BrowserSaveTokenErrorCode,
   BrowserSnapshotLoadError,
   type BrowserSnapshotLoadErrorCode,
   type IBrowserDirtyStateMethods,
+  type IMarkSavedOptions,
+  type ISnapshotWithSaveToken,
 } from '../browser-src/shared-hooks';
 export * from './types';
 export {

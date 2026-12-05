@@ -116,6 +116,7 @@ describe('Runtime Bundle v1.6.216 Feedback Acceptance (U1, U2, U3, U6, U7, U8, D
     try {
       const consumerTs = `
 import type {
+  BrowserSaveToken,
   IBrowserManifest,
   IBrowserTypedLoader,
   BrowserSheetsHandle,
@@ -143,10 +144,16 @@ export async function verifyHostTyping(el: HTMLElement, manifest: IBrowserManife
   });
   const dirty1: boolean = sheetsWb.isDirty();
   const unsub1: () => void = sheetsWb.onDirtyChange((d: boolean) => { void d; });
+  const { snapshot: wbWithTokSnap, saveToken } = sheetsWb.getSnapshotWithSaveToken();
+  const tokCopy: BrowserSaveToken = sheetsWb.captureSaveToken();
+  void wbWithTokSnap;
+  void tokCopy;
+  sheetsWb.markSaved(saveToken, { persistedVersion: 1 });
   sheetsWb.markSaved();
   sheetsWb.setDatasets([{ code: 'sales', name: '销售', fields: ['month', 'amount'] }]);
   await sheetsWb.endEditing();
   const wbSnap = sheetsWb.getSnapshot();
+  sheetsIo.normalizePrintConfig(wbSnap);
   await sheetsWb.loadSnapshot(wbSnap);
   sheetsWb.getIoCapabilities();
   await sheetsWb.stageImport(new Uint8Array([1, 2]), { target: 'browser', signal: new AbortController().signal });

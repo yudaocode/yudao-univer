@@ -81,14 +81,19 @@ import {
 import { getBrowserPdfjsAssetUrls } from './pdfjs-assets';
 import {
   BROWSER_RUNTIME_VERSION,
+  type BrowserSaveToken,
+  BrowserSaveTokenError,
+  type BrowserSaveTokenErrorCode,
   buildHiddenMenuConfig,
   cloneSnapshot,
   createCommandDirtyTracker,
+  createDirtyBaselineScope,
   createIdempotentDispose,
   type HostDatasetInput,
-  type ICommandDirtyTracker,
   type ICommandGuardOptions,
+  type IMarkSavedOptions,
   installCommandGuard,
+  type ISnapshotWithSaveToken,
   normalizeHostDatasetsForPdf,
   throwIfBrowserAborted,
   UNIVER_BASE_VERSION,
@@ -264,27 +269,17 @@ export async function mountPdf(
   };
   configurePdfjsAssets(resolvedAssets);
 
-  const dirtyListeners = new Set<(dirty: boolean) => void>();
-  let persistedDirty = false;
-  let activeDirtyTracker: ICommandDirtyTracker | null = null;
-  const emitSharedDirty = (nextDirty: boolean) => {
-    if (nextDirty === persistedDirty) return;
-    persistedDirty = nextDirty;
-    for (const cb of Array.from(dirtyListeners)) {
-      try {
-        cb(nextDirty);
-      } catch (err) {
-        console.warn('[yudao-univer/browser] PDF onDirtyChange listener error:', err);
-      }
-    }
-  };
+  const baselineScope = createDirtyBaselineScope();
 
   const shared = {
     datasets: options.datasets ?? [],
     lastImport: null as null | { target: string; fileName: string; pageCount: number; warnings: string[] },
   };
 
-  const createWorkbenchSession = async (seedSnapshot?: IPdfUnitData | null, initialDirty = false) => {
+  const createWorkbenchSession = async (
+    seedSnapshot?: IPdfUnitData | null,
+    preserveDetachedIdentity = false
+  ) => {
     await ensureBundledPdfjs(resolvedAssets);
     let data = cloneSnapshot(seedSnapshot || createEmptySnapshot());
     assertValidPdfSnapshot(data);
@@ -384,16 +379,13 @@ export async function mountPdf(
         disposables.push({ dispose: () => sub.unsubscribe() });
       }
 
-      const dirtyTracker = createCommandDirtyTracker(univer, unitId, { initialDirty });
-      activeDirtyTracker = dirtyTracker;
-      const unsubDirty = dirtyTracker.onDirtyChange((d) => emitSharedDirty(d));
+      const dirtyTracker = createCommandDirtyTracker(univer, unitId, {
+        scope: baselineScope,
+        preserveDetachedIdentity,
+      });
       disposables.push({
         dispose: () => {
-          unsubDirty();
           dirtyTracker.dispose();
-          if (activeDirtyTracker === dirtyTracker) {
-            activeDirtyTracker = null;
-          }
         },
       });
 
@@ -501,7 +493,6 @@ export async function mountPdf(
         storedMeta.datasets = incomingDatasets;
         storedMeta.sampleData = incomingSampleData;
         dirtyTracker.markDirty();
-        emitSharedDirty(true);
         return getSnapshot();
       };
 
@@ -562,7 +553,6 @@ export async function mountPdf(
           throw new BrowserPdfRuntimeError('IMPORT_NOT_APPLIED', '底图未能应用到当前模板');
         }
         dirtyTracker.markDirty();
-        emitSharedDirty(true);
         const warningMsgs = (report.warnings ?? []).map((w: any) =>
           typeof w === 'string' ? w : w.message
         );
@@ -633,10 +623,9 @@ export async function mountPdf(
         setDatasets,
         getBlocked: guard.getBlocked,
         isDirty: () => dirtyTracker.isDirty(),
-        markSaved: () => {
-          dirtyTracker.markSaved();
-          emitSharedDirty(false);
-        },
+        captureSaveToken: () => dirtyTracker.captureSaveToken(),
+        markSaved: (token?: BrowserSaveToken, saveOptions?: IMarkSavedOptions) =>
+          dirtyTracker.markSaved(token, saveOptions),
         async save() {
           const snap = getSnapshot();
           await options.onSave?.(cloneSnapshot(snap));
@@ -716,8 +705,6 @@ export async function mountPdf(
                 cjkTextMode: effectiveCjkMode,
                 render: effectiveRender,
               };
-        const wasDirty = activeDirtyTracker ? activeDirtyTracker.isDirty() : persistedDirty;
-        persistedDirty = wasDirty;
         await current.dispose();
         current = await mountStrictPdfView(container, viewOpts, prepared);
         mode = 'view';
@@ -730,7 +717,7 @@ export async function mountPdf(
       const prepared = prevViewer._prepared();
       await prevViewer.dispose();
       try {
-        current = await createWorkbenchSession(snap, persistedDirty);
+        current = await createWorkbenchSession(snap, true);
         mode = 'workbench';
       } catch (err) {
         current = await mountStrictPdfView(container, viewOpts, prepared);
@@ -750,6 +737,11 @@ export async function mountPdf(
       return mode;
     },
     getSnapshot: () => current.getSnapshot(),
+    getSnapshotWithSaveToken: (): ISnapshotWithSaveToken<IPdfUnitData | null> => ({
+      snapshot: current.getSnapshot(),
+      saveToken: baselineScope.captureSaveToken(),
+    }),
+    captureSaveToken: () => baselineScope.captureSaveToken(),
     loadSnapshot: (snapshot: IPdfUnitData) => current.loadSnapshot(snapshot),
     getIoCapabilities: () =>
       typeof current.getIoCapabilities === 'function' ? current.getIoCapabilities() : null,
@@ -779,20 +771,10 @@ export async function mountPdf(
       if (mode !== 'workbench') throw new BrowserPdfRuntimeError('READONLY', '只读查看模式不允许保存');
       return current.save();
     },
-    isDirty: () => (mode === 'workbench' && activeDirtyTracker ? activeDirtyTracker.isDirty() : persistedDirty),
-    markSaved: () => {
-      if (mode === 'workbench' && activeDirtyTracker) {
-        activeDirtyTracker.markSaved();
-      }
-      emitSharedDirty(false);
-    },
-    onDirtyChange: (listener: (dirty: boolean) => void) => {
-      if (typeof listener !== 'function') return () => {};
-      dirtyListeners.add(listener);
-      return () => {
-        dirtyListeners.delete(listener);
-      };
-    },
+    isDirty: () => baselineScope.isDirty(),
+    markSaved: (token?: BrowserSaveToken, saveOptions?: IMarkSavedOptions) =>
+      baselineScope.markSaved(token, saveOptions),
+    onDirtyChange: (listener: (dirty: boolean) => void) => baselineScope.onDirtyChange(listener),
     setDatasets(datasets?: HostDatasetInput[]) {
       shared.datasets = datasets ?? [];
       if (mode === 'workbench') current.setDatasets(shared.datasets);
@@ -822,7 +804,7 @@ export async function mountPdf(
     },
     getLastImport: () => cloneSnapshot(shared.lastImport),
     dispose: createIdempotentDispose(async () => {
-      dirtyListeners.clear();
+      baselineScope.clearListeners();
       if (switching) await switching.catch(() => {});
       await current.dispose();
     }),

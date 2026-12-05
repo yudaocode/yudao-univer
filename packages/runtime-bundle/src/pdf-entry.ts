@@ -322,6 +322,11 @@ export function mountPdf(
     univerAPI,
     unitId,
     getSnapshot: () => pdf.save(),
+    getSnapshotWithSaveToken: () => ({
+      snapshot: pdf.save(),
+      saveToken: dirtyTracker.captureSaveToken(),
+    }),
+    captureSaveToken: () => dirtyTracker.captureSaveToken(),
     loadSnapshot: async (nextSnapshot) => {
       validateAndLoadPdfSnapshot(nextSnapshot, true);
     },
@@ -329,7 +334,7 @@ export function mountPdf(
       validateAndLoadPdfSnapshot(importedSnapshot, false);
     },
     isDirty: () => dirtyTracker.isDirty(),
-    markSaved: () => dirtyTracker.markSaved(),
+    markSaved: (token, saveOpts) => dirtyTracker.markSaved(token, saveOpts),
     onDirtyChange: (cb) => dirtyTracker.onDirtyChange(cb),
     getIoCapabilities: () => univer.__getInjector().get(IPdfIoService).getIoCapabilities(),
     stageImport: async (file, impOpts) => {

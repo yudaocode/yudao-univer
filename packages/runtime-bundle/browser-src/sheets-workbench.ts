@@ -45,6 +45,7 @@ import {
   type ISheetAllWorksheetsPaginationResult,
   type ISheetCellYudaoMeta,
   type ISheetIoAdapter,
+  type INormalizedWorkbookPrintConfig,
   ISheetIoService,
   ISheetTemplateService,
   type IXlsxAnchorCell,
@@ -54,8 +55,11 @@ import {
   type IXlsxExportWarning,
   type IXlsxFidelityDeclaration,
   type IXlsxSheetGeometry,
+  normalizeWorkbookPrintConfig,
   paginateAllWorksheets,
   paginateWorkbookSnapshot,
+  PRINT_CONFIG_CONFLICT_WARNING_CODE,
+  resolveWorksheetPrintConfig,
   scanWorkbookBoundCells,
   SetSheetCellMetaCommand,
   type SheetCellMetaLayout,
@@ -89,13 +93,18 @@ import {
 } from './sheets';
 import {
   BROWSER_RUNTIME_VERSION,
+  type BrowserSaveToken,
+  BrowserSaveTokenError,
+  type BrowserSaveTokenErrorCode,
   BrowserSnapshotLoadError,
   buildHiddenMenuConfig,
   cloneSnapshot,
   createCommandDirtyTracker,
   createIdempotentDispose,
   type HostDatasetInput,
+  type IMarkSavedOptions,
   installCommandGuard,
+  type ISnapshotWithSaveToken,
   normalizeHostDatasetsForSheets,
   registerExtraChineseFonts,
   syncSavedTemplateCharts,
@@ -128,11 +137,17 @@ export const RUNTIME = Object.freeze({
 
 export {
   anchorCellToSheetPx,
+  type BrowserSaveToken,
+  BrowserSaveTokenError,
+  type BrowserSaveTokenErrorCode,
   BrowserSnapshotLoadError,
   createEmptySnapshot,
   exportXlsxBytesWithReport,
+  type IMarkSavedOptions,
+  type INormalizedWorkbookPrintConfig,
   io,
   type ISheetAllWorksheetsPaginationResult,
+  type ISnapshotWithSaveToken,
   type IXlsxAnchorCell,
   type IXlsxCellAnchorPoint,
   type IXlsxExportOptions,
@@ -141,8 +156,11 @@ export {
   type IXlsxFidelityDeclaration,
   type IXlsxSheetGeometry,
   listCharts,
+  normalizeWorkbookPrintConfig,
   paginateAllWorksheets,
   paginateWorkbookSnapshot,
+  PRINT_CONFIG_CONFLICT_WARNING_CODE,
+  resolveWorksheetPrintConfig,
   sheetPxToAnchorCell,
   XLSX_FIDELITY_DECLARATION,
   XlsxExportError,
@@ -627,10 +645,16 @@ export async function mountWorkbench(
         else sidebarService.close(SHEET_INSPECTOR_SIDEBAR_ID);
       },
       getSnapshot: saveSnapshot,
+      getSnapshotWithSaveToken: (): ISnapshotWithSaveToken<IWorkbookData> => ({
+        snapshot: saveSnapshot(),
+        saveToken: dirtyTracker.captureSaveToken(),
+      }),
+      captureSaveToken: () => dirtyTracker.captureSaveToken(),
       save: saveSnapshot,
       loadSnapshot,
       isDirty: () => dirtyTracker.isDirty(),
-      markSaved: () => dirtyTracker.markSaved(),
+      markSaved: (token?: BrowserSaveToken, saveOptions?: IMarkSavedOptions) =>
+        dirtyTracker.markSaved(token, saveOptions),
       onDirtyChange: (listener: (dirty: boolean) => void) => dirtyTracker.onDirtyChange(listener),
       getIoCapabilities: () => ioService.getIoCapabilities(),
       stageImport: async (
@@ -765,18 +789,23 @@ export async function mountWorkbench(
           },
           id
         );
+        if (added) {
+          dirtyTracker.markDirty();
+        }
         return added ? id : null;
       },
       updateChart(id: string, chart: any) {
         const sheet = findChartSheet(id);
         if (!sheet) return false;
         sheet.updateFloatDom(id, { data: chart });
+        dirtyTracker.markDirty();
         return true;
       },
       removeChart(id: string) {
         const sheet = findChartSheet(id);
         if (!sheet) return false;
         sheet.removeFloatDom(id);
+        dirtyTracker.markDirty();
         return true;
       },
       async exportFile(

@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-runtime-bundle",
-  "version": "1.6.216",
+  "version": "1.6.217",
   "description": "On-demand ESM split runtime bundle, self-contained CDN browser bundle, & framework-agnostic Vue3/Vben5 HostAdapter bridge for yudao-univer (Excel, Word, PDF)",
   "license": "Apache-2.0",
   "type": "module",

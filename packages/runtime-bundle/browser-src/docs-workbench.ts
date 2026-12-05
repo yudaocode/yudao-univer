@@ -77,13 +77,18 @@ import {
 } from './docs';
 import {
   BROWSER_RUNTIME_VERSION,
+  type BrowserSaveToken,
+  BrowserSaveTokenError,
+  type BrowserSaveTokenErrorCode,
   BrowserSnapshotLoadError,
   buildHiddenMenuConfig,
   cloneSnapshot,
   createCommandDirtyTracker,
   createIdempotentDispose,
   type HostDatasetInput,
+  type IMarkSavedOptions,
   installCommandGuard,
+  type ISnapshotWithSaveToken,
   normalizeHostDatasetsForDocs,
   throwIfBrowserAborted,
   UNIVER_BASE_VERSION,
@@ -517,10 +522,16 @@ export async function mountWorkbench(
       univerAPI,
       document: docHandle,
       getSnapshot: saveSnapshot,
+      getSnapshotWithSaveToken: (): ISnapshotWithSaveToken<IDocumentData> => ({
+        snapshot: saveSnapshot(),
+        saveToken: dirtyTracker.captureSaveToken(),
+      }),
+      captureSaveToken: () => dirtyTracker.captureSaveToken(),
       save: saveSnapshot,
       loadSnapshot,
       isDirty: () => dirtyTracker.isDirty(),
-      markSaved: () => dirtyTracker.markSaved(),
+      markSaved: (token?: BrowserSaveToken, saveOptions?: IMarkSavedOptions) =>
+        dirtyTracker.markSaved(token, saveOptions),
       onDirtyChange: (listener: (dirty: boolean) => void) => dirtyTracker.onDirtyChange(listener),
       getIoCapabilities: () => ioService.getIoCapabilities(),
       stageImport: async (

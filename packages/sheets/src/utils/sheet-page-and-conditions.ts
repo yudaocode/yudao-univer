@@ -2195,10 +2195,10 @@ export function regroupDatasetByBuckets<T extends Record<string, unknown>>(
 }
 
 export interface IPrintHeaderFooterSlotsInput {
-  left?: string;
-  center?: string;
-  right?: string;
-  combined?: string;
+  left?: string | null;
+  center?: string | null;
+  right?: string | null;
+  combined?: string | null;
 }
 
 export interface IPrintHeaderFooterMacroContext {
@@ -2265,11 +2265,11 @@ export function parseOoxmlHeaderFooterSlots(raw: string): {
  * normalizing `#[PAGE]` -> `&P` and `#[PAGES]` -> `&N`.
  */
 export function buildOoxmlHeaderFooterString(slots: {
-  left?: string;
-  center?: string;
-  right?: string;
+  left?: string | null;
+  center?: string | null;
+  right?: string | null;
 }): string {
-  const normSlot = (s?: string): string => {
+  const normSlot = (s?: string | null): string => {
     if (!s) return '';
     return s
       .replace(/#\[PAGE\]/gi, '&P')
@@ -2338,9 +2338,9 @@ export function formatPrintHeaderFooterSlots(
       rawCenter = split.center;
       rawRight = split.right;
     }
-    if (input.left !== undefined) rawLeft = input.left;
-    if (input.center !== undefined) rawCenter = input.center;
-    if (input.right !== undefined) rawRight = input.right;
+    if (input.left !== undefined) rawLeft = input.left ?? '';
+    if (input.center !== undefined) rawCenter = input.center ?? '';
+    if (input.right !== undefined) rawRight = input.right ?? '';
 
     // Also split if any individual slot (e.g. `center: headerTitle`) embedded `&L/&C/&R`
     for (const slotVal of [rawLeft, rawCenter, rawRight]) {

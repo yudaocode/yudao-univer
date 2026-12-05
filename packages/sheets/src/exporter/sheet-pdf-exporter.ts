@@ -36,6 +36,7 @@ import {
   rowHasPageScopedExpression,
 } from '../utils/sheet-page-and-conditions';
 import { formatCnMoney, getCellYudaoMeta } from '../utils/sheet-pro-analytics';
+import { resolveWorksheetPrintConfig } from './xlsx-exporter';
 
 export interface ISheetPdfExportOptions {
   data?: Record<string, unknown>;
@@ -619,24 +620,11 @@ export function exportWorkbookToPdfBytes(
     ? compileWorkbookWithDataset(rawSnapshot, options.data, { printConfig: options?.printConfig })
     : rawSnapshot;
 
-  let embeddedPrintCfg: Partial<ISheetPrintConfig> =
-    ((snapshot as Record<string, any>).__templateMetadata?.printConfig as
-      | Partial<ISheetPrintConfig>
-      | undefined) ?? {};
-  if (Object.keys(embeddedPrintCfg).length === 0 && Array.isArray(snapshot.resources)) {
-    const metaRes = snapshot.resources.find((r) => r.name === 'SHEET_TEMPLATE_METADATA_PLUGIN');
-    if (metaRes?.data) {
-      try {
-        embeddedPrintCfg = JSON.parse(metaRes.data)?.printConfig ?? {};
-      } catch {
-        // ignore
-      }
-    }
-  }
-  const pCfg: Partial<ISheetPrintConfig> = {
-    ...embeddedPrintCfg,
-    ...(options?.printConfig ?? {}),
-  };
+  const primarySid =
+    options?.sheetId ?? snapshot.sheetOrder?.[0] ?? Object.keys(snapshot.sheets ?? {})[0];
+  const pCfg: Partial<ISheetPrintConfig> = resolveWorksheetPrintConfig(snapshot, primarySid, {
+    printConfig: options?.printConfig,
+  });
   const rawOrientation =
     options?.paperOrientation ?? pCfg.paperOrientation ?? pCfg.orientation ?? 'A4_LANDSCAPE';
   const preset: SheetPrintPaperPreset =

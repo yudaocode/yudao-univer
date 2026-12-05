@@ -901,6 +901,11 @@ export function mountDoc(
     univerAPI,
     unitId,
     getSnapshot: () => doc.save(),
+    getSnapshotWithSaveToken: () => ({
+      snapshot: doc.save(),
+      saveToken: dirtyTracker.captureSaveToken(),
+    }),
+    captureSaveToken: () => dirtyTracker.captureSaveToken(),
     loadSnapshot: async (nextSnapshot) => {
       await applyDocSnapshotAtomic(nextSnapshot);
     },
@@ -908,7 +913,7 @@ export function mountDoc(
       await applyDocSnapshotAtomic(importedSnapshot);
     },
     isDirty: () => dirtyTracker.isDirty(),
-    markSaved: () => dirtyTracker.markSaved(),
+    markSaved: (token, saveOpts) => dirtyTracker.markSaved(token, saveOpts),
     onDirtyChange: (cb) => dirtyTracker.onDirtyChange(cb),
     getIoCapabilities: () => univer.__getInjector().get(IDocIoService).getIoCapabilities(),
     stageImport: async (file, impOpts) => {

@@ -15,7 +15,7 @@ import type { ISheetDatasetField, ISheetDatasetGroup } from '@yudaocode/univer-s
 declare const __YUDAO_RUNTIME_VERSION__: string;
 
 export const BROWSER_RUNTIME_VERSION: string =
-  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.216';
+  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.217';
 
 export const UNIVER_BASE_VERSION = '1.6.2';
 
@@ -120,20 +120,289 @@ export function createIdempotentDispose<TResult extends void | Promise<void>>(
   };
 }
 
+declare const __browserSaveTokenBrand: unique symbol;
+
+/**
+ * Opaque baseline token binding a specific editor handle instance to an exact content generation.
+ * Obtained via `getSnapshotWithSaveToken()` or `captureSaveToken()`, and passed back to `markSaved(token)`
+ * only after the host confirms that snapshot persisted.
+ */
+export type BrowserSaveToken = string & {
+  readonly [__browserSaveTokenBrand]?: 'BrowserSaveToken';
+};
+
+export type BrowserSaveTokenErrorCode = 'INVALID_SAVE_TOKEN' | 'FOREIGN_SAVE_TOKEN';
+
+export class BrowserSaveTokenError extends Error {
+  readonly code: BrowserSaveTokenErrorCode;
+
+  constructor(code: BrowserSaveTokenErrorCode, message: string) {
+    super(message);
+    this.name = 'BrowserSaveTokenError';
+    this.code = code;
+  }
+}
+
+export interface IMarkSavedOptions {
+  /**
+   * Optional monotonic persistence revision determined by the host (e.g. server version or optimistic-lock sequence).
+   * - When supplied, any confirmation with `persistedVersion <= latestConfirmedVersion` is ignored (`returns false`)
+   *   so out-of-order responses never overwrite a newer persisted baseline; a higher `persistedVersion` updates
+   *   the baseline to `token`.
+   * - When omitted, out-of-order protection uses the token's monotonic capture sequence (`token.seq`),
+   *   preventing an earlier token from overwriting an already-confirmed newer token.
+   */
+  persistedVersion?: number;
+  /**
+   * When `true`, passing a token minted by another editor instance returns `false` without mutating state
+   * instead of throwing `BrowserSaveTokenError('FOREIGN_SAVE_TOKEN')`. Defaults to `false`.
+   */
+  ignoreForeignToken?: boolean;
+}
+
+export interface ISnapshotWithSaveToken<TSnapshot> {
+  snapshot: TSnapshot;
+  saveToken: BrowserSaveToken;
+}
+
 export interface IBrowserDirtyStateMethods {
-  /** Returns `true` when unsaved edits or an unpersisted `loadSnapshot` exist since mount or last `markSaved()`. */
+  /** Returns `true` when unsaved edits or an unpersisted `loadSnapshot` exist relative to the confirmed saved baseline. */
   isDirty(): boolean;
-  /** Resets the current document/workbook state as the clean saved baseline (`isDirty() -> false`). */
-  markSaved(): void;
+  /** Captures an opaque baseline token representing the handle's current content generation without changing `isDirty()`. */
+  captureSaveToken(): BrowserSaveToken;
+  /**
+   * Advances the saved baseline after the host confirms persistence:
+   * - `markSaved(token, options)`: binds the baseline to `token` (edits made after `token` remain dirty; undoing back
+   *   to `token` becomes clean; stale out-of-order tokens return `false` without overwriting a newer baseline).
+   * - `markSaved()` (zero-argument): marks the live state at call-time as clean for backward compatibility.
+   */
+  markSaved(token?: BrowserSaveToken, options?: IMarkSavedOptions): boolean;
   /** Subscribes to dirty state transitions (`false -> true` or `true -> false`); returns an unsubscribe function. */
   onDirtyChange(listener: (dirty: boolean) => void): () => void;
 }
 
+interface IDirtyBaselinePoint {
+  epoch: number;
+  undoCount: number;
+  undoTopRef: unknown;
+}
+
+interface IDirtySavedCheckpoint extends IDirtyBaselinePoint {
+  seq: number;
+}
+
+export interface IDirtyBaselineScope extends IBrowserDirtyStateMethods {
+  readonly scopeId: string;
+  attachUnitReader(
+    reader: () => { count: number; topRef: unknown },
+    opts?: { preserveDetachedIdentity?: boolean }
+  ): void;
+  detachUnitReader(): void;
+  bumpEpoch(): void;
+  notifyIfChanged(): void;
+  clearListeners(): void;
+}
+
 export interface ICommandDirtyTracker extends IBrowserDirtyStateMethods {
+  readonly scope: IDirtyBaselineScope;
   markDirty(): void;
   runIgnored<T>(fn: () => T): T;
   runIgnoredAsync<T>(fn: () => Promise<T>): Promise<T>;
   dispose(): void;
+}
+
+const SAVE_TOKEN_PREFIX = 'yudao-save-v1:';
+let nextBaselineScopeSeq = 0;
+
+export function createDirtyBaselineScope(options?: {
+  readOnly?: boolean;
+  initialDirty?: boolean;
+}): IDirtyBaselineScope {
+  const readOnly = Boolean(options?.readOnly);
+  const scopeId = `bs_${++nextBaselineScopeSeq}_${Math.random().toString(36).slice(2, 10)}`;
+  const listeners = new Set<(dirty: boolean) => void>();
+  const checkpoints = new Map<string, IDirtySavedCheckpoint>();
+
+  let epoch = !readOnly && options?.initialDirty ? 1 : 0;
+  let savedBaseline: IDirtyBaselinePoint = { epoch: 0, undoCount: 0, undoTopRef: null };
+  let detachedPoint: IDirtyBaselinePoint = { epoch, undoCount: 0, undoTopRef: null };
+  let preservedRootIdentity: IDirtyBaselinePoint | null = null;
+  let activeReader: (() => { count: number; topRef: unknown }) | null = null;
+  let nextSeq = 0;
+  let confirmedSeq = 0;
+  let confirmedPersistedVersion: number | undefined;
+  let hasAttachedInitialUnit = false;
+  let lastEmittedDirty = !readOnly && Boolean(options?.initialDirty);
+
+  const getCurrentPoint = (): IDirtyBaselinePoint => {
+    if (activeReader) {
+      const u = activeReader();
+      if (u.count === 0 && u.topRef === null && preservedRootIdentity) {
+        return preservedRootIdentity;
+      }
+      return { epoch, undoCount: u.count, undoTopRef: u.topRef };
+    }
+    return { ...detachedPoint };
+  };
+
+  const computeDirty = (): boolean => {
+    if (readOnly) return false;
+    const cur = getCurrentPoint();
+    return (
+      cur.epoch !== savedBaseline.epoch ||
+      cur.undoCount !== savedBaseline.undoCount ||
+      cur.undoTopRef !== savedBaseline.undoTopRef
+    );
+  };
+
+  const notifyIfChanged = () => {
+    const next = computeDirty();
+    if (next === lastEmittedDirty) return;
+    lastEmittedDirty = next;
+    for (const cb of Array.from(listeners)) {
+      try {
+        cb(next);
+      } catch (err) {
+        console.warn('[yudao-univer/browser] onDirtyChange listener error:', err);
+      }
+    }
+  };
+
+  return {
+    scopeId,
+    isDirty: () => computeDirty(),
+    captureSaveToken: (): BrowserSaveToken => {
+      const seq = ++nextSeq;
+      const cur = getCurrentPoint();
+      const nonce = Math.random().toString(36).slice(2, 10);
+      const token = `${SAVE_TOKEN_PREFIX}${scopeId}:${seq}:${nonce}` as BrowserSaveToken;
+      checkpoints.set(token, {
+        seq,
+        epoch: cur.epoch,
+        undoCount: cur.undoCount,
+        undoTopRef: cur.undoTopRef,
+      });
+      return token;
+    },
+    markSaved: (token?: BrowserSaveToken, saveOpts?: IMarkSavedOptions): boolean => {
+      if (token === undefined) {
+        const seq = ++nextSeq;
+        confirmedSeq = seq;
+        if (
+          saveOpts?.persistedVersion !== undefined &&
+          Number.isFinite(saveOpts.persistedVersion)
+        ) {
+          confirmedPersistedVersion = saveOpts.persistedVersion;
+        }
+        if (!readOnly) {
+          savedBaseline = getCurrentPoint();
+          notifyIfChanged();
+        }
+        return true;
+      }
+
+      if (typeof token !== 'string' || !token.startsWith(SAVE_TOKEN_PREFIX)) {
+        throw new BrowserSaveTokenError(
+          'INVALID_SAVE_TOKEN',
+          '无效的保存基线令牌（saveToken 格式非法）'
+        );
+      }
+
+      const rest = token.slice(SAVE_TOKEN_PREFIX.length);
+      const colonIdx = rest.indexOf(':');
+      const tokenScopeId = colonIdx > 0 ? rest.slice(0, colonIdx) : '';
+      if (!tokenScopeId) {
+        throw new BrowserSaveTokenError(
+          'INVALID_SAVE_TOKEN',
+          '无效的保存基线令牌（缺少实例作用域标识）'
+        );
+      }
+      if (tokenScopeId !== scopeId) {
+        if (saveOpts?.ignoreForeignToken) {
+          return false;
+        }
+        throw new BrowserSaveTokenError(
+          'FOREIGN_SAVE_TOKEN',
+          `保存基线令牌属于其他编辑器实例（当前实例=${scopeId}，令牌实例=${tokenScopeId}）`
+        );
+      }
+
+      const cp = checkpoints.get(token);
+      if (!cp) {
+        throw new BrowserSaveTokenError(
+          'INVALID_SAVE_TOKEN',
+          '无效或未知的保存基线令牌（未在当前实例登记）'
+        );
+      }
+
+      const hasExplicitPersistedVer =
+        saveOpts?.persistedVersion !== undefined && Number.isFinite(saveOpts.persistedVersion);
+
+      if (hasExplicitPersistedVer) {
+        const incomingVer = saveOpts!.persistedVersion!;
+        if (confirmedPersistedVersion !== undefined && incomingVer <= confirmedPersistedVersion) {
+          return false;
+        }
+        confirmedPersistedVersion = incomingVer;
+        confirmedSeq = Math.max(confirmedSeq, cp.seq);
+      } else {
+        if (cp.seq < confirmedSeq) {
+          return false;
+        }
+        confirmedSeq = cp.seq;
+      }
+
+      if (!readOnly) {
+        savedBaseline = {
+          epoch: cp.epoch,
+          undoCount: cp.undoCount,
+          undoTopRef: cp.undoTopRef,
+        };
+        notifyIfChanged();
+      }
+      return true;
+    },
+    onDirtyChange: (listener: (dirty: boolean) => void) => {
+      if (typeof listener !== 'function') return () => {};
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    attachUnitReader: (reader, opts) => {
+      if (opts?.preserveDetachedIdentity && hasAttachedInitialUnit) {
+        preservedRootIdentity = { ...detachedPoint };
+      } else {
+        preservedRootIdentity = null;
+        if (!hasAttachedInitialUnit) {
+          hasAttachedInitialUnit = true;
+          if (!options?.initialDirty) {
+            const initial = reader();
+            savedBaseline = { epoch, undoCount: initial.count, undoTopRef: initial.topRef };
+          }
+        }
+      }
+      activeReader = reader;
+      notifyIfChanged();
+    },
+    detachUnitReader: () => {
+      detachedPoint = getCurrentPoint();
+      activeReader = null;
+    },
+    bumpEpoch: () => {
+      if (readOnly) return;
+      epoch += 1;
+      preservedRootIdentity = null;
+      if (!activeReader) {
+        detachedPoint = { ...detachedPoint, epoch };
+      }
+      notifyIfChanged();
+    },
+    notifyIfChanged,
+    clearListeners: () => {
+      listeners.clear();
+    },
+  };
 }
 
 const IGNORED_FORMULA_AND_VIEW_MUTATIONS = new Set<string>([
@@ -166,26 +435,45 @@ function readUnitUndoSnapshot(
 }
 
 /**
- * Tracks unsaved edit state (`isDirty`, `markSaved`, `onDirtyChange`) from Univer's command & undo-redo stream
- * in O(1) time without serializing multi-MB snapshots:
+ * Tracks unsaved edit state (`isDirty`, `captureSaveToken`, `markSaved`, `onDirtyChange`) from Univer's
+ * command & undo-redo stream in O(1) time without serializing multi-MB snapshots:
  * - Ignores `CommandType.OPERATION` (selection, scroll, zoom, sidebar, view mode) and `runIgnored` calls (`setDatasets`).
- * - Supports undo-back-to-clean: undoing back to the mount or `markSaved()` undo stack element resets `isDirty()` to `false`.
- * - Non-undoable document replacements (`loadSnapshot`) explicitly call `markDirty()` so imported content stays `true` until `markSaved()`.
+ * - Supports snapshot-bound `markSaved(token)` so edits performed during an async save stay dirty, while undoing
+ *   back to `token` becomes clean (`false`), and out-of-order stale save confirmations never overwrite a newer baseline.
+ * - Detects non-undoable mutations and `loadSnapshot()` via monotonic `epoch` increments so irreversible changes
+ *   occurring after `token` capture keep `isDirty() === true`.
  */
 export function createCommandDirtyTracker(
   univer: Univer,
   unitId: string,
-  options?: { readOnly?: boolean; initialDirty?: boolean }
+  options?: {
+    readOnly?: boolean;
+    initialDirty?: boolean;
+    scope?: IDirtyBaselineScope;
+    preserveDetachedIdentity?: boolean;
+  }
 ): ICommandDirtyTracker {
+  const ownsScope = !options?.scope;
+  const scope =
+    options?.scope ??
+    createDirtyBaselineScope({
+      readOnly: options?.readOnly,
+      initialDirty: options?.initialDirty,
+    });
+
   if (options?.readOnly) {
     return {
-      isDirty: () => false,
-      markSaved: () => {},
-      onDirtyChange: () => () => {},
+      scope,
+      isDirty: () => scope.isDirty(),
+      captureSaveToken: () => scope.captureSaveToken(),
+      markSaved: (token, opts) => scope.markSaved(token, opts),
+      onDirtyChange: (cb) => scope.onDirtyChange(cb),
       markDirty: () => {},
       runIgnored: (fn) => fn(),
       runIgnoredAsync: (fn) => fn(),
-      dispose: () => {},
+      dispose: () => {
+        if (ownsScope) scope.clearListeners();
+      },
     };
   }
 
@@ -198,52 +486,48 @@ export function createCommandDirtyTracker(
     undoRedoService = null;
   }
 
-  const listeners = new Set<(dirty: boolean) => void>();
-  let ignoreDepth = 0;
-  let inUndoRedoDepth = 0;
-
-  const initialUndo = readUnitUndoSnapshot(undoRedoService, unitId);
-  let savedUndoCount = initialUndo.count;
-  let savedUndoTopRef = initialUndo.topRef;
-  let nonUndoDirty = Boolean(options?.initialDirty);
-  let lastEmittedDirty = Boolean(options?.initialDirty);
-
-  const computeDirty = (): boolean => {
-    if (nonUndoDirty) return true;
-    const current = readUnitUndoSnapshot(undoRedoService, unitId);
-    if (current.count !== savedUndoCount) return true;
-    return current.topRef !== savedUndoTopRef;
-  };
-
-  const notifyIfChanged = () => {
-    const next = computeDirty();
-    if (next === lastEmittedDirty) return;
-    lastEmittedDirty = next;
-    for (const cb of Array.from(listeners)) {
-      try {
-        cb(next);
-      } catch (err) {
-        console.warn('[yudao-univer/browser] onDirtyChange listener error:', err);
-      }
-    }
-  };
-
-  const beforeSub = commandService.beforeCommandExecuted((info) => {
-    if (info.id === UndoCommandId || info.id === RedoCommandId) {
-      inUndoRedoDepth++;
-    }
+  const readUndo = () => readUnitUndoSnapshot(undoRedoService, unitId);
+  scope.attachUnitReader(readUndo, {
+    preserveDetachedIdentity: options?.preserveDetachedIdentity,
   });
+
+  let ignoreDepth = 0;
+  let lastObservedUndo = readUndo();
+  let pendingMutationsInCommand = 0;
+
+  const isUndoRedoOnStack = (): boolean => {
+    const stack: Array<{ id?: string }> | undefined = (commandService as any)?._commandExecutionStack;
+    if (!Array.isArray(stack)) return false;
+    return stack.some((item) => item?.id === UndoCommandId || item?.id === RedoCommandId);
+  };
+
+  const hasEnclosingCommandOnStack = (): boolean => {
+    const stack: Array<{ id?: string; type?: CommandType }> | undefined = (
+      commandService as any
+    )?._commandExecutionStack;
+    if (!Array.isArray(stack) || stack.length <= 1) return false;
+    for (let i = 0; i < stack.length - 1; i++) {
+      if (stack[i]?.type !== CommandType.MUTATION) return true;
+    }
+    return false;
+  };
 
   const afterSub = commandService.onCommandExecuted((info, execOptions) => {
     if (info.id === UndoCommandId || info.id === RedoCommandId) {
-      inUndoRedoDepth = Math.max(0, inUndoRedoDepth - 1);
+      pendingMutationsInCommand = 0;
+      lastObservedUndo = readUndo();
       if (ignoreDepth === 0) {
-        notifyIfChanged();
+        scope.notifyIfChanged();
       }
       return;
     }
 
-    if (ignoreDepth > 0 || inUndoRedoDepth > 0) {
+    if (ignoreDepth > 0 || isUndoRedoOnStack()) {
+      lastObservedUndo = readUndo();
+      return;
+    }
+
+    if (info.type === CommandType.OPERATION) {
       return;
     }
 
@@ -259,56 +543,56 @@ export function createCommandDirtyTracker(
       return;
     }
 
-    // Undoable COMMAND completions update the undo stack; non-undoable MUTATIONs mark nonUndoDirty
     if (info.type === CommandType.MUTATION) {
-      const curUndo = readUnitUndoSnapshot(undoRedoService, unitId);
-      if (curUndo.count === savedUndoCount && curUndo.topRef === savedUndoTopRef) {
-        // Defer microtask check in case outer COMMAND pushes to undoRedoService right after its inner MUTATIONs!
-        queueMicrotask(() => {
-          if (ignoreDepth > 0) return;
-          const afterCommandUndo = readUnitUndoSnapshot(undoRedoService, unitId);
-          if (afterCommandUndo.count === savedUndoCount && afterCommandUndo.topRef === savedUndoTopRef) {
-            nonUndoDirty = true;
-          }
-          notifyIfChanged();
-        });
+      if (hasEnclosingCommandOnStack()) {
+        pendingMutationsInCommand += 1;
         return;
       }
-      notifyIfChanged();
+      const curUndo = readUndo();
+      if (
+        curUndo.count === lastObservedUndo.count &&
+        curUndo.topRef === lastObservedUndo.topRef
+      ) {
+        scope.bumpEpoch();
+      } else {
+        lastObservedUndo = curUndo;
+        scope.notifyIfChanged();
+      }
       return;
     }
 
     if (info.type === CommandType.COMMAND || info.type === undefined) {
-      notifyIfChanged();
+      const curUndo = readUndo();
+      const undoChanged =
+        curUndo.count !== lastObservedUndo.count || curUndo.topRef !== lastObservedUndo.topRef;
+      lastObservedUndo = curUndo;
+      if (!undoChanged && pendingMutationsInCommand > 0) {
+        pendingMutationsInCommand = 0;
+        scope.bumpEpoch();
+        return;
+      }
+      pendingMutationsInCommand = 0;
+      scope.notifyIfChanged();
     }
   });
 
   return {
-    isDirty: () => computeDirty(),
-    markSaved: () => {
-      const current = readUnitUndoSnapshot(undoRedoService, unitId);
-      savedUndoCount = current.count;
-      savedUndoTopRef = current.topRef;
-      nonUndoDirty = false;
-      notifyIfChanged();
-    },
+    scope,
+    isDirty: () => scope.isDirty(),
+    captureSaveToken: () => scope.captureSaveToken(),
+    markSaved: (token, opts) => scope.markSaved(token, opts),
     markDirty: () => {
-      nonUndoDirty = true;
-      notifyIfChanged();
+      lastObservedUndo = readUndo();
+      scope.bumpEpoch();
     },
-    onDirtyChange: (listener: (dirty: boolean) => void) => {
-      if (typeof listener !== 'function') return () => {};
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    onDirtyChange: (listener: (dirty: boolean) => void) => scope.onDirtyChange(listener),
     runIgnored: <T>(fn: () => T): T => {
       ignoreDepth++;
       try {
         return fn();
       } finally {
         ignoreDepth--;
+        lastObservedUndo = readUndo();
       }
     },
     runIgnoredAsync: async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -317,12 +601,15 @@ export function createCommandDirtyTracker(
         return await fn();
       } finally {
         ignoreDepth--;
+        lastObservedUndo = readUndo();
       }
     },
     dispose: () => {
-      beforeSub.dispose();
       afterSub.dispose();
-      listeners.clear();
+      scope.detachUnitReader();
+      if (ownsScope) {
+        scope.clearListeners();
+      }
     },
   };
 }

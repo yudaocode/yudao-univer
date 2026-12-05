@@ -660,6 +660,29 @@ export interface ISheetPrintMargins {
   unit?: 'mm' | 'in' | 'px';
 }
 
+/**
+ * Worksheet & workbook print configuration contract.
+ *
+ * ### Multi-Source Storage & Deterministic Precedence (Highest -> Lowest)
+ * 1. Runtime call override: `options.printConfig` (`options.printConfig.bySheetId[sheetId]` > `options.printConfig` scalar fields)
+ * 2. Worksheet-local storage: `snapshot.sheets[sheetId].custom.printConfig`
+ * 3. Template metadata per-sheet map: `snapshot.__templateMetadata.printConfig.bySheetId[sheetId]`
+ *    (falling back to `resources[SHEET_TEMPLATE_METADATA_PLUGIN].printConfig.bySheetId[sheetId]`)
+ * 4. Print plugin resource per-sheet map: `snapshot.resources[YUDAO_SHEETS_PRINT_CONFIG].bySheetId[sheetId]`
+ * 5. Explicit workbook-level defaults: `workbookDefaults` (`options.printConfig.workbookDefaults` >
+ *    `__templateMetadata.printConfig.workbookDefaults` > `resources[YUDAO_SHEETS_PRINT_CONFIG].workbookDefaults`).
+ *    Workbook defaults are inherited by worksheets **only** when `workbookDefaults` is explicitly set
+ *    (or when migrating a legacy snapshot that contains only a workbook-level print object with neither
+ *    `bySheetId` nor any `sheets[*].custom.printConfig`).
+ *
+ * When two or more snapshot storage locations define conflicting values for the same field on the same worksheet,
+ * the higher-priority source wins and `PRINT_CONFIG_CONFLICT` is reported in `warnings`.
+ *
+ * ### Unset vs Explicitly Blank
+ * - `undefined`: **Unset** — inherits from `workbookDefaults` when configured.
+ * - `null`, `''`, `0` (for `repeatHeaderRow` / `repeatHeaderCol`), or `[]` (for `rowBreaks` / `colBreaks`):
+ *   **Explicitly blank** — overrides `workbookDefaults` and suppresses the corresponding OOXML print output on that worksheet.
+ */
 export interface ISheetPrintConfig {
   paperOrientation: SheetPrintPaperOrientation;
   /** Standard OOXML paper size (`'A4'`, `'A3'`, `'A5'`, `'Letter'`, `'Legal'`, `'B5'`) */
@@ -682,28 +705,33 @@ export interface ISheetPrintConfig {
   headings?: boolean;
   /** Alias for `headings` (print row & column headers) */
   showRowColHeaders?: boolean;
-  /** Page margins in `mm` (default), `in`, or `px` */
-  margins?: ISheetPrintMargins;
-  /** OOXML page margins in `in` (default), `mm`, or `px` */
-  pageMargins?: ISheetPrintMargins;
+  /** Page margins in `mm` (default), `in`, or `px`; pass `null` on a sheet to clear inherited margins */
+  margins?: ISheetPrintMargins | null;
+  /** OOXML page margins in `in` (default), `mm`, or `px`; pass `null` on a sheet to clear inherited margins */
+  pageMargins?: ISheetPrintMargins | null;
   /** Default unit when interpreting `margins` (`'mm'` default) */
   marginUnit?: 'mm' | 'in' | 'px';
-  /** Explicit print area range (`_xlnm.Print_Area`, e.g. `'A1:F40'` or `'$A$1:$F$40'`) */
-  printArea?: string;
+  /** Explicit print area range (`_xlnm.Print_Area`, e.g. `'A1:F40'`); pass `''` or `null` to explicitly clear */
+  printArea?: string | null;
   /** 1-based page index exported when `scaleMode === 'currentPage'` (default `1`) */
   currentPageIndex?: number;
-  /** 1-based row index (or null) to repeat as `<thead>` / `_xlnm.Print_Titles` (`$1:$N`) on every printed page */
+  /** 1-based row index (or `null` / `0` to explicitly clear) to repeat as `<thead>` / `_xlnm.Print_Titles` (`$1:$N`) */
   repeatHeaderRow: number | null;
-  /** Optional explicit row range for `_xlnm.Print_Titles` (e.g. `'$2:$3'`) */
-  repeatHeaderRowRange?: string;
-  /** Optional repeated column count (1-based) or column range (e.g. `'$A:$B'`) for `_xlnm.Print_Titles` */
+  /** Optional explicit row range for `_xlnm.Print_Titles` (e.g. `'$2:$3'`); pass `''` or `null` to clear */
+  repeatHeaderRowRange?: string | null;
+  /** Optional repeated column count (1-based) or column range (e.g. `'$A:$B'`); pass `null`, `0`, or `''` to clear */
   repeatHeaderCol?: number | string | null;
-  /** Manual horizontal row page breaks (`<rowBreaks><brk id="..."/></rowBreaks>`) */
-  rowBreaks?: number[];
-  /** Manual vertical column page breaks (`<colBreaks><brk id="..."/></colBreaks>`) */
-  colBreaks?: number[];
-  /** Optional per-worksheet print config overrides keyed by `sheetId` */
+  /** Manual horizontal row page breaks (`<rowBreaks><brk id="..."/></rowBreaks>`); pass `[]` or `null` to clear */
+  rowBreaks?: number[] | null;
+  /** Manual vertical column page breaks (`<colBreaks><brk id="..."/></colBreaks>`); pass `[]` or `null` to clear */
+  colBreaks?: number[] | null;
+  /** Optional per-worksheet print config map keyed by worksheet `id` (or worksheet `name`) */
   bySheetId?: Record<string, Partial<ISheetPrintConfig>>;
+  /**
+   * Explicit workbook-level default print settings inherited by worksheets whose corresponding field is unset (`undefined`).
+   * Never auto-populated from `Sheet1` during XLSX import; worksheets may override any inherited field or clear it with `null`/`''`/`0`/`[]`.
+   */
+  workbookDefaults?: Partial<ISheetPrintConfig>;
   /** 1-based row index (or null) pinned as `<tfoot>` signature/summary tail */
   pinFooterRow?: number | null;
   /** Number of bottom rows repeated as page signature/auditor tail on every printed/PDF page */
@@ -728,18 +756,18 @@ export interface ISheetPrintConfig {
   /** Word-style borderless form look (strips input chrome) */
   wordFormStyle?: boolean;
   headerTitle: string;
-  /** Left slot of printed/PDF/OOXML page header (supports `&P`, `&N`, `&D`, `&T`, `&F`, `&A`, `&&`, `#[PAGE]`, `#[PAGES]`) */
-  headerLeft?: string;
-  /** Center slot of printed/PDF/OOXML page header */
-  headerCenter?: string;
-  /** Right slot of printed/PDF/OOXML page header */
-  headerRight?: string;
-  /** Left slot of printed/PDF/OOXML page footer */
-  footerLeft?: string;
-  /** Center slot of printed/PDF/OOXML page footer */
-  footerCenter?: string;
-  /** Right slot of printed/PDF/OOXML page footer */
-  footerRight?: string;
+  /** Left slot of printed/PDF/OOXML page header; pass `''` or `null` to explicitly clear */
+  headerLeft?: string | null;
+  /** Center slot of printed/PDF/OOXML page header; pass `''` or `null` to explicitly clear */
+  headerCenter?: string | null;
+  /** Right slot of printed/PDF/OOXML page header; pass `''` or `null` to explicitly clear */
+  headerRight?: string | null;
+  /** Left slot of printed/PDF/OOXML page footer; pass `''` or `null` to explicitly clear */
+  footerLeft?: string | null;
+  /** Center slot of printed/PDF/OOXML page footer; pass `''` or `null` to explicitly clear */
+  footerCenter?: string | null;
+  /** Right slot of printed/PDF/OOXML page footer; pass `''` or `null` to explicitly clear */
+  footerRight?: string | null;
   showPageFooter: boolean;
   /** Explicitly toggle page numbering in print/PDF footer */
   showPageNumbers?: boolean;
@@ -1201,12 +1229,12 @@ export interface ISheetPrintRenderConfig {
   overlayBackgroundUrl?: string;
   excludeBackgroundOnPrint?: boolean;
   wordFormStyle?: boolean;
-  headerLeft?: string;
-  headerCenter?: string;
-  headerRight?: string;
-  footerLeft?: string;
-  footerCenter?: string;
-  footerRight?: string;
+  headerLeft?: string | null;
+  headerCenter?: string | null;
+  headerRight?: string | null;
+  footerLeft?: string | null;
+  footerCenter?: string | null;
+  footerRight?: string | null;
 }
 
 export interface ISheetBeforePrintOpenEvent {

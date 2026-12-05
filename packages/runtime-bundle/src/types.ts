@@ -31,6 +31,11 @@ import type {
   SheetIoTarget,
   SheetPlaceholderSyntax,
 } from '@yudaocode/univer-sheets';
+import type {
+  BrowserSaveToken,
+  IMarkSavedOptions,
+  ISnapshotWithSaveToken,
+} from '../browser-src/shared-hooks';
 import type { ISheetIoModalConfig } from '@yudaocode/univer-sheets-ui';
 import type { EmbedUnitLoader, IEmbedRegistry } from './embed-manager';
 
@@ -185,10 +190,12 @@ export interface IDesignerHandle<TSnapshot = unknown> {
   readonly univerAPI: FUniver;
   readonly unitId: string;
   getSnapshot(): TSnapshot;
+  getSnapshotWithSaveToken(): ISnapshotWithSaveToken<TSnapshot>;
+  captureSaveToken(): BrowserSaveToken;
   loadSnapshot(snapshot: TSnapshot): Promise<void>;
   applyImportedSnapshot?(snapshot: TSnapshot): Promise<void>;
   isDirty(): boolean;
-  markSaved(): void;
+  markSaved(token?: BrowserSaveToken, options?: IMarkSavedOptions): boolean;
   onDirtyChange(listener: (dirty: boolean) => void): () => void;
   getIoCapabilities?(): unknown;
   stageImport?(
