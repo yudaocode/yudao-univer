@@ -7,7 +7,7 @@
 - **标准口令加密与权限控制（`/Standard`）**：纯前端零 Node 依赖支持 128-bit / 40-bit PDF 标准安全处理器（用户打开密码、所有者权限密码、打印/复制/修改/批注权限位掩码控制，以及加密 PDF 自动验密解密导入）。
 - **物理毫米（`mm`）套打与动态跨页表**：支持 `0.01mm` 坐标精度、针式进纸偏移补偿、底图自动剥离、动态字号自适应、多变量与算术表达式替换、跨页表「表头重复 + 连续斑马纹 + 本页小计 + 尾页总计」。
 - **13 类工业条码、SVG 矢量与电子签章**：支持 `QRCode`（含 CMYK 矢量输出）、`Code128`、`EAN13`、`NW7`、`JapanPost`、`GS1-DataMatrix` 等 13 类条码，原生 `<svg>` 路径矢量解析，电子红章与 SHA-256 防篡改验签。
-- **原生 PDF 编辑、拆分裁切、审阅签章与多格式转换**：支持底图文字提取与跨页查找替换、页码区间与每 N 页独立拆分提取（`parsePdfPageRangeSpec` / `splitPdfUnitByRanges` / `splitPdfBytesByRanges`）、页面 `CropBox` 裁切框、`PDF_STANDARD_STAMP_PRESETS` 8 类标准审阅图章与动态矢量签章（`buildPdfApprovalStampSvg`）、批注回复线程与审阅状态流转（`open / accepted / rejected / completed / cancelled`）、纯前端零依赖导出可编辑 `.pptx` 演示文稿（`convertPdfUnitToPptxBytes` / `convertPdfBytesToPptxBytes`）与 `.docx`、`AcroForm` 显式外观流双向往返、`XFDF/FDF` 数据读写、`REDACTION` 涂黑脱敏、`/OCProperties` 可选内容图层、多级 `/Outlines` 书签树、Bates 编号、PDF/A-1b 与 PDF/UA 合规导出。
+- **原生 PDF 编辑、版本比对、智能识表、脚本脱敏、无障碍结构树与全格式转换**：支持双文档文本与版式差异比对（`comparePdfUnits` / `comparePdfBytes`）、智能识别下划线与选框生成可填表单域（`AutoDetectPdfFormFieldsCommand`）、二进制级主动脚本与元数据清理（`sanitizePdfBytes`）、PDF/UA 无障碍阅读顺序树（`/StructTreeRoot`、`inspectPdfAccessibility`、`autoFixPdfAccessibilityUnit`）、纯前端零依赖导出可编辑 `.docx` / `.xlsx` / `.pptx` / `.csv`、页面区间拆分与 `CropBox` 裁切、8 类标准审阅图章、批注回复线程、`AcroForm` 与 `XFDF/FDF` 双向读写、`/OCProperties` 图层与 `/Outlines` 书签树。
 - **浏览器统一预览与严格字体诊断契约**：支持注入 TrueType（`.ttf`）字节或 URL（含 SRI 校验）生成可选中可搜索的 `Type0 + CIDFontType2 + ToUnicode` 矢量中文 PDF，显式字体失败或缺字时严格抛出 `FONT_UNAVAILABLE` / `MISSING_GLYPH`；详见 [`PDF_BROWSER_RENDERING_CONTRACT.md`](./PDF_BROWSER_RENDERING_CONTRACT.md)。
 
 ## 安装

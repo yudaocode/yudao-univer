@@ -4,7 +4,7 @@
 
 ## 核心特性
 
-- **标准 `.xlsx`（含密码加密）与 OpenDocument `.ods` 原生双向往返及多格式 IO**：纯前端零依赖读写 `.xlsx`（支持 PBKDF2-HMAC-SHA256 + AES-256-CTR + HMAC-SHA256 密码加密保护与认证打开、按工作表严格隔离的页面打印配置、`xl/pivotTables` 原生数据透视表与缓存、散点/气泡/雷达/双轴组合图及 `<c:trendline>` 趋势线与 `<c:errBars>` 误差线、`<x14:sparklineGroups>` 折线/柱形/盈亏迷你图、`<row>/<col>` `outlineLevel` 大纲分级折叠、`<xdr:sp>` 浮动形状与连接线）、OpenDocument `.ods` 双向读写、`.xls`、`.csv`、`.html`、矢量 `.pdf` 与 `.docx` 表格导出，支持按操作切换 `browser | server` 双通道处理。
+- **标准 `.xlsx`（含密码加密、独立图表页与切片器/时间轴）及 `.ods` 原生双向往返**：纯前端零依赖读写 `.xlsx`（支持 PBKDF2-HMAC-SHA256 + AES-256-CTR + HMAC-SHA256 密码加密保护、`xl/chartsheets` 独立图表工作表、交互式切片器与日期时间轴状态持久化、按工作表严格隔离的页面打印配置、`xl/pivotTables` 原生数据透视表与 8 类值显示方式及计算项、48 类二维/三维图表与对数轴 `<c:logBase>` 及多级分类轴、`<x14:sparklineGroups>` 迷你图、`<row>/<col>` `outlineLevel` 大纲分级折叠、`<xdr:sp>` 公式驱动浮动形状与连接线）、OpenDocument `.ods` 双向读写、`.xls`、`.csv`、`.html`、矢量 `.pdf` 与 `.docx` 表格导出。
 - **模拟运算表、方案管理器与操作宏录制回放**：支持单变量/双变量敏感度模拟运算表（`evaluateOneVariableDataTable` / `evaluateTwoVariableDataTable`）、多方案保存/切换与一键生成「方案摘要」对比表（`YUDAO_SHEETS_SCENARIOS`），以及操作宏录制、Univer Facade 自动化脚本编译（`compileMacroToFacadeScript`）与跨表一键回放（`YUDAO_SHEETS_MACROS`）。
 - **二维交叉扩展与分组聚合**：支持 `${set.field}` / `#{set.field}` 双语法、左父格/上父格多级嵌套交叉表、自定义分桶重分组、分版并排子表（`zoneId`）与主子循环块（`LoopBlock`）。
 - **类 SQL `=QUERY`、高阶分析与报表函数库**：内置类 SQL `=QUERY(range, sql, [headers])` 函数、公式分步求值与监视窗口、单变量求解、45 类矢量图表、11 种聚合数据透视表与联动透视图、切片器，以及 `=CNMONEY`、`=SEQ`、`=CASE`、`=DBSUM`、`=MOM`、`=YOY`、`=PAGESUM` 等 50+ 报表与页级统计函数。
@@ -21,7 +21,7 @@ pnpm add @yudaocode/univer-sheets @yudaocode/univer-sheets-ui
 ## 子路径导出
 
 - `@yudaocode/univer-sheets`：核心插件、报表展开引擎、原生 `.xlsx` 透视/图表/迷你图/形状编解码器、`=QUERY` 函数与服务令牌
-- `@yudaocode/univer-sheets/facade`：`FUniver` / `FWorkbook` / `FWorksheet` 面向对象增强 API
+- `@yudaocode/univer-sheets/facade`：`FUniver` / `FWorkbook` / `FSheetSlicer` / `FSheetTimeline` / `FChart` / `FPivotTable` / `FSheetPivotChart` / `FSparklineGroup` / `FSheetShape` 面向对象增强 API
 
 ## 文档与源码
 

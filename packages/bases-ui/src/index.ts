@@ -1,4 +1,4 @@
-export const VERSION = '1.6.219';
+export const VERSION = '1.6.220';
 
 export * from './plugin';
 export * from './controllers/bases-ui.controller';

@@ -6,7 +6,8 @@ Infinite canvas whiteboard core unit model (`UniverInstanceType.UNIVER_BOARD`), 
 
 - **Native `BoardUnitModel` (`UniverInstanceType.UNIVER_BOARD`)**:
   - Viewport pan/zoom, dot/line/blank grid styles, z-order `elementOrder`, presentation `frameOrder`, and collaboration `comments` pins.
-  - Rich native element types: `frame`, `swimlane`, `sticky` (with multi-user voting & tags), `shape` (11 flowchart/architecture geometries), `text`, `connector` (`straight` / `orthogonal` / `curved` with UML & Crow's Foot markers), `ink`, `mindmap`, `entityCard` (`erd` / `uml` / `kanbanCard`), `table`, `chart` (`bar` / `line` / `pie` / `radar`), and `image`.
+  - Rich native element types: `frame` (with `breakoutGroup` assignment), `swimlane`, `sticky` (with multi-user voting & inline `$...$` math), `shape` (11 geometries), `text`, `latex` (pure-TS LaTeX math box-layout vector renderer), `connector` (`straight` / `orthogonal` / `curved`), `ink`, `mindmap`, `entityCard`, `table`, `chart` (16 vector chart types including `funnel`, `waterfall`, `treemap`, `gauge`, `heatmap`, `sankey`), and `image` (including `#resource=<packId>/<itemId>` static vector stencils).
+  - **Static Resource Stencil Library & Whole-Board Scene Templates**: 4 built-in vector stencil packs (`cloud-arch`, `flowchart-bpmn`, `ui-wireframe`, `status-badges`) and 5 multi-frame scene templates (`system-architecture`, `sprint-retro`, `user-story-map`, `business-model-canvas`, `incident-fishbone`).
 - **Bidirectional Mermaid <-> Native Board Elements Engine**:
   - `parseMermaidToBoardElements(code, options)`: Parses `flowchart` / `graph` (with `subgraph` frames & Sugiyama layered layout), `sequenceDiagram`, `classDiagram`, `erDiagram` (Crow's Foot), and `mindmap` into real, individually editable board elements.
   - `exportBoardToMermaid(snapshot, options)`: Reverse-compiles board elements and smart connectors back into valid Mermaid code.
@@ -20,7 +21,7 @@ Infinite canvas whiteboard core unit model (`UniverInstanceType.UNIVER_BOARD`), 
   - **Private Brainstorming & Timed Reveal**: `StartPrivateBrainstormCommand`, `RevealPrivateBrainstormCommand`, `StopPrivateBrainstormCommand`, and `isStickyMaskedForViewer(sticky, brainstorm, viewerUserId)`.
   - **Collaborator Viewport Follow & Facilitator Spotlight**: `BoardSelectionService` (`collaborators$`, `spotlight$`, `updateRemoteCollaborator`, `setFollowingUser`, `setSpotlightHost`, `resolveEffectiveViewport`).
   - **Structured Workshop Voting & Ranked Leaderboard**: `StartBoardVotingSessionCommand`, `CastBoardSessionVoteCommand` (enforcing `maxVotesPerUser` quota & `targetFrameId` scope), `EndBoardVotingSessionCommand`, and `computeBoardVotingLeaderboard(snapshot)`.
-- **Full Command & Undo/Redo System + Facade API (`@yudaocode/univer-boards/facade`)**.
+- **Full Command & Undo/Redo System + Print Exporter (`exportBoardPrintHtml`) + Object-Oriented Facade API (`FBoard`, `FBoardMindMap`, `FBoardMindMapNode`, `FBoardTable`, `FBoardChart`, `FBoardPermission`, `FBoardElementPermission`)**.
 
 ## Quick Start
 

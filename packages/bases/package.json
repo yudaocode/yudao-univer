@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-bases",
-  "version": "1.6.219",
+  "version": "1.6.220",
   "description": "Univer Bases relational multi-dimensional table unit model, 20+ field types, formula/rollup/lookup engine, commands, and XLSX/CSV codecs",
   "license": "Apache-2.0",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",

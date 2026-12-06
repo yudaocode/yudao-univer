@@ -1,6 +1,6 @@
 {
   "name": "yudao-univer",
-  "version": "1.6.219",
+  "version": "1.6.220",
   "private": true,
   "description": "Open-source Enterprise Enhancement Suite for Univer (Sheets, Docs, Slides, Bases, Boards, PDFs, Runtime Bundle) with dual-target Browser/Server IO, Worktree Review, Collab & E2E verification",
   "license": "Apache-2.0",

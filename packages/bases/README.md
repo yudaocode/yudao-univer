@@ -19,7 +19,9 @@ Relational multi-table database unit plugin (`UniverInstanceType.UNIVER_BASE`) f
   - `computeBaseHierarchicalList(unitData, tableId, viewId)` resolving self-referential `link` parent pointers into depth-indented hierarchical tree nodes with cycle protection.
   - `isFormFieldVisible` / `isFormFieldRequired` & `resolveBaseDetailLayout` supporting conditional form field rules (`visibleWhen`, `conditionalRequired`) and multi-section 1/2-column record detail layouts (`UpdateBaseDetailLayoutCommand`).
   - `computeBaseGanttTasks(unitData, tableId, viewId)` for timeline scheduling, milestones, and predecessor-to-successor dependency edges.
-  - `computeBaseDashboardWidget(unitData, widget)` for KPI, Bar, Line, Pie, and Doughnut series aggregation.
+  - `computeBasePivotView(unitData, table, view)` & `renderBasePivotChartSvg(...)`: 9th `pivot` view supporting multi-level row/column cross-tabulation, 8 `showValuesAs` modes, cell-level drill-down `recordIds`, and `table | chart | chart-and-table` display modes.
+  - `computeBaseDashboard(unitData, dashboard)` & `computeBaseDashboardWidget(...)`: 12-column free-layout Dashboard 2.0 supporting interactive global `tableFilter` linkage across sibling widgets, `pivotChart`, `formulaShape`, `text`, `image`, `funnel`, `scatter`, KPI, Bar, Line, Pie, and Doughnut widgets.
+- **Record-Anchored Thread Comments**: `AddBaseRecordCommentCommand`, `ReplyBaseRecordCommentCommand`, `ResolveBaseRecordCommentCommand`, and `DeleteBaseRecordCommentCommand` with `@mention` extraction across views.
 - **Live Multi-Step Automation Trigger Engine (`base-automation-engine.ts`)**:
   - Supports `recordCreated`, `recordUpdated`, `fieldChanged`, `conditionMatched`, `scheduled`, and `webhookReceived` triggers with filter conditions, multi-step pipelines (`updateRecord` with `{字段名}` & `=FORMULA` interpolation, `createLinkedRecord` with bidirectional linking, `ifElse`, `loopRecords`, `httpWebhook` with pluggable `webhookExecutor` or offline queue), execution audit logs (`automationLogs`), and recursion protection (`depth <= 3`).
 - **Row-Level Read Scope & Cross-Base Table Sync (`base-sync-and-acl.ts`)**:
@@ -29,8 +31,9 @@ Relational multi-table database unit plugin (`UniverInstanceType.UNIVER_BASE`) f
 - **Browser + Node Pure-TS Codecs & Pluggable IO**:
   - `exportBaseToXlsxBytes` / `importXlsxBytesToBase`: Zero-Node-dependency OpenXML `.xlsx` multi-sheet <-> multi-table codec with styled headers, column widths, and automatic field type inference.
   - `exportBaseTableToCsv` / `importCsvToBaseTable`: RFC-4180 `.csv` and `.tsv` reader/writer.
+  - `exportBaseToPdfBytes` & `exportBasePrintHtml`: Zero-dependency multi-page CJK vector PDF 1.4 & paginated A4/Letter Print HTML exporter for Grid, Pivot View, Gantt, and Dashboards.
   - `IBaseIoService` with pluggable `IBaseIoAdapter`.
-- **Facade API (`@yudaocode/univer-bases/facade`)**: Extends `FUniver` (`createBase`, `getActiveBase`, `getBase`, `importBaseXlsx`, `exportBaseXlsx`) and provides `FBase`.
+- **Facade API (`@yudaocode/univer-bases/facade`)**: Extends `FUniver` and provides `FBase`, `FBaseTable`, `FBaseTableField`, `FBaseTableRecord`, `FBaseTableRange`, `FBaseTableView`, `FBasePivotView`, `FBaseDashboard`, `FBasePermission`, and `FBaseObjectPermission`.
 
 ## Quick Start
 

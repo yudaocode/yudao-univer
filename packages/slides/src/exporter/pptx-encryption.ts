@@ -13,6 +13,8 @@ export class PptxEncryptionError extends Error {
 export interface IPptxEncryptionOptions {
   /** PBKDF2-HMAC-SHA256 iteration count (defaults to `10000`) */
   iterations?: number;
+  /** Alias for `iterations` matching MS-OFFCRYPTO `spinCount` naming */
+  spinCount?: number;
   /** Optional deterministic 16-byte salt (for reproducible test vectors) */
   salt?: Uint8Array;
   /** Optional deterministic 16-byte AES-CTR nonce/IV (for reproducible test vectors) */
@@ -691,7 +693,10 @@ export function encryptPptxBytes(
     );
   }
 
-  const iterations = Math.max(1000, Math.floor(options?.iterations ?? DEFAULT_PBKDF2_ITERATIONS));
+  const iterations = Math.max(
+    1000,
+    Math.floor(options?.iterations ?? options?.spinCount ?? DEFAULT_PBKDF2_ITERATIONS)
+  );
   const salt =
     options?.salt && options.salt.byteLength >= 16
       ? new Uint8Array(options.salt.subarray(0, 16))

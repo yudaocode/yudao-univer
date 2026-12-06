@@ -6,9 +6,9 @@
 
 无需在宿主工程安装 `@univerjs/*`、`react`、`pdfjs-dist` 等依赖，所有 JS、CSS、共享分片、PDF Worker（`.js`）、CMap 与标准字体均随 `browser/` 目录自包含分发，并内置 `sha384` SRI 完整性清单：
 
-- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.219/browser/`
-- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.219/browser/`
-- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.219/browser/`
+- **jsDelivr 根地址**：`https://cdn.jsdelivr.net/npm/@yudaocode/univer-runtime-bundle@1.6.220/browser/`
+- **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.220/browser/`
+- **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.220/browser/`
 
 ### 1. 使用内置轻量加载器（`browser/index.js`，首屏仅 ~5 KB）
 
@@ -21,13 +21,13 @@
 - **异步挂载取消保护**：支持传入标准 `signal?: AbortSignal`，组件在异步分片加载期间卸载并 `abort()` 时，晚到实例会自动销毁并归还样式引用计数。
 
 ```ts
-import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.219/browser/index.js';
+import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.220/browser/index.js';
 
 const loader = createBrowserLoader(
-  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.219/browser/',
+  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.220/browser/',
   {
     manifest: preVerifiedManifest, // 可选：宿主已读取并用于校验 index.js 的清单，传入后不再重复请求 manifest.json
-    expectedVersion: '1.6.219',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
+    expectedVersion: '1.6.220',    // 可选：显式断言清单版本（默认也会核对与 index.js RUNTIME.version 一致）
     verifyIntegrity: true,
     styleReleasePolicy: 'workbench', // 'workbench' (默认) | 'all' | 'never'
     expectedApis: {
@@ -211,11 +211,12 @@ Vue 3 / Vben 宿主也可导入 `@yudaocode/univer-runtime-bundle/vue` 的 `crea
 
 ---
 
-## 六端智能体工具集（MCP）、跨文档实时嵌入（`FEmbed`）与视觉健康巡检
+## 双向 HTML 数据绑定、六端版本历史抽屉、交互式跨文档嵌入与智能视觉巡检 2.0
 
-- **全栈六端 MCP 工具集（`createUniverAgentTooling`）**：内置覆盖 `excel`、`word`、`pdf`、`bases`（数据表/字段/记录查询增改与多步自动化触发）、`slides`（母版建页、图元编辑、备注切换与数据集编译分页）与 `boards`（Mermaid 双向互转、白板图元增改与思维导图自动排布）的结构化智能体工具集，并在 `worktree_create_and_commit` 中支持六端草稿隔离提交与三路合并。
-- **跨六端实时联动嵌入（`createEmbedRegistry` / `FEmbed`）**：支持标准 `#unit=...&type=sheet|doc|pdf|bases|slides|boards` 资源引用，支持在 `doc-block`、`sheet-float`、`sheet-tab`、`pdf-page`、`slide-element`、`board-element` 六类画布表面嵌入实时多维表视图或工作表区域，源单元变更时自动推送最新网格预览并重算跨文档公式（如 `=SUM('[crm-base]商机跟进'!B2:B20)`）。
-- **六端版式与关系健康巡检（`inspectUnitVisualHealth`）**：统一审计全部六大引擎的公式错误、未展开模板占位符、必填项留空、旋转包围盒越界、文本框重叠、多维表失效关联引用（`BROKEN_RELATIONAL_REF`）及白板悬空连接线（`DANGLING_CONNECTOR_REF`）。
+- **声明式多单元双向 HTML 数据绑定（`createHtmlDataBindingEngine` / `mountBoundHtmlView`）**：支持通过 `data-univer-cell-text`、`data-univer-cell-model`（`<input> / <select> / <textarea> / checkbox / range` 双向同步并自动重算工作表公式）、`data-univer-cell-subscribe` 与 `data-univer-range-subscribe` 同时绑定多个工作簿与多维表记录，提供 `insertRowsWithValues`、`prepareToLeave`、`resume` 与 `inspect`。
+- **六端通用版本历史时间轴与差异恢复抽屉（`createVersionHistoryController` / `mountVersionHistoryDrawer` / `FUnitComparison`）**：覆盖 `excel / word / pdf / bases / slides / boards` 全部六大引擎，支持时间窗口版本聚合、里程碑命名、三色语义差异导航、非破坏性历史恢复以及免重算分页查询的 `FUnitComparison` 门面。
+- **跨六端交互式联动嵌入与共享静态资源目录（`createEmbedRegistry` / `mountEmbedBlockView` / `openEmbedTargetPicker` / `createStaticResourceCatalog`）**：支持 `#unit=...` 交互式嵌入卡片（就地激活、子目标切换、全屏预览、跨文档实时公式徽章）与 `#resource=<packId>/<itemId>` 静态矢量资源模具目录。
+- **全栈六端 MCP 工具集与视觉巡检 2.0（`createUniverAgentTooling` / `renderUnitScreenshotSvg` / `inspectSlideGlyphInkLint` / `inspectBoardConnectorRouteLint`）**：除基础 `inspectUnitVisualHealth` 外，新增全部六大引擎确定性纯 TS 矢量截图（含幻灯片多页网格联络表）、幻灯片字形墨迹越界/溢出容器/重叠检测（稳定 `fingerprint`）以及白板实际路由连线穿模/交叉/箭头碰撞检测（返回局部 `focusBounds` 供定向复检）。
 
 ---
 
