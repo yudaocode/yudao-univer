@@ -7,7 +7,7 @@
 *补齐 **Univer 开源生态** 六大办公产品矩阵、纯前端多格式双向读写、工作树可视化审阅与实时多人协同 · 深度拓展 **中国式复杂报表 / 物理毫米套打 / 结构化合同公文 / 多维项目管理 / 自动化汇报演示 / 架构白板** 场景*
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-2563eb.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.6.218-059669.svg)](./package.json)
+[![Version](https://img.shields.io/badge/Version-1.6.219-059669.svg)](./package.json)
 [![Univer](https://img.shields.io/badge/Univer-1.6.2-274fee.svg)](https://github.com/dream-num/univer)
 [![Packages](https://img.shields.io/badge/NPM%20Packages-13-7c3aed.svg)](./packages)
 [![E2E](https://img.shields.io/badge/Playwright-13%20E2E%20Suites%20Verified-16a34a.svg)](./e2e)
@@ -39,13 +39,13 @@
 - **前后端双通道按次可选导入导出（`target: 'browser' | 'server'`）**：每次导入导出均支持按操作自由选择 **浏览器纯前端处理**（内置零依赖纯 TS `.xlsx / .docx / .pptx / .pdf / .svg / .csv` 编解码器，离线可用）或 **服务端处理**（无缝委托后端 Spring Boot），内置导出保真预检与 `*IoTargetError` 零静默降级保护。
 - **快照绑定的单调保存令牌（`getSnapshotWithSaveToken` & `markSaved`）**：六端句柄统一内置不透明版本化保存令牌，防止异步持久化飞行期间用户二次编辑被旧请求误标为干净状态，并在跨实例误传令牌时主动抛出 `FOREIGN_SAVE_TOKEN`。
 - **首屏零负担按需分包、工作树可视化审阅与实时多人协同（`@yudaocode/univer-runtime-bundle`）**：提供统一的 `mountDesigner({ type: 'excel' | 'word' | 'pdf' | 'bases' | 'slides' | 'boards' })`、**12 路自包含 CDN 浏览器分发入口（含 W3C `sha384` SRI 清单校验）**、无框架 `Vue 3 / Vben 5` 桥接控制器、**跨六端三路合并工作树（Worktree）与逐项可视化变更审阅抽屉**，以及 **标准 WebSocket / `BroadcastChannel` 实时多人协同与离线重连自动同步状态栏**。
-- **单元测试 + Playwright 真实浏览器 E2E 双重保障**：内置 **356 项 Vitest 单元与契约测试** 及 **12 组真实 Chrome 端到端回归测试**（`pnpm test:e2e`），持续守护迭代稳定性。
+- **单元测试 + Playwright 真实浏览器 E2E 双重保障**：内置 **398 项 Vitest 单元与契约测试** 及 **13 组真实 Chrome 端到端回归测试**（`pnpm test:e2e`），持续守护迭代稳定性。
 
 ---
 
 ## Monorepo 子包矩阵与版本号约定
 
-> **版本号规则**：采用标准三段式 SemVer `Major.Minor.(Patch×100 + 修订号)` 与上游版本对齐。当前 **`1.6.218`** 表示基于 **`@univerjs/*@1.6.2`** 官方开源底座构建的第 `16` 个修订版本（后续迭代依次为 `1.6.219`、`1.6.220`），全仓共 **13 个公开发布 npm 包**。
+> **版本号规则**：采用标准三段式 SemVer `Major.Minor.(Patch×100 + 修订号)` 与上游版本对齐。当前 **`1.6.219`** 表示基于 **`@univerjs/*@1.6.2`** 官方开源底座构建的第 `17` 个修订版本（后续迭代依次为 `1.6.220`、`1.6.221`），全仓共 **13 个公开发布 npm 包**。
 
 | 对应办公文档形态 | 核心内核包 (Model / Engine / IO SPI) | 可开关工作台 UI 包 (Ribbon / Sidebar / Canvas) | 统一挂载 `type` | 自包含 CDN `browser/` 入口 | 核心亮点概览 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -63,7 +63,7 @@
 
 ### 1.1 能力补齐与横向对比（对比 `@univerjs/sheets` 基础底座 / 帆软 FineReport / UReport2）
 
-| 能力维度 | `@univerjs/sheets` 通用开源底座 | 帆软 FineReport / UReport2 等报表方案 | `@yudaocode/univer-sheets` (`1.6.218`) |
+| 能力维度 | `@univerjs/sheets` 通用开源底座 | 帆软 FineReport / UReport2 等报表方案 | `@yudaocode/univer-sheets` (`1.6.219`) |
 | :--- | :--- | :--- | :--- |
 | **现代电子表格与分级分组体验** | ✔ 提供公式、验证、条件格式、筛选、超级表等独立包 | ⚠ 偏传统报表设计，现代协同交互较重 | ✔ **一站式预装配官方插件 + `<row>/<col>` `outlineLevel` 原生 `.xlsx` 往返与外置分级折叠条 + 独立协作筛选视图 + 按色排序** |
 | **`.xlsx / .ods / .xls / .docx / .pdf` 双向高保真** | ➖ 开源底座未内置文件编解码 | ⚠ 强依赖后端导出，前端无法离线独立运行 | ✔ **纯 TS `.xlsx` 原生双向往返（含口令加密解密、工作表级打印隔离、透视表、扩展图表、迷你图、形状连接线）+ OpenDocument `.ods` 双向读写 + 旧版 `.xls` + 矢量 `.pdf`** |
@@ -102,7 +102,7 @@
 
 ### 2.1 能力补齐与横向对比（对比 Univer 开源底座 / `pdfme`）
 
-| 能力维度 | Univer 官方开源底座 | `pdfme` (`@pdfme/ui` / `@pdfme/schemas`, MIT) | `@yudaocode/univer-pdfs` (`1.6.218`) |
+| 能力维度 | Univer 官方开源底座 | `pdfme` (`@pdfme/ui` / `@pdfme/schemas`, MIT) | `@yudaocode/univer-pdfs` (`1.6.219`) |
 | :--- | :--- | :--- | :--- |
 | **书签树、图层树、拆分裁切与查找替换** | ➖ 开源仓暂未包含 PDF 模块 | ⚠ 仅叠加图层，无法管理书签、拆分与可视化裁切 | ✔ **原生 `UNIVER_PDF` + 按页区间/固定页数拆分提取弹窗 + 画布 8 手柄拖拽裁切框 + 多级 `/Outlines` 书签树 + `/OCProperties` 图层面板 + 跨页查找替换** |
 | **标准口令加密、审批印章、批注线程与转 `.pptx`** | ➖ 无 | ➖ 无加密、动态印章、回复线程与格式互转 | ✔ **纯前端 128-bit 口令加密解密 + 8 款标准动态审批图章库 + 五态审阅批注回复线程 + 纯 TS `.pdf -> 可编辑 .pptx` 幻灯片转换器** |
@@ -142,7 +142,7 @@
 
 ### 3.1 能力补齐与横向对比（对比 `@univerjs/docs` 基础底座 / `canvas-editor`）
 
-| 能力维度 | `@univerjs/docs` 通用开源底座 | `@hufe921/canvas-editor` (MIT) | `@yudaocode/univer-docs` (`1.6.218`) |
+| 能力维度 | `@univerjs/docs` 通用开源底座 | `@hufe921/canvas-editor` (MIT) | `@yudaocode/univer-docs` (`1.6.219`) |
 | :--- | :--- | :--- | :--- |
 | **画布实时富块、`/` 快捷指令与语法高亮** | ➖ 仅基础段落文本编辑 | ⚠ 偏传统表单控件，缺现代富块与代码高亮 | ✔ **画布提示块（信息/警告/成功/危险）、引用块、10 语言语法高亮代码块（行号/切换/复制）实时装饰 + `/` 斜杠快捷菜单与 Markdown 自动转换** |
 | **原生 Word 图表与可计算内嵌电子表格** | ➖ 不支持原生图表或内嵌计算表格 | ➖ 无原生 `<c:chartSpace>` 与表内公式引擎 | ✔ **`word/charts/chart*.xml` 原生 `<c:chartSpace>` 双向读写与双击图表编辑器 + 可计算内嵌迷你表格（支持 `=SUM/AVERAGE/IF` 及跨格四则运算）** |
@@ -179,7 +179,7 @@
 
 ### 4.1 能力补齐与横向对比（对比 Univer 开源底座 / 独立多维表组件）
 
-| 能力维度 | Univer 官方开源底座 | 常规轻量看板 / 数据表格组件 | `@yudaocode/univer-bases` (`1.6.218`) |
+| 能力维度 | Univer 官方开源底座 | 常规轻量看板 / 数据表格组件 | `@yudaocode/univer-bases` (`1.6.219`) |
 | :--- | :--- | :--- | :--- |
 | **微内核统一与多表关系建模** | ➖ 仅预留 `UNIVER_BASE` 枚举，无开源实现 | ⚠ 单表扁平 JSON，无跨表关系与共享撤销栈 | ✔ **原生挂载 `UNIVER_BASE` + 多数据表目录 + 双向对称关联 `link` (`symmetricFieldId` 自动反向同步) + 共享 `IUndoRedoService` 撤销重做** |
 | **27 种字段类型与汇总公式引擎** | ➖ 无 | ⚠ 仅文本/数字/单选等基础列 | ✔ **覆盖 17 类业务字段 + 5 类系统审计字段 + 5 类关系计算字段（`link / lookup / rollup / count / formula` 递归公式求值与循环引用保护）** |
@@ -209,7 +209,7 @@
 
 ### 5.1 能力补齐与横向对比（对比上游历史 `@univerjs/slides@1.3.1` / 常规网页幻灯片库）
 
-| 能力维度 | 上游开源仓历史包 | 常规 HTML 演示库（如 Reveal.js 等） | `@yudaocode/univer-slides` (`1.6.218`) |
+| 能力维度 | 上游开源仓历史包 | 常规 HTML 演示库（如 Reveal.js 等） | `@yudaocode/univer-slides` (`1.6.219`) |
 | :--- | :--- | :--- | :--- |
 | **`1.6.x` 微内核兼容、平滑变形与母版编辑视图** | ⚠ 停更于 `1.3.1`，无法与 `@univerjs/core@1.6.2` 混装，功能极简 | ⚠ 纯代码或富文本展示，缺自由舞台与母版体系 | ✔ **基于 `UNIVER_SLIDE` 适配 `1.6.2` + 跨页平滑变形 (`Morph` 60fps 关键帧插值与 `!!morphName` 匹配) + 可视化母版与版式编辑视图 (`Master View`) + 智能吸附缩放旋转** |
 | **纯前端 `.pptx` 双向读写、交互跳转与多媒体** | ➖ 无 `.pptx` 导入导出 | ✖ 无法无损打开或导出标准 PowerPoint `.pptx` | ✔ **零依赖纯 TS `.pptx` 双向编解码（含 `<p159:morph>`、`<a:hlinkClick>` 幻灯片内部跳转与动作按钮、母版、备注、动画、原生图表）+ 音视频图元与自动循环排练放映** |
@@ -231,7 +231,7 @@
 
 ### 6.1 能力补齐与横向对比（对比 Univer 开源底座 / 通用绘图白板库）
 
-| 能力维度 | Univer 官方开源底座 | 通用手绘白板或纯静态 Mermaid 渲染器 | `@yudaocode/univer-boards` (`1.6.218`) |
+| 能力维度 | Univer 官方开源底座 | 通用手绘白板或纯静态 Mermaid 渲染器 | `@yudaocode/univer-boards` (`1.6.219`) |
 | :--- | :--- | :--- | :--- |
 | **无限画布、私密风暴、聚光灯跟随与配额投票** | ➖ 仅预留 `UNIVER_BOARD` 枚举，无开源实现 | ⚠ 偏自由涂鸦，缺结构化主持控场与匿名防锚定共创 | ✔ **原生挂载 `UNIVER_BOARD` + 私密头脑风暴（遮罩防锚定与主持人一键揭晓）+ 视角跟随与全员聚光灯 (`Spotlight Me`) + 配额制投票会话与得票排行榜 + 画框巡游与多泳道** |
 | **五类 Mermaid 双向互转与文档拆页平铺上墙** | ➖ 无 | ✖ 传统 Mermaid 仅输出不可拆解编辑的静态 SVG 图片 | ✔ **纯 TS 双向编译器（`flowchart / sequenceDiagram / classDiagram / erDiagram / mindmap` 与原生图元互转）+ 多页 `.pdf / .pptx` 一键拆页自动按网格画框平铺上墙评审** |
@@ -282,7 +282,7 @@ pnpm dev
 # 构建全部 13 个 npm 子包 (ESM + CJS + .d.ts + CSS + 12 路自包含 browser/ CDN 包)
 pnpm build
 
-# 运行全仓发包门禁校验 + 356 项 Vitest 单测 + 12 组 Playwright 真实 Chrome E2E 测试
+# 运行全仓发包门禁校验 + 398 项 Vitest 单测 + 13 组 Playwright 真实 Chrome E2E 测试
 pnpm run release:check
 pnpm test
 pnpm test:e2e
@@ -324,13 +324,13 @@ const fileBytes = await handle.exportFile({ format: 'xlsx', target: 'browser' })
 无需本地配置 Vite / Webpack 或安装复杂依赖，浏览器直接通过原生 ESM `import()` 按需加载任意引擎与样式（已内置 `pdf.worker.min.js`、CMap 与标准字体资源）：
 
 ```ts
-import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.218/browser/index.js';
+import { createBrowserLoader } from 'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.219/browser/index.js';
 
 const loader = createBrowserLoader(
-  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.218/browser/',
+  'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.219/browser/',
   {
-    expectedVersion: '1.6.218',
-    expectedManifestIntegrity: 'sha384-281+hLljl/4ccTJ3u168gH2+IqSoixD0v/lYbRtuJm8LR/1+T8byszM7NssGiwiI',
+    expectedVersion: '1.6.219',
+    expectedManifestIntegrity: 'sha384-yZD5RawK2C5LsGHjfVlVVrAolw3KyxEPcNa52WeeOwgdyyWdN33Ss1smvaP0ym56',
   }
 );
 
@@ -361,8 +361,8 @@ const pptxBytes = await slidesWb.io.encodePptx(deckHandle.getSnapshot());
 | 测试层级 | 目录与命令 | 覆盖范围 |
 | :--- | :--- | :--- |
 | **发包与 SRI 完整性门禁** | `scripts/verify-release.mjs` (`pnpm run release:check`) | 校验全部 13 个 npm 包版本号、导出入口存在性、零未声明运行时依赖、自包含 `browser/` 12 路入口全文件 `sha384` SRI 摘要及 `pnpm pack` 产物纯净度 |
-| **Vitest 单元与契约测试（356 项）** | `packages/*/src/__tests__/*.spec.ts` (`pnpm test`) | `.xlsx / .docx / .pptx / .pdf / .svg / .csv` 双向二进制往返保真（含原生透视表、扩展图表、迷你图、大纲分组、`<c:chartSpace>`、位置公式、标准加密解密）、27 类多维表字段与公式、5 类 Mermaid 双向互转、三路工作树合并、实时协同离线重连同步及 UI 无 Emoji 纯净约束 |
-| **Playwright 真实 Chrome E2E（12 组）** | `e2e/01~10-*.spec.ts` (`pnpm test:e2e`) | 真实 Chrome 浏览器驱动验证六大产品线工作台渲染切换、自包含 CDN `browser/` 12 路入口动态加载、多工作表打印隔离、快照绑定保存令牌单调保护、字体严格诊断与全格式实时往返链路 |
+| **Vitest 单元与契约测试（398 项）** | `packages/*/src/__tests__/*.spec.ts` (`pnpm test`) | `.xlsx / .ods / .docx / .pptx / .pdf / .svg / .csv` 双向二进制往返保真（含口令加密、原生透视表、扩展图表、迷你图、`<c:chartSpace>`、多副本修订合并、拆分与转 `.pptx`）、多维表多步自动化与跨库同步、平滑变形插值、私密风暴投票、六端 MCP 工具集与实时嵌入及无 Emoji 纯净约束 |
+| **Playwright 真实 Chrome E2E（13 组）** | `e2e/01~11-*.spec.ts` (`pnpm test:e2e`) | 真实 Chrome 浏览器驱动验证六大产品线工作台渲染切换、自包含 CDN `browser/` 12 路入口动态加载、多工作表打印隔离、快照绑定保存令牌单调保护、字体严格诊断与七大高阶增强全链路往返 |
 
 ---
 

@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-slides-ui",
-  "version": "1.6.218",
+  "version": "1.6.219",
   "description": "Univer Slides presentation unit model, PPTX OpenXML bidirectional codec, dataset template engine, speaker notes, animations, and vector PDF exporter — React workbench UI plugin",
   "license": "Apache-2.0",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",

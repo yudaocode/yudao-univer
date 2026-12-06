@@ -47,4 +47,4 @@ export {
   type IBoardsVotingModalProps,
 } from './views/modals/BoardsVotingModal';
 
-export const VERSION = '1.6.218';
+export const VERSION = '1.6.219';

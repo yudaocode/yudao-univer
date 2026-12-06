@@ -182,4 +182,4 @@ export {
   SetBoardViewportMutation,
 } from './commands/mutations/board.mutation';
 
-export const VERSION = '1.6.218';
+export const VERSION = '1.6.219';
