@@ -1004,11 +1004,17 @@ export class SheetIoService extends Disposable implements ISheetIoService {
                 __templateMetadata: {
                   ...((compiledSnap as Record<string, any>).__templateMetadata ?? {}),
                   ...(Array.isArray(liveMeta.charts) ? { charts: liveMeta.charts } : {}),
+                  ...(liveMeta.chartSheets ? { chartSheets: liveMeta.chartSheets } : {}),
                   ...(Array.isArray(liveMeta.outlines) ? { outlines: liveMeta.outlines } : {}),
                   ...(Array.isArray(liveMeta.shapes) ? { shapes: liveMeta.shapes } : {}),
                   ...(Array.isArray(liveMeta.pivots) ? { pivots: liveMeta.pivots } : {}),
                   ...(liveMeta.pivotSources ? { pivotSources: liveMeta.pivotSources } : {}),
                   ...(liveMeta.sparklines ? { sparklines: liveMeta.sparklines } : {}),
+                  ...(Array.isArray(liveMeta.slicers) ? { slicers: liveMeta.slicers } : {}),
+                  ...(Array.isArray(liveMeta.timelines) ? { timelines: liveMeta.timelines } : {}),
+                  ...(Array.isArray(liveMeta.namedFunctions)
+                    ? { namedFunctions: liveMeta.namedFunctions }
+                    : {}),
                 },
               } as IWorkbookData)
             : compiledSnap;

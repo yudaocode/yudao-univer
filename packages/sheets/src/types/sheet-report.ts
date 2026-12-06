@@ -80,6 +80,9 @@ export const YUDAO_SHEETS_PIVOTS = 'YUDAO_SHEETS_PIVOTS';
 export const YUDAO_SHEETS_CHARTS = 'YUDAO_SHEETS_CHARTS';
 export const YUDAO_SHEETS_SCENARIOS = 'YUDAO_SHEETS_SCENARIOS';
 export const YUDAO_SHEETS_MACROS = 'YUDAO_SHEETS_MACROS';
+export const YUDAO_SHEETS_SLICERS = 'YUDAO_SHEETS_SLICERS';
+export const YUDAO_SHEETS_TIMELINES = 'YUDAO_SHEETS_TIMELINES';
+export const YUDAO_SHEETS_NAMED_FUNCTIONS = 'YUDAO_SHEETS_NAMED_FUNCTIONS';
 
 export interface ISheetSparklineConfig {
   type: 'line' | 'bar' | 'column' | 'winLoss' | 'winloss';
@@ -550,14 +553,20 @@ export interface ISheetFloatingChart {
   errorBars?: ISheetChartErrorBarConfig[] | ISheetChartErrorBarsShorthand;
   /** Value axis scaling mode (`'linear'` default or `'log'`) */
   yAxisScale?: 'linear' | 'log';
+  /** Alias for `yAxisScale` (`'linear'` default or `'log'`) */
+  valueAxisScale?: 'linear' | 'log';
   /** Logarithmic axis base (default `10`, clamped to `2..1000`, skips `<= 0` points) */
   logBase?: number;
+  /** Alias for `logBase` (default `10`, clamped to `2..1000`, skips `<= 0` points) */
+  valueAxisLogBase?: number;
   /** Isometric 3D projection parameters */
   threeD?: ISheetChartThreeDConfig;
   /** Multi-column category field indices */
   categoryFields?: number[];
   /** Render hierarchical multi-level category labels */
   multiLevelCategoryAxis?: boolean;
+  /** Alias for `multiLevelCategoryAxis` (grouped multi-level category brackets) */
+  multiLevelCategories?: boolean;
   /** Plot visible cells only (`true` default; when `false`, includes `hd === 1` hidden rows) */
   plotVisibleOnly?: boolean;
   /** Radar grid shape (`'polygon'` default or `'circle'`) */
@@ -571,9 +580,17 @@ export interface ISheetFloatingChart {
 /** Alias for `ISheetFloatingChart` */
 export type ISheetChartConfig = ISheetFloatingChart;
 
+export interface ISheetCategoryAxisGroup {
+  label: string;
+  startIndex: number;
+  endIndex: number;
+  children: string[];
+}
+
 export interface ISheetResolvedChartData {
   categories: string[];
   series: Array<{ name: string; values: number[] }>;
+  categoryGroups?: ISheetCategoryAxisGroup[];
 }
 
 export type SheetPivotAggFunc =
@@ -604,9 +621,13 @@ export type SheetPivotValueShowAs =
   | 'normal'
   | 'percentOfGrandTotal'
   | 'percentOfRow'
+  | 'percentOfRowTotal'
   | 'percentOfColumn'
+  | 'percentOfColumnTotal'
   | 'runningTotal'
-  | 'rankDesc';
+  | 'rankAsc'
+  | 'rankDesc'
+  | 'diffFromPrev';
 
 export type SheetPivotDateGroupBy = 'year' | 'quarter' | 'month';
 
@@ -621,6 +642,12 @@ export interface ISheetPivotCalculatedField {
   formula: string;
 }
 
+export interface ISheetPivotCalculatedItem {
+  fieldColumn: number | string;
+  itemName: string;
+  formula: string;
+}
+
 export interface ISheetPivotValueField {
   /** 0-based source column index (resolved from `field` header name when omitted) */
   colIndex?: number;
@@ -629,6 +656,10 @@ export interface ISheetPivotValueField {
   /** Display name in pivot output / OOXML `<dataField name="..."/>` */
   name?: string;
   aggFunc: SheetPivotAggFunc;
+  /** Per-field value display calculation mode */
+  showValuesAs?: SheetPivotValueShowAs;
+  /** Alias for `showValuesAs` */
+  valueShowAs?: SheetPivotValueShowAs;
 }
 
 export interface ISheetPivotFilterField {
@@ -680,11 +711,28 @@ export interface ISheetPivotConfig {
   pivotChartType?: SheetFloatingChartType;
   /** Calculated fields computed per group from summed source field totals, e.g. `{ name: '毛利率', formula: 'profit / amount' }` */
   calculatedFields?: ISheetPivotCalculatedField[];
+  /** Calculated dimension items derived from sibling dimension members, e.g. `{ fieldColumn: 'Quarter', itemName: 'H1 Total', formula: 'Q1 + Q2' }` */
+  calculatedItems?: ISheetPivotCalculatedItem[];
 }
 
 export interface ISheetPivotProvenance {
   sourceSheetId: string;
   config: ISheetPivotConfig;
+}
+
+export type SheetSlicerSelectionMode = 'include' | 'exclude';
+
+export interface ISheetSlicerItem {
+  value: string;
+  selected: boolean;
+  count: number;
+}
+
+export interface ISheetSlicerItemsResult {
+  items: ISheetSlicerItem[];
+  total: number;
+  start: number;
+  count: number;
 }
 
 export interface ISheetSlicerConfig {
@@ -693,16 +741,34 @@ export interface ISheetSlicerConfig {
   title: string;
   sourceRange: string;
   columnIndex: number;
+  fieldName?: string;
+  selectionMode?: SheetSlicerSelectionMode;
   selectedValues?: string[];
+  columns?: number;
   left: number;
   top: number;
   width: number;
   height: number;
+  tableId?: string;
+  pivotId?: string;
   linkedPivotSheetId?: string;
   linkedChartId?: string;
 }
 
 export type SheetTimelineGranularity = 'year' | 'quarter' | 'month' | 'day';
+export type SheetTimelineGranularityUpper = 'YEAR' | 'QUARTER' | 'MONTH' | 'DAY';
+export type SheetTimelineGranularityInput =
+  | SheetTimelineGranularity
+  | SheetTimelineGranularityUpper;
+
+export interface ISheetTimelineBucket {
+  key: string;
+  label: string;
+  startIso: string;
+  endIso: string;
+  active: boolean;
+  recordCount: number;
+}
 
 export interface ISheetTimelineConfig {
   id: string;
@@ -710,6 +776,7 @@ export interface ISheetTimelineConfig {
   title: string;
   sourceRange: string;
   dateColumnIndex: number;
+  dateFieldName?: string;
   granularity: SheetTimelineGranularity;
   startDate?: string;
   endDate?: string;
@@ -717,6 +784,8 @@ export interface ISheetTimelineConfig {
   top: number;
   width: number;
   height: number;
+  pivotId?: string;
+  linkedPivotSheetId?: string;
 }
 
 export interface ISheetOutlineGroup {

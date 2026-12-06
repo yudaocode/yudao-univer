@@ -97,8 +97,19 @@ import {
   type SheetPlaceholderSyntax,
   SheetTemplateService,
 } from './services/sheet-template.service';
-import type { ISheetAiCopilotAdapter, ISheetScenario } from './types/sheet-report';
-import { YUDAO_SHEETS_SCENARIOS } from './types/sheet-report';
+import type {
+  ISheetAiCopilotAdapter,
+  ISheetNamedFunction,
+  ISheetScenario,
+  ISheetSlicerConfig,
+  ISheetTimelineConfig,
+} from './types/sheet-report';
+import {
+  YUDAO_SHEETS_NAMED_FUNCTIONS,
+  YUDAO_SHEETS_SCENARIOS,
+  YUDAO_SHEETS_SLICERS,
+  YUDAO_SHEETS_TIMELINES,
+} from './types/sheet-report';
 import {
   a1ToCellCoords,
   cellCoordsToA1,
@@ -575,8 +586,9 @@ export class UniverSheetsExtPlugin extends Plugin {
     ];
     dependencies.forEach((dep) => this._injector.add(dep));
 
-    // Eagerly instantiate SheetMacroService so live command recording & macro resource hooks bind immediately
+    // Eagerly instantiate SheetMacroService & SheetTemplateService before registering resource hooks
     this._injector.get(ISheetMacroService);
+    const templateService = this._injector.get(ISheetTemplateService);
 
     try {
       const resourceManager = this._injector.get(IResourceManagerService);
@@ -619,6 +631,84 @@ export class UniverSheetsExtPlugin extends Plugin {
           onUnLoad: () => {},
         })
       );
+
+      this.disposeWithMe(
+        resourceManager.registerPluginResource({
+          pluginName: YUDAO_SHEETS_SLICERS as any,
+          businesses: [UniverInstanceType.UNIVER_SHEET],
+          toJson: (unitId: string) =>
+            JSON.stringify(templateService.getSlicers(unitId) ?? []),
+          parseJson: (json: string) => {
+            try {
+              const parsed = JSON.parse(json);
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          },
+          onLoad: (unitId: string, model: ISheetSlicerConfig[]) => {
+            if (!Array.isArray(model) || model.length === 0) return;
+            const prevMeta = templateService.getTemplateMetadata(unitId);
+            templateService.setTemplateMetadata(unitId, {
+              ...prevMeta,
+              slicers: model,
+            });
+          },
+          onUnLoad: () => {},
+        })
+      );
+
+      this.disposeWithMe(
+        resourceManager.registerPluginResource({
+          pluginName: YUDAO_SHEETS_TIMELINES as any,
+          businesses: [UniverInstanceType.UNIVER_SHEET],
+          toJson: (unitId: string) =>
+            JSON.stringify(templateService.getTimelines(unitId) ?? []),
+          parseJson: (json: string) => {
+            try {
+              const parsed = JSON.parse(json);
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          },
+          onLoad: (unitId: string, model: ISheetTimelineConfig[]) => {
+            if (!Array.isArray(model) || model.length === 0) return;
+            const prevMeta = templateService.getTemplateMetadata(unitId);
+            templateService.setTemplateMetadata(unitId, {
+              ...prevMeta,
+              timelines: model,
+            });
+          },
+          onUnLoad: () => {},
+        })
+      );
+
+      this.disposeWithMe(
+        resourceManager.registerPluginResource({
+          pluginName: YUDAO_SHEETS_NAMED_FUNCTIONS as any,
+          businesses: [UniverInstanceType.UNIVER_SHEET],
+          toJson: (unitId: string) =>
+            JSON.stringify(templateService.getTemplateMetadata(unitId).namedFunctions ?? []),
+          parseJson: (json: string) => {
+            try {
+              const parsed = JSON.parse(json);
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          },
+          onLoad: (unitId: string, model: ISheetNamedFunction[]) => {
+            if (!Array.isArray(model) || model.length === 0) return;
+            const prevMeta = templateService.getTemplateMetadata(unitId);
+            templateService.setTemplateMetadata(unitId, {
+              ...prevMeta,
+              namedFunctions: model,
+            });
+          },
+          onUnLoad: () => {},
+        })
+      );
     } catch {
       // Optional IResourceManagerService in bare test harnesses
     }
@@ -631,7 +721,6 @@ export class UniverSheetsExtPlugin extends Plugin {
       ioService.setDefaultIoTarget(this._config.defaultIoTarget);
     }
 
-    const templateService = this._injector.get(ISheetTemplateService);
     if (this._config.aiCopilot) {
       templateService.setAiCopilotAdapter(this._config.aiCopilot);
     }

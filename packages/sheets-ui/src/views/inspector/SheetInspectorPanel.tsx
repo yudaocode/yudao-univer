@@ -70,6 +70,8 @@ import {
   parseA1Range,
   RefreshSheetPivotCommand,
   RemoveSheetChartCommand,
+  RemoveSheetSlicerCommand,
+  RemoveSheetTimelineCommand,
   ReplaySheetMacroCommand,
   resolveSelectionMasterCell,
   RestoreSheetVersionCommand,
@@ -98,6 +100,7 @@ import {
   type SheetQueryParamWidget,
   type SheetQuerySearchMode,
   type SheetRichRenderType,
+  type SheetSlicerSelectionMode,
   type SheetTimelineGranularity,
   type SheetValidatorPreset,
   StartSheetMacroRecordCommand,
@@ -160,6 +163,7 @@ export const SheetInspectorPanel: React.FC = () => {
   const [chartValRange, setChartValRange] = useState('F6:F6');
   const [chartTrendline, setChartTrendline] = useState<SheetChartTrendlineType>('none');
   const [chartLogScale, setChartLogScale] = useState(false);
+  const [chartMultiLevelCat, setChartMultiLevelCat] = useState(false);
   const [chartThreeD, setChartThreeD] = useState(false);
   const [chartSmooth, setChartSmooth] = useState(false);
   const [chartShowLegend, setChartShowLegend] = useState(true);
@@ -178,8 +182,11 @@ export const SheetInspectorPanel: React.FC = () => {
   const [slicerRange, setSlicerRange] = useState('A5:F15');
   const [slicerCol, setSlicerCol] = useState(0);
   const [slicerTitle, setSlicerTitle] = useState('维度筛选');
+  const [slicerMode, setSlicerMode] = useState<SheetSlicerSelectionMode>('include');
+  const [slicerColumns, setSlicerColumns] = useState(1);
   const [timelineRange, setTimelineRange] = useState('A5:F15');
   const [timelineCol, setTimelineCol] = useState(0);
+  const [timelineTitle, setTimelineTitle] = useState('日期时间轴');
   const [timelineGranularity, setTimelineGranularity] = useState<SheetTimelineGranularity>('month');
   const [shapeType, setShapeType] = useState<SheetFloatingShapeType>('roundRect');
   const [shapeFormula, setShapeFormula] = useState('=SUM(F6:F9)');
@@ -2031,11 +2038,21 @@ export const SheetInspectorPanel: React.FC = () => {
               </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
                 <input
+                  data-testid="yudao-chart-log-scale-checkbox"
                   type="checkbox"
                   checked={chartLogScale}
                   onChange={(e) => setChartLogScale(e.target.checked)}
                 />
                 <span>对数轴</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                <input
+                  data-testid="yudao-chart-multilevel-checkbox"
+                  type="checkbox"
+                  checked={chartMultiLevelCat}
+                  onChange={(e) => setChartMultiLevelCat(e.target.checked)}
+                />
+                <span>多级分类</span>
               </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
                 <input
@@ -2108,6 +2125,11 @@ export const SheetInspectorPanel: React.FC = () => {
                       ? { comboLineSeriesIndices: [1], secondarySeriesIndices: [1] }
                       : {}),
                     yAxisScale: chartLogScale ? 'log' : 'linear',
+                    valueAxisScale: chartLogScale ? 'log' : 'linear',
+                    ...(chartLogScale ? { valueAxisLogBase: 10, logBase: 10 } : {}),
+                    ...(chartMultiLevelCat
+                      ? { multiLevelCategories: true, multiLevelCategoryAxis: true }
+                      : {}),
                     threeD: chartThreeD ? { rotX: 15, rotY: 20 } : undefined,
                     left: 520,
                     top: 48 + charts.length * 24,
@@ -2122,6 +2144,7 @@ export const SheetInspectorPanel: React.FC = () => {
             </button>
             <button
               type="button"
+              data-testid="yudao-insert-chart-sheet-btn"
               className="yudao-sheet-btn"
               onClick={() => {
                 const isSmoothEnabled =
@@ -2141,6 +2164,11 @@ export const SheetInspectorPanel: React.FC = () => {
                     legendPosition: chartShowLegend ? chartLegendPos : undefined,
                     trendline: chartTrendline !== 'none' ? chartTrendline : undefined,
                     yAxisScale: chartLogScale ? 'log' : 'linear',
+                    valueAxisScale: chartLogScale ? 'log' : 'linear',
+                    ...(chartLogScale ? { valueAxisLogBase: 10, logBase: 10 } : {}),
+                    ...(chartMultiLevelCat
+                      ? { multiLevelCategories: true, multiLevelCategoryAxis: true }
+                      : {}),
                     threeD: chartThreeD ? { rotX: 15, rotY: 20 } : undefined,
                     left: 24,
                     top: 24,
@@ -2150,7 +2178,7 @@ export const SheetInspectorPanel: React.FC = () => {
                 });
               }}
             >
-              + 新建图表工作表
+              {t('yudaoSheets.inspector.chartSheetCreateBtn')}
             </button>
           </div>
 
@@ -3130,17 +3158,36 @@ export const SheetInspectorPanel: React.FC = () => {
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
               <label className="yudao-sheet-field-row">
-                <span>值显示方式</span>
+                <span>{t('yudaoSheets.inspector.pivotShowAsLabel')}</span>
                 <select
+                  data-testid="yudao-pivot-show-values-as"
                   value={pivotShowAs}
-                  onChange={(e) => setPivotShowAs(e.target.value as SheetPivotValueShowAs)}
+                  onChange={(e) => {
+                    const nextMode = e.target.value as SheetPivotValueShowAs;
+                    setPivotShowAs(nextMode);
+                    setPivotValueFields((prev) =>
+                      prev.map((vf) => ({ ...vf, showValuesAs: nextMode }))
+                    );
+                  }}
                 >
-                  <option value="normal">常规汇总值</option>
-                  <option value="percentOfGrandTotal">占总计百分比</option>
-                  <option value="percentOfRow">占行汇总百分比</option>
-                  <option value="percentOfColumn">占列汇总百分比</option>
-                  <option value="runningTotal">按列累计值</option>
-                  <option value="rankDesc">降序排名</option>
+                  <option value="normal">{t('yudaoSheets.inspector.pivotShowAsNormal')}</option>
+                  <option value="percentOfGrandTotal">
+                    {t('yudaoSheets.inspector.pivotShowAsPctGrand')}
+                  </option>
+                  <option value="percentOfRowTotal">
+                    {t('yudaoSheets.inspector.pivotShowAsPctRow')}
+                  </option>
+                  <option value="percentOfColumnTotal">
+                    {t('yudaoSheets.inspector.pivotShowAsPctCol')}
+                  </option>
+                  <option value="runningTotal">
+                    {t('yudaoSheets.inspector.pivotShowAsRunningTotal')}
+                  </option>
+                  <option value="rankAsc">{t('yudaoSheets.inspector.pivotShowAsRankAsc')}</option>
+                  <option value="rankDesc">{t('yudaoSheets.inspector.pivotShowAsRankDesc')}</option>
+                  <option value="diffFromPrev">
+                    {t('yudaoSheets.inspector.pivotShowAsDiffPrev')}
+                  </option>
                 </select>
               </label>
               <label className="yudao-sheet-field-row">
@@ -3355,12 +3402,13 @@ export const SheetInspectorPanel: React.FC = () => {
           <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
 
           <div style={{ fontSize: 11.5, fontWeight: 600, color: '#1B1C1F' }}>
-            交互式切片器 & 日期时间轴筛选
+            {t('yudaoSheets.inspector.slicerSectionTitle')}
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr 1fr', gap: 4 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 0.75fr 1fr', gap: 4 }}>
             <label className="yudao-sheet-field-row">
               <span>数据区间</span>
               <input
+                data-testid="yudao-inspector-slicer-range"
                 type="text"
                 value={slicerRange}
                 onChange={(e) => setSlicerRange(e.target.value)}
@@ -3368,7 +3416,11 @@ export const SheetInspectorPanel: React.FC = () => {
             </label>
             <label className="yudao-sheet-field-row">
               <span>筛选列</span>
-              <select value={slicerCol} onChange={(e) => setSlicerCol(Number(e.target.value))}>
+              <select
+                data-testid="yudao-inspector-slicer-col"
+                value={slicerCol}
+                onChange={(e) => setSlicerCol(Number(e.target.value))}
+              >
                 {[0, 1, 2, 3, 4, 5].map((c) => (
                   <option key={c} value={c}>
                     {colIndexToLetter(c)} 列
@@ -3379,14 +3431,43 @@ export const SheetInspectorPanel: React.FC = () => {
             <label className="yudao-sheet-field-row">
               <span>切片器标题</span>
               <input
+                data-testid="yudao-inspector-slicer-title"
                 type="text"
                 value={slicerTitle}
                 onChange={(e) => setSlicerTitle(e.target.value)}
               />
             </label>
           </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr', gap: 4 }}>
+            <label className="yudao-sheet-field-row">
+              <span>选择模式</span>
+              <select
+                data-testid="yudao-inspector-slicer-mode"
+                value={slicerMode}
+                onChange={(e) => setSlicerMode(e.target.value as SheetSlicerSelectionMode)}
+              >
+                <option value="include">{t('yudaoSheets.inspector.slicerModeInclude')}</option>
+                <option value="exclude">{t('yudaoSheets.inspector.slicerModeExclude')}</option>
+              </select>
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>分栏列数</span>
+              <select
+                data-testid="yudao-inspector-slicer-columns"
+                value={slicerColumns}
+                onChange={(e) => setSlicerColumns(Number(e.target.value))}
+              >
+                {[1, 2, 3, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {n} 列
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
           <button
             type="button"
+            data-testid="yudao-inspector-create-slicer-btn"
             className="yudao-sheet-btn is-soft-primary"
             onClick={() => {
               const curSlicers = templateService.getSlicers(unitId);
@@ -3398,21 +3479,69 @@ export const SheetInspectorPanel: React.FC = () => {
                   title: slicerTitle || `${colIndexToLetter(slicerCol)} 列切片器`,
                   sourceRange: slicerRange || 'A5:F15',
                   columnIndex: slicerCol,
+                  selectionMode: slicerMode,
+                  columns: slicerColumns,
                   left: 520,
                   top: 240 + curSlicers.length * 24,
                   width: 220,
-                  height: 132,
+                  height: 148,
                 },
               });
             }}
           >
-            + 插入交互切片器 (Slicer)
+            {t('yudaoSheets.inspector.slicerCreateBtn')}
           </button>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr 1fr', gap: 4 }}>
+          {(metadata.slicers ?? []).length > 0 && (
+            <div
+              data-testid="yudao-inspector-slicer-list"
+              style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}
+            >
+              {(metadata.slicers ?? []).map((sl) => (
+                <span
+                  key={sl.id}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 10.5,
+                    padding: '2px 6px',
+                    borderRadius: 4,
+                    background: '#F3F5FF',
+                    color: '#2C53F1',
+                  }}
+                >
+                  <span>{sl.title}</span>
+                  <button
+                    type="button"
+                    data-testid={`yudao-inspector-remove-slicer-${sl.id}`}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(RemoveSheetSlicerCommand.id, {
+                        unitId,
+                        slicerId: sl.id,
+                      })
+                    }
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#2C53F1',
+                      cursor: 'pointer',
+                      padding: 0,
+                      fontSize: 11,
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 0.7fr 0.8fr 1fr', gap: 4 }}>
             <label className="yudao-sheet-field-row">
               <span>日期区间</span>
               <input
+                data-testid="yudao-inspector-timeline-range"
                 type="text"
                 value={timelineRange}
                 onChange={(e) => setTimelineRange(e.target.value)}
@@ -3420,7 +3549,11 @@ export const SheetInspectorPanel: React.FC = () => {
             </label>
             <label className="yudao-sheet-field-row">
               <span>日期列</span>
-              <select value={timelineCol} onChange={(e) => setTimelineCol(Number(e.target.value))}>
+              <select
+                data-testid="yudao-inspector-timeline-col"
+                value={timelineCol}
+                onChange={(e) => setTimelineCol(Number(e.target.value))}
+              >
                 {[0, 1, 2, 3, 4, 5].map((c) => (
                   <option key={c} value={c}>
                     {colIndexToLetter(c)} 列
@@ -3431,18 +3564,31 @@ export const SheetInspectorPanel: React.FC = () => {
             <label className="yudao-sheet-field-row">
               <span>时间粒度</span>
               <select
+                data-testid="yudao-inspector-timeline-granularity"
                 value={timelineGranularity}
-                onChange={(e) => setTimelineGranularity(e.target.value as SheetTimelineGranularity)}
+                onChange={(e) =>
+                  setTimelineGranularity(e.target.value as SheetTimelineGranularity)
+                }
               >
-                <option value="year">按年 (Year)</option>
-                <option value="quarter">按季 (Quarter)</option>
-                <option value="month">按月 (Month)</option>
-                <option value="day">按日 (Day)</option>
+                <option value="year">YEAR (按年)</option>
+                <option value="quarter">QUARTER (按季)</option>
+                <option value="month">MONTH (按月)</option>
+                <option value="day">DAY (按日)</option>
               </select>
+            </label>
+            <label className="yudao-sheet-field-row">
+              <span>时间轴标题</span>
+              <input
+                data-testid="yudao-inspector-timeline-title"
+                type="text"
+                value={timelineTitle}
+                onChange={(e) => setTimelineTitle(e.target.value)}
+              />
             </label>
           </div>
           <button
             type="button"
+            data-testid="yudao-inspector-create-timeline-btn"
             className="yudao-sheet-btn"
             onClick={() => {
               const curTimelines = templateService.getTimelines(unitId);
@@ -3451,20 +3597,67 @@ export const SheetInspectorPanel: React.FC = () => {
                 timeline: {
                   id: `timeline-${generateRandomId(5)}`,
                   sheetId: sheet.getSheetId(),
-                  title: '日期时间轴',
+                  title: timelineTitle || '日期时间轴',
                   sourceRange: timelineRange || 'A5:F15',
                   dateColumnIndex: timelineCol,
                   granularity: timelineGranularity,
                   left: 520,
-                  top: 384 + curTimelines.length * 24,
-                  width: 260,
-                  height: 86,
+                  top: 396 + curTimelines.length * 24,
+                  width: 280,
+                  height: 108,
                 },
               });
             }}
           >
-            + 插入日期时间轴 (Timeline)
+            {t('yudaoSheets.inspector.timelineCreateBtn')}
           </button>
+
+          {(metadata.timelines ?? []).length > 0 && (
+            <div
+              data-testid="yudao-inspector-timeline-list"
+              style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}
+            >
+              {(metadata.timelines ?? []).map((tl) => (
+                <span
+                  key={tl.id}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 10.5,
+                    padding: '2px 6px',
+                    borderRadius: 4,
+                    background: '#ECFDF5',
+                    color: '#047857',
+                  }}
+                >
+                  <span>
+                    {tl.title} ({tl.granularity.toUpperCase()})
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`yudao-inspector-remove-timeline-${tl.id}`}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(RemoveSheetTimelineCommand.id, {
+                        unitId,
+                        timelineId: tl.id,
+                      })
+                    }
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#047857',
+                      cursor: 'pointer',
+                      padding: 0,
+                      fontSize: 11,
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
 
           <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
 

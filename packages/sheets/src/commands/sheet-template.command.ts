@@ -49,6 +49,7 @@ import {
   type ISheetGoalSeekOptions,
   type ISheetGoalSeekResult,
   type ISheetMacroStep,
+  type ISheetNamedFunction,
   type ISheetOutlineGroup,
   type ISheetPivotConfig,
   type ISheetQueryParamField,
@@ -58,12 +59,17 @@ import {
   type ISheetSparklineConfig,
   type ISheetTemplateMetadata,
   type ISheetTimelineConfig,
+  type SheetSlicerSelectionMode,
+  YUDAO_SHEETS_CHARTS,
   YUDAO_SHEETS_MACROS,
+  YUDAO_SHEETS_NAMED_FUNCTIONS,
   YUDAO_SHEETS_OUTLINES,
   YUDAO_SHEETS_PIVOTS,
   YUDAO_SHEETS_SCENARIOS,
   YUDAO_SHEETS_SHAPES,
+  YUDAO_SHEETS_SLICERS,
   YUDAO_SHEETS_SPARKLINES,
+  YUDAO_SHEETS_TIMELINES,
 } from '../types/sheet-report';
 import {
   computeWorksheetVisibilityMaps,
@@ -81,11 +87,13 @@ import {
 import {
   a1ToCellCoords,
   cellCoordsToA1,
+  colIndexToLetter,
   compileWorksheetWithDataset,
   expandChartsWithColRecords,
   expandChartsWithRowRecords,
   type ISheetColExpansionRecord,
   type ISheetRowExpansionRecord,
+  parseA1Range,
   resolveSelectionMasterCell,
 } from '../utils/sheet-dataset-engine';
 import {
@@ -1199,6 +1207,64 @@ function extractImportedWorkbookMetadata(
     };
   }
 
+  const slicersRes = readJsonResource(YUDAO_SHEETS_SLICERS);
+  if (Array.isArray(slicersRes) && slicersRes.length > 0 && !merged?.slicers?.length) {
+    merged = {
+      ...(merged ?? {}),
+      slicers: Tools.deepClone(slicersRes as ISheetSlicerConfig[]),
+    };
+  }
+
+  const timelinesRes = readJsonResource(YUDAO_SHEETS_TIMELINES);
+  if (Array.isArray(timelinesRes) && timelinesRes.length > 0 && !merged?.timelines?.length) {
+    merged = {
+      ...(merged ?? {}),
+      timelines: Tools.deepClone(timelinesRes as ISheetTimelineConfig[]),
+    };
+  }
+
+  const namedFnsRes = readJsonResource(YUDAO_SHEETS_NAMED_FUNCTIONS);
+  if (Array.isArray(namedFnsRes) && namedFnsRes.length > 0 && !merged?.namedFunctions?.length) {
+    merged = {
+      ...(merged ?? {}),
+      namedFunctions: Tools.deepClone(namedFnsRes as ISheetNamedFunction[]),
+    };
+  }
+
+  const chartsRes = readJsonResource(YUDAO_SHEETS_CHARTS);
+  if (Array.isArray(chartsRes) && chartsRes.length > 0 && !merged?.charts?.length) {
+    merged = {
+      ...(merged ?? {}),
+      charts: Tools.deepClone(chartsRes as ISheetFloatingChart[]),
+    };
+  }
+
+  for (const [sid, sh] of Object.entries(wbData.sheets ?? {})) {
+    const customObj = (sh?.custom ?? {}) as Record<string, any>;
+    if (customObj.isChartSheet === true) {
+      const cfg = customObj.chartConfig as ISheetFloatingChart | undefined;
+      const chartId = String(customObj.chartId || cfg?.id || `chart_${sid}`);
+      const sourceSheetId = String(customObj.sourceSheetId || cfg?.sourceSheetId || '');
+      merged = {
+        ...(merged ?? {}),
+        chartSheets: {
+          ...(merged?.chartSheets ?? {}),
+          [sid]: {
+            isChartSheet: true,
+            chartId,
+            sourceSheetId,
+          },
+        },
+      };
+      if (cfg && !(merged.charts ?? []).some((c) => c.id === chartId || c.sheetId === sid)) {
+        merged.charts = [
+          ...(merged.charts ?? []),
+          { ...Tools.deepClone(cfg), id: chartId, sheetId: sid, sourceSheetId, isChartSheet: true },
+        ];
+      }
+    }
+  }
+
   return merged;
 }
 
@@ -1471,14 +1537,49 @@ export interface IUpdateSheetTemplateMetadataMutationParams {
   metadata: ISheetTemplateMetadata;
 }
 
+function syncMetadataResourcesToWorkbookSnapshot(
+  workbook: Workbook | null | undefined,
+  metadata: ISheetTemplateMetadata | undefined
+): void {
+  const internalSnap = (workbook as unknown as { _snapshot?: IWorkbookData } | null | undefined)
+    ?._snapshot;
+  if (!internalSnap) return;
+  const managedNames = new Set<string>([
+    YUDAO_SHEETS_SLICERS,
+    YUDAO_SHEETS_TIMELINES,
+    YUDAO_SHEETS_NAMED_FUNCTIONS,
+  ]);
+  const others = (internalSnap.resources ?? []).filter((r) => !managedNames.has(r.name));
+  const nextResources = [...others];
+  if (metadata?.slicers && metadata.slicers.length > 0) {
+    nextResources.push({
+      name: YUDAO_SHEETS_SLICERS,
+      data: JSON.stringify(metadata.slicers),
+    });
+  }
+  if (metadata?.timelines && metadata.timelines.length > 0) {
+    nextResources.push({
+      name: YUDAO_SHEETS_TIMELINES,
+      data: JSON.stringify(metadata.timelines),
+    });
+  }
+  if (metadata?.namedFunctions && metadata.namedFunctions.length > 0) {
+    nextResources.push({
+      name: YUDAO_SHEETS_NAMED_FUNCTIONS,
+      data: JSON.stringify(metadata.namedFunctions),
+    });
+  }
+  internalSnap.resources = nextResources;
+}
+
 export const UpdateSheetTemplateMetadataMutation: IMutation<IUpdateSheetTemplateMetadataMutationParams> = {
   id: 'yudao-sheets.mutation.update-template-metadata',
   type: CommandType.MUTATION,
   handler: (accessor, params) => {
     if (!params?.unitId) return false;
-    accessor
-      .get(ISheetTemplateService)
-      .setTemplateMetadata(params.unitId, Tools.deepClone(params.metadata ?? {}));
+    const nextMeta = Tools.deepClone(params.metadata ?? {});
+    accessor.get(ISheetTemplateService).setTemplateMetadata(params.unitId, nextMeta);
+    syncMetadataResourcesToWorkbookSnapshot(getTargetWorkbook(accessor, params.unitId), nextMeta);
     return true;
   },
 };
@@ -1618,9 +1719,30 @@ function executeMetadataAndVisibilityAtomically(
 
     // Refresh any linked Pivot Sheets whose source sheet visibility changed
     const pivotSources = nextMeta.pivotSources ?? {};
+    const resolveLinkedPivotSheetId = (refId?: string): string | undefined => {
+      if (!refId) return undefined;
+      if (pivotSources[refId]) return refId;
+      const hitPivot = (nextMeta.pivots ?? []).find(
+        (p) => p.id === refId || p.targetSheetId === refId
+      );
+      return hitPivot?.targetSheetId;
+    };
+    const linkedPivotSheetIds = new Set<string>();
     for (const slicer of nextMeta.slicers ?? []) {
-      const linkedPivId = slicer.linkedPivotSheetId;
-      if (!linkedPivId || !uniqueSheetIds.includes(slicer.sheetId)) continue;
+      const resolvedPivSid = resolveLinkedPivotSheetId(slicer.linkedPivotSheetId || slicer.pivotId);
+      if (resolvedPivSid && uniqueSheetIds.includes(slicer.sheetId)) {
+        linkedPivotSheetIds.add(resolvedPivSid);
+      }
+    }
+    for (const timeline of nextMeta.timelines ?? []) {
+      const resolvedPivSid = resolveLinkedPivotSheetId(
+        timeline.linkedPivotSheetId || timeline.pivotId
+      );
+      if (resolvedPivSid && uniqueSheetIds.includes(timeline.sheetId)) {
+        linkedPivotSheetIds.add(resolvedPivSid);
+      }
+    }
+    for (const linkedPivId of linkedPivotSheetIds) {
       const prov = pivotSources[linkedPivId];
       const srcSheet = prov ? workbook.getSheetBySheetId(prov.sourceSheetId) : undefined;
       const pivSheet = workbook.getSheetBySheetId(linkedPivId);
@@ -1710,6 +1832,8 @@ export interface IApplySheetSlicerSelectionCommandParams {
   unitId?: string;
   slicerId: string;
   selectedValues?: string[];
+  selectionMode?: SheetSlicerSelectionMode;
+  mode?: SheetSlicerSelectionMode;
 }
 
 export const ApplySheetSlicerSelectionCommand: ICommand<IApplySheetSlicerSelectionCommandParams> = {
@@ -1726,8 +1850,10 @@ export const ApplySheetSlicerSelectionCommand: ICommand<IApplySheetSlicerSelecti
     const idx = curList.findIndex((s) => s.id === params.slicerId);
     if (idx < 0) return false;
 
+    const nextMode = params.selectionMode ?? params.mode;
     const updated: ISheetSlicerConfig = {
       ...curList[idx],
+      ...(nextMode ? { selectionMode: nextMode } : {}),
       selectedValues:
         params.selectedValues && params.selectedValues.length > 0
           ? [...params.selectedValues]
@@ -2250,7 +2376,7 @@ export const TrimSheetRangeWhitespaceCommand: ICommand<ITrimSheetRangeWhitespace
 
 export interface IInsertChartSheetCommandParams {
   unitId?: string;
-  chart: Partial<ISheetFloatingChart> & Pick<ISheetFloatingChart, 'chartType' | 'categoryRange' | 'valueRange'>;
+  chart: Partial<ISheetFloatingChart> & Pick<ISheetFloatingChart, 'chartType'>;
   name?: string;
   chartSheetId?: string;
   onResult?: (chartSheetId: string | null) => void;
@@ -2274,8 +2400,42 @@ export const InsertChartSheetCommand: ICommand<IInsertChartSheetCommandParams> =
       return false;
     }
 
+    let derivedSheetFromDataRange: string | undefined;
+    let derivedCatRange = params.chart.categoryRange ?? '';
+    let derivedValRange = params.chart.valueRange ?? '';
+    if ((!derivedCatRange || !derivedValRange) && params.chart.dataRange) {
+      const rawDataRef = params.chart.dataRange.trim();
+      const bangIdx = rawDataRef.indexOf('!');
+      const sheetPrefix = bangIdx >= 0 ? rawDataRef.slice(0, bangIdx + 1) : '';
+      if (bangIdx >= 0) {
+        const refSheetName = rawDataRef.slice(0, bangIdx).replace(/^'|'$/g, '').replace(/''/g, "'");
+        const matched = Object.values(workbook.save().sheets ?? {}).find(
+          (sh) => sh?.name === refSheetName || sh?.id === refSheetName
+        );
+        if (matched?.id) derivedSheetFromDataRange = matched.id;
+      }
+      const rangeBody = bangIdx >= 0 ? rawDataRef.slice(bangIdx + 1) : rawDataRef;
+      const parsedRect = parseA1Range(rangeBody);
+      if (parsedRect) {
+        const hasHeader =
+          params.chart.hasSeriesHeader !== false && parsedRect.endRow > parsedRect.startRow;
+        const dataStartRow = hasHeader ? parsedRect.startRow + 1 : parsedRect.startRow;
+        if (parsedRect.endColumn > parsedRect.startColumn) {
+          if (!derivedCatRange) {
+            derivedCatRange = `${sheetPrefix}${cellCoordsToA1(dataStartRow, parsedRect.startColumn)}:${cellCoordsToA1(parsedRect.endRow, parsedRect.startColumn)}`;
+          }
+          if (!derivedValRange) {
+            derivedValRange = `${sheetPrefix}${cellCoordsToA1(dataStartRow, parsedRect.startColumn + 1)}:${cellCoordsToA1(parsedRect.endRow, parsedRect.endColumn)}`;
+          }
+        } else if (!derivedValRange) {
+          derivedValRange = `${sheetPrefix}${colIndexToLetter(parsedRect.startColumn)}${dataStartRow + 1}:${colIndexToLetter(parsedRect.endColumn)}${parsedRect.endRow + 1}`;
+        }
+      }
+    }
+
     const srcSheetId =
       params.chart.sourceSheetId ||
+      derivedSheetFromDataRange ||
       params.chart.sheetId ||
       workbook.getActiveSheet()?.getSheetId() ||
       workbook.save().sheetOrder?.[0] ||
@@ -2300,8 +2460,8 @@ export const InsertChartSheetCommand: ICommand<IInsertChartSheetCommandParams> =
       isChartSheet: true,
       title: params.chart.title || targetName,
       chartType: params.chart.chartType,
-      categoryRange: params.chart.categoryRange,
-      valueRange: params.chart.valueRange,
+      categoryRange: derivedCatRange,
+      valueRange: derivedValRange,
       left: params.chart.left ?? 24,
       top: params.chart.top ?? 24,
       width: params.chart.width ?? 640,
@@ -2326,7 +2486,7 @@ export const InsertChartSheetCommand: ICommand<IInsertChartSheetCommandParams> =
     }
 
     const nextCharts = [...(prevMeta.charts ?? []).filter((c) => c.id !== chartId), normalizedChart];
-    tplSvc.setTemplateMetadata(unitId, {
+    const nextMeta: ISheetTemplateMetadata = {
       ...prevMeta,
       charts: nextCharts,
       chartSheets: {
@@ -2337,7 +2497,9 @@ export const InsertChartSheetCommand: ICommand<IInsertChartSheetCommandParams> =
           sourceSheetId: srcSheetId,
         },
       },
-    });
+    };
+    tplSvc.setTemplateMetadata(unitId, nextMeta);
+    syncMetadataResourcesToWorkbookSnapshot(workbook, nextMeta);
 
     cmdSvc.syncExecuteCommand(SetWorksheetActiveOperation.id, {
       unitId,

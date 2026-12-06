@@ -19,20 +19,27 @@ import {
   type ISheetFloatingChart,
   type ISheetFloatingShape,
   type ISheetImageResolvedPayload,
+  type ISheetNamedFunction,
   type ISheetOutlineGroup,
   type ISheetPivotConfig,
   type ISheetPivotProvenance,
   type ISheetPrintConfig,
   type ISheetPrintMargins,
+  type ISheetSlicerConfig,
   type ISheetSparklineConfig,
+  type ISheetTimelineConfig,
   type SheetConditionalIconSetType,
   type SheetFloatingChartType,
   type SheetFloatingShapeType,
   type SheetPrintPaperSize,
+  YUDAO_SHEETS_CHARTS,
+  YUDAO_SHEETS_NAMED_FUNCTIONS,
   YUDAO_SHEETS_OUTLINES,
   YUDAO_SHEETS_PIVOTS,
   YUDAO_SHEETS_SHAPES,
+  YUDAO_SHEETS_SLICERS,
   YUDAO_SHEETS_SPARKLINES,
+  YUDAO_SHEETS_TIMELINES,
 } from '../types/sheet-report';
 import {
   anchorCellToSheetPx,
@@ -93,6 +100,7 @@ import {
   parseOoxmlHeaderFooterSlots,
   rowHasPageScopedExpression,
 } from '../utils/sheet-page-and-conditions';
+import { buildChartSheetWorksheetData } from '../utils/sheet-chart-engine';
 import { buildPivotLinkedChart, formatCnMoney, getCellYudaoMeta } from '../utils/sheet-pro-analytics';
 
 export type XlsxImportErrorCode =
@@ -276,12 +284,37 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-/** Template charts carried by a snapshot (`__templateMetadata.charts` or the template metadata resource) */
+/** Template charts carried by a snapshot (`__templateMetadata.charts`, `YUDAO_SHEETS_CHARTS`, or standalone `sheet.custom.chartConfig`) */
 function collectTemplateCharts(
   snapshot: Partial<IWorkbookData> | null | undefined
 ): ISheetFloatingChart[] {
+  const out: ISheetFloatingChart[] = [];
+  const seen = new Set<string>();
+  const pushList = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list as ISheetFloatingChart[]) {
+      if (!item || typeof item !== 'object') continue;
+      const key =
+        item.id ||
+        `${item.sheetId ?? ''}:${item.chartType ?? ''}:${item.categoryRange ?? ''}:${item.valueRange ?? ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+  };
+
   const direct = (snapshot as Record<string, any> | null | undefined)?.__templateMetadata?.charts;
-  if (Array.isArray(direct)) return direct;
+  pushList(direct);
+
+  const chartsRes = snapshot?.resources?.find((r) => r?.name === YUDAO_SHEETS_CHARTS);
+  if (chartsRes?.data) {
+    try {
+      pushList(JSON.parse(chartsRes.data));
+    } catch {
+      // Ignore malformed resource JSON
+    }
+  }
+
   const res = snapshot?.resources?.find(
     (r) =>
       r?.name === 'SHEET_TEMPLATE_METADATA_PLUGIN' ||
@@ -290,13 +323,29 @@ function collectTemplateCharts(
   );
   if (res?.data) {
     try {
-      const charts = JSON.parse(res.data)?.charts;
-      if (Array.isArray(charts)) return charts;
+      pushList(JSON.parse(res.data)?.charts);
     } catch {
       // Ignore malformed resource JSON
     }
   }
-  return [];
+
+  for (const [sid, sh] of Object.entries(snapshot?.sheets ?? {})) {
+    const customObj = (sh?.custom ?? {}) as Record<string, any>;
+    if (customObj.isChartSheet === true && customObj.chartConfig) {
+      const cfg = customObj.chartConfig as ISheetFloatingChart;
+      pushList([
+        {
+          ...cfg,
+          id: String(customObj.chartId || cfg.id || `chart_${sid}`),
+          sheetId: sid,
+          sourceSheetId: String(customObj.sourceSheetId || cfg.sourceSheetId || ''),
+          isChartSheet: true,
+        },
+      ]);
+    }
+  }
+
+  return out;
 }
 
 function findWorksheetInWorkbook(
@@ -1622,6 +1671,9 @@ export function exportXlsxBytes(
   const outlinesResList: ISheetOutlineGroup[] = [];
   const shapesResList: ISheetFloatingShape[] = [];
   const pivotsResList: ISheetPivotConfig[] = [];
+  const slicersResList: ISheetSlicerConfig[] = [];
+  const timelinesResList: ISheetTimelineConfig[] = [];
+  const namedFunctionsResList: ISheetNamedFunction[] = [];
   const snapshotAny = snapshot as Record<string, any>;
   let resourceTemplateMeta: Record<string, any> | undefined;
 
@@ -1696,6 +1748,18 @@ export function exportXlsxBytes(
               }
             }
           }
+        }
+      } else if (res.name === YUDAO_SHEETS_SLICERS) {
+        if (Array.isArray(parsed)) {
+          slicersResList.push(...(parsed as ISheetSlicerConfig[]));
+        }
+      } else if (res.name === YUDAO_SHEETS_TIMELINES) {
+        if (Array.isArray(parsed)) {
+          timelinesResList.push(...(parsed as ISheetTimelineConfig[]));
+        }
+      } else if (res.name === YUDAO_SHEETS_NAMED_FUNCTIONS) {
+        if (Array.isArray(parsed)) {
+          namedFunctionsResList.push(...(parsed as ISheetNamedFunction[]));
         }
       } else if (
         res.name === 'SHEET_TEMPLATE_METADATA_PLUGIN' ||
@@ -2023,6 +2087,7 @@ export function exportXlsxBytes(
     title: string;
     sheetIdx: number;
     hidden?: boolean;
+    isChartSheet?: boolean;
     printCfg: Partial<ISheetPrintConfig>;
   }> = [];
   const extraZipFiles: Array<{ name: string; content: string | Uint8Array }> = [];
@@ -2185,6 +2250,81 @@ export function exportXlsxBytes(
     }
   }
 
+  // Collect slicers, timelines, and named functions from resources + `__templateMetadata`
+  const metaSlicers = (snapshotAny.__templateMetadata?.slicers ??
+    resourceTemplateMeta?.slicers ??
+    snapshotAny.slicers ??
+    []) as ISheetSlicerConfig[];
+  const allSlicers: ISheetSlicerConfig[] = [];
+  const seenSlicerIds = new Set<string>();
+  for (const sl of [...slicersResList, ...(Array.isArray(metaSlicers) ? metaSlicers : [])]) {
+    if (!sl) continue;
+    const key = sl.id || `${sl.sheetId}:${sl.sourceRange}:${sl.columnIndex}`;
+    if (seenSlicerIds.has(key)) continue;
+    seenSlicerIds.add(key);
+    allSlicers.push(sl);
+  }
+
+  const metaTimelines = (snapshotAny.__templateMetadata?.timelines ??
+    resourceTemplateMeta?.timelines ??
+    snapshotAny.timelines ??
+    []) as ISheetTimelineConfig[];
+  const allTimelines: ISheetTimelineConfig[] = [];
+  const seenTimelineIds = new Set<string>();
+  for (const tl of [...timelinesResList, ...(Array.isArray(metaTimelines) ? metaTimelines : [])]) {
+    if (!tl) continue;
+    const key = tl.id || `${tl.sheetId}:${tl.sourceRange}:${tl.dateColumnIndex}`;
+    if (seenTimelineIds.has(key)) continue;
+    seenTimelineIds.add(key);
+    allTimelines.push(tl);
+  }
+
+  const metaNamedFunctions = (snapshotAny.__templateMetadata?.namedFunctions ??
+    resourceTemplateMeta?.namedFunctions ??
+    snapshotAny.namedFunctions ??
+    []) as ISheetNamedFunction[];
+  const allNamedFunctions: ISheetNamedFunction[] = [];
+  const seenNamedFnNames = new Set<string>();
+  for (const nf of [
+    ...namedFunctionsResList,
+    ...(Array.isArray(metaNamedFunctions) ? metaNamedFunctions : []),
+  ]) {
+    if (!nf?.name) continue;
+    const key = nf.name.toUpperCase();
+    if (seenNamedFnNames.has(key)) continue;
+    seenNamedFnNames.add(key);
+    allNamedFunctions.push(nf);
+  }
+
+  const resolveExportZeroSheetIdx = (
+    idOrName?: string
+  ): { zeroIdx?: number; sheetName?: string } => {
+    if (!idOrName) return {};
+    const byIdIdx = sheetIds.findIndex((k) => k === idOrName);
+    if (byIdIdx >= 0) {
+      return {
+        zeroIdx: byIdIdx,
+        sheetName: snapshot.sheets?.[sheetIds[byIdIdx]]?.name || `Sheet${byIdIdx + 1}`,
+      };
+    }
+    const byNameIdx = sheetIds.findIndex((k) => snapshot.sheets?.[k]?.name === idOrName);
+    if (byNameIdx >= 0) {
+      return {
+        zeroIdx: byNameIdx,
+        sheetName: snapshot.sheets?.[sheetIds[byNameIdx]]?.name || idOrName,
+      };
+    }
+    return { sheetName: idOrName };
+  };
+
+  const exportedChartSheetMeta: Array<{
+    zeroSheetIdx: number;
+    sheetName: string;
+    sourceZeroIdx?: number;
+    sourceSheetName?: string;
+    chart: ISheetFloatingChart;
+  }> = [];
+
   const normalizedPrintResult = normalizeWorkbookPrintConfig(snapshot, {
     printConfig: options?.printConfig,
   });
@@ -2197,6 +2337,154 @@ export function exportXlsxBytes(
       id: sid,
       name: `Sheet${idx + 1}`,
     };
+    const sheetCustom = (sheet.custom ?? {}) as Record<string, any>;
+    const metaChartSheetEntry =
+      snapshotAny.__templateMetadata?.chartSheets?.[sid] ??
+      resourceTemplateMeta?.chartSheets?.[sid];
+    const matchedStandaloneChart =
+      allTemplateCharts.find(
+        (c) =>
+          (c.isChartSheet &&
+            (c.sheetId === sid || (Boolean(sheet.name) && c.sheetId === sheet.name))) ||
+          (metaChartSheetEntry?.chartId && c.id === metaChartSheetEntry.chartId) ||
+          (sheetCustom.chartId && c.id === sheetCustom.chartId)
+      ) ??
+      (sheetCustom.isChartSheet === true && sheetCustom.chartConfig
+        ? (sheetCustom.chartConfig as ISheetFloatingChart)
+        : undefined);
+    const isChartSheetTab =
+      sheetCustom.isChartSheet === true ||
+      metaChartSheetEntry?.isChartSheet === true ||
+      Boolean(matchedStandaloneChart?.isChartSheet);
+
+    if (isChartSheetTab) {
+      const sheetTitle = sheet.name || matchedStandaloneChart?.title || `Chart${idx + 1}`;
+      const rawSourceSid =
+        matchedStandaloneChart?.sourceSheetId ||
+        String(sheetCustom.sourceSheetId || metaChartSheetEntry?.sourceSheetId || '');
+      const fallbackDataSid = sheetIds.find((k) => k !== sid) ?? sheetIds[0] ?? sid;
+      const effectiveSourceSid = rawSourceSid || fallbackDataSid;
+      const sourceSheetRef = resolveExportZeroSheetIdx(effectiveSourceSid);
+      const effectiveChartCfg: ISheetFloatingChart = {
+        ...(matchedStandaloneChart ?? {}),
+        id:
+          matchedStandaloneChart?.id ||
+          String(sheetCustom.chartId || metaChartSheetEntry?.chartId || `chart_${sid}`),
+        sheetId: sid,
+        sourceSheetId: effectiveSourceSid,
+        isChartSheet: true,
+        title:
+          matchedStandaloneChart?.title ||
+          String(sheet.cellData?.[0]?.[0]?.v || sheetTitle),
+        chartType: matchedStandaloneChart?.chartType ?? 'column',
+        categoryRange: matchedStandaloneChart?.categoryRange ?? '',
+        valueRange: matchedStandaloneChart?.valueRange ?? '',
+        left: matchedStandaloneChart?.left ?? 24,
+        top: matchedStandaloneChart?.top ?? 24,
+        width: matchedStandaloneChart?.width ?? 640,
+        height: matchedStandaloneChart?.height ?? 380,
+      };
+
+      const sourceSheetObj =
+        findWorksheetInWorkbook(workingSnapshot, effectiveSourceSid) ??
+        workingSnapshot.sheets?.[fallbackDataSid] ??
+        sheet;
+
+      let csDrawingXmlTag = '';
+      const csBuild = buildXlsxChartPartXmlWithResult(
+        effectiveChartCfg,
+        sourceSheetObj,
+        workingSnapshot
+      );
+      if (csBuild.ok) {
+        const chartIdx = nextChartIdx++;
+        const chartPartPath = `xl/charts/chart${chartIdx}.xml`;
+        const rIdChart = `rIdChart${chartIdx}`;
+        chartPartNames.push(chartPartPath);
+        extraZipFiles.push({ name: chartPartPath, content: csBuild.xml });
+
+        const dIdx = nextDrawingIdx++;
+        const drawingPartPath = `xl/drawings/drawing${dIdx}.xml`;
+        drawingPartNames.push(drawingPartPath);
+        const cxEmu = Math.round(Math.max(1, Number(effectiveChartCfg.width) || 640) * EMU_PER_PIXEL);
+        const cyEmu = Math.round(Math.max(1, Number(effectiveChartCfg.height) || 380) * EMU_PER_PIXEL);
+        const pivotDescrAttr = effectiveChartCfg.pivotId
+          ? ` descr="${escapeXml(`yudao-pivot:${effectiveChartCfg.pivotId}`)}"`
+          : '';
+        const csDrawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <xdr:absoluteAnchor>
+    <xdr:pos x="0" y="0"/>
+    <xdr:ext cx="${cxEmu}" cy="${cyEmu}"/>
+    <xdr:graphicFrame macro="">
+      <xdr:nvGraphicFramePr>
+        <xdr:cNvPr id="2" name="${escapeXml(effectiveChartCfg.title || sheetTitle)}"${pivotDescrAttr}/>
+        <xdr:cNvGraphicFramePr/>
+      </xdr:nvGraphicFramePr>
+      <xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>
+      <a:graphic>
+        <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">
+          <c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="${rIdChart}"/>
+        </a:graphicData>
+      </a:graphic>
+    </xdr:graphicFrame>
+    <xdr:clientData/>
+  </xdr:absoluteAnchor>
+</xdr:wsDr>`;
+        const csDrawingRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="${rIdChart}" Type="${XLSX_CHART_REL_TYPE}" Target="../charts/chart${chartIdx}.xml"/>
+</Relationships>`;
+        const csRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdDrawing1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing${dIdx}.xml"/>
+</Relationships>`;
+        extraZipFiles.push({ name: drawingPartPath, content: csDrawingXml });
+        extraZipFiles.push({
+          name: `xl/drawings/_rels/drawing${dIdx}.xml.rels`,
+          content: csDrawingRelsXml,
+        });
+        extraZipFiles.push({
+          name: `xl/chartsheets/_rels/sheet${idx + 1}.xml.rels`,
+          content: csRelsXml,
+        });
+        csDrawingXmlTag = '<drawing r:id="rIdDrawing1"/>';
+      }
+
+      const csPayload = {
+        zeroSheetIdx: idx,
+        sheetName: sheetTitle,
+        ...(sourceSheetRef.zeroIdx !== undefined ? { sourceZeroIdx: sourceSheetRef.zeroIdx } : {}),
+        ...(sourceSheetRef.sheetName ? { sourceSheetName: sourceSheetRef.sheetName } : {}),
+        chart: effectiveChartCfg,
+      };
+      exportedChartSheetMeta.push(csPayload);
+
+      const csTabColorArgb = sheet.tabColor ? toArgbHex(sheet.tabColor) : null;
+      const csSheetPrXml = csTabColorArgb
+        ? `<sheetPr><tabColor rgb="${csTabColorArgb}"/></sheetPr>`
+        : '<sheetPr/>';
+      const csExtLstXml = `<extLst><ext uri="{7E8B9C10-2D3E-4F5A-8B9C-1D2E3F4A5B6C}"><yudaoChartSheet>${escapeXml(JSON.stringify(csPayload))}</yudaoChartSheet></ext></extLst>`;
+      const csXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  ${csSheetPrXml}
+  <sheetViews><sheetView workbookViewId="0"/></sheetViews>
+  <pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>
+  ${csDrawingXmlTag}
+  ${csExtLstXml}
+</chartsheet>`;
+
+      worksheetFiles.push({
+        name: `xl/chartsheets/sheet${idx + 1}.xml`,
+        content: csXml,
+        title: sheetTitle,
+        sheetIdx: idx + 1,
+        hidden: Boolean(sheet.hidden),
+        isChartSheet: true,
+        printCfg: normalizedPrintResult.bySheetId[sid] ?? {},
+      });
+      return;
+    }
     const cells = sheet.cellData ?? {};
     if (data) {
       evaluateBasicSheetFormulas(cells);
@@ -2871,6 +3159,7 @@ export function exportXlsxBytes(
 
     // Native charts (`xl/charts/chartN.xml`) from template `ISheetFloatingChart`s on this sheet
     for (const chart of allTemplateCharts) {
+      if (chart.isChartSheet) continue;
       const belongsHere = chart.sheetId
         ? chart.sheetId === sid || (Boolean(sheet.name) && chart.sheetId === sheet.name)
         : idx === 0;
@@ -3481,12 +3770,53 @@ export function exportXlsxBytes(
     )
     .join('\n  ');
 
+  if (
+    allSlicers.length > 0 ||
+    allTimelines.length > 0 ||
+    allNamedFunctions.length > 0 ||
+    exportedChartSheetMeta.length > 0
+  ) {
+    const serializedSlicers = allSlicers.map((sl) => {
+      const ownerRef = resolveExportZeroSheetIdx(sl.sheetId);
+      const pivRef = resolveExportZeroSheetIdx(sl.linkedPivotSheetId);
+      return {
+        ...sl,
+        ...(ownerRef.zeroIdx !== undefined ? { __sheetIdx: ownerRef.zeroIdx } : {}),
+        ...(ownerRef.sheetName ? { __sheetName: ownerRef.sheetName } : {}),
+        ...(pivRef.zeroIdx !== undefined ? { __linkedPivotSheetIdx: pivRef.zeroIdx } : {}),
+        ...(pivRef.sheetName ? { __linkedPivotSheetName: pivRef.sheetName } : {}),
+      };
+    });
+    const serializedTimelines = allTimelines.map((tl) => {
+      const ownerRef = resolveExportZeroSheetIdx(tl.sheetId);
+      const pivRef = resolveExportZeroSheetIdx(tl.linkedPivotSheetId);
+      return {
+        ...tl,
+        ...(ownerRef.zeroIdx !== undefined ? { __sheetIdx: ownerRef.zeroIdx } : {}),
+        ...(ownerRef.sheetName ? { __sheetName: ownerRef.sheetName } : {}),
+        ...(pivRef.zeroIdx !== undefined ? { __linkedPivotSheetIdx: pivRef.zeroIdx } : {}),
+        ...(pivRef.sheetName ? { __linkedPivotSheetName: pivRef.sheetName } : {}),
+      };
+    });
+    const wbCustomMetaXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<yudaoWorkbookMeta xmlns="urn:yudao:sheets:meta:v1">${escapeXml(
+      JSON.stringify({
+        slicers: serializedSlicers,
+        timelines: serializedTimelines,
+        namedFunctions: allNamedFunctions,
+        chartSheets: exportedChartSheetMeta,
+      })
+    )}</yudaoWorkbookMeta>`;
+    extraZipFiles.push({ name: 'customXml/item1.xml', content: wbCustomMetaXml });
+  }
+
   const wbRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   ${worksheetFiles
-    .map(
-      (w) =>
-        `<Relationship Id="rId${w.sheetIdx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${w.sheetIdx}.xml"/>`
+    .map((w) =>
+      w.isChartSheet
+        ? `<Relationship Id="rId${w.sheetIdx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet" Target="chartsheets/sheet${w.sheetIdx}.xml"/>`
+        : `<Relationship Id="rId${w.sheetIdx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${w.sheetIdx}.xml"/>`
     )
     .join('')}
   <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
@@ -3550,9 +3880,10 @@ export function exportXlsxBytes(
   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
   <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
   ${worksheetFiles
-    .map(
-      (w) =>
-        `<Override PartName="/${w.name}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    .map((w) =>
+      w.isChartSheet
+        ? `<Override PartName="/${w.name}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml"/>`
+        : `<Override PartName="/${w.name}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
     )
     .join('')}
   ${drawingOverridesXml}
@@ -4038,9 +4369,62 @@ export async function parseXlsxBytesWithReport(
   // Chart parts restored as template `ISheetFloatingChart`s (the rest stay `UNSUPPORTED_CHART`)
   const mappedChartPaths = new Set<string>();
   const importedCharts: ISheetFloatingChart[] = [];
+  const importedChartSheets: Record<
+    string,
+    { isChartSheet: true; chartId: string; sourceSheetId: string }
+  > = {};
   const importedShapes: ISheetFloatingShape[] = [];
   const importedOutlines: ISheetOutlineGroup[] = [];
   const sparklinesOutBySheet: Record<string, ISheetSparklineConfig[]> = {};
+
+  let parsedCustomWorkbookMeta:
+    | {
+        slicers?: Array<ISheetSlicerConfig & Record<string, any>>;
+        timelines?: Array<ISheetTimelineConfig & Record<string, any>>;
+        namedFunctions?: ISheetNamedFunction[];
+        chartSheets?: Array<{
+          zeroSheetIdx?: number;
+          sheetName?: string;
+          sourceZeroIdx?: number;
+          sourceSheetName?: string;
+          chart?: ISheetFloatingChart;
+        }>;
+      }
+    | undefined;
+  const customMetaXml = files.get('customXml/item1.xml');
+  if (customMetaXml) {
+    const metaBody = customMetaXml.match(
+      /<yudaoWorkbookMeta\b[^>]*>([\s\S]*?)<\/yudaoWorkbookMeta>/
+    )?.[1];
+    if (metaBody) {
+      try {
+        parsedCustomWorkbookMeta = JSON.parse(unescapeXml(metaBody));
+      } catch {
+        // Ignore malformed customXml payload
+      }
+    }
+  }
+
+  const resolveImportedSheetId = (
+    zeroIdx?: number,
+    sheetName?: string,
+    fallbackId?: string
+  ): string => {
+    if (typeof zeroIdx === 'number' && zeroIdx >= 0 && zeroIdx < sheetMetaList.length) {
+      return `sheet-${sheetMetaList[zeroIdx].index}`;
+    }
+    if (sheetName) {
+      const hit = sheetMetaList.find((m) => m.name === sheetName);
+      if (hit) return `sheet-${hit.index}`;
+    }
+    if (fallbackId) {
+      const hitById = sheetMetaList.find(
+        (m) => `sheet-${m.index}` === fallbackId || m.name === fallbackId
+      );
+      if (hitById) return `sheet-${hitById.index}`;
+    }
+    return `sheet-${sheetMetaList[0]?.index ?? 1}`;
+  };
 
   // Extract `_xlnm.Print_Area` and `_xlnm.Print_Titles` per 0-based worksheet index
   const printAreaByZeroIdx = new Map<number, string>();
@@ -4116,6 +4500,148 @@ export async function parseXlsxBytesWithReport(
 
     const sheetId = `sheet-${meta.index}`;
     sheetOrder.push(sheetId);
+
+    const isChartSheetXml =
+      meta.targetPath.includes('chartsheets/') || /<(?:[\w-]+:)?chartsheet\b/i.test(wsXml);
+    if (isChartSheetXml) {
+      let ooxmlParsedChart: Partial<ISheetFloatingChart> | null = null;
+      let ooxmlWidth: number | undefined;
+      let ooxmlHeight: number | undefined;
+      let ooxmlPivotId: string | undefined;
+
+      const csDrawingRelId = wsXml.match(/<(?:[\w-]+:)?drawing\b[^>]*\br:id="([^"]+)"/)?.[1];
+      if (csDrawingRelId) {
+        const csRelsMap = parseRelsXml(
+          files.get(getRelsPathForPart(meta.targetPath)),
+          meta.targetPath
+        );
+        const csDrawingPath = csRelsMap.get(csDrawingRelId);
+        const csDrawingXml = csDrawingPath ? files.get(csDrawingPath) : undefined;
+        if (csDrawingPath && csDrawingXml) {
+          const csDrawingRelsMap = parseRelsXml(
+            files.get(getRelsPathForPart(csDrawingPath)),
+            csDrawingPath
+          );
+          for (const anchorMatch of csDrawingXml.matchAll(
+            /<(?:xdr:)?(absoluteAnchor|twoCellAnchor|oneCellAnchor)\b[^>]*>([\s\S]*?)<\/(?:xdr:)?\1>/g
+          )) {
+            const anchorBody = anchorMatch[2];
+            const chartRelId = anchorBody.match(/<(?:[\w-]+:)?chart\b[^>]*\br:id="([^"]+)"/)?.[1];
+            if (!chartRelId) continue;
+            const chartPath = csDrawingRelsMap.get(chartRelId);
+            if (!chartPath) continue;
+            const info = parseXlsxChartPart(files.get(chartPath) ?? '', {
+              themeColors,
+              warningsOut: chartParseWarnings,
+            });
+            if (info) {
+              ooxmlParsedChart = info;
+              mappedChartPaths.add(chartPath);
+              const extMatch = anchorBody.match(
+                /<(?:xdr:)?ext\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/
+              );
+              if (extMatch) {
+                ooxmlWidth = Math.max(1, Math.round(Number(extMatch[1]) / EMU_PER_PIXEL));
+                ooxmlHeight = Math.max(1, Math.round(Number(extMatch[2]) / EMU_PER_PIXEL));
+              }
+              const cNvDescr = anchorBody.match(/<(?:xdr:)?cNvPr\b[^>]*\bdescr="([^"]*)"/)?.[1];
+              const pivMatch = cNvDescr
+                ? unescapeXml(cNvDescr).match(/^yudao-pivot:(.+)$/)
+                : null;
+              if (pivMatch?.[1]) ooxmlPivotId = pivMatch[1];
+              break;
+            }
+          }
+        }
+      }
+
+      let embeddedCsMeta:
+        | {
+            sourceZeroIdx?: number;
+            sourceSheetName?: string;
+            chart?: ISheetFloatingChart;
+          }
+        | undefined;
+      const inlineCsBody = wsXml.match(
+        /<yudaoChartSheet\b[^>]*>([\s\S]*?)<\/yudaoChartSheet>/
+      )?.[1];
+      if (inlineCsBody) {
+        try {
+          embeddedCsMeta = JSON.parse(unescapeXml(inlineCsBody));
+        } catch {
+          // Ignore malformed inline extLst JSON
+        }
+      }
+      if (!embeddedCsMeta && parsedCustomWorkbookMeta?.chartSheets) {
+        embeddedCsMeta = parsedCustomWorkbookMeta.chartSheets.find(
+          (e) => e.zeroSheetIdx === meta.index - 1 || e.sheetName === meta.name
+        );
+      }
+
+      let inferredSourceName: string | undefined;
+      const sampleRef =
+        ooxmlParsedChart?.valueRange ||
+        ooxmlParsedChart?.categoryRange ||
+        embeddedCsMeta?.chart?.valueRange ||
+        embeddedCsMeta?.chart?.categoryRange;
+      if (sampleRef && sampleRef.includes('!')) {
+        const parsedRef = parseQualifiedRangeRef(sampleRef);
+        if (parsedRef?.sheetName) inferredSourceName = parsedRef.sheetName;
+      }
+
+      const fallbackOtherMeta = sheetMetaList.find((m) => m.index !== meta.index);
+      const resolvedSourceSheetId = resolveImportedSheetId(
+        embeddedCsMeta?.sourceZeroIdx,
+        embeddedCsMeta?.sourceSheetName ?? inferredSourceName,
+        fallbackOtherMeta ? `sheet-${fallbackOtherMeta.index}` : sheetId
+      );
+
+      const savedChart = embeddedCsMeta?.chart;
+      const restoredChartId = savedChart?.id || `chart-${generateRandomId(6)}`;
+      const restoredChart: ISheetFloatingChart = {
+        ...(ooxmlParsedChart ?? {}),
+        ...(savedChart ?? {}),
+        ...(ooxmlParsedChart?.valueAxisScale === 'log' && !savedChart?.valueAxisScale
+          ? {
+              valueAxisScale: 'log',
+              valueAxisLogBase: ooxmlParsedChart.valueAxisLogBase,
+              yAxisScale: 'log',
+              logBase: ooxmlParsedChart.logBase,
+            }
+          : {}),
+        ...(ooxmlParsedChart?.multiLevelCategories && savedChart?.multiLevelCategories === undefined
+          ? { multiLevelCategories: true, multiLevelCategoryAxis: true }
+          : {}),
+        ...(ooxmlPivotId && !savedChart?.pivotId ? { pivotId: ooxmlPivotId } : {}),
+        id: restoredChartId,
+        sheetId,
+        sourceSheetId: resolvedSourceSheetId,
+        isChartSheet: true,
+        title: savedChart?.title || ooxmlParsedChart?.title || meta.name,
+        chartType: savedChart?.chartType || ooxmlParsedChart?.chartType || 'column',
+        categoryRange: savedChart?.categoryRange ?? ooxmlParsedChart?.categoryRange ?? '',
+        valueRange: savedChart?.valueRange ?? ooxmlParsedChart?.valueRange ?? '',
+        left: savedChart?.left ?? 24,
+        top: savedChart?.top ?? 24,
+        width: savedChart?.width ?? ooxmlWidth ?? 640,
+        height: savedChart?.height ?? ooxmlHeight ?? 380,
+      };
+
+      const csTabColorHex = wsXml.match(/<tabColor\b[^>]*\brgb="([0-9A-Fa-f]{6,8})"/i)?.[1];
+      const csWsData = buildChartSheetWorksheetData(sheetId, meta.name, restoredChart);
+      sheets[sheetId] = {
+        ...csWsData,
+        ...(meta.hidden ? { hidden: 1 } : {}),
+        ...(csTabColorHex ? { tabColor: `#${csTabColorHex.slice(-6)}` } : {}),
+      };
+      importedCharts.push(restoredChart);
+      importedChartSheets[sheetId] = {
+        isChartSheet: true,
+        chartId: restoredChartId,
+        sourceSheetId: resolvedSourceSheetId,
+      };
+      continue;
+    }
 
     const cellData: Record<number, Record<number, ICellData>> = {};
     const columnData: Record<number, { w?: number; hd?: 0 | 1 }> = {};
@@ -5311,6 +5837,68 @@ export async function parseXlsxBytesWithReport(
     });
   }
 
+  const importedSlicers: ISheetSlicerConfig[] = (parsedCustomWorkbookMeta?.slicers ?? []).map(
+    (rawSl) => {
+      const {
+        __sheetIdx,
+        __sheetName,
+        __linkedPivotSheetIdx,
+        __linkedPivotSheetName,
+        ...cleanSl
+      } = rawSl;
+      const mappedSheetId = resolveImportedSheetId(__sheetIdx, __sheetName, cleanSl.sheetId);
+      const mappedPivSheetId =
+        cleanSl.linkedPivotSheetId ||
+        __linkedPivotSheetIdx !== undefined ||
+        __linkedPivotSheetName
+          ? resolveImportedSheetId(
+              __linkedPivotSheetIdx,
+              __linkedPivotSheetName,
+              cleanSl.linkedPivotSheetId
+            )
+          : undefined;
+      return {
+        ...(cleanSl as ISheetSlicerConfig),
+        sheetId: mappedSheetId,
+        ...(mappedPivSheetId ? { linkedPivotSheetId: mappedPivSheetId } : {}),
+      };
+    }
+  );
+
+  const importedTimelines: ISheetTimelineConfig[] = (
+    parsedCustomWorkbookMeta?.timelines ?? []
+  ).map((rawTl) => {
+    const {
+      __sheetIdx,
+      __sheetName,
+      __linkedPivotSheetIdx,
+      __linkedPivotSheetName,
+      ...cleanTl
+    } = rawTl;
+    const mappedSheetId = resolveImportedSheetId(__sheetIdx, __sheetName, cleanTl.sheetId);
+    const mappedPivSheetId =
+      cleanTl.linkedPivotSheetId ||
+      __linkedPivotSheetIdx !== undefined ||
+      __linkedPivotSheetName
+        ? resolveImportedSheetId(
+            __linkedPivotSheetIdx,
+            __linkedPivotSheetName,
+            cleanTl.linkedPivotSheetId
+          )
+        : undefined;
+    return {
+      ...(cleanTl as ISheetTimelineConfig),
+      sheetId: mappedSheetId,
+      ...(mappedPivSheetId ? { linkedPivotSheetId: mappedPivSheetId } : {}),
+    };
+  });
+
+  const importedNamedFunctions: ISheetNamedFunction[] = Array.isArray(
+    parsedCustomWorkbookMeta?.namedFunctions
+  )
+    ? parsedCustomWorkbookMeta!.namedFunctions!
+    : [];
+
   const resources: Array<{ name: string; data: string }> = [];
   if (Object.keys(drawingOutBySheet).length > 0) {
     resources.push({
@@ -5340,6 +5928,30 @@ export async function parseXlsxBytesWithReport(
     resources.push({
       name: YUDAO_SHEETS_PIVOTS,
       data: JSON.stringify(importedPivots),
+    });
+  }
+  if (importedSlicers.length > 0) {
+    resources.push({
+      name: YUDAO_SHEETS_SLICERS,
+      data: JSON.stringify(importedSlicers),
+    });
+  }
+  if (importedTimelines.length > 0) {
+    resources.push({
+      name: YUDAO_SHEETS_TIMELINES,
+      data: JSON.stringify(importedTimelines),
+    });
+  }
+  if (importedNamedFunctions.length > 0) {
+    resources.push({
+      name: YUDAO_SHEETS_NAMED_FUNCTIONS,
+      data: JSON.stringify(importedNamedFunctions),
+    });
+  }
+  if (importedCharts.length > 0) {
+    resources.push({
+      name: YUDAO_SHEETS_CHARTS,
+      data: JSON.stringify(importedCharts),
     });
   }
   if (Object.keys(cfOutBySheet).length > 0) {
@@ -5415,18 +6027,30 @@ export async function parseXlsxBytesWithReport(
     ...(parsedCellNotes.length > 0 ? { cellNotes: parsedCellNotes } : {}),
     ...(workbookPrintCfg ||
     importedCharts.length > 0 ||
+    Object.keys(importedChartSheets).length > 0 ||
     importedShapes.length > 0 ||
     importedOutlines.length > 0 ||
     importedPivots.length > 0 ||
+    importedSlicers.length > 0 ||
+    importedTimelines.length > 0 ||
+    importedNamedFunctions.length > 0 ||
     Object.keys(sparklinesOutBySheet).length > 0
       ? {
           __templateMetadata: {
             ...(workbookPrintCfg ? { printConfig: workbookPrintCfg } : {}),
             ...(importedCharts.length > 0 ? { charts: importedCharts } : {}),
+            ...(Object.keys(importedChartSheets).length > 0
+              ? { chartSheets: importedChartSheets }
+              : {}),
             ...(importedShapes.length > 0 ? { shapes: importedShapes } : {}),
             ...(importedOutlines.length > 0 ? { outlines: importedOutlines } : {}),
             ...(importedPivots.length > 0
               ? { pivots: importedPivots, pivotSources: importedPivotSources }
+              : {}),
+            ...(importedSlicers.length > 0 ? { slicers: importedSlicers } : {}),
+            ...(importedTimelines.length > 0 ? { timelines: importedTimelines } : {}),
+            ...(importedNamedFunctions.length > 0
+              ? { namedFunctions: importedNamedFunctions }
               : {}),
             ...(Object.keys(sparklinesOutBySheet).length > 0
               ? { sparklines: sparklinesOutBySheet }

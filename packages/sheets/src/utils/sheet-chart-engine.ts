@@ -1,5 +1,6 @@
 import type { ICellData, IObjectMatrixPrimitiveType, IRange, IWorkbookData, IWorksheetData } from '@univerjs/core';
 import type {
+  ISheetCategoryAxisGroup,
   ISheetChartErrorBarConfig,
   ISheetChartErrorBarsShorthand,
   ISheetChartThreeDConfig,
@@ -382,6 +383,8 @@ export function resolveSheetChartData(
       : chart.series?.find((s) => s.categoryRange && s.categoryRange.trim() !== '')?.categoryRange ??
         chart.categoryRange;
 
+  const isMultiLvl = Boolean(chart.multiLevelCategories ?? chart.multiLevelCategoryAxis);
+  let hasMultiColOrRowCat = false;
   const categories: string[] = [];
   if (
     effectiveCatRangeStr === '' &&
@@ -405,42 +408,77 @@ export function resolveSheetChartData(
       (chart.seriesOrientation === 'rows' ||
         (catRng.startRow === catRng.endRow &&
           catRng.endColumn > catRng.startColumn &&
-          !chart.multiLevelCategoryAxis));
+          !isMultiLvl));
 
     if (isHorizontalCat) {
+      const catRowSpan = catRng.endRow - catRng.startRow + 1;
+      const useHorizontalMultiLvl =
+        catRowSpan > 1 &&
+        (isMultiLvl ||
+          (chart.multiLevelCategories !== false && chart.multiLevelCategoryAxis !== false));
+      if (useHorizontalMultiLvl) hasMultiColOrRowCat = true;
+      const carryRowVal = new Map<number, string>();
       for (let c = catRng.startColumn; c <= catRng.endColumn; c++) {
         if (plotVisibleOnly && catSheet?.columnData?.[c]?.hd === 1) continue;
-        if (chart.multiLevelCategoryAxis && catRng.endRow > catRng.startRow) {
+        if (useHorizontalMultiLvl) {
           const parts: string[] = [];
           for (let r = catRng.startRow; r <= catRng.endRow; r++) {
-            const raw = getCellPrimitive(catCells[r]?.[c]);
-            if (raw != null && String(raw).trim() !== '') parts.push(String(raw).trim());
+            const raw = getMergedOrDirectCellPrimitive(catSheet, r, c);
+            const txt = raw == null ? '' : String(raw).trim();
+            if (txt !== '') {
+              carryRowVal.set(r, txt);
+              parts.push(txt);
+            } else if (r < catRng.endRow && carryRowVal.has(r)) {
+              parts.push(carryRowVal.get(r)!);
+            }
           }
           categories.push(parts.join(' / ') || `项${c - catRng.startColumn + 1}`);
         } else {
-          const v = getCellPrimitive(catCells[catRng.startRow]?.[c]);
+          const v = getMergedOrDirectCellPrimitive(catSheet, catRng.startRow, c);
           categories.push(v == null || v === '' ? `项${c - catRng.startColumn + 1}` : String(v));
         }
       }
     } else {
+      const catColSpan = catRng.endColumn - catRng.startColumn + 1;
+      const useVerticalMultiLvl =
+        catColSpan > 1 &&
+        (isMultiLvl ||
+          (chart.multiLevelCategories !== false && chart.multiLevelCategoryAxis !== false));
+      if (useVerticalMultiLvl) hasMultiColOrRowCat = true;
+      const carryColVal = new Map<number, string>();
+
       for (let r = catRng.startRow; r <= catRng.endRow; r++) {
         if (plotVisibleOnly && catSheet?.rowData?.[r]?.hd === 1) continue;
         if (Array.isArray(chart.categoryFields) && chart.categoryFields.length > 0) {
-          const parts = chart.categoryFields.map((colIdx) => {
-            const raw = getCellPrimitive(catCells[r]?.[colIdx]);
-            return raw == null ? '' : String(raw).trim();
+          const parts = chart.categoryFields.map((colIdx, fIdx) => {
+            const raw = getMergedOrDirectCellPrimitive(catSheet, r, colIdx);
+            const txt = raw == null ? '' : String(raw).trim();
+            if (txt !== '') {
+              carryColVal.set(colIdx, txt);
+              return txt;
+            }
+            if (isMultiLvl && fIdx < chart.categoryFields!.length - 1 && carryColVal.has(colIdx)) {
+              return carryColVal.get(colIdx)!;
+            }
+            return '';
           });
-          const joined = parts.filter(Boolean).join(chart.multiLevelCategoryAxis ? ' / ' : '-');
+          const joined = parts.filter(Boolean).join(isMultiLvl ? ' / ' : '-');
           categories.push(joined || `项${r - catRng.startRow + 1}`);
-        } else if (chart.multiLevelCategoryAxis && catRng.endColumn > catRng.startColumn) {
+        } else if (useVerticalMultiLvl) {
           const parts: string[] = [];
           for (let c = catRng.startColumn; c <= catRng.endColumn; c++) {
-            const raw = getCellPrimitive(catCells[r]?.[c]);
-            if (raw != null && String(raw).trim() !== '') parts.push(String(raw).trim());
+            const raw = getMergedOrDirectCellPrimitive(catSheet, r, c);
+            const txt = raw == null ? '' : String(raw).trim();
+            if (txt !== '') {
+              carryColVal.set(c, txt);
+              parts.push(txt);
+            } else if (c < catRng.endColumn && carryColVal.has(c)) {
+              parts.push(carryColVal.get(c)!);
+            }
           }
           categories.push(parts.join(' / ') || `项${r - catRng.startRow + 1}`);
         } else {
-          const v = getCellPrimitive(catCells[r]?.[catRng.startColumn]);
+          const v = getMergedOrDirectCellPrimitive(catSheet, r, catRng.startColumn);
           categories.push(v == null ? `项${r - catRng.startRow + 1}` : String(v));
         }
       }
@@ -450,14 +488,61 @@ export function resolveSheetChartData(
   if (chart.activeFilterCategory) {
     const idx = categories.indexOf(chart.activeFilterCategory);
     if (idx >= 0) {
+      const singleCats = [categories[idx]];
+      const singleGroups = buildHierarchicalCategoryGroups(singleCats);
       return {
-        categories: [categories[idx]],
+        categories: singleCats,
         series: series.map((s) => ({ name: s.name, values: [s.values[idx] ?? 0] })),
+        ...(singleGroups.length > 0 && singleCats[0].includes(' / ')
+          ? { categoryGroups: singleGroups }
+          : {}),
       };
     }
   }
 
-  return { categories, series };
+  const hasHierarchicalSlash = categories.some((c) => c.includes(' / '));
+  const categoryGroups =
+    isMultiLvl || hasMultiColOrRowCat || hasHierarchicalSlash
+      ? buildHierarchicalCategoryGroups(categories)
+      : undefined;
+
+  return {
+    categories,
+    series,
+    ...(categoryGroups && categoryGroups.length > 0 ? { categoryGroups } : {}),
+  };
+}
+
+export function buildHierarchicalCategoryGroups(
+  categories: ReadonlyArray<string>
+): ISheetCategoryAxisGroup[] {
+  const groups: ISheetCategoryAxisGroup[] = [];
+  categories.forEach((rawCat, idx) => {
+    const str = String(rawCat ?? '');
+    const parts = str.split(' / ').map((s) => s.trim());
+    const parent = parts.length >= 2 ? parts.slice(0, -1).join(' / ') : str.trim();
+    const leaf = parts.length >= 2 ? parts[parts.length - 1] : str.trim();
+    const prev = groups[groups.length - 1];
+    if (prev && prev.label === parent && prev.endIndex === idx - 1) {
+      prev.endIndex = idx;
+      prev.children.push(leaf);
+    } else {
+      groups.push({
+        label: parent,
+        startIndex: idx,
+        endIndex: idx,
+        children: [leaf],
+      });
+    }
+  });
+  return groups;
+}
+
+interface IValueAxisTick {
+  value: number;
+  exp: number;
+  ratio: number;
+  label: string;
 }
 
 interface IValueAxisScale {
@@ -465,13 +550,21 @@ interface IValueAxisScale {
   logBase: number;
   minDomain: number;
   maxDomain: number;
+  ticks: IValueAxisTick[];
   /** Returns normalized `[0..1]` ratio, or `null` when logarithmic scale skips `<= 0` values */
   toRatio: (val: number) => number | null;
 }
 
+function formatLogPowerTick(base: number, exp: number, value: number): string {
+  if (exp >= -2 && exp <= 4 && Number.isFinite(value)) {
+    return String(Math.round(value * 10000) / 10000);
+  }
+  return `${base}^${exp}`;
+}
+
 function buildValueAxisScale(allValues: number[], chart: ISheetFloatingChart): IValueAxisScale {
-  const isLog = chart.yAxisScale === 'log';
-  const logBase = Math.min(1000, Math.max(2, Number(chart.logBase) || 10));
+  const isLog = (chart.valueAxisScale ?? chart.yAxisScale) === 'log';
+  const logBase = Math.min(1000, Math.max(2, Number(chart.valueAxisLogBase ?? chart.logBase) || 10));
   if (isLog) {
     const logFn = (v: number) => Math.log(v) / Math.log(logBase);
     const posVals = allValues.filter((v) => Number.isFinite(v) && v > 0);
@@ -481,6 +574,10 @@ function buildValueAxisScale(allValues: number[], chart: ISheetFloatingChart): I
         logBase,
         minDomain: 1,
         maxDomain: logBase,
+        ticks: [
+          { value: 1, exp: 0, ratio: 0, label: '1' },
+          { value: logBase, exp: 1, ratio: 1, label: String(logBase) },
+        ],
         toRatio: (v) => (v > 0 ? 0.5 : null),
       };
     }
@@ -488,11 +585,33 @@ function buildValueAxisScale(allValues: number[], chart: ISheetFloatingChart): I
     const maxPos = Math.max(...posVals);
     const minLog = Math.floor(logFn(minPos));
     const maxLog = Math.max(minLog + 1, Math.ceil(logFn(maxPos)));
+    const spanLog = maxLog - minLog;
+    const expStep = Math.max(1, Math.ceil(spanLog / 4));
+    const ticks: IValueAxisTick[] = [];
+    for (let k = minLog; k <= maxLog; k += expStep) {
+      const val = logBase ** k;
+      ticks.push({
+        value: val,
+        exp: k,
+        ratio: (k - minLog) / spanLog,
+        label: formatLogPowerTick(logBase, k, val),
+      });
+    }
+    if (ticks[ticks.length - 1]?.exp !== maxLog) {
+      const topVal = logBase ** maxLog;
+      ticks.push({
+        value: topVal,
+        exp: maxLog,
+        ratio: 1,
+        label: formatLogPowerTick(logBase, maxLog, topVal),
+      });
+    }
     return {
       isLog: true,
       logBase,
       minDomain: logBase ** minLog,
       maxDomain: logBase ** maxLog,
+      ticks,
       toRatio: (v: number) => {
         if (!Number.isFinite(v) || v <= 0) return null;
         return Math.min(1, Math.max(0, (logFn(v) - minLog) / (maxLog - minLog)));
@@ -506,11 +625,113 @@ function buildValueAxisScale(allValues: number[], chart: ISheetFloatingChart): I
     logBase: 10,
     minDomain: 0,
     maxDomain: maxAbs,
+    ticks: [],
     toRatio: (v: number) => {
       if (!Number.isFinite(v)) return 0;
       return Math.min(1, Math.max(0, Math.max(0, v) / maxAbs));
     },
   };
+}
+
+function renderLogAxisTicksSvg(
+  scale: IValueAxisScale,
+  ox: number,
+  oy: number,
+  plotW: number,
+  plotH: number,
+  horizontal = false
+): string {
+  if (!scale.isLog || scale.ticks.length === 0) return '';
+  if (horizontal) {
+    const els = scale.ticks
+      .map((t) => {
+        const tx = ox + t.ratio * plotW;
+        return `<line x1="${tx.toFixed(1)}" y1="${oy}" x2="${tx.toFixed(1)}" y2="${(oy + plotH).toFixed(1)}" stroke="#EEF2FF" stroke-width="0.8" stroke-dasharray="2 2"/><text data-log-exp="${t.exp}" x="${tx.toFixed(1)}" y="${(oy + plotH + 10).toFixed(1)}" text-anchor="middle" font-size="7" fill="#7D8698">${escapeSvg(t.label)}</text>`;
+      })
+      .join('');
+    return `<g data-log-ticks="true" data-log-base="${scale.logBase}">${els}</g>`;
+  }
+  const els = scale.ticks
+    .map((t) => {
+      const ty = oy + plotH - t.ratio * plotH;
+      return `<line x1="${ox}" y1="${ty.toFixed(1)}" x2="${(ox + plotW).toFixed(1)}" y2="${ty.toFixed(1)}" stroke="#EEF2FF" stroke-width="0.8" stroke-dasharray="2 2"/><text data-log-exp="${t.exp}" x="${Math.max(2, ox - 3).toFixed(1)}" y="${(ty + 2.5).toFixed(1)}" text-anchor="end" font-size="7" fill="#7D8698">${escapeSvg(t.label)}</text>`;
+    })
+    .join('');
+  return `<g data-log-ticks="true" data-log-base="${scale.logBase}">${els}</g>`;
+}
+
+function resolveActiveMultiLevelGroups(
+  chart: ISheetFloatingChart,
+  data: ISheetResolvedChartData,
+  cats: ReadonlyArray<string>
+): ISheetCategoryAxisGroup[] | null {
+  const explicitFlag = Boolean(chart.multiLevelCategories ?? chart.multiLevelCategoryAxis);
+  const hasHierarchicalSlash = cats.some((c) => c.includes(' / '));
+  if (!explicitFlag && !hasHierarchicalSlash && !(data.categoryGroups && data.categoryGroups.length > 0)) {
+    return null;
+  }
+  const groups =
+    data.categoryGroups && data.categoryGroups.length > 0
+      ? data.categoryGroups
+      : buildHierarchicalCategoryGroups(cats);
+  return groups.length > 0 ? groups : null;
+}
+
+function renderVerticalMultiLevelBracketsSvg(
+  groups: ReadonlyArray<ISheetCategoryAxisGroup>,
+  count: number,
+  ox: number,
+  baseY: number,
+  plotW: number,
+  mode: 'slot' | 'point'
+): string {
+  const slotW = plotW / Math.max(1, count);
+  const bTop = baseY + 13;
+  const bBot = baseY + 18;
+  const parts = groups
+    .map((g) => {
+      const sIdx = Math.max(0, Math.min(count - 1, g.startIndex));
+      const eIdx = Math.max(sIdx, Math.min(count - 1, g.endIndex));
+      const x1 =
+        mode === 'slot'
+          ? ox + sIdx * slotW + 2
+          : count <= 1
+            ? ox + plotW * 0.25
+            : ox + (sIdx / (count - 1)) * plotW - Math.min(12, plotW / (count * 2));
+      const x2 =
+        mode === 'slot'
+          ? ox + (eIdx + 1) * slotW - 2
+          : count <= 1
+            ? ox + plotW * 0.75
+            : ox + (eIdx / (count - 1)) * plotW + Math.min(12, plotW / (count * 2));
+      const midX = (x1 + x2) / 2;
+      return `<path data-category-bracket="${escapeSvg(g.label)}" d="M ${x1.toFixed(1)} ${bTop.toFixed(1)} L ${x1.toFixed(1)} ${bBot.toFixed(1)} L ${x2.toFixed(1)} ${bBot.toFixed(1)} L ${x2.toFixed(1)} ${bTop.toFixed(1)}" fill="none" stroke="#94A3B8" stroke-width="1"/><text data-parent-category="${escapeSvg(g.label)}" x="${midX.toFixed(1)}" y="${(bBot + 8).toFixed(1)}" text-anchor="middle" font-size="7.5" font-weight="600" fill="#4E5565">${escapeSvg(g.label.slice(0, 8))}</text>`;
+    })
+    .join('');
+  return `<g data-multi-level-axis="true">${parts}</g>`;
+}
+
+function renderHorizontalMultiLevelBracketsSvg(
+  groups: ReadonlyArray<ISheetCategoryAxisGroup>,
+  count: number,
+  ox: number,
+  oy: number,
+  plotH: number
+): string {
+  const slotH = plotH / Math.max(1, count);
+  const bRight = Math.max(16, ox - 28);
+  const bLeft = Math.max(12, bRight - 4);
+  const parts = groups
+    .map((g) => {
+      const sIdx = Math.max(0, Math.min(count - 1, g.startIndex));
+      const eIdx = Math.max(sIdx, Math.min(count - 1, g.endIndex));
+      const y1 = oy + sIdx * slotH + 2;
+      const y2 = oy + (eIdx + 1) * slotH - 2;
+      const midY = (y1 + y2) / 2 + 2.5;
+      return `<path data-category-bracket="${escapeSvg(g.label)}" d="M ${bRight.toFixed(1)} ${y1.toFixed(1)} L ${bLeft.toFixed(1)} ${y1.toFixed(1)} L ${bLeft.toFixed(1)} ${y2.toFixed(1)} L ${bRight.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="#94A3B8" stroke-width="1"/><text data-parent-category="${escapeSvg(g.label)}" x="${Math.max(1, bLeft - 2).toFixed(1)}" y="${midY.toFixed(1)}" text-anchor="end" font-size="7" font-weight="600" fill="#4E5565">${escapeSvg(g.label.slice(0, 5))}</text>`;
+    })
+    .join('');
+  return `<g data-multi-level-axis="true">${parts}</g>`;
 }
 
 function computeThreeDOffset(threeD?: ISheetChartThreeDConfig): { dx: number; dy: number } {
@@ -880,13 +1101,19 @@ export function renderSheetChartSvg(
       ? data.categories
       : primaryVals.map((_, idx) => `项${idx + 1}`);
   const cType = chart.chartType;
-  const scaleMetaAttrs =
-    chart.yAxisScale === 'log'
-      ? ` data-y-scale="log" data-log-base="${Math.min(1000, Math.max(2, Number(chart.logBase) || 10))}"`
-      : '';
+  const isLogAxis = (chart.valueAxisScale ?? chart.yAxisScale) === 'log';
+  const resolvedLogBase = Math.min(
+    1000,
+    Math.max(2, Number(chart.valueAxisLogBase ?? chart.logBase) || 10)
+  );
+  const scaleMetaAttrs = isLogAxis
+    ? ` data-y-scale="log" data-value-axis-scale="log" data-log-base="${resolvedLogBase}"`
+    : '';
+  const mlGroups = resolveActiveMultiLevelGroups(chart, data, cats);
+  const multiLevelAttr = mlGroups ? ' data-multi-level-categories="true"' : '';
   const threeDAttrs =
     cType.endsWith('3d') || chart.threeD ? ' data-3d="true"' : '';
-  const svgOpen = `<svg data-chart-type="${escapeSvg(cType)}"${scaleMetaAttrs}${threeDAttrs} viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg">`;
+  const svgOpen = `<svg data-chart-type="${escapeSvg(cType)}"${scaleMetaAttrs}${multiLevelAttr}${threeDAttrs} viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg">`;
 
   // 1. PIE, DOUGHNUT, ROSE, PIE-OF-PIE, BAR-OF-PIE, PIE-3D
   if (
@@ -1278,7 +1505,8 @@ export function renderSheetChartSvg(
     };
     const trendSvg = renderTrendlineSvg(plotted, chart.trendline, valToY);
     const errSvg = renderErrorBarsSvg(chart.errorBars, [plotted], [yVals], valToY);
-    return `${svgOpen}<line x1="${ox}" y1="${oy}" x2="${ox}" y2="${oy + plotH}" stroke="#E3E5EA"/><line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${circles}${errSvg}${trendSvg}</svg>`;
+    const logTicksSvg = renderLogAxisTicksSvg(yScale, ox, oy, plotW, plotH, false);
+    return `${svgOpen}${logTicksSvg}<line x1="${ox}" y1="${oy}" x2="${ox}" y2="${oy + plotH}" stroke="#E3E5EA"/><line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${circles}${errSvg}${trendSvg}</svg>`;
   }
 
   // 8. STATISTICAL: HISTOGRAM, BOXPLOT, PARETO, CANDLESTICK
@@ -1729,7 +1957,8 @@ export function renderSheetChartSvg(
     };
     const trendSvg = renderTrendlineSvg(barCoords, chart.trendline, valToY);
     const errSvg = renderErrorBarsSvg(chart.errorBars, [barCoords], [barVals], valToY);
-    return `${svgOpen}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${bars}${linePts ? `<polyline fill="none" stroke="${lineColor}" stroke-width="2" points="${linePts}"/>` : ''}${lineDots}${rightAxisSvg}${errSvg}${trendSvg}</svg>`;
+    const logTicksSvg = renderLogAxisTicksSvg(yScale1, ox, oy, plotW, plotH, false);
+    return `${svgOpen}${logTicksSvg}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${bars}${linePts ? `<polyline fill="none" stroke="${lineColor}" stroke-width="2" points="${linePts}"/>` : ''}${lineDots}${rightAxisSvg}${errSvg}${trendSvg}</svg>`;
   }
 
   // 13. LINE & AREA FAMILY (13 types: line, lineStacked, linePercentStacked, lineSmooth, lineStackedSmooth, linePercentStackedSmooth, line3d, area, areaStacked, areaPercentStacked, area3d, areaStacked3d, areaPercentStacked3d)
@@ -1782,7 +2011,7 @@ export function renderSheetChartSvg(
       const coords: Array<{ x: number; y: number; baseY: number; rawVal: number }> = [];
       for (let i = 0; i < count; i++) {
         const raw = ser.values[i] ?? 0;
-        if (!isStacked && chart.yAxisScale === 'log' && raw <= 0) continue;
+        if (!isStacked && yScale.isLog && raw <= 0) continue;
         const x = count <= 1 ? ox + plotW / 2 : ox + (i / (count - 1)) * plotW;
         let topVal = raw;
         let botVal = 0;
@@ -1857,9 +2086,14 @@ export function renderSheetChartSvg(
       .slice(0, count)
       .map((c, i) => {
         const x = count <= 1 ? ox + plotW / 2 : ox + (i / (count - 1)) * plotW;
-        return `<text x="${x.toFixed(1)}" y="${oy + plotH + 13}" text-anchor="middle" font-size="8.5" fill="#7D8698">${escapeSvg(c.slice(0, 5))}</text>`;
+        const leaf = mlGroups && c.includes(' / ') ? c.split(' / ').pop()!.trim() : c;
+        return `<text x="${x.toFixed(1)}" y="${oy + plotH + (mlGroups ? 10 : 13)}" text-anchor="middle" font-size="${mlGroups ? '7.5' : '8.5'}" fill="#7D8698">${escapeSvg(leaf.slice(0, 5))}</text>`;
       })
       .join('');
+    const mlSvg = mlGroups
+      ? renderVerticalMultiLevelBracketsSvg(mlGroups, count, ox, oy + plotH, plotW, 'point')
+      : '';
+    const logTicksSvg = renderLogAxisTicksSvg(yScale, ox, oy, plotW, plotH, false);
     const trendSvg = renderTrendlineSvg(allSeriesCoords[0] ?? [], chart.trendline, valToY);
     const errSvg = renderErrorBarsSvg(
       chart.errorBars,
@@ -1867,7 +2101,7 @@ export function renderSheetChartSvg(
       seriesList.map((s) => s.values),
       valToY
     );
-    return `${svgOpen}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${layers.join('')}${xLabels}${errSvg}${trendSvg}${legendSvg}</svg>`;
+    return `${svgOpen}${logTicksSvg}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${layers.join('')}${xLabels}${mlSvg}${errSvg}${trendSvg}${legendSvg}</svg>`;
   }
 
   // 14. HORIZONTAL BAR FAMILY (`bar`, `horizontalBar`, `barStacked`, `barPercentStacked`, `bar3d`, `barStacked3d`, `barPercentStacked3d`)
@@ -1914,7 +2148,10 @@ export function renderSheetChartSvg(
     const groups: string[] = [];
 
     for (let i = 0; i < count; i++) {
-      const catLbl = `<text x="${ox - 4}" y="${(oy + i * slotH + slotH * 0.62).toFixed(1)}" text-anchor="end" font-size="8.5" fill="#4E5565">${escapeSvg((cats[i] ?? '').slice(0, 6))}</text>`;
+      const rawCat = cats[i] ?? '';
+      const leafCat =
+        mlGroups && rawCat.includes(' / ') ? rawCat.split(' / ').pop()!.trim() : rawCat;
+      const catLbl = `<text x="${ox - 4}" y="${(oy + i * slotH + slotH * 0.62).toFixed(1)}" text-anchor="end" font-size="${mlGroups ? '7.5' : '8.5'}" fill="#4E5565">${escapeSvg(leafCat.slice(0, 6))}</text>`;
       if (isStacked) {
         const barH = Math.min(20, Math.max(6, slotH * 0.62));
         const by = oy + i * slotH + (slotH - barH) / 2;
@@ -1987,7 +2224,11 @@ export function renderSheetChartSvg(
       true,
       valToX
     );
-    return `${svgOpen}<line x1="${ox}" y1="${oy - 2}" x2="${ox}" y2="${oy + plotH + 2}" stroke="#E3E5EA"/>${groups.join('')}${errSvg}${legendSvg}</svg>`;
+    const mlSvg = mlGroups
+      ? renderHorizontalMultiLevelBracketsSvg(mlGroups, count, ox, oy, plotH)
+      : '';
+    const logTicksSvg = renderLogAxisTicksSvg(xScale, ox, oy, plotW, plotH, true);
+    return `${svgOpen}${logTicksSvg}<line x1="${ox}" y1="${oy - 2}" x2="${ox}" y2="${oy + plotH + 2}" stroke="#E3E5EA"/>${groups.join('')}${mlSvg}${errSvg}${legendSvg}</svg>`;
   }
 
   // 15. VERTICAL COLUMN FAMILY (`column`, `columnStacked`, `columnPercentStacked`, `column3d`, `columnStacked3d`, `columnPercentStacked3d`, `bar`, `stackedBar`)
@@ -2006,7 +2247,7 @@ export function renderSheetChartSvg(
   const ox = 26 + colInsets.left;
   const oy = 18 + colInsets.top;
   const plotW = Math.max(80, 214 - colInsets.left - colInsets.right);
-  const plotH = Math.max(48, 86 - colInsets.top - colInsets.bottom);
+  const plotH = Math.max(44, (mlGroups ? 76 : 86) - colInsets.top - colInsets.bottom);
   const count = Math.max(1, cats.length || primaryVals.length);
   const slotW = plotW / count;
   const catTotals = Array.from({ length: count }, (_, i) =>
@@ -2027,7 +2268,10 @@ export function renderSheetChartSvg(
   const colGroups: string[] = [];
 
   for (let i = 0; i < count; i++) {
-    const xLbl = `<text x="${(ox + i * slotW + slotW / 2).toFixed(1)}" y="${oy + plotH + 14}" text-anchor="middle" font-size="8.5" fill="#7D8698">${escapeSvg((cats[i] ?? '').slice(0, 6))}</text>`;
+    const rawCat = cats[i] ?? '';
+    const leafCat =
+      mlGroups && rawCat.includes(' / ') ? rawCat.split(' / ').pop()!.trim() : rawCat;
+    const xLbl = `<text x="${(ox + i * slotW + slotW / 2).toFixed(1)}" y="${oy + plotH + (mlGroups ? 10 : 14)}" text-anchor="middle" font-size="${mlGroups ? '7.5' : '8.5'}" fill="#7D8698">${escapeSvg(leafCat.slice(0, 6))}</text>`;
     if (isStacked) {
       const barW = Math.min(28, Math.max(8, slotW * 0.56));
       const bx = ox + i * slotW + (slotW - barW) / 2;
@@ -2092,6 +2336,10 @@ export function renderSheetChartSvg(
     }
   }
 
+  const mlSvg = mlGroups
+    ? renderVerticalMultiLevelBracketsSvg(mlGroups, count, ox, oy + plotH, plotW, 'slot')
+    : '';
+  const logTicksSvg = renderLogAxisTicksSvg(yScale, ox, oy, plotW, plotH, false);
   const trendSvg = renderTrendlineSvg(seriesCoords[0] ?? [], chart.trendline, valToY);
   const errSvg = renderErrorBarsSvg(
     chart.errorBars,
@@ -2099,7 +2347,7 @@ export function renderSheetChartSvg(
     seriesList.map((s) => s.values),
     valToY
   );
-  return `${svgOpen}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${colGroups.join('')}${errSvg}${trendSvg}${colLegendSvg}</svg>`;
+  return `${svgOpen}${logTicksSvg}<line x1="${ox}" y1="${oy + plotH}" x2="${ox + plotW}" y2="${oy + plotH}" stroke="#E3E5EA"/>${colGroups.join('')}${mlSvg}${errSvg}${trendSvg}${colLegendSvg}</svg>`;
 }
 
 /**
@@ -2119,6 +2367,12 @@ export function buildChartSheetWorksheetData(
       isChartSheet: true,
       chartId: chart.id,
       sourceSheetId: chart.sourceSheetId ?? chart.sheetId ?? '',
+      chartConfig: {
+        ...chart,
+        isChartSheet: true,
+        sheetId: chartSheetId,
+        sourceSheetId: chart.sourceSheetId ?? chart.sheetId ?? '',
+      },
     },
     cellData: {
       0: {

@@ -21,6 +21,7 @@ import type {
   ISheetReportPackage,
   ISheetTemplateMetadata,
   SheetPivotAggFunc,
+  SheetPivotValueShowAs,
   SheetValidatorPreset,
 } from '../types/sheet-report';
 import { parseFlexibleSheetDate } from './sheet-bi-workbench';
@@ -49,7 +50,7 @@ function evaluatePivotCalculatedFormula(
   // Replace bracketed or single-quoted field names first: `[profit]` or `'毛利'`
   expr = expr.replace(/\[([^\]]+)\]|'([^']+)'/g, (_m, b1: string | undefined, b2: string | undefined) => {
     const key = (b1 ?? b2 ?? '').trim().toLowerCase();
-    return String(fieldSums.get(key) ?? 0);
+    return `(${fieldSums.get(key) ?? 0})`;
   });
 
   // Replace bare field identifiers (sorted longest-first)
@@ -59,7 +60,7 @@ function evaluatePivotCalculatedFormula(
   for (const key of keys) {
     const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`(?<![A-Za-z0-9_\\u4e00-\\u9fa5])${escaped}(?![A-Za-z0-9_\\u4e00-\\u9fa5])`, 'gi');
-    expr = expr.replace(re, String(fieldSums.get(key) ?? 0));
+    expr = expr.replace(re, `(${fieldSums.get(key) ?? 0})`);
   }
 
   const val = evaluateSafeArithmetic(expr);
@@ -511,26 +512,82 @@ export function buildPivotTableSheetData(
   const colDimCols =
     config.colDimCols && config.colDimCols.length > 0 ? config.colDimCols : resolvedColFields;
 
-  const valueSpecs: Array<{ colIndex: number; aggFn: NormalizedPivotAgg; label: string }> =
+  type NormalizedPivotShowAs =
+    | 'normal'
+    | 'percentOfGrandTotal'
+    | 'percentOfRow'
+    | 'percentOfColumn'
+    | 'runningTotal'
+    | 'rankAsc'
+    | 'rankDesc'
+    | 'diffFromPrev';
+
+  const normalizeShowAs = (raw: SheetPivotValueShowAs | undefined): NormalizedPivotShowAs => {
+    switch (raw) {
+      case 'percentOfGrandTotal':
+        return 'percentOfGrandTotal';
+      case 'percentOfRow':
+      case 'percentOfRowTotal':
+        return 'percentOfRow';
+      case 'percentOfColumn':
+      case 'percentOfColumnTotal':
+        return 'percentOfColumn';
+      case 'runningTotal':
+        return 'runningTotal';
+      case 'rankAsc':
+        return 'rankAsc';
+      case 'rankDesc':
+        return 'rankDesc';
+      case 'diffFromPrev':
+        return 'diffFromPrev';
+      case 'normal':
+      default:
+        return 'normal';
+    }
+  };
+
+  const isPercentShowAs = (mode: NormalizedPivotShowAs): boolean =>
+    mode === 'percentOfGrandTotal' || mode === 'percentOfRow' || mode === 'percentOfColumn';
+
+  const usedSpecLabels = new Set<string>();
+  const valueSpecs: Array<{
+    colIndex: number;
+    aggFn: NormalizedPivotAgg;
+    label: string;
+    showAs: NormalizedPivotShowAs;
+  }> =
     config.valueFields && config.valueFields.length > 0
-      ? config.valueFields.map((vf) => {
+      ? config.valueFields.map((vf, idx) => {
           const ci =
             resolveFieldColIndex(vf.colIndex ?? vf.field) ??
             config.valueCol ??
             rng.endColumn;
           const af = normalizePivotAggFunc(vf.aggFunc);
-          const lbl = vf.name?.trim() || `${getHeader(ci)} (${af})`;
-          return { colIndex: ci, aggFn: af, label: lbl };
+          const vfShowAs = normalizeShowAs(vf.showValuesAs ?? vf.valueShowAs ?? config.valueShowAs);
+          let lbl = vf.name?.trim() || `${getHeader(ci)} (${af})`;
+          if (usedSpecLabels.has(lbl)) {
+            const suffix = vf.showValuesAs ?? vf.valueShowAs ?? `${idx + 1}`;
+            lbl = `${lbl} [${suffix}]`;
+          }
+          usedSpecLabels.add(lbl);
+          return { colIndex: ci, aggFn: af, label: lbl, showAs: vfShowAs };
         })
       : [
           (() => {
             const ci = config.valueCol ?? rng.endColumn;
             const af = normalizePivotAggFunc(config.aggFunc ?? 'SUM');
-            return { colIndex: ci, aggFn: af, label: `${getHeader(ci)} (${af})` };
+            const lbl = `${getHeader(ci)} (${af})`;
+            usedSpecLabels.add(lbl);
+            return {
+              colIndex: ci,
+              aggFn: af,
+              label: lbl,
+              showAs: normalizeShowAs(config.valueShowAs),
+            };
           })(),
         ];
 
-  const valCol = valueSpecs[0].colIndex;
+  const primaryShowAs = valueSpecs[0].showAs;
   const aggFn = valueSpecs[0].aggFn;
   const multiValMode = valueSpecs.length > 1;
   const filterSpecs = (config.filterFields ?? [])
@@ -546,9 +603,12 @@ export function buildPivotTableSheetData(
   const rowKeyLabels = new Map<string, string[]>();
   const colKeyOrder: string[] = [];
   const colKeyAggMap = new Map<string, NormalizedPivotAgg>();
+  const colKeySpecIdxMap = new Map<string, number>();
+  const colKeyBaseItemMap = new Map<string, string>();
   const buckets = new Map<string, number[]>();
   const bucketSourceRows = new Map<string, number[]>();
   const calcFields = config.calculatedFields ?? [];
+  const calcItems = config.calculatedItems ?? [];
   const groupFieldSums = new Map<string, Map<string, number>>();
   const grandFieldSums = new Map<string, number>();
 
@@ -592,7 +652,8 @@ export function buildPivotTableSheetData(
     if (rawRowLabels.every((v) => v === '' || v.startsWith('${') || v.startsWith('#{'))) continue;
 
     let anyMeasureMatched = false;
-    for (const vs of valueSpecs) {
+    for (let vsIdx = 0; vsIdx < valueSpecs.length; vsIdx++) {
+      const vs = valueSpecs[vsIdx];
       const valCell = rowObj[vs.colIndex];
       const rawVal = valCell?.v;
       const rawStr = rawVal == null ? '' : String(rawVal).trim();
@@ -633,6 +694,8 @@ export function buildPivotTableSheetData(
       if (!colKeyOrder.includes(cKey)) {
         colKeyOrder.push(cKey);
         colKeyAggMap.set(cKey, vs.aggFn);
+        colKeySpecIdxMap.set(cKey, vsIdx);
+        colKeyBaseItemMap.set(cKey, baseColDimLabel || vs.label);
       }
 
       const bucketId = `${rKey}__||__${cKey}`;
@@ -673,9 +736,205 @@ export function buildPivotTableSheetData(
   }
 
   if (colKeyOrder.length === 0) {
-    for (const vs of valueSpecs) {
+    valueSpecs.forEach((vs, vsIdx) => {
       colKeyOrder.push(vs.label);
       colKeyAggMap.set(vs.label, vs.aggFn);
+      colKeySpecIdxMap.set(vs.label, vsIdx);
+      colKeyBaseItemMap.set(vs.label, vs.label);
+    });
+  }
+
+  // Pre-compute raw aggregated matrix + source row provenance before injecting Calculated Items
+  const baseRowCount = rowKeyOrder.length;
+  const baseColCount = colKeyOrder.length;
+  const rawMatrix: number[][] = Array.from({ length: baseRowCount }, () =>
+    new Array<number>(baseColCount).fill(0)
+  );
+  const cellSourceRows: number[][][] = Array.from({ length: baseRowCount }, () =>
+    Array.from({ length: baseColCount }, () => [])
+  );
+  const rawRowTotals: number[] = new Array<number>(baseRowCount).fill(0);
+  const rowSourceRows: number[][] = Array.from({ length: baseRowCount }, () => []);
+  const vsRowTotals: number[][] = valueSpecs.map(() => new Array<number>(baseRowCount).fill(0));
+  const vsGrandVals: number[][] = valueSpecs.map(() => []);
+  const colAllValues = new Map<string, number[]>();
+  const colAllSourceRows = new Map<string, number[]>();
+  const grandAllValues: number[] = [];
+  const grandAllSourceRows: number[] = [];
+
+  rowKeyOrder.forEach((rKey, rIdx) => {
+    const rowVals: number[] = [];
+    const perSpecRowVals: number[][] = valueSpecs.map(() => []);
+    const rSrcRows: number[] = [];
+    colKeyOrder.forEach((cKey, j) => {
+      const colAgg = colKeyAggMap.get(cKey) ?? aggFn;
+      const vsIdx = colKeySpecIdxMap.get(cKey) ?? 0;
+      const bId = `${rKey}__||__${cKey}`;
+      const vals = buckets.get(bId) ?? [];
+      const sRows = bucketSourceRows.get(bId) ?? [];
+      rawMatrix[rIdx][j] = vals.length > 0 ? aggregateNumbers(vals, colAgg) : 0;
+      cellSourceRows[rIdx][j] = sRows;
+      rowVals.push(...vals);
+      perSpecRowVals[vsIdx].push(...vals);
+      rSrcRows.push(...sRows);
+
+      if (!colAllValues.has(cKey)) colAllValues.set(cKey, []);
+      if (!colAllSourceRows.has(cKey)) colAllSourceRows.set(cKey, []);
+      colAllValues.get(cKey)!.push(...vals);
+      colAllSourceRows.get(cKey)!.push(...sRows);
+
+      grandAllValues.push(...vals);
+      vsGrandVals[vsIdx].push(...vals);
+      grandAllSourceRows.push(...sRows);
+    });
+    rawRowTotals[rIdx] = rowVals.length > 0 ? aggregateNumbers(rowVals, aggFn) : 0;
+    valueSpecs.forEach((vs, vsIdx) => {
+      const sv = perSpecRowVals[vsIdx];
+      vsRowTotals[vsIdx][rIdx] = sv.length > 0 ? aggregateNumbers(sv, vs.aggFn) : 0;
+    });
+    rowSourceRows[rIdx] = Array.from(new Set(rSrcRows));
+  });
+
+  const rawColTotals: number[] = colKeyOrder.map((cKey) => {
+    const colAgg = colKeyAggMap.get(cKey) ?? aggFn;
+    const vals = colAllValues.get(cKey) ?? [];
+    return vals.length > 0 ? aggregateNumbers(vals, colAgg) : 0;
+  });
+  const vsGrandTotals: number[] = valueSpecs.map((vs, vsIdx) => {
+    const gv = vsGrandVals[vsIdx];
+    return gv.length > 0 ? aggregateNumbers(gv, vs.aggFn) : 0;
+  });
+  const rawGrandTotal = grandAllValues.length > 0 ? aggregateNumbers(grandAllValues, aggFn) : 0;
+
+  // Materialize Calculated Items (`config.calculatedItems`) on Column or Row Dimensions
+  const calculatedRowIndices = new Set<number>();
+  for (const ci of calcItems) {
+    const itemName = ci.itemName?.trim();
+    const formula = ci.formula?.trim();
+    if (!itemName || !formula) continue;
+    const ciColIdx = resolveFieldColIndex(ci.fieldColumn);
+    if (ciColIdx === null) continue;
+
+    if (colDimCols.includes(ciColIdx)) {
+      const colPos = colDimCols.indexOf(ciColIdx);
+      valueSpecs.forEach((vs, vsIdx) => {
+        const newColKey = multiValMode ? `${itemName} · ${vs.label}` : itemName;
+        if (colKeyOrder.includes(newColKey)) return;
+        const specColIndices: Array<{ colIdx: number; itemKey: string }> = [];
+        colKeyOrder.forEach((existingKey, existingJ) => {
+          if ((colKeySpecIdxMap.get(existingKey) ?? 0) !== vsIdx) return;
+          const baseLbl = colKeyBaseItemMap.get(existingKey) ?? existingKey;
+          const parts = baseLbl.split(' / ');
+          const targetPart = (parts[colPos] ?? baseLbl).trim().toLowerCase();
+          if (targetPart) specColIndices.push({ colIdx: existingJ, itemKey: targetPart });
+        });
+
+        colKeyOrder.push(newColKey);
+        colKeyAggMap.set(newColKey, vs.aggFn);
+        colKeySpecIdxMap.set(newColKey, vsIdx);
+        colKeyBaseItemMap.set(newColKey, itemName);
+
+        for (let rIdx = 0; rIdx < rowKeyOrder.length; rIdx++) {
+          const itemMap = new Map<string, number>();
+          for (const { colIdx, itemKey } of specColIndices) {
+            itemMap.set(itemKey, (itemMap.get(itemKey) ?? 0) + rawMatrix[rIdx][colIdx]);
+          }
+          rawMatrix[rIdx].push(evaluatePivotCalculatedFormula(formula, itemMap));
+          cellSourceRows[rIdx].push([]);
+        }
+        const colTotMap = new Map<string, number>();
+        for (const { colIdx, itemKey } of specColIndices) {
+          colTotMap.set(itemKey, (colTotMap.get(itemKey) ?? 0) + rawColTotals[colIdx]);
+        }
+        rawColTotals.push(evaluatePivotCalculatedFormula(formula, colTotMap));
+      });
+    } else if (rowDimCols.includes(ciColIdx)) {
+      const rowPos = rowDimCols.indexOf(ciColIdx);
+      const existingRowCount = rowKeyOrder.length;
+      if (rowDimCols.length === 1 || rowPos === 0) {
+        if (!rowKeyLabels.has(itemName)) {
+          const itemRows: Array<{ rIdx: number; itemKey: string }> = [];
+          for (let rIdx = 0; rIdx < existingRowCount; rIdx++) {
+            const lbls = rowKeyLabels.get(rowKeyOrder[rIdx]) ?? [rowKeyOrder[rIdx]];
+            const k = (lbls[0] ?? rowKeyOrder[rIdx]).trim().toLowerCase();
+            if (k) itemRows.push({ rIdx, itemKey: k });
+          }
+          const newRowVals: number[] = [];
+          for (let j = 0; j < colKeyOrder.length; j++) {
+            const itemMap = new Map<string, number>();
+            for (const { rIdx, itemKey } of itemRows) {
+              itemMap.set(itemKey, (itemMap.get(itemKey) ?? 0) + rawMatrix[rIdx][j]);
+            }
+            newRowVals.push(evaluatePivotCalculatedFormula(formula, itemMap));
+          }
+          const totMap = new Map<string, number>();
+          for (const { rIdx, itemKey } of itemRows) {
+            totMap.set(itemKey, (totMap.get(itemKey) ?? 0) + rawRowTotals[rIdx]);
+          }
+          const newRowIdx = rowKeyOrder.length;
+          const paddedLabels = rowDimCols.map((_, idx) => (idx === 0 ? itemName : ''));
+          rowKeyOrder.push(itemName);
+          rowKeyLabels.set(itemName, paddedLabels);
+          calculatedRowIndices.add(newRowIdx);
+          rawMatrix.push(newRowVals);
+          cellSourceRows.push(colKeyOrder.map(() => []));
+          rawRowTotals.push(evaluatePivotCalculatedFormula(formula, totMap));
+          valueSpecs.forEach((_vs, vsIdx) => {
+            const vsMap = new Map<string, number>();
+            for (const { rIdx, itemKey } of itemRows) {
+              vsMap.set(itemKey, (vsMap.get(itemKey) ?? 0) + vsRowTotals[vsIdx][rIdx]);
+            }
+            vsRowTotals[vsIdx].push(evaluatePivotCalculatedFormula(formula, vsMap));
+          });
+          rowSourceRows.push([]);
+        }
+      } else {
+        // Multi-level row dimension: evaluate calculated item within each distinct parent prefix
+        const prefixes = new Map<string, { prefixLabels: string[]; rows: Array<{ rIdx: number; itemKey: string }> }>();
+        for (let rIdx = 0; rIdx < existingRowCount; rIdx++) {
+          const lbls = rowKeyLabels.get(rowKeyOrder[rIdx]) ?? [rowKeyOrder[rIdx]];
+          const prefixLabels = lbls.slice(0, rowPos);
+          const pKey = prefixLabels.join(' / ');
+          const itemKey = (lbls[rowPos] ?? '').trim().toLowerCase();
+          if (!prefixes.has(pKey)) {
+            prefixes.set(pKey, { prefixLabels, rows: [] });
+          }
+          if (itemKey) prefixes.get(pKey)!.rows.push({ rIdx, itemKey });
+        }
+        for (const { prefixLabels, rows: pRows } of prefixes.values()) {
+          const fullLabels = rowDimCols.map((_, idx) =>
+            idx < rowPos ? (prefixLabels[idx] ?? '') : idx === rowPos ? itemName : ''
+          );
+          const fullKey = fullLabels.filter(Boolean).join(' / ');
+          if (rowKeyLabels.has(fullKey)) continue;
+          const newRowVals = colKeyOrder.map((_ck, j) => {
+            const itemMap = new Map<string, number>();
+            for (const { rIdx, itemKey } of pRows) {
+              itemMap.set(itemKey, (itemMap.get(itemKey) ?? 0) + rawMatrix[rIdx][j]);
+            }
+            return evaluatePivotCalculatedFormula(formula, itemMap);
+          });
+          const totMap = new Map<string, number>();
+          for (const { rIdx, itemKey } of pRows) {
+            totMap.set(itemKey, (totMap.get(itemKey) ?? 0) + rawRowTotals[rIdx]);
+          }
+          const newRowIdx = rowKeyOrder.length;
+          rowKeyOrder.push(fullKey);
+          rowKeyLabels.set(fullKey, fullLabels);
+          calculatedRowIndices.add(newRowIdx);
+          rawMatrix.push(newRowVals);
+          cellSourceRows.push(colKeyOrder.map(() => []));
+          rawRowTotals.push(evaluatePivotCalculatedFormula(formula, totMap));
+          valueSpecs.forEach((_vs, vsIdx) => {
+            const vsMap = new Map<string, number>();
+            for (const { rIdx, itemKey } of pRows) {
+              vsMap.set(itemKey, (vsMap.get(itemKey) ?? 0) + vsRowTotals[vsIdx][rIdx]);
+            }
+            vsRowTotals[vsIdx].push(evaluatePivotCalculatedFormula(formula, vsMap));
+          });
+          rowSourceRows.push([]);
+        }
+      }
     }
   }
 
@@ -708,19 +967,30 @@ export function buildPivotTableSheetData(
       r: { s: 1, cl: { rgb: '#e3e5ea' } },
     },
   };
-  const isPercentMode =
-    showAs === 'percentOfGrandTotal' || showAs === 'percentOfRow' || showAs === 'percentOfColumn';
-  const bodyNumStyle: IStyleData = {
+  const plainBodyNumStyle: IStyleData = {
     ...bodyTextStyle,
     ht: 3,
-    ...(isPercentMode ? { n: { pattern: '0.00%' } } : {}),
   };
-  const totalStyle: IStyleData = {
-    ...bodyNumStyle,
+  const pctBodyNumStyle: IStyleData = {
+    ...plainBodyNumStyle,
+    n: { pattern: '0.00%' },
+  };
+  const bodyNumStyle: IStyleData = isPercentShowAs(primaryShowAs)
+    ? pctBodyNumStyle
+    : plainBodyNumStyle;
+  const plainTotalStyle: IStyleData = {
+    ...plainBodyNumStyle,
     bl: BooleanNumber.TRUE,
     bg: { rgb: '#f3f5ff' },
     cl: { rgb: '#2c53f1' },
   };
+  const pctTotalStyle: IStyleData = {
+    ...pctBodyNumStyle,
+    bl: BooleanNumber.TRUE,
+    bg: { rgb: '#f3f5ff' },
+    cl: { rgb: '#2c53f1' },
+  };
+  const totalStyle: IStyleData = isPercentShowAs(primaryShowAs) ? pctTotalStyle : plainTotalStyle;
 
   const outCells: IObjectMatrixPrimitiveType<ICellData> = {};
   const rowTotalColIdx = showTotals ? rowDimCols.length + colKeyOrder.length : -1;
@@ -765,137 +1035,144 @@ export function buildPivotTableSheetData(
     };
   });
 
-  // Pre-compute raw aggregated matrix + source row provenance
   const R = rowKeyOrder.length;
   const C = colKeyOrder.length;
-  const rawMatrix: number[][] = Array.from({ length: R }, () => new Array<number>(C).fill(0));
-  const cellSourceRows: number[][][] = Array.from({ length: R }, () =>
-    Array.from({ length: C }, () => [])
-  );
-  const rawRowTotals: number[] = new Array<number>(R).fill(0);
-  const rowSourceRows: number[][] = Array.from({ length: R }, () => []);
-  const colAllValues = new Map<string, number[]>();
-  const colAllSourceRows = new Map<string, number[]>();
-  const grandAllValues: number[] = [];
-  const grandAllSourceRows: number[] = [];
 
-  rowKeyOrder.forEach((rKey, rIdx) => {
-    const rowVals: number[] = [];
-    const rSrcRows: number[] = [];
-    colKeyOrder.forEach((cKey, j) => {
-      const colAgg = colKeyAggMap.get(cKey) ?? aggFn;
-      const bId = `${rKey}__||__${cKey}`;
-      const vals = buckets.get(bId) ?? [];
-      const sRows = bucketSourceRows.get(bId) ?? [];
-      rawMatrix[rIdx][j] = vals.length > 0 ? aggregateNumbers(vals, colAgg) : 0;
-      cellSourceRows[rIdx][j] = sRows;
-      rowVals.push(...vals);
-      rSrcRows.push(...sRows);
-
-      if (!colAllValues.has(cKey)) colAllValues.set(cKey, []);
-      if (!colAllSourceRows.has(cKey)) colAllSourceRows.set(cKey, []);
-      colAllValues.get(cKey)!.push(...vals);
-      colAllSourceRows.get(cKey)!.push(...sRows);
-
-      grandAllValues.push(...vals);
-      grandAllSourceRows.push(...sRows);
-    });
-    rawRowTotals[rIdx] = rowVals.length > 0 ? aggregateNumbers(rowVals, aggFn) : 0;
-    rowSourceRows[rIdx] = Array.from(new Set(rSrcRows));
-  });
-
-  const rawColTotals: number[] = colKeyOrder.map((cKey) => {
-    const colAgg = colKeyAggMap.get(cKey) ?? aggFn;
-    const vals = colAllValues.get(cKey) ?? [];
-    return vals.length > 0 ? aggregateNumbers(vals, colAgg) : 0;
-  });
-  const rawGrandTotal = grandAllValues.length > 0 ? aggregateNumbers(grandAllValues, aggFn) : 0;
-
-  // Compute `valueShowAs` transformed values
+  // Compute per-column `showValuesAs` / `valueShowAs` transformed values
   const displayMatrix: number[][] = Array.from({ length: R }, () => new Array<number>(C).fill(0));
   const displayRowTotals: number[] = new Array<number>(R).fill(0);
   const displayColTotals: number[] = new Array<number>(C).fill(0);
   let displayGrandTotal = rawGrandTotal;
+  const nonCalcRowIndices = Array.from({ length: R }, (_, idx) => idx).filter(
+    (idx) => !calculatedRowIndices.has(idx)
+  );
 
-  if (showAs === 'percentOfGrandTotal') {
-    for (let rIdx = 0; rIdx < R; rIdx++) {
-      for (let j = 0; j < C; j++) {
-        displayMatrix[rIdx][j] =
-          rawGrandTotal !== 0 ? roundStat(rawMatrix[rIdx][j] / rawGrandTotal) : 0;
+  for (let j = 0; j < C; j++) {
+    const cKey = colKeyOrder[j];
+    const vsIdx = colKeySpecIdxMap.get(cKey) ?? 0;
+    const colShowAs = valueSpecs[vsIdx]?.showAs ?? primaryShowAs;
+    const gTot = vsGrandTotals[vsIdx] ?? rawGrandTotal;
+    const cTot = rawColTotals[j];
+
+    if (colShowAs === 'percentOfGrandTotal') {
+      for (let rIdx = 0; rIdx < R; rIdx++) {
+        displayMatrix[rIdx][j] = gTot !== 0 ? roundStat(rawMatrix[rIdx][j] / gTot) : 0;
       }
-      displayRowTotals[rIdx] =
-        rawGrandTotal !== 0 ? roundStat(rawRowTotals[rIdx] / rawGrandTotal) : 0;
-    }
-    for (let j = 0; j < C; j++) {
-      displayColTotals[j] =
-        rawGrandTotal !== 0 ? roundStat(rawColTotals[j] / rawGrandTotal) : 0;
-    }
-    displayGrandTotal = rawGrandTotal !== 0 ? 1 : 0;
-  } else if (showAs === 'percentOfRow') {
-    for (let rIdx = 0; rIdx < R; rIdx++) {
-      const rTot = rawRowTotals[rIdx];
-      for (let j = 0; j < C; j++) {
+      displayColTotals[j] = gTot !== 0 ? roundStat(cTot / gTot) : 0;
+    } else if (colShowAs === 'percentOfRow') {
+      for (let rIdx = 0; rIdx < R; rIdx++) {
+        const rTot = vsRowTotals[vsIdx]?.[rIdx] ?? rawRowTotals[rIdx];
         displayMatrix[rIdx][j] = rTot !== 0 ? roundStat(rawMatrix[rIdx][j] / rTot) : 0;
       }
-      displayRowTotals[rIdx] = rTot !== 0 ? 1 : 0;
-    }
-    for (let j = 0; j < C; j++) {
-      displayColTotals[j] =
-        rawGrandTotal !== 0 ? roundStat(rawColTotals[j] / rawGrandTotal) : 0;
-    }
-    displayGrandTotal = rawGrandTotal !== 0 ? 1 : 0;
-  } else if (showAs === 'percentOfColumn') {
-    for (let j = 0; j < C; j++) {
-      const cTot = rawColTotals[j];
+      displayColTotals[j] = gTot !== 0 ? roundStat(cTot / gTot) : 0;
+    } else if (colShowAs === 'percentOfColumn') {
       for (let rIdx = 0; rIdx < R; rIdx++) {
         displayMatrix[rIdx][j] = cTot !== 0 ? roundStat(rawMatrix[rIdx][j] / cTot) : 0;
       }
       displayColTotals[j] = cTot !== 0 ? 1 : 0;
+    } else if (colShowAs === 'runningTotal') {
+      let acc = 0;
+      for (let rIdx = 0; rIdx < R; rIdx++) {
+        if (calculatedRowIndices.has(rIdx)) {
+          displayMatrix[rIdx][j] = rawMatrix[rIdx][j];
+        } else {
+          acc = roundStat(acc + rawMatrix[rIdx][j]);
+          displayMatrix[rIdx][j] = acc;
+        }
+      }
+      displayColTotals[j] = acc;
+    } else if (colShowAs === 'rankDesc') {
+      const refSlice = nonCalcRowIndices.map((idx) => rawMatrix[idx][j]);
+      for (let rIdx = 0; rIdx < R; rIdx++) {
+        const cur = rawMatrix[rIdx][j];
+        displayMatrix[rIdx][j] = 1 + refSlice.filter((v) => v > cur).length;
+      }
+      displayColTotals[j] = cTot;
+    } else if (colShowAs === 'rankAsc') {
+      const refSlice = nonCalcRowIndices.map((idx) => rawMatrix[idx][j]);
+      for (let rIdx = 0; rIdx < R; rIdx++) {
+        const cur = rawMatrix[rIdx][j];
+        displayMatrix[rIdx][j] = 1 + refSlice.filter((v) => v < cur).length;
+      }
+      displayColTotals[j] = cTot;
+    } else if (colShowAs === 'diffFromPrev') {
+      let prevVal: number | null = null;
+      for (let rIdx = 0; rIdx < R; rIdx++) {
+        if (calculatedRowIndices.has(rIdx)) {
+          displayMatrix[rIdx][j] = rawMatrix[rIdx][j];
+        } else if (prevVal === null) {
+          displayMatrix[rIdx][j] = 0;
+          prevVal = rawMatrix[rIdx][j];
+        } else {
+          displayMatrix[rIdx][j] = roundStat(rawMatrix[rIdx][j] - prevVal);
+          prevVal = rawMatrix[rIdx][j];
+        }
+      }
+      displayColTotals[j] = cTot;
+    } else {
+      for (let rIdx = 0; rIdx < R; rIdx++) {
+        displayMatrix[rIdx][j] = rawMatrix[rIdx][j];
+      }
+      displayColTotals[j] = cTot;
     }
+  }
+
+  // Row Totals & Grand Total display transformation using primary `showAs`
+  if (primaryShowAs === 'percentOfGrandTotal' || primaryShowAs === 'percentOfColumn') {
     for (let rIdx = 0; rIdx < R; rIdx++) {
       displayRowTotals[rIdx] =
         rawGrandTotal !== 0 ? roundStat(rawRowTotals[rIdx] / rawGrandTotal) : 0;
     }
     displayGrandTotal = rawGrandTotal !== 0 ? 1 : 0;
-  } else if (showAs === 'runningTotal') {
-    for (let j = 0; j < C; j++) {
-      let acc = 0;
-      for (let rIdx = 0; rIdx < R; rIdx++) {
-        acc = roundStat(acc + rawMatrix[rIdx][j]);
-        displayMatrix[rIdx][j] = acc;
-      }
-      displayColTotals[j] = acc;
+  } else if (primaryShowAs === 'percentOfRow') {
+    for (let rIdx = 0; rIdx < R; rIdx++) {
+      displayRowTotals[rIdx] = rawRowTotals[rIdx] !== 0 ? 1 : 0;
     }
+    displayGrandTotal = rawGrandTotal !== 0 ? 1 : 0;
+  } else if (primaryShowAs === 'runningTotal') {
     let rowAcc = 0;
     for (let rIdx = 0; rIdx < R; rIdx++) {
-      rowAcc = roundStat(rowAcc + rawRowTotals[rIdx]);
-      displayRowTotals[rIdx] = rowAcc;
+      if (calculatedRowIndices.has(rIdx)) {
+        displayRowTotals[rIdx] = rawRowTotals[rIdx];
+      } else {
+        rowAcc = roundStat(rowAcc + rawRowTotals[rIdx]);
+        displayRowTotals[rIdx] = rowAcc;
+      }
     }
     displayGrandTotal = rowAcc;
-  } else if (showAs === 'rankDesc') {
-    for (let j = 0; j < C; j++) {
-      const colSlice = rawMatrix.map((row) => row[j]);
-      for (let rIdx = 0; rIdx < R; rIdx++) {
-        const cur = rawMatrix[rIdx][j];
-        displayMatrix[rIdx][j] = 1 + colSlice.filter((v) => v > cur).length;
-      }
-      displayColTotals[j] = rawColTotals[j];
-    }
+  } else if (primaryShowAs === 'rankDesc') {
+    const refTotals = nonCalcRowIndices.map((idx) => rawRowTotals[idx]);
     for (let rIdx = 0; rIdx < R; rIdx++) {
       const cur = rawRowTotals[rIdx];
-      displayRowTotals[rIdx] = 1 + rawRowTotals.filter((v) => v > cur).length;
+      displayRowTotals[rIdx] = 1 + refTotals.filter((v) => v > cur).length;
+    }
+    displayGrandTotal = rawGrandTotal;
+  } else if (primaryShowAs === 'rankAsc') {
+    const refTotals = nonCalcRowIndices.map((idx) => rawRowTotals[idx]);
+    for (let rIdx = 0; rIdx < R; rIdx++) {
+      const cur = rawRowTotals[rIdx];
+      displayRowTotals[rIdx] = 1 + refTotals.filter((v) => v < cur).length;
+    }
+    displayGrandTotal = rawGrandTotal;
+  } else if (primaryShowAs === 'diffFromPrev') {
+    let prevRowTot: number | null = null;
+    for (let rIdx = 0; rIdx < R; rIdx++) {
+      if (calculatedRowIndices.has(rIdx)) {
+        displayRowTotals[rIdx] = rawRowTotals[rIdx];
+      } else if (prevRowTot === null) {
+        displayRowTotals[rIdx] = 0;
+        prevRowTot = rawRowTotals[rIdx];
+      } else {
+        displayRowTotals[rIdx] = roundStat(rawRowTotals[rIdx] - prevRowTot);
+        prevRowTot = rawRowTotals[rIdx];
+      }
     }
     displayGrandTotal = rawGrandTotal;
   } else {
     for (let rIdx = 0; rIdx < R; rIdx++) {
-      for (let j = 0; j < C; j++) {
-        displayMatrix[rIdx][j] = rawMatrix[rIdx][j];
-      }
       displayRowTotals[rIdx] = rawRowTotals[rIdx];
     }
-    for (let j = 0; j < C; j++) {
-      displayColTotals[j] = rawColTotals[j];
-    }
+    displayGrandTotal = rawGrandTotal;
   }
 
   // Write Body Rows
@@ -907,11 +1184,13 @@ export function buildPivotTableSheetData(
       outCells[targetR][cOff + i] = { v: lbl, t: CellValueType.STRING, s: bodyTextStyle };
     });
 
-    colKeyOrder.forEach((_cKey, j) => {
+    colKeyOrder.forEach((cKey, j) => {
+      const vsIdx = colKeySpecIdxMap.get(cKey) ?? 0;
+      const colShowAs = valueSpecs[vsIdx]?.showAs ?? primaryShowAs;
       outCells[targetR][cOff + rowDimCols.length + j] = {
         v: displayMatrix[rIdx][j],
         t: CellValueType.NUMBER,
-        s: bodyNumStyle,
+        s: isPercentShowAs(colShowAs) ? pctBodyNumStyle : plainBodyNumStyle,
         custom: { yudaoPivotSourceRows: cellSourceRows[rIdx][j] },
       };
     });
@@ -932,7 +1211,7 @@ export function buildPivotTableSheetData(
         outCells[targetR][cOff + calcColStartIdx + k] = {
           v: calcVal,
           t: CellValueType.NUMBER,
-          s: bodyNumStyle,
+          s: plainBodyNumStyle,
           custom: {
             yudaoPivotSourceRows: rowSourceRows[rIdx],
             yudaoPivotCalculatedField: cf.name,
@@ -946,15 +1225,17 @@ export function buildPivotTableSheetData(
   if (showTotals) {
     const sumRow = rOff + 2 + rowKeyOrder.length;
     outCells[sumRow] = {};
-    outCells[sumRow][cOff] = { v: '列总计', t: CellValueType.STRING, s: { ...totalStyle, ht: 1 } };
+    outCells[sumRow][cOff] = { v: '列总计', t: CellValueType.STRING, s: { ...plainTotalStyle, ht: 1 } };
     for (let i = 1; i < rowDimCols.length; i++) {
-      outCells[sumRow][cOff + i] = { v: '', t: CellValueType.STRING, s: totalStyle };
+      outCells[sumRow][cOff + i] = { v: '', t: CellValueType.STRING, s: plainTotalStyle };
     }
     colKeyOrder.forEach((cKey, j) => {
+      const vsIdx = colKeySpecIdxMap.get(cKey) ?? 0;
+      const colShowAs = valueSpecs[vsIdx]?.showAs ?? primaryShowAs;
       outCells[sumRow][cOff + rowDimCols.length + j] = {
         v: displayColTotals[j],
         t: CellValueType.NUMBER,
-        s: totalStyle,
+        s: isPercentShowAs(colShowAs) ? pctTotalStyle : plainTotalStyle,
         custom: { yudaoPivotSourceRows: colAllSourceRows.get(cKey) ?? [] },
       };
     });

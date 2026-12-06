@@ -143,7 +143,19 @@ import {
   UngroupSheetOutlineCommand,
   validateSheetFillForm,
   validateSheetFillFormAsync,
+  YUDAO_SHEETS_NAMED_FUNCTIONS,
+  YUDAO_SHEETS_SLICERS,
+  YUDAO_SHEETS_TIMELINES,
 } from '@yudaocode/univer-sheets';
+
+import {
+  FChart,
+  FChartBuilder,
+  FSheetSlicer,
+  FSheetSlicerBuilder,
+  FSheetTimeline,
+  FSheetTimelineBuilder,
+} from './f-slicer-timeline-chart';
 
 export class FEnterpriseWorkbook {
   constructor(
@@ -172,12 +184,37 @@ export class FEnterpriseWorkbook {
     return this._commandService;
   }
 
+  private _syncMetadataResources(): void {
+    const internalSnap = (this._workbook as unknown as { _snapshot?: IWorkbookData })._snapshot;
+    if (!internalSnap) return;
+    const meta = this.getTemplateMetadata();
+    const managed = new Set<string>([
+      YUDAO_SHEETS_SLICERS,
+      YUDAO_SHEETS_TIMELINES,
+      YUDAO_SHEETS_NAMED_FUNCTIONS,
+    ]);
+    const others = (internalSnap.resources ?? []).filter((r) => !managed.has(r.name));
+    const next = [...others];
+    if (meta.slicers && meta.slicers.length > 0) {
+      next.push({ name: YUDAO_SHEETS_SLICERS, data: JSON.stringify(meta.slicers) });
+    }
+    if (meta.timelines && meta.timelines.length > 0) {
+      next.push({ name: YUDAO_SHEETS_TIMELINES, data: JSON.stringify(meta.timelines) });
+    }
+    if (meta.namedFunctions && meta.namedFunctions.length > 0) {
+      next.push({ name: YUDAO_SHEETS_NAMED_FUNCTIONS, data: JSON.stringify(meta.namedFunctions) });
+    }
+    internalSnap.resources = next;
+  }
+
   save(): IWorkbookData {
+    this._syncMetadataResources();
     return this._workbook.save();
   }
 
   setTemplateMetadata(metadata: ISheetTemplateMetadata): void {
     this._injector.get(ISheetTemplateService).setTemplateMetadata(this.getId(), metadata);
+    this._syncMetadataResources();
   }
 
   getTemplateMetadata(): ISheetTemplateMetadata {
@@ -261,6 +298,10 @@ export class FEnterpriseWorkbook {
     return detailId;
   }
 
+  newSlicer(): FSheetSlicerBuilder {
+    return new FSheetSlicerBuilder(this);
+  }
+
   addOrUpdateSlicer(slicer: ISheetSlicerConfig): boolean {
     return this._commandService.syncExecuteCommand(AddOrUpdateSheetSlicerCommand.id, {
       unitId: this.getId(),
@@ -275,20 +316,33 @@ export class FEnterpriseWorkbook {
     });
   }
 
-  getSlicers(sheetId?: string): ISheetSlicerConfig[] {
-    return this._injector.get(ISheetTemplateService).getSlicers(this.getId(), sheetId);
+  getSlicers(subUnitId?: string): FSheetSlicer[] {
+    return this._injector
+      .get(ISheetTemplateService)
+      .getSlicers(this.getId(), subUnitId)
+      .map((cfg) => new FSheetSlicer(this, cfg));
   }
 
-  getSlicerById(slicerId: string): ISheetSlicerConfig | undefined {
-    return this._injector.get(ISheetTemplateService).getSlicerById(this.getId(), slicerId);
+  getSlicerById(slicerId: string): FSheetSlicer | undefined {
+    const cfg = this._injector.get(ISheetTemplateService).getSlicerById(this.getId(), slicerId);
+    return cfg ? new FSheetSlicer(this, cfg) : undefined;
   }
 
-  applySlicerSelection(slicerId: string, selectedValues?: string[]): boolean {
+  applySlicerSelection(
+    slicerId: string,
+    selectedValues?: string[],
+    selectionMode?: 'include' | 'exclude'
+  ): boolean {
     return this._commandService.syncExecuteCommand(ApplySheetSlicerSelectionCommand.id, {
       unitId: this.getId(),
       slicerId,
       selectedValues,
+      selectionMode,
     });
+  }
+
+  newTimeline(): FSheetTimelineBuilder {
+    return new FSheetTimelineBuilder(this);
   }
 
   addOrUpdateTimeline(timeline: ISheetTimelineConfig): boolean {
@@ -305,12 +359,16 @@ export class FEnterpriseWorkbook {
     });
   }
 
-  getTimelines(sheetId?: string): ISheetTimelineConfig[] {
-    return this._injector.get(ISheetTemplateService).getTimelines(this.getId(), sheetId);
+  getTimelines(subUnitId?: string): FSheetTimeline[] {
+    return this._injector
+      .get(ISheetTemplateService)
+      .getTimelines(this.getId(), subUnitId)
+      .map((cfg) => new FSheetTimeline(this, cfg));
   }
 
-  getTimelineById(timelineId: string): ISheetTimelineConfig | undefined {
-    return this._injector.get(ISheetTemplateService).getTimelineById(this.getId(), timelineId);
+  getTimelineById(timelineId: string): FSheetTimeline | undefined {
+    const cfg = this._injector.get(ISheetTemplateService).getTimelineById(this.getId(), timelineId);
+    return cfg ? new FSheetTimeline(this, cfg) : undefined;
   }
 
   applyTimelineFilter(timelineId: string, startDate?: string, endDate?: string): boolean {
@@ -661,8 +719,22 @@ export class FEnterpriseWorkbook {
     return generated;
   }
 
-  getCharts(): ISheetFloatingChart[] {
-    return this._injector.get(ISheetTemplateService).getCharts(this.getId());
+  newChart(): FChartBuilder {
+    return new FChartBuilder(this);
+  }
+
+  getCharts(subUnitId?: string): FChart[] {
+    const all = this._injector.get(ISheetTemplateService).getCharts(this.getId());
+    const filtered = subUnitId ? all.filter((c) => c.sheetId === subUnitId) : all;
+    return filtered.map((cfg) => new FChart(this, cfg));
+  }
+
+  getChartById(chartId: string): FChart | undefined {
+    const cfg = this._injector
+      .get(ISheetTemplateService)
+      .getCharts(this.getId())
+      .find((c) => c.id === chartId);
+    return cfg ? new FChart(this, cfg) : undefined;
   }
 
   addOrUpdateChart(chart: ISheetFloatingChart): void {
@@ -922,15 +994,16 @@ export class FEnterpriseWorkbook {
   }
 
   insertChartSheet(
-    chartConfig: Partial<ISheetFloatingChart> &
-      Pick<ISheetFloatingChart, 'chartType' | 'categoryRange' | 'valueRange'>,
-    options?: { name?: string }
+    chartConfig: Partial<ISheetFloatingChart> & Pick<ISheetFloatingChart, 'chartType'>,
+    sheetNameOrOptions?: string | { name?: string }
   ): string | null {
+    const resolvedName =
+      typeof sheetNameOrOptions === 'string' ? sheetNameOrOptions : sheetNameOrOptions?.name;
     let chartSheetId: string | null = null;
     this._commandService.syncExecuteCommand(InsertChartSheetCommand.id, {
       unitId: this.getId(),
       chart: chartConfig,
-      name: options?.name,
+      name: resolvedName,
       onResult: (newId: string | null) => {
         chartSheetId = newId;
       },

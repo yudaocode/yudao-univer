@@ -22,7 +22,8 @@ import {
   colIndexToLetter,
   evaluateWorksheetConditionalVisuals,
   ExpandSheetOutlineToLevelCommand,
-  extractSlicerMembers,
+  extractSlicerMemberItems,
+  extractTimelineBuckets,
   getCellYudaoMeta,
   hasCellPlaceholder,
   type IConditionalFormatEvalResult,
@@ -34,7 +35,9 @@ import {
   type ISheetPrintConfig,
   type ISheetResolvedChartData,
   type ISheetSlicerConfig,
+  type ISheetSlicerItem,
   ISheetTemplateService,
+  type ISheetTimelineBucket,
   type ISheetTimelineConfig,
   parseA1Range,
   RemoveSheetShapeCommand,
@@ -49,6 +52,7 @@ import {
   resolveShapeDisplayText,
   resolveSheetChartData,
   resolveWorksheetPrintConfig,
+  type SheetSlicerSelectionMode,
   type SheetTimelineGranularity,
   ToggleSheetOutlineCollapseCommand,
   UpdateSheetShapeCommand,
@@ -210,7 +214,8 @@ const BuiltinSvgChart: React.FC<{
     cType === 'bubble' ||
     cType === 'scatter' ||
     cType === 'radar' ||
-    chart.yAxisScale === 'log' ||
+    (chart.valueAxisScale ?? chart.yAxisScale) === 'log' ||
+    Boolean(chart.multiLevelCategories ?? chart.multiLevelCategoryAxis) ||
     Boolean(chart.threeD) ||
     chart.radarShape === 'circle' ||
     chart.radarFill !== undefined ||
@@ -1086,15 +1091,71 @@ type ISheetIoAdapterRenderFn = NonNullable<
   ReturnType<ISheetIoService['getAdapter']>['renderChart']
 >;
 
+const ClearFilterSvgIcon: React.FC<{ active?: boolean }> = ({ active }) => (
+  <svg
+    width="12"
+    height="12"
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke={active ? '#2C53F1' : '#7D8698'}
+    strokeWidth="1.5"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    style={{ display: 'block' }}
+  >
+    <path d="M2 3h12L9.5 8.2v4.3L6.5 14V8.2L2 3z" />
+    <path d="M11.5 10.5l3 3M14.5 10.5l-3 3" />
+  </svg>
+);
+
+const CloseCardSvgIcon: React.FC = () => (
+  <svg
+    width="11"
+    height="11"
+    viewBox="0 0 14 14"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.6"
+    strokeLinecap="round"
+    style={{ display: 'block' }}
+  >
+    <path d="M3 3l8 8M11 3l-8 8" />
+  </svg>
+);
+
 const FloatingSlicerCard: React.FC<{
   slicer: ISheetSlicerConfig;
-  members: string[];
+  allItems: ISheetSlicerItem[];
+  totalCount: number;
+  searchPlaceholder: string;
+  clearFilterTitle: string;
+  emptyHint: string;
   onMove: (left: number, top: number) => void;
   onRemove: () => void;
-  onChangeSelection: (selectedValues?: string[]) => void;
-}> = ({ slicer, members, onMove, onRemove, onChangeSelection }) => {
+  onChangeSelection: (selectedValues?: string[], mode?: SheetSlicerSelectionMode) => void;
+}> = ({
+  slicer,
+  allItems,
+  totalCount,
+  searchPlaceholder,
+  clearFilterTitle,
+  emptyHint,
+  onMove,
+  onRemove,
+  onChangeSelection,
+}) => {
+  const [searchText, setSearchText] = useState('');
   const selectedSet = new Set(slicer.selectedValues ?? []);
   const hasActiveFilter = selectedSet.size > 0;
+  const selectionMode: SheetSlicerSelectionMode =
+    slicer.selectionMode === 'exclude' ? 'exclude' : 'include';
+  const showSearch = totalCount > 6;
+
+  const visibleItems = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (!q) return allItems;
+    return allItems.filter((it) => it.value.toLowerCase().includes(q));
+  }, [allItems, searchText]);
 
   const handleDragStart = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -1104,7 +1165,10 @@ const FloatingSlicerCard: React.FC<{
     const origL = slicer.left;
     const origT = slicer.top;
     const onMouseMove = (ev: MouseEvent) => {
-      onMove(Math.max(8, origL + (ev.clientX - startX)), Math.max(8, origT + (ev.clientY - startY)));
+      onMove(
+        Math.max(8, origL + (ev.clientX - startX)),
+        Math.max(8, origT + (ev.clientY - startY))
+      );
     };
     const onMouseUp = () => {
       window.removeEventListener('mousemove', onMouseMove);
@@ -1121,11 +1185,15 @@ const FloatingSlicerCard: React.FC<{
     } else {
       next.add(val);
     }
-    onChangeSelection(next.size > 0 ? Array.from(next) : undefined);
+    onChangeSelection(next.size > 0 ? Array.from(next) : undefined, selectionMode);
   };
+
+  const colCount = Math.max(1, Math.min(4, Math.floor(slicer.columns ?? 1)));
 
   return (
     <div
+      data-testid="yudao-floating-slicer-card"
+      data-slicer-id={slicer.id}
       style={{
         position: 'absolute',
         left: slicer.left,
@@ -1158,75 +1226,125 @@ const FloatingSlicerCard: React.FC<{
           color: '#1B1C1F',
         }}
       >
-        <span>{slicer.title}</span>
-        <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {slicer.title}
+        </span>
+        <span
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{ display: 'inline-flex', gap: 5, alignItems: 'center' }}
+        >
           <button
             type="button"
+            data-testid="yudao-slicer-clear-btn"
+            title={clearFilterTitle}
             disabled={!hasActiveFilter}
-            onClick={() => onChangeSelection(undefined)}
+            onClick={() => onChangeSelection(undefined, 'include')}
             style={{
               border: '1px solid #D2DAFA',
               background: hasActiveFilter ? '#F3F5FF' : '#FFFFFF',
               color: hasActiveFilter ? '#2C53F1' : '#7D8698',
-              fontSize: 10,
               borderRadius: 4,
-              padding: '1px 5px',
+              padding: '2px 5px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
               cursor: hasActiveFilter ? 'pointer' : 'default',
             }}
           >
-            清除
+            <ClearFilterSvgIcon active={hasActiveFilter} />
           </button>
           <button
             type="button"
+            data-testid="yudao-slicer-remove-btn"
             onClick={onRemove}
-            title="移除切片器"
+            title="Remove Slicer"
             style={{
               border: 'none',
               background: 'transparent',
               color: '#7D8698',
               cursor: 'pointer',
-              fontSize: 13,
-              lineHeight: 1,
+              padding: 2,
+              display: 'inline-flex',
+              alignItems: 'center',
             }}
           >
-            ×
+            <CloseCardSvgIcon />
           </button>
         </span>
       </div>
+      {showSearch && (
+        <div style={{ padding: '5px 8px 0 8px' }}>
+          <input
+            type="text"
+            data-testid="yudao-slicer-search-input"
+            value={searchText}
+            placeholder={searchPlaceholder}
+            onChange={(e) => setSearchText(e.target.value)}
+            style={{
+              width: '100%',
+              boxSizing: 'border-box',
+              fontSize: 11,
+              padding: '3px 7px',
+              borderRadius: 5,
+              border: '1px solid #E3E5EA',
+              background: '#F9FAFB',
+              color: '#1B1C1F',
+            }}
+          />
+        </div>
+      )}
       <div
         style={{
           flex: 1,
           minHeight: 0,
           padding: 8,
           overflowY: 'auto',
-          display: 'flex',
-          flexWrap: 'wrap',
+          display: colCount > 1 ? 'grid' : 'flex',
+          gridTemplateColumns: colCount > 1 ? `repeat(${colCount}, minmax(0, 1fr))` : undefined,
+          flexWrap: colCount > 1 ? undefined : 'wrap',
           alignContent: 'flex-start',
           gap: 5,
         }}
       >
-        {members.length === 0 ? (
-          <span style={{ fontSize: 11, color: '#7D8698' }}>暂无可筛选成员</span>
+        {visibleItems.length === 0 ? (
+          <span style={{ fontSize: 11, color: '#7D8698' }}>{emptyHint}</span>
         ) : (
-          members.map((m) => {
-            const active = selectedSet.has(m);
+          visibleItems.map((item) => {
+            const isListed = selectedSet.has(item.value);
+            const active = hasActiveFilter ? item.selected : false;
             return (
               <button
-                key={m}
+                key={item.value}
                 type="button"
-                onClick={() => toggleMember(m)}
+                data-testid={`yudao-slicer-item-${item.value}`}
+                data-selected={item.selected ? 'true' : 'false'}
+                aria-pressed={isListed}
+                onClick={() => toggleMember(item.value)}
                 style={{
-                  border: `1px solid ${active ? '#2C53F1' : '#E3E5EA'}`,
-                  background: active ? '#F3F5FF' : '#F9FAFB',
-                  color: active ? '#2C53F1' : '#31363F',
-                  fontWeight: active ? 600 : 400,
+                  border: `1px solid ${active || isListed ? '#2C53F1' : '#E3E5EA'}`,
+                  background: active
+                    ? '#F3F5FF'
+                    : selectionMode === 'exclude' && isListed
+                      ? '#FEF2F2'
+                      : '#F9FAFB',
+                  color: active
+                    ? '#2C53F1'
+                    : selectionMode === 'exclude' && isListed
+                      ? '#DC2626'
+                      : '#31363F',
+                  fontWeight: active || isListed ? 600 : 400,
                   fontSize: 11,
                   borderRadius: 5,
                   padding: '3px 8px',
                   cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 4,
                 }}
               >
-                {m}
+                <span>{item.value}</span>
+                <span style={{ fontSize: 9.5, opacity: 0.72 }}>({item.count})</span>
               </button>
             );
           })
@@ -1236,13 +1354,37 @@ const FloatingSlicerCard: React.FC<{
   );
 };
 
+const TIMELINE_GRANULARITY_SWITCH_ITEMS: ReadonlyArray<{
+  level: SheetTimelineGranularity;
+  code: 'YEAR' | 'QUARTER' | 'MONTH' | 'DAY';
+}> = [
+  { level: 'year', code: 'YEAR' },
+  { level: 'quarter', code: 'QUARTER' },
+  { level: 'month', code: 'MONTH' },
+  { level: 'day', code: 'DAY' },
+];
+
 const FloatingTimelineCard: React.FC<{
   timeline: ISheetTimelineConfig;
+  buckets: ISheetTimelineBucket[];
+  clearFilterTitle: string;
+  emptyBucketsHint: string;
+  granularityLabels: Record<'YEAR' | 'QUARTER' | 'MONTH' | 'DAY', string>;
   onMove: (left: number, top: number) => void;
   onRemove: () => void;
   onUpdateGranularity: (granularity: SheetTimelineGranularity) => void;
   onApplyFilter: (startDate?: string, endDate?: string) => void;
-}> = ({ timeline, onMove, onRemove, onUpdateGranularity, onApplyFilter }) => {
+}> = ({
+  timeline,
+  buckets,
+  clearFilterTitle,
+  emptyBucketsHint,
+  granularityLabels,
+  onMove,
+  onRemove,
+  onUpdateGranularity,
+  onApplyFilter,
+}) => {
   const hasActiveRange = Boolean(timeline.startDate || timeline.endDate);
 
   const handleDragStart = (e: React.MouseEvent) => {
@@ -1253,7 +1395,10 @@ const FloatingTimelineCard: React.FC<{
     const origL = timeline.left;
     const origT = timeline.top;
     const onMouseMove = (ev: MouseEvent) => {
-      onMove(Math.max(8, origL + (ev.clientX - startX)), Math.max(8, origT + (ev.clientY - startY)));
+      onMove(
+        Math.max(8, origL + (ev.clientX - startX)),
+        Math.max(8, origT + (ev.clientY - startY))
+      );
     };
     const onMouseUp = () => {
       window.removeEventListener('mousemove', onMouseMove);
@@ -1261,6 +1406,21 @@ const FloatingTimelineCard: React.FC<{
     };
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const handleBucketClick = (bucket: ISheetTimelineBucket, shiftKey: boolean) => {
+    if (shiftKey && timeline.startDate) {
+      const curEnd = timeline.endDate || timeline.startDate;
+      const nextStart = bucket.startIso < timeline.startDate ? bucket.startIso : timeline.startDate;
+      const nextEnd = bucket.endIso > curEnd ? bucket.endIso : curEnd;
+      onApplyFilter(nextStart, nextEnd);
+      return;
+    }
+    if (timeline.startDate === bucket.startIso && timeline.endDate === bucket.endIso) {
+      onApplyFilter(undefined, undefined);
+      return;
+    }
+    onApplyFilter(bucket.startIso, bucket.endIso);
   };
 
   const placeholderHint =
@@ -1274,12 +1434,14 @@ const FloatingTimelineCard: React.FC<{
 
   return (
     <div
+      data-testid="yudao-floating-timeline-card"
+      data-timeline-id={timeline.id}
       style={{
         position: 'absolute',
         left: timeline.left,
         top: timeline.top,
         width: timeline.width,
-        height: timeline.height,
+        height: Math.max(96, timeline.height),
         background: '#FFFFFF',
         border: '1px solid #E3E5EA',
         borderRadius: 8,
@@ -1294,114 +1456,180 @@ const FloatingTimelineCard: React.FC<{
       <div
         onMouseDown={handleDragStart}
         style={{
-          padding: '6px 10px',
+          padding: '5px 8px',
           background: '#F9FAFB',
           borderBottom: '1px solid #E3E5EA',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: 4,
           cursor: 'move',
           fontSize: 11.5,
           fontWeight: 600,
           color: '#1B1C1F',
         }}
       >
-        <span>{timeline.title}</span>
-        <span style={{ display: 'inline-flex', gap: 5, alignItems: 'center' }}>
-          <select
-            value={timeline.granularity}
-            onMouseDown={(e) => e.stopPropagation()}
-            onChange={(e) => onUpdateGranularity(e.target.value as SheetTimelineGranularity)}
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {timeline.title}
+        </span>
+        <span
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexShrink: 0 }}
+        >
+          <span
+            data-testid="yudao-timeline-granularity-switcher"
             style={{
-              fontSize: 10.5,
-              border: '1px solid #E3E5EA',
-              background: '#FFFFFF',
-              color: '#31363F',
+              display: 'inline-flex',
               borderRadius: 4,
-              padding: '1px 4px',
+              border: '1px solid #E3E5EA',
+              overflow: 'hidden',
+              background: '#FFFFFF',
             }}
           >
-            <option value="year">按年</option>
-            <option value="quarter">按季</option>
-            <option value="month">按月</option>
-            <option value="day">按日</option>
-          </select>
+            {TIMELINE_GRANULARITY_SWITCH_ITEMS.map(({ level, code }) => {
+              const isCurrent = timeline.granularity === level;
+              return (
+                <button
+                  key={code}
+                  type="button"
+                  data-testid={`yudao-timeline-granularity-${code}`}
+                  aria-pressed={isCurrent}
+                  onClick={() => onUpdateGranularity(level)}
+                  style={{
+                    border: 'none',
+                    background: isCurrent ? '#2C53F1' : 'transparent',
+                    color: isCurrent ? '#FFFFFF' : '#4E5565',
+                    fontSize: 9.5,
+                    fontWeight: isCurrent ? 700 : 500,
+                    padding: '2px 5px',
+                    cursor: 'pointer',
+                    lineHeight: 1.2,
+                  }}
+                >
+                  {granularityLabels[code]}
+                </button>
+              );
+            })}
+          </span>
           <button
             type="button"
+            data-testid="yudao-timeline-clear-btn"
+            title={clearFilterTitle}
             disabled={!hasActiveRange}
             onClick={() => onApplyFilter(undefined, undefined)}
             style={{
               border: '1px solid #D2DAFA',
               background: hasActiveRange ? '#F3F5FF' : '#FFFFFF',
               color: hasActiveRange ? '#2C53F1' : '#7D8698',
-              fontSize: 10,
               borderRadius: 4,
-              padding: '1px 5px',
+              padding: '2px 5px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
               cursor: hasActiveRange ? 'pointer' : 'default',
             }}
           >
-            清除
+            <ClearFilterSvgIcon active={hasActiveRange} />
           </button>
           <button
             type="button"
+            data-testid="yudao-timeline-remove-btn"
             onClick={onRemove}
-            title="移除时间轴"
+            title="Remove Timeline"
             style={{
               border: 'none',
               background: 'transparent',
               color: '#7D8698',
               cursor: 'pointer',
-              fontSize: 13,
-              lineHeight: 1,
+              padding: 2,
+              display: 'inline-flex',
+              alignItems: 'center',
             }}
           >
-            ×
+            <CloseCardSvgIcon />
           </button>
         </span>
       </div>
       <div
+        data-testid="yudao-timeline-buckets"
         style={{
           flex: 1,
-          padding: '8px 10px',
-          display: 'grid',
-          gridTemplateColumns: '1fr auto 1fr',
-          gap: 6,
-          alignItems: 'center',
+          minHeight: 0,
+          padding: '6px 8px',
+          overflowX: 'auto',
+          overflowY: 'auto',
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignContent: 'flex-start',
+          gap: 4,
         }}
       >
-        <input
-          type={timeline.granularity === 'day' ? 'date' : 'text'}
-          value={timeline.startDate ?? ''}
-          placeholder={`起始 (${placeholderHint})`}
-          onChange={(e) => onApplyFilter(e.target.value || undefined, timeline.endDate)}
-          style={{
-            width: '100%',
-            boxSizing: 'border-box',
-            fontSize: 11,
-            padding: '4px 6px',
-            borderRadius: 5,
-            border: '1px solid #E3E5EA',
-            background: '#FFFFFF',
-            color: '#1B1C1F',
-          }}
-        />
-        <span style={{ fontSize: 11, color: '#7D8698' }}>至</span>
-        <input
-          type={timeline.granularity === 'day' ? 'date' : 'text'}
-          value={timeline.endDate ?? ''}
-          placeholder={`结束 (${placeholderHint})`}
-          onChange={(e) => onApplyFilter(timeline.startDate, e.target.value || undefined)}
-          style={{
-            width: '100%',
-            boxSizing: 'border-box',
-            fontSize: 11,
-            padding: '4px 6px',
-            borderRadius: 5,
-            border: '1px solid #E3E5EA',
-            background: '#FFFFFF',
-            color: '#1B1C1F',
-          }}
-        />
+        {buckets.length > 0 ? (
+          buckets.map((bucket) => (
+            <button
+              key={bucket.key}
+              type="button"
+              data-testid={`yudao-timeline-bucket-${bucket.key}`}
+              data-active={bucket.active ? 'true' : 'false'}
+              onClick={(e) => handleBucketClick(bucket, e.shiftKey)}
+              style={{
+                border: `1px solid ${bucket.active ? '#2C53F1' : '#E3E5EA'}`,
+                background: bucket.active ? '#F3F5FF' : '#F9FAFB',
+                color: bucket.active ? '#2C53F1' : '#31363F',
+                fontWeight: bucket.active ? 600 : 400,
+                fontSize: 10.5,
+                borderRadius: 4,
+                padding: '2px 6px',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {bucket.label}
+            </button>
+          ))
+        ) : (
+          <div
+            style={{
+              width: '100%',
+              display: 'grid',
+              gridTemplateColumns: '1fr auto 1fr',
+              gap: 6,
+              alignItems: 'center',
+            }}
+          >
+            <input
+              type={timeline.granularity === 'day' ? 'date' : 'text'}
+              data-testid="yudao-timeline-start-input"
+              value={timeline.startDate ?? ''}
+              placeholder={placeholderHint}
+              onChange={(e) => onApplyFilter(e.target.value || undefined, timeline.endDate)}
+              style={{
+                width: '100%',
+                boxSizing: 'border-box',
+                fontSize: 10.5,
+                padding: '3px 5px',
+                borderRadius: 4,
+                border: '1px solid #E3E5EA',
+              }}
+            />
+            <span style={{ fontSize: 10, color: '#7D8698' }}>{emptyBucketsHint}</span>
+            <input
+              type={timeline.granularity === 'day' ? 'date' : 'text'}
+              data-testid="yudao-timeline-end-input"
+              value={timeline.endDate ?? ''}
+              placeholder={placeholderHint}
+              onChange={(e) => onApplyFilter(timeline.startDate, e.target.value || undefined)}
+              style={{
+                width: '100%',
+                boxSizing: 'border-box',
+                fontSize: 10.5,
+                padding: '3px 5px',
+                borderRadius: 4,
+                border: '1px solid #E3E5EA',
+              }}
+            />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -3174,40 +3402,48 @@ export const SheetRichOverlayHost: React.FC = () => {
       ))}
 
       {/* Interactive Slicer Cards Layer */}
-      {slicers.map((sl) => (
-        <FloatingSlicerCard
-          key={sl.id}
-          slicer={{
-            ...sl,
-            left: sl.left - overlayState.scrollX,
-            top: sl.top - overlayState.scrollY,
-          }}
-          members={extractSlicerMembers(sheetCfg, sl)}
-          onMove={(nextVisL, nextVisT) => {
-            commandService.syncExecuteCommand(AddOrUpdateSheetSlicerCommand.id, {
-              unitId,
-              slicer: {
-                ...sl,
-                left: nextVisL + overlayState.scrollX,
-                top: nextVisT + overlayState.scrollY,
-              },
-            });
-          }}
-          onRemove={() => {
-            commandService.syncExecuteCommand(RemoveSheetSlicerCommand.id, {
-              unitId,
-              slicerId: sl.id,
-            });
-          }}
-          onChangeSelection={(selectedValues) => {
-            commandService.syncExecuteCommand(ApplySheetSlicerSelectionCommand.id, {
-              unitId,
-              slicerId: sl.id,
-              selectedValues,
-            });
-          }}
-        />
-      ))}
+      {slicers.map((sl) => {
+        const itemsRes = extractSlicerMemberItems(sheetCfg, sl);
+        return (
+          <FloatingSlicerCard
+            key={sl.id}
+            slicer={{
+              ...sl,
+              left: sl.left - overlayState.scrollX,
+              top: sl.top - overlayState.scrollY,
+            }}
+            allItems={itemsRes.items}
+            totalCount={itemsRes.total}
+            searchPlaceholder={t('yudaoSheets.overlay.slicerSearchPlaceholder')}
+            clearFilterTitle={t('yudaoSheets.overlay.slicerClearFilterTitle')}
+            emptyHint={t('yudaoSheets.overlay.slicerEmptyHint')}
+            onMove={(nextVisL, nextVisT) => {
+              commandService.syncExecuteCommand(AddOrUpdateSheetSlicerCommand.id, {
+                unitId,
+                slicer: {
+                  ...sl,
+                  left: nextVisL + overlayState.scrollX,
+                  top: nextVisT + overlayState.scrollY,
+                },
+              });
+            }}
+            onRemove={() => {
+              commandService.syncExecuteCommand(RemoveSheetSlicerCommand.id, {
+                unitId,
+                slicerId: sl.id,
+              });
+            }}
+            onChangeSelection={(selectedValues, selectionMode) => {
+              commandService.syncExecuteCommand(ApplySheetSlicerSelectionCommand.id, {
+                unitId,
+                slicerId: sl.id,
+                selectedValues,
+                selectionMode,
+              });
+            }}
+          />
+        );
+      })}
 
       {/* Interactive Date Timeline Cards Layer */}
       {timelines.map((tl) => (
@@ -3217,6 +3453,15 @@ export const SheetRichOverlayHost: React.FC = () => {
             ...tl,
             left: tl.left - overlayState.scrollX,
             top: tl.top - overlayState.scrollY,
+          }}
+          buckets={extractTimelineBuckets(sheetCfg, tl)}
+          clearFilterTitle={t('yudaoSheets.overlay.timelineClearFilterTitle')}
+          emptyBucketsHint={t('yudaoSheets.overlay.timelineEmptyBucketsHint')}
+          granularityLabels={{
+            YEAR: t('yudaoSheets.overlay.granularityYear'),
+            QUARTER: t('yudaoSheets.overlay.granularityQuarter'),
+            MONTH: t('yudaoSheets.overlay.granularityMonth'),
+            DAY: t('yudaoSheets.overlay.granularityDay'),
           }}
           onMove={(nextVisL, nextVisT) => {
             commandService.syncExecuteCommand(AddOrUpdateSheetTimelineCommand.id, {

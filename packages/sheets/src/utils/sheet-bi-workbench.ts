@@ -24,9 +24,13 @@ import type {
   ISheetOutlineGroup,
   ISheetRowStructureDiff,
   ISheetSlicerConfig,
+  ISheetSlicerItem,
+  ISheetSlicerItemsResult,
+  ISheetTimelineBucket,
   ISheetTimelineConfig,
   ISheetWorkbookDiffResult,
   SheetTimelineGranularity,
+  SheetTimelineGranularityInput,
 } from '../types/sheet-report';
 import {
   a1ToCellCoords,
@@ -121,8 +125,21 @@ export function parseFlexibleSheetDate(
   return null;
 }
 
-function toGranularityScalar(d: IParsedSheetDate, granularity: SheetTimelineGranularity): number {
-  switch (granularity) {
+export function normalizeTimelineGranularity(
+  granularity?: SheetTimelineGranularityInput | string
+): SheetTimelineGranularity {
+  const lower = String(granularity ?? 'month').trim().toLowerCase();
+  if (lower === 'year' || lower === 'quarter' || lower === 'month' || lower === 'day') {
+    return lower;
+  }
+  return 'month';
+}
+
+function toGranularityScalar(
+  d: IParsedSheetDate,
+  granularity: SheetTimelineGranularityInput
+): number {
+  switch (normalizeTimelineGranularity(granularity)) {
     case 'year':
       return d.year;
     case 'quarter':
@@ -202,6 +219,165 @@ export function extractSlicerMembers(
     }
   }
   return members;
+}
+
+/**
+ * Extracts paginated distinct slicer member items `{ value, selected, count }[]` + `total`,
+ * honoring `selectionMode` (`'include' | 'exclude'`) and optional case-insensitive `search`.
+ */
+export function extractSlicerMemberItems(
+  sheet: Partial<IWorksheetData> | undefined,
+  slicer: Pick<
+    ISheetSlicerConfig,
+    'sourceRange' | 'columnIndex' | 'selectedValues' | 'selectionMode'
+  >,
+  options?: { start?: number; count?: number; search?: string }
+): ISheetSlicerItemsResult {
+  const counts = new Map<string, number>();
+  const order: string[] = [];
+  if (sheet?.cellData) {
+    const rng = resolveSourceDataRange(slicer.sourceRange, sheet.cellData);
+    if (rng) {
+      for (let r = rng.startRow + 1; r <= rng.endRow; r++) {
+        const raw = resolveSheetCellRawValue(sheet, r, slicer.columnIndex);
+        const val = raw == null ? '' : String(raw).trim();
+        if (!val) continue;
+        if (!counts.has(val)) {
+          counts.set(val, 1);
+          order.push(val);
+        } else {
+          counts.set(val, (counts.get(val) ?? 0) + 1);
+        }
+      }
+    }
+  }
+
+  const selList = Array.isArray(slicer.selectedValues) ? slicer.selectedValues : [];
+  const selSet = new Set(selList.map((v) => String(v).trim()));
+  const mode = slicer.selectionMode === 'exclude' ? 'exclude' : 'include';
+  const hasFilter = selSet.size > 0;
+
+  let allItems: ISheetSlicerItem[] = order.map((val) => ({
+    value: val,
+    count: counts.get(val) ?? 0,
+    selected: !hasFilter ? true : mode === 'exclude' ? !selSet.has(val) : selSet.has(val),
+  }));
+
+  const searchTerm = options?.search?.trim().toLowerCase() ?? '';
+  if (searchTerm) {
+    allItems = allItems.filter((it) => it.value.toLowerCase().includes(searchTerm));
+  }
+
+  const total = allItems.length;
+  const start = Math.max(0, Math.floor(options?.start ?? 0));
+  const slice =
+    options?.count !== undefined
+      ? allItems.slice(start, start + Math.max(0, Math.floor(options.count)))
+      : allItems.slice(start);
+
+  return {
+    items: slice,
+    total,
+    start,
+    count: slice.length,
+  };
+}
+
+/**
+ * Computes chronological period buckets `{ key, label, startIso, endIso, active, recordCount }[]`
+ * for a Date Timeline at its active granularity (`YEAR` / `QUARTER` / `MONTH` / `DAY`).
+ */
+export function extractTimelineBuckets(
+  sheet: Partial<IWorksheetData> | undefined,
+  timeline: Pick<
+    ISheetTimelineConfig,
+    'sourceRange' | 'dateColumnIndex' | 'granularity' | 'startDate' | 'endDate'
+  >
+): ISheetTimelineBucket[] {
+  if (!sheet?.cellData) return [];
+  const rng = resolveSourceDataRange(timeline.sourceRange, sheet.cellData);
+  if (!rng) return [];
+
+  const gran = normalizeTimelineGranularity(timeline.granularity);
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const bucketMap = new Map<
+    number,
+    {
+      scalar: number;
+      key: string;
+      label: string;
+      startIso: string;
+      endIso: string;
+      recordCount: number;
+    }
+  >();
+
+  for (let r = rng.startRow + 1; r <= rng.endRow; r++) {
+    const raw = resolveSheetCellRawValue(sheet, r, timeline.dateColumnIndex);
+    const parsed = parseFlexibleSheetDate(raw, false);
+    if (!parsed) continue;
+    const scalar = toGranularityScalar(parsed, gran);
+    const existing = bucketMap.get(scalar);
+    if (existing) {
+      existing.recordCount++;
+      continue;
+    }
+    let key: string;
+    let label: string;
+    let startIso: string;
+    let endIso: string;
+    if (gran === 'year') {
+      key = `${parsed.year}`;
+      label = `${parsed.year}`;
+      startIso = `${parsed.year}-01-01`;
+      endIso = `${parsed.year}-12-31`;
+    } else if (gran === 'quarter') {
+      const startM = (parsed.quarter - 1) * 3 + 1;
+      const endM = parsed.quarter * 3;
+      const lastDay = new Date(Date.UTC(parsed.year, endM, 0)).getUTCDate();
+      key = `${parsed.year}-Q${parsed.quarter}`;
+      label = `${parsed.year}-Q${parsed.quarter}`;
+      startIso = `${parsed.year}-${pad2(startM)}-01`;
+      endIso = `${parsed.year}-${pad2(endM)}-${pad2(lastDay)}`;
+    } else if (gran === 'month') {
+      const lastDay = new Date(Date.UTC(parsed.year, parsed.month, 0)).getUTCDate();
+      key = `${parsed.year}-${pad2(parsed.month)}`;
+      label = `${parsed.year}-${pad2(parsed.month)}`;
+      startIso = `${parsed.year}-${pad2(parsed.month)}-01`;
+      endIso = `${parsed.year}-${pad2(parsed.month)}-${pad2(lastDay)}`;
+    } else {
+      const iso = `${parsed.year}-${pad2(parsed.month)}-${pad2(parsed.day)}`;
+      key = iso;
+      label = iso;
+      startIso = iso;
+      endIso = iso;
+    }
+    bucketMap.set(scalar, { scalar, key, label, startIso, endIso, recordCount: 1 });
+  }
+
+  const startParsed = timeline.startDate?.trim()
+    ? parseFlexibleSheetDate(timeline.startDate, false)
+    : null;
+  const endParsed = timeline.endDate?.trim()
+    ? parseFlexibleSheetDate(timeline.endDate, true)
+    : null;
+  const minScalar = startParsed ? toGranularityScalar(startParsed, gran) : null;
+  const maxScalar = endParsed ? toGranularityScalar(endParsed, gran) : null;
+  const hasFilter = minScalar !== null || maxScalar !== null;
+
+  return Array.from(bucketMap.values())
+    .sort((a, b) => a.scalar - b.scalar)
+    .map((b) => ({
+      key: b.key,
+      label: b.label,
+      startIso: b.startIso,
+      endIso: b.endIso,
+      active: !hasFilter
+        ? true
+        : (minScalar === null || b.scalar >= minScalar) &&
+          (maxScalar === null || b.scalar <= maxScalar),
+      recordCount: b.recordCount,
+    }));
 }
 
 /**
@@ -312,6 +488,7 @@ export function computeWorksheetVisibilityMaps(input: ISheetVisibilityComputeInp
     .filter((s) => Array.isArray(s.selectedValues) && s.selectedValues.length > 0)
     .map((s) => ({
       slicer: s,
+      mode: s.selectionMode === 'exclude' ? ('exclude' as const) : ('include' as const),
       rng: resolveSourceDataRange(s.sourceRange, sheet.cellData),
       allowed: new Set(s.selectedValues!.map((v) => String(v).trim())),
     }))
@@ -336,13 +513,15 @@ export function computeWorksheetVisibilityMaps(input: ISheetVisibilityComputeInp
   for (const r of managedRows) {
     let hidden = false;
 
-    // 1. Active Slicers (AND intersection)
+    // 1. Active Slicers (AND intersection, honoring 'include' vs 'exclude')
     for (const ps of parsedSlicers) {
       const rng = ps.rng!;
       if (r >= rng.startRow + 1 && r <= rng.endRow) {
         const raw = resolveSheetCellRawValue(sheet, r, ps.slicer.columnIndex);
         const cellStr = raw == null ? '' : String(raw).trim();
-        if (!ps.allowed.has(cellStr)) {
+        const isHiddenBySlicer =
+          ps.mode === 'exclude' ? ps.allowed.has(cellStr) : !ps.allowed.has(cellStr);
+        if (isHiddenBySlicer) {
           hidden = true;
           break;
         }

@@ -735,7 +735,7 @@ export function validateXlsxChartExportability(
   chart: Partial<ISheetFloatingChart> | undefined,
   workbook?: Partial<IWorkbookData> | null
 ): IXlsxChartBuildFailure | null {
-  if (!chart || chart.isChartSheet || !isXlsxNativeChartType(chart.chartType)) {
+  if (!chart || !isXlsxNativeChartType(chart.chartType)) {
     return {
       code: 'UNSUPPORTED_CHART',
       message: `图表类型 ${chart?.chartType ?? 'unknown'} 暂不支持原生 OOXML 图表导出`,
@@ -1006,9 +1006,12 @@ export interface IXlsxChartPartInfo {
   dataLabels?: ISheetChartDataLabels;
   showDataLabels?: boolean;
   multiLevelCategoryAxis?: boolean;
+  multiLevelCategories?: boolean;
   plotVisibleOnly?: boolean;
   yAxisScale?: 'log';
   logBase?: number;
+  valueAxisScale?: 'linear' | 'log';
+  valueAxisLogBase?: number;
   radarFill?: boolean;
 }
 
@@ -1759,7 +1762,16 @@ export function parseXlsxChartPart(
   }
 
   const plotVisOnly = parseOoxmlBoolTag(chartBodyWithoutPlotArea, 'plotVisOnly');
-  const logBase = Number(tagVal(tagBlock(plotArea, 'valAx'), 'logBase'));
+  let logBase = Number.NaN;
+  for (const valAxMatch of plotArea.matchAll(
+    new RegExp(`<${NS}valAx\\b[^>]*>([\\s\\S]*?)</${NS}valAx>`, 'g')
+  )) {
+    const candidate = Number(tagVal(valAxMatch[1], 'logBase'));
+    if (Number.isFinite(candidate) && candidate >= 2) {
+      logBase = candidate;
+      break;
+    }
+  }
 
   return {
     chartType,
@@ -1780,9 +1792,18 @@ export function parseXlsxChartPart(
     ...(parsedErrorBars ? { errorBars: parsedErrorBars } : {}),
     ...(groupDataLabels ? { dataLabels: groupDataLabels } : {}),
     ...(groupDataLabels?.showVal ? { showDataLabels: true } : {}),
-    ...(multiLevelCategoryAxis ? { multiLevelCategoryAxis: true } : {}),
+    ...(multiLevelCategoryAxis
+      ? { multiLevelCategoryAxis: true, multiLevelCategories: true }
+      : {}),
     ...(plotVisOnly === false ? { plotVisibleOnly: false } : {}),
-    ...(Number.isFinite(logBase) && logBase >= 2 ? { yAxisScale: 'log' as const, logBase } : {}),
+    ...(Number.isFinite(logBase) && logBase >= 2
+      ? {
+          yAxisScale: 'log' as const,
+          logBase,
+          valueAxisScale: 'log' as const,
+          valueAxisLogBase: logBase,
+        }
+      : {}),
     ...(radarFill !== undefined ? { radarFill } : {}),
   };
 }
@@ -2067,12 +2088,12 @@ export function buildXlsxChartPartXmlWithResult(
   ownerSheet: Partial<IWorksheetData>,
   workbook: Partial<IWorkbookData>
 ): IXlsxChartBuildResult {
-  if (!chart || chart.isChartSheet) {
+  if (!chart) {
     return {
       ok: false,
       reason: {
         code: 'UNSUPPORTED_CHART',
-        message: '独立图表工作表暂不支持作为浮动图表导出',
+        message: '图表配置为空，无法导出原生 OOXML 图表',
       },
     };
   }
@@ -2322,7 +2343,7 @@ export function buildXlsxChartPartXmlWithResult(
             : chart.categoryRange;
       const catRes = buildCategoryXml(rawCat, baseSheet, workbook, {
         isRowOriented: isRow,
-        multiLevelCategoryAxis: chart.multiLevelCategoryAxis,
+        multiLevelCategoryAxis: Boolean(chart.multiLevelCategories ?? chart.multiLevelCategoryAxis),
       });
       if (!catRes.ok) {
         return { ok: false, reason: catRes.failure };
@@ -2414,7 +2435,7 @@ export function buildXlsxChartPartXmlWithResult(
     const isRows = chart.seriesOrientation === 'rows';
     const catRes = buildCategoryXml(chart.categoryRange, baseSheet, workbook, {
       isRowOriented: isRows,
-      multiLevelCategoryAxis: chart.multiLevelCategoryAxis,
+      multiLevelCategoryAxis: Boolean(chart.multiLevelCategories ?? chart.multiLevelCategoryAxis),
     });
     if (!catRes.ok) {
       return { ok: false, reason: catRes.failure };
@@ -2564,8 +2585,11 @@ export function buildXlsxChartPartXmlWithResult(
   }
 
   const horizontal = spec.barDir === 'bar';
-  const logBase =
-    chart.yAxisScale === 'log' ? Math.min(1000, Math.max(2, Number(chart.logBase) || 10)) : undefined;
+  const isLogAxis = (chart.valueAxisScale ?? chart.yAxisScale) === 'log';
+  const rawLogBase = chart.valueAxisLogBase ?? chart.logBase;
+  const logBase = isLogAxis
+    ? Math.min(1000, Math.max(2, Number(rawLogBase) || 10))
+    : undefined;
   let axesXml = '';
   if (!isPie) {
     if (isXYAxes) {
