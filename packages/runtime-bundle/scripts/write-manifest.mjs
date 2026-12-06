@@ -46,7 +46,7 @@ const sharedChunks = esFiles.filter(
 const manifest = {
   name: pkgJson.name,
   version: pkgJson.version,
-  univerVersion: '1.6.2',
+  univerVersion: '1.6.3',
   generatedAt: new Date().toISOString(),
   entries: {
     index: './lib/es/index.js',

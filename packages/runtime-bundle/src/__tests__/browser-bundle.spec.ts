@@ -16,7 +16,7 @@ describe('@yudaocode/univer-runtime-bundle self-contained browser/ artifact', ()
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     expect(manifest.name).toBe('@yudaocode/univer-runtime-bundle');
     expect(manifest.version).toBe(pkgJson.version);
-    expect(manifest.univer).toBe('1.6.2');
+    expect(manifest.univer).toBe('1.6.3');
     expect(manifest.loader).toBe('index.js');
 
     const expectedApis: Record<string, number> = {
@@ -60,7 +60,7 @@ describe('@yudaocode/univer-runtime-bundle self-contained browser/ artifact', ()
 
     const mod = await import(pathToFileURL(indexPath).href);
     expect(mod.RUNTIME).toEqual({
-      univer: '1.6.2',
+      univer: '1.6.3',
       version: pkgJson.version,
       api: 1,
       entry: 'index',
@@ -319,7 +319,7 @@ describe('@yudaocode/univer-runtime-bundle self-contained browser/ artifact', ()
       // Load real browser entry ('pdf') via supplied manifest: verifies CSS SRI, JS modulepreload SRI, and RUNTIME metadata
       const pdfMod = await loader.loadEntry('pdf');
       expect(pdfMod.RUNTIME).toEqual({
-        univer: '1.6.2',
+        univer: '1.6.3',
         version: pkgJson.version,
         api: 1,
         entry: 'pdf',

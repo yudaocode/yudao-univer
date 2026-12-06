@@ -360,7 +360,7 @@ describe('Runtime Bundle Round 1 Deep Audit Capabilities & Bugfixes', () => {
       expect(
         pkgJson.dependencies?.['@univerjs/docs-hyper-link'] ??
           pkgJson.devDependencies?.['@univerjs/docs-hyper-link']
-      ).toBe('1.6.2');
+      ).toBe('1.6.3');
 
       const { calls } = spyHeadlessRegisterPlugin();
       const fakeContainer = {} as HTMLElement;

@@ -6,12 +6,12 @@
 declare const __YUDAO_RUNTIME_VERSION__: string;
 
 const RUNTIME_VERSION: string =
-  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.220';
+  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.301';
 
 export const DEFAULT_BROWSER_PACKAGE_NAME = '@yudaocode/univer-runtime-bundle';
 
 export const RUNTIME = Object.freeze({
-  univer: '1.6.2',
+  univer: '1.6.3',
   version: RUNTIME_VERSION,
   api: 1,
   entry: 'index',

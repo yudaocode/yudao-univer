@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-docs",
-  "version": "1.6.220",
+  "version": "1.6.301",
   "description": "Univer Docs enterprise enhancement core plugin: structured SDT controls, table row loop & dataset template engine, view mode & pluggable DOCX/Markdown/HTML IO adapter",
   "license": "Apache-2.0",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",
@@ -54,14 +54,14 @@
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {
-    "@univerjs/core": "^1.6.2",
-    "@univerjs/docs": "^1.6.2",
+    "@univerjs/core": "^1.6.3",
+    "@univerjs/docs": "^1.6.3",
     "rxjs": ">=7.0.0"
   },
   "devDependencies": {
-    "@univerjs/core": "1.6.2",
-    "@univerjs/docs": "1.6.2",
-    "@univerjs/engine-render": "1.6.2",
+    "@univerjs/core": "1.6.3",
+    "@univerjs/docs": "1.6.3",
+    "@univerjs/engine-render": "1.6.3",
     "rxjs": "^7.8.1"
   }
 }

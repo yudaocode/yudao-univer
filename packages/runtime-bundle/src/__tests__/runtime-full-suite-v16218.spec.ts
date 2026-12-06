@@ -851,7 +851,7 @@ describe('Runtime Bundle Full 6-Engine & 12-Surface Suite (v1.6.218)', () => {
     ]);
 
     expect(browserBases.RUNTIME).toEqual({
-      univer: '1.6.2',
+      univer: '1.6.3',
       version: pkgJson.version,
       api: 1,
       entry: 'bases',
@@ -863,7 +863,7 @@ describe('Runtime Bundle Full 6-Engine & 12-Surface Suite (v1.6.218)', () => {
     expect(decodedBase.tableOrder.length).toBeGreaterThan(0);
 
     expect(browserSlides.RUNTIME).toEqual({
-      univer: '1.6.2',
+      univer: '1.6.3',
       version: pkgJson.version,
       api: 1,
       entry: 'slides',
@@ -875,7 +875,7 @@ describe('Runtime Bundle Full 6-Engine & 12-Surface Suite (v1.6.218)', () => {
     expect(decodedDeck.slideOrder.length).toBeGreaterThan(0);
 
     expect(browserBoards.RUNTIME).toEqual({
-      univer: '1.6.2',
+      univer: '1.6.3',
       version: pkgJson.version,
       api: 1,
       entry: 'boards',

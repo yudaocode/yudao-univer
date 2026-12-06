@@ -15,9 +15,9 @@ import type { ISheetDatasetField, ISheetDatasetGroup } from '@yudaocode/univer-s
 declare const __YUDAO_RUNTIME_VERSION__: string;
 
 export const BROWSER_RUNTIME_VERSION: string =
-  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.220';
+  typeof __YUDAO_RUNTIME_VERSION__ !== 'undefined' ? __YUDAO_RUNTIME_VERSION__ : '1.6.301';
 
-export const UNIVER_BASE_VERSION = '1.6.2';
+export const UNIVER_BASE_VERSION = '1.6.3';
 
 export const EXTRA_CHINESE_FONTS = [
   '微软雅黑',

@@ -652,7 +652,7 @@ for (const [name, cfg] of Object.entries(ENTRIES)) {
 const manifest = {
   name: pkgJson.name,
   version: VERSION,
-  univer: '1.6.2',
+  univer: '1.6.3',
   loader: 'index.js',
   entries: manifestEntries,
   assets: {
