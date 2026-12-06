@@ -1338,3 +1338,59 @@ export const ApplyBoardTemplateCommand: ICommand<IApplyBoardTemplateCommandParam
     return ok;
   },
 };
+
+// ============================================================================
+// 22. SetBoardFrameConcealedCommand & 23. SetBoardFramePresenterNotesCommand
+// ============================================================================
+
+export interface ISetBoardFrameConcealedCommandParams {
+  unitId?: string;
+  frameId: string;
+  concealed: boolean;
+}
+
+export const SetBoardFrameConcealedCommand: ICommand<ISetBoardFrameConcealedCommandParams> = {
+  id: 'boards.command.set-frame-concealed',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.frameId || typeof params.concealed !== 'boolean') return false;
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    const frame = afterSnapshot.elements[params.frameId];
+    if (!frame || frame.type !== 'frame') return false;
+
+    frame.concealed = params.concealed;
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+export interface ISetBoardFramePresenterNotesCommandParams {
+  unitId?: string;
+  frameId: string;
+  presenterNotes: string | null;
+}
+
+export const SetBoardFramePresenterNotesCommand: ICommand<ISetBoardFramePresenterNotesCommandParams> = {
+  id: 'boards.command.set-frame-presenter-notes',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.frameId) return false;
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    const frame = afterSnapshot.elements[params.frameId];
+    if (!frame || frame.type !== 'frame') return false;
+
+    if (params.presenterNotes === null) {
+      delete frame.presenterNotes;
+    } else {
+      frame.presenterNotes = String(params.presenterNotes);
+    }
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};

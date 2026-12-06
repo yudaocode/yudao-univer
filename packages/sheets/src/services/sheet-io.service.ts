@@ -17,6 +17,7 @@ import {
 import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import { exportOdsBytes, importOdsBytes } from '../exporter/ods-codec';
 import { exportWorkbookToPdfBytes } from '../exporter/sheet-pdf-exporter';
+import { exportXlsbBytes, importXlsbBytes, isXlsbBytes } from '../exporter/xlsb-codec';
 import {
   exportWorkbookToLegacyXlsBytes,
   importLegacyXlsToWorkbook,
@@ -59,6 +60,7 @@ import { exportSheetToDocxBytes } from '../utils/sheet-query-and-analytics';
 
 export type SheetExportFormat =
   | 'xlsx'
+  | 'xlsb'
   | 'xls'
   | 'ods'
   | 'csv'
@@ -70,6 +72,7 @@ export type SheetExportFormat =
 
 export const SHEET_IO_FORMAT_LIST: readonly SheetExportFormat[] = [
   'xlsx',
+  'xlsb',
   'xls',
   'ods',
   'csv',
@@ -82,6 +85,7 @@ export const SHEET_IO_FORMAT_LIST: readonly SheetExportFormat[] = [
 
 const DEFAULT_BROWSER_IMPORT_FORMATS = new Set<string>([
   'xlsx',
+  'xlsb',
   'xls',
   'ods',
   'csv',
@@ -90,6 +94,7 @@ const DEFAULT_BROWSER_IMPORT_FORMATS = new Set<string>([
 ]);
 const DEFAULT_BROWSER_EXPORT_FORMATS = new Set<string>([
   'xlsx',
+  'xlsb',
   'xls',
   'ods',
   'csv',
@@ -149,11 +154,13 @@ export interface ISheetIoFormatTargetCapability {
 export interface ISheetIoCapabilities {
   browser: {
     importXlsx: true;
+    importXlsb: true;
     importXls: true;
     importOds: true;
     importCsv: true;
     importXml: true;
     exportXlsx: true;
+    exportXlsb: true;
     exportXls: true;
     exportOds: true;
     exportCsv: true;
@@ -370,6 +377,7 @@ function normalizeFormatToken(raw: string): string {
 export function inferSheetFileFormat(fileName?: string): SheetExportFormat {
   const lower = String(fileName ?? '').trim().toLowerCase();
   if (lower.endsWith('.xlsx')) return 'xlsx';
+  if (lower.endsWith('.xlsb')) return 'xlsb';
   if (lower.endsWith('.xls')) return 'xls';
   if (lower.endsWith('.ods')) return 'ods';
   if (lower.endsWith('.xml')) return 'xml';
@@ -550,11 +558,13 @@ export function getSheetIoCapabilities(
   return {
     browser: {
       importXlsx: true,
+      importXlsb: true,
       importXls: true,
       importOds: true,
       importCsv: true,
       importXml: true,
       exportXlsx: true,
+      exportXlsb: true,
       exportXls: true,
       exportOds: true,
       exportCsv: true,
@@ -694,6 +704,12 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         throwIfAborted(signal);
         browserWarnings = report.warnings;
         return report.workbookData;
+      }
+
+      if (lower.endsWith('.xlsb')) {
+        const ab = await raceWithAbort(f.arrayBuffer(), signal);
+        throwIfAborted(signal);
+        return importXlsbBytes(new Uint8Array(ab), baseName);
       }
 
       if (lower.endsWith('.xls')) {
@@ -918,11 +934,20 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     options?: ISheetImportOptions & { format?: SheetExportFormat; fileName?: string }
   ): Promise<Partial<IWorkbookData>> {
     if (fileOrBytes instanceof Uint8Array) {
-      const fmt = options?.format ?? inferSheetFileFormat(options?.fileName ?? 'workbook.xlsx');
+      const fmt =
+        options?.format ??
+        (options?.fileName
+          ? inferSheetFileFormat(options.fileName)
+          : isXlsbBytes(fileOrBytes)
+            ? 'xlsb'
+            : 'xlsx');
       const fName = options?.fileName ?? `workbook.${fmt}`;
       if (typeof File !== 'undefined') {
         const fileObj = new File([fileOrBytes as BlobPart], fName);
         return this.importSheet(fileObj, options?.unitId, options);
+      }
+      if (fmt === 'xlsb') {
+        return importXlsbBytes(fileOrBytes, fName.replace(/\.[^.]+$/, ''));
       }
       if (fmt === 'ods') {
         return importOdsBytes(fileOrBytes, fName.replace(/\.[^.]+$/, ''));
@@ -1026,6 +1051,9 @@ export class SheetIoService extends Disposable implements ISheetIoService {
           maxRowsPerSheet: params.printConfig?.maxRowsPerSheet ?? undefined,
           password: params.password,
         });
+      }
+      if (format === 'xlsb') {
+        return exportXlsbBytes(compiledSnap);
       }
       if (format === 'xls') {
         return exportWorkbookToLegacyXlsBytes(compiledSnap);

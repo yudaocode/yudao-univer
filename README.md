@@ -27,19 +27,19 @@
 
 为此，`yudao-univer` 站在 Univer 开源微内核肩膀上，严格遵循 `@univerjs/design` 原生极简视觉规范，采用 **100% Clean-Room 独立研发（Apache-2.0 开源协议，纯宽松协议依赖、零 GPL 传染依赖）**，一次性补齐并贯通 **六大核心办公引擎 + 跨端协同审阅底座**：
 
-1. **① Excel 的深度优化（`@yudaocode/univer-sheets` · 标准 `.xlsx / .ods / .xls / .docx / .pdf`）**：补齐开源版满血 `.xlsx` 原生双向往返（含 **纯前端 `.xlsx` 口令加密与验密解密**、**纯 TS OpenDocument `.ods` 双向无损读写**、**`xl/chartsheets` 独立图表工作表（Chart Sheet）**、**交互式切片器（`FSheetSlicer`）与日期时间轴（`FSheetTimeline`）双向保存**、**`xl/pivotTables` 原生数据透视表（支持占比/累计/排名/环比差 8 类值显示方式与计算项）及联动透视图**、**48 类二维/三维图表、对数坐标轴（`<c:logBase>`）、多级层级分类轴、`<c:trendline>` 趋势线与 `<c:errBars>` 误差线**、**`<x14:sparklineGroups>` 迷你图**、**行列 `outlineLevel` 大纲分级折叠条**、**`<xdr:sp>` 公式驱动浮动形状与智能连接线**、按工作表严格隔离的页面打印配置与可拖拽分页预览线）、**单/双变量模拟运算表与方案管理器**、**操作宏录制回放与 JS 脚本生成**、命名函数（`LAMBDA`）、动态溢出引用（`#`）与类 SQL **`=QUERY()`**；同时深度融合中国式复杂报表与 20 类行式填报。
-2. **② PDF 的从零新增与深化（`@yudaocode/univer-pdfs` · 标准 `.pdf / .docx / .xlsx / .pptx`）**：基于 `UNIVER_PDF` 构建完整版式单元，涵盖 **双版本 PDF 文本与版式差异比对弹窗（`PdfCompareModal`）**、**纯前端 `.pdf -> 可编辑 .docx / .xlsx / .pptx / .csv` 全套转换器**、**智能识别下划线与方框自动生成可填表单域（`AutoDetectPdfFormFieldsCommand`）**、**二进制级主动脚本与元数据脱敏（`sanitizePdfBytes`）**、**PDF/UA 无障碍阅读顺序树（`/StructTreeRoot`）检查与自动修复**、**按页码区间拆分提取与画布 8 手柄拖拽裁切框**、**8 款标准审批动态图章库与五态批注回复线程**、**多级 `/Outlines` 书签树与 `/OCProperties` 图层面板**、**128-bit 口令加密/解密与权限控制**、`AcroForm` + `XFDF/FDF` 双向往返；全面融合 **[pdfme](https://github.com/pdfme/pdfme)** 物理毫米（`mm`）套打、13 类工业条码与 SHA-256 电子签章核验。
-3. **③ Word 的结构化与富块优化（`@yudaocode/univer-docs` · 标准 `.docx / .doc / .rtf / .odt` 引擎）**：*(注：包名沿用上游 `@univerjs/docs` 命名体系，实质为完整的 **A4 分页 Word 文档与 `.docx` 引擎**)* 新增 **纯前端 `.docx` 敏捷口令加密与验密解密（MS-OFFCRYPTO Agile Encryption）**、**跨表格与跨工作簿实时行内数据公式（`FDocumentFormula`，如 `=SUM('[Budget]Q1'!B2:B10)`）**、**多标准学术与公文引文参考文献（`GB/T 7714 / APA / IEEE / MLA` 与 `<b:Sources>` 往返）**、**拼音分组多页术语索引（`XE / INDEX`）**、**多审阅人合同副本修订合并引擎（`combineReviewedDocuments`）**、**双击交互 `SmartArt` 节点树编辑器**、**正文页边行号尺（`<w:lnNumType>`）**、**自动编号题注、图表目录与交叉引用（`SEQ / REF`）**、**画布提示块 / 引用块 / 10 语言语法高亮代码块**、**26 种原生 `word/charts/chart*.xml` 图表双向往返**、**可计算内嵌迷你表格**、**底端实时脚注/尾注栏**，以及 **17 类 `<w:sdt>` 结构化控件与跨页矢量骑缝章**。
-4. **④ Bases 多维关系表格的新增（`@yudaocode/univer-bases` · `.xlsx / .csv / .pdf`）**：基于原生 `UNIVER_BASE` 从零构建多表关系型数据库工作台，支持 **27 种字段类型**（含双向对称关联 `link`、关联查找 `lookup`、多维汇总 `rollup`、计数 `count` 与表级聚合公式），内置 **表格、看板、日历、画廊、带前置依赖连线的甘特图、时间轴、支持条件显隐规则（`visibleWhen`）的表单视图、父子缩进折叠的层级列表视图，以及支持「表格 / 图表 / 图表+表格」三态切换的交叉透视视图（`Pivot View`）**（共 **9 大表视图**），搭配 **12 列自由网格数据仪表盘 2.0（支持交互式全局筛选器 `tableFilter` 跨卡片联动、透视图、公式指标卡与富文本卡）**、**记录级锚定评论回复线程**、**多页中文矢量 `.pdf` 与分页打印导出**、**可视化多步自动化工作流**、**单/双向/多源跨库同步**、**行级读范围脱敏**与完整面向对象 `FBaseTable / FBaseTableRange / FBasePivotView / FBaseDashboard / FBasePermission` 门面体系。
-5. **⑤ Slides 演示文稿的新增（`@yudaocode/univer-slides` · 标准 `.pptx / .pdf / .png`）**：基于原生 `UNIVER_SLIDE` 构建适配 `1.6.x` 的 `16:9 / 4:3 / A4` 幻灯片设计与放映引擎，内置 **纯前端 `.pptx` 敏捷口令加密与解密**、**多图元编组与等比缩放解组（`FGroup` 与 `<p:grpSp>` 双向往返）**、**全稿跨页查找与替换栏（`Ctrl+F` 覆盖正文/表格/图示/编组/备注）**、**二维平面布尔运算合并形状（联合 `union` / 相交 `intersect` / 剪除 `subtract` / 拆分 `fragment`）**、**路径弯曲艺术字（`<a:prstTxWarp>`）**、**页面与元素锚定评论线程**、**无障碍阅读顺序与替代文本检查器**、**演示文稿与单元素细粒度权限（`FPresentationPermission`）**、**跨页平滑变形（Morph）60fps 插值过渡**、**可视化母版版式编辑**、**25 种矢量图表**、**`${}`/`#{}` 数据集超行自动克隆续页**，以及双窗全屏演讲者提词视图。
-6. **⑥ Boards 无限画布白板的新增（`@yudaocode/univer-boards` · `.svg / .pdf / .pptx / .png / .csv`）**：基于原生 `UNIVER_BOARD` 构建无限缩放平移协作白板，新增 **零依赖纯 TS LaTeX 数学公式卡片与便签/图形行内 `$...$` 矢量渲染**、**4 套静态矢量资源模具库（`#resource=` 云架构/BPMN 流程/UI 线框/状态徽章）与 5 套整板场景模板**、**高清多倍率（`1x~4x`）多格式打印与导出弹窗**、**激光笔自动消隐轨迹与分组讨论画框（Breakout Frame）权限绑定**、**私密头脑风暴揭晓**、**全员聚光灯视角跟随**、**配额投票会话与排行榜**、**多页 `.pdf / .pptx` 拆页自动平铺上墙**、**16 种画布图表**，以及 **5 类 Mermaid 代码与原生图元双向互转引擎**。
+1. **① Excel 的深度优化（`@yudaocode/univer-sheets` · 标准 `.xlsx / .xlsb / .ods / .xls / .docx / .pdf`）**：补齐开源版满血 `.xlsx` 原生双向往返（含 **纯前端 `.xlsx` 口令加密与验密解密**、**纯 TS BIFF12 `.xlsb` 二进制工作簿与 OpenDocument `.ods` 双向无损读写**、**`xl/chartsheets` 独立图表工作表（Chart Sheet）**、**交互式切片器（`FSheetSlicer`）与日期时间轴（`FSheetTimeline`）双向保存**、**`xl/pivotTables` 原生数据透视表（支持占比/累计/排名/环比差 8 类值显示方式与计算项）及联动透视图**、**48 类二维/三维图表、对数坐标轴（`<c:logBase>`）、多级层级分类轴、`<c:trendline>` 趋势线与 `<c:errBars>` 误差线**、**`<x14:sparklineGroups>` 迷你图**、**行列 `outlineLevel` 大纲分级折叠条**、**`<xdr:sp>` 公式驱动浮动形状与智能连接线**、按工作表严格隔离的页面打印配置与可拖拽分页预览线）、**单/双变量模拟运算表与方案管理器**、**操作宏录制回放与 JS 脚本生成**、命名函数（`LAMBDA`）、动态溢出引用（`#`）与类 SQL **`=QUERY()`**；同时深度融合中国式复杂报表与 20 类行式填报。
+2. **② PDF 的从零新增与深化（`@yudaocode/univer-pdfs` · 标准 `.pdf / .docx / .xlsx / .pptx`）**：基于 `UNIVER_PDF` 构建完整版式单元，涵盖 **双版本 PDF 文本与版式差异比对弹窗（`PdfCompareModal`）**、**纯前端 `.pdf -> 可编辑 .docx / .xlsx / .pptx / .csv` 全套转换器**、**ISO 32000 PDF Portfolio 文件包（`/Collection`）构建与提取**、**PDF/X-1a 印前预检（低 DPI/极细线/出血安全距）与 `/TrimBox` `/BleedBox` CMYK 套准线输出**、**智能识别下划线与方框自动生成可填表单域（`AutoDetectPdfFormFieldsCommand`）**、**二进制级主动脚本与元数据脱敏（`sanitizePdfBytes`）**、**PDF/UA 无障碍阅读顺序树（`/StructTreeRoot`）检查与自动修复**、**按页码区间拆分提取与画布 8 手柄拖拽裁切框**、**8 款标准审批动态图章库与五态批注回复线程**、**多级 `/Outlines` 书签树与 `/OCProperties` 图层面板**、**128-bit 口令加密/解密与权限控制**、`AcroForm` + `XFDF/FDF` 双向往返；全面融合 **[pdfme](https://github.com/pdfme/pdfme)** 物理毫米（`mm`）套打、13 类工业条码与 SHA-256 电子签章核验。
+3. **③ Word 的结构化与富块优化（`@yudaocode/univer-docs` · 标准 `.docx / .odt / .doc / .rtf` 引擎）**：*(注：包名沿用上游 `@univerjs/docs` 命名体系，实质为完整的 **A4 分页 Word 文档与 `.docx` 引擎**)* 新增 **纯前端 `.docx` 敏捷口令加密与验密解密（MS-OFFCRYPTO Agile Encryption）**、**OpenDocument `.odt` 双向无损读写（`exportDocToOdtBytes / importOdtBytes`）**、**页面边框与装订线（`<w:pgBorders>` / `<w:pgMar w:gutter>`）、小数点/竖线制表位（`decimal / bar`）及 SHA-512 内容摘要数字印鉴**、**跨表格与跨工作簿实时行内数据公式（`FDocumentFormula`）**、**多标准引文参考文献（`GB/T 7714 / APA / IEEE / MLA` 与 `<b:Sources>` 往返）**、**拼音分组多页术语索引（`XE / INDEX`）**、**多审阅人合同副本修订合并引擎（`combineReviewedDocuments`）**、**双击交互 `SmartArt` 节点树编辑器**、**正文页边行号尺（`<w:lnNumType>`）**、**自动编号题注、图表目录与交叉引用（`SEQ / REF`）**、**画布提示块 / 引用块 / 10 语言语法高亮代码块**、**26 种原生 `word/charts/chart*.xml` 图表双向往返**、**可计算内嵌迷你表格**、**底端实时脚注/尾注栏**，以及 **17 类 `<w:sdt>` 结构化控件与跨页矢量骑缝章**。
+4. **④ Bases 多维关系表格的新增（`@yudaocode/univer-bases` · `.xlsx / .csv / .pdf`）**：基于原生 `UNIVER_BASE` 从零构建多表关系型数据库工作台，支持 **27 种字段类型**（含双向对称关联 `link`、关联查找 `lookup`、多维汇总 `rollup`、计数 `count` 与表级聚合公式），内置 **表格、看板、日历、画廊、带前置依赖连线的甘特图、时间轴、支持条件显隐规则（`visibleWhen`）的表单视图、父子缩进折叠的层级列表视图，以及支持「表格 / 图表 / 图表+表格」三态切换的交叉透视视图（`Pivot View`）**（共 **9 大表视图**），搭配 **12 列自由网格数据仪表盘 2.0（支持交互式全局筛选器 `tableFilter` 跨卡片联动、透视图、公式指标卡与富文本卡）**、**记录级锚定评论回复线程**、**口令/域名/有效期受控只读分享包（`createBaseSharedViewLink`）**、**多页中文矢量 `.pdf` 与分页打印导出**、**可视化多步自动化工作流（含沙箱派生转换步骤 `evaluateTransform`）**、**单/双向/多源跨库同步**、**行级读范围脱敏**与完整面向对象 `FBaseTable / FBaseTableRange / FBasePivotView / FBaseDashboard / FBasePermission` 门面体系。
+5. **⑤ Slides 演示文稿的新增（`@yudaocode/univer-slides` · 标准 `.pptx / .pdf / .png`）**：基于原生 `UNIVER_SLIDE` 构建适配 `1.6.x` 的 `16:9 / 4:3 / A4` 幻灯片设计与放映引擎，内置 **纯前端 `.pptx` 敏捷口令加密与解密**、**多图元编组与等比缩放解组（`FGroup` 与 `<p:grpSp>` 双向往返）**、**全稿跨页查找替换栏（`Ctrl+F`）及拼写与术语一致性检查器**、**二维平面布尔运算合并形状（`union / intersect / subtract / fragment`）**、**路径弯曲艺术字（`<a:prstTxWarp>`）**、**自定义运动路径动画（`<p:animMotion>`）与交互对象点击触发器**、**音视频起止剪裁、淡入淡出与媒体书签（`<p14:media>`）**、**页面与元素锚定评论线程**、**无障碍阅读顺序与替代文本检查器**、**细粒度权限（`FPresentationPermission`）**、**跨页平滑变形（Morph）60fps 插值过渡**、**可视化母版版式编辑**、**25 种矢量图表**、**`${}`/`#{}` 数据集超行自动克隆续页**，以及双窗全屏演讲者提词视图。
+6. **⑥ Boards 无限画布白板的新增（`@yudaocode/univer-boards` · `.svg / .pdf / .pptx / .png / .csv`）**：基于原生 `UNIVER_BOARD` 构建无限缩放平移协作白板，新增 **零依赖纯 TS LaTeX 数学公式卡片与便签/图形行内 `$...$` 矢量渲染**、**4 套静态矢量资源模具库（`#resource=` 云架构/BPMN 流程/UI 线框/状态徽章）与 5 套整板场景模板**、**高清多倍率（`1x~4x`）多格式打印与导出弹窗**、**画框演讲者备注、遮幕逐步揭示（`concealed`）与主讲人聚光灯移交（`handoffSpotlight`）**、**激光笔自动消隐轨迹与分组讨论画框（Breakout Frame）权限绑定**、**私密头脑风暴揭晓**、**配额投票会话与排行榜**、**多页 `.pdf / .pptx` 拆页自动平铺上墙**、**16 种画布图表**，以及 **5 类 Mermaid 代码与原生图元双向互转引擎**。
 
 ### 五大核心工程设计
 - **双模按需开关（`features`）**：默认关闭增强开关时即 **100% 纯净通用办公编辑器**；按需开启 `features` 即刻切换为 **企业级报表 / 合同 / 套打 / 经营汇报设计器工作台**。
 - **前后端双通道按次可选导入导出（`target: 'browser' | 'server'`）**：每次导入导出均支持按操作自由选择 **浏览器纯前端处理**（内置零依赖纯 TS `.xlsx / .docx / .pptx / .pdf / .svg / .csv` 编解码器，离线可用）或 **服务端处理**（无缝委托后端 Spring Boot），内置导出保真预检与 `*IoTargetError` 零静默降级保护。
 - **快照绑定的单调保存令牌（`getSnapshotWithSaveToken` & `markSaved`）**：六端句柄统一内置不透明版本化保存令牌，防止异步持久化飞行期间用户二次编辑被旧请求误标为干净状态，并在跨实例误传令牌时主动抛出 `FOREIGN_SAVE_TOKEN`。
 - **首屏零负担按需分包、双向数据绑定、六端版本历史、工作树审阅与多人协同（`@yudaocode/univer-runtime-bundle`）**：提供统一的 `mountDesigner({ type: 'excel' | 'word' | 'pdf' | 'bases' | 'slides' | 'boards' })`、**12 路自包含 CDN 浏览器分发入口（含 W3C `sha384` SRI 清单校验）**、**声明式多单元双向 HTML 数据绑定引擎（`data-univer-cell-model`）**、**跨六端通用版本历史时间轴与三色差异恢复抽屉（`mountVersionHistoryDrawer`）**、**交互式跨端嵌入画块视图与选择器（`mountEmbedBlockView`）**、**六端确定性矢量截图与幻灯片墨迹越界/白板连线交叉智能巡检**、**跨六端三路合并工作树审阅抽屉**，以及 **标准 WebSocket / `BroadcastChannel` 实时多人协同状态栏**。
-- **单元测试 + Playwright 真实浏览器 E2E 双重保障**：内置 **451 项 Vitest 单元与契约测试** 及 **14 组真实 Chrome 端到端回归测试**（`pnpm test:e2e`），持续守护迭代稳定性。
+- **单元测试 + Playwright 真实浏览器 E2E 双重保障**：内置 **471 项 Vitest 单元与契约测试** 及 **14 组真实 Chrome 端到端回归测试**（`pnpm test:e2e`），持续守护迭代稳定性。
 
 ---
 
@@ -281,7 +281,7 @@ pnpm dev
 # 构建全部 13 个 npm 子包 (ESM + CJS + .d.ts + CSS + 12 路自包含 browser/ CDN 包)
 pnpm build
 
-# 运行全仓发包门禁校验 + 451 项 Vitest 单测 + 14 组 Playwright 真实 Chrome E2E 测试
+# 运行全仓发包门禁校验 + 471 项 Vitest 单测 + 14 组 Playwright 真实 Chrome E2E 测试
 pnpm run release:check
 pnpm test
 pnpm test:e2e
@@ -329,7 +329,7 @@ const loader = createBrowserLoader(
   'https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.220/browser/',
   {
     expectedVersion: '1.6.220',
-    expectedManifestIntegrity: 'sha384-S1FcDx3MN7ioE6SpvgxpJ31J0tIlRcYPPKhe0/S+B9J/coRmWCxeQjOEraTXsafc',
+    expectedManifestIntegrity: 'sha384-Q9CefuJFqt0Y6f/JiCkj8SHbLdy20Xb449lwPBeyDqzarO2X/cDlFdZgwH8QK7/y',
   }
 );
 
@@ -360,7 +360,7 @@ const pptxBytes = await slidesWb.io.encodePptx(deckHandle.getSnapshot());
 | 测试层级 | 目录与命令 | 覆盖范围 |
 | :--- | :--- | :--- |
 | **发包与 SRI 完整性门禁** | `scripts/verify-release.mjs` (`pnpm run release:check`) | 校验全部 13 个 npm 包版本号、导出入口存在性、零未声明运行时依赖、自包含 `browser/` 12 路入口全文件 `sha384` SRI 摘要及 `pnpm pack` 产物纯净度 |
-| **Vitest 单元与契约测试（451 项）** | `packages/*/src/__tests__/*.spec.ts` (`pnpm test`) | `.xlsx / .ods / .docx / .pptx / .pdf / .svg / .csv` 双向二进制往返保真（含三端 Office 口令加密、切片器/时间轴/独立图表页、跨单元行内公式、引文与术语索引、PDF 转 `.docx/.xlsx/.pptx` 与无障碍结构树）、多维表透视视图与 12 列联动仪表盘、幻灯片编组与平面布尔合并、白板 LaTeX 公式与静态模具、双向 HTML 绑定、六端版本历史与智能视觉巡检 |
+| **Vitest 单元与契约测试（471 项）** | `packages/*/src/__tests__/*.spec.ts` (`pnpm test`) | `.xlsx / .xlsb / .ods / .docx / .odt / .pptx / .pdf / .svg / .csv` 双向二进制往返保真（含三端 Office 口令加密、切片器/时间轴/独立图表页、跨单元行内公式、引文与术语索引、PDF Portfolio 文件包与 PDF/X-1a 印前预检及转 `.docx/.xlsx/.pptx`）、多维表透视视图与受控分享包、幻灯片编组/平面布尔合并/运动路径/媒体剪裁、白板 LaTeX 公式/静态模具/画框遮幕揭示、双向 HTML 绑定、六端版本历史与智能视觉巡检 |
 | **Playwright 真实 Chrome E2E（14 组）** | `e2e/01~12-*.spec.ts` (`pnpm test:e2e`) | 真实 Chrome 浏览器驱动验证六大产品线工作台渲染切换、自包含 CDN `browser/` 12 路入口动态加载、多工作表打印隔离、快照绑定保存令牌单调保护、字体严格诊断以及全套件企业级高阶特性全链路往返 |
 
 ---

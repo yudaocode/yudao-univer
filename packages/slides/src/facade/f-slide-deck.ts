@@ -1,4 +1,5 @@
 import {
+  generateRandomId,
   ICommandService,
   Inject,
   Injector,
@@ -15,6 +16,7 @@ import {
   canEditSlideObject,
   canEditSlidePage,
   canEditSlidePresentation,
+  checkSlideDeckSpellingAndTerms,
   compileSlidesWithDataset,
   countSlideTextMatches,
   DeleteSlideCommentCommand,
@@ -45,10 +47,14 @@ import {
   type ISlideGroupElement,
   type ISlideImageExportOptions,
   ISlideIoService,
+  type ISlideMediaBookmark,
+  type ISlideMediaElement,
   type ISlidePage,
   type ISlidePdfExportOptions,
   type ISlideShapeElement,
   type ISlideShowSettings,
+  type ISlideSpellCheckOptions,
+  type ISlideSpellCheckResult,
   type ISlideTableCell,
   type ISlideTableElement,
   type ISlideTheme,
@@ -543,6 +549,153 @@ export class FSlideTable extends FPageElement {
   }
 }
 
+export class FSlideMedia extends FPageElement {
+  getMediaData(): ISlideMediaElement | undefined {
+    const el = this.getData();
+    return el && (el.type === 'video' || el.type === 'audio') ? el : undefined;
+  }
+
+  getTrim(): { trimStartSec?: number; trimEndSec?: number } {
+    const media = this.getMediaData();
+    return {
+      ...(media?.trimStartSec !== undefined ? { trimStartSec: media.trimStartSec } : {}),
+      ...(media?.trimEndSec !== undefined ? { trimEndSec: media.trimEndSec } : {}),
+    };
+  }
+
+  setTrim(startSec?: number, endSec?: number): boolean {
+    if (!this.getMediaData()) return false;
+    const normStart = startSec !== undefined ? Math.max(0, startSec) : undefined;
+    const normEnd =
+      endSec !== undefined ? Math.max(normStart ?? 0, endSec) : undefined;
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [
+          {
+            id: this._elementId,
+            patch: {
+              trimStartSec: normStart,
+              trimEndSec: normEnd,
+            } as Partial<ISlideMediaElement>,
+          },
+        ],
+      })
+    );
+  }
+
+  getFade(): { fadeInMs?: number; fadeOutMs?: number } {
+    const media = this.getMediaData();
+    return {
+      ...(media?.fadeInMs !== undefined ? { fadeInMs: media.fadeInMs } : {}),
+      ...(media?.fadeOutMs !== undefined ? { fadeOutMs: media.fadeOutMs } : {}),
+    };
+  }
+
+  setFade(fadeInMs?: number, fadeOutMs?: number): boolean {
+    if (!this.getMediaData()) return false;
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [
+          {
+            id: this._elementId,
+            patch: {
+              fadeInMs: fadeInMs !== undefined ? Math.max(0, Math.round(fadeInMs)) : undefined,
+              fadeOutMs: fadeOutMs !== undefined ? Math.max(0, Math.round(fadeOutMs)) : undefined,
+            } as Partial<ISlideMediaElement>,
+          },
+        ],
+      })
+    );
+  }
+
+  getVolume(): number {
+    return this.getMediaData()?.volume ?? 1;
+  }
+
+  setVolume(volume: number): boolean {
+    if (!this.getMediaData()) return false;
+    const clamped = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [
+          {
+            id: this._elementId,
+            patch: { volume: clamped } as Partial<ISlideMediaElement>,
+          },
+        ],
+      })
+    );
+  }
+
+  getBookmarks(): ISlideMediaBookmark[] {
+    return Tools.deepClone(this.getMediaData()?.bookmarks ?? []);
+  }
+
+  addBookmark(timeSec: number, label: string, id?: string): ISlideMediaBookmark | null {
+    const media = this.getMediaData();
+    if (!media) return null;
+    const bookmark: ISlideMediaBookmark = {
+      id: id || `bmk-${generateRandomId(6)}`,
+      timeSec: Math.max(0, Number((Number.isFinite(timeSec) ? timeSec : 0).toFixed(3))),
+      label: String(label ?? '').trim() || 'Bookmark',
+    };
+    const nextBookmarks = [...Tools.deepClone(media.bookmarks ?? []), bookmark].sort(
+      (a, b) => a.timeSec - b.timeSec
+    );
+    const ok = this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      updates: [
+        {
+          id: this._elementId,
+          patch: { bookmarks: nextBookmarks } as Partial<ISlideMediaElement>,
+        },
+      ],
+    });
+    return ok ? Tools.deepClone(bookmark) : null;
+  }
+
+  removeBookmark(bookmarkId: string): boolean {
+    const media = this.getMediaData();
+    if (!media || !media.bookmarks?.some((b) => b.id === bookmarkId)) return false;
+    const nextBookmarks = media.bookmarks.filter((b) => b.id !== bookmarkId);
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [
+          {
+            id: this._elementId,
+            patch: { bookmarks: nextBookmarks } as Partial<ISlideMediaElement>,
+          },
+        ],
+      })
+    );
+  }
+
+  clearBookmarks(): boolean {
+    if (!this.getMediaData()) return false;
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [
+          {
+            id: this._elementId,
+            patch: { bookmarks: [] } as Partial<ISlideMediaElement>,
+          },
+        ],
+      })
+    );
+  }
+}
+
 export class FSlidePage {
   constructor(
     private readonly _model: SlideUnitModel,
@@ -617,6 +770,9 @@ export class FSlidePage {
     if (el.type === 'table') {
       return new FSlideTable(this._model, this._commandService, this._slideId, el.id);
     }
+    if (el.type === 'video' || el.type === 'audio') {
+      return new FSlideMedia(this._model, this._commandService, this._slideId, el.id);
+    }
     return new FPageElement(this._model, this._commandService, this._slideId, el.id);
   }
 
@@ -646,6 +802,12 @@ export class FSlidePage {
     const el = this._model.getElement(this._slideId, id);
     if (!el || el.type !== 'table') return null;
     return new FSlideTable(this._model, this._commandService, this._slideId, id);
+  }
+
+  getMediaById(id: string): FSlideMedia | null {
+    const el = this._model.getElement(this._slideId, id);
+    if (!el || (el.type !== 'video' && el.type !== 'audio')) return null;
+    return new FSlideMedia(this._model, this._commandService, this._slideId, id);
   }
 
   addElement(elementType: SlideElementType, element?: Partial<ISlideElement>): ISlideElement | null {
@@ -678,6 +840,10 @@ export class FSlidePage {
         elementIds,
       })
     );
+  }
+
+  getAnimations(): ISlideAnimation[] {
+    return Tools.deepClone(this._model.getSlide(this._slideId)?.animations ?? []);
   }
 
   setAnimations(animations: ISlideAnimation[]): boolean {
@@ -1036,6 +1202,10 @@ export class FSlideDeck {
 
   inspectAccessibility(): ISlideAccessibilityInspectionResult {
     return inspectSlideDeckAccessibility(this._slideModel);
+  }
+
+  checkSpellingAndTerms(options?: ISlideSpellCheckOptions): ISlideSpellCheckResult {
+    return checkSlideDeckSpellingAndTerms(this._slideModel.save(), options);
   }
 
   getPermission(): FPresentationPermission {

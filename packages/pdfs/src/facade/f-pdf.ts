@@ -128,9 +128,17 @@ import {
   type IDiagnosePdfFontsOptions,
   type IPdfFieldContractHint,
   type IPdfFontDiagnosisReport,
+  type IPdfPortfolioFileEntry,
+  type IPdfPortfolioOptions,
+  type IPdfPreflightOptions,
+  type IPdfPreflightReport,
+  type IPdfPrintProductionOptions,
   type IPdfTemplateSchemaValidationResult,
   type ITemplateCjkReport,
   type IValidatePdfTemplateSchemaOptions,
+  applyPdfPrintBoxesAndPdfX,
+  createPdfPortfolioBytes,
+  inspectPdfPreflight,
 } from '@yudaocode/univer-pdfs';
 import { FPdfPage } from './f-pdf-page';
 
@@ -1400,6 +1408,75 @@ export class FPdf {
       next.metadata = { ...(next.metadata ?? {}), accessibilityTagged: opts.accessibilityTagged };
     }
     return this.loadSnapshot(next);
+  }
+
+  /**
+   * Runs commercial print prepress & PDF/X-1a preflight diagnostics on this document
+   * (image DPI, RGB vs CMYK workflow, hairline strokes, bleed safety margin, trim/bleed setup, and CJK font embedding).
+   */
+  inspectPreflight(options?: IPdfPreflightOptions): IPdfPreflightReport {
+    return inspectPdfPreflight(this.save(), options);
+  }
+
+  /**
+   * Exports this PDF unit as a print-ready PDF/X-1a:2001 binary (`DeviceCMYK` rendering, `/TrimBox`,
+   * `/BleedBox`, `/ArtBox`, `/Trapped /False`, `/GTS_PDFXVersion`, `/OutputIntents`, and optional corner trim marks).
+   */
+  async exportPdfXBytes(
+    options?: IPdfPrintProductionOptions & {
+      data?: Record<string, unknown>;
+      exportOptions?: IPdfExportOptions;
+    }
+  ): Promise<Uint8Array> {
+    const snap = this.save();
+    const cmykExportedBytes = await this.exportPdf(options?.data, {
+      ...options?.exportOptions,
+      colorType: 'cmyk',
+      interactiveForm: false,
+    });
+    const configuredBleedMm =
+      options?.bleedMm ??
+      (typeof snap.metadata?.bleedMm === 'number' ? Number(snap.metadata.bleedMm) : undefined);
+    return applyPdfPrintBoxesAndPdfX(cmykExportedBytes, {
+      ...options,
+      ...(configuredBleedMm !== undefined ? { bleedMm: configuredBleedMm } : {}),
+      title: options?.title ?? snap.name,
+    });
+  }
+
+  /**
+   * Packages this rendered PDF document alongside its embedded attachments and any `additionalEntries`
+   * into an ISO 32000-1 PDF Portfolio (`/Collection`) binary.
+   */
+  async exportPortfolioBytes(
+    additionalEntries?: IPdfPortfolioFileEntry[],
+    options?: IPdfPortfolioOptions
+  ): Promise<Uint8Array> {
+    const snap = this.save();
+    const selfBytes = await this.exportPdf();
+    const mainFileName = `${(snap.name || 'document').replace(/[\\/:*?"<>|]+/g, '_')}.pdf`;
+    const attachmentEntries: IPdfPortfolioFileEntry[] = this.getAttachments().map((att) => ({
+      name: att.fileName,
+      mimeType: att.mimeType,
+      description: att.description,
+      data: base64OrDataUriToBytesSafe(att.dataBase64).bytes,
+    }));
+    return createPdfPortfolioBytes(
+      [
+        {
+          name: mainFileName,
+          mimeType: 'application/pdf',
+          description: snap.name || 'Primary PDF Document',
+          data: selfBytes,
+        },
+        ...attachmentEntries,
+        ...(additionalEntries ?? []),
+      ],
+      {
+        title: options?.title ?? `${snap.name || 'Document'} Portfolio`,
+        ...options,
+      }
+    );
   }
 }
 

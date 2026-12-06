@@ -468,6 +468,7 @@ export type BaseAutomationTriggerType =
 export type BaseAutomationStepType =
   | 'updateRecord'
   | 'createLinkedRecord'
+  | 'evaluateTransform'
   | 'ifElse'
   | 'loopRecords'
   | 'httpWebhook'
@@ -485,6 +486,12 @@ export interface IBaseAutomationStep {
   targetTableId?: string;
   linkBackFieldId?: string;
   recordCells?: Record<string, BaseCellValue>;
+  /** For 'evaluateTransform': deterministic formula/aggregate derived variable expressions */
+  expressions?: Record<string, string>;
+  /** For 'evaluateTransform': optional mapping of target fieldId/fieldName -> variable name or template */
+  targetFields?: Record<string, string>;
+  /** For 'evaluateTransform': optional tableId for table-level aggregate functions */
+  aggregateTableId?: string;
   /** For 'ifElse' */
   conditionConjunction?: BaseFilterConjunction;
   conditions?: IBaseFilterRule[];
@@ -571,6 +578,18 @@ export interface IBaseSyncMapping {
   sourceFilters?: IBaseFilterRule[];
   conflictStrategy?: 'latestWins' | 'sourceWins' | 'targetWins';
   syncTimestamp?: string;
+}
+
+export interface IBaseViewShareConfig {
+  id: string;
+  tableId: string;
+  viewId: string;
+  readOnly: true;
+  allowSubmitForm?: boolean;
+  allowExportCsv?: boolean;
+  password?: string;
+  allowedEmailDomains?: string[];
+  expiresAt?: string;
 }
 
 export interface IBaseUnitData {

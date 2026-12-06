@@ -3,8 +3,11 @@ import {
   DataStreamTreeTokenType,
   type IDocumentBody,
   type IDocumentData,
+  type IParagraph,
   type ITextStyle,
 } from '@univerjs/core';
+import type { DocListGlyphType } from '../types/doc-sdt';
+import { resolveListIdGlyphType } from '../utils/doc-notes-and-lists';
 import { findMergedMasterInTableRows } from '../utils/doc-smartart-and-fields';
 import {
   buildStructuredDocData,
@@ -15,6 +18,8 @@ import {
   type IDocBuilderTableCellInput,
   parseSdtRangeToResolved,
   parseTableRowsInStream,
+  readDocTemplateMetadataFromSnapshot,
+  writeDocTemplateMetadataToSnapshot,
 } from '../utils/doc-sdt-utils';
 
 // ============================================================================
@@ -1167,177 +1172,764 @@ export function importHtmlToDocData(html: string, title = '未命名文档'): ID
 }
 
 // ============================================================================
-// 4. OpenDocument Text `.odt` Importer & Exporter (`content.xml` inside ZIP)
+// 4. OpenDocument Text `.odt` Importer & Exporter (`content.xml` & `styles.xml`)
 // ============================================================================
 
-function parseOdtZipBytesToDocData(bytes: Uint8Array, title: string): IDocumentData {
-  const entries = extractZipEntriesSync(bytes);
-  const dec = new TextDecoder();
-  const contentBytes = entries.get('content.xml');
-  if (!contentBytes) {
-    return buildStructuredDocData({ title, paragraphs: [{ segments: [''] }] });
+interface IOdtRawStyleRecord {
+  name: string;
+  family?: string;
+  parentName?: string;
+  listStyleName?: string;
+  outlineLevel?: number;
+  textStyle?: ITextStyle;
+  explicitBoldOff?: boolean;
+  explicitItalicOff?: boolean;
+  explicitUnderlineOff?: boolean;
+  horizontalAlign?: number;
+}
+
+interface IOdtListStyleDef {
+  defaultGlyph: DocListGlyphType;
+  levels: Record<number, DocListGlyphType>;
+}
+
+interface IOdtXmlElement {
+  tag: string;
+  attrs: string;
+  innerXml: string;
+  fullXml: string;
+}
+
+function normalizeOdtHexColor(raw?: string | null | void): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.trim();
+  const m6 = cleaned.match(/^#([0-9a-fA-F]{6})$/);
+  if (m6) return `#${m6[1].toUpperCase()}`;
+  const m3 = cleaned.match(/^#([0-9a-fA-F]{3})$/);
+  if (m3) {
+    const h = m3[1];
+    return `#${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}`.toUpperCase();
   }
-  const xml = dec.decode(contentBytes);
+  return undefined;
+}
 
-  // Parse automatic styles (`<style:style style:name="...">`)
-  const textStylesMap = new Map<string, ITextStyle>();
-  const paraAlignMap = new Map<string, number>();
+function buildOdtUniverListEntry(listId: string, glyphType: DocListGlyphType): Record<string, unknown> {
+  const bullets = ['\u2022', '\u25E6', '-'];
+  const nestingLevel = Array.from({ length: 9 }, (_, lvl) => ({
+    startNumber: glyphType === 'bullet' || glyphType === 'checkbox' ? 0 : 1,
+    glyphType: glyphType === 'bullet' || glyphType === 'checkbox' ? undefined : 2,
+    glyphSymbol:
+      glyphType === 'checkbox'
+        ? '\u2610'
+        : glyphType === 'bullet'
+          ? bullets[lvl % bullets.length]
+          : undefined,
+    glyphFormat: glyphType === 'bullet' || glyphType === 'checkbox' ? ' %1' : ' %1.',
+    hanging: { v: 18 },
+    indentStart: { v: (lvl + 1) * 18 },
+    paragraphProperties: {},
+  }));
+  return {
+    listType: listId,
+    nestingLevel,
+  };
+}
 
-  for (const sm of xml.matchAll(/<style:style\b([^>]*)>([\s\S]*?)<\/style:style>/g)) {
+function scanOdtChildElements(xmlFragment: string): IOdtXmlElement[] {
+  const elements: IOdtXmlElement[] = [];
+  const tokenRe = /<!--[\s\S]*?-->|<\/?([a-zA-Z0-9_:-]+)(\s[^>]*)?>/g;
+  let depth = 0;
+  let openTag = '';
+  let openAttrs = '';
+  let openEnd = 0;
+  let openStart = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = tokenRe.exec(xmlFragment)) !== null) {
+    const rawTok = m[0];
+    if (rawTok.startsWith('<!--')) continue;
+    const isClose = rawTok.startsWith('</');
+    const isSelf = !isClose && rawTok.endsWith('/>');
+    const tagName = m[1] || '';
+    const rawAttrs = m[2] || '';
+
+    if (depth === 0) {
+      if (isClose) continue;
+      if (isSelf) {
+        elements.push({
+          tag: tagName,
+          attrs: rawAttrs.replace(/\/\s*$/, ''),
+          innerXml: '',
+          fullXml: rawTok,
+        });
+      } else {
+        depth = 1;
+        openTag = tagName;
+        openAttrs = rawAttrs;
+        openStart = m.index;
+        openEnd = m.index + rawTok.length;
+      }
+      continue;
+    }
+
+    if (isSelf) continue;
+    if (tagName === openTag) {
+      depth += isClose ? -1 : 1;
+      if (depth === 0) {
+        elements.push({
+          tag: openTag,
+          attrs: openAttrs,
+          innerXml: xmlFragment.slice(openEnd, m.index),
+          fullXml: xmlFragment.slice(openStart, m.index + rawTok.length),
+        });
+      }
+    }
+  }
+
+  return elements;
+}
+
+function parseOdtStylesIntoMaps(
+  xmlSource: string,
+  styleRecords: Map<string, IOdtRawStyleRecord>,
+  listStyles: Map<string, IOdtListStyleDef>
+): void {
+  if (!xmlSource) return;
+
+  for (const sm of xmlSource.matchAll(/<style:style\b([^>]*)(?:\/>|>([\s\S]*?)<\/style:style>)/g)) {
     const attrs = sm[1] || '';
     const inner = sm[2] || '';
-    const styleName = attrs.match(/style:name="([^"]+)"/)?.[1];
-    if (!styleName) continue;
+    const name = attrs.match(/style:name="([^"]+)"/)?.[1];
+    if (!name) continue;
+
+    const family = attrs.match(/style:family="([^"]+)"/)?.[1];
+    const parentName = attrs.match(/style:parent-style-name="([^"]+)"/)?.[1];
+    const listStyleName = attrs.match(/style:list-style-name="([^"]+)"/)?.[1];
+    const rawOutline = attrs.match(/style:default-outline-level="(\d+)"/)?.[1];
+    let outlineLevel = rawOutline ? Math.max(1, Math.min(6, Number(rawOutline))) : undefined;
+    if (!outlineLevel) {
+      const headingNameMatch = name.match(/^Heading(?:_20_|\s*)([1-6])$/i);
+      if (headingNameMatch) {
+        outlineLevel = Number(headingNameMatch[1]);
+      }
+    }
+
+    const rec: IOdtRawStyleRecord = {
+      name,
+      ...(family ? { family } : {}),
+      ...(parentName ? { parentName } : {}),
+      ...(listStyleName ? { listStyleName } : {}),
+      ...(outlineLevel ? { outlineLevel } : {}),
+    };
 
     const tp = inner.match(/<style:text-properties\b([^>]*)\/?>/)?.[1] || '';
     if (tp) {
       const ts: ITextStyle = {};
       let has = false;
-      if (/fo:font-weight="bold"/.test(tp)) {
+      if (
+        /fo:font-weight="(?:bold|[6-9]00)"/.test(tp) ||
+        /style:font-weight-asian="(?:bold|[6-9]00)"/.test(tp)
+      ) {
         ts.bl = 1;
         has = true;
+      } else if (/fo:font-weight="normal"/.test(tp)) {
+        rec.explicitBoldOff = true;
       }
-      if (/fo:font-style="italic"/.test(tp)) {
+
+      if (
+        /fo:font-style="(?:italic|oblique)"/.test(tp) ||
+        /style:font-style-asian="(?:italic|oblique)"/.test(tp)
+      ) {
         ts.it = 1;
         has = true;
+      } else if (/fo:font-style="normal"/.test(tp)) {
+        rec.explicitItalicOff = true;
       }
-      if (/style:text-underline-style="(?!none)[^"]+"/.test(tp)) {
+
+      if (
+        /style:text-underline-style="(?!none)[^"]+"/.test(tp) ||
+        /style:text-underline-type="(?!none)[^"]+"/.test(tp)
+      ) {
         ts.ul = { s: 1 };
         has = true;
+      } else if (/style:text-underline-style="none"/.test(tp)) {
+        rec.explicitUnderlineOff = true;
       }
-      const fsMatch = tp.match(/fo:font-size="(\d+(?:\.\d+)?)pt"/);
+
+      if (
+        /style:text-line-through-style="(?!none)[^"]+"/.test(tp) ||
+        /style:text-line-through-type="(?!none)[^"]+"/.test(tp)
+      ) {
+        ts.st = { s: 1 };
+        has = true;
+      }
+
+      const fsMatch = tp.match(/fo:font-size="(\d+(?:\.\d+)?)(pt|px)"/i);
       if (fsMatch) {
-        ts.fs = Number(fsMatch[1]);
+        const rawVal = Number(fsMatch[1]);
+        ts.fs = fsMatch[2].toLowerCase() === 'px' ? Math.round(rawVal * 0.75 * 10) / 10 : rawVal;
         has = true;
       }
-      const colMatch = tp.match(/fo:color="(#[0-9a-fA-F]{6})"/);
-      if (colMatch) {
-        ts.cl = { rgb: colMatch[1].toUpperCase() };
+
+      const colRaw = tp.match(/fo:color="([^"]+)"/)?.[1];
+      const colHex = normalizeOdtHexColor(colRaw);
+      if (colHex) {
+        ts.cl = { rgb: colHex };
         has = true;
       }
-      if (has) textStylesMap.set(styleName, ts);
+
+      const bgRaw = tp.match(/fo:background-color="([^"]+)"/)?.[1];
+      const bgHex = normalizeOdtHexColor(bgRaw);
+      if (bgHex) {
+        ts.bg = { rgb: bgHex };
+        has = true;
+      }
+
+      if (has) {
+        rec.textStyle = ts;
+      }
     }
 
     const pp = inner.match(/<style:paragraph-properties\b([^>]*)\/?>/)?.[1] || '';
     if (pp) {
       const ta = pp.match(/fo:text-align="([^"]+)"/)?.[1];
-      if (ta === 'center') paraAlignMap.set(styleName, 2);
-      else if (ta === 'end' || ta === 'right') paraAlignMap.set(styleName, 3);
-      else if (ta === 'justify') paraAlignMap.set(styleName, 4);
+      if (ta === 'center') rec.horizontalAlign = 2;
+      else if (ta === 'end' || ta === 'right') rec.horizontalAlign = 3;
+      else if (ta === 'justify') rec.horizontalAlign = 4;
+      else if (ta === 'start' || ta === 'left') rec.horizontalAlign = 1;
     }
+
+    styleRecords.set(name, rec);
   }
 
-  const officeTextMatch = xml.match(/<office:text\b[^>]*>([\s\S]*?)<\/office:text>/);
-  const bodyXml = officeTextMatch ? officeTextMatch[1] : xml;
+  for (const lm of xmlSource.matchAll(/<text:list-style\b([^>]*)>([\s\S]*?)<\/text:list-style>/g)) {
+    const lAttrs = lm[1] || '';
+    const lInner = lm[2] || '';
+    const lName = lAttrs.match(/style:name="([^"]+)"/)?.[1];
+    if (!lName) continue;
+
+    const levels: Record<number, DocListGlyphType> = {};
+    let defaultGlyph: DocListGlyphType | undefined;
+
+    for (const numLvl of lInner.matchAll(/<text:list-level-style-number\b([^>]*)\/?>/g)) {
+      const na = numLvl[1] || '';
+      const rawLvl = Math.max(0, Math.min(8, Number(na.match(/text:level="(\d+)"/)?.[1] ?? 1) - 1));
+      const numFmt = na.match(/style:num-format="([^"]+)"/)?.[1] || '1';
+      const glyph: DocListGlyphType =
+        numFmt === 'a' || numFmt === 'A'
+          ? 'lowerLetter'
+          : numFmt === 'i' || numFmt === 'I'
+            ? 'upperRoman'
+            : numFmt === '一'
+              ? 'chineseCounting'
+              : 'decimal';
+      levels[rawLvl] = glyph;
+      if (!defaultGlyph) defaultGlyph = glyph;
+    }
+
+    for (const bulLvl of lInner.matchAll(/<text:list-level-style-bullet\b([^>]*)\/?>/g)) {
+      const ba = bulLvl[1] || '';
+      const rawLvl = Math.max(0, Math.min(8, Number(ba.match(/text:level="(\d+)"/)?.[1] ?? 1) - 1));
+      const bChar = ba.match(/text:bullet-char="([^"]+)"/)?.[1] || '';
+      const glyph: DocListGlyphType =
+        bChar === '\u2610' || bChar === '\u2611' ? 'checkbox' : 'bullet';
+      levels[rawLvl] = glyph;
+      if (!defaultGlyph) defaultGlyph = glyph;
+    }
+
+    if (!defaultGlyph) {
+      defaultGlyph = /order|decimal|num/i.test(lName) ? 'decimal' : 'bullet';
+    }
+    listStyles.set(lName, { defaultGlyph, levels });
+  }
+}
+
+function mergeOdtTextStyle(
+  base: ITextStyle | undefined,
+  override: ITextStyle | undefined,
+  rec?: IOdtRawStyleRecord
+): ITextStyle | undefined {
+  if (!base && !override) return undefined;
+  const merged: ITextStyle = {
+    ...(base ? { ...base } : {}),
+    ...(override ? { ...override } : {}),
+  };
+  if (rec?.explicitBoldOff) delete merged.bl;
+  if (rec?.explicitItalicOff) delete merged.it;
+  if (rec?.explicitUnderlineOff) delete merged.ul;
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+function parseOdtZipBytesToDocData(
+  bytes: Uint8Array,
+  explicitTitle?: string,
+  docId?: string
+): IDocumentData {
+  const entries = extractZipEntriesSync(bytes);
+  const dec = new TextDecoder();
+
+  let metaTitle = '';
+  const metaBytes = entries.get('meta.xml');
+  if (metaBytes) {
+    const metaXml = dec.decode(metaBytes);
+    const titleMatch = metaXml.match(/<dc:title\b[^>]*>([\s\S]*?)<\/dc:title>/);
+    if (titleMatch) {
+      metaTitle = unescapeEntities(titleMatch[1]).trim();
+    }
+  }
+  const resolvedTitle = explicitTitle || metaTitle || 'Imported Document';
+
+  const contentBytes = entries.get('content.xml');
+  if (!contentBytes) {
+    return buildStructuredDocData({
+      ...(docId ? { id: docId } : {}),
+      title: resolvedTitle,
+      paragraphs: [{ segments: [''] }],
+    });
+  }
+
+  const stylesBytes = entries.get('styles.xml');
+  const stylesXml = stylesBytes ? dec.decode(stylesBytes) : '';
+  const contentXml = dec.decode(contentBytes);
+
+  const styleRecords = new Map<string, IOdtRawStyleRecord>();
+  const listStyles = new Map<string, IOdtListStyleDef>();
+  parseOdtStylesIntoMaps(stylesXml, styleRecords, listStyles);
+  parseOdtStylesIntoMaps(contentXml, styleRecords, listStyles);
+
+  const resolvedStyleCache = new Map<
+    string,
+    {
+      textStyle?: ITextStyle;
+      horizontalAlign?: number;
+      outlineLevel?: number;
+      listStyleName?: string;
+    }
+  >();
+
+  const resolveOdtStyle = (
+    styleName?: string,
+    visited = new Set<string>()
+  ): {
+    textStyle?: ITextStyle;
+    horizontalAlign?: number;
+    outlineLevel?: number;
+    listStyleName?: string;
+  } => {
+    if (!styleName) return {};
+    if (resolvedStyleCache.has(styleName)) return resolvedStyleCache.get(styleName)!;
+    const rec = styleRecords.get(styleName);
+    if (!rec) {
+      const headingFallback = styleName.match(/^Heading(?:_20_|\s*)([1-6])$/i);
+      const fallback = headingFallback ? { outlineLevel: Number(headingFallback[1]) } : {};
+      resolvedStyleCache.set(styleName, fallback);
+      return fallback;
+    }
+    if (visited.has(styleName)) {
+      return {
+        textStyle: rec.textStyle,
+        horizontalAlign: rec.horizontalAlign,
+        outlineLevel: rec.outlineLevel,
+        listStyleName: rec.listStyleName,
+      };
+    }
+    visited.add(styleName);
+    const parentResolved = rec.parentName ? resolveOdtStyle(rec.parentName, visited) : {};
+    const out = {
+      textStyle: mergeOdtTextStyle(parentResolved.textStyle, rec.textStyle, rec),
+      horizontalAlign: rec.horizontalAlign ?? parentResolved.horizontalAlign,
+      outlineLevel: rec.outlineLevel ?? parentResolved.outlineLevel,
+      listStyleName: rec.listStyleName ?? parentResolved.listStyleName,
+    };
+    resolvedStyleCache.set(styleName, out);
+    return out;
+  };
+
+  const resolveListGlyph = (styleName: string | undefined, level: number): DocListGlyphType => {
+    const clampedLvl = Math.max(0, Math.min(8, level));
+    if (styleName) {
+      const direct = listStyles.get(styleName);
+      if (direct) {
+        return direct.levels[clampedLvl] ?? direct.defaultGlyph;
+      }
+      const viaParaStyle = resolveOdtStyle(styleName).listStyleName;
+      if (viaParaStyle && listStyles.has(viaParaStyle)) {
+        const ls = listStyles.get(viaParaStyle)!;
+        return ls.levels[clampedLvl] ?? ls.defaultGlyph;
+      }
+      if (/order|decimal|num/i.test(styleName)) return 'decimal';
+      if (/alpha|letter/i.test(styleName)) return 'lowerLetter';
+      if (/roman/i.test(styleName)) return 'upperRoman';
+    }
+    return 'bullet';
+  };
 
   const parseOdtInlineRuns = (
     pInner: string,
-    defaultStyle?: ITextStyle
+    inheritedStyle?: ITextStyle
   ): IDocBuilderParagraphInput['segments'] => {
     const segs: IDocBuilderParagraphInput['segments'] = [];
-    const tokRe =
-      /<text:span\b([^>]*)>([\s\S]*?)<\/text:span>|<text:tab\b[^>]*\/?>|<text:line-break\b[^>]*\/?>|<text:s\b([^>]*)\/?>|<soft-page-break\b[^>]*\/?>|<text:soft-page-break\b[^>]*\/?>|([^<]+)/g;
+    const tokenRe = /<!--[\s\S]*?-->|<\/?([a-zA-Z0-9_:-]+)(\s[^>]*)?>|([^<]+)/g;
     let m: RegExpExecArray | null;
-    while ((m = tokRe.exec(pInner)) !== null) {
+
+    while ((m = tokenRe.exec(pInner)) !== null) {
       const full = m[0];
-      if (full.startsWith('<text:tab')) {
-        segs.push({ tab: true });
-      } else if (full.startsWith('<text:line-break')) {
-        segs.push(' ');
-      } else if (full.includes('page-break')) {
-        segs.push({ pageBreak: true });
-      } else if (full.startsWith('<text:s')) {
-        const count = Math.max(1, Number((m[3] || '').match(/text:c="(\d+)"/)?.[1] ?? 1));
-        segs.push(' '.repeat(count));
-      } else if (m[4] !== undefined) {
-        const txt = unescapeEntities(m[4]);
+      if (full.startsWith('<!--')) continue;
+      if (m[3] !== undefined) {
+        const txt = unescapeEntities(m[3]);
         if (txt) {
-          segs.push(defaultStyle ? { text: txt, style: defaultStyle } : txt);
+          segs.push(inheritedStyle ? { text: txt, style: inheritedStyle } : txt);
         }
-      } else {
-        const sName = (m[1] || '').match(/text:style-name="([^"]+)"/)?.[1] || '';
-        const spanStyle = textStylesMap.get(sName) ?? defaultStyle;
-        const innerPlain = unescapeEntities((m[2] || '').replace(/<[^>]+>/g, ''));
-        if (innerPlain) {
-          segs.push(spanStyle ? { text: innerPlain, style: spanStyle } : innerPlain);
+        continue;
+      }
+
+      const isClose = full.startsWith('</');
+      if (isClose) continue;
+      const isSelf = full.endsWith('/>');
+      const tag = m[1] || '';
+      const attrs = (m[2] || '').replace(/\/\s*$/, '');
+
+      if (tag === 'text:tab') {
+        segs.push({ tab: true });
+        continue;
+      }
+      if (tag === 'text:line-break') {
+        segs.push(' ');
+        continue;
+      }
+      if (tag === 'text:soft-page-break' || tag === 'soft-page-break') {
+        segs.push({ pageBreak: true });
+        continue;
+      }
+      if (tag === 'text:s') {
+        const count = Math.max(1, Number(attrs.match(/text:c="(\d+)"/)?.[1] ?? 1));
+        const spaces = ' '.repeat(count);
+        segs.push(inheritedStyle ? { text: spaces, style: inheritedStyle } : spaces);
+        continue;
+      }
+
+      if (!isSelf && (tag === 'text:span' || tag === 'text:a')) {
+        // Scan balanced closing tag for nested `<text:span>` / `<text:a>`
+        let nestedDepth = 1;
+        const innerStart = m.index + full.length;
+        let innerEnd = pInner.length;
+        while (nestedDepth > 0 && (m = tokenRe.exec(pInner)) !== null) {
+          const subRaw = m[0];
+          if (subRaw.startsWith('<!--') || m[3] !== undefined) continue;
+          const subClose = subRaw.startsWith('</');
+          const subSelf = !subClose && subRaw.endsWith('/>');
+          const subTag = m[1] || '';
+          if (!subSelf && subTag === tag) {
+            nestedDepth += subClose ? -1 : 1;
+            if (nestedDepth === 0) {
+              innerEnd = m.index;
+              break;
+            }
+          }
         }
+
+        const innerSlice = pInner.slice(innerStart, innerEnd);
+        const sName = attrs.match(/text:style-name="([^"]+)"/)?.[1];
+        const spanResolved = resolveOdtStyle(sName);
+        const spanRec = sName ? styleRecords.get(sName) : undefined;
+        const nextStyle = mergeOdtTextStyle(inheritedStyle, spanResolved.textStyle, spanRec);
+
+        if (tag === 'text:a') {
+          const href = unescapeEntities(attrs.match(/xlink:href="([^"]*)"/)?.[1] ?? '').trim();
+          const innerSegs = parseOdtInlineRuns(innerSlice, nextStyle).filter(
+            (s) => typeof s !== 'string' || s.length > 0
+          );
+          if (href && innerSegs.length > 0) {
+            segs.push({
+              hyperlink: { url: href },
+              innerSegments: innerSegs,
+            });
+            continue;
+          }
+        }
+
+        const nestedSegs = parseOdtInlineRuns(innerSlice, nextStyle).filter(
+          (s) => typeof s !== 'string' || s.length > 0
+        );
+        segs.push(...nestedSegs);
       }
     }
+
     return segs.length > 0 ? segs : [''];
   };
 
-  const blocks: DocBuilderBlockInput[] = [];
-  const topRe = /<table:table\b[^>]*>[\s\S]*?<\/table:table>|<(text:h|text:p)\b([^>]*)(?:\/>|>([\s\S]*?)<\/\1>)/g;
-  let tm: RegExpExecArray | null;
-  while ((tm = topRe.exec(bodyXml)) !== null) {
-    const full = tm[0];
-    if (full.startsWith('<table:table')) {
-      const rowMatches = full.match(/<table:table-row\b[^>]*>[\s\S]*?<\/table:table-row>/g) ?? [];
-      const rows: IDocBuilderTableCellInput[][] = [];
-      for (const rXml of rowMatches) {
-        const cellTokens =
-          rXml.match(
-            /<table:table-cell\b[^>]*>[\s\S]*?<\/table:table-cell>|<table:table-cell\b[^>]*\/>|<table:covered-table-cell\b[^>]*\/?>/g
-          ) ?? [];
-        const rowCells: IDocBuilderTableCellInput[] = [];
-        for (const cXml of cellTokens) {
-          if (cXml.startsWith('<table:covered-table-cell')) {
-            rowCells.push({ text: '', colSpan: 0, rowSpan: 1 });
-            continue;
+  const buildParagraphBlockFromEl = (
+    el: IOdtXmlElement,
+    bulletCtx?: { listId: string; glyphType: DocListGlyphType; level: number }
+  ): IDocBuilderParagraphInput => {
+    const styleName = el.attrs.match(/text:style-name="([^"]+)"/)?.[1];
+    const resolved = resolveOdtStyle(styleName);
+    const pStyle: Record<string, unknown> = {};
+    if (resolved.horizontalAlign) {
+      pStyle.horizontalAlign = resolved.horizontalAlign;
+    }
+
+    let baseTs = resolved.textStyle;
+    if (el.tag === 'text:h') {
+      const explicitLvl = el.attrs.match(/text:outline-level="(\d+)"/)?.[1];
+      const lvl = Math.max(
+        1,
+        Math.min(6, Number(explicitLvl ?? resolved.outlineLevel ?? 1) || 1)
+      );
+      pStyle.namedStyleType = lvl;
+      const hFs = lvl === 1 ? 18 : lvl === 2 ? 15 : lvl === 3 ? 14 : 13;
+      baseTs = { bl: 1, fs: hFs, ...(baseTs ?? {}) };
+    } else if (resolved.outlineLevel && resolved.outlineLevel >= 1 && resolved.outlineLevel <= 6) {
+      const lvl = resolved.outlineLevel;
+      pStyle.namedStyleType = lvl;
+      const hFs = lvl === 1 ? 18 : lvl === 2 ? 15 : lvl === 3 ? 14 : 13;
+      baseTs = { bl: 1, fs: hFs, ...(baseTs ?? {}) };
+    }
+
+    let bulletProp: IParagraph['bullet'] | undefined;
+    if (bulletCtx) {
+      bulletProp = {
+        listId: bulletCtx.listId,
+        listType: bulletCtx.glyphType,
+        nestingLevel: bulletCtx.level,
+        textStyle: {},
+      };
+      pStyle.indentStart = { v: (bulletCtx.level + 1) * 18 };
+    }
+
+    return {
+      kind: 'paragraph',
+      segments: parseOdtInlineRuns(el.innerXml, baseTs),
+      ...(Object.keys(pStyle).length > 0 ? { paragraphStyle: pStyle } : {}),
+      ...(bulletProp ? { bullet: bulletProp } : {}),
+    };
+  };
+
+  const importedLists: Record<
+    string,
+    { glyphType: DocListGlyphType; levels: Record<number, DocListGlyphType> }
+  > = {};
+  let listCounter = 0;
+
+  const collectListParagraphs = (
+    listEl: IOdtXmlElement,
+    listId: string,
+    inheritedStyleName: string | undefined,
+    level: number,
+    target: IDocBuilderParagraphInput[]
+  ) => {
+    const ownStyleName =
+      listEl.attrs.match(/text:style-name="([^"]+)"/)?.[1] || inheritedStyleName;
+    const glyphType = resolveListGlyph(ownStyleName, level);
+    if (!importedLists[listId]) {
+      importedLists[listId] = { glyphType, levels: { [level]: glyphType } };
+    } else {
+      importedLists[listId].levels[level] = glyphType;
+    }
+
+    for (const itemEl of scanOdtChildElements(listEl.innerXml)) {
+      if (itemEl.tag !== 'text:list-item' && itemEl.tag !== 'text:list-header') continue;
+      for (const childEl of scanOdtChildElements(itemEl.innerXml)) {
+        if (childEl.tag === 'text:p' || childEl.tag === 'text:h') {
+          target.push(
+            buildParagraphBlockFromEl(childEl, {
+              listId,
+              glyphType,
+              level,
+            })
+          );
+        } else if (childEl.tag === 'text:list') {
+          collectListParagraphs(
+            childEl,
+            listId,
+            ownStyleName,
+            Math.min(8, level + 1),
+            target
+          );
+        }
+      }
+    }
+  };
+
+  const extractPlainTextFromSegments = (segs: IDocBuilderParagraphInput['segments']): string =>
+    segs
+      .map((s) => {
+        if (typeof s === 'string') return s;
+        if ('text' in s) return s.text;
+        if ('tab' in s && s.tab) return '\t';
+        if ('hyperlink' in s && Array.isArray(s.innerSegments)) {
+          return extractPlainTextFromSegments(s.innerSegments);
+        }
+        return '';
+      })
+      .join('');
+
+  const parseTableBlockFromEl = (tblEl: IOdtXmlElement): DocBuilderBlockInput | null => {
+    const tblName = tblEl.attrs.match(/table:name="([^"]+)"/)?.[1];
+    const rowElements: Array<{ el: IOdtXmlElement; isHeader: boolean }> = [];
+    for (const child of scanOdtChildElements(tblEl.innerXml)) {
+      if (child.tag === 'table:table-header-rows') {
+        for (const hr of scanOdtChildElements(child.innerXml)) {
+          if (hr.tag === 'table:table-row') {
+            rowElements.push({ el: hr, isHeader: true });
           }
-          const colSpan = Math.max(
+        }
+      } else if (child.tag === 'table:table-row') {
+        rowElements.push({ el: child, isHeader: false });
+      }
+    }
+
+    const rows: IDocBuilderTableCellInput[][] = [];
+    let headerRowCount = 0;
+
+    for (const { el: rEl, isHeader } of rowElements) {
+      const rowRepeat = Math.max(
+        1,
+        Math.min(32, Number(rEl.attrs.match(/table:number-rows-repeated="(\d+)"/)?.[1] ?? 1))
+      );
+      const cellChildren = scanOdtChildElements(rEl.innerXml);
+      const rowCells: IDocBuilderTableCellInput[] = [];
+
+      for (const cEl of cellChildren) {
+        if (cEl.tag === 'table:covered-table-cell') {
+          const covRepeat = Math.max(
             1,
-            Number(cXml.match(/table:number-columns-spanned="(\d+)"/)?.[1] ?? 1)
+            Math.min(32, Number(cEl.attrs.match(/table:number-columns-repeated="(\d+)"/)?.[1] ?? 1))
           );
-          const rowSpan = Math.max(
-            1,
-            Number(cXml.match(/table:number-rows-spanned="(\d+)"/)?.[1] ?? 1)
-          );
-          const cellText = Array.from(
-            cXml.matchAll(/<(?:text:p|text:h)\b[^>]*>([\s\S]*?)<\/(?:text:p|text:h)>/g)
-          )
-            .map((pm) => unescapeEntities(pm[1].replace(/<[^>]+>/g, '')))
-            .join(' ')
-            .trim();
-          rowCells.push({ text: cellText, colSpan, rowSpan });
+          for (let r = 0; r < covRepeat; r++) {
+            rowCells.push({ text: '', colSpan: 0, rowSpan: 1 });
+          }
+          continue;
+        }
+        if (cEl.tag !== 'table:table-cell') continue;
+
+        const colSpan = Math.max(
+          1,
+          Number(cEl.attrs.match(/table:number-columns-spanned="(\d+)"/)?.[1] ?? 1)
+        );
+        const rowSpan = Math.max(
+          1,
+          Number(cEl.attrs.match(/table:number-rows-spanned="(\d+)"/)?.[1] ?? 1)
+        );
+        const colRepeat = Math.max(
+          1,
+          Math.min(32, Number(cEl.attrs.match(/table:number-columns-repeated="(\d+)"/)?.[1] ?? 1))
+        );
+
+        const cellParas: IDocBuilderParagraphInput[] = [];
+        for (const cpEl of scanOdtChildElements(cEl.innerXml)) {
+          if (cpEl.tag === 'text:p' || cpEl.tag === 'text:h') {
+            cellParas.push(buildParagraphBlockFromEl(cpEl));
+          } else if (cpEl.tag === 'text:list') {
+            const cellListId = `odt_list_${++listCounter}`;
+            collectListParagraphs(cpEl, cellListId, undefined, 0, cellParas);
+          }
+        }
+
+        const plainText =
+          cellParas.length > 0
+            ? cellParas.map((cp) => extractPlainTextFromSegments(cp.segments)).join('\n')
+            : unescapeEntities(cEl.innerXml.replace(/<[^>]+>/g, '')).trim();
+
+        const effectiveRepeat = plainText.length === 0 && colRepeat > 16 ? 1 : colRepeat;
+        for (let rep = 0; rep < effectiveRepeat; rep++) {
+          rowCells.push({
+            text: plainText,
+            colSpan,
+            rowSpan,
+            ...(cellParas.length > 0 ? { paragraphs: cellParas } : {}),
+          });
           for (let k = 1; k < colSpan; k++) {
             rowCells.push({ text: '', colSpan: 0, rowSpan: 1 });
           }
         }
-        if (rowCells.length > 0) rows.push(rowCells);
-      }
-      if (rows.length > 0) {
-        blocks.push({ kind: 'table', rows });
-      }
-    } else {
-      const tag = tm[1];
-      const attrs = tm[2] || '';
-      const inner = tm[3] || '';
-      const styleName = attrs.match(/text:style-name="([^"]+)"/)?.[1] || '';
-      const pStyle: Record<string, unknown> = {};
-      const align = paraAlignMap.get(styleName);
-      if (align) pStyle.horizontalAlign = align;
-
-      let baseTs = textStylesMap.get(styleName);
-      if (tag === 'text:h') {
-        const lvl = Math.max(1, Math.min(6, Number(attrs.match(/text:outline-level="(\d+)"/)?.[1] ?? 1)));
-        pStyle.namedStyleType = lvl;
-        const hFs = lvl === 1 ? 18 : lvl === 2 ? 15 : 13;
-        baseTs = { bl: 1, fs: hFs, ...(baseTs ?? {}) };
       }
 
-      blocks.push({
-        kind: 'paragraph',
-        segments: parseOdtInlineRuns(inner, baseTs),
-        ...(Object.keys(pStyle).length > 0 ? { paragraphStyle: pStyle } : {}),
-      });
+      if (rowCells.length > 0) {
+        const hasAnyText = rowCells.some((c) => c.text.length > 0);
+        const effRowRepeat = !hasAnyText && rowRepeat > 4 ? 1 : rowRepeat;
+        for (let rr = 0; rr < effRowRepeat; rr++) {
+          rows.push(rowCells.map((c) => ({ ...c })));
+          if (isHeader) headerRowCount++;
+        }
+      }
     }
-  }
 
-  return buildStructuredDocData({
-    title,
+    if (rows.length === 0) return null;
+    return {
+      kind: 'table',
+      ...(tblName ? { tableId: tblName } : {}),
+      ...(headerRowCount > 0 ? { repeatHeaderRow: true, headerRowCount } : {}),
+      rows,
+    };
+  };
+
+  const officeTextMatch = contentXml.match(/<office:text\b[^>]*>([\s\S]*?)<\/office:text>/);
+  const bodyXml = officeTextMatch ? officeTextMatch[1] : contentXml;
+
+  const blocks: DocBuilderBlockInput[] = [];
+  const walkBodyElements = (fragment: string) => {
+    for (const el of scanOdtChildElements(fragment)) {
+      if (el.tag === 'text:p' || el.tag === 'text:h') {
+        blocks.push(buildParagraphBlockFromEl(el));
+      } else if (el.tag === 'text:list') {
+        const listId = `odt_list_${++listCounter}`;
+        const listParas: IDocBuilderParagraphInput[] = [];
+        collectListParagraphs(el, listId, undefined, 0, listParas);
+        for (const lp of listParas) {
+          blocks.push(lp);
+        }
+      } else if (el.tag === 'table:table') {
+        const tblBlk = parseTableBlockFromEl(el);
+        if (tblBlk) blocks.push(tblBlk);
+      } else if (el.tag === 'text:section') {
+        walkBodyElements(el.innerXml);
+      }
+    }
+  };
+  walkBodyElements(bodyXml);
+
+  const docData = buildStructuredDocData({
+    ...(docId ? { id: docId } : {}),
+    title: resolvedTitle,
     blocks: blocks.length > 0 ? blocks : [{ segments: [''] }],
   });
+
+  const listIds = Object.keys(importedLists);
+  if (listIds.length > 0) {
+    const listsTable: Record<string, any> = { ...(docData.lists ?? {}) };
+    for (const lid of listIds) {
+      listsTable[lid] = buildOdtUniverListEntry(lid, importedLists[lid].glyphType);
+    }
+    docData.lists = listsTable;
+
+    const meta = readDocTemplateMetadataFromSnapshot(docData);
+    writeDocTemplateMetadataToSnapshot(docData, {
+      ...meta,
+      listDefinitions: {
+        ...(meta.listDefinitions ?? {}),
+        ...importedLists,
+      },
+    });
+  }
+
+  return docData;
+}
+
+/**
+ * Unpacks an OpenDocument Text (`.odt`) ZIP archive (`content.xml`, `styles.xml`, `meta.xml`)
+ * and parses `<text:h>` headings (levels 1–6), `<text:p>` paragraphs, styled `<text:span>` runs,
+ * `<table:table>` tables, and `<text:list>` lists into a Univer `IDocumentData` snapshot.
+ */
+export function importOdtBytes(bytes: Uint8Array, docId?: string): IDocumentData {
+  if (!bytes || bytes.length === 0) {
+    return buildStructuredDocData({
+      ...(docId ? { id: docId } : {}),
+      title: 'Imported Document',
+      paragraphs: [{ segments: [''] }],
+    });
+  }
+  return parseOdtZipBytesToDocData(bytes, undefined, docId);
 }
 
 // ============================================================================
@@ -1920,6 +2512,7 @@ export function exportDocToOdtBytes(
   );
   const tables = [...(body.tables ?? [])].sort((a, b) => a.startIndex - b.startIndex);
 
+  const templateMeta = readDocTemplateMetadataFromSnapshot(snapshot);
   const autoStylesXml: string[] = [];
   const textStyleNameMap = new Map<string, string>();
   let tsCounter = 1;
@@ -1930,9 +2523,17 @@ export function exportDocToOdtBytes(
     if (ts.bl === 1) props.push('fo:font-weight="bold" style:font-weight-asian="bold"');
     if (ts.it === 1) props.push('fo:font-style="italic" style:font-style-asian="italic"');
     if (ts.ul?.s === 1) props.push('style:text-underline-style="solid" style:text-underline-width="auto"');
+    if (ts.st?.s === 1) {
+      props.push('style:text-line-through-style="solid" style:text-line-through-type="single"');
+    }
     if (ts.fs) props.push(`fo:font-size="${ts.fs}pt" style:font-size-asian="${ts.fs}pt"`);
-    if (ts.cl?.rgb && /^#[0-9a-fA-F]{6}$/.test(ts.cl.rgb)) {
-      props.push(`fo:color="${ts.cl.rgb.toUpperCase()}"`);
+    const fgHex = normalizeOdtHexColor(ts.cl?.rgb);
+    if (fgHex) {
+      props.push(`fo:color="${fgHex}"`);
+    }
+    const bgHex = normalizeOdtHexColor(ts.bg?.rgb);
+    if (bgHex) {
+      props.push(`fo:background-color="${bgHex}"`);
     }
     if (props.length === 0) return null;
     const key = props.join(' ');
@@ -2004,7 +2605,82 @@ export function exportDocToOdtBytes(
     return `<text:p${pStyleAttr}>${inner}</text:p>`;
   };
 
+  const renderListGroupOdt = (
+    items: Array<{ para: IParagraph; pStart: number; pEnd: number; glyphType: DocListGlyphType; level: number }>
+  ): string => {
+    if (items.length === 0) return '';
+    const firstGlyph = items[0].glyphType;
+    const rootStyleName =
+      firstGlyph === 'decimal'
+        ? 'L_decimal'
+        : firstGlyph === 'lowerLetter'
+          ? 'L_lowerLetter'
+          : firstGlyph === 'upperRoman'
+            ? 'L_upperRoman'
+            : firstGlyph === 'chineseCounting'
+              ? 'L_chineseCounting'
+              : 'L_bullet';
+    const itemXmls = items.map((it) => {
+      let node = `<text:list-item>${renderParaOdt(it.para, it.pStart, it.pEnd)}</text:list-item>`;
+      for (let d = 0; d < it.level; d++) {
+        node = `<text:list-item><text:list>${node}</text:list></text:list-item>`;
+      }
+      return node;
+    });
+    return `<text:list text:style-name="${rootStyleName}">${itemXmls.join('')}</text:list>`;
+  };
+
+  const renderCellParagraphsOdt = (cellStart: number, cellEnd: number): string => {
+    const cellParas: string[] = [];
+    let segStart = cellStart;
+    for (let pos = cellStart; pos < cellEnd; pos++) {
+      if (stream[pos] === DataStreamTreeTokenType.PARAGRAPH) {
+        cellParas.push(`<text:p>${serializeSpanOdt(segStart, pos)}</text:p>`);
+        segStart = pos + 1;
+      }
+    }
+    if (segStart < cellEnd || cellParas.length === 0) {
+      cellParas.push(`<text:p>${serializeSpanOdt(segStart, cellEnd)}</text:p>`);
+    }
+    return cellParas.join('');
+  };
+
   const bodyBlocks: string[] = [];
+  let pendingListItems: Array<{
+    listId: string;
+    para: IParagraph;
+    pStart: number;
+    pEnd: number;
+    glyphType: DocListGlyphType;
+    level: number;
+  }> = [];
+
+  const flushPendingList = () => {
+    if (pendingListItems.length === 0) return;
+    bodyBlocks.push(renderListGroupOdt(pendingListItems));
+    pendingListItems = [];
+  };
+
+  const emitBodyParagraph = (p: IParagraph, pStart: number, pEnd: number) => {
+    if (p.bullet?.listId) {
+      const lid = p.bullet.listId;
+      const lvl = Math.max(0, Math.min(8, Number(p.bullet.nestingLevel ?? 0) || 0));
+      const glyph = resolveListIdGlyphType(
+        lid,
+        lvl,
+        templateMeta.listDefinitions,
+        (p.bullet as Record<string, any>).listType
+      );
+      if (pendingListItems.length > 0 && pendingListItems[0].listId !== lid) {
+        flushPendingList();
+      }
+      pendingListItems.push({ listId: lid, para: p, pStart, pEnd, glyphType: glyph, level: lvl });
+    } else {
+      flushPendingList();
+      bodyBlocks.push(renderParaOdt(p, pStart, pEnd));
+    }
+  };
+
   let cursor = 0;
   let pIdx = 0;
   let tIdx = 0;
@@ -2016,9 +2692,10 @@ export function exportDocToOdtBytes(
     if (nextTbl && (!nextPara || nextTbl.startIndex <= cursor || nextPara.startIndex >= nextTbl.startIndex)) {
       while (pIdx < paragraphs.length && paragraphs[pIdx].startIndex < nextTbl.startIndex) {
         const p = paragraphs[pIdx++];
-        bodyBlocks.push(renderParaOdt(p, cursor, p.startIndex));
+        emitBodyParagraph(p, cursor, p.startIndex);
         cursor = p.startIndex + 1;
       }
+      flushPendingList();
       while (pIdx < paragraphs.length && paragraphs[pIdx].startIndex < nextTbl.endIndex) {
         pIdx++;
       }
@@ -2047,10 +2724,10 @@ export function exportDocToOdtBytes(
               const spanAttrs =
                 (cs > 1 ? ` table:number-columns-spanned="${cs}"` : '') +
                 (rs > 1 ? ` table:number-rows-spanned="${rs}"` : '');
-              return `<table:table-cell office:value-type="string"${spanAttrs}><text:p>${serializeSpanOdt(
+              return `<table:table-cell office:value-type="string"${spanAttrs}>${renderCellParagraphsOdt(
                 cSpan.contentStart,
                 cSpan.textEndExclusive
-              )}</text:p></table:table-cell>`;
+              )}</table:table-cell>`;
             })
             .join('');
           return `<table:table-row>${cellsXml}</table:table-row>`;
@@ -2065,10 +2742,11 @@ export function exportDocToOdtBytes(
 
     if (nextPara) {
       pIdx++;
-      bodyBlocks.push(renderParaOdt(nextPara, Math.max(0, cursor), nextPara.startIndex));
+      emitBodyParagraph(nextPara, Math.max(0, cursor), nextPara.startIndex);
       cursor = nextPara.startIndex + 1;
     }
   }
+  flushPendingList();
 
   const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
 <office:document-content
@@ -2088,16 +2766,35 @@ export function exportDocToOdtBytes(
   </office:body>
 </office:document-content>`;
 
+  const buildLevelsXml = (builder: (lvl: number) => string) =>
+    Array.from({ length: 9 }, (_, i) => builder(i + 1)).join('\n      ');
+
   const stylesXml = `<?xml version="1.0" encoding="UTF-8"?>
 <office:document-styles
   xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
   xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
   xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
   office:version="1.2">
   <office:styles>
     <style:default-style style:family="paragraph">
       <style:text-properties fo:font-size="11pt" style:font-name="PingFang SC"/>
     </style:default-style>
+    <text:list-style style:name="L_bullet">
+      ${buildLevelsXml((l) => `<text:list-level-style-bullet text:level="${l}" text:bullet-char="•"/>`)}
+    </text:list-style>
+    <text:list-style style:name="L_decimal">
+      ${buildLevelsXml((l) => `<text:list-level-style-number text:level="${l}" style:num-format="1" style:num-suffix="."/>`)}
+    </text:list-style>
+    <text:list-style style:name="L_lowerLetter">
+      ${buildLevelsXml((l) => `<text:list-level-style-number text:level="${l}" style:num-format="a" style:num-suffix="."/>`)}
+    </text:list-style>
+    <text:list-style style:name="L_upperRoman">
+      ${buildLevelsXml((l) => `<text:list-level-style-number text:level="${l}" style:num-format="I" style:num-suffix="."/>`)}
+    </text:list-style>
+    <text:list-style style:name="L_chineseCounting">
+      ${buildLevelsXml((l) => `<text:list-level-style-number text:level="${l}" style:num-format="一" style:num-suffix="、"/>`)}
+    </text:list-style>
   </office:styles>
 </office:document-styles>`;
 

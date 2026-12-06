@@ -8,6 +8,7 @@ export {
   FSlide,
   FSlideChart,
   FSlideDeck,
+  FSlideMedia,
   FSlideObjectPermission,
   FSlidePage,
   FSlideTable,

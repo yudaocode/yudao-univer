@@ -10,6 +10,7 @@ import {
   type IBoardElement,
   type IBoardFrameElement,
   type IBoardUnitData,
+  isElementConcealedByFrame,
   resolveStickyPalette,
 } from '../types/board-data';
 import { computeBoardBounds, escapeXml, type IBoardBounds } from './board-svg-exporter';
@@ -628,7 +629,7 @@ export function exportBoardToPptxBytes(
     snapshot.elementOrder.length ? snapshot.elementOrder : Object.keys(snapshot.elements)
   )
     .map((id) => snapshot.elements[id])
-    .filter((el): el is IBoardElement => Boolean(el && !el.hidden));
+    .filter((el): el is IBoardElement => Boolean(el && !el.hidden && !isElementConcealedByFrame(el, snapshot)));
 
   const frames =
     options?.mode === 'single'
@@ -637,7 +638,7 @@ export function exportBoardToPptxBytes(
           .map((fid) => snapshot.elements[fid])
           .filter((el): el is IBoardFrameElement => Boolean(el && el.type === 'frame' && !el.hidden));
 
-  const slideXmlList: string[] = [];
+  const slideXmlList: Array<{ xml: string; presenterNotes?: string }> = [];
 
   if (frames.length > 0) {
     for (const frame of frames) {
@@ -647,29 +648,44 @@ export function exportBoardToPptxBytes(
         width: Math.max(120, frame.width),
         height: Math.max(120, frame.height),
       };
-      const scoped = orderedElements.filter((el) => {
-        if (el.id === frame.id || el.type === 'frame') return false;
-        if (el.frameId === frame.id) return true;
-        const cx = el.x + el.width / 2;
-        const cy = el.y + el.height / 2;
-        return (
-          cx >= frame.x &&
-          cx <= frame.x + frame.width &&
-          cy >= frame.y &&
-          cy <= frame.y + frame.height
-        );
+      const scoped = frame.concealed
+        ? []
+        : orderedElements.filter((el) => {
+            if (el.id === frame.id || el.type === 'frame') return false;
+            if (el.frameId === frame.id) return true;
+            const cx = el.x + el.width / 2;
+            const cy = el.y + el.height / 2;
+            return (
+              cx >= frame.x &&
+              cx <= frame.x + frame.width &&
+              cy >= frame.y &&
+              cy <= frame.y + frame.height
+            );
+          });
+      slideXmlList.push({
+        xml: compileSlideXmlForBounds(frame.title, bounds, scoped, snapshot),
+        presenterNotes: frame.presenterNotes,
       });
-      slideXmlList.push(compileSlideXmlForBounds(frame.title, bounds, scoped, snapshot));
     }
   } else {
     const fullBounds = computeBoardBounds(snapshot, undefined, 32);
-    slideXmlList.push(compileSlideXmlForBounds(snapshot.name, fullBounds, orderedElements, snapshot));
+    slideXmlList.push({
+      xml: compileSlideXmlForBounds(snapshot.name, fullBounds, orderedElements, snapshot),
+    });
   }
 
   const slideContentTypes = slideXmlList
     .map(
       (_, i) =>
         `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`
+    )
+    .join('');
+
+  const notesContentTypes = slideXmlList
+    .map((item, i) =>
+      item.presenterNotes && item.presenterNotes.trim().length > 0
+        ? `<Override PartName="/ppt/notesSlides/notesSlide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`
+        : ''
     )
     .join('');
 
@@ -683,6 +699,7 @@ export function exportBoardToPptxBytes(
     '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>',
     '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>',
     slideContentTypes,
+    notesContentTypes,
     '</Types>',
   ].join('');
 
@@ -785,13 +802,58 @@ export function exportBoardToPptxBytes(
     { name: 'ppt/theme/theme1.xml', data: encoder.encode(themeXml) },
   ];
 
-  slideXmlList.forEach((xml, idx) => {
+  slideXmlList.forEach((item, idx) => {
     const num = idx + 1;
-    files.push({ name: `ppt/slides/slide${num}.xml`, data: encoder.encode(xml) });
-    files.push({
-      name: `ppt/slides/_rels/slide${num}.xml.rels`,
-      data: encoder.encode(slideRelTemplate),
-    });
+    const hasNotes = Boolean(item.presenterNotes && item.presenterNotes.trim().length > 0);
+    files.push({ name: `ppt/slides/slide${num}.xml`, data: encoder.encode(item.xml) });
+
+    if (hasNotes) {
+      const slideRelWithNotes = [
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>',
+        `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${num}.xml"/>`,
+        '</Relationships>',
+      ].join('');
+      files.push({
+        name: `ppt/slides/_rels/slide${num}.xml.rels`,
+        data: encoder.encode(slideRelWithNotes),
+      });
+
+      const noteLines = item.presenterNotes!.split(/\r?\n/);
+      const noteParagraphs = noteLines
+        .map((line) => `<a:p><a:r><a:rPr lang="zh-CN" sz="1200"/><a:t>${escapeXml(line)}</a:t></a:r></a:p>`)
+        .join('');
+      const notesXml = [
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+        '<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">',
+        '<p:cSld><p:spTree>',
+        '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>',
+        '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>',
+        `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes Placeholder"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${noteParagraphs}</p:txBody></p:sp>`,
+        '</p:spTree></p:cSld>',
+        '</p:notes>',
+      ].join('');
+      const notesRelXml = [
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+        `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide${num}.xml"/>`,
+        '</Relationships>',
+      ].join('');
+      files.push({
+        name: `ppt/notesSlides/notesSlide${num}.xml`,
+        data: encoder.encode(notesXml),
+      });
+      files.push({
+        name: `ppt/notesSlides/_rels/notesSlide${num}.xml.rels`,
+        data: encoder.encode(notesRelXml),
+      });
+    } else {
+      files.push({
+        name: `ppt/slides/_rels/slide${num}.xml.rels`,
+        data: encoder.encode(slideRelTemplate),
+      });
+    }
   });
 
   return buildStoreZipArchive(files);

@@ -8,11 +8,13 @@ import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import '@univerjs/ui/facade';
 import {
+  checkSlideDeckSpellingAndTerms,
   compileSlidesWithDataset,
   computeMorphInterpolatedSlide,
   createDefaultSlideUnitData,
   decryptPptxBytes,
   encryptPptxBytes,
+  evaluateMotionPathPoint,
   exportAllSlidesToImages,
   exportPptxBytes,
   exportSlidePageToDataUrl,
@@ -144,6 +146,8 @@ export const io = {
   encryptPptxBytes,
   decryptPptxBytes,
   isEncryptedPptxBytes,
+  evaluateMotionPathPoint,
+  checkSlideDeckSpellingAndTerms,
 };
 
 export interface IBrowserSlidesMountOptions extends ICommandGuardOptions {

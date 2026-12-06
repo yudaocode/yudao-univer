@@ -29,26 +29,31 @@ import type {
   IDocFindReplaceOptions,
   IDocImageTransformSpec,
   IDocLineNumberingConfig,
+  IDocPageBorderAndGutterConfig,
   IDocParagraphBorderShadingSpec,
   IDocParagraphPaginationSpec,
   IDocPrintConfig,
   IDocReviewerCopyInput,
+  IDocSignatureSealInput,
   IDocSmartArtSpec,
   IDocTabStop,
   IDocTemplateMetadata,
 } from '../types/doc-sdt';
 import { combineReviewedDocuments } from '../utils/doc-combine-revisions';
 import {
+  clearDocSignatureFromSnapshot,
   findAndReplaceDocTextInSnapshot,
   insertColumnGroupInSnapshot,
   insertHorizontalDividerInSnapshot,
   insertPageBreakInSnapshot,
   insertSectionBreakInSnapshot,
   setDocLineNumberingInSnapshot,
+  setDocPageBorderAndGutterInSnapshot,
   setDocPrintConfigInSnapshot,
   setParagraphBorderAndShadingInSnapshot,
   setParagraphPaginationInSnapshot,
   setParagraphTabStopsInSnapshot,
+  signDocSnapshotWithDigest,
   toggleHeadingCollapseInSnapshot,
 } from '../utils/doc-layout-and-typography';
 import {
@@ -526,6 +531,73 @@ export const SetDocPrintConfigCommand: ICommand<ISetDocPrintConfigCommandParams>
     const ctx = prepareWorkingSnapshot(accessor, params.unitId);
     if (!ctx) return false;
     const nextSnap = setDocPrintConfigInSnapshot(ctx.workingSnap, params.config);
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      nextSnap
+    );
+  },
+};
+
+export interface ISetDocPageBorderAndGutterCommandParams {
+  unitId?: string;
+  config: IDocPageBorderAndGutterConfig;
+}
+
+export const SetDocPageBorderAndGutterCommand: ICommand<ISetDocPageBorderAndGutterCommandParams> = {
+  id: 'yudao-docs.command.set-page-border-and-gutter',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.config) return false;
+    const ctx = prepareWorkingSnapshot(accessor, params.unitId);
+    if (!ctx) return false;
+    const nextSnap = setDocPageBorderAndGutterInSnapshot(ctx.workingSnap, params.config);
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      nextSnap
+    );
+  },
+};
+
+export interface ISignDocSnapshotCommandParams {
+  unitId?: string;
+  input: IDocSignatureSealInput;
+}
+
+export const SignDocSnapshotCommand: ICommand<ISignDocSnapshotCommandParams> = {
+  id: 'yudao-docs.command.sign-doc-snapshot',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.input?.signerName?.trim()) return false;
+    const ctx = prepareWorkingSnapshot(accessor, params.unitId);
+    if (!ctx) return false;
+    const nextSnap = signDocSnapshotWithDigest(ctx.workingSnap, params.input);
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      nextSnap
+    );
+  },
+};
+
+export interface IClearDocSignatureCommandParams {
+  unitId?: string;
+}
+
+export const ClearDocSignatureCommand: ICommand<IClearDocSignatureCommandParams> = {
+  id: 'yudao-docs.command.clear-doc-signature',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = prepareWorkingSnapshot(accessor, params?.unitId);
+    if (!ctx) return false;
+    const nextSnap = clearDocSignatureFromSnapshot(ctx.workingSnap);
     return executeWave2SnapshotUpdateWithUndoRedo(
       accessor,
       ctx.docModel,
@@ -1275,6 +1347,9 @@ export const ALL_DOC_WAVE2_COMMANDS: ICommand<any>[] = [
   InsertDocColumnGroupCommand,
   SetParagraphPaginationCommand,
   SetDocPrintConfigCommand,
+  SetDocPageBorderAndGutterCommand,
+  SignDocSnapshotCommand,
+  ClearDocSignatureCommand,
   SetDocLineNumberingCommand,
   UpdateDocImageTransformCommand,
   InsertDocSmartArtCommand,

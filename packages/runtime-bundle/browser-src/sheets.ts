@@ -50,11 +50,14 @@ import {
   exportWorkbookToLegacyXlsBytes,
   exportWorkbookToPdfBytes,
   exportWorksheetCsv,
+  exportXlsbBytes,
   exportXlsxBytes,
   exportXlsxBytesWithReport,
   importOdsBytes,
+  importXlsbBytes,
   inspectWorkbookExportCapabilities,
   isEncryptedXlsxBytes,
+  isXlsbBytes,
   type IOneVariableDataTableOptions,
   type ISheetAllWorksheetsPaginationResult,
   type ISheetCellYudaoMeta,
@@ -187,6 +190,12 @@ export const io = {
     const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     return importOdsBytes(u8);
   },
+  encodeXlsb: (snapshot: IWorkbookData) => exportXlsbBytes(snapshot),
+  decodeXlsb: (bytes: Uint8Array | ArrayBuffer, workbookName?: string) => {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return importXlsbBytes(u8, workbookName);
+  },
+  isXlsbBytes,
   evaluateOneVariableDataTable: (
     snapshot: IWorkbookData,
     options: IOneVariableDataTableOptions

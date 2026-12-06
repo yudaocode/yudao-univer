@@ -2,14 +2,20 @@ import { generateRandomId, Tools } from '@univerjs/core';
 import {
   type BaseCellValue,
   type BaseFilterConjunction,
+  type BaseViewType,
   type IBaseField,
   type IBaseFilterRule,
   type IBaseRecord,
+  type IBaseRecordComment,
   type IBaseRowAccessRule,
   type IBaseSyncMapping,
   type IBaseTable,
   type IBaseUnitData,
+  type IBaseView,
+  type IBaseViewShareConfig,
   isComputedBaseField,
+  UNIVER_BASE_SCHEMA,
+  UNIVER_BASE_SCHEMA_VERSION,
 } from '../types/base-data';
 import {
   formatBaseCellValue,
@@ -17,7 +23,7 @@ import {
   normalizeLinkIds,
   resolveBaseCellValue,
 } from './base-formula-engine';
-import { matchesBaseFilterRule } from './base-query-engine';
+import { matchesBaseFilterRule, queryBaseTableView } from './base-query-engine';
 
 // ============================================================================
 // 1. Row-Level Read Scope & Field Masking Engine
@@ -874,3 +880,733 @@ export const syncBaseTables = {
   twoWay: syncTwoWayBaseTables,
   mergeMultipleSources: mergeMultipleSourcesIntoBaseTable,
 } as const;
+
+// ============================================================================
+// 3. Password- & Expiry-Controlled Scoped View / Form Share Bundle Engine
+// ============================================================================
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function rotr32(x: number, n: number): number {
+  return ((x >>> n) | (x << (32 - n))) >>> 0;
+}
+
+/**
+ * Pure-TS FIPS 180-4 SHA-256 digest (100% browser + Node compatible, zero `node:crypto` dependency).
+ */
+export function sha256Hex(message: string): string {
+  const bytes = new TextEncoder().encode(message);
+  const bitLenHi = Math.floor((bytes.length * 8) / 0x100000000);
+  const bitLenLo = (bytes.length * 8) >>> 0;
+
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(bytes, 0);
+  padded[bytes.length] = 0x80;
+
+  const view = new DataView(padded.buffer);
+  view.setUint32(paddedLen - 8, bitLenHi >>> 0, false);
+  view.setUint32(paddedLen - 4, bitLenLo >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+
+  const w = new Uint32Array(64);
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) {
+      w[i] = view.getUint32(offset + i * 4, false);
+    }
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+
+    for (let i = 0; i < 64; i += 1) {
+      const sum1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + sum1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const sum0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (sum0 + maj) >>> 0;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temp1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (temp1 + temp2) >>> 0;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((v) => v.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+export function hashBaseSharePassword(password: string, salt: string): string {
+  return sha256Hex(`univer-base-share-v1:${salt}:${password}`);
+}
+
+function constantTimeHexEquals(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export type IBaseViewShareCreateInput = Omit<IBaseViewShareConfig, 'id' | 'readOnly'> & {
+  id?: string;
+  readOnly?: true | boolean;
+};
+
+export interface IBaseSharedViewBundle {
+  id: string;
+  shareId: string;
+  url: string;
+  unitId: string;
+  unitName: string;
+  tableId: string;
+  viewId: string;
+  viewType: BaseViewType;
+  readOnly: true;
+  allowSubmitForm: boolean;
+  allowExportCsv: boolean;
+  passwordProtected: boolean;
+  passwordSalt?: string;
+  passwordHash?: string;
+  allowedEmailDomains?: string[];
+  expiresAt?: string;
+  createdAt: string;
+  scopedSnapshot: IBaseUnitData;
+}
+
+export interface IBaseShareVerifyCredentials {
+  password?: string;
+  viewerEmail?: string;
+  email?: string;
+  now?: string | number | Date;
+}
+
+export type BaseSharedViewDenyReason =
+  | 'EXPIRED'
+  | 'PASSWORD_REQUIRED'
+  | 'INVALID_PASSWORD'
+  | 'EMAIL_REQUIRED'
+  | 'DOMAIN_NOT_ALLOWED'
+  | 'INVALID_BUNDLE';
+
+export interface IBaseSharedViewAccessResult {
+  allowed: boolean;
+  reason?: BaseSharedViewDenyReason;
+  message?: string;
+  unitData?: IBaseUnitData;
+  capabilities?: {
+    readOnly: true;
+    allowSubmitForm: boolean;
+    allowExportCsv: boolean;
+  };
+}
+
+function normalizeEmailDomainList(domains?: string[]): string[] | undefined {
+  if (!domains || domains.length === 0) return undefined;
+  const cleaned = Array.from(
+    new Set(
+      domains
+        .map((d) => d.trim().replace(/^@+/, '').toLowerCase())
+        .filter((d) => d.length > 0)
+    )
+  );
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function formulaDependsOnMissingField(
+  formula: string | undefined,
+  visibleFieldsById: Map<string, IBaseField>,
+  visibleFieldsByName: Map<string, IBaseField>
+): boolean {
+  if (!formula) return false;
+  let missing = false;
+  formula.replace(/\{([^{}]+)\}/g, (_m, rawRef: string) => {
+    const ref = rawRef.trim();
+    if (!visibleFieldsById.has(ref) && !visibleFieldsByName.has(ref)) {
+      missing = true;
+    }
+    return _m;
+  });
+  return missing;
+}
+
+function materializeScopedSharedViewUnit(
+  unitData: IBaseUnitData,
+  tableId: string,
+  viewId: string,
+  meta: {
+    shareId: string;
+    allowSubmitForm: boolean;
+    allowExportCsv: boolean;
+    expiresAt?: string;
+  }
+): IBaseUnitData {
+  const table = unitData.tables[tableId];
+  if (!table) {
+    throw new Error(`[UniverBases] Shared table "${tableId}" does not exist.`);
+  }
+  const view = table.views[viewId];
+  if (!view) {
+    throw new Error(
+      `[UniverBases] Shared view "${viewId}" does not exist on table "${tableId}".`
+    );
+  }
+
+  const queryRes = queryBaseTableView(unitData, tableId, viewId);
+  let visibleFields = [...queryRes.visibleFields];
+
+  // For form views with explicit form field items, exclude items configured unconditionally hidden
+  if (view.type === 'form' && view.formConfig?.fields?.length) {
+    const formMap = new Map(view.formConfig.fields.map((item) => [item.fieldId, item]));
+    visibleFields = visibleFields.filter((f) => {
+      const cfg = formMap.get(f.id);
+      if (!cfg) return true;
+      if (cfg.visible === false && (!cfg.visibleWhen || cfg.visibleWhen.length === 0)) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  const visibleFieldsById = new Map(visibleFields.map((f) => [f.id, f]));
+  const visibleFieldsByName = new Map(visibleFields.map((f) => [f.name, f]));
+
+  const scopedFields: Record<string, IBaseField> = {};
+  const fieldsNeedingStaticSnapshot = new Map<string, 'number' | 'text'>();
+
+  for (const field of visibleFields) {
+    const clonedField = Tools.deepClone(field);
+    delete clonedField.hidden;
+
+    if (clonedField.type === 'link') {
+      const linkedTid = clonedField.config?.linkedTableId;
+      if (linkedTid && linkedTid !== tableId) {
+        fieldsNeedingStaticSnapshot.set(clonedField.id, 'text');
+        scopedFields[clonedField.id] = {
+          id: clonedField.id,
+          name: clonedField.name,
+          type: 'text',
+          isPrimary: clonedField.isPrimary,
+          width: clonedField.width,
+          description: clonedField.description,
+        };
+        continue;
+      }
+    } else if (
+      clonedField.type === 'lookup' ||
+      clonedField.type === 'rollup' ||
+      clonedField.type === 'count'
+    ) {
+      const linkFid = clonedField.config?.linkFieldId;
+      const linkFld = linkFid ? visibleFieldsById.get(linkFid) : undefined;
+      const isSelfLinkVisible =
+        Boolean(linkFld && linkFld.type === 'link' && linkFld.config?.linkedTableId === tableId) &&
+        (!clonedField.config?.lookupFieldId ||
+          visibleFieldsById.has(clonedField.config.lookupFieldId));
+
+      if (!isSelfLinkVisible) {
+        const staticKind: 'number' | 'text' =
+          clonedField.type === 'count' ||
+          (clonedField.type === 'rollup' && clonedField.config?.rollupFunction !== 'values')
+            ? 'number'
+            : 'text';
+        fieldsNeedingStaticSnapshot.set(clonedField.id, staticKind);
+        scopedFields[clonedField.id] = {
+          id: clonedField.id,
+          name: clonedField.name,
+          type: staticKind,
+          isPrimary: clonedField.isPrimary,
+          width: clonedField.width,
+          description: clonedField.description,
+          config:
+            staticKind === 'number' && clonedField.config?.precision !== undefined
+              ? { precision: clonedField.config.precision }
+              : undefined,
+        };
+        continue;
+      }
+    } else if (clonedField.type === 'formula') {
+      if (
+        formulaDependsOnMissingField(
+          clonedField.config?.formula,
+          visibleFieldsById,
+          visibleFieldsByName
+        )
+      ) {
+        const anyNumeric = queryRes.rows.some(
+          (r) => typeof r.values[clonedField.id] === 'number'
+        );
+        const staticKind: 'number' | 'text' = anyNumeric ? 'number' : 'text';
+        fieldsNeedingStaticSnapshot.set(clonedField.id, staticKind);
+        scopedFields[clonedField.id] = {
+          id: clonedField.id,
+          name: clonedField.name,
+          type: staticKind,
+          isPrimary: clonedField.isPrimary,
+          width: clonedField.width,
+          description: clonedField.description,
+          config:
+            staticKind === 'number' && clonedField.config?.precision !== undefined
+              ? { precision: clonedField.config.precision }
+              : undefined,
+        };
+        continue;
+      }
+    }
+
+    scopedFields[clonedField.id] = clonedField;
+  }
+
+  const scopedFieldOrder = visibleFields.map((f) => f.id);
+  const scopedPrimaryFieldId = visibleFieldsById.has(table.primaryFieldId)
+    ? table.primaryFieldId
+    : (scopedFieldOrder[0] ?? '');
+
+  const scopedRecordOrder: string[] = [];
+  const scopedRecords: Record<string, IBaseRecord> = {};
+
+  for (const row of queryRes.rows) {
+    const srcRec = row.record;
+    const nextCells: Record<string, BaseCellValue> = {};
+
+    for (const fid of scopedFieldOrder) {
+      const staticKind = fieldsNeedingStaticSnapshot.get(fid);
+      if (staticKind === 'number') {
+        const v = row.values[fid];
+        nextCells[fid] = typeof v === 'number' ? v : 0;
+      } else if (staticKind === 'text') {
+        nextCells[fid] = row.displayValues[fid] ?? '';
+      } else if (srcRec.cells[fid] !== undefined) {
+        nextCells[fid] = Tools.deepClone(srcRec.cells[fid]);
+      }
+    }
+
+    scopedRecordOrder.push(srcRec.id);
+    scopedRecords[srcRec.id] = {
+      id: srcRec.id,
+      cells: nextCells,
+      createdTime: srcRec.createdTime,
+      lastModifiedTime: srcRec.lastModifiedTime,
+      ...(srcRec.createdBy ? { createdBy: srcRec.createdBy } : {}),
+      ...(srcRec.lastModifiedBy ? { lastModifiedBy: srcRec.lastModifiedBy } : {}),
+      ...(srcRec.autoNumber !== undefined ? { autoNumber: srcRec.autoNumber } : {}),
+    };
+  }
+
+  // Prune any self-link IDs pointing to filtered-out records
+  const keptRecSet = new Set(scopedRecordOrder);
+  for (const fld of Object.values(scopedFields)) {
+    if (fld.type === 'link' && fld.config?.linkedTableId === tableId) {
+      for (const rec of Object.values(scopedRecords)) {
+        const curIds = normalizeLinkIds(rec.cells[fld.id]);
+        rec.cells[fld.id] = curIds.filter((id) => keptRecSet.has(id));
+      }
+    }
+  }
+
+  // Keep ONLY comments belonging to kept filtered records on the shared table
+  const scopedComments: Record<string, IBaseRecordComment[]> = {};
+  if (table.recordComments) {
+    for (const [recId, commentList] of Object.entries(table.recordComments)) {
+      if (!keptRecSet.has(recId) || !Array.isArray(commentList)) continue;
+      const validComments = commentList
+        .filter((c) => c.recordId === recId && (!c.tableId || c.tableId === tableId))
+        .map((c) => Tools.deepClone(c));
+      if (validComments.length > 0) {
+        scopedComments[recId] = validComments;
+      }
+    }
+  }
+
+  // Sanitize view metadata so no stripped hiddenFieldIds or broken filters on converted/hidden fields leak
+  const clonedView: IBaseView = Tools.deepClone(view);
+  clonedView.hiddenFieldIds = [];
+  if (clonedView.filters) {
+    clonedView.filters = clonedView.filters.filter(
+      (r) => visibleFieldsById.has(r.fieldId) && !fieldsNeedingStaticSnapshot.has(r.fieldId)
+    );
+  }
+  if (clonedView.sorts) {
+    clonedView.sorts = clonedView.sorts.filter((s) => visibleFieldsById.has(s.fieldId));
+  }
+  if (clonedView.groups) {
+    clonedView.groups = clonedView.groups.filter((g) => visibleFieldsById.has(g.fieldId));
+  }
+  if (clonedView.colorRules) {
+    clonedView.colorRules = clonedView.colorRules.filter((c) => visibleFieldsById.has(c.fieldId));
+  }
+  if (clonedView.summaryConfig) {
+    clonedView.summaryConfig = Object.fromEntries(
+      Object.entries(clonedView.summaryConfig).filter(([fid]) => visibleFieldsById.has(fid))
+    );
+  }
+  if (clonedView.cardVisibleFieldIds) {
+    clonedView.cardVisibleFieldIds = clonedView.cardVisibleFieldIds.filter((fid) =>
+      visibleFieldsById.has(fid)
+    );
+  }
+  if (clonedView.formConfig) {
+    clonedView.formConfig = {
+      ...clonedView.formConfig,
+      fields: clonedView.formConfig.fields.filter((f) => visibleFieldsById.has(f.fieldId)),
+      ...(clonedView.formConfig.fieldRules
+        ? {
+            fieldRules: Object.fromEntries(
+              Object.entries(clonedView.formConfig.fieldRules).filter(([fid]) =>
+                visibleFieldsById.has(fid)
+              )
+            ),
+          }
+        : {}),
+    };
+  }
+
+  const scopedTable: IBaseTable = {
+    id: table.id,
+    name: table.name,
+    ...(table.icon ? { icon: table.icon } : {}),
+    ...(table.description ? { description: table.description } : {}),
+    primaryFieldId: scopedPrimaryFieldId,
+    fieldOrder: scopedFieldOrder,
+    fields: scopedFields,
+    recordOrder: scopedRecordOrder,
+    records: scopedRecords,
+    viewOrder: [clonedView.id],
+    views: { [clonedView.id]: clonedView },
+    activeViewId: clonedView.id,
+    nextAutoNumber: scopedRecordOrder.length + 1,
+    ...(Object.keys(scopedComments).length > 0 ? { recordComments: scopedComments } : {}),
+  };
+
+  return {
+    schema: unitData.schema ?? UNIVER_BASE_SCHEMA,
+    schemaVersion: unitData.schemaVersion ?? UNIVER_BASE_SCHEMA_VERSION,
+    id: `shared_${meta.shareId}`,
+    name: `${unitData.name} · ${clonedView.name}`,
+    rev: 1,
+    activeTableId: table.id,
+    activeViewId: clonedView.id,
+    workspaceMode: 'table',
+    tableOrder: [table.id],
+    tables: { [table.id]: scopedTable },
+    dashboards: [],
+    automations: [],
+    automationLogs: [],
+    queuedWebhooks: [],
+    collaborators: [],
+    accessRules: [],
+    metadata: {
+      sharedView: {
+        id: meta.shareId,
+        tableId: table.id,
+        viewId: clonedView.id,
+        readOnly: true,
+        allowSubmitForm: meta.allowSubmitForm,
+        allowExportCsv: meta.allowExportCsv,
+        ...(meta.expiresAt ? { expiresAt: meta.expiresAt } : {}),
+      },
+    },
+  };
+}
+
+/**
+ * Creates a password-, domain-, and expiry-controlled read-only Base View / Form Share Bundle.
+ * Hashes any password via pure-TS SHA-256 (never storing plaintext) and materializes a scoped
+ * read-only `IBaseUnitData` containing ONLY the shared table's visible fields and filtered rows.
+ */
+export function createBaseSharedViewLink(
+  unitData: IBaseUnitData,
+  config: IBaseViewShareCreateInput,
+  options?: { baseUrl?: string; createdAt?: string }
+): IBaseSharedViewBundle {
+  const shareId = config.id?.trim() || `shr_${generateRandomId(8)}`;
+  const allowSubmitForm = Boolean(config.allowSubmitForm);
+  const allowExportCsv = Boolean(config.allowExportCsv);
+  const allowedEmailDomains = normalizeEmailDomainList(config.allowedEmailDomains);
+  const createdAt = options?.createdAt ?? new Date().toISOString();
+  const baseUrl = (options?.baseUrl ?? 'https://bases.univer.local').replace(/\/+$/, '');
+
+  const hasPassword = Boolean(config.password && config.password.length > 0);
+  const passwordSalt = hasPassword ? `bsalt_${shareId}` : undefined;
+  const passwordHash =
+    hasPassword && passwordSalt
+      ? hashBaseSharePassword(config.password!, passwordSalt)
+      : undefined;
+
+  const scopedSnapshot = materializeScopedSharedViewUnit(unitData, config.tableId, config.viewId, {
+    shareId,
+    allowSubmitForm,
+    allowExportCsv,
+    expiresAt: config.expiresAt,
+  });
+
+  const sharedTable = scopedSnapshot.tables[config.tableId];
+  const sharedView = sharedTable.views[config.viewId];
+
+  return {
+    id: shareId,
+    shareId,
+    url: `${baseUrl}/share/base/${encodeURIComponent(shareId)}?table=${encodeURIComponent(config.tableId)}&view=${encodeURIComponent(config.viewId)}`,
+    unitId: unitData.id,
+    unitName: unitData.name,
+    tableId: config.tableId,
+    viewId: config.viewId,
+    viewType: sharedView.type,
+    readOnly: true,
+    allowSubmitForm,
+    allowExportCsv,
+    passwordProtected: hasPassword,
+    ...(passwordSalt ? { passwordSalt } : {}),
+    ...(passwordHash ? { passwordHash } : {}),
+    ...(allowedEmailDomains ? { allowedEmailDomains } : {}),
+    ...(config.expiresAt ? { expiresAt: config.expiresAt } : {}),
+    createdAt,
+    scopedSnapshot,
+  };
+}
+
+/**
+ * Verifies expiration, SHA-256 password hash, and viewer email domain allowlist on a
+ * `IBaseSharedViewBundle`, and extracts a sanitized read-only `IBaseUnitData`.
+ */
+export function verifyAndExtractSharedBaseView(
+  bundle: IBaseSharedViewBundle,
+  credentials?: IBaseShareVerifyCredentials
+): IBaseSharedViewAccessResult {
+  if (
+    !bundle ||
+    !bundle.scopedSnapshot ||
+    !bundle.tableId ||
+    !bundle.viewId ||
+    !bundle.scopedSnapshot.tables?.[bundle.tableId]
+  ) {
+    return {
+      allowed: false,
+      reason: 'INVALID_BUNDLE',
+      message: '无效的分享视图数据包',
+    };
+  }
+
+  // 1. Expiration check
+  if (bundle.expiresAt) {
+    const expiresMs = Date.parse(bundle.expiresAt);
+    const nowRaw = credentials?.now;
+    const nowMs =
+      nowRaw instanceof Date
+        ? nowRaw.getTime()
+        : typeof nowRaw === 'number'
+          ? nowRaw
+          : typeof nowRaw === 'string'
+            ? Date.parse(nowRaw)
+            : Date.now();
+    if (Number.isNaN(expiresMs) || Number.isNaN(nowMs) || nowMs > expiresMs) {
+      return {
+        allowed: false,
+        reason: 'EXPIRED',
+        message: '该分享视图链接已过期',
+      };
+    }
+  }
+
+  // 2. Password SHA-256 check
+  if (bundle.passwordProtected || bundle.passwordHash) {
+    const candidatePwd = credentials?.password;
+    if (!candidatePwd) {
+      return {
+        allowed: false,
+        reason: 'PASSWORD_REQUIRED',
+        message: '访问该分享视图需要输入访问密码',
+      };
+    }
+    if (!bundle.passwordHash) {
+      return {
+        allowed: false,
+        reason: 'INVALID_BUNDLE',
+        message: '分享视图密码摘要缺失',
+      };
+    }
+    const salt = bundle.passwordSalt ?? `bsalt_${bundle.shareId || bundle.id}`;
+    const candidateHash = hashBaseSharePassword(candidatePwd, salt);
+    if (!constantTimeHexEquals(candidateHash, bundle.passwordHash)) {
+      return {
+        allowed: false,
+        reason: 'INVALID_PASSWORD',
+        message: '访问密码不正确',
+      };
+    }
+  }
+
+  // 3. Allowed email domains check
+  const allowedDomains = normalizeEmailDomainList(bundle.allowedEmailDomains);
+  if (allowedDomains && allowedDomains.length > 0) {
+    const email = (credentials?.viewerEmail ?? credentials?.email ?? '').trim();
+    const atIdx = email.lastIndexOf('@');
+    if (!email || atIdx <= 0 || atIdx === email.length - 1) {
+      return {
+        allowed: false,
+        reason: 'EMAIL_REQUIRED',
+        message: '访问该分享视图需要提供企业邮箱身份',
+      };
+    }
+    const viewerDomain = email.slice(atIdx + 1).trim().toLowerCase();
+    if (!allowedDomains.includes(viewerDomain)) {
+      return {
+        allowed: false,
+        reason: 'DOMAIN_NOT_ALLOWED',
+        message: `邮箱域名 @${viewerDomain} 不在受信任的分享白名单内`,
+      };
+    }
+  }
+
+  // 4. Sanitize scoped read-only unit to guarantee zero leakage even if tampered
+  const shareId = bundle.shareId || bundle.id;
+  const allowSubmitForm = Boolean(bundle.allowSubmitForm);
+  const allowExportCsv = Boolean(bundle.allowExportCsv);
+  const rawTable = Tools.deepClone(bundle.scopedSnapshot.tables[bundle.tableId]);
+  const rawView = rawTable.views[bundle.viewId];
+  if (!rawView) {
+    return {
+      allowed: false,
+      reason: 'INVALID_BUNDLE',
+      message: '分享视图定义不存在',
+    };
+  }
+
+  const hiddenIds = new Set<string>(rawView.hiddenFieldIds ?? []);
+  for (const [fid, fld] of Object.entries(rawTable.fields)) {
+    if (fld.hidden) hiddenIds.add(fid);
+  }
+  rawTable.fieldOrder = rawTable.fieldOrder.filter(
+    (fid) => Boolean(rawTable.fields[fid]) && !hiddenIds.has(fid)
+  );
+  for (const hid of hiddenIds) {
+    delete rawTable.fields[hid];
+  }
+  const allowedFieldSet = new Set(rawTable.fieldOrder);
+  if (!allowedFieldSet.has(rawTable.primaryFieldId)) {
+    rawTable.primaryFieldId = rawTable.fieldOrder[0] ?? '';
+  }
+
+  rawTable.recordOrder = rawTable.recordOrder.filter((rid) => Boolean(rawTable.records[rid]));
+  const allowedRecordSet = new Set(rawTable.recordOrder);
+  for (const rid of Object.keys(rawTable.records)) {
+    if (!allowedRecordSet.has(rid)) {
+      delete rawTable.records[rid];
+      continue;
+    }
+    const rec = rawTable.records[rid];
+    for (const cellFid of Object.keys(rec.cells)) {
+      if (!allowedFieldSet.has(cellFid)) {
+        delete rec.cells[cellFid];
+      }
+    }
+  }
+
+  if (rawTable.recordComments) {
+    const cleanComments: Record<string, IBaseRecordComment[]> = {};
+    for (const [rid, list] of Object.entries(rawTable.recordComments)) {
+      if (!allowedRecordSet.has(rid) || !Array.isArray(list)) continue;
+      const valid = list.filter(
+        (c) => c.recordId === rid && (!c.tableId || c.tableId === bundle.tableId)
+      );
+      if (valid.length > 0) {
+        cleanComments[rid] = valid;
+      }
+    }
+    if (Object.keys(cleanComments).length > 0) {
+      rawTable.recordComments = cleanComments;
+    } else {
+      delete rawTable.recordComments;
+    }
+  }
+
+  rawView.hiddenFieldIds = [];
+  rawTable.viewOrder = [bundle.viewId];
+  rawTable.views = { [bundle.viewId]: rawView };
+  rawTable.activeViewId = bundle.viewId;
+
+  const extracted: IBaseUnitData = {
+    schema: bundle.scopedSnapshot.schema ?? UNIVER_BASE_SCHEMA,
+    schemaVersion: bundle.scopedSnapshot.schemaVersion ?? UNIVER_BASE_SCHEMA_VERSION,
+    id: bundle.scopedSnapshot.id || `shared_${shareId}`,
+    name: bundle.scopedSnapshot.name,
+    rev: 1,
+    activeTableId: bundle.tableId,
+    activeViewId: bundle.viewId,
+    workspaceMode: 'table',
+    tableOrder: [bundle.tableId],
+    tables: { [bundle.tableId]: rawTable },
+    dashboards: [],
+    automations: [],
+    automationLogs: [],
+    queuedWebhooks: [],
+    collaborators: [],
+    accessRules: [],
+    metadata: {
+      sharedView: {
+        id: shareId,
+        tableId: bundle.tableId,
+        viewId: bundle.viewId,
+        readOnly: true,
+        allowSubmitForm,
+        allowExportCsv,
+        ...(bundle.expiresAt ? { expiresAt: bundle.expiresAt } : {}),
+      },
+    },
+  };
+
+  return {
+    allowed: true,
+    unitData: extracted,
+    capabilities: {
+      readOnly: true,
+      allowSubmitForm,
+      allowExportCsv,
+    },
+  };
+}

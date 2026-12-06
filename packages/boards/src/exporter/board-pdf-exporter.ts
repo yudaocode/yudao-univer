@@ -10,6 +10,7 @@ import {
   type IBoardElement,
   type IBoardFrameElement,
   type IBoardUnitData,
+  isElementConcealedByFrame,
   resolveStickyPalette,
 } from '../types/board-data';
 import { computeBoardBounds, type IBoardBounds } from './board-svg-exporter';
@@ -190,6 +191,28 @@ function renderElementsToPdfPage(
       '#0F172A',
       frame.width - 24
     );
+    if (frame.concealed) {
+      const maskW = Math.max(40, frame.width - 20);
+      const maskH = Math.max(32, frame.height - 46);
+      page.drawRectangle({
+        x: toPdfX(frame.x + 10),
+        y: toPdfY(frame.y + 36, maskH),
+        width: maskW,
+        height: maskH,
+        color: parseHexRgb('#F1F5F9'),
+        borderColor: parseHexRgb('#94A3B8'),
+        borderWidth: 1,
+      });
+      drawSafeText(
+        page,
+        '[Concealed Frame]',
+        toPdfX(frame.x + frame.width / 2 - 48),
+        toPdfY(frame.y + frame.height / 2),
+        11,
+        fontBold,
+        '#475569'
+      );
+    }
   }
 
   // Mindmap branches
@@ -511,7 +534,12 @@ export async function exportBoardToPdfBytes(
     .map((id) => snapshot.elements[id])
     .filter(
       (el): el is IBoardElement =>
-        Boolean(el && !el.hidden && (!filterSet || filterSet.has(el.id)))
+        Boolean(
+          el &&
+            !el.hidden &&
+            !isElementConcealedByFrame(el, snapshot) &&
+            (!filterSet || filterSet.has(el.id))
+        )
     );
 
   const useFramesMode =

@@ -50,6 +50,8 @@ import {
   LayoutBoardMindmapCommand,
   ReplaceBoardSnapshotCommand,
   RevealPrivateBrainstormCommand,
+  SetBoardFrameConcealedCommand,
+  SetBoardFramePresenterNotesCommand,
   SetBoardViewportCommand,
   StartBoardVotingSessionCommand,
   StartPrivateBrainstormCommand,
@@ -395,6 +397,60 @@ export class FBoard extends FBase {
       frameId,
       breakoutGroup,
     });
+  }
+
+  concealFrame(frameId: string): boolean {
+    return this._commandService.syncExecuteCommand(SetBoardFrameConcealedCommand.id, {
+      unitId: this.getId(),
+      frameId,
+      concealed: true,
+    });
+  }
+
+  revealFrame(frameId: string): boolean {
+    return this._commandService.syncExecuteCommand(SetBoardFrameConcealedCommand.id, {
+      unitId: this.getId(),
+      frameId,
+      concealed: false,
+    });
+  }
+
+  setFrameConcealed(frameId: string, concealed: boolean): boolean {
+    return this._commandService.syncExecuteCommand(SetBoardFrameConcealedCommand.id, {
+      unitId: this.getId(),
+      frameId,
+      concealed,
+    });
+  }
+
+  isFrameConcealed(frameId: string): boolean {
+    const el = this._model.getElement(frameId);
+    return Boolean(el && el.type === 'frame' && el.concealed);
+  }
+
+  setFramePresenterNotes(frameId: string, presenterNotes: string | null): boolean {
+    return this._commandService.syncExecuteCommand(SetBoardFramePresenterNotesCommand.id, {
+      unitId: this.getId(),
+      frameId,
+      presenterNotes,
+    });
+  }
+
+  getFramePresenterNotes(frameId: string): string | undefined {
+    const el = this._model.getElement(frameId);
+    return el && el.type === 'frame' ? el.presenterNotes : undefined;
+  }
+
+  handoffSpotlight(nextHostUserId: string, fromHostUserId?: string): boolean {
+    if (!this._injector.has(IBoardSelectionService)) {
+      return false;
+    }
+    const selectionService = this._injector.get(IBoardSelectionService);
+    const effectiveFrom =
+      fromHostUserId ??
+      selectionService.getSpotlightState().spotlightHostId ??
+      selectionService.getCurrentUserId();
+    return selectionService.handoffPresenterControl(effectiveFrom, nextHostUserId);
   }
 
   getMindMaps(): FBoardMindMap[] {

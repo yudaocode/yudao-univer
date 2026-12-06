@@ -13,6 +13,7 @@ import {
   computeBaseDashboard,
   computeBaseGanttTasks,
   computeBasePivotView,
+  createBaseSharedViewLink,
   createDefaultBaseUnitData,
   executeBaseAutomations,
   exportBasePrintHtml,
@@ -31,6 +32,7 @@ import {
   syncBaseTables,
   UNIVER_BASE_SCHEMA,
   UniverBasesPlugin,
+  verifyAndExtractSharedBaseView,
 } from '@yudaocode/univer-bases';
 import '@yudaocode/univer-bases/facade';
 import { UniverBasesUIPlugin } from '@yudaocode/univer-bases-ui';
@@ -152,6 +154,8 @@ export const io = {
   computeBasePivotView,
   computeBaseDashboard,
   computeBaseGanttTasks,
+  createBaseSharedViewLink,
+  verifyAndExtractSharedBaseView,
 };
 
 export interface IBrowserBasesMountOptions extends ICommandGuardOptions {

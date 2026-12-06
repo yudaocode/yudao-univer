@@ -33,6 +33,7 @@ import {
   importPdfBytesToBoardElements,
   importPptxBytesToBoardElements,
   type IParseMermaidOptions,
+  isElementConcealedByFrame,
   parseMermaidToBoardElements,
   renderBoardLatexDataUri,
   renderBoardLatexSvg,
@@ -159,6 +160,7 @@ export const io = {
   renderBoardLatexDataUri,
   exportBoardPrintHtml,
   createBoardFromTemplate,
+  isElementConcealedByFrame,
   BOARD_RESOURCE_STENCIL_PACKS,
   BOARD_SCENE_TEMPLATES,
 };

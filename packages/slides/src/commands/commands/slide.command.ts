@@ -51,6 +51,9 @@ import {
   type ISlideSize,
   type ISlideSmartArtElement,
   type ISlideSmartArtItem,
+  type ISlideSpellCheckIssue,
+  type ISlideSpellCheckOptions,
+  type ISlideSpellCheckResult,
   type ISlideTableCell,
   type ISlideTableElement,
   type ISlideTextElement,
@@ -62,6 +65,8 @@ import {
   type SlideLayoutType,
   type SlideShapeBooleanMode,
   type SlideSizePreset,
+  type SlideSpellCheckIssueCode,
+  type SlideSpellCheckTarget,
 } from '../../types/slide-data';
 import {
   ApplySlideSnapshotMutation,
@@ -421,6 +426,12 @@ export function createDefaultSlideElement(
         muted: p.muted ?? false,
         ...(p.startTimeSec !== undefined ? { startTimeSec: p.startTimeSec } : {}),
         ...(p.endTimeSec !== undefined ? { endTimeSec: p.endTimeSec } : {}),
+        ...(p.trimStartSec !== undefined ? { trimStartSec: p.trimStartSec } : {}),
+        ...(p.trimEndSec !== undefined ? { trimEndSec: p.trimEndSec } : {}),
+        ...(p.fadeInMs !== undefined ? { fadeInMs: p.fadeInMs } : {}),
+        ...(p.fadeOutMs !== undefined ? { fadeOutMs: p.fadeOutMs } : {}),
+        ...(p.volume !== undefined ? { volume: p.volume } : {}),
+        ...(p.bookmarks ? { bookmarks: Tools.deepClone(p.bookmarks) } : {}),
       };
     }
     case 'group': {
@@ -574,6 +585,9 @@ export const DuplicateSlidePageCommand: ICommand<IDuplicateSlidePageCommandParam
       ...Tools.deepClone(anim),
       id: `anim-${generateRandomId(6)}`,
       elementId: idMap.get(anim.elementId) ?? anim.elementId,
+      ...(anim.triggerElementId
+        ? { triggerElementId: idMap.get(anim.triggerElementId) ?? anim.triggerElementId }
+        : {}),
     }));
 
     next.slides[dupSlideId] = {
@@ -1028,7 +1042,15 @@ export const DeleteSlideElementsCommand: ICommand<IDeleteSlideElementsCommandPar
     if (slide.readingOrder) {
       slide.readingOrder = slide.readingOrder.filter((id) => !idSet.has(id));
     }
-    slide.animations = (slide.animations ?? []).filter((a) => !idSet.has(a.elementId));
+    slide.animations = (slide.animations ?? [])
+      .filter((a) => !idSet.has(a.elementId))
+      .map((a) => {
+        if (a.triggerElementId && idSet.has(a.triggerElementId)) {
+          const { triggerElementId: _dropped, ...rest } = a;
+          return rest;
+        }
+        return a;
+      });
 
     const ok = executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
     if (ok && accessor.has(ISlideSelectionService)) {
@@ -2492,6 +2514,786 @@ export function inspectSlideDeckAccessibility(
     score,
     issues,
     readingOrderBySlide,
+  };
+}
+
+const COMMON_ENGLISH_TYPOS: Readonly<Record<string, string>> = {
+  accomodate: 'accommodate',
+  accomodation: 'accommodation',
+  acheive: 'achieve',
+  acheived: 'achieved',
+  acheivement: 'achievement',
+  adress: 'address',
+  anual: 'annual',
+  annualy: 'annually',
+  apparentley: 'apparently',
+  architechture: 'architecture',
+  arcitecture: 'architecture',
+  arguement: 'argument',
+  availibility: 'availability',
+  beleive: 'believe',
+  beleived: 'believed',
+  buisness: 'business',
+  busines: 'business',
+  calender: 'calendar',
+  catagory: 'category',
+  collaberation: 'collaboration',
+  collegue: 'colleague',
+  collegues: 'colleagues',
+  commited: 'committed',
+  committment: 'commitment',
+  compatable: 'compatible',
+  concious: 'conscious',
+  consistant: 'consistent',
+  curiousity: 'curiosity',
+  custmer: 'customer',
+  cutomer: 'customer',
+  decison: 'decision',
+  definately: 'definitely',
+  definitly: 'definitely',
+  deployement: 'deployment',
+  documenation: 'documentation',
+  enviroment: 'environment',
+  enviromental: 'environmental',
+  existance: 'existence',
+  experiance: 'experience',
+  febuary: 'February',
+  finacial: 'financial',
+  finaly: 'finally',
+  foriegn: 'foreign',
+  fourty: 'forty',
+  freind: 'friend',
+  garantee: 'guarantee',
+  goverment: 'government',
+  grammer: 'grammar',
+  guaruntee: 'guarantee',
+  happend: 'happened',
+  harrass: 'harass',
+  imediatly: 'immediately',
+  immediatly: 'immediately',
+  implemenation: 'implementation',
+  implmentation: 'implementation',
+  independant: 'independent',
+  infrastruture: 'infrastructure',
+  intergrate: 'integrate',
+  intergration: 'integration',
+  knowlege: 'knowledge',
+  liason: 'liaison',
+  maintainance: 'maintenance',
+  maintenence: 'maintenance',
+  managment: 'management',
+  mangement: 'management',
+  millenium: 'millennium',
+  miniscule: 'minuscule',
+  mispell: 'misspell',
+  mispelled: 'misspelled',
+  neccessary: 'necessary',
+  necesary: 'necessary',
+  noticable: 'noticeable',
+  occured: 'occurred',
+  occurence: 'occurrence',
+  occuring: 'occurring',
+  oportunity: 'opportunity',
+  oppurtunity: 'opportunity',
+  paralell: 'parallel',
+  parrallel: 'parallel',
+  perfomance: 'performance',
+  performence: 'performance',
+  perseverence: 'perseverance',
+  posession: 'possession',
+  prefered: 'preferred',
+  presenation: 'presentation',
+  presentaion: 'presentation',
+  priviledge: 'privilege',
+  profesional: 'professional',
+  proffesional: 'professional',
+  publically: 'publicly',
+  quater: 'quarter',
+  quaterly: 'quarterly',
+  questionaire: 'questionnaire',
+  reccomend: 'recommend',
+  recieve: 'receive',
+  recieved: 'received',
+  recieving: 'receiving',
+  recomend: 'recommend',
+  recomended: 'recommended',
+  refered: 'referred',
+  refering: 'referring',
+  relavant: 'relevant',
+  rember: 'remember',
+  remeber: 'remember',
+  resistence: 'resistance',
+  responsibilty: 'responsibility',
+  revelant: 'relevant',
+  reveneu: 'revenue',
+  revnue: 'revenue',
+  scalibility: 'scalability',
+  scedule: 'schedule',
+  schedual: 'schedule',
+  seperate: 'separate',
+  seperated: 'separated',
+  stratagy: 'strategy',
+  succesful: 'successful',
+  successfull: 'successful',
+  sucess: 'success',
+  sucessful: 'successful',
+  sumary: 'summary',
+  suprise: 'surprise',
+  surprize: 'surprise',
+  teh: 'the',
+  temperture: 'temperature',
+  tendancy: 'tendency',
+  therefor: 'therefore',
+  threshhold: 'threshold',
+  tommorow: 'tomorrow',
+  tomorow: 'tomorrow',
+  truely: 'truly',
+  unforseen: 'unforeseen',
+  unfortunatly: 'unfortunately',
+  untill: 'until',
+  visability: 'visibility',
+  wierd: 'weird',
+  writting: 'writing',
+};
+
+const OPEN_BRACKET_TO_CLOSE: Readonly<Record<string, string>> = {
+  '(': ')',
+  '[': ']',
+  '{': '}',
+  '（': '）',
+  '【': '】',
+  '「': '」',
+  '『': '』',
+  '《': '》',
+};
+
+const CLOSE_BRACKET_TO_OPEN: Readonly<Record<string, string>> = {
+  ')': '(',
+  ']': '[',
+  '}': '{',
+  '）': '（',
+  '】': '【',
+  '」': '「',
+  '』': '『',
+  '》': '《',
+};
+
+function matchWordCasing(sourceWord: string, suggestion: string): string {
+  if (!sourceWord || !suggestion) return suggestion;
+  if (sourceWord.length > 1 && sourceWord === sourceWord.toUpperCase()) {
+    return suggestion.toUpperCase();
+  }
+  const first = sourceWord[0];
+  if (first >= 'A' && first <= 'Z') {
+    return suggestion[0].toUpperCase() + suggestion.slice(1);
+  }
+  return suggestion;
+}
+
+function maskUrlsAndTemplateTokens(text: string): string {
+  return text
+    .replace(/https?:\/\/[^\s)"'\]]+/gi, (m) => ' '.repeat(m.length))
+    .replace(/[$#]\{[^}]*\}/g, (m) => ' '.repeat(m.length));
+}
+
+function extractSpellSnippet(source: string, index: number, length: number): string {
+  const start = Math.max(0, index - 18);
+  const end = Math.min(source.length, index + Math.max(1, length) + 22);
+  const prefix = start > 0 ? '...' : '';
+  const suffix = end < source.length ? '...' : '';
+  return `${prefix}${source.slice(start, end).replace(/\s+/g, ' ').trim()}${suffix}`;
+}
+
+/**
+ * Inspects a presentation deck for English spelling typos, repeated consecutive words (`the the`),
+ * unclosed brackets/quotes, inconsistent brand/glossary terms (`customGlossary`), and speaker-note
+ * issues across all slides (including text boxes, shapes, connectors, tables, SmartArt, groups, and notes).
+ */
+export function checkSlideDeckSpellingAndTerms(
+  deck: ISlideUnitData | SlideUnitModel | { getSnapshot(): ISlideUnitData },
+  options?: ISlideSpellCheckOptions
+): ISlideSpellCheckResult {
+  const snapshot: ISlideUnitData =
+    typeof (deck as SlideUnitModel).save === 'function'
+      ? (deck as SlideUnitModel).save()
+      : typeof (deck as { getSnapshot?: () => ISlideUnitData }).getSnapshot === 'function'
+        ? (deck as { getSnapshot: () => ISlideUnitData }).getSnapshot()
+        : (deck as ISlideUnitData);
+
+  const includeNotes = options?.includeNotes !== false;
+  const includeHidden = options?.includeHiddenSlides !== false;
+  const ignoreSet = new Set(
+    (options?.ignoreWords ?? []).map((w) => w.trim().toLowerCase()).filter(Boolean)
+  );
+
+  const compiledGlossary: Array<{
+    keyLower: string;
+    canonical: string;
+    regex: RegExp;
+  }> = [];
+
+  if (options?.customGlossary) {
+    for (const [rawKey, canonical] of Object.entries(options.customGlossary)) {
+      const cleanKey = rawKey.trim();
+      if (!cleanKey || !canonical) continue;
+      const escaped = escapeRegExp(cleanKey);
+      const startsWord = /^[A-Za-z0-9_]/.test(cleanKey);
+      const endsWord = /[A-Za-z0-9_]$/.test(cleanKey);
+      const pattern = `${startsWord ? '(?<![A-Za-z0-9_])' : ''}${escaped}${endsWord ? '(?![A-Za-z0-9_])' : ''}`;
+      compiledGlossary.push({
+        keyLower: cleanKey.toLowerCase(),
+        canonical,
+        regex: new RegExp(pattern, 'gi'),
+      });
+    }
+  }
+
+  // Pre-scan deck for mixedCase brand tokens (e.g. UniverSlides, PowerPoint, JavaScript, AcmeCloud)
+  // so cross-slide inconsistent casing is detected automatically even outside customGlossary.
+  const explicitGlossaryLowers = new Set<string>();
+  for (const g of compiledGlossary) {
+    explicitGlossaryLowers.add(g.keyLower);
+    explicitGlossaryLowers.add(g.canonical.toLowerCase());
+  }
+
+  const mixedCaseCounts = new Map<string, Map<string, number>>();
+  const recordBrandTokens = (str?: string) => {
+    if (!str) return;
+    const masked = maskUrlsAndTemplateTokens(str);
+    for (const m of masked.matchAll(/\b[A-Za-z]*[a-z][A-Z][A-Za-z0-9]*\b/g)) {
+      const word = m[0];
+      const lower = word.toLowerCase();
+      if (explicitGlossaryLowers.has(lower) || ignoreSet.has(lower)) continue;
+      let bucket = mixedCaseCounts.get(lower);
+      if (!bucket) {
+        bucket = new Map<string, number>();
+        mixedCaseCounts.set(lower, bucket);
+      }
+      bucket.set(word, (bucket.get(word) ?? 0) + 1);
+    }
+  };
+
+  const slideIds = options?.slideId ? [options.slideId] : snapshot.slideOrder;
+
+  const collectElementTextsForBrandScan = (el: ISlideElement) => {
+    if (!el || el.hidden) return;
+    if (el.type === 'text') recordBrandTokens(el.text);
+    else if (el.type === 'shape') recordBrandTokens(el.text);
+    else if (el.type === 'connector') recordBrandTokens(el.label);
+    else if (el.type === 'table') {
+      for (const row of el.cells ?? []) {
+        for (const cell of row ?? []) {
+          if (cell && !cell.mergedInto) recordBrandTokens(cell.text);
+        }
+      }
+    } else if (el.type === 'smartArt') {
+      recordBrandTokens(el.title);
+      const walkItems = (items: ISlideSmartArtItem[]) => {
+        for (const item of items) {
+          recordBrandTokens(item.title);
+          recordBrandTokens(item.subtitle);
+          if (item.children?.length) walkItems(item.children);
+        }
+      };
+      walkItems(el.items ?? []);
+    } else if (el.type === 'group') {
+      for (const ch of el.children ?? []) collectElementTextsForBrandScan(ch);
+    }
+  };
+
+  for (const sid of slideIds) {
+    const slide = snapshot.slides[sid];
+    if (!slide || (!includeHidden && slide.hidden)) continue;
+    recordBrandTokens(slide.title);
+    for (const elId of slide.elementOrder) {
+      const el = slide.elements[elId];
+      if (el) collectElementTextsForBrandScan(el);
+    }
+    if (includeNotes && slide.speakerNotes) {
+      recordBrandTokens(slide.speakerNotes);
+    }
+  }
+
+  const autoBrandCanonical = new Map<string, string>();
+  for (const [lower, variants] of mixedCaseCounts.entries()) {
+    let bestForm = '';
+    let bestCount = 0;
+    for (const [form, cnt] of variants.entries()) {
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        bestForm = form;
+      }
+    }
+    if (bestForm) autoBrandCanonical.set(lower, bestForm);
+  }
+
+  const issues: ISlideSpellCheckIssue[] = [];
+
+  interface ITextCheckContext {
+    slideId: string;
+    slideIndex: number;
+    target: SlideSpellCheckTarget;
+    elementId?: string;
+    groupId?: string;
+    row?: number;
+    col?: number;
+  }
+
+  const inspectTextSegment = (rawText: string | undefined, ctx: ITextCheckContext) => {
+    if (!rawText || !rawText.trim()) return;
+    const masked = maskUrlsAndTemplateTokens(rawText);
+
+    const pushIssue = (
+      code: SlideSpellCheckIssueCode,
+      severity: 'error' | 'warning',
+      found: string,
+      index: number,
+      message: string,
+      suggestion?: string
+    ) => {
+      issues.push({
+        code,
+        severity,
+        slideId: ctx.slideId,
+        slideIndex: ctx.slideIndex,
+        target: ctx.target,
+        ...(ctx.elementId ? { elementId: ctx.elementId } : {}),
+        ...(ctx.groupId ? { groupId: ctx.groupId } : {}),
+        ...(ctx.row !== undefined ? { row: ctx.row } : {}),
+        ...(ctx.col !== undefined ? { col: ctx.col } : {}),
+        found,
+        ...(suggestion !== undefined ? { suggestion } : {}),
+        snippet: extractSpellSnippet(rawText, index, found.length),
+        message,
+      });
+    };
+
+    // 1. Custom glossary & cross-slide brand terminology consistency
+    const coveredSpans: Array<{ start: number; end: number }> = [];
+    for (const g of compiledGlossary) {
+      const re = new RegExp(g.regex.source, g.regex.flags);
+      for (const m of masked.matchAll(re)) {
+        const start = m.index ?? 0;
+        const end = start + m[0].length;
+        const actual = rawText.slice(start, end);
+        coveredSpans.push({ start, end });
+        if (actual !== g.canonical) {
+          pushIssue(
+            'INCONSISTENT_TERM',
+            'warning',
+            actual,
+            start,
+            `术语不一致：「${actual}」建议统一为「${g.canonical}」`,
+            g.canonical
+          );
+        }
+      }
+    }
+
+    const isSpanCovered = (start: number, end: number): boolean =>
+      coveredSpans.some((s) => start < s.end && end > s.start);
+
+    // 2. Common English spelling typos & auto-detected mixedCase brand consistency
+    for (const m of masked.matchAll(/\b([A-Za-z][A-Za-z0-9]*)\b/g)) {
+      const word = m[1];
+      const start = m.index ?? 0;
+      const end = start + word.length;
+      if (isSpanCovered(start, end)) continue;
+      const lower = word.toLowerCase();
+      if (ignoreSet.has(lower)) continue;
+
+      const canonicalBrand = autoBrandCanonical.get(lower);
+      if (canonicalBrand && word !== canonicalBrand) {
+        pushIssue(
+          'INCONSISTENT_TERM',
+          'warning',
+          word,
+          start,
+          `品牌/专有词汇大小写不一致：「${word}」建议统一为「${canonicalBrand}」`,
+          canonicalBrand
+        );
+        continue;
+      }
+
+      if (/^[A-Za-z]{2,}$/.test(word)) {
+        const typoFix = COMMON_ENGLISH_TYPOS[lower];
+        if (typoFix) {
+          const casedSuggestion = matchWordCasing(word, typoFix);
+          pushIssue(
+            'SPELLING_TYPO',
+            'warning',
+            word,
+            start,
+            `疑似英文拼写错误：「${word}」建议改为「${casedSuggestion}」`,
+            casedSuggestion
+          );
+        }
+      }
+    }
+
+    // 3. Repeated consecutive words (e.g. "the the", "is is")
+    for (const m of masked.matchAll(/\b([A-Za-z]+)\s+(\1)\b/gi)) {
+      const full = rawText.slice(m.index ?? 0, (m.index ?? 0) + m[0].length);
+      const single = m[1];
+      pushIssue(
+        'REPEATED_WORD',
+        'warning',
+        full,
+        m.index ?? 0,
+        `连续重复单词：「${full}」建议精简为「${single}」`,
+        single
+      );
+    }
+
+    // 4. Unclosed brackets & quotes
+    const bracketStack: Array<{ ch: string; index: number }> = [];
+    for (let i = 0; i < masked.length; i++) {
+      const ch = masked[i];
+      if (OPEN_BRACKET_TO_CLOSE[ch]) {
+        bracketStack.push({ ch, index: i });
+      } else if (CLOSE_BRACKET_TO_OPEN[ch]) {
+        const expectedOpen = CLOSE_BRACKET_TO_OPEN[ch];
+        if (
+          bracketStack.length > 0 &&
+          bracketStack[bracketStack.length - 1].ch === expectedOpen
+        ) {
+          bracketStack.pop();
+        } else {
+          if (ch === ')' && /(?:^|\n)\s*[0-9A-Za-z]\)$/.test(masked.slice(0, i + 1))) {
+            continue;
+          }
+          pushIssue(
+            'UNCLOSED_BRACKET_OR_QUOTE',
+            'error',
+            ch,
+            i,
+            `括号未配对：缺少与「${ch}」对应的左括号「${expectedOpen}」`,
+            `${expectedOpen}${ch}`
+          );
+        }
+      }
+    }
+    for (const unclosed of bracketStack) {
+      const closeCh = OPEN_BRACKET_TO_CLOSE[unclosed.ch];
+      pushIssue(
+        'UNCLOSED_BRACKET_OR_QUOTE',
+        'error',
+        unclosed.ch,
+        unclosed.index,
+        `括号未闭合：「${unclosed.ch}」缺少对应的右括号「${closeCh}」`,
+        `${unclosed.ch}${closeCh}`
+      );
+    }
+
+    // Straight double quotes `"`
+    const straightDoubleIndices: number[] = [];
+    for (let i = 0; i < masked.length; i++) {
+      if (masked[i] === '"' && masked[i - 1] !== '\\') {
+        straightDoubleIndices.push(i);
+      }
+    }
+    if (straightDoubleIndices.length % 2 === 1) {
+      const oddIdx = straightDoubleIndices[straightDoubleIndices.length - 1];
+      pushIssue(
+        'UNCLOSED_BRACKET_OR_QUOTE',
+        'error',
+        '"',
+        oddIdx,
+        '双引号 `"` 未闭合',
+        '""'
+      );
+    }
+
+    // Curly double quotes `“` / `”`
+    const curlyDoubleStack: Array<{ ch: string; index: number }> = [];
+    for (let i = 0; i < masked.length; i++) {
+      const ch = masked[i];
+      if (ch === '“') {
+        curlyDoubleStack.push({ ch, index: i });
+      } else if (ch === '”') {
+        if (curlyDoubleStack.length > 0 && curlyDoubleStack[curlyDoubleStack.length - 1].ch === '“') {
+          curlyDoubleStack.pop();
+        } else {
+          pushIssue('UNCLOSED_BRACKET_OR_QUOTE', 'error', '”', i, '中文/弯双引号 `”` 缺少左引号 `“`', '“”');
+        }
+      }
+    }
+    for (const unclosed of curlyDoubleStack) {
+      pushIssue(
+        'UNCLOSED_BRACKET_OR_QUOTE',
+        'error',
+        unclosed.ch,
+        unclosed.index,
+        '中文/弯双引号 `“` 未闭合',
+        '“”'
+      );
+    }
+
+    // Curly single quotes `‘` / `’` (ignoring apostrophes preceded by word chars when no open `‘`)
+    const curlySingleStack: number[] = [];
+    for (let i = 0; i < masked.length; i++) {
+      const ch = masked[i];
+      if (ch === '‘') {
+        curlySingleStack.push(i);
+      } else if (ch === '’') {
+        if (curlySingleStack.length > 0) {
+          curlySingleStack.pop();
+        } else if (!/[A-Za-z0-9]/.test(masked[i - 1] ?? '')) {
+          pushIssue('UNCLOSED_BRACKET_OR_QUOTE', 'error', '’', i, '弯单引号 `’` 缺少左引号 `‘`', '‘’');
+        }
+      }
+    }
+    for (const idx of curlySingleStack) {
+      pushIssue('UNCLOSED_BRACKET_OR_QUOTE', 'error', '‘', idx, '弯单引号 `‘` 未闭合', '‘’');
+    }
+
+    // Straight single quotes `'` (ignoring contractions/possessives like don't / users')
+    let openStraightSingleIdx: number | null = null;
+    for (let i = 0; i < masked.length; i++) {
+      if (masked[i] !== "'" || masked[i - 1] === '\\') continue;
+      const prevIsWord = /[A-Za-z0-9]/.test(masked[i - 1] ?? '');
+      const nextIsWord = /[A-Za-z0-9]/.test(masked[i + 1] ?? '');
+      if (prevIsWord && nextIsWord) continue; // contraction like don't
+      if (openStraightSingleIdx === null) {
+        if (!prevIsWord && /\S/.test(masked[i + 1] ?? '')) {
+          openStraightSingleIdx = i;
+        }
+      } else if (!nextIsWord) {
+        openStraightSingleIdx = null;
+      }
+    }
+    if (openStraightSingleIdx !== null) {
+      pushIssue(
+        'UNCLOSED_BRACKET_OR_QUOTE',
+        'error',
+        "'",
+        openStraightSingleIdx,
+        "单引号 `'` 未闭合",
+        "''"
+      );
+    }
+  };
+
+  const inspectElementRecursive = (
+    el: ISlideElement,
+    slideId: string,
+    slideIndex: number,
+    groupId?: string
+  ) => {
+    if (!el || el.hidden) return;
+
+    if (el.type === 'text') {
+      inspectTextSegment(el.text, {
+        slideId,
+        slideIndex,
+        target: 'element',
+        elementId: el.id,
+        groupId,
+      });
+    } else if (el.type === 'shape') {
+      inspectTextSegment(el.text, {
+        slideId,
+        slideIndex,
+        target: 'element',
+        elementId: el.id,
+        groupId,
+      });
+    } else if (el.type === 'connector') {
+      inspectTextSegment(el.label, {
+        slideId,
+        slideIndex,
+        target: 'element',
+        elementId: el.id,
+        groupId,
+      });
+    } else if (el.type === 'codeBlock') {
+      inspectTextSegment(el.title, {
+        slideId,
+        slideIndex,
+        target: 'element',
+        elementId: el.id,
+        groupId,
+      });
+    } else if (el.type === 'chart') {
+      inspectTextSegment(el.title, {
+        slideId,
+        slideIndex,
+        target: 'element',
+        elementId: el.id,
+        groupId,
+      });
+      for (const cat of el.categories ?? []) {
+        inspectTextSegment(cat, {
+          slideId,
+          slideIndex,
+          target: 'element',
+          elementId: el.id,
+          groupId,
+        });
+      }
+      for (const ser of el.series ?? []) {
+        inspectTextSegment(ser.name, {
+          slideId,
+          slideIndex,
+          target: 'element',
+          elementId: el.id,
+          groupId,
+        });
+      }
+    } else if (el.type === 'sheetEmbed') {
+      inspectTextSegment(el.title, {
+        slideId,
+        slideIndex,
+        target: 'element',
+        elementId: el.id,
+        groupId,
+      });
+      for (const hdr of el.headers ?? []) {
+        inspectTextSegment(hdr, {
+          slideId,
+          slideIndex,
+          target: 'element',
+          elementId: el.id,
+          groupId,
+        });
+      }
+    } else if (el.type === 'table') {
+      for (let r = 0; r < el.cells.length; r++) {
+        const row = el.cells[r] ?? [];
+        for (let col = 0; col < row.length; col++) {
+          const cell = row[col];
+          if (!cell || cell.mergedInto) continue;
+          inspectTextSegment(cell.text, {
+            slideId,
+            slideIndex,
+            target: 'tableCell',
+            elementId: el.id,
+            groupId,
+            row: r,
+            col,
+          });
+        }
+      }
+    } else if (el.type === 'smartArt') {
+      inspectTextSegment(el.title, {
+        slideId,
+        slideIndex,
+        target: 'smartArt',
+        elementId: el.id,
+        groupId,
+      });
+      const walkSmartArt = (items: ISlideSmartArtItem[]) => {
+        for (const item of items) {
+          inspectTextSegment(item.title, {
+            slideId,
+            slideIndex,
+            target: 'smartArt',
+            elementId: el.id,
+            groupId,
+          });
+          inspectTextSegment(item.subtitle, {
+            slideId,
+            slideIndex,
+            target: 'smartArt',
+            elementId: el.id,
+            groupId,
+          });
+          if (item.children?.length) walkSmartArt(item.children);
+        }
+      };
+      walkSmartArt(el.items ?? []);
+    } else if (el.type === 'group') {
+      for (const child of el.children ?? []) {
+        inspectElementRecursive(child, slideId, slideIndex, groupId ?? el.id);
+      }
+    }
+  };
+
+  for (const sid of slideIds) {
+    const slide = snapshot.slides[sid];
+    if (!slide || (!includeHidden && slide.hidden)) continue;
+    const slideIndex = Math.max(0, snapshot.slideOrder.indexOf(sid));
+
+    inspectTextSegment(slide.title, {
+      slideId: sid,
+      slideIndex,
+      target: 'slideTitle',
+    });
+
+    for (const elId of slide.elementOrder) {
+      const el = slide.elements[elId];
+      if (el) inspectElementRecursive(el, sid, slideIndex);
+    }
+
+    if (includeNotes) {
+      const notes = slide.speakerNotes ?? '';
+      if (!notes.trim()) {
+        if (options?.requireSpeakerNotes && !slide.hidden) {
+          issues.push({
+            code: 'SPEAKER_NOTE_ISSUE',
+            severity: 'warning',
+            slideId: sid,
+            slideIndex,
+            target: 'notes',
+            found: '',
+            snippet: '',
+            message: `第 ${slideIndex + 1} 页缺少演讲者备注`,
+          });
+        }
+      } else {
+        inspectTextSegment(notes, {
+          slideId: sid,
+          slideIndex,
+          target: 'notes',
+        });
+
+        const draftMarkerRe = /\b(?:TBD|TBA)\b|\?\?\?+|\[\s*(?:draft|insert\b|fill\b)[^\]]*\]/gi;
+        for (const dm of notes.matchAll(draftMarkerRe)) {
+          const found = dm[0];
+          issues.push({
+            code: 'SPEAKER_NOTE_ISSUE',
+            severity: 'warning',
+            slideId: sid,
+            slideIndex,
+            target: 'notes',
+            found,
+            snippet: extractSpellSnippet(notes, dm.index ?? 0, found.length),
+            message: `演讲者备注包含未定稿标记：「${found}」`,
+          });
+        }
+
+        if (notes.length > 1200) {
+          issues.push({
+            code: 'SPEAKER_NOTE_ISSUE',
+            severity: 'warning',
+            slideId: sid,
+            slideIndex,
+            target: 'notes',
+            found: `${notes.length} chars`,
+            snippet: extractSpellSnippet(notes, 0, 40),
+            message: `第 ${slideIndex + 1} 页演讲者备注过长（${notes.length} 字符），建议精简以匹配单页演示节奏`,
+          });
+        }
+      }
+    }
+  }
+
+  const byCode: Record<SlideSpellCheckIssueCode, number> = {
+    SPELLING_TYPO: 0,
+    REPEATED_WORD: 0,
+    UNCLOSED_BRACKET_OR_QUOTE: 0,
+    INCONSISTENT_TERM: 0,
+    SPEAKER_NOTE_ISSUE: 0,
+  };
+  for (const issue of issues) {
+    byCode[issue.code] += 1;
+  }
+
+  return {
+    passed: issues.length === 0,
+    issueCount: issues.length,
+    issues,
+    byCode,
   };
 }
 

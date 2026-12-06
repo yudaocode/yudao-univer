@@ -69,6 +69,7 @@ import type {
   IDocLineNumberingConfig,
   IDocMiniSheet,
   IDocNoteSettings,
+  IDocPageBorderAndGutterConfig,
   IDocPageBorderConfig,
   IDocParagraphBorderShadingSpec,
   IDocParagraphPaginationSpec,
@@ -123,6 +124,7 @@ import {
 import {
   getColumnGroupConfigFromSnapshot,
   getDocLineNumberingFromSnapshot,
+  getDocPageBorderAndGutterFromSnapshot,
   parseParagraphBorderLine,
 } from '../utils/doc-layout-and-typography';
 import {
@@ -2001,7 +2003,13 @@ function buildParagraphOpenPrXml(
   if (Array.isArray(tabStops) && tabStops.length > 0) {
     const tabTags = tabStops
       .map((t) => {
-        const val = t.alignment || 'left';
+        const val =
+          t.alignment === 'center' ||
+          t.alignment === 'right' ||
+          t.alignment === 'decimal' ||
+          t.alignment === 'bar'
+            ? t.alignment
+            : 'left';
         const ldr = t.leader && t.leader !== 'none' ? ` w:leader="${t.leader}"` : '';
         const posTwips = Math.max(0, Math.round((t.positionPt || 0) * 20));
         return `<w:tab w:val="${val}"${ldr} w:pos="${posTwips}"/>`;
@@ -3300,7 +3308,10 @@ export function exportDocxBytes(
     hasTocField ||
     hasTableFormulaField;
   const wantAutoHyphenation = Boolean(exportMeta.printConfig?.autoHyphenation);
-  const wantGutterAtTop = exportMeta.printConfig?.gutterPosition === 'top';
+  const pgBorderAndGutterExport = getDocPageBorderAndGutterFromSnapshot(snapshot);
+  const wantGutterAtTop =
+    pgBorderAndGutterExport.gutterPosition === 'top' ||
+    exportMeta.printConfig?.gutterPosition === 'top';
   const fnSettings = exportMeta.noteSettings?.footnote;
   const enSettings = exportMeta.noteSettings?.endnote;
   const mapNoteFmtOoxml = (fmt?: DocNoteNumberFormat) =>
@@ -3870,17 +3881,34 @@ export function exportDocxBytes(
   const marFooter = Math.round(
     (docStyle?.marginFooter ?? firstSectionBreak?.marginFooter ?? 36) * 20
   );
-  const gutterTwips = Math.max(0, Math.round((templateMeta.printConfig?.gutterPt ?? 0) * 20));
+  const resolvedPgBorderGutter = getDocPageBorderAndGutterFromSnapshot(snapshot);
+  const gutterTwips = Math.max(
+    0,
+    Math.round(
+      (resolvedPgBorderGutter.gutterPt || templateMeta.printConfig?.gutterPt || 0) * 20
+    )
+  );
   const gutterAttr = gutterTwips > 0 ? ` w:gutter="${gutterTwips}"` : '';
 
   let pgBordersXml = '';
-  if (templateMeta.printConfig?.pageBorder) {
-    const pb = templateMeta.printConfig.pageBorder;
-    const bVal = pb.style === 'double' ? 'double' : 'single';
-    const bSz = Math.max(2, Math.round((pb.widthPt || 1) * 8));
-    const bSpace = Math.max(0, Math.round(pb.marginPt ?? 24));
-    const bColor = normalizeHex6(pb.color) || '2C53F1';
-    pgBordersXml = `\n      <w:pgBorders w:offsetFrom="page"><w:top w:val="${bVal}" w:sz="${bSz}" w:space="${bSpace}" w:color="${bColor}"/><w:left w:val="${bVal}" w:sz="${bSz}" w:space="${bSpace}" w:color="${bColor}"/><w:bottom w:val="${bVal}" w:sz="${bSz}" w:space="${bSpace}" w:color="${bColor}"/><w:right w:val="${bVal}" w:sz="${bSz}" w:space="${bSpace}" w:color="${bColor}"/></w:pgBorders>`;
+  if (resolvedPgBorderGutter.borderStyle && resolvedPgBorderGutter.borderStyle !== 'none') {
+    const bVal =
+      resolvedPgBorderGutter.borderStyle === 'double'
+        ? 'double'
+        : resolvedPgBorderGutter.borderStyle === 'dashed'
+          ? 'dashed'
+          : 'single';
+    const bSz = Math.max(2, Math.round((resolvedPgBorderGutter.borderWidthPt || 1) * 8));
+    const bSpace = Math.max(
+      0,
+      Math.round(
+        resolvedPgBorderGutter.borderMarginPt ?? templateMeta.printConfig?.pageBorder?.marginPt ?? 24
+      )
+    );
+    const bColor = normalizeHex6(resolvedPgBorderGutter.borderColor) || '2C53F1';
+    const displayAttr =
+      resolvedPgBorderGutter.scope === 'firstPageOnly' ? ' w:display="firstPage"' : '';
+    pgBordersXml = `\n      <w:pgBorders w:offsetFrom="page"${displayAttr}><w:top w:val="${bVal}" w:sz="${bSz}" w:space="${bSpace}" w:color="${bColor}"/><w:left w:val="${bVal}" w:sz="${bSz}" w:space="${bSpace}" w:color="${bColor}"/><w:bottom w:val="${bVal}" w:sz="${bSz}" w:space="${bSpace}" w:color="${bColor}"/><w:right w:val="${bVal}" w:sz="${bSz}" w:space="${bSpace}" w:color="${bColor}"/></w:pgBorders>`;
   }
 
   const lnNumXml = effLnCfg.enabled
@@ -5307,9 +5335,10 @@ export function exportDocHtmlString(
 
   const bodyLeftPad = effPrintCfg.showLineNumbers && !fieldsOnly ? 'padding-left:36px;' : '';
   const pbCfg = !fieldsOnly ? effPrintCfg.pageBorder : undefined;
-  const pageBorderCss = pbCfg
-    ? `border:${pbCfg.widthPt || 1}pt ${pbCfg.style === 'double' ? 'double' : 'solid'} ${escapeXml(pbCfg.color || '#2C53F1')};padding:${pbCfg.marginPt ?? 24}pt;`
-    : '';
+  const pageBorderCss =
+    pbCfg && pbCfg.style !== 'none'
+      ? `border:${pbCfg.widthPt || 1}pt ${pbCfg.style === 'double' ? 'double' : pbCfg.style === 'dashed' ? 'dashed' : 'solid'} ${escapeXml(pbCfg.color || '#2C53F1')};padding:${pbCfg.marginPt ?? 24}pt;`
+      : '';
   const bodyAttr = fieldsOnly ? ' data-print-fields-only="true"' : '';
   const isLandscape =
     templateMeta.sectionOrientations?.__trailing__ === 'landscape' ||
@@ -6391,7 +6420,12 @@ function parseParagraphXmlToBuilder(
       const attrs = tm[1] || '';
       const rawVal = (attrs.match(/w:val="([^"]+)"/)?.[1] || 'left').toLowerCase();
       const alignment: DocTabStopAlignment =
-        rawVal === 'center' || rawVal === 'right' || rawVal === 'decimal' ? rawVal : 'left';
+        rawVal === 'center' ||
+        rawVal === 'right' ||
+        rawVal === 'decimal' ||
+        rawVal === 'bar'
+          ? rawVal
+          : 'left';
       const rawLeader = (attrs.match(/w:leader="([^"]+)"/)?.[1] || 'none').toLowerCase();
       const leader: DocTabStopLeader =
         rawLeader === 'dot' || rawLeader === 'hyphen' || rawLeader === 'underscore'
@@ -9022,22 +9056,61 @@ export async function parseDocxBytesWithReport(
       distanceDxa: lDist !== undefined ? Math.max(0, Number(lDist)) : 360,
     };
   }
-  const pgBordersBlock = xml.match(/<w:pgBorders\b[\s\S]*?<\/w:pgBorders>/)?.[0] || '';
-  if (pgBordersBlock) {
-    const topEdge = pgBordersBlock.match(/<w:top\b([^>]*)\/?>/);
+  let parsedPageBorderAndGutter: IDocPageBorderAndGutterConfig | undefined;
+  const pgBordersMatch = xml.match(/<w:pgBorders\b([^>]*)>([\s\S]*?)<\/w:pgBorders>/);
+  if (pgBordersMatch) {
+    const pgBordersAttrs = pgBordersMatch[1] || '';
+    const pgBordersInner = pgBordersMatch[2] || '';
+    const displayAttrVal = (pgBordersAttrs.match(/w:display="([^"]+)"/)?.[1] || '').toLowerCase();
+    const borderScope: 'allPages' | 'firstPageOnly' =
+      displayAttrVal === 'firstpage' ? 'firstPageOnly' : 'allPages';
+    const topEdge =
+      pgBordersInner.match(/<w:top\b([^>]*)\/?>/) ??
+      pgBordersInner.match(/<w:left\b([^>]*)\/?>/) ??
+      pgBordersInner.match(/<w:bottom\b([^>]*)\/?>/) ??
+      pgBordersInner.match(/<w:right\b([^>]*)\/?>/);
     if (topEdge) {
       const bAttrs = topEdge[1] || '';
       const rawVal = (bAttrs.match(/w:val="([^"]+)"/)?.[1] || 'single').toLowerCase();
-      const sz = Number(bAttrs.match(/w:sz="(\d+)"/)?.[1] ?? 8);
-      const sp = Number(bAttrs.match(/w:space="(\d+)"/)?.[1] ?? 24);
-      const col = (bAttrs.match(/w:color="([0-9a-fA-F]{6})"/)?.[1] || '2C53F1').toUpperCase();
-      parsedPrintCfg.pageBorder = {
-        color: `#${col}`,
-        widthPt: Math.max(0.5, Math.round((sz / 8) * 100) / 100),
-        marginPt: sp,
-        style: rawVal === 'double' ? 'double' : 'single',
-      };
+      if (rawVal !== 'none' && rawVal !== 'nil') {
+        const sz = Number(bAttrs.match(/w:sz="(\d+)"/)?.[1] ?? 8);
+        const sp = Number(bAttrs.match(/w:space="(\d+)"/)?.[1] ?? 24);
+        const col = (bAttrs.match(/w:color="([0-9a-fA-F]{6})"/)?.[1] || '2C53F1').toUpperCase();
+        const borderStyle: 'single' | 'double' | 'dashed' =
+          rawVal === 'double'
+            ? 'double'
+            : rawVal.includes('dash') || rawVal === 'dotted'
+              ? 'dashed'
+              : 'single';
+        const widthPt = Math.max(0.5, Math.round((sz / 8) * 100) / 100);
+        parsedPrintCfg.pageBorder = {
+          color: `#${col}`,
+          widthPt,
+          marginPt: sp,
+          style: borderStyle,
+          scope: borderScope,
+        };
+        parsedPageBorderAndGutter = {
+          borderStyle,
+          borderColor: `#${col}`,
+          borderWidthPt: widthPt,
+          borderMarginPt: sp,
+          scope: borderScope,
+          gutterPt: parsedPrintCfg.gutterPt ?? 0,
+          gutterPosition: parsedPrintCfg.gutterPosition ?? 'left',
+        };
+      }
     }
+  }
+  if (!parsedPageBorderAndGutter && parsedPrintCfg.gutterPt !== undefined) {
+    parsedPageBorderAndGutter = {
+      borderStyle: 'none',
+      borderColor: '#2C53F1',
+      borderWidthPt: 1,
+      scope: 'allPages',
+      gutterPt: parsedPrintCfg.gutterPt,
+      gutterPosition: parsedPrintCfg.gutterPosition ?? 'left',
+    };
   }
 
   // Parse `<w:footnotePr>` / `<w:endnotePr>` from `word/settings.xml`
@@ -9490,6 +9563,9 @@ export async function parseDocxBytesWithReport(
         : {}),
       ...(Object.keys(parsedPrintCfg).length > 0
         ? { printConfig: { ...(baseMeta.printConfig ?? {}), ...parsedPrintCfg } }
+        : {}),
+      ...(parsedPageBorderAndGutter
+        ? { pageBorderAndGutter: parsedPageBorderAndGutter }
         : {}),
       ...(parsedLineNumbering ? { lineNumbering: parsedLineNumbering } : {}),
       ...(Object.keys(xmlImageTransforms).length > 0
@@ -9957,6 +10033,15 @@ export async function parseDocxBytesWithReport(
           ...(extraMeta.buildingBlocks ? { buildingBlocks: extraMeta.buildingBlocks } : {}),
           ...(extraMeta.imageTransforms ? { imageTransforms: { ...(curMeta.imageTransforms ?? {}), ...extraMeta.imageTransforms } } : {}),
           ...(extraMeta.printConfig ? { printConfig: { ...(curMeta.printConfig ?? {}), ...extraMeta.printConfig } } : {}),
+          ...(extraMeta.pageBorderAndGutter || curMeta.pageBorderAndGutter
+            ? {
+                pageBorderAndGutter: {
+                  ...(extraMeta.pageBorderAndGutter ?? {}),
+                  ...(curMeta.pageBorderAndGutter ?? {}),
+                },
+              }
+            : {}),
+          ...(extraMeta.signatureSeal ? { signatureSeal: extraMeta.signatureSeal } : {}),
           ...(extraMeta.lineNumbering
             ? { lineNumbering: { ...(curMeta.lineNumbering ?? {}), ...extraMeta.lineNumbering } }
             : {}),

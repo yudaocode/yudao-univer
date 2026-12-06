@@ -128,6 +128,11 @@ test.describe('v1.6.220 Full Suite Enterprise Capabilities in Real Chrome', () =
         const restoredChartSheet = Object.values(decodedXlsx.snapshot.sheets).find(
           (s: any) => s?.name === '图表页' || s?.custom?.isChartSheet === true
         );
+        const xlsbBytes = sheetsWbMod.io.encodeXlsb(wbSnap);
+        const isXlsb = sheetsWbMod.io.isXlsbBytes(xlsbBytes);
+        const decodedXlsb = sheetsWbMod.io.decodeXlsb(xlsbBytes);
+        const decodedXlsbVal =
+          decodedXlsb.sheets[decodedXlsb.sheetOrder[0]]?.cellData?.[2]?.[2]?.v;
         sheetsHandle.dispose();
 
         // 2. Docs: Live Cross-Unit Formula + MS-OFFCRYPTO Agile Encrypted .docx Round-Trip
@@ -160,6 +165,8 @@ test.describe('v1.6.220 Full Suite Enterprise Capabilities in Real Chrome', () =
         const isEncDocx = docsMod.io.isEncryptedDocxBytes(encDocx);
         const decDocxPlain = docsMod.io.decryptDocxBytes(encDocx, 'DocPass#2026');
         const restoredDoc = await docsMod.io.decodeDocx(decDocxPlain);
+        const odtBytes = docsMod.io.encodeOdt(docSnap);
+        const restoredFromOdt = docsMod.io.decodeOdt(odtBytes);
 
         // 3. PDFs: Pure-TS PDF -> Editable .xlsx & .docx + Binary Sanitize + PDF/UA Accessibility
         const pdfMod = await loader.loadEntry('pdf');
@@ -200,6 +207,19 @@ test.describe('v1.6.220 Full Suite Enterprise Capabilities in Real Chrome', () =
         const uaAfter = pdfMod.io.inspectPdfAccessibility(fixedPdfSnap);
         const exportedPdfBytes = await pdfMod.io.encodePdf(fixedPdfSnap);
         const sanitizedPdf = await pdfMod.io.sanitizePdfBytes(exportedPdfBytes);
+        const pdfXBytes = await pdfMod.io.applyPdfPrintBoxesAndPdfX(sanitizedPdf.bytes, {
+          bleedMm: 3,
+          drawTrimMarks: true,
+        });
+        const portfolioBytes = await pdfMod.io.createPdfPortfolioBytes([
+          {
+            name: 'statement.csv',
+            mimeType: 'text/csv',
+            description: '结算明细',
+            data: new TextEncoder().encode('item,amount\ncloud,12800'),
+          },
+        ]);
+        const portfolioExtracted = await pdfMod.io.extractPdfPortfolioEntries(portfolioBytes);
 
         // 4. Bases: 9th Pivot View + Multi-Page CJK Vector PDF & Print HTML Export
         const basesMod = await loader.loadEntry('bases');
@@ -275,15 +295,21 @@ test.describe('v1.6.220 Full Suite Enterprise Capabilities in Real Chrome', () =
           slicerItemTotal: slicerItems.total,
           quarterBucketCount: quarterBuckets.length,
           hasRestoredChartSheet: Boolean(restoredChartSheet),
+          isXlsb,
+          decodedXlsbVal,
           liveFormulaDisplay: String(liveFormulaVal.evaluatedString ?? liveFormulaVal.rawValue ?? ''),
           isEncDocx,
           restoredDocStream: restoredDoc.snapshot.body?.dataStream ?? '',
+          restoredOdtStream: restoredFromOdt.body?.dataStream ?? '',
           pdfXlsxHeader: [pdfXlsxBytes[0], pdfXlsxBytes[1]],
           pdfDocxHeader: [pdfDocxBytes[0], pdfDocxBytes[1]],
           pdfXlsxSheetCount: decodedFromPdfXlsx.snapshot.sheetOrder.length,
           uaIssuesBefore: uaBefore.issues.length,
           uaIssuesAfter: uaAfter.issues.length,
           sanitizedPdfMagic: new TextDecoder().decode(sanitizedPdf.bytes.slice(0, 5)),
+          pdfXMagic: new TextDecoder().decode(pdfXBytes.slice(0, 5)),
+          portfolioCount: portfolioExtracted.length,
+          portfolioFirstName: portfolioExtracted[0]?.name ?? '',
           pivotGrandTotal: pivotRes.totalRecordCount,
           pivotHasChartSvg: pivotRes.chartSvg.includes('<svg'),
           basePdfMagic: new TextDecoder().decode(basePdfBytes.slice(0, 5)),
@@ -303,14 +329,20 @@ test.describe('v1.6.220 Full Suite Enterprise Capabilities in Real Chrome', () =
       expect(report.slicerItemTotal).toBe(2);
       expect(report.quarterBucketCount).toBeGreaterThanOrEqual(3);
       expect(report.hasRestoredChartSheet).toBe(true);
+      expect(report.isXlsb).toBe(true);
+      expect(report.decodedXlsbVal).toBe(260);
       expect(report.liveFormulaDisplay).toContain('贰仟元整');
       expect(report.isEncDocx).toBe(true);
       expect(report.restoredDocStream).toContain('年度预算总额核定说明');
+      expect(report.restoredOdtStream).toContain('年度预算总额核定说明');
       expect(report.pdfXlsxHeader).toEqual([0x50, 0x4b]);
       expect(report.pdfDocxHeader).toEqual([0x50, 0x4b]);
       expect(report.pdfXlsxSheetCount).toBeGreaterThanOrEqual(1);
       expect(report.uaIssuesBefore).toBeGreaterThan(report.uaIssuesAfter);
       expect(report.sanitizedPdfMagic).toBe('%PDF-');
+      expect(report.pdfXMagic).toBe('%PDF-');
+      expect(report.portfolioCount).toBe(1);
+      expect(report.portfolioFirstName).toBe('statement.csv');
       expect(report.pivotGrandTotal).toBeGreaterThanOrEqual(1);
       expect(report.basePdfMagic).toBe('%PDF-');
       expect(report.basePrintHasTable).toBe(true);

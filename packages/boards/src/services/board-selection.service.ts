@@ -55,6 +55,14 @@ export interface IBoardPresentationState {
   active: boolean;
   frameIndex: number;
   laserActive: boolean;
+  presenterId?: string;
+}
+
+export interface IBoardPresenterHandoffEvent {
+  fromHostId: string;
+  nextHostId: string;
+  frameIndex: number;
+  timestamp: number;
 }
 
 export interface IBoardWorkshopTimerState {
@@ -95,6 +103,7 @@ export interface IBoardSelectionService {
   readonly currentUserId$: Observable<string>;
   readonly collaborators$: Observable<IBoardCollaboratorPresence[]>;
   readonly spotlight$: Observable<IBoardSpotlightState>;
+  readonly presenterHandoff$: Observable<IBoardPresenterHandoffEvent | null>;
   readonly laserStrokes$: Observable<IBoardLaserStroke[]>;
 
   getSelectedIds(): string[];
@@ -148,6 +157,8 @@ export interface IBoardSelectionService {
   getSpotlightState(): IBoardSpotlightState;
   setFollowingUser(userId: string | null): void;
   setSpotlightHost(hostUserId: string | null): void;
+  handoffPresenterControl(fromHostId: string, nextHostId: string): boolean;
+  getLastPresenterHandoff(): IBoardPresenterHandoffEvent | null;
   resolveEffectiveViewport(localViewport: IBoardViewport): IBoardViewport;
 
   pushLaserPoint(
@@ -226,6 +237,11 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
   });
   readonly spotlight$ = this._spotlight$.asObservable();
 
+  private readonly _presenterHandoff$ = new BehaviorSubject<IBoardPresenterHandoffEvent | null>(
+    null
+  );
+  readonly presenterHandoff$ = this._presenterHandoff$.asObservable();
+
   private readonly _laserStrokes$ = new BehaviorSubject<IBoardLaserStroke[]>([]);
   readonly laserStrokes$ = this._laserStrokes$.asObservable();
   private _laserSeq = 0;
@@ -255,6 +271,7 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
     this._currentUserId$.complete();
     this._collaborators$.complete();
     this._spotlight$.complete();
+    this._presenterHandoff$.complete();
     this._laserStrokes$.complete();
   }
 
@@ -455,6 +472,70 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
       followingUserId: hostUserId ? null : current.followingUserId,
     });
     this._syncViewportToActiveLeader();
+  }
+
+  handoffPresenterControl(fromHostId: string, nextHostId: string): boolean {
+    const cleanFrom = typeof fromHostId === 'string' ? fromHostId.trim() : '';
+    const cleanNext = typeof nextHostId === 'string' ? nextHostId.trim() : '';
+    if (!cleanFrom || !cleanNext || cleanFrom === cleanNext) {
+      return false;
+    }
+
+    const currentSpot = this._spotlight$.getValue();
+    const prevPres = this._presentation$.getValue();
+
+    if (currentSpot.spotlightHostId !== null) {
+      if (currentSpot.spotlightHostId !== cleanFrom) {
+        return false;
+      }
+    } else {
+      const allowedImplicit =
+        cleanFrom === this._currentUserId$.getValue() ||
+        (prevPres.presenterId !== undefined && prevPres.presenterId === cleanFrom);
+      if (!allowedImplicit) {
+        return false;
+      }
+    }
+
+    let handedOffFrameIndex = Math.max(0, Math.floor(prevPres.frameIndex ?? 0));
+    if (this._univerInstanceService) {
+      const activeUnit = this._univerInstanceService.getCurrentUnitOfType<BoardUnitModel>(
+        UniverInstanceType.UNIVER_BOARD
+      );
+      if (activeUnit) {
+        const frameCount = activeUnit.getFramesOrdered().length;
+        if (frameCount > 0 && handedOffFrameIndex >= frameCount) {
+          handedOffFrameIndex = frameCount - 1;
+        }
+      }
+    }
+
+    this._presentation$.next({
+      ...prevPres,
+      active: true,
+      frameIndex: handedOffFrameIndex,
+      presenterId: cleanNext,
+    });
+
+    this._spotlight$.next({
+      spotlightHostId: cleanNext,
+      followingUserId: null,
+    });
+
+    this._presenterHandoff$.next({
+      fromHostId: cleanFrom,
+      nextHostId: cleanNext,
+      frameIndex: handedOffFrameIndex,
+      timestamp: Date.now(),
+    });
+
+    this._syncViewportToActiveLeader();
+    return true;
+  }
+
+  getLastPresenterHandoff(): IBoardPresenterHandoffEvent | null {
+    const last = this._presenterHandoff$.getValue();
+    return last ? { ...last } : null;
   }
 
   resolveEffectiveViewport(localViewport: IBoardViewport): IBoardViewport {

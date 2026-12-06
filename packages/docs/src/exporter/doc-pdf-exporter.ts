@@ -4248,13 +4248,20 @@ function paginateSingleDocToPdfPages(
     }
 
     // 2. Page Border (`pageBorder`)
-    if (pageBorder) {
+    if (
+      pageBorder &&
+      pageBorder.style !== 'none' &&
+      (pageBorder.scope !== 'firstPageOnly' || pageIdx === 0)
+    ) {
       const bm = Math.max(8, pageBorder.marginPt ?? 24);
       const bw = Math.max(0.5, pageBorder.widthPt || 1);
       const bRgb = parseHexToPdfRgb(pageBorder.color || '#1B1C1F');
       const bStyle = pageBorder.style || 'single';
       postOps.push('q');
       postOps.push(`% PageBorder:${bStyle}`);
+      if (bStyle === 'dashed') {
+        postOps.push('[5 3] 0 d');
+      }
       postOps.push(`${fmtNum(bRgb.r)} ${fmtNum(bRgb.g)} ${fmtNum(bRgb.b)} RG ${fmtNum(bw)} w`);
       postOps.push(
         `${fmtNum(bm)} ${fmtNum(bm)} ${fmtNum(pgW - bm * 2)} ${fmtNum(pgH - bm * 2)} re S`

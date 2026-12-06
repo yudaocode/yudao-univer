@@ -1,4 +1,8 @@
-export { FBase } from './f-base';
+export {
+  FBase,
+  type ICreateBaseSharedViewOptions,
+  type IOpenBaseSharedViewResult,
+} from './f-base';
 export {
   FBaseDashboard,
   FBaseObjectPermission,

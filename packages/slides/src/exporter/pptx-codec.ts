@@ -31,6 +31,8 @@ import {
   type ISlideImageElement,
   type ISlideLayout,
   type ISlideMaster,
+  type ISlideMediaBookmark,
+  type ISlideMediaElement,
   type ISlidePage,
   type ISlideParagraph,
   type ISlideSection,
@@ -541,6 +543,36 @@ function buildTransitionXml(tr?: ISlideTransition): string {
   return `<p:transition spd="${spd}"${advAttr}>${inner}</p:transition>`;
 }
 
+function isMotionAnimation(anim: ISlideAnimation): boolean {
+  return (
+    anim.category === 'motionPath' ||
+    anim.effect === 'motionLine' ||
+    anim.effect === 'motionArc' ||
+    anim.effect === 'motionLoop' ||
+    anim.effect === 'motionCustom' ||
+    Boolean(anim.motionPathSvg && anim.motionPathSvg.trim().length > 0)
+  );
+}
+
+function resolveMotionPathSvg(anim: ISlideAnimation): string {
+  if (anim.motionPathSvg && anim.motionPathSvg.trim().length > 0) {
+    return anim.motionPathSvg.trim();
+  }
+  if (anim.effect === 'motionArc') {
+    return 'M 0 0 C 0.125 0.25 0.375 0.25 0.5 0';
+  }
+  if (anim.effect === 'motionLoop') {
+    return 'M 0 0 C 0.2 -0.2 0.2 0.2 0 0 Z';
+  }
+  if (anim.effect === 'motionLine') {
+    if (anim.direction === 'left') return 'M 0 0 L -0.25 0';
+    if (anim.direction === 'up') return 'M 0 0 L 0 -0.25';
+    if (anim.direction === 'down') return 'M 0 0 L 0 0.25';
+    return 'M 0 0 L 0.25 0';
+  }
+  return 'M 0 0 L 0.25 0.25';
+}
+
 function buildTimingXml(
   animations: ISlideAnimation[],
   elIdToSpId: Map<string, number>
@@ -549,44 +581,108 @@ function buildTimingXml(
   const validAnims = animations.filter((a) => elIdToSpId.has(a.elementId));
   if (validAnims.length === 0) return '';
 
-  const nodes = validAnims
-    .map((anim, idx) => {
-      const spId = elIdToSpId.get(anim.elementId)!;
-      const presetClass =
-        anim.category === 'emphasis' ? 'emph' : anim.category === 'exit' ? 'exit' : 'entr';
-      const nodeType =
-        anim.trigger === 'withPrevious'
-          ? 'withEffect'
-          : anim.trigger === 'afterPrevious'
-            ? 'afterEffect'
-            : 'clickEffect';
-      const presetId =
-        anim.effect === 'fadeIn' || anim.effect === 'fadeOut'
-          ? 10
-          : anim.effect === 'flyIn'
-            ? 2
-            : anim.effect === 'zoomIn'
-              ? 23
-              : anim.effect === 'wipe'
-                ? 22
-                : anim.effect === 'pulse'
-                  ? 26
-                  : 1;
-      return `<p:par>
-        <p:cTn id="${idx + 3}" presetID="${presetId}" presetClass="${presetClass}" presetSubtype="0" nodeType="${nodeType}" dur="${Math.max(100, anim.durationMs || 500)}">
-          <p:stCondLst><p:cond delay="${Math.max(0, anim.delayMs || 0)}"/></p:stCondLst>
-          <p:childTnLst>
-            <p:set>
+  let nextTnId = 3;
+  let nextBhvrId = 100;
+
+  const buildAnimNodeXml = (anim: ISlideAnimation): string => {
+    const spId = elIdToSpId.get(anim.elementId)!;
+    const isMotion = isMotionAnimation(anim);
+    const presetClass = isMotion
+      ? 'path'
+      : anim.category === 'emphasis'
+        ? 'emph'
+        : anim.category === 'exit'
+          ? 'exit'
+          : 'entr';
+    const nodeType =
+      anim.trigger === 'withPrevious'
+        ? 'withEffect'
+        : anim.trigger === 'afterPrevious'
+          ? 'afterEffect'
+          : 'clickEffect';
+    const presetId = isMotion
+      ? anim.effect === 'motionArc'
+        ? 12
+        : anim.effect === 'motionLoop'
+          ? 25
+          : anim.effect === 'motionCustom'
+            ? 0
+            : 1
+      : anim.effect === 'fadeIn' || anim.effect === 'fadeOut'
+        ? 10
+        : anim.effect === 'flyIn'
+          ? 2
+          : anim.effect === 'zoomIn'
+            ? 23
+            : anim.effect === 'wipe'
+              ? 22
+              : anim.effect === 'pulse'
+                ? 26
+                : 1;
+    const dur = Math.max(100, anim.durationMs || 500);
+    const delay = Math.max(0, anim.delayMs || 0);
+    const cTnId = nextTnId++;
+    const bhvrId = nextBhvrId++;
+
+    const childBhvrXml = isMotion
+      ? `<p:animMotion path="${escapeXml(resolveMotionPathSvg(anim))}" origin="layout" pathEditMode="relative">
               <p:cBhvr>
-                <p:cTn id="${100 + idx}" dur="1" fill="hold" grpId="0" customEffect="${escapeXml(anim.effect)}"/>
+                <p:cTn id="${bhvrId}" dur="${dur}" fill="hold" grpId="0" customEffect="${escapeXml(anim.effect)}"/>
+                <p:tgtEl><p:spTgt spid="${spId}"/></p:tgtEl>
+              </p:cBhvr>
+            </p:animMotion>`
+      : `<p:set>
+              <p:cBhvr>
+                <p:cTn id="${bhvrId}" dur="1" fill="hold" grpId="0" customEffect="${escapeXml(anim.effect)}"/>
                 <p:tgtEl><p:spTgt spid="${spId}"/></p:tgtEl>
                 <p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst>
               </p:cBhvr>
               <p:to><p:strVal val="visible"/></p:to>
-            </p:set>
+            </p:set>`;
+
+    return `<p:par>
+        <p:cTn id="${cTnId}" presetID="${presetId}" presetClass="${presetClass}" presetSubtype="0" nodeType="${nodeType}" dur="${dur}">
+          <p:stCondLst><p:cond delay="${delay}"/></p:stCondLst>
+          <p:childTnLst>
+            ${childBhvrXml}
           </p:childTnLst>
         </p:cTn>
       </p:par>`;
+  };
+
+  const mainAnims: ISlideAnimation[] = [];
+  const interactiveByTriggerSpId = new Map<number, ISlideAnimation[]>();
+
+  for (const anim of validAnims) {
+    const trigSpId = anim.triggerElementId ? elIdToSpId.get(anim.triggerElementId) : undefined;
+    if (trigSpId !== undefined) {
+      const bucket = interactiveByTriggerSpId.get(trigSpId) ?? [];
+      bucket.push(anim);
+      interactiveByTriggerSpId.set(trigSpId, bucket);
+    } else {
+      mainAnims.push(anim);
+    }
+  }
+
+  const mainSeqXml = `<p:seq concurrent="1" nextAc="seek">
+              <p:cTn id="2" dur="indefinite" nodeType="mainSeq">
+                <p:childTnLst>${mainAnims.map(buildAnimNodeXml).join('')}</p:childTnLst>
+              </p:cTn>
+            </p:seq>`;
+
+  const interactiveSeqsXml = Array.from(interactiveByTriggerSpId.entries())
+    .map(([triggerSpId, trigAnims]) => {
+      const seqId = nextTnId++;
+      return `<p:seq concurrent="1" nextAc="seek">
+              <p:cTn id="${seqId}" dur="indefinite" restart="whenNotActive" nodeType="interactiveSeq">
+                <p:stCondLst>
+                  <p:cond evt="onClick" delay="0">
+                    <p:tgtEl><p:spTgt spid="${triggerSpId}"/></p:tgtEl>
+                  </p:cond>
+                </p:stCondLst>
+                <p:childTnLst>${trigAnims.map(buildAnimNodeXml).join('')}</p:childTnLst>
+              </p:cTn>
+            </p:seq>`;
     })
     .join('');
 
@@ -595,11 +691,7 @@ function buildTimingXml(
       <p:par>
         <p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot">
           <p:childTnLst>
-            <p:seq concurrent="1" nextAc="seek">
-              <p:cTn id="2" dur="indefinite" nodeType="mainSeq">
-                <p:childTnLst>${nodes}</p:childTnLst>
-              </p:cTn>
-            </p:seq>
+            ${mainSeqXml}${interactiveSeqsXml}
           </p:childTnLst>
         </p:cTn>
       </p:par>
@@ -1249,11 +1341,65 @@ export function exportPptxBytesSync(
           svgDataUri = renderSlideMediaToSvgDataUri(el, snapshot.theme);
         }
         const rId = addMedia(svgDataUri);
+        let nvPrXml = '<p:nvPr/>';
+        if (el.type === 'video' || el.type === 'audio') {
+          let mediaFileXml = '';
+          if (el.src) {
+            mediaCounter += 1;
+            const mediaSrcRelId = `rIdMediaSrc${mediaCounter}`;
+            slideRels.push({
+              id: mediaSrcRelId,
+              type: `http://schemas.openxmlformats.org/officeDocument/2006/relationships/${el.type}`,
+              target: el.src,
+              targetMode: 'External',
+            });
+            mediaFileXml =
+              el.type === 'audio'
+                ? `<a:audioFile r:link="${mediaSrcRelId}"/>`
+                : `<a:videoFile r:link="${mediaSrcRelId}"/>`;
+          }
+
+          const p14Parts: string[] = [];
+          if (el.trimStartSec !== undefined || el.trimEndSec !== undefined) {
+            const stMs = Math.max(0, Math.round((el.trimStartSec ?? 0) * 1000));
+            const endAttr =
+              el.trimEndSec !== undefined
+                ? ` end="${Math.max(0, Math.round(el.trimEndSec * 1000))}"`
+                : '';
+            p14Parts.push(`<p14:trim st="${stMs}"${endAttr}/>`);
+          }
+          if (el.fadeInMs !== undefined || el.fadeOutMs !== undefined) {
+            const inMs = Math.max(0, Math.round(el.fadeInMs ?? 0));
+            const outMs = Math.max(0, Math.round(el.fadeOutMs ?? 0));
+            p14Parts.push(`<p14:fade in="${inMs}" out="${outMs}"/>`);
+          }
+          if (el.bookmarks && el.bookmarks.length > 0) {
+            const bmksXml = el.bookmarks
+              .map(
+                (bmk) =>
+                  `<p14:bmk name="${escapeXml(bmk.label)}" time="${Math.max(0, Math.round(bmk.timeSec * 1000))}" id="${escapeXml(bmk.id)}"/>`
+              )
+              .join('');
+            p14Parts.push(`<p14:bmkLst>${bmksXml}</p14:bmkLst>`);
+          }
+          if (el.volume !== undefined) {
+            const volVal = Math.max(0, Math.min(100000, Math.round(el.volume * 100000)));
+            p14Parts.push(`<p14:vol val="${volVal}"/>`);
+          }
+
+          const p14MediaExtXml =
+            p14Parts.length > 0 || el.src
+              ? `<p:extLst><p:ext uri="{DAA4B4D4-6D71-4841-9C94-3DE7FCFB9230}" xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main"><p14:media>${p14Parts.join('')}</p14:media></p:ext></p:extLst>`
+              : '';
+          if (mediaFileXml || p14MediaExtXml) {
+            nvPrXml = `<p:nvPr>${mediaFileXml}${p14MediaExtXml}</p:nvPr>`;
+          }
+        }
         return `<p:pic>
           <p:nvPicPr>
             ${buildCNvPrTag(spId, el, { kind: 'richElement', element: el })}
             <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
-            <p:nvPr/>
+            ${nvPrXml}
           </p:nvPicPr>
           <p:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
           <p:spPr>
@@ -2024,6 +2170,20 @@ function parseTransitionFromSlideXml(slideXml: string): ISlideTransition | undef
   };
 }
 
+const VALID_ANIMATION_EFFECTS = new Set<SlideAnimationEffect>([
+  'appear',
+  'fadeIn',
+  'flyIn',
+  'zoomIn',
+  'wipe',
+  'pulse',
+  'fadeOut',
+  'motionLine',
+  'motionArc',
+  'motionLoop',
+  'motionCustom',
+]);
+
 function parseTimingAnimationsFromSlideXml(
   slideXml: string,
   spIdToElId: Map<number, string>
@@ -2032,54 +2192,229 @@ function parseTimingAnimationsFromSlideXml(
   if (!timingBlock) return [];
   const animations: ISlideAnimation[] = [];
 
-  const re =
-    /<p:cTn\b[^>]*presetID="(\d+)"[^>]*presetClass="(entr|emph|exit)"[^>]*nodeType="([^"]+)"[^>]*dur="(\d+)"[^>]*>[\s\S]*?<p:cond\s+delay="(\d+)"[\s\S]*?<p:spTgt\s+spid="(\d+)"/g;
+  const seqBlocks = extractBalancedBlocks(timingBlock, 'p:seq');
+  const scopes: Array<{ xml: string; seqTriggerElId?: string }> = [];
 
-  for (const m of timingBlock.matchAll(re)) {
-    const presetId = Number(m[1]);
-    const presetClass = m[2];
-    const nodeType = m[3];
-    const dur = Number(m[4]);
-    const delay = Number(m[5]);
-    const spid = Number(m[6]);
-    const elId = spIdToElId.get(spid);
-    if (!elId) continue;
+  if (seqBlocks.length > 0) {
+    for (const seqXml of seqBlocks) {
+      const seqHeader = seqXml.split('<p:childTnLst>')[0] ?? '';
+      const seqTrigMatch = /<p:cond\b[^>]*evt="onClick"[^>]*>[\s\S]*?<p:spTgt\s+spid="(\d+)"/.exec(
+        seqHeader
+      );
+      const seqTriggerElId = seqTrigMatch ? spIdToElId.get(Number(seqTrigMatch[1])) : undefined;
+      const childLst = extractBalancedBlocks(seqXml, 'p:childTnLst')[0] ?? seqXml;
+      scopes.push({ xml: childLst, seqTriggerElId });
+    }
+  } else {
+    scopes.push({ xml: timingBlock });
+  }
 
-    const category: SlideAnimationCategory =
-      presetClass === 'emph' ? 'emphasis' : presetClass === 'exit' ? 'exit' : 'entrance';
-    const trigger: SlideAnimationTrigger =
-      nodeType === 'withEffect'
-        ? 'withPrevious'
-        : nodeType === 'afterEffect'
-          ? 'afterPrevious'
-          : 'onClick';
-    const effect: SlideAnimationEffect =
-      category === 'exit'
-        ? 'fadeOut'
-        : presetId === 2
-          ? 'flyIn'
-          : presetId === 23
-            ? 'zoomIn'
-            : presetId === 22
-              ? 'wipe'
-              : presetId === 26
-                ? 'pulse'
-                : presetId === 10
-                  ? 'fadeIn'
-                  : 'appear';
+  for (const scope of scopes) {
+    const cTnBlocks = extractBalancedBlocks(scope.xml, 'p:cTn');
+    for (const cTnXml of cTnBlocks) {
+      const openAttrs = /^<p:cTn\b([^>]*?)(?:\/>|>)/.exec(cTnXml)?.[1] ?? '';
+      const presetClass = getAttr(openAttrs, 'presetClass');
+      const animMotionTag = /<p:animMotion\b([^>]*?)(?:\/>|>)/.exec(cTnXml);
+      if (
+        presetClass !== 'entr' &&
+        presetClass !== 'emph' &&
+        presetClass !== 'exit' &&
+        presetClass !== 'path' &&
+        !animMotionTag
+      ) {
+        continue;
+      }
 
-    animations.push({
-      id: `anim-${generateRandomId(6)}`,
-      elementId: elId,
-      category,
-      effect,
-      trigger,
-      durationMs: dur,
-      delayMs: delay,
-    });
+      const presetId = Number(getAttr(openAttrs, 'presetID') ?? 1);
+      const nodeType = getAttr(openAttrs, 'nodeType') ?? 'clickEffect';
+      const durAttr = getAttr(openAttrs, 'dur');
+
+      const headerPart = cTnXml.split('<p:childTnLst>')[0] ?? cTnXml;
+      const delayMatch = /<p:cond\b[^>]*delay="(\d+)"/.exec(headerPart);
+      const delay = delayMatch ? Number(delayMatch[1]) : 0;
+      const inlineTrigMatch =
+        /<p:cond\b[^>]*evt="onClick"[^>]*>[\s\S]*?<p:spTgt\s+spid="(\d+)"/.exec(headerPart);
+      const triggerElementId =
+        (inlineTrigMatch ? spIdToElId.get(Number(inlineTrigMatch[1])) : undefined) ??
+        scope.seqTriggerElId;
+
+      const bhvrBlock = extractBalancedBlocks(cTnXml, 'p:cBhvr')[0] ?? cTnXml;
+      const spTgtMatch = /<p:spTgt\s+spid="(\d+)"/.exec(bhvrBlock);
+      if (!spTgtMatch) continue;
+      const elId = spIdToElId.get(Number(spTgtMatch[1]));
+      if (!elId) continue;
+
+      const bhvrCTnOpen = /<p:cTn\b([^>]*?)(?:\/>|>)/.exec(bhvrBlock)?.[1] ?? '';
+      const customEffectRaw = getAttr(bhvrCTnOpen, 'customEffect') as
+        | SlideAnimationEffect
+        | undefined;
+      const bhvrDur = getAttr(bhvrCTnOpen, 'dur');
+      const dur =
+        durAttr && durAttr !== 'indefinite'
+          ? Number(durAttr)
+          : bhvrDur && bhvrDur !== 'indefinite'
+            ? Number(bhvrDur)
+            : 500;
+
+      const isMotion = presetClass === 'path' || Boolean(animMotionTag);
+      const motionPathSvg = animMotionTag ? getAttr(animMotionTag[1], 'path') : undefined;
+
+      const category: SlideAnimationCategory = isMotion
+        ? 'motionPath'
+        : presetClass === 'emph'
+          ? 'emphasis'
+          : presetClass === 'exit'
+            ? 'exit'
+            : 'entrance';
+
+      const trigger: SlideAnimationTrigger =
+        nodeType === 'withEffect'
+          ? 'withPrevious'
+          : nodeType === 'afterEffect'
+            ? 'afterPrevious'
+            : 'onClick';
+
+      let effect: SlideAnimationEffect;
+      if (customEffectRaw && VALID_ANIMATION_EFFECTS.has(customEffectRaw)) {
+        effect = customEffectRaw;
+      } else if (isMotion) {
+        if (presetId === 12) effect = 'motionArc';
+        else if (presetId === 25) effect = 'motionLoop';
+        else if (presetId === 0) effect = 'motionCustom';
+        else if (motionPathSvg && /[Zz]/.test(motionPathSvg)) effect = 'motionLoop';
+        else if (motionPathSvg && /[CcQqAa]/.test(motionPathSvg)) effect = 'motionArc';
+        else effect = 'motionLine';
+      } else {
+        effect =
+          category === 'exit'
+            ? 'fadeOut'
+            : presetId === 2
+              ? 'flyIn'
+              : presetId === 23
+                ? 'zoomIn'
+                : presetId === 22
+                  ? 'wipe'
+                  : presetId === 26
+                    ? 'pulse'
+                    : presetId === 10
+                      ? 'fadeIn'
+                      : 'appear';
+      }
+
+      animations.push({
+        id: `anim-${generateRandomId(6)}`,
+        elementId: elId,
+        category,
+        effect,
+        trigger,
+        durationMs: Number.isFinite(dur) ? dur : 500,
+        delayMs: Number.isFinite(delay) ? delay : 0,
+        ...(motionPathSvg ? { motionPathSvg } : {}),
+        ...(triggerElementId ? { triggerElementId } : {}),
+      });
+    }
   }
 
   return animations;
+}
+
+function parseP14MediaFromPicXml(
+  picXml: string,
+  slideDir: string,
+  slideRels: Map<string, { target: string; type: string; targetMode?: string }>
+): {
+  mediaType: 'video' | 'audio';
+  src?: string;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  fadeInMs?: number;
+  fadeOutMs?: number;
+  volume?: number;
+  bookmarks?: ISlideMediaBookmark[];
+} | null {
+  const audioMatch = /<a:audioFile\b([^>]*)\/?>/.exec(picXml);
+  const videoMatch = /<a:videoFile\b([^>]*)\/?>/.exec(picXml);
+  const mediaBlock = extractBalancedBlocks(picXml, 'p14:media')[0];
+  if (!audioMatch && !videoMatch && !mediaBlock) return null;
+
+  const mediaType: 'video' | 'audio' = audioMatch ? 'audio' : 'video';
+  let src: string | undefined;
+  const fileAttrs = (audioMatch ?? videoMatch)?.[1];
+  if (fileAttrs) {
+    const linkId = getAttr(fileAttrs, 'r:link') ?? getAttr(fileAttrs, 'r:embed');
+    const rel = linkId ? slideRels.get(linkId) : undefined;
+    if (rel) {
+      src =
+        rel.targetMode === 'External'
+          ? rel.target
+          : resolveZipRelativePath(slideDir, rel.target);
+    }
+  }
+
+  let trimStartSec: number | undefined;
+  let trimEndSec: number | undefined;
+  let fadeInMs: number | undefined;
+  let fadeOutMs: number | undefined;
+  let volume: number | undefined;
+  let bookmarks: ISlideMediaBookmark[] | undefined;
+
+  if (mediaBlock) {
+    const trimMatch = /<p14:trim\b([^>]*)\/?>/.exec(mediaBlock);
+    if (trimMatch) {
+      const stStr = getAttr(trimMatch[1], 'st');
+      const endStr = getAttr(trimMatch[1], 'end');
+      if (stStr !== undefined && stStr !== '') {
+        trimStartSec = Number((Number(stStr) / 1000).toFixed(3));
+      }
+      if (endStr !== undefined && endStr !== '') {
+        trimEndSec = Number((Number(endStr) / 1000).toFixed(3));
+      }
+    }
+
+    const fadeMatch = /<p14:fade\b([^>]*)\/?>/.exec(mediaBlock);
+    if (fadeMatch) {
+      const inStr = getAttr(fadeMatch[1], 'in');
+      const outStr = getAttr(fadeMatch[1], 'out');
+      if (inStr !== undefined && inStr !== '') fadeInMs = Number(inStr);
+      if (outStr !== undefined && outStr !== '') fadeOutMs = Number(outStr);
+    }
+
+    const volMatch = /<p14:vol\b([^>]*)\/?>/.exec(mediaBlock);
+    if (volMatch) {
+      const valStr = getAttr(volMatch[1], 'val');
+      if (valStr !== undefined && valStr !== '') {
+        volume = Number((Number(valStr) / 100000).toFixed(4));
+      }
+    }
+
+    const bmkLstBlock = extractBalancedBlocks(mediaBlock, 'p14:bmkLst')[0];
+    if (bmkLstBlock) {
+      const parsedBmks: ISlideMediaBookmark[] = [];
+      for (const bm of bmkLstBlock.matchAll(/<p14:bmk\b([^>]*)\/?>/g)) {
+        const bAttrs = bm[1];
+        const label = getAttr(bAttrs, 'name') ?? '';
+        const timeStr = getAttr(bAttrs, 'time') ?? '0';
+        const id = getAttr(bAttrs, 'id') || `bmk-${generateRandomId(6)}`;
+        parsedBmks.push({
+          id,
+          timeSec: Number((Number(timeStr) / 1000).toFixed(3)),
+          label,
+        });
+      }
+      if (parsedBmks.length > 0) bookmarks = parsedBmks;
+    }
+  }
+
+  return {
+    mediaType,
+    ...(src !== undefined ? { src } : {}),
+    ...(trimStartSec !== undefined ? { trimStartSec } : {}),
+    ...(trimEndSec !== undefined ? { trimEndSec } : {}),
+    ...(fadeInMs !== undefined ? { fadeInMs } : {}),
+    ...(fadeOutMs !== undefined ? { fadeOutMs } : {}),
+    ...(volume !== undefined ? { volume } : {}),
+    ...(bookmarks ? { bookmarks } : {}),
+  };
 }
 
 function parseActionFromCNvPrBlock(
@@ -2528,6 +2863,17 @@ export function importPptxBytesSync(
           if (parsedAction) restored.action = parsedAction;
           if (parsedAltText) restored.altText = parsedAltText;
           if (parsedDecorative) restored.isDecorative = true;
+          if (restored.type === 'video' || restored.type === 'audio') {
+            const p14 = parseP14MediaFromPicXml(item.xml, slideDir, slideRels);
+            if (p14) {
+              if (p14.trimStartSec !== undefined) restored.trimStartSec = p14.trimStartSec;
+              if (p14.trimEndSec !== undefined) restored.trimEndSec = p14.trimEndSec;
+              if (p14.fadeInMs !== undefined) restored.fadeInMs = p14.fadeInMs;
+              if (p14.fadeOutMs !== undefined) restored.fadeOutMs = p14.fadeOutMs;
+              if (p14.volume !== undefined) restored.volume = p14.volume;
+              if (p14.bookmarks) restored.bookmarks = p14.bookmarks;
+            }
+          }
           ordered.push(restored);
           if (spIdNum) spIdToElId.set(spIdNum, restored.id);
           continue;
@@ -2709,21 +3055,45 @@ export function importPptxBytesSync(
           const elId = (meta?.id as string) || `el-${generateRandomId(6)}`;
           const rEmbed = /r:embed="([^"]+)"/.exec(item.xml)?.[1];
           const media = readMediaAsDataUrl(rEmbed);
-          const imgEl: ISlideImageElement = {
-            ...baseActionAndMorph,
-            id: elId,
-            type: meta?.kind === 'svg' || media?.isSvg ? 'svg' : 'image',
-            name: resolvedDisplayName || '图片',
-            x: box.x,
-            y: box.y,
-            width: box.width,
-            height: box.height,
-            rotation: box.rotation,
-            src: media?.dataUrl ?? '',
-            fit: (meta?.fit as ISlideImageElement['fit']) ?? 'contain',
-            ...(meta?.crop ? { crop: meta.crop as ISlideImageElement['crop'] } : {}),
-          };
-          ordered.push(imgEl);
+          const p14Media = parseP14MediaFromPicXml(item.xml, slideDir, slideRels);
+          if (p14Media) {
+            const mediaEl: ISlideMediaElement = {
+              ...baseActionAndMorph,
+              id: elId,
+              type: p14Media.mediaType,
+              name: resolvedDisplayName || (p14Media.mediaType === 'audio' ? '音频媒体' : '视频媒体'),
+              x: box.x,
+              y: box.y,
+              width: box.width,
+              height: box.height,
+              rotation: box.rotation,
+              src: p14Media.src ?? '',
+              ...(media?.dataUrl ? { poster: media.dataUrl } : {}),
+              ...(p14Media.trimStartSec !== undefined ? { trimStartSec: p14Media.trimStartSec } : {}),
+              ...(p14Media.trimEndSec !== undefined ? { trimEndSec: p14Media.trimEndSec } : {}),
+              ...(p14Media.fadeInMs !== undefined ? { fadeInMs: p14Media.fadeInMs } : {}),
+              ...(p14Media.fadeOutMs !== undefined ? { fadeOutMs: p14Media.fadeOutMs } : {}),
+              ...(p14Media.volume !== undefined ? { volume: p14Media.volume } : {}),
+              ...(p14Media.bookmarks ? { bookmarks: p14Media.bookmarks } : {}),
+            };
+            ordered.push(mediaEl);
+          } else {
+            const imgEl: ISlideImageElement = {
+              ...baseActionAndMorph,
+              id: elId,
+              type: meta?.kind === 'svg' || media?.isSvg ? 'svg' : 'image',
+              name: resolvedDisplayName || '图片',
+              x: box.x,
+              y: box.y,
+              width: box.width,
+              height: box.height,
+              rotation: box.rotation,
+              src: media?.dataUrl ?? '',
+              fit: (meta?.fit as ISlideImageElement['fit']) ?? 'contain',
+              ...(meta?.crop ? { crop: meta.crop as ISlideImageElement['crop'] } : {}),
+            };
+            ordered.push(imgEl);
+          }
           if (spIdNum) spIdToElId.set(spIdNum, elId);
         } else if (item.tag === 'p:graphicFrame') {
           const elId = (meta?.id as string) || `el-${generateRandomId(6)}`;
@@ -2867,9 +3237,35 @@ export function importPptxBytesSync(
           ...(metaTransition?.durationMs ? { durationMs: metaTransition.durationMs } : {}),
         }
       : metaTransition;
-    const parsedAnimations = Array.isArray(slideMeta?.animations)
-      ? (slideMeta!.animations as ISlideAnimation[])
-      : parseTimingAnimationsFromSlideXml(slideXml, spIdToElId);
+    const xmlAnimations = parseTimingAnimationsFromSlideXml(slideXml, spIdToElId);
+    let parsedAnimations: ISlideAnimation[];
+    if (Array.isArray(slideMeta?.animations)) {
+      const usedXmlIdx = new Set<number>();
+      parsedAnimations = (slideMeta!.animations as ISlideAnimation[]).map((metaAnim) => {
+        const matchIdx = xmlAnimations.findIndex(
+          (xa, idx) =>
+            !usedXmlIdx.has(idx) &&
+            xa.elementId === metaAnim.elementId &&
+            xa.category === metaAnim.category
+        );
+        if (matchIdx >= 0) {
+          usedXmlIdx.add(matchIdx);
+          const xmlAnim = xmlAnimations[matchIdx];
+          return {
+            ...metaAnim,
+            ...(xmlAnim.motionPathSvg !== undefined
+              ? { motionPathSvg: xmlAnim.motionPathSvg }
+              : {}),
+            ...(xmlAnim.triggerElementId !== undefined
+              ? { triggerElementId: xmlAnim.triggerElementId }
+              : {}),
+          };
+        }
+        return metaAnim;
+      });
+    } else {
+      parsedAnimations = xmlAnimations;
+    }
 
     slides[slideId] = {
       id: slideId,

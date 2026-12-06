@@ -39,6 +39,7 @@ import {
   exportWorkbookChartSvg,
   exportWorkbookToLegacyXlsBytes,
   exportWorkbookToXmlReportTemplate,
+  exportXlsbBytes,
   type ExternalSheetValuesInput,
   extractSheetFillChangeset,
   extractSheetFillValues,
@@ -58,6 +59,7 @@ import {
   importExcelIntoFillWorkbook,
   importLegacyXlsToWorkbook,
   importSheetReportPackage,
+  importXlsbBytes,
   importXmlReportTemplateToWorkbook,
   InsertChartSheetCommand,
   InsertSheetFillRowCommand,
@@ -1066,6 +1068,22 @@ export class FEnterpriseWorkbook {
         ? this.getName() || 'Imported Legacy Workbook'
         : bytesOrFile.name.replace(/\.[^.]+$/, '');
     const imported = importLegacyXlsToWorkbook(bytes, name);
+    this._commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
+      unitId: this.getId(),
+      workbookData: imported,
+    });
+    return imported;
+  }
+
+  exportToXlsb(): Uint8Array {
+    return exportXlsbBytes(this._buildExportSnapshot());
+  }
+
+  importFromXlsb(bytes: Uint8Array, workbookName?: string): IWorkbookData {
+    const imported = importXlsbBytes(
+      bytes,
+      workbookName || this.getName() || 'Imported XLSB Workbook'
+    );
     this._commandService.syncExecuteCommand(ApplyImportedWorkbookDataCommand.id, {
       unitId: this.getId(),
       workbookData: imported,

@@ -39,6 +39,7 @@ import {
   evaluateLiveDocFormula,
   exportDocHtmlString,
   exportDocToMarkdown,
+  exportDocToOdtBytes,
   exportDocToPdfBytes,
   exportDocxBytes,
   extractDocInlinePlaceholders,
@@ -52,6 +53,7 @@ import {
   type IDocTableRowLoopConfig,
   type IDocTemplateBindingEntry,
   type IDocTemplateSummary,
+  importOdtBytes,
   INLINE_VALUE_TOKEN_RE,
   inspectDocxExportCapabilities,
   isEncryptedDocxBytes,
@@ -63,9 +65,11 @@ import {
   readDocTemplateMetadataFromSnapshot,
   ReplaceDocUnitSnapshotCommand,
   SetDocTableRowLoopCommand,
+  signDocSnapshotWithDigest,
   stripDocEditorChromeForView,
   summarizeDocTemplate,
   UniverDocsExtPlugin,
+  verifyDocSnapshotSignature,
   writeDocTemplateMetadataToSnapshot,
 } from '@yudaocode/univer-docs';
 import '@yudaocode/univer-docs/facade';
@@ -201,6 +205,13 @@ export const io = {
   encryptDocxBytes,
   decryptDocxBytes,
   isEncryptedDocxBytes,
+  encodeOdt: (snapshot: IDocumentData) => exportDocToOdtBytes(snapshot),
+  decodeOdt: (bytes: Uint8Array | ArrayBuffer, docId?: string) => {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return importOdtBytes(u8, docId);
+  },
+  signDocSnapshotWithDigest,
+  verifyDocSnapshotSignature,
   evaluateDocLiveFormula: evaluateLiveDocFormula,
   evaluateLiveDocFormula,
 };

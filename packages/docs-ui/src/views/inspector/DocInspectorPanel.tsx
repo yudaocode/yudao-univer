@@ -3,6 +3,8 @@ import {
   type DocumentDataModel,
   ICommandService,
   IUniverInstanceService,
+  LocaleService,
+  Quantity,
   UniverInstanceType,
 } from '@univerjs/core';
 import {
@@ -20,6 +22,7 @@ import {
   type CitationStyle,
   checkDocumentSpellingAndTerms,
   CleanUpDocFormattingCommand,
+  ClearDocSignatureCommand,
   CombineDocRevisionsCommand,
   ConvertTableToTextCommand,
   ConvertTextToTableCommand,
@@ -35,10 +38,14 @@ import {
   type DocInlineFormulaFormat,
   type DocLineNumberRestart,
   type DocNoteNumberFormat,
+  type DocPageBorderScope,
+  type DocPageBorderStyle,
   type DocSdtControlKind,
   type DocSdtLockPolicy,
   type DocSdtValidatorPreset,
   type DocSdtVisualChrome,
+  type DocTabStopAlignment,
+  type DocTabStopLeader,
   EvaluateDocTableFormulasCommand,
   exportDocxBytes,
   FindAndReplaceDocTextCommand,
@@ -47,8 +54,10 @@ import {
   getDocCitationStyleFromSnapshot,
   getDocLineNumberingFromSnapshot,
   getDocNoteSettingsFromSnapshot,
+  getDocPageBorderAndGutterFromSnapshot,
   getDocumentStatistics,
   getParagraphPagination,
+  getParagraphTabStops,
   HighlightInvalidDocSdtCommand,
   type IDocAiRiskFinding,
   IDocAiCopilotService,
@@ -110,6 +119,7 @@ import {
   SetDocLineNumberingCommand,
   SetDocModeCommand,
   SetDocNoteSettingsCommand,
+  SetDocPageBorderAndGutterCommand,
   SetDocTableBorderPresetCommand,
   SetDocTableCellFormulaCommand,
   SetDocTableCellPropertiesCommand,
@@ -120,6 +130,7 @@ import {
   SetParagraphBorderAndShadingCommand,
   SetParagraphPaginationCommand,
   SetParagraphTabStopsCommand,
+  SignDocSnapshotCommand,
   SortDocTableCommand,
   SplitDocTableCellCommand,
   UpdateAllDocFieldsCommand,
@@ -127,6 +138,7 @@ import {
   UpdateDocSdtPropertiesCommand,
   UpdateDocSdtValueCommand,
   validateDocForm,
+  verifyDocSnapshotSignature,
 } from '@yudaocode/univer-docs';
 import React, { useEffect, useState } from 'react';
 import { OpenDocModalOperation } from '../../operations/docs-ui.operation';
@@ -203,6 +215,16 @@ export const DocInspectorPanel: React.FC = () => {
   const ioService = useDependency(IDocIoService);
   const aiService = useDependency(IDocAiCopilotService);
   const featureService = useDependency(IDocsUIFeatureService);
+  const localeService = useDependency(LocaleService, Quantity.OPTIONAL);
+  const t = (key: string, fallback: string): string => {
+    if (!localeService) return fallback;
+    try {
+      const translated = localeService.t(key);
+      return translated && translated !== key ? translated : fallback;
+    } catch {
+      return fallback;
+    }
+  };
 
   const features = useObservable(featureService.features$, featureService.getFeatures());
   const activeControlId = useObservable(sdtService.activeControlId$, sdtService.getActiveControlId());
@@ -266,6 +288,12 @@ export const DocInspectorPanel: React.FC = () => {
   const [indexCrossRefInput, setIndexCrossRefInput] = useState('');
   const [docxPasswordInput, setDocxPasswordInput] = useState('');
   const [docxCryptoTip, setDocxCryptoTip] = useState('');
+  const [tabStopPosInput, setTabStopPosInput] = useState('240');
+  const [tabStopAlignInput, setTabStopAlignInput] = useState<DocTabStopAlignment>('decimal');
+  const [tabStopLeaderInput, setTabStopLeaderInput] = useState<DocTabStopLeader>('dot');
+  const [signerNameInput, setSignerNameInput] = useState('法务总监');
+  const [signReasonInput, setSignReasonInput] = useState('合同定稿签章');
+  const [signLocationInput, setSignLocationInput] = useState('上海');
   const versionsTick = useObservable(sdtService.versionsChange$, '');
 
   useEffect(() => {
@@ -425,6 +453,9 @@ export const DocInspectorPanel: React.FC = () => {
     const paraCount = Math.max(1, snapshot.body?.paragraphs?.length ?? 1);
     const safeParaIdx = Math.min(targetParaIdx, paraCount - 1);
     const activeParaPagination = getParagraphPagination(snapshot, safeParaIdx);
+    const activeParaTabStops = getParagraphTabStops(snapshot, safeParaIdx);
+    const pageBorderGutter = getDocPageBorderAndGutterFromSnapshot(snapshot);
+    const sealVerification = verifyDocSnapshotSignature(snapshot);
 
     const triggerLegacyDownload = async (fmt: 'rtf' | 'odt' | 'md') => {
       try {
@@ -2020,8 +2051,382 @@ export const DocInspectorPanel: React.FC = () => {
               + 水平分隔线
             </button>
           </div>
+          <div
+            data-testid="yudao-tab-stops-controls"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+              marginTop: 6,
+              paddingTop: 6,
+              borderTop: '1px dashed #e3e5ea',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: '#4e5565' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 500 }}>
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M2 3.5H14M6 7.5H14M10 11.5H14M3.5 6V9M7.5 10V13" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+                {t('yudaoDocs.proPanel.tabStopTitle', '自定义制表位管理')} ({activeParaTabStops.length})
+              </span>
+              {activeParaTabStops.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="yudao-clear-tab-stops-btn"
+                  className="yudao-doc-mini-btn"
+                  style={{ padding: '1px 5px', fontSize: 10 }}
+                  onClick={() =>
+                    commandService.syncExecuteCommand(SetParagraphTabStopsCommand.id, {
+                      unitId: unit.getUnitId(),
+                      paragraphIndex: safeParaIdx,
+                      tabStops: [],
+                    })
+                  }
+                >
+                  {t('yudaoDocs.proPanel.clearTabStopsBtn', '清空制表位')}
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                type="number"
+                min={0}
+                max={720}
+                step={10}
+                data-testid="yudao-tab-stop-pos-input"
+                title={t('yudaoDocs.proPanel.tabPositionLabel', '位置(pt)')}
+                value={tabStopPosInput}
+                onChange={(e) => setTabStopPosInput(e.target.value)}
+                style={{
+                  width: 56,
+                  fontSize: 11,
+                  padding: '3px 5px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 5,
+                  background: '#ffffff',
+                }}
+              />
+              <select
+                data-testid="yudao-tab-stop-align-select"
+                value={tabStopAlignInput}
+                onChange={(e) => setTabStopAlignInput(e.target.value as DocTabStopAlignment)}
+                style={{
+                  flex: 1,
+                  minWidth: 92,
+                  fontSize: 10.5,
+                  padding: '3px 4px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 5,
+                  background: '#ffffff',
+                }}
+              >
+                <option value="left">{t('yudaoDocs.proPanel.tabAlignLeft', '左对齐 (left)')}</option>
+                <option value="center">{t('yudaoDocs.proPanel.tabAlignCenter', '居中 (center)')}</option>
+                <option value="right">{t('yudaoDocs.proPanel.tabAlignRight', '右对齐 (right)')}</option>
+                <option value="decimal">{t('yudaoDocs.proPanel.tabAlignDecimal', '小数点对齐 (decimal)')}</option>
+                <option value="bar">{t('yudaoDocs.proPanel.tabAlignBar', '竖线制表位 (bar)')}</option>
+              </select>
+              <select
+                data-testid="yudao-tab-stop-leader-select"
+                value={tabStopLeaderInput}
+                onChange={(e) => setTabStopLeaderInput(e.target.value as DocTabStopLeader)}
+                style={{
+                  width: 84,
+                  fontSize: 10.5,
+                  padding: '3px 4px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 5,
+                  background: '#ffffff',
+                }}
+              >
+                <option value="none">{t('yudaoDocs.proPanel.tabLeaderNone', '无 (none)')}</option>
+                <option value="dot">{t('yudaoDocs.proPanel.tabLeaderDot', '点状 (dot)')}</option>
+                <option value="hyphen">{t('yudaoDocs.proPanel.tabLeaderHyphen', '短横线 (hyphen)')}</option>
+                <option value="underscore">{t('yudaoDocs.proPanel.tabLeaderUnderscore', '下划线 (underscore)')}</option>
+              </select>
+              <button
+                type="button"
+                data-testid="yudao-add-tab-stop-btn"
+                className="yudao-doc-mini-btn is-soft-primary"
+                onClick={() => {
+                  const posPt = Math.max(0, Number(tabStopPosInput) || 0);
+                  const filtered = activeParaTabStops.filter((ts) => Math.abs(ts.positionPt - posPt) > 0.5);
+                  commandService.syncExecuteCommand(SetParagraphTabStopsCommand.id, {
+                    unitId: unit.getUnitId(),
+                    paragraphIndex: safeParaIdx,
+                    tabStops: [
+                      ...filtered,
+                      {
+                        positionPt: posPt,
+                        alignment: tabStopAlignInput,
+                        leader: tabStopLeaderInput,
+                      },
+                    ],
+                  });
+                }}
+              >
+                + {t('yudaoDocs.proPanel.addTabStopBtn', '添加制表位')}
+              </button>
+            </div>
+            {activeParaTabStops.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {activeParaTabStops.map((ts, tIdx) => (
+                  <span
+                    key={`${ts.positionPt}_${ts.alignment}_${tIdx}`}
+                    data-testid="yudao-tab-stop-chip"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      fontSize: 10.5,
+                      padding: '2px 6px',
+                      borderRadius: 4,
+                      background: '#f3f5ff',
+                      color: '#2c53f1',
+                      border: '1px solid #dbe2ff',
+                    }}
+                  >
+                    <span>
+                      {ts.positionPt}pt · {ts.alignment}
+                      {ts.leader && ts.leader !== 'none' ? ` · ${ts.leader}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Remove tab stop"
+                      onClick={() =>
+                        commandService.syncExecuteCommand(SetParagraphTabStopsCommand.id, {
+                          unitId: unit.getUnitId(),
+                          paragraphIndex: safeParaIdx,
+                          tabStops: activeParaTabStops.filter((_, idx) => idx !== tIdx),
+                        })
+                      }
+                      style={{
+                        border: 'none',
+                        background: 'transparent',
+                        color: '#4e5565',
+                        cursor: 'pointer',
+                        padding: 0,
+                        display: 'inline-flex',
+                      }}
+                    >
+                      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                        <path d="M3 3L9 9M9 3L3 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                      </svg>
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
         )}
+
+        {/* Page Borders & Binding Gutter (`<w:pgBorders>` & `<w:pgMar w:gutter>`) */}
+        <div className="yudao-doc-section" data-testid="yudao-page-border-gutter-card">
+          <div className="yudao-doc-section-title">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="2.5" y="2" width="11" height="12" rx="1.5" stroke="#2c53f1" strokeWidth="1.4" />
+                <path d="M5 2V14" stroke="#7d8698" strokeWidth="1.1" strokeDasharray="1.5 1.5" />
+              </svg>
+              {t('yudaoDocs.proPanel.pageBorderTitle', '页面边框与装订线')}
+            </span>
+            <span
+              style={{
+                fontSize: 10.5,
+                padding: '1px 6px',
+                borderRadius: 999,
+                background:
+                  pageBorderGutter.borderStyle !== 'none' || pageBorderGutter.gutterPt > 0
+                    ? '#f3f5ff'
+                    : '#eeeff1',
+                color:
+                  pageBorderGutter.borderStyle !== 'none' || pageBorderGutter.gutterPt > 0
+                    ? '#2c53f1'
+                    : '#7d8698',
+                fontWeight: 500,
+              }}
+            >
+              {pageBorderGutter.borderStyle !== 'none'
+                ? `${pageBorderGutter.borderStyle} · ${pageBorderGutter.borderWidthPt}pt`
+                : 'none'}
+              {pageBorderGutter.gutterPt > 0 ? ` · gutter ${pageBorderGutter.gutterPt}pt` : ''}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, flex: 1 }}>
+              <span style={{ color: '#4e5565', whiteSpace: 'nowrap' }}>
+                {t('yudaoDocs.proPanel.borderStyleLabel', '边框样式')}
+              </span>
+              <select
+                data-testid="yudao-page-border-style-select"
+                value={pageBorderGutter.borderStyle}
+                onChange={(e) =>
+                  commandService.syncExecuteCommand(SetDocPageBorderAndGutterCommand.id, {
+                    unitId: unit.getUnitId(),
+                    config: {
+                      ...pageBorderGutter,
+                      borderStyle: e.target.value as DocPageBorderStyle,
+                    },
+                  })
+                }
+                style={{
+                  flex: 1,
+                  fontSize: 11,
+                  padding: '2px 4px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 4,
+                  background: '#ffffff',
+                }}
+              >
+                <option value="none">{t('yudaoDocs.proPanel.borderStyleNone', '无边框 (none)')}</option>
+                <option value="single">{t('yudaoDocs.proPanel.borderStyleSingle', '单实线 (single)')}</option>
+                <option value="double">{t('yudaoDocs.proPanel.borderStyleDouble', '双实线 (double)')}</option>
+                <option value="dashed">{t('yudaoDocs.proPanel.borderStyleDashed', '虚线 (dashed)')}</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+              <span style={{ color: '#4e5565', whiteSpace: 'nowrap' }}>
+                {t('yudaoDocs.proPanel.borderWidthLabel', '线宽(pt)')}
+              </span>
+              <input
+                type="number"
+                min={0.5}
+                max={12}
+                step={0.5}
+                data-testid="yudao-page-border-width-input"
+                value={pageBorderGutter.borderWidthPt}
+                onChange={(e) =>
+                  commandService.syncExecuteCommand(SetDocPageBorderAndGutterCommand.id, {
+                    unitId: unit.getUnitId(),
+                    config: {
+                      ...pageBorderGutter,
+                      borderWidthPt: Math.max(0.5, Number(e.target.value) || 1),
+                    },
+                  })
+                }
+                style={{
+                  width: 50,
+                  fontSize: 11,
+                  padding: '2px 4px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 4,
+                  background: '#ffffff',
+                }}
+              />
+            </label>
+            <input
+              type="color"
+              data-testid="yudao-page-border-color-input"
+              title={t('yudaoDocs.proPanel.borderColorLabel', '边框颜色')}
+              value={pageBorderGutter.borderColor}
+              onChange={(e) =>
+                commandService.syncExecuteCommand(SetDocPageBorderAndGutterCommand.id, {
+                  unitId: unit.getUnitId(),
+                  config: {
+                    ...pageBorderGutter,
+                    borderColor: e.target.value,
+                  },
+                })
+              }
+              style={{
+                width: 24,
+                height: 22,
+                padding: 0,
+                border: '1px solid #e3e5ea',
+                borderRadius: 4,
+                background: '#ffffff',
+                cursor: 'pointer',
+              }}
+            />
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, flex: 1 }}>
+              <span style={{ color: '#4e5565', whiteSpace: 'nowrap' }}>
+                {t('yudaoDocs.proPanel.borderScopeLabel', '应用范围')}
+              </span>
+              <select
+                data-testid="yudao-page-border-scope-select"
+                value={pageBorderGutter.scope}
+                onChange={(e) =>
+                  commandService.syncExecuteCommand(SetDocPageBorderAndGutterCommand.id, {
+                    unitId: unit.getUnitId(),
+                    config: {
+                      ...pageBorderGutter,
+                      scope: e.target.value as DocPageBorderScope,
+                    },
+                  })
+                }
+                style={{
+                  flex: 1,
+                  fontSize: 10.5,
+                  padding: '2px 4px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 4,
+                  background: '#ffffff',
+                }}
+              >
+                <option value="allPages">{t('yudaoDocs.proPanel.scopeAllPages', '整篇文档 (allPages)')}</option>
+                <option value="firstPageOnly">{t('yudaoDocs.proPanel.scopeFirstPageOnly', '仅首页 (firstPageOnly)')}</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+              <span style={{ color: '#4e5565', whiteSpace: 'nowrap' }}>
+                {t('yudaoDocs.proPanel.gutterWidthLabel', '装订线(pt)')}
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={144}
+                step={2}
+                data-testid="yudao-gutter-width-input"
+                value={pageBorderGutter.gutterPt}
+                onChange={(e) =>
+                  commandService.syncExecuteCommand(SetDocPageBorderAndGutterCommand.id, {
+                    unitId: unit.getUnitId(),
+                    config: {
+                      ...pageBorderGutter,
+                      gutterPt: Math.max(0, Number(e.target.value) || 0),
+                    },
+                  })
+                }
+                style={{
+                  width: 48,
+                  fontSize: 11,
+                  padding: '2px 4px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 4,
+                  background: '#ffffff',
+                }}
+              />
+            </label>
+            <select
+              data-testid="yudao-gutter-position-select"
+              title={t('yudaoDocs.proPanel.gutterPositionLabel', '装订位置')}
+              value={pageBorderGutter.gutterPosition}
+              onChange={(e) =>
+                commandService.syncExecuteCommand(SetDocPageBorderAndGutterCommand.id, {
+                  unitId: unit.getUnitId(),
+                  config: {
+                    ...pageBorderGutter,
+                    gutterPosition: e.target.value as 'left' | 'top',
+                  },
+                })
+              }
+              style={{
+                width: 78,
+                fontSize: 10.5,
+                padding: '2px 4px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 4,
+                background: '#ffffff',
+              }}
+            >
+              <option value="left">{t('yudaoDocs.proPanel.gutterPosLeft', '左侧 (left)')}</option>
+              <option value="top">{t('yudaoDocs.proPanel.gutterPosTop', '顶部 (top)')}</option>
+            </select>
+          </div>
+        </div>
 
         {/* Page Margin Line Numbers (`正文页边行号 <w:lnNumType>`) */}
         <div className="yudao-doc-section" data-testid="yudao-line-numbering-card">
@@ -2775,14 +3180,25 @@ export const DocInspectorPanel: React.FC = () => {
         </div>
 
         {features.bookmarks && (
-        <div className="yudao-doc-section">
+        <div className="yudao-doc-section" data-testid="yudao-bookmarks-card">
           <div className="yudao-doc-section-title">
-            <span>文档书签管理 ({bookmarks.length})</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M4 2.5H12C12.55 2.5 13 2.95 13 3.5V13.8L8 10.8L3 13.8V3.5C3 2.95 3.45 2.5 4 2.5Z"
+                  stroke="#2c53f1"
+                  strokeWidth="1.4"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              {t('yudaoDocs.proPanel.bookmarkTitle', '文档书签管理')} ({bookmarks.length})
+            </span>
           </div>
           <div style={{ display: 'flex', gap: 4 }}>
             <input
               type="text"
-              placeholder="书签名称（如 Clause_Payment）"
+              data-testid="yudao-bookmark-name-input"
+              placeholder={t('yudaoDocs.proPanel.bookmarkPlaceholder', '书签名称（如 Clause_Payment）')}
               value={bookmarkNameInput}
               onChange={(e) => setBookmarkNameInput(e.target.value)}
               style={{
@@ -2797,6 +3213,7 @@ export const DocInspectorPanel: React.FC = () => {
             />
             <button
               type="button"
+              data-testid="yudao-insert-bookmark-btn"
               className="yudao-doc-mini-btn is-soft-primary"
               onClick={() => {
                 const name = bookmarkNameInput.trim();
@@ -2822,17 +3239,18 @@ export const DocInspectorPanel: React.FC = () => {
                 setBookmarkNameInput('');
               }}
             >
-              + 添加书签
+              + {t('yudaoDocs.proPanel.addBookmarkBtn', '添加书签')}
             </button>
           </div>
           {bookmarks.length === 0 ? (
             <div style={{ fontSize: 11, color: '#7d8698' }}>
-              暂无书签（支持 Word <code>&lt;w:bookmarkStart&gt;</code> 双向导入导出）。
+              {t('yudaoDocs.proPanel.bookmarkEmptyTip', '暂无书签（支持 Word 书签双向导入导出）')}
             </div>
           ) : (
             bookmarks.map((bm) => (
               <div
                 key={bm.id}
+                data-testid="yudao-bookmark-item"
                 style={{
                   display: 'flex',
                   justifyContent: 'space-between',
@@ -2845,7 +3263,7 @@ export const DocInspectorPanel: React.FC = () => {
                 }}
               >
                 <div
-                  style={{ cursor: 'pointer', color: '#1b1c1f', fontWeight: 500 }}
+                  style={{ cursor: 'pointer', color: '#1b1c1f', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   onClick={() => {
                     try {
                       selectionManagerService.replaceDocRanges(
@@ -2864,14 +3282,15 @@ export const DocInspectorPanel: React.FC = () => {
                   }}
                 >
                   <span>{bm.name}</span>
-                  <span style={{ color: '#7d8698', marginLeft: 6, fontSize: 10 }}>
+                  <span style={{ color: '#7d8698', marginLeft: 4, fontSize: 10 }}>
                     [{bm.startOffset}..{bm.endOffset}]
                   </span>
                 </div>
                 <button
                   type="button"
+                  data-testid="yudao-remove-bookmark-btn"
                   className="yudao-doc-mini-btn"
-                  style={{ padding: '2px 5px', fontSize: 10.5 }}
+                  style={{ padding: '2px 5px', fontSize: 10.5, display: 'inline-flex', alignItems: 'center', gap: 3 }}
                   onClick={() =>
                     commandService.syncExecuteCommand(RemoveDocBookmarkCommand.id, {
                       unitId: unit.getUnitId(),
@@ -2879,13 +3298,156 @@ export const DocInspectorPanel: React.FC = () => {
                     })
                   }
                 >
-                  删除
-                  </button>
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M3.5 4.5H12.5M6.5 2.5H9.5M5 4.5V12.5C5 13.05 5.45 13.5 6 13.5H10C10.55 13.5 11 13.05 11 12.5V4.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  {t('yudaoDocs.proPanel.deleteBookmarkBtn', '删除')}
+                </button>
               </div>
             ))
           )}
         </div>
         )}
+
+        {/* Digital Document Cryptographic Signature Seal (`SHA-512`) */}
+        <div className="yudao-doc-section" data-testid="yudao-signature-seal-card">
+          <div className="yudao-doc-section-title">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M8 1.8L13 3.8V7.6C13 10.8 10.85 13.35 8 14.3C5.15 13.35 3 10.8 3 7.6V3.8L8 1.8Z"
+                  stroke={sealVerification.signed ? (sealVerification.valid ? '#15803d' : '#d93025') : '#2c53f1'}
+                  strokeWidth="1.4"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M5.8 8.1L7.3 9.6L10.3 6.5"
+                  stroke={sealVerification.signed ? (sealVerification.valid ? '#15803d' : '#d93025') : '#2c53f1'}
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              {t('yudaoDocs.proPanel.signatureSealTitle', '文档数字摘要签章 (SHA-512)')}
+            </span>
+            <span
+              data-testid="yudao-signature-seal-status"
+              style={{
+                fontSize: 10.5,
+                padding: '1px 6px',
+                borderRadius: 999,
+                background: !sealVerification.signed
+                  ? '#eeeff1'
+                  : sealVerification.valid
+                    ? '#dcfce7'
+                    : '#fee2e2',
+                color: !sealVerification.signed
+                  ? '#7d8698'
+                  : sealVerification.valid
+                    ? '#15803d'
+                    : '#b91c1c',
+                fontWeight: 600,
+              }}
+            >
+              {!sealVerification.signed
+                ? t('yudaoDocs.proPanel.sealStatusUnsigned', '未签署')
+                : sealVerification.valid
+                  ? t('yudaoDocs.proPanel.sealStatusValid', '签名有效')
+                  : t('yudaoDocs.proPanel.sealStatusTampered', '签名已失效')}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              data-testid="yudao-signer-name-input"
+              placeholder={t('yudaoDocs.proPanel.signerNamePlaceholder', '签署人姓名')}
+              value={signerNameInput}
+              onChange={(e) => setSignerNameInput(e.target.value)}
+              style={{
+                flex: 1,
+                fontSize: 11,
+                padding: '3px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 5,
+                background: '#ffffff',
+              }}
+            />
+            <input
+              type="text"
+              placeholder={t('yudaoDocs.proPanel.signLocationPlaceholder', '签署地点（如 上海）')}
+              value={signLocationInput}
+              onChange={(e) => setSignLocationInput(e.target.value)}
+              style={{
+                width: 84,
+                fontSize: 11,
+                padding: '3px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 5,
+                background: '#ffffff',
+              }}
+            />
+          </div>
+          <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+            <input
+              type="text"
+              placeholder={t('yudaoDocs.proPanel.signReasonPlaceholder', '签署事由（如 法务终审）')}
+              value={signReasonInput}
+              onChange={(e) => setSignReasonInput(e.target.value)}
+              style={{
+                flex: 1,
+                fontSize: 11,
+                padding: '3px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 5,
+                background: '#ffffff',
+              }}
+            />
+            <button
+              type="button"
+              data-testid="yudao-sign-doc-btn"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() => {
+                if (!signerNameInput.trim()) return;
+                commandService.syncExecuteCommand(SignDocSnapshotCommand.id, {
+                  unitId: unit.getUnitId(),
+                  input: {
+                    signerName: signerNameInput.trim(),
+                    reason: signReasonInput.trim(),
+                    location: signLocationInput.trim(),
+                  },
+                });
+              }}
+            >
+              {t('yudaoDocs.proPanel.signDocBtn', '加盖数字签章')}
+            </button>
+            {sealVerification.signed && (
+              <button
+                type="button"
+                data-testid="yudao-clear-sign-btn"
+                className="yudao-doc-mini-btn"
+                onClick={() =>
+                  commandService.syncExecuteCommand(ClearDocSignatureCommand.id, {
+                    unitId: unit.getUnitId(),
+                  })
+                }
+              >
+                {t('yudaoDocs.proPanel.clearSignBtn', '移除签章')}
+              </button>
+            )}
+          </div>
+          {sealVerification.signed && sealVerification.signature && (
+            <div style={{ fontSize: 10.5, color: '#4e5565', lineHeight: 1.5 }}>
+              <div>
+                签署人：<strong>{sealVerification.signature.signerName}</strong>
+                {sealVerification.signature.location ? ` · ${sealVerification.signature.location}` : ''}
+                {sealVerification.signature.reason ? ` · ${sealVerification.signature.reason}` : ''}
+              </div>
+              <div style={{ fontFamily: 'monospace', color: '#7d8698', wordBreak: 'break-all' }}>
+                SHA-512: {sealVerification.signature.digestHex.slice(0, 32)}...
+              </div>
+            </div>
+          )}
+        </div>
 
         {(validation.riskAlerts?.length ?? 0) > 0 && (
           <div className="yudao-doc-section" style={{ background: '#ffffff', borderColor: '#e3e5ea' }}>

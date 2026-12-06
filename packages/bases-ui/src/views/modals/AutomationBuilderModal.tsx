@@ -47,6 +47,7 @@ const OPERATOR_OPTIONS: Array<{ value: BaseFilterOperator; label: string }> = [
 const STEP_TYPE_LABELS: Record<BaseAutomationStepType, string> = {
   updateRecord: '修改记录',
   createLinkedRecord: '新建关联记录',
+  evaluateTransform: '公式派生转换',
   ifElse: 'If/Else 条件分支',
   loopRecords: '循环处理记录',
   httpWebhook: '发送 Webhook',

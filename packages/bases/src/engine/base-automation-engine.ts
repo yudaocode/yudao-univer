@@ -15,10 +15,12 @@ import {
   isComputedBaseField,
 } from '../types/base-data';
 import {
+  evaluateBaseAggregateFormula,
   evaluateBaseFormula,
   formatBaseCellValue,
   normalizeLinkIds,
   resolveBaseCellValue,
+  roundToPrecision,
   toNumericValue,
 } from './base-formula-engine';
 import { matchesBaseFilterRule } from './base-query-engine';
@@ -151,19 +153,329 @@ function findFieldByIdOrName(table: IBaseTable, key: string): IBaseField | undef
   return table.fields[key] ?? Object.values(table.fields).find((f) => f.name === key);
 }
 
+export type BaseAutomationTransformVars = Record<string, string | number | boolean | null>;
+
+function resolveTransformVariable(
+  transformVars: BaseAutomationTransformVars | undefined,
+  rawToken: string
+): { found: boolean; value: string | number | boolean | null } {
+  if (!transformVars) return { found: false, value: null };
+  if (Object.prototype.hasOwnProperty.call(transformVars, rawToken)) {
+    return { found: true, value: transformVars[rawToken] ?? null };
+  }
+  if (rawToken.startsWith('$')) {
+    const k = rawToken.slice(1);
+    if (Object.prototype.hasOwnProperty.call(transformVars, k)) {
+      return { found: true, value: transformVars[k] ?? null };
+    }
+  }
+  if (rawToken.startsWith('transform.')) {
+    const k = rawToken.slice('transform.'.length);
+    if (Object.prototype.hasOwnProperty.call(transformVars, k)) {
+      return { found: true, value: transformVars[k] ?? null };
+    }
+  }
+  return { found: false, value: null };
+}
+
+const ALWAYS_AGGREGATE_FNS = new Set(['COUNTIF', 'SUMIF', 'AVERAGEIF', 'AVGIF']);
+const SINGLE_COL_AGGREGATE_FNS = new Set([
+  'SUM',
+  'AVG',
+  'AVERAGE',
+  'MIN',
+  'MAX',
+  'COUNT',
+  'COUNTA',
+]);
+
+function splitTopLevelCallArgs(inner: string): string[] {
+  const trimmed = inner.trim();
+  if (!trimmed) return [];
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let i = 0;
+  while (i < inner.length) {
+    const ch = inner[i];
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      i++;
+      while (i < inner.length && inner[i] !== q) {
+        if (inner[i] === '\\') i++;
+        i++;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      while (i < inner.length && inner[i] !== '}') i++;
+      i++;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      parts.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+    i++;
+  }
+  parts.push(inner.slice(start).trim());
+  return parts;
+}
+
+function isAggregateCallForTable(
+  fnUpper: string,
+  innerArgs: string,
+  aggTable: IBaseTable,
+  transformVars: BaseAutomationTransformVars
+): boolean {
+  if (ALWAYS_AGGREGATE_FNS.has(fnUpper)) {
+    return true;
+  }
+  if (!SINGLE_COL_AGGREGATE_FNS.has(fnUpper)) {
+    return false;
+  }
+  const args = splitTopLevelCallArgs(innerArgs);
+  if (args.length === 0) {
+    return fnUpper === 'COUNT' || fnUpper === 'COUNTA';
+  }
+  if (args.length !== 1) {
+    return false;
+  }
+  const singleArg = args[0];
+  const braceMatch = /^\{([^{}]+)\}$/.exec(singleArg);
+  const candidateName = braceMatch
+    ? braceMatch[1].trim()
+    : /^[A-Za-z_\u4e00-\u9fa5][A-Za-z0-9_\u4e00-\u9fa5]*$/.test(singleArg)
+      ? singleArg
+      : '';
+  if (!candidateName) return false;
+  if (resolveTransformVariable(transformVars, candidateName).found) {
+    return false;
+  }
+  const field = findFieldByIdOrName(aggTable, candidateName);
+  if (!field) return false;
+  return field.type !== 'lookup';
+}
+
+function rewriteAndBindAggregateSubCalls(
+  expr: string,
+  aggRecords: IBaseRecord[],
+  aggTable: IBaseTable,
+  unitData: IBaseUnitData,
+  augmentedVars: BaseAutomationTransformVars
+): string {
+  let out = '';
+  let i = 0;
+  let aggCounter = 0;
+  const len = expr.length;
+
+  while (i < len) {
+    const ch = expr[i];
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      const start = i++;
+      while (i < len && expr[i] !== q) {
+        if (expr[i] === '\\') i++;
+        i++;
+      }
+      if (i < len) i++;
+      out += expr.slice(start, i);
+      continue;
+    }
+    if (ch === '{') {
+      const start = i++;
+      while (i < len && expr[i] !== '}') i++;
+      if (i < len) i++;
+      out += expr.slice(start, i);
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      const identStart = i;
+      while (i < len && /[A-Za-z0-9_]/.test(expr[i])) i++;
+      const ident = expr.slice(identStart, i);
+      let wsEnd = i;
+      while (wsEnd < len && /\s/.test(expr[wsEnd])) wsEnd++;
+      if (wsEnd < len && expr[wsEnd] === '(') {
+        let depth = 1;
+        let scan = wsEnd + 1;
+        while (scan < len && depth > 0) {
+          const sc = expr[scan];
+          if (sc === '"' || sc === "'") {
+            const q = sc;
+            scan++;
+            while (scan < len && expr[scan] !== q) {
+              if (expr[scan] === '\\') scan++;
+              scan++;
+            }
+          } else if (sc === '{') {
+            while (scan < len && expr[scan] !== '}') scan++;
+          } else if (sc === '(') {
+            depth++;
+          } else if (sc === ')') {
+            depth--;
+            if (depth === 0) break;
+          }
+          scan++;
+        }
+        if (depth === 0 && scan < len && expr[scan] === ')') {
+          const innerArgs = expr.slice(wsEnd + 1, scan);
+          const fnUpper = ident.toUpperCase();
+          if (isAggregateCallForTable(fnUpper, innerArgs, aggTable, augmentedVars)) {
+            const fullCall = `${fnUpper}(${innerArgs})`;
+            const aggVal = evaluateBaseAggregateFormula(
+              fullCall,
+              aggRecords,
+              aggTable,
+              unitData,
+              augmentedVars
+            );
+            const synthKey = `__agg_${aggCounter++}`;
+            augmentedVars[synthKey] = aggVal;
+            out += `{${synthKey}}`;
+            i = scan + 1;
+            continue;
+          }
+        }
+      }
+      out += ident;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
+export function evaluateAutomationTransformExpression(
+  rawExpression: string,
+  unitData: IBaseUnitData,
+  table: IBaseTable,
+  record: IBaseRecord | undefined,
+  transformVars: BaseAutomationTransformVars = {},
+  aggregateTableId?: string,
+  webhookPayload?: unknown
+): string | number | boolean | null {
+  const cleaned = rawExpression.trim().replace(/^=/, '').trim();
+  if (!cleaned) return '';
+
+  const aggTable =
+    (aggregateTableId ? unitData.tables[aggregateTableId] : undefined) ?? table;
+  const aggRecords = aggTable.recordOrder
+    .map((rid) => aggTable.records[rid])
+    .filter((r): r is IBaseRecord => Boolean(r));
+
+  const augmentedVars: BaseAutomationTransformVars = { ...transformVars };
+  if (record) {
+    augmentedVars.recordId = record.id;
+    augmentedVars._id = record.id;
+  }
+
+  // Bind any `{webhook.xxx}` references into `augmentedVars` deterministically
+  cleaned.replace(/\{webhook\.([^{}]+)\}/g, (_m, path: string) => {
+    const trimmedPath = path.trim();
+    const wVal = resolveWebhookPath(webhookPayload, trimmedPath);
+    if (typeof wVal === 'number' || typeof wVal === 'boolean' || typeof wVal === 'string') {
+      augmentedVars[`webhook.${trimmedPath}`] = wVal;
+    } else if (wVal !== null && wVal !== undefined) {
+      augmentedVars[`webhook.${trimmedPath}`] = String(wVal);
+    } else {
+      augmentedVars[`webhook.${trimmedPath}`] = '';
+    }
+    return _m;
+  });
+
+  const explicitAggMatch = /^(?:AGG|AGGREGATE)\s*:\s*([\s\S]+)$/i.exec(cleaned);
+  if (explicitAggMatch) {
+    return evaluateBaseAggregateFormula(
+      explicitAggMatch[1].trim(),
+      aggRecords,
+      aggTable,
+      unitData,
+      augmentedVars
+    );
+  }
+
+  if (!record) {
+    return evaluateBaseAggregateFormula(cleaned, aggRecords, aggTable, unitData, augmentedVars);
+  }
+
+  const rewritten = rewriteAndBindAggregateSubCalls(
+    cleaned,
+    aggRecords,
+    aggTable,
+    unitData,
+    augmentedVars
+  );
+  return evaluateBaseFormula(rewritten, record, table, unitData, new Set(), augmentedVars);
+}
+
+/**
+ * Evaluates a multi-expression deterministic formula/aggregate transform map (`expressions`)
+ * without `eval` or `new Function`, allowing later expressions to reference variables computed
+ * earlier in the same step.
+ */
+export function evaluateAutomationTransformStep(
+  expressions: Record<string, string>,
+  unitData: IBaseUnitData,
+  table: IBaseTable,
+  record: IBaseRecord | undefined,
+  options?: {
+    initialVariables?: BaseAutomationTransformVars;
+    aggregateTableId?: string;
+    webhookPayload?: unknown;
+  }
+): BaseAutomationTransformVars {
+  const vars: BaseAutomationTransformVars = { ...(options?.initialVariables ?? {}) };
+  for (const [key, expr] of Object.entries(expressions)) {
+    vars[key] = evaluateAutomationTransformExpression(
+      expr,
+      unitData,
+      table,
+      record,
+      vars,
+      options?.aggregateTableId,
+      options?.webhookPayload
+    );
+  }
+  return vars;
+}
+
 export function evaluateAutomationConditions(
   conditions: IBaseFilterRule[] | undefined,
   conjunction: BaseFilterConjunction | undefined,
   unitData: IBaseUnitData,
   table: IBaseTable,
-  record: IBaseRecord | undefined
+  record: IBaseRecord | undefined,
+  transformVars?: BaseAutomationTransformVars
 ): boolean {
   if (!conditions || conditions.length === 0) return true;
-  if (!record) return false;
   const mode: BaseFilterConjunction = conjunction ?? 'and';
   const outcomes = conditions.map((rule) => {
     const field = findFieldByIdOrName(table, rule.fieldId);
-    if (!field) return true;
+    if (!field) {
+      const varHit = resolveTransformVariable(transformVars, rule.fieldId);
+      if (varHit.found) {
+        const rawVar = varHit.value;
+        const synthField: IBaseField = {
+          id: rule.fieldId,
+          name: rule.fieldId,
+          type:
+            typeof rawVar === 'number'
+              ? 'number'
+              : typeof rawVar === 'boolean'
+                ? 'checkbox'
+                : 'text',
+        };
+        const dispVar = rawVar === null || rawVar === undefined ? '' : String(rawVar);
+        return matchesBaseFilterRule(rule, synthField, rawVar, dispVar);
+      }
+      return !record ? false : true;
+    }
+    if (!record) return false;
     const rawVal = resolveBaseCellValue(unitData, table.id, record, field);
     const dispVal = formatBaseCellValue(unitData, table.id, field, rawVal);
     return matchesBaseFilterRule(rule, field, rawVal, dispVal);
@@ -190,11 +502,20 @@ export function interpolateAutomationString(
   unitData: IBaseUnitData,
   table: IBaseTable,
   record: IBaseRecord | undefined,
-  webhookPayload?: unknown
+  webhookPayload?: unknown,
+  transformVars?: BaseAutomationTransformVars
 ): string {
   if (!template) return '';
-  if (template.startsWith('=') && record) {
-    const evaluated = evaluateBaseFormula(template.slice(1).trim(), record, table, unitData);
+  if (template.startsWith('=')) {
+    const evaluated = evaluateAutomationTransformExpression(
+      template.slice(1).trim(),
+      unitData,
+      table,
+      record,
+      transformVars,
+      undefined,
+      webhookPayload
+    );
     return evaluated === null || evaluated === undefined ? '' : String(evaluated);
   }
   return template.replace(/\{([^{}]+)\}/g, (_match, rawToken: string) => {
@@ -202,6 +523,10 @@ export function interpolateAutomationString(
     if (token.startsWith('webhook.')) {
       const wVal = resolveWebhookPath(webhookPayload, token.slice('webhook.'.length));
       return wVal === null || wVal === undefined ? '' : String(wVal);
+    }
+    const varHit = resolveTransformVariable(transformVars, token);
+    if (varHit.found) {
+      return varHit.value === null || varHit.value === undefined ? '' : String(varHit.value);
     }
     if (!record) return '';
     if (token === 'recordId' || token === '_id') return record.id;
@@ -212,61 +537,97 @@ export function interpolateAutomationString(
   });
 }
 
+function coerceScalarForTargetField(
+  rawVal: BaseCellValue,
+  targetField: IBaseField | undefined
+): BaseCellValue {
+  if (
+    targetField &&
+    (targetField.type === 'number' ||
+      targetField.type === 'currency' ||
+      targetField.type === 'percent' ||
+      targetField.type === 'rating' ||
+      targetField.type === 'duration')
+  ) {
+    const num = toNumericValue(rawVal) ?? 0;
+    return targetField.config?.precision !== undefined
+      ? roundToPrecision(num, targetField.config.precision)
+      : num;
+  }
+  if (targetField?.type === 'checkbox') {
+    if (typeof rawVal === 'string') {
+      const lower = rawVal.trim().toLowerCase();
+      return lower === 'true' || lower === '1' || lower === '是';
+    }
+    return Boolean(rawVal);
+  }
+  return Tools.deepClone(rawVal);
+}
+
 export function interpolateAutomationCellValue(
   rawTemplate: BaseCellValue,
   targetField: IBaseField | undefined,
   unitData: IBaseUnitData,
   sourceTable: IBaseTable,
   sourceRecord: IBaseRecord | undefined,
-  webhookPayload?: unknown
+  webhookPayload?: unknown,
+  transformVars?: BaseAutomationTransformVars
 ): BaseCellValue {
   if (typeof rawTemplate !== 'string') {
-    return Tools.deepClone(rawTemplate);
+    return coerceScalarForTargetField(rawTemplate, targetField);
   }
 
   // Formula expression starting with '='
-  if (rawTemplate.startsWith('=') && sourceRecord) {
-    const res = evaluateBaseFormula(rawTemplate.slice(1).trim(), sourceRecord, sourceTable, unitData);
-    if (targetField && (targetField.type === 'number' || targetField.type === 'currency' || targetField.type === 'percent' || targetField.type === 'rating')) {
-      return toNumericValue(res) ?? 0;
-    }
-    if (targetField?.type === 'checkbox') {
-      return Boolean(res);
-    }
-    return res as BaseCellValue;
+  if (rawTemplate.startsWith('=')) {
+    const res = evaluateAutomationTransformExpression(
+      rawTemplate.slice(1).trim(),
+      unitData,
+      sourceTable,
+      sourceRecord,
+      transformVars,
+      undefined,
+      webhookPayload
+    );
+    return coerceScalarForTargetField(res as BaseCellValue, targetField);
   }
 
-  // Exact single field token `{字段名}` — preserve typed value when compatible
+  // Exact single field or transform variable token `{字段名}`
   const exactMatch = /^\{([^{}]+)\}$/.exec(rawTemplate.trim());
-  if (exactMatch && sourceRecord) {
+  if (exactMatch) {
     const token = exactMatch[1].trim();
     if (token.startsWith('webhook.')) {
       const wVal = resolveWebhookPath(webhookPayload, token.slice('webhook.'.length));
-      return (wVal as BaseCellValue) ?? '';
+      return coerceScalarForTargetField((wVal as BaseCellValue) ?? '', targetField);
     }
-    if (token === 'recordId' || token === '_id') {
-      return targetField?.type === 'link' ? [sourceRecord.id] : sourceRecord.id;
+    const varHit = resolveTransformVariable(transformVars, token);
+    if (varHit.found) {
+      return coerceScalarForTargetField(varHit.value as BaseCellValue, targetField);
     }
-    const srcField = findFieldByIdOrName(sourceTable, token);
-    if (srcField) {
-      const resolved = resolveBaseCellValue(unitData, sourceTable.id, sourceRecord, srcField);
-      if (targetField && targetField.type === srcField.type) {
-        return Tools.deepClone(resolved);
+    if (sourceRecord) {
+      if (token === 'recordId' || token === '_id') {
+        return targetField?.type === 'link' ? [sourceRecord.id] : sourceRecord.id;
       }
-      if (
-        targetField &&
-        (targetField.type === 'number' ||
-          targetField.type === 'currency' ||
-          targetField.type === 'percent' ||
-          targetField.type === 'rating')
-      ) {
-        const num = toNumericValue(resolved);
-        if (num !== null) return num;
+      const srcField = findFieldByIdOrName(sourceTable, token);
+      if (srcField) {
+        const resolved = resolveBaseCellValue(unitData, sourceTable.id, sourceRecord, srcField);
+        if (targetField && targetField.type === srcField.type) {
+          return Tools.deepClone(resolved);
+        }
+        if (
+          targetField &&
+          (targetField.type === 'number' ||
+            targetField.type === 'currency' ||
+            targetField.type === 'percent' ||
+            targetField.type === 'rating')
+        ) {
+          const num = toNumericValue(resolved);
+          if (num !== null) return num;
+        }
+        if (targetField?.type === 'checkbox') {
+          return Boolean(resolved);
+        }
+        return formatBaseCellValue(unitData, sourceTable.id, srcField, resolved);
       }
-      if (targetField?.type === 'checkbox') {
-        return Boolean(resolved);
-      }
-      return formatBaseCellValue(unitData, sourceTable.id, srcField, resolved);
     }
   }
 
@@ -275,7 +636,8 @@ export function interpolateAutomationCellValue(
     unitData,
     sourceTable,
     sourceRecord,
-    webhookPayload
+    webhookPayload,
+    transformVars
   );
 
   if (
@@ -300,10 +662,18 @@ function interpolateStructuredPayload(
   unitData: IBaseUnitData,
   table: IBaseTable,
   record: IBaseRecord | undefined,
-  webhookPayload?: unknown
+  webhookPayload?: unknown,
+  transformVars?: BaseAutomationTransformVars
 ): unknown {
   if (typeof payload === 'string') {
-    const str = interpolateAutomationString(payload, unitData, table, record, webhookPayload);
+    const str = interpolateAutomationString(
+      payload,
+      unitData,
+      table,
+      record,
+      webhookPayload,
+      transformVars
+    );
     const trimmed = str.trim();
     if (
       (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
@@ -319,13 +689,20 @@ function interpolateStructuredPayload(
   }
   if (Array.isArray(payload)) {
     return payload.map((item) =>
-      interpolateStructuredPayload(item, unitData, table, record, webhookPayload)
+      interpolateStructuredPayload(item, unitData, table, record, webhookPayload, transformVars)
     );
   }
   if (payload && typeof payload === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(payload as Record<string, unknown>)) {
-      out[k] = interpolateStructuredPayload(v, unitData, table, record, webhookPayload);
+      out[k] = interpolateStructuredPayload(
+        v,
+        unitData,
+        table,
+        record,
+        webhookPayload,
+        transformVars
+      );
     }
     return out;
   }
@@ -557,7 +934,8 @@ function applyCellsUpdateToRecord(
   sourceTable: IBaseTable,
   sourceRecord: IBaseRecord | undefined,
   webhookPayload: unknown,
-  timestamp: string
+  timestamp: string,
+  transformVars?: BaseAutomationTransformVars
 ): { changedFieldIds: string[]; previousCells: Record<string, BaseCellValue> } {
   const previousCells = Tools.deepClone(record.cells);
   const changedFieldIds: string[] = [];
@@ -572,7 +950,8 @@ function applyCellsUpdateToRecord(
       workingUnit,
       sourceTable,
       sourceRecord,
-      webhookPayload
+      webhookPayload,
+      transformVars
     );
 
     if (targetField.type === 'link') {
@@ -606,20 +985,109 @@ function applyCellsUpdateToRecord(
   return { changedFieldIds, previousCells };
 }
 
+function executeEvaluateTransformStepInPlace(
+  step: IBaseAutomationStep,
+  workingUnit: IBaseUnitData,
+  ctxTable: IBaseTable,
+  ctxRecord: IBaseRecord | undefined,
+  transformVars: BaseAutomationTransformVars,
+  webhookPayload: unknown,
+  timestamp: string
+): {
+  computedVarCount: number;
+  changedFieldIds: string[];
+  previousCells: Record<string, BaseCellValue>;
+} {
+  const expressions = step.expressions ?? {};
+  const nextVars = evaluateAutomationTransformStep(expressions, workingUnit, ctxTable, ctxRecord, {
+    initialVariables: transformVars,
+    aggregateTableId: step.aggregateTableId,
+    webhookPayload,
+  });
+  for (const [k, v] of Object.entries(nextVars)) {
+    transformVars[k] = v;
+  }
+
+  const effectiveUpdates: Record<string, BaseCellValue> = {};
+  const hasExplicitTargets =
+    Boolean(step.targetFields && Object.keys(step.targetFields).length > 0) ||
+    Boolean(step.fieldUpdates && Object.keys(step.fieldUpdates).length > 0);
+
+  if (step.targetFields) {
+    for (const [key, valOrRef] of Object.entries(step.targetFields)) {
+      const fieldForKey = findFieldByIdOrName(ctxTable, key);
+      if (fieldForKey) {
+        const directVar = resolveTransformVariable(transformVars, valOrRef.trim());
+        effectiveUpdates[fieldForKey.id] = directVar.found
+          ? (directVar.value as BaseCellValue)
+          : valOrRef;
+      } else {
+        const varHit = resolveTransformVariable(transformVars, key.trim());
+        const fieldForVal = findFieldByIdOrName(ctxTable, valOrRef);
+        if (varHit.found && fieldForVal) {
+          effectiveUpdates[fieldForVal.id] = varHit.value as BaseCellValue;
+        }
+      }
+    }
+  }
+
+  if (step.fieldUpdates) {
+    for (const [fKey, fVal] of Object.entries(step.fieldUpdates)) {
+      effectiveUpdates[fKey] = fVal;
+    }
+  }
+
+  if (!hasExplicitTargets) {
+    for (const exprKey of Object.keys(expressions)) {
+      const matchedField = findFieldByIdOrName(ctxTable, exprKey);
+      if (matchedField && !isComputedBaseField(matchedField.type)) {
+        effectiveUpdates[matchedField.id] = transformVars[exprKey] as BaseCellValue;
+      }
+    }
+  }
+
+  if (!ctxRecord || Object.keys(effectiveUpdates).length === 0) {
+    return {
+      computedVarCount: Object.keys(expressions).length,
+      changedFieldIds: [],
+      previousCells: ctxRecord ? Tools.deepClone(ctxRecord.cells) : {},
+    };
+  }
+
+  const { changedFieldIds, previousCells } = applyCellsUpdateToRecord(
+    workingUnit,
+    ctxTable,
+    ctxRecord,
+    effectiveUpdates,
+    ctxTable,
+    ctxRecord,
+    webhookPayload,
+    timestamp,
+    transformVars
+  );
+  return {
+    computedVarCount: Object.keys(expressions).length,
+    changedFieldIds,
+    previousCells,
+  };
+}
+
 function buildWebhookRequestForStep(
   step: IBaseAutomationStep,
   rule: IBaseAutomationRule,
   workingUnit: IBaseUnitData,
   currentTable: IBaseTable,
   currentRecord: IBaseRecord | undefined,
-  webhookPayload: unknown
+  webhookPayload: unknown,
+  transformVars?: BaseAutomationTransformVars
 ): IBaseWebhookRequest {
   const url = interpolateAutomationString(
     step.webhookUrl || 'https://webhook.local/bases',
     workingUnit,
     currentTable,
     currentRecord,
-    webhookPayload
+    webhookPayload,
+    transformVars
   );
   const method = step.webhookMethod || 'POST';
   let headers: Record<string, string> | undefined;
@@ -631,7 +1099,8 @@ function buildWebhookRequestForStep(
         workingUnit,
         currentTable,
         currentRecord,
-        webhookPayload
+        webhookPayload,
+        transformVars
       );
     }
   }
@@ -642,7 +1111,8 @@ function buildWebhookRequestForStep(
           workingUnit,
           currentTable,
           currentRecord,
-          webhookPayload
+          webhookPayload,
+          transformVars
         )
       : {
           ruleId: rule.id,
@@ -748,6 +1218,7 @@ export function runBaseAutomationsInPlaceSync(
       const ruleQueuedWebhooks: IBaseQueuedWebhook[] = [];
       const cascades: ICascadeEventItem[] = [];
       let errorSummary: string | null = null;
+      const transformVars: BaseAutomationTransformVars = {};
 
       const execStepList = (
         stepList: IBaseAutomationStep[],
@@ -758,6 +1229,36 @@ export function runBaseAutomationsInPlaceSync(
           if (errorSummary) return;
 
           switch (step.type) {
+            case 'evaluateTransform': {
+              executedSteps += 1;
+              const { computedVarCount, changedFieldIds, previousCells } =
+                executeEvaluateTransformStepInPlace(
+                  step,
+                  workingUnit,
+                  ctxTable,
+                  ctxRecord,
+                  transformVars,
+                  event.webhookPayload,
+                  timestamp
+                );
+              summaries.push(
+                `公式转换计算 (${computedVarCount} 个变量, 写入 ${changedFieldIds.length} 个字段)`
+              );
+              if (ctxRecord && changedFieldIds.length > 0) {
+                cascades.push({
+                  event: {
+                    trigger: 'recordUpdated',
+                    tableId: ctxTable.id,
+                    recordId: ctxRecord.id,
+                    changedFieldIds,
+                    previousCells,
+                    depth: depth + 1,
+                  },
+                });
+              }
+              break;
+            }
+
             case 'updateRecord': {
               if (!ctxRecord || !step.fieldUpdates) break;
               executedSteps += 1;
@@ -769,7 +1270,8 @@ export function runBaseAutomationsInPlaceSync(
                 ctxTable,
                 ctxRecord,
                 event.webhookPayload,
-                timestamp
+                timestamp,
+                transformVars
               );
               summaries.push(`修改记录 (${changedFieldIds.length} 个字段)`);
               if (changedFieldIds.length > 0) {
@@ -821,7 +1323,8 @@ export function runBaseAutomationsInPlaceSync(
                   ctxTable,
                   ctxRecord,
                   event.webhookPayload,
-                  timestamp
+                  timestamp,
+                  transformVars
                 );
               }
 
@@ -904,7 +1407,8 @@ export function runBaseAutomationsInPlaceSync(
                 step.conditionConjunction,
                 workingUnit,
                 ctxTable,
-                ctxRecord
+                ctxRecord,
+                transformVars
               );
               summaries.push(branchMatch ? 'If条件成立 -> Then分支' : 'If条件不成立 -> Else分支');
               if (branchMatch) {
@@ -929,7 +1433,8 @@ export function runBaseAutomationsInPlaceSync(
                       step.loopConditionConjunction,
                       workingUnit,
                       loopTbl,
-                      r
+                      r,
+                      transformVars
                     )
                 );
               for (const loopRec of matchedRecords) {
@@ -947,7 +1452,8 @@ export function runBaseAutomationsInPlaceSync(
                 workingUnit,
                 ctxTable,
                 ctxRecord,
-                event.webhookPayload
+                event.webhookPayload,
+                transformVars
               );
               if (options?.webhookExecutor) {
                 try {
@@ -999,7 +1505,8 @@ export function runBaseAutomationsInPlaceSync(
                 workingUnit,
                 ctxTable,
                 ctxRecord,
-                event.webhookPayload
+                event.webhookPayload,
+                transformVars
               );
               summaries.push(`发送通知 [${step.notifyChannel || '系统'}]: ${msg}`);
               break;
@@ -1116,6 +1623,7 @@ export async function executeBaseAutomations(
       const ruleQueuedWebhooks: IBaseQueuedWebhook[] = [];
       const cascades: ICascadeEventItem[] = [];
       let errorSummary: string | null = null;
+      const transformVars: BaseAutomationTransformVars = {};
 
       const execStepListAsync = async (
         stepList: IBaseAutomationStep[],
@@ -1126,6 +1634,36 @@ export async function executeBaseAutomations(
           if (errorSummary) return;
 
           switch (step.type) {
+            case 'evaluateTransform': {
+              executedSteps += 1;
+              const { computedVarCount, changedFieldIds, previousCells } =
+                executeEvaluateTransformStepInPlace(
+                  step,
+                  workingUnit,
+                  ctxTable,
+                  ctxRecord,
+                  transformVars,
+                  event.webhookPayload,
+                  timestamp
+                );
+              summaries.push(
+                `公式转换计算 (${computedVarCount} 个变量, 写入 ${changedFieldIds.length} 个字段)`
+              );
+              if (ctxRecord && changedFieldIds.length > 0) {
+                cascades.push({
+                  event: {
+                    trigger: 'recordUpdated',
+                    tableId: ctxTable.id,
+                    recordId: ctxRecord.id,
+                    changedFieldIds,
+                    previousCells,
+                    depth: depth + 1,
+                  },
+                });
+              }
+              break;
+            }
+
             case 'updateRecord': {
               if (!ctxRecord || !step.fieldUpdates) break;
               executedSteps += 1;
@@ -1137,7 +1675,8 @@ export async function executeBaseAutomations(
                 ctxTable,
                 ctxRecord,
                 event.webhookPayload,
-                timestamp
+                timestamp,
+                transformVars
               );
               summaries.push(`修改记录 (${changedFieldIds.length} 个字段)`);
               if (changedFieldIds.length > 0) {
@@ -1189,7 +1728,8 @@ export async function executeBaseAutomations(
                   ctxTable,
                   ctxRecord,
                   event.webhookPayload,
-                  timestamp
+                  timestamp,
+                  transformVars
                 );
               }
 
@@ -1271,7 +1811,8 @@ export async function executeBaseAutomations(
                 step.conditionConjunction,
                 workingUnit,
                 ctxTable,
-                ctxRecord
+                ctxRecord,
+                transformVars
               );
               summaries.push(branchMatch ? 'If条件成立 -> Then分支' : 'If条件不成立 -> Else分支');
               if (branchMatch) {
@@ -1296,7 +1837,8 @@ export async function executeBaseAutomations(
                       step.loopConditionConjunction,
                       workingUnit,
                       loopTbl,
-                      r
+                      r,
+                      transformVars
                     )
                 );
               for (const loopRec of matchedRecords) {
@@ -1314,7 +1856,8 @@ export async function executeBaseAutomations(
                 workingUnit,
                 ctxTable,
                 ctxRecord,
-                event.webhookPayload
+                event.webhookPayload,
+                transformVars
               );
               if (options?.webhookExecutor) {
                 try {
@@ -1355,7 +1898,8 @@ export async function executeBaseAutomations(
                 workingUnit,
                 ctxTable,
                 ctxRecord,
-                event.webhookPayload
+                event.webhookPayload,
+                transformVars
               );
               summaries.push(`发送通知 [${step.notifyChannel || '系统'}]: ${msg}`);
               break;

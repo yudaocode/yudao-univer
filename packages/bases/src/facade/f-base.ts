@@ -1,4 +1,5 @@
 import {
+  generateRandomId,
   ICommandService,
   Inject,
   Injector,
@@ -6,6 +7,7 @@ import {
   RedoCommand,
   Tools,
   UndoCommand,
+  UniverInstanceType,
 } from '@univerjs/core';
 import {
   AddBaseFieldCommand,
@@ -24,6 +26,7 @@ import {
   computeBaseHierarchicalList,
   computeBasePivotView,
   CreateBaseDashboardCommand,
+  createBaseSharedViewLink,
   DeleteBaseAutomationRuleCommand,
   DeleteBaseFieldCommand,
   DeleteBaseRecordCommentCommand,
@@ -47,10 +50,15 @@ import {
   type IBasePrintOptions,
   type IBaseRecordComment,
   type IBaseRowScopeContext,
+  type IBaseSharedViewAccessResult,
+  type IBaseSharedViewBundle,
+  type IBaseShareVerifyCredentials,
   type IBaseTable,
   type IBaseUnitData,
+  type IBaseView,
   type IBaseViewQueryOverrides,
   type IBaseViewQueryResult,
+  type IBaseViewShareConfig,
   ReplaceBaseSnapshotCommand,
   ReplyBaseRecordCommentCommand,
   ResolveBaseRecordCommentCommand,
@@ -65,12 +73,25 @@ import {
   UpdateBaseRecordCommand,
   UpdateBaseTableCommand,
   UpdateBaseViewCommand,
+  verifyAndExtractSharedBaseView,
 } from '@yudaocode/univer-bases';
 import {
   FBaseDashboard,
   FBasePermission,
   FBaseTable,
 } from './f-base-entities';
+
+export interface ICreateBaseSharedViewOptions
+  extends Partial<Omit<IBaseViewShareConfig, 'tableId' | 'viewId'>> {
+  tableId?: string;
+  viewId?: string;
+  baseUrl?: string;
+  createdAt?: string;
+}
+
+export interface IOpenBaseSharedViewResult extends IBaseSharedViewAccessResult {
+  sharedBase: FBase | null;
+}
 
 export class FBase {
   constructor(
@@ -173,6 +194,24 @@ export class FBase {
     return new FBasePermission(this._baseModel, this._commandService);
   }
 
+  private _getSharedViewMeta():
+    | { readOnly?: boolean; allowSubmitForm?: boolean; allowExportCsv?: boolean }
+    | undefined {
+    const meta = this._baseModel.getSnapshot().metadata;
+    if (meta && typeof meta.sharedView === 'object' && meta.sharedView !== null) {
+      return meta.sharedView as {
+        readOnly?: boolean;
+        allowSubmitForm?: boolean;
+        allowExportCsv?: boolean;
+      };
+    }
+    return undefined;
+  }
+
+  isSharedReadOnly(): boolean {
+    return Boolean(this._getSharedViewMeta()?.readOnly);
+  }
+
   addTable(params: {
     tableId?: string;
     name?: string;
@@ -180,6 +219,7 @@ export class FBase {
     fields?: IBaseField[];
     makeActive?: boolean;
   }): string | null {
+    if (this.isSharedReadOnly()) return null;
     let createdId: string | null = null;
     const ok = this._commandService.syncExecuteCommand(AddBaseTableCommand.id, {
       unitId: this.getId(),
@@ -192,6 +232,7 @@ export class FBase {
   }
 
   updateTable(tableId: string, patch: { name?: string; description?: string; icon?: string }): boolean {
+    if (this.isSharedReadOnly()) return false;
     return this._commandService.syncExecuteCommand(UpdateBaseTableCommand.id, {
       unitId: this.getId(),
       tableId,
@@ -200,6 +241,7 @@ export class FBase {
   }
 
   deleteTable(tableId: string): boolean {
+    if (this.isSharedReadOnly()) return false;
     return this._commandService.syncExecuteCommand(DeleteBaseTableCommand.id, {
       unitId: this.getId(),
       tableId,
@@ -225,6 +267,7 @@ export class FBase {
     createSymmetric?: boolean;
     symmetricFieldName?: string;
   }): string | null {
+    if (this.isSharedReadOnly()) return null;
     let createdId: string | null = null;
     const ok = this._commandService.syncExecuteCommand(AddBaseFieldCommand.id, {
       unitId: this.getId(),
@@ -241,6 +284,7 @@ export class FBase {
     patch: Partial<Omit<IBaseField, 'id'>>,
     tableId?: string
   ): boolean {
+    if (this.isSharedReadOnly()) return false;
     return this._commandService.syncExecuteCommand(UpdateBaseFieldCommand.id, {
       unitId: this.getId(),
       tableId,
@@ -250,6 +294,7 @@ export class FBase {
   }
 
   deleteField(fieldId: string, tableId?: string): boolean {
+    if (this.isSharedReadOnly()) return false;
     return this._commandService.syncExecuteCommand(DeleteBaseFieldCommand.id, {
       unitId: this.getId(),
       tableId,
@@ -261,6 +306,7 @@ export class FBase {
     cells?: Record<string, BaseCellValue>,
     options?: { tableId?: string; recordId?: string; createdBy?: string }
   ): string | null {
+    if (this.isSharedReadOnly()) return null;
     let createdId: string | null = null;
     const ok = this._commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
       unitId: this.getId(),
@@ -280,6 +326,7 @@ export class FBase {
     cells: Record<string, BaseCellValue>,
     tableId?: string
   ): boolean {
+    if (this.isSharedReadOnly()) return false;
     return this._commandService.syncExecuteCommand(UpdateBaseRecordCommand.id, {
       unitId: this.getId(),
       tableId,
@@ -289,6 +336,7 @@ export class FBase {
   }
 
   deleteRecords(recordIds: string[], tableId?: string): boolean {
+    if (this.isSharedReadOnly()) return false;
     return this._commandService.syncExecuteCommand(DeleteBaseRecordsCommand.id, {
       unitId: this.getId(),
       tableId,
@@ -315,9 +363,10 @@ export class FBase {
   }
 
   updateView(
-    patch: Parameters<typeof UpdateBaseViewCommand.handler>[1] extends { patch: infer P } ? P : never,
+    patch: Partial<Omit<IBaseView, 'id'>>,
     options?: { tableId?: string; viewId?: string }
   ): boolean {
+    if (this.isSharedReadOnly()) return false;
     return this._commandService.syncExecuteCommand(UpdateBaseViewCommand.id, {
       unitId: this.getId(),
       tableId: options?.tableId,
@@ -547,10 +596,71 @@ export class FBase {
     return applyBaseRowReadScope(this._baseModel.getSnapshot(), context);
   }
 
+  createSharedView(options?: ICreateBaseSharedViewOptions): IBaseSharedViewBundle {
+    const snapshot = this._baseModel.getSnapshot();
+    const tableId = options?.tableId ?? this._baseModel.getActiveTableId();
+    const table = snapshot.tables[tableId];
+    const viewId = options?.viewId ?? table?.activeViewId ?? table?.viewOrder[0] ?? '';
+    return createBaseSharedViewLink(
+      snapshot,
+      {
+        ...options,
+        tableId,
+        viewId,
+      },
+      {
+        baseUrl: options?.baseUrl,
+        createdAt: options?.createdAt,
+      }
+    );
+  }
+
+  openSharedView(
+    bundle: IBaseSharedViewBundle,
+    credentials?: IBaseShareVerifyCredentials & {
+      makeCurrent?: boolean;
+      loadIntoCurrent?: boolean;
+    }
+  ): IOpenBaseSharedViewResult {
+    const access = verifyAndExtractSharedBaseView(bundle, credentials);
+    if (!access.allowed || !access.unitData) {
+      return {
+        ...access,
+        sharedBase: null,
+      };
+    }
+
+    if (credentials?.loadIntoCurrent) {
+      this.loadSnapshot(access.unitData);
+      return {
+        ...access,
+        sharedBase: this,
+      };
+    }
+
+    const sharedUnitId = `shared_${bundle.shareId || bundle.id}_${generateRandomId(4)}`;
+    const sharedModel = this._instanceService.createUnit<Partial<IBaseUnitData>, BaseUnitModel>(
+      UniverInstanceType.UNIVER_BASE,
+      {
+        ...access.unitData,
+        id: sharedUnitId,
+      },
+      { makeCurrent: Boolean(credentials?.makeCurrent) }
+    );
+    const sharedBase = this._injector.createInstance(FBase, sharedModel);
+    return {
+      ...access,
+      sharedBase,
+    };
+  }
+
   submitForm(
     values: Record<string, BaseCellValue>,
     options?: { tableId?: string; viewId?: string; submittedBy?: string }
   ): string | null {
+    if (this.isSharedReadOnly() && !this._getSharedViewMeta()?.allowSubmitForm) {
+      return null;
+    }
     let createdId: string | null = null;
     const ok = this._commandService.syncExecuteCommand(SubmitBaseFormResponseCommand.id, {
       unitId: this.getId(),
@@ -570,6 +680,9 @@ export class FBase {
   }
 
   exportCsv(tableId?: string, options?: { delimiter?: ',' | '\t'; viewId?: string }): string {
+    if (this.isSharedReadOnly() && !this._getSharedViewMeta()?.allowExportCsv) {
+      throw new Error('[UniverBases] CSV export is disabled for this shared view.');
+    }
     return exportBaseTableToCsv(this._baseModel.getSnapshot(), tableId, options);
   }
 

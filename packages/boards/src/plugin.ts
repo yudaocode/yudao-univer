@@ -25,6 +25,8 @@ import {
   LayoutBoardMindmapCommand,
   ReplaceBoardSnapshotCommand,
   RevealPrivateBrainstormCommand,
+  SetBoardFrameConcealedCommand,
+  SetBoardFramePresenterNotesCommand,
   SetBoardPermissionCommand,
   SetBoardViewportCommand,
   StartBoardVotingSessionCommand,
@@ -128,6 +130,8 @@ export class UniverBoardsPlugin extends Plugin {
       SetBoardPermissionCommand,
       InsertBoardResourceCommand,
       ApplyBoardTemplateCommand,
+      SetBoardFrameConcealedCommand,
+      SetBoardFramePresenterNotesCommand,
     ];
 
     for (const cmd of commands) {

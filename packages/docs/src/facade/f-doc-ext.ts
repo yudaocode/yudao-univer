@@ -113,6 +113,7 @@ import {
   UpdateDocShapeCommand,
   validateDocForm,
   checkDocumentSpellingAndTerms,
+  ClearDocSignatureCommand,
   DeleteDocTableColumnCommand,
   DeleteDocTableRowCommand,
   type DocCaptionCategory,
@@ -125,7 +126,9 @@ import {
   getCollapsedHeadingsFromSnapshot,
   getColumnGroupConfigFromSnapshot,
   getDocImageTransformFromSnapshot,
+  getDocPageBorderAndGutterFromSnapshot,
   getDocPrintConfigFromSnapshot,
+  getDocSignatureFromSnapshot,
   getDocumentStatistics,
   getParagraphBorderAndShading,
   getParagraphPagination,
@@ -142,14 +145,19 @@ import {
   type IDocFindReplaceOptions,
   type IDocImageTransformSpec,
   type IDocMailMergeBatchResultItem,
+  type IDocPageBorderAndGutterConfig,
   type IDocParagraphBorderShadingSpec,
   type IDocParagraphPaginationSpec,
   type IDocPrintConfig,
   type IDocReadabilityStatistics,
+  type IDocSignatureSealInput,
+  type IDocSignatureSealMetadata,
+  type IDocSignatureVerificationResult,
   type IDocSmartArtSpec,
   type IDocTabStop,
   type IDocTermDiagnostic,
   importLegacyDocBytes,
+  importOdtBytes,
   InsertDocBibliographyCommand,
   InsertDocBuildingBlockCommand,
   InsertDocCaptionCommand,
@@ -170,15 +178,18 @@ import {
   MergeDocTableCellsCommand,
   RemoveDocSmartArtCommand,
   runMailMergeBatchOnSnapshot,
+  SetDocPageBorderAndGutterCommand,
   SetDocPrintConfigCommand,
   SetParagraphBorderAndShadingCommand,
   SetParagraphPaginationCommand,
   SetParagraphTabStopsCommand,
+  SignDocSnapshotCommand,
   SplitDocTableCellCommand,
   ToggleHeadingCollapseCommand,
   UpdateAllDocFieldsCommand,
   UpdateDocImageTransformCommand,
   UpdateDocSmartArtCommand,
+  verifyDocSnapshotSignature,
   AddDocCascadeRuleCommand,
   AddDocGraffitiStrokeCommand,
   ApplyDocMacrosCommand,
@@ -1207,6 +1218,36 @@ export class FEnterpriseDoc {
     return getDocPrintConfigFromSnapshot(this.save());
   }
 
+  setPageBorderAndGutter(config: IDocPageBorderAndGutterConfig): boolean {
+    return this._commandService.syncExecuteCommand(SetDocPageBorderAndGutterCommand.id, {
+      unitId: this.getId(),
+      config,
+    });
+  }
+
+  getPageBorderAndGutter(): IDocPageBorderAndGutterConfig {
+    return getDocPageBorderAndGutterFromSnapshot(this.save());
+  }
+
+  signWithDigest(input: IDocSignatureSealInput): IDocSignatureSealMetadata | null {
+    const ok = this._commandService.syncExecuteCommand(SignDocSnapshotCommand.id, {
+      unitId: this.getId(),
+      input,
+    });
+    if (!ok) return null;
+    return getDocSignatureFromSnapshot(this.save()) ?? null;
+  }
+
+  verifySignature(): IDocSignatureVerificationResult {
+    return verifyDocSnapshotSignature(this.save());
+  }
+
+  clearSignature(): boolean {
+    return this._commandService.syncExecuteCommand(ClearDocSignatureCommand.id, {
+      unitId: this.getId(),
+    });
+  }
+
   // ---- v1.6.204 Wave 2: Image Transform, SmartArt Diagrams & Programmatic Table Manipulation ----
 
   updateDocImageTransform(drawingId: string, spec: IDocImageTransformSpec): boolean {
@@ -1474,6 +1515,17 @@ export class FEnterpriseDoc {
 
   importLegacyDocBytes(bytes: Uint8Array, title?: string): IDocumentData {
     const parsed = importLegacyDocBytes(bytes, title || this.getTitle() || '导入文档');
+    if (parsed.body) {
+      this._commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
+        unitId: this.getId(),
+        snapshot: parsed,
+      });
+    }
+    return parsed;
+  }
+
+  importOdtBytes(bytes: Uint8Array): IDocumentData {
+    const parsed = importOdtBytes(bytes, this.getId());
     if (parsed.body) {
       this._commandService.syncExecuteCommand(ReplaceDocUnitSnapshotCommand.id, {
         unitId: this.getId(),

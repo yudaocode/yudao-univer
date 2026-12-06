@@ -8,24 +8,45 @@ import {
   NumberUnitType,
   Tools,
 } from '@univerjs/core';
+import { sha512Bytes } from '../exporter/docx-encryption';
 import type {
   DocCustomGlossaryInput,
   DocHorizontalDividerStyle,
+  DocPageBorderScope,
+  DocPageBorderStyle,
   DocSectionBreakKind,
+  DocTabStopAlignment,
+  DocTabStopLeader,
   IDocCollapsedHeadingEntry,
   IDocColumnGroupConfig,
   IDocColumnGroupOptions,
   IDocCustomGlossaryRule,
   IDocFindReplaceOptions,
   IDocLineNumberingConfig,
+  IDocPageBorderAndGutterConfig,
   IDocParagraphBorderShadingSpec,
   IDocParagraphPaginationSpec,
   IDocPrintConfig,
   IDocReadabilityStatistics,
+  IDocSignatureSealInput,
+  IDocSignatureSealMetadata,
+  IDocSignatureVerificationResult,
   IDocTabStop,
   IDocTermDiagnostic,
   IDocTrackRevision,
 } from '../types/doc-sdt';
+
+export type {
+  DocPageBorderScope,
+  DocPageBorderStyle,
+  DocTabStopAlignment,
+  DocTabStopLeader,
+  IDocPageBorderAndGutterConfig,
+  IDocSignatureSealInput,
+  IDocSignatureSealMetadata,
+  IDocSignatureVerificationResult,
+  IDocTabStop,
+};
 import { isOffsetReadonlyByArea } from './doc-areas-and-badges';
 import { isOffsetInLockedTableCell } from './doc-bidi-and-editing';
 import { isEditBlockedByTitleLock } from './doc-round3-enhancements';
@@ -235,6 +256,16 @@ export function insertHorizontalDividerInSnapshot(
 // 2. Tab Stops & Leaders (`IDocTabStop`)
 // ============================================================================
 
+const VALID_TAB_ALIGNMENTS = new Set<DocTabStopAlignment>([
+  'left',
+  'center',
+  'right',
+  'decimal',
+  'bar',
+]);
+
+const VALID_TAB_LEADERS = new Set<DocTabStopLeader>(['none', 'dot', 'hyphen', 'underscore']);
+
 export function setParagraphTabStopsInSnapshot(
   sourceSnapshot: IDocumentData,
   paragraphIndex: number,
@@ -248,8 +279,9 @@ export function setParagraphTabStopsInSnapshot(
   const normalized = (tabStops ?? [])
     .map((t) => ({
       positionPt: Math.max(0, Number(t.positionPt) || 0),
-      alignment: t.alignment ?? 'left',
-      leader: t.leader ?? 'none',
+      alignment: VALID_TAB_ALIGNMENTS.has(t.alignment) ? t.alignment : ('left' as DocTabStopAlignment),
+      leader:
+        t.leader && VALID_TAB_LEADERS.has(t.leader) ? t.leader : ('none' as DocTabStopLeader),
     }))
     .sort((a, b) => a.positionPt - b.positionPt);
 
@@ -1378,10 +1410,43 @@ export function setDocPrintConfigInSnapshot(
         }
       : meta.lineNumbering;
 
+  const nextPageBorderAndGutter: IDocPageBorderAndGutterConfig | undefined =
+    patch.pageBorder !== undefined ||
+    patch.gutterPt !== undefined ||
+    patch.gutterPosition !== undefined
+      ? {
+          ...(meta.pageBorderAndGutter ?? {}),
+          borderStyle: merged.pageBorder
+            ? (merged.pageBorder.style ?? 'single')
+            : patch.pageBorder === undefined
+              ? (meta.pageBorderAndGutter?.borderStyle ?? 'none')
+              : 'none',
+          borderColor:
+            merged.pageBorder?.color ?? meta.pageBorderAndGutter?.borderColor ?? '#2C53F1',
+          borderWidthPt:
+            merged.pageBorder?.widthPt ?? meta.pageBorderAndGutter?.borderWidthPt ?? 1,
+          ...(merged.pageBorder?.marginPt !== undefined
+            ? { borderMarginPt: merged.pageBorder.marginPt }
+            : {}),
+          scope: merged.pageBorder?.scope ?? meta.pageBorderAndGutter?.scope ?? 'allPages',
+          gutterPt: Math.max(
+            0,
+            Number(merged.gutterPt ?? meta.pageBorderAndGutter?.gutterPt ?? 0) || 0
+          ),
+          gutterPosition:
+            (merged.gutterPosition ?? meta.pageBorderAndGutter?.gutterPosition) === 'top'
+              ? 'top'
+              : 'left',
+        }
+      : meta.pageBorderAndGutter;
+
   writeDocTemplateMetadataToSnapshot(nextSnapshot, {
     ...meta,
     printConfig: merged,
     ...(syncedLineNumbering !== undefined ? { lineNumbering: syncedLineNumbering } : {}),
+    ...(nextPageBorderAndGutter !== undefined
+      ? { pageBorderAndGutter: nextPageBorderAndGutter }
+      : {}),
   });
   return nextSnapshot;
 }
@@ -1455,4 +1520,315 @@ export function setDocLineNumberingInSnapshot(
     printConfig: nextPrintCfg,
   });
   return nextSnapshot;
+}
+
+// ============================================================================
+// 6. Page Borders & Binding Gutter (`IDocPageBorderAndGutterConfig`)
+// ============================================================================
+
+function normalizePageBorderHexColor(raw?: string): string {
+  if (!raw || !raw.trim()) return '#2C53F1';
+  const cleaned = raw.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) {
+    return `#${cleaned.toUpperCase()}`;
+  }
+  if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
+    return `#${cleaned[0]}${cleaned[0]}${cleaned[1]}${cleaned[1]}${cleaned[2]}${cleaned[2]}`.toUpperCase();
+  }
+  return '#2C53F1';
+}
+
+export function getDocPageBorderAndGutterFromSnapshot(
+  snapshot: Partial<IDocumentData> | null | undefined
+): Required<Omit<IDocPageBorderAndGutterConfig, 'borderMarginPt'>> & { borderMarginPt?: number } {
+  const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+  const pb = meta.printConfig?.pageBorder;
+  const saved = meta.pageBorderAndGutter;
+
+  if (pb && pb.style !== 'none') {
+    const style: DocPageBorderStyle =
+      pb.style === 'double' || pb.style === 'dashed' || pb.style === 'single'
+        ? pb.style
+        : 'single';
+    return {
+      borderStyle: style,
+      borderColor: normalizePageBorderHexColor(pb.color || saved?.borderColor),
+      borderWidthPt: Math.max(0.25, Number(pb.widthPt ?? saved?.borderWidthPt ?? 1) || 1),
+      ...(pb.marginPt !== undefined
+        ? { borderMarginPt: pb.marginPt }
+        : saved?.borderMarginPt !== undefined
+          ? { borderMarginPt: saved.borderMarginPt }
+          : {}),
+      scope: pb.scope === 'firstPageOnly' ? 'firstPageOnly' : (saved?.scope ?? 'allPages'),
+      gutterPt: Math.max(
+        0,
+        Number(meta.printConfig?.gutterPt ?? saved?.gutterPt ?? 0) || 0
+      ),
+      gutterPosition:
+        (meta.printConfig?.gutterPosition ?? saved?.gutterPosition) === 'top' ? 'top' : 'left',
+    };
+  }
+
+  const savedStyle: DocPageBorderStyle =
+    saved?.borderStyle === 'single' ||
+    saved?.borderStyle === 'double' ||
+    saved?.borderStyle === 'dashed'
+      ? saved.borderStyle
+      : 'none';
+
+  return {
+    borderStyle: pb?.style === 'none' ? 'none' : savedStyle,
+    borderColor: normalizePageBorderHexColor(saved?.borderColor),
+    borderWidthPt: Math.max(0.25, Number(saved?.borderWidthPt ?? 1) || 1),
+    ...(saved?.borderMarginPt !== undefined ? { borderMarginPt: saved.borderMarginPt } : {}),
+    scope: saved?.scope === 'firstPageOnly' ? 'firstPageOnly' : 'allPages',
+    gutterPt: Math.max(
+      0,
+      Number(meta.printConfig?.gutterPt ?? saved?.gutterPt ?? 0) || 0
+    ),
+    gutterPosition:
+      (meta.printConfig?.gutterPosition ?? saved?.gutterPosition) === 'top' ? 'top' : 'left',
+  };
+}
+
+export function setDocPageBorderAndGutterInSnapshot(
+  sourceSnapshot: IDocumentData,
+  config: IDocPageBorderAndGutterConfig
+): IDocumentData {
+  const nextSnapshot = Tools.deepClone(sourceSnapshot);
+  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  const current = getDocPageBorderAndGutterFromSnapshot(nextSnapshot);
+
+  let resolvedStyle: DocPageBorderStyle;
+  if (config.borderStyle !== undefined) {
+    resolvedStyle =
+      config.borderStyle === 'single' ||
+      config.borderStyle === 'double' ||
+      config.borderStyle === 'dashed'
+        ? config.borderStyle
+        : 'none';
+  } else if (current.borderStyle !== 'none') {
+    resolvedStyle = current.borderStyle;
+  } else if (
+    config.borderColor !== undefined ||
+    config.borderWidthPt !== undefined ||
+    config.scope !== undefined
+  ) {
+    resolvedStyle = 'single';
+  } else {
+    resolvedStyle = 'none';
+  }
+
+  const resolvedColor = normalizePageBorderHexColor(config.borderColor ?? current.borderColor);
+  const resolvedWidthPt = Math.max(
+    0.25,
+    Math.min(24, Number(config.borderWidthPt ?? current.borderWidthPt ?? 1) || 1)
+  );
+  const resolvedMarginPt =
+    config.borderMarginPt !== undefined
+      ? Math.max(0, Number(config.borderMarginPt) || 0)
+      : (current.borderMarginPt ?? meta.printConfig?.pageBorder?.marginPt ?? 24);
+  const resolvedScope: DocPageBorderScope =
+    (config.scope ?? current.scope) === 'firstPageOnly' ? 'firstPageOnly' : 'allPages';
+  const resolvedGutterPt = Math.max(
+    0,
+    Math.round(Number(config.gutterPt ?? current.gutterPt ?? 0) * 100) / 100 || 0
+  );
+  const resolvedGutterPos: 'left' | 'top' =
+    (config.gutterPosition ?? current.gutterPosition) === 'top' ? 'top' : 'left';
+
+  const normalizedConfig: IDocPageBorderAndGutterConfig = {
+    borderStyle: resolvedStyle,
+    borderColor: resolvedColor,
+    borderWidthPt: resolvedWidthPt,
+    borderMarginPt: resolvedMarginPt,
+    scope: resolvedScope,
+    gutterPt: resolvedGutterPt,
+    gutterPosition: resolvedGutterPos,
+  };
+
+  const nextPrintCfg: IDocPrintConfig = {
+    ...(meta.printConfig ?? {}),
+    gutterPt: resolvedGutterPt,
+    gutterPosition: resolvedGutterPos,
+  };
+
+  if (resolvedStyle === 'none') {
+    delete nextPrintCfg.pageBorder;
+  } else {
+    nextPrintCfg.pageBorder = {
+      color: resolvedColor,
+      widthPt: resolvedWidthPt,
+      marginPt: resolvedMarginPt,
+      style: resolvedStyle,
+      scope: resolvedScope,
+    };
+  }
+
+  writeDocTemplateMetadataToSnapshot(nextSnapshot, {
+    ...meta,
+    printConfig: nextPrintCfg,
+    pageBorderAndGutter: normalizedConfig,
+  });
+
+  return nextSnapshot;
+}
+
+// ============================================================================
+// 7. Cryptographic Document Signature Seal (Pure-TS SHA-512 Digest)
+// ============================================================================
+
+function bytesToHexLower(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+function buildCanonicalDocSealPayloadBytes(
+  snapshot: Partial<IDocumentData> | null | undefined,
+  signer: { signerName: string; reason: string; location: string; signedAt: string }
+): Uint8Array {
+  const headerEntries = Object.entries(snapshot?.headers ?? {})
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([id, h]) => [id, h?.body?.dataStream ?? '']);
+  const footerEntries = Object.entries(snapshot?.footers ?? {})
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([id, f]) => [id, f?.body?.dataStream ?? '']);
+
+  const canonical = {
+    v: 'UNIVER_DOC_SHA512_SEAL_V1',
+    bodyDataStream: snapshot?.body?.dataStream ?? '',
+    headers: headerEntries,
+    footers: footerEntries,
+    signerName: signer.signerName,
+    reason: signer.reason,
+    location: signer.location,
+    signedAt: signer.signedAt,
+  };
+  return new TextEncoder().encode(JSON.stringify(canonical));
+}
+
+export function getDocSignatureFromSnapshot(
+  snapshot: Partial<IDocumentData> | null | undefined
+): IDocSignatureSealMetadata | undefined {
+  const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+  return meta.signatureSeal ? Tools.deepClone(meta.signatureSeal) : undefined;
+}
+
+export function clearDocSignatureFromSnapshot(sourceSnapshot: IDocumentData): IDocumentData {
+  const nextSnapshot = Tools.deepClone(sourceSnapshot);
+  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  if (!meta.signatureSeal) return nextSnapshot;
+  const nextMeta = { ...meta };
+  delete nextMeta.signatureSeal;
+  writeDocTemplateMetadataToSnapshot(nextSnapshot, nextMeta);
+  return nextSnapshot;
+}
+
+/**
+ * Computes a deterministic pure-TS SHA-512 digest over canonical document story streams
+ * (`body.dataStream`, `headers`, `footers`) bound to signer metadata (`signerName`, `reason`,
+ * `location`, `signedAt`) and persists the seal inside `IDocumentData` template metadata.
+ */
+export function signDocSnapshotWithDigest(
+  sourceSnapshot: IDocumentData,
+  input: IDocSignatureSealInput
+): IDocumentData {
+  const nextSnapshot = Tools.deepClone(sourceSnapshot);
+  const signerName = (input?.signerName ?? '').trim() || 'Authorized Signer';
+  const reason = (input?.reason ?? '').trim();
+  const location = (input?.location ?? '').trim();
+  const signedAt = (input?.signedAt ?? '').trim() || new Date().toISOString();
+
+  const digestHex = bytesToHexLower(
+    sha512Bytes(
+      buildCanonicalDocSealPayloadBytes(nextSnapshot, {
+        signerName,
+        reason,
+        location,
+        signedAt,
+      })
+    )
+  );
+
+  const seal: IDocSignatureSealMetadata = {
+    algorithm: 'SHA-512',
+    signerName,
+    reason,
+    location,
+    signedAt,
+    digestHex,
+  };
+
+  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  writeDocTemplateMetadataToSnapshot(nextSnapshot, {
+    ...meta,
+    signatureSeal: seal,
+  });
+
+  return nextSnapshot;
+}
+
+/**
+ * Verifies the cryptographic SHA-512 signature seal stored in `snapshot` template metadata.
+ * Any tampering with `body.dataStream`, `headers`, `footers`, or signer fields invalidates the seal.
+ */
+export function verifyDocSnapshotSignature(
+  snapshot: Partial<IDocumentData> | null | undefined
+): IDocSignatureVerificationResult {
+  const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+  const seal = meta.signatureSeal;
+
+  if (!seal || typeof seal.digestHex !== 'string' || !seal.digestHex.trim()) {
+    const unsignedDigest = bytesToHexLower(
+      sha512Bytes(
+        buildCanonicalDocSealPayloadBytes(snapshot, {
+          signerName: '',
+          reason: '',
+          location: '',
+          signedAt: '',
+        })
+      )
+    );
+    return {
+      valid: false,
+      signed: false,
+      computedDigestHex: unsignedDigest,
+      failureReason: 'UNSIGNED_DOCUMENT',
+    };
+  }
+
+  const computedDigestHex = bytesToHexLower(
+    sha512Bytes(
+      buildCanonicalDocSealPayloadBytes(snapshot, {
+        signerName: seal.signerName ?? '',
+        reason: seal.reason ?? '',
+        location: seal.location ?? '',
+        signedAt: seal.signedAt ?? '',
+      })
+    )
+  );
+
+  const expectedLower = seal.digestHex.trim().toLowerCase();
+  let diff = computedDigestHex.length ^ expectedLower.length;
+  const minLen = Math.min(computedDigestHex.length, expectedLower.length);
+  for (let i = 0; i < minLen; i++) {
+    diff |= computedDigestHex.charCodeAt(i) ^ expectedLower.charCodeAt(i);
+  }
+  const isValid = diff === 0 && expectedLower.length === 128;
+
+  return {
+    valid: isValid,
+    signed: true,
+    signerName: seal.signerName,
+    reason: seal.reason,
+    location: seal.location,
+    signedAt: seal.signedAt,
+    digestHex: seal.digestHex,
+    computedDigestHex,
+    signature: Tools.deepClone(seal),
+    ...(isValid ? {} : { failureReason: 'CONTENT_OR_METADATA_TAMPERED' }),
+  };
 }

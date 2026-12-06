@@ -413,6 +413,28 @@ export {
   stripPdfPageNativeTextInRects,
 } from './exporter/pdf-native-text';
 export {
+  applyPdfPrintBoxesAndPdfX,
+  createPdfPortfolioBytes,
+  extractPdfPortfolioEntries,
+  inferPortfolioMimeType,
+  inspectPdfPreflight,
+  inspectPdfPrintBoxesAndPdfX,
+  inspectRasterImageDimensions,
+  type IPdfInspectedPrintProductionInfo,
+  type IPdfPortfolioExtractedEntry,
+  type IPdfPortfolioFileEntry,
+  type IPdfPortfolioOptions,
+  type IPdfPortfolioSchemaField,
+  type IPdfPreflightIssue,
+  type IPdfPreflightOptions,
+  type IPdfPreflightReport,
+  type IPdfPrintBoxRect,
+  type IPdfPrintProductionOptions,
+  type IRasterImageDimensions,
+  type PdfPortfolioViewMode,
+  type PdfPreflightIssueCode,
+} from './exporter/pdf-portfolio-and-prepress';
+export {
   buildPdfApprovalStampSvg,
   createPdfApprovalStampElement,
   createPdfApprovalStampSvgElement,

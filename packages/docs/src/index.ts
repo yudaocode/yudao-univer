@@ -4,6 +4,7 @@ export {
   exportDocToRtf,
   importHtmlToDocData,
   importLegacyDocBytes,
+  importOdtBytes,
   inflateRawSync,
 } from './exporter/doc-legacy-compat';
 export {
@@ -240,12 +241,15 @@ export {
 } from './utils/doc-v204-enhancements';
 export {
   checkDocumentSpellingAndTerms,
+  clearDocSignatureFromSnapshot,
   deleteColumnGroupFromSnapshot,
   findAndReplaceDocTextInSnapshot,
   getCollapsedHeadingsFromSnapshot,
   getColumnGroupConfigFromSnapshot,
   getDocLineNumberingFromSnapshot,
+  getDocPageBorderAndGutterFromSnapshot,
   getDocPrintConfigFromSnapshot,
+  getDocSignatureFromSnapshot,
   getDocumentStatistics,
   getReadabilityStatistics,
   getParagraphBorderAndShading,
@@ -257,13 +261,16 @@ export {
   insertSectionBreakInSnapshot,
   parseParagraphBorderLine,
   setDocLineNumberingInSnapshot,
+  setDocPageBorderAndGutterInSnapshot,
   setDocPrintConfigInSnapshot,
   setParagraphBorderAndShadingInSnapshot,
   setParagraphPaginationInSnapshot,
   setParagraphTabStopsInSnapshot,
   setSectionOrientationInSnapshot,
+  signDocSnapshotWithDigest,
   toggleHeadingCollapseInSnapshot,
   updateColumnGroupInSnapshot,
+  verifyDocSnapshotSignature,
 } from './utils/doc-layout-and-typography';
 export {
   attachSmartArtMetaRangeOnBody,

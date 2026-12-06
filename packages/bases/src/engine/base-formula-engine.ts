@@ -648,12 +648,36 @@ function matchesAggregateCriterion(item: FormulaRuntimeVal, criterion: FormulaRu
   return toFormulaString(item).trim().toLowerCase() === targetLower;
 }
 
+function lookupFormulaVariable(
+  variables: Record<string, string | number | boolean | null> | undefined,
+  refName: string
+): { found: boolean; value: FormulaRuntimeVal } {
+  if (!variables) return { found: false, value: '' };
+  if (Object.prototype.hasOwnProperty.call(variables, refName)) {
+    return { found: true, value: variables[refName] ?? '' };
+  }
+  if (refName.startsWith('$')) {
+    const stripped = refName.slice(1);
+    if (Object.prototype.hasOwnProperty.call(variables, stripped)) {
+      return { found: true, value: variables[stripped] ?? '' };
+    }
+  }
+  if (refName.startsWith('transform.')) {
+    const stripped = refName.slice('transform.'.length);
+    if (Object.prototype.hasOwnProperty.call(variables, stripped)) {
+      return { found: true, value: variables[stripped] ?? '' };
+    }
+  }
+  return { found: false, value: '' };
+}
+
 export function evaluateBaseFormula(
   expression: string,
   record: IBaseRecord,
   table: IBaseTable,
   unitData: IBaseUnitData,
-  visited: Set<string> = new Set()
+  visited: Set<string> = new Set(),
+  variables?: Record<string, string | number | boolean | null>
 ): string | number | boolean | null {
   try {
     const tokens = tokenizeFormula(expression);
@@ -663,6 +687,10 @@ export function evaluateBaseFormula(
     const consume = (): IFormulaToken => tokens[pos++] ?? { type: 'EOF', value: '' };
 
     const resolveFieldRef = (refName: string): FormulaRuntimeVal => {
+      const varHit = lookupFormulaVariable(variables, refName);
+      if (varHit.found) {
+        return varHit.value;
+      }
       const matchedField =
         Object.values(table.fields).find((f) => f.name === refName) ??
         table.fields[refName];
@@ -1110,7 +1138,8 @@ export function evaluateBaseAggregateFormula(
   expression: string,
   records: IBaseRecord[],
   table: IBaseTable,
-  unitData: IBaseUnitData
+  unitData: IBaseUnitData,
+  variables?: Record<string, string | number | boolean | null>
 ): string | number | boolean | null {
   const cleaned = expression.trim().replace(/^=/, '').trim();
   if (!cleaned) return 0;
@@ -1122,7 +1151,11 @@ export function evaluateBaseAggregateFormula(
     const peek = (): IFormulaToken => tokens[pos] ?? { type: 'EOF', value: '' };
     const consume = (): IFormulaToken => tokens[pos++] ?? { type: 'EOF', value: '' };
 
-    const resolveColumnVector = (refName: string): FormulaRuntimeVal[] => {
+    const resolveColumnOrVar = (refName: string): FormulaRuntimeVal => {
+      const varHit = lookupFormulaVariable(variables, refName);
+      if (varHit.found) {
+        return varHit.value;
+      }
       const matchedField =
         Object.values(table.fields).find((f) => f.name === refName) ??
         table.fields[refName];
@@ -1409,7 +1442,7 @@ export function evaluateBaseAggregateFormula(
       }
       if (tok.type === 'FIELD') {
         consume();
-        return resolveColumnVector(tok.value);
+        return resolveColumnOrVar(tok.value);
       }
       if (tok.type === 'LPAREN') {
         consume();
@@ -1458,7 +1491,7 @@ export function evaluateBaseAggregateFormula(
         }
         if (upper === 'TRUE') return true;
         if (upper === 'FALSE') return false;
-        return resolveColumnVector(tok.value);
+        return resolveColumnOrVar(tok.value);
       }
       consume();
       return '';

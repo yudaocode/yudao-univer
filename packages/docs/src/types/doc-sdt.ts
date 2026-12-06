@@ -700,7 +700,7 @@ export interface IDocParagraphBorderShadingSpec {
   paddingPt?: number;
 }
 
-export type DocTabStopAlignment = 'left' | 'center' | 'right' | 'decimal';
+export type DocTabStopAlignment = 'left' | 'center' | 'right' | 'decimal' | 'bar';
 export type DocTabStopLeader = 'none' | 'dot' | 'hyphen' | 'underscore';
 
 export interface IDocTabStop {
@@ -790,11 +790,54 @@ export interface IDocParagraphPaginationSpec {
   pageBreakBefore?: boolean;
 }
 
+export type DocPageBorderStyle = 'none' | 'single' | 'double' | 'dashed';
+export type DocPageBorderScope = 'allPages' | 'firstPageOnly';
+
 export interface IDocPageBorderConfig {
   color: string;
   widthPt: number;
   marginPt?: number;
-  style?: 'single' | 'double';
+  style?: DocPageBorderStyle;
+  scope?: DocPageBorderScope;
+}
+
+export interface IDocPageBorderAndGutterConfig {
+  borderStyle?: DocPageBorderStyle;
+  borderColor?: string;
+  borderWidthPt?: number;
+  borderMarginPt?: number;
+  scope?: DocPageBorderScope;
+  gutterPt?: number;
+  gutterPosition?: 'left' | 'top';
+}
+
+export interface IDocSignatureSealInput {
+  signerName: string;
+  reason?: string;
+  location?: string;
+  signedAt?: string;
+}
+
+export interface IDocSignatureSealMetadata {
+  algorithm: 'SHA-512';
+  signerName: string;
+  reason: string;
+  location: string;
+  signedAt: string;
+  digestHex: string;
+}
+
+export interface IDocSignatureVerificationResult {
+  valid: boolean;
+  signed: boolean;
+  signerName?: string;
+  reason?: string;
+  location?: string;
+  signedAt?: string;
+  digestHex?: string;
+  computedDigestHex: string;
+  signature?: IDocSignatureSealMetadata;
+  failureReason?: string;
 }
 
 export type DocWatermarkLayer = 'behind' | 'front';
@@ -1246,6 +1289,10 @@ export interface IDocTemplateMetadata {
   lineNumbering?: IDocLineNumberingConfig;
   /** Live cross-references targeting auto-numbered captions (`REF _RefCap_... \h`) */
   crossRefs?: IDocCrossReference[];
+  /** Wave 4B: Unified Page Border & Binding Gutter configuration (`<w:pgBorders>` & `<w:pgMar w:gutter>`) */
+  pageBorderAndGutter?: IDocPageBorderAndGutterConfig;
+  /** Wave 4B: Pure-TS SHA-512 cryptographic document signature seal */
+  signatureSeal?: IDocSignatureSealMetadata;
 }
 
 // ============================================================================

@@ -162,6 +162,8 @@ export interface IBoardFrameElement extends IBoardElementBase {
   borderColor?: string;
   locked?: boolean;
   breakoutGroup?: IBoardBreakoutGroup;
+  presenterNotes?: string;
+  concealed?: boolean;
 }
 
 export interface IBoardSwimlaneItem {
@@ -451,6 +453,68 @@ function findContainingFrame(
   return undefined;
 }
 
+export function isElementConcealedByFrame(
+  el: IBoardElement,
+  snapshot: IBoardUnitData,
+  visited: Set<string> = new Set()
+): boolean {
+  if (el.type === 'frame') {
+    return false;
+  }
+  if (visited.has(el.id)) {
+    return false;
+  }
+  const nextVisited = new Set(visited);
+  nextVisited.add(el.id);
+
+  const containing = findContainingFrame(el, snapshot);
+  if (containing?.concealed) {
+    return true;
+  }
+
+  if (el.type === 'ink' && el.points.length > 0) {
+    const avgX = el.points.reduce((sum, p) => sum + p.x, 0) / el.points.length;
+    const avgY = el.points.reduce((sum, p) => sum + p.y, 0) / el.points.length;
+    const frameIds = snapshot.frameOrder.length
+      ? snapshot.frameOrder
+      : Object.keys(snapshot.elements).filter((id) => snapshot.elements[id]?.type === 'frame');
+    for (const fid of frameIds) {
+      const frame = snapshot.elements[fid];
+      if (
+        frame &&
+        frame.type === 'frame' &&
+        frame.concealed &&
+        avgX >= frame.x &&
+        avgX <= frame.x + frame.width &&
+        avgY >= frame.y &&
+        avgY <= frame.y + frame.height
+      ) {
+        return true;
+      }
+    }
+  }
+
+  if (el.type === 'connector') {
+    const fromEl = el.from?.elementId ? snapshot.elements[el.from.elementId] : undefined;
+    if (fromEl && fromEl.type !== 'frame' && isElementConcealedByFrame(fromEl, snapshot, nextVisited)) {
+      return true;
+    }
+    const toEl = el.to?.elementId ? snapshot.elements[el.to.elementId] : undefined;
+    if (toEl && toEl.type !== 'frame' && isElementConcealedByFrame(toEl, snapshot, nextVisited)) {
+      return true;
+    }
+  }
+
+  if (el.type === 'mindmap' && el.parentId) {
+    const parent = snapshot.elements[el.parentId];
+    if (parent && parent.type === 'mindmap' && isElementConcealedByFrame(parent, snapshot, nextVisited)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function computeBoardVotingLeaderboard(
   snapshot: IBoardUnitData,
   options?: { targetFrameId?: string }
@@ -555,6 +619,10 @@ export function createDefaultBoardElement(
         height: typeof partial?.height === 'number' ? partial.height : 480,
         backgroundColor: (partial?.backgroundColor as string) ?? '#FFFFFF',
         borderColor: (partial?.borderColor as string) ?? '#CBD5E1',
+        ...(typeof partial?.presenterNotes === 'string'
+          ? { presenterNotes: partial.presenterNotes }
+          : {}),
+        ...(partial?.concealed !== undefined ? { concealed: Boolean(partial.concealed) } : {}),
         ...(rawBreakout
           ? {
               breakoutGroup: {

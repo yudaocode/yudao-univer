@@ -14,6 +14,7 @@ import {
   exportDocToRtf,
   importHtmlToDocData,
   importLegacyDocBytes,
+  importOdtBytes,
 } from '../exporter/doc-legacy-compat';
 import {
   exportDocToMarkdown,
@@ -89,6 +90,8 @@ export interface IDocIoCapabilities {
   browser: {
     importDocx: true;
     exportDocx: true;
+    importOdt: true;
+    exportOdt: true;
     exportHtml: true;
     exportPdf: true;
     importMarkdown: true;
@@ -512,6 +515,8 @@ export class DocIoService extends Disposable implements IDocIoService {
       browser: {
         importDocx: true,
         exportDocx: true,
+        importOdt: true,
+        exportOdt: true,
         exportHtml: true,
         exportPdf: true,
         importMarkdown: true,
@@ -576,9 +581,21 @@ export class DocIoService extends Disposable implements IDocIoService {
         browserWarnings = report.warnings;
         return report.documentData;
       }
+      if (lower.endsWith('.odt')) {
+        const ab = await f.arrayBuffer();
+        throwIfDocIoAborted(signal);
+        const importedOdt = importOdtBytes(new Uint8Array(ab), options?.unitId);
+        if (
+          !importedOdt.title ||
+          importedOdt.title === 'Document' ||
+          importedOdt.title === 'Imported Document'
+        ) {
+          importedOdt.title = baseTitle;
+        }
+        return importedOdt;
+      }
       if (
         lower.endsWith('.rtf') ||
-        lower.endsWith('.odt') ||
         lower.endsWith('.doc') ||
         lower.endsWith('.xml')
       ) {

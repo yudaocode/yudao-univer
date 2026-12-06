@@ -443,7 +443,12 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
     Boolean(metadata.titleProperties && Object.keys(metadata.titleProperties).length > 0) ||
     Boolean(metadata.miniSheets && Object.keys(metadata.miniSheets).length > 0) ||
     metadata.lineNumbering !== undefined ||
-    Boolean(metadata.crossRefs?.length);
+    Boolean(metadata.crossRefs?.length) ||
+    Boolean(metadata.pageBorderAndGutter && Object.keys(metadata.pageBorderAndGutter).length > 0) ||
+    Boolean(metadata.signatureSeal) ||
+    Boolean(metadata.citationStyle) ||
+    Boolean(metadata.indexEntries?.length) ||
+    Boolean(metadata.termIndexConfig);
 
   if (hasContent) {
     resources.push({

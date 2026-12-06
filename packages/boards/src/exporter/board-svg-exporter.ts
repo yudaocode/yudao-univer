@@ -22,6 +22,7 @@ import {
   type IBoardSwimlaneElement,
   type IBoardTableElement,
   type IBoardUnitData,
+  isElementConcealedByFrame,
   resolveStickyPalette,
 } from '../types/board-data';
 
@@ -33,6 +34,7 @@ export interface IExportBoardSvgOptions {
   includeGrid?: boolean;
   includeComments?: boolean;
   backgroundColorOverride?: string;
+  revealConcealedFrames?: boolean;
 }
 
 export interface IBoardBounds {
@@ -248,12 +250,30 @@ function renderFrameSvg(el: IBoardFrameElement): string {
       })()
     : '';
 
+  const concealedMaskSvg = el.concealed
+    ? (() => {
+        const maskX = el.x + 10;
+        const maskY = el.y + 36;
+        const maskW = Math.max(40, el.width - 20);
+        const maskH = Math.max(32, el.height - 46);
+        const cx = maskX + maskW / 2;
+        const cy = maskY + maskH / 2;
+        return [
+          `<g class="board-frame-conceal-mask" data-concealed-frame-id="${escapeXml(el.id)}">`,
+          `<rect x="${n(maskX)}" y="${n(maskY)}" width="${n(maskW)}" height="${n(maskH)}" rx="10" fill="#F1F5F9" fill-opacity="0.96" stroke="#94A3B8" stroke-width="1.5" stroke-dasharray="6 4"/>`,
+          `<text x="${n(cx)}" y="${n(cy + 4)}" fill="#475569" font-family="Inter, 'PingFang SC', sans-serif" font-size="13" font-weight="600" text-anchor="middle">内容已遮罩 · 待演示揭晓</text>`,
+          '</g>',
+        ].join('');
+      })()
+    : '';
+
   return [
-    `<g data-element-id="${escapeXml(el.id)}" data-element-type="frame">`,
+    `<g data-element-id="${escapeXml(el.id)}" data-element-type="frame"${el.concealed ? ' data-frame-concealed="true"' : ''}>`,
     `<rect x="${n(el.x)}" y="${n(el.y)}" width="${n(el.width)}" height="${n(el.height)}" rx="12" fill="${escapeXml(bg)}" stroke="${escapeXml(border)}" stroke-width="2"/>`,
     `<rect x="${n(el.x)}" y="${n(el.y)}" width="${n(headerW)}" height="30" rx="8" fill="${escapeXml(border)}" fill-opacity="0.24"/>`,
     `<text x="${n(el.x + 14)}" y="${n(el.y + 20)}" fill="#0F172A" font-family="Inter, -apple-system, 'PingFang SC', sans-serif" font-size="13" font-weight="700">${escapeXml(el.title)}</text>`,
     breakoutSvg,
+    concealedMaskSvg,
     '</g>',
   ].join('');
 }
@@ -928,6 +948,9 @@ export function exportBoardToSvg(
     const el = effectiveSnapshot.elements[id];
     if (!el || el.hidden || seen.has(id)) continue;
     seen.add(id);
+    if (!options?.revealConcealedFrames && isElementConcealedByFrame(el, effectiveSnapshot)) {
+      continue;
+    }
     if (options?.frameId) {
       const frame = effectiveSnapshot.elements[options.frameId];
       if (frame && frame.type === 'frame' && el.id !== frame.id) {
@@ -1059,6 +1082,23 @@ export function exportBoardToSvg(
 
   if (options?.includeComments) {
     for (const pin of snapshot.comments) {
+      if (!options.revealConcealedFrames) {
+        const attached = pin.elementId ? effectiveSnapshot.elements[pin.elementId] : undefined;
+        if (attached && isElementConcealedByFrame(attached, effectiveSnapshot)) {
+          continue;
+        }
+        const insideConcealedFrame = frames.some(
+          (f) =>
+            f.concealed &&
+            pin.x >= f.x &&
+            pin.x <= f.x + f.width &&
+            pin.y >= f.y &&
+            pin.y <= f.y + f.height
+        );
+        if (insideConcealedFrame) {
+          continue;
+        }
+      }
       svgParts.push(
         `<g data-comment-id="${escapeXml(pin.id)}"><circle cx="${n(pin.x)}" cy="${n(pin.y)}" r="11" fill="#F59E0B" stroke="#FFFFFF" stroke-width="2"/><text x="${n(pin.x)}" y="${n(pin.y + 4)}" fill="#FFFFFF" font-family="Inter, sans-serif" font-size="11" font-weight="700" text-anchor="middle">!</text></g>`
       );

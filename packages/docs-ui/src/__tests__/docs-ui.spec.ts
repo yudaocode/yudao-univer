@@ -17,6 +17,7 @@ import {
   IDocIoService,
   IDocSdtService,
   InsertDocBlockquoteCommand,
+  InsertDocBookmarkCommand,
   InsertDocCalloutCommand,
   InsertDocCaptionCommand,
   InsertDocChartCommand,
@@ -33,6 +34,9 @@ import {
   ReplaceDocUnitSnapshotCommand,
   SetDocCitationStyleCommand,
   SetDocLineNumberingCommand,
+  SetDocPageBorderAndGutterCommand,
+  SetParagraphTabStopsCommand,
+  SignDocSnapshotCommand,
   UniverDocsExtPlugin,
 } from '@yudaocode/univer-docs';
 import React from 'react';
@@ -1078,6 +1082,94 @@ describe('@yudaocode/univer-docs-ui multi-instance isolation & bundle hygiene', 
     expect(inspectorHtml).toContain('data-testid="yudao-docx-password-card"');
     expect(inspectorHtml).toContain('data-testid="yudao-docx-password-input"');
     expect(inspectorHtml).toContain('加密导出 .docx');
+
+    univer.dispose();
+  });
+
+  it('renders Bookmark list/insert/delete, Page Border & Binding Gutter, Decimal/Bar Tab-Stops & SHA-512 Signature Seal in DocInspectorPanel', () => {
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverRenderEnginePlugin);
+    univer.registerPlugin(UniverDocsPlugin);
+    univer.registerPlugin(UniverDocsExtPlugin);
+
+    const injector = univer.__getInjector();
+    const featureService = new DocsUIFeatureService({
+      sdtControls: true,
+      bookmarks: true,
+      paragraphAdvancedLayout: true,
+    });
+    injector.add([IDocsUIFeatureService, { useValue: featureService }]);
+
+    const docSnap = buildStructuredDocData({
+      id: 'v16220-wave4b-ui-doc',
+      title: '页面边框与签章检查器测试',
+      blocks: [
+        { kind: 'paragraph', segments: ['首段合同金额\t12,800.50'] },
+        { kind: 'paragraph', segments: ['次段付款方式与账期约定'] },
+      ],
+    });
+    univer.createUnit(UniverInstanceType.UNIVER_DOC, docSnap);
+    const cmd = injector.get(ICommandService);
+
+    expect(
+      cmd.syncExecuteCommand(InsertDocBookmarkCommand.id, {
+        unitId: 'v16220-wave4b-ui-doc',
+        spec: { name: 'Clause_Settlement', startOffset: 0, endOffset: 6 },
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(SetParagraphTabStopsCommand.id, {
+        unitId: 'v16220-wave4b-ui-doc',
+        paragraphIndex: 0,
+        tabStops: [
+          { positionPt: 220, alignment: 'decimal', leader: 'dot' },
+          { positionPt: 360, alignment: 'bar', leader: 'none' },
+        ],
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(SetDocPageBorderAndGutterCommand.id, {
+        unitId: 'v16220-wave4b-ui-doc',
+        config: {
+          borderStyle: 'double',
+          borderColor: '#1E40AF',
+          borderWidthPt: 1.5,
+          scope: 'firstPageOnly',
+          gutterPt: 20,
+          gutterPosition: 'left',
+        },
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(SignDocSnapshotCommand.id, {
+        unitId: 'v16220-wave4b-ui-doc',
+        input: {
+          signerName: '王总监',
+          reason: '终审签章',
+          location: '深圳',
+        },
+      })
+    ).toBe(true);
+
+    const inspectorHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocInspectorPanel)
+      )
+    );
+
+    expect(inspectorHtml).toContain('data-testid="yudao-bookmarks-card"');
+    expect(inspectorHtml).toContain('Clause_Settlement');
+    expect(inspectorHtml).toContain('data-testid="yudao-remove-bookmark-btn"');
+    expect(inspectorHtml).toContain('data-testid="yudao-page-border-gutter-card"');
+    expect(inspectorHtml).toContain('double · 1.5pt · gutter 20pt');
+    expect(inspectorHtml).toContain('data-testid="yudao-tab-stops-controls"');
+    expect(inspectorHtml).toContain('220pt · decimal · dot');
+    expect(inspectorHtml).toContain('360pt · bar');
+    expect(inspectorHtml).toContain('data-testid="yudao-signature-seal-card"');
+    expect(inspectorHtml).toContain('签名有效');
+    expect(inspectorHtml).toContain('王总监');
 
     univer.dispose();
   });

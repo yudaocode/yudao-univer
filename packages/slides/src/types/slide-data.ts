@@ -208,7 +208,7 @@ export interface ISlideTransition {
   advanceAfterMs?: number;
 }
 
-export type SlideAnimationCategory = 'entrance' | 'emphasis' | 'exit';
+export type SlideAnimationCategory = 'entrance' | 'emphasis' | 'exit' | 'motionPath';
 
 export type SlideAnimationEffect =
   | 'appear'
@@ -217,7 +217,11 @@ export type SlideAnimationEffect =
   | 'zoomIn'
   | 'wipe'
   | 'pulse'
-  | 'fadeOut';
+  | 'fadeOut'
+  | 'motionLine'
+  | 'motionArc'
+  | 'motionLoop'
+  | 'motionCustom';
 
 export type SlideAnimationTrigger = 'onClick' | 'withPrevious' | 'afterPrevious';
 
@@ -230,6 +234,399 @@ export interface ISlideAnimation {
   durationMs: number;
   delayMs: number;
   direction?: SlideDirection;
+  /** SVG or OOXML motion path string (`M x0 y0 L x1 y1 ...` in normalized `0..1` or `pt` coordinates) */
+  motionPathSvg?: string;
+  /** Interactive object click trigger: clicking `triggerElementId` triggers this animation on `elementId` */
+  triggerElementId?: string;
+}
+
+interface IMotionPathSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  length: number;
+}
+
+function roundMotionCoord(val: number): number {
+  const rounded = Number(val.toFixed(4));
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function pushMotionSegment(
+  segments: IMotionPathSegment[],
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): void {
+  const length = Math.hypot(x2 - x1, y2 - y1);
+  segments.push({ x1, y1, x2, y2, length });
+}
+
+function appendEllipticalArcSegments(
+  segments: IMotionPathSegment[],
+  x1: number,
+  y1: number,
+  rawRx: number,
+  rawRy: number,
+  xAxisRotDeg: number,
+  largeArcFlag: number,
+  sweepFlag: number,
+  x2: number,
+  y2: number,
+  steps = 48
+): void {
+  let rx = Math.abs(rawRx);
+  let ry = Math.abs(rawRy);
+  if (rx < 1e-7 || ry < 1e-7 || (Math.abs(x1 - x2) < 1e-9 && Math.abs(y1 - y2) < 1e-9)) {
+    pushMotionSegment(segments, x1, y1, x2, y2);
+    return;
+  }
+
+  const phi = (xAxisRotDeg * Math.PI) / 180;
+  const cosPhi = Math.cos(phi);
+  const sinPhi = Math.sin(phi);
+
+  const dx2 = (x1 - x2) / 2;
+  const dy2 = (y1 - y2) / 2;
+  const x1p = cosPhi * dx2 + sinPhi * dy2;
+  const y1p = -sinPhi * dx2 + cosPhi * dy2;
+
+  const rxSq = rx * rx;
+  const rySq = ry * ry;
+  const x1pSq = x1p * x1p;
+  const y1pSq = y1p * y1p;
+
+  const lambda = x1pSq / rxSq + y1pSq / rySq;
+  if (lambda > 1) {
+    const scale = Math.sqrt(lambda);
+    rx *= scale;
+    ry *= scale;
+  }
+
+  const rxSqAdj = rx * rx;
+  const rySqAdj = ry * ry;
+  const num = Math.max(0, rxSqAdj * rySqAdj - rxSqAdj * y1pSq - rySqAdj * x1pSq);
+  const den = rxSqAdj * y1pSq + rySqAdj * x1pSq;
+  const coefSign = Boolean(largeArcFlag) === Boolean(sweepFlag) ? -1 : 1;
+  const coef = den > 1e-12 ? coefSign * Math.sqrt(num / den) : 0;
+
+  const cxp = coef * ((rx * y1p) / ry);
+  const cyp = coef * (-(ry * x1p) / rx);
+
+  const cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2;
+  const cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2;
+
+  const vecAngle = (ux: number, uy: number, vx: number, vy: number): number => {
+    const dot = ux * vx + uy * vy;
+    const len = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+    const cos = len > 1e-12 ? Math.max(-1, Math.min(1, dot / len)) : 1;
+    const sign = ux * vy - uy * vx < 0 ? -1 : 1;
+    return sign * Math.acos(cos);
+  };
+
+  const ux = (x1p - cxp) / rx;
+  const uy = (y1p - cyp) / ry;
+  const vx = (-x1p - cxp) / rx;
+  const vy = (-y1p - cyp) / ry;
+
+  const theta1 = vecAngle(1, 0, ux, uy);
+  let dTheta = vecAngle(ux, uy, vx, vy);
+  if (!sweepFlag && dTheta > 0) dTheta -= Math.PI * 2;
+  else if (sweepFlag && dTheta < 0) dTheta += Math.PI * 2;
+
+  let prevX = x1;
+  let prevY = y1;
+  for (let i = 1; i <= steps; i++) {
+    const frac = i / steps;
+    const angle = theta1 + dTheta * frac;
+    const ex = rx * Math.cos(angle);
+    const ey = ry * Math.sin(angle);
+    const nx = i === steps ? x2 : cosPhi * ex - sinPhi * ey + cx;
+    const ny = i === steps ? y2 : sinPhi * ex + cosPhi * ey + cy;
+    pushMotionSegment(segments, prevX, prevY, nx, ny);
+    prevX = nx;
+    prevY = ny;
+  }
+}
+
+/**
+ * Evaluates a point along an SVG or OOXML motion path (`M`, `L`, `H`, `V`, `Q`, `C`, `A`, `Z`, `E`)
+ * at normalized `progress ∈ [0, 1]` using arc-length parameterization.
+ */
+export function evaluateMotionPathPoint(
+  pathD: string,
+  progress: number
+): { dx: number; dy: number } {
+  if (!pathD || typeof pathD !== 'string') {
+    return { dx: 0, dy: 0 };
+  }
+
+  const tokens = pathD.match(
+    /[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[MmLlHhVvQqCcAaZzEe]/g
+  );
+  if (!tokens || tokens.length === 0) {
+    return { dx: 0, dy: 0 };
+  }
+
+  const isNumberToken = (tok: string | undefined): boolean =>
+    tok !== undefined && /^[-+.\d]/.test(tok);
+
+  const segments: IMotionPathSegment[] = [];
+  let idx = 0;
+  let curX = 0;
+  let curY = 0;
+  let startX = 0;
+  let startY = 0;
+  let hasOrigin = false;
+  const curveSteps = 64;
+
+  while (idx < tokens.length) {
+    const cmd = tokens[idx];
+    if (isNumberToken(cmd)) {
+      idx += 1;
+      continue;
+    }
+    idx += 1;
+
+    if (cmd === 'E' || cmd === 'e') {
+      continue;
+    }
+
+    if (cmd === 'Z' || cmd === 'z') {
+      if (hasOrigin && (Math.abs(startX - curX) > 1e-9 || Math.abs(startY - curY) > 1e-9)) {
+        pushMotionSegment(segments, curX, curY, startX, startY);
+      }
+      curX = startX;
+      curY = startY;
+      continue;
+    }
+
+    if (cmd === 'M' || cmd === 'm') {
+      const rel = cmd === 'm';
+      if (isNumberToken(tokens[idx]) && isNumberToken(tokens[idx + 1])) {
+        const rawX = Number(tokens[idx]);
+        const rawY = Number(tokens[idx + 1]);
+        idx += 2;
+        curX = rel && hasOrigin ? curX + rawX : rawX;
+        curY = rel && hasOrigin ? curY + rawY : rawY;
+        startX = curX;
+        startY = curY;
+        hasOrigin = true;
+
+        while (isNumberToken(tokens[idx]) && isNumberToken(tokens[idx + 1])) {
+          const lx = Number(tokens[idx]);
+          const ly = Number(tokens[idx + 1]);
+          idx += 2;
+          const nx = rel ? curX + lx : lx;
+          const ny = rel ? curY + ly : ly;
+          pushMotionSegment(segments, curX, curY, nx, ny);
+          curX = nx;
+          curY = ny;
+        }
+      }
+      continue;
+    }
+
+    if (cmd === 'L' || cmd === 'l') {
+      const rel = cmd === 'l';
+      while (isNumberToken(tokens[idx]) && isNumberToken(tokens[idx + 1])) {
+        const lx = Number(tokens[idx]);
+        const ly = Number(tokens[idx + 1]);
+        idx += 2;
+        const nx = rel ? curX + lx : lx;
+        const ny = rel ? curY + ly : ly;
+        hasOrigin = true;
+        pushMotionSegment(segments, curX, curY, nx, ny);
+        curX = nx;
+        curY = ny;
+      }
+      continue;
+    }
+
+    if (cmd === 'H' || cmd === 'h') {
+      const rel = cmd === 'h';
+      while (isNumberToken(tokens[idx])) {
+        const hx = Number(tokens[idx]);
+        idx += 1;
+        const nx = rel ? curX + hx : hx;
+        hasOrigin = true;
+        pushMotionSegment(segments, curX, curY, nx, curY);
+        curX = nx;
+      }
+      continue;
+    }
+
+    if (cmd === 'V' || cmd === 'v') {
+      const rel = cmd === 'v';
+      while (isNumberToken(tokens[idx])) {
+        const vy = Number(tokens[idx]);
+        idx += 1;
+        const ny = rel ? curY + vy : vy;
+        hasOrigin = true;
+        pushMotionSegment(segments, curX, curY, curX, ny);
+        curY = ny;
+      }
+      continue;
+    }
+
+    if (cmd === 'Q' || cmd === 'q') {
+      const rel = cmd === 'q';
+      while (
+        isNumberToken(tokens[idx]) &&
+        isNumberToken(tokens[idx + 1]) &&
+        isNumberToken(tokens[idx + 2]) &&
+        isNumberToken(tokens[idx + 3])
+      ) {
+        const cx1 = (rel ? curX : 0) + Number(tokens[idx]);
+        const cy1 = (rel ? curY : 0) + Number(tokens[idx + 1]);
+        const ex = (rel ? curX : 0) + Number(tokens[idx + 2]);
+        const ey = (rel ? curY : 0) + Number(tokens[idx + 3]);
+        idx += 4;
+        hasOrigin = true;
+        const x0 = curX;
+        const y0 = curY;
+        let px = x0;
+        let py = y0;
+        for (let s = 1; s <= curveSteps; s++) {
+          const t = s / curveSteps;
+          const mt = 1 - t;
+          const nx = s === curveSteps ? ex : mt * mt * x0 + 2 * mt * t * cx1 + t * t * ex;
+          const ny = s === curveSteps ? ey : mt * mt * y0 + 2 * mt * t * cy1 + t * t * ey;
+          pushMotionSegment(segments, px, py, nx, ny);
+          px = nx;
+          py = ny;
+        }
+        curX = ex;
+        curY = ey;
+      }
+      continue;
+    }
+
+    if (cmd === 'C' || cmd === 'c') {
+      const rel = cmd === 'c';
+      while (
+        isNumberToken(tokens[idx]) &&
+        isNumberToken(tokens[idx + 1]) &&
+        isNumberToken(tokens[idx + 2]) &&
+        isNumberToken(tokens[idx + 3]) &&
+        isNumberToken(tokens[idx + 4]) &&
+        isNumberToken(tokens[idx + 5])
+      ) {
+        const cx1 = (rel ? curX : 0) + Number(tokens[idx]);
+        const cy1 = (rel ? curY : 0) + Number(tokens[idx + 1]);
+        const cx2 = (rel ? curX : 0) + Number(tokens[idx + 2]);
+        const cy2 = (rel ? curY : 0) + Number(tokens[idx + 3]);
+        const ex = (rel ? curX : 0) + Number(tokens[idx + 4]);
+        const ey = (rel ? curY : 0) + Number(tokens[idx + 5]);
+        idx += 6;
+        hasOrigin = true;
+        const x0 = curX;
+        const y0 = curY;
+        let px = x0;
+        let py = y0;
+        for (let s = 1; s <= curveSteps; s++) {
+          const t = s / curveSteps;
+          const mt = 1 - t;
+          const nx =
+            s === curveSteps
+              ? ex
+              : mt * mt * mt * x0 +
+                3 * mt * mt * t * cx1 +
+                3 * mt * t * t * cx2 +
+                t * t * t * ex;
+          const ny =
+            s === curveSteps
+              ? ey
+              : mt * mt * mt * y0 +
+                3 * mt * mt * t * cy1 +
+                3 * mt * t * t * cy2 +
+                t * t * t * ey;
+          pushMotionSegment(segments, px, py, nx, ny);
+          px = nx;
+          py = ny;
+        }
+        curX = ex;
+        curY = ey;
+      }
+      continue;
+    }
+
+    if (cmd === 'A' || cmd === 'a') {
+      const rel = cmd === 'a';
+      while (
+        isNumberToken(tokens[idx]) &&
+        isNumberToken(tokens[idx + 1]) &&
+        isNumberToken(tokens[idx + 2]) &&
+        isNumberToken(tokens[idx + 3]) &&
+        isNumberToken(tokens[idx + 4]) &&
+        isNumberToken(tokens[idx + 5]) &&
+        isNumberToken(tokens[idx + 6])
+      ) {
+        const rx = Number(tokens[idx]);
+        const ry = Number(tokens[idx + 1]);
+        const rot = Number(tokens[idx + 2]);
+        const largeArc = Number(tokens[idx + 3]);
+        const sweep = Number(tokens[idx + 4]);
+        const ex = (rel ? curX : 0) + Number(tokens[idx + 5]);
+        const ey = (rel ? curY : 0) + Number(tokens[idx + 6]);
+        idx += 7;
+        hasOrigin = true;
+        appendEllipticalArcSegments(
+          segments,
+          curX,
+          curY,
+          rx,
+          ry,
+          rot,
+          largeArc,
+          sweep,
+          ex,
+          ey,
+          curveSteps
+        );
+        curX = ex;
+        curY = ey;
+      }
+    }
+  }
+
+  if (!hasOrigin) {
+    return { dx: 0, dy: 0 };
+  }
+  if (segments.length === 0) {
+    return { dx: roundMotionCoord(startX), dy: roundMotionCoord(startY) };
+  }
+
+  const clamped = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 0;
+  if (clamped <= 0) {
+    return { dx: roundMotionCoord(segments[0].x1), dy: roundMotionCoord(segments[0].y1) };
+  }
+  if (clamped >= 1) {
+    const last = segments[segments.length - 1];
+    return { dx: roundMotionCoord(last.x2), dy: roundMotionCoord(last.y2) };
+  }
+
+  const totalLength = segments.reduce((sum, seg) => sum + seg.length, 0);
+  if (totalLength <= 1e-9) {
+    return { dx: roundMotionCoord(segments[0].x1), dy: roundMotionCoord(segments[0].y1) };
+  }
+
+  const targetDist = clamped * totalLength;
+  let accumulated = 0;
+  for (const seg of segments) {
+    if (accumulated + seg.length >= targetDist - 1e-12) {
+      const localT = seg.length > 1e-9 ? (targetDist - accumulated) / seg.length : 0;
+      const px = seg.x1 + (seg.x2 - seg.x1) * localT;
+      const py = seg.y1 + (seg.y2 - seg.y1) * localT;
+      return { dx: roundMotionCoord(px), dy: roundMotionCoord(py) };
+    }
+    accumulated += seg.length;
+  }
+
+  const tail = segments[segments.length - 1];
+  return { dx: roundMotionCoord(tail.x2), dy: roundMotionCoord(tail.y2) };
 }
 
 export type SlideElementType =
@@ -582,6 +979,12 @@ export interface ISlideSheetEmbedElement extends ISlideElementBase {
   accentColor?: string;
 }
 
+export interface ISlideMediaBookmark {
+  id: string;
+  timeSec: number;
+  label: string;
+}
+
 export interface ISlideMediaElement extends ISlideElementBase {
   type: 'video' | 'audio';
   src: string;
@@ -591,6 +994,12 @@ export interface ISlideMediaElement extends ISlideElementBase {
   muted?: boolean;
   startTimeSec?: number;
   endTimeSec?: number;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  fadeInMs?: number;
+  fadeOutMs?: number;
+  volume?: number;
+  bookmarks?: ISlideMediaBookmark[];
 }
 
 export interface ISlideGroupElement extends ISlideElementBase {
@@ -687,6 +1096,60 @@ export interface ISlideAccessibilityInspectionResult {
   score: number;
   issues: ISlideAccessibilityIssue[];
   readingOrderBySlide: Record<string, string[]>;
+}
+
+export type SlideSpellCheckIssueCode =
+  | 'SPELLING_TYPO'
+  | 'REPEATED_WORD'
+  | 'UNCLOSED_BRACKET_OR_QUOTE'
+  | 'INCONSISTENT_TERM'
+  | 'SPEAKER_NOTE_ISSUE';
+
+export type SlideSpellCheckIssueSeverity = 'error' | 'warning';
+
+export type SlideSpellCheckTarget =
+  | 'slideTitle'
+  | 'element'
+  | 'tableCell'
+  | 'smartArt'
+  | 'notes';
+
+export interface ISlideSpellCheckOptions {
+  /** Custom brand/terminology mapping from non-preferred variant -> canonical preferred term */
+  customGlossary?: Record<string, string>;
+  /** Case-insensitive words to skip during spelling typo checks */
+  ignoreWords?: string[];
+  /** Include speaker notes in checks (default `true`) */
+  includeNotes?: boolean;
+  /** Include hidden slides in checks (default `true`) */
+  includeHiddenSlides?: boolean;
+  /** Warn when visible slides have empty speaker notes (default `false`) */
+  requireSpeakerNotes?: boolean;
+  /** Restrict inspection to a single slide ID */
+  slideId?: string;
+}
+
+export interface ISlideSpellCheckIssue {
+  code: SlideSpellCheckIssueCode;
+  severity: SlideSpellCheckIssueSeverity;
+  slideId: string;
+  slideIndex: number;
+  target: SlideSpellCheckTarget;
+  elementId?: string;
+  groupId?: string;
+  row?: number;
+  col?: number;
+  found: string;
+  suggestion?: string;
+  snippet: string;
+  message: string;
+}
+
+export interface ISlideSpellCheckResult {
+  passed: boolean;
+  issueCount: number;
+  issues: ISlideSpellCheckIssue[];
+  byCode: Record<SlideSpellCheckIssueCode, number>;
 }
 
 export interface ISlideShowSettings {
