@@ -45,6 +45,7 @@ import { layoutLatexFormulaWidget } from './doc-latex-engine';
 import { getCollapsedHeadingsFromSnapshot } from './doc-layout-and-typography';
 import {
   listDocCaptions,
+  listDocCrossRefs,
   listDocFields,
   renderSmartArtToSvgDataUri,
 } from './doc-smartart-and-fields';
@@ -2456,6 +2457,7 @@ export function reconcileTemplateMetadataWithLiveSnapshot(
   }
   nextMeta.docFields = liveFieldsMap;
   nextMeta.captions = listDocCaptions(snapshot);
+  nextMeta.crossRefs = listDocCrossRefs(snapshot);
   nextMeta.collapsedHeadings = getCollapsedHeadingsFromSnapshot(snapshot);
 
   const tocRange = (body.customRanges ?? []).find(

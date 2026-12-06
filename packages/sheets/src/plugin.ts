@@ -7,6 +7,7 @@ import {
   Inject,
   Injector,
   type IRange,
+  IResourceManagerService,
   IUniverInstanceService,
   LocaleService,
   LocaleType,
@@ -96,7 +97,8 @@ import {
   type SheetPlaceholderSyntax,
   SheetTemplateService,
 } from './services/sheet-template.service';
-import type { ISheetAiCopilotAdapter } from './types/sheet-report';
+import type { ISheetAiCopilotAdapter, ISheetScenario } from './types/sheet-report';
+import { YUDAO_SHEETS_SCENARIOS } from './types/sheet-report';
 import {
   a1ToCellCoords,
   cellCoordsToA1,
@@ -161,6 +163,25 @@ import {
   evaluateNvl,
   evaluateStrVal,
 } from './utils/sheet-query-and-analytics';
+import {
+  DeleteSheetMacroCommand,
+  ISheetMacroService,
+  ReplaySheetMacroCommand,
+  SheetMacroService,
+  StartSheetMacroRecordCommand,
+  StopSheetMacroRecordCommand,
+  SyncSheetMacrosMutation,
+} from './utils/sheet-macro-recorder';
+import {
+  DeleteSheetScenarioCommand,
+  GenerateScenarioSummaryCommand,
+  getWorkbookScenarios,
+  normalizeSheetScenario,
+  RunSheetDataTableCommand,
+  SaveSheetScenarioCommand,
+  setWorkbookScenarios,
+  SyncSheetScenariosMutation,
+} from './utils/sheet-what-if';
 
 export interface IUniverSheetsExtConfig {
   /** Optional pluggable frontend/backend XLSX, CSV, HTML, PDF, DrillDown & Fill IO adapter */
@@ -550,8 +571,57 @@ export class UniverSheetsExtPlugin extends Plugin {
     const dependencies: Dependency[] = [
       [ISheetIoService, { useClass: SheetIoService }],
       [ISheetTemplateService, { useClass: SheetTemplateService }],
+      [ISheetMacroService, { useClass: SheetMacroService }],
     ];
     dependencies.forEach((dep) => this._injector.add(dep));
+
+    // Eagerly instantiate SheetMacroService so live command recording & macro resource hooks bind immediately
+    this._injector.get(ISheetMacroService);
+
+    try {
+      const resourceManager = this._injector.get(IResourceManagerService);
+      this.disposeWithMe(
+        resourceManager.registerPluginResource({
+          pluginName: YUDAO_SHEETS_SCENARIOS as any,
+          businesses: [UniverInstanceType.UNIVER_SHEET],
+          toJson: (unitId: string) => {
+            const wb = this._univerInstanceService.getUnit<Workbook>(
+              unitId,
+              UniverInstanceType.UNIVER_SHEET
+            );
+            const list = wb
+              ? getWorkbookScenarios(wb)
+              : (templateService.getTemplateMetadata(unitId).scenarioList ?? []);
+            return JSON.stringify(list);
+          },
+          parseJson: (json: string) => {
+            try {
+              const parsed = JSON.parse(json);
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          },
+          onLoad: (unitId: string, model: ISheetScenario[]) => {
+            if (!Array.isArray(model)) return;
+            const normalized = model.map((s) => normalizeSheetScenario(s));
+            const wb = this._univerInstanceService.getUnit<Workbook>(
+              unitId,
+              UniverInstanceType.UNIVER_SHEET
+            );
+            if (wb) setWorkbookScenarios(wb, normalized);
+            const prevMeta = templateService.getTemplateMetadata(unitId);
+            templateService.setTemplateMetadata(unitId, {
+              ...prevMeta,
+              scenarioList: normalized,
+            });
+          },
+          onUnLoad: () => {},
+        })
+      );
+    } catch {
+      // Optional IResourceManagerService in bare test harnesses
+    }
 
     const ioService = this._injector.get(ISheetIoService);
     if (this._config.io) {
@@ -637,6 +707,16 @@ export class UniverSheetsExtPlugin extends Plugin {
       FilterSheetRowsByColorCommand,
       GoalSeekSheetCommand,
       ApplySheetScenarioCommand,
+      SaveSheetScenarioCommand,
+      DeleteSheetScenarioCommand,
+      RunSheetDataTableCommand,
+      GenerateScenarioSummaryCommand,
+      SyncSheetScenariosMutation,
+      StartSheetMacroRecordCommand,
+      StopSheetMacroRecordCommand,
+      ReplaySheetMacroCommand,
+      DeleteSheetMacroCommand,
+      SyncSheetMacrosMutation,
       SetSheetCellNoteCommand,
       SetWorkbookStructureLockCommand,
       SetSheetQueryParamFieldsCommand,

@@ -97,8 +97,10 @@ import {
   PdfElementType,
   type PdfTableBorderStyle,
   ptToMm,
+  resolvePdfCropBoxPt,
   resolvePolygonNormalizedPoints,
 } from '../types/pdf-data';
+import { extractSvgTextDescriptors } from './pdf-stamps';
 import {
   computeCircleMarkBezierEllipse,
   computeDynamicLayoutSplitRanges,
@@ -5027,9 +5029,11 @@ export async function exportPdfBytes(
       pdfPage.setRotation(degrees(pageMeta.rotation));
     }
     if (pageMeta.cropBox) {
-      const cb = pageMeta.cropBox;
-      const cropY = Math.max(0, pageHeight - cb.top - cb.height);
-      pdfPage.setCropBox(cb.left, cropY, cb.width, cb.height);
+      const cb = resolvePdfCropBoxPt(pageMeta.cropBox);
+      if (cb) {
+        const cropY = Math.max(0, pageHeight - cb.top - cb.height);
+        pdfPage.setCropBox(cb.left, cropY, cb.width, cb.height);
+      }
     }
 
     if (isCopiedBasePage && suppressedNativeRects.length > 0) {
@@ -5411,59 +5415,121 @@ export async function exportPdfBytes(
           { colorType: elColorType }
         );
       } else if (el.type === PdfElementType.STAMP) {
-        const sealColor = parseHexColor(el.color) ?? { r: 0.86, g: 0.15, b: 0.15, a: 1 };
-        const sealPdfCol = toPdfLibColor(sealColor, elColorType);
-        if (el.stampShape === 'rect') {
-          pdfPage.drawRectangle({
-            x: left,
-            y: pdfY,
+        if (el.svgContent) {
+          drawVectorSvgOnPdfPage(
+            pdfPage,
+            pageHeight,
+            left,
+            top,
             width,
             height,
-            borderColor: sealPdfCol,
-            borderWidth: 2,
-            opacity: (el.opacity ?? 0.85) * sealColor.a,
-          });
+            el.svgContent,
+            el.opacity ?? 0.9,
+            elColorType
+          );
+          const stampTexts = extractSvgTextDescriptors(el.svgContent, width, height);
+          for (const td of stampTexts) {
+            try {
+              await drawTextBox(
+                pdfDoc,
+                pdfPage,
+                pageHeight,
+                td.text,
+                left + td.leftPt,
+                top + td.topPt,
+                td.widthPt,
+                td.heightPt,
+                {
+                  fontSize: td.fontSizePt,
+                  fontWeight: td.bold ? 'bold' : 'normal',
+                  color: td.color,
+                  textAlign: td.align,
+                  verticalAlign: 'middle',
+                  padding: 0,
+                },
+                cjkState,
+                { noWrapSingleLine: true, colorType: elColorType }
+              );
+            } catch {
+              await drawTextBox(
+                pdfDoc,
+                pdfPage,
+                pageHeight,
+                td.text,
+                left + td.leftPt,
+                top + td.topPt,
+                td.widthPt,
+                td.heightPt,
+                {
+                  fontSize: td.fontSizePt,
+                  fontWeight: td.bold ? 'bold' : 'normal',
+                  color: td.color,
+                  textAlign: td.align,
+                  verticalAlign: 'middle',
+                  padding: 0,
+                },
+                null,
+                { noWrapSingleLine: true, colorType: elColorType }
+              );
+            }
+          }
         } else {
-          pdfPage.drawEllipse({
-            x: left + width / 2,
-            y: pdfY + height / 2,
-            xScale: width / 2,
-            yScale: height / 2,
-            borderColor: sealPdfCol,
-            borderWidth: 2,
-            opacity: (el.opacity ?? 0.85) * sealColor.a,
-          });
-          pdfPage.drawEllipse({
-            x: left + width / 2,
-            y: pdfY + height / 2,
-            xScale: Math.max(4, width / 2 - 3.5),
-            yScale: Math.max(4, height / 2 - 3.5),
-            borderColor: sealPdfCol,
-            borderWidth: 0.75,
-            opacity: (el.opacity ?? 0.85) * sealColor.a,
-          });
+          const sealColor = parseHexColor(el.color) ?? { r: 0.86, g: 0.15, b: 0.15, a: 1 };
+          const sealPdfCol = toPdfLibColor(sealColor, elColorType);
+          if (el.stampShape === 'rect' || el.stampShape === 'pill') {
+            pdfPage.drawRectangle({
+              x: left,
+              y: pdfY,
+              width,
+              height,
+              borderColor: sealPdfCol,
+              borderWidth: 2,
+              opacity: (el.opacity ?? 0.85) * sealColor.a,
+            });
+          } else {
+            pdfPage.drawEllipse({
+              x: left + width / 2,
+              y: pdfY + height / 2,
+              xScale: width / 2,
+              yScale: height / 2,
+              borderColor: sealPdfCol,
+              borderWidth: 2,
+              opacity: (el.opacity ?? 0.85) * sealColor.a,
+            });
+            pdfPage.drawEllipse({
+              x: left + width / 2,
+              y: pdfY + height / 2,
+              xScale: Math.max(4, width / 2 - 3.5),
+              yScale: Math.max(4, height / 2 - 3.5),
+              borderColor: sealPdfCol,
+              borderWidth: 0.75,
+              opacity: (el.opacity ?? 0.85) * sealColor.a,
+            });
+          }
+          const signerFooter = [el.signer, el.dateText].filter(Boolean).join(' · ');
+          const baseStampText = el.secondaryText ? `${el.primaryText}\n★ ${el.secondaryText}` : el.primaryText;
+          const stampText = signerFooter ? `${baseStampText}\n${signerFooter}` : baseStampText;
+          await drawTextBox(
+            pdfDoc,
+            pdfPage,
+            pageHeight,
+            stampText,
+            left + 6,
+            top + 6,
+            width - 12,
+            height - 12,
+            {
+              fontSize: 10,
+              fontWeight: 'bold',
+              color: el.color ?? '#dc2626',
+              textAlign: 'center',
+              verticalAlign: 'middle',
+              lineHeight: 1.35,
+            },
+            cjkState,
+            { colorType: elColorType }
+          );
         }
-        const stampText = el.secondaryText ? `${el.primaryText}\n★ ${el.secondaryText}` : el.primaryText;
-        await drawTextBox(
-          pdfDoc,
-          pdfPage,
-          pageHeight,
-          stampText,
-          left + 6,
-          top + 6,
-          width - 12,
-          height - 12,
-          {
-            fontSize: 10,
-            fontWeight: 'bold',
-            color: el.color ?? '#dc2626',
-            textAlign: 'center',
-            verticalAlign: 'middle',
-            lineHeight: 1.35,
-          },
-          cjkState,
-          { colorType: elColorType }
-        );
       } else if (el.type === PdfElementType.INK) {
         const stroke = parseHexColor(el.strokeColor) ?? { r: 0.94, g: 0.27, b: 0.27, a: 1 };
         const strokeCol = toPdfLibColor(stroke, elColorType);
@@ -5736,6 +5802,33 @@ export async function exportPdfBytes(
           svgEl.opacity ?? 1,
           elColorType
         );
+        const svgTextNodes = extractSvgTextDescriptors(resolvedSvg, width, height);
+        for (const td of svgTextNodes) {
+          try {
+            await drawTextBox(
+              pdfDoc,
+              pdfPage,
+              pageHeight,
+              td.text,
+              left + td.leftPt,
+              top + td.topPt,
+              td.widthPt,
+              td.heightPt,
+              {
+                fontSize: td.fontSizePt,
+                fontWeight: td.bold ? 'bold' : 'normal',
+                color: td.color,
+                textAlign: td.align,
+                verticalAlign: 'middle',
+                padding: 0,
+              },
+              !hasNonAscii(td.text) ? cjkState : null,
+              { noWrapSingleLine: true, colorType: elColorType }
+            );
+          } catch {
+            // Non-fatal fallback if embedded font rejects a glyph
+          }
+        }
       } else if (el.type === PdfElementType.CIRCLE_MARK) {
         const cmEl = el as IPdfCircleMarkElement;
         const cmKey = cmEl.formFieldName || cmEl.fieldKey || cmEl.bindingField;
@@ -6602,13 +6695,26 @@ export async function exportPdfBytes(
                   ? 'Squiggly'
                   : 'Text';
 
+        const effectiveStatus = annotEl.reviewStatus ?? annotEl.status;
         const replyLines = (annotEl.replies ?? []).map((r) => `[${r.author}] ${r.content}`);
         const threadSummary = [
-          annotEl.status ? `[${annotEl.status.toUpperCase()}] ${annotEl.comment ?? ''}`.trim() : (annotEl.comment ?? ''),
+          effectiveStatus
+            ? `[${effectiveStatus.toUpperCase()}] ${annotEl.comment ?? ''}`.trim()
+            : (annotEl.comment ?? ''),
           ...replyLines,
         ]
           .filter(Boolean)
           .join('\n');
+
+        const pdfReviewStateMap: Record<string, string> = {
+          accepted: 'Accepted',
+          rejected: 'Rejected',
+          completed: 'Completed',
+          cancelled: 'Cancelled',
+          resolved: 'Completed',
+          open: 'None',
+        };
+        const pdfReviewState = effectiveStatus ? pdfReviewStateMap[effectiveStatus] : undefined;
 
         const annotDictEntries: Record<string, any> = {
           Type: 'Annot',
@@ -6618,6 +6724,12 @@ export async function exportPdfBytes(
           CA: op,
           T: PDFHexString.fromText(annotEl.author || 'Reviewer'),
           Contents: PDFHexString.fromText(threadSummary),
+          ...(pdfReviewState
+            ? {
+                StateModel: PDFString.of('Review'),
+                State: PDFString.of(pdfReviewState),
+              }
+            : {}),
         };
         if (pdfSubtype !== 'Text') {
           annotDictEntries.QuadPoints = [

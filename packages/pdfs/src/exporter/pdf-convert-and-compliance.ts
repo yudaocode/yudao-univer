@@ -50,8 +50,20 @@ import {
   type IPdfExportOptions,
 } from './pdf-exporter';
 import { parsePdfPageRange } from './pdf-native-text';
+import {
+  convertPdfBytesToPptxBytes,
+  convertPdfUnitToPptxBytes,
+  PPTX_EMU_PER_PT,
+  ptToPptxEmu,
+} from './pdf-to-pptx';
 
-export { parsePdfPageRange };
+export {
+  convertPdfBytesToPptxBytes,
+  convertPdfUnitToPptxBytes,
+  parsePdfPageRange,
+  PPTX_EMU_PER_PT,
+  ptToPptxEmu,
+};
 
 export type IPdfWordBlock =
   | {

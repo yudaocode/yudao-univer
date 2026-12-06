@@ -50,6 +50,13 @@ import {
   XLSX_CHART_REL_TYPE,
 } from './xlsx-chart-ooxml';
 import {
+  decryptXlsxBytes,
+  encryptXlsxBytes,
+  isEncryptedXlsxBytes,
+  XlsxExportError,
+  type XlsxExportErrorCode,
+} from './xlsx-encryption';
+import {
   buildXlsxPivotParts,
   parseXlsxPivotParts,
   XLSX_PIVOT_CACHE_DEF_CONTENT_TYPE,
@@ -104,24 +111,13 @@ export class XlsxImportError extends Error {
   }
 }
 
-export type XlsxExportErrorCode =
-  | 'CHART_REF_SHEET_MISSING'
-  | 'CHART_BUILD_SKIPPED'
-  | 'UNSUPPORTED_CHART';
-
-export class XlsxExportError extends Error {
-  readonly code: XlsxExportErrorCode;
-  readonly ref?: string;
-
-  constructor(code: XlsxExportErrorCode, message: string, ref?: string) {
-    super(message);
-    this.name = 'XlsxExportError';
-    this.code = code;
-    if (ref !== undefined) {
-      this.ref = ref;
-    }
-  }
-}
+export {
+  decryptXlsxBytes,
+  encryptXlsxBytes,
+  isEncryptedXlsxBytes,
+  XlsxExportError,
+  type XlsxExportErrorCode,
+};
 
 export interface IXlsxExportWarning {
   code: string;
@@ -813,6 +809,14 @@ export interface IXlsxExportOptions {
   strict?: boolean;
   strictCharts?: boolean;
   warningsOut?: IXlsxExportWarning[];
+  /** Optional password to encrypt the exported `.xlsx` bytes via PBKDF2-HMAC-SHA256 + AES-256-CTR + HMAC-SHA256 */
+  password?: string;
+}
+
+export interface IXlsxImportOptions {
+  workbookName?: string;
+  /** Password required when opening an encrypted `.xlsx` workbook */
+  password?: string;
 }
 
 const KNOWN_XLSX_EXPORT_OPTION_KEYS = new Set<string>([
@@ -828,6 +832,7 @@ const KNOWN_XLSX_EXPORT_OPTION_KEYS = new Set<string>([
   'strict',
   'strictCharts',
   'warningsOut',
+  'password',
 ]);
 
 const ARRAY_XLSX_EXPORT_OPTION_KEYS = new Set<string>([
@@ -3560,7 +3565,7 @@ export function exportXlsxBytes(
     options.warningsOut.push(...exportWarnings);
   }
 
-  return packStoreZip([
+  const plainZipBytes = packStoreZip([
     { name: '[Content_Types].xml', content: contentTypesXml },
     { name: '_rels/.rels', content: rootRelsXml },
     { name: 'xl/workbook.xml', content: workbookXml },
@@ -3570,6 +3575,11 @@ export function exportXlsxBytes(
     ...worksheetFiles.map((w) => ({ name: w.name, content: w.content })),
     ...extraZipFiles,
   ]);
+
+  if (options?.password !== undefined && options.password !== '') {
+    return encryptXlsxBytes(plainZipBytes, options.password);
+  }
+  return plainZipBytes;
 }
 
 /**
@@ -3890,17 +3900,52 @@ function parseRelsXml(relsXml: string | undefined, ownerPartPath: string): Map<s
   return map;
 }
 
+function resolveImportNameAndOptions(
+  workbookNameOrOptions?: string | IXlsxImportOptions,
+  maybeOptions?: IXlsxImportOptions
+): { workbookName: string; password?: string } {
+  if (typeof workbookNameOrOptions === 'string') {
+    return {
+      workbookName: workbookNameOrOptions || maybeOptions?.workbookName || 'Imported Workbook',
+      password: maybeOptions?.password,
+    };
+  }
+  if (workbookNameOrOptions && typeof workbookNameOrOptions === 'object') {
+    return {
+      workbookName:
+        workbookNameOrOptions.workbookName || maybeOptions?.workbookName || 'Imported Workbook',
+      password: workbookNameOrOptions.password ?? maybeOptions?.password,
+    };
+  }
+  return {
+    workbookName: maybeOptions?.workbookName || 'Imported Workbook',
+    password: maybeOptions?.password,
+  };
+}
+
 /**
  * Pure-frontend `.xlsx` reader returning both `workbookData` and an explicit warning/loss report.
  * Resolves worksheet targets via `xl/_rels/workbook.xml.rels`, supports arbitrary column counts (>100),
  * parses `xl/styles.xml` (`<dxfs>`), `<dataValidations>`, `<conditionalFormatting>`, and floating
- * images (`xl/drawings/drawingN.xml` + `xl/media/*`), and throws `XlsxImportError` on invalid archives!
+ * images (`xl/drawings/drawingN.xml` + `xl/media/*`), transparently authenticates & decrypts
+ * password-protected `.xlsx` archives, and throws `XlsxImportError` / `XlsxExportError` on invalid archives!
  */
 export async function parseXlsxBytesWithReport(
   bytes: Uint8Array,
-  workbookName = 'Imported Workbook'
+  workbookNameOrOptions?: string | IXlsxImportOptions,
+  maybeOptions?: IXlsxImportOptions
 ): Promise<IXlsxImportReport> {
-  const { textFiles: files, binaryFiles, allEntryNames } = await readZipEntriesStrict(bytes);
+  const { workbookName, password } = resolveImportNameAndOptions(
+    workbookNameOrOptions,
+    maybeOptions
+  );
+  const effectiveBytes = isEncryptedXlsxBytes(bytes)
+    ? decryptXlsxBytes(bytes, password)
+    : bytes;
+
+  const { textFiles: files, binaryFiles, allEntryNames } = await readZipEntriesStrict(
+    effectiveBytes
+  );
   const workbookXml = files.get('xl/workbook.xml');
   if (!workbookXml) {
     throw new XlsxImportError(
@@ -5399,13 +5444,19 @@ export async function parseXlsxBytesWithReport(
 
 /**
  * Pure-frontend `.xlsx` reader returning Univer `IWorkbookData`.
- * Throws `XlsxImportError` on invalid or non-decompressible archives (never silently skips!).
+ * Throws `XlsxImportError` on invalid archives and `XlsxExportError` (`XLSX_PASSWORD_REQUIRED` /
+ * `XLSX_INVALID_PASSWORD`) on encrypted `.xlsx` files without valid credentials.
  */
 export async function parseXlsxBytesToWorkbookData(
   bytes: Uint8Array,
-  workbookName = 'Imported Workbook'
+  workbookNameOrOptions?: string | IXlsxImportOptions,
+  maybeOptions?: IXlsxImportOptions
 ): Promise<Partial<IWorkbookData>> {
-  const { workbookData } = await parseXlsxBytesWithReport(bytes, workbookName);
+  const { workbookData } = await parseXlsxBytesWithReport(
+    bytes,
+    workbookNameOrOptions,
+    maybeOptions
+  );
   return workbookData;
 }
 

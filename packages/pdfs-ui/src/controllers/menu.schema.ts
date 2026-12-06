@@ -23,6 +23,7 @@ import {
   AdjustPdfZoomOperation,
   InsertPdfPresetElementOperation,
   OpenPdfPreviewOperation,
+  OpenPdfSplitModalOperation,
   PrintPdfOperation,
   SetPdfInteractionModeOperation,
   SwitchPdfDisplayUnitOperation,
@@ -443,6 +444,32 @@ export const ToggleFindReplaceMenuFactory = (accessor: IAccessor): IMenuButtonIt
   };
 };
 
+export const OpenPdfSplitModalMenuFactory = createBtn({
+  id: OpenPdfSplitModalOperation.id,
+  title: 'pdfs.ribbon.splitExtract',
+  label: 'pdfs.ribbon.splitExtract',
+  icon: 'PdfSplitExtractIcon',
+});
+
+export const CropModeMenuFactory = (accessor: IAccessor): IMenuButtonItem => {
+  const sel = accessor.get(IPdfSelectionService);
+  const featService = accessor.get(IPdfsUIFeatureService);
+  return {
+    id: 'pdfs-ui.menu.mode-crop',
+    commandId: SetPdfInteractionModeOperation.id,
+    type: MenuItemType.BUTTON,
+    title: 'pdfs.ribbon.cropPage',
+    label: 'pdfs.ribbon.cropPage',
+    tooltip: 'pdfs.ribbon.cropPage',
+    icon: 'PdfCropPageIcon',
+    params: { mode: 'crop' },
+    activated$: sel.interactionMode$.pipe(map((m) => m === 'crop')),
+    hidden$: combineLatest([featService.features$, featService.editorEnabled$]).pipe(
+      map(([f, editorEnabled]) => !editorEnabled || !f.cropBox)
+    ),
+  };
+};
+
 export const OpenPdfPreviewMenuFactory = createBtn({
   id: OpenPdfPreviewOperation.id,
   title: 'pdfs.ribbon.previewPdf',
@@ -545,6 +572,7 @@ export const pdfsMenuSchema: MenuSchemaType = {
     ['pdfs-ui.menu.open-json']: { order: 2, menuItemFactory: OpenJsonExchangeMenuFactory },
     [TogglePdfInspectorOperation.id]: { order: 3, menuItemFactory: ToggleInspectorMenuFactory },
     [TogglePdfFindReplaceOperation.id]: { order: 3.5, menuItemFactory: ToggleFindReplaceMenuFactory },
+    [OpenPdfSplitModalOperation.id]: { order: 3.8, menuItemFactory: OpenPdfSplitModalMenuFactory },
     [OpenPdfPreviewOperation.id]: { order: 4, menuItemFactory: OpenPdfPreviewMenuFactory },
     [PrintPdfOperation.id]: { order: 5, menuItemFactory: PrintPdfMenuFactory },
   },
@@ -649,6 +677,7 @@ export const pdfsMenuSchema: MenuSchemaType = {
     [TogglePdfGridOperation.id]: { order: 2, menuItemFactory: ToggleGridMenuFactory },
     [TogglePdfMarginsOperation.id]: { order: 3, menuItemFactory: ToggleMarginsMenuFactory },
     [TogglePdfSnapOperation.id]: { order: 4, menuItemFactory: ToggleSnapMenuFactory },
+    ['pdfs-ui.menu.mode-crop']: { order: 4.5, menuItemFactory: CropModeMenuFactory },
     [SwitchPdfDisplayUnitOperation.id]: { order: 5, menuItemFactory: SwitchUnitMenuFactory },
     ['pdfs-ui.menu.zoom-reset']: { order: 6, menuItemFactory: ZoomResetMenuFactory },
   },

@@ -18,6 +18,7 @@ import {
   InsertDocListCommand,
   InsertDocMiniSheetCommand,
   InsertDocSdtCommand,
+  InsertDocSmartArtCommand,
   InsertDocTableOfContentsCommand,
   InsertHorizontalDividerCommand,
   ReplaceDocUnitSnapshotCommand,
@@ -260,6 +261,30 @@ export const DocSlashMenu: React.FC<IDocSlashMenuProps> = ({
             },
           });
           featureService.openChartEditor(chartId);
+        },
+      },
+      {
+        id: 'smartart',
+        badge: 'SMT',
+        label: '智能结构图示 (SmartArt)',
+        desc: '递进流程 / 组织层级 / 闭环循环 / 分组列表 / 四象限矩阵',
+        keywords: 'smartart diagram flow hierarchy matrix 智能结构图示 流程图 组织架构 矩阵',
+        action: () => {
+          const saId = `smartart_${Date.now().toString(36)}`;
+          commandService.syncExecuteCommand(InsertDocSmartArtCommand.id, {
+            unitId,
+            spec: {
+              id: saId,
+              title: '业务核心结构图示',
+              layout: 'process',
+              nodes: [
+                { id: 'n1', label: '需求立项', subLabel: '目标确认' },
+                { id: 'n2', label: '方案评审', subLabel: '合规核验' },
+                { id: 'n3', label: '交付验收', subLabel: '归档签署' },
+              ],
+            },
+          });
+          featureService.openSmartArtEditor(saId);
         },
       },
       {

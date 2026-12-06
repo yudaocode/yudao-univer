@@ -262,6 +262,15 @@ export class DocSdtService extends Disposable implements IDocSdtService {
             },
           }
         : {}),
+      ...(cached.lineNumbering !== undefined || fromSnap.lineNumbering !== undefined
+        ? { lineNumbering: cached.lineNumbering ?? fromSnap.lineNumbering }
+        : {}),
+      ...(cached.captions !== undefined || fromSnap.captions !== undefined
+        ? { captions: cached.captions ?? fromSnap.captions }
+        : {}),
+      ...(cached.crossRefs !== undefined || fromSnap.crossRefs !== undefined
+        ? { crossRefs: cached.crossRefs ?? fromSnap.crossRefs }
+        : {}),
     };
   }
 

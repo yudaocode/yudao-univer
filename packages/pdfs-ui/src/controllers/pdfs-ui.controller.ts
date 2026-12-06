@@ -14,6 +14,7 @@ import {
   InsertPdfPresetElementOperation,
   openPdfInspectorSidebar,
   OpenPdfPreviewOperation,
+  OpenPdfSplitModalOperation,
   PDF_INSPECTOR_COMPONENT_KEY,
   PrintPdfOperation,
   SavePdfToHostOperation,
@@ -37,6 +38,7 @@ import { PdfStatusBar } from '../views/footer/PdfStatusBar';
 import { PdfInspectorPanel } from '../views/inspector/PdfInspectorPanel';
 import { PdfLeftSidebar } from '../views/left-sidebar/PdfLeftSidebar';
 import { PdfPreviewModal } from '../views/preview/PdfPreviewModal';
+import { PdfSplitExtractModal } from '../views/preview/PdfSplitExtractModal';
 import { pdfsMenuSchema, pdfsRootMenuExtension } from './menu.schema';
 
 export interface IUniverPdfsUIEditorConfig {
@@ -115,6 +117,7 @@ export class PdfsUIController extends Disposable {
       TogglePdfInspectorOperation,
       TogglePdfFindReplaceOperation,
       OpenPdfPreviewOperation,
+      OpenPdfSplitModalOperation,
       UploadBasePdfOperation,
       SavePdfToHostOperation,
       PrintPdfOperation,
@@ -153,6 +156,9 @@ export class PdfsUIController extends Disposable {
     );
     this.disposeWithMe(
       this._uiPartsService.registerComponent(BuiltInUIPart.GLOBAL, () => PdfPreviewModal)
+    );
+    this.disposeWithMe(
+      this._uiPartsService.registerComponent(BuiltInUIPart.GLOBAL, () => PdfSplitExtractModal)
     );
   }
 }

@@ -227,6 +227,7 @@ export {
   findAndReplaceDocTextInSnapshot,
   getCollapsedHeadingsFromSnapshot,
   getColumnGroupConfigFromSnapshot,
+  getDocLineNumberingFromSnapshot,
   getDocPrintConfigFromSnapshot,
   getDocumentStatistics,
   getReadabilityStatistics,
@@ -238,6 +239,7 @@ export {
   insertPageBreakInSnapshot,
   insertSectionBreakInSnapshot,
   parseParagraphBorderLine,
+  setDocLineNumberingInSnapshot,
   setDocPrintConfigInSnapshot,
   setParagraphBorderAndShadingInSnapshot,
   setParagraphPaginationInSnapshot,
@@ -248,6 +250,7 @@ export {
 } from './utils/doc-layout-and-typography';
 export {
   attachSmartArtMetaRangeOnBody,
+  buildTableOfFiguresEntries,
   deleteDocTableColumnInSnapshot,
   deleteDocTableRowInSnapshot,
   findMergedMasterInTableRows,
@@ -262,12 +265,17 @@ export {
   insertDocTableColumnInSnapshot,
   insertDocTableRowInSnapshot,
   insertSmartArtIntoSnapshot,
+  insertTableOfFiguresIntoSnapshot,
   listDocCaptions,
   listDocCitations,
+  listDocCrossRefs,
   listDocFields,
   listLiveSmartArts,
   mergeDocTableCellsInSnapshot,
+  normalizeDocCaptionCategory,
+  normalizeSmartArtNodes,
   parseFieldInstrString,
+  recalculateDocCaptionsAndCrossRefs,
   renderSmartArtSvg,
   renderSmartArtToSvgDataUri,
   runMailMergeBatchOnSnapshot,
@@ -277,6 +285,11 @@ export {
   updateDocImageTransformInSnapshot,
   updateSmartArtInSnapshot,
 } from './utils/doc-smartart-and-fields';
+export {
+  combineReviewedDocuments,
+  combineReviewedDocxBytes,
+  getDocRevisionsFromSnapshot,
+} from './utils/doc-combine-revisions';
 export {
   DEFAULT_ENDNOTE_SETTINGS,
   DEFAULT_FOOTNOTE_SETTINGS,

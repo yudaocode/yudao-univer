@@ -15,6 +15,7 @@ import {
   type Workbook,
 } from '@univerjs/core';
 import { BehaviorSubject, type Observable, Subject } from 'rxjs';
+import { exportOdsBytes, importOdsBytes } from '../exporter/ods-codec';
 import { exportWorkbookToPdfBytes } from '../exporter/sheet-pdf-exporter';
 import {
   exportWorkbookToLegacyXlsBytes,
@@ -56,11 +57,21 @@ import { compileWorkbookWithDataset, evaluateBasicSheetFormulas } from '../utils
 import { getCellYudaoMeta } from '../utils/sheet-pro-analytics';
 import { exportSheetToDocxBytes } from '../utils/sheet-query-and-analytics';
 
-export type SheetExportFormat = 'xlsx' | 'xls' | 'csv' | 'html' | 'pdf' | 'docx' | 'xml' | 'json';
+export type SheetExportFormat =
+  | 'xlsx'
+  | 'xls'
+  | 'ods'
+  | 'csv'
+  | 'html'
+  | 'pdf'
+  | 'docx'
+  | 'xml'
+  | 'json';
 
 export const SHEET_IO_FORMAT_LIST: readonly SheetExportFormat[] = [
   'xlsx',
   'xls',
+  'ods',
   'csv',
   'xml',
   'json',
@@ -69,10 +80,18 @@ export const SHEET_IO_FORMAT_LIST: readonly SheetExportFormat[] = [
   'docx',
 ] as const;
 
-const DEFAULT_BROWSER_IMPORT_FORMATS = new Set<string>(['xlsx', 'xls', 'csv', 'xml', 'json']);
+const DEFAULT_BROWSER_IMPORT_FORMATS = new Set<string>([
+  'xlsx',
+  'xls',
+  'ods',
+  'csv',
+  'xml',
+  'json',
+]);
 const DEFAULT_BROWSER_EXPORT_FORMATS = new Set<string>([
   'xlsx',
   'xls',
+  'ods',
   'csv',
   'xml',
   'json',
@@ -131,10 +150,12 @@ export interface ISheetIoCapabilities {
   browser: {
     importXlsx: true;
     importXls: true;
+    importOds: true;
     importCsv: true;
     importXml: true;
     exportXlsx: true;
     exportXls: true;
+    exportOds: true;
     exportCsv: true;
     exportHtml: true;
     exportPdf: true;
@@ -184,6 +205,7 @@ export interface ISheetImportOutcomeReport {
 export interface ISheetImportOptions {
   unitId?: string;
   target?: SheetIoTarget;
+  password?: string;
   signal?: AbortSignal;
 }
 
@@ -196,6 +218,7 @@ export interface ISheetExportOptions {
   printConfig?: Partial<ISheetPrintConfig>;
   metadata?: ISheetTemplateMetadata;
   implicitExpand?: SheetImplicitExpand;
+  password?: string;
   target?: SheetIoTarget;
   signal?: AbortSignal;
 }
@@ -278,6 +301,23 @@ export interface ISheetIoService {
     file: File,
     options?: ISheetImportOptions
   ): Promise<ISheetImportOutcomeReport>;
+  importWorkbook(
+    fileOrBytes: File | Uint8Array,
+    options?: ISheetImportOptions & { format?: SheetExportFormat; fileName?: string }
+  ): Promise<Partial<IWorkbookData>>;
+  exportWorkbook(params: {
+    unitId?: string;
+    snapshot: IWorkbookData;
+    format?: SheetExportFormat;
+    sheetId?: string;
+    data?: Record<string, unknown>;
+    printConfig?: Partial<ISheetPrintConfig>;
+    metadata?: ISheetTemplateMetadata;
+    implicitExpand?: SheetImplicitExpand;
+    password?: string;
+    target?: SheetIoTarget;
+    signal?: AbortSignal;
+  }): Promise<Uint8Array>;
   exportSheet(params: {
     unitId: string;
     snapshot: IWorkbookData;
@@ -287,6 +327,7 @@ export interface ISheetIoService {
     printConfig?: Partial<ISheetPrintConfig>;
     metadata?: ISheetTemplateMetadata;
     implicitExpand?: SheetImplicitExpand;
+    password?: string;
     target?: SheetIoTarget;
     signal?: AbortSignal;
   }): Promise<Uint8Array>;
@@ -330,6 +371,7 @@ export function inferSheetFileFormat(fileName?: string): SheetExportFormat {
   const lower = String(fileName ?? '').trim().toLowerCase();
   if (lower.endsWith('.xlsx')) return 'xlsx';
   if (lower.endsWith('.xls')) return 'xls';
+  if (lower.endsWith('.ods')) return 'ods';
   if (lower.endsWith('.xml')) return 'xml';
   if (lower.endsWith('.json')) return 'json';
   if (lower.endsWith('.html') || lower.endsWith('.htm')) return 'html';
@@ -509,10 +551,12 @@ export function getSheetIoCapabilities(
     browser: {
       importXlsx: true,
       importXls: true,
+      importOds: true,
       importCsv: true,
       importXml: true,
       exportXlsx: true,
       exportXls: true,
+      exportOds: true,
       exportCsv: true,
       exportHtml: true,
       exportPdf: true,
@@ -642,7 +686,9 @@ export class SheetIoService extends Disposable implements ISheetIoService {
       if (lower.endsWith('.xlsx')) {
         const ab = await raceWithAbort(f.arrayBuffer(), signal);
         const report = await raceWithAbort(
-          parseXlsxBytesWithReport(new Uint8Array(ab), baseName),
+          parseXlsxBytesWithReport(new Uint8Array(ab), baseName, {
+            password: options?.password,
+          }),
           signal
         );
         throwIfAborted(signal);
@@ -654,6 +700,12 @@ export class SheetIoService extends Disposable implements ISheetIoService {
         const ab = await raceWithAbort(f.arrayBuffer(), signal);
         throwIfAborted(signal);
         return importLegacyXlsToWorkbook(new Uint8Array(ab), baseName);
+      }
+
+      if (lower.endsWith('.ods')) {
+        const ab = await raceWithAbort(f.arrayBuffer(), signal);
+        throwIfAborted(signal);
+        return importOdsBytes(new Uint8Array(ab), baseName);
       }
 
       const text = await raceWithAbort(f.text(), signal);
@@ -855,9 +907,54 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     const res = await this.importSheetWithReport(file, {
       unitId: options?.unitId ?? unitId,
       target: options?.target,
+      password: options?.password,
       signal: options?.signal,
     });
     return res.workbookData;
+  }
+
+  async importWorkbook(
+    fileOrBytes: File | Uint8Array,
+    options?: ISheetImportOptions & { format?: SheetExportFormat; fileName?: string }
+  ): Promise<Partial<IWorkbookData>> {
+    if (fileOrBytes instanceof Uint8Array) {
+      const fmt = options?.format ?? inferSheetFileFormat(options?.fileName ?? 'workbook.xlsx');
+      const fName = options?.fileName ?? `workbook.${fmt}`;
+      if (typeof File !== 'undefined') {
+        const fileObj = new File([fileOrBytes as BlobPart], fName);
+        return this.importSheet(fileObj, options?.unitId, options);
+      }
+      if (fmt === 'ods') {
+        return importOdsBytes(fileOrBytes, fName.replace(/\.[^.]+$/, ''));
+      }
+      if (fmt === 'xls') {
+        return importLegacyXlsToWorkbook(fileOrBytes, fName.replace(/\.[^.]+$/, ''));
+      }
+      const rep = await parseXlsxBytesWithReport(fileOrBytes, fName.replace(/\.[^.]+$/, ''), {
+        password: options?.password,
+      });
+      return rep.workbookData;
+    }
+    return this.importSheet(fileOrBytes, options?.unitId, options);
+  }
+
+  async exportWorkbook(params: {
+    unitId?: string;
+    snapshot: IWorkbookData;
+    format?: SheetExportFormat;
+    sheetId?: string;
+    data?: Record<string, unknown>;
+    printConfig?: Partial<ISheetPrintConfig>;
+    metadata?: ISheetTemplateMetadata;
+    implicitExpand?: SheetImplicitExpand;
+    password?: string;
+    target?: SheetIoTarget;
+    signal?: AbortSignal;
+  }): Promise<Uint8Array> {
+    return this.exportSheet({
+      ...params,
+      unitId: params.unitId ?? params.snapshot?.id ?? 'workbook',
+    });
   }
 
   async exportSheet(params: {
@@ -869,6 +966,7 @@ export class SheetIoService extends Disposable implements ISheetIoService {
     printConfig?: Partial<ISheetPrintConfig>;
     metadata?: ISheetTemplateMetadata;
     implicitExpand?: SheetImplicitExpand;
+    password?: string;
     target?: SheetIoTarget;
     signal?: AbortSignal;
   }): Promise<Uint8Array> {
@@ -920,10 +1018,14 @@ export class SheetIoService extends Disposable implements ISheetIoService {
           resolvedImages,
           printConfig: params.printConfig,
           maxRowsPerSheet: params.printConfig?.maxRowsPerSheet ?? undefined,
+          password: params.password,
         });
       }
       if (format === 'xls') {
         return exportWorkbookToLegacyXlsBytes(compiledSnap);
+      }
+      if (format === 'ods') {
+        return exportOdsBytes(compiledSnap);
       }
       if (format === 'csv') {
         return new TextEncoder().encode(exportWorksheetCsv(compiledSnap));
@@ -1150,6 +1252,7 @@ export class SheetIoService extends Disposable implements ISheetIoService {
       printConfig: opts.printConfig,
       metadata,
       implicitExpand,
+      password: opts.password,
       target: opts.target,
       signal: opts.signal,
     });

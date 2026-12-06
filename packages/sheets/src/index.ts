@@ -103,6 +103,12 @@ export {
   UpdateSheetTemplateMetadataMutation,
 } from './commands/sheet-template.command';
 export {
+  exportOdsBytes,
+  importOdsBytes,
+  inflateRawSync,
+  ODS_MIME_TYPE,
+} from './exporter/ods-codec';
+export {
   exportSheetToPdfBytes,
   exportWorkbookToPdfBytes,
   type ISheetPdfExportOptions,
@@ -155,6 +161,16 @@ export {
   parseXlsxPivotParts,
 } from './exporter/xlsx-pivot-ooxml';
 export {
+  aes256CtrCrypt,
+  decryptXlsxBytes,
+  encryptXlsxBytes,
+  hmacSha256Bytes,
+  isEncryptedXlsxBytes,
+  type IXlsxEncryptionOptions,
+  pbkdf2HmacSha256Bytes,
+  sha256Bytes,
+} from './exporter/xlsx-encryption';
+export {
   decodeXlsx,
   decodeXlsxWithReport,
   encodeXlsx,
@@ -173,6 +189,7 @@ export {
   type IXlsxExportReport,
   type IXlsxExportWarning,
   type IXlsxFidelityDeclaration,
+  type IXlsxImportOptions,
   type IXlsxImportReport,
   type IXlsxImportWarning,
   normalizeWorkbookPrintConfig,
@@ -473,3 +490,49 @@ export {
   truncNumber,
   unescapeFormulaHtmlEntities,
 } from './utils/sheet-page-and-conditions';
+export {
+  applyWorkbookScenario,
+  buildScenarioSummaryWorksheet,
+  DeleteSheetScenarioCommand,
+  deleteWorkbookScenario,
+  evaluateOneVariableDataTable,
+  evaluateTwoVariableDataTable,
+  GenerateScenarioSummaryCommand,
+  getWorkbookScenarios,
+  type IDeleteSheetScenarioCommandParams,
+  type IGenerateScenarioSummaryCommandParams,
+  type IRunSheetDataTableCommandParams,
+  type ISaveSheetScenarioCommandParams,
+  type ISyncSheetScenariosMutationParams,
+  normalizeSheetScenario,
+  readLiveUnitScenarios,
+  recalculateWorkbookForWhatIf,
+  RunSheetDataTableCommand,
+  SaveSheetScenarioCommand,
+  saveWorkbookScenario,
+  SCENARIO_SUMMARY_SHEET_NAME,
+  setWorkbookScenarios,
+  type SheetScenarioInput,
+  type SheetWhatIfWorkbookLike,
+  SyncSheetScenariosMutation,
+} from './utils/sheet-what-if';
+export {
+  compileMacroToFacadeScript,
+  DeleteSheetMacroCommand,
+  describeMacroStep,
+  getWorkbookMacros,
+  type IDeleteSheetMacroCommandParams,
+  type IReplaySheetMacroCommandParams,
+  type ISheetMacroRecordingState,
+  ISheetMacroService,
+  isRecordableSheetCommand,
+  type IStartSheetMacroRecordCommandParams,
+  type IStopSheetMacroRecordCommandParams,
+  type ISyncSheetMacrosMutationParams,
+  ReplaySheetMacroCommand,
+  setWorkbookMacros,
+  SheetMacroService,
+  StartSheetMacroRecordCommand,
+  StopSheetMacroRecordCommand,
+  SyncSheetMacrosMutation,
+} from './utils/sheet-macro-recorder';

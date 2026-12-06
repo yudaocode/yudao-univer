@@ -150,6 +150,7 @@ export interface IDocsUIFeatureService {
   readonly ioModal$: Observable<IDocIoModalConfig | undefined>;
   readonly editingChartId$: Observable<string | null>;
   readonly editingMiniSheetId$: Observable<string | null>;
+  readonly editingSmartArtId$: Observable<string | null>;
   readonly slashMenuOpen$: Observable<boolean>;
 
   getFeatures(): IResolvedDocsUIFeatures;
@@ -173,6 +174,10 @@ export interface IDocsUIFeatureService {
   openMiniSheetEditor(sheetId: string): void;
   closeMiniSheetEditor(): void;
 
+  getEditingSmartArtId(): string | null;
+  openSmartArtEditor(smartArtId: string): void;
+  closeSmartArtEditor(): void;
+
   isSlashMenuOpen(): boolean;
   openSlashMenu(): void;
   closeSlashMenu(): void;
@@ -189,6 +194,7 @@ export class DocsUIFeatureService extends Disposable implements IDocsUIFeatureSe
   private readonly _ioModal$: BehaviorSubject<IDocIoModalConfig | undefined>;
   private readonly _editingChartId$ = new BehaviorSubject<string | null>(null);
   private readonly _editingMiniSheetId$ = new BehaviorSubject<string | null>(null);
+  private readonly _editingSmartArtId$ = new BehaviorSubject<string | null>(null);
   private readonly _slashMenuOpen$ = new BehaviorSubject<boolean>(false);
   private _baseIoModal?: IDocIoModalConfig;
 
@@ -198,6 +204,7 @@ export class DocsUIFeatureService extends Disposable implements IDocsUIFeatureSe
   readonly ioModal$: Observable<IDocIoModalConfig | undefined>;
   readonly editingChartId$ = this._editingChartId$.asObservable();
   readonly editingMiniSheetId$ = this._editingMiniSheetId$.asObservable();
+  readonly editingSmartArtId$ = this._editingSmartArtId$.asObservable();
   readonly slashMenuOpen$ = this._slashMenuOpen$.asObservable();
 
   constructor(initial?: IUniverDocsUIFeatures, initialIoModal?: IDocIoModalConfig) {
@@ -221,6 +228,7 @@ export class DocsUIFeatureService extends Disposable implements IDocsUIFeatureSe
         this._ioModal$.complete();
         this._editingChartId$.complete();
         this._editingMiniSheetId$.complete();
+        this._editingSmartArtId$.complete();
         this._slashMenuOpen$.complete();
       },
     });
@@ -335,6 +343,18 @@ export class DocsUIFeatureService extends Disposable implements IDocsUIFeatureSe
 
   closeMiniSheetEditor(): void {
     this._editingMiniSheetId$.next(null);
+  }
+
+  getEditingSmartArtId(): string | null {
+    return this._editingSmartArtId$.getValue();
+  }
+
+  openSmartArtEditor(smartArtId: string): void {
+    this._editingSmartArtId$.next(smartArtId);
+  }
+
+  closeSmartArtEditor(): void {
+    this._editingSmartArtId$.next(null);
   }
 
   isSlashMenuOpen(): boolean {

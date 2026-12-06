@@ -18,6 +18,7 @@ import { RichTextEditingMutation } from '@univerjs/docs';
 import { IDocSdtService } from '../services/doc-sdt.service';
 import type {
   DocCaptionCategory,
+  DocCrossRefDisplayMode,
   DocFieldType,
   DocHorizontalDividerStyle,
   DocSectionBreakKind,
@@ -26,19 +27,23 @@ import type {
   IDocFieldContext,
   IDocFindReplaceOptions,
   IDocImageTransformSpec,
+  IDocLineNumberingConfig,
   IDocParagraphBorderShadingSpec,
   IDocParagraphPaginationSpec,
   IDocPrintConfig,
+  IDocReviewerCopyInput,
   IDocSmartArtSpec,
   IDocTabStop,
   IDocTemplateMetadata,
 } from '../types/doc-sdt';
+import { combineReviewedDocuments } from '../utils/doc-combine-revisions';
 import {
   findAndReplaceDocTextInSnapshot,
   insertColumnGroupInSnapshot,
   insertHorizontalDividerInSnapshot,
   insertPageBreakInSnapshot,
   insertSectionBreakInSnapshot,
+  setDocLineNumberingInSnapshot,
   setDocPrintConfigInSnapshot,
   setParagraphBorderAndShadingInSnapshot,
   setParagraphPaginationInSnapshot,
@@ -57,7 +62,9 @@ import {
   insertDocTableColumnInSnapshot,
   insertDocTableRowInSnapshot,
   insertSmartArtIntoSnapshot,
+  insertTableOfFiguresIntoSnapshot,
   mergeDocTableCellsInSnapshot,
+  recalculateDocCaptionsAndCrossRefs,
   splitDocTableCellInSnapshot,
   updateAllDocFieldsInSnapshot,
   updateDocImageTransformInSnapshot,
@@ -528,6 +535,29 @@ export const SetDocPrintConfigCommand: ICommand<ISetDocPrintConfigCommandParams>
   },
 };
 
+export interface ISetDocLineNumberingCommandParams {
+  unitId?: string;
+  config: Partial<IDocLineNumberingConfig> & { enabled: boolean };
+}
+
+export const SetDocLineNumberingCommand: ICommand<ISetDocLineNumberingCommandParams> = {
+  id: 'yudao-docs.command.set-line-numbering',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.config || typeof params.config.enabled !== 'boolean') return false;
+    const ctx = prepareWorkingSnapshot(accessor, params.unitId);
+    if (!ctx) return false;
+    const nextSnap = setDocLineNumberingInSnapshot(ctx.workingSnap, params.config);
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      nextSnap
+    );
+  },
+};
+
 // ============================================================================
 // Group 3: Image Transform, SmartArt Diagrams & Programmatic Table Manipulation
 // ============================================================================
@@ -564,22 +594,40 @@ export const UpdateDocImageTransformCommand: ICommand<IUpdateDocImageTransformCo
 export interface IInsertDocSmartArtCommandParams {
   unitId?: string;
   offset?: number;
-  spec: IDocSmartArtSpec;
+  spec?: Partial<IDocSmartArtSpec>;
+  idOut?: (id: string) => void;
 }
 
 export const InsertDocSmartArtCommand: ICommand<IInsertDocSmartArtCommandParams> = {
   id: 'yudao-docs.command.insert-smartart',
   type: CommandType.COMMAND,
   handler: (accessor, params) => {
-    if (!params?.spec?.layout || !Array.isArray(params.spec.nodes) || params.spec.nodes.length === 0) {
-      return false;
-    }
-    const ctx = prepareWorkingSnapshot(accessor, params.unitId);
+    const rawSpec = params?.spec ?? {};
+    const layout = rawSpec.layout ?? 'process';
+    const nodes =
+      Array.isArray(rawSpec.nodes) && rawSpec.nodes.length > 0
+        ? rawSpec.nodes
+        : [
+            { id: 'n1', label: '阶段一', subLabel: '需求梳理' },
+            { id: 'n2', label: '阶段二', subLabel: '方案评审' },
+            { id: 'n3', label: '阶段三', subLabel: '交付验收' },
+          ];
+    const ctx = prepareWorkingSnapshot(accessor, params?.unitId);
     if (!ctx) return false;
-    const offset = resolveActiveInsertOffset(accessor, ctx.workingSnap.body!, params.offset);
-    const id = params.spec.id || `smartart_${generateRandomId(6)}`;
-    const inserted = insertSmartArtIntoSnapshot(ctx.workingSnap, { ...params.spec, id }, offset);
+    const offset = resolveActiveInsertOffset(accessor, ctx.workingSnap.body!, params?.offset);
+    const id = rawSpec.id || `smartart_${generateRandomId(6)}`;
+    const inserted = insertSmartArtIntoSnapshot(
+      ctx.workingSnap,
+      {
+        ...rawSpec,
+        id,
+        layout,
+        nodes,
+      },
+      offset
+    );
     if (!inserted) return false;
+    params?.idOut?.(id);
     return executeWave2SnapshotUpdateWithUndoRedo(
       accessor,
       ctx.docModel,
@@ -629,9 +677,12 @@ export const RemoveDocSmartArtCommand: ICommand<IRemoveDocSmartArtCommandParams>
     const ctx = prepareWorkingSnapshot(accessor, params.unitId);
     if (!ctx) return false;
     const nextBody = removeInlineDrawingBlockFromBody(ctx.workingSnap.body!, params.id);
-    if (!nextBody) return false;
+    const prevMetaCheck = readDocTemplateMetadataFromSnapshot(ctx.workingSnap);
+    if (!nextBody && !prevMetaCheck.smartArts?.[params.id]) return false;
     const nextSnap = Tools.deepClone(ctx.workingSnap);
-    nextSnap.body = nextBody;
+    if (nextBody) {
+      nextSnap.body = nextBody;
+    }
     if (nextSnap.drawings) {
       delete (nextSnap.drawings as Record<string, any>)[params.id];
     }
@@ -913,6 +964,7 @@ export interface IInsertDocCaptionCommandParams {
   unitId?: string;
   category: DocCaptionCategory;
   title: string;
+  prefixLabel?: string;
   offset?: number;
   captionIdOut?: (id: string) => void;
 }
@@ -929,7 +981,8 @@ export const InsertDocCaptionCommand: ICommand<IInsertDocCaptionCommandParams> =
       ctx.workingSnap,
       params.category,
       params.title ?? '',
-      offset
+      offset,
+      params.prefixLabel
     );
     if (!inserted) return false;
     params.captionIdOut?.(inserted.caption.id);
@@ -947,6 +1000,8 @@ export const InsertDocCaptionCommand: ICommand<IInsertDocCaptionCommandParams> =
 export interface IInsertDocCrossReferenceCommandParams {
   unitId?: string;
   targetBookmarkOrCaptionId: string;
+  displayMode?: DocCrossRefDisplayMode;
+  prefixText?: string;
   offset?: number;
   fieldIdOut?: (id: string) => void;
 }
@@ -962,7 +1017,11 @@ export const InsertDocCrossReferenceCommand: ICommand<IInsertDocCrossReferenceCo
     const inserted = insertCrossReferenceIntoSnapshot(
       ctx.workingSnap,
       params.targetBookmarkOrCaptionId,
-      offset
+      offset,
+      {
+        displayMode: params.displayMode ?? 'labelAndNumber',
+        prefixText: params.prefixText,
+      }
     );
     if (!inserted) return false;
     params.fieldIdOut?.(inserted.field.id);
@@ -973,6 +1032,130 @@ export const InsertDocCrossReferenceCommand: ICommand<IInsertDocCrossReferenceCo
       ctx.prevMeta,
       inserted.snapshot,
       inserted.endOffset
+    );
+  },
+};
+
+export interface IInsertDocCrossRefCommandParams {
+  unitId?: string;
+  targetCaptionId: string;
+  displayMode?: DocCrossRefDisplayMode;
+  prefixText?: string;
+  offset?: number;
+  crossRefIdOut?: (id: string) => void;
+}
+
+export const InsertDocCrossRefCommand: ICommand<IInsertDocCrossRefCommandParams> = {
+  id: 'yudao-docs.command.insert-doc-cross-ref',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.targetCaptionId?.trim()) return false;
+    const ctx = prepareWorkingSnapshot(accessor, params.unitId);
+    if (!ctx) return false;
+    const offset = resolveActiveInsertOffset(accessor, ctx.workingSnap.body!, params.offset);
+    const inserted = insertCrossReferenceIntoSnapshot(
+      ctx.workingSnap,
+      params.targetCaptionId,
+      offset,
+      {
+        displayMode: params.displayMode ?? 'labelAndNumber',
+        prefixText: params.prefixText,
+      }
+    );
+    if (!inserted) return false;
+    params.crossRefIdOut?.(inserted.field.id);
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      inserted.snapshot,
+      inserted.endOffset
+    );
+  },
+};
+
+export interface IBuildDocTableOfFiguresCommandParams {
+  unitId?: string;
+  offset?: number;
+  category?: 'figure' | 'table' | 'equation' | 'all';
+  title?: string;
+  showPageNumbers?: boolean;
+}
+
+export const BuildDocTableOfFiguresCommand: ICommand<IBuildDocTableOfFiguresCommandParams> = {
+  id: 'yudao-docs.command.build-table-of-figures',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = prepareWorkingSnapshot(accessor, params?.unitId);
+    if (!ctx) return false;
+    const explicitOffset =
+      params?.offset !== undefined
+        ? resolveActiveInsertOffset(accessor, ctx.workingSnap.body!, params.offset)
+        : undefined;
+    const inserted = insertTableOfFiguresIntoSnapshot(ctx.workingSnap, {
+      offset: explicitOffset,
+      category: params?.category ?? 'all',
+      title: params?.title,
+      showPageNumbers: params?.showPageNumbers,
+    });
+    if (!inserted) return false;
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      inserted.snapshot,
+      inserted.endOffset
+    );
+  },
+};
+
+export interface IRefreshDocCaptionsAndCrossRefsCommandParams {
+  unitId?: string;
+}
+
+export const RefreshDocCaptionsAndCrossRefsCommand: ICommand<IRefreshDocCaptionsAndCrossRefsCommandParams> = {
+  id: 'yudao-docs.command.refresh-captions-and-cross-refs',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = prepareWorkingSnapshot(accessor, params?.unitId);
+    if (!ctx) return false;
+    const nextSnap = Tools.deepClone(ctx.workingSnap);
+    recalculateDocCaptionsAndCrossRefs(nextSnap);
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      nextSnap
+    );
+  },
+};
+
+export interface ICombineDocRevisionsCommandParams {
+  unitId?: string;
+  baseDoc?: IDocumentData;
+  reviewerCopies: IDocReviewerCopyInput[];
+}
+
+export const CombineDocRevisionsCommand: ICommand<ICombineDocRevisionsCommandParams> = {
+  id: 'yudao-docs.command.combine-doc-revisions',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!Array.isArray(params?.reviewerCopies) || params.reviewerCopies.length === 0) {
+      return false;
+    }
+    const ctx = prepareWorkingSnapshot(accessor, params.unitId);
+    if (!ctx) return false;
+    const baseSnapshot = params.baseDoc ?? ctx.workingSnap;
+    const combined = combineReviewedDocuments(baseSnapshot, params.reviewerCopies);
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      ctx.docModel,
+      ctx.prevSnap,
+      ctx.prevMeta,
+      combined
     );
   },
 };
@@ -1073,6 +1256,7 @@ export const ALL_DOC_WAVE2_COMMANDS: ICommand<any>[] = [
   InsertDocColumnGroupCommand,
   SetParagraphPaginationCommand,
   SetDocPrintConfigCommand,
+  SetDocLineNumberingCommand,
   UpdateDocImageTransformCommand,
   InsertDocSmartArtCommand,
   UpdateDocSmartArtCommand,
@@ -1087,6 +1271,10 @@ export const ALL_DOC_WAVE2_COMMANDS: ICommand<any>[] = [
   UpdateAllDocFieldsCommand,
   InsertDocCaptionCommand,
   InsertDocCrossReferenceCommand,
+  InsertDocCrossRefCommand,
+  BuildDocTableOfFiguresCommand,
+  RefreshDocCaptionsAndCrossRefsCommand,
+  CombineDocRevisionsCommand,
   InsertDocCitationCommand,
   InsertDocBibliographyCommand,
   InsertDocBuildingBlockCommand,

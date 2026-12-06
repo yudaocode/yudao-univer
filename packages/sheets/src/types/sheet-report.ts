@@ -78,6 +78,8 @@ export const YUDAO_SHEETS_OUTLINES = 'YUDAO_SHEETS_OUTLINES';
 export const YUDAO_SHEETS_SHAPES = 'YUDAO_SHEETS_SHAPES';
 export const YUDAO_SHEETS_PIVOTS = 'YUDAO_SHEETS_PIVOTS';
 export const YUDAO_SHEETS_CHARTS = 'YUDAO_SHEETS_CHARTS';
+export const YUDAO_SHEETS_SCENARIOS = 'YUDAO_SHEETS_SCENARIOS';
+export const YUDAO_SHEETS_MACROS = 'YUDAO_SHEETS_MACROS';
 
 export interface ISheetSparklineConfig {
   type: 'line' | 'bar' | 'column' | 'winLoss' | 'winloss';
@@ -1217,6 +1219,88 @@ export interface ISheetWhatIfScenario {
   comment?: string;
 }
 
+export interface ISheetScenarioChangingCell {
+  cellA1: string;
+  value: number | string | boolean;
+}
+
+export interface ISheetScenario {
+  id: string;
+  name: string;
+  comment?: string;
+  author?: string;
+  updatedAt?: string;
+  sheetId?: string;
+  changingCells: ISheetScenarioChangingCell[];
+  resultCells?: string[];
+}
+
+export interface IOneVariableDataTableOptions {
+  sheetId?: string;
+  inputCellA1: string;
+  inputValues: Array<number | string>;
+  formulaCellsA1: string[];
+  outputTopLeftA1?: string;
+}
+
+export interface IOneVariableDataTableResult {
+  sheetId: string;
+  inputCellA1: string;
+  inputValues: Array<number | string>;
+  formulaCellsA1: string[];
+  baselineValues: Array<number | string | boolean>;
+  /** Sensitivity matrix `[inputIdx][formulaIdx]` (`inputValues.length × formulaCellsA1.length`) */
+  matrix: Array<Array<number | string | boolean>>;
+  /** Alias for `matrix` */
+  values: Array<Array<number | string | boolean>>;
+  outputTopLeftA1?: string;
+  outputRangeA1?: string;
+  workbook: import('@univerjs/core').IWorkbookData;
+}
+
+export interface ITwoVariableDataTableOptions {
+  sheetId?: string;
+  rowInputCellA1: string;
+  colInputCellA1: string;
+  rowValues: Array<number | string>;
+  colValues: Array<number | string>;
+  targetFormulaA1: string;
+  outputTopLeftA1?: string;
+}
+
+export interface ITwoVariableDataTableResult {
+  sheetId: string;
+  rowInputCellA1: string;
+  colInputCellA1: string;
+  rowValues: Array<number | string>;
+  colValues: Array<number | string>;
+  targetFormulaA1: string;
+  baselineValue: number | string | boolean;
+  /** 2D cross-sensitivity matrix `(colValues × rowValues)` -> `matrix[colIdx][rowIdx]` */
+  matrix: Array<Array<number | string | boolean>>;
+  /** Alias for `matrix` */
+  values: Array<Array<number | string | boolean>>;
+  outputTopLeftA1?: string;
+  outputRangeA1?: string;
+  workbook: import('@univerjs/core').IWorkbookData;
+}
+
+export interface ISheetMacroStep {
+  commandId: string;
+  params: Record<string, unknown>;
+  timestamp: number;
+  description?: string;
+}
+
+export interface ISheetRecordedMacro {
+  id: string;
+  name: string;
+  description?: string;
+  createdAt: string;
+  steps: ISheetMacroStep[];
+  generatedScript: string;
+}
+
 export interface ISheetCellNote {
   sheetId: string;
   row: number;
@@ -1426,6 +1510,8 @@ export interface ISheetTemplateMetadata extends ISheetLifecycleHooks {
   namedFunctions?: ISheetNamedFunction[];
   watchCells?: ISheetWatchItem[];
   scenarios?: ISheetWhatIfScenario[];
+  scenarioList?: ISheetScenario[];
+  macros?: ISheetRecordedMacro[];
   externalWorkbookCache?: Record<string, Record<string, Record<string, unknown>>>;
   workbookStructureLocked?: boolean;
   cellNotes?: ISheetCellNote[];

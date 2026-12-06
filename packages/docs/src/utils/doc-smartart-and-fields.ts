@@ -18,18 +18,22 @@ import { exportDocToPdfBytes } from '../exporter/doc-pdf-exporter';
 import { exportDocHtmlString, exportDocxBytes } from '../exporter/docx-exporter';
 import type {
   DocCaptionCategory,
+  DocCaptionCategoryKey,
+  DocCrossRefDisplayMode,
   DocFieldType,
   DocMailMergeBatchFormat,
   DocSmartArtLayout,
   IDocBuildingBlockEntry,
   IDocCaptionEntry,
   IDocCitationSource,
+  IDocCrossReference,
   IDocFieldContext,
   IDocFieldEntry,
   IDocImageTransformSpec,
   IDocMailMergeBatchResultItem,
   IDocSmartArtNode,
   IDocSmartArtSpec,
+  IDocTableOfFiguresItem,
 } from '../types/doc-sdt';
 import { encodeUtf8Base64DataUri, insertInlineDrawingIntoSnapshot } from './doc-medical-and-blocks';
 import {
@@ -47,6 +51,7 @@ import {
 } from './doc-sdt-utils';
 import {
   clampSafeInsertOffset,
+  estimateDocOffsetPageNumber,
   listDocBookmarks,
   recalculateInlineFormulasInPlace,
   spliceMultiParagraphBodySpan,
@@ -151,17 +156,80 @@ export function getDocImageTransformFromSnapshot(
 }
 
 // ============================================================================
-// 2. SmartArt Structured Diagrams (`process | hierarchy | cycle | pyramid | matrix`)
+// 2. SmartArt Structured Diagrams (`process | hierarchy | cycle | list | pyramid | matrix`)
 // ============================================================================
 
 const SMARTART_FILLS = ['#F3F5FF', '#E9EDFF', '#F9FAFB', '#EEEFF1'];
 const SMARTART_BORDERS = ['#2C53F1', '#D2DAFA', '#7D8698', '#4E5565'];
 
+function mixSoftHexTint(hexColor: string, fallback = '#F3F5FF'): string {
+  const clean = (hexColor || '').trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return fallback;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const tint = (c: number) =>
+    Math.min(255, Math.round(c * 0.1 + 255 * 0.9))
+      .toString(16)
+      .padStart(2, '0')
+      .toUpperCase();
+  return `#${tint(r)}${tint(g)}${tint(b)}`;
+}
+
+function preserveSmartArtNodeTree(rawNodes: IDocSmartArtNode[] | undefined): IDocSmartArtNode[] {
+  if (!Array.isArray(rawNodes) || rawNodes.length === 0) return [];
+  return rawNodes
+    .filter(Boolean)
+    .map((item) => {
+      const id = item.id || `sa_n_${generateRandomId(5)}`;
+      const subLabel = item.subLabel ?? item.subtitle;
+      const children =
+        Array.isArray(item.children) && item.children.length > 0
+          ? preserveSmartArtNodeTree(item.children)
+          : undefined;
+      return {
+        ...Tools.deepClone(item),
+        id,
+        label: item.label || '节点',
+        ...(subLabel !== undefined ? { subLabel, subtitle: item.subtitle ?? subLabel } : {}),
+        ...(children ? { children } : {}),
+      };
+    });
+}
+
+export function normalizeSmartArtNodes(rawNodes: IDocSmartArtNode[] | undefined): IDocSmartArtNode[] {
+  if (!Array.isArray(rawNodes) || rawNodes.length === 0) return [];
+  const flat: IDocSmartArtNode[] = [];
+  const walk = (items: IDocSmartArtNode[], inheritedParentId?: string) => {
+    for (const item of items) {
+      if (!item) continue;
+      const id = item.id || `sa_n_${generateRandomId(5)}`;
+      const subLabel = item.subLabel ?? item.subtitle;
+      const parentId = item.parentId ?? inheritedParentId;
+      flat.push({
+        id,
+        label: item.label || '节点',
+        ...(subLabel ? { subLabel } : {}),
+        ...(parentId ? { parentId } : {}),
+        ...(item.color ? { color: item.color } : {}),
+      });
+      if (Array.isArray(item.children) && item.children.length > 0) {
+        walk(item.children, id);
+      }
+    }
+  };
+  walk(rawNodes, undefined);
+  return flat;
+}
+
 export function renderSmartArtSvg(spec: IDocSmartArtSpec): string {
   const layout: DocSmartArtLayout = spec.layout ?? 'process';
+  const accent = (spec.accentColor || '#2C53F1').trim();
+  const softTint = mixSoftHexTint(accent, '#F3F5FF');
+  const normalized = normalizeSmartArtNodes(spec.nodes);
   const nodes: IDocSmartArtNode[] =
-    spec.nodes && spec.nodes.length > 0
-      ? spec.nodes
+    normalized.length > 0
+      ? normalized
       : [
           { id: 'n1', label: '步骤一' },
           { id: 'n2', label: '步骤二' },
@@ -194,13 +262,14 @@ export function renderSmartArtSvg(spec: IDocSmartArtSpec): string {
 
     nodes.forEach((node, idx) => {
       const bx = padX + idx * (boxW + arrowGap);
-      const fill = idx === 0 ? '#F3F5FF' : SMARTART_FILLS[idx % SMARTART_FILLS.length];
-      const stroke = idx === 0 ? '#2C53F1' : '#D2DAFA';
+      const nodeAccent = node.color || accent;
+      const fill = idx === 0 ? mixSoftHexTint(nodeAccent, softTint) : SMARTART_FILLS[idx % SMARTART_FILLS.length];
+      const stroke = idx === 0 ? nodeAccent : '#D2DAFA';
       parts.push(
         `<rect x="${bx}" y="${boxY}" width="${boxW}" height="${boxH}" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="1.2"/>`
       );
       parts.push(
-        `<rect x="${bx}" y="${boxY}" width="${boxW}" height="4" rx="2" fill="#2C53F1"/>`
+        `<rect x="${bx}" y="${boxY}" width="${boxW}" height="4" rx="2" fill="${nodeAccent}"/>`
       );
       const labelY = node.subLabel ? boxY + boxH * 0.44 : boxY + boxH * 0.56;
       parts.push(
@@ -216,10 +285,10 @@ export function renderSmartArtSvg(spec: IDocSmartArtSpec): string {
         const ax2 = bx + boxW + arrowGap - 4;
         const ay = boxY + boxH / 2;
         parts.push(
-          `<line x1="${ax1}" y1="${ay}" x2="${ax2}" y2="${ay}" stroke="#2C53F1" stroke-width="1.5"/>`
+          `<line x1="${ax1}" y1="${ay}" x2="${ax2}" y2="${ay}" stroke="${accent}" stroke-width="1.5"/>`
         );
         parts.push(
-          `<polygon points="${ax2 + 3},${ay} ${ax2 - 3},${ay - 3.5} ${ax2 - 3},${ay + 3.5}" fill="#2C53F1"/>`
+          `<polygon points="${ax2 + 3},${ay} ${ax2 - 3},${ay - 3.5} ${ax2 - 3},${ay + 3.5}" fill="${accent}"/>`
         );
       }
     });
@@ -239,9 +308,10 @@ export function renderSmartArtSvg(spec: IDocSmartArtSpec): string {
     const rootH = 38;
     const rootX = (width - rootW) / 2;
     const rootY = topOffset + 4;
+    const rootColor = effectiveRoot.color || accent;
 
     parts.push(
-      `<rect x="${rootX}" y="${rootY}" width="${rootW}" height="${rootH}" rx="6" fill="#2C53F1" stroke="#2C53F1" stroke-width="1"/>`
+      `<rect x="${rootX}" y="${rootY}" width="${rootW}" height="${rootH}" rx="6" fill="${rootColor}" stroke="${rootColor}" stroke-width="1"/>`
     );
     parts.push(
       `<text x="${width / 2}" y="${rootY + (effectiveRoot.subLabel ? 16 : 23)}" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="600" font-family="PingFang SC, Microsoft YaHei, sans-serif">${escapeSvgText(effectiveRoot.label)}</text>`
@@ -272,14 +342,17 @@ export function renderSmartArtSvg(spec: IDocSmartArtSpec): string {
         );
       }
 
+      const tier2CenterById = new Map<string, number>();
       tier2.forEach((child, idx) => {
         const cx = pad + idx * (cw + gap);
         const centerX = cx + cw / 2;
+        tier2CenterById.set(child.id, centerX);
+        const cCol = child.color || accent;
         parts.push(
           `<line x1="${centerX}" y1="${midBusY}" x2="${centerX}" y2="${cy}" stroke="#7D8698" stroke-width="1.3"/>`
         );
         parts.push(
-          `<rect x="${cx}" y="${cy}" width="${cw}" height="${ch}" rx="5" fill="#F3F5FF" stroke="#D2DAFA" stroke-width="1.2"/>`
+          `<rect x="${cx}" y="${cy}" width="${cw}" height="${ch}" rx="5" fill="${mixSoftHexTint(cCol, softTint)}" stroke="${cCol}" stroke-width="1.2"/>`
         );
         parts.push(
           `<text x="${centerX}" y="${cy + (child.subLabel ? 17 : 24)}" text-anchor="middle" fill="#1B1C1F" font-size="10.5" font-weight="600" font-family="PingFang SC, Microsoft YaHei, sans-serif">${escapeSvgText(child.label)}</text>`
@@ -302,8 +375,9 @@ export function renderSmartArtSvg(spec: IDocSmartArtSpec): string {
         grandchildren.forEach((gc, gIdx) => {
           const gx = pad + gIdx * (gw + gGap);
           const gCenterX = gx + gw / 2;
+          const parentCx = (gc.parentId && tier2CenterById.get(gc.parentId)) ?? gCenterX;
           parts.push(
-            `<line x1="${gCenterX}" y1="${cy + ch}" x2="${gCenterX}" y2="${gy}" stroke="#E3E5EA" stroke-width="1.1"/>`
+            `<line x1="${parentCx}" y1="${cy + ch}" x2="${gCenterX}" y2="${gy}" stroke="#CBD5E1" stroke-width="1.1"/>`
           );
           parts.push(
             `<rect x="${gx}" y="${gy}" width="${gw}" height="${gh}" rx="4" fill="#F9FAFB" stroke="#E3E5EA" stroke-width="1"/>`
@@ -319,7 +393,7 @@ export function renderSmartArtSvg(spec: IDocSmartArtSpec): string {
     const cy = topOffset + plotH / 2;
     const orbitR = Math.max(36, Math.min(width * 0.3, plotH * 0.34));
     parts.push(
-      `<circle cx="${cx}" cy="${cy}" r="${orbitR}" fill="none" stroke="#D2DAFA" stroke-width="2" stroke-dasharray="5,3"/>`
+      `<circle cx="${cx}" cy="${cy}" r="${orbitR}" fill="none" stroke="${accent}" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="5,3"/>`
     );
     const n = nodes.length;
     const nodeW = 86;
@@ -328,8 +402,9 @@ export function renderSmartArtSvg(spec: IDocSmartArtSpec): string {
       const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / Math.max(1, n);
       const nx = cx + orbitR * Math.cos(angle) - nodeW / 2;
       const ny = cy + orbitR * Math.sin(angle) - nodeH / 2;
+      const nodeAccent = node.color || accent;
       parts.push(
-        `<rect x="${nx.toFixed(1)}" y="${ny.toFixed(1)}" width="${nodeW}" height="${nodeH}" rx="18" fill="${idx === 0 ? '#2C53F1' : '#F3F5FF'}" stroke="#2C53F1" stroke-width="1.2"/>`
+        `<rect x="${nx.toFixed(1)}" y="${ny.toFixed(1)}" width="${nodeW}" height="${nodeH}" rx="18" fill="${idx === 0 ? nodeAccent : mixSoftHexTint(nodeAccent, softTint)}" stroke="${nodeAccent}" stroke-width="1.2"/>`
       );
       parts.push(
         `<text x="${(nx + nodeW / 2).toFixed(1)}" y="${(ny + (node.subLabel ? 15 : 22)).toFixed(1)}" text-anchor="middle" fill="${idx === 0 ? '#FFFFFF' : '#1B1C1F'}" font-size="10" font-weight="600" font-family="PingFang SC, Microsoft YaHei, sans-serif">${escapeSvgText(node.label)}</text>`
@@ -339,6 +414,47 @@ export function renderSmartArtSvg(spec: IDocSmartArtSpec): string {
           `<text x="${(nx + nodeW / 2).toFixed(1)}" y="${(ny + 28).toFixed(1)}" text-anchor="middle" fill="${idx === 0 ? '#E9EDFF' : '#4E5565'}" font-size="8.5" font-family="PingFang SC, Microsoft YaHei, sans-serif">${escapeSvgText(node.subLabel)}</text>`
         );
       }
+    });
+  } else if (layout === 'list') {
+    const idSet = new Set(nodes.map((n) => n.id));
+    const groups = nodes.filter((n) => !n.parentId || !idSet.has(n.parentId));
+    const effGroups = groups.length > 0 ? groups : nodes;
+    const padX = 16;
+    const gap = 10;
+    const gCount = effGroups.length;
+    const colW = Math.max(76, Math.floor((width - padX * 2 - gap * (gCount - 1)) / Math.max(1, gCount)));
+    const cardH = Math.max(64, plotH - 8);
+    const cardY = topOffset + 4;
+
+    effGroups.forEach((grp, idx) => {
+      const gx = padX + idx * (colW + gap);
+      const grpAccent = grp.color || accent;
+      const childItems = nodes.filter((n) => n.parentId === grp.id);
+      parts.push(
+        `<rect x="${gx}" y="${cardY}" width="${colW}" height="${cardH}" rx="6" fill="#F9FAFB" stroke="#E3E5EA" stroke-width="1.1"/>`
+      );
+      parts.push(
+        `<rect x="${gx}" y="${cardY}" width="${colW}" height="26" rx="6" fill="${grpAccent}"/>`
+      );
+      parts.push(
+        `<text x="${gx + 10}" y="${cardY + 17}" fill="#FFFFFF" font-size="10.5" font-weight="600" font-family="PingFang SC, Microsoft YaHei, sans-serif">${escapeSvgText(grp.label)}</text>`
+      );
+      let itemY = cardY + 42;
+      if (grp.subLabel) {
+        parts.push(
+          `<text x="${gx + 10}" y="${itemY}" fill="#4E5565" font-size="9.5" font-family="PingFang SC, Microsoft YaHei, sans-serif">${escapeSvgText(grp.subLabel)}</text>`
+        );
+        itemY += 16;
+      }
+      childItems.slice(0, 4).forEach((ci) => {
+        if (itemY <= cardY + cardH - 6) {
+          parts.push(`<circle cx="${gx + 12}" cy="${itemY - 3}" r="2.2" fill="${grpAccent}"/>`);
+          parts.push(
+            `<text x="${gx + 18}" y="${itemY}" fill="#1B1C1F" font-size="9.5" font-family="PingFang SC, Microsoft YaHei, sans-serif">${escapeSvgText(ci.label)}</text>`
+          );
+          itemY += 16;
+        }
+      });
     });
   } else if (layout === 'pyramid') {
     const n = nodes.length;
@@ -358,8 +474,9 @@ export function renderSmartArtSvg(spec: IDocSmartArtSpec): string {
       const x1R = x1L + w1;
       const x2L = (width - w2) / 2;
       const x2R = x2L + w2;
-      const fill = idx === 0 ? '#2C53F1' : SMARTART_FILLS[idx % SMARTART_FILLS.length];
-      const stroke = idx === 0 ? '#2C53F1' : SMARTART_BORDERS[idx % SMARTART_BORDERS.length];
+      const nodeAccent = node.color || accent;
+      const fill = idx === 0 ? nodeAccent : SMARTART_FILLS[idx % SMARTART_FILLS.length];
+      const stroke = idx === 0 ? nodeAccent : SMARTART_BORDERS[idx % SMARTART_BORDERS.length];
       const textFill = idx === 0 ? '#FFFFFF' : '#1B1C1F';
 
       parts.push(
@@ -384,8 +501,9 @@ export function renderSmartArtSvg(spec: IDocSmartArtSpec): string {
       const c = idx % cols;
       const cx = padX + c * (cellW + gap);
       const cy = topOffset + r * (cellH + gap);
-      const fill = SMARTART_FILLS[idx % SMARTART_FILLS.length];
-      const bdr = idx === 0 ? '#2C53F1' : '#D2DAFA';
+      const nodeAccent = node.color || accent;
+      const fill = idx === 0 ? mixSoftHexTint(nodeAccent, softTint) : SMARTART_FILLS[idx % SMARTART_FILLS.length];
+      const bdr = idx === 0 ? nodeAccent : '#D2DAFA';
       parts.push(
         `<rect x="${cx}" y="${cy}" width="${cellW}" height="${cellH}" rx="6" fill="${fill}" stroke="${bdr}" stroke-width="1.2"/>`
       );
@@ -454,11 +572,19 @@ export function insertSmartArtIntoSnapshot(
 ): { snapshot: IDocumentData; smartArt: IDocSmartArtSpec & { id: string }; endOffset: number } | null {
   if (!sourceSnapshot.body) return null;
   const id = spec.id || `smartart_${generateRandomId(6)}`;
+  const preservedNodes = preserveSmartArtNodeTree(spec.nodes);
   const fullSpec: IDocSmartArtSpec & { id: string } = {
     ...Tools.deepClone(spec),
     id,
     layout: spec.layout ?? 'process',
-    nodes: spec.nodes ?? [],
+    nodes:
+      preservedNodes.length > 0
+        ? preservedNodes
+        : [
+            { id: 'n1', label: '步骤一' },
+            { id: 'n2', label: '步骤二' },
+            { id: 'n3', label: '步骤三' },
+          ],
   };
   const rendered = renderSmartArtToSvgDataUri(fullSpec);
   const inserted = insertInlineDrawingIntoSnapshot(sourceSnapshot, {
@@ -501,10 +627,16 @@ export function updateSmartArtInSnapshot(
   const blk = (body.customBlocks ?? []).find((b) => b.blockId === id);
   if (!existing && !blk) return null;
 
-  const merged: IDocSmartArtSpec & { id: string } = {
+  const mergedRaw: IDocSmartArtSpec & { id: string } = {
     ...(existing ?? { id, layout: 'process', nodes: [] }),
     ...Tools.deepClone(patch),
     id,
+  };
+  const merged: IDocSmartArtSpec & { id: string } = {
+    ...mergedRaw,
+    nodes: patch.nodes
+      ? preserveSmartArtNodeTree(patch.nodes)
+      : preserveSmartArtNodeTree(mergedRaw.nodes),
   };
   const rendered = renderSmartArtToSvgDataUri(merged);
   const nextSnapshot = Tools.deepClone(sourceSnapshot);
@@ -1078,9 +1210,61 @@ export function splitDocTableCellInSnapshot(
   return nextSnapshot;
 }
 
-// ============================================================================
-// 4. Word Dynamic Fields (`<w:fldSimple>`), Captions, Cross-References & Citations
-// ============================================================================
+export function normalizeDocCaptionCategory(
+  rawCategory?: DocCaptionCategory | string,
+  explicitPrefixLabel?: string
+): {
+  categoryKey: DocCaptionCategoryKey;
+  prefixLabel: string;
+  ooxmlSeqIdent: 'Figure' | 'Table' | 'Equation';
+} {
+  const clean = String(rawCategory || 'figure').trim().toLowerCase();
+  if (clean === 'table' || clean === '表') {
+    return {
+      categoryKey: 'table',
+      prefixLabel: explicitPrefixLabel?.trim() || '表',
+      ooxmlSeqIdent: 'Table',
+    };
+  }
+  if (clean === 'equation' || clean === '公式') {
+    return {
+      categoryKey: 'equation',
+      prefixLabel: explicitPrefixLabel?.trim() || '公式',
+      ooxmlSeqIdent: 'Equation',
+    };
+  }
+  return {
+    categoryKey: 'figure',
+    prefixLabel: explicitPrefixLabel?.trim() || '图',
+    ooxmlSeqIdent: 'Figure',
+  };
+}
+
+function normalizeSeqCounterKey(rawSeqIdent?: string): string {
+  const head = (rawSeqIdent || 'Figure').trim().split(/[\s\\]+/)[0] || 'Figure';
+  const lower = head.toLowerCase();
+  if (lower === 'figure' || lower === '图') return 'figure';
+  if (lower === 'table' || lower === '表') return 'table';
+  if (lower === 'equation' || lower === '公式') return 'equation';
+  return lower;
+}
+
+function formatCrossRefDisplayByMode(
+  snapshot: Partial<IDocumentData>,
+  cap: IDocCaptionEntry,
+  displayMode: DocCrossRefDisplayMode = 'labelAndNumber'
+): string {
+  const pfx = cap.prefixLabel || normalizeDocCaptionCategory(cap.category).prefixLabel;
+  const seq = cap.seqNumber ?? cap.number ?? 1;
+  if (displayMode === 'fullCaption') {
+    return cap.fullText || `${pfx} ${seq}${cap.title ? `：${cap.title}` : ''}`;
+  }
+  if (displayMode === 'pageNumber') {
+    const pg = estimateDocOffsetPageNumber(snapshot, cap.anchorIndex ?? cap.startIndex ?? 0);
+    return String(pg);
+  }
+  return `${pfx} ${seq}`;
+}
 
 function formatTodayIso(): string {
   const now = new Date();
@@ -1190,21 +1374,29 @@ function evaluateSingleFieldValue(
       return caseHit ? String(caseHit[1]) : '';
     }
     case 'SEQ': {
-      const seqKey = (instructionArgs || 'Figure').trim().split(/\s+/)[0] || 'Figure';
+      const seqKey = normalizeSeqCounterKey(instructionArgs);
       const nextVal = (seqCounters.get(seqKey) ?? 0) + 1;
       seqCounters.set(seqKey, nextVal);
       return String(nextVal);
     }
     case 'REF': {
-      const targetKey = (instructionArgs || '').trim().split(/\s+/)[0] || '';
+      const tokens = (instructionArgs || '').trim().split(/\s+/).filter(Boolean);
+      const targetKey = tokens[0] || '';
       if (!targetKey) return '[未找到引用源]';
+      const hasPageSwitch = tokens.some((t) => t === '\\p');
+      const hasFullSwitch = tokens.some((t) => t === '\\f');
+      const mode: DocCrossRefDisplayMode = hasPageSwitch
+        ? 'pageNumber'
+        : hasFullSwitch
+          ? 'fullCaption'
+          : 'labelAndNumber';
       // 1) Check captions by id or bookmarkName
       const captions = listDocCaptions(snapshot);
       const hitCap = captions.find(
         (c) => c.id === targetKey || c.bookmarkName === targetKey
       );
       if (hitCap) {
-        return `${hitCap.category} ${hitCap.number}`;
+        return formatCrossRefDisplayByMode(snapshot, hitCap, mode);
       }
       // 2) Check bookmarks by id or name
       const bookmarks = listDocBookmarks(snapshot);
@@ -1242,7 +1434,7 @@ export function insertDocFieldIntoSnapshot(
   const insertAt = clampSafeInsertOffset(nextBody, offset);
   for (const existing of listDocFields(nextSnapshot)) {
     if (existing.fieldType === 'SEQ' && (existing.startIndex ?? 0) < insertAt) {
-      const k = (existing.instructionArgs || 'Figure').trim().split(/\s+/)[0] || 'Figure';
+      const k = normalizeSeqCounterKey(existing.instructionArgs);
       seqCounters.set(k, (seqCounters.get(k) ?? 0) + 1);
     }
   }
@@ -1546,10 +1738,16 @@ export function insertCaptionIntoSnapshot(
   sourceSnapshot: IDocumentData,
   category: DocCaptionCategory,
   title: string,
-  offset?: number
+  offset?: number,
+  explicitPrefixLabel?: string
 ): { snapshot: IDocumentData; caption: IDocCaptionEntry; endOffset: number } | null {
   const body = sourceSnapshot.body;
   if (!body) return null;
+
+  const { categoryKey, prefixLabel, ooxmlSeqIdent } = normalizeDocCaptionCategory(
+    category,
+    explicitPrefixLabel
+  );
 
   const nextSnapshot = Tools.deepClone(sourceSnapshot);
   const nextBody = nextSnapshot.body!;
@@ -1559,17 +1757,17 @@ export function insertCaptionIntoSnapshot(
   const hostStart = hostIdx > 0 ? sortedParas[hostIdx - 1].startIndex + 1 : 0;
   const needsLeadingBreak = insertAt > hostStart;
 
-  // Count prior SEQ fields of this category before `insertAt`
   let priorCount = 0;
-  for (const f of listDocFields(nextSnapshot)) {
-    if (f.fieldType === 'SEQ' && f.instructionArgs?.trim() === category && (f.startIndex ?? 0) < insertAt) {
+  for (const existingCap of listDocCaptions(nextSnapshot)) {
+    const normExisting = normalizeDocCaptionCategory(existingCap.category).categoryKey;
+    if (normExisting === categoryKey && (existingCap.anchorIndex ?? existingCap.startIndex ?? 0) < insertAt) {
       priorCount++;
     }
   }
   const seqNumber = priorCount + 1;
   const numStr = String(seqNumber);
   const cleanTitle = (title ?? '').replace(/[\r\n]/g, ' ').trim();
-  const prefixStr = `${category} `;
+  const prefixStr = `${prefixLabel} `;
   const suffixStr = cleanTitle ? `：${cleanTitle}` : '';
   const captionLine = `${prefixStr}${numStr}${suffixStr}`;
 
@@ -1588,9 +1786,12 @@ export function insertCaptionIntoSnapshot(
   const numEndInclusive = numStart + numStr.length - 1;
   const crPos = lineStart + captionLine.length;
 
-  const captionId = `cap_${generateRandomId(6)}`;
-  const fieldId = `fld_seq_${generateRandomId(6)}`;
-  const bookmarkName = `_Ref_${captionId}`;
+  const shortToken = generateRandomId(6);
+  const captionId = `cap_${shortToken}`;
+  const fieldId = `fld_seq_${shortToken}`;
+  const bookmarkName = `_RefCap_${shortToken}`;
+  const seqInstrArgs = `${ooxmlSeqIdent} \\* ARABIC`;
+  const seqInstrText = `SEQ ${seqInstrArgs}`;
 
   if (spliced.paragraphs) {
     spliced.paragraphs = spliced.paragraphs.map((p) =>
@@ -1600,7 +1801,7 @@ export function insertCaptionIntoSnapshot(
             paragraphStyle: {
               ...((p.paragraphStyle as Record<string, unknown>) ?? {}),
               horizontalAlign: 2,
-              keepNext: category === '表' ? 1 : 0,
+              keepNext: categoryKey === 'table' ? 1 : 0,
               yudaoCaptionId: captionId,
             } as any,
           }
@@ -1611,18 +1812,22 @@ export function insertCaptionIntoSnapshot(
   const fieldEntry: IDocFieldEntry = {
     id: fieldId,
     fieldType: 'SEQ',
-    instructionArgs: category,
-    instrText: `SEQ ${category}`,
+    instructionArgs: seqInstrArgs,
+    instrText: seqInstrText,
     value: numStr,
+    sourceKind: 'simple',
     startIndex: numStart,
     endIndex: numEndInclusive,
   };
 
   const captionEntry: IDocCaptionEntry = {
     id: captionId,
-    category,
+    category: categoryKey,
+    prefixLabel,
+    seqNumber,
     number: seqNumber,
     title: cleanTitle,
+    anchorIndex: lineStart,
     fullText: captionLine,
     bookmarkName,
     fieldId,
@@ -1639,6 +1844,8 @@ export function insertCaptionIntoSnapshot(
       endIndex: numEndInclusive,
       properties: {
         yudaoBlockKind: 'docField',
+        fieldInstr: seqInstrText,
+        fieldSimple: true,
         field: Tools.deepClone(fieldEntry),
       },
     },
@@ -1668,22 +1875,17 @@ export function insertCaptionIntoSnapshot(
   spliced.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
 
   nextSnapshot.body = spliced;
-  // Re-number any subsequent captions of same category!
-  updateAllDocFieldsInSnapshot(nextSnapshot);
+  // Auto-renumber all captions in document order AND auto-refresh all cross-references & TOF!
+  recalculateDocCaptionsAndCrossRefs(nextSnapshot);
 
   const refreshedCaptions = listDocCaptions(nextSnapshot);
   const updatedCap = refreshedCaptions.find((c) => c.id === captionId) ?? captionEntry;
-  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
-  writeDocTemplateMetadataToSnapshot(nextSnapshot, {
-    ...meta,
-    captions: refreshedCaptions,
-    bookmarks: listDocBookmarks(nextSnapshot),
-  });
+  const liveEndOff = updatedCap.endIndex !== undefined ? updatedCap.endIndex + 2 : crPos + 1;
 
   return {
     snapshot: nextSnapshot,
     caption: updatedCap,
-    endOffset: Math.min(Math.max(0, nextSnapshot.body!.dataStream.length - 2), crPos + 1),
+    endOffset: Math.min(Math.max(0, nextSnapshot.body!.dataStream.length - 2), liveEndOff),
   };
 }
 
@@ -1692,40 +1894,722 @@ export function listDocCaptions(snapshot: Partial<IDocumentData> | null | undefi
   const stream = body?.dataStream ?? '';
   const fields = listDocFields(snapshot);
   const out: IDocCaptionEntry[] = [];
+  const seenIds = new Set<string>();
 
   for (const r of body?.customRanges ?? []) {
     const props = r.properties as Record<string, any> | undefined;
     if (props?.yudaoBlockKind === 'caption' && props.caption) {
       const cap = props.caption as IDocCaptionEntry;
+      const normCat = normalizeDocCaptionCategory(cap.category, cap.prefixLabel);
       const linkedField = fields.find((f) => f.id === cap.fieldId);
-      const liveNum = linkedField ? Number(linkedField.value) || cap.number : cap.number;
+      const fallbackNum = cap.seqNumber ?? cap.number ?? 1;
+      const liveNum = linkedField ? Number(linkedField.value) || fallbackNum : fallbackNum;
       const liveText = stream.slice(r.startIndex, r.endIndex + 1).replace(/[\r\n\u0000-\u001F]/g, '');
+      const extractedTitle =
+        cap.title !== undefined
+          ? cap.title
+          : liveText.replace(/^[^：:]+[：:]\s*/, '').trim();
+      const id = r.rangeId || cap.id;
+      seenIds.add(id);
       out.push({
         ...Tools.deepClone(cap),
-        id: r.rangeId,
+        id,
+        category: normCat.categoryKey,
+        prefixLabel: cap.prefixLabel || normCat.prefixLabel,
+        seqNumber: liveNum,
         number: liveNum,
-        fullText: liveText || `${cap.category} ${liveNum}${cap.title ? `：${cap.title}` : ''}`,
+        title: extractedTitle,
+        anchorIndex: r.startIndex,
+        fullText: liveText || `${normCat.prefixLabel} ${liveNum}${extractedTitle ? `：${extractedTitle}` : ''}`,
         startIndex: r.startIndex,
         endIndex: r.endIndex,
       });
     }
   }
 
-  return out.sort((a, b) => (a.startIndex ?? 0) - (b.startIndex ?? 0));
+  // Fallback to metadata/resource captions if snapshot has no customRanges populated yet
+  if (out.length === 0) {
+    const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+    for (const cap of meta.captions ?? []) {
+      if (!cap || seenIds.has(cap.id)) continue;
+      const normCat = normalizeDocCaptionCategory(cap.category, cap.prefixLabel);
+      const seqNum = cap.seqNumber ?? cap.number ?? 1;
+      const anchor = cap.anchorIndex ?? cap.startIndex ?? 0;
+      out.push({
+        ...Tools.deepClone(cap),
+        category: normCat.categoryKey,
+        prefixLabel: cap.prefixLabel || normCat.prefixLabel,
+        seqNumber: seqNum,
+        number: seqNum,
+        anchorIndex: anchor,
+        startIndex: cap.startIndex ?? anchor,
+        fullText:
+          cap.fullText ||
+          `${cap.prefixLabel || normCat.prefixLabel} ${seqNum}${cap.title ? `：${cap.title}` : ''}`,
+      });
+    }
+  }
+
+  return out.sort((a, b) => a.anchorIndex - b.anchorIndex);
+}
+
+export function listDocCrossRefs(
+  snapshot: Partial<IDocumentData> | null | undefined
+): IDocCrossReference[] {
+  const body = snapshot?.body;
+  const stream = body?.dataStream ?? '';
+  const captions = listDocCaptions(snapshot);
+  const out: IDocCrossReference[] = [];
+  const seenIds = new Set<string>();
+
+  for (const r of body?.customRanges ?? []) {
+    const props = r.properties as Record<string, any> | undefined;
+    if (!props) continue;
+    const explicitXref = props.crossRef as IDocCrossReference | undefined;
+    const rawInstr = String(props.fieldInstr || props.field?.instrText || '').trim();
+    const isRefField = /^REF\s+/i.test(rawInstr);
+    if (!explicitXref && !isRefField) continue;
+
+    const tokens = rawInstr.replace(/^REF\s+/i, '').trim().split(/\s+/).filter(Boolean);
+    const refTargetToken = tokens[0] || explicitXref?.bookmarkName || explicitXref?.targetCaptionId || '';
+    const matchedCap = captions.find(
+      (c) =>
+        c.id === explicitXref?.targetCaptionId ||
+        c.id === refTargetToken ||
+        c.bookmarkName === refTargetToken
+    );
+    if (!explicitXref && !matchedCap && !refTargetToken.startsWith('_RefCap_') && !refTargetToken.startsWith('_Ref_')) {
+      continue;
+    }
+
+    const displayMode: DocCrossRefDisplayMode =
+      explicitXref?.displayMode ??
+      (tokens.includes('\\p')
+        ? 'pageNumber'
+        : tokens.includes('\\f')
+          ? 'fullCaption'
+          : 'labelAndNumber');
+    const liveRendered = stream
+      .slice(r.startIndex, r.endIndex + 1)
+      .replace(/[\r\n\u0000-\u001F]/g, '');
+    const id = explicitXref?.id || r.rangeId;
+    seenIds.add(id);
+    out.push({
+      id,
+      targetCaptionId: matchedCap?.id || explicitXref?.targetCaptionId || refTargetToken,
+      displayMode,
+      renderedText: liveRendered || explicitXref?.renderedText || '',
+      anchorIndex: r.startIndex,
+      bookmarkName: matchedCap?.bookmarkName || explicitXref?.bookmarkName || refTargetToken,
+      fieldId: r.rangeId,
+      startIndex: r.startIndex,
+      endIndex: r.endIndex,
+    });
+  }
+
+  if (out.length === 0) {
+    const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+    for (const xr of meta.crossRefs ?? []) {
+      if (!xr || seenIds.has(xr.id)) continue;
+      out.push({
+        ...Tools.deepClone(xr),
+        anchorIndex: xr.anchorIndex ?? xr.startIndex ?? 0,
+      });
+    }
+  }
+
+  return out.sort((a, b) => a.anchorIndex - b.anchorIndex);
 }
 
 export function insertCrossReferenceIntoSnapshot(
   sourceSnapshot: IDocumentData,
   targetBookmarkOrCaptionId: string,
-  offset?: number
-): { snapshot: IDocumentData; field: IDocFieldEntry; endOffset: number } | null {
-  if (!targetBookmarkOrCaptionId?.trim()) return null;
-  return insertDocFieldIntoSnapshot(
-    sourceSnapshot,
-    'REF',
-    targetBookmarkOrCaptionId.trim(),
-    offset
+  offset?: number,
+  options?: {
+    displayMode?: DocCrossRefDisplayMode;
+    prefixText?: string;
+  }
+): {
+  snapshot: IDocumentData;
+  field: IDocFieldEntry;
+  crossRef?: IDocCrossReference;
+  endOffset: number;
+} | null {
+  const rawTarget = targetBookmarkOrCaptionId?.trim();
+  if (!rawTarget || !sourceSnapshot.body) return null;
+
+  const displayMode: DocCrossRefDisplayMode = options?.displayMode ?? 'labelAndNumber';
+  const captions = listDocCaptions(sourceSnapshot);
+  const hitCap = captions.find((c) => c.id === rawTarget || c.bookmarkName === rawTarget);
+
+  let workingSnapshot = Tools.deepClone(sourceSnapshot);
+  let insertAt = clampSafeInsertOffset(workingSnapshot.body!, offset);
+
+  if (options?.prefixText) {
+    workingSnapshot.body = spliceDocumentBodySpan(
+      workingSnapshot.body!,
+      insertAt,
+      insertAt - 1,
+      options.prefixText
+    );
+    insertAt += options.prefixText.length;
+  }
+
+  if (!hitCap) {
+    return insertDocFieldIntoSnapshot(workingSnapshot, 'REF', `${rawTarget} \\h`, insertAt);
+  }
+
+  const bmName = hitCap.bookmarkName || `_RefCap_${hitCap.id.replace(/^cap_/, '')}`;
+  const modeSwitch =
+    displayMode === 'pageNumber' ? ' \\p \\h' : displayMode === 'fullCaption' ? ' \\f \\h' : ' \\h';
+  const instrArgs = `${bmName}${modeSwitch}`;
+  const instrText = `REF ${instrArgs}`;
+  const renderedText = formatCrossRefDisplayByMode(workingSnapshot, hitCap, displayMode);
+
+  const xrefId = `xref_${generateRandomId(6)}`;
+  const spliced = spliceDocumentBodySpan(
+    workingSnapshot.body!,
+    insertAt,
+    insertAt - 1,
+    renderedText,
+    {
+      textStyle: {
+        cl: { rgb: '#2C53F1' },
+        bg: { rgb: '#F3F5FF' },
+      },
+    }
   );
+
+  const fieldEntry: IDocFieldEntry = {
+    id: xrefId,
+    fieldType: 'REF',
+    instructionArgs: instrArgs,
+    instrText,
+    value: renderedText,
+    sourceKind: 'simple',
+    startIndex: insertAt,
+    endIndex: insertAt + Math.max(0, renderedText.length - 1),
+  };
+
+  const crossRefEntry: IDocCrossReference = {
+    id: xrefId,
+    targetCaptionId: hitCap.id,
+    displayMode,
+    renderedText,
+    anchorIndex: insertAt,
+    bookmarkName: bmName,
+    fieldId: xrefId,
+    startIndex: insertAt,
+    endIndex: insertAt + Math.max(0, renderedText.length - 1),
+  };
+
+  if (!spliced.customRanges) spliced.customRanges = [];
+  spliced.customRanges.push({
+    rangeId: xrefId,
+    rangeType: CustomRangeType.CUSTOM,
+    startIndex: fieldEntry.startIndex!,
+    endIndex: fieldEntry.endIndex!,
+    properties: {
+      yudaoBlockKind: 'docField',
+      fieldInstr: instrText,
+      fieldSimple: true,
+      field: Tools.deepClone(fieldEntry),
+      crossRef: Tools.deepClone(crossRefEntry),
+    },
+  });
+  spliced.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+  workingSnapshot.body = spliced;
+
+  const meta = readDocTemplateMetadataFromSnapshot(workingSnapshot);
+  const refreshedCrossRefs = listDocCrossRefs(workingSnapshot);
+  writeDocTemplateMetadataToSnapshot(workingSnapshot, {
+    ...meta,
+    docFields: {
+      ...(meta.docFields ?? {}),
+      [xrefId]: fieldEntry,
+    },
+    captions: listDocCaptions(workingSnapshot),
+    crossRefs: refreshedCrossRefs,
+  });
+
+  return {
+    snapshot: workingSnapshot,
+    field: fieldEntry,
+    crossRef: refreshedCrossRefs.find((x) => x.id === xrefId) ?? crossRefEntry,
+    endOffset: insertAt + renderedText.length,
+  };
+}
+
+export function buildTableOfFiguresEntries(
+  docData: Partial<IDocumentData> | null | undefined,
+  categoryFilter?: 'all' | DocCaptionCategory
+): IDocTableOfFiguresItem[] {
+  if (!docData) return [];
+  const captions = listDocCaptions(docData);
+  const filterKey =
+    categoryFilter && categoryFilter !== 'all'
+      ? normalizeDocCaptionCategory(categoryFilter).categoryKey
+      : null;
+
+  const out: IDocTableOfFiguresItem[] = [];
+  for (const cap of captions) {
+    const norm = normalizeDocCaptionCategory(cap.category, cap.prefixLabel);
+    if (filterKey && norm.categoryKey !== filterKey) continue;
+    const seq = cap.seqNumber ?? cap.number ?? 1;
+    const pfx = cap.prefixLabel || norm.prefixLabel;
+    const labelAndNumber = `${pfx} ${seq}`;
+    const fullCaption = cap.title ? `${labelAndNumber}：${cap.title}` : labelAndNumber;
+    const pageNumber = estimateDocOffsetPageNumber(docData, cap.anchorIndex ?? cap.startIndex ?? 0);
+    out.push({
+      captionId: cap.id,
+      category: norm.categoryKey,
+      prefixLabel: pfx,
+      seqNumber: seq,
+      title: cap.title || '',
+      labelAndNumber,
+      fullCaption,
+      pageNumber,
+      anchorIndex: cap.anchorIndex ?? cap.startIndex ?? 0,
+      formattedLine: `${fullCaption}\t${pageNumber}`,
+    });
+  }
+  return out;
+}
+
+export function insertTableOfFiguresIntoSnapshot(
+  sourceSnapshot: IDocumentData,
+  options?: {
+    offset?: number;
+    title?: string;
+    category?: 'all' | DocCaptionCategory;
+    showPageNumbers?: boolean;
+  }
+): { snapshot: IDocumentData; entries: IDocTableOfFiguresItem[]; endOffset: number } | null {
+  if (!sourceSnapshot.body) return null;
+  const nextSnapshot = Tools.deepClone(sourceSnapshot);
+  recalculateDocCaptionsAndCrossRefs(nextSnapshot);
+
+  const category = options?.category ?? 'all';
+  const showPageNumbers = options?.showPageNumbers ?? true;
+  const entries = buildTableOfFiguresEntries(nextSnapshot, category);
+  const headerTitle =
+    options?.title?.trim() ||
+    (category === 'all'
+      ? '图表目录'
+      : `${normalizeDocCaptionCategory(category).prefixLabel}目录`);
+
+  const lines: string[] = [headerTitle];
+  if (entries.length === 0) {
+    lines.push('（暂无题注条目）');
+  } else {
+    for (const item of entries) {
+      lines.push(showPageNumbers ? `${item.fullCaption}\t${item.pageNumber}` : item.fullCaption);
+    }
+  }
+  const tofStream = lines.join(DataStreamTreeTokenType.PARAGRAPH);
+  const body = nextSnapshot.body!;
+
+  const existingRange = (body.customRanges ?? []).find(
+    (r) => (r.properties as any)?.yudaoBlockKind === 'tableOfFigures'
+  );
+  if (existingRange && options?.offset === undefined) {
+    const updatedBody = spliceMultiParagraphBodySpan(
+      body,
+      existingRange.startIndex,
+      existingRange.endIndex,
+      tofStream,
+      {
+        targetRangeId: existingRange.rangeId,
+        updatedRangeProperties: {
+          yudaoBlockKind: 'tableOfFigures',
+          title: headerTitle,
+          category,
+          showPageNumbers,
+        },
+        textStyle: { fs: 10.5, cl: { rgb: '#31363F' } },
+      }
+    );
+    applyTableOfFiguresParagraphStyles(updatedBody, existingRange.startIndex, lines, showPageNumbers);
+    nextSnapshot.body = updatedBody;
+    return {
+      snapshot: nextSnapshot,
+      entries,
+      endOffset: existingRange.startIndex + tofStream.length,
+    };
+  }
+
+  const insertAt = clampSafeInsertOffset(body, options?.offset);
+  const sortedParas = [...(body.paragraphs ?? [])].sort((a, b) => a.startIndex - b.startIndex);
+  const hostIdx = sortedParas.findIndex((p) => p.startIndex >= insertAt);
+  const hostStart = hostIdx > 0 ? sortedParas[hostIdx - 1].startIndex + 1 : 0;
+  const needsLeadingBreak = insertAt > hostStart;
+
+  const fullChunk =
+    (needsLeadingBreak ? DataStreamTreeTokenType.PARAGRAPH : '') +
+    tofStream +
+    DataStreamTreeTokenType.PARAGRAPH;
+  const updatedBody = spliceMultiParagraphBodySpan(body, insertAt, insertAt - 1, fullChunk, {
+    textStyle: { fs: 10.5, cl: { rgb: '#31363F' } },
+  });
+
+  const blockStart = needsLeadingBreak ? insertAt + 1 : insertAt;
+  const blockEndInclusive = blockStart + tofStream.length - 1;
+  applyTableOfFiguresParagraphStyles(updatedBody, blockStart, lines, showPageNumbers);
+
+  if (!updatedBody.customRanges) updatedBody.customRanges = [];
+  updatedBody.customRanges.push({
+    rangeId: `tof_${generateRandomId(6)}`,
+    rangeType: CustomRangeType.CUSTOM,
+    startIndex: blockStart,
+    endIndex: blockEndInclusive,
+    properties: {
+      yudaoBlockKind: 'tableOfFigures',
+      title: headerTitle,
+      category,
+      showPageNumbers,
+    },
+  });
+  updatedBody.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+
+  nextSnapshot.body = updatedBody;
+  return {
+    snapshot: nextSnapshot,
+    entries,
+    endOffset: Math.min(Math.max(0, updatedBody.dataStream.length - 2), blockEndInclusive + 2),
+  };
+}
+
+function applyTableOfFiguresParagraphStyles(
+  body: IDocumentBody,
+  blockStart: number,
+  lines: string[],
+  showPageNumbers: boolean
+): void {
+  const titleEnd = blockStart + (lines[0]?.length ?? 0);
+  if (titleEnd > blockStart) {
+    body.textRuns = [
+      ...(body.textRuns ?? []).filter((r) => r.ed <= blockStart || r.st >= titleEnd),
+      { st: blockStart, ed: titleEnd, ts: { bl: 1, fs: 13, cl: { rgb: '#1B1C1F' } } },
+    ].sort((a, b) => a.st - b.st || a.ed - b.ed);
+  }
+  if (!showPageNumbers || !body.paragraphs) return;
+
+  const itemParaEnds = new Set<number>();
+  let cursor = blockStart;
+  lines.forEach((ln, idx) => {
+    const pEnd = cursor + ln.length;
+    if (idx > 0 && ln.includes('\t')) {
+      itemParaEnds.add(pEnd);
+    }
+    cursor = pEnd + 1;
+  });
+
+  body.paragraphs = body.paragraphs.map((p) =>
+    itemParaEnds.has(p.startIndex)
+      ? {
+          ...p,
+          paragraphStyle: {
+            ...((p.paragraphStyle as Record<string, unknown>) ?? {}),
+            yudaoTabStops: [{ positionPt: 440, alignment: 'right', leader: 'dot' }],
+          } as any,
+        }
+      : p
+  );
+}
+
+/**
+ * Automatically renumbers all `'figure'` (`图 1`, `图 2`...), `'table'` (`表 1`, `表 2`...), and `'equation'`
+ * captions in document order (`anchorIndex`), updates every `IDocCrossReference` & `REF` field text in
+ * `docData.body.dataStream` (e.g. `见图 1` -> `见图 2`), refreshes any in-document Table of Figures,
+ * and persists `YUDAO_DOCS_CAPTIONS` + `YUDAO_DOCS_CROSS_REFS` on `docData`.
+ */
+export function recalculateDocCaptionsAndCrossRefs(docData: IDocumentData): IDocumentData {
+  if (!docData?.body) return docData;
+
+  const counters: Record<DocCaptionCategoryKey, number> = {
+    figure: 0,
+    table: 0,
+    equation: 0,
+  };
+
+  // Pass 1: Renumber all live caption ranges in ascending `startIndex` (`anchorIndex`) order
+  const captionRangeIds = (docData.body.customRanges ?? [])
+    .filter((r) => (r.properties as any)?.yudaoBlockKind === 'caption')
+    .sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex)
+    .map((r) => r.rangeId);
+
+  for (const capRangeId of captionRangeIds) {
+    const liveBody = docData.body!;
+    const capRange = (liveBody.customRanges ?? []).find(
+      (r) => r.rangeId === capRangeId && (r.properties as any)?.yudaoBlockKind === 'caption'
+    );
+    if (!capRange) continue;
+
+    const rawCap = ((capRange.properties as any)?.caption ?? {}) as Partial<IDocCaptionEntry>;
+    const norm = normalizeDocCaptionCategory(rawCap.category, rawCap.prefixLabel);
+    const nextSeq = ++counters[norm.categoryKey];
+    const nextNumStr = String(nextSeq);
+    const seqInstrArgs = `${norm.ooxmlSeqIdent} \\* ARABIC`;
+    const seqInstrText = `SEQ ${seqInstrArgs}`;
+
+    // Locate the inner `SEQ` field range inside `[capRange.startIndex, capRange.endIndex]`
+    const seqRange = (liveBody.customRanges ?? []).find((r) => {
+      if (r.rangeId === rawCap.fieldId) return true;
+      if (r.startIndex < capRange.startIndex || r.endIndex > capRange.endIndex) return false;
+      const p = r.properties as Record<string, any> | undefined;
+      const instr = String(p?.fieldInstr || p?.field?.instrText || '');
+      return /^SEQ\b/i.test(instr.trim());
+    });
+
+    if (seqRange) {
+      const curNumStr = liveBody.dataStream
+        .slice(seqRange.startIndex, seqRange.endIndex + 1)
+        .replace(/[\r\n\u0000-\u001F]/g, '');
+      const nextSeqField: IDocFieldEntry = {
+        ...((seqRange.properties as any)?.field ?? {}),
+        id: seqRange.rangeId,
+        fieldType: 'SEQ',
+        instructionArgs: seqInstrArgs,
+        instrText: seqInstrText,
+        value: nextNumStr,
+        sourceKind: 'simple',
+        startIndex: seqRange.startIndex,
+        endIndex: seqRange.startIndex + nextNumStr.length - 1,
+      };
+      if (curNumStr !== nextNumStr) {
+        docData.body = spliceDocumentBodySpan(
+          liveBody,
+          seqRange.startIndex,
+          seqRange.endIndex,
+          nextNumStr,
+          {
+            targetRangeId: seqRange.rangeId,
+            updatedRangeProperties: {
+              yudaoBlockKind: 'docField',
+              fieldInstr: seqInstrText,
+              fieldSimple: true,
+              field: Tools.deepClone(nextSeqField),
+            },
+            textStyle: { fs: 10, bl: 1, cl: { rgb: '#31363F' } },
+          }
+        );
+      } else {
+        seqRange.properties = {
+          ...(seqRange.properties ?? {}),
+          yudaoBlockKind: 'docField',
+          fieldInstr: seqInstrText,
+          fieldSimple: true,
+          field: Tools.deepClone(nextSeqField),
+        };
+      }
+    } else {
+      // Direct caption line rewrite if inner SEQ range was absent
+      const expectedLine = `${norm.prefixLabel} ${nextNumStr}${rawCap.title ? `：${rawCap.title}` : ''}`;
+      const curLine = liveBody.dataStream
+        .slice(capRange.startIndex, capRange.endIndex + 1)
+        .replace(/[\r\n\u0000-\u001F]/g, '');
+      if (curLine !== expectedLine) {
+        docData.body = spliceDocumentBodySpan(
+          liveBody,
+          capRange.startIndex,
+          capRange.endIndex,
+          expectedLine,
+          {
+            targetRangeId: capRange.rangeId,
+            textStyle: { fs: 10, bl: 1, cl: { rgb: '#31363F' } },
+          }
+        );
+      }
+    }
+
+    // Sync updated `caption` properties on the re-shifted `capRange`
+    const refreshedCapRange = (docData.body!.customRanges ?? []).find(
+      (r) => r.rangeId === capRangeId && (r.properties as any)?.yudaoBlockKind === 'caption'
+    );
+    if (refreshedCapRange) {
+      const liveFull = docData.body!.dataStream
+        .slice(refreshedCapRange.startIndex, refreshedCapRange.endIndex + 1)
+        .replace(/[\r\n\u0000-\u001F]/g, '');
+      const cleanTitle =
+        rawCap.title !== undefined
+          ? rawCap.title
+          : liveFull.replace(/^[^：:]+[：:]\s*/, '').trim();
+      const bmName = rawCap.bookmarkName || `_RefCap_${capRangeId.replace(/^cap_/, '')}`;
+      const updatedCaption: IDocCaptionEntry = {
+        id: capRangeId,
+        category: norm.categoryKey,
+        prefixLabel: norm.prefixLabel,
+        seqNumber: nextSeq,
+        number: nextSeq,
+        title: cleanTitle,
+        anchorIndex: refreshedCapRange.startIndex,
+        fullText: liveFull || `${norm.prefixLabel} ${nextSeq}${cleanTitle ? `：${cleanTitle}` : ''}`,
+        bookmarkName: bmName,
+        fieldId: seqRange?.rangeId || rawCap.fieldId || '',
+        startIndex: refreshedCapRange.startIndex,
+        endIndex: refreshedCapRange.endIndex,
+      };
+      refreshedCapRange.properties = {
+        ...(refreshedCapRange.properties ?? {}),
+        yudaoBlockKind: 'caption',
+        caption: Tools.deepClone(updatedCaption),
+      };
+    }
+  }
+
+  // Pass 2: Refresh all Cross-Reference (`IDocCrossReference` & `REF`) spans in `docData.body.dataStream`
+  const captionsNow = listDocCaptions(docData);
+  const xrefRangeIds = (docData.body!.customRanges ?? [])
+    .filter((r) => {
+      const p = r.properties as Record<string, any> | undefined;
+      if (!p) return false;
+      if (p.crossRef) return true;
+      const instr = String(p.fieldInstr || p.field?.instrText || '').trim();
+      return /^REF\s+/i.test(instr);
+    })
+    .sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex)
+    .map((r) => r.rangeId);
+
+  for (const xrRangeId of xrefRangeIds) {
+    const liveBody = docData.body!;
+    const xrRange = (liveBody.customRanges ?? []).find((r) => r.rangeId === xrRangeId);
+    if (!xrRange) continue;
+    const props = (xrRange.properties ?? {}) as Record<string, any>;
+    const explicitXr = props.crossRef as IDocCrossReference | undefined;
+    const rawInstr = String(props.fieldInstr || props.field?.instrText || '').trim();
+    const tokens = rawInstr.replace(/^REF\s+/i, '').trim().split(/\s+/).filter(Boolean);
+    const refTarget = tokens[0] || explicitXr?.bookmarkName || explicitXr?.targetCaptionId || '';
+
+    const hitCap = captionsNow.find(
+      (c) =>
+        c.id === explicitXr?.targetCaptionId ||
+        c.id === refTarget ||
+        c.bookmarkName === refTarget
+    );
+    if (!hitCap) continue;
+
+    const displayMode: DocCrossRefDisplayMode =
+      explicitXr?.displayMode ??
+      (tokens.includes('\\p')
+        ? 'pageNumber'
+        : tokens.includes('\\f')
+          ? 'fullCaption'
+          : 'labelAndNumber');
+    const nextRendered = formatCrossRefDisplayByMode(docData, hitCap, displayMode);
+    const curRendered = liveBody.dataStream
+      .slice(xrRange.startIndex, xrRange.endIndex + 1)
+      .replace(/[\r\n\u0000-\u001F]/g, '');
+
+    const bmName = hitCap.bookmarkName || `_RefCap_${hitCap.id.replace(/^cap_/, '')}`;
+    const modeSwitch =
+      displayMode === 'pageNumber' ? ' \\p \\h' : displayMode === 'fullCaption' ? ' \\f \\h' : ' \\h';
+    const nextInstrArgs = `${bmName}${modeSwitch}`;
+    const nextInstrText = `REF ${nextInstrArgs}`;
+
+    const nextStart = xrRange.startIndex;
+    const nextEnd = nextStart + Math.max(0, nextRendered.length - 1);
+    const updatedField: IDocFieldEntry = {
+      ...(props.field ?? {}),
+      id: xrRangeId,
+      fieldType: 'REF',
+      instructionArgs: nextInstrArgs,
+      instrText: nextInstrText,
+      value: nextRendered,
+      sourceKind: props.field?.sourceKind ?? 'simple',
+      startIndex: nextStart,
+      endIndex: nextEnd,
+    };
+    const updatedXref: IDocCrossReference = {
+      id: explicitXr?.id || xrRangeId,
+      targetCaptionId: hitCap.id,
+      displayMode,
+      renderedText: nextRendered,
+      anchorIndex: nextStart,
+      bookmarkName: bmName,
+      fieldId: xrRangeId,
+      startIndex: nextStart,
+      endIndex: nextEnd,
+    };
+
+    const nextProps = {
+      ...props,
+      yudaoBlockKind: 'docField',
+      fieldInstr: nextInstrText,
+      fieldSimple: updatedField.sourceKind !== 'complex',
+      field: Tools.deepClone(updatedField),
+      crossRef: Tools.deepClone(updatedXref),
+    };
+
+    if (curRendered !== nextRendered) {
+      docData.body = spliceDocumentBodySpan(
+        liveBody,
+        xrRange.startIndex,
+        xrRange.endIndex,
+        nextRendered,
+        {
+          targetRangeId: xrRangeId,
+          updatedRangeProperties: nextProps,
+          textStyle: props.field?.preserveStyle
+            ? undefined
+            : { cl: { rgb: '#2C53F1' }, bg: { rgb: '#F3F5FF' } },
+        }
+      );
+    } else {
+      xrRange.properties = nextProps;
+    }
+  }
+
+  // Pass 3: Refresh existing Table of Figures block if present in document body
+  const tofRange = (docData.body!.customRanges ?? []).find(
+    (r) => (r.properties as any)?.yudaoBlockKind === 'tableOfFigures'
+  );
+  if (tofRange) {
+    const tProps = (tofRange.properties ?? {}) as Record<string, any>;
+    const cat = (tProps.category ?? 'all') as 'all' | DocCaptionCategory;
+    const showPg = tProps.showPageNumbers !== false;
+    const hdrTitle = String(tProps.title || '图表目录');
+    const items = buildTableOfFiguresEntries(docData, cat);
+    const lines = [hdrTitle];
+    if (items.length === 0) {
+      lines.push('（暂无题注条目）');
+    } else {
+      for (const it of items) {
+        lines.push(showPg ? `${it.fullCaption}\t${it.pageNumber}` : it.fullCaption);
+      }
+    }
+    const tofStream = lines.join(DataStreamTreeTokenType.PARAGRAPH);
+    const updatedBody = spliceMultiParagraphBodySpan(
+      docData.body!,
+      tofRange.startIndex,
+      tofRange.endIndex,
+      tofStream,
+      {
+        targetRangeId: tofRange.rangeId,
+        updatedRangeProperties: tProps,
+        textStyle: { fs: 10.5, cl: { rgb: '#31363F' } },
+      }
+    );
+    applyTableOfFiguresParagraphStyles(updatedBody, tofRange.startIndex, lines, showPg);
+    docData.body = updatedBody;
+  }
+
+  // Persist refreshed `captions`, `crossRefs`, `docFields`, and `bookmarks` into resources
+  const finalCaptions = listDocCaptions(docData);
+  const finalCrossRefs = listDocCrossRefs(docData);
+  const finalFieldsMap: Record<string, IDocFieldEntry> = {};
+  for (const f of listDocFields(docData)) {
+    finalFieldsMap[f.id] = f;
+  }
+  const meta = readDocTemplateMetadataFromSnapshot(docData);
+  writeDocTemplateMetadataToSnapshot(docData, {
+    ...meta,
+    docFields: finalFieldsMap,
+    captions: finalCaptions,
+    crossRefs: finalCrossRefs,
+    bookmarks: listDocBookmarks(docData),
+  });
+
+  return docData;
 }
 
 export function insertCitationIntoSnapshot(

@@ -48,15 +48,20 @@ import {
   type ISheetFloatingShape,
   type ISheetGoalSeekOptions,
   type ISheetGoalSeekResult,
+  type ISheetMacroStep,
   type ISheetOutlineGroup,
   type ISheetPivotConfig,
   type ISheetQueryParamField,
+  type ISheetRecordedMacro,
+  type ISheetScenario,
   type ISheetSlicerConfig,
   type ISheetSparklineConfig,
   type ISheetTemplateMetadata,
   type ISheetTimelineConfig,
+  YUDAO_SHEETS_MACROS,
   YUDAO_SHEETS_OUTLINES,
   YUDAO_SHEETS_PIVOTS,
+  YUDAO_SHEETS_SCENARIOS,
   YUDAO_SHEETS_SHAPES,
   YUDAO_SHEETS_SPARKLINES,
 } from '../types/sheet-report';
@@ -95,6 +100,12 @@ import {
   applyScenarioToWorkbookData,
   goalSeekWorkbookData,
 } from '../utils/sheet-formula-auditing';
+import {
+  applyWorkbookScenario,
+  normalizeSheetScenario,
+  readLiveUnitScenarios,
+  type SheetScenarioInput,
+} from '../utils/sheet-what-if';
 import {
   applyConditionPropertiesToWorksheet,
 } from '../utils/sheet-page-and-conditions';
@@ -1169,6 +1180,23 @@ function extractImportedWorkbookMetadata(
         }, {})
       : (sparkRes as Record<string, ISheetSparklineConfig[]>);
     merged = { ...(merged ?? {}), sparklines: Tools.deepClone(bySheet) };
+  }
+
+  const scenariosRes = readJsonResource(YUDAO_SHEETS_SCENARIOS);
+  if (Array.isArray(scenariosRes) && scenariosRes.length > 0 && !merged?.scenarioList?.length) {
+    const defaultSid = wbData.sheetOrder?.[0] ?? Object.keys(wbData.sheets ?? {})[0] ?? 'sheet-1';
+    merged = {
+      ...(merged ?? {}),
+      scenarioList: scenariosRes.map((s: any) => normalizeSheetScenario(s, defaultSid)),
+    };
+  }
+
+  const macrosRes = readJsonResource(YUDAO_SHEETS_MACROS);
+  if (Array.isArray(macrosRes) && macrosRes.length > 0 && !merged?.macros?.length) {
+    merged = {
+      ...(merged ?? {}),
+      macros: Tools.deepClone(macrosRes as ISheetRecordedMacro[]),
+    };
   }
 
   return merged;
@@ -2563,26 +2591,74 @@ export const GoalSeekSheetCommand: ICommand<IGoalSeekSheetCommandParams> = {
 
 export interface IApplySheetScenarioCommandParams {
   unitId?: string;
-  scenarioId: string;
+  scenarioId?: string;
+  scenario?: SheetScenarioInput;
 }
 
 export const ApplySheetScenarioCommand: ICommand<IApplySheetScenarioCommandParams> = {
   id: 'yudao-sheets.command.apply-scenario',
   type: CommandType.COMMAND,
   handler: (accessor, params) => {
-    if (!params?.scenarioId) return false;
+    if (!params?.scenarioId && !params?.scenario) return false;
     const workbook = getTargetWorkbook(accessor, params.unitId);
     if (!workbook) return false;
     const unitId = workbook.getUnitId();
-    const meta = accessor.get(ISheetTemplateService).getTemplateMetadata(unitId);
-    const sc = (meta.scenarios ?? []).find(
-      (s) => s.id === params.scenarioId || s.name === params.scenarioId
-    );
-    if (!sc) return false;
-    const nextWb = applyScenarioToWorkbookData(workbook.save(), sc);
-    const nextSheet = nextWb.sheets?.[sc.sheetId];
-    if (!nextSheet) return false;
-    return applyCompiledWorksheetAtomically(accessor, workbook, sc.sheetId, nextSheet);
+    const snap = workbook.save();
+    const defaultSid =
+      workbook.getActiveSheet()?.getSheetId() ?? snap.sheetOrder?.[0] ?? 'sheet-1';
+
+    let targetScenario: ISheetScenario | undefined;
+    if (params.scenario) {
+      targetScenario = normalizeSheetScenario(params.scenario, defaultSid);
+    } else if (params.scenarioId) {
+      const liveList = readLiveUnitScenarios(accessor, workbook);
+      targetScenario = liveList.find(
+        (s) => s.id === params.scenarioId || s.name === params.scenarioId
+      );
+      if (!targetScenario) {
+        try {
+          const meta = accessor.get(ISheetTemplateService).getTemplateMetadata(unitId);
+          const legacy = (meta.scenarios ?? []).find(
+            (s) => s.id === params.scenarioId || s.name === params.scenarioId
+          );
+          if (legacy) {
+            const legacyWb = applyScenarioToWorkbookData(snap, legacy);
+            const legacySheet = legacyWb.sheets?.[legacy.sheetId];
+            if (!legacySheet) return false;
+            return applyCompiledWorksheetAtomically(accessor, workbook, legacy.sheetId, legacySheet);
+          }
+        } catch {
+          // Optional template service
+        }
+      }
+    }
+
+    if (!targetScenario) return false;
+
+    const nextWb = applyWorkbookScenario(snap, targetScenario);
+    const affectedSheetIds = new Set<string>();
+    const primarySid = targetScenario.sheetId || defaultSid;
+    if (nextWb.sheets?.[primarySid]) {
+      affectedSheetIds.add(primarySid);
+    }
+    for (const sid of Object.keys(nextWb.sheets ?? {})) {
+      const beforeJson = JSON.stringify(snap.sheets?.[sid]?.cellData ?? {});
+      const afterJson = JSON.stringify(nextWb.sheets?.[sid]?.cellData ?? {});
+      if (beforeJson !== afterJson) {
+        affectedSheetIds.add(sid);
+      }
+    }
+
+    if (affectedSheetIds.size === 0) return true;
+    let allOk = true;
+    for (const sid of affectedSheetIds) {
+      const nextSheet = nextWb.sheets?.[sid];
+      if (nextSheet) {
+        const ok = applyCompiledWorksheetAtomically(accessor, workbook, sid, nextSheet);
+        if (!ok) allOk = false;
+      }
+    }
+    return allOk;
   },
 };
 

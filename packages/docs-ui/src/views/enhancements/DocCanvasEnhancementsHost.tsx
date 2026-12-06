@@ -13,6 +13,7 @@ import {
   DOC_SUPPORTED_CODE_LANGUAGES,
   type DocCalloutPreset,
   formatMiniSheetCellDisplay,
+  getDocLineNumberingFromSnapshot,
   IDocSdtService,
   InsertDocEndnoteCommand,
   InsertDocFootnoteCommand,
@@ -22,6 +23,7 @@ import {
   listDocNotesFromSnapshot,
   listDocQuotes,
   listLiveDocCharts,
+  listLiveSmartArts,
   miniSheetCellKey,
   normalizeDocCodeLanguageLabel,
   RemoveDocCalloutCommand,
@@ -29,7 +31,9 @@ import {
   RemoveDocCodeBlockCommand,
   RemoveDocMiniSheetCommand,
   RemoveDocQuoteCommand,
+  RemoveDocSmartArtCommand,
   renderDocChartSvg,
+  renderSmartArtSvg,
   tokenizeCodeLineForHighlight,
   UpdateDocCalloutCommand,
   UpdateDocCodeBlockCommand,
@@ -41,6 +45,7 @@ import { IDocsUIFeatureService } from '../../services/docs-ui-feature.service';
 import { DocChartEditorModal } from './DocChartEditorModal';
 import { DocMiniSheetModal } from './DocMiniSheetModal';
 import { DocSlashMenu } from './DocSlashMenu';
+import { DocSmartArtEditorModal } from './DocSmartArtEditorModal';
 
 const CALLOUT_VISUAL_THEMES: Record<
   DocCalloutPreset,
@@ -295,13 +300,20 @@ export const DocCanvasEnhancementsHost: React.FC = () => {
   const quotes = listDocQuotes(snapshot);
   const codeBlocks = listDocCodeBlocks(snapshot);
   const charts = listLiveDocCharts(snapshot);
+  const smartArts = listLiveSmartArts(snapshot);
   const miniSheets = listDocMiniSheets(snapshot);
+  const lineNumbering = getDocLineNumberingFromSnapshot(snapshot);
   const docNotes = listDocNotesFromSnapshot(snapshot);
   const footnotes = docNotes.filter((n) => n.noteType !== 'endnote');
   const endnotes = docNotes.filter((n) => n.noteType === 'endnote');
 
   const totalRichBlocks =
-    callouts.length + quotes.length + codeBlocks.length + charts.length + miniSheets.length;
+    callouts.length +
+    quotes.length +
+    codeBlocks.length +
+    charts.length +
+    smartArts.length +
+    miniSheets.length;
 
   const jumpToDocOffset = (offset?: number) => {
     if (typeof offset !== 'number') return;
@@ -358,6 +370,56 @@ export const DocCanvasEnhancementsHost: React.FC = () => {
 
       <DocChartEditorModal />
       <DocMiniSheetModal />
+      <DocSmartArtEditorModal />
+
+      {/* Live Left-Margin Line-Number Ruler Strip (`<w:lnNumType>`) */}
+      {lineNumbering.enabled && (
+        <div
+          className="yudao-doc-linenum-ruler"
+          data-testid="yudao-line-number-ruler"
+          title={`行号已启用 · 起始 ${lineNumbering.start ?? 1} · 步长 ${lineNumbering.countBy ?? 1} · ${
+            lineNumbering.restart === 'continuous'
+              ? '连续编号'
+              : lineNumbering.restart === 'newSection'
+                ? '每节重编'
+                : '每页重编'
+          }`}
+        >
+          {(() => {
+            const bodyParas = snapshot.body?.paragraphs ?? [];
+            const sortedParas = [...bodyParas].sort((a, b) => a.startIndex - b.startIndex);
+            const estimatedLines = Math.max(
+              6,
+              Math.min(
+                48,
+                sortedParas.reduce((acc, p, idx) => {
+                  const st = idx === 0 ? 0 : sortedParas[idx - 1]!.startIndex + 1;
+                  const len = Math.max(1, p.startIndex - st);
+                  return acc + Math.max(1, Math.ceil(len / 38));
+                }, 0)
+              )
+            );
+            const startNum = Math.max(1, lineNumbering.start ?? 1);
+            const step = Math.max(1, lineNumbering.countBy ?? 1);
+            const linesPerPage = 32;
+            return Array.from({ length: estimatedLines }, (_, idx) => {
+              const offsetInSeq =
+                lineNumbering.restart === 'continuous' ? idx : idx % linesPerPage;
+              const num = startNum + offsetInSeq;
+              const visible = step <= 1 ? true : num % step === 0;
+              return (
+                <div
+                  key={idx}
+                  className="yudao-doc-linenum-tick"
+                  data-line={num}
+                >
+                  {visible ? num : ''}
+                </div>
+              );
+            });
+          })()}
+        </div>
+      )}
 
       {/* Non-intrusive Live Rich Block Cards Companion Layer */}
       {totalRichBlocks > 0 && (
@@ -783,6 +845,73 @@ export const DocCanvasEnhancementsHost: React.FC = () => {
                     }}
                     dangerouslySetInnerHTML={{
                       __html: renderDocChartSvg({ ...ch, width: 260, height: 140 }),
+                    }}
+                  />
+                </div>
+              ))}
+
+              {/* 4b. Interactive SmartArt Node-Tree Diagrams */}
+              {smartArts.map((sa) => (
+                <div
+                  key={sa.id}
+                  data-testid={`yudao-smartart-card-${sa.id}`}
+                  onDoubleClick={() => {
+                    if (!isReadonly) featureService.openSmartArtEditor(sa.id);
+                  }}
+                  style={{
+                    border: '1px solid #e3e5ea',
+                    borderRadius: 6,
+                    background: '#ffffff',
+                    padding: 8,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                    cursor: isReadonly ? 'default' : 'pointer',
+                  }}
+                  title={isReadonly ? sa.title || '智能结构图示' : '双击编辑图示节点与布局'}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 600, color: '#1b1c1f' }}>
+                      {sa.title || '智能结构图示'} ({sa.layout})
+                    </span>
+                    {!isReadonly && (
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <button
+                          type="button"
+                          data-testid={`yudao-smartart-edit-${sa.id}`}
+                          className="yudao-doc-mini-btn is-soft-primary"
+                          style={{ padding: '1px 6px', fontSize: 10.5 }}
+                          onClick={() => featureService.openSmartArtEditor(sa.id)}
+                        >
+                          编辑图示节点
+                        </button>
+                        <button
+                          type="button"
+                          className="yudao-doc-mini-btn is-danger"
+                          style={{ padding: '1px 5px', fontSize: 10.5 }}
+                          onClick={() =>
+                            commandService.syncExecuteCommand(RemoveDocSmartArtCommand.id, {
+                              unitId,
+                              id: sa.id,
+                            })
+                          }
+                        >
+                          删除
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div
+                    style={{
+                      overflow: 'hidden',
+                      borderRadius: 4,
+                      background: '#f8fafc',
+                      maxHeight: 150,
+                      display: 'flex',
+                      justifyContent: 'center',
+                    }}
+                    dangerouslySetInnerHTML={{
+                      __html: renderSmartArtSvg({ ...sa, width: 260, height: 140 }),
                     }}
                   />
                 </div>

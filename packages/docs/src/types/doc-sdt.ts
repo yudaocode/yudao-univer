@@ -7,6 +7,11 @@ export const YUDAO_DOCS_CODE_BLOCKS = 'YUDAO_DOCS_CODE_BLOCKS';
 export const YUDAO_DOCS_CHARTS = 'YUDAO_DOCS_CHARTS';
 export const YUDAO_DOCS_FOOTNOTES = 'YUDAO_DOCS_FOOTNOTES';
 export const YUDAO_DOCS_MINI_SHEETS = 'YUDAO_DOCS_MINI_SHEETS';
+export const YUDAO_DOCS_REVISIONS = 'YUDAO_DOCS_REVISIONS';
+export const YUDAO_DOCS_SMARTART = 'YUDAO_DOCS_SMARTART';
+export const YUDAO_DOCS_LINE_NUMBERING = 'YUDAO_DOCS_LINE_NUMBERING';
+export const YUDAO_DOCS_CAPTIONS = 'YUDAO_DOCS_CAPTIONS';
+export const YUDAO_DOCS_CROSS_REFS = 'YUDAO_DOCS_CROSS_REFS';
 
 /**
  * Document working mode:
@@ -820,13 +825,19 @@ export interface IDocImageTransformSpec {
   wrapText?: string;
 }
 
-export type DocSmartArtLayout = 'process' | 'hierarchy' | 'cycle' | 'pyramid' | 'matrix';
+export type DocSmartArtLayout = 'process' | 'hierarchy' | 'cycle' | 'list' | 'pyramid' | 'matrix';
 
 export interface IDocSmartArtNode {
   id: string;
   label: string;
   subLabel?: string;
+  /** Optional alias for `subLabel` */
+  subtitle?: string;
   parentId?: string;
+  /** Optional nested child nodes (normalized alongside `parentId`) */
+  children?: IDocSmartArtNode[];
+  /** Optional per-node accent hex color */
+  color?: string;
 }
 
 export interface IDocSmartArtSpec {
@@ -834,8 +845,33 @@ export interface IDocSmartArtSpec {
   title?: string;
   layout: DocSmartArtLayout;
   nodes: IDocSmartArtNode[];
+  accentColor?: string;
   width?: number;
   height?: number;
+}
+
+export type IDocSmartArtConfig = IDocSmartArtSpec;
+
+export type DocLineNumberRestart = 'continuous' | 'newPage' | 'newSection';
+
+export interface IDocLineNumberingConfig {
+  enabled: boolean;
+  countBy?: number;
+  start?: number;
+  restart?: DocLineNumberRestart;
+  distanceDxa?: number;
+}
+
+export interface IDocReviewerCopyInput {
+  author: string;
+  date?: string;
+  doc: import('@univerjs/core').IDocumentData;
+}
+
+export interface IDocReviewerDocxInput {
+  author: string;
+  date?: string;
+  bytes: Uint8Array;
 }
 
 export type DocFieldType =
@@ -877,18 +913,50 @@ export interface IDocFieldEntry {
   endIndex?: number;
 }
 
-export type DocCaptionCategory = '图' | '表' | '公式';
+export type DocCaptionCategoryKey = 'figure' | 'table' | 'equation';
+export type DocCaptionCategory = DocCaptionCategoryKey | '图' | '表' | '公式';
 
 export interface IDocCaptionEntry {
   id: string;
   category: DocCaptionCategory;
+  prefixLabel: string;
+  seqNumber: number;
+  /** Alias synchronized with `seqNumber` for backward compatibility */
   number: number;
   title: string;
+  anchorIndex: number;
   fullText: string;
   bookmarkName: string;
   fieldId: string;
   startIndex?: number;
   endIndex?: number;
+}
+
+export type DocCrossRefDisplayMode = 'labelAndNumber' | 'fullCaption' | 'pageNumber';
+
+export interface IDocCrossReference {
+  id: string;
+  targetCaptionId: string;
+  displayMode: DocCrossRefDisplayMode;
+  renderedText: string;
+  anchorIndex: number;
+  bookmarkName?: string;
+  fieldId?: string;
+  startIndex?: number;
+  endIndex?: number;
+}
+
+export interface IDocTableOfFiguresItem {
+  captionId: string;
+  category: DocCaptionCategoryKey;
+  prefixLabel: string;
+  seqNumber: number;
+  title: string;
+  labelAndNumber: string;
+  fullCaption: string;
+  pageNumber: number;
+  anchorIndex: number;
+  formattedLine: string;
 }
 
 export interface IDocCitationSource {
@@ -1051,6 +1119,10 @@ export interface IDocTemplateMetadata {
   titleProperties?: Record<string, IDocTitleProperties>;
   /** Embedded live calculable mini-spreadsheets keyed by `id` */
   miniSheets?: Record<string, IDocMiniSheet>;
+  /** Page margin line numbering configuration (`<w:lnNumType>`) */
+  lineNumbering?: IDocLineNumberingConfig;
+  /** Live cross-references targeting auto-numbered captions (`REF _RefCap_... \h`) */
+  crossRefs?: IDocCrossReference[];
 }
 
 // ============================================================================

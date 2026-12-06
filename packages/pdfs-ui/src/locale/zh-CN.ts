@@ -34,6 +34,8 @@ const locale = {
       jsonExchange: 'JSON / pdfme',
       inspector: '属性与绑定',
       findReplace: '查找与替换',
+      splitExtract: '拆分提取',
+      cropPage: '页面裁切',
       previewPdf: '预览/导出PDF',
       printPdf: '打印PDF',
       toggleRuler: '标尺',

@@ -209,6 +209,21 @@ export const PdfFindReplaceIcon = createSvgIcon(
   </>
 );
 
+export const PdfSplitExtractIcon = createSvgIcon(
+  <>
+    <rect x="2" y="2.6" width="4.8" height="10.8" rx="0.9" strokeWidth="1.35" />
+    <rect x="9.2" y="2.6" width="4.8" height="10.8" rx="0.9" strokeWidth="1.35" />
+    <path d="M6.8 8H9.2" strokeWidth="1.35" strokeLinecap="round" />
+  </>
+);
+
+export const PdfCropPageIcon = createSvgIcon(
+  <>
+    <path d="M4.5 2V11.5H14" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M2 4.5H11.5V14" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+  </>
+);
+
 function createInlineIcon(children: React.ReactNode, size = 14): React.FC<{ style?: React.CSSProperties }> {
   return ({ style }) => (
     <svg
@@ -505,6 +520,30 @@ export const UiShieldLockIcon = createInlineIcon(
   14
 );
 
+export const UiStampSealIcon = createInlineIcon(
+  <>
+    <rect x="2.2" y="3.4" width="11.6" height="9.2" rx="2" />
+    <path d="M5.2 8.2L7 10L10.8 6.2" />
+  </>,
+  14
+);
+
+export const UiMessageReplyIcon = createInlineIcon(
+  <>
+    <path d="M2.5 3.2H13.5V10.8H6.5L3.2 13.5V10.8H2.5V3.2Z" />
+    <path d="M5.2 6.2H10.8M5.2 8.4H8.8" />
+  </>,
+  14
+);
+
+export const UiPptxSlideIcon = createInlineIcon(
+  <>
+    <rect x="2" y="2.8" width="12" height="8.6" rx="1.2" />
+    <path d="M8 11.4V13.8M5.2 13.8H10.8M5.2 5.8H8.2M5.2 8.2H10.8" />
+  </>,
+  14
+);
+
 export const PDF_ICON_MAP: IconMap = {
   PdfSelectCursorIcon,
   PdfHandPanIcon,
@@ -538,4 +577,6 @@ export const PDF_ICON_MAP: IconMap = {
   PdfGridIcon,
   PdfMarginIcon,
   PdfFindReplaceIcon,
+  PdfSplitExtractIcon,
+  PdfCropPageIcon,
 };

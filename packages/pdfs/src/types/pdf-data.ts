@@ -185,6 +185,56 @@ export interface IPdfCropBox {
   top: number;
   width: number;
   height: number;
+  leftPt?: number;
+  topPt?: number;
+  widthPt?: number;
+  heightPt?: number;
+}
+
+export type IPdfCropBoxInput =
+  | {
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+      leftPt?: number;
+      topPt?: number;
+      widthPt?: number;
+      heightPt?: number;
+    }
+  | {
+      leftPt: number;
+      topPt: number;
+      widthPt: number;
+      heightPt: number;
+      left?: number;
+      top?: number;
+      width?: number;
+      height?: number;
+    };
+
+export function resolvePdfCropBoxPt(
+  cropBox?: Partial<IPdfCropBox> | null
+): { left: number; top: number; width: number; height: number } | null {
+  if (!cropBox) return null;
+  const rawLeft = cropBox.left ?? cropBox.leftPt;
+  const rawTop = cropBox.top ?? cropBox.topPt;
+  const rawWidth = cropBox.width ?? cropBox.widthPt;
+  const rawHeight = cropBox.height ?? cropBox.heightPt;
+  if (
+    rawLeft === undefined &&
+    rawTop === undefined &&
+    rawWidth === undefined &&
+    rawHeight === undefined
+  ) {
+    return null;
+  }
+  return {
+    left: Math.max(0, Number(rawLeft) || 0),
+    top: Math.max(0, Number(rawTop) || 0),
+    width: Math.max(8, Number(rawWidth) || 8),
+    height: Math.max(8, Number(rawHeight) || 8),
+  };
 }
 
 export interface IPdfPage {
@@ -237,7 +287,7 @@ export enum PdfElementType {
   REDACTION = 'redaction',
 }
 
-export type PdfInteractionMode = 'select' | 'pan' | 'ink' | 'form';
+export type PdfInteractionMode = 'select' | 'pan' | 'ink' | 'form' | 'crop';
 
 export type PdfBarcodeFormat =
   | 'CODE128'
@@ -747,9 +797,13 @@ export interface IPdfListElement extends IPdfPageElementBase {
 
 export interface IPdfStampElement extends IPdfPageElementBase {
   type: PdfElementType.STAMP;
-  stampShape?: 'oval' | 'circle' | 'rect';
+  stampShape?: 'oval' | 'circle' | 'rect' | 'pill';
+  preset?: string;
   primaryText: string;
   secondaryText?: string;
+  signer?: string;
+  dateText?: string;
+  svgContent?: string;
   color?: string;
 }
 
@@ -777,13 +831,31 @@ export const PdfAnnotationType = {
 
 export type PdfAnnotationType = (typeof PdfAnnotationType)[keyof typeof PdfAnnotationType];
 
-export type PdfAnnotationStatus = 'open' | 'accepted' | 'rejected' | 'resolved';
+export type PdfAnnotationReviewStatus =
+  | 'open'
+  | 'accepted'
+  | 'rejected'
+  | 'completed'
+  | 'cancelled';
+
+export type PdfAnnotationStatus = PdfAnnotationReviewStatus | 'resolved';
 
 export interface IPdfAnnotationReply {
   id: string;
   author: string;
   content: string;
   createdAt: string;
+}
+
+export interface IPdfCommentThread {
+  id: string;
+  pageId?: string;
+  elementId?: string;
+  author: string;
+  content: string;
+  createdAt?: string;
+  reviewStatus?: PdfAnnotationReviewStatus;
+  replies?: IPdfAnnotationReply[];
 }
 
 export interface IPdfAnnotationElement extends IPdfPageElementBase {
@@ -794,6 +866,7 @@ export interface IPdfAnnotationElement extends IPdfPageElementBase {
   author?: string;
   comment?: string;
   status?: PdfAnnotationStatus;
+  reviewStatus?: PdfAnnotationReviewStatus;
   replies?: IPdfAnnotationReply[];
 }
 
@@ -1029,6 +1102,8 @@ export interface IPdfUnitMetadata {
   pdfACompliant?: boolean;
   /** Emit PDF/UA `/MarkInfo << /Marked true >>` & `/StructTreeRoot` tagged accessibility tree */
   accessibilityTagged?: boolean;
+  /** Optional threaded review comments */
+  commentThreads?: IPdfCommentThread[];
   /** True after `sanitizePdfUnit` strips hidden metadata */
   sanitized?: boolean;
   [key: string]: unknown;

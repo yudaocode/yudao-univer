@@ -12,10 +12,13 @@ import {
 import type { IPdfUnitPropsPatch, PdfUnitModel } from '../../models/pdf-unit-model';
 import { IPdfSelectionService } from '../../services/pdf-selection.service';
 import {
+  type IPdfAnnotationElement,
+  type IPdfAnnotationReply,
   type IPdfAttachment,
   type IPdfBatesConfig,
   type IPdfBookmarkItem,
   type IPdfCropBox,
+  type IPdfCropBoxInput,
   type IPdfHeaderFooterConfig,
   type IPdfLayer,
   type IPdfNativeTextSpan,
@@ -30,9 +33,11 @@ import {
   type IPdfUnitData,
   type IPdfWatermarkConfig,
   normalizeImageCrop,
+  type PdfAnnotationReviewStatus,
   type PdfAnnotationType,
   PdfElementType,
   type PdfPageRotation,
+  resolvePdfCropBoxPt,
   resolvePolygonNormalizedPoints,
 } from '../../types/pdf-data';
 import {
@@ -276,8 +281,12 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         type: PdfElementType.STAMP,
         name: partial?.name ?? '电子签章',
         stampShape: (partial as any)?.stampShape ?? 'oval',
+        ...((partial as any)?.preset ? { preset: (partial as any).preset } : {}),
         primaryText: (partial as any)?.primaryText ?? '芋道科技合同专用章',
         secondaryText: (partial as any)?.secondaryText ?? '已审核 · APPROVED',
+        ...((partial as any)?.signer ? { signer: (partial as any).signer } : {}),
+        ...((partial as any)?.dateText ? { dateText: (partial as any).dateText } : {}),
+        ...((partial as any)?.svgContent ? { svgContent: (partial as any).svgContent } : {}),
         color: (partial as any)?.color ?? '#dc2626',
         opacity: partial?.opacity ?? 0.88,
         transform: {
@@ -510,6 +519,14 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
               ? '#f97316'
               : '#ef4444';
       const isSticky = annotationType === 'stickyNote';
+      const resolvedReviewStatus: PdfAnnotationReviewStatus =
+        (partial as any)?.reviewStatus ??
+        ((partial as any)?.status === 'accepted' ||
+        (partial as any)?.status === 'rejected' ||
+        (partial as any)?.status === 'completed' ||
+        (partial as any)?.status === 'cancelled'
+          ? (partial as any).status
+          : 'open');
       return {
         id,
         type: PdfElementType.ANNOTATION,
@@ -519,7 +536,8 @@ function createDefaultElementByType(type: PdfElementType, partial?: Partial<IPdf
         opacity: partial?.opacity ?? (annotationType === 'highlight' ? 0.38 : 0.95),
         author: (partial as any)?.author ?? 'Reviewer',
         comment: (partial as any)?.comment ?? '',
-        status: (partial as any)?.status ?? 'open',
+        status: (partial as any)?.status ?? resolvedReviewStatus,
+        reviewStatus: resolvedReviewStatus,
         replies: Array.isArray((partial as any)?.replies) ? Tools.deepClone((partial as any).replies) : [],
         transform: {
           ...baseTransform,
@@ -645,6 +663,15 @@ export const UpdatePdfElementsCommand: ICommand<IUpdatePdfElementsCommandParams>
             ...((existing as any).style ?? {}),
             ...((item.patch as any).style ?? {}),
           };
+        }
+        if (merged.type === PdfElementType.ANNOTATION) {
+          const patchAny = item.patch as Partial<IPdfAnnotationElement>;
+          if (patchAny.status !== undefined && patchAny.reviewStatus === undefined) {
+            merged.reviewStatus =
+              patchAny.status === 'resolved' ? 'completed' : patchAny.status;
+          } else if (patchAny.reviewStatus !== undefined && patchAny.status === undefined) {
+            merged.status = patchAny.reviewStatus;
+          }
         }
         afterUpdates.push({ id: item.id, element: merged });
       }
@@ -1156,7 +1183,7 @@ export const RotatePdfPageCommand: ICommand<IRotatePdfPageCommandParams> = {
 export interface ISetPdfPageCropBoxCommandParams {
   unitId?: string;
   pageId?: string;
-  cropBox?: IPdfCropBox;
+  cropBox?: IPdfCropBox | IPdfCropBoxInput | null;
 }
 
 export const SetPdfPageCropBoxCommand: ICommand<ISetPdfPageCropBoxCommandParams> = {
@@ -1171,13 +1198,22 @@ export const SetPdfPageCropBoxCommand: ICommand<ISetPdfPageCropBoxCommandParams>
 
     const beforePage = Tools.deepClone(prevPage);
     const afterPage: IPdfPage = Tools.deepClone(prevPage);
-    if (params?.cropBox) {
-      afterPage.cropBox = {
-        left: Math.max(0, Number(params.cropBox.left) || 0),
-        top: Math.max(0, Number(params.cropBox.top) || 0),
-        width: Math.max(8, Number(params.cropBox.width) || 8),
-        height: Math.max(8, Number(params.cropBox.height) || 8),
-      };
+    const resolvedCrop = resolvePdfCropBoxPt(params?.cropBox ?? null);
+    if (resolvedCrop && params?.cropBox) {
+      const hasPtAliases =
+        'leftPt' in params.cropBox ||
+        'topPt' in params.cropBox ||
+        'widthPt' in params.cropBox ||
+        'heightPt' in params.cropBox;
+      afterPage.cropBox = hasPtAliases
+        ? {
+            ...resolvedCrop,
+            leftPt: resolvedCrop.left,
+            topPt: resolvedCrop.top,
+            widthPt: resolvedCrop.width,
+            heightPt: resolvedCrop.height,
+          }
+        : resolvedCrop;
     } else {
       delete afterPage.cropBox;
     }
@@ -2403,6 +2439,200 @@ export const UpdatePdfUnitPropsCommand: ICommand<IUpdatePdfUnitPropsCommandParam
         unitID: unitId,
         undoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId, patch: undoPatch } }],
         redoMutations: [{ id: UpdatePdfUnitPropsMutation.id, params: { unitId, patch: redoPatch } }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+function resolveAnnotationTarget(
+  unit: PdfUnitModel,
+  preferredPageId: string,
+  elementId: string
+): { pageId: string; element: IPdfAnnotationElement } | null {
+  const direct = unit.getElement(preferredPageId, elementId);
+  if (direct && direct.type === PdfElementType.ANNOTATION) {
+    return { pageId: preferredPageId, element: direct };
+  }
+  for (const pid of unit.getPageOrder()) {
+    const found = unit.getElement(pid, elementId);
+    if (found && found.type === PdfElementType.ANNOTATION) {
+      return { pageId: pid, element: found };
+    }
+  }
+  return null;
+}
+
+export interface IAddPdfAnnotationReplyCommandParams {
+  unitId?: string;
+  pageId?: string;
+  elementId: string;
+  reply?: Partial<IPdfAnnotationReply> & { content: string };
+  id?: string;
+  author?: string;
+  content?: string;
+  createdAt?: string;
+  onCreated?: (reply: IPdfAnnotationReply) => void;
+}
+
+export const AddPdfAnnotationReplyCommand: ICommand<IAddPdfAnnotationReplyCommandParams> = {
+  id: 'pdfs.command.add-annotation-reply',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.elementId) return false;
+    const rawContent = (params.reply?.content ?? params.content ?? '').trim();
+    if (!rawContent) return false;
+
+    const ctx = resolveContext(accessor, params.unitId, params.pageId);
+    if (!ctx) return false;
+    const target = resolveAnnotationTarget(ctx.unit, ctx.pageId, params.elementId);
+    if (!target) return false;
+
+    const newReply: IPdfAnnotationReply = {
+      id: params.reply?.id || params.id || `reply-${generateRandomId(6)}`,
+      author: (params.reply?.author ?? params.author ?? 'Reviewer').trim() || 'Reviewer',
+      content: rawContent,
+      createdAt: params.reply?.createdAt || params.createdAt || new Date().toISOString(),
+    };
+
+    const beforeEl = Tools.deepClone(target.element);
+    const afterEl: IPdfAnnotationElement = {
+      ...Tools.deepClone(target.element),
+      replies: [...Tools.deepClone(target.element.replies ?? []), Tools.deepClone(newReply)],
+    };
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoParams = {
+      unitId: ctx.unitId,
+      pageId: target.pageId,
+      updates: [{ id: target.element.id, element: afterEl }],
+    };
+    const undoParams = {
+      unitId: ctx.unitId,
+      pageId: target.pageId,
+      updates: [{ id: target.element.id, element: beforeEl }],
+    };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfElementsMutation.id, redoParams);
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfElementsMutation.id, params: undoParams }],
+        redoMutations: [{ id: UpdatePdfElementsMutation.id, params: redoParams }],
+      });
+      params.onCreated?.(Tools.deepClone(newReply));
+    }
+    return Boolean(result);
+  },
+};
+
+export interface IDeletePdfAnnotationReplyCommandParams {
+  unitId?: string;
+  pageId?: string;
+  elementId: string;
+  replyId: string;
+}
+
+export const DeletePdfAnnotationReplyCommand: ICommand<IDeletePdfAnnotationReplyCommandParams> = {
+  id: 'pdfs.command.delete-annotation-reply',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.elementId || !params?.replyId) return false;
+    const ctx = resolveContext(accessor, params.unitId, params.pageId);
+    if (!ctx) return false;
+    const target = resolveAnnotationTarget(ctx.unit, ctx.pageId, params.elementId);
+    if (!target) return false;
+
+    const prevReplies = target.element.replies ?? [];
+    if (!prevReplies.some((r) => r.id === params.replyId)) {
+      return false;
+    }
+
+    const beforeEl = Tools.deepClone(target.element);
+    const afterEl: IPdfAnnotationElement = {
+      ...Tools.deepClone(target.element),
+      replies: Tools.deepClone(prevReplies.filter((r) => r.id !== params.replyId)),
+    };
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoParams = {
+      unitId: ctx.unitId,
+      pageId: target.pageId,
+      updates: [{ id: target.element.id, element: afterEl }],
+    };
+    const undoParams = {
+      unitId: ctx.unitId,
+      pageId: target.pageId,
+      updates: [{ id: target.element.id, element: beforeEl }],
+    };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfElementsMutation.id, redoParams);
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfElementsMutation.id, params: undoParams }],
+        redoMutations: [{ id: UpdatePdfElementsMutation.id, params: redoParams }],
+      });
+    }
+    return Boolean(result);
+  },
+};
+
+const VALID_ANNOTATION_REVIEW_STATUSES = new Set<PdfAnnotationReviewStatus>([
+  'open',
+  'accepted',
+  'rejected',
+  'completed',
+  'cancelled',
+]);
+
+export interface ISetPdfAnnotationReviewStatusCommandParams {
+  unitId?: string;
+  pageId?: string;
+  elementId: string;
+  reviewStatus: PdfAnnotationReviewStatus;
+}
+
+export const SetPdfAnnotationReviewStatusCommand: ICommand<ISetPdfAnnotationReviewStatusCommandParams> = {
+  id: 'pdfs.command.set-annotation-review-status',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.elementId || !VALID_ANNOTATION_REVIEW_STATUSES.has(params.reviewStatus)) {
+      return false;
+    }
+    const ctx = resolveContext(accessor, params.unitId, params.pageId);
+    if (!ctx) return false;
+    const target = resolveAnnotationTarget(ctx.unit, ctx.pageId, params.elementId);
+    if (!target) return false;
+
+    const beforeEl = Tools.deepClone(target.element);
+    const afterEl: IPdfAnnotationElement = {
+      ...Tools.deepClone(target.element),
+      reviewStatus: params.reviewStatus,
+      status: params.reviewStatus,
+    };
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoParams = {
+      unitId: ctx.unitId,
+      pageId: target.pageId,
+      updates: [{ id: target.element.id, element: afterEl }],
+    };
+    const undoParams = {
+      unitId: ctx.unitId,
+      pageId: target.pageId,
+      updates: [{ id: target.element.id, element: beforeEl }],
+    };
+
+    const result = commandService.syncExecuteCommand(UpdatePdfElementsMutation.id, redoParams);
+    if (result) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: UpdatePdfElementsMutation.id, params: undoParams }],
+        redoMutations: [{ id: UpdatePdfElementsMutation.id, params: redoParams }],
       });
     }
     return Boolean(result);

@@ -1,3 +1,4 @@
+import { generateRandomId, Tools } from '@univerjs/core';
 import {
   decodePDFRawStream,
   degrees,
@@ -11,7 +12,14 @@ import {
   PDFRef,
   PDFStream,
 } from 'pdf-lib';
-import type { IPdfNativeTextSpan } from '../types/pdf-data';
+import type {
+  IPdfBookmarkItem,
+  IPdfNativeTextSpan,
+  IPdfPage,
+  IPdfPageElement,
+  IPdfUnitData,
+} from '../types/pdf-data';
+import { verifyAndDecryptPdfBytes } from './pdf-security';
 
 type PdfMat = [number, number, number, number, number, number];
 
@@ -1343,4 +1351,396 @@ export async function organizePdfBytes(
   }
 
   return await outDoc.save();
+}
+
+export interface IPdfParseRangeSpecOptions {
+  everyNPages?: number;
+}
+
+export interface IPdfSplitUnitPart {
+  label: string;
+  pageIndices: number[];
+  unit: IPdfUnitData;
+}
+
+export interface IPdfSplitBytesPart {
+  label: string;
+  pageCount: number;
+  bytes: Uint8Array;
+}
+
+export function formatPdfPageIndicesLabel(pageIndices: number[]): string {
+  if (pageIndices.length === 0) return '';
+  const runs: string[] = [];
+  let runStart = pageIndices[0] + 1;
+  let runPrev = runStart;
+
+  for (let i = 1; i < pageIndices.length; i++) {
+    const p = pageIndices[i] + 1;
+    if (p === runPrev + 1) {
+      runPrev = p;
+    } else {
+      runs.push(runStart === runPrev ? `${runStart}` : `${runStart}-${runPrev}`);
+      runStart = p;
+      runPrev = p;
+    }
+  }
+  runs.push(runStart === runPrev ? `${runStart}` : `${runStart}-${runPrev}`);
+  return runs.join(',');
+}
+
+function chunkEveryNIndices(indices: number[], everyNPages: number): number[][] {
+  const step = Math.floor(everyNPages);
+  if (!Number.isFinite(step) || step < 1) {
+    throw new Error(`[UniverPdfs] everyNPages must be an integer >= 1, received ${everyNPages}.`);
+  }
+  const chunks: number[][] = [];
+  for (let i = 0; i < indices.length; i += step) {
+    chunks.push(indices.slice(i, i + step));
+  }
+  return chunks;
+}
+
+/**
+ * Parses a page-range split specification into an array of 0-based page index groups (`number[][]`).
+ *
+ * Supported formats:
+ * - Comma/semicolon-separated 1-based groups: `"1-3, 5, 7-9"` -> `[[0, 1, 2], [4], [6, 7, 8]]`
+ * - Combined non-contiguous group with `+`: `"1-2+5, 3-4"` -> `[[0, 1, 4], [2, 3]]`
+ * - Open-ended trailing range: `"4-"` -> `[[3, ..., totalPages - 1]]`
+ * - Parity keywords: `"odd"` -> `[[0, 2, 4, ...]]`, `"even"` -> `[[1, 3, 5, ...]]`, `"all"` / `"*"`
+ * - Fixed-size chunking: `"every:2"` / `"every 2"` / `"every2"` / `"single"` or `options.everyNPages`
+ */
+export function parsePdfPageRangeSpec(
+  spec: string,
+  totalPages: number,
+  options?: IPdfParseRangeSpecOptions
+): number[][] {
+  if (totalPages <= 0) return [];
+  const allZeroBased = Array.from({ length: totalPages }, (_, i) => i);
+
+  if (options?.everyNPages !== undefined) {
+    const trimmedForChunk = (spec ?? '').trim();
+    if (!trimmedForChunk || /^(all|\*|every.*)$/i.test(trimmedForChunk)) {
+      return chunkEveryNIndices(allZeroBased, options.everyNPages);
+    }
+    const baseFlat = parsePdfPageRangeSpec(trimmedForChunk, totalPages).flat();
+    return chunkEveryNIndices(baseFlat, options.everyNPages);
+  }
+
+  const trimmed = (spec ?? '').trim();
+  if (!trimmed || trimmed.toLowerCase() === 'all' || trimmed === '*') {
+    return [allZeroBased];
+  }
+
+  const everyMatch =
+    /^every[\s:_-]*(\d+)(?:\s*pages?)?$/i.exec(trimmed) ??
+    /^(\d+)\s*n$/i.exec(trimmed);
+  if (everyMatch) {
+    const step = parseInt(everyMatch[1], 10);
+    return chunkEveryNIndices(allZeroBased, step);
+  }
+  if (/^(single|each)$/i.test(trimmed)) {
+    return chunkEveryNIndices(allZeroBased, 1);
+  }
+
+  const parseSingleClause = (clause: string): number[] => {
+    const lower = clause.toLowerCase();
+    if (lower === 'all' || lower === '*') {
+      return [...allZeroBased];
+    }
+    if (lower === 'odd') {
+      const odds: number[] = [];
+      for (let p = 1; p <= totalPages; p += 2) odds.push(p - 1);
+      return odds;
+    }
+    if (lower === 'even') {
+      const evens: number[] = [];
+      for (let p = 2; p <= totalPages; p += 2) evens.push(p - 1);
+      return evens;
+    }
+
+    const group: number[] = [];
+    const seen = new Set<number>();
+    const pushZeroBased = (oneBased: number) => {
+      if (oneBased < 1 || oneBased > totalPages) {
+        throw new Error(
+          `[UniverPdfs] Page number ${oneBased} is out of bounds (1..${totalPages}).`
+        );
+      }
+      const zeroIdx = oneBased - 1;
+      if (!seen.has(zeroIdx)) {
+        seen.add(zeroIdx);
+        group.push(zeroIdx);
+      }
+    };
+
+    const subTokens = clause
+      .split('+')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const sub of subTokens) {
+      const rangeMatch = /^(\d+)\s*-\s*(\d*)$/.exec(sub);
+      if (rangeMatch) {
+        const start = parseInt(rangeMatch[1], 10);
+        const end = rangeMatch[2] ? parseInt(rangeMatch[2], 10) : totalPages;
+        if (start < 1 || end < start || end > totalPages) {
+          throw new Error(
+            `[UniverPdfs] Invalid page range "${sub}" for ${totalPages}-page document.`
+          );
+        }
+        for (let p = start; p <= end; p++) {
+          pushZeroBased(p);
+        }
+        continue;
+      }
+      if (/^\d+$/.test(sub)) {
+        pushZeroBased(parseInt(sub, 10));
+        continue;
+      }
+      throw new Error(`[UniverPdfs] Invalid page range token "${sub}".`);
+    }
+
+    return group;
+  };
+
+  const clauses = trimmed
+    .split(/[,;]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const groups: number[][] = [];
+  for (const clause of clauses) {
+    const parsed = parseSingleClause(clause);
+    if (parsed.length > 0) {
+      groups.push(parsed);
+    }
+  }
+  return groups;
+}
+
+function resolveMultiSpecGroups(
+  specs: string[],
+  totalPages: number,
+  everyNPages?: number
+): Array<{ label: string; pageIndices: number[] }> {
+  if (totalPages <= 0) return [];
+  if (everyNPages !== undefined && (!specs || specs.length === 0)) {
+    return parsePdfPageRangeSpec('', totalPages, { everyNPages }).map((pageIndices) => ({
+      label: formatPdfPageIndicesLabel(pageIndices),
+      pageIndices,
+    }));
+  }
+  if (!Array.isArray(specs) || specs.length === 0) {
+    return [];
+  }
+  if (specs.length === 1) {
+    const groups = parsePdfPageRangeSpec(
+      specs[0],
+      totalPages,
+      everyNPages !== undefined ? { everyNPages } : undefined
+    );
+    return groups.map((pageIndices) => ({
+      label: formatPdfPageIndicesLabel(pageIndices),
+      pageIndices,
+    }));
+  }
+
+  const resolved: Array<{ label: string; pageIndices: number[] }> = [];
+  for (const rawSpec of specs) {
+    const trimmed = (rawSpec ?? '').trim();
+    if (!trimmed) continue;
+    const isChunkExpr =
+      /^every[\s:_-]*\d+/i.test(trimmed) ||
+      /^\d+\s*n$/i.test(trimmed) ||
+      /^(single|each)$/i.test(trimmed);
+    const subGroups = parsePdfPageRangeSpec(trimmed, totalPages);
+    if (isChunkExpr) {
+      for (const grp of subGroups) {
+        resolved.push({ label: formatPdfPageIndicesLabel(grp), pageIndices: grp });
+      }
+    } else if (subGroups.length === 1) {
+      resolved.push({
+        label: formatPdfPageIndicesLabel(subGroups[0]),
+        pageIndices: subGroups[0],
+      });
+    } else if (subGroups.length > 1) {
+      const merged: number[] = [];
+      const seen = new Set<number>();
+      for (const g of subGroups) {
+        for (const idx of g) {
+          if (!seen.has(idx)) {
+            seen.add(idx);
+            merged.push(idx);
+          }
+        }
+      }
+      if (merged.length > 0) {
+        resolved.push({
+          label: formatPdfPageIndicesLabel(merged),
+          pageIndices: merged,
+        });
+      }
+    }
+  }
+  return resolved;
+}
+
+function remapBookmarksForSplit(
+  bookmarks: IPdfBookmarkItem[] | undefined,
+  oldIdxToNewIdx: Map<number, number>
+): IPdfBookmarkItem[] {
+  if (!bookmarks?.length) return [];
+  const out: IPdfBookmarkItem[] = [];
+  for (const bm of bookmarks) {
+    const remappedChildren = remapBookmarksForSplit(bm.children, oldIdxToNewIdx);
+    const mappedIdx = oldIdxToNewIdx.get(bm.pageIndex);
+    if (mappedIdx !== undefined) {
+      out.push({
+        ...Tools.deepClone(bm),
+        pageIndex: mappedIdx,
+        ...(remappedChildren.length > 0 ? { children: remappedChildren } : { children: undefined }),
+      });
+    } else if (remappedChildren.length > 0) {
+      out.push(...remappedChildren);
+    }
+  }
+  return out;
+}
+
+/**
+ * Splits an `IPdfUnitData` snapshot into standalone `IPdfUnitData` units according to page-range specs.
+ */
+export function splitPdfUnitByRanges(
+  unitData: IPdfUnitData,
+  specs: string[],
+  options?: IPdfParseRangeSpecOptions
+): IPdfSplitUnitPart[] {
+  const srcPageOrder = unitData.document.pageOrder ?? [];
+  const totalPages = srcPageOrder.length;
+  const groups = resolveMultiSpecGroups(specs, totalPages, options?.everyNPages);
+  const srcNativeSpans =
+    unitData.metadata?.nativeTextSpansByPage ?? unitData.editState.nativeTextSpansByPage ?? {};
+  const srcBookmarks = unitData.bookmarks ?? unitData.metadata?.bookmarks;
+
+  return groups.map(({ label, pageIndices }, partIdx) => {
+    const pages: Record<string, IPdfPage> = {};
+    const pageOrder: string[] = [];
+    const elementsByPage: Record<string, Record<string, IPdfPageElement>> = {};
+    const elementOrderByPage: Record<string, string[]> = {};
+    const nativeTextSpansByPage: Record<string, IPdfNativeTextSpan[]> = {};
+    const oldIdxToNewIdx = new Map<number, number>();
+    const usedPageIds = new Set<string>();
+
+    pageIndices.forEach((origIdx, newIdx) => {
+      if (!oldIdxToNewIdx.has(origIdx)) {
+        oldIdxToNewIdx.set(origIdx, newIdx);
+      }
+      const origPageId = srcPageOrder[origIdx];
+      const origPage = unitData.document.pages[origPageId];
+      const targetPageId = usedPageIds.has(origPageId)
+        ? `${origPageId}-copy-${generateRandomId(4)}`
+        : origPageId;
+      usedPageIds.add(targetPageId);
+      pageOrder.push(targetPageId);
+
+      pages[targetPageId] = {
+        ...(origPage ? Tools.deepClone(origPage) : { id: targetPageId }),
+        id: targetPageId,
+        sourcePageNumber: origPage?.sourcePageNumber ?? origIdx + 1,
+      };
+
+      const origEls = unitData.editState.elementsByPage[origPageId] ?? {};
+      const origOrder = unitData.editState.elementOrderByPage[origPageId] ?? Object.keys(origEls);
+      elementsByPage[targetPageId] = Tools.deepClone(origEls);
+      elementOrderByPage[targetPageId] = [...origOrder];
+
+      const origSpans = srcNativeSpans[origPageId] ?? [];
+      if (origSpans.length > 0) {
+        nativeTextSpansByPage[targetPageId] = origSpans.map((sp) => ({
+          ...Tools.deepClone(sp),
+          pageId: targetPageId,
+          pageIndex: newIdx,
+        }));
+      }
+    });
+
+    const firstPage = pageOrder[0] ? pages[pageOrder[0]] : undefined;
+    const remappedBookmarks = remapBookmarksForSplit(srcBookmarks, oldIdxToNewIdx);
+    const nextMetadata = Tools.deepClone(unitData.metadata ?? {});
+    if (Object.keys(nativeTextSpansByPage).length > 0) {
+      nextMetadata.nativeTextSpansByPage = Tools.deepClone(nativeTextSpansByPage);
+    } else {
+      delete nextMetadata.nativeTextSpansByPage;
+    }
+    if (remappedBookmarks.length > 0) {
+      nextMetadata.bookmarks = Tools.deepClone(remappedBookmarks);
+    } else {
+      delete nextMetadata.bookmarks;
+    }
+
+    const splitUnit: IPdfUnitData = {
+      ...Tools.deepClone(unitData),
+      id: `${unitData.id || 'pdf'}-split-${partIdx + 1}-${generateRandomId(4)}`,
+      rev: 1,
+      name: `${unitData.name || 'Document'} (P${label})`,
+      document: {
+        ...Tools.deepClone(unitData.document),
+        pageSize: Tools.deepClone(firstPage?.pageSize ?? unitData.document.pageSize),
+        pages,
+        pageOrder,
+      },
+      editState: {
+        elementsByPage,
+        elementOrderByPage,
+        ...(unitData.editState.suppressedSourceIds
+          ? { suppressedSourceIds: [...unitData.editState.suppressedSourceIds] }
+          : {}),
+        ...(Object.keys(nativeTextSpansByPage).length > 0
+          ? { nativeTextSpansByPage: Tools.deepClone(nativeTextSpansByPage) }
+          : {}),
+      },
+      ...(remappedBookmarks.length > 0 ? { bookmarks: remappedBookmarks } : { bookmarks: undefined }),
+      metadata: nextMetadata,
+    };
+
+    return {
+      label,
+      pageIndices: [...pageIndices],
+      unit: splitUnit,
+    };
+  });
+}
+
+/**
+ * Splits an arbitrary PDF binary (`Uint8Array`, including password-encrypted PDFs when `options.password` is supplied)
+ * into standalone valid PDF binaries using `pdf-lib` `copyPages`.
+ */
+export async function splitPdfBytesByRanges(
+  pdfBytes: Uint8Array,
+  specs: string[],
+  options?: { password?: string; everyNPages?: number }
+): Promise<IPdfSplitBytesPart[]> {
+  const decryptedBytes = await verifyAndDecryptPdfBytes(pdfBytes, options?.password);
+  const srcDoc = await PDFDocument.load(decryptedBytes, { ignoreEncryption: true });
+  const totalPages = srcDoc.getPageCount();
+  const groups = resolveMultiSpecGroups(specs, totalPages, options?.everyNPages);
+  const outputs: IPdfSplitBytesPart[] = [];
+
+  for (const { label, pageIndices } of groups) {
+    const subDoc = await PDFDocument.create();
+    const copiedPages = await subDoc.copyPages(srcDoc, pageIndices);
+    for (const page of copiedPages) {
+      subDoc.addPage(page);
+    }
+    const bytes = await subDoc.save();
+    outputs.push({
+      label,
+      pageCount: pageIndices.length,
+      bytes,
+    });
+  }
+
+  return outputs;
 }

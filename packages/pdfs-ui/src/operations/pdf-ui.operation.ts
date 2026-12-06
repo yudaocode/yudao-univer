@@ -61,6 +61,23 @@ export const TogglePdfInspectorOperation: IOperation = {
   },
 };
 
+export interface IOpenPdfSplitModalOperationParams {
+  open?: boolean;
+}
+
+export const OpenPdfSplitModalOperation: IOperation<IOpenPdfSplitModalOperationParams> = {
+  id: 'pdfs-ui.operation.open-split-modal',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const selectionService = accessor.get(IPdfSelectionService);
+    selectionService.commitActiveEditing();
+    selectionService.setEditingElement(null);
+    const nextOpen = typeof params?.open === 'boolean' ? params.open : true;
+    selectionService.setSplitModalOpen(nextOpen);
+    return true;
+  },
+};
+
 export interface IOpenPdfPreviewOperationParams {
   tab?: PdfModalTabMode;
   ioModal?: IPdfIoModalConfig;
@@ -285,7 +302,10 @@ export const SetPdfInteractionModeOperation: IOperation<{ mode: PdfInteractionMo
     const featureService = accessor.get(IPdfsUIFeatureService);
     const sel = accessor.get(IPdfSelectionService);
     const targetMode = params?.mode ?? 'select';
-    if (!featureService.isEditorEnabled() && targetMode === 'ink') {
+    if (!featureService.isEditorEnabled() && (targetMode === 'ink' || targetMode === 'crop')) {
+      return false;
+    }
+    if (targetMode === 'crop' && !featureService.getFeatures().cropBox) {
       return false;
     }
     sel.setInteractionMode(

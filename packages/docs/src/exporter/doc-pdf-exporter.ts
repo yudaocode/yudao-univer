@@ -63,6 +63,7 @@ import {
 import { UNIVER_DOC_CHART_PALETTE } from '../utils/doc-charts-and-shapes';
 import {
   getColumnGroupConfigFromSnapshot,
+  getDocLineNumberingFromSnapshot,
   parseParagraphBorderLine,
 } from '../utils/doc-layout-and-typography';
 import {
@@ -73,6 +74,7 @@ import {
 import {
   findMergedMasterInTableRows,
   listLiveSmartArts,
+  normalizeSmartArtNodes,
 } from '../utils/doc-smartart-and-fields';
 import {
   evaluateDocTableFormulas,
@@ -555,43 +557,7 @@ function emitPdfVectorWidgetOps(
   }
 
   if (widget.smartArt) {
-    const sa = widget.smartArt;
-    const hPt = Math.max(110, sa.height ?? 160);
-    const boxBottom = baselineY - 4;
-    ops.push(`% SmartArt:${sa.layout}`);
-    ops.push('1 1 1 rg');
-    ops.push(`${fmtNum(x)} ${fmtNum(boxBottom)} ${fmtNum(widthPt)} ${fmtNum(hPt)} re f`);
-    ops.push('0.89 0.9 0.92 RG 0.8 w');
-    ops.push(`${fmtNum(x)} ${fmtNum(boxBottom)} ${fmtNum(widthPt)} ${fmtNum(hPt)} re S`);
-    if (sa.title) {
-      emitPdfMixedTextOps(ops, sa.title, x + 10, boxBottom + hPt - 16, 10, true, parseHexToPdfRgb('#1B1C1F'));
-    }
-    const nodes = sa.nodes ?? [];
-    const n = Math.max(1, nodes.length);
-    const padX = 12;
-    const gap = 8;
-    const nw = Math.max(36, (widthPt - padX * 2 - gap * (n - 1)) / n);
-    const nh = Math.min(48, Math.max(28, hPt - 40));
-    const ny = boxBottom + (hPt - nh) / 2 - (sa.title ? 4 : 0);
-    nodes.forEach((nd, idx) => {
-      const nx = x + padX + idx * (nw + gap);
-      const fill = idx === 0 ? parseHexToPdfRgb('#2C53F1') : parseHexToPdfRgb('#F3F5FF');
-      const stroke = parseHexToPdfRgb('#2C53F1');
-      const txtCol = idx === 0 ? { r: 1, g: 1, b: 1 } : parseHexToPdfRgb('#1B1C1F');
-      ops.push(`${fmtNum(fill.r)} ${fmtNum(fill.g)} ${fmtNum(fill.b)} rg`);
-      ops.push(`${fmtNum(stroke.r)} ${fmtNum(stroke.g)} ${fmtNum(stroke.b)} RG 0.9 w`);
-      ops.push(`${fmtNum(nx)} ${fmtNum(ny)} ${fmtNum(nw)} ${fmtNum(nh)} re B`);
-      const lw = measureTextWidthPt(nd.label, 8.5);
-      emitPdfMixedTextOps(
-        ops,
-        nd.label,
-        nx + Math.max(2, (nw - lw) / 2),
-        ny + nh / 2 - 3,
-        8.5,
-        true,
-        txtCol
-      );
-    });
+    emitPdfSmartArtWidgetOps(ops, widget.smartArt, x, baselineY - 4, widthPt);
     return;
   }
 
@@ -1110,6 +1076,183 @@ function resolvePdfUnderlineSpec(ul?: ITextStyle['ul']): {
   else if (custom === 'wave' || custom === 'wavy' || ul.t === TextDecoration.WAVE) style = 'wave';
   const color = ul.c !== 0 && ul.cl?.rgb ? parseHexToPdfRgb(ul.cl.rgb) : undefined;
   return { enabled: true, style, color };
+}
+
+function emitPdfSmartArtWidgetOps(
+  ops: string[],
+  sa: IDocSmartArtSpec,
+  x: number,
+  boxBottom: number,
+  widthPt: number
+): void {
+  const hPt = Math.max(110, sa.height ?? 160);
+  const accentHex = sa.accentColor || '#2C53F1';
+  const accentRgb = parseHexToPdfRgb(accentHex);
+  const softRgb = parseHexToPdfRgb('#F3F5FF');
+  const darkText = parseHexToPdfRgb('#1B1C1F');
+  const subText = parseHexToPdfRgb('#64748B');
+  const nodes = normalizeSmartArtNodes(sa.nodes);
+
+  ops.push('q');
+  ops.push(`% SmartArt:${sa.layout}`);
+  ops.push('1 1 1 rg');
+  ops.push(`${fmtNum(x)} ${fmtNum(boxBottom)} ${fmtNum(widthPt)} ${fmtNum(hPt)} re f`);
+  ops.push('0.89 0.9 0.92 RG 0.8 w');
+  ops.push(`${fmtNum(x)} ${fmtNum(boxBottom)} ${fmtNum(widthPt)} ${fmtNum(hPt)} re S`);
+  const topOffset = sa.title ? 22 : 10;
+  if (sa.title) {
+    emitPdfMixedTextOps(ops, sa.title, x + 10, boxBottom + hPt - 15, 10, true, darkText);
+  }
+  const innerTop = boxBottom + hPt - topOffset;
+  const innerH = Math.max(60, hPt - topOffset - 10);
+
+  if (sa.layout === 'hierarchy' && nodes.length > 0) {
+    const root = nodes[0]!;
+    const children = root.children?.length ? root.children : nodes.slice(1);
+    const rw = Math.min(130, widthPt - 40);
+    const rh = 28;
+    const rx = x + (widthPt - rw) / 2;
+    const ry = innerTop - rh - 4;
+    const rFill = parseHexToPdfRgb(root.color || accentHex);
+    ops.push(`${fmtNum(rFill.r)} ${fmtNum(rFill.g)} ${fmtNum(rFill.b)} rg`);
+    ops.push(`${fmtNum(rx)} ${fmtNum(ry)} ${fmtNum(rw)} ${fmtNum(rh)} re f`);
+    const rlw = measureTextWidthPt(root.label, 8.5);
+    emitPdfMixedTextOps(ops, root.label, rx + Math.max(3, (rw - rlw) / 2), ry + rh / 2 - 3, 8.5, true, {
+      r: 1,
+      g: 1,
+      b: 1,
+    });
+    if (children.length > 0) {
+      const cCount = children.length;
+      const padX = 12;
+      const gap = 8;
+      const cw = Math.max(38, (widthPt - padX * 2 - gap * (cCount - 1)) / cCount);
+      const ch = 28;
+      const cy = boxBottom + 12;
+      const midY = (ry + cy + ch) / 2;
+      ops.push(`${fmtNum(accentRgb.r)} ${fmtNum(accentRgb.g)} ${fmtNum(accentRgb.b)} RG 0.9 w`);
+      ops.push(`${fmtNum(x + widthPt / 2)} ${fmtNum(ry)} m ${fmtNum(x + widthPt / 2)} ${fmtNum(midY)} l S`);
+      children.forEach((child, idx) => {
+        const cx = x + padX + idx * (cw + gap);
+        const centerCx = cx + cw / 2;
+        ops.push(`${fmtNum(x + widthPt / 2)} ${fmtNum(midY)} m ${fmtNum(centerCx)} ${fmtNum(midY)} l ${fmtNum(centerCx)} ${fmtNum(cy + ch)} l S`);
+        const cStroke = parseHexToPdfRgb(child.color || accentHex);
+        ops.push(`${fmtNum(softRgb.r)} ${fmtNum(softRgb.g)} ${fmtNum(softRgb.b)} rg`);
+        ops.push(`${fmtNum(cStroke.r)} ${fmtNum(cStroke.g)} ${fmtNum(cStroke.b)} RG 0.9 w`);
+        ops.push(`${fmtNum(cx)} ${fmtNum(cy)} ${fmtNum(cw)} ${fmtNum(ch)} re B`);
+        const clw = measureTextWidthPt(child.label, 8);
+        emitPdfMixedTextOps(
+          ops,
+          child.label,
+          cx + Math.max(2, (cw - clw) / 2),
+          cy + (child.subLabel ? ch - 11 : ch / 2 - 3),
+          8,
+          true,
+          darkText
+        );
+        if (child.subLabel) {
+          const slw = measureTextWidthPt(child.subLabel, 6.8);
+          emitPdfMixedTextOps(ops, child.subLabel, cx + Math.max(2, (cw - slw) / 2), cy + 4, 6.8, false, subText);
+        }
+      });
+    }
+    ops.push('Q');
+    return;
+  }
+
+  if (sa.layout === 'matrix' && nodes.length > 0) {
+    const qNodes = nodes.slice(0, 4);
+    const padX = 12;
+    const gap = 8;
+    const cw = Math.max(48, (widthPt - padX * 2 - gap) / 2);
+    const ch = Math.max(26, (innerH - gap) / 2);
+    qNodes.forEach((nd, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const qx = x + padX + col * (cw + gap);
+      const qy = innerTop - (row + 1) * ch - row * gap;
+      const nStroke = parseHexToPdfRgb(nd.color || accentHex);
+      ops.push(`${fmtNum(softRgb.r)} ${fmtNum(softRgb.g)} ${fmtNum(softRgb.b)} rg`);
+      ops.push(`${fmtNum(nStroke.r)} ${fmtNum(nStroke.g)} ${fmtNum(nStroke.b)} RG 0.9 w`);
+      ops.push(`${fmtNum(qx)} ${fmtNum(qy)} ${fmtNum(cw)} ${fmtNum(ch)} re B`);
+      emitPdfMixedTextOps(ops, nd.label, qx + 8, qy + ch - 12, 8.5, true, darkText);
+      if (nd.subLabel) {
+        emitPdfMixedTextOps(ops, nd.subLabel, qx + 8, qy + 6, 7.2, false, subText);
+      }
+    });
+    ops.push('Q');
+    return;
+  }
+
+  if (sa.layout === 'list' && nodes.length > 0) {
+    const count = Math.min(5, nodes.length);
+    const gap = 5;
+    const rh = Math.max(18, (innerH - gap * (count - 1)) / count);
+    nodes.slice(0, count).forEach((nd, idx) => {
+      const ry = innerTop - (idx + 1) * rh - idx * gap;
+      const rx = x + 12;
+      const rw = widthPt - 24;
+      const barRgb = parseHexToPdfRgb(nd.color || accentHex);
+      ops.push(`${fmtNum(softRgb.r)} ${fmtNum(softRgb.g)} ${fmtNum(softRgb.b)} rg`);
+      ops.push(`${fmtNum(rx)} ${fmtNum(ry)} ${fmtNum(rw)} ${fmtNum(rh)} re f`);
+      ops.push(`${fmtNum(barRgb.r)} ${fmtNum(barRgb.g)} ${fmtNum(barRgb.b)} rg`);
+      ops.push(`${fmtNum(rx)} ${fmtNum(ry)} 4 ${fmtNum(rh)} re f`);
+      emitPdfMixedTextOps(ops, nd.label, rx + 10, ry + rh / 2 - 3, 8.5, true, darkText);
+      if (nd.subLabel) {
+        const lw = measureTextWidthPt(nd.label, 8.5);
+        emitPdfMixedTextOps(ops, nd.subLabel, rx + 18 + lw, ry + rh / 2 - 3, 7.5, false, subText);
+      }
+    });
+    ops.push('Q');
+    return;
+  }
+
+  const n = Math.max(1, nodes.length);
+  const padX = 12;
+  const gap = 10;
+  const nw = Math.max(36, (widthPt - padX * 2 - gap * (n - 1)) / n);
+  const nh = Math.min(48, Math.max(28, innerH - 12));
+  const ny = boxBottom + (innerH - nh) / 2 + 6;
+  nodes.forEach((nd, idx) => {
+    const nx = x + padX + idx * (nw + gap);
+    const nodeHex = nd.color || accentHex;
+    const fill = idx === 0 ? parseHexToPdfRgb(nodeHex) : softRgb;
+    const stroke = parseHexToPdfRgb(nodeHex);
+    const txtCol = idx === 0 ? { r: 1, g: 1, b: 1 } : darkText;
+    ops.push(`${fmtNum(fill.r)} ${fmtNum(fill.g)} ${fmtNum(fill.b)} rg`);
+    ops.push(`${fmtNum(stroke.r)} ${fmtNum(stroke.g)} ${fmtNum(stroke.b)} RG 0.9 w`);
+    ops.push(`${fmtNum(nx)} ${fmtNum(ny)} ${fmtNum(nw)} ${fmtNum(nh)} re B`);
+    const lw = measureTextWidthPt(nd.label, 8.5);
+    emitPdfMixedTextOps(
+      ops,
+      nd.label,
+      nx + Math.max(2, (nw - lw) / 2),
+      ny + (nd.subLabel ? nh - 13 : nh / 2 - 3),
+      8.5,
+      true,
+      txtCol
+    );
+    if (nd.subLabel) {
+      const slw = measureTextWidthPt(nd.subLabel, 7);
+      emitPdfMixedTextOps(
+        ops,
+        nd.subLabel,
+        nx + Math.max(2, (nw - slw) / 2),
+        ny + 5,
+        7,
+        false,
+        idx === 0 ? { r: 0.9, g: 0.94, b: 1 } : subText
+      );
+    }
+    if (idx < n - 1) {
+      const ax1 = nx + nw + 1.5;
+      const ax2 = nx + nw + gap - 1.5;
+      const ay = ny + nh / 2;
+      ops.push(`${fmtNum(accentRgb.r)} ${fmtNum(accentRgb.g)} ${fmtNum(accentRgb.b)} RG 1 w`);
+      ops.push(`${fmtNum(ax1)} ${fmtNum(ay)} m ${fmtNum(ax2)} ${fmtNum(ay)} l S`);
+    }
+  });
+  ops.push('Q');
 }
 
 function emitPdfUnderlineOps(
@@ -1909,10 +2052,24 @@ function paginateSingleDocToPdfPages(
     (options?.gutterPosition ?? printCfg.gutterPosition) === 'top' ? 'top' : 'left';
   const pagelessMode = Boolean(options?.pagelessMode ?? printCfg.pagelessMode);
   const autoHyphenation = Boolean(options?.autoHyphenation ?? printCfg.autoHyphenation);
-  const showLineNumbers = Boolean(options?.showLineNumbers ?? printCfg.showLineNumbers);
-  const lineNumberStart = Math.max(1, Number(options?.lineNumberStart ?? printCfg.lineNumberStart ?? 1) || 1);
-  const lineNumberCountBy = Math.max(1, Number(options?.lineNumberCountBy ?? printCfg.lineNumberCountBy ?? 1) || 1);
-  const lineNumberRestart = options?.lineNumberRestart ?? printCfg.lineNumberRestart ?? 'continuous';
+  const lnCfg = getDocLineNumberingFromSnapshot(snapshot);
+  const showLineNumbers = Boolean(
+    options?.showLineNumbers ?? (lnCfg.enabled || printCfg.showLineNumbers)
+  );
+  const lineNumberStart = Math.max(
+    1,
+    Number(options?.lineNumberStart ?? lnCfg.start ?? printCfg.lineNumberStart ?? 1) || 1
+  );
+  const lineNumberCountBy = Math.max(
+    1,
+    Number(options?.lineNumberCountBy ?? lnCfg.countBy ?? printCfg.lineNumberCountBy ?? 1) || 1
+  );
+  const lineNumberRestart =
+    options?.lineNumberRestart ?? lnCfg.restart ?? printCfg.lineNumberRestart ?? 'newPage';
+  const lineNumberOffsetPt = Math.max(
+    8,
+    Math.min(26, Math.round(((lnCfg.distanceDxa ?? 360) / 20) * 0.55))
+  );
   const pageBorder = !fieldsOnly ? (options?.pageBorder ?? printCfg.pageBorder) : undefined;
   const imageWatermarkDataUrl = fieldsOnly
     ? ''
@@ -2348,19 +2505,21 @@ function paginateSingleDocToPdfPages(
 
     if (countLineNumber && showLineNumbers && !fieldsOnly && activeColIdx === 0) {
       const curLn = globalLineNo++;
-      const shouldShow = lnRenderedIndex % lineNumberCountBy === 0;
+      const shouldShow =
+        lineNumberCountBy <= 1 ? true : curLn % lineNumberCountBy === 0;
       lnRenderedIndex++;
       if (shouldShow) {
         const lnStr = String(curLn);
         const lnW = measureTextWidthPt(lnStr, 8.5);
+        ops.push(`% LineNumber:${curLn}`);
         emitPdfMixedTextOps(
           ops,
           lnStr,
-          marginLeft - 10 - lnW,
+          marginLeft - lineNumberOffsetPt - lnW,
           baselineY + 1,
           8.5,
           false,
-          { r: 0.58, g: 0.64, b: 0.72 }
+          { r: 0.52, g: 0.58, b: 0.67 }
         );
       }
     }
@@ -3419,6 +3578,23 @@ function paginateSingleDocToPdfPages(
   // Emit column separators on final body page if multi-column
   if (colCount > 1 && pageSizes[pageSizes.length - 1]?.hasMultiColBody) {
     emitColumnSeparatorsOnCurrentPage(currentPageColTopY, Math.max(baseMarginBottom, 56));
+  }
+
+  // Render any standalone `YUDAO_DOCS_SMARTART` diagrams stored in metadata without inline `\b` customBlocks
+  if (!fieldsOnly && templateMeta.smartArts) {
+    const inlineBlockIds = new Set((body.customBlocks ?? []).map((b) => b.blockId));
+    for (const [saId, saSpec] of Object.entries(templateMeta.smartArts)) {
+      if (!saSpec || inlineBlockIds.has(saId)) continue;
+      const saH = Math.max(110, saSpec.height ?? 160);
+      const saW = Math.min(getContentWidth(), saSpec.width ?? 400);
+      if (!pagelessMode && cursorY - (saH + 12) < getEffectiveMarginBottom()) {
+        startNewPage();
+      }
+      const ops = currentOps();
+      const boxBottom = cursorY - saH - 4;
+      emitPdfSmartArtWidgetOps(ops, saSpec, marginLeft, boxBottom, saW);
+      cursorY = boxBottom - 8;
+    }
   }
 
   // Render handwritten signature (`signatureImageDataUrl`) at sign-off when provided

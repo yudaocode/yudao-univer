@@ -16,8 +16,10 @@ import {
   AddDocCascadeRuleCommand,
   ApplyDocMacrosCommand,
   AutoFitDocTableCommand,
+  BuildDocTableOfFiguresCommand,
   checkDocumentSpellingAndTerms,
   CleanUpDocFormattingCommand,
+  CombineDocRevisionsCommand,
   ConvertTableToTextCommand,
   ConvertTextToTableCommand,
   DeleteDocAreaCommand,
@@ -26,8 +28,11 @@ import {
   DeleteDocTableColumnCommand,
   DeleteDocTableRowCommand,
   type DocAreaMode,
+  type DocCaptionCategory,
+  type DocCrossRefDisplayMode,
   type DocEmptyRowStrategy,
   type DocInlineFormulaFormat,
+  type DocLineNumberRestart,
   type DocNoteNumberFormat,
   type DocSdtControlKind,
   type DocSdtLockPolicy,
@@ -37,6 +42,7 @@ import {
   FindAndReplaceDocTextCommand,
   getDocAreasFromSnapshot,
   getDocCascadeRulesFromSnapshot,
+  getDocLineNumberingFromSnapshot,
   getDocNoteSettingsFromSnapshot,
   getDocumentStatistics,
   getParagraphPagination,
@@ -45,10 +51,13 @@ import {
   IDocAiCopilotService,
   type IDocDatasetGroup,
   IDocIoService,
+  type IDocReviewerCopyInput,
   type IDocSdtControlSpec,
   IDocSdtService,
   InsertDocAreaCommand,
   InsertDocBookmarkCommand,
+  InsertDocCaptionCommand,
+  InsertDocCrossRefCommand,
   InsertDocEndnoteCommand,
   InsertDocFootnoteCommand,
   InsertDocInlineFormulaCommand,
@@ -57,17 +66,22 @@ import {
   InsertDocTableRowCommand,
   InsertHorizontalDividerCommand,
   listDocBookmarks,
+  listDocCaptions,
+  listDocCrossRefs,
   listDocInlineFormulas,
   listDocMiniSheets,
   listDocNotesFromSnapshot,
   listDocSdtControls,
   listDocTables,
   listLiveDocCharts,
+  listLiveSmartArts,
   MergeDocTableCellsCommand,
   parseDateRangePair,
+  parseDocxBytesToDocData,
   RecalculateDocInlineFormulasCommand,
   RecalculateDocTableFormulasCommand,
   RecordDocRevisionCommand,
+  RefreshDocCaptionsAndCrossRefsCommand,
   RemoveDocBookmarkCommand,
   RemoveDocCascadeRuleCommand,
   ReplaceDocUnitSnapshotCommand,
@@ -77,6 +91,7 @@ import {
   SaveDocVersionCommand,
   SetDocActiveRoleCommand,
   SetDocAreaPropertiesCommand,
+  SetDocLineNumberingCommand,
   SetDocModeCommand,
   SetDocNoteSettingsCommand,
   SetDocTableBorderPresetCommand,
@@ -219,6 +234,13 @@ export const DocInspectorPanel: React.FC = () => {
   const [customDelim, setCustomDelim] = useState(',');
   const [delimTextInput, setDelimTextInput] = useState('');
   const [tableCellFormulaInput, setTableCellFormulaInput] = useState('=SUM(ABOVE)');
+  const [captionCategoryInput, setCaptionCategoryInput] = useState<DocCaptionCategory>('figure');
+  const [captionTitleInput, setCaptionTitleInput] = useState('');
+  const [selectedCrossRefCapId, setSelectedCrossRefCapId] = useState('');
+  const [crossRefDisplayMode, setCrossRefDisplayMode] =
+    useState<DocCrossRefDisplayMode>('labelAndNumber');
+  const [combineAuthorsInput, setCombineAuthorsInput] = useState('法务张工,财务李工');
+  const [combineStatusTip, setCombineStatusTip] = useState('');
   const versionsTick = useObservable(sdtService.versionsChange$, '');
 
   useEffect(() => {
@@ -268,9 +290,13 @@ export const DocInspectorPanel: React.FC = () => {
   const controls = listDocSdtControls(snapshot, { includeSegments: true });
   const tables = listDocTables(snapshot);
   const liveCharts = listLiveDocCharts(snapshot);
+  const liveSmartArts = listLiveSmartArts(snapshot);
   const miniSheets = listDocMiniSheets(snapshot);
   const inlineFormulas = listDocInlineFormulas(snapshot);
   const bookmarks = listDocBookmarks(snapshot);
+  const captions = listDocCaptions(snapshot);
+  const crossRefs = listDocCrossRefs(snapshot);
+  const lineNumbering = getDocLineNumberingFromSnapshot(snapshot);
   const docNotes = listDocNotesFromSnapshot(snapshot);
   const fnSettings = getDocNoteSettingsFromSnapshot(snapshot, 'footnote');
   const docAreas = getDocAreasFromSnapshot(snapshot);
@@ -1498,11 +1524,11 @@ export const DocInspectorPanel: React.FC = () => {
           </div>
         </div>
 
-        {/* Embedded Native OOXML Charts & Live Calculable Mini-Sheets Card */}
+        {/* Embedded Native OOXML Charts, SmartArt & Live Calculable Mini-Sheets Card */}
         <div className="yudao-doc-section" data-testid="yudao-charts-minisheets-card">
           <div className="yudao-doc-section-title">
             <span>
-              内嵌图表与实时计算表 ({liveCharts.length + miniSheets.length})
+              内嵌图表、智能图示与计算表 ({liveCharts.length + liveSmartArts.length + miniSheets.length})
             </span>
             <div style={{ display: 'flex', gap: 4 }}>
               <button
@@ -1516,6 +1542,15 @@ export const DocInspectorPanel: React.FC = () => {
               </button>
               <button
                 type="button"
+                data-testid="yudao-inspector-new-smartart"
+                className="yudao-doc-mini-btn is-soft-primary"
+                style={{ padding: '2px 6px', fontSize: 10.5 }}
+                onClick={() => featureService.openSmartArtEditor('__new__')}
+              >
+                + 智能图示
+              </button>
+              <button
+                type="button"
                 data-testid="yudao-inspector-new-minisheet"
                 className="yudao-doc-mini-btn is-soft-primary"
                 style={{ padding: '2px 6px', fontSize: 10.5 }}
@@ -1525,9 +1560,9 @@ export const DocInspectorPanel: React.FC = () => {
               </button>
             </div>
           </div>
-          {liveCharts.length === 0 && miniSheets.length === 0 ? (
+          {liveCharts.length === 0 && liveSmartArts.length === 0 && miniSheets.length === 0 ? (
             <div style={{ fontSize: 11, color: '#7d8698' }}>
-              支持原生 Word OOXML 图表双向往返及可实时公式计算的内嵌电子表格。
+              支持原生 Word OOXML 图表、SmartArt 层级结构图示及实时公式计算表。
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -1555,6 +1590,33 @@ export const DocInspectorPanel: React.FC = () => {
                     onClick={() => featureService.openChartEditor(ch.id)}
                   >
                     编辑图表数据
+                  </button>
+                </div>
+              ))}
+              {liveSmartArts.map((sa) => (
+                <div
+                  key={sa.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '4px 8px',
+                    borderRadius: 6,
+                    background: '#ffffff',
+                    border: '1px solid #e3e5ea',
+                  }}
+                >
+                  <span style={{ fontSize: 11.5, color: '#1b1c1f', fontWeight: 500 }}>
+                    {sa.title || '智能结构图示'} ({sa.layout})
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`yudao-inspector-edit-smartart-${sa.id}`}
+                    className="yudao-doc-mini-btn is-soft-primary"
+                    style={{ padding: '2px 7px', fontSize: 10.5 }}
+                    onClick={() => featureService.openSmartArtEditor(sa.id)}
+                  >
+                    编辑图示节点
                   </button>
                 </div>
               ))}
@@ -1933,6 +1995,317 @@ export const DocInspectorPanel: React.FC = () => {
         </div>
         )}
 
+        {/* Page Margin Line Numbers (`正文页边行号 <w:lnNumType>`) */}
+        <div className="yudao-doc-section" data-testid="yudao-line-numbering-card">
+          <div className="yudao-doc-section-title">
+            <span>正文页边行号 (&lt;w:lnNumType&gt;)</span>
+            <span
+              style={{
+                fontSize: 10.5,
+                padding: '1px 6px',
+                borderRadius: 999,
+                background: lineNumbering.enabled ? '#f3f5ff' : '#eeeff1',
+                color: lineNumbering.enabled ? '#2c53f1' : '#7d8698',
+                fontWeight: 500,
+              }}
+            >
+              {lineNumbering.enabled ? '已启用' : '未启用'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                data-testid="yudao-linenum-enable-checkbox"
+                checked={Boolean(lineNumbering.enabled)}
+                onChange={(e) =>
+                  commandService.syncExecuteCommand(SetDocLineNumberingCommand.id, {
+                    unitId: unit.getUnitId(),
+                    config: {
+                      ...lineNumbering,
+                      enabled: e.target.checked,
+                    },
+                  })
+                }
+              />
+              <span>启用行号</span>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+              <span style={{ color: '#4e5565' }}>起始号</span>
+              <input
+                type="number"
+                min={1}
+                data-testid="yudao-linenum-start-input"
+                value={lineNumbering.start ?? 1}
+                onChange={(e) =>
+                  commandService.syncExecuteCommand(SetDocLineNumberingCommand.id, {
+                    unitId: unit.getUnitId(),
+                    config: {
+                      ...lineNumbering,
+                      enabled: Boolean(lineNumbering.enabled ?? true),
+                      start: Math.max(1, Number(e.target.value) || 1),
+                    },
+                  })
+                }
+                style={{
+                  width: 54,
+                  fontSize: 11,
+                  padding: '2px 5px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 4,
+                  background: '#ffffff',
+                }}
+              />
+            </label>
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, flex: 1 }}>
+              <span style={{ color: '#4e5565', whiteSpace: 'nowrap' }}>步长</span>
+              <select
+                data-testid="yudao-linenum-step-select"
+                value={lineNumbering.countBy ?? 1}
+                onChange={(e) =>
+                  commandService.syncExecuteCommand(SetDocLineNumberingCommand.id, {
+                    unitId: unit.getUnitId(),
+                    config: {
+                      ...lineNumbering,
+                      enabled: Boolean(lineNumbering.enabled ?? true),
+                      countBy: Math.max(1, Number(e.target.value) || 1),
+                    },
+                  })
+                }
+                style={{
+                  flex: 1,
+                  fontSize: 11,
+                  padding: '3px 5px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 4,
+                  background: '#ffffff',
+                }}
+              >
+                <option value={1}>1 (逐行显示)</option>
+                <option value={5}>5 (每 5 行)</option>
+                <option value={10}>10 (每 10 行)</option>
+              </select>
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, flex: 1.3 }}>
+              <span style={{ color: '#4e5565', whiteSpace: 'nowrap' }}>重编方式</span>
+              <select
+                data-testid="yudao-linenum-restart-select"
+                value={lineNumbering.restart ?? 'newPage'}
+                onChange={(e) =>
+                  commandService.syncExecuteCommand(SetDocLineNumberingCommand.id, {
+                    unitId: unit.getUnitId(),
+                    config: {
+                      ...lineNumbering,
+                      enabled: Boolean(lineNumbering.enabled ?? true),
+                      restart: e.target.value as DocLineNumberRestart,
+                    },
+                  })
+                }
+                style={{
+                  flex: 1,
+                  fontSize: 11,
+                  padding: '3px 5px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 4,
+                  background: '#ffffff',
+                }}
+              >
+                <option value="newPage">每页重编</option>
+                <option value="continuous">连续编号</option>
+                <option value="newSection">每节重编</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        {/* Auto-Numbered Captions, Table of Figures & Cross-References */}
+        <div className="yudao-doc-section" data-testid="yudao-captions-xrefs-card">
+          <div className="yudao-doc-section-title">
+            <span>题注、图表目录与交叉引用 ({captions.length})</span>
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button
+                type="button"
+                data-testid="yudao-refresh-captions-xrefs-btn"
+                className="yudao-doc-mini-btn"
+                style={{ padding: '2px 6px', fontSize: 10.5 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(RefreshDocCaptionsAndCrossRefsCommand.id, {
+                    unitId: unit.getUnitId(),
+                  })
+                }
+              >
+                刷新编号
+              </button>
+              <button
+                type="button"
+                data-testid="yudao-build-tof-btn"
+                className="yudao-doc-mini-btn is-soft-primary"
+                style={{ padding: '2px 6px', fontSize: 10.5 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(BuildDocTableOfFiguresCommand.id, {
+                    unitId: unit.getUnitId(),
+                    category: 'all',
+                  })
+                }
+              >
+                生成图表目录
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: 4 }}>
+            <select
+              data-testid="yudao-caption-category-select"
+              value={captionCategoryInput}
+              onChange={(e) => setCaptionCategoryInput(e.target.value as DocCaptionCategory)}
+              style={{
+                width: 76,
+                fontSize: 11,
+                padding: '3px 4px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                background: '#ffffff',
+              }}
+            >
+              <option value="figure">图</option>
+              <option value="table">表</option>
+              <option value="equation">公式</option>
+            </select>
+            <input
+              type="text"
+              data-testid="yudao-caption-title-input"
+              placeholder="题注标题（如：系统总体架构）"
+              value={captionTitleInput}
+              onChange={(e) => setCaptionTitleInput(e.target.value)}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                background: '#ffffff',
+              }}
+            />
+            <button
+              type="button"
+              data-testid="yudao-insert-caption-btn"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() => {
+                commandService.syncExecuteCommand(InsertDocCaptionCommand.id, {
+                  unitId: unit.getUnitId(),
+                  category: captionCategoryInput,
+                  title: captionTitleInput.trim(),
+                });
+                setCaptionTitleInput('');
+              }}
+            >
+              + 题注
+            </button>
+          </div>
+
+          {captions.length > 0 && (
+            <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+              <select
+                data-testid="yudao-xref-target-select"
+                value={
+                  captions.some((c) => c.id === selectedCrossRefCapId)
+                    ? selectedCrossRefCapId
+                    : captions[0]!.id
+                }
+                onChange={(e) => setSelectedCrossRefCapId(e.target.value)}
+                style={{
+                  flex: 1.2,
+                  fontSize: 11,
+                  padding: '3px 5px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 6,
+                  background: '#ffffff',
+                }}
+              >
+                {captions.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.prefixLabel} {c.seqNumber}
+                    {c.title ? `：${c.title}` : ''}
+                  </option>
+                ))}
+              </select>
+              <select
+                data-testid="yudao-xref-mode-select"
+                value={crossRefDisplayMode}
+                onChange={(e) => setCrossRefDisplayMode(e.target.value as DocCrossRefDisplayMode)}
+                style={{
+                  width: 90,
+                  fontSize: 11,
+                  padding: '3px 4px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 6,
+                  background: '#ffffff',
+                }}
+              >
+                <option value="labelAndNumber">标签+编号</option>
+                <option value="fullCaption">完整题注</option>
+                <option value="pageNumber">所在页码</option>
+              </select>
+              <button
+                type="button"
+                data-testid="yudao-insert-xref-btn"
+                className="yudao-doc-mini-btn is-soft-primary"
+                onClick={() => {
+                  const targetId = captions.some((c) => c.id === selectedCrossRefCapId)
+                    ? selectedCrossRefCapId
+                    : captions[0]?.id;
+                  if (!targetId) return;
+                  commandService.syncExecuteCommand(InsertDocCrossRefCommand.id, {
+                    unitId: unit.getUnitId(),
+                    targetCaptionId: targetId,
+                    displayMode: crossRefDisplayMode,
+                  });
+                }}
+              >
+                + 引用
+              </button>
+            </div>
+          )}
+
+          {captions.length === 0 ? (
+            <div style={{ fontSize: 11, color: '#7d8698' }}>
+              支持自动重编号题注（图 1 / 表 1）、图表目录及 <code>SEQ</code> / <code>REF</code> 交叉引用自动刷新。
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {captions.map((cap) => (
+                <div
+                  key={cap.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: 11,
+                    padding: '3px 7px',
+                    borderRadius: 5,
+                    background: '#ffffff',
+                    border: '1px solid #e3e5ea',
+                  }}
+                >
+                  <span style={{ color: '#1b1c1f', fontWeight: 500 }}>
+                    {cap.prefixLabel} {cap.seqNumber}
+                    {cap.title ? `：${cap.title}` : ''}
+                  </span>
+                  <span style={{ color: '#7d8698', fontSize: 10 }}>@{cap.anchorIndex}</span>
+                </div>
+              ))}
+              {crossRefs.length > 0 && (
+                <div style={{ fontSize: 10.5, color: '#4e5565' }}>
+                  已关联交叉引用 ({crossRefs.length})：
+                  {crossRefs.map((xr) => xr.renderedText).join('、')}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         {features.legacyFormatIo && (
         <div className="yudao-doc-section">
           <div className="yudao-doc-section-title">
@@ -2301,6 +2674,109 @@ export const DocInspectorPanel: React.FC = () => {
             >
               + 留痕插入
             </button>
+          </div>
+
+          {/* Multi-Reviewer Document Revisions Combine (`合并多方审阅副本`) */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+              padding: '6px 8px',
+              borderRadius: 6,
+              background: '#f8fafc',
+              border: '1px dashed #cbd5e1',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 11, fontWeight: 600, color: '#334155' }}>
+                多审阅副本合并 (Combine Revisions)
+              </span>
+              {combineStatusTip && (
+                <span style={{ fontSize: 10, color: '#2c53f1', fontWeight: 500 }}>
+                  {combineStatusTip}
+                </span>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 4 }}>
+              <input
+                type="text"
+                data-testid="yudao-combine-authors-input"
+                value={combineAuthorsInput}
+                onChange={(e) => setCombineAuthorsInput(e.target.value)}
+                placeholder="审阅人列表（逗号分隔，如 法务张工,财务李工）"
+                style={{
+                  flex: 1,
+                  fontSize: 11,
+                  padding: '3px 6px',
+                  border: '1px solid #e3e5ea',
+                  borderRadius: 5,
+                  background: '#ffffff',
+                  color: '#1b1c1f',
+                }}
+              />
+              <button
+                type="button"
+                data-testid="yudao-combine-revisions-btn"
+                className="yudao-doc-mini-btn is-soft-primary"
+                style={{ whiteSpace: 'nowrap' }}
+                onClick={() => {
+                  const authors = combineAuthorsInput
+                    .split(/[,，]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  if (versions.length >= 2) {
+                    const baseSnap = versions[versions.length - 1]!.snapshot;
+                    const copies: IDocReviewerCopyInput[] = versions
+                      .slice(0, Math.min(3, versions.length - 1))
+                      .map((ver, idx) => ({
+                        author: authors[idx] || ver.label || `审阅人${idx + 1}`,
+                        date: ver.createdAt,
+                        doc: ver.snapshot,
+                      }));
+                    commandService.syncExecuteCommand(CombineDocRevisionsCommand.id, {
+                      unitId: unit.getUnitId(),
+                      baseDoc: baseSnap,
+                      reviewerCopies: copies,
+                    });
+                    setCombineStatusTip(`已合并 ${copies.length} 份版本审阅副本`);
+                    return;
+                  }
+                  if (typeof document === 'undefined') return;
+                  const input = document.createElement('input');
+                  input.type = 'file';
+                  input.accept = '.docx';
+                  input.multiple = true;
+                  input.onchange = async () => {
+                    const files = Array.from(input.files ?? []);
+                    if (files.length === 0) return;
+                    try {
+                      const copies: IDocReviewerCopyInput[] = [];
+                      for (let i = 0; i < files.length; i++) {
+                        const file = files[i]!;
+                        const buf = new Uint8Array(await file.arrayBuffer());
+                        const parsed = await parseDocxBytesToDocData(buf);
+                        const fallbackName = file.name.replace(/\.docx$/i, '');
+                        copies.push({
+                          author: authors[i] || fallbackName || `审阅人${i + 1}`,
+                          doc: parsed,
+                        });
+                      }
+                      commandService.syncExecuteCommand(CombineDocRevisionsCommand.id, {
+                        unitId: unit.getUnitId(),
+                        reviewerCopies: copies,
+                      });
+                      setCombineStatusTip(`已合并 ${copies.length} 份 .docx 审阅副本`);
+                    } catch (err: any) {
+                      setCombineStatusTip(`合并失败: ${err?.message || String(err)}`);
+                    }
+                  };
+                  input.click();
+                }}
+              >
+                合并多方审阅副本
+              </button>
+            </div>
           </div>
 
           {(() => {

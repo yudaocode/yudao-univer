@@ -46,6 +46,7 @@ export { DocSdtCanvasPopupHost } from './views/popup/DocSdtCanvasPopupHost';
 export { DocCanvasEnhancementsHost } from './views/enhancements/DocCanvasEnhancementsHost';
 export { DocChartEditorModal } from './views/enhancements/DocChartEditorModal';
 export { DocMiniSheetModal } from './views/enhancements/DocMiniSheetModal';
+export { DocSmartArtEditorModal } from './views/enhancements/DocSmartArtEditorModal';
 export {
   DocSlashMenu,
   type IDocSlashMenuProps,

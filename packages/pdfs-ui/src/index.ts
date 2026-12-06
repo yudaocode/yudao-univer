@@ -7,12 +7,14 @@ export {
   AdjustPdfZoomOperation,
   InsertPdfPresetElementOperation,
   type IOpenPdfPreviewOperationParams,
+  type IOpenPdfSplitModalOperationParams,
   type IPrintPdfOperationParams,
   type ISelectActivePdfPageOperationParams,
   type ITogglePdfFindReplaceOperationParams,
   type IUploadBasePdfOperationParams,
   openPdfInspectorSidebar,
   OpenPdfPreviewOperation,
+  OpenPdfSplitModalOperation,
   PDF_INSPECTOR_COMPONENT_KEY,
   PDF_INSPECTOR_SIDEBAR_ID,
   type PdfModalTabMode,
@@ -89,3 +91,11 @@ export {
   PdfUnifiedIoSection,
   resolveInitialModalIoTarget,
 } from './views/preview/PdfPreviewModal';
+export {
+  computePdfSplitPlanPreview,
+  type IPdfSplitExtractModalProps,
+  type IPdfSplitPlanPreview,
+  type IPdfSplitPreviewItem,
+  PdfSplitExtractModal,
+  type PdfSplitModalMode,
+} from './views/preview/PdfSplitExtractModal';

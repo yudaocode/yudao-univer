@@ -1,9 +1,15 @@
 import { generateRandomId, ICommandService, IUniverInstanceService, UniverInstanceType } from '@univerjs/core';
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
+  AddPdfAnnotationReplyCommand,
+  AddPdfElementCommand,
   AlignSelectedPdfElementsCommand,
   AssignPdfElementLayerCommand,
   autoDetectFormFieldsOnPage,
+  buildPdfApprovalStampSvg,
+  convertPdfUnitToPptxBytes,
+  createPdfApprovalStampElement,
+  DeletePdfAnnotationReplyCommand,
   DeleteSelectedPdfElementsCommand,
   detectFormFieldsFromPageSpans,
   DistributeSelectedPdfElementsCommand,
@@ -15,6 +21,7 @@ import {
   formatBatesNumber,
   formatPdfDateTimeValue,
   getDefaultDateTimeFormat,
+  getPdfStandardStampPreset,
   importFormDataFromXfdf,
   type IPdfAnnotationReply,
   type IPdfBatesConfig,
@@ -31,13 +38,16 @@ import {
   normalizeImageCrop,
   type PdfAlignMode,
   PDF_PAGE_PRESETS,
-  type PdfAnnotationStatus,
+  PDF_STANDARD_STAMP_PRESETS,
+  type PdfAnnotationReviewStatus,
   type PdfAnnotationType,
+  type PdfApprovalStampShape,
   type PdfBatesPosition,
   type PdfDateTimeKind,
   type PdfDistributeDirection,
   PdfElementType,
   type PdfPageRotation,
+  type PdfStandardStampPresetId,
   type PdfTextOverflowMode,
   type PdfUnitModel,
   ptToMm,
@@ -49,6 +59,7 @@ import {
   RotatePdfPageCommand,
   sanitizePdfUnit,
   SavePdfVersionCommand,
+  SetPdfAnnotationReviewStatusCommand,
   SetPdfBatesConfigCommand,
   SetPdfBookmarksCommand,
   SetPdfHeaderFooterConfigCommand,
@@ -72,12 +83,18 @@ import {
   UiFormIcon,
   UiLayersIcon,
   UiLinkIcon,
+  UiMessageReplyIcon,
+  UiPptxSlideIcon,
   UiRulerGridIcon,
   UiSanitizeIcon,
   UiSearchReplaceIcon,
   UiShieldLockIcon,
+  UiSplitMergeIcon,
+  UiStampSealIcon,
 } from '../../icons/pdf-icons';
 import {
+  OpenPdfSplitModalOperation,
+  SetPdfInteractionModeOperation,
   SwitchPdfDisplayUnitOperation,
   TogglePdfCalibrationGridOperation,
   UploadBasePdfOperation,
@@ -130,6 +147,10 @@ export const PdfInspectorPanel: React.FC = () => {
   const [replaceNotice, setReplaceNotice] = useState('');
   const [replyAuthorInput, setReplyAuthorInput] = useState('Reviewer');
   const [replyContentInput, setReplyContentInput] = useState('');
+  const [stampPresetId, setStampPresetId] = useState<PdfStandardStampPresetId>('approved');
+  const [stampSignerInput, setStampSignerInput] = useState('审阅组');
+  const [stampDateInput, setStampDateInput] = useState(() => new Date().toISOString().slice(0, 10));
+  const [stampShapeInput, setStampShapeInput] = useState<PdfApprovalStampShape>('rect');
 
   const currentSnapshot = snapshot ?? unit?.getSnapshot() ?? null;
   if (!currentSnapshot || !unit) return null;
@@ -568,37 +589,233 @@ export const PdfInspectorPanel: React.FC = () => {
                 </label>
               )}
               {features.cropBox && (
-                <label className="univer-pdf-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(activePage.cropBox)}
-                    onChange={(e) => {
-                      if (e.target.checked) {
-                        const pSz = activePage.pageSize ?? pageSize;
-                        commandService.syncExecuteCommand(SetPdfPageCropBoxCommand.id, {
-                          pageId: activePage.id,
-                          cropBox: {
-                            left: Math.round(pSz.width * 0.05),
-                            top: Math.round(pSz.height * 0.05),
-                            width: Math.round(pSz.width * 0.9),
-                            height: Math.round(pSz.height * 0.9),
-                          },
-                        });
-                      } else {
-                        commandService.syncExecuteCommand(SetPdfPageCropBoxCommand.id, {
-                          pageId: activePage.id,
-                          cropBox: undefined,
-                        });
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <label className="univer-pdf-checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(activePage.cropBox)}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          const pSz = activePage.pageSize ?? pageSize;
+                          commandService.syncExecuteCommand(SetPdfPageCropBoxCommand.id, {
+                            pageId: activePage.id,
+                            cropBox: {
+                              left: Math.round(pSz.width * 0.05),
+                              top: Math.round(pSz.height * 0.05),
+                              width: Math.round(pSz.width * 0.9),
+                              height: Math.round(pSz.height * 0.9),
+                            },
+                          });
+                        } else {
+                          commandService.syncExecuteCommand(SetPdfPageCropBoxCommand.id, {
+                            pageId: activePage.id,
+                            cropBox: undefined,
+                          });
+                        }
+                      }}
+                    />
+                    <UiCropIcon />
+                    <span>启用当前页裁切框 (CropBox)</span>
+                  </label>
+                  <div className="univer-pdf-btn-row">
+                    <button
+                      type="button"
+                      data-testid="pdf-inspector-enter-crop-btn"
+                      className="univer-pdf-mini-btn"
+                      style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                      onClick={() =>
+                        void commandService.executeCommand(SetPdfInteractionModeOperation.id, { mode: 'crop' })
                       }
-                    }}
-                  />
-                  <UiCropIcon />
-                  <span>启用当前页裁切框 (CropBox)</span>
-                </label>
+                    >
+                      <UiCropIcon />
+                      <span>画布拖拽裁切</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="pdf-inspector-open-split-btn"
+                      className="univer-pdf-mini-btn"
+                      style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                      onClick={() =>
+                        void commandService.executeCommand(OpenPdfSplitModalOperation.id, { open: true })
+                      }
+                    >
+                      <UiSplitMergeIcon />
+                      <span>拆分提取</span>
+                    </button>
+                  </div>
+                </div>
               )}
+              <button
+                type="button"
+                data-testid="pdf-inspector-export-pptx-btn"
+                className="univer-pdf-mini-btn"
+                style={{ width: '100%', marginTop: 4, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}
+                onClick={() => {
+                  const pptxBytes = convertPdfUnitToPptxBytes(currentSnapshot);
+                  if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                    const blob = new Blob([pptxBytes.slice().buffer as ArrayBuffer], {
+                      type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${(currentSnapshot.name || 'presentation').replace(/[\\/:*?"<>|]+/g, '_')}.pptx`;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+                  }
+                }}
+              >
+                <UiPptxSlideIcon style={{ color: '#2C53F1' }} />
+                <span>导出可编辑 PPTX 演示文稿 (.pptx)</span>
+              </button>
             </>
           )}
         </div>
+
+        {/* Standard Approval Stamp Library & Dynamic Stamp Builder */}
+        {(isPdfElementTypeAllowed(PdfElementType.STAMP, features) ||
+          isPdfElementTypeAllowed(PdfElementType.SVG, features)) && (() => {
+          const activeStampPreset =
+            getPdfStandardStampPreset(stampPresetId) ?? PDF_STANDARD_STAMP_PRESETS[0];
+          const previewSvg = buildPdfApprovalStampSvg({
+            preset: activeStampPreset.id,
+            title: activeStampPreset.title,
+            subtitle: activeStampPreset.subtitle,
+            signer: stampSignerInput,
+            dateText: stampDateInput,
+            color: activeStampPreset.color,
+            shape: stampShapeInput,
+          });
+          const previewDataUri = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(previewSvg)}`;
+
+          return (
+            <div className="univer-pdf-inspector-section" data-testid="pdf-inspector-stamp-library">
+              <div className="univer-pdf-inspector-heading" style={{ justifyContent: 'flex-start', gap: 5 }}>
+                <UiStampSealIcon style={{ color: '#4E5565' }} />
+                <span>标准审阅图章库与动态签章</span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4 }}>
+                {PDF_STANDARD_STAMP_PRESETS.map((preset) => {
+                  const selected = preset.id === activeStampPreset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`pdf-stamp-preset-${preset.id}`}
+                      onClick={() => {
+                        setStampPresetId(preset.id);
+                        setStampShapeInput(preset.shape);
+                      }}
+                      style={{
+                        padding: '4px 3px',
+                        fontSize: 10.5,
+                        fontWeight: selected ? 600 : 500,
+                        borderRadius: 4,
+                        border: selected ? `1.5px solid ${preset.color}` : '1px solid #E3E5EA',
+                        background: selected ? '#F9FAFB' : '#FFFFFF',
+                        color: preset.color,
+                        cursor: 'pointer',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                      title={`${preset.title} (${preset.subtitle})`}
+                    >
+                      {preset.title}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="univer-pdf-grid-2">
+                <label className="univer-pdf-form-col">
+                  <span>签署人 / 部门</span>
+                  <input
+                    type="text"
+                    data-testid="pdf-stamp-signer-input"
+                    value={stampSignerInput}
+                    placeholder="如：法务部 · 王工"
+                    onChange={(e) => setStampSignerInput(e.target.value)}
+                  />
+                </label>
+                <label className="univer-pdf-form-col">
+                  <span>签章日期</span>
+                  <input
+                    type="text"
+                    data-testid="pdf-stamp-date-input"
+                    value={stampDateInput}
+                    placeholder="YYYY-MM-DD"
+                    onChange={(e) => setStampDateInput(e.target.value)}
+                  />
+                </label>
+              </div>
+              <label className="univer-pdf-form-row">
+                <span>图章外框版式</span>
+                <select
+                  data-testid="pdf-stamp-shape-select"
+                  value={stampShapeInput}
+                  onChange={(e) => setStampShapeInput(e.target.value as PdfApprovalStampShape)}
+                >
+                  <option value="rect">标准方章 (rect)</option>
+                  <option value="pill">圆角胶囊章 (pill)</option>
+                  <option value="circle">双环公章圆章 (circle)</option>
+                </select>
+              </label>
+              <div
+                style={{
+                  padding: '6px 8px',
+                  background: '#F9FAFB',
+                  border: '1px dashed #D5D8DF',
+                  borderRadius: 5,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  minHeight: 54,
+                }}
+              >
+                <img
+                  src={previewDataUri}
+                  alt={activeStampPreset.title}
+                  style={{ maxHeight: 58, maxWidth: '100%', objectFit: 'contain' }}
+                />
+              </div>
+              <button
+                type="button"
+                data-testid="pdf-stamp-insert-btn"
+                className="univer-pdf-mini-btn is-soft-primary"
+                style={{ width: '100%' }}
+                onClick={() => {
+                  const useStampType = isPdfElementTypeAllowed(PdfElementType.STAMP, features);
+                  const built = createPdfApprovalStampElement({
+                    preset: activeStampPreset.id,
+                    title: activeStampPreset.title,
+                    subtitle: activeStampPreset.subtitle,
+                    signer: stampSignerInput,
+                    dateText: stampDateInput,
+                    color: activeStampPreset.color,
+                    shape: stampShapeInput,
+                  });
+                  commandService.syncExecuteCommand(AddPdfElementCommand.id, {
+                    pageId: activePageId,
+                    elementType: useStampType ? PdfElementType.STAMP : PdfElementType.SVG,
+                    element: useStampType
+                      ? built
+                      : {
+                          type: PdfElementType.SVG,
+                          name: built.name,
+                          svgContent: previewSvg,
+                          opacity: 0.92,
+                          transform: built.transform,
+                        },
+                  });
+                }}
+              >
+                一键加盖动态图章至当前页
+              </button>
+            </div>
+          );
+        })()}
 
         {/* Native Text Extraction & Find-and-Replace */}
         {features.findReplace && (
@@ -1567,135 +1784,241 @@ export const PdfInspectorPanel: React.FC = () => {
       )}
 
       {/* Review Annotation Thread & Status Inspector */}
-      {isPdfElementTypeAllowed(PdfElementType.ANNOTATION, features) && element.type === PdfElementType.ANNOTATION && (
-        <div className="univer-pdf-inspector-section">
-          <div className="univer-pdf-inspector-heading">审阅批注与讨论串</div>
-          <div className="univer-pdf-grid-2">
-            <label className="univer-pdf-form-col">
-              <span>批注类型</span>
-              <select
-                value={element.annotationType}
-                onChange={(e) => updateElement({ annotationType: e.target.value as PdfAnnotationType } as any)}
-              >
-                <option value="highlight">荧光高亮 (Highlight)</option>
-                <option value="underline">下划线 (Underline)</option>
-                <option value="strikeout">删除线 (Strikeout)</option>
-                <option value="squiggly">波浪线 (Squiggly)</option>
-                <option value="stickyNote">审阅便签 (Sticky Note)</option>
-              </select>
-            </label>
-            <label className="univer-pdf-form-col">
-              <span>审阅状态</span>
-              <select
-                value={element.status ?? 'open'}
-                onChange={(e) => updateElement({ status: e.target.value as PdfAnnotationStatus } as any)}
-              >
-                <option value="open">待处理 (open)</option>
-                <option value="accepted">已采纳 (accepted)</option>
-                <option value="rejected">已驳回 (rejected)</option>
-                <option value="resolved">已解决 (resolved)</option>
-              </select>
-            </label>
-            <label className="univer-pdf-form-col">
-              <span>审阅人</span>
-              <input
-                type="text"
-                value={element.author ?? 'Reviewer'}
-                onChange={(e) => updateElement({ author: e.target.value } as any)}
-              />
-            </label>
-            <label className="univer-pdf-form-col">
-              <span>标记颜色</span>
-              <input
-                type="color"
-                value={element.color || '#2C53F1'}
-                onChange={(e) => updateElement({ color: e.target.value } as any)}
-              />
-            </label>
-          </div>
-          <label className="univer-pdf-form-col">
-            <span>批注正文</span>
-            <textarea
-              rows={2}
-              value={element.comment ?? ''}
-              placeholder="输入审阅意见..."
-              onChange={(e) => updateElement({ comment: e.target.value } as any)}
-            />
-          </label>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ fontSize: 11, fontWeight: 600, color: '#31363F' }}>
-              回复串 ({(element.replies ?? []).length})
-            </span>
-            {(element.replies ?? []).map((rep) => (
-              <div
-                key={rep.id}
+      {isPdfElementTypeAllowed(PdfElementType.ANNOTATION, features) && element.type === PdfElementType.ANNOTATION && (() => {
+        const rawStatus = element.reviewStatus ?? element.status ?? 'open';
+        const effectiveReviewStatus: PdfAnnotationReviewStatus =
+          rawStatus === 'accepted' ||
+          rawStatus === 'rejected' ||
+          rawStatus === 'completed' ||
+          rawStatus === 'cancelled'
+            ? rawStatus
+            : rawStatus === 'resolved'
+              ? 'completed'
+              : 'open';
+
+        const statusMetaMap: Record<
+          PdfAnnotationReviewStatus,
+          { label: string; color: string; bg: string; border: string }
+        > = {
+          open: { label: '待处理', color: '#4E5565', bg: '#F9FAFB', border: '#D5D8DF' },
+          accepted: { label: '已接受', color: '#16A34A', bg: '#F0FDF4', border: '#BBF7D0' },
+          rejected: { label: '已拒绝', color: '#DC2626', bg: '#FEF2F2', border: '#FECACA' },
+          completed: { label: '已完成', color: '#2C53F1', bg: '#F3F5FF', border: '#D2DAFA' },
+          cancelled: { label: '已取消', color: '#64748B', bg: '#F1F5F9', border: '#CBD5E1' },
+        };
+        const curBadge = statusMetaMap[effectiveReviewStatus];
+
+        return (
+          <div className="univer-pdf-inspector-section" data-testid="pdf-inspector-annotation-thread">
+            <div className="univer-pdf-inspector-heading" style={{ justifyContent: 'space-between' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <UiMessageReplyIcon style={{ color: '#4E5565' }} />
+                <span>批注回复线程与审阅状态流转</span>
+              </span>
+              <span
+                data-testid="pdf-annot-review-status-badge"
                 style={{
-                  padding: '5px 7px',
-                  background: '#F9FAFB',
-                  border: '1px solid #E3E5EA',
-                  borderRadius: 4,
-                  fontSize: 11,
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'flex-start',
-                  gap: 6,
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  padding: '1px 7px',
+                  borderRadius: 999,
+                  color: curBadge.color,
+                  background: curBadge.bg,
+                  border: `1px solid ${curBadge.border}`,
                 }}
               >
-                <div>
-                  <strong style={{ color: '#1B1C1F' }}>{rep.author}: </strong>
-                  <span style={{ color: '#31363F' }}>{rep.content}</span>
-                </div>
-                <button
-                  type="button"
-                  className="univer-pdf-mini-btn is-danger"
-                  onClick={() =>
-                    updateElement({
-                      replies: (element.replies ?? []).filter((r) => r.id !== rep.id),
-                    } as any)
+                {curBadge.label}
+              </span>
+            </div>
+
+            {/* Quick Review Status Transition Pills */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {(
+                ['open', 'accepted', 'rejected', 'completed', 'cancelled'] as readonly PdfAnnotationReviewStatus[]
+              ).map((st) => {
+                const m = statusMetaMap[st];
+                const isCur = effectiveReviewStatus === st;
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    data-testid={`pdf-annot-status-btn-${st}`}
+                    onClick={() =>
+                      commandService.syncExecuteCommand(SetPdfAnnotationReviewStatusCommand.id, {
+                        unitId: unit.getUnitId(),
+                        pageId: activePageId,
+                        elementId: element.id,
+                        reviewStatus: st,
+                      })
+                    }
+                    style={{
+                      padding: '2px 7px',
+                      fontSize: 10.5,
+                      fontWeight: isCur ? 600 : 500,
+                      borderRadius: 4,
+                      border: isCur ? `1.5px solid ${m.color}` : '1px solid #E3E5EA',
+                      background: isCur ? m.bg : '#FFFFFF',
+                      color: isCur ? m.color : '#4E5565',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="univer-pdf-grid-2">
+              <label className="univer-pdf-form-col">
+                <span>批注类型</span>
+                <select
+                  value={element.annotationType}
+                  onChange={(e) => updateElement({ annotationType: e.target.value as PdfAnnotationType } as any)}
+                >
+                  <option value="highlight">荧光高亮 (Highlight)</option>
+                  <option value="underline">下划线 (Underline)</option>
+                  <option value="strikeout">删除线 (Strikeout)</option>
+                  <option value="squiggly">波浪线 (Squiggly)</option>
+                  <option value="stickyNote">审阅便签 (Sticky Note)</option>
+                </select>
+              </label>
+              <label className="univer-pdf-form-col">
+                <span>审阅状态</span>
+                <select
+                  data-testid="pdf-annot-review-status-select"
+                  value={effectiveReviewStatus}
+                  onChange={(e) =>
+                    commandService.syncExecuteCommand(SetPdfAnnotationReviewStatusCommand.id, {
+                      unitId: unit.getUnitId(),
+                      pageId: activePageId,
+                      elementId: element.id,
+                      reviewStatus: e.target.value as PdfAnnotationReviewStatus,
+                    })
                   }
                 >
-                  ×
+                  <option value="open">待处理 (open)</option>
+                  <option value="accepted">已接受 (accepted)</option>
+                  <option value="rejected">已拒绝 (rejected)</option>
+                  <option value="completed">已完成 (completed)</option>
+                  <option value="cancelled">已取消 (cancelled)</option>
+                </select>
+              </label>
+              <label className="univer-pdf-form-col">
+                <span>审阅人</span>
+                <input
+                  type="text"
+                  value={element.author ?? 'Reviewer'}
+                  onChange={(e) => updateElement({ author: e.target.value } as any)}
+                />
+              </label>
+              <label className="univer-pdf-form-col">
+                <span>标记颜色</span>
+                <input
+                  type="color"
+                  value={element.color || '#2C53F1'}
+                  onChange={(e) => updateElement({ color: e.target.value } as any)}
+                />
+              </label>
+            </div>
+            <label className="univer-pdf-form-col">
+              <span>批注正文</span>
+              <textarea
+                rows={2}
+                value={element.comment ?? ''}
+                placeholder="输入审阅意见..."
+                onChange={(e) => updateElement({ comment: e.target.value } as any)}
+              />
+            </label>
+            <div data-testid="pdf-annot-reply-list" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <span style={{ fontSize: 11, fontWeight: 600, color: '#31363F' }}>
+                回复串 ({(element.replies ?? []).length})
+              </span>
+              {(element.replies ?? []).map((rep: IPdfAnnotationReply) => (
+                <div
+                  key={rep.id}
+                  data-testid={`pdf-annot-reply-item-${rep.id}`}
+                  style={{
+                    padding: '5px 7px',
+                    background: '#F9FAFB',
+                    border: '1px solid #E3E5EA',
+                    borderRadius: 4,
+                    fontSize: 11,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'flex-start',
+                    gap: 6,
+                  }}
+                >
+                  <div>
+                    <div>
+                      <strong style={{ color: '#1B1C1F' }}>{rep.author}: </strong>
+                      <span style={{ color: '#31363F' }}>{rep.content}</span>
+                    </div>
+                    {rep.createdAt && (
+                      <div style={{ fontSize: 9.5, color: '#7D8698', marginTop: 1 }}>
+                        {rep.createdAt.slice(0, 16).replace('T', ' ')}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid={`pdf-annot-delete-reply-${rep.id}`}
+                    className="univer-pdf-mini-btn is-danger"
+                    onClick={() =>
+                      commandService.syncExecuteCommand(DeletePdfAnnotationReplyCommand.id, {
+                        unitId: unit.getUnitId(),
+                        pageId: activePageId,
+                        elementId: element.id,
+                        replyId: rep.id,
+                      })
+                    }
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+              <div style={{ display: 'flex', gap: 4 }}>
+                <input
+                  type="text"
+                  placeholder="回复人"
+                  value={replyAuthorInput}
+                  onChange={(e) => setReplyAuthorInput(e.target.value)}
+                  style={{ width: 68, fontSize: 11, padding: '3px 5px', border: '1px solid #E3E5EA', borderRadius: 4 }}
+                />
+                <input
+                  type="text"
+                  data-testid="pdf-annot-reply-input"
+                  placeholder="输入批注回复内容..."
+                  value={replyContentInput}
+                  onChange={(e) => setReplyContentInput(e.target.value)}
+                  style={{ flex: 1, fontSize: 11, padding: '3px 5px', border: '1px solid #E3E5EA', borderRadius: 4 }}
+                />
+                <button
+                  type="button"
+                  data-testid="pdf-annot-add-reply-btn"
+                  className="univer-pdf-mini-btn is-soft-primary"
+                  disabled={!replyContentInput.trim()}
+                  onClick={() => {
+                    commandService.syncExecuteCommand(AddPdfAnnotationReplyCommand.id, {
+                      unitId: unit.getUnitId(),
+                      pageId: activePageId,
+                      elementId: element.id,
+                      reply: {
+                        author: replyAuthorInput.trim() || 'Reviewer',
+                        content: replyContentInput.trim(),
+                        createdAt: new Date().toISOString(),
+                      },
+                    });
+                    setReplyContentInput('');
+                  }}
+                >
+                  + 添加回复
                 </button>
               </div>
-            ))}
-            <div style={{ display: 'flex', gap: 4 }}>
-              <input
-                type="text"
-                placeholder="审阅人"
-                value={replyAuthorInput}
-                onChange={(e) => setReplyAuthorInput(e.target.value)}
-                style={{ width: 68, fontSize: 11, padding: '3px 5px', border: '1px solid #E3E5EA', borderRadius: 4 }}
-              />
-              <input
-                type="text"
-                placeholder="添加回复意见..."
-                value={replyContentInput}
-                onChange={(e) => setReplyContentInput(e.target.value)}
-                style={{ flex: 1, fontSize: 11, padding: '3px 5px', border: '1px solid #E3E5EA', borderRadius: 4 }}
-              />
-              <button
-                type="button"
-                className="univer-pdf-mini-btn is-soft-primary"
-                disabled={!replyContentInput.trim()}
-                onClick={() => {
-                  const newReply: IPdfAnnotationReply = {
-                    id: `reply-${generateRandomId(5)}`,
-                    author: replyAuthorInput.trim() || 'Reviewer',
-                    content: replyContentInput.trim(),
-                    createdAt: new Date().toISOString(),
-                  };
-                  updateElement({
-                    replies: [...(element.replies ?? []), newReply],
-                  } as any);
-                  setReplyContentInput('');
-                }}
-              >
-                回复
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Redaction Blackout Inspector */}
       {isPdfElementTypeAllowed(PdfElementType.REDACTION, features) && element.type === PdfElementType.REDACTION && (
@@ -2168,15 +2491,67 @@ export const PdfInspectorPanel: React.FC = () => {
       {/* STAMP Inspector */}
       {element.type === PdfElementType.STAMP && (
         <div className="univer-pdf-inspector-section">
-          <div className="univer-pdf-inspector-heading">电子签章配置</div>
+          <div className="univer-pdf-inspector-heading">电子签章与标准审阅章配置</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4 }}>
+            {PDF_STANDARD_STAMP_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="univer-pdf-mini-btn"
+                style={{ fontSize: 10, padding: '3px 2px', color: preset.color, borderColor: element.preset === preset.id ? preset.color : undefined }}
+                onClick={() => {
+                  const nextShape = preset.shape;
+                  const nextSvg = buildPdfApprovalStampSvg({
+                    preset: preset.id,
+                    title: preset.title,
+                    subtitle: preset.subtitle,
+                    signer: element.signer,
+                    dateText: element.dateText,
+                    color: preset.color,
+                    shape: nextShape,
+                  });
+                  updateElement({
+                    preset: preset.id,
+                    stampShape: nextShape,
+                    primaryText: preset.title,
+                    secondaryText: preset.subtitle,
+                    color: preset.color,
+                    svgContent: nextSvg,
+                  } as any);
+                }}
+              >
+                {preset.title}
+              </button>
+            ))}
+          </div>
           <label className="univer-pdf-form-row">
             <span>印章外框</span>
             <select
               value={element.stampShape || 'oval'}
-              onChange={(e) => updateElement({ stampShape: e.target.value as any } as any)}
+              onChange={(e) => {
+                const nextShape = e.target.value as 'oval' | 'circle' | 'rect' | 'pill';
+                const rebuildSvg =
+                  element.svgContent && nextShape !== 'oval'
+                    ? buildPdfApprovalStampSvg({
+                        preset: element.preset,
+                        title: element.primaryText,
+                        subtitle: element.secondaryText,
+                        signer: element.signer,
+                        dateText: element.dateText,
+                        color: element.color,
+                        shape: nextShape,
+                      })
+                    : undefined;
+                updateElement({
+                  stampShape: nextShape,
+                  ...(rebuildSvg !== undefined ? { svgContent: rebuildSvg } : {}),
+                } as any);
+              }}
             >
               <option value="oval">椭圆公章 / 专用章</option>
-              <option value="rect">方型财务核验章</option>
+              <option value="circle">正圆标准公章 (circle)</option>
+              <option value="rect">方型财务/审阅章 (rect)</option>
+              <option value="pill">胶囊审阅状态章 (pill)</option>
             </select>
           </label>
           <label className="univer-pdf-form-col">
@@ -2184,7 +2559,27 @@ export const PdfInspectorPanel: React.FC = () => {
             <input
               type="text"
               value={element.primaryText}
-              onChange={(e) => updateElement({ primaryText: e.target.value } as any)}
+              onChange={(e) => {
+                const nextTitle = e.target.value;
+                const nextSvg = element.svgContent
+                  ? buildPdfApprovalStampSvg({
+                      preset: element.preset,
+                      title: nextTitle,
+                      subtitle: element.secondaryText,
+                      signer: element.signer,
+                      dateText: element.dateText,
+                      color: element.color,
+                      shape:
+                        element.stampShape === 'circle' || element.stampShape === 'pill'
+                          ? element.stampShape
+                          : 'rect',
+                    })
+                  : undefined;
+                updateElement({
+                  primaryText: nextTitle,
+                  ...(nextSvg ? { svgContent: nextSvg } : {}),
+                } as any);
+              }}
             />
           </label>
           <label className="univer-pdf-form-col">
@@ -2192,15 +2587,115 @@ export const PdfInspectorPanel: React.FC = () => {
             <input
               type="text"
               value={element.secondaryText || ''}
-              onChange={(e) => updateElement({ secondaryText: e.target.value } as any)}
+              onChange={(e) => {
+                const nextSub = e.target.value;
+                const nextSvg = element.svgContent
+                  ? buildPdfApprovalStampSvg({
+                      preset: element.preset,
+                      title: element.primaryText,
+                      subtitle: nextSub,
+                      signer: element.signer,
+                      dateText: element.dateText,
+                      color: element.color,
+                      shape:
+                        element.stampShape === 'circle' || element.stampShape === 'pill'
+                          ? element.stampShape
+                          : 'rect',
+                    })
+                  : undefined;
+                updateElement({
+                  secondaryText: nextSub,
+                  ...(nextSvg ? { svgContent: nextSvg } : {}),
+                } as any);
+              }}
             />
           </label>
+          <div className="univer-pdf-grid-2">
+            <label className="univer-pdf-form-col">
+              <span>签署人</span>
+              <input
+                type="text"
+                placeholder="如：张工"
+                value={element.signer || ''}
+                onChange={(e) => {
+                  const nextSigner = e.target.value;
+                  const nextSvg = element.svgContent
+                    ? buildPdfApprovalStampSvg({
+                        preset: element.preset,
+                        title: element.primaryText,
+                        subtitle: element.secondaryText,
+                        signer: nextSigner,
+                        dateText: element.dateText,
+                        color: element.color,
+                        shape:
+                          element.stampShape === 'circle' || element.stampShape === 'pill'
+                            ? element.stampShape
+                            : 'rect',
+                      })
+                    : undefined;
+                  updateElement({
+                    signer: nextSigner || undefined,
+                    ...(nextSvg ? { svgContent: nextSvg } : {}),
+                  } as any);
+                }}
+              />
+            </label>
+            <label className="univer-pdf-form-col">
+              <span>日期</span>
+              <input
+                type="text"
+                placeholder="YYYY-MM-DD"
+                value={element.dateText || ''}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  const nextSvg = element.svgContent
+                    ? buildPdfApprovalStampSvg({
+                        preset: element.preset,
+                        title: element.primaryText,
+                        subtitle: element.secondaryText,
+                        signer: element.signer,
+                        dateText: nextDate,
+                        color: element.color,
+                        shape:
+                          element.stampShape === 'circle' || element.stampShape === 'pill'
+                            ? element.stampShape
+                            : 'rect',
+                      })
+                    : undefined;
+                  updateElement({
+                    dateText: nextDate || undefined,
+                    ...(nextSvg ? { svgContent: nextSvg } : {}),
+                  } as any);
+                }}
+              />
+            </label>
+          </div>
           <label className="univer-pdf-form-row">
             <span>印泥颜色</span>
             <input
               type="color"
               value={element.color || '#dc2626'}
-              onChange={(e) => updateElement({ color: e.target.value } as any)}
+              onChange={(e) => {
+                const nextColor = e.target.value;
+                const nextSvg = element.svgContent
+                  ? buildPdfApprovalStampSvg({
+                      preset: element.preset,
+                      title: element.primaryText,
+                      subtitle: element.secondaryText,
+                      signer: element.signer,
+                      dateText: element.dateText,
+                      color: nextColor,
+                      shape:
+                        element.stampShape === 'circle' || element.stampShape === 'pill'
+                          ? element.stampShape
+                          : 'rect',
+                    })
+                  : undefined;
+                updateElement({
+                  color: nextColor,
+                  ...(nextSvg ? { svgContent: nextSvg } : {}),
+                } as any);
+              }}
             />
           </label>
         </div>

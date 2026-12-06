@@ -60,6 +60,7 @@ export interface IPdfSelectionService {
   readonly inkColor$: Observable<string>;
   readonly viewportRatio$: Observable<IPdfViewportRatio>;
   readonly previewOpen$: Observable<boolean>;
+  readonly splitModalOpen$: Observable<boolean>;
   readonly findReplaceOpen$: Observable<boolean>;
   readonly searchHighlight$: Observable<IPdfSearchHighlight | null>;
   readonly scrollTarget$: Observable<IPdfScrollTarget | null>;
@@ -98,6 +99,8 @@ export interface IPdfSelectionService {
   setInkColor(color: string): void;
   setViewportRatio(ratio: IPdfViewportRatio): void;
   setPreviewOpen(open: boolean): void;
+  getSplitModalOpen(): boolean;
+  setSplitModalOpen(open: boolean): void;
   getFindReplaceOpen(): boolean;
   setFindReplaceOpen(open: boolean): void;
   getSearchHighlight(): IPdfSearchHighlight | null;
@@ -170,6 +173,9 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
   private readonly _previewOpen$ = new BehaviorSubject<boolean>(false);
   readonly previewOpen$ = this._previewOpen$.asObservable();
 
+  private readonly _splitModalOpen$ = new BehaviorSubject<boolean>(false);
+  readonly splitModalOpen$ = this._splitModalOpen$.asObservable();
+
   private readonly _findReplaceOpen$ = new BehaviorSubject<boolean>(false);
   readonly findReplaceOpen$ = this._findReplaceOpen$.asObservable();
 
@@ -231,6 +237,7 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
     this._inkColor$.complete();
     this._viewportRatio$.complete();
     this._previewOpen$.complete();
+    this._splitModalOpen$.complete();
     this._findReplaceOpen$.complete();
     this._searchHighlight$.complete();
     this._scrollTarget$.complete();
@@ -402,6 +409,14 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
 
   setPreviewOpen(open: boolean): void {
     this._previewOpen$.next(open);
+  }
+
+  getSplitModalOpen(): boolean {
+    return this._splitModalOpen$.getValue();
+  }
+
+  setSplitModalOpen(open: boolean): void {
+    this._splitModalOpen$.next(open);
   }
 
   getFindReplaceOpen(): boolean {

@@ -37,6 +37,7 @@ import {
   UiArrowLineIcon,
   UiBookmarkIcon,
   UiCircleMarkIcon,
+  UiCropIcon,
   UiDatabaseIcon,
   UiDateTimeIcon,
   UiEllipseIcon,
@@ -51,10 +52,15 @@ import {
   UiRedactionIcon,
   UiRotateIcon,
   UiSignatureIcon,
+  UiSplitMergeIcon,
   UiStickyNoteIcon,
   UiUnlockIcon,
 } from '../../icons/pdf-icons';
-import { SelectActivePdfPageOperation } from '../../operations/pdf-ui.operation';
+import {
+  OpenPdfSplitModalOperation,
+  SelectActivePdfPageOperation,
+  SetPdfInteractionModeOperation,
+} from '../../operations/pdf-ui.operation';
 import { IPdfsUIFeatureService, isPdfElementTypeAllowed } from '../../services/pdfs-ui-feature.service';
 import { renderSourcePdfPageToCanvas } from '../canvas/pdf-bg-renderer';
 
@@ -553,6 +559,32 @@ export const PdfLeftSidebar: React.FC<IPdfLeftSidebarProps> = ({ initialTab = 'p
 
       {effectiveTab === 'pages' && (
         <div className="univer-pdf-thumb-list">
+          <div style={{ display: 'grid', gridTemplateColumns: editorEnabled && features.cropBox ? '1fr 1fr' : '1fr', gap: 4 }}>
+            <button
+              type="button"
+              data-testid="pdf-sidebar-split-extract-btn"
+              className="univer-pdf-mini-btn"
+              style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+              onClick={() => void commandService.executeCommand(OpenPdfSplitModalOperation.id, { open: true })}
+            >
+              <UiSplitMergeIcon />
+              <span>拆分提取</span>
+            </button>
+            {editorEnabled && features.cropBox && (
+              <button
+                type="button"
+                data-testid="pdf-sidebar-crop-mode-btn"
+                className="univer-pdf-mini-btn"
+                style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                onClick={() =>
+                  void commandService.executeCommand(SetPdfInteractionModeOperation.id, { mode: 'crop' })
+                }
+              >
+                <UiCropIcon />
+                <span>页面裁切</span>
+              </button>
+            )}
+          </div>
           {editorEnabled && (
             <div className="univer-pdf-thumb-toolbar" style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               <button

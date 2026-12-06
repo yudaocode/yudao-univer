@@ -17,6 +17,7 @@ import type {
   IDocColumnGroupOptions,
   IDocCustomGlossaryRule,
   IDocFindReplaceOptions,
+  IDocLineNumberingConfig,
   IDocParagraphBorderShadingSpec,
   IDocParagraphPaginationSpec,
   IDocPrintConfig,
@@ -1363,9 +1364,24 @@ export function setDocPrintConfigInSnapshot(
     ...(meta.printConfig ?? {}),
     ...Tools.deepClone(patch),
   };
+  const syncedLineNumbering: IDocLineNumberingConfig | undefined =
+    patch.showLineNumbers !== undefined ||
+    patch.lineNumberCountBy !== undefined ||
+    patch.lineNumberStart !== undefined ||
+    patch.lineNumberRestart !== undefined
+      ? {
+          enabled: Boolean(merged.showLineNumbers),
+          countBy: Math.max(1, merged.lineNumberCountBy ?? meta.lineNumbering?.countBy ?? 1),
+          start: Math.max(1, merged.lineNumberStart ?? meta.lineNumbering?.start ?? 1),
+          restart: merged.lineNumberRestart ?? meta.lineNumbering?.restart ?? 'newPage',
+          distanceDxa: meta.lineNumbering?.distanceDxa ?? 360,
+        }
+      : meta.lineNumbering;
+
   writeDocTemplateMetadataToSnapshot(nextSnapshot, {
     ...meta,
     printConfig: merged,
+    ...(syncedLineNumbering !== undefined ? { lineNumbering: syncedLineNumbering } : {}),
   });
   return nextSnapshot;
 }
@@ -1375,4 +1391,68 @@ export function getDocPrintConfigFromSnapshot(
 ): IDocPrintConfig {
   const meta = readDocTemplateMetadataFromSnapshot(snapshot);
   return Tools.deepClone(meta.printConfig ?? {});
+}
+
+export function getDocLineNumberingFromSnapshot(
+  snapshot: Partial<IDocumentData> | null | undefined
+): IDocLineNumberingConfig {
+  const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+  if (meta.lineNumbering) {
+    return {
+      enabled: Boolean(meta.lineNumbering.enabled),
+      countBy: Math.max(1, Number(meta.lineNumbering.countBy ?? 1) || 1),
+      start: Math.max(1, Number(meta.lineNumbering.start ?? 1) || 1),
+      restart: meta.lineNumbering.restart ?? 'newPage',
+      distanceDxa: Math.max(0, Math.round(Number(meta.lineNumbering.distanceDxa ?? 360) || 360)),
+    };
+  }
+  const printCfg = meta.printConfig;
+  if (printCfg?.showLineNumbers) {
+    return {
+      enabled: true,
+      countBy: Math.max(1, Number(printCfg.lineNumberCountBy ?? 1) || 1),
+      start: Math.max(1, Number(printCfg.lineNumberStart ?? 1) || 1),
+      restart: printCfg.lineNumberRestart ?? 'newPage',
+      distanceDxa: 360,
+    };
+  }
+  return {
+    enabled: false,
+    countBy: 1,
+    start: 1,
+    restart: 'newPage',
+    distanceDxa: 360,
+  };
+}
+
+export function setDocLineNumberingInSnapshot(
+  sourceSnapshot: IDocumentData,
+  patch: Partial<IDocLineNumberingConfig>
+): IDocumentData {
+  const nextSnapshot = Tools.deepClone(sourceSnapshot);
+  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
+  const current = getDocLineNumberingFromSnapshot(nextSnapshot);
+  const merged: IDocLineNumberingConfig = {
+    enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled,
+    countBy: Math.max(1, Number(patch.countBy ?? current.countBy ?? 1) || 1),
+    start: Math.max(1, Number(patch.start ?? current.start ?? 1) || 1),
+    restart: patch.restart ?? current.restart ?? 'newPage',
+    distanceDxa: Math.max(
+      0,
+      Math.round(Number(patch.distanceDxa ?? current.distanceDxa ?? 360) || 360)
+    ),
+  };
+  const nextPrintCfg: IDocPrintConfig = {
+    ...(meta.printConfig ?? {}),
+    showLineNumbers: merged.enabled,
+    lineNumberCountBy: merged.countBy,
+    lineNumberStart: merged.start,
+    lineNumberRestart: merged.restart,
+  };
+  writeDocTemplateMetadataToSnapshot(nextSnapshot, {
+    ...meta,
+    lineNumbering: merged,
+    printConfig: nextPrintCfg,
+  });
+  return nextSnapshot;
 }

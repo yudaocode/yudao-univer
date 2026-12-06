@@ -47,7 +47,9 @@ import {
   renderBarcodeDataUrl,
   renderQrCodeDataUrl,
   resolveMultiVariableText,
+  resolvePdfCropBoxPt,
   resolvePolygonNormalizedPoints,
+  SetPdfPageCropBoxCommand,
   smoothSignatureStrokeQuadratic,
   toggleCircleMarkState,
   toHtmlDateTimeInputValue,
@@ -56,6 +58,7 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { of } from 'rxjs';
 import {
+  UiCropIcon,
   UiFormIcon,
   UiLinkIcon,
   UiPenIcon,
@@ -233,6 +236,130 @@ export const PdfCanvasView: React.FC = () => {
   const [liveInkPoints, setLiveInkPoints] = useState<IPdfInkPoint[] | null>(null);
   const [isPanning, setIsPanning] = useState(false);
   const [signaturePadElementId, setSignaturePadElementId] = useState<string | null>(null);
+  const [cropDraft, setCropDraft] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+
+  const resolvedActiveCrop = useMemo(
+    () => resolvePdfCropBoxPt(activePage?.cropBox),
+    [activePage?.cropBox]
+  );
+
+  const defaultCropRect = useMemo(
+    () => ({
+      left: Math.round(pageSize.width * 0.06),
+      top: Math.round(pageSize.height * 0.06),
+      width: Math.max(24, Math.round(pageSize.width * 0.88)),
+      height: Math.max(24, Math.round(pageSize.height * 0.88)),
+    }),
+    [pageSize.width, pageSize.height]
+  );
+
+  useEffect(() => {
+    setCropDraft(null);
+  }, [activePageId, interactionMode]);
+
+  const effectiveCropRect = cropDraft ?? resolvedActiveCrop ?? defaultCropRect;
+
+  const commitActiveCropBox = useCallback(() => {
+    if (!activePageId) return;
+    commandService.syncExecuteCommand(SetPdfPageCropBoxCommand.id, {
+      pageId: activePageId,
+      cropBox: {
+        left: effectiveCropRect.left,
+        top: effectiveCropRect.top,
+        width: effectiveCropRect.width,
+        height: effectiveCropRect.height,
+        leftPt: effectiveCropRect.left,
+        topPt: effectiveCropRect.top,
+        widthPt: effectiveCropRect.width,
+        heightPt: effectiveCropRect.height,
+      },
+    });
+    setCropDraft(null);
+    void commandService.executeCommand(SetPdfInteractionModeOperation.id, { mode: 'select' });
+  }, [activePageId, commandService, effectiveCropRect]);
+
+  const resetActiveCropBox = useCallback(() => {
+    if (!activePageId) return;
+    commandService.syncExecuteCommand(SetPdfPageCropBoxCommand.id, {
+      pageId: activePageId,
+      cropBox: undefined,
+    });
+    setCropDraft(null);
+    void commandService.executeCommand(SetPdfInteractionModeOperation.id, { mode: 'select' });
+  }, [activePageId, commandService]);
+
+  const startPanCropRect = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const orig = { ...effectiveCropRect };
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) / zoom;
+      const dy = (ev.clientY - startY) / zoom;
+      const nextLeft = Math.round(Math.max(0, Math.min(pageSize.width - orig.width, orig.left + dx)) * 100) / 100;
+      const nextTop = Math.round(Math.max(0, Math.min(pageSize.height - orig.height, orig.top + dy)) * 100) / 100;
+      setCropDraft({ ...orig, left: nextLeft, top: nextTop });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startResizeCropRect = (e: React.PointerEvent, dir: ResizeHandle) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const orig = { ...effectiveCropRect };
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const minDim = 24;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) / zoom;
+      const dy = (ev.clientY - startY) / zoom;
+      let { left, top, width, height } = orig;
+
+      if (dir.includes('e')) {
+        width = Math.max(minDim, Math.min(pageSize.width - orig.left, orig.width + dx));
+      }
+      if (dir.includes('s')) {
+        height = Math.max(minDim, Math.min(pageSize.height - orig.top, orig.height + dy));
+      }
+      if (dir.includes('w')) {
+        const clampedLeft = Math.max(0, Math.min(orig.left + orig.width - minDim, orig.left + dx));
+        width = orig.left + orig.width - clampedLeft;
+        left = clampedLeft;
+      }
+      if (dir.includes('n')) {
+        const clampedTop = Math.max(0, Math.min(orig.top + orig.height - minDim, orig.top + dy));
+        height = orig.top + orig.height - clampedTop;
+        top = clampedTop;
+      }
+
+      setCropDraft({
+        left: Math.round(left * 100) / 100,
+        top: Math.round(top * 100) / 100,
+        width: Math.round(width * 100) / 100,
+        height: Math.round(height * 100) / 100,
+      });
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const triggerDirectImageUpload = useCallback(
     (elementId: string) => {
@@ -607,7 +734,7 @@ export const PdfCanvasView: React.FC = () => {
   };
 
   const startMoveElements = (e: React.PointerEvent, clickedEl: IPdfPageElement) => {
-    if (interactionMode === 'pan' || interactionMode === 'ink') return;
+    if (interactionMode === 'pan' || interactionMode === 'ink' || interactionMode === 'crop') return;
     if (interactionMode === 'form') {
       e.stopPropagation();
       if (isLockedByLayer(clickedEl)) return;
@@ -973,6 +1100,30 @@ export const PdfCanvasView: React.FC = () => {
           </button>
         </div>
       )}
+      {interactionMode === 'crop' && editorEnabled && features.cropBox && (
+        <div
+          className="univer-pdf-floating-mode-bar"
+          data-testid="pdf-crop-mode-banner"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <UiCropIcon />
+          <span>页面裁切模式：拖动四角或四边控制点调整裁切区域</span>
+          <button type="button" onClick={commitActiveCropBox}>
+            应用裁切
+          </button>
+          <button type="button" onClick={resetActiveCropBox}>
+            重置裁切
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void commandService.executeCommand(SetPdfInteractionModeOperation.id, { mode: 'select' })
+            }
+          >
+            取消 (Esc)
+          </button>
+        </div>
+      )}
 
       <div ref={scrollRef} className="univer-pdf-stage-scroll" onScroll={syncViewportRatio}>
         <div
@@ -1072,21 +1223,159 @@ export const PdfCanvasView: React.FC = () => {
                   <CalibrationGridOverlay widthPt={pageSize.width} heightPt={pageSize.height} zoom={zoom} />
                 )}
 
-                {/* Page CropBox Guide Overlay */}
-                {activePage?.cropBox && (
+                {/* Passive Page CropBox Guide Overlay (when not actively dragging crop mode) */}
+                {interactionMode !== 'crop' && resolvedActiveCrop && (
                   <div
+                    data-testid="pdf-passive-crop-guide"
                     style={{
                       position: 'absolute',
-                      left: activePage.cropBox.left * zoom,
-                      top: activePage.cropBox.top * zoom,
-                      width: activePage.cropBox.width * zoom,
-                      height: activePage.cropBox.height * zoom,
+                      left: resolvedActiveCrop.left * zoom,
+                      top: resolvedActiveCrop.top * zoom,
+                      width: resolvedActiveCrop.width * zoom,
+                      height: resolvedActiveCrop.height * zoom,
                       border: '1.5px dashed #2C53F1',
                       boxShadow: '0 0 0 9999px rgba(27, 28, 31, 0.08)',
                       pointerEvents: 'none',
                       zIndex: 5,
                     }}
                   />
+                )}
+
+                {/* Interactive Page Crop-Box Overlay with Shaded Outer Mask & 8 Drag Handles */}
+                {interactionMode === 'crop' && editorEnabled && features.cropBox && (
+                  <div
+                    data-testid="pdf-canvas-crop-overlay"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      zIndex: 60,
+                    }}
+                  >
+                    {/* 4 Outer Shaded Mask Regions */}
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: 0,
+                        top: 0,
+                        width: pageWidthPx,
+                        height: effectiveCropRect.top * zoom,
+                        background: 'rgba(27, 28, 31, 0.38)',
+                        pointerEvents: 'none',
+                      }}
+                    />
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: 0,
+                        top: (effectiveCropRect.top + effectiveCropRect.height) * zoom,
+                        width: pageWidthPx,
+                        height: Math.max(0, pageHeightPx - (effectiveCropRect.top + effectiveCropRect.height) * zoom),
+                        background: 'rgba(27, 28, 31, 0.38)',
+                        pointerEvents: 'none',
+                      }}
+                    />
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: 0,
+                        top: effectiveCropRect.top * zoom,
+                        width: effectiveCropRect.left * zoom,
+                        height: effectiveCropRect.height * zoom,
+                        background: 'rgba(27, 28, 31, 0.38)',
+                        pointerEvents: 'none',
+                      }}
+                    />
+                    <div
+                      style={{
+                        position: 'absolute',
+                        left: (effectiveCropRect.left + effectiveCropRect.width) * zoom,
+                        top: effectiveCropRect.top * zoom,
+                        width: Math.max(0, pageWidthPx - (effectiveCropRect.left + effectiveCropRect.width) * zoom),
+                        height: effectiveCropRect.height * zoom,
+                        background: 'rgba(27, 28, 31, 0.38)',
+                        pointerEvents: 'none',
+                      }}
+                    />
+
+                    {/* Dashed Crop Rectangle + 4 Corner / 4 Edge Handles + Pill */}
+                    <div
+                      data-testid="pdf-crop-box-rect"
+                      onPointerDown={startPanCropRect}
+                      style={{
+                        position: 'absolute',
+                        left: effectiveCropRect.left * zoom,
+                        top: effectiveCropRect.top * zoom,
+                        width: effectiveCropRect.width * zoom,
+                        height: effectiveCropRect.height * zoom,
+                        border: '2px dashed #2C53F1',
+                        boxSizing: 'border-box',
+                        cursor: 'move',
+                      }}
+                    >
+                      {HANDLE_LIST.map((h) => (
+                        <div
+                          key={`crop-${h.dir}`}
+                          data-testid={`pdf-crop-handle-${h.dir}`}
+                          className="univer-pdf-resize-handle"
+                          style={{
+                            ...h.style,
+                            width: 9,
+                            height: 9,
+                            background: '#2C53F1',
+                            border: '1.5px solid #FFFFFF',
+                            borderRadius: 2,
+                            cursor: h.cursor,
+                          }}
+                          onPointerDown={(ev) => startResizeCropRect(ev, h.dir)}
+                        />
+                      ))}
+
+                      <div
+                        data-testid="pdf-crop-action-pill"
+                        onPointerDown={(ev) => ev.stopPropagation()}
+                        style={{
+                          position: 'absolute',
+                          bottom: -36,
+                          right: 0,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '4px 8px',
+                          background: '#FFFFFF',
+                          border: '1px solid #D2DAFA',
+                          borderRadius: 999,
+                          boxShadow: '0 4px 14px rgba(27, 28, 31, 0.16)',
+                          whiteSpace: 'nowrap',
+                          zIndex: 65,
+                        }}
+                      >
+                        <span style={{ fontSize: 10.5, color: '#4E5565', fontFamily: 'monospace' }}>
+                          {displayUnit === 'mm'
+                            ? `${ptToMm(effectiveCropRect.width)}×${ptToMm(effectiveCropRect.height)} mm`
+                            : `${Math.round(effectiveCropRect.width)}×${Math.round(effectiveCropRect.height)} pt`}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="pdf-crop-apply-btn"
+                          className="univer-pdf-mini-btn is-soft-primary"
+                          style={{ padding: '2px 8px', fontSize: 11 }}
+                          onClick={commitActiveCropBox}
+                        >
+                          应用裁切
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="pdf-crop-reset-btn"
+                          className="univer-pdf-mini-btn is-danger"
+                          style={{ padding: '2px 8px', fontSize: 11 }}
+                          onClick={resetActiveCropBox}
+                        >
+                          重置裁切
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 )}
 
                 {elements.map((el) => {
@@ -1895,8 +2184,23 @@ const ListElementView: React.FC<{
 };
 
 const StampElementView: React.FC<{ element: IPdfStampElement; zoom: number }> = ({ element, zoom }) => {
+  if (element.svgContent) {
+    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(element.svgContent)}`;
+    return (
+      <img
+        src={dataUrl}
+        alt={element.name || element.primaryText || 'Stamp'}
+        draggable={false}
+        style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+      />
+    );
+  }
   const color = element.color || '#dc2626';
   const isRect = element.stampShape === 'rect';
+  const isPill = element.stampShape === 'pill';
+  const outerRadius = isPill ? 999 : isRect ? 4 * zoom : '50%';
+  const innerRadius = isPill ? 999 : isRect ? 2 * zoom : '50%';
+  const metaLine = [element.signer, element.dateText].filter(Boolean).join(' · ');
   return (
     <div
       style={{
@@ -1904,7 +2208,7 @@ const StampElementView: React.FC<{ element: IPdfStampElement; zoom: number }> = 
         height: '100%',
         boxSizing: 'border-box',
         border: `${2.2 * zoom}px solid ${color}`,
-        borderRadius: isRect ? 4 * zoom : '50%',
+        borderRadius: outerRadius,
         padding: 3 * zoom,
         display: 'flex',
         alignItems: 'center',
@@ -1917,7 +2221,7 @@ const StampElementView: React.FC<{ element: IPdfStampElement; zoom: number }> = 
           width: '100%',
           height: '100%',
           border: `${0.9 * zoom}px solid ${color}`,
-          borderRadius: isRect ? 2 * zoom : '50%',
+          borderRadius: innerRadius,
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
@@ -1933,6 +2237,9 @@ const StampElementView: React.FC<{ element: IPdfStampElement; zoom: number }> = 
         </svg>
         {element.secondaryText && (
           <div style={{ fontSize: 8 * zoom, fontWeight: 600 }}>{element.secondaryText}</div>
+        )}
+        {metaLine && (
+          <div style={{ fontSize: 7.5 * zoom, marginTop: 1 }}>{metaLine}</div>
         )}
       </div>
     </div>
@@ -2799,14 +3106,41 @@ const AnnotationElementView: React.FC<{
                 fontSize: 9.5,
                 padding: '1px 5px',
                 borderRadius: 999,
-                background: element.status === 'resolved' || element.status === 'accepted' ? '#F3F5FF' : '#EEEFF1',
-                color: element.status === 'resolved' || element.status === 'accepted' ? '#2C53F1' : '#4E5565',
+                background:
+                  (element.reviewStatus ?? element.status) === 'accepted' ||
+                  (element.reviewStatus ?? element.status) === 'completed' ||
+                  element.status === 'resolved'
+                    ? '#F3F5FF'
+                    : (element.reviewStatus ?? element.status) === 'rejected'
+                      ? '#FEF2F2'
+                      : '#EEEFF1',
+                color:
+                  (element.reviewStatus ?? element.status) === 'accepted' ||
+                  (element.reviewStatus ?? element.status) === 'completed' ||
+                  element.status === 'resolved'
+                    ? '#2C53F1'
+                    : (element.reviewStatus ?? element.status) === 'rejected'
+                      ? '#DC2626'
+                      : '#4E5565',
                 border: `1px solid ${
-                  element.status === 'resolved' || element.status === 'accepted' ? '#D2DAFA' : '#E3E5EA'
+                  (element.reviewStatus ?? element.status) === 'accepted' ||
+                  (element.reviewStatus ?? element.status) === 'completed' ||
+                  element.status === 'resolved'
+                    ? '#D2DAFA'
+                    : (element.reviewStatus ?? element.status) === 'rejected'
+                      ? '#FECACA'
+                      : '#E3E5EA'
                 }`,
               }}
             >
-              {element.status || 'open'}
+              {(() => {
+                const st = element.reviewStatus ?? element.status ?? 'open';
+                if (st === 'accepted') return '已接受';
+                if (st === 'rejected') return '已驳回';
+                if (st === 'completed' || st === 'resolved') return '已完成';
+                if (st === 'cancelled') return '已取消';
+                return '待处理';
+              })()}
             </span>
           </div>
           {element.comment && (

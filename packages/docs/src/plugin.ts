@@ -361,7 +361,8 @@ export class UniverDocsExtPlugin extends Plugin {
       this._commandService.onCommandExecuted((commandInfo) => {
         if (
           commandInfo.id === RichTextEditingMutation.id ||
-          commandInfo.id === ReplaceDocUnitSnapshotCommand.id
+          commandInfo.id === ReplaceDocUnitSnapshotCommand.id ||
+          commandInfo.id === SyncDocAuxStateMutation.id
         ) {
           const mutUnitId = (commandInfo.params as { unitId?: string } | undefined)?.unitId;
           sdtService.emitContentChange(mutUnitId);

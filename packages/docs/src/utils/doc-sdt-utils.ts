@@ -33,11 +33,13 @@ import {
   type DocWorkMode,
   type IDocBookmark,
   type IDocCalloutBlock,
+  type IDocCaptionEntry,
   type IDocCascaderNode,
   type IDocCatalogItem,
   type IDocCellBorderEdgeSpec,
   type IDocCommentReply,
   type IDocCommentThread,
+  type IDocCrossReference,
   type IDocDocumentStats,
   type IDocEmbeddedChart,
   type IDocEmbeddedCodeBlockEntry,
@@ -46,6 +48,7 @@ import {
   type IDocFormValidationIssue,
   type IDocFormValidationResult,
   type IDocInlinePlaceholderMatch,
+  type IDocLineNumberingConfig,
   type IDocMiniSheet,
   type IDocNoteEntry,
   type IDocParsedBindingKey,
@@ -55,6 +58,7 @@ import {
   type IDocSdtControlSpec,
   type IDocSdtHighlightRule,
   type IDocSdtOptionItem,
+  type IDocSmartArtSpec,
   type IDocSnapshotDiffResult,
   type IDocTableCellBorders,
   type IDocTableCellProperties,
@@ -68,10 +72,15 @@ import {
   type IDocVisibilityClause,
   DOC_DRAWING_PLUGIN_RESOURCE,
   YUDAO_DOCS_CALLOUTS,
+  YUDAO_DOCS_CAPTIONS,
   YUDAO_DOCS_CHARTS,
   YUDAO_DOCS_CODE_BLOCKS,
+  YUDAO_DOCS_CROSS_REFS,
   YUDAO_DOCS_FOOTNOTES,
+  YUDAO_DOCS_LINE_NUMBERING,
   YUDAO_DOCS_MINI_SHEETS,
+  YUDAO_DOCS_REVISIONS,
+  YUDAO_DOCS_SMARTART,
   YUDAO_DOCS_TEMPLATE_RESOURCE,
 } from '../types/doc-sdt';
 import { buildQrOrBarcodeDataUri, encodeUtf8Base64DataUri } from './doc-medical-and-blocks';
@@ -221,6 +230,23 @@ function parseNamedDocResourceArray<T>(
   }
 }
 
+function parseNamedDocResourceObject<T extends object>(
+  resources: IDocumentData['resources'] | undefined,
+  resourceName: string
+): T | undefined {
+  const entry = (resources ?? []).find((r) => r.name === resourceName);
+  if (!entry?.data) return undefined;
+  try {
+    const parsed = JSON.parse(entry.data);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as T;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function readDocTemplateMetadataFromSnapshot(
   snapshot: Partial<IDocumentData> | null | undefined
 ): IDocTemplateMetadata {
@@ -286,6 +312,50 @@ export function readDocTemplateMetadataFromSnapshot(
     base.miniSheets = mergedSheets;
   }
 
+  const revisionsRes = parseNamedDocResourceArray<IDocTrackRevision>(resources, YUDAO_DOCS_REVISIONS);
+  if (revisionsRes.length > 0 && !base.revisions?.length) {
+    base.revisions = revisionsRes;
+  }
+
+  const smartArtsRes = parseNamedDocResourceArray<IDocSmartArtSpec & { id?: string }>(
+    resources,
+    YUDAO_DOCS_SMARTART
+  );
+  if (smartArtsRes.length > 0) {
+    const mergedSmartArts: Record<string, IDocSmartArtSpec & { id: string }> = {
+      ...(base.smartArts ?? {}),
+    };
+    smartArtsRes.forEach((sa, idx) => {
+      if (!sa || typeof sa !== 'object') return;
+      const sid = sa.id || `smartart_res_${idx + 1}`;
+      if (!mergedSmartArts[sid]) {
+        mergedSmartArts[sid] = { ...sa, id: sid };
+      }
+    });
+    base.smartArts = mergedSmartArts;
+  }
+
+  const lineNumberingRes = parseNamedDocResourceObject<IDocLineNumberingConfig>(
+    resources,
+    YUDAO_DOCS_LINE_NUMBERING
+  );
+  if (lineNumberingRes && !base.lineNumbering) {
+    base.lineNumbering = lineNumberingRes;
+  }
+
+  const captionsRes = parseNamedDocResourceArray<IDocCaptionEntry>(resources, YUDAO_DOCS_CAPTIONS);
+  if (captionsRes.length > 0 && !base.captions?.length) {
+    base.captions = captionsRes;
+  }
+
+  const crossRefsRes = parseNamedDocResourceArray<IDocCrossReference>(
+    resources,
+    YUDAO_DOCS_CROSS_REFS
+  );
+  if (crossRefsRes.length > 0 && !base.crossRefs?.length) {
+    base.crossRefs = crossRefsRes;
+  }
+
   return base;
 }
 
@@ -296,6 +366,11 @@ const SYNCED_NAMED_DOC_RESOURCES = new Set<string>([
   YUDAO_DOCS_CHARTS,
   YUDAO_DOCS_FOOTNOTES,
   YUDAO_DOCS_MINI_SHEETS,
+  YUDAO_DOCS_REVISIONS,
+  YUDAO_DOCS_SMARTART,
+  YUDAO_DOCS_LINE_NUMBERING,
+  YUDAO_DOCS_CAPTIONS,
+  YUDAO_DOCS_CROSS_REFS,
 ]);
 
 export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentData>>(
@@ -366,7 +441,9 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
     Boolean(metadata.listParagraphChecks && Object.keys(metadata.listParagraphChecks).length > 0) ||
     Boolean(metadata.comments?.length) ||
     Boolean(metadata.titleProperties && Object.keys(metadata.titleProperties).length > 0) ||
-    Boolean(metadata.miniSheets && Object.keys(metadata.miniSheets).length > 0);
+    Boolean(metadata.miniSheets && Object.keys(metadata.miniSheets).length > 0) ||
+    metadata.lineNumbering !== undefined ||
+    Boolean(metadata.crossRefs?.length);
 
   if (hasContent) {
     resources.push({
@@ -408,6 +485,41 @@ export function writeDocTemplateMetadataToSnapshot<T extends Partial<IDocumentDa
       id: YUDAO_DOCS_MINI_SHEETS,
       name: YUDAO_DOCS_MINI_SHEETS,
       data: JSON.stringify(Object.values(metadata.miniSheets)),
+    });
+  }
+  if (metadata.revisions?.length) {
+    resources.push({
+      id: YUDAO_DOCS_REVISIONS,
+      name: YUDAO_DOCS_REVISIONS,
+      data: JSON.stringify(metadata.revisions),
+    });
+  }
+  if (metadata.smartArts && Object.keys(metadata.smartArts).length > 0) {
+    resources.push({
+      id: YUDAO_DOCS_SMARTART,
+      name: YUDAO_DOCS_SMARTART,
+      data: JSON.stringify(Object.values(metadata.smartArts)),
+    });
+  }
+  if (metadata.lineNumbering !== undefined) {
+    resources.push({
+      id: YUDAO_DOCS_LINE_NUMBERING,
+      name: YUDAO_DOCS_LINE_NUMBERING,
+      data: JSON.stringify(metadata.lineNumbering),
+    });
+  }
+  if (metadata.captions?.length) {
+    resources.push({
+      id: YUDAO_DOCS_CAPTIONS,
+      name: YUDAO_DOCS_CAPTIONS,
+      data: JSON.stringify(metadata.captions),
+    });
+  }
+  if (metadata.crossRefs?.length) {
+    resources.push({
+      id: YUDAO_DOCS_CROSS_REFS,
+      name: YUDAO_DOCS_CROSS_REFS,
+      data: JSON.stringify(metadata.crossRefs),
     });
   }
   snapshot.resources = resources;

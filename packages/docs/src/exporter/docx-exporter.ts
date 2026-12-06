@@ -51,15 +51,18 @@ import type {
   IDocAreaRegion,
   IDocBookmark,
   IDocCalloutBlock,
+  IDocCaptionEntry,
   IDocCellBorderEdgeSpec,
   IDocCommentReply,
   IDocCommentThread,
   IDocCornerBadge,
+  IDocCrossReference,
   IDocEmbedBlock,
   IDocEmbeddedChart,
   IDocImageTransformSpec,
   IDocImportWarning,
   IDocLabelBadge,
+  IDocLineNumberingConfig,
   IDocMiniSheet,
   IDocNoteSettings,
   IDocPageBorderConfig,
@@ -67,6 +70,7 @@ import type {
   IDocParagraphPaginationSpec,
   IDocPrintConfig,
   IDocQuoteBlock,
+  IDocSmartArtSpec,
   IDocStyledSeparatorEntry,
   IDocTableBorderSide,
   IDocTableCellBorders,
@@ -113,6 +117,7 @@ import {
 } from '../utils/doc-cascade-and-particles';
 import {
   getColumnGroupConfigFromSnapshot,
+  getDocLineNumberingFromSnapshot,
   parseParagraphBorderLine,
 } from '../utils/doc-layout-and-typography';
 import {
@@ -120,9 +125,12 @@ import {
   findMergedMasterInTableRows,
   listDocCaptions,
   listDocCitations,
+  listDocCrossRefs,
   listDocFields,
   listLiveSmartArts,
+  normalizeDocCaptionCategory,
   parseFieldInstrString,
+  renderSmartArtToSvgDataUri,
 } from '../utils/doc-smartart-and-fields';
 import {
   buildStructuredDocData,
@@ -2535,6 +2543,18 @@ export function exportDocxBytes(
   const chartContentTypeOverrides: string[] = [];
   let chartSeq = 1;
 
+  const liveSmartArtsForExport = listLiveSmartArts(snapshot);
+  const liveSmartArtsById = new Map<string, IDocSmartArtSpec & { id: string }>();
+  for (const sa of liveSmartArtsForExport) {
+    liveSmartArtsById.set(sa.id, sa);
+  }
+  for (const [sid, sa] of Object.entries(exportMeta.smartArts ?? {})) {
+    if (!liveSmartArtsById.has(sid)) {
+      liveSmartArtsById.set(sid, { ...sa, id: sid });
+    }
+  }
+  const emittedSmartArtIds = new Set<string>();
+
   // Collect inline images, native OOXML charts, & note customBlocks from `body.customBlocks` + `snapshot.drawings`
   let imgSeq = 1;
   for (const block of body.customBlocks ?? []) {
@@ -2592,14 +2612,38 @@ export function exportDocxBytes(
     }
 
     const drawing = (snapshot.drawings as Record<string, any> | undefined)?.[block.blockId];
-    const source = drawing?.source || drawing?.imageSource;
+    const smartArtSpec = liveSmartArtsById.get(block.blockId);
+    const renderedSmartArtFallback =
+      smartArtSpec && !(drawing?.source || drawing?.imageSource)
+        ? renderSmartArtToSvgDataUri(smartArtSpec)
+        : undefined;
+    const source =
+      drawing?.source || drawing?.imageSource || renderedSmartArtFallback?.dataUri;
     if (typeof source === 'string' && source.startsWith('data:image/')) {
       const decoded = decodeDataUriImage(source);
       if (decoded) {
+        let mediaBytes = decoded.bytes;
+        if (smartArtSpec && decoded.ext === 'svg') {
+          const svgStr = new TextDecoder().decode(decoded.bytes);
+          const marker = `<!-- yudao-smartart:${encodeURIComponent(JSON.stringify(smartArtSpec))} -->`;
+          const injectedSvg = svgStr.includes('yudao-smartart:')
+            ? svgStr
+            : svgStr.replace(/<\/svg>\s*$/i, `${marker}</svg>`);
+          mediaBytes = new TextEncoder().encode(injectedSvg);
+          emittedSmartArtIds.add(block.blockId);
+        } else if (smartArtSpec) {
+          emittedSmartArtIds.add(block.blockId);
+        }
         const rId = `rIdImg${imgSeq}`;
         const mediaName = `media/image${imgSeq}.${decoded.ext}`;
-        const wPt = drawing?.docTransform?.size?.width ?? 140;
-        const hPt = drawing?.docTransform?.size?.height ?? 90;
+        const wPt =
+          drawing?.docTransform?.size?.width ??
+          renderedSmartArtFallback?.widthPt ??
+          140;
+        const hPt =
+          drawing?.docTransform?.size?.height ??
+          renderedSmartArtFallback?.heightPt ??
+          90;
         const drwTransform =
           exportMeta.imageTransforms?.[block.blockId] ??
           (drawing?.yudaoTransform as IDocImageTransformSpec | undefined);
@@ -2610,7 +2654,7 @@ export function exportDocxBytes(
         });
         extraZipFiles.push({
           name: `word/${mediaName}`,
-          content: decoded.bytes,
+          content: mediaBytes,
         });
         imageExts.set(decoded.ext, decoded.mime);
         const baseDrawingXml = buildInlineImageDrawingXml(
@@ -3042,9 +3086,11 @@ export function exportDocxBytes(
     liveMiniSheetsArr.length > 0
       ? Object.fromEntries(liveMiniSheetsArr.map((ms) => [ms.id, ms]))
       : templateMeta.miniSheets;
-  const liveSmartArtsArr = listLiveSmartArts(snapshot);
+  const liveSmartArtsArr = Array.from(liveSmartArtsById.values());
   const liveCaptions = listDocCaptions(snapshot);
+  const liveCrossRefs = listDocCrossRefs(snapshot);
   const liveCitations = listDocCitations(snapshot);
+  const effLnCfg = getDocLineNumberingFromSnapshot(snapshot);
 
   const serializedLatexMap =
     liveLatexArr.length > 0
@@ -3203,8 +3249,10 @@ export function exportDocxBytes(
     Boolean(templateMeta.tocConfig) ||
     Boolean(templateMeta.imageTransforms && Object.keys(templateMeta.imageTransforms).length > 0) ||
     Boolean(templateMeta.printConfig && Object.keys(templateMeta.printConfig).length > 0) ||
+    Boolean(effLnCfg.enabled || templateMeta.lineNumbering) ||
     Boolean(templateMeta.columnGroupConfig) ||
     liveCaptions.length > 0 ||
+    liveCrossRefs.length > 0 ||
     liveCitations.length > 0 ||
     Boolean(templateMeta.buildingBlocks?.length) ||
     liveAreas.length > 0 ||
@@ -3252,10 +3300,12 @@ export function exportDocxBytes(
         inlineFormulas: serializedInlineFmlMap,
         docFields: serializedFieldsMap,
         captions: liveCaptions,
+        crossRefs: liveCrossRefs,
         citationSources: liveCitations,
         buildingBlocks: templateMeta.buildingBlocks,
         imageTransforms: templateMeta.imageTransforms,
         printConfig: templateMeta.printConfig,
+        lineNumbering: templateMeta.lineNumbering ?? (effLnCfg.enabled ? effLnCfg : undefined),
         columnGroupConfig: templateMeta.columnGroupConfig,
         tableRowLoops: templateMeta.tableRowLoops,
         tableRepeatHeaders: templateMeta.tableRepeatHeaders,
@@ -3336,6 +3386,41 @@ export function exportDocxBytes(
     bodyBlocksXml += `\n    <w:p>${standaloneChartDrawingXml}</w:p>`;
     emittedChartIds.add(chartId);
     chartSeq++;
+  }
+
+  // Emit standalone YUDAO_DOCS_SMARTART entries defined via resources without an inline `\b` customBlock
+  for (const [saId, saSpec] of liveSmartArtsById.entries()) {
+    if (emittedSmartArtIds.has(saId)) continue;
+    const renderedSa = renderSmartArtToSvgDataUri(saSpec);
+    const decodedSa = decodeDataUriImage(renderedSa.dataUri);
+    if (!decodedSa) continue;
+    const svgStr = new TextDecoder().decode(decodedSa.bytes);
+    const marker = `<!-- yudao-smartart:${encodeURIComponent(JSON.stringify(saSpec))} -->`;
+    const injectedSvg = svgStr.includes('yudao-smartart:')
+      ? svgStr
+      : svgStr.replace(/<\/svg>\s*$/i, `${marker}</svg>`);
+    const rIdSa = `rIdImg${imgSeq}`;
+    const mediaName = `media/image${imgSeq}.${decodedSa.ext}`;
+    relEntries.push({
+      id: rIdSa,
+      type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
+      target: mediaName,
+    });
+    extraZipFiles.push({
+      name: `word/${mediaName}`,
+      content: new TextEncoder().encode(injectedSvg),
+    });
+    imageExts.set(decodedSa.ext, decodedSa.mime);
+    const saDrawingXml = buildInlineImageDrawingXml(
+      rIdSa,
+      imgSeq,
+      renderedSa.widthPt,
+      renderedSa.heightPt,
+      saId
+    );
+    bodyBlocksXml += `\n    <w:p>${saDrawingXml}</w:p>`;
+    emittedSmartArtIds.add(saId);
+    imgSeq++;
   }
 
   // Append handwritten signature image (`signatureImageDataUrl`) at document sign-off when provided
@@ -3437,8 +3522,8 @@ export function exportDocxBytes(
     pgBordersXml = `\n      <w:pgBorders w:offsetFrom="page"><w:top w:val="${bVal}" w:sz="${bSz}" w:space="${bSpace}" w:color="${bColor}"/><w:left w:val="${bVal}" w:sz="${bSz}" w:space="${bSpace}" w:color="${bColor}"/><w:bottom w:val="${bVal}" w:sz="${bSz}" w:space="${bSpace}" w:color="${bColor}"/><w:right w:val="${bVal}" w:sz="${bSz}" w:space="${bSpace}" w:color="${bColor}"/></w:pgBorders>`;
   }
 
-  const lnNumXml = templateMeta.printConfig?.showLineNumbers
-    ? `\n      <w:lnNumType w:countBy="${Math.max(1, templateMeta.printConfig.lineNumberCountBy ?? 1)}" w:start="${Math.max(1, templateMeta.printConfig.lineNumberStart ?? 1)}" w:restart="${templateMeta.printConfig.lineNumberRestart ?? 'newPage'}"/>`
+  const lnNumXml = effLnCfg.enabled
+    ? `\n      <w:lnNumType w:countBy="${Math.max(1, effLnCfg.countBy ?? 1)}" w:start="${Math.max(1, effLnCfg.start ?? 1)}" w:restart="${effLnCfg.restart ?? 'newPage'}" w:distance="${Math.max(0, Math.round(effLnCfg.distanceDxa ?? 360))}"/>`
     : '';
 
   // Multi-column section (`<w:cols w:num="..." w:space="..." w:equalWidth="0" w:sep="1"><w:col .../></w:cols>`)
@@ -5475,6 +5560,21 @@ function extractDrawingFromXmlChunk(
       ? { relativeFrom: relVCode, align: alignVCode }
       : { relativeFrom: relVCode, posOffset: posOffsetVPt };
   const dataUri = `data:${mime};base64,${uint8ToBase64(imgBytes)}`;
+  let parsedSmartArt: (IDocSmartArtSpec & { id: string }) | undefined;
+  if (ext === 'svg') {
+    try {
+      const svgText = new TextDecoder().decode(imgBytes);
+      const saMatch = svgText.match(/<!--\s*yudao-smartart:([^\s-]+)\s*-->/);
+      if (saMatch?.[1]) {
+        const rawSa = JSON.parse(decodeURIComponent(saMatch[1]));
+        if (rawSa && typeof rawSa === 'object' && Array.isArray(rawSa.nodes)) {
+          parsedSmartArt = { ...rawSa, id: blockId };
+        }
+      }
+    } catch {
+      // Ignore malformed SmartArt SVG metadata comment
+    }
+  }
 
   collectedDrawings[blockId] = {
     unitId: docUnitId,
@@ -5511,6 +5611,7 @@ function extractDrawingFromXmlChunk(
       wrapText: wrapTextCode,
     },
     ...(Object.keys(parsedTransform).length > 0 ? { yudaoTransform: parsedTransform } : {}),
+    ...(parsedSmartArt ? { yudaoParsedSmartArt: parsedSmartArt } : {}),
   };
   inlineBlocksQueue.push({ blockId });
   return { blockId, dataUri };
@@ -8367,18 +8468,30 @@ export async function parseDocxBytesWithReport(
   if (/<w:autoHyphenation(?:\s|\/|>)/.test(settingsXml) && !/<w:autoHyphenation\s[^>]*w:val="(?:0|false)"/.test(settingsXml)) {
     parsedPrintCfg.autoHyphenation = true;
   }
-  const lnNumMatch = xml.match(/<w:lnNumType\b([^>]*)\/?>/);
+  let parsedLineNumbering: IDocLineNumberingConfig | undefined;
+  const lnNumMatch =
+    sectPrXml.match(/<w:lnNumType\b([^>]*)\/?>/) ?? xml.match(/<w:lnNumType\b([^>]*)\/?>/);
   if (lnNumMatch) {
     const lnAttrs = lnNumMatch[1] || '';
     parsedPrintCfg.showLineNumbers = true;
-    const cBy = Number(lnAttrs.match(/w:countBy="(\d+)"/)?.[1] ?? 1);
-    const lSt = Number(lnAttrs.match(/w:start="(\d+)"/)?.[1] ?? 1);
+    const cBy = Math.max(1, Number(lnAttrs.match(/w:countBy="(\d+)"/)?.[1] ?? 1));
+    const lSt = Math.max(1, Number(lnAttrs.match(/w:start="(\d+)"/)?.[1] ?? 1));
     const lRst = lnAttrs.match(/w:restart="([^"]+)"/)?.[1];
-    parsedPrintCfg.lineNumberCountBy = Math.max(1, cBy);
-    parsedPrintCfg.lineNumberStart = Math.max(1, lSt);
-    if (lRst === 'newPage' || lRst === 'newSection' || lRst === 'continuous') {
-      parsedPrintCfg.lineNumberRestart = lRst;
-    }
+    const lDist = lnAttrs.match(/w:distance="(\d+)"/)?.[1];
+    const restartVal =
+      lRst === 'newPage' || lRst === 'newSection' || lRst === 'continuous'
+        ? lRst
+        : 'newPage';
+    parsedPrintCfg.lineNumberCountBy = cBy;
+    parsedPrintCfg.lineNumberStart = lSt;
+    parsedPrintCfg.lineNumberRestart = restartVal;
+    parsedLineNumbering = {
+      enabled: true,
+      countBy: cBy,
+      start: lSt,
+      restart: restartVal,
+      distanceDxa: lDist !== undefined ? Math.max(0, Number(lDist)) : 360,
+    };
   }
   const pgBordersBlock = xml.match(/<w:pgBorders\b[\s\S]*?<\/w:pgBorders>/)?.[0] || '';
   if (pgBordersBlock) {
@@ -8461,8 +8574,9 @@ export async function parseDocxBytesWithReport(
     }
   }
 
-  // Collect XML-parsed OOXML charts (`word/charts/chart*.xml`), imageTransforms & paragraph-level metadata
+  // Collect XML-parsed OOXML charts (`word/charts/chart*.xml`), SmartArt SVGs, imageTransforms & paragraph-level metadata
   const xmlParsedCharts: Record<string, IDocEmbeddedChart & { id: string }> = {};
+  const xmlParsedSmartArts: Record<string, IDocSmartArtSpec & { id: string }> = {};
   const xmlImageTransforms: Record<string, IDocImageTransformSpec> = {};
   for (const [drwId, drwObj] of Object.entries(collectedDrawings)) {
     if (drwObj?.yudaoTransform) {
@@ -8472,14 +8586,184 @@ export async function parseDocxBytesWithReport(
       xmlParsedCharts[drwId] = drwObj.yudaoParsedChart as IDocEmbeddedChart & { id: string };
       delete drwObj.yudaoParsedChart;
     }
+    if (drwObj?.yudaoParsedSmartArt) {
+      xmlParsedSmartArts[drwId] = drwObj.yudaoParsedSmartArt as IDocSmartArtSpec & { id: string };
+      delete drwObj.yudaoParsedSmartArt;
+    }
   }
-  if (Object.keys(xmlParsedCharts).length > 0 && docData.body?.customBlocks) {
+  if (
+    (Object.keys(xmlParsedCharts).length > 0 || Object.keys(xmlParsedSmartArts).length > 0) &&
+    docData.body?.customBlocks
+  ) {
     for (const blk of docData.body.customBlocks) {
       const ch = xmlParsedCharts[blk.blockId];
       if (ch) {
         attachDrawingMetaRangeOnBody(docData.body, blk.blockId, blk.startIndex, 'docChart', ch);
       }
+      const sa = xmlParsedSmartArts[blk.blockId];
+      if (sa) {
+        attachSmartArtMetaRangeOnBody(docData.body, blk.blockId, blk.startIndex, sa);
+      }
     }
+  }
+
+  // Reconstruct `caption` customRanges and `crossRef` properties from OOXML `SEQ` / `REF` fields & `_RefCap_` bookmarks
+  let xmlParsedCaptions: IDocCaptionEntry[] = [];
+  let xmlParsedCrossRefs: IDocCrossReference[] = [];
+  if (docData.body?.paragraphs?.length && docData.body.customRanges?.length) {
+    const bodyStream = docData.body.dataStream || '';
+    const sortedBodyParas = [...docData.body.paragraphs].sort(
+      (a, b) => a.startIndex - b.startIndex
+    );
+    let paraStart = 0;
+    for (const p of sortedBodyParas) {
+      const paraEndExcl = p.startIndex;
+      const paraEndIncl = Math.max(paraStart, paraEndExcl - 1);
+      const existingCap = docData.body.customRanges.find(
+        (r) =>
+          (r.properties as any)?.yudaoBlockKind === 'caption' &&
+          r.startIndex >= paraStart &&
+          r.startIndex <= paraEndExcl
+      );
+      if (!existingCap) {
+        const seqRange = docData.body.customRanges.find(
+          (r) =>
+            (r.properties as any)?.yudaoBlockKind === 'docField' &&
+            String((r.properties as any)?.field?.fieldType || '').toUpperCase() === 'SEQ' &&
+            r.startIndex >= paraStart &&
+            r.endIndex < paraEndExcl
+        );
+        if (seqRange) {
+          const seqArgs = String((seqRange.properties as any)?.field?.instructionArgs || '')
+            .trim()
+            .split(/\s+/);
+          const seqToken = (seqArgs[0] || '').replace(/^["']|["']$/g, '');
+          const seqUpper = seqToken.toUpperCase();
+          const bmInPara = docData.body.customRanges.find(
+            (r) =>
+              r.rangeType === CustomRangeType.BOOKMARK &&
+              r.startIndex >= paraStart &&
+              r.startIndex <= paraEndExcl &&
+              String((r.properties as any)?.bookmarkName || (r.properties as any)?.name || '').startsWith('_Ref')
+          );
+          const isKnownCapSeq =
+            seqUpper === 'FIGURE' ||
+            seqUpper === 'TABLE' ||
+            seqUpper === 'EQUATION' ||
+            seqToken === '图' ||
+            seqToken === '表' ||
+            seqToken === '公式' ||
+            Boolean(bmInPara);
+          if (isKnownCapSeq) {
+            const bmName = String(
+              (bmInPara?.properties as any)?.bookmarkName || (bmInPara?.properties as any)?.name || ''
+            );
+            const rawToken = bmName.startsWith('_RefCap_')
+              ? bmName.slice('_RefCap_'.length)
+              : bmName.startsWith('_Ref_')
+                ? bmName.slice('_Ref_'.length)
+                : '';
+            const capId = rawToken
+              ? rawToken.startsWith('cap_')
+                ? rawToken
+                : `cap_${rawToken}`
+              : `cap_${generateRandomId(6)}`;
+            const rawBeforeSeq = bodyStream
+              .slice(paraStart, seqRange.startIndex)
+              .replace(/[\r\n\u0000-\u001F]/g, '')
+              .trim();
+            const normCat = normalizeDocCaptionCategory(seqToken || 'figure', rawBeforeSeq || undefined);
+            const prefixLabel = rawBeforeSeq || normCat.prefixLabel;
+            const seqValStr = bodyStream
+              .slice(seqRange.startIndex, seqRange.endIndex + 1)
+              .replace(/[\r\n\u0000-\u001F]/g, '')
+              .trim();
+            const seqNumber = Math.max(1, Number(seqValStr) || 1);
+            const titleText = bodyStream
+              .slice(seqRange.endIndex + 1, paraEndExcl)
+              .replace(/[\r\n\u0000-\u001F]/g, '')
+              .replace(/^[：:\s]+/, '');
+            const fullLineText = bodyStream
+              .slice(paraStart, paraEndExcl)
+              .replace(/[\r\n\u0000-\u001F]/g, '');
+            const capEntry: IDocCaptionEntry = {
+              id: capId,
+              category: normCat.categoryKey,
+              prefixLabel,
+              seqNumber,
+              number: seqNumber,
+              title: titleText,
+              anchorIndex: paraStart,
+              fullText: fullLineText,
+              bookmarkName: bmName || `_RefCap_${capId.replace(/^cap_/, '')}`,
+              fieldId: seqRange.rangeId,
+              startIndex: paraStart,
+              endIndex: paraEndIncl,
+            };
+            docData.body.customRanges.push({
+              rangeId: capId,
+              rangeType: CustomRangeType.CUSTOM,
+              startIndex: paraStart,
+              endIndex: paraEndIncl,
+              wholeEntity: false,
+              properties: {
+                yudaoBlockKind: 'caption',
+                caption: capEntry,
+              },
+            });
+          }
+        }
+      }
+      paraStart = p.startIndex + 1;
+    }
+
+    const capsAfterScan = listDocCaptions(docData);
+    for (const r of docData.body.customRanges) {
+      if ((r.properties as any)?.yudaoBlockKind !== 'docField') continue;
+      if ((r.properties as any)?.crossRef) continue;
+      const fld = (r.properties as any)?.field;
+      const fldType = String(fld?.fieldType || '').toUpperCase();
+      if (fldType !== 'REF') continue;
+      const refArgs = String(fld?.instructionArgs || '')
+        .trim()
+        .split(/\s+/);
+      const refBm = (refArgs[0] || '').replace(/^["']|["']$/g, '');
+      const matchedCap = capsAfterScan.find(
+        (c) =>
+          c.bookmarkName === refBm ||
+          `_RefCap_${c.id}` === refBm ||
+          `_Ref_${c.id}` === refBm
+      );
+      if (matchedCap || refBm.startsWith('_RefCap_')) {
+        const targetCaptionId = matchedCap?.id || refBm.slice('_RefCap_'.length);
+        const renderedText = bodyStream
+          .slice(r.startIndex, r.endIndex + 1)
+          .replace(/[\r\n\u0000-\u001F]/g, '');
+        const instrStr = String((r.properties as any)?.fieldInstr || fld?.instrText || '');
+        const displayMode: IDocCrossReference['displayMode'] =
+          /\s\\p\b/i.test(instrStr) || /^第\s*\d+\s*页$/.test(renderedText)
+            ? 'pageNumber'
+            : matchedCap?.title && renderedText.includes(matchedCap.title)
+              ? 'fullCaption'
+              : 'labelAndNumber';
+        const xrEntry: IDocCrossReference = {
+          id: r.rangeId,
+          targetCaptionId,
+          displayMode,
+          renderedText,
+          anchorIndex: r.startIndex,
+          startIndex: r.startIndex,
+          endIndex: r.endIndex,
+        };
+        r.properties = {
+          ...(r.properties ?? {}),
+          crossRef: xrEntry,
+        };
+      }
+    }
+
+    xmlParsedCaptions = listDocCaptions(docData);
+    xmlParsedCrossRefs = listDocCrossRefs(docData);
   }
   if (Object.keys(xmlMiniSheets).length > 0 && docData.tableSource) {
     for (const ms of Object.values(xmlMiniSheets)) {
@@ -8548,6 +8832,7 @@ export async function parseDocxBytesWithReport(
 
   if (
     Object.keys(parsedPrintCfg).length > 0 ||
+    Boolean(parsedLineNumbering) ||
     Object.keys(xmlImageTransforms).length > 0 ||
     Object.keys(xmlParaBorders).length > 0 ||
     Object.keys(xmlParaTabStops).length > 0 ||
@@ -8562,6 +8847,9 @@ export async function parseDocxBytesWithReport(
     Boolean(xmlCompany) ||
     Object.keys(xmlCustomProperties).length > 0 ||
     Object.keys(xmlParsedCharts).length > 0 ||
+    Object.keys(xmlParsedSmartArts).length > 0 ||
+    xmlParsedCaptions.length > 0 ||
+    xmlParsedCrossRefs.length > 0 ||
     Object.keys(xmlMiniSheets).length > 0 ||
     Boolean(xmlTocConfig)
   ) {
@@ -8579,12 +8867,18 @@ export async function parseDocxBytesWithReport(
       ...(Object.keys(xmlParsedCharts).length > 0
         ? { docCharts: { ...(baseMeta.docCharts ?? {}), ...xmlParsedCharts } }
         : {}),
+      ...(Object.keys(xmlParsedSmartArts).length > 0
+        ? { smartArts: { ...(baseMeta.smartArts ?? {}), ...xmlParsedSmartArts } }
+        : {}),
+      ...(xmlParsedCaptions.length > 0 ? { captions: xmlParsedCaptions } : {}),
+      ...(xmlParsedCrossRefs.length > 0 ? { crossRefs: xmlParsedCrossRefs } : {}),
       ...(Object.keys(xmlMiniSheets).length > 0
         ? { miniSheets: { ...(baseMeta.miniSheets ?? {}), ...xmlMiniSheets } }
         : {}),
       ...(Object.keys(parsedPrintCfg).length > 0
         ? { printConfig: { ...(baseMeta.printConfig ?? {}), ...parsedPrintCfg } }
         : {}),
+      ...(parsedLineNumbering ? { lineNumbering: parsedLineNumbering } : {}),
       ...(Object.keys(xmlImageTransforms).length > 0
         ? { imageTransforms: { ...(baseMeta.imageTransforms ?? {}), ...xmlImageTransforms } }
         : {}),
@@ -9016,14 +9310,24 @@ export async function parseDocxBytesWithReport(
           ...(extraMeta.latexFormulas ? { latexFormulas: extraMeta.latexFormulas } : {}),
           ...(extraMeta.docShapes ? { docCharts: { ...(curMeta.docCharts ?? {}), ...(extraMeta.docCharts ?? {}) }, docShapes: extraMeta.docShapes } : {}),
           ...(extraMeta.docCharts ? { docCharts: { ...(curMeta.docCharts ?? {}), ...extraMeta.docCharts } } : {}),
-          ...(extraMeta.smartArts ? { smartArts: extraMeta.smartArts } : {}),
+          ...(extraMeta.smartArts
+            ? { smartArts: { ...(curMeta.smartArts ?? {}), ...extraMeta.smartArts } }
+            : {}),
           ...(extraMeta.inlineFormulas ? { inlineFormulas: extraMeta.inlineFormulas } : {}),
           ...(extraMeta.docFields ? { docFields: extraMeta.docFields } : {}),
-          ...(extraMeta.captions ? { captions: extraMeta.captions } : {}),
+          ...(extraMeta.captions
+            ? { captions: curMeta.captions?.length ? curMeta.captions : extraMeta.captions }
+            : {}),
+          ...(extraMeta.crossRefs
+            ? { crossRefs: curMeta.crossRefs?.length ? curMeta.crossRefs : extraMeta.crossRefs }
+            : {}),
           ...(extraMeta.citationSources ? { citationSources: extraMeta.citationSources } : {}),
           ...(extraMeta.buildingBlocks ? { buildingBlocks: extraMeta.buildingBlocks } : {}),
           ...(extraMeta.imageTransforms ? { imageTransforms: { ...(curMeta.imageTransforms ?? {}), ...extraMeta.imageTransforms } } : {}),
           ...(extraMeta.printConfig ? { printConfig: { ...(curMeta.printConfig ?? {}), ...extraMeta.printConfig } } : {}),
+          ...(extraMeta.lineNumbering
+            ? { lineNumbering: { ...(curMeta.lineNumbering ?? {}), ...extraMeta.lineNumbering } }
+            : {}),
           ...(extraMeta.columnGroupConfig ? { columnGroupConfig: extraMeta.columnGroupConfig } : {}),
           ...(Object.keys(remappedRowLoops).length > 0 ? { tableRowLoops: remappedRowLoops } : {}),
           ...(Object.keys(remappedRepeatHeaders).length > 0

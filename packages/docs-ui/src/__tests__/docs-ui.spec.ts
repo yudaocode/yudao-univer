@@ -18,12 +18,16 @@ import {
   IDocSdtService,
   InsertDocBlockquoteCommand,
   InsertDocCalloutCommand,
+  InsertDocCaptionCommand,
   InsertDocChartCommand,
   InsertDocCodeBlockCommand,
+  InsertDocCrossRefCommand,
   InsertDocEndnoteCommand,
   InsertDocFootnoteCommand,
   InsertDocMiniSheetCommand,
+  InsertDocSmartArtCommand,
   ReplaceDocUnitSnapshotCommand,
+  SetDocLineNumberingCommand,
   UniverDocsExtPlugin,
 } from '@yudaocode/univer-docs';
 import React from 'react';
@@ -37,6 +41,7 @@ import {
   DocMiniSheetModal,
   DocPreviewAndIoModal,
   DocSlashMenu,
+  DocSmartArtEditorModal,
   DocsUIFeatureService,
   enUS,
   IDocsUIFeatureService,
@@ -799,6 +804,144 @@ describe('@yudaocode/univer-docs-ui multi-instance isolation & bundle hygiene', 
     expect(inspectorHtml).toContain('data-testid="yudao-charts-minisheets-card"');
     expect(inspectorHtml).toContain('data-testid="yudao-inspector-edit-chart-chart_ui_1"');
     expect(inspectorHtml).toContain('data-testid="yudao-inspector-edit-minisheet-ms_ui_1"');
+
+    univer.dispose();
+  });
+
+  it('renders DocSmartArtEditorModal, left-margin line-number ruler strip, and Inspector Combine Revisions / Line Numbers / Captions & Cross-Refs sections', () => {
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverRenderEnginePlugin);
+    univer.registerPlugin(UniverDocsPlugin);
+    univer.registerPlugin(UniverDocsExtPlugin);
+
+    const injector = univer.__getInjector();
+    const featureService = new DocsUIFeatureService({
+      sdtControls: true,
+      trackChanges: true,
+    });
+    injector.add([IDocsUIFeatureService, { useValue: featureService }]);
+
+    const docSnap = buildStructuredDocData({
+      id: 'v16219-ui-doc',
+      title: '图示行号题注审阅合并UI测试',
+      paragraphs: [
+        { segments: ['第一段：架构说明正文'] },
+        { segments: ['第二段：预算核验正文'] },
+      ],
+    });
+    univer.createUnit(UniverInstanceType.UNIVER_DOC, docSnap);
+    const cmd = injector.get(ICommandService);
+
+    expect(
+      cmd.syncExecuteCommand(InsertDocSmartArtCommand.id, {
+        unitId: 'v16219-ui-doc',
+        spec: {
+          id: 'sa_ui_1',
+          title: '三级审批流',
+          layout: 'hierarchy',
+          nodes: [
+            {
+              id: 'n1',
+              label: '总监审批',
+              subtitle: '一级',
+              children: [{ id: 'n1_1', label: '法务会签', subtitle: '二级' }],
+            },
+          ],
+        },
+      })
+    ).toBe(true);
+
+    expect(
+      cmd.syncExecuteCommand(SetDocLineNumberingCommand.id, {
+        unitId: 'v16219-ui-doc',
+        config: { enabled: true, start: 1, countBy: 1, restart: 'newPage' },
+      })
+    ).toBe(true);
+
+    let capId = '';
+    expect(
+      cmd.syncExecuteCommand(InsertDocCaptionCommand.id, {
+        unitId: 'v16219-ui-doc',
+        category: 'figure',
+        title: '核心业务流程图',
+        captionIdOut: (id: string) => {
+          capId = id;
+        },
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(InsertDocCrossRefCommand.id, {
+        unitId: 'v16219-ui-doc',
+        targetCaptionId: capId,
+        displayMode: 'labelAndNumber',
+      })
+    ).toBe(true);
+
+    // 1. DocCanvasEnhancementsHost renders left-margin line-number ruler + SmartArt card
+    const hostHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocCanvasEnhancementsHost)
+      )
+    );
+    expect(hostHtml).toContain('data-testid="yudao-line-number-ruler"');
+    expect(hostHtml).toContain('data-testid="yudao-smartart-card-sa_ui_1"');
+    expect(hostHtml).toContain('编辑图示节点');
+
+    // 2. DocSlashMenu includes SmartArt item
+    featureService.openSlashMenu();
+    const slashHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocSlashMenu, {
+          open: true,
+          onClose: () => featureService.closeSlashMenu(),
+        })
+      )
+    );
+    expect(slashHtml).toContain('data-testid="yudao-slash-item-smartart"');
+    expect(slashHtml).toContain('智能结构图示 (SmartArt)');
+    featureService.closeSlashMenu();
+
+    // 3. DocSmartArtEditorModal SSR renders layout switcher, hierarchical node tree & live SVG preview
+    featureService.openSmartArtEditor('sa_ui_1');
+    const saModalHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocSmartArtEditorModal)
+      )
+    );
+    expect(saModalHtml).toContain('data-testid="yudao-smartart-editor-modal"');
+    expect(saModalHtml).toContain('data-testid="yudao-smartart-layout-process"');
+    expect(saModalHtml).toContain('data-testid="yudao-smartart-layout-hierarchy"');
+    expect(saModalHtml).toContain('data-testid="yudao-smartart-layout-cycle"');
+    expect(saModalHtml).toContain('data-testid="yudao-smartart-layout-list"');
+    expect(saModalHtml).toContain('data-testid="yudao-smartart-layout-matrix"');
+    expect(saModalHtml).toContain('data-testid="yudao-smartart-add-node"');
+    expect(saModalHtml).toContain('+ 新增子节点');
+    expect(saModalHtml).toContain('data-testid="yudao-smartart-live-preview"');
+    expect(saModalHtml).toContain('三级审批流');
+    featureService.closeSmartArtEditor();
+
+    // 4. DocInspectorPanel renders Combine Revisions, SmartArt entry, Line Numbering, and Captions/Cross-Refs
+    const inspectorHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocInspectorPanel)
+      )
+    );
+    expect(inspectorHtml).toContain('data-testid="yudao-combine-revisions-btn"');
+    expect(inspectorHtml).toContain('合并多方审阅副本');
+    expect(inspectorHtml).toContain('data-testid="yudao-inspector-edit-smartart-sa_ui_1"');
+    expect(inspectorHtml).toContain('data-testid="yudao-line-numbering-card"');
+    expect(inspectorHtml).toContain('启用行号');
+    expect(inspectorHtml).toContain('data-testid="yudao-captions-xrefs-card"');
+    expect(inspectorHtml).toContain('生成图表目录');
+    expect(inspectorHtml).toContain('图 1：核心业务流程图');
 
     univer.dispose();
   });

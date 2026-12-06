@@ -36,6 +36,8 @@ const locale: IPdfsUILocale = {
       jsonExchange: 'JSON / pdfme',
       inspector: 'Inspector',
       findReplace: 'Find & Replace',
+      splitExtract: 'Split & Extract',
+      cropPage: 'Crop Page',
       previewPdf: 'Preview / Export PDF',
       printPdf: 'Print PDF',
       toggleRuler: 'Ruler',

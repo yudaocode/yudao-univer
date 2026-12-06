@@ -11,7 +11,7 @@ import {
   SetWorksheetActiveOperation,
   SheetsSelectionsService,
 } from '@univerjs/sheets';
-import { useDependency, useObservable } from '@univerjs/ui';
+import { useDependency, useInjector, useObservable } from '@univerjs/ui';
 import {
   a1ToCellCoords,
   AddOrUpdateSheetShapeCommand,
@@ -19,28 +19,35 @@ import {
   AddOrUpdateSheetTimelineCommand,
   ApplyImportedSheetDataCommand,
   ApplyImportedWorkbookDataCommand,
+  ApplySheetScenarioCommand,
   BindSheetCellDatasetCommand,
   buildPivotLinkedChart,
   buildWatchWindowSnapshot,
   cellCoordsToA1,
   colIndexToLetter,
   DeleteSheetFillRowCommand,
+  DeleteSheetMacroCommand,
+  DeleteSheetScenarioCommand,
   evaluateFormulaSteps,
   ExpandSheetOutlineToLevelCommand,
   exportSheetReportPackage,
   extractCellPlaceholders,
   extractSheetFillChangeset,
   extractSheetFillValues,
+  GenerateScenarioSummaryCommand,
   GenerateSheetPivotCommand,
   generateSheetFormulaByPrompt,
   generateSheetReportByPrompt,
   getCellYudaoMeta,
+  getWorkbookMacros,
+  getWorkbookScenarios,
   GoalSeekSheetCommand,
   GroupSheetOutlineCommand,
   importExcelIntoFillWorkbook,
   importSheetReportPackage,
   InsertChartSheetCommand,
   InsertSheetFillRowCommand,
+  type IOneVariableDataTableResult,
   type ISheetCellDatasetFilterCondition,
   type ISheetCellYudaoMeta,
   type ISheetChartTrendlineObject,
@@ -48,18 +55,26 @@ import {
   type ISheetFloatingChart,
   type ISheetGoalSeekResult,
   ISheetIoService,
+  type ISheetMacroRecordingState,
+  ISheetMacroService,
   type ISheetPivotCalculatedField,
   type ISheetPivotConfig,
   type ISheetPivotFilterField,
   type ISheetPivotValueField,
   type ISheetPrintConfig,
   type ISheetQueryParamField,
+  type ISheetRecordedMacro,
+  type ISheetScenarioChangingCell,
   ISheetTemplateService,
+  type ITwoVariableDataTableResult,
   parseA1Range,
   RefreshSheetPivotCommand,
   RemoveSheetChartCommand,
+  ReplaySheetMacroCommand,
   resolveSelectionMasterCell,
   RestoreSheetVersionCommand,
+  RunSheetDataTableCommand,
+  SaveSheetScenarioCommand,
   SaveSheetVersionCommand,
   scanWorkbookBoundCells,
   SetSheetCellMetaCommand,
@@ -85,6 +100,8 @@ import {
   type SheetRichRenderType,
   type SheetTimelineGranularity,
   type SheetValidatorPreset,
+  StartSheetMacroRecordCommand,
+  StopSheetMacroRecordCommand,
   ToggleSheetGroupCollapseCommand,
   ToggleSheetTreeNodeCommand,
   traceFormulaDependents,
@@ -108,10 +125,25 @@ export const SheetInspectorPanel: React.FC = () => {
   const templateService = useDependency(ISheetTemplateService);
   const ioService = useDependency(ISheetIoService);
   const featureService = useDependency(ISheetsUIFeatureService);
+  const injector = useInjector();
+  const macroService = (() => {
+    try {
+      return injector.get(ISheetMacroService);
+    } catch {
+      return undefined;
+    }
+  })();
 
   const features = useObservable(featureService.features$, featureService.getFeatures());
   const metaVersion = useObservable(templateService.metadataChange$, '');
   const protWarn = useObservable(templateService.protectionWarning$, null);
+  const defaultMacroRecState: ISheetMacroRecordingState = {
+    recording: false,
+    stepCount: 0,
+    steps: [],
+  };
+  const macroRecState = useObservable(macroService?.recordingState$, defaultMacroRecState);
+  const macroListVer = useObservable(macroService?.macrosChange$, '');
 
   const workbook = useObservable(
     () => instanceService.getCurrentTypeOfUnit$<Workbook>(UniverInstanceType.UNIVER_SHEET),
@@ -182,6 +214,21 @@ export const SheetInspectorPanel: React.FC = () => {
   const [evalSteps, setEvalSteps] = useState<string[]>([]);
   const [evalStepIdx, setEvalStepIdx] = useState(0);
   const [evalCellKey, setEvalCellKey] = useState('');
+  const [scenarioNameInput, setScenarioNameInput] = useState('乐观增长方案');
+  const [scenarioCellsInput, setScenarioCellsInput] = useState('B2=120, B3=0.18');
+  const [scenarioResultsInput, setScenarioResultsInput] = useState('F10');
+  const [scenarioCommentInput, setScenarioCommentInput] = useState('');
+  const [whatIfMode, setWhatIfMode] = useState<'1var' | '2var'>('1var');
+  const [dtInputCell, setDtInputCell] = useState('B2');
+  const [dtInputValues, setDtInputValues] = useState('80, 100, 120');
+  const [dtFormulaCells, setDtFormulaCells] = useState('F10');
+  const [dtColInputCell, setDtColInputCell] = useState('B3');
+  const [dtColValues, setDtColValues] = useState('10, 20, 30');
+  const [dtOutputTopLeft, setDtOutputTopLeft] = useState('H2');
+  const [whatIfStatusMsg, setWhatIfStatusMsg] = useState('');
+  const [macroNameInput, setMacroNameInput] = useState('');
+  const [macroStatusMsg, setMacroStatusMsg] = useState('');
+  const [previewMacro, setPreviewMacro] = useState<ISheetRecordedMacro | null>(null);
 
   useEffect(() => {
     const sub = selectionService.selectionChanged$.subscribe(() => setSelTick((v) => v + 1));
@@ -204,6 +251,7 @@ export const SheetInspectorPanel: React.FC = () => {
   if (!workbook) return null;
   void selTick;
   void metaVersion;
+  void macroListVer;
 
   const unitId = workbook.getUnitId();
   const sheet = workbook.getActiveSheet();
@@ -3774,6 +3822,489 @@ export const SheetInspectorPanel: React.FC = () => {
               {auditOutput}
             </div>
           )}
+
+          <hr style={{ border: 'none', borderTop: '1px solid #E3E5EA', margin: '4px 0' }} />
+
+          {/* What-If Data Tables & Scenario Manager */}
+          <div
+            data-testid="yudao-whatif-scenarios-card"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              padding: '7px 8px',
+              borderRadius: 6,
+              background: '#F8FAFC',
+              border: '1px solid #E2E8F0',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+              }}
+            >
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  color: '#1B1C1F',
+                }}
+              >
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <rect
+                    x="1.5"
+                    y="2.5"
+                    width="13"
+                    height="11"
+                    rx="2"
+                    stroke="#2C53F1"
+                    strokeWidth="1.3"
+                  />
+                  <path d="M1.5 6H14.5M6 6V13.5" stroke="#2C53F1" strokeWidth="1.2" />
+                </svg>
+                <span>模拟分析与方案管理器</span>
+              </span>
+              <span style={{ fontSize: 10, color: '#64748B' }}>
+                {getWorkbookScenarios(workbook).length} 个方案
+              </span>
+            </div>
+
+            {/* Scenario CRUD + Summary Sheet */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+              <label className="yudao-sheet-field-row">
+                <span>方案名称</span>
+                <input
+                  data-testid="yudao-scenario-name-input"
+                  type="text"
+                  placeholder="如：乐观增长方案"
+                  value={scenarioNameInput}
+                  onChange={(e) => setScenarioNameInput(e.target.value)}
+                />
+              </label>
+              <label className="yudao-sheet-field-row">
+                <span>结果目标格 (逗号分隔)</span>
+                <input
+                  data-testid="yudao-scenario-results-input"
+                  type="text"
+                  placeholder="如 F10, G10"
+                  value={scenarioResultsInput}
+                  onChange={(e) => setScenarioResultsInput(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <label className="yudao-sheet-field-row">
+              <span>可变单元格赋值 (格式: B2=120, B3=0.18)</span>
+              <input
+                data-testid="yudao-scenario-cells-input"
+                type="text"
+                placeholder="如 B2=120, B3=0.18"
+                value={scenarioCellsInput}
+                onChange={(e) => setScenarioCellsInput(e.target.value)}
+              />
+            </label>
+
+            <label className="yudao-sheet-field-row">
+              <span>方案备注 (可选)</span>
+              <input
+                data-testid="yudao-scenario-comment-input"
+                type="text"
+                placeholder="记录假设前提条件"
+                value={scenarioCommentInput}
+                onChange={(e) => setScenarioCommentInput(e.target.value)}
+              />
+            </label>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.2fr', gap: 4 }}>
+              <button
+                data-testid="yudao-scenario-save-btn"
+                type="button"
+                className="yudao-sheet-btn is-soft-primary"
+                onClick={() => {
+                  const changingCells: ISheetScenarioChangingCell[] = scenarioCellsInput
+                    .split(/[,;\n]+/)
+                    .map((seg) => seg.trim())
+                    .filter(Boolean)
+                    .map((pair) => {
+                      const eqIdx = pair.indexOf('=');
+                      if (eqIdx <= 0) return null;
+                      const cellA1 = pair.slice(0, eqIdx).trim();
+                      const rawVal = pair.slice(eqIdx + 1).trim();
+                      if (!cellA1) return null;
+                      if (/^true$/i.test(rawVal)) return { cellA1, value: true };
+                      if (/^false$/i.test(rawVal)) return { cellA1, value: false };
+                      const asNum = Number(rawVal);
+                      return {
+                        cellA1,
+                        value: rawVal !== '' && Number.isFinite(asNum) ? asNum : rawVal,
+                      };
+                    })
+                    .filter((item): item is ISheetScenarioChangingCell => item !== null);
+
+                  if (changingCells.length === 0) {
+                    setWhatIfStatusMsg('请填写至少一项可变单元格（例如 B2=120）');
+                    return;
+                  }
+                  const resultCells = scenarioResultsInput
+                    .split(/[,;\s]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+
+                  const ok = commandService.syncExecuteCommand(SaveSheetScenarioCommand.id, {
+                    unitId,
+                    scenario: {
+                      name: scenarioNameInput.trim() || '未命名方案',
+                      comment: scenarioCommentInput.trim() || undefined,
+                      sheetId: sheet.getSheetId(),
+                      changingCells,
+                      resultCells: resultCells.length > 0 ? resultCells : undefined,
+                    },
+                  });
+                  if (ok) {
+                    setWhatIfStatusMsg(
+                      `已保存方案「${scenarioNameInput.trim() || '未命名方案'}」（${changingCells.length} 项可变格）`
+                    );
+                  }
+                }}
+              >
+                保存方案
+              </button>
+              <button
+                data-testid="yudao-scenario-summary-btn"
+                type="button"
+                className="yudao-sheet-btn"
+                onClick={() => {
+                  const resultCellsA1 = scenarioResultsInput
+                    .split(/[,;\s]+/)
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  const ok = commandService.syncExecuteCommand(
+                    GenerateScenarioSummaryCommand.id,
+                    {
+                      unitId,
+                      sheetId: sheet.getSheetId(),
+                      resultCellsA1: resultCellsA1.length > 0 ? resultCellsA1 : undefined,
+                    }
+                  );
+                  setWhatIfStatusMsg(
+                    ok ? '已生成/更新「方案摘要」对比工作表' : '生成方案摘要失败'
+                  );
+                }}
+              >
+                一键生成方案摘要表
+              </button>
+            </div>
+
+            {getWorkbookScenarios(workbook).length > 0 && (
+              <div
+                data-testid="yudao-scenario-list"
+                style={{ display: 'flex', flexDirection: 'column', gap: 3 }}
+              >
+                {getWorkbookScenarios(workbook).map((sc) => (
+                  <div
+                    key={sc.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 4,
+                      padding: '4px 6px',
+                      borderRadius: 5,
+                      background: '#FFFFFF',
+                      border: '1px solid #E2E8F0',
+                      fontSize: 10.5,
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontWeight: 600, color: '#1E293B' }}>{sc.name}</div>
+                      <div style={{ color: '#64748B', fontSize: 10 }}>
+                        {sc.changingCells
+                          .map((c) => `${c.cellA1}=${String(c.value)}`)
+                          .join(', ')}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 3 }}>
+                      <button
+                        data-testid={`yudao-scenario-apply-${sc.id}`}
+                        type="button"
+                        className="yudao-sheet-btn is-soft-primary"
+                        style={{ padding: '1px 6px', fontSize: 10 }}
+                        onClick={() => {
+                          const ok = commandService.syncExecuteCommand(
+                            ApplySheetScenarioCommand.id,
+                            {
+                              unitId,
+                              scenarioId: sc.id,
+                            }
+                          );
+                          if (ok) {
+                            setWhatIfStatusMsg(`已切换应用方案「${sc.name}」`);
+                          }
+                        }}
+                      >
+                        切换
+                      </button>
+                      <button
+                        data-testid={`yudao-scenario-delete-${sc.id}`}
+                        type="button"
+                        className="yudao-sheet-btn"
+                        style={{ padding: '1px 5px', fontSize: 10 }}
+                        onClick={() => {
+                          commandService.syncExecuteCommand(DeleteSheetScenarioCommand.id, {
+                            unitId,
+                            scenarioId: sc.id,
+                          });
+                          setWhatIfStatusMsg(`已删除方案「${sc.name}」`);
+                        }}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* 1-Var / 2-Var Sensitivity Data Table */}
+            <div
+              style={{
+                borderTop: '1px dashed #CBD5E1',
+                paddingTop: 5,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 5,
+              }}
+            >
+              <div
+                className="yudao-sheet-segmented"
+                style={{ gridTemplateColumns: '1fr 1fr' }}
+              >
+                <button
+                  data-testid="yudao-datatable-mode-1var"
+                  type="button"
+                  className={`yudao-sheet-segmented-item ${whatIfMode === '1var' ? 'is-active' : ''}`}
+                  style={{ padding: '3px 4px', fontSize: 10.5 }}
+                  onClick={() => setWhatIfMode('1var')}
+                >
+                  单变量模拟运算表
+                </button>
+                <button
+                  data-testid="yudao-datatable-mode-2var"
+                  type="button"
+                  className={`yudao-sheet-segmented-item ${whatIfMode === '2var' ? 'is-active' : ''}`}
+                  style={{ padding: '3px 4px', fontSize: 10.5 }}
+                  onClick={() => setWhatIfMode('2var')}
+                >
+                  双变量交叉模拟表
+                </button>
+              </div>
+
+              {whatIfMode === '1var' ? (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: '0.9fr 1.4fr', gap: 4 }}>
+                    <label className="yudao-sheet-field-row">
+                      <span>输入变量格</span>
+                      <input
+                        data-testid="yudao-dt-input-cell"
+                        type="text"
+                        value={dtInputCell}
+                        onChange={(e) => setDtInputCell(e.target.value)}
+                      />
+                    </label>
+                    <label className="yudao-sheet-field-row">
+                      <span>候选输入序列 (逗号分隔)</span>
+                      <input
+                        data-testid="yudao-dt-input-values"
+                        type="text"
+                        value={dtInputValues}
+                        onChange={(e) => setDtInputValues(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                    <label className="yudao-sheet-field-row">
+                      <span>目标公式格 (可多个)</span>
+                      <input
+                        data-testid="yudao-dt-formula-cells"
+                        type="text"
+                        value={dtFormulaCells}
+                        onChange={(e) => setDtFormulaCells(e.target.value)}
+                      />
+                    </label>
+                    <label className="yudao-sheet-field-row">
+                      <span>输出左上角 (可选)</span>
+                      <input
+                        data-testid="yudao-dt-output-cell"
+                        type="text"
+                        placeholder="如 H2"
+                        value={dtOutputTopLeft}
+                        onChange={(e) => setDtOutputTopLeft(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: '0.9fr 1.4fr', gap: 4 }}>
+                    <label className="yudao-sheet-field-row">
+                      <span>行变量格</span>
+                      <input
+                        data-testid="yudao-dt-row-input-cell"
+                        type="text"
+                        value={dtInputCell}
+                        onChange={(e) => setDtInputCell(e.target.value)}
+                      />
+                    </label>
+                    <label className="yudao-sheet-field-row">
+                      <span>行候选值 (逗号分隔)</span>
+                      <input
+                        data-testid="yudao-dt-row-values"
+                        type="text"
+                        value={dtInputValues}
+                        onChange={(e) => setDtInputValues(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '0.9fr 1.4fr', gap: 4 }}>
+                    <label className="yudao-sheet-field-row">
+                      <span>列变量格</span>
+                      <input
+                        data-testid="yudao-dt-col-input-cell"
+                        type="text"
+                        value={dtColInputCell}
+                        onChange={(e) => setDtColInputCell(e.target.value)}
+                      />
+                    </label>
+                    <label className="yudao-sheet-field-row">
+                      <span>列候选值 (逗号分隔)</span>
+                      <input
+                        data-testid="yudao-dt-col-values"
+                        type="text"
+                        value={dtColValues}
+                        onChange={(e) => setDtColValues(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                    <label className="yudao-sheet-field-row">
+                      <span>目标公式格</span>
+                      <input
+                        data-testid="yudao-dt-target-formula"
+                        type="text"
+                        value={dtFormulaCells}
+                        onChange={(e) => setDtFormulaCells(e.target.value)}
+                      />
+                    </label>
+                    <label className="yudao-sheet-field-row">
+                      <span>输出左上角 (可选)</span>
+                      <input
+                        data-testid="yudao-dt-output-cell"
+                        type="text"
+                        placeholder="如 H2"
+                        value={dtOutputTopLeft}
+                        onChange={(e) => setDtOutputTopLeft(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                </>
+              )}
+
+              <button
+                data-testid="yudao-datatable-run-btn"
+                type="button"
+                className="yudao-sheet-btn is-soft-primary"
+                onClick={() => {
+                  const parseCandidateValues = (raw: string): Array<number | string> =>
+                    raw
+                      .split(/[,;]+/)
+                      .map((s) => s.trim())
+                      .filter(Boolean)
+                      .map((tok) => {
+                        const n = Number(tok);
+                        return Number.isFinite(n) ? n : tok;
+                      });
+
+                  if (whatIfMode === '1var') {
+                    const inputVals = parseCandidateValues(dtInputValues);
+                    const fCells = dtFormulaCells
+                      .split(/[,;\s]+/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    commandService.syncExecuteCommand(RunSheetDataTableCommand.id, {
+                      unitId,
+                      mode: '1var',
+                      sheetId: sheet.getSheetId(),
+                      inputCellA1: dtInputCell.trim(),
+                      inputValues: inputVals,
+                      formulaCellsA1: fCells,
+                      outputTopLeftA1: dtOutputTopLeft.trim() || undefined,
+                      onResult: (res: IOneVariableDataTableResult) => {
+                        setWhatIfStatusMsg(
+                          `单变量模拟完成 (${res.matrix.length}×${res.formulaCellsA1.length})${res.outputRangeA1 ? ` -> 已写入 ${res.outputRangeA1}` : ''}: ${res.matrix.map((r) => `[${r.join(', ')}]`).join(' ')}`
+                        );
+                      },
+                    });
+                  } else {
+                    const rVals = parseCandidateValues(dtInputValues);
+                    const cVals = parseCandidateValues(dtColValues);
+                    const targetF =
+                      dtFormulaCells
+                        .split(/[,;\s]+/)
+                        .map((s) => s.trim())
+                        .filter(Boolean)[0] ?? 'F10';
+                    commandService.syncExecuteCommand(RunSheetDataTableCommand.id, {
+                      unitId,
+                      mode: '2var',
+                      sheetId: sheet.getSheetId(),
+                      rowInputCellA1: dtInputCell.trim(),
+                      colInputCellA1: dtColInputCell.trim(),
+                      rowValues: rVals,
+                      colValues: cVals,
+                      targetFormulaA1: targetF,
+                      outputTopLeftA1: dtOutputTopLeft.trim() || undefined,
+                      onResult: (res: ITwoVariableDataTableResult) => {
+                        setWhatIfStatusMsg(
+                          `双变量模拟完成 (${res.colValues.length}×${res.rowValues.length})${res.outputRangeA1 ? ` -> 已写入 ${res.outputRangeA1}` : ''}: ${res.matrix.map((r) => `[${r.join(', ')}]`).join(' ')}`
+                        );
+                      },
+                    });
+                  }
+                }}
+              >
+                计算并输出模拟运算表
+              </button>
+            </div>
+
+            {whatIfStatusMsg && (
+              <div
+                data-testid="yudao-whatif-status"
+                style={{
+                  fontSize: 10.5,
+                  padding: '4px 6px',
+                  borderRadius: 5,
+                  background: '#EEF2FF',
+                  border: '1px solid #C7D2FE',
+                  color: '#1E1B4B',
+                  lineHeight: 1.35,
+                  wordBreak: 'break-all',
+                }}
+              >
+                {whatIfStatusMsg}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -4436,6 +4967,252 @@ export const SheetInspectorPanel: React.FC = () => {
           </button>
         </div>
       )}
+
+      {/* Action Macro Recorder & Script Replay */}
+      <div className="yudao-sheet-section" data-testid="yudao-macro-recorder-card">
+        <div className="yudao-sheet-section-title">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle
+                cx="8"
+                cy="8"
+                r="6"
+                stroke={macroRecState.recording ? '#DC2626' : '#2C53F1'}
+                strokeWidth="1.4"
+              />
+              {macroRecState.recording ? (
+                <rect x="5.5" y="5.5" width="5" height="5" rx="1" fill="#DC2626" />
+              ) : (
+                <polygon points="6.5,5 11.5,8 6.5,11" fill="#2C53F1" />
+              )}
+            </svg>
+            <span>操作宏录制与回放</span>
+          </span>
+          <span
+            data-testid="yudao-macro-badge"
+            style={{
+              fontSize: 10,
+              fontWeight: 500,
+              padding: '1px 6px',
+              borderRadius: 999,
+              background: macroRecState.recording ? '#FEF2F2' : '#F3F5FF',
+              color: macroRecState.recording ? '#DC2626' : '#2C53F1',
+            }}
+          >
+            {macroRecState.recording
+              ? `录制中 (${macroRecState.stepCount} 步)`
+              : `${(macroService ? macroService.getMacros(unitId) : getWorkbookMacros(workbook)).length} 个宏`}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', gap: 4 }}>
+          <input
+            data-testid="yudao-macro-name-input"
+            type="text"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontSize: 11.5,
+              padding: '4px 6px',
+              borderRadius: 6,
+              border: '1px solid #E3E5EA',
+              background: '#FFFFFF',
+              color: '#1B1C1F',
+              outline: 'none',
+            }}
+            placeholder="宏名称（如：月度报表清洗）"
+            value={macroNameInput}
+            onChange={(e) => setMacroNameInput(e.target.value)}
+          />
+          {!macroRecState.recording ? (
+            <button
+              data-testid="yudao-macro-start-btn"
+              type="button"
+              className="yudao-sheet-btn is-soft-primary"
+              onClick={() => {
+                commandService.syncExecuteCommand(StartSheetMacroRecordCommand.id, {
+                  unitId,
+                  name: macroNameInput.trim() || undefined,
+                });
+                setMacroStatusMsg('已开始录制工作表操作（仅记录数据/样式/分析变更，忽略选区滚动）');
+              }}
+            >
+              开始录制
+            </button>
+          ) : (
+            <button
+              data-testid="yudao-macro-stop-btn"
+              type="button"
+              className="yudao-sheet-btn"
+              style={{ borderColor: '#FCA5A5', color: '#B91C1C', background: '#FEF2F2' }}
+              onClick={() => {
+                commandService.syncExecuteCommand(StopSheetMacroRecordCommand.id, {
+                  unitId,
+                  name: macroNameInput.trim() || undefined,
+                  onSaved: (saved: ISheetRecordedMacro) => {
+                    setMacroStatusMsg(`已保存操作宏「${saved.name}」（共 ${saved.steps.length} 步）`);
+                    setMacroNameInput('');
+                  },
+                });
+              }}
+            >
+              停止保存
+            </button>
+          )}
+        </div>
+
+        {(macroService ? macroService.getMacros(unitId) : getWorkbookMacros(workbook)).map((m) => (
+          <div
+            key={m.id}
+            data-testid={`yudao-macro-item-${m.id}`}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              padding: '4px 6px',
+              background: '#FFFFFF',
+              border: '1px solid #E3E5EA',
+              borderRadius: 6,
+              fontSize: 11,
+            }}
+          >
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ fontWeight: 600, color: '#1B1C1F' }}>{m.name}</div>
+              <div style={{ color: '#7D8698', fontSize: 10 }}>{m.steps.length} 步自动化指令</div>
+            </div>
+            <div style={{ display: 'flex', gap: 3 }}>
+              <button
+                data-testid={`yudao-macro-replay-${m.id}`}
+                type="button"
+                className="yudao-sheet-btn is-soft-primary"
+                style={{ padding: '2px 6px', fontSize: 10.5 }}
+                onClick={() => {
+                  const ok = commandService.syncExecuteCommand(ReplaySheetMacroCommand.id, {
+                    unitId,
+                    macroId: m.id,
+                    sheetId: sheet.getSheetId(),
+                  });
+                  setMacroStatusMsg(
+                    ok
+                      ? `已在工作表「${sheet.getName()}」一键回放宏「${m.name}」`
+                      : `回放宏「${m.name}」失败`
+                  );
+                }}
+              >
+                一键回放
+              </button>
+              <button
+                data-testid={`yudao-macro-view-script-${m.id}`}
+                type="button"
+                className="yudao-sheet-btn"
+                style={{ padding: '2px 6px', fontSize: 10.5 }}
+                onClick={() => setPreviewMacro(previewMacro?.id === m.id ? null : m)}
+              >
+                查看脚本
+              </button>
+              <button
+                data-testid={`yudao-macro-delete-${m.id}`}
+                type="button"
+                className="yudao-sheet-btn"
+                style={{ padding: '2px 5px', fontSize: 10.5 }}
+                onClick={() => {
+                  commandService.syncExecuteCommand(DeleteSheetMacroCommand.id, {
+                    unitId,
+                    macroId: m.id,
+                  });
+                  if (previewMacro?.id === m.id) setPreviewMacro(null);
+                  setMacroStatusMsg(`已删除宏「${m.name}」`);
+                }}
+              >
+                删除
+              </button>
+            </div>
+          </div>
+        ))}
+
+        {previewMacro && (
+          <div
+            data-testid="yudao-macro-script-modal"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+              padding: '6px 8px',
+              borderRadius: 6,
+              background: '#0F172A',
+              color: '#E2E8F0',
+              fontSize: 10.5,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+              }}
+            >
+              <span style={{ fontWeight: 600, color: '#F8FAFC' }}>
+                Facade 脚本预览：{previewMacro.name}
+              </span>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  data-testid="yudao-macro-script-copy-btn"
+                  type="button"
+                  className="yudao-sheet-btn"
+                  style={{ padding: '1px 6px', fontSize: 10 }}
+                  onClick={() => {
+                    void globalThis.navigator?.clipboard?.writeText?.(
+                      previewMacro.generatedScript
+                    );
+                    setMacroStatusMsg(`已复制「${previewMacro.name}」自动化脚本`);
+                  }}
+                >
+                  复制代码
+                </button>
+                <button
+                  data-testid="yudao-macro-script-close-btn"
+                  type="button"
+                  className="yudao-sheet-btn"
+                  style={{ padding: '1px 6px', fontSize: 10 }}
+                  onClick={() => setPreviewMacro(null)}
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+            <pre
+              data-testid="yudao-macro-script-code"
+              style={{
+                margin: 0,
+                padding: '6px',
+                borderRadius: 4,
+                background: '#1E293B',
+                color: '#93C5FD',
+                fontFamily: 'monospace',
+                fontSize: 10,
+                lineHeight: 1.45,
+                maxHeight: 160,
+                overflow: 'auto',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-all',
+              }}
+            >
+              {previewMacro.generatedScript}
+            </pre>
+          </div>
+        )}
+
+        {macroStatusMsg && (
+          <div
+            data-testid="yudao-macro-status"
+            style={{ fontSize: 10.5, color: '#4E5565', lineHeight: 1.35 }}
+          >
+            {macroStatusMsg}
+          </div>
+        )}
+      </div>
 
       {/* Milestone Version History & Portable Report Migration */}
       {features.versionHistory && (
