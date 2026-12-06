@@ -1,6 +1,6 @@
 # @yudaocode/univer-bases
 
-Relational multi-table database unit plugin (`UniverInstanceType.UNIVER_BASE`) for Univer `@1.6.2`.
+Relational multi-table database unit plugin (`UniverInstanceType.UNIVER_BASE`) for Univer `@1.6.3`.
 
 ## Key Capabilities
 

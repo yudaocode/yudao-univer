@@ -1,6 +1,6 @@
 # @yudaocode/univer-sheets
 
-基于 [Univer 1.6.2](https://github.com/dream-num/univer) 构建的企业级电子表格与复杂报表核心增强插件（Apache-2.0）。
+基于 [Univer 1.6.3](https://github.com/dream-num/univer) 构建的企业级电子表格与复杂报表核心增强插件（Apache-2.0）。
 
 ## 核心特性
 

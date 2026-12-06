@@ -1,6 +1,6 @@
 # @yudaocode/univer-docs
 
-基于 [Univer 1.6.2](https://github.com/dream-num/univer) 构建的企业级分页 Word 文档、现代富块笔记、结构化合同、电子病历与红头公文核心增强插件（Apache-2.0）。
+基于 [Univer 1.6.3](https://github.com/dream-num/univer) 构建的企业级分页 Word 文档、现代富块笔记、结构化合同、电子病历与红头公文核心增强插件（Apache-2.0）。
 
 ## 核心特性
 
