@@ -2425,8 +2425,20 @@ export const InsertChartSheetCommand: ICommand<IInsertChartSheetCommandParams> =
     let derivedSheetFromDataRange: string | undefined;
     let derivedCatRange = params.chart.categoryRange ?? '';
     let derivedValRange = params.chart.valueRange ?? '';
-    if ((!derivedCatRange || !derivedValRange) && params.chart.dataRange) {
-      const rawDataRef = params.chart.dataRange.trim();
+    const rawDataRangeInput = params.chart.dataRange as
+      | string
+      | { startRow: number; endRow: number; startColumn: number; endColumn: number; sheetId?: string }
+      | undefined;
+    const normalizedDataRangeStr =
+      typeof rawDataRangeInput === 'string'
+        ? rawDataRangeInput.trim()
+        : rawDataRangeInput &&
+            typeof rawDataRangeInput === 'object' &&
+            typeof rawDataRangeInput.startRow === 'number'
+          ? `${rawDataRangeInput.sheetId ? `${rawDataRangeInput.sheetId}!` : ''}${cellCoordsToA1(rawDataRangeInput.startRow, rawDataRangeInput.startColumn)}:${cellCoordsToA1(rawDataRangeInput.endRow, rawDataRangeInput.endColumn)}`
+          : '';
+    if ((!derivedCatRange || !derivedValRange) && normalizedDataRangeStr) {
+      const rawDataRef = normalizedDataRangeStr;
       const bangIdx = rawDataRef.indexOf('!');
       const sheetPrefix = bangIdx >= 0 ? rawDataRef.slice(0, bangIdx + 1) : '';
       if (bangIdx >= 0) {
@@ -2482,6 +2494,7 @@ export const InsertChartSheetCommand: ICommand<IInsertChartSheetCommandParams> =
       isChartSheet: true,
       title: params.chart.title || targetName,
       chartType: params.chart.chartType,
+      ...(normalizedDataRangeStr ? { dataRange: normalizedDataRangeStr } : {}),
       categoryRange: derivedCatRange,
       valueRange: derivedValRange,
       left: params.chart.left ?? 24,
