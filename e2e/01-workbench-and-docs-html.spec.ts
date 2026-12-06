@@ -19,12 +19,12 @@ test.describe('Workbench Shell 6-State Switching & Benchmark HTML Reports', () =
 
     // Switch to Sheets Report mode
     await page.getByRole('button', { name: 'Sheets·报表态' }).click();
-    const sheetFrame = await waitForEngineFrame(page, 'workbook');
+    const sheetFrame = await waitForEngineFrame(page, 'workbook', { urlMatch: 'preset=report' });
     expect(sheetFrame).toBeTruthy();
 
     // Switch to Sheets Pure mode and verify report sidebars hide on-demand
     await page.getByRole('button', { name: 'Sheets·纯净态' }).click();
-    await waitForEngineFrame(page, 'workbook');
+    await waitForEngineFrame(page, 'workbook', { urlMatch: 'preset=pure' });
 
     expect(errors).toEqual([]);
   });

@@ -235,6 +235,7 @@ test.describe('v1.6.217 Browser Bundle E2E Acceptance (XLSX Print Isolation & Sn
       expect(result.pdfDirtyInView).toBe(false);
       expect(result.pdfDirtyBackInWorkbench).toBe(false);
     } finally {
+      (server as any).closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });

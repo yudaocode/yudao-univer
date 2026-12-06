@@ -155,7 +155,8 @@ test.describe('Browser PDF S1–S7 unified view & export fidelity', () => {
 
       const result = await page.evaluate(
         async ({ fontUrl, sri, boldSri, missingUrl, corruptUrl, pkgFontsBase, badCmapBase, embeddedFontDataUri }) => {
-          const loaderMod: any = await import('/browser/index.js');
+          const browserIndexUrl = '/browser/index.js';
+          const loaderMod: any = await import(browserIndexUrl);
           const loader = loaderMod.createBrowserLoader('/browser/');
           const pdfMod: any = await loader.loadEntry('pdf');
           const samples = pdfMod.io.createFidelitySamples();
@@ -618,6 +619,7 @@ test.describe('Browser PDF S1–S7 unified view & export fidelity', () => {
 
       expect(result.cmapFailCode).toBe('CMAP_LOAD_FAILED');
     } finally {
+      (server as any).closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });

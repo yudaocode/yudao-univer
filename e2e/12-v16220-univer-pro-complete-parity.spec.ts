@@ -355,6 +355,7 @@ test.describe('v1.6.220 Full Suite Enterprise Capabilities in Real Chrome', () =
       expect(report.archTemplateFrameCount).toBeGreaterThanOrEqual(2);
       expect(report.boardPrintHasSvg).toBe(true);
     } finally {
+      (server as any).closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });

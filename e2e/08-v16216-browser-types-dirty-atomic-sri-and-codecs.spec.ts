@@ -103,7 +103,8 @@ test.describe('v1.6.216 Browser Bundle E2E Acceptance (U1–U9, D1–D10)', () =
       tamperManifestEnabled = true;
       const tamperedManifestCheck = await page.evaluate(
         async ({ integrity }) => {
-          const mod = await import('/browser/index.js');
+          const browserIndexUrl = '/browser/index.js';
+          const mod: any = await import(browserIndexUrl);
           const loader = mod.createBrowserLoader('/browser/', {
             expectedManifestIntegrity: integrity,
           });
@@ -124,7 +125,8 @@ test.describe('v1.6.216 Browser Bundle E2E Acceptance (U1–U9, D1–D10)', () =
       tamperChunkEnabled = true;
       const tamperedChunkCheck = await page.evaluate(
         async ({ integrity }) => {
-          const mod = await import('/browser/index.js');
+          const browserIndexUrl = '/browser/index.js';
+          const mod: any = await import(browserIndexUrl);
           const loader = mod.createBrowserLoader('/browser/', {
             expectedName: '@yudaocode/univer-runtime-bundle',
             expectedManifestIntegrity: integrity,
@@ -145,7 +147,8 @@ test.describe('v1.6.216 Browser Bundle E2E Acceptance (U1–U9, D1–D10)', () =
       // Phase 3: Full Chrome verification of D1, U2, U3, D2, D5, D6, D8, U5, U7, U8, U9 across real browser/ entries
       const browserResult = await page.evaluate(
         async ({ integrity }) => {
-          const mod = await import('/browser/index.js');
+          const browserIndexUrl = '/browser/index.js';
+          const mod: any = await import(browserIndexUrl);
           const loader = mod.createBrowserLoader('/browser/', {
             expectedName: '@yudaocode/univer-runtime-bundle',
             expectedManifestIntegrity: integrity,
@@ -475,6 +478,7 @@ test.describe('v1.6.216 Browser Bundle E2E Acceptance (U1–U9, D1–D10)', () =
       });
       expect(fontFetchHeaders[0]?.token).toBe('verified-16216');
     } finally {
+      (server as any).closeAllConnections?.();
       server.close();
     }
   });

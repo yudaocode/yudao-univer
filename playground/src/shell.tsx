@@ -96,7 +96,25 @@ const WorkbenchShell: React.FC = () => {
   const [ioMode, setIoMode] = useState<IoMode>('frontend');
   const [lastIoLog, setLastIoLog] = useState<string>('');
 
-  // Stable boot URLs for Bases / Slides / Boards so live preset & IO toggles update via postMessage without iframe reload
+  // Stable boot URLs across all 6 suites so live preset & IO toggles update via postMessage without iframe reload
+  const [pdfPureBootSrc, setPdfPureBootSrc] = useState<string>(
+    () => `/?engine=pdfs&preset=pure&io=frontend`
+  );
+  const [pdfReportBootSrc, setPdfReportBootSrc] = useState<string>(
+    () => `/?engine=pdfs&preset=report&io=frontend`
+  );
+  const [docPureBootSrc, setDocPureBootSrc] = useState<string>(
+    () => `/?engine=docs&preset=pure&io=frontend`
+  );
+  const [docContractBootSrc, setDocContractBootSrc] = useState<string>(
+    () => `/?engine=docs&preset=contract&io=frontend`
+  );
+  const [sheetPureBootSrc, setSheetPureBootSrc] = useState<string>(
+    () => `/?engine=sheets&preset=pure&io=frontend`
+  );
+  const [sheetReportBootSrc, setSheetReportBootSrc] = useState<string>(
+    () => `/?engine=sheets&preset=report&io=frontend`
+  );
   const [baseBootSrc, setBaseBootSrc] = useState<string>(
     () => `/?engine=bases&preset=${initialTab === 'bases-crm' ? 'crm' : 'project'}&io=frontend`
   );
@@ -121,7 +139,19 @@ const WorkbenchShell: React.FC = () => {
     const wasSlideTab = tab === 'slides-deck';
     const wasBoardTab = tab === 'boards-arch';
 
-    if ((nextTab === 'bases-project' || nextTab === 'bases-crm') && !wasBaseTab) {
+    if (nextTab === 'pdfs-pure' && tab !== 'pdfs-pure') {
+      setPdfPureBootSrc(`/?engine=pdfs&preset=pure&io=${ioMode}`);
+    } else if (nextTab === 'pdfs-report' && tab !== 'pdfs-report') {
+      setPdfReportBootSrc(`/?engine=pdfs&preset=report&io=${ioMode}`);
+    } else if (nextTab === 'docs-pure' && tab !== 'docs-pure') {
+      setDocPureBootSrc(`/?engine=docs&preset=pure&io=${ioMode}`);
+    } else if (nextTab === 'docs-contract' && tab !== 'docs-contract') {
+      setDocContractBootSrc(`/?engine=docs&preset=contract&io=${ioMode}`);
+    } else if (nextTab === 'sheets-pure' && tab !== 'sheets-pure') {
+      setSheetPureBootSrc(`/?engine=sheets&preset=pure&io=${ioMode}`);
+    } else if (nextTab === 'sheets-report' && tab !== 'sheets-report') {
+      setSheetReportBootSrc(`/?engine=sheets&preset=report&io=${ioMode}`);
+    } else if ((nextTab === 'bases-project' || nextTab === 'bases-crm') && !wasBaseTab) {
       const preset = nextTab === 'bases-crm' ? 'crm' : 'project';
       setBaseBootSrc(`/?engine=bases&preset=${preset}&io=${ioMode}`);
     } else if ((nextTab === 'bases-project' || nextTab === 'bases-crm') && wasBaseTab) {
@@ -354,27 +384,49 @@ const WorkbenchShell: React.FC = () => {
               flexWrap: 'wrap',
             }}
           >
-            <button type="button" style={tabStyle(tab === 'pdfs-pure')} onClick={() => selectSuiteTab('pdfs-pure')}>
+            <button
+              type="button"
+              data-testid="suite-tab-pdfs-pure"
+              style={tabStyle(tab === 'pdfs-pure')}
+              onClick={() => selectSuiteTab('pdfs-pure')}
+            >
               PDFs·纯净态
             </button>
-            <button type="button" style={tabStyle(tab === 'pdfs-report')} onClick={() => selectSuiteTab('pdfs-report')}>
+            <button
+              type="button"
+              data-testid="suite-tab-pdfs-report"
+              style={tabStyle(tab === 'pdfs-report')}
+              onClick={() => selectSuiteTab('pdfs-report')}
+            >
               PDFs·套打态
             </button>
-            <button type="button" style={tabStyle(tab === 'docs-pure')} onClick={() => selectSuiteTab('docs-pure')}>
+            <button
+              type="button"
+              data-testid="suite-tab-docs-pure"
+              style={tabStyle(tab === 'docs-pure')}
+              onClick={() => selectSuiteTab('docs-pure')}
+            >
               Docs·纯净态
             </button>
             <button
               type="button"
+              data-testid="suite-tab-docs-contract"
               style={tabStyle(tab === 'docs-contract')}
               onClick={() => selectSuiteTab('docs-contract')}
             >
               Docs·合同态
             </button>
-            <button type="button" style={tabStyle(tab === 'sheets-pure')} onClick={() => selectSuiteTab('sheets-pure')}>
+            <button
+              type="button"
+              data-testid="suite-tab-sheets-pure"
+              style={tabStyle(tab === 'sheets-pure')}
+              onClick={() => selectSuiteTab('sheets-pure')}
+            >
               Sheets·纯净态
             </button>
             <button
               type="button"
+              data-testid="suite-tab-sheets-report"
               style={tabStyle(tab === 'sheets-report')}
               onClick={() => selectSuiteTab('sheets-report')}
             >
@@ -633,7 +685,25 @@ const WorkbenchShell: React.FC = () => {
           key="pdfs-pure"
           ref={activeIframeRef}
           title="Yudao Univer PDFs Pure Mode"
-          src={`/?engine=pdfs&preset=pure&io=${ioMode}`}
+          src={pdfPureBootSrc}
+          onLoad={() => {
+            activeIframeRef.current?.contentWindow?.postMessage(
+              {
+                type: 'UNIVER_PDF_SET_FEATURES',
+                features: {
+                  datasetBinding: pdfDatasetBinding,
+                  reportWidgets: pdfReportWidgets,
+                  basePdfOverlay: pdfBaseOverlay,
+                },
+                switchTemplate: false,
+              },
+              '*'
+            );
+            activeIframeRef.current?.contentWindow?.postMessage(
+              { type: 'UNIVER_PDF_SET_IO_MODE', ioMode },
+              '*'
+            );
+          }}
           style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
         />
       ) : tab === 'pdfs-report' ? (
@@ -641,7 +711,25 @@ const WorkbenchShell: React.FC = () => {
           key="pdfs-report"
           ref={activeIframeRef}
           title="Yudao Univer PDFs Report Mode"
-          src={`/?engine=pdfs&preset=report&io=${ioMode}`}
+          src={pdfReportBootSrc}
+          onLoad={() => {
+            activeIframeRef.current?.contentWindow?.postMessage(
+              {
+                type: 'UNIVER_PDF_SET_FEATURES',
+                features: {
+                  datasetBinding: pdfDatasetBinding,
+                  reportWidgets: pdfReportWidgets,
+                  basePdfOverlay: pdfBaseOverlay,
+                },
+                switchTemplate: false,
+              },
+              '*'
+            );
+            activeIframeRef.current?.contentWindow?.postMessage(
+              { type: 'UNIVER_PDF_SET_IO_MODE', ioMode },
+              '*'
+            );
+          }}
           style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
         />
       ) : tab === 'docs-pure' ? (
@@ -649,7 +737,23 @@ const WorkbenchShell: React.FC = () => {
           key="docs-pure"
           ref={activeIframeRef}
           title="Yudao Univer Docs Pure Mode"
-          src={`/?engine=docs&preset=pure&io=${ioMode}`}
+          src={docPureBootSrc}
+          onLoad={() => {
+            activeIframeRef.current?.contentWindow?.postMessage(
+              {
+                type: 'UNIVER_DOC_SET_FEATURES',
+                features: {
+                  sdtControls: docSdtControls,
+                  datasetBinding: docDatasetBinding,
+                },
+              },
+              '*'
+            );
+            activeIframeRef.current?.contentWindow?.postMessage(
+              { type: 'UNIVER_DOC_SET_IO_MODE', ioMode },
+              '*'
+            );
+          }}
           style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
         />
       ) : tab === 'docs-contract' ? (
@@ -657,7 +761,23 @@ const WorkbenchShell: React.FC = () => {
           key="docs-contract"
           ref={activeIframeRef}
           title="Yudao Univer Docs Structured Contract Mode"
-          src={`/?engine=docs&preset=contract&io=${ioMode}`}
+          src={docContractBootSrc}
+          onLoad={() => {
+            activeIframeRef.current?.contentWindow?.postMessage(
+              {
+                type: 'UNIVER_DOC_SET_FEATURES',
+                features: {
+                  sdtControls: docSdtControls,
+                  datasetBinding: docDatasetBinding,
+                },
+              },
+              '*'
+            );
+            activeIframeRef.current?.contentWindow?.postMessage(
+              { type: 'UNIVER_DOC_SET_IO_MODE', ioMode },
+              '*'
+            );
+          }}
           style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
         />
       ) : tab === 'sheets-pure' ? (
@@ -665,7 +785,23 @@ const WorkbenchShell: React.FC = () => {
           key="sheets-pure"
           ref={activeIframeRef}
           title="Yudao Univer Sheets Pure Mode"
-          src={`/?engine=sheets&preset=pure&io=${ioMode}`}
+          src={sheetPureBootSrc}
+          onLoad={() => {
+            activeIframeRef.current?.contentWindow?.postMessage(
+              {
+                type: 'UNIVER_SHEET_SET_FEATURES',
+                features: {
+                  datasetBinding: sheetDatasetBinding,
+                  printTemplate: sheetPrintTemplate,
+                },
+              },
+              '*'
+            );
+            activeIframeRef.current?.contentWindow?.postMessage(
+              { type: 'UNIVER_SHEET_SET_IO_MODE', ioMode },
+              '*'
+            );
+          }}
           style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
         />
       ) : tab === 'sheets-report' ? (
@@ -673,7 +809,23 @@ const WorkbenchShell: React.FC = () => {
           key="sheets-report"
           ref={activeIframeRef}
           title="Yudao Univer Sheets Report Mode"
-          src={`/?engine=sheets&preset=report&io=${ioMode}`}
+          src={sheetReportBootSrc}
+          onLoad={() => {
+            activeIframeRef.current?.contentWindow?.postMessage(
+              {
+                type: 'UNIVER_SHEET_SET_FEATURES',
+                features: {
+                  datasetBinding: sheetDatasetBinding,
+                  printTemplate: sheetPrintTemplate,
+                },
+              },
+              '*'
+            );
+            activeIframeRef.current?.contentWindow?.postMessage(
+              { type: 'UNIVER_SHEET_SET_IO_MODE', ioMode },
+              '*'
+            );
+          }}
           style={{ flex: 1, width: '100%', border: 'none', background: '#ffffff' }}
         />
       ) : isBaseTab ? (

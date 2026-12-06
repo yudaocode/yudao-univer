@@ -498,7 +498,7 @@ test.describe('External Browser Runtime: Word Drawings, Multi-Page Pagination & 
       expect(res.viewServer.px.crimson).toBeGreaterThan(500);
       expect(res.viewServer.px.emerald).toBeGreaterThan(2000);
 
-      const exportedImgEntries = readZipEntries(new Uint8Array(res.editBrowser.exported!));
+      const exportedImgEntries = readZipEntries(new Uint8Array(res.editBrowser.exported! as number[]));
       const mediaNames = Array.from(exportedImgEntries.keys()).filter((k) => k.startsWith('word/media/'));
       expect(mediaNames.length).toBe(2);
 
@@ -509,7 +509,7 @@ test.describe('External Browser Runtime: Word Drawings, Multi-Page Pagination & 
       expect(pagAfter.pageCount).toBe(pagBefore.pageCount);
       expect(pagAfter.page2FirstDetailRow).toBe(pagBefore.page2FirstDetailRow);
 
-      const contractZip = readZipEntries(new Uint8Array(res.reencoded92Arr));
+      const contractZip = readZipEntries(new Uint8Array(res.reencoded92Arr as number[]));
       const docXml = contractZip.get('word/document.xml')!.toString('utf8');
       expect(docXml).toMatch(/<w:tblLayout[^>]*w:type="fixed"/);
       expect(docXml).toMatch(/<w:cantSplit\s*\/>/);
@@ -524,6 +524,7 @@ test.describe('External Browser Runtime: Word Drawings, Multi-Page Pagination & 
       expect(res.chartAfter?.legendPosition).toBe('top');
       expect(res.chartAfter?.series?.length).toBe(2);
     } finally {
+      (server as any).closeAllConnections?.();
       server.close();
     }
   });

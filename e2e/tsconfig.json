@@ -1,6 +1,10 @@
 {
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
+    "baseUrl": "..",
+    "paths": {
+      "pdf-lib": ["./packages/pdfs/node_modules/pdf-lib"]
+    },
     "types": ["node", "@playwright/test"],
     "noEmit": true
   },

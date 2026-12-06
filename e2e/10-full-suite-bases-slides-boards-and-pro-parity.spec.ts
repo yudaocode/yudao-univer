@@ -283,6 +283,7 @@ test.describe('Full 6-Product Enterprise Suite E2E (Bases, Slides, Boards & Pro 
       expect(summary.restoredPivots).toBe(1);
       expect(summary.restoredSparklines).toBe(1);
     } finally {
+      (server as any).closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });

@@ -259,6 +259,7 @@ test.describe('v1.6.219 Seven Advanced Capability Pillars in Real Chrome', () =>
       expect(report.slidePngPrefix).toContain('data:image/png;base64,');
       expect(report.tiledFrameCount).toBe(2);
     } finally {
+      (server as any).closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
