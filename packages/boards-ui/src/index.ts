@@ -8,7 +8,13 @@ export {
   boardsMenuSchema,
   boardsRootMenuExtension,
 } from './controllers/menu.schema';
-export { BOARD_ICON_MAP } from './icons/board-icons';
+export {
+  BOARD_ICON_MAP,
+  BoardBreakoutUsersIcon,
+  BoardLatexIcon,
+  BoardPrintIcon,
+  BoardResourceStencilIcon,
+} from './icons/board-icons';
 export { default as enUS } from './locale/en-US';
 export { default as zhCN } from './locale/zh-CN';
 export {
@@ -20,6 +26,8 @@ export {
   OpenBoardDocImportModalOperation,
   openBoardInspectorSidebar,
   OpenBoardMermaidModalOperation,
+  OpenBoardPrintModalOperation,
+  OpenBoardResourceModalOperation,
   OpenBoardVotingModalOperation,
   SetBoardToolOperation,
   StartBoardPresentationOperation,
@@ -43,8 +51,16 @@ export {
 } from './views/modals/BoardsMermaidModal';
 export { BoardsModalsHost } from './views/modals/BoardsModalsHost';
 export {
+  BoardsPrintExportModal,
+  type IBoardsPrintExportModalProps,
+} from './views/modals/BoardsPrintExportModal';
+export {
+  BoardsResourceModal,
+  type IBoardsResourceModalProps,
+} from './views/modals/BoardsResourceModal';
+export {
   BoardsVotingModal,
   type IBoardsVotingModalProps,
 } from './views/modals/BoardsVotingModal';
 
-export const VERSION = '1.6.219';
+export const VERSION = '1.6.220';

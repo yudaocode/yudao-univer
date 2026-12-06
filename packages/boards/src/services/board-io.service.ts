@@ -1,6 +1,7 @@
 import { createIdentifier, Disposable } from '@univerjs/core';
 import { type Observable, Subject } from 'rxjs';
 import {
+  exportBoardPrintHtml,
   exportBoardToCsv,
   exportBoardToPdfBytes,
   exportBoardToPptxBytes,
@@ -8,6 +9,8 @@ import {
   exportBoardToSvg,
   type IExportBoardPdfOptions,
   type IExportBoardPptxOptions,
+  type IExportBoardPrintHtmlOptions,
+  type IExportBoardRasterOptions,
   type IExportBoardSvgOptions,
   type IImportCsvStickiesOptions,
   type IImportDocTilerOptions,
@@ -24,7 +27,15 @@ import {
 } from '../mermaid/mermaid-codec';
 import type { IBoardElement, IBoardUnitData } from '../types/board-data';
 
-export type BoardExportFormat = 'svg' | 'pdf' | 'pptx' | 'csv' | 'png' | 'jpeg' | 'mermaid';
+export type BoardExportFormat =
+  | 'svg'
+  | 'pdf'
+  | 'pptx'
+  | 'csv'
+  | 'png'
+  | 'jpeg'
+  | 'mermaid'
+  | 'print';
 
 export interface IBoardExportEvent {
   unitId: string;
@@ -50,8 +61,10 @@ export interface IBoardIoService {
   exportRasterDataUrl(
     snapshot: IBoardUnitData,
     format?: 'png' | 'jpeg',
-    scale?: number
+    scale?: number,
+    options?: IExportBoardRasterOptions
   ): Promise<string>;
+  exportPrintHtml(snapshot: IBoardUnitData, options?: IExportBoardPrintHtmlOptions): string;
   exportMermaid(snapshot: IBoardUnitData, options?: IExportBoardMermaidOptions): string;
   parseMermaid(mermaidCode: string, options?: IParseMermaidOptions): IBoardElement[];
   importCsvStickies(csvText: string, options?: IImportCsvStickiesOptions): IBoardElement[];
@@ -130,15 +143,26 @@ export class BoardIoService extends Disposable implements IBoardIoService {
   async exportRasterDataUrl(
     snapshot: IBoardUnitData,
     format: 'png' | 'jpeg' = 'png',
-    scale = 2
+    scale = 2,
+    options?: IExportBoardRasterOptions
   ): Promise<string> {
-    const url = await exportBoardToRasterDataUrl(snapshot, format, scale);
+    const url = await exportBoardToRasterDataUrl(snapshot, format, scale, options);
     this._exported$.next({
       unitId: snapshot.id,
       format,
       byteLength: url.length,
     });
     return url;
+  }
+
+  exportPrintHtml(snapshot: IBoardUnitData, options?: IExportBoardPrintHtmlOptions): string {
+    const html = exportBoardPrintHtml(snapshot, options);
+    this._exported$.next({
+      unitId: snapshot.id,
+      format: 'print',
+      byteLength: new TextEncoder().encode(html).byteLength,
+    });
+    return html;
   }
 
   exportMermaid(snapshot: IBoardUnitData, options?: IExportBoardMermaidOptions): string {

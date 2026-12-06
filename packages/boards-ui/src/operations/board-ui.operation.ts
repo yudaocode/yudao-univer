@@ -9,6 +9,10 @@ import {
 import { ISidebarService } from '@univerjs/ui';
 import {
   type BoardActiveTool,
+  type BoardPrintBackgroundMode,
+  type BoardPrintDpiScale,
+  type BoardPrintOrientation,
+  type BoardPrintScope,
   type BoardUnitModel,
   computeBoardBounds,
   IBoardIoService,
@@ -68,6 +72,26 @@ export const OpenBoardDocImportModalOperation: IOperation<{ open?: boolean }> = 
   handler: (accessor: IAccessor, params) => {
     const selService = accessor.get(IBoardSelectionService);
     selService.setDocImportModalOpen(params?.open ?? true);
+    return true;
+  },
+};
+
+export const OpenBoardResourceModalOperation: IOperation<{ open?: boolean }> = {
+  id: 'boards-ui.operation.open-resource-modal',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const selService = accessor.get(IBoardSelectionService);
+    selService.setResourceModalOpen(params?.open ?? true);
+    return true;
+  },
+};
+
+export const OpenBoardPrintModalOperation: IOperation<{ open?: boolean }> = {
+  id: 'boards-ui.operation.open-print-modal',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const selService = accessor.get(IBoardSelectionService);
+    selService.setPrintModalOpen(params?.open ?? true);
     return true;
   },
 };
@@ -171,8 +195,13 @@ export function triggerBrowserDownload(
 }
 
 export interface IExportBoardFileOperationParams {
-  format: 'svg' | 'png' | 'pdf' | 'pptx' | 'csv';
+  format: 'svg' | 'png' | 'jpeg' | 'pdf' | 'pptx' | 'csv' | 'print';
   pdfMode?: 'full' | 'frames';
+  scope?: BoardPrintScope;
+  orientation?: BoardPrintOrientation;
+  dpiScale?: BoardPrintDpiScale;
+  background?: BoardPrintBackgroundMode;
+  selectedElementIds?: string[];
 }
 
 export const ExportBoardFileOperation: IOperation<
@@ -193,8 +222,39 @@ export const ExportBoardFileOperation: IOperation<
     const snap = unit.save();
     const safeBaseName = (snap.name || 'univer-board').replace(/[\\/:*?"<>|]/g, '_');
 
+    const selIds =
+      params?.selectedElementIds ??
+      (accessor.has(IBoardSelectionService)
+        ? accessor.get(IBoardSelectionService).getSelectedIds()
+        : []);
+
+    const bgMode = params?.background;
+    const svgBgOpts =
+      bgMode === 'transparent'
+        ? { includeBackground: false, includeGrid: false }
+        : bgMode === 'white'
+          ? { includeBackground: true, includeGrid: false, backgroundColorOverride: '#FFFFFF' }
+          : {};
+
+    const scopedIds =
+      params?.scope === 'selection' && selIds.length > 0 ? selIds : undefined;
+
+    if (format === 'print') {
+      const printHtml = ioService.exportPrintHtml(snap, {
+        scope: params?.scope ?? 'board',
+        selectedElementIds: selIds,
+        orientation: params?.orientation ?? 'landscape',
+        dpiScale: params?.dpiScale ?? 2,
+        background: params?.background ?? 'white',
+      });
+      triggerBrowserDownload(printHtml, `${safeBaseName}-print.html`, 'text/html;charset=utf-8');
+      return true;
+    }
     if (format === 'svg') {
-      const svg = ioService.exportSvg(snap);
+      const svg = ioService.exportSvg(snap, {
+        ...(scopedIds ? { elementIds: scopedIds } : {}),
+        ...svgBgOpts,
+      });
       triggerBrowserDownload(svg, `${safeBaseName}.svg`, 'image/svg+xml;charset=utf-8');
       return true;
     }
@@ -213,18 +273,33 @@ export const ExportBoardFileOperation: IOperation<
       return true;
     }
     if (format === 'pdf') {
+      const effectiveMode =
+        params?.pdfMode ??
+        (params?.scope === 'frames'
+          ? 'frames'
+          : params?.scope === 'board' || params?.scope === 'selection'
+            ? 'full'
+            : snap.frameOrder.length > 0
+              ? 'frames'
+              : 'full');
       const pdfBytes = await ioService.exportPdf(snap, {
-        mode: params?.pdfMode ?? (snap.frameOrder.length > 0 ? 'frames' : 'full'),
+        mode: effectiveMode,
+        ...(scopedIds ? { elementIds: scopedIds } : {}),
+        orientation: params?.orientation,
       });
       triggerBrowserDownload(pdfBytes, `${safeBaseName}.pdf`, 'application/pdf');
       return true;
     }
-    if (format === 'png') {
-      const dataUrl = await ioService.exportRasterDataUrl(snap, 'png', 2);
+    if (format === 'png' || format === 'jpeg') {
+      const scale = params?.dpiScale ?? 2;
+      const dataUrl = await ioService.exportRasterDataUrl(snap, format, scale, {
+        ...(scopedIds ? { elementIds: scopedIds } : {}),
+        ...svgBgOpts,
+      });
       if (typeof document !== 'undefined') {
         const anchor = document.createElement('a');
         anchor.href = dataUrl;
-        anchor.download = `${safeBaseName}.png`;
+        anchor.download = `${safeBaseName}.${format === 'jpeg' ? 'jpg' : 'png'}`;
         document.body.appendChild(anchor);
         anchor.click();
         document.body.removeChild(anchor);

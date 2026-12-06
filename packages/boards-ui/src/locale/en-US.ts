@@ -12,6 +12,8 @@ const enUS = {
       insertInk: 'Freehand Ink (P)',
       insertMindmap: 'Mindmap (M)',
       insertEntityCard: 'Entity Card (E)',
+      insertLatex: 'LaTeX Formula',
+      resourceGallery: 'Resource Stencils & Templates',
       mermaidStudio: 'Mermaid Code Sync',
       presentationTour: 'Frame Presentation',
       fitScreen: 'Fit to Screen',
@@ -19,6 +21,7 @@ const enUS = {
       exportSvg: 'Export SVG',
       exportPdf: 'Export PDF',
       exportPptx: 'Export PPTX',
+      printExport: 'Print & High-DPI Export',
     },
     sidebar: {
       inspectorTitle: 'Board & Element Inspector',

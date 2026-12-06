@@ -12,6 +12,8 @@ const zhCN = {
       insertInk: '自由画笔 (P)',
       insertMindmap: '思维导图 (M)',
       insertEntityCard: '实体模型卡 (E)',
+      insertLatex: '数学公式 (LaTeX)',
+      resourceGallery: '架构模具与模板库',
       mermaidStudio: '流程图代码互转 (Mermaid)',
       presentationTour: '画框演示放映',
       fitScreen: '适应屏幕',
@@ -19,6 +21,7 @@ const zhCN = {
       exportSvg: '导出 SVG',
       exportPdf: '导出 PDF',
       exportPptx: '导出 PPTX',
+      printExport: '打印与高清导出',
     },
     sidebar: {
       inspectorTitle: '白板与图形属性',

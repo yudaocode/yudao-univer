@@ -81,7 +81,42 @@ export type BoardMindmapDirection = 'right' | 'left' | 'both';
 
 export type BoardEntityCardKind = 'erd' | 'uml' | 'kanbanCard';
 
-export type BoardChartType = 'bar' | 'line' | 'pie' | 'radar';
+export type BoardChartType =
+  | 'bar'
+  | 'column'
+  | 'stackedBar'
+  | 'line'
+  | 'area'
+  | 'pie'
+  | 'doughnut'
+  | 'radar'
+  | 'scatter'
+  | 'bubble'
+  | 'funnel'
+  | 'waterfall'
+  | 'treemap'
+  | 'gauge'
+  | 'heatmap'
+  | 'sankey';
+
+export const BOARD_CHART_TYPES: readonly BoardChartType[] = [
+  'bar',
+  'column',
+  'stackedBar',
+  'line',
+  'area',
+  'pie',
+  'doughnut',
+  'radar',
+  'scatter',
+  'bubble',
+  'funnel',
+  'waterfall',
+  'treemap',
+  'gauge',
+  'heatmap',
+  'sankey',
+] as const;
 
 export type BoardElementType =
   | 'frame'
@@ -95,7 +130,8 @@ export type BoardElementType =
   | 'entityCard'
   | 'table'
   | 'chart'
-  | 'image';
+  | 'image'
+  | 'latex';
 
 export interface IBoardElementBase {
   id: string;
@@ -112,12 +148,20 @@ export interface IBoardElementBase {
   metadata?: Record<string, unknown>;
 }
 
+export interface IBoardBreakoutGroup {
+  groupName: string;
+  assigneeNames: string[];
+  durationSeconds?: number;
+  lockedToAssignees?: boolean;
+}
+
 export interface IBoardFrameElement extends IBoardElementBase {
   type: 'frame';
   title: string;
   backgroundColor?: string;
   borderColor?: string;
   locked?: boolean;
+  breakoutGroup?: IBoardBreakoutGroup;
 }
 
 export interface IBoardSwimlaneItem {
@@ -263,6 +307,17 @@ export interface IBoardImageElement extends IBoardElementBase {
   src: string;
   caption?: string;
   fit?: 'contain' | 'cover';
+  resourceUri?: string;
+}
+
+export interface IBoardLatexElement extends IBoardElementBase {
+  type: 'latex';
+  latex: string;
+  displayMode?: boolean;
+  fontSize?: number;
+  color?: string;
+  backgroundColor?: string;
+  borderColor?: string;
 }
 
 export type IBoardElement =
@@ -277,7 +332,8 @@ export type IBoardElement =
   | IBoardEntityCardElement
   | IBoardTableElement
   | IBoardChartElement
-  | IBoardImageElement;
+  | IBoardImageElement
+  | IBoardLatexElement;
 
 export interface IBoardCommentReply {
   id: string;
@@ -327,6 +383,12 @@ export interface IBoardVotingLeaderboardEntry {
   author?: string;
 }
 
+export interface IBoardPermissionConfig {
+  readOnly?: boolean;
+  lockedElementIds?: string[];
+  frameEditors?: Record<string, string[]>;
+}
+
 export interface IBoardUnitData {
   id: string;
   name: string;
@@ -341,6 +403,7 @@ export interface IBoardUnitData {
   comments: IBoardCommentPin[];
   brainstorm?: IBoardBrainstormConfig;
   votingSession?: IBoardVotingSession;
+  permissions?: IBoardPermissionConfig;
 }
 
 export function isStickyMaskedForViewer(
@@ -480,7 +543,8 @@ export function createDefaultBoardElement(
   };
 
   switch (type) {
-    case 'frame':
+    case 'frame': {
+      const rawBreakout = partial?.breakoutGroup as IBoardBreakoutGroup | undefined;
       return {
         id,
         type: 'frame',
@@ -491,8 +555,25 @@ export function createDefaultBoardElement(
         height: typeof partial?.height === 'number' ? partial.height : 480,
         backgroundColor: (partial?.backgroundColor as string) ?? '#FFFFFF',
         borderColor: (partial?.borderColor as string) ?? '#CBD5E1',
+        ...(rawBreakout
+          ? {
+              breakoutGroup: {
+                groupName: rawBreakout.groupName,
+                assigneeNames: Array.isArray(rawBreakout.assigneeNames)
+                  ? [...rawBreakout.assigneeNames]
+                  : [],
+                ...(rawBreakout.durationSeconds !== undefined
+                  ? { durationSeconds: rawBreakout.durationSeconds }
+                  : {}),
+                ...(rawBreakout.lockedToAssignees !== undefined
+                  ? { lockedToAssignees: Boolean(rawBreakout.lockedToAssignees) }
+                  : {}),
+              },
+            }
+          : {}),
         ...baseCommon,
       };
+    }
     case 'swimlane':
       return {
         id,
@@ -712,6 +793,25 @@ export function createDefaultBoardElement(
         height: typeof partial?.height === 'number' ? partial.height : 210,
         ...baseCommon,
       };
+    case 'latex':
+      return {
+        id,
+        type: 'latex',
+        latex:
+          typeof partial?.latex === 'string' && partial.latex.trim().length > 0
+            ? partial.latex
+            : '\\frac{-b \\pm \\sqrt{b^{2} - 4ac}}{2a}',
+        displayMode: partial?.displayMode !== undefined ? Boolean(partial.displayMode) : true,
+        fontSize: typeof partial?.fontSize === 'number' ? partial.fontSize : 18,
+        color: (partial?.color as string) ?? '#0F172A',
+        backgroundColor: (partial?.backgroundColor as string) ?? '#FFFFFF',
+        borderColor: (partial?.borderColor as string) ?? '#CBD5E1',
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 240,
+        height: typeof partial?.height === 'number' ? partial.height : 84,
+        ...baseCommon,
+      };
     case 'image':
     default:
       return {
@@ -722,6 +822,9 @@ export function createDefaultBoardElement(
           'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160"><rect width="240" height="160" rx="12" fill="%23EFF6FF"/><circle cx="72" cy="58" r="18" fill="%2393C5FD"/><path d="M24 136 L88 84 L138 120 L176 92 L216 136 Z" fill="%233B82F6"/></svg>',
         caption: (partial?.caption as string) ?? '参考示意图',
         fit: (partial?.fit as 'contain' | 'cover') ?? 'contain',
+        ...(typeof partial?.resourceUri === 'string' && partial.resourceUri
+          ? { resourceUri: partial.resourceUri }
+          : {}),
         x,
         y,
         width: typeof partial?.width === 'number' ? partial.width : 240,
@@ -729,4 +832,45 @@ export function createDefaultBoardElement(
         ...baseCommon,
       };
   }
+}
+
+export function resolveElementGoverningFrameId(
+  el: IBoardElement,
+  snapshot: IBoardUnitData
+): string | undefined {
+  if (el.type === 'frame') {
+    return el.id;
+  }
+  return findContainingFrame(el, snapshot)?.id;
+}
+
+export function canUserEditBoardElement(
+  snapshot: IBoardUnitData,
+  elementOrId: string | IBoardElement,
+  userId = 'user-local'
+): boolean {
+  const perms = snapshot.permissions;
+  if (perms?.readOnly) {
+    return false;
+  }
+  const el = typeof elementOrId === 'string' ? snapshot.elements[elementOrId] : elementOrId;
+  if (!el) {
+    return true;
+  }
+  if (el.locked) {
+    return false;
+  }
+  if (perms?.lockedElementIds?.includes(el.id)) {
+    return false;
+  }
+  if (perms?.frameEditors) {
+    const frameId = resolveElementGoverningFrameId(el, snapshot);
+    if (frameId && Object.prototype.hasOwnProperty.call(perms.frameEditors, frameId)) {
+      const allowedEditors = perms.frameEditors[frameId];
+      if (Array.isArray(allowedEditors) && !allowedEditors.includes(userId)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }

@@ -7,6 +7,7 @@ import type {
   IBoardCommentPin,
   IBoardElement,
   IBoardFrameElement,
+  IBoardPermissionConfig,
   IBoardUnitData,
   IBoardViewport,
   IBoardVotingSession,
@@ -22,6 +23,7 @@ export interface IBoardUnitPropsPatch {
   elementOrder?: string[];
   brainstorm?: IBoardBrainstormConfig | null;
   votingSession?: IBoardVotingSession | null;
+  permissions?: IBoardPermissionConfig | null;
 }
 
 export class BoardUnitModel extends UnitModel<IBoardUnitData, UniverInstanceType.UNIVER_BOARD> {
@@ -165,6 +167,10 @@ export class BoardUnitModel extends UnitModel<IBoardUnitData, UniverInstanceType
     return this._snapshot.votingSession ? Tools.deepClone(this._snapshot.votingSession) : undefined;
   }
 
+  getPermissions(): IBoardPermissionConfig | undefined {
+    return this._snapshot.permissions ? Tools.deepClone(this._snapshot.permissions) : undefined;
+  }
+
   /** Internal synchronous mutators called exclusively by registered IMutation handlers */
   __applySnapshot(nextSnapshot: IBoardUnitData): void {
     const prevUnitId = this._snapshot.id;
@@ -282,6 +288,13 @@ export class BoardUnitModel extends UnitModel<IBoardUnitData, UniverInstanceType
         delete this._snapshot.votingSession;
       } else {
         this._snapshot.votingSession = Tools.deepClone(patch.votingSession);
+      }
+    }
+    if (patch.permissions !== undefined) {
+      if (patch.permissions === null) {
+        delete this._snapshot.permissions;
+      } else {
+        this._snapshot.permissions = Tools.deepClone(patch.permissions);
       }
     }
     this.incrementRev();

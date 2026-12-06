@@ -10,6 +10,8 @@ import {
 } from '@univerjs/core';
 import { connectInjector } from '@univerjs/ui';
 import {
+  AddBoardElementsCommand,
+  AssignBoardBreakoutFrameCommand,
   BoardSelectionService,
   type BoardUnitModel,
   CastBoardSessionVoteCommand,
@@ -31,12 +33,16 @@ import {
   BoardsLeftSidebar,
   BoardsMermaidModal,
   BoardsModalsHost,
+  BoardsPrintExportModal,
+  BoardsResourceModal,
   BoardsStatusBar,
   BoardsVotingModal,
   ExportBoardFileOperation,
   FitBoardToScreenOperation,
   OpenBoardDocImportModalOperation,
   OpenBoardMermaidModalOperation,
+  OpenBoardPrintModalOperation,
+  OpenBoardResourceModalOperation,
   OpenBoardVotingModalOperation,
   SetBoardToolOperation,
   StartBoardPresentationOperation,
@@ -270,6 +276,161 @@ describe('@yudaocode/univer-boards-ui workbench plugin, SSR views, Mermaid studi
 
     const ConnectedSidebar = connectInjector(BoardsLeftSidebar, injector);
     expect(renderToStaticMarkup(React.createElement(ConnectedSidebar))).toContain('模板/导入');
+
+    errSpy.mockRestore();
+    univer.dispose();
+  });
+
+  it('SSR-renders LaTeX formula cards & inline math, Resource Stencil & Template modal, Print & High-DPI Export modal, Breakout badges, and Laser strokes', async () => {
+    const origError = console.error;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      if (typeof args[0] === 'string' && args[0].includes('useLayoutEffect does nothing on the server')) {
+        return;
+      }
+      origError(...args);
+    });
+
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverBoardsPlugin);
+
+    const injector = univer.__getInjector();
+    const commandService = injector.get(ICommandService);
+    commandService.registerCommand(OpenBoardResourceModalOperation);
+    commandService.registerCommand(OpenBoardPrintModalOperation);
+    commandService.registerCommand(ExportBoardFileOperation);
+    commandService.registerCommand(FitBoardToScreenOperation);
+
+    const instanceService = injector.get(IUniverInstanceService);
+    instanceService.createUnit<
+      ReturnType<typeof createSampleArchitectureBoardData>,
+      BoardUnitModel
+    >(UniverInstanceType.UNIVER_BOARD, createSampleArchitectureBoardData());
+
+    const selService = injector.get(IBoardSelectionService);
+
+    // 1. Add LaTeX element, inline $...$ sticky, resource URI image, breakout frame, and laser stroke
+    expect(
+      commandService.syncExecuteCommand(AddBoardElementsCommand.id, {
+        elements: [
+          {
+            id: 'ui-latex-card',
+            type: 'latex',
+            latex: '\\frac{-b \\pm \\sqrt{b^{2} - 4ac}}{2a}',
+            x: 160,
+            y: 160,
+          },
+          {
+            id: 'ui-inline-math-sticky',
+            type: 'sticky',
+            text: '响应延迟模型 $T = \\frac{1}{\\mu - \\lambda}$',
+            x: 440,
+            y: 160,
+          },
+          {
+            id: 'ui-stencil-img',
+            type: 'image',
+            src: '#resource=cloud-arch/api-gateway',
+            x: 680,
+            y: 160,
+          },
+        ],
+      })
+    ).toBe(true);
+
+    expect(
+      commandService.syncExecuteCommand(AssignBoardBreakoutFrameCommand.id, {
+        frameId: 'frame-arch',
+        breakoutGroup: {
+          groupName: '核心网关讨论组',
+          assigneeNames: ['张工', '李工'],
+          durationSeconds: 900,
+        },
+      })
+    ).toBe(true);
+
+    selService.setActiveTool('laser');
+    const laserStroke = selService.pushLaserPoint(
+      { x: 220, y: 260 },
+      { authorId: 'user-local', color: '#EF4444' }
+    );
+    selService.pushLaserPoint({ x: 300, y: 310 }, { strokeId: laserStroke.id });
+
+    const ConnectedCanvas = connectInjector(BoardsInfiniteCanvas, injector);
+    const canvasHtml = renderToStaticMarkup(React.createElement(ConnectedCanvas));
+    expect(canvasHtml).toContain('data-testid="latex-card-ui-latex-card"');
+    expect(canvasHtml).toContain('board-latex-frac-bar');
+    expect(canvasHtml).toContain('board-inline-latex-block');
+    expect(canvasHtml).toContain('data-testid="frame-breakout-frame-arch"');
+    expect(canvasHtml).toContain('核心网关讨论组');
+    expect(canvasHtml).toContain(`data-testid="laser-stroke-${laserStroke.id}"`);
+    expect(canvasHtml).toContain('数学公式 (LaTeX)');
+
+    // 2. Inspector panels for LaTeX, Frame Breakout, and 16 Chart Types
+    const ConnectedInspector = connectInjector(BoardsInspectorPanel, injector);
+    selService.selectElements(['ui-latex-card']);
+    expect(renderToStaticMarkup(React.createElement(ConnectedInspector))).toContain(
+      'data-testid="boards-latex-inspector"'
+    );
+
+    selService.selectElements(['frame-arch']);
+    expect(renderToStaticMarkup(React.createElement(ConnectedInspector))).toContain(
+      'data-testid="boards-breakout-inspector"'
+    );
+
+    selService.selectElements(['chart-velocity']);
+    const chartInspectorHtml = renderToStaticMarkup(React.createElement(ConnectedInspector));
+    expect(chartInspectorHtml).toContain('data-testid="boards-chart-inspector"');
+    expect(chartInspectorHtml).toContain('流量桑基图 (Sankey)');
+
+    // 3. Resource Stencil & Whole-Board Scene Template Modal + Sidebar tab
+    expect(
+      commandService.syncExecuteCommand(OpenBoardResourceModalOperation.id, { open: true })
+    ).toBe(true);
+    const ConnectedResourceModal = connectInjector(BoardsResourceModal, injector);
+    const resourceHtml = renderToStaticMarkup(React.createElement(ConnectedResourceModal));
+    expect(resourceHtml).toContain('data-testid="boards-resource-modal"');
+    expect(resourceHtml).toContain('云原生与架构图标');
+    expect(resourceHtml).toContain('业务流程模具');
+    expect(resourceHtml).toContain('界面线框组件');
+    expect(resourceHtml).toContain('协作与状态徽章');
+    expect(resourceHtml).toContain('系统架构设计');
+    expect(resourceHtml).toContain('商业模式九宫格画布');
+    expect(resourceHtml).toContain('故障根因分析画布');
+
+    // 4. Print & High-DPI Export Modal + Print Operation
+    expect(
+      commandService.syncExecuteCommand(OpenBoardPrintModalOperation.id, { open: true })
+    ).toBe(true);
+    const ConnectedPrintModal = connectInjector(BoardsPrintExportModal, injector);
+    const printHtml = renderToStaticMarkup(React.createElement(ConnectedPrintModal));
+    expect(printHtml).toContain('data-testid="boards-print-export-modal"');
+    expect(printHtml).toContain('整张画布');
+    expect(printHtml).toContain('仅选中元素');
+    expect(printHtml).toContain('按画框分页导出每页一框');
+    expect(printHtml).toContain('4x');
+    expect(printHtml).toContain('包含网格背景');
+    expect(printHtml).toContain('纯白底');
+    expect(printHtml).toContain('透明底');
+    expect(printHtml).toContain('多页矢量 PDF');
+    expect(printHtml).toContain('打印预览');
+
+    const ConnectedHost = connectInjector(BoardsModalsHost, injector);
+    const hostHtml = renderToStaticMarkup(React.createElement(ConnectedHost));
+    expect(hostHtml).toContain('data-testid="boards-resource-modal"');
+    expect(hostHtml).toContain('data-testid="boards-print-export-modal"');
+
+    const ConnectedSidebar = connectInjector(BoardsLeftSidebar, injector);
+    expect(renderToStaticMarkup(React.createElement(ConnectedSidebar))).toContain('模具库');
+
+    expect(
+      await commandService.executeCommand(ExportBoardFileOperation.id, {
+        format: 'print',
+        scope: 'frames',
+        orientation: 'landscape',
+        dpiScale: 3,
+        background: 'white',
+      })
+    ).toBe(true);
 
     errSpy.mockRestore();
     univer.dispose();

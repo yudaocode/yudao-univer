@@ -1,5 +1,11 @@
 import type { IBoardUnitData } from '../types/board-data';
-import { computeBoardBounds, exportBoardToSvg } from './board-svg-exporter';
+import {
+  computeBoardBounds,
+  exportBoardToSvg,
+  type IExportBoardSvgOptions,
+} from './board-svg-exporter';
+
+export interface IExportBoardRasterOptions extends IExportBoardSvgOptions {}
 
 function encodeUtf8ToBase64(str: string): string {
   const bytes = new TextEncoder().encode(str);
@@ -25,9 +31,14 @@ function encodeUtf8ToBase64(str: string): string {
 export async function exportBoardToRasterDataUrl(
   snapshot: IBoardUnitData,
   format: 'png' | 'jpeg' = 'png',
-  scale = 2
+  scale = 2,
+  options?: IExportBoardRasterOptions
 ): Promise<string> {
-  const svg = exportBoardToSvg(snapshot, { includeBackground: true, includeGrid: true });
+  const svg = exportBoardToSvg(snapshot, {
+    includeBackground: options?.includeBackground ?? true,
+    includeGrid: options?.includeGrid ?? true,
+    ...options,
+  });
   const svgDataUrl = `data:image/svg+xml;base64,${encodeUtf8ToBase64(svg)}`;
 
   if (typeof document === 'undefined' || typeof Image === 'undefined') {

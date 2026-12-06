@@ -3,6 +3,14 @@ import './f-univer';
 
 export { FBoard } from './f-board';
 export {
+  FBoardChart,
+  FBoardElementPermission,
+  FBoardMindMap,
+  FBoardMindMapNode,
+  FBoardPermission,
+  FBoardTable,
+} from './f-board-entities';
+export {
   FEventNameBoardsMixin,
   type IBoardDisposedEventParams,
   type IBoardEventParamConfig,

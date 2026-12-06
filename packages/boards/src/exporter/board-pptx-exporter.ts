@@ -1,3 +1,7 @@
+import {
+  formatInlineLatexPlainText,
+  latexToPlainText,
+} from '../engine/board-latex-renderer';
 import { computeBoardConnectorPath } from '../engine/connector-router';
 import { isMindmapNodeCollapsedHidden } from '../engine/mindmap-layout';
 import {
@@ -358,7 +362,7 @@ function compileSlideXmlForBounds(
       );
     } else if (el.type === 'sticky') {
       const pal = resolveStickyPalette(el.color);
-      const lines = el.text.split(/\r?\n/);
+      const lines = formatInlineLatexPlainText(el.text).split(/\r?\n/);
       if (el.votes.length > 0) lines.push(`[+${el.votes.length}]`);
       shapeXmls.push(
         buildPptxShapeXml({
@@ -391,7 +395,7 @@ function compileSlideXmlForBounds(
           strokeHex: normalizeHex6(el.stroke, '2563EB'),
           strokeWidthPt: el.strokeWidth || 1.5,
           dashed: el.dashed,
-          lines: el.text.split(/\r?\n/),
+          lines: formatInlineLatexPlainText(el.text).split(/\r?\n/),
           textHex: normalizeHex6(el.textColor, '1E293B'),
           fontSizePt: 11,
           bold: true,
@@ -500,11 +504,52 @@ function compileSlideXmlForBounds(
           wEmu: mapDim(el.width),
           hEmu: mapDim(el.height),
           prstGeom: 'rect',
-          lines: el.text.split(/\r?\n/),
+          lines: formatInlineLatexPlainText(el.text).split(/\r?\n/),
           textHex: normalizeHex6(el.color, '0F172A'),
           fontSizePt: el.fontSize || 14,
           bold: el.fontWeight === 'bold',
           align: el.align === 'center' ? 'ctr' : el.align === 'right' ? 'r' : 'l',
+        })
+      );
+    } else if (el.type === 'latex') {
+      const mathReadable = latexToPlainText(el.latex) || el.latex;
+      shapeXmls.push(
+        buildPptxShapeXml({
+          shapeId: nextId++,
+          name: `LaTeX ${el.id}`,
+          xEmu: mapX(el.x),
+          yEmu: mapY(el.y),
+          wEmu: mapDim(el.width),
+          hEmu: mapDim(el.height),
+          prstGeom: 'roundRect',
+          fillHex: normalizeHex6(el.backgroundColor, 'FFFFFF'),
+          strokeHex: normalizeHex6(el.borderColor, 'CBD5E1'),
+          strokeWidthPt: 1.4,
+          lines: [mathReadable],
+          textHex: normalizeHex6(el.color, '0F172A'),
+          fontSizePt: el.fontSize || 16,
+          bold: true,
+          align: 'ctr',
+        })
+      );
+    } else if (el.type === 'image') {
+      shapeXmls.push(
+        buildPptxShapeXml({
+          shapeId: nextId++,
+          name: el.caption || el.resourceUri || el.id,
+          xEmu: mapX(el.x),
+          yEmu: mapY(el.y),
+          wEmu: mapDim(el.width),
+          hEmu: mapDim(el.height),
+          prstGeom: 'roundRect',
+          fillHex: 'F8FAFC',
+          strokeHex: 'CBD5E1',
+          strokeWidthPt: 1.2,
+          lines: [el.caption || el.resourceUri || 'Resource'],
+          textHex: '334155',
+          fontSizePt: 10,
+          bold: true,
+          align: 'ctr',
         })
       );
     } else if (el.type === 'connector') {

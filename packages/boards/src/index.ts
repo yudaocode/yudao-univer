@@ -11,9 +11,26 @@ export {
   createDefaultBoardUnitData,
   createSampleArchitectureBoardData,
 } from './presets/board-presets';
+export {
+  BOARD_RESOURCE_STENCIL_PACKS,
+  BOARD_SCENE_TEMPLATES,
+  type BoardResourcePackId,
+  type BoardSceneTemplateId,
+  createBoardFromTemplate,
+  formatBoardResourceUri,
+  getBoardResourceItem,
+  type IBoardResourceStencilItem,
+  type IBoardResourceStencilPack,
+  type IBoardSceneTemplateMeta,
+  instantiateBoardElementFromResource,
+  parseBoardResourceUri,
+  resolveBoardResourceDataUri,
+  searchBoardResourceStencils,
+} from './presets/board-resources-and-templates';
 
 // Schema & Element Types
 export {
+  BOARD_CHART_TYPES,
   BOARD_STICKY_PALETTE,
   type BoardChartType,
   type BoardConnectorMarker,
@@ -25,9 +42,11 @@ export {
   type BoardRouteType,
   type BoardShapeType,
   type BoardStickyColor,
+  canUserEditBoardElement,
   computeBoardVotingLeaderboard,
   createDefaultBoardElement,
   type IBoardBrainstormConfig,
+  type IBoardBreakoutGroup,
   type IBoardChartElement,
   type IBoardChartSeries,
   type IBoardCommentPin,
@@ -42,7 +61,9 @@ export {
   type IBoardImageElement,
   type IBoardInkElement,
   type IBoardInkPoint,
+  type IBoardLatexElement,
   type IBoardMindmapElement,
+  type IBoardPermissionConfig,
   type IBoardShapeElement,
   type IBoardStickyColorSpec,
   type IBoardStickyElement,
@@ -56,10 +77,25 @@ export {
   type IBoardVotingSession,
   isStickyMaskedForViewer,
   MINDMAP_BRANCH_PALETTE,
+  resolveElementGoverningFrameId,
   resolveStickyPalette,
 } from './types/board-data';
 
-// Pure-TS Routing & Mindmap Layout Engines
+// Pure-TS Routing, LaTeX Math & Mindmap Layout Engines
+export {
+  containsInlineLatexMath,
+  formatInlineLatexPlainText,
+  type IBoardLatexMeasuredSvg,
+  type IBoardLatexRenderOptions,
+  type IInlineLatexSegment,
+  type IRenderInlineLatexTextOptions,
+  latexToPlainText,
+  measureAndRenderBoardLatex,
+  parseInlineLatexSegments,
+  renderBoardLatexDataUri,
+  renderBoardLatexSvg,
+  renderTextWithInlineLatexSvg,
+} from './engine/board-latex-renderer';
 export {
   computeBoardConnectorPath,
   getElementPortPoint,
@@ -90,9 +126,15 @@ export {
 
 // Multi-Format Exporters
 export {
+  type BoardPrintBackgroundMode,
+  type BoardPrintDpiScale,
+  type BoardPrintExportFormat,
+  type BoardPrintOrientation,
+  type BoardPrintScope,
   buildShapeSvgPath,
   computeBoardBounds,
   escapeXml,
+  exportBoardPrintHtml,
   exportBoardToCsv,
   exportBoardToPdfBytes,
   exportBoardToPptxBytes,
@@ -101,6 +143,8 @@ export {
   type IBoardBounds,
   type IExportBoardPdfOptions,
   type IExportBoardPptxOptions,
+  type IExportBoardPrintHtmlOptions,
+  type IExportBoardRasterOptions,
   type IExportBoardSvgOptions,
   type IImportCsvStickiesOptions,
   type IImportDocTilerOptions,
@@ -109,6 +153,7 @@ export {
   importPdfBytesToBoardElements,
   importPptxBytesToBoardElements,
   parseRfc4180Csv,
+  renderBoardChartPlotSvg,
 } from './exporter';
 
 // Services
@@ -123,7 +168,10 @@ export {
   type BoardActiveTool,
   BoardSelectionService,
   type IBoardCollaboratorPresence,
+  type IBoardLaserPoint,
+  type IBoardLaserStroke,
   type IBoardPresentationState,
+  type IBoardPushLaserOptions,
   IBoardSelectionService,
   type IBoardSpotlightState,
   type IBoardWorkshopTimerState,
@@ -136,6 +184,8 @@ export {
   AddMindmapChildCommand,
   AddMindmapSiblingCommand,
   AlignBoardElementsCommand,
+  ApplyBoardTemplateCommand,
+  AssignBoardBreakoutFrameCommand,
   type BoardAlignmentMode,
   CastBoardSessionVoteCommand,
   DeleteBoardElementsCommand,
@@ -146,17 +196,22 @@ export {
   type IAddMindmapChildCommandParams,
   type IAddMindmapSiblingCommandParams,
   type IAlignBoardElementsCommandParams,
+  type IApplyBoardTemplateCommandParams,
+  type IAssignBoardBreakoutFrameCommandParams,
   type ICastBoardSessionVoteCommandParams,
   type IDeleteBoardElementsCommandParams,
   type IEndBoardVotingSessionCommandParams,
   type IGroupBoardElementsInFrameCommandParams,
   type IImportDocumentPagesToBoardCommandParams,
   type IImportMermaidToBoardCommandParams,
+  type IInsertBoardResourceCommandParams,
   type ILayoutBoardMindmapCommandParams,
   ImportDocumentPagesToBoardCommand,
   ImportMermaidToBoardCommand,
+  InsertBoardResourceCommand,
   type IReplaceBoardSnapshotCommandParams,
   type IRevealPrivateBrainstormCommandParams,
+  type ISetBoardPermissionCommandParams,
   type ISetBoardViewportCommandParams,
   type IStartBoardVotingSessionCommandParams,
   type IStartPrivateBrainstormCommandParams,
@@ -167,6 +222,7 @@ export {
   LayoutBoardMindmapCommand,
   ReplaceBoardSnapshotCommand,
   RevealPrivateBrainstormCommand,
+  SetBoardPermissionCommand,
   SetBoardViewportCommand,
   StartBoardVotingSessionCommand,
   StartPrivateBrainstormCommand,
@@ -177,9 +233,10 @@ export {
 } from './commands/commands/board.command';
 export {
   ApplyBoardSnapshotMutation,
+  canApplyBoardSnapshotTransition,
   type IApplyBoardSnapshotMutationParams,
   type ISetBoardViewportMutationParams,
   SetBoardViewportMutation,
 } from './commands/mutations/board.mutation';
 
-export const VERSION = '1.6.219';
+export const VERSION = '1.6.220';

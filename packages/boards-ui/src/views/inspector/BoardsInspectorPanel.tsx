@@ -4,8 +4,10 @@ import {
   AddMindmapChildCommand,
   AddMindmapSiblingCommand,
   AlignBoardElementsCommand,
+  AssignBoardBreakoutFrameCommand,
   BOARD_STICKY_PALETTE,
   type BoardAlignmentMode,
+  type BoardChartType,
   type BoardConnectorMarker,
   type BoardEntityCardKind,
   type BoardGridStyle,
@@ -17,6 +19,7 @@ import {
   GroupBoardElementsInFrameCommand,
   type IBoardElement,
   type IBoardEntityField,
+  type IBoardFrameElement,
   IBoardSelectionService,
   LayoutBoardMindmapCommand,
   UpdateBoardElementsCommand,
@@ -54,6 +57,32 @@ const MARKER_OPTIONS: Array<{ value: BoardConnectorMarker; label: string }> = [
   { value: 'filledDiamond', label: 'UML 组合实心菱形' },
   { value: 'crowsFootOne', label: 'ER 一对一 (||)' },
   { value: 'crowsFootMany', label: 'ER 一对多 (o{)' },
+];
+
+const CHART_TYPE_OPTIONS: Array<{ value: BoardChartType; label: string }> = [
+  { value: 'bar', label: '分组柱状图 (Bar)' },
+  { value: 'column', label: '簇状柱形图 (Column)' },
+  { value: 'stackedBar', label: '堆叠柱状图 (Stacked)' },
+  { value: 'line', label: '趋势折线图 (Line)' },
+  { value: 'area', label: '填充面积图 (Area)' },
+  { value: 'pie', label: '占比饼图 (Pie)' },
+  { value: 'doughnut', label: '环形指标图 (Doughnut)' },
+  { value: 'radar', label: '多维雷达图 (Radar)' },
+  { value: 'scatter', label: '离散散点图 (Scatter)' },
+  { value: 'bubble', label: '权重气泡图 (Bubble)' },
+  { value: 'funnel', label: '转化漏斗图 (Funnel)' },
+  { value: 'waterfall', label: '增减瀑布图 (Waterfall)' },
+  { value: 'treemap', label: '矩形树图 (Treemap)' },
+  { value: 'gauge', label: '完成率仪表盘 (Gauge)' },
+  { value: 'heatmap', label: '矩阵热力图 (Heatmap)' },
+  { value: 'sankey', label: '流量桑基图 (Sankey)' },
+];
+
+const LATEX_QUICK_SNIPPETS: Array<{ label: string; latex: string }> = [
+  { label: '分式根式', latex: '\\frac{-b \\pm \\sqrt{b^{2} - 4ac}}{2a}' },
+  { label: '级数求和', latex: '\\sum_{i=1}^{n} \\alpha_{i} x^{i} \\leq \\infty' },
+  { label: '定积分', latex: '\\int_{0}^{\\pi} \\sin(\\theta) \\cdot d\\theta = 2' },
+  { label: '矩阵变换', latex: '\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}' },
 ];
 
 export const BoardsInspectorPanel: React.FC = () => {
@@ -588,6 +617,178 @@ export const BoardsInspectorPanel: React.FC = () => {
               type="color"
               value={primary.borderColor ?? '#93C5FD'}
               onChange={(e) => patchElement(primary.id, { borderColor: e.target.value })}
+            />
+          </label>
+        </div>
+      )}
+
+      {/* Breakout Room Frame Assignment Inspector */}
+      {primary?.type === 'frame' && (() => {
+        const frameEl = primary as IBoardFrameElement;
+        const bg = frameEl.breakoutGroup;
+        return (
+          <div className="yudao-boards-inspector-group" data-testid="boards-breakout-inspector">
+            <div className="yudao-boards-inspector-heading">分组研讨室分配 (Breakout Room)</div>
+            <label className="yudao-boards-field-row">
+              <span>小组名称</span>
+              <input
+                type="text"
+                placeholder="例如：第 1 架构研讨组"
+                value={bg?.groupName ?? ''}
+                onChange={(e) =>
+                  commandService.syncExecuteCommand(AssignBoardBreakoutFrameCommand.id, {
+                    unitId,
+                    frameId: frameEl.id,
+                    breakoutGroup: {
+                      groupName: e.target.value,
+                      assigneeNames: bg?.assigneeNames ?? [],
+                      durationSeconds: bg?.durationSeconds ?? 600,
+                      lockedToAssignees: bg?.lockedToAssignees ?? false,
+                    },
+                  })
+                }
+              />
+            </label>
+            <label className="yudao-boards-field-row">
+              <span>指派成员</span>
+              <input
+                type="text"
+                placeholder="逗号分隔成员名"
+                value={(bg?.assigneeNames ?? []).join(', ')}
+                onChange={(e) =>
+                  commandService.syncExecuteCommand(AssignBoardBreakoutFrameCommand.id, {
+                    unitId,
+                    frameId: frameEl.id,
+                    breakoutGroup: {
+                      groupName: bg?.groupName || '研讨分组 A',
+                      assigneeNames: e.target.value
+                        .split(/[,，]/)
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                      durationSeconds: bg?.durationSeconds ?? 600,
+                      lockedToAssignees: bg?.lockedToAssignees ?? false,
+                    },
+                  })
+                }
+              />
+            </label>
+            <label className="yudao-boards-checkbox-label">
+              <input
+                type="checkbox"
+                checked={Boolean(bg?.lockedToAssignees)}
+                onChange={(e) =>
+                  commandService.syncExecuteCommand(AssignBoardBreakoutFrameCommand.id, {
+                    unitId,
+                    frameId: frameEl.id,
+                    breakoutGroup: {
+                      groupName: bg?.groupName || '研讨分组 A',
+                      assigneeNames: bg?.assigneeNames ?? [],
+                      durationSeconds: bg?.durationSeconds ?? 600,
+                      lockedToAssignees: e.target.checked,
+                    },
+                  })
+                }
+              />
+              <span>仅限指派组员编辑此画框</span>
+            </label>
+            {bg && (
+              <button
+                type="button"
+                className="yudao-boards-mini-btn"
+                onClick={() =>
+                  commandService.syncExecuteCommand(AssignBoardBreakoutFrameCommand.id, {
+                    unitId,
+                    frameId: frameEl.id,
+                    breakoutGroup: null,
+                  })
+                }
+              >
+                清除分组指派
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* LaTeX Formula Element Inspector */}
+      {primary?.type === 'latex' && (
+        <div className="yudao-boards-inspector-group" data-testid="boards-latex-inspector">
+          <div className="yudao-boards-inspector-heading">LaTeX 矢量数学公式编辑</div>
+          <textarea
+            className="yudao-boards-csv-textarea"
+            rows={3}
+            value={primary.latex}
+            onChange={(e) => patchElement(primary.id, { latex: e.target.value })}
+            placeholder="输入 LaTeX 数学表达式..."
+          />
+          <div className="yudao-boards-inline-actions" style={{ flexWrap: 'wrap' }}>
+            {LATEX_QUICK_SNIPPETS.map((snip) => (
+              <button
+                key={snip.label}
+                type="button"
+                className="yudao-boards-mini-btn"
+                onClick={() => patchElement(primary.id, { latex: snip.latex })}
+              >
+                {snip.label}
+              </button>
+            ))}
+          </div>
+          <label className="yudao-boards-field-row">
+            <span>公式字号</span>
+            <input
+              type="number"
+              value={primary.fontSize ?? 18}
+              onChange={(e) =>
+                patchElement(primary.id, {
+                  fontSize: Math.max(10, Math.min(48, Number(e.target.value) || 18)),
+                })
+              }
+            />
+          </label>
+          <label className="yudao-boards-field-row">
+            <span>公式颜色</span>
+            <input
+              type="color"
+              value={primary.color ?? '#0F172A'}
+              onChange={(e) => patchElement(primary.id, { color: e.target.value })}
+            />
+          </label>
+          <label className="yudao-boards-checkbox-label">
+            <input
+              type="checkbox"
+              checked={primary.displayMode !== false}
+              onChange={(e) => patchElement(primary.id, { displayMode: e.target.checked })}
+            />
+            <span>块级独立公式排版 (Display Mode)</span>
+          </label>
+        </div>
+      )}
+
+      {/* Extended 16 Chart Types Inspector */}
+      {primary?.type === 'chart' && (
+        <div className="yudao-boards-inspector-group" data-testid="boards-chart-inspector">
+          <div className="yudao-boards-inspector-heading">矢量数据图表类型与配置</div>
+          <label className="yudao-boards-field-row">
+            <span>图表类型</span>
+            <select
+              value={primary.chartType}
+              onChange={(e) =>
+                patchElement(primary.id, { chartType: e.target.value as BoardChartType })
+              }
+            >
+              {CHART_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="yudao-boards-field-row">
+            <span>图表标题</span>
+            <input
+              type="text"
+              value={primary.title}
+              onChange={(e) => patchElement(primary.id, { title: e.target.value })}
             />
           </label>
         </div>

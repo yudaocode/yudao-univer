@@ -12,7 +12,19 @@ export {
 } from './board-doc-tiler';
 export { exportBoardToPdfBytes, type IExportBoardPdfOptions } from './board-pdf-exporter';
 export { exportBoardToPptxBytes, type IExportBoardPptxOptions } from './board-pptx-exporter';
-export { exportBoardToRasterDataUrl } from './board-raster-exporter';
+export {
+  type BoardPrintBackgroundMode,
+  type BoardPrintDpiScale,
+  type BoardPrintExportFormat,
+  type BoardPrintOrientation,
+  type BoardPrintScope,
+  exportBoardPrintHtml,
+  type IExportBoardPrintHtmlOptions,
+} from './board-print-exporter';
+export {
+  exportBoardToRasterDataUrl,
+  type IExportBoardRasterOptions,
+} from './board-raster-exporter';
 export {
   buildShapeSvgPath,
   computeBoardBounds,
@@ -20,4 +32,5 @@ export {
   exportBoardToSvg,
   type IBoardBounds,
   type IExportBoardSvgOptions,
+  renderBoardChartPlotSvg,
 } from './board-svg-exporter';

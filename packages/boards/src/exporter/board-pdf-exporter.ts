@@ -1,4 +1,8 @@
 import { PDFDocument, type PDFFont, type PDFPage, rgb, StandardFonts } from 'pdf-lib';
+import {
+  formatInlineLatexPlainText,
+  latexToPlainText,
+} from '../engine/board-latex-renderer';
 import { computeBoardConnectorPath } from '../engine/connector-router';
 import { isMindmapNodeCollapsedHidden } from '../engine/mindmap-layout';
 import {
@@ -17,6 +21,10 @@ export interface IExportBoardPdfOptions {
   perFrame?: boolean;
   /** Optional explicit single frame ID to export */
   frameId?: string;
+  /** Optional explicit subset of element IDs to export */
+  elementIds?: string[];
+  /** Optional orientation preference */
+  orientation?: 'landscape' | 'portrait';
   padding?: number;
 }
 
@@ -42,25 +50,63 @@ function parseHexRgb(color: string | undefined, fallback = { r: 0.97, g: 0.98, b
  * Ensures text passed to `pdf-lib` StandardFonts (WinAnsi) never throws encoding errors
  * when CJK or extended Unicode characters are present without external font files.
  */
+const MATH_UNICODE_TO_ASCII: Record<string, string> = {
+  '\u03B1': 'alpha',
+  '\u03B2': 'beta',
+  '\u03B3': 'gamma',
+  '\u03B4': 'delta',
+  '\u03B5': 'epsilon',
+  '\u03F5': 'epsilon',
+  '\u03B8': 'theta',
+  '\u03BB': 'lambda',
+  '\u03BC': 'mu',
+  '\u03C0': 'pi',
+  '\u03C3': 'sigma',
+  '\u03C4': 'tau',
+  '\u03C6': 'phi',
+  '\u03D5': 'phi',
+  '\u03C9': 'omega',
+  '\u0394': 'Delta',
+  '\u03A3': 'Sigma',
+  '\u03A9': 'Omega',
+  '\u2211': 'sum',
+  '\u220F': 'prod',
+  '\u222B': 'int',
+  '\u00B1': '+/-',
+  '\u00D7': 'x',
+  '\u00F7': '/',
+  '\u2264': '<=',
+  '\u2265': '>=',
+  '\u2260': '!=',
+  '\u2248': '~=',
+  '\u221E': 'inf',
+  '\u2192': '->',
+  '\u21D2': '=>',
+  '\u2190': '<-',
+};
+
 function toWinAnsiSafe(raw: string): string {
   if (!raw) return '';
   let out = '';
   for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch in MATH_UNICODE_TO_ASCII) {
+      out += MATH_UNICODE_TO_ASCII[ch];
+      continue;
+    }
     const code = raw.charCodeAt(i);
     if (code >= 0x20 && code <= 0x7e) {
-      out += raw[i];
+      out += ch;
     } else if (code === 0x0a || code === 0x0d || code === 0x09) {
       out += ' ';
     } else if (code >= 0xa0 && code <= 0xff) {
-      out += raw[i];
+      out += ch;
     } else if (code === 0x00b7 || code === 0x2022) {
       out += '-';
     } else {
-      // Compact deterministic ASCII placeholder for CJK codepoints so layout & PDF validity stay 100% intact
       out += '?';
     }
   }
-  // Collapse long runs of '?' into clean readable token if purely non-ASCII
   const collapsed = out.replace(/\?{2,}/g, (m) => `[CJKx${m.length}]`);
   return collapsed.trim();
 }
@@ -177,7 +223,7 @@ function renderElementsToPdfPage(
       });
       drawSafeText(
         page,
-        el.text,
+        formatInlineLatexPlainText(el.text),
         toPdfX(el.x) + 10,
         toPdfY(el.y, el.height / 2),
         11,
@@ -220,7 +266,7 @@ function renderElementsToPdfPage(
       }
       drawSafeText(
         page,
-        el.text,
+        formatInlineLatexPlainText(el.text),
         toPdfX(el.x) + 10,
         toPdfY(el.y, el.height / 2 + 4),
         el.fontSize ?? 11,
@@ -296,7 +342,7 @@ function renderElementsToPdfPage(
     } else if (el.type === 'text') {
       drawSafeText(
         page,
-        el.text,
+        formatInlineLatexPlainText(el.text),
         toPdfX(el.x),
         toPdfY(el.y, el.fontSize),
         el.fontSize,
@@ -304,6 +350,49 @@ function renderElementsToPdfPage(
         el.color,
         el.width
       );
+    } else if (el.type === 'latex') {
+      page.drawRectangle({
+        x: toPdfX(el.x),
+        y: toPdfY(el.y, el.height),
+        width: el.width,
+        height: el.height,
+        color: parseHexRgb(el.backgroundColor || '#FFFFFF', { r: 1, g: 1, b: 1 }),
+        borderColor: parseHexRgb(el.borderColor || '#CBD5E1', { r: 0.8, g: 0.84, b: 0.88 }),
+        borderWidth: 1.2,
+      });
+      const mathExpr = latexToPlainText(el.latex) || el.latex;
+      drawSafeText(
+        page,
+        mathExpr,
+        toPdfX(el.x) + 12,
+        toPdfY(el.y, el.height / 2 + 4),
+        Math.min(16, el.fontSize ?? 14),
+        fontBold,
+        el.color || '#0F172A',
+        el.width - 24
+      );
+    } else if (el.type === 'image') {
+      page.drawRectangle({
+        x: toPdfX(el.x),
+        y: toPdfY(el.y, el.height),
+        width: el.width,
+        height: el.height,
+        color: parseHexRgb('#F8FAFC'),
+        borderColor: parseHexRgb('#CBD5E1'),
+        borderWidth: 1,
+      });
+      if (el.caption || el.resourceUri) {
+        drawSafeText(
+          page,
+          el.caption || el.resourceUri || 'Image',
+          toPdfX(el.x) + 8,
+          toPdfY(el.y, el.height / 2 + 4),
+          9.5,
+          fontRegular,
+          '#334155',
+          el.width - 16
+        );
+      }
     } else if (el.type === 'ink' && el.points.length >= 2) {
       const color = parseHexRgb(el.stroke);
       for (let i = 0; i < el.points.length - 1; i += 1) {
@@ -411,11 +500,19 @@ export async function exportBoardToPdfBytes(
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
+  const filterSet =
+    options?.elementIds && options.elementIds.length > 0
+      ? new Set<string>(options.elementIds)
+      : null;
+
   const orderedElements = (
     snapshot.elementOrder.length ? snapshot.elementOrder : Object.keys(snapshot.elements)
   )
     .map((id) => snapshot.elements[id])
-    .filter((el): el is IBoardElement => Boolean(el && !el.hidden));
+    .filter(
+      (el): el is IBoardElement =>
+        Boolean(el && !el.hidden && (!filterSet || filterSet.has(el.id)))
+    );
 
   const useFramesMode =
     (options?.mode === 'frames' || options?.perFrame === true) && !options?.frameId;

@@ -18,6 +18,7 @@ import {
   CastBoardSessionVoteCommand,
   computeBoardBounds,
   computeBoardConnectorPath,
+  containsInlineLatexMath,
   DeleteBoardElementsCommand,
   getElementPortPoint,
   type IBoardChartElement,
@@ -26,6 +27,7 @@ import {
   type IBoardEntityCardElement,
   type IBoardFrameElement,
   type IBoardInkPoint,
+  type IBoardLatexElement,
   type IBoardMindmapElement,
   type IBoardShapeElement,
   type IBoardStickyElement,
@@ -34,6 +36,10 @@ import {
   IBoardSelectionService,
   isMindmapNodeCollapsedHidden,
   isStickyMaskedForViewer,
+  renderBoardChartPlotSvg,
+  renderBoardLatexSvg,
+  renderTextWithInlineLatexSvg,
+  resolveBoardResourceDataUri,
   resolveStickyPalette,
   RevealPrivateBrainstormCommand,
   SetBoardViewportCommand,
@@ -45,6 +51,7 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { of } from 'rxjs';
 import {
+  BoardBreakoutUsersIcon,
   BoardChartTableIcon,
   BoardCommentIcon,
   BoardConnectorIcon,
@@ -59,9 +66,12 @@ import {
   BoardInkIcon,
   BoardInspectorIcon,
   BoardLaserIcon,
+  BoardLatexIcon,
   BoardMermaidIcon,
   BoardMindmapIcon,
   BoardPlayTourIcon,
+  BoardPrintIcon,
+  BoardResourceStencilIcon,
   BoardSelectIcon,
   BoardShapeIcon,
   BoardSpotlightIcon,
@@ -75,6 +85,8 @@ import {
   ExportBoardFileOperation,
   FitBoardToScreenOperation,
   OpenBoardMermaidModalOperation,
+  OpenBoardPrintModalOperation,
+  OpenBoardResourceModalOperation,
   OpenBoardVotingModalOperation,
   StartBoardPresentationOperation,
   ToggleBoardInspectorOperation,
@@ -162,6 +174,10 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     selectionService.spotlight$,
     selectionService.getSpotlightState()
   );
+  const laserStrokes = useObservable(
+    selectionService.laserStrokes$,
+    selectionService.getActiveLaserStrokes()
+  );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
@@ -248,13 +264,19 @@ export const BoardsInfiniteCanvas: React.FC = () => {
 
   // Laser trail decay
   useEffect(() => {
-    if (!presentation.laserActive || laserTrail.length === 0) return undefined;
+    if (
+      (!presentation.laserActive && activeTool !== 'laser' && laserStrokes.length === 0) &&
+      laserTrail.length === 0
+    ) {
+      return undefined;
+    }
     const timerId = setInterval(() => {
       const cutoff = Date.now() - 800;
       setLaserTrail((prev) => prev.filter((pt) => pt.ts >= cutoff));
-    }, 80);
+      selectionService.pruneExpiredLaserStrokes();
+    }, 120);
     return () => clearInterval(timerId);
-  }, [presentation.laserActive, laserTrail.length]);
+  }, [presentation.laserActive, activeTool, laserTrail.length, laserStrokes.length, selectionService]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -401,6 +423,11 @@ export const BoardsInfiniteCanvas: React.FC = () => {
           unitId,
           updates: [{ id: el.id, patch: { text: editingDraft } }],
         });
+      } else if (el.type === 'latex') {
+        commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+          unitId,
+          updates: [{ id: el.id, patch: { latex: editingDraft } }],
+        });
       }
     }
     selectionService.setEditingElement(null);
@@ -418,7 +445,9 @@ export const BoardsInfiniteCanvas: React.FC = () => {
         ? el.title
         : el.type === 'sticky' || el.type === 'shape' || el.type === 'mindmap' || el.type === 'text'
           ? el.text
-          : '';
+          : el.type === 'latex'
+            ? el.latex
+            : '';
     setEditingDraft(initial);
     selectionService.setEditingElement(el.id);
   };
@@ -478,6 +507,12 @@ export const BoardsInfiniteCanvas: React.FC = () => {
       return;
     }
 
+    if (activeTool === 'laser') {
+      selectionService.pushLaserPoint({ x: boardPt.x, y: boardPt.y });
+      setLaserTrail((prev) => [...prev.slice(-18), { x: boardPt.x, y: boardPt.y, ts: Date.now() }]);
+      return;
+    }
+
     if (
       activeTool === 'frame' ||
       activeTool === 'swimlane' ||
@@ -487,7 +522,8 @@ export const BoardsInfiniteCanvas: React.FC = () => {
       activeTool === 'mindmap' ||
       activeTool === 'entityCard' ||
       activeTool === 'table' ||
-      activeTool === 'chart'
+      activeTool === 'chart' ||
+      activeTool === 'latex'
     ) {
       const extra: Record<string, unknown> = {
         x: Math.round(boardPt.x - 80),
@@ -660,6 +696,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     const boardPt = screenToBoard(e.clientX, e.clientY);
 
     if (presentation.laserActive || activeTool === 'laser') {
+      selectionService.pushLaserPoint({ x: boardPt.x, y: boardPt.y });
       setLaserTrail((prev) => [...prev.slice(-18), { x: boardPt.x, y: boardPt.y, ts: Date.now() }]);
     }
 
@@ -1018,49 +1055,17 @@ export const BoardsInfiniteCanvas: React.FC = () => {
   const renderInlineChart = (el: IBoardChartElement) => {
     const plotW = Math.max(80, el.width - 40);
     const plotH = Math.max(60, el.height - 58);
-    const allVals = el.series.flatMap((s) => s.values);
-    const maxVal = Math.max(1, ...allVals);
+    const innerPlotSvg = renderBoardChartPlotSvg(el, 12, 4, plotW, plotH);
 
     return (
-      <div className="yudao-boards-chart-card">
+      <div className="yudao-boards-chart-card" data-chart-type={el.chartType}>
         <div className="yudao-boards-chart-title">{el.title}</div>
-        <svg width={plotW + 20} height={plotH + 22} viewBox={`0 0 ${plotW + 20} ${plotH + 22}`}>
-          <line x1={12} y1={plotH} x2={plotW + 12} y2={plotH} stroke="#CBD5E1" strokeWidth={1} />
-          {el.categories.map((cat, cIdx) => {
-            const groupW = plotW / Math.max(1, el.categories.length);
-            const barW = Math.max(6, (groupW * 0.66) / Math.max(1, el.series.length));
-            return (
-              <g key={`${cat}-${cIdx}`}>
-                {el.series.map((s, sIdx) => {
-                  const val = s.values[cIdx] ?? 0;
-                  const bh = (val / maxVal) * (plotH - 8);
-                  const bx = 12 + cIdx * groupW + groupW * 0.16 + sIdx * barW;
-                  const by = plotH - bh;
-                  return (
-                    <rect
-                      key={`${s.name}-${sIdx}`}
-                      x={bx}
-                      y={by}
-                      width={Math.max(4, barW - 2)}
-                      height={Math.max(2, bh)}
-                      rx={2}
-                      fill={s.color ?? (sIdx === 0 ? '#93C5FD' : '#2563EB')}
-                    />
-                  );
-                })}
-                <text
-                  x={12 + cIdx * groupW + groupW / 2}
-                  y={plotH + 14}
-                  fontSize={10}
-                  fill="#64748B"
-                  textAnchor="middle"
-                >
-                  {cat}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
+        <svg
+          width={plotW + 24}
+          height={plotH + 24}
+          viewBox={`0 0 ${plotW + 24} ${plotH + 24}`}
+          dangerouslySetInnerHTML={{ __html: innerPlotSvg }}
+        />
       </div>
     );
   };
@@ -1130,6 +1135,8 @@ export const BoardsInfiniteCanvas: React.FC = () => {
         setShapeMenuOpen(false);
       },
     },
+    { tool: 'latex', label: '数学公式 (LaTeX)', icon: <BoardLatexIcon /> },
+    { tool: 'laser', label: '激光指示笔', icon: <BoardLaserIcon /> },
     { tool: 'comment', label: '评论图钉', icon: <BoardCommentIcon /> },
   ];
 
@@ -1197,13 +1204,15 @@ export const BoardsInfiniteCanvas: React.FC = () => {
 
           <button
             type="button"
-            className={`yudao-boards-top-btn ${presentation.laserActive ? 'is-laser-active' : ''}`}
+            className={`yudao-boards-top-btn ${
+              presentation.laserActive || activeTool === 'laser' ? 'is-laser-active' : ''
+            }`}
             data-testid="boards-laser-toggle"
-            onClick={() =>
-              selectionService.setPresentationState({
-                laserActive: !presentation.laserActive,
-              })
-            }
+            onClick={() => {
+              const nextActive = !(presentation.laserActive || activeTool === 'laser');
+              selectionService.setPresentationState({ laserActive: nextActive });
+              selectionService.setActiveTool(nextActive ? 'laser' : 'select');
+            }}
           >
             <BoardLaserIcon />
             <span>激光笔</span>
@@ -1380,6 +1389,30 @@ export const BoardsInfiniteCanvas: React.FC = () => {
           <button
             type="button"
             className="yudao-boards-top-btn"
+            data-testid="boards-open-resources"
+            onClick={() =>
+              commandService.syncExecuteCommand(OpenBoardResourceModalOperation.id, { open: true })
+            }
+            title="静态架构模具与整板场景模板库"
+          >
+            <BoardResourceStencilIcon />
+            <span>模具库</span>
+          </button>
+          <button
+            type="button"
+            className="yudao-boards-top-btn"
+            data-testid="boards-open-print-export"
+            onClick={() =>
+              commandService.syncExecuteCommand(OpenBoardPrintModalOperation.id, { open: true })
+            }
+            title="打印与高倍率多格式导出"
+          >
+            <BoardPrintIcon />
+            <span>打印/高清</span>
+          </button>
+          <button
+            type="button"
+            className="yudao-boards-top-btn"
             onClick={() => commandService.syncExecuteCommand(ToggleBoardInspectorOperation.id)}
             title="切换右侧属性检查器"
           >
@@ -1420,6 +1453,19 @@ export const BoardsInfiniteCanvas: React.FC = () => {
         })}
 
         <div className="yudao-boards-dock-divider" />
+
+        <button
+          type="button"
+          className="yudao-boards-dock-btn"
+          data-testid="boards-dock-resources"
+          title="架构模具与场景模板库"
+          onClick={() =>
+            commandService.syncExecuteCommand(OpenBoardResourceModalOperation.id, { open: true })
+          }
+        >
+          <BoardResourceStencilIcon />
+          <span className="yudao-boards-dock-label">架构模具与场景模板</span>
+        </button>
 
         <button
           type="button"
@@ -1721,8 +1767,37 @@ export const BoardsInfiniteCanvas: React.FC = () => {
             />
           )}
 
+          {/* Ephemeral Laser Pointer Strokes */}
+          {laserStrokes.map((stroke) => {
+            if (stroke.points.length === 0) return null;
+            const lastPt = stroke.points[stroke.points.length - 1];
+            return (
+              <g key={stroke.id} data-testid={`laser-stroke-${stroke.id}`}>
+                {stroke.points.length >= 2 && (
+                  <polyline
+                    points={stroke.points.map((p) => `${p.x},${p.y}`).join(' ')}
+                    fill="none"
+                    stroke={stroke.color || '#EF4444'}
+                    strokeWidth={4}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    opacity={0.86}
+                  />
+                )}
+                <circle
+                  cx={lastPt.x}
+                  cy={lastPt.y}
+                  r={5}
+                  fill={stroke.color || '#EF4444'}
+                  stroke="#FFFFFF"
+                  strokeWidth={1.5}
+                />
+              </g>
+            );
+          })}
+
           {/* Laser Pointer Trail */}
-          {laserTrail.length >= 2 && (
+          {laserStrokes.length === 0 && laserTrail.length >= 2 && (
             <polyline
               points={laserTrail.map((p) => `${p.x},${p.y}`).join(' ')}
               fill="none"
@@ -1774,29 +1849,46 @@ export const BoardsInfiniteCanvas: React.FC = () => {
               }}
             >
               {/* 1. FRAME */}
-              {el.type === 'frame' && (
-                <div
-                  className="yudao-boards-frame-box"
-                  style={{
-                    backgroundColor: (el as IBoardFrameElement).backgroundColor ?? '#FFFFFF',
-                    borderColor: (el as IBoardFrameElement).borderColor ?? '#CBD5E1',
-                  }}
-                >
-                  <div className="yudao-boards-frame-header-pill">
-                    {isEditing ? (
-                      <input
-                        autoFocus
-                        value={editingDraft}
-                        onChange={(e) => setEditingDraft(e.target.value)}
-                        onBlur={commitInlineEdit}
-                        onKeyDown={(e) => e.key === 'Enter' && commitInlineEdit()}
-                      />
-                    ) : (
-                      <span>{el.title}</span>
+              {el.type === 'frame' && (() => {
+                const frameEl = el as IBoardFrameElement;
+                return (
+                  <div
+                    className="yudao-boards-frame-box"
+                    style={{
+                      backgroundColor: frameEl.backgroundColor ?? '#FFFFFF',
+                      borderColor: frameEl.borderColor ?? '#CBD5E1',
+                    }}
+                  >
+                    <div className="yudao-boards-frame-header-pill">
+                      {isEditing ? (
+                        <input
+                          autoFocus
+                          value={editingDraft}
+                          onChange={(e) => setEditingDraft(e.target.value)}
+                          onBlur={commitInlineEdit}
+                          onKeyDown={(e) => e.key === 'Enter' && commitInlineEdit()}
+                        />
+                      ) : (
+                        <span>{frameEl.title}</span>
+                      )}
+                    </div>
+                    {frameEl.breakoutGroup && (
+                      <div
+                        className="yudao-boards-frame-breakout-badge"
+                        data-testid={`frame-breakout-${frameEl.id}`}
+                      >
+                        <BoardBreakoutUsersIcon />
+                        <span>{frameEl.breakoutGroup.groupName}</span>
+                        {frameEl.breakoutGroup.assigneeNames.length > 0 && (
+                          <span className="yudao-boards-breakout-members">
+                            ({frameEl.breakoutGroup.assigneeNames.join(', ')})
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* 2. SWIMLANE */}
               {el.type === 'swimlane' && (
@@ -1872,6 +1964,17 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                         onChange={(e) => setEditingDraft(e.target.value)}
                         onBlur={commitInlineEdit}
                       />
+                    ) : containsInlineLatexMath(sticky.text) ? (
+                      <div
+                        className="yudao-boards-sticky-text yudao-boards-inline-math-host"
+                        dangerouslySetInnerHTML={{
+                          __html: renderTextWithInlineLatexSvg(sticky.text, {
+                            fontSize: 13,
+                            color: pal.text,
+                            anchor: 'start',
+                          }),
+                        }}
+                      />
                     ) : (
                       <div className="yudao-boards-sticky-text">{sticky.text}</div>
                     )}
@@ -1926,6 +2029,20 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                       onChange={(e) => setEditingDraft(e.target.value)}
                       onBlur={commitInlineEdit}
                     />
+                  ) : containsInlineLatexMath(el.text) ? (
+                    <div
+                      className={`yudao-boards-shape-label yudao-boards-inline-math-host ${
+                        el.shapeType === 'actor' ? 'is-actor-label' : ''
+                      }`}
+                      dangerouslySetInnerHTML={{
+                        __html: renderTextWithInlineLatexSvg(el.text, {
+                          fontSize: el.fontSize ?? 13,
+                          color: el.textColor,
+                          fontWeight: 600,
+                          anchor: 'middle',
+                        }),
+                      }}
+                    />
                   ) : (
                     <div
                       className={`yudao-boards-shape-label ${
@@ -1957,6 +2074,23 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                       value={editingDraft}
                       onChange={(e) => setEditingDraft(e.target.value)}
                       onBlur={commitInlineEdit}
+                    />
+                  ) : containsInlineLatexMath(el.text) ? (
+                    <div
+                      className="yudao-boards-inline-math-host"
+                      dangerouslySetInnerHTML={{
+                        __html: renderTextWithInlineLatexSvg(el.text, {
+                          fontSize: el.fontSize,
+                          color: el.color,
+                          fontWeight: el.fontWeight,
+                          anchor:
+                            el.align === 'center'
+                              ? 'middle'
+                              : el.align === 'right'
+                                ? 'end'
+                                : 'start',
+                        }),
+                      }}
                     />
                   ) : (
                     el.text
@@ -2086,18 +2220,51 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                 );
               })()}
 
-              {/* 8. INLINE TABLE & 9. INLINE CHART & 10. IMAGE */}
+              {/* 8. INLINE TABLE, 9. INLINE CHART, 10. IMAGE & 11. LATEX FORMULA */}
               {el.type === 'table' && renderInlineTable(el)}
               {el.type === 'chart' && renderInlineChart(el)}
               {el.type === 'image' && (
                 <img
-                  src={el.src}
+                  src={resolveBoardResourceDataUri(el.src)}
                   alt={el.caption ?? 'board-image'}
                   className="yudao-boards-image-el"
                   style={{ objectFit: el.fit ?? 'contain' }}
                   draggable={false}
                 />
               )}
+              {el.type === 'latex' && (() => {
+                const latexEl = el as IBoardLatexElement;
+                const formulaSvg = renderBoardLatexSvg(latexEl.latex, {
+                  displayMode: latexEl.displayMode ?? true,
+                  fontSize: latexEl.fontSize ?? 18,
+                  color: latexEl.color ?? '#0F172A',
+                });
+                return (
+                  <div
+                    className="yudao-boards-latex-card"
+                    data-testid={`latex-card-${latexEl.id}`}
+                    style={{
+                      backgroundColor: latexEl.backgroundColor ?? '#FFFFFF',
+                      borderColor: latexEl.borderColor ?? '#CBD5E1',
+                    }}
+                  >
+                    {isEditing ? (
+                      <textarea
+                        autoFocus
+                        className="yudao-boards-inline-editor"
+                        value={editingDraft}
+                        onChange={(e) => setEditingDraft(e.target.value)}
+                        onBlur={commitInlineEdit}
+                      />
+                    ) : (
+                      <div
+                        className="yudao-boards-latex-svg-wrap"
+                        dangerouslySetInnerHTML={{ __html: formulaSvg }}
+                      />
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Smart Connector Port Anchor Dots */}
               {showPorts &&

@@ -214,6 +214,39 @@ export const BoardDocUploadIcon = createSvgIcon(
   </>
 );
 
+export const BoardLatexIcon = createSvgIcon(
+  <>
+    <path d="M12.5 3.2H4.2L8.4 8L4.2 12.8H12.5" />
+  </>
+);
+
+export const BoardResourceStencilIcon = createSvgIcon(
+  <>
+    <rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1" />
+    <rect x="9" y="2.2" width="4.8" height="4.8" rx="1" />
+    <rect x="2.2" y="9" width="4.8" height="4.8" rx="1" />
+    <circle cx="11.4" cy="11.4" r="2.4" />
+  </>
+);
+
+export const BoardPrintIcon = createSvgIcon(
+  <>
+    <path d="M4.5 5.2V2.5H11.5V5.2" />
+    <rect x="2.2" y="5.2" width="11.6" height="5.6" rx="1.4" />
+    <rect x="4.5" y="9.2" width="7" height="4.3" rx="0.8" />
+    <circle cx="11.4" cy="7.4" r="0.6" fill="currentColor" />
+  </>
+);
+
+export const BoardBreakoutUsersIcon = createSvgIcon(
+  <>
+    <circle cx="5.6" cy="5.5" r="2" />
+    <circle cx="10.8" cy="6" r="1.7" />
+    <path d="M2.2 12.8C2.2 10.8 3.7 9.4 5.6 9.4C7.5 9.4 9 10.8 9 12.8" />
+    <path d="M9.4 9.7C10.9 9.5 13.4 10.3 13.6 12.8" />
+  </>
+);
+
 export const BOARD_ICON_MAP: IconMap = {
   BoardSelectIcon,
   BoardHandIcon,
@@ -247,4 +280,8 @@ export const BOARD_ICON_MAP: IconMap = {
   BoardFollowIcon,
   BoardTrophyRankIcon,
   BoardDocUploadIcon,
+  BoardLatexIcon,
+  BoardResourceStencilIcon,
+  BoardPrintIcon,
+  BoardBreakoutUsersIcon,
 };

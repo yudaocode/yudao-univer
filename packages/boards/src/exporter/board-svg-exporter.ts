@@ -1,5 +1,11 @@
+import {
+  containsInlineLatexMath,
+  measureAndRenderBoardLatex,
+  renderTextWithInlineLatexSvg,
+} from '../engine/board-latex-renderer';
 import { computeBoardConnectorPath } from '../engine/connector-router';
 import { isMindmapNodeCollapsedHidden } from '../engine/mindmap-layout';
+import { resolveBoardResourceDataUri } from '../presets/board-resources-and-templates';
 import {
   type BoardConnectorMarker,
   type BoardShapeType,
@@ -9,6 +15,7 @@ import {
   type IBoardEntityCardElement,
   type IBoardFrameElement,
   type IBoardInkElement,
+  type IBoardLatexElement,
   type IBoardMindmapElement,
   type IBoardShapeElement,
   type IBoardStickyElement,
@@ -20,10 +27,12 @@ import {
 
 export interface IExportBoardSvgOptions {
   frameId?: string;
+  elementIds?: string[];
   padding?: number;
   includeBackground?: boolean;
   includeGrid?: boolean;
   includeComments?: boolean;
+  backgroundColorOverride?: string;
 }
 
 export interface IBoardBounds {
@@ -160,6 +169,17 @@ function renderMultilineSvgText(
   fontWeight: string | number = 500,
   anchor: 'start' | 'middle' | 'end' = 'middle'
 ): string {
+  if (containsInlineLatexMath(text)) {
+    return renderTextWithInlineLatexSvg(text, {
+      x: cx,
+      y: cy,
+      fontSize,
+      color,
+      fontWeight,
+      anchor,
+      wrapSvg: false,
+    });
+  }
   const lines = String(text ?? '').split(/\r?\n/);
   const lineHeight = fontSize * 1.32;
   const startY = cy - ((lines.length - 1) * lineHeight) / 2 + fontSize * 0.35;
@@ -215,11 +235,25 @@ function renderShapeSvg(el: IBoardShapeElement): string {
 function renderFrameSvg(el: IBoardFrameElement): string {
   const bg = el.backgroundColor ?? '#FFFFFF';
   const border = el.borderColor ?? '#CBD5E1';
+  const headerW = Math.min(el.width, Math.max(140, el.title.length * 14 + 32));
+  const breakoutSvg = el.breakoutGroup
+    ? (() => {
+        const label = `${el.breakoutGroup.groupName} (${el.breakoutGroup.assigneeNames.length})`;
+        const bw = Math.min(el.width - 20, Math.max(96, label.length * 10 + 24));
+        const bx = el.x + el.width - bw - 10;
+        return [
+          `<rect x="${n(bx)}" y="${n(el.y + 6)}" width="${n(bw)}" height="22" rx="11" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>`,
+          `<text x="${n(bx + bw / 2)}" y="${n(el.y + 20)}" fill="#3730A3" font-family="Inter, 'PingFang SC', sans-serif" font-size="11" font-weight="600" text-anchor="middle">${escapeXml(label)}</text>`,
+        ].join('');
+      })()
+    : '';
+
   return [
     `<g data-element-id="${escapeXml(el.id)}" data-element-type="frame">`,
     `<rect x="${n(el.x)}" y="${n(el.y)}" width="${n(el.width)}" height="${n(el.height)}" rx="12" fill="${escapeXml(bg)}" stroke="${escapeXml(border)}" stroke-width="2"/>`,
-    `<rect x="${n(el.x)}" y="${n(el.y)}" width="${n(Math.min(el.width, Math.max(140, el.title.length * 14 + 32)))}" height="30" rx="8" fill="${escapeXml(border)}" fill-opacity="0.24"/>`,
+    `<rect x="${n(el.x)}" y="${n(el.y)}" width="${n(headerW)}" height="30" rx="8" fill="${escapeXml(border)}" fill-opacity="0.24"/>`,
     `<text x="${n(el.x + 14)}" y="${n(el.y + 20)}" fill="#0F172A" font-family="Inter, -apple-system, 'PingFang SC', sans-serif" font-size="13" font-weight="700">${escapeXml(el.title)}</text>`,
+    breakoutSvg,
     '</g>',
   ].join('');
 }
@@ -424,45 +458,73 @@ function renderTableSvg(el: IBoardTableElement): string {
   return parts.join('');
 }
 
-function renderChartSvg(el: IBoardChartElement): string {
-  const parts: string[] = [
-    `<g data-element-id="${escapeXml(el.id)}" data-element-type="chart">`,
-    `<rect x="${n(el.x)}" y="${n(el.y)}" width="${n(el.width)}" height="${n(el.height)}" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>`,
-    `<text x="${n(el.x + 14)}" y="${n(el.y + 22)}" fill="#0F172A" font-family="Inter, 'PingFang SC', sans-serif" font-size="12" font-weight="700">${escapeXml(el.title)}</text>`,
-  ];
+const CHART_COLOR_PALETTE = [
+  '#2563EB',
+  '#7C3AED',
+  '#10B981',
+  '#F59E0B',
+  '#EC4899',
+  '#0891B2',
+  '#EA580C',
+];
 
-  const plotX = el.x + 32;
-  const plotY = el.y + 38;
-  const plotW = Math.max(60, el.width - 48);
-  const plotH = Math.max(50, el.height - 64);
+export function renderBoardChartPlotSvg(
+  el: IBoardChartElement,
+  plotX: number,
+  plotY: number,
+  plotW: number,
+  plotH: number
+): string {
+  const parts: string[] = [];
   const allValues = el.series.flatMap((s) => s.values);
-  const maxVal = Math.max(1, ...allValues);
+  const maxVal = Math.max(1, ...allValues.map((v) => Math.abs(v)));
+  const cats = el.categories.length > 0 ? el.categories : ['C1', 'C2', 'C3', 'C4'];
 
-  if (el.chartType === 'pie') {
-    const values = el.series[0]?.values ?? [40, 30, 30];
-    const total = Math.max(1, values.reduce((a, b) => a + b, 0));
-    const cx = el.x + el.width / 2;
-    const cy = plotY + plotH / 2 + 4;
-    const r = Math.min(plotW, plotH) * 0.42;
-    const colors = ['#2563EB', '#7C3AED', '#10B981', '#F59E0B', '#EC4899'];
+  if (el.chartType === 'pie' || el.chartType === 'doughnut') {
+    const values = el.series[0]?.values?.length ? el.series[0].values : [40, 30, 30];
+    const total = Math.max(1, values.reduce((a, b) => a + Math.max(0, b), 0));
+    const cx = plotX + plotW / 2;
+    const cy = plotY + plotH / 2 + 2;
+    const r = Math.min(plotW, plotH) * 0.44;
+    const innerR = el.chartType === 'doughnut' ? r * 0.54 : 0;
     let angle = -Math.PI / 2;
-    values.forEach((v, idx) => {
+
+    values.forEach((rawV, idx) => {
+      const v = Math.max(0, rawV);
       const slice = (v / total) * Math.PI * 2;
       const x1 = cx + r * Math.cos(angle);
       const y1 = cy + r * Math.sin(angle);
       const x2 = cx + r * Math.cos(angle + slice);
       const y2 = cy + r * Math.sin(angle + slice);
       const largeArc = slice > Math.PI ? 1 : 0;
-      parts.push(
-        `<path d="M ${n(cx)} ${n(cy)} L ${n(x1)} ${n(y1)} A ${n(r)} ${n(r)} 0 ${largeArc} 1 ${n(x2)} ${n(y2)} Z" fill="${colors[idx % colors.length]}" stroke="#FFFFFF" stroke-width="1.5"/>`
-      );
+      const color = CHART_COLOR_PALETTE[idx % CHART_COLOR_PALETTE.length];
+
+      if (innerR > 0) {
+        const ix1 = cx + innerR * Math.cos(angle + slice);
+        const iy1 = cy + innerR * Math.sin(angle + slice);
+        const ix2 = cx + innerR * Math.cos(angle);
+        const iy2 = cy + innerR * Math.sin(angle);
+        parts.push(
+          `<path class="chart-doughnut-arc" d="M ${n(x1)} ${n(y1)} A ${n(r)} ${n(r)} 0 ${largeArc} 1 ${n(x2)} ${n(y2)} L ${n(ix1)} ${n(iy1)} A ${n(innerR)} ${n(innerR)} 0 ${largeArc} 0 ${n(ix2)} ${n(iy2)} Z" fill="${color}" stroke="#FFFFFF" stroke-width="1.5"/>`
+        );
+      } else {
+        parts.push(
+          `<path class="chart-pie-slice" d="M ${n(cx)} ${n(cy)} L ${n(x1)} ${n(y1)} A ${n(r)} ${n(r)} 0 ${largeArc} 1 ${n(x2)} ${n(y2)} Z" fill="${color}" stroke="#FFFFFF" stroke-width="1.5"/>`
+        );
+      }
       angle += slice;
     });
+
+    if (innerR > 0) {
+      parts.push(
+        `<text x="${n(cx)}" y="${n(cy + 4)}" fill="#0F172A" font-family="Inter, sans-serif" font-size="11" font-weight="700" text-anchor="middle">${n(total)}</text>`
+      );
+    }
   } else if (el.chartType === 'radar') {
-    const cx = el.x + el.width / 2;
-    const cy = plotY + plotH / 2 + 4;
-    const r = Math.min(plotW, plotH) * 0.42;
-    const count = Math.max(3, el.categories.length);
+    const cx = plotX + plotW / 2;
+    const cy = plotY + plotH / 2 + 2;
+    const r = Math.min(plotW, plotH) * 0.43;
+    const count = Math.max(3, cats.length);
     const ringPts: string[] = [];
     for (let i = 0; i < count; i += 1) {
       const a = -Math.PI / 2 + (i * Math.PI * 2) / count;
@@ -470,50 +532,271 @@ function renderChartSvg(el: IBoardChartElement): string {
     }
     parts.push(`<polygon points="${ringPts.join(' ')}" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1"/>`);
     el.series.forEach((s, sIdx) => {
-      const pts = el.categories.map((_, i) => {
-        const ratio = (s.values[i] ?? 0) / maxVal;
+      const pts = Array.from({ length: count }, (_, i) => {
+        const ratio = Math.max(0, s.values[i] ?? 0) / maxVal;
         const a = -Math.PI / 2 + (i * Math.PI * 2) / count;
         return `${n(cx + r * ratio * Math.cos(a))},${n(cy + r * ratio * Math.sin(a))}`;
       });
-      const color = s.color ?? (sIdx === 0 ? '#2563EB' : '#7C3AED');
+      const color = s.color ?? CHART_COLOR_PALETTE[sIdx % CHART_COLOR_PALETTE.length];
       parts.push(
         `<polygon points="${pts.join(' ')}" fill="${escapeXml(color)}" fill-opacity="0.22" stroke="${escapeXml(color)}" stroke-width="2"/>`
       );
     });
-  } else if (el.chartType === 'line') {
+  } else if (el.chartType === 'line' || el.chartType === 'area') {
     parts.push(
       `<line x1="${n(plotX)}" y1="${n(plotY + plotH)}" x2="${n(plotX + plotW)}" y2="${n(plotY + plotH)}" stroke="#CBD5E1" stroke-width="1"/>`
     );
-    const catCount = Math.max(1, el.categories.length);
+    const catCount = Math.max(1, cats.length);
     el.series.forEach((s, sIdx) => {
-      const color = s.color ?? (sIdx === 0 ? '#2563EB' : '#10B981');
-      const pts = el.categories.map((_, cIdx) => {
+      const color = s.color ?? CHART_COLOR_PALETTE[sIdx % CHART_COLOR_PALETTE.length];
+      const coords = cats.map((_, cIdx) => {
         const px = plotX + (catCount === 1 ? plotW / 2 : (cIdx * plotW) / (catCount - 1));
-        const py = plotY + plotH - ((s.values[cIdx] ?? 0) / maxVal) * plotH;
-        return `${n(px)},${n(py)}`;
+        const py = plotY + plotH - (Math.max(0, s.values[cIdx] ?? 0) / maxVal) * plotH;
+        return { x: px, y: py };
       });
+      const pts = coords.map((p) => `${n(p.x)},${n(p.y)}`);
+      if (el.chartType === 'area' && coords.length >= 2) {
+        const areaPts = [
+          `${n(coords[0].x)},${n(plotY + plotH)}`,
+          ...pts,
+          `${n(coords[coords.length - 1].x)},${n(plotY + plotH)}`,
+        ];
+        parts.push(
+          `<polygon class="chart-area-fill" points="${areaPts.join(' ')}" fill="${escapeXml(color)}" fill-opacity="0.2"/>`
+        );
+      }
       parts.push(`<polyline points="${pts.join(' ')}" fill="none" stroke="${escapeXml(color)}" stroke-width="2.2"/>`);
+      coords.forEach((p) => {
+        parts.push(`<circle cx="${n(p.x)}" cy="${n(p.y)}" r="2.8" fill="#FFFFFF" stroke="${escapeXml(color)}" stroke-width="1.8"/>`);
+      });
+    });
+  } else if (el.chartType === 'scatter' || el.chartType === 'bubble') {
+    parts.push(
+      `<line x1="${n(plotX)}" y1="${n(plotY + plotH)}" x2="${n(plotX + plotW)}" y2="${n(plotY + plotH)}" stroke="#CBD5E1" stroke-width="1"/>`,
+      `<line x1="${n(plotX)}" y1="${n(plotY)}" x2="${n(plotX)}" y2="${n(plotY + plotH)}" stroke="#CBD5E1" stroke-width="1"/>`
+    );
+    const catCount = Math.max(1, cats.length);
+    el.series.forEach((s, sIdx) => {
+      const color = s.color ?? CHART_COLOR_PALETTE[sIdx % CHART_COLOR_PALETTE.length];
+      s.values.forEach((val, vIdx) => {
+        const px = plotX + ((vIdx + 0.5) / Math.max(catCount, s.values.length)) * plotW;
+        const py = plotY + plotH - (Math.max(0, val) / maxVal) * plotH;
+        const radius =
+          el.chartType === 'bubble' ? 4 + (Math.abs(val) / maxVal) * 8 : 4.2;
+        parts.push(
+          `<circle class="chart-scatter-pt" cx="${n(px)}" cy="${n(py)}" r="${n(radius)}" fill="${escapeXml(color)}" fill-opacity="0.72" stroke="${escapeXml(color)}" stroke-width="1.4"/>`
+        );
+      });
+    });
+  } else if (el.chartType === 'funnel') {
+    const values = el.series[0]?.values?.length ? el.series[0].values : [100, 75, 50, 28];
+    const topMax = Math.max(1, ...values);
+    const stageCount = Math.max(1, values.length);
+    const stageH = plotH / stageCount;
+    const midX = plotX + plotW / 2;
+
+    values.forEach((val, idx) => {
+      const nextVal = values[idx + 1] ?? val * 0.68;
+      const wTop = Math.max(24, (Math.max(0, val) / topMax) * plotW * 0.9);
+      const wBot = Math.max(18, (Math.max(0, nextVal) / topMax) * plotW * 0.9);
+      const y1 = plotY + idx * stageH;
+      const y2 = y1 + stageH - 2;
+      const color = CHART_COLOR_PALETTE[idx % CHART_COLOR_PALETTE.length];
+      const poly = `${n(midX - wTop / 2)},${n(y1)} ${n(midX + wTop / 2)},${n(y1)} ${n(midX + wBot / 2)},${n(y2)} ${n(midX - wBot / 2)},${n(y2)}`;
+      const label = cats[idx] ? `${cats[idx]}: ${val}` : String(val);
+      parts.push(
+        `<polygon class="chart-funnel-stage" points="${poly}" fill="${color}" fill-opacity="0.88" stroke="#FFFFFF" stroke-width="1"/>`,
+        `<text x="${n(midX)}" y="${n((y1 + y2) / 2 + 3.5)}" fill="#FFFFFF" font-family="Inter, sans-serif" font-size="9.5" font-weight="600" text-anchor="middle">${escapeXml(label)}</text>`
+      );
+    });
+  } else if (el.chartType === 'waterfall') {
+    const rawVals = el.series[0]?.values?.length ? el.series[0].values : [40, 25, -18, 32];
+    let running = 0;
+    const steps = rawVals.map((delta) => {
+      const start = running;
+      running += delta;
+      return { start, end: running, delta };
+    });
+    const minPeak = Math.min(0, ...steps.flatMap((s) => [s.start, s.end]));
+    const maxPeak = Math.max(1, ...steps.flatMap((s) => [s.start, s.end]));
+    const span = Math.max(1, maxPeak - minPeak);
+    const mapY = (v: number) => plotY + plotH - ((v - minPeak) / span) * plotH;
+    const stepW = plotW / Math.max(1, steps.length);
+
+    parts.push(
+      `<line x1="${n(plotX)}" y1="${n(mapY(0))}" x2="${n(plotX + plotW)}" y2="${n(mapY(0))}" stroke="#CBD5E1" stroke-width="1"/>`
+    );
+
+    steps.forEach((st, idx) => {
+      const bx = plotX + idx * stepW + stepW * 0.18;
+      const bw = Math.max(8, stepW * 0.64);
+      const yTop = mapY(Math.max(st.start, st.end));
+      const yBot = mapY(Math.min(st.start, st.end));
+      const color = st.delta >= 0 ? '#10B981' : '#EF4444';
+      parts.push(
+        `<rect class="chart-waterfall-step" x="${n(bx)}" y="${n(yTop)}" width="${n(bw)}" height="${n(Math.max(3, yBot - yTop))}" rx="2" fill="${color}"/>`
+      );
+      if (idx < steps.length - 1) {
+        const nextBx = plotX + (idx + 1) * stepW + stepW * 0.18;
+        parts.push(
+          `<line x1="${n(bx + bw)}" y1="${n(mapY(st.end))}" x2="${n(nextBx)}" y2="${n(mapY(st.end))}" stroke="#94A3B8" stroke-width="1" stroke-dasharray="3 2"/>`
+        );
+      }
+    });
+  } else if (el.chartType === 'treemap') {
+    const vals = (el.series[0]?.values?.length ? el.series[0].values : [45, 30, 15, 10]).map((v) =>
+      Math.max(1, v)
+    );
+    const sum = vals.reduce((a, b) => a + b, 0);
+    let remX = plotX;
+    let remY = plotY;
+    let remW = plotW;
+    let remH = plotH;
+    let remSum = sum;
+
+    vals.forEach((v, idx) => {
+      const ratio = remSum > 0 ? v / remSum : 1;
+      const splitHoriz = remW >= remH;
+      const tw = splitHoriz ? remW * ratio : remW;
+      const th = splitHoriz ? remH : remH * ratio;
+      const color = CHART_COLOR_PALETTE[idx % CHART_COLOR_PALETTE.length];
+      const label = cats[idx] ?? `T${idx + 1}`;
+
+      parts.push(
+        `<rect class="chart-treemap-tile" x="${n(remX)}" y="${n(remY)}" width="${n(Math.max(4, tw - 2))}" height="${n(Math.max(4, th - 2))}" rx="4" fill="${color}" fill-opacity="0.86"/>`
+      );
+      if (tw > 28 && th > 18) {
+        parts.push(
+          `<text x="${n(remX + 6)}" y="${n(remY + 14)}" fill="#FFFFFF" font-family="Inter, sans-serif" font-size="9.5" font-weight="600">${escapeXml(label)}</text>`
+        );
+      }
+      if (splitHoriz) {
+        remX += tw;
+        remW = Math.max(0, remW - tw);
+      } else {
+        remY += th;
+        remH = Math.max(0, remH - th);
+      }
+      remSum -= v;
+    });
+  } else if (el.chartType === 'gauge') {
+    const rawVal = el.series[0]?.values[0] ?? 76;
+    const pct = Math.max(0, Math.min(100, maxVal > 100 ? (rawVal / maxVal) * 100 : rawVal));
+    const cx = plotX + plotW / 2;
+    const cy = plotY + plotH * 0.78;
+    const r = Math.min(plotW * 0.44, plotH * 0.68);
+    const startAngle = Math.PI;
+    const endAngle = Math.PI + (pct / 100) * Math.PI;
+    const sx = cx + r * Math.cos(startAngle);
+    const sy = cy + r * Math.sin(startAngle);
+    const tx = cx + r;
+    const ty = cy;
+    const vx = cx + r * Math.cos(endAngle);
+    const vy = cy + r * Math.sin(endAngle);
+    const needleX = cx + r * 0.76 * Math.cos(endAngle);
+    const needleY = cy + r * 0.76 * Math.sin(endAngle);
+
+    parts.push(
+      `<path class="chart-gauge-track" d="M ${n(sx)} ${n(sy)} A ${n(r)} ${n(r)} 0 0 1 ${n(tx)} ${n(ty)}" fill="none" stroke="#E2E8F0" stroke-width="10" stroke-linecap="round"/>`,
+      `<path class="chart-gauge-value" d="M ${n(sx)} ${n(sy)} A ${n(r)} ${n(r)} 0 0 1 ${n(vx)} ${n(vy)}" fill="none" stroke="#2563EB" stroke-width="10" stroke-linecap="round"/>`,
+      `<line x1="${n(cx)}" y1="${n(cy)}" x2="${n(needleX)}" y2="${n(needleY)}" stroke="#0F172A" stroke-width="2.2" stroke-linecap="round"/>`,
+      `<circle cx="${n(cx)}" cy="${n(cy)}" r="4" fill="#0F172A"/>`,
+      `<text x="${n(cx)}" y="${n(cy + 16)}" fill="#0F172A" font-family="Inter, sans-serif" font-size="11" font-weight="700" text-anchor="middle">${n(pct)}%</text>`
+    );
+  } else if (el.chartType === 'heatmap') {
+    const rows = el.series.length > 0 ? el.series : [{ name: 'R1', values: [20, 60, 90, 40] }];
+    const numRows = rows.length;
+    const numCols = Math.max(1, cats.length);
+    const cellW = plotW / numCols;
+    const cellH = plotH / numRows;
+
+    rows.forEach((row, rIdx) => {
+      for (let cIdx = 0; cIdx < numCols; cIdx += 1) {
+        const val = Math.max(0, row.values[cIdx] ?? 0);
+        const alpha = Number((0.15 + (val / maxVal) * 0.82).toFixed(2));
+        parts.push(
+          `<rect class="chart-heatmap-cell" x="${n(plotX + cIdx * cellW + 1)}" y="${n(plotY + rIdx * cellH + 1)}" width="${n(Math.max(4, cellW - 2))}" height="${n(Math.max(4, cellH - 2))}" rx="3" fill="#2563EB" fill-opacity="${alpha}"/>`
+        );
+      }
+    });
+  } else if (el.chartType === 'sankey') {
+    const values = (el.series[0]?.values?.length ? el.series[0].values : [45, 30, 25]).map((v) =>
+      Math.max(2, v)
+    );
+    const total = values.reduce((a, b) => a + b, 0);
+    const leftX = plotX + 6;
+    const rightX = plotX + plotW - 16;
+    const nodeW = 10;
+    let cursorLeftY = plotY + 4;
+    let cursorRightY = plotY + 6;
+    const usableH = Math.max(30, plotH - 12);
+
+    parts.push(
+      `<rect x="${n(leftX)}" y="${n(plotY + 4)}" width="${nodeW}" height="${n(usableH)}" rx="3" fill="#1D4ED8"/>`
+    );
+
+    values.forEach((v, idx) => {
+      const bandH = Math.max(6, (v / total) * (usableH - (values.length - 1) * 4));
+      const sy = cursorLeftY + bandH / 2;
+      const ey = cursorRightY + bandH / 2;
+      const mx = (leftX + rightX) / 2;
+      const color = CHART_COLOR_PALETTE[idx % CHART_COLOR_PALETTE.length];
+
+      parts.push(
+        `<path class="chart-sankey-link" d="M ${n(leftX + nodeW)} ${n(sy)} C ${n(mx)} ${n(sy)}, ${n(mx)} ${n(ey)}, ${n(rightX)} ${n(ey)}" fill="none" stroke="${color}" stroke-opacity="0.45" stroke-width="${n(bandH)}"/>`,
+        `<rect x="${n(rightX)}" y="${n(cursorRightY)}" width="${nodeW}" height="${n(bandH)}" rx="2" fill="${color}"/>`
+      );
+      cursorLeftY += bandH;
+      cursorRightY += bandH + 4;
+    });
+  } else if (el.chartType === 'stackedBar') {
+    parts.push(
+      `<line x1="${n(plotX)}" y1="${n(plotY + plotH)}" x2="${n(plotX + plotW)}" y2="${n(plotY + plotH)}" stroke="#CBD5E1" stroke-width="1"/>`
+    );
+    const catCount = Math.max(1, cats.length);
+    const stackedTotals = cats.map((_, cIdx) =>
+      el.series.reduce((sum, s) => sum + Math.max(0, s.values[cIdx] ?? 0), 0)
+    );
+    const stackedMax = Math.max(1, ...stackedTotals);
+    const groupW = plotW / catCount;
+    const barW = Math.max(8, groupW * 0.52);
+
+    cats.forEach((cat, cIdx) => {
+      let currentBottom = plotY + plotH;
+      const bx = plotX + cIdx * groupW + (groupW - barW) / 2;
+      el.series.forEach((s, sIdx) => {
+        const val = Math.max(0, s.values[cIdx] ?? 0);
+        const bh = (val / stackedMax) * plotH;
+        const color = s.color ?? CHART_COLOR_PALETTE[sIdx % CHART_COLOR_PALETTE.length];
+        parts.push(
+          `<rect class="chart-stacked-bar" x="${n(bx)}" y="${n(currentBottom - bh)}" width="${n(barW)}" height="${n(Math.max(1, bh))}" fill="${escapeXml(color)}"/>`
+        );
+        currentBottom -= bh;
+      });
+      parts.push(
+        `<text x="${n(plotX + cIdx * groupW + groupW / 2)}" y="${n(plotY + plotH + 14)}" fill="#64748B" font-family="Inter, sans-serif" font-size="10" text-anchor="middle">${escapeXml(cat)}</text>`
+      );
     });
   } else {
-    // Bar chart
+    // 'bar' | 'column'
     parts.push(
       `<line x1="${n(plotX)}" y1="${n(plotY + plotH)}" x2="${n(plotX + plotW)}" y2="${n(plotY + plotH)}" stroke="#CBD5E1" stroke-width="1"/>`
     );
-    const catCount = Math.max(1, el.categories.length);
+    const catCount = Math.max(1, cats.length);
     const groupW = plotW / catCount;
     const seriesCount = Math.max(1, el.series.length);
     const barW = Math.max(6, (groupW * 0.68) / seriesCount);
 
-    el.categories.forEach((cat, cIdx) => {
+    cats.forEach((cat, cIdx) => {
       const gx = plotX + cIdx * groupW + groupW * 0.16;
       el.series.forEach((s, sIdx) => {
-        const val = s.values[cIdx] ?? 0;
+        const val = Math.max(0, s.values[cIdx] ?? 0);
         const bh = (val / maxVal) * plotH;
         const bx = gx + sIdx * barW;
         const by = plotY + plotH - bh;
         const color = s.color ?? (sIdx === 0 ? '#93C5FD' : '#2563EB');
         parts.push(
-          `<rect x="${n(bx)}" y="${n(by)}" width="${n(barW - 2)}" height="${n(Math.max(2, bh))}" rx="2" fill="${escapeXml(color)}"/>`
+          `<rect x="${n(bx)}" y="${n(by)}" width="${n(Math.max(3, barW - 2))}" height="${n(Math.max(2, bh))}" rx="2" fill="${escapeXml(color)}"/>`
         );
       });
       parts.push(
@@ -522,8 +805,46 @@ function renderChartSvg(el: IBoardChartElement): string {
     });
   }
 
-  parts.push('</g>');
   return parts.join('');
+}
+
+function renderChartSvg(el: IBoardChartElement): string {
+  const plotX = el.x + 28;
+  const plotY = el.y + 36;
+  const plotW = Math.max(60, el.width - 44);
+  const plotH = Math.max(50, el.height - 60);
+
+  return [
+    `<g data-element-id="${escapeXml(el.id)}" data-element-type="chart" data-chart-type="${escapeXml(el.chartType)}">`,
+    `<rect x="${n(el.x)}" y="${n(el.y)}" width="${n(el.width)}" height="${n(el.height)}" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>`,
+    `<text x="${n(el.x + 14)}" y="${n(el.y + 22)}" fill="#0F172A" font-family="Inter, 'PingFang SC', sans-serif" font-size="12" font-weight="700">${escapeXml(el.title)}</text>`,
+    renderBoardChartPlotSvg(el, plotX, plotY, plotW, plotH),
+    '</g>',
+  ].join('');
+}
+
+function renderLatexElementSvg(el: IBoardLatexElement): string {
+  const bg = el.backgroundColor ?? '#FFFFFF';
+  const border = el.borderColor ?? '#CBD5E1';
+  const measured = measureAndRenderBoardLatex(el.latex, {
+    displayMode: el.displayMode ?? true,
+    fontSize: el.fontSize ?? 18,
+    color: el.color ?? '#0F172A',
+    padding: 8,
+  });
+
+  const availW = Math.max(20, el.width - 12);
+  const availH = Math.max(16, el.height - 12);
+  const scale = Math.min(1.4, availW / Math.max(1, measured.width), availH / Math.max(1, measured.height));
+  const tx = el.x + (el.width - measured.width * scale) / 2;
+  const ty = el.y + (el.height - measured.height * scale) / 2;
+
+  return [
+    `<g data-element-id="${escapeXml(el.id)}" data-element-type="latex" filter="url(#board-sticky-shadow)">`,
+    `<rect x="${n(el.x)}" y="${n(el.y)}" width="${n(el.width)}" height="${n(el.height)}" rx="10" fill="${escapeXml(bg)}" stroke="${escapeXml(border)}" stroke-width="1.5"/>`,
+    `<g transform="translate(${n(tx)}, ${n(ty)}) scale(${n(scale)})">${measured.innerGroup}</g>`,
+    '</g>',
+  ].join('');
 }
 
 function markerUrlFor(marker: BoardConnectorMarker | undefined, pos: 'start' | 'end'): string {
@@ -576,23 +897,39 @@ export function exportBoardToSvg(
   snapshot: IBoardUnitData,
   options?: IExportBoardSvgOptions
 ): string {
-  const padding = options?.frameId ? (options.padding ?? 0) : (options?.padding ?? 40);
-  const bounds = computeBoardBounds(snapshot, options?.frameId, padding);
-  const includeBg = options?.includeBackground ?? true;
-  const includeGrid = options?.includeGrid ?? snapshot.gridStyle !== 'none';
+  const filterIdSet =
+    options?.elementIds && options.elementIds.length > 0
+      ? new Set<string>(options.elementIds)
+      : null;
 
-  const orderedIds = snapshot.elementOrder.length
-    ? snapshot.elementOrder
-    : Object.keys(snapshot.elements);
+  const effectiveSnapshot: IBoardUnitData = filterIdSet
+    ? {
+        ...snapshot,
+        elements: Object.fromEntries(
+          Object.entries(snapshot.elements).filter(([id]) => filterIdSet.has(id))
+        ),
+        elementOrder: snapshot.elementOrder.filter((id) => filterIdSet.has(id)),
+        frameOrder: snapshot.frameOrder.filter((id) => filterIdSet.has(id)),
+      }
+    : snapshot;
+
+  const padding = options?.frameId ? (options.padding ?? 0) : (options?.padding ?? 40);
+  const bounds = computeBoardBounds(effectiveSnapshot, options?.frameId, padding);
+  const includeBg = options?.includeBackground ?? true;
+  const includeGrid = options?.includeGrid ?? effectiveSnapshot.gridStyle !== 'none';
+
+  const orderedIds = effectiveSnapshot.elementOrder.length
+    ? effectiveSnapshot.elementOrder
+    : Object.keys(effectiveSnapshot.elements);
 
   const visibleElements: IBoardElement[] = [];
   const seen = new Set<string>();
   for (const id of orderedIds) {
-    const el = snapshot.elements[id];
+    const el = effectiveSnapshot.elements[id];
     if (!el || el.hidden || seen.has(id)) continue;
     seen.add(id);
     if (options?.frameId) {
-      const frame = snapshot.elements[options.frameId];
+      const frame = effectiveSnapshot.elements[options.frameId];
       if (frame && frame.type === 'frame' && el.id !== frame.id) {
         const insideByRef = el.frameId === frame.id;
         const cx = el.x + el.width / 2;
@@ -648,8 +985,9 @@ export function exportBoardToSvg(
   ];
 
   if (includeBg) {
+    const bgColor = options?.backgroundColorOverride ?? snapshot.backgroundColor ?? '#F8FAFC';
     svgParts.push(
-      `<rect x="${n(bounds.x)}" y="${n(bounds.y)}" width="${n(bounds.width)}" height="${n(bounds.height)}" fill="${escapeXml(snapshot.backgroundColor || '#F8FAFC')}"/>`
+      `<rect x="${n(bounds.x)}" y="${n(bounds.y)}" width="${n(bounds.width)}" height="${n(bounds.height)}" fill="${escapeXml(bgColor)}"/>`
     );
   }
   if (includeGrid && snapshot.gridStyle !== 'none') {
@@ -697,9 +1035,12 @@ export function exportBoardToSvg(
       svgParts.push(
         `<g data-element-id="${escapeXml(el.id)}">${renderMultilineSvgText(el.text, tx, el.y + el.height / 2, el.fontSize, el.color, el.fontWeight, anchor)}</g>`
       );
+    } else if (el.type === 'latex') {
+      svgParts.push(renderLatexElementSvg(el));
     } else if (el.type === 'image') {
+      const resolvedHref = resolveBoardResourceDataUri(el.src);
       svgParts.push(
-        `<g data-element-id="${escapeXml(el.id)}"><image href="${escapeXml(el.src)}" x="${n(el.x)}" y="${n(el.y)}" width="${n(el.width)}" height="${n(el.height)}" preserveAspectRatio="${el.fit === 'cover' ? 'xMidYMid slice' : 'xMidYMid meet'}"/></g>`
+        `<g data-element-id="${escapeXml(el.id)}" data-element-type="image"><image href="${escapeXml(resolvedHref)}" x="${n(el.x)}" y="${n(el.y)}" width="${n(el.width)}" height="${n(el.height)}" preserveAspectRatio="${el.fit === 'cover' ? 'xMidYMid slice' : 'xMidYMid meet'}"/></g>`
       );
     }
   }

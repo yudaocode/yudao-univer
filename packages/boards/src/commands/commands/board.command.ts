@@ -16,14 +16,24 @@ import {
   parseMermaidToBoardElements,
 } from '../../mermaid/mermaid-codec';
 import type { BoardUnitModel, IBoardUnitPropsPatch } from '../../models/board-unit-model';
+import {
+  BOARD_SCENE_TEMPLATES,
+  type BoardSceneTemplateId,
+  createBoardFromTemplate,
+  getBoardResourceItem,
+  instantiateBoardElementFromResource,
+} from '../../presets/board-resources-and-templates';
 import { IBoardSelectionService } from '../../services/board-selection.service';
 import {
   type BoardElementType,
+  canUserEditBoardElement,
   createDefaultBoardElement,
+  type IBoardBreakoutGroup,
   type IBoardCommentPin,
   type IBoardElement,
   type IBoardFrameElement,
   type IBoardMindmapElement,
+  type IBoardPermissionConfig,
   type IBoardUnitData,
   type IBoardViewport,
   MINDMAP_BRANCH_PALETTE,
@@ -41,11 +51,18 @@ function resolveBoardUnit(accessor: IAccessor, explicitUnitId?: string): BoardUn
   return resolved ?? null;
 }
 
+function resolveActorUserId(accessor: IAccessor): string {
+  return accessor.has(IBoardSelectionService)
+    ? accessor.get(IBoardSelectionService).getCurrentUserId()
+    : 'user-local';
+}
+
 function commitUndoableSnapshot(
   accessor: IAccessor,
   unit: BoardUnitModel,
   beforeSnapshot: IBoardUnitData,
-  afterSnapshot: IBoardUnitData
+  afterSnapshot: IBoardUnitData,
+  bypassPermissionCheck = false
 ): boolean {
   const commandService = accessor.get(ICommandService);
   const undoRedoService = accessor.get(IUndoRedoService);
@@ -54,6 +71,7 @@ function commitUndoableSnapshot(
   const ok = commandService.syncExecuteCommand(ApplyBoardSnapshotMutation.id, {
     unitId,
     snapshot: afterSnapshot,
+    ...(bypassPermissionCheck ? { bypassPermissionCheck: true } : {}),
   });
 
   if (ok) {
@@ -62,13 +80,21 @@ function commitUndoableSnapshot(
       undoMutations: [
         {
           id: ApplyBoardSnapshotMutation.id,
-          params: { unitId, snapshot: beforeSnapshot },
+          params: {
+            unitId,
+            snapshot: beforeSnapshot,
+            ...(bypassPermissionCheck ? { bypassPermissionCheck: true } : {}),
+          },
         },
       ],
       redoMutations: [
         {
           id: ApplyBoardSnapshotMutation.id,
-          params: { unitId, snapshot: afterSnapshot },
+          params: {
+            unitId,
+            snapshot: afterSnapshot,
+            ...(bypassPermissionCheck ? { bypassPermissionCheck: true } : {}),
+          },
         },
       ],
     });
@@ -154,11 +180,15 @@ export const UpdateBoardElementsCommand: ICommand<IUpdateBoardElementsCommandPar
 
     const beforeSnapshot = unit.save();
     const afterSnapshot = unit.save();
+    const actorId = resolveActorUserId(accessor);
     let changed = false;
 
     for (const item of params.updates) {
       const existing = afterSnapshot.elements[item.id];
       if (!existing) continue;
+      if (!canUserEditBoardElement(beforeSnapshot, existing, actorId)) {
+        continue;
+      }
       if (item.element) {
         afterSnapshot.elements[item.id] = Tools.deepClone(item.element);
         changed = true;
@@ -227,9 +257,11 @@ export const DeleteBoardElementsCommand: ICommand<IDeleteBoardElementsCommandPar
       }
     }
 
+    const actorId = resolveActorUserId(accessor);
     let removedAny = false;
     for (const id of removeSet) {
-      if (afterSnapshot.elements[id] && !afterSnapshot.elements[id].locked) {
+      const candidate = afterSnapshot.elements[id];
+      if (candidate && canUserEditBoardElement(beforeSnapshot, candidate, actorId)) {
         delete afterSnapshot.elements[id];
         removedAny = true;
       }
@@ -832,6 +864,13 @@ export const UpdateBoardPropsCommand: ICommand<IUpdateBoardPropsCommandParams> =
         afterSnapshot.votingSession = Tools.deepClone(params.patch.votingSession);
       }
     }
+    if (params.patch.permissions !== undefined) {
+      if (params.patch.permissions === null) {
+        delete afterSnapshot.permissions;
+      } else {
+        afterSnapshot.permissions = Tools.deepClone(params.patch.permissions);
+      }
+    }
 
     return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
   },
@@ -1142,6 +1181,159 @@ export const ImportDocumentPagesToBoardCommand: ICommand<
     const ok = commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
     if (ok && accessor.has(IBoardSelectionService) && importedFrameIds.length > 0) {
       accessor.get(IBoardSelectionService).selectElements(importedFrameIds);
+    }
+    return ok;
+  },
+};
+
+// ============================================================================
+// 18. AssignBoardBreakoutFrameCommand
+// ============================================================================
+
+export interface IAssignBoardBreakoutFrameCommandParams {
+  unitId?: string;
+  frameId: string;
+  breakoutGroup: IBoardBreakoutGroup | null;
+}
+
+export const AssignBoardBreakoutFrameCommand: ICommand<IAssignBoardBreakoutFrameCommandParams> = {
+  id: 'boards.command.assign-breakout-frame',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.frameId) return false;
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    const frame = afterSnapshot.elements[params.frameId];
+    if (!frame || frame.type !== 'frame') return false;
+
+    if (params.breakoutGroup === null) {
+      delete frame.breakoutGroup;
+    } else {
+      frame.breakoutGroup = {
+        groupName: params.breakoutGroup.groupName.trim() || '研讨分组',
+        assigneeNames: Array.isArray(params.breakoutGroup.assigneeNames)
+          ? [...params.breakoutGroup.assigneeNames]
+          : [],
+        ...(params.breakoutGroup.durationSeconds !== undefined
+          ? { durationSeconds: params.breakoutGroup.durationSeconds }
+          : {}),
+        ...(params.breakoutGroup.lockedToAssignees !== undefined
+          ? { lockedToAssignees: Boolean(params.breakoutGroup.lockedToAssignees) }
+          : {}),
+      };
+    }
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+// ============================================================================
+// 19. SetBoardPermissionCommand
+// ============================================================================
+
+export interface ISetBoardPermissionCommandParams {
+  unitId?: string;
+  permissions: IBoardPermissionConfig | null;
+}
+
+export const SetBoardPermissionCommand: ICommand<ISetBoardPermissionCommandParams> = {
+  id: 'boards.command.set-permission',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+
+    if (!params || params.permissions === null) {
+      delete afterSnapshot.permissions;
+    } else {
+      afterSnapshot.permissions = Tools.deepClone(params.permissions);
+    }
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot, true);
+  },
+};
+
+// ============================================================================
+// 20. InsertBoardResourceCommand & 21. ApplyBoardTemplateCommand
+// ============================================================================
+
+export interface IInsertBoardResourceCommandParams {
+  unitId?: string;
+  resourceUri: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  id?: string;
+  frameId?: string;
+  caption?: string;
+}
+
+export const InsertBoardResourceCommand: ICommand<IInsertBoardResourceCommandParams> = {
+  id: 'boards.command.insert-resource',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.resourceUri) return false;
+    const item = getBoardResourceItem(params.resourceUri);
+    if (!item) return false;
+
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const el = instantiateBoardElementFromResource(item.uri, {
+      x: params.x,
+      y: params.y,
+      width: params.width,
+      height: params.height,
+      id: params.id,
+      frameId: params.frameId,
+      caption: params.caption,
+    });
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    afterSnapshot.elements[el.id] = el;
+    afterSnapshot.elementOrder = afterSnapshot.elementOrder.filter((id) => id !== el.id);
+    afterSnapshot.elementOrder.push(el.id);
+
+    const ok = commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+    if (ok && accessor.has(IBoardSelectionService)) {
+      accessor.get(IBoardSelectionService).selectElements([el.id]);
+    }
+    return ok;
+  },
+};
+
+export interface IApplyBoardTemplateCommandParams {
+  unitId?: string;
+  templateId: BoardSceneTemplateId | string;
+}
+
+export const ApplyBoardTemplateCommand: ICommand<IApplyBoardTemplateCommandParams> = {
+  id: 'boards.command.apply-template',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.templateId) return false;
+    const exists = BOARD_SCENE_TEMPLATES.some((t) => t.id === params.templateId);
+    if (!exists) return false;
+
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const nextSnapshot = createBoardFromTemplate(params.templateId, {
+      id: unit.getUnitId(),
+    });
+
+    const ok = commitUndoableSnapshot(accessor, unit, beforeSnapshot, nextSnapshot);
+    if (ok && accessor.has(IBoardSelectionService)) {
+      accessor.get(IBoardSelectionService).clearSelection();
     }
     return ok;
   },

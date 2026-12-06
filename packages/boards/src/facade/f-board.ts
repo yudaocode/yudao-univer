@@ -6,23 +6,32 @@ import {
   AddMindmapChildCommand,
   AddMindmapSiblingCommand,
   AlignBoardElementsCommand,
+  ApplyBoardTemplateCommand,
+  AssignBoardBreakoutFrameCommand,
   type BoardAlignmentMode,
   type BoardElementType,
+  type BoardSceneTemplateId,
   type BoardUnitModel,
   CastBoardSessionVoteCommand,
   computeBoardVotingLeaderboard,
   DeleteBoardElementsCommand,
   EndBoardVotingSessionCommand,
+  exportBoardPrintHtml,
   exportBoardToCsv,
   exportBoardToMermaid,
   exportBoardToPdfBytes,
   exportBoardToPptxBytes,
   exportBoardToRasterDataUrl,
   exportBoardToSvg,
+  getBoardResourceItem,
   GroupBoardElementsInFrameCommand,
+  type IBoardBreakoutGroup,
   type IBoardElement,
   type IBoardFrameElement,
+  type IBoardImageElement,
   IBoardIoService,
+  type IBoardLatexElement,
+  type IBoardMindmapElement,
   IBoardSelectionService,
   type IBoardUnitData,
   type IBoardViewport,
@@ -30,12 +39,14 @@ import {
   type IExportBoardMermaidOptions,
   type IExportBoardPdfOptions,
   type IExportBoardPptxOptions,
+  type IExportBoardPrintHtmlOptions,
   type IExportBoardSvgOptions,
   type IImportCsvStickiesOptions,
   type IImportDocTilerOptions,
   importCsvToBoardStickies,
   ImportDocumentPagesToBoardCommand,
   ImportMermaidToBoardCommand,
+  InsertBoardResourceCommand,
   LayoutBoardMindmapCommand,
   ReplaceBoardSnapshotCommand,
   RevealPrivateBrainstormCommand,
@@ -46,6 +57,13 @@ import {
   UpdateBoardElementsCommand,
   VoteBoardStickyCommand,
 } from '@yudaocode/univer-boards';
+import {
+  FBoardChart,
+  FBoardElementPermission,
+  FBoardMindMap,
+  FBoardPermission,
+  FBoardTable,
+} from './f-board-entities';
 
 export class FBoard extends FBase {
   constructor(
@@ -317,5 +335,110 @@ export class FBoard extends FBase {
       fileBytes,
       ...options,
     });
+  }
+
+  insertLatex(
+    latex: string,
+    options?: Partial<Omit<IBoardLatexElement, 'type' | 'latex'>>
+  ): IBoardLatexElement | null {
+    const id = options?.id || `latex-${Math.random().toString(36).slice(2, 8)}`;
+    const ok = this.addElements([
+      {
+        ...options,
+        id,
+        type: 'latex',
+        latex,
+      },
+    ]);
+    if (!ok) return null;
+    const created = this._model.getElement(id);
+    return created && created.type === 'latex' ? Tools.deepClone(created) : null;
+  }
+
+  insertResource(
+    resourceUri: string,
+    options?: {
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      id?: string;
+      frameId?: string;
+      caption?: string;
+    }
+  ): IBoardImageElement | null {
+    if (!getBoardResourceItem(resourceUri)) {
+      return null;
+    }
+    const id = options?.id || `res-${Math.random().toString(36).slice(2, 8)}`;
+    const ok = this._commandService.syncExecuteCommand(InsertBoardResourceCommand.id, {
+      unitId: this.getId(),
+      resourceUri,
+      ...options,
+      id,
+    });
+    if (!ok) return null;
+    const created = this._model.getElement(id);
+    return created && created.type === 'image' ? Tools.deepClone(created) : null;
+  }
+
+  applyTemplate(templateId: BoardSceneTemplateId | string): boolean {
+    return this._commandService.syncExecuteCommand(ApplyBoardTemplateCommand.id, {
+      unitId: this.getId(),
+      templateId,
+    });
+  }
+
+  assignBreakoutFrame(frameId: string, breakoutGroup: IBoardBreakoutGroup | null): boolean {
+    return this._commandService.syncExecuteCommand(AssignBoardBreakoutFrameCommand.id, {
+      unitId: this.getId(),
+      frameId,
+      breakoutGroup,
+    });
+  }
+
+  getMindMaps(): FBoardMindMap[] {
+    const allElements = this._model.getElementsMap();
+    return this._model
+      .getElementsOrdered()
+      .filter(
+        (el): el is IBoardMindmapElement =>
+          el.type === 'mindmap' && (!el.parentId || !allElements[el.parentId])
+      )
+      .map((root) => new FBoardMindMap(this._model, this._commandService, root.id));
+  }
+
+  getTables(): FBoardTable[] {
+    return this._model
+      .getElementsOrdered()
+      .filter((el) => el.type === 'table')
+      .map((el) => new FBoardTable(this._model, this._commandService, el.id));
+  }
+
+  getCharts(): FBoardChart[] {
+    return this._model
+      .getElementsOrdered()
+      .filter((el) => el.type === 'chart')
+      .map((el) => new FBoardChart(this._model, this._commandService, el.id));
+  }
+
+  getPermission(): FBoardPermission {
+    return new FBoardPermission(this._model, this._commandService, this._injector);
+  }
+
+  getElementPermission(elementId: string): FBoardElementPermission {
+    return new FBoardElementPermission(
+      this._model,
+      this._commandService,
+      this._injector,
+      elementId
+    );
+  }
+
+  exportPrintHtml(options?: IExportBoardPrintHtmlOptions): string {
+    if (this._injector.has(IBoardIoService)) {
+      return this._injector.get(IBoardIoService).exportPrintHtml(this._model.save(), options);
+    }
+    return exportBoardPrintHtml(this._model.save(), options);
   }
 }

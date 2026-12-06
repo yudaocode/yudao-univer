@@ -28,6 +28,7 @@ export function createDefaultBoardUnitData(partial?: Partial<IBoardUnitData>): I
     comments: partial?.comments ? Tools.deepClone(partial.comments) : [],
     ...(partial?.brainstorm ? { brainstorm: Tools.deepClone(partial.brainstorm) } : {}),
     ...(partial?.votingSession ? { votingSession: Tools.deepClone(partial.votingSession) } : {}),
+    ...(partial?.permissions ? { permissions: Tools.deepClone(partial.permissions) } : {}),
   };
 }
 

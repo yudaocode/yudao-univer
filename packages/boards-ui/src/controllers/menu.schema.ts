@@ -17,6 +17,8 @@ import {
   ExportBoardFileOperation,
   FitBoardToScreenOperation,
   OpenBoardMermaidModalOperation,
+  OpenBoardPrintModalOperation,
+  OpenBoardResourceModalOperation,
   SetBoardToolOperation,
   StartBoardPresentationOperation,
   ToggleBoardInspectorOperation,
@@ -140,6 +142,16 @@ export const boardsMenuSchema: MenuSchemaType = {
         params: { element: { type: 'entityCard' } },
       }),
     },
+    ['boards-ui.menu.add-latex']: {
+      order: 7,
+      menuItemFactory: makeSimpleMenuBtn({
+        id: 'boards-ui.menu.add-latex',
+        commandId: AddBoardElementsCommand.id,
+        title: 'boards.ribbon.insertLatex',
+        icon: 'BoardLatexIcon',
+        params: { element: { type: 'latex' } },
+      }),
+    },
   },
   [RibbonInsertGroup.MEDIA]: {
     ['boards-ui.menu.mermaid-studio']: {
@@ -161,6 +173,17 @@ export const boardsMenuSchema: MenuSchemaType = {
         title: 'boards.ribbon.insertSwimlane',
         icon: 'BoardSwimlaneIcon',
         params: { element: { type: 'swimlane' } },
+      }),
+    },
+    ['boards-ui.menu.resource-gallery']: {
+      order: 3,
+      menuItemFactory: makeSimpleMenuBtn({
+        id: 'boards-ui.menu.resource-gallery',
+        commandId: OpenBoardResourceModalOperation.id,
+        title: 'boards.ribbon.resourceGallery',
+        label: 'boards.ribbon.resourceGallery',
+        icon: 'BoardResourceStencilIcon',
+        params: { open: true },
       }),
     },
   },
@@ -214,6 +237,17 @@ export const boardsMenuSchema: MenuSchemaType = {
         title: 'boards.ribbon.exportPptx',
         icon: 'BoardDownloadIcon',
         params: { format: 'pptx' },
+      }),
+    },
+    ['boards-ui.menu.print-export']: {
+      order: 6,
+      menuItemFactory: makeSimpleMenuBtn({
+        id: 'boards-ui.menu.print-export',
+        commandId: OpenBoardPrintModalOperation.id,
+        title: 'boards.ribbon.printExport',
+        label: 'boards.ribbon.printExport',
+        icon: 'BoardPrintIcon',
+        params: { open: true },
       }),
     },
   },

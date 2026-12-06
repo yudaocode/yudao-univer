@@ -24,8 +24,32 @@ export type BoardActiveTool =
   | 'entityCard'
   | 'table'
   | 'chart'
+  | 'latex'
   | 'comment'
   | 'laser';
+
+export interface IBoardLaserPoint {
+  x: number;
+  y: number;
+  timestamp?: number;
+}
+
+export interface IBoardLaserStroke {
+  id: string;
+  authorId: string;
+  color: string;
+  points: IBoardLaserPoint[];
+  createdAt: number;
+  ttlMs: number;
+}
+
+export interface IBoardPushLaserOptions {
+  strokeId?: string;
+  authorId?: string;
+  color?: string;
+  ttlMs?: number;
+  now?: number;
+}
 
 export interface IBoardPresentationState {
   active: boolean;
@@ -64,11 +88,14 @@ export interface IBoardSelectionService {
   readonly mermaidModalOpen$: Observable<boolean>;
   readonly votingModalOpen$: Observable<boolean>;
   readonly docImportModalOpen$: Observable<boolean>;
+  readonly resourceModalOpen$: Observable<boolean>;
+  readonly printModalOpen$: Observable<boolean>;
   readonly presentation$: Observable<IBoardPresentationState>;
   readonly timer$: Observable<IBoardWorkshopTimerState>;
   readonly currentUserId$: Observable<string>;
   readonly collaborators$: Observable<IBoardCollaboratorPresence[]>;
   readonly spotlight$: Observable<IBoardSpotlightState>;
+  readonly laserStrokes$: Observable<IBoardLaserStroke[]>;
 
   getSelectedIds(): string[];
   selectElements(ids: string[]): void;
@@ -96,6 +123,12 @@ export interface IBoardSelectionService {
   isDocImportModalOpen(): boolean;
   setDocImportModalOpen(open: boolean): void;
 
+  isResourceModalOpen(): boolean;
+  setResourceModalOpen(open: boolean): void;
+
+  isPrintModalOpen(): boolean;
+  setPrintModalOpen(open: boolean): void;
+
   getPresentationState(): IBoardPresentationState;
   setPresentationState(patch: Partial<IBoardPresentationState>): void;
 
@@ -116,6 +149,19 @@ export interface IBoardSelectionService {
   setFollowingUser(userId: string | null): void;
   setSpotlightHost(hostUserId: string | null): void;
   resolveEffectiveViewport(localViewport: IBoardViewport): IBoardViewport;
+
+  pushLaserPoint(
+    point: IBoardLaserPoint,
+    options?: IBoardPushLaserOptions
+  ): IBoardLaserStroke;
+  pushLaserPoint(
+    x: number,
+    y: number,
+    options?: IBoardPushLaserOptions
+  ): IBoardLaserStroke;
+  pruneExpiredLaserStrokes(now?: number): IBoardLaserStroke[];
+  getActiveLaserStrokes(now?: number): IBoardLaserStroke[];
+  clearLaserStrokes(): void;
 }
 
 export const IBoardSelectionService = createIdentifier<IBoardSelectionService>(
@@ -147,6 +193,12 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
   private readonly _docImportModalOpen$ = new BehaviorSubject<boolean>(false);
   readonly docImportModalOpen$ = this._docImportModalOpen$.asObservable();
 
+  private readonly _resourceModalOpen$ = new BehaviorSubject<boolean>(false);
+  readonly resourceModalOpen$ = this._resourceModalOpen$.asObservable();
+
+  private readonly _printModalOpen$ = new BehaviorSubject<boolean>(false);
+  readonly printModalOpen$ = this._printModalOpen$.asObservable();
+
   private readonly _presentation$ = new BehaviorSubject<IBoardPresentationState>({
     active: false,
     frameIndex: 0,
@@ -174,6 +226,10 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
   });
   readonly spotlight$ = this._spotlight$.asObservable();
 
+  private readonly _laserStrokes$ = new BehaviorSubject<IBoardLaserStroke[]>([]);
+  readonly laserStrokes$ = this._laserStrokes$.asObservable();
+  private _laserSeq = 0;
+
   constructor(
     @Optional(ICommandService) private readonly _commandService?: ICommandService,
     @Optional(IUniverInstanceService)
@@ -192,11 +248,14 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
     this._mermaidModalOpen$.complete();
     this._votingModalOpen$.complete();
     this._docImportModalOpen$.complete();
+    this._resourceModalOpen$.complete();
+    this._printModalOpen$.complete();
     this._presentation$.complete();
     this._timer$.complete();
     this._currentUserId$.complete();
     this._collaborators$.complete();
     this._spotlight$.complete();
+    this._laserStrokes$.complete();
   }
 
   getSelectedIds(): string[] {
@@ -277,6 +336,22 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
 
   setDocImportModalOpen(open: boolean): void {
     this._docImportModalOpen$.next(open);
+  }
+
+  isResourceModalOpen(): boolean {
+    return this._resourceModalOpen$.getValue();
+  }
+
+  setResourceModalOpen(open: boolean): void {
+    this._resourceModalOpen$.next(open);
+  }
+
+  isPrintModalOpen(): boolean {
+    return this._printModalOpen$.getValue();
+  }
+
+  setPrintModalOpen(open: boolean): void {
+    this._printModalOpen$.next(open);
   }
 
   getPresentationState(): IBoardPresentationState {
@@ -388,6 +463,90 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
       return { ...leader.viewport };
     }
     return { ...localViewport };
+  }
+
+  pushLaserPoint(
+    pointOrX: IBoardLaserPoint | number,
+    optionsOrY?: IBoardPushLaserOptions | number,
+    maybeOptions?: IBoardPushLaserOptions
+  ): IBoardLaserStroke {
+    let pt: IBoardLaserPoint;
+    let opts: IBoardPushLaserOptions | undefined;
+
+    if (typeof pointOrX === 'number') {
+      pt = { x: pointOrX, y: typeof optionsOrY === 'number' ? optionsOrY : 0 };
+      opts = maybeOptions;
+    } else {
+      pt = { ...pointOrX };
+      opts = typeof optionsOrY === 'object' ? optionsOrY : undefined;
+    }
+
+    const now = opts?.now ?? pt.timestamp ?? Date.now();
+    const authorId = opts?.authorId ?? this._currentUserId$.getValue();
+    const color = opts?.color ?? '#EF4444';
+    const ttlMs = Math.max(100, opts?.ttlMs ?? 1800);
+    const pointEntry: IBoardLaserPoint = { x: pt.x, y: pt.y, timestamp: now };
+
+    const active = this._laserStrokes$
+      .getValue()
+      .filter((s) => now - s.createdAt < s.ttlMs);
+
+    const matchIdx = active.findIndex((s) => {
+      if (opts?.strokeId) return s.id === opts.strokeId;
+      return s.authorId === authorId && s.color === color && now - s.createdAt < s.ttlMs;
+    });
+
+    if (matchIdx >= 0) {
+      const existing = active[matchIdx];
+      const updated: IBoardLaserStroke = {
+        ...existing,
+        points: [...existing.points.slice(-47), pointEntry],
+        ttlMs: opts?.ttlMs !== undefined ? ttlMs : existing.ttlMs,
+      };
+      const next = active.map((item, idx) => (idx === matchIdx ? updated : item));
+      this._laserStrokes$.next(next);
+      return { ...updated, points: updated.points.map((p) => ({ ...p })) };
+    }
+
+    this._laserSeq += 1;
+    const stroke: IBoardLaserStroke = {
+      id: opts?.strokeId || `laser-${authorId}-${this._laserSeq}`,
+      authorId,
+      color,
+      points: [pointEntry],
+      createdAt: now,
+      ttlMs,
+    };
+    this._laserStrokes$.next([...active, stroke]);
+    return { ...stroke, points: stroke.points.map((p) => ({ ...p })) };
+  }
+
+  pruneExpiredLaserStrokes(now = Date.now()): IBoardLaserStroke[] {
+    const current = this._laserStrokes$.getValue();
+    const remaining = current.filter((s) => now - s.createdAt < s.ttlMs);
+    if (remaining.length !== current.length) {
+      this._laserStrokes$.next(remaining);
+    }
+    return remaining.map((s) => ({
+      ...s,
+      points: s.points.map((p) => ({ ...p })),
+    }));
+  }
+
+  getActiveLaserStrokes(now = Date.now()): IBoardLaserStroke[] {
+    return this._laserStrokes$
+      .getValue()
+      .filter((s) => now - s.createdAt < s.ttlMs)
+      .map((s) => ({
+        ...s,
+        points: s.points.map((p) => ({ ...p })),
+      }));
+  }
+
+  clearLaserStrokes(): void {
+    if (this._laserStrokes$.getValue().length > 0) {
+      this._laserStrokes$.next([]);
+    }
   }
 
   private _resolveActiveLeader(): IBoardCollaboratorPresence | undefined {

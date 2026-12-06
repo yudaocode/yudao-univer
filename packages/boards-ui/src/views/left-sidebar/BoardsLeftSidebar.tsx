@@ -2,6 +2,11 @@ import { ICommandService, IUniverInstanceService, UniverInstanceType } from '@un
 import { useDependency, useObservable } from '@univerjs/ui';
 import {
   AddBoardElementsCommand,
+  ApplyBoardTemplateCommand,
+  BOARD_RESOURCE_STENCIL_PACKS,
+  BOARD_SCENE_TEMPLATES,
+  type BoardResourcePackId,
+  type BoardSceneTemplateId,
   type BoardUnitModel,
   createSampleArchitectureBoardData,
   DeleteBoardElementsCommand,
@@ -9,19 +14,23 @@ import {
   importCsvToBoardStickies,
   ImportDocumentPagesToBoardCommand,
   ImportMermaidToBoardCommand,
+  InsertBoardResourceCommand,
   MERMAID_PRESET_TEMPLATES,
   ReplaceBoardSnapshotCommand,
+  searchBoardResourceStencils,
   SetBoardViewportCommand,
 } from '@yudaocode/univer-boards';
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { of } from 'rxjs';
 import {
   BoardDocUploadIcon,
   BoardEntityCardIcon,
   BoardFrameIcon,
+  BoardLatexIcon,
   BoardMermaidIcon,
   BoardMindmapIcon,
   BoardPlusIcon,
+  BoardResourceStencilIcon,
   BoardShapeIcon,
   BoardStickyIcon,
   BoardSwimlaneIcon,
@@ -31,9 +40,10 @@ import {
   FitBoardToScreenOperation,
   OpenBoardDocImportModalOperation,
   OpenBoardMermaidModalOperation,
+  OpenBoardResourceModalOperation,
 } from '../../operations/board-ui.operation';
 
-export type BoardsLeftTab = 'frames' | 'elements' | 'templates';
+export type BoardsLeftTab = 'frames' | 'elements' | 'resources' | 'templates';
 
 export const BoardsLeftSidebar: React.FC = () => {
   const instanceService = useDependency(IUniverInstanceService);
@@ -60,8 +70,17 @@ export const BoardsLeftSidebar: React.FC = () => {
   );
 
   const [activeTab, setActiveTab] = useState<BoardsLeftTab>('frames');
-  const [csvInput, setCsvInput] = useState('text,color,author,votes\n灰度网关无损切换,green,林工,3\n补充慢查询索引巡检,yellow,陈工,2');
+  const [resourceSearch, setResourceSearch] = useState('');
+  const [resourcePack, setResourcePack] = useState<BoardResourcePackId | 'all'>('all');
+  const [csvInput, setCsvInput] = useState(
+    'text,color,author,votes\n灰度网关无损切换,green,林工,3\n补充慢查询索引巡检,yellow,陈工,2'
+  );
   const quickDocInputRef = useRef<HTMLInputElement | null>(null);
+
+  const filteredStencils = useMemo(
+    () => searchBoardResourceStencils(resourceSearch, resourcePack),
+    [resourceSearch, resourcePack]
+  );
 
   const currentSnap = snapshot ?? unit?.getSnapshot() ?? null;
   if (!currentSnap || !unit) {
@@ -97,6 +116,28 @@ export const BoardsLeftSidebar: React.FC = () => {
         height: 460,
       },
     });
+  };
+
+  const handleInsertStencil = (uri: string) => {
+    const vp = unit.getViewport();
+    const x = Math.round((380 - vp.panX) / vp.zoom);
+    const y = Math.round((240 - vp.panY) / vp.zoom);
+    commandService.syncExecuteCommand(InsertBoardResourceCommand.id, {
+      unitId: unit.getUnitId(),
+      resourceUri: uri,
+      x,
+      y,
+    });
+  };
+
+  const handleApplySceneTemplate = (templateId: BoardSceneTemplateId) => {
+    const ok = commandService.syncExecuteCommand(ApplyBoardTemplateCommand.id, {
+      unitId: unit.getUnitId(),
+      templateId,
+    });
+    if (ok) {
+      commandService.syncExecuteCommand(FitBoardToScreenOperation.id);
+    }
   };
 
   const handleImportCsv = () => {
@@ -150,6 +191,14 @@ export const BoardsLeftSidebar: React.FC = () => {
         </button>
         <button
           type="button"
+          data-testid="boards-sidebar-tab-resources"
+          className={activeTab === 'resources' ? 'is-active' : ''}
+          onClick={() => setActiveTab('resources')}
+        >
+          模具库
+        </button>
+        <button
+          type="button"
           className={activeTab === 'templates' ? 'is-active' : ''}
           onClick={() => setActiveTab('templates')}
         >
@@ -190,6 +239,7 @@ export const BoardsLeftSidebar: React.FC = () => {
                       <div className="yudao-boards-frame-title">{frame.title}</div>
                       <div className="yudao-boards-frame-sub">
                         {Math.round(frame.width)} × {Math.round(frame.height)} · {memberCount} 项
+                        {frame.breakoutGroup ? ` · ${frame.breakoutGroup.groupName}` : ''}
                       </div>
                     </div>
                   </div>
@@ -206,13 +256,23 @@ export const BoardsLeftSidebar: React.FC = () => {
             {orderedElements.map((el) => {
               const selected = selectedIds.includes(el.id);
               const label =
-                el.type === 'frame' || el.type === 'swimlane' || el.type === 'entityCard' || el.type === 'chart'
+                el.type === 'frame' ||
+                el.type === 'swimlane' ||
+                el.type === 'entityCard' ||
+                el.type === 'chart'
                   ? el.title
-                  : el.type === 'sticky' || el.type === 'shape' || el.type === 'text' || el.type === 'mindmap'
+                  : el.type === 'sticky' ||
+                      el.type === 'shape' ||
+                      el.type === 'text' ||
+                      el.type === 'mindmap'
                     ? el.text
-                    : el.type === 'connector'
-                      ? el.label || '智能连线'
-                      : el.type;
+                    : el.type === 'latex'
+                      ? el.latex
+                      : el.type === 'image'
+                        ? el.caption || el.resourceUri || '矢量图像'
+                        : el.type === 'connector'
+                          ? el.label || '智能连线'
+                          : el.type;
 
               return (
                 <div
@@ -231,6 +291,8 @@ export const BoardsLeftSidebar: React.FC = () => {
                       <BoardMindmapIcon />
                     ) : el.type === 'entityCard' ? (
                       <BoardEntityCardIcon />
+                    ) : el.type === 'latex' ? (
+                      <BoardLatexIcon />
                     ) : (
                       <BoardShapeIcon />
                     )}
@@ -257,11 +319,81 @@ export const BoardsLeftSidebar: React.FC = () => {
         </div>
       )}
 
+      {activeTab === 'resources' && (
+        <div className="yudao-boards-sidebar-section" data-testid="boards-sidebar-resources-pane">
+          <button
+            type="button"
+            className="yudao-boards-primary-block-btn"
+            onClick={() =>
+              commandService.syncExecuteCommand(OpenBoardResourceModalOperation.id, { open: true })
+            }
+          >
+            <BoardResourceStencilIcon /> 打开全屏架构模具与模板画廊
+          </button>
+
+          <input
+            type="text"
+            className="yudao-boards-sidebar-search"
+            value={resourceSearch}
+            onChange={(e) => setResourceSearch(e.target.value)}
+            placeholder="搜索图标模具 (如 Gateway, BPMN)..."
+          />
+
+          <div className="yudao-boards-sidebar-pack-chips">
+            <button
+              type="button"
+              className={resourcePack === 'all' ? 'is-active' : ''}
+              onClick={() => setResourcePack('all')}
+            >
+              全部
+            </button>
+            {BOARD_RESOURCE_STENCIL_PACKS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className={resourcePack === p.id ? 'is-active' : ''}
+                onClick={() => setResourcePack(p.id)}
+              >
+                {p.title}
+              </button>
+            ))}
+          </div>
+
+          <div className="yudao-boards-sidebar-stencil-grid">
+            {filteredStencils.map((item) => (
+              <button
+                key={item.uri}
+                type="button"
+                className="yudao-boards-sidebar-stencil-btn"
+                title={`点击插入 ${item.titleZh} (${item.uri})`}
+                onClick={() => handleInsertStencil(item.uri)}
+              >
+                <span
+                  className="yudao-boards-sidebar-stencil-svg"
+                  dangerouslySetInnerHTML={{ __html: item.svg }}
+                />
+                <span className="yudao-boards-sidebar-stencil-name">{item.titleZh}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {activeTab === 'templates' && (
         <div className="yudao-boards-sidebar-section">
           <button
             type="button"
             className="yudao-boards-primary-block-btn"
+            onClick={() =>
+              commandService.syncExecuteCommand(OpenBoardResourceModalOperation.id, { open: true })
+            }
+          >
+            <BoardResourceStencilIcon /> 浏览整板模板与静态资源模具库
+          </button>
+
+          <button
+            type="button"
+            className="yudao-boards-secondary-block-btn"
             onClick={() =>
               commandService.syncExecuteCommand(OpenBoardMermaidModalOperation.id, { open: true })
             }
@@ -307,6 +439,22 @@ export const BoardsLeftSidebar: React.FC = () => {
           >
             加载全场景架构共创示例白板
           </button>
+
+          <div className="yudao-boards-group-label">整板多画框共创模板画廊</div>
+          <div className="yudao-boards-preset-list">
+            {BOARD_SCENE_TEMPLATES.map((scene) => (
+              <button
+                key={scene.id}
+                type="button"
+                className="yudao-boards-preset-item"
+                data-testid={`sidebar-scene-${scene.id}`}
+                onClick={() => handleApplySceneTemplate(scene.id)}
+              >
+                <span>{scene.title}</span>
+                <span className="yudao-boards-tag">{scene.frameCount} 画框</span>
+              </button>
+            ))}
+          </div>
 
           <div className="yudao-boards-group-label">快速插入 Mermaid 架构预设</div>
           <div className="yudao-boards-preset-list">
