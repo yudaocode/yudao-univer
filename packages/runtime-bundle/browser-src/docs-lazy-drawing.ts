@@ -1,4 +1,5 @@
 export { UniverDocsDrawingPlugin } from '@univerjs/docs-drawing';
+import '@univerjs/docs-drawing/facade';
 export { UniverDocsDrawingUIPlugin } from '@univerjs/docs-drawing-ui';
 export { default as DocsDrawingUIEnUS } from '@univerjs/docs-drawing-ui/locale/en-US';
 export { default as DocsDrawingUIZhCN } from '@univerjs/docs-drawing-ui/locale/zh-CN';

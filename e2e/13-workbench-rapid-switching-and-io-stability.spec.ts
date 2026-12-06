@@ -204,7 +204,7 @@ test.describe('Workbench Shell Rapid 6-Suite Switching, Live IO Toggles & Univer
       expect(res.loaderUniver).toBe('1.6.3');
       expect(res.manifestUniver).toBe('1.6.3');
       expect(res.entryUniver).toBe('1.6.3');
-      expect(res.version).toBe('1.6.301');
+      expect(res.version).toBe('1.6.302');
       expect(res.cellB2).toBe(9988);
       expect(errors).toEqual([]);
     } finally {

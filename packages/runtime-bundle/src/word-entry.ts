@@ -54,6 +54,13 @@ import { UniverUIPlugin } from '@univerjs/ui';
 import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import { UniverWatermarkPlugin } from '@univerjs/watermark';
+import '@univerjs/ui/facade';
+import '@univerjs/docs/facade';
+import '@univerjs/docs-ui/facade';
+import '@univerjs/docs-drawing/facade';
+import '@univerjs/thread-comment/facade';
+import '@univerjs/docs-thread-comment/facade';
+import '@univerjs/watermark/facade';
 import {
   canRoleEditSdtControl,
   type DocInlinePlaceholderSyntax,
@@ -129,12 +136,15 @@ import {
 } from '../browser-src/shared-hooks';
 import { deepCloneSnapshot } from './history-compare';
 import { attachMountOverlays } from './mount-overlays';
+import { installSharedRuntimeFacade } from './runtime-facade';
 import type {
   DesignerMode,
   IDesignerHandle,
   IHostDatasetDefinition,
   IMountDocOptions,
 } from './types';
+
+installSharedRuntimeFacade();
 
 export {
   defaultTheme,
@@ -822,6 +832,7 @@ export function mountDoc(
   ensureDocsFindReplaceProviderRegistered(univer);
   const drawingSyncDisp = bindDocDrawingImportRender(univer.__getInjector());
 
+  installSharedRuntimeFacade();
   const embedRegistry = options.embedRegistry ?? getSharedEmbedRegistry();
   const univerAPI = attachEmbedFacade(
     FUniver.newAPI(univer),

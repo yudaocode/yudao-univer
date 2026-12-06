@@ -6,6 +6,7 @@ import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { UniverUIPlugin } from '@univerjs/ui';
 import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
+import '@univerjs/ui/facade';
 import {
   createDefaultBoardUnitData,
   createSampleArchitectureBoardData,
@@ -46,11 +47,14 @@ import {
 import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
 import { deepCloneSnapshot } from './history-compare';
 import { attachMountOverlays, readSourceText } from './mount-overlays';
+import { installSharedRuntimeFacade } from './runtime-facade';
 import type {
   DesignerMode,
   IDesignerHandle,
   IMountBoardsOptions,
 } from './types';
+
+installSharedRuntimeFacade();
 
 export {
   createDefaultBoardUnitData,
@@ -155,6 +159,7 @@ export function mountBoards(
     univer.registerPlugin(UniverBoardsUIPlugin, uiConfig);
   }
 
+  installSharedRuntimeFacade();
   const embedRegistry = options.embedRegistry ?? getSharedEmbedRegistry();
   const univerAPI = attachEmbedFacade(
     FUniver.newAPI(univer),

@@ -32,9 +32,13 @@ import { ISidebarService, UniverUIPlugin } from '@univerjs/ui';
 import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import '@univerjs/ui/facade';
+import '@univerjs/docs/facade';
+import '@univerjs/docs-ui/facade';
+import '@univerjs/engine-formula/facade';
 import '@univerjs/sheets/facade';
 import '@univerjs/sheets-ui/facade';
 import '@univerjs/sheets-formula/facade';
+import '@univerjs/sheets-formula-ui/facade';
 import '@univerjs/sheets-numfmt/facade';
 import {
   anchorCellToSheetPx,
@@ -83,7 +87,8 @@ import {
 import YudaoSheetsUIEnUS from '@yudaocode/univer-sheets-ui/locale/en-US';
 import YudaoSheetsUIZhCN from '@yudaocode/univer-sheets-ui/locale/zh-CN';
 import { distinctUntilChanged, map, merge } from 'rxjs';
-import { defaultTheme } from '../src/collab-and-automation';
+import { defaultTheme, resolveUniverLocale, resolveUniverTheme } from '../src/collab-and-automation';
+import { installSharedRuntimeFacade } from '../src/runtime-facade';
 import {
   assertValidWorkbookSnapshot,
   createEmptySnapshot,
@@ -125,8 +130,15 @@ import '@univerjs/sheets-sort-ui/lib/index.css';
 import '@univerjs/sheets-data-validation-ui/lib/index.css';
 import '@univerjs/sheets-conditional-formatting-ui/lib/index.css';
 import '@univerjs/sheets-hyper-link-ui/lib/index.css';
+import '@univerjs/sheets-note-ui/lib/index.css';
+import '@univerjs/sheets-table-ui/lib/index.css';
+import '@univerjs/thread-comment-ui/lib/index.css';
+import '@univerjs/sheets-thread-comment-ui/lib/index.css';
+import '@univerjs/sheets-crosshair-highlight/lib/index.css';
 import '@univerjs/find-replace/lib/index.css';
 import '@yudaocode/univer-sheets-ui/styles.css';
+
+installSharedRuntimeFacade();
 
 export const RUNTIME = Object.freeze({
   univer: UNIVER_BASE_VERSION,
@@ -233,7 +245,14 @@ export async function mountWorkbench(
     featureMod.SheetsFilterUIZhCN,
     featureMod.SheetsSortUIZhCN,
     featureMod.SheetsHyperLinkUIZhCN,
+    featureMod.SheetsNoteUIZhCN,
+    featureMod.SheetsCrosshairZhCN,
     featureMod.FindReplaceZhCN,
+    featureMod.SheetsTableZhCN,
+    featureMod.SheetsTableUIZhCN,
+    featureMod.ThreadCommentUIZhCN,
+    featureMod.SheetsThreadCommentZhCN,
+    featureMod.SheetsThreadCommentUIZhCN,
     YudaoSheetsUIZhCN,
     ...(options.localeOverrides ? [options.localeOverrides] : [])
   );
@@ -252,13 +271,20 @@ export async function mountWorkbench(
     featureMod.SheetsFilterUIEnUS,
     featureMod.SheetsSortUIEnUS,
     featureMod.SheetsHyperLinkUIEnUS,
+    featureMod.SheetsNoteUIEnUS,
+    featureMod.SheetsCrosshairEnUS,
     featureMod.FindReplaceEnUS,
+    featureMod.SheetsTableEnUS,
+    featureMod.SheetsTableUIEnUS,
+    featureMod.ThreadCommentUIEnUS,
+    featureMod.SheetsThreadCommentEnUS,
+    featureMod.SheetsThreadCommentUIEnUS,
     YudaoSheetsUIEnUS
   );
 
   const univer = new Univer({
-    theme: defaultTheme,
-    locale: options.locale === 'en-US' ? LocaleType.EN_US : LocaleType.ZH_CN,
+    theme: resolveUniverTheme((options as any).theme) ?? defaultTheme,
+    locale: options.locale ? resolveUniverLocale(options.locale) : LocaleType.ZH_CN,
     locales: {
       [LocaleType.ZH_CN]: zhLocale,
       [LocaleType.EN_US]: enLocale,
@@ -300,8 +326,18 @@ export async function mountWorkbench(
     univer.registerPlugin(featureMod.UniverSheetsSortUIPlugin);
     univer.registerPlugin(featureMod.UniverSheetsHyperLinkPlugin);
     univer.registerPlugin(featureMod.UniverSheetsHyperLinkUIPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsNotePlugin);
+    univer.registerPlugin(featureMod.UniverSheetsNoteUIPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsCrosshairHighlightPlugin);
     univer.registerPlugin(featureMod.UniverFindReplacePlugin);
     univer.registerPlugin(featureMod.UniverSheetsFindReplacePlugin);
+    univer.registerPlugin(featureMod.UniverSheetsTablePlugin);
+    univer.registerPlugin(featureMod.UniverSheetsTableUIPlugin);
+    univer.registerPlugin(featureMod.UniverThreadCommentPlugin);
+    univer.registerPlugin(featureMod.UniverThreadCommentUIPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsThreadCommentPlugin);
+    univer.registerPlugin(featureMod.UniverSheetsThreadCommentUIPlugin);
+    univer.registerPlugin(featureMod.UniverWatermarkPlugin);
 
     const resolvedIoAdapter: ISheetIoAdapter | undefined =
       options.ioAdapter ??
@@ -334,6 +370,7 @@ export async function mountWorkbench(
     const injector = univer.__getInjector();
     const commandService = injector.get(ICommandService);
     drawingMod.bindSheetDrawingImportRender(injector);
+    installSharedRuntimeFacade();
     const univerAPI = FUniver.newAPI(univer) as any;
     let workbook: any = null;
     let internalDepth = 0;

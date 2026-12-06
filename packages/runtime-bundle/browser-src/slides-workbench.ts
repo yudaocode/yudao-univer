@@ -17,9 +17,11 @@ import {
 } from '@yudaocode/univer-slides';
 import '@yudaocode/univer-slides/facade';
 import { UniverSlidesUIPlugin } from '@yudaocode/univer-slides-ui';
+import '@yudaocode/univer-slides-ui/facade';
 import SlidesUIEnUS from '@yudaocode/univer-slides-ui/locale/en-US';
 import SlidesUIZhCN from '@yudaocode/univer-slides-ui/locale/zh-CN';
-import { defaultTheme } from '../src/collab-and-automation';
+import { defaultTheme, resolveUniverLocale, resolveUniverTheme } from '../src/collab-and-automation';
+import { installSharedRuntimeFacade } from '../src/runtime-facade';
 import {
   BROWSER_RUNTIME_VERSION,
   type BrowserSaveToken,
@@ -47,6 +49,8 @@ import {
 import '@univerjs/design/lib/index.css';
 import '@univerjs/ui/lib/index.css';
 import '@yudaocode/univer-slides-ui/styles.css';
+
+installSharedRuntimeFacade();
 
 export const RUNTIME = Object.freeze({
   univer: UNIVER_BASE_VERSION,
@@ -104,8 +108,8 @@ export async function mountWorkbench(
   );
 
   const univer = new Univer({
-    theme: defaultTheme,
-    locale: options.locale === 'en-US' ? LocaleType.EN_US : LocaleType.ZH_CN,
+    theme: resolveUniverTheme((options as any).theme) ?? defaultTheme,
+    locale: options.locale ? resolveUniverLocale(options.locale) : LocaleType.ZH_CN,
     locales: {
       [LocaleType.ZH_CN]: mergeLocales(DesignZhCN, UIZhCN, SlidesUIZhCN),
       [LocaleType.EN_US]: mergeLocales(DesignEnUS, UIEnUS, SlidesUIEnUS),
@@ -136,6 +140,7 @@ export async function mountWorkbench(
       defaultOpenInspector: options.defaultOpenInspector ?? true,
     });
 
+    installSharedRuntimeFacade();
     const univerAPI = FUniver.newAPI(univer) as any;
     let deckUnit: any = null;
     const guard = installCommandGuard(univer, {

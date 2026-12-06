@@ -1,3 +1,4 @@
+import { Inject, Injector, Plugin, UniverInstanceType } from '@univerjs/core';
 import {
   BOARD_RESOURCE_STENCIL_PACKS,
   type IBoardResourceStencilItem,
@@ -500,4 +501,607 @@ export function getSharedStaticResourceCatalog(): IStaticResourceCatalog {
 export function resetSharedStaticResourceCatalog(): IStaticResourceCatalog {
   sharedStaticResourceCatalog = createStaticResourceCatalog();
   return sharedStaticResourceCatalog;
+}
+
+// ============================================================================
+// Cross-Document Data Resource References (`@univerjs-pro/resources` Parity)
+// ============================================================================
+
+export const RESOURCE_REF_FILE_KIND = {
+  SHEET: 'sheet',
+  DOC: 'doc',
+  SLIDE: 'slide',
+  BASE: 'base',
+  BOARD: 'board',
+  PDF: 'pdf',
+} as const;
+
+export type ResourceRefUnitType =
+  (typeof RESOURCE_REF_FILE_KIND)[keyof typeof RESOURCE_REF_FILE_KIND];
+
+export type ResourceRefErrorCode =
+  | 'INVALID_FORMAT'
+  | 'EMPTY_UNIT_ID'
+  | 'INVALID_UNIT_TYPE'
+  | 'INVALID_PART'
+  | 'MALFORMED_ENCODING';
+
+export class ResourceRefError extends Error {
+  readonly code: ResourceRefErrorCode;
+
+  constructor(code: ResourceRefErrorCode, message: string) {
+    super(message);
+    this.name = 'ResourceRefError';
+    this.code = code;
+  }
+}
+
+export interface IResourceRefRangePart {
+  kind: 'range';
+  sheetId?: string;
+  sheetName?: string;
+  range: string;
+  ref?: string;
+}
+
+export interface IResourceRefTablePart {
+  kind: 'table';
+  tableId: string;
+  viewId?: string;
+  fieldIds?: string[];
+}
+
+export type ResourceRefPart = IResourceRefRangePart | IResourceRefTablePart;
+
+export interface ResourceRefFile {
+  unitId: string;
+  type: ResourceRefUnitType;
+}
+
+export interface IResourceRef {
+  unitId: string;
+  type: ResourceRefUnitType;
+  part?: ResourceRefPart;
+}
+
+export type ResourceRefInput =
+  | string
+  | IResourceRef
+  | {
+      unitId?: string;
+      unit?:
+        | string
+        | {
+            unitId?: string;
+            selector?: string;
+            type?: ResourceRefUnitType | string;
+          };
+      type?: ResourceRefUnitType | string;
+      part?: ResourceRefPart;
+    };
+
+function normalizeDataResourceUnitType(raw: unknown): ResourceRefUnitType {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'sheet' || s === 'sheets' || s === 'excel') return RESOURCE_REF_FILE_KIND.SHEET;
+  if (s === 'doc' || s === 'docs' || s === 'word') return RESOURCE_REF_FILE_KIND.DOC;
+  if (s === 'slide' || s === 'slides') return RESOURCE_REF_FILE_KIND.SLIDE;
+  if (s === 'base' || s === 'bases') return RESOURCE_REF_FILE_KIND.BASE;
+  if (s === 'board' || s === 'boards') return RESOURCE_REF_FILE_KIND.BOARD;
+  if (s === 'pdf' || s === 'pdfs') return RESOURCE_REF_FILE_KIND.PDF;
+  throw new ResourceRefError(
+    'INVALID_UNIT_TYPE',
+    `Unsupported resource reference unit type "${String(raw)}".`
+  );
+}
+
+export function isResourceRefRangePart(part: unknown): part is IResourceRefRangePart {
+  return Boolean(
+    part &&
+      typeof part === 'object' &&
+      (part as IResourceRefRangePart).kind === 'range' &&
+      typeof (part as IResourceRefRangePart).range === 'string' &&
+      (part as IResourceRefRangePart).range.trim().length > 0
+  );
+}
+
+export function isResourceRefTablePart(part: unknown): part is IResourceRefTablePart {
+  return Boolean(
+    part &&
+      typeof part === 'object' &&
+      (part as IResourceRefTablePart).kind === 'table' &&
+      typeof (part as IResourceRefTablePart).tableId === 'string' &&
+      (part as IResourceRefTablePart).tableId.trim().length > 0
+  );
+}
+
+function normalizePart(part: ResourceRefPart | undefined): ResourceRefPart | undefined {
+  if (!part) return undefined;
+  if (isResourceRefRangePart(part)) {
+    const cleanRange = part.range.trim();
+    const sheetName = part.sheetName?.trim() || undefined;
+    const sheetId = part.sheetId?.trim() || undefined;
+    const computedRef =
+      part.ref?.trim() ||
+      (sheetName
+        ? /[\s!]/.test(sheetName)
+          ? `'${sheetName.replace(/'/g, "''")}'!${cleanRange}`
+          : `${sheetName}!${cleanRange}`
+        : cleanRange);
+    return {
+      kind: 'range',
+      ...(sheetId ? { sheetId } : {}),
+      ...(sheetName ? { sheetName } : {}),
+      range: cleanRange,
+      ref: computedRef,
+    };
+  }
+  if (isResourceRefTablePart(part)) {
+    return {
+      kind: 'table',
+      tableId: part.tableId.trim(),
+      ...(part.viewId?.trim() ? { viewId: part.viewId.trim() } : {}),
+      ...(Array.isArray(part.fieldIds) && part.fieldIds.length > 0
+        ? { fieldIds: part.fieldIds.map((f) => String(f).trim()).filter(Boolean) }
+        : {}),
+    };
+  }
+  throw new ResourceRefError(
+    'INVALID_PART',
+    `Invalid resource reference part "${JSON.stringify(part)}".`
+  );
+}
+
+/**
+ * Parses `#resource=<type>/<encodedUnitId>[?part=...]` OR `#unit=<encodedUnitId>&type=<type>[&...]`
+ * cross-document data resource references into a normalized `IResourceRef`.
+ */
+export function parseResourceRef(raw: string): IResourceRef {
+  if (typeof raw !== 'string') {
+    throw new ResourceRefError(
+      'INVALID_FORMAT',
+      `Resource reference must be a string, received "${typeof raw}".`
+    );
+  }
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('#') || trimmed.length <= 1) {
+    throw new ResourceRefError(
+      'INVALID_FORMAT',
+      `Invalid resource reference "${raw}": must start with "#resource=" or "#unit=".`
+    );
+  }
+
+  const decodeSeg = (v: string, label: string): string => {
+    try {
+      return decodeURIComponent(v);
+    } catch {
+      throw new ResourceRefError(
+        'MALFORMED_ENCODING',
+        `Malformed URI encoding for "${label}" in resource reference "${raw}".`
+      );
+    }
+  };
+
+  if (trimmed.startsWith('#resource=')) {
+    const body = trimmed.slice('#resource='.length);
+    if (!body || body.includes('#')) {
+      throw new ResourceRefError(
+        'INVALID_FORMAT',
+        `Invalid resource reference "${raw}".`
+      );
+    }
+    const qIdx = body.indexOf('?');
+    const head = qIdx >= 0 ? body.slice(0, qIdx) : body;
+    const queryStr = qIdx >= 0 ? body.slice(qIdx + 1) : '';
+
+    let unitId = '';
+    let unitType: ResourceRefUnitType;
+
+    if (head.includes('/')) {
+      const slashIdx = head.indexOf('/');
+      const rawType = decodeSeg(head.slice(0, slashIdx), 'type');
+      const rawUnitId = decodeSeg(head.slice(slashIdx + 1), 'unitId');
+      unitType = normalizeDataResourceUnitType(rawType);
+      unitId = rawUnitId.trim();
+    } else {
+      throw new ResourceRefError(
+        'INVALID_FORMAT',
+        `Invalid "#resource=" path in "${raw}"; expected "#resource=<type>/<unitId>".`
+      );
+    }
+
+    if (!unitId) {
+      throw new ResourceRefError(
+        'EMPTY_UNIT_ID',
+        `Resource reference "${raw}" has an empty unitId.`
+      );
+    }
+
+    const params: Record<string, string> = {};
+    if (queryStr) {
+      for (const seg of queryStr.split('&')) {
+        if (!seg) continue;
+        const eq = seg.indexOf('=');
+        if (eq <= 0) {
+          throw new ResourceRefError(
+            'INVALID_FORMAT',
+            `Malformed query segment "${seg}" in "${raw}".`
+          );
+        }
+        const k = decodeSeg(seg.slice(0, eq), 'key');
+        const v = decodeSeg(seg.slice(eq + 1), k);
+        params[k] = v;
+      }
+    }
+
+    const part = extractResourcePartFromParams(params, raw);
+    return {
+      unitId,
+      type: unitType,
+      ...(part ? { part } : {}),
+    };
+  }
+
+  // `#unit=<encodedUnitId>&type=<type>[&...]`
+  const body = trimmed.slice(1);
+  if (body.includes('#')) {
+    throw new ResourceRefError(
+      'INVALID_FORMAT',
+      `Unexpected extra "#" fragment in resource reference "${raw}".`
+    );
+  }
+  const params: Record<string, string> = {};
+  for (const seg of body.split('&')) {
+    if (!seg) {
+      throw new ResourceRefError('INVALID_FORMAT', `Empty segment in "${raw}".`);
+    }
+    const eq = seg.indexOf('=');
+    if (eq <= 0) {
+      throw new ResourceRefError('INVALID_FORMAT', `Malformed segment "${seg}" in "${raw}".`);
+    }
+    const k = decodeSeg(seg.slice(0, eq), 'key');
+    const v = decodeSeg(seg.slice(eq + 1), k);
+    if (k in params) {
+      throw new ResourceRefError('INVALID_FORMAT', `Duplicate parameter "${k}" in "${raw}".`);
+    }
+    params[k] = v;
+  }
+
+  const unitId = (params.unit ?? params.unitId ?? '').trim();
+  if (!unitId) {
+    throw new ResourceRefError('EMPTY_UNIT_ID', `Missing "unit" in resource reference "${raw}".`);
+  }
+  if (!params.type) {
+    throw new ResourceRefError('INVALID_UNIT_TYPE', `Missing "type" in resource reference "${raw}".`);
+  }
+  const unitType = normalizeDataResourceUnitType(params.type);
+  const part = extractResourcePartFromParams(params, raw);
+  return {
+    unitId,
+    type: unitType,
+    ...(part ? { part } : {}),
+  };
+}
+
+function extractResourcePartFromParams(
+  params: Record<string, string>,
+  rawRef: string
+): ResourceRefPart | undefined {
+  const partKind = params.part;
+  if (partKind === 'range' || (!partKind && params.range)) {
+    if (!params.range || !params.range.trim()) {
+      throw new ResourceRefError(
+        'INVALID_PART',
+        `Range resource reference "${rawRef}" requires a non-empty "range" parameter.`
+      );
+    }
+    return normalizePart({
+      kind: 'range',
+      sheetId: params.sheetId,
+      sheetName: params.sheetName,
+      range: params.range,
+      ref: params.ref,
+    });
+  }
+  if (partKind === 'table' || (!partKind && params.tableId)) {
+    if (!params.tableId || !params.tableId.trim()) {
+      throw new ResourceRefError(
+        'INVALID_PART',
+        `Table resource reference "${rawRef}" requires a non-empty "tableId" parameter.`
+      );
+    }
+    return normalizePart({
+      kind: 'table',
+      tableId: params.tableId,
+      viewId: params.viewId,
+      fieldIds: params.fieldIds ? params.fieldIds.split(',').filter(Boolean) : undefined,
+    });
+  }
+  if (partKind) {
+    throw new ResourceRefError(
+      'INVALID_PART',
+      `Unsupported resource part kind "${partKind}" in "${rawRef}".`
+    );
+  }
+  return undefined;
+}
+
+export function normalizeResourceRefInput(input: ResourceRefInput): IResourceRef {
+  if (typeof input === 'string') {
+    return parseResourceRef(input);
+  }
+  if (!input || typeof input !== 'object') {
+    throw new ResourceRefError('INVALID_FORMAT', 'Resource reference input must be a string or object.');
+  }
+  const anyIn = input as Record<string, unknown>;
+  let rawUnitId = typeof anyIn.unitId === 'string' ? anyIn.unitId : '';
+  let rawType = anyIn.type;
+
+  if (typeof anyIn.unit === 'string') {
+    rawUnitId = rawUnitId || anyIn.unit;
+  } else if (anyIn.unit && typeof anyIn.unit === 'object') {
+    const uObj = anyIn.unit as Record<string, unknown>;
+    rawUnitId =
+      rawUnitId ||
+      (typeof uObj.unitId === 'string' ? uObj.unitId : '') ||
+      (typeof uObj.selector === 'string' ? uObj.selector : '');
+    rawType = rawType ?? uObj.type;
+  }
+
+  const cleanUnitId = rawUnitId.trim();
+  if (!cleanUnitId) {
+    throw new ResourceRefError('EMPTY_UNIT_ID', 'Resource reference requires a non-empty unitId.');
+  }
+  const type = normalizeDataResourceUnitType(rawType);
+  const part = normalizePart(anyIn.part as ResourceRefPart | undefined);
+  return {
+    unitId: cleanUnitId,
+    type,
+    ...(part ? { part } : {}),
+  };
+}
+
+/**
+ * Formats a normalized `#resource=<type>/<encodedUnitId>[?part=...]` cross-document resource reference.
+ */
+export function formatResourceRef(input: ResourceRefInput): string {
+  const normalized = normalizeResourceRefInput(input);
+  const base = `#resource=${normalized.type}/${encodeURIComponent(normalized.unitId)}`;
+  if (!normalized.part) {
+    return base;
+  }
+  const query: Array<[string, string]> = [];
+  if (isResourceRefRangePart(normalized.part)) {
+    query.push(['part', 'range']);
+    if (normalized.part.sheetId) query.push(['sheetId', normalized.part.sheetId]);
+    if (normalized.part.sheetName) query.push(['sheetName', normalized.part.sheetName]);
+    query.push(['range', normalized.part.range]);
+    if (normalized.part.ref) query.push(['ref', normalized.part.ref]);
+  } else if (isResourceRefTablePart(normalized.part)) {
+    query.push(['part', 'table']);
+    query.push(['tableId', normalized.part.tableId]);
+    if (normalized.part.viewId) query.push(['viewId', normalized.part.viewId]);
+    if (normalized.part.fieldIds?.length) {
+      query.push(['fieldIds', normalized.part.fieldIds.join(',')]);
+    }
+  }
+  return `${base}?${query
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&')}`;
+}
+
+export function getResourceRefUnitKey(input: ResourceRefInput): string {
+  const normalized = normalizeResourceRefInput(input);
+  return `${normalized.type}:${normalized.unitId}`;
+}
+
+// ============================================================================
+// Referenced Chart Data Source & Embed Unit Viewer Helpers
+// ============================================================================
+
+export const RESOURCE_REF_CHART_DATA_SOURCE_KIND = 'resource-ref' as const;
+
+export const ChartDataSourceRuntimeStatus = {
+  IDLE: 'idle',
+  LOADING: 'loading',
+  READY: 'ready',
+  ERROR: 'error',
+  UNAVAILABLE: 'unavailable',
+} as const;
+
+export type ChartDataSourceRuntimeStatusValue =
+  (typeof ChartDataSourceRuntimeStatus)[keyof typeof ChartDataSourceRuntimeStatus];
+
+export interface IResourceRefChartDataSourceInput {
+  unit: {
+    selector: string;
+    type?: ResourceRefUnitType | string;
+  };
+  part: ResourceRefPart;
+}
+
+export interface IResourceRefChartDataSourceReference {
+  kind: typeof RESOURCE_REF_CHART_DATA_SOURCE_KIND;
+  ref: string;
+  unitKey: string;
+  parsed: IResourceRef;
+}
+
+export const ResourceRefChartDataSourceAdapter = {
+  toReference(input: IResourceRefChartDataSourceInput): IResourceRefChartDataSourceReference {
+    const normalized = normalizeResourceRefInput({
+      unit: {
+        selector: input.unit.selector,
+        type: input.unit.type ?? RESOURCE_REF_FILE_KIND.SHEET,
+      },
+      part: input.part,
+    });
+    const ref = formatResourceRef(normalized);
+    return {
+      kind: RESOURCE_REF_CHART_DATA_SOURCE_KIND,
+      ref,
+      unitKey: getResourceRefUnitKey(normalized),
+      parsed: normalized,
+    };
+  },
+
+  fromReference(
+    refOrObj: string | IResourceRefChartDataSourceReference
+  ): IResourceRefChartDataSourceInput {
+    const parsed =
+      typeof refOrObj === 'string' ? parseResourceRef(refOrObj) : refOrObj.parsed;
+    if (!parsed.part) {
+      throw new ResourceRefError(
+        'INVALID_PART',
+        'Chart data source reference requires a range or table part.'
+      );
+    }
+    return {
+      unit: { selector: parsed.unitId, type: parsed.type },
+      part: parsed.part,
+    };
+  },
+};
+
+export function isReferencedChartDataSource(
+  value: unknown
+): value is IResourceRefChartDataSourceReference {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      (value as IResourceRefChartDataSourceReference).kind === RESOURCE_REF_CHART_DATA_SOURCE_KIND &&
+      typeof (value as IResourceRefChartDataSourceReference).ref === 'string'
+  );
+}
+
+export class ChartDataSourceRuntimeService {
+  private readonly _sources = new Map<
+    string,
+    {
+      reference: IResourceRefChartDataSourceReference;
+      status: ChartDataSourceRuntimeStatusValue;
+      values?: unknown[][];
+    }
+  >();
+
+  registerSource(
+    input: IResourceRefChartDataSourceInput | IResourceRefChartDataSourceReference,
+    values?: unknown[][]
+  ): IResourceRefChartDataSourceReference {
+    const reference = isReferencedChartDataSource(input)
+      ? input
+      : ResourceRefChartDataSourceAdapter.toReference(input);
+    this._sources.set(reference.ref, {
+      reference,
+      status: ChartDataSourceRuntimeStatus.READY,
+      values,
+    });
+    return reference;
+  }
+
+  getSourceState(ref: string): {
+    status: ChartDataSourceRuntimeStatusValue;
+    reference?: IResourceRefChartDataSourceReference;
+    values?: unknown[][];
+  } {
+    const entry = this._sources.get(ref);
+    if (!entry) {
+      return { status: ChartDataSourceRuntimeStatus.UNAVAILABLE };
+    }
+    return {
+      status: entry.status,
+      reference: entry.reference,
+      values: entry.values,
+    };
+  }
+}
+
+export class UniverResourcesPlugin extends Plugin {
+  static override pluginName = 'UNIVER_RESOURCES_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_UNKNOWN;
+
+  constructor(
+    _config: Record<string, unknown> = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+export class UniverChartEmbedPlugin extends Plugin {
+  static override pluginName = 'UNIVER_CHART_EMBED_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_UNKNOWN;
+
+  private readonly _runtimeService = new ChartDataSourceRuntimeService();
+
+  constructor(
+    _config: Record<string, unknown> = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+
+  getRuntimeService(): ChartDataSourceRuntimeService {
+    return this._runtimeService;
+  }
+}
+
+export const ReferencedUnitSelectionKind = {
+  RANGE: 'range',
+  TABLE: 'table',
+  UNIT: 'unit',
+} as const;
+
+export const ReferencedUnitViewerStatus = {
+  IDLE: 'idle',
+  LOADING: 'loading',
+  READY: 'ready',
+  ERROR: 'error',
+} as const;
+
+export interface IReferencedDataSelectorProps {
+  value: IResourceRef | null;
+  onChange: (value: IResourceRef | null) => void;
+  className?: string;
+  mobile?: boolean;
+}
+
+export interface IReferencedUnitViewerProps {
+  resourceRef: string | IResourceRef;
+  className?: string;
+  onSelect?: (selection: IResourceRef) => void;
+}
+
+export function ReferencedUnitViewer(props: IReferencedUnitViewerProps) {
+  const resolved = normalizeResourceRefInput(props.resourceRef);
+  return {
+    componentName: 'ReferencedUnitViewer',
+    unitKey: getResourceRefUnitKey(resolved),
+    resourceRef: formatResourceRef(resolved),
+    parsed: resolved,
+    className: props.className,
+    selectPart(part: ResourceRefPart) {
+      const next: IResourceRef = { ...resolved, part: normalizePart(part) };
+      props.onSelect?.(next);
+      return next;
+    },
+  };
+}
+
+export function ReferencedDataSelector(props: IReferencedDataSelectorProps) {
+  return {
+    componentName: 'ReferencedDataSelector',
+    value: props.value,
+    formattedRef: props.value ? formatResourceRef(props.value) : null,
+    className: props.className,
+    mobile: Boolean(props.mobile),
+    select(input: ResourceRefInput | null) {
+      if (input === null) {
+        props.onChange(null);
+        return null;
+      }
+      const next = normalizeResourceRefInput(input);
+      props.onChange(next);
+      return next;
+    },
+  };
 }

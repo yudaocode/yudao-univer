@@ -56,6 +56,7 @@ import {
   type ISlideUnitData,
   renderSlidePageToSvg,
 } from '@yudaocode/univer-slides';
+import { createEmbedRegistry } from './embed-manager';
 import { deepCloneSnapshot, extractDocParagraphs } from './history-compare';
 import { getSharedStaticResourceCatalog, isStaticResourceRef } from './resource-catalog';
 import type { DesignerType } from './types';
@@ -69,6 +70,16 @@ export interface IScreenshotBounds {
   y: number;
   width: number;
   height: number;
+}
+
+export interface IScreenshotEmbeddedUnitItem {
+  id?: string;
+  targetUnitId: string;
+  targetUnitType: DesignerType;
+  snapshot: unknown;
+  bounds?: IScreenshotBounds;
+  pageId?: string;
+  subUnitId?: string;
 }
 
 export interface IUnitScreenshotOptions {
@@ -100,6 +111,49 @@ export interface IUnitScreenshotOptions {
   elementIds?: string[];
   /** Boards: exact viewport crop bounds (e.g. returned by inspectBoardConnectorRouteLint) */
   focusBounds?: IScreenshotBounds;
+  /** Cross-unit formula reference snapshots (`[Unit]Sheet!A1`) evaluated prior to screenshot rendering */
+  formulaReferenceUnits?: Record<
+    string,
+    | Partial<IWorkbookData>
+    | IBaseUnitData
+    | { unitType?: DesignerType; snapshot: unknown }
+    | unknown
+  >;
+  /** Embedded child units rendered inside host screenshot overlays */
+  embeddedUnits?:
+    | IScreenshotEmbeddedUnitItem[]
+    | Record<
+        string,
+        {
+          unitType: DesignerType;
+          snapshot: unknown;
+          bounds?: IScreenshotBounds;
+        }
+      >;
+  /** Output scale factor (clamped to `[0.1, 4]`) */
+  scale?: number;
+  /** Maximum number of pages/slides rendered in multi-page or contact-sheet output */
+  maxPages?: number;
+  /** Maximum output pixel budget (`width * height`); auto-downscales dimensions when exceeded */
+  maxPixels?: number;
+}
+
+export interface IBoardScreenshotLayoutAnalysis {
+  elementCount: number;
+  connectorCount: number;
+  overlapCount: number;
+  density: number;
+  contentBounds: IScreenshotBounds;
+  connectorLint: IBoardConnectorRouteLintReport;
+}
+
+export interface IResolvedUnitScreenshotImageAsset {
+  id: string;
+  unitType: DesignerType;
+  source: string;
+  kind: 'data-uri' | 'static-resource' | 'external-url';
+  resolvedDataUri?: string;
+  valid: boolean;
 }
 
 export interface IUnitScreenshotResult {
@@ -110,6 +164,7 @@ export interface IUnitScreenshotResult {
   height: number;
   pageCount: number;
   metadata: Record<string, unknown>;
+  layoutAnalysis?: IBoardScreenshotLayoutAnalysis;
 }
 
 function escapeXml(raw: unknown): string {
@@ -372,6 +427,33 @@ function renderExcelScreenshotSvg(
     number,
     Record<number, ICellData>
   >;
+  if (options.formulaReferenceUnits && Object.keys(options.formulaReferenceUnits).length > 0) {
+    const tempReg = createEmbedRegistry();
+    for (const [refKey, rawUnit] of Object.entries(options.formulaReferenceUnits)) {
+      if (!rawUnit || typeof rawUnit !== 'object') continue;
+      const obj = rawUnit as Record<string, unknown>;
+      if ('snapshot' in obj && obj.snapshot) {
+        tempReg.registerUnit(
+          refKey,
+          (obj.unitType as DesignerType | undefined) ?? 'excel',
+          obj.snapshot,
+          { alias: refKey }
+        );
+      } else if ('tables' in obj) {
+        tempReg.registerUnit(refKey, 'bases', rawUnit, { alias: refKey });
+      } else {
+        tempReg.registerUnit(refKey, 'excel', rawUnit, { alias: refKey });
+      }
+    }
+    for (const rowObj of Object.values(evaluatedCells)) {
+      for (const cell of Object.values(rowObj ?? {})) {
+        if (cell?.f && cell.f.includes('[')) {
+          const val = tempReg.evaluateCrossUnitFormula(cell.f);
+          cell.v = typeof val === 'boolean' ? (val ? 1 : 0) : (val as string | number);
+        }
+      }
+    }
+  }
   evaluateBasicSheetFormulas(evaluatedCells, undefined, sheet.mergeData);
 
   let startRow = 0;
@@ -781,7 +863,11 @@ function renderWordScreenshotSvg(
         .map((n) => n - 1)
         .filter((idx) => idx >= 0 && idx < pages.length)
     : pages.map((_, idx) => idx);
-  const finalIndices = selectedIndices.length > 0 ? selectedIndices : [0];
+  const cappedIndices =
+    options.maxPages && options.maxPages > 0
+      ? selectedIndices.slice(0, Math.max(1, Math.floor(options.maxPages)))
+      : selectedIndices;
+  const finalIndices = cappedIndices.length > 0 ? cappedIndices : [0];
 
   const pageGap = 20;
   const outerPad = 16;
@@ -853,7 +939,10 @@ function renderSlidesScreenshotSvg(
   // Contact sheet multi-slide grid mode
   if (options.contactSheetColumns && options.contactSheetColumns > 0) {
     const cols = Math.max(1, Math.floor(options.contactSheetColumns));
-    const items = visibleEntries;
+    const items =
+      options.maxPages && options.maxPages > 0
+        ? visibleEntries.slice(0, Math.max(1, Math.floor(options.maxPages)))
+        : visibleEntries;
     const rows = Math.max(1, Math.ceil(items.length / cols));
     const thumbScale = 0.45;
     const cellW = Math.round(slideW * thumbScale);
@@ -1228,6 +1317,62 @@ function renderBoardsScreenshotSvg(
 
   svg = svg.replace(/^<svg\b/, '<svg data-unit-screenshot="boards"');
 
+  const visibleEls = fullBoard.elementOrder
+    .map((eid) => fullBoard.elements[eid])
+    .filter((el): el is IBoardElement => Boolean(el && !el.hidden));
+  const nonConnectors = visibleEls.filter(
+    (el) => el.type !== 'connector' && el.type !== 'frame' && el.type !== 'swimlane'
+  );
+  const connectorCount = visibleEls.filter((el) => el.type === 'connector').length;
+
+  let overlapCount = 0;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let areaSum = 0;
+
+  for (let i = 0; i < nonConnectors.length; i++) {
+    const a = nonConnectors[i];
+    minX = Math.min(minX, a.x);
+    minY = Math.min(minY, a.y);
+    maxX = Math.max(maxX, a.x + a.width);
+    maxY = Math.max(maxY, a.y + a.height);
+    areaSum += Math.max(0, a.width * a.height);
+    for (let j = i + 1; j < nonConnectors.length; j++) {
+      const b = nonConnectors[j];
+      if (
+        rectsOverlapBy(
+          { x: a.x, y: a.y, width: a.width, height: a.height },
+          { x: b.x, y: b.y, width: b.width, height: b.height },
+          2
+        )
+      ) {
+        overlapCount++;
+      }
+    }
+  }
+
+  const contentBounds: IScreenshotBounds =
+    nonConnectors.length > 0 && Number.isFinite(minX)
+      ? {
+          x: round2(minX),
+          y: round2(minY),
+          width: round2(Math.max(1, maxX - minX)),
+          height: round2(Math.max(1, maxY - minY)),
+        }
+      : { x: 0, y: 0, width, height };
+  const canvasArea = Math.max(1, contentBounds.width * contentBounds.height);
+  const connectorLint = inspectBoardConnectorRouteLint(fullBoard);
+  const layoutAnalysis: IBoardScreenshotLayoutAnalysis = {
+    elementCount: visibleEls.length,
+    connectorCount,
+    overlapCount,
+    density: round2(Math.min(1, areaSum / canvasArea)),
+    contentBounds,
+    connectorLint,
+  };
+
   return {
     unitType: 'boards',
     svg,
@@ -1240,6 +1385,7 @@ function renderBoardsScreenshotSvg(
       ...(options.focusBounds ? { focusBounds: { ...options.focusBounds } } : {}),
       ...(options.frameId ? { frameId: options.frameId } : {}),
     },
+    layoutAnalysis,
   };
 }
 
@@ -1405,7 +1551,11 @@ function renderPdfScreenshotSvg(
         .map((n) => n - 1)
         .filter((idx) => idx >= 0 && idx < effectivePages.length)
     : effectivePages.map((_, idx) => idx);
-  const finalIndices = selectedIndices.length > 0 ? selectedIndices : [0];
+  const cappedPdfIndices =
+    options.maxPages && options.maxPages > 0
+      ? selectedIndices.slice(0, Math.max(1, Math.floor(options.maxPages)))
+      : selectedIndices;
+  const finalIndices = cappedPdfIndices.length > 0 ? cappedPdfIndices : [0];
 
   const pad = 16;
   const pageGap = 20;
@@ -1492,6 +1642,130 @@ function renderPdfScreenshotSvg(
   };
 }
 
+function normalizeEmbeddedUnitsOption(
+  embeddedUnits: IUnitScreenshotOptions['embeddedUnits']
+): IScreenshotEmbeddedUnitItem[] {
+  if (!embeddedUnits) return [];
+  if (Array.isArray(embeddedUnits)) return embeddedUnits;
+  return Object.entries(embeddedUnits).map(([targetUnitId, item]) => ({
+    targetUnitId,
+    targetUnitType: item.unitType,
+    snapshot: item.snapshot,
+    bounds: item.bounds,
+  }));
+}
+
+/**
+ * Inspects and resolves image / SVG / `#resource=...` assets referenced in a unit snapshot prior to screenshot export.
+ */
+export function resolveUnitScreenshotImageAssets(
+  unitType: DesignerType,
+  snapshot: unknown
+): IResolvedUnitScreenshotImageAsset[] {
+  const assets: IResolvedUnitScreenshotImageAsset[] = [];
+  const snap = (snapshot ?? {}) as Record<string, unknown>;
+  const catalog = getSharedStaticResourceCatalog();
+
+  const pushAsset = (id: string, rawSrc: unknown) => {
+    const src: string = typeof rawSrc === 'string' ? rawSrc.trim() : '';
+    if (!src) return;
+    if (isStaticResourceRef(rawSrc)) {
+      try {
+        const uri = catalog.resolveDataUri(src);
+        assets.push({
+          id,
+          unitType,
+          source: src,
+          kind: 'static-resource',
+          resolvedDataUri: uri,
+          valid: true,
+        });
+      } catch {
+        assets.push({
+          id,
+          unitType,
+          source: src,
+          kind: 'static-resource',
+          valid: false,
+        });
+      }
+      return;
+    }
+    if (src.startsWith('data:image/')) {
+      assets.push({
+        id,
+        unitType,
+        source: src,
+        kind: 'data-uri',
+        resolvedDataUri: src,
+        valid: true,
+      });
+      return;
+    }
+    assets.push({
+      id,
+      unitType,
+      source: src,
+      kind: 'external-url',
+      valid: /^https?:\/\/|^\//.test(src),
+    });
+  };
+
+  if (unitType === 'word') {
+    const drawings = (snap as Partial<IDocumentData>).drawings ?? {};
+    for (const [did, drw] of Object.entries<any>(drawings)) {
+      pushAsset(did, drw?.source ?? drw?.imageSource);
+    }
+  } else if (unitType === 'slides') {
+    const deck = snap as Partial<ISlideUnitData>;
+    for (const slide of Object.values(deck.slides ?? {})) {
+      for (const el of Object.values(slide?.elements ?? {})) {
+        if (el && (el.type === 'image' || 'src' in el)) {
+          pushAsset(el.id, (el as unknown as { src?: string }).src);
+        }
+      }
+    }
+  } else if (unitType === 'boards') {
+    const board = snap as Partial<IBoardUnitData>;
+    for (const el of Object.values(board.elements ?? {})) {
+      if (!el) continue;
+      const anyEl = el as unknown as Record<string, unknown>;
+      if (anyEl.src || anyEl.resourceUri || anyEl.uri) {
+        pushAsset(el.id, anyEl.src ?? anyEl.resourceUri ?? anyEl.uri);
+      }
+    }
+  } else if (unitType === 'pdf') {
+    const pdf = snap as Partial<IPdfUnitData>;
+    for (const pageEls of Object.values(pdf.editState?.elementsByPage ?? {})) {
+      for (const el of Object.values(pageEls ?? {})) {
+        if (el && (el.type === 'image' || el.type === 'svg')) {
+          const anyEl = el as unknown as Record<string, unknown>;
+          pushAsset(el.id, anyEl.src ?? anyEl.content);
+        }
+      }
+    }
+  } else if (unitType === 'excel') {
+    const wb = snap as Partial<IWorkbookData>;
+    for (const res of wb.resources ?? []) {
+      if (!res?.data) continue;
+      try {
+        const parsed = JSON.parse(res.data);
+        for (const sheetEntry of Object.values<any>(parsed ?? {})) {
+          for (const [did, drw] of Object.entries<any>(sheetEntry?.data ?? {})) {
+            if (drw?.source || drw?.imageSource) {
+              pushAsset(did, drw.source ?? drw.imageSource);
+            }
+          }
+        }
+      } catch {
+        // Ignore non-JSON resource blocks
+      }
+    }
+  }
+
+  return assets;
+}
+
 /**
  * Deterministically renders any of the 6 suite engines (`excel`, `word`, `pdf`, `bases`, `slides`, `boards`)
  * into a standalone vector SVG screenshot and `data:image/svg+xml;base64,...` URI in pure TypeScript.
@@ -1502,22 +1776,98 @@ export function renderUnitScreenshotSvg(
   options: IUnitScreenshotOptions = {}
 ): IUnitScreenshotResult {
   const safeSnap = (snapshot ?? {}) as Record<string, unknown>;
+  let baseResult: IUnitScreenshotResult;
   switch (unitType) {
     case 'excel':
-      return renderExcelScreenshotSvg(safeSnap as Partial<IWorkbookData>, options);
+      baseResult = renderExcelScreenshotSvg(safeSnap as Partial<IWorkbookData>, options);
+      break;
     case 'word':
-      return renderWordScreenshotSvg(safeSnap as Partial<IDocumentData>, options);
+      baseResult = renderWordScreenshotSvg(safeSnap as Partial<IDocumentData>, options);
+      break;
     case 'slides':
-      return renderSlidesScreenshotSvg(safeSnap as Partial<ISlideUnitData>, options);
+      baseResult = renderSlidesScreenshotSvg(safeSnap as Partial<ISlideUnitData>, options);
+      break;
     case 'bases':
-      return renderBasesScreenshotSvg(safeSnap as Partial<IBaseUnitData>, options);
+      baseResult = renderBasesScreenshotSvg(safeSnap as Partial<IBaseUnitData>, options);
+      break;
     case 'boards':
-      return renderBoardsScreenshotSvg(safeSnap as Partial<IBoardUnitData>, options);
+      baseResult = renderBoardsScreenshotSvg(safeSnap as Partial<IBoardUnitData>, options);
+      break;
     case 'pdf':
-      return renderPdfScreenshotSvg(safeSnap as Partial<IPdfUnitData>, options);
+      baseResult = renderPdfScreenshotSvg(safeSnap as Partial<IPdfUnitData>, options);
+      break;
     default:
       throw new Error(`Unsupported unitType for renderUnitScreenshotSvg: ${String(unitType)}`);
   }
+
+  let { svg, width, height } = baseResult;
+  const embeddedList = normalizeEmbeddedUnitsOption(options.embeddedUnits);
+  if (embeddedList.length > 0) {
+    const overlayGroups: string[] = [];
+    embeddedList.forEach((emb, idx) => {
+      const childShot = renderUnitScreenshotSvg(emb.targetUnitType, emb.snapshot);
+      const b = emb.bounds ?? {
+        x: 24 + idx * 24,
+        y: 44 + idx * 24,
+        width: Math.min(280, Math.max(120, width * 0.4)),
+        height: Math.min(180, Math.max(80, height * 0.3)),
+      };
+      const inner = namespaceSvgInternalIds(stripOuterSvgTag(childShot.svg), `emb${idx}-`);
+      overlayGroups.push(
+        `<g data-embedded-unit="${escapeXml(emb.targetUnitId)}" transform="translate(${round2(
+          b.x
+        )}, ${round2(b.y)})">` +
+          `<rect x="0" y="0" width="${round2(b.width)}" height="${round2(
+            b.height
+          )}" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1" />` +
+          `<svg x="0" y="0" width="${round2(b.width)}" height="${round2(
+            b.height
+          )}" viewBox="0 0 ${childShot.width} ${childShot.height}">${inner}</svg>` +
+          `</g>`
+      );
+    });
+    svg = svg.replace(/<\/svg>\s*$/i, `${overlayGroups.join('')}</svg>`);
+    baseResult.metadata = {
+      ...baseResult.metadata,
+      embeddedUnitCount: embeddedList.length,
+    };
+  }
+
+  const clampedScale =
+    options.scale !== undefined && Number.isFinite(options.scale)
+      ? Math.min(4, Math.max(0.1, options.scale))
+      : 1;
+  let outW = round2(width * clampedScale);
+  let outH = round2(height * clampedScale);
+
+  if (options.maxPixels !== undefined && Number.isFinite(options.maxPixels) && options.maxPixels > 0) {
+    const curPixels = outW * outH;
+    if (curPixels > options.maxPixels) {
+      const ratio = Math.sqrt(options.maxPixels / curPixels);
+      outW = Math.max(1, Math.floor(outW * ratio));
+      outH = Math.max(1, Math.floor(outH * ratio));
+    }
+  }
+
+  if (outW !== width || outH !== height || embeddedList.length > 0) {
+    svg = svg
+      .replace(/(<svg\b[^>]*?\bwidth=")[^"]*(")/, `$1${outW}$2`)
+      .replace(/(<svg\b[^>]*?\bheight=")[^"]*(")/, `$1${outH}$2`);
+    return {
+      ...baseResult,
+      svg,
+      dataUri: svgToDataUriUtf8(svg),
+      width: outW,
+      height: outH,
+      metadata: {
+        ...baseResult.metadata,
+        ...(options.scale !== undefined ? { scale: clampedScale } : {}),
+        ...(options.maxPixels !== undefined ? { maxPixels: options.maxPixels } : {}),
+      },
+    };
+  }
+
+  return baseResult;
 }
 
 // ============================================================================
@@ -1564,6 +1914,11 @@ export interface ISlideGlyphInkLintReport {
   issueCount: number;
   slidesChecked: number;
   elementsChecked: number;
+  fingerprint: string;
+  coverage: {
+    pages: string[];
+    rules: SlideGlyphInkLintRule[];
+  };
   issues: ISlideGlyphInkIssue[];
   inkBoxes: ISlideElementGlyphInkBox[];
 }
@@ -1769,6 +2124,7 @@ export function inspectSlideGlyphInkLint(
 
   const issues: ISlideGlyphInkIssue[] = [];
   const allInkBoxes: ISlideElementGlyphInkBox[] = [];
+  const coveredPages: string[] = [];
   let slidesChecked = 0;
   let elementsChecked = 0;
 
@@ -1779,6 +2135,7 @@ export function inspectSlideGlyphInkLint(
     if (!slide || slide.hidden) continue;
 
     slidesChecked++;
+    coveredPages.push(slideId);
     const orderedEls = (
       slide.elementOrder?.length ? slide.elementOrder : Object.keys(slide.elements ?? {})
     )
@@ -1888,11 +2245,29 @@ export function inspectSlideGlyphInkLint(
 
   issues.sort((a, b) => a.fingerprint.localeCompare(b.fingerprint));
 
+  const rulesCovered: SlideGlyphInkLintRule[] = [
+    'text-off-page',
+    'text-escapes-container',
+    'text-overlaps-text',
+  ];
+  const reportSeed = `${coveredPages.join(',')}|${issues.map((i) => i.fingerprint).join(';')}`;
+  let hash = 2166136261;
+  for (let i = 0; i < reportSeed.length; i++) {
+    hash ^= reportSeed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  const reportFingerprint = `slide-lint-${hash.toString(16).padStart(8, '0')}`;
+
   return {
     healthy: issues.length === 0,
     issueCount: issues.length,
     slidesChecked,
     elementsChecked,
+    fingerprint: reportFingerprint,
+    coverage: {
+      pages: coveredPages,
+      rules: rulesCovered,
+    },
     issues,
     inkBoxes: allInkBoxes,
   };

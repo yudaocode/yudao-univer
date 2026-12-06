@@ -91,8 +91,43 @@ export type {
 export type DesignerType = 'excel' | 'word' | 'pdf' | 'bases' | 'slides' | 'boards';
 export type DesignerMode = 'workbench' | 'canvas' | 'view' | 'form' | 'fill';
 export type PlaceholderSyntax = SheetPlaceholderSyntax;
-export type UniverThemePreset = 'default' | 'green';
-export type UniverSupportedLocale = 'zh-CN' | 'en-US';
+export type UniverThemePreset =
+  | 'default'
+  | 'blue'
+  | 'darkBlue'
+  | 'green'
+  | 'orange'
+  | 'purple'
+  | 'red'
+  | 'yellow'
+  | 'defaultTheme'
+  | 'blueTheme'
+  | 'darkBlueTheme'
+  | 'greenTheme'
+  | 'orangeTheme'
+  | 'purpleTheme'
+  | 'redTheme'
+  | 'yellowTheme';
+export type UniverSupportedLocale =
+  | 'en-US'
+  | 'fr-FR'
+  | 'zh-CN'
+  | 'ru-RU'
+  | 'zh-TW'
+  | 'zh-HK'
+  | 'vi-VN'
+  | 'fa-IR'
+  | 'ja-JP'
+  | 'ko-KR'
+  | 'es-ES'
+  | 'ca-ES'
+  | 'sk-SK'
+  | 'pt-BR'
+  | 'de-DE'
+  | 'it-IT'
+  | 'id-ID'
+  | 'pl-PL'
+  | 'ar-SA';
 
 export interface IHostDatasetField {
   key: string;

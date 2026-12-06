@@ -100,10 +100,29 @@ export interface IBrowserPdfViewOptions extends IMountStrictPdfViewOptions {
   mode?: 'view';
 }
 
+export type IBrowserPdfViewMountConfig = IBrowserPdfViewOptions & {
+  container: HTMLElement;
+};
+
 export async function mountPdf(
-  container: HTMLElement,
-  options: IBrowserPdfViewOptions = {}
+  containerOrConfig: HTMLElement | IBrowserPdfViewMountConfig,
+  maybeOptions: IBrowserPdfViewOptions = {}
 ) {
+  let container: HTMLElement;
+  let options: IBrowserPdfViewOptions;
+  if (
+    containerOrConfig &&
+    typeof containerOrConfig === 'object' &&
+    !(containerOrConfig instanceof HTMLElement) &&
+    'container' in containerOrConfig
+  ) {
+    const { container: extracted, ...rest } = containerOrConfig;
+    container = extracted as HTMLElement;
+    options = { ...rest, ...(maybeOptions ?? {}) };
+  } else {
+    container = containerOrConfig as HTMLElement;
+    options = maybeOptions ?? {};
+  }
   if (!(container instanceof HTMLElement)) {
     throw new BrowserPdfRuntimeError('INVALID_INPUT', 'mountPdf 需要传入有效的 HTMLElement 容器');
   }

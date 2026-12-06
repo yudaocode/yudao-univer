@@ -6,6 +6,7 @@ import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { UniverUIPlugin } from '@univerjs/ui';
 import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
+import '@univerjs/ui/facade';
 import {
   compileSlidesWithDataset,
   createDefaultSlideUnitData,
@@ -26,6 +27,7 @@ import {
   ToggleSlidesInspectorOperation,
   UniverSlidesUIPlugin,
 } from '@yudaocode/univer-slides-ui';
+import '@yudaocode/univer-slides-ui/facade';
 import SlidesUIEnUS from '@yudaocode/univer-slides-ui/locale/en-US';
 import SlidesUIZhCN from '@yudaocode/univer-slides-ui/locale/zh-CN';
 import {
@@ -43,11 +45,14 @@ import {
 import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
 import { deepCloneSnapshot } from './history-compare';
 import { attachMountOverlays, readSourceBytes, readSourceText } from './mount-overlays';
+import { installSharedRuntimeFacade } from './runtime-facade';
 import type {
   DesignerMode,
   IDesignerHandle,
   IMountSlidesOptions,
 } from './types';
+
+installSharedRuntimeFacade();
 
 export {
   compileSlidesWithDataset as compileSlideTemplate,
@@ -126,6 +131,7 @@ export function mountSlides(
     univer.registerPlugin(UniverSlidesUIPlugin, uiConfig);
   }
 
+  installSharedRuntimeFacade();
   const embedRegistry = options.embedRegistry ?? getSharedEmbedRegistry();
   const univerAPI = attachEmbedFacade(
     FUniver.newAPI(univer),

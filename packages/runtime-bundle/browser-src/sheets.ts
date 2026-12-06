@@ -32,9 +32,13 @@ import { UniverUIPlugin } from '@univerjs/ui';
 import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import '@univerjs/ui/facade';
+import '@univerjs/docs/facade';
+import '@univerjs/docs-ui/facade';
+import '@univerjs/engine-formula/facade';
 import '@univerjs/sheets/facade';
 import '@univerjs/sheets-ui/facade';
 import '@univerjs/sheets-formula/facade';
+import '@univerjs/sheets-formula-ui/facade';
 import '@univerjs/sheets-numfmt/facade';
 import {
   anchorCellToSheetPx,
@@ -96,7 +100,8 @@ import {
 } from '@yudaocode/univer-sheets';
 import '@yudaocode/univer-sheets/facade';
 import { distinctUntilChanged, map, merge } from 'rxjs';
-import { defaultTheme } from '../src/collab-and-automation';
+import { defaultTheme, resolveUniverLocale, resolveUniverTheme } from '../src/collab-and-automation';
+import { installSharedRuntimeFacade } from '../src/runtime-facade';
 import {
   assertValidWorkbookSnapshot,
   BROWSER_RUNTIME_VERSION,
@@ -131,7 +136,14 @@ import '@univerjs/sheets-sort-ui/lib/index.css';
 import '@univerjs/sheets-data-validation-ui/lib/index.css';
 import '@univerjs/sheets-conditional-formatting-ui/lib/index.css';
 import '@univerjs/sheets-hyper-link-ui/lib/index.css';
+import '@univerjs/sheets-note-ui/lib/index.css';
+import '@univerjs/sheets-table-ui/lib/index.css';
+import '@univerjs/thread-comment-ui/lib/index.css';
+import '@univerjs/sheets-thread-comment-ui/lib/index.css';
+import '@univerjs/sheets-crosshair-highlight/lib/index.css';
 import '@univerjs/find-replace/lib/index.css';
+
+installSharedRuntimeFacade();
 
 export const RUNTIME = Object.freeze({
   univer: UNIVER_BASE_VERSION,
@@ -440,11 +452,10 @@ export async function mountWorkbook(
     data = options.prepareSnapshot(data, { mode });
   }
 
-  const withDrawing = mode === 'edit' || Boolean(options.renderChart) || workbookUsesDrawings(data);
-  const withFeatures = mode === 'edit' || workbookUsesFeatures(data);
-
-  const drawingMod = withDrawing ? await import('./sheets-lazy-drawing') : null;
-  const featureMod = withFeatures ? await import('./sheets-lazy-features') : null;
+  void workbookUsesDrawings;
+  void workbookUsesFeatures;
+  const drawingMod = await import('./sheets-lazy-drawing');
+  const featureMod = await import('./sheets-lazy-features');
 
   const zhLocale = mergeLocales(
     DesignZhCN,
@@ -454,17 +465,21 @@ export async function mountWorkbook(
     SheetsUIZhCN,
     SheetsFormulaUIZhCN,
     SheetsNumfmtUIZhCN,
-    ...(drawingMod ? [drawingMod.DrawingUIZhCN, drawingMod.SheetsDrawingUIZhCN] : []),
-    ...(featureMod
-      ? [
-          featureMod.SheetsCFUIZhCN,
-          featureMod.SheetsDVUIZhCN,
-          featureMod.SheetsFilterUIZhCN,
-          featureMod.SheetsSortUIZhCN,
-          featureMod.SheetsHyperLinkUIZhCN,
-          featureMod.FindReplaceZhCN,
-        ]
-      : [])
+    drawingMod.DrawingUIZhCN,
+    drawingMod.SheetsDrawingUIZhCN,
+    featureMod.SheetsCFUIZhCN,
+    featureMod.SheetsDVUIZhCN,
+    featureMod.SheetsFilterUIZhCN,
+    featureMod.SheetsSortUIZhCN,
+    featureMod.SheetsHyperLinkUIZhCN,
+    featureMod.SheetsNoteUIZhCN,
+    featureMod.SheetsCrosshairZhCN,
+    featureMod.FindReplaceZhCN,
+    featureMod.SheetsTableZhCN,
+    featureMod.SheetsTableUIZhCN,
+    featureMod.ThreadCommentUIZhCN,
+    featureMod.SheetsThreadCommentZhCN,
+    featureMod.SheetsThreadCommentUIZhCN
   );
   const enLocale = mergeLocales(
     DesignEnUS,
@@ -474,22 +489,26 @@ export async function mountWorkbook(
     SheetsUIEnUS,
     SheetsFormulaUIEnUS,
     SheetsNumfmtUIEnUS,
-    ...(drawingMod ? [drawingMod.DrawingUIEnUS, drawingMod.SheetsDrawingUIEnUS] : []),
-    ...(featureMod
-      ? [
-          featureMod.SheetsCFUIEnUS,
-          featureMod.SheetsDVUIEnUS,
-          featureMod.SheetsFilterUIEnUS,
-          featureMod.SheetsSortUIEnUS,
-          featureMod.SheetsHyperLinkUIEnUS,
-          featureMod.FindReplaceEnUS,
-        ]
-      : [])
+    drawingMod.DrawingUIEnUS,
+    drawingMod.SheetsDrawingUIEnUS,
+    featureMod.SheetsCFUIEnUS,
+    featureMod.SheetsDVUIEnUS,
+    featureMod.SheetsFilterUIEnUS,
+    featureMod.SheetsSortUIEnUS,
+    featureMod.SheetsHyperLinkUIEnUS,
+    featureMod.SheetsNoteUIEnUS,
+    featureMod.SheetsCrosshairEnUS,
+    featureMod.FindReplaceEnUS,
+    featureMod.SheetsTableEnUS,
+    featureMod.SheetsTableUIEnUS,
+    featureMod.ThreadCommentUIEnUS,
+    featureMod.SheetsThreadCommentEnUS,
+    featureMod.SheetsThreadCommentUIEnUS
   );
 
   const univer = new Univer({
-    theme: defaultTheme,
-    locale: options.locale === 'en-US' ? LocaleType.EN_US : LocaleType.ZH_CN,
+    theme: resolveUniverTheme((options as any).theme) ?? defaultTheme,
+    locale: options.locale ? resolveUniverLocale(options.locale) : LocaleType.ZH_CN,
     locales: {
       [LocaleType.ZH_CN]: zhLocale,
       [LocaleType.EN_US]: enLocale,
@@ -544,8 +563,18 @@ export async function mountWorkbook(
       univer.registerPlugin(featureMod.UniverSheetsSortUIPlugin);
       univer.registerPlugin(featureMod.UniverSheetsHyperLinkPlugin);
       univer.registerPlugin(featureMod.UniverSheetsHyperLinkUIPlugin);
+      univer.registerPlugin(featureMod.UniverSheetsNotePlugin);
+      univer.registerPlugin(featureMod.UniverSheetsNoteUIPlugin);
+      univer.registerPlugin(featureMod.UniverSheetsCrosshairHighlightPlugin);
       univer.registerPlugin(featureMod.UniverFindReplacePlugin);
       univer.registerPlugin(featureMod.UniverSheetsFindReplacePlugin);
+      univer.registerPlugin(featureMod.UniverSheetsTablePlugin);
+      univer.registerPlugin(featureMod.UniverSheetsTableUIPlugin);
+      univer.registerPlugin(featureMod.UniverThreadCommentPlugin);
+      univer.registerPlugin(featureMod.UniverThreadCommentUIPlugin);
+      univer.registerPlugin(featureMod.UniverSheetsThreadCommentPlugin);
+      univer.registerPlugin(featureMod.UniverSheetsThreadCommentUIPlugin);
+      univer.registerPlugin(featureMod.UniverWatermarkPlugin);
     }
 
     const cellMetaLayout: SheetCellMetaLayout = options.cellMetaLayout ?? 'nested';
@@ -579,6 +608,7 @@ export async function mountWorkbook(
     const commandService = injector.get(ICommandService);
     drawingMod?.bindSheetDrawingImportRender(injector);
     const templateService = injector.get(ISheetTemplateService);
+    installSharedRuntimeFacade();
     const univerAPI = FUniver.newAPI(univer) as any;
     let workbook: any = null;
 

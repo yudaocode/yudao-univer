@@ -163,6 +163,51 @@ export interface IBoundHtmlViewHandle extends IHtmlDataBindingEngine {
   querySelectorAll(selector: string): any[];
 }
 
+export interface IWindowUniverBindingBridge {
+  subscribeCellById(
+    elementId: string,
+    callback: (state: IBoundCellState) => void
+  ): () => void;
+  subscribeRangeById(
+    elementId: string,
+    callback: (state: IBoundRangeState) => void
+  ): () => void;
+  getCellState(specOrElementId: string): IBoundCellState;
+  getRangeState(specOrElementId: string): IBoundRangeState;
+  setCellValue(specOrElementId: string, value: unknown): void;
+  insertRowsWithValues(rangeSpecOrElementId: string, rows: unknown[][]): IInsertRowsResult;
+}
+
+export interface IRenderHtmlViewOptions {
+  container: HTMLElement;
+  html: string;
+  loadEngine?: (
+    unitId: string,
+    signal?: AbortSignal
+  ) =>
+    | Promise<IHtmlDataBindingEngine | Partial<IWorkbookData> | IBaseUnitData>
+    | IHtmlDataBindingEngine
+    | Partial<IWorkbookData>
+    | IBaseUnitData;
+  engine?: IHtmlDataBindingEngine;
+  onError?: (error: Error) => void;
+  signal?: AbortSignal;
+  targetWindow?: Record<string, unknown>;
+}
+
+export interface IRenderedHtmlViewHandle {
+  readonly container: HTMLElement;
+  readonly engine: IHtmlDataBindingEngine;
+  readonly bindingBridge: IWindowUniverBindingBridge;
+  flush(): void;
+  prepareToLeave(): void;
+  resume(): void;
+  inspect: {
+    open(): IHtmlDataBindingInspection & { opened: true };
+  };
+  dispose(): void;
+}
+
 interface IDomElementLike {
   tagName?: string;
   nodeName?: string;
@@ -242,6 +287,16 @@ function escapeHtml(raw: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function safeDecodeBindingSegment(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw.includes('%')) return raw;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
 }
 
 function readDomAttr(el: IDomElementLike, attrName: string, datasetKey: string): string | null {
@@ -875,8 +930,12 @@ export function createHtmlDataBindingEngine(
         reason: `Invalid Base cell spec "${rawSpec}": expected "base:<unitId>:<tableId>:<recordId>:<fieldId>".`,
       };
     }
-    const [, unitToken, tableToken, recordToken, ...fieldParts] = parts;
-    const fieldToken = fieldParts.join(':').trim();
+    const [, rawUnitToken, rawTableToken, rawRecordToken, ...fieldParts] = parts;
+    const unitToken = safeDecodeBindingSegment(rawUnitToken) ?? rawUnitToken;
+    const tableToken = safeDecodeBindingSegment(rawTableToken) ?? rawTableToken;
+    const recordToken = safeDecodeBindingSegment(rawRecordToken) ?? rawRecordToken;
+    const rawFieldToken = fieldParts.join(':').trim();
+    const fieldToken = safeDecodeBindingSegment(rawFieldToken) ?? rawFieldToken;
     const base =
       bases.get(unitToken) ??
       Array.from(bases.values()).find((b) => b.id === unitToken || b.name === unitToken);
@@ -956,14 +1015,14 @@ export function createHtmlDataBindingEngine(
         const colonIdx = left.indexOf(':');
         if (colonIdx > 0) {
           return {
-            unitToken: left.slice(0, colonIdx).trim(),
-            sheetToken: left.slice(colonIdx + 1).trim(),
+            unitToken: safeDecodeBindingSegment(left.slice(0, colonIdx).trim()),
+            sheetToken: safeDecodeBindingSegment(left.slice(colonIdx + 1).trim()),
             refToken,
           };
         }
       }
       return {
-        sheetToken: left,
+        sheetToken: safeDecodeBindingSegment(left),
         refToken,
       };
     }
@@ -980,28 +1039,33 @@ export function createHtmlDataBindingEngine(
       if (a1ToCellCoords(segments[0]) && a1ToCellCoords(segments[1])) {
         return { refToken: `${segments[0]}:${segments[1]}` };
       }
-      return { sheetToken: segments[0], refToken: segments[1] };
+      return { sheetToken: safeDecodeBindingSegment(segments[0]), refToken: segments[1] };
     }
     if (segments.length === 3) {
       // Either `unitId:sheetId:A1` OR `sheetId:A1:D10`
+      const decodedSeg0 = safeDecodeBindingSegment(segments[0]) ?? segments[0];
       if (
         !workbooks.has(segments[0]) &&
+        !workbooks.has(decodedSeg0) &&
         a1ToCellCoords(segments[1]) &&
         a1ToCellCoords(segments[2])
       ) {
-        return { sheetToken: segments[0], refToken: `${segments[1]}:${segments[2]}` };
+        return {
+          sheetToken: decodedSeg0,
+          refToken: `${segments[1]}:${segments[2]}`,
+        };
       }
       return {
-        unitToken: segments[0],
-        sheetToken: segments[1],
+        unitToken: decodedSeg0,
+        sheetToken: safeDecodeBindingSegment(segments[1]),
         refToken: segments[2],
       };
     }
     if (segments.length === 4) {
       // `unitId:sheetId:A1:D10`
       return {
-        unitToken: segments[0],
-        sheetToken: segments[1],
+        unitToken: safeDecodeBindingSegment(segments[0]),
+        sheetToken: safeDecodeBindingSegment(segments[1]),
         refToken: `${segments[2]}:${segments[3]}`,
       };
     }
@@ -2091,5 +2155,379 @@ export function mountBoundHtmlView(
         engine.dispose();
       }
     },
+  };
+}
+
+function findDomElementByIdInContainers(
+  containers: Iterable<IDomElementLike>,
+  elementId: string,
+  targetWindow?: Record<string, unknown>
+): IDomElementLike | null {
+  const cleanId = elementId.trim().replace(/^#/, '');
+  if (!cleanId) return null;
+
+  for (const container of containers) {
+    if (container.id === cleanId || readDomAttr(container, 'id', 'id') === cleanId) {
+      return container;
+    }
+    if (typeof container.querySelector === 'function') {
+      try {
+        const hit = container.querySelector(`#${cleanId}`) as IDomElementLike | null;
+        if (hit) return hit;
+      } catch {
+        // Fallback to manual tree walk below
+      }
+    }
+    let found: IDomElementLike | null = null;
+    walkDomSubtree(container, (node) => {
+      if (found) return;
+      if (node.id === cleanId || readDomAttr(node, 'id', 'id') === cleanId) {
+        found = node;
+      }
+    });
+    if (found) return found;
+  }
+
+  const docLike = (targetWindow?.document ?? (globalThis as Record<string, unknown>).document) as
+    | { getElementById?: (id: string) => unknown }
+    | undefined;
+  if (docLike && typeof docLike.getElementById === 'function') {
+    const byId = docLike.getElementById(cleanId) as IDomElementLike | null;
+    if (byId) return byId;
+  }
+
+  return null;
+}
+
+function readCellBindingSpecFromElement(el: IDomElementLike): string | null {
+  return (
+    readDomAttr(el, 'data-univer-cell-subscribe', 'univerCellSubscribe') ??
+    readDomAttr(el, 'data-univer-cell-text', 'univerCellText') ??
+    readDomAttr(el, 'data-univer-cell-model', 'univerCellModel') ??
+    readDomAttr(el, 'data-univer-cell', 'univerCell')
+  );
+}
+
+function readRangeBindingSpecFromElement(el: IDomElementLike): string | null {
+  return (
+    readDomAttr(el, 'data-univer-range-subscribe', 'univerRangeSubscribe') ??
+    readDomAttr(el, 'data-univer-range-text', 'univerRangeText') ??
+    readDomAttr(el, 'data-univer-range', 'univerRange')
+  );
+}
+
+/**
+ * Installs a `window.univerBinding` bridge over an `IHtmlDataBindingEngine`,
+ * emitting initial state synchronously upon `subscribeCellById` / `subscribeRangeById` registration
+ * and emitting subsequent updates whenever bound cell/range values change.
+ */
+export function installWindowUniverBindingBridge(
+  engine: IHtmlDataBindingEngine,
+  options?: {
+    targetWindow?: Record<string, unknown>;
+    containers?: Iterable<HTMLElement>;
+  }
+): {
+  bridge: IWindowUniverBindingBridge;
+  dispose: () => void;
+} {
+  const hostObj =
+    options?.targetWindow ??
+    (typeof window !== 'undefined'
+      ? (window as unknown as Record<string, unknown>)
+      : (globalThis as unknown as Record<string, unknown>));
+  const hadPrevious = Object.prototype.hasOwnProperty.call(hostObj, 'univerBinding');
+  const previousBridge = hostObj.univerBinding;
+  const activeDisposers = new Set<() => void>();
+
+  const getContainers = (): IDomElementLike[] => {
+    const list: IDomElementLike[] = [];
+    if (options?.containers) {
+      for (const c of options.containers) {
+        list.push(c as unknown as IDomElementLike);
+      }
+    }
+    return list;
+  };
+
+  const resolveCellSpecOrElement = (specOrElementId: string): string => {
+    const el = findDomElementByIdInContainers(getContainers(), specOrElementId, hostObj);
+    if (el) {
+      const attrSpec = readCellBindingSpecFromElement(el);
+      if (attrSpec) return attrSpec;
+    }
+    return specOrElementId;
+  };
+
+  const resolveRangeSpecOrElement = (specOrElementId: string): string => {
+    const el = findDomElementByIdInContainers(getContainers(), specOrElementId, hostObj);
+    if (el) {
+      const attrSpec = readRangeBindingSpecFromElement(el);
+      if (attrSpec) return attrSpec;
+    }
+    return specOrElementId;
+  };
+
+  const bridge: IWindowUniverBindingBridge = {
+    subscribeCellById(elementId, callback) {
+      const el = findDomElementByIdInContainers(getContainers(), elementId, hostObj);
+      const spec = el ? readCellBindingSpecFromElement(el) : null;
+      const resolvedSpec = spec ?? elementId;
+      const initialState = engine.getCellState(resolvedSpec);
+      callback(initialState);
+      const unsub = engine.onCellChange(resolvedSpec, callback);
+      activeDisposers.add(unsub);
+      return () => {
+        activeDisposers.delete(unsub);
+        unsub();
+      };
+    },
+
+    subscribeRangeById(elementId, callback) {
+      const el = findDomElementByIdInContainers(getContainers(), elementId, hostObj);
+      const spec = el ? readRangeBindingSpecFromElement(el) : null;
+      const resolvedSpec = spec ?? elementId;
+      const initialState = engine.getRangeState(resolvedSpec);
+      callback(initialState);
+      const unsub = engine.onRangeChange(resolvedSpec, callback);
+      activeDisposers.add(unsub);
+      return () => {
+        activeDisposers.delete(unsub);
+        unsub();
+      };
+    },
+
+    getCellState(specOrElementId) {
+      return engine.getCellState(resolveCellSpecOrElement(specOrElementId));
+    },
+
+    getRangeState(specOrElementId) {
+      return engine.getRangeState(resolveRangeSpecOrElement(specOrElementId));
+    },
+
+    setCellValue(specOrElementId, value) {
+      engine.setCellValue(resolveCellSpecOrElement(specOrElementId), value);
+    },
+
+    insertRowsWithValues(rangeSpecOrElementId, rows) {
+      return engine.insertRowsWithValues(resolveRangeSpecOrElement(rangeSpecOrElementId), rows);
+    },
+  };
+
+  hostObj.univerBinding = bridge;
+
+  return {
+    bridge,
+    dispose() {
+      for (const unsub of Array.from(activeDisposers)) {
+        unsub();
+      }
+      activeDisposers.clear();
+      if (hostObj.univerBinding === bridge) {
+        if (hadPrevious) {
+          hostObj.univerBinding = previousBridge;
+        } else {
+          delete hostObj.univerBinding;
+        }
+      }
+    },
+  };
+}
+
+function extractUnitIdsFromBindingHtml(html: string): string[] {
+  const parsedRoot = new HeadlessBoundElement('DIV');
+  parsedRoot.innerHTML = html;
+  const unitIds = new Set<string>();
+
+  for (const def of BINDING_ATTR_DEFS) {
+    const matched = collectMatchingDomElements([parsedRoot], def.attr, def.datasetKey);
+    for (const { rawSpec } of matched) {
+      const trimmed = rawSpec.trim();
+      if (!trimmed) continue;
+      if (trimmed.startsWith('base:')) {
+        const parts = trimmed.split(':');
+        if (parts[1]) {
+          const decoded = safeDecodeBindingSegment(parts[1].trim());
+          if (decoded) unitIds.add(decoded);
+        }
+        continue;
+      }
+      const bangIdx = trimmed.lastIndexOf('!');
+      if (bangIdx > 0) {
+        const left = trimmed.slice(0, bangIdx).trim();
+        if (!left.startsWith("'")) {
+          const colonIdx = left.indexOf(':');
+          if (colonIdx > 0) {
+            const decoded = safeDecodeBindingSegment(left.slice(0, colonIdx).trim());
+            if (decoded) unitIds.add(decoded);
+          }
+        }
+        continue;
+      }
+      const segs = trimmed.split(':').map((s) => s.trim());
+      if (segs.length === 4) {
+        const decoded = safeDecodeBindingSegment(segs[0]);
+        if (decoded) unitIds.add(decoded);
+      } else if (segs.length === 3) {
+        const isSheetRange = Boolean(a1ToCellCoords(segs[1]) && a1ToCellCoords(segs[2]));
+        if (!isSheetRange) {
+          const decoded = safeDecodeBindingSegment(segs[0]);
+          if (decoded) unitIds.add(decoded);
+        }
+      }
+    }
+  }
+
+  return Array.from(unitIds);
+}
+
+function isHtmlDataBindingEngineInstance(val: unknown): val is IHtmlDataBindingEngine {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      typeof (val as IHtmlDataBindingEngine).getCellState === 'function' &&
+      typeof (val as IHtmlDataBindingEngine).bindContainer === 'function'
+  );
+}
+
+function createBindingAbortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error) {
+    return signal.reason;
+  }
+  if (typeof DOMException === 'function') {
+    return new DOMException('HTML view rendering was aborted.', 'AbortError');
+  }
+  const err = new Error('HTML view rendering was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+/**
+ * Renders an isolated/bound HTML view with async `loadEngine(unitId, signal)` resolution,
+ * `AbortSignal` cancellation, `window.univerBinding` bridge installation, and `{ flush, prepareToLeave, resume, inspect: { open }, dispose }`.
+ */
+export async function renderHtmlView(
+  options: IRenderHtmlViewOptions
+): Promise<IRenderedHtmlViewHandle> {
+  const { container, html, loadEngine, onError, signal, targetWindow } = options;
+
+  if (signal?.aborted) {
+    throw createBindingAbortError(signal);
+  }
+
+  let primaryEngine: IHtmlDataBindingEngine | null = options.engine ?? null;
+  let ownsEngine = !options.engine;
+
+  if (loadEngine) {
+    const referencedUnitIds = extractUnitIdsFromBindingHtml(html);
+    const unitIdsToLoad = referencedUnitIds.length > 0 ? referencedUnitIds : ['default'];
+
+    for (const uid of unitIdsToLoad) {
+      if (signal?.aborted) {
+        if (ownsEngine && primaryEngine) primaryEngine.dispose();
+        throw createBindingAbortError(signal);
+      }
+
+      try {
+        const loaded = await loadEngine(uid, signal);
+        if (signal?.aborted) {
+          if (ownsEngine && primaryEngine) primaryEngine.dispose();
+          throw createBindingAbortError(signal);
+        }
+
+        if (isHtmlDataBindingEngineInstance(loaded)) {
+          if (!primaryEngine) {
+            primaryEngine = loaded;
+            ownsEngine = false;
+          } else if (primaryEngine !== loaded) {
+            const snap = loaded.getWorkbookSnapshot(uid) ?? loaded.getWorkbookSnapshot();
+            if (snap) {
+              primaryEngine.registerWorkbook(uid, snap);
+            }
+            const baseSnap = loaded.getBaseSnapshot(uid) ?? loaded.getBaseSnapshot();
+            if (baseSnap) {
+              primaryEngine.registerBase(uid, baseSnap);
+            }
+          }
+        } else if (loaded && typeof loaded === 'object') {
+          if (!primaryEngine) {
+            primaryEngine = createHtmlDataBindingEngine();
+            ownsEngine = true;
+          }
+          if ('tables' in (loaded as Record<string, unknown>)) {
+            const baseSnap = loaded as IBaseUnitData;
+            primaryEngine.registerBase(uid === 'default' ? baseSnap.id || uid : uid, baseSnap);
+          } else {
+            const wbSnap = loaded as Partial<IWorkbookData>;
+            primaryEngine.registerWorkbook(uid === 'default' ? wbSnap.id || uid : uid, wbSnap);
+          }
+        }
+      } catch (err) {
+        if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          if (ownsEngine && primaryEngine) primaryEngine.dispose();
+          throw err instanceof Error ? err : createBindingAbortError(signal);
+        }
+        const normalizedErr = err instanceof Error ? err : new Error(String(err));
+        if (onError) {
+          onError(normalizedErr);
+        } else {
+          if (ownsEngine && primaryEngine) primaryEngine.dispose();
+          throw normalizedErr;
+        }
+      }
+    }
+  }
+
+  if (signal?.aborted) {
+    if (ownsEngine && primaryEngine) primaryEngine.dispose();
+    throw createBindingAbortError(signal);
+  }
+
+  const finalEngine = primaryEngine ?? createHtmlDataBindingEngine();
+  const mounted = mountBoundHtmlView(container, {
+    html,
+    engine: finalEngine,
+  });
+
+  const bridgeHandle = installWindowUniverBindingBridge(finalEngine, {
+    targetWindow,
+    containers: [container],
+  });
+
+  let disposed = false;
+  const disposeView = () => {
+    if (disposed) return;
+    disposed = true;
+    signal?.removeEventListener?.('abort', onAbort);
+    bridgeHandle.dispose();
+    mounted.dispose();
+    if (ownsEngine) {
+      finalEngine.dispose();
+    }
+  };
+
+  const onAbort = () => {
+    disposeView();
+  };
+  signal?.addEventListener?.('abort', onAbort, { once: true });
+
+  return {
+    container,
+    engine: finalEngine,
+    bindingBridge: bridgeHandle.bridge,
+    flush: () => mounted.flush(),
+    prepareToLeave: () => mounted.prepareToLeave(),
+    resume: () => mounted.resume(),
+    inspect: {
+      open() {
+        const domLike = container as unknown as IDomElementLike;
+        domLike.setAttribute?.('data-univer-inspect-open', 'true');
+        return {
+          ...mounted.inspect(),
+          opened: true as const,
+        };
+      },
+    },
+    dispose: disposeView,
   };
 }

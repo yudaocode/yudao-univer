@@ -45,21 +45,37 @@ import {
 } from './history-compare';
 import type { DesignerType } from './types';
 
-export type WorktreeStatus = 'draft' | 'ready' | 'merged' | 'discarded';
+export type WorktreeStatus = 'draft' | 'ready' | 'merged' | 'partially-merged' | 'discarded';
 export type WorktreeConflictStrategy = 'fail' | 'ours' | 'theirs';
 
 export interface IWorktreeCommitRecord {
   revision: number;
+  unitId?: string;
   summary: string;
   author: string;
   timestamp: string;
   changeset: IUnitDiffEntry[];
 }
 
+export interface IWorktreeUnitState<TSnapshot = unknown> {
+  unitId: string;
+  unitType: DesignerType;
+  baselineRevision: number;
+  draftHeadRevision: number;
+  readyHeadRevision: number | null;
+  baselineSnapshot: TSnapshot;
+  draftSnapshot: TSnapshot;
+  readySnapshot: TSnapshot | null;
+  mergedSnapshot: TSnapshot | null;
+  commits: IWorktreeCommitRecord[];
+}
+
 export interface IWorktreeRecord<TSnapshot = unknown> {
   id: string;
   unitId: string;
   unitType: DesignerType;
+  unitIds: string[];
+  units: Record<string, IWorktreeUnitState>;
   author: string;
   status: WorktreeStatus;
   baselineRevision: number;
@@ -74,7 +90,14 @@ export interface IWorktreeRecord<TSnapshot = unknown> {
   updatedAt: string;
 }
 
-export interface ICreateWorktreeOptions<TSnapshot = unknown> {
+export interface IWorktreeUnitInit<TSnapshot = unknown> {
+  unitId: string;
+  unitType: DesignerType;
+  baselineSnapshot: TSnapshot;
+  baselineRevision?: number;
+}
+
+export interface ICreateSingleUnitWorktreeOptions<TSnapshot = unknown> {
   id?: string;
   unitId: string;
   unitType: DesignerType;
@@ -83,8 +106,28 @@ export interface ICreateWorktreeOptions<TSnapshot = unknown> {
   author?: string;
 }
 
+export interface ICreateMultiUnitWorktreeOptions {
+  id?: string;
+  units:
+    | IWorktreeUnitInit[]
+    | Record<
+        string,
+        {
+          unitType: DesignerType;
+          baselineSnapshot: unknown;
+          baselineRevision?: number;
+        }
+      >;
+  author?: string;
+}
+
+export type ICreateWorktreeOptions<TSnapshot = unknown> =
+  | ICreateSingleUnitWorktreeOptions<TSnapshot>
+  | ICreateMultiUnitWorktreeOptions;
+
 export interface IWorktreeMergeConflict {
   key: string;
+  unitId?: string;
   unitType: DesignerType;
   targetType: UnitDiffTargetType;
   location: IUnitDiffLocation;
@@ -104,23 +147,40 @@ export interface IWorktreeMergeEvaluation<TSnapshot = unknown> {
   conflicts: IWorktreeMergeConflict[];
 }
 
+export interface IWorktreeMultiUnitMergeEvaluation {
+  worktreeId: string;
+  canAutoMerge: boolean;
+  unitIds: string[];
+  unitEvaluations: Record<string, IWorktreeMergeEvaluation>;
+  conflicts: IWorktreeMergeConflict[];
+}
+
 export interface IWorktreeMergeOptions {
   conflictStrategy?: WorktreeConflictStrategy;
 }
 
 export interface IWorktreeMergeResult<TSnapshot = unknown> {
   merged: boolean;
+  partiallyMerged?: boolean;
   status: WorktreeStatus;
   mergedSnapshot: TSnapshot;
   appliedChanges: IUnitDiffEntry[];
   conflicts: IWorktreeMergeConflict[];
   resolvedStrategy?: WorktreeConflictStrategy;
+  mergedUnitIds?: string[];
+  failedUnitId?: string;
+  unitResults?: Record<string, IWorktreeMergeResult>;
+  mergedSnapshotsByUnitId?: Record<string, unknown>;
 }
 
 export interface IWorktreeManager {
   createWorktree<TSnapshot = unknown>(
     options: ICreateWorktreeOptions<TSnapshot>
   ): IWorktreeRecord<TSnapshot>;
+  addUnitToWorktree<TSnapshot = unknown>(
+    worktreeId: string,
+    unitInit: IWorktreeUnitInit<TSnapshot>
+  ): IWorktreeRecord;
   getWorktree<TSnapshot = unknown>(worktreeId: string): IWorktreeRecord<TSnapshot>;
   listWorktrees(unitId?: string): IWorktreeRecord[];
   commit<TSnapshot = unknown>(
@@ -129,6 +189,13 @@ export interface IWorktreeManager {
     summary?: string,
     author?: string
   ): IWorktreeRecord<TSnapshot>;
+  commitUnit<TSnapshot = unknown>(
+    worktreeId: string,
+    unitId: string,
+    nextSnapshot: TSnapshot,
+    summary?: string,
+    author?: string
+  ): IWorktreeRecord;
   markReady<TSnapshot = unknown>(worktreeId: string): IWorktreeRecord<TSnapshot>;
   reopenWorktree<TSnapshot = unknown>(worktreeId: string): IWorktreeRecord<TSnapshot>;
   discardWorktree<TSnapshot = unknown>(worktreeId: string): IWorktreeRecord<TSnapshot>;
@@ -136,6 +203,15 @@ export interface IWorktreeManager {
     worktreeId: string,
     latestTrunkSnapshot: TSnapshot
   ): IWorktreeMergeEvaluation<TSnapshot>;
+  evaluateUnitMerge<TSnapshot = unknown>(
+    worktreeId: string,
+    unitId: string,
+    latestTrunkSnapshot: TSnapshot
+  ): IWorktreeMergeEvaluation<TSnapshot>;
+  evaluateWorktreeMerge(
+    worktreeId: string,
+    trunkSnapshotsByUnitId: Record<string, unknown>
+  ): IWorktreeMultiUnitMergeEvaluation;
   mergeWorktree<TSnapshot = unknown>(
     worktreeId: string,
     latestTrunkSnapshot: TSnapshot,
@@ -2880,29 +2956,149 @@ export function createWorktreeManager(): IWorktreeManager {
     return wt;
   }
 
+  function requireWorktreeUnit(wt: IWorktreeRecord, unitId: string): IWorktreeUnitState {
+    const unitState = wt.units[unitId];
+    if (!unitState) {
+      throw new Error(`Unit "${unitId}" is not registered in worktree "${wt.id}".`);
+    }
+    return unitState;
+  }
+
+  function syncPrimaryUnitFields(wt: IWorktreeRecord): void {
+    const primary = wt.units[wt.unitId];
+    if (!primary) return;
+    wt.baselineRevision = primary.baselineRevision;
+    wt.draftHeadRevision = primary.draftHeadRevision;
+    wt.readyHeadRevision = primary.readyHeadRevision;
+    wt.baselineSnapshot = deepCloneSnapshot(primary.baselineSnapshot);
+    wt.draftSnapshot = deepCloneSnapshot(primary.draftSnapshot);
+    wt.readySnapshot =
+      primary.readySnapshot !== null ? deepCloneSnapshot(primary.readySnapshot) : null;
+    wt.mergedSnapshot =
+      primary.mergedSnapshot !== null ? deepCloneSnapshot(primary.mergedSnapshot) : null;
+  }
+
+  function normalizeCreateUnits(
+    options: ICreateWorktreeOptions<any>
+  ): IWorktreeUnitInit<any>[] {
+    if ('units' in options && options.units) {
+      if (Array.isArray(options.units)) {
+        return options.units;
+      }
+      return Object.entries(options.units).map(([unitId, u]) => ({
+        unitId,
+        unitType: u.unitType,
+        baselineSnapshot: u.baselineSnapshot,
+        baselineRevision: u.baselineRevision,
+      }));
+    }
+    const single = options as ICreateSingleUnitWorktreeOptions<any>;
+    return [
+      {
+        unitId: single.unitId,
+        unitType: single.unitType,
+        baselineSnapshot: single.baselineSnapshot,
+        baselineRevision: single.baselineRevision,
+      },
+    ];
+  }
+
+  function evaluateUnitMergeOverloaded<TSnapshot = unknown>(
+    worktreeId: string,
+    latestTrunkSnapshot: TSnapshot
+  ): IWorktreeMergeEvaluation<TSnapshot>;
+  function evaluateUnitMergeOverloaded<TSnapshot = unknown>(
+    worktreeId: string,
+    unitId: string,
+    latestTrunkSnapshot: TSnapshot
+  ): IWorktreeMergeEvaluation<TSnapshot>;
+  function evaluateUnitMergeOverloaded<TSnapshot = unknown>(
+    worktreeId: string,
+    unitIdOrTrunk: string | TSnapshot,
+    maybeTrunk?: TSnapshot
+  ): IWorktreeMergeEvaluation<TSnapshot> {
+    const wt = requireWorktree(worktreeId);
+    const hasExplicitUnitId = arguments.length >= 3 && typeof unitIdOrTrunk === 'string';
+    const targetUnitId = hasExplicitUnitId ? (unitIdOrTrunk as string) : wt.unitId;
+    const latestTrunkSnapshot = (hasExplicitUnitId ? maybeTrunk : unitIdOrTrunk) as TSnapshot;
+
+    const unitState = requireWorktreeUnit(wt, targetUnitId);
+    const sourceHead = (unitState.readySnapshot ?? unitState.draftSnapshot) as TSnapshot;
+    const result = runThreeWayMerge<TSnapshot>(
+      unitState.unitType,
+      unitState.baselineSnapshot as TSnapshot,
+      sourceHead,
+      latestTrunkSnapshot,
+      'none'
+    );
+
+    return {
+      worktreeId: wt.id,
+      unitId: unitState.unitId,
+      unitType: unitState.unitType,
+      canAutoMerge: result.conflicts.length === 0,
+      mergedPreview: result.mergedPreview,
+      appliedChanges: result.appliedChanges,
+      conflicts: result.conflicts.map((c) => ({ ...c, unitId: unitState.unitId })),
+    };
+  }
+
   return {
     createWorktree<TSnapshot = unknown>(
       options: ICreateWorktreeOptions<TSnapshot>
     ): IWorktreeRecord<TSnapshot> {
-      const id = options.id ?? `wt-${options.unitId}-${nextCounter++}`;
+      const unitInits = normalizeCreateUnits(options);
+      if (unitInits.length === 0) {
+        throw new Error('createWorktree requires at least one unit.');
+      }
+      const primaryInit = unitInits[0];
+      const id = options.id ?? `wt-${primaryInit.unitId}-${nextCounter++}`;
       if (worktrees.has(id)) {
         throw new Error(`Worktree "${id}" already exists.`);
       }
       const now = new Date().toISOString();
-      const baseRev = options.baselineRevision ?? 0;
-      const clonedBase = deepCloneSnapshot(options.baselineSnapshot);
+      const unitIds: string[] = [];
+      const unitsMap: Record<string, IWorktreeUnitState> = {};
 
+      for (const init of unitInits) {
+        const uid = init.unitId.trim();
+        if (!uid) {
+          throw new Error('Worktree unitId cannot be empty.');
+        }
+        if (unitsMap[uid]) {
+          throw new Error(`Duplicate unitId "${uid}" in worktree "${id}".`);
+        }
+        const baseRev = init.baselineRevision ?? 0;
+        const clonedBase = deepCloneSnapshot(init.baselineSnapshot);
+        unitIds.push(uid);
+        unitsMap[uid] = {
+          unitId: uid,
+          unitType: init.unitType,
+          baselineRevision: baseRev,
+          draftHeadRevision: baseRev,
+          readyHeadRevision: null,
+          baselineSnapshot: clonedBase,
+          draftSnapshot: deepCloneSnapshot(clonedBase),
+          readySnapshot: null,
+          mergedSnapshot: null,
+          commits: [],
+        };
+      }
+
+      const primaryUnit = unitsMap[unitIds[0]];
       const record: IWorktreeRecord<TSnapshot> = {
         id,
-        unitId: options.unitId,
-        unitType: options.unitType,
+        unitId: primaryUnit.unitId,
+        unitType: primaryUnit.unitType,
+        unitIds,
+        units: unitsMap,
         author: options.author ?? 'agent',
         status: 'draft',
-        baselineRevision: baseRev,
-        draftHeadRevision: baseRev,
+        baselineRevision: primaryUnit.baselineRevision,
+        draftHeadRevision: primaryUnit.draftHeadRevision,
         readyHeadRevision: null,
-        baselineSnapshot: clonedBase,
-        draftSnapshot: deepCloneSnapshot(clonedBase),
+        baselineSnapshot: deepCloneSnapshot(primaryUnit.baselineSnapshot) as TSnapshot,
+        draftSnapshot: deepCloneSnapshot(primaryUnit.draftSnapshot) as TSnapshot,
         readySnapshot: null,
         mergedSnapshot: null,
         commits: [],
@@ -2914,13 +3110,54 @@ export function createWorktreeManager(): IWorktreeManager {
       return deepCloneSnapshot(record);
     },
 
+    addUnitToWorktree<TSnapshot = unknown>(
+      worktreeId: string,
+      unitInit: IWorktreeUnitInit<TSnapshot>
+    ): IWorktreeRecord {
+      const wt = requireWorktree(worktreeId);
+      if (wt.status === 'ready') {
+        throw new Error(
+          `Worktree "${worktreeId}" is in "ready" status and frozen against edits. Call reopenWorktree("${worktreeId}") before adding units.`
+        );
+      }
+      if (wt.status !== 'draft') {
+        throw new Error(`Cannot add unit to worktree "${worktreeId}" in "${wt.status}" status.`);
+      }
+      const uid = unitInit.unitId.trim();
+      if (!uid) {
+        throw new Error('addUnitToWorktree requires a non-empty unitId.');
+      }
+      if (wt.units[uid]) {
+        throw new Error(`Unit "${uid}" already exists in worktree "${worktreeId}".`);
+      }
+      const baseRev = unitInit.baselineRevision ?? 0;
+      const clonedBase = deepCloneSnapshot(unitInit.baselineSnapshot);
+      wt.unitIds.push(uid);
+      wt.units[uid] = {
+        unitId: uid,
+        unitType: unitInit.unitType,
+        baselineRevision: baseRev,
+        draftHeadRevision: baseRev,
+        readyHeadRevision: null,
+        baselineSnapshot: clonedBase,
+        draftSnapshot: deepCloneSnapshot(clonedBase),
+        readySnapshot: null,
+        mergedSnapshot: null,
+        commits: [],
+      };
+      wt.updatedAt = new Date().toISOString();
+      return deepCloneSnapshot(wt);
+    },
+
     getWorktree<TSnapshot = unknown>(worktreeId: string): IWorktreeRecord<TSnapshot> {
       return deepCloneSnapshot(requireWorktree(worktreeId)) as IWorktreeRecord<TSnapshot>;
     },
 
     listWorktrees(unitId?: string): IWorktreeRecord[] {
       const all = Array.from(worktrees.values());
-      const filtered = unitId ? all.filter((wt) => wt.unitId === unitId) : all;
+      const filtered = unitId
+        ? all.filter((wt) => wt.unitId === unitId || wt.unitIds.includes(unitId))
+        : all;
       return filtered.map((wt) => deepCloneSnapshot(wt));
     },
 
@@ -2931,31 +3168,53 @@ export function createWorktreeManager(): IWorktreeManager {
       author?: string
     ): IWorktreeRecord<TSnapshot> {
       const wt = requireWorktree(worktreeId);
+      return this.commitUnit(
+        worktreeId,
+        wt.unitId,
+        nextSnapshot,
+        summary,
+        author
+      ) as IWorktreeRecord<TSnapshot>;
+    },
+
+    commitUnit<TSnapshot = unknown>(
+      worktreeId: string,
+      unitId: string,
+      nextSnapshot: TSnapshot,
+      summary = 'Update draft',
+      author?: string
+    ): IWorktreeRecord {
+      const wt = requireWorktree(worktreeId);
       if (wt.status === 'ready') {
         throw new Error(
           `Worktree "${worktreeId}" is in "ready" status and frozen against edits. Call reopenWorktree("${worktreeId}") before committing.`
         );
       }
-      if (wt.status !== 'draft') {
+      if (wt.status !== 'draft' && wt.status !== 'partially-merged') {
         throw new Error(`Cannot commit to worktree "${worktreeId}" in "${wt.status}" status.`);
       }
 
-      const diff = compareUnitSnapshots(wt.unitType, wt.draftSnapshot, nextSnapshot);
-      const nextRevision = wt.draftHeadRevision + 1;
+      const unitState = requireWorktreeUnit(wt, unitId);
+      const diff = compareUnitSnapshots(unitState.unitType, unitState.draftSnapshot, nextSnapshot);
+      const nextRevision = unitState.draftHeadRevision + 1;
       const now = new Date().toISOString();
 
-      wt.draftHeadRevision = nextRevision;
-      wt.draftSnapshot = deepCloneSnapshot(nextSnapshot);
-      wt.updatedAt = now;
-      wt.commits.push({
+      unitState.draftHeadRevision = nextRevision;
+      unitState.draftSnapshot = deepCloneSnapshot(nextSnapshot);
+      const commitRec: IWorktreeCommitRecord = {
         revision: nextRevision,
+        unitId: unitState.unitId,
         summary,
         author: author ?? wt.author,
         timestamp: now,
         changeset: diff.entries,
-      });
+      };
+      unitState.commits.push(commitRec);
+      wt.commits.push(deepCloneSnapshot(commitRec));
+      wt.updatedAt = now;
+      syncPrimaryUnitFields(wt);
 
-      return deepCloneSnapshot(wt) as IWorktreeRecord<TSnapshot>;
+      return deepCloneSnapshot(wt);
     },
 
     markReady<TSnapshot = unknown>(worktreeId: string): IWorktreeRecord<TSnapshot> {
@@ -2963,10 +3222,15 @@ export function createWorktreeManager(): IWorktreeManager {
       if (wt.status === 'merged' || wt.status === 'discarded') {
         throw new Error(`Cannot mark "${wt.status}" worktree "${worktreeId}" as ready.`);
       }
-      wt.readyHeadRevision = wt.draftHeadRevision;
-      wt.readySnapshot = deepCloneSnapshot(wt.draftSnapshot);
+      for (const uid of wt.unitIds) {
+        const u = wt.units[uid];
+        if (!u) continue;
+        u.readyHeadRevision = u.draftHeadRevision;
+        u.readySnapshot = deepCloneSnapshot(u.draftSnapshot);
+      }
       wt.status = 'ready';
       wt.updatedAt = new Date().toISOString();
+      syncPrimaryUnitFields(wt);
       return deepCloneSnapshot(wt) as IWorktreeRecord<TSnapshot>;
     },
 
@@ -2975,10 +3239,15 @@ export function createWorktreeManager(): IWorktreeManager {
       if (wt.status === 'merged' || wt.status === 'discarded') {
         throw new Error(`Cannot reopen "${wt.status}" worktree "${worktreeId}".`);
       }
+      for (const uid of wt.unitIds) {
+        const u = wt.units[uid];
+        if (!u) continue;
+        u.readyHeadRevision = null;
+        u.readySnapshot = null;
+      }
       wt.status = 'draft';
-      wt.readyHeadRevision = null;
-      wt.readySnapshot = null;
       wt.updatedAt = new Date().toISOString();
+      syncPrimaryUnitFields(wt);
       return deepCloneSnapshot(wt) as IWorktreeRecord<TSnapshot>;
     },
 
@@ -2992,28 +3261,33 @@ export function createWorktreeManager(): IWorktreeManager {
       return deepCloneSnapshot(wt) as IWorktreeRecord<TSnapshot>;
     },
 
-    evaluateUnitMerge<TSnapshot = unknown>(
+    evaluateUnitMerge: evaluateUnitMergeOverloaded,
+
+    evaluateWorktreeMerge(
       worktreeId: string,
-      latestTrunkSnapshot: TSnapshot
-    ): IWorktreeMergeEvaluation<TSnapshot> {
+      trunkSnapshotsByUnitId: Record<string, unknown>
+    ): IWorktreeMultiUnitMergeEvaluation {
       const wt = requireWorktree(worktreeId);
-      const sourceHead = (wt.readySnapshot ?? wt.draftSnapshot) as TSnapshot;
-      const result = runThreeWayMerge<TSnapshot>(
-        wt.unitType,
-        wt.baselineSnapshot as TSnapshot,
-        sourceHead,
-        latestTrunkSnapshot,
-        'none'
-      );
+      const unitEvaluations: Record<string, IWorktreeMergeEvaluation> = {};
+      const allConflicts: IWorktreeMergeConflict[] = [];
+      let canAutoMerge = true;
+
+      for (const uid of wt.unitIds) {
+        const trunkSnap = trunkSnapshotsByUnitId[uid];
+        const evaluation = evaluateUnitMergeOverloaded(worktreeId, uid, trunkSnap);
+        unitEvaluations[uid] = evaluation;
+        if (!evaluation.canAutoMerge) {
+          canAutoMerge = false;
+          allConflicts.push(...evaluation.conflicts);
+        }
+      }
 
       return {
         worktreeId: wt.id,
-        unitId: wt.unitId,
-        unitType: wt.unitType,
-        canAutoMerge: result.conflicts.length === 0,
-        mergedPreview: result.mergedPreview,
-        appliedChanges: result.appliedChanges,
-        conflicts: result.conflicts,
+        canAutoMerge,
+        unitIds: [...wt.unitIds],
+        unitEvaluations,
+        conflicts: allConflicts,
       };
     },
 
@@ -3031,13 +3305,170 @@ export function createWorktreeManager(): IWorktreeManager {
       }
 
       const strategy: WorktreeConflictStrategy = options?.conflictStrategy ?? 'fail';
-      const sourceHead = (wt.readySnapshot ?? wt.draftSnapshot) as TSnapshot;
       const conflictWinner =
         strategy === 'ours' ? 'ours' : strategy === 'theirs' ? 'theirs' : 'none';
 
+      const trunkObj =
+        latestTrunkSnapshot && typeof latestTrunkSnapshot === 'object'
+          ? (latestTrunkSnapshot as Record<string, unknown>)
+          : null;
+      const unwrappedUnitsObj =
+        trunkObj &&
+        trunkObj.units &&
+        typeof trunkObj.units === 'object' &&
+        !Array.isArray(trunkObj.units)
+          ? (trunkObj.units as Record<string, unknown>)
+          : null;
+      const isMultiUnitTrunkMap =
+        wt.unitIds.length > 1 ||
+        Boolean(unwrappedUnitsObj) ||
+        Boolean(
+          trunkObj &&
+            !Array.isArray(trunkObj) &&
+            wt.unitIds.every((uid) => Object.prototype.hasOwnProperty.call(trunkObj, uid)) &&
+            !('sheets' in trunkObj) &&
+            !('body' in trunkObj) &&
+            !('document' in trunkObj) &&
+            !('slides' in trunkObj) &&
+            !('tables' in trunkObj) &&
+            !('elements' in trunkObj)
+        );
+
+      if (isMultiUnitTrunkMap) {
+        const trunkMap = (unwrappedUnitsObj ?? trunkObj ?? {}) as Record<string, unknown>;
+        const resolveTrunkUnitSnap = (entry: unknown): unknown => {
+          if (
+            entry &&
+            typeof entry === 'object' &&
+            !Array.isArray(entry) &&
+            'snapshot' in (entry as Record<string, unknown>)
+          ) {
+            return (entry as { snapshot: unknown }).snapshot;
+          }
+          return entry;
+        };
+        const mergedUnitIds: string[] = [];
+        const unitResults: Record<string, IWorktreeMergeResult> = {};
+        const mergedSnapshotsByUnitId: Record<string, unknown> = {};
+        const allApplied: IUnitDiffEntry[] = [];
+        const allConflicts: IWorktreeMergeConflict[] = [];
+        let failedUnitId: string | undefined;
+
+        for (const uid of wt.unitIds) {
+          const uState = requireWorktreeUnit(wt, uid);
+          if (uState.mergedSnapshot !== null) {
+            mergedUnitIds.push(uid);
+            mergedSnapshotsByUnitId[uid] = deepCloneSnapshot(uState.mergedSnapshot);
+            continue;
+          }
+
+          if (!Object.prototype.hasOwnProperty.call(trunkMap, uid)) {
+            failedUnitId = uid;
+            const missingConflict: IWorktreeMergeConflict = {
+              key: `unit:${uid}:missing-trunk`,
+              unitId: uid,
+              unitType: uState.unitType,
+              targetType: 'property',
+              location: { path: uid },
+              baselineValue: null,
+              draftValue: null,
+              trunkValue: undefined,
+              message: `Missing latest trunk snapshot for unit "${uid}" during multi-unit worktree merge.`,
+            };
+            allConflicts.push(missingConflict);
+            unitResults[uid] = {
+              merged: false,
+              status: wt.status,
+              mergedSnapshot: uState.draftSnapshot,
+              appliedChanges: [],
+              conflicts: [missingConflict],
+            };
+            break;
+          }
+
+          const sourceHead = uState.readySnapshot ?? uState.draftSnapshot;
+          const res = runThreeWayMerge(
+            uState.unitType,
+            uState.baselineSnapshot,
+            sourceHead,
+            resolveTrunkUnitSnap(trunkMap[uid]),
+            conflictWinner
+          );
+          const taggedConflicts = res.conflicts.map((c) => ({ ...c, unitId: uid }));
+
+          if (taggedConflicts.length > 0 && strategy === 'fail') {
+            failedUnitId = uid;
+            allConflicts.push(...taggedConflicts);
+            unitResults[uid] = {
+              merged: false,
+              status: wt.status,
+              mergedSnapshot: res.mergedPreview,
+              appliedChanges: res.appliedChanges,
+              conflicts: taggedConflicts,
+            };
+            break;
+          }
+
+          uState.mergedSnapshot = deepCloneSnapshot(res.mergedPreview);
+          mergedUnitIds.push(uid);
+          mergedSnapshotsByUnitId[uid] = deepCloneSnapshot(res.mergedPreview);
+          allApplied.push(...res.appliedChanges);
+          allConflicts.push(...taggedConflicts);
+          unitResults[uid] = {
+            merged: true,
+            status: 'merged',
+            mergedSnapshot: deepCloneSnapshot(res.mergedPreview),
+            appliedChanges: res.appliedChanges,
+            conflicts: taggedConflicts,
+            resolvedStrategy: taggedConflicts.length > 0 ? strategy : undefined,
+          };
+        }
+
+        wt.updatedAt = new Date().toISOString();
+
+        if (failedUnitId) {
+          if (mergedUnitIds.length > 0) {
+            wt.status = 'partially-merged';
+          }
+          syncPrimaryUnitFields(wt);
+          return {
+            merged: false,
+            partiallyMerged: mergedUnitIds.length > 0,
+            status: wt.status,
+            mergedSnapshot: (mergedSnapshotsByUnitId[wt.unitId] ??
+              wt.draftSnapshot) as TSnapshot,
+            appliedChanges: allApplied,
+            conflicts: allConflicts,
+            mergedUnitIds,
+            failedUnitId,
+            unitResults,
+            mergedSnapshotsByUnitId,
+          };
+        }
+
+        wt.status = 'merged';
+        syncPrimaryUnitFields(wt);
+        return {
+          merged: true,
+          partiallyMerged: false,
+          status: 'merged',
+          mergedSnapshot: (mergedSnapshotsByUnitId[wt.unitId] ??
+            wt.mergedSnapshot) as TSnapshot,
+          appliedChanges: allApplied,
+          conflicts: allConflicts,
+          resolvedStrategy: allConflicts.length > 0 ? strategy : undefined,
+          mergedUnitIds,
+          unitResults,
+          mergedSnapshotsByUnitId,
+        };
+      }
+
+      const primaryUnit = requireWorktreeUnit(wt, wt.unitId);
+      const sourceHead = (primaryUnit.readySnapshot ?? primaryUnit.draftSnapshot) as TSnapshot;
+
       const result = runThreeWayMerge<TSnapshot>(
-        wt.unitType,
-        wt.baselineSnapshot as TSnapshot,
+        primaryUnit.unitType,
+        primaryUnit.baselineSnapshot as TSnapshot,
         sourceHead,
         latestTrunkSnapshot,
         conflictWinner
@@ -3053,9 +3484,10 @@ export function createWorktreeManager(): IWorktreeManager {
         };
       }
 
+      primaryUnit.mergedSnapshot = deepCloneSnapshot(result.mergedPreview);
       wt.status = 'merged';
-      wt.mergedSnapshot = deepCloneSnapshot(result.mergedPreview);
       wt.updatedAt = new Date().toISOString();
+      syncPrimaryUnitFields(wt);
 
       return {
         merged: true,
@@ -3064,7 +3496,128 @@ export function createWorktreeManager(): IWorktreeManager {
         appliedChanges: result.appliedChanges,
         conflicts: result.conflicts,
         resolvedStrategy: result.conflicts.length > 0 ? strategy : undefined,
+        mergedUnitIds: [wt.unitId],
       };
     },
+  };
+}
+
+export interface IWorktreeContentInspectionCommandOptions {
+  worktreeManager: IWorktreeManager;
+  getTrunkUnit: (
+    unitId: string
+  ) => { unitType: DesignerType; snapshot: unknown; revision?: number } | undefined;
+}
+
+export interface IWorktreeContentInspectionTarget {
+  source: 'trunk' | 'worktree';
+  worktreeId?: string;
+  unitId: string;
+  unitType: DesignerType;
+  revision: number;
+  snapshot: unknown;
+}
+
+/**
+ * CLI / Agent content-inspection command guard requiring an explicit `--trunk` or `--worktree <id>` target flag.
+ */
+export function createWorktreeContentInspectionCommand(
+  options: IWorktreeContentInspectionCommandOptions
+) {
+  function parseArgs(argv: string[]): {
+    trunk: boolean;
+    worktreeId?: string;
+    unitId?: string;
+  } {
+    let trunk = false;
+    let worktreeId: string | undefined;
+    let unitId: string | undefined;
+
+    for (let i = 0; i < argv.length; i++) {
+      const arg = argv[i];
+      if (arg === '--trunk') {
+        trunk = true;
+      } else if (arg === '--worktree') {
+        worktreeId = argv[++i];
+      } else if (arg.startsWith('--worktree=')) {
+        worktreeId = arg.slice('--worktree='.length);
+      } else if (arg === '--unit' || arg === '--unit-id') {
+        unitId = argv[++i];
+      } else if (arg.startsWith('--unit=')) {
+        unitId = arg.slice('--unit='.length);
+      } else if (arg.startsWith('--unit-id=')) {
+        unitId = arg.slice('--unit-id='.length);
+      } else if (!arg.startsWith('-') && !unitId) {
+        unitId = arg;
+      }
+    }
+
+    return { trunk, worktreeId, unitId };
+  }
+
+  function execute(
+    argvOrInput:
+      | string[]
+      | {
+          trunk?: boolean;
+          worktreeId?: string;
+          unitId?: string;
+        }
+  ): IWorktreeContentInspectionTarget {
+    const parsed = Array.isArray(argvOrInput) ? parseArgs(argvOrInput) : argvOrInput;
+    const isTrunk = Boolean(parsed.trunk);
+    const wtId = parsed.worktreeId?.trim() || undefined;
+
+    if (!isTrunk && !wtId) {
+      throw new Error(
+        'Explicit inspection target required: specify either "--trunk" or "--worktree <id>".'
+      );
+    }
+    if (isTrunk && wtId) {
+      throw new Error(
+        'Conflicting inspection target flags: cannot specify both "--trunk" and "--worktree <id>".'
+      );
+    }
+
+    if (isTrunk) {
+      const uid = parsed.unitId?.trim();
+      if (!uid) {
+        throw new Error('Trunk inspection requires a target unitId ("--unit <unitId>").');
+      }
+      const trunkUnit = options.getTrunkUnit(uid);
+      if (!trunkUnit) {
+        throw new Error(`Trunk unit "${uid}" was not found.`);
+      }
+      return {
+        source: 'trunk',
+        unitId: uid,
+        unitType: trunkUnit.unitType,
+        revision: trunkUnit.revision ?? 0,
+        snapshot: deepCloneSnapshot(trunkUnit.snapshot),
+      };
+    }
+
+    const wt = options.worktreeManager.getWorktree(wtId!);
+    const targetUnitId = parsed.unitId?.trim() || wt.unitId;
+    const unitState = wt.units[targetUnitId];
+    if (!unitState) {
+      throw new Error(`Unit "${targetUnitId}" does not exist in worktree "${wtId}".`);
+    }
+    const effectiveSnapshot = unitState.readySnapshot ?? unitState.draftSnapshot;
+    const effectiveRev = unitState.readyHeadRevision ?? unitState.draftHeadRevision;
+
+    return {
+      source: 'worktree',
+      worktreeId: wt.id,
+      unitId: unitState.unitId,
+      unitType: unitState.unitType,
+      revision: effectiveRev,
+      snapshot: deepCloneSnapshot(effectiveSnapshot),
+    };
+  }
+
+  return {
+    parseArgs,
+    execute,
   };
 }

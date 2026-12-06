@@ -167,6 +167,13 @@ const WorkbenchShell: React.FC = () => {
     }
 
     setTab(nextTab);
+    try {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('view', nextTab);
+      window.history.replaceState(null, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+    } catch {
+      // Ignore history replace failures in restricted sandboxes
+    }
 
     if (nextTab === 'pdfs-pure') {
       setPdfDatasetBinding(false);

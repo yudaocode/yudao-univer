@@ -109,6 +109,16 @@ export interface IObjectPermissionItem {
   memberIds?: string[];
 }
 
+export interface IObjectPermissionFailure {
+  objectId: string;
+  reason: string;
+}
+
+export interface ISetObjectPermissionsResult {
+  failed: IObjectPermissionFailure[];
+  refreshError: string | null;
+}
+
 export interface IChangesetOperationItem {
   kind: string;
   targetAuthorId?: string;
@@ -157,7 +167,24 @@ export interface IPermissionEngine {
     action: UnitAction,
     userContext?: IWatermarkUserContext
   ): IResolvedWatermark;
-  setObjectPermissions(unitId: string, items: IObjectPermissionItem[]): void;
+  setObjectPermissions(
+    unitId: string,
+    items: IObjectPermissionItem[],
+    options?: { onRefresh?: () => void }
+  ): ISetObjectPermissionsResult;
+  setPoint(unitId: string, action: UnitAction, allowed: boolean): void;
+  getEntityPermission(
+    unitId: string,
+    objectId: string,
+    userId?: string,
+    context?: IUnitPermissionContext
+  ): { objectId: string; policy: ObjectPermissionPolicy; editable: boolean; ownerId?: string; memberIds?: string[] };
+  getElementPermission(
+    unitId: string,
+    elementId: string,
+    userId?: string,
+    context?: IUnitPermissionContext
+  ): { objectId: string; policy: ObjectPermissionPolicy; editable: boolean; ownerId?: string; memberIds?: string[] };
   getObjectPermission(unitId: string, objectId: string): IObjectPermissionItem | undefined;
   canPerformUnitAction(
     unitId: string,
@@ -826,34 +853,114 @@ export function createPermissionEngine(
       };
     },
 
-    setObjectPermissions(unitId, items) {
+    setObjectPermissions(unitId, items, setOptions) {
       const unitObjects = objectNodesByUnit.get(unitId) ?? new Map<string, IStoredObjectNode>();
+      const failed: IObjectPermissionFailure[] = [];
+
+      if (!Array.isArray(items)) {
+        return {
+          failed: [{ objectId: '', reason: 'items must be an array.' }],
+          refreshError: null,
+        };
+      }
+
       for (const item of items) {
-        const existing = unitObjects.get(item.objectId);
+        const rawObjectId = typeof item?.objectId === 'string' ? item.objectId.trim() : '';
+        if (!rawObjectId) {
+          failed.push({
+            objectId: String(item?.objectId ?? ''),
+            reason: 'objectId must be a non-empty string.',
+          });
+          continue;
+        }
+
+        const policy = item.policy;
+        if (
+          policy !== null &&
+          policy !== 'all' &&
+          policy !== 'owner' &&
+          policy !== 'members'
+        ) {
+          failed.push({
+            objectId: rawObjectId,
+            reason: `Invalid collaborator policy "${String(policy)}"; expected "all", "owner", "members", or null.`,
+          });
+          continue;
+        }
+
+        if (policy === 'members' && item.memberIds !== undefined && !Array.isArray(item.memberIds)) {
+          failed.push({
+            objectId: rawObjectId,
+            reason: 'memberIds must be an array of collaborator userIds when policy is "members".',
+          });
+          continue;
+        }
+
+        const existing = unitObjects.get(rawObjectId);
         const parentObjectId =
           item.parentObjectId !== undefined ? item.parentObjectId : existing?.parentObjectId;
 
-        if (item.policy === null) {
+        if (policy === null) {
           if (parentObjectId) {
-            unitObjects.set(item.objectId, {
-              objectId: item.objectId,
+            unitObjects.set(rawObjectId, {
+              objectId: rawObjectId,
               parentObjectId,
               policy: null,
             });
           } else {
-            unitObjects.delete(item.objectId);
+            unitObjects.delete(rawObjectId);
           }
         } else {
-          unitObjects.set(item.objectId, {
-            objectId: item.objectId,
+          unitObjects.set(rawObjectId, {
+            objectId: rawObjectId,
             parentObjectId,
-            policy: item.policy,
-            ownerId: item.ownerId,
+            policy,
+            ownerId: item.ownerId ?? existing?.ownerId,
             memberIds: item.memberIds ? [...item.memberIds] : undefined,
           });
         }
       }
       objectNodesByUnit.set(unitId, unitObjects);
+
+      let refreshError: string | null = null;
+      if (setOptions?.onRefresh) {
+        try {
+          setOptions.onRefresh();
+        } catch (err) {
+          refreshError = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      return {
+        failed,
+        refreshError,
+      };
+    },
+
+    setPoint(unitId, action, allowed) {
+      const prev = unitRulesMap.get(unitId) ?? {};
+      setUnitPermissionsInternal(unitId, {
+        ...prev,
+        actions: {
+          ...(prev.actions ?? {}),
+          [action]: Boolean(allowed),
+        },
+      });
+    },
+
+    getEntityPermission(unitId, objectId, userId = 'anonymous', context) {
+      const node = objectNodesByUnit.get(unitId)?.get(objectId);
+      return {
+        objectId,
+        policy: node?.policy ?? null,
+        editable: this.canEditObject(unitId, objectId, userId, context),
+        ...(node?.ownerId !== undefined ? { ownerId: node.ownerId } : {}),
+        ...(node?.memberIds !== undefined ? { memberIds: [...node.memberIds] } : {}),
+      };
+    },
+
+    getElementPermission(unitId, elementId, userId = 'anonymous', context) {
+      return this.getEntityPermission(unitId, elementId, userId, context);
     },
 
     getObjectPermission(unitId, objectId) {

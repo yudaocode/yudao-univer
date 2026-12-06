@@ -1,10 +1,11 @@
-import type {
-  ICellData,
-  IDocumentData,
-  IStyleData,
-  IWorkbookData,
-  IWorksheetData,
-  Nullable,
+import {
+  type ICellData,
+  type IDocumentData,
+  type IStyleData,
+  type IWorkbookData,
+  type IWorksheetData,
+  type Nullable,
+  UniverInstanceType,
 } from '@univerjs/core';
 import type {
   IBaseField,
@@ -84,6 +85,22 @@ export interface IUnitDiffEntry {
   beforeValue?: unknown;
   afterValue?: unknown;
   description: string;
+  contextWindow?: {
+    offset: number;
+    limit: number;
+    hasMoreBefore: boolean;
+    hasMoreAfter: boolean;
+  };
+}
+
+export enum UnitComparisonFidelity {
+  SNAPSHOT = 'snapshot',
+  HISTORY = 'history',
+}
+
+export enum UnitComparisonDetailLevel {
+  SUMMARY = 'summary',
+  FULL = 'full',
 }
 
 export interface IUnitCompareSummary {
@@ -99,6 +116,30 @@ export interface IUnitCompareResult {
   entries: IUnitDiffEntry[];
 }
 
+export interface IUnitComparisonInput {
+  comparisonId?: string;
+  unitId?: string;
+  type: DesignerType | UniverInstanceType | string;
+  fidelity?: UnitComparisonFidelity | 'snapshot' | 'history';
+  leftData: unknown;
+  rightData: unknown;
+  unsupportedMutationIds?: string[];
+  codes?: string[];
+}
+
+export interface IUnitComparisonDiagnostics {
+  readiness: 'ready' | 'partial' | 'unsupported';
+  codes: string[];
+  unsupportedMutationIds: string[];
+}
+
+export interface IUnitComparisonCoverage {
+  totalScopes: number;
+  matchedScopes: number;
+  evaluatedEntries: number;
+  complete: boolean;
+}
+
 export interface IUnitComparisonQueryOptions {
   /**
    * Optional scope filter (e.g. Excel `sheetId` / `sheetName`, PDF `pageId` / `'metadata'` / `'layers'`,
@@ -106,28 +147,77 @@ export interface IUnitComparisonQueryOptions {
    */
   scope?: string;
   /** `'summary'` omits `beforeValue` / `afterValue` payloads; `'full'` (default) returns complete entries */
-  detail?: 'summary' | 'full';
+  detail?: UnitComparisonDetailLevel | 'summary' | 'full';
   changeTypes?: Array<UnitDiffChangeType>;
   cursor?: number;
+  offset?: number;
   limit?: number;
+  contextOffset?: number;
+  contextLimit?: number;
 }
 
 export interface IUnitComparisonQueryResult {
+  comparisonId: string;
+  unitId: string;
+  type: DesignerType;
+  fidelity: UnitComparisonFidelity;
+  scopes: string[];
+  summary: IUnitCompareSummary;
+  coverage: IUnitComparisonCoverage;
   items: IUnitDiffEntry[];
   nextCursor: number | null;
   totalCount: number;
   hasMore: boolean;
+  page: {
+    offset: number;
+    limit: number;
+    hasMore: boolean;
+  };
+  diagnostics: IUnitComparisonDiagnostics;
 }
 
 export interface IPreparedUnitComparisonSession {
+  readonly comparisonId?: string;
+  readonly unitId?: string;
   readonly unitType: DesignerType;
+  readonly fidelity?: UnitComparisonFidelity;
   getSummary(scope?: string): IUnitCompareSummary;
   query(options?: IUnitComparisonQueryOptions): IUnitComparisonQueryResult;
   getScopes?(): string[];
+  getDiagnostics?(): IUnitComparisonDiagnostics;
+}
+
+export interface IUnitComparisonAdapter<TSnapshot = unknown> {
+  readonly unitType: DesignerType;
+  compare(
+    leftData: TSnapshot,
+    rightData: TSnapshot,
+    options?: { contextOffset?: number; contextLimit?: number }
+  ): IUnitCompareResult;
+}
+
+export interface IUnitComparisonEngine {
+  registerAdapter<TSnapshot = unknown>(adapter: IUnitComparisonAdapter<TSnapshot>): void;
+  getAdapter(unitType: DesignerType): IUnitComparisonAdapter | undefined;
+  compareUnitData(
+    input: IUnitComparisonInput,
+    query?: IUnitComparisonQueryOptions
+  ): IUnitComparisonQueryResult;
+  prepareUnitComparison(input: IUnitComparisonInput): FUnitComparison;
 }
 
 export interface IFUniverComparisonMixin {
   compareUnits(
+    unitType: DesignerType,
+    beforeSnapshot: unknown,
+    afterSnapshot: unknown
+  ): FUnitComparison;
+  compareUnitData(
+    input: IUnitComparisonInput,
+    query?: IUnitComparisonQueryOptions
+  ): IUnitComparisonQueryResult;
+  prepareUnitComparison(input: IUnitComparisonInput): FUnitComparison;
+  prepareUnitComparison(
     unitType: DesignerType,
     beforeSnapshot: unknown,
     afterSnapshot: unknown
@@ -1679,25 +1769,144 @@ function collectDistinctDiffScopes(entries: readonly IUnitDiffEntry[]): string[]
   return scopes;
 }
 
-/**
- * Creates a bounded, paginated, and scope-filterable comparison session for large
- * `excel`, `word`, `pdf`, `bases`, `slides`, and `boards` units so callers and agents can inspect diffs incrementally.
- */
-export function prepareUnitComparison(
-  unitType: DesignerType,
-  baseSnapshot: unknown,
-  targetSnapshot: unknown
-): IPreparedUnitComparisonSession {
-  const fullComparison = compareUnitSnapshots(unitType, baseSnapshot, targetSnapshot);
-  const allEntries = fullComparison.entries.map((entry) => deepCloneSnapshot(entry));
+function normalizeComparisonUnitType(
+  rawType: DesignerType | UniverInstanceType | string
+): DesignerType {
+  const enumMap = UniverInstanceType as unknown as Record<string, number>;
+  if (typeof rawType === 'number') {
+    if (rawType === UniverInstanceType.UNIVER_SHEET) return 'excel';
+    if (rawType === UniverInstanceType.UNIVER_DOC) return 'word';
+    if (rawType === UniverInstanceType.UNIVER_SLIDE) return 'slides';
+    if (enumMap.UNIVER_BASE !== undefined && rawType === enumMap.UNIVER_BASE) return 'bases';
+    if (enumMap.UNIVER_BOARD !== undefined && rawType === enumMap.UNIVER_BOARD) return 'boards';
+    if (enumMap.UNIVER_PDF !== undefined && rawType === enumMap.UNIVER_PDF) return 'pdf';
+    throw new Error(`Unsupported UniverInstanceType for comparison: "${String(rawType)}".`);
+  }
+  const s = String(rawType).trim().toLowerCase();
+  if (s === 'excel' || s === 'sheet' || s === 'sheets') return 'excel';
+  if (s === 'word' || s === 'doc' || s === 'docs') return 'word';
+  if (s === 'slides' || s === 'slide') return 'slides';
+  if (s === 'bases' || s === 'base') return 'bases';
+  if (s === 'boards' || s === 'board') return 'boards';
+  if (s === 'pdf' || s === 'pdfs') return 'pdf';
+  throw new Error(`Unsupported comparison unit type: "${String(rawType)}".`);
+}
+
+function applyDocContextWindowToEntry(
+  entry: IUnitDiffEntry,
+  contextOffset?: number,
+  contextLimit?: number
+): IUnitDiffEntry {
+  const cloned = deepCloneSnapshot(entry);
+  if (
+    cloned.unitType !== 'word' ||
+    (contextOffset === undefined && contextLimit === undefined)
+  ) {
+    return cloned;
+  }
+  const offset = Math.max(0, Math.floor(contextOffset ?? 0));
+  const limit = Math.max(1, Math.floor(contextLimit ?? 200));
+  let hasMoreBefore = false;
+  let hasMoreAfter = false;
+
+  if (typeof cloned.beforeValue === 'string') {
+    hasMoreBefore = offset + limit < cloned.beforeValue.length;
+    cloned.beforeValue = cloned.beforeValue.slice(offset, offset + limit);
+  }
+  if (typeof cloned.afterValue === 'string') {
+    hasMoreAfter = offset + limit < cloned.afterValue.length;
+    cloned.afterValue = cloned.afterValue.slice(offset, offset + limit);
+  }
+  cloned.contextWindow = {
+    offset,
+    limit,
+    hasMoreBefore,
+    hasMoreAfter,
+  };
+  return cloned;
+}
+
+export const SheetsUnitComparisonAdapter: IUnitComparisonAdapter<Partial<IWorkbookData>> = {
+  unitType: 'excel',
+  compare(leftData, rightData) {
+    return compareUnitSnapshots('excel', leftData, rightData);
+  },
+};
+
+export const DocsUnitComparisonAdapter: IUnitComparisonAdapter<Partial<IDocumentData>> = {
+  unitType: 'word',
+  compare(leftData, rightData, options) {
+    const res = compareUnitSnapshots('word', leftData, rightData);
+    if (options?.contextOffset === undefined && options?.contextLimit === undefined) {
+      return res;
+    }
+    return {
+      ...res,
+      entries: res.entries.map((entry) =>
+        applyDocContextWindowToEntry(entry, options.contextOffset, options.contextLimit)
+      ),
+    };
+  },
+};
+
+export const SlidesUnitComparisonAdapter: IUnitComparisonAdapter<Partial<ISlideUnitData>> = {
+  unitType: 'slides',
+  compare(leftData, rightData) {
+    return compareUnitSnapshots('slides', leftData, rightData);
+  },
+};
+
+export const BasesUnitComparisonAdapter: IUnitComparisonAdapter<Partial<IBaseUnitData>> = {
+  unitType: 'bases',
+  compare(leftData, rightData) {
+    return compareUnitSnapshots('bases', leftData, rightData);
+  },
+};
+
+export const BoardsUnitComparisonAdapter: IUnitComparisonAdapter<Partial<IBoardUnitData>> = {
+  unitType: 'boards',
+  compare(leftData, rightData) {
+    return compareUnitSnapshots('boards', leftData, rightData);
+  },
+};
+
+export const PdfsUnitComparisonAdapter: IUnitComparisonAdapter<Partial<IPdfUnitData>> = {
+  unitType: 'pdf',
+  compare(leftData, rightData) {
+    return compareUnitSnapshots('pdf', leftData, rightData);
+  },
+};
+
+let nextComparisonSeq = 1;
+
+function createPreparedSessionInternal(params: {
+  comparisonId?: string;
+  unitId?: string;
+  unitType: DesignerType;
+  fidelity?: UnitComparisonFidelity;
+  compareResult: IUnitCompareResult;
+  unsupportedMutationIds?: string[];
+  codes?: string[];
+}): IPreparedUnitComparisonSession {
+  const comparisonId = params.comparisonId ?? `cmp-${params.unitType}-${nextComparisonSeq++}`;
+  const unitId = params.unitId ?? 'default-unit';
+  const fidelity = params.fidelity ?? UnitComparisonFidelity.SNAPSHOT;
+  const allEntries = params.compareResult.entries.map((entry) => deepCloneSnapshot(entry));
   const distinctScopes = collectDistinctDiffScopes(allEntries);
+  const unsupportedMutationIds = [...(params.unsupportedMutationIds ?? [])];
+  const codes = [...(params.codes ?? [])];
+  const readiness: IUnitComparisonDiagnostics['readiness'] =
+    unsupportedMutationIds.length > 0 ? 'partial' : 'ready';
 
   return {
-    unitType,
+    comparisonId,
+    unitId,
+    unitType: params.unitType,
+    fidelity,
 
     getSummary(scope?: string): IUnitCompareSummary {
       if (!scope) {
-        return { ...fullComparison.summary };
+        return { ...params.compareResult.summary };
       }
       const scoped = allEntries.filter((e) => matchesComparisonScope(e, scope));
       return summarizeDiffEntries(scoped);
@@ -1716,15 +1925,15 @@ export function prepareUnitComparison(
       });
 
       const totalCount = filtered.length;
-      const cursor = Math.max(0, Math.floor(options.cursor ?? 0));
+      const offset = Math.max(0, Math.floor(options.offset ?? options.cursor ?? 0));
       const limit = Math.max(1, Math.floor(options.limit ?? 100));
-      const slice = filtered.slice(cursor, cursor + limit);
-      const nextIndex = cursor + slice.length;
+      const slice = filtered.slice(offset, offset + limit);
+      const nextIndex = offset + slice.length;
       const hasMore = nextIndex < totalCount;
-      const detail = options.detail ?? 'full';
+      const detail = options.detail ?? UnitComparisonDetailLevel.FULL;
 
       const items: IUnitDiffEntry[] = slice.map((entry) => {
-        if (detail === 'summary') {
+        if (String(detail) === UnitComparisonDetailLevel.SUMMARY) {
           return {
             key: entry.key,
             unitType: entry.unitType,
@@ -1735,25 +1944,147 @@ export function prepareUnitComparison(
             description: entry.description,
           };
         }
-        return deepCloneSnapshot(entry);
+        return applyDocContextWindowToEntry(entry, options.contextOffset, options.contextLimit);
       });
 
+      const matchedScopes = collectDistinctDiffScopes(filtered);
+
       return {
+        comparisonId,
+        unitId,
+        type: params.unitType,
+        fidelity,
+        scopes: [...distinctScopes],
+        summary: summarizeDiffEntries(filtered),
+        coverage: {
+          totalScopes: distinctScopes.length,
+          matchedScopes: matchedScopes.length,
+          evaluatedEntries: allEntries.length,
+          complete: unsupportedMutationIds.length === 0,
+        },
         items,
         nextCursor: hasMore ? nextIndex : null,
         totalCount,
         hasMore,
+        page: {
+          offset,
+          limit,
+          hasMore,
+        },
+        diagnostics: {
+          readiness,
+          codes: [...codes],
+          unsupportedMutationIds: [...unsupportedMutationIds],
+        },
       };
     },
 
     getScopes(): string[] {
       return [...distinctScopes];
     },
+
+    getDiagnostics(): IUnitComparisonDiagnostics {
+      return {
+        readiness,
+        codes: [...codes],
+        unsupportedMutationIds: [...unsupportedMutationIds],
+      };
+    },
   };
 }
 
+export function createUnitComparisonEngine(
+  customAdapters: IUnitComparisonAdapter<any>[] = []
+): IUnitComparisonEngine {
+  const adapterMap = new Map<DesignerType, IUnitComparisonAdapter<any>>([
+    ['excel', SheetsUnitComparisonAdapter],
+    ['word', DocsUnitComparisonAdapter],
+    ['slides', SlidesUnitComparisonAdapter],
+    ['bases', BasesUnitComparisonAdapter],
+    ['boards', BoardsUnitComparisonAdapter],
+    ['pdf', PdfsUnitComparisonAdapter],
+  ]);
+
+  for (const adapter of customAdapters) {
+    adapterMap.set(adapter.unitType, adapter);
+  }
+
+  return {
+    registerAdapter(adapter) {
+      adapterMap.set(adapter.unitType, adapter);
+    },
+
+    getAdapter(unitType) {
+      return adapterMap.get(unitType);
+    },
+
+    prepareUnitComparison(input: IUnitComparisonInput): FUnitComparison {
+      const unitType = normalizeComparisonUnitType(input.type);
+      const adapter = adapterMap.get(unitType);
+      const compareResult = adapter
+        ? adapter.compare(input.leftData, input.rightData)
+        : compareUnitSnapshots(unitType, input.leftData, input.rightData);
+      const fidelity =
+        String(input.fidelity) === UnitComparisonFidelity.HISTORY
+          ? UnitComparisonFidelity.HISTORY
+          : UnitComparisonFidelity.SNAPSHOT;
+      const inferredUnitId =
+        input.unitId ??
+        (input.leftData && typeof input.leftData === 'object'
+          ? ((input.leftData as { id?: string }).id ?? undefined)
+          : undefined) ??
+        'default-unit';
+
+      const session = createPreparedSessionInternal({
+        comparisonId: input.comparisonId,
+        unitId: inferredUnitId,
+        unitType,
+        fidelity,
+        compareResult,
+        unsupportedMutationIds: input.unsupportedMutationIds,
+        codes: input.codes,
+      });
+      return new FUnitComparison(session);
+    },
+
+    compareUnitData(
+      input: IUnitComparisonInput,
+      query?: IUnitComparisonQueryOptions
+    ): IUnitComparisonQueryResult {
+      return this.prepareUnitComparison(input).query(query);
+    },
+  };
+}
+
+const defaultComparisonEngine = createUnitComparisonEngine();
+
 /**
- * First-class Facade wrapper over `prepareUnitComparison(unitType, beforeSnapshot, afterSnapshot)`:
+ * Creates a bounded, paginated, and scope-filterable comparison session for large
+ * `excel`, `word`, `pdf`, `bases`, `slides`, and `boards` units so callers and agents can inspect diffs incrementally.
+ */
+export function prepareUnitComparison(input: IUnitComparisonInput): FUnitComparison;
+export function prepareUnitComparison(
+  unitType: DesignerType,
+  baseSnapshot: unknown,
+  targetSnapshot: unknown
+): FUnitComparison;
+export function prepareUnitComparison(
+  inputOrUnitType: IUnitComparisonInput | DesignerType,
+  baseSnapshot?: unknown,
+  targetSnapshot?: unknown
+): FUnitComparison {
+  if (typeof inputOrUnitType === 'object' && inputOrUnitType !== null) {
+    return defaultComparisonEngine.prepareUnitComparison(inputOrUnitType);
+  }
+  return defaultComparisonEngine.prepareUnitComparison({
+    type: inputOrUnitType,
+    leftData: baseSnapshot,
+    rightData: targetSnapshot,
+  });
+}
+
+/**
+ * First-class Facade wrapper over `prepareUnitComparison(...)`:
  * a prepared semantic comparison that can be filtered and paged without rerunning product algorithms.
  */
 export class FUnitComparison implements IPreparedUnitComparisonSession {
@@ -1767,7 +2098,11 @@ export class FUnitComparison implements IPreparedUnitComparisonSession {
     afterSnapshot?: unknown
   ) {
     if (typeof sessionOrUnitType === 'string') {
-      this._session = prepareUnitComparison(sessionOrUnitType, beforeSnapshot, afterSnapshot);
+      const compareResult = compareUnitSnapshots(sessionOrUnitType, beforeSnapshot, afterSnapshot);
+      this._session = createPreparedSessionInternal({
+        unitType: sessionOrUnitType,
+        compareResult,
+      });
     } else {
       this._session = sessionOrUnitType;
     }
@@ -1778,11 +2113,27 @@ export class FUnitComparison implements IPreparedUnitComparisonSession {
     beforeSnapshot: unknown,
     afterSnapshot: unknown
   ): FUnitComparison {
-    return new FUnitComparison(prepareUnitComparison(unitType, beforeSnapshot, afterSnapshot));
+    return new FUnitComparison(unitType, beforeSnapshot, afterSnapshot);
+  }
+
+  static fromInput(input: IUnitComparisonInput): FUnitComparison {
+    return defaultComparisonEngine.prepareUnitComparison(input);
+  }
+
+  get comparisonId(): string | undefined {
+    return this._session.comparisonId;
+  }
+
+  get unitId(): string | undefined {
+    return this._session.unitId;
   }
 
   get unitType(): DesignerType {
     return this._session.unitType;
+  }
+
+  get fidelity(): UnitComparisonFidelity {
+    return this._session.fidelity ?? UnitComparisonFidelity.SNAPSHOT;
   }
 
   getUnitType(): DesignerType {
@@ -1795,6 +2146,13 @@ export class FUnitComparison implements IPreparedUnitComparisonSession {
 
   query(options?: IUnitComparisonQueryOptions): IUnitComparisonQueryResult {
     return this._session.query(options);
+  }
+
+  getDiagnostics(): IUnitComparisonDiagnostics {
+    if (typeof this._session.getDiagnostics === 'function') {
+      return this._session.getDiagnostics();
+    }
+    return this._session.query({ limit: 1 }).diagnostics;
   }
 
   private _queryByChangeType(changeType: UnitDiffChangeType, limit?: number): IUnitDiffEntry[] {
@@ -1862,13 +2220,24 @@ export function createUnitComparisonFacade(
 }
 
 /**
- * Attaches `compareUnits(unitType, beforeSnapshot, afterSnapshot): FUnitComparison`
+ * Attaches `compareUnits`, `compareUnitData`, and `prepareUnitComparison`
  * onto any `FUniver` (or compatible host facade) instance.
  */
 export function attachComparisonFacade<T extends object>(
   univerAPI: T
 ): T & IFUniverComparisonMixin {
   const apiRecord = univerAPI as unknown as Record<string, unknown>;
+  const prepareOverload = ((
+    inputOrUnitType: IUnitComparisonInput | DesignerType,
+    beforeSnapshot?: unknown,
+    afterSnapshot?: unknown
+  ): FUnitComparison => {
+    if (typeof inputOrUnitType === 'object' && inputOrUnitType !== null) {
+      return defaultComparisonEngine.prepareUnitComparison(inputOrUnitType);
+    }
+    return FUnitComparison.create(inputOrUnitType, beforeSnapshot, afterSnapshot);
+  }) as IFUniverComparisonMixin['prepareUnitComparison'];
+
   const mixin: IFUniverComparisonMixin = {
     compareUnits(
       unitType: DesignerType,
@@ -1877,7 +2246,23 @@ export function attachComparisonFacade<T extends object>(
     ): FUnitComparison {
       return FUnitComparison.create(unitType, beforeSnapshot, afterSnapshot);
     },
+
+    compareUnitData(
+      input: IUnitComparisonInput,
+      query?: IUnitComparisonQueryOptions
+    ): IUnitComparisonQueryResult {
+      return defaultComparisonEngine.compareUnitData(input, query);
+    },
+
+    prepareUnitComparison: prepareOverload,
   };
+
+  const existingEnum = (apiRecord.Enum ?? {}) as Record<string, unknown>;
+  apiRecord.Enum = Object.assign(existingEnum, {
+    UnitComparisonFidelity,
+    UnitComparisonDetailLevel,
+  });
+
   Object.assign(apiRecord, mixin);
   return univerAPI as T & IFUniverComparisonMixin;
 }

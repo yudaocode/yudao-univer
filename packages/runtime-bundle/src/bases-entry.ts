@@ -6,6 +6,7 @@ import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { UniverUIPlugin } from '@univerjs/ui';
 import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
+import '@univerjs/ui/facade';
 import {
   type BaseIoFormat,
   createDefaultBaseUnitData,
@@ -27,6 +28,7 @@ import {
   ToggleBaseInspectorOperation,
   UniverBasesUIPlugin,
 } from '@yudaocode/univer-bases-ui';
+import '@yudaocode/univer-bases-ui/facade';
 import BasesUIEnUS from '@yudaocode/univer-bases-ui/locale/en-US';
 import BasesUIZhCN from '@yudaocode/univer-bases-ui/locale/zh-CN';
 import {
@@ -44,11 +46,14 @@ import {
 import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
 import { deepCloneSnapshot } from './history-compare';
 import { attachMountOverlays, readSourceBytes, readSourceText } from './mount-overlays';
+import { installSharedRuntimeFacade } from './runtime-facade';
 import type {
   DesignerMode,
   IDesignerHandle,
   IMountBasesOptions,
 } from './types';
+
+installSharedRuntimeFacade();
 
 export {
   createDefaultBaseUnitData,
@@ -134,6 +139,7 @@ export function mountBases(
     univer.registerPlugin(UniverBasesUIPlugin, uiConfig);
   }
 
+  installSharedRuntimeFacade();
   const embedRegistry = options.embedRegistry ?? getSharedEmbedRegistry();
   const univerAPI = attachEmbedFacade(
     FUniver.newAPI(univer),

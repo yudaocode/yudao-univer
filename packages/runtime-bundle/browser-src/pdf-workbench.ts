@@ -36,7 +36,8 @@ import {
 } from '@yudaocode/univer-pdfs-ui';
 import YudaoPdfsUIEnUS from '@yudaocode/univer-pdfs-ui/locale/en-US';
 import YudaoPdfsUIZhCN from '@yudaocode/univer-pdfs-ui/locale/zh-CN';
-import { defaultTheme } from '../src/collab-and-automation';
+import { defaultTheme, resolveUniverLocale, resolveUniverTheme } from '../src/collab-and-automation';
+import { installSharedRuntimeFacade } from '../src/runtime-facade';
 import {
   assertValidPdfSnapshot,
   browserPdfIo,
@@ -103,6 +104,8 @@ import '@univerjs/design/lib/index.css';
 import '@univerjs/ui/lib/index.css';
 import '@yudaocode/univer-pdfs-ui/styles.css';
 import './pdf-strict-viewer.css';
+
+installSharedRuntimeFacade();
 
 void UIZhCN;
 
@@ -248,10 +251,37 @@ function buildServerHostAdapter(
   return adapter;
 }
 
+export type IBrowserPdfWorkbenchMountConfig = IBrowserPdfWorkbenchOptions & {
+  container: HTMLElement;
+};
+
+function normalizePdfWorkbenchArgs(
+  containerOrConfig: HTMLElement | IBrowserPdfWorkbenchMountConfig,
+  maybeOptions?: IBrowserPdfWorkbenchOptions
+): { container: HTMLElement; options: IBrowserPdfWorkbenchOptions } {
+  if (
+    containerOrConfig &&
+    typeof containerOrConfig === 'object' &&
+    !(containerOrConfig instanceof HTMLElement) &&
+    'container' in containerOrConfig
+  ) {
+    const { container: extractedContainer, ...rest } = containerOrConfig;
+    return {
+      container: extractedContainer as HTMLElement,
+      options: { ...rest, ...(maybeOptions ?? {}) },
+    };
+  }
+  return {
+    container: containerOrConfig as HTMLElement,
+    options: maybeOptions ?? {},
+  };
+}
+
 export async function mountPdf(
-  container: HTMLElement,
-  options: IBrowserPdfWorkbenchOptions = {}
+  containerOrConfig: HTMLElement | IBrowserPdfWorkbenchMountConfig,
+  maybeOptions?: IBrowserPdfWorkbenchOptions
 ) {
+  const { container, options } = normalizePdfWorkbenchArgs(containerOrConfig, maybeOptions);
   if (!(container instanceof HTMLElement)) {
     throw new BrowserPdfRuntimeError('INVALID_INPUT', 'mountPdf 需要传入有效的 HTMLElement 容器');
   }
@@ -298,8 +328,8 @@ export async function mountPdf(
     };
 
     const univer = new Univer({
-      theme: defaultTheme,
-      locale: options.locale === 'en-US' ? LocaleType.EN_US : LocaleType.ZH_CN,
+      theme: resolveUniverTheme((options as any).theme) ?? defaultTheme,
+      locale: options.locale ? resolveUniverLocale(options.locale) : LocaleType.ZH_CN,
       locales: {
         [LocaleType.ZH_CN]: mergeLocales(DesignZhCN, UIZhCNReal, YudaoPdfsUIZhCN),
         [LocaleType.EN_US]: mergeLocales(DesignEnUS, UIEnUS, YudaoPdfsUIEnUS),
@@ -334,6 +364,7 @@ export async function mountPdf(
       const injector = univer.__getInjector();
       const commandService = injector.get(ICommandService);
       const ioService = injector.get(IPdfIoService);
+      installSharedRuntimeFacade();
       const univerAPI = FUniver.newAPI(univer) as any;
       let pdfUnit: any = null;
       let internalDepth = 0;
@@ -614,6 +645,12 @@ export async function mountPdf(
       };
 
       return {
+        get univer() {
+          return univer;
+        },
+        get univerAPI() {
+          return univerAPI;
+        },
         getSnapshot,
         loadSnapshot,
         getIoCapabilities: () => ioService.getIoCapabilities(),
@@ -735,6 +772,12 @@ export async function mountPdf(
     type: 'pdf' as const,
     get mode() {
       return mode;
+    },
+    get univer() {
+      return mode === 'workbench' ? (current.univer ?? null) : null;
+    },
+    get univerAPI() {
+      return mode === 'workbench' ? (current.univerAPI ?? null) : null;
     },
     getSnapshot: () => current.getSnapshot(),
     getSnapshotWithSaveToken: (): ISnapshotWithSaveToken<IPdfUnitData | null> => ({

@@ -44,7 +44,8 @@ import '@yudaocode/univer-boards/facade';
 import { UniverBoardsUIPlugin } from '@yudaocode/univer-boards-ui';
 import BoardsUIEnUS from '@yudaocode/univer-boards-ui/locale/en-US';
 import BoardsUIZhCN from '@yudaocode/univer-boards-ui/locale/zh-CN';
-import { defaultTheme } from '../src/collab-and-automation';
+import { defaultTheme, resolveUniverLocale, resolveUniverTheme } from '../src/collab-and-automation';
+import { installSharedRuntimeFacade } from '../src/runtime-facade';
 import {
   BROWSER_RUNTIME_VERSION,
   type BrowserSaveToken,
@@ -67,6 +68,8 @@ import {
 import '@univerjs/design/lib/index.css';
 import '@univerjs/ui/lib/index.css';
 import '@yudaocode/univer-boards-ui/styles.css';
+
+installSharedRuntimeFacade();
 
 export const RUNTIME = Object.freeze({
   univer: UNIVER_BASE_VERSION,
@@ -205,8 +208,8 @@ export async function mountBoard(
   const isReadOnly = mode === 'view';
 
   const univer = new Univer({
-    theme: defaultTheme,
-    locale: options.locale === 'en-US' ? LocaleType.EN_US : LocaleType.ZH_CN,
+    theme: resolveUniverTheme((options as any).theme) ?? defaultTheme,
+    locale: options.locale ? resolveUniverLocale(options.locale) : LocaleType.ZH_CN,
     locales: {
       [LocaleType.ZH_CN]: mergeLocales(DesignZhCN, UIZhCN, BoardsUIZhCN),
       [LocaleType.EN_US]: mergeLocales(DesignEnUS, UIEnUS, BoardsUIEnUS),
@@ -237,6 +240,7 @@ export async function mountBoard(
       defaultOpenInspector: false,
     });
 
+    installSharedRuntimeFacade();
     const univerAPI = FUniver.newAPI(univer) as any;
     let boardUnit: any = null;
     const guard = installCommandGuard(univer, {

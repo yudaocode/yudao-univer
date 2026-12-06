@@ -13,6 +13,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import {
+  type EmbedDisplayTarget,
   FEmbed,
   formatUnitResourceRef,
   getSharedEmbedRegistry,
@@ -251,7 +252,22 @@ function buildLiveEmbedViewPayload(
       : embedFacade
         ? embedFacade.getLocalNavigation()
         : registry.getEmbedLocalNavigation(liveRecord.id);
-  const effectiveTarget = localNavigation || liveRecord.displayTarget;
+function formatEmbedDisplayTargetString(target: EmbedDisplayTarget | undefined): string | undefined {
+  if (target === undefined) return undefined;
+  if (typeof target === 'string') return target;
+  if ('subUnitId' in target && typeof target.subUnitId === 'string') return target.subUnitId;
+  if ('pageId' in target && typeof target.pageId === 'string') return target.pageId;
+  if ('tableId' in target && typeof target.tableId === 'string' && target.tableId) {
+    return target.viewId ? `${target.tableId}::${target.viewId}` : target.tableId;
+  }
+  if ('dashboardId' in target && typeof target.dashboardId === 'string' && target.dashboardId) {
+    return target.dashboardId;
+  }
+  return undefined;
+}
+
+  const persistedDisplayTarget = formatEmbedDisplayTargetString(liveRecord.displayTarget);
+  const effectiveTarget = localNavigation || persistedDisplayTarget;
 
   let formulaResult: unknown;
   if (liveRecord.formula && liveRecord.formula.trim()) {
@@ -397,7 +413,7 @@ function buildLiveEmbedViewPayload(
     targetUnitId: liveRecord.targetUnitId,
     targetUnitType: liveRecord.targetUnitType,
     unitName: unit?.name || liveRecord.targetUnitId,
-    persistedDisplayTarget: liveRecord.displayTarget,
+    persistedDisplayTarget,
     localNavigation,
     effectiveTarget,
     formula: liveRecord.formula,

@@ -137,7 +137,7 @@ import type {
   IMountBrowserEntryOptions,
   IValidateBrowserManifestOptions,
 } from '../browser-src/index';
-import type { IBrowserPdfViewOptions } from '../browser-src/pdf';
+import type { IBrowserPdfViewMountConfig, IBrowserPdfViewOptions } from '../browser-src/pdf';
 import type {
   IBrowserPdfHostIo,
   IEncodePdfFromSnapshotOptions,
@@ -145,7 +145,10 @@ import type {
   IPdfValidationProblem,
   PdfSnapshotValidator,
 } from '../browser-src/pdf-strict-viewer';
-import type { IBrowserPdfWorkbenchOptions } from '../browser-src/pdf-workbench';
+import type {
+  IBrowserPdfWorkbenchMountConfig,
+  IBrowserPdfWorkbenchOptions,
+} from '../browser-src/pdf-workbench';
 import type {
   BrowserSaveToken,
   BrowserSaveTokenErrorCode,
@@ -202,7 +205,9 @@ export type {
   IBrowserManifest,
   IBrowserManifestEntry,
   IBrowserPdfHostIo,
+  IBrowserPdfViewMountConfig,
   IBrowserPdfViewOptions,
+  IBrowserPdfWorkbenchMountConfig,
   IBrowserPdfWorkbenchOptions,
   IBrowserSheetsHostIo,
   IBrowserSheetsMountOptions,
@@ -625,6 +630,8 @@ export type BrowserPdfHandle = IBrowserPdfViewHandle;
 export interface IBrowserPdfWorkbenchHandle extends IBrowserDirtyStateMethods {
   readonly type: 'pdf';
   readonly mode: 'workbench' | 'view';
+  readonly univer: any;
+  readonly univerAPI: any;
   getSnapshot(): IPdfUnitData | null;
   getSnapshotWithSaveToken(): ISnapshotWithSaveToken<IPdfUnitData | null>;
   /** Atomically replaces PDF snapshot & metadata; throws `BrowserPdfRuntimeError` and rolls back on failure. */
@@ -855,7 +862,10 @@ export interface BrowserPdfEntryModule {
   readonly io: IBrowserPdfIo;
   createEmptySnapshot(overrides?: Partial<IPdfUnitData>): IPdfUnitData;
   createPdfCjkFontSources(options?: IPdfCjkFontSourcesOptions): IPdfFontSource[];
-  mountPdf(container: HTMLElement, options?: IBrowserPdfViewOptions): Promise<BrowserPdfViewHandle>;
+  mountPdf(
+    containerOrConfig: HTMLElement | IBrowserPdfViewMountConfig,
+    options?: IBrowserPdfViewOptions
+  ): Promise<BrowserPdfViewHandle>;
 }
 
 export interface BrowserPdfWorkbenchEntryModule {
@@ -864,7 +874,7 @@ export interface BrowserPdfWorkbenchEntryModule {
   createEmptySnapshot(overrides?: Partial<IPdfUnitData>): IPdfUnitData;
   createPdfCjkFontSources(options?: IPdfCjkFontSourcesOptions): IPdfFontSource[];
   mountPdf(
-    container: HTMLElement,
+    containerOrConfig: HTMLElement | IBrowserPdfWorkbenchMountConfig,
     options?: IBrowserPdfWorkbenchOptions
   ): Promise<BrowserPdfWorkbenchHandle>;
   mountWorkbench: BrowserPdfWorkbenchEntryModule['mountPdf'];

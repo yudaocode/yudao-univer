@@ -130,6 +130,7 @@ export * from './version-history-ui';
 export * from './embed-block-ui';
 export * from './resource-catalog';
 export * from './unit-screenshot-and-lint';
+export * from './runtime-facade';
 
 /**
  * Dynamically loads only the requested engine chunk (`excel` | `word` | `pdf` | `bases` | `slides` | `boards`)

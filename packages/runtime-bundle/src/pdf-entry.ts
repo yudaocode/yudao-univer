@@ -6,6 +6,7 @@ import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { UniverUIPlugin } from '@univerjs/ui';
 import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
+import '@univerjs/ui/facade';
 import {
   buildOverlayImportCandidateSnapshot,
   calculatePdfTableRowCapacity,
@@ -65,12 +66,15 @@ import {
 } from '../browser-src/shared-hooks';
 import { deepCloneSnapshot } from './history-compare';
 import { attachMountOverlays } from './mount-overlays';
+import { installSharedRuntimeFacade } from './runtime-facade';
 import type {
   DesignerMode,
   IDesignerHandle,
   IHostDatasetDefinition,
   IMountPdfOptions,
 } from './types';
+
+installSharedRuntimeFacade();
 
 export {
   defaultTheme,
@@ -241,6 +245,7 @@ export function mountPdf(
   };
   univer.registerPlugin(UniverPdfsUIPlugin, pdfsUiConfig as Partial<IUniverPdfsUIConfig>);
 
+  installSharedRuntimeFacade();
   const embedRegistry = options.embedRegistry ?? getSharedEmbedRegistry();
   const univerAPI = attachEmbedFacade(
     FUniver.newAPI(univer),

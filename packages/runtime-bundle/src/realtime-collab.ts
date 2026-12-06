@@ -1,3 +1,4 @@
+import { type IDisposable, UniverInstanceType } from '@univerjs/core';
 import { deepCloneSnapshot } from './history-compare';
 import type { DesignerType } from './types';
 import { createWorktreeManager } from './worktree-manager';
@@ -1063,4 +1064,630 @@ export function createRealtimeCollabClient<TSnapshot = unknown>(
       offlineQueue.length = 0;
     },
   };
+}
+
+// ============================================================================
+// Pro 1.6.3 `FCollaboration` Facade, `CollaborationStatus` & Facade Events
+// ============================================================================
+
+export enum CollaborationStatus {
+  NOT_COLLAB = 'NOT_COLLAB',
+  SYNCED = 'SYNCED',
+  PENDING = 'PENDING',
+  AWAITING = 'AWAITING',
+  AWAITING_WITH_PENDING = 'AWAITING_WITH_PENDING',
+  FETCH_MISS = 'FETCH_MISS',
+  CONFLICT = 'CONFLICT',
+  OFFLINE = 'OFFLINE',
+}
+
+export const CollaborationEventNames = {
+  CollaborationStatusChanged: 'CollaborationStatusChanged',
+  CollaborationChangesetResend: 'CollaborationChangesetResend',
+  CollaborationConflict: 'CollaborationConflict',
+} as const;
+
+export interface ICollaborationStatusChangedEvent {
+  unitId: string;
+  previousStatus: CollaborationStatus;
+  status: CollaborationStatus;
+  hasWritePending: boolean;
+}
+
+export interface ICollaborationChangesetResendEvent {
+  unitId: string;
+  reqId: string;
+  attempt: number;
+  baseRevision?: number;
+}
+
+export interface ICollaborationConflictEvent {
+  unitId: string;
+  localRevision?: number;
+  serverRevision?: number;
+  reason?: string;
+}
+
+export interface IServerUnitRecord<TSnapshot = unknown> {
+  unitId: string;
+  unitType: DesignerType;
+  subUnitId?: string;
+  revision: number;
+  snapshot: TSnapshot;
+  revisions: Map<number, TSnapshot>;
+}
+
+export type ServerUnitLoader = (params: {
+  unitId: string;
+  unitType: DesignerType;
+  subUnitId?: string;
+  revision?: number;
+}) => Promise<{ snapshot: unknown; revision?: number } | unknown>;
+
+interface ICollabUnitRuntimeEntry {
+  unitId: string;
+  unitType: DesignerType;
+  status: CollaborationStatus;
+  pendingWrites: number;
+  collaborators: IRealtimeCollaborator[];
+  boundClient?: IRealtimeCollabClient;
+  clientCleanup?: () => void;
+}
+
+function normalizeCollabUnitType(
+  rawType: UniverInstanceType | DesignerType | string | undefined
+): DesignerType {
+  const enumMap = UniverInstanceType as unknown as Record<string, number>;
+  if (typeof rawType === 'number') {
+    if (rawType === UniverInstanceType.UNIVER_SHEET) return 'excel';
+    if (rawType === UniverInstanceType.UNIVER_DOC) return 'word';
+    if (rawType === UniverInstanceType.UNIVER_SLIDE) return 'slides';
+    if (enumMap.UNIVER_BASE !== undefined && rawType === enumMap.UNIVER_BASE) return 'bases';
+    if (enumMap.UNIVER_BOARD !== undefined && rawType === enumMap.UNIVER_BOARD) return 'boards';
+    if (enumMap.UNIVER_PDF !== undefined && rawType === enumMap.UNIVER_PDF) return 'pdf';
+  }
+  const s = String(rawType ?? 'excel').trim().toLowerCase();
+  if (s === 'sheet' || s === 'sheets' || s === 'excel') return 'excel';
+  if (s === 'doc' || s === 'docs' || s === 'word') return 'word';
+  if (s === 'slide' || s === 'slides') return 'slides';
+  if (s === 'base' || s === 'bases') return 'bases';
+  if (s === 'board' || s === 'boards') return 'boards';
+  if (s === 'pdf' || s === 'pdfs') return 'pdf';
+  return 'excel';
+}
+
+export class FCollaboration {
+  private readonly _units = new Map<string, ICollabUnitRuntimeEntry>();
+  private readonly _serverUnits = new Map<string, IServerUnitRecord>();
+  private readonly _collaboratorSubscribers = new Map<
+    string,
+    Set<(collaborators: IRealtimeCollaborator[]) => void>
+  >();
+  private readonly _eventListeners = new Map<string, Set<(payload: any) => void>>();
+  private _defaultUnitId: string | undefined;
+  private _serverLoader: ServerUnitLoader | undefined;
+
+  constructor(
+    private readonly _hostFacade?: Record<string, unknown>,
+    options?: { serverLoader?: ServerUnitLoader; defaultUnitId?: string }
+  ) {
+    this._serverLoader = options?.serverLoader;
+    this._defaultUnitId = options?.defaultUnitId;
+  }
+
+  setServerLoader(loader: ServerUnitLoader | undefined): void {
+    this._serverLoader = loader;
+  }
+
+  private _resolveEffectiveUnitId(unitId?: string): string | undefined {
+    if (unitId && unitId.trim()) return unitId.trim();
+    if (this._defaultUnitId) return this._defaultUnitId;
+    const host = this._hostFacade;
+    if (host) {
+      for (const getterName of [
+        'getActiveWorkbook',
+        'getActiveEnterpriseWorkbook',
+        'getActiveDocument',
+        'getActiveEnterpriseDoc',
+        'getActiveSlideDeck',
+        'getActiveBase',
+        'getActiveBoard',
+        'getActivePdf',
+      ]) {
+        const fn = host[getterName] as (() => { getId?: () => string } | null) | undefined;
+        const active = typeof fn === 'function' ? fn.call(host) : null;
+        const id = active?.getId?.();
+        if (id) return id;
+      }
+    }
+    const first = this._units.keys().next();
+    return !first.done ? first.value : undefined;
+  }
+
+  private _ensureEntry(unitId: string, unitType: DesignerType = 'excel'): ICollabUnitRuntimeEntry {
+    let entry = this._units.get(unitId);
+    if (!entry) {
+      entry = {
+        unitId,
+        unitType,
+        status: CollaborationStatus.NOT_COLLAB,
+        pendingWrites: 0,
+        collaborators: [],
+      };
+      this._units.set(unitId, entry);
+      if (!this._defaultUnitId) {
+        this._defaultUnitId = unitId;
+      }
+    }
+    return entry;
+  }
+
+  onEvent<TPayload = unknown>(
+    eventName: string,
+    listener: (payload: TPayload) => void
+  ): IDisposable {
+    const set = this._eventListeners.get(eventName) ?? new Set();
+    set.add(listener);
+    this._eventListeners.set(eventName, set);
+    return {
+      dispose: () => {
+        set.delete(listener);
+      },
+    };
+  }
+
+  private _emitEvent(eventName: string, payload: Record<string, unknown>): void {
+    const listeners = this._eventListeners.get(eventName);
+    if (listeners) {
+      for (const fn of Array.from(listeners)) {
+        fn(payload);
+      }
+    }
+    const hostFire = this._hostFacade?.fireEvent as
+      | ((event: string, params: Record<string, unknown>) => void)
+      | undefined;
+    if (typeof hostFire === 'function') {
+      try {
+        hostFire.call(this._hostFacade, eventName, payload);
+      } catch {
+        // Ignore if host facade has no active listener for eventName
+      }
+    }
+  }
+
+  registerServerUnit<TSnapshot = unknown>(
+    unitId: string,
+    unitType: UniverInstanceType | DesignerType | string,
+    snapshot: TSnapshot,
+    revision = 1
+  ): IServerUnitRecord<TSnapshot> {
+    const cleanId = unitId.trim();
+    const normType = normalizeCollabUnitType(unitType);
+    const cloned = deepCloneSnapshot(snapshot);
+    const existing = this._serverUnits.get(cleanId);
+    const revisions = existing ? existing.revisions : new Map<number, unknown>();
+    revisions.set(revision, deepCloneSnapshot(cloned));
+    const rec: IServerUnitRecord<TSnapshot> = {
+      unitId: cleanId,
+      unitType: normType,
+      revision,
+      snapshot: cloned,
+      revisions: revisions as Map<number, TSnapshot>,
+    };
+    this._serverUnits.set(cleanId, rec as IServerUnitRecord);
+    return rec;
+  }
+
+  registerServerRevision<TSnapshot = unknown>(
+    unitId: string,
+    revision: number,
+    snapshot: TSnapshot,
+    unitType?: UniverInstanceType | DesignerType | string
+  ): void {
+    const cleanId = unitId.trim();
+    const existing = this._serverUnits.get(cleanId);
+    if (!existing) {
+      this.registerServerUnit(cleanId, unitType ?? 'excel', snapshot, revision);
+      return;
+    }
+    existing.revisions.set(revision, deepCloneSnapshot(snapshot));
+    if (revision >= existing.revision) {
+      existing.revision = revision;
+      existing.snapshot = deepCloneSnapshot(snapshot);
+    }
+  }
+
+  bindRealtimeClient(unitId: string, client: IRealtimeCollabClient): IDisposable {
+    const entry = this._ensureEntry(unitId);
+    entry.clientCleanup?.();
+    entry.boundClient = client;
+    entry.collaborators = client.getOnlineCollaborators();
+
+    const deriveStatus = (): CollaborationStatus => {
+      if (client.isOffline()) return CollaborationStatus.OFFLINE;
+      if (client.getPendingCount() > 0) return CollaborationStatus.PENDING;
+      return CollaborationStatus.SYNCED;
+    };
+
+    this.setUnitStatus(unitId, deriveStatus(), {
+      pendingWrites: client.getPendingCount(),
+    });
+
+    const unsubStatus = client.onStatusChange((st) => {
+      const nextStatus = st.offline
+        ? CollaborationStatus.OFFLINE
+        : st.pendingCount > 0
+          ? CollaborationStatus.PENDING
+          : CollaborationStatus.SYNCED;
+      this.setUnitStatus(unitId, nextStatus, { pendingWrites: st.pendingCount });
+    });
+
+    const unsubPresence = client.onPresenceChange((collabs) => {
+      this.updateCollaborators(unitId, collabs);
+    });
+
+    const cleanup = () => {
+      unsubStatus();
+      unsubPresence();
+      if (entry.boundClient === client) {
+        entry.boundClient = undefined;
+      }
+    };
+    entry.clientCleanup = cleanup;
+    return { dispose: cleanup };
+  }
+
+  setUnitStatus(
+    unitId: string,
+    status: CollaborationStatus,
+    meta?: { pendingWrites?: number; reason?: string }
+  ): void {
+    const entry = this._ensureEntry(unitId);
+    const prev = entry.status;
+    if (meta?.pendingWrites !== undefined) {
+      entry.pendingWrites = Math.max(0, meta.pendingWrites);
+    } else if (
+      status === CollaborationStatus.PENDING ||
+      status === CollaborationStatus.AWAITING ||
+      status === CollaborationStatus.AWAITING_WITH_PENDING
+    ) {
+      entry.pendingWrites = Math.max(1, entry.pendingWrites);
+    } else if (status === CollaborationStatus.SYNCED || status === CollaborationStatus.NOT_COLLAB) {
+      entry.pendingWrites = 0;
+    }
+    entry.status = status;
+
+    if (prev !== status) {
+      this._emitEvent(CollaborationEventNames.CollaborationStatusChanged, {
+        unitId,
+        previousStatus: prev,
+        status,
+        hasWritePending: this.hasWritePending(unitId),
+      } satisfies ICollaborationStatusChangedEvent);
+    }
+
+    if (status === CollaborationStatus.CONFLICT) {
+      this._emitEvent(CollaborationEventNames.CollaborationConflict, {
+        unitId,
+        reason: meta?.reason ?? 'Concurrent collaboration conflict detected.',
+      } satisfies ICollaborationConflictEvent);
+    }
+  }
+
+  notifyChangesetResend(params: ICollaborationChangesetResendEvent): void {
+    this._ensureEntry(params.unitId);
+    this._emitEvent(CollaborationEventNames.CollaborationChangesetResend, {
+      ...params,
+    });
+  }
+
+  notifyConflict(params: ICollaborationConflictEvent): void {
+    const entry = this._ensureEntry(params.unitId);
+    const prev = entry.status;
+    entry.status = CollaborationStatus.CONFLICT;
+    if (prev !== CollaborationStatus.CONFLICT) {
+      this._emitEvent(CollaborationEventNames.CollaborationStatusChanged, {
+        unitId: params.unitId,
+        previousStatus: prev,
+        status: CollaborationStatus.CONFLICT,
+        hasWritePending: this.hasWritePending(params.unitId),
+      } satisfies ICollaborationStatusChangedEvent);
+    }
+    this._emitEvent(CollaborationEventNames.CollaborationConflict, {
+      ...params,
+    });
+  }
+
+  updateCollaborators(unitId: string, collaborators: IRealtimeCollaborator[]): void {
+    const entry = this._ensureEntry(unitId);
+    entry.collaborators = deepCloneSnapshot(collaborators);
+    const subs = this._collaboratorSubscribers.get(unitId);
+    if (subs) {
+      for (const cb of Array.from(subs)) {
+        cb(deepCloneSnapshot(entry.collaborators));
+      }
+    }
+  }
+
+  getCollaborationStatus(unitId?: string): CollaborationStatus {
+    const targetId = this._resolveEffectiveUnitId(unitId);
+    if (!targetId) return CollaborationStatus.NOT_COLLAB;
+    const entry = this._units.get(targetId);
+    return entry ? entry.status : CollaborationStatus.NOT_COLLAB;
+  }
+
+  hasWritePending(unitId?: string): boolean {
+    const targetId = this._resolveEffectiveUnitId(unitId);
+    if (!targetId) return false;
+    const entry = this._units.get(targetId);
+    if (!entry) return false;
+    if (entry.boundClient && entry.boundClient.getPendingCount() > 0) {
+      return true;
+    }
+    return (
+      entry.pendingWrites > 0 ||
+      entry.status === CollaborationStatus.PENDING ||
+      entry.status === CollaborationStatus.AWAITING ||
+      entry.status === CollaborationStatus.AWAITING_WITH_PENDING
+    );
+  }
+
+  async flush(unitId?: string, _options?: { timeoutMs?: number }): Promise<boolean> {
+    const targetId = this._resolveEffectiveUnitId(unitId);
+    if (!targetId) return true;
+    const entry = this._units.get(targetId);
+    if (!entry) return true;
+
+    if (entry.boundClient && entry.boundClient.isOffline()) {
+      return false;
+    }
+    if (entry.status === CollaborationStatus.OFFLINE || entry.status === CollaborationStatus.CONFLICT) {
+      return false;
+    }
+    if (entry.status !== CollaborationStatus.NOT_COLLAB) {
+      this.setUnitStatus(targetId, CollaborationStatus.SYNCED, { pendingWrites: 0 });
+    }
+    return true;
+  }
+
+  subscribeCollaborators(
+    unitId: string,
+    callback: (collaborators: IRealtimeCollaborator[]) => void
+  ): IDisposable {
+    const cleanId = unitId.trim();
+    const entry = this._ensureEntry(cleanId);
+    const subs = this._collaboratorSubscribers.get(cleanId) ?? new Set();
+    subs.add(callback);
+    this._collaboratorSubscribers.set(cleanId, subs);
+    callback(deepCloneSnapshot(entry.collaborators));
+    return {
+      dispose: () => {
+        subs.delete(callback);
+        if (subs.size === 0) {
+          this._collaboratorSubscribers.delete(cleanId);
+        }
+      },
+    };
+  }
+
+  async loadServerUnitInternal(
+    unitId: string,
+    unitType: UniverInstanceType | DesignerType | string,
+    options?: { subUnitId?: string; revision?: number; context?: Record<string, unknown> }
+  ): Promise<{
+    unitId: string;
+    unitType: DesignerType;
+    subUnitId?: string;
+    revision: number;
+    snapshot: unknown;
+  }> {
+    const cleanId = unitId.trim();
+    if (!cleanId) {
+      throw new Error('loadServerUnit requires a non-empty unitId.');
+    }
+    const normType = normalizeCollabUnitType(unitType);
+    const stored = this._serverUnits.get(cleanId);
+
+    if (options?.revision !== undefined) {
+      if (stored?.revisions.has(options.revision)) {
+        return {
+          unitId: cleanId,
+          unitType: stored.unitType,
+          ...(options.subUnitId ? { subUnitId: options.subUnitId } : {}),
+          revision: options.revision,
+          snapshot: deepCloneSnapshot(stored.revisions.get(options.revision)),
+        };
+      }
+      if (this._serverLoader) {
+        const loaded = await this._serverLoader({
+          unitId: cleanId,
+          unitType: normType,
+          subUnitId: options.subUnitId,
+          revision: options.revision,
+        });
+        const snap =
+          loaded && typeof loaded === 'object' && 'snapshot' in (loaded as Record<string, unknown>)
+            ? (loaded as { snapshot: unknown }).snapshot
+            : loaded;
+        this.registerServerRevision(cleanId, options.revision, snap, normType);
+        return {
+          unitId: cleanId,
+          unitType: normType,
+          ...(options.subUnitId ? { subUnitId: options.subUnitId } : {}),
+          revision: options.revision,
+          snapshot: deepCloneSnapshot(snap),
+        };
+      }
+      this.setUnitStatus(cleanId, CollaborationStatus.FETCH_MISS);
+      throw new Error(
+        `Server revision ${options.revision} for unit "${cleanId}" is not available.`
+      );
+    }
+
+    if (stored) {
+      this._ensureEntry(cleanId, stored.unitType);
+      this.setUnitStatus(cleanId, CollaborationStatus.SYNCED, { pendingWrites: 0 });
+      return {
+        unitId: cleanId,
+        unitType: stored.unitType,
+        ...(options?.subUnitId ? { subUnitId: options.subUnitId } : {}),
+        revision: stored.revision,
+        snapshot: deepCloneSnapshot(stored.snapshot),
+      };
+    }
+
+    if (this._serverLoader) {
+      const loaded = await this._serverLoader({
+        unitId: cleanId,
+        unitType: normType,
+        subUnitId: options?.subUnitId,
+      });
+      const payloadObj =
+        loaded && typeof loaded === 'object' && 'snapshot' in (loaded as Record<string, unknown>)
+          ? (loaded as { snapshot: unknown; revision?: number })
+          : { snapshot: loaded, revision: 1 };
+      const rec = this.registerServerUnit(
+        cleanId,
+        normType,
+        payloadObj.snapshot,
+        payloadObj.revision ?? 1
+      );
+      this._ensureEntry(cleanId, normType);
+      this.setUnitStatus(cleanId, CollaborationStatus.SYNCED, { pendingWrites: 0 });
+      return {
+        unitId: cleanId,
+        unitType: normType,
+        ...(options?.subUnitId ? { subUnitId: options.subUnitId } : {}),
+        revision: rec.revision,
+        snapshot: deepCloneSnapshot(rec.snapshot),
+      };
+    }
+
+    // Create default empty collaborative unit placeholder and mark SYNCED
+    const placeholder = { id: cleanId, ...(options?.context ?? {}) };
+    const created = this.registerServerUnit(cleanId, normType, placeholder, 1);
+    this._ensureEntry(cleanId, normType);
+    this.setUnitStatus(cleanId, CollaborationStatus.SYNCED, { pendingWrites: 0 });
+    return {
+      unitId: cleanId,
+      unitType: normType,
+      ...(options?.subUnitId ? { subUnitId: options.subUnitId } : {}),
+      revision: created.revision,
+      snapshot: deepCloneSnapshot(created.snapshot),
+    };
+  }
+
+  async loadSheetAsync(unitId: string, context?: Record<string, unknown>) {
+    return this.loadServerUnitInternal(unitId, 'excel', { context });
+  }
+
+  async loadDocAsync(unitId: string, context?: Record<string, unknown>) {
+    return this.loadServerUnitInternal(unitId, 'word', { context });
+  }
+
+  async loadSlideAsync(unitId: string, context?: Record<string, unknown>) {
+    return this.loadServerUnitInternal(unitId, 'slides', { context });
+  }
+
+  async loadBoardAsync(unitId: string, context?: Record<string, unknown>) {
+    return this.loadServerUnitInternal(unitId, 'boards', { context });
+  }
+
+  async loadBaseAsync(unitId: string, context?: Record<string, unknown>) {
+    return this.loadServerUnitInternal(unitId, 'bases', { context });
+  }
+
+  async loadPdfAsync(unitId: string, context?: Record<string, unknown>) {
+    return this.loadServerUnitInternal(unitId, 'pdf', { context });
+  }
+}
+
+export interface IFUniverCollaborationMixin {
+  getCollaboration(): FCollaboration;
+  loadServerUnit(
+    unitId: string,
+    unitType: UniverInstanceType | DesignerType | string,
+    subUnitId?: string
+  ): Promise<{
+    unitId: string;
+    unitType: DesignerType;
+    subUnitId?: string;
+    revision: number;
+    snapshot: unknown;
+  }>;
+  loadServerUnitOfRevision(
+    unitId: string,
+    unitType: UniverInstanceType | DesignerType | string,
+    revision: number
+  ): Promise<{
+    unitId: string;
+    unitType: DesignerType;
+    revision: number;
+    snapshot: unknown;
+  }>;
+}
+
+const collabInstanceByFacade = new WeakMap<object, FCollaboration>();
+
+export function getOrCreateCollaborationForFacade(
+  univerAPI: object,
+  options?: { serverLoader?: ServerUnitLoader }
+): FCollaboration {
+  let inst = collabInstanceByFacade.get(univerAPI);
+  if (!inst) {
+    inst = new FCollaboration(univerAPI as Record<string, unknown>, options);
+    collabInstanceByFacade.set(univerAPI, inst);
+  } else if (options?.serverLoader) {
+    inst.setServerLoader(options.serverLoader);
+  }
+  return inst;
+}
+
+export function attachCollaborationFacade<T extends object>(
+  univerAPI: T,
+  options?: { serverLoader?: ServerUnitLoader }
+): T & IFUniverCollaborationMixin {
+  const apiRecord = univerAPI as unknown as Record<string, unknown>;
+  const collab = getOrCreateCollaborationForFacade(univerAPI, options);
+
+  const origAddEvent = apiRecord.addEvent as
+    | ((event: string, callback: (params: any) => void) => IDisposable)
+    | undefined;
+
+  const collabEventSet = new Set<string>(Object.values(CollaborationEventNames));
+
+  apiRecord.addEvent = function (event: string, callback: (params: any) => void): IDisposable {
+    if (collabEventSet.has(event)) {
+      return collab.onEvent(event, callback);
+    }
+    if (typeof origAddEvent === 'function') {
+      return origAddEvent.call(univerAPI, event, callback);
+    }
+    return collab.onEvent(event, callback);
+  };
+
+  const mixin: IFUniverCollaborationMixin = {
+    getCollaboration() {
+      return collab;
+    },
+
+    loadServerUnit(unitId, unitType, subUnitId) {
+      return collab.loadServerUnitInternal(unitId, unitType, { subUnitId });
+    },
+
+    loadServerUnitOfRevision(unitId, unitType, revision) {
+      return collab.loadServerUnitInternal(unitId, unitType, { revision });
+    },
+  };
+
+  const existingEnum = (apiRecord.Enum ?? {}) as Record<string, unknown>;
+  apiRecord.Enum = Object.assign(existingEnum, {
+    CollaborationStatus,
+  });
+
+  const existingEvent = (apiRecord.Event ?? {}) as Record<string, unknown>;
+  apiRecord.Event = Object.assign(existingEvent, CollaborationEventNames);
+
+  Object.assign(apiRecord, mixin);
+  return univerAPI as T & IFUniverCollaborationMixin;
 }

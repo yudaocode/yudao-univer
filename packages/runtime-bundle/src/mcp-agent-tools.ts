@@ -42,6 +42,7 @@ import {
   evaluateComputedSdtControlsInPlace,
   extractDocFormValues,
   formatSdtDisplayText,
+  importMarkdownToDocData,
   listDocSdtControls,
   listDocTables,
   matchSdtHighlightRule,
@@ -77,6 +78,7 @@ import {
 import {
   compileSlidesWithDataset,
   createDefaultSlideLayouts,
+  createDefaultSlideUnitData,
   createElementsFromLayout,
   findLayoutByTypeOrId,
   type ISlideElement,
@@ -716,6 +718,9 @@ function upsertBoardElementsInPlace(
 }
 
 export type UniverApiPackageName =
+  | '@univerjs/core'
+  | '@univerjs/sheets'
+  | '@univerjs/docs'
   | '@yudaocode/univer-sheets'
   | '@yudaocode/univer-docs'
   | '@yudaocode/univer-pdfs'
@@ -734,6 +739,159 @@ export interface IUniverFacadeApiCatalogEntry {
 }
 
 export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEntry> = [
+  // Core @univerjs/* & Shared Pro Facade Symbols
+  {
+    package: '@univerjs/core',
+    owner: 'FUniver',
+    name: 'createWorkbook',
+    signature: 'createWorkbook(data: Partial<IWorkbookData>, options?: ICreateUnitOptions): FWorkbook',
+    description: 'Creates a standard Univer spreadsheet workbook unit and returns its FWorkbook facade.',
+    tags: ['core', 'sheets', 'workbook', 'create', 'facade'],
+  },
+  {
+    package: '@univerjs/core',
+    owner: 'FUniver',
+    name: 'getActiveWorkbook',
+    signature: 'getActiveWorkbook(): FWorkbook | null',
+    description: 'Returns the currently focused FWorkbook facade instance, or null when none is active.',
+    tags: ['core', 'sheets', 'workbook', 'active', 'facade'],
+  },
+  {
+    package: '@univerjs/core',
+    owner: 'FUniver',
+    name: 'getActiveDocument',
+    signature: 'getActiveDocument(): FDocument | null',
+    description: 'Returns the currently focused FDocument facade instance, or null when none is active.',
+    tags: ['core', 'docs', 'document', 'active', 'facade'],
+  },
+  {
+    package: '@univerjs/core',
+    owner: 'FUniver',
+    name: 'getCollaboration',
+    signature: 'getCollaboration(): FCollaboration',
+    description: 'Returns the shared FCollaboration facade for collaborative unit loading, status inspection, flush, and presence.',
+    tags: ['core', 'collaboration', 'presence', 'sync', 'facade'],
+  },
+  {
+    package: '@univerjs/core',
+    owner: 'FUniver',
+    name: 'compareUnitData',
+    signature: 'compareUnitData(input: IUnitComparisonInput, query?: IUnitComparisonQueryOptions): IUnitComparisonQueryResult',
+    description: 'Runs semantic unit comparison across leftData and rightData snapshots with pagination, scopes, coverage, and diagnostics.',
+    tags: ['core', 'compare', 'diff', 'history', 'facade'],
+  },
+  {
+    package: '@univerjs/core',
+    owner: 'FUniver',
+    name: 'createEmbed',
+    signature: 'createEmbed<TChild = unknown>(options: ICanonicalCreateEmbedInput | IFacadeCreateEmbedOptions): FEmbed<TChild>',
+    description: 'Creates a cross-document embed across SheetFloating, SheetTab, DocBlock, SlideFloating, SlidePage, BoardFloating, or BaseTable surfaces.',
+    tags: ['core', 'embed', 'cross-unit', 'surface', 'facade'],
+  },
+  {
+    package: '@univerjs/core',
+    owner: 'FUniver',
+    name: 'getNetwork',
+    signature: 'getNetwork(): FNetwork',
+    description: 'Returns the FNetwork HTTP and SSE client facade (get, post, put, delete, patch, getSSE).',
+    tags: ['core', 'network', 'http', 'sse', 'facade'],
+  },
+  {
+    package: '@univerjs/sheets',
+    owner: 'FWorkbook',
+    name: 'getActiveSheet',
+    signature: 'getActiveSheet(): FWorksheet',
+    description: 'Returns the active FWorksheet in the workbook.',
+    tags: ['sheets', 'workbook', 'worksheet', 'active', 'facade'],
+  },
+  {
+    package: '@univerjs/sheets',
+    owner: 'FWorkbook',
+    name: 'getSheetByName',
+    signature: 'getSheetByName(name: string): FWorksheet | null',
+    description: 'Finds a worksheet in the workbook by its display name.',
+    tags: ['sheets', 'workbook', 'worksheet', 'lookup', 'facade'],
+  },
+  {
+    package: '@univerjs/sheets',
+    owner: 'FWorksheet',
+    name: 'getRange',
+    signature: 'getRange(a1NotationOrRow: string | number, column?: number, numRows?: number, numColumns?: number): FRange',
+    description: 'Resolves a rectangular cell range on the worksheet by A1 notation or 0-based coordinates.',
+    tags: ['sheets', 'worksheet', 'range', 'a1', 'cells', 'facade'],
+  },
+  {
+    package: '@univerjs/sheets',
+    owner: 'FRange',
+    name: 'setValue',
+    signature: 'setValue(value: CellValue | ICellData): Promise<boolean> | boolean',
+    description: 'Sets the value or formula of the top-left cell (or all cells) in the range.',
+    tags: ['sheets', 'range', 'cell', 'write', 'value', 'facade'],
+  },
+  {
+    package: '@univerjs/sheets',
+    owner: 'FRange',
+    name: 'setValues',
+    signature: 'setValues(values: Array<Array<CellValue | ICellData>>): Promise<boolean> | boolean',
+    description: 'Writes a 2D matrix of cell values or formulas into the range.',
+    tags: ['sheets', 'range', 'matrix', 'write', 'values', 'facade'],
+  },
+  {
+    package: '@univerjs/sheets',
+    owner: 'FRange',
+    name: 'getValues',
+    signature: 'getValues(): Array<Array<Nullable<CellValue>>>',
+    description: 'Reads the 2D matrix of evaluated cell values in the range.',
+    tags: ['sheets', 'range', 'read', 'values', 'facade'],
+  },
+  {
+    package: '@univerjs/docs',
+    owner: 'FDocument',
+    name: 'appendText',
+    signature: 'appendText(text: string): Promise<boolean> | boolean',
+    description: 'Appends plain text to the end of the document body.',
+    tags: ['docs', 'document', 'text', 'append', 'facade'],
+  },
+  {
+    package: '@yudaocode/univer-slides',
+    owner: 'FPresentation',
+    name: 'getSlides',
+    signature: 'getSlides(): FSlide[]',
+    description: 'Returns the ordered list of FSlide page facades in the presentation.',
+    tags: ['slides', 'presentation', 'pages', 'facade'],
+  },
+  {
+    package: '@yudaocode/univer-slides',
+    owner: 'FSlide',
+    name: 'insertShape',
+    signature: 'insertShape(shapeType: string, options?: Record<string, unknown>): FPageElement',
+    description: 'Inserts a vector shape element onto the slide page.',
+    tags: ['slides', 'slide', 'shape', 'insert', 'facade'],
+  },
+  {
+    package: '@yudaocode/univer-bases',
+    owner: 'FBase',
+    name: 'getTables',
+    signature: 'getTables(): FBaseTable[]',
+    description: 'Returns all relational FBaseTable instances in the Base unit.',
+    tags: ['bases', 'table', 'list', 'facade'],
+  },
+  {
+    package: '@yudaocode/univer-bases',
+    owner: 'FBaseTable',
+    name: 'insertRecord',
+    signature: 'insertRecord(cells: Record<string, BaseCellValue>): FBaseTableRecord',
+    description: 'Inserts a new record row into the Base table.',
+    tags: ['bases', 'table', 'record', 'insert', 'facade'],
+  },
+  {
+    package: '@yudaocode/univer-boards',
+    owner: 'FBoard',
+    name: 'insertMermaidAsync',
+    signature: 'insertMermaidAsync(mermaidCode: string, options?: Record<string, unknown>): Promise<boolean>',
+    description: 'Parses Mermaid diagram syntax and inserts editable shapes and connectors onto the board.',
+    tags: ['boards', 'mermaid', 'diagram', 'insert', 'facade'],
+  },
   // @yudaocode/univer-sheets
   {
     package: '@yudaocode/univer-sheets',
@@ -1283,6 +1441,1761 @@ export function searchUniverApiCatalog(options?: {
 
   scored.sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name));
   return scored.slice(0, limit).map((s) => deepCloneSnapshot(s.entry));
+}
+
+export interface IShowUniverApiSymbolsResult {
+  symbols: string[];
+  found: IUniverFacadeApiCatalogEntry[];
+  missing: string[];
+}
+
+/**
+ * Exact symbol & signature lookup (`@univer-cli/api-reference` `reference.show(symbols)` equivalent).
+ * Accepts `"Owner.method"` (e.g. `"FRange.setValues"`), `"method"`, or `"Owner"` class names.
+ */
+export function showUniverApiSymbols(symbols: string[]): IShowUniverApiSymbolsResult {
+  const requested = Array.isArray(symbols)
+    ? symbols.map((s) => String(s ?? '').trim()).filter(Boolean)
+    : [];
+  const found: IUniverFacadeApiCatalogEntry[] = [];
+  const missing: string[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const sym of requested) {
+    const lower = sym.toLowerCase();
+    const dotIdx = lower.indexOf('.');
+    const matches = UNIVER_FACADE_API_CATALOG.filter((entry) => {
+      const ownerLower = entry.owner.toLowerCase();
+      const nameLower = entry.name.toLowerCase();
+      if (dotIdx > 0) {
+        const reqOwner = lower.slice(0, dotIdx);
+        const reqName = lower.slice(dotIdx + 1);
+        return ownerLower === reqOwner && nameLower === reqName;
+      }
+      return nameLower === lower || ownerLower === lower;
+    });
+
+    if (matches.length === 0) {
+      missing.push(sym);
+      continue;
+    }
+
+    for (const m of matches) {
+      const key = `${m.package}:${m.owner}.${m.name}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        found.push(deepCloneSnapshot(m));
+      }
+    }
+  }
+
+  return {
+    symbols: requested,
+    found,
+    missing,
+  };
+}
+
+export const univerApiReference = {
+  find: searchUniverApiCatalog,
+  show: showUniverApiSymbols,
+};
+
+// ============================================================================
+// Unified Selector-Based `inspectContent` (`@univer-cli/content-inspection`)
+// ============================================================================
+
+export type ContentInspectionSelectorKind =
+  | 'workbook'
+  | 'worksheet'
+  | 'range'
+  | 'document'
+  | 'paragraph'
+  | 'presentation'
+  | 'slide'
+  | 'base'
+  | 'board'
+  | 'pdf';
+
+export interface IContentInspectionSelector {
+  kind?: ContentInspectionSelectorKind;
+  sheetId?: string;
+  range?: string;
+  paragraphIndex?: number;
+  offset?: number;
+  limit?: number;
+  slideId?: string;
+  slideIndex?: number;
+  tableId?: string;
+  viewId?: string;
+  frameId?: string;
+  pageId?: string;
+  pageIndex?: number;
+}
+
+export interface IContentInspectionResult<TData = Record<string, unknown>> {
+  unitId: string;
+  unitType: DesignerType;
+  kind: ContentInspectionSelectorKind;
+  data: TData;
+}
+
+export function inspectContent(
+  unit: { unitId?: string; unitType: DesignerType; snapshot: unknown },
+  selectorInput?: IContentInspectionSelector | string
+): IContentInspectionResult {
+  const unitId = unit.unitId ?? 'default-unit';
+  const { unitType, snapshot } = unit;
+
+  const sel: IContentInspectionSelector =
+    typeof selectorInput === 'string'
+      ? (() => {
+          const trimmed = selectorInput.trim();
+          if (
+            trimmed === 'workbook' ||
+            trimmed === 'worksheet' ||
+            trimmed === 'document' ||
+            trimmed === 'paragraph' ||
+            trimmed === 'presentation' ||
+            trimmed === 'slide' ||
+            trimmed === 'base' ||
+            trimmed === 'board' ||
+            trimmed === 'pdf'
+          ) {
+            return { kind: trimmed };
+          }
+          if (unitType === 'excel') {
+            if (trimmed.includes('!')) {
+              const [sh, rng] = trimmed.split('!');
+              return { kind: 'range', sheetId: sh.replace(/^'|'$/g, ''), range: rng };
+            }
+            if (parseA1Range(trimmed) || a1ToCellCoords(trimmed)) {
+              return { kind: 'range', range: trimmed };
+            }
+            return { kind: 'worksheet', sheetId: trimmed };
+          }
+          if (unitType === 'slides') {
+            return { kind: 'slide', slideId: trimmed };
+          }
+          if (unitType === 'bases') {
+            return { kind: 'base', tableId: trimmed };
+          }
+          if (unitType === 'pdf') {
+            return { kind: 'pdf', pageId: trimmed };
+          }
+          return {};
+        })()
+      : (selectorInput ?? {});
+
+  if (unitType === 'excel') {
+    const wb = (snapshot ?? {}) as Partial<IWorkbookData>;
+    const sheets = wb.sheets ?? {};
+    const order = wb.sheetOrder?.length ? wb.sheetOrder : Object.keys(sheets);
+    const kind: ContentInspectionSelectorKind =
+      sel.kind ?? (sel.range ? 'range' : sel.sheetId ? 'worksheet' : 'workbook');
+
+    if (kind === 'workbook') {
+      return {
+        unitId,
+        unitType,
+        kind: 'workbook',
+        data: {
+          id: wb.id ?? unitId,
+          name: wb.name ?? unitId,
+          sheetCount: order.length,
+          sheets: order.map((sid) => ({
+            sheetId: sheets[sid]?.id ?? sid,
+            name: sheets[sid]?.name ?? sid,
+            rowCount: sheets[sid]?.rowCount ?? 100,
+            columnCount: sheets[sid]?.columnCount ?? 26,
+          })),
+        },
+      };
+    }
+
+    const { sheetKey, sheet } = resolveTargetWorksheet(deepCloneSnapshot(wb), sel.sheetId);
+    const evaluatedCells = deepCloneSnapshot(sheet.cellData ?? {}) as Record<
+      number,
+      Record<number, ICellData>
+    >;
+    evaluateBasicSheetFormulas(evaluatedCells, undefined, sheet.mergeData);
+
+    if (kind === 'worksheet') {
+      let nonEmptyCount = 0;
+      for (const rObj of Object.values(evaluatedCells)) {
+        for (const c of Object.values(rObj ?? {})) {
+          if (c && (c.v !== undefined || c.f)) nonEmptyCount++;
+        }
+      }
+      return {
+        unitId,
+        unitType,
+        kind: 'worksheet',
+        data: {
+          sheetId: sheet.id ?? sheetKey,
+          name: sheet.name ?? sheetKey,
+          nonEmptyCellCount: nonEmptyCount,
+          mergeCount: (sheet.mergeData ?? []).length,
+        },
+      };
+    }
+
+    const rawRange = sel.range ?? 'A1:D5';
+    const parsed = rawRange.includes(':')
+      ? parseA1Range(rawRange)
+      : (() => {
+          const single = a1ToCellCoords(rawRange);
+          return single
+            ? {
+                startRow: single.row,
+                endRow: single.row,
+                startColumn: single.col,
+                endColumn: single.col,
+              }
+            : null;
+        })();
+    if (!parsed) {
+      throw new Error(`Invalid A1 range "${rawRange}" in inspectContent.`);
+    }
+    const values: unknown[][] = [];
+    const formulas: Array<Array<string | null>> = [];
+    for (let r = parsed.startRow; r <= parsed.endRow; r++) {
+      const rVals: unknown[] = [];
+      const rForms: Array<string | null> = [];
+      for (let c = parsed.startColumn; c <= parsed.endColumn; c++) {
+        const cell = evaluatedCells[r]?.[c];
+        rVals.push(cell?.v ?? null);
+        rForms.push(cell?.f ?? null);
+      }
+      values.push(rVals);
+      formulas.push(rForms);
+    }
+    return {
+      unitId,
+      unitType,
+      kind: 'range',
+      data: {
+        sheetId: sheet.id ?? sheetKey,
+        sheetName: sheet.name ?? sheetKey,
+        range: rawRange,
+        values,
+        formulas,
+      },
+    };
+  }
+
+  if (unitType === 'word') {
+    const doc = (snapshot ?? {}) as Partial<IDocumentData>;
+    const paragraphs = extractDocParagraphs(doc);
+    const kind: ContentInspectionSelectorKind =
+      sel.kind ?? (sel.paragraphIndex !== undefined ? 'paragraph' : 'document');
+
+    if (kind === 'paragraph') {
+      const start = Math.max(0, sel.paragraphIndex ?? sel.offset ?? 0);
+      const count = Math.max(1, sel.limit ?? (sel.paragraphIndex !== undefined ? 1 : 20));
+      return {
+        unitId,
+        unitType,
+        kind: 'paragraph',
+        data: {
+          totalParagraphs: paragraphs.length,
+          offset: start,
+          paragraphs: paragraphs.slice(start, start + count).map((text, idx) => ({
+            index: start + idx,
+            text,
+          })),
+        },
+      };
+    }
+
+    return {
+      unitId,
+      unitType,
+      kind: 'document',
+      data: {
+        id: doc.id ?? unitId,
+        title: doc.title ?? '',
+        paragraphCount: paragraphs.length,
+        paragraphs,
+        tables: listDocTables(doc),
+        sdtControls: listDocSdtControls(doc as IDocumentData),
+      },
+    };
+  }
+
+  if (unitType === 'slides') {
+    const deck = (snapshot ?? {}) as Partial<ISlideUnitData>;
+    const slides = deck.slides ?? {};
+    const order = deck.slideOrder?.length ? deck.slideOrder : Object.keys(slides);
+    const kind: ContentInspectionSelectorKind =
+      sel.kind ??
+      (sel.slideId !== undefined || sel.slideIndex !== undefined ? 'slide' : 'presentation');
+
+    if (kind === 'slide') {
+      const targetId =
+        sel.slideId ??
+        (sel.slideIndex !== undefined ? order[sel.slideIndex] : undefined) ??
+        deck.activeSlideId ??
+        order[0];
+      const slide = targetId ? slides[targetId] : undefined;
+      if (!slide) {
+        throw new Error(`Slide "${String(targetId ?? '')}" not found.`);
+      }
+      const elOrder = slide.elementOrder?.length
+        ? slide.elementOrder
+        : Object.keys(slide.elements ?? {});
+      return {
+        unitId,
+        unitType,
+        kind: 'slide',
+        data: {
+          slideId: slide.id,
+          title: slide.title,
+          elementCount: elOrder.length,
+          elements: elOrder.map((eid) => deepCloneSnapshot(slide.elements?.[eid])).filter(Boolean),
+        },
+      };
+    }
+
+    return {
+      unitId,
+      unitType,
+      kind: 'presentation',
+      data: {
+        id: deck.id ?? unitId,
+        name: deck.name ?? '',
+        slideCount: order.length,
+        slideSize: deck.slideSize ?? { widthPt: 960, heightPt: 540 },
+        slides: order.map((sid, index) => ({
+          slideId: sid,
+          index,
+          title: slides[sid]?.title ?? sid,
+          elementCount: Object.keys(slides[sid]?.elements ?? {}).length,
+        })),
+      },
+    };
+  }
+
+  if (unitType === 'bases') {
+    const base = (snapshot ?? {}) as IBaseUnitData;
+    const table = resolveTargetBaseTable(base, sel.tableId);
+    if (!table) {
+      return {
+        unitId,
+        unitType,
+        kind: 'base',
+        data: {
+          id: base.id ?? unitId,
+          name: base.name ?? '',
+          tableCount: Object.keys(base.tables ?? {}).length,
+          tables: [],
+        },
+      };
+    }
+    const q = queryBaseTableView(base, table.id, sel.viewId);
+    return {
+      unitId,
+      unitType,
+      kind: 'base',
+      data: {
+        id: base.id ?? unitId,
+        name: base.name ?? '',
+        tableId: table.id,
+        tableName: table.name,
+        viewId: q.view.id,
+        recordCount: q.filteredRecordCount,
+        fields: q.visibleFields.map((f) => ({ id: f.id, name: f.name, type: f.type })),
+        rows: q.rows.slice(0, sel.limit ?? 50).map((r) => ({
+          recordId: r.record.id,
+          values: deepCloneSnapshot(r.values),
+          displayValues: deepCloneSnapshot(r.displayValues),
+        })),
+      },
+    };
+  }
+
+  if (unitType === 'boards') {
+    const board = (snapshot ?? {}) as IBoardUnitData;
+    const order = board.elementOrder?.length
+      ? board.elementOrder
+      : Object.keys(board.elements ?? {});
+    const elements = order
+      .map((eid) => board.elements?.[eid])
+      .filter(
+        (el): el is IBoardElement =>
+          Boolean(el && !el.hidden && (!sel.frameId || el.frameId === sel.frameId || el.id === sel.frameId))
+      );
+    return {
+      unitId,
+      unitType,
+      kind: 'board',
+      data: {
+        id: board.id ?? unitId,
+        name: board.name ?? '',
+        elementCount: elements.length,
+        elements: elements.map((e) => deepCloneSnapshot(e)),
+      },
+    };
+  }
+
+  const pdf = ensurePdfStructure(deepCloneSnapshot((snapshot ?? {}) as IPdfUnitData));
+  const targetPageId =
+    sel.pageId ??
+    (sel.pageIndex !== undefined ? pdf.document.pageOrder[sel.pageIndex] : undefined);
+  const pageIds = targetPageId ? [targetPageId] : pdf.document.pageOrder;
+  return {
+    unitId,
+    unitType,
+    kind: 'pdf',
+    data: {
+      id: pdf.id ?? unitId,
+      name: pdf.name ?? '',
+      pageCount: pdf.document.pageOrder.length,
+      pages: pageIds.map((pid) => ({
+        pageId: pid,
+        page: deepCloneSnapshot(pdf.document.pages[pid]),
+        elements: Object.values(pdf.editState.elementsByPage[pid] ?? {}).map((el) =>
+          deepCloneSnapshot(el)
+        ),
+      })),
+    },
+  };
+}
+
+// ============================================================================
+// CSP-Safe Unit-Bound Facade Runner (`prepareContentExecutionProgram`)
+// ZERO `eval` / ZERO `new Function` — Clean-Room Statement & Chain Interpreter
+// ============================================================================
+
+const FORBIDDEN_EXEC_IDENTIFIERS = new Set([
+  'eval',
+  'Function',
+  'constructor',
+  '__proto__',
+  'prototype',
+  'globalThis',
+  'window',
+  'process',
+  'require',
+]);
+
+type SafeExprNode =
+  | { type: 'literal'; value: unknown }
+  | { type: 'identifier'; name: string }
+  | { type: 'array'; items: SafeExprNode[] }
+  | { type: 'object'; entries: Array<{ key: string; value: SafeExprNode }> }
+  | { type: 'member'; object: SafeExprNode; property: string }
+  | { type: 'call'; callee: SafeExprNode; args: SafeExprNode[] };
+
+type SafeStmtNode =
+  | { type: 'var'; name: string; expr: SafeExprNode }
+  | { type: 'return'; expr: SafeExprNode | null }
+  | { type: 'expr'; expr: SafeExprNode };
+
+interface SafeToken {
+  kind: 'ident' | 'string' | 'number' | 'punct';
+  value: string;
+}
+
+function tokenizeFacadeProgram(code: string): SafeToken[] {
+  const tokens: SafeToken[] = [];
+  let i = 0;
+  const len = code.length;
+
+  while (i < len) {
+    const ch = code[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '/') {
+      while (i < len && code[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+      i += 2;
+      while (i < len && !(code[i] === '*' && code[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      i++;
+      let str = '';
+      while (i < len && code[i] !== quote) {
+        if (code[i] === '\\' && i + 1 < len) {
+          const next = code[i + 1];
+          if (next === 'n') str += '\n';
+          else if (next === 'r') str += '\r';
+          else if (next === 't') str += '\t';
+          else str += next;
+          i += 2;
+        } else {
+          str += code[i++];
+        }
+      }
+      if (i >= len) {
+        throw new Error('Unterminated string literal in Facade program.');
+      }
+      i++;
+      tokens.push({ kind: 'string', value: str });
+      continue;
+    }
+    if (/[0-9]/.test(ch) || (ch === '-' && /[0-9]/.test(code[i + 1] ?? ''))) {
+      let numStr = ch;
+      i++;
+      while (i < len && /[0-9.]/.test(code[i])) {
+        numStr += code[i++];
+      }
+      tokens.push({ kind: 'number', value: numStr });
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let id = ch;
+      i++;
+      while (i < len && /[A-Za-z0-9_$]/.test(code[i])) {
+        id += code[i++];
+      }
+      if (FORBIDDEN_EXEC_IDENTIFIERS.has(id)) {
+        throw new Error(`Identifier "${id}" is forbidden in sandboxed Facade execution.`);
+      }
+      tokens.push({ kind: 'ident', value: id });
+      continue;
+    }
+    if ('.,;:()[]{}=!'.includes(ch)) {
+      tokens.push({ kind: 'punct', value: ch });
+      i++;
+      continue;
+    }
+    throw new Error(`Unsupported character "${ch}" in sandboxed Facade execution.`);
+  }
+
+  return tokens;
+}
+
+function parseFacadeStatements(code: string): SafeStmtNode[] {
+  const tokens = tokenizeFacadeProgram(code);
+  let pos = 0;
+
+  const peek = (): SafeToken | undefined => tokens[pos];
+  const consume = (): SafeToken => {
+    const t = tokens[pos++];
+    if (!t) throw new Error('Unexpected end of Facade program.');
+    return t;
+  };
+  const matchPunct = (val: string): boolean => {
+    if (peek()?.kind === 'punct' && peek()?.value === val) {
+      pos++;
+      return true;
+    }
+    return false;
+  };
+  const expectPunct = (val: string): void => {
+    const t = consume();
+    if (t.kind !== 'punct' || t.value !== val) {
+      throw new Error(`Expected "${val}" but received "${t.value}".`);
+    }
+  };
+
+  function parsePrimary(): SafeExprNode {
+    while (peek()?.kind === 'ident' && peek()?.value === 'await') {
+      consume();
+    }
+    const tok = peek();
+    if (!tok) {
+      throw new Error('Unexpected end of expression in Facade program.');
+    }
+    if (tok.kind === 'string') {
+      consume();
+      return { type: 'literal', value: tok.value };
+    }
+    if (tok.kind === 'number') {
+      consume();
+      return { type: 'literal', value: Number(tok.value) };
+    }
+    if (tok.kind === 'ident') {
+      consume();
+      if (tok.value === 'true') return { type: 'literal', value: true };
+      if (tok.value === 'false') return { type: 'literal', value: false };
+      if (tok.value === 'null') return { type: 'literal', value: null };
+      if (tok.value === 'undefined') return { type: 'literal', value: undefined };
+      return { type: 'identifier', name: tok.value };
+    }
+    if (matchPunct('(')) {
+      const inner = parseExpression();
+      expectPunct(')');
+      return inner;
+    }
+    if (matchPunct('[')) {
+      const items: SafeExprNode[] = [];
+      while (peek() && !(peek()?.kind === 'punct' && peek()?.value === ']')) {
+        items.push(parseExpression());
+        if (!matchPunct(',')) break;
+      }
+      expectPunct(']');
+      return { type: 'array', items };
+    }
+    if (matchPunct('{')) {
+      const entries: Array<{ key: string; value: SafeExprNode }> = [];
+      while (peek() && !(peek()?.kind === 'punct' && peek()?.value === '}')) {
+        const keyTok = consume();
+        if (keyTok.kind !== 'ident' && keyTok.kind !== 'string') {
+          throw new Error(`Invalid object key "${keyTok.value}".`);
+        }
+        if (FORBIDDEN_EXEC_IDENTIFIERS.has(keyTok.value)) {
+          throw new Error(`Property "${keyTok.value}" is forbidden.`);
+        }
+        if (matchPunct(':')) {
+          const valExpr = parseExpression();
+          entries.push({ key: keyTok.value, value: valExpr });
+        } else {
+          entries.push({
+            key: keyTok.value,
+            value: { type: 'identifier', name: keyTok.value },
+          });
+        }
+        if (!matchPunct(',')) break;
+      }
+      expectPunct('}');
+      return { type: 'object', entries };
+    }
+    throw new Error(`Unexpected token "${tok.value}" in Facade expression.`);
+  }
+
+  function parseExpression(): SafeExprNode {
+    let expr = parsePrimary();
+    while (peek()) {
+      if (matchPunct('.')) {
+        const propTok = consume();
+        if (propTok.kind !== 'ident') {
+          throw new Error(`Expected property identifier after ".", got "${propTok.value}".`);
+        }
+        if (FORBIDDEN_EXEC_IDENTIFIERS.has(propTok.value)) {
+          throw new Error(`Property "${propTok.value}" is forbidden.`);
+        }
+        expr = { type: 'member', object: expr, property: propTok.value };
+        continue;
+      }
+      if (matchPunct('[')) {
+        const idxExpr = parseExpression();
+        expectPunct(']');
+        if (idxExpr.type !== 'literal') {
+          throw new Error('Computed member access only supports string or numeric literals.');
+        }
+        const propName = String(idxExpr.value);
+        if (FORBIDDEN_EXEC_IDENTIFIERS.has(propName)) {
+          throw new Error(`Property "${propName}" is forbidden.`);
+        }
+        expr = { type: 'member', object: expr, property: propName };
+        continue;
+      }
+      if (matchPunct('(')) {
+        const callArgs: SafeExprNode[] = [];
+        while (peek() && !(peek()?.kind === 'punct' && peek()?.value === ')')) {
+          callArgs.push(parseExpression());
+          if (!matchPunct(',')) break;
+        }
+        expectPunct(')');
+        expr = { type: 'call', callee: expr, args: callArgs };
+        continue;
+      }
+      break;
+    }
+    return expr;
+  }
+
+  const stmts: SafeStmtNode[] = [];
+  while (pos < tokens.length) {
+    while (matchPunct(';')) {
+      // skip empty semicolons
+    }
+    if (pos >= tokens.length) break;
+
+    const tok = peek()!;
+    if (tok.kind === 'ident' && (tok.value === 'const' || tok.value === 'let')) {
+      consume();
+      const idTok = consume();
+      if (idTok.kind !== 'ident') {
+        throw new Error(`Expected variable name, received "${idTok.value}".`);
+      }
+      expectPunct('=');
+      const initExpr = parseExpression();
+      matchPunct(';');
+      stmts.push({ type: 'var', name: idTok.value, expr: initExpr });
+      continue;
+    }
+    if (tok.kind === 'ident' && tok.value === 'return') {
+      consume();
+      if (!peek() || (peek()?.kind === 'punct' && peek()?.value === ';')) {
+        matchPunct(';');
+        stmts.push({ type: 'return', expr: null });
+      } else {
+        const retExpr = parseExpression();
+        matchPunct(';');
+        stmts.push({ type: 'return', expr: retExpr });
+      }
+      continue;
+    }
+    const expr = parseExpression();
+    matchPunct(';');
+    stmts.push({ type: 'expr', expr });
+  }
+
+  return stmts;
+}
+
+function buildUnitBoundFacadeBindings(
+  unitId: string,
+  unitType: DesignerType,
+  workingSnapshot: unknown,
+  onMutate: () => void,
+  logs: unknown[]
+): Record<string, unknown> {
+  const consoleFacade = {
+    log: (...items: unknown[]) => {
+      logs.push(items.length === 1 ? items[0] : items);
+    },
+  };
+
+  if (unitType === 'excel') {
+    const wb = workingSnapshot as Partial<IWorkbookData>;
+    wb.id = wb.id || unitId;
+    wb.sheets = wb.sheets ?? {};
+    wb.sheetOrder = wb.sheetOrder?.length ? wb.sheetOrder : Object.keys(wb.sheets);
+    if (wb.sheetOrder.length === 0) {
+      wb.sheets['sheet-1'] = { id: 'sheet-1', name: 'Sheet1', cellData: {} };
+      wb.sheetOrder = ['sheet-1'];
+    }
+
+    const createWorksheetFacade = (sheetKey: string) => {
+      const sheet = wb.sheets![sheetKey]!;
+      return {
+        getSheetId: () => sheet.id ?? sheetKey,
+        getSheetName: () => sheet.name ?? sheetKey,
+        setName(nextName: string) {
+          sheet.name = String(nextName);
+          onMutate();
+          return this;
+        },
+        getRange(
+          a1OrRow: string | number,
+          col?: number,
+          numRows = 1,
+          numCols = 1
+        ) {
+          let startRow = 0;
+          let endRow = 0;
+          let startColumn = 0;
+          let endColumn = 0;
+          if (typeof a1OrRow === 'string') {
+            const clean = a1OrRow.includes('!') ? a1OrRow.split('!')[1] : a1OrRow;
+            const parsed = clean.includes(':')
+              ? parseA1Range(clean)
+              : (() => {
+                  const s = a1ToCellCoords(clean);
+                  return s
+                    ? { startRow: s.row, endRow: s.row, startColumn: s.col, endColumn: s.col }
+                    : null;
+                })();
+            if (!parsed) throw new Error(`Invalid A1 range "${a1OrRow}".`);
+            startRow = parsed.startRow;
+            endRow = parsed.endRow;
+            startColumn = parsed.startColumn;
+            endColumn = parsed.endColumn;
+          } else {
+            startRow = Number(a1OrRow);
+            startColumn = Number(col ?? 0);
+            endRow = startRow + Math.max(1, Number(numRows)) - 1;
+            endColumn = startColumn + Math.max(1, Number(numCols)) - 1;
+          }
+
+          const recalc = () => {
+            sheet.cellData = sheet.cellData ?? {};
+            evaluateBasicSheetFormulas(
+              sheet.cellData as Record<number, Record<number, ICellData>>,
+              undefined,
+              sheet.mergeData
+            );
+          };
+
+          const rangeFacade = {
+            getA1Notation: () =>
+              startRow === endRow && startColumn === endColumn
+                ? cellCoordsToA1(startRow, startColumn)
+                : `${cellCoordsToA1(startRow, startColumn)}:${cellCoordsToA1(endRow, endColumn)}`,
+            getValue() {
+              recalc();
+              return sheet.cellData?.[startRow]?.[startColumn]?.v ?? null;
+            },
+            getValues() {
+              recalc();
+              const out: unknown[][] = [];
+              for (let r = startRow; r <= endRow; r++) {
+                const row: unknown[] = [];
+                for (let c = startColumn; c <= endColumn; c++) {
+                  row.push(sheet.cellData?.[r]?.[c]?.v ?? null);
+                }
+                out.push(row);
+              }
+              return out;
+            },
+            getFormula() {
+              return sheet.cellData?.[startRow]?.[startColumn]?.f ?? '';
+            },
+            setValue(val: unknown) {
+              sheet.cellData = sheet.cellData ?? {};
+              for (let r = startRow; r <= endRow; r++) {
+                sheet.cellData[r] = sheet.cellData[r] ?? {};
+                for (let c = startColumn; c <= endColumn; c++) {
+                  sheet.cellData[r][c] = buildCellFromRawInput(val);
+                }
+              }
+              recalc();
+              onMutate();
+              return rangeFacade;
+            },
+            setValues(matrix: unknown[][]) {
+              sheet.cellData = sheet.cellData ?? {};
+              for (let r = 0; r <= endRow - startRow; r++) {
+                sheet.cellData[startRow + r] = sheet.cellData[startRow + r] ?? {};
+                for (let c = 0; c <= endColumn - startColumn; c++) {
+                  sheet.cellData[startRow + r][startColumn + c] = buildCellFromRawInput(
+                    matrix?.[r]?.[c] ?? null
+                  );
+                }
+              }
+              recalc();
+              onMutate();
+              return rangeFacade;
+            },
+            setFormula(formulaStr: string) {
+              const f = formulaStr.startsWith('=') ? formulaStr : `=${formulaStr}`;
+              return rangeFacade.setValue(f);
+            },
+          };
+          return rangeFacade;
+        },
+      };
+    };
+
+    const workbookFacade = {
+      getId: () => wb.id ?? unitId,
+      getName: () => wb.name ?? unitId,
+      setName(name: string) {
+        wb.name = String(name);
+        onMutate();
+        return workbookFacade;
+      },
+      getActiveSheet: () => createWorksheetFacade(wb.sheetOrder![0]),
+      getSheetByName: (name: string) => {
+        const entry = Object.entries(wb.sheets ?? {}).find(
+          ([k, s]) => s?.name === name || s?.id === name || k === name
+        );
+        return entry ? createWorksheetFacade(entry[0]) : null;
+      },
+      getSheetBySheetId: (id: string) => {
+        const entry = Object.entries(wb.sheets ?? {}).find(
+          ([k, s]) => k === id || s?.id === id
+        );
+        return entry ? createWorksheetFacade(entry[0]) : null;
+      },
+      getSheets: () => (wb.sheetOrder ?? []).map((sid) => createWorksheetFacade(sid)),
+      save: () => deepCloneSnapshot(wb),
+    };
+
+    const activeSheet = workbookFacade.getActiveSheet();
+    const univerAPI = {
+      getActiveWorkbook: () => workbookFacade,
+      getActiveEnterpriseWorkbook: () => workbookFacade,
+    };
+    return {
+      console: consoleFacade,
+      univerAPI,
+      workbook: workbookFacade,
+      worksheet: activeSheet,
+      sheet: activeSheet,
+    };
+  }
+
+  if (unitType === 'word') {
+    const doc = workingSnapshot as IDocumentData;
+    doc.id = doc.id || unitId;
+    doc.body = doc.body ?? {
+      dataStream: '\r\n',
+      paragraphs: [{ startIndex: 0, paragraphId: 'p-0' }],
+    };
+
+    const docFacade = {
+      getId: () => doc.id,
+      getTitle: () => doc.title ?? '',
+      setTitle(title: string) {
+        doc.title = String(title);
+        onMutate();
+        return docFacade;
+      },
+      getParagraphs: () => extractDocParagraphs(doc),
+      appendText(text: string) {
+        const clean = String(text ?? '').replace(/\r\n/g, '\r').replace(/\n/g, '\r');
+        const stream = doc.body?.dataStream ?? '\r\n';
+        const insertAt = Math.max(0, stream.length - 2);
+        doc.body = spliceDocumentBodySpan(doc.body!, insertAt, insertAt, clean);
+        onMutate();
+        return true;
+      },
+      updateSdtValue(controlIdOrTag: string, value: string | boolean) {
+        const res = applySdtUpdatesToDoc(doc, { [controlIdOrTag]: value });
+        if (res.updatedControls.length > 0) onMutate();
+        return res.updatedControls.length > 0;
+      },
+      getSnapshot: () => deepCloneSnapshot(doc),
+    };
+    return {
+      console: consoleFacade,
+      univerAPI: {
+        getActiveDocument: () => docFacade,
+        getActiveEnterpriseDoc: () => docFacade,
+      },
+      doc: docFacade,
+      document: docFacade,
+    };
+  }
+
+  if (unitType === 'slides') {
+    const deck = workingSnapshot as ISlideUnitData;
+    deck.id = deck.id || unitId;
+    deck.slides = deck.slides ?? {};
+    deck.slideOrder = deck.slideOrder?.length ? deck.slideOrder : Object.keys(deck.slides);
+
+    const wrapSlide = (sid: string) => {
+      const slide = deck.slides[sid]!;
+      return {
+        getId: () => slide.id,
+        getTitle: () => slide.title ?? '',
+        setTitle(title: string) {
+          slide.title = String(title);
+          onMutate();
+          return this;
+        },
+        insertText(text: string, patch?: Record<string, unknown>) {
+          const added = upsertSlideElementOnPage(deck, sid, {
+            ...(patch ?? {}),
+            type: 'text',
+            text,
+          });
+          onMutate();
+          return added.element;
+        },
+        insertShape(shapeType: string, patch?: Record<string, unknown>) {
+          const added = upsertSlideElementOnPage(deck, sid, {
+            ...(patch ?? {}),
+            type: 'shape',
+            shapeType,
+          });
+          onMutate();
+          return added.element;
+        },
+        getElements: () =>
+          (slide.elementOrder ?? Object.keys(slide.elements ?? {})).map(
+            (eid) => slide.elements[eid]
+          ),
+      };
+    };
+
+    const presentationFacade = {
+      getId: () => deck.id,
+      getName: () => deck.name ?? '',
+      setName(name: string) {
+        deck.name = String(name);
+        onMutate();
+        return presentationFacade;
+      },
+      getSlides: () => deck.slideOrder.map((sid) => wrapSlide(sid)),
+      getActiveSlide: () => wrapSlide(deck.activeSlideId || deck.slideOrder[0]),
+      insertSlide(title = 'New Slide') {
+        const newId = `slide-${generateRandomId(6)}`;
+        deck.slides[newId] = {
+          id: newId,
+          title,
+          layoutId: 'blank',
+          elements: {},
+          elementOrder: [],
+          animations: [],
+        };
+        deck.slideOrder.push(newId);
+        onMutate();
+        return wrapSlide(newId);
+      },
+      getSnapshot: () => deepCloneSnapshot(deck),
+    };
+    return {
+      console: consoleFacade,
+      univerAPI: {
+        getActiveSlideDeck: () => presentationFacade,
+        getActivePresentation: () => presentationFacade,
+      },
+      presentation: presentationFacade,
+      deck: presentationFacade,
+    };
+  }
+
+  if (unitType === 'bases') {
+    const base = workingSnapshot as IBaseUnitData;
+    const wrapTable = (table: IBaseTable) => ({
+      getId: () => table.id,
+      getName: () => table.name,
+      insertRecord(cells: Record<string, unknown>) {
+        const res = upsertBaseRecordInTable(base, table, undefined, cells, true);
+        onMutate();
+        return table.records[res.recordId];
+      },
+      getRecords: () => table.recordOrder.map((rid) => table.records[rid]).filter(Boolean),
+    });
+    const baseFacade = {
+      getId: () => base.id,
+      getName: () => base.name,
+      getActiveTable: () => {
+        const tbl = resolveTargetBaseTable(base);
+        return tbl ? wrapTable(tbl) : null;
+      },
+      getTableByName: (name: string) => {
+        const tbl = resolveTargetBaseTable(base, name);
+        return tbl ? wrapTable(tbl) : null;
+      },
+      getTables: () =>
+        (base.tableOrder ?? Object.keys(base.tables ?? {}))
+          .map((tid) => base.tables[tid])
+          .filter(Boolean)
+          .map((t) => wrapTable(t)),
+      getSnapshot: () => deepCloneSnapshot(base),
+    };
+    return {
+      console: consoleFacade,
+      univerAPI: { getActiveBase: () => baseFacade },
+      base: baseFacade,
+    };
+  }
+
+  if (unitType === 'boards') {
+    const board = workingSnapshot as IBoardUnitData;
+    const boardFacade = {
+      getId: () => board.id,
+      getName: () => board.name,
+      insertSticky(text: string, opts?: Record<string, unknown>) {
+        const res = upsertBoardElementsInPlace(board, [{ ...(opts ?? {}), type: 'sticky', text }]);
+        onMutate();
+        return board.elements[res.elementIds[0]];
+      },
+      async insertMermaidAsync(mermaidCode: string, opts?: Record<string, unknown>) {
+        const parsed = parseMermaidToBoardElements(mermaidCode, {
+          originX: typeof opts?.originX === 'number' ? opts.originX : 100,
+          originY: typeof opts?.originY === 'number' ? opts.originY : 100,
+        });
+        board.elements = board.elements ?? {};
+        board.elementOrder = board.elementOrder ?? [];
+        for (const el of parsed) {
+          board.elements[el.id] = el;
+          if (!board.elementOrder.includes(el.id)) board.elementOrder.push(el.id);
+        }
+        onMutate();
+        return true;
+      },
+      getElements: () =>
+        (board.elementOrder ?? Object.keys(board.elements ?? {}))
+          .map((eid) => board.elements[eid])
+          .filter(Boolean),
+      getSnapshot: () => deepCloneSnapshot(board),
+    };
+    return {
+      console: consoleFacade,
+      univerAPI: { getActiveBoard: () => boardFacade },
+      board: boardFacade,
+    };
+  }
+
+  const pdf = ensurePdfStructure(workingSnapshot as IPdfUnitData);
+  const pdfFacade = {
+    getId: () => pdf.id,
+    getName: () => pdf.name,
+    fillFormValues(values: Record<string, string | boolean>) {
+      applyPdfFormValuesToUnitInPlace(pdf, values);
+      onMutate();
+      return true;
+    },
+    getPages: () => pdf.document.pageOrder.map((pid) => pdf.document.pages[pid]),
+    getSnapshot: () => deepCloneSnapshot(pdf),
+  };
+  return {
+    console: consoleFacade,
+    univerAPI: { getActivePdf: () => pdfFacade },
+    pdf: pdfFacade,
+  };
+}
+
+export interface IPrepareContentExecutionOptions {
+  unitId: string;
+  unitType: DesignerType;
+  code: string;
+}
+
+export interface IPreparedContentExecutionProgram {
+  readonly unitId: string;
+  readonly unitType: DesignerType;
+  readonly statementCount: number;
+  run<TSnapshot = unknown>(
+    snapshot: TSnapshot
+  ): Promise<{
+    result: unknown;
+    snapshot: TSnapshot;
+    mutated: boolean;
+    logs: unknown[];
+  }>;
+}
+
+function executeFacadeStatementsSyncInternal<TSnapshot = unknown>(
+  unitId: string,
+  unitType: DesignerType,
+  statements: SafeStmtNode[],
+  snapshot: TSnapshot
+): {
+  result: unknown;
+  snapshot: TSnapshot;
+  mutated: boolean;
+  logs: unknown[];
+} {
+  const working = deepCloneSnapshot(snapshot);
+  let mutated = false;
+  const logs: unknown[] = [];
+  const env = new Map<string, unknown>(
+    Object.entries(
+      buildUnitBoundFacadeBindings(
+        unitId,
+        unitType,
+        working,
+        () => {
+          mutated = true;
+        },
+        logs
+      )
+    )
+  );
+
+  const evalSync = (node: SafeExprNode): { value: unknown; thisArg?: unknown } => {
+    if (node.type === 'literal') {
+      return { value: node.value };
+    }
+    if (node.type === 'identifier') {
+      if (!env.has(node.name)) {
+        throw new Error(`Unknown identifier "${node.name}" in Facade program.`);
+      }
+      return { value: env.get(node.name) };
+    }
+    if (node.type === 'array') {
+      return { value: node.items.map((it) => evalSync(it).value) };
+    }
+    if (node.type === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const entry of node.entries) {
+        out[entry.key] = evalSync(entry.value).value;
+      }
+      return { value: out };
+    }
+    if (node.type === 'member') {
+      const target = evalSync(node.object).value;
+      if (target === null || target === undefined) {
+        throw new Error(`Cannot read property "${node.property}" of ${String(target)}.`);
+      }
+      const propVal = (target as Record<string, unknown>)[node.property];
+      return { value: propVal, thisArg: target };
+    }
+    const calleeRes = evalSync(node.callee);
+    if (typeof calleeRes.value !== 'function') {
+      throw new Error('Attempted to call a non-function value in Facade program.');
+    }
+    const args = node.args.map((a) => evalSync(a).value);
+    const invoked = (calleeRes.value as (...a: unknown[]) => unknown).apply(calleeRes.thisArg, args);
+    return { value: invoked };
+  };
+
+  let lastValue: unknown;
+  for (const stmt of statements) {
+    if (stmt.type === 'var') {
+      const res = evalSync(stmt.expr);
+      env.set(stmt.name, res.value);
+      lastValue = res.value;
+    } else if (stmt.type === 'return') {
+      lastValue = stmt.expr ? evalSync(stmt.expr).value : undefined;
+      break;
+    } else {
+      lastValue = evalSync(stmt.expr).value;
+    }
+  }
+
+  return {
+    result: lastValue,
+    snapshot: working,
+    mutated,
+    logs,
+  };
+}
+
+function executeFacadeProgramSync<TSnapshot = unknown>(
+  unitId: string,
+  unitType: DesignerType,
+  code: string,
+  snapshot: TSnapshot
+) {
+  const statements = parseFacadeStatements(code);
+  return executeFacadeStatementsSyncInternal(unitId, unitType, statements, snapshot);
+}
+
+/**
+ * Compiles a CSP-compliant unit-bound Facade execution program without `eval` or `new Function`.
+ */
+export function prepareContentExecutionProgram(
+  options: IPrepareContentExecutionOptions
+): IPreparedContentExecutionProgram {
+  const statements = parseFacadeStatements(options.code);
+
+  return {
+    unitId: options.unitId,
+    unitType: options.unitType,
+    statementCount: statements.length,
+
+    async run<TSnapshot = unknown>(snapshot: TSnapshot) {
+      const working = deepCloneSnapshot(snapshot);
+      let mutated = false;
+      const logs: unknown[] = [];
+      const env = new Map<string, unknown>(
+        Object.entries(
+          buildUnitBoundFacadeBindings(
+            options.unitId,
+            options.unitType,
+            working,
+            () => {
+              mutated = true;
+            },
+            logs
+          )
+        )
+      );
+
+      const evalNode = async (
+        node: SafeExprNode
+      ): Promise<{ value: unknown; thisArg?: unknown }> => {
+        if (node.type === 'literal') {
+          return { value: node.value };
+        }
+        if (node.type === 'identifier') {
+          if (!env.has(node.name)) {
+            throw new Error(`Unknown identifier "${node.name}" in Facade program.`);
+          }
+          return { value: env.get(node.name) };
+        }
+        if (node.type === 'array') {
+          const vals: unknown[] = [];
+          for (const item of node.items) {
+            vals.push((await evalNode(item)).value);
+          }
+          return { value: vals };
+        }
+        if (node.type === 'object') {
+          const out: Record<string, unknown> = {};
+          for (const entry of node.entries) {
+            out[entry.key] = (await evalNode(entry.value)).value;
+          }
+          return { value: out };
+        }
+        if (node.type === 'member') {
+          const target = (await evalNode(node.object)).value;
+          if (target === null || target === undefined) {
+            throw new Error(`Cannot read property "${node.property}" of ${String(target)}.`);
+          }
+          if (!Object.prototype.hasOwnProperty.call(target, node.property) && !(node.property in Object(target))) {
+            return { value: undefined, thisArg: target };
+          }
+          const propVal = (target as Record<string, unknown>)[node.property];
+          return { value: propVal, thisArg: target };
+        }
+        // call
+        const calleeRes = await evalNode(node.callee);
+        if (typeof calleeRes.value !== 'function') {
+          throw new Error('Attempted to call a non-function value in Facade program.');
+        }
+        const evaluatedArgs: unknown[] = [];
+        for (const argNode of node.args) {
+          evaluatedArgs.push((await evalNode(argNode)).value);
+        }
+        const invoked = await (calleeRes.value as (...a: unknown[]) => unknown).apply(
+          calleeRes.thisArg,
+          evaluatedArgs
+        );
+        return { value: invoked };
+      };
+
+      let lastValue: unknown;
+      for (const stmt of statements) {
+        if (stmt.type === 'var') {
+          const res = await evalNode(stmt.expr);
+          env.set(stmt.name, res.value);
+          lastValue = res.value;
+        } else if (stmt.type === 'return') {
+          lastValue = stmt.expr ? (await evalNode(stmt.expr)).value : undefined;
+          break;
+        } else {
+          lastValue = (await evalNode(stmt.expr)).value;
+        }
+      }
+
+      return {
+        result: lastValue,
+        snapshot: working,
+        mutated,
+        logs,
+      };
+    },
+  };
+}
+
+// ============================================================================
+// Clean-Room Compilers: SVG-to-Slide & Typst-to-Doc
+// ============================================================================
+
+interface ISvgGroupTransform {
+  tx: number;
+  ty: number;
+  sx: number;
+  sy: number;
+}
+
+function parseSvgAttrMap(rawAttrs: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrRe = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m: RegExpExecArray | null;
+  while ((m = attrRe.exec(rawAttrs)) !== null) {
+    attrs[m[1]] = m[2] ?? m[3] ?? '';
+  }
+  return attrs;
+}
+
+function parseSvgTransformAttr(rawTransform: string | undefined, parent: ISvgGroupTransform): ISvgGroupTransform {
+  let { tx, ty, sx, sy } = parent;
+  if (!rawTransform) return { tx, ty, sx, sy };
+  const trMatch = /translate\(\s*([+-]?\d*\.?\d+)(?:[\s,]+([+-]?\d*\.?\d+))?\s*\)/.exec(rawTransform);
+  if (trMatch) {
+    tx += Number(trMatch[1] ?? 0) * sx;
+    ty += Number(trMatch[2] ?? 0) * sy;
+  }
+  const scMatch = /scale\(\s*([+-]?\d*\.?\d+)(?:[\s,]+([+-]?\d*\.?\d+))?\s*\)/.exec(rawTransform);
+  if (scMatch) {
+    const nsx = Number(scMatch[1] ?? 1);
+    const nsy = Number(scMatch[2] ?? nsx);
+    if (Number.isFinite(nsx) && Number.isFinite(nsy)) {
+      sx *= nsx;
+      sy *= nsy;
+    }
+  }
+  return { tx, ty, sx, sy };
+}
+
+function decodeSvgEntities(str: string): string {
+  return str
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function computeSvgPathBounds(d: string): { x: number; y: number; width: number; height: number } {
+  const nums = (d.match(/[+-]?(?:\d+\.?\d*|\.\d+)/g) ?? []).map(Number).filter(Number.isFinite);
+  if (nums.length < 2) {
+    return { x: 40, y: 40, width: 120, height: 80 };
+  }
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i + 1 < nums.length; i += 2) {
+    xs.push(nums[i]);
+    ys.push(nums[i + 1]);
+  }
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  return {
+    x: minX,
+    y: minY,
+    width: Math.max(4, maxX - minX),
+    height: Math.max(4, maxY - minY),
+  };
+}
+
+/**
+ * Clean-room SVG-to-Slide compiler (`@univer-cli/svg-facade` parity):
+ * compiles `<svg>` vector shapes (`<rect>`, `<circle>`, `<ellipse>`, `<line>`, `<polyline>`, `<polygon>`, `<path>`)
+ * and `<text>` elements (with `<g transform="translate(...) scale(...)">`) into an editable `ISlideUnitData` presentation snapshot.
+ */
+export function compileSvgToSlideSnapshot(
+  svgMarkup: string,
+  options?: { id?: string; name?: string; slideId?: string; slideTitle?: string }
+): ISlideUnitData {
+  if (typeof svgMarkup !== 'string' || !svgMarkup.includes('<svg')) {
+    throw new Error('compileSvgToSlideSnapshot requires valid <svg> markup.');
+  }
+
+  const rootMatch = /<svg\b([^>]*)>/i.exec(svgMarkup);
+  const rootAttrs = parseSvgAttrMap(rootMatch?.[1] ?? '');
+
+  let vbX = 0;
+  let vbY = 0;
+  let vbW = Number.parseFloat(rootAttrs.width ?? '960') || 960;
+  let vbH = Number.parseFloat(rootAttrs.height ?? '540') || 540;
+  if (rootAttrs.viewBox) {
+    const parts = rootAttrs.viewBox
+      .trim()
+      .split(/[\s,]+/)
+      .map(Number);
+    if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0) {
+      [vbX, vbY, vbW, vbH] = parts;
+    }
+  }
+
+  const deck = createDefaultSlideUnitData({
+    id: options?.id ?? `slides-svg-${generateRandomId(6)}`,
+    name: options?.name ?? 'SVG Presentation',
+  });
+  deck.slideSize = {
+    widthPt: vbW,
+    heightPt: vbH,
+    preset: vbW === 960 && vbH === 540 ? '16:9' : 'custom',
+  };
+
+  const firstSlideId = options?.slideId ?? deck.slideOrder[0] ?? 'slide-1';
+  const slide: ISlidePage = {
+    id: firstSlideId,
+    title: options?.slideTitle ?? 'Imported SVG Slide',
+    layoutId: 'blank',
+    elements: {},
+    elementOrder: [],
+    animations: [],
+  };
+  deck.slides = { [firstSlideId]: slide };
+  deck.slideOrder = [firstSlideId];
+  deck.activeSlideId = firstSlideId;
+
+  const groupStack: ISvgGroupTransform[] = [{ tx: -vbX, ty: -vbY, sx: 1, sy: 1 }];
+  let elSeq = 1;
+
+  const pushSlideEl = (el: ISlideElement) => {
+    slide.elements[el.id] = el;
+    slide.elementOrder.push(el.id);
+  };
+
+  const tokenRe =
+    /<\/g\s*>|<g\b([^>]*?)(?:\/)?>|<text\b([^>]*)>([\s\S]*?)<\/text>|<(rect|circle|ellipse|line|polyline|polygon|path)\b([^>]*?)\/?>/gi;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(svgMarkup)) !== null) {
+    const rawToken = match[0];
+    if (/^<\/g/i.test(rawToken)) {
+      if (groupStack.length > 1) groupStack.pop();
+      continue;
+    }
+    const cur = groupStack[groupStack.length - 1];
+
+    if (match[1] !== undefined && /^<g\b/i.test(rawToken)) {
+      const gAttrs = parseSvgAttrMap(match[1]);
+      if (!rawToken.endsWith('/>')) {
+        groupStack.push(parseSvgTransformAttr(gAttrs.transform, cur));
+      }
+      continue;
+    }
+
+    if (match[2] !== undefined && match[3] !== undefined) {
+      const tAttrs = parseSvgAttrMap(match[2]);
+      const localTf = parseSvgTransformAttr(tAttrs.transform, cur);
+      const rawInner = match[3].replace(/<[^>]+>/g, '');
+      const textContent = decodeSvgEntities(rawInner).trim();
+      if (!textContent) continue;
+
+      const fontSize = Math.max(8, (Number.parseFloat(tAttrs['font-size'] ?? '18') || 18) * localTf.sy);
+      const rawX = Number.parseFloat(tAttrs.x ?? '0') || 0;
+      const rawY = Number.parseFloat(tAttrs.y ?? String(fontSize)) || fontSize;
+      const estW = Math.max(48, textContent.length * fontSize * 0.65 + 16);
+      const estH = Math.max(24, fontSize * 1.4);
+      const anchor = tAttrs['text-anchor'];
+      const worldX =
+        localTf.tx +
+        rawX * localTf.sx -
+        (anchor === 'middle' ? estW / 2 : anchor === 'end' ? estW : 0);
+      const worldY = Math.max(0, localTf.ty + rawY * localTf.sy - fontSize);
+
+      const id = tAttrs.id || `svg-text-${elSeq++}`;
+      const textEl = syncTextAndParagraphs({
+        id,
+        type: 'text',
+        name: id,
+        x: Math.round(worldX * 100) / 100,
+        y: Math.round(worldY * 100) / 100,
+        width: Math.round(estW * 100) / 100,
+        height: Math.round(estH * 100) / 100,
+        text: textContent,
+        fontSize: Math.round(fontSize * 100) / 100,
+        color: tAttrs.fill && tAttrs.fill !== 'none' ? tAttrs.fill : '#0f172a',
+        align: anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left',
+        ...(tAttrs['font-weight'] === 'bold' || Number(tAttrs['font-weight']) >= 600
+          ? { fontWeight: 'bold' as const }
+          : {}),
+      });
+      pushSlideEl(textEl);
+      continue;
+    }
+
+    const shapeTag = (match[4] ?? '').toLowerCase();
+    const sAttrs = parseSvgAttrMap(match[5] ?? '');
+    const localTf = parseSvgTransformAttr(sAttrs.transform, cur);
+    const id = sAttrs.id || `svg-${shapeTag}-${elSeq++}`;
+    const fillColor = sAttrs.fill && sAttrs.fill !== 'none' ? sAttrs.fill : 'transparent';
+    const strokeColor = sAttrs.stroke && sAttrs.stroke !== 'none' ? sAttrs.stroke : '#334155';
+    const strokeWidth = Number.parseFloat(sAttrs['stroke-width'] ?? '1') || 1;
+
+    if (shapeTag === 'rect') {
+      const x = localTf.tx + (Number.parseFloat(sAttrs.x ?? '0') || 0) * localTf.sx;
+      const y = localTf.ty + (Number.parseFloat(sAttrs.y ?? '0') || 0) * localTf.sy;
+      const width = Math.max(2, (Number.parseFloat(sAttrs.width ?? '100') || 100) * localTf.sx);
+      const height = Math.max(2, (Number.parseFloat(sAttrs.height ?? '60') || 60) * localTf.sy);
+      const rx = Number.parseFloat(sAttrs.rx ?? '0') || 0;
+      pushSlideEl({
+        id,
+        type: 'shape',
+        name: id,
+        shapeType: rx > 0 ? 'roundRect' : 'rect',
+        x,
+        y,
+        width,
+        height,
+        fillColor,
+        strokeColor,
+        strokeWidth,
+        text: '',
+      } as ISlideElement);
+    } else if (shapeTag === 'circle' || shapeTag === 'ellipse') {
+      const cx = Number.parseFloat(sAttrs.cx ?? '0') || 0;
+      const cy = Number.parseFloat(sAttrs.cy ?? '0') || 0;
+      const rx =
+        shapeTag === 'circle'
+          ? Number.parseFloat(sAttrs.r ?? '40') || 40
+          : Number.parseFloat(sAttrs.rx ?? '50') || 50;
+      const ry =
+        shapeTag === 'circle'
+          ? rx
+          : Number.parseFloat(sAttrs.ry ?? '30') || 30;
+      pushSlideEl({
+        id,
+        type: 'shape',
+        name: id,
+        shapeType: 'ellipse',
+        x: localTf.tx + (cx - rx) * localTf.sx,
+        y: localTf.ty + (cy - ry) * localTf.sy,
+        width: Math.max(2, rx * 2 * localTf.sx),
+        height: Math.max(2, ry * 2 * localTf.sy),
+        fillColor,
+        strokeColor,
+        strokeWidth,
+        text: '',
+      } as ISlideElement);
+    } else if (shapeTag === 'line') {
+      const x1 = localTf.tx + (Number.parseFloat(sAttrs.x1 ?? '0') || 0) * localTf.sx;
+      const y1 = localTf.ty + (Number.parseFloat(sAttrs.y1 ?? '0') || 0) * localTf.sy;
+      const x2 = localTf.tx + (Number.parseFloat(sAttrs.x2 ?? '100') || 100) * localTf.sx;
+      const y2 = localTf.ty + (Number.parseFloat(sAttrs.y2 ?? '0') || 0) * localTf.sy;
+      pushSlideEl({
+        id,
+        type: 'shape',
+        name: id,
+        shapeType: 'line',
+        x: Math.min(x1, x2),
+        y: Math.min(y1, y2),
+        width: Math.max(2, Math.abs(x2 - x1)),
+        height: Math.max(2, Math.abs(y2 - y1)),
+        fillColor: 'transparent',
+        strokeColor,
+        strokeWidth,
+        text: '',
+      } as unknown as ISlideElement);
+    } else if (shapeTag === 'polygon' || shapeTag === 'polyline' || shapeTag === 'path') {
+      const rawGeom = shapeTag === 'path' ? (sAttrs.d ?? '') : (sAttrs.points ?? '');
+      const box = computeSvgPathBounds(rawGeom);
+      pushSlideEl({
+        id,
+        type: 'shape',
+        name: id,
+        shapeType: shapeTag === 'polygon' ? 'triangle' : 'rect',
+        x: localTf.tx + box.x * localTf.sx,
+        y: localTf.ty + box.y * localTf.sy,
+        width: Math.max(4, box.width * localTf.sx),
+        height: Math.max(4, box.height * localTf.sy),
+        fillColor,
+        strokeColor,
+        strokeWidth,
+        text: '',
+        ...(shapeTag === 'path' ? { svgPath: rawGeom } : { points: rawGeom }),
+      } as unknown as ISlideElement);
+    }
+  }
+
+  return deck;
+}
+
+function convertTypstInlineToMarkdown(line: string): string {
+  // Preserve inline code spans and $math$ spans while converting Typst *bold* -> **bold** and _emph_ -> *emph*
+  const saved: string[] = [];
+  const masked = line.replace(/`[^`]+`|\$[^$]+\$/g, (tok) => {
+    const idx = saved.length;
+    saved.push(tok);
+    return `\x01TYP_${idx}\x02`;
+  });
+
+  const withBold = masked.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '**$1**');
+  const withEmph = withBold.replace(/(?<![A-Za-z0-9_])_([^_\n]+)_(?![A-Za-z0-9_])/g, '*$1*');
+
+  return withEmph.replace(/\x01TYP_(\d+)\x02/g, (_m, idxStr) => saved[Number(idxStr)] ?? '');
+}
+
+function convertTypstTablesToMarkdown(source: string): string {
+  let result = '';
+  let idx = 0;
+
+  while (idx < source.length) {
+    const tableStart = source.indexOf('#table(', idx);
+    if (tableStart < 0) {
+      result += source.slice(idx);
+      break;
+    }
+    result += source.slice(idx, tableStart);
+    let cursor = tableStart + '#table('.length;
+    let depth = 1;
+    while (cursor < source.length && depth > 0) {
+      const ch = source[cursor];
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      cursor++;
+    }
+    const inner = source.slice(tableStart + '#table('.length, cursor - 1);
+
+    let colCount = 2;
+    const colTupleMatch = /columns\s*:\s*\(([^)]*)\)/.exec(inner);
+    const colNumMatch = /columns\s*:\s*(\d+)/.exec(inner);
+    if (colTupleMatch) {
+      colCount = Math.max(
+        1,
+        colTupleMatch[1]
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean).length
+      );
+    } else if (colNumMatch) {
+      colCount = Math.max(1, Number(colNumMatch[1]));
+    }
+
+    const cells: string[] = [];
+    const cellRe = /\[([^\]]*)\]/g;
+    let cm: RegExpExecArray | null;
+    while ((cm = cellRe.exec(inner)) !== null) {
+      cells.push(convertTypstInlineToMarkdown(cm[1].trim()));
+    }
+
+    if (cells.length > 0) {
+      const rows: string[][] = [];
+      for (let c = 0; c < cells.length; c += colCount) {
+        const slice = cells.slice(c, c + colCount);
+        while (slice.length < colCount) slice.push('');
+        rows.push(slice);
+      }
+      const header = `| ${rows[0].join(' | ')} |`;
+      const divider = `| ${rows[0].map(() => '---').join(' | ')} |`;
+      const bodyRows = rows.slice(1).map((r) => `| ${r.join(' | ')} |`);
+      result += `\n${[header, divider, ...bodyRows].join('\n')}\n`;
+    }
+
+    idx = cursor;
+  }
+
+  return result;
+}
+
+/**
+ * Clean-room Typst-to-Doc compiler (`@univer-cli/doc-typst-facade` parity):
+ * compiles Typst markup (`= Heading`, `*bold*`, `_emph_`, `` `code` ``, `$math$`, `- bullet`, `+ numbered`, `#table(...)`)
+ * into a structured Univer `IDocumentData` snapshot.
+ */
+export function compileTypstToDocSnapshot(
+  typstMarkup: string,
+  options?: { id?: string; title?: string }
+): IDocumentData {
+  if (typeof typstMarkup !== 'string') {
+    throw new Error('compileTypstToDocSnapshot requires a string Typst source.');
+  }
+
+  let inferredTitle = options?.title;
+  const docTitleMatch = /#set\s+document\s*\([^)]*title\s*:\s*"([^"]*)"[^)]*\)/.exec(typstMarkup);
+  if (!inferredTitle && docTitleMatch) {
+    inferredTitle = docTitleMatch[1];
+  }
+
+  const withoutSetRules = typstMarkup.replace(/^\s*#set\s+[^\n]+$/gm, '');
+  const withMdTables = convertTypstTablesToMarkdown(withoutSetRules);
+
+  const mdLines: string[] = [];
+  let inCodeFence = false;
+  let numberedCounter = 1;
+
+  for (const rawLine of withMdTables.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('```')) {
+      inCodeFence = !inCodeFence;
+      mdLines.push(rawLine);
+      continue;
+    }
+    if (inCodeFence || trimmed.startsWith('|')) {
+      mdLines.push(rawLine);
+      continue;
+    }
+
+    const headingMatch = /^(=+)\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      numberedCounter = 1;
+      const level = Math.min(6, headingMatch[1].length);
+      const headingText = convertTypstInlineToMarkdown(headingMatch[2].trim());
+      if (!inferredTitle && level === 1) {
+        inferredTitle = headingText.replace(/[*_`]/g, '');
+      }
+      mdLines.push(`${'#'.repeat(level)} ${headingText}`);
+      continue;
+    }
+
+    const numberedMatch = /^\+\s+(.+)$/.exec(trimmed);
+    if (numberedMatch) {
+      mdLines.push(`${numberedCounter++}. ${convertTypstInlineToMarkdown(numberedMatch[1])}`);
+      continue;
+    }
+
+    const bulletMatch = /^-\s+(.+)$/.exec(trimmed);
+    if (bulletMatch) {
+      numberedCounter = 1;
+      mdLines.push(`- ${convertTypstInlineToMarkdown(bulletMatch[1])}`);
+      continue;
+    }
+
+    numberedCounter = 1;
+    mdLines.push(convertTypstInlineToMarkdown(rawLine));
+  }
+
+  const doc = importMarkdownToDocData(mdLines.join('\n'), inferredTitle ?? 'Typst Document');
+  doc.id = options?.id ?? `doc-typst-${generateRandomId(6)}`;
+  if (inferredTitle) {
+    doc.title = inferredTitle;
+  }
+  return doc;
 }
 
 const CJK_CHAR_REGEX = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
@@ -1988,6 +3901,51 @@ const MCP_TOOL_DEFINITIONS: IMcpToolDefinition[] = [
       },
     },
   },
+  {
+    name: 'univer_show_api',
+    description:
+      'Show exact Univer Facade API symbol signatures and descriptions for an array of symbol names (e.g. ["FRange.setValues", "FCollaboration"]).',
+    inputSchema: {
+      type: 'object',
+      required: ['symbols'],
+      properties: {
+        symbols: {
+          type: 'array',
+          description: 'List of Facade symbols such as "FWorksheet.getRange" or "FRange.setValues".',
+        },
+      },
+    },
+  },
+  {
+    name: 'univer_inspect_content',
+    description:
+      'Unified selector-based content inspection across Workbook, Worksheet, Range, Document, Paragraph, Presentation, Slide, Base, Board, and PDF units.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+        selector: {
+          type: 'object',
+          description: 'Optional selector object or kind filter.',
+        },
+      },
+    },
+  },
+  {
+    name: 'univer_execute_facade_code',
+    description:
+      'Execute sandboxed, CSP-compliant Univer Facade statements against a registered unit handle (workbook, doc, presentation, base, board, or pdf).',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId', 'code'],
+      properties: {
+        unitId: { type: 'string' },
+        code: { type: 'string', description: 'Facade method chain / statement script.' },
+        dryRun: { type: 'boolean' },
+      },
+    },
+  },
 ];
 
 function okResult<T>(structuredResult: T): IMcpToolCallResult<T> {
@@ -2127,8 +4085,8 @@ export function createUniverAgentTooling(
               });
               return okResult({
                 unitType,
-                summary: session.getSummary(args.scope ? String(args.scope) : undefined),
                 ...page,
+                summary: session.getSummary(args.scope ? String(args.scope) : undefined),
               });
             }
             const comparison = compareUnitSnapshots(unitType, baseSnap, targetSnap);
@@ -3382,6 +5340,49 @@ export function createUniverAgentTooling(
               package: args.package ?? null,
               count: results.length,
               apis: results,
+            });
+          }
+
+          case 'univer_show_api': {
+            const symbols = Array.isArray(args.symbols) ? args.symbols.map(String) : [];
+            if (symbols.length === 0) {
+              return errResult('univer_show_api requires a non-empty symbols array.');
+            }
+            return okResult(showUniverApiSymbols(symbols));
+          }
+
+          case 'univer_inspect_content': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit) {
+              return errResult(`Unit "${unitId}" not found.`);
+            }
+            const selector = args.selector as IContentInspectionSelector | string | undefined;
+            return okResult(inspectContent(unit, selector));
+          }
+
+          case 'univer_execute_facade_code': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit) {
+              return errResult(`Unit "${unitId}" not found.`);
+            }
+            const code = String(args.code ?? '').trim();
+            if (!code) {
+              return errResult('univer_execute_facade_code requires non-empty code.');
+            }
+            const execRes = executeFacadeProgramSync(unit.unitId, unit.unitType, code, unit.snapshot);
+            if (execRes.mutated && args.dryRun !== true) {
+              unit.snapshot = deepCloneSnapshot(execRes.snapshot);
+              syncUpdatedUnit(unit);
+            }
+            return okResult({
+              unitId: unit.unitId,
+              unitType: unit.unitType,
+              mutated: execRes.mutated,
+              dryRun: args.dryRun === true,
+              result: execRes.result,
+              logs: execRes.logs,
             });
           }
 

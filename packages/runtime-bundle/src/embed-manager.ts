@@ -1,4 +1,10 @@
-import type { ICellData, IDocumentData, IWorkbookData, IWorksheetData } from '@univerjs/core';
+import {
+  type ICellData,
+  type IDocumentData,
+  type IWorkbookData,
+  type IWorksheetData,
+  UniverInstanceType,
+} from '@univerjs/core';
 import { type IBaseTable, type IBaseUnitData, queryBaseTableView } from '@yudaocode/univer-bases';
 import type { IBoardTableElement, IBoardUnitData } from '@yudaocode/univer-boards';
 import { listDocTables } from '@yudaocode/univer-docs';
@@ -20,16 +26,72 @@ import {
   extractDocParagraphs,
   FUnitComparison,
   type IFUniverComparisonMixin,
+  type IUnitComparisonInput,
+  type IUnitComparisonQueryResult,
+  prepareUnitComparison,
 } from './history-compare';
+import { parseResourceRef } from './resource-catalog';
 import type { DesignerType } from './types';
+
+export enum FEmbedHostSurface {
+  DocBlock = 'doc-block',
+  SheetTab = 'sheet-tab',
+  SheetFloating = 'sheet-float',
+  BaseTable = 'base-table',
+  SlidePage = 'slide-page',
+  SlideFloating = 'slide-element',
+  BoardFloating = 'board-element',
+}
 
 export type EmbedSurfaceType =
   | 'doc-block'
   | 'sheet-float'
   | 'sheet-tab'
+  | 'base-table'
+  | 'slide-page'
   | 'pdf-page'
   | 'slide-element'
   | 'board-element';
+
+export type EmbedHostEntry =
+  | 'docs-custom-block'
+  | 'sheets-sheet-tab'
+  | 'sheets-drawing'
+  | 'bases-table'
+  | 'slides-page'
+  | 'slides-drawing'
+  | 'boards-drawing'
+  | 'pdfs-page';
+
+export type EmbedDisplayTarget =
+  | string
+  | { subUnitId: string }
+  | { pageId: string }
+  | { tableId: string; viewId?: string; dashboardId?: string }
+  | { dashboardId: string; tableId?: string; viewId?: string };
+
+export interface IEmbedDescriptorSnapshot {
+  embedId: string;
+  hostUnitId: string;
+  hostType: UniverInstanceType;
+  entry: EmbedHostEntry;
+  anchorId: string;
+  content: {
+    unitType: UniverInstanceType;
+    ref: string;
+    childUnitId: string;
+  };
+  displayTarget?: EmbedDisplayTarget;
+  context: {
+    resolved: boolean;
+    surface: EmbedSurfaceType;
+    subUnitId?: string;
+    pageId?: string;
+    blockId?: string;
+    bounds?: IEmbedRect;
+    placement?: IEmbedPlacement;
+  };
+}
 
 export type UnitResourceRefType = 'sheet' | 'doc' | 'pdf' | 'bases' | 'slides' | 'boards';
 
@@ -98,12 +160,13 @@ export interface IEmbedHostDescriptor {
 
 export interface ICreateEmbedOptions {
   id?: string;
+  embedId?: string;
   hostUnitId: string;
   surface: EmbedSurfaceType;
   targetUnitId?: string;
-  targetUnitType?: DesignerType | UnitResourceRefType;
+  targetUnitType?: DesignerType | UnitResourceRefType | UniverInstanceType | string;
   resourceRef?: string;
-  displayTarget?: string;
+  displayTarget?: EmbedDisplayTarget;
   localNavigation?: string;
   formula?: string;
   rect?: IEmbedRect;
@@ -112,7 +175,25 @@ export interface ICreateEmbedOptions {
   subUnitId?: string;
   blockId?: string;
   placement?: IEmbedPlacement;
-  host?: Partial<IEmbedHostDescriptor>;
+  host?: Partial<IEmbedHostDescriptor> & { context?: Record<string, unknown> };
+  onUpdate?: (event: IEmbedUpdateEvent) => void;
+}
+
+export interface ICanonicalCreateEmbedInput {
+  embedId?: string;
+  id?: string;
+  host: {
+    unitId: string;
+    surface: FEmbedHostSurface | EmbedSurfaceType;
+    context?: Record<string, unknown>;
+  };
+  content: {
+    unitType: UniverInstanceType | DesignerType | UnitResourceRefType | string;
+    ref: string;
+  };
+  displayTarget?: EmbedDisplayTarget;
+  localNavigation?: string;
+  formula?: string;
   onUpdate?: (event: IEmbedUpdateEvent) => void;
 }
 
@@ -139,7 +220,7 @@ export interface IEmbedRecord {
   host: IEmbedHostDescriptor;
   targetUnitId: string;
   targetUnitType: DesignerType;
-  displayTarget?: string;
+  displayTarget?: EmbedDisplayTarget;
   formula?: string;
   rect?: IEmbedRect;
   placement?: IEmbedPlacement;
@@ -156,7 +237,7 @@ export interface IEmbedJSON {
   host: IEmbedHostDescriptor;
   targetUnitId: string;
   targetUnitType: DesignerType;
-  displayTarget?: string;
+  displayTarget?: EmbedDisplayTarget;
   formula?: string;
   rect?: IEmbedRect;
   placement?: IEmbedPlacement;
@@ -204,11 +285,11 @@ export interface IEmbedRegistry {
   updateUnitSnapshot(unitId: string, nextSnapshot: unknown): IRegisteredEmbedUnit;
   getUnit(unitIdOrName: string): IRegisteredEmbedUnit | undefined;
   listUnits(): IRegisteredEmbedUnit[];
-  createEmbed(options: ICreateEmbedOptions): IEmbedRecord;
+  createEmbed(options: ICreateEmbedOptions | ICanonicalCreateEmbedInput): IEmbedRecord;
   getEmbed(embedId: string): IEmbedRecord | undefined;
   listEmbeds(hostUnitId?: string): IEmbedRecord[];
   removeEmbed(embedId: string): boolean;
-  updateEmbedDisplayTarget(embedId: string, displayTarget: string | undefined): IEmbedRecord;
+  updateEmbedDisplayTarget(embedId: string, displayTarget: EmbedDisplayTarget | undefined): IEmbedRecord;
   updateEmbedBounds(embedId: string, bounds: IEmbedRect): IEmbedRecord;
   updateEmbedPlacement(embedId: string, placement: IEmbedPlacement): IEmbedRecord;
   getEmbedLocalNavigation(embedId: string): string | undefined;
@@ -219,13 +300,22 @@ export interface IEmbedRegistry {
 }
 
 export interface IFUniverEmbedMixin extends IFUniverComparisonMixin {
-  createEmbed(options: IFacadeCreateEmbedOptions): FEmbed;
-  getEmbed(embedId: string): FEmbed | undefined;
-  listEmbeds(hostUnitId?: string): FEmbed[];
-  removeEmbed(embedId: string): boolean;
+  createEmbed<TChild = unknown>(
+    options: ICanonicalCreateEmbedInput | IFacadeCreateEmbedOptions
+  ): FEmbed<TChild>;
+  getEmbed(
+    embedIdOrQuery: string | { hostUnitId: string; embedId: string }
+  ): FEmbed | undefined;
+  listEmbeds(hostUnitIdOrFilter?: string | { hostUnitId?: string }): FEmbed[];
+  removeEmbed(
+    embedIdOrQuery: string | { hostUnitId: string; embedId: string }
+  ): boolean;
   loadUnitAsync(
     refOrUnitId: string,
-    expectedType?: UnitResourceRefType | DesignerType
+    expectedTypeOrOptions?:
+      | UnitResourceRefType
+      | DesignerType
+      | { unitType?: UniverInstanceType | UnitResourceRefType | DesignerType | string }
   ): Promise<IRegisteredEmbedUnit>;
   getEmbedRegistry(): IEmbedRegistry;
 }
@@ -268,6 +358,98 @@ export function resourceRefTypeToDesignerType(type: UnitResourceRefType): Design
   if (type === 'slides') return 'slides';
   if (type === 'boards') return 'boards';
   throw new Error(`Unsupported unit resource ref type: "${String(type)}".`);
+}
+
+function resolveAnyUnitTypeToDesignerType(
+  rawType: UniverInstanceType | DesignerType | UnitResourceRefType | string
+): DesignerType {
+  const enumMap = UniverInstanceType as unknown as Record<string, number>;
+  if (typeof rawType === 'number') {
+    if (rawType === UniverInstanceType.UNIVER_SHEET) return 'excel';
+    if (rawType === UniverInstanceType.UNIVER_DOC) return 'word';
+    if (rawType === UniverInstanceType.UNIVER_SLIDE) return 'slides';
+    if (enumMap.UNIVER_BASE !== undefined && rawType === enumMap.UNIVER_BASE) return 'bases';
+    if (enumMap.UNIVER_BOARD !== undefined && rawType === enumMap.UNIVER_BOARD) return 'boards';
+    if (enumMap.UNIVER_PDF !== undefined && rawType === enumMap.UNIVER_PDF) return 'pdf';
+    throw new Error(`Unsupported UniverInstanceType "${String(rawType)}" for embed content.`);
+  }
+  const s = String(rawType).trim().toLowerCase();
+  if (s === 'sheet' || s === 'sheets' || s === 'excel') return 'excel';
+  if (s === 'doc' || s === 'docs' || s === 'word') return 'word';
+  if (s === 'slide' || s === 'slides') return 'slides';
+  if (s === 'base' || s === 'bases') return 'bases';
+  if (s === 'board' || s === 'boards') return 'boards';
+  if (s === 'pdf' || s === 'pdfs') return 'pdf';
+  throw new Error(`Unsupported embed unitType "${String(rawType)}".`);
+}
+
+function designerTypeToUniverInstanceType(unitType: DesignerType): UniverInstanceType {
+  const enumMap = UniverInstanceType as unknown as Record<string, number>;
+  if (unitType === 'excel') return UniverInstanceType.UNIVER_SHEET;
+  if (unitType === 'word') return UniverInstanceType.UNIVER_DOC;
+  if (unitType === 'slides') return UniverInstanceType.UNIVER_SLIDE;
+  if (unitType === 'bases') {
+    return (enumMap.UNIVER_BASE ?? 10) as UniverInstanceType;
+  }
+  if (unitType === 'boards') {
+    return (enumMap.UNIVER_BOARD ?? 11) as UniverInstanceType;
+  }
+  if (unitType === 'pdf') {
+    return (enumMap.UNIVER_PDF ?? 12) as UniverInstanceType;
+  }
+  return UniverInstanceType.UNIVER_UNKNOWN;
+}
+
+function surfaceToDefaultHostDesignerType(surface: EmbedSurfaceType): DesignerType {
+  if (surface === 'sheet-float' || surface === 'sheet-tab') return 'excel';
+  if (surface === 'doc-block') return 'word';
+  if (surface === 'slide-element' || surface === 'slide-page') return 'slides';
+  if (surface === 'base-table') return 'bases';
+  if (surface === 'board-element') return 'boards';
+  return 'pdf';
+}
+
+function surfaceToEmbedHostEntry(surface: EmbedSurfaceType): EmbedHostEntry {
+  if (surface === 'doc-block') return 'docs-custom-block';
+  if (surface === 'sheet-tab') return 'sheets-sheet-tab';
+  if (surface === 'sheet-float') return 'sheets-drawing';
+  if (surface === 'base-table') return 'bases-table';
+  if (surface === 'slide-page') return 'slides-page';
+  if (surface === 'slide-element') return 'slides-drawing';
+  if (surface === 'board-element') return 'boards-drawing';
+  return 'pdfs-page';
+}
+
+function formatDisplayTargetForPreview(displayTarget?: EmbedDisplayTarget): string | undefined {
+  if (displayTarget === undefined) return undefined;
+  if (typeof displayTarget === 'string') return displayTarget;
+  if ('subUnitId' in displayTarget && displayTarget.subUnitId) {
+    return displayTarget.subUnitId;
+  }
+  if ('pageId' in displayTarget && displayTarget.pageId) {
+    return displayTarget.pageId;
+  }
+  if ('tableId' in displayTarget && displayTarget.tableId) {
+    return displayTarget.viewId
+      ? `${displayTarget.tableId}::${displayTarget.viewId}`
+      : displayTarget.tableId;
+  }
+  if ('dashboardId' in displayTarget && displayTarget.dashboardId) {
+    return displayTarget.dashboardId;
+  }
+  return undefined;
+}
+
+function isCanonicalCreateEmbedInput(
+  options: ICreateEmbedOptions | ICanonicalCreateEmbedInput | IFacadeCreateEmbedOptions
+): options is ICanonicalCreateEmbedInput {
+  return Boolean(
+    options &&
+      typeof options === 'object' &&
+      'content' in options &&
+      (options as ICanonicalCreateEmbedInput).content &&
+      typeof (options as ICanonicalCreateEmbedInput).content === 'object'
+  );
 }
 
 /**
@@ -1109,19 +1291,20 @@ export function createEmbedRegistry(): IEmbedRegistry {
   function computeEmbedPreview(spec: {
     targetUnitId: string;
     targetUnitType: DesignerType;
-    displayTarget?: string;
+    displayTarget?: EmbedDisplayTarget;
     formula?: string;
   }): IEmbedResolvedPreview {
+    const displayTargetStr = formatDisplayTargetForPreview(spec.displayTarget);
     const preview: IEmbedResolvedPreview = {
       targetUnitId: spec.targetUnitId,
       targetUnitType: spec.targetUnitType,
-      displayTarget: spec.displayTarget,
+      displayTarget: displayTargetStr,
     };
 
     if (spec.formula) {
       preview.value = evaluateCrossUnitFormula(spec.formula);
-    } else if (spec.displayTarget?.trim().startsWith('=')) {
-      preview.value = evaluateCrossUnitFormula(spec.displayTarget);
+    } else if (displayTargetStr?.trim().startsWith('=')) {
+      preview.value = evaluateCrossUnitFormula(displayTargetStr);
     }
 
     const targetUnit = resolveUnitByKey(spec.targetUnitId);
@@ -1132,15 +1315,15 @@ export function createEmbedRegistry(): IEmbedRegistry {
     if (targetUnit.unitType === 'excel') {
       let subSheet = '';
       let rangePart = 'A1:D5';
-      if (spec.displayTarget && !spec.displayTarget.trim().startsWith('=')) {
-        if (spec.displayTarget.includes('!')) {
-          const [sName, rPart] = spec.displayTarget.split('!');
+      if (displayTargetStr && !displayTargetStr.trim().startsWith('=')) {
+        if (displayTargetStr.includes('!')) {
+          const [sName, rPart] = displayTargetStr.split('!');
           subSheet = sName.replace(/^'|'$/g, '');
           rangePart = rPart || 'A1:D5';
-        } else if (parseA1Range(spec.displayTarget) || a1ToCellCoords(spec.displayTarget)) {
-          rangePart = spec.displayTarget;
+        } else if (parseA1Range(displayTargetStr) || a1ToCellCoords(displayTargetStr)) {
+          rangePart = displayTargetStr;
         } else {
-          subSheet = spec.displayTarget;
+          subSheet = displayTargetStr;
         }
       }
       const res = resolveExternalRangeValues({
@@ -1168,13 +1351,13 @@ export function createEmbedRegistry(): IEmbedRegistry {
       const base = targetUnit.snapshot as IBaseUnitData;
       let subSpec = '';
       let rangeOverride: string | undefined;
-      if (spec.displayTarget && !spec.displayTarget.trim().startsWith('=')) {
-        if (spec.displayTarget.includes('!')) {
-          const [tblPart, rPart] = spec.displayTarget.split('!');
+      if (displayTargetStr && !displayTargetStr.trim().startsWith('=')) {
+        if (displayTargetStr.includes('!')) {
+          const [tblPart, rPart] = displayTargetStr.split('!');
           subSpec = tblPart.replace(/^'|'$/g, '');
           rangeOverride = rPart;
         } else {
-          subSpec = spec.displayTarget;
+          subSpec = displayTargetStr;
         }
       }
       const { table, viewId } = resolveBaseTableAndView(base, subSpec);
@@ -1208,8 +1391,8 @@ export function createEmbedRegistry(): IEmbedRegistry {
       const slideOrder = deck.slideOrder ?? Object.keys(deck.slides ?? {});
       preview.elementCount = slideOrder.length;
       const targetSlideId =
-        spec.displayTarget && deck.slides?.[spec.displayTarget]
-          ? spec.displayTarget
+        displayTargetStr && deck.slides?.[displayTargetStr]
+          ? displayTargetStr
           : slideOrder[0];
       const slide = targetSlideId ? deck.slides?.[targetSlideId] : undefined;
       const titles = slideOrder
@@ -1275,7 +1458,7 @@ export function createEmbedRegistry(): IEmbedRegistry {
       const rec = entry.record;
       const formulaRefs = [
         ...extractReferencedUnitKeys(rec.formula),
-        ...extractReferencedUnitKeys(rec.displayTarget),
+        ...extractReferencedUnitKeys(formatDisplayTargetForPreview(rec.displayTarget)),
       ];
       const dependsOnUpdated =
         matchKeys.has(rec.targetUnitId) || formulaRefs.some((k) => matchKeys.has(k));
@@ -1327,7 +1510,85 @@ export function createEmbedRegistry(): IEmbedRegistry {
       return Array.from(units.values()).map((u) => deepCloneSnapshot(u));
     },
 
-    createEmbed(options) {
+    createEmbed(rawOptions) {
+      if (isCanonicalCreateEmbedInput(rawOptions)) {
+        const hostUnitId = (rawOptions.host?.unitId ?? '').trim();
+        if (!hostUnitId) {
+          throw new Error('createEmbed requires a non-empty host.unitId.');
+        }
+        const surface = rawOptions.host?.surface as EmbedSurfaceType;
+        if (!surface) {
+          throw new Error('createEmbed requires a valid host.surface.');
+        }
+        const contentUnitType = resolveAnyUnitTypeToDesignerType(rawOptions.content.unitType);
+        const parsedRef = parseResourceRef(rawOptions.content.ref);
+        const refDesignerType = resolveAnyUnitTypeToDesignerType(parsedRef.type);
+        if (contentUnitType !== refDesignerType) {
+          throw new Error(
+            `Mismatched content.unitType (${contentUnitType}) and content.ref type (${refDesignerType}).`
+          );
+        }
+
+        const ctx = rawOptions.host.context ?? {};
+        const explicitId = rawOptions.embedId ?? rawOptions.id;
+        assertNoSelfOrCyclicEmbed(hostUnitId, parsedRef.unitId);
+        assertSingleActiveEmbedForChild(parsedRef.unitId, explicitId);
+
+        const rawPlacementFromCtx =
+          (ctx.placement as IEmbedPlacement | undefined) ??
+          (Object.keys(ctx).length > 0 ? (deepCloneSnapshot(ctx) as IEmbedPlacement) : undefined);
+
+        const normalizedLayout = normalizeSurfacePlacementAndRect(surface, {
+          placement: rawPlacementFromCtx,
+          subUnitId: typeof ctx.subUnitId === 'string' ? ctx.subUnitId : undefined,
+          pageId: typeof ctx.pageId === 'string' ? ctx.pageId : undefined,
+          blockId: typeof ctx.blockId === 'string' ? ctx.blockId : undefined,
+        });
+        const hostDescriptor: IEmbedHostDescriptor = {
+          ...normalizedLayout.host,
+          unitId: hostUnitId,
+        };
+        const canonicalRef = formatUnitResourceRef({
+          unitId: parsedRef.unitId,
+          type: contentUnitType,
+        });
+        const id = explicitId ?? `embed-${hostUnitId}-${nextEmbedSeq++}`;
+        const now = new Date().toISOString();
+        const record: IEmbedRecord = {
+          id,
+          resourceRef: canonicalRef,
+          hostUnitId,
+          surface,
+          host: hostDescriptor,
+          targetUnitId: parsedRef.unitId,
+          targetUnitType: contentUnitType,
+          displayTarget: rawOptions.displayTarget
+            ? deepCloneSnapshot(rawOptions.displayTarget)
+            : undefined,
+          formula: rawOptions.formula,
+          rect: normalizedLayout.rect ? { ...normalizedLayout.rect } : undefined,
+          placement: normalizedLayout.placement
+            ? deepCloneSnapshot(normalizedLayout.placement)
+            : undefined,
+          refreshCount: 0,
+          updatedAt: now,
+          resolvedPreview: computeEmbedPreview({
+            targetUnitId: parsedRef.unitId,
+            targetUnitType: contentUnitType,
+            displayTarget: rawOptions.displayTarget,
+            formula: rawOptions.formula,
+          }),
+        };
+
+        embeds.set(id, {
+          record,
+          transientLocalNavigation: rawOptions.localNavigation,
+          inlineListener: rawOptions.onUpdate,
+        });
+        return deepCloneSnapshot(record);
+      }
+
+      const options = rawOptions;
       const hostUnitId = (options.hostUnitId ?? options.host?.unitId ?? '').trim();
       if (!hostUnitId) {
         throw new Error('createEmbed requires a non-empty hostUnitId.');
@@ -1351,13 +1612,11 @@ export function createEmbedRegistry(): IEmbedRegistry {
         resolvedDesignerType = resourceRefTypeToDesignerType(parsedRef.type);
       }
 
-      if (options.targetUnitType) {
-        const mappedFromOption = resourceRefTypeToDesignerType(
-          normalizeResourceRefType(options.targetUnitType)
-        );
+      if (options.targetUnitType !== undefined) {
+        const mappedFromOption = resolveAnyUnitTypeToDesignerType(options.targetUnitType);
         if (resolvedDesignerType && resolvedDesignerType !== mappedFromOption) {
           throw new Error(
-            `Mismatched targetUnitType "${options.targetUnitType}" and resourceRef type.`
+            `Mismatched targetUnitType "${String(options.targetUnitType)}" and resourceRef type.`
           );
         }
         resolvedDesignerType = mappedFromOption;
@@ -1375,9 +1634,10 @@ export function createEmbedRegistry(): IEmbedRegistry {
         resolvedDesignerType = regUnit.unitType;
       }
 
+      const explicitId = options.embedId ?? options.id;
       // Enforce graph acyclicity (self/cycle embedding guard) & single-active-embed invariant
       assertNoSelfOrCyclicEmbed(hostUnitId, resolvedTargetUnitId);
-      assertSingleActiveEmbedForChild(resolvedTargetUnitId, options.id);
+      assertSingleActiveEmbedForChild(resolvedTargetUnitId, explicitId);
 
       const normalizedLayout = normalizeSurfacePlacementAndRect(surface, options);
       const hostDescriptor: IEmbedHostDescriptor = {
@@ -1389,7 +1649,7 @@ export function createEmbedRegistry(): IEmbedRegistry {
         type: resolvedDesignerType,
       });
 
-      const id = options.id ?? `embed-${hostUnitId}-${nextEmbedSeq++}`;
+      const id = explicitId ?? `embed-${hostUnitId}-${nextEmbedSeq++}`;
       const now = new Date().toISOString();
       const record: IEmbedRecord = {
         id,
@@ -1399,7 +1659,9 @@ export function createEmbedRegistry(): IEmbedRegistry {
         host: hostDescriptor,
         targetUnitId: resolvedTargetUnitId,
         targetUnitType: resolvedDesignerType,
-        displayTarget: options.displayTarget,
+        displayTarget: options.displayTarget
+          ? deepCloneSnapshot(options.displayTarget)
+          : undefined,
         formula: options.formula,
         rect: normalizedLayout.rect ? { ...normalizedLayout.rect } : undefined,
         placement: normalizedLayout.placement
@@ -1443,7 +1705,8 @@ export function createEmbedRegistry(): IEmbedRegistry {
       if (!entry) {
         throw new Error(`Embed "${embedId}" does not exist or has already been removed.`);
       }
-      entry.record.displayTarget = displayTarget;
+      entry.record.displayTarget =
+        displayTarget !== undefined ? deepCloneSnapshot(displayTarget) : undefined;
       entry.record.refreshCount += 1;
       entry.record.updatedAt = new Date().toISOString();
       entry.record.resolvedPreview = computeEmbedPreview(entry.record);
@@ -1597,7 +1860,7 @@ async function resolveOrLoadUnitInRegistry(
 /**
  * Official Clean-Room `FEmbed` Facade wrapping a live embed record in an `IEmbedRegistry`.
  */
-export class FEmbed {
+export class FEmbed<_TChild = unknown> {
   readonly id: string;
   private _lastRecord: IEmbedRecord;
 
@@ -1622,6 +1885,81 @@ export class FEmbed {
     return deepCloneSnapshot(this._lastRecord);
   }
 
+  getId(): string {
+    return this.id;
+  }
+
+  getHostUnitId(): string {
+    return this._syncRecord().hostUnitId;
+  }
+
+  getHostType(): UniverInstanceType {
+    const rec = this._syncRecord();
+    const hostUnit = this._registry.getUnit(rec.hostUnitId);
+    const designerType = hostUnit?.unitType ?? surfaceToDefaultHostDesignerType(rec.surface);
+    return designerTypeToUniverInstanceType(designerType);
+  }
+
+  getHostAnchorId(): string {
+    const rec = this._syncRecord();
+    const pl = rec.placement as Record<string, unknown> | undefined;
+    return String(
+      rec.host.blockId ??
+        (typeof pl?.elementId === 'string' ? pl.elementId : undefined) ??
+        rec.host.subUnitId ??
+        rec.host.pageId ??
+        this.id
+    );
+  }
+
+  getEntry(): EmbedHostEntry {
+    return surfaceToEmbedHostEntry(this._syncRecord().surface);
+  }
+
+  getChildUnitId(): string | undefined {
+    const uid = this._syncRecord().targetUnitId;
+    return uid || undefined;
+  }
+
+  getChildType(): UniverInstanceType | undefined {
+    const rec = this._syncRecord();
+    return rec.targetUnitType ? designerTypeToUniverInstanceType(rec.targetUnitType) : undefined;
+  }
+
+  getDescriptor(): IEmbedDescriptorSnapshot {
+    const active = !this.isRemoved();
+    const rec = this._syncRecord();
+    return {
+      embedId: rec.id,
+      hostUnitId: rec.hostUnitId,
+      hostType: this.getHostType(),
+      entry: this.getEntry(),
+      anchorId: this.getHostAnchorId(),
+      content: {
+        unitType: designerTypeToUniverInstanceType(rec.targetUnitType),
+        ref: rec.resourceRef,
+        childUnitId: rec.targetUnitId,
+      },
+      ...(rec.displayTarget !== undefined
+        ? { displayTarget: deepCloneSnapshot(rec.displayTarget) }
+        : {}),
+      context: active
+        ? {
+            resolved: true,
+            surface: rec.surface,
+            ...(rec.host.subUnitId ? { subUnitId: rec.host.subUnitId } : {}),
+            ...(rec.host.pageId ? { pageId: rec.host.pageId } : {}),
+            ...(rec.host.blockId ? { blockId: rec.host.blockId } : {}),
+            ...(rec.rect ? { bounds: { ...rec.rect } } : {}),
+            ...(rec.placement ? { placement: deepCloneSnapshot(rec.placement) } : {}),
+          }
+        : {
+            resolved: false,
+            surface: rec.surface,
+          },
+    };
+  }
+
   get host(): IEmbedHostDescriptor {
     return deepCloneSnapshot(this._syncRecord().host);
   }
@@ -1642,13 +1980,15 @@ export class FEmbed {
     return this._syncRecord().targetUnitType;
   }
 
-  getDisplayTarget(): string | undefined {
-    return this._syncRecord().displayTarget;
+  getDisplayTarget(): EmbedDisplayTarget | undefined {
+    const dt = this._syncRecord().displayTarget;
+    return dt !== undefined ? deepCloneSnapshot(dt) : undefined;
   }
 
-  setDisplayTarget(target: string | undefined): this {
+  setDisplayTarget(target?: EmbedDisplayTarget): boolean {
+    if (this.isRemoved()) return false;
     this._lastRecord = this._registry.updateEmbedDisplayTarget(this.id, target);
-    return this;
+    return true;
   }
 
   /**
@@ -1670,24 +2010,28 @@ export class FEmbed {
     return this.setLocalNavigation(target);
   }
 
-  getBounds(): IEmbedRect | undefined {
+  getBounds(): IEmbedRect | null {
+    if (this.isRemoved()) return null;
     const rec = this._syncRecord();
-    return rec.rect ? { ...rec.rect } : undefined;
+    return rec.rect ? { ...rec.rect } : null;
   }
 
-  setBounds(bounds: IEmbedRect): this {
+  setBounds(bounds: IEmbedRect): boolean {
+    if (this.isRemoved()) return false;
     this._lastRecord = this._registry.updateEmbedBounds(this.id, bounds);
-    return this;
+    return true;
   }
 
-  getPlacement(): IEmbedPlacement | undefined {
+  getPlacement(): IEmbedPlacement | null {
+    if (this.isRemoved()) return null;
     const rec = this._syncRecord();
-    return rec.placement ? deepCloneSnapshot(rec.placement) : undefined;
+    return rec.placement ? deepCloneSnapshot(rec.placement) : null;
   }
 
-  setPlacement(placement: IEmbedPlacement): this {
+  setPlacement(placement: IEmbedPlacement): boolean {
+    if (this.isRemoved()) return false;
     this._lastRecord = this._registry.updateEmbedPlacement(this.id, placement);
-    return this;
+    return true;
   }
 
   getPreview(): IEmbedResolvedPreview {
@@ -1735,7 +2079,9 @@ export class FEmbed {
       host: deepCloneSnapshot(rec.host),
       targetUnitId: rec.targetUnitId,
       targetUnitType: rec.targetUnitType,
-      ...(rec.displayTarget !== undefined ? { displayTarget: rec.displayTarget } : {}),
+      ...(rec.displayTarget !== undefined
+        ? { displayTarget: deepCloneSnapshot(rec.displayTarget) }
+        : {}),
       ...(rec.formula !== undefined ? { formula: rec.formula } : {}),
       ...(rec.rect ? { rect: { ...rec.rect } } : {}),
       ...(rec.placement ? { placement: deepCloneSnapshot(rec.placement) } : {}),
@@ -1861,7 +2207,16 @@ export function attachEmbedFacade<T extends object>(
   };
 
   const mixin: IFUniverEmbedMixin = {
-    createEmbed(options: IFacadeCreateEmbedOptions): FEmbed {
+    createEmbed<TChild = unknown>(
+      options: ICanonicalCreateEmbedInput | IFacadeCreateEmbedOptions
+    ): FEmbed<TChild> {
+      if (isCanonicalCreateEmbedInput(options)) {
+        const record = registry.createEmbed(options);
+        const wrapped = new FEmbed<TChild>(registry, record, unitLoader);
+        facadeCache.set(record.id, wrapped as FEmbed);
+        return wrapped;
+      }
+
       const inferred = inferActiveHostContextFromFacade(apiRecord);
       const hostUnitId = options.hostUnitId ?? options.host?.unitId ?? inferred.hostUnitId;
       if (!hostUnitId) {
@@ -1872,7 +2227,7 @@ export function attachEmbedFacade<T extends object>(
       const surface = options.surface ?? options.host?.surface ?? inferred.defaultSurface;
       if (!surface) {
         throw new Error(
-          'createEmbed requires an EmbedSurfaceType ("doc-block" | "sheet-float" | "sheet-tab" | "pdf-page" | "slide-element" | "board-element").'
+          'createEmbed requires an EmbedSurfaceType ("doc-block" | "sheet-float" | "sheet-tab" | "base-table" | "slide-page" | "pdf-page" | "slide-element" | "board-element").'
         );
       }
       const record = registry.createEmbed({
@@ -1881,44 +2236,94 @@ export function attachEmbedFacade<T extends object>(
         surface,
         pageId: options.pageId ?? inferred.defaultPageId,
       });
-      const wrapped = new FEmbed(registry, record, unitLoader);
-      facadeCache.set(record.id, wrapped);
+      const wrapped = new FEmbed<TChild>(registry, record, unitLoader);
+      facadeCache.set(record.id, wrapped as FEmbed);
       return wrapped;
     },
 
-    getEmbed(embedId: string): FEmbed | undefined {
+    getEmbed(
+      embedIdOrQuery: string | { hostUnitId: string; embedId: string }
+    ): FEmbed | undefined {
+      const embedId =
+        typeof embedIdOrQuery === 'string' ? embedIdOrQuery : embedIdOrQuery.embedId;
+      const expectedHostId =
+        typeof embedIdOrQuery === 'object' && embedIdOrQuery
+          ? embedIdOrQuery.hostUnitId
+          : undefined;
       const record = registry.getEmbed(embedId);
-      if (!record) {
-        facadeCache.delete(embedId);
+      if (!record || (expectedHostId && record.hostUnitId !== expectedHostId)) {
+        if (!record) facadeCache.delete(embedId);
         return undefined;
       }
       return getOrWrapFEmbed(record);
     },
 
-    listEmbeds(hostUnitId?: string): FEmbed[] {
+    listEmbeds(hostUnitIdOrFilter?: string | { hostUnitId?: string }): FEmbed[] {
+      const hostUnitId =
+        typeof hostUnitIdOrFilter === 'string'
+          ? hostUnitIdOrFilter
+          : hostUnitIdOrFilter?.hostUnitId;
       return registry.listEmbeds(hostUnitId).map((rec) => getOrWrapFEmbed(rec));
     },
 
-    removeEmbed(embedId: string): boolean {
+    removeEmbed(
+      embedIdOrQuery: string | { hostUnitId: string; embedId: string }
+    ): boolean {
+      const embedId =
+        typeof embedIdOrQuery === 'string' ? embedIdOrQuery : embedIdOrQuery.embedId;
+      if (typeof embedIdOrQuery === 'object' && embedIdOrQuery?.hostUnitId) {
+        const existing = registry.getEmbed(embedId);
+        if (!existing || existing.hostUnitId !== embedIdOrQuery.hostUnitId) {
+          return false;
+        }
+      }
       facadeCache.delete(embedId);
       return registry.removeEmbed(embedId);
     },
 
     async loadUnitAsync(
       refOrUnitId: string,
-      expectedType?: UnitResourceRefType | DesignerType
+      expectedTypeOrOptions?:
+        | UnitResourceRefType
+        | DesignerType
+        | { unitType?: UniverInstanceType | UnitResourceRefType | DesignerType | string }
     ): Promise<IRegisteredEmbedUnit> {
-      if (refOrUnitId.startsWith('#')) {
-        const parsed = parseUnitResourceRef(refOrUnitId);
-        if (expectedType) {
-          const normExpected = normalizeResourceRefType(expectedType);
-          if (normExpected !== parsed.type) {
+      const expectedRaw =
+        expectedTypeOrOptions && typeof expectedTypeOrOptions === 'object'
+          ? expectedTypeOrOptions.unitType
+          : expectedTypeOrOptions;
+
+      if (refOrUnitId.startsWith('#resource=')) {
+        const parsedRes = parseResourceRef(refOrUnitId);
+        const designerType = resolveAnyUnitTypeToDesignerType(parsedRes.type);
+        if (expectedRaw !== undefined) {
+          const expectedDesigner = resolveAnyUnitTypeToDesignerType(expectedRaw);
+          if (expectedDesigner !== designerType) {
             throw new Error(
-              `Expected unit type "${normExpected}" does not match resource ref type "${parsed.type}".`
+              `Expected unit type "${expectedDesigner}" does not match resource ref type "${designerType}".`
             );
           }
         }
+        return resolveOrLoadUnitInRegistry(
+          registry,
+          unitLoader,
+          parsedRes.unitId,
+          designerType,
+          refOrUnitId
+        );
+      }
+
+      if (refOrUnitId.startsWith('#')) {
+        const parsed = parseUnitResourceRef(refOrUnitId);
         const designerType = resourceRefTypeToDesignerType(parsed.type);
+        if (expectedRaw !== undefined) {
+          const expectedDesigner = resolveAnyUnitTypeToDesignerType(expectedRaw);
+          if (expectedDesigner !== designerType) {
+            throw new Error(
+              `Expected unit type "${expectedDesigner}" does not match resource ref type "${parsed.type}".`
+            );
+          }
+        }
         const canonicalRef = formatUnitResourceRef(parsed);
         return resolveOrLoadUnitInRegistry(
           registry,
@@ -1933,9 +2338,8 @@ export function attachEmbedFacade<T extends object>(
       if (existing) {
         return existing;
       }
-      const designerType = expectedType
-        ? resourceRefTypeToDesignerType(normalizeResourceRefType(expectedType))
-        : 'excel';
+      const designerType =
+        expectedRaw !== undefined ? resolveAnyUnitTypeToDesignerType(expectedRaw) : 'excel';
       const canonicalRef = formatUnitResourceRef({
         unitId: refOrUnitId,
         type: designerType,
@@ -1956,7 +2360,29 @@ export function attachEmbedFacade<T extends object>(
     compareUnits(unitType, beforeSnapshot, afterSnapshot) {
       return FUnitComparison.create(unitType, beforeSnapshot, afterSnapshot);
     },
+
+    compareUnitData(input: IUnitComparisonInput): IUnitComparisonQueryResult {
+      return FUnitComparison.fromInput(input).query();
+    },
+
+    prepareUnitComparison(
+      inputOrUnitType: IUnitComparisonInput | DesignerType,
+      beforeSnapshot?: unknown,
+      afterSnapshot?: unknown
+    ): FUnitComparison {
+      if (typeof inputOrUnitType === 'object' && inputOrUnitType !== null) {
+        return FUnitComparison.fromInput(inputOrUnitType);
+      }
+      return new FUnitComparison(prepareUnitComparison(inputOrUnitType, beforeSnapshot, afterSnapshot));
+    },
   };
+
+  const existingEnum = (apiRecord.Enum ?? {}) as Record<string, unknown>;
+  if (!existingEnum.FEmbedHostSurface) {
+    apiRecord.Enum = Object.assign(existingEnum, {
+      FEmbedHostSurface,
+    });
+  }
 
   Object.assign(apiRecord, mixin);
   return univerAPI as T & IFUniverEmbedMixin;

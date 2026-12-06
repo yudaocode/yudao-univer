@@ -1,5 +1,7 @@
-import { LocaleType, type Univer } from '@univerjs/core';
+import { Inject, Injector, LocaleType, Plugin, UniverInstanceType, type Univer } from '@univerjs/core';
+import { Observable } from 'rxjs';
 import { deepCloneSnapshot } from './history-compare';
+import type { IWebSocketLike } from './realtime-collab';
 import type { UniverSupportedLocale, UniverThemePreset } from './types';
 
 export type UniverRuntimeTheme = NonNullable<
@@ -348,12 +350,273 @@ export const greenTheme: UniverRuntimeTheme = {
   },
 };
 
-export function resolveUniverTheme(preset?: UniverThemePreset): UniverRuntimeTheme {
-  return preset === 'green' ? greenTheme : defaultTheme;
+export const blueTheme: UniverRuntimeTheme = defaultTheme;
+
+function buildVariantTheme(primaryScale: UniverRuntimeTheme['primary'], loopStart = 'primary.400'): UniverRuntimeTheme {
+  return {
+    ...defaultTheme,
+    primary: { ...primaryScale },
+    'loop-color': {
+      ...defaultTheme['loop-color'],
+      1: loopStart,
+    },
+  };
 }
 
-export function resolveUniverLocale(locale?: UniverSupportedLocale): LocaleType {
-  return locale === 'en-US' ? LocaleType.EN_US : LocaleType.ZH_CN;
+export const darkBlueTheme: UniverRuntimeTheme = buildVariantTheme(
+  {
+    50: '#EFF6FF',
+    100: '#DBEAFE',
+    200: '#BFDBFE',
+    300: '#93C5FD',
+    400: '#60A5FA',
+    500: '#1D4ED8',
+    600: '#1E40AF',
+    700: '#1E3A8A',
+    800: '#172554',
+    900: '#0F172A',
+  },
+  'blue.600'
+);
+
+export const orangeTheme: UniverRuntimeTheme = buildVariantTheme(
+  {
+    50: '#FFF7ED',
+    100: '#FFEDD5',
+    200: '#FED7AA',
+    300: '#FDBA74',
+    400: '#FB923C',
+    500: '#EA580C',
+    600: '#C2410C',
+    700: '#9A3412',
+    800: '#7C2D12',
+    900: '#431407',
+  },
+  'orange.500'
+);
+
+export const purpleTheme: UniverRuntimeTheme = buildVariantTheme(
+  {
+    50: '#F5F3FF',
+    100: '#EDE9FE',
+    200: '#DDD6FE',
+    300: '#C4B5FD',
+    400: '#A78BFA',
+    500: '#7C3AED',
+    600: '#6D28D9',
+    700: '#5B21B6',
+    800: '#4C1D95',
+    900: '#2E1065',
+  },
+  'purple.500'
+);
+
+export const redTheme: UniverRuntimeTheme = buildVariantTheme(
+  {
+    50: '#FEF2F2',
+    100: '#FEE2E2',
+    200: '#FECACA',
+    300: '#FCA5A5',
+    400: '#F87171',
+    500: '#DC2626',
+    600: '#B91C1C',
+    700: '#991B1B',
+    800: '#7F1D1D',
+    900: '#450A0A',
+  },
+  'red.500'
+);
+
+export const yellowTheme: UniverRuntimeTheme = buildVariantTheme(
+  {
+    50: '#FEFCE8',
+    100: '#FEF9C3',
+    200: '#FEF08A',
+    300: '#FDE047',
+    400: '#FACC15',
+    500: '#CA8A04',
+    600: '#A16207',
+    700: '#854D0E',
+    800: '#713F12',
+    900: '#422006',
+  },
+  'yellow.500'
+);
+
+export const UNIVER_BUILTIN_THEMES: Readonly<Record<string, UniverRuntimeTheme>> = {
+  default: defaultTheme,
+  defaultTheme,
+  blue: blueTheme,
+  blueTheme,
+  darkBlue: darkBlueTheme,
+  darkBlueTheme,
+  green: greenTheme,
+  greenTheme,
+  orange: orangeTheme,
+  orangeTheme,
+  purple: purpleTheme,
+  purpleTheme,
+  red: redTheme,
+  redTheme,
+  yellow: yellowTheme,
+  yellowTheme,
+};
+
+export function resolveUniverTheme(preset?: UniverThemePreset | string): UniverRuntimeTheme {
+  if (!preset) return defaultTheme;
+  return UNIVER_BUILTIN_THEMES[preset] ?? defaultTheme;
+}
+
+const sharedChartThemes = new Map<string, Record<string, unknown>>();
+
+export function registerSharedChartTheme(name: string, theme: Record<string, unknown>): void {
+  const cleanName = String(name ?? '').trim();
+  if (!cleanName) {
+    throw new Error('registerTheme requires a non-empty theme name.');
+  }
+  sharedChartThemes.set(cleanName, deepCloneSnapshot(theme ?? {}));
+}
+
+export function getSharedChartTheme(name: string): Record<string, unknown> | undefined {
+  const found = sharedChartThemes.get(name);
+  return found ? deepCloneSnapshot(found) : undefined;
+}
+
+export function listSharedChartThemes(): string[] {
+  return Array.from(sharedChartThemes.keys());
+}
+
+export interface IResolvedUniverLocaleMetadata {
+  locale: LocaleType;
+  tag: UniverSupportedLocale;
+  language: string;
+  region: string;
+  direction: 'ltr' | 'rtl';
+}
+
+const SUPPORTED_BCP47_LOCALES: ReadonlyArray<{
+  tag: UniverSupportedLocale;
+  locale: LocaleType;
+  language: string;
+  region: string;
+  direction: 'ltr' | 'rtl';
+}> = [
+  { tag: 'en-US', locale: LocaleType.EN_US, language: 'en', region: 'US', direction: 'ltr' },
+  { tag: 'fr-FR', locale: LocaleType.FR_FR, language: 'fr', region: 'FR', direction: 'ltr' },
+  { tag: 'zh-CN', locale: LocaleType.ZH_CN, language: 'zh', region: 'CN', direction: 'ltr' },
+  { tag: 'ru-RU', locale: LocaleType.RU_RU, language: 'ru', region: 'RU', direction: 'ltr' },
+  { tag: 'zh-TW', locale: LocaleType.ZH_TW, language: 'zh', region: 'TW', direction: 'ltr' },
+  { tag: 'zh-HK', locale: LocaleType.ZH_HK, language: 'zh', region: 'HK', direction: 'ltr' },
+  { tag: 'vi-VN', locale: LocaleType.VI_VN, language: 'vi', region: 'VN', direction: 'ltr' },
+  { tag: 'fa-IR', locale: LocaleType.FA_IR, language: 'fa', region: 'IR', direction: 'rtl' },
+  { tag: 'ja-JP', locale: LocaleType.JA_JP, language: 'ja', region: 'JP', direction: 'ltr' },
+  { tag: 'ko-KR', locale: LocaleType.KO_KR, language: 'ko', region: 'KR', direction: 'ltr' },
+  { tag: 'es-ES', locale: LocaleType.ES_ES, language: 'es', region: 'ES', direction: 'ltr' },
+  { tag: 'ca-ES', locale: LocaleType.CA_ES, language: 'ca', region: 'ES', direction: 'ltr' },
+  { tag: 'sk-SK', locale: LocaleType.SK_SK, language: 'sk', region: 'SK', direction: 'ltr' },
+  { tag: 'pt-BR', locale: LocaleType.PT_BR, language: 'pt', region: 'BR', direction: 'ltr' },
+  { tag: 'de-DE', locale: LocaleType.DE_DE, language: 'de', region: 'DE', direction: 'ltr' },
+  { tag: 'it-IT', locale: LocaleType.IT_IT, language: 'it', region: 'IT', direction: 'ltr' },
+  { tag: 'id-ID', locale: LocaleType.ID_ID, language: 'id', region: 'ID', direction: 'ltr' },
+  { tag: 'pl-PL', locale: LocaleType.PL_PL, language: 'pl', region: 'PL', direction: 'ltr' },
+  { tag: 'ar-SA', locale: LocaleType.AR_SA, language: 'ar', region: 'SA', direction: 'rtl' },
+];
+
+export const UNIVER_SUPPORTED_BCP47_LOCALES: ReadonlyArray<UniverSupportedLocale> =
+  SUPPORTED_BCP47_LOCALES.map((e) => e.tag);
+
+const LOCALE_BY_LOWER_TAG = new Map(
+  SUPPORTED_BCP47_LOCALES.map((entry) => [entry.tag.toLowerCase(), entry])
+);
+const LOCALE_BY_ENUM_VALUE = new Map(
+  SUPPORTED_BCP47_LOCALES.map((entry) => [String(entry.locale), entry])
+);
+const LOCALE_BY_PRIMARY_LANG = new Map<string, (typeof SUPPORTED_BCP47_LOCALES)[number]>();
+for (const entry of SUPPORTED_BCP47_LOCALES) {
+  if (!LOCALE_BY_PRIMARY_LANG.has(entry.language)) {
+    LOCALE_BY_PRIMARY_LANG.set(entry.language, entry);
+  }
+}
+
+const STRICT_BCP47_TAG_RE =
+  /^[A-Za-z]{2,3}(?:-[A-Za-z]{4})?(?:-(?:[A-Za-z]{2}|\d{3}))?(?:-(?:[A-Za-z0-9]{5,8}|\d[A-Za-z0-9]{3}))*$/;
+
+export function resolveUniverLocaleMetadata(
+  locale?: UniverSupportedLocale | LocaleType | string
+): IResolvedUniverLocaleMetadata {
+  if (locale === undefined) {
+    return { ...LOCALE_BY_LOWER_TAG.get('zh-cn')! };
+  }
+  const raw = String(locale).trim();
+  if (!raw) {
+    throw new RangeError('Locale tag cannot be an empty string.');
+  }
+
+  // Direct Univer LocaleType enum value (e.g. 'zhCN', 'enUS', 'arSA')
+  const byEnum = LOCALE_BY_ENUM_VALUE.get(raw);
+  if (byEnum) {
+    return { ...byEnum };
+  }
+
+  if (!STRICT_BCP47_TAG_RE.test(raw)) {
+    throw new RangeError(`Invalid BCP-47 locale tag "${raw}".`);
+  }
+
+  let canonicalTag = raw;
+  if (typeof Intl !== 'undefined' && typeof Intl.getCanonicalLocales === 'function') {
+    const canonicalList = Intl.getCanonicalLocales(raw);
+    if (!canonicalList.length) {
+      throw new RangeError(`Invalid BCP-47 locale tag "${raw}".`);
+    }
+    canonicalTag = canonicalList[0];
+  }
+
+  const exact = LOCALE_BY_LOWER_TAG.get(canonicalTag.toLowerCase());
+  if (exact) {
+    return { ...exact };
+  }
+
+  const parts = canonicalTag.split('-');
+  const primaryLang = parts[0].toLowerCase();
+  const matchedPrimary = LOCALE_BY_PRIMARY_LANG.get(primaryLang);
+  if (!matchedPrimary) {
+    throw new RangeError(
+      `Unsupported Univer BCP-47 locale "${raw}"; expected one of: ${UNIVER_SUPPORTED_BCP47_LOCALES.join(', ')}.`
+    );
+  }
+  const explicitRegion = parts.find(
+    (p, idx) => idx > 0 && (/^[A-Za-z]{2}$/.test(p) || /^\d{3}$/.test(p))
+  );
+  return {
+    ...matchedPrimary,
+    region: explicitRegion ? explicitRegion.toUpperCase() : matchedPrimary.region,
+  };
+}
+
+export function resolveUniverLocale(
+  locale?: UniverSupportedLocale | LocaleType | string
+): LocaleType {
+  return resolveUniverLocaleMetadata(locale).locale;
+}
+
+export function getStoredLocaleTag(
+  storage?: Pick<Storage, 'getItem'> | Record<string, string | null | undefined>,
+  storageKey = 'univer.locale'
+): UniverSupportedLocale | null {
+  const source =
+    storage ??
+    (typeof localStorage !== 'undefined' ? localStorage : undefined);
+  if (!source) return null;
+  const rawVal =
+    typeof (source as Pick<Storage, 'getItem'>).getItem === 'function'
+      ? (source as Pick<Storage, 'getItem'>).getItem(storageKey)
+      : (source as Record<string, string | null | undefined>)[storageKey];
+  if (!rawVal || typeof rawVal !== 'string') return null;
+  try {
+    return resolveUniverLocaleMetadata(rawVal).tag;
+  } catch {
+    return null;
+  }
 }
 
 export * from './realtime-collab';
@@ -960,11 +1223,20 @@ export interface IUnitRuntimePoolStats {
   total: number;
   active: number;
   idle: number;
+  queued?: number;
+}
+
+export interface IUnitRuntimeLease<T> {
+  readonly key: string;
+  readonly value: T;
+  release(): boolean;
+  invalidate(): boolean;
 }
 
 export interface IUnitRuntimePool<T> {
   acquire(key: string, factory: () => Promise<T>): Promise<T>;
   acquire(key: string, factory: () => T): T;
+  acquireLease(key: string, factory: () => T | Promise<T>): Promise<IUnitRuntimeLease<T>>;
   release(key: string): boolean;
   invalidate(key: string): boolean;
   size(): number;
@@ -989,6 +1261,16 @@ export function createUnitRuntimePool<T>(
   const getNow = options.now ?? (() => Date.now());
   const entries = new Map<string, IPooledUnitEntry<T>>();
   const idleOrder: string[] = [];
+  const activeLeaseKeys = new Set<string>();
+  const inFlightColdCreation = new Map<string, Promise<IPooledUnitEntry<T>>>();
+  const leaseWaitQueues = new Map<
+    string,
+    Array<{
+      factory: () => T | Promise<T>;
+      resolve: (lease: IUnitRuntimeLease<T>) => void;
+      reject: (err: unknown) => void;
+    }>
+  >();
 
   const removeFromIdleOrder = (key: string) => {
     const idx = idleOrder.indexOf(key);
@@ -1092,8 +1374,163 @@ export function createUnitRuntimePool<T>(
     return created;
   }
 
+  const ensureColdEntrySingleFlight = (
+    key: string,
+    factory: () => T | Promise<T>
+  ): Promise<IPooledUnitEntry<T>> => {
+    const existingEntry = entries.get(key);
+    if (existingEntry) {
+      return Promise.resolve(existingEntry);
+    }
+    const pending = inFlightColdCreation.get(key);
+    if (pending) {
+      return pending;
+    }
+    const createdPromise = Promise.resolve()
+      .then(() => factory())
+      .then((resolved) => {
+        inFlightColdCreation.delete(key);
+        const already = entries.get(key);
+        if (already) {
+          disposeEntryInstance({
+            key,
+            instance: resolved,
+            refCount: 0,
+            lastAccessedAt: 0,
+            releasedAt: 0,
+          });
+          return already;
+        }
+        const now = getNow();
+        const entry: IPooledUnitEntry<T> = {
+          key,
+          instance: resolved,
+          refCount: 0,
+          lastAccessedAt: now,
+          releasedAt: now,
+        };
+        entries.set(key, entry);
+        return entry;
+      })
+      .catch((err) => {
+        inFlightColdCreation.delete(key);
+        throw err;
+      });
+    inFlightColdCreation.set(key, createdPromise);
+    return createdPromise;
+  };
+
+  const dispatchNextLeaseWaiter = (key: string) => {
+    const queue = leaseWaitQueues.get(key);
+    if (!queue || queue.length === 0) {
+      leaseWaitQueues.delete(key);
+      return;
+    }
+    if (activeLeaseKeys.has(key)) return;
+
+    const nextWaiter = queue.shift()!;
+    if (queue.length === 0) {
+      leaseWaitQueues.delete(key);
+    }
+    activeLeaseKeys.add(key);
+
+    ensureColdEntrySingleFlight(key, nextWaiter.factory).then(
+      (entry) => {
+        entry.refCount = 1;
+        entry.lastAccessedAt = getNow();
+        removeFromIdleOrder(key);
+        nextWaiter.resolve(createLeaseHandle(key, entry));
+      },
+      (err) => {
+        activeLeaseKeys.delete(key);
+        nextWaiter.reject(err);
+        dispatchNextLeaseWaiter(key);
+      }
+    );
+  };
+
+  const createLeaseHandle = (key: string, entry: IPooledUnitEntry<T>): IUnitRuntimeLease<T> => {
+    let settled = false;
+    return {
+      key,
+      value: entry.instance,
+      release(): boolean {
+        if (settled) return false;
+        settled = true;
+        activeLeaseKeys.delete(key);
+        const current = entries.get(key);
+        if (current) {
+          current.refCount = Math.max(0, current.refCount - 1);
+          const hasWaiter = (leaseWaitQueues.get(key)?.length ?? 0) > 0;
+          if (current.refCount === 0 && !hasWaiter) {
+            current.releasedAt = getNow();
+            removeFromIdleOrder(key);
+            if (maxIdle === 0) {
+              entries.delete(key);
+              disposeEntryInstance(current);
+            } else {
+              idleOrder.push(key);
+              evictOverflowIdle();
+            }
+          }
+        }
+        dispatchNextLeaseWaiter(key);
+        return true;
+      },
+      invalidate(): boolean {
+        if (settled) return false;
+        settled = true;
+        activeLeaseKeys.delete(key);
+        const current = entries.get(key);
+        if (current) {
+          removeFromIdleOrder(key);
+          entries.delete(key);
+          disposeEntryInstance(current);
+        }
+        dispatchNextLeaseWaiter(key);
+        return Boolean(current);
+      },
+    };
+  };
+
+  function acquireLease(
+    key: string,
+    factory: () => T | Promise<T>
+  ): Promise<IUnitRuntimeLease<T>> {
+    pruneExpired();
+    const existing = entries.get(key);
+    const isBusy =
+      activeLeaseKeys.has(key) ||
+      inFlightColdCreation.has(key) ||
+      Boolean(existing && existing.refCount > 0);
+
+    if (isBusy) {
+      return new Promise<IUnitRuntimeLease<T>>((resolve, reject) => {
+        const queue = leaseWaitQueues.get(key) ?? [];
+        queue.push({ factory, resolve, reject });
+        leaseWaitQueues.set(key, queue);
+      });
+    }
+
+    activeLeaseKeys.add(key);
+    return ensureColdEntrySingleFlight(key, factory).then(
+      (entry) => {
+        entry.refCount = 1;
+        entry.lastAccessedAt = getNow();
+        removeFromIdleOrder(key);
+        return createLeaseHandle(key, entry);
+      },
+      (err) => {
+        activeLeaseKeys.delete(key);
+        dispatchNextLeaseWaiter(key);
+        throw err;
+      }
+    );
+  }
+
   return {
     acquire,
+    acquireLease,
 
     release(key: string): boolean {
       const entry = entries.get(key);
@@ -1135,10 +1572,15 @@ export function createUnitRuntimePool<T>(
         if (entry.refCount > 0) active++;
         else idle++;
       }
+      let queued = 0;
+      for (const q of leaseWaitQueues.values()) {
+        queued += q.length;
+      }
       return {
         total: entries.size,
         active,
         idle,
+        queued,
       };
     },
 
@@ -1206,6 +1648,16 @@ export interface IAgentPullPayload<TState = unknown> {
   snapshot: TState;
 }
 
+export interface IAgentFetchResult<TState = unknown> {
+  revision: number;
+  baseRevision: number;
+  knownHeadRevision: number;
+  hasRemoteUpdates: boolean;
+  conflict: boolean;
+  status: 'up-to-date' | 'behind' | 'conflict';
+  remoteSnapshot?: TState;
+}
+
 export interface IAgentCommitTransportRequest<TState = unknown, TMutation = unknown> {
   sessionId: string;
   reqId: string;
@@ -1271,6 +1723,7 @@ export interface IAgentCollabRuntime<TState = unknown, TMutation = unknown> {
   getSnapshot(): TState;
   getState(): IAgentCollabRuntimeState<TState, TMutation>;
   notifyHeadRevision(headRevision: number): void;
+  fetch(): Promise<IAgentFetchResult<TState>>;
   pull(): Promise<IAgentPullPayload<TState>>;
   execute<TResult>(
     options: { mode: AgentExecutionMode },
@@ -1567,6 +2020,32 @@ export function createAgentCollabRuntime<TState = Record<string, unknown>, TMuta
       }
     },
 
+    async fetch(): Promise<IAgentFetchResult<TState>> {
+      let remoteSnapshot: TState | undefined;
+      if (options.fetchHead) {
+        const remote = await options.fetchHead();
+        knownHeadRevision = Math.max(knownHeadRevision, remote.revision);
+        remoteSnapshot = deepCloneSnapshot(remote.snapshot);
+      }
+      const hasRemoteUpdates = knownHeadRevision > baseRevision;
+      const hasLocalPending = pendingMutations.length > 0 || awaitingChangeset !== null;
+      const conflict = hasRemoteUpdates && hasLocalPending;
+      const status: IAgentFetchResult<TState>['status'] = conflict
+        ? 'conflict'
+        : hasRemoteUpdates
+          ? 'behind'
+          : 'up-to-date';
+      return {
+        revision: knownHeadRevision,
+        baseRevision,
+        knownHeadRevision,
+        hasRemoteUpdates,
+        conflict,
+        status,
+        ...(remoteSnapshot !== undefined ? { remoteSnapshot } : {}),
+      };
+    },
+
     async pull(): Promise<IAgentPullPayload<TState>> {
       if (options.fetchHead) {
         const remote = await options.fetchHead();
@@ -1731,4 +2210,367 @@ export function createAgentCollabRuntime<TState = Record<string, unknown>, TMuta
       };
     },
   };
+}
+
+// ============================================================================
+// Clean-Room `FNetwork` (`@univerjs/network/facade` Parity) & `createSocket`
+// ============================================================================
+
+export type HTTPRequestMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
+
+export interface IRequestParams {
+  params?: Record<string, string | number | boolean | undefined>;
+  headers?: Record<string, string>;
+  responseType?: 'json' | 'text' | 'arraybuffer' | 'blob';
+  withCredentials?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface IPostRequestParams extends IRequestParams {
+  body?: unknown;
+}
+
+export interface HTTPResponse<T = unknown> {
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  body: T;
+}
+
+export interface HTTPEvent<T = unknown> {
+  type: 'message' | 'open' | 'complete' | 'error';
+  data?: T;
+  event?: string;
+  id?: string;
+}
+
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+function buildUrlWithQuery(url: string, query?: Record<string, string | number | boolean | undefined>): string {
+  if (!query) return url;
+  const pairs: string[] = [];
+  for (const [k, v] of Object.entries(query)) {
+    if (v === undefined) continue;
+    pairs.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+  }
+  if (pairs.length === 0) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}${pairs.join('&')}`;
+}
+
+export class FNetwork {
+  private _fetchImpl: FetchLike | undefined;
+
+  constructor(fetchImpl?: FetchLike) {
+    this._fetchImpl = fetchImpl;
+  }
+
+  setFetchImplementation(fetchImpl: FetchLike | undefined): void {
+    this._fetchImpl = fetchImpl;
+  }
+
+  private async _request<T>(
+    method: HTTPRequestMethod,
+    url: string,
+    params?: IPostRequestParams
+  ): Promise<HTTPResponse<T>> {
+    const fetchFn =
+      this._fetchImpl ??
+      (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined);
+    if (!fetchFn) {
+      throw new Error('Fetch implementation is unavailable in this environment.');
+    }
+
+    const fullUrl = buildUrlWithQuery(url, params?.params);
+    const headers: Record<string, string> = { ...(params?.headers ?? {}) };
+    let serializedBody: BodyInit | undefined;
+
+    if (params?.body !== undefined && method !== 'GET') {
+      if (
+        typeof params.body === 'string' ||
+        params.body instanceof Uint8Array ||
+        params.body instanceof ArrayBuffer ||
+        (typeof Blob !== 'undefined' && params.body instanceof Blob) ||
+        (typeof FormData !== 'undefined' && params.body instanceof FormData)
+      ) {
+        serializedBody = params.body as BodyInit;
+      } else {
+        if (!headers['Content-Type'] && !headers['content-type']) {
+          headers['Content-Type'] = 'application/json';
+        }
+        serializedBody = JSON.stringify(params.body);
+      }
+    }
+
+    const resp = await fetchFn(fullUrl, {
+      method,
+      headers,
+      body: serializedBody,
+      credentials: params?.withCredentials ? 'include' : undefined,
+      signal: params?.signal,
+    });
+
+    const respHeaders: Record<string, string> = {};
+    resp.headers?.forEach?.((value, key) => {
+      respHeaders[key] = value;
+    });
+
+    const responseType = params?.responseType ?? 'json';
+    let parsedBody: unknown;
+    if (responseType === 'text') {
+      parsedBody = await resp.text();
+    } else if (responseType === 'arraybuffer') {
+      parsedBody = await resp.arrayBuffer();
+    } else if (responseType === 'blob') {
+      parsedBody = await resp.blob();
+    } else {
+      const rawText = await resp.text();
+      if (!rawText) {
+        parsedBody = null;
+      } else {
+        try {
+          parsedBody = JSON.parse(rawText);
+        } catch {
+          parsedBody = rawText;
+        }
+      }
+    }
+
+    return {
+      status: resp.status,
+      statusText: resp.statusText,
+      headers: respHeaders,
+      body: parsedBody as T,
+    };
+  }
+
+  get<T = unknown>(url: string, params?: IRequestParams): Promise<HTTPResponse<T>> {
+    return this._request<T>('GET', url, params);
+  }
+
+  post<T = unknown>(url: string, params?: IPostRequestParams): Promise<HTTPResponse<T>> {
+    return this._request<T>('POST', url, params);
+  }
+
+  put<T = unknown>(url: string, params?: IPostRequestParams): Promise<HTTPResponse<T>> {
+    return this._request<T>('PUT', url, params);
+  }
+
+  delete<T = unknown>(url: string, params?: IRequestParams): Promise<HTTPResponse<T>> {
+    return this._request<T>('DELETE', url, params);
+  }
+
+  patch<T = unknown>(url: string, params?: IPostRequestParams): Promise<HTTPResponse<T>> {
+    return this._request<T>('PATCH', url, params);
+  }
+
+  getSSE<T = unknown>(
+    methodOrUrl: HTTPRequestMethod | string,
+    urlOrParams?: string | IPostRequestParams,
+    maybeParams?: IPostRequestParams
+  ): Observable<HTTPEvent<T>> {
+    const isMethodFirst = typeof urlOrParams === 'string';
+    const method: HTTPRequestMethod = isMethodFirst
+      ? (methodOrUrl.toUpperCase() as HTTPRequestMethod)
+      : 'GET';
+    const url = isMethodFirst ? urlOrParams : methodOrUrl;
+    const params = isMethodFirst ? maybeParams : (urlOrParams as IPostRequestParams | undefined);
+
+    return new Observable<HTTPEvent<T>>((subscriber) => {
+      const controller = new AbortController();
+      const outerSignal = params?.signal;
+      const onOuterAbort = () => controller.abort();
+      outerSignal?.addEventListener?.('abort', onOuterAbort, { once: true });
+
+      const fetchFn =
+        this._fetchImpl ??
+        (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined);
+      if (!fetchFn) {
+        subscriber.error(new Error('Fetch implementation is unavailable for getSSE.'));
+        return () => outerSignal?.removeEventListener?.('abort', onOuterAbort);
+      }
+
+      const fullUrl = buildUrlWithQuery(url, params?.params);
+      const headers: Record<string, string> = {
+        Accept: 'text/event-stream',
+        ...(params?.headers ?? {}),
+      };
+      const body =
+        params?.body !== undefined && method !== 'GET'
+          ? typeof params.body === 'string'
+            ? params.body
+            : JSON.stringify(params.body)
+          : undefined;
+
+      fetchFn(fullUrl, {
+        method,
+        headers,
+        body,
+        signal: controller.signal,
+      })
+        .then(async (resp) => {
+          subscriber.next({ type: 'open' });
+          const text = await resp.text();
+          const blocks = text.split(/\r?\n\r?\n/);
+          for (const block of blocks) {
+            const trimmed = block.trim();
+            if (!trimmed) continue;
+            let eventName: string | undefined;
+            let eventId: string | undefined;
+            const dataLines: string[] = [];
+            for (const line of trimmed.split(/\r?\n/)) {
+              if (line.startsWith('event:')) eventName = line.slice(6).trim();
+              else if (line.startsWith('id:')) eventId = line.slice(3).trim();
+              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+            }
+            if (dataLines.length > 0) {
+              const joined = dataLines.join('\n');
+              let parsedData: unknown = joined;
+              try {
+                parsedData = JSON.parse(joined);
+              } catch {
+                // Keep raw string when SSE payload is plain text
+              }
+              subscriber.next({
+                type: 'message',
+                data: parsedData as T,
+                ...(eventName ? { event: eventName } : {}),
+                ...(eventId ? { id: eventId } : {}),
+              });
+            }
+          }
+          subscriber.complete();
+        })
+        .catch((err) => {
+          if (!controller.signal.aborted) {
+            subscriber.error(err);
+          }
+        });
+
+      return () => {
+        outerSignal?.removeEventListener?.('abort', onOuterAbort);
+        controller.abort();
+      };
+    });
+  }
+}
+
+export class UniverNetworkPlugin extends Plugin {
+  static override pluginName = 'UNIVER_NETWORK_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_UNKNOWN;
+
+  constructor(
+    _config: Record<string, unknown> = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+class LocalLoopbackSocket implements IWebSocketLike {
+  readyState = 1;
+  onopen: ((event: any) => void) | null = null;
+  onmessage: ((event: { data: any }) => void) | null = null;
+  onclose: ((event: any) => void) | null = null;
+  onerror: ((event: any) => void) | null = null;
+  private readonly _listeners = new Map<string, Set<(event: any) => void>>();
+
+  constructor(public readonly url: string) {
+    queueMicrotask(() => {
+      if (this.readyState === 1) {
+        this._emit('open', { type: 'open', target: this });
+      }
+    });
+  }
+
+  addEventListener(type: string, listener: (event: any) => void): void {
+    const set = this._listeners.get(type) ?? new Set();
+    set.add(listener);
+    this._listeners.set(type, set);
+  }
+
+  removeEventListener(type: string, listener: (event: any) => void): void {
+    this._listeners.get(type)?.delete(listener);
+  }
+
+  send(data: string): void {
+    if (this.readyState !== 1) {
+      throw new Error('WebSocket is closed.');
+    }
+    void data;
+  }
+
+  close(code = 1000, reason = 'Normal closure'): void {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this._emit('close', { type: 'close', code, reason, target: this });
+  }
+
+  private _emit(type: string, evt: any): void {
+    if (type === 'open') this.onopen?.(evt);
+    else if (type === 'message') this.onmessage?.(evt);
+    else if (type === 'close') this.onclose?.(evt);
+    else if (type === 'error') this.onerror?.(evt);
+    for (const fn of Array.from(this._listeners.get(type) ?? [])) {
+      fn(evt);
+    }
+  }
+}
+
+export function createRuntimeSocket(
+  url: string,
+  webSocketFactory?: (url: string) => IWebSocketLike
+): IWebSocketLike {
+  if (!url || typeof url !== 'string') {
+    throw new Error('createSocket requires a non-empty WebSocket URL.');
+  }
+  if (webSocketFactory) {
+    return webSocketFactory(url);
+  }
+  if (typeof WebSocket === 'function' && !url.startsWith('memory://') && !url.startsWith('mock://')) {
+    try {
+      return new WebSocket(url) as unknown as IWebSocketLike;
+    } catch {
+      return new LocalLoopbackSocket(url);
+    }
+  }
+  return new LocalLoopbackSocket(url);
+}
+
+export interface IFUniverNetworkMixin {
+  getNetwork(): FNetwork;
+  createSocket(url: string, webSocketFactory?: (url: string) => IWebSocketLike): IWebSocketLike;
+}
+
+const networkByFacade = new WeakMap<object, FNetwork>();
+
+export function getOrCreateNetworkForFacade(
+  univerAPI: object,
+  fetchImpl?: FetchLike
+): FNetwork {
+  let net = networkByFacade.get(univerAPI);
+  if (!net) {
+    net = new FNetwork(fetchImpl);
+    networkByFacade.set(univerAPI, net);
+  } else if (fetchImpl) {
+    net.setFetchImplementation(fetchImpl);
+  }
+  return net;
+}
+
+export function attachNetworkFacade<T extends object>(
+  univerAPI: T,
+  fetchImpl?: FetchLike
+): T & IFUniverNetworkMixin {
+  const apiRecord = univerAPI as unknown as Record<string, unknown>;
+  const network = getOrCreateNetworkForFacade(univerAPI, fetchImpl);
+  const mixin: IFUniverNetworkMixin = {
+    getNetwork() {
+      return network;
+    },
+    createSocket(url: string, webSocketFactory?: (url: string) => IWebSocketLike) {
+      return createRuntimeSocket(url, webSocketFactory);
+    },
+  };
+  Object.assign(apiRecord, mixin);
+  return univerAPI as T & IFUniverNetworkMixin;
 }

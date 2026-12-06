@@ -14,6 +14,11 @@ import { UniverDocsHyperLinkPlugin } from '@univerjs/docs-hyper-link';
 import { UniverDocsHyperLinkUIPlugin } from '@univerjs/docs-hyper-link-ui';
 import DocsHyperLinkUIEnUS from '@univerjs/docs-hyper-link-ui/locale/en-US';
 import DocsHyperLinkUIZhCN from '@univerjs/docs-hyper-link-ui/locale/zh-CN';
+import { UniverDocsThreadCommentPlugin } from '@univerjs/docs-thread-comment';
+import '@univerjs/docs-thread-comment/facade';
+import { UniverDocsThreadCommentUIPlugin } from '@univerjs/docs-thread-comment-ui';
+import DocsThreadCommentUIEnUS from '@univerjs/docs-thread-comment-ui/locale/en-US';
+import DocsThreadCommentUIZhCN from '@univerjs/docs-thread-comment-ui/locale/zh-CN';
 import { UniverDocsUIPlugin } from '@univerjs/docs-ui';
 import DocsUIEnUS from '@univerjs/docs-ui/locale/en-US';
 import DocsUIZhCN from '@univerjs/docs-ui/locale/zh-CN';
@@ -22,10 +27,17 @@ import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { UniverFindReplacePlugin } from '@univerjs/find-replace';
 import FindReplaceEnUS from '@univerjs/find-replace/locale/en-US';
 import FindReplaceZhCN from '@univerjs/find-replace/locale/zh-CN';
+import { UniverThreadCommentPlugin } from '@univerjs/thread-comment';
+import '@univerjs/thread-comment/facade';
+import { UniverThreadCommentUIPlugin } from '@univerjs/thread-comment-ui';
+import ThreadCommentUIEnUS from '@univerjs/thread-comment-ui/locale/en-US';
+import ThreadCommentUIZhCN from '@univerjs/thread-comment-ui/locale/zh-CN';
 import { UniverUIPlugin } from '@univerjs/ui';
 import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import '@univerjs/ui/facade';
+import { UniverWatermarkPlugin } from '@univerjs/watermark';
+import '@univerjs/watermark/facade';
 import {
   type DocExportFormat,
   combineReviewedDocuments,
@@ -73,7 +85,8 @@ import {
   writeDocTemplateMetadataToSnapshot,
 } from '@yudaocode/univer-docs';
 import '@yudaocode/univer-docs/facade';
-import { defaultTheme } from '../src/collab-and-automation';
+import { defaultTheme, resolveUniverLocale, resolveUniverTheme } from '../src/collab-and-automation';
+import { installSharedRuntimeFacade } from '../src/runtime-facade';
 import {
   BROWSER_RUNTIME_VERSION,
   type BrowserSaveToken,
@@ -98,7 +111,11 @@ import '@univerjs/drawing-ui/lib/index.css';
 import '@univerjs/docs-ui/lib/index.css';
 import '@univerjs/docs-drawing-ui/lib/index.css';
 import '@univerjs/docs-hyper-link-ui/lib/index.css';
+import '@univerjs/thread-comment-ui/lib/index.css';
+import '@univerjs/docs-thread-comment-ui/lib/index.css';
 import '@univerjs/find-replace/lib/index.css';
+
+installSharedRuntimeFacade();
 
 export const RUNTIME = Object.freeze({
   univer: UNIVER_BASE_VERSION,
@@ -329,6 +346,8 @@ export async function mountDocument(
     DocsUIZhCN,
     DocsHyperLinkUIZhCN,
     FindReplaceZhCN,
+    ThreadCommentUIZhCN,
+    DocsThreadCommentUIZhCN,
     drawingMod.DrawingUIZhCN,
     drawingMod.DocsDrawingUIZhCN
   );
@@ -338,13 +357,15 @@ export async function mountDocument(
     DocsUIEnUS,
     DocsHyperLinkUIEnUS,
     FindReplaceEnUS,
+    ThreadCommentUIEnUS,
+    DocsThreadCommentUIEnUS,
     drawingMod.DrawingUIEnUS,
     drawingMod.DocsDrawingUIEnUS
   );
 
   const univer = new Univer({
-    theme: defaultTheme,
-    locale: options.locale === 'en-US' ? LocaleType.EN_US : LocaleType.ZH_CN,
+    theme: resolveUniverTheme((options as any).theme) ?? defaultTheme,
+    locale: options.locale ? resolveUniverLocale(options.locale) : LocaleType.ZH_CN,
     locales: {
       [LocaleType.ZH_CN]: zhLocale,
       [LocaleType.EN_US]: enLocale,
@@ -373,6 +394,11 @@ export async function mountDocument(
     univer.registerPlugin(UniverDocsHyperLinkPlugin);
     univer.registerPlugin(UniverDocsHyperLinkUIPlugin);
     univer.registerPlugin(UniverFindReplacePlugin);
+    univer.registerPlugin(UniverThreadCommentPlugin);
+    univer.registerPlugin(UniverThreadCommentUIPlugin);
+    univer.registerPlugin(UniverDocsThreadCommentPlugin);
+    univer.registerPlugin(UniverDocsThreadCommentUIPlugin);
+    univer.registerPlugin(UniverWatermarkPlugin);
     const resolvedIoAdapter: IDocIoAdapter | undefined =
       options.ioAdapter ??
       (options.io || options.onSave
@@ -394,6 +420,7 @@ export async function mountDocument(
 
     const injector = univer.__getInjector();
     const drawingSyncDisp = drawingMod.bindDocDrawingImportRender(injector);
+    installSharedRuntimeFacade();
     const univerAPI = FUniver.newAPI(univer) as any;
     let docHandle: any = null;
 

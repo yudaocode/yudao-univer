@@ -36,9 +36,11 @@ import {
 } from '@yudaocode/univer-bases';
 import '@yudaocode/univer-bases/facade';
 import { UniverBasesUIPlugin } from '@yudaocode/univer-bases-ui';
+import '@yudaocode/univer-bases-ui/facade';
 import BasesUIEnUS from '@yudaocode/univer-bases-ui/locale/en-US';
 import BasesUIZhCN from '@yudaocode/univer-bases-ui/locale/zh-CN';
-import { defaultTheme } from '../src/collab-and-automation';
+import { defaultTheme, resolveUniverLocale, resolveUniverTheme } from '../src/collab-and-automation';
+import { installSharedRuntimeFacade } from '../src/runtime-facade';
 import {
   BROWSER_RUNTIME_VERSION,
   type BrowserSaveToken,
@@ -62,6 +64,8 @@ import {
 import '@univerjs/design/lib/index.css';
 import '@univerjs/ui/lib/index.css';
 import '@yudaocode/univer-bases-ui/styles.css';
+
+installSharedRuntimeFacade();
 
 export const RUNTIME = Object.freeze({
   univer: UNIVER_BASE_VERSION,
@@ -197,8 +201,8 @@ export async function mountBase(
   const isReadOnly = mode === 'view';
 
   const univer = new Univer({
-    theme: defaultTheme,
-    locale: options.locale === 'en-US' ? LocaleType.EN_US : LocaleType.ZH_CN,
+    theme: resolveUniverTheme((options as any).theme) ?? defaultTheme,
+    locale: options.locale ? resolveUniverLocale(options.locale) : LocaleType.ZH_CN,
     locales: {
       [LocaleType.ZH_CN]: mergeLocales(DesignZhCN, UIZhCN, BasesUIZhCN),
       [LocaleType.EN_US]: mergeLocales(DesignEnUS, UIEnUS, BasesUIEnUS),
@@ -229,6 +233,7 @@ export async function mountBase(
       defaultOpenInspector: false,
     });
 
+    installSharedRuntimeFacade();
     const univerAPI = FUniver.newAPI(univer) as any;
     let baseUnit: any = null;
     const guard = installCommandGuard(univer, {

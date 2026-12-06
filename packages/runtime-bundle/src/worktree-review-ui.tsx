@@ -1,3 +1,4 @@
+import { createDefaultBoardUnitData } from '@yudaocode/univer-boards';
 import React from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
@@ -255,6 +256,7 @@ export function buildSmartSampleDraftSnapshot<TSnapshot>(
     if (!clone.elementOrder.includes(stickyId)) {
       clone.elementOrder.push(stickyId);
     }
+    return createDefaultBoardUnitData(clone) as unknown as TSnapshot;
   }
 
   return clone as TSnapshot;

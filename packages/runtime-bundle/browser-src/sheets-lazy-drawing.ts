@@ -6,6 +6,7 @@ export { UniverSheetsDrawingPlugin } from '@univerjs/sheets-drawing';
 export { UniverSheetsDrawingUIPlugin } from '@univerjs/sheets-drawing-ui';
 export { default as SheetsDrawingUIEnUS } from '@univerjs/sheets-drawing-ui/locale/en-US';
 export { default as SheetsDrawingUIZhCN } from '@univerjs/sheets-drawing-ui/locale/zh-CN';
+import '@univerjs/sheets-drawing/facade';
 import '@univerjs/sheets-drawing-ui/facade';
 export { bindSheetDrawingImportRender } from '../src/sheet-drawing-import-render';
 export { createElement, useEffect, useRef } from 'react';

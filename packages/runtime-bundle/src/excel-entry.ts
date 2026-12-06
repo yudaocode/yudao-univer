@@ -88,6 +88,30 @@ import { UniverUIPlugin } from '@univerjs/ui';
 import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import { UniverWatermarkPlugin } from '@univerjs/watermark';
+import '@univerjs/ui/facade';
+import '@univerjs/docs/facade';
+import '@univerjs/docs-ui/facade';
+import '@univerjs/engine-formula/facade';
+import '@univerjs/sheets/facade';
+import '@univerjs/sheets-ui/facade';
+import '@univerjs/sheets-formula/facade';
+import '@univerjs/sheets-formula-ui/facade';
+import '@univerjs/sheets-numfmt/facade';
+import '@univerjs/sheets-filter/facade';
+import '@univerjs/sheets-sort/facade';
+import '@univerjs/sheets-data-validation/facade';
+import '@univerjs/sheets-conditional-formatting/facade';
+import '@univerjs/sheets-drawing/facade';
+import '@univerjs/sheets-drawing-ui/facade';
+import '@univerjs/sheets-find-replace/facade';
+import '@univerjs/sheets-hyper-link/facade';
+import '@univerjs/sheets-hyper-link-ui/facade';
+import '@univerjs/sheets-note/facade';
+import '@univerjs/sheets-table/facade';
+import '@univerjs/thread-comment/facade';
+import '@univerjs/sheets-thread-comment/facade';
+import '@univerjs/sheets-crosshair-highlight/facade';
+import '@univerjs/watermark/facade';
 import {
   anchorCellToSheetPx,
   ApplyImportedWorkbookDataCommand,
@@ -155,6 +179,7 @@ import {
 import { attachEmbedFacade, getSharedEmbedRegistry } from './embed-manager';
 import { deepCloneSnapshot } from './history-compare';
 import { attachMountOverlays } from './mount-overlays';
+import { installSharedRuntimeFacade } from './runtime-facade';
 import { bindSheetDrawingImportRender } from './sheet-drawing-import-render';
 import type {
   DesignerMode,
@@ -162,6 +187,8 @@ import type {
   IHostDatasetDefinition,
   IMountWorkbookOptions,
 } from './types';
+
+installSharedRuntimeFacade();
 
 export {
   defaultTheme,
@@ -400,6 +427,7 @@ export function mountWorkbook(
   });
   bindSheetDrawingImportRender(univer.__getInjector());
 
+  installSharedRuntimeFacade();
   const embedRegistry = options.embedRegistry ?? getSharedEmbedRegistry();
   const univerAPI = attachEmbedFacade(
     FUniver.newAPI(univer),
