@@ -1,5 +1,7 @@
 import {
+  exportBasePrintHtml,
   exportBaseTableToCsv,
+  exportBaseToPdfBytes,
   exportBaseToXlsxBytes,
   formatBaseCellValue,
   importCsvToBaseTable,
@@ -14,6 +16,8 @@ import {
   BaseCheckIcon,
   BaseCloseIcon,
   BaseDownloadIcon,
+  BasePdfIcon,
+  BasePrintIcon,
   BaseSearchIcon,
   BaseUploadIcon,
 } from '../../icons/base-icons';
@@ -328,6 +332,48 @@ export const BasesModalsHost: React.FC = () => {
                 </div>
               </button>
             )}
+
+            <button
+              type="button"
+              className="univer-bases-export-card"
+              data-testid="bases-export-modal-pdf"
+              onClick={() => {
+                const pdfBytes = exportBaseToPdfBytes(snapshot);
+                triggerBrowserDownload(
+                  pdfBytes,
+                  `${snapshot.name || 'univer-base'}.pdf`,
+                  'application/pdf'
+                );
+                closeModal();
+              }}
+            >
+              <BasePdfIcon />
+              <div>
+                <strong>导出当前视图为多页矢量 PDF (.pdf)</strong>
+                <p>纯前端生成 PDF 1.4 矢量表格、重复表头、页码与中文内嵌编码</p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className="univer-bases-export-card"
+              data-testid="bases-export-modal-html"
+              onClick={() => {
+                const html = exportBasePrintHtml(snapshot);
+                triggerBrowserDownload(
+                  html,
+                  `${snapshot.name || 'univer-base'}.html`,
+                  'text/html;charset=utf-8'
+                );
+                closeModal();
+              }}
+            >
+              <BasePrintIcon />
+              <div>
+                <strong>导出 A4 分页打印 HTML (.html)</strong>
+                <p>支持表格、交叉透视图表、甘特排期与 12 列仪表盘高清矢量打印</p>
+              </div>
+            </button>
           </div>
         </div>
       </div>

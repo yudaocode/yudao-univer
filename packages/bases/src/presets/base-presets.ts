@@ -717,6 +717,7 @@ export function createSampleProjectBaseData(options?: {
       'vw_task_gantt',
       'vw_task_timeline',
       'vw_task_form',
+      'vw_task_pivot',
     ],
     views: {
       vw_task_grid: {
@@ -822,9 +823,53 @@ export function createSampleProjectBaseData(options?: {
           ],
         },
       },
+      vw_task_pivot: {
+        id: 'vw_task_pivot',
+        name: '透视分析',
+        type: 'pivot',
+        pivotConfig: {
+          rowFieldIds: ['fld_task_status'],
+          columnFieldIds: ['fld_task_proj_stage'],
+          valueSpecs: [
+            {
+              fieldId: 'fld_task_hours',
+              aggregation: 'sum',
+              label: '预估工时汇总',
+              showValuesAs: 'normal',
+            },
+          ],
+          displayMode: 'chart-and-table',
+          chartType: 'column',
+          showGrandTotals: true,
+        },
+      },
     },
     activeViewId: 'vw_task_grid',
     nextAutoNumber: 6,
+    recordComments: {
+      rec_task_1: [
+        {
+          id: 'cmt_sample_1',
+          recordId: 'rec_task_1',
+          tableId: 'tbl_tasks',
+          author: '林知远',
+          authorId: 'usr_1',
+          text: '@苏瑾言 双向关联字段压测已全部通过，请协助复核仪表盘汇总口径。',
+          mentions: ['苏瑾言'],
+          resolved: false,
+          createdAt: '2026-03-10 18:15:00',
+          replies: [
+            {
+              id: 'rpl_sample_1',
+              author: '苏瑾言',
+              authorId: 'usr_2',
+              text: '已复核一致，透视表与仪表盘数值完全对齐。',
+              createdAt: '2026-03-10 18:42:00',
+            },
+          ],
+        },
+      ],
+    },
   };
 
   return {
@@ -1315,6 +1360,7 @@ export function createDefaultBaseUnitData(partial?: Partial<IBaseUnitData>): IBa
       ...(partial?.automations ? { automations: Tools.deepClone(partial.automations) } : {}),
       ...(partial?.automationLogs ? { automationLogs: Tools.deepClone(partial.automationLogs) } : {}),
       ...(partial?.queuedWebhooks ? { queuedWebhooks: Tools.deepClone(partial.queuedWebhooks) } : {}),
+      ...(partial?.accessRules ? { accessRules: Tools.deepClone(partial.accessRules) } : {}),
       ...(partial?.metadata ? { metadata: Tools.deepClone(partial.metadata) } : {}),
     };
   }
@@ -1374,6 +1420,7 @@ export function createDefaultBaseUnitData(partial?: Partial<IBaseUnitData>): IBa
     automationLogs: partial.automationLogs ? Tools.deepClone(partial.automationLogs) : [],
     queuedWebhooks: partial.queuedWebhooks ? Tools.deepClone(partial.queuedWebhooks) : [],
     collaborators: partial.collaborators ? Tools.deepClone(partial.collaborators) : [],
+    accessRules: partial.accessRules ? Tools.deepClone(partial.accessRules) : [],
     metadata: partial.metadata ? Tools.deepClone(partial.metadata) : {},
   };
 }

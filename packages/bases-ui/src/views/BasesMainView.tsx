@@ -11,6 +11,7 @@ import { GridView } from './grid/GridView';
 import { useActiveBaseWorkspace } from './hooks/useActiveBaseUnit';
 import { KanbanView } from './kanban/KanbanView';
 import { ListView } from './list/ListView';
+import { BasePivotView } from './pivot/BasePivotView';
 import { BasesViewToolbar } from './toolbar/BasesViewToolbar';
 
 export const BasesMainView: React.FC = () => {
@@ -54,6 +55,8 @@ export const BasesMainView: React.FC = () => {
         return <GanttTimelineView query={query} mode="timeline" />;
       case 'form':
         return <FormView query={query} />;
+      case 'pivot':
+        return <BasePivotView query={query} />;
       case 'grid':
       default:
         return <GridView query={query} />;

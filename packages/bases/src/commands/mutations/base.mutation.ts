@@ -10,6 +10,7 @@ import type {
   IBaseAutomationRunLog,
   IBaseDashboard,
   IBaseQueuedWebhook,
+  IBaseRowAccessRule,
   IBaseTable,
   IBaseUnitData,
 } from '../../types/base-data';
@@ -34,6 +35,7 @@ export interface IApplyBaseTablesStateMutationParams {
   automations?: IBaseAutomationRule[];
   automationLogs?: IBaseAutomationRunLog[];
   queuedWebhooks?: IBaseQueuedWebhook[];
+  accessRules?: IBaseRowAccessRule[];
 }
 
 export const ApplyBaseTablesStateMutation: IMutation<IApplyBaseTablesStateMutationParams> = {

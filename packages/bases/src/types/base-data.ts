@@ -189,7 +189,36 @@ export type BaseViewType =
   | 'gantt'
   | 'timeline'
   | 'form'
-  | 'list';
+  | 'list'
+  | 'pivot';
+
+export type BasePivotAggregation = 'count' | 'sum' | 'avg' | 'min' | 'max';
+
+export type BasePivotShowValuesAs =
+  | 'normal'
+  | 'percentOfGrandTotal'
+  | 'percentOfRowTotal'
+  | 'percentOfColumnTotal';
+
+export type BasePivotDisplayMode = 'table' | 'chart' | 'chart-and-table';
+
+export type BasePivotChartType = 'column' | 'bar' | 'line' | 'pie' | 'doughnut' | 'funnel';
+
+export interface IBasePivotValueSpec {
+  fieldId?: string;
+  aggregation: BasePivotAggregation;
+  label?: string;
+  showValuesAs?: BasePivotShowValuesAs;
+}
+
+export interface IBasePivotViewConfig {
+  rowFieldIds: string[];
+  columnFieldIds: string[];
+  valueSpecs: IBasePivotValueSpec[];
+  displayMode: BasePivotDisplayMode;
+  chartType?: BasePivotChartType;
+  showGrandTotals?: boolean;
+}
 
 export type BaseFilterOperator =
   | 'is'
@@ -325,8 +354,31 @@ export interface IBaseView {
   listParentFieldId?: string;
   listCollapsedRecordIds?: string[];
   listBadgeFieldIds?: string[];
+  // Pivot cross-tab & chart view options
+  pivotConfig?: IBasePivotViewConfig;
   // Custom record detail drawer layout override
   detailLayout?: IBaseDetailLayout;
+}
+
+export interface IBaseRecordCommentReply {
+  id: string;
+  author: string;
+  authorId?: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface IBaseRecordComment {
+  id: string;
+  recordId: string;
+  tableId: string;
+  author: string;
+  authorId?: string;
+  text: string;
+  mentions?: string[];
+  resolved?: boolean;
+  createdAt: string;
+  replies: IBaseRecordCommentReply[];
 }
 
 export interface IBaseTable {
@@ -344,23 +396,58 @@ export interface IBaseTable {
   activeViewId: string;
   nextAutoNumber?: number;
   detailLayout?: IBaseDetailLayout;
+  recordComments?: Record<string, IBaseRecordComment[]>;
 }
 
-export type BaseDashboardChartType = 'kpi' | 'bar' | 'line' | 'pie' | 'doughnut';
+export type BaseDashboardChartType =
+  | 'kpi'
+  | 'bar'
+  | 'line'
+  | 'pie'
+  | 'doughnut'
+  | 'funnel'
+  | 'scatter'
+  | 'pivotChart'
+  | 'tableFilter'
+  | 'text'
+  | 'image'
+  | 'formulaShape';
 
 export type BaseDashboardAggregation = 'count' | 'sum' | 'avg' | 'min' | 'max';
+
+export interface IBaseDashboardWidgetLayout {
+  column: number;
+  row: number;
+  columnSpan: number;
+  rowSpan: number;
+}
 
 export interface IBaseDashboardWidget {
   id: string;
   title: string;
   type: BaseDashboardChartType;
-  tableId: string;
+  tableId?: string;
   groupByFieldId?: string;
+  xFieldId?: string;
   valueFieldId?: string;
-  aggregation: BaseDashboardAggregation;
+  aggregation?: BaseDashboardAggregation;
   color?: string;
   widthSpan?: 1 | 2;
+  layout?: IBaseDashboardWidgetLayout;
   subtitle?: string;
+  // Pivot chart widget options
+  pivotConfig?: Partial<IBasePivotViewConfig>;
+  // Interactive global dashboard tableFilter options
+  filterFieldId?: string;
+  filterOperator?: 'is' | 'contains';
+  selectedFilterValue?: string;
+  // Rich markdown text widget options
+  markdownContent?: string;
+  // Image widget options
+  imageUrl?: string;
+  objectFit?: 'contain' | 'cover';
+  // Table-level aggregate formula widget options (e.g. SUM({立项预算}) or COUNTIF({任务状态}, "已完成"))
+  formulaExpression?: string;
 }
 
 export interface IBaseDashboard {
@@ -503,6 +590,7 @@ export interface IBaseUnitData {
   automationLogs?: IBaseAutomationRunLog[];
   queuedWebhooks?: IBaseQueuedWebhook[];
   collaborators?: IBasePerson[];
+  accessRules?: IBaseRowAccessRule[];
   metadata?: Record<string, unknown>;
 }
 

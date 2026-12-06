@@ -13,6 +13,7 @@ import React, { useState } from 'react';
 import {
   BaseChevronDownIcon,
   BaseChevronRightIcon,
+  BaseCommentIcon,
   BaseExpandIcon,
   BaseFieldTypeIcon,
   BasePlusIcon,
@@ -77,6 +78,18 @@ export const GridView: React.FC<{
           >
             <BaseExpandIcon />
           </button>
+          {(table.recordComments?.[row.recordId]?.length ?? 0) > 0 && (
+            <button
+              type="button"
+              className="univer-bases-row-comment-badge"
+              data-testid={`bases-record-comment-badge-${row.recordId}`}
+              title="查看记录评论串"
+              onClick={() => selectionService.openRecordDrawer(row.recordId)}
+            >
+              <BaseCommentIcon />
+              <span>{table.recordComments?.[row.recordId]?.length ?? 0}</span>
+            </button>
+          )}
         </td>
 
         {visibleFields.map((field, colIdx) => (

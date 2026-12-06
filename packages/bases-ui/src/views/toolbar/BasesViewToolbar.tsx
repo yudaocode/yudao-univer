@@ -6,6 +6,8 @@ import {
   type BaseFilterConjunction,
   type BaseFilterOperator,
   type BaseViewType,
+  exportBasePrintHtml,
+  exportBaseToPdfBytes,
   type IBaseColorRule,
   type IBaseField,
   type IBaseFilterRule,
@@ -24,7 +26,9 @@ import {
   BaseDownloadIcon,
   BaseFilterIcon,
   BaseGroupIcon,
+  BasePdfIcon,
   BasePlusIcon,
+  BasePrintIcon,
   BaseSearchIcon,
   BaseSortIcon,
   BaseTrashIcon,
@@ -56,8 +60,29 @@ const QUICK_VIEW_MODES: Array<{ type: BaseViewType | 'dashboard'; label: string 
   { type: 'gantt', label: '甘特图' },
   { type: 'timeline', label: '时间轴' },
   { type: 'form', label: '表单' },
+  { type: 'pivot', label: '透视表' },
   { type: 'dashboard', label: '仪表盘' },
 ];
+
+function triggerToolbarDownload(
+  content: Uint8Array | string,
+  fileName: string,
+  mimeType: string
+): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const blob =
+    typeof content === 'string'
+      ? new Blob([content], { type: mimeType })
+      : new Blob([content as unknown as BlobPart], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
 
 type ToolbarPopoverType = null | 'filter' | 'sort' | 'group' | 'color' | 'newView';
 
@@ -212,6 +237,7 @@ export const BasesViewToolbar: React.FC<{
                   <option value="gantt">甘特图 (Gantt)</option>
                   <option value="timeline">时间轴 (Timeline)</option>
                   <option value="form">表单收集 (Form)</option>
+                  <option value="pivot">透视视图 (Pivot)</option>
                 </select>
               </div>
               <div className="univer-bases-popover__footer">
@@ -738,6 +764,53 @@ export const BasesViewToolbar: React.FC<{
             <button
               type="button"
               className="univer-bases-btn univer-bases-btn--outline univer-bases-btn--sm"
+              data-testid="bases-print-btn"
+              onClick={() => {
+                const snap = unit.getSnapshot();
+                const html = exportBasePrintHtml(snap, {
+                  tableId: table.id,
+                  viewId: activeView.id,
+                });
+                if (typeof window !== 'undefined' && typeof window.open === 'function') {
+                  const win = window.open('', '_blank');
+                  if (win) {
+                    win.document.write(html);
+                    win.document.close();
+                    win.print();
+                  }
+                }
+                selectionService.notifyToast(`已生成「${activeView.name}」分页打印视图`);
+              }}
+            >
+              <BasePrintIcon />
+              <span>打印</span>
+            </button>
+            <button
+              type="button"
+              className="univer-bases-btn univer-bases-btn--outline univer-bases-btn--sm"
+              data-testid="bases-export-pdf-btn"
+              onClick={() => {
+                const snap = unit.getSnapshot();
+                const pdfBytes = exportBaseToPdfBytes(snap, {
+                  tableId: table.id,
+                  viewId: activeView.id,
+                });
+                triggerToolbarDownload(
+                  pdfBytes,
+                  `${table.name}-${activeView.name}.pdf`,
+                  'application/pdf'
+                );
+                selectionService.notifyToast(
+                  `已导出矢量 PDF (${pdfBytes.byteLength.toLocaleString('en-US')} 字节)`
+                );
+              }}
+            >
+              <BasePdfIcon />
+              <span>导出 PDF</span>
+            </button>
+            <button
+              type="button"
+              className="univer-bases-btn univer-bases-btn--outline univer-bases-btn--sm"
               data-testid="bases-import-btn"
               onClick={() => selectionService.openModal('import')}
             >
@@ -752,6 +825,59 @@ export const BasesViewToolbar: React.FC<{
             >
               <BaseDownloadIcon />
               <span>导出</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {workspaceMode === 'dashboard' && (
+        <div className="univer-bases-toolbar__actions">
+          <div className="univer-bases-toolbar__left">
+            <span className="univer-bases-muted-key">
+              当前模式：12 列自由布局仪表盘（支持全局筛选器与聚合公式）
+            </span>
+          </div>
+          <div className="univer-bases-toolbar__right">
+            <button
+              type="button"
+              className="univer-bases-btn univer-bases-btn--outline univer-bases-btn--sm"
+              data-testid="bases-print-btn"
+              onClick={() => {
+                const snap = unit.getSnapshot();
+                const html = exportBasePrintHtml(snap, { mode: 'dashboard' });
+                if (typeof window !== 'undefined' && typeof window.open === 'function') {
+                  const win = window.open('', '_blank');
+                  if (win) {
+                    win.document.write(html);
+                    win.document.close();
+                    win.print();
+                  }
+                }
+                selectionService.notifyToast('已生成数据仪表盘分页打印视图');
+              }}
+            >
+              <BasePrintIcon />
+              <span>打印仪表盘</span>
+            </button>
+            <button
+              type="button"
+              className="univer-bases-btn univer-bases-btn--outline univer-bases-btn--sm"
+              data-testid="bases-export-pdf-btn"
+              onClick={() => {
+                const snap = unit.getSnapshot();
+                const pdfBytes = exportBaseToPdfBytes(snap, { mode: 'dashboard' });
+                triggerToolbarDownload(
+                  pdfBytes,
+                  `${snap.name || 'dashboard'}.pdf`,
+                  'application/pdf'
+                );
+                selectionService.notifyToast(
+                  `已导出仪表盘矢量 PDF (${pdfBytes.byteLength.toLocaleString('en-US')} 字节)`
+                );
+              }}
+            >
+              <BasePdfIcon />
+              <span>导出 PDF</span>
             </button>
           </div>
         </div>

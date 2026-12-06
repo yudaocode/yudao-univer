@@ -15,7 +15,11 @@ import {
   runBaseAutomationsInPlaceSync,
 } from '../../engine/base-automation-engine';
 import { isCellValueEmpty, normalizeLinkIds } from '../../engine/base-formula-engine';
-import { isFormFieldRequired, isFormFieldVisible } from '../../engine/base-query-engine';
+import {
+  buildDefaultPivotConfig,
+  isFormFieldRequired,
+  isFormFieldVisible,
+} from '../../engine/base-query-engine';
 import type { BaseUnitModel } from '../../models/base-unit-model';
 import {
   BASE_SELECT_PALETTE,
@@ -31,6 +35,9 @@ import {
   type IBaseField,
   type IBaseFieldConfig,
   type IBaseRecord,
+  type IBaseRecordComment,
+  type IBaseRecordCommentReply,
+  type IBaseRowAccessRule,
   type IBaseTable,
   type IBaseUnitData,
   type IBaseView,
@@ -87,6 +94,7 @@ function captureTablesState(unitId: string, snap: IBaseUnitData): IApplyBaseTabl
     automations: Tools.deepClone(snap.automations ?? []),
     automationLogs: Tools.deepClone(snap.automationLogs ?? []),
     queuedWebhooks: Tools.deepClone(snap.queuedWebhooks ?? []),
+    accessRules: Tools.deepClone(snap.accessRules ?? []),
   };
 }
 
@@ -931,6 +939,9 @@ export const DeleteBaseRecordsCommand: ICommand<IDeleteBaseRecordsCommandParams>
 
     for (const rid of delSet) {
       delete table.records[rid];
+      if (table.recordComments) {
+        delete table.recordComments[rid];
+      }
     }
     table.recordOrder = table.recordOrder.filter((rid) => !delSet.has(rid));
 
@@ -1116,6 +1127,7 @@ export const AddBaseViewCommand: ICommand<IAddBaseViewCommandParams> = {
       gantt: '甘特图',
       timeline: '时间轴',
       form: '表单收集',
+      pivot: '透视视图',
     };
 
     const allFields = table.fieldOrder.map((fid) => table.fields[fid]).filter(Boolean);
@@ -1160,6 +1172,11 @@ export const AddBaseViewCommand: ICommand<IAddBaseViewCommandParams> = {
                   required: Boolean(f.isPrimary || f.required),
                 })),
             },
+          }
+        : {}),
+      ...(params.type === 'pivot' && !params.view?.pivotConfig
+        ? {
+            pivotConfig: buildDefaultPivotConfig(table),
           }
         : {}),
     };
@@ -1690,5 +1707,403 @@ export const TriggerBaseAutomationCommand: ICommand<ITriggerBaseAutomationComman
     const ok = commitTablesTransition(ctx, before, after);
     if (ok && params?.onExecuted) params.onExecuted(logs);
     return ok;
+  },
+};
+
+// ============================================================================
+// 8. Record-Anchored Thread Comment Commands
+// ============================================================================
+
+function extractMentionsFromText(text: string, explicitMentions?: string[]): string[] {
+  const set = new Set<string>((explicitMentions ?? []).map((m) => m.trim()).filter(Boolean));
+  const regex = /@([^\s@,;，；!！?？]+)/g;
+  let m: RegExpExecArray | null = regex.exec(text);
+  while (m) {
+    if (m[1]) set.add(m[1].trim());
+    m = regex.exec(text);
+  }
+  return Array.from(set);
+}
+
+export interface IAddBaseRecordCommentCommandParams {
+  unitId?: string;
+  tableId?: string;
+  recordId: string;
+  commentId?: string;
+  author?: string;
+  authorId?: string;
+  text: string;
+  mentions?: string[];
+  createdAt?: string;
+  onCreated?: (comment: IBaseRecordComment) => void;
+}
+
+export const AddBaseRecordCommentCommand: ICommand<IAddBaseRecordCommentCommandParams> = {
+  id: 'bases.command.add-record-comment',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.recordId || !params.text?.trim()) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const tableId = params.tableId || snap.activeTableId;
+    const curTbl = snap.tables[tableId];
+    if (!curTbl || !curTbl.records[params.recordId]) return false;
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    const table = after.tables[tableId];
+    if (!table.recordComments) {
+      table.recordComments = {};
+    }
+    const list = table.recordComments[params.recordId] ?? [];
+    const commentId = params.commentId || `cmt_${generateRandomId(6)}`;
+    if (list.some((c) => c.id === commentId)) return false;
+
+    const mentions = extractMentionsFromText(params.text, params.mentions);
+    const newComment: IBaseRecordComment = {
+      id: commentId,
+      recordId: params.recordId,
+      tableId,
+      author: params.author?.trim() || '当前成员',
+      ...(params.authorId ? { authorId: params.authorId } : {}),
+      text: params.text.trim(),
+      ...(mentions.length > 0 ? { mentions } : {}),
+      resolved: false,
+      createdAt: params.createdAt || nowTimestamp(),
+      replies: [],
+    };
+
+    list.push(newComment);
+    table.recordComments[params.recordId] = list;
+
+    const ok = commitTablesTransition(ctx, before, after);
+    if (ok && params.onCreated) params.onCreated(Tools.deepClone(newComment));
+    return ok;
+  },
+};
+
+export interface IReplyBaseRecordCommentCommandParams {
+  unitId?: string;
+  tableId?: string;
+  recordId: string;
+  commentId: string;
+  replyId?: string;
+  author?: string;
+  authorId?: string;
+  text: string;
+  createdAt?: string;
+  onReplied?: (reply: IBaseRecordCommentReply) => void;
+}
+
+export const ReplyBaseRecordCommentCommand: ICommand<IReplyBaseRecordCommentCommandParams> = {
+  id: 'bases.command.reply-record-comment',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.recordId || !params.commentId || !params.text?.trim()) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const tableId = params.tableId || snap.activeTableId;
+    const curTbl = snap.tables[tableId];
+    const existingList = curTbl?.recordComments?.[params.recordId];
+    if (!existingList?.some((c) => c.id === params.commentId)) return false;
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    const targetComment = after.tables[tableId].recordComments?.[params.recordId]?.find(
+      (c) => c.id === params.commentId
+    );
+    if (!targetComment) return false;
+
+    const reply: IBaseRecordCommentReply = {
+      id: params.replyId || `rpl_${generateRandomId(6)}`,
+      author: params.author?.trim() || '当前成员',
+      ...(params.authorId ? { authorId: params.authorId } : {}),
+      text: params.text.trim(),
+      createdAt: params.createdAt || nowTimestamp(),
+    };
+    targetComment.replies.push(reply);
+
+    const ok = commitTablesTransition(ctx, before, after);
+    if (ok && params.onReplied) params.onReplied(Tools.deepClone(reply));
+    return ok;
+  },
+};
+
+export interface IResolveBaseRecordCommentCommandParams {
+  unitId?: string;
+  tableId?: string;
+  recordId: string;
+  commentId: string;
+  resolved?: boolean;
+}
+
+export const ResolveBaseRecordCommentCommand: ICommand<IResolveBaseRecordCommentCommandParams> = {
+  id: 'bases.command.resolve-record-comment',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.recordId || !params.commentId) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const tableId = params.tableId || snap.activeTableId;
+    const curTbl = snap.tables[tableId];
+    const existingList = curTbl?.recordComments?.[params.recordId];
+    if (!existingList?.some((c) => c.id === params.commentId)) return false;
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    const targetComment = after.tables[tableId].recordComments?.[params.recordId]?.find(
+      (c) => c.id === params.commentId
+    );
+    if (!targetComment) return false;
+
+    targetComment.resolved =
+      params.resolved !== undefined ? params.resolved : !targetComment.resolved;
+
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+export interface IDeleteBaseRecordCommentCommandParams {
+  unitId?: string;
+  tableId?: string;
+  recordId: string;
+  commentId: string;
+  replyId?: string;
+}
+
+export const DeleteBaseRecordCommentCommand: ICommand<IDeleteBaseRecordCommentCommandParams> = {
+  id: 'bases.command.delete-record-comment',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.recordId || !params.commentId) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const tableId = params.tableId || snap.activeTableId;
+    const curTbl = snap.tables[tableId];
+    const existingList = curTbl?.recordComments?.[params.recordId];
+    if (!existingList?.some((c) => c.id === params.commentId)) return false;
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    const table = after.tables[tableId];
+    const list = table.recordComments?.[params.recordId];
+    if (!list) return false;
+
+    if (params.replyId) {
+      const target = list.find((c) => c.id === params.commentId);
+      if (!target) return false;
+      const prevLen = target.replies.length;
+      target.replies = target.replies.filter((r) => r.id !== params.replyId);
+      if (target.replies.length === prevLen) return false;
+    } else {
+      const nextList = list.filter((c) => c.id !== params.commentId);
+      if (nextList.length === list.length) return false;
+      if (nextList.length === 0) {
+        delete table.recordComments![params.recordId];
+      } else {
+        table.recordComments![params.recordId] = nextList;
+      }
+    }
+
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+// ============================================================================
+// 9. Multi-Dashboard Management & Row/Field ACL Commands
+// ============================================================================
+
+export interface ICreateBaseDashboardCommandParams {
+  unitId?: string;
+  dashboardId?: string;
+  name: string;
+  widgets?: IBaseDashboardWidget[];
+  makeActive?: boolean;
+  onCreated?: (dashboardId: string) => void;
+}
+
+export const CreateBaseDashboardCommand: ICommand<ICreateBaseDashboardCommandParams> = {
+  id: 'bases.command.create-dashboard',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.name?.trim()) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+
+    const beforeDashboards = Tools.deepClone(snap.dashboards ?? []);
+    const afterDashboards = Tools.deepClone(snap.dashboards ?? []);
+    const dashId = params.dashboardId || `dash_${generateRandomId(6)}`;
+    if (afterDashboards.some((d) => d.id === dashId)) return false;
+
+    afterDashboards.push({
+      id: dashId,
+      name: params.name.trim(),
+      widgets: params.widgets ? Tools.deepClone(params.widgets) : [],
+    });
+
+    const beforeParams = {
+      unitId: ctx.unitId,
+      dashboards: beforeDashboards,
+      activeDashboardId: snap.activeDashboardId,
+      workspaceMode: snap.workspaceMode ?? 'table',
+    };
+    const afterParams = {
+      unitId: ctx.unitId,
+      dashboards: afterDashboards,
+      activeDashboardId: params.makeActive !== false ? dashId : snap.activeDashboardId,
+      workspaceMode:
+        params.makeActive !== false
+          ? ('dashboard' as const)
+          : (snap.workspaceMode ?? 'table'),
+    };
+
+    const ok = ctx.commandService.syncExecuteCommand(
+      ApplyBaseDashboardsStateMutation.id,
+      afterParams
+    );
+    if (ok) {
+      ctx.undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: ApplyBaseDashboardsStateMutation.id, params: beforeParams }],
+        redoMutations: [{ id: ApplyBaseDashboardsStateMutation.id, params: afterParams }],
+      });
+      if (params.onCreated) params.onCreated(dashId);
+    }
+    return Boolean(ok);
+  },
+};
+
+export interface IUpdateBaseDashboardCommandParams {
+  unitId?: string;
+  dashboardId: string;
+  patch: { name?: string; widgets?: IBaseDashboardWidget[] };
+}
+
+export const UpdateBaseDashboardCommand: ICommand<IUpdateBaseDashboardCommandParams> = {
+  id: 'bases.command.update-dashboard',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.dashboardId || !params.patch) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+
+    const beforeDashboards = Tools.deepClone(snap.dashboards ?? []);
+    const afterDashboards = Tools.deepClone(snap.dashboards ?? []);
+    const target = afterDashboards.find((d) => d.id === params.dashboardId);
+    if (!target) return false;
+
+    if (params.patch.name !== undefined && params.patch.name.trim()) {
+      target.name = params.patch.name.trim();
+    }
+    if (params.patch.widgets !== undefined) {
+      target.widgets = Tools.deepClone(params.patch.widgets);
+    }
+
+    const beforeParams = {
+      unitId: ctx.unitId,
+      dashboards: beforeDashboards,
+      activeDashboardId: snap.activeDashboardId,
+    };
+    const afterParams = {
+      unitId: ctx.unitId,
+      dashboards: afterDashboards,
+      activeDashboardId: snap.activeDashboardId,
+    };
+
+    const ok = ctx.commandService.syncExecuteCommand(
+      ApplyBaseDashboardsStateMutation.id,
+      afterParams
+    );
+    if (ok) {
+      ctx.undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: ApplyBaseDashboardsStateMutation.id, params: beforeParams }],
+        redoMutations: [{ id: ApplyBaseDashboardsStateMutation.id, params: afterParams }],
+      });
+    }
+    return Boolean(ok);
+  },
+};
+
+export interface IDeleteBaseDashboardCommandParams {
+  unitId?: string;
+  dashboardId: string;
+}
+
+export const DeleteBaseDashboardCommand: ICommand<IDeleteBaseDashboardCommandParams> = {
+  id: 'bases.command.delete-dashboard',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.dashboardId) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+
+    const beforeDashboards = Tools.deepClone(snap.dashboards ?? []);
+    const afterDashboards = Tools.deepClone(snap.dashboards ?? []).filter(
+      (d) => d.id !== params.dashboardId
+    );
+    if (afterDashboards.length === beforeDashboards.length) return false;
+
+    const nextActiveDashId =
+      snap.activeDashboardId === params.dashboardId
+        ? afterDashboards[0]?.id
+        : snap.activeDashboardId;
+
+    const beforeParams = {
+      unitId: ctx.unitId,
+      dashboards: beforeDashboards,
+      activeDashboardId: snap.activeDashboardId,
+      workspaceMode: snap.workspaceMode ?? 'table',
+    };
+    const afterParams = {
+      unitId: ctx.unitId,
+      dashboards: afterDashboards,
+      activeDashboardId: nextActiveDashId,
+      workspaceMode:
+        afterDashboards.length === 0
+          ? ('table' as const)
+          : (snap.workspaceMode ?? 'table'),
+    };
+
+    const ok = ctx.commandService.syncExecuteCommand(
+      ApplyBaseDashboardsStateMutation.id,
+      afterParams
+    );
+    if (ok) {
+      ctx.undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: ApplyBaseDashboardsStateMutation.id, params: beforeParams }],
+        redoMutations: [{ id: ApplyBaseDashboardsStateMutation.id, params: afterParams }],
+      });
+    }
+    return Boolean(ok);
+  },
+};
+
+export interface ISetBaseAccessRulesCommandParams {
+  unitId?: string;
+  rules: IBaseRowAccessRule[];
+}
+
+export const SetBaseAccessRulesCommand: ICommand<ISetBaseAccessRulesCommandParams> = {
+  id: 'bases.command.set-access-rules',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.rules) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    after.accessRules = Tools.deepClone(params.rules);
+    return commitTablesTransition(ctx, before, after);
   },
 };

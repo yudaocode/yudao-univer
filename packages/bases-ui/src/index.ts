@@ -21,5 +21,6 @@ export * from './views/calendar/CalendarView';
 export * from './views/gallery/GalleryView';
 export * from './views/gantt/GanttTimelineView';
 export * from './views/form/FormView';
+export * from './views/pivot/BasePivotView';
 export * from './views/dashboard/DashboardView';
 export * from './views/drawer/RecordDetailDrawer';

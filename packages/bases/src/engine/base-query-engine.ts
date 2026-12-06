@@ -3,7 +3,9 @@ import type {
   BaseFilterConjunction,
   BaseSummaryType,
   IBaseColorRule,
+  IBaseDashboard,
   IBaseDashboardWidget,
+  IBaseDashboardWidgetLayout,
   IBaseDetailLayout,
   IBaseField,
   IBaseFilterRule,
@@ -17,6 +19,7 @@ import type {
   IBaseView,
 } from '../types/base-data';
 import {
+  evaluateBaseAggregateFormula,
   formatBaseCellValue,
   isCellValueEmpty,
   normalizeLinkIds,
@@ -24,6 +27,12 @@ import {
   roundToPrecision,
   toNumericValue,
 } from './base-formula-engine';
+import {
+  computeBasePivotView,
+  type IBasePivotComputedResult,
+} from './base-pivot-engine';
+
+export * from './base-pivot-engine';
 
 export interface IBaseEvaluatedRow {
   recordId: string;
@@ -81,14 +90,40 @@ export interface IBaseDashboardSeriesItem {
   percent: number;
 }
 
+export interface IBaseDashboardScatterPoint {
+  recordId: string;
+  label: string;
+  x: number;
+  y: number;
+  color: string;
+}
+
+export interface IBaseDashboardFilterOption {
+  value: string;
+  label: string;
+  count: number;
+  color?: string;
+}
+
 export interface IBaseDashboardWidgetResult {
   widgetId: string;
   title: string;
   type: IBaseDashboardWidget['type'];
+  layout: IBaseDashboardWidgetLayout;
   totalValue: number;
   formattedTotal: string;
   recordCount: number;
   series: IBaseDashboardSeriesItem[];
+  scatterPoints?: IBaseDashboardScatterPoint[];
+  pivotResult?: IBasePivotComputedResult;
+  chartSvg?: string;
+  filterOptions?: IBaseDashboardFilterOption[];
+  selectedFilterValue?: string;
+  markdownContent?: string;
+  renderedHtml?: string;
+  imageUrl?: string;
+  objectFit?: 'contain' | 'cover';
+  formulaExpression?: string;
 }
 
 export interface IBaseGanttTaskItem {
@@ -608,16 +643,268 @@ export function queryBaseTableView(
   };
 }
 
+export function normalizeBaseDashboardWidgetLayout(
+  widget: IBaseDashboardWidget,
+  index: number = 0
+): IBaseDashboardWidgetLayout {
+  if (widget.layout) {
+    const colSpan = Math.max(1, Math.min(12, Math.round(widget.layout.columnSpan || 6)));
+    const col = Math.max(0, Math.min(12 - colSpan, Math.round(widget.layout.column || 0)));
+    const row = Math.max(0, Math.round(widget.layout.row || 0));
+    const rowSpan = Math.max(1, Math.round(widget.layout.rowSpan || 4));
+    return {
+      column: col,
+      row,
+      columnSpan: colSpan,
+      rowSpan,
+    };
+  }
+
+  if (widget.type === 'tableFilter') {
+    const span = widget.widthSpan === 1 ? 6 : 12;
+    return {
+      column: 0,
+      row: index * 2,
+      columnSpan: span,
+      rowSpan: 2,
+    };
+  }
+
+  const colSpan = widget.widthSpan === 2 ? 12 : 6;
+  const col = colSpan === 12 ? 0 : (index % 2) * 6;
+  const row = Math.floor(index / 2) * 4;
+  const rowSpan = widget.type === 'kpi' || widget.type === 'formulaShape' ? 3 : 4;
+
+  return {
+    column: col,
+    row,
+    columnSpan: colSpan,
+    rowSpan,
+  };
+}
+
+function escapeHtmlSafe(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function renderBaseMarkdownToHtml(markdown: string): string {
+  const lines = (markdown || '').split(/\r?\n/);
+  const htmlParts: string[] = [];
+  let inList = false;
+
+  const formatInline = (raw: string): string => {
+    let s = escapeHtmlSafe(raw);
+    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+    s = s.replace(
+      /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+    );
+    return s;
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      if (inList) {
+        htmlParts.push('</ul>');
+        inList = false;
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+      if (!inList) {
+        htmlParts.push('<ul>');
+        inList = true;
+      }
+      htmlParts.push(`<li>${formatInline(trimmed.slice(2))}</li>`);
+      continue;
+    }
+
+    if (inList) {
+      htmlParts.push('</ul>');
+      inList = false;
+    }
+
+    if (trimmed.startsWith('### ')) {
+      htmlParts.push(`<h3>${formatInline(trimmed.slice(4))}</h3>`);
+    } else if (trimmed.startsWith('## ')) {
+      htmlParts.push(`<h2>${formatInline(trimmed.slice(3))}</h2>`);
+    } else if (trimmed.startsWith('# ')) {
+      htmlParts.push(`<h1>${formatInline(trimmed.slice(2))}</h1>`);
+    } else {
+      htmlParts.push(`<p>${formatInline(trimmed)}</p>`);
+    }
+  }
+
+  if (inList) {
+    htmlParts.push('</ul>');
+  }
+
+  return htmlParts.join('');
+}
+
+function resolveDashboardFilterRulesForTable(
+  unitData: IBaseUnitData,
+  targetTable: IBaseTable,
+  filterWidgets: IBaseDashboardWidget[]
+): { rules: IBaseFilterRule[]; allowedRecordIdSets: Array<Set<string>> } {
+  const rules: IBaseFilterRule[] = [];
+  const allowedRecordIdSets: Array<Set<string>> = [];
+
+  for (const fw of filterWidgets) {
+    if (fw.type !== 'tableFilter') continue;
+    const selectedVal = (fw.selectedFilterValue ?? '').trim();
+    if (!selectedVal || selectedVal === '__ALL__') continue;
+
+    const srcTable =
+      (fw.tableId ? unitData.tables[fw.tableId] : undefined) ??
+      unitData.tables[unitData.activeTableId] ??
+      targetTable;
+    if (!srcTable) continue;
+
+    const srcField =
+      (fw.filterFieldId ? srcTable.fields[fw.filterFieldId] : undefined) ??
+      Object.values(srcTable.fields).find((f) => f.type === 'singleSelect') ??
+      srcTable.fields[srcTable.primaryFieldId] ??
+      Object.values(srcTable.fields)[0];
+    if (!srcField) continue;
+
+    const op = fw.filterOperator === 'contains' ? 'contains' : 'is';
+
+    if (srcTable.id === targetTable.id) {
+      rules.push({
+        id: `dash_flt_${fw.id}`,
+        fieldId: srcField.id,
+        operator: op,
+        value: selectedVal,
+      });
+      continue;
+    }
+
+    // Cross-table matching: 1) lookup field pointing to srcField, 2) same field name, 3) link field to srcTable
+    const lookupMatch = Object.values(targetTable.fields).find(
+      (f) =>
+        f.type === 'lookup' &&
+        f.config?.lookupFieldId === srcField.id &&
+        f.config?.linkFieldId &&
+        targetTable.fields[f.config.linkFieldId]?.config?.linkedTableId === srcTable.id
+    );
+    if (lookupMatch) {
+      rules.push({
+        id: `dash_flt_${fw.id}`,
+        fieldId: lookupMatch.id,
+        operator: op === 'is' ? 'contains' : op,
+        value: selectedVal,
+      });
+      continue;
+    }
+
+    const sameNameField = Object.values(targetTable.fields).find(
+      (f) => f.name === srcField.name
+    );
+    if (sameNameField) {
+      rules.push({
+        id: `dash_flt_${fw.id}`,
+        fieldId: sameNameField.id,
+        operator: op,
+        value: selectedVal,
+      });
+      continue;
+    }
+
+    const linkToSrcField = Object.values(targetTable.fields).find(
+      (f) => f.type === 'link' && f.config?.linkedTableId === srcTable.id
+    );
+    if (linkToSrcField) {
+      const matchingSrcQuery = queryBaseTableView(unitData, srcTable.id, undefined, {
+        filters: [
+          {
+            id: `dash_src_${fw.id}`,
+            fieldId: srcField.id,
+            operator: op,
+            value: selectedVal,
+          },
+        ],
+      });
+      const matchedSrcIds = new Set(matchingSrcQuery.rows.map((r) => r.recordId));
+      const allowedTargetIds = new Set<string>();
+      for (const recId of targetTable.recordOrder) {
+        const rec = targetTable.records[recId];
+        if (!rec) continue;
+        const linkedIds = normalizeLinkIds(rec.cells[linkToSrcField.id]);
+        if (linkedIds.some((id) => matchedSrcIds.has(id))) {
+          allowedTargetIds.add(recId);
+        }
+      }
+      allowedRecordIdSets.push(allowedTargetIds);
+    }
+  }
+
+  return { rules, allowedRecordIdSets };
+}
+
+export interface IComputeBaseDashboardWidgetOptions {
+  dashboard?: IBaseDashboard;
+  activeFilters?: IBaseDashboardWidget[];
+  widgetIndex?: number;
+}
+
 export function computeBaseDashboardWidget(
   unitData: IBaseUnitData,
-  widget: IBaseDashboardWidget
+  widget: IBaseDashboardWidget,
+  options?: IComputeBaseDashboardWidgetOptions
 ): IBaseDashboardWidgetResult {
-  const table = unitData.tables[widget.tableId] ?? unitData.tables[unitData.activeTableId];
+  const layout = normalizeBaseDashboardWidgetLayout(widget, options?.widgetIndex ?? 0);
+
+  if (widget.type === 'text') {
+    const md = widget.markdownContent ?? widget.subtitle ?? '';
+    return {
+      widgetId: widget.id,
+      title: widget.title,
+      type: 'text',
+      layout,
+      totalValue: 0,
+      formattedTotal: '',
+      recordCount: 0,
+      series: [],
+      markdownContent: md,
+      renderedHtml: renderBaseMarkdownToHtml(md),
+    };
+  }
+
+  if (widget.type === 'image') {
+    return {
+      widgetId: widget.id,
+      title: widget.title,
+      type: 'image',
+      layout,
+      totalValue: 0,
+      formattedTotal: '',
+      recordCount: 0,
+      series: [],
+      imageUrl: widget.imageUrl ?? '',
+      objectFit: widget.objectFit ?? 'contain',
+    };
+  }
+
+  const table =
+    (widget.tableId ? unitData.tables[widget.tableId] : undefined) ??
+    unitData.tables[unitData.activeTableId] ??
+    unitData.tables[unitData.tableOrder[0]];
+
   if (!table) {
     return {
       widgetId: widget.id,
       title: widget.title,
       type: widget.type,
+      layout,
       totalValue: 0,
       formattedTotal: '0',
       recordCount: 0,
@@ -625,12 +912,287 @@ export function computeBaseDashboardWidget(
     };
   }
 
-  const query = queryBaseTableView(unitData, table.id);
+  // Resolve sibling global tableFilter widgets on the containing dashboard
+  const owningDash =
+    options?.dashboard ??
+    (unitData.dashboards ?? []).find((d) => d.widgets.some((w) => w.id === widget.id));
+  const siblingFilters: IBaseDashboardWidget[] =
+    options?.activeFilters ??
+    (owningDash
+      ? owningDash.widgets.filter((w) => w.type === 'tableFilter' && w.id !== widget.id)
+      : []);
+
+  if (widget.type === 'tableFilter') {
+    const filterField =
+      (widget.filterFieldId ? table.fields[widget.filterFieldId] : undefined) ??
+      Object.values(table.fields).find((f) => f.type === 'singleSelect') ??
+      table.fields[table.primaryFieldId] ??
+      Object.values(table.fields)[0];
+
+    const baseQuery = queryBaseTableView(unitData, table.id);
+    const optionCounts = new Map<string, { label: string; count: number; color?: string }>();
+    if (filterField) {
+      if (filterField.type === 'singleSelect' && filterField.config?.options?.length) {
+        for (const opt of filterField.config.options) {
+          optionCounts.set(opt.name, { label: opt.name, count: 0, color: opt.color });
+        }
+      }
+      for (const row of baseQuery.rows) {
+        const disp = (row.displayValues[filterField.id] ?? '').trim();
+        if (!disp) continue;
+        const existing = optionCounts.get(disp);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          optionCounts.set(disp, { label: disp, count: 1 });
+        }
+      }
+    }
+
+    const filterOptions: IBaseDashboardFilterOption[] = Array.from(optionCounts.entries()).map(
+      ([value, info]) => ({
+        value,
+        label: info.label,
+        count: info.count,
+        color: info.color,
+      })
+    );
+
+    const selected = (widget.selectedFilterValue ?? '').trim();
+    const matchedRows =
+      selected && filterField
+        ? queryBaseTableView(unitData, table.id, undefined, {
+            filters: [
+              {
+                id: `self_${widget.id}`,
+                fieldId: filterField.id,
+                operator: widget.filterOperator === 'contains' ? 'contains' : 'is',
+                value: selected,
+              },
+            ],
+          }).rows
+        : baseQuery.rows;
+
+    return {
+      widgetId: widget.id,
+      title: widget.title,
+      type: 'tableFilter',
+      layout,
+      totalValue: matchedRows.length,
+      formattedTotal: String(matchedRows.length),
+      recordCount: matchedRows.length,
+      series: filterOptions.map((opt, idx) => ({
+        key: opt.value,
+        label: opt.label,
+        value: opt.count,
+        count: opt.count,
+        color: opt.color ?? CHART_PALETTE[idx % CHART_PALETTE.length],
+        percent:
+          baseQuery.rows.length > 0
+            ? roundToPrecision((opt.count / baseQuery.rows.length) * 100, 1)
+            : 0,
+      })),
+      filterOptions,
+      selectedFilterValue: selected,
+    };
+  }
+
+  const { rules: globalFilterRules, allowedRecordIdSets } = resolveDashboardFilterRulesForTable(
+    unitData,
+    table,
+    siblingFilters
+  );
+
+  // Merge active view filters? Note: previously computeBaseDashboardWidget queried queryBaseTableView(unitData, table.id)
+  // Using overrides with globalFilterRules when present preserves 100% existing behavior when no tableFilter is active!
+  const baseTableQuery =
+    globalFilterRules.length > 0
+      ? queryBaseTableView(unitData, table.id, undefined, {
+          filterConjunction: 'and',
+          filters: globalFilterRules,
+        })
+      : queryBaseTableView(unitData, table.id);
+
+  const filteredRows =
+    allowedRecordIdSets.length > 0
+      ? baseTableQuery.rows.filter((r) =>
+          allowedRecordIdSets.every((set) => set.has(r.recordId))
+        )
+      : baseTableQuery.rows;
+
+  // PivotChart widget
+  if (widget.type === 'pivotChart') {
+    const scopedUnit =
+      allowedRecordIdSets.length > 0
+        ? {
+            ...unitData,
+            tables: {
+              ...unitData.tables,
+              [table.id]: {
+                ...table,
+                recordOrder: filteredRows.map((r) => r.recordId),
+              },
+            },
+          }
+        : unitData;
+
+    const pivotResult = computeBasePivotView(scopedUnit, table.id, undefined, {
+      pivotConfig: widget.pivotConfig,
+      queryOverrides:
+        globalFilterRules.length > 0
+          ? { filterConjunction: 'and', filters: globalFilterRules }
+          : undefined,
+    });
+
+    const rowSum = pivotResult.rowTotals.reduce(
+      (acc, rt) => acc + Math.max(0, rt.primaryValue),
+      0
+    );
+    const pivotSeries: IBaseDashboardSeriesItem[] = pivotResult.rowHeaders.map((rh, idx) => {
+      const val = pivotResult.rowTotals[idx]?.primaryValue ?? 0;
+      return {
+        key: rh.key,
+        label: rh.label,
+        value: val,
+        count: rh.recordCount,
+        color: CHART_PALETTE[idx % CHART_PALETTE.length],
+        percent: rowSum > 0 ? roundToPrecision((Math.max(0, val) / rowSum) * 100, 1) : 0,
+      };
+    });
+
+    return {
+      widgetId: widget.id,
+      title: widget.title,
+      type: 'pivotChart',
+      layout,
+      totalValue: pivotResult.grandTotal.primaryValue,
+      formattedTotal: pivotResult.grandTotal.formattedPrimaryValue,
+      recordCount: pivotResult.totalRecordCount,
+      series: pivotSeries,
+      pivotResult,
+      chartSvg: pivotResult.chartSvg,
+    };
+  }
+
+  // FormulaShape widget (evaluates Base table aggregate formula like SUM({立项预算}) or COUNTIF({任务状态}, "已完成"))
+  if (widget.type === 'formulaShape') {
+    const expr = widget.formulaExpression?.trim() || 'COUNT()';
+    const rawEval = evaluateBaseAggregateFormula(
+      expr,
+      filteredRows.map((r) => r.record),
+      table,
+      unitData
+    );
+    const numVal = toNumericValue(rawEval) ?? 0;
+    let formatted = '';
+    if (typeof rawEval === 'number') {
+      const refFieldMatch = /\{([^}]+)\}/.exec(expr);
+      const refField = refFieldMatch
+        ? Object.values(table.fields).find(
+            (f) => f.name === refFieldMatch[1].trim() || f.id === refFieldMatch[1].trim()
+          )
+        : undefined;
+      const isCountFn = /^\s*=?\s*COUNT/i.test(expr);
+      if (refField && !isCountFn && refField.type === 'currency') {
+        formatted = formatBaseCellValue(unitData, table.id, refField, rawEval);
+      } else if (Math.abs(rawEval) >= 1000) {
+        formatted = roundToPrecision(rawEval, 2).toLocaleString('en-US');
+      } else {
+        formatted = String(roundToPrecision(rawEval, 2));
+      }
+    } else {
+      formatted = String(rawEval ?? '0');
+    }
+
+    return {
+      widgetId: widget.id,
+      title: widget.title,
+      type: 'formulaShape',
+      layout,
+      totalValue: numVal,
+      formattedTotal: formatted,
+      recordCount: filteredRows.length,
+      series: [
+        {
+          key: table.id,
+          label: table.name,
+          value: numVal,
+          count: filteredRows.length,
+          color: widget.color ?? CHART_PALETTE[0],
+          percent: 100,
+        },
+      ],
+      formulaExpression: expr,
+    };
+  }
+
+  // Scatter widget
+  if (widget.type === 'scatter') {
+    const numericFields = baseTableQuery.allFields.filter(
+      (f) =>
+        f.type === 'number' ||
+        f.type === 'currency' ||
+        f.type === 'percent' ||
+        f.type === 'rating' ||
+        f.type === 'rollup' ||
+        f.type === 'count' ||
+        f.type === 'formula'
+    );
+    const xField =
+      (widget.xFieldId ? table.fields[widget.xFieldId] : undefined) ??
+      (widget.groupByFieldId ? table.fields[widget.groupByFieldId] : undefined) ??
+      numericFields[0];
+    const yField =
+      (widget.valueFieldId ? table.fields[widget.valueFieldId] : undefined) ??
+      numericFields[1] ??
+      numericFields[0];
+    const primaryField = table.fields[table.primaryFieldId] ?? baseTableQuery.allFields[0];
+
+    const scatterPoints: IBaseDashboardScatterPoint[] = filteredRows.map((row, idx) => {
+      const x = xField ? toNumericValue(row.values[xField.id]) ?? idx + 1 : idx + 1;
+      const y = yField ? toNumericValue(row.values[yField.id]) ?? 0 : 0;
+      const label =
+        (primaryField ? row.displayValues[primaryField.id] : '') || row.recordId;
+      return {
+        recordId: row.recordId,
+        label,
+        x,
+        y,
+        color: widget.color ?? CHART_PALETTE[idx % CHART_PALETTE.length],
+      };
+    });
+
+    const totalY = roundToPrecision(
+      scatterPoints.reduce((acc, p) => acc + p.y, 0),
+      2
+    );
+
+    return {
+      widgetId: widget.id,
+      title: widget.title,
+      type: 'scatter',
+      layout,
+      totalValue: totalY,
+      formattedTotal: totalY.toLocaleString('en-US'),
+      recordCount: filteredRows.length,
+      series: scatterPoints.map((pt) => ({
+        key: pt.recordId,
+        label: pt.label,
+        value: pt.y,
+        count: 1,
+        color: pt.color,
+        percent: totalY > 0 ? roundToPrecision((Math.max(0, pt.y) / totalY) * 100, 1) : 0,
+      })),
+      scatterPoints,
+    };
+  }
+
   const groupField = widget.groupByFieldId ? table.fields[widget.groupByFieldId] : undefined;
   const valueField = widget.valueFieldId ? table.fields[widget.valueFieldId] : undefined;
+  const aggregation = widget.aggregation ?? 'count';
 
   const aggregateNums = (nums: number[], count: number): number => {
-    switch (widget.aggregation) {
+    switch (aggregation) {
       case 'count':
         return count;
       case 'sum':
@@ -652,17 +1214,17 @@ export function computeBaseDashboardWidget(
   };
 
   const allNums: number[] = [];
-  for (const row of query.rows) {
+  for (const row of filteredRows) {
     if (valueField) {
       const n = toNumericValue(row.values[valueField.id]);
       if (n !== null) allNums.push(n);
     }
   }
-  const overallValue = aggregateNums(allNums, query.rows.length);
+  const overallValue = aggregateNums(allNums, filteredRows.length);
 
   const buckets = new Map<string, { label: string; color?: string; count: number; nums: number[] }>();
   if (groupField) {
-    for (const row of query.rows) {
+    for (const row of filteredRows) {
       const rawVal = row.values[groupField.id];
       const disp = row.displayValues[groupField.id] || '未分类';
       let keys: Array<{ key: string; label: string; color?: string }> = [];
@@ -701,12 +1263,12 @@ export function computeBaseDashboardWidget(
     buckets.set(table.name, {
       label: table.name,
       color: widget.color ?? CHART_PALETTE[0],
-      count: query.rows.length,
+      count: filteredRows.length,
       nums: allNums,
     });
   }
 
-  const rawSeries = Array.from(buckets.entries()).map(([key, b], idx) => {
+  let rawSeries = Array.from(buckets.entries()).map(([key, b], idx) => {
     const val = aggregateNums(b.nums, b.count);
     return {
       key,
@@ -718,6 +1280,10 @@ export function computeBaseDashboardWidget(
     };
   });
 
+  if (widget.type === 'funnel') {
+    rawSeries = [...rawSeries].sort((a, b) => b.value - a.value);
+  }
+
   const seriesSum = rawSeries.reduce((acc, s) => acc + Math.max(0, s.value), 0);
   const series: IBaseDashboardSeriesItem[] = rawSeries.map((s) => ({
     ...s,
@@ -725,7 +1291,7 @@ export function computeBaseDashboardWidget(
   }));
 
   let formattedTotal = String(overallValue);
-  if (widget.aggregation !== 'count' && valueField) {
+  if (aggregation !== 'count' && valueField) {
     formattedTotal = formatBaseCellValue(unitData, table.id, valueField, overallValue);
   } else if (overallValue >= 1000) {
     formattedTotal = overallValue.toLocaleString('en-US');
@@ -735,11 +1301,34 @@ export function computeBaseDashboardWidget(
     widgetId: widget.id,
     title: widget.title,
     type: widget.type,
+    layout,
     totalValue: overallValue,
     formattedTotal,
-    recordCount: query.rows.length,
+    recordCount: filteredRows.length,
     series,
   };
+}
+
+export function computeBaseDashboard(
+  unitData: IBaseUnitData,
+  dashboardOrId?: IBaseDashboard | string
+): IBaseDashboardWidgetResult[] {
+  const dashboard: IBaseDashboard | undefined =
+    typeof dashboardOrId === 'string'
+      ? (unitData.dashboards ?? []).find((d) => d.id === dashboardOrId)
+      : dashboardOrId ??
+        (unitData.activeDashboardId
+          ? (unitData.dashboards ?? []).find((d) => d.id === unitData.activeDashboardId)
+          : undefined) ??
+        unitData.dashboards?.[0];
+
+  if (!dashboard) return [];
+  return dashboard.widgets.map((w, idx) =>
+    computeBaseDashboardWidget(unitData, w, {
+      dashboard,
+      widgetIndex: idx,
+    })
+  );
 }
 
 export function computeBaseGanttTasks(

@@ -20,13 +20,19 @@ import {
   UIPartsService,
 } from '@univerjs/ui';
 import {
+  AddBaseDashboardWidgetCommand,
+  AddBaseRecordCommentCommand,
   type BaseUnitModel,
   createSampleProjectBaseData,
   IBaseSelectionService,
+  type IBaseRecordComment,
   type IBaseUnitData,
+  ReplyBaseRecordCommentCommand,
+  ResolveBaseRecordCommentCommand,
   SetActiveBaseViewCommand,
   SetBaseWorkspaceModeCommand,
   UniverBasesPlugin,
+  UpdateBaseDashboardWidgetCommand,
   UpdateBaseDetailLayoutCommand,
   UpdateBaseViewCommand,
 } from '@yudaocode/univer-bases';
@@ -434,6 +440,167 @@ describe('@yudaocode/univer-bases-ui workbench integration, SSR rendering across
     expect(twoColDrawerHtml).toContain('基础任务信息分组');
     expect(twoColDrawerHtml).toContain('排期与核算分组');
     expect(twoColDrawerHtml).toContain('data-testid="bases-detail-add-section-btn"');
+
+    errSpy.mockRestore();
+    univer.dispose();
+  });
+
+  it('renders 9th Pivot View, 12-Column Dashboard 2.0 (with interactive tableFilter, formulaShape & pivotChart), Record Thread Comments & Print/PDF Toolbar via SSR', () => {
+    const origError = console.error;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      if (typeof args[0] === 'string' && args[0].includes('useLayoutEffect does nothing on the server')) {
+        return;
+      }
+      origError(...args);
+    });
+
+    const { univer, injector, commandService, selectionService } =
+      createHeadlessBasesUIHarness();
+
+    const ConnectedMain = connectInjector(BasesMainView, injector);
+    const ConnectedModals = connectInjector(BasesModalsHost, injector);
+
+    // 1. Verify Print & Export PDF toolbar buttons + Grid comment count badge on rec_task_1
+    const initialGridHtml = renderToStaticMarkup(React.createElement(ConnectedMain));
+    expect(initialGridHtml).toContain('data-testid="bases-print-btn"');
+    expect(initialGridHtml).toContain('data-testid="bases-export-pdf-btn"');
+    expect(initialGridHtml).toContain('data-testid="bases-record-comment-badge-rec_task_1"');
+
+    // 2. Switch to 9th View Type: Pivot View ('pivot')
+    expect(
+      commandService.syncExecuteCommand(SwitchBaseViewTypeOperation.id, {
+        viewType: 'pivot',
+      })
+    ).toBe(true);
+    const pivotHtml = renderToStaticMarkup(React.createElement(ConnectedMain));
+    expect(pivotHtml).toContain('data-testid="bases-pivot-view"');
+    expect(pivotHtml).toContain('data-testid="bases-pivot-chart-container"');
+    expect(pivotHtml).toContain('data-testid="bases-pivot-matrix-table"');
+    expect(pivotHtml).toContain('data-testid="bases-pivot-grand-total-row"');
+    expect(pivotHtml).toContain('图表+表格');
+    expect(pivotHtml).toContain('136');
+
+    // 3. 12-Column Dashboard 2.0 with global tableFilter, formulaShape, pivotChart & text cards
+    let filterWid = '';
+    expect(
+      commandService.syncExecuteCommand(AddBaseDashboardWidgetCommand.id, {
+        unitId: 'ui-base-1',
+        widget: {
+          title: '状态联动筛选器',
+          type: 'tableFilter',
+          tableId: 'tbl_tasks',
+          filterFieldId: 'fld_task_status',
+          selectedFilterValue: '',
+          layout: { column: 0, row: 0, columnSpan: 12, rowSpan: 2 },
+        },
+        onCreated: (wid: string) => {
+          filterWid = wid;
+        },
+      })
+    ).toBe(true);
+
+    let formulaWid = '';
+    expect(
+      commandService.syncExecuteCommand(AddBaseDashboardWidgetCommand.id, {
+        unitId: 'ui-base-1',
+        widget: {
+          title: '已完成任务数公式卡',
+          type: 'formulaShape',
+          tableId: 'tbl_tasks',
+          formulaExpression: 'COUNTIF({任务状态}, "已完成")',
+          layout: { column: 0, row: 2, columnSpan: 4, rowSpan: 3 },
+        },
+        onCreated: (wid: string) => {
+          formulaWid = wid;
+        },
+      })
+    ).toBe(true);
+
+    expect(
+      commandService.syncExecuteCommand(AddBaseDashboardWidgetCommand.id, {
+        unitId: 'ui-base-1',
+        widget: {
+          title: '看板透视图组件',
+          type: 'pivotChart',
+          tableId: 'tbl_tasks',
+          layout: { column: 4, row: 2, columnSpan: 8, rowSpan: 4 },
+        },
+      })
+    ).toBe(true);
+
+    const dashBeforeHtml = renderToStaticMarkup(React.createElement(ConnectedMain));
+    expect(dashBeforeHtml).toContain('data-testid="bases-dashboard-grid-12"');
+    expect(dashBeforeHtml).toContain(`data-testid="bases-widget-filter-${filterWid}"`);
+    expect(dashBeforeHtml).toContain(`data-testid="bases-widget-formula-${formulaWid}"`);
+    expect(dashBeforeHtml).toContain('data-col-span="12"');
+    expect(dashBeforeHtml).toContain('data-col-span="4"');
+
+    // Apply interactive global filter -> selectedFilterValue = "进行中" -> COUNTIF({任务状态}, "已完成") becomes 0!
+    expect(
+      commandService.syncExecuteCommand(UpdateBaseDashboardWidgetCommand.id, {
+        unitId: 'ui-base-1',
+        widgetId: filterWid,
+        patch: { selectedFilterValue: '进行中' },
+      })
+    ).toBe(true);
+    const dashAfterHtml = renderToStaticMarkup(React.createElement(ConnectedMain));
+    expect(dashAfterHtml).toContain('样本 2 条');
+
+    // 4. Record-Anchored Thread Comments inside RecordDetailDrawer + Kanban badge
+    expect(
+      commandService.syncExecuteCommand(SetActiveBaseViewCommand.id, {
+        unitId: 'ui-base-1',
+        tableId: 'tbl_tasks',
+        viewId: 'vw_task_kanban',
+      })
+    ).toBe(true);
+    let newCmtId = '';
+    expect(
+      commandService.syncExecuteCommand(AddBaseRecordCommentCommand.id, {
+        unitId: 'ui-base-1',
+        tableId: 'tbl_tasks',
+        recordId: 'rec_task_2',
+        author: '陈嘉树',
+        text: '@林知远 看板拖拽回归验证完成',
+        onCreated: (c: IBaseRecordComment) => {
+          newCmtId = c.id;
+        },
+      })
+    ).toBe(true);
+    expect(
+      commandService.syncExecuteCommand(ReplyBaseRecordCommentCommand.id, {
+        unitId: 'ui-base-1',
+        tableId: 'tbl_tasks',
+        recordId: 'rec_task_2',
+        commentId: newCmtId,
+        author: '林知远',
+        text: '收到，感谢推进',
+      })
+    ).toBe(true);
+    expect(
+      commandService.syncExecuteCommand(ResolveBaseRecordCommentCommand.id, {
+        unitId: 'ui-base-1',
+        tableId: 'tbl_tasks',
+        recordId: 'rec_task_2',
+        commentId: newCmtId,
+        resolved: true,
+      })
+    ).toBe(true);
+
+    selectionService.openRecordDrawer('rec_task_2');
+    const drawerWithCommentsHtml = renderToStaticMarkup(React.createElement(ConnectedMain));
+    expect(drawerWithCommentsHtml).toContain('data-testid="bases-kanban-comment-badge-rec_task_2"');
+    expect(drawerWithCommentsHtml).toContain('data-testid="bases-record-comments-panel"');
+    expect(drawerWithCommentsHtml).toContain('data-testid="bases-comment-mentions-bar"');
+    expect(drawerWithCommentsHtml).toContain(`data-testid="bases-comment-item-${newCmtId}"`);
+    expect(drawerWithCommentsHtml).toContain(`data-testid="bases-comment-resolved-badge-${newCmtId}"`);
+    expect(drawerWithCommentsHtml).toContain('收到，感谢推进');
+
+    // 5. Export Modal includes PDF & Print HTML cards
+    selectionService.openModal('export');
+    const exportModalHtml = renderToStaticMarkup(React.createElement(ConnectedModals));
+    expect(exportModalHtml).toContain('data-testid="bases-export-modal-pdf"');
+    expect(exportModalHtml).toContain('data-testid="bases-export-modal-html"');
 
     errSpy.mockRestore();
     univer.dispose();

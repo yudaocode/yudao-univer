@@ -1,11 +1,16 @@
 import { generateRandomId } from '@univerjs/core';
 import {
+  AddBaseRecordCommentCommand,
+  DeleteBaseRecordCommentCommand,
   DeleteBaseRecordsCommand,
   formatBaseCellValue,
   type IBaseDetailLayout,
   type IBaseDetailSection,
   type IBaseField,
+  type IBaseRecordComment,
   isComputedBaseField,
+  ReplyBaseRecordCommentCommand,
+  ResolveBaseRecordCommentCommand,
   resolveBaseCellValue,
   resolveBaseDetailLayout,
   resolveLinkedRecordItems,
@@ -15,13 +20,16 @@ import {
 } from '@yudaocode/univer-bases';
 import React, { useState } from 'react';
 import {
+  BaseCheckIcon,
   BaseChevronDownIcon,
   BaseChevronRightIcon,
   BaseCloseIcon,
   BaseColumnsIcon,
+  BaseCommentIcon,
   BaseFieldTypeIcon,
   BaseLinkIcon,
   BasePlusIcon,
+  BaseSendIcon,
   BaseStarSvg,
   BaseTrashIcon,
 } from '../../icons/base-icons';
@@ -33,6 +41,11 @@ export const RecordDetailDrawer: React.FC = () => {
   const [creatingSection, setCreatingSection] = useState(false);
   const [newSectionTitle, setNewSectionTitle] = useState('');
   const [newSectionFieldIds, setNewSectionFieldIds] = useState<string[]>([]);
+  const [commentText, setCommentText] = useState('');
+  const [commentAuthor, setCommentAuthor] = useState('当前成员');
+  const [hideResolvedComments, setHideResolvedComments] = useState(false);
+  const [replyingCommentId, setReplyingCommentId] = useState<string | null>(null);
+  const [replyText, setReplyText] = useState('');
 
   const recordId = selectionState.activeRecordDrawerId;
   if (!unit || !snapshot || !recordId) return null;
@@ -457,6 +470,248 @@ export const RecordDetailDrawer: React.FC = () => {
               </section>
             );
           })}
+
+          {/* Record-Anchored Thread Comments Panel */}
+          <section
+            className="univer-bases-drawer__section univer-bases-comments-panel"
+            data-testid="bases-record-comments-panel"
+          >
+            <div className="univer-bases-drawer__section-header">
+              <div className="univer-bases-inline-flex">
+                <BaseCommentIcon />
+                <strong>记录评论与讨论串</strong>
+                <span className="univer-bases-badge-count">
+                  {(table.recordComments?.[record.id] ?? []).length}
+                </span>
+              </div>
+              <label className="univer-bases-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={hideResolvedComments}
+                  onChange={(e) => setHideResolvedComments(e.target.checked)}
+                />
+                <span>仅看未解决</span>
+              </label>
+            </div>
+
+            {(snapshot.collaborators?.length ?? 0) > 0 && (
+              <div
+                className="univer-bases-comment-mentions-bar"
+                data-testid="bases-comment-mentions-bar"
+              >
+                <span className="univer-bases-muted-key">快捷提及:</span>
+                {(snapshot.collaborators ?? []).map((collab) => (
+                  <button
+                    key={collab.id}
+                    type="button"
+                    className="univer-bases-mention-chip-btn"
+                    data-testid={`bases-mention-btn-${collab.id}`}
+                    onClick={() =>
+                      setCommentText((prev) =>
+                        prev ? `${prev} @${collab.name} ` : `@${collab.name} `
+                      )
+                    }
+                  >
+                    @{collab.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="univer-bases-comment-composer">
+              <div className="univer-bases-inline-flex" style={{ width: '100%' }}>
+                <input
+                  type="text"
+                  className="univer-bases-input"
+                  style={{ maxWidth: 110 }}
+                  aria-label="评论署名"
+                  value={commentAuthor}
+                  onChange={(e) => setCommentAuthor(e.target.value)}
+                />
+                <input
+                  type="text"
+                  className="univer-bases-input"
+                  placeholder="输入评论内容，支持 @成员 协作讨论..."
+                  data-testid="bases-comment-input"
+                  value={commentText}
+                  onChange={(e) => setCommentText(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="univer-bases-btn univer-bases-btn--primary univer-bases-btn--sm"
+                  data-testid="bases-comment-submit-btn"
+                  disabled={!commentText.trim()}
+                  onClick={() => {
+                    if (!commentText.trim()) return;
+                    commandService.syncExecuteCommand(AddBaseRecordCommentCommand.id, {
+                      unitId,
+                      tableId: table.id,
+                      recordId: record.id,
+                      author: commentAuthor.trim() || '当前成员',
+                      text: commentText.trim(),
+                    });
+                    setCommentText('');
+                  }}
+                >
+                  <BaseSendIcon />
+                  <span>发送</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="univer-bases-comment-list">
+              {(table.recordComments?.[record.id] ?? [])
+                .filter((cmt: IBaseRecordComment) => !hideResolvedComments || !cmt.resolved)
+                .map((cmt: IBaseRecordComment) => (
+                  <div
+                    key={cmt.id}
+                    className={`univer-bases-comment-card ${cmt.resolved ? 'is-resolved' : ''}`}
+                    data-testid={`bases-comment-item-${cmt.id}`}
+                  >
+                    <div className="univer-bases-comment-card__top">
+                      <div className="univer-bases-inline-flex">
+                        <strong className="univer-bases-comment-author">{cmt.author}</strong>
+                        <span className="univer-bases-muted-key">{cmt.createdAt}</span>
+                        {cmt.resolved && (
+                          <span
+                            className="univer-bases-pill univer-bases-auto-status--success"
+                            data-testid={`bases-comment-resolved-badge-${cmt.id}`}
+                          >
+                            已解决
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="univer-bases-inline-flex">
+                        <button
+                          type="button"
+                          className="univer-bases-btn univer-bases-btn--ghost univer-bases-btn--sm"
+                          data-testid={`bases-comment-resolve-btn-${cmt.id}`}
+                          onClick={() =>
+                            commandService.syncExecuteCommand(
+                              ResolveBaseRecordCommentCommand.id,
+                              {
+                                unitId,
+                                tableId: table.id,
+                                recordId: record.id,
+                                commentId: cmt.id,
+                                resolved: !cmt.resolved,
+                              }
+                            )
+                          }
+                        >
+                          <BaseCheckIcon />
+                          <span>{cmt.resolved ? '重新打开' : '解决'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="univer-bases-btn univer-bases-btn--ghost univer-bases-btn--sm"
+                          data-testid={`bases-comment-reply-toggle-${cmt.id}`}
+                          onClick={() =>
+                            setReplyingCommentId((prev) => (prev === cmt.id ? null : cmt.id))
+                          }
+                        >
+                          <span>回复</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="univer-bases-icon-btn"
+                          title="删除该讨论串"
+                          data-testid={`bases-comment-delete-btn-${cmt.id}`}
+                          onClick={() =>
+                            commandService.syncExecuteCommand(
+                              DeleteBaseRecordCommentCommand.id,
+                              {
+                                unitId,
+                                tableId: table.id,
+                                recordId: record.id,
+                                commentId: cmt.id,
+                              }
+                            )
+                          }
+                        >
+                          <BaseTrashIcon />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="univer-bases-comment-text">{cmt.text}</div>
+
+                    {(cmt.mentions?.length ?? 0) > 0 && (
+                      <div className="univer-bases-inline-flex" style={{ flexWrap: 'wrap' }}>
+                        {(cmt.mentions ?? []).map((m) => (
+                          <span key={m} className="univer-bases-link-chip">
+                            @{m}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {cmt.replies.length > 0 && (
+                      <div className="univer-bases-comment-replies">
+                        {cmt.replies.map((rpl) => (
+                          <div
+                            key={rpl.id}
+                            className="univer-bases-comment-reply-item"
+                            data-testid={`bases-comment-reply-${rpl.id}`}
+                          >
+                            <div className="univer-bases-inline-flex">
+                              <strong>{rpl.author}</strong>
+                              <span className="univer-bases-muted-key">{rpl.createdAt}</span>
+                            </div>
+                            <div>{rpl.text}</div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {replyingCommentId === cmt.id && (
+                      <div className="univer-bases-inline-flex" style={{ marginTop: 6 }}>
+                        <input
+                          type="text"
+                          className="univer-bases-input"
+                          placeholder={`回复 ${cmt.author}...`}
+                          data-testid={`bases-comment-reply-input-${cmt.id}`}
+                          value={replyText}
+                          onChange={(e) => setReplyText(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="univer-bases-btn univer-bases-btn--primary univer-bases-btn--sm"
+                          disabled={!replyText.trim()}
+                          onClick={() => {
+                            if (!replyText.trim()) return;
+                            commandService.syncExecuteCommand(
+                              ReplyBaseRecordCommentCommand.id,
+                              {
+                                unitId,
+                                tableId: table.id,
+                                recordId: record.id,
+                                commentId: cmt.id,
+                                author: commentAuthor.trim() || '当前成员',
+                                text: replyText.trim(),
+                              }
+                            );
+                            setReplyText('');
+                            setReplyingCommentId(null);
+                          }}
+                        >
+                          发送回复
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+              {(table.recordComments?.[record.id] ?? []).length === 0 && (
+                <div className="univer-bases-empty-hint">
+                  暂无评论讨论，发起首条 @成员 协作评论吧
+                </div>
+              )}
+            </div>
+          </section>
         </div>
 
         <div className="univer-bases-drawer__footer">

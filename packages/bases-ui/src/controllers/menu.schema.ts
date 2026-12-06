@@ -208,6 +208,16 @@ export const basesMenuSchema: MenuSchemaType = {
         params: { viewType: 'form' },
       }),
     },
+    ['bases-ui.menu.view-pivot']: {
+      order: 7.5,
+      menuItemFactory: createMenuButton({
+        id: 'bases-ui.menu.view-pivot',
+        commandId: SwitchBaseViewTypeOperation.id,
+        title: 'bases.ribbon.pivotView',
+        icon: 'BasePivotIcon',
+        params: { viewType: 'pivot' },
+      }),
+    },
     ['bases-ui.menu.view-dashboard']: {
       order: 8,
       menuItemFactory: createMenuButton({

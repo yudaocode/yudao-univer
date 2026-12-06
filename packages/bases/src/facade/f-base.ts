@@ -10,6 +10,7 @@ import {
 import {
   AddBaseFieldCommand,
   AddBaseRecordCommand,
+  AddBaseRecordCommentCommand,
   AddBaseTableCommand,
   AddBaseViewCommand,
   applyBaseRowReadScope,
@@ -21,11 +22,16 @@ import {
   computeBaseDashboardWidget,
   computeBaseGanttTasks,
   computeBaseHierarchicalList,
+  computeBasePivotView,
+  CreateBaseDashboardCommand,
   DeleteBaseAutomationRuleCommand,
   DeleteBaseFieldCommand,
+  DeleteBaseRecordCommentCommand,
   DeleteBaseRecordsCommand,
   DeleteBaseTableCommand,
+  exportBasePrintHtml,
   exportBaseTableToCsv,
+  exportBaseToPdfBytes,
   exportBaseToXlsxBytes,
   type IBaseAutomationRule,
   type IBaseAutomationRunLog,
@@ -36,12 +42,18 @@ import {
   type IBaseFieldConfig,
   type IBaseGanttLayoutResult,
   type IBaseHierarchicalListResult,
+  type IBasePdfExportOptions,
+  type IBasePivotComputedResult,
+  type IBasePrintOptions,
+  type IBaseRecordComment,
   type IBaseRowScopeContext,
   type IBaseTable,
   type IBaseUnitData,
   type IBaseViewQueryOverrides,
   type IBaseViewQueryResult,
   ReplaceBaseSnapshotCommand,
+  ReplyBaseRecordCommentCommand,
+  ResolveBaseRecordCommentCommand,
   SaveBaseAutomationRuleCommand,
   SetActiveBaseTableCommand,
   SetActiveBaseViewCommand,
@@ -54,6 +66,11 @@ import {
   UpdateBaseTableCommand,
   UpdateBaseViewCommand,
 } from '@yudaocode/univer-bases';
+import {
+  FBaseDashboard,
+  FBasePermission,
+  FBaseTable,
+} from './f-base-entities';
 
 export class FBase {
   constructor(
@@ -97,6 +114,63 @@ export class FBase {
   getTable(tableId: string): IBaseTable | undefined {
     const tbl = this._baseModel.getTable(tableId);
     return tbl ? Tools.deepClone(tbl) : undefined;
+  }
+
+  getTableById(tableId: string): FBaseTable | null {
+    const tbl = this._baseModel.getTable(tableId);
+    if (!tbl) return null;
+    return new FBaseTable(this._baseModel, this._commandService, tableId);
+  }
+
+  getActiveTable(): FBaseTable | null {
+    const tbl = this._baseModel.getActiveTable();
+    if (!tbl) return null;
+    return new FBaseTable(this._baseModel, this._commandService, tbl.id);
+  }
+
+  getTableEntities(): FBaseTable[] {
+    return this._baseModel
+      .getTables()
+      .map((t) => new FBaseTable(this._baseModel, this._commandService, t.id));
+  }
+
+  getDashboards(): FBaseDashboard[] {
+    return this._baseModel
+      .getDashboards()
+      .map((d) => new FBaseDashboard(this._baseModel, this._commandService, d.id));
+  }
+
+  getDashboardById(dashboardId: string): FBaseDashboard | null {
+    const found = this._baseModel.getDashboards().find((d) => d.id === dashboardId);
+    if (!found) return null;
+    return new FBaseDashboard(this._baseModel, this._commandService, found.id);
+  }
+
+  getActiveDashboard(): FBaseDashboard | null {
+    const active = this._baseModel.getActiveDashboard();
+    if (!active) return null;
+    return new FBaseDashboard(this._baseModel, this._commandService, active.id);
+  }
+
+  createDashboard(name: string, options?: { dashboardId?: string; makeActive?: boolean }): FBaseDashboard {
+    let createdId = '';
+    const ok = this._commandService.syncExecuteCommand(CreateBaseDashboardCommand.id, {
+      unitId: this.getId(),
+      dashboardId: options?.dashboardId,
+      name: name.trim() || '新建仪表盘',
+      makeActive: options?.makeActive !== false,
+      onCreated: (did: string) => {
+        createdId = did;
+      },
+    });
+    if (!ok || !createdId) {
+      throw new Error(`[UniverBases] Failed to create dashboard "${name}".`);
+    }
+    return new FBaseDashboard(this._baseModel, this._commandService, createdId);
+  }
+
+  getPermission(): FBasePermission {
+    return new FBasePermission(this._baseModel, this._commandService);
   }
 
   addTable(params: {
@@ -280,6 +354,138 @@ export class FBase {
     return computeBaseDashboardWidget(this._baseModel.getSnapshot(), widget);
   }
 
+  computePivotView(tableId?: string, viewId?: string): IBasePivotComputedResult {
+    return computeBasePivotView(this._baseModel.getSnapshot(), tableId, viewId);
+  }
+
+  addRecordComment(params: {
+    tableId?: string;
+    recordId: string;
+    text: string;
+    author?: string;
+    authorId?: string;
+    mentions?: string[];
+    commentId?: string;
+  }): IBaseRecordComment | null;
+  addRecordComment(
+    recordId: string,
+    text: string,
+    options?: {
+      tableId?: string;
+      author?: string;
+      authorId?: string;
+      mentions?: string[];
+      commentId?: string;
+    }
+  ): IBaseRecordComment | null;
+  addRecordComment(
+    recordIdOrParams:
+      | string
+      | {
+          tableId?: string;
+          recordId: string;
+          text: string;
+          author?: string;
+          authorId?: string;
+          mentions?: string[];
+          commentId?: string;
+        },
+    text?: string,
+    options?: {
+      tableId?: string;
+      author?: string;
+      authorId?: string;
+      mentions?: string[];
+      commentId?: string;
+    }
+  ): IBaseRecordComment | null {
+    const normalized =
+      typeof recordIdOrParams === 'string'
+        ? {
+            recordId: recordIdOrParams,
+            text: text ?? '',
+            tableId: options?.tableId,
+            author: options?.author,
+            authorId: options?.authorId,
+            mentions: options?.mentions,
+            commentId: options?.commentId,
+          }
+        : recordIdOrParams;
+
+    let created: IBaseRecordComment | null = null;
+    const ok = this._commandService.syncExecuteCommand(AddBaseRecordCommentCommand.id, {
+      unitId: this.getId(),
+      ...normalized,
+      onCreated: (c: IBaseRecordComment) => {
+        created = c;
+      },
+    });
+    return ok ? created : null;
+  }
+
+  replyRecordComment(
+    recordId: string,
+    commentId: string,
+    text: string,
+    options?: { tableId?: string; author?: string; authorId?: string; replyId?: string }
+  ): boolean {
+    return this._commandService.syncExecuteCommand(ReplyBaseRecordCommentCommand.id, {
+      unitId: this.getId(),
+      tableId: options?.tableId,
+      recordId,
+      commentId,
+      text,
+      author: options?.author,
+      authorId: options?.authorId,
+      replyId: options?.replyId,
+    });
+  }
+
+  resolveRecordComment(
+    recordId: string,
+    commentId: string,
+    resolved?: boolean,
+    tableId?: string
+  ): boolean {
+    return this._commandService.syncExecuteCommand(ResolveBaseRecordCommentCommand.id, {
+      unitId: this.getId(),
+      tableId,
+      recordId,
+      commentId,
+      resolved,
+    });
+  }
+
+  deleteRecordComment(
+    recordId: string,
+    commentId: string,
+    options?: { tableId?: string; replyId?: string } | string
+  ): boolean {
+    const tableId = typeof options === 'string' ? options : options?.tableId;
+    const replyId = typeof options === 'object' ? options?.replyId : undefined;
+    return this._commandService.syncExecuteCommand(DeleteBaseRecordCommentCommand.id, {
+      unitId: this.getId(),
+      tableId,
+      recordId,
+      commentId,
+      replyId,
+    });
+  }
+
+  getRecordComments(
+    recordIdOrParams: string | { recordId: string; tableId?: string },
+    explicitTableId?: string
+  ): IBaseRecordComment[] {
+    const recordId =
+      typeof recordIdOrParams === 'string' ? recordIdOrParams : recordIdOrParams.recordId;
+    const tableId =
+      typeof recordIdOrParams === 'string'
+        ? explicitTableId ?? this._baseModel.getActiveTableId()
+        : recordIdOrParams.tableId ?? this._baseModel.getActiveTableId();
+    const list = this._baseModel.getTable(tableId)?.recordComments?.[recordId] ?? [];
+    return Tools.deepClone(list);
+  }
+
   updateDetailLayout(
     detailLayout: IBaseDetailLayout,
     options?: { tableId?: string; viewId?: string }
@@ -365,6 +571,14 @@ export class FBase {
 
   exportCsv(tableId?: string, options?: { delimiter?: ',' | '\t'; viewId?: string }): string {
     return exportBaseTableToCsv(this._baseModel.getSnapshot(), tableId, options);
+  }
+
+  exportPdfBytes(options?: IBasePdfExportOptions): Uint8Array {
+    return exportBaseToPdfBytes(this._baseModel.getSnapshot(), options);
+  }
+
+  exportPrintHtml(options?: IBasePrintOptions): string {
+    return exportBasePrintHtml(this._baseModel.getSnapshot(), options);
   }
 
   undo(): boolean {

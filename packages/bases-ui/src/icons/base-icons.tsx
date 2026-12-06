@@ -94,6 +94,47 @@ export const BaseListIcon = createSvgIcon(
   </>
 );
 
+export const BasePivotIcon = createSvgIcon(
+  <>
+    <rect x="2" y="2.2" width="12" height="11.6" rx="1.5" strokeWidth="1.3" />
+    <path d="M2 6H14M6.2 2.2V13.8" strokeWidth="1.25" />
+    <path d="M8.8 11.2C10.5 11.2 11.6 10 11.6 8.3" strokeWidth="1.25" strokeLinecap="round" />
+    <path d="M10.2 8.9L11.6 7.7L12.8 9" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+  </>
+);
+
+export const BaseCommentIcon = createSvgIcon(
+  <path
+    d="M2.5 3.5C2.5 2.95 2.95 2.5 3.5 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V10C13.5 10.55 13.05 11 12.5 11H6.8L3.6 13.5V11H3.5C2.95 11 2.5 10.55 2.5 10V3.5Z"
+    strokeWidth="1.3"
+    strokeLinejoin="round"
+  />
+);
+
+export const BasePrintIcon = createSvgIcon(
+  <>
+    <path d="M4.5 5V2.5H11.5V5" strokeWidth="1.3" strokeLinejoin="round" />
+    <rect x="2.2" y="5" width="11.6" height="5.5" rx="1.2" strokeWidth="1.3" />
+    <rect x="4.5" y="9" width="7" height="4.5" rx="0.8" fill="#ffffff" strokeWidth="1.25" />
+  </>
+);
+
+export const BasePdfIcon = createSvgIcon(
+  <>
+    <path d="M3.5 2.2H9.8L12.8 5.2V13.8H3.5V2.2Z" strokeWidth="1.3" strokeLinejoin="round" />
+    <path d="M9.5 2.2V5.4H12.8" strokeWidth="1.25" strokeLinejoin="round" />
+    <path d="M5.5 9.2H10.5M5.5 11.4H8.8" strokeWidth="1.25" strokeLinecap="round" />
+  </>
+);
+
+export const BaseSendIcon = createSvgIcon(
+  <path
+    d="M2.2 7.8L13.6 2.6L10.4 13.6L7.6 9.4L2.2 7.8Z"
+    strokeWidth="1.3"
+    strokeLinejoin="round"
+  />
+);
+
 export const BaseBoltIcon = createSvgIcon(
   <path
     d="M8.8 1.8L3.6 8.6H7.8L7.2 14.2L12.4 7.4H8.2L8.8 1.8Z"
@@ -267,6 +308,8 @@ export const BaseViewTypeIcon: React.FC<{ type: BaseViewType | 'dashboard' }> = 
       return <BaseTimelineIcon />;
     case 'form':
       return <BaseFormIcon />;
+    case 'pivot':
+      return <BasePivotIcon />;
     case 'dashboard':
       return <BaseDashboardIcon />;
     case 'grid':
@@ -379,6 +422,11 @@ export const BASE_ICON_MAP: IconMap = {
   BaseGanttIcon,
   BaseTimelineIcon,
   BaseFormIcon,
+  BasePivotIcon,
+  BaseCommentIcon,
+  BasePrintIcon,
+  BasePdfIcon,
+  BaseSendIcon,
   BaseDashboardIcon,
   BasePlusIcon,
   BaseFilterIcon,

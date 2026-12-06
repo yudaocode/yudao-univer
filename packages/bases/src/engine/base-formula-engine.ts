@@ -604,6 +604,50 @@ function parseIsoDateSafe(val: FormulaRuntimeVal): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+function matchesAggregateCriterion(item: FormulaRuntimeVal, criterion: FormulaRuntimeVal): boolean {
+  if (typeof criterion === 'boolean') {
+    return isTruthyFormulaVal(item) === criterion;
+  }
+  if (typeof criterion === 'number') {
+    const n = toNumericValue(item);
+    return n !== null && Math.abs(n - criterion) < 1e-9;
+  }
+  const critStr = toFormulaString(criterion).trim();
+  const opMatch = /^(>=|<=|!=|<>|>|<|=)\s*(.*)$/.exec(critStr);
+  if (opMatch) {
+    const [, op, rhs] = opMatch;
+    const lhsNum = toNumericValue(item);
+    const rhsNum = toNumericValue(rhs);
+    if (lhsNum !== null && rhsNum !== null) {
+      if (op === '>') return lhsNum > rhsNum;
+      if (op === '>=') return lhsNum >= rhsNum;
+      if (op === '<') return lhsNum < rhsNum;
+      if (op === '<=') return lhsNum <= rhsNum;
+      if (op === '!=' || op === '<>') return Math.abs(lhsNum - rhsNum) >= 1e-9;
+      return Math.abs(lhsNum - rhsNum) < 1e-9;
+    }
+    const lhsStr = toFormulaString(item).trim().toLowerCase();
+    const rhsLower = rhs.trim().toLowerCase();
+    if (op === '>') return lhsStr > rhsLower;
+    if (op === '>=') return lhsStr >= rhsLower;
+    if (op === '<') return lhsStr < rhsLower;
+    if (op === '<=') return lhsStr <= rhsLower;
+    if (op === '!=' || op === '<>') return lhsStr !== rhsLower;
+    return lhsStr === rhsLower;
+  }
+
+  const targetLower = critStr.toLowerCase();
+  if (Array.isArray(item)) {
+    return item.some((sub) => toFormulaString(sub).trim().toLowerCase() === targetLower);
+  }
+  const itemNum = toNumericValue(item);
+  const critNum = toNumericValue(critStr);
+  if (itemNum !== null && critNum !== null && typeof item !== 'boolean') {
+    return Math.abs(itemNum - critNum) < 1e-9;
+  }
+  return toFormulaString(item).trim().toLowerCase() === targetLower;
+}
+
 export function evaluateBaseFormula(
   expression: string,
   record: IBaseRecord,
@@ -837,6 +881,60 @@ export function evaluateBaseFormula(
           const vals = flattenNumbers(args.map((a) => a()));
           return vals.length ? Math.max(...vals) : 0;
         }
+        case 'COUNT':
+        case 'COUNTA': {
+          if (args.length === 0) return 1;
+          let count = 0;
+          for (const a of args) {
+            const v = a();
+            if (Array.isArray(v)) {
+              count += v.filter((sub) => sub !== null && sub !== '' && sub !== undefined).length;
+            } else if (v !== null && v !== '') {
+              count += 1;
+            }
+          }
+          return count;
+        }
+        case 'COUNTIF': {
+          if (args.length < 2) return 0;
+          const rawRange = args[0]();
+          const rangeArr = Array.isArray(rawRange) ? rawRange : [rawRange];
+          const criterion = args[1]();
+          return rangeArr.filter((v) => matchesAggregateCriterion(v, criterion)).length;
+        }
+        case 'SUMIF': {
+          if (args.length < 2) return 0;
+          const rawRange = args[0]();
+          const rangeArr = Array.isArray(rawRange) ? rawRange : [rawRange];
+          const criterion = args[1]();
+          const rawSumRange = args[2] ? args[2]() : rawRange;
+          const sumArr = Array.isArray(rawSumRange) ? rawSumRange : [rawSumRange];
+          let sum = 0;
+          rangeArr.forEach((v, idx) => {
+            if (matchesAggregateCriterion(v, criterion)) {
+              sum += toFormulaNumber(sumArr[idx] ?? 0);
+            }
+          });
+          return roundToPrecision(sum, 4);
+        }
+        case 'AVERAGEIF':
+        case 'AVGIF': {
+          if (args.length < 2) return 0;
+          const rawRange = args[0]();
+          const rangeArr = Array.isArray(rawRange) ? rawRange : [rawRange];
+          const criterion = args[1]();
+          const rawAvgRange = args[2] ? args[2]() : rawRange;
+          const avgArr = Array.isArray(rawAvgRange) ? rawAvgRange : [rawAvgRange];
+          let sum = 0;
+          let matched = 0;
+          rangeArr.forEach((v, idx) => {
+            if (matchesAggregateCriterion(v, criterion)) {
+              sum += toFormulaNumber(avgArr[idx] ?? 0);
+              matched += 1;
+            }
+          });
+          return matched > 0 ? roundToPrecision(sum / matched, 4) : 0;
+        }
         case 'ROUND': {
           const n = args[0] ? toFormulaNumber(args[0]()) : 0;
           const digits = args[1] ? Math.round(toFormulaNumber(args[1]())) : 0;
@@ -995,6 +1093,386 @@ export function evaluateBaseFormula(
 
     const finalVal = parseExpression();
     if (Array.isArray(finalVal)) {
+      return finalVal.map(toFormulaString).join(', ');
+    }
+    return finalVal;
+  } catch {
+    return '#ERROR';
+  }
+}
+
+/**
+ * Evaluates a Base table-level aggregate formula expression (e.g. `SUM({立项预算})`,
+ * `COUNTIF({任务状态}, "已完成")`, `SUMIF({任务状态}, "已完成", {预估工时})`,
+ * `ROUND(AVG({预估工时}), 1)`) across an arbitrary list of records in a table.
+ */
+export function evaluateBaseAggregateFormula(
+  expression: string,
+  records: IBaseRecord[],
+  table: IBaseTable,
+  unitData: IBaseUnitData
+): string | number | boolean | null {
+  const cleaned = expression.trim().replace(/^=/, '').trim();
+  if (!cleaned) return 0;
+
+  try {
+    const tokens = tokenizeFormula(cleaned);
+    let pos = 0;
+
+    const peek = (): IFormulaToken => tokens[pos] ?? { type: 'EOF', value: '' };
+    const consume = (): IFormulaToken => tokens[pos++] ?? { type: 'EOF', value: '' };
+
+    const resolveColumnVector = (refName: string): FormulaRuntimeVal[] => {
+      const matchedField =
+        Object.values(table.fields).find((f) => f.name === refName) ??
+        table.fields[refName];
+      if (!matchedField) return [];
+      return records.map((rec) => {
+        const raw = resolveBaseCellValue(unitData, table.id, rec, matchedField);
+        if (raw === null || raw === undefined) return '';
+        if (matchedField.type === 'singleSelect') {
+          return formatBaseCellValue(unitData, table.id, matchedField, raw);
+        }
+        if (Array.isArray(raw)) {
+          return raw.map((item) =>
+            item && typeof item === 'object' && 'name' in item ? String(item.name) : String(item)
+          );
+        }
+        return raw as FormulaRuntimeVal;
+      });
+    };
+
+    const parseExpression = (): FormulaRuntimeVal => parseOr();
+
+    const parseOr = (): FormulaRuntimeVal => {
+      let left = parseAnd();
+      while (peek().type === 'OP' && peek().value === '||') {
+        consume();
+        const right = parseAnd();
+        left = isTruthyFormulaVal(left) || isTruthyFormulaVal(right);
+      }
+      return left;
+    };
+
+    const parseAnd = (): FormulaRuntimeVal => {
+      let left = parseEquality();
+      while (peek().type === 'OP' && peek().value === '&&') {
+        consume();
+        const right = parseEquality();
+        left = isTruthyFormulaVal(left) && isTruthyFormulaVal(right);
+      }
+      return left;
+    };
+
+    const parseEquality = (): FormulaRuntimeVal => {
+      let left = parseComparison();
+      while (
+        peek().type === 'OP' &&
+        (peek().value === '=' || peek().value === '==' || peek().value === '!=' || peek().value === '<>')
+      ) {
+        const op = consume().value;
+        const right = parseComparison();
+        const lNum = typeof left === 'number' ? left : toNumericValue(left);
+        const rNum = typeof right === 'number' ? right : toNumericValue(right);
+        const eq =
+          lNum !== null && rNum !== null && typeof left !== 'boolean' && typeof right !== 'boolean'
+            ? Math.abs(lNum - rNum) < 1e-9
+            : toFormulaString(left) === toFormulaString(right);
+        left = op === '!=' || op === '<>' ? !eq : eq;
+      }
+      return left;
+    };
+
+    const parseComparison = (): FormulaRuntimeVal => {
+      let left = parseConcat();
+      while (
+        peek().type === 'OP' &&
+        (peek().value === '>' || peek().value === '>=' || peek().value === '<' || peek().value === '<=')
+      ) {
+        const op = consume().value;
+        const right = parseConcat();
+        const lNum = toNumericValue(left);
+        const rNum = toNumericValue(right);
+        if (lNum !== null && rNum !== null) {
+          if (op === '>') left = lNum > rNum;
+          else if (op === '>=') left = lNum >= rNum;
+          else if (op === '<') left = lNum < rNum;
+          else left = lNum <= rNum;
+        } else {
+          const lStr = toFormulaString(left);
+          const rStr = toFormulaString(right);
+          if (op === '>') left = lStr > rStr;
+          else if (op === '>=') left = lStr >= rStr;
+          else if (op === '<') left = lStr < rStr;
+          else left = lStr <= rStr;
+        }
+      }
+      return left;
+    };
+
+    const parseConcat = (): FormulaRuntimeVal => {
+      let left = parseAdditive();
+      while (peek().type === 'OP' && peek().value === '&') {
+        consume();
+        const right = parseAdditive();
+        left = toFormulaString(left) + toFormulaString(right);
+      }
+      return left;
+    };
+
+    const parseAdditive = (): FormulaRuntimeVal => {
+      let left = parseMultiplicative();
+      while (peek().type === 'OP' && (peek().value === '+' || peek().value === '-')) {
+        const op = consume().value;
+        const right = parseMultiplicative();
+        if (op === '+') {
+          if (
+            (typeof left === 'string' && left !== '' && toNumericValue(left) === null) ||
+            (typeof right === 'string' && right !== '' && toNumericValue(right) === null)
+          ) {
+            left = toFormulaString(left) + toFormulaString(right);
+          } else {
+            left = toFormulaNumber(left) + toFormulaNumber(right);
+          }
+        } else {
+          left = toFormulaNumber(left) - toFormulaNumber(right);
+        }
+      }
+      return left;
+    };
+
+    const parseMultiplicative = (): FormulaRuntimeVal => {
+      let left = parseUnary();
+      while (peek().type === 'OP' && (peek().value === '*' || peek().value === '/' || peek().value === '%')) {
+        const op = consume().value;
+        const right = parseUnary();
+        const lNum = toFormulaNumber(left);
+        const rNum = toFormulaNumber(right);
+        if (op === '*') left = lNum * rNum;
+        else if (op === '/') left = rNum === 0 ? 0 : lNum / rNum;
+        else left = rNum === 0 ? 0 : lNum % rNum;
+      }
+      return left;
+    };
+
+    const parseUnary = (): FormulaRuntimeVal => {
+      if (peek().type === 'OP') {
+        if (peek().value === '-') {
+          consume();
+          return -toFormulaNumber(parseUnary());
+        }
+        if (peek().value === '+') {
+          consume();
+          return toFormulaNumber(parseUnary());
+        }
+        if (peek().value === '!') {
+          consume();
+          return !isTruthyFormulaVal(parseUnary());
+        }
+      }
+      return parsePrimary();
+    };
+
+    const callAggFunction = (fnName: string, args: (() => FormulaRuntimeVal)[]): FormulaRuntimeVal => {
+      switch (fnName) {
+        case 'IF': {
+          if (args.length === 0) return '';
+          return isTruthyFormulaVal(args[0]())
+            ? args[1]
+              ? args[1]()
+              : true
+            : args[2]
+              ? args[2]()
+              : '';
+        }
+        case 'AND': {
+          for (const a of args) if (!isTruthyFormulaVal(a())) return false;
+          return true;
+        }
+        case 'OR': {
+          for (const a of args) if (isTruthyFormulaVal(a())) return true;
+          return false;
+        }
+        case 'NOT':
+          return args[0] ? !isTruthyFormulaVal(args[0]()) : true;
+        case 'SUM': {
+          const vals = flattenNumbers(args.map((a) => a()));
+          return roundToPrecision(
+            vals.reduce((s, n) => s + n, 0),
+            4
+          );
+        }
+        case 'AVG':
+        case 'AVERAGE': {
+          const vals = flattenNumbers(args.map((a) => a()));
+          return vals.length
+            ? roundToPrecision(vals.reduce((s, n) => s + n, 0) / vals.length, 4)
+            : 0;
+        }
+        case 'MIN': {
+          const vals = flattenNumbers(args.map((a) => a()));
+          return vals.length ? Math.min(...vals) : 0;
+        }
+        case 'MAX': {
+          const vals = flattenNumbers(args.map((a) => a()));
+          return vals.length ? Math.max(...vals) : 0;
+        }
+        case 'COUNT':
+        case 'COUNTA': {
+          if (args.length === 0) return records.length;
+          let count = 0;
+          for (const a of args) {
+            const v = a();
+            if (Array.isArray(v)) {
+              count += v.filter(
+                (sub) =>
+                  sub !== null &&
+                  sub !== '' &&
+                  sub !== undefined &&
+                  !(Array.isArray(sub) && sub.length === 0)
+              ).length;
+            } else if (v !== null && v !== '') {
+              count += 1;
+            }
+          }
+          return count;
+        }
+        case 'COUNTIF': {
+          if (args.length < 2) return 0;
+          const rawRange = args[0]();
+          const rangeArr = Array.isArray(rawRange) ? rawRange : [rawRange];
+          const criterion = args[1]();
+          return rangeArr.filter((v) => matchesAggregateCriterion(v, criterion)).length;
+        }
+        case 'SUMIF': {
+          if (args.length < 2) return 0;
+          const rawRange = args[0]();
+          const rangeArr = Array.isArray(rawRange) ? rawRange : [rawRange];
+          const criterion = args[1]();
+          const rawSumRange = args[2] ? args[2]() : rawRange;
+          const sumArr = Array.isArray(rawSumRange) ? rawSumRange : [rawSumRange];
+          let sum = 0;
+          rangeArr.forEach((v, idx) => {
+            if (matchesAggregateCriterion(v, criterion)) {
+              sum += toFormulaNumber(sumArr[idx] ?? 0);
+            }
+          });
+          return roundToPrecision(sum, 4);
+        }
+        case 'AVERAGEIF':
+        case 'AVGIF': {
+          if (args.length < 2) return 0;
+          const rawRange = args[0]();
+          const rangeArr = Array.isArray(rawRange) ? rawRange : [rawRange];
+          const criterion = args[1]();
+          const rawAvgRange = args[2] ? args[2]() : rawRange;
+          const avgArr = Array.isArray(rawAvgRange) ? rawAvgRange : [rawAvgRange];
+          let sum = 0;
+          let matched = 0;
+          rangeArr.forEach((v, idx) => {
+            if (matchesAggregateCriterion(v, criterion)) {
+              sum += toFormulaNumber(avgArr[idx] ?? 0);
+              matched += 1;
+            }
+          });
+          return matched > 0 ? roundToPrecision(sum / matched, 4) : 0;
+        }
+        case 'ROUND': {
+          const n = args[0] ? toFormulaNumber(args[0]()) : 0;
+          const digits = args[1] ? Math.round(toFormulaNumber(args[1]())) : 0;
+          return roundToPrecision(n, Math.max(0, digits));
+        }
+        case 'FLOOR':
+          return args[0] ? Math.floor(toFormulaNumber(args[0]())) : 0;
+        case 'CEIL':
+        case 'CEILING':
+          return args[0] ? Math.ceil(toFormulaNumber(args[0]())) : 0;
+        case 'ABS':
+          return args[0] ? Math.abs(toFormulaNumber(args[0]())) : 0;
+        case 'CONCAT':
+        case 'CONCATENATE':
+          return args.map((a) => toFormulaString(a())).join('');
+        default:
+          return '';
+      }
+    };
+
+    const parsePrimary = (): FormulaRuntimeVal => {
+      const tok = peek();
+      if (tok.type === 'NUMBER') {
+        consume();
+        return Number(tok.value);
+      }
+      if (tok.type === 'STRING') {
+        consume();
+        return tok.value;
+      }
+      if (tok.type === 'FIELD') {
+        consume();
+        return resolveColumnVector(tok.value);
+      }
+      if (tok.type === 'LPAREN') {
+        consume();
+        const inner = parseExpression();
+        if (peek().type === 'RPAREN') consume();
+        return inner;
+      }
+      if (tok.type === 'IDENT') {
+        consume();
+        const upper = tok.value.toUpperCase();
+        if (peek().type === 'LPAREN') {
+          consume();
+          const argEvaluators: (() => FormulaRuntimeVal)[] = [];
+          if (peek().type !== 'RPAREN' && peek().type !== 'EOF') {
+            while (true) {
+              const startPos = pos;
+              let depth = 0;
+              while (pos < tokens.length) {
+                const t = tokens[pos];
+                if (t.type === 'EOF') break;
+                if (t.type === 'LPAREN') depth++;
+                else if (t.type === 'RPAREN') {
+                  if (depth === 0) break;
+                  depth--;
+                } else if (t.type === 'COMMA' && depth === 0) {
+                  break;
+                }
+                pos++;
+              }
+              argEvaluators.push(() => {
+                const savedPos = pos;
+                pos = startPos;
+                const val = parseExpression();
+                pos = savedPos;
+                return val;
+              });
+              if (peek().type === 'COMMA') {
+                consume();
+                continue;
+              }
+              break;
+            }
+          }
+          if (peek().type === 'RPAREN') consume();
+          return callAggFunction(upper, argEvaluators);
+        }
+        if (upper === 'TRUE') return true;
+        if (upper === 'FALSE') return false;
+        return resolveColumnVector(tok.value);
+      }
+      consume();
+      return '';
+    };
+
+    const finalVal = parseExpression();
+    if (Array.isArray(finalVal)) {
+      const nums = flattenNumbers(finalVal);
+      if (nums.length > 0) {
+        return roundToPrecision(
+          nums.reduce((s, n) => s + n, 0),
+          4
+        );
+      }
       return finalVal.map(toFormulaString).join(', ');
     }
     return finalVal;

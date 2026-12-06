@@ -4,9 +4,11 @@ import {
   computeBaseDashboardWidget,
   computeBaseGanttTasks,
   computeBaseHierarchicalList,
+  computeBasePivotView,
   type IBaseDashboardWidgetResult,
   type IBaseGanttLayoutResult,
   type IBaseHierarchicalListResult,
+  type IBasePivotComputedResult,
   type IBaseViewQueryOverrides,
   type IBaseViewQueryResult,
   queryBaseTableView,
@@ -22,6 +24,7 @@ import type {
   IBaseField,
   IBaseQueuedWebhook,
   IBaseRecord,
+  IBaseRowAccessRule,
   IBaseTable,
   IBaseUnitData,
   IBaseView,
@@ -168,6 +171,14 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
     return computeBaseDashboardWidget(this._snapshot, widget);
   }
 
+  computePivotView(tableId?: string, viewId?: string): IBasePivotComputedResult {
+    return computeBasePivotView(this._snapshot, tableId, viewId);
+  }
+
+  getAccessRules(): IBaseRowAccessRule[] {
+    return this._snapshot.accessRules ?? [];
+  }
+
   getAutomations(): IBaseAutomationRule[] {
     return this._snapshot.automations ?? [];
   }
@@ -204,6 +215,7 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
     automations?: IBaseAutomationRule[];
     automationLogs?: IBaseAutomationRunLog[];
     queuedWebhooks?: IBaseQueuedWebhook[];
+    accessRules?: IBaseRowAccessRule[];
   }): void {
     this._snapshot.tableOrder = [...params.tableOrder];
     this._snapshot.tables = Tools.deepClone(params.tables);
@@ -224,6 +236,9 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
     }
     if (params.queuedWebhooks !== undefined) {
       this._snapshot.queuedWebhooks = Tools.deepClone(params.queuedWebhooks);
+    }
+    if (params.accessRules !== undefined) {
+      this._snapshot.accessRules = Tools.deepClone(params.accessRules);
     }
     this.incrementRev();
     this._notifyChange();

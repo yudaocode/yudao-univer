@@ -1,11 +1,17 @@
 import { createIdentifier, Disposable, generateRandomId } from '@univerjs/core';
 import { Subject, type Observable } from 'rxjs';
 import { exportBaseTableToCsv, importCsvToBaseTable } from '../exporter/csv-codec';
+import {
+  exportBasePrintHtml,
+  exportBaseToPdfBytes,
+  type IBasePdfExportOptions,
+  type IBasePrintOptions,
+} from '../exporter/base-print-pdf';
 import { exportBaseToXlsxBytes, importXlsxBytesToBase } from '../exporter/xlsx-codec';
 import { createDefaultBaseUnitData } from '../presets/base-presets';
 import type { IBaseUnitData } from '../types/base-data';
 
-export type BaseIoFormat = 'xlsx' | 'csv' | 'tsv' | 'json';
+export type BaseIoFormat = 'xlsx' | 'csv' | 'tsv' | 'json' | 'pdf' | 'html';
 
 export interface IBaseIoAdapter {
   name?: string;
@@ -40,8 +46,10 @@ export interface IBaseIoService {
   exportBase(
     snapshot: IBaseUnitData,
     format: BaseIoFormat,
-    options?: { tableId?: string }
+    options?: { tableId?: string; viewId?: string; dashboardId?: string }
   ): Promise<Uint8Array | string>;
+  exportPdf(snapshot: IBaseUnitData, options?: IBasePdfExportOptions): Promise<Uint8Array>;
+  exportPrintHtml(snapshot: IBaseUnitData, options?: IBasePrintOptions): Promise<string>;
   saveBase(snapshot: IBaseUnitData): Promise<void>;
 }
 
@@ -111,10 +119,18 @@ export class BaseIoService extends Disposable implements IBaseIoService {
   async exportBase(
     snapshot: IBaseUnitData,
     format: BaseIoFormat,
-    options?: { tableId?: string }
+    options?: { tableId?: string; viewId?: string; dashboardId?: string }
   ): Promise<Uint8Array | string> {
     if (this._adapter.exportBase) {
       return await this._adapter.exportBase(snapshot, format, options);
+    }
+
+    if (format === 'pdf') {
+      return exportBaseToPdfBytes(snapshot, options);
+    }
+
+    if (format === 'html') {
+      return exportBasePrintHtml(snapshot, options);
     }
 
     if (format === 'xlsx') {
@@ -131,6 +147,16 @@ export class BaseIoService extends Disposable implements IBaseIoService {
     return exportBaseTableToCsv(snapshot, options?.tableId, {
       delimiter: format === 'tsv' ? '\t' : ',',
     });
+  }
+
+  async exportPdf(snapshot: IBaseUnitData, options?: IBasePdfExportOptions): Promise<Uint8Array> {
+    const out = await this.exportBase(snapshot, 'pdf', options);
+    return typeof out === 'string' ? new TextEncoder().encode(out) : out;
+  }
+
+  async exportPrintHtml(snapshot: IBaseUnitData, options?: IBasePrintOptions): Promise<string> {
+    const out = await this.exportBase(snapshot, 'html', options);
+    return typeof out === 'string' ? out : new TextDecoder('utf-8').decode(out);
   }
 
   async saveBase(snapshot: IBaseUnitData): Promise<void> {

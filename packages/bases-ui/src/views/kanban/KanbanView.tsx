@@ -12,6 +12,7 @@ import {
   BaseCalendarIcon,
   BaseChevronLeftIcon,
   BaseChevronRightIcon,
+  BaseCommentIcon,
   BasePlusIcon,
   BaseStarSvg,
 } from '../../icons/base-icons';
@@ -240,9 +241,18 @@ export const KanbanView: React.FC<{
                     onClick={() => selectionService.openRecordDrawer(row.recordId)}
                   >
                     <div className="univer-bases-kanban__card-top">
-                      <span className="univer-bases-kanban__card-title">
-                        {row.displayValues[primaryField.id] || '未命名记录'}
-                      </span>
+                        <span className="univer-bases-kanban__card-title">
+                          {row.displayValues[primaryField.id] || '未命名记录'}
+                        </span>
+                        {(table.recordComments?.[row.recordId]?.length ?? 0) > 0 && (
+                          <span
+                            className="univer-bases-row-comment-badge"
+                            data-testid={`bases-kanban-comment-badge-${row.recordId}`}
+                          >
+                            <BaseCommentIcon />
+                            <span>{table.recordComments?.[row.recordId]?.length ?? 0}</span>
+                          </span>
+                        )}
                       <div
                         className="univer-bases-kanban__card-moves"
                         onClick={(e) => e.stopPropagation()}
