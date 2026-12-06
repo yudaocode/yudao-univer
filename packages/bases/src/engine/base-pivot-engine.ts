@@ -116,7 +116,8 @@ export function buildDefaultPivotConfig(table: IBaseTable): IBasePivotViewConfig
       f.type === 'rollup' ||
       f.type === 'count' ||
       f.type === 'formula' ||
-      f.type === 'percent'
+      f.type === 'percent' ||
+      f.type === 'progress'
   );
 
   const firstRow = categoryFields[0]?.id ?? table.primaryFieldId ?? allFields[0]?.id;
@@ -785,6 +786,7 @@ export function computeBasePivotView(
   );
 
   const config = normalizeBasePivotConfig(resolvedTable, {
+    ...((resolvedView.config as Partial<IBasePivotViewConfig> | undefined) ?? {}),
     ...(resolvedView.pivotConfig ?? {}),
     ...(overrides?.pivotConfig ?? {}),
   });

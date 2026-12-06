@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-pdfs-ui",
-  "version": "1.6.301",
+  "version": "1.6.302",
   "description": "Univer PDFs UI plugin with native Univer Ribbon, Left Thumbnail Sidebar, Canvas Designer, and Inspector Sidebar",
   "license": "Apache-2.0",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",
@@ -35,6 +35,11 @@
       "types": "./lib/types/index.d.ts",
       "import": "./lib/es/index.js",
       "require": "./lib/cjs/index.js"
+    },
+    "./worker": {
+      "types": "./lib/types/worker.d.ts",
+      "import": "./lib/es/worker.js",
+      "require": "./lib/cjs/worker.js"
     },
     "./locale/zh-CN": {
       "types": "./lib/types/locale/zh-CN.d.ts",

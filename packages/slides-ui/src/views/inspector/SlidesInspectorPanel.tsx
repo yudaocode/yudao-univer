@@ -24,6 +24,7 @@ import {
   type ISlideTableElement,
   type ISlideTextElement,
   MergeSlideShapesCommand,
+  rebuildSmartArtPresentationShapes,
   ReorderSlideElementLayerCommand,
   ReorderSlideReadingOrderCommand,
   ReplaceSlideSnapshotCommand,
@@ -47,6 +48,9 @@ import {
   type SlideSmartArtLayout,
   type SlideTextWarpPreset,
   type SlideTransitionType,
+  SmartArtDirectionEnum,
+  smartArtDataToItems,
+  smartArtItemsToData,
   UngroupSlideElementsCommand,
   UpdateSlideElementsCommand,
   UpdateSlideLayoutCommand,
@@ -930,6 +934,7 @@ export const SlidesInspectorPanel: React.FC = () => {
                       {(
                         [
                           { mode: 'union', label: '布尔联合' },
+                          { mode: 'combine', label: '布尔组合' },
                           { mode: 'intersect', label: '布尔相交' },
                           { mode: 'subtract', label: '布尔剪除' },
                           { mode: 'fragment', label: '布尔拆分' },
@@ -1464,6 +1469,80 @@ export const SlidesInspectorPanel: React.FC = () => {
                         }
                       />
                     </label>
+
+                    <div className="univer-slides-section-heading" style={{ marginTop: 8 }}>
+                      图表数据系列 (Series)
+                    </div>
+                    {(selectedEl as ISlideChartElement).series.map((ser, sIdx) => (
+                      <div key={`${ser.name}-${sIdx}`} className="univer-slides-smartart-row">
+                        <input
+                          className="univer-slides-input"
+                          placeholder="系列名称"
+                          value={ser.name}
+                          onChange={(e) => {
+                            const nextSeries = Tools.deepClone((selectedEl as ISlideChartElement).series);
+                            nextSeries[sIdx].name = e.target.value;
+                            patchElement({ series: nextSeries } as Partial<ISlideChartElement>);
+                          }}
+                        />
+                        <input
+                          className="univer-slides-input"
+                          placeholder="数值(逗号分隔)"
+                          value={ser.values.join(', ')}
+                          onChange={(e) => {
+                            const nextSeries = Tools.deepClone((selectedEl as ISlideChartElement).series);
+                            nextSeries[sIdx].values = e.target.value
+                              .split(',')
+                              .map((v) => {
+                                const n = Number(v.trim());
+                                return Number.isFinite(n) ? n : 0;
+                              });
+                            patchElement({ series: nextSeries } as Partial<ISlideChartElement>);
+                          }}
+                        />
+                        <input
+                          type="color"
+                          title="系列颜色"
+                          value={ser.color || '#2563eb'}
+                          onChange={(e) => {
+                            const nextSeries = Tools.deepClone((selectedEl as ISlideChartElement).series);
+                            nextSeries[sIdx].color = e.target.value;
+                            patchElement({ series: nextSeries } as Partial<ISlideChartElement>);
+                          }}
+                        />
+                        {(selectedEl as ISlideChartElement).series.length > 1 && (
+                          <button
+                            type="button"
+                            className="univer-slides-mini-btn"
+                            onClick={() => {
+                              const nextSeries = Tools.deepClone(
+                                (selectedEl as ISlideChartElement).series
+                              ).filter((_, idx) => idx !== sIdx);
+                              patchElement({ series: nextSeries } as Partial<ISlideChartElement>);
+                            }}
+                          >
+                            删除
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      className="univer-slides-secondary-btn"
+                      onClick={() => {
+                        const ch = selectedEl as ISlideChartElement;
+                        const nextSeries = [
+                          ...Tools.deepClone(ch.series),
+                          {
+                            name: `系列 ${ch.series.length + 1}`,
+                            values: ch.categories.map((_, idx) => (idx + 1) * 25),
+                          },
+                        ];
+                        patchElement({ series: nextSeries } as Partial<ISlideChartElement>);
+                      }}
+                    >
+                      + 添加数据系列
+                    </button>
                   </div>
                 )}
 
@@ -1475,41 +1554,224 @@ export const SlidesInspectorPanel: React.FC = () => {
                       <select
                         className="univer-slides-select"
                         value={(selectedEl as ISlideSmartArtElement).layout}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const sa = selectedEl as ISlideSmartArtElement;
+                          const nextLayout = e.target.value as SlideSmartArtLayout;
+                          const baseData = smartArtItemsToData({
+                            layout: nextLayout,
+                            items: sa.items,
+                            width: sa.width,
+                            height: sa.height,
+                          });
+                          const synced = rebuildSmartArtPresentationShapes(
+                            baseData,
+                            sa.width,
+                            sa.height
+                          );
                           patchElement({
-                            layout: e.target.value as SlideSmartArtLayout,
-                          } as Partial<ISlideSmartArtElement>)
-                        }
+                            layout: nextLayout,
+                            smartArtData: synced,
+                          } as Partial<ISlideSmartArtElement>);
+                        }}
                       >
                         <option value="process">递进流程 (Process)</option>
                         <option value="cycle">闭环循环 (Cycle)</option>
                         <option value="hierarchy">组织架构 (Hierarchy)</option>
                         <option value="list">分组列表 (List)</option>
                         <option value="pyramid">战略金字塔 (Pyramid)</option>
+                        <option value="matrix">四象限矩阵 (Matrix)</option>
+                        <option value="funnel">转化漏斗 (Funnel)</option>
+                        <option value="timeline">里程碑时间轴 (Timeline)</option>
+                      </select>
+                    </label>
+
+                    <label className="univer-slides-field-row">
+                      <span>排列方向</span>
+                      <select
+                        className="univer-slides-select"
+                        value={
+                          (selectedEl as ISlideSmartArtElement).smartArtData?.direction ??
+                          SmartArtDirectionEnum.LeftToRight
+                        }
+                        onChange={(e) => {
+                          const sa = selectedEl as ISlideSmartArtElement;
+                          const dir = e.target.value as SmartArtDirectionEnum;
+                          const baseData =
+                            sa.smartArtData ??
+                            smartArtItemsToData({
+                              layout: sa.layout,
+                              items: sa.items,
+                              width: sa.width,
+                              height: sa.height,
+                            });
+                          baseData.direction = dir;
+                          const synced = rebuildSmartArtPresentationShapes(
+                            baseData,
+                            sa.width,
+                            sa.height
+                          );
+                          patchElement({
+                            smartArtData: synced,
+                            items: smartArtDataToItems(synced),
+                          } as Partial<ISlideSmartArtElement>);
+                        }}
+                      >
+                        <option value="leftToRight">从左到右 (LTR)</option>
+                        <option value="rightToLeft">从右到左 (RTL)</option>
                       </select>
                     </label>
 
                     {(selectedEl as ISlideSmartArtElement).items.map((item, idx) => (
-                      <div key={item.id} className="univer-slides-smartart-row">
-                        <input
-                          className="univer-slides-input"
-                          value={item.title}
-                          onChange={(e) => {
-                            const nextItems = Tools.deepClone((selectedEl as ISlideSmartArtElement).items);
-                            nextItems[idx].title = e.target.value;
-                            patchElement({ items: nextItems } as Partial<ISlideSmartArtElement>);
-                          }}
-                        />
-                        <input
-                          className="univer-slides-input"
-                          placeholder="副标题"
-                          value={item.subtitle ?? ''}
-                          onChange={(e) => {
-                            const nextItems = Tools.deepClone((selectedEl as ISlideSmartArtElement).items);
-                            nextItems[idx].subtitle = e.target.value;
-                            patchElement({ items: nextItems } as Partial<ISlideSmartArtElement>);
-                          }}
-                        />
+                      <div key={item.id} className="univer-slides-smartart-node-group">
+                        <div className="univer-slides-smartart-row">
+                          <input
+                            className="univer-slides-input"
+                            value={item.title}
+                            onChange={(e) => {
+                              const sa = selectedEl as ISlideSmartArtElement;
+                              const nextItems = Tools.deepClone(sa.items);
+                              nextItems[idx].title = e.target.value;
+                              const synced = smartArtItemsToData({
+                                layout: sa.layout,
+                                items: nextItems,
+                                width: sa.width,
+                                height: sa.height,
+                              });
+                              patchElement({
+                                items: nextItems,
+                                smartArtData: synced,
+                              } as Partial<ISlideSmartArtElement>);
+                            }}
+                          />
+                          <input
+                            className="univer-slides-input"
+                            placeholder="副标题"
+                            value={item.subtitle ?? ''}
+                            onChange={(e) => {
+                              const sa = selectedEl as ISlideSmartArtElement;
+                              const nextItems = Tools.deepClone(sa.items);
+                              nextItems[idx].subtitle = e.target.value;
+                              const synced = smartArtItemsToData({
+                                layout: sa.layout,
+                                items: nextItems,
+                                width: sa.width,
+                                height: sa.height,
+                              });
+                              patchElement({
+                                items: nextItems,
+                                smartArtData: synced,
+                              } as Partial<ISlideSmartArtElement>);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="univer-slides-mini-btn"
+                            title="降级为上一节点子项 (Demote)"
+                            disabled={idx === 0}
+                            onClick={() => {
+                              if (idx === 0) return;
+                              const sa = selectedEl as ISlideSmartArtElement;
+                              const nextItems = Tools.deepClone(sa.items);
+                              const [moved] = nextItems.splice(idx, 1);
+                              nextItems[idx - 1].children = [
+                                ...(nextItems[idx - 1].children ?? []),
+                                moved,
+                              ];
+                              const synced = smartArtItemsToData({
+                                layout: sa.layout,
+                                items: nextItems,
+                                width: sa.width,
+                                height: sa.height,
+                              });
+                              patchElement({
+                                items: nextItems,
+                                smartArtData: synced,
+                              } as Partial<ISlideSmartArtElement>);
+                            }}
+                          >
+                            降级
+                          </button>
+                          {(selectedEl as ISlideSmartArtElement).items.length > 1 && (
+                            <button
+                              type="button"
+                              className="univer-slides-mini-btn"
+                              onClick={() => {
+                                const sa = selectedEl as ISlideSmartArtElement;
+                                const nextItems = Tools.deepClone(sa.items).filter(
+                                  (_, i) => i !== idx
+                                );
+                                const synced = smartArtItemsToData({
+                                  layout: sa.layout,
+                                  items: nextItems,
+                                  width: sa.width,
+                                  height: sa.height,
+                                });
+                                patchElement({
+                                  items: nextItems,
+                                  smartArtData: synced,
+                                } as Partial<ISlideSmartArtElement>);
+                              }}
+                            >
+                              删除
+                            </button>
+                          )}
+                        </div>
+                        {(item.children ?? []).map((child, cIdx) => (
+                          <div
+                            key={child.id}
+                            className="univer-slides-smartart-row"
+                            style={{ paddingLeft: 16 }}
+                          >
+                            <input
+                              className="univer-slides-input"
+                              value={child.title}
+                              onChange={(e) => {
+                                const sa = selectedEl as ISlideSmartArtElement;
+                                const nextItems = Tools.deepClone(sa.items);
+                                if (nextItems[idx]?.children?.[cIdx]) {
+                                  nextItems[idx].children![cIdx].title = e.target.value;
+                                }
+                                const synced = smartArtItemsToData({
+                                  layout: sa.layout,
+                                  items: nextItems,
+                                  width: sa.width,
+                                  height: sa.height,
+                                });
+                                patchElement({
+                                  items: nextItems,
+                                  smartArtData: synced,
+                                } as Partial<ISlideSmartArtElement>);
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="univer-slides-mini-btn"
+                              title="升级为顶级节点 (Promote)"
+                              onClick={() => {
+                                const sa = selectedEl as ISlideSmartArtElement;
+                                const nextItems = Tools.deepClone(sa.items);
+                                const children = nextItems[idx].children ?? [];
+                                const [promoted] = children.splice(cIdx, 1);
+                                nextItems[idx].children = children;
+                                if (promoted) {
+                                  nextItems.splice(idx + 1, 0, promoted);
+                                }
+                                const synced = smartArtItemsToData({
+                                  layout: sa.layout,
+                                  items: nextItems,
+                                  width: sa.width,
+                                  height: sa.height,
+                                });
+                                patchElement({
+                                  items: nextItems,
+                                  smartArtData: synced,
+                                } as Partial<ISlideSmartArtElement>);
+                              }}
+                            >
+                              升级
+                            </button>
+                          </div>
+                        ))}
                       </div>
                     ))}
 
@@ -1517,11 +1779,21 @@ export const SlidesInspectorPanel: React.FC = () => {
                       type="button"
                       className="univer-slides-secondary-btn"
                       onClick={() => {
+                        const sa = selectedEl as ISlideSmartArtElement;
                         const nextItems = [
-                          ...Tools.deepClone((selectedEl as ISlideSmartArtElement).items),
+                          ...Tools.deepClone(sa.items),
                           { id: `sa-${generateRandomId(4)}`, title: '新阶段节点', subtitle: '关键动作' },
                         ];
-                        patchElement({ items: nextItems } as Partial<ISlideSmartArtElement>);
+                        const synced = smartArtItemsToData({
+                          layout: sa.layout,
+                          items: nextItems,
+                          width: sa.width,
+                          height: sa.height,
+                        });
+                        patchElement({
+                          items: nextItems,
+                          smartArtData: synced,
+                        } as Partial<ISlideSmartArtElement>);
                       }}
                     >
                       + 添加图示节点
@@ -1540,6 +1812,16 @@ export const SlidesInspectorPanel: React.FC = () => {
                         value={(selectedEl as ISlideTableElement).datasetLoopCode ?? ''}
                         onChange={(e) =>
                           patchElement({ datasetLoopCode: e.target.value } as Partial<ISlideTableElement>)
+                        }
+                      />
+                    </label>
+                    <label className="univer-slides-field-row">
+                      <span>表头填充色</span>
+                      <input
+                        type="color"
+                        value={(selectedEl as ISlideTableElement).headerBg || snapshot.theme.colors.primary}
+                        onChange={(e) =>
+                          patchElement({ headerBg: e.target.value } as Partial<ISlideTableElement>)
                         }
                       />
                     </label>
@@ -1581,6 +1863,53 @@ export const SlidesInspectorPanel: React.FC = () => {
                         }}
                       >
                         + 添加列
+                      </button>
+                      <button
+                        type="button"
+                        className="univer-slides-mini-btn"
+                        disabled={(selectedEl as ISlideTableElement).cols < 2}
+                        onClick={() => {
+                          const tbl = selectedEl as ISlideTableElement;
+                          if (tbl.cols < 2) return;
+                          const targetRow =
+                            selection.editingTableCell?.elementId === tbl.id
+                              ? selection.editingTableCell.row
+                              : 0;
+                          const nextCells = Tools.deepClone(tbl.cells);
+                          for (let c = 0; c < tbl.cols; c++) {
+                            if (!nextCells[targetRow]?.[c]) continue;
+                            if (c === 0) {
+                              nextCells[targetRow][c].colSpan = tbl.cols;
+                              nextCells[targetRow][c].rowSpan = 1;
+                              delete nextCells[targetRow][c].mergedInto;
+                            } else {
+                              delete nextCells[targetRow][c].colSpan;
+                              delete nextCells[targetRow][c].rowSpan;
+                              nextCells[targetRow][c].mergedInto = { r: targetRow, c: 0 };
+                            }
+                          }
+                          patchElement({ cells: nextCells } as Partial<ISlideTableElement>);
+                        }}
+                      >
+                        合并单元格
+                      </button>
+                      <button
+                        type="button"
+                        className="univer-slides-mini-btn"
+                        onClick={() => {
+                          const tbl = selectedEl as ISlideTableElement;
+                          const nextCells = Tools.deepClone(tbl.cells);
+                          for (const row of nextCells) {
+                            for (const c of row) {
+                              delete c.rowSpan;
+                              delete c.colSpan;
+                              delete c.mergedInto;
+                            }
+                          }
+                          patchElement({ cells: nextCells } as Partial<ISlideTableElement>);
+                        }}
+                      >
+                        拆分单元格
                       </button>
                     </div>
                   </div>

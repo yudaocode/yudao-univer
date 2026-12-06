@@ -344,6 +344,17 @@ export function layoutBoardMindmap(
     }
   }
 
+  for (const node of Object.values(mindmapNodes)) {
+    node.transform = {
+      ...(node.transform ?? {}),
+      left: node.x,
+      top: node.y,
+      width: node.width,
+      height: node.height,
+      rotation: node.rotation ?? node.transform?.rotation ?? 0,
+    };
+  }
+
   if (isArrayInput) {
     return clonedList;
   }

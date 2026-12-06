@@ -54,3 +54,43 @@ export class UniverPdfsUIPlugin extends Plugin {
     this._injector.get(PdfsUIController);
   }
 }
+
+export const PDF_MOBILE_VIEWER_MENU_POSITION = 'pdf.mobile.viewer.menu' as const;
+export const PDF_MOBILE_EDITOR_MENU_POSITION = 'pdf.mobile.editor.menu' as const;
+
+export const UNIVER_PDFS_MOBILE_UI_PLUGIN_NAME = 'UNIVER_PDFS_MOBILE_UI_PLUGIN';
+
+@DependentOn(UniverRenderEnginePlugin, UniverPdfsPlugin)
+export class UniverPdfsMobileUIPlugin extends UniverPdfsUIPlugin {
+  static override pluginName = UNIVER_PDFS_MOBILE_UI_PLUGIN_NAME;
+}
+
+export const UNIVER_PDFS_PRINT_PLUGIN_NAME = 'UNIVER_PDFS_PRINT_PLUGIN';
+
+export class UniverPdfsPrintPlugin extends Plugin {
+  static override pluginName = UNIVER_PDFS_PRINT_PLUGIN_NAME;
+  static override packageName = '@yudaocode/univer-pdfs-ui';
+  static override type = UniverInstanceType.UNIVER_PDF;
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+export const UNIVER_PDFS_MOBILE_PRINT_PLUGIN_NAME = 'UNIVER_PDFS_MOBILE_PRINT_PLUGIN';
+
+export class UniverPdfsMobilePrintPlugin extends Plugin {
+  static override pluginName = UNIVER_PDFS_MOBILE_PRINT_PLUGIN_NAME;
+  static override packageName = '@yudaocode/univer-pdfs-ui';
+  static override type = UniverInstanceType.UNIVER_PDF;
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}

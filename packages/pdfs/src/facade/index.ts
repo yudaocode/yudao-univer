@@ -30,7 +30,12 @@ export {
   FPdfTextSpan,
   type IFPdfTextSpanSource,
   type IPdfImageBuilderInfo,
+  type IPdfListItemInput,
+  type IPdfListItemSnapshot,
+  type IPdfParagraphBlockSnapshot,
   type IPdfTableFacadeStyle,
+  type IPdfTextRange,
+  normalizeFacadeTextStylePatch,
   wrapPdfElementFacade,
 } from './f-pdf-elements';
 export {
@@ -47,5 +52,7 @@ export {
   type IFUniverPdfsMixin,
   type IImportPdfToSnapshotOptions,
   type IImportPdfToUnitIdOptions,
+  type ISnapshotBlockJson,
+  type ISnapshotBlockJsonResponse,
   type PdfAppendSource,
 } from './f-univer';

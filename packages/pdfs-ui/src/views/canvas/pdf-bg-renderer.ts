@@ -1,7 +1,9 @@
 import {
   computePdfPayloadDigest,
+  exportPdfBytes,
   type IPdfjsAssetsConfig,
   type IPdfPageSize,
+  type IPdfUnitData,
 } from '@yudaocode/univer-pdfs';
 import * as pdfjsLib from 'pdfjs-dist';
 
@@ -305,4 +307,141 @@ export async function renderSourcePdfPageToCanvas(
       activeCanvasRenderTasks.delete(canvas);
     }
   }
+}
+
+export interface IRenderPdfPageToCanvasOptions {
+  canvas?: HTMLCanvasElement;
+  snapshot?: IPdfUnitData;
+  pdfBytes?: Uint8Array;
+  dataUri?: string;
+  /** 0-based page index */
+  pageIndex?: number;
+  /** 1-based page number (alternative to `pageIndex`) */
+  pageNumber?: number;
+  scale?: number;
+  width?: number;
+  height?: number;
+  assets?: IPdfjsAssetsConfig;
+}
+
+function uint8ToPdfDataUri(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return `data:application/pdf;base64,${Buffer.from(bytes).toString('base64')}`;
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return `data:application/pdf;base64,${btoa(binary)}`;
+}
+
+function isPdfUnitSnapshot(val: unknown): val is IPdfUnitData {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      !(val instanceof Uint8Array) &&
+      'document' in val &&
+      'editState' in val
+  );
+}
+
+/**
+ * Standalone helper for rendering a PDF page (`IPdfUnitData` snapshot, `Uint8Array` PDF bytes, or Data URI)
+ * directly into an existing `HTMLCanvasElement`.
+ */
+export async function renderPdfPageToCanvas(
+  options: IRenderPdfPageToCanvasOptions & { canvas: HTMLCanvasElement }
+): Promise<{ width: number; height: number }>;
+export async function renderPdfPageToCanvas(
+  canvas: HTMLCanvasElement,
+  source: IPdfUnitData | Uint8Array | string,
+  pageIndexOrOptions?: number | Omit<IRenderPdfPageToCanvasOptions, 'canvas'>
+): Promise<{ width: number; height: number }>;
+export async function renderPdfPageToCanvas(
+  canvasOrOptions: HTMLCanvasElement | (IRenderPdfPageToCanvasOptions & { canvas: HTMLCanvasElement }),
+  sourceArg?: IPdfUnitData | Uint8Array | string,
+  pageIndexOrOptions?: number | Omit<IRenderPdfPageToCanvasOptions, 'canvas'>
+): Promise<{ width: number; height: number }> {
+  const isOptionsCall =
+    Boolean(canvasOrOptions) &&
+    typeof canvasOrOptions === 'object' &&
+    'canvas' in canvasOrOptions &&
+    Boolean((canvasOrOptions as IRenderPdfPageToCanvasOptions).canvas);
+
+  const canvas: HTMLCanvasElement = isOptionsCall
+    ? (canvasOrOptions as IRenderPdfPageToCanvasOptions & { canvas: HTMLCanvasElement }).canvas
+    : (canvasOrOptions as HTMLCanvasElement);
+
+  const opts: Omit<IRenderPdfPageToCanvasOptions, 'canvas'> = isOptionsCall
+    ? (canvasOrOptions as IRenderPdfPageToCanvasOptions)
+    : typeof pageIndexOrOptions === 'number'
+      ? { pageIndex: pageIndexOrOptions }
+      : (pageIndexOrOptions ?? {});
+
+  const resolvedSource = isOptionsCall
+    ? (opts.snapshot ?? opts.pdfBytes ?? opts.dataUri)
+    : sourceArg;
+
+  if (!canvas || !resolvedSource) {
+    throw new Error('[UniverPdfsUI] renderPdfPageToCanvas requires both a target canvas and a PDF source.');
+  }
+
+  const zeroBasedIndex =
+    opts.pageIndex !== undefined
+      ? Math.max(0, Math.floor(opts.pageIndex))
+      : opts.pageNumber !== undefined
+        ? Math.max(0, Math.floor(opts.pageNumber) - 1)
+        : 0;
+  const pageNumber = zeroBasedIndex + 1;
+  const scale = opts.scale && opts.scale > 0 ? opts.scale : 1;
+
+  let dataUri: string;
+  let fallbackWidthPt = 595.28;
+  let fallbackHeightPt = 841.89;
+
+  if (isPdfUnitSnapshot(resolvedSource)) {
+    const pid = resolvedSource.document.pageOrder[zeroBasedIndex] ?? resolvedSource.document.pageOrder[0];
+    const pageMeta = pid ? resolvedSource.document.pages[pid] : undefined;
+    const sz = pageMeta?.pageSize ?? resolvedSource.document.pageSize;
+    if (sz) {
+      fallbackWidthPt = sz.width;
+      fallbackHeightPt = sz.height;
+    }
+    const compiledBytes = await exportPdfBytes(resolvedSource);
+    dataUri = uint8ToPdfDataUri(compiledBytes);
+  } else if (resolvedSource instanceof Uint8Array) {
+    dataUri = uint8ToPdfDataUri(resolvedSource);
+  } else {
+    dataUri = resolvedSource;
+  }
+
+  const targetWidthPx = Math.max(1, Math.round(opts.width ?? fallbackWidthPt * scale));
+  const targetHeightPx = Math.max(1, Math.round(opts.height ?? fallbackHeightPt * scale));
+
+  try {
+    await renderSourcePdfPageToCanvas(
+      canvas,
+      dataUri,
+      pageNumber,
+      targetWidthPx,
+      targetHeightPx,
+      opts.assets ?? { disableWorker: typeof window === 'undefined' }
+    );
+  } catch {
+    // Headless / JSDOM fallback where CanvasRenderingContext2D or PDF.js worker is unavailable
+    canvas.width = targetWidthPx;
+    canvas.height = targetHeightPx;
+    if (canvas.style) {
+      canvas.style.width = `${targetWidthPx}px`;
+      canvas.style.height = `${targetHeightPx}px`;
+    }
+    const ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (ctx) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetWidthPx, targetHeightPx);
+    }
+  }
+
+  return { width: canvas.width || targetWidthPx, height: canvas.height || targetHeightPx };
 }

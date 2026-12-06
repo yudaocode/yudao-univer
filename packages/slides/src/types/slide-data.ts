@@ -1,3 +1,40 @@
+import type { IDocumentData } from '@univerjs/core';
+import type {
+  IBasicShapeData,
+  IChartErrorBars,
+  IChartResourceSnapshot,
+  IFrozenSlideTableTheme,
+  IObjectPermissionPolicy,
+  IShapeData,
+  IShapeLineStyle,
+  ISlideChartDataSource,
+  ISlideChartInfo,
+  ISlideDrawingTransform,
+  ISlideGradientStop,
+  ISlideHandoutMasterPage,
+  ISlideHeaderFooterData,
+  ISlideLayoutPage,
+  ISlideMasterPage,
+  ISlideNotesMasterPage,
+  ISlidePageSize,
+  ISlidePlaceholderData,
+  ISlidePresentationBackgroundGraphic,
+  ISlideResourceEntry,
+  ISlideTableCellStyle,
+  ISlideTableStyleOptions,
+  ISlideThemeData,
+  ISmartArtData,
+  ISmartArtShapeData,
+  PageTypeEnum,
+  ShapeTypeEnum,
+  SlideCustomData,
+  SlideTransitionDirectionEnum,
+  SlideTransitionSpeedEnum,
+  SlideTransitionTypeEnum,
+} from './pro-enums-and-types';
+
+export * from './pro-enums-and-types';
+
 export const UNIVER_SLIDE_SCHEMA = 'univer.slide.v1' as const;
 export const UNIVER_SLIDE_SCHEMA_VERSION = 1 as const;
 
@@ -155,13 +192,20 @@ export interface ISlidePlaceholderSlot {
 }
 
 export interface ISlideBackground {
-  type: 'solid' | 'gradient' | 'image';
+  type: 'none' | 'solid' | 'gradient' | 'image' | 'pattern';
   color?: string;
+  alpha?: number;
   gradientFrom?: string;
   gradientTo?: string;
   gradientAngleDeg?: number;
+  angle?: number;
+  stops?: ISlideGradientStop[];
   imageSrc?: string;
+  source?: string;
   imageOpacity?: number;
+  pattern?: string;
+  foregroundColor?: string;
+  backgroundColor?: string;
 }
 
 export interface ISlideMaster {
@@ -171,6 +215,7 @@ export interface ISlideMaster {
   accentBar?: boolean;
   footerText?: string;
   masterElements?: ISlideElement[];
+  backgroundGraphics?: ISlidePresentationBackgroundGraphic[];
 }
 
 export interface ISlideLayout {
@@ -195,6 +240,10 @@ export type SlideTransitionType =
   | 'fade'
   | 'push'
   | 'wipe'
+  | 'cut'
+  | 'cover'
+  | 'uncover'
+  | 'reveal'
   | 'split'
   | 'zoom'
   | 'morph';
@@ -202,10 +251,14 @@ export type SlideTransitionType =
 export type SlideDirection = 'left' | 'right' | 'up' | 'down';
 
 export interface ISlideTransition {
-  type: SlideTransitionType;
-  direction?: SlideDirection;
+  type: SlideTransitionType | SlideTransitionTypeEnum;
+  direction?: SlideDirection | SlideTransitionDirectionEnum;
   durationMs?: number;
+  duration?: number;
   advanceAfterMs?: number;
+  advanceAfterTime?: number;
+  advanceOnClick?: boolean;
+  speed?: SlideTransitionSpeedEnum;
 }
 
 export type SlideAnimationCategory = 'entrance' | 'emphasis' | 'exit' | 'motionPath';
@@ -668,6 +721,7 @@ export interface ISlideElementBase {
   id: string;
   type: SlideElementType;
   name?: string;
+  description?: string;
   morphName?: string;
   action?: ISlideElementAction;
   altText?: string;
@@ -680,8 +734,14 @@ export interface ISlideElementBase {
   opacity?: number;
   locked?: boolean;
   hidden?: boolean;
+  visible?: boolean;
+  selectable?: boolean;
+  transform?: ISlideDrawingTransform;
+  shapeData?: IShapeData;
   placeholderRole?: SlidePlaceholderRole;
+  placeholder?: ISlidePlaceholderData;
   datasetBinding?: string;
+  custom?: SlideCustomData;
 }
 
 export interface ISlideTextRun {
@@ -770,12 +830,13 @@ export type SlideShapeKind =
   | 'plus'
   | 'custom';
 
-export type SlideShapeBooleanMode = 'union' | 'intersect' | 'subtract' | 'fragment';
+export type SlideShapeBooleanMode = 'union' | 'combine' | 'intersect' | 'subtract' | 'fragment';
 
 export interface ISlideShapeElement extends ISlideElementBase {
   type: 'shape';
   shapeType: SlideShapeKind;
   fillColor: string;
+  fillOpacity?: number;
   gradientFrom?: string;
   gradientTo?: string;
   strokeColor: string;
@@ -791,6 +852,7 @@ export interface ISlideShapeElement extends ISlideElementBase {
   fontWeight?: 'normal' | 'bold';
   textAlign?: 'left' | 'center' | 'right';
   textWarp?: SlideTextWarpPreset;
+  shapeData?: IShapeData;
 }
 
 export type SlideConnectorKind = 'straight' | 'elbow' | 'curved';
@@ -798,8 +860,11 @@ export type SlideConnectorKind = 'straight' | 'elbow' | 'curved';
 export interface ISlideConnectorElement extends ISlideElementBase {
   type: 'connector';
   connectorType: SlideConnectorKind;
+  routing?: SlideConnectorKind;
   fromElementId?: string;
   toElementId?: string;
+  fromPort?: 'top' | 'left' | 'bottom' | 'right';
+  toPort?: 'top' | 'left' | 'bottom' | 'right';
   startX?: number;
   startY?: number;
   endX?: number;
@@ -814,18 +879,23 @@ export interface ISlideConnectorElement extends ISlideElementBase {
 }
 
 export interface ISlideImageCrop {
-  top: number;
-  right: number;
-  bottom: number;
-  left: number;
+  top?: number;
+  right?: number;
+  bottom?: number;
+  left?: number;
 }
 
 export interface ISlideImageElement extends ISlideElementBase {
   type: 'image' | 'svg';
   src: string;
+  source?: string;
+  imageSourceType?: string | number;
   svgContent?: string;
   fit?: 'contain' | 'cover' | 'fill';
   crop?: ISlideImageCrop;
+  prstGeom?: ShapeTypeEnum;
+  adjustValues?: Record<string, number>;
+  shapeData?: IShapeData;
   borderRadius?: number;
   altText?: string;
 }
@@ -834,6 +904,9 @@ export interface ISlideTableCell {
   text: string;
   bold?: boolean;
   italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  fontFamily?: string;
   color?: string;
   bg?: string;
   fontSize?: number;
@@ -842,10 +915,13 @@ export interface ISlideTableCell {
   rowSpan?: number;
   colSpan?: number;
   mergedInto?: { r: number; c: number };
+  style?: ISlideTableCellStyle;
+  textData?: IDocumentData;
 }
 
 export interface ISlideTableElement extends ISlideElementBase {
   type: 'table';
+  tableId?: string;
   rows: number;
   cols: number;
   colWidths: number[];
@@ -856,6 +932,11 @@ export interface ISlideTableElement extends ISlideElementBase {
   headerColor?: string;
   borderColor?: string;
   zebraBg?: string;
+  styleId?: string | null;
+  options?: ISlideTableStyleOptions;
+  tableOptions?: ISlideTableStyleOptions;
+  frozenTheme?: IFrozenSlideTableTheme;
+  placeholder?: ISlidePlaceholderData;
   datasetLoopCode?: string;
 }
 
@@ -930,20 +1011,37 @@ export interface ISlideChartValueFieldBinding {
 
 export interface ISlideChartElement extends ISlideElementBase {
   type: 'chart';
+  chartId?: string;
   chartType: SlideChartType;
   title?: string;
+  subtitle?: string;
   categories: string[];
   series: ISlideChartSeries[];
   colors?: string[];
   showLegend?: boolean;
+  legendPosition?: 'top' | 'bottom' | 'left' | 'right';
   showGrid?: boolean;
   showValues?: boolean;
+  placeholder?: ISlidePlaceholderData;
+  stroke?: IShapeLineStyle;
+  errorBars?: IChartErrorBars[];
+  dataSource?: ISlideChartDataSource;
+  chartResource?: IChartResourceSnapshot;
+  chartInfo?: ISlideChartInfo;
   datasetCode?: string;
   categoryField?: string;
   valueFields?: ISlideChartValueFieldBinding[];
 }
 
-export type SlideSmartArtLayout = 'process' | 'cycle' | 'hierarchy' | 'list' | 'pyramid';
+export type SlideSmartArtLayout =
+  | 'process'
+  | 'cycle'
+  | 'hierarchy'
+  | 'list'
+  | 'pyramid'
+  | 'matrix'
+  | 'funnel'
+  | 'timeline';
 
 export interface ISlideSmartArtItem {
   id: string;
@@ -959,6 +1057,8 @@ export interface ISlideSmartArtElement extends ISlideElementBase {
   items: ISlideSmartArtItem[];
   title?: string;
   accentColor?: string;
+  smartArtData?: ISmartArtData;
+  shapeData?: IShapeData;
 }
 
 export interface ISlideCodeBlockElement extends ISlideElementBase {
@@ -1050,6 +1150,10 @@ export interface ISlideDeckPermissionConfig {
   lockedElementIds?: string[];
   allowedEditors?: string[];
   currentActor?: string;
+  unitPermissions?: Record<string, boolean>;
+  points?: Record<string, boolean>;
+  masterViewLocked?: boolean;
+  objectPolicies?: Record<string, IObjectPermissionPolicy>;
 }
 
 export type SlideFindMatchTarget = 'element' | 'tableCell' | 'smartArt' | 'notes';
@@ -1160,9 +1264,19 @@ export interface ISlideShowSettings {
 
 export interface ISlidePage {
   id: string;
+  pageType?: PageTypeEnum.Slide | string;
   title: string;
+  name?: string;
   layoutId: string;
+  layoutPageId?: string;
+  masterPageId?: string;
+  themeId?: string;
+  pageSize?: ISlidePageSize;
+  headerFooter?: ISlideHeaderFooterData;
+  showMasterSp?: boolean;
   hidden?: boolean;
+  skipped?: boolean;
+  visible?: boolean;
   showSlideNumber?: boolean;
   speakerNotes?: string;
   background?: ISlideBackground;
@@ -1172,6 +1286,7 @@ export interface ISlidePage {
   readingOrder?: string[];
   elements: Record<string, ISlideElement>;
   comments?: ISlideCommentThread[];
+  custom?: SlideCustomData;
 }
 
 export interface ISlideUnitData {
@@ -1180,15 +1295,32 @@ export interface ISlideUnitData {
   id: string;
   name: string;
   rev: number;
+  appVersion?: string;
+  locale?: string;
+  zoomRatio?: number;
   activeSlideId: string;
   slideSize: ISlideSize;
+  defaultPageSize?: ISlidePageSize;
   theme: ISlideTheme;
+  themes?: Record<string, ISlideThemeData>;
   masters: ISlideMaster[];
+  masterPageOrder?: string[];
+  masterPages?: Record<string, ISlideMasterPage>;
   layouts: ISlideLayout[];
+  layoutPageOrder?: string[];
+  layoutPages?: Record<string, ISlideLayoutPage>;
+  handoutMasterPageOrder?: string[];
+  handoutMasterPages?: Record<string, ISlideHandoutMasterPage>;
+  notesMasterPageOrder?: string[];
+  notesMasterPages?: Record<string, ISlideNotesMasterPage>;
+  transitionRecords?: Record<string, ISlideTransition>;
+  slideTransitionRefs?: Record<string, string>;
+  resources?: ISlideResourceEntry[];
   sections: ISlideSection[];
   slideOrder: string[];
   slides: Record<string, ISlidePage>;
   slideshowSettings?: ISlideShowSettings;
   permissions?: ISlideDeckPermissionConfig;
   metadata?: Record<string, unknown>;
+  custom?: SlideCustomData;
 }

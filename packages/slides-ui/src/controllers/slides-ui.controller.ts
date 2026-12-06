@@ -7,16 +7,23 @@ import {
   ISidebarService,
   IUIPartsService,
 } from '@univerjs/ui';
+import { ISlideSelectionService } from '@yudaocode/univer-slides';
 import { SLIDE_ICON_MAP } from '../icons/slides-icons';
 import {
   AdjustSlidesZoomOperation,
   ExportSlidesImagesOperation,
   ExportSlidesPdfOperation,
   ExportSlidesPptxOperation,
+  GoToSlidePresentationOperation,
   ImportSlidesPptxOperation,
+  NextSlidePresentationOperation,
+  OpenSlidesPrintDialogOperation,
   openSlidesInspectorSidebar,
+  PreviousSlidePresentationOperation,
   SLIDES_INSPECTOR_COMPONENT_KEY,
+  StartSlidePresentationOperation,
   StartSlideShowOperation,
+  StopSlidePresentationOperation,
   ToggleSlideMasterViewOperation,
   ToggleSlidesFindReplaceOperation,
   ToggleSlidesGridOperation,
@@ -31,9 +38,21 @@ import { SlidesPresenterAndModalsHost } from '../views/presenter/SlidesPresenter
 import { SlidesCanvasStage } from '../views/stage/SlidesCanvasStage';
 import { slidesMenuSchema, slidesRootMenuExtension } from './menu.schema';
 
+export type MergeShapeFontResolver = (
+  font: string,
+  unitId: string,
+  text: string
+) => ArrayBuffer | undefined | Promise<ArrayBuffer | undefined>;
+
 export interface IUniverSlidesUIConfig {
   /** Whether to open the right inspector sidebar automatically when the workbench loads */
   defaultOpenInspector?: boolean;
+  /** Controls whether interactive slide editing UI & Ribbon menus are enabled (`true` by default; `false` enters viewer mode) */
+  editor?: {
+    enabled?: boolean;
+  };
+  /** Optional custom font binary resolver used when converting text boxes to vector paths during Shape Merge */
+  mergeShapeFontResolver?: MergeShapeFontResolver;
 }
 
 export class SlidesUIController extends Disposable {
@@ -45,18 +64,24 @@ export class SlidesUIController extends Disposable {
     @IMenuManagerService private readonly _menuManagerService: IMenuManagerService,
     @IUIPartsService private readonly _uiPartsService: IUIPartsService,
     @ISidebarService private readonly _sidebarService: ISidebarService,
+    @ISlideSelectionService private readonly _selectionService: ISlideSelectionService,
     @Inject(ComponentManager) private readonly _componentManager: ComponentManager,
     @Inject(IconManager) private readonly _iconManager: IconManager
   ) {
     super();
 
+    const editorEnabled = this._config.editor?.enabled !== false;
+    this._selectionService.setEditorEnabled(editorEnabled);
+
     this._initIcons();
     this._initComponents();
     this._initOperations();
-    this._initMenus();
+    if (editorEnabled) {
+      this._initMenus();
+    }
     this._initWorkbenchParts();
 
-    if (this._config.defaultOpenInspector) {
+    if (editorEnabled && this._config.defaultOpenInspector) {
       this._openInspectorTimer = setTimeout(() => {
         this._openInspectorTimer = null;
         if (!this._disposed) {
@@ -74,6 +99,10 @@ export class SlidesUIController extends Disposable {
     }
   }
 
+  getConfig(): Partial<IUniverSlidesUIConfig> {
+    return this._config;
+  }
+
   private _initIcons(): void {
     this.disposeWithMe(this._iconManager.register(SLIDE_ICON_MAP));
   }
@@ -89,6 +118,12 @@ export class SlidesUIController extends Disposable {
       ToggleSlidesInspectorOperation,
       ToggleSlidesFindReplaceOperation,
       StartSlideShowOperation,
+      StartSlidePresentationOperation,
+      NextSlidePresentationOperation,
+      PreviousSlidePresentationOperation,
+      GoToSlidePresentationOperation,
+      StopSlidePresentationOperation,
+      OpenSlidesPrintDialogOperation,
       AdjustSlidesZoomOperation,
       ToggleSlidesGridOperation,
       ToggleSlidesSnapOperation,

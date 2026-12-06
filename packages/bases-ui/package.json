@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-bases-ui",
-  "version": "1.6.301",
+  "version": "1.6.302",
   "description": "Univer Bases relational multi-dimensional table unit model, 20+ field types, formula/rollup/lookup engine, commands, and XLSX/CSV codecs — React workbench UI plugin",
   "license": "Apache-2.0",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",
@@ -39,6 +39,11 @@
       "types": "./lib/types/index.d.ts",
       "import": "./lib/es/index.js",
       "require": "./lib/cjs/index.js"
+    },
+    "./facade": {
+      "types": "./lib/types/facade/index.d.ts",
+      "import": "./lib/es/facade/index.js",
+      "require": "./lib/cjs/facade/index.js"
     },
     "./locale/zh-CN": {
       "types": "./lib/types/locale/zh-CN.d.ts",

@@ -23,6 +23,7 @@ import {
   getBoardResourceItem,
   instantiateBoardElementFromResource,
 } from '../../presets/board-resources-and-templates';
+import { syncBoardSnapshotHierarchy } from '../../presets/board-element-factories';
 import { IBoardSelectionService } from '../../services/board-selection.service';
 import {
   type BoardElementType,
@@ -111,6 +112,7 @@ export interface IAddBoardElementsCommandParams {
   elements?: Array<Partial<IBoardElement> & { type: BoardElementType }>;
   element?: Partial<IBoardElement> & { type: BoardElementType };
   selectAdded?: boolean;
+  placement?: 'front' | 'back' | 'forward' | 'backward';
 }
 
 export const AddBoardElementsCommand: ICommand<IAddBoardElementsCommandParams> = {
@@ -125,22 +127,55 @@ export const AddBoardElementsCommand: ICommand<IAddBoardElementsCommandParams> =
 
     const beforeSnapshot = unit.save();
     const afterSnapshot = unit.save();
+    if (beforeSnapshot.permissions?.readOnly) {
+      return false;
+    }
+
     const createdIds: string[] = [];
 
     for (const raw of rawList) {
       const full = createDefaultBoardElement(raw.type, raw as Partial<IBoardElement> & Record<string, unknown>);
+      // Preserve additional Pro fields passed on raw element objects (e.g. shapeData, connectorData, containerData, tableData, chartData)
+      if ('shapeData' in raw && raw.shapeData !== undefined) {
+        (full as unknown as Record<string, unknown>).shapeData = Tools.deepClone(raw.shapeData);
+      }
+      if ('connectorData' in raw && raw.connectorData !== undefined) {
+        (full as unknown as Record<string, unknown>).connectorData = Tools.deepClone(raw.connectorData);
+      }
+      if ('containerData' in raw && raw.containerData !== undefined) {
+        (full as unknown as Record<string, unknown>).containerData = Tools.deepClone(raw.containerData);
+      }
+      if ('tableData' in raw && raw.tableData !== undefined) {
+        (full as unknown as Record<string, unknown>).tableData = Tools.deepClone(raw.tableData);
+      }
+      if ('chartData' in raw && raw.chartData !== undefined) {
+        (full as unknown as Record<string, unknown>).chartData = Tools.deepClone(raw.chartData);
+      }
+      if ('textStyle' in raw && raw.textStyle !== undefined) {
+        (full as unknown as Record<string, unknown>).textStyle = Tools.deepClone(raw.textStyle);
+      }
+      if ('textData' in raw && raw.textData !== undefined) {
+        (full as unknown as Record<string, unknown>).textData = Tools.deepClone(raw.textData);
+      }
+      if ('strokePoints' in raw && raw.strokePoints !== undefined) {
+        (full as unknown as Record<string, unknown>).strokePoints = Tools.deepClone(raw.strokePoints);
+      }
+      if ('tool' in raw && raw.tool !== undefined) {
+        (full as unknown as Record<string, unknown>).tool = raw.tool;
+      }
+
       afterSnapshot.elements[full.id] = full;
       afterSnapshot.elementOrder = afterSnapshot.elementOrder.filter((id) => id !== full.id);
-      if (full.type === 'frame') {
+      if (full.type === 'frame' || params?.placement === 'back') {
         const firstNonFrame = afterSnapshot.elementOrder.findIndex(
           (id) => afterSnapshot.elements[id]?.type !== 'frame'
         );
-        if (firstNonFrame === -1) {
-          afterSnapshot.elementOrder.push(full.id);
+        if (firstNonFrame === -1 || params?.placement === 'back') {
+          afterSnapshot.elementOrder.unshift(full.id);
         } else {
           afterSnapshot.elementOrder.splice(firstNonFrame, 0, full.id);
         }
-        if (!afterSnapshot.frameOrder.includes(full.id)) {
+        if (full.type === 'frame' && !afterSnapshot.frameOrder.includes(full.id)) {
           afterSnapshot.frameOrder.push(full.id);
         }
       } else {
@@ -148,6 +183,8 @@ export const AddBoardElementsCommand: ICommand<IAddBoardElementsCommandParams> =
       }
       createdIds.push(full.id);
     }
+
+    syncBoardSnapshotHierarchy(afterSnapshot);
 
     const ok = commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
     if (ok && params?.selectAdded !== false && accessor.has(IBoardSelectionService)) {
@@ -181,6 +218,7 @@ export const UpdateBoardElementsCommand: ICommand<IUpdateBoardElementsCommandPar
     const beforeSnapshot = unit.save();
     const afterSnapshot = unit.save();
     const actorId = resolveActorUserId(accessor);
+    const preferWorldIds = new Set<string>();
     let changed = false;
 
     for (const item of params.updates) {
@@ -190,12 +228,31 @@ export const UpdateBoardElementsCommand: ICommand<IUpdateBoardElementsCommandPar
         continue;
       }
       if (item.element) {
-        afterSnapshot.elements[item.id] = Tools.deepClone(item.element);
+        const nextEl = Tools.deepClone(item.element);
+        if (
+          nextEl.transform?.left === existing.transform?.left &&
+          nextEl.transform?.top === existing.transform?.top &&
+          (nextEl.x !== existing.x || nextEl.y !== existing.y)
+        ) {
+          preferWorldIds.add(item.id);
+        }
+        afterSnapshot.elements[item.id] = nextEl;
         changed = true;
       } else if (item.patch) {
+        const clonedPatch = Tools.deepClone(item.patch);
+        if (
+          clonedPatch.transform === undefined &&
+          (clonedPatch.x !== undefined ||
+            clonedPatch.y !== undefined ||
+            clonedPatch.width !== undefined ||
+            clonedPatch.height !== undefined ||
+            clonedPatch.rotation !== undefined)
+        ) {
+          preferWorldIds.add(item.id);
+        }
         afterSnapshot.elements[item.id] = {
           ...existing,
-          ...Tools.deepClone(item.patch),
+          ...clonedPatch,
           id: existing.id,
           type: existing.type,
         } as IBoardElement;
@@ -204,6 +261,7 @@ export const UpdateBoardElementsCommand: ICommand<IUpdateBoardElementsCommandPar
     }
 
     if (!changed) return false;
+    syncBoardSnapshotHierarchy(afterSnapshot, { preferWorldIds });
     return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
   },
 };
@@ -278,7 +336,14 @@ export const DeleteBoardElementsCommand: ICommand<IDeleteBoardElementsCommandPar
       if (el.frameId && !afterSnapshot.elements[el.frameId]) {
         delete el.frameId;
       }
+      if (el.parentId && !afterSnapshot.elements[el.parentId] && el.type !== 'mindmap') {
+        delete el.parentId;
+        delete el.laneId;
+      }
     }
+    syncBoardSnapshotHierarchy(afterSnapshot, {
+      preferWorldIds: new Set(Object.keys(afterSnapshot.elements)),
+    });
 
     const ok = commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
     if (ok && accessor.has(IBoardSelectionService)) {
@@ -373,6 +438,10 @@ export const AlignBoardElementsCommand: ICommand<IAlignBoardElementsCommandParam
         else if (alignment === 'bottom') el.y = Math.round(maxY - el.height);
       }
     }
+
+    syncBoardSnapshotHierarchy(afterSnapshot, {
+      preferWorldIds: new Set(targets.map((t) => t.id)),
+    });
 
     return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
   },
@@ -836,6 +905,38 @@ export const UpdateBoardPropsCommand: ICommand<IUpdateBoardPropsCommandParams> =
     if (params.patch.gridStyle !== undefined) afterSnapshot.gridStyle = params.patch.gridStyle;
     if (params.patch.backgroundColor !== undefined) {
       afterSnapshot.backgroundColor = params.patch.backgroundColor;
+    }
+    if (params.patch.background !== undefined) {
+      if (params.patch.background === null) {
+        delete afterSnapshot.background;
+      } else {
+        afterSnapshot.background = Tools.deepClone(params.patch.background);
+      }
+    }
+    if (params.patch.theme !== undefined) {
+      if (params.patch.theme === null) {
+        delete afterSnapshot.theme;
+      } else {
+        afterSnapshot.theme = Tools.deepClone(params.patch.theme);
+      }
+    }
+    if (params.patch.settings !== undefined) {
+      afterSnapshot.settings = {
+        ...(afterSnapshot.settings ?? {}),
+        ...Tools.deepClone(params.patch.settings),
+      };
+    }
+    if (params.patch.mindMaps !== undefined) {
+      afterSnapshot.mindMaps = Tools.deepClone(params.patch.mindMaps);
+    }
+    if (params.patch.activePageId !== undefined) {
+      afterSnapshot.activePageId = params.patch.activePageId;
+    }
+    if (params.patch.pages !== undefined) {
+      afterSnapshot.pages = Tools.deepClone(params.patch.pages);
+    }
+    if (params.patch.pageOrder !== undefined) {
+      afterSnapshot.pageOrder = [...params.patch.pageOrder];
     }
     if (params.patch.snapToGrid !== undefined) afterSnapshot.snapToGrid = params.patch.snapToGrid;
     if (params.patch.frameOrder !== undefined) {

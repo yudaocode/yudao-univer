@@ -2812,18 +2812,68 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
               const endRow = rIdx + spanRows - 1;
 
               const cellStyle: IPdfTableCellStyle | undefined = element.cellStyles?.[key];
+              const tableTheme = element.metadata?.tableTheme as
+                | { options?: { firstRow?: boolean } }
+                | undefined;
+              const isUnifiedFirstRow =
+                !showHead && Boolean(tableTheme?.options?.firstRow) && rIdx === 0;
               const vAlign =
                 cellStyle?.verticalAlign ??
                 metaVertAligns[key] ??
                 col.verticalAlign ??
                 element.bodyStyle?.verticalAlign ??
                 'middle';
-              const hAlign = cellStyle?.textAlign ?? col.align ?? element.bodyStyle?.textAlign ?? 'left';
+              const mappedHa =
+                cellStyle?.horizontalAlignment === 2 ||
+                String(cellStyle?.horizontalAlignment ?? '').toLowerCase() === 'center'
+                  ? 'center'
+                  : cellStyle?.horizontalAlignment === 3 ||
+                      String(cellStyle?.horizontalAlignment ?? '').toLowerCase() === 'right'
+                    ? 'right'
+                    : cellStyle?.horizontalAlignment === 1 ||
+                        String(cellStyle?.horizontalAlignment ?? '').toLowerCase() === 'left'
+                      ? 'left'
+                      : undefined;
+              const hAlign =
+                cellStyle?.textAlign ?? mappedHa ?? col.align ?? element.bodyStyle?.textAlign ?? 'left';
               const cellBStyle = cellStyle?.borderStyle ?? baseBorderStyle;
               const cellBColor = cellStyle?.borderColor ?? baseBorderColor;
               const cellBW = cellStyle?.borderWidths ?? bw;
               const rightW = cellBW?.right !== undefined ? cellBW.right * zoom : baseBorderW;
               const bottomW = cellBW?.bottom !== undefined ? cellBW.bottom * zoom : baseBorderW;
+              const fillBg =
+                cellStyle?.fill === null
+                  ? 'transparent'
+                  : typeof cellStyle?.fill === 'string'
+                    ? cellStyle.fill
+                    : cellStyle?.fill && typeof cellStyle.fill === 'object'
+                      ? cellStyle.fill.color
+                      : undefined;
+              const resolvedBg =
+                cellStyle?.fill === null
+                  ? 'transparent'
+                  : (cellStyle?.backgroundColor ??
+                    fillBg ??
+                    (isUnifiedFirstRow
+                      ? (element.headerStyle?.backgroundColor ?? '#F9FAFB')
+                      : rIdx % 2 === 1 && stripeBg
+                        ? stripeBg
+                        : (element.bodyStyle?.backgroundColor ?? '#FFFFFF')));
+              const resolvedTextColor =
+                cellStyle?.color ??
+                cellStyle?.fontColor ??
+                (isUnifiedFirstRow
+                  ? (element.headerStyle?.color ?? '#182433')
+                  : (element.bodyStyle?.color ?? '#31363F'));
+              const resolvedWeight =
+                cellStyle?.fontWeight ??
+                (cellStyle?.bold !== undefined
+                  ? cellStyle.bold
+                    ? 'bold'
+                    : 'normal'
+                  : isUnifiedFirstRow
+                    ? (element.headerStyle?.fontWeight ?? 'bold')
+                    : (element.bodyStyle?.fontWeight ?? 'normal'));
 
               return (
                 <div
@@ -2832,12 +2882,10 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
                   style={{
                     gridColumn: `${cIdx + 1} / span ${spanCols}`,
                     gridRow: `${rIdx + 1} / span ${spanRows}`,
-                    backgroundColor:
-                      cellStyle?.backgroundColor ??
-                      (rIdx % 2 === 1 && stripeBg ? stripeBg : '#FFFFFF'),
-                    color: cellStyle?.color ?? element.bodyStyle?.color ?? '#31363F',
+                    backgroundColor: resolvedBg,
+                    color: resolvedTextColor,
                     fontSize: ((cellStyle?.fontSize ?? element.bodyStyle?.fontSize ?? 9.5) * zoom),
-                    fontWeight: cellStyle?.fontWeight ?? element.bodyStyle?.fontWeight ?? 'normal',
+                    fontWeight: resolvedWeight,
                     fontStyle: (cellStyle?.italic ?? element.bodyStyle?.italic) ? 'italic' : 'normal',
                     textDecoration: formatCssTextDecoration(
                       cellStyle?.underline ?? element.bodyStyle?.underline,
@@ -2862,7 +2910,7 @@ const TableElementView: React.FC<{ element: IPdfTableElement; pageHeight: number
                     boxSizing: 'border-box',
                   }}
                 >
-                  <span>{r[cIdx] || `\${${col.field}}`}</span>
+                  <span>{r[cIdx] || (element.bindingField ? `\${${col.field}}` : '')}</span>
                 </div>
               );
             })

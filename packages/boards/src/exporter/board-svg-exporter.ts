@@ -6,11 +6,13 @@ import {
 import { computeBoardConnectorPath } from '../engine/connector-router';
 import { isMindmapNodeCollapsedHidden } from '../engine/mindmap-layout';
 import { resolveBoardResourceDataUri } from '../presets/board-resources-and-templates';
+import { extractConnectorLabelText } from '../presets/board-element-factories';
 import {
   type BoardConnectorMarker,
   type BoardShapeType,
   type IBoardChartElement,
   type IBoardConnectorElement,
+  type IBoardContainerElement,
   type IBoardElement,
   type IBoardEntityCardElement,
   type IBoardFrameElement,
@@ -316,6 +318,76 @@ function renderSwimlaneSvg(el: IBoardSwimlaneElement): string {
 
   parts.push('</g>');
   return parts.join('');
+}
+
+function renderContainerSvg(el: IBoardContainerElement): string {
+  const cd = el.containerData;
+  const fill = cd?.shapeData?.fill?.color ?? el.backgroundColor ?? '#FFFFFF';
+  const stroke = cd?.shapeData?.stroke?.color ?? el.borderColor ?? '#CBD5E1';
+  const strokeW = cd?.shapeData?.stroke?.width ?? 1.2;
+  const title = cd?.title ?? el.title ?? '';
+
+  if (cd?.kind === 'swimlane' && cd.swimlane) {
+    const sw = cd.swimlane;
+    const headerH = sw.headerSize ?? cd.headerSize ?? 40;
+    const collapsedSize = sw.collapsedLaneSize ?? 36;
+    const sortedLanes = [...sw.lanes].sort((a, b) => a.order - b.order);
+    const parts: string[] = [
+      `<g data-element-id="${escapeXml(el.id)}" data-element-type="container" data-container-kind="swimlane">`,
+      `<rect x="${n(el.x)}" y="${n(el.y)}" width="${n(el.width)}" height="${n(el.height)}" rx="10" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${n(strokeW)}"/>`,
+      `<rect x="${n(el.x)}" y="${n(el.y)}" width="${n(el.width)}" height="${n(headerH)}" rx="10" fill="#F8FAFC" stroke="${escapeXml(stroke)}" stroke-width="1"/>`,
+      `<text x="${n(el.x + 16)}" y="${n(el.y + headerH * 0.62)}" fill="#0F172A" font-family="Inter, 'PingFang SC', sans-serif" font-size="12" font-weight="700">${escapeXml(title)}</text>`,
+    ];
+
+    if (sw.orientation === 'vertical') {
+      const totalSpan = Math.max(
+        1,
+        sortedLanes.reduce((s, l) => s + (l.collapsed ? collapsedSize : l.size), 0)
+      );
+      let cursorX = el.x;
+      const ly = el.y + headerH;
+      const lh = Math.max(20, el.height - headerH);
+      for (const lane of sortedLanes) {
+        const rawSpan = lane.collapsed ? collapsedSize : lane.size;
+        const colW = (rawSpan / totalSpan) * el.width;
+        parts.push(
+          `<rect x="${n(cursorX)}" y="${n(ly)}" width="${n(colW)}" height="${n(lh)}" fill="${escapeXml(lane.color ?? '#FFFFFF')}" fill-opacity="0.55" stroke="${escapeXml(stroke)}" stroke-width="1"/>`,
+          `<rect x="${n(cursorX)}" y="${n(ly)}" width="${n(colW)}" height="28" fill="#F8FAFC" stroke="${escapeXml(stroke)}" stroke-width="1"/>`,
+          `<text x="${n(cursorX + colW / 2)}" y="${n(ly + 18)}" fill="#334155" font-family="Inter, 'PingFang SC', sans-serif" font-size="11" font-weight="600" text-anchor="middle">${escapeXml(lane.title)}</text>`
+        );
+        cursorX += colW;
+      }
+    } else {
+      const bodyH = Math.max(40, el.height - headerH);
+      const totalSpan = Math.max(
+        1,
+        sortedLanes.reduce((s, l) => s + (l.collapsed ? collapsedSize : l.size), 0)
+      );
+      let cursorY = el.y + headerH;
+      for (const lane of sortedLanes) {
+        const rawSpan = lane.collapsed ? collapsedSize : lane.size;
+        const rowH = (rawSpan / totalSpan) * bodyH;
+        parts.push(
+          `<rect x="${n(el.x)}" y="${n(cursorY)}" width="${n(el.width)}" height="${n(rowH)}" fill="${escapeXml(lane.color ?? '#FFFFFF')}" fill-opacity="0.55" stroke="${escapeXml(stroke)}" stroke-width="1"/>`,
+          `<rect x="${n(el.x)}" y="${n(cursorY)}" width="112" height="${n(rowH)}" fill="#F8FAFC" stroke="${escapeXml(stroke)}" stroke-width="1"/>`,
+          `<text x="${n(el.x + 56)}" y="${n(cursorY + rowH / 2 + 4)}" fill="#334155" font-family="Inter, 'PingFang SC', sans-serif" font-size="11" font-weight="600" text-anchor="middle">${escapeXml(lane.title)}</text>`
+        );
+        cursorY += rowH;
+      }
+    }
+
+    parts.push('</g>');
+    return parts.join('');
+  }
+
+  return [
+    `<g data-element-id="${escapeXml(el.id)}" data-element-type="container" data-container-kind="${escapeXml(cd?.kind ?? 'generic')}">`,
+    `<rect x="${n(el.x)}" y="${n(el.y)}" width="${n(el.width)}" height="${n(el.height)}" rx="12" fill="${escapeXml(fill)}" stroke="${escapeXml(stroke)}" stroke-width="${n(strokeW)}"/>`,
+    cd?.titleVisible !== false && title
+      ? `<text x="${n(el.x + 16)}" y="${n(el.y + 24)}" fill="#0F172A" font-family="Inter, -apple-system, 'PingFang SC', sans-serif" font-size="12" font-weight="700">${escapeXml(title)}</text>`
+      : '',
+    '</g>',
+  ].join('');
 }
 
 function renderStickySvg(el: IBoardStickyElement): string {
@@ -867,9 +939,40 @@ function renderLatexElementSvg(el: IBoardLatexElement): string {
   ].join('');
 }
 
+function normalizeSvgMarkerId(marker: BoardConnectorMarker | undefined): string | null {
+  if (!marker || marker === 'none') return null;
+  switch (marker) {
+    case 'filledArrow':
+    case 'arrow':
+      return 'arrow';
+    case 'openArrow':
+      return 'openArrow';
+    case 'filledTriangle':
+      return 'filledTriangle';
+    case 'openTriangle':
+    case 'triangle':
+      return 'triangle';
+    case 'openDiamond':
+    case 'diamond':
+      return 'diamond';
+    case 'filledDiamond':
+      return 'filledDiamond';
+    case 'bar':
+    case 'doubleBar':
+    case 'crowsFootOne':
+      return 'crowsFootOne';
+    case 'crowFoot':
+    case 'crowsFootMany':
+      return 'crowsFootMany';
+    default:
+      return 'arrow';
+  }
+}
+
 function markerUrlFor(marker: BoardConnectorMarker | undefined, pos: 'start' | 'end'): string {
-  if (!marker || marker === 'none') return '';
-  return ` marker-${pos}="url(#board-marker-${marker})"`;
+  const id = normalizeSvgMarkerId(marker);
+  if (!id) return '';
+  return ` marker-${pos}="url(#board-marker-${id})"`;
 }
 
 function renderConnectorSvg(
@@ -886,7 +989,42 @@ function renderConnectorSvg(
     `<path d="${routed.svgPath}" fill="none" stroke="${escapeXml(el.stroke)}" stroke-width="${n(el.strokeWidth)}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}${startAttr}${endAttr}/>`,
   ];
 
-  if (el.label) {
+  const labels = el.connectorData?.labels;
+  if (labels && labels.length > 0) {
+    labels.forEach((lbl, idx) => {
+      const text = extractConnectorLabelText(lbl.content);
+      if (!text) return;
+      const ratio =
+        typeof lbl.placement?.pathRatio === 'number'
+          ? lbl.placement.pathRatio
+          : labels.length === 1
+            ? 0.5
+            : (idx + 1) / (labels.length + 1);
+      const pt =
+        ratio <= 0.25 && routed.points.length >= 2
+          ? {
+              x: routed.points[0].x * 0.75 + routed.points[1].x * 0.25,
+              y: routed.points[0].y * 0.75 + routed.points[1].y * 0.25,
+            }
+          : ratio >= 0.75 && routed.points.length >= 2
+            ? {
+                x:
+                  routed.points[routed.points.length - 1].x * 0.75 +
+                  routed.points[routed.points.length - 2].x * 0.25,
+                y:
+                  routed.points[routed.points.length - 1].y * 0.75 +
+                  routed.points[routed.points.length - 2].y * 0.25,
+              }
+            : routed.labelPosition;
+      const lw = Math.max(44, text.length * 9 + 16);
+      const lh = 22;
+      const fillBg = lbl.style?.fill?.color ?? '#FFFFFF';
+      parts.push(
+        `<rect x="${n(pt.x - lw / 2)}" y="${n(pt.y - lh / 2)}" width="${n(lw)}" height="${n(lh)}" rx="6" fill="${escapeXml(fillBg)}" stroke="#CBD5E1" stroke-width="1"/>`,
+        `<text x="${n(pt.x)}" y="${n(pt.y + 4)}" fill="#334155" font-family="Inter, 'PingFang SC', sans-serif" font-size="11" font-weight="600" text-anchor="middle">${escapeXml(text)}</text>`
+      );
+    });
+  } else if (el.label) {
     const lw = Math.max(44, el.label.length * 11 + 16);
     const lh = 22;
     const lx = routed.labelPosition.x - lw / 2;
@@ -969,6 +1107,9 @@ export function exportBoardToSvg(
   }
 
   const frames = visibleElements.filter((e): e is IBoardFrameElement => e.type === 'frame');
+  const containers = visibleElements.filter(
+    (e): e is IBoardContainerElement => e.type === 'container'
+  );
   const swimlanes = visibleElements.filter((e): e is IBoardSwimlaneElement => e.type === 'swimlane');
   const mindmaps = visibleElements.filter(
     (e): e is IBoardMindmapElement =>
@@ -977,6 +1118,7 @@ export function exportBoardToSvg(
   const regularNodes = visibleElements.filter(
     (e) =>
       e.type !== 'frame' &&
+      e.type !== 'container' &&
       e.type !== 'swimlane' &&
       e.type !== 'connector' &&
       e.type !== 'mindmap' &&
@@ -994,6 +1136,8 @@ export function exportBoardToSvg(
       ? '<pattern id="board-grid-pattern" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M 24 0 L 0 0 0 24" fill="none" stroke="#E2E8F0" stroke-width="1"/></pattern>'
       : '<pattern id="board-grid-pattern" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1.2" fill="#CBD5E1"/></pattern>',
     '<marker id="board-marker-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="context-stroke"/></marker>',
+    '<marker id="board-marker-openArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke="context-stroke" stroke-width="1.6"/></marker>',
+    '<marker id="board-marker-filledTriangle" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="context-stroke"/></marker>',
     '<marker id="board-marker-triangle" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="#FFFFFF" stroke="context-stroke" stroke-width="1.5"/></marker>',
     '<marker id="board-marker-diamond" viewBox="0 0 14 10" refX="13" refY="5" markerWidth="10" markerHeight="8" orient="auto-start-reverse"><path d="M 1 5 L 7 1 L 13 5 L 7 9 z" fill="#FFFFFF" stroke="context-stroke" stroke-width="1.5"/></marker>',
     '<marker id="board-marker-filledDiamond" viewBox="0 0 14 10" refX="13" refY="5" markerWidth="10" markerHeight="8" orient="auto-start-reverse"><path d="M 1 5 L 7 1 L 13 5 L 7 9 z" fill="context-stroke"/></marker>',
@@ -1021,6 +1165,9 @@ export function exportBoardToSvg(
 
   for (const frame of frames) {
     svgParts.push(renderFrameSvg(frame));
+  }
+  for (const container of containers) {
+    svgParts.push(renderContainerSvg(container));
   }
   for (const swimlane of swimlanes) {
     svgParts.push(renderSwimlaneSvg(swimlane));

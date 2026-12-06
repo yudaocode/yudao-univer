@@ -25,6 +25,7 @@ export interface ISlideSelectionState {
   activeMasterId: string | null;
   activeLayoutId: string | null;
   activeCommentId: string | null;
+  editorEnabled: boolean;
 }
 
 export interface ISlideSelectionService {
@@ -50,6 +51,7 @@ export interface ISlideSelectionService {
   setMasterViewOpen(open: boolean, target?: { masterId?: string | null; layoutId?: string | null }): void;
   setActiveMasterTarget(masterId: string | null, layoutId?: string | null): void;
   setActiveCommentId(commentId: string | null): void;
+  setEditorEnabled(enabled: boolean): void;
 }
 
 export const ISlideSelectionService = createIdentifier<ISlideSelectionService>(
@@ -78,6 +80,7 @@ export class SlideSelectionService extends Disposable implements ISlideSelection
     activeMasterId: null,
     activeLayoutId: null,
     activeCommentId: null,
+    editorEnabled: true,
   });
 
   readonly state$: Observable<ISlideSelectionState> = this._state$.asObservable();
@@ -222,5 +225,12 @@ export class SlideSelectionService extends Disposable implements ISlideSelection
 
   setActiveCommentId(commentId: string | null): void {
     this._patch({ activeCommentId: commentId });
+  }
+
+  setEditorEnabled(enabled: boolean): void {
+    this._patch({
+      editorEnabled: Boolean(enabled),
+      ...(!enabled ? { editingElementId: null, editingTableCell: null } : {}),
+    });
   }
 }

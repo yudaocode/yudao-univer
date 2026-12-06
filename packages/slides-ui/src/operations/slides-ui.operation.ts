@@ -54,6 +54,145 @@ export const ToggleSlidesFindReplaceOperation: IOperation = {
   },
 };
 
+export interface IStartSlidePresentationOperationParams {
+  unitId?: string;
+  fromBeginning?: boolean;
+  startSlideId?: string;
+  mode?: SlidePresenterMode;
+}
+
+function resolvePresentationVisibleOrder(
+  accessor: IAccessor,
+  unitId?: string
+): { unit: SlideUnitModel | null; visibleOrder: string[] } {
+  const instanceService = accessor.get(IUniverInstanceService);
+  const unit = unitId
+    ? instanceService.getUnit<SlideUnitModel>(unitId, UniverInstanceType.UNIVER_SLIDE)
+    : instanceService.getCurrentUnitOfType<SlideUnitModel>(UniverInstanceType.UNIVER_SLIDE);
+  const visibleOrder = unit
+    ? unit
+        .getSlidesOrdered()
+        .filter((s) => !s.hidden)
+        .map((s) => s.id)
+    : [];
+  return { unit: unit ?? null, visibleOrder };
+}
+
+export const StartSlidePresentationOperation: IOperation<IStartSlidePresentationOperationParams> = {
+  id: 'slide.operation.presentation.start',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const sel = accessor.get(ISlideSelectionService);
+    const { unit, visibleOrder } = resolvePresentationVisibleOrder(accessor, params?.unitId);
+    if (!unit || visibleOrder.length === 0) return false;
+
+    let startIdx = 0;
+    if (params?.startSlideId) {
+      const idx = visibleOrder.indexOf(params.startSlideId);
+      if (idx >= 0) startIdx = idx;
+    } else if (params?.fromBeginning === false) {
+      const curId = sel.getActiveSlideId() ?? unit.getActiveSlideId();
+      const idx = visibleOrder.indexOf(curId);
+      if (idx >= 0) startIdx = idx;
+    }
+
+    sel.openPresenter(params?.mode ?? 'fullscreen', startIdx);
+    return true;
+  },
+};
+
+export const NextSlidePresentationOperation: IOperation<{ unitId?: string }> = {
+  id: 'slide.operation.presentation.next',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const sel = accessor.get(ISlideSelectionService);
+    const state = sel.getState();
+    if (!state.presenterOpen) return false;
+    const { unit, visibleOrder } = resolvePresentationVisibleOrder(
+      accessor,
+      params?.unitId ?? state.unitId ?? undefined
+    );
+    if (visibleOrder.length === 0) {
+      sel.closePresenter();
+      return true;
+    }
+    const nextIdx = state.presenterSlideIndex + 1;
+    if (nextIdx < visibleOrder.length) {
+      sel.setPresenterSlideIndex(nextIdx);
+      return true;
+    }
+    if (unit?.save().slideshowSettings?.loopContinuously) {
+      sel.setPresenterSlideIndex(0);
+      return true;
+    }
+    sel.closePresenter();
+    return true;
+  },
+};
+
+export const PreviousSlidePresentationOperation: IOperation<{ unitId?: string }> = {
+  id: 'slide.operation.presentation.previous',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const sel = accessor.get(ISlideSelectionService);
+    const state = sel.getState();
+    if (!state.presenterOpen) return false;
+    const { unit, visibleOrder } = resolvePresentationVisibleOrder(
+      accessor,
+      params?.unitId ?? state.unitId ?? undefined
+    );
+    if (state.presenterSlideIndex > 0) {
+      sel.setPresenterSlideIndex(state.presenterSlideIndex - 1);
+      return true;
+    }
+    if (unit?.save().slideshowSettings?.loopContinuously && visibleOrder.length > 0) {
+      sel.setPresenterSlideIndex(visibleOrder.length - 1);
+      return true;
+    }
+    return false;
+  },
+};
+
+export const GoToSlidePresentationOperation: IOperation<{ slideId: string; unitId?: string }> = {
+  id: 'slide.operation.presentation.go-to-slide',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    if (!params?.slideId) return false;
+    const sel = accessor.get(ISlideSelectionService);
+    const state = sel.getState();
+    const { visibleOrder } = resolvePresentationVisibleOrder(
+      accessor,
+      params?.unitId ?? state.unitId ?? undefined
+    );
+    const foundIdx = visibleOrder.indexOf(params.slideId);
+    if (foundIdx < 0) return false;
+    if (!state.presenterOpen) {
+      sel.openPresenter('fullscreen', foundIdx);
+    } else {
+      sel.setPresenterSlideIndex(foundIdx);
+    }
+    return true;
+  },
+};
+
+export const StopSlidePresentationOperation: IOperation = {
+  id: 'slide.operation.presentation.stop',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor) => {
+    const sel = accessor.get(ISlideSelectionService);
+    sel.closePresenter();
+    return true;
+  },
+};
+
+export const OpenSlidesPrintDialogOperation: IOperation<{ unitId?: string; options?: Record<string, unknown> }> = {
+  id: 'slides-ui.operation.open-print-dialog',
+  type: CommandType.OPERATION,
+  handler: () => {
+    return true;
+  },
+};
+
 export interface IStartSlideShowOperationParams {
   mode?: SlidePresenterMode;
   fromStart?: boolean;

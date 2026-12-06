@@ -1,7 +1,10 @@
 import {
   AddBaseRecordCommand,
+  extractHyperlinkValue,
   type IBaseEvaluatedRow,
   type IBaseViewQueryResult,
+  type IKanbanViewConfig,
+  isRelationalLinkField,
   roundToPrecision,
   toNumericValue,
   UpdateBaseRecordCommand,
@@ -37,8 +40,15 @@ export const KanbanView: React.FC<{
   const unitId = unit.getUnitId();
   const { table, view, allFields, rows } = query;
 
+  const kanbanCfg = (view.config ?? {}) as Partial<IKanbanViewConfig>;
+
   const groupableFields = allFields.filter(
-    (f) => f.type === 'singleSelect' || f.type === 'person'
+    (f) =>
+      f.type === 'singleSelect' ||
+      f.type === 'person' ||
+      f.type === 'group' ||
+      f.type === 'text' ||
+      f.type === 'date'
   );
   const numericFields = allFields.filter(
     (f) =>
@@ -49,26 +59,37 @@ export const KanbanView: React.FC<{
       f.type === 'formula'
   );
 
+  const resolvedGroupFieldId = kanbanCfg.groupFieldId ?? view.kanbanGroupFieldId;
   const groupField =
-    (view.kanbanGroupFieldId ? table.fields[view.kanbanGroupFieldId] : undefined) ??
+    (resolvedGroupFieldId ? table.fields[resolvedGroupFieldId] : undefined) ??
+    allFields.find((f) => f.type === 'singleSelect' || f.type === 'person') ??
     groupableFields[0];
   const sumField = view.kanbanSumFieldId ? table.fields[view.kanbanSumFieldId] : numericFields[0];
-  const primaryField = table.fields[table.primaryFieldId] ?? allFields[0];
+  const primaryField =
+    (kanbanCfg.card?.titleFieldId ? table.fields[kanbanCfg.card.titleFieldId] : undefined) ??
+    table.fields[table.primaryFieldId] ??
+    allFields[0];
 
+  const explicitCardFieldIds = kanbanCfg.card?.fieldIds ?? view.cardVisibleFieldIds;
   const cardFields = (
-    view.cardVisibleFieldIds?.length
-      ? view.cardVisibleFieldIds.map((fid) => table.fields[fid]).filter(Boolean)
+    explicitCardFieldIds?.length
+      ? explicitCardFieldIds.map((fid) => table.fields[fid]).filter(Boolean)
       : allFields.filter((f) => f.id !== primaryField?.id && f.id !== groupField?.id).slice(0, 5)
   ).filter((f): f is NonNullable<typeof f> => Boolean(f));
 
   const columns: IKanbanColumn[] = [];
   if (groupField?.type === 'singleSelect' && groupField.config?.options?.length) {
+    const usesOptionIds = rows.some((r) => {
+      const rv = r.values[groupField.id];
+      return groupField.config?.options?.some((o) => o.id === rv && o.id !== o.name);
+    });
     for (const opt of groupField.config.options) {
+      const colSetting = kanbanCfg.columnSettings?.[opt.id] ?? kanbanCfg.columnSettings?.[opt.name];
       columns.push({
         key: opt.name,
-        label: opt.name,
-        color: opt.color,
-        assignValue: opt.name,
+        label: colSetting?.title ?? opt.name,
+        color: colSetting?.color ?? opt.color,
+        assignValue: usesOptionIds ? opt.id : opt.name,
         rows: [],
       });
     }
@@ -81,8 +102,14 @@ export const KanbanView: React.FC<{
     });
 
     for (const row of rows) {
+      const rawVal = row.values[groupField.id];
       const disp = row.displayValues[groupField.id] || '';
-      const target = columns.find((c) => c.key === disp) ?? columns[columns.length - 1];
+      const matchedOpt = groupField.config.options.find(
+        (o) => o.id === rawVal || o.name === rawVal || o.name === disp
+      );
+      const target =
+        (matchedOpt ? columns.find((c) => c.key === matchedOpt.name) : undefined) ??
+        columns[columns.length - 1];
       target.rows.push(row);
     }
   } else if (groupField) {
@@ -98,7 +125,7 @@ export const KanbanView: React.FC<{
           label: disp,
           color: disp === '未分配' ? '#94a3b8' : '#2563eb',
           assignValue:
-            groupField.type === 'person'
+            groupField.type === 'person' || groupField.type === 'group'
               ? disp === '未分配'
                 ? []
                 : [{ id: `usr_${disp}`, name: disp, avatarColor: '#2563eb' }]
@@ -298,6 +325,63 @@ export const KanbanView: React.FC<{
                             </div>
                           );
                         }
+                        if (cf.type === 'progress') {
+                          const pct = Math.max(
+                            0,
+                            Math.min(100, Math.round(toNumericValue(row.values[cf.id]) ?? 0))
+                          );
+                          return (
+                            <div
+                              key={cf.id}
+                              className="univer-bases-kanban__field-line"
+                              data-testid="bases-progress-bar"
+                            >
+                              {kanbanCfg.showFieldNames !== false && (
+                                <span className="univer-bases-muted-key">{cf.name}:</span>
+                              )}
+                              <div
+                                style={{
+                                  flex: 1,
+                                  height: 6,
+                                  borderRadius: 3,
+                                  backgroundColor: '#e2e8f0',
+                                  overflow: 'hidden',
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    width: `${pct}%`,
+                                    height: '100%',
+                                    backgroundColor: pct >= 100 ? '#059669' : '#2563eb',
+                                  }}
+                                />
+                              </div>
+                              <span style={{ fontSize: 11, color: '#475569' }}>{pct}%</span>
+                            </div>
+                          );
+                        }
+                        if ((cf.type === 'link' && !isRelationalLinkField(cf)) || cf.type === 'url') {
+                          const link = extractHyperlinkValue(row.values[cf.id]);
+                          if (link) {
+                            return (
+                              <div key={cf.id} className="univer-bases-kanban__field-line">
+                                {kanbanCfg.showFieldNames !== false && (
+                                  <span className="univer-bases-muted-key">{cf.name}:</span>
+                                )}
+                                <a
+                                  href={link.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="univer-bases-link-text"
+                                  data-testid="bases-hyperlink-anchor"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  {link.text || link.url}
+                                </a>
+                              </div>
+                            );
+                          }
+                        }
                         if (cf.type === 'date') {
                           return (
                             <span key={cf.id} className="univer-bases-meta-chip">
@@ -308,7 +392,9 @@ export const KanbanView: React.FC<{
                         }
                         return (
                           <div key={cf.id} className="univer-bases-kanban__field-line">
-                            <span className="univer-bases-muted-key">{cf.name}:</span>
+                            {kanbanCfg.showFieldNames !== false && (
+                              <span className="univer-bases-muted-key">{cf.name}:</span>
+                            )}
                             <span className="univer-bases-pill univer-bases-pill--neutral">
                               {disp}
                             </span>

@@ -2,6 +2,8 @@ import {
   AddBaseRecordCommand,
   type IBaseEvaluatedRow,
   type IBaseViewQueryResult,
+  type ICalendarViewConfig,
+  toBaseIsoDate,
   UpdateBaseViewCommand,
 } from '@yudaocode/univer-bases';
 import React, { useState } from 'react';
@@ -16,25 +18,41 @@ export const CalendarView: React.FC<{
   const { unit, commandService, selectionService } = useActiveBaseWorkspace();
   const { table, view, allFields, rows } = query;
 
+  const calCfg = (view.config ?? {}) as Partial<ICalendarViewConfig>;
+
   const dateFields = allFields.filter(
-    (f) => f.type === 'date' || f.type === 'createdTime' || f.type === 'lastModifiedTime'
+    (f) =>
+      f.type === 'date' ||
+      f.type === 'createdTime' ||
+      f.type === 'createdAt' ||
+      f.type === 'lastModifiedTime' ||
+      f.type === 'updatedAt'
   );
+  const startDateFieldId = calCfg.startDateFieldId ?? view.calendarDateFieldId;
+  const endDateFieldId = calCfg.endDateFieldId ?? view.calendarEndDateFieldId;
   const dateField =
-    (view.calendarDateFieldId ? table.fields[view.calendarDateFieldId] : undefined) ??
-    dateFields[0];
+    (startDateFieldId ? table.fields[startDateFieldId] : undefined) ?? dateFields[0];
+  const endDateField = endDateFieldId ? table.fields[endDateFieldId] : undefined;
+  const resolvedColorFieldId =
+    calCfg.colorFieldId ??
+    (calCfg.displayColor?.type === 'selectField' ? calCfg.displayColor.fieldId : undefined) ??
+    view.calendarColorFieldId;
   const colorField =
-    (view.calendarColorFieldId ? table.fields[view.calendarColorFieldId] : undefined) ??
+    (resolvedColorFieldId ? table.fields[resolvedColorFieldId] : undefined) ??
     allFields.find((f) => f.type === 'singleSelect');
-  const primaryField = table.fields[table.primaryFieldId] ?? allFields[0];
+  const primaryField =
+    (calCfg.titleFieldId ? table.fields[calCfg.titleFieldId] : undefined) ??
+    table.fields[table.primaryFieldId] ??
+    allFields[0];
 
   // Default visible month to first dated record so sample data shows immediately
   const initialYm = (() => {
     if (dateField) {
       for (const r of rows) {
-        const s = String(r.values[dateField.id] ?? '').trim();
-        const m = /^(\d{4})[-/](\d{1,2})/.exec(s);
-        if (m) {
-          return { year: Number(m[1]), month: Number(m[2]) - 1 };
+        const iso = toBaseIsoDate(r.values[dateField.id]);
+        if (iso) {
+          const [y, m] = iso.split('-').map(Number);
+          return { year: y, month: m - 1 };
         }
       }
     }
@@ -47,17 +65,28 @@ export const CalendarView: React.FC<{
   if (!unit) return null;
   const unitId = unit.getUnitId();
 
-  // Group events by YYYY-MM-DD
+  // Group events by YYYY-MM-DD (supporting ISO strings, UTC epoch ms, Excel serials, and multi-day ranges)
   const eventsByDate = new Map<string, IBaseEvaluatedRow[]>();
   if (dateField) {
     for (const r of rows) {
-      const raw = String(r.values[dateField.id] ?? '').trim();
-      const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(raw);
-      if (!m) continue;
-      const iso = `${m[1]}-${String(Number(m[2])).padStart(2, '0')}-${String(Number(m[3])).padStart(2, '0')}`;
-      const list = eventsByDate.get(iso) ?? [];
-      list.push(r);
-      eventsByDate.set(iso, list);
+      const startIso = toBaseIsoDate(r.values[dateField.id]);
+      if (!startIso) continue;
+      const endIso = endDateField ? toBaseIsoDate(r.values[endDateField.id]) : null;
+      if (endIso && endIso > startIso) {
+        const startMs = Date.parse(`${startIso}T00:00:00Z`);
+        const endMs = Date.parse(`${endIso}T00:00:00Z`);
+        const spanDays = Math.min(60, Math.max(0, Math.round((endMs - startMs) / 86400000)));
+        for (let d = 0; d <= spanDays; d++) {
+          const dayIso = new Date(startMs + d * 86400000).toISOString().slice(0, 10);
+          const list = eventsByDate.get(dayIso) ?? [];
+          list.push(r);
+          eventsByDate.set(dayIso, list);
+        }
+      } else {
+        const list = eventsByDate.get(startIso) ?? [];
+        list.push(r);
+        eventsByDate.set(startIso, list);
+      }
     }
   }
 
@@ -182,7 +211,8 @@ export const CalendarView: React.FC<{
 
             <div className="univer-bases-calendar__events">
               {cell.events.map((ev) => {
-                let color = '#2563eb';
+                let color =
+                  calCfg.displayColor?.type === 'custom' ? calCfg.displayColor.color : '#2563eb';
                 if (colorField?.type === 'singleSelect') {
                   const opt = colorField.config?.options?.find(
                     (o) =>

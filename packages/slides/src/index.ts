@@ -1,4 +1,4 @@
-export const VERSION = '1.6.301';
+export const VERSION = '1.6.302';
 
 export * from './types/slide-data';
 export * from './models/slide-unit-model';

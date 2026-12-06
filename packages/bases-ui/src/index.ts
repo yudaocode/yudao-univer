@@ -1,6 +1,8 @@
-export const VERSION = '1.6.301';
+export const VERSION = '1.6.302';
 
 export * from './plugin';
+export * from './services/base-ui-state.service';
+export * from './utils/base-ui-helpers';
 export * from './controllers/bases-ui.controller';
 export * from './controllers/menu.schema';
 export * from './operations/base-ui.operation';

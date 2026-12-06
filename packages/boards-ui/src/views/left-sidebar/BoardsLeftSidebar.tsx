@@ -261,10 +261,12 @@ export const BoardsLeftSidebar: React.FC = () => {
                 el.type === 'entityCard' ||
                 el.type === 'chart'
                   ? el.title
-                  : el.type === 'sticky' ||
-                      el.type === 'shape' ||
-                      el.type === 'text' ||
-                      el.type === 'mindmap'
+                  : el.type === 'container'
+                    ? (el.containerData?.title ?? el.title ?? 'Container')
+                    : el.type === 'sticky' ||
+                        el.type === 'shape' ||
+                        el.type === 'text' ||
+                        el.type === 'mindmap'
                     ? el.text
                     : el.type === 'latex'
                       ? el.latex
@@ -283,6 +285,12 @@ export const BoardsLeftSidebar: React.FC = () => {
                   <span className="yudao-boards-layer-icon">
                     {el.type === 'frame' ? (
                       <BoardFrameIcon />
+                    ) : el.type === 'container' ? (
+                      el.containerData?.kind === 'swimlane' ? (
+                        <BoardSwimlaneIcon />
+                      ) : (
+                        <BoardFrameIcon />
+                      )
                     ) : el.type === 'swimlane' ? (
                       <BoardSwimlaneIcon />
                     ) : el.type === 'sticky' ? (

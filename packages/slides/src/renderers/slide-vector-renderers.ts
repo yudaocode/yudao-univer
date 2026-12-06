@@ -1562,6 +1562,16 @@ function appendSlideElementToSvg(
         const cw = el.colWidths[c] ?? el.width / Math.max(1, el.cols);
         const cell = el.cells[r]?.[c];
         if (!cell?.mergedInto) {
+          const rSpan = Math.max(1, cell?.rowSpan ?? 1);
+          const cSpan = Math.max(1, cell?.colSpan ?? 1);
+          let spanW = 0;
+          for (let sc = c; sc < Math.min(el.cols, c + cSpan); sc++) {
+            spanW += el.colWidths[sc] ?? el.width / Math.max(1, el.cols);
+          }
+          let spanH = 0;
+          for (let sr = r; sr < Math.min(el.rows, r + rSpan); sr++) {
+            spanH += el.rowHeights[sr] ?? el.height / Math.max(1, el.rows);
+          }
           const isHeader = el.headerRow !== false && r === 0;
           const bgFill =
             cell?.bg ||
@@ -1572,8 +1582,8 @@ function appendSlideElementToSvg(
                 : '#ffffff');
           const fgFill = cell?.color || (isHeader ? el.headerColor || '#ffffff' : theme.colors.text);
           body.push(
-            `<rect x="${curX.toFixed(1)}" y="${curY.toFixed(1)}" width="${cw.toFixed(1)}" height="${rh.toFixed(1)}" fill="${escapeSvgXml(bgFill)}" stroke="${escapeSvgXml(el.borderColor || '#cbd5e1')}" stroke-width="0.8"/>`,
-            `<text x="${(curX + 8).toFixed(1)}" y="${(curY + rh / 2 + 4).toFixed(1)}" font-size="${cell?.fontSize ?? 11}" font-weight="${cell?.bold || isHeader ? '700' : '400'}" fill="${escapeSvgXml(fgFill)}">${escapeSvgXml(cell?.text ?? '')}</text>`
+            `<rect x="${curX.toFixed(1)}" y="${curY.toFixed(1)}" width="${spanW.toFixed(1)}" height="${spanH.toFixed(1)}" fill="${escapeSvgXml(bgFill)}" stroke="${escapeSvgXml(el.borderColor || '#cbd5e1')}" stroke-width="0.8"/>`,
+            `<text x="${(curX + 8).toFixed(1)}" y="${(curY + spanH / 2 + 4).toFixed(1)}" font-size="${cell?.fontSize ?? 11}" font-weight="${cell?.bold || isHeader ? '700' : '400'}" fill="${escapeSvgXml(fgFill)}">${escapeSvgXml(cell?.text ?? '')}</text>`
           );
         }
         curX += cw;
@@ -1661,12 +1671,29 @@ export function renderSlidePageToSvg(
     }
   }
 
-  if (master?.accentBar) {
+  const showMaster = page.showMasterSp !== false;
+
+  if (showMaster && master?.backgroundGraphics && master.backgroundGraphics.length > 0) {
+    for (const graphic of master.backgroundGraphics) {
+      if (!graphic?.source) continue;
+      const preserve =
+        graphic.fit === 'cover'
+          ? 'xMidYMid slice'
+          : graphic.fit === 'stretch'
+            ? 'none'
+            : 'xMidYMid meet';
+      body.push(
+        `<image href="${escapeSvgXml(graphic.source)}" x="${graphic.x ?? 0}" y="${graphic.y ?? 0}" width="${graphic.width ?? w}" height="${graphic.height ?? h}" preserveAspectRatio="${preserve}" opacity="${graphic.opacity ?? 1}"/>`
+      );
+    }
+  }
+
+  if (showMaster && master?.accentBar) {
     body.push(`<rect x="0" y="0" width="${w}" height="4" fill="${escapeSvgXml(theme.colors.primary)}"/>`);
   }
 
   // Cascade Master elements behind slide elements
-  if (master?.masterElements && master.masterElements.length > 0) {
+  if (showMaster && master?.masterElements && master.masterElements.length > 0) {
     const masterMap: Record<string, ISlideElement> = {};
     for (const mEl of master.masterElements) {
       if (mEl) masterMap[mEl.id] = mEl;

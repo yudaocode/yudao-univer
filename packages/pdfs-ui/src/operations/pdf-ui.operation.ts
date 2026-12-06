@@ -529,6 +529,41 @@ export const AdjustPdfZoomOperation: IOperation<{ delta?: number; zoom?: number 
   },
 };
 
+export interface IPdfSetZoomRatioOperationParams {
+  unitId?: string;
+  zoomRatio: number;
+}
+
+export const PdfSetZoomRatioOperation: IOperation<IPdfSetZoomRatioOperationParams> = {
+  id: 'pdfs-ui.operation.set-zoom-ratio',
+  type: CommandType.OPERATION,
+  handler: (accessor, params) => {
+    if (
+      !params ||
+      typeof params.zoomRatio !== 'number' ||
+      !Number.isFinite(params.zoomRatio) ||
+      params.zoomRatio <= 0
+    ) {
+      return false;
+    }
+    const sel = accessor.get(IPdfSelectionService);
+    if (sel.getSplitModalOpen()) {
+      return false;
+    }
+    if (accessor.has(IUniverInstanceService)) {
+      const instanceService = accessor.get(IUniverInstanceService);
+      const unit = params.unitId
+        ? instanceService.getUnit<PdfUnitModel>(params.unitId, UniverInstanceType.UNIVER_PDF)
+        : instanceService.getCurrentUnitOfType<PdfUnitModel>(UniverInstanceType.UNIVER_PDF);
+      if (!unit) {
+        return false;
+      }
+    }
+    sel.setZoom(params.zoomRatio);
+    return true;
+  },
+};
+
 export const UpdatePdfUIFeaturesOperation: IOperation<{
   features?: IUniverPdfsUIFeatures;
   patch?: Partial<IResolvedPdfsUIFeatures>;

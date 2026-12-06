@@ -1,9 +1,10 @@
-import { generateRandomId, type ICommandService, Tools } from '@univerjs/core';
+import { generateRandomId, HorizontalAlign, type ICommandService, Tools } from '@univerjs/core';
 import {
   AddPdfElementCommand,
   DeleteSelectedPdfElementsCommand,
   formatPdfTableCell,
   type IPdfAnnotationElement,
+  type IPdfAnnotationInkStroke,
   type IPdfAnnotationReply,
   type IPdfDynamicFontSizeConfig,
   type IPdfElementTransform,
@@ -14,12 +15,17 @@ import {
   type IPdfNativeTextSpan,
   type IPdfPageElement,
   type IPdfParagraphBlock,
+  type IPdfParagraphStyle,
   type IPdfRichTextSpan,
+  type IPdfTableBorders,
   type IPdfTableBorderWidths,
   type IPdfTableCellStyle,
   type IPdfTableColumn,
   type IPdfTableElement,
   type IPdfTableMerge,
+  type IPdfTablePadding,
+  type IPdfTableTheme,
+  type IPdfTableThemeOptions,
   type IPdfTableThemePreset,
   type IPdfTextElement,
   type IPdfTextStyle,
@@ -31,16 +37,160 @@ import {
   PdfImageSourceType,
   type PdfLayerOrderMode,
   PdfListKind,
-  type PdfListPresetId,
+  PdfListPresetId,
+  PdfObjectType,
   type PdfTableBorderStyle,
   PdfTableCellVerticalAlign,
-  type PdfTextAnchor,
+  PdfTextAnchor,
   type PdfTextFormatMode,
   type PdfUnitModel,
   ReorderPdfLayerCommand,
   ReplacePdfNativeTextCommand,
+  resolvePdfTableThemePreset,
   UpdatePdfElementsCommand,
 } from '@yudaocode/univer-pdfs';
+
+export interface IPdfTextRange {
+  start: number;
+  end: number;
+}
+
+export interface IPdfParagraphBlockSnapshot {
+  id: string;
+  text: string;
+  style?: Partial<IPdfTextStyle> & IPdfParagraphStyle;
+  textRuns: IPdfRichTextSpan[];
+}
+
+export interface IPdfListItemInput {
+  id?: string;
+  text: string;
+  level?: number;
+  textStyle?: Partial<IPdfTextStyle>;
+}
+
+export interface IPdfListItemSnapshot {
+  id: string;
+  text: string;
+  level: number;
+  textRuns: IPdfRichTextSpan[];
+}
+
+export function normalizeFacadeTextStylePatch(
+  patch?: Partial<IPdfTextStyle>
+): Partial<IPdfTextStyle> {
+  if (!patch) return {};
+  const out: Partial<IPdfTextStyle> = { ...patch };
+
+  if (patch.bold !== undefined) {
+    out.fontWeight = patch.bold ? 'bold' : 'normal';
+    out.bold = patch.bold;
+  } else if (patch.fontWeight !== undefined) {
+    out.bold = patch.fontWeight === 'bold';
+  }
+
+  if (patch.fill !== undefined) {
+    out.color = patch.fill;
+    out.fill = patch.fill;
+  } else if (patch.color !== undefined) {
+    out.fill = patch.color;
+  }
+
+  if (patch.strikeout !== undefined) {
+    out.strikethrough = patch.strikeout;
+    out.strikeout = patch.strikeout;
+  } else if (patch.strikethrough !== undefined) {
+    out.strikeout = patch.strikethrough;
+  }
+
+  if (patch.charSpacing !== undefined) {
+    out.characterSpacing = patch.charSpacing;
+    out.charSpacing = patch.charSpacing;
+  } else if (patch.characterSpacing !== undefined) {
+    out.charSpacing = patch.characterSpacing;
+  }
+
+  return out;
+}
+
+function buildNormalizedTextRun(
+  sp: Partial<IPdfRichTextSpan> & { text: string },
+  fallback?: Partial<IPdfTextStyle>
+): IPdfRichTextSpan {
+  const bold = sp.bold ?? (fallback?.bold ?? fallback?.fontWeight === 'bold');
+  const italic = sp.italic ?? fallback?.italic;
+  const underline = sp.underline ?? fallback?.underline;
+  const strike = sp.strikeout ?? sp.strikethrough ?? fallback?.strikeout ?? fallback?.strikethrough;
+  const color = sp.fill ?? sp.color ?? fallback?.fill ?? fallback?.color;
+  const fontFamily = sp.fontFamily ?? fallback?.fontFamily;
+  const fontSize = sp.fontSize ?? fallback?.fontSize;
+  const charSp =
+    sp.charSpacing ?? sp.characterSpacing ?? fallback?.charSpacing ?? fallback?.characterSpacing;
+  const bg = sp.backgroundColor ?? fallback?.backgroundColor;
+
+  return {
+    ...Tools.deepClone(sp),
+    text: sp.text,
+    ...(fontFamily !== undefined ? { fontFamily } : {}),
+    ...(fontSize !== undefined ? { fontSize } : {}),
+    ...(bold !== undefined ? { bold } : {}),
+    ...(italic !== undefined ? { italic } : {}),
+    ...(underline !== undefined ? { underline } : {}),
+    ...(strike !== undefined ? { strikethrough: strike, strikeout: strike } : {}),
+    ...(color !== undefined ? { color, fill: color } : {}),
+    ...(charSp !== undefined ? { characterSpacing: charSp, charSpacing: charSp } : {}),
+    ...(bg !== undefined ? { backgroundColor: bg } : {}),
+  };
+}
+
+function applyHexColorOpacity(color: string, opacity?: number): string {
+  if (opacity === undefined || !Number.isFinite(opacity) || opacity >= 1) {
+    return color;
+  }
+  const clamped = Math.max(0, Math.min(1, opacity));
+  const trimmed = color.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+    const alphaHex = Math.round(clamped * 255)
+      .toString(16)
+      .padStart(2, '0');
+    return `${trimmed}${alphaHex}`;
+  }
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const r = trimmed[1];
+    const g = trimmed[2];
+    const b = trimmed[3];
+    const alphaHex = Math.round(clamped * 255)
+      .toString(16)
+      .padStart(2, '0');
+    return `#${r}${r}${g}${g}${b}${b}${alphaHex}`;
+  }
+  return color;
+}
+
+function resolveHorizontalAlignmentToTextAlign(
+  align: number | string | undefined
+): 'left' | 'center' | 'right' | 'justify' | undefined {
+  if (align === undefined) return undefined;
+  if (typeof align === 'number') {
+    if (align === HorizontalAlign.CENTER) return 'center';
+    if (align === HorizontalAlign.RIGHT) return 'right';
+    if (
+      align === HorizontalAlign.JUSTIFIED ||
+      align === HorizontalAlign.BOTH ||
+      align === HorizontalAlign.DISTRIBUTED
+    ) {
+      return 'justify';
+    }
+    if (align === HorizontalAlign.LEFT) return 'left';
+    return undefined;
+  }
+  const lower = String(align).toLowerCase();
+  if (lower === 'center' || lower === 'middle') return 'center';
+  if (lower === 'right' || lower === 'end') return 'right';
+  if (lower === 'justify' || lower === 'justified') return 'justify';
+  if (lower === 'left' || lower === 'start') return 'left';
+  return undefined;
+}
 
 export function encodeUint8ToBase64(bytes: Uint8Array): string {
   if (typeof Buffer !== 'undefined') {
@@ -115,25 +265,72 @@ export class FPdfPageElement {
 
   getBounds(): { left: number; top: number; width: number; height: number; angle: number } {
     const tr = this._readRaw().transform;
+    const rot = tr.rotation ?? tr.angle ?? 0;
     return {
       left: tr.left,
       top: tr.top,
       width: tr.width,
       height: tr.height,
-      angle: tr.angle ?? 0,
+      angle: rot,
     };
   }
 
-  getTransform(): IPdfElementTransform {
-    return Tools.deepClone(this._readRaw().transform);
+  getTransform(): IPdfElementTransform & {
+    rotation: number;
+    angle: number;
+    flipX: boolean;
+    flipY: boolean;
+  } {
+    const raw = this._readRaw();
+    const tr = raw.transform;
+    const rot = tr.rotation ?? tr.angle ?? 0;
+    return {
+      left: tr.left,
+      top: tr.top,
+      width: tr.width,
+      height: tr.height,
+      angle: rot,
+      rotation: rot,
+      flipX: Boolean(tr.flipX ?? raw.flipX ?? false),
+      flipY: Boolean(tr.flipY ?? raw.flipY ?? false),
+    };
   }
 
   setTransform(patch: Partial<IPdfElementTransform>): this {
-    const cur = this._readRaw().transform;
+    if (patch.left !== undefined && !Number.isFinite(patch.left)) {
+      throw new RangeError('[UniverPdfs] Transform "left" must be finite.');
+    }
+    if (patch.top !== undefined && !Number.isFinite(patch.top)) {
+      throw new RangeError('[UniverPdfs] Transform "top" must be finite.');
+    }
+    if (patch.width !== undefined && (!Number.isFinite(patch.width) || patch.width <= 0)) {
+      throw new RangeError('[UniverPdfs] Transform "width" must be a positive finite number.');
+    }
+    if (patch.height !== undefined && (!Number.isFinite(patch.height) || patch.height < 0)) {
+      throw new RangeError('[UniverPdfs] Transform "height" must be a non-negative finite number.');
+    }
+    const raw = this._readRaw();
+    const cur = raw.transform;
+    const explicitRot = patch.rotation !== undefined ? patch.rotation : patch.angle;
+    if (explicitRot !== undefined && !Number.isFinite(explicitRot)) {
+      throw new RangeError('[UniverPdfs] Transform "rotation" must be finite.');
+    }
+    const nextRot = explicitRot !== undefined ? explicitRot : (cur.rotation ?? cur.angle ?? 0);
+    const nextFlipX =
+      patch.flipX !== undefined ? patch.flipX : Boolean(cur.flipX ?? raw.flipX ?? false);
+    const nextFlipY =
+      patch.flipY !== undefined ? patch.flipY : Boolean(cur.flipY ?? raw.flipY ?? false);
+
     return this.update({
+      ...(patch.flipX !== undefined ? { flipX: nextFlipX } : {}),
+      ...(patch.flipY !== undefined ? { flipY: nextFlipY } : {}),
       transform: {
         ...cur,
         ...patch,
+        angle: nextRot,
+        rotation: nextRot,
+        flipX: nextFlipX,
+        flipY: nextFlipY,
         width: patch.width !== undefined ? Math.max(1, patch.width) : cur.width,
         height: patch.height !== undefined ? Math.max(0, patch.height) : cur.height,
       },
@@ -141,6 +338,9 @@ export class FPdfPageElement {
   }
 
   setPosition(left: number, top: number): this {
+    if (!Number.isFinite(left) || !Number.isFinite(top)) {
+      throw new RangeError('[UniverPdfs] Position coordinates must be finite numbers.');
+    }
     const cur = this._readRaw().transform;
     return this.update({
       transform: { ...cur, left, top },
@@ -148,6 +348,9 @@ export class FPdfPageElement {
   }
 
   setSize(width: number, height: number): this {
+    if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height < 0) {
+      throw new RangeError('[UniverPdfs] Element dimensions must be positive finite numbers.');
+    }
     const cur = this._readRaw().transform;
     return this.update({
       transform: { ...cur, width: Math.max(1, width), height: Math.max(0, height) },
@@ -155,9 +358,12 @@ export class FPdfPageElement {
   }
 
   setRotation(angle: number): this {
+    if (!Number.isFinite(angle)) {
+      throw new RangeError('[UniverPdfs] Rotation must be a finite number.');
+    }
     const cur = this._readRaw().transform;
     return this.update({
-      transform: { ...cur, angle },
+      transform: { ...cur, angle, rotation: angle },
     });
   }
 
@@ -236,16 +442,24 @@ export class FPdfPageElement {
 }
 
 function paragraphBlocksToRichSpans(blocks: IPdfParagraphBlock[]): IPdfRichTextSpan[] {
-  return blocks.map((b) => ({
-    text: b.text,
-    ...(b.style?.fontWeight === 'bold' ? { bold: true } : {}),
-    ...(b.style?.italic ? { italic: true } : {}),
-    ...(b.style?.underline ? { underline: true } : {}),
-    ...(b.style?.strikethrough ? { strikethrough: true } : {}),
-    ...(b.style?.color ? { color: b.style.color } : {}),
-    ...(b.style?.backgroundColor ? { backgroundColor: b.style.backgroundColor } : {}),
-    ...(b.style?.fontSize !== undefined ? { fontSize: b.style.fontSize } : {}),
-  }));
+  const spans: IPdfRichTextSpan[] = [];
+  blocks.forEach((b, idx) => {
+    const effectiveStyle = normalizeFacadeTextStylePatch({
+      ...(b.style ?? {}),
+      ...(b.textStyle ?? {}),
+    });
+    if (b.textRuns?.length) {
+      for (const r of b.textRuns) {
+        spans.push(buildNormalizedTextRun(r, effectiveStyle));
+      }
+    } else {
+      spans.push(buildNormalizedTextRun({ text: b.text }, effectiveStyle));
+    }
+    if (idx < blocks.length - 1) {
+      spans.push({ text: '\n' });
+    }
+  });
+  return spans;
 }
 
 /**
@@ -297,6 +511,18 @@ export class FPdfParagraph extends FPdfPageElement {
     return el;
   }
 
+  override getType(): PdfElementType {
+    return PdfObjectType.PARAGRAPH as unknown as PdfElementType;
+  }
+
+  override getData(): IPdfTextElement {
+    return Tools.deepClone(this._readTextEl());
+  }
+
+  getStyle(): IPdfTextStyle {
+    return Tools.deepClone(this._readTextEl().style ?? {});
+  }
+
   getIndex(): number {
     return this._paragraphIndex ?? 0;
   }
@@ -328,7 +554,11 @@ export class FPdfParagraph extends FPdfPageElement {
       return this;
     }
     const cur = this._readTextEl();
-    const nextBlocks: IPdfParagraphBlock[] = [{ text, style: cur.style ? { ...cur.style } : undefined }];
+    const existingBlocks = this.getBlocks();
+    const firstId = existingBlocks[0]?.id || `blk-${generateRandomId(6)}`;
+    const nextBlocks: IPdfParagraphBlock[] = [
+      { id: firstId, text, style: cur.style ? { ...cur.style } : undefined },
+    ];
     this._writeBlocks(nextBlocks);
     return this;
   }
@@ -337,51 +567,161 @@ export class FPdfParagraph extends FPdfPageElement {
     return this.setText(`${this.getText()}${text}`);
   }
 
-  getBlocks(): IPdfParagraphBlock[] {
+  getBlocks(): IPdfParagraphBlockSnapshot[] {
     const el = this._readTextEl();
     const stored = el.metadata?.paragraphBlocks as IPdfParagraphBlock[] | undefined;
     if (Array.isArray(stored) && stored.length > 0 && this._paragraphIndex === undefined) {
-      return Tools.deepClone(stored);
+      return stored.map((b, idx) => {
+        const effStyle = normalizeFacadeTextStylePatch({
+          ...(el.style ?? {}),
+          ...(b.style ?? {}),
+          ...(b.textStyle ?? {}),
+        });
+        const runs = b.textRuns?.length
+          ? b.textRuns.map((r) => buildNormalizedTextRun(r, effStyle))
+          : [buildNormalizedTextRun({ text: b.text }, effStyle)];
+        return {
+          id: b.id || `${this._elementId}-blk-${idx}`,
+          text: b.text,
+          style: b.style ? Tools.deepClone(b.style) : undefined,
+          textRuns: runs,
+        };
+      });
     }
     if (el.richSpans?.length && this._paragraphIndex === undefined) {
-      return el.richSpans.map((sp) => ({
-        text: sp.text,
-        style: {
-          ...(sp.bold ? { fontWeight: 'bold' as const } : {}),
-          ...(sp.italic ? { italic: true } : {}),
-          ...(sp.underline ? { underline: true } : {}),
-          ...(sp.strikethrough ? { strikethrough: true } : {}),
-          ...(sp.color ? { color: sp.color } : {}),
-          ...(sp.backgroundColor ? { backgroundColor: sp.backgroundColor } : {}),
-          ...(sp.fontSize !== undefined ? { fontSize: sp.fontSize } : {}),
-        },
-      }));
+      return el.richSpans.map((sp, idx) => {
+        const normalizedRun = buildNormalizedTextRun(sp, el.style);
+        return {
+          id: `${this._elementId}-blk-${idx}`,
+          text: sp.text,
+          style: {
+            ...(normalizedRun.bold ? { fontWeight: 'bold' as const, bold: true } : {}),
+            ...(normalizedRun.italic ? { italic: true } : {}),
+            ...(normalizedRun.underline ? { underline: true } : {}),
+            ...(normalizedRun.strikethrough
+              ? { strikethrough: true, strikeout: true }
+              : {}),
+            ...(normalizedRun.color
+              ? { color: normalizedRun.color, fill: normalizedRun.color }
+              : {}),
+            ...(normalizedRun.backgroundColor
+              ? { backgroundColor: normalizedRun.backgroundColor }
+              : {}),
+            ...(normalizedRun.fontSize !== undefined ? { fontSize: normalizedRun.fontSize } : {}),
+            ...(normalizedRun.fontFamily !== undefined
+              ? { fontFamily: normalizedRun.fontFamily }
+              : {}),
+          },
+          textRuns: [normalizedRun],
+        };
+      });
     }
     const text = this.getText();
-    return text ? [{ text, style: el.style ? Tools.deepClone(el.style) : undefined }] : [];
+    return text
+      ? [
+          {
+            id: `${this._elementId}-blk-0`,
+            text,
+            style: el.style ? Tools.deepClone(el.style) : undefined,
+            textRuns: [buildNormalizedTextRun({ text }, el.style)],
+          },
+        ]
+      : [];
+  }
+
+  private _resolveBlockIndex(
+    blocks: IPdfParagraphBlockSnapshot[],
+    blockIdOrIndex: string | number
+  ): number {
+    if (typeof blockIdOrIndex === 'number') {
+      return blockIdOrIndex >= 0 && blockIdOrIndex < blocks.length ? blockIdOrIndex : -1;
+    }
+    return blocks.findIndex((b) => b.id === blockIdOrIndex);
   }
 
   private _writeBlocks(blocks: IPdfParagraphBlock[]): this {
     const el = this._readTextEl();
-    const content = blocks.map((b) => b.text).join('');
-    const hasCustomStyles = blocks.some((b) => b.style && Object.keys(b.style).length > 0);
+    const persistedBlocks: IPdfParagraphBlock[] = blocks.map((b, idx) => {
+      const mergedStyle =
+        b.style || b.textStyle
+          ? {
+              ...(b.style ?? {}),
+              ...(b.textStyle ? normalizeFacadeTextStylePatch(b.textStyle) : {}),
+            }
+          : undefined;
+      return {
+        id: b.id || `${this._elementId}-blk-${idx}`,
+        text: b.text,
+        ...(mergedStyle ? { style: Tools.deepClone(mergedStyle) } : {}),
+        ...(b.textRuns?.length ? { textRuns: Tools.deepClone(b.textRuns) } : {}),
+      };
+    });
+    const content = persistedBlocks.map((b) => b.text).join('\n');
+    const hasCustomStyles = persistedBlocks.some(
+      (b) => (b.style && Object.keys(b.style).length > 0) || Boolean(b.textRuns?.length)
+    );
+    const firstBlockAlign = persistedBlocks[0]?.style?.align ?? persistedBlocks[0]?.style?.textAlign;
+    const nextElStyle: IPdfTextStyle | undefined =
+      firstBlockAlign && el.style
+        ? { ...el.style, textAlign: firstBlockAlign }
+        : firstBlockAlign
+          ? { textAlign: firstBlockAlign }
+          : el.style;
+
     return this.update({
       content,
-      richSpans: hasCustomStyles ? paragraphBlocksToRichSpans(blocks) : undefined,
+      ...(nextElStyle ? { style: nextElStyle } : {}),
+      richSpans: hasCustomStyles ? paragraphBlocksToRichSpans(persistedBlocks) : undefined,
       metadata: {
         ...(el.metadata ?? {}),
         isParagraph: true,
-        paragraphBlocks: Tools.deepClone(blocks),
+        paragraphBlocks: Tools.deepClone(persistedBlocks),
       },
     } as Partial<IPdfTextElement>);
   }
 
-  appendBlock(blockOrText: string | IPdfParagraphBlock, style?: Partial<IPdfTextStyle>): this {
-    const blocks = this.getBlocks();
+  appendBlock(
+    blockOrText: string | IPdfParagraphBlock,
+    style?: Partial<IPdfTextStyle> & IPdfParagraphStyle
+  ): this {
+    const blocks: IPdfParagraphBlock[] = this.getBlocks().map((b) => ({
+      id: b.id,
+      text: b.text,
+      style: b.style ? Tools.deepClone(b.style) : undefined,
+      textRuns: b.textRuns ? Tools.deepClone(b.textRuns) : undefined,
+    }));
     const block: IPdfParagraphBlock =
       typeof blockOrText === 'string'
-        ? { text: blockOrText, ...(style ? { style: { ...style } } : {}) }
-        : { text: blockOrText.text, style: blockOrText.style ? { ...blockOrText.style } : undefined };
+        ? {
+            id: `blk-${generateRandomId(6)}`,
+            text: blockOrText,
+            ...(style ? { style: { ...normalizeFacadeTextStylePatch(style), ...style } } : {}),
+          }
+        : {
+            id: blockOrText.id || `blk-${generateRandomId(6)}`,
+            text: blockOrText.text,
+            style:
+              blockOrText.style || blockOrText.textStyle
+                ? {
+                    ...(blockOrText.style ?? {}),
+                    ...(blockOrText.textStyle
+                      ? normalizeFacadeTextStylePatch(blockOrText.textStyle)
+                      : {}),
+                  }
+                : undefined,
+            ...(blockOrText.textStyle
+              ? {
+                  textRuns: [
+                    buildNormalizedTextRun(
+                      { text: blockOrText.text },
+                      normalizeFacadeTextStylePatch(blockOrText.textStyle)
+                    ),
+                  ],
+                }
+              : blockOrText.textRuns
+                ? { textRuns: Tools.deepClone(blockOrText.textRuns) }
+                : {}),
+          };
     blocks.push(block);
     return this._writeBlocks(blocks);
   }
@@ -389,44 +729,114 @@ export class FPdfParagraph extends FPdfPageElement {
   insertBlock(
     index: number,
     blockOrText: string | IPdfParagraphBlock,
-    style?: Partial<IPdfTextStyle>
+    style?: Partial<IPdfTextStyle> & IPdfParagraphStyle
   ): this {
-    const blocks = this.getBlocks();
+    const blocks: IPdfParagraphBlock[] = this.getBlocks().map((b) => ({
+      id: b.id,
+      text: b.text,
+      style: b.style ? Tools.deepClone(b.style) : undefined,
+      textRuns: b.textRuns ? Tools.deepClone(b.textRuns) : undefined,
+    }));
     const clamped = Math.max(0, Math.min(blocks.length, Math.floor(index)));
     const block: IPdfParagraphBlock =
       typeof blockOrText === 'string'
-        ? { text: blockOrText, ...(style ? { style: { ...style } } : {}) }
-        : { text: blockOrText.text, style: blockOrText.style ? { ...blockOrText.style } : undefined };
+        ? {
+            id: `blk-${generateRandomId(6)}`,
+            text: blockOrText,
+            ...(style ? { style: { ...normalizeFacadeTextStylePatch(style), ...style } } : {}),
+          }
+        : {
+            id: blockOrText.id || `blk-${generateRandomId(6)}`,
+            text: blockOrText.text,
+            style:
+              blockOrText.style || blockOrText.textStyle
+                ? {
+                    ...(blockOrText.style ?? {}),
+                    ...(blockOrText.textStyle
+                      ? normalizeFacadeTextStylePatch(blockOrText.textStyle)
+                      : {}),
+                  }
+                : undefined,
+            ...(blockOrText.textStyle
+              ? {
+                  textRuns: [
+                    buildNormalizedTextRun(
+                      { text: blockOrText.text },
+                      normalizeFacadeTextStylePatch(blockOrText.textStyle)
+                    ),
+                  ],
+                }
+              : blockOrText.textRuns
+                ? { textRuns: Tools.deepClone(blockOrText.textRuns) }
+                : {}),
+          };
     blocks.splice(clamped, 0, block);
     return this._writeBlocks(blocks);
   }
 
-  removeBlock(index: number): this {
-    const blocks = this.getBlocks();
-    if (index >= 0 && index < blocks.length) {
-      blocks.splice(index, 1);
-      this._writeBlocks(blocks);
+  removeBlock(blockIdOrIndex: string | number): this {
+    const snapshots = this.getBlocks();
+    const idx = this._resolveBlockIndex(snapshots, blockIdOrIndex);
+    if (idx >= 0 && idx < snapshots.length) {
+      const next: IPdfParagraphBlock[] = snapshots.map((b) => ({
+        id: b.id,
+        text: b.text,
+        style: b.style,
+        textRuns: b.textRuns,
+      }));
+      next.splice(idx, 1);
+      this._writeBlocks(next);
     }
     return this;
   }
 
-  setBlockText(index: number, text: string): this {
-    const blocks = this.getBlocks();
-    if (index >= 0 && index < blocks.length) {
-      blocks[index] = { ...blocks[index], text };
-      this._writeBlocks(blocks);
-    }
-    return this;
-  }
-
-  setBlockStyle(index: number, style: Partial<IPdfTextStyle>): this {
-    const blocks = this.getBlocks();
-    if (index >= 0 && index < blocks.length) {
-      blocks[index] = {
-        ...blocks[index],
-        style: { ...(blocks[index].style ?? {}), ...style },
+  setBlockText(blockIdOrIndex: string | number, text: string): this {
+    const snapshots = this.getBlocks();
+    const idx = this._resolveBlockIndex(snapshots, blockIdOrIndex);
+    if (idx >= 0 && idx < snapshots.length) {
+      const next: IPdfParagraphBlock[] = snapshots.map((b) => ({
+        id: b.id,
+        text: b.text,
+        style: b.style,
+        textRuns: b.textRuns,
+      }));
+      const curStyle = next[idx].style;
+      next[idx] = {
+        ...next[idx],
+        text,
+        textRuns: [buildNormalizedTextRun({ text }, curStyle)],
       };
-      this._writeBlocks(blocks);
+      this._writeBlocks(next);
+    }
+    return this;
+  }
+
+  setBlockStyle(
+    blockIdOrIndex: string | number,
+    style: Partial<IPdfTextStyle> & IPdfParagraphStyle
+  ): this {
+    const snapshots = this.getBlocks();
+    const idx = this._resolveBlockIndex(snapshots, blockIdOrIndex);
+    if (idx >= 0 && idx < snapshots.length) {
+      const next: IPdfParagraphBlock[] = snapshots.map((b) => ({
+        id: b.id,
+        text: b.text,
+        style: b.style,
+        textRuns: b.textRuns,
+      }));
+      const normalized = normalizeFacadeTextStylePatch(style);
+      const mergedBlockStyle: Partial<IPdfTextStyle> & IPdfParagraphStyle = {
+        ...(next[idx].style ?? {}),
+        ...normalized,
+        ...style,
+        ...(style.align !== undefined ? { textAlign: style.align, align: style.align } : {}),
+      };
+      next[idx] = {
+        ...next[idx],
+        style: mergedBlockStyle,
+        textRuns: next[idx].textRuns?.map((r) => buildNormalizedTextRun(r, mergedBlockStyle)),
+      };
+      this._writeBlocks(next);
     }
     return this;
   }
@@ -623,6 +1033,14 @@ export class FPdfTextBox extends FPdfPageElement {
   }
 
   setText(content: string): this {
+    const el = this._readTextEl();
+    if (el.richSpans?.length) {
+      const firstRun = el.richSpans[0];
+      return this.update({
+        content,
+        richSpans: [buildNormalizedTextRun({ ...firstRun, text: content }, el.style)],
+      } as Partial<IPdfTextElement>);
+    }
     return this.update({ content } as Partial<IPdfTextElement>);
   }
 
@@ -631,63 +1049,114 @@ export class FPdfTextBox extends FPdfPageElement {
   }
 
   setStyle(stylePatch: Partial<IPdfTextStyle>): this {
+    const normalized = normalizeFacadeTextStylePatch(stylePatch);
     const prev = this._readTextEl().style ?? {};
     return this.update({
-      style: { ...prev, ...stylePatch },
+      style: { ...prev, ...normalized },
     } as Partial<IPdfTextElement>);
   }
 
   getTextRuns(): IPdfRichTextSpan[] {
     const el = this._readTextEl();
     if (el.richSpans?.length) {
-      return Tools.deepClone(el.richSpans);
+      return el.richSpans.map((sp) => buildNormalizedTextRun(sp, el.style));
     }
-    return [
-      {
-        text: el.content ?? '',
-        bold: el.style?.fontWeight === 'bold',
-        italic: el.style?.italic,
-        underline: el.style?.underline,
-        strikethrough: el.style?.strikethrough,
-        color: el.style?.color,
-        backgroundColor: el.style?.backgroundColor,
-        fontSize: el.style?.fontSize,
-      },
-    ];
+    return [buildNormalizedTextRun({ text: el.content ?? '' }, el.style)];
   }
 
-  setTextStyle(stylePatch: Partial<IPdfTextStyle>): this;
+  setTextStyle(style: Partial<IPdfTextStyle>, range?: IPdfTextRange): this;
   setTextStyle(startOffset: number, endOffset: number, stylePatch: Partial<IPdfTextStyle>): this;
   setTextStyle(
     styleOrStart: Partial<IPdfTextStyle> | number,
-    endOffset?: number,
+    rangeOrEndOffset?: IPdfTextRange | number,
     rangeStyle?: Partial<IPdfTextStyle>
   ): this {
     if (typeof styleOrStart !== 'number') {
-      return this.setStyle(styleOrStart);
+      const normalizedPatch = normalizeFacadeTextStylePatch(styleOrStart);
+      if (
+        rangeOrEndOffset &&
+        typeof rangeOrEndOffset === 'object' &&
+        'start' in rangeOrEndOffset &&
+        'end' in rangeOrEndOffset
+      ) {
+        return this._applyTextStyleToRange(
+          rangeOrEndOffset.start,
+          rangeOrEndOffset.end,
+          normalizedPatch
+        );
+      }
+
+      const el = this._readTextEl();
+      const prevStyle = el.style ?? {};
+      const nextStyle = { ...prevStyle, ...normalizedPatch };
+      if (el.richSpans?.length) {
+        const updatedRuns = el.richSpans.map((sp) =>
+          this._patchRichSpan(sp, normalizedPatch)
+        );
+        return this.update({
+          style: nextStyle,
+          richSpans: updatedRuns,
+        } as Partial<IPdfTextElement>);
+      }
+      return this.update({ style: nextStyle } as Partial<IPdfTextElement>);
     }
+
+    if (!rangeStyle) return this;
+    const endIdx = typeof rangeOrEndOffset === 'number' ? rangeOrEndOffset : undefined;
+    return this._applyTextStyleToRange(
+      styleOrStart,
+      endIdx,
+      normalizeFacadeTextStylePatch(rangeStyle)
+    );
+  }
+
+  private _patchRichSpan(
+    sp: IPdfRichTextSpan,
+    patch: Partial<IPdfTextStyle>
+  ): IPdfRichTextSpan {
+    const boldVal =
+      patch.bold !== undefined
+        ? patch.bold
+        : patch.fontWeight !== undefined
+          ? patch.fontWeight === 'bold'
+          : undefined;
+    const strikeVal = patch.strikeout ?? patch.strikethrough;
+    const colorVal = patch.fill ?? patch.color;
+    const charSpVal = patch.charSpacing ?? patch.characterSpacing;
+
+    return {
+      ...sp,
+      ...(patch.fontFamily !== undefined ? { fontFamily: patch.fontFamily } : {}),
+      ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
+      ...(boldVal !== undefined ? { bold: boldVal } : {}),
+      ...(patch.italic !== undefined ? { italic: patch.italic } : {}),
+      ...(patch.underline !== undefined ? { underline: patch.underline } : {}),
+      ...(strikeVal !== undefined ? { strikethrough: strikeVal, strikeout: strikeVal } : {}),
+      ...(colorVal !== undefined ? { color: colorVal, fill: colorVal } : {}),
+      ...(charSpVal !== undefined ? { characterSpacing: charSpVal, charSpacing: charSpVal } : {}),
+      ...(patch.backgroundColor !== undefined
+        ? { backgroundColor: patch.backgroundColor }
+        : {}),
+    };
+  }
+
+  private _applyTextStyleToRange(
+    rawStart: number,
+    rawEnd: number | undefined,
+    normalizedStyle: Partial<IPdfTextStyle>
+  ): this {
     const el = this._readTextEl();
     const content = el.content ?? '';
-    const start = Math.max(0, Math.min(content.length, Math.floor(styleOrStart)));
-    const end = Math.max(start, Math.min(content.length, Math.floor(endOffset ?? content.length)));
-    if (start >= end || !rangeStyle) return this;
+    if (!Number.isFinite(rawStart) || (rawEnd !== undefined && !Number.isFinite(rawEnd))) {
+      throw new RangeError('[UniverPdfs] Text range offsets must be finite integers.');
+    }
+    const start = Math.max(0, Math.min(content.length, Math.floor(rawStart)));
+    const end = Math.max(start, Math.min(content.length, Math.floor(rawEnd ?? content.length)));
+    if (start >= end) return this;
 
     const baseRuns = this.getTextRuns();
     const nextRuns: IPdfRichTextSpan[] = [];
     let cursor = 0;
-
-    const applyPatchToSpan = (sp: IPdfRichTextSpan): IPdfRichTextSpan => ({
-      ...sp,
-      ...(rangeStyle.fontWeight !== undefined ? { bold: rangeStyle.fontWeight === 'bold' } : {}),
-      ...(rangeStyle.italic !== undefined ? { italic: rangeStyle.italic } : {}),
-      ...(rangeStyle.underline !== undefined ? { underline: rangeStyle.underline } : {}),
-      ...(rangeStyle.strikethrough !== undefined ? { strikethrough: rangeStyle.strikethrough } : {}),
-      ...(rangeStyle.color !== undefined ? { color: rangeStyle.color } : {}),
-      ...(rangeStyle.backgroundColor !== undefined
-        ? { backgroundColor: rangeStyle.backgroundColor }
-        : {}),
-      ...(rangeStyle.fontSize !== undefined ? { fontSize: rangeStyle.fontSize } : {}),
-    });
 
     for (const run of baseRuns) {
       const runLen = run.text.length;
@@ -701,7 +1170,9 @@ export class FPdfTextBox extends FPdfPageElement {
         const midStart = Math.max(cursor, start) - cursor;
         const midEnd = Math.min(runEnd, end) - cursor;
         if (midEnd > midStart) {
-          nextRuns.push(applyPatchToSpan({ ...run, text: run.text.slice(midStart, midEnd) }));
+          nextRuns.push(
+            this._patchRichSpan({ ...run, text: run.text.slice(midStart, midEnd) }, normalizedStyle)
+          );
         }
         if (runEnd > end) {
           nextRuns.push({ ...run, text: run.text.slice(end - cursor) });
@@ -766,6 +1237,9 @@ export class FPdfTextBox extends FPdfPageElement {
 
   setAnchor(anchor: PdfTextAnchor): this {
     const verticalMap: Record<string, 'top' | 'middle' | 'bottom'> = {
+      start: 'top',
+      middle: 'middle',
+      end: 'bottom',
       top: 'top',
       center: 'middle',
       bottom: 'bottom',
@@ -801,8 +1275,8 @@ export class FPdfTextBox extends FPdfPageElement {
     } as Partial<IPdfTextElement>);
   }
 
-  getTextAnchor(): PdfTextAnchor | undefined {
-    return this.getAnchor();
+  getTextAnchor(): PdfTextAnchor {
+    return this.getAnchor() ?? PdfTextAnchor.START;
   }
 
   setTextAnchor(anchor: PdfTextAnchor): this {
@@ -878,23 +1352,77 @@ export class FPdfList extends FPdfPageElement {
     return el;
   }
 
+  private _getListItemIds(el: IPdfListElement): string[] {
+    const items = el.items ?? [];
+    const stored = el.metadata?.listItemIds as string[] | undefined;
+    return items.map((_, idx) => stored?.[idx] || `${this._elementId}-li-${idx}`);
+  }
+
+  private _getListItemStyles(el: IPdfListElement): Array<Partial<IPdfTextStyle> | undefined> {
+    const items = el.items ?? [];
+    const stored = el.metadata?.listItemStyles as Array<Partial<IPdfTextStyle> | undefined> | undefined;
+    return items.map((_, idx) => (stored?.[idx] ? Tools.deepClone(stored[idx]) : undefined));
+  }
+
+  private _resolveListItemIndex(el: IPdfListElement, itemIdOrIndex: string | number): number {
+    const items = el.items ?? [];
+    if (typeof itemIdOrIndex === 'number') {
+      return itemIdOrIndex >= 0 && itemIdOrIndex < items.length ? itemIdOrIndex : -1;
+    }
+    const ids = this._getListItemIds(el);
+    return ids.indexOf(itemIdOrIndex);
+  }
+
+  override getData(): IPdfListElement {
+    return Tools.deepClone(this._readListEl());
+  }
+
   getItems(): string[] {
     return [...(this._readListEl().items ?? [])];
   }
 
-  setItems(items: string[]): this {
-    return this.update({ items: [...items] } as Partial<IPdfListElement>);
+  getItemSnapshots(): readonly IPdfListItemSnapshot[] {
+    const el = this._readListEl();
+    const items = el.items ?? [];
+    const ids = this._getListItemIds(el);
+    const styles = this._getListItemStyles(el);
+    return items.map((text, idx) => {
+      const mergedStyle = styles[idx] ? { ...(el.style ?? {}), ...styles[idx] } : el.style;
+      return {
+        id: ids[idx],
+        text,
+        level: Math.max(0, Math.min(8, Math.floor(el.itemLevels?.[idx] ?? 0))),
+        textRuns: [buildNormalizedTextRun({ text }, mergedStyle)],
+      };
+    });
   }
 
-  addItem(item: string, index?: number): this {
+  setItems(items: string[]): this {
+    const el = this._readListEl();
+    const prevIds = this._getListItemIds(el);
+    const nextIds = items.map((_, idx) => prevIds[idx] || `li-${generateRandomId(6)}`);
+    return this.update({
+      items: [...items],
+      metadata: {
+        ...(el.metadata ?? {}),
+        listItemIds: nextIds,
+      },
+    } as Partial<IPdfListElement>);
+  }
+
+  addItem(item: string | IPdfListItemInput, index?: number): this {
+    if (typeof item === 'object' && item !== null) {
+      return this.insertItem(index ?? this.getItems().length, item);
+    }
     return this.insertItem(item, index, 0);
   }
 
+  insertItem(index: number, item: IPdfListItemInput): this;
   insertItem(text: string, index?: number, level?: number): this;
   insertItem(index: number, text: string, level?: number): this;
   insertItem(
     textOrIndex: string | number,
-    indexOrText?: number | string,
+    indexOrTextOrItem?: number | string | IPdfListItemInput,
     levelArg = 0
   ): this {
     const el = this._readListEl();
@@ -902,64 +1430,138 @@ export class FPdfList extends FPdfPageElement {
     const levels = Array.from({ length: items.length }, (_, i) =>
       Math.max(0, Math.min(8, Math.floor(el.itemLevels?.[i] ?? 0)))
     );
-    const clampedLevel = Math.max(0, Math.min(8, Math.floor(levelArg)));
+    const itemIds = this._getListItemIds(el);
+    const itemStyles = this._getListItemStyles(el);
 
     let insertIdx: number;
     let itemText: string;
+    let resolvedLevel = levelArg;
+    let newItemId = `li-${generateRandomId(6)}`;
+    let newItemStyle: Partial<IPdfTextStyle> | undefined;
+
     if (typeof textOrIndex === 'number') {
       insertIdx = Math.max(0, Math.min(items.length, Math.floor(textOrIndex)));
-      itemText = String(indexOrText ?? '');
+      if (
+        indexOrTextOrItem &&
+        typeof indexOrTextOrItem === 'object' &&
+        'text' in indexOrTextOrItem
+      ) {
+        itemText = indexOrTextOrItem.text;
+        if (indexOrTextOrItem.level !== undefined) {
+          resolvedLevel = indexOrTextOrItem.level;
+        }
+        if (indexOrTextOrItem.id) {
+          newItemId = indexOrTextOrItem.id;
+        }
+        if (indexOrTextOrItem.textStyle) {
+          newItemStyle = normalizeFacadeTextStylePatch(indexOrTextOrItem.textStyle);
+        }
+      } else {
+        itemText = String(indexOrTextOrItem ?? '');
+      }
     } else {
       itemText = textOrIndex;
       insertIdx =
-        typeof indexOrText === 'number'
-          ? Math.max(0, Math.min(items.length, Math.floor(indexOrText)))
+        typeof indexOrTextOrItem === 'number'
+          ? Math.max(0, Math.min(items.length, Math.floor(indexOrTextOrItem)))
           : items.length;
     }
 
+    const clampedLevel = Math.max(0, Math.min(8, Math.floor(resolvedLevel)));
     items.splice(insertIdx, 0, itemText);
     levels.splice(insertIdx, 0, clampedLevel);
+    itemIds.splice(insertIdx, 0, newItemId);
+    itemStyles.splice(insertIdx, 0, newItemStyle);
+
     return this.update({
       items,
       itemLevels: levels,
+      metadata: {
+        ...(el.metadata ?? {}),
+        listItemIds: itemIds,
+        ...(itemStyles.some(Boolean) ? { listItemStyles: itemStyles } : {}),
+      },
     } as Partial<IPdfListElement>);
   }
 
-  getItemLevel(index: number): number {
+  getItemLevel(indexOrId: number | string): number {
     const el = this._readListEl();
-    return Math.max(0, Math.min(8, Math.floor(el.itemLevels?.[index] ?? 0)));
+    const idx = this._resolveListItemIndex(el, indexOrId);
+    if (idx < 0) return 0;
+    return Math.max(0, Math.min(8, Math.floor(el.itemLevels?.[idx] ?? 0)));
   }
 
-  changeItemLevel(index: number, level: number): this {
+  changeItemLevel(itemIdOrIndex: string | number, level: number): this {
     const el = this._readListEl();
     const items = el.items ?? [];
-    if (index < 0 || index >= items.length) return this;
+    const idx = this._resolveListItemIndex(el, itemIdOrIndex);
+    if (idx < 0 || idx >= items.length) {
+      if (typeof itemIdOrIndex === 'string') {
+        throw new Error(`[UniverPdfs] List item "${itemIdOrIndex}" not found.`);
+      }
+      return this;
+    }
     const levels = Array.from({ length: items.length }, (_, i) =>
       Math.max(0, Math.min(8, Math.floor(el.itemLevels?.[i] ?? 0)))
     );
-    levels[index] = Math.max(0, Math.min(8, Math.floor(level)));
+
+    if (typeof itemIdOrIndex === 'string') {
+      if (!Number.isInteger(level) || level < 0 || level > 8) {
+        throw new RangeError('[UniverPdfs] List item level must be an integer between 0 and 8.');
+      }
+      const maxAllowed = idx === 0 ? 0 : levels[idx - 1] + 1;
+      if (level > maxAllowed) {
+        throw new RangeError(
+          `[UniverPdfs] Cannot indent list item "${itemIdOrIndex}" to level ${level} without a parent item (max allowed: ${maxAllowed}).`
+        );
+      }
+      levels[idx] = level;
+    } else {
+      levels[idx] = Math.max(0, Math.min(8, Math.floor(level)));
+    }
     return this.update({ itemLevels: levels } as Partial<IPdfListElement>);
   }
 
-  setItemText(index: number, text: string): this {
-    const items = this.getItems();
-    if (index >= 0 && index < items.length) {
-      items[index] = text;
-      this.setItems(items);
+  setItemText(itemIdOrIndex: string | number, text: string): this {
+    const el = this._readListEl();
+    const items = [...(el.items ?? [])];
+    const idx = this._resolveListItemIndex(el, itemIdOrIndex);
+    if (idx >= 0 && idx < items.length) {
+      items[idx] = text;
+      return this.update({ items } as Partial<IPdfListElement>);
+    }
+    if (typeof itemIdOrIndex === 'string') {
+      throw new Error(`[UniverPdfs] List item "${itemIdOrIndex}" not found.`);
     }
     return this;
   }
 
-  removeItem(index: number): this {
+  removeItem(itemIdOrIndex: string | number): this {
     const el = this._readListEl();
     const next = [...(el.items ?? [])];
-    if (index >= 0 && index < next.length) {
+    const idx = this._resolveListItemIndex(el, itemIdOrIndex);
+    if (idx >= 0 && idx < next.length) {
       const levels = Array.from({ length: next.length }, (_, i) =>
         Math.max(0, Math.min(8, Math.floor(el.itemLevels?.[i] ?? 0)))
       );
-      next.splice(index, 1);
-      levels.splice(index, 1);
-      this.update({ items: next, itemLevels: levels } as Partial<IPdfListElement>);
+      const itemIds = this._getListItemIds(el);
+      const itemStyles = this._getListItemStyles(el);
+      next.splice(idx, 1);
+      levels.splice(idx, 1);
+      itemIds.splice(idx, 1);
+      itemStyles.splice(idx, 1);
+      return this.update({
+        items: next,
+        itemLevels: levels,
+        metadata: {
+          ...(el.metadata ?? {}),
+          listItemIds: itemIds,
+          ...(itemStyles.some(Boolean) ? { listItemStyles: itemStyles } : {}),
+        },
+      } as Partial<IPdfListElement>);
+    }
+    if (typeof itemIdOrIndex === 'string') {
+      throw new Error(`[UniverPdfs] List item "${itemIdOrIndex}" not found.`);
     }
     return this;
   }
@@ -969,40 +1571,80 @@ export class FPdfList extends FPdfPageElement {
   }
 
   setStartNumber(startNumber: number): this {
+    if (!Number.isFinite(startNumber) || startNumber < 1) {
+      throw new RangeError('[UniverPdfs] List "startNumber" must be a positive integer.');
+    }
+    const el = this._readListEl();
+    if (el.metadata?.listKind === 'unordered' && el.listType !== 'ordered') {
+      throw new Error('[UniverPdfs] Unordered lists do not support setStartNumber().');
+    }
     return this.update({
       startNumber: Math.max(1, Math.floor(startNumber)),
     } as Partial<IPdfListElement>);
   }
 
   getKind(): PdfListKind {
-    const lt = this._readListEl().listType;
-    if (lt === 'ordered') return PdfListKind.ORDERED;
-    if (lt === 'check') return PdfListKind.CHECK;
+    const el = this._readListEl();
+    if (el.listType === 'ordered') return PdfListKind.ORDERED;
+    if (el.listType === 'check') return PdfListKind.CHECK;
+    if (el.metadata?.listKind === 'unordered' || el.presetId?.startsWith('unordered-')) {
+      return PdfListKind.UNORDERED;
+    }
     return PdfListKind.BULLET;
   }
 
-  setKind(kind: PdfListKind | 'bullet' | 'ordered' | 'check'): this {
-    return this.update({ listType: kind as 'bullet' | 'ordered' | 'check' } as Partial<IPdfListElement>);
+  setKind(kind: PdfListKind | 'bullet' | 'ordered' | 'check' | 'unordered'): this {
+    const el = this._readListEl();
+    const mappedType: 'bullet' | 'ordered' | 'check' =
+      kind === 'ordered' ? 'ordered' : kind === 'check' ? 'check' : 'bullet';
+    return this.update({
+      listType: mappedType,
+      metadata: {
+        ...(el.metadata ?? {}),
+        listKind: kind,
+      },
+    } as Partial<IPdfListElement>);
   }
 
   getPresetId(): PdfListPresetId | undefined {
     return this._readListEl().presetId;
   }
 
+  getPreset(): PdfListPresetId {
+    const el = this._readListEl();
+    if (el.presetId) return el.presetId;
+    if (el.listType === 'ordered') return PdfListPresetId.ORDERED_DECIMAL_DOT;
+    if (el.listType === 'check') return PdfListPresetId.UNORDERED_CHECK;
+    return PdfListPresetId.UNORDERED_DISC;
+  }
+
   setPreset(presetId: PdfListPresetId): this {
-    const impliedType: 'bullet' | 'ordered' | 'check' =
+    const el = this._readListEl();
+    const isOrdered =
+      presetId.startsWith('ordered-') ||
       presetId === 'decimal' ||
       presetId === 'upper-alpha' ||
       presetId === 'lower-alpha' ||
       presetId === 'upper-roman' ||
-      presetId === 'lower-roman'
-        ? 'ordered'
-        : presetId === 'checklist'
-          ? 'check'
-          : 'bullet';
+      presetId === 'lower-roman';
+    const impliedType: 'bullet' | 'ordered' | 'check' = isOrdered
+      ? 'ordered'
+      : presetId === 'checklist'
+        ? 'check'
+        : 'bullet';
+    const nextListKind = isOrdered
+      ? 'ordered'
+      : presetId.startsWith('unordered-')
+        ? 'unordered'
+        : impliedType;
+
     return this.update({
       presetId,
       listType: impliedType,
+      metadata: {
+        ...(el.metadata ?? {}),
+        listKind: nextListKind,
+      },
     } as Partial<IPdfListElement>);
   }
 }
@@ -1069,10 +1711,101 @@ export class FPdfTableCell {
     const key = `${this._rowIndex}:${this._colIndex}`;
     const raw = this._table.getData() as IPdfTableElement;
     const prevCellStyles = raw.cellStyles ?? {};
-    const mergedCellStyle: IPdfTableCellStyle = {
-      ...(prevCellStyles[key] ?? {}),
+    const prev = prevCellStyles[key] ?? {};
+
+    const normalizedStyle: IPdfTableCellStyle = {
+      ...prev,
       ...style,
     };
+
+    // Map `fill: { color, opacity? } | string | null` <-> `backgroundColor`
+    if ('fill' in style) {
+      if (style.fill === null) {
+        delete normalizedStyle.backgroundColor;
+        normalizedStyle.fill = null;
+      } else if (typeof style.fill === 'string') {
+        normalizedStyle.backgroundColor = style.fill;
+        normalizedStyle.fill = { color: style.fill };
+      } else if (style.fill && typeof style.fill === 'object') {
+        normalizedStyle.backgroundColor = applyHexColorOpacity(style.fill.color, style.fill.opacity);
+        normalizedStyle.fill = { ...style.fill };
+      }
+    } else if (style.backgroundColor !== undefined) {
+      normalizedStyle.fill = { color: style.backgroundColor };
+    }
+
+    // Map `fontColor` <-> `color`
+    if (style.fontColor !== undefined) {
+      normalizedStyle.color = style.fontColor;
+      normalizedStyle.fontColor = style.fontColor;
+    } else if (style.color !== undefined) {
+      normalizedStyle.fontColor = style.color;
+    }
+
+    // Map `bold` <-> `fontWeight`
+    if (style.bold !== undefined) {
+      normalizedStyle.fontWeight = style.bold ? 'bold' : 'normal';
+    } else if (style.fontWeight !== undefined) {
+      normalizedStyle.bold = style.fontWeight === 'bold';
+    }
+
+    // Map `horizontalAlignment` (HorizontalAlign enum or string) <-> `textAlign`
+    if (style.horizontalAlignment !== undefined) {
+      const mappedAlign = resolveHorizontalAlignmentToTextAlign(style.horizontalAlignment);
+      if (mappedAlign) {
+        normalizedStyle.textAlign = mappedAlign;
+      }
+      normalizedStyle.horizontalAlignment = style.horizontalAlignment;
+    } else if (style.textAlign !== undefined) {
+      normalizedStyle.horizontalAlignment = style.textAlign;
+    }
+
+    // Map `borders: { top?, right?, bottom?, left? }` <-> `borderWidths`, `borderColor`, `borderWidth`, `borderStyle`
+    if (style.borders !== undefined) {
+      const b: IPdfTableBorders = style.borders;
+      normalizedStyle.borders = Tools.deepClone(b);
+      const nextWidths: Partial<IPdfTableBorderWidths> = {
+        ...(normalizedStyle.borderWidths ?? {}),
+      };
+      let pickedColor: string | undefined;
+      let pickedWidth: number | undefined;
+      let pickedStyle: PdfTableBorderStyle | undefined;
+      for (const side of ['top', 'right', 'bottom', 'left'] as const) {
+        const spec = b[side];
+        if (spec === null) {
+          nextWidths[side] = 0;
+        } else if (spec && typeof spec === 'object') {
+          if (spec.width !== undefined) {
+            nextWidths[side] = spec.width;
+            pickedWidth = pickedWidth ?? spec.width;
+          }
+          if (spec.color !== undefined) {
+            pickedColor = pickedColor ?? spec.color;
+          }
+          if (spec.style !== undefined) {
+            pickedStyle = pickedStyle ?? spec.style;
+          }
+        }
+      }
+      normalizedStyle.borderWidths = nextWidths;
+      if (pickedColor !== undefined && style.borderColor === undefined) {
+        normalizedStyle.borderColor = pickedColor;
+      }
+      if (pickedWidth !== undefined && style.borderWidth === undefined) {
+        normalizedStyle.borderWidth = pickedWidth;
+      }
+      if (pickedStyle !== undefined && style.borderStyle === undefined) {
+        normalizedStyle.borderStyle = pickedStyle;
+      }
+    }
+
+    if (style.padding !== undefined) {
+      normalizedStyle.padding =
+        typeof style.padding === 'object' && style.padding !== null
+          ? ({ ...style.padding } as IPdfTablePadding)
+          : style.padding;
+    }
+
     const nextMeta =
       style.verticalAlign !== undefined
         ? {
@@ -1087,7 +1820,7 @@ export class FPdfTableCell {
     this._table.update({
       cellStyles: {
         ...prevCellStyles,
-        [key]: mergedCellStyle,
+        [key]: normalizedStyle,
       },
       ...(nextMeta ? { metadata: nextMeta } : {}),
     } as Partial<IPdfTableElement>);
@@ -1174,6 +1907,20 @@ export class FPdfTable extends FPdfPageElement {
   }
 
   getCell(rowIndex: number, colIndex: number): FPdfTableCell {
+    const rCount = this.getRowCount();
+    const cCount = this.getColumnCount();
+    if (
+      !Number.isInteger(rowIndex) ||
+      !Number.isInteger(colIndex) ||
+      rowIndex < 0 ||
+      rowIndex >= rCount ||
+      colIndex < 0 ||
+      colIndex >= cCount
+    ) {
+      throw new RangeError(
+        `[UniverPdfs] Table cell (${String(rowIndex)}, ${String(colIndex)}) is out of bounds for ${rCount}x${cCount} table.`
+      );
+    }
     return new FPdfTableCell(this, rowIndex, colIndex);
   }
 
@@ -1241,16 +1988,28 @@ export class FPdfTable extends FPdfPageElement {
   }
 
   resize(rowCount: number, colCount: number): this {
-    const targetRows = Math.max(1, Math.floor(rowCount));
-    const targetCols = Math.max(1, Math.floor(colCount));
+    if (
+      !Number.isSafeInteger(rowCount) ||
+      rowCount < 1 ||
+      !Number.isSafeInteger(colCount) ||
+      colCount < 1 ||
+      rowCount * colCount > 10_000
+    ) {
+      throw new RangeError(
+        `[UniverPdfs] Invalid table resize (${String(rowCount)} x ${String(colCount)}); counts must be positive safe integers with <= 10,000 cells.`
+      );
+    }
+    const targetRows = Math.floor(rowCount);
+    const targetCols = Math.floor(colCount);
     const cur = this._readTableEl();
+    const isUnifiedGrid = cur.metadata?.isUnifiedGridTable === true;
 
     const cols = this.getColumns();
     while (cols.length < targetCols) {
       const idx = cols.length + 1;
       cols.push({
         id: `col-${generateRandomId(5)}`,
-        header: `Column ${idx}`,
+        header: isUnifiedGrid ? '' : `Column ${idx}`,
         field: `col_${idx}`,
         widthRatio: 1,
       });
@@ -1276,12 +2035,117 @@ export class FPdfTable extends FPdfPageElement {
     } as Partial<IPdfTableElement>);
   }
 
-  getTheme(): string | undefined {
-    return this._readTableEl().metadata?.themePresetId as string | undefined;
+  getTheme(): Readonly<IPdfTableTheme> & string {
+    const cur = this._readTableEl();
+    const meta = cur.metadata ?? {};
+    if (meta.themeMode === 'string' && typeof meta.themePresetId === 'string') {
+      return meta.themePresetId as unknown as Readonly<IPdfTableTheme> & string;
+    }
+    const storedObj = meta.tableTheme as IPdfTableTheme | undefined;
+    if (storedObj || meta.isUnifiedGridTable === true) {
+      const defaultOpts: Required<IPdfTableThemeOptions> = {
+        firstRow: false,
+        lastRow: false,
+        firstColumn: false,
+        lastColumn: false,
+        bandedRows: false,
+        bandedColumns: false,
+      };
+      return Tools.deepClone({
+        styleId: storedObj?.styleId ?? ((meta.themePresetId as string | undefined) ?? null),
+        options: {
+          ...defaultOpts,
+          ...(storedObj?.options ?? {}),
+        },
+      }) as unknown as Readonly<IPdfTableTheme> & string;
+    }
+    return (meta.themePresetId as string | undefined) as unknown as Readonly<IPdfTableTheme> & string;
   }
 
-  setTheme(presetOrId: string | IPdfTableThemePreset): this {
-    return this.applyThemePreset(presetOrId);
+  getThemeObject(): Readonly<IPdfTableTheme> {
+    const cur = this._readTableEl();
+    const meta = cur.metadata ?? {};
+    const storedObj = meta.tableTheme as IPdfTableTheme | undefined;
+    return Tools.deepClone({
+      styleId: storedObj?.styleId ?? ((meta.themePresetId as string | undefined) ?? null),
+      options: {
+        firstRow: false,
+        lastRow: false,
+        firstColumn: false,
+        lastColumn: false,
+        bandedRows: false,
+        bandedColumns: false,
+        ...(storedObj?.options ?? {}),
+      },
+    });
+  }
+
+  setTheme(themeOrPresetOrId: IPdfTableTheme | string | IPdfTableThemePreset): this {
+    if (
+      themeOrPresetOrId &&
+      typeof themeOrPresetOrId === 'object' &&
+      'styleId' in themeOrPresetOrId
+    ) {
+      const themeObj = themeOrPresetOrId as IPdfTableTheme;
+      const cur = this._readTableEl();
+      const styleId = themeObj.styleId;
+      const preset = styleId ? resolvePdfTableThemePreset(styleId) : undefined;
+      if (styleId && !preset) {
+        throw new Error(`[UniverPdfs] Unknown PDF table theme preset "${styleId}".`);
+      }
+
+      const resolvedOptions: Required<IPdfTableThemeOptions> = {
+        firstRow: themeObj.options?.firstRow ?? false,
+        lastRow: themeObj.options?.lastRow ?? false,
+        firstColumn: themeObj.options?.firstColumn ?? false,
+        lastColumn: themeObj.options?.lastColumn ?? false,
+        bandedRows: themeObj.options?.bandedRows ?? Boolean(preset?.zebraStripeColor),
+        bandedColumns: themeObj.options?.bandedColumns ?? false,
+      };
+      const normalizedTheme: IPdfTableTheme = {
+        styleId: styleId ?? null,
+        options: resolvedOptions,
+      };
+
+      const stripeCol = resolvedOptions.bandedRows
+        ? (preset?.zebraStripeColor ?? '#F8FAFC')
+        : undefined;
+
+      return this.update({
+        ...(preset
+          ? {
+              borderColor: preset.borderColor,
+              borderWidth: preset.borderWidth,
+              borderWidths: preset.borderWidths,
+              zebraStripeColor: stripeCol,
+              stripedColor: stripeCol,
+              headerStyle: {
+                ...(cur.headerStyle ?? {}),
+                backgroundColor: preset.headerBackgroundColor,
+                color: preset.headerTextColor,
+                fontWeight: 'bold',
+              },
+              bodyStyle: {
+                ...(cur.bodyStyle ?? {}),
+                backgroundColor: preset.bodyBackgroundColor ?? '#FFFFFF',
+                color: preset.bodyTextColor,
+              },
+            }
+          : {
+              zebraStripeColor: undefined,
+              stripedColor: undefined,
+            }),
+        metadata: {
+          ...(cur.metadata ?? {}),
+          themePresetId: styleId ?? undefined,
+          themeMode: 'object',
+          tableTheme: normalizedTheme,
+          ...(preset ? { tableThemePreset: Tools.deepClone(preset) } : {}),
+        },
+      } as Partial<IPdfTableElement>);
+    }
+
+    return this.applyThemePreset(themeOrPresetOrId as string | IPdfTableThemePreset);
   }
 
   getStyle(): IPdfTableFacadeStyle {
@@ -1337,7 +2201,8 @@ export class FPdfTable extends FPdfPageElement {
   applyThemePreset(presetOrId: string | IPdfTableThemePreset): this {
     const preset: IPdfTableThemePreset | undefined =
       typeof presetOrId === 'string'
-        ? PDF_TABLE_THEME_PRESETS.find((p) => p.id === presetOrId)
+        ? (resolvePdfTableThemePreset(presetOrId) ??
+          PDF_TABLE_THEME_PRESETS.find((p) => p.id === presetOrId))
         : presetOrId;
     if (!preset) {
       throw new Error(`[UniverPdfs] Unknown PDF table theme preset "${String(presetOrId)}".`);
@@ -1346,6 +2211,7 @@ export class FPdfTable extends FPdfPageElement {
     return this.update({
       borderColor: preset.borderColor,
       borderWidth: preset.borderWidth,
+      ...(preset.borderWidths ? { borderWidths: preset.borderWidths } : {}),
       zebraStripeColor: preset.zebraStripeColor,
       stripedColor: preset.zebraStripeColor,
       headerStyle: {
@@ -1362,6 +2228,8 @@ export class FPdfTable extends FPdfPageElement {
       metadata: {
         ...(cur.metadata ?? {}),
         themePresetId: preset.id,
+        themeMode: 'string',
+        tableThemePreset: Tools.deepClone(preset),
       },
     } as Partial<IPdfTableElement>);
   }
@@ -1520,10 +2388,31 @@ export class FPdfImageBuilder {
     private readonly _pdfModel: PdfUnitModel,
     private readonly _commandService: ICommandService,
     private readonly _pageId: string,
-    existing?: FPdfImage | IPdfImageElement | Partial<IPdfImageBuilderInfo>
+    existing?: string | FPdfImage | IPdfImageElement | Partial<IPdfImageBuilderInfo>
   ) {
-    if (existing) {
-      if (existing instanceof FPdfImage) {
+    if (existing !== undefined) {
+      if (typeof existing === 'string') {
+        const found = this._pdfModel.getElementsByPage(this._pageId)[existing];
+        if (!found || found.type !== PdfElementType.IMAGE) {
+          throw new Error(
+            `[UniverPdfs] Image element "${existing}" was not found on page "${this._pageId}".`
+          );
+        }
+        const raw = found as IPdfImageElement;
+        this._src = raw.src ?? '';
+        this._resourceId = raw.resourceId;
+        this._left = raw.transform.left;
+        this._top = raw.transform.top;
+        this._width = raw.transform.width;
+        this._height = raw.transform.height;
+        this._angle = raw.transform.rotation ?? raw.transform.angle ?? 0;
+        this._fit = raw.fit ?? 'contain';
+        this._objectPosition = raw.objectPosition ?? 'center';
+        this._crop = raw.crop ? Tools.deepClone(raw.crop) : undefined;
+        this._opacity = raw.opacity ?? 1;
+        this._altText = raw.altText;
+        this._name = raw.name;
+      } else if (existing instanceof FPdfImage) {
         const raw = existing.getData() as IPdfImageElement;
         this._src = raw.src ?? '';
         this._resourceId = raw.resourceId;
@@ -1767,6 +2656,10 @@ export class FPdfDivider extends FPdfPageElement {
     return el;
   }
 
+  override getType(): PdfElementType {
+    return PdfObjectType.DIVIDER as unknown as PdfElementType;
+  }
+
   getStrokeColor(): string {
     return this._readLineEl().strokeColor ?? '#E3E5EA';
   }
@@ -1791,12 +2684,18 @@ export class FPdfDivider extends FPdfPageElement {
     return this.update({ startArrow, endArrow } as Partial<IPdfLineElement>);
   }
 
-  getStroke(): { color: string; width: number; dashArray?: number[]; opacity: number } {
+  getStroke(): {
+    color: string;
+    width: number;
+    dash?: number[];
+    dashArray?: number[];
+    opacity: number;
+  } {
     const line = this._readLineEl();
     return {
       color: line.strokeColor ?? '#E3E5EA',
       width: line.strokeWidth ?? 1,
-      ...(line.dashArray ? { dashArray: [...line.dashArray] } : {}),
+      ...(line.dashArray ? { dash: [...line.dashArray], dashArray: [...line.dashArray] } : {}),
       opacity: line.opacity ?? 1,
     };
   }
@@ -1806,15 +2705,22 @@ export class FPdfDivider extends FPdfPageElement {
     strokeColor?: string;
     width?: number;
     strokeWidth?: number;
+    dash?: readonly number[];
     dashArray?: number[];
     opacity?: number;
   }): this {
     const nextColor = stroke.color ?? stroke.strokeColor;
     const nextWidth = stroke.width ?? stroke.strokeWidth;
+    const nextDash =
+      stroke.dashArray !== undefined
+        ? stroke.dashArray
+        : stroke.dash !== undefined
+          ? [...stroke.dash]
+          : undefined;
     return this.update({
       ...(nextColor !== undefined ? { strokeColor: nextColor } : {}),
       ...(nextWidth !== undefined ? { strokeWidth: Math.max(0.25, nextWidth) } : {}),
-      ...(stroke.dashArray !== undefined ? { dashArray: stroke.dashArray } : {}),
+      ...(nextDash !== undefined ? { dashArray: nextDash } : {}),
       ...(stroke.opacity !== undefined
         ? { opacity: Math.max(0, Math.min(1, stroke.opacity)) }
         : {}),
@@ -1870,10 +2776,25 @@ export class FPdfAnnotation extends FPdfPageElement {
     return this.update({ color } as Partial<IPdfAnnotationElement>);
   }
 
-  getStyle(): { color?: string; opacity?: number; annotationType: PdfAnnotationType } {
+  getStyle(): {
+    color?: string;
+    fill?: { color?: string };
+    stroke?: { color?: string; width?: number };
+    opacity?: number;
+    annotationType: PdfAnnotationType;
+  } {
     const annot = this._readAnnotEl();
+    const metaFill = annot.metadata?.annotFill as { color?: string } | undefined;
+    const metaStroke =
+      (annot.metadata?.annotStroke as IPdfAnnotationInkStroke | undefined) ??
+      annot.ink?.stroke ??
+      (annot.metadata?.inkStroke as IPdfAnnotationInkStroke | undefined);
+    const effColor = annot.color ?? metaFill?.color ?? metaStroke?.color;
+
     return {
-      color: annot.color,
+      color: effColor,
+      ...(effColor ? { fill: { color: metaFill?.color ?? effColor } } : metaFill ? { fill: { ...metaFill } } : {}),
+      ...(metaStroke ? { stroke: { ...metaStroke } } : {}),
       opacity: annot.opacity,
       annotationType: annot.annotationType,
     };
@@ -1881,15 +2802,33 @@ export class FPdfAnnotation extends FPdfPageElement {
 
   setStyle(style: {
     color?: string;
+    fill?: { color?: string };
+    stroke?: { color?: string; width?: number };
     opacity?: number;
     annotationType?: PdfAnnotationType;
   }): this {
+    if (
+      style.opacity !== undefined &&
+      (!Number.isFinite(style.opacity) || style.opacity < 0 || style.opacity > 1)
+    ) {
+      throw new RangeError('[UniverPdfs] Annotation "opacity" must be between 0 and 1.');
+    }
+    const annot = this._readAnnotEl();
+    const resolvedColor = style.color ?? style.fill?.color ?? style.stroke?.color;
+    const nextMeta =
+      style.fill || style.stroke
+        ? {
+            ...(annot.metadata ?? {}),
+            ...(style.fill ? { annotFill: { ...style.fill } } : {}),
+            ...(style.stroke ? { annotStroke: { ...style.stroke }, inkStroke: { ...style.stroke } } : {}),
+          }
+        : undefined;
+
     return this.update({
-      ...(style.color !== undefined ? { color: style.color } : {}),
-      ...(style.opacity !== undefined
-        ? { opacity: Math.max(0, Math.min(1, style.opacity)) }
-        : {}),
+      ...(resolvedColor !== undefined ? { color: resolvedColor } : {}),
+      ...(style.opacity !== undefined ? { opacity: style.opacity } : {}),
       ...(style.annotationType !== undefined ? { annotationType: style.annotationType } : {}),
+      ...(nextMeta ? { metadata: nextMeta } : {}),
     } as Partial<IPdfAnnotationElement>);
   }
 
@@ -1898,25 +2837,47 @@ export class FPdfAnnotation extends FPdfPageElement {
     bounds: { left: number; top: number; width: number; height: number; angle: number };
     color?: string;
     opacity?: number;
+    quads?: readonly unknown[];
     comment: string;
     author: string;
   } {
     const annot = this._readAnnotEl();
+    const quads = annot.markup?.quads ?? (annot.metadata?.markup as { quads?: readonly unknown[] } | undefined)?.quads;
     return {
       annotationType: annot.annotationType,
       bounds: this.getBounds(),
-      color: annot.color,
-      opacity: annot.opacity,
-      comment: annot.comment ?? '',
+      color: annot.color ?? annot.markup?.color,
+      opacity: annot.opacity ?? annot.markup?.opacity,
+      ...(quads ? { quads: Tools.deepClone(quads) } : {}),
+      comment: annot.comment ?? annot.contents ?? '',
       author: annot.author ?? '',
     };
   }
 
-  getInk(): Array<Array<{ x: number; y: number }>> {
-    const inkPaths = this._readAnnotEl().metadata?.inkPaths;
-    return Array.isArray(inkPaths)
-      ? Tools.deepClone(inkPaths as Array<Array<{ x: number; y: number }>>)
+  getInk(): Array<Array<{ x: number; y: number }>> & {
+    paths?: ReadonlyArray<ReadonlyArray<{ x: number; y: number }>>;
+    stroke?: IPdfAnnotationInkStroke;
+  } {
+    const annot = this._readAnnotEl();
+    const rawPaths = annot.ink?.paths ?? annot.metadata?.inkPaths;
+    const clonedPaths: Array<Array<{ x: number; y: number }>> = Array.isArray(rawPaths)
+      ? Tools.deepClone(rawPaths as Array<Array<{ x: number; y: number }>>)
       : [];
+    const stroke =
+      annot.ink?.stroke ?? (annot.metadata?.inkStroke as IPdfAnnotationInkStroke | undefined);
+    Object.defineProperty(clonedPaths, 'paths', {
+      value: clonedPaths,
+      enumerable: false,
+      configurable: true,
+    });
+    if (stroke) {
+      Object.defineProperty(clonedPaths, 'stroke', {
+        value: Tools.deepClone(stroke),
+        enumerable: false,
+        configurable: true,
+      });
+    }
+    return clonedPaths;
   }
 
   getReplies(): IPdfAnnotationReply[] {

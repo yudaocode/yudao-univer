@@ -1,4 +1,45 @@
+import type { IDocumentData, ImageSourceType } from '@univerjs/core';
 import { generateRandomId } from '@univerjs/core';
+import {
+  BoardBackgroundType,
+  BoardContainerKind,
+  type BoardCustomShapeType,
+  BoardElementType,
+  type BoardInkTool,
+  BoardPageSizePreset,
+  BoardPageType,
+  type BoardSequenceShapeType,
+  ShapeFillEnum,
+  ShapeLineTypeEnum,
+  ShapeTypeEnum,
+} from './board-pro-enums';
+import type {
+  BoardConnectorMarkerType,
+  BoardCustomData,
+  BoardElementManagedBy,
+  BoardElementRole,
+  BoardMediaType,
+  IBoardBackgroundData,
+  IBoardChartDataPayload,
+  IBoardConnectorData,
+  IBoardContainerData,
+  IBoardElementTransform,
+  IBoardHeaderFooterData,
+  IBoardInkStrokePoint,
+  IBoardMindMapMetadata,
+  IBoardPageSize,
+  IBoardPlaceholderData,
+  IBoardPlaceholderStyle,
+  IBoardSettings,
+  IBoardShapeData,
+  IBoardTableData,
+  IBoardTextStyle,
+  IBoardThemeData,
+  IBoardTransitionData,
+  IShapeLineStyle,
+} from './board-pro-types';
+
+export { BoardElementType };
 
 export type BoardGridStyle = 'dots' | 'lines' | 'none';
 
@@ -62,9 +103,13 @@ export type BoardShapeType =
   | 'cloud'
   | 'document'
   | 'actor'
-  | 'callout';
+  | 'callout'
+  | ShapeTypeEnum
+  | BoardCustomShapeType
+  | BoardSequenceShapeType
+  | (string & {});
 
-export type BoardRouteType = 'straight' | 'orthogonal' | 'curved';
+export type BoardRouteType = 'straight' | 'orthogonal' | 'curved' | 'curve' | 'freePolyline';
 
 export type BoardPortSide = 'top' | 'right' | 'bottom' | 'left' | 'center';
 
@@ -75,7 +120,8 @@ export type BoardConnectorMarker =
   | 'filledDiamond'
   | 'triangle'
   | 'crowsFootOne'
-  | 'crowsFootMany';
+  | 'crowsFootMany'
+  | BoardConnectorMarkerType;
 
 export type BoardMindmapDirection = 'right' | 'left' | 'both';
 
@@ -89,6 +135,7 @@ export type BoardChartType =
   | 'area'
   | 'pie'
   | 'doughnut'
+  | 'donut'
   | 'radar'
   | 'scatter'
   | 'bubble'
@@ -97,7 +144,8 @@ export type BoardChartType =
   | 'treemap'
   | 'gauge'
   | 'heatmap'
-  | 'sankey';
+  | 'sankey'
+  | (string & {});
 
 export const BOARD_CHART_TYPES: readonly BoardChartType[] = [
   'bar',
@@ -118,21 +166,6 @@ export const BOARD_CHART_TYPES: readonly BoardChartType[] = [
   'sankey',
 ] as const;
 
-export type BoardElementType =
-  | 'frame'
-  | 'swimlane'
-  | 'sticky'
-  | 'shape'
-  | 'text'
-  | 'connector'
-  | 'ink'
-  | 'mindmap'
-  | 'entityCard'
-  | 'table'
-  | 'chart'
-  | 'image'
-  | 'latex';
-
 export interface IBoardElementBase {
   id: string;
   type: BoardElementType;
@@ -140,12 +173,56 @@ export interface IBoardElementBase {
   y: number;
   width: number;
   height: number;
+  transform?: IBoardElementTransform;
+  parentId?: string;
+  laneId?: string;
+  role?: BoardElementRole;
+  managedBy?: BoardElementManagedBy;
+  name?: string;
+  description?: string;
+  visible?: boolean;
+  selectable?: boolean;
   rotation?: number;
   locked?: boolean;
   hidden?: boolean;
   frameId?: string;
   opacity?: number;
   metadata?: Record<string, unknown>;
+  custom?: BoardCustomData;
+}
+
+export interface IBoardContainerElement extends IBoardElementBase {
+  type: 'container';
+  transform: IBoardElementTransform;
+  containerData: IBoardContainerData;
+  title?: string;
+  backgroundColor?: string;
+  borderColor?: string;
+}
+
+export interface IBoardGroupElement extends IBoardElementBase {
+  type: 'group';
+  children: string[];
+}
+
+export interface IBoardPlaceholderElement extends IBoardElementBase {
+  type: 'placeholder';
+  placeholder: IBoardPlaceholderData;
+  text?: string;
+  style?: IBoardPlaceholderStyle;
+}
+
+export interface IBoardMediaElement extends IBoardElementBase {
+  type: 'media';
+  mediaType: BoardMediaType;
+  source: string;
+  poster?: string;
+}
+
+export interface IBoardDiagramElement extends IBoardElementBase {
+  type: 'diagram';
+  diagramType?: string;
+  data?: Record<string, unknown>;
 }
 
 export interface IBoardBreakoutGroup {
@@ -170,7 +247,12 @@ export interface IBoardSwimlaneItem {
   id: string;
   title: string;
   size: number;
+  order?: number;
+  minSize?: number;
+  locked?: boolean;
+  collapsed?: boolean;
   color?: string;
+  titleStyle?: IBoardTextStyle;
 }
 
 export interface IBoardSwimlaneElement extends IBoardElementBase {
@@ -181,6 +263,7 @@ export interface IBoardSwimlaneElement extends IBoardElementBase {
   backgroundColor?: string;
   borderColor?: string;
   headerSize?: number;
+  containerData?: IBoardContainerData;
 }
 
 export interface IBoardStickyElement extends IBoardElementBase {
@@ -191,6 +274,7 @@ export interface IBoardStickyElement extends IBoardElementBase {
   authorId?: string;
   votes: string[];
   tags?: string[];
+  shapeData?: IBoardShapeData;
 }
 
 export interface IBoardShapeElement extends IBoardElementBase {
@@ -204,6 +288,8 @@ export interface IBoardShapeElement extends IBoardElementBase {
   rotation?: number;
   dashed?: boolean;
   fontSize?: number;
+  shapeData?: IBoardShapeData;
+  textResizeReferenceSize?: { width: number; height: number };
 }
 
 export interface IBoardTextElement extends IBoardElementBase {
@@ -213,6 +299,8 @@ export interface IBoardTextElement extends IBoardElementBase {
   fontWeight: 'normal' | 'bold' | number;
   color: string;
   align: 'left' | 'center' | 'right';
+  textStyle?: IBoardTextStyle;
+  textData?: IDocumentData;
 }
 
 export interface IBoardConnectorEndpoint {
@@ -234,6 +322,7 @@ export interface IBoardConnectorElement extends IBoardElementBase {
   dashed?: boolean;
   startMarker?: BoardConnectorMarker;
   endMarker?: BoardConnectorMarker;
+  connectorData?: IBoardConnectorData;
 }
 
 export interface IBoardInkPoint {
@@ -248,6 +337,9 @@ export interface IBoardInkElement extends IBoardElementBase {
   stroke: string;
   strokeWidth: number;
   opacity: number;
+  tool?: BoardInkTool;
+  closed?: boolean;
+  strokePoints?: IBoardInkStrokePoint[];
 }
 
 export interface IBoardMindmapElement extends IBoardElementBase {
@@ -283,11 +375,14 @@ export interface IBoardEntityCardElement extends IBoardElementBase {
 
 export interface IBoardTableElement extends IBoardElementBase {
   type: 'table';
+  tableId?: string;
   title?: string;
   headers: string[];
   rows: string[][];
   headerFill?: string;
   borderColor?: string;
+  tableData?: IBoardTableData;
+  placeholder?: IBoardPlaceholderData;
 }
 
 export interface IBoardChartSeries {
@@ -298,18 +393,33 @@ export interface IBoardChartSeries {
 
 export interface IBoardChartElement extends IBoardElementBase {
   type: 'chart';
+  chartId?: string;
   chartType: BoardChartType;
   title: string;
+  subtitle?: string;
   categories: string[];
   series: IBoardChartSeries[];
+  chartData?: IBoardChartDataPayload;
+  placeholder?: IBoardPlaceholderData;
+  stroke?: IShapeLineStyle;
 }
 
 export interface IBoardImageElement extends IBoardElementBase {
   type: 'image';
   src: string;
+  source?: string;
+  imageSourceType?: ImageSourceType;
   caption?: string;
   fit?: 'contain' | 'cover';
   resourceUri?: string;
+  crop?: {
+    left?: number;
+    top?: number;
+    right?: number;
+    bottom?: number;
+  };
+  prstGeom?: ShapeTypeEnum;
+  adjustValues?: Record<string, number>;
 }
 
 export interface IBoardLatexElement extends IBoardElementBase {
@@ -323,6 +433,11 @@ export interface IBoardLatexElement extends IBoardElementBase {
 }
 
 export type IBoardElement =
+  | IBoardContainerElement
+  | IBoardGroupElement
+  | IBoardPlaceholderElement
+  | IBoardMediaElement
+  | IBoardDiagramElement
   | IBoardFrameElement
   | IBoardSwimlaneElement
   | IBoardStickyElement
@@ -336,6 +451,23 @@ export type IBoardElement =
   | IBoardChartElement
   | IBoardImageElement
   | IBoardLatexElement;
+
+export type IBoardPageElement = IBoardElement;
+
+export interface IBoardPage {
+  id: string;
+  pageType: BoardPageType;
+  name: string;
+  themeId?: string;
+  pageSize?: IBoardPageSize;
+  background?: IBoardBackgroundData;
+  headerFooter?: IBoardHeaderFooterData;
+  showMasterSp?: boolean;
+  elementOrder: string[];
+  elements: Record<string, IBoardPageElement>;
+  visible?: boolean;
+  custom?: BoardCustomData;
+}
 
 export interface IBoardCommentReply {
   id: string;
@@ -389,12 +521,47 @@ export interface IBoardPermissionConfig {
   readOnly?: boolean;
   lockedElementIds?: string[];
   frameEditors?: Record<string, string[]>;
+  points?: Record<string, boolean>;
+  objectPermissions?: Record<string, { editable: boolean }>;
+}
+
+export interface IBoardResourceEntry {
+  id?: string;
+  name: string;
+  data: string;
 }
 
 export interface IBoardUnitData {
   id: string;
   name: string;
   rev: number;
+  appVersion?: string;
+  locale?: string;
+  defaultPageSize?: IBoardPageSize;
+  pageOrder?: string[];
+  pages?: Record<string, IBoardPage>;
+  activePageId?: string;
+  slideOrder?: string[];
+  slides?: Record<string, IBoardPage>;
+  masterPageOrder?: string[];
+  masterPages?: Record<string, IBoardPage>;
+  layoutPageOrder?: string[];
+  layoutPages?: Record<string, IBoardPage>;
+  handoutMasterPageOrder?: string[];
+  handoutMasterPages?: Record<string, IBoardPage>;
+  notesMasterPageOrder?: string[];
+  notesMasterPages?: Record<string, IBoardPage>;
+  activeSlideId?: string;
+  transitionRecords?: Record<string, IBoardTransitionData>;
+  slideTransitionRefs?: Record<string, string>;
+  theme?: IBoardThemeData;
+  themes?: Record<string, IBoardThemeData>;
+  zoomRatio?: number;
+  resources?: IBoardResourceEntry[];
+  custom?: BoardCustomData;
+  background?: IBoardBackgroundData;
+  mindMaps?: Record<string, IBoardMindMapMetadata>;
+  settings?: IBoardSettings;
   viewport: IBoardViewport;
   gridStyle: BoardGridStyle;
   backgroundColor: string;
@@ -407,6 +574,8 @@ export interface IBoardUnitData {
   votingSession?: IBoardVotingSession;
   permissions?: IBoardPermissionConfig;
 }
+
+export type IBoardData = IBoardUnitData;
 
 export function isStickyMaskedForViewer(
   sticky: Pick<IBoardStickyElement, 'authorId'>,
@@ -431,6 +600,17 @@ function findContainingFrame(
     if (direct && direct.type === 'frame') {
       return direct;
     }
+  }
+  let cursorParentId = el.parentId;
+  const seenParents = new Set<string>([el.id]);
+  while (cursorParentId && !seenParents.has(cursorParentId)) {
+    seenParents.add(cursorParentId);
+    const parentEl = snapshot.elements[cursorParentId];
+    if (!parentEl) break;
+    if (parentEl.type === 'frame') {
+      return parentEl;
+    }
+    cursorParentId = parentEl.parentId;
   }
   const cx = el.x + el.width / 2;
   const cy = el.y + el.height / 2;
@@ -595,18 +775,166 @@ export function createDefaultBoardElement(
   partial?: Partial<IBoardElement> & Record<string, unknown>
 ): IBoardElement {
   const id = (typeof partial?.id === 'string' && partial.id) || `${type}-${generateRandomId(6)}`;
-  const x = typeof partial?.x === 'number' ? partial.x : 120;
-  const y = typeof partial?.y === 'number' ? partial.y : 120;
+  const rawTransform = partial?.transform as IBoardElementTransform | undefined;
+  const x =
+    typeof partial?.x === 'number'
+      ? partial.x
+      : typeof rawTransform?.left === 'number'
+        ? rawTransform.left
+        : 120;
+  const y =
+    typeof partial?.y === 'number'
+      ? partial.y
+      : typeof rawTransform?.top === 'number'
+        ? rawTransform.top
+        : 120;
   const baseCommon = {
+    ...(partial?.transform !== undefined ? { transform: { ...rawTransform } } : {}),
+    ...(typeof partial?.parentId === 'string' ? { parentId: partial.parentId } : {}),
+    ...(typeof partial?.laneId === 'string' ? { laneId: partial.laneId } : {}),
+    ...(typeof partial?.name === 'string' ? { name: partial.name } : {}),
+    ...(typeof partial?.description === 'string' ? { description: partial.description } : {}),
+    ...(partial?.visible !== undefined ? { visible: Boolean(partial.visible) } : {}),
+    ...(partial?.selectable !== undefined ? { selectable: Boolean(partial.selectable) } : {}),
     ...(partial?.rotation !== undefined ? { rotation: partial.rotation } : {}),
     ...(partial?.locked !== undefined ? { locked: partial.locked } : {}),
     ...(partial?.hidden !== undefined ? { hidden: partial.hidden } : {}),
     ...(partial?.frameId !== undefined ? { frameId: partial.frameId } : {}),
     ...(partial?.opacity !== undefined ? { opacity: partial.opacity } : {}),
     ...(partial?.metadata !== undefined ? { metadata: { ...partial.metadata } } : {}),
+    ...(partial?.custom !== undefined
+      ? { custom: partial.custom ? { ...partial.custom } : null }
+      : {}),
   };
 
   switch (type) {
+    case 'container': {
+      const width =
+        typeof partial?.width === 'number'
+          ? partial.width
+          : typeof rawTransform?.width === 'number'
+            ? rawTransform.width
+            : 640;
+      const height =
+        typeof partial?.height === 'number'
+          ? partial.height
+          : typeof rawTransform?.height === 'number'
+            ? rawTransform.height
+            : 360;
+      const containerEl = partial as Partial<IBoardContainerElement>;
+      const existingData = containerEl?.containerData;
+      const fillColor =
+        existingData?.shapeData?.fill?.color ??
+        (partial?.backgroundColor as string) ??
+        '#FFFFFF';
+      const strokeColor =
+        existingData?.shapeData?.stroke?.color ??
+        (partial?.borderColor as string) ??
+        '#CBD5E1';
+      const title = existingData?.title ?? (partial?.title as string) ?? 'Container';
+      return {
+        id,
+        type: 'container',
+        x,
+        y,
+        width,
+        height,
+        transform: {
+          left: typeof rawTransform?.left === 'number' ? rawTransform.left : x,
+          top: typeof rawTransform?.top === 'number' ? rawTransform.top : y,
+          width,
+          height,
+          rotation: rawTransform?.rotation ?? partial?.rotation ?? 0,
+        },
+        title,
+        backgroundColor: fillColor,
+        borderColor: strokeColor,
+        containerData: existingData ?? {
+          kind: BoardContainerKind.Generic,
+          title,
+          titleVisible: true,
+          titlePosition: 'inside',
+          headerSize: 36,
+          padding: { top: 16, right: 16, bottom: 16, left: 16 },
+          shapeData: {
+            shapeType: ShapeTypeEnum.RoundRect,
+            fill: { fillType: ShapeFillEnum.SolidFill, color: fillColor },
+            stroke: { lineStrokeType: ShapeLineTypeEnum.SolidLine, color: strokeColor, width: 1 },
+          },
+          behavior: {
+            acceptsChildren: true,
+            acceptsContainer: true,
+            allowNested: true,
+            autoCapture: true,
+            autoResize: false,
+            membershipLocked: false,
+            clipChildren: false,
+          },
+          capturePolicy: {
+            enabled: true,
+            captureMode: 'strict',
+            expelMode: 'hysteresis',
+            expelHysteresis: 24,
+            allowCaptureFromSiblingContainer: true,
+            allowCaptureFromAncestorContainer: true,
+            allowCaptureContainer: true,
+          },
+        },
+        ...baseCommon,
+      };
+    }
+    case 'group':
+      return {
+        id,
+        type: 'group',
+        children: Array.isArray((partial as Partial<IBoardGroupElement>)?.children)
+          ? [...((partial as Partial<IBoardGroupElement>).children as string[])]
+          : [],
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 240,
+        height: typeof partial?.height === 'number' ? partial.height : 160,
+        ...baseCommon,
+      };
+    case 'placeholder':
+      return {
+        id,
+        type: 'placeholder',
+        placeholder: ((partial as Partial<IBoardPlaceholderElement>)?.placeholder as IBoardPlaceholderData) ?? {
+          id: `${id}-ph`,
+          type: 'body',
+        },
+        ...(typeof (partial as Partial<IBoardPlaceholderElement>)?.text === 'string'
+          ? { text: (partial as Partial<IBoardPlaceholderElement>).text }
+          : {}),
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 240,
+        height: typeof partial?.height === 'number' ? partial.height : 120,
+        ...baseCommon,
+      };
+    case 'media':
+      return {
+        id,
+        type: 'media',
+        mediaType: ((partial as Partial<IBoardMediaElement>)?.mediaType as BoardMediaType) ?? 'video',
+        source: ((partial as Partial<IBoardMediaElement>)?.source as string) ?? '',
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 320,
+        height: typeof partial?.height === 'number' ? partial.height : 180,
+        ...baseCommon,
+      };
+    case 'diagram':
+      return {
+        id,
+        type: 'diagram',
+        x,
+        y,
+        width: typeof partial?.width === 'number' ? partial.width : 320,
+        height: typeof partial?.height === 'number' ? partial.height : 200,
+        ...baseCommon,
+      };
     case 'frame': {
       const rawBreakout = partial?.breakoutGroup as IBoardBreakoutGroup | undefined;
       return {
@@ -940,5 +1268,10 @@ export function canUserEditBoardElement(
       }
     }
   }
+  const defaultPageId = `${snapshot.id || 'board'}-page-1`;
+  void BoardBackgroundType;
+  void BoardPageType;
+  void BoardPageSizePreset;
+  void defaultPageId;
   return true;
 }

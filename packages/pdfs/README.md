@@ -19,7 +19,7 @@ pnpm add @yudaocode/univer-pdfs @yudaocode/univer-pdfs-ui
 ## 子路径导出
 
 - `@yudaocode/univer-pdfs`：核心插件、单元模型、PDF 导出/导入器、标准加密解密器、模板诊断器与转换工具
-- `@yudaocode/univer-pdfs/facade`：`FPdf` / `FPdfPage` / `FPdfPageElement` 等面向对象 Facade API 与事件总线
+- `@yudaocode/univer-pdfs/facade`：`FUniver.getPdfTableThemePresets()`（内置 64+ 套 `univer*` 表格主题预设）、`FPdf` / `FPdfPage` / `FPdfTextBox` / `FPdfTable` / `FPdfTableCell` / `FPdfList`（12 类 `PdfListPresetId`）/ `FPdfAnnotation` 等完整面向对象门面与事件总线
 - `@yudaocode/univer-pdfs/jsx` & `@yudaocode/univer-pdfs/jsx-runtime`：零 React 依赖声明式 JSX 流式排版引擎
 
 ## 文档与源码

@@ -32,6 +32,12 @@ import {
 
 export const SLIDES_RIBBON_SLIDESHOW_TAB = 'ribbon.slideshow';
 export const SLIDES_RIBBON_SLIDESHOW_GROUP = 'ribbon.slideshow.play';
+export const SLIDE_SHAPE_FORMAT_RIBBON_TAB = 'ribbon.shapeFormat';
+export const SLIDE_SHAPE_FORMAT_RIBBON_GROUP_ADVANCED = 'ribbon.shapeFormat.advanced';
+export const SLIDE_CHART_FORMAT_RIBBON_TAB = 'ribbon.chartFormat';
+export const SLIDE_CHART_FORMAT_RIBBON_GROUP = 'ribbon.chartFormat.design';
+export const SLIDE_MENU_INSERT_TEXT_ID = 'slide.menu.insert.text';
+export const SLIDE_MENU_INSERT_SHAPE_ID = 'slide.menu.insert.shape';
 
 export const slidesRootMenuExtension: MenuSchemaType = {
   [MenuManagerPosition.RIBBON]: {
@@ -41,6 +47,22 @@ export const slidesRootMenuExtension: MenuSchemaType = {
       [SLIDES_RIBBON_SLIDESHOW_GROUP]: {
         order: 0,
         title: 'slides.ribbon.slideShowTab',
+      },
+    },
+    [SLIDE_SHAPE_FORMAT_RIBBON_TAB]: {
+      order: 4,
+      title: 'slides.ribbon.insertShape',
+      [SLIDE_SHAPE_FORMAT_RIBBON_GROUP_ADVANCED]: {
+        order: 0,
+        title: 'slides.ribbon.insertShape',
+      },
+    },
+    [SLIDE_CHART_FORMAT_RIBBON_TAB]: {
+      order: 5,
+      title: 'slides.ribbon.insertChart',
+      [SLIDE_CHART_FORMAT_RIBBON_GROUP]: {
+        order: 0,
+        title: 'slides.ribbon.insertChart',
       },
     },
   },
@@ -322,6 +344,28 @@ export const slidesMenuSchema: MenuSchemaType = {
         label: 'slides.ribbon.insertText',
         icon: 'SlideTextIcon',
         params: { elementType: 'text' },
+      }),
+    },
+    [SLIDE_MENU_INSERT_TEXT_ID]: {
+      order: 1.1,
+      menuItemFactory: makeBtn({
+        id: SLIDE_MENU_INSERT_TEXT_ID,
+        commandId: AddSlideElementCommand.id,
+        title: 'slides.ribbon.insertText',
+        label: 'slides.ribbon.insertText',
+        icon: 'SlideTextIcon',
+        params: { elementType: 'text' },
+      }),
+    },
+    [SLIDE_MENU_INSERT_SHAPE_ID]: {
+      order: 1.2,
+      menuItemFactory: makeBtn({
+        id: SLIDE_MENU_INSERT_SHAPE_ID,
+        commandId: AddSlideElementCommand.id,
+        title: 'slides.ribbon.insertShape',
+        label: 'slides.ribbon.insertShape',
+        icon: 'SlideShapeIcon',
+        params: { elementType: 'shape' },
       }),
     },
     ['slides-ui.menu.insert-table']: { order: 2, menuItemFactory: InsertSlideTableMenuFactory },

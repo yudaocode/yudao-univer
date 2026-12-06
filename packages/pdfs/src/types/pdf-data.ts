@@ -2,9 +2,12 @@ import type { LocaleType } from '@univerjs/core';
 
 export const UNIVER_PDF_SCHEMA = 'univer-pdf-unit' as const;
 export const UNIVER_PDF_SCHEMA_VERSION = 1 as const;
+export const PDF_UNIT_SCHEMA = UNIVER_PDF_SCHEMA;
+export const PDF_UNIT_SCHEMA_VERSION = UNIVER_PDF_SCHEMA_VERSION;
 
-/** 1 PostScript point = 1/72 inch; 1 inch = 25.4 mm */
+/** 1 PostScript point = 1/72 inch; 1 inch = 25.4 mm; 1 pt = 12,700 EMU */
 export const PT_PER_MM = 72 / 25.4;
+export const EMU_PER_PT = 12700;
 
 export function mmToPt(mm: number): number {
   return Math.round(mm * PT_PER_MM * 100) / 100;
@@ -13,6 +16,26 @@ export function mmToPt(mm: number): number {
 export function ptToMm(pt: number): number {
   return Math.round((pt / PT_PER_MM) * 100) / 100;
 }
+
+export function ptToEmu(pt: number): number {
+  return Math.round(pt * EMU_PER_PT);
+}
+
+export function emuToPt(emu: number): number {
+  return Math.round((emu / EMU_PER_PT) * 10000) / 10000;
+}
+
+export const PdfObjectType = {
+  TEXT: 'text',
+  PARAGRAPH: 'paragraph',
+  LIST: 'list',
+  TABLE: 'table',
+  IMAGE: 'image',
+  DIVIDER: 'divider',
+  ANNOTATION: 'annotation',
+} as const;
+
+export type PdfObjectType = (typeof PdfObjectType)[keyof typeof PdfObjectType];
 
 export type PdfDisplayUnit = 'pt' | 'mm';
 
@@ -27,14 +50,27 @@ export interface IPdfjsAssetsConfig {
 }
 
 export const PdfListKind = {
-  BULLET: 'bullet',
+  UNORDERED: 'unordered',
   ORDERED: 'ordered',
+  BULLET: 'bullet',
   CHECK: 'check',
 } as const;
 
 export type PdfListKind = (typeof PdfListKind)[keyof typeof PdfListKind];
 
 export const PdfListPresetId = {
+  UNORDERED_DISC: 'unordered-disc',
+  UNORDERED_CIRCLE: 'unordered-circle',
+  UNORDERED_SQUARE: 'unordered-square',
+  UNORDERED_DIAMOND: 'unordered-diamond',
+  UNORDERED_CHECK: 'unordered-check',
+  UNORDERED_ARROW: 'unordered-arrow',
+  ORDERED_DECIMAL_DOT: 'ordered-decimal-dot',
+  ORDERED_DECIMAL_PAREN: 'ordered-decimal-paren',
+  ORDERED_MULTILEVEL: 'ordered-multilevel',
+  ORDERED_ALPHA: 'ordered-alpha',
+  ORDERED_NUMBER_ALPHA: 'ordered-number-alpha',
+  ORDERED_DECIMAL_ZERO: 'ordered-decimal-zero',
   BULLET_DISC: 'bullet-disc',
   BULLET_CIRCLE: 'bullet-circle',
   BULLET_SQUARE: 'bullet-square',
@@ -49,6 +85,9 @@ export const PdfListPresetId = {
 export type PdfListPresetId = (typeof PdfListPresetId)[keyof typeof PdfListPresetId];
 
 export const PdfTextAnchor = {
+  START: 'start',
+  MIDDLE: 'middle',
+  END: 'end',
   TOP_LEFT: 'top-left',
   TOP_CENTER: 'top-center',
   TOP_RIGHT: 'top-right',
@@ -71,21 +110,317 @@ export const PdfTableCellVerticalAlign = {
 export type PdfTableCellVerticalAlign =
   (typeof PdfTableCellVerticalAlign)[keyof typeof PdfTableCellVerticalAlign];
 
+export interface IPdfTableThemeOptions {
+  firstRow?: boolean;
+  lastRow?: boolean;
+  firstColumn?: boolean;
+  lastColumn?: boolean;
+  bandedRows?: boolean;
+  bandedColumns?: boolean;
+}
+
+export interface IPdfTableTheme {
+  styleId: string | null;
+  options?: IPdfTableThemeOptions;
+}
+
 export interface IPdfTableThemePreset {
   id: string;
+  group: string;
   name: string;
   borderColor: string;
   borderWidth: number;
+  borderWidths?: IPdfTableBorderWidths;
   headerBackgroundColor: string;
   headerTextColor: string;
   bodyBackgroundColor?: string;
   bodyTextColor: string;
   zebraStripeColor?: string;
+  firstColumnBackgroundColor?: string;
+  lastRowBackgroundColor?: string;
+}
+
+interface IPdfThemePaletteSpec {
+  key: string;
+  group: string;
+  label: string;
+  border: string;
+  softBorder: string;
+  headerBg: string;
+  softHeaderBg: string;
+  darkHeaderBg: string;
+  accentText: string;
+  bodyText: string;
+  bandBg: string;
+}
+
+const PDF_THEME_PALETTES: readonly IPdfThemePaletteSpec[] = [
+  {
+    key: 'Neutral',
+    group: 'neutral',
+    label: 'Neutral',
+    border: '#CBD3DC',
+    softBorder: '#DCE3EA',
+    headerBg: '#F4F6F8',
+    softHeaderBg: '#F8FAFC',
+    darkHeaderBg: '#1E293B',
+    accentText: '#182433',
+    bodyText: '#1E293B',
+    bandBg: '#F8FAFC',
+  },
+  {
+    key: 'Slate',
+    group: 'slate',
+    label: 'Slate',
+    border: '#94A3B8',
+    softBorder: '#CBD5E1',
+    headerBg: '#E2E8F0',
+    softHeaderBg: '#F1F5F9',
+    darkHeaderBg: '#334155',
+    accentText: '#0F172A',
+    bodyText: '#1E293B',
+    bandBg: '#F8FAFC',
+  },
+  {
+    key: 'Blue',
+    group: 'blue',
+    label: 'Blue',
+    border: '#93C5FD',
+    softBorder: '#BFDBFE',
+    headerBg: '#1D4ED8',
+    softHeaderBg: '#EFF6FF',
+    darkHeaderBg: '#1E3A8A',
+    accentText: '#1E40AF',
+    bodyText: '#1E293B',
+    bandBg: '#F5F9FF',
+  },
+  {
+    key: 'Cyan',
+    group: 'cyan',
+    label: 'Cyan',
+    border: '#67E8F9',
+    softBorder: '#A5F3FC',
+    headerBg: '#0E7490',
+    softHeaderBg: '#ECFEFF',
+    darkHeaderBg: '#164E63',
+    accentText: '#155E75',
+    bodyText: '#1E293B',
+    bandBg: '#F4FEFF',
+  },
+  {
+    key: 'Teal',
+    group: 'teal',
+    label: 'Teal',
+    border: '#5EEAD4',
+    softBorder: '#99F6E4',
+    headerBg: '#0F766E',
+    softHeaderBg: '#F0FDFA',
+    darkHeaderBg: '#134E4A',
+    accentText: '#115E59',
+    bodyText: '#1E293B',
+    bandBg: '#F5FFFD',
+  },
+  {
+    key: 'Green',
+    group: 'green',
+    label: 'Green',
+    border: '#86EFAC',
+    softBorder: '#BBF7D0',
+    headerBg: '#15803D',
+    softHeaderBg: '#F0FDF4',
+    darkHeaderBg: '#14532D',
+    accentText: '#166534',
+    bodyText: '#1E293B',
+    bandBg: '#F6FEF9',
+  },
+  {
+    key: 'Amber',
+    group: 'amber',
+    label: 'Amber',
+    border: '#FCD34D',
+    softBorder: '#FDE68A',
+    headerBg: '#B45309',
+    softHeaderBg: '#FFFBEB',
+    darkHeaderBg: '#78350F',
+    accentText: '#92400E',
+    bodyText: '#1E293B',
+    bandBg: '#FFFDF5',
+  },
+  {
+    key: 'Purple',
+    group: 'purple',
+    label: 'Purple',
+    border: '#C4B5FD',
+    softBorder: '#DDD6FE',
+    headerBg: '#6D28D9',
+    softHeaderBg: '#F5F3FF',
+    darkHeaderBg: '#4C1D95',
+    accentText: '#5B21B6',
+    bodyText: '#1E293B',
+    bandBg: '#FAF8FF',
+  },
+] as const;
+
+const EXTRA_PDF_THEME_PALETTES: readonly IPdfThemePaletteSpec[] = [
+  {
+    key: 'Orange',
+    group: 'orange',
+    label: 'Orange',
+    border: '#FDBA74',
+    softBorder: '#FED7AA',
+    headerBg: '#C2410C',
+    softHeaderBg: '#FFF7ED',
+    darkHeaderBg: '#7C2D12',
+    accentText: '#9A3412',
+    bodyText: '#1E293B',
+    bandBg: '#FFFAF5',
+  },
+  {
+    key: 'Coral',
+    group: 'coral',
+    label: 'Coral',
+    border: '#FDA4AF',
+    softBorder: '#FECDD3',
+    headerBg: '#BE123C',
+    softHeaderBg: '#FFF1F2',
+    darkHeaderBg: '#881337',
+    accentText: '#9F1239',
+    bodyText: '#1E293B',
+    bandBg: '#FFF8F9',
+  },
+  {
+    key: 'Primary',
+    group: 'primary',
+    label: 'Primary',
+    border: '#93C5FD',
+    softBorder: '#DBEAFE',
+    headerBg: '#2563EB',
+    softHeaderBg: '#EFF6FF',
+    darkHeaderBg: '#1E3A8A',
+    accentText: '#1D4ED8',
+    bodyText: '#1E293B',
+    bandBg: '#F8FAFF',
+  },
+  {
+    key: 'Pink',
+    group: 'pink',
+    label: 'Pink',
+    border: '#F9A8D4',
+    softBorder: '#FBCFE8',
+    headerBg: '#BE185D',
+    softHeaderBg: '#FDF2F8',
+    darkHeaderBg: '#831843',
+    accentText: '#9D174D',
+    bodyText: '#1E293B',
+    bandBg: '#FEF7FB',
+  },
+] as const;
+
+function buildUniverPalettePresets(p: IPdfThemePaletteSpec): IPdfTableThemePreset[] {
+  const isNeutralLike = p.group === 'neutral' || p.group === 'slate';
+  const solidHeaderText = isNeutralLike ? p.accentText : '#FFFFFF';
+  return [
+    {
+      id: `univer${p.key}HorizontalLines`,
+      group: p.group,
+      name: `${p.label} Horizontal Lines`,
+      borderColor: p.softBorder,
+      borderWidth: 0.75,
+      borderWidths: { top: 0.75, right: 0, bottom: 0.75, left: 0 },
+      headerBackgroundColor: '#FFFFFF',
+      headerTextColor: p.accentText,
+      bodyBackgroundColor: '#FFFFFF',
+      bodyTextColor: p.bodyText,
+    },
+    {
+      id: `univer${p.key}SoftGrid`,
+      group: p.group,
+      name: `${p.label} Soft Grid`,
+      borderColor: p.softBorder,
+      borderWidth: 0.65,
+      headerBackgroundColor: p.softHeaderBg,
+      headerTextColor: p.accentText,
+      bodyBackgroundColor: '#FFFFFF',
+      bodyTextColor: p.bodyText,
+    },
+    {
+      id: `univer${p.key}FullGrid`,
+      group: p.group,
+      name: `${p.label} Full Grid`,
+      borderColor: p.border,
+      borderWidth: 0.85,
+      headerBackgroundColor: p.softHeaderBg,
+      headerTextColor: p.accentText,
+      bodyBackgroundColor: '#FFFFFF',
+      bodyTextColor: p.bodyText,
+    },
+    {
+      id: `univer${p.key}BandedRows`,
+      group: p.group,
+      name: `${p.label} Banded Rows`,
+      borderColor: p.softBorder,
+      borderWidth: 0.65,
+      headerBackgroundColor: p.softHeaderBg,
+      headerTextColor: p.accentText,
+      bodyBackgroundColor: '#FFFFFF',
+      bodyTextColor: p.bodyText,
+      zebraStripeColor: p.bandBg,
+    },
+    {
+      id: `univer${p.key}HeaderAccent`,
+      group: p.group,
+      name: `${p.label} Header Accent`,
+      borderColor: p.border,
+      borderWidth: 0.75,
+      headerBackgroundColor: p.headerBg,
+      headerTextColor: solidHeaderText,
+      bodyBackgroundColor: '#FFFFFF',
+      bodyTextColor: p.bodyText,
+      zebraStripeColor: p.bandBg,
+    },
+    {
+      id: `univer${p.key}Minimal`,
+      group: p.group,
+      name: `${p.label} Minimal`,
+      borderColor: p.softBorder,
+      borderWidth: 0.5,
+      borderWidths: { top: 0, right: 0, bottom: 0.5, left: 0 },
+      headerBackgroundColor: '#FFFFFF',
+      headerTextColor: p.accentText,
+      bodyBackgroundColor: '#FFFFFF',
+      bodyTextColor: p.bodyText,
+    },
+    {
+      id: `univer${p.key}Outline`,
+      group: p.group,
+      name: `${p.label} Outline`,
+      borderColor: p.border,
+      borderWidth: 0.9,
+      headerBackgroundColor: p.softHeaderBg,
+      headerTextColor: p.accentText,
+      bodyBackgroundColor: '#FFFFFF',
+      bodyTextColor: p.bodyText,
+      firstColumnBackgroundColor: p.bandBg,
+    },
+    {
+      id: `univer${p.key}DarkHeader`,
+      group: p.group,
+      name: `${p.label} Dark Header`,
+      borderColor: p.border,
+      borderWidth: 0.75,
+      headerBackgroundColor: p.darkHeaderBg,
+      headerTextColor: '#FFFFFF',
+      bodyBackgroundColor: '#FFFFFF',
+      bodyTextColor: p.bodyText,
+      zebraStripeColor: p.bandBg,
+    },
+  ];
 }
 
 export const PDF_TABLE_THEME_PRESETS: readonly IPdfTableThemePreset[] = [
   {
     id: 'default',
+    group: 'neutral',
     name: 'Default Neutral',
     borderColor: '#E3E5EA',
     borderWidth: 0.75,
@@ -96,6 +431,7 @@ export const PDF_TABLE_THEME_PRESETS: readonly IPdfTableThemePreset[] = [
   },
   {
     id: 'grid',
+    group: 'neutral',
     name: 'Classic Grid',
     borderColor: '#7D8698',
     borderWidth: 1,
@@ -105,6 +441,7 @@ export const PDF_TABLE_THEME_PRESETS: readonly IPdfTableThemePreset[] = [
   },
   {
     id: 'striped',
+    group: 'neutral',
     name: 'Zebra Striped',
     borderColor: '#E3E5EA',
     borderWidth: 0.6,
@@ -115,6 +452,7 @@ export const PDF_TABLE_THEME_PRESETS: readonly IPdfTableThemePreset[] = [
   },
   {
     id: 'corporate-blue',
+    group: 'blue',
     name: 'Enterprise Accent',
     borderColor: '#D2DAFA',
     borderWidth: 0.75,
@@ -125,6 +463,7 @@ export const PDF_TABLE_THEME_PRESETS: readonly IPdfTableThemePreset[] = [
   },
   {
     id: 'minimal',
+    group: 'neutral',
     name: 'Minimal Clean',
     borderColor: '#EEEFF1',
     borderWidth: 0.5,
@@ -132,7 +471,52 @@ export const PDF_TABLE_THEME_PRESETS: readonly IPdfTableThemePreset[] = [
     headerTextColor: '#1B1C1F',
     bodyTextColor: '#4E5565',
   },
+  ...PDF_THEME_PALETTES.flatMap(buildUniverPalettePresets),
 ] as const;
+
+const ALL_PALETTE_PRESET_LOOKUP: ReadonlyMap<string, IPdfTableThemePreset> = (() => {
+  const map = new Map<string, IPdfTableThemePreset>();
+  for (const preset of PDF_TABLE_THEME_PRESETS) {
+    map.set(preset.id, preset);
+  }
+  const allPalettes = [...PDF_THEME_PALETTES, ...EXTRA_PDF_THEME_PALETTES];
+  for (const p of allPalettes) {
+    for (const preset of buildUniverPalettePresets(p)) {
+      if (!map.has(preset.id)) {
+        map.set(preset.id, preset);
+      }
+    }
+    // Cross-suite Univer table theme style aliases (PlainGrid, HeaderBandedRows, StrongHeader, Light*, Medium*)
+    const soft = map.get(`univer${p.key}SoftGrid`)!;
+    const full = map.get(`univer${p.key}FullGrid`)!;
+    const banded = map.get(`univer${p.key}BandedRows`)!;
+    const accent = map.get(`univer${p.key}HeaderAccent`)!;
+    const dark = map.get(`univer${p.key}DarkHeader`)!;
+    const outline = map.get(`univer${p.key}Outline`)!;
+    const aliasPairs: Array<[string, IPdfTableThemePreset]> = [
+      [`univer${p.key}PlainGrid`, full],
+      [`univer${p.key}Header`, soft],
+      [`univer${p.key}HeaderBandedRows`, banded],
+      [`univer${p.key}StrongHeader`, dark],
+      [`univer${p.key}LightPlainGrid`, soft],
+      [`univer${p.key}LightHeader`, soft],
+      [`univer${p.key}LightHeaderBandedRows`, banded],
+      [`univer${p.key}MediumStrongHeader`, accent],
+      [`univer${p.key}MediumFirstColumn`, outline],
+      [`univer${p.key}MediumHeaderFirstColumn`, accent],
+    ];
+    for (const [aliasId, base] of aliasPairs) {
+      if (!map.has(aliasId)) {
+        map.set(aliasId, { ...base, id: aliasId });
+      }
+    }
+  }
+  return map;
+})();
+
+export function resolvePdfTableThemePreset(styleId: string): IPdfTableThemePreset | undefined {
+  return ALL_PALETTE_PRESET_LOOKUP.get(styleId);
+}
 
 export interface IPdfPageSize {
   /** Page width in PostScript points (pt) */
@@ -251,12 +635,45 @@ export interface IPdfPage {
   cropBox?: IPdfCropBox;
 }
 
+export interface IPdfDisplayList {
+  id: string;
+  pageId: string;
+  operations: Array<Record<string, unknown>>;
+}
+
+export interface IPdfTextStory {
+  id: string;
+  objectId: string;
+  text: string;
+  blocks: Array<{ id: string; text: string; level?: number; style?: Record<string, unknown> }>;
+}
+
+export interface IPdfAssetStore {
+  fonts: Record<string, Record<string, unknown>>;
+  images: Record<string, Record<string, unknown>>;
+  streams?: Record<string, Record<string, unknown>>;
+}
+
+export interface IPdfStyleStore {
+  text: Record<string, Record<string, unknown>>;
+  table: Record<string, Record<string, unknown>>;
+}
+
 export interface IPdfDocument {
   pageSize: IPdfPageSize;
   /** Optional printable page margin guides in pt [top, right, bottom, left] */
   margins?: [number, number, number, number];
   pages: Record<string, IPdfPage>;
   pageOrder: string[];
+  objects?: Record<string, Record<string, unknown>>;
+  displayLists?: Record<string, IPdfDisplayList>;
+  textStories?: Record<string, IPdfTextStory>;
+  assets?: IPdfAssetStore;
+  styles?: IPdfStyleStore;
+  native?: Record<string, unknown>;
+  sources?: Record<string, unknown>;
+  edits?: Record<string, unknown>;
+  exportPlan?: Record<string, unknown>;
   metadata?: {
     staticSchemaElements?: IPdfPageElement[];
     taggedPdf?: boolean;
@@ -343,6 +760,8 @@ export interface IPdfElementTransform {
   height: number;
   /** Clockwise rotation in degrees */
   angle?: number;
+  /** Clockwise rotation in degrees (official Pro alias for `angle`) */
+  rotation?: number;
   /** Mirror horizontally around element center */
   flipX?: boolean;
   /** Mirror vertically around element center */
@@ -353,11 +772,15 @@ export interface IPdfTextStyle {
   fontFamily?: string;
   fontSize?: number;
   fontWeight?: 'normal' | 'bold';
+  bold?: boolean;
   italic?: boolean;
   underline?: boolean;
   strikethrough?: boolean;
+  strikeout?: boolean;
   characterSpacing?: number;
+  charSpacing?: number;
   color?: string;
+  fill?: string;
   backgroundColor?: string;
   borderColor?: string;
   borderWidth?: number;
@@ -365,6 +788,9 @@ export interface IPdfTextStyle {
   textAlign?: 'left' | 'center' | 'right' | 'justify';
   verticalAlign?: 'top' | 'middle' | 'bottom';
   lineHeight?: number;
+  indent?: number;
+  spacingBefore?: number;
+  spacingAfter?: number;
   padding?: number;
 }
 
@@ -376,9 +802,20 @@ export interface IPdfDynamicFontSizeConfig {
   fit?: PdfDynamicFontFitMode;
 }
 
+export interface IPdfParagraphStyle {
+  align?: 'left' | 'center' | 'right' | 'justify';
+  lineHeight?: number;
+  indent?: number;
+  spacingBefore?: number;
+  spacingAfter?: number;
+}
+
 export interface IPdfParagraphBlock {
+  id?: string;
   text: string;
-  style?: Partial<IPdfTextStyle>;
+  style?: Partial<IPdfTextStyle> & IPdfParagraphStyle;
+  textStyle?: Partial<IPdfTextStyle>;
+  textRuns?: IPdfRichTextSpan[];
 }
 
 export const PdfImageSourceType = {
@@ -416,25 +853,62 @@ export interface IPdfTableMerge {
   colSpan: number;
 }
 
-export interface IPdfTableCellStyle extends IPdfTextStyle {
+export interface IPdfTableBorderSide {
+  color?: string;
+  width?: number;
+  style?: PdfTableBorderStyle;
+}
+
+export interface IPdfTableBorders {
+  top?: IPdfTableBorderSide | null;
+  right?: IPdfTableBorderSide | null;
+  bottom?: IPdfTableBorderSide | null;
+  left?: IPdfTableBorderSide | null;
+}
+
+export interface IPdfTablePadding {
+  top?: number;
+  right?: number;
+  bottom?: number;
+  left?: number;
+}
+
+export interface IPdfTableCellFill {
+  color: string;
+  opacity?: number;
+}
+
+export interface IPdfTableCellStyle extends Omit<IPdfTextStyle, 'fill' | 'padding'> {
+  fill?: IPdfTableCellFill | string | null;
+  fontColor?: string;
+  horizontalAlignment?: number | 'left' | 'center' | 'right' | 'justify' | string;
+  borders?: IPdfTableBorders;
+  padding?: number | IPdfTablePadding;
   borderStyle?: PdfTableBorderStyle;
   borderWidths?: Partial<IPdfTableBorderWidths>;
 }
 
 export interface IPdfRichTextSpan {
   text: string;
+  fontFamily?: string;
   bold?: boolean;
   italic?: boolean;
   color?: string;
+  fill?: string;
   fontSize?: number;
   underline?: boolean;
   strikethrough?: boolean;
+  strikeout?: boolean;
+  charSpacing?: number;
+  characterSpacing?: number;
   code?: boolean;
   backgroundColor?: string;
   linkUrl?: string;
   linkDest?: string;
   linkPageIndex?: number;
 }
+
+export type IPdfTextRun = IPdfRichTextSpan;
 
 export interface IPdfTableColumn {
   id: string;
@@ -787,7 +1261,7 @@ export function resolvePolygonNormalizedPoints(
 
 export interface IPdfListElement extends IPdfPageElementBase {
   type: PdfElementType.LIST;
-  listType: 'bullet' | 'ordered' | 'check';
+  listType: 'bullet' | 'ordered' | 'check' | 'unordered';
   presetId?: PdfListPresetId;
   overflow?: 'clip' | 'expand';
   /** Starting sequence number for `'ordered'` lists (`1` by default) */
@@ -825,14 +1299,44 @@ export interface IPdfInkElement extends IPdfPageElementBase {
 }
 
 export const PdfAnnotationType = {
+  TEXT: 'text',
+  POPUP: 'popup',
+  LINK: 'link',
+  FREE_TEXT: 'freeText',
+  LINE: 'line',
+  SQUARE: 'square',
+  CIRCLE: 'circle',
+  POLYGON: 'polygon',
+  POLYLINE: 'polyline',
   HIGHLIGHT: 'highlight',
   UNDERLINE: 'underline',
   STRIKEOUT: 'strikeout',
   SQUIGGLY: 'squiggly',
+  STAMP: 'stamp',
+  INK: 'ink',
+  FILE_ATTACHMENT: 'fileAttachment',
+  WIDGET: 'widget',
   STICKY_NOTE: 'stickyNote',
 } as const;
 
 export type PdfAnnotationType = (typeof PdfAnnotationType)[keyof typeof PdfAnnotationType];
+
+export interface IPdfAnnotationMarkupInput {
+  color?: string;
+  opacity?: number;
+  quads?: readonly unknown[];
+}
+
+export interface IPdfAnnotationInkStroke {
+  color?: string;
+  width?: number;
+  opacity?: number;
+}
+
+export interface IPdfAnnotationInkInput {
+  paths: ReadonlyArray<ReadonlyArray<{ x: number; y: number }>>;
+  stroke?: IPdfAnnotationInkStroke;
+}
 
 export type PdfAnnotationReviewStatus =
   | 'open'
@@ -868,6 +1372,9 @@ export interface IPdfAnnotationElement extends IPdfPageElementBase {
   opacity?: number;
   author?: string;
   comment?: string;
+  contents?: string;
+  markup?: IPdfAnnotationMarkupInput;
+  ink?: IPdfAnnotationInkInput;
   status?: PdfAnnotationStatus;
   reviewStatus?: PdfAnnotationReviewStatus;
   replies?: IPdfAnnotationReply[];
@@ -1118,6 +1625,35 @@ export interface IPdfUnitMetadata {
 
 export type IPdfDocumentMetadata = IPdfUnitMetadata;
 
+export interface IPdfDocumentShell {
+  id: string;
+  title?: string;
+  pageDirectory?: Array<{ id: string; index: number; width: number; height: number }>;
+  [key: string]: unknown;
+}
+
+export interface IPdfUnitFragmentIndex {
+  pageFragmentIds?: Record<string, string>;
+  sharedFragmentIds?: string[];
+  assetIndexResourceId?: string;
+  documentShellResourceId?: string;
+}
+
+export interface IPdfFragmentArtifactBinding {
+  kind: string;
+  fileId: string;
+  mimeType?: string;
+  byteLength?: number;
+  checksum?: string;
+}
+
+export interface IPdfCapabilityReport {
+  decisions: Array<Record<string, unknown>>;
+  generatedAt?: string;
+  generator?: string;
+  metadata?: Record<string, unknown>;
+}
+
 /**
  * Core Univer PDF Unit Snapshot Contract (`IPdfUnitData` / `IPdfDocumentData`).
  * Decouples immutable `document` & `sourceDocumentRef` baseline from `editState` & `resourceBindings`.
@@ -1131,7 +1667,11 @@ export interface IPdfUnitData {
   locale?: LocaleType;
   sourceDocumentRef?: IPdfSourceDocumentRef;
   document: IPdfDocument;
+  documentShell?: IPdfDocumentShell;
   editState: IPdfDurableEditState;
+  fragmentBindings?: Record<string, IPdfFragmentArtifactBinding>;
+  capabilityReport?: IPdfCapabilityReport;
+  fragmentIndex?: IPdfUnitFragmentIndex;
   /** Optional named PDF Optional Content Group (`/OCProperties`) layers */
   layers?: IPdfLayer[];
   /** Optional navigable PDF outline bookmark tree (`/Outlines`) */

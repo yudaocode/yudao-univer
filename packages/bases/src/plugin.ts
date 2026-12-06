@@ -14,6 +14,7 @@ import {
   AddBaseRecordCommentCommand,
   AddBaseTableCommand,
   AddBaseViewCommand,
+  AddGanttPredecessorCommand,
   BatchInsertBaseRecordsCommand,
   CreateBaseDashboardCommand,
   DeleteBaseAutomationRuleCommand,
@@ -24,7 +25,9 @@ import {
   DeleteBaseRecordsCommand,
   DeleteBaseTableCommand,
   DeleteBaseViewCommand,
+  RemoveGanttPredecessorCommand,
   ReorderBaseFieldsCommand,
+  ReorderBaseViewsCommand,
   ReplaceBaseSnapshotCommand,
   ReplyBaseRecordCommentCommand,
   ResolveBaseRecordCommentCommand,
@@ -32,6 +35,11 @@ import {
   SetActiveBaseTableCommand,
   SetActiveBaseViewCommand,
   SetBaseAccessRulesCommand,
+  SetBaseHierarchyFieldCommand,
+  SetBaseNameCommand,
+  SetBasePermissionCommand,
+  SetBaseRecordOrderKeyCommand,
+  SetBaseRecordParentCommand,
   SetBaseWorkspaceModeCommand,
   SubmitBaseFormResponseCommand,
   ToggleBaseAutomationRuleCommand,
@@ -55,6 +63,7 @@ import {
   type BaseWebhookExecutor,
   IBaseAutomationService,
 } from './engine/base-automation-engine';
+import { setExternalBaseUnitResolver } from './engine/base-formula-engine';
 import { BaseUnitModel } from './models/base-unit-model';
 import { BaseIoService, type IBaseIoAdapter, IBaseIoService } from './services/base-io.service';
 import { BaseSelectionService, IBaseSelectionService } from './services/base-selection.service';
@@ -88,6 +97,14 @@ export class UniverBasesPlugin extends Plugin {
         BaseUnitModel
       )
     );
+
+    setExternalBaseUnitResolver((sourceUnitId) => {
+      const targetUnit = this._univerInstanceService.getUnit<BaseUnitModel>(
+        sourceUnitId,
+        UniverInstanceType.UNIVER_BASE
+      );
+      return targetUnit?.getSnapshot();
+    });
 
     // Automatically focus active UNIVER_BASE unit so IUndoRedoService binds immediately
     const focusSub = this._univerInstanceService
@@ -155,6 +172,14 @@ export class UniverBasesPlugin extends Plugin {
       UpdateBaseDashboardCommand,
       DeleteBaseDashboardCommand,
       SetBaseAccessRulesCommand,
+      SetBaseNameCommand,
+      ReorderBaseViewsCommand,
+      SetBaseRecordOrderKeyCommand,
+      SetBaseHierarchyFieldCommand,
+      SetBaseRecordParentCommand,
+      AddGanttPredecessorCommand,
+      RemoveGanttPredecessorCommand,
+      SetBasePermissionCommand,
     ];
 
     for (const cmd of commands) {

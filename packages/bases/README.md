@@ -33,7 +33,7 @@ Relational multi-table database unit plugin (`UniverInstanceType.UNIVER_BASE`) f
   - `exportBaseTableToCsv` / `importCsvToBaseTable`: RFC-4180 `.csv` and `.tsv` reader/writer.
   - `exportBaseToPdfBytes` & `exportBasePrintHtml`: Zero-dependency multi-page CJK vector PDF 1.4 & paginated A4/Letter Print HTML exporter for Grid, Pivot View, Gantt, and Dashboards.
   - `IBaseIoService` with pluggable `IBaseIoAdapter`.
-- **Facade API (`@yudaocode/univer-bases/facade`)**: Extends `FUniver` and provides `FBase`, `FBaseTable`, `FBaseTableField`, `FBaseTableRecord`, `FBaseTableRange`, `FBaseTableView`, `FBasePivotView`, `FBaseDashboard`, `FBasePermission`, and `FBaseObjectPermission`.
+- **Facade & Locale API (`@yudaocode/univer-bases/facade` · `@yudaocode/univer-bases-ui/facade` · `/locale/*`)**: Extends `FUniver`, `FEnum` (`BaseFieldType` including `Progress` & `Group`, `BaseViewType`, `BaseFilterOperator`, etc.), and 12 cancelable `BeforeBase*` / `Base*` events, providing `FBase`, `FBaseTable` (including structured `Table[[#This Row],[Field]]` formulas via `getFormulaName()`), `FBaseTableField`, `FBaseTableRecord`, `FBaseTableRange`, `FBaseTableView`, `FBasePivotView`, `FBaseDashboard`, `FBasePermission`, `FBaseObjectPermission`, and `FBaseUI`.
 
 ## Quick Start
 

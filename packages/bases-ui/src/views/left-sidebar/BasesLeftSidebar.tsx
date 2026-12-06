@@ -15,11 +15,12 @@ import { LoadBasePresetOperation } from '../../operations/base-ui.operation';
 import { useActiveBaseWorkspace } from '../hooks/useActiveBaseUnit';
 
 export const BasesLeftSidebar: React.FC = () => {
-  const { unit, snapshot, commandService, selectionService } = useActiveBaseWorkspace();
+  const { unit, snapshot, commandService, selectionService, uiState } = useActiveBaseWorkspace();
   const [creatingTable, setCreatingTable] = useState(false);
   const [newTableName, setNewTableName] = useState('');
 
   if (!unit || !snapshot) return null;
+  if (uiState && !uiState.leftSidebarOpen) return null;
   const unitId = unit.getUnitId();
   const workspaceMode = snapshot.workspaceMode ?? 'table';
 

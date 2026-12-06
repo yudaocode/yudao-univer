@@ -240,7 +240,7 @@ interface IFlowSubgraphSpec {
   nodeKeys: string[];
 }
 
-const FLOW_PALETTE: Record<BoardShapeType, { fill: string; stroke: string; text: string }> = {
+const FLOW_PALETTE: Record<string, { fill: string; stroke: string; text: string }> = {
   rect: { fill: '#EFF6FF', stroke: '#2563EB', text: '#1E3A8A' },
   roundRect: { fill: '#F0FDF4', stroke: '#16A34A', text: '#14532D' },
   ellipse: { fill: '#FAF5FF', stroke: '#9333EA', text: '#581C87' },

@@ -9,6 +9,8 @@ import type {
   IBaseAutomationRule,
   IBaseAutomationRunLog,
   IBaseDashboard,
+  IBaseFormulaExternalReference,
+  IBasePermissionsState,
   IBaseQueuedWebhook,
   IBaseRowAccessRule,
   IBaseTable,
@@ -27,6 +29,7 @@ function resolveBaseUnit(
 
 export interface IApplyBaseTablesStateMutationParams {
   unitId: string;
+  name?: string;
   tableOrder: string[];
   tables: Record<string, IBaseTable>;
   activeTableId?: string;
@@ -36,6 +39,8 @@ export interface IApplyBaseTablesStateMutationParams {
   automationLogs?: IBaseAutomationRunLog[];
   queuedWebhooks?: IBaseQueuedWebhook[];
   accessRules?: IBaseRowAccessRule[];
+  externalReferences?: Record<string, IBaseFormulaExternalReference[]>;
+  permissionsState?: IBasePermissionsState;
 }
 
 export const ApplyBaseTablesStateMutation: IMutation<IApplyBaseTablesStateMutationParams> = {

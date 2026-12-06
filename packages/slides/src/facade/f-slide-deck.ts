@@ -1,4 +1,5 @@
 import {
+  BooleanNumber,
   generateRandomId,
   ICommandService,
   Inject,
@@ -7,18 +8,19 @@ import {
   IUniverInstanceService,
   Tools,
 } from '@univerjs/core';
+import { FBase, type IFBlobSource } from '@univerjs/core/facade';
 import {
   AddSlideCommentCommand,
   AddSlideElementCommand,
   AddSlidePageCommand,
   AddSlideSectionCommand,
   AlignSlideElementsCommand,
-  canEditSlideObject,
-  canEditSlidePage,
-  canEditSlidePresentation,
+  buildFrozenSlideTableTheme,
+  ChartTypeString,
   checkSlideDeckSpellingAndTerms,
   compileSlidesWithDataset,
   countSlideTextMatches,
+  createInitialSmartArtData,
   DeleteSlideCommentCommand,
   DeleteSlideElementsCommand,
   DeleteSlidePageCommand,
@@ -29,32 +31,45 @@ import {
   FindAndReplaceSlideTextCommand,
   findSlideDeckText,
   getSlideEffectiveReadingOrder,
+  getSlidePagePermissionObjectId,
   GroupSlideElementsCommand,
   type ICompileSlideTemplateOptions,
+  type ICreateSlideTableOptions,
   inspectSlideDeckAccessibility,
   type IPptxExportOptions,
+  type ISetPresentationBackgroundGraphicsOptions,
+  type IShapeData,
   type ISlideAccessibilityInspectionResult,
   type ISlideAnimation,
+  type ISlideBackground,
+  type ISlideBackgroundData,
   type ISlideChartElement,
-  type ISlideChartSeries,
+  type ISlideChartInfo,
   type ISlideCommentThread,
+  type ISlideData,
   type ISlideDatasetExtractionResult,
-  type ISlideDeckPermissionConfig,
+  type ISlideDrawingTransform,
   type ISlideElement,
   type ISlideExportedImageItem,
+  type ISlideFacadePageLayout,
   type ISlideFindMatch,
   type ISlideFindOptions,
   type ISlideGroupElement,
+  type ISlideImageBuilderInfo,
+  type ISlideImageElement,
   type ISlideImageExportOptions,
+  type ISlideImageInsertOptions,
   ISlideIoService,
-  type ISlideMediaBookmark,
-  type ISlideMediaElement,
   type ISlidePage,
+  type ISlidePageSize,
   type ISlidePdfExportOptions,
+  type ISlidePresentationBackgroundGraphic,
   type ISlideShapeElement,
   type ISlideShowSettings,
+  type ISlideSmartArtElement,
   type ISlideSpellCheckOptions,
   type ISlideSpellCheckResult,
+  type ISlideTableBuilderInfo,
   type ISlideTableCell,
   type ISlideTableElement,
   type ISlideTheme,
@@ -62,7 +77,14 @@ import {
   type ISlideUnitData,
   type IUpdateSlideLayoutCommandParams,
   type IUpdateSlideMasterCommandParams,
+  mapInternalSizeToPageSize,
+  mapPresetToInternalShape,
+  mapSlidePageSizeToInternal,
   MergeSlideShapesCommand,
+  normalizeBackgroundInput,
+  normalizeProSlideElement,
+  type PageTypeEnum,
+  parseSlidePluginResources,
   ReorderSlidePagesCommand,
   ReorderSlideReadingOrderCommand,
   ReplaceSlideSnapshotCommand,
@@ -70,16 +92,23 @@ import {
   ResolveSlideCommentCommand,
   SetActiveSlidePageCommand,
   SetSlideAnimationsCommand,
-  SetSlidePermissionsCommand,
   SetSlideSizeCommand,
+  ShapeFillEnum,
+  ShapeLineTypeEnum,
+  ShapeTypeEnum,
+  SLIDE_MASTER_VIEW_PERMISSION_OBJECT_ID,
   type SlideChartType,
   type SlideElementAlignMode,
   type SlideElementType,
   type SlideLayoutType,
+  type SlidePageSizePresetEnum,
   type SlideShapeBooleanMode,
   type SlideSizePreset,
+  SlidePresentationBackgroundGraphicsTargetEnum,
+  SlideTableFillTypeEnum,
   type SlideUnitModel,
-  UngroupSlideElementsCommand,
+  smartArtDataToItems,
+  snapshotToProSlideData,
   UpdateSlideElementsCommand,
   UpdateSlideLayoutCommand,
   UpdateSlideMasterCommand,
@@ -87,621 +116,60 @@ import {
   UpdateSlideShowSettingsCommand,
   UpdateSlideThemeCommand,
 } from '@yudaocode/univer-slides';
+import {
+  extractChartSeriesFromDataSource,
+  FImage,
+  FImageBuilder,
+  FSlideChart,
+  FSlideChartBuilder,
+  mapChartTypeStringToSlideChartType,
+} from './f-image-and-chart';
+import {
+  FGroup,
+  FPageElement,
+  FPresentationPermission,
+  FSlideMedia,
+  FSlideObjectPermission,
+} from './f-page-element';
+import {
+  FConnectorShape,
+  FShape,
+  FShapeText,
+  isShapeOrSmartArtOrConnectorElement,
+  normalizeShapeTransformInput,
+  wrapShapeFacade,
+} from './f-shape';
+import { FSlideTable, FSlideTableBuilder, FSlideTableCell } from './f-slide-table';
 
-export class FGroup {
-  constructor(
-    private readonly _model: SlideUnitModel,
-    private readonly _commandService: ICommandService,
-    private readonly _slideId: string,
-    private readonly _groupId: string
-  ) {}
-
-  getId(): string {
-    return this._groupId;
+function bytesToBase64DataUrl(bytes: Uint8Array, mimeType = 'image/png'): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
-
-  getSlideId(): string {
-    return this._slideId;
-  }
-
-  getData(): ISlideGroupElement | undefined {
-    const el = this._model.getElement(this._slideId, this._groupId);
-    return el && el.type === 'group' ? el : undefined;
-  }
-
-  getBounds(): { x: number; y: number; width: number; height: number } {
-    const grp = this.getData();
-    return {
-      x: grp?.x ?? 0,
-      y: grp?.y ?? 0,
-      width: grp?.width ?? 0,
-      height: grp?.height ?? 0,
-    };
-  }
-
-  getChildren(): ISlideElement[] {
-    return this.getData()?.children ?? [];
-  }
-
-  setPosition(x: number, y: number): boolean {
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [{ id: this._groupId, patch: { x, y } }],
-      })
-    );
-  }
-
-  moveTo(x: number, y: number): boolean {
-    return this.setPosition(x, y);
-  }
-
-  resize(width: number, height: number): boolean {
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [{ id: this._groupId, patch: { width, height } }],
-      })
-    );
-  }
-
-  setBounds(bounds: { x?: number; y?: number; width?: number; height?: number }): boolean {
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [{ id: this._groupId, patch: bounds }],
-      })
-    );
-  }
-
-  ungroup(): ISlideElement[] {
-    const beforeIds = new Set(this._model.getSlide(this._slideId)?.elementOrder ?? []);
-    const ok = this._commandService.syncExecuteCommand(UngroupSlideElementsCommand.id, {
-      unitId: this._model.getUnitId(),
-      slideId: this._slideId,
-      groupId: this._groupId,
-    });
-    if (!ok) return [];
-    return this._model
-      .getSlideElementsOrdered(this._slideId)
-      .filter((el) => !beforeIds.has(el.id));
-  }
+  const encoded =
+    typeof btoa === 'function'
+      ? btoa(binary)
+      : Buffer.from(bytes).toString('base64');
+  return `data:${mimeType};base64,${encoded}`;
 }
 
-export class FPresentationPermission {
-  constructor(
-    private readonly _model: SlideUnitModel,
-    private readonly _commandService: ICommandService
-  ) {}
-
-  getConfig(): ISlideDeckPermissionConfig {
-    return this._model.save().permissions ?? {};
-  }
-
-  private _patch(patch: Partial<ISlideDeckPermissionConfig>): boolean {
-    return Boolean(
-      this._commandService.syncExecuteCommand(SetSlidePermissionsCommand.id, {
-        unitId: this._model.getUnitId(),
-        patch,
-      })
-    );
-  }
-
-  isReadOnly(): boolean {
-    return Boolean(this.getConfig().readOnly);
-  }
-
-  setReadOnly(readOnly: boolean): boolean {
-    return this._patch({ readOnly });
-  }
-
-  getProtectedSlideIds(): string[] {
-    return [...(this.getConfig().protectedSlideIds ?? [])];
-  }
-
-  isSlideProtected(slideId: string): boolean {
-    return Boolean(this.getConfig().protectedSlideIds?.includes(slideId));
-  }
-
-  protectSlide(slideId: string): boolean {
-    const cur = new Set(this.getConfig().protectedSlideIds ?? []);
-    cur.add(slideId);
-    return this._patch({ protectedSlideIds: Array.from(cur) });
-  }
-
-  unprotectSlide(slideId: string): boolean {
-    const next = (this.getConfig().protectedSlideIds ?? []).filter((id) => id !== slideId);
-    return this._patch({ protectedSlideIds: next });
-  }
-
-  getAllowedEditors(): string[] {
-    return [...(this.getConfig().allowedEditors ?? [])];
-  }
-
-  setAllowedEditors(allowedEditors: string[], currentActor?: string): boolean {
-    return this._patch({
-      allowedEditors: [...allowedEditors],
-      ...(currentActor !== undefined ? { currentActor } : {}),
-    });
-  }
-
-  setCurrentActor(currentActor?: string): boolean {
-    return this._patch({ currentActor });
-  }
-
-  canEdit(actor?: string): boolean {
-    return canEditSlidePresentation(this.getConfig(), actor);
-  }
-
-  canEditSlide(slideId: string, actor?: string): boolean {
-    return canEditSlidePage(this._model.save(), slideId, actor);
-  }
-}
-
-export class FSlideObjectPermission {
-  constructor(
-    private readonly _model: SlideUnitModel,
-    private readonly _commandService: ICommandService,
-    private readonly _slideId: string,
-    private readonly _elementId: string
-  ) {}
-
-  getSlideId(): string {
-    return this._slideId;
-  }
-
-  getElementId(): string {
-    return this._elementId;
-  }
-
-  isLocked(): boolean {
-    const snap = this._model.save();
-    if (snap.permissions?.lockedElementIds?.includes(this._elementId)) return true;
-    return Boolean(snap.slides[this._slideId]?.elements[this._elementId]?.locked);
-  }
-
-  setLocked(locked: boolean): boolean {
-    const snap = this._model.save();
-    const curSet = new Set(snap.permissions?.lockedElementIds ?? []);
-    if (locked) curSet.add(this._elementId);
-    else curSet.delete(this._elementId);
-
-    return Boolean(
-      this._commandService.syncExecuteCommand(SetSlidePermissionsCommand.id, {
-        unitId: this._model.getUnitId(),
-        patch: { lockedElementIds: Array.from(curSet) },
-      })
-    );
-  }
-
-  lock(): boolean {
-    return this.setLocked(true);
-  }
-
-  unlock(): boolean {
-    return this.setLocked(false);
-  }
-
-  canEdit(actor?: string): boolean {
-    return canEditSlideObject(this._model.save(), this._slideId, this._elementId, actor);
-  }
-}
-
-export class FPageElement {
-  constructor(
-    protected readonly _model: SlideUnitModel,
-    protected readonly _commandService: ICommandService,
-    protected readonly _slideId: string,
-    protected readonly _elementId: string
-  ) {}
-
-  getId(): string {
-    return this._elementId;
-  }
-
-  getSlideId(): string {
-    return this._slideId;
-  }
-
-  getData(): ISlideElement | undefined {
-    return this._model.getElement(this._slideId, this._elementId);
-  }
-
-  getType(): SlideElementType {
-    return this.getData()?.type ?? 'shape';
-  }
-
-  getBounds(): { x: number; y: number; width: number; height: number } {
-    const el = this.getData();
-    return {
-      x: el?.x ?? 0,
-      y: el?.y ?? 0,
-      width: el?.width ?? 0,
-      height: el?.height ?? 0,
-    };
-  }
-
-  setBounds(bounds: { x?: number; y?: number; width?: number; height?: number }): boolean {
-    const patch: Partial<ISlideElement> = {};
-    if (bounds.x !== undefined) patch.x = bounds.x;
-    if (bounds.y !== undefined) patch.y = bounds.y;
-    if (bounds.width !== undefined) patch.width = bounds.width;
-    if (bounds.height !== undefined) patch.height = bounds.height;
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [{ id: this._elementId, patch }],
-      })
-    );
-  }
-
-  getRotation(): number {
-    return this.getData()?.rotation ?? 0;
-  }
-
-  setRotation(deg: number): boolean {
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [{ id: this._elementId, patch: { rotation: deg } }],
-      })
-    );
-  }
-
-  getAltText(): string {
-    return this.getData()?.altText ?? '';
-  }
-
-  isDecorative(): boolean {
-    return Boolean(this.getData()?.isDecorative);
-  }
-
-  setAltText(alt: string, isDecorative?: boolean): boolean {
-    const patch: Partial<ISlideElement> = {
-      altText: alt,
-      ...(isDecorative !== undefined ? { isDecorative } : {}),
-    };
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [{ id: this._elementId, patch }],
-      })
-    );
-  }
-
-  remove(): boolean {
-    return Boolean(
-      this._commandService.syncExecuteCommand(DeleteSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        elementIds: [this._elementId],
-      })
-    );
-  }
-
-  getObjectPermission(): FSlideObjectPermission {
-    return new FSlideObjectPermission(
-      this._model,
-      this._commandService,
-      this._slideId,
-      this._elementId
-    );
-  }
-}
-
-export class FSlideChart extends FPageElement {
-  getChartData(): ISlideChartElement | undefined {
-    const el = this.getData();
-    return el && el.type === 'chart' ? el : undefined;
-  }
-
-  getChartType(): SlideChartType {
-    return this.getChartData()?.chartType ?? 'column';
-  }
-
-  setChartType(type: SlideChartType): boolean {
-    if (!this.getChartData()) return false;
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [
-          {
-            id: this._elementId,
-            patch: { chartType: type } as Partial<ISlideChartElement>,
-          },
-        ],
-      })
-    );
-  }
-
-  getTitle(): string {
-    return this.getChartData()?.title ?? '';
-  }
-
-  setTitle(title: string): boolean {
-    if (!this.getChartData()) return false;
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [
-          {
-            id: this._elementId,
-            patch: { title } as Partial<ISlideChartElement>,
-          },
-        ],
-      })
-    );
-  }
-
-  getCategories(): string[] {
-    return [...(this.getChartData()?.categories ?? [])];
-  }
-
-  getSeries(): ISlideChartSeries[] {
-    return Tools.deepClone(this.getChartData()?.series ?? []);
-  }
-
-  setSeries(categories: string[], series: ISlideChartSeries[]): boolean {
-    if (!this.getChartData()) return false;
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [
-          {
-            id: this._elementId,
-            patch: {
-              categories: [...categories],
-              series: Tools.deepClone(series),
-            } as Partial<ISlideChartElement>,
-          },
-        ],
-      })
-    );
-  }
-}
-
-export class FSlideTableCell {
-  constructor(
-    private readonly _table: FSlideTable,
-    private readonly _row: number,
-    private readonly _col: number
-  ) {}
-
-  getRow(): number {
-    return this._row;
-  }
-
-  getColumn(): number {
-    return this._col;
-  }
-
-  getData(): ISlideTableCell | undefined {
-    const cell = this._table.getTableData()?.cells?.[this._row]?.[this._col];
-    return cell ? Tools.deepClone(cell) : undefined;
-  }
-
-  getText(): string {
-    return this._table.getTableData()?.cells?.[this._row]?.[this._col]?.text ?? '';
-  }
-
-  setText(text: string): boolean {
-    return this._table.setCellText(this._row, this._col, text);
-  }
-}
-
-export class FSlideTable extends FPageElement {
-  getTableData(): ISlideTableElement | undefined {
-    const el = this.getData();
-    return el && el.type === 'table' ? el : undefined;
-  }
-
-  getRowCount(): number {
-    const tbl = this.getTableData();
-    return tbl ? (tbl.rows ?? tbl.cells.length) : 0;
-  }
-
-  getColumnCount(): number {
-    const tbl = this.getTableData();
-    return tbl ? (tbl.cols ?? (tbl.cells[0]?.length ?? 0)) : 0;
-  }
-
-  getCell(r: number, c: number): FSlideTableCell {
-    return new FSlideTableCell(this, r, c);
-  }
-
-  setCellText(r: number, c: number, text: string): boolean {
-    const tbl = this.getTableData();
-    if (!tbl) return false;
-    const rowCount = tbl.rows ?? tbl.cells.length;
-    const colCount = tbl.cols ?? (tbl.cells[0]?.length ?? 0);
-    if (r < 0 || c < 0 || r >= rowCount || c >= colCount) return false;
-
-    const nextCells = Tools.deepClone(tbl.cells);
-    if (!nextCells[r]) {
-      nextCells[r] = Array.from({ length: colCount }, () => ({ text: '' }));
-    }
-    nextCells[r][c] = {
-      ...(nextCells[r][c] ?? { text: '' }),
-      text,
-    };
-
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [
-          {
-            id: this._elementId,
-            patch: { cells: nextCells } as Partial<ISlideTableElement>,
-          },
-        ],
-      })
-    );
-  }
-}
-
-export class FSlideMedia extends FPageElement {
-  getMediaData(): ISlideMediaElement | undefined {
-    const el = this.getData();
-    return el && (el.type === 'video' || el.type === 'audio') ? el : undefined;
-  }
-
-  getTrim(): { trimStartSec?: number; trimEndSec?: number } {
-    const media = this.getMediaData();
-    return {
-      ...(media?.trimStartSec !== undefined ? { trimStartSec: media.trimStartSec } : {}),
-      ...(media?.trimEndSec !== undefined ? { trimEndSec: media.trimEndSec } : {}),
-    };
-  }
-
-  setTrim(startSec?: number, endSec?: number): boolean {
-    if (!this.getMediaData()) return false;
-    const normStart = startSec !== undefined ? Math.max(0, startSec) : undefined;
-    const normEnd =
-      endSec !== undefined ? Math.max(normStart ?? 0, endSec) : undefined;
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [
-          {
-            id: this._elementId,
-            patch: {
-              trimStartSec: normStart,
-              trimEndSec: normEnd,
-            } as Partial<ISlideMediaElement>,
-          },
-        ],
-      })
-    );
-  }
-
-  getFade(): { fadeInMs?: number; fadeOutMs?: number } {
-    const media = this.getMediaData();
-    return {
-      ...(media?.fadeInMs !== undefined ? { fadeInMs: media.fadeInMs } : {}),
-      ...(media?.fadeOutMs !== undefined ? { fadeOutMs: media.fadeOutMs } : {}),
-    };
-  }
-
-  setFade(fadeInMs?: number, fadeOutMs?: number): boolean {
-    if (!this.getMediaData()) return false;
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [
-          {
-            id: this._elementId,
-            patch: {
-              fadeInMs: fadeInMs !== undefined ? Math.max(0, Math.round(fadeInMs)) : undefined,
-              fadeOutMs: fadeOutMs !== undefined ? Math.max(0, Math.round(fadeOutMs)) : undefined,
-            } as Partial<ISlideMediaElement>,
-          },
-        ],
-      })
-    );
-  }
-
-  getVolume(): number {
-    return this.getMediaData()?.volume ?? 1;
-  }
-
-  setVolume(volume: number): boolean {
-    if (!this.getMediaData()) return false;
-    const clamped = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [
-          {
-            id: this._elementId,
-            patch: { volume: clamped } as Partial<ISlideMediaElement>,
-          },
-        ],
-      })
-    );
-  }
-
-  getBookmarks(): ISlideMediaBookmark[] {
-    return Tools.deepClone(this.getMediaData()?.bookmarks ?? []);
-  }
-
-  addBookmark(timeSec: number, label: string, id?: string): ISlideMediaBookmark | null {
-    const media = this.getMediaData();
-    if (!media) return null;
-    const bookmark: ISlideMediaBookmark = {
-      id: id || `bmk-${generateRandomId(6)}`,
-      timeSec: Math.max(0, Number((Number.isFinite(timeSec) ? timeSec : 0).toFixed(3))),
-      label: String(label ?? '').trim() || 'Bookmark',
-    };
-    const nextBookmarks = [...Tools.deepClone(media.bookmarks ?? []), bookmark].sort(
-      (a, b) => a.timeSec - b.timeSec
-    );
-    const ok = this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-      unitId: this._model.getUnitId(),
-      slideId: this._slideId,
-      updates: [
-        {
-          id: this._elementId,
-          patch: { bookmarks: nextBookmarks } as Partial<ISlideMediaElement>,
-        },
-      ],
-    });
-    return ok ? Tools.deepClone(bookmark) : null;
-  }
-
-  removeBookmark(bookmarkId: string): boolean {
-    const media = this.getMediaData();
-    if (!media || !media.bookmarks?.some((b) => b.id === bookmarkId)) return false;
-    const nextBookmarks = media.bookmarks.filter((b) => b.id !== bookmarkId);
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [
-          {
-            id: this._elementId,
-            patch: { bookmarks: nextBookmarks } as Partial<ISlideMediaElement>,
-          },
-        ],
-      })
-    );
-  }
-
-  clearBookmarks(): boolean {
-    if (!this.getMediaData()) return false;
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        updates: [
-          {
-            id: this._elementId,
-            patch: { bookmarks: [] } as Partial<ISlideMediaElement>,
-          },
-        ],
-      })
-    );
-  }
-}
-
-export class FSlidePage {
+export class FSlidePage extends FBase {
   constructor(
     private readonly _model: SlideUnitModel,
     private readonly _commandService: ICommandService,
     private readonly _slideId: string
-  ) {}
+  ) {
+    super();
+  }
+
+  override ensureNotDisposed(): void {
+    super.ensureNotDisposed();
+  }
+
+  get unitId(): string {
+    return this._model.getUnitId();
+  }
 
   getId(): string {
     return this._slideId;
@@ -709,6 +177,14 @@ export class FSlidePage {
 
   getData(): ISlidePage | undefined {
     return this._model.getSlide(this._slideId);
+  }
+
+  getSlide(): ISlidePage | undefined {
+    const page = this._model.getSlide(this._slideId);
+    if (!page) return undefined;
+    const copy = Tools.deepClone(page);
+    copy.name = copy.name ?? copy.title;
+    return copy;
   }
 
   getTitle(): string {
@@ -725,18 +201,34 @@ export class FSlidePage {
     );
   }
 
+  getName(): string {
+    const s = this._model.getSlide(this._slideId);
+    return s?.name ?? s?.title ?? '';
+  }
+
+  setName(name: string): this {
+    this._commandService.syncExecuteCommand(UpdateSlidePagePropsCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      patch: { name, title: name },
+    });
+    return this;
+  }
+
   getSpeakerNotes(): string {
     return this._model.getSlide(this._slideId)?.speakerNotes ?? '';
   }
 
-  setSpeakerNotes(speakerNotes: string): boolean {
-    return Boolean(
-      this._commandService.syncExecuteCommand(UpdateSlidePagePropsCommand.id, {
-        unitId: this._model.getUnitId(),
-        slideId: this._slideId,
-        patch: { speakerNotes },
-      })
-    );
+  setSpeakerNotes(speakerNotes?: string): this {
+    this._commandService.syncExecuteCommand(UpdateSlidePagePropsCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      patch:
+        speakerNotes === undefined
+          ? { clearSpeakerNotes: true }
+          : { speakerNotes },
+    });
+    return this;
   }
 
   isHidden(): boolean {
@@ -753,19 +245,116 @@ export class FSlidePage {
     );
   }
 
-  setTransition(transition: ISlideTransition): boolean {
-    return Boolean(
+  getTransition(): ISlideTransition | undefined {
+    const tr = this._model.getSlide(this._slideId)?.transition;
+    return tr ? Tools.deepClone(tr) : undefined;
+  }
+
+  setTransition(
+    transition?: (ISlideTransition & { duration?: number; advanceAfterTime?: number }) | null
+  ): this {
+    if (!transition) {
       this._commandService.syncExecuteCommand(UpdateSlidePagePropsCommand.id, {
         unitId: this._model.getUnitId(),
         slideId: this._slideId,
-        patch: { transition },
-      })
-    );
+        patch: { clearTransition: true },
+      });
+      return this;
+    }
+    const normalized: ISlideTransition = {
+      ...Tools.deepClone(transition),
+      durationMs: transition.durationMs ?? transition.duration ?? 400,
+      ...(transition.advanceAfterMs !== undefined || transition.advanceAfterTime !== undefined
+        ? { advanceAfterMs: transition.advanceAfterMs ?? transition.advanceAfterTime }
+        : {}),
+    };
+    this._commandService.syncExecuteCommand(UpdateSlidePagePropsCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      patch: { transition: normalized },
+    });
+    return this;
   }
 
-  private _wrapPageElement(el: ISlideElement): FPageElement {
+  getBackground(): ISlideBackground | undefined {
+    const bg = this._model.getSlide(this._slideId)?.background;
+    return bg ? Tools.deepClone(bg) : undefined;
+  }
+
+  setBackground(background?: ISlideBackgroundData | ISlideBackground | null): this {
+    if (!background) {
+      this._commandService.syncExecuteCommand(UpdateSlidePagePropsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        patch: { clearBackground: true },
+      });
+      return this;
+    }
+    const normalized = normalizeBackgroundInput(background as ISlideBackgroundData);
+    this._commandService.syncExecuteCommand(UpdateSlidePagePropsCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      patch: { background: normalized },
+    });
+    return this;
+  }
+
+  setShowMasterBackground(show: boolean): this {
+    this._commandService.syncExecuteCommand(UpdateSlidePagePropsCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      patch: { showMasterSp: Boolean(show) },
+    });
+    return this;
+  }
+
+  getPageSize(): ISlidePageSize {
+    const s = this._model.getSlide(this._slideId);
+    if (s?.pageSize) return Tools.deepClone(s.pageSize);
+    const snap = this._model.save();
+    return snap.defaultPageSize
+      ? Tools.deepClone(snap.defaultPageSize)
+      : mapInternalSizeToPageSize(snap.slideSize);
+  }
+
+  setPageSize(pageSize?: ISlidePageSize | null): this {
+    this._commandService.syncExecuteCommand(UpdateSlidePagePropsCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      patch: { pageSize: pageSize === undefined ? null : pageSize },
+    });
+    return this;
+  }
+
+  getPageLayout(): ISlideFacadePageLayout {
+    const snap = this._model.save();
+    const slide = snap.slides[this._slideId];
+    const matchedLayout = snap.layouts.find((l) => l.id === slide?.layoutId);
+    const bounds: ISlideFacadePageLayout['elementBounds'] = {};
+    for (const elId of slide?.elementOrder ?? []) {
+      const el = slide?.elements[elId];
+      if (!el) continue;
+      bounds[elId] = {
+        left: el.x,
+        top: el.y,
+        width: el.width,
+        height: el.height,
+        rotation: el.rotation ?? 0,
+      };
+    }
+    return {
+      pageId: this._slideId,
+      layoutPageId: slide?.layoutId,
+      masterPageId: matchedLayout?.masterId ?? snap.masters[0]?.id,
+      pageSize: this.getPageSize(),
+      elementOrder: [...(slide?.elementOrder ?? [])],
+      elementBounds: bounds,
+    };
+  }
+
+  private _wrapLegacyPageElement(el: ISlideElement): FPageElement {
     if (el.type === 'chart') {
-      return new FSlideChart(this._model, this._commandService, this._slideId, el.id);
+      return new FSlideChart(this._model, this._commandService, this._slideId, el.id, true);
     }
     if (el.type === 'table') {
       return new FSlideTable(this._model, this._commandService, this._slideId, el.id);
@@ -773,35 +362,99 @@ export class FSlidePage {
     if (el.type === 'video' || el.type === 'audio') {
       return new FSlideMedia(this._model, this._commandService, this._slideId, el.id);
     }
+    if (el.type === 'image') {
+      return new FImage(this._model, this._commandService, this._slideId, el.id);
+    }
+    if (el.type === 'group') {
+      return new FGroup(this._model, this._commandService, this._slideId, el.id);
+    }
     return new FPageElement(this._model, this._commandService, this._slideId, el.id);
   }
 
-  getElements(): ISlideElement[] {
-    return this._model.getSlideElementsOrdered(this._slideId);
+  private _wrapProElement(el: ISlideElement): FPageElement {
+    if (el.type === 'table') {
+      return new FSlideTable(this._model, this._commandService, this._slideId, el.id);
+    }
+    if (el.type === 'chart') {
+      return new FSlideChart(this._model, this._commandService, this._slideId, el.id, false);
+    }
+    if (el.type === 'image') {
+      return new FImage(this._model, this._commandService, this._slideId, el.id);
+    }
+    if (el.type === 'group') {
+      return new FGroup(this._model, this._commandService, this._slideId, el.id);
+    }
+    if (el.type === 'video' || el.type === 'audio') {
+      return new FSlideMedia(this._model, this._commandService, this._slideId, el.id);
+    }
+    if (isShapeOrSmartArtOrConnectorElement(el)) {
+      return wrapShapeFacade(this._model, this._commandService, this._slideId, el);
+    }
+    return new FPageElement(this._model, this._commandService, this._slideId, el.id);
+  }
+
+  getElements(): FPageElement[] {
+    return this._model
+      .getSlideElementsOrdered(this._slideId)
+      .map((el) => this._wrapProElement(el));
+  }
+
+  getElementById(id: string): FPageElement | null {
+    const el = this._model.getElement(this._slideId, id);
+    if (!el) return null;
+    return this._wrapProElement(el);
+  }
+
+  insertElement(
+    rawElement: Partial<ISlideElement> | Record<string, unknown>,
+    index?: number
+  ): FPageElement | null {
+    const parsedResources = parseSlidePluginResources(this._model.save().resources);
+    const normalized = normalizeProSlideElement(
+      rawElement as Record<string, unknown>,
+      parsedResources
+    );
+    const elementId = normalized.id || `el-${generateRandomId(6)}`;
+    normalized.id = elementId;
+
+    const ok = this._commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      elementType: normalized.type,
+      element: normalized,
+      index,
+    });
+    if (!ok) return null;
+    return this.getElementById(elementId);
+  }
+
+  deleteElement(elementOrId: string | FPageElement): boolean {
+    const targetId = typeof elementOrId === 'string' ? elementOrId : elementOrId.getId();
+    return Boolean(
+      this._commandService.syncExecuteCommand(DeleteSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        elementIds: [targetId],
+      })
+    );
   }
 
   getPageElements(): FPageElement[] {
     return this._model
       .getSlideElementsOrdered(this._slideId)
-      .map((el) => this._wrapPageElement(el));
+      .map((el) => this._wrapLegacyPageElement(el));
   }
 
   getPageElementById(id: string): FPageElement | null {
     const el = this._model.getElement(this._slideId, id);
     if (!el) return null;
-    return this._wrapPageElement(el);
+    return this._wrapLegacyPageElement(el);
   }
 
   getChartById(id: string): FSlideChart | null {
     const el = this._model.getElement(this._slideId, id);
     if (!el || el.type !== 'chart') return null;
-    return new FSlideChart(this._model, this._commandService, this._slideId, id);
-  }
-
-  getTableById(id: string): FSlideTable | null {
-    const el = this._model.getElement(this._slideId, id);
-    if (!el || el.type !== 'table') return null;
-    return new FSlideTable(this._model, this._commandService, this._slideId, id);
+    return new FSlideChart(this._model, this._commandService, this._slideId, id, true);
   }
 
   getMediaById(id: string): FSlideMedia | null {
@@ -809,6 +462,629 @@ export class FSlidePage {
     if (!el || (el.type !== 'video' && el.type !== 'audio')) return null;
     return new FSlideMedia(this._model, this._commandService, this._slideId, id);
   }
+
+  // =========================================================================
+  // Tables (`newTable`, `insertTable`, `insertTableFromData`, `getTables`, ...)
+  // =========================================================================
+
+  newTable(existing?: ISlideTableBuilderInfo | FSlideTable): FSlideTableBuilder {
+    if (existing instanceof FSlideTable) {
+      return existing.toBuilder();
+    }
+    return new FSlideTableBuilder(this.unitId, this._slideId, existing);
+  }
+
+  private _builderInfoToTableElement(info: ISlideTableBuilderInfo): Partial<ISlideTableElement> {
+    const tf = info.element.transform ?? {};
+    const tfLeft = tf.left ?? info.element.x ?? 80;
+    const tfTop = tf.top ?? info.element.y ?? 140;
+    const tfWidth = tf.width ?? info.element.width ?? 600;
+    const tfHeight = tf.height ?? info.element.height ?? 180;
+    const tfRotation = tf.rotation ?? info.element.rotation ?? 0;
+
+    const rows = Math.max(1, info.table.rows || info.table.cells.length || 1);
+    const cols = Math.max(
+      1,
+      info.table.columns || info.table.cells[0]?.length || 1
+    );
+    const colWidths = Array.from(
+      { length: cols },
+      (_, c) => info.table.colWidths?.[c] ?? tfWidth / cols
+    );
+    const rowHeights = Array.from(
+      { length: rows },
+      (_, r) => info.table.rowHeights?.[r] ?? tfHeight / rows
+    );
+    const cells: ISlideTableCell[][] = Array.from({ length: rows }, (_, r) =>
+      Array.from({ length: cols }, (_, c) => {
+        const src = info.table.cells[r]?.[c];
+        const st = src?.style;
+        return {
+          ...(src ? Tools.deepClone(src) : {}),
+          text: src?.text ?? '',
+          textData: src?.textData ? Tools.deepClone(src.textData) : undefined,
+          rowSpan: src?.rowSpan && src.rowSpan > 1 ? src.rowSpan : undefined,
+          colSpan: src?.colSpan && src.colSpan > 1 ? src.colSpan : undefined,
+          style: st ? Tools.deepClone(st) : undefined,
+          ...(st?.fill?.type === SlideTableFillTypeEnum.Solid && st.fill.color
+            ? { bg: st.fill.color }
+            : {}),
+          ...(st?.textStyle?.cl?.rgb ? { color: st.textStyle.cl.rgb } : {}),
+          ...(st?.textStyle?.fs ? { fontSize: st.textStyle.fs } : {}),
+          ...(st?.textStyle?.bl === BooleanNumber.TRUE ? { bold: true } : {}),
+          ...(st?.textStyle?.it === BooleanNumber.TRUE ? { italic: true } : {}),
+        };
+      })
+    );
+    const styleId = info.table.styleId ?? 'univerPrimaryHeaderBandedRows';
+    const frozen = styleId
+      ? buildFrozenSlideTableTheme(styleId, this._model.save().theme)
+      : undefined;
+    const resolvedName = info.element.name ?? info.table.name ?? undefined;
+    const resolvedDesc = info.element.description ?? info.table.description ?? undefined;
+
+    return {
+      id: info.element.id || info.elementId || `el-${generateRandomId(6)}`,
+      type: 'table',
+      tableId: info.table.id || info.tableId || info.element.tableId || `tbl-${generateRandomId(6)}`,
+      name: resolvedName,
+      description: resolvedDesc,
+      altText: resolvedDesc,
+      placeholder: info.element.placeholder,
+      custom: info.element.custom ?? info.table.custom,
+      x: tfLeft,
+      y: tfTop,
+      width: colWidths.reduce((s, w) => s + w, 0) || tfWidth,
+      height: rowHeights.reduce((s, h) => s + h, 0) || tfHeight,
+      rotation: tfRotation,
+      rows,
+      cols,
+      colWidths,
+      rowHeights,
+      cells,
+      headerRow: info.table.options?.firstRow !== false,
+      styleId,
+      options: info.table.options ?? { firstRow: true, bandRow: true },
+      tableOptions: info.table.options ?? { firstRow: true, bandRow: true },
+      ...(frozen
+        ? {
+            frozenTheme: frozen,
+            headerBg: frozen.headerBg,
+            headerColor: frozen.headerTextColor,
+            zebraBg: frozen.bandRowBg,
+            borderColor: frozen.borderColor,
+          }
+        : {}),
+    };
+  }
+
+  insertTable(
+    tableInfoOrBuilder: ISlideTableBuilderInfo | FSlideTableBuilder,
+    index?: number
+  ): FSlideTable | null {
+    const info =
+      tableInfoOrBuilder instanceof FSlideTableBuilder
+        ? tableInfoOrBuilder.build()
+        : tableInfoOrBuilder;
+    const tableEl = this._builderInfoToTableElement(info);
+    const elementId = tableEl.id!;
+    const ok = this._commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      elementType: 'table',
+      element: tableEl,
+      index,
+    });
+    if (!ok) return null;
+    return new FSlideTable(this._model, this._commandService, this._slideId, elementId);
+  }
+
+  insertTableFromData(
+    values: Array<Array<string | number | boolean | null | undefined>>,
+    options?: ICreateSlideTableOptions,
+    index?: number
+  ): FSlideTable | null {
+    const rCount = Math.max(1, values.length);
+    const cCount = Math.max(1, ...values.map((r) => r.length));
+    const totalW = options?.width ?? (options?.columnWidth ? options.columnWidth * cCount : 600);
+    const totalH = options?.height ?? (options?.rowHeight ? options.rowHeight * rCount : Math.max(96, rCount * 36));
+
+    const builder = this.newTable()
+      .setValues(values)
+      .setAbsolutePosition(options?.left ?? 80, options?.top ?? 140)
+      .setSize(totalW, totalH);
+    if (options?.id) builder.element.id = options.id;
+    if (options?.name) builder.setName(options.name);
+    if (options?.description) builder.setDescription(options.description);
+    if (options?.styleId !== undefined) builder.setStyleId(options.styleId);
+    if (options?.options) builder.setOptions(options.options);
+    return this.insertTable(builder.build(), index);
+  }
+
+  getTables(): FSlideTable[] {
+    return this._model
+      .getSlideElementsOrdered(this._slideId)
+      .filter((el): el is ISlideTableElement => el.type === 'table')
+      .map((el) => new FSlideTable(this._model, this._commandService, this._slideId, el.id));
+  }
+
+  getTableById(id: string): FSlideTable | null {
+    const direct = this._model.getElement(this._slideId, id);
+    if (direct && direct.type === 'table') {
+      return new FSlideTable(this._model, this._commandService, this._slideId, direct.id);
+    }
+    const byTableId = this._model
+      .getSlideElementsOrdered(this._slideId)
+      .find((el): el is ISlideTableElement => el.type === 'table' && el.tableId === id);
+    if (!byTableId) return null;
+    return new FSlideTable(this._model, this._commandService, this._slideId, byTableId.id);
+  }
+
+  getTableAt(index: number): FSlideTable | null {
+    const tables = this.getTables();
+    return index >= 0 && index < tables.length ? tables[index] : null;
+  }
+
+  removeTable(tableOrId: string | FSlideTable): boolean {
+    const target =
+      typeof tableOrId === 'string' ? this.getTableById(tableOrId) : tableOrId;
+    if (!target) return false;
+    return target.remove();
+  }
+
+  updateTable(tableInfoOrBuilder: ISlideTableBuilderInfo | FSlideTableBuilder): FSlideTable | null {
+    const info =
+      tableInfoOrBuilder instanceof FSlideTableBuilder
+        ? tableInfoOrBuilder.build()
+        : tableInfoOrBuilder;
+    const target =
+      (info.element.id ? this.getTableById(info.element.id) : null) ??
+      (info.elementId ? this.getTableById(info.elementId) : null) ??
+      this.getTableById(info.table.id);
+    if (!target) return null;
+    const patch = this._builderInfoToTableElement(info);
+    delete patch.id;
+    const ok = this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      updates: [{ id: target.getId(), patch }],
+    });
+    return ok ? target : null;
+  }
+
+  // =========================================================================
+  // Shapes, Connectors & SmartArt (`insertShape`, `getShape`, `insertSmartArt`)
+  // =========================================================================
+
+  insertShape(
+    input:
+      | ShapeTypeEnum
+      | string
+      | {
+          id?: string;
+          name?: string;
+          shapeType?: ShapeTypeEnum | string;
+          transform?: Partial<ISlideDrawingTransform>;
+          shapeData?: Partial<IShapeData>;
+          x?: number;
+          y?: number;
+          width?: number;
+          height?: number;
+          rotation?: number;
+          text?: string;
+          fillColor?: string;
+          strokeColor?: string;
+          strokeWidth?: number;
+        },
+    transformArg?: Partial<ISlideDrawingTransform>
+  ): FShape | null {
+    const isStringInput = typeof input === 'string';
+    const rawPreset = isStringInput
+      ? (input as ShapeTypeEnum)
+      : ((input.shapeType ?? input.shapeData?.shapeType ?? ShapeTypeEnum.Rect) as ShapeTypeEnum);
+    const tf = normalizeShapeTransformInput(
+      isStringInput
+        ? transformArg
+        : (input.transform ?? {
+            left: input.x,
+            top: input.y,
+            width: input.width,
+            height: input.height,
+            rotation: input.rotation,
+          })
+    );
+    const id = (!isStringInput && input.id) || `el-${generateRandomId(6)}`;
+    const isConn =
+      String(rawPreset).toLowerCase().includes('connector') || rawPreset === ShapeTypeEnum.Line;
+
+    if (isConn) {
+      const routing = String(rawPreset).toLowerCase().includes('bent')
+        ? 'elbow'
+        : String(rawPreset).toLowerCase().includes('curved')
+          ? 'curved'
+          : 'straight';
+      const ok = this._commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+        unitId: this.unitId,
+        slideId: this._slideId,
+        elementType: 'connector',
+        element: {
+          id,
+          type: 'connector',
+          name: !isStringInput ? input.name : undefined,
+          x: tf.x,
+          y: tf.y,
+          width: tf.width,
+          height: tf.height,
+          rotation: tf.rotation,
+          routing,
+          startX: tf.x,
+          startY: tf.y,
+          endX: tf.x + tf.width,
+          endY: tf.y + tf.height,
+          strokeColor: (!isStringInput && input.strokeColor) || '#1d4ed8',
+          strokeWidth: (!isStringInput && input.strokeWidth) ?? 2,
+          endArrow: true,
+          shapeData: {
+            shapeType: rawPreset,
+            ...(!isStringInput && input.shapeData ? Tools.deepClone(input.shapeData) : {}),
+          },
+        } as Partial<ISlideElement>,
+      });
+      if (!ok) return null;
+      return new FConnectorShape(this._model, this._commandService, this._slideId, id);
+    }
+
+    if (rawPreset === ShapeTypeEnum.TextBox) {
+      const textVal = (!isStringInput && (input.text ?? input.shapeData?.shapeText?.text)) ?? '';
+      const ok = this._commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+        unitId: this.unitId,
+        slideId: this._slideId,
+        elementType: 'text',
+        element: {
+          id,
+          type: 'text',
+          name: !isStringInput ? input.name : undefined,
+          x: tf.x,
+          y: tf.y,
+          width: tf.width,
+          height: tf.height,
+          rotation: tf.rotation,
+          text: textVal,
+          shapeData: {
+            shapeType: ShapeTypeEnum.TextBox,
+            isTextBox: true,
+            shapeText: { isRichText: false, isHorizontal: true, text: textVal },
+            ...(!isStringInput && input.shapeData ? Tools.deepClone(input.shapeData) : {}),
+          },
+        } as Partial<ISlideElement>,
+      });
+      if (!ok) return null;
+      return new FShape(this._model, this._commandService, this._slideId, id);
+    }
+
+    const fillColor =
+      (!isStringInput &&
+        (input.fillColor ??
+          (input.shapeData?.fill?.fillType === ShapeFillEnum.SolidFill
+            ? input.shapeData.fill.color
+            : undefined))) ||
+      '#2563eb';
+    const strokeColor =
+      (!isStringInput && (input.strokeColor ?? input.shapeData?.stroke?.color)) || '#1d4ed8';
+    const strokeWidth =
+      (!isStringInput && (input.strokeWidth ?? input.shapeData?.stroke?.width)) ?? 1.5;
+    const textVal = (!isStringInput && (input.text ?? input.shapeData?.shapeText?.text)) ?? '';
+
+    const ok = this._commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+      unitId: this.unitId,
+      slideId: this._slideId,
+      elementType: 'shape',
+      element: {
+        id,
+        type: 'shape',
+        name: !isStringInput ? input.name : undefined,
+        shapeType: mapPresetToInternalShape(rawPreset),
+        x: tf.x,
+        y: tf.y,
+        width: tf.width,
+        height: tf.height,
+        rotation: tf.rotation,
+        fillColor,
+        strokeColor,
+        strokeWidth,
+        textColor: '#ffffff',
+        text: textVal,
+        shapeData: {
+          shapeType: rawPreset,
+          fill: { fillType: ShapeFillEnum.SolidFill, color: fillColor },
+          stroke: { lineStrokeType: ShapeLineTypeEnum.SolidLine, color: strokeColor, width: strokeWidth },
+          ...(textVal ? { shapeText: { isRichText: false, isHorizontal: true, text: textVal } } : {}),
+          ...(!isStringInput && input.shapeData ? Tools.deepClone(input.shapeData) : {}),
+        },
+      } as Partial<ISlideShapeElement>,
+    });
+    if (!ok) return null;
+    return new FShape(this._model, this._commandService, this._slideId, id);
+  }
+
+  getShape(id: string): FShape | null {
+    const el = this._model.getElement(this._slideId, id);
+    if (!el || !isShapeOrSmartArtOrConnectorElement(el)) return null;
+    return wrapShapeFacade(this._model, this._commandService, this._slideId, el);
+  }
+
+  getShapes(): FShape[] {
+    return this._model
+      .getSlideElementsOrdered(this._slideId)
+      .filter((el) => isShapeOrSmartArtOrConnectorElement(el))
+      .map((el) => wrapShapeFacade(this._model, this._commandService, this._slideId, el));
+  }
+
+  insertSmartArt(
+    layoutId = 'urn:microsoft.com/office/officeart/2005/8/layout/process1',
+    transform?: Partial<ISlideDrawingTransform>
+  ): FShape | null {
+    const left = transform?.left ?? 80;
+    const top = transform?.top ?? 150;
+    const width = Math.max(60, transform?.width ?? 680);
+    const height = Math.max(40, transform?.height ?? 160);
+    const rotation = transform?.rotation ?? 0;
+
+    const smartArtData = createInitialSmartArtData(layoutId, width, height);
+    const items = smartArtDataToItems(smartArtData);
+    const lower = layoutId.toLowerCase();
+    const layout = lower.includes('hier') || lower.includes('org')
+      ? 'hierarchy'
+      : lower.includes('cycle')
+        ? 'cycle'
+        : lower.includes('matrix')
+          ? 'matrix'
+          : lower.includes('pyramid')
+            ? 'pyramid'
+            : lower.includes('funnel')
+              ? 'funnel'
+              : lower.includes('timeline')
+                ? 'timeline'
+                : 'process';
+
+    const id = `el-${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+      unitId: this.unitId,
+      slideId: this._slideId,
+      elementType: 'smartArt',
+      element: {
+        id,
+        type: 'smartArt',
+        x: left,
+        y: top,
+        width,
+        height,
+        rotation,
+        layout,
+        items,
+        smartArtData,
+        shapeData: {
+          shapeType: ShapeTypeEnum.SmartArt,
+          smartArt: smartArtData,
+        },
+      } as Partial<ISlideSmartArtElement>,
+    });
+    if (!ok) return null;
+    return new FShape(this._model, this._commandService, this._slideId, id);
+  }
+
+  // =========================================================================
+  // Images (`newImage`, `insertImage`, `insertImageAsync`, `getImages`, ...)
+  // =========================================================================
+
+  newImage(existing?: ISlideImageBuilderInfo | FImage): FImageBuilder {
+    if (existing instanceof FImage) {
+      return existing.toBuilder();
+    }
+    return new FImageBuilder(this.unitId, this._slideId, existing);
+  }
+
+  insertImage(
+    imageInfo: ISlideImageBuilderInfo | FImageBuilder | string,
+    index?: number
+  ): FImage | null {
+    const info: ISlideImageBuilderInfo =
+      typeof imageInfo === 'string'
+        ? this.newImage().setSource(imageInfo).build()
+        : imageInfo instanceof FImageBuilder
+          ? imageInfo.build()
+          : imageInfo;
+    const elementId = info.elementId || `el-${generateRandomId(6)}`;
+    const ok = this._commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+      unitId: this.unitId,
+      slideId: this._slideId,
+      elementType: 'image',
+      index,
+      element: {
+        id: elementId,
+        type: 'image',
+        src: info.source,
+        imageSourceType: info.imageSourceType,
+        x: info.transform.left ?? 100,
+        y: info.transform.top ?? 100,
+        width: info.transform.width ?? 320,
+        height: info.transform.height ?? 200,
+        rotation: info.transform.rotation ?? 0,
+        crop: info.crop ? Tools.deepClone(info.crop) : undefined,
+        prstGeom: info.prstGeom,
+        adjustValues: info.adjustValues ? Tools.deepClone(info.adjustValues) : undefined,
+        shapeData: info.shapeData ? Tools.deepClone(info.shapeData) : undefined,
+      } as Partial<ISlideImageElement>,
+    });
+    if (!ok) return null;
+    return new FImage(this._model, this._commandService, this._slideId, elementId);
+  }
+
+  async insertImageAsync(
+    source: string | Blob | IFBlobSource | Uint8Array | ArrayBuffer,
+    options?: ISlideImageInsertOptions
+  ): Promise<FImage | null> {
+    let resolvedSrc = '';
+    if (typeof source === 'string') {
+      resolvedSrc = source;
+    } else if (source instanceof Uint8Array) {
+      resolvedSrc = bytesToBase64DataUrl(source);
+    } else if (source instanceof ArrayBuffer) {
+      resolvedSrc = bytesToBase64DataUrl(new Uint8Array(source));
+    } else if (typeof Blob !== 'undefined' && source instanceof Blob) {
+      const buf = await source.arrayBuffer();
+      resolvedSrc = bytesToBase64DataUrl(new Uint8Array(buf), source.type || 'image/png');
+    } else if (source && typeof source === 'object' && 'getBytes' in source && typeof source.getBytes === 'function') {
+      const bytes = await source.getBytes();
+      const mime = 'getContentType' in source && typeof source.getContentType === 'function'
+        ? (source.getContentType() || 'image/png')
+        : 'image/png';
+      resolvedSrc = bytesToBase64DataUrl(bytes, mime);
+    }
+
+    const builder = this.newImage()
+      .setSource(resolvedSrc)
+      .setAbsolutePosition(options?.left ?? 100, options?.top ?? 100)
+      .setSize(options?.width ?? 320, options?.height ?? 200);
+    if (options?.rotation !== undefined) {
+      builder.setRotation(options.rotation);
+    }
+    return this.insertImage(builder.build());
+  }
+
+  getImages(): FImage[] {
+    return this._model
+      .getSlideElementsOrdered(this._slideId)
+      .filter((el): el is ISlideImageElement => el.type === 'image')
+      .map((el) => new FImage(this._model, this._commandService, this._slideId, el.id));
+  }
+
+  getImageById(id: string): FImage | null {
+    const el = this._model.getElement(this._slideId, id);
+    if (!el || el.type !== 'image') return null;
+    return new FImage(this._model, this._commandService, this._slideId, id);
+  }
+
+  updateImage(imageInfo: ISlideImageBuilderInfo | FImageBuilder): FImage | null {
+    const info = imageInfo instanceof FImageBuilder ? imageInfo.build() : imageInfo;
+    const existing = this.getImageById(info.elementId);
+    if (!existing) return null;
+    const ok = this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+      unitId: this.unitId,
+      slideId: this._slideId,
+      updates: [
+        {
+          id: info.elementId,
+          patch: {
+            src: info.source,
+            imageSourceType: info.imageSourceType,
+            x: info.transform.left ?? existing.x,
+            y: info.transform.top ?? existing.y,
+            width: info.transform.width ?? existing.width,
+            height: info.transform.height ?? existing.height,
+            rotation: info.transform.rotation ?? 0,
+            crop: info.crop ? Tools.deepClone(info.crop) : undefined,
+            prstGeom: info.prstGeom,
+            adjustValues: info.adjustValues ? Tools.deepClone(info.adjustValues) : undefined,
+            shapeData: info.shapeData ? Tools.deepClone(info.shapeData) : undefined,
+          } as Partial<ISlideImageElement>,
+        },
+      ],
+    });
+    return ok ? existing : null;
+  }
+
+  removeImage(imageOrId: string | FImage): boolean {
+    const targetId = typeof imageOrId === 'string' ? imageOrId : imageOrId.getId();
+    const img = this.getImageById(targetId);
+    return img ? img.remove() : false;
+  }
+
+  // =========================================================================
+  // Charts (`newChart`, `insertChart`, `getChart`, `getCharts`)
+  // =========================================================================
+
+  newChart(type: ChartTypeString | SlideChartType | string = ChartTypeString.Column): FSlideChartBuilder {
+    return new FSlideChartBuilder(this.unitId, this._slideId, type);
+  }
+
+  insertChart(
+    chartInfoOrBuilder: ISlideChartInfo | FSlideChartBuilder,
+    index?: number
+  ): FSlideChart | null {
+    const info =
+      chartInfoOrBuilder instanceof FSlideChartBuilder
+        ? chartInfoOrBuilder.build()
+        : chartInfoOrBuilder;
+    const elementId = info.elementId || `el-${generateRandomId(6)}`;
+    const chartId = info.chartId || `chart-${generateRandomId(6)}`;
+    const parsed = extractChartSeriesFromDataSource(
+      info.source,
+      info.categoryFields,
+      info.valueFields
+    );
+    const titleStr =
+      typeof info.title === 'string'
+        ? info.title
+        : (info.title?.text ?? '');
+    const subtitleStr =
+      typeof info.subtitle === 'string'
+        ? info.subtitle
+        : info.subtitle?.text;
+    const tf = info.transform ?? { left: 80, top: 120, width: 560, height: 320, rotation: 0 };
+
+    const ok = this._commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+      unitId: this.unitId,
+      slideId: this._slideId,
+      elementType: 'chart',
+      index: info.zOrder ?? index,
+      element: {
+        id: elementId,
+        type: 'chart',
+        chartId,
+        chartType: mapChartTypeStringToSlideChartType(String(info.type)),
+        title: titleStr,
+        subtitle: subtitleStr,
+        x: tf.left ?? 80,
+        y: tf.top ?? 120,
+        width: tf.width ?? 560,
+        height: tf.height ?? 320,
+        rotation: tf.rotation ?? 0,
+        categories: parsed?.categories ?? ['Q1', 'Q2', 'Q3', 'Q4'],
+        series: parsed?.series ?? [{ name: 'Series 1', values: [120, 180, 150, 220] }],
+        showLegend: info.legend?.visible !== false,
+        legendPosition: info.legend?.position ?? 'bottom',
+        colors: info.palette ? [...info.palette] : undefined,
+        placeholder: info.placeholder ? Tools.deepClone(info.placeholder) : undefined,
+        chartInfo: { ...Tools.deepClone(info), elementId, chartId },
+      } as Partial<ISlideChartElement>,
+    });
+    if (!ok) return null;
+    return new FSlideChart(this._model, this._commandService, this._slideId, elementId, false);
+  }
+
+  getChart(id: string): FSlideChart | null {
+    const direct = this._model.getElement(this._slideId, id);
+    if (direct && direct.type === 'chart') {
+      return new FSlideChart(this._model, this._commandService, this._slideId, direct.id, false);
+    }
+    const byChartId = this._model
+      .getSlideElementsOrdered(this._slideId)
+      .find((el): el is ISlideChartElement => el.type === 'chart' && el.chartId === id);
+    if (!byChartId) return null;
+    return new FSlideChart(this._model, this._commandService, this._slideId, byChartId.id, false);
+  }
+
+  getCharts(): FSlideChart[] {
+    return this._model
+      .getSlideElementsOrdered(this._slideId)
+      .filter((el): el is ISlideChartElement => el.type === 'chart')
+      .map((el) => new FSlideChart(this._model, this._commandService, this._slideId, el.id, false));
+  }
+
+  // =========================================================================
+  // Legacy Element / Animation / Group / Shape Merge / Comment / Permission Methods
+  // =========================================================================
 
   addElement(elementType: SlideElementType, element?: Partial<ISlideElement>): ISlideElement | null {
     const ok = this._commandService.syncExecuteCommand(AddSlideElementCommand.id, {
@@ -872,9 +1148,19 @@ export class FSlidePage {
     return new FGroup(this._model, this._commandService, this._slideId, created.id);
   }
 
-  ungroupElement(groupId: string): ISlideElement[] {
+  group(elementsOrIds: Array<string | FPageElement>, name?: string): FGroup | null {
+    const ids = elementsOrIds.map((item) => (typeof item === 'string' ? item : item.getId()));
+    return this.groupElements(ids, name);
+  }
+
+  ungroupElement(groupId: string): FPageElement[] {
     const grp = new FGroup(this._model, this._commandService, this._slideId, groupId);
     return grp.ungroup();
+  }
+
+  ungroup(groupOrId: string | FGroup): FPageElement[] {
+    const gid = typeof groupOrId === 'string' ? groupOrId : groupOrId.getId();
+    return this.ungroupElement(gid);
   }
 
   getGroup(groupId: string): FGroup | null {
@@ -924,6 +1210,35 @@ export class FSlidePage {
     if (!ok) return null;
     const comments = this.getComments();
     return comments[comments.length - 1] ?? null;
+  }
+
+  async createElementCommentAsync(
+    elementId: string,
+    text: string,
+    author?: string
+  ): Promise<ISlideCommentThread | null> {
+    return this.addComment({ elementId, text, author });
+  }
+
+  async createPositionCommentAsync(
+    x: number,
+    y: number,
+    text: string,
+    author?: string
+  ): Promise<ISlideCommentThread | null> {
+    return this.addComment({ x, y, text, author });
+  }
+
+  getElementComments(elementId: string): ISlideCommentThread[] {
+    return this.getComments().filter((c) => c.elementId === elementId);
+  }
+
+  async listCommentsAsync(): Promise<ISlideCommentThread[]> {
+    return this.getComments();
+  }
+
+  async listElementCommentsAsync(elementId: string): Promise<ISlideCommentThread[]> {
+    return this.getElementComments(elementId);
   }
 
   replyComment(commentId: string, text: string, author?: string): boolean {
@@ -984,6 +1299,16 @@ export class FSlidePage {
     return protectedState ? perm.protectSlide(this._slideId) : perm.unprotectSlide(this._slideId);
   }
 
+  getPermission(): FSlideObjectPermission {
+    return new FSlideObjectPermission(
+      this._model,
+      this._commandService,
+      this._slideId,
+      '',
+      getSlidePagePermissionObjectId(this._slideId)
+    );
+  }
+
   getObjectPermission(elementId: string): FSlideObjectPermission {
     return new FSlideObjectPermission(
       this._model,
@@ -992,14 +1317,24 @@ export class FSlidePage {
       elementId
     );
   }
+
+  getElementPermission(elementId: string): FSlideObjectPermission {
+    return this.getObjectPermission(elementId);
+  }
 }
 
-export class FSlideDeck {
+export class FSlideDeck extends FBase {
   constructor(
-    private readonly _slideModel: SlideUnitModel,
-    @Inject(Injector) private readonly _injector: Injector,
-    @ICommandService private readonly _commandService: ICommandService
-  ) {}
+    protected readonly _slideModel: SlideUnitModel,
+    @Inject(Injector) protected readonly _injector: Injector,
+    @ICommandService protected readonly _commandService: ICommandService
+  ) {
+    super();
+  }
+
+  override ensureNotDisposed(): void {
+    super.ensureNotDisposed();
+  }
 
   getId(): string {
     return this._slideModel.getUnitId();
@@ -1013,12 +1348,17 @@ export class FSlideDeck {
     return this._slideModel.getName();
   }
 
-  setName(name: string): void {
+  setName(name: string): this {
     this._slideModel.setName(name);
+    return this;
   }
 
   getSnapshot(): ISlideUnitData {
     return this._slideModel.save();
+  }
+
+  getPresentation(): ISlideData {
+    return snapshotToProSlideData(this._slideModel.save());
   }
 
   save(): ISlideUnitData {
@@ -1040,40 +1380,128 @@ export class FSlideDeck {
     return new FSlidePage(this._slideModel, this._commandService, slideId);
   }
 
+  getSlideByIndex(index: number): FSlidePage | null {
+    const order = this._slideModel.getSlideOrder();
+    if (index < 0 || index >= order.length) return null;
+    return this.getSlideById(order[index]);
+  }
+
   getActiveSlide(): FSlidePage | null {
     const active = this._slideModel.getActiveSlide();
     if (!active) return null;
     return new FSlidePage(this._slideModel, this._commandService, active.id);
   }
 
-  setActiveSlide(slideId: string): boolean {
-    return Boolean(
-      this._commandService.syncExecuteCommand(SetActiveSlidePageCommand.id, {
-        unitId: this.getId(),
-        slideId,
-      })
-    );
+  setActiveSlide(slideOrId: string | FSlidePage): this {
+    const slideId = typeof slideOrId === 'string' ? slideOrId : slideOrId.getId();
+    this._commandService.syncExecuteCommand(SetActiveSlidePageCommand.id, {
+      unitId: this.getId(),
+      slideId,
+    });
+    return this;
   }
 
   addSlide(options?: {
     layoutId?: string | SlideLayoutType;
     title?: string;
+    name?: string;
     index?: number;
     sectionId?: string;
+    slide?: Partial<ISlidePage>;
   }): FSlidePage | null {
+    const resolvedTitle = options?.title ?? options?.name;
     const ok = this._commandService.syncExecuteCommand(AddSlidePageCommand.id, {
       unitId: this.getId(),
-      ...options,
+      layoutId: options?.layoutId,
+      title: resolvedTitle,
+      index: options?.index,
+      sectionId: options?.sectionId,
+      slide: options?.slide,
     });
     if (!ok) return null;
     return this.getActiveSlide();
   }
 
-  appendSlide(layoutId?: string | SlideLayoutType, title?: string): FSlidePage | null {
-    return this.addSlide({ layoutId, title });
+  appendSlide(
+    layoutOrOptions?:
+      | string
+      | SlideLayoutType
+      | {
+          id?: string;
+          name?: string;
+          title?: string;
+          layoutId?: string | SlideLayoutType;
+          layoutType?: string;
+          sectionId?: string;
+          hidden?: boolean;
+        },
+    title?: string
+  ): FSlidePage | null {
+    const endIndex = this.getSlideCount();
+    if (typeof layoutOrOptions === 'object' && layoutOrOptions !== null) {
+      return this.addSlide({
+        layoutId:
+          layoutOrOptions.layoutId ??
+          (layoutOrOptions.layoutType as SlideLayoutType | undefined),
+        title: layoutOrOptions.title ?? layoutOrOptions.name ?? title,
+        sectionId: layoutOrOptions.sectionId,
+        index: endIndex,
+        slide: {
+          ...(layoutOrOptions.id ? { id: layoutOrOptions.id } : {}),
+          ...(layoutOrOptions.hidden !== undefined ? { hidden: layoutOrOptions.hidden } : {}),
+        },
+      });
+    }
+    return this.addSlide({ layoutId: layoutOrOptions, title, index: endIndex });
   }
 
-  duplicateSlide(slideId?: string): FSlidePage | null {
+  insertSlide(
+    index: number,
+    options?:
+      | string
+      | SlideLayoutType
+      | {
+          id?: string;
+          name?: string;
+          title?: string;
+          layoutId?: string | SlideLayoutType;
+          layoutType?: string;
+          sectionId?: string;
+          hidden?: boolean;
+        }
+  ): FSlidePage | null {
+    if (typeof options === 'object' && options !== null) {
+      return this.addSlide({
+        layoutId: options.layoutId ?? (options.layoutType as SlideLayoutType | undefined),
+        title: options.title ?? options.name,
+        sectionId: options.sectionId,
+        index,
+        slide: {
+          ...(options.id ? { id: options.id } : {}),
+          ...(options.hidden !== undefined ? { hidden: options.hidden } : {}),
+        },
+      });
+    }
+    return this.addSlide({ layoutId: options, index });
+  }
+
+  moveSlide(slideOrId: string | FSlidePage, toIndex: number): this {
+    const slideId = typeof slideOrId === 'string' ? slideOrId : slideOrId.getId();
+    this._commandService.syncExecuteCommand(ReorderSlidePagesCommand.id, {
+      unitId: this.getId(),
+      slideId,
+      toIndex,
+    });
+    return this;
+  }
+
+  duplicateSlide(slideOrId?: string | FSlidePage): FSlidePage | null {
+    const slideId =
+      typeof slideOrId === 'string'
+        ? slideOrId
+        : slideOrId
+          ? slideOrId.getId()
+          : undefined;
     const ok = this._commandService.syncExecuteCommand(DuplicateSlidePageCommand.id, {
       unitId: this.getId(),
       slideId,
@@ -1082,7 +1510,13 @@ export class FSlideDeck {
     return this.getActiveSlide();
   }
 
-  deleteSlide(slideId?: string): boolean {
+  deleteSlide(slideOrId?: string | FSlidePage): boolean {
+    const slideId =
+      typeof slideOrId === 'string'
+        ? slideOrId
+        : slideOrId
+          ? slideOrId.getId()
+          : undefined;
     return Boolean(
       this._commandService.syncExecuteCommand(DeleteSlidePageCommand.id, {
         unitId: this.getId(),
@@ -1097,6 +1531,153 @@ export class FSlideDeck {
         unitId: this.getId(),
         slideOrder,
       })
+    );
+  }
+
+  applyTransitionToAll(
+    transition?: (ISlideTransition & { duration?: number; advanceAfterTime?: number }) | null
+  ): this {
+    if (!transition) {
+      this._commandService.syncExecuteCommand(UpdateSlidePagePropsCommand.id, {
+        unitId: this.getId(),
+        applyToAllSlides: true,
+        patch: { clearTransition: true },
+      });
+      return this;
+    }
+    const normalized: ISlideTransition = {
+      ...Tools.deepClone(transition),
+      durationMs: transition.durationMs ?? transition.duration ?? 400,
+      ...(transition.advanceAfterMs !== undefined || transition.advanceAfterTime !== undefined
+        ? { advanceAfterMs: transition.advanceAfterMs ?? transition.advanceAfterTime }
+        : {}),
+    };
+    this._commandService.syncExecuteCommand(UpdateSlidePagePropsCommand.id, {
+      unitId: this.getId(),
+      applyToAllSlides: true,
+      patch: { transition: normalized },
+    });
+    return this;
+  }
+
+  getPageSize(): ISlidePageSize {
+    const snap = this._slideModel.save();
+    return snap.defaultPageSize
+      ? Tools.deepClone(snap.defaultPageSize)
+      : mapInternalSizeToPageSize(snap.slideSize);
+  }
+
+  setPageSize(
+    pageSizeOrPreset: ISlidePageSize | SlidePageSizePresetEnum,
+    scaleElements = true
+  ): this {
+    const internal =
+      typeof pageSizeOrPreset === 'string'
+        ? mapSlidePageSizeToInternal({
+            preset: pageSizeOrPreset,
+            width: this.getPageSize().width,
+            height: this.getPageSize().height,
+          })
+        : mapSlidePageSizeToInternal(pageSizeOrPreset);
+    this._commandService.syncExecuteCommand(SetSlideSizeCommand.id, {
+      unitId: this.getId(),
+      preset: internal.preset,
+      widthPt: internal.widthPt,
+      heightPt: internal.heightPt,
+      scaleElements,
+    });
+    return this;
+  }
+
+  getPresentationBackgroundGraphics(masterPageId?: string): ISlidePresentationBackgroundGraphic[] {
+    const snap = this._slideModel.save();
+    const master = masterPageId
+      ? snap.masters.find((m) => m.id === masterPageId)
+      : snap.masters[0];
+    return (master?.backgroundGraphics ?? []).map((g) => ({
+      id: g.id,
+      source: g.source,
+      imageSourceType: g.imageSourceType,
+      fit: g.fit,
+      opacity: g.opacity,
+    }));
+  }
+
+  setPresentationBackgroundGraphics(
+    graphics: ISlidePresentationBackgroundGraphic | ISlidePresentationBackgroundGraphic[],
+    options?: ISetPresentationBackgroundGraphicsOptions
+  ): this {
+    const list = (Array.isArray(graphics) ? graphics : [graphics]).map((g) => ({
+      id: g.id || `bg-gfx-${generateRandomId(6)}`,
+      source: g.source,
+      imageSourceType: g.imageSourceType,
+      fit: g.fit,
+      opacity: g.opacity ?? 1,
+    }));
+
+    const snap = Tools.deepClone(this._slideModel.save());
+    const target = options?.target ?? SlidePresentationBackgroundGraphicsTargetEnum.AllMasterPages;
+    for (const master of snap.masters) {
+      if (
+        target === SlidePresentationBackgroundGraphicsTargetEnum.MasterPage &&
+        options?.masterPageId &&
+        master.id !== options.masterPageId
+      ) {
+        continue;
+      }
+      master.backgroundGraphics = Tools.deepClone(list);
+    }
+    this._commandService.syncExecuteCommand(ReplaceSlideSnapshotCommand.id, {
+      unitId: this.getId(),
+      snapshot: snap,
+    });
+    return this;
+  }
+
+  clearPresentationBackgroundGraphics(
+    options?: ISetPresentationBackgroundGraphicsOptions
+  ): this {
+    const snap = Tools.deepClone(this._slideModel.save());
+    const target = options?.target ?? SlidePresentationBackgroundGraphicsTargetEnum.AllMasterPages;
+    for (const master of snap.masters) {
+      if (
+        target === SlidePresentationBackgroundGraphicsTargetEnum.MasterPage &&
+        options?.masterPageId &&
+        master.id !== options.masterPageId
+      ) {
+        continue;
+      }
+      master.backgroundGraphics = [];
+    }
+    this._commandService.syncExecuteCommand(ReplaceSlideSnapshotCommand.id, {
+      unitId: this.getId(),
+      snapshot: snap,
+    });
+    return this;
+  }
+
+  getMasterViewPermission(): FSlideObjectPermission {
+    return new FSlideObjectPermission(
+      this._slideModel,
+      this._commandService,
+      '',
+      '',
+      SLIDE_MASTER_VIEW_PERMISSION_OBJECT_ID
+    );
+  }
+
+  getMasterElementPermission(
+    sourcePageType: PageTypeEnum | string,
+    pageId: string,
+    elementId: string
+  ): FSlideObjectPermission {
+    const objectId = `slide:master-element:${String(sourcePageType)}:${pageId}:${elementId}`;
+    return new FSlideObjectPermission(
+      this._slideModel,
+      this._commandService,
+      pageId,
+      elementId,
+      objectId
     );
   }
 
@@ -1127,7 +1708,7 @@ export class FSlideDeck {
     return page ? page.groupElements(elementIds, name) : null;
   }
 
-  ungroupElement(groupId: string, slideId?: string): ISlideElement[] {
+  ungroupElement(groupId: string, slideId?: string): FPageElement[] {
     const targetSlideId = slideId ?? this._slideModel.getActiveSlideId();
     const page = this.getSlideById(targetSlideId);
     return page ? page.ungroupElement(groupId) : [];
@@ -1325,4 +1906,22 @@ export class FSlideDeck {
   }
 }
 
-export { FSlideDeck as FPresentation, FSlidePage as FSlide };
+export {
+  FConnectorShape,
+  FGroup,
+  FImage,
+  FImageBuilder,
+  FPageElement,
+  FShape,
+  FShapeText,
+  FSlideChart,
+  FSlideChartBuilder,
+  FSlideDeck as FPresentation,
+  FSlideMedia,
+  FSlideObjectPermission,
+  FSlidePage as FSlide,
+  FSlideTable,
+  FSlideTableBuilder,
+  FSlideTableCell,
+  FPresentationPermission,
+};

@@ -20,9 +20,11 @@ import {
   computeBoardConnectorPath,
   containsInlineLatexMath,
   DeleteBoardElementsCommand,
+  extractConnectorLabelText,
   getElementPortPoint,
   type IBoardChartElement,
   type IBoardConnectorElement,
+  type IBoardContainerElement,
   type IBoardElement,
   type IBoardEntityCardElement,
   type IBoardFrameElement,
@@ -110,6 +112,36 @@ const QUICK_SHAPES: Array<{ type: BoardShapeType; label: string }> = [
   { type: 'actor', label: '业务角色' },
   { type: 'callout', label: '说明标注' },
 ];
+
+function resolveCanvasMarkerUrl(marker?: string): string | undefined {
+  if (!marker || marker === 'none') return undefined;
+  switch (marker) {
+    case 'filledArrow':
+    case 'arrow':
+      return 'url(#canvas-marker-arrow)';
+    case 'openArrow':
+      return 'url(#canvas-marker-openArrow)';
+    case 'filledTriangle':
+      return 'url(#canvas-marker-filledTriangle)';
+    case 'openTriangle':
+    case 'triangle':
+      return 'url(#canvas-marker-triangle)';
+    case 'openDiamond':
+    case 'diamond':
+      return 'url(#canvas-marker-diamond)';
+    case 'filledDiamond':
+      return 'url(#canvas-marker-filledDiamond)';
+    case 'bar':
+    case 'doubleBar':
+    case 'crowsFootOne':
+      return 'url(#canvas-marker-crowsFootOne)';
+    case 'crowFoot':
+    case 'crowsFootMany':
+      return 'url(#canvas-marker-crowsFootMany)';
+    default:
+      return 'url(#canvas-marker-arrow)';
+  }
+}
 
 function formatCountdown(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -418,6 +450,15 @@ export const BoardsInfiniteCanvas: React.FC = () => {
           unitId,
           updates: [{ id: el.id, patch: { title: editingDraft } }],
         });
+      } else if (el.type === 'container') {
+        const nextCd = {
+          ...el.containerData,
+          title: editingDraft,
+        };
+        commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+          unitId,
+          updates: [{ id: el.id, patch: { title: editingDraft, containerData: nextCd } }],
+        });
       } else if (el.type === 'sticky' || el.type === 'shape' || el.type === 'mindmap' || el.type === 'text') {
         commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
           unitId,
@@ -443,7 +484,9 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     const initial =
       el.type === 'frame' || el.type === 'swimlane' || el.type === 'entityCard' || el.type === 'chart'
         ? el.title
-        : el.type === 'sticky' || el.type === 'shape' || el.type === 'mindmap' || el.type === 'text'
+        : el.type === 'container'
+          ? (el.containerData?.title ?? el.title ?? '')
+          : el.type === 'sticky' || el.type === 'shape' || el.type === 'mindmap' || el.type === 'text'
           ? el.text
           : el.type === 'latex'
             ? el.latex
@@ -621,13 +664,27 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     const boardPt = screenToBoard(e.clientX, e.clientY);
     const movableSet = new Set<string>(nextSel);
 
-    // Dragging a `frame` moves all enclosed elements together!
+    // Dragging a container / swimlane / frame moves all nested descendants together!
     for (const id of nextSel) {
       const item = currentSnap.elements[id];
-      if (item && item.type === 'frame') {
-        for (const child of unit.getElementsInFrame(item.id)) {
-          if (!child.locked) {
-            movableSet.add(child.id);
+      if (
+        item &&
+        (item.type === 'frame' ||
+          item.type === 'container' ||
+          item.type === 'swimlane' ||
+          item.type === 'group')
+      ) {
+        for (const descId of unit.getContainerDescendantIds(item.id)) {
+          const desc = currentSnap.elements[descId];
+          if (desc && !desc.locked) {
+            movableSet.add(desc.id);
+          }
+        }
+        if (item.type === 'frame') {
+          for (const child of unit.getElementsInFrame(item.id)) {
+            if (!child.locked) {
+              movableSet.add(child.id);
+            }
           }
         }
       }
@@ -1546,6 +1603,33 @@ export const BoardsInfiniteCanvas: React.FC = () => {
               <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="context-stroke" />
             </marker>
             <marker
+              id="canvas-marker-openArrow"
+              viewBox="0 0 10 10"
+              refX="9"
+              refY="5"
+              markerWidth="7"
+              markerHeight="7"
+              orient="auto-start-reverse"
+            >
+              <path
+                d="M 1 1.5 L 9 5 L 1 8.5"
+                fill="none"
+                stroke="context-stroke"
+                strokeWidth="1.6"
+              />
+            </marker>
+            <marker
+              id="canvas-marker-filledTriangle"
+              viewBox="0 0 12 12"
+              refX="11"
+              refY="6"
+              markerWidth="9"
+              markerHeight="9"
+              orient="auto-start-reverse"
+            >
+              <path d="M 1 1.5 L 11 6 L 1 10.5 z" fill="context-stroke" />
+            </marker>
+            <marker
               id="canvas-marker-triangle"
               viewBox="0 0 12 12"
               refX="11"
@@ -1649,14 +1733,13 @@ export const BoardsInfiniteCanvas: React.FC = () => {
           {connectors.map((conn) => {
             const routed = computeBoardConnectorPath(conn, effectiveElementsMap);
             const isSelected = selectedIds.includes(conn.id);
-            const mStart =
-              conn.startMarker && conn.startMarker !== 'none'
-                ? `url(#canvas-marker-${conn.startMarker})`
-                : undefined;
-            const mEnd =
-              conn.endMarker && conn.endMarker !== 'none'
-                ? `url(#canvas-marker-${conn.endMarker})`
-                : undefined;
+            const mStart = resolveCanvasMarkerUrl(conn.startMarker);
+            const mEnd = resolveCanvasMarkerUrl(conn.endMarker);
+            const proLabels = conn.connectorData?.labels;
+            const displayLabel =
+              proLabels && proLabels.length > 0
+                ? extractConnectorLabelText(proLabels[0].content)
+                : conn.label;
 
             return (
               <g
@@ -1688,12 +1771,12 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                   markerStart={mStart}
                   markerEnd={mEnd}
                 />
-                {conn.label && (
+                {displayLabel && (
                   <g transform={`translate(${routed.labelPosition.x}, ${routed.labelPosition.y})`}>
                     <rect
-                      x={-Math.max(24, conn.label.length * 6 + 8)}
+                      x={-Math.max(24, displayLabel.length * 6 + 8)}
                       y={-11}
-                      width={Math.max(48, conn.label.length * 12 + 16)}
+                      width={Math.max(48, displayLabel.length * 12 + 16)}
                       height={22}
                       rx={6}
                       fill="#FFFFFF"
@@ -1708,7 +1791,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                       fontWeight={600}
                       fill="#334155"
                     >
-                      {conn.label}
+                      {displayLabel}
                     </text>
                   </g>
                 )}
@@ -1822,8 +1905,26 @@ export const BoardsInfiniteCanvas: React.FC = () => {
           const isHovered = hoveredElementId === el.id;
           const showPorts =
             el.type !== 'frame' &&
+            el.type !== 'container' &&
             el.type !== 'swimlane' &&
             (isHovered || isSelected || activeTool === 'connector');
+
+          // Hide child element if its parent swimlane lane is collapsed
+          if (el.parentId && el.laneId) {
+            const parentContainer = effectiveElementsMap[el.parentId];
+            if (
+              parentContainer &&
+              parentContainer.type === 'container' &&
+              parentContainer.containerData?.swimlane
+            ) {
+              const matchedLane = parentContainer.containerData.swimlane.lanes.find(
+                (l) => l.id === el.laneId
+              );
+              if (matchedLane?.collapsed) {
+                return null;
+              }
+            }
+          }
 
           return (
             <div
@@ -1890,7 +1991,167 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                 );
               })()}
 
-              {/* 2. SWIMLANE */}
+              {/* 2. SWIMLANE & PRO CONTAINER */}
+              {el.type === 'container' && (() => {
+                const containerEl = el as IBoardContainerElement;
+                const cd = containerEl.containerData;
+                const fill = cd?.shapeData?.fill?.color ?? containerEl.backgroundColor ?? '#FFFFFF';
+                const stroke = cd?.shapeData?.stroke?.color ?? containerEl.borderColor ?? '#CBD5E1';
+                const strokeW = cd?.shapeData?.stroke?.width ?? 1;
+                const title = cd?.title ?? containerEl.title ?? '';
+
+                if (cd?.kind === 'swimlane' && cd.swimlane) {
+                  const sw = cd.swimlane;
+                  const headerH = sw.headerSize ?? cd.headerSize ?? 40;
+                  const collapsedSize = sw.collapsedLaneSize ?? 36;
+                  const sortedLanes = [...sw.lanes].sort((a, b) => a.order - b.order);
+                  const totalSpan = Math.max(
+                    1,
+                    sortedLanes.reduce((s, l) => s + (l.collapsed ? collapsedSize : l.size), 0)
+                  );
+
+                  const toggleLaneCollapse = (laneId: string, nextCollapsed: boolean) => {
+                    const nextContainerData = {
+                      ...cd,
+                      swimlane: {
+                        ...sw,
+                        lanes: sw.lanes.map((l) =>
+                          l.id === laneId ? { ...l, collapsed: nextCollapsed } : { ...l }
+                        ),
+                      },
+                    };
+                    commandService.syncExecuteCommand(UpdateBoardElementsCommand.id, {
+                      unitId,
+                      updates: [
+                        { id: containerEl.id, patch: { containerData: nextContainerData } },
+                      ],
+                    });
+                  };
+
+                  return (
+                    <div
+                      className="yudao-boards-swimlane-box"
+                      data-container-kind="swimlane"
+                      style={{
+                        backgroundColor: fill,
+                        borderColor: stroke,
+                        borderWidth: strokeW,
+                      }}
+                    >
+                      <div
+                        className="yudao-boards-swimlane-header"
+                        style={{ height: headerH, minHeight: headerH }}
+                      >
+                        {isEditing ? (
+                          <input
+                            autoFocus
+                            value={editingDraft}
+                            onChange={(e) => setEditingDraft(e.target.value)}
+                            onBlur={commitInlineEdit}
+                            onKeyDown={(e) => e.key === 'Enter' && commitInlineEdit()}
+                          />
+                        ) : (
+                          <span>{title}</span>
+                        )}
+                      </div>
+                      <div
+                        className={`yudao-boards-swimlane-lanes is-${sw.orientation}`}
+                        style={{
+                          display: 'flex',
+                          flexDirection: sw.orientation === 'vertical' ? 'row' : 'column',
+                          height: Math.max(24, containerEl.height - headerH),
+                        }}
+                      >
+                        {sortedLanes.map((lane, lIdx) => {
+                          const spanRatio =
+                            (lane.collapsed ? collapsedSize : lane.size) / totalSpan;
+                          return (
+                            <div
+                              key={lane.id}
+                              data-lane-id={lane.id}
+                              data-lane-collapsed={lane.collapsed ? 'true' : 'false'}
+                              className="yudao-boards-swimlane-lane"
+                              style={{
+                                flex: `${spanRatio} 1 0%`,
+                                backgroundColor: lane.color ?? 'transparent',
+                                borderLeft:
+                                  sw.orientation === 'vertical' && lIdx > 0
+                                    ? `1px solid ${stroke}`
+                                    : undefined,
+                                borderTop:
+                                  sw.orientation === 'horizontal' && lIdx > 0
+                                    ? `1px solid ${stroke}`
+                                    : undefined,
+                              }}
+                            >
+                              <div
+                                className="yudao-boards-swimlane-lane-title"
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 4,
+                                }}
+                              >
+                                <span>{lane.title}</span>
+                                <button
+                                  type="button"
+                                  data-testid={`swimlane-collapse-${containerEl.id}-${lane.id}`}
+                                  style={{
+                                    border: 'none',
+                                    background: 'transparent',
+                                    cursor: 'pointer',
+                                    fontSize: 11,
+                                    color: '#475569',
+                                    padding: '0 4px',
+                                  }}
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleLaneCollapse(lane.id, !lane.collapsed);
+                                  }}
+                                  title={lane.collapsed ? 'Expand lane' : 'Collapse lane'}
+                                >
+                                  {lane.collapsed ? '+' : '-'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    className="yudao-boards-frame-box"
+                    data-container-kind={cd?.kind ?? 'generic'}
+                    style={{
+                      backgroundColor: fill,
+                      borderColor: stroke,
+                      borderWidth: strokeW,
+                    }}
+                  >
+                    {cd?.titleVisible !== false && (
+                      <div className="yudao-boards-frame-header-pill">
+                        {isEditing ? (
+                          <input
+                            autoFocus
+                            value={editingDraft}
+                            onChange={(e) => setEditingDraft(e.target.value)}
+                            onBlur={commitInlineEdit}
+                            onKeyDown={(e) => e.key === 'Enter' && commitInlineEdit()}
+                          />
+                        ) : (
+                          <span>{title}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {el.type === 'swimlane' && (
                 <div
                   className="yudao-boards-swimlane-box"

@@ -1,19 +1,27 @@
 import { generateRandomId } from '@univerjs/core';
 import {
+  AddBaseRecordCommand,
   AddBaseRecordCommentCommand,
+  type BaseCellValue,
   DeleteBaseRecordCommentCommand,
   DeleteBaseRecordsCommand,
+  extractHyperlinkValue,
   formatBaseCellValue,
+  getLinkTargetTableId,
   type IBaseDetailLayout,
   type IBaseDetailSection,
   type IBaseField,
+  type IBaseRecord,
   type IBaseRecordComment,
+  isAllowMultipleLink,
   isComputedBaseField,
+  isRelationalLinkField,
   ReplyBaseRecordCommentCommand,
   ResolveBaseRecordCommentCommand,
   resolveBaseCellValue,
   resolveBaseDetailLayout,
   resolveLinkedRecordItems,
+  toBaseIsoDate,
   toNumericValue,
   UpdateBaseDetailLayoutCommand,
   UpdateBaseRecordCommand,
@@ -36,8 +44,15 @@ import {
 import { useActiveBaseWorkspace } from '../hooks/useActiveBaseUnit';
 
 export const RecordDetailDrawer: React.FC = () => {
-  const { unit, snapshot, commandService, selectionService, selectionState } =
-    useActiveBaseWorkspace();
+  const {
+    unit,
+    snapshot,
+    commandService,
+    selectionService,
+    selectionState,
+    uiState,
+    uiStateService,
+  } = useActiveBaseWorkspace();
   const [creatingSection, setCreatingSection] = useState(false);
   const [newSectionTitle, setNewSectionTitle] = useState('');
   const [newSectionFieldIds, setNewSectionFieldIds] = useState<string[]>([]);
@@ -48,12 +63,26 @@ export const RecordDetailDrawer: React.FC = () => {
   const [replyText, setReplyText] = useState('');
 
   const recordId = selectionState.activeRecordDrawerId;
-  if (!unit || !snapshot || !recordId) return null;
+  const draftValues = uiState?.draftRecordValues ?? null;
+  const isDraftMode = !recordId && draftValues !== null;
+  if (!unit || !snapshot || (!recordId && !isDraftMode)) return null;
 
   const table = unit.getActiveTable();
   const activeView = unit.getActiveView();
-  const record = table?.records[recordId];
-  if (!table || !record) return null;
+  if (!table) return null;
+
+  const record: IBaseRecord | undefined = isDraftMode
+    ? {
+        id: '__draft__',
+        createdTime: '',
+        lastModifiedTime: '',
+        cells: draftValues as Record<string, BaseCellValue>,
+        values: draftValues as Record<string, BaseCellValue>,
+      }
+    : recordId
+      ? table.records[recordId]
+      : undefined;
+  if (!record) return null;
 
   const unitId = unit.getUnitId();
   const fields = table.fieldOrder
@@ -135,6 +164,13 @@ export const RecordDetailDrawer: React.FC = () => {
   };
 
   const updateCell = (fieldId: string, value: unknown) => {
+    if (isDraftMode && uiStateService) {
+      uiStateService.setDraftRecordValues({
+        ...(draftValues ?? {}),
+        [fieldId]: value,
+      });
+      return;
+    }
     commandService.syncExecuteCommand(UpdateBaseRecordCommand.id, {
       unitId,
       tableId: table.id,
@@ -227,7 +263,7 @@ export const RecordDetailDrawer: React.FC = () => {
               />
             ))}
           </div>
-        ) : field.type === 'link' ? (
+        ) : isRelationalLinkField(field) ? (
           <div className="univer-bases-link-cell">
             {resolveLinkedRecordItems(snapshot, record, field).map((item) => (
               <span key={item.id} className="univer-bases-link-chip">
@@ -235,7 +271,7 @@ export const RecordDetailDrawer: React.FC = () => {
                 <span>{item.title}</span>
               </span>
             ))}
-            {field.config?.linkedTableId && (
+            {getLinkTargetTableId(field) && !isDraftMode && (
               <button
                 type="button"
                 className="univer-bases-btn univer-bases-btn--outline univer-bases-btn--sm"
@@ -244,8 +280,8 @@ export const RecordDetailDrawer: React.FC = () => {
                     tableId: table.id,
                     recordId: record.id,
                     fieldId: field.id,
-                    linkedTableId: field.config!.linkedTableId!,
-                    allowMultiple: field.config?.allowMultiple !== false,
+                    linkedTableId: getLinkTargetTableId(field)!,
+                    allowMultiple: isAllowMultipleLink(field),
                   });
                 }}
               >
@@ -254,11 +290,48 @@ export const RecordDetailDrawer: React.FC = () => {
               </button>
             )}
           </div>
+        ) : field.type === 'progress' ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }} data-testid="bases-progress-bar">
+            <input
+              type="range"
+              min={field.config?.start ?? 0}
+              max={field.config?.end ?? 100}
+              value={Math.round(toNumericValue(val) ?? 0)}
+              onChange={(e) => updateCell(field.id, Number(e.target.value))}
+              style={{ flex: 1 }}
+            />
+            <span>{disp || '0%'}</span>
+          </div>
+        ) : field.type === 'link' || field.type === 'url' ? (
+          (() => {
+            const link = extractHyperlinkValue(val);
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <input
+                  type="text"
+                  className="univer-bases-input"
+                  value={link?.url ?? disp}
+                  onChange={(e) => updateCell(field.id, e.target.value)}
+                />
+                {link && (
+                  <a
+                    href={link.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="univer-bases-link-text"
+                    data-testid="bases-hyperlink-anchor"
+                  >
+                    {link.text || link.url}
+                  </a>
+                )}
+              </div>
+            );
+          })()
         ) : field.type === 'date' ? (
           <input
             type="date"
             className="univer-bases-input"
-            value={typeof val === 'string' ? val.slice(0, 10) : ''}
+            value={toBaseIsoDate(val) ?? ''}
             onChange={(e) => updateCell(field.id, e.target.value)}
           />
         ) : (
@@ -284,10 +357,15 @@ export const RecordDetailDrawer: React.FC = () => {
     );
   };
 
+  const closeDrawer = () => {
+    selectionService.openRecordDrawer(null);
+    uiStateService?.setDraftRecordValues(null);
+  };
+
   return (
     <div
       className="univer-bases-drawer-backdrop"
-      onClick={() => selectionService.openRecordDrawer(null)}
+      onClick={closeDrawer}
     >
       <aside
         className={`univer-bases-drawer ${resolvedLayout.columns === 2 ? 'is-two-col' : ''}`}
@@ -301,21 +379,38 @@ export const RecordDetailDrawer: React.FC = () => {
             <h3 className="univer-bases-drawer__title">{recordTitle || '未命名记录'}</h3>
           </div>
           <div className="univer-bases-inline-flex">
-            <button
-              type="button"
-              className="univer-bases-btn univer-bases-btn--danger univer-bases-btn--sm"
-              onClick={() => {
-                commandService.syncExecuteCommand(DeleteBaseRecordsCommand.id, {
-                  unitId,
-                  tableId: table.id,
-                  recordIds: [record.id],
-                });
-                selectionService.openRecordDrawer(null);
-              }}
-            >
-              <BaseTrashIcon />
-              <span>删除</span>
-            </button>
+            {isDraftMode ? (
+              <button
+                type="button"
+                className="univer-bases-btn univer-bases-btn--primary univer-bases-btn--sm"
+                onClick={() => {
+                  commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
+                    unitId,
+                    tableId: table.id,
+                    cells: (draftValues ?? {}) as Record<string, BaseCellValue>,
+                  });
+                  closeDrawer();
+                }}
+              >
+                <span>保存记录</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="univer-bases-btn univer-bases-btn--danger univer-bases-btn--sm"
+                onClick={() => {
+                  commandService.syncExecuteCommand(DeleteBaseRecordsCommand.id, {
+                    unitId,
+                    tableId: table.id,
+                    recordIds: [record.id],
+                  });
+                  closeDrawer();
+                }}
+              >
+                <BaseTrashIcon />
+                <span>删除</span>
+              </button>
+            )}
             <button
               type="button"
               className="univer-bases-icon-btn"

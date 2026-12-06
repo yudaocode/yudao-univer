@@ -1,8 +1,12 @@
+import { getBaseFormulaTableName } from '@univerjs/core';
 import type {
   BaseCellValue,
   BaseRollupFunction,
   IBaseAttachment,
   IBaseField,
+  IBaseFieldConfig,
+  IBaseFormulaExternalReference,
+  IBaseHyperlinkValue,
   IBasePerson,
   IBaseRecord,
   IBaseTable,
@@ -13,6 +17,163 @@ export interface IResolvedLinkedRecordItem {
   id: string;
   title: string;
   record: IBaseRecord;
+}
+
+export type ExternalBaseUnitResolver = (unitId: string) => IBaseUnitData | undefined;
+
+let externalUnitResolver: ExternalBaseUnitResolver | undefined;
+
+export function setExternalBaseUnitResolver(resolver: ExternalBaseUnitResolver | undefined): void {
+  externalUnitResolver = resolver;
+}
+
+export function getRecordCells(record: IBaseRecord): Record<string, BaseCellValue> {
+  if (record.cells) return record.cells;
+  if (record.values) {
+    record.cells = record.values;
+    return record.cells;
+  }
+  record.cells = {};
+  return record.cells;
+}
+
+export function getLinkTargetTableId(field: IBaseField): string | undefined {
+  const target = field.config?.targetTableId ?? field.config?.linkedTableId;
+  return typeof target === 'string' && target.trim() ? target.trim() : undefined;
+}
+
+export function isRelationalLinkField(field: IBaseField): boolean {
+  if (field.type === 'recordLink') return true;
+  if (field.type === 'link' && Boolean(getLinkTargetTableId(field))) return true;
+  return false;
+}
+
+export function isAllowMultipleLink(field: IBaseField): boolean {
+  if (field.config?.multiple !== undefined) {
+    return Boolean(field.config.multiple);
+  }
+  if (field.config?.allowMultiple !== undefined) {
+    return Boolean(field.config.allowMultiple);
+  }
+  return true;
+}
+
+export function extractHyperlinkValue(
+  raw: BaseCellValue
+): { text: string; url: string } | null {
+  if (!raw) return null;
+  if (typeof raw === 'object' && !Array.isArray(raw) && 'url' in raw) {
+    const h = raw as IBaseHyperlinkValue;
+    const url = typeof h.url === 'string' ? h.url.trim() : '';
+    const text = typeof h.text === 'string' && h.text.trim() ? h.text.trim() : url;
+    if (!url && !text) return null;
+    return { text: text || url, url: url || text };
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const trimmed = raw.trim();
+    return { text: trimmed, url: trimmed };
+  }
+  return null;
+}
+
+export function parseBaseDateToUtcMs(val: unknown): number | null {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return null;
+    // Excel 1900 serial date range (1 .. ~2,958,465 for year 9999)
+    if (val >= 1 && val < 3_000_000) {
+      return Math.round((val - 25569) * 86400000);
+    }
+    return val;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    // Numeric string representation of epoch ms or Excel serial
+    if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+      const asNum = Number(trimmed);
+      if (Number.isFinite(asNum)) {
+        return parseBaseDateToUtcMs(asNum);
+      }
+    }
+    // Explicit YYYY-MM-DD or YYYY/MM/DD without timezone suffix -> deterministic UTC
+    const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/.exec(
+      trimmed
+    );
+    if (m) {
+      const year = Number(m[1]);
+      const month = Number(m[2]) - 1;
+      const day = Number(m[3]);
+      const hour = m[4] ? Number(m[4]) : 0;
+      const minute = m[5] ? Number(m[5]) : 0;
+      const second = m[6] ? Number(m[6]) : 0;
+      return Date.UTC(year, month, day, hour, minute, second);
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
+
+export function toBaseIsoDate(val: unknown): string {
+  const ms = parseBaseDateToUtcMs(val);
+  if (ms === null) return '';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(0, 10);
+}
+
+export function formatBaseDateValue(val: unknown, config?: IBaseFieldConfig): string {
+  if (val === null || val === undefined || val === '') return '';
+  const pattern = config?.pattern ?? config?.dateFormat;
+  if (typeof val === 'string' && !pattern && !config?.includeTime) {
+    return val;
+  }
+  const ms = parseBaseDateToUtcMs(val);
+  if (ms === null) return String(val);
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return String(val);
+
+  const yyyy = String(d.getUTCFullYear()).padStart(4, '0');
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const useSlash = Boolean(pattern && pattern.includes('/'));
+  const datePart = useSlash ? `${yyyy}/${mm}/${dd}` : `${yyyy}-${mm}-${dd}`;
+
+  const wantsTime =
+    Boolean(config?.includeTime) || Boolean(pattern && /h|H|m.*s|HH:mm/i.test(pattern));
+  if (!wantsTime) {
+    return datePart;
+  }
+
+  const rawHours = d.getUTCHours();
+  const mins = String(d.getUTCMinutes()).padStart(2, '0');
+  if (config?.hourCycle === 'h12') {
+    const suffix = rawHours >= 12 ? 'PM' : 'AM';
+    const h12 = rawHours % 12 || 12;
+    return `${datePart} ${h12}:${mins} ${suffix}`;
+  }
+  return `${datePart} ${String(rawHours).padStart(2, '0')}:${mins}`;
+}
+
+export function resolveTableFormulaName(table: IBaseTable, unitData?: IBaseUnitData): string {
+  if (table.formulaName && table.formulaName.trim()) {
+    return table.formulaName.trim();
+  }
+  if (unitData) {
+    return getBaseFormulaTableName(
+      { id: table.id, name: table.name, formulaName: table.formulaName },
+      {
+        tables: Object.fromEntries(
+          Object.entries(unitData.tables).map(([tid, t]) => [
+            tid,
+            { id: t.id, name: t.name, formulaName: t.formulaName },
+          ])
+        ),
+      }
+    );
+  }
+  return (table.name || table.id).replace(/[^A-Za-z0-9_\u4e00-\u9fa5]/g, '_') || 'Table';
 }
 
 export function normalizeLinkIds(raw: BaseCellValue): string[] {
@@ -80,6 +241,10 @@ export function isCellValueEmpty(val: BaseCellValue): boolean {
   if (val === null || val === undefined || val === '') return true;
   if (Array.isArray(val)) return val.length === 0;
   if (typeof val === 'boolean') return false;
+  if (typeof val === 'object' && 'url' in val) {
+    const h = val as IBaseHyperlinkValue;
+    return !h.url && !h.text;
+  }
   return false;
 }
 
@@ -89,13 +254,16 @@ export function resolveLinkedRecordItems(
   linkField: IBaseField,
   visited: Set<string> = new Set()
 ): IResolvedLinkedRecordItem[] {
-  const targetTableId = linkField.config?.linkedTableId;
+  const targetTableId = getLinkTargetTableId(linkField);
   if (!targetTableId) return [];
   const targetTable = unitData.tables[targetTableId];
   if (!targetTable) return [];
 
-  const ids = normalizeLinkIds(record.cells[linkField.id]);
-  const primaryField =
+  const cells = getRecordCells(record);
+  const ids = normalizeLinkIds(cells[linkField.id]);
+  const displayFieldId = linkField.config?.displayFieldId;
+  const displayField =
+    (displayFieldId ? targetTable.fields[displayFieldId] : undefined) ??
     targetTable.fields[targetTable.primaryFieldId] ??
     Object.values(targetTable.fields)[0];
 
@@ -104,9 +272,9 @@ export function resolveLinkedRecordItems(
     const targetRec = targetTable.records[recId];
     if (!targetRec) continue;
     let title = recId;
-    if (primaryField) {
-      const pVal = resolveBaseCellValue(unitData, targetTableId, targetRec, primaryField, visited);
-      title = formatBaseCellValue(unitData, targetTableId, primaryField, pVal) || recId;
+    if (displayField) {
+      const pVal = resolveBaseCellValue(unitData, targetTableId, targetRec, displayField, visited);
+      title = formatBaseCellValue(unitData, targetTableId, displayField, pVal) || recId;
     }
     items.push({ id: recId, title, record: targetRec });
   }
@@ -120,8 +288,9 @@ export function resolveBaseCellValue(
   field: IBaseField,
   visited: Set<string> = new Set()
 ): BaseCellValue {
+  const cells = getRecordCells(record);
   const table = unitData.tables[tableId];
-  if (!table) return record.cells[field.id];
+  if (!table) return cells[field.id];
 
   const visitKey = `${tableId}:${record.id}:${field.id}`;
   if (visited.has(visitKey)) {
@@ -129,23 +298,60 @@ export function resolveBaseCellValue(
   }
 
   switch (field.type) {
-    case 'autoNumber': {
+    case 'autoNumber':
+    case 'numbering': {
       if (typeof record.autoNumber === 'number') return record.autoNumber;
       const idx = table.recordOrder.indexOf(record.id);
       return idx >= 0 ? idx + 1 : 1;
     }
+    case 'recordId':
+      return record.id;
     case 'createdTime':
-      return record.createdTime;
+      return (
+        record.createdTime ||
+        (typeof record.createdAt === 'number'
+          ? new Date(record.createdAt).toISOString().replace('T', ' ').slice(0, 19)
+          : '')
+      );
+    case 'createdAt': {
+      if (typeof record.createdAt === 'number') return record.createdAt;
+      const parsed = parseBaseDateToUtcMs(record.createdTime);
+      return parsed ?? record.createdTime;
+    }
     case 'lastModifiedTime':
-      return record.lastModifiedTime;
+      return (
+        record.lastModifiedTime ||
+        (typeof record.updatedAt === 'number'
+          ? new Date(record.updatedAt).toISOString().replace('T', ' ').slice(0, 19)
+          : '')
+      );
+    case 'updatedAt': {
+      if (typeof record.updatedAt === 'number') return record.updatedAt;
+      const parsed = parseBaseDateToUtcMs(record.lastModifiedTime);
+      return parsed ?? record.lastModifiedTime;
+    }
     case 'createdBy':
       return record.createdBy ?? '系统管理员';
     case 'lastModifiedBy':
-      return record.lastModifiedBy ?? record.createdBy ?? '系统管理员';
+      return record.lastModifiedBy ?? record.updatedBy ?? record.createdBy ?? '系统管理员';
+    case 'updatedBy':
+      return record.updatedBy ?? record.lastModifiedBy ?? record.createdBy ?? null;
     case 'checkbox':
-      return Boolean(record.cells[field.id]);
-    case 'link':
-      return normalizeLinkIds(record.cells[field.id]);
+      return Boolean(cells[field.id]);
+    case 'recordLink': {
+      const raw = cells[field.id];
+      if (isAllowMultipleLink(field)) {
+        return normalizeLinkIds(raw);
+      }
+      const ids = normalizeLinkIds(raw);
+      return ids[0] ?? null;
+    }
+    case 'link': {
+      if (isRelationalLinkField(field)) {
+        return normalizeLinkIds(cells[field.id]);
+      }
+      return cells[field.id];
+    }
     case 'count': {
       const linkFieldId = field.config?.linkFieldId;
       if (!linkFieldId) return 0;
@@ -160,8 +366,8 @@ export function resolveBaseCellValue(
       const lookupFieldId = field.config?.lookupFieldId;
       if (!linkFieldId || !lookupFieldId) return [];
       const linkField = table.fields[linkFieldId];
-      if (!linkField || !linkField.config?.linkedTableId) return [];
-      const targetTableId = linkField.config.linkedTableId;
+      const targetTableId = linkField ? getLinkTargetTableId(linkField) : undefined;
+      if (!linkField || !targetTableId) return [];
       const targetTable = unitData.tables[targetTableId];
       if (!targetTable) return [];
       const targetField = targetTable.fields[lookupFieldId];
@@ -200,8 +406,8 @@ export function resolveBaseCellValue(
       const fn: BaseRollupFunction = field.config?.rollupFunction ?? 'sum';
       if (!linkFieldId) return fn === 'values' ? '' : 0;
       const linkField = table.fields[linkFieldId];
-      if (!linkField || !linkField.config?.linkedTableId) return fn === 'values' ? '' : 0;
-      const targetTableId = linkField.config.linkedTableId;
+      const targetTableId = linkField ? getLinkTargetTableId(linkField) : undefined;
+      if (!linkField || !targetTableId) return fn === 'values' ? '' : 0;
       const targetTable = unitData.tables[targetTableId];
       if (!targetTable) return fn === 'values' ? '' : 0;
 
@@ -246,7 +452,7 @@ export function resolveBaseCellValue(
         return 0;
       }
 
-      const precision = field.config?.precision;
+      const precision = field.config?.decimalPlaces ?? field.config?.precision;
       switch (fn) {
         case 'sum':
           return roundToPrecision(
@@ -271,9 +477,22 @@ export function resolveBaseCellValue(
       if (!expr) return '';
       const nextVisited = new Set(visited);
       nextVisited.add(visitKey);
-      const rawResult = evaluateBaseFormula(expr, record, table, unitData, nextVisited);
+      const extRefs =
+        field.config?.externalReferences ??
+        unitData.externalReferences?.[field.id] ??
+        unitData.externalReferences?.['*'];
+      const rawResult = evaluateBaseFormula(
+        expr,
+        record,
+        table,
+        unitData,
+        nextVisited,
+        undefined,
+        extRefs
+      );
+      const precision = field.config?.decimalPlaces ?? field.config?.precision;
       if (typeof rawResult === 'number') {
-        return roundToPrecision(rawResult, field.config?.precision);
+        return roundToPrecision(rawResult, precision);
       }
       if (typeof rawResult === 'boolean' || typeof rawResult === 'string') {
         return rawResult;
@@ -284,7 +503,7 @@ export function resolveBaseCellValue(
       return String(rawResult);
     }
     default:
-      return record.cells[field.id];
+      return cells[field.id];
   }
 }
 
@@ -325,28 +544,38 @@ export function formatBaseCellValue(
       const num = toNumericValue(value);
       if (num === null) return String(value);
       const sym = field.config?.currencySymbol ?? '¥';
-      const prec = field.config?.precision ?? 2;
+      const prec = field.config?.decimalPlaces ?? field.config?.precision ?? 2;
       return `${sym}${num.toLocaleString('en-US', {
         minimumFractionDigits: prec,
         maximumFractionDigits: prec,
       })}`;
     }
-    case 'percent': {
+    case 'percent':
+    case 'progress': {
       const num = toNumericValue(value);
       if (num === null) return String(value);
-      // Support both 0..100 (e.g. 85 -> 85%) and 0..1 when explicitly fractional if desired;
-      // Convention in Bases: stored as percentage number 0..100 (e.g. 75 => 75%), or if <= 1 & > 0 when precision>0 keep consistent:
-      // Let's standardize stored percent value as 0..100 (e.g. 80 = 80%)!
-      const prec = field.config?.precision ?? 0;
+      const prec = field.config?.decimalPlaces ?? field.config?.precision ?? 0;
       return `${num.toFixed(prec)}%`;
     }
     case 'number':
     case 'rollup': {
       if (typeof value === 'number') {
-        const prec = field.config?.precision;
+        const prec = field.config?.decimalPlaces ?? field.config?.precision;
         return prec !== undefined ? value.toFixed(prec) : String(roundToPrecision(value));
       }
       return Array.isArray(value) ? value.join(', ') : String(value);
+    }
+    case 'date':
+    case 'createdAt':
+    case 'updatedAt': {
+      const includeTime =
+        field.type === 'createdAt' || field.type === 'updatedAt'
+          ? (field.config?.includeTime ?? true)
+          : field.config?.includeTime;
+      return formatBaseDateValue(value, {
+        ...field.config,
+        ...(includeTime !== undefined ? { includeTime } : {}),
+      });
     }
     case 'checkbox':
       return value ? 'true' : 'false';
@@ -368,12 +597,16 @@ export function formatBaseCellValue(
         .map((v) => field.config?.options?.find((o) => o.id === v || o.name === v)?.name ?? v)
         .join(', ');
     }
-    case 'person': {
+    case 'person':
+    case 'group': {
       if (Array.isArray(value)) {
         return (value as Array<IBasePerson | string>)
           .map((p) => (typeof p === 'string' ? p : p.name))
           .filter(Boolean)
           .join(', ');
+      }
+      if (value && typeof value === 'object' && 'name' in value) {
+        return String((value as { name: unknown }).name);
       }
       return String(value);
     }
@@ -386,18 +619,26 @@ export function formatBaseCellValue(
       }
       return String(value);
     }
+    case 'recordLink':
     case 'link': {
+      if (!isRelationalLinkField(field)) {
+        const linkObj = extractHyperlinkValue(value);
+        return linkObj ? linkObj.text || linkObj.url : String(value);
+      }
       const ids = normalizeLinkIds(value);
-      const targetTableId = field.config?.linkedTableId;
+      const targetTableId = getLinkTargetTableId(field);
       const targetTable = targetTableId ? unitData.tables[targetTableId] : undefined;
       if (!targetTable) return ids.join(', ');
-      const primaryField =
-        targetTable.fields[targetTable.primaryFieldId] ?? Object.values(targetTable.fields)[0];
+      const displayFieldId = field.config?.displayFieldId;
+      const displayField =
+        (displayFieldId ? targetTable.fields[displayFieldId] : undefined) ??
+        targetTable.fields[targetTable.primaryFieldId] ??
+        Object.values(targetTable.fields)[0];
       return ids
         .map((id) => {
           const rec = targetTable.records[id];
-          if (!rec || !primaryField) return id;
-          const v = rec.cells[primaryField.id];
+          if (!rec || !displayField) return id;
+          const v = getRecordCells(rec)[displayField.id];
           return v !== undefined && v !== null && v !== '' ? String(v) : id;
         })
         .join(', ');
@@ -411,6 +652,15 @@ export function formatBaseCellValue(
     case 'button':
       return field.config?.buttonLabel || String(value || '执行操作');
     default: {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        if ('url' in value) {
+          const h = value as IBaseHyperlinkValue;
+          return h.text || h.url || '';
+        }
+        if ('name' in value) {
+          return String((value as { name: unknown }).name);
+        }
+      }
       if (Array.isArray(value)) {
         return value
           .map((item) =>
@@ -425,13 +675,14 @@ export function formatBaseCellValue(
 }
 
 // ============================================================================
-// Pure-TS Formula Tokenizer, Parser & Evaluator
+// Pure-TS Formula Tokenizer, Parser & Evaluator (with Structured References)
 // ============================================================================
 
 type FormulaTokenType =
   | 'NUMBER'
   | 'STRING'
   | 'FIELD'
+  | 'STRUCT_REF'
   | 'IDENT'
   | 'OP'
   | 'LPAREN'
@@ -442,6 +693,105 @@ type FormulaTokenType =
 interface IFormulaToken {
   type: FormulaTokenType;
   value: string;
+  qualifier?: string;
+  tableName?: string;
+  scope?: 'row' | 'column';
+  fieldName?: string;
+}
+
+function unescapeStructuredRefPart(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === "'" && i + 1 < raw.length && ['[', ']', "'", '#', '@'].includes(raw[i + 1])) {
+      out += raw[i + 1];
+      i++;
+    } else {
+      out += raw[i];
+    }
+  }
+  return out.trim();
+}
+
+function readBalancedBracket(
+  str: string,
+  startIdx: number
+): { content: string; nextIndex: number } | null {
+  if (str[startIdx] !== '[') return null;
+  let i = startIdx + 1;
+  let depth = 1;
+  let buf = '';
+  const len = str.length;
+
+  while (i < len && depth > 0) {
+    const c = str[i];
+    if (c === "'" && i + 1 < len && ['[', ']', "'", '#', '@'].includes(str[i + 1])) {
+      buf += c + str[i + 1];
+      i += 2;
+      continue;
+    }
+    if (c === '[') {
+      depth++;
+      buf += c;
+      i++;
+      continue;
+    }
+    if (c === ']') {
+      depth--;
+      if (depth === 0) {
+        return { content: buf, nextIndex: i + 1 };
+      }
+      buf += c;
+      i++;
+      continue;
+    }
+    buf += c;
+    i++;
+  }
+  return null;
+}
+
+function parseStructuredBracketContent(
+  content: string
+): { scope: 'row' | 'column'; fieldName: string } | null {
+  const trimmed = content.trim();
+  if (!trimmed) return null;
+
+  // Case 1: [[#This Row],[Field]] or [[#Data],[Field]] or [[#All],[Field]]
+  if (trimmed.startsWith('[')) {
+    const firstPart = readBalancedBracket(trimmed, 0);
+    if (!firstPart) return null;
+    let restIdx = firstPart.nextIndex;
+    while (restIdx < trimmed.length && /[\s,]/.test(trimmed[restIdx])) {
+      restIdx++;
+    }
+    if (restIdx < trimmed.length && trimmed[restIdx] === '[') {
+      const secondPart = readBalancedBracket(trimmed, restIdx);
+      if (secondPart) {
+        const specLower = unescapeStructuredRefPart(firstPart.content).toLowerCase();
+        const colName = unescapeStructuredRefPart(secondPart.content);
+        if (specLower === '#this row' || specLower === '@') {
+          return { scope: 'row', fieldName: colName };
+        }
+        return { scope: 'column', fieldName: colName };
+      }
+    }
+    return { scope: 'column', fieldName: unescapeStructuredRefPart(firstPart.content) };
+  }
+
+  // Case 2: [@[Field]] or [@Field]
+  if (trimmed.startsWith('@')) {
+    const afterAt = trimmed.slice(1).trim();
+    if (afterAt.startsWith('[')) {
+      const inner = readBalancedBracket(afterAt, 0);
+      if (inner) {
+        return { scope: 'row', fieldName: unescapeStructuredRefPart(inner.content) };
+      }
+    }
+    return { scope: 'row', fieldName: unescapeStructuredRefPart(afterAt) };
+  }
+
+  // Case 3: [Field] -> full column reference
+  return { scope: 'column', fieldName: unescapeStructuredRefPart(trimmed) };
 }
 
 function tokenizeFormula(input: string): IFormulaToken[] {
@@ -472,6 +822,68 @@ function tokenizeFormula(input: string): IFormulaToken[] {
       continue;
     }
 
+    // Bracketed expression: either [Qualifier]!Table[Field] or implicit [@[Field]] / [[#This Row],[Field]] / [Field]
+    if (ch === '[') {
+      const firstBracket = readBalancedBracket(input, i);
+      if (firstBracket) {
+        if (firstBracket.nextIndex < len && input[firstBracket.nextIndex] === '!') {
+          const qualifier = unescapeStructuredRefPart(firstBracket.content);
+          let cursor = firstBracket.nextIndex + 1;
+          let tableName = '';
+          if (cursor < len && input[cursor] === "'") {
+            cursor++;
+            while (cursor < len) {
+              if (input[cursor] === "'" && cursor + 1 < len && input[cursor + 1] === "'") {
+                tableName += "'";
+                cursor += 2;
+                continue;
+              }
+              if (input[cursor] === "'") {
+                cursor++;
+                break;
+              }
+              tableName += input[cursor++];
+            }
+          } else {
+            while (cursor < len && /[A-Za-z0-9_.\u4e00-\u9fa5]/.test(input[cursor])) {
+              tableName += input[cursor++];
+            }
+          }
+          if (cursor < len && input[cursor] === '[') {
+            const specBracket = readBalancedBracket(input, cursor);
+            if (specBracket) {
+              const parsedSpec = parseStructuredBracketContent(specBracket.content);
+              if (parsedSpec) {
+                tokens.push({
+                  type: 'STRUCT_REF',
+                  value: input.slice(i, specBracket.nextIndex),
+                  qualifier,
+                  tableName: tableName.trim(),
+                  scope: parsedSpec.scope,
+                  fieldName: parsedSpec.fieldName,
+                });
+                i = specBracket.nextIndex;
+                continue;
+              }
+            }
+          }
+        } else {
+          const parsedImplicit = parseStructuredBracketContent(firstBracket.content);
+          if (parsedImplicit) {
+            tokens.push({
+              type: 'STRUCT_REF',
+              value: input.slice(i, firstBracket.nextIndex),
+              tableName: '',
+              scope: parsedImplicit.scope,
+              fieldName: parsedImplicit.fieldName,
+            });
+            i = firstBracket.nextIndex;
+            continue;
+          }
+        }
+      }
+    }
+
     // Quoted string literal: "..." or '...'
     if (ch === '"' || ch === "'") {
       const quote = ch;
@@ -482,6 +894,9 @@ function tokenizeFormula(input: string): IFormulaToken[] {
           i++;
           const esc = input[i];
           str += esc === 'n' ? '\n' : esc === 't' ? '\t' : esc;
+        } else if (quote === "'" && input[i] === "'" && i + 1 < len && input[i + 1] === "'") {
+          str += "'";
+          i++;
         } else {
           str += input[i];
         }
@@ -522,7 +937,15 @@ function tokenizeFormula(input: string): IFormulaToken[] {
 
     // Two-char operators
     const two = input.slice(i, i + 2);
-    if (two === '>=' || two === '<=' || two === '!=' || two === '<>' || two === '==' || two === '&&' || two === '||') {
+    if (
+      two === '>=' ||
+      two === '<=' ||
+      two === '!=' ||
+      two === '<>' ||
+      two === '==' ||
+      two === '&&' ||
+      two === '||'
+    ) {
       tokens.push({ type: 'OP', value: two });
       i += 2;
       continue;
@@ -535,12 +958,29 @@ function tokenizeFormula(input: string): IFormulaToken[] {
       continue;
     }
 
-    // Identifier (function name or bare field / keyword)
+    // Identifier (function name, bare field, keyword, or TableName[StructuredRef])
     if (/[A-Za-z_\u4e00-\u9fa5]/.test(ch)) {
       let ident = '';
-      while (i < len && /[A-Za-z0-9_\u4e00-\u9fa5]/.test(input[i])) {
+      while (i < len && /[A-Za-z0-9_.\u4e00-\u9fa5]/.test(input[i])) {
         ident += input[i];
         i++;
+      }
+      if (i < len && input[i] === '[') {
+        const bracket = readBalancedBracket(input, i);
+        if (bracket) {
+          const parsedSpec = parseStructuredBracketContent(bracket.content);
+          if (parsedSpec) {
+            tokens.push({
+              type: 'STRUCT_REF',
+              value: `${ident}[${bracket.content}]`,
+              tableName: ident,
+              scope: parsedSpec.scope,
+              fieldName: parsedSpec.fieldName,
+            });
+            i = bracket.nextIndex;
+            continue;
+          }
+        }
       }
       tokens.push({ type: 'IDENT', value: ident });
       continue;
@@ -598,8 +1038,14 @@ function flattenNumbers(args: FormulaRuntimeVal[]): number[] {
 }
 
 function parseIsoDateSafe(val: FormulaRuntimeVal): Date | null {
+  if (typeof val === 'number') {
+    const ms = parseBaseDateToUtcMs(val);
+    return ms !== null ? new Date(ms) : null;
+  }
   const s = toFormulaString(val).trim();
   if (!s) return null;
+  const ms = parseBaseDateToUtcMs(s);
+  if (ms !== null) return new Date(ms);
   const d = new Date(s);
   return Number.isNaN(d.getTime()) ? null : d;
 }
@@ -671,16 +1117,91 @@ function lookupFormulaVariable(
   return { found: false, value: '' };
 }
 
+function findTargetUnitAndTable(
+  currentTable: IBaseTable,
+  currentUnit: IBaseUnitData,
+  tok: IFormulaToken,
+  externalReferences?: IBaseFormulaExternalReference[]
+): { targetUnit: IBaseUnitData; targetTable: IBaseTable | undefined } {
+  let targetUnit = currentUnit;
+  if (tok.qualifier) {
+    const qLower = tok.qualifier.toLowerCase();
+    const binding = externalReferences?.find((ref) => ref.qualifier.toLowerCase() === qLower);
+    if (binding && externalUnitResolver) {
+      const ext = externalUnitResolver(binding.sourceUnitId);
+      if (ext) {
+        targetUnit = ext;
+      }
+    }
+  }
+
+  const rawTableName = tok.tableName?.trim() ?? '';
+  if (!rawTableName) {
+    return { targetUnit, targetTable: currentTable };
+  }
+
+  const lower = rawTableName.toLowerCase();
+  const matched = Object.values(targetUnit.tables).find((t) => {
+    const fName = resolveTableFormulaName(t, targetUnit);
+    return (
+      fName === rawTableName ||
+      fName.toLowerCase() === lower ||
+      t.formulaName?.toLowerCase() === lower ||
+      t.name === rawTableName ||
+      t.name.toLowerCase() === lower ||
+      t.id === rawTableName
+    );
+  });
+
+  return { targetUnit, targetTable: matched };
+}
+
+function findFieldInTable(table: IBaseTable, fieldNameOrId: string): IBaseField | undefined {
+  const exactByName = Object.values(table.fields).find((f) => f.name === fieldNameOrId);
+  if (exactByName) return exactByName;
+  if (table.fields[fieldNameOrId]) return table.fields[fieldNameOrId];
+  const lower = fieldNameOrId.toLowerCase();
+  return Object.values(table.fields).find((f) => f.name.toLowerCase() === lower);
+}
+
+function cellRawToFormulaRuntimeVal(
+  unitData: IBaseUnitData,
+  table: IBaseTable,
+  record: IBaseRecord,
+  field: IBaseField,
+  visited?: Set<string>
+): FormulaRuntimeVal {
+  const raw = resolveBaseCellValue(unitData, table.id, record, field, visited);
+  if (raw === null || raw === undefined) return '';
+  if (field.type === 'singleSelect') {
+    return formatBaseCellValue(unitData, table.id, field, raw);
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw) && 'url' in raw) {
+    const h = raw as IBaseHyperlinkValue;
+    return h.text || h.url || '';
+  }
+  if (Array.isArray(raw)) {
+    return raw.map((item) =>
+      item && typeof item === 'object' && 'name' in item ? String(item.name) : String(item)
+    );
+  }
+  return raw as FormulaRuntimeVal;
+}
+
 export function evaluateBaseFormula(
   expression: string,
   record: IBaseRecord,
   table: IBaseTable,
   unitData: IBaseUnitData,
   visited: Set<string> = new Set(),
-  variables?: Record<string, string | number | boolean | null>
+  variables?: Record<string, string | number | boolean | null>,
+  externalReferences?: IBaseFormulaExternalReference[]
 ): string | number | boolean | null {
+  const cleanedExpr = expression.trim().replace(/^=/, '').trim();
+  if (!cleanedExpr) return '';
+
   try {
-    const tokens = tokenizeFormula(expression);
+    const tokens = tokenizeFormula(cleanedExpr);
     let pos = 0;
 
     const peek = (): IFormulaToken => tokens[pos] ?? { type: 'EOF', value: '' };
@@ -691,21 +1212,35 @@ export function evaluateBaseFormula(
       if (varHit.found) {
         return varHit.value;
       }
-      const matchedField =
-        Object.values(table.fields).find((f) => f.name === refName) ??
-        table.fields[refName];
+      const matchedField = findFieldInTable(table, refName);
       if (!matchedField) return '';
-      const raw = resolveBaseCellValue(unitData, table.id, record, matchedField, visited);
-      if (raw === null || raw === undefined) return '';
-      if (matchedField.type === 'singleSelect') {
-        return formatBaseCellValue(unitData, table.id, matchedField, raw);
+      return cellRawToFormulaRuntimeVal(unitData, table, record, matchedField, visited);
+    };
+
+    const resolveStructuredRef = (tok: IFormulaToken): FormulaRuntimeVal => {
+      const { targetUnit, targetTable } = findTargetUnitAndTable(
+        table,
+        unitData,
+        tok,
+        externalReferences
+      );
+      if (!targetTable || !tok.fieldName) return tok.scope === 'column' ? [] : '';
+      const matchedField = findFieldInTable(targetTable, tok.fieldName);
+      if (!matchedField) return tok.scope === 'column' ? [] : '';
+
+      if (tok.scope === 'row') {
+        const rowRec =
+          targetTable.id === table.id ? record : targetTable.records[record.id];
+        if (!rowRec) return '';
+        return cellRawToFormulaRuntimeVal(targetUnit, targetTable, rowRec, matchedField, visited);
       }
-      if (Array.isArray(raw)) {
-        return raw.map((item) =>
-          item && typeof item === 'object' && 'name' in item ? String(item.name) : String(item)
-        );
-      }
-      return raw as FormulaRuntimeVal;
+
+      const orderedRecs = targetTable.recordOrder
+        .map((rid) => targetTable.records[rid])
+        .filter((r): r is IBaseRecord => Boolean(r));
+      return orderedRecs.map((rec) =>
+        cellRawToFormulaRuntimeVal(targetUnit, targetTable, rec, matchedField, visited)
+      );
     };
 
     const parseExpression = (): FormulaRuntimeVal => parseOr();
@@ -734,14 +1269,22 @@ export function evaluateBaseFormula(
       let left = parseComparison();
       while (
         peek().type === 'OP' &&
-        (peek().value === '=' || peek().value === '==' || peek().value === '!=' || peek().value === '<>')
+        (peek().value === '=' ||
+          peek().value === '==' ||
+          peek().value === '!=' ||
+          peek().value === '<>')
       ) {
         const op = consume().value;
         const right = parseComparison();
         const leftNum = typeof left === 'number' ? left : toNumericValue(left);
         const rightNum = typeof right === 'number' ? right : toNumericValue(right);
         let eq: boolean;
-        if (leftNum !== null && rightNum !== null && typeof left !== 'boolean' && typeof right !== 'boolean') {
+        if (
+          leftNum !== null &&
+          rightNum !== null &&
+          typeof left !== 'boolean' &&
+          typeof right !== 'boolean'
+        ) {
           eq = Math.abs(leftNum - rightNum) < 1e-9;
         } else {
           eq = toFormulaString(left) === toFormulaString(right);
@@ -755,7 +1298,10 @@ export function evaluateBaseFormula(
       let left = parseConcat();
       while (
         peek().type === 'OP' &&
-        (peek().value === '>' || peek().value === '>=' || peek().value === '<' || peek().value === '<=')
+        (peek().value === '>' ||
+          peek().value === '>=' ||
+          peek().value === '<' ||
+          peek().value === '<=')
       ) {
         const op = consume().value;
         const right = parseConcat();
@@ -815,7 +1361,10 @@ export function evaluateBaseFormula(
 
     const parseMultiplicative = (): FormulaRuntimeVal => {
       let left = parseUnary();
-      while (peek().type === 'OP' && (peek().value === '*' || peek().value === '/' || peek().value === '%')) {
+      while (
+        peek().type === 'OP' &&
+        (peek().value === '*' || peek().value === '/' || peek().value === '%')
+      ) {
         const op = consume().value;
         const right = parseUnary();
         const lNum = toFormulaNumber(left);
@@ -849,7 +1398,10 @@ export function evaluateBaseFormula(
       return parsePrimary();
     };
 
-    const callBuiltinFunction = (fnName: string, args: (() => FormulaRuntimeVal)[]): FormulaRuntimeVal => {
+    const callBuiltinFunction = (
+      fnName: string,
+      args: (() => FormulaRuntimeVal)[]
+    ): FormulaRuntimeVal => {
       const upper = fnName.toUpperCase();
       switch (upper) {
         case 'IF': {
@@ -857,6 +1409,14 @@ export function evaluateBaseFormula(
           const cond = isTruthyFormulaVal(args[0]());
           if (cond) return args[1] ? args[1]() : true;
           return args[2] ? args[2]() : '';
+        }
+        case 'IFERROR': {
+          if (args.length === 0) return '';
+          const primary = args[0]();
+          if (typeof primary === 'string' && primary.startsWith('#')) {
+            return args[1] ? args[1]() : '';
+          }
+          return primary;
         }
         case 'IFS': {
           for (let idx = 0; idx + 1 < args.length; idx += 2) {
@@ -869,14 +1429,14 @@ export function evaluateBaseFormula(
         case 'SWITCH': {
           if (args.length === 0) return '';
           const target = toFormulaString(args[0]());
-          let i = 1;
-          while (i + 1 < args.length) {
-            if (toFormulaString(args[i]()) === target) {
-              return args[i + 1]();
+          let idx = 1;
+          while (idx + 1 < args.length) {
+            if (toFormulaString(args[idx]()) === target) {
+              return args[idx + 1]();
             }
-            i += 2;
+            idx += 2;
           }
-          return i < args.length ? args[i]() : '';
+          return idx < args.length ? args[idx]() : '';
         }
         case 'AND': {
           for (const a of args) {
@@ -894,12 +1454,17 @@ export function evaluateBaseFormula(
           return args[0] ? !isTruthyFormulaVal(args[0]()) : true;
         case 'SUM': {
           const vals = flattenNumbers(args.map((a) => a()));
-          return vals.reduce((s, n) => s + n, 0);
+          return roundToPrecision(
+            vals.reduce((s, n) => s + n, 0),
+            4
+          );
         }
         case 'AVG':
         case 'AVERAGE': {
           const vals = flattenNumbers(args.map((a) => a()));
-          return vals.length ? vals.reduce((s, n) => s + n, 0) / vals.length : 0;
+          return vals.length
+            ? roundToPrecision(vals.reduce((s, n) => s + n, 0) / vals.length, 4)
+            : 0;
         }
         case 'MIN': {
           const vals = flattenNumbers(args.map((a) => a()));
@@ -969,12 +1534,29 @@ export function evaluateBaseFormula(
           return roundToPrecision(n, Math.max(0, digits));
         }
         case 'FLOOR':
+        case 'INT':
           return args[0] ? Math.floor(toFormulaNumber(args[0]())) : 0;
         case 'CEIL':
         case 'CEILING':
           return args[0] ? Math.ceil(toFormulaNumber(args[0]())) : 0;
         case 'ABS':
           return args[0] ? Math.abs(toFormulaNumber(args[0]())) : 0;
+        case 'MOD': {
+          const n = args[0] ? toFormulaNumber(args[0]()) : 0;
+          const d = args[1] ? toFormulaNumber(args[1]()) : 1;
+          return d === 0 ? 0 : n % d;
+        }
+        case 'POWER': {
+          const base = args[0] ? toFormulaNumber(args[0]()) : 0;
+          const exp = args[1] ? toFormulaNumber(args[1]()) : 1;
+          return roundToPrecision(base ** exp, 6);
+        }
+        case 'SQRT': {
+          const n = args[0] ? toFormulaNumber(args[0]()) : 0;
+          return n < 0 ? 0 : roundToPrecision(Math.sqrt(n), 6);
+        }
+        case 'VALUE':
+          return args[0] ? toFormulaNumber(args[0]()) : 0;
         case 'CONCAT':
         case 'CONCATENATE':
           return args.map((a) => toFormulaString(a())).join('');
@@ -999,7 +1581,14 @@ export function evaluateBaseFormula(
           const count = args[1] ? Math.max(0, Math.floor(toFormulaNumber(args[1]()))) : 1;
           return count === 0 ? '' : s.slice(-count);
         }
-        case 'REPLACE': {
+        case 'MID': {
+          const s = args[0] ? toFormulaString(args[0]()) : '';
+          const start1Based = args[1] ? Math.max(1, Math.floor(toFormulaNumber(args[1]()))) : 1;
+          const count = args[2] ? Math.max(0, Math.floor(toFormulaNumber(args[2]()))) : 0;
+          return s.slice(start1Based - 1, start1Based - 1 + count);
+        }
+        case 'REPLACE':
+        case 'SUBSTITUTE': {
           const s = args[0] ? toFormulaString(args[0]()) : '';
           const search = args[1] ? toFormulaString(args[1]()) : '';
           const repl = args[2] ? toFormulaString(args[2]()) : '';
@@ -1063,6 +1652,10 @@ export function evaluateBaseFormula(
         consume();
         return resolveFieldRef(tok.value);
       }
+      if (tok.type === 'STRUCT_REF') {
+        consume();
+        return resolveStructuredRef(tok);
+      }
       if (tok.type === 'LPAREN') {
         consume();
         const inner = parseExpression();
@@ -1078,7 +1671,6 @@ export function evaluateBaseFormula(
           if (peek().type !== 'RPAREN' && peek().type !== 'EOF') {
             while (true) {
               const startPos = pos;
-              // Skip balanced tokens to capture lazy thunk for short-circuit IF/AND/OR
               let depth = 0;
               while (pos < tokens.length) {
                 const t = tokens[pos];
@@ -1092,13 +1684,11 @@ export function evaluateBaseFormula(
                 }
                 pos++;
               }
-              const endPos = pos;
               argEvaluators.push(() => {
                 const savedPos = pos;
                 pos = startPos;
                 const val = parseExpression();
                 pos = savedPos;
-                void endPos;
                 return val;
               });
               if (peek().type === 'COMMA') {
@@ -1131,15 +1721,16 @@ export function evaluateBaseFormula(
 
 /**
  * Evaluates a Base table-level aggregate formula expression (e.g. `SUM({立项预算})`,
- * `COUNTIF({任务状态}, "已完成")`, `SUMIF({任务状态}, "已完成", {预估工时})`,
- * `ROUND(AVG({预估工时}), 1)`) across an arbitrary list of records in a table.
+ * `=SUM(Orders[Revenue])`, `COUNTIF({任务状态}, "已完成")`, `SUMIF({任务状态}, "已完成", {预估工时})`)
+ * across an arbitrary list of records in a table.
  */
 export function evaluateBaseAggregateFormula(
   expression: string,
   records: IBaseRecord[],
   table: IBaseTable,
   unitData: IBaseUnitData,
-  variables?: Record<string, string | number | boolean | null>
+  variables?: Record<string, string | number | boolean | null>,
+  externalReferences?: IBaseFormulaExternalReference[]
 ): string | number | boolean | null {
   const cleaned = expression.trim().replace(/^=/, '').trim();
   if (!cleaned) return 0;
@@ -1156,23 +1747,32 @@ export function evaluateBaseAggregateFormula(
       if (varHit.found) {
         return varHit.value;
       }
-      const matchedField =
-        Object.values(table.fields).find((f) => f.name === refName) ??
-        table.fields[refName];
+      const matchedField = findFieldInTable(table, refName);
       if (!matchedField) return [];
-      return records.map((rec) => {
-        const raw = resolveBaseCellValue(unitData, table.id, rec, matchedField);
-        if (raw === null || raw === undefined) return '';
-        if (matchedField.type === 'singleSelect') {
-          return formatBaseCellValue(unitData, table.id, matchedField, raw);
-        }
-        if (Array.isArray(raw)) {
-          return raw.map((item) =>
-            item && typeof item === 'object' && 'name' in item ? String(item.name) : String(item)
-          );
-        }
-        return raw as FormulaRuntimeVal;
-      });
+      return records.map((rec) => cellRawToFormulaRuntimeVal(unitData, table, rec, matchedField));
+    };
+
+    const resolveAggStructuredRef = (tok: IFormulaToken): FormulaRuntimeVal => {
+      const { targetUnit, targetTable } = findTargetUnitAndTable(
+        table,
+        unitData,
+        tok,
+        externalReferences
+      );
+      if (!targetTable || !tok.fieldName) return [];
+      const matchedField = findFieldInTable(targetTable, tok.fieldName);
+      if (!matchedField) return [];
+
+      const targetRecords =
+        targetTable.id === table.id && targetUnit.id === unitData.id
+          ? records
+          : targetTable.recordOrder
+              .map((rid) => targetTable.records[rid])
+              .filter((r): r is IBaseRecord => Boolean(r));
+
+      return targetRecords.map((rec) =>
+        cellRawToFormulaRuntimeVal(targetUnit, targetTable, rec, matchedField)
+      );
     };
 
     const parseExpression = (): FormulaRuntimeVal => parseOr();
@@ -1201,7 +1801,10 @@ export function evaluateBaseAggregateFormula(
       let left = parseComparison();
       while (
         peek().type === 'OP' &&
-        (peek().value === '=' || peek().value === '==' || peek().value === '!=' || peek().value === '<>')
+        (peek().value === '=' ||
+          peek().value === '==' ||
+          peek().value === '!=' ||
+          peek().value === '<>')
       ) {
         const op = consume().value;
         const right = parseComparison();
@@ -1220,7 +1823,10 @@ export function evaluateBaseAggregateFormula(
       let left = parseConcat();
       while (
         peek().type === 'OP' &&
-        (peek().value === '>' || peek().value === '>=' || peek().value === '<' || peek().value === '<=')
+        (peek().value === '>' ||
+          peek().value === '>=' ||
+          peek().value === '<' ||
+          peek().value === '<=')
       ) {
         const op = consume().value;
         const right = parseConcat();
@@ -1276,7 +1882,10 @@ export function evaluateBaseAggregateFormula(
 
     const parseMultiplicative = (): FormulaRuntimeVal => {
       let left = parseUnary();
-      while (peek().type === 'OP' && (peek().value === '*' || peek().value === '/' || peek().value === '%')) {
+      while (
+        peek().type === 'OP' &&
+        (peek().value === '*' || peek().value === '/' || peek().value === '%')
+      ) {
         const op = consume().value;
         const right = parseUnary();
         const lNum = toFormulaNumber(left);
@@ -1306,7 +1915,10 @@ export function evaluateBaseAggregateFormula(
       return parsePrimary();
     };
 
-    const callAggFunction = (fnName: string, args: (() => FormulaRuntimeVal)[]): FormulaRuntimeVal => {
+    const callAggFunction = (
+      fnName: string,
+      args: (() => FormulaRuntimeVal)[]
+    ): FormulaRuntimeVal => {
       switch (fnName) {
         case 'IF': {
           if (args.length === 0) return '';
@@ -1443,6 +2055,10 @@ export function evaluateBaseAggregateFormula(
       if (tok.type === 'FIELD') {
         consume();
         return resolveColumnOrVar(tok.value);
+      }
+      if (tok.type === 'STRUCT_REF') {
+        consume();
+        return resolveAggStructuredRef(tok);
       }
       if (tok.type === 'LPAREN') {
         consume();

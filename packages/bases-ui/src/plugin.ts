@@ -14,6 +14,7 @@ import {
 } from './controllers/bases-ui.controller';
 import enUS from './locale/en-US';
 import zhCN from './locale/zh-CN';
+import { BaseUIStateService, IBaseUIStateService } from './services/base-ui-state.service';
 
 export const UNIVER_BASES_UI_PLUGIN_NAME = 'UNIVER_BASES_UI_PLUGIN';
 
@@ -36,6 +37,26 @@ export class UniverBasesUIPlugin extends Plugin {
         [LocaleType.ZH_CN]: zhCN,
         [LocaleType.EN_US]: enUS,
       });
+    }
+
+    if (!this._injector.has(IBaseUIStateService)) {
+      this._injector.add([IBaseUIStateService, { useClass: BaseUIStateService }]);
+    }
+    const uiStateService = this._injector.get(IBaseUIStateService);
+    if (this._config.personOptions) {
+      uiStateService.setPersonOptions(this._config.personOptions);
+    }
+    if (this._config.groupOptions) {
+      uiStateService.setGroupOptions(this._config.groupOptions);
+    }
+    if (this._config.disableEdit !== undefined) {
+      uiStateService.setDisableEdit(Boolean(this._config.disableEdit));
+    }
+    if (this._config.workbench?.leftSidebar !== undefined) {
+      uiStateService.setLeftSidebarOpen(Boolean(this._config.workbench.leftSidebar));
+    }
+    if (this._config.defaultOpenInspector) {
+      uiStateService.setRightSidebarOpen(true);
     }
 
     this._injector.add([

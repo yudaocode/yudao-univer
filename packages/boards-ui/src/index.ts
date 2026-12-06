@@ -21,14 +21,18 @@ export {
   BOARD_INSPECTOR_COMPONENT_KEY,
   BOARD_INSPECTOR_SIDEBAR_ID,
   ExportBoardFileOperation,
+  ExportBoardImageOperation,
   FitBoardToScreenOperation,
   type IExportBoardFileOperationParams,
+  type IExportBoardImageOperationParams,
+  type IPrintBoardOperationParams,
   OpenBoardDocImportModalOperation,
   openBoardInspectorSidebar,
   OpenBoardMermaidModalOperation,
   OpenBoardPrintModalOperation,
   OpenBoardResourceModalOperation,
   OpenBoardVotingModalOperation,
+  PrintBoardOperation,
   SetBoardToolOperation,
   StartBoardPresentationOperation,
   ToggleBoardInspectorOperation,
@@ -37,6 +41,10 @@ export {
   UNIVER_BOARDS_UI_PLUGIN_NAME,
   UniverBoardsUIPlugin,
 } from './plugin';
+export {
+  UNIVER_BOARDS_LATEX_UI_PLUGIN_NAME,
+  UniverBoardsLatexUIPlugin,
+} from '@yudaocode/univer-boards';
 export { BoardsInfiniteCanvas } from './views/canvas/BoardsInfiniteCanvas';
 export { BoardsStatusBar } from './views/footer/BoardsStatusBar';
 export { BoardsInspectorPanel } from './views/inspector/BoardsInspectorPanel';
@@ -63,4 +71,4 @@ export {
   type IBoardsVotingModalProps,
 } from './views/modals/BoardsVotingModal';
 
-export const VERSION = '1.6.301';
+export const VERSION = '1.6.302';

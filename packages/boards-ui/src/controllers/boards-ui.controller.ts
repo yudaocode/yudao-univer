@@ -11,6 +11,7 @@ import { BOARD_ICON_MAP } from '../icons/board-icons';
 import {
   BOARD_INSPECTOR_COMPONENT_KEY,
   ExportBoardFileOperation,
+  ExportBoardImageOperation,
   FitBoardToScreenOperation,
   OpenBoardDocImportModalOperation,
   openBoardInspectorSidebar,
@@ -18,6 +19,7 @@ import {
   OpenBoardPrintModalOperation,
   OpenBoardResourceModalOperation,
   OpenBoardVotingModalOperation,
+  PrintBoardOperation,
   SetBoardToolOperation,
   StartBoardPresentationOperation,
   ToggleBoardInspectorOperation,
@@ -32,6 +34,16 @@ import { boardsMenuSchema, boardsRootMenuExtension } from './menu.schema';
 export interface IUniverBoardsUIConfig {
   /** Automatically open the right inspector sidebar when mounted */
   defaultOpenInspector?: boolean;
+  /** Optional Pro-compatible workbench layout options */
+  workbench?: Record<string, unknown>;
+  /** Optional Pro-compatible interaction options */
+  interaction?: Record<string, unknown>;
+  /** Initial interaction mode */
+  interactionMode?: 'editing' | 'viewing';
+  /** Whether canvas grid is initially visible */
+  gridVisible?: boolean;
+  /** Whether toolbar is shown */
+  toolbar?: boolean;
 }
 
 export class BoardsUIController extends Disposable {
@@ -94,6 +106,8 @@ export class BoardsUIController extends Disposable {
       StartBoardPresentationOperation,
       FitBoardToScreenOperation,
       ExportBoardFileOperation,
+      PrintBoardOperation,
+      ExportBoardImageOperation,
     ];
     for (const op of ops) {
       this.disposeWithMe(this._commandService.registerCommand(op));

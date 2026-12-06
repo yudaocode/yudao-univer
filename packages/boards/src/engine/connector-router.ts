@@ -1,3 +1,4 @@
+import { siteToLegacyPort } from '../presets/board-element-factories';
 import type {
   BoardPortSide,
   IBoardConnectorElement,
@@ -341,33 +342,73 @@ export function computeBoardConnectorPath(
     ? Object.fromEntries(elements.map((el) => [el.id, el]))
     : elements;
 
-  const fromEl = connector.from?.elementId ? elementMap[connector.from.elementId] : undefined;
-  const toEl = connector.to?.elementId ? elementMap[connector.to.elementId] : undefined;
+  const cd = connector.connectorData;
+  const startFromId =
+    cd?.start && cd.start.kind !== 'free' ? cd.start.shapeId : connector.from?.elementId;
+  const endToId =
+    cd?.end && cd.end.kind !== 'free' ? cd.end.shapeId : connector.to?.elementId;
 
-  const fallbackStart: IBoardPoint = {
-    x: connector.from?.x ?? connector.x,
-    y: connector.from?.y ?? connector.y,
-  };
-  const fallbackEnd: IBoardPoint = {
-    x: connector.to?.x ?? connector.x + connector.width,
-    y: connector.to?.y ?? connector.y + connector.height,
-  };
+  const fromEl = startFromId ? elementMap[startFromId] : undefined;
+  const toEl = endToId ? elementMap[endToId] : undefined;
+
+  const explicitFromPort: BoardPortSide | undefined =
+    cd?.start?.kind === 'shapeSite'
+      ? siteToLegacyPort(cd.start.connectionSiteId)
+      : connector.from?.port;
+  const explicitToPort: BoardPortSide | undefined =
+    cd?.end?.kind === 'shapeSite'
+      ? siteToLegacyPort(cd.end.connectionSiteId)
+      : connector.to?.port;
+
+  const fallbackStart: IBoardPoint =
+    cd?.start?.kind === 'free'
+      ? { x: cd.start.x, y: cd.start.y }
+      : {
+          x: connector.from?.x ?? connector.x,
+          y: connector.from?.y ?? connector.y,
+        };
+  const fallbackEnd: IBoardPoint =
+    cd?.end?.kind === 'free'
+      ? { x: cd.end.x, y: cd.end.y }
+      : {
+          x: connector.to?.x ?? connector.x + connector.width,
+          y: connector.to?.y ?? connector.y + connector.height,
+        };
 
   const { fromPort, toPort } = resolveAutoPortPair(
     fromEl,
     toEl,
     fallbackStart,
     fallbackEnd,
-    connector.from?.port,
-    connector.to?.port
+    explicitFromPort,
+    explicitToPort
   );
 
-  const start = resolveEndpointPosition(connector.from, fromEl, fromPort, fallbackStart);
-  const end = resolveEndpointPosition(connector.to, toEl, toPort, fallbackEnd);
+  const start: IBoardPoint =
+    cd?.start?.kind === 'lifeline' && fromEl
+      ? { x: fromEl.x + fromEl.width / 2, y: fromEl.y + cd.start.offsetY }
+      : resolveEndpointPosition(connector.from, fromEl, fromPort, fallbackStart);
+  const end: IBoardPoint =
+    cd?.end?.kind === 'lifeline' && toEl
+      ? { x: toEl.x + toEl.width / 2, y: toEl.y + cd.end.offsetY }
+      : resolveEndpointPosition(connector.to, toEl, toPort, fallbackEnd);
 
-  const waypoints = (connector.waypoints ?? []).map((p) => ({ x: p.x, y: p.y }));
+  const waypoints = (
+    cd?.waypoints && cd.waypoints.length > 0 ? cd.waypoints : (connector.waypoints ?? [])
+  ).map((p) => ({ x: p.x, y: p.y }));
 
-  if (connector.routeType === 'straight') {
+  const effectiveRouteType =
+    cd?.routing === 'curve'
+      ? 'curved'
+      : cd?.routing === 'straight' || cd?.routing === 'freePolyline'
+        ? 'straight'
+        : connector.routeType === 'curve'
+          ? 'curved'
+          : connector.routeType === 'freePolyline'
+            ? 'straight'
+            : connector.routeType;
+
+  if (effectiveRouteType === 'straight') {
     const pts = [start, ...waypoints, end];
     const svgPath = pts
       .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${fmt(p.x)} ${fmt(p.y)}`)
@@ -393,7 +434,7 @@ export function computeBoardConnectorPath(
     };
   }
 
-  if (connector.routeType === 'curved') {
+  if (effectiveRouteType === 'curved') {
     if (waypoints.length > 0) {
       const pts = [start, ...waypoints, end];
       let d = `M ${fmt(pts[0].x)} ${fmt(pts[0].y)}`;

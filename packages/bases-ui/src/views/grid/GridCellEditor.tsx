@@ -1,6 +1,7 @@
 import {
   type BaseCellValue,
   buildLinearBarcodeBars,
+  extractHyperlinkValue,
   type IBaseAttachment,
   type IBaseEvaluatedRow,
   type IBaseField,
@@ -8,7 +9,9 @@ import {
   type IBaseTable,
   type IBaseUnitData,
   isComputedBaseField,
+  isRelationalLinkField,
   resolveLinkedRecordItems,
+  toBaseIsoDate,
   toNumericValue,
 } from '@yudaocode/univer-bases';
 import React, { useState } from 'react';
@@ -182,8 +185,8 @@ export const GridCellEditor: React.FC<{
     );
   }
 
-  // 6. Cross-Table Link Field
-  if (field.type === 'link') {
+  // 6. Cross-Table RecordLink / Relational Link Field
+  if (isRelationalLinkField(field)) {
     const linkedItems = resolveLinkedRecordItems(unitData, row.record, field);
     return (
       <div className="univer-bases-link-cell">
@@ -201,6 +204,53 @@ export const GridCellEditor: React.FC<{
         >
           <BasePlusIcon />
         </button>
+      </div>
+    );
+  }
+
+  // 6b. Progress Visual Bar Field
+  if (field.type === 'progress' && !editing) {
+    const start = field.config?.start ?? 0;
+    const end = field.config?.end ?? 100;
+    const span = end - start || 100;
+    const numVal = toNumericValue(rawValue);
+    const pct =
+      numVal !== null
+        ? Math.max(0, Math.min(100, Math.round(((numVal - start) / span) * 100)))
+        : 0;
+    return (
+      <div
+        className="univer-bases-progress-cell"
+        data-testid="bases-progress-bar"
+        style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', cursor: 'pointer' }}
+        onClick={() => {
+          setDraft(numVal === null ? '' : String(numVal));
+          setEditing(true);
+        }}
+      >
+        <div
+          className="univer-bases-progress-track"
+          style={{
+            flex: 1,
+            height: 8,
+            borderRadius: 4,
+            backgroundColor: '#e2e8f0',
+            overflow: 'hidden',
+          }}
+        >
+          <div
+            className="univer-bases-progress-fill"
+            style={{
+              width: `${pct}%`,
+              height: '100%',
+              borderRadius: 4,
+              backgroundColor: pct >= 100 ? '#059669' : '#2563eb',
+            }}
+          />
+        </div>
+        <span style={{ fontSize: 12, color: '#475569', minWidth: 34, textAlign: 'right' }}>
+          {displayValue || `${pct}%`}
+        </span>
       </div>
     );
   }
@@ -248,8 +298,8 @@ export const GridCellEditor: React.FC<{
     );
   }
 
-  // 9. Person Field
-  if (field.type === 'person' && !editing) {
+  // 9. Person & Group Field
+  if ((field.type === 'person' || field.type === 'group') && !editing) {
     const people: IBasePerson[] = Array.isArray(rawValue)
       ? (rawValue as Array<IBasePerson | string>).map((p, idx) =>
           typeof p === 'string'
@@ -312,7 +362,7 @@ export const GridCellEditor: React.FC<{
 
   // 11. Date Inline Input
   if (field.type === 'date') {
-    const dateVal = typeof rawValue === 'string' ? rawValue.slice(0, 10) : '';
+    const dateVal = toBaseIsoDate(rawValue) ?? '';
     return (
       <input
         type="date"
@@ -328,10 +378,15 @@ export const GridCellEditor: React.FC<{
     const commit = () => {
       setEditing(false);
       const trimmed = draft.trim();
-      if (field.type === 'number' || field.type === 'currency' || field.type === 'percent') {
+      if (
+        field.type === 'number' ||
+        field.type === 'currency' ||
+        field.type === 'percent' ||
+        field.type === 'progress'
+      ) {
         const parsed = toNumericValue(trimmed);
         onUpdateCell(parsed ?? (trimmed === '' ? null : trimmed));
-      } else if (field.type === 'person') {
+      } else if (field.type === 'person' || field.type === 'group') {
         const names = trimmed
           .split(',')
           .map((s) => s.trim())
@@ -370,6 +425,34 @@ export const GridCellEditor: React.FC<{
   const isRightAligned =
     field.type === 'number' || field.type === 'currency' || field.type === 'percent';
 
+  if (field.type === 'link' || field.type === 'url') {
+    const hyperlink = extractHyperlinkValue(rawValue);
+    return (
+      <div
+        className="univer-bases-cell-text"
+        onClick={() => {
+          setDraft(hyperlink?.url ?? displayValue);
+          setEditing(true);
+        }}
+      >
+        {hyperlink ? (
+          <a
+            href={hyperlink.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="univer-bases-link-text"
+            data-testid="bases-hyperlink-anchor"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {hyperlink.text || hyperlink.url}
+          </a>
+        ) : (
+          displayValue
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       className={`univer-bases-cell-text ${isRightAligned ? 'is-numeric' : ''}`}
@@ -380,11 +463,7 @@ export const GridCellEditor: React.FC<{
         setEditing(true);
       }}
     >
-      {field.type === 'url' && displayValue ? (
-        <span className="univer-bases-link-text">{displayValue}</span>
-      ) : (
-        displayValue
-      )}
+      {displayValue}
     </div>
   );
 };

@@ -9,6 +9,7 @@ export {
   type IOpenPdfCompareModalOperationParams,
   type IOpenPdfPreviewOperationParams,
   type IOpenPdfSplitModalOperationParams,
+  type IPdfSetZoomRatioOperationParams,
   type IPrintPdfOperationParams,
   type ISelectActivePdfPageOperationParams,
   type ITogglePdfFindReplaceOperationParams,
@@ -20,6 +21,7 @@ export {
   PDF_INSPECTOR_COMPONENT_KEY,
   PDF_INSPECTOR_SIDEBAR_ID,
   type PdfModalTabMode,
+  PdfSetZoomRatioOperation,
   PrintPdfOperation,
   readBrowserFileAsOverlayOutcome,
   SavePdfToHostOperation,
@@ -37,7 +39,28 @@ export {
   UpdatePdfUIFeaturesOperation,
   UploadBasePdfOperation,
 } from './operations/pdf-ui.operation';
-export { UNIVER_PDFS_UI_PLUGIN_NAME, UniverPdfsUIPlugin } from './plugin';
+export {
+  PDF_MOBILE_EDITOR_MENU_POSITION,
+  PDF_MOBILE_VIEWER_MENU_POSITION,
+  UNIVER_PDFS_MOBILE_PRINT_PLUGIN_NAME,
+  UNIVER_PDFS_MOBILE_UI_PLUGIN_NAME,
+  UNIVER_PDFS_PRINT_PLUGIN_NAME,
+  UNIVER_PDFS_UI_PLUGIN_NAME,
+  UniverPdfsMobilePrintPlugin,
+  UniverPdfsMobileUIPlugin,
+  UniverPdfsPrintPlugin,
+  UniverPdfsUIPlugin,
+} from './plugin';
+export {
+  UNIVER_PDFS_UI_WORKER_PLUGIN_NAME,
+  UniverPdfsUIWorkerPlugin,
+} from './worker';
+export {
+  UNIVER_PDF_EDITOR_PLUGIN_NAME,
+  UNIVER_PDFS_EXCHANGE_CLIENT_PLUGIN_NAME,
+  UniverPdfEditorPlugin,
+  UniverPdfsExchangeClientPlugin,
+} from '@yudaocode/univer-pdfs';
 export {
   ALL_PDF_IO_MODAL_TABS,
   clampPdfModalTab,
@@ -60,6 +83,8 @@ export {
   configurePdfjsAssets,
   getPdfjsAssetsConfig,
   inspectSourcePdfPages,
+  type IRenderPdfPageToCanvasOptions,
+  renderPdfPageToCanvas,
   renderSourcePdfPageToCanvas,
 } from './views/canvas/pdf-bg-renderer';
 export { default as PdfsUIEnUS } from './locale/en-US';

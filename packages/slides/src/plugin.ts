@@ -1,5 +1,6 @@
 import {
   type Dependency,
+  DependentOn,
   ICommandService,
   Inject,
   Injector,
@@ -155,5 +156,61 @@ export class UniverSlidesPlugin extends Plugin {
     for (const cmd of commands) {
       this.disposeWithMe(this._commandService.registerCommand(cmd));
     }
+  }
+}
+
+@DependentOn(UniverSlidesPlugin)
+export class UniverSlidesTablePlugin extends Plugin {
+  static override pluginName = 'UNIVER_SLIDES_TABLE_PLUGIN';
+  static override packageName = '@yudaocode/univer-slides';
+  static override type = UniverInstanceType.UNIVER_SLIDE;
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSlidesPlugin)
+export class UniverSlidesChartPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SLIDES_CHART_PLUGIN';
+  static override packageName = '@yudaocode/univer-slides';
+  static override type = UniverInstanceType.UNIVER_SLIDE;
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSlidesPlugin)
+export class UniverSlidesPrintPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SLIDES_PRINT_PLUGIN';
+  static override packageName = '@yudaocode/univer-slides';
+  static override type = UniverInstanceType.UNIVER_SLIDE;
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSlidesPlugin)
+export class UniverSlidesThreadCommentPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SLIDES_THREAD_COMMENT_PLUGIN';
+  static override packageName = '@yudaocode/univer-slides';
+  static override type = UniverInstanceType.UNIVER_SLIDE;
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
   }
 }

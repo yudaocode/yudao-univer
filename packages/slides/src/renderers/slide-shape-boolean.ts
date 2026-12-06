@@ -367,6 +367,48 @@ export function shapeElementToPolygons(el: ISlideElement): IPoint2D[][] {
     }
   }
 
+  if (el.type === 'text' && el.text && el.text.trim().length > 0) {
+    const fs = Math.max(8, el.fontSize ?? 20);
+    const lines = el.text.split(/\r?\n/);
+    const lineH = fs * (el.lineHeight ?? 1.25);
+    const totalH = lines.length * lineH;
+    const startY =
+      el.verticalAlign === 'middle'
+        ? el.y + Math.max(2, (el.height - totalH) / 2)
+        : el.verticalAlign === 'bottom'
+          ? el.y + Math.max(2, el.height - totalH - 4)
+          : el.y + 4;
+    const glyphRings: IPoint2D[][] = [];
+    lines.forEach((line, lineIdx) => {
+      const chars = Array.from(line);
+      const charAdvance = fs * 0.62;
+      const lineW = chars.length * charAdvance;
+      let cursorX =
+        el.align === 'center'
+          ? el.x + (el.width - lineW) / 2
+          : el.align === 'right'
+            ? el.x + el.width - lineW - 4
+            : el.x + 4;
+      const glyphTop = startY + lineIdx * lineH + fs * 0.12;
+      const glyphH = fs * 0.78;
+      for (const ch of chars) {
+        if (ch.trim().length > 0) {
+          const gw = Math.max(2, charAdvance * 0.8);
+          glyphRings.push(
+            [
+              { x: cursorX, y: glyphTop },
+              { x: cursorX + gw, y: glyphTop },
+              { x: cursorX + gw, y: glyphTop + glyphH },
+              { x: cursorX, y: glyphTop + glyphH },
+            ].map((p) => rotatePoint(p, cx, cy, rot))
+          );
+        }
+        cursorX += charAdvance;
+      }
+    });
+    if (glyphRings.length > 0) return glyphRings;
+  }
+
   // Fallback rectangle for generic box
   return [
     [
@@ -832,6 +874,8 @@ export function computePolygonBoolean(
     let keep = false;
     if (mode === 'union' || mode === 'fragment') {
       keep = membership.some(Boolean);
+    } else if (mode === 'combine') {
+      keep = membership.filter(Boolean).length % 2 === 1;
     } else if (mode === 'intersect') {
       keep = membership.every(Boolean);
     } else if (mode === 'subtract') {
@@ -1008,6 +1052,7 @@ export function mergeSlideShapes(
 
   const modeLabelMap: Record<SlideShapeBooleanMode, string> = {
     union: '联合形状',
+    combine: '组合形状',
     intersect: '相交形状',
     subtract: '剪除形状',
     fragment: '拆分片段',

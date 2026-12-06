@@ -95,6 +95,7 @@ const CHART_CHOICES: Array<{ kind: SlideChartType; label: string }> = [
 
 const BOOLEAN_MERGE_CHOICES: Array<{ mode: SlideShapeBooleanMode; label: string }> = [
   { mode: 'union', label: '联合 (Union)' },
+  { mode: 'combine', label: '组合 (Combine XOR)' },
   { mode: 'intersect', label: '相交 (Intersect)' },
   { mode: 'subtract', label: '剪除 (Subtract)' },
   { mode: 'fragment', label: '拆分 (Fragment)' },
@@ -267,8 +268,11 @@ export const SlidesCanvasStage: React.FC = () => {
     input.click();
   };
 
+  const isEditorEnabled = selection.editorEnabled !== false;
+
   const startDragMove = (e: React.MouseEvent, targetEl: ISlideElement) => {
     if (
+      !isEditorEnabled ||
       targetEl.locked ||
       selection.editingElementId === targetEl.id ||
       selection.editingTableCell?.elementId === targetEl.id
@@ -393,6 +397,7 @@ export const SlidesCanvasStage: React.FC = () => {
   };
 
   const startResize = (e: React.MouseEvent, el: ISlideElement, dir: ResizeHandleDir) => {
+    if (!isEditorEnabled) return;
     e.stopPropagation();
     e.preventDefault();
     const startX = e.clientX;
@@ -1248,6 +1253,7 @@ export const SlidesCanvasStage: React.FC = () => {
           return;
         }
         if (
+          isEditorEnabled &&
           (e.key === 'Delete' || e.key === 'Backspace') &&
           !selection.editingElementId &&
           !selection.editingTableCell &&
@@ -1276,6 +1282,7 @@ export const SlidesCanvasStage: React.FC = () => {
       }}
     >
       {/* Top Quick-Insert & Presentation Toolbar */}
+      {isEditorEnabled ? (
       <div className="univer-slides-quick-toolbar">
         <div className="univer-slides-toolbar-group">
           <button
@@ -1834,6 +1841,25 @@ export const SlidesCanvasStage: React.FC = () => {
           </button>
         </div>
       </div>
+      ) : (
+        <div className="univer-slides-quick-toolbar univer-slides-viewer-toolbar" data-viewer-mode="true">
+          <span className="univer-slides-viewer-badge">只读浏览模式 (Viewer Mode)</span>
+          <div className="univer-slides-toolbar-group">
+            <button
+              type="button"
+              className="univer-slides-tool-btn is-accent"
+              onClick={() =>
+                commandService.executeCommand(StartSlideShowOperation.id, {
+                  mode: 'fullscreen',
+                  fromStart: true,
+                })
+              }
+            >
+              <span>从头放映</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Master View Mode Banner */}
       {isMasterMode && (

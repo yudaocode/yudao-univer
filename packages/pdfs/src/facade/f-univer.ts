@@ -54,6 +54,19 @@ export interface IImportPdfToUnitIdOptions extends IImportPdfToSnapshotOptions {
   makeCurrent?: boolean;
 }
 
+export interface ISnapshotBlockJson {
+  unitId: string;
+  type: UniverInstanceType;
+  version: number;
+  snapshot: IPdfUnitData;
+  blocks: Record<string, unknown>;
+}
+
+export type ISnapshotBlockJsonResponse =
+  | ISnapshotBlockJson
+  | { snapshot: IPdfUnitData; blocks?: Record<string, unknown> }
+  | IPdfUnitData;
+
 export type PdfAppendSource = File | Blob | Uint8Array | ArrayBuffer | string | IPdfUnitData;
 
 function isBinaryOrSnapshotAppendSource(val: unknown): val is File | Blob | Uint8Array | ArrayBuffer | IPdfUnitData {
@@ -214,9 +227,19 @@ export interface IFUniverPdfsMixin {
   ): Promise<Uint8Array>;
 
   /**
-   * Returns built-in neutral & accent table theme presets for `FPdfTable.applyThemePreset()`.
+   * Returns built-in neutral & accent table theme presets for `FPdfTable.setTheme()`.
    */
-  getPdfTableThemePresets(): IPdfTableThemePreset[];
+  getPdfTableThemePresets(): ReadonlyArray<Readonly<IPdfTableThemePreset>>;
+
+  /**
+   * Encodes an `IPdfUnitData` snapshot into exchange-compatible `ISnapshotBlockJson`.
+   */
+  transformPdfDataToSnapshotJsonAsync(pdfData: IPdfUnitData): Promise<ISnapshotBlockJson>;
+
+  /**
+   * Decodes exchange-compatible `ISnapshotBlockJsonResponse` back into a normalized `IPdfUnitData` snapshot.
+   */
+  transformSnapshotJsonToPdfDataAsync(json: ISnapshotBlockJsonResponse): Promise<IPdfUnitData>;
 }
 
 export class FUniverPdfsMixin extends FUniver implements IFUniverPdfsMixin {
@@ -720,6 +743,40 @@ export class FUniverPdfsMixin extends FUniver implements IFUniverPdfsMixin {
 
   override getPdfTableThemePresets(): IPdfTableThemePreset[] {
     return Tools.deepClone([...PDF_TABLE_THEME_PRESETS]);
+  }
+
+  override async transformPdfDataToSnapshotJsonAsync(
+    pdfData: IPdfUnitData
+  ): Promise<ISnapshotBlockJson> {
+    const cloned = createDefaultPdfUnitData(Tools.deepClone(pdfData));
+    const blocks: Record<string, unknown> = {};
+    for (const pid of cloned.document.pageOrder) {
+      blocks[`page:${pid}`] = {
+        page: Tools.deepClone(cloned.document.pages[pid]),
+        elements: Tools.deepClone(cloned.editState.elementsByPage[pid] ?? {}),
+        elementOrder: [...(cloned.editState.elementOrderByPage[pid] ?? [])],
+      };
+    }
+    return {
+      unitId: cloned.id,
+      type: UniverInstanceType.UNIVER_PDF,
+      version: cloned.schemaVersion ?? 1,
+      snapshot: cloned,
+      blocks,
+    };
+  }
+
+  override async transformSnapshotJsonToPdfDataAsync(
+    json: ISnapshotBlockJsonResponse
+  ): Promise<IPdfUnitData> {
+    if (!json || typeof json !== 'object') {
+      throw new Error('[UniverPdfs] Invalid snapshot JSON passed to transformSnapshotJsonToPdfDataAsync().');
+    }
+    const rawSnapshot =
+      'snapshot' in json && json.snapshot && typeof json.snapshot === 'object'
+        ? (json.snapshot as Partial<IPdfUnitData>)
+        : (json as Partial<IPdfUnitData>);
+    return createDefaultPdfUnitData(Tools.deepClone(rawSnapshot));
   }
 }
 

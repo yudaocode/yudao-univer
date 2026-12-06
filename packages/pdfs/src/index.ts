@@ -461,7 +461,15 @@ export {
   type IPdfUnitPropsPatch,
   PdfUnitModel,
 } from './models/pdf-unit-model';
-export { type IUniverPdfsConfig, UNIVER_PDFS_PLUGIN_NAME, UniverPdfsPlugin } from './plugin';
+export {
+  type IUniverPdfsConfig,
+  UNIVER_PDF_EDITOR_PLUGIN_NAME,
+  UNIVER_PDFS_EXCHANGE_CLIENT_PLUGIN_NAME,
+  UNIVER_PDFS_PLUGIN_NAME,
+  UniverPdfEditorPlugin,
+  UniverPdfsExchangeClientPlugin,
+  UniverPdfsPlugin,
+} from './plugin';
 export {
   buildOverlayImportCandidateSnapshot,
   computePdfPayloadDigest,

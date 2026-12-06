@@ -9,6 +9,7 @@ import {
   UndoCommand,
   UniverInstanceType,
 } from '@univerjs/core';
+import { FBase as FCoreBase } from '@univerjs/core/facade';
 import {
   AddBaseFieldCommand,
   AddBaseRecordCommand,
@@ -16,7 +17,9 @@ import {
   AddBaseTableCommand,
   AddBaseViewCommand,
   applyBaseRowReadScope,
+  assertValidBaseTableName,
   type BaseCellValue,
+  BaseEventSource,
   type BaseFieldType,
   type BaseUnitModel,
   type BaseViewType,
@@ -47,24 +50,33 @@ import {
   type IBaseHierarchicalListResult,
   type IBasePdfExportOptions,
   type IBasePivotComputedResult,
+  type IBasePivotViewConfig,
   type IBasePrintOptions,
+  type IBaseRecord,
   type IBaseRecordComment,
   type IBaseRowScopeContext,
+  type IBaseSchemaSnapshot,
   type IBaseSharedViewAccessResult,
   type IBaseSharedViewBundle,
   type IBaseShareVerifyCredentials,
+  type IBaseSnapshot,
   type IBaseTable,
+  type IBaseTableSchemaSnapshot,
   type IBaseUnitData,
   type IBaseView,
   type IBaseViewQueryOverrides,
   type IBaseViewQueryResult,
   type IBaseViewShareConfig,
+  type ITableSnapshot,
   ReplaceBaseSnapshotCommand,
   ReplyBaseRecordCommentCommand,
   ResolveBaseRecordCommentCommand,
+  resolveTableFormulaName,
+  resolveTableHierarchyFieldId,
   SaveBaseAutomationRuleCommand,
   SetActiveBaseTableCommand,
   SetActiveBaseViewCommand,
+  SetBaseNameCommand,
   SubmitBaseFormResponseCommand,
   ToggleBaseAutomationRuleCommand,
   TriggerBaseAutomationCommand,
@@ -78,6 +90,7 @@ import {
 import {
   FBaseDashboard,
   FBasePermission,
+  FBasePivotView,
   FBaseTable,
 } from './f-base-entities';
 
@@ -93,16 +106,37 @@ export interface IOpenBaseSharedViewResult extends IBaseSharedViewAccessResult {
   sharedBase: FBase | null;
 }
 
-export class FBase {
+export interface IInsertBaseTableOptions {
+  index?: number;
+  primaryFieldName?: string;
+  table?: Partial<Omit<ITableSnapshot, 'name'>>;
+}
+
+export interface IDuplicateBaseTableOptions {
+  includeRecords?: boolean;
+  regenerateViewIds?: boolean;
+}
+
+export class FBase extends FCoreBase {
   constructor(
     private readonly _baseModel: BaseUnitModel,
     @Inject(Injector) private readonly _injector: Injector,
     @ICommandService private readonly _commandService: ICommandService,
     @IUniverInstanceService private readonly _instanceService: IUniverInstanceService
-  ) {}
+  ) {
+    super();
+  }
+
+  override ensureNotDisposed(): void {
+    super.ensureNotDisposed();
+  }
 
   getId(): string {
     return this._baseModel.getUnitId();
+  }
+
+  getBase(): BaseUnitModel {
+    return this._baseModel;
   }
 
   getModel(): BaseUnitModel {
@@ -113,12 +147,53 @@ export class FBase {
     return this._baseModel.getName();
   }
 
-  setName(name: string): void {
-    this._baseModel.setName(name);
+  setName(name: string): this {
+    this._commandService.syncExecuteCommand(SetBaseNameCommand.id, {
+      unitId: this.getId(),
+      name,
+    });
+    return this;
+  }
+
+  save(): IBaseSnapshot {
+    return this._baseModel.save();
   }
 
   getSnapshot(): IBaseUnitData {
     return this._baseModel.save();
+  }
+
+  getSchema(): IBaseSchemaSnapshot {
+    const snap = this._baseModel.getSnapshot();
+    const tables: Record<string, IBaseTableSchemaSnapshot> = {};
+    for (const tid of snap.tableOrder) {
+      const tbl = snap.tables[tid];
+      if (!tbl) continue;
+      tables[tid] = {
+        id: tbl.id,
+        name: tbl.name,
+        formulaName: resolveTableFormulaName(tbl),
+        description: tbl.description,
+        icon: tbl.icon,
+        primaryFieldId: tbl.primaryFieldId,
+        hierarchyFieldId: resolveTableHierarchyFieldId(tbl),
+        fieldOrder: [...tbl.fieldOrder],
+        fields: Tools.deepClone(tbl.fields),
+        viewOrder: [...tbl.viewOrder],
+        views: Tools.deepClone(tbl.views),
+        recordCount: tbl.recordOrder.length,
+      };
+    }
+    return {
+      id: snap.id,
+      name: snap.name,
+      schemaVersion: snap.schemaVersion,
+      tableOrder: [...snap.tableOrder],
+      tables,
+      externalReferences: snap.externalReferences
+        ? Tools.deepClone(snap.externalReferences)
+        : undefined,
+    };
   }
 
   loadSnapshot(snapshot: IBaseUnitData): boolean {
@@ -128,8 +203,10 @@ export class FBase {
     });
   }
 
-  getTables(): IBaseTable[] {
-    return Tools.deepClone(this._baseModel.getTables());
+  getTables(): FBaseTable[] {
+    return this._baseModel
+      .getTables()
+      .map((t) => new FBaseTable(this._baseModel, this._commandService, t.id));
   }
 
   getTable(tableId: string): IBaseTable | undefined {
@@ -143,6 +220,13 @@ export class FBase {
     return new FBaseTable(this._baseModel, this._commandService, tableId);
   }
 
+  getTableByName(displayName: string): FBaseTable | null {
+    const trimmed = displayName.trim();
+    const tbl = this._baseModel.getTables().find((t) => t.name === trimmed || t.name === displayName);
+    if (!tbl) return null;
+    return new FBaseTable(this._baseModel, this._commandService, tbl.id);
+  }
+
   getActiveTable(): FBaseTable | null {
     const tbl = this._baseModel.getActiveTable();
     if (!tbl) return null;
@@ -150,9 +234,106 @@ export class FBase {
   }
 
   getTableEntities(): FBaseTable[] {
-    return this._baseModel
-      .getTables()
-      .map((t) => new FBaseTable(this._baseModel, this._commandService, t.id));
+    return this.getTables();
+  }
+
+  insertTable(displayName: string, options?: IInsertBaseTableOptions): FBaseTable {
+    if (this.isSharedReadOnly()) {
+      throw new Error('[UniverBases] Cannot insert table into a read-only shared Base.');
+    }
+    const existingNames = this._baseModel.getTables().map((t) => t.name);
+    assertValidBaseTableName(displayName, existingNames);
+
+    let createdId = '';
+    const ok = this._commandService.syncExecuteCommand(AddBaseTableCommand.id, {
+      unitId: this.getId(),
+      tableId: options?.table?.id,
+      name: displayName.trim(),
+      formulaName: options?.table?.formulaName,
+      description: options?.table?.description,
+      icon: options?.table?.icon,
+      index: options?.index,
+      primaryFieldName: options?.primaryFieldName,
+      emptyRecords: !options?.table?.records,
+      defaultViewName: 'Grid',
+      tableSnapshot: options?.table ? Tools.deepClone(options.table) : undefined,
+      makeActive: this._baseModel.getTables().length === 0,
+      source: BaseEventSource.Facade,
+      onCreated: (tid: string) => {
+        createdId = tid;
+      },
+    });
+    if (!ok || !createdId) {
+      throw new Error(`[UniverBases] Failed to insert table "${displayName}".`);
+    }
+    return new FBaseTable(this._baseModel, this._commandService, createdId);
+  }
+
+  duplicateTable(
+    tableOrId: FBaseTable | string,
+    options?: IDuplicateBaseTableOptions
+  ): FBaseTable {
+    const srcId = typeof tableOrId === 'string' ? tableOrId : tableOrId.getId();
+    const src = this._baseModel.getTable(srcId);
+    if (!src) {
+      throw new Error(`[UniverBases] Source table "${srcId}" does not exist.`);
+    }
+
+    const cloned = Tools.deepClone(src);
+    const nextName = this._baseModel.uniqueTableName(`${src.name} Copy`);
+    const nextId = `tbl_${generateRandomId(6)}`;
+    cloned.id = nextId;
+    cloned.name = nextName;
+    delete cloned.formulaName;
+
+    if (options?.includeRecords === false) {
+      cloned.records = {};
+      cloned.recordOrder = [];
+      cloned.nextAutoNumber = 1;
+    } else {
+      const remappedRecords: Record<string, IBaseRecord> = {};
+      const remappedOrder: string[] = [];
+      for (const rid of cloned.recordOrder) {
+        const rec = cloned.records[rid];
+        if (!rec) continue;
+        const newRecId = `rec_${generateRandomId(6)}`;
+        const clonedCells = Tools.deepClone(rec.cells);
+        remappedRecords[newRecId] = {
+          ...rec,
+          id: newRecId,
+          cells: clonedCells,
+          values: clonedCells,
+        };
+        remappedOrder.push(newRecId);
+      }
+      cloned.records = remappedRecords;
+      cloned.recordOrder = remappedOrder;
+    }
+
+    if (options?.regenerateViewIds !== false) {
+      const remappedViews: Record<string, IBaseView> = {};
+      const remappedViewOrder: string[] = [];
+      let nextActiveViewId = '';
+      for (const vid of cloned.viewOrder) {
+        const vw = cloned.views[vid];
+        if (!vw) continue;
+        const newVid = `vw_${generateRandomId(6)}`;
+        remappedViews[newVid] = { ...vw, id: newVid };
+        remappedViewOrder.push(newVid);
+        if (vid === cloned.activeViewId) {
+          nextActiveViewId = newVid;
+        }
+      }
+      cloned.views = remappedViews;
+      cloned.viewOrder = remappedViewOrder;
+      cloned.activeViewId = nextActiveViewId || remappedViewOrder[0] || '';
+    }
+
+    const srcIdx = this._baseModel.getSnapshot().tableOrder.indexOf(srcId);
+    return this.insertTable(nextName, {
+      index: srcIdx >= 0 ? srcIdx + 1 : undefined,
+      table: cloned,
+    });
   }
 
   getDashboards(): FBaseDashboard[] {
@@ -173,11 +354,16 @@ export class FBase {
     return new FBaseDashboard(this._baseModel, this._commandService, active.id);
   }
 
-  createDashboard(name: string, options?: { dashboardId?: string; makeActive?: boolean }): FBaseDashboard {
+  createDashboard(
+    name: string,
+    options?: { id?: string; dashboardId?: string; index?: number; makeActive?: boolean }
+  ): FBaseDashboard {
     let createdId = '';
+    const requestedId = options?.id ?? options?.dashboardId;
     const ok = this._commandService.syncExecuteCommand(CreateBaseDashboardCommand.id, {
       unitId: this.getId(),
-      dashboardId: options?.dashboardId,
+      dashboardId: requestedId,
+      index: options?.index,
       name: name.trim() || '新建仪表盘',
       makeActive: options?.makeActive !== false,
       onCreated: (did: string) => {
@@ -188,6 +374,68 @@ export class FBase {
       throw new Error(`[UniverBases] Failed to create dashboard "${name}".`);
     }
     return new FBaseDashboard(this._baseModel, this._commandService, createdId);
+  }
+
+  createPivotView(
+    name: string,
+    tableId: string,
+    options?: {
+      id?: string;
+      viewId?: string;
+      index?: number;
+      makeActive?: boolean;
+      config?: Partial<IBasePivotViewConfig>;
+      view?: Partial<IBaseView>;
+    }
+  ): FBasePivotView {
+    const tbl = this.getTableById(tableId);
+    if (!tbl) {
+      throw new Error(`[UniverBases] Table "${tableId}" does not exist.`);
+    }
+    const created = tbl.createView(name, 'pivot', {
+      id: options?.id ?? options?.viewId,
+      index: options?.index,
+      makeActive: options?.makeActive ?? false,
+      view: {
+        ...(options?.view ?? {}),
+        ...(options?.config
+          ? {
+              pivotConfig: options.config as IBasePivotViewConfig,
+              config: options.config as IBasePivotViewConfig,
+            }
+          : {}),
+      },
+    });
+    if (created instanceof FBasePivotView) {
+      return created;
+    }
+    const asPivot = created.asPivotView();
+    if (!asPivot) {
+      throw new Error(`[UniverBases] Failed to create Pivot View "${name}".`);
+    }
+    return asPivot;
+  }
+
+  getPivotView(tableId: string, viewId: string): FBasePivotView | null {
+    const tbl = this.getTableById(tableId);
+    const vw = tbl?.getViewById(viewId);
+    if (!vw || vw.getType() !== 'pivot') return null;
+    return vw instanceof FBasePivotView ? vw : vw.asPivotView();
+  }
+
+  getPivotViews(tableId: string): FBasePivotView[] {
+    const tbl = this.getTableById(tableId);
+    if (!tbl) return [];
+    const out: FBasePivotView[] = [];
+    for (const v of tbl.getViews()) {
+      if (v instanceof FBasePivotView) {
+        out.push(v);
+      } else if (v.getType() === 'pivot') {
+        const pv = v.asPivotView();
+        if (pv) out.push(pv);
+      }
+    }
+    return out;
   }
 
   getPermission(): FBasePermission {
@@ -231,7 +479,10 @@ export class FBase {
     return ok ? createdId : null;
   }
 
-  updateTable(tableId: string, patch: { name?: string; description?: string; icon?: string }): boolean {
+  updateTable(
+    tableId: string,
+    patch: { name?: string; description?: string; icon?: string }
+  ): boolean {
     if (this.isSharedReadOnly()) return false;
     return this._commandService.syncExecuteCommand(UpdateBaseTableCommand.id, {
       unitId: this.getId(),
@@ -240,11 +491,13 @@ export class FBase {
     });
   }
 
-  deleteTable(tableId: string): boolean {
+  deleteTable(tableOrId: FBaseTable | string): boolean {
     if (this.isSharedReadOnly()) return false;
+    const tableId = typeof tableOrId === 'string' ? tableOrId : tableOrId.getId();
     return this._commandService.syncExecuteCommand(DeleteBaseTableCommand.id, {
       unitId: this.getId(),
       tableId,
+      allowEmptyTables: true,
     });
   }
 

@@ -354,64 +354,68 @@ export const SlidesLeftSidebar: React.FC = () => {
     );
   }
 
+  const isEditorEnabled = selection.editorEnabled !== false;
+
   return (
-    <div className="univer-slides-left-sidebar">
-      <div className="univer-slides-sorter-header">
-        <div className="univer-slides-new-btn-group">
+    <div className="univer-slides-left-sidebar" data-viewer-mode={!isEditorEnabled ? 'true' : undefined}>
+      {isEditorEnabled && (
+        <div className="univer-slides-sorter-header">
+          <div className="univer-slides-new-btn-group">
+            <button
+              type="button"
+              className="univer-slides-primary-btn"
+              onClick={() => handleAddSlide('titleAndContent')}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
+                <path d="M8 3V13M3 8H13" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+              <span>新建幻灯片</span>
+            </button>
+            <button
+              type="button"
+              className="univer-slides-split-caret"
+              title="选择版式新建幻灯片"
+              onClick={() => setLayoutMenuOpen((v) => !v)}
+            >
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor">
+                <path d="M4 6L8 10L12 6" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          </div>
+
           <button
             type="button"
-            className="univer-slides-primary-btn"
-            onClick={() => handleAddSlide('titleAndContent')}
+            className="univer-slides-sec-add-btn"
+            title="新建章节分组"
+            onClick={handleAddSection}
           >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
-              <path d="M8 3V13M3 8H13" strokeWidth="1.6" strokeLinecap="round" />
+              <path d="M2 4.2H6L7.4 5.6H14V12.5H2V4.2Z" strokeWidth="1.3" strokeLinejoin="round" />
             </svg>
-            <span>新建幻灯片</span>
+            <span>章节分组</span>
           </button>
+
           <button
             type="button"
-            className="univer-slides-split-caret"
-            title="选择版式新建幻灯片"
-            onClick={() => setLayoutMenuOpen((v) => !v)}
+            className="univer-slides-sec-add-btn"
+            title="进入母版与版式可视化编辑视图"
+            onClick={() =>
+              selectionService.setMasterViewOpen(true, {
+                masterId: snapshot.masters[0]?.id ?? 'master-default',
+                layoutId: null,
+              })
+            }
           >
-            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor">
-              <path d="M4 6L8 10L12 6" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
+              <rect x="2" y="2.5" width="12" height="11" rx="1.4" strokeWidth="1.3" />
+              <path d="M2 6H14M6 6V13.5" strokeWidth="1.2" />
             </svg>
+            <span>母版</span>
           </button>
         </div>
+      )}
 
-        <button
-          type="button"
-          className="univer-slides-sec-add-btn"
-          title="新建章节分组"
-          onClick={handleAddSection}
-        >
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
-            <path d="M2 4.2H6L7.4 5.6H14V12.5H2V4.2Z" strokeWidth="1.3" strokeLinejoin="round" />
-          </svg>
-          <span>章节分组</span>
-        </button>
-
-        <button
-          type="button"
-          className="univer-slides-sec-add-btn"
-          title="进入母版与版式可视化编辑视图"
-          onClick={() =>
-            selectionService.setMasterViewOpen(true, {
-              masterId: snapshot.masters[0]?.id ?? 'master-default',
-              layoutId: null,
-            })
-          }
-        >
-          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.4" strokeWidth="1.3" />
-            <path d="M2 6H14M6 6V13.5" strokeWidth="1.2" />
-          </svg>
-          <span>母版</span>
-        </button>
-      </div>
-
-      {layoutMenuOpen && (
+      {isEditorEnabled && layoutMenuOpen && (
         <div className="univer-slides-layout-chooser">
           {LAYOUT_OPTIONS.map((opt) => (
             <button

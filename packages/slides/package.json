@@ -1,6 +1,6 @@
 {
   "name": "@yudaocode/univer-slides",
-  "version": "1.6.301",
+  "version": "1.6.302",
   "description": "Univer Slides presentation unit model, PPTX OpenXML bidirectional codec, dataset template engine, speaker notes, animations, and vector PDF exporter",
   "license": "Apache-2.0",
   "homepage": "https://github.com/yudaocode/yudao-univer#readme",
@@ -42,6 +42,16 @@
       "types": "./lib/types/facade/index.d.ts",
       "import": "./lib/es/facade/index.js",
       "require": "./lib/cjs/facade/index.js"
+    },
+    "./locale/zh-CN": {
+      "types": "./lib/types/locale/zh-CN.d.ts",
+      "import": "./lib/es/locale/zh-CN.js",
+      "require": "./lib/cjs/locale/zh-CN.js"
+    },
+    "./locale/en-US": {
+      "types": "./lib/types/locale/en-US.d.ts",
+      "import": "./lib/es/locale/en-US.js",
+      "require": "./lib/cjs/locale/en-US.js"
     },
     "./package.json": "./package.json"
   },

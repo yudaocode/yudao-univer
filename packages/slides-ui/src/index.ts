@@ -1,4 +1,4 @@
-export const VERSION = '1.6.301';
+export const VERSION = '1.6.302';
 
 export * from './icons/slides-icons';
 export * from './operations/slides-ui.operation';
@@ -11,4 +11,5 @@ export * from './views/stage/SlidesCanvasStage';
 export * from './views/inspector/SlidesInspectorPanel';
 export * from './views/footer/SlidesStatusBar';
 export * from './views/presenter/SlidesPresenterModal';
+export { MergeSlideShapesCommand } from '@yudaocode/univer-slides';
 export * from './plugin';

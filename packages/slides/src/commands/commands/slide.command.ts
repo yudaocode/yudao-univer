@@ -43,6 +43,7 @@ import {
   type ISlideMaster,
   type ISlideMediaElement,
   type ISlidePage,
+  type ISlidePageSize,
   type ISlidePlaceholderSlot,
   type ISlideSection,
   type ISlideShapeElement,
@@ -60,6 +61,7 @@ import {
   type ISlideTheme,
   type ISlideTransition,
   type ISlideUnitData,
+  mapInternalSizeToPageSize,
   SLIDE_SIZE_PRESETS,
   type SlideElementType,
   type SlideLayoutType,
@@ -134,16 +136,20 @@ export function createDefaultSlideElement(
   const accent1 = theme?.colors.accent1 ?? '#2563eb';
   const accent2 = theme?.colors.accent2 ?? '#0ea5e9';
   const textColor = theme?.colors.text ?? '#0f172a';
-  const baseExtras: Pick<
-    ISlideElementBase,
-    'morphName' | 'action' | 'altText' | 'isDecorative' | 'locked' | 'hidden'
-  > = {
+  const baseExtras: Partial<ISlideElementBase> = {
+    ...(partial?.description !== undefined ? { description: partial.description } : {}),
     ...(partial?.morphName ? { morphName: partial.morphName } : {}),
     ...(partial?.action ? { action: Tools.deepClone(partial.action) } : {}),
     ...(partial?.altText !== undefined ? { altText: partial.altText } : {}),
     ...(partial?.isDecorative !== undefined ? { isDecorative: partial.isDecorative } : {}),
     ...(partial?.locked !== undefined ? { locked: partial.locked } : {}),
     ...(partial?.hidden !== undefined ? { hidden: partial.hidden } : {}),
+    ...(partial?.visible !== undefined ? { visible: partial.visible } : {}),
+    ...(partial?.selectable !== undefined ? { selectable: partial.selectable } : {}),
+    ...(partial?.transform ? { transform: Tools.deepClone(partial.transform) } : {}),
+    ...(partial?.shapeData ? { shapeData: Tools.deepClone(partial.shapeData) } : {}),
+    ...(partial?.placeholder ? { placeholder: Tools.deepClone(partial.placeholder) } : {}),
+    ...(partial?.custom !== undefined ? { custom: Tools.deepClone(partial.custom) } : {}),
   };
 
   switch (elementType) {
@@ -198,6 +204,7 @@ export function createDefaultSlideElement(
         rotation: p.rotation ?? 0,
         opacity: p.opacity ?? 1,
         fillColor: p.fillColor ?? accent1,
+        ...(p.fillOpacity !== undefined ? { fillOpacity: p.fillOpacity } : {}),
         ...(p.gradientFrom ? { gradientFrom: p.gradientFrom } : {}),
         ...(p.gradientTo ? { gradientTo: p.gradientTo } : {}),
         strokeColor: p.strokeColor ?? primary,
@@ -225,7 +232,8 @@ export function createDefaultSlideElement(
         id,
         type: 'connector',
         name: p.name ?? '连接线',
-        connectorType: p.connectorType ?? 'elbow',
+        connectorType: p.connectorType ?? p.routing ?? 'elbow',
+        ...(p.routing ? { routing: p.routing } : {}),
         x,
         y,
         width,
@@ -236,6 +244,8 @@ export function createDefaultSlideElement(
         endY: p.endY ?? y + height,
         ...(p.fromElementId ? { fromElementId: p.fromElementId } : {}),
         ...(p.toElementId ? { toElementId: p.toElementId } : {}),
+        ...(p.fromPort ? { fromPort: p.fromPort } : {}),
+        ...(p.toPort ? { toPort: p.toPort } : {}),
         startArrow: p.startArrow ?? false,
         endArrow: p.endArrow ?? true,
         strokeColor: p.strokeColor ?? accent1,
@@ -262,9 +272,12 @@ export function createDefaultSlideElement(
         rotation: p.rotation ?? 0,
         opacity: p.opacity ?? 1,
         src: p.src ?? fallbackSrc,
+        ...(p.imageSourceType !== undefined ? { imageSourceType: p.imageSourceType } : {}),
         ...(p.svgContent ? { svgContent: p.svgContent } : {}),
         fit: p.fit ?? 'contain',
         ...(p.crop ? { crop: { ...p.crop } } : {}),
+        ...(p.prstGeom ? { prstGeom: p.prstGeom } : {}),
+        ...(p.adjustValues ? { adjustValues: { ...p.adjustValues } } : {}),
         borderRadius: p.borderRadius ?? 6,
         ...(p.altText ? { altText: p.altText } : {}),
       };
@@ -305,6 +318,12 @@ export function createDefaultSlideElement(
         headerColor: p.headerColor ?? '#ffffff',
         borderColor: p.borderColor ?? '#cbd5e1',
         zebraBg: p.zebraBg ?? '#f8fafc',
+        ...(p.tableId ? { tableId: p.tableId } : {}),
+        ...(p.rotation !== undefined ? { rotation: p.rotation } : {}),
+        ...(p.styleId !== undefined ? { styleId: p.styleId } : {}),
+        ...(p.options ? { options: Tools.deepClone(p.options) } : {}),
+        ...(p.tableOptions ? { tableOptions: Tools.deepClone(p.tableOptions) } : {}),
+        ...(p.frozenTheme ? { frozenTheme: Tools.deepClone(p.frozenTheme) } : {}),
         ...(p.datasetLoopCode ? { datasetLoopCode: p.datasetLoopCode } : {}),
       };
     }
@@ -321,6 +340,9 @@ export function createDefaultSlideElement(
         height: p.height ?? 320,
         chartType: p.chartType ?? 'column',
         title: p.title ?? '季度核心指标对比',
+        ...(p.chartId ? { chartId: p.chartId } : {}),
+        ...(p.subtitle !== undefined ? { subtitle: p.subtitle } : {}),
+        ...(p.rotation !== undefined ? { rotation: p.rotation } : {}),
         categories: p.categories ? [...p.categories] : ['Q1', 'Q2', 'Q3', 'Q4'],
         series: p.series
           ? Tools.deepClone(p.series)
@@ -330,8 +352,10 @@ export function createDefaultSlideElement(
             ],
         ...(p.colors ? { colors: [...p.colors] } : {}),
         showLegend: p.showLegend ?? true,
+        ...(p.legendPosition ? { legendPosition: p.legendPosition } : {}),
         showGrid: p.showGrid ?? true,
         showValues: p.showValues ?? true,
+        ...(p.chartInfo ? { chartInfo: Tools.deepClone(p.chartInfo) } : {}),
         ...(p.datasetCode ? { datasetCode: p.datasetCode } : {}),
         ...(p.categoryField ? { categoryField: p.categoryField } : {}),
         ...(p.valueFields ? { valueFields: Tools.deepClone(p.valueFields) } : {}),
@@ -357,6 +381,8 @@ export function createDefaultSlideElement(
               { id: `sa-${generateRandomId(4)}`, title: '架构设计', subtitle: '模型与指标定义' },
               { id: `sa-${generateRandomId(4)}`, title: '敏捷交付', subtitle: '自动化验证上线' },
             ],
+        ...(p.rotation !== undefined ? { rotation: p.rotation } : {}),
+        ...(p.smartArtData ? { smartArtData: Tools.deepClone(p.smartArtData) } : {}),
         ...(p.accentColor ? { accentColor: p.accentColor } : {}),
       };
     }
@@ -488,12 +514,16 @@ export const AddSlidePageCommand: ICommand<IAddSlidePageCommandParams> = {
       : createElementsFromLayout(layout, next.theme, next.slideSize);
 
     const slideId = params?.slide?.id || `slide-${generateRandomId(6)}`;
+    const resolvedSlideTitle =
+      params?.title ?? params?.slide?.title ?? params?.slide?.name ?? `幻灯片 ${next.slideOrder.length + 1}`;
     const newSlide: ISlidePage = {
       id: slideId,
-      title: params?.title ?? params?.slide?.title ?? `幻灯片 ${next.slideOrder.length + 1}`,
+      title: resolvedSlideTitle,
+      name: params?.slide?.name ?? resolvedSlideTitle,
       layoutId: layout.id,
       hidden: params?.slide?.hidden ?? false,
       showSlideNumber: params?.slide?.showSlideNumber ?? layout.type !== 'title',
+      showMasterSp: params?.slide?.showMasterSp ?? true,
       speakerNotes: params?.slide?.speakerNotes ?? '',
       background: params?.slide?.background
         ? Tools.deepClone(params.slide.background)
@@ -504,6 +534,9 @@ export const AddSlidePageCommand: ICommand<IAddSlidePageCommandParams> = {
       animations: params?.slide?.animations ? Tools.deepClone(params.slide.animations) : [],
       elementOrder: built.elementOrder,
       elements: built.elements,
+      ...(params?.slide?.pageSize ? { pageSize: Tools.deepClone(params.slide.pageSize) } : {}),
+      ...(params?.slide?.headerFooter ? { headerFooter: Tools.deepClone(params.slide.headerFooter) } : {}),
+      ...(params?.slide?.custom ? { custom: Tools.deepClone(params.slide.custom) } : {}),
     };
 
     next.slides[slideId] = newSlide;
@@ -703,12 +736,18 @@ export interface IUpdateSlidePagePropsCommandParams {
   applyLayoutPlaceholders?: boolean;
   patch: {
     title?: string;
+    name?: string;
     layoutId?: string | SlideLayoutType;
     hidden?: boolean;
     showSlideNumber?: boolean;
+    showMasterSp?: boolean;
+    pageSize?: ISlidePageSize | null;
     speakerNotes?: string;
+    clearSpeakerNotes?: boolean;
     background?: ISlideBackground;
+    clearBackground?: boolean;
     transition?: ISlideTransition;
+    clearTransition?: boolean;
   };
 }
 
@@ -735,6 +774,11 @@ export const UpdateSlidePagePropsCommand: ICommand<IUpdateSlidePagePropsCommandP
       if (!slide) continue;
       if (params.patch.title !== undefined && !params.applyToAllSlides) {
         slide.title = params.patch.title;
+        slide.name = params.patch.title;
+      }
+      if (params.patch.name !== undefined && !params.applyToAllSlides) {
+        slide.name = params.patch.name;
+        slide.title = params.patch.name;
       }
       if (params.patch.hidden !== undefined) {
         slide.hidden = params.patch.hidden;
@@ -742,13 +786,29 @@ export const UpdateSlidePagePropsCommand: ICommand<IUpdateSlidePagePropsCommandP
       if (params.patch.showSlideNumber !== undefined) {
         slide.showSlideNumber = params.patch.showSlideNumber;
       }
-      if (params.patch.speakerNotes !== undefined && !params.applyToAllSlides) {
+      if (params.patch.showMasterSp !== undefined) {
+        slide.showMasterSp = params.patch.showMasterSp;
+      }
+      if (params.patch.pageSize !== undefined) {
+        if (params.patch.pageSize === null) {
+          delete slide.pageSize;
+        } else {
+          slide.pageSize = Tools.deepClone(params.patch.pageSize);
+        }
+      }
+      if (params.patch.clearSpeakerNotes && !params.applyToAllSlides) {
+        slide.speakerNotes = '';
+      } else if (params.patch.speakerNotes !== undefined && !params.applyToAllSlides) {
         slide.speakerNotes = params.patch.speakerNotes;
       }
-      if (params.patch.background !== undefined) {
+      if (params.patch.clearBackground) {
+        delete slide.background;
+      } else if (params.patch.background !== undefined) {
         slide.background = Tools.deepClone(params.patch.background);
       }
-      if (params.patch.transition !== undefined) {
+      if (params.patch.clearTransition) {
+        delete slide.transition;
+      } else if (params.patch.transition !== undefined) {
         slide.transition = Tools.deepClone(params.patch.transition);
       }
       if (params.patch.layoutId !== undefined) {
@@ -1330,6 +1390,7 @@ export const SetSlideSizeCommand: ICommand<ISetSlideSizeCommandParams> = {
     const sx = nextSize.widthPt / prev.slideSize.widthPt;
     const sy = nextSize.heightPt / prev.slideSize.heightPt;
     next.slideSize = nextSize;
+    next.defaultPageSize = mapInternalSizeToPageSize(nextSize);
 
     if (params.scaleElements !== false && (Math.abs(sx - 1) > 0.001 || Math.abs(sy - 1) > 0.001)) {
       for (const slide of Object.values(next.slides)) {
@@ -2142,14 +2203,16 @@ export interface IMergeSlideShapesCommandParams {
   unitId?: string;
   slideId?: string;
   elementIds?: string[];
-  mode: SlideShapeBooleanMode;
+  mode?: SlideShapeBooleanMode;
+  operation?: SlideShapeBooleanMode;
 }
 
 export const MergeSlideShapesCommand: ICommand<IMergeSlideShapesCommandParams> = {
   id: 'slides.command.merge-shapes',
   type: CommandType.COMMAND,
   handler: (accessor, params) => {
-    if (!params?.mode) return false;
+    const effectiveMode = params?.mode ?? params?.operation;
+    if (!effectiveMode || !params) return false;
     const ctx = resolveSlideUnit(accessor, params.unitId);
     if (!ctx) return false;
     const slideId = resolveActiveSlideId(accessor, ctx.unit, params.slideId);
@@ -2175,13 +2238,13 @@ export const MergeSlideShapesCommand: ICommand<IMergeSlideShapesCommandParams> =
         (el): el is ISlideElement =>
           Boolean(
             el &&
-              (el.type === 'shape' || el.type === 'svg') &&
+              (el.type === 'shape' || el.type === 'svg' || el.type === 'text') &&
               canEditSlideObject(prev, slideId, el.id)
           )
       );
     if (targets.length < 2) return false;
 
-    const mergedShapes = mergeSlideShapes(targets, params.mode, next.theme);
+    const mergedShapes = mergeSlideShapes(targets, effectiveMode, next.theme);
     if (mergedShapes.length === 0) return false;
 
     const removeSet = new Set(targets.map((t) => t.id));

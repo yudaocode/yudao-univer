@@ -322,6 +322,8 @@ export const BaseFieldTypeIcon: React.FC<{ type: BaseFieldType }> = ({ type }) =
   switch (type) {
     case 'number':
     case 'autoNumber':
+    case 'numbering':
+    case 'recordId':
     case 'count':
       return (
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.35">
@@ -342,9 +344,18 @@ export const BaseFieldTypeIcon: React.FC<{ type: BaseFieldType }> = ({ type }) =
           <circle cx="11" cy="11" r="1.6" />
         </svg>
       );
+    case 'progress':
+      return (
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.35">
+          <rect x="2" y="5.5" width="12" height="5" rx="2.5" />
+          <rect x="3" y="6.5" width="6.5" height="3" rx="1.5" fill="currentColor" stroke="none" />
+        </svg>
+      );
     case 'date':
     case 'createdTime':
+    case 'createdAt':
     case 'lastModifiedTime':
+    case 'updatedAt':
     case 'duration':
       return <BaseCalendarIcon />;
     case 'singleSelect':
@@ -365,8 +376,10 @@ export const BaseFieldTypeIcon: React.FC<{ type: BaseFieldType }> = ({ type }) =
     case 'rating':
       return <BaseStarSvg filled={false} />;
     case 'person':
+    case 'group':
     case 'createdBy':
     case 'lastModifiedBy':
+    case 'updatedBy':
       return (
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.35">
           <circle cx="8" cy="5.5" r="2.5" />
@@ -374,6 +387,7 @@ export const BaseFieldTypeIcon: React.FC<{ type: BaseFieldType }> = ({ type }) =
         </svg>
       );
     case 'link':
+    case 'recordLink':
       return <BaseLinkIcon />;
     case 'lookup':
     case 'rollup':

@@ -1,4 +1,5 @@
 import {
+  allocateBaseFormulaTableName,
   CommandType,
   generateRandomId,
   type IAccessor,
@@ -14,7 +15,13 @@ import {
   IBaseAutomationService,
   runBaseAutomationsInPlaceSync,
 } from '../../engine/base-automation-engine';
-import { isCellValueEmpty, normalizeLinkIds } from '../../engine/base-formula-engine';
+import {
+  getLinkTargetTableId,
+  isAllowMultipleLink,
+  isCellValueEmpty,
+  isRelationalLinkField,
+  normalizeLinkIds,
+} from '../../engine/base-formula-engine';
 import {
   buildDefaultPivotConfig,
   isFormFieldRequired,
@@ -22,10 +29,15 @@ import {
 } from '../../engine/base-query-engine';
 import type { BaseUnitModel } from '../../models/base-unit-model';
 import {
+  BASE_HIERARCHY_MAX_LEVELS,
   BASE_SELECT_PALETTE,
   type BaseAutomationTriggerType,
   type BaseCellValue,
+  type BaseEventSource,
   type BaseFieldType,
+  BaseHierarchyError,
+  BaseHierarchyErrorCode,
+  BaseRecordLinkRole,
   type BaseViewType,
   type IBaseAutomationRule,
   type IBaseAutomationRunLog,
@@ -34,6 +46,10 @@ import {
   type IBaseDetailLayout,
   type IBaseField,
   type IBaseFieldConfig,
+  type IBaseFormulaExternalReference,
+  type IBaseGanttViewConfig,
+  type IBaseHierarchyChange,
+  type IBasePermissionsState,
   type IBaseRecord,
   type IBaseRecordComment,
   type IBaseRecordCommentReply,
@@ -86,6 +102,7 @@ function resolveWebhookExecutor(accessor: IAccessor, explicit?: BaseWebhookExecu
 function captureTablesState(unitId: string, snap: IBaseUnitData): IApplyBaseTablesStateMutationParams {
   return {
     unitId,
+    name: snap.name,
     tableOrder: [...snap.tableOrder],
     tables: Tools.deepClone(snap.tables),
     activeTableId: snap.activeTableId,
@@ -95,7 +112,181 @@ function captureTablesState(unitId: string, snap: IBaseUnitData): IApplyBaseTabl
     automationLogs: Tools.deepClone(snap.automationLogs ?? []),
     queuedWebhooks: Tools.deepClone(snap.queuedWebhooks ?? []),
     accessRules: Tools.deepClone(snap.accessRules ?? []),
+    externalReferences: Tools.deepClone(snap.externalReferences ?? {}),
+    permissionsState: Tools.deepClone(snap.permissionsState ?? {}),
   };
+}
+
+export function resolveTableHierarchyFieldId(table: IBaseTable): string {
+  if (table.hierarchyFieldId && table.fields[table.hierarchyFieldId]) {
+    return table.hierarchyFieldId;
+  }
+  const roleField = Object.values(table.fields).find(
+    (f) =>
+      isRelationalLinkField(f) &&
+      getLinkTargetTableId(f) === table.id &&
+      f.config?.role === BaseRecordLinkRole.Parent
+  );
+  if (roleField) {
+    return roleField.id;
+  }
+  const baseVirtualId = `__hierarchy_parent_${table.id}`;
+  if (!table.fields[baseVirtualId]) {
+    return baseVirtualId;
+  }
+  let idx = 2;
+  while (table.fields[`${baseVirtualId}_${idx}`]) {
+    idx += 1;
+  }
+  return `${baseVirtualId}_${idx}`;
+}
+
+export function checkHierarchyFieldEligibility(
+  table: IBaseTable,
+  fieldId: string,
+  allowVirtualMaterialization: boolean = false
+): { valid: true } | { valid: false; message: string } {
+  const field = table.fields[fieldId];
+  if (!field) {
+    if (allowVirtualMaterialization && fieldId === resolveTableHierarchyFieldId(table)) {
+      return { valid: true };
+    }
+    return { valid: false, message: `Field "${fieldId}" does not exist on table "${table.id}".` };
+  }
+  if (!isRelationalLinkField(field)) {
+    return {
+      valid: false,
+      message: `Field "${fieldId}" is not a RecordLink field.`,
+    };
+  }
+  if (getLinkTargetTableId(field) !== table.id) {
+    return {
+      valid: false,
+      message: `Field "${fieldId}" does not reference its own table.`,
+    };
+  }
+  const isSingle = field.config?.multiple === false || field.config?.allowMultiple === false;
+  if (!isSingle) {
+    return {
+      valid: false,
+      message: `Field "${fieldId}" must be configured with multiple: false.`,
+    };
+  }
+  return { valid: true };
+}
+
+export function materializeHierarchyFieldInPlace(table: IBaseTable, fieldId: string): IBaseField {
+  const existing = table.fields[fieldId];
+  if (existing) {
+    existing.config = {
+      ...(existing.config ?? {}),
+      targetTableId: table.id,
+      linkedTableId: table.id,
+      role: BaseRecordLinkRole.Parent,
+      multiple: false,
+      allowMultiple: false,
+    };
+    table.hierarchyFieldId = fieldId;
+    return existing;
+  }
+  const created: IBaseField = {
+    id: fieldId,
+    name: 'Parent',
+    type: 'recordLink',
+    width: 150,
+    hidden: true,
+    system: true,
+    config: {
+      targetTableId: table.id,
+      linkedTableId: table.id,
+      role: BaseRecordLinkRole.Parent,
+      multiple: false,
+      allowMultiple: false,
+    },
+  };
+  table.fields[fieldId] = created;
+  if (!table.fieldOrder.includes(fieldId)) {
+    table.fieldOrder.push(fieldId);
+  }
+  table.hierarchyFieldId = fieldId;
+  return created;
+}
+
+export function getRecordParentIdFromCells(
+  record: IBaseRecord | undefined,
+  fieldId: string
+): string | null {
+  if (!record) return null;
+  const ids = normalizeLinkIds(record.cells[fieldId]);
+  return ids[0] ?? null;
+}
+
+export function validateHierarchyGraphWithOverride(
+  table: IBaseTable,
+  fieldId: string,
+  childRecordId?: string,
+  nextParentRecordId?: string | null
+): void {
+  if (childRecordId && nextParentRecordId !== undefined) {
+    if (nextParentRecordId === childRecordId) {
+      throw new BaseHierarchyError(
+        BaseHierarchyErrorCode.SelfParent,
+        `Record "${childRecordId}" cannot set itself as parent.`
+      );
+    }
+    if (nextParentRecordId !== null && !table.records[nextParentRecordId]) {
+      throw new BaseHierarchyError(
+        BaseHierarchyErrorCode.MissingRecord,
+        `Parent record "${nextParentRecordId}" does not exist.`
+      );
+    }
+  }
+
+  const getParentOf = (recId: string): string | null => {
+    if (childRecordId && recId === childRecordId && nextParentRecordId !== undefined) {
+      return nextParentRecordId;
+    }
+    return getRecordParentIdFromCells(table.records[recId], fieldId);
+  };
+
+  for (const recId of Object.keys(table.records)) {
+    const firstParent = getParentOf(recId);
+    if (firstParent === recId) {
+      throw new BaseHierarchyError(
+        BaseHierarchyErrorCode.SelfParent,
+        `Record "${recId}" cannot be its own parent.`
+      );
+    }
+    const visited = new Set<string>([recId]);
+    let cur: string | null = firstParent;
+    let levelCount = 1;
+    while (cur !== null) {
+      if (!table.records[cur]) {
+        if (recId === childRecordId) {
+          throw new BaseHierarchyError(
+            BaseHierarchyErrorCode.MissingRecord,
+            `Parent record "${cur}" does not exist.`
+          );
+        }
+        break;
+      }
+      if (visited.has(cur)) {
+        throw new BaseHierarchyError(
+          BaseHierarchyErrorCode.Cycle,
+          `Circular hierarchy detected involving record "${recId}".`
+        );
+      }
+      visited.add(cur);
+      levelCount += 1;
+      if (levelCount > BASE_HIERARCHY_MAX_LEVELS) {
+        throw new BaseHierarchyError(
+          BaseHierarchyErrorCode.MaxDepth,
+          `Hierarchy depth exceeds maximum of ${BASE_HIERARCHY_MAX_LEVELS} levels.`
+        );
+      }
+      cur = getParentOf(cur);
+    }
+  }
 }
 
 function applyAutomationsToTransitionState(
@@ -159,7 +350,7 @@ function syncBidirectionalLinkField(
   nextLinkedIds: string[],
   timestamp: string
 ): void {
-  const targetTableId = linkField.config?.linkedTableId;
+  const targetTableId = getLinkTargetTableId(linkField);
   const symFieldId = linkField.config?.symmetricFieldId;
   if (!targetTableId || !symFieldId) return;
 
@@ -167,9 +358,10 @@ function syncBidirectionalLinkField(
   const sourceTable = tables[sourceTableId];
   if (!targetTable || !sourceTable) return;
   const symField = targetTable.fields[symFieldId];
-  if (!symField || symField.type !== 'link') return;
+  if (!symField || !isRelationalLinkField(symField)) return;
 
   const nextSet = new Set(nextLinkedIds);
+  const nowMs = Date.now();
 
   // 1. Remove back-reference from unlinked target records
   for (const oldTargetId of prevLinkedIds) {
@@ -180,7 +372,9 @@ function syncBidirectionalLinkField(
     const filtered = curBackIds.filter((id) => id !== sourceRecordId);
     if (filtered.length !== curBackIds.length) {
       targetRec.cells[symFieldId] = filtered;
+      targetRec.values = targetRec.cells;
       targetRec.lastModifiedTime = timestamp;
+      targetRec.updatedAt = nowMs;
     }
   }
 
@@ -189,7 +383,7 @@ function syncBidirectionalLinkField(
     const targetRec = targetTable.records[newTargetId];
     if (!targetRec) continue;
     const curBackIds = normalizeLinkIds(targetRec.cells[symFieldId]);
-    if (symField.config?.allowMultiple === false) {
+    if (!isAllowMultipleLink(symField)) {
       for (const otherSourceId of curBackIds) {
         if (otherSourceId === sourceRecordId) continue;
         const otherSourceRec = sourceTable.records[otherSourceId];
@@ -197,14 +391,20 @@ function syncBidirectionalLinkField(
           otherSourceRec.cells[linkField.id] = normalizeLinkIds(
             otherSourceRec.cells[linkField.id]
           ).filter((id) => id !== newTargetId);
+          otherSourceRec.values = otherSourceRec.cells;
           otherSourceRec.lastModifiedTime = timestamp;
+          otherSourceRec.updatedAt = nowMs;
         }
       }
       targetRec.cells[symFieldId] = [sourceRecordId];
+      targetRec.values = targetRec.cells;
       targetRec.lastModifiedTime = timestamp;
+      targetRec.updatedAt = nowMs;
     } else if (!curBackIds.includes(sourceRecordId)) {
       targetRec.cells[symFieldId] = [...curBackIds, sourceRecordId];
+      targetRec.values = targetRec.cells;
       targetRec.lastModifiedTime = timestamp;
+      targetRec.updatedAt = nowMs;
     }
   }
 }
@@ -229,6 +429,7 @@ function buildDefaultFieldConfig(
     case 'currency':
       return { currencySymbol: '¥', precision: 2 };
     case 'percent':
+    case 'progress':
       return { precision: 0 };
     case 'number':
       return { precision: 0 };
@@ -242,10 +443,10 @@ function buildDefaultFieldConfig(
       return { barcodeFormat: 'CODE128' };
     case 'button':
       return { buttonLabel: '执行操作', buttonStyle: 'primary', buttonActionType: 'toast' };
-    case 'link': {
+    case 'recordLink': {
       const fallbackTarget =
         unitSnap?.tableOrder.find((tid) => tid !== currentTableId) ?? currentTableId;
-      return { linkedTableId: fallbackTarget, allowMultiple: true };
+      return { targetTableId: fallbackTarget, linkedTableId: fallbackTarget, allowMultiple: true, multiple: true };
     }
     case 'formula':
       return { formula: '""' };
@@ -262,9 +463,17 @@ export interface IAddBaseTableCommandParams {
   unitId?: string;
   tableId?: string;
   name?: string;
+  formulaName?: string;
   description?: string;
+  icon?: string;
+  index?: number;
+  primaryFieldName?: string;
+  emptyRecords?: boolean;
+  defaultViewName?: string;
   fields?: IBaseField[];
+  tableSnapshot?: Partial<IBaseTable>;
   makeActive?: boolean;
+  source?: BaseEventSource;
   onCreated?: (tableId: string) => void;
 }
 
@@ -278,30 +487,55 @@ export const AddBaseTableCommand: ICommand<IAddBaseTableCommandParams> = {
     const before = captureTablesState(ctx.unitId, snap);
     const after = captureTablesState(ctx.unitId, snap);
 
-    const tableId = params?.tableId || `tbl_${generateRandomId(6)}`;
+    const tableId = params?.tableId || params?.tableSnapshot?.id || `tbl_${generateRandomId(6)}`;
     if (after.tables[tableId]) return false;
+
+    const snapshotFieldsMap = params?.tableSnapshot?.fields;
+    const snapshotFieldList = snapshotFieldsMap
+      ? (params?.tableSnapshot?.fieldOrder?.length
+          ? params.tableSnapshot.fieldOrder.map((fid) => snapshotFieldsMap[fid]).filter(Boolean)
+          : Object.values(snapshotFieldsMap))
+      : undefined;
 
     const defaultFields: IBaseField[] =
       params?.fields && params.fields.length > 0
         ? Tools.deepClone(params.fields)
-        : [
-            { id: `fld_${generateRandomId(5)}`, name: '标题名称', type: 'text', isPrimary: true, width: 220 },
-            {
-              id: `fld_${generateRandomId(5)}`,
-              name: '状态标签',
-              type: 'singleSelect',
-              width: 130,
-              config: {
-                options: [
-                  { id: 'opt_1', name: '待处理', color: '#64748b' },
-                  { id: 'opt_2', name: '进行中', color: '#2563eb' },
-                  { id: 'opt_3', name: '已完成', color: '#059669' },
-                ],
-              },
-            },
-            { id: `fld_${generateRandomId(5)}`, name: '负责人', type: 'person', width: 130 },
-            { id: `fld_${generateRandomId(5)}`, name: '截止日期', type: 'date', width: 130 },
-          ];
+        : snapshotFieldList && snapshotFieldList.length > 0
+          ? Tools.deepClone(snapshotFieldList)
+          : params?.emptyRecords
+            ? [
+                {
+                  id: params?.tableSnapshot?.primaryFieldId || `fld_${generateRandomId(5)}`,
+                  name: params?.primaryFieldName?.trim() || 'Name',
+                  type: 'text',
+                  isPrimary: true,
+                  width: 220,
+                },
+              ]
+            : [
+                {
+                  id: `fld_${generateRandomId(5)}`,
+                  name: params?.primaryFieldName?.trim() || '标题名称',
+                  type: 'text',
+                  isPrimary: true,
+                  width: 220,
+                },
+                {
+                  id: `fld_${generateRandomId(5)}`,
+                  name: '状态标签',
+                  type: 'singleSelect',
+                  width: 130,
+                  config: {
+                    options: [
+                      { id: 'opt_1', name: '待处理', color: '#64748b' },
+                      { id: 'opt_2', name: '进行中', color: '#2563eb' },
+                      { id: 'opt_3', name: '已完成', color: '#059669' },
+                    ],
+                  },
+                },
+                { id: `fld_${generateRandomId(5)}`, name: '负责人', type: 'person', width: 130 },
+                { id: `fld_${generateRandomId(5)}`, name: '截止日期', type: 'date', width: 130 },
+              ];
 
     if (!defaultFields.some((f) => f.isPrimary) && defaultFields[0]) {
       defaultFields[0].isPrimary = true;
@@ -309,43 +543,114 @@ export const AddBaseTableCommand: ICommand<IAddBaseTableCommandParams> = {
 
     const fieldsMap: Record<string, IBaseField> = {};
     for (const f of defaultFields) fieldsMap[f.id] = f;
-    const primaryFieldId = defaultFields.find((f) => f.isPrimary)?.id ?? defaultFields[0].id;
+    const primaryFieldId =
+      params?.tableSnapshot?.primaryFieldId && fieldsMap[params.tableSnapshot.primaryFieldId]
+        ? params.tableSnapshot.primaryFieldId
+        : defaultFields.find((f) => f.isPrimary)?.id ?? defaultFields[0].id;
+    fieldsMap[primaryFieldId].isPrimary = true;
+
+    const displayName = params?.name?.trim() || params?.tableSnapshot?.name?.trim() || `数据表 ${after.tableOrder.length + 1}`;
+    const usedFormulaNames = new Set<string>(
+      Object.values(after.tables)
+        .map((t) => t.formulaName)
+        .filter((n): n is string => Boolean(n))
+    );
+    const formulaName = allocateBaseFormulaTableName(
+      params?.formulaName || params?.tableSnapshot?.formulaName || displayName,
+      usedFormulaNames
+    );
+
     const gridViewId = `vw_${generateRandomId(6)}`;
     const now = nowTimestamp();
-    const initRecId = `rec_${generateRandomId(6)}`;
+    const nowMs = Date.now();
 
-    const newTable: IBaseTable = {
-      id: tableId,
-      name: params?.name?.trim() || `数据表 ${after.tableOrder.length + 1}`,
-      description: params?.description,
-      primaryFieldId,
-      fieldOrder: defaultFields.map((f) => f.id),
-      fields: fieldsMap,
-      recordOrder: [initRecId],
-      records: {
+    let records: Record<string, IBaseRecord> = {};
+    let recordOrder: string[] = [];
+    let nextAutoNumber = 1;
+
+    if (params?.tableSnapshot?.records) {
+      records = Tools.deepClone(params.tableSnapshot.records);
+      for (const rec of Object.values(records)) {
+        rec.cells = rec.cells ?? rec.values ?? {};
+        rec.values = rec.cells;
+        rec.createdTime = rec.createdTime ?? now;
+        rec.lastModifiedTime = rec.lastModifiedTime ?? now;
+      }
+      recordOrder = params.tableSnapshot.recordOrder
+        ? params.tableSnapshot.recordOrder.filter((rid) => Boolean(records[rid]))
+        : Object.keys(records);
+      nextAutoNumber = params.tableSnapshot.nextAutoNumber ?? recordOrder.length + 1;
+    } else if (!params?.emptyRecords) {
+      const initRecId = `rec_${generateRandomId(6)}`;
+      const cells = { [primaryFieldId]: '新建示例记录' };
+      records = {
         [initRecId]: {
           id: initRecId,
           autoNumber: 1,
           createdTime: now,
           lastModifiedTime: now,
-          cells: {
-            [primaryFieldId]: '新建示例记录',
-          },
+          createdAt: nowMs,
+          updatedAt: nowMs,
+          cells,
+          values: cells,
         },
+      };
+      recordOrder = [initRecId];
+      nextAutoNumber = 2;
+    }
+
+    let views: Record<string, IBaseView> = {
+      [gridViewId]: {
+        id: gridViewId,
+        name: params?.defaultViewName ?? '表格视图',
+        type: 'grid',
       },
-      viewOrder: [gridViewId],
-      views: {
-        [gridViewId]: { id: gridViewId, name: '表格视图', type: 'grid' },
-      },
-      activeViewId: gridViewId,
-      nextAutoNumber: 2,
+    };
+    let viewOrder = [gridViewId];
+    let activeViewId = gridViewId;
+
+    if (params?.tableSnapshot?.views && Object.keys(params.tableSnapshot.views).length > 0) {
+      views = Tools.deepClone(params.tableSnapshot.views);
+      viewOrder = params.tableSnapshot.viewOrder?.length
+        ? params.tableSnapshot.viewOrder.filter((vid) => Boolean(views[vid]))
+        : Object.keys(views);
+      activeViewId =
+        params.tableSnapshot.activeViewId && views[params.tableSnapshot.activeViewId]
+          ? params.tableSnapshot.activeViewId
+          : viewOrder[0];
+    }
+
+    const newTable: IBaseTable = {
+      ...(params?.tableSnapshot ? Tools.deepClone(params.tableSnapshot) : {}),
+      id: tableId,
+      name: displayName,
+      formulaName,
+      description: params?.description ?? params?.tableSnapshot?.description,
+      icon: params?.icon ?? params?.tableSnapshot?.icon,
+      primaryFieldId,
+      fieldOrder: defaultFields.map((f) => f.id),
+      fields: fieldsMap,
+      recordOrder,
+      records,
+      viewOrder,
+      views,
+      activeViewId,
+      nextAutoNumber,
     };
 
     after.tables[tableId] = newTable;
-    after.tableOrder.push(tableId);
+    if (
+      typeof params?.index === 'number' &&
+      params.index >= 0 &&
+      params.index <= after.tableOrder.length
+    ) {
+      after.tableOrder.splice(params.index, 0, tableId);
+    } else {
+      after.tableOrder.push(tableId);
+    }
     if (params?.makeActive !== false) {
       after.activeTableId = tableId;
-      after.activeViewId = gridViewId;
+      after.activeViewId = activeViewId;
       after.workspaceMode = 'table';
     }
 
@@ -390,6 +695,7 @@ export const UpdateBaseTableCommand: ICommand<IUpdateBaseTableCommandParams> = {
 export interface IDeleteBaseTableCommandParams {
   unitId?: string;
   tableId: string;
+  allowEmptyTables?: boolean;
 }
 
 export const DeleteBaseTableCommand: ICommand<IDeleteBaseTableCommandParams> = {
@@ -400,7 +706,8 @@ export const DeleteBaseTableCommand: ICommand<IDeleteBaseTableCommandParams> = {
     const ctx = resolveUnitContext(accessor, params.unitId);
     if (!ctx) return false;
     const snap = ctx.unit.getSnapshot();
-    if (!snap.tables[params.tableId] || snap.tableOrder.length <= 1) return false;
+    if (!snap.tables[params.tableId]) return false;
+    if (!params.allowEmptyTables && snap.tableOrder.length <= 1) return false;
 
     const before = captureTablesState(ctx.unitId, snap);
     const after = captureTablesState(ctx.unitId, snap);
@@ -408,7 +715,7 @@ export const DeleteBaseTableCommand: ICommand<IDeleteBaseTableCommandParams> = {
     after.tableOrder = after.tableOrder.filter((id) => id !== params.tableId);
 
     if (after.activeTableId === params.tableId) {
-      after.activeTableId = after.tableOrder[0];
+      after.activeTableId = after.tableOrder[0] ?? '';
       const nextTbl = after.tables[after.activeTableId];
       after.activeViewId = nextTbl?.activeViewId ?? nextTbl?.viewOrder[0] ?? '';
     }
@@ -518,11 +825,17 @@ export interface IAddBaseFieldCommandParams {
   type: BaseFieldType;
   width?: number;
   required?: boolean;
+  readonly?: boolean;
+  system?: boolean;
+  hidden?: boolean;
+  defaultValue?: BaseCellValue;
   description?: string;
   config?: IBaseFieldConfig;
+  externalReferences?: IBaseFormulaExternalReference[];
   createSymmetric?: boolean;
   symmetricFieldName?: string;
   index?: number;
+  source?: BaseEventSource;
   onCreated?: (fieldId: string) => void;
 }
 
@@ -544,30 +857,53 @@ export const AddBaseFieldCommand: ICommand<IAddBaseFieldCommandParams> = {
     if (table.fields[fieldId]) return false;
 
     const resolvedConfig = buildDefaultFieldConfig(params.type, params.config, snap, tableId);
+    if (params.externalReferences) {
+      const cfg = resolvedConfig ?? {};
+      cfg.externalReferences = Tools.deepClone(params.externalReferences);
+      if (!after.externalReferences) after.externalReferences = {};
+      after.externalReferences[fieldId] = Tools.deepClone(params.externalReferences);
+    }
 
     const newField: IBaseField = {
       id: fieldId,
       name: params.name.trim(),
       type: params.type,
       width: params.width ?? 150,
-      required: params.required,
-      description: params.description,
+      ...(params.required !== undefined ? { required: params.required } : {}),
+      ...(params.readonly !== undefined ? { readonly: params.readonly } : {}),
+      ...(params.system !== undefined ? { system: params.system } : {}),
+      ...(params.hidden !== undefined ? { hidden: params.hidden } : {}),
+      ...(params.defaultValue !== undefined ? { defaultValue: Tools.deepClone(params.defaultValue) } : {}),
+      ...(params.description !== undefined ? { description: params.description } : {}),
       ...(resolvedConfig ? { config: resolvedConfig } : {}),
     };
 
+    if (params.externalReferences && newField.config) {
+      newField.config.externalReferences = Tools.deepClone(params.externalReferences);
+    }
+
+    const targetTableId = getLinkTargetTableId(newField);
+    const shouldCreateSymmetric =
+      params.type === 'link'
+        ? params.createSymmetric !== false && (targetTableId !== tableId || params.createSymmetric === true)
+        : params.type === 'recordLink' &&
+          (params.createSymmetric === true ||
+            newField.config?.allowSymmetric === true ||
+            Boolean(newField.config?.symmetricFieldId));
+
     // Auto-create bidirectional symmetric link field on target table when linking across tables
     if (
-      params.type === 'link' &&
-      newField.config?.linkedTableId &&
-      after.tables[newField.config.linkedTableId] &&
-      params.createSymmetric !== false &&
-      (newField.config.linkedTableId !== tableId || params.createSymmetric === true)
+      isRelationalLinkField(newField) &&
+      targetTableId &&
+      after.tables[targetTableId] &&
+      shouldCreateSymmetric
     ) {
-      const targetTable = after.tables[newField.config.linkedTableId];
-      const existingSymId = newField.config.symmetricFieldId;
+      const targetTable = after.tables[targetTableId];
+      const existingSymId = newField.config?.symmetricFieldId;
       if (existingSymId && targetTable.fields[existingSymId]) {
         targetTable.fields[existingSymId].config = {
           ...targetTable.fields[existingSymId].config,
+          targetTableId: tableId,
           linkedTableId: tableId,
           symmetricFieldId: fieldId,
         };
@@ -577,15 +913,18 @@ export const AddBaseFieldCommand: ICommand<IAddBaseFieldCommandParams> = {
         targetTable.fields[symId] = {
           id: symId,
           name: symName,
-          type: 'link',
+          type: params.type,
           width: 180,
           config: {
+            targetTableId: tableId,
             linkedTableId: tableId,
             symmetricFieldId: fieldId,
             allowMultiple: true,
+            multiple: true,
           },
         };
         targetTable.fieldOrder.push(symId);
+        if (!newField.config) newField.config = {};
         newField.config.symmetricFieldId = symId;
       }
     }
@@ -608,6 +947,8 @@ export interface IUpdateBaseFieldCommandParams {
   tableId?: string;
   fieldId: string;
   patch: Partial<Omit<IBaseField, 'id'>>;
+  externalReferences?: IBaseFormulaExternalReference[];
+  replaceConfig?: boolean;
 }
 
 export const UpdateBaseFieldCommand: ICommand<IUpdateBaseFieldCommandParams> = {
@@ -638,12 +979,25 @@ export const UpdateBaseFieldCommand: ICommand<IUpdateBaseFieldCommandParams> = {
     if (params.patch.width !== undefined) targetField.width = params.patch.width;
     if (params.patch.hidden !== undefined) targetField.hidden = params.patch.hidden;
     if (params.patch.required !== undefined) targetField.required = params.patch.required;
+    if (params.patch.readonly !== undefined) targetField.readonly = params.patch.readonly;
+    if (params.patch.system !== undefined) targetField.system = params.patch.system;
+    if ('defaultValue' in params.patch) {
+      targetField.defaultValue = Tools.deepClone(params.patch.defaultValue);
+    }
     if (params.patch.description !== undefined) targetField.description = params.patch.description;
     if (params.patch.config !== undefined) {
-      targetField.config = {
-        ...(targetField.config ?? {}),
-        ...Tools.deepClone(params.patch.config),
-      };
+      targetField.config = params.replaceConfig
+        ? Tools.deepClone(params.patch.config)
+        : {
+            ...(targetField.config ?? {}),
+            ...Tools.deepClone(params.patch.config),
+          };
+    }
+    if (params.externalReferences !== undefined) {
+      if (!targetField.config) targetField.config = {};
+      targetField.config.externalReferences = Tools.deepClone(params.externalReferences);
+      if (!after.externalReferences) after.externalReferences = {};
+      after.externalReferences[params.fieldId] = Tools.deepClone(params.externalReferences);
     }
 
     return commitTablesTransition(ctx, before, after);
@@ -667,7 +1021,13 @@ export const DeleteBaseFieldCommand: ICommand<IDeleteBaseFieldCommandParams> = {
     const tableId = params.tableId || snap.activeTableId;
     const curTbl = snap.tables[tableId];
     const targetField = curTbl?.fields[params.fieldId];
-    if (!curTbl || !targetField || targetField.isPrimary || curTbl.fieldOrder.length <= 1) {
+    if (
+      !curTbl ||
+      !targetField ||
+      targetField.isPrimary ||
+      curTbl.primaryFieldId === params.fieldId ||
+      curTbl.fieldOrder.length <= 1
+    ) {
       return false;
     }
 
@@ -676,22 +1036,31 @@ export const DeleteBaseFieldCommand: ICommand<IDeleteBaseFieldCommandParams> = {
     const tbl = after.tables[tableId];
 
     // Unbind symmetric link reference on target table if present
+    const linkedTableId = getLinkTargetTableId(targetField);
     if (
-      targetField.type === 'link' &&
-      targetField.config?.linkedTableId &&
+      isRelationalLinkField(targetField) &&
+      linkedTableId &&
       targetField.config?.symmetricFieldId
     ) {
-      const linkedTbl = after.tables[targetField.config.linkedTableId];
+      const linkedTbl = after.tables[linkedTableId];
       const symField = linkedTbl?.fields[targetField.config.symmetricFieldId];
       if (symField?.config) {
         delete symField.config.symmetricFieldId;
       }
     }
 
+    if (tbl.hierarchyFieldId === params.fieldId) {
+      tbl.hierarchyFieldId = undefined;
+    }
+
     delete tbl.fields[params.fieldId];
     tbl.fieldOrder = tbl.fieldOrder.filter((fid) => fid !== params.fieldId);
     for (const rec of Object.values(tbl.records)) {
       delete rec.cells[params.fieldId];
+      rec.values = rec.cells;
+    }
+    if (after.externalReferences) {
+      delete after.externalReferences[params.fieldId];
     }
 
     return commitTablesTransition(ctx, before, after);
@@ -736,8 +1105,14 @@ export interface IAddBaseRecordCommandParams {
   tableId?: string;
   recordId?: string;
   cells?: Record<string, BaseCellValue>;
+  orderKey?: string;
+  createdAt?: number;
+  updatedAt?: number;
   createdBy?: string;
+  updatedBy?: string;
   index?: number;
+  source?: BaseEventSource;
+  hierarchyChanges?: IBaseHierarchyChange[];
   onCreated?: (recordId: string) => void;
 }
 
@@ -759,16 +1134,29 @@ export const AddBaseRecordCommand: ICommand<IAddBaseRecordCommandParams> = {
     if (table.records[recordId]) return false;
 
     const now = nowTimestamp();
+    const nowMs = Date.now();
     const autoNumber = table.nextAutoNumber ?? table.recordOrder.length + 1;
     table.nextAutoNumber = autoNumber + 1;
 
+    const virtualHierarchyId = resolveTableHierarchyFieldId(table);
     const cleanCells: Record<string, BaseCellValue> = {};
+
+    // Populate default values for omitted fields
+    for (const field of Object.values(table.fields)) {
+      if (field.defaultValue !== undefined && !isComputedBaseField(field.type)) {
+        cleanCells[field.id] = Tools.deepClone(field.defaultValue);
+      }
+    }
+
     for (const [fid, val] of Object.entries(params?.cells ?? {})) {
-      const f = table.fields[fid];
+      let f = table.fields[fid];
+      if (!f && fid === virtualHierarchyId) {
+        f = materializeHierarchyFieldInPlace(table, fid);
+      }
       if (f && isComputedBaseField(f.type)) continue;
-      if (f?.type === 'link') {
+      if (f && isRelationalLinkField(f)) {
         const ids = normalizeLinkIds(val);
-        cleanCells[fid] = f.config?.allowMultiple === false ? ids.slice(0, 1) : ids;
+        cleanCells[fid] = !isAllowMultipleLink(f) ? ids.slice(0, 1) : ids;
       } else {
         cleanCells[fid] = Tools.deepClone(val);
       }
@@ -777,14 +1165,26 @@ export const AddBaseRecordCommand: ICommand<IAddBaseRecordCommandParams> = {
     const newRecord: IBaseRecord = {
       id: recordId,
       autoNumber,
+      ...(params?.orderKey !== undefined ? { orderKey: params.orderKey } : {}),
       createdTime: now,
       lastModifiedTime: now,
+      createdAt: params?.createdAt ?? nowMs,
+      updatedAt: params?.updatedAt ?? nowMs,
       createdBy: params?.createdBy ?? '当前成员',
-      lastModifiedBy: params?.createdBy ?? '当前成员',
+      lastModifiedBy: params?.updatedBy ?? params?.createdBy ?? '当前成员',
+      updatedBy: params?.updatedBy ?? params?.createdBy ?? '当前成员',
       cells: cleanCells,
+      values: cleanCells,
     };
 
     table.records[recordId] = newRecord;
+
+    const activeHierarchyFieldId = table.hierarchyFieldId;
+    if (activeHierarchyFieldId && cleanCells[activeHierarchyFieldId] !== undefined) {
+      const parentId = normalizeLinkIds(cleanCells[activeHierarchyFieldId])[0] ?? null;
+      validateHierarchyGraphWithOverride(table, activeHierarchyFieldId, recordId, parentId);
+    }
+
     if (
       typeof params?.index === 'number' &&
       params.index >= 0 &&
@@ -797,7 +1197,7 @@ export const AddBaseRecordCommand: ICommand<IAddBaseRecordCommandParams> = {
 
     // Sync any initial bidirectional links
     for (const field of Object.values(table.fields)) {
-      if (field.type === 'link') {
+      if (isRelationalLinkField(field)) {
         const nextIds = normalizeLinkIds(newRecord.cells[field.id]);
         if (nextIds.length > 0) {
           syncBidirectionalLinkField(
@@ -839,6 +1239,7 @@ export interface IUpdateBaseRecordCommandParams {
   recordId: string;
   cells: Record<string, BaseCellValue>;
   modifiedBy?: string;
+  source?: BaseEventSource;
 }
 
 export const UpdateBaseRecordCommand: ICommand<IUpdateBaseRecordCommandParams> = {
@@ -860,16 +1261,23 @@ export const UpdateBaseRecordCommand: ICommand<IUpdateBaseRecordCommandParams> =
     const previousCells = Tools.deepClone(record.cells);
     const changedFieldIds: string[] = [];
     const now = nowTimestamp();
+    const nowMs = Date.now();
+    const virtualHierarchyId = resolveTableHierarchyFieldId(table);
 
     for (const [fid, val] of Object.entries(params.cells)) {
-      const field = table.fields[fid];
+      let field = table.fields[fid];
+      if (!field && fid === virtualHierarchyId) {
+        field = materializeHierarchyFieldInPlace(table, fid);
+      }
       if (!field || isComputedBaseField(field.type)) continue;
 
-      if (field.type === 'link') {
+      if (isRelationalLinkField(field)) {
         const prevIds = normalizeLinkIds(record.cells[fid]);
         const rawNextIds = normalizeLinkIds(val);
-        const nextIds =
-          field.config?.allowMultiple === false ? rawNextIds.slice(0, 1) : rawNextIds;
+        const nextIds = !isAllowMultipleLink(field) ? rawNextIds.slice(0, 1) : rawNextIds;
+        if (table.hierarchyFieldId === fid) {
+          validateHierarchyGraphWithOverride(table, fid, params.recordId, nextIds[0] ?? null);
+        }
         record.cells[fid] = nextIds;
         changedFieldIds.push(fid);
         syncBidirectionalLinkField(
@@ -887,9 +1295,12 @@ export const UpdateBaseRecordCommand: ICommand<IUpdateBaseRecordCommandParams> =
       }
     }
 
+    record.values = record.cells;
     record.lastModifiedTime = now;
+    record.updatedAt = nowMs;
     if (params.modifiedBy) {
       record.lastModifiedBy = params.modifiedBy;
+      record.updatedBy = params.modifiedBy;
     }
 
     if ((after.automations?.length ?? 0) > 0 && changedFieldIds.length > 0) {
@@ -936,6 +1347,7 @@ export const DeleteBaseRecordsCommand: ICommand<IDeleteBaseRecordsCommandParams>
     const after = captureTablesState(ctx.unitId, snap);
     const table = after.tables[tableId];
     const now = nowTimestamp();
+    const nowMs = Date.now();
 
     for (const rid of delSet) {
       delete table.records[rid];
@@ -948,7 +1360,7 @@ export const DeleteBaseRecordsCommand: ICommand<IDeleteBaseRecordsCommandParams>
     // Clean any cross-table or self-table link cells pointing to deleted records
     for (const otherTbl of Object.values(after.tables)) {
       const linkFieldsToDeleted = Object.values(otherTbl.fields).filter(
-        (f) => f.type === 'link' && f.config?.linkedTableId === tableId
+        (f) => isRelationalLinkField(f) && getLinkTargetTableId(f) === tableId
       );
       if (linkFieldsToDeleted.length === 0) continue;
       for (const rec of Object.values(otherTbl.records)) {
@@ -957,7 +1369,9 @@ export const DeleteBaseRecordsCommand: ICommand<IDeleteBaseRecordsCommandParams>
           const nextIds = curIds.filter((id) => !delSet.has(id));
           if (nextIds.length !== curIds.length) {
             rec.cells[lf.id] = nextIds;
+            rec.values = rec.cells;
             rec.lastModifiedTime = now;
+            rec.updatedAt = nowMs;
           }
         }
       }
@@ -970,7 +1384,16 @@ export const DeleteBaseRecordsCommand: ICommand<IDeleteBaseRecordsCommandParams>
 export interface IBatchInsertBaseRecordsCommandParams {
   unitId?: string;
   tableId?: string;
-  records: Array<{ id?: string; cells: Record<string, BaseCellValue> }>;
+  records: Array<{
+    id?: string;
+    cells: Record<string, BaseCellValue>;
+    orderKey?: string;
+    createdAt?: number;
+    updatedAt?: number;
+    createdBy?: string;
+    updatedBy?: string;
+  }>;
+  source?: BaseEventSource;
   onCreated?: (recordIds: string[]) => void;
 }
 
@@ -989,6 +1412,7 @@ export const BatchInsertBaseRecordsCommand: ICommand<IBatchInsertBaseRecordsComm
     const after = captureTablesState(ctx.unitId, snap);
     const table = after.tables[tableId];
     const now = nowTimestamp();
+    const nowMs = Date.now();
     let nextAuto = table.nextAutoNumber ?? table.recordOrder.length + 1;
     const createdIds: string[] = [];
 
@@ -996,25 +1420,40 @@ export const BatchInsertBaseRecordsCommand: ICommand<IBatchInsertBaseRecordsComm
       const rid = item.id || `rec_${generateRandomId(6)}`;
       if (table.records[rid]) continue;
       const cells: Record<string, BaseCellValue> = {};
+      for (const field of Object.values(table.fields)) {
+        if (field.defaultValue !== undefined && !isComputedBaseField(field.type)) {
+          cells[field.id] = Tools.deepClone(field.defaultValue);
+        }
+      }
       for (const [fid, val] of Object.entries(item.cells ?? {})) {
         const f = table.fields[fid];
         if (f && isComputedBaseField(f.type)) continue;
-        cells[fid] = f?.type === 'link' ? normalizeLinkIds(val) : Tools.deepClone(val);
+        if (f && isRelationalLinkField(f)) {
+          const ids = normalizeLinkIds(val);
+          cells[fid] = !isAllowMultipleLink(f) ? ids.slice(0, 1) : ids;
+        } else {
+          cells[fid] = Tools.deepClone(val);
+        }
       }
       table.records[rid] = {
         id: rid,
         autoNumber: nextAuto++,
+        ...(item.orderKey !== undefined ? { orderKey: item.orderKey } : {}),
         createdTime: now,
         lastModifiedTime: now,
-        createdBy: '批量导入',
-        lastModifiedBy: '批量导入',
+        createdAt: item.createdAt ?? nowMs,
+        updatedAt: item.updatedAt ?? nowMs,
+        createdBy: item.createdBy ?? '批量导入',
+        lastModifiedBy: item.updatedBy ?? item.createdBy ?? '批量导入',
+        updatedBy: item.updatedBy ?? item.createdBy ?? '批量导入',
         cells,
+        values: cells,
       };
       table.recordOrder.push(rid);
       createdIds.push(rid);
 
       for (const f of Object.values(table.fields)) {
-        if (f.type === 'link') {
+        if (isRelationalLinkField(f)) {
           const nextIds = normalizeLinkIds(cells[f.id]);
           if (nextIds.length > 0) {
             syncBidirectionalLinkField(after.tables, tableId, rid, f, [], nextIds, now);
@@ -1096,8 +1535,10 @@ export interface IAddBaseViewCommandParams {
   viewId?: string;
   name?: string;
   type: BaseViewType;
+  index?: number;
   view?: Partial<IBaseView>;
   makeActive?: boolean;
+  source?: BaseEventSource;
   onCreated?: (viewId: string) => void;
 }
 
@@ -1115,7 +1556,7 @@ export const AddBaseViewCommand: ICommand<IAddBaseViewCommandParams> = {
     const before = captureTablesState(ctx.unitId, snap);
     const after = captureTablesState(ctx.unitId, snap);
     const table = after.tables[tableId];
-    const viewId = params.viewId || `vw_${generateRandomId(6)}`;
+    const viewId = params.viewId || params.view?.id || `vw_${generateRandomId(6)}`;
     if (table.views[viewId]) return false;
 
     const typeLabels: Record<BaseViewType, string> = {
@@ -1134,8 +1575,9 @@ export const AddBaseViewCommand: ICommand<IAddBaseViewCommandParams> = {
     const selectField = allFields.find((f) => f.type === 'singleSelect' || f.type === 'person');
     const dateFields = allFields.filter((f) => f.type === 'date');
     const selfLinkField = allFields.find(
-      (f) => f.type === 'link' && f.config?.linkedTableId === tableId
+      (f) => isRelationalLinkField(f) && getLinkTargetTableId(f) === tableId
     );
+    const rawViewCfg = (params.view?.config ?? {}) as Record<string, unknown>;
 
     const newView: IBaseView = {
       ...(params.view ? Tools.deepClone(params.view) : {}),
@@ -1145,17 +1587,52 @@ export const AddBaseViewCommand: ICommand<IAddBaseViewCommandParams> = {
       ...(params.type === 'list' && !params.view?.listParentFieldId && selfLinkField
         ? { listParentFieldId: selfLinkField.id }
         : {}),
-      ...(params.type === 'kanban' && !params.view?.kanbanGroupFieldId && selectField
-        ? { kanbanGroupFieldId: selectField.id }
-        : {}),
-      ...(params.type === 'calendar' && !params.view?.calendarDateFieldId && dateFields[0]
-        ? { calendarDateFieldId: dateFields[0].id }
-        : {}),
-      ...((params.type === 'gantt' || params.type === 'timeline') && !params.view?.ganttStartDateFieldId
+      ...(params.type === 'kanban' &&
+      !params.view?.kanbanGroupFieldId &&
+      (typeof rawViewCfg.groupFieldId === 'string' || selectField)
         ? {
-            ganttStartDateFieldId: dateFields[0]?.id,
-            ganttEndDateFieldId: dateFields[1]?.id ?? dateFields[0]?.id,
-            ganttZoom: params.type === 'timeline' ? 'week' : 'day',
+            kanbanGroupFieldId:
+              (typeof rawViewCfg.groupFieldId === 'string' ? rawViewCfg.groupFieldId : undefined) ??
+              selectField?.id,
+          }
+        : {}),
+      ...(params.type === 'calendar' &&
+      !params.view?.calendarDateFieldId &&
+      (typeof rawViewCfg.startDateFieldId === 'string' || dateFields[0])
+        ? {
+            calendarDateFieldId:
+              (typeof rawViewCfg.startDateFieldId === 'string'
+                ? rawViewCfg.startDateFieldId
+                : undefined) ?? dateFields[0]?.id,
+          }
+        : {}),
+      ...((params.type === 'gantt' || params.type === 'timeline') &&
+      !params.view?.ganttStartDateFieldId
+        ? {
+            ganttStartDateFieldId:
+              (typeof rawViewCfg.startDateFieldId === 'string'
+                ? rawViewCfg.startDateFieldId
+                : undefined) ?? dateFields[0]?.id,
+            ganttEndDateFieldId:
+              (typeof rawViewCfg.endDateFieldId === 'string'
+                ? rawViewCfg.endDateFieldId
+                : undefined) ??
+              dateFields[1]?.id ??
+              dateFields[0]?.id,
+            ...(typeof rawViewCfg.progressFieldId === 'string'
+              ? { ganttProgressFieldId: rawViewCfg.progressFieldId }
+              : {}),
+            ...(typeof rawViewCfg.dependencyFieldId === 'string'
+              ? { ganttDependencyFieldId: rawViewCfg.dependencyFieldId }
+              : {}),
+            ganttZoom:
+              rawViewCfg.scale === 'day' ||
+              rawViewCfg.scale === 'week' ||
+              rawViewCfg.scale === 'month'
+                ? rawViewCfg.scale
+                : params.type === 'timeline'
+                  ? 'week'
+                  : 'day',
           }
         : {}),
       ...(params.type === 'form' && !params.view?.formConfig
@@ -1182,7 +1659,15 @@ export const AddBaseViewCommand: ICommand<IAddBaseViewCommandParams> = {
     };
 
     table.views[viewId] = newView;
-    table.viewOrder.push(viewId);
+    if (
+      typeof params.index === 'number' &&
+      params.index >= 0 &&
+      params.index <= table.viewOrder.length
+    ) {
+      table.viewOrder.splice(params.index, 0, viewId);
+    } else {
+      table.viewOrder.push(viewId);
+    }
     if (params.makeActive !== false) {
       table.activeViewId = viewId;
       if (after.activeTableId === tableId) {
@@ -1921,6 +2406,7 @@ export interface ICreateBaseDashboardCommandParams {
   unitId?: string;
   dashboardId?: string;
   name: string;
+  index?: number;
   widgets?: IBaseDashboardWidget[];
   makeActive?: boolean;
   onCreated?: (dashboardId: string) => void;
@@ -1940,11 +2426,20 @@ export const CreateBaseDashboardCommand: ICommand<ICreateBaseDashboardCommandPar
     const dashId = params.dashboardId || `dash_${generateRandomId(6)}`;
     if (afterDashboards.some((d) => d.id === dashId)) return false;
 
-    afterDashboards.push({
+    const dashObj: IBaseDashboard = {
       id: dashId,
       name: params.name.trim(),
       widgets: params.widgets ? Tools.deepClone(params.widgets) : [],
-    });
+    };
+    if (
+      typeof params.index === 'number' &&
+      params.index >= 0 &&
+      params.index <= afterDashboards.length
+    ) {
+      afterDashboards.splice(params.index, 0, dashObj);
+    } else {
+      afterDashboards.push(dashObj);
+    }
 
     const beforeParams = {
       unitId: ctx.unitId,
@@ -2104,6 +2599,339 @@ export const SetBaseAccessRulesCommand: ICommand<ISetBaseAccessRulesCommandParam
     const before = captureTablesState(ctx.unitId, snap);
     const after = captureTablesState(ctx.unitId, snap);
     after.accessRules = Tools.deepClone(params.rules);
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+// ============================================================================
+// 10. Base Name, View Order, Record OrderKey, Hierarchy, Gantt Predecessor & Permission Commands
+// ============================================================================
+
+export interface ISetBaseNameCommandParams {
+  unitId?: string;
+  name: string;
+}
+
+export const SetBaseNameCommand: ICommand<ISetBaseNameCommandParams> = {
+  id: 'base.command.set-base-name',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params || typeof params.name !== 'string' || !params.name.trim()) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    after.name = params.name.trim();
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+export interface IReorderBaseViewsCommandParams {
+  unitId?: string;
+  tableId?: string;
+  viewOrder: string[];
+}
+
+export const ReorderBaseViewsCommand: ICommand<IReorderBaseViewsCommandParams> = {
+  id: 'bases.command.reorder-views',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.viewOrder?.length) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const tableId = params.tableId || snap.activeTableId;
+    if (!snap.tables[tableId]) return false;
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    const valid = params.viewOrder.filter((vid) => Boolean(after.tables[tableId].views[vid]));
+    for (const vid of after.tables[tableId].viewOrder) {
+      if (!valid.includes(vid)) valid.push(vid);
+    }
+    after.tables[tableId].viewOrder = valid;
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+export interface ISetBaseRecordOrderKeyCommandParams {
+  unitId?: string;
+  tableId?: string;
+  recordId: string;
+  orderKey: string;
+}
+
+export const SetBaseRecordOrderKeyCommand: ICommand<ISetBaseRecordOrderKeyCommandParams> = {
+  id: 'bases.command.set-record-order-key',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.recordId || typeof params.orderKey !== 'string') return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const tableId = params.tableId || snap.activeTableId;
+    if (!snap.tables[tableId]?.records[params.recordId]) return false;
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    const rec = after.tables[tableId].records[params.recordId];
+    rec.orderKey = params.orderKey;
+    rec.updatedAt = Date.now();
+    rec.lastModifiedTime = nowTimestamp();
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+export interface ISetBaseHierarchyFieldCommandParams {
+  unitId?: string;
+  tableId: string;
+  fieldId: string | null;
+  source?: BaseEventSource;
+}
+
+export const SetBaseHierarchyFieldCommand: ICommand<ISetBaseHierarchyFieldCommandParams> = {
+  id: 'bases.command.set-hierarchy-field',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.tableId) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const curTbl = snap.tables[params.tableId];
+    if (!curTbl) return false;
+
+    if (params.fieldId !== null) {
+      const check = checkHierarchyFieldEligibility(curTbl, params.fieldId, false);
+      if (!check.valid) {
+        throw new BaseHierarchyError(BaseHierarchyErrorCode.InvalidField, check.message);
+      }
+      validateHierarchyGraphWithOverride(curTbl, params.fieldId);
+    }
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    const table = after.tables[params.tableId];
+
+    // Clear previous parent role
+    for (const f of Object.values(table.fields)) {
+      if (f.config?.role === BaseRecordLinkRole.Parent) {
+        delete f.config.role;
+      }
+    }
+
+    if (params.fieldId === null) {
+      table.hierarchyFieldId = undefined;
+    } else {
+      const field = table.fields[params.fieldId];
+      if (!field.config) field.config = {};
+      field.config.role = BaseRecordLinkRole.Parent;
+      table.hierarchyFieldId = params.fieldId;
+    }
+
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+export interface ISetBaseRecordParentCommandParams {
+  unitId?: string;
+  tableId: string;
+  fieldId: string;
+  recordId: string;
+  parentRecordId: string | null;
+  orderKey?: string;
+  source?: BaseEventSource;
+  changes?: IBaseHierarchyChange[];
+}
+
+export const SetBaseRecordParentCommand: ICommand<ISetBaseRecordParentCommandParams> = {
+  id: 'bases.command.set-record-parent',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.tableId || !params.fieldId || !params.recordId) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const curTbl = snap.tables[params.tableId];
+    if (!curTbl?.records[params.recordId]) return false;
+
+    const check = checkHierarchyFieldEligibility(curTbl, params.fieldId, true);
+    if (!check.valid) {
+      throw new BaseHierarchyError(BaseHierarchyErrorCode.InvalidField, check.message);
+    }
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    const table = after.tables[params.tableId];
+
+    if (!table.fields[params.fieldId]) {
+      materializeHierarchyFieldInPlace(table, params.fieldId);
+    }
+    validateHierarchyGraphWithOverride(
+      table,
+      params.fieldId,
+      params.recordId,
+      params.parentRecordId
+    );
+
+    const record = table.records[params.recordId];
+    record.cells[params.fieldId] = params.parentRecordId ? [params.parentRecordId] : [];
+    record.values = record.cells;
+    if (params.orderKey !== undefined) {
+      record.orderKey = params.orderKey;
+    }
+    record.updatedAt = Date.now();
+    record.lastModifiedTime = nowTimestamp();
+
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+export interface IGanttPredecessorCommandParams {
+  unitId?: string;
+  tableId: string;
+  viewId: string;
+  predecessorId: string;
+  successorId: string;
+}
+
+function resolveGanttDependencyField(table: IBaseTable, view: IBaseView | undefined): IBaseField | undefined {
+  const ganttCfg = (view?.config ?? {}) as Partial<IBaseGanttViewConfig>;
+  const explicitId = ganttCfg.dependencyFieldId ?? view?.ganttDependencyFieldId;
+  if (explicitId && table.fields[explicitId]) {
+    return table.fields[explicitId];
+  }
+  return Object.values(table.fields).find(
+    (f) => isRelationalLinkField(f) && getLinkTargetTableId(f) === table.id
+  );
+}
+
+export const AddGanttPredecessorCommand: ICommand<
+  IGanttPredecessorCommandParams,
+  boolean | 'cycle'
+> = {
+  id: 'bases.command.add-gantt-predecessor',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.tableId || !params.predecessorId || !params.successorId) return false;
+    if (params.predecessorId === params.successorId) return 'cycle';
+
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const curTbl = snap.tables[params.tableId];
+    if (!curTbl || !curTbl.records[params.predecessorId] || !curTbl.records[params.successorId]) {
+      return false;
+    }
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    const table = after.tables[params.tableId];
+    const view = table.views[params.viewId];
+
+    let depField = resolveGanttDependencyField(table, view);
+    if (!depField) {
+      const depFieldId = `fld_dep_${generateRandomId(5)}`;
+      depField = {
+        id: depFieldId,
+        name: 'Predecessors',
+        type: 'recordLink',
+        width: 160,
+        config: {
+          targetTableId: table.id,
+          linkedTableId: table.id,
+          multiple: true,
+          allowMultiple: true,
+        },
+      };
+      table.fields[depFieldId] = depField;
+      table.fieldOrder.push(depFieldId);
+      if (view) {
+        view.ganttDependencyFieldId = depFieldId;
+        view.config = { ...(view.config ?? {}), dependencyFieldId: depFieldId };
+      }
+    }
+
+    const curPreds = normalizeLinkIds(table.records[params.successorId].cells[depField.id]);
+    if (curPreds.includes(params.predecessorId)) {
+      return true;
+    }
+
+    // Cycle check: walk predecessors starting from predecessorId; if successorId is reachable, adding predecessorId -> successorId creates a cycle!
+    const visited = new Set<string>();
+    const stack: string[] = [params.predecessorId];
+    while (stack.length > 0) {
+      const nodeId = stack.pop()!;
+      if (nodeId === params.successorId) {
+        return 'cycle';
+      }
+      if (visited.has(nodeId)) continue;
+      visited.add(nodeId);
+      const rec = table.records[nodeId];
+      if (!rec) continue;
+      for (const upstreamId of normalizeLinkIds(rec.cells[depField.id])) {
+        if (!visited.has(upstreamId)) stack.push(upstreamId);
+      }
+    }
+
+    const nextPreds = isAllowMultipleLink(depField)
+      ? [...curPreds, params.predecessorId]
+      : [params.predecessorId];
+    const succRec = table.records[params.successorId];
+    succRec.cells[depField.id] = nextPreds;
+    succRec.values = succRec.cells;
+    succRec.updatedAt = Date.now();
+    succRec.lastModifiedTime = nowTimestamp();
+
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+export const RemoveGanttPredecessorCommand: ICommand<IGanttPredecessorCommandParams, boolean> = {
+  id: 'bases.command.remove-gantt-predecessor',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.tableId || !params.predecessorId || !params.successorId) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const curTbl = snap.tables[params.tableId];
+    if (!curTbl || !curTbl.records[params.successorId]) return false;
+
+    const depField = resolveGanttDependencyField(curTbl, curTbl.views[params.viewId]);
+    if (!depField) return false;
+
+    const curPreds = normalizeLinkIds(curTbl.records[params.successorId].cells[depField.id]);
+    if (!curPreds.includes(params.predecessorId)) return false;
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    const succRec = after.tables[params.tableId].records[params.successorId];
+    succRec.cells[depField.id] = curPreds.filter((id) => id !== params.predecessorId);
+    succRec.values = succRec.cells;
+    succRec.updatedAt = Date.now();
+    succRec.lastModifiedTime = nowTimestamp();
+
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+export interface ISetBasePermissionCommandParams {
+  unitId?: string;
+  permissionsState: IBasePermissionsState;
+}
+
+export const SetBasePermissionCommand: ICommand<ISetBasePermissionCommandParams> = {
+  id: 'bases.command.set-permission',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.permissionsState) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    after.permissionsState = Tools.deepClone(params.permissionsState);
     return commitTablesTransition(ctx, before, after);
   },
 };

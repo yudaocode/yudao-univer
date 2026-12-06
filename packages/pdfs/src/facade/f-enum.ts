@@ -1,3 +1,4 @@
+import { HorizontalAlign, ImageSourceType } from '@univerjs/core';
 import { FEnum } from '@univerjs/core/facade';
 import {
   PdfAnnotationType,
@@ -5,12 +6,16 @@ import {
   PdfImageSourceType,
   PdfListKind,
   PdfListPresetId,
+  PdfObjectType,
   PdfTableBorderStyle,
   PdfTableCellVerticalAlign,
   PdfTextAnchor,
 } from '@yudaocode/univer-pdfs';
 
 export interface IFEnumPdfsMixin {
+  HorizontalAlign: typeof HorizontalAlign;
+  ImageSourceType: typeof ImageSourceType;
+  PdfObjectType: typeof PdfObjectType;
   PdfElementType: typeof PdfElementType;
   PdfAnnotationType: typeof PdfAnnotationType;
   PdfListKind: typeof PdfListKind;
@@ -22,6 +27,10 @@ export interface IFEnumPdfsMixin {
 }
 
 export class FEnumPdfsMixin {
+  get PdfObjectType(): typeof PdfObjectType {
+    return PdfObjectType;
+  }
+
   get PdfElementType(): typeof PdfElementType {
     return PdfElementType;
   }
@@ -60,6 +69,7 @@ FEnum.extend(FEnumPdfsMixin);
 // Ensure already-cached `FEnum.get()` singleton also exposes all PDF enums immediately
 const cachedEnumSingleton = (FEnum as unknown as { _instance?: Record<string, unknown> })._instance;
 if (cachedEnumSingleton) {
+  cachedEnumSingleton.PdfObjectType = PdfObjectType;
   cachedEnumSingleton.PdfElementType = PdfElementType;
   cachedEnumSingleton.PdfAnnotationType = PdfAnnotationType;
   cachedEnumSingleton.PdfListKind = PdfListKind;

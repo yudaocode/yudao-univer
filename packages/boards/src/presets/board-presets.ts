@@ -1,21 +1,56 @@
 import { generateRandomId, Tools } from '@univerjs/core';
 import { layoutBoardMindmap } from '../engine/mindmap-layout';
 import type { IBoardElement, IBoardUnitData } from '../types/board-data';
+import { syncBoardSnapshotHierarchy } from './board-element-factories';
 
 export function createDefaultBoardUnitData(partial?: Partial<IBoardUnitData>): IBoardUnitData {
   const id = partial?.id || `board-${generateRandomId(6)}`;
-  const rawElements = partial?.elements ? Tools.deepClone(partial.elements) : {};
-  const elementOrder = partial?.elementOrder
-    ? [...partial.elementOrder]
-    : Object.keys(rawElements);
+  let rawElements: Record<string, IBoardElement> =
+    partial?.elements && Object.keys(partial.elements).length > 0
+      ? Tools.deepClone(partial.elements)
+      : {};
+  let elementOrder: string[] = partial?.elementOrder ? [...partial.elementOrder] : [];
+
+  // Hydrate from Pro `pages[activePageId]` if top-level `elements` was omitted
+  if (Object.keys(rawElements).length === 0 && partial?.pages) {
+    const firstPageId =
+      partial.activePageId || partial.pageOrder?.[0] || Object.keys(partial.pages)[0];
+    const sourcePage = firstPageId ? partial.pages[firstPageId] : undefined;
+    if (sourcePage?.elements) {
+      rawElements = Tools.deepClone(sourcePage.elements);
+      elementOrder = sourcePage.elementOrder
+        ? [...sourcePage.elementOrder]
+        : Object.keys(rawElements);
+    }
+  }
+
+  if (elementOrder.length === 0) {
+    elementOrder = Object.keys(rawElements);
+  }
   const frameOrder = partial?.frameOrder
     ? [...partial.frameOrder]
     : elementOrder.filter((eid) => rawElements[eid]?.type === 'frame');
 
-  return {
+  const snapshot: IBoardUnitData = {
     id,
     name: partial?.name ?? '未命名协作白板',
     rev: partial?.rev ?? 1,
+    ...(partial?.appVersion ? { appVersion: partial.appVersion } : {}),
+    ...(partial?.locale ? { locale: partial.locale } : {}),
+    ...(partial?.defaultPageSize
+      ? { defaultPageSize: Tools.deepClone(partial.defaultPageSize) }
+      : {}),
+    ...(partial?.pageOrder ? { pageOrder: [...partial.pageOrder] } : {}),
+    ...(partial?.pages ? { pages: Tools.deepClone(partial.pages) } : {}),
+    ...(partial?.activePageId ? { activePageId: partial.activePageId } : {}),
+    ...(partial?.theme ? { theme: Tools.deepClone(partial.theme) } : {}),
+    ...(partial?.themes ? { themes: Tools.deepClone(partial.themes) } : {}),
+    ...(partial?.zoomRatio !== undefined ? { zoomRatio: partial.zoomRatio } : {}),
+    ...(partial?.resources ? { resources: Tools.deepClone(partial.resources) } : {}),
+    ...(partial?.custom !== undefined ? { custom: Tools.deepClone(partial.custom) } : {}),
+    ...(partial?.background ? { background: Tools.deepClone(partial.background) } : {}),
+    ...(partial?.mindMaps ? { mindMaps: Tools.deepClone(partial.mindMaps) } : {}),
+    ...(partial?.settings ? { settings: Tools.deepClone(partial.settings) } : {}),
     viewport: partial?.viewport
       ? { ...partial.viewport }
       : { panX: 48, panY: 48, zoom: 0.78 },
@@ -30,6 +65,8 @@ export function createDefaultBoardUnitData(partial?: Partial<IBoardUnitData>): I
     ...(partial?.votingSession ? { votingSession: Tools.deepClone(partial.votingSession) } : {}),
     ...(partial?.permissions ? { permissions: Tools.deepClone(partial.permissions) } : {}),
   };
+
+  return syncBoardSnapshotHierarchy(snapshot);
 }
 
 /**

@@ -1,5 +1,9 @@
-import { generateRandomId, Tools } from '@univerjs/core';
+import { allocateBaseFormulaTableName, generateRandomId, Tools } from '@univerjs/core';
 import {
+  type BaseFilterConjunction,
+  type IBaseFilterRule,
+  type IBaseGroupRule,
+  type IBaseSortRule,
   type IBaseTable,
   type IBaseUnitData,
   UNIVER_BASE_SCHEMA,
@@ -872,12 +876,15 @@ export function createSampleProjectBaseData(options?: {
     },
   };
 
+  const presetTimestamp = Date.UTC(2026, 2, 20, 9, 0, 0);
   return {
     schema: UNIVER_BASE_SCHEMA,
     schemaVersion: UNIVER_BASE_SCHEMA_VERSION,
     id: unitId,
     name: unitName,
     rev: 1,
+    createdAt: presetTimestamp,
+    updatedAt: presetTimestamp,
     activeTableId: 'tbl_tasks',
     activeViewId: 'vw_task_grid',
     activeDashboardId: 'dash_rd_overview',
@@ -1282,12 +1289,15 @@ export function createSampleCrmBaseData(options?: {
     nextAutoNumber: 4,
   };
 
+  const crmTimestamp = Date.UTC(2026, 2, 20, 9, 0, 0);
   return {
     schema: UNIVER_BASE_SCHEMA,
     schemaVersion: UNIVER_BASE_SCHEMA_VERSION,
     id: unitId,
     name: unitName,
     rev: 1,
+    createdAt: crmTimestamp,
+    updatedAt: crmTimestamp,
     activeTableId: 'tbl_deals',
     activeViewId: 'vw_deal_grid',
     activeDashboardId: 'dash_crm_overview',
@@ -1344,14 +1354,44 @@ export function createSampleCrmBaseData(options?: {
 }
 
 export function createDefaultBaseUnitData(partial?: Partial<IBaseUnitData>): IBaseUnitData {
-  if (!partial || !partial.tables || Object.keys(partial.tables).length === 0) {
+  const nowMs = Date.now();
+  if (!partial || partial.tables === undefined) {
     const sample = createSampleProjectBaseData({
       id: partial?.id,
       name: partial?.name,
     });
+    const usedFormulaNames: string[] = [];
+    for (const tbl of Object.values(sample.tables)) {
+      tbl.formulaName = allocateBaseFormulaTableName(tbl.name, usedFormulaNames, tbl.formulaName);
+      usedFormulaNames.push(tbl.formulaName);
+      for (const [idx, rid] of tbl.recordOrder.entries()) {
+        const rec = tbl.records[rid];
+        if (!rec) continue;
+        rec.values = rec.cells;
+        if (!rec.orderKey) {
+          rec.orderKey = String((idx + 1) * 10).padStart(6, '0');
+        }
+        if (rec.createdAt === undefined) {
+          rec.createdAt = Date.parse(rec.createdTime.replace(' ', 'T')) || sample.createdAt;
+        }
+        if (rec.updatedAt === undefined) {
+          rec.updatedAt = Date.parse(rec.lastModifiedTime.replace(' ', 'T')) || sample.updatedAt;
+        }
+        if (rec.updatedBy === undefined && rec.lastModifiedBy) {
+          rec.updatedBy = rec.lastModifiedBy;
+        }
+      }
+    }
     return {
       ...sample,
+      ...(partial?.schemaVersion !== undefined ? { schemaVersion: partial.schemaVersion } : {}),
       ...(partial?.rev !== undefined ? { rev: partial.rev } : {}),
+      ...(partial?.createdAt !== undefined ? { createdAt: partial.createdAt } : {}),
+      ...(partial?.updatedAt !== undefined ? { updatedAt: partial.updatedAt } : {}),
+      ...(partial?.createdBy !== undefined ? { createdBy: partial.createdBy } : {}),
+      ...(partial?.appVersion !== undefined ? { appVersion: partial.appVersion } : {}),
+      ...(partial?.locale !== undefined ? { locale: partial.locale } : {}),
+      ...(partial?.resources !== undefined ? { resources: Tools.deepClone(partial.resources) } : {}),
       ...(partial?.activeTableId && sample.tables[partial.activeTableId]
         ? { activeTableId: partial.activeTableId }
         : {}),
@@ -1361,29 +1401,115 @@ export function createDefaultBaseUnitData(partial?: Partial<IBaseUnitData>): IBa
       ...(partial?.automationLogs ? { automationLogs: Tools.deepClone(partial.automationLogs) } : {}),
       ...(partial?.queuedWebhooks ? { queuedWebhooks: Tools.deepClone(partial.queuedWebhooks) } : {}),
       ...(partial?.accessRules ? { accessRules: Tools.deepClone(partial.accessRules) } : {}),
+      ...(partial?.permissions ? { permissions: Tools.deepClone(partial.permissions) } : {}),
+      ...(partial?.externalReferences
+        ? { externalReferences: Tools.deepClone(partial.externalReferences) }
+        : {}),
       ...(partial?.metadata ? { metadata: Tools.deepClone(partial.metadata) } : {}),
     };
   }
 
   const tables = Tools.deepClone(partial.tables);
   const tableOrder =
-    partial.tableOrder && partial.tableOrder.length > 0
+    partial.tableOrder !== undefined
       ? partial.tableOrder.filter((id) => Boolean(tables[id]))
       : Object.keys(tables);
+
+  const usedFormulaNames: string[] = [];
+  const isoNow = new Date(partial.createdAt ?? nowMs).toISOString().replace('T', ' ').slice(0, 19);
 
   for (const tid of Object.keys(tables)) {
     if (!tableOrder.includes(tid)) tableOrder.push(tid);
     const tbl = tables[tid];
-    if (!tbl.fieldOrder?.length) tbl.fieldOrder = Object.keys(tbl.fields ?? {});
+    tbl.formulaName = allocateBaseFormulaTableName(
+      tbl.name || tid,
+      usedFormulaNames,
+      tbl.formulaName
+    );
+    usedFormulaNames.push(tbl.formulaName);
+
+    if (!tbl.fields) tbl.fields = {};
+    if (!tbl.fieldOrder?.length) tbl.fieldOrder = Object.keys(tbl.fields);
     if (!tbl.primaryFieldId) tbl.primaryFieldId = tbl.fieldOrder[0] ?? '';
-    if (!tbl.recordOrder) tbl.recordOrder = Object.keys(tbl.records ?? {});
+    if (tbl.primaryFieldId && tbl.fields[tbl.primaryFieldId] && tbl.fields[tbl.primaryFieldId].isPrimary === undefined) {
+      tbl.fields[tbl.primaryFieldId].isPrimary = true;
+    }
+
+    if (!tbl.records) tbl.records = {};
+    if (!tbl.recordOrder) tbl.recordOrder = Object.keys(tbl.records);
+
+    tbl.recordOrder.forEach((rid, idx) => {
+      const rec = tbl.records[rid];
+      if (!rec) return;
+      if (!rec.cells && rec.values) {
+        rec.cells = Tools.deepClone(rec.values);
+      } else if (!rec.cells) {
+        rec.cells = {};
+      }
+      rec.values = rec.cells;
+      if (!rec.orderKey) {
+        rec.orderKey = String((idx + 1) * 10).padStart(6, '0');
+      }
+      if (!rec.createdTime) {
+        rec.createdTime = rec.createdAt
+          ? new Date(rec.createdAt).toISOString().replace('T', ' ').slice(0, 19)
+          : isoNow;
+      }
+      if (!rec.lastModifiedTime) {
+        rec.lastModifiedTime = rec.updatedAt
+          ? new Date(rec.updatedAt).toISOString().replace('T', ' ').slice(0, 19)
+          : rec.createdTime;
+      }
+      if (rec.createdAt === undefined) {
+        rec.createdAt = Date.parse(rec.createdTime.replace(' ', 'T')) || (partial.createdAt ?? nowMs);
+      }
+      if (rec.updatedAt === undefined) {
+        rec.updatedAt = Date.parse(rec.lastModifiedTime.replace(' ', 'T')) || rec.createdAt;
+      }
+      if (rec.updatedBy !== undefined && rec.lastModifiedBy === undefined) {
+        rec.lastModifiedBy = rec.updatedBy;
+      } else if (rec.lastModifiedBy !== undefined && rec.updatedBy === undefined) {
+        rec.updatedBy = rec.lastModifiedBy;
+      }
+    });
+
     if (!tbl.views || Object.keys(tbl.views).length === 0) {
       const vid = `vw_${generateRandomId(6)}`;
-      tbl.views = { [vid]: { id: vid, name: '表格视图', type: 'grid' } };
+      tbl.views = { [vid]: { id: vid, tableId: tid, name: 'Grid', type: 'grid', config: {} } };
       tbl.viewOrder = [vid];
       tbl.activeViewId = vid;
     } else {
       if (!tbl.viewOrder?.length) tbl.viewOrder = Object.keys(tbl.views);
+      for (const vw of Object.values(tbl.views)) {
+        if (!vw.tableId) vw.tableId = tid;
+        if (!vw.config) vw.config = {};
+        if (vw.filter && !vw.filters) {
+          const conds = vw.filter.conditions ?? vw.filter.filters ?? [];
+          vw.filterConjunction = (vw.filter.conjunction ?? 'and') as BaseFilterConjunction;
+          vw.filters = conds.map((c, idx) => ({
+            id: `flt_${idx}_${generateRandomId(4)}`,
+            fieldId: c.fieldId,
+            operator: c.operator,
+            value: c.operand !== undefined ? c.operand : c.value,
+            operand: c.operand !== undefined ? c.operand : c.value,
+          })) as IBaseFilterRule[];
+        }
+        if (vw.sort && !vw.sorts) {
+          vw.sorts = vw.sort.map((s, idx) => ({
+            id: s.id || `srt_${idx}_${generateRandomId(4)}`,
+            fieldId: s.fieldId,
+            direction: s.direction,
+          })) as IBaseSortRule[];
+        }
+        if (vw.group && !vw.groups) {
+          vw.groups = Tools.deepClone(vw.group) as IBaseGroupRule[];
+        }
+        if (vw.fieldSettings && !vw.hiddenFieldIds) {
+          vw.hiddenFieldIds = Object.entries(vw.fieldSettings)
+            .filter(([, setting]) => Boolean(setting?.hidden))
+            .map(([fid]) => fid);
+        }
+      }
       if (!tbl.activeViewId || !tbl.views[tbl.activeViewId]) {
         tbl.activeViewId = tbl.viewOrder[0];
       }
@@ -1396,12 +1522,15 @@ export function createDefaultBaseUnitData(partial?: Partial<IBaseUnitData>): IBa
   const activeTableId =
     partial.activeTableId && tables[partial.activeTableId]
       ? partial.activeTableId
-      : tableOrder[0];
-  const activeTable = tables[activeTableId];
+      : (tableOrder[0] ?? '');
+  const activeTable = activeTableId ? tables[activeTableId] : undefined;
   const activeViewId =
     partial.activeViewId && activeTable?.views[partial.activeViewId]
       ? partial.activeViewId
-      : activeTable?.activeViewId ?? '';
+      : (activeTable?.activeViewId ?? '');
+
+  const createdAt = partial.createdAt ?? nowMs;
+  const updatedAt = partial.updatedAt ?? createdAt;
 
   return {
     schema: UNIVER_BASE_SCHEMA,
@@ -1409,6 +1538,12 @@ export function createDefaultBaseUnitData(partial?: Partial<IBaseUnitData>): IBa
     id: partial.id || `base-${generateRandomId(6)}`,
     name: partial.name || '未命名多维数据表',
     rev: partial.rev ?? 1,
+    ...(partial.appVersion !== undefined ? { appVersion: partial.appVersion } : {}),
+    ...(partial.locale !== undefined ? { locale: partial.locale } : {}),
+    createdAt,
+    updatedAt,
+    ...(partial.createdBy !== undefined ? { createdBy: partial.createdBy } : {}),
+    ...(partial.resources !== undefined ? { resources: Tools.deepClone(partial.resources) } : {}),
     activeTableId,
     activeViewId,
     activeDashboardId: partial.activeDashboardId ?? partial.dashboards?.[0]?.id,
@@ -1421,6 +1556,10 @@ export function createDefaultBaseUnitData(partial?: Partial<IBaseUnitData>): IBa
     queuedWebhooks: partial.queuedWebhooks ? Tools.deepClone(partial.queuedWebhooks) : [],
     collaborators: partial.collaborators ? Tools.deepClone(partial.collaborators) : [],
     accessRules: partial.accessRules ? Tools.deepClone(partial.accessRules) : [],
+    ...(partial.permissions ? { permissions: Tools.deepClone(partial.permissions) } : {}),
+    ...(partial.externalReferences
+      ? { externalReferences: Tools.deepClone(partial.externalReferences) }
+      : {}),
     metadata: partial.metadata ? Tools.deepClone(partial.metadata) : {},
   };
 }

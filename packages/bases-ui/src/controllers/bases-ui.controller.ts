@@ -1,4 +1,11 @@
-import { Disposable, ICommandService, Inject, toDisposable } from '@univerjs/core';
+import {
+  Disposable,
+  ICommandService,
+  Inject,
+  IUniverInstanceService,
+  toDisposable,
+  UniverInstanceType,
+} from '@univerjs/core';
 import {
   BuiltInUIPart,
   ComponentManager,
@@ -7,6 +14,12 @@ import {
   ISidebarService,
   IUIPartsService,
 } from '@univerjs/ui';
+import {
+  type BaseUnitModel,
+  type IBasePeopleOption,
+  SetActiveBaseTableCommand,
+  SetActiveBaseViewCommand,
+} from '@yudaocode/univer-bases';
 import { BASE_ICON_MAP } from '../icons/base-icons';
 import {
   BASE_INSPECTOR_COMPONENT_KEY,
@@ -26,6 +39,28 @@ import { basesMenuSchema } from './menu.schema';
 export interface IUniverBasesUIConfig {
   /** Whether to open the right schema inspector sidebar automatically on startup */
   defaultOpenInspector?: boolean;
+  /** Disable interactive editing across Bases UI */
+  disableEdit?: boolean;
+  /** Optional initial active table / view on startup */
+  initialState?: {
+    tableId?: string;
+    viewId?: string;
+  };
+  /** Workbench chrome visibility configuration */
+  workbench?: {
+    header?: boolean;
+    leftSidebar?: boolean;
+    footer?: boolean;
+  };
+  /** Optional attachment upload configuration */
+  attachment?: {
+    maxFileSize?: number;
+    accept?: string[];
+  };
+  /** Configured selectable Person options */
+  personOptions?: IBasePeopleOption[];
+  /** Configured selectable Group options */
+  groupOptions?: IBasePeopleOption[];
 }
 
 export class BasesUIController extends Disposable {
@@ -34,6 +69,7 @@ export class BasesUIController extends Disposable {
   constructor(
     private readonly _config: Partial<IUniverBasesUIConfig>,
     @ICommandService private readonly _commandService: ICommandService,
+    @IUniverInstanceService private readonly _instanceService: IUniverInstanceService,
     @IMenuManagerService private readonly _menuManagerService: IMenuManagerService,
     @IUIPartsService private readonly _uiPartsService: IUIPartsService,
     @ISidebarService private readonly _sidebarService: ISidebarService,
@@ -47,6 +83,28 @@ export class BasesUIController extends Disposable {
     this._initOperations();
     this._initMenus();
     this._initWorkbenchParts();
+
+    if (this._config.initialState?.tableId || this._config.initialState?.viewId) {
+      const sub = this._instanceService
+        .getCurrentTypeOfUnit$<BaseUnitModel>(UniverInstanceType.UNIVER_BASE)
+        .subscribe((unit) => {
+          if (!unit) return;
+          if (this._config.initialState?.tableId) {
+            this._commandService.syncExecuteCommand(SetActiveBaseTableCommand.id, {
+              unitId: unit.getUnitId(),
+              tableId: this._config.initialState.tableId,
+              viewId: this._config.initialState.viewId,
+            });
+          } else if (this._config.initialState?.viewId) {
+            this._commandService.syncExecuteCommand(SetActiveBaseViewCommand.id, {
+              unitId: unit.getUnitId(),
+              viewId: this._config.initialState.viewId,
+            });
+          }
+          sub.unsubscribe();
+        });
+      this.disposeWithMe(toDisposable(() => sub.unsubscribe()));
+    }
 
     if (this._config.defaultOpenInspector) {
       this._openInspectorTimer = setTimeout(() => {

@@ -15,6 +15,7 @@ import {
 } from '../engine/base-query-engine';
 import { formatBaseCellValue, resolveBaseCellValue } from '../engine/base-formula-engine';
 import { createDefaultBaseUnitData } from '../presets/base-presets';
+import { createUniqueBaseTableName, validateBaseTableName } from '../utils/table-name';
 import type {
   BaseCellValue,
   IBaseAutomationRule,
@@ -22,6 +23,8 @@ import type {
   IBaseDashboard,
   IBaseDashboardWidget,
   IBaseField,
+  IBaseFormulaExternalReference,
+  IBasePermissionsState,
   IBaseQueuedWebhook,
   IBaseRecord,
   IBaseRowAccessRule,
@@ -59,6 +62,7 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
 
   override setName(name: string): void {
     this._snapshot.name = name;
+    this._snapshot.updatedAt = Date.now();
     this._name$.next(name);
     this.incrementRev();
     this._notifyChange();
@@ -66,6 +70,24 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
 
   getName(): string {
     return this._snapshot.name;
+  }
+
+  setSnapshot(snapshot: IBaseUnitData): void {
+    this.__replaceSnapshot(snapshot);
+  }
+
+  checkTableName(name: string, excludeTableId?: string): boolean {
+    const existingNames = this.getTables()
+      .filter((t) => t.id !== excludeTableId)
+      .map((t) => t.name);
+    return validateBaseTableName(name, existingNames).valid;
+  }
+
+  uniqueTableName(baseName: string, excludeTableId?: string): string {
+    const existingNames = this.getTables()
+      .filter((t) => t.id !== excludeTableId)
+      .map((t) => t.name);
+    return createUniqueBaseTableName(baseName, existingNames);
   }
 
   override getSnapshot(): IBaseUnitData {
@@ -207,6 +229,7 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
   }
 
   __applyTablesState(params: {
+    name?: string;
     tableOrder: string[];
     tables: Record<string, IBaseTable>;
     activeTableId?: string;
@@ -216,7 +239,13 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
     automationLogs?: IBaseAutomationRunLog[];
     queuedWebhooks?: IBaseQueuedWebhook[];
     accessRules?: IBaseRowAccessRule[];
+    externalReferences?: Record<string, IBaseFormulaExternalReference[]>;
+    permissionsState?: IBasePermissionsState;
   }): void {
+    const prevName = this._snapshot.name;
+    if (params.name !== undefined) {
+      this._snapshot.name = params.name;
+    }
     this._snapshot.tableOrder = [...params.tableOrder];
     this._snapshot.tables = Tools.deepClone(params.tables);
     if (params.activeTableId !== undefined) {
@@ -240,7 +269,17 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
     if (params.accessRules !== undefined) {
       this._snapshot.accessRules = Tools.deepClone(params.accessRules);
     }
+    if (params.externalReferences !== undefined) {
+      this._snapshot.externalReferences = Tools.deepClone(params.externalReferences);
+    }
+    if (params.permissionsState !== undefined) {
+      this._snapshot.permissionsState = Tools.deepClone(params.permissionsState);
+    }
+    this._snapshot.updatedAt = Date.now();
     this.incrementRev();
+    if (this._snapshot.name !== prevName) {
+      this._name$.next(this._snapshot.name);
+    }
     this._notifyChange();
   }
 
@@ -270,6 +309,7 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
     if (params.workspaceMode !== undefined) {
       this._snapshot.workspaceMode = params.workspaceMode;
     }
+    this._snapshot.updatedAt = Date.now();
     this.incrementRev();
     this._notifyChange();
   }
@@ -286,6 +326,7 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
     if (params.workspaceMode !== undefined) {
       this._snapshot.workspaceMode = params.workspaceMode;
     }
+    this._snapshot.updatedAt = Date.now();
     this.incrementRev();
     this._notifyChange();
   }

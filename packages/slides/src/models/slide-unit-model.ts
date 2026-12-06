@@ -1,9 +1,12 @@
 import { generateRandomId, Tools, UnitModel, UniverInstanceType } from '@univerjs/core';
 import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import {
+  type ISlideData,
   type ISlideElement,
   type ISlideLayout,
+  type ISlideLayoutPage,
   type ISlideMaster,
+  type ISlideMasterPage,
   type ISlidePage,
   type ISlideParagraph,
   type ISlideSection,
@@ -12,9 +15,17 @@ import {
   type ISlideTextElement,
   type ISlideTheme,
   type ISlideUnitData,
+  mapInternalSizeToPageSize,
+  mapSlidePageSizeToInternal,
+  normalizeBackgroundInput,
+  normalizeProSlideElement,
+  normalizeProSlidePage,
+  PageTypeEnum,
+  parseSlidePluginResources,
   SLIDE_SIZE_PRESETS,
   SLIDE_THEME_PRESETS,
   type SlideLayoutType,
+  SlidePageLayoutTypeEnum,
   UNIVER_SLIDE_SCHEMA,
   UNIVER_SLIDE_SCHEMA_VERSION,
 } from '../types/slide-data';
@@ -334,34 +345,122 @@ export function findLayoutByTypeOrId(
   return layouts.find((l) => l.type === 'titleAndContent') ?? layouts[0] ?? createDefaultSlideLayouts()[1];
 }
 
-export function createDefaultSlideUnitData(partial?: Partial<ISlideUnitData>): ISlideUnitData {
-  const id = partial?.id || `slide-deck-${generateRandomId(6)}`;
-  const slideSize: ISlideSize = partial?.slideSize
-    ? { ...partial.slideSize }
-    : { ...SLIDE_SIZE_PRESETS['16:9'] };
-  const theme: ISlideTheme = partial?.theme
-    ? Tools.deepClone(partial.theme)
-    : Tools.deepClone(SLIDE_THEME_PRESETS[0]);
-  const masters =
-    partial?.masters && partial.masters.length > 0
-      ? Tools.deepClone(partial.masters)
-      : createDefaultSlideMasters(theme);
-  const layouts =
-    partial?.layouts && partial.layouts.length > 0
-      ? Tools.deepClone(partial.layouts)
-      : createDefaultSlideLayouts(masters[0].id);
+export function createDefaultSlideUnitData(
+  partial?: Partial<ISlideUnitData> | Partial<ISlideData>
+): ISlideUnitData {
+  const raw = (partial ?? {}) as Partial<ISlideUnitData> & Partial<ISlideData>;
+  const id = raw.id || `slide-deck-${generateRandomId(6)}`;
+  const slideSize: ISlideSize = raw.slideSize
+    ? { ...raw.slideSize }
+    : raw.defaultPageSize
+      ? mapSlidePageSizeToInternal(raw.defaultPageSize)
+      : { ...SLIDE_SIZE_PRESETS['16:9'] };
+  const defaultPageSize = raw.defaultPageSize
+    ? { ...mapInternalSizeToPageSize(slideSize), ...raw.defaultPageSize }
+    : mapInternalSizeToPageSize(slideSize);
+
+  const rawTheme = raw.theme as (ISlideTheme & { colorScheme?: Record<string, string>; fontScheme?: { heading?: string; body?: string } }) | undefined;
+  const theme: ISlideTheme =
+    rawTheme && 'colors' in rawTheme && rawTheme.colors
+      ? Tools.deepClone(rawTheme)
+      : rawTheme && (rawTheme.colorScheme || rawTheme.fontScheme)
+        ? {
+            name: rawTheme.name || SLIDE_THEME_PRESETS[0].name,
+            colors: {
+              ...SLIDE_THEME_PRESETS[0].colors,
+              ...(rawTheme.colorScheme?.accent1 ? { primary: rawTheme.colorScheme.accent1, accent1: rawTheme.colorScheme.accent1 } : {}),
+              ...(rawTheme.colorScheme?.dk1 ? { text: rawTheme.colorScheme.dk1 } : {}),
+              ...(rawTheme.colorScheme?.lt1 ? { background: rawTheme.colorScheme.lt1 } : {}),
+            },
+            majorFont: rawTheme.fontScheme?.heading || SLIDE_THEME_PRESETS[0].majorFont,
+            minorFont: rawTheme.fontScheme?.body || SLIDE_THEME_PRESETS[0].minorFont,
+          }
+        : Tools.deepClone(SLIDE_THEME_PRESETS[0]);
+
+  const parsedResources = parseSlidePluginResources(raw.resources);
+
+  let masters: ISlideMaster[];
+  if (raw.masters && raw.masters.length > 0) {
+    masters = Tools.deepClone(raw.masters);
+  } else if (raw.masterPages && Object.keys(raw.masterPages).length > 0) {
+    const order = raw.masterPageOrder ?? Object.keys(raw.masterPages);
+    masters = order
+      .map((mid) => raw.masterPages?.[mid])
+      .filter((mp): mp is ISlideMasterPage => Boolean(mp))
+      .map((mp) => ({
+        id: mp.id,
+        name: mp.name || 'Master',
+        background: normalizeBackgroundInput(mp.background) ?? { type: 'solid', color: theme.colors.background },
+        footerText: mp.headerFooter?.footer?.text,
+        masterElements: (mp.elementOrder ?? Object.keys(mp.elements ?? {}))
+          .map((eid) => mp.elements?.[eid])
+          .filter((e): e is Record<string, unknown> => Boolean(e))
+          .map((e) => normalizeProSlideElement(e, parsedResources)),
+      }));
+    if (masters.length === 0) masters = createDefaultSlideMasters(theme);
+  } else {
+    masters = createDefaultSlideMasters(theme);
+  }
+
+  let layouts: ISlideLayout[];
+  if (raw.layouts && raw.layouts.length > 0) {
+    layouts = Tools.deepClone(raw.layouts);
+  } else if (raw.layoutPages && Object.keys(raw.layoutPages).length > 0) {
+    const order = raw.layoutPageOrder ?? Object.keys(raw.layoutPages);
+    const defaultLayouts = createDefaultSlideLayouts(masters[0].id);
+    layouts = order
+      .map((lid) => raw.layoutPages?.[lid])
+      .filter((lp): lp is ISlideLayoutPage => Boolean(lp))
+      .map((lp) => {
+        const mappedType: SlideLayoutType =
+          lp.layoutType === SlidePageLayoutTypeEnum.Title
+            ? 'title'
+            : lp.layoutType === SlidePageLayoutTypeEnum.Blank
+              ? 'blank'
+              : lp.layoutType === SlidePageLayoutTypeEnum.TwoColumns
+                ? 'twoColumn'
+                : lp.layoutType === SlidePageLayoutTypeEnum.Comparison
+                  ? 'comparison'
+                  : lp.layoutType === SlidePageLayoutTypeEnum.SectionHeader
+                    ? 'sectionHeader'
+                    : 'titleAndContent';
+        const fallback = defaultLayouts.find((d) => d.type === mappedType) ?? defaultLayouts[1];
+        return {
+          id: lp.id,
+          masterId: lp.masterPageId || masters[0].id,
+          type: mappedType,
+          name: lp.name || fallback.name,
+          placeholders: Tools.deepClone(fallback.placeholders),
+          ...(lp.background ? { background: normalizeBackgroundInput(lp.background) } : {}),
+        };
+      });
+    if (layouts.length === 0) layouts = defaultLayouts;
+  } else {
+    layouts = createDefaultSlideLayouts(masters[0].id);
+  }
 
   let slides: Record<string, ISlidePage>;
   let slideOrder: string[];
 
-  if (
-    partial?.slideOrder &&
-    partial.slideOrder.length > 0 &&
-    partial.slides &&
-    Object.keys(partial.slides).length > 0
-  ) {
-    slides = Tools.deepClone(partial.slides);
-    slideOrder = [...partial.slideOrder];
+  const rawSlidesMap = raw.slides as Record<string, Record<string, unknown>> | undefined;
+  if (rawSlidesMap && Object.keys(rawSlidesMap).length > 0) {
+    const candidateOrder =
+      raw.slideOrder && raw.slideOrder.length > 0 ? [...raw.slideOrder] : Object.keys(rawSlidesMap);
+    slides = {};
+    for (const [sid, sp] of Object.entries(rawSlidesMap)) {
+      if (!sp) continue;
+      slides[sid] = normalizeProSlidePage(
+        { ...sp, id: sp.id ?? sid },
+        layouts[0]?.id ?? 'layout-blank',
+        parsedResources,
+        {
+          transitionRecords: raw.transitionRecords,
+          slideTransitionRefs: raw.slideTransitionRefs,
+        }
+      );
+    }
+    slideOrder = candidateOrder.filter((sid) => Boolean(slides[sid]));
+    if (slideOrder.length === 0) slideOrder = Object.keys(slides);
   } else {
     const firstSlideId = `slide-${generateRandomId(6)}`;
     const titleLayout = findLayoutByTypeOrId(layouts, 'title');
@@ -369,7 +468,9 @@ export function createDefaultSlideUnitData(partial?: Partial<ISlideUnitData>): I
     slides = {
       [firstSlideId]: {
         id: firstSlideId,
+        pageType: PageTypeEnum.Slide,
         title: '封面：年度战略汇报',
+        name: '封面：年度战略汇报',
         layoutId: titleLayout.id,
         showSlideNumber: false,
         speakerNotes: '欢迎各位参会，本页介绍本次汇报主题与核心议程。',
@@ -384,13 +485,11 @@ export function createDefaultSlideUnitData(partial?: Partial<ISlideUnitData>): I
   }
 
   const activeSlideId =
-    partial?.activeSlideId && slides[partial.activeSlideId]
-      ? partial.activeSlideId
-      : slideOrder[0];
+    raw.activeSlideId && slides[raw.activeSlideId] ? raw.activeSlideId : slideOrder[0];
 
   const sections: ISlideSection[] =
-    partial?.sections && partial.sections.length > 0
-      ? Tools.deepClone(partial.sections)
+    raw.sections && raw.sections.length > 0
+      ? Tools.deepClone(raw.sections)
       : [
           {
             id: 'section-default',
@@ -400,27 +499,91 @@ export function createDefaultSlideUnitData(partial?: Partial<ISlideUnitData>): I
           },
         ];
 
+  const masterPageOrder = raw.masterPageOrder ? [...raw.masterPageOrder] : masters.map((m) => m.id);
+  const masterPages: Record<string, ISlideMasterPage> = raw.masterPages
+    ? Tools.deepClone(raw.masterPages)
+    : Object.fromEntries(
+        masters.map((m) => [
+          m.id,
+          {
+            id: m.id,
+            pageType: PageTypeEnum.Master,
+            name: m.name,
+            background: m.background,
+            elementOrder: (m.masterElements ?? []).map((e) => e.id),
+            elements: Object.fromEntries(
+              (m.masterElements ?? []).map((e) => [e.id, Tools.deepClone(e) as unknown as Record<string, unknown>])
+            ),
+          },
+        ])
+      );
+
+  const layoutPageOrder = raw.layoutPageOrder ? [...raw.layoutPageOrder] : layouts.map((l) => l.id);
+  const layoutPages: Record<string, ISlideLayoutPage> = raw.layoutPages
+    ? Tools.deepClone(raw.layoutPages)
+    : Object.fromEntries(
+        layouts.map((l) => [
+          l.id,
+          {
+            id: l.id,
+            pageType: PageTypeEnum.Layout,
+            layoutType:
+              l.type === 'title'
+                ? SlidePageLayoutTypeEnum.Title
+                : l.type === 'blank'
+                  ? SlidePageLayoutTypeEnum.Blank
+                  : l.type === 'twoColumn'
+                    ? SlidePageLayoutTypeEnum.TwoColumns
+                    : l.type === 'comparison'
+                      ? SlidePageLayoutTypeEnum.Comparison
+                      : l.type === 'sectionHeader'
+                        ? SlidePageLayoutTypeEnum.SectionHeader
+                        : SlidePageLayoutTypeEnum.TitleAndBody,
+            masterPageId: l.masterId,
+            name: l.name,
+            ...(l.background ? { background: l.background } : {}),
+            elementOrder: (l.layoutElements ?? []).map((e) => e.id),
+            elements: Object.fromEntries(
+              (l.layoutElements ?? []).map((e) => [e.id, Tools.deepClone(e) as unknown as Record<string, unknown>])
+            ),
+          },
+        ])
+      );
+
   return {
     schema: UNIVER_SLIDE_SCHEMA,
-    schemaVersion: partial?.schemaVersion ?? UNIVER_SLIDE_SCHEMA_VERSION,
+    schemaVersion: raw.schemaVersion ?? UNIVER_SLIDE_SCHEMA_VERSION,
     id,
-    name: partial?.name ?? '未命名演示文稿',
-    rev: partial?.rev ?? 1,
+    name: raw.name ?? '未命名演示文稿',
+    rev: raw.rev ?? 1,
+    ...(raw.appVersion !== undefined ? { appVersion: raw.appVersion } : {}),
+    ...(raw.locale !== undefined ? { locale: raw.locale } : {}),
+    ...(raw.zoomRatio !== undefined ? { zoomRatio: raw.zoomRatio } : {}),
     activeSlideId,
     slideSize,
+    defaultPageSize,
     theme,
+    ...(raw.themes ? { themes: Tools.deepClone(raw.themes) } : {}),
     masters,
+    masterPageOrder,
+    masterPages,
     layouts,
+    layoutPageOrder,
+    layoutPages,
+    ...(raw.handoutMasterPageOrder ? { handoutMasterPageOrder: [...raw.handoutMasterPageOrder] } : {}),
+    ...(raw.handoutMasterPages ? { handoutMasterPages: Tools.deepClone(raw.handoutMasterPages) } : {}),
+    ...(raw.notesMasterPageOrder ? { notesMasterPageOrder: [...raw.notesMasterPageOrder] } : {}),
+    ...(raw.notesMasterPages ? { notesMasterPages: Tools.deepClone(raw.notesMasterPages) } : {}),
+    ...(raw.transitionRecords ? { transitionRecords: Tools.deepClone(raw.transitionRecords) } : {}),
+    ...(raw.slideTransitionRefs ? { slideTransitionRefs: Tools.deepClone(raw.slideTransitionRefs) } : {}),
+    ...(raw.resources ? { resources: Tools.deepClone(raw.resources) } : {}),
     sections,
     slideOrder,
     slides,
-    ...(partial?.slideshowSettings
-      ? { slideshowSettings: Tools.deepClone(partial.slideshowSettings) }
-      : {}),
-    ...(partial?.permissions
-      ? { permissions: Tools.deepClone(partial.permissions) }
-      : {}),
-    ...(partial?.metadata ? { metadata: Tools.deepClone(partial.metadata) } : {}),
+    ...(raw.slideshowSettings ? { slideshowSettings: Tools.deepClone(raw.slideshowSettings) } : {}),
+    ...(raw.permissions ? { permissions: Tools.deepClone(raw.permissions) } : {}),
+    ...(raw.metadata ? { metadata: Tools.deepClone(raw.metadata) } : {}),
+    ...(raw.custom !== undefined ? { custom: Tools.deepClone(raw.custom) } : {}),
   };
 }
 
@@ -826,7 +989,7 @@ export class SlideUnitModel extends UnitModel<ISlideUnitData, UniverInstanceType
   private readonly _snapshotChanged$ = new Subject<ISlideUnitData>();
   readonly snapshotChanged$: Observable<ISlideUnitData> = this._snapshotChanged$.asObservable();
 
-  constructor(snapshot?: Partial<ISlideUnitData>) {
+  constructor(snapshot?: Partial<ISlideUnitData> | Partial<ISlideData>) {
     super();
     this._snapshot = createDefaultSlideUnitData(snapshot);
     this._name$ = new BehaviorSubject<string>(this._snapshot.name);
@@ -969,3 +1132,5 @@ export class SlideUnitModel extends UnitModel<ISlideUnitData, UniverInstanceType
     this._snapshotChanged$.next(this._snapshot);
   }
 }
+
+export { SlideUnitModel as SlideModel };

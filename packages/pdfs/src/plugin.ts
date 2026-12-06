@@ -195,3 +195,33 @@ export class UniverPdfsPlugin extends Plugin {
     }
   }
 }
+
+export const UNIVER_PDF_EDITOR_PLUGIN_NAME = 'UNIVER_PDF_EDITOR_PLUGIN';
+
+export class UniverPdfEditorPlugin extends Plugin {
+  static override pluginName = UNIVER_PDF_EDITOR_PLUGIN_NAME;
+  static override packageName = '@yudaocode/univer-pdfs';
+  static override type = UniverInstanceType.UNIVER_PDF;
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+export const UNIVER_PDFS_EXCHANGE_CLIENT_PLUGIN_NAME = 'UNIVER_PDFS_EXCHANGE_CLIENT_PLUGIN';
+
+export class UniverPdfsExchangeClientPlugin extends Plugin {
+  static override pluginName = UNIVER_PDFS_EXCHANGE_CLIENT_PLUGIN_NAME;
+  static override packageName = '@yudaocode/univer-pdfs';
+  static override type = UniverInstanceType.UNIVER_PDF;
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}

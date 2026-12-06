@@ -361,6 +361,33 @@ function compileSlideXmlForBounds(
           align: 'l',
         })
       );
+    } else if (el.type === 'container') {
+      const title = el.containerData?.title ?? el.title ?? '';
+      shapeXmls.push(
+        buildPptxShapeXml({
+          shapeId: nextId++,
+          name: title || el.id,
+          xEmu: mapX(el.x),
+          yEmu: mapY(el.y),
+          wEmu: mapDim(el.width),
+          hEmu: mapDim(el.height),
+          prstGeom: 'roundRect',
+          fillHex: normalizeHex6(
+            el.containerData?.shapeData?.fill?.color ?? el.backgroundColor,
+            'FFFFFF'
+          ),
+          strokeHex: normalizeHex6(
+            el.containerData?.shapeData?.stroke?.color ?? el.borderColor,
+            'CBD5E1'
+          ),
+          strokeWidthPt: el.containerData?.shapeData?.stroke?.width ?? 1.2,
+          lines: title ? [title] : [],
+          textHex: '334155',
+          fontSizePt: 11,
+          bold: true,
+          align: 'l',
+        })
+      );
     } else if (el.type === 'sticky') {
       const pal = resolveStickyPalette(el.color);
       const lines = formatInlineLatexPlainText(el.text).split(/\r?\n/);

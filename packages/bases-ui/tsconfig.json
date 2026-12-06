@@ -2,7 +2,12 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "rootDir": "./src",
-    "outDir": "./lib"
+    "outDir": "./lib",
+    "paths": {
+      "@yudaocode/univer-bases-ui": [
+        "./src/index.ts"
+      ]
+    }
   },
   "include": [
     "src"

@@ -22,6 +22,7 @@ export default defineConfig([
   {
     entry: {
       index: 'src/index.ts',
+      worker: 'src/worker.ts',
       'locale/zh-CN': 'src/locale/zh-CN.ts',
       'locale/en-US': 'src/locale/en-US.ts',
     },
@@ -40,6 +41,7 @@ export default defineConfig([
   {
     entry: {
       index: 'src/index.ts',
+      worker: 'src/worker.ts',
       'locale/zh-CN': 'src/locale/zh-CN.ts',
       'locale/en-US': 'src/locale/en-US.ts',
     },
@@ -54,6 +56,7 @@ export default defineConfig([
   {
     entry: {
       index: 'src/index.ts',
+      worker: 'src/worker.ts',
       'locale/zh-CN': 'src/locale/zh-CN.ts',
       'locale/en-US': 'src/locale/en-US.ts',
     },

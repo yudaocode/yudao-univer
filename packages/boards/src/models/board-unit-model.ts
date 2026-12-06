@@ -1,5 +1,10 @@
 import { Tools, UnitModel, UniverInstanceType } from '@univerjs/core';
 import { BehaviorSubject, type Observable, Subject } from 'rxjs';
+import {
+  isContainerLikeElement,
+  isSpatialParentLink,
+  syncBoardSnapshotHierarchy,
+} from '../presets/board-element-factories';
 import { createDefaultBoardUnitData } from '../presets/board-presets';
 import type {
   BoardGridStyle,
@@ -7,17 +12,31 @@ import type {
   IBoardCommentPin,
   IBoardElement,
   IBoardFrameElement,
+  IBoardPage,
   IBoardPermissionConfig,
   IBoardUnitData,
   IBoardViewport,
   IBoardVotingSession,
 } from '../types/board-data';
+import type {
+  IBoardBackgroundData,
+  IBoardMindMapMetadata,
+  IBoardSettings,
+  IBoardThemeData,
+} from '../types/board-pro-types';
 
 export interface IBoardUnitPropsPatch {
   name?: string;
   viewport?: Partial<IBoardViewport>;
   gridStyle?: BoardGridStyle;
   backgroundColor?: string;
+  background?: IBoardBackgroundData | null;
+  theme?: IBoardThemeData | null;
+  settings?: Partial<IBoardSettings>;
+  mindMaps?: Record<string, IBoardMindMapMetadata>;
+  activePageId?: string;
+  pages?: Record<string, IBoardPage>;
+  pageOrder?: string[];
   snapToGrid?: boolean;
   frameOrder?: string[];
   elementOrder?: string[];
@@ -140,10 +159,11 @@ export class BoardUnitModel extends UnitModel<IBoardUnitData, UniverInstanceType
 
   getElementsInFrame(frameId: string): IBoardElement[] {
     const frame = this._snapshot.elements[frameId];
-    if (!frame || frame.type !== 'frame') return [];
+    if (!frame || !isContainerLikeElement(frame)) return [];
+    const descendants = new Set(this.getContainerDescendantIds(frameId));
     return this.getElementsOrdered().filter((el) => {
       if (el.id === frameId || el.type === 'frame') return false;
-      if (el.frameId === frameId) return true;
+      if (el.frameId === frameId || descendants.has(el.id)) return true;
       const cx = el.x + el.width / 2;
       const cy = el.y + el.height / 2;
       return (
@@ -153,6 +173,50 @@ export class BoardUnitModel extends UnitModel<IBoardUnitData, UniverInstanceType
         cy <= frame.y + frame.height
       );
     });
+  }
+
+  getContainerChildIds(containerId: string): string[] {
+    return this.getElementsOrdered()
+      .filter(
+        (el) =>
+          el.parentId === containerId && isSpatialParentLink(el, this._snapshot.elements)
+      )
+      .map((el) => el.id);
+  }
+
+  getContainerDescendantIds(containerId: string): string[] {
+    const result: string[] = [];
+    const visited = new Set<string>([containerId]);
+    const walk = (pid: string): void => {
+      for (const el of this.getElementsOrdered()) {
+        if (
+          el.parentId === pid &&
+          isSpatialParentLink(el, this._snapshot.elements) &&
+          !visited.has(el.id)
+        ) {
+          visited.add(el.id);
+          result.push(el.id);
+          if (isContainerLikeElement(el)) {
+            walk(el.id);
+          }
+        }
+      }
+    };
+    walk(containerId);
+    return result;
+  }
+
+  getElementParentChainIds(elementId: string): string[] {
+    const chain: string[] = [];
+    const visited = new Set<string>([elementId]);
+    let curr = this._snapshot.elements[elementId];
+    while (curr?.parentId && isSpatialParentLink(curr, this._snapshot.elements)) {
+      if (visited.has(curr.parentId)) break;
+      visited.add(curr.parentId);
+      chain.push(curr.parentId);
+      curr = this._snapshot.elements[curr.parentId];
+    }
+    return chain;
   }
 
   getComments(): IBoardCommentPin[] {
@@ -210,16 +274,28 @@ export class BoardUnitModel extends UnitModel<IBoardUnitData, UniverInstanceType
         this._snapshot.frameOrder.push(el.id);
       }
     }
+    syncBoardSnapshotHierarchy(this._snapshot);
     this.incrementRev();
     this._notifyChange();
   }
 
   __updateElements(updates: Array<{ id: string; element: IBoardElement }>): void {
+    const preferWorldIds = new Set<string>();
     for (const item of updates) {
-      if (this._snapshot.elements[item.id]) {
-        this._snapshot.elements[item.id] = Tools.deepClone(item.element);
+      const prev = this._snapshot.elements[item.id];
+      if (prev) {
+        const next = Tools.deepClone(item.element);
+        if (
+          next.transform?.left === prev.transform?.left &&
+          next.transform?.top === prev.transform?.top &&
+          (next.x !== prev.x || next.y !== prev.y)
+        ) {
+          preferWorldIds.add(item.id);
+        }
+        this._snapshot.elements[item.id] = next;
       }
     }
+    syncBoardSnapshotHierarchy(this._snapshot, { preferWorldIds });
     this.incrementRev();
     this._notifyChange();
   }
@@ -235,7 +311,14 @@ export class BoardUnitModel extends UnitModel<IBoardUnitData, UniverInstanceType
       if (el.frameId && idSet.has(el.frameId)) {
         delete el.frameId;
       }
+      if (el.parentId && idSet.has(el.parentId) && el.type !== 'mindmap') {
+        delete el.parentId;
+        delete el.laneId;
+      }
     }
+    syncBoardSnapshotHierarchy(this._snapshot, {
+      preferWorldIds: new Set(Object.keys(this._snapshot.elements)),
+    });
     this.incrementRev();
     this._notifyChange();
   }
@@ -267,6 +350,38 @@ export class BoardUnitModel extends UnitModel<IBoardUnitData, UniverInstanceType
     if (patch.backgroundColor !== undefined) {
       this._snapshot.backgroundColor = patch.backgroundColor;
     }
+    if (patch.background !== undefined) {
+      if (patch.background === null) {
+        delete this._snapshot.background;
+      } else {
+        this._snapshot.background = Tools.deepClone(patch.background);
+      }
+    }
+    if (patch.theme !== undefined) {
+      if (patch.theme === null) {
+        delete this._snapshot.theme;
+      } else {
+        this._snapshot.theme = Tools.deepClone(patch.theme);
+      }
+    }
+    if (patch.settings !== undefined) {
+      this._snapshot.settings = {
+        ...(this._snapshot.settings ?? {}),
+        ...Tools.deepClone(patch.settings),
+      };
+    }
+    if (patch.mindMaps !== undefined) {
+      this._snapshot.mindMaps = Tools.deepClone(patch.mindMaps);
+    }
+    if (patch.activePageId !== undefined) {
+      this._snapshot.activePageId = patch.activePageId;
+    }
+    if (patch.pages !== undefined) {
+      this._snapshot.pages = Tools.deepClone(patch.pages);
+    }
+    if (patch.pageOrder !== undefined) {
+      this._snapshot.pageOrder = [...patch.pageOrder];
+    }
     if (patch.snapToGrid !== undefined) {
       this._snapshot.snapToGrid = patch.snapToGrid;
     }
@@ -297,6 +412,9 @@ export class BoardUnitModel extends UnitModel<IBoardUnitData, UniverInstanceType
         this._snapshot.permissions = Tools.deepClone(patch.permissions);
       }
     }
+    syncBoardSnapshotHierarchy(this._snapshot, {
+      preferWorldIds: new Set(Object.keys(this._snapshot.elements)),
+    });
     this.incrementRev();
     this._notifyChange();
   }

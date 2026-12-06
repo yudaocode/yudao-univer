@@ -17,6 +17,7 @@ import {
   OpenPdfPreviewOperation,
   OpenPdfSplitModalOperation,
   PDF_INSPECTOR_COMPONENT_KEY,
+  PdfSetZoomRatioOperation,
   PrintPdfOperation,
   SavePdfToHostOperation,
   SelectActivePdfPageOperation,
@@ -53,6 +54,8 @@ export interface IUniverPdfsUIConfig {
   defaultOpenInspector?: boolean;
   /** Controls interactive editing vs read-only viewer mode (`{ enabled: false }`) */
   editor?: IUniverPdfsUIEditorConfig;
+  /** Optional browser Worker or URL for off-thread PDF thumbnail generation */
+  thumbnailWorkerURL?: string | URL | Worker;
   /** Optional `pdfjs-dist` worker, CMap, and standard font asset configuration */
   pdfjsAssets?: IPdfjsAssetsConfig;
   /**
@@ -79,13 +82,17 @@ export class PdfsUIController extends Disposable {
   ) {
     super();
 
-    this._initIcons();
-    this._initComponents();
-    this._initOperations();
-    this._initMenus();
-    this._initWorkbenchParts();
-
     const editorEnabled = this._config.editor?.enabled !== false;
+
+    this._initIcons();
+    if (editorEnabled) {
+      this._initComponents();
+    }
+    this._initOperations();
+    if (editorEnabled) {
+      this._initMenus();
+    }
+    this._initWorkbenchParts(editorEnabled);
     if (this._config.defaultOpenInspector && editorEnabled) {
       this._openInspectorTimer = setTimeout(() => {
         this._openInspectorTimer = null;
@@ -135,6 +142,7 @@ export class PdfsUIController extends Disposable {
       TogglePdfSnapOperation,
       SwitchPdfDisplayUnitOperation,
       AdjustPdfZoomOperation,
+      PdfSetZoomRatioOperation,
       UpdatePdfUIFeaturesOperation,
     ];
     for (const op of operations) {
@@ -147,24 +155,30 @@ export class PdfsUIController extends Disposable {
     this._menuManagerService.mergeMenu(pdfsMenuSchema);
   }
 
-  private _initWorkbenchParts(): void {
-    this.disposeWithMe(
-      this._uiPartsService.registerComponent(BuiltInUIPart.LEFT_SIDEBAR, () => PdfLeftSidebar)
-    );
+  private _initWorkbenchParts(editorEnabled = true): void {
+    if (editorEnabled) {
+      this.disposeWithMe(
+        this._uiPartsService.registerComponent(BuiltInUIPart.LEFT_SIDEBAR, () => PdfLeftSidebar)
+      );
+    }
     this.disposeWithMe(
       this._uiPartsService.registerComponent(BuiltInUIPart.CONTENT, () => PdfCanvasView)
     );
-    this.disposeWithMe(
-      this._uiPartsService.registerComponent(BuiltInUIPart.FOOTER, () => PdfStatusBar)
-    );
+    if (editorEnabled) {
+      this.disposeWithMe(
+        this._uiPartsService.registerComponent(BuiltInUIPart.FOOTER, () => PdfStatusBar)
+      );
+    }
     this.disposeWithMe(
       this._uiPartsService.registerComponent(BuiltInUIPart.GLOBAL, () => PdfPreviewModal)
     );
-    this.disposeWithMe(
-      this._uiPartsService.registerComponent(BuiltInUIPart.GLOBAL, () => PdfSplitExtractModal)
-    );
-    this.disposeWithMe(
-      this._uiPartsService.registerComponent(BuiltInUIPart.GLOBAL, () => PdfCompareModal)
-    );
+    if (editorEnabled) {
+      this.disposeWithMe(
+        this._uiPartsService.registerComponent(BuiltInUIPart.GLOBAL, () => PdfSplitExtractModal)
+      );
+      this.disposeWithMe(
+        this._uiPartsService.registerComponent(BuiltInUIPart.GLOBAL, () => PdfCompareModal)
+      );
+    }
   }
 }

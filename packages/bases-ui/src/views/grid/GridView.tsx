@@ -2,10 +2,12 @@ import {
   AddBaseRecordCommand,
   type BaseSummaryType,
   DeleteBaseRecordsCommand,
+  getLinkTargetTableId,
   type IBaseEvaluatedRow,
   type IBaseField,
   type IBaseGroupNode,
   type IBaseViewQueryResult,
+  isAllowMultipleLink,
   UpdateBaseRecordCommand,
   UpdateBaseViewCommand,
 } from '@yudaocode/univer-bases';
@@ -38,16 +40,26 @@ const SUMMARY_OPTIONS: Array<{ value: BaseSummaryType; label: string }> = [
 export const GridView: React.FC<{
   query: IBaseViewQueryResult;
 }> = ({ query }) => {
-  const { unit, snapshot, commandService, selectionService, selectionState } =
-    useActiveBaseWorkspace();
+  const {
+    unit,
+    snapshot,
+    commandService,
+    selectionService,
+    selectionState,
+    uiState,
+    uiStateService,
+  } = useActiveBaseWorkspace();
   const [configuringFieldId, setConfiguringFieldId] = useState<string | null>(null);
   const [creatingFieldOpen, setCreatingFieldOpen] = useState(false);
   const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<Record<string, boolean>>({});
 
   if (!unit || !snapshot) return null;
   const unitId = unit.getUnitId();
-  const { table, view, visibleFields, rows, groups, summaryByField } = query;
+  const { table, view, visibleFields, rows, groups, summaryByField, columnColors } = query;
   const selectedSet = new Set(selectionState.selectedRecordIds);
+  const activeConfiguringFieldId = configuringFieldId ?? uiState?.configuringFieldId ?? null;
+  const resolveColWidth = (field: IBaseField): number =>
+    view.fieldSettings?.[field.id]?.width ?? field.width ?? 150;
 
   const toggleGroupCollapse = (key: string) => {
     setCollapsedGroupKeys((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -92,44 +104,53 @@ export const GridView: React.FC<{
           )}
         </td>
 
-        {visibleFields.map((field, colIdx) => (
-          <td
-            key={field.id}
-            className={`univer-bases-grid__cell ${colIdx === 0 ? 'is-primary-sticky' : ''}`}
-            style={{ width: field.width ?? 150, minWidth: field.width ?? 140 }}
-          >
-            <GridCellEditor
-              unitData={snapshot}
-              table={table}
-              row={row}
-              field={field}
-              onUpdateCell={(val) => {
-                commandService.syncExecuteCommand(UpdateBaseRecordCommand.id, {
-                  unitId,
-                  tableId: table.id,
-                  recordId: row.recordId,
-                  cells: { [field.id]: val },
-                });
+        {visibleFields.map((field, colIdx) => {
+          const colW = resolveColWidth(field);
+          const cellBg = row.cellColors?.[field.id] ?? columnColors?.[field.id];
+          return (
+            <td
+              key={field.id}
+              className={`univer-bases-grid__cell ${colIdx === 0 ? 'is-primary-sticky' : ''}`}
+              style={{
+                width: colW,
+                minWidth: Math.min(140, colW),
+                ...(cellBg ? { backgroundColor: cellBg } : {}),
               }}
-              onOpenLinkPicker={() => {
-                if (field.config?.linkedTableId) {
-                  selectionService.openLinkPicker({
+            >
+              <GridCellEditor
+                unitData={snapshot}
+                table={table}
+                row={row}
+                field={field}
+                onUpdateCell={(val) => {
+                  commandService.syncExecuteCommand(UpdateBaseRecordCommand.id, {
+                    unitId,
                     tableId: table.id,
                     recordId: row.recordId,
-                    fieldId: field.id,
-                    linkedTableId: field.config.linkedTableId,
-                    allowMultiple: field.config.allowMultiple !== false,
+                    cells: { [field.id]: val },
                   });
-                }
-              }}
-              onTriggerButton={(label) => {
-                selectionService.notifyToast(
-                  `已触发记录「${row.displayValues[table.primaryFieldId] || row.recordId}」操作：${label}`
-                );
-              }}
-            />
-          </td>
-        ))}
+                }}
+                onOpenLinkPicker={() => {
+                  const targetTid = getLinkTargetTableId(field);
+                  if (targetTid) {
+                    selectionService.openLinkPicker({
+                      tableId: table.id,
+                      recordId: row.recordId,
+                      fieldId: field.id,
+                      linkedTableId: targetTid,
+                      allowMultiple: isAllowMultipleLink(field),
+                    });
+                  }
+                }}
+                onTriggerButton={(label) => {
+                  selectionService.notifyToast(
+                    `已触发记录「${row.displayValues[table.primaryFieldId] || row.recordId}」操作：${label}`
+                  );
+                }}
+              />
+            </td>
+          );
+        })}
 
         <td className="univer-bases-grid__add-col-spacer" />
       </tr>
@@ -220,38 +241,46 @@ export const GridView: React.FC<{
                 <span>#</span>
               </th>
 
-              {visibleFields.map((field: IBaseField, colIdx: number) => (
-                <th
-                  key={field.id}
-                  className={`univer-bases-grid__th ${colIdx === 0 ? 'is-primary-sticky' : ''}`}
-                  style={{ width: field.width ?? 150, minWidth: field.width ?? 140 }}
-                >
-                  <div
-                    className="univer-bases-grid__th-inner"
-                    onClick={() => {
-                      setCreatingFieldOpen(false);
-                      setConfiguringFieldId((prev) => (prev === field.id ? null : field.id));
-                    }}
+              {visibleFields.map((field: IBaseField, colIdx: number) => {
+                const colW = resolveColWidth(field);
+                return (
+                  <th
+                    key={field.id}
+                    className={`univer-bases-grid__th ${colIdx === 0 ? 'is-primary-sticky' : ''}`}
+                    style={{ width: colW, minWidth: Math.min(140, colW) }}
                   >
-                    <BaseFieldTypeIcon type={field.type} />
-                    <span className="univer-bases-grid__th-title">{field.name}</span>
-                    {field.required && <span className="univer-bases-required-dot">*</span>}
-                  </div>
+                    <div
+                      className="univer-bases-grid__th-inner"
+                      onClick={() => {
+                        setCreatingFieldOpen(false);
+                        const next = activeConfiguringFieldId === field.id ? null : field.id;
+                        setConfiguringFieldId(next);
+                        uiStateService?.setConfiguringFieldId(next);
+                      }}
+                    >
+                      <BaseFieldTypeIcon type={field.type} />
+                      <span className="univer-bases-grid__th-title">{field.name}</span>
+                      {field.required && <span className="univer-bases-required-dot">*</span>}
+                    </div>
 
-                  {configuringFieldId === field.id && (
-                    <FieldConfigPopover
-                      mode="edit"
-                      unitData={snapshot}
-                      table={table}
-                      field={field}
-                      onExecuteCommand={(cmdId, cmdParams) =>
-                        commandService.syncExecuteCommand(cmdId, cmdParams)
-                      }
-                      onClose={() => setConfiguringFieldId(null)}
-                    />
-                  )}
-                </th>
-              ))}
+                    {activeConfiguringFieldId === field.id && (
+                      <FieldConfigPopover
+                        mode="edit"
+                        unitData={snapshot}
+                        table={table}
+                        field={field}
+                        onExecuteCommand={(cmdId, cmdParams) =>
+                          commandService.syncExecuteCommand(cmdId, cmdParams)
+                        }
+                        onClose={() => {
+                          setConfiguringFieldId(null);
+                          uiStateService?.setConfiguringFieldId(null);
+                        }}
+                      />
+                    )}
+                  </th>
+                );
+              })}
 
               <th className="univer-bases-grid__add-field-th">
                 <div className="univer-bases-popover-anchor">

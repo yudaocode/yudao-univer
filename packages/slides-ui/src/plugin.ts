@@ -48,3 +48,33 @@ export class UniverSlidesUIPlugin extends Plugin {
     this._injector.get(SlidesUIController);
   }
 }
+
+export { UniverSlidesUIPlugin as UniverSlidesMobileUIPlugin };
+
+@DependentOn(UniverSlidesUIPlugin)
+export class UniverSlidesTableUIPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SLIDES_TABLE_UI_PLUGIN';
+  static override packageName = '@yudaocode/univer-slides-ui';
+  static override type = UniverInstanceType.UNIVER_SLIDE;
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSlidesUIPlugin)
+export class UniverSlidesChartUIPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SLIDES_CHART_UI_PLUGIN';
+  static override packageName = '@yudaocode/univer-slides-ui';
+  static override type = UniverInstanceType.UNIVER_SLIDE;
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}

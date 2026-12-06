@@ -15,6 +15,9 @@ import {
   BoardSelectionService,
   type BoardUnitModel,
   CastBoardSessionVoteCommand,
+  createBoardContainerElement,
+  createBoardSwimlaneElement,
+  createBoardTextBoxShapeElement,
   createSampleArchitectureBoardData,
   IBoardSelectionService,
   RevealPrivateBrainstormCommand,
@@ -38,15 +41,18 @@ import {
   BoardsStatusBar,
   BoardsVotingModal,
   ExportBoardFileOperation,
+  ExportBoardImageOperation,
   FitBoardToScreenOperation,
   OpenBoardDocImportModalOperation,
   OpenBoardMermaidModalOperation,
   OpenBoardPrintModalOperation,
   OpenBoardResourceModalOperation,
   OpenBoardVotingModalOperation,
+  PrintBoardOperation,
   SetBoardToolOperation,
   StartBoardPresentationOperation,
   UNIVER_BOARDS_UI_PLUGIN_NAME,
+  UniverBoardsLatexUIPlugin,
   UniverBoardsUIPlugin,
 } from '../index';
 
@@ -430,6 +436,101 @@ describe('@yudaocode/univer-boards-ui workbench plugin, SSR views, Mermaid studi
         dpiScale: 3,
         background: 'white',
       })
+    ).toBe(true);
+
+    errSpy.mockRestore();
+    univer.dispose();
+  });
+
+  it('SSR-renders Pro containers, multi-lane swimlanes with collapsed lanes, and executes PrintBoardOperation & ExportBoardImageOperation', async () => {
+    const origError = console.error;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      if (
+        typeof args[0] === 'string' &&
+        args[0].includes('useLayoutEffect does nothing on the server')
+      ) {
+        return;
+      }
+      origError(...args);
+    });
+
+    const univer = new Univer({ locale: LocaleType.EN_US });
+    univer.registerPlugin(UniverBoardsPlugin);
+    univer.registerPlugin(UniverBoardsLatexUIPlugin);
+
+    const injector = univer.__getInjector();
+    const commandService = injector.get(ICommandService);
+    commandService.registerCommand(ExportBoardFileOperation);
+    commandService.registerCommand(PrintBoardOperation);
+    commandService.registerCommand(ExportBoardImageOperation);
+
+    const instanceService = injector.get(IUniverInstanceService);
+    const unit = instanceService.createUnit<Record<string, unknown>, BoardUnitModel>(
+      UniverInstanceType.UNIVER_BOARD,
+      { id: 'ui-container-board', name: 'UI Container Board' }
+    );
+
+    const outer = createBoardContainerElement({
+      id: 'outer-frame',
+      left: 40,
+      top: 40,
+      width: 900,
+      height: 500,
+      title: 'OUTER SYSTEM FRAME',
+    });
+    const swimlane = createBoardSwimlaneElement({
+      id: 'swim-lanes',
+      parentId: 'outer-frame',
+      left: 30,
+      top: 60,
+      width: 820,
+      height: 260,
+      title: 'DELIVERY PIPELINE',
+      orientation: 'vertical',
+      lanes: [
+        { id: 'capture', title: 'CAPTURE', size: 280 },
+        { id: 'archive', title: 'ARCHIVE', size: 280, collapsed: true },
+      ],
+    });
+    const visibleTask = createBoardTextBoxShapeElement({
+      id: 'task-visible',
+      parentId: 'swim-lanes',
+      laneId: 'capture',
+      left: 24,
+      top: 80,
+      width: 180,
+      height: 60,
+      text: 'Visible Capture Card',
+    });
+    const collapsedTask = createBoardTextBoxShapeElement({
+      id: 'task-collapsed',
+      parentId: 'swim-lanes',
+      laneId: 'archive',
+      left: 320,
+      top: 80,
+      width: 180,
+      height: 60,
+      text: 'Hidden Archived Card',
+    });
+
+    expect(
+      commandService.syncExecuteCommand(AddBoardElementsCommand.id, {
+        unitId: unit.getUnitId(),
+        elements: [outer, swimlane, visibleTask, collapsedTask],
+      })
+    ).toBe(true);
+
+    const ConnectedCanvas = connectInjector(BoardsInfiniteCanvas, injector);
+    const html = renderToStaticMarkup(React.createElement(ConnectedCanvas));
+    expect(html).toContain('OUTER SYSTEM FRAME');
+    expect(html).toContain('DELIVERY PIPELINE');
+    expect(html).toContain('swimlane-collapse-swim-lanes-capture');
+    expect(html).toContain('Visible Capture Card');
+    expect(html).not.toContain('Hidden Archived Card');
+
+    expect(await commandService.executeCommand(PrintBoardOperation.id)).toBe(true);
+    expect(
+      await commandService.executeCommand(ExportBoardImageOperation.id, { format: 'svg' })
     ).toBe(true);
 
     errSpy.mockRestore();

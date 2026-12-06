@@ -21,7 +21,7 @@ Infinite canvas whiteboard core unit model (`UniverInstanceType.UNIVER_BOARD`), 
   - **Private Brainstorming & Timed Reveal**: `StartPrivateBrainstormCommand`, `RevealPrivateBrainstormCommand`, `StopPrivateBrainstormCommand`, and `isStickyMaskedForViewer(sticky, brainstorm, viewerUserId)`.
   - **Collaborator Viewport Follow & Facilitator Spotlight**: `BoardSelectionService` (`collaborators$`, `spotlight$`, `updateRemoteCollaborator`, `setFollowingUser`, `setSpotlightHost`, `resolveEffectiveViewport`).
   - **Structured Workshop Voting & Ranked Leaderboard**: `StartBoardVotingSessionCommand`, `CastBoardSessionVoteCommand` (enforcing `maxVotesPerUser` quota & `targetFrameId` scope), `EndBoardVotingSessionCommand`, and `computeBoardVotingLeaderboard(snapshot)`.
-- **Full Command & Undo/Redo System + Print Exporter (`exportBoardPrintHtml`) + Object-Oriented Facade API (`FBoard`, `FBoardMindMap`, `FBoardMindMapNode`, `FBoardTable`, `FBoardChart`, `FBoardPermission`, `FBoardElementPermission`)**.
+- **Full Command & Undo/Redo System + Print Exporter (`exportBoardPrintHtml`) + 128+ Method Object-Oriented Facade API (`FBoard`, `FShape`, `FConnectorShape`, `FBoardMindMap`, `FBoardMindMapNode`, `FBoardTable`, `FBoardChart`, `FBoardPermission`, `FBoardElementPermission`, `createBoardSwimlaneElement`, `createBoardContainerElement`, `BoardConnectorSite`, and multi-lane nested `parentId` / `laneId` hierarchy)**.
 
 ## Quick Start
 

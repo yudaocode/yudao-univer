@@ -1,4 +1,5 @@
-import { generateRandomId, type ICommandService, Tools } from '@univerjs/core';
+import { generateRandomId, type ICommandService, type IDocumentData, Tools } from '@univerjs/core';
+import { FBase as FCoreBase } from '@univerjs/core/facade';
 import {
   AddBaseDashboardWidgetCommand,
   AddBaseFieldCommand,
@@ -6,13 +7,21 @@ import {
   AddBaseRecordCommentCommand,
   AddBaseViewCommand,
   applyBaseRowReadScope,
+  assertValidBaseTableName,
   type BaseCellValue,
+  BaseEventSource,
+  BaseFieldKeyEnum,
   type BaseFieldType,
   type BaseFilterConjunction,
+  BaseHierarchyError,
+  BaseHierarchyErrorCode,
+  type BasePivotAggregation,
   type BasePivotChartType,
   type BasePivotDisplayMode,
   type BaseUnitModel,
   type BaseViewType,
+  BatchInsertBaseRecordsCommand,
+  checkHierarchyFieldEligibility,
   computeBaseDashboard,
   computeBaseDashboardWidget,
   computeBasePivotView,
@@ -23,14 +32,30 @@ import {
   DeleteBaseRecordsCommand,
   DeleteBaseTableCommand,
   DeleteBaseViewCommand,
+  getBaseDashboardPermissionObjectId,
+  getBaseFieldPermissionObjectId,
+  getBaseRecordPermissionObjectId,
+  getBaseTablePermissionObjectId,
+  getBaseViewPermissionObjectId,
+  getLinkTargetTableId,
+  getRecordParentIdFromCells,
+  type IBaseAttachment,
+  type IBaseConditionalColorRule,
   type IBaseDashboard,
   type IBaseDashboardWidget,
+  type IBaseDashboardWidgetAppearance,
   type IBaseDashboardWidgetLayout,
   type IBaseDashboardWidgetResult,
+  type IBaseDetailLayout,
+  type IBaseEvaluatedRow,
   type IBaseField,
   type IBaseFieldConfig,
   type IBaseFilterRule,
+  type IBaseFormulaExternalReference,
+  type IBaseFormulaShapeData,
+  type IBaseGroupNode,
   type IBaseGroupRule,
+  type IBasePermissionsState,
   type IBasePivotComputedResult,
   type IBasePivotValueSpec,
   type IBasePivotViewConfig,
@@ -39,18 +64,38 @@ import {
   type IBaseRowAccessRule,
   type IBaseSortRule,
   type IBaseTable,
+  type IBaseTableSchemaSnapshot,
   type IBaseUnitData,
   type IBaseView,
   type IBaseViewQueryOverrides,
   type IBaseViewQueryResult,
+  type IFieldSnapshot,
+  type IFilterConfig,
+  type IGroupConfig,
+  type IRecordSnapshot,
+  isAllowMultipleLink,
   isComputedBaseField,
+  isRelationalLinkField,
+  type ISortConfig,
+  type ITableSnapshot,
+  type IViewFieldSetting,
+  type IViewSnapshot,
   normalizeBasePivotConfig,
+  normalizeLinkIds,
   renderBasePivotChartSvg,
+  ReorderBaseFieldsCommand,
+  ReorderBaseViewsCommand,
   ReplyBaseRecordCommentCommand,
   ResolveBaseRecordCommentCommand,
+  resolveTableFormulaName,
+  resolveTableHierarchyFieldId,
   SetActiveBaseTableCommand,
   SetActiveBaseViewCommand,
   SetBaseAccessRulesCommand,
+  SetBaseHierarchyFieldCommand,
+  SetBasePermissionCommand,
+  SetBaseRecordOrderKeyCommand,
+  SetBaseRecordParentCommand,
   SetBaseWorkspaceModeCommand,
   UpdateBaseDashboardCommand,
   UpdateBaseDashboardWidgetCommand,
@@ -61,18 +106,300 @@ import {
 } from '@yudaocode/univer-bases';
 
 // ============================================================================
-// 1. Row-Level & Field-Level ACL Facades: FBaseObjectPermission & FBasePermission
+// Shared Facade Helper Types
 // ============================================================================
 
-export class FBaseObjectPermission {
+export interface IFacadeCommentNode {
+  id: string;
+  threadId: string;
+  recordId: string;
+  personId: string;
+  author: string;
+  text: string;
+  dT: string;
+  resolved?: boolean;
+  contents: IDocumentData;
+}
+
+export interface IFacadeRecordThreadComment extends IBaseRecordComment {
+  root: IFacadeCommentNode;
+  children: IFacadeCommentNode[];
+}
+
+export interface IListRecordOptions {
+  viewId?: string;
+  filter?: IFilterConfig;
+  sort?: ISortConfig[];
+  searchQuery?: string;
+  offset?: number;
+  limit?: number;
+}
+
+export interface IQueryRecordsResult {
+  records: FBaseTableRecord[];
+  total: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+}
+
+export interface IBaseTableSearchMatch {
+  recordId: string;
+  fieldId: string;
+  displayValue: string;
+}
+
+export interface IBaseTableSearchRequest {
+  query: string;
+  fieldIds?: string[];
+  caseSensitive?: boolean;
+  exact?: boolean;
+  offset?: number;
+  limit?: number;
+}
+
+export interface IBaseTableSearchResult {
+  records: FBaseTableRecord[];
+  matches: IBaseTableSearchMatch[];
+  total: number;
+}
+
+export interface IBaseViewProjection {
+  viewId: string;
+  tableId: string;
+  visibleFieldIds: string[];
+  rowRecordIds: string[];
+  rows: IBaseEvaluatedRow[];
+  groups: IBaseGroupNode[];
+  totalRecordCount: number;
+  filteredRecordCount: number;
+}
+
+export interface IDetachedBasePivotTableBuilder {
+  addField(
+    sourceId: string,
+    dimension: 'row' | 'column' | 'value',
+    options?: { aggregation?: BasePivotAggregation; label?: string }
+  ): IDetachedBasePivotTableBuilder;
+  addFieldWithSourceId(
+    sourceId: string,
+    dimension: 'row' | 'column' | 'value',
+    options?: { aggregation?: BasePivotAggregation; label?: string }
+  ): IDetachedBasePivotTableBuilder;
+  setChartType(chartType: BasePivotChartType): IDetachedBasePivotTableBuilder;
+  setDisplayMode(displayMode: BasePivotDisplayMode): IDetachedBasePivotTableBuilder;
+  toJSON(): IBasePivotViewConfig;
+}
+
+export interface IAddBaseDashboardFormulaShapeOptions {
+  id?: string;
+  title?: string;
+  shapeType?: string;
+  shapeData: IBaseFormulaShapeData;
+  appearance?: IBaseDashboardWidgetAppearance;
+  layout?: IBaseDashboardWidgetLayout;
+}
+
+export interface IAddBaseDashboardImageOptions {
+  id?: string;
+  title?: string;
+  source: string;
+  sourceType?: string | number;
+  alt?: string;
+  displayMode?: 'contain' | 'cover';
+  appearance?: IBaseDashboardWidgetAppearance;
+  layout?: IBaseDashboardWidgetLayout;
+}
+
+export interface IAddBaseDashboardPivotChartOptions {
+  id?: string;
+  title?: string;
+  chartType?: BasePivotChartType;
+  appearance?: IBaseDashboardWidgetAppearance;
+  layout?: IBaseDashboardWidgetLayout;
+}
+
+export interface IAddBaseDashboardTableFilterOptions {
+  id?: string;
+  title?: string;
+  filter?: IFilterConfig;
+  appearance?: IBaseDashboardWidgetAppearance;
+  layout?: IBaseDashboardWidgetLayout;
+}
+
+export interface IAddBaseDashboardTextOptions {
+  id?: string;
+  title?: string;
+  document?: IDocumentData;
+  markdownContent?: string;
+  appearance?: IBaseDashboardWidgetAppearance;
+  layout?: IBaseDashboardWidgetLayout;
+}
+
+function buildTextDocData(text: string): IDocumentData {
+  return {
+    id: `doc_${generateRandomId(5)}`,
+    body: {
+      dataStream: `${text}\r\n`,
+      paragraphs: [{ startIndex: text.length, paragraphId: 'p_0' }],
+    },
+    documentStyle: {},
+  };
+}
+
+function toHybridThreadComment(raw: IBaseRecordComment): IFacadeRecordThreadComment {
+  const cloned = Tools.deepClone(raw);
+  const root: IFacadeCommentNode = {
+    id: cloned.id,
+    threadId: cloned.id,
+    recordId: cloned.recordId,
+    personId: cloned.authorId || cloned.author,
+    author: cloned.author,
+    text: cloned.text,
+    dT: cloned.createdAt,
+    resolved: cloned.resolved,
+    contents: buildTextDocData(cloned.text),
+  };
+  const children: IFacadeCommentNode[] = (cloned.replies ?? []).map((r) => ({
+    id: r.id,
+    threadId: cloned.id,
+    recordId: cloned.recordId,
+    personId: r.authorId || r.author,
+    author: r.author,
+    text: r.text,
+    dT: r.createdAt,
+    contents: buildTextDocData(r.text),
+  }));
+  return {
+    ...cloned,
+    root,
+    children,
+  };
+}
+
+function mapValuesByFieldKey(
+  table: IBaseTable,
+  values: Record<string, BaseCellValue> | undefined,
+  fieldKey: BaseFieldKeyEnum = BaseFieldKeyEnum.Auto
+): Record<string, BaseCellValue> {
+  if (!values) return {};
+  const mapped: Record<string, BaseCellValue> = {};
+  for (const [key, val] of Object.entries(values)) {
+    if (fieldKey === BaseFieldKeyEnum.Id) {
+      mapped[key] = val;
+    } else if (fieldKey === BaseFieldKeyEnum.Name) {
+      const byName = Object.values(table.fields).find((f) => f.name === key);
+      mapped[byName ? byName.id : key] = val;
+    } else {
+      if (table.fields[key]) {
+        mapped[key] = val;
+      } else {
+        const byName = Object.values(table.fields).find((f) => f.name === key);
+        mapped[byName ? byName.id : key] = val;
+      }
+    }
+  }
+  return mapped;
+}
+
+function moveItemInOrder(
+  currentOrder: string[],
+  itemId: string,
+  position: { beforeId?: string; afterId?: string } | number
+): string[] {
+  const without = currentOrder.filter((id) => id !== itemId);
+  if (typeof position === 'number') {
+    const clamped = Math.max(0, Math.min(without.length, Math.trunc(position)));
+    without.splice(clamped, 0, itemId);
+    return without;
+  }
+  if (position.beforeId) {
+    const idx = without.indexOf(position.beforeId);
+    if (idx >= 0) {
+      without.splice(idx, 0, itemId);
+      return without;
+    }
+  }
+  if (position.afterId) {
+    const idx = without.indexOf(position.afterId);
+    if (idx >= 0) {
+      without.splice(idx + 1, 0, itemId);
+      return without;
+    }
+  }
+  without.push(itemId);
+  return without;
+}
+
+// ============================================================================
+// 1. Row-Level & Field-Level ACL + Object Permission Facades
+// ============================================================================
+
+export class FBaseObjectPermission extends FCoreBase {
+  private readonly _objectId: string;
+
   constructor(
     private readonly _baseModel: BaseUnitModel,
     private readonly _commandService: ICommandService,
-    private readonly _targetTableId: string = '*'
-  ) {}
+    private readonly _targetTableId: string = '*',
+    objectId?: string
+  ) {
+    super();
+    this._objectId =
+      objectId ??
+      (this._targetTableId !== '*'
+        ? getBaseTablePermissionObjectId(this._baseModel.getUnitId(), this._targetTableId)
+        : '*');
+  }
+
+  getObjectId(): string {
+    return this._objectId;
+  }
 
   getTargetId(): string {
     return this._targetTableId;
+  }
+
+  canEdit(): boolean {
+    const snap = this._baseModel.getSnapshot();
+    const sharedMeta = snap.metadata?.sharedView as { readOnly?: boolean } | undefined;
+    if (sharedMeta?.readOnly) return false;
+
+    const state = snap.permissionsState;
+    if (!state) return true;
+    if (state.editable === false) return false;
+    if (state.unitPoints && Object.values(state.unitPoints).some((v) => v === false)) {
+      if (state.unitPoints['base.unit.edit'] === false) return false;
+    }
+
+    if (this._targetTableId !== '*') {
+      const tblObjId = getBaseTablePermissionObjectId(
+        this._baseModel.getUnitId(),
+        this._targetTableId
+      );
+      if (state.objectEditable?.[tblObjId] === false) return false;
+    }
+    if (this._objectId !== '*' && state.objectEditable?.[this._objectId] === false) {
+      return false;
+    }
+    return true;
+  }
+
+  async setEditable(editable: boolean = true): Promise<boolean> {
+    const snap = this._baseModel.getSnapshot();
+    const nextState: IBasePermissionsState = Tools.deepClone(snap.permissionsState ?? {});
+    if (!nextState.objectEditable) {
+      nextState.objectEditable = {};
+    }
+    nextState.objectEditable[this._objectId] = editable;
+    return this._commandService.syncExecuteCommand(SetBasePermissionCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      permissionsState: nextState,
+    });
+  }
+
+  async setReadOnly(): Promise<boolean> {
+    return this.setEditable(false);
   }
 
   getRules(): IBaseRowAccessRule[] {
@@ -151,7 +478,7 @@ export class FBaseObjectPermission {
     }
   ): IBaseRowAccessRule {
     return this.addRule({
-      allowAllRecords: !options?.ownerFieldId && !(options?.filters?.length),
+      allowAllRecords: !options?.ownerFieldId && !options?.filters?.length,
       ownerFieldId: options?.ownerFieldId,
       filters: options?.filters,
       roles: options?.roles,
@@ -201,11 +528,104 @@ export class FBaseObjectPermission {
   }
 }
 
-export class FBasePermission {
+export interface IBaseObjectPermissionBatchItem {
+  objectId?: string;
+  objectType?: 'table' | 'field' | 'record' | 'view' | 'dashboard';
+  tableId?: string;
+  fieldId?: string;
+  recordId?: string;
+  viewId?: string;
+  dashboardId?: string;
+  editable?: boolean;
+  canEdit?: boolean;
+}
+
+export class FBasePermission extends FCoreBase {
   constructor(
     private readonly _baseModel: BaseUnitModel,
     private readonly _commandService: ICommandService
-  ) {}
+  ) {
+    super();
+  }
+
+  canEdit(): boolean {
+    const snap = this._baseModel.getSnapshot();
+    const sharedMeta = snap.metadata?.sharedView as { readOnly?: boolean } | undefined;
+    if (sharedMeta?.readOnly) return false;
+    const state = snap.permissionsState;
+    if (!state) return true;
+    if (state.editable === false) return false;
+    if (state.unitPoints?.['base.unit.edit'] === false) return false;
+    return true;
+  }
+
+  getPoint(action: string): boolean {
+    const state = this._baseModel.getSnapshot().permissionsState;
+    if (state?.unitPoints && action in state.unitPoints) {
+      return Boolean(state.unitPoints[action]);
+    }
+    return this.canEdit();
+  }
+
+  async setPoint(action: string, value: boolean): Promise<boolean> {
+    const snap = this._baseModel.getSnapshot();
+    const nextState: IBasePermissionsState = Tools.deepClone(snap.permissionsState ?? {});
+    if (!nextState.unitPoints) nextState.unitPoints = {};
+    nextState.unitPoints[action] = value;
+    return this._commandService.syncExecuteCommand(SetBasePermissionCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      permissionsState: nextState,
+    });
+  }
+
+  async setEditable(editable: boolean = true): Promise<boolean> {
+    const snap = this._baseModel.getSnapshot();
+    const nextState: IBasePermissionsState = Tools.deepClone(snap.permissionsState ?? {});
+    nextState.editable = editable;
+    if (!nextState.unitPoints) nextState.unitPoints = {};
+    nextState.unitPoints['base.unit.edit'] = editable;
+    return this._commandService.syncExecuteCommand(SetBasePermissionCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      permissionsState: nextState,
+    });
+  }
+
+  async setReadOnly(): Promise<boolean> {
+    return this.setEditable(false);
+  }
+
+  async setObjectPermissions(changes: readonly IBaseObjectPermissionBatchItem[]): Promise<boolean> {
+    const unitId = this._baseModel.getUnitId();
+    const snap = this._baseModel.getSnapshot();
+    const nextState: IBasePermissionsState = Tools.deepClone(snap.permissionsState ?? {});
+    if (!nextState.objectEditable) nextState.objectEditable = {};
+
+    for (const item of changes) {
+      const editable = item.editable ?? item.canEdit ?? true;
+      let resolvedId = item.objectId;
+      if (!resolvedId) {
+        if (item.objectType === 'table' && item.tableId) {
+          resolvedId = getBaseTablePermissionObjectId(unitId, item.tableId);
+        } else if (item.objectType === 'field' && item.tableId && item.fieldId) {
+          resolvedId = getBaseFieldPermissionObjectId(unitId, item.tableId, item.fieldId);
+        } else if (item.objectType === 'record' && item.tableId && item.recordId) {
+          resolvedId = getBaseRecordPermissionObjectId(unitId, item.tableId, item.recordId);
+        } else if (item.objectType === 'view' && item.tableId && item.viewId) {
+          resolvedId = getBaseViewPermissionObjectId(unitId, item.tableId, item.viewId);
+        } else if (item.objectType === 'dashboard' && item.dashboardId) {
+          resolvedId = getBaseDashboardPermissionObjectId(unitId, item.dashboardId);
+        }
+      }
+      if (resolvedId) {
+        nextState.objectEditable[resolvedId] = editable;
+      }
+    }
+
+    return this._commandService.syncExecuteCommand(SetBasePermissionCommand.id, {
+      unitId,
+      permissionsState: nextState,
+    });
+  }
 
   getRules(): IBaseRowAccessRule[] {
     return Tools.deepClone(this._baseModel.getAccessRules());
@@ -227,11 +647,21 @@ export class FBasePermission {
   }
 
   getTablePermission(tableId: string): FBaseObjectPermission {
-    return new FBaseObjectPermission(this._baseModel, this._commandService, tableId);
+    return new FBaseObjectPermission(
+      this._baseModel,
+      this._commandService,
+      tableId,
+      getBaseTablePermissionObjectId(this._baseModel.getUnitId(), tableId)
+    );
   }
 
-  getObjectPermission(targetTableId: string = '*'): FBaseObjectPermission {
-    return new FBaseObjectPermission(this._baseModel, this._commandService, targetTableId);
+  getObjectPermission(targetTableId: string = '*', objectId?: string): FBaseObjectPermission {
+    return new FBaseObjectPermission(
+      this._baseModel,
+      this._commandService,
+      targetTableId,
+      objectId
+    );
   }
 
   applyReadScope(context: {
@@ -261,13 +691,15 @@ export class FBasePermission {
 // 2. FBaseTableField
 // ============================================================================
 
-export class FBaseTableField {
+export class FBaseTableField extends FCoreBase {
   constructor(
     private readonly _baseModel: BaseUnitModel,
     private readonly _commandService: ICommandService,
     private readonly _tableId: string,
     private readonly _fieldId: string
-  ) {}
+  ) {
+    super();
+  }
 
   private _getRawField(): IBaseField | undefined {
     return this._baseModel.getTable(this._tableId)?.fields[this._fieldId];
@@ -293,16 +725,42 @@ export class FBaseTableField {
     return this._getRawField()?.type ?? 'text';
   }
 
-  setType(type: BaseFieldType, config?: IBaseFieldConfig): boolean {
-    return this.update({ type, ...(config ? { config } : {}) });
+  setType(
+    type: BaseFieldType,
+    config?: IBaseFieldConfig,
+    options?: { externalReferences?: IBaseFormulaExternalReference[] }
+  ): boolean {
+    return this.changeType(type, config, options);
+  }
+
+  changeType(
+    type: BaseFieldType,
+    config?: IBaseFieldConfig,
+    options?: { externalReferences?: IBaseFormulaExternalReference[] }
+  ): boolean {
+    return this._commandService.syncExecuteCommand(UpdateBaseFieldCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      fieldId: this._fieldId,
+      patch: { type, ...(config ? { config } : {}) },
+      externalReferences: options?.externalReferences,
+      replaceConfig: Boolean(config),
+    });
   }
 
   isPrimary(): boolean {
-    return Boolean(this._getRawField()?.isPrimary);
+    const tbl = this._baseModel.getTable(this._tableId);
+    const raw = this._getRawField();
+    return Boolean(raw?.isPrimary || tbl?.primaryFieldId === this._fieldId);
   }
 
   isComputed(): boolean {
     return isComputedBaseField(this.getType());
+  }
+
+  isReadonly(): boolean {
+    const raw = this._getRawField();
+    return Boolean(raw?.readonly || raw?.system || isComputedBaseField(this.getType()));
   }
 
   isRequired(): boolean {
@@ -337,22 +795,86 @@ export class FBaseTableField {
     return this.update({ description });
   }
 
+  getDefaultValue(): BaseCellValue {
+    const raw = this._getRawField();
+    return raw?.defaultValue !== undefined ? Tools.deepClone(raw.defaultValue) : undefined;
+  }
+
+  setDefaultValue(defaultValue: BaseCellValue): boolean {
+    return this.update({ defaultValue });
+  }
+
   getConfig(): IBaseFieldConfig | undefined {
     const cfg = this._getRawField()?.config;
     return cfg ? Tools.deepClone(cfg) : undefined;
   }
 
-  updateConfig(config: Partial<IBaseFieldConfig>): boolean {
-    return this.update({ config: config as IBaseFieldConfig });
+  setConfig(
+    config: IBaseFieldConfig,
+    options?: { externalReferences?: IBaseFormulaExternalReference[] }
+  ): boolean {
+    return this._commandService.syncExecuteCommand(UpdateBaseFieldCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      fieldId: this._fieldId,
+      patch: { config },
+      externalReferences: options?.externalReferences,
+      replaceConfig: true,
+    });
   }
 
-  update(patch: Partial<Omit<IBaseField, 'id'>>): boolean {
+  updateConfig(
+    config: Partial<IBaseFieldConfig>,
+    options?: { externalReferences?: IBaseFormulaExternalReference[] }
+  ): boolean {
+    return this.update({ config: config as IBaseFieldConfig }, options);
+  }
+
+  getField(): IFieldSnapshot {
+    const f = this._getRawField();
+    if (!f) {
+      throw new Error(`[UniverBases] Field "${this._fieldId}" not found.`);
+    }
+    return Tools.deepClone(f);
+  }
+
+  move(position: { beforeFieldId?: string; afterFieldId?: string } | number): boolean {
+    const tbl = this._baseModel.getTable(this._tableId);
+    if (!tbl || !tbl.fields[this._fieldId]) return false;
+    const nextOrder = moveItemInOrder(
+      tbl.fieldOrder,
+      this._fieldId,
+      typeof position === 'number'
+        ? position
+        : { beforeId: position.beforeFieldId, afterId: position.afterFieldId }
+    );
+    return this._commandService.syncExecuteCommand(ReorderBaseFieldsCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      fieldOrder: nextOrder,
+    });
+  }
+
+  update(
+    patch: Partial<Omit<IBaseField, 'id'>>,
+    options?: { externalReferences?: IBaseFormulaExternalReference[] }
+  ): boolean {
     return this._commandService.syncExecuteCommand(UpdateBaseFieldCommand.id, {
       unitId: this._baseModel.getUnitId(),
       tableId: this._tableId,
       fieldId: this._fieldId,
       patch,
+      externalReferences: options?.externalReferences,
     });
+  }
+
+  getPermission(): FBaseObjectPermission {
+    return new FBaseObjectPermission(
+      this._baseModel,
+      this._commandService,
+      this._tableId,
+      getBaseFieldPermissionObjectId(this._baseModel.getUnitId(), this._tableId, this._fieldId)
+    );
   }
 
   delete(): boolean {
@@ -369,17 +891,22 @@ export class FBaseTableField {
   }
 }
 
+export const FBaseField = FBaseTableField;
+export type FBaseField = FBaseTableField;
+
 // ============================================================================
 // 3. FBaseTableRecord
 // ============================================================================
 
-export class FBaseTableRecord {
+export class FBaseTableRecord extends FCoreBase {
   constructor(
     private readonly _baseModel: BaseUnitModel,
     private readonly _commandService: ICommandService,
     private readonly _tableId: string,
     private readonly _recordId: string
-  ) {}
+  ) {
+    super();
+  }
 
   private _getRawRecord(): IBaseRecord | undefined {
     return this._baseModel.getTable(this._tableId)?.records[this._recordId];
@@ -406,6 +933,19 @@ export class FBaseTableRecord {
     return this._getRawRecord()?.autoNumber;
   }
 
+  getOrderKey(): string | undefined {
+    return this._getRawRecord()?.orderKey;
+  }
+
+  setOrderKey(orderKey: string): boolean {
+    return this._commandService.syncExecuteCommand(SetBaseRecordOrderKeyCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      recordId: this._recordId,
+      orderKey,
+    });
+  }
+
   getCreatedTime(): string {
     return this._getRawRecord()?.createdTime ?? '';
   }
@@ -418,18 +958,25 @@ export class FBaseTableRecord {
     return this._getRawRecord()?.createdBy;
   }
 
+  getUpdatedBy(): string | undefined {
+    const rec = this._getRawRecord();
+    return rec?.updatedBy ?? rec?.lastModifiedBy;
+  }
+
   getRawValue(fieldIdOrName: string): BaseCellValue {
     const rec = this._getRawRecord();
     const fld = this._resolveField(fieldIdOrName);
-    if (!rec || !fld) return undefined;
-    return Tools.deepClone(rec.cells[fld.id]);
+    if (!rec || !fld) return null;
+    const raw = rec.cells[fld.id];
+    return raw === undefined ? null : Tools.deepClone(raw);
   }
 
   getValue(fieldIdOrName: string): BaseCellValue {
     const rec = this._getRawRecord();
     const fld = this._resolveField(fieldIdOrName);
-    if (!rec || !fld) return undefined;
-    return Tools.deepClone(this._baseModel.evaluateCell(this._tableId, rec, fld));
+    if (!rec || !fld) return null;
+    const val = this._baseModel.evaluateCell(this._tableId, rec, fld);
+    return val === undefined ? null : Tools.deepClone(val);
   }
 
   getDisplayValue(fieldIdOrName: string): string {
@@ -448,36 +995,441 @@ export class FBaseTableRecord {
     for (const fid of tbl.fieldOrder) {
       const f = tbl.fields[fid];
       if (!f) continue;
-      out[fid] = Tools.deepClone(this._baseModel.evaluateCell(this._tableId, rec, f));
+      const val = this._baseModel.evaluateCell(this._tableId, rec, f);
+      out[fid] = val === undefined ? null : Tools.deepClone(val);
     }
     return out;
   }
 
   setValue(fieldIdOrName: string, value: BaseCellValue): boolean {
-    const fld = this._resolveField(fieldIdOrName);
-    if (!fld) return false;
-    return this.updateValues({ [fld.id]: value });
-  }
-
-  updateValues(cells: Record<string, BaseCellValue>): boolean {
     const tbl = this._baseModel.getTable(this._tableId);
     if (!tbl) return false;
-    const mappedCells: Record<string, BaseCellValue> = {};
-    for (const [key, val] of Object.entries(cells)) {
-      const fld = this._resolveField(key);
-      mappedCells[fld ? fld.id : key] = val;
-    }
+    const fld = this._resolveField(fieldIdOrName);
+    const targetId = fld ? fld.id : fieldIdOrName;
+    return this._commandService.syncExecuteCommand(UpdateBaseRecordCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      recordId: this._recordId,
+      cells: { [targetId]: value },
+      source: BaseEventSource.Facade,
+    });
+  }
+
+  setValues(
+    values: Record<string, BaseCellValue>,
+    fieldKey: BaseFieldKeyEnum = BaseFieldKeyEnum.Auto
+  ): boolean {
+    const tbl = this._baseModel.getTable(this._tableId);
+    if (!tbl) return false;
+    const mappedCells = mapValuesByFieldKey(tbl, values, fieldKey);
     return this._commandService.syncExecuteCommand(UpdateBaseRecordCommand.id, {
       unitId: this._baseModel.getUnitId(),
       tableId: this._tableId,
       recordId: this._recordId,
       cells: mappedCells,
+      source: BaseEventSource.Facade,
     });
   }
 
-  getComments(): IBaseRecordComment[] {
+  updateValues(cells: Record<string, BaseCellValue>): boolean {
+    return this.setValues(cells, BaseFieldKeyEnum.Auto);
+  }
+
+  duplicate(record?: Partial<Omit<IRecordSnapshot, 'id'>>): FBaseTableRecord {
+    const tbl = this._baseModel.getTable(this._tableId);
+    const src = this._getRawRecord();
+    if (!tbl || !src) {
+      throw new Error(`[UniverBases] Record "${this._recordId}" not found.`);
+    }
+
+    const copiedCells: Record<string, BaseCellValue> = {};
+    for (const [fid, val] of Object.entries(src.cells)) {
+      const fld = tbl.fields[fid];
+      if (fld && isComputedBaseField(fld.type)) continue;
+      copiedCells[fid] = Tools.deepClone(val);
+    }
+    const overrideValues = record?.values ?? record?.cells;
+    if (overrideValues) {
+      for (const [fid, val] of Object.entries(overrideValues)) {
+        copiedCells[fid] = Tools.deepClone(val);
+      }
+    }
+
+    const curIdx = tbl.recordOrder.indexOf(this._recordId);
+    let createdId = '';
+    const ok = this._commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      cells: copiedCells,
+      orderKey: record?.orderKey,
+      createdAt: record?.createdAt,
+      updatedAt: record?.updatedAt,
+      createdBy: record?.createdBy ?? src.createdBy,
+      updatedBy: record?.updatedBy ?? src.updatedBy,
+      index: curIdx >= 0 ? curIdx + 1 : undefined,
+      source: BaseEventSource.Facade,
+      onCreated: (rid: string) => {
+        createdId = rid;
+      },
+    });
+    if (!ok || !createdId) {
+      throw new Error(`[UniverBases] Failed to duplicate record "${this._recordId}".`);
+    }
+    return new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, createdId);
+  }
+
+  getRecord(): IRecordSnapshot {
+    const rec = this._getRawRecord();
+    if (!rec) {
+      throw new Error(`[UniverBases] Record "${this._recordId}" not found.`);
+    }
+    const cloned = Tools.deepClone(rec);
+    const nowMs = Date.now();
+    return {
+      ...cloned,
+      values: cloned.values ?? cloned.cells,
+      orderKey: cloned.orderKey ?? '',
+      createdAt: cloned.createdAt ?? nowMs,
+      updatedAt: cloned.updatedAt ?? nowMs,
+    };
+  }
+
+  getPermission(): FBaseObjectPermission {
+    return new FBaseObjectPermission(
+      this._baseModel,
+      this._commandService,
+      this._tableId,
+      getBaseRecordPermissionObjectId(this._baseModel.getUnitId(), this._tableId, this._recordId)
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // Attachment Helpers
+  // --------------------------------------------------------------------------
+
+  private _requireAttachmentField(fieldId: string): IBaseField {
+    const tbl = this._baseModel.getTable(this._tableId);
+    const fld = tbl?.fields[fieldId];
+    if (!fld || fld.type !== 'attachment') {
+      throw new Error(`[UniverBases] Field "${fieldId}" is not an Attachment field.`);
+    }
+    return fld;
+  }
+
+  getAttachments(fieldId: string): IBaseAttachment[] {
+    this._requireAttachmentField(fieldId);
+    const raw = this._getRawRecord()?.cells[fieldId];
+    if (!Array.isArray(raw)) return [];
+    return Tools.deepClone(raw as IBaseAttachment[]);
+  }
+
+  setAttachments(fieldId: string, attachments: readonly IBaseAttachment[]): boolean {
+    this._requireAttachmentField(fieldId);
+    const normalized = attachments.map((att) => ({
+      ...Tools.deepClone(att),
+      id: att.id || `att_${generateRandomId(5)}`,
+      url: att.url ?? att.source,
+      source: att.source ?? att.url,
+    }));
+    return this.setValue(fieldId, normalized);
+  }
+
+  deleteAttachments(fieldId: string, attachments: readonly IBaseAttachment[]): boolean {
+    this._requireAttachmentField(fieldId);
+    if (!attachments.length) return true;
+    const current = this.getAttachments(fieldId);
+    const removeIds = new Set(attachments.map((a) => a.id).filter(Boolean));
+    const removeSources = new Set(
+      attachments.map((a) => a.source ?? a.url).filter((s): s is string => Boolean(s))
+    );
+    const remaining = current.filter((att) => {
+      if (att.id && removeIds.has(att.id)) return false;
+      const src = att.source ?? att.url;
+      if (src && removeSources.has(src)) return false;
+      return true;
+    });
+    if (remaining.length === current.length) return true;
+    return this.setValue(fieldId, remaining);
+  }
+
+  // --------------------------------------------------------------------------
+  // RecordLink Helpers
+  // --------------------------------------------------------------------------
+
+  private _requireRecordLinkField(fieldId: string): { field: IBaseField; targetTable: IBaseTable } {
+    const tbl = this._baseModel.getTable(this._tableId);
+    const field = tbl?.fields[fieldId];
+    if (!field || !isRelationalLinkField(field)) {
+      throw new Error(`[UniverBases] Field "${fieldId}" is not a RecordLink field.`);
+    }
+    const targetTableId = getLinkTargetTableId(field);
+    const targetTable = targetTableId ? this._baseModel.getTable(targetTableId) : undefined;
+    if (!targetTable) {
+      throw new Error(`[UniverBases] Target table for RecordLink field "${fieldId}" does not exist.`);
+    }
+    return { field, targetTable };
+  }
+
+  getLinkedRecordIds(fieldId: string): string[] {
+    this._requireRecordLinkField(fieldId);
+    return normalizeLinkIds(this._getRawRecord()?.cells[fieldId]);
+  }
+
+  setLinkedRecordIds(fieldId: string, recordIds: readonly string[]): boolean {
+    const { field, targetTable } = this._requireRecordLinkField(fieldId);
+    const deduped: string[] = [];
+    for (const rid of recordIds) {
+      if (!targetTable.records[rid]) {
+        throw new Error(`[UniverBases] Linked target record "${rid}" does not exist.`);
+      }
+      if (!deduped.includes(rid)) deduped.push(rid);
+    }
+    if (!isAllowMultipleLink(field) && deduped.length > 1) {
+      throw new Error(`[UniverBases] Single-link field "${fieldId}" cannot store multiple target records.`);
+    }
+    return this.setValue(fieldId, deduped);
+  }
+
+  addLinkedRecord(fieldId: string, recordId: string): boolean {
+    const { field, targetTable } = this._requireRecordLinkField(fieldId);
+    if (!targetTable.records[recordId]) {
+      throw new Error(`[UniverBases] Linked target record "${recordId}" does not exist.`);
+    }
+    const current = normalizeLinkIds(this._getRawRecord()?.cells[fieldId]);
+    if (!isAllowMultipleLink(field)) {
+      if (current.length === 1 && current[0] === recordId) return true;
+      return this.setValue(fieldId, [recordId]);
+    }
+    if (current.includes(recordId)) return true;
+    return this.setValue(fieldId, [...current, recordId]);
+  }
+
+  removeLinkedRecord(fieldId: string, recordId: string): boolean {
+    this._requireRecordLinkField(fieldId);
+    const current = normalizeLinkIds(this._getRawRecord()?.cells[fieldId]);
+    if (!current.includes(recordId)) return true;
+    return this.setValue(
+      fieldId,
+      current.filter((id) => id !== recordId)
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // 5-Level Record Hierarchy
+  // --------------------------------------------------------------------------
+
+  private _ensureHierarchyFieldReadable(fieldId: string): { table: IBaseTable; materialized: boolean } {
+    const table = this._baseModel.getTable(this._tableId);
+    if (!table) {
+      throw new Error(`[UniverBases] Table "${this._tableId}" not found.`);
+    }
+    const check = checkHierarchyFieldEligibility(table, fieldId, true);
+    if (!check.valid) {
+      throw new BaseHierarchyError(BaseHierarchyErrorCode.InvalidField, check.message);
+    }
+    return { table, materialized: Boolean(table.fields[fieldId]) };
+  }
+
+  addChild(
+    fieldId: string,
+    values?: Record<string, BaseCellValue>,
+    fieldKey: BaseFieldKeyEnum = BaseFieldKeyEnum.Id,
+    record?: Partial<Omit<IRecordSnapshot, 'id' | 'values'>>
+  ): FBaseTableRecord {
+    const { table } = this._ensureHierarchyFieldReadable(fieldId);
+    if (!table.records[this._recordId]) {
+      throw new BaseHierarchyError(
+        BaseHierarchyErrorCode.MissingRecord,
+        `Parent record "${this._recordId}" does not exist.`
+      );
+    }
+
+    const mappedCells = mapValuesByFieldKey(table, values, fieldKey);
+    mappedCells[fieldId] = [this._recordId];
+
+    let createdId = '';
+    const ok = this._commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      cells: mappedCells,
+      orderKey: record?.orderKey,
+      createdAt: record?.createdAt,
+      updatedAt: record?.updatedAt,
+      createdBy: record?.createdBy,
+      updatedBy: record?.updatedBy,
+      source: BaseEventSource.Facade,
+      hierarchyChanges: [
+        {
+          recordId: '__pending__',
+          fieldId,
+          oldParentRecordId: null,
+          parentRecordId: this._recordId,
+        },
+      ],
+      onCreated: (rid: string) => {
+        createdId = rid;
+      },
+    });
+    if (!ok || !createdId) {
+      throw new Error(`[UniverBases] Child record creation was canceled or failed.`);
+    }
+    return new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, createdId);
+  }
+
+  getParent(fieldId: string): FBaseTableRecord | null {
+    const { table, materialized } = this._ensureHierarchyFieldReadable(fieldId);
+    if (!materialized) return null;
+    const parentId = getRecordParentIdFromCells(table.records[this._recordId], fieldId);
+    if (!parentId || !table.records[parentId]) return null;
+    return new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, parentId);
+  }
+
+  setParent(fieldId: string, parentRecordId: string | null, orderKey?: string): boolean {
+    const { table } = this._ensureHierarchyFieldReadable(fieldId);
+    const oldParentId = getRecordParentIdFromCells(table.records[this._recordId], fieldId);
+    return this._commandService.syncExecuteCommand(SetBaseRecordParentCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      fieldId,
+      recordId: this._recordId,
+      parentRecordId,
+      orderKey,
+      source: BaseEventSource.Facade,
+      changes: [
+        {
+          recordId: this._recordId,
+          fieldId,
+          oldParentRecordId: oldParentId,
+          parentRecordId,
+        },
+      ],
+    });
+  }
+
+  getChildren(fieldId: string): FBaseTableRecord[] {
+    const { table, materialized } = this._ensureHierarchyFieldReadable(fieldId);
+    if (!materialized) return [];
+
+    const childIds: string[] = [];
+    for (const rid of table.recordOrder) {
+      if (rid === this._recordId) continue;
+      const pid = getRecordParentIdFromCells(table.records[rid], fieldId);
+      if (pid === this._recordId) {
+        childIds.push(rid);
+      }
+    }
+
+    const orderIdx = new Map(table.recordOrder.map((rid, idx) => [rid, idx]));
+    childIds.sort((a, b) => {
+      const ka = table.records[a]?.orderKey;
+      const kb = table.records[b]?.orderKey;
+      if (ka !== undefined && kb !== undefined && ka !== kb) {
+        return ka < kb ? -1 : 1;
+      }
+      if (ka !== undefined && kb === undefined) return -1;
+      if (ka === undefined && kb !== undefined) return 1;
+      return (orderIdx.get(a) ?? 0) - (orderIdx.get(b) ?? 0);
+    });
+
+    return childIds.map(
+      (rid) => new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, rid)
+    );
+  }
+
+  getAncestors(fieldId: string): FBaseTableRecord[] {
+    const { table, materialized } = this._ensureHierarchyFieldReadable(fieldId);
+    if (!materialized) return [];
+
+    const ancestors: FBaseTableRecord[] = [];
+    const visited = new Set<string>([this._recordId]);
+    let cur = getRecordParentIdFromCells(table.records[this._recordId], fieldId);
+    while (cur && table.records[cur] && !visited.has(cur)) {
+      visited.add(cur);
+      ancestors.push(
+        new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, cur)
+      );
+      cur = getRecordParentIdFromCells(table.records[cur], fieldId);
+    }
+    return ancestors;
+  }
+
+  getDescendants(fieldId: string): FBaseTableRecord[] {
+    const { materialized } = this._ensureHierarchyFieldReadable(fieldId);
+    if (!materialized) return [];
+
+    const result: FBaseTableRecord[] = [];
+    const visited = new Set<string>([this._recordId]);
+
+    const walk = (rec: FBaseTableRecord) => {
+      for (const child of rec.getChildren(fieldId)) {
+        if (visited.has(child.getId())) continue;
+        visited.add(child.getId());
+        result.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return result;
+  }
+
+  // --------------------------------------------------------------------------
+  // Record Comments
+  // --------------------------------------------------------------------------
+
+  getComments(): IFacadeRecordThreadComment[] {
     const list = this._baseModel.getTable(this._tableId)?.recordComments?.[this._recordId] ?? [];
-    return Tools.deepClone(list);
+    return list.map(toHybridThreadComment);
+  }
+
+  async listCommentsAsync(): Promise<IFacadeRecordThreadComment[]> {
+    return this.getComments();
+  }
+
+  async createCommentAsync(
+    content: string | { dataStream?: string; text?: string; getData?: () => IDocumentData },
+    options?: {
+      author?: string;
+      authorId?: string;
+      personId?: string;
+      mentions?: string[];
+      commentId?: string;
+      parentCommentId?: string;
+    }
+  ): Promise<IFacadeRecordThreadComment> {
+    let text = '';
+    if (typeof content === 'string') {
+      text = content;
+    } else if (typeof content.getData === 'function') {
+      text = (content.getData().body?.dataStream ?? '').replace(/\r\n?$/g, '');
+    } else {
+      text = (content.text ?? content.dataStream ?? '').replace(/\r\n?$/g, '');
+    }
+
+    if (options?.parentCommentId) {
+      const ok = this.replyComment(options.parentCommentId, text, {
+        author: options.author ?? options.personId,
+        authorId: options.authorId ?? options.personId,
+      });
+      if (!ok) {
+        throw new Error(`[UniverBases] Failed to reply to comment "${options.parentCommentId}".`);
+      }
+      const updated = this.getComments().find((c) => c.id === options.parentCommentId);
+      if (!updated) {
+        throw new Error(`[UniverBases] Thread "${options.parentCommentId}" not found.`);
+      }
+      return updated;
+    }
+
+    const created = this.addComment(text, {
+      author: options?.author ?? options?.personId,
+      authorId: options?.authorId ?? options?.personId,
+      mentions: options?.mentions,
+      commentId: options?.commentId,
+    });
+    if (!created) {
+      throw new Error(`[UniverBases] Failed to create comment on record "${this._recordId}".`);
+    }
+    return toHybridThreadComment(created);
   }
 
   addComment(
@@ -552,17 +1504,22 @@ export class FBaseTableRecord {
   }
 }
 
+export const FBaseRecord = FBaseTableRecord;
+export type FBaseRecord = FBaseTableRecord;
+
 // ============================================================================
 // 4. FBaseTableView & FBasePivotView
 // ============================================================================
 
-export class FBaseTableView {
+export class FBaseTableView extends FCoreBase {
   constructor(
     protected readonly _baseModel: BaseUnitModel,
     protected readonly _commandService: ICommandService,
     protected readonly _tableId: string,
     protected readonly _viewId: string
-  ) {}
+  ) {
+    super();
+  }
 
   protected _getRawView(): IBaseView | undefined {
     return this._baseModel.getTable(this._tableId)?.views[this._viewId];
@@ -596,31 +1553,344 @@ export class FBaseTableView {
     });
   }
 
-  getFilters(): IBaseFilterRule[] {
-    return Tools.deepClone(this._getRawView()?.filters ?? []);
+  getFilter(): IFilterConfig | null {
+    const vw = this._getRawView();
+    if (!vw) return null;
+    if (vw.filter) return Tools.deepClone(vw.filter);
+    if (vw.filters && vw.filters.length > 0) {
+      return {
+        conjunction: vw.filterConjunction ?? 'and',
+        conditions: Tools.deepClone(vw.filters),
+      };
+    }
+    return null;
   }
 
-  setFilters(filters: IBaseFilterRule[], conjunction?: BaseFilterConjunction): boolean {
+  setFilter(filter: IFilterConfig | null): boolean {
+    if (!filter) {
+      return this.update({
+        filter: null,
+        filters: [],
+      });
+    }
+    const conjunction: BaseFilterConjunction = filter.conjunction ?? 'and';
+    const normalizedRules: IBaseFilterRule[] = (filter.conditions ?? []).map((c, idx) => ({
+      id: c.id || `flt_${idx}_${generateRandomId(4)}`,
+      fieldId: c.fieldId,
+      operator: c.operator,
+      value: c.operand !== undefined ? c.operand : c.value,
+      operand: c.operand !== undefined ? c.operand : c.value,
+    }));
     return this.update({
-      filters,
-      ...(conjunction ? { filterConjunction: conjunction } : {}),
+      filter: {
+        conjunction,
+        conditions: normalizedRules,
+      },
+      filterConjunction: conjunction,
+      filters: normalizedRules,
     });
   }
 
+  getFilters(): IBaseFilterRule[] {
+    const flt = this.getFilter();
+    if (!flt) return [];
+    return (flt.conditions ?? []).map((c, idx) => ({
+      id: c.id || `flt_${idx}`,
+      fieldId: c.fieldId,
+      operator: c.operator,
+      value: c.operand !== undefined ? c.operand : c.value,
+      operand: c.operand,
+    }));
+  }
+
+  setFilters(filters: IBaseFilterRule[], conjunction?: BaseFilterConjunction): boolean {
+    const resolvedConj = conjunction ?? this._getRawView()?.filterConjunction ?? 'and';
+    return this.setFilter({
+      conjunction: resolvedConj,
+      conditions: filters,
+    });
+  }
+
+  getSort(): ISortConfig[] {
+    const vw = this._getRawView();
+    return Tools.deepClone(vw?.sort ?? vw?.sorts ?? []);
+  }
+
+  setSort(sort: ISortConfig[]): boolean {
+    const cloned = Tools.deepClone(sort ?? []);
+    const legacySorts: IBaseSortRule[] = cloned.map((s, idx) => ({
+      id: s.id || `srt_${idx}_${generateRandomId(4)}`,
+      fieldId: s.fieldId,
+      direction: s.direction,
+    }));
+    return this.update({ sort: cloned, sorts: legacySorts });
+  }
+
   getSorts(): IBaseSortRule[] {
-    return Tools.deepClone(this._getRawView()?.sorts ?? []);
+    return this.getSort().map((s, idx) => ({
+      id: s.id || `srt_${idx}`,
+      fieldId: s.fieldId,
+      direction: s.direction,
+    }));
   }
 
   setSorts(sorts: IBaseSortRule[]): boolean {
-    return this.update({ sorts });
+    return this.setSort(sorts);
+  }
+
+  getGroup(): IGroupConfig[] {
+    const vw = this._getRawView();
+    return Tools.deepClone(vw?.group ?? vw?.groups ?? []);
+  }
+
+  setGroup(group: IGroupConfig[]): boolean {
+    const cloned = Tools.deepClone(group ?? []);
+    return this.update({ group: cloned, groups: cloned });
   }
 
   getGroups(): IBaseGroupRule[] {
-    return Tools.deepClone(this._getRawView()?.groups ?? []);
+    return this.getGroup();
   }
 
   setGroups(groups: IBaseGroupRule[]): boolean {
-    return this.update({ groups });
+    return this.setGroup(groups);
+  }
+
+  setFieldVisible(fieldId: string, visible: boolean): boolean {
+    const vw = this._getRawView();
+    if (!vw) return false;
+    const nextSettings: Record<string, IViewFieldSetting> = Tools.deepClone(
+      vw.fieldSettings ?? {}
+    );
+    nextSettings[fieldId] = {
+      ...(nextSettings[fieldId] ?? {}),
+      hidden: !visible,
+      visible,
+    };
+    const hiddenSet = new Set(vw.hiddenFieldIds ?? []);
+    if (visible) {
+      hiddenSet.delete(fieldId);
+    } else {
+      hiddenSet.add(fieldId);
+    }
+    return this.update({
+      fieldSettings: nextSettings,
+      hiddenFieldIds: Array.from(hiddenSet),
+    });
+  }
+
+  setFieldWidth(fieldId: string, width: number): boolean {
+    const vw = this._getRawView();
+    if (!vw) return false;
+    const clamped = Math.max(40, Math.round(width));
+    const nextSettings: Record<string, IViewFieldSetting> = Tools.deepClone(
+      vw.fieldSettings ?? {}
+    );
+    nextSettings[fieldId] = {
+      ...(nextSettings[fieldId] ?? {}),
+      width: clamped,
+    };
+    return this.update({ fieldSettings: nextSettings });
+  }
+
+  getFieldSettings(): Record<string, IViewFieldSetting>;
+  getFieldSettings(fieldId: string): IViewFieldSetting | undefined;
+  getFieldSettings(
+    fieldId?: string
+  ): IViewFieldSetting | Record<string, IViewFieldSetting> | undefined {
+    const vw = this._getRawView();
+    const tbl = this._baseModel.getTable(this._tableId);
+    if (!vw || !tbl) return fieldId ? undefined : {};
+
+    const buildOne = (fid: string): IViewFieldSetting | undefined => {
+      const fld = tbl.fields[fid];
+      if (!fld && !vw.fieldSettings?.[fid]) return undefined;
+      const explicit = vw.fieldSettings?.[fid];
+      const hiddenByList = (vw.hiddenFieldIds ?? []).includes(fid);
+      const isHidden =
+        explicit?.hidden ?? (explicit?.visible !== undefined ? !explicit.visible : hiddenByList || Boolean(fld?.hidden));
+      return {
+        hidden: isHidden,
+        visible: !isHidden,
+        width: explicit?.width ?? fld?.width ?? 150,
+      };
+    };
+
+    if (fieldId !== undefined) {
+      return buildOne(fieldId);
+    }
+
+    const all: Record<string, IViewFieldSetting> = {};
+    for (const fid of tbl.fieldOrder) {
+      const s = buildOne(fid);
+      if (s) all[fid] = s;
+    }
+    return all;
+  }
+
+  getConfig<T = Record<string, unknown>>(): T {
+    const vw = this._getRawView();
+    return Tools.deepClone((vw?.config ?? {}) as T);
+  }
+
+  updateConfig(patch: Record<string, unknown>): boolean {
+    const vw = this._getRawView();
+    if (!vw) return false;
+    const nextCfg: Record<string, unknown> = {
+      ...(vw.config ? Tools.deepClone(vw.config as Record<string, unknown>) : {}),
+      ...Tools.deepClone(patch),
+    };
+    const extraViewPatch: Partial<IBaseView> = {};
+    if (vw.type === 'kanban' && typeof nextCfg.groupFieldId === 'string') {
+      extraViewPatch.kanbanGroupFieldId = nextCfg.groupFieldId;
+    }
+    if (vw.type === 'calendar' && typeof nextCfg.startDateFieldId === 'string') {
+      extraViewPatch.calendarDateFieldId = nextCfg.startDateFieldId;
+    }
+    if (vw.type === 'gantt' || vw.type === 'timeline') {
+      if (typeof nextCfg.startDateFieldId === 'string') {
+        extraViewPatch.ganttStartDateFieldId = nextCfg.startDateFieldId;
+      }
+      if (typeof nextCfg.endDateFieldId === 'string') {
+        extraViewPatch.ganttEndDateFieldId = nextCfg.endDateFieldId;
+      }
+      if (typeof nextCfg.progressFieldId === 'string') {
+        extraViewPatch.ganttProgressFieldId = nextCfg.progressFieldId;
+      }
+      if (typeof nextCfg.dependencyFieldId === 'string') {
+        extraViewPatch.ganttDependencyFieldId = nextCfg.dependencyFieldId;
+      }
+    }
+    return this.update({
+      ...extraViewPatch,
+      config: nextCfg,
+    });
+  }
+
+  getConditionalColorRules(): IBaseConditionalColorRule[] {
+    const vw = this._getRawView();
+    if (!vw) return [];
+    const cfgRules = (
+      vw.config as { conditionalColorRules?: IBaseConditionalColorRule[] } | undefined
+    )?.conditionalColorRules;
+    return Tools.deepClone(cfgRules ?? vw.colorRules ?? []);
+  }
+
+  setConditionalColorRules(rules: IBaseConditionalColorRule[]): boolean {
+    const vw = this._getRawView();
+    if (!vw) return false;
+    const normalized = rules.map((r) => ({
+      ...Tools.deepClone(r),
+      id: r.id || `clr_${generateRandomId(5)}`,
+      value: r.operand !== undefined ? r.operand : r.value,
+    }));
+    const nextConfig: Record<string, unknown> = {
+      ...(vw.config ? Tools.deepClone(vw.config as Record<string, unknown>) : {}),
+      conditionalColoring: { rules: normalized },
+      conditionalColorRules: normalized,
+    };
+    return this.update({
+      colorRules: normalized,
+      config: nextConfig,
+    });
+  }
+
+  addConditionalColorRule(
+    rule: Omit<IBaseConditionalColorRule, 'id'> & { id?: string }
+  ): string {
+    const ruleId = rule.id || `clr_${generateRandomId(5)}`;
+    const current = this.getConditionalColorRules();
+    current.push({
+      ...Tools.deepClone(rule),
+      id: ruleId,
+      value: rule.operand !== undefined ? rule.operand : rule.value,
+    });
+    this.setConditionalColorRules(current);
+    return ruleId;
+  }
+
+  deleteConditionalColorRule(ruleId: string): boolean {
+    const current = this.getConditionalColorRules();
+    const filtered = current.filter((r) => r.id !== ruleId);
+    if (filtered.length === current.length) return false;
+    return this.setConditionalColorRules(filtered);
+  }
+
+  clearConditionalColorRules(): boolean {
+    return this.setConditionalColorRules([]);
+  }
+
+  getVisibleFields(): FBaseTableField[] {
+    const q = this.query();
+    return q.visibleFields.map(
+      (f) => new FBaseTableField(this._baseModel, this._commandService, this._tableId, f.id)
+    );
+  }
+
+  getProjection(): IBaseViewProjection {
+    const q = this.query();
+    return {
+      viewId: this._viewId,
+      tableId: this._tableId,
+      visibleFieldIds: q.visibleFields.map((f) => f.id),
+      rowRecordIds: q.rows.map((r) => r.recordId),
+      rows: q.rows,
+      groups: q.groups,
+      totalRecordCount: q.totalRecordCount,
+      filteredRecordCount: q.filteredRecordCount,
+    };
+  }
+
+  getView(): IViewSnapshot {
+    const vw = this._getRawView();
+    if (!vw) {
+      throw new Error(`[UniverBases] View "${this._viewId}" not found.`);
+    }
+    return Tools.deepClone(vw);
+  }
+
+  getPermission(): FBaseObjectPermission {
+    return new FBaseObjectPermission(
+      this._baseModel,
+      this._commandService,
+      this._tableId,
+      getBaseViewPermissionObjectId(this._baseModel.getUnitId(), this._tableId, this._viewId)
+    );
+  }
+
+  move(position: { beforeViewId?: string; afterViewId?: string } | number): boolean {
+    const tbl = this._baseModel.getTable(this._tableId);
+    if (!tbl || !tbl.views[this._viewId]) return false;
+    const nextOrder = moveItemInOrder(
+      tbl.viewOrder,
+      this._viewId,
+      typeof position === 'number'
+        ? position
+        : { beforeId: position.beforeViewId, afterId: position.afterViewId }
+    );
+    return this._commandService.syncExecuteCommand(ReorderBaseViewsCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      viewOrder: nextOrder,
+    });
+  }
+
+  moveField(
+    fieldId: string,
+    position: { beforeFieldId?: string; afterFieldId?: string } | number
+  ): boolean {
+    const tbl = this._baseModel.getTable(this._tableId);
+    const vw = this._getRawView();
+    if (!tbl || !vw || !tbl.fields[fieldId]) return false;
+    const baseOrder = vw.fieldOrder?.length ? [...vw.fieldOrder] : [...tbl.fieldOrder];
+    const nextOrder = moveItemInOrder(
+      baseOrder,
+      fieldId,
+      typeof position === 'number'
+        ? position
+        : { beforeId: position.beforeFieldId, afterId: position.afterFieldId }
+    );
+    return this.update({ fieldOrder: nextOrder });
   }
 
   query(overrides?: IBaseViewQueryOverrides): IBaseViewQueryResult {
@@ -660,7 +1930,18 @@ export class FBaseTableView {
   }
 }
 
+export const FBaseView = FBaseTableView;
+export type FBaseView = FBaseTableView;
+
 export class FBasePivotView extends FBaseTableView {
+  override getConfig<T = IBasePivotViewConfig>(): T {
+    return this.getPivotConfig() as unknown as T;
+  }
+
+  override updateConfig(patch: Partial<IBasePivotViewConfig> & Record<string, unknown>): boolean {
+    return this.setPivotConfig(patch);
+  }
+
   getPivotConfig(): IBasePivotViewConfig {
     const tbl = this._baseModel.getTable(this._tableId);
     const vw = this._getRawView();
@@ -674,16 +1955,21 @@ export class FBasePivotView extends FBaseTableView {
         showGrandTotals: true,
       };
     }
-    return normalizeBasePivotConfig(tbl, vw?.pivotConfig);
+    return normalizeBasePivotConfig(
+      tbl,
+      (vw?.config as Partial<IBasePivotViewConfig> | undefined) ?? vw?.pivotConfig
+    );
   }
 
   setPivotConfig(config: Partial<IBasePivotViewConfig>): boolean {
     const current = this.getPivotConfig();
+    const merged: IBasePivotViewConfig = {
+      ...current,
+      ...Tools.deepClone(config),
+    };
     return this.update({
-      pivotConfig: {
-        ...current,
-        ...Tools.deepClone(config),
-      },
+      pivotConfig: merged,
+      config: merged,
     });
   }
 
@@ -711,8 +1997,29 @@ export class FBasePivotView extends FBaseTableView {
     return this.setPivotConfig({ showGrandTotals });
   }
 
+  calculate(filters?: IFilterConfig | IBaseFilterRule[]): IBasePivotComputedResult {
+    let queryOverrides: IBaseViewQueryOverrides | undefined;
+    if (Array.isArray(filters)) {
+      queryOverrides = { filters };
+    } else if (filters && Array.isArray(filters.conditions)) {
+      queryOverrides = {
+        filterConjunction: filters.conjunction ?? 'and',
+        filters: filters.conditions.map((c, idx) => ({
+          id: c.id || `pflt_${idx}`,
+          fieldId: c.fieldId,
+          operator: c.operator,
+          value: c.operand !== undefined ? c.operand : c.value,
+          operand: c.operand,
+        })),
+      };
+    }
+    return computeBasePivotView(this._baseModel.getSnapshot(), this._tableId, this._viewId, {
+      queryOverrides,
+    });
+  }
+
   compute(): IBasePivotComputedResult {
-    return computeBasePivotView(this._baseModel.getSnapshot(), this._tableId, this._viewId);
+    return this.calculate();
   }
 
   renderChartSvg(chartType?: BasePivotChartType): string {
@@ -728,13 +2035,67 @@ export class FBasePivotView extends FBaseTableView {
       (rid) => new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, rid)
     );
   }
+
+  getPivotTable(): IDetachedBasePivotTableBuilder {
+    const draft = Tools.deepClone(this.getPivotConfig());
+    const builder: IDetachedBasePivotTableBuilder = {
+      addField(sourceId, dimension, options) {
+        if (dimension === 'row') {
+          if (!draft.rowFieldIds.includes(sourceId)) draft.rowFieldIds.push(sourceId);
+        } else if (dimension === 'column') {
+          if (!draft.columnFieldIds.includes(sourceId)) draft.columnFieldIds.push(sourceId);
+        } else {
+          draft.valueSpecs.push({
+            fieldId: sourceId,
+            aggregation: options?.aggregation ?? 'sum',
+            label: options?.label,
+            showValuesAs: 'normal',
+          });
+        }
+        return builder;
+      },
+      addFieldWithSourceId(sourceId, dimension, options) {
+        return builder.addField(sourceId, dimension, options);
+      },
+      setChartType(chartType) {
+        draft.chartType = chartType;
+        return builder;
+      },
+      setDisplayMode(displayMode) {
+        draft.displayMode = displayMode;
+        return builder;
+      },
+      toJSON() {
+        return Tools.deepClone(draft);
+      },
+    };
+    return builder;
+  }
+
+  getSnapshot(): IViewSnapshot {
+    return this.getView();
+  }
 }
 
 // ============================================================================
 // 5. FBaseTableRange & FBaseTable
 // ============================================================================
 
-export class FBaseTableRange {
+function unwrapRangeInputCell(cell: unknown): BaseCellValue {
+  if (
+    cell &&
+    typeof cell === 'object' &&
+    !Array.isArray(cell) &&
+    'v' in cell &&
+    !('url' in cell) &&
+    !('id' in cell)
+  ) {
+    return (cell as { v?: BaseCellValue }).v ?? null;
+  }
+  return cell as BaseCellValue;
+}
+
+export class FBaseTableRange extends FCoreBase {
   private readonly _startRow: number;
   private readonly _startCol: number;
   private readonly _numRows: number;
@@ -747,18 +2108,35 @@ export class FBaseTableRange {
     numRows: number = 1,
     numCols: number = 1
   ) {
+    super();
     this._startRow = Math.max(0, Math.trunc(startRow));
     this._startCol = Math.max(0, Math.trunc(startCol));
     this._numRows = Math.max(0, Math.trunc(numRows));
     this._numCols = Math.max(0, Math.trunc(numCols));
   }
 
+  getBaseId(): string {
+    return this._table.getBase().getUnitId();
+  }
+
+  getTableId(): string {
+    return this._table.getId();
+  }
+
   getTable(): FBaseTable {
     return this._table;
   }
 
+  getRow(): number {
+    return this._startRow;
+  }
+
   getRowIndex(): number {
     return this._startRow;
+  }
+
+  getColumn(): number {
+    return this._startCol;
   }
 
   getColumnIndex(): number {
@@ -771,6 +2149,15 @@ export class FBaseTableRange {
 
   getNumColumns(): number {
     return this._numCols;
+  }
+
+  getRange(): { startRow: number; endRow: number; startColumn: number; endColumn: number } {
+    return {
+      startRow: this._startRow,
+      endRow: Math.max(this._startRow, this._startRow + this._numRows - 1),
+      startColumn: this._startCol,
+      endColumn: Math.max(this._startCol, this._startCol + this._numCols - 1),
+    };
   }
 
   private _getOrderedRecordsSlice(): FBaseTableRecord[] {
@@ -791,6 +2178,11 @@ export class FBaseTableRange {
     return this._getOrderedFieldsSlice().map((fld) => fld.getId());
   }
 
+  getValue(): BaseCellValue {
+    const vals = this.getValues();
+    return vals[0]?.[0] ?? null;
+  }
+
   getValues(): BaseCellValue[][] {
     const records = this._getOrderedRecordsSlice();
     const fields = this._getOrderedFieldsSlice();
@@ -802,8 +2194,44 @@ export class FBaseTableRange {
     );
   }
 
-  setValues(matrix: BaseCellValue[][]): boolean {
+  setValue(value: BaseCellValue | { v?: BaseCellValue }): boolean {
+    const records = this._getOrderedRecordsSlice();
+    const fields = this._getOrderedFieldsSlice();
+    if (records.length === 0 || fields.length === 0) return false;
+    const unwrapped = unwrapRangeInputCell(value);
+    const matrix: BaseCellValue[][] = Array.from({ length: records.length }, () =>
+      Array.from({ length: fields.length }, () => Tools.deepClone(unwrapped))
+    );
+    return this.setValues(matrix);
+  }
+
+  setValues(matrix: Array<Array<BaseCellValue | { v?: BaseCellValue }>>): boolean {
     if (!Array.isArray(matrix) || matrix.length === 0) return false;
+
+    const allRecords = this._table.getRecords();
+    const allFields = this._table.getFields();
+
+    if (
+      matrix.length > this._numRows ||
+      this._startRow + matrix.length > allRecords.length
+    ) {
+      throw new RangeError(
+        `[UniverBases] Range row dimensions exceeded: matrix has ${matrix.length} rows for range (${this._numRows} rows, table has ${allRecords.length} records).`
+      );
+    }
+    for (let r = 0; r < matrix.length; r++) {
+      const rowValues = matrix[r];
+      if (!Array.isArray(rowValues)) continue;
+      if (
+        rowValues.length > this._numCols ||
+        this._startCol + rowValues.length > allFields.length
+      ) {
+        throw new RangeError(
+          `[UniverBases] Range column dimensions exceeded at row ${r}: ${rowValues.length} columns for range (${this._numCols} columns, table has ${allFields.length} fields).`
+        );
+      }
+    }
+
     const records = this._getOrderedRecordsSlice();
     const fields = this._getOrderedFieldsSlice();
     if (records.length === 0 || fields.length === 0) return false;
@@ -819,7 +2247,7 @@ export class FBaseTableRange {
 
       const cells: Record<string, BaseCellValue> = {};
       for (let c = 0; c < colLimit; c++) {
-        cells[fields[c].getId()] = rowValues[c];
+        cells[fields[c].getId()] = unwrapRangeInputCell(rowValues[c]);
       }
 
       if (this._table.__executeUpdateRecord(records[r].getId(), cells)) {
@@ -828,6 +2256,24 @@ export class FBaseTableRange {
     }
 
     return updatedAny;
+  }
+
+  offset(
+    rowOffset: number,
+    colOffset: number,
+    numRows: number = this._numRows,
+    numCols: number = this._numCols
+  ): FBaseTableRange {
+    const nextRow = this._startRow + Math.trunc(rowOffset);
+    const nextCol = this._startCol + Math.trunc(colOffset);
+    const nextNumRows = Math.trunc(numRows);
+    const nextNumCols = Math.trunc(numCols);
+    if (nextRow < 0 || nextCol < 0 || nextNumRows <= 0 || nextNumCols <= 0) {
+      throw new RangeError(
+        `[UniverBases] Invalid offset range: (${nextRow}, ${nextCol}, ${nextNumRows}, ${nextNumCols}).`
+      );
+    }
+    return new FBaseTableRange(this._table, nextRow, nextCol, nextNumRows, nextNumCols);
   }
 
   clear(): boolean {
@@ -841,15 +2287,109 @@ export class FBaseTableRange {
   }
 }
 
-export class FBaseTable {
+export const FBaseRange = FBaseTableRange;
+export type FBaseRange = FBaseTableRange;
+
+export interface IAddBaseTableFieldOptions {
+  id?: string;
+  fieldId?: string;
+  index?: number;
+  width?: number;
+  required?: boolean;
+  readonly?: boolean;
+  system?: boolean;
+  hidden?: boolean;
+  defaultValue?: BaseCellValue;
+  description?: string;
+  config?: IBaseFieldConfig;
+  field?: Partial<Omit<IFieldSnapshot, 'id' | 'name' | 'type'>> & { id?: string };
+  externalReferences?: IBaseFormulaExternalReference[];
+  createSymmetric?: boolean;
+  symmetricFieldName?: string;
+}
+
+export class FBaseTable extends FCoreBase {
   constructor(
     private readonly _baseModel: BaseUnitModel,
     private readonly _commandService: ICommandService,
     private readonly _tableId: string
-  ) {}
+  ) {
+    super();
+  }
 
   private _getRawTable(): IBaseTable | undefined {
     return this._baseModel.getTable(this._tableId);
+  }
+
+  // Live snapshot getters for 100% backwards-compatibility with callers inspecting IBaseTable properties
+  get id(): string {
+    return this._tableId;
+  }
+
+  get name(): string {
+    return this._getRawTable()?.name ?? '';
+  }
+
+  get formulaName(): string {
+    return this.getFormulaName();
+  }
+
+  get description(): string | undefined {
+    return this._getRawTable()?.description;
+  }
+
+  get icon(): string | undefined {
+    return this._getRawTable()?.icon;
+  }
+
+  get primaryFieldId(): string {
+    return this._getRawTable()?.primaryFieldId ?? '';
+  }
+
+  get hierarchyFieldId(): string | null | undefined {
+    return this._getRawTable()?.hierarchyFieldId;
+  }
+
+  get fieldOrder(): string[] {
+    return [...(this._getRawTable()?.fieldOrder ?? [])];
+  }
+
+  get fields(): Record<string, IBaseField> {
+    return Tools.deepClone(this._getRawTable()?.fields ?? {});
+  }
+
+  get recordOrder(): string[] {
+    return [...(this._getRawTable()?.recordOrder ?? [])];
+  }
+
+  get records(): Record<string, IBaseRecord> {
+    return Tools.deepClone(this._getRawTable()?.records ?? {});
+  }
+
+  get viewOrder(): string[] {
+    return [...(this._getRawTable()?.viewOrder ?? [])];
+  }
+
+  get views(): Record<string, IBaseView> {
+    return Tools.deepClone(this._getRawTable()?.views ?? {});
+  }
+
+  get activeViewId(): string {
+    return this._getRawTable()?.activeViewId ?? '';
+  }
+
+  get recordComments(): Record<string, IBaseRecordComment[]> | undefined {
+    const rc = this._getRawTable()?.recordComments;
+    return rc ? Tools.deepClone(rc) : undefined;
+  }
+
+  get nextAutoNumber(): number | undefined {
+    return this._getRawTable()?.nextAutoNumber;
+  }
+
+  get detailLayout(): IBaseDetailLayout | undefined {
+    const dl = this._getRawTable()?.detailLayout;
+    return dl ? Tools.deepClone(dl) : undefined;
   }
 
   private _wrapView(view: IBaseView): FBaseTableView | FBasePivotView {
@@ -878,11 +2418,22 @@ export class FBaseTable {
   }
 
   setName(name: string): boolean {
+    const otherNames = this._baseModel
+      .getTables()
+      .filter((t) => t.id !== this._tableId)
+      .map((t) => t.name);
+    assertValidBaseTableName(name, otherNames);
     return this._commandService.syncExecuteCommand(UpdateBaseTableCommand.id, {
       unitId: this._baseModel.getUnitId(),
       tableId: this._tableId,
-      patch: { name },
+      patch: { name: name.trim() },
     });
+  }
+
+  getFormulaName(): string {
+    const tbl = this._getRawTable();
+    if (!tbl) return '';
+    return resolveTableFormulaName(tbl);
   }
 
   getDescription(): string | undefined {
@@ -927,35 +2478,107 @@ export class FBaseTable {
     return new FBaseTableField(this._baseModel, this._commandService, this._tableId, found.id);
   }
 
-  getPrimaryField(): FBaseTableField | null {
-    const tbl = this._getRawTable();
-    if (!tbl) return null;
-    return this.getFieldById(tbl.primaryFieldId);
+  getPrimaryFieldId(): string {
+    return this._getRawTable()?.primaryFieldId ?? '';
   }
 
+  getPrimaryField(): FBaseTableField {
+    const tbl = this._getRawTable();
+    const fid = tbl?.primaryFieldId ?? tbl?.fieldOrder[0] ?? '';
+    return new FBaseTableField(this._baseModel, this._commandService, this._tableId, fid);
+  }
+
+  addField(
+    name: string,
+    type: BaseFieldType,
+    options?: IAddBaseTableFieldOptions
+  ): FBaseTableField;
   addField(params: {
     fieldId?: string;
     name: string;
     type: BaseFieldType;
     width?: number;
     required?: boolean;
+    readonly?: boolean;
+    system?: boolean;
+    defaultValue?: BaseCellValue;
     description?: string;
     config?: IBaseFieldConfig;
+    externalReferences?: IBaseFormulaExternalReference[];
     createSymmetric?: boolean;
     symmetricFieldName?: string;
-  }): FBaseTableField | null {
+    index?: number;
+  }): FBaseTableField | null;
+  addField(
+    nameOrParams:
+      | string
+      | {
+          fieldId?: string;
+          name: string;
+          type: BaseFieldType;
+          width?: number;
+          required?: boolean;
+          readonly?: boolean;
+          system?: boolean;
+          defaultValue?: BaseCellValue;
+          description?: string;
+          config?: IBaseFieldConfig;
+          externalReferences?: IBaseFormulaExternalReference[];
+          createSymmetric?: boolean;
+          symmetricFieldName?: string;
+          index?: number;
+        },
+    type?: BaseFieldType,
+    options?: IAddBaseTableFieldOptions
+  ): FBaseTableField | null {
+    let cmdParams: Parameters<typeof AddBaseFieldCommand.handler>[1];
+    const isPositional = typeof nameOrParams === 'string';
+
+    if (isPositional) {
+      const nested = options?.field;
+      cmdParams = {
+        unitId: this._baseModel.getUnitId(),
+        tableId: this._tableId,
+        fieldId: options?.fieldId ?? options?.id ?? nested?.id,
+        name: nameOrParams,
+        type: type!,
+        index: options?.index,
+        width: nested?.width ?? options?.width,
+        required: nested?.required ?? options?.required,
+        readonly: nested?.readonly ?? options?.readonly,
+        system: nested?.system ?? options?.system,
+        hidden: nested?.hidden ?? options?.hidden,
+        defaultValue: nested?.defaultValue !== undefined ? nested.defaultValue : options?.defaultValue,
+        description: nested?.description ?? options?.description,
+        config: nested?.config ?? options?.config,
+        externalReferences: options?.externalReferences,
+        createSymmetric: options?.createSymmetric,
+        symmetricFieldName: options?.symmetricFieldName,
+        source: BaseEventSource.Facade,
+      };
+    } else {
+      cmdParams = {
+        unitId: this._baseModel.getUnitId(),
+        tableId: this._tableId,
+        ...nameOrParams,
+        source: BaseEventSource.Facade,
+      };
+    }
+
     let createdId: string | null = null;
     const ok = this._commandService.syncExecuteCommand(AddBaseFieldCommand.id, {
-      unitId: this._baseModel.getUnitId(),
-      tableId: this._tableId,
-      ...params,
+      ...cmdParams,
       onCreated: (fid: string) => {
         createdId = fid;
       },
     });
-    return ok && createdId
-      ? new FBaseTableField(this._baseModel, this._commandService, this._tableId, createdId)
-      : null;
+    if (!ok || !createdId) {
+      if (isPositional) {
+        throw new Error(`[UniverBases] Failed to create field "${nameOrParams}".`);
+      }
+      return null;
+    }
+    return new FBaseTableField(this._baseModel, this._commandService, this._tableId, createdId);
   }
 
   deleteField(fieldId: string): boolean {
@@ -983,24 +2606,134 @@ export class FBaseTable {
   }
 
   addRecord(
+    values?: Record<string, BaseCellValue>,
+    fieldKey?: BaseFieldKeyEnum,
+    record?: Partial<Omit<IRecordSnapshot, 'id' | 'values'>> & { id?: string; index?: number }
+  ): FBaseTableRecord;
+  addRecord(
     cells?: Record<string, BaseCellValue>,
     options?: { recordId?: string; createdBy?: string; index?: number }
+  ): FBaseTableRecord | null;
+  addRecord(
+    valuesOrCells?: Record<string, BaseCellValue>,
+    fieldKeyOrOptions?:
+      | BaseFieldKeyEnum
+      | { recordId?: string; createdBy?: string; index?: number },
+    recordMeta?: Partial<Omit<IRecordSnapshot, 'id' | 'values'>> & { id?: string; index?: number }
   ): FBaseTableRecord | null {
+    const tbl = this._getRawTable();
+    if (!tbl) {
+      throw new Error(`[UniverBases] Table "${this._tableId}" not found.`);
+    }
+
+    const isFieldKey = typeof fieldKeyOrOptions === 'string' || fieldKeyOrOptions === undefined;
+    const fieldKey: BaseFieldKeyEnum =
+      typeof fieldKeyOrOptions === 'string' ? fieldKeyOrOptions : BaseFieldKeyEnum.Auto;
+    const legacyOpts =
+      typeof fieldKeyOrOptions === 'object' && fieldKeyOrOptions !== null
+        ? fieldKeyOrOptions
+        : undefined;
+
+    const mappedCells = mapValuesByFieldKey(tbl, valuesOrCells, fieldKey);
+
     let createdId: string | null = null;
     const ok = this._commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
       unitId: this._baseModel.getUnitId(),
       tableId: this._tableId,
-      recordId: options?.recordId,
-      createdBy: options?.createdBy,
-      index: options?.index,
-      cells,
+      recordId: recordMeta?.id ?? legacyOpts?.recordId,
+      orderKey: recordMeta?.orderKey,
+      createdAt: recordMeta?.createdAt,
+      updatedAt: recordMeta?.updatedAt,
+      createdBy: recordMeta?.createdBy ?? legacyOpts?.createdBy,
+      updatedBy: recordMeta?.updatedBy,
+      index: recordMeta?.index ?? legacyOpts?.index,
+      cells: mappedCells,
+      source: BaseEventSource.Facade,
       onCreated: (rid: string) => {
         createdId = rid;
       },
     });
-    return ok && createdId
-      ? new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, createdId)
-      : null;
+    if (!ok || !createdId) {
+      if (isFieldKey && recordMeta !== undefined) {
+        throw new Error(`[UniverBases] Failed to create record in table "${this._tableId}".`);
+      }
+      return null;
+    }
+    return new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, createdId);
+  }
+
+  addRecords(
+    records: Array<
+      | Record<string, BaseCellValue>
+      | {
+          id?: string;
+          values?: Record<string, BaseCellValue>;
+          cells?: Record<string, BaseCellValue>;
+          orderKey?: string;
+          createdAt?: number;
+          updatedAt?: number;
+          createdBy?: string;
+          updatedBy?: string;
+        }
+    >,
+    fieldKey: BaseFieldKeyEnum = BaseFieldKeyEnum.Auto
+  ): FBaseTableRecord[] {
+    const tbl = this._getRawTable();
+    if (!tbl || !records.length) return [];
+
+    const batchItems = records.map((item) => {
+      const hasEnvelope =
+        item &&
+        typeof item === 'object' &&
+        ('values' in item ||
+          'cells' in item ||
+          'createdAt' in item ||
+          'updatedAt' in item ||
+          'orderKey' in item) &&
+        ((item.values !== undefined && typeof item.values === 'object') ||
+          (item.cells !== undefined && typeof item.cells === 'object'));
+
+      if (hasEnvelope) {
+        const env = item as {
+          id?: string;
+          values?: Record<string, BaseCellValue>;
+          cells?: Record<string, BaseCellValue>;
+          orderKey?: string;
+          createdAt?: number;
+          updatedAt?: number;
+          createdBy?: string;
+          updatedBy?: string;
+        };
+        return {
+          id: env.id,
+          cells: mapValuesByFieldKey(tbl, env.values ?? env.cells, fieldKey),
+          orderKey: env.orderKey,
+          createdAt: env.createdAt,
+          updatedAt: env.updatedAt,
+          createdBy: env.createdBy,
+          updatedBy: env.updatedBy,
+        };
+      }
+
+      return {
+        cells: mapValuesByFieldKey(tbl, item as Record<string, BaseCellValue>, fieldKey),
+      };
+    });
+
+    let createdIds: string[] = [];
+    const ok = this._commandService.syncExecuteCommand(BatchInsertBaseRecordsCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      records: batchItems,
+      source: BaseEventSource.Facade,
+      onCreated: (ids: string[]) => {
+        createdIds = ids;
+      },
+    });
+    if (!ok) return [];
+    return createdIds.map(
+      (rid) => new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, rid)
+    );
   }
 
   deleteRecords(recordIds: string[]): boolean {
@@ -1009,6 +2742,17 @@ export class FBaseTable {
       tableId: this._tableId,
       recordIds,
     });
+  }
+
+  getDataRange(): FBaseTableRange {
+    const tbl = this._getRawTable();
+    return new FBaseTableRange(
+      this,
+      0,
+      0,
+      tbl?.recordOrder.length ?? 0,
+      tbl?.fieldOrder.length ?? 0
+    );
   }
 
   getRange(
@@ -1027,6 +2771,7 @@ export class FBaseTable {
       tableId: this._tableId,
       recordId,
       cells,
+      source: BaseEventSource.Facade,
     });
   }
 
@@ -1044,6 +2789,26 @@ export class FBaseTable {
     return vw ? this._wrapView(vw) : null;
   }
 
+  getViewByName(viewName: string): FBaseTableView | FBasePivotView | null {
+    const tbl = this._getRawTable();
+    if (!tbl) return null;
+    for (const vid of tbl.viewOrder) {
+      const vw = tbl.views[vid];
+      if (vw && vw.name === viewName) {
+        return this._wrapView(vw);
+      }
+    }
+    if (viewName === 'Grid') {
+      for (const vid of tbl.viewOrder) {
+        const vw = tbl.views[vid];
+        if (vw && vw.type === 'grid' && vw.name === '表格视图') {
+          return this._wrapView(vw);
+        }
+      }
+    }
+    return null;
+  }
+
   getActiveView(): FBaseTableView | FBasePivotView | null {
     const tbl = this._getRawTable();
     if (!tbl) return null;
@@ -1051,10 +2816,47 @@ export class FBaseTable {
     return vw ? this._wrapView(vw) : null;
   }
 
+  createView(
+    name: string,
+    type: BaseViewType,
+    options?: {
+      id?: string;
+      viewId?: string;
+      index?: number;
+      makeActive?: boolean;
+      view?: Partial<IViewSnapshot>;
+    }
+  ): FBaseTableView | FBasePivotView {
+    let createdId: string | null = null;
+    const ok = this._commandService.syncExecuteCommand(AddBaseViewCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      viewId: options?.viewId ?? options?.id ?? options?.view?.id,
+      name,
+      type,
+      index: options?.index,
+      view: options?.view,
+      makeActive: options?.makeActive ?? false,
+      source: BaseEventSource.Facade,
+      onCreated: (vid: string) => {
+        createdId = vid;
+      },
+    });
+    if (!ok || !createdId) {
+      throw new Error(`[UniverBases] Failed to create view "${name}".`);
+    }
+    const viewFacade = this.getViewById(createdId);
+    if (!viewFacade) {
+      throw new Error(`[UniverBases] View "${createdId}" not found after creation.`);
+    }
+    return viewFacade;
+  }
+
   addView(params: {
     viewId?: string;
     name?: string;
     type: BaseViewType;
+    index?: number;
     view?: Partial<IBaseView>;
     makeActive?: boolean;
   }): FBaseTableView | FBasePivotView | null {
@@ -1063,6 +2865,7 @@ export class FBaseTable {
       unitId: this._baseModel.getUnitId(),
       tableId: this._tableId,
       ...params,
+      source: BaseEventSource.Facade,
       onCreated: (vid: string) => {
         createdId = vid;
       },
@@ -1081,6 +2884,7 @@ export class FBaseTable {
       view: config
         ? {
             pivotConfig: config as IBasePivotViewConfig,
+            config: config as IBasePivotViewConfig,
           }
         : undefined,
       makeActive: true,
@@ -1088,8 +2892,148 @@ export class FBaseTable {
     return created instanceof FBasePivotView ? created : created?.asPivotView() ?? null;
   }
 
+  getHierarchyFieldId(): string {
+    const tbl = this._getRawTable();
+    if (!tbl) return '';
+    return resolveTableHierarchyFieldId(tbl);
+  }
+
+  setHierarchyField(fieldId: string | null): boolean {
+    return this._commandService.syncExecuteCommand(SetBaseHierarchyFieldCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      fieldId,
+      source: BaseEventSource.Facade,
+    });
+  }
+
+  queryRecords(options?: IListRecordOptions): IQueryRecordsResult {
+    const overrides: IBaseViewQueryOverrides = {};
+    if (options?.filter) {
+      overrides.filterConjunction = options.filter.conjunction ?? 'and';
+      overrides.filters = (options.filter.conditions ?? []).map((c, idx) => ({
+        id: c.id || `qflt_${idx}`,
+        fieldId: c.fieldId,
+        operator: c.operator,
+        value: c.operand !== undefined ? c.operand : c.value,
+        operand: c.operand,
+      }));
+    }
+    if (options?.sort) {
+      overrides.sorts = options.sort;
+    }
+    if (options?.searchQuery !== undefined) {
+      overrides.searchQuery = options.searchQuery;
+    }
+
+    const res = this._baseModel.queryView(this._tableId, options?.viewId, overrides);
+    const total = res.rows.length;
+    const offset = Math.max(0, Math.trunc(options?.offset ?? 0));
+    const limit =
+      options?.limit !== undefined ? Math.max(0, Math.trunc(options.limit)) : total;
+    const sliced = res.rows.slice(offset, offset + limit);
+
+    return {
+      records: sliced.map(
+        (r) =>
+          new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, r.recordId)
+      ),
+      total,
+      offset,
+      limit,
+      hasMore: offset + sliced.length < total,
+    };
+  }
+
+  search(request: IBaseTableSearchRequest, viewId?: string): IBaseTableSearchResult {
+    const q = this._baseModel.queryView(this._tableId, viewId);
+    const candidateFields = request.fieldIds?.length
+      ? q.allFields.filter((f) => request.fieldIds!.includes(f.id))
+      : viewId
+        ? q.visibleFields
+        : q.allFields;
+
+    const rawNeedle = request.query ?? '';
+    const needle = request.caseSensitive ? rawNeedle : rawNeedle.toLowerCase();
+
+    const matchedRecordIds: string[] = [];
+    const matches: IBaseTableSearchMatch[] = [];
+
+    for (const row of q.rows) {
+      let rowMatched = false;
+      for (const fld of candidateFields) {
+        const disp = row.displayValues[fld.id] ?? '';
+        const hay = request.caseSensitive ? disp : disp.toLowerCase();
+        const hit = needle === '' ? true : request.exact ? hay === needle : hay.includes(needle);
+        if (hit) {
+          rowMatched = true;
+          matches.push({
+            recordId: row.recordId,
+            fieldId: fld.id,
+            displayValue: disp,
+          });
+        }
+      }
+      if (rowMatched) {
+        matchedRecordIds.push(row.recordId);
+      }
+    }
+
+    const total = matchedRecordIds.length;
+    const offset = Math.max(0, Math.trunc(request.offset ?? 0));
+    const limit =
+      request.limit !== undefined ? Math.max(0, Math.trunc(request.limit)) : total;
+    const pageIds = matchedRecordIds.slice(offset, offset + limit);
+
+    return {
+      records: pageIds.map(
+        (rid) => new FBaseTableRecord(this._baseModel, this._commandService, this._tableId, rid)
+      ),
+      matches,
+      total,
+    };
+  }
+
+  getSchema(): IBaseTableSchemaSnapshot {
+    const tbl = this._getRawTable();
+    if (!tbl) {
+      throw new Error(`[UniverBases] Table "${this._tableId}" not found.`);
+    }
+    return {
+      id: tbl.id,
+      name: tbl.name,
+      formulaName: resolveTableFormulaName(tbl),
+      description: tbl.description,
+      icon: tbl.icon,
+      primaryFieldId: tbl.primaryFieldId,
+      hierarchyFieldId: resolveTableHierarchyFieldId(tbl),
+      fieldOrder: [...tbl.fieldOrder],
+      fields: Tools.deepClone(tbl.fields),
+      viewOrder: [...tbl.viewOrder],
+      views: Tools.deepClone(tbl.views),
+      recordCount: tbl.recordOrder.length,
+    };
+  }
+
+  getTable(): ITableSnapshot {
+    const tbl = this._getRawTable();
+    if (!tbl) {
+      throw new Error(`[UniverBases] Table "${this._tableId}" not found.`);
+    }
+    return Tools.deepClone(tbl);
+  }
+
+  getBase(): BaseUnitModel {
+    return this._baseModel;
+  }
+
   getPermission(): FBaseObjectPermission {
-    return new FBaseObjectPermission(this._baseModel, this._commandService, this._tableId);
+    return new FBaseObjectPermission(
+      this._baseModel,
+      this._commandService,
+      this._tableId,
+      getBaseTablePermissionObjectId(this._baseModel.getUnitId(), this._tableId)
+    );
   }
 
   query(viewId?: string, overrides?: IBaseViewQueryOverrides): IBaseViewQueryResult {
@@ -1100,6 +3044,7 @@ export class FBaseTable {
     return this._commandService.syncExecuteCommand(DeleteBaseTableCommand.id, {
       unitId: this._baseModel.getUnitId(),
       tableId: this._tableId,
+      allowEmptyTables: true,
     });
   }
 
@@ -1113,12 +3058,14 @@ export class FBaseTable {
 // 6. FBaseDashboard (12-Column Free-Layout Dashboard 2.0 Facade)
 // ============================================================================
 
-export class FBaseDashboard {
+export class FBaseDashboard extends FCoreBase {
   constructor(
     private readonly _baseModel: BaseUnitModel,
     private readonly _commandService: ICommandService,
     private readonly _dashboardId: string
-  ) {}
+  ) {
+    super();
+  }
 
   private _getRawDashboard(): IBaseDashboard | undefined {
     return this._baseModel.getDashboards().find((d) => d.id === this._dashboardId);
@@ -1148,13 +3095,178 @@ export class FBaseDashboard {
     });
   }
 
+  getSnapshot(): IBaseDashboard {
+    const dash = this._getRawDashboard();
+    if (!dash) {
+      throw new Error(`[UniverBases] Dashboard "${this._dashboardId}" not found.`);
+    }
+    return Tools.deepClone(dash);
+  }
+
+  getPermission(): FBaseObjectPermission {
+    return new FBaseObjectPermission(
+      this._baseModel,
+      this._commandService,
+      '*',
+      getBaseDashboardPermissionObjectId(this._baseModel.getUnitId(), this._dashboardId)
+    );
+  }
+
   getWidgets(): IBaseDashboardWidget[] {
     return Tools.deepClone(this._getRawDashboard()?.widgets ?? []);
   }
 
-  getWidgetById(widgetId: string): IBaseDashboardWidget | undefined {
+  getWidgetById(widgetId: string): IBaseDashboardWidget | null {
     const found = this._getRawDashboard()?.widgets.find((w) => w.id === widgetId);
-    return found ? Tools.deepClone(found) : undefined;
+    return found ? Tools.deepClone(found) : null;
+  }
+
+  upsertWidget(
+    widget: Omit<IBaseDashboardWidget, 'id'> & { id?: string },
+    index?: number
+  ): IBaseDashboardWidget {
+    const dash = this._getRawDashboard();
+    if (!dash) {
+      throw new Error(`[UniverBases] Dashboard "${this._dashboardId}" not found.`);
+    }
+    const wid = widget.id || `wdg_${generateRandomId(6)}`;
+    const nextList = Tools.deepClone(dash.widgets);
+    const fullWidget: IBaseDashboardWidget = {
+      ...Tools.deepClone(widget),
+      id: wid,
+    };
+
+    const existingIdx = nextList.findIndex((w) => w.id === wid);
+    if (existingIdx >= 0) {
+      nextList[existingIdx] = { ...nextList[existingIdx], ...fullWidget, id: wid };
+      if (typeof index === 'number' && index >= 0 && index < nextList.length) {
+        const [moved] = nextList.splice(existingIdx, 1);
+        nextList.splice(index, 0, moved);
+      }
+    } else if (typeof index === 'number' && index >= 0 && index <= nextList.length) {
+      nextList.splice(index, 0, fullWidget);
+    } else {
+      nextList.push(fullWidget);
+    }
+
+    const ok = this._commandService.syncExecuteCommand(UpdateBaseDashboardCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      dashboardId: this._dashboardId,
+      patch: { widgets: nextList },
+    });
+    if (!ok) {
+      throw new Error(`[UniverBases] Failed to upsert widget "${wid}".`);
+    }
+    return Tools.deepClone(fullWidget);
+  }
+
+  moveWidget(widgetId: string, index: number): boolean {
+    const dash = this._getRawDashboard();
+    if (!dash) return false;
+    const curIdx = dash.widgets.findIndex((w) => w.id === widgetId);
+    if (curIdx < 0) return false;
+    const nextList = Tools.deepClone(dash.widgets);
+    const [moved] = nextList.splice(curIdx, 1);
+    const clamped = Math.max(0, Math.min(nextList.length, Math.trunc(index)));
+    nextList.splice(clamped, 0, moved);
+    return this._commandService.syncExecuteCommand(UpdateBaseDashboardCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      dashboardId: this._dashboardId,
+      patch: { widgets: nextList },
+    });
+  }
+
+  removeWidget(widgetId: string): boolean {
+    return this.deleteWidget(widgetId);
+  }
+
+  addFormulaShape(
+    tableId: string,
+    options: IAddBaseDashboardFormulaShapeOptions
+  ): IBaseDashboardWidget {
+    return this.upsertWidget({
+      id: options.id,
+      title: options.title ?? 'Formula Shape',
+      type: 'formulaShape',
+      tableId,
+      shapeType: options.shapeType,
+      shapeData: options.shapeData,
+      formulaExpression: options.shapeData?.formula,
+      appearance: options.appearance,
+      layout: options.layout ?? { column: 0, row: 0, columnSpan: 4, rowSpan: 3 },
+    });
+  }
+
+  addImage(options: IAddBaseDashboardImageOptions): IBaseDashboardWidget {
+    return this.upsertWidget({
+      id: options.id,
+      title: options.title ?? options.alt ?? 'Image',
+      type: 'image',
+      source: options.source,
+      imageUrl: options.source,
+      sourceType: options.sourceType,
+      alt: options.alt,
+      displayMode: options.displayMode ?? 'contain',
+      objectFit: options.displayMode ?? 'contain',
+      appearance: options.appearance,
+      layout: options.layout ?? { column: 0, row: 0, columnSpan: 4, rowSpan: 4 },
+    });
+  }
+
+  addPivotChart(
+    tableId: string,
+    pivotViewId: string,
+    options?: IAddBaseDashboardPivotChartOptions
+  ): IBaseDashboardWidget {
+    const tbl = this._baseModel.getTable(tableId);
+    const vw = tbl?.views[pivotViewId];
+    return this.upsertWidget({
+      id: options?.id,
+      title: options?.title ?? vw?.name ?? 'Pivot Chart',
+      type: 'pivotChart',
+      tableId,
+      pivotViewId,
+      pivotConfig: (vw?.config as IBasePivotViewConfig | undefined) ?? vw?.pivotConfig,
+      appearance: options?.appearance,
+      layout: options?.layout ?? { column: 0, row: 0, columnSpan: 6, rowSpan: 4 },
+    });
+  }
+
+  addTableFilter(
+    tableId: string,
+    options?: IAddBaseDashboardTableFilterOptions
+  ): IBaseDashboardWidget {
+    const firstCond = options?.filter?.conditions?.[0];
+    return this.upsertWidget({
+      id: options?.id,
+      title: options?.title ?? 'Filter',
+      type: 'tableFilter',
+      tableId,
+      filter: options?.filter,
+      filterFieldId: firstCond?.fieldId,
+      selectedFilterValue:
+        firstCond?.operand !== undefined
+          ? String(firstCond.operand)
+          : firstCond?.value !== undefined
+            ? String(firstCond.value)
+            : undefined,
+      appearance: options?.appearance,
+      layout: options?.layout ?? { column: 0, row: 0, columnSpan: 4, rowSpan: 2 },
+    });
+  }
+
+  addText(options: IAddBaseDashboardTextOptions): IBaseDashboardWidget {
+    const stream = options.document?.body?.dataStream;
+    const md = options.markdownContent ?? (stream ? stream.replace(/\r\n?$/g, '') : '');
+    return this.upsertWidget({
+      id: options.id,
+      title: options.title ?? 'Text',
+      type: 'text',
+      document: options.document ?? buildTextDocData(md),
+      markdownContent: md,
+      appearance: options.appearance,
+      layout: options.layout ?? { column: 0, row: 0, columnSpan: 6, rowSpan: 4 },
+    });
   }
 
   addWidget(widget: Omit<IBaseDashboardWidget, 'id'> & { id?: string }): string | null {

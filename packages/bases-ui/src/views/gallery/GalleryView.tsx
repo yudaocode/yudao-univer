@@ -1,6 +1,10 @@
 import {
   AddBaseRecordCommand,
+  extractHyperlinkValue,
+  type IBaseAttachment,
   type IBaseViewQueryResult,
+  type IGalleryViewConfig,
+  isRelationalLinkField,
   toNumericValue,
 } from '@yudaocode/univer-bases';
 import React from 'react';
@@ -23,70 +27,144 @@ export const GalleryView: React.FC<{
   const unitId = unit.getUnitId();
 
   const { table, view, visibleFields, rows } = query;
-  const primaryField = table.fields[table.primaryFieldId] ?? visibleFields[0];
+  const galCfg = (view.config ?? {}) as Partial<IGalleryViewConfig>;
+  const primaryField =
+    (galCfg.card?.titleFieldId ? table.fields[galCfg.card.titleFieldId] : undefined) ??
+    table.fields[table.primaryFieldId] ??
+    visibleFields[0];
+  const coverFieldId = galCfg.coverFieldId ?? galCfg.card?.coverFieldId ?? view.galleryCoverFieldId;
+  const coverField = coverFieldId ? table.fields[coverFieldId] : undefined;
+  const explicitCardIds = galCfg.card?.fieldIds ?? view.cardVisibleFieldIds;
   const badgeFields = (
-    view.cardVisibleFieldIds?.length
-      ? view.cardVisibleFieldIds.map((fid) => table.fields[fid]).filter(Boolean)
+    explicitCardIds?.length
+      ? explicitCardIds.map((fid) => table.fields[fid]).filter(Boolean)
       : visibleFields.filter((f) => f.id !== primaryField?.id).slice(0, 6)
   ).filter((f): f is NonNullable<typeof f> => Boolean(f));
 
   return (
-    <div className="univer-bases-gallery" data-testid="bases-gallery-view">
+    <div
+      className="univer-bases-gallery"
+      data-testid="bases-gallery-view"
+      data-card-size={galCfg.cardSize ?? 'medium'}
+    >
       <div className="univer-bases-gallery__grid">
-        {rows.map((row, idx) => (
-          <div
-            key={row.recordId}
-            className="univer-bases-gallery__card"
-            data-testid={`bases-gallery-card-${row.recordId}`}
-            onClick={() => selectionService.openRecordDrawer(row.recordId)}
-          >
+        {rows.map((row, idx) => {
+          const coverAtts =
+            coverField?.type === 'attachment' && Array.isArray(row.values[coverField.id])
+              ? (row.values[coverField.id] as IBaseAttachment[])
+              : [];
+          const coverImgSrc =
+            coverAtts[0]?.thumbnail ?? coverAtts[0]?.url ?? coverAtts[0]?.source;
+
+          return (
             <div
-              className="univer-bases-gallery__cover"
-              style={{
-                background: BANNER_GRADIENTS[idx % BANNER_GRADIENTS.length],
-              }}
+              key={row.recordId}
+              className="univer-bases-gallery__card"
+              data-testid={`bases-gallery-card-${row.recordId}`}
+              onClick={() => selectionService.openRecordDrawer(row.recordId)}
             >
-              <span className="univer-bases-gallery__cover-index">#{idx + 1}</span>
-            </div>
+              <div
+                className="univer-bases-gallery__cover"
+                style={{
+                  background: BANNER_GRADIENTS[idx % BANNER_GRADIENTS.length],
+                }}
+              >
+                {coverImgSrc ? (
+                  <img
+                    src={coverImgSrc}
+                    alt={coverAtts[0]?.name || row.displayValues[primaryField.id] || ''}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  />
+                ) : (
+                  <span className="univer-bases-gallery__cover-index">#{idx + 1}</span>
+                )}
+              </div>
 
-            <div className="univer-bases-gallery__body">
-              <h4 className="univer-bases-gallery__title">
-                {row.displayValues[primaryField.id] || '未命名记录'}
-              </h4>
+              <div className="univer-bases-gallery__body">
+                <h4 className="univer-bases-gallery__title">
+                  {row.displayValues[primaryField.id] || '未命名记录'}
+                </h4>
 
-              <div className="univer-bases-gallery__fields">
-                {badgeFields.map((bf) => {
-                  const disp = row.displayValues[bf.id];
-                  if (!disp) return null;
+                <div className="univer-bases-gallery__fields">
+                  {badgeFields.map((bf) => {
+                    const disp = row.displayValues[bf.id];
+                    if (!disp) return null;
 
-                  return (
-                    <div key={bf.id} className="univer-bases-gallery__kv">
-                      <span className="univer-bases-gallery__key">
-                        <BaseFieldTypeIcon type={bf.type} />
-                        <span>{bf.name}</span>
-                      </span>
-                      {bf.type === 'rating' ? (
-                        <div className="univer-bases-rating-stars">
-                          {Array.from(
-                            { length: bf.config?.maxRating ?? 5 },
-                            (_, sIdx) => (
-                              <BaseStarSvg
-                                key={sIdx}
-                                filled={sIdx + 1 <= Math.round(toNumericValue(row.values[bf.id]) ?? 0)}
+                    return (
+                      <div key={bf.id} className="univer-bases-gallery__kv">
+                        {galCfg.showFieldNames !== false && (
+                          <span className="univer-bases-gallery__key">
+                            <BaseFieldTypeIcon type={bf.type} />
+                            <span>{bf.name}</span>
+                          </span>
+                        )}
+                        {bf.type === 'rating' ? (
+                          <div className="univer-bases-rating-stars">
+                            {Array.from(
+                              { length: bf.config?.maxRating ?? 5 },
+                              (_, sIdx) => (
+                                <BaseStarSvg
+                                  key={sIdx}
+                                  filled={
+                                    sIdx + 1 <= Math.round(toNumericValue(row.values[bf.id]) ?? 0)
+                                  }
+                                />
+                              )
+                            )}
+                          </div>
+                        ) : bf.type === 'progress' ? (
+                          <div
+                            data-testid="bases-progress-bar"
+                            style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 80 }}
+                          >
+                            <div
+                              style={{
+                                flex: 1,
+                                height: 6,
+                                borderRadius: 3,
+                                backgroundColor: '#e2e8f0',
+                                overflow: 'hidden',
+                              }}
+                            >
+                              <div
+                                style={{
+                                  width: `${Math.max(0, Math.min(100, Math.round(toNumericValue(row.values[bf.id]) ?? 0)))}%`,
+                                  height: '100%',
+                                  backgroundColor: '#2563eb',
+                                }}
                               />
-                            )
-                          )}
-                        </div>
-                      ) : (
-                        <span className="univer-bases-gallery__val">{disp}</span>
-                      )}
-                    </div>
-                  );
-                })}
+                            </div>
+                            <span className="univer-bases-gallery__val">{disp}</span>
+                          </div>
+                        ) : (bf.type === 'link' && !isRelationalLinkField(bf)) || bf.type === 'url' ? (
+                          (() => {
+                            const link = extractHyperlinkValue(row.values[bf.id]);
+                            return link ? (
+                              <a
+                                href={link.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="univer-bases-link-text"
+                                data-testid="bases-hyperlink-anchor"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {link.text || link.url}
+                              </a>
+                            ) : (
+                              <span className="univer-bases-gallery__val">{disp}</span>
+                            );
+                          })()
+                        ) : (
+                          <span className="univer-bases-gallery__val">{disp}</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
 
         <button
           type="button"

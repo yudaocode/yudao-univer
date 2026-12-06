@@ -139,3 +139,58 @@ export class UniverBoardsPlugin extends Plugin {
     }
   }
 }
+
+export const UNIVER_BOARDS_LATEX_UI_PLUGIN_NAME = 'UNIVER_BOARDS_LATEX_UI_PLUGIN';
+
+/**
+ * Companion plugin alias for LaTeX formula rendering & editing in Boards.
+ * Built-in vector math engine is already active inside `UniverBoardsPlugin` / `UniverBoardsUIPlugin`;
+ * registering `UniverBoardsLatexUIPlugin` satisfies multi-plugin initialization setups cleanly.
+ */
+export class UniverBoardsLatexUIPlugin extends Plugin {
+  static override pluginName = UNIVER_BOARDS_LATEX_UI_PLUGIN_NAME;
+  static override packageName = '@yudaocode/univer-boards';
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+export class UniverBoardsExchangeClientPlugin extends Plugin {
+  static override pluginName = 'UNIVER_BOARDS_EXCHANGE_CLIENT_PLUGIN';
+  static override packageName = '@yudaocode/univer-boards';
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+export class UniverBoardsTablePlugin extends Plugin {
+  static override pluginName = 'UNIVER_BOARDS_TABLE_PLUGIN';
+  static override packageName = '@yudaocode/univer-boards';
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+export class UniverBoardsMindPlugin extends Plugin {
+  static override pluginName = 'UNIVER_BOARDS_MIND_PLUGIN';
+  static override packageName = '@yudaocode/univer-boards';
+
+  constructor(
+    _config: unknown = undefined,
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}

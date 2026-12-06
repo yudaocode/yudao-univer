@@ -1,7 +1,10 @@
 import {
   type BaseGanttZoom,
   computeBaseGanttTasks,
+  getLinkTargetTableId,
+  type IBaseGanttViewConfig,
   type IBaseViewQueryResult,
+  isRelationalLinkField,
   UpdateBaseViewCommand,
 } from '@yudaocode/univer-bases';
 import React from 'react';
@@ -18,15 +21,17 @@ export const GanttTimelineView: React.FC<{
 
   const unitId = unit.getUnitId();
   const { table, view, allFields } = query;
-  const zoom: BaseGanttZoom = view.ganttZoom ?? (mode === 'timeline' ? 'week' : 'day');
-  const pxPerDay = zoom === 'day' ? 36 : zoom === 'week' ? 20 : 9;
+  const ganttCfg = (view.config ?? {}) as Partial<IBaseGanttViewConfig>;
+  const zoom: BaseGanttZoom =
+    ganttCfg.scale ?? view.ganttZoom ?? (mode === 'timeline' ? 'week' : 'day');
+  const pxPerDay = zoom === 'day' ? 36 : zoom === 'week' ? 20 : zoom === 'month' ? 9 : 5;
 
   const ganttLayout = computeBaseGanttTasks(snapshot, table.id, view.id);
   const { tasks, dependencies, rangeStartMs, totalDays } = ganttLayout;
 
   const dateFields = allFields.filter((f) => f.type === 'date');
   const linkFields = allFields.filter(
-    (f) => f.type === 'link' && f.config?.linkedTableId === table.id
+    (f) => isRelationalLinkField(f) && getLinkTargetTableId(f) === table.id
   );
 
   const canvasWidth = Math.max(680, totalDays * pxPerDay);
@@ -279,31 +284,52 @@ export const GanttTimelineView: React.FC<{
                 );
               }
 
+              const hasPlan =
+                task.planStartOffsetDays !== undefined && task.planDurationDays !== undefined;
+
               return (
-                <div
-                  key={task.recordId}
-                  className="univer-bases-gantt__bar"
-                  style={{
-                    left: leftPx,
-                    top: topPx,
-                    width: barWidth,
-                    backgroundColor: `${task.color}30`,
-                    borderColor: task.color,
-                  }}
-                  data-testid={`bases-gantt-bar-${task.recordId}`}
-                  onClick={() => selectionService.openRecordDrawer(task.recordId)}
-                >
+                <React.Fragment key={task.recordId}>
+                  {hasPlan && (
+                    <div
+                      className="univer-bases-gantt__plan-bar"
+                      data-testid={`bases-gantt-plan-bar-${task.recordId}`}
+                      title={`计划：${task.planStartDate} ~ ${task.planEndDate} (偏差 ${task.endVarianceDays ?? 0}d)`}
+                      style={{
+                        position: 'absolute',
+                        left: task.planStartOffsetDays! * pxPerDay,
+                        top: topPx + 20,
+                        width: Math.max(pxPerDay, task.planDurationDays! * pxPerDay),
+                        height: 5,
+                        borderRadius: 3,
+                        backgroundColor: task.planColor ?? '#94a3b8',
+                        opacity: 0.75,
+                      }}
+                    />
+                  )}
                   <div
-                    className="univer-bases-gantt__bar-progress"
+                    className="univer-bases-gantt__bar"
                     style={{
-                      width: `${task.progress}%`,
-                      backgroundColor: task.color,
+                      left: leftPx,
+                      top: hasPlan ? topPx - 2 : topPx,
+                      width: barWidth,
+                      backgroundColor: `${task.color}30`,
+                      borderColor: task.color,
                     }}
-                  />
-                  <span className="univer-bases-gantt__bar-text">
-                    {task.title} ({Math.round(task.progress)}%)
-                  </span>
-                </div>
+                    data-testid={`bases-gantt-bar-${task.recordId}`}
+                    onClick={() => selectionService.openRecordDrawer(task.recordId)}
+                  >
+                    <div
+                      className="univer-bases-gantt__bar-progress"
+                      style={{
+                        width: `${task.progress}%`,
+                        backgroundColor: task.color,
+                      }}
+                    />
+                    <span className="univer-bases-gantt__bar-text">
+                      {task.title} ({Math.round(task.progress)}%)
+                    </span>
+                  </div>
+                </React.Fragment>
               );
             })}
           </div>

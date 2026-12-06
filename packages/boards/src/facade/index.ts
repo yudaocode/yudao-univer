@@ -1,15 +1,29 @@
+import './f-enum';
 import './f-event';
 import './f-univer';
 
-export { FBoard } from './f-board';
+export { FBoard, type IBoardProRect } from './f-board';
 export {
   FBoardChart,
+  FBoardChartBuilder,
   FBoardElementPermission,
   FBoardMindMap,
   FBoardMindMapNode,
+  FBoardPage,
   FBoardPermission,
   FBoardTable,
+  type IBoardChartBuildSpec,
+  type IBoardMindMapAddChildOptions,
+  type IBoardMindMapAddSiblingOptions,
 } from './f-board-entities';
+export { FBoardsEnumMixin, type IFBoardsEnumMixin } from './f-enum';
+export {
+  FConnectorShape,
+  FShape,
+  FShapeRichTextValue,
+  FShapeText,
+  buildMinimalDocumentData,
+} from './f-board-shape';
 export {
   FEventNameBoardsMixin,
   type IBoardDisposedEventParams,

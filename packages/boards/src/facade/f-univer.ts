@@ -1,13 +1,18 @@
 import {
   type ICreateUnitOptions,
+  type IDocumentData,
   type Injector,
   toDisposable,
+  Tools,
   UniverInstanceType,
 } from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
 import { skip } from 'rxjs';
 import {
   type BoardUnitModel,
+  createDefaultBoardUnitData,
+  exportBoardToPptxBytes,
+  type IBoardData,
   IBoardIoService,
   IBoardSelectionService,
   type IBoardUnitData,
@@ -15,6 +20,7 @@ import {
   type IExportBoardPptxOptions,
   type IExportBoardSvgOptions,
 } from '@yudaocode/univer-boards';
+import './f-enum';
 import './f-event';
 import { FBoard } from './f-board';
 
@@ -70,6 +76,48 @@ export interface IFUniverBoardsMixin {
     unitIdOrOptions?: string | IExportBoardPptxOptions,
     options?: IExportBoardPptxOptions
   ): Uint8Array;
+
+  /**
+   * Exports a board snapshot into a `.pptx` `File` (or `false` if invalid).
+   */
+  exportBoardBySnapshotAsync(
+    snapshot: Partial<IBoardData>,
+    options?: IExportBoardPptxOptions
+  ): Promise<File | Uint8Array | false>;
+
+  /**
+   * Exports the board identified by `unitId` (or the active board) into a `.pptx` `File`.
+   */
+  exportBoardByUnitIdAsync(
+    unitId?: string,
+    options?: IExportBoardPptxOptions
+  ): Promise<File | Uint8Array | false>;
+
+  /**
+   * Serializes an `IBoardData` snapshot into canonical JSON text.
+   */
+  transformBoardDataToSnapshotJsonAsync(boardData: Partial<IBoardData>): Promise<string | false>;
+
+  /**
+   * Parses and normalizes canonical board snapshot JSON into `IBoardData`.
+   */
+  transformSnapshotJsonToBoardDataAsync(
+    snapshotJson: string | Record<string, unknown>
+  ): Promise<IBoardData | false>;
+}
+
+function wrapPptxBytesAsFile(bytes: Uint8Array, baseName: string): File | Uint8Array {
+  const safeName = (baseName || 'board').replace(/[\\/:*?"<>|]+/g, '_') + '.pptx';
+  if (typeof File !== 'undefined') {
+    const ab = bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength
+    ) as ArrayBuffer;
+    return new File([ab], safeName, {
+      type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    });
+  }
+  return bytes;
 }
 
 export class FUniverBoardsMixin extends FUniver implements IFUniverBoardsMixin {
@@ -182,7 +230,9 @@ export class FUniverBoardsMixin extends FUniver implements IFUniverBoardsMixin {
   ): boolean {
     const board = options?.unitId ? this.getBoard(options.unitId) : this.getActiveBoard();
     if (!board) {
-      throw new Error('[UniverBoards] No active or matching board unit found for importBoardMermaid().');
+      throw new Error(
+        '[UniverBoards] No active or matching board unit found for importBoardMermaid().'
+      );
     }
     return board.importMermaid(mermaidCode, options);
   }
@@ -196,7 +246,9 @@ export class FUniverBoardsMixin extends FUniver implements IFUniverBoardsMixin {
         ? this.getBoard(unitIdOrOptions)
         : this.getActiveBoard();
     if (!board) {
-      throw new Error('[UniverBoards] No active or matching board unit found for exportBoardSvg().');
+      throw new Error(
+        '[UniverBoards] No active or matching board unit found for exportBoardSvg().'
+      );
     }
     const opts = typeof unitIdOrOptions === 'string' ? options : unitIdOrOptions;
     return board.exportSvg(opts);
@@ -211,7 +263,9 @@ export class FUniverBoardsMixin extends FUniver implements IFUniverBoardsMixin {
         ? this.getBoard(unitIdOrOptions)
         : this.getActiveBoard();
     if (!board) {
-      throw new Error('[UniverBoards] No active or matching board unit found for exportBoardPdf().');
+      throw new Error(
+        '[UniverBoards] No active or matching board unit found for exportBoardPdf().'
+      );
     }
     const opts = typeof unitIdOrOptions === 'string' ? options : unitIdOrOptions;
     return await board.exportPdf(opts);
@@ -226,14 +280,88 @@ export class FUniverBoardsMixin extends FUniver implements IFUniverBoardsMixin {
         ? this.getBoard(unitIdOrOptions)
         : this.getActiveBoard();
     if (!board) {
-      throw new Error('[UniverBoards] No active or matching board unit found for exportBoardPptx().');
+      throw new Error(
+        '[UniverBoards] No active or matching board unit found for exportBoardPptx().'
+      );
     }
     const opts = typeof unitIdOrOptions === 'string' ? options : unitIdOrOptions;
     return board.exportPptx(opts);
   }
+
+  override async exportBoardBySnapshotAsync(
+    snapshot: Partial<IBoardData>,
+    options?: IExportBoardPptxOptions
+  ): Promise<File | Uint8Array | false> {
+    if (!snapshot || typeof snapshot !== 'object') return false;
+    const normalized = createDefaultBoardUnitData(Tools.deepClone(snapshot));
+    const bytes = exportBoardToPptxBytes(normalized, options);
+    return wrapPptxBytesAsFile(bytes, normalized.name || normalized.id || 'board');
+  }
+
+  override async exportBoardByUnitIdAsync(
+    unitId?: string,
+    options?: IExportBoardPptxOptions
+  ): Promise<File | Uint8Array | false> {
+    const board = unitId ? this.getBoard(unitId) : this.getActiveBoard();
+    if (!board) return false;
+    const bytes = board.exportPptx(options);
+    return wrapPptxBytesAsFile(bytes, board.getName() || board.getId() || 'board');
+  }
+
+  override async transformBoardDataToSnapshotJsonAsync(
+    boardData: Partial<IBoardData>
+  ): Promise<string | false> {
+    if (!boardData || typeof boardData !== 'object') return false;
+    const normalized = createDefaultBoardUnitData(Tools.deepClone(boardData));
+    return JSON.stringify(normalized);
+  }
+
+  override async transformSnapshotJsonToBoardDataAsync(
+    snapshotJson: string | Record<string, unknown>
+  ): Promise<IBoardData | false> {
+    try {
+      const parsed =
+        typeof snapshotJson === 'string'
+          ? (JSON.parse(snapshotJson) as Partial<IBoardData>)
+          : (Tools.deepClone(snapshotJson) as Partial<IBoardData>);
+      if (!parsed || typeof parsed !== 'object') return false;
+      return createDefaultBoardUnitData(parsed);
+    } catch {
+      return false;
+    }
+  }
 }
 
 FUniver.extend(FUniverBoardsMixin);
+
+// Provide non-destructive fallbacks for document unit lookups when `@univerjs/docs/facade` is not loaded
+const fUniverProto = FUniver.prototype as unknown as Record<string, unknown>;
+if (typeof fUniverProto.createDocument !== 'function') {
+  fUniverProto.createDocument = function createDocumentFallback(
+    this: FUniver,
+    data?: Partial<IDocumentData>
+  ) {
+    return this._univerInstanceService.createUnit(
+      UniverInstanceType.UNIVER_DOC,
+      data ?? {}
+    );
+  };
+}
+if (typeof fUniverProto.getActiveDocument !== 'function') {
+  fUniverProto.getActiveDocument = function getActiveDocumentFallback(this: FUniver) {
+    return (
+      this._univerInstanceService.getCurrentUnitOfType(UniverInstanceType.UNIVER_DOC) ??
+      null
+    );
+  };
+}
+if (typeof fUniverProto.getDocument !== 'function') {
+  fUniverProto.getDocument = function getDocumentFallback(this: FUniver, unitId: string) {
+    return (
+      this._univerInstanceService.getUnit(unitId, UniverInstanceType.UNIVER_DOC) ?? null
+    );
+  };
+}
 
 declare module '@univerjs/core/facade' {
   // eslint-disable-next-line ts/naming-convention

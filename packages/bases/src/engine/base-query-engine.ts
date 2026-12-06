@@ -1,8 +1,10 @@
 import type {
   BaseCellValue,
+  BaseConditionalDateMode,
   BaseFilterConjunction,
   BaseSummaryType,
   IBaseColorRule,
+  IBaseConditionalColorRule,
   IBaseDashboard,
   IBaseDashboardWidget,
   IBaseDashboardWidgetLayout,
@@ -11,9 +13,11 @@ import type {
   IBaseFilterRule,
   IBaseFormConfig,
   IBaseFormFieldItem,
+  IBaseGanttViewConfig,
   IBaseGroupRule,
+  IBasePivotViewConfig,
   IBaseRecord,
-  IBaseSortRule,
+  ISortConfig,
   IBaseTable,
   IBaseUnitData,
   IBaseView,
@@ -21,8 +25,11 @@ import type {
 import {
   evaluateBaseAggregateFormula,
   formatBaseCellValue,
+  getLinkTargetTableId,
   isCellValueEmpty,
+  isRelationalLinkField,
   normalizeLinkIds,
+  parseBaseDateToUtcMs,
   resolveBaseCellValue,
   roundToPrecision,
   toNumericValue,
@@ -41,6 +48,7 @@ export interface IBaseEvaluatedRow {
   values: Record<string, BaseCellValue>;
   displayValues: Record<string, string>;
   rowColor?: string;
+  cellColors?: Record<string, string>;
 }
 
 export interface IBaseGroupNode {
@@ -61,7 +69,7 @@ export interface IBaseGroupNode {
 export interface IBaseViewQueryOverrides {
   filters?: IBaseFilterRule[];
   filterConjunction?: BaseFilterConjunction;
-  sorts?: IBaseSortRule[];
+  sorts?: ISortConfig[];
   groups?: IBaseGroupRule[];
   colorRules?: IBaseColorRule[];
   searchQuery?: string;
@@ -77,6 +85,8 @@ export interface IBaseViewQueryResult {
   groups: IBaseGroupNode[];
   summaryByField: Record<string, number | string | null>;
   rowColors: Record<string, string>;
+  cellColors?: Record<string, Record<string, string>>;
+  columnColors?: Record<string, string>;
   totalRecordCount: number;
   filteredRecordCount: number;
 }
@@ -141,6 +151,16 @@ export interface IBaseGanttTaskItem {
   color: string;
   predecessorIds: string[];
   row: IBaseEvaluatedRow;
+  planStartDate?: string;
+  planEndDate?: string;
+  planStartMs?: number;
+  planEndMs?: number;
+  planStartOffsetDays?: number;
+  planDurationDays?: number;
+  startVarianceDays?: number;
+  endVarianceDays?: number;
+  planColor?: string;
+  remainingColor?: string;
 }
 
 export interface IBaseGanttDependencyEdge {
@@ -173,11 +193,66 @@ const CHART_PALETTE = [
   '#dc2626',
 ];
 
+function isDateLikeField(field: IBaseField): boolean {
+  return (
+    field.type === 'date' ||
+    field.type === 'createdTime' ||
+    field.type === 'createdAt' ||
+    field.type === 'lastModifiedTime' ||
+    field.type === 'updatedAt'
+  );
+}
+
 function parseDateComparable(val: unknown): number | null {
-  if (typeof val !== 'string' || !val.trim()) return null;
-  if (!/^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(val.trim())) return null;
-  const ts = Date.parse(val.trim().replace(/\//g, '-'));
-  return Number.isNaN(ts) ? null : ts;
+  return parseBaseDateToUtcMs(val);
+}
+
+function matchesDateMode(cellMs: number | null, dateMode: BaseConditionalDateMode, nowMs: number = Date.now()): boolean {
+  if (cellMs === null) return false;
+  const DAY_MS = 86400000;
+  const nowDate = new Date(nowMs);
+  const todayStart = Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate());
+  const cellDate = new Date(cellMs);
+  const cellDay = Date.UTC(cellDate.getUTCFullYear(), cellDate.getUTCMonth(), cellDate.getUTCDate());
+
+  switch (dateMode) {
+    case 'today':
+      return cellDay === todayStart;
+    case 'tomorrow':
+      return cellDay === todayStart + DAY_MS;
+    case 'yesterday':
+      return cellDay === todayStart - DAY_MS;
+    case 'thisWeek': {
+      const dow = (nowDate.getUTCDay() + 6) % 7; // Monday = 0
+      const weekStart = todayStart - dow * DAY_MS;
+      return cellDay >= weekStart && cellDay < weekStart + 7 * DAY_MS;
+    }
+    case 'lastWeek': {
+      const dow = (nowDate.getUTCDay() + 6) % 7;
+      const thisWeekStart = todayStart - dow * DAY_MS;
+      return cellDay >= thisWeekStart - 7 * DAY_MS && cellDay < thisWeekStart;
+    }
+    case 'thisMonth':
+      return (
+        cellDate.getUTCFullYear() === nowDate.getUTCFullYear() &&
+        cellDate.getUTCMonth() === nowDate.getUTCMonth()
+      );
+    case 'lastMonth': {
+      const y = nowDate.getUTCMonth() === 0 ? nowDate.getUTCFullYear() - 1 : nowDate.getUTCFullYear();
+      const m = nowDate.getUTCMonth() === 0 ? 11 : nowDate.getUTCMonth() - 1;
+      return cellDate.getUTCFullYear() === y && cellDate.getUTCMonth() === m;
+    }
+    case 'past7':
+      return cellDay >= todayStart - 7 * DAY_MS && cellDay <= todayStart;
+    case 'next7':
+      return cellDay >= todayStart && cellDay <= todayStart + 7 * DAY_MS;
+    case 'past30':
+      return cellDay >= todayStart - 30 * DAY_MS && cellDay <= todayStart;
+    case 'next30':
+      return cellDay >= todayStart && cellDay <= todayStart + 30 * DAY_MS;
+    default:
+      return false;
+  }
 }
 
 export function matchesBaseFilterRule(
@@ -187,7 +262,8 @@ export function matchesBaseFilterRule(
   displayVal: string
 ): boolean {
   if (!field) return true;
-  const { operator, value: filterVal } = rule;
+  const operator = rule.operator;
+  const filterVal = rule.operand !== undefined ? rule.operand : rule.value;
 
   const empty =
     field.type === 'checkbox'
@@ -196,6 +272,13 @@ export function matchesBaseFilterRule(
 
   if (operator === 'isEmpty') return empty;
   if (operator === 'isNotEmpty') return !empty;
+
+  const condDateMode = (rule as IBaseConditionalColorRule).dateMode;
+  if (condDateMode && condDateMode !== 'exact' && isDateLikeField(field)) {
+    const cellMs = parseDateComparable(rawVal ?? displayVal);
+    const inRange = matchesDateMode(cellMs, condDateMode);
+    return operator === 'isNot' ? !inRange : inRange;
+  }
 
   const targetStr = filterVal === null || filterVal === undefined ? '' : String(filterVal).trim();
   const targetLower = targetStr.toLowerCase();
@@ -207,7 +290,7 @@ export function matchesBaseFilterRule(
       typeof filterVal === 'boolean'
         ? filterVal
         : targetLower === 'true' || targetLower === '1' || targetLower === '已勾选' || targetLower === '是';
-    return operator === 'isNot' ? boolVal !== targetBool : boolVal === targetBool;
+    return operator === 'isNot' ? !boolVal === targetBool : boolVal === targetBool;
   }
 
   if (operator === 'contains') {
@@ -215,7 +298,8 @@ export function matchesBaseFilterRule(
     if (Array.isArray(rawVal)) {
       const hit = rawVal.some((item) => {
         const s = item && typeof item === 'object' && 'name' in item ? String(item.name) : String(item);
-        return s.toLowerCase().includes(targetLower);
+        const id = item && typeof item === 'object' && 'id' in item ? String(item.id) : '';
+        return s.toLowerCase().includes(targetLower) || id.toLowerCase().includes(targetLower);
       });
       if (hit) return true;
     }
@@ -228,37 +312,67 @@ export function matchesBaseFilterRule(
   }
 
   // Numeric & Date comparisons
-  const cellNum =
-    field.type === 'date' || field.type === 'createdTime' || field.type === 'lastModifiedTime'
-      ? parseDateComparable(rawVal ?? displayVal)
-      : toNumericValue(rawVal);
-  const filterNum =
-    field.type === 'date' || field.type === 'createdTime' || field.type === 'lastModifiedTime'
-      ? parseDateComparable(filterVal)
-      : toNumericValue(filterVal);
+  const dateLike = isDateLikeField(field);
+  const cellNum = dateLike ? parseDateComparable(rawVal ?? displayVal) : toNumericValue(rawVal);
+  const filterNum = dateLike ? parseDateComparable(filterVal) : toNumericValue(filterVal);
 
-  if (operator === 'gt' || operator === 'gte' || operator === 'lt' || operator === 'lte') {
+  const isGt = operator === 'gt' || operator === 'greaterThan' || operator === 'after';
+  const isGte = operator === 'gte' || operator === 'greaterThanOrEqual';
+  const isLt = operator === 'lt' || operator === 'lessThan' || operator === 'before';
+  const isLte = operator === 'lte' || operator === 'lessThanOrEqual';
+
+  if (isGt || isGte || isLt || isLte) {
     if (cellNum !== null && filterNum !== null) {
-      if (operator === 'gt') return cellNum > filterNum;
-      if (operator === 'gte') return cellNum >= filterNum;
-      if (operator === 'lt') return cellNum < filterNum;
+      if (isGt) return cellNum > filterNum;
+      if (isGte) return cellNum >= filterNum;
+      if (isLt) return cellNum < filterNum;
       return cellNum <= filterNum;
     }
-    if (operator === 'gt') return displayVal > targetStr;
-    if (operator === 'gte') return displayVal >= targetStr;
-    if (operator === 'lt') return displayVal < targetStr;
+    if (isGt) return displayVal > targetStr;
+    if (isGte) return displayVal >= targetStr;
+    if (isLt) return displayVal < targetStr;
     return displayVal <= targetStr;
   }
 
-  // 'is' / 'isNot'
+  // 'is' / 'equals' / 'isNot'
   let isMatch = false;
-  if (cellNum !== null && filterNum !== null && field.type !== 'singleSelect' && field.type !== 'text' && field.type !== 'phone') {
-    isMatch = Math.abs(cellNum - filterNum) < 1e-9;
+  if (
+    cellNum !== null &&
+    filterNum !== null &&
+    field.type !== 'singleSelect' &&
+    field.type !== 'text' &&
+    field.type !== 'phone'
+  ) {
+    if (dateLike) {
+      // Compare UTC calendar day if targetStr is YYYY-MM-DD, otherwise exact ms
+      if (typeof filterVal === 'string' && /^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(filterVal.trim())) {
+        const d1 = new Date(cellNum);
+        const d2 = new Date(filterNum);
+        isMatch =
+          d1.getUTCFullYear() === d2.getUTCFullYear() &&
+          d1.getUTCMonth() === d2.getUTCMonth() &&
+          d1.getUTCDate() === d2.getUTCDate();
+      } else {
+        isMatch = Math.abs(cellNum - filterNum) < 1e-9;
+      }
+    } else {
+      isMatch = Math.abs(cellNum - filterNum) < 1e-9;
+    }
   } else if (field.type === 'singleSelect') {
     const rawStr = rawVal === null || rawVal === undefined ? '' : String(rawVal);
+    const matchedOpt = field.config?.options?.find(
+      (o) => o.id === rawVal || o.name === rawVal || o.name.toLowerCase() === dispLower
+    );
     isMatch =
       rawStr === targetStr ||
-      dispLower === targetLower;
+      rawStr.toLowerCase() === targetLower ||
+      dispLower === targetLower ||
+      Boolean(
+        matchedOpt &&
+          (matchedOpt.id === targetStr ||
+            matchedOpt.id?.toLowerCase() === targetLower ||
+            matchedOpt.name.toLowerCase() === targetLower)
+      );
   } else if (Array.isArray(rawVal)) {
     isMatch =
       dispLower === targetLower ||
@@ -267,6 +381,12 @@ export function matchesBaseFilterRule(
         const id = item && typeof item === 'object' && 'id' in item ? String(item.id) : '';
         return s.toLowerCase() === targetLower || id === targetStr;
       });
+  } else if (rawVal && typeof rawVal === 'object' && 'url' in rawVal) {
+    const linkObj = rawVal as { text?: string; url: string };
+    isMatch =
+      linkObj.url.toLowerCase() === targetLower ||
+      (linkObj.text ?? '').toLowerCase() === targetLower ||
+      dispLower === targetLower;
   } else {
     const rawStr = rawVal === null || rawVal === undefined ? '' : String(rawVal);
     isMatch = rawStr.toLowerCase() === targetLower || dispLower === targetLower;
@@ -278,7 +398,7 @@ export function matchesBaseFilterRule(
 function compareEvaluatedRows(
   a: IBaseEvaluatedRow,
   b: IBaseEvaluatedRow,
-  sorts: IBaseSortRule[],
+  sorts: ISortConfig[],
   table: IBaseTable
 ): number {
   for (const sort of sorts) {
@@ -302,7 +422,7 @@ function compareEvaluatedRows(
       }
     }
 
-    if (field.type === 'date' || field.type === 'createdTime' || field.type === 'lastModifiedTime') {
+    if (isDateLikeField(field)) {
       const da = parseDateComparable(va ?? a.displayValues[field.id]);
       const db = parseDateComparable(vb ?? b.displayValues[field.id]);
       if (da !== null && db !== null && da !== db) {
@@ -322,9 +442,11 @@ function compareEvaluatedRows(
       (field.type === 'number' ||
         field.type === 'currency' ||
         field.type === 'percent' ||
+        field.type === 'progress' ||
         field.type === 'rating' ||
         field.type === 'duration' ||
         field.type === 'autoNumber' ||
+        field.type === 'numbering' ||
         field.type === 'count' ||
         field.type === 'rollup' ||
         field.type === 'formula') &&
@@ -406,7 +528,7 @@ function computeSummariesMap(
         ? 'count'
         : field.type === 'currency' || field.type === 'number' || field.type === 'rollup' || field.type === 'count'
           ? 'sum'
-          : field.type === 'percent' || field.type === 'rating'
+          : field.type === 'percent' || field.type === 'progress' || field.type === 'rating'
             ? 'avg'
             : 'none';
     const mode = summaryConfig?.[field.id] ?? defaultMode;
@@ -524,25 +646,62 @@ export function queryBaseTableView(
       type: 'grid',
     };
 
-  const allFields: IBaseField[] = table.fieldOrder
+  const orderedFieldIds =
+    view.fieldOrder && view.fieldOrder.length > 0
+      ? [
+          ...view.fieldOrder.filter((fid) => Boolean(table.fields[fid])),
+          ...table.fieldOrder.filter((fid) => Boolean(table.fields[fid]) && !view.fieldOrder!.includes(fid)),
+        ]
+      : table.fieldOrder;
+
+  const allFields: IBaseField[] = orderedFieldIds
     .map((fid) => table.fields[fid])
     .filter((f): f is IBaseField => Boolean(f));
 
   const hiddenSet = new Set(view.hiddenFieldIds ?? []);
-  const visibleFields = allFields.filter((f) => !f.hidden && !hiddenSet.has(f.id));
+  const visibleFields = allFields.filter((f) => {
+    if (f.hidden || hiddenSet.has(f.id)) return false;
+    const setting = view.fieldSettings?.[f.id];
+    if (setting && (setting.hidden === true || setting.visible === false)) return false;
+    return true;
+  });
 
-  const filters = overrides?.filters ?? view.filters ?? [];
+  const snapshotFilterConditions: IBaseFilterRule[] | undefined = view.filter?.conditions
+    ? view.filter.conditions.map((c, idx) => ({
+        id: c.id ?? `flt_${idx}`,
+        fieldId: c.fieldId,
+        operator: c.operator,
+        value: c.operand !== undefined ? c.operand : c.value,
+        operand: c.operand,
+      }))
+    : undefined;
+
+  const filters = overrides?.filters ?? snapshotFilterConditions ?? view.filters ?? [];
   const conjunction: BaseFilterConjunction =
-    overrides?.filterConjunction ?? view.filterConjunction ?? 'and';
-  const sorts = overrides?.sorts ?? view.sorts ?? [];
-  const groups = overrides?.groups ?? view.groups ?? [];
-  const colorRules = overrides?.colorRules ?? view.colorRules ?? [];
+    overrides?.filterConjunction ?? view.filter?.conjunction ?? view.filterConjunction ?? 'and';
+  const sorts = overrides?.sorts ?? view.sort ?? view.sorts ?? [];
+  const groups = overrides?.groups ?? view.group ?? view.groups ?? [];
+  const viewCondColorRules =
+    view.config?.conditionalColoring?.rules ??
+    (view.config as { conditionalColorRules?: IBaseConditionalColorRule[] } | undefined)
+      ?.conditionalColorRules;
+  const colorRules: IBaseConditionalColorRule[] =
+    overrides?.colorRules ?? viewCondColorRules ?? view.colorRules ?? [];
   const searchQuery = (overrides?.searchQuery ?? view.searchQuery ?? '').trim().toLowerCase();
   const summaryConfig = overrides?.summaryConfig ?? view.summaryConfig;
 
   const totalRecordCount = table.recordOrder.length;
   const evaluatedRows: IBaseEvaluatedRow[] = [];
   const rowColors: Record<string, string> = {};
+  const cellColors: Record<string, Record<string, string>> = {};
+  const columnColors: Record<string, string> = {};
+
+  for (const colorRule of colorRules) {
+    if (colorRule.enabled === false) continue;
+    if (colorRule.target === 'column' && !columnColors[colorRule.fieldId]) {
+      columnColors[colorRule.fieldId] = colorRule.color;
+    }
+  }
 
   table.recordOrder.forEach((recId, idx) => {
     const record = table.records[recId];
@@ -579,9 +738,12 @@ export function queryBaseTableView(
       if (!hit) return;
     }
 
-    // 3. Conditional row coloring
+    // 3. Conditional row / cell / column coloring
     let matchedColor: string | undefined;
+    const rowCellColors: Record<string, string> = {};
     for (const colorRule of colorRules) {
+      if (colorRule.enabled === false) continue;
+      if (colorRule.target === 'column') continue;
       const cField = table.fields[colorRule.fieldId];
       if (
         cField &&
@@ -590,19 +752,29 @@ export function queryBaseTableView(
             id: colorRule.id,
             fieldId: colorRule.fieldId,
             operator: colorRule.operator,
-            value: colorRule.value,
-          },
+            value: colorRule.operand !== undefined ? colorRule.operand : colorRule.value,
+            operand: colorRule.operand,
+            ...(colorRule.dateMode ? { dateMode: colorRule.dateMode } : {}),
+          } as IBaseFilterRule,
           cField,
           values[colorRule.fieldId],
           displayValues[colorRule.fieldId] ?? ''
         )
       ) {
-        matchedColor = colorRule.color;
-        break;
+        if (colorRule.target === 'cell') {
+          if (!rowCellColors[colorRule.fieldId]) {
+            rowCellColors[colorRule.fieldId] = colorRule.color;
+          }
+        } else if (!matchedColor) {
+          matchedColor = colorRule.color;
+        }
       }
     }
     if (matchedColor) {
       rowColors[record.id] = matchedColor;
+    }
+    if (Object.keys(rowCellColors).length > 0) {
+      cellColors[record.id] = rowCellColors;
     }
 
     evaluatedRows.push({
@@ -612,6 +784,7 @@ export function queryBaseTableView(
       values,
       displayValues,
       rowColor: matchedColor,
+      ...(Object.keys(rowCellColors).length > 0 ? { cellColors: rowCellColors } : {}),
     });
   });
 
@@ -638,6 +811,8 @@ export function queryBaseTableView(
     groups: groupTree,
     summaryByField,
     rowColors,
+    cellColors,
+    columnColors,
     totalRecordCount,
     filteredRecordCount: evaluatedRows.length,
   };
@@ -820,7 +995,7 @@ function resolveDashboardFilterRulesForTable(
     }
 
     const linkToSrcField = Object.values(targetTable.fields).find(
-      (f) => f.type === 'link' && f.config?.linkedTableId === srcTable.id
+      (f) => isRelationalLinkField(f) && getLinkTargetTableId(f) === srcTable.id
     );
     if (linkToSrcField) {
       const matchingSrcQuery = queryBaseTableView(unitData, srcTable.id, undefined, {
@@ -864,10 +1039,12 @@ export function computeBaseDashboardWidget(
   const layout = normalizeBaseDashboardWidgetLayout(widget, options?.widgetIndex ?? 0);
 
   if (widget.type === 'text') {
-    const md = widget.markdownContent ?? widget.subtitle ?? '';
+    const docStream = widget.document?.body?.dataStream;
+    const cleanedStream = docStream ? docStream.replace(/\r\n?$/g, '') : undefined;
+    const md = widget.markdownContent ?? cleanedStream ?? widget.subtitle ?? '';
     return {
       widgetId: widget.id,
-      title: widget.title,
+      title: widget.title ?? '',
       type: 'text',
       layout,
       totalValue: 0,
@@ -882,14 +1059,14 @@ export function computeBaseDashboardWidget(
   if (widget.type === 'image') {
     return {
       widgetId: widget.id,
-      title: widget.title,
+      title: widget.title ?? '',
       type: 'image',
       layout,
       totalValue: 0,
       formattedTotal: '',
       recordCount: 0,
       series: [],
-      imageUrl: widget.imageUrl ?? '',
+      imageUrl: widget.imageUrl ?? widget.source ?? '',
       objectFit: widget.objectFit ?? 'contain',
     };
   }
@@ -902,7 +1079,7 @@ export function computeBaseDashboardWidget(
   if (!table) {
     return {
       widgetId: widget.id,
-      title: widget.title,
+      title: widget.title ?? '',
       type: widget.type,
       layout,
       totalValue: 0,
@@ -923,8 +1100,10 @@ export function computeBaseDashboardWidget(
       : []);
 
   if (widget.type === 'tableFilter') {
+    const firstCond = widget.filter?.conditions?.[0];
+    const resolvedFilterFieldId = widget.filterFieldId ?? firstCond?.fieldId;
     const filterField =
-      (widget.filterFieldId ? table.fields[widget.filterFieldId] : undefined) ??
+      (resolvedFilterFieldId ? table.fields[resolvedFilterFieldId] : undefined) ??
       Object.values(table.fields).find((f) => f.type === 'singleSelect') ??
       table.fields[table.primaryFieldId] ??
       Object.values(table.fields)[0];
@@ -975,7 +1154,7 @@ export function computeBaseDashboardWidget(
 
     return {
       widgetId: widget.id,
-      title: widget.title,
+      title: widget.title ?? '',
       type: 'tableFilter',
       layout,
       totalValue: matchedRows.length,
@@ -1036,8 +1215,14 @@ export function computeBaseDashboardWidget(
           }
         : unitData;
 
-    const pivotResult = computeBasePivotView(scopedUnit, table.id, undefined, {
-      pivotConfig: widget.pivotConfig,
+    const linkedPivotView = widget.pivotViewId ? table.views[widget.pivotViewId] : undefined;
+    const resolvedPivotConfig =
+      widget.pivotConfig ??
+      (linkedPivotView?.config as IBasePivotViewConfig | undefined) ??
+      linkedPivotView?.pivotConfig;
+
+    const pivotResult = computeBasePivotView(scopedUnit, table.id, widget.pivotViewId, {
+      pivotConfig: resolvedPivotConfig,
       queryOverrides:
         globalFilterRules.length > 0
           ? { filterConjunction: 'and', filters: globalFilterRules }
@@ -1062,7 +1247,7 @@ export function computeBaseDashboardWidget(
 
     return {
       widgetId: widget.id,
-      title: widget.title,
+      title: widget.title ?? '',
       type: 'pivotChart',
       layout,
       totalValue: pivotResult.grandTotal.primaryValue,
@@ -1076,7 +1261,7 @@ export function computeBaseDashboardWidget(
 
   // FormulaShape widget (evaluates Base table aggregate formula like SUM({立项预算}) or COUNTIF({任务状态}, "已完成"))
   if (widget.type === 'formulaShape') {
-    const expr = widget.formulaExpression?.trim() || 'COUNT()';
+    const expr = widget.formulaExpression?.trim() || widget.shapeData?.formula?.trim() || 'COUNT()';
     const rawEval = evaluateBaseAggregateFormula(
       expr,
       filteredRows.map((r) => r.record),
@@ -1106,7 +1291,7 @@ export function computeBaseDashboardWidget(
 
     return {
       widgetId: widget.id,
-      title: widget.title,
+      title: widget.title ?? '',
       type: 'formulaShape',
       layout,
       totalValue: numVal,
@@ -1133,6 +1318,7 @@ export function computeBaseDashboardWidget(
         f.type === 'number' ||
         f.type === 'currency' ||
         f.type === 'percent' ||
+        f.type === 'progress' ||
         f.type === 'rating' ||
         f.type === 'rollup' ||
         f.type === 'count' ||
@@ -1169,7 +1355,7 @@ export function computeBaseDashboardWidget(
 
     return {
       widgetId: widget.id,
-      title: widget.title,
+      title: widget.title ?? '',
       type: 'scatter',
       layout,
       totalValue: totalY,
@@ -1299,7 +1485,7 @@ export function computeBaseDashboardWidget(
 
   return {
     widgetId: widget.id,
-    title: widget.title,
+    title: widget.title ?? '',
     type: widget.type,
     layout,
     totalValue: overallValue,
@@ -1339,25 +1525,38 @@ export function computeBaseGanttTasks(
   const query = queryBaseTableView(unitData, tableId, viewId);
   const { table, view, rows } = query;
 
+  const ganttCfg = (view.config ?? {}) as Partial<IBaseGanttViewConfig>;
   const dateFields = query.allFields.filter((f) => f.type === 'date');
-  const startFieldId = view.ganttStartDateFieldId ?? dateFields[0]?.id;
-  const endFieldId = view.ganttEndDateFieldId ?? dateFields[1]?.id ?? startFieldId;
+  const startFieldId = ganttCfg.startDateFieldId ?? view.ganttStartDateFieldId ?? dateFields[0]?.id;
+  const endFieldId =
+    ganttCfg.endDateFieldId ?? view.ganttEndDateFieldId ?? dateFields[1]?.id ?? startFieldId;
   const progressFieldId =
+    ganttCfg.progressFieldId ??
     view.ganttProgressFieldId ??
-    query.allFields.find((f) => f.type === 'percent' || f.name.includes('进度'))?.id;
+    query.allFields.find(
+      (f) => f.type === 'progress' || f.type === 'percent' || f.name.includes('进度')
+    )?.id;
   const depFieldId =
+    ganttCfg.dependencyFieldId ??
     view.ganttDependencyFieldId ??
     query.allFields.find(
-      (f) => f.type === 'link' && f.config?.linkedTableId === table.id
+      (f) => isRelationalLinkField(f) && getLinkTargetTableId(f) === table.id
     )?.id;
+  const showPlanComparison = Boolean(ganttCfg.showPlanComparison);
+  const planStartFieldId = ganttCfg.planStartDateFieldId;
+  const planEndFieldId = ganttCfg.planEndDateFieldId ?? planStartFieldId;
   const statusField = query.allFields.find((f) => f.type === 'singleSelect');
-  const primaryField = table.fields[table.primaryFieldId] ?? query.allFields[0];
+  const primaryField =
+    (ganttCfg.titleFieldId ? table.fields[ganttCfg.titleFieldId] : undefined) ??
+    table.fields[table.primaryFieldId] ??
+    query.allFields[0];
 
   const DAY_MS = 86400000;
-  const parseDayUtc = (str: string): number | null => {
-    const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(str.trim());
-    if (!m) return null;
-    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const parseDayUtc = (raw: unknown): number | null => {
+    const ms = parseBaseDateToUtcMs(raw);
+    if (ms === null) return null;
+    const d = new Date(ms);
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
   };
   const formatDayUtc = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
@@ -1374,31 +1573,36 @@ export function computeBaseGanttTasks(
     progress: number;
     color: string;
     predecessorIds: string[];
+    planStartMs?: number;
+    planEndMs?: number;
   }
 
   const rawTasks: IRawTask[] = rows.map((row, idx) => {
-    const sRaw = startFieldId ? String(row.values[startFieldId] ?? '') : '';
-    const eRaw = endFieldId ? String(row.values[endFieldId] ?? '') : '';
-    const parsedStart = parseDayUtc(sRaw);
-    const parsedEnd = parseDayUtc(eRaw);
+    const sVal = startFieldId ? row.values[startFieldId] : undefined;
+    const eVal = endFieldId ? row.values[endFieldId] : undefined;
+    const parsedStart = parseDayUtc(sVal);
+    const parsedEnd = parseDayUtc(eVal);
 
     const startMs = parsedStart ?? parsedEnd ?? todayMs + idx * 2 * DAY_MS;
     const rawEndMs = parsedEnd ?? parsedStart ?? startMs + 3 * DAY_MS;
     const endMs = Math.max(startMs, rawEndMs);
 
-    const isMilestone = Boolean(
-      (parsedStart !== null && parsedEnd !== null && parsedStart === parsedEnd) ||
-      (sRaw && eRaw && sRaw.slice(0, 10) === eRaw.slice(0, 10))
-    );
+    const isMilestone = Boolean(parsedStart !== null && parsedEnd !== null && parsedStart === parsedEnd);
 
     const rawProg = progressFieldId ? toNumericValue(row.values[progressFieldId]) : null;
     const progress = rawProg !== null ? Math.max(0, Math.min(100, rawProg)) : 0;
 
-    let color = row.rowColor ? '#2563eb' : CHART_PALETTE[idx % CHART_PALETTE.length];
-    if (statusField) {
-      const sVal = row.values[statusField.id];
-      const opt = statusField.config?.options?.find(
-        (o) => o.id === sVal || o.name === sVal || o.name === row.displayValues[statusField.id]
+    let color =
+      (ganttCfg.displayColor?.type === 'custom' ? ganttCfg.displayColor.color : undefined) ??
+      (row.rowColor ? '#2563eb' : CHART_PALETTE[idx % CHART_PALETTE.length]);
+    const colorField =
+      (ganttCfg.displayColor?.type === 'selectField'
+        ? table.fields[ganttCfg.displayColor.fieldId]
+        : undefined) ?? statusField;
+    if (colorField) {
+      const sRawVal = row.values[colorField.id];
+      const opt = colorField.config?.options?.find(
+        (o) => o.id === sRawVal || o.name === sRawVal || o.name === row.displayValues[colorField.id]
       );
       if (opt?.color) color = opt.color;
     }
@@ -1406,6 +1610,17 @@ export function computeBaseGanttTasks(
     const predecessorIds = depFieldId ? normalizeLinkIds(row.values[depFieldId]) : [];
     const title =
       (primaryField ? row.displayValues[primaryField.id] : '') || row.recordId;
+
+    let planStartMs: number | undefined;
+    let planEndMs: number | undefined;
+    if (showPlanComparison && (planStartFieldId || planEndFieldId)) {
+      const ps = planStartFieldId ? parseDayUtc(row.values[planStartFieldId]) : null;
+      const pe = planEndFieldId ? parseDayUtc(row.values[planEndFieldId]) : null;
+      if (ps !== null || pe !== null) {
+        planStartMs = ps ?? pe!;
+        planEndMs = Math.max(planStartMs, pe ?? ps!);
+      }
+    }
 
     return {
       row,
@@ -1418,11 +1633,20 @@ export function computeBaseGanttTasks(
       progress,
       color,
       predecessorIds,
+      planStartMs,
+      planEndMs,
     };
   });
 
-  let minMs = rawTasks.length ? Math.min(...rawTasks.map((t) => t.startMs)) : todayMs;
-  let maxMs = rawTasks.length ? Math.max(...rawTasks.map((t) => t.endMs)) : todayMs + 14 * DAY_MS;
+  const allStarts = rawTasks.flatMap((t) =>
+    t.planStartMs !== undefined ? [t.startMs, t.planStartMs] : [t.startMs]
+  );
+  const allEnds = rawTasks.flatMap((t) =>
+    t.planEndMs !== undefined ? [t.endMs, t.planEndMs] : [t.endMs]
+  );
+
+  let minMs = allStarts.length ? Math.min(...allStarts) : todayMs;
+  let maxMs = allEnds.length ? Math.max(...allEnds) : todayMs + 14 * DAY_MS;
   minMs -= 2 * DAY_MS;
   maxMs += 4 * DAY_MS;
   const totalDays = Math.max(14, Math.round((maxMs - minMs) / DAY_MS) + 1);
@@ -1432,6 +1656,21 @@ export function computeBaseGanttTasks(
     const durationDays = t.isMilestone
       ? 1
       : Math.max(1, Math.round((t.endMs - t.startMs) / DAY_MS) + 1);
+    const planFields =
+      t.planStartMs !== undefined && t.planEndMs !== undefined
+        ? {
+            planStartDate: formatDayUtc(t.planStartMs),
+            planEndDate: formatDayUtc(t.planEndMs),
+            planStartMs: t.planStartMs,
+            planEndMs: t.planEndMs,
+            planStartOffsetDays: Math.round((t.planStartMs - minMs) / DAY_MS),
+            planDurationDays: Math.max(1, Math.round((t.planEndMs - t.planStartMs) / DAY_MS) + 1),
+            startVarianceDays: Math.round((t.startMs - t.planStartMs) / DAY_MS),
+            endVarianceDays: Math.round((t.endMs - t.planEndMs) / DAY_MS),
+            planColor: ganttCfg.planColor ?? '#94a3b8',
+            remainingColor: ganttCfg.remainingColor ?? '#bfdbfe',
+          }
+        : {};
     return {
       recordId: t.row.recordId,
       title: t.title,
@@ -1447,6 +1686,7 @@ export function computeBaseGanttTasks(
       color: t.color,
       predecessorIds: t.predecessorIds,
       row: t.row,
+      ...planFields,
     };
   });
 
@@ -1518,9 +1758,9 @@ export function computeBaseHierarchicalList(
   const { table, view, rows, allFields } = query;
 
   const selfLinkFields = allFields.filter(
-    (f) => f.type === 'link' && f.config?.linkedTableId === table.id
+    (f) => isRelationalLinkField(f) && getLinkTargetTableId(f) === table.id
   );
-  const explicitParentId = options?.parentFieldId ?? view.listParentFieldId;
+  const explicitParentId = options?.parentFieldId ?? view.listParentFieldId ?? table.hierarchyFieldId;
   const preferredSelfLink =
     (explicitParentId ? selfLinkFields.find((f) => f.id === explicitParentId) : undefined) ??
     selfLinkFields.find(

@@ -28,6 +28,7 @@ import {
 } from 'pdf-lib';
 import {
   getShapePolygonPoints,
+  renderSlidePageToSvg,
   resolveChartPalette,
   resolveConnectorEndpoints,
   resolveGroupChildrenInWorld,
@@ -40,10 +41,14 @@ import {
   type ISlideChartElement,
   type ISlideElement,
   type ISlidePage,
+  type ISlidePrintOptions,
+  type ISlidePrintPageRange,
   type ISlideSmartArtElement,
   type ISlideTheme,
   type ISlideUnitData,
   SLIDE_THEME_PRESETS,
+  SlidePrintHandoutOrder,
+  SlidePrintLayoutType,
 } from '../types/slide-data';
 
 export interface ISlidePdfExportOptions {
@@ -54,9 +59,177 @@ export interface ISlidePdfExportOptions {
    * with the vector slide rendered on top and `speakerNotes` printed below.
    */
   handoutNotesMode?: boolean;
+  /** Structured print options (full-page, 1/2/3/4/6/9-up handout, or notes-pages) */
+  printOptions?: ISlidePrintOptions;
   /** Optional datasets compiled via `compileSlidesWithDataset` before rendering */
   datasets?: Record<string, unknown>;
   templateOptions?: ICompileSlideTemplateOptions;
+}
+
+/**
+ * Resolves 0-based slide indices from a 1-based range string (`"1-3, 5"`) or `ISlidePrintPageRange[]`.
+ */
+export function resolvePrintSlideIndices(
+  slideCount: number,
+  range?: string | ISlidePrintPageRange[]
+): number[] {
+  if (slideCount <= 0) return [];
+  if (Array.isArray(range)) {
+    if (range.length === 0) return Array.from({ length: slideCount }, (_, i) => i);
+    const seen = new Set<number>();
+    const out: number[] = [];
+    for (const r of range) {
+      const start = Math.max(1, Math.min(r.from, r.to));
+      const end = Math.min(slideCount, Math.max(r.from, r.to));
+      for (let oneBased = start; oneBased <= end; oneBased++) {
+        const idx = oneBased - 1;
+        if (idx >= 0 && idx < slideCount && !seen.has(idx)) {
+          seen.add(idx);
+          out.push(idx);
+        }
+      }
+    }
+    return out.length > 0 ? out : Array.from({ length: slideCount }, (_, i) => i);
+  }
+  if (!range || !range.trim()) {
+    return Array.from({ length: slideCount }, (_, i) => i);
+  }
+  const seen = new Set<number>();
+  const result: number[] = [];
+  const parts = range.split(',');
+  for (const rawPart of parts) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    const rangeMatch = /^(\d+)\s*-\s*(\d+)$/.exec(part);
+    if (rangeMatch) {
+      const a = Number(rangeMatch[1]);
+      const b = Number(rangeMatch[2]);
+      const start = Math.max(1, Math.min(a, b));
+      const end = Math.min(slideCount, Math.max(a, b));
+      for (let oneBased = start; oneBased <= end; oneBased++) {
+        const idx = oneBased - 1;
+        if (idx >= 0 && idx < slideCount && !seen.has(idx)) {
+          seen.add(idx);
+          result.push(idx);
+        }
+      }
+    } else if (/^\d+$/.test(part)) {
+      const oneBased = Number(part);
+      const idx = oneBased - 1;
+      if (idx >= 0 && idx < slideCount && !seen.has(idx)) {
+        seen.add(idx);
+        result.push(idx);
+      }
+    }
+  }
+  return result.length > 0 ? result : Array.from({ length: slideCount }, (_, i) => i);
+}
+
+function getHandoutGridSpec(slidesPerPage: 1 | 2 | 3 | 4 | 6 | 9): { cols: number; rows: number; noteLinesBeside: boolean } {
+  switch (slidesPerPage) {
+    case 1:
+      return { cols: 1, rows: 1, noteLinesBeside: false };
+    case 2:
+      return { cols: 1, rows: 2, noteLinesBeside: false };
+    case 3:
+      return { cols: 2, rows: 3, noteLinesBeside: true };
+    case 4:
+      return { cols: 2, rows: 2, noteLinesBeside: false };
+    case 9:
+      return { cols: 3, rows: 3, noteLinesBeside: false };
+    case 6:
+    default:
+      return { cols: 2, rows: 3, noteLinesBeside: false };
+  }
+}
+
+function escapePrintHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Generates standalone vector print HTML supporting full-page slides, 1/2/3/4/6/9-up handouts, and notes pages.
+ */
+export function buildSlidesPrintHtml(
+  snapshot: ISlideUnitData,
+  printOptions?: ISlidePrintOptions
+): string {
+  const includeHidden = Boolean(printOptions?.includeHidden ?? printOptions?.includeHiddenSlides);
+  const candidateSlides = snapshot.slideOrder
+    .map((id) => snapshot.slides[id])
+    .filter((s): s is ISlidePage => Boolean(s && (includeHidden || !s.hidden)));
+  const selectedIndices = resolvePrintSlideIndices(candidateSlides.length, printOptions?.range);
+  const entries = selectedIndices.map((idx) => ({
+    slide: candidateSlides[idx],
+    number: idx + 1,
+  }));
+
+  const layout = printOptions?.layout ?? SlidePrintLayoutType.FullPageSlides;
+  const frameAttr = printOptions?.frameSlides ? 'border:1px solid #94a3b8;' : '';
+  const showNumber = printOptions?.showSlideNumber !== false;
+
+  const pagesHtml: string[] = [];
+
+  if (layout === SlidePrintLayoutType.NotesPages) {
+    for (const entry of entries) {
+      const svg = renderSlidePageToSvg(entry.slide, snapshot, showNumber ? entry.number : undefined);
+      const notes = escapePrintHtml(entry.slide.speakerNotes || '');
+      pagesHtml.push(
+        `<section class="print-page notes-page"><div class="slide-box" style="${frameAttr}">${svg}</div><div class="notes-box"><h4>${escapePrintHtml(entry.slide.title)}</h4><pre>${notes}</pre></div></section>`
+      );
+    }
+  } else if (layout === SlidePrintLayoutType.Handout) {
+    const perPage = printOptions?.slidesPerPage ?? 6;
+    const grid = getHandoutGridSpec(perPage);
+    const order = printOptions?.handoutOrder ?? SlidePrintHandoutOrder.Horizontal;
+    for (let offset = 0; offset < entries.length; offset += perPage) {
+      const chunk = entries.slice(offset, offset + perPage);
+      if (grid.noteLinesBeside) {
+        const rowsMarkup = chunk
+          .map(({ slide, number }) => {
+            const svg = renderSlidePageToSvg(slide, snapshot, showNumber ? number : undefined);
+            return `<div class="handout-3-row"><div class="slide-box" style="${frameAttr}">${svg}</div><div class="ruled-lines"><span></span><span></span><span></span><span></span><span></span></div></div>`;
+          })
+          .join('');
+        pagesHtml.push(`<section class="print-page handout-page handout-3">${rowsMarkup}</section>`);
+      } else {
+        const slots: Array<(typeof entries)[number] | undefined> = new Array(grid.rows * grid.cols).fill(undefined);
+        chunk.forEach((item, k) => {
+          const r = order === SlidePrintHandoutOrder.Vertical ? k % grid.rows : Math.floor(k / grid.cols);
+          const c = order === SlidePrintHandoutOrder.Vertical ? Math.floor(k / grid.rows) : k % grid.cols;
+          const flat = r * grid.cols + c;
+          if (flat < slots.length) slots[flat] = item;
+        });
+        const cellsMarkup = slots
+          .map((item) => {
+            if (!item) return `<div class="handout-cell empty"></div>`;
+            const svg = renderSlidePageToSvg(item.slide, snapshot, showNumber ? item.number : undefined);
+            return `<div class="handout-cell" style="${frameAttr}">${svg}</div>`;
+          })
+          .join('');
+        pagesHtml.push(
+          `<section class="print-page handout-page" style="display:grid;grid-template-columns:repeat(${grid.cols},1fr);grid-template-rows:repeat(${grid.rows},1fr);gap:16px;">${cellsMarkup}</section>`
+        );
+      }
+    }
+  } else {
+    for (const entry of entries) {
+      const svg = renderSlidePageToSvg(entry.slide, snapshot, showNumber ? entry.number : undefined);
+      pagesHtml.push(`<section class="print-page full-slide-page" style="${frameAttr}">${svg}</section>`);
+    }
+  }
+
+  return [
+    '<!DOCTYPE html>',
+    '<html><head><meta charset="utf-8"/>',
+    `<title>${escapePrintHtml(snapshot.name || 'Univer Slides Print')}</title>`,
+    '<style>@media print{.print-page{page-break-after:always;}}.print-page{padding:16px;box-sizing:border-box;}svg{width:100%;height:auto;display:block;}.handout-3-row{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px;align-items:center;}.ruled-lines span{display:block;border-bottom:1px solid #cbd5e1;height:22px;}</style>',
+    `</head><body>${pagesHtml.join('')}</body></html>`,
+  ].join('');
 }
 
 interface IRgbTriplet {
@@ -1062,21 +1235,121 @@ export async function exportSlidesToPdfBytes(
     pageCjkFontKey: new WeakMap(),
   };
 
-  const visibleSlides = snapshot.slideOrder
+  const includeHidden =
+    options?.printOptions?.includeHidden !== undefined
+      ? options.printOptions.includeHidden
+      : options?.printOptions?.includeHiddenSlides !== undefined
+        ? options.printOptions.includeHiddenSlides
+        : Boolean(options?.includeHiddenSlides);
+
+  const candidateSlides = snapshot.slideOrder
     .map((id) => snapshot.slides[id])
-    .filter((s): s is ISlidePage => Boolean(s && (options?.includeHiddenSlides || !s.hidden)));
+    .filter((s): s is ISlidePage => Boolean(s && (includeHidden || !s.hidden)));
 
   const slideW = snapshot.slideSize.widthPt || 960;
   const slideH = snapshot.slideSize.heightPt || 540;
 
-  if (visibleSlides.length === 0 && snapshot.slideOrder.length > 0) {
+  if (candidateSlides.length === 0 && snapshot.slideOrder.length > 0) {
     const fallback = snapshot.slides[snapshot.slideOrder[0]];
-    if (fallback) visibleSlides.push(fallback);
+    if (fallback) candidateSlides.push(fallback);
+  }
+
+  const selectedIndices = resolvePrintSlideIndices(candidateSlides.length, options?.printOptions?.range);
+  const visibleSlides = selectedIndices.map((i) => ({ slide: candidateSlides[i], oneBasedNumber: i + 1 }));
+
+  const effectiveLayout =
+    options?.printOptions?.layout ??
+    (options?.handoutNotesMode ? SlidePrintLayoutType.NotesPages : SlidePrintLayoutType.FullPageSlides);
+  const frameSlides = Boolean(options?.printOptions?.frameSlides);
+  const overrideShowNumber = options?.printOptions?.showSlideNumber;
+
+  if (effectiveLayout === SlidePrintLayoutType.Handout) {
+    const perPage = options?.printOptions?.slidesPerPage ?? 6;
+    const grid = getHandoutGridSpec(perPage);
+    const order = options?.printOptions?.handoutOrder ?? SlidePrintHandoutOrder.Horizontal;
+    const pageW = perPage === 4 || perPage === 9 ? 841.89 : 595.28;
+    const pageH = perPage === 4 || perPage === 9 ? 595.28 : 841.89;
+    const margin = 32;
+    const gap = 16;
+
+    for (let offset = 0; offset < visibleSlides.length; offset += perPage) {
+      const chunk = visibleSlides.slice(offset, offset + perPage);
+      const page = pdfDoc.addPage([pageW, pageH]);
+      const cols = grid.cols;
+      const rows = grid.rows;
+      const cellW = (pageW - margin * 2 - gap * (cols - 1)) / cols;
+      const cellH = (pageH - margin * 2 - gap * (rows - 1)) / rows;
+
+      for (let k = 0; k < chunk.length; k++) {
+        const entry = chunk[k];
+        const r = grid.noteLinesBeside
+          ? k
+          : order === SlidePrintHandoutOrder.Vertical
+            ? k % rows
+            : Math.floor(k / cols);
+        const c = grid.noteLinesBeside
+          ? 0
+          : order === SlidePrintHandoutOrder.Vertical
+            ? Math.floor(k / rows)
+            : k % cols;
+
+        const boxLeft = margin + c * (cellW + gap);
+        const boxTopPdfY = pageH - margin - r * (cellH + gap);
+        const scale = Math.min(cellW / slideW, cellH / slideH);
+        const renderedW = slideW * scale;
+        const renderedH = slideH * scale;
+        const frameX = boxLeft + (cellW - renderedW) / 2;
+        const frameTopPdfY = boxTopPdfY - (cellH - renderedH) / 2;
+
+        const slideForRender =
+          overrideShowNumber !== undefined
+            ? { ...entry.slide, showSlideNumber: overrideShowNumber }
+            : entry.slide;
+
+        await renderSlideOntoPdfFrame(page, ctx, slideForRender, snapshot, entry.oneBasedNumber, {
+          originX: frameX,
+          originYTop: frameTopPdfY,
+          scale,
+          slideHeightPt: slideH,
+        });
+
+        if (frameSlides || perPage > 1) {
+          page.drawRectangle({
+            x: frameX,
+            y: frameTopPdfY - renderedH,
+            width: renderedW,
+            height: renderedH,
+            borderColor: rgb(0.75, 0.8, 0.86),
+            borderWidth: 0.7,
+          });
+        }
+
+        if (grid.noteLinesBeside) {
+          const linesLeft = margin + cellW + gap;
+          const lineCount = 6;
+          const lineSpacing = renderedH / (lineCount + 1);
+          for (let ln = 1; ln <= lineCount; ln++) {
+            const ly = frameTopPdfY - ln * lineSpacing;
+            page.drawLine({
+              start: { x: linesLeft, y: ly },
+              end: { x: linesLeft + cellW, y: ly },
+              thickness: 0.6,
+              color: rgb(0.78, 0.82, 0.88),
+            });
+          }
+        }
+      }
+    }
+    return await pdfDoc.save();
   }
 
   for (let idx = 0; idx < visibleSlides.length; idx++) {
-    const slide = visibleSlides[idx];
-    if (options?.handoutNotesMode) {
+    const { slide: rawSlide, oneBasedNumber } = visibleSlides[idx];
+    const slide =
+      overrideShowNumber !== undefined
+        ? { ...rawSlide, showSlideNumber: overrideShowNumber }
+        : rawSlide;
+    if (effectiveLayout === SlidePrintLayoutType.NotesPages) {
       // A4 Portrait Speaker Handout Mode (`595.28 x 841.89 pt`)
       const pageW = 595.28;
       const pageH = 841.89;
@@ -1092,7 +1365,7 @@ export async function exportSlidesToPdfBytes(
       drawSafeTextLine(
         page,
         ctx,
-        `${snapshot.name}  ·  Slide ${idx + 1} / ${visibleSlides.length}`,
+        `${snapshot.name}  ·  Slide ${oneBasedNumber} / ${candidateSlides.length}`,
         margin,
         pageH - 36,
         10,
@@ -1101,7 +1374,7 @@ export async function exportSlidesToPdfBytes(
         'left'
       );
 
-      await renderSlideOntoPdfFrame(page, ctx, slide, snapshot, idx + 1, {
+      await renderSlideOntoPdfFrame(page, ctx, slide, snapshot, oneBasedNumber, {
         originX: frameX,
         originYTop: frameTopPdfY,
         scale,
@@ -1157,12 +1430,22 @@ export async function exportSlidesToPdfBytes(
       });
     } else {
       const page = pdfDoc.addPage([slideW, slideH]);
-      await renderSlideOntoPdfFrame(page, ctx, slide, snapshot, idx + 1, {
+      await renderSlideOntoPdfFrame(page, ctx, slide, snapshot, oneBasedNumber, {
         originX: 0,
         originYTop: slideH,
         scale: 1,
         slideHeightPt: slideH,
       });
+      if (frameSlides) {
+        page.drawRectangle({
+          x: 0.5,
+          y: 0.5,
+          width: slideW - 1,
+          height: slideH - 1,
+          borderColor: rgb(0.6, 0.65, 0.72),
+          borderWidth: 1,
+        });
+      }
     }
   }
 

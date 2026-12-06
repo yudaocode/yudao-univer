@@ -1,4 +1,4 @@
-export const VERSION = '1.6.301';
+export const VERSION = '1.6.302';
 
 export * from './types/base-data';
 export * from './engine/base-formula-engine';
@@ -16,4 +16,5 @@ export * from './exporter/base-print-pdf';
 export * from './services/base-io.service';
 export * from './services/base-selection.service';
 export * from './utils/barcode-svg';
+export * from './utils/table-name';
 export * from './plugin';

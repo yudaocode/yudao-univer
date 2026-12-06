@@ -309,3 +309,55 @@ export const ExportBoardFileOperation: IOperation<
     return false;
   },
 };
+
+export interface IPrintBoardOperationParams {
+  immediate?: boolean;
+  scope?: BoardPrintScope;
+  orientation?: BoardPrintOrientation;
+  dpiScale?: BoardPrintDpiScale;
+  background?: BoardPrintBackgroundMode;
+}
+
+export const PrintBoardOperation: IOperation<IPrintBoardOperationParams, Promise<boolean>> = {
+  id: 'boards-ui.operation.print-board',
+  type: CommandType.OPERATION,
+  handler: async (accessor: IAccessor, params) => {
+    if (params?.immediate) {
+      return await accessor.get(ICommandService).executeCommand(ExportBoardFileOperation.id, {
+        format: 'print',
+        scope: params.scope,
+        orientation: params.orientation,
+        dpiScale: params.dpiScale,
+        background: params.background,
+      });
+    }
+    if (accessor.has(IBoardSelectionService)) {
+      accessor.get(IBoardSelectionService).setPrintModalOpen(true);
+      return true;
+    }
+    return false;
+  },
+};
+
+export interface IExportBoardImageOperationParams {
+  format?: 'png' | 'jpeg' | 'svg';
+  dpiScale?: BoardPrintDpiScale;
+  scope?: BoardPrintScope;
+  background?: BoardPrintBackgroundMode;
+}
+
+export const ExportBoardImageOperation: IOperation<
+  IExportBoardImageOperationParams,
+  Promise<boolean>
+> = {
+  id: 'boards-ui.operation.export-board-image',
+  type: CommandType.OPERATION,
+  handler: async (accessor: IAccessor, params) => {
+    return await accessor.get(ICommandService).executeCommand(ExportBoardFileOperation.id, {
+      format: params?.format ?? 'png',
+      dpiScale: params?.dpiScale ?? 2,
+      scope: params?.scope,
+      background: params?.background,
+    });
+  },
+};
