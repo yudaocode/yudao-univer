@@ -18,16 +18,33 @@ import {
 import React, { useMemo, useState } from 'react';
 import { IDocsUIFeatureService } from '../../services/docs-ui-feature.service';
 
-const CHART_TYPE_OPTIONS: ReadonlyArray<{ value: DocEmbeddedChartType; label: string }> = [
+export const CHART_TYPE_OPTIONS: ReadonlyArray<{ value: DocEmbeddedChartType; label: string }> = [
   { value: 'column', label: '柱状图 (Column)' },
   { value: 'bar', label: '分组条形图 (Bar)' },
   { value: 'horizontalBar', label: '横向条形图 (H-Bar)' },
+  { value: 'stackedColumn', label: '堆积柱状图 (Stacked Column)' },
+  { value: 'stackedBar', label: '堆积条形图 (Stacked Bar)' },
   { value: 'line', label: '折线图 (Line)' },
   { value: 'area', label: '面积图 (Area)' },
+  { value: 'stackedArea', label: '堆积面积图 (Stacked Area)' },
+  { value: 'combo', label: '组合图 (Combo Bar + Line)' },
   { value: 'pie', label: '饼图 (Pie)' },
   { value: 'doughnut', label: '环形图 (Doughnut)' },
+  { value: 'rose', label: '南丁格尔玫瑰图 (Rose)' },
   { value: 'scatter', label: '散点图 (Scatter)' },
+  { value: 'bubble', label: '气泡图 (Bubble)' },
   { value: 'radar', label: '雷达图 (Radar)' },
+  { value: 'funnel', label: '漏斗图 (Funnel)' },
+  { value: 'waterfall', label: '瀑布图 (Waterfall)' },
+  { value: 'treemap', label: '矩形树图 (Treemap)' },
+  { value: 'sunburst', label: '旭日图 (Sunburst)' },
+  { value: 'histogram', label: '直方分布图 (Histogram)' },
+  { value: 'boxplot', label: '箱线图 (Boxplot)' },
+  { value: 'pareto', label: '帕累托图 (Pareto)' },
+  { value: 'candlestick', label: 'K线蜡烛图 (Candlestick)' },
+  { value: 'sankey', label: '桑基流向图 (Sankey)' },
+  { value: 'heatmap', label: '热力矩阵图 (Heatmap)' },
+  { value: 'gauge', label: '仪表盘图 (Gauge)' },
 ];
 
 const SERIES_COLOR_PRESETS = [

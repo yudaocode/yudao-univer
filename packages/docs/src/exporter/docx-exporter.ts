@@ -34,6 +34,7 @@ import {
   WrapTextType,
 } from '@univerjs/core';
 import type {
+  CitationStyle,
   DocCalloutPreset,
   DocEmbeddedChartType,
   DocImageWrapType,
@@ -53,6 +54,7 @@ import type {
   IDocCalloutBlock,
   IDocCaptionEntry,
   IDocCellBorderEdgeSpec,
+  IDocCitationSource,
   IDocCommentReply,
   IDocCommentThread,
   IDocCornerBadge,
@@ -61,6 +63,8 @@ import type {
   IDocEmbeddedChart,
   IDocImageTransformSpec,
   IDocImportWarning,
+  IDocIndexEntry,
+  IDocInlineFormula,
   IDocLabelBadge,
   IDocLineNumberingConfig,
   IDocMiniSheet,
@@ -77,6 +81,7 @@ import type {
   IDocTableCellProperties,
   IDocTableRowLoopConfig,
   IDocTabStop,
+  IDocTermIndexBlock,
   IDocTitleProperties,
   IDocTrackRevision,
 } from '../types/doc-sdt';
@@ -155,6 +160,10 @@ import {
   writeDocTemplateMetadataToSnapshot,
 } from '../utils/doc-sdt-utils';
 import {
+  listDocIndexEntries,
+  parseXeFieldInstrText,
+} from '../utils/doc-live-formula-and-index';
+import {
   attachDrawingMetaRangeOnBody,
   listDocBookmarks,
   listDocCallouts,
@@ -165,21 +174,37 @@ import {
   listLiveLatexFormulas,
   resolveTableHeaderRowCount,
 } from '../utils/doc-v204-enhancements';
+import {
+  decryptDocxBytes,
+  DocxImportError,
+  type DocxImportErrorCode,
+  encryptDocxBytes,
+  type IDocxEncryptionOptions,
+  isEncryptedDocxBytes,
+} from './docx-encryption';
 
-export type DocxImportErrorCode =
-  | 'INVALID_ZIP'
-  | 'MISSING_DOCUMENT_XML'
-  | 'DECOMPRESSION_UNSUPPORTED'
-  | 'CORRUPT_ARCHIVE';
+export {
+  decryptDocxBytes,
+  DocxImportError,
+  type DocxImportErrorCode,
+  encryptDocxBytes,
+  type IDocxEncryptionOptions,
+  isEncryptedDocxBytes,
+};
 
-export class DocxImportError extends Error {
-  readonly code: DocxImportErrorCode;
+export interface IDocxExportOptions {
+  signatureImageDataUrl?: string;
+  watermarkLayer?: 'behind' | 'front';
+  watermarkText?: string;
+  imageWatermarkDataUrl?: string;
+  password?: string;
+  encryptionOptions?: IDocxEncryptionOptions;
+  data?: Record<string, unknown>;
+}
 
-  constructor(code: DocxImportErrorCode, message: string) {
-    super(message);
-    this.name = 'DocxImportError';
-    this.code = code;
-  }
+export interface IDocxParseOptions {
+  title?: string;
+  password?: string;
 }
 
 export interface IDocxImportReport {
@@ -1028,6 +1053,20 @@ function serializeSpanToRunsAndSdtXml(
     (r) =>
       ((r.properties as any)?.yudaoBlockKind === 'docField' ||
         typeof (r.properties as any)?.fieldInstr === 'string') &&
+      (r.properties as any)?.yudaoBlockKind !== 'indexEntry' &&
+      (r.properties as any)?.yudaoBlockKind !== 'termIndex' &&
+      r.startIndex >= spanStart &&
+      r.endIndex < spanEndExclusive
+  );
+  const indexEntryRanges = (body.customRanges ?? []).filter(
+    (r) =>
+      (r.properties as any)?.yudaoBlockKind === 'indexEntry' &&
+      r.startIndex >= spanStart &&
+      r.endIndex < spanEndExclusive
+  );
+  const inlineFmlRangesInSpan = (body.customRanges ?? []).filter(
+    (r) =>
+      (r.properties as any)?.yudaoBlockKind === 'inlineFormula' &&
       r.startIndex >= spanStart &&
       r.endIndex < spanEndExclusive
   );
@@ -1133,6 +1172,36 @@ function serializeSpanToRunsAndSdtXml(
         );
       }
       cursor = noteAtCursor.endIndex + 1;
+      continue;
+    }
+
+    const xeAtCursor = indexEntryRanges.find((r) => r.startIndex === cursor);
+    if (xeAtCursor) {
+      const xeProps = (xeAtCursor.properties ?? {}) as Record<string, any>;
+      const xeInstr = String(
+        xeProps.fieldInstr || xeProps.indexEntry?.instrText || 'XE ""'
+      ).trim();
+      innerXml.push(
+        `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>` +
+          `<w:r><w:rPr><w:vanish/></w:rPr><w:instrText xml:space="preserve"> ${escapeXml(xeInstr)} </w:instrText></w:r>` +
+          `<w:r><w:rPr><w:vanish/></w:rPr><w:fldChar w:fldCharType="end"/></w:r>`
+      );
+      cursor = xeAtCursor.endIndex + 1;
+      continue;
+    }
+
+    const inlineFmlAtCursor = inlineFmlRangesInSpan.find((r) => r.startIndex === cursor);
+    if (inlineFmlAtCursor) {
+      const fmlSpec = ((inlineFmlAtCursor.properties as any)?.spec ?? {}) as Partial<IDocInlineFormula>;
+      const fmlInstr = String(fmlSpec.formula || '=0').trim();
+      const fmlValText = stream
+        .slice(inlineFmlAtCursor.startIndex, inlineFmlAtCursor.endIndex + 1)
+        .replace(/[\r\n\u0000-\u001F]/g, '');
+      const fmlStyle = findStyleAtBody(body, inlineFmlAtCursor.startIndex);
+      innerXml.push(
+        `<w:fldSimple w:instr=" ${escapeXml(fmlInstr)} ">${buildRunXmlWithBreaks(fmlValText, fmlStyle)}</w:fldSimple>`
+      );
+      cursor = inlineFmlAtCursor.endIndex + 1;
       continue;
     }
 
@@ -1302,6 +1371,14 @@ function serializeSpanToRunsAndSdtXml(
       docFieldRanges
         .filter((r) => r.startIndex > cursor)
         .sort((a, b) => a.startIndex - b.startIndex)[0]?.startIndex ?? spanEndExclusive;
+    const nextIndexEntryStart =
+      indexEntryRanges
+        .filter((r) => r.startIndex > cursor)
+        .sort((a, b) => a.startIndex - b.startIndex)[0]?.startIndex ?? spanEndExclusive;
+    const nextInlineFmlStart =
+      inlineFmlRangesInSpan
+        .filter((r) => r.startIndex > cursor)
+        .sort((a, b) => a.startIndex - b.startIndex)[0]?.startIndex ?? spanEndExclusive;
     const nextNoteStart =
       noteRanges
         .filter((r) => r.startIndex > cursor)
@@ -1330,6 +1407,8 @@ function serializeSpanToRunsAndSdtXml(
       nextSdtStart,
       nextHyperlinkStart,
       nextFieldStart,
+      nextIndexEntryStart,
+      nextInlineFmlStart,
       nextNoteStart,
       nextRevStart,
       nextBmBoundary,
@@ -1555,7 +1634,7 @@ function parseOoxmlChartSpaceXml(
   widthPt: number,
   heightPt: number
 ): IDocEmbeddedChart & { id: string } {
-  const commentTypeMatch = chartXml.match(/<!--\s*yudao-chart-type:([a-zA-Z]+)\s*-->/);
+  const commentTypeMatch = chartXml.match(/<!--\s*yudao-chart-type:([a-zA-Z0-9_-]+)\s*-->/);
   let chartType: DocEmbeddedChartType = 'column';
   if (commentTypeMatch) {
     chartType = commentTypeMatch[1] as DocEmbeddedChartType;
@@ -2038,6 +2117,9 @@ function serializeStoryBodyXml(
   const tocRange = (body.customRanges ?? []).find(
     (r) => (r.properties as any)?.yudaoBlockKind === 'toc'
   );
+  const termIndexRange = (body.customRanges ?? []).find(
+    (r) => (r.properties as any)?.yudaoBlockKind === 'termIndex'
+  );
 
   const isCodeSpan = (pStart: number, pEnd: number): boolean =>
     Boolean(
@@ -2078,18 +2160,32 @@ function serializeStoryBodyXml(
   let tCursor = 0;
   let pCursor = 0;
   let tocOpen = false;
+  let termIndexOpen = false;
   const closeTocIfNeeded = () => {
-    if (!tocOpen) return;
-    blocksXml.push(
-      '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>'
-    );
-    tocOpen = false;
+    if (tocOpen) {
+      blocksXml.push(
+        '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>'
+      );
+      tocOpen = false;
+    }
+    if (termIndexOpen) {
+      blocksXml.push(
+        '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>'
+      );
+      termIndexOpen = false;
+    }
   };
   const syncTocForSpan = (spanStart: number, spanEnd: number) => {
     const inToc = Boolean(
       tocRange && spanStart >= tocRange.startIndex && spanEnd <= tocRange.endIndex + 1
     );
     if (inToc && !tocOpen) {
+      if (termIndexOpen) {
+        blocksXml.push(
+          '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>'
+        );
+        termIndexOpen = false;
+      }
       const tocProps = (tocRange?.properties as any)?.toc;
       const maxLvl = Math.max(1, Math.min(6, Number(tocProps?.maxLevel ?? 3)));
       const hidePgSwitch = tocProps?.showPageNumbers === false ? ' \\n ' : '';
@@ -2098,7 +2194,28 @@ function serializeStoryBodyXml(
       );
       tocOpen = true;
     } else if (!inToc && tocOpen) {
-      closeTocIfNeeded();
+      blocksXml.push(
+        '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>'
+      );
+      tocOpen = false;
+    }
+
+    const inTermIdx = Boolean(
+      termIndexRange && spanStart >= termIndexRange.startIndex && spanEnd <= termIndexRange.endIndex + 1
+    );
+    if (inTermIdx && !termIndexOpen) {
+      const idxProps = (termIndexRange?.properties as any)?.termIndex as Partial<IDocTermIndexBlock> | undefined;
+      const cols = idxProps?.columns === 2 ? 2 : 1;
+      const grpSwitch = idxProps?.groupByInitial === false ? '' : ' \\h &quot;A&quot;';
+      blocksXml.push(
+        `<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Index"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> INDEX \\c &quot;${cols}&quot;${grpSwitch} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r></w:p>`
+      );
+      termIndexOpen = true;
+    } else if (!inTermIdx && termIndexOpen) {
+      blocksXml.push(
+        '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>'
+      );
+      termIndexOpen = false;
     }
   };
 
@@ -2435,16 +2552,241 @@ function serializeStoryBodyXml(
  * preserving styles, numbering, headers/footers, inline images, tables (`gridSpan`, `vMerge`, `tblHeader`),
  * page breaks (`w:br w:type="page"`), document page setup, and `<w:sdt>` Structured Document Tags!
  */
+const KNOWN_DOCX_EXPORT_OPTION_KEYS = new Set([
+  'signatureImageDataUrl',
+  'watermarkLayer',
+  'watermarkText',
+  'imageWatermarkDataUrl',
+  'password',
+  'encryptionOptions',
+  'data',
+]);
+
+function resolveDocxExportArgs(
+  dataOrOptions?: Record<string, unknown> | IDocxExportOptions,
+  explicitExportOptions?: IDocxExportOptions
+): {
+  data?: Record<string, unknown>;
+  exportOptions?: IDocxExportOptions;
+} {
+  if (explicitExportOptions !== undefined) {
+    return {
+      data: dataOrOptions as Record<string, unknown> | undefined,
+      exportOptions: explicitExportOptions,
+    };
+  }
+  if (!dataOrOptions || typeof dataOrOptions !== 'object') {
+    return {};
+  }
+  const keys = Object.keys(dataOrOptions);
+  const isOptionsEnvelope =
+    keys.length > 0 &&
+    keys.every((k) => KNOWN_DOCX_EXPORT_OPTION_KEYS.has(k)) &&
+    keys.some(
+      (k) =>
+        k === 'password' ||
+        k === 'encryptionOptions' ||
+        k === 'signatureImageDataUrl' ||
+        k === 'watermarkLayer' ||
+        k === 'watermarkText' ||
+        k === 'imageWatermarkDataUrl'
+    );
+  if (isOptionsEnvelope) {
+    const opts = dataOrOptions as IDocxExportOptions;
+    return {
+      data: opts.data,
+      exportOptions: opts,
+    };
+  }
+  return {
+    data: dataOrOptions as Record<string, unknown>,
+  };
+}
+
+function buildOoxmlBibliographySourcesXml(
+  sources: IDocCitationSource[],
+  style: CitationStyle = 'GBT7714'
+): string {
+  const styleMap: Record<CitationStyle, { xsl: string; styleName: string }> = {
+    GBT7714: { xsl: '\\GB7714.XSL', styleName: 'GBT7714' },
+    APA: { xsl: '\\APASixthEditionOfficeOnline.xsl', styleName: 'APA' },
+    IEEE: { xsl: '\\IEEE2006OfficeOnline.xsl', styleName: 'IEEE' },
+    MLA: { xsl: '\\MLASeventhEditionOfficeOnline.xsl', styleName: 'MLA' },
+  };
+  const { xsl, styleName } = styleMap[style] ?? styleMap.GBT7714;
+
+  const mapSourceTypeOoxml = (src: IDocCitationSource): string => {
+    const raw = String(src.sourceType || src.type || '').trim();
+    const upper = raw.toUpperCase();
+    if (upper === 'J' || raw === 'journal' || src.journal) return 'JournalArticle';
+    if (upper === 'C' || raw === 'conference' || src.conferenceName) {
+      return 'ConferenceProceedings';
+    }
+    if (upper === 'EB/OL' || raw === 'online') return 'InternetSite';
+    if (upper === 'S' || raw === 'standard' || src.standardNumber) return 'Standard';
+    if (upper === 'R' || raw === 'report') return 'Report';
+    if (upper === 'P' || raw === 'patent') return 'Patent';
+    if (upper === 'D' || raw === 'thesis') return 'Report';
+    return 'Book';
+  };
+
+  const itemsXml = sources
+    .map((src) => {
+      const rawAuthors = (src.author ?? '')
+        .split(/\s*(?:;|；)\s*|\s*[,，、]\s*(?=[\u4e00-\u9fa5])/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const personsXml = (rawAuthors.length > 0 ? rawAuthors : [src.author || ''])
+        .map((person) => {
+          if (person.includes(',')) {
+            const [last, first] = person.split(',').map((p) => p.trim());
+            return `<b:Person><b:Last>${escapeXml(last || '')}</b:Last>${first ? `<b:First>${escapeXml(first)}</b:First>` : ''}</b:Person>`;
+          }
+          return `<b:Person><b:Last>${escapeXml(person)}</b:Last></b:Person>`;
+        })
+        .join('');
+
+      const tag = src.tag || src.id;
+      const fields: string[] = [
+        `<b:Tag>${escapeXml(tag)}</b:Tag>`,
+        `<b:SourceType>${mapSourceTypeOoxml(src)}</b:SourceType>`,
+        `<b:Guid>{${escapeXml(src.id)}}</b:Guid>`,
+        `<b:Author><b:Author><b:NameList>${personsXml}</b:NameList></b:Author></b:Author>`,
+        `<b:Title>${escapeXml(src.title || '')}</b:Title>`,
+        `<b:Year>${escapeXml(src.year || '')}</b:Year>`,
+      ];
+      if (src.journal) fields.push(`<b:JournalName>${escapeXml(src.journal)}</b:JournalName>`);
+      if (src.conferenceName) {
+        fields.push(`<b:ConferenceName>${escapeXml(src.conferenceName)}</b:ConferenceName>`);
+      }
+      if (src.publisher) fields.push(`<b:Publisher>${escapeXml(src.publisher)}</b:Publisher>`);
+      if (src.city) fields.push(`<b:City>${escapeXml(src.city)}</b:City>`);
+      if (src.volume) fields.push(`<b:Volume>${escapeXml(src.volume)}</b:Volume>`);
+      if (src.issue) fields.push(`<b:Issue>${escapeXml(src.issue)}</b:Issue>`);
+      if (src.pages) fields.push(`<b:Pages>${escapeXml(src.pages)}</b:Pages>`);
+      if (src.url) fields.push(`<b:URL>${escapeXml(src.url)}</b:URL>`);
+      if (src.accessDate) fields.push(`<b:YearAccessed>${escapeXml(src.accessDate)}</b:YearAccessed>`);
+      if (src.standardNumber) {
+        fields.push(`<b:StandardNumber>${escapeXml(src.standardNumber)}</b:StandardNumber>`);
+      }
+      if (src.doi) fields.push(`<b:DOI>${escapeXml(src.doi)}</b:DOI>`);
+
+      return `  <b:Source>${fields.join('')}</b:Source>`;
+    })
+    .join('\n');
+
+  return (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
+    `<b:Sources SelectedStyle="${escapeXml(xsl)}" StyleName="${escapeXml(styleName)}" xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography" xmlns="http://schemas.openxmlformats.org/officeDocument/2006/bibliography">\n` +
+    `${itemsXml}\n` +
+    '</b:Sources>'
+  );
+}
+
+function parseOoxmlBibliographySourcesXml(xml: string): {
+  style?: CitationStyle;
+  sources: IDocCitationSource[];
+} | null {
+  const rootMatch = xml.match(/<(?:b:)?Sources\b([^>]*)>([\s\S]*?)<\/(?:b:)?Sources>/);
+  if (!rootMatch) return null;
+  const attrs = rootMatch[1] || '';
+  const bodyXml = rootMatch[2] || '';
+
+  const rawSelected = unescapeXml(
+    attrs.match(/\bStyleName="([^"]*)"/)?.[1] ||
+      attrs.match(/\bSelectedStyle="([^"]*)"/)?.[1] ||
+      ''
+  ).toUpperCase();
+  let style: CitationStyle | undefined;
+  if (rawSelected.includes('7714') || rawSelected.includes('GB')) style = 'GBT7714';
+  else if (rawSelected.includes('IEEE')) style = 'IEEE';
+  else if (rawSelected.includes('MLA')) style = 'MLA';
+  else if (rawSelected.includes('APA')) style = 'APA';
+
+  const readTag = (srcXml: string, tagName: string): string | undefined => {
+    const m = srcXml.match(
+      new RegExp(`<(?:b:)?${tagName}\\b[^>]*>([\\s\\S]*?)<\\/(?:b:)?${tagName}>`)
+    );
+    return m ? unescapeXml(m[1].trim()) : undefined;
+  };
+
+  const sources: IDocCitationSource[] = [];
+  for (const sm of bodyXml.matchAll(/<(?:b:)?Source\b[^>]*>([\s\S]*?)<\/(?:b:)?Source>/g)) {
+    const sInner = sm[1] || '';
+    const tag = readTag(sInner, 'Tag');
+    const guidRaw = readTag(sInner, 'Guid')?.replace(/^\{|\}$/g, '');
+    const id = guidRaw || tag || `cit_${generateRandomId(6)}`;
+    const ooxmlType = (readTag(sInner, 'SourceType') || '').toLowerCase();
+
+    const persons: string[] = [];
+    for (const pm of sInner.matchAll(/<(?:b:)?Person\b[^>]*>([\s\S]*?)<\/(?:b:)?Person>/g)) {
+      const pInner = pm[1] || '';
+      const last = readTag(pInner, 'Last') || '';
+      const first = readTag(pInner, 'First') || '';
+      const full = first ? `${last}, ${first}` : last;
+      if (full.trim()) persons.push(full.trim());
+    }
+    const corporate = readTag(sInner, 'Corporate');
+    const author =
+      persons.length > 0
+        ? persons.every((p) => /[\u4e00-\u9fa5]/.test(p) && !p.includes(','))
+          ? persons.join(', ')
+          : persons.join('; ')
+        : corporate || '佚名';
+
+    const title = readTag(sInner, 'Title') || '';
+    const year = readTag(sInner, 'Year') || '';
+    const journal = readTag(sInner, 'JournalName');
+    const conferenceName = readTag(sInner, 'ConferenceName');
+    const publisher = readTag(sInner, 'Publisher');
+    const city = readTag(sInner, 'City');
+    const volume = readTag(sInner, 'Volume');
+    const issue = readTag(sInner, 'Issue');
+    const pages = readTag(sInner, 'Pages');
+    const url = readTag(sInner, 'URL');
+    const accessDate = readTag(sInner, 'YearAccessed');
+    const standardNumber = readTag(sInner, 'StandardNumber');
+    const doi = readTag(sInner, 'DOI');
+
+    let sourceType: IDocCitationSource['sourceType'];
+    if (ooxmlType === 'journalarticle') sourceType = 'journal';
+    else if (ooxmlType === 'conferenceproceedings') sourceType = 'conference';
+    else if (ooxmlType === 'internetsite') sourceType = 'online';
+    else if (ooxmlType === 'standard') sourceType = 'standard';
+    else if (ooxmlType === 'report') sourceType = 'report';
+    else if (ooxmlType === 'patent') sourceType = 'patent';
+    else if (ooxmlType === 'book') sourceType = 'book';
+
+    sources.push({
+      id,
+      ...(tag ? { tag } : {}),
+      author,
+      title,
+      year,
+      ...(sourceType ? { sourceType } : {}),
+      ...(journal ? { journal } : {}),
+      ...(conferenceName ? { conferenceName } : {}),
+      ...(publisher ? { publisher } : {}),
+      ...(city ? { city } : {}),
+      ...(volume ? { volume } : {}),
+      ...(issue ? { issue } : {}),
+      ...(pages ? { pages } : {}),
+      ...(url ? { url } : {}),
+      ...(accessDate ? { accessDate } : {}),
+      ...(standardNumber ? { standardNumber } : {}),
+      ...(doi ? { doi } : {}),
+    });
+  }
+
+  return { ...(style ? { style } : {}), sources };
+}
+
 export function exportDocxBytes(
   rawSnapshot: IDocumentData,
-  data?: Record<string, unknown>,
-  exportOptions?: {
-    signatureImageDataUrl?: string;
-    watermarkLayer?: 'behind' | 'front';
-    watermarkText?: string;
-    imageWatermarkDataUrl?: string;
-  }
+  dataOrOptions?: Record<string, unknown> | IDocxExportOptions,
+  explicitExportOptions?: IDocxExportOptions
 ): Uint8Array {
+  const { data, exportOptions } = resolveDocxExportArgs(dataOrOptions, explicitExportOptions);
   const evaluatedSnapshot = evaluateDocTableFormulas(
     data ? fillDatasetIntoDocSnapshot(rawSnapshot, data) : rawSnapshot
   );
@@ -2937,13 +3279,26 @@ export function exportDocxBytes(
         resolvedFooters.some((f) => f.slot === 'even')));
 
   const liveDocFields = listDocFields(snapshot);
+  const liveIndexEntries = listDocIndexEntries(snapshot);
   const hasTocField = Boolean(
-    (body.customRanges ?? []).some((r) => (r.properties as any)?.yudaoBlockKind === 'toc')
+    (body.customRanges ?? []).some(
+      (r) =>
+        (r.properties as any)?.yudaoBlockKind === 'toc' ||
+        (r.properties as any)?.yudaoBlockKind === 'termIndex'
+    )
   );
   const hasTableFormulaField = Boolean(
-    (body.customRanges ?? []).some((r) => (r.properties as any)?.yudaoBlockKind === 'tableFormulaField')
+    (body.customRanges ?? []).some(
+      (r) =>
+        (r.properties as any)?.yudaoBlockKind === 'tableFormulaField' ||
+        (r.properties as any)?.yudaoBlockKind === 'inlineFormula'
+    )
   );
-  const wantUpdateFields = liveDocFields.length > 0 || hasTocField || hasTableFormulaField;
+  const wantUpdateFields =
+    liveDocFields.length > 0 ||
+    liveIndexEntries.length > 0 ||
+    hasTocField ||
+    hasTableFormulaField;
   const wantAutoHyphenation = Boolean(exportMeta.printConfig?.autoHyphenation);
   const wantGutterAtTop = exportMeta.printConfig?.gutterPosition === 'top';
   const fnSettings = exportMeta.noteSettings?.footnote;
@@ -3254,6 +3609,9 @@ export function exportDocxBytes(
     liveCaptions.length > 0 ||
     liveCrossRefs.length > 0 ||
     liveCitations.length > 0 ||
+    Boolean(templateMeta.citationStyle) ||
+    liveIndexEntries.length > 0 ||
+    Boolean(templateMeta.termIndexConfig) ||
     Boolean(templateMeta.buildingBlocks?.length) ||
     liveAreas.length > 0 ||
     Boolean(liveMainBadge) ||
@@ -3302,6 +3660,9 @@ export function exportDocxBytes(
         captions: liveCaptions,
         crossRefs: liveCrossRefs,
         citationSources: liveCitations,
+        citationStyle: templateMeta.citationStyle,
+        indexEntries: liveIndexEntries,
+        termIndexConfig: templateMeta.termIndexConfig,
         buildingBlocks: templateMeta.buildingBlocks,
         imageTransforms: templateMeta.imageTransforms,
         printConfig: templateMeta.printConfig,
@@ -3855,6 +4216,23 @@ ${extraNumsXml ? `${extraNumsXml}\n` : ''}</w:numbering>`;
     });
   }
 
+  // Emit standard Word `<b:Sources>` Bibliography CustomXML part when citation sources exist
+  if (liveCitations.length > 0) {
+    relEntries.push({
+      id: 'rIdBibliographyXml',
+      type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml',
+      target: '../customXml/itemBibliography.xml',
+    });
+    contentTypeOverrides += `\n  <Override PartName="/customXml/itemBibliography.xml" ContentType="application/xml"/>`;
+    extraZipFiles.push({
+      name: 'customXml/itemBibliography.xml',
+      content: buildOoxmlBibliographySourcesXml(
+        liveCitations,
+        templateMeta.citationStyle ?? 'GBT7714'
+      ),
+    });
+  }
+
   const imageDefaultsXml = Array.from(imageExts.entries())
     .map(([ext, mime]) => `\n  <Default Extension="${ext}" ContentType="${mime}"/>`)
     .join('');
@@ -3880,7 +4258,7 @@ ${extraNumsXml ? `${extraNumsXml}\n` : ''}</w:numbering>`;
     .join('\n  ')}
 </Relationships>`;
 
-  return packStoreZip([
+  const plainZipBytes = packStoreZip([
     { name: '[Content_Types].xml', content: contentTypesXml },
     { name: '_rels/.rels', content: rootRelsXml },
     { name: 'word/_rels/document.xml.rels', content: docRelsXml },
@@ -3889,6 +4267,15 @@ ${extraNumsXml ? `${extraNumsXml}\n` : ''}</w:numbering>`;
     { name: 'word/document.xml', content: documentXml },
     ...extraZipFiles,
   ]);
+
+  if (exportOptions?.password !== undefined) {
+    return encryptDocxBytes(
+      plainZipBytes,
+      exportOptions.password,
+      exportOptions.encryptionOptions
+    );
+  }
+  return plainZipBytes;
 }
 
 export interface IDocBatchDocxFileItem {
@@ -6086,9 +6473,14 @@ function parseParagraphXmlToBuilder(
         'TITLE',
         'COMPANY',
         'DOCPROPERTY',
+        'XE',
+        'CITATION',
       ]);
       const isPassthroughComplex =
-        upperFirstTok === 'TOC' || upperFirstTok === 'HYPERLINK';
+        upperFirstTok === 'TOC' ||
+        upperFirstTok === 'INDEX' ||
+        upperFirstTok === 'BIBLIOGRAPHY' ||
+        upperFirstTok === 'HYPERLINK';
       const isFormulaComplex = instrRaw.trim().startsWith('=');
       if (
         isDynamicPageField ||
@@ -6105,7 +6497,10 @@ function parseParagraphXmlToBuilder(
         return;
       }
       const parsedInstr = parseFieldInstrString(instrRaw);
-      const fallbackVal = resultText || (isDynamicPageField ? '1' : `{${upperFirstTok}}`);
+      const fallbackVal =
+        upperFirstTok === 'XE'
+          ? '\u200B'
+          : resultText || (isDynamicPageField ? '1' : `{${upperFirstTok}}`);
       outSegs.push({
         docField: {
           fieldType: parsedInstr.fieldType,
@@ -6161,8 +6556,12 @@ function parseParagraphXmlToBuilder(
             const txt = unescapeXml(tm[3] || '');
             if (fieldDepth > 0) {
               if (fldHasSeparate) {
-                const isTocInstr = fldInstrParts.join('').trim().toUpperCase().startsWith('TOC');
-                if (isTocInstr) {
+                const curComplexUpper = fldInstrParts.join('').trim().toUpperCase();
+                const isBlockPassthroughInstr =
+                  curComplexUpper.startsWith('TOC') ||
+                  curComplexUpper.startsWith('INDEX') ||
+                  curComplexUpper.startsWith('BIBLIOGRAPHY');
+                if (isBlockPassthroughInstr) {
                   if (txt) outSegs.push(runStyle ? { text: txt, style: runStyle } : txt);
                 } else if (txt) {
                   fldResultParts.push(txt);
@@ -6175,7 +6574,14 @@ function parseParagraphXmlToBuilder(
               outSegs.push(runStyle ? { text: txt, style: runStyle } : txt);
             }
           } else if (fullTok.startsWith('<w:tab')) {
-            if (fieldDepth === 0 || (fldHasSeparate && fldInstrParts.join('').trim().toUpperCase().startsWith('TOC'))) {
+            const curTabUpper = fldInstrParts.join('').trim().toUpperCase();
+            if (
+              fieldDepth === 0 ||
+              (fldHasSeparate &&
+                (curTabUpper.startsWith('TOC') ||
+                  curTabUpper.startsWith('INDEX') ||
+                  curTabUpper.startsWith('BIBLIOGRAPHY')))
+            ) {
               outSegs.push({ tab: true });
             }
           } else if (fullTok.startsWith('<w:br')) {
@@ -6187,9 +6593,12 @@ function parseParagraphXmlToBuilder(
         continue;
       }
 
+      const outerComplexUpper = fldInstrParts.join('').trim().toUpperCase();
       if (
         fieldDepth > 0 &&
-        !fldInstrParts.join('').trim().toUpperCase().startsWith('TOC')
+        !outerComplexUpper.startsWith('TOC') &&
+        !outerComplexUpper.startsWith('INDEX') &&
+        !outerComplexUpper.startsWith('BIBLIOGRAPHY')
       ) {
         if (fldHasSeparate) {
           const innerTexts = Array.from(
@@ -6849,14 +7258,44 @@ function scanUnsupportedDocxFeatures(
   return warnings;
 }
 
+function resolveDocxParseArgs(
+  titleOrOptions?: string | IDocxParseOptions,
+  explicitOptions?: IDocxParseOptions
+): {
+  title: string;
+  options?: IDocxParseOptions;
+} {
+  if (typeof titleOrOptions === 'string') {
+    return {
+      title: titleOrOptions || explicitOptions?.title || 'Imported Word Document',
+      options: explicitOptions,
+    };
+  }
+  if (titleOrOptions && typeof titleOrOptions === 'object') {
+    return {
+      title: titleOrOptions.title || 'Imported Word Document',
+      options: titleOrOptions,
+    };
+  }
+  return {
+    title: explicitOptions?.title || 'Imported Word Document',
+    options: explicitOptions,
+  };
+}
+
 /**
  * Pure-frontend `.docx` parser returning both Univer `IDocumentData` and an explicit loss/warning manifest.
- * Throws `DocxImportError` instead of silently returning placeholder documents when archive/compression fails!
+ * Throws `DocxImportError` instead of silently returning placeholder documents when archive/compression/decryption fails!
  */
 export async function parseDocxBytesWithReport(
-  bytes: Uint8Array,
-  title = 'Imported Word Document'
+  rawBytes: Uint8Array,
+  titleOrOptions?: string | IDocxParseOptions,
+  explicitOptions?: IDocxParseOptions
 ): Promise<IDocxImportReport> {
+  const { title, options: parseOptions } = resolveDocxParseArgs(titleOrOptions, explicitOptions);
+  const bytes = isEncryptedDocxBytes(rawBytes)
+    ? decryptDocxBytes(rawBytes, parseOptions?.password ?? '')
+    : rawBytes;
   const entries = await extractAllDocxZipEntries(bytes);
   const decoder = new TextDecoder();
   const docXmlBytes = entries.get('word/document.xml');
@@ -7038,6 +7477,13 @@ export async function parseDocxBytesWithReport(
     endTopParaIdx: number;
     maxLevel: number;
     showPageNumbers: boolean;
+  } | null;
+  let detectedTermIndexSpan = null as {
+    startTopParaIdx: number;
+    endTopParaIdx: number;
+    columns: 1 | 2;
+    groupByInitial: boolean;
+    instrText: string;
   } | null;
 
   // ECMA-376 §17.4.42 / Word Normal Table default cell margins: top/bottom = 0, start/end = 108 dxa (5.4 pt)
@@ -7874,6 +8320,10 @@ export async function parseDocxBytesWithReport(
             allowTocDetection &&
             (/<w:docPartGallery\s[^>]*w:val="Table of Contents"/i.test(item.xml) ||
               /\bTOC\s+\\o\b/.test(item.xml));
+          const isTermIndexSdt =
+            allowTocDetection &&
+            (/<w:docPartGallery\s[^>]*w:val="Index"/i.test(item.xml) ||
+              /\bINDEX\s+\\c\b/i.test(item.xml));
           const cStart = item.xml.match(/<w:sdtContent(?=[\s>])[^>]*>/);
           const cEnd = item.xml.lastIndexOf('</w:sdtContent>');
           const innerContent =
@@ -7910,6 +8360,39 @@ export async function parseDocxBytesWithReport(
                 endTopParaIdx: topLevelParaCounter - 1,
                 maxLevel: maxLvl,
                 showPageNumbers: !hidePg,
+              };
+            }
+          } else if (isTermIndexSdt) {
+            const innerBlocks = tokenizeBodyTopLevelBlocks(innerContent);
+            const colMatch = item.xml.match(/INDEX[\s\S]*?\\c\s+(?:&quot;|")?(\d+)/i);
+            const cols: 1 | 2 = colMatch && Number(colMatch[1]) === 2 ? 2 : 1;
+            const hasGroupSwitch = /\\h\b/i.test(item.xml);
+            const startIdx = topLevelParaCounter;
+            for (const ib of innerBlocks) {
+              if (ib.tag !== 'p') continue;
+              if (/<w:fldChar\b/.test(ib.xml) && !/<w:t(?=[\s>])/.test(ib.xml)) {
+                continue;
+              }
+              storyBlocks.push(
+                parseParagraphXmlToBuilder(
+                  ib.xml,
+                  storyRelsMap,
+                  entries,
+                  collectedDrawings,
+                  storyInlineQueue,
+                  warningsCounter,
+                  numCtx
+                )
+              );
+              topLevelParaCounter++;
+            }
+            if (topLevelParaCounter > startIdx) {
+              detectedTermIndexSpan = {
+                startTopParaIdx: startIdx,
+                endTopParaIdx: topLevelParaCounter - 1,
+                columns: cols,
+                groupByInitial: hasGroupSwitch,
+                instrText: `INDEX \\c "${cols}"${hasGroupSwitch ? ' \\h "A"' : ''}`,
               };
             }
           } else {
@@ -8166,6 +8649,52 @@ export async function parseDocxBytesWithReport(
         properties: {
           yudaoBlockKind: 'toc',
           toc: xmlTocConfig,
+        },
+      });
+      docData.body.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+    }
+  }
+
+  let xmlTermIndexConfig: IDocTermIndexBlock | undefined;
+  if (detectedTermIndexSpan && docData.body?.paragraphs?.length) {
+    const tblRanges = docData.body.tables ?? [];
+    const topParas = [...docData.body.paragraphs]
+      .filter((p) => !tblRanges.some((tb) => p.startIndex >= tb.startIndex && p.startIndex < tb.endIndex))
+      .sort((a, b) => a.startIndex - b.startIndex);
+    const firstP = topParas[detectedTermIndexSpan.startTopParaIdx];
+    const prevP =
+      detectedTermIndexSpan.startTopParaIdx > 0
+        ? topParas[detectedTermIndexSpan.startTopParaIdx - 1]
+        : undefined;
+    const lastP = topParas[Math.min(detectedTermIndexSpan.endTopParaIdx, topParas.length - 1)];
+    if (firstP && lastP) {
+      const idxStart = prevP ? prevP.startIndex + 1 : 0;
+      const idxEnd = Math.max(idxStart, lastP.startIndex - 1);
+      const rawBlockText = docData.body.dataStream.slice(idxStart, idxEnd + 1);
+      const lines = rawBlockText
+        .split(DataStreamTreeTokenType.PARAGRAPH)
+        .map((ln) => ln.replace(/[\r\n\u0000-\u001F]/g, ''));
+      const idxId = `idx_${generateRandomId(6)}`;
+      xmlTermIndexConfig = {
+        id: idxId,
+        title: (lines[0] || '').trim() || '术语索引',
+        columns: detectedTermIndexSpan.columns,
+        groupByInitial: detectedTermIndexSpan.groupByInitial,
+        instrText: detectedTermIndexSpan.instrText,
+        lines,
+        startIndex: idxStart,
+        endIndex: idxEnd,
+      };
+      if (!docData.body.customRanges) docData.body.customRanges = [];
+      docData.body.customRanges.push({
+        rangeId: idxId,
+        rangeType: CustomRangeType.CUSTOM,
+        startIndex: idxStart,
+        endIndex: idxEnd,
+        properties: {
+          yudaoBlockKind: 'termIndex',
+          fieldInstr: detectedTermIndexSpan.instrText,
+          termIndex: xmlTermIndexConfig,
         },
       });
       docData.body.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
@@ -8574,6 +9103,74 @@ export async function parseDocxBytesWithReport(
     }
   }
 
+  // Parse Word Bibliography `<b:Sources>` CustomXML (`customXml/itemBibliography.xml` or `customXml/*.xml`)
+  let xmlBibliographySources: IDocCitationSource[] = [];
+  let xmlBibliographyStyle: CitationStyle | undefined;
+  for (const [entryName, entryBytes] of entries.entries()) {
+    if (!entryName.toLowerCase().startsWith('customxml/') || !entryName.toLowerCase().endsWith('.xml')) {
+      continue;
+    }
+    const candidateXml = decoder.decode(entryBytes);
+    if (!/<(?:b:)?Sources\b/.test(candidateXml)) continue;
+    const parsedBib = parseOoxmlBibliographySourcesXml(candidateXml);
+    if (parsedBib && parsedBib.sources.length > 0) {
+      xmlBibliographySources = parsedBib.sources;
+      xmlBibliographyStyle = parsedBib.style;
+      break;
+    }
+  }
+
+  // Convert `XE "..."` fields into `indexEntry` customRanges & prose `=...` fields into `inlineFormula` customRanges
+  let xmlParsedIndexEntries: IDocIndexEntry[] = [];
+  const xmlParsedInlineFormulas: Record<string, IDocInlineFormula> = {};
+  if (docData.body?.customRanges?.length) {
+    const tblSpans = docData.body.tables ?? [];
+    const bodyStream = docData.body.dataStream || '';
+    for (const cr of docData.body.customRanges) {
+      const props = (cr.properties ?? {}) as Record<string, any>;
+      const instr = extractDocFieldInstruction(cr)?.trim() ?? '';
+      if (/^XE\b/i.test(instr)) {
+        const parsedXe = parseXeFieldInstrText(instr);
+        if (parsedXe) {
+          cr.properties = {
+            ...props,
+            yudaoBlockKind: 'indexEntry',
+            fieldInstr: instr,
+            indexEntry: {
+              id: cr.rangeId,
+              ...parsedXe,
+              instrText: instr,
+              pageNumber: 1,
+              startIndex: cr.startIndex,
+              endIndex: cr.endIndex,
+            },
+          };
+        }
+      } else if (
+        instr.startsWith('=') &&
+        props.yudaoBlockKind !== 'tableFormulaField' &&
+        !tblSpans.some((tb) => cr.startIndex >= tb.startIndex && cr.endIndex < tb.endIndex)
+      ) {
+        const valStr = bodyStream
+          .slice(cr.startIndex, cr.endIndex + 1)
+          .replace(/[\r\n\u0000-\u001F]/g, '');
+        const fmlEntry: IDocInlineFormula = {
+          id: cr.rangeId,
+          formula: instr,
+          value: valStr,
+          startIndex: cr.startIndex,
+          endIndex: cr.endIndex,
+        };
+        cr.properties = {
+          yudaoBlockKind: 'inlineFormula',
+          spec: fmlEntry,
+        };
+        xmlParsedInlineFormulas[cr.rangeId] = fmlEntry;
+      }
+    }
+    xmlParsedIndexEntries = listDocIndexEntries(docData);
+  }
+
   // Collect XML-parsed OOXML charts (`word/charts/chart*.xml`), SmartArt SVGs, imageTransforms & paragraph-level metadata
   const xmlParsedCharts: Record<string, IDocEmbeddedChart & { id: string }> = {};
   const xmlParsedSmartArts: Record<string, IDocSmartArtSpec & { id: string }> = {};
@@ -8851,6 +9448,11 @@ export async function parseDocxBytesWithReport(
     Object.keys(xmlParsedSmartArts).length > 0 ||
     xmlParsedCaptions.length > 0 ||
     xmlParsedCrossRefs.length > 0 ||
+    xmlBibliographySources.length > 0 ||
+    Boolean(xmlBibliographyStyle) ||
+    xmlParsedIndexEntries.length > 0 ||
+    Object.keys(xmlParsedInlineFormulas).length > 0 ||
+    Boolean(xmlTermIndexConfig) ||
     Object.keys(xmlMiniSheets).length > 0 ||
     Boolean(xmlTocConfig)
   ) {
@@ -8858,13 +9460,23 @@ export async function parseDocxBytesWithReport(
     const cleanedDocFields = baseMeta.docFields
       ? Object.fromEntries(
           Object.entries(baseMeta.docFields).filter(
-            ([, f]) => !String(f?.instrText || '').trim().startsWith('=')
+            ([, f]) => {
+              const ins = String(f?.instrText || '').trim();
+              return !ins.startsWith('=') && !/^XE\b/i.test(ins);
+            }
           )
         )
       : undefined;
     writeDocTemplateMetadataToSnapshot(docData, {
       ...baseMeta,
       ...(cleanedDocFields !== undefined ? { docFields: cleanedDocFields } : {}),
+      ...(Object.keys(xmlParsedInlineFormulas).length > 0
+        ? { inlineFormulas: { ...(baseMeta.inlineFormulas ?? {}), ...xmlParsedInlineFormulas } }
+        : {}),
+      ...(xmlBibliographySources.length > 0 ? { citationSources: xmlBibliographySources } : {}),
+      ...(xmlBibliographyStyle ? { citationStyle: xmlBibliographyStyle } : {}),
+      ...(xmlParsedIndexEntries.length > 0 ? { indexEntries: xmlParsedIndexEntries } : {}),
+      ...(xmlTermIndexConfig ? { termIndexConfig: xmlTermIndexConfig } : {}),
       ...(Object.keys(xmlParsedCharts).length > 0
         ? { docCharts: { ...(baseMeta.docCharts ?? {}), ...xmlParsedCharts } }
         : {}),
@@ -9322,7 +9934,26 @@ export async function parseDocxBytesWithReport(
           ...(extraMeta.crossRefs
             ? { crossRefs: curMeta.crossRefs?.length ? curMeta.crossRefs : extraMeta.crossRefs }
             : {}),
-          ...(extraMeta.citationSources ? { citationSources: extraMeta.citationSources } : {}),
+          ...(extraMeta.citationSources
+            ? {
+                citationSources: curMeta.citationSources?.length
+                  ? curMeta.citationSources
+                  : extraMeta.citationSources,
+              }
+            : {}),
+          ...(extraMeta.citationStyle || curMeta.citationStyle
+            ? { citationStyle: extraMeta.citationStyle ?? curMeta.citationStyle }
+            : {}),
+          ...(extraMeta.indexEntries
+            ? {
+                indexEntries: curMeta.indexEntries?.length
+                  ? curMeta.indexEntries
+                  : extraMeta.indexEntries,
+              }
+            : {}),
+          ...(extraMeta.termIndexConfig || curMeta.termIndexConfig
+            ? { termIndexConfig: curMeta.termIndexConfig ?? extraMeta.termIndexConfig }
+            : {}),
           ...(extraMeta.buildingBlocks ? { buildingBlocks: extraMeta.buildingBlocks } : {}),
           ...(extraMeta.imageTransforms ? { imageTransforms: { ...(curMeta.imageTransforms ?? {}), ...extraMeta.imageTransforms } } : {}),
           ...(extraMeta.printConfig ? { printConfig: { ...(curMeta.printConfig ?? {}), ...extraMeta.printConfig } } : {}),
@@ -9424,8 +10055,9 @@ export async function parseDocxBytesWithReport(
  */
 export async function parseDocxBytesToDocData(
   bytes: Uint8Array,
-  title = 'Imported Word Document'
+  titleOrOptions?: string | IDocxParseOptions,
+  explicitOptions?: IDocxParseOptions
 ): Promise<IDocumentData> {
-  const { documentData } = await parseDocxBytesWithReport(bytes, title);
+  const { documentData } = await parseDocxBytesWithReport(bytes, titleOrOptions, explicitOptions);
   return documentData;
 }

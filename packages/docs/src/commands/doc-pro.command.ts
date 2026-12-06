@@ -6,10 +6,27 @@ import {
 import { DocSelectionManagerService } from '@univerjs/docs';
 import { IDocSdtService } from '../services/doc-sdt.service';
 import type {
+  CitationStyle,
+  DocInlineFormulaFormat,
+  IDocFormulaExternalContext,
+  IDocIndexEntry,
+  IDocInlineFormula,
+  IDocInsertLiveFormulaOptions,
   IDocInsertMiniSheetSpec,
   IDocInsertQuoteSpec,
+  IDocMarkIndexEntrySpec,
   IDocMiniSheet,
+  IDocTermIndexBlock,
+  IDocTermIndexOptions,
 } from '../types/doc-sdt';
+import {
+  insertLiveFormulaIntoSnapshot,
+  insertTermIndexIntoSnapshot,
+  markDocIndexEntryInSnapshot,
+  refreshTermIndexInSnapshot,
+  removeLiveFormulaFromSnapshot,
+  updateLiveFormulaInSnapshot,
+} from '../utils/doc-live-formula-and-index';
 import {
   applyDocMarkdownShortcutInSnapshot,
   convertDocTableToTextInSnapshot,
@@ -24,9 +41,14 @@ import {
   updateSyntaxCodeBlockInSnapshot,
 } from '../utils/doc-pro-enhancements';
 import {
+  refreshCitationsAndBibliographyInSnapshot,
+  setDocCitationStyleInSnapshot,
+} from '../utils/doc-smartart-and-fields';
+import {
   readDocTemplateMetadataFromSnapshot,
   writeDocTemplateMetadataToSnapshot,
 } from '../utils/doc-sdt-utils';
+import { recalculateInlineFormulasInPlace } from '../utils/doc-v204-enhancements';
 import {
   executeBodyUpdateViaRichTextMutation,
   getTargetDocModel,
@@ -531,6 +553,361 @@ export const RecalculateDocTableFormulasCommand: ICommand<IRecalculateDocTableFo
   },
 };
 
+// ============================================================================
+// 6. Live Document Formulas, Multi-Standard Citations & Term Index Commands
+// ============================================================================
+
+export interface IInsertDocLiveFormulaCommandParams {
+  unitId?: string;
+  expression: string;
+  options?: IDocInsertLiveFormulaOptions;
+  onInserted?: (entry: IDocInlineFormula) => void;
+}
+
+export const InsertDocLiveFormulaCommand: ICommand<IInsertDocLiveFormulaCommandParams> = {
+  id: 'yudao-docs.command.insert-live-formula',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.expression?.trim()) return false;
+    const docModel = getTargetDocModel(accessor, params.unitId);
+    const prevBody = docModel?.getSnapshot().body;
+    if (!docModel || !prevBody) return false;
+    const unitId = docModel.getUnitId();
+    const sdtService = accessor.get(IDocSdtService);
+    if (sdtService.getDocMode(unitId) === 'view') return false;
+
+    const offset = resolveActiveInsertOffset(accessor, prevBody, params.options?.offset);
+    const prevSnap = Tools.deepClone(docModel.getSnapshot());
+    const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+    const workingSnap = Tools.deepClone(prevSnap);
+    writeDocTemplateMetadataToSnapshot(workingSnap, prevMeta);
+
+    const inserted = insertLiveFormulaIntoSnapshot(workingSnap, params.expression, {
+      ...(params.options ?? {}),
+      offset,
+    });
+    params.onInserted?.(inserted.entry);
+
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      docModel,
+      prevSnap,
+      prevMeta,
+      inserted.snapshot,
+      inserted.endOffset
+    );
+  },
+};
+
+export interface IUpdateDocLiveFormulaCommandParams {
+  unitId?: string;
+  id: string;
+  expression?: string;
+  format?: DocInlineFormulaFormat;
+  decimals?: number;
+  numberFormat?: string;
+  externalContext?: IDocFormulaExternalContext | Record<string, unknown>;
+}
+
+export const UpdateDocLiveFormulaCommand: ICommand<IUpdateDocLiveFormulaCommandParams> = {
+  id: 'yudao-docs.command.update-live-formula',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.id) return false;
+    const docModel = getTargetDocModel(accessor, params.unitId);
+    if (!docModel?.getSnapshot().body) return false;
+    const unitId = docModel.getUnitId();
+    const sdtService = accessor.get(IDocSdtService);
+    if (sdtService.getDocMode(unitId) === 'view') return false;
+
+    const prevSnap = Tools.deepClone(docModel.getSnapshot());
+    const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+    const workingSnap = Tools.deepClone(prevSnap);
+    writeDocTemplateMetadataToSnapshot(workingSnap, prevMeta);
+
+    const updated = updateLiveFormulaInSnapshot(
+      workingSnap,
+      params.id,
+      {
+        expression: params.expression,
+        format: params.format,
+        decimals: params.decimals,
+        numberFormat: params.numberFormat,
+      },
+      params.externalContext
+    );
+    if (!updated) return false;
+
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      docModel,
+      prevSnap,
+      prevMeta,
+      updated.snapshot
+    );
+  },
+};
+
+export interface IRemoveDocLiveFormulaCommandParams {
+  unitId?: string;
+  id: string;
+}
+
+export const RemoveDocLiveFormulaCommand: ICommand<IRemoveDocLiveFormulaCommandParams> = {
+  id: 'yudao-docs.command.remove-live-formula',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.id) return false;
+    const docModel = getTargetDocModel(accessor, params.unitId);
+    if (!docModel?.getSnapshot().body) return false;
+    const unitId = docModel.getUnitId();
+    const sdtService = accessor.get(IDocSdtService);
+    if (sdtService.getDocMode(unitId) === 'view') return false;
+
+    const prevSnap = Tools.deepClone(docModel.getSnapshot());
+    const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+    const workingSnap = Tools.deepClone(prevSnap);
+    writeDocTemplateMetadataToSnapshot(workingSnap, prevMeta);
+
+    const removed = removeLiveFormulaFromSnapshot(workingSnap, params.id);
+    if (!removed) return false;
+
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      docModel,
+      prevSnap,
+      prevMeta,
+      removed
+    );
+  },
+};
+
+export interface IRecalculateAllDocLiveFormulasCommandParams {
+  unitId?: string;
+  externalContext?: IDocFormulaExternalContext | Record<string, unknown>;
+}
+
+export const RecalculateAllDocLiveFormulasCommand: ICommand<IRecalculateAllDocLiveFormulasCommandParams> =
+  {
+    id: 'yudao-docs.command.recalculate-all-live-formulas',
+    type: CommandType.COMMAND,
+    handler: (accessor, params) => {
+      const docModel = getTargetDocModel(accessor, params?.unitId);
+      if (!docModel?.getSnapshot().body) return false;
+      const unitId = docModel.getUnitId();
+      const sdtService = accessor.get(IDocSdtService);
+      if (sdtService.getDocMode(unitId) === 'view') return false;
+
+      const prevSnap = Tools.deepClone(docModel.getSnapshot());
+      const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+      const workingSnap = Tools.deepClone(prevSnap);
+      writeDocTemplateMetadataToSnapshot(workingSnap, prevMeta);
+
+      recalculateInlineFormulasInPlace(
+        workingSnap,
+        params?.externalContext as Record<string, unknown> | undefined
+      );
+
+      return executeWave2SnapshotUpdateWithUndoRedo(
+        accessor,
+        docModel,
+        prevSnap,
+        prevMeta,
+        workingSnap
+      );
+    },
+  };
+
+export interface ISetDocCitationStyleCommandParams {
+  unitId?: string;
+  style: CitationStyle;
+}
+
+export const SetDocCitationStyleCommand: ICommand<ISetDocCitationStyleCommandParams> = {
+  id: 'yudao-docs.command.set-citation-style',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.style) return false;
+    const docModel = getTargetDocModel(accessor, params.unitId);
+    if (!docModel?.getSnapshot().body) return false;
+    const unitId = docModel.getUnitId();
+    const sdtService = accessor.get(IDocSdtService);
+    if (sdtService.getDocMode(unitId) === 'view') return false;
+
+    const prevSnap = Tools.deepClone(docModel.getSnapshot());
+    const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+    const workingSnap = Tools.deepClone(prevSnap);
+    writeDocTemplateMetadataToSnapshot(workingSnap, prevMeta);
+
+    const updated = setDocCitationStyleInSnapshot(workingSnap, params.style);
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      docModel,
+      prevSnap,
+      prevMeta,
+      updated
+    );
+  },
+};
+
+export interface IRefreshDocCitationsAndBibliographyCommandParams {
+  unitId?: string;
+  style?: CitationStyle;
+}
+
+export const RefreshDocCitationsAndBibliographyCommand: ICommand<IRefreshDocCitationsAndBibliographyCommandParams> =
+  {
+    id: 'yudao-docs.command.refresh-citations-and-bibliography',
+    type: CommandType.COMMAND,
+    handler: (accessor, params) => {
+      const docModel = getTargetDocModel(accessor, params?.unitId);
+      if (!docModel?.getSnapshot().body) return false;
+      const unitId = docModel.getUnitId();
+      const sdtService = accessor.get(IDocSdtService);
+      if (sdtService.getDocMode(unitId) === 'view') return false;
+
+      const prevSnap = Tools.deepClone(docModel.getSnapshot());
+      const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+      const workingSnap = Tools.deepClone(prevSnap);
+      writeDocTemplateMetadataToSnapshot(workingSnap, prevMeta);
+
+      const refreshed = refreshCitationsAndBibliographyInSnapshot(workingSnap, params?.style);
+      return executeWave2SnapshotUpdateWithUndoRedo(
+        accessor,
+        docModel,
+        prevSnap,
+        prevMeta,
+        refreshed
+      );
+    },
+  };
+
+export interface IMarkDocIndexEntryCommandParams {
+  unitId?: string;
+  spec: IDocMarkIndexEntrySpec;
+  onMarked?: (entry: IDocIndexEntry) => void;
+}
+
+export const MarkDocIndexEntryCommand: ICommand<IMarkDocIndexEntryCommandParams> = {
+  id: 'yudao-docs.command.mark-index-entry',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.spec?.term?.trim()) return false;
+    const docModel = getTargetDocModel(accessor, params.unitId);
+    const prevBody = docModel?.getSnapshot().body;
+    if (!docModel || !prevBody) return false;
+    const unitId = docModel.getUnitId();
+    const sdtService = accessor.get(IDocSdtService);
+    if (sdtService.getDocMode(unitId) === 'view') return false;
+
+    const offset =
+      params.spec.offset !== undefined
+        ? params.spec.offset
+        : resolveActiveInsertOffset(accessor, prevBody);
+    const prevSnap = Tools.deepClone(docModel.getSnapshot());
+    const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+    const workingSnap = Tools.deepClone(prevSnap);
+    writeDocTemplateMetadataToSnapshot(workingSnap, prevMeta);
+
+    const marked = markDocIndexEntryInSnapshot(workingSnap, {
+      ...params.spec,
+      offset,
+    });
+    if (!marked) return false;
+    params.onMarked?.(marked.entry);
+
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      docModel,
+      prevSnap,
+      prevMeta,
+      marked.snapshot,
+      marked.endOffset
+    );
+  },
+};
+
+export interface IInsertDocTermIndexCommandParams {
+  unitId?: string;
+  options?: IDocTermIndexOptions;
+  onInserted?: (block: IDocTermIndexBlock) => void;
+}
+
+export const InsertDocTermIndexCommand: ICommand<IInsertDocTermIndexCommandParams> = {
+  id: 'yudao-docs.command.insert-term-index',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const docModel = getTargetDocModel(accessor, params?.unitId);
+    const prevBody = docModel?.getSnapshot().body;
+    if (!docModel || !prevBody) return false;
+    const unitId = docModel.getUnitId();
+    const sdtService = accessor.get(IDocSdtService);
+    if (sdtService.getDocMode(unitId) === 'view') return false;
+
+    const hasExisting = (prevBody.customRanges ?? []).some(
+      (r) => (r.properties as any)?.yudaoBlockKind === 'termIndex'
+    );
+    const offset =
+      params?.options?.offset === undefined && hasExisting
+        ? undefined
+        : resolveActiveInsertOffset(accessor, prevBody, params?.options?.offset);
+    const prevSnap = Tools.deepClone(docModel.getSnapshot());
+    const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+    const workingSnap = Tools.deepClone(prevSnap);
+    writeDocTemplateMetadataToSnapshot(workingSnap, prevMeta);
+
+    const inserted = insertTermIndexIntoSnapshot(workingSnap, {
+      ...(params?.options ?? {}),
+      offset,
+    });
+    if (!inserted) return false;
+    params?.onInserted?.(inserted.indexBlock);
+
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      docModel,
+      prevSnap,
+      prevMeta,
+      inserted.snapshot,
+      inserted.endOffset
+    );
+  },
+};
+
+export interface IRefreshDocTermIndexCommandParams {
+  unitId?: string;
+  onRefreshed?: (block: IDocTermIndexBlock) => void;
+}
+
+export const RefreshDocTermIndexCommand: ICommand<IRefreshDocTermIndexCommandParams> = {
+  id: 'yudao-docs.command.refresh-term-index',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const docModel = getTargetDocModel(accessor, params?.unitId);
+    if (!docModel?.getSnapshot().body) return false;
+    const unitId = docModel.getUnitId();
+    const sdtService = accessor.get(IDocSdtService);
+    if (sdtService.getDocMode(unitId) === 'view') return false;
+
+    const prevSnap = Tools.deepClone(docModel.getSnapshot());
+    const prevMeta = Tools.deepClone(sdtService.getTemplateMetadata(unitId));
+    const workingSnap = Tools.deepClone(prevSnap);
+    writeDocTemplateMetadataToSnapshot(workingSnap, prevMeta);
+
+    const refreshed = refreshTermIndexInSnapshot(workingSnap);
+    if (!refreshed) return false;
+    params?.onRefreshed?.(refreshed.indexBlock);
+
+    return executeWave2SnapshotUpdateWithUndoRedo(
+      accessor,
+      docModel,
+      prevSnap,
+      prevMeta,
+      refreshed.snapshot
+    );
+  },
+};
+
 export const ALL_DOC_PRO_COMMANDS: ICommand<any>[] = [
   InsertDocBlockquoteCommand,
   SetDocParagraphHeadingCommand,
@@ -544,4 +921,13 @@ export const ALL_DOC_PRO_COMMANDS: ICommand<any>[] = [
   ConvertTableToTextCommand,
   SetDocTableCellFormulaCommand,
   RecalculateDocTableFormulasCommand,
+  InsertDocLiveFormulaCommand,
+  UpdateDocLiveFormulaCommand,
+  RemoveDocLiveFormulaCommand,
+  RecalculateAllDocLiveFormulasCommand,
+  SetDocCitationStyleCommand,
+  RefreshDocCitationsAndBibliographyCommand,
+  MarkDocIndexEntryCommand,
+  InsertDocTermIndexCommand,
+  RefreshDocTermIndexCommand,
 ];

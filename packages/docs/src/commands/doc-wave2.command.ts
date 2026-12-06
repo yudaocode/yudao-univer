@@ -17,6 +17,7 @@ import {
 import { RichTextEditingMutation } from '@univerjs/docs';
 import { IDocSdtService } from '../services/doc-sdt.service';
 import type {
+  CitationStyle,
   DocCaptionCategory,
   DocCrossRefDisplayMode,
   DocFieldType,
@@ -1162,19 +1163,25 @@ export const CombineDocRevisionsCommand: ICommand<ICombineDocRevisionsCommandPar
 
 export interface IInsertDocCitationCommandParams {
   unitId?: string;
-  source: IDocCitationSource;
+  source: IDocCitationSource | IDocCitationSource[];
   offset?: number;
+  style?: CitationStyle;
+  page?: string | number;
 }
 
 export const InsertDocCitationCommand: ICommand<IInsertDocCitationCommandParams> = {
   id: 'yudao-docs.command.insert-doc-citation',
   type: CommandType.COMMAND,
   handler: (accessor, params) => {
-    if (!params?.source?.id || !params.source.title) return false;
+    const firstSrc = Array.isArray(params?.source) ? params.source[0] : params?.source;
+    if (!params || !firstSrc?.id || !firstSrc.title) return false;
     const ctx = prepareWorkingSnapshot(accessor, params.unitId);
     if (!ctx) return false;
     const offset = resolveActiveInsertOffset(accessor, ctx.workingSnap.body!, params.offset);
-    const inserted = insertCitationIntoSnapshot(ctx.workingSnap, params.source, offset);
+    const inserted = insertCitationIntoSnapshot(ctx.workingSnap, params.source, offset, {
+      style: params.style,
+      page: params.page,
+    });
     if (!inserted) return false;
     return executeWave2SnapshotUpdateWithUndoRedo(
       accessor,
@@ -1191,6 +1198,7 @@ export interface IInsertDocBibliographyCommandParams {
   unitId?: string;
   offset?: number;
   title?: string;
+  style?: CitationStyle;
 }
 
 export const InsertDocBibliographyCommand: ICommand<IInsertDocBibliographyCommandParams> = {
@@ -1199,8 +1207,19 @@ export const InsertDocBibliographyCommand: ICommand<IInsertDocBibliographyComman
   handler: (accessor, params) => {
     const ctx = prepareWorkingSnapshot(accessor, params?.unitId);
     if (!ctx) return false;
-    const offset = resolveActiveInsertOffset(accessor, ctx.workingSnap.body!, params?.offset);
-    const inserted = insertBibliographyIntoSnapshot(ctx.workingSnap, offset, params?.title);
+    const hasExistingBib = (ctx.workingSnap.body?.customRanges ?? []).some(
+      (r) => (r.properties as any)?.yudaoBlockKind === 'bibliography'
+    );
+    const offset =
+      params?.offset === undefined && hasExistingBib
+        ? undefined
+        : resolveActiveInsertOffset(accessor, ctx.workingSnap.body!, params?.offset);
+    const inserted = insertBibliographyIntoSnapshot(
+      ctx.workingSnap,
+      offset,
+      params?.title,
+      params?.style
+    );
     if (!inserted) return false;
     return executeWave2SnapshotUpdateWithUndoRedo(
       accessor,

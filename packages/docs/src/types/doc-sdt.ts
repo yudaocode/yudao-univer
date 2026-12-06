@@ -544,6 +544,8 @@ export interface IDocInlineFormula {
   formula: string;
   format?: DocInlineFormulaFormat;
   decimals?: number;
+  numberFormat?: string;
+  rawValue?: number | string | boolean | null;
   value?: string;
   startIndex?: number;
   endIndex?: number;
@@ -554,6 +556,33 @@ export interface IDocInsertInlineFormulaSpec {
   formula: string;
   format?: DocInlineFormulaFormat;
   decimals?: number;
+  numberFormat?: string;
+}
+
+export type DocExternalSheetData =
+  | Record<string, unknown>
+  | unknown[][];
+
+export type DocExternalUnitsMap = Record<
+  string,
+  Record<string, DocExternalSheetData> | unknown[][]
+>;
+
+export interface IDocFormulaExternalContext {
+  externalUnits?: DocExternalUnitsMap;
+  variables?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface IDocInsertLiveFormulaOptions {
+  id?: string;
+  offset?: number;
+  format?: DocInlineFormulaFormat;
+  decimals?: number;
+  numberFormat?: string;
+  externalUnits?: DocExternalUnitsMap;
+  variables?: Record<string, unknown>;
+  externalContext?: IDocFormulaExternalContext;
 }
 
 export type DocEmbeddedChartType =
@@ -565,7 +594,24 @@ export type DocEmbeddedChartType =
   | 'pie'
   | 'doughnut'
   | 'scatter'
-  | 'radar';
+  | 'radar'
+  | 'combo'
+  | 'funnel'
+  | 'waterfall'
+  | 'treemap'
+  | 'sunburst'
+  | 'histogram'
+  | 'boxplot'
+  | 'pareto'
+  | 'candlestick'
+  | 'sankey'
+  | 'heatmap'
+  | 'gauge'
+  | 'bubble'
+  | 'stackedColumn'
+  | 'stackedBar'
+  | 'stackedArea'
+  | 'rose';
 
 export interface IDocChartSeries {
   name: string;
@@ -886,7 +932,11 @@ export type DocFieldType =
   | 'REF'
   | 'DOCPROPERTY'
   | 'COMPANY'
-  | 'TITLE';
+  | 'TITLE'
+  | 'XE'
+  | 'INDEX'
+  | 'CITATION'
+  | 'BIBLIOGRAPHY';
 
 export interface IDocFieldContext {
   page?: number;
@@ -959,12 +1009,79 @@ export interface IDocTableOfFiguresItem {
   formattedLine: string;
 }
 
+export type CitationStyle = 'GBT7714' | 'APA' | 'IEEE' | 'MLA';
+export type DocCitationStyle = CitationStyle;
+
+export type DocCitationSourceType =
+  | 'journal'
+  | 'book'
+  | 'conference'
+  | 'online'
+  | 'standard'
+  | 'thesis'
+  | 'report'
+  | 'patent';
+
 export interface IDocCitationSource {
   id: string;
   author: string;
   title: string;
   year: string;
   publisher?: string;
+  sourceType?: DocCitationSourceType | 'J' | 'M' | 'C' | 'EB/OL' | 'S' | 'D' | 'R' | 'P';
+  type?: DocCitationSourceType | 'J' | 'M' | 'C' | 'EB/OL' | 'S' | 'D' | 'R' | 'P';
+  journal?: string;
+  conferenceName?: string;
+  volume?: string;
+  issue?: string;
+  pages?: string;
+  city?: string;
+  url?: string;
+  accessDate?: string;
+  doi?: string;
+  standardNumber?: string;
+  tag?: string;
+}
+
+export interface IDocMarkIndexEntrySpec {
+  id?: string;
+  term: string;
+  subEntry?: string;
+  crossRefSee?: string;
+  offset?: number;
+  boldPage?: boolean;
+  italicPage?: boolean;
+}
+
+export interface IDocIndexEntry {
+  id: string;
+  term: string;
+  subEntry?: string;
+  crossRefSee?: string;
+  boldPage?: boolean;
+  italicPage?: boolean;
+  instrText: string;
+  pageNumber: number;
+  startIndex: number;
+  endIndex: number;
+}
+
+export interface IDocTermIndexOptions {
+  columns?: 1 | 2;
+  title?: string;
+  groupByInitial?: boolean;
+  offset?: number;
+}
+
+export interface IDocTermIndexBlock {
+  id: string;
+  title: string;
+  columns: 1 | 2;
+  groupByInitial: boolean;
+  instrText: string;
+  lines: string[];
+  startIndex: number;
+  endIndex: number;
 }
 
 export interface IDocBuildingBlockSpec {
@@ -1051,6 +1168,12 @@ export interface IDocTemplateMetadata {
   captions?: IDocCaptionEntry[];
   /** Wave 2: Citation sources for bibliography generation */
   citationSources?: IDocCitationSource[];
+  /** Multi-standard bibliography style (`GBT7714 | APA | IEEE | MLA`) */
+  citationStyle?: CitationStyle;
+  /** Marked `XE` term index entries */
+  indexEntries?: IDocIndexEntry[];
+  /** Generated `INDEX` term index block configuration */
+  termIndexConfig?: IDocTermIndexBlock;
   /** Wave 2: Reusable building blocks library */
   buildingBlocks?: IDocBuildingBlockEntry[];
   /** Batch 3: Named document sub-regions (`Area` / `Zone`) */

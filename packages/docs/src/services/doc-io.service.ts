@@ -120,11 +120,13 @@ export interface IDocImportOptions {
   unitId?: string;
   target?: DocIoTarget;
   signal?: AbortSignal;
+  password?: string;
 }
 
 export interface IDocImportContext {
   unitId?: string;
   signal?: AbortSignal;
+  password?: string;
   defaultImport: (file: File) => Promise<Partial<IDocumentData>>;
 }
 
@@ -134,6 +136,7 @@ export interface IDocExportOptions {
   format?: DocExportFormat;
   data?: Record<string, unknown>;
   pdfOptions?: IDocPdfExportOptions;
+  password?: string;
   target?: DocIoTarget;
   signal?: AbortSignal;
 }
@@ -144,6 +147,7 @@ export interface IDocExportFromUnitOptions {
   format?: DocExportFormat;
   data?: Record<string, unknown>;
   pdfOptions?: IDocPdfExportOptions;
+  password?: string;
   target?: DocIoTarget;
   signal?: AbortSignal;
 }
@@ -564,7 +568,10 @@ export class DocIoService extends Disposable implements IDocIoService {
       if (lower.endsWith('.docx')) {
         const ab = await f.arrayBuffer();
         throwIfDocIoAborted(signal);
-        const report = await parseDocxBytesWithReport(new Uint8Array(ab), baseTitle);
+        const report = await parseDocxBytesWithReport(new Uint8Array(ab), {
+          title: baseTitle,
+          password: options?.password,
+        });
         throwIfDocIoAborted(signal);
         browserWarnings = report.warnings;
         return report.documentData;
@@ -613,6 +620,7 @@ export class DocIoService extends Disposable implements IDocIoService {
             adapter.importDoc!(file, {
               unitId: options?.unitId,
               signal,
+              password: options?.password,
               defaultImport,
             }),
           signal
@@ -665,6 +673,7 @@ export class DocIoService extends Disposable implements IDocIoService {
       unitId,
       target: options?.target,
       signal: options?.signal,
+      password: options?.password,
     });
     return res.documentData;
   }
@@ -685,6 +694,7 @@ export class DocIoService extends Disposable implements IDocIoService {
           watermarkLayer: params.pdfOptions?.watermarkLayer,
           watermarkText: params.pdfOptions?.watermarkText,
           imageWatermarkDataUrl: params.pdfOptions?.imageWatermarkDataUrl,
+          ...(params.password !== undefined ? { password: params.password } : {}),
         });
       }
       if (format === 'html') {
@@ -856,6 +866,7 @@ export class DocIoService extends Disposable implements IDocIoService {
       format: normalized.format,
       data: normalized.data,
       pdfOptions: normalized.pdfOptions,
+      password: normalized.password,
       target: normalized.target,
       signal: normalized.signal,
     });

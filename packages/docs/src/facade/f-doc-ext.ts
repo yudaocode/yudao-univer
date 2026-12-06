@@ -314,7 +314,27 @@ import {
   ToggleDocSubscriptCommand,
   ToggleDocSuperscriptCommand,
   UpdateDocHyperlinkCommand,
+  type CitationStyle,
+  getDocCitationStyleFromSnapshot,
+  type IDocFormulaExternalContext,
+  type IDocIndexEntry,
+  type IDocInsertLiveFormulaOptions,
+  type IDocMarkIndexEntrySpec,
+  type IDocTermIndexBlock,
+  type IDocTermIndexOptions,
+  InsertDocLiveFormulaCommand,
+  InsertDocTermIndexCommand,
+  listDocIndexEntries,
+  MarkDocIndexEntryCommand,
+  RecalculateAllDocLiveFormulasCommand,
+  RefreshDocCitationsAndBibliographyCommand,
+  RefreshDocTermIndexCommand,
+  SetDocCitationStyleCommand,
 } from '@yudaocode/univer-docs';
+import {
+  FDocumentFormula,
+  mergeLiveUniverSheetsIntoExternalContext,
+} from './f-doc-formula';
 
 export class FEnterpriseDoc {
   constructor(
@@ -542,12 +562,13 @@ export class FEnterpriseDoc {
 
   async importDocFileWithReport(
     file: File,
-    options?: { target?: DocIoTarget; signal?: AbortSignal }
+    options?: { target?: DocIoTarget; signal?: AbortSignal; password?: string }
   ): Promise<IDocImportOutcomeReport> {
     const outcome = await this._injector.get(IDocIoService).importDocWithReport(file, {
       unitId: this.getId(),
       target: options?.target,
       signal: options?.signal,
+      password: options?.password,
     });
     if (options?.signal?.aborted) {
       const err =
@@ -567,7 +588,7 @@ export class FEnterpriseDoc {
 
   async importDocFile(
     file: File,
-    options?: { target?: DocIoTarget; signal?: AbortSignal }
+    options?: { target?: DocIoTarget; signal?: AbortSignal; password?: string }
   ): Promise<Partial<IDocumentData>> {
     const outcome = await this.importDocFileWithReport(file, options);
     return outcome.documentData;
@@ -575,7 +596,12 @@ export class FEnterpriseDoc {
 
   async exportDocx(
     data?: Record<string, unknown>,
-    options?: { target?: DocIoTarget; signatureImageDataUrl?: string; signal?: AbortSignal }
+    options?: {
+      target?: DocIoTarget;
+      signatureImageDataUrl?: string;
+      password?: string;
+      signal?: AbortSignal;
+    }
   ): Promise<Uint8Array> {
     return this._injector.get(IDocIoService).exportDoc({
       unitId: this.getId(),
@@ -585,6 +611,7 @@ export class FEnterpriseDoc {
       pdfOptions: options?.signatureImageDataUrl
         ? { signatureImageDataUrl: options.signatureImageDataUrl }
         : undefined,
+      password: options?.password,
       target: options?.target,
       signal: options?.signal,
     });
@@ -1356,11 +1383,17 @@ export class FEnterpriseDoc {
     return this.getDocFields().find((f) => f.id === fieldId) ?? null;
   }
 
-  insertCitation(source: IDocCitationSource, offset?: number): boolean {
+  insertCitation(
+    source: IDocCitationSource | IDocCitationSource[],
+    offset?: number,
+    options?: { style?: CitationStyle; page?: string | number }
+  ): boolean {
     return this._commandService.syncExecuteCommand(InsertDocCitationCommand.id, {
       unitId: this.getId(),
       source,
       offset,
+      style: options?.style,
+      page: options?.page,
     });
   }
 
@@ -1368,11 +1401,33 @@ export class FEnterpriseDoc {
     return listDocCitations(this.save());
   }
 
-  insertBibliography(offset?: number, title?: string): boolean {
+  getCitationStyle(): CitationStyle {
+    return getDocCitationStyleFromSnapshot(this.save());
+  }
+
+  setCitationStyle(style: CitationStyle): boolean {
+    return this._commandService.syncExecuteCommand(SetDocCitationStyleCommand.id, {
+      unitId: this.getId(),
+      style,
+    });
+  }
+
+  refreshCitationsAndBibliography(style?: CitationStyle): boolean {
+    return this._commandService.syncExecuteCommand(
+      RefreshDocCitationsAndBibliographyCommand.id,
+      {
+        unitId: this.getId(),
+        style,
+      }
+    );
+  }
+
+  insertBibliography(offset?: number, title?: string, style?: CitationStyle): boolean {
     return this._commandService.syncExecuteCommand(InsertDocBibliographyCommand.id, {
       unitId: this.getId(),
       offset,
       title,
+      style,
     });
   }
 
@@ -2406,6 +2461,97 @@ export class FEnterpriseDoc {
     });
     return { dispose: () => sub.unsubscribe() };
   }
+
+  // ---- Wave 1B: First-Class `FDocumentFormula` & Cross-Unit Live Formulas + Term Index (`XE` / `INDEX`) ----
+
+  insertLiveFormula(
+    expression: string,
+    options?: IDocInsertLiveFormulaOptions
+  ): FDocumentFormula | null {
+    const id = options?.id || `lfml_${generateRandomId(6)}`;
+    const mergedExternalCtx = mergeLiveUniverSheetsIntoExternalContext(this._injector, {
+      ...(options?.externalContext ?? {}),
+      ...(options?.externalUnits ? { externalUnits: options.externalUnits } : {}),
+      ...(options?.variables ? { variables: options.variables } : {}),
+    });
+    let insertedId = id;
+    const ok = this._commandService.syncExecuteCommand(InsertDocLiveFormulaCommand.id, {
+      unitId: this.getId(),
+      expression,
+      options: {
+        ...(options ?? {}),
+        id,
+        externalContext: mergedExternalCtx,
+      },
+      onInserted: (entry: IDocInlineFormula) => {
+        insertedId = entry.id;
+      },
+    });
+    if (!ok) return null;
+    return new FDocumentFormula(insertedId, this._docModel, this._injector, this._commandService);
+  }
+
+  getLiveFormulas(): FDocumentFormula[] {
+    return listDocInlineFormulas(this.save()).map(
+      (f) => new FDocumentFormula(f.id, this._docModel, this._injector, this._commandService)
+    );
+  }
+
+  getLiveFormulaById(id: string): FDocumentFormula | null {
+    const hit = listDocInlineFormulas(this.save()).find((f) => f.id === id);
+    if (!hit) return null;
+    return new FDocumentFormula(hit.id, this._docModel, this._injector, this._commandService);
+  }
+
+  recalculateAllLiveFormulas(
+    externalContext?: IDocFormulaExternalContext | Record<string, unknown>
+  ): boolean {
+    const mergedCtx = mergeLiveUniverSheetsIntoExternalContext(this._injector, externalContext);
+    return this._commandService.syncExecuteCommand(RecalculateAllDocLiveFormulasCommand.id, {
+      unitId: this.getId(),
+      externalContext: mergedCtx,
+    });
+  }
+
+  markIndexEntry(spec: IDocMarkIndexEntrySpec): IDocIndexEntry | null {
+    let marked: IDocIndexEntry | null = null;
+    const ok = this._commandService.syncExecuteCommand(MarkDocIndexEntryCommand.id, {
+      unitId: this.getId(),
+      spec,
+      onMarked: (entry: IDocIndexEntry) => {
+        marked = entry;
+      },
+    });
+    if (!ok) return null;
+    return marked ?? this.listIndexEntries().slice(-1)[0] ?? null;
+  }
+
+  listIndexEntries(): IDocIndexEntry[] {
+    return listDocIndexEntries(this.save());
+  }
+
+  insertTermIndex(options?: IDocTermIndexOptions): IDocTermIndexBlock | null {
+    let created: IDocTermIndexBlock | null = null;
+    const ok = this._commandService.syncExecuteCommand(InsertDocTermIndexCommand.id, {
+      unitId: this.getId(),
+      options,
+      onInserted: (blk: IDocTermIndexBlock) => {
+        created = blk;
+      },
+    });
+    if (!ok) return null;
+    return created ?? this.getTemplateMetadata().termIndexConfig ?? null;
+  }
+
+  refreshTermIndex(): boolean {
+    return this._commandService.syncExecuteCommand(RefreshDocTermIndexCommand.id, {
+      unitId: this.getId(),
+    });
+  }
 }
 
-export { FEnterpriseDoc as FDocumentExtMixin };
+export {
+  FDocumentFormula,
+  FEnterpriseDoc as FDocumentExtMixin,
+  FEnterpriseDoc as FEnterpriseDocument,
+};

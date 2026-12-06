@@ -20,13 +20,18 @@ import {
   InsertDocCalloutCommand,
   InsertDocCaptionCommand,
   InsertDocChartCommand,
+  InsertDocCitationCommand,
   InsertDocCodeBlockCommand,
   InsertDocCrossRefCommand,
   InsertDocEndnoteCommand,
   InsertDocFootnoteCommand,
+  InsertDocLiveFormulaCommand,
   InsertDocMiniSheetCommand,
   InsertDocSmartArtCommand,
+  InsertDocTermIndexCommand,
+  MarkDocIndexEntryCommand,
   ReplaceDocUnitSnapshotCommand,
+  SetDocCitationStyleCommand,
   SetDocLineNumberingCommand,
   UniverDocsExtPlugin,
 } from '@yudaocode/univer-docs';
@@ -34,6 +39,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CHART_TYPE_OPTIONS,
   confirmStagedDocImport,
   DocCanvasEnhancementsHost,
   DocChartEditorModal,
@@ -942,6 +948,136 @@ describe('@yudaocode/univer-docs-ui multi-instance isolation & bundle hygiene', 
     expect(inspectorHtml).toContain('data-testid="yudao-captions-xrefs-card"');
     expect(inspectorHtml).toContain('生成图表目录');
     expect(inspectorHtml).toContain('图 1：核心业务流程图');
+
+    univer.dispose();
+  });
+
+  it('exposes 26 Pro chart types in DocChartEditorModal and renders Live Formula, Citation Style, Term Index & DOCX Password controls in DocInspectorPanel', () => {
+    expect(CHART_TYPE_OPTIONS.length).toBeGreaterThanOrEqual(24);
+    const chartOptionValues = CHART_TYPE_OPTIONS.map((o) => o.value);
+    for (const expectedType of [
+      'combo',
+      'funnel',
+      'waterfall',
+      'treemap',
+      'sunburst',
+      'histogram',
+      'boxplot',
+      'pareto',
+      'candlestick',
+      'sankey',
+      'heatmap',
+      'gauge',
+      'bubble',
+    ] as const) {
+      expect(chartOptionValues).toContain(expectedType);
+    }
+
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverRenderEnginePlugin);
+    univer.registerPlugin(UniverDocsPlugin);
+    univer.registerPlugin(UniverDocsExtPlugin);
+
+    const injector = univer.__getInjector();
+    const featureService = new DocsUIFeatureService({
+      sdtControls: true,
+      inlineFormulas: true,
+    });
+    injector.add([IDocsUIFeatureService, { useValue: featureService }]);
+
+    const docSnap = buildStructuredDocData({
+      id: 'v16220-ui-doc',
+      title: 'Pro公式引文索引加密测试',
+      blocks: [
+        { kind: 'paragraph', segments: ['季度经营摘要：'] },
+        {
+          kind: 'table',
+          tableId: 'tbl_pro_1',
+          rows: [
+            ['指标', '金额'],
+            ['云计算', '120'],
+            ['大数据', '180'],
+          ],
+        },
+      ],
+    });
+    univer.createUnit(UniverInstanceType.UNIVER_DOC, docSnap);
+    const cmd = injector.get(ICommandService);
+
+    expect(
+      cmd.syncExecuteCommand(InsertDocLiveFormulaCommand.id, {
+        unitId: 'v16220-ui-doc',
+        expression: '=SUM(Table1!B2:B3)',
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(InsertDocCitationCommand.id, {
+        unitId: 'v16220-ui-doc',
+        source: {
+          id: 'cit_ui_1',
+          author: '张三, 李四',
+          title: '分布式报表引擎设计',
+          sourceType: 'J',
+          journal: '软件学报',
+          year: '2026',
+        },
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(SetDocCitationStyleCommand.id, {
+        unitId: 'v16220-ui-doc',
+        style: 'APA',
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(MarkDocIndexEntryCommand.id, {
+        unitId: 'v16220-ui-doc',
+        spec: { term: '数据透视表' },
+      })
+    ).toBe(true);
+    expect(
+      cmd.syncExecuteCommand(InsertDocTermIndexCommand.id, {
+        unitId: 'v16220-ui-doc',
+        options: { title: '术语索引' },
+      })
+    ).toBe(true);
+
+    featureService.openChartEditor('__new__');
+    const chartModalHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocChartEditorModal)
+      )
+    );
+    expect(chartModalHtml).toContain('漏斗图 (Funnel)');
+    expect(chartModalHtml).toContain('瀑布图 (Waterfall)');
+    expect(chartModalHtml).toContain('桑基流向图 (Sankey)');
+    expect(chartModalHtml).toContain('热力矩阵图 (Heatmap)');
+    expect(chartModalHtml).toContain('仪表盘图 (Gauge)');
+    featureService.closeChartEditor();
+
+    const inspectorHtml = renderToStaticMarkup(
+      React.createElement(
+        RediContext.Provider,
+        { value: { injector } },
+        React.createElement(DocInspectorPanel)
+      )
+    );
+    expect(inspectorHtml).toContain('data-testid="yudao-live-formula-card"');
+    expect(inspectorHtml).toContain('=SUM(Table1!...)');
+    expect(inspectorHtml).toContain('=SUM(Table1!B2:B3)');
+    expect(inspectorHtml).toContain('300');
+    expect(inspectorHtml).toContain('data-testid="yudao-citations-bibliography-card"');
+    expect(inspectorHtml).toContain('data-testid="yudao-citation-style-select"');
+    expect(inspectorHtml).toContain('GB/T 7714');
+    expect(inspectorHtml).toContain('IEEE');
+    expect(inspectorHtml).toContain('data-testid="yudao-term-index-card"');
+    expect(inspectorHtml).toContain('data-testid="yudao-insert-term-index-btn"');
+    expect(inspectorHtml).toContain('插入术语索引');
+    expect(inspectorHtml).toContain('data-testid="yudao-docx-password-card"');
+    expect(inspectorHtml).toContain('data-testid="yudao-docx-password-input"');
+    expect(inspectorHtml).toContain('加密导出 .docx');
 
     univer.dispose();
   });

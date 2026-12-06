@@ -17,6 +17,7 @@ import {
 import { exportDocToPdfBytes } from '../exporter/doc-pdf-exporter';
 import { exportDocHtmlString, exportDocxBytes } from '../exporter/docx-exporter';
 import type {
+  CitationStyle,
   DocCaptionCategory,
   DocCaptionCategoryKey,
   DocCrossRefDisplayMode,
@@ -1303,6 +1304,10 @@ export function parseFieldInstrString(rawInstr: string): {
     'DOCPROPERTY',
     'COMPANY',
     'TITLE',
+    'XE',
+    'INDEX',
+    'CITATION',
+    'BIBLIOGRAPHY',
   ];
   const fieldType: DocFieldType = allowed.includes(head as DocFieldType)
     ? (head as DocFieldType)
@@ -1410,6 +1415,19 @@ function evaluateSingleFieldValue(
       }
       return `[引用:${targetKey}]`;
     }
+    case 'XE':
+      return '';
+    case 'INDEX':
+      return '术语索引';
+    case 'CITATION': {
+      const tag = (instructionArgs || '').trim().split(/\s+/)[0]?.replace(/^["']|["']$/g, '') || '';
+      const sources = listDocCitations(snapshot);
+      const style = meta.citationStyle ?? 'GBT7714';
+      const hit = sources.find((s) => s.id === tag || s.tag === tag);
+      return hit ? formatCitationMarker(sources, [hit.id], style) : '[1]';
+    }
+    case 'BIBLIOGRAPHY':
+      return '参考文献';
   }
 }
 
@@ -2615,26 +2633,318 @@ export function recalculateDocCaptionsAndCrossRefs(docData: IDocumentData): IDoc
   return docData;
 }
 
+function resolveGbt7714TypeCode(source: IDocCitationSource): string {
+  const raw = String(source.sourceType || source.type || '').trim();
+  const upper = raw.toUpperCase();
+  if (upper === 'J' || raw === 'journal') return 'J';
+  if (upper === 'M' || raw === 'book') return 'M';
+  if (upper === 'C' || raw === 'conference') return 'C';
+  if (upper === 'EB/OL' || raw === 'online') return 'EB/OL';
+  if (upper === 'S' || raw === 'standard') return 'S';
+  if (upper === 'D' || raw === 'thesis') return 'D';
+  if (upper === 'R' || raw === 'report') return 'R';
+  if (upper === 'P' || raw === 'patent') return 'P';
+
+  if (source.standardNumber) return 'S';
+  if (source.journal) return 'J';
+  if (source.conferenceName) return 'C';
+  if (source.url && !source.publisher) return 'EB/OL';
+  return 'M';
+}
+
+function hasExtendedCitationFields(source: IDocCitationSource): boolean {
+  return Boolean(
+    source.sourceType ||
+      source.type ||
+      source.journal ||
+      source.conferenceName ||
+      source.volume ||
+      source.issue ||
+      source.pages ||
+      source.city ||
+      source.url ||
+      source.accessDate ||
+      source.doi ||
+      source.standardNumber
+  );
+}
+
+function extractInTextAuthorLabel(authorStr: string, style: 'APA' | 'MLA'): string {
+  const raw = (authorStr ?? '').trim();
+  if (!raw) return 'Anon';
+
+  const hasCjk = /[\u4e00-\u9fa5]/.test(raw);
+  if (hasCjk) {
+    const parts = raw
+      .split(/[,，;；、]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (parts.length <= 1) return parts[0] || raw;
+    if (parts.length === 2) {
+      return style === 'APA' ? `${parts[0]} & ${parts[1]}` : `${parts[0]}、${parts[1]}`;
+    }
+    return `${parts[0]} 等`;
+  }
+
+  // Western author strings separated by `;` or ` and ` or `&`
+  const multiBySemiOrAnd = raw
+    .split(/\s*(?:;|&|\band\b)\s*/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const toSurname = (person: string): string => {
+    if (person.includes(',')) {
+      return person.split(',')[0].trim();
+    }
+    const words = person.split(/\s+/).filter(Boolean);
+    return words.length > 1 ? words[words.length - 1] : person;
+  };
+
+  if (multiBySemiOrAnd.length > 1) {
+    if (multiBySemiOrAnd.length === 2) {
+      return style === 'APA'
+        ? `${toSurname(multiBySemiOrAnd[0])} & ${toSurname(multiBySemiOrAnd[1])}`
+        : `${toSurname(multiBySemiOrAnd[0])} and ${toSurname(multiBySemiOrAnd[1])}`;
+    }
+    return `${toSurname(multiBySemiOrAnd[0])} et al.`;
+  }
+
+  // Single `"Last, First"` vs `"Author1, Author2"`
+  if (raw.includes(',')) {
+    const commaParts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+    if (commaParts.length === 2 && /^[A-Z]\.?$|^[A-Z][a-z]+(\s+[A-Z]\.?)?$/.test(commaParts[1])) {
+      return commaParts[0];
+    }
+    if (commaParts.length >= 3) {
+      return `${toSurname(commaParts[0])} et al.`;
+    }
+  }
+
+  return toSurname(raw);
+}
+
+function compressSortedCitationNumbers(nums: number[]): string {
+  if (nums.length === 0) return '1';
+  const sorted = Array.from(new Set(nums)).sort((a, b) => a - b);
+  const segments: string[] = [];
+  let i = 0;
+  while (i < sorted.length) {
+    let j = i;
+    while (j + 1 < sorted.length && sorted[j + 1] === sorted[j] + 1) {
+      j++;
+    }
+    const runLen = j - i + 1;
+    if (runLen >= 3) {
+      segments.push(`${sorted[i]}-${sorted[j]}`);
+    } else if (runLen === 2) {
+      segments.push(`${sorted[i]}, ${sorted[j]}`);
+    } else {
+      segments.push(String(sorted[i]));
+    }
+    i = j + 1;
+  }
+  return segments.join(', ');
+}
+
+export function formatCitationMarker(
+  sources: IDocCitationSource[],
+  citationIds: string | string[],
+  style: CitationStyle = 'GBT7714',
+  options?: { page?: string | number }
+): string {
+  const idList = Array.isArray(citationIds) ? citationIds : [citationIds];
+  const resolved = idList
+    .map((cid) => {
+      const idx = sources.findIndex((s) => s.id === cid || s.tag === cid);
+      return idx >= 0 ? { index: idx + 1, source: sources[idx] } : null;
+    })
+    .filter((x): x is { index: number; source: IDocCitationSource } => x !== null);
+
+  if (resolved.length === 0) {
+    return style === 'APA' || style === 'MLA' ? '(?)' : '[1]';
+  }
+
+  if (style === 'GBT7714' || style === 'IEEE') {
+    return `[${compressSortedCitationNumbers(resolved.map((r) => r.index))}]`;
+  }
+
+  if (style === 'APA') {
+    const parts = resolved.map(({ source }) => {
+      const authorLbl = extractInTextAuthorLabel(source.author, 'APA');
+      const yr = source.year || 'n.d.';
+      const pg = options?.page !== undefined ? `, p. ${options.page}` : '';
+      return `${authorLbl}, ${yr}${pg}`;
+    });
+    return `(${parts.join('; ')})`;
+  }
+
+  // `MLA` (`(Author 42)`)
+  const mlaParts = resolved.map(({ source }) => {
+    const authorLbl = extractInTextAuthorLabel(source.author, 'MLA');
+    const rawPage =
+      options?.page !== undefined
+        ? String(options.page).trim()
+        : source.pages
+          ? source.pages.split(/[-–—]/)[0].trim()
+          : '';
+    return rawPage ? `${authorLbl} ${rawPage}` : authorLbl;
+  });
+  return `(${mlaParts.join('; ')})`;
+}
+
+export function formatBibliographyEntry(
+  source: IDocCitationSource,
+  index: number,
+  style: CitationStyle = 'GBT7714'
+): string {
+  const num = index >= 1 ? Math.floor(index) : 1;
+  const author = (source.author ?? '').trim().replace(/\.$/, '');
+  const title = (source.title ?? '').trim().replace(/\.$/, '');
+  const year = (source.year ?? '').trim();
+  const publisher = source.publisher?.trim();
+  const journal = source.journal?.trim();
+  const conf = source.conferenceName?.trim();
+  const vol = source.volume?.trim();
+  const issue = source.issue?.trim();
+  const pages = source.pages?.trim();
+  const city = source.city?.trim();
+  const url = source.url?.trim();
+  const doi = source.doi?.trim();
+
+  if (style === 'APA') {
+    let entry = `${author}. (${year || 'n.d.'}). ${title}.`;
+    if (journal) {
+      const volIssue = vol ? `, ${vol}${issue ? `(${issue})` : ''}` : issue ? ` (${issue})` : '';
+      const pgPart = pages ? `, ${pages}` : '';
+      entry += ` ${journal}${volIssue}${pgPart}.`;
+    } else if (conf) {
+      entry += ` In ${conf}${pages ? ` (pp. ${pages})` : ''}.${publisher ? ` ${publisher}.` : ''}`;
+    } else if (publisher) {
+      entry += ` ${publisher}.`;
+    }
+    if (doi) {
+      const doiUrl = /^https?:\/\//i.test(doi) ? doi : `https://doi.org/${doi}`;
+      entry += ` ${doiUrl}`;
+    } else if (url) {
+      entry += ` ${url}`;
+    }
+    return entry;
+  }
+
+  if (style === 'IEEE') {
+    if (journal) {
+      const volPart = vol ? `, vol. ${vol}` : '';
+      const noPart = issue ? `, no. ${issue}` : '';
+      const pgPart = pages ? `, pp. ${pages}` : '';
+      return `[${num}] ${author}, "${title}," ${journal}${volPart}${noPart}${pgPart}, ${year}.`;
+    }
+    if (conf) {
+      const pgPart = pages ? `, pp. ${pages}` : '';
+      return `[${num}] ${author}, "${title}," in ${conf}${pgPart}, ${year}.`;
+    }
+    const pubPart = publisher ? `${publisher}, ` : '';
+    const pgPart = pages ? `, pp. ${pages}` : '';
+    return `[${num}] ${author}, ${title}. ${city ? `${city}: ` : ''}${pubPart}${year}${pgPart}.`;
+  }
+
+  if (style === 'MLA') {
+    if (journal) {
+      const volPart = vol ? `, vol. ${vol}` : '';
+      const noPart = issue ? `, no. ${issue}` : '';
+      const pgPart = pages ? `, pp. ${pages}` : '';
+      return `${author}. "${title}." ${journal}${volPart}${noPart}, ${year}${pgPart}.`;
+    }
+    if (conf) {
+      const pubPart = publisher ? `${publisher}, ` : '';
+      const pgPart = pages ? `, pp. ${pages}` : '';
+      return `${author}. "${title}." ${conf}, ${pubPart}${year}${pgPart}.`;
+    }
+    const pubPart = publisher ? `${publisher}, ` : '';
+    const pgPart = pages ? `, pp. ${pages}` : '';
+    return `${author}. ${title}. ${pubPart}${year}${pgPart}.`;
+  }
+
+  // Default: `GBT7714` (GB/T 7714-2015)
+  const code = resolveGbt7714TypeCode(source);
+  if (code === 'J') {
+    const jName = journal || publisher || '';
+    const volIssue = vol ? `, ${vol}${issue ? `(${issue})` : ''}` : issue ? `(${issue})` : '';
+    const pgPart = pages ? `: ${pages}` : '';
+    const venuePart = jName ? `${jName}, ${year}` : year;
+    return `[${num}] ${author}. ${title}[J]. ${venuePart}${volIssue}${pgPart}.`;
+  }
+  if (code === 'C') {
+    const confName = conf || publisher || '论文集';
+    const cityPub =
+      city && publisher && conf
+        ? `${city}: ${publisher}, `
+        : city
+          ? `${city}: `
+          : publisher && conf
+            ? `${publisher}, `
+            : '';
+    const pgPart = pages ? `: ${pages}` : '';
+    return `[${num}] ${author}. ${title}[C]//${confName}. ${cityPub}${year}${pgPart}.`;
+  }
+  if (code === 'EB/OL') {
+    const pubPart = publisher ? `${publisher}, ` : '';
+    const accPart = source.accessDate ? `[${source.accessDate}]` : '';
+    const urlPart = url ? ` ${url}.` : '';
+    return `[${num}] ${author}. ${title}[EB/OL]. ${pubPart}${year}${accPart}.${urlPart}`;
+  }
+  if (code === 'S') {
+    const stdNo = source.standardNumber ? `${source.standardNumber} ` : '';
+    const authorPart = author ? `${author}. ` : '';
+    const cityPart = city ? `${city}: ` : '';
+    const pubPart = publisher ? `${publisher}, ` : '';
+    return `[${num}] ${authorPart}${stdNo}${title}[S]. ${cityPart}${pubPart}${year}.`;
+  }
+  const cityPart = city ? `${city}: ` : '';
+  const pubPart = publisher ? `${publisher}, ` : '';
+  const pgPart = pages ? `: ${pages}` : '';
+  return `[${num}] ${author}. ${title}[${code}]. ${cityPart}${pubPart}${year}${pgPart}.`;
+}
+
+export function getDocCitationStyleFromSnapshot(
+  snapshot: Partial<IDocumentData> | null | undefined
+): CitationStyle {
+  const meta = readDocTemplateMetadataFromSnapshot(snapshot);
+  return meta.citationStyle ?? 'GBT7714';
+}
+
 export function insertCitationIntoSnapshot(
   sourceSnapshot: IDocumentData,
-  source: IDocCitationSource,
-  offset?: number
+  source: IDocCitationSource | IDocCitationSource[],
+  offset?: number,
+  options?: { style?: CitationStyle; page?: string | number }
 ): { snapshot: IDocumentData; citationIndex: number; endOffset: number } | null {
   const body = sourceSnapshot.body;
-  if (!body || !source?.id) return null;
+  const inputSources = Array.isArray(source) ? source : [source];
+  if (!body || inputSources.length === 0 || !inputSources[0]?.id) return null;
 
   const nextSnapshot = Tools.deepClone(sourceSnapshot);
   const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
   const existingSources = [...(meta.citationSources ?? [])];
-  let idx = existingSources.findIndex((s) => s.id === source.id);
-  if (idx >= 0) {
-    existingSources[idx] = Tools.deepClone(source);
-  } else {
-    existingSources.push(Tools.deepClone(source));
-    idx = existingSources.length - 1;
-  }
-  const citationNumber = idx + 1;
-  const badgeText = `[${citationNumber}]`;
+  const citationIds: string[] = [];
+  let firstIdx = 0;
+
+  inputSources.forEach((src, i) => {
+    if (!src?.id) return;
+    citationIds.push(src.id);
+    let idx = existingSources.findIndex((s) => s.id === src.id);
+    if (idx >= 0) {
+      existingSources[idx] = Tools.deepClone(src);
+    } else {
+      existingSources.push(Tools.deepClone(src));
+      idx = existingSources.length - 1;
+    }
+    if (i === 0) firstIdx = idx;
+  });
+
+  const effectiveStyle: CitationStyle = options?.style ?? meta.citationStyle ?? 'GBT7714';
+  const citationNumber = firstIdx + 1;
+  const badgeText = formatCitationMarker(existingSources, citationIds, effectiveStyle, {
+    page: options?.page,
+  });
   const insertAt = clampSafeInsertOffset(nextSnapshot.body!, offset);
 
   const spliced = spliceDocumentBodySpan(nextSnapshot.body!, insertAt, insertAt - 1, badgeText, {
@@ -2653,8 +2963,11 @@ export function insertCitationIntoSnapshot(
     endIndex: insertAt + badgeText.length - 1,
     properties: {
       yudaoBlockKind: 'citation',
-      sourceId: source.id,
+      sourceId: citationIds[0],
+      citationIds,
       citationNumber,
+      style: effectiveStyle,
+      ...(options?.page !== undefined ? { page: options.page } : {}),
     },
   });
   spliced.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
@@ -2662,6 +2975,7 @@ export function insertCitationIntoSnapshot(
 
   writeDocTemplateMetadataToSnapshot(nextSnapshot, {
     ...meta,
+    ...(options?.style ? { citationStyle: options.style } : {}),
     citationSources: existingSources,
   });
 
@@ -2682,22 +2996,38 @@ export function listDocCitations(
 export function insertBibliographyIntoSnapshot(
   sourceSnapshot: IDocumentData,
   offset?: number,
-  title?: string
+  title?: string,
+  style?: CitationStyle
 ): { snapshot: IDocumentData; lineCount: number; endOffset: number } | null {
   const body = sourceSnapshot.body;
   if (!body) return null;
 
   const nextSnapshot = Tools.deepClone(sourceSnapshot);
   const nextBody = nextSnapshot.body!;
+  const meta = readDocTemplateMetadataFromSnapshot(nextSnapshot);
   const sources = listDocCitations(nextSnapshot);
+  const effectiveStyle: CitationStyle | undefined = style ?? meta.citationStyle;
+
+  if (style && meta.citationStyle !== style) {
+    writeDocTemplateMetadataToSnapshot(nextSnapshot, {
+      ...meta,
+      citationStyle: style,
+    });
+  }
 
   const lines: string[] = [title?.trim() || '参考文献'];
   if (sources.length === 0) {
     lines.push('（暂无引文条目）');
   } else {
+    const useStandardFormatter =
+      effectiveStyle !== undefined || sources.some((src) => hasExtendedCitationFields(src));
     sources.forEach((src, idx) => {
-      const pub = src.publisher ? `${src.publisher}, ` : '';
-      lines.push(`[${idx + 1}] ${src.author}. ${src.title}. ${pub}${src.year}.`);
+      if (useStandardFormatter) {
+        lines.push(formatBibliographyEntry(src, idx + 1, effectiveStyle ?? 'GBT7714'));
+      } else {
+        const pub = src.publisher ? `${src.publisher}, ` : '';
+        lines.push(`[${idx + 1}] ${src.author}. ${src.title}. ${pub}${src.year}.`);
+      }
     });
   }
   const bibStream = lines.join(DataStreamTreeTokenType.PARAGRAPH);
@@ -2706,22 +3036,37 @@ export function insertBibliographyIntoSnapshot(
     (r) => (r.properties as any)?.yudaoBlockKind === 'bibliography'
   );
   if (existingRange && offset === undefined) {
+    const prevTitle = (existingRange.properties as any)?.title;
+    const resolvedTitle = title?.trim() || prevTitle || '参考文献';
+    lines[0] = resolvedTitle;
+    const updatedStream = lines.join(DataStreamTreeTokenType.PARAGRAPH);
     const updatedBody = spliceMultiParagraphBodySpan(
       nextBody,
       existingRange.startIndex,
       existingRange.endIndex,
-      bibStream,
+      updatedStream,
       {
         targetRangeId: existingRange.rangeId,
-        updatedRangeProperties: { yudaoBlockKind: 'bibliography' },
+        updatedRangeProperties: {
+          yudaoBlockKind: 'bibliography',
+          title: resolvedTitle,
+          ...(effectiveStyle ? { style: effectiveStyle } : {}),
+        },
         textStyle: { fs: 10, cl: { rgb: '#31363F' } },
       }
     );
+    const tEnd = existingRange.startIndex + lines[0].length;
+    updatedBody.textRuns = [
+      ...(updatedBody.textRuns ?? []).filter(
+        (r) => r.ed <= existingRange.startIndex || r.st >= tEnd
+      ),
+      { st: existingRange.startIndex, ed: tEnd, ts: { bl: 1, fs: 12.5, cl: { rgb: '#1B1C1F' } } },
+    ].sort((a, b) => a.st - b.st || a.ed - b.ed);
     nextSnapshot.body = updatedBody;
     return {
       snapshot: nextSnapshot,
       lineCount: lines.length,
-      endOffset: existingRange.startIndex + bibStream.length,
+      endOffset: existingRange.startIndex + updatedStream.length,
     };
   }
 
@@ -2754,7 +3099,11 @@ export function insertBibliographyIntoSnapshot(
     rangeType: CustomRangeType.CUSTOM,
     startIndex: bibStart,
     endIndex: bibEndInclusive,
-    properties: { yudaoBlockKind: 'bibliography' },
+    properties: {
+      yudaoBlockKind: 'bibliography',
+      title: lines[0],
+      ...(effectiveStyle ? { style: effectiveStyle } : {}),
+    },
   });
   updatedBody.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
 
@@ -2764,6 +3113,100 @@ export function insertBibliographyIntoSnapshot(
     lineCount: lines.length,
     endOffset: Math.min(Math.max(0, updatedBody.dataStream.length - 2), bibEndInclusive + 2),
   };
+}
+
+export function refreshCitationsAndBibliographyInSnapshot(
+  sourceSnapshot: IDocumentData,
+  style?: CitationStyle
+): IDocumentData {
+  if (!sourceSnapshot.body) return Tools.deepClone(sourceSnapshot);
+  let workingSnapshot = Tools.deepClone(sourceSnapshot);
+  const meta = readDocTemplateMetadataFromSnapshot(workingSnapshot);
+  const effectiveStyle: CitationStyle = style ?? meta.citationStyle ?? 'GBT7714';
+  writeDocTemplateMetadataToSnapshot(workingSnapshot, {
+    ...meta,
+    citationStyle: effectiveStyle,
+  });
+
+  const sources = listDocCitations(workingSnapshot);
+  const citRangeIds = (workingSnapshot.body!.customRanges ?? [])
+    .filter((r) => (r.properties as any)?.yudaoBlockKind === 'citation')
+    .sort((a, b) => a.startIndex - b.startIndex)
+    .map((r) => r.rangeId);
+
+  for (const citRangeId of citRangeIds) {
+    const liveBody = workingSnapshot.body!;
+    const range = (liveBody.customRanges ?? []).find(
+      (r) => r.rangeId === citRangeId && (r.properties as any)?.yudaoBlockKind === 'citation'
+    );
+    if (!range) continue;
+    const props = (range.properties ?? {}) as Record<string, any>;
+    const citationIds: string[] = Array.isArray(props.citationIds)
+      ? props.citationIds
+      : props.sourceId
+        ? [String(props.sourceId)]
+        : [];
+    if (citationIds.length === 0) continue;
+
+    const nextMarker = formatCitationMarker(sources, citationIds, effectiveStyle, {
+      page: props.page,
+    });
+    const curMarker = liveBody.dataStream
+      .slice(range.startIndex, range.endIndex + 1)
+      .replace(/[\r\n\u0000-\u001F]/g, '');
+
+    const nextProps = {
+      ...props,
+      yudaoBlockKind: 'citation',
+      sourceId: citationIds[0],
+      citationIds,
+      style: effectiveStyle,
+    };
+
+    if (curMarker !== nextMarker) {
+      workingSnapshot.body = spliceDocumentBodySpan(
+        liveBody,
+        range.startIndex,
+        range.endIndex,
+        nextMarker,
+        {
+          targetRangeId: citRangeId,
+          updatedRangeProperties: nextProps,
+          textStyle: {
+            cl: { rgb: '#2C53F1' },
+            fs: 9.5,
+            bl: 1,
+          },
+        }
+      );
+    } else {
+      range.properties = nextProps;
+    }
+  }
+
+  const hasBibBlock = (workingSnapshot.body!.customRanges ?? []).some(
+    (r) => (r.properties as any)?.yudaoBlockKind === 'bibliography'
+  );
+  if (hasBibBlock) {
+    const bibRefreshed = insertBibliographyIntoSnapshot(
+      workingSnapshot,
+      undefined,
+      undefined,
+      effectiveStyle
+    );
+    if (bibRefreshed) {
+      workingSnapshot = bibRefreshed.snapshot;
+    }
+  }
+
+  return workingSnapshot;
+}
+
+export function setDocCitationStyleInSnapshot(
+  sourceSnapshot: IDocumentData,
+  style: CitationStyle
+): IDocumentData {
+  return refreshCitationsAndBibliographyInSnapshot(sourceSnapshot, style);
 }
 
 // ============================================================================

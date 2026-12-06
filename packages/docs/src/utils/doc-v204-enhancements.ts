@@ -42,6 +42,11 @@ import type {
 } from '../types/doc-sdt';
 import { renderDocChartToSvgDataUri, renderDocShapeToSvgDataUri } from './doc-charts-and-shapes';
 import { layoutLatexFormulaWidget } from './doc-latex-engine';
+import {
+  evaluateLiveDocFormula,
+  formatLiveFormulaDisplay,
+  listDocIndexEntries,
+} from './doc-live-formula-and-index';
 import { getCollapsedHeadingsFromSnapshot } from './doc-layout-and-typography';
 import {
   listDocCaptions,
@@ -1003,9 +1008,16 @@ export function insertInlineFormulaIntoSnapshot(
     ? spec.formula.trim()
     : `=${spec.formula.trim()}`;
 
-  const ctx = buildInlineFormulaEvalContext(nextSnapshot, extraVars);
-  const evaluated = evaluateSafeDocExpression(normalizedFormula, ctx);
-  const displayText = formatInlineFormulaResult(evaluated, spec.format, spec.decimals);
+  const { rawValue, evaluatedString } = evaluateLiveDocFormula(
+    nextSnapshot,
+    normalizedFormula,
+    extraVars
+  );
+  const displayText = formatLiveFormulaDisplay(rawValue, evaluatedString, {
+    format: spec.format,
+    decimals: spec.decimals,
+    numberFormat: spec.numberFormat,
+  });
 
   const insertAt = clampSafeInsertOffset(body, offset);
   const nextBody = spliceDocumentBodySpan(body, insertAt, insertAt - 1, displayText, {
@@ -1021,9 +1033,11 @@ export function insertInlineFormulaIntoSnapshot(
     formula: normalizedFormula,
     ...(spec.format ? { format: spec.format } : {}),
     ...(typeof spec.decimals === 'number' ? { decimals: spec.decimals } : {}),
+    ...(spec.numberFormat ? { numberFormat: spec.numberFormat } : {}),
+    rawValue,
     value: displayText,
     startIndex: insertAt,
-    endIndex: insertAt + displayText.length - 1,
+    endIndex: insertAt + Math.max(0, displayText.length - 1),
   };
 
   if (!nextBody.customRanges) nextBody.customRanges = [];
@@ -1064,7 +1078,6 @@ export function recalculateInlineFormulasInPlace(
   const formulas = listDocInlineFormulas(snapshot);
   if (formulas.length === 0) return false;
 
-  const ctx = buildInlineFormulaEvalContext(snapshot, extraVars);
   let changed = false;
   const meta = readDocTemplateMetadataFromSnapshot(snapshot);
   const nextMap: Record<string, IDocInlineFormula> = { ...(meta.inlineFormulas ?? {}) };
@@ -1076,21 +1089,37 @@ export function recalculateInlineFormulasInPlace(
     );
     if (!range) continue;
 
-    const evaluated = evaluateSafeDocExpression(fml.formula, ctx);
-    const nextText = formatInlineFormulaResult(evaluated, fml.format, fml.decimals);
+    const { rawValue, evaluatedString } = evaluateLiveDocFormula(
+      snapshot,
+      fml.formula,
+      extraVars
+    );
+    const nextText = formatLiveFormulaDisplay(rawValue, evaluatedString, {
+      format: fml.format,
+      decimals: fml.decimals,
+      numberFormat: fml.numberFormat,
+    });
     const currentText = liveBody.dataStream
       .slice(range.startIndex, range.endIndex + 1)
       .replace(/[\r\n\u0000-\u001F]/g, '');
 
     const updatedEntry: IDocInlineFormula = {
       ...fml,
+      rawValue,
       value: nextText,
       startIndex: range.startIndex,
       endIndex: range.startIndex + Math.max(0, nextText.length - 1),
     };
     nextMap[fml.id] = updatedEntry;
 
-    if (currentText === nextText) continue;
+    if (currentText === nextText) {
+      range.properties = {
+        ...(range.properties ?? {}),
+        yudaoBlockKind: 'inlineFormula',
+        spec: Tools.deepClone(updatedEntry),
+      };
+      continue;
+    }
 
     snapshot.body = spliceDocumentBodySpan(
       liveBody,
@@ -2458,7 +2487,27 @@ export function reconcileTemplateMetadataWithLiveSnapshot(
   nextMeta.docFields = liveFieldsMap;
   nextMeta.captions = listDocCaptions(snapshot);
   nextMeta.crossRefs = listDocCrossRefs(snapshot);
+  nextMeta.indexEntries = listDocIndexEntries(snapshot);
   nextMeta.collapsedHeadings = getCollapsedHeadingsFromSnapshot(snapshot);
+
+  const termIndexRange = (body.customRanges ?? []).find(
+    (r) => (r.properties as any)?.yudaoBlockKind === 'termIndex'
+  );
+  if (termIndexRange) {
+    const ti = (termIndexRange.properties as any)?.termIndex;
+    nextMeta.termIndexConfig = {
+      id: termIndexRange.rangeId,
+      title: ti?.title || '术语索引',
+      columns: ti?.columns === 2 ? 2 : 1,
+      groupByInitial: ti?.groupByInitial !== false,
+      instrText: ti?.instrText || 'INDEX \\c "1" \\h "A"',
+      lines: Array.isArray(ti?.lines) ? ti.lines : [],
+      startIndex: termIndexRange.startIndex,
+      endIndex: termIndexRange.endIndex,
+    };
+  } else {
+    delete nextMeta.termIndexConfig;
+  }
 
   const tocRange = (body.customRanges ?? []).find(
     (r) => (r.properties as any)?.yudaoBlockKind === 'toc'

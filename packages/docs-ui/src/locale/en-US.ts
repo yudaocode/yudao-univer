@@ -67,6 +67,23 @@ const enUS: IDocsUILocale = {
     contextMenu: {
       empty: 'No actions available',
     },
+    proPanel: {
+      liveFormulaTitle: 'Cross-Table & Cross-Workbook Live Formulas',
+      liveFormulaPlaceholder: 'e.g. =SUM(Table1!B2:B10) or =\'[Budget]Sheet1\'!C5',
+      citationTitle: 'Multi-Standard Citations & Bibliography',
+      citationStyleLabel: 'Citation Style',
+      insertCitationBtn: '+ Insert Citation',
+      insertBibliographyBtn: 'Insert Bibliography',
+      refreshCitationsBtn: 'Refresh Citations',
+      termIndexTitle: 'Term Index (XE / INDEX)',
+      markIndexEntryBtn: '+ Mark Entry',
+      insertTermIndexBtn: 'Insert Term Index',
+      refreshTermIndexBtn: 'Refresh Index',
+      docxPasswordTitle: 'DOCX Password Protection (AES-256)',
+      docxPasswordPlaceholder: 'Enter .docx password',
+      exportEncryptedDocxBtn: 'Export Encrypted .docx',
+      importEncryptedDocxBtn: 'Import Encrypted .docx',
+    },
   },
 };
 

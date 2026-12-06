@@ -17,6 +17,7 @@ import {
   ApplyDocMacrosCommand,
   AutoFitDocTableCommand,
   BuildDocTableOfFiguresCommand,
+  type CitationStyle,
   checkDocumentSpellingAndTerms,
   CleanUpDocFormattingCommand,
   CombineDocRevisionsCommand,
@@ -39,9 +40,11 @@ import {
   type DocSdtValidatorPreset,
   type DocSdtVisualChrome,
   EvaluateDocTableFormulasCommand,
+  exportDocxBytes,
   FindAndReplaceDocTextCommand,
   getDocAreasFromSnapshot,
   getDocCascadeRulesFromSnapshot,
+  getDocCitationStyleFromSnapshot,
   getDocLineNumberingFromSnapshot,
   getDocNoteSettingsFromSnapshot,
   getDocumentStatistics,
@@ -49,25 +52,32 @@ import {
   HighlightInvalidDocSdtCommand,
   type IDocAiRiskFinding,
   IDocAiCopilotService,
+  type IDocCitationSource,
   type IDocDatasetGroup,
   IDocIoService,
   type IDocReviewerCopyInput,
   type IDocSdtControlSpec,
   IDocSdtService,
   InsertDocAreaCommand,
+  InsertDocBibliographyCommand,
   InsertDocBookmarkCommand,
   InsertDocCaptionCommand,
+  InsertDocCitationCommand,
   InsertDocCrossRefCommand,
   InsertDocEndnoteCommand,
   InsertDocFootnoteCommand,
   InsertDocInlineFormulaCommand,
+  InsertDocLiveFormulaCommand,
   InsertDocSdtCommand,
   InsertDocTableColumnCommand,
   InsertDocTableRowCommand,
+  InsertDocTermIndexCommand,
   InsertHorizontalDividerCommand,
   listDocBookmarks,
   listDocCaptions,
+  listDocCitations,
   listDocCrossRefs,
+  listDocIndexEntries,
   listDocInlineFormulas,
   listDocMiniSheets,
   listDocNotesFromSnapshot,
@@ -75,15 +85,20 @@ import {
   listDocTables,
   listLiveDocCharts,
   listLiveSmartArts,
+  MarkDocIndexEntryCommand,
   MergeDocTableCellsCommand,
   parseDateRangePair,
   parseDocxBytesToDocData,
+  RecalculateAllDocLiveFormulasCommand,
   RecalculateDocInlineFormulasCommand,
   RecalculateDocTableFormulasCommand,
   RecordDocRevisionCommand,
   RefreshDocCaptionsAndCrossRefsCommand,
+  RefreshDocCitationsAndBibliographyCommand,
+  RefreshDocTermIndexCommand,
   RemoveDocBookmarkCommand,
   RemoveDocCascadeRuleCommand,
+  RemoveDocLiveFormulaCommand,
   ReplaceDocUnitSnapshotCommand,
   ResolveDocRevisionCommand,
   RestoreDocVersionCommand,
@@ -91,6 +106,7 @@ import {
   SaveDocVersionCommand,
   SetDocActiveRoleCommand,
   SetDocAreaPropertiesCommand,
+  SetDocCitationStyleCommand,
   SetDocLineNumberingCommand,
   SetDocModeCommand,
   SetDocNoteSettingsCommand,
@@ -241,6 +257,15 @@ export const DocInspectorPanel: React.FC = () => {
     useState<DocCrossRefDisplayMode>('labelAndNumber');
   const [combineAuthorsInput, setCombineAuthorsInput] = useState('法务张工,财务李工');
   const [combineStatusTip, setCombineStatusTip] = useState('');
+  const [citAuthorInput, setCitAuthorInput] = useState('张三, 李四');
+  const [citTitleInput, setCitTitleInput] = useState('分布式报表引擎设计');
+  const [citVenueInput, setCitVenueInput] = useState('软件学报');
+  const [citYearInput, setCitYearInput] = useState('2026');
+  const [citSourceType, setCitSourceType] = useState<'J' | 'M' | 'C' | 'EB/OL' | 'S'>('J');
+  const [indexTermInput, setIndexTermInput] = useState('数据透视表');
+  const [indexCrossRefInput, setIndexCrossRefInput] = useState('');
+  const [docxPasswordInput, setDocxPasswordInput] = useState('');
+  const [docxCryptoTip, setDocxCryptoTip] = useState('');
   const versionsTick = useObservable(sdtService.versionsChange$, '');
 
   useEffect(() => {
@@ -296,6 +321,9 @@ export const DocInspectorPanel: React.FC = () => {
   const bookmarks = listDocBookmarks(snapshot);
   const captions = listDocCaptions(snapshot);
   const crossRefs = listDocCrossRefs(snapshot);
+  const citations = listDocCitations(snapshot);
+  const citationStyle = getDocCitationStyleFromSnapshot(snapshot);
+  const indexEntries = listDocIndexEntries(snapshot);
   const lineNumbering = getDocLineNumberingFromSnapshot(snapshot);
   const docNotes = listDocNotesFromSnapshot(snapshot);
   const fnSettings = getDocNoteSettingsFromSnapshot(snapshot, 'footnote');
@@ -2355,26 +2383,48 @@ export const DocInspectorPanel: React.FC = () => {
         )}
 
         {features.inlineFormulas && (
-          <div className="yudao-doc-section">
+          <div className="yudao-doc-section" data-testid="yudao-live-formula-card">
           <div className="yudao-doc-section-title">
-            <span>行内数据计算公式 ({inlineFormulas.length})</span>
+            <span>行内与跨表实时公式 ({inlineFormulas.length})</span>
             <button
               type="button"
               className="yudao-doc-mini-btn"
               style={{ padding: '2px 6px', fontSize: 10.5 }}
-              onClick={() =>
+              onClick={() => {
+                commandService.syncExecuteCommand(RecalculateAllDocLiveFormulasCommand.id, {
+                  unitId: unit.getUnitId(),
+                });
                 commandService.syncExecuteCommand(RecalculateDocInlineFormulasCommand.id, {
                   unitId: unit.getUnitId(),
-                })
-              }
+                });
+              }}
             >
               重算全部
             </button>
           </div>
+          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+            {[
+              { label: '=SUM(Table1!...)', expr: '=SUM(Table1!B2:B5)' },
+              { label: '=AVERAGE(Table0!...)', expr: '=AVERAGE(Table0!B2:B5)' },
+              { label: '=CNMONEY(...)', expr: '=CNMONEY(SUM(Table1!B2:B5))' },
+              { label: '跨工作簿引用', expr: "='[Budget]Sheet1'!C5" },
+            ].map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                className="yudao-doc-mini-btn"
+                style={{ padding: '1px 6px', fontSize: 10 }}
+                onClick={() => setInlineFormulaInput(preset.expr)}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
           <div style={{ display: 'flex', gap: 4 }}>
             <input
               type="text"
-              placeholder="例如 =price * qty * 1.13"
+              data-testid="yudao-live-formula-input"
+              placeholder="例如 =SUM(Table1!B2:B10) 或 ='[Budget]Sheet1'!C5"
               value={inlineFormulaInput}
               onChange={(e) => setInlineFormulaInput(e.target.value)}
               style={{
@@ -2407,16 +2457,24 @@ export const DocInspectorPanel: React.FC = () => {
             </select>
             <button
               type="button"
+              data-testid="yudao-insert-live-formula-btn"
               className="yudao-doc-mini-btn is-soft-primary"
               onClick={() => {
                 if (!inlineFormulaInput.trim()) return;
-                commandService.syncExecuteCommand(InsertDocInlineFormulaCommand.id, {
+                commandService.syncExecuteCommand(InsertDocLiveFormulaCommand.id, {
                   unitId: unit.getUnitId(),
-                  spec: {
-                    formula: inlineFormulaInput.trim(),
+                  expression: inlineFormulaInput.trim(),
+                  options: {
                     format: inlineFormulaFormat,
                   },
-                });
+                }) ||
+                  commandService.syncExecuteCommand(InsertDocInlineFormulaCommand.id, {
+                    unitId: unit.getUnitId(),
+                    spec: {
+                      formula: inlineFormulaInput.trim(),
+                      format: inlineFormulaFormat,
+                    },
+                  });
               }}
             >
               + 插入
@@ -2429,6 +2487,7 @@ export const DocInspectorPanel: React.FC = () => {
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
+                gap: 6,
                 padding: '4px 7px',
                 borderRadius: 6,
                 background: '#f9fafb',
@@ -2436,14 +2495,284 @@ export const DocInspectorPanel: React.FC = () => {
                 fontSize: 11,
               }}
             >
-              <span style={{ color: '#4e5565', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>
+              <span style={{ color: '#4e5565', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {fml.formula}
               </span>
               <span style={{ fontWeight: 600, color: '#2c53f1' }}>{fml.value}</span>
+              <button
+                type="button"
+                className="yudao-doc-mini-btn"
+                style={{ padding: '1px 5px', fontSize: 10 }}
+                onClick={() =>
+                  commandService.syncExecuteCommand(RemoveDocLiveFormulaCommand.id, {
+                    unitId: unit.getUnitId(),
+                    id: fml.id,
+                  })
+                }
+              >
+                删除
+              </button>
             </div>
           ))}
           </div>
         )}
+
+        <div className="yudao-doc-section" data-testid="yudao-citations-bibliography-card">
+          <div className="yudao-doc-section-title">
+            <span>引文与参考文献 ({citations.length})</span>
+            <select
+              data-testid="yudao-citation-style-select"
+              value={citationStyle}
+              onChange={(e) =>
+                commandService.syncExecuteCommand(SetDocCitationStyleCommand.id, {
+                  unitId: unit.getUnitId(),
+                  style: e.target.value as CitationStyle,
+                })
+              }
+              style={{
+                fontSize: 10.5,
+                padding: '2px 5px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 5,
+                background: '#ffffff',
+                color: '#1b1c1f',
+              }}
+            >
+              <option value="GBT7714">GB/T 7714</option>
+              <option value="APA">APA</option>
+              <option value="IEEE">IEEE</option>
+              <option value="MLA">MLA</option>
+            </select>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+            <input
+              type="text"
+              placeholder="作者（如 张三, 李四）"
+              value={citAuthorInput}
+              onChange={(e) => setCitAuthorInput(e.target.value)}
+              style={{ fontSize: 11, padding: '3px 6px', border: '1px solid #e3e5ea', borderRadius: 5 }}
+            />
+            <input
+              type="text"
+              placeholder="文献题名"
+              value={citTitleInput}
+              onChange={(e) => setCitTitleInput(e.target.value)}
+              style={{ fontSize: 11, padding: '3px 6px', border: '1px solid #e3e5ea', borderRadius: 5 }}
+            />
+            <input
+              type="text"
+              placeholder="期刊/出版方"
+              value={citVenueInput}
+              onChange={(e) => setCitVenueInput(e.target.value)}
+              style={{ fontSize: 11, padding: '3px 6px', border: '1px solid #e3e5ea', borderRadius: 5 }}
+            />
+            <div style={{ display: 'flex', gap: 4 }}>
+              <input
+                type="text"
+                placeholder="年份"
+                value={citYearInput}
+                onChange={(e) => setCitYearInput(e.target.value)}
+                style={{ width: 54, fontSize: 11, padding: '3px 5px', border: '1px solid #e3e5ea', borderRadius: 5 }}
+              />
+              <select
+                value={citSourceType}
+                onChange={(e) => setCitSourceType(e.target.value as 'J' | 'M' | 'C' | 'EB/OL' | 'S')}
+                style={{ flex: 1, fontSize: 10.5, padding: '2px 4px', border: '1px solid #e3e5ea', borderRadius: 5 }}
+              >
+                <option value="J">[J] 期刊</option>
+                <option value="M">[M] 专著</option>
+                <option value="C">[C] 会议</option>
+                <option value="EB/OL">[EB/OL]</option>
+                <option value="S">[S] 标准</option>
+              </select>
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              data-testid="yudao-insert-citation-btn"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() => {
+                if (!citTitleInput.trim()) return;
+                const src: IDocCitationSource = {
+                  id: `cit_${Date.now().toString(36)}`,
+                  author: citAuthorInput.trim() || '佚名',
+                  title: citTitleInput.trim(),
+                  year: citYearInput.trim() || '2026',
+                  sourceType: citSourceType,
+                  ...(citSourceType === 'J'
+                    ? { journal: citVenueInput.trim() }
+                    : citSourceType === 'C'
+                      ? { conferenceName: citVenueInput.trim() }
+                      : { publisher: citVenueInput.trim() }),
+                };
+                commandService.syncExecuteCommand(InsertDocCitationCommand.id, {
+                  unitId: unit.getUnitId(),
+                  source: src,
+                  style: citationStyle,
+                });
+              }}
+            >
+              + 插入引文
+            </button>
+            <button
+              type="button"
+              data-testid="yudao-insert-bibliography-btn"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocBibliographyCommand.id, {
+                  unitId: unit.getUnitId(),
+                  title: '参考文献',
+                  style: citationStyle,
+                })
+              }
+            >
+              生成参考文献
+            </button>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              onClick={() =>
+                commandService.syncExecuteCommand(RefreshDocCitationsAndBibliographyCommand.id, {
+                  unitId: unit.getUnitId(),
+                  style: citationStyle,
+                })
+              }
+            >
+              刷新引文格式
+            </button>
+          </div>
+        </div>
+
+        <div className="yudao-doc-section" data-testid="yudao-term-index-card">
+          <div className="yudao-doc-section-title">
+            <span>术语索引管理 (XE / INDEX · {indexEntries.length})</span>
+            <button
+              type="button"
+              className="yudao-doc-mini-btn"
+              style={{ padding: '2px 6px', fontSize: 10.5 }}
+              onClick={() =>
+                commandService.syncExecuteCommand(RefreshDocTermIndexCommand.id, {
+                  unitId: unit.getUnitId(),
+                })
+              }
+            >
+              刷新索引
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="text"
+              data-testid="yudao-index-term-input"
+              placeholder="术语词条（如 数据透视表）"
+              value={indexTermInput}
+              onChange={(e) => setIndexTermInput(e.target.value)}
+              style={{ flex: 1, fontSize: 11, padding: '3px 6px', border: '1px solid #e3e5ea', borderRadius: 5 }}
+            />
+            <input
+              type="text"
+              placeholder="另见（可选，如 交叉分析）"
+              value={indexCrossRefInput}
+              onChange={(e) => setIndexCrossRefInput(e.target.value)}
+              style={{ flex: 1, fontSize: 11, padding: '3px 6px', border: '1px solid #e3e5ea', borderRadius: 5 }}
+            />
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              data-testid="yudao-mark-index-entry-btn"
+              className="yudao-doc-mini-btn"
+              onClick={() => {
+                if (!indexTermInput.trim()) return;
+                commandService.syncExecuteCommand(MarkDocIndexEntryCommand.id, {
+                  unitId: unit.getUnitId(),
+                  spec: {
+                    term: indexTermInput.trim(),
+                    ...(indexCrossRefInput.trim() ? { crossRefSee: indexCrossRefInput.trim() } : {}),
+                  },
+                });
+              }}
+            >
+              + 标记索引项 (XE)
+            </button>
+            <button
+              type="button"
+              data-testid="yudao-insert-term-index-btn"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() =>
+                commandService.syncExecuteCommand(InsertDocTermIndexCommand.id, {
+                  unitId: unit.getUnitId(),
+                  options: { title: '术语索引', groupByInitial: true },
+                })
+              }
+            >
+              插入术语索引
+            </button>
+          </div>
+        </div>
+
+        <div className="yudao-doc-section" data-testid="yudao-docx-password-card">
+          <div className="yudao-doc-section-title">
+            <span>DOCX 密码加密保护 (AES-256)</span>
+            {docxCryptoTip && (
+              <span style={{ fontSize: 10.5, color: '#2c53f1', fontWeight: 500 }}>{docxCryptoTip}</span>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input
+              type="password"
+              data-testid="yudao-docx-password-input"
+              placeholder="设置或输入 .docx 密码"
+              value={docxPasswordInput}
+              onChange={(e) => setDocxPasswordInput(e.target.value)}
+              style={{
+                flex: 1,
+                fontSize: 11.5,
+                padding: '4px 6px',
+                border: '1px solid #e3e5ea',
+                borderRadius: 6,
+                color: '#1b1c1f',
+                background: '#ffffff',
+              }}
+            />
+            <button
+              type="button"
+              data-testid="yudao-export-encrypted-docx-btn"
+              className="yudao-doc-mini-btn is-soft-primary"
+              onClick={() => {
+                if (!docxPasswordInput) {
+                  setDocxCryptoTip('请先输入加密密码');
+                  return;
+                }
+                try {
+                  const encBytes = exportDocxBytes(unit.getSnapshot(), {
+                    password: docxPasswordInput,
+                  });
+                  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                    const ab = encBytes.buffer.slice(
+                      encBytes.byteOffset,
+                      encBytes.byteOffset + encBytes.byteLength
+                    ) as ArrayBuffer;
+                    const blob = new Blob([ab], {
+                      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${snapshot.title || 'document'}_encrypted.docx`;
+                    a.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                  }
+                  setDocxCryptoTip('已加密导出 .docx');
+                } catch (err: any) {
+                  setDocxCryptoTip(`加密失败: ${err?.message || String(err)}`);
+                }
+              }}
+            >
+              加密导出 .docx
+            </button>
+          </div>
+        </div>
 
         {features.bookmarks && (
         <div className="yudao-doc-section">

@@ -65,6 +65,23 @@ const zhCN = {
     contextMenu: {
       empty: '暂无可用操作',
     },
+    proPanel: {
+      liveFormulaTitle: '跨表与跨工作簿实时公式',
+      liveFormulaPlaceholder: '例如 =SUM(Table1!B2:B10) 或 =\'[Budget]Sheet1\'!C5',
+      citationTitle: '多标准引文与参考文献',
+      citationStyleLabel: '引用标准',
+      insertCitationBtn: '+ 插入引文',
+      insertBibliographyBtn: '生成参考文献',
+      refreshCitationsBtn: '刷新引文',
+      termIndexTitle: '术语索引 (XE / INDEX)',
+      markIndexEntryBtn: '+ 标记索引项',
+      insertTermIndexBtn: '插入术语索引',
+      refreshTermIndexBtn: '刷新索引',
+      docxPasswordTitle: 'DOCX 密码加密保护 (AES-256)',
+      docxPasswordPlaceholder: '输入 .docx 打开密码',
+      exportEncryptedDocxBtn: '加密导出 .docx',
+      importEncryptedDocxBtn: '解密导入 .docx',
+    },
   },
 };
 
