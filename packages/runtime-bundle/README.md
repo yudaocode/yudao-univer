@@ -10,7 +10,7 @@
 - **JSDMirror 国内镜像根地址**：`https://cdn.jsdmirror.com/npm/@yudaocode/univer-runtime-bundle@1.6.302/browser/`
 - **unpkg 根地址**：`https://unpkg.com/@yudaocode/univer-runtime-bundle@1.6.302/browser/`
 
-### 1. 使用内置轻量加载器（`browser/index.js`，首屏仅 ~5 KB）
+### 1. 使用内置轻量加载器（`browser/index.js`，首屏仅 ~12 KB，严格 `< 15 KB`）
 
 `createBrowserLoader` 与 `mountBrowserDesigner` 原生内置：
 - **可选复用宿主已读取清单（零二次请求）**：支持通过 `manifest?: IBrowserManifest | Promise<IBrowserManifest>` 直接传入宿主在预检 `index.js` 时已读取的清单对象（不传时仍由加载器自动拉取缓存），并继续按同一份清单严格校验 `expectedVersion` / 加载器 `RUNTIME.version`、入口 `api` 版本以及样式与入口脚本的 `sha384` 完整性摘要。
@@ -77,11 +77,11 @@ const handle = await loader.mountDesigner(containerEl, {
 | `pdf` | `pdf.js` / `pdf.css` | `1` | PDF 严格只读查看器（懒加载渲染 PDF 字节或快照，零编辑 UI） |
 | `pdf-workbench` | `pdf-workbench.js` / `pdf-workbench.css` | `1` | PDF 套打与签批工作台（支持切换 `view` 预览模式） |
 | `bases` | `bases.js` / `bases.css` | `1` | Bases 多维关系表轻量查看与编辑入口（含 XLSX / CSV 编解码、多步自动化引擎、跨库同步与行级读范围脱敏） |
-| `bases-workbench` | `bases-workbench.js` / `bases-workbench.css` | `1` | Bases 多维关系表全功能工作台（8 大视图含层级列表树、条件表单、双栏详情抽屉、自动化构建器与仪表盘） |
-| `slides` | `slides.js` / `slides.css` | `1` | Slides 幻灯片演示查看与编辑入口（含 PPTX / PDF / 高分 PNG·JPEG 导出、平滑变形插值与模板编译） |
-| `slides-workbench` | `slides-workbench.js` / `slides-workbench.css` | `1` | Slides 幻灯片设计工作台（可视化母版版式编辑、平滑变形、交互跳转、音视频媒体与自动循环排练放映） |
-| `boards` | `boards.js` / `boards.css` | `1` | Boards 无限画布白板查看与编辑入口（含 Mermaid 互转、PDF/PPTX 拆页平铺上墙与 SVG / PDF / PPTX / CSV 导出） |
-| `boards-workbench` | `boards-workbench.js` / `boards-workbench.css` | `1` | Boards 无限画布白板协同工作台（私密头脑风暴揭晓、视角跟随聚光灯、配额投票排行榜、脑图排布与属性面板） |
+| `bases-workbench` | `bases-workbench.js` / `bases-workbench.css` | `1` | Bases 多维关系表全功能工作台（9 大视图含交叉透视视图与层级列表树、结构化公式、双栏详情抽屉、自动化构建器与 12 列联动仪表盘） |
+| `slides` | `slides.js` / `slides.css` | `1` | Slides 幻灯片演示查看与编辑入口（含流式表格构建器、URN 智能图示、PPTX / PDF / 高分 PNG·JPEG 导出与模板编译） |
+| `slides-workbench` | `slides-workbench.js` / `slides-workbench.css` | `1` | Slides 幻灯片设计工作台（可视化母版版式编辑、SmartArt 大纲树、5 种布尔合并、平滑变形与演讲者提词放映） |
+| `boards` | `boards.js` / `boards.css` | `1` | Boards 无限画布白板查看与编辑入口（含多泳道嵌套容器、128+ 项 `FBoard` 门面、Mermaid 互转与 SVG / PDF / PPTX / CSV 导出） |
+| `boards-workbench` | `boards-workbench.js` / `boards-workbench.css` | `1` | Boards 无限画布白板协同工作台（多泳道拖拽调宽/折叠、私密风暴揭晓、视角聚光灯、配额投票排行榜与脑图排布） |
 
 ---
 
@@ -213,10 +213,10 @@ Vue 3 / Vben 宿主也可导入 `@yudaocode/univer-runtime-bundle/vue` 的 `crea
 
 ## 双向 HTML 数据绑定、六端版本历史抽屉、交互式跨文档嵌入与智能视觉巡检 2.0
 
-- **声明式多单元双向 HTML 数据绑定（`createHtmlDataBindingEngine` / `mountBoundHtmlView`）**：支持通过 `data-univer-cell-text`、`data-univer-cell-model`（`<input> / <select> / <textarea> / checkbox / range` 双向同步并自动重算工作表公式）、`data-univer-cell-subscribe` 与 `data-univer-range-subscribe` 同时绑定多个工作簿与多维表记录，提供 `insertRowsWithValues`、`prepareToLeave`、`resume` 与 `inspect`。
-- **六端通用版本历史时间轴与差异恢复抽屉（`createVersionHistoryController` / `mountVersionHistoryDrawer` / `FUnitComparison`）**：覆盖 `excel / word / pdf / bases / slides / boards` 全部六大引擎，支持时间窗口版本聚合、里程碑命名、三色语义差异导航、非破坏性历史恢复以及免重算分页查询的 `FUnitComparison` 门面。
-- **跨六端交互式联动嵌入与共享静态资源目录（`createEmbedRegistry` / `mountEmbedBlockView` / `openEmbedTargetPicker` / `createStaticResourceCatalog`）**：支持 `#unit=...` 交互式嵌入卡片（就地激活、子目标切换、全屏预览、跨文档实时公式徽章）与 `#resource=<packId>/<itemId>` 静态矢量资源模具目录。
-- **全栈六端 MCP 工具集与视觉巡检 2.0（`createUniverAgentTooling` / `renderUnitScreenshotSvg` / `inspectSlideGlyphInkLint` / `inspectBoardConnectorRouteLint`）**：除基础 `inspectUnitVisualHealth` 外，新增全部六大引擎确定性纯 TS 矢量截图（含幻灯片多页网格联络表）、幻灯片字形墨迹越界/溢出容器/重叠检测（稳定 `fingerprint`）以及白板实际路由连线穿模/交叉/箭头碰撞检测（返回局部 `focusBounds` 供定向复检）。
+- **声明式多单元双向 HTML 数据绑定与 `window.univerBinding` 桥（`renderHtmlView` / `createHtmlDataBindingEngine` / `mountBoundHtmlView`）**：支持通过 `renderHtmlView`（自动注入初始值并暴露 `window.univerBinding`）、`data-univer-cell-text`、`data-univer-cell-model`（`<input> / <select> / <textarea> / checkbox / range` 双向同步并自动重算工作表公式）、`data-univer-cell-subscribe` 与 `data-univer-range-subscribe` 同时绑定多个工作簿与多维表记录，提供 `insertRowsWithValues`、`prepareToLeave`、`resume` 与 `inspect`。
+- **六端通用版本历史抽屉、`FUnitComparison` 与多单元原子 `Worktree`（`createVersionHistoryController` / `mountVersionHistoryDrawer` / `prepareUnitComparison` / `Worktree`）**：覆盖 `excel / word / pdf / bases / slides / boards` 全部六大引擎，支持时间窗口版本聚合、里程碑命名、三色语义差异导航、`univerAPI.prepareUnitComparison / compareUnitData` 免重算分页查询，以及跨多单元原子冻结与三路合并的 `Worktree` 工作树。
+- **跨六端七宿主面联动嵌入与共享静态资源目录（`FEmbedHostSurface` / `parseResourceRef` / `UniverChartEmbedPlugin` / `mountEmbedBlockView`）**：支持 `#unit=...` 与 `#resource=...` 标准引用解析、七类嵌入宿主面（`doc-block / sheet-float / sheet-tab / pdf-page / slide-element / board-card / base-dashboard`）、跨文档实时图表数据源与静态矢量资源模具目录。
+- **`FCollaboration` 协同门面、FIFO 独占租约池、六端 MCP 巡检与编译器（`univerAPI.getCollaboration()` / `acquireLease` / `prepareContentExecutionProgram`）**：内置 `FCollaboration` 标准状态与事件门面、并发实例池 FIFO 独占租约 `acquireLease`、7 套官方主题与 19 种 BCP-47 语言映射、六端确定性 SVG 截图、幻灯片墨迹越界/白板连线穿模巡检，以及 SVG 转可编辑幻灯片与 Typst 转分页文档编译器。
 
 ---
 

@@ -7,7 +7,7 @@ Interactive React Presentation Workbench UI plugin (`UniverSlidesUIPlugin`, `typ
 - **Left Slide Sorter & Master Tree (`SlidesLeftSidebar`)**:
   - Collapsible slide sections (`章节分组`), live scaled vector SVG thumbnails, slide index & hidden/transition/animation/notes badges, layout chooser (`标题幻灯片`, `标题和内容`, `节标题`, `两栏内容`, `对比版式`, `空白版式`), duplicate, hide/show, reorder, delete, and **母版与版式结构 (`Master View`)** hierarchy switcher.
 - **Interactive Center Stage, Master View & Speaker Notes (`SlidesCanvasStage`)**:
-  - Quick-insert & formatting bar (`文本框`, `形状`, `连接线`, `编组 / 解组`, `合并形状 (联合/相交/剪除/拆分)`, `表格`, `25 类图表`, `智能图示 SmartArt`, `图片`, `音视频`, `母版版式`, `全稿查找替换栏 (Ctrl+F)`, `导入/导出加密 PPTX`, `导出 PDF`, `导出高清 PNG`, `从头放映 / 当前页放映`);
+  - Quick-insert & formatting bar (`文本框`, `形状`, `连接线`, `编组 / 解组`, `合并形状 (联合/相交/剪除/拆分/异或)`, `表格 (FSlideTableBuilder)`, `25 类图表`, `智能图示 SmartArt (OOXML URN 与节点树大纲)`, `图片`, `音视频`, `母版版式`, `全稿查找替换与拼写检查栏 (Ctrl+F)`, `导入/导出加密 PPTX`, `导出讲义备注 PDF`, `导出高清 PNG`, `从头放映 / 当前页放映`);
   - Scaled canvas with alignment snap guides, multi-select Group/Ungroup (`Ctrl+G` / `Ctrl+Shift+G`), curved `<textPath>` WordArt (`textWarp`), canvas comment pins & right-hand **评论线程** tab, **无障碍阅读顺序与替代文本检查卡**, HTML5 media players, and Slide Master editor;
   - Resizable and collapsible bottom **演讲者备注栏 (Speaker Notes)**.
 - **Right Property & Animation Inspector (`SlidesInspectorPanel`)**:
@@ -26,6 +26,7 @@ import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { UniverUIPlugin } from '@univerjs/ui';
 import { createSampleExecutiveDeckData, UniverSlidesPlugin } from '@yudaocode/univer-slides';
 import { UniverSlidesUIPlugin } from '@yudaocode/univer-slides-ui';
+import '@yudaocode/univer-slides-ui/facade';
 import '@yudaocode/univer-slides-ui/styles.css';
 
 const univer = new Univer({ locale: LocaleType.ZH_CN });

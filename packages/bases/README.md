@@ -5,15 +5,15 @@ Relational multi-table database unit plugin (`UniverInstanceType.UNIVER_BASE`) f
 ## Key Capabilities
 
 - **Multi-Table Relational Unit Model (`BaseUnitModel`)**: Native `UnitModel<IBaseUnitData, UniverInstanceType.UNIVER_BASE>` managing ordered tables, views, cross-table relations, dashboards, and automation definitions.
-- **27 Built-in Field Types (`BaseFieldType`)**:
-  - **Basic & Rich**: `text`, `url`, `email`, `phone`, `number`, `currency`, `percent`, `date`, `duration`, `singleSelect`, `multiSelect`, `checkbox`, `rating`, `person`, `attachment`, `barcode`, `button`.
-  - **System Auto**: `autoNumber`, `createdTime`, `lastModifiedTime`, `createdBy`, `lastModifiedBy`.
+- **30+ Built-in Field Types & Aliases (`BaseFieldType`)**:
+  - **Basic & Rich**: `text`, `url` / `link` (`{ text, url }`), `email`, `phone`, `number`, `currency`, `percent`, `progress`, `date`, `duration`, `singleSelect`, `multiSelect`, `checkbox`, `rating`, `person`, `group`, `attachment`, `barcode`, `button`.
+  - **System Auto**: `autoNumber` / `numbering`, `recordId`, `createdTime` / `createdAt`, `lastModifiedTime` / `updatedAt`, `createdBy`, `lastModifiedBy` / `updatedBy`.
   - **Relational & Computed**:
-    - `link`: Cross-table and self-table record references with automatic bidirectional `symmetricFieldId` synchronization.
+    - `recordLink` / `link`: Cross-table and self-table record references with automatic bidirectional `symmetricFieldId` synchronization.
     - `lookup`: Target field projection across linked records.
     - `rollup`: Linked record aggregation (`sum`, `avg`, `min`, `max`, `count`, `countValues`, `values`).
     - `count`: Count of linked records.
-    - `formula`: Pure TypeScript recursive-descent formula evaluator (`{单价} * {数量}`, `IF`, `IFS`, `SWITCH`, `ROUND`, `SUM`, `AVG`, `MIN`, `MAX`, `CONCAT`, `AND`, `OR`, `NOT`, `LEN`, `UPPER`, `LOWER`, `TODAY`, `DAYS`, etc.) with cycle protection.
+    - `formula`: Pure TypeScript recursive-descent formula evaluator supporting both `{单价} * {数量}` field references and structured `Table[[#This Row],[Field]]` / `Table[Field]` references (`IF`, `IFS`, `SWITCH`, `ROUND`, `SUM`, `AVG`, `MIN`, `MAX`, `CONCAT`, `AND`, `OR`, `NOT`, `LEN`, `UPPER`, `LOWER`, `TODAY`, `DAYS`, etc.) with cycle protection.
 - **Query, Hierarchical Tree, Gantt & Dashboard Engine**:
   - `queryBaseTableView(unitData, tableId, viewId)` with 10 filter operators (`and` / `or`), full-text search, multi-column sorting, multi-level hierarchical grouping, conditional row coloring, and column summary aggregations.
   - `computeBaseHierarchicalList(unitData, tableId, viewId)` resolving self-referential `link` parent pointers into depth-indented hierarchical tree nodes with cycle protection.
