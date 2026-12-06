@@ -52,6 +52,26 @@ export const OpenBoardMermaidModalOperation: IOperation<{ open?: boolean }> = {
   },
 };
 
+export const OpenBoardVotingModalOperation: IOperation<{ open?: boolean }> = {
+  id: 'boards-ui.operation.open-voting-modal',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const selService = accessor.get(IBoardSelectionService);
+    selService.setVotingModalOpen(params?.open ?? true);
+    return true;
+  },
+};
+
+export const OpenBoardDocImportModalOperation: IOperation<{ open?: boolean }> = {
+  id: 'boards-ui.operation.open-doc-import-modal',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const selService = accessor.get(IBoardSelectionService);
+    selService.setDocImportModalOpen(params?.open ?? true);
+    return true;
+  },
+};
+
 export const SetBoardToolOperation: IOperation<{ tool: BoardActiveTool }> = {
   id: 'boards-ui.operation.set-tool',
   type: CommandType.OPERATION,

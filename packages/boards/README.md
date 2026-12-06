@@ -10,11 +10,16 @@ Infinite canvas whiteboard core unit model (`UniverInstanceType.UNIVER_BOARD`), 
 - **Bidirectional Mermaid <-> Native Board Elements Engine**:
   - `parseMermaidToBoardElements(code, options)`: Parses `flowchart` / `graph` (with `subgraph` frames & Sugiyama layered layout), `sequenceDiagram`, `classDiagram`, `erDiagram` (Crow's Foot), and `mindmap` into real, individually editable board elements.
   - `exportBoardToMermaid(snapshot, options)`: Reverse-compiles board elements and smart connectors back into valid Mermaid code.
-- **Multi-Format Pure-TS Exporters**:
+- **Multi-Format Pure-TS Exporters & Multi-Page PDF/PPTX Canvas Tiler**:
   - `exportBoardToSvg(snapshot, options)` — Standalone vector `.svg`
   - `exportBoardToPdfBytes(snapshot, options)` — Single full-board or multi-page per-Frame vector `.pdf` via `pdf-lib`
   - `exportBoardToPptxBytes(snapshot, options)` — Native OpenXML `.pptx` with editable `<p:sp>` shapes & `<p:cxnSp>` connectors
   - `exportBoardToCsv(snapshot)` & `importCsvToBoardStickies(csvText)` — RFC-4180 `.csv` round-trip
+  - `importPptxBytesToBoardElements(pptxBytes, options)`, `importPdfBytesToBoardElements(pdfBytes, options)`, & `importDeckOrPdfToBoardFrames(bytes, fileName, options)` — Pure-TS multi-slide `.pptx` & multi-page `.pdf` auto-tiler onto ordered infinite canvas `Frame` grids (`ImportDocumentPagesToBoardCommand`).
+- **Facilitated Workshop Modes & Collaborative Presence**:
+  - **Private Brainstorming & Timed Reveal**: `StartPrivateBrainstormCommand`, `RevealPrivateBrainstormCommand`, `StopPrivateBrainstormCommand`, and `isStickyMaskedForViewer(sticky, brainstorm, viewerUserId)`.
+  - **Collaborator Viewport Follow & Facilitator Spotlight**: `BoardSelectionService` (`collaborators$`, `spotlight$`, `updateRemoteCollaborator`, `setFollowingUser`, `setSpotlightHost`, `resolveEffectiveViewport`).
+  - **Structured Workshop Voting & Ranked Leaderboard**: `StartBoardVotingSessionCommand`, `CastBoardSessionVoteCommand` (enforcing `maxVotesPerUser` quota & `targetFrameId` scope), `EndBoardVotingSessionCommand`, and `computeBoardVotingLeaderboard(snapshot)`.
 - **Full Command & Undo/Redo System + Facade API (`@yudaocode/univer-boards/facade`)**.
 
 ## Quick Start

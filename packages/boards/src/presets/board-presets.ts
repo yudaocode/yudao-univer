@@ -26,6 +26,8 @@ export function createDefaultBoardUnitData(partial?: Partial<IBoardUnitData>): I
     elements: rawElements,
     frameOrder,
     comments: partial?.comments ? Tools.deepClone(partial.comments) : [],
+    ...(partial?.brainstorm ? { brainstorm: Tools.deepClone(partial.brainstorm) } : {}),
+    ...(partial?.votingSession ? { votingSession: Tools.deepClone(partial.votingSession) } : {}),
   };
 }
 
@@ -489,6 +491,7 @@ export function createSampleArchitectureBoardData(
       text: '网关灰度自动化发布零故障完成',
       color: 'green',
       author: '林工',
+      authorId: 'user-lin',
       votes: ['u1', 'u2', 'u3'],
       tags: ['DevOps'],
       x: 936,
@@ -503,6 +506,7 @@ export function createSampleArchitectureBoardData(
       text: '大促压测慢 SQL 需提前一周巡检',
       color: 'yellow',
       author: '陈工',
+      authorId: 'user-chen',
       votes: ['u1', 'u4'],
       tags: ['DBA'],
       x: 1086,
@@ -517,6 +521,7 @@ export function createSampleArchitectureBoardData(
       text: '接入 Mermaid 代码一键生成架构图文档',
       color: 'blue',
       author: '周工',
+      authorId: 'user-zhou',
       votes: ['u1', 'u2', 'u3', 'u4', 'u5'],
       tags: ['P0'],
       x: 1236,

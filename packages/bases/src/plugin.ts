@@ -14,6 +14,7 @@ import {
   AddBaseTableCommand,
   AddBaseViewCommand,
   BatchInsertBaseRecordsCommand,
+  DeleteBaseAutomationRuleCommand,
   DeleteBaseDashboardWidgetCommand,
   DeleteBaseFieldCommand,
   DeleteBaseRecordsCommand,
@@ -21,11 +22,15 @@ import {
   DeleteBaseViewCommand,
   ReorderBaseFieldsCommand,
   ReplaceBaseSnapshotCommand,
+  SaveBaseAutomationRuleCommand,
   SetActiveBaseTableCommand,
   SetActiveBaseViewCommand,
   SetBaseWorkspaceModeCommand,
   SubmitBaseFormResponseCommand,
+  ToggleBaseAutomationRuleCommand,
+  TriggerBaseAutomationCommand,
   UpdateBaseDashboardWidgetCommand,
+  UpdateBaseDetailLayoutCommand,
   UpdateBaseFieldCommand,
   UpdateBaseRecordCommand,
   UpdateBaseTableCommand,
@@ -37,6 +42,11 @@ import {
   ReplaceBaseSnapshotMutation,
   SetBaseActiveNavigationMutation,
 } from './commands/mutations/base.mutation';
+import {
+  BaseAutomationService,
+  type BaseWebhookExecutor,
+  IBaseAutomationService,
+} from './engine/base-automation-engine';
 import { BaseUnitModel } from './models/base-unit-model';
 import { BaseIoService, type IBaseIoAdapter, IBaseIoService } from './services/base-io.service';
 import { BaseSelectionService, IBaseSelectionService } from './services/base-selection.service';
@@ -44,6 +54,8 @@ import { BaseSelectionService, IBaseSelectionService } from './services/base-sel
 export interface IUniverBasesConfig {
   /** Optional pluggable Import / Export / Save IO adapter */
   io?: IBaseIoAdapter;
+  /** Optional pluggable HTTP Webhook executor for automation workflows */
+  webhookExecutor?: BaseWebhookExecutor;
 }
 
 export const UNIVER_BASES_PLUGIN_NAME = 'UNIVER_BASES_PLUGIN';
@@ -82,11 +94,15 @@ export class UniverBasesPlugin extends Plugin {
     const dependencies: Dependency[] = [
       [IBaseSelectionService, { useClass: BaseSelectionService }],
       [IBaseIoService, { useClass: BaseIoService }],
+      [IBaseAutomationService, { useClass: BaseAutomationService }],
     ];
     dependencies.forEach((dep) => this._injector.add(dep));
 
     if (this._config.io) {
       this._injector.get(IBaseIoService).setAdapter(this._config.io);
+    }
+    if (this._config.webhookExecutor) {
+      this._injector.get(IBaseAutomationService).setWebhookExecutor(this._config.webhookExecutor);
     }
 
     const commands = [
@@ -118,6 +134,11 @@ export class UniverBasesPlugin extends Plugin {
       UpdateBaseDashboardWidgetCommand,
       DeleteBaseDashboardWidgetCommand,
       ReplaceBaseSnapshotCommand,
+      UpdateBaseDetailLayoutCommand,
+      SaveBaseAutomationRuleCommand,
+      DeleteBaseAutomationRuleCommand,
+      ToggleBaseAutomationRuleCommand,
+      TriggerBaseAutomationCommand,
     ];
 
     for (const cmd of commands) {

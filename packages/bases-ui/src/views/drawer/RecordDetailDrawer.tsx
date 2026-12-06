@@ -1,15 +1,24 @@
+import { generateRandomId } from '@univerjs/core';
 import {
   DeleteBaseRecordsCommand,
   formatBaseCellValue,
+  type IBaseDetailLayout,
+  type IBaseDetailSection,
+  type IBaseField,
   isComputedBaseField,
   resolveBaseCellValue,
+  resolveBaseDetailLayout,
   resolveLinkedRecordItems,
   toNumericValue,
+  UpdateBaseDetailLayoutCommand,
   UpdateBaseRecordCommand,
 } from '@yudaocode/univer-bases';
-import React from 'react';
+import React, { useState } from 'react';
 import {
+  BaseChevronDownIcon,
+  BaseChevronRightIcon,
   BaseCloseIcon,
+  BaseColumnsIcon,
   BaseFieldTypeIcon,
   BaseLinkIcon,
   BasePlusIcon,
@@ -21,18 +30,96 @@ import { useActiveBaseWorkspace } from '../hooks/useActiveBaseUnit';
 export const RecordDetailDrawer: React.FC = () => {
   const { unit, snapshot, commandService, selectionService, selectionState } =
     useActiveBaseWorkspace();
+  const [creatingSection, setCreatingSection] = useState(false);
+  const [newSectionTitle, setNewSectionTitle] = useState('');
+  const [newSectionFieldIds, setNewSectionFieldIds] = useState<string[]>([]);
 
   const recordId = selectionState.activeRecordDrawerId;
   if (!unit || !snapshot || !recordId) return null;
 
   const table = unit.getActiveTable();
+  const activeView = unit.getActiveView();
   const record = table?.records[recordId];
   if (!table || !record) return null;
 
   const unitId = unit.getUnitId();
   const fields = table.fieldOrder
     .map((fid) => table.fields[fid])
-    .filter((f): f is NonNullable<typeof f> => Boolean(f));
+    .filter((f): f is IBaseField => Boolean(f));
+
+  const currentLayout: IBaseDetailLayout = activeView?.detailLayout ?? table.detailLayout ?? {
+    columns: 1,
+  };
+  const resolvedLayout = resolveBaseDetailLayout(table, activeView);
+
+  const commitDetailLayout = (nextLayout: IBaseDetailLayout) => {
+    commandService.syncExecuteCommand(UpdateBaseDetailLayoutCommand.id, {
+      unitId,
+      tableId: table.id,
+      ...(activeView?.detailLayout ? { viewId: activeView.id } : {}),
+      detailLayout: nextLayout,
+    });
+  };
+
+  const toggleSectionCollapsed = (sectionId: string) => {
+    const existingSections: IBaseDetailSection[] =
+      currentLayout.sections && currentLayout.sections.length > 0
+        ? currentLayout.sections
+        : resolvedLayout.sections.map((s) => ({
+            id: s.id,
+            title: s.title,
+            collapsed: s.collapsed,
+            fieldIds: s.fields.map((f) => f.id),
+          }));
+
+    commitDetailLayout({
+      ...currentLayout,
+      sections: existingSections.map((s) =>
+        s.id === sectionId ? { ...s, collapsed: !s.collapsed } : s
+      ),
+    });
+  };
+
+  const handleCreateSection = () => {
+    const title = newSectionTitle.trim() || `自定义分组 ${(currentLayout.sections?.length ?? 0) + 1}`;
+    const chosenFieldIds =
+      newSectionFieldIds.length > 0
+        ? newSectionFieldIds
+        : fields.slice(0, Math.min(3, fields.length)).map((f) => f.id);
+
+    const prevSections = currentLayout.sections ?? [];
+    const cleanedPrev = prevSections.map((sec) => ({
+      ...sec,
+      fieldIds: sec.fieldIds.filter((fid) => !chosenFieldIds.includes(fid)),
+    }));
+
+    const nextSections: IBaseDetailSection[] = [
+      ...cleanedPrev,
+      {
+        id: `sec_${generateRandomId(5)}`,
+        title,
+        collapsed: false,
+        fieldIds: chosenFieldIds,
+      },
+    ];
+
+    commitDetailLayout({
+      ...currentLayout,
+      sections: nextSections,
+    });
+    setNewSectionTitle('');
+    setNewSectionFieldIds([]);
+    setCreatingSection(false);
+  };
+
+  const handleDeleteSection = (sectionId: string) => {
+    if (!currentLayout.sections) return;
+    const nextSections = currentLayout.sections.filter((s) => s.id !== sectionId);
+    commitDetailLayout({
+      ...currentLayout,
+      sections: nextSections.length > 0 ? nextSections : undefined,
+    });
+  };
 
   const updateCell = (fieldId: string, value: unknown) => {
     commandService.syncExecuteCommand(UpdateBaseRecordCommand.id, {
@@ -53,11 +140,146 @@ export const RecordDetailDrawer: React.FC = () => {
       )
     : record.id;
 
+  const renderFieldControl = (field: IBaseField) => {
+    const val = resolveBaseCellValue(snapshot, table.id, record, field);
+    const disp = formatBaseCellValue(snapshot, table.id, field, val);
+
+    return (
+      <div
+        key={field.id}
+        className="univer-bases-drawer__field"
+        data-testid={`bases-detail-field-${field.id}`}
+      >
+        <label className="univer-bases-form-field-label">
+          <BaseFieldTypeIcon type={field.type} />
+          <span>{field.name}</span>
+          {isComputedBaseField(field.type) && (
+            <span className="univer-bases-computed-badge">自动计算</span>
+          )}
+        </label>
+
+        {isComputedBaseField(field.type) ? (
+          <div className="univer-bases-drawer__readonly">{disp || '—'}</div>
+        ) : field.type === 'checkbox' ? (
+          <label className="univer-bases-checkbox-label">
+            <input
+              type="checkbox"
+              checked={Boolean(val)}
+              onChange={(e) => updateCell(field.id, e.target.checked)}
+            />
+            <span>{val ? '已勾选' : '未勾选'}</span>
+          </label>
+        ) : field.type === 'singleSelect' ? (
+          <select
+            className="univer-bases-select"
+            value={String(val ?? '')}
+            onChange={(e) => updateCell(field.id, e.target.value)}
+          >
+            <option value="">-- 未选择 --</option>
+            {(field.config?.options ?? []).map((opt) => (
+              <option key={opt.id} value={opt.name}>
+                {opt.name}
+              </option>
+            ))}
+          </select>
+        ) : field.type === 'multiSelect' ? (
+          <div className="univer-bases-tag-wrap">
+            {(field.config?.options ?? []).map((opt) => {
+              const arr = Array.isArray(val) ? val.map(String) : [];
+              const active = arr.includes(opt.name);
+              return (
+                <label key={opt.id} className="univer-bases-checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={active}
+                    onChange={() => {
+                      const next = active
+                        ? arr.filter((v) => v !== opt.name)
+                        : [...arr, opt.name];
+                      updateCell(field.id, next);
+                    }}
+                  />
+                  <span>{opt.name}</span>
+                </label>
+              );
+            })}
+          </div>
+        ) : field.type === 'rating' ? (
+          <div className="univer-bases-rating-stars">
+            {Array.from({ length: field.config?.maxRating ?? 5 }, (_, idx) => (
+              <BaseStarSvg
+                key={idx}
+                filled={idx + 1 <= Math.round(toNumericValue(val) ?? 0)}
+                onClick={() => updateCell(field.id, idx + 1)}
+              />
+            ))}
+          </div>
+        ) : field.type === 'link' ? (
+          <div className="univer-bases-link-cell">
+            {resolveLinkedRecordItems(snapshot, record, field).map((item) => (
+              <span key={item.id} className="univer-bases-link-chip">
+                <BaseLinkIcon />
+                <span>{item.title}</span>
+              </span>
+            ))}
+            {field.config?.linkedTableId && (
+              <button
+                type="button"
+                className="univer-bases-btn univer-bases-btn--outline univer-bases-btn--sm"
+                onClick={() => {
+                  selectionService.openLinkPicker({
+                    tableId: table.id,
+                    recordId: record.id,
+                    fieldId: field.id,
+                    linkedTableId: field.config!.linkedTableId!,
+                    allowMultiple: field.config?.allowMultiple !== false,
+                  });
+                }}
+              >
+                <BasePlusIcon />
+                <span>配置关联记录</span>
+              </button>
+            )}
+          </div>
+        ) : field.type === 'date' ? (
+          <input
+            type="date"
+            className="univer-bases-input"
+            value={typeof val === 'string' ? val.slice(0, 10) : ''}
+            onChange={(e) => updateCell(field.id, e.target.value)}
+          />
+        ) : (
+          <input
+            type="text"
+            className="univer-bases-input"
+            value={disp}
+            onChange={(e) => {
+              const raw = e.target.value;
+              if (
+                field.type === 'number' ||
+                field.type === 'currency' ||
+                field.type === 'percent'
+              ) {
+                updateCell(field.id, toNumericValue(raw) ?? raw);
+              } else {
+                updateCell(field.id, raw);
+              }
+            }}
+          />
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div className="univer-bases-drawer-backdrop" onClick={() => selectionService.openRecordDrawer(null)}>
+    <div
+      className="univer-bases-drawer-backdrop"
+      onClick={() => selectionService.openRecordDrawer(null)}
+    >
       <aside
-        className="univer-bases-drawer"
+        className={`univer-bases-drawer ${resolvedLayout.columns === 2 ? 'is-two-col' : ''}`}
         data-testid="bases-record-detail-drawer"
+        data-columns={resolvedLayout.columns}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="univer-bases-drawer__header">
@@ -91,134 +313,148 @@ export const RecordDetailDrawer: React.FC = () => {
           </div>
         </div>
 
-        <div className="univer-bases-drawer__body">
-          {fields.map((field) => {
-            const val = resolveBaseCellValue(snapshot, table.id, record, field);
-            const disp = formatBaseCellValue(snapshot, table.id, field, val);
+        {/* Custom Detail Layout Controls: 1-Column / 2-Column & Add Section */}
+        <div className="univer-bases-drawer__layout-bar" data-testid="bases-detail-layout-bar">
+          <div className="univer-bases-inline-flex">
+            <BaseColumnsIcon />
+            <div className="univer-bases-segmented" role="group" aria-label="单栏双栏切换">
+              <button
+                type="button"
+                className={`univer-bases-segmented__item ${resolvedLayout.columns === 1 ? 'is-active' : ''}`}
+                data-testid="bases-detail-col-1"
+                onClick={() => commitDetailLayout({ ...currentLayout, columns: 1 })}
+              >
+                单栏
+              </button>
+              <button
+                type="button"
+                className={`univer-bases-segmented__item ${resolvedLayout.columns === 2 ? 'is-active' : ''}`}
+                data-testid="bases-detail-col-2"
+                onClick={() => commitDetailLayout({ ...currentLayout, columns: 2 })}
+              >
+                双栏
+              </button>
+            </div>
+          </div>
 
-            return (
-              <div key={field.id} className="univer-bases-drawer__field">
-                <label className="univer-bases-form-field-label">
-                  <BaseFieldTypeIcon type={field.type} />
-                  <span>{field.name}</span>
-                  {isComputedBaseField(field.type) && (
-                    <span className="univer-bases-computed-badge">自动计算</span>
-                  )}
-                </label>
+          <button
+            type="button"
+            className="univer-bases-btn univer-bases-btn--outline univer-bases-btn--sm"
+            data-testid="bases-detail-add-section-btn"
+            onClick={() => setCreatingSection((prev) => !prev)}
+          >
+            <BasePlusIcon />
+            <span>新建字段分组</span>
+          </button>
+        </div>
 
-                {isComputedBaseField(field.type) ? (
-                  <div className="univer-bases-drawer__readonly">{disp || '—'}</div>
-                ) : field.type === 'checkbox' ? (
-                  <label className="univer-bases-checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(val)}
-                      onChange={(e) => updateCell(field.id, e.target.checked)}
-                    />
-                    <span>{val ? '已勾选' : '未勾选'}</span>
-                  </label>
-                ) : field.type === 'singleSelect' ? (
-                  <select
-                    className="univer-bases-select"
-                    value={String(val ?? '')}
-                    onChange={(e) => updateCell(field.id, e.target.value)}
-                  >
-                    <option value="">-- 未选择 --</option>
-                    {(field.config?.options ?? []).map((opt) => (
-                      <option key={opt.id} value={opt.name}>
-                        {opt.name}
-                      </option>
-                    ))}
-                  </select>
-                ) : field.type === 'multiSelect' ? (
-                  <div className="univer-bases-tag-wrap">
-                    {(field.config?.options ?? []).map((opt) => {
-                      const arr = Array.isArray(val) ? val.map(String) : [];
-                      const active = arr.includes(opt.name);
-                      return (
-                        <label key={opt.id} className="univer-bases-checkbox-label">
-                          <input
-                            type="checkbox"
-                            checked={active}
-                            onChange={() => {
-                              const next = active
-                                ? arr.filter((v) => v !== opt.name)
-                                : [...arr, opt.name];
-                              updateCell(field.id, next);
-                            }}
-                          />
-                          <span>{opt.name}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                ) : field.type === 'rating' ? (
-                  <div className="univer-bases-rating-stars">
-                    {Array.from(
-                      { length: field.config?.maxRating ?? 5 },
-                      (_, idx) => (
-                        <BaseStarSvg
-                          key={idx}
-                          filled={idx + 1 <= Math.round(toNumericValue(val) ?? 0)}
-                          onClick={() => updateCell(field.id, idx + 1)}
-                        />
-                      )
-                    )}
-                  </div>
-                ) : field.type === 'link' ? (
-                  <div className="univer-bases-link-cell">
-                    {resolveLinkedRecordItems(snapshot, record, field).map((item) => (
-                      <span key={item.id} className="univer-bases-link-chip">
-                        <BaseLinkIcon />
-                        <span>{item.title}</span>
-                      </span>
-                    ))}
-                    {field.config?.linkedTableId && (
-                      <button
-                        type="button"
-                        className="univer-bases-btn univer-bases-btn--outline univer-bases-btn--sm"
-                        onClick={() => {
-                          selectionService.openLinkPicker({
-                            tableId: table.id,
-                            recordId: record.id,
-                            fieldId: field.id,
-                            linkedTableId: field.config!.linkedTableId!,
-                            allowMultiple: field.config?.allowMultiple !== false,
-                          });
-                        }}
-                      >
-                        <BasePlusIcon />
-                        <span>配置关联记录</span>
-                      </button>
-                    )}
-                  </div>
-                ) : field.type === 'date' ? (
-                  <input
-                    type="date"
-                    className="univer-bases-input"
-                    value={typeof val === 'string' ? val.slice(0, 10) : ''}
-                    onChange={(e) => updateCell(field.id, e.target.value)}
-                  />
-                ) : (
-                  <input
-                    type="text"
-                    className="univer-bases-input"
-                    value={disp}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      if (
-                        field.type === 'number' ||
-                        field.type === 'currency' ||
-                        field.type === 'percent'
-                      ) {
-                        updateCell(field.id, toNumericValue(raw) ?? raw);
-                      } else {
-                        updateCell(field.id, raw);
-                      }
-                    }}
-                  />
-                )}
+        {creatingSection && (
+          <div className="univer-bases-drawer__new-section" data-testid="bases-detail-new-section-box">
+            <div className="univer-bases-form-row">
+              <label>分组标题</label>
+              <input
+                type="text"
+                className="univer-bases-input"
+                placeholder="例如：排期与预算信息"
+                value={newSectionTitle}
+                onChange={(e) => setNewSectionTitle(e.target.value)}
+              />
+            </div>
+            <div className="univer-bases-form-row">
+              <label>选择纳入该分组的字段</label>
+              <div className="univer-bases-tag-wrap">
+                {fields.map((f) => {
+                  const checked = newSectionFieldIds.includes(f.id);
+                  return (
+                    <label key={f.id} className="univer-bases-checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setNewSectionFieldIds((prev) =>
+                            checked
+                              ? prev.filter((id) => id !== f.id)
+                              : [...prev, f.id]
+                          )
+                        }
+                      />
+                      <span>{f.name}</span>
+                    </label>
+                  );
+                })}
               </div>
+            </div>
+            <div className="univer-bases-inline-flex" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="univer-bases-btn univer-bases-btn--ghost univer-bases-btn--sm"
+                onClick={() => setCreatingSection(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="univer-bases-btn univer-bases-btn--primary univer-bases-btn--sm"
+                onClick={handleCreateSection}
+              >
+                创建分组
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="univer-bases-drawer__body">
+          {resolvedLayout.sections.map((section) => {
+            const isCustom = Boolean(
+              currentLayout.sections?.some((s) => s.id === section.id)
+            );
+            return (
+              <section
+                key={section.id}
+                className="univer-bases-drawer__section"
+                data-testid={`bases-detail-section-${section.id}`}
+              >
+                <div className="univer-bases-drawer__section-header">
+                  <button
+                    type="button"
+                    className="univer-bases-drawer__section-toggle"
+                    onClick={() => toggleSectionCollapsed(section.id)}
+                  >
+                    {section.collapsed ? (
+                      <BaseChevronRightIcon />
+                    ) : (
+                      <BaseChevronDownIcon />
+                    )}
+                    <strong>{section.title}</strong>
+                    <span className="univer-bases-badge-count">
+                      {section.fields.length}
+                    </span>
+                  </button>
+                  {isCustom && (
+                    <button
+                      type="button"
+                      className="univer-bases-icon-btn"
+                      title="移除此分组（字段自动归还）"
+                      onClick={() => handleDeleteSection(section.id)}
+                    >
+                      <BaseTrashIcon />
+                    </button>
+                  )}
+                </div>
+
+                {!section.collapsed && (
+                  <div
+                    className={`univer-bases-drawer__fields-grid ${
+                      resolvedLayout.columns === 2
+                        ? 'is-two-columns'
+                        : 'is-one-column'
+                    }`}
+                    data-testid={`bases-detail-grid-${section.id}`}
+                  >
+                    {section.fields.map((field) => renderFieldControl(field))}
+                  </div>
+                )}
+              </section>
             );
           })}
         </div>

@@ -15,6 +15,7 @@ import {
   type BoardShapeType,
   type BoardUnitModel,
   buildShapeSvgPath,
+  CastBoardSessionVoteCommand,
   computeBoardBounds,
   computeBoardConnectorPath,
   DeleteBoardElementsCommand,
@@ -32,8 +33,12 @@ import {
   type IBoardTableElement,
   IBoardSelectionService,
   isMindmapNodeCollapsedHidden,
+  isStickyMaskedForViewer,
   resolveStickyPalette,
+  RevealPrivateBrainstormCommand,
   SetBoardViewportCommand,
+  StartPrivateBrainstormCommand,
+  StopPrivateBrainstormCommand,
   UpdateBoardElementsCommand,
   VoteBoardStickyCommand,
 } from '@yudaocode/univer-boards';
@@ -45,7 +50,10 @@ import {
   BoardConnectorIcon,
   BoardDownloadIcon,
   BoardEntityCardIcon,
+  BoardEyeOffIcon,
+  BoardEyeRevealIcon,
   BoardFitScreenIcon,
+  BoardFollowIcon,
   BoardFrameIcon,
   BoardHandIcon,
   BoardInkIcon,
@@ -56,15 +64,18 @@ import {
   BoardPlayTourIcon,
   BoardSelectIcon,
   BoardShapeIcon,
+  BoardSpotlightIcon,
   BoardStickyIcon,
   BoardSwimlaneIcon,
   BoardTimerIcon,
+  BoardTrophyRankIcon,
   BoardVoteThumbIcon,
 } from '../../icons/board-icons';
 import {
   ExportBoardFileOperation,
   FitBoardToScreenOperation,
   OpenBoardMermaidModalOperation,
+  OpenBoardVotingModalOperation,
   StartBoardPresentationOperation,
   ToggleBoardInspectorOperation,
 } from '../../operations/board-ui.operation';
@@ -139,6 +150,18 @@ export const BoardsInfiniteCanvas: React.FC = () => {
     selectionService.getPresentationState()
   );
   const timer = useObservable(selectionService.timer$, selectionService.getTimerState());
+  const currentUserId = useObservable(
+    selectionService.currentUserId$,
+    selectionService.getCurrentUserId()
+  );
+  const collaborators = useObservable(
+    selectionService.collaborators$,
+    selectionService.getCollaborators()
+  );
+  const spotlight = useObservable(
+    selectionService.spotlight$,
+    selectionService.getSpotlightState()
+  );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
@@ -279,13 +302,14 @@ export const BoardsInfiniteCanvas: React.FC = () => {
   const screenToBoard = useCallback(
     (clientX: number, clientY: number): { x: number; y: number } => {
       const rect = stageRef.current?.getBoundingClientRect() ?? { left: 0, top: 0 };
-      const vp = currentSnap?.viewport ?? { panX: 0, panY: 0, zoom: 1 };
+      const rawVp = currentSnap?.viewport ?? { panX: 0, panY: 0, zoom: 1 };
+      const vp = selectionService.resolveEffectiveViewport(rawVp);
       return {
         x: (clientX - rect.left - vp.panX) / vp.zoom,
         y: (clientY - rect.top - vp.panY) / vp.zoom,
       };
     },
-    [currentSnap?.viewport]
+    [currentSnap?.viewport, selectionService]
   );
 
   const effectiveElementsMap = useMemo(() => {
@@ -321,8 +345,16 @@ export const BoardsInfiniteCanvas: React.FC = () => {
   }
 
   const unitId = unit.getUnitId();
-  const { panX, panY, zoom } = currentSnap.viewport;
+  const effectiveViewport = selectionService.resolveEffectiveViewport(currentSnap.viewport);
+  const { panX, panY, zoom } = effectiveViewport;
   const framesOrdered = unit.getFramesOrdered();
+  const brainstorm = currentSnap.brainstorm;
+  const votingSession = currentSnap.votingSession;
+  const mySessionVotes = votingSession?.votesByUser[currentUserId] ?? [];
+  const remainingSessionVotes = votingSession
+    ? Math.max(0, votingSession.maxVotesPerUser - mySessionVotes.length)
+    : 0;
+  const isHostingSpotlight = spotlight.spotlightHostId === currentUserId;
 
   const orderedElements = (
     currentSnap.elementOrder.length
@@ -375,6 +407,12 @@ export const BoardsInfiniteCanvas: React.FC = () => {
   };
 
   const startInlineEdit = (el: IBoardElement) => {
+    if (
+      el.type === 'sticky' &&
+      isStickyMaskedForViewer(el, currentSnap.brainstorm, currentUserId)
+    ) {
+      return;
+    }
     const initial =
       el.type === 'frame' || el.type === 'swimlane' || el.type === 'entityCard' || el.type === 'chart'
         ? el.title
@@ -456,7 +494,11 @@ export const BoardsInfiniteCanvas: React.FC = () => {
         y: Math.round(boardPt.y - 40),
       };
       if (activeTool === 'shape') extra.shapeType = activeShapeType;
-      if (activeTool === 'sticky') extra.color = activeStickyColor;
+      if (activeTool === 'sticky') {
+        extra.color = activeStickyColor;
+        extra.authorId = currentUserId;
+        extra.author = selectionService.getCurrentUserName();
+      }
       commandService.syncExecuteCommand(AddBoardElementsCommand.id, {
         unitId,
         element: {
@@ -1168,6 +1210,126 @@ export const BoardsInfiniteCanvas: React.FC = () => {
           </button>
         </div>
 
+        <div className="yudao-boards-workshop-group" data-testid="boards-workshop-controls">
+          {!brainstorm?.active ? (
+            <button
+              type="button"
+              className="yudao-boards-top-btn"
+              data-testid="boards-brainstorm-start"
+              title="开启私密共创：揭晓前仅自己可见本人便签"
+              onClick={() =>
+                commandService.syncExecuteCommand(StartPrivateBrainstormCommand.id, {
+                  unitId,
+                  facilitatorId: currentUserId,
+                })
+              }
+            >
+              <BoardEyeOffIcon />
+              <span>私密共创</span>
+            </button>
+          ) : !brainstorm.revealed ? (
+            <>
+              <button
+                type="button"
+                className="yudao-boards-top-btn is-active"
+                data-testid="boards-brainstorm-reveal"
+                title="向全员统一揭示所有私密便签"
+                onClick={() =>
+                  commandService.syncExecuteCommand(RevealPrivateBrainstormCommand.id, {
+                    unitId,
+                  })
+                }
+              >
+                <BoardEyeRevealIcon />
+                <span>统一揭示</span>
+              </button>
+              <button
+                type="button"
+                className="yudao-boards-top-btn"
+                data-testid="boards-brainstorm-stop"
+                onClick={() =>
+                  commandService.syncExecuteCommand(StopPrivateBrainstormCommand.id, {
+                    unitId,
+                  })
+                }
+              >
+                <span>结束</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="yudao-boards-top-btn"
+              data-testid="boards-brainstorm-stop"
+              onClick={() =>
+                commandService.syncExecuteCommand(StopPrivateBrainstormCommand.id, {
+                  unitId,
+                })
+              }
+            >
+              <BoardEyeRevealIcon />
+              <span>已揭示·退出</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`yudao-boards-top-btn ${votingSession?.active ? 'is-active' : ''}`}
+            data-testid="boards-voting-open"
+            onClick={() =>
+              commandService.syncExecuteCommand(OpenBoardVotingModalOperation.id, { open: true })
+            }
+          >
+            <BoardTrophyRankIcon />
+            <span>
+              {votingSession?.active ? `投票·剩${remainingSessionVotes}票` : '限额投票'}
+            </span>
+          </button>
+        </div>
+
+        <div className="yudao-boards-presence-group" data-testid="boards-presence-bar">
+          {collaborators.map((collab) => {
+            const isFollowing = spotlight.followingUserId === collab.userId;
+            return (
+              <button
+                key={collab.userId}
+                type="button"
+                className={`yudao-boards-collab-pill ${isFollowing ? 'is-following' : ''}`}
+                data-testid={`boards-collab-pill-${collab.userId}`}
+                title={`点击跟随 ${collab.userName} 的视角 (Follow)`}
+                onClick={() =>
+                  selectionService.setFollowingUser(isFollowing ? null : collab.userId)
+                }
+              >
+                <span
+                  className="yudao-boards-collab-avatar"
+                  style={{ backgroundColor: collab.color || '#2563EB' }}
+                >
+                  {(collab.userName || collab.userId).slice(0, 1).toUpperCase()}
+                </span>
+                <span>{collab.userName}</span>
+                <BoardFollowIcon />
+                <span className="yudao-boards-collab-follow-tag">
+                  {isFollowing ? '跟随中' : '跟随视角'}
+                </span>
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            className={`yudao-boards-top-btn ${isHostingSpotlight ? 'is-active' : ''}`}
+            data-testid="boards-spotlight-me"
+            title="广播主讲视角，引导全员聚焦当前画面 (Spotlight)"
+            onClick={() =>
+              selectionService.setSpotlightHost(isHostingSpotlight ? null : currentUserId)
+            }
+          >
+            <BoardSpotlightIcon />
+            <span>{isHostingSpotlight ? '聚焦主讲中' : '全员聚焦我'}</span>
+          </button>
+        </div>
+
         <div className="yudao-boards-timer-group" data-testid="boards-workshop-timer">
           <BoardTimerIcon />
           <span className="yudao-boards-timer-clock">{formatCountdown(timer.remainingSec)}</span>
@@ -1665,6 +1827,34 @@ export const BoardsInfiniteCanvas: React.FC = () => {
               {el.type === 'sticky' && (() => {
                 const sticky = el as IBoardStickyElement;
                 const pal = resolveStickyPalette(sticky.color);
+                const isMasked = isStickyMaskedForViewer(sticky, brainstorm, currentUserId);
+                if (isMasked) {
+                  return (
+                    <div
+                      className="yudao-boards-sticky-card is-masked"
+                      data-testid={`sticky-masked-${sticky.id}`}
+                      style={{
+                        backgroundColor: pal.fill,
+                        borderColor: pal.border,
+                        color: pal.text,
+                      }}
+                    >
+                      <div className="yudao-boards-sticky-privacy-mask">
+                        <div className="yudao-boards-sticky-blur-bars" aria-hidden="true">
+                          <span />
+                          <span />
+                          <span />
+                        </div>
+                        <div className="yudao-boards-sticky-mask-badge">
+                          <BoardEyeOffIcon />
+                          <span>思考输入中 · 待揭示</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                const authorLabel = brainstorm?.hideAuthorNames ? '匿名共创' : (sticky.author ?? '');
                 return (
                   <div
                     className="yudao-boards-sticky-card"
@@ -1686,7 +1876,7 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                       <div className="yudao-boards-sticky-text">{sticky.text}</div>
                     )}
                     <div className="yudao-boards-sticky-footer">
-                      <span className="yudao-boards-sticky-author">{sticky.author ?? ''}</span>
+                      <span className="yudao-boards-sticky-author">{authorLabel}</span>
                       <button
                         type="button"
                         className="yudao-boards-vote-btn"
@@ -1695,10 +1885,18 @@ export const BoardsInfiniteCanvas: React.FC = () => {
                         onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
-                          commandService.syncExecuteCommand(VoteBoardStickyCommand.id, {
-                            unitId,
-                            elementId: sticky.id,
-                          });
+                          if (votingSession?.active) {
+                            commandService.syncExecuteCommand(CastBoardSessionVoteCommand.id, {
+                              unitId,
+                              elementId: sticky.id,
+                              voterId: currentUserId,
+                            });
+                          } else {
+                            commandService.syncExecuteCommand(VoteBoardStickyCommand.id, {
+                              unitId,
+                              elementId: sticky.id,
+                            });
+                          }
                         }}
                       >
                         <BoardVoteThumbIcon />
@@ -1941,6 +2139,33 @@ export const BoardsInfiniteCanvas: React.FC = () => {
             </div>
           </div>
         ))}
+
+        {/* Remote Collaborator Live Cursors */}
+        {collaborators.map((collab) => {
+          if (!collab.cursor || collab.userId === currentUserId) return null;
+          return (
+            <div
+              key={`cursor-${collab.userId}`}
+              className="yudao-boards-remote-cursor"
+              style={{ left: collab.cursor.x, top: collab.cursor.y }}
+            >
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
+                <path
+                  d="M1.5 1.5L12.5 6.2L7.4 7.6L5.8 12.6L1.5 1.5Z"
+                  fill={collab.color || '#2563EB'}
+                  stroke="#FFFFFF"
+                  strokeWidth="1.2"
+                />
+              </svg>
+              <span
+                className="yudao-boards-remote-cursor-tag"
+                style={{ backgroundColor: collab.color || '#2563EB' }}
+              >
+                {collab.userName}
+              </span>
+            </div>
+          );
+        })}
 
         {/* Marquee Multi-Select Box */}
         {marqueeBox && (

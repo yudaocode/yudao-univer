@@ -142,6 +142,7 @@ export interface IBoardStickyElement extends IBoardElementBase {
   text: string;
   color: BoardStickyColor | string;
   author?: string;
+  authorId?: string;
   votes: string[];
   tags?: string[];
 }
@@ -297,6 +298,35 @@ export interface IBoardCommentPin {
   replies?: IBoardCommentReply[];
 }
 
+export interface IBoardBrainstormConfig {
+  active: boolean;
+  hideAuthorNames?: boolean;
+  revealed?: boolean;
+  facilitatorId?: string;
+}
+
+export interface IBoardVotingSession {
+  id: string;
+  title: string;
+  active: boolean;
+  maxVotesPerUser: number;
+  allowMultiplePerSticky?: boolean;
+  targetFrameId?: string;
+  votesByUser: Record<string, string[]>;
+  startedAt: string;
+  endedAt?: string;
+}
+
+export interface IBoardVotingLeaderboardEntry {
+  rank: number;
+  elementId: string;
+  text: string;
+  voteCount: number;
+  frameTitle: string;
+  color: BoardStickyColor | string;
+  author?: string;
+}
+
 export interface IBoardUnitData {
   id: string;
   name: string;
@@ -309,6 +339,119 @@ export interface IBoardUnitData {
   elements: Record<string, IBoardElement>;
   frameOrder: string[];
   comments: IBoardCommentPin[];
+  brainstorm?: IBoardBrainstormConfig;
+  votingSession?: IBoardVotingSession;
+}
+
+export function isStickyMaskedForViewer(
+  sticky: Pick<IBoardStickyElement, 'authorId'>,
+  brainstorm?: IBoardBrainstormConfig | null,
+  viewerUserId?: string | null
+): boolean {
+  if (!brainstorm?.active || brainstorm.revealed) {
+    return false;
+  }
+  if (sticky.authorId && sticky.authorId !== viewerUserId) {
+    return true;
+  }
+  return false;
+}
+
+function findContainingFrame(
+  el: IBoardElement,
+  snapshot: IBoardUnitData
+): IBoardFrameElement | undefined {
+  if (el.frameId) {
+    const direct = snapshot.elements[el.frameId];
+    if (direct && direct.type === 'frame') {
+      return direct;
+    }
+  }
+  const cx = el.x + el.width / 2;
+  const cy = el.y + el.height / 2;
+  const frameIds = snapshot.frameOrder.length
+    ? snapshot.frameOrder
+    : Object.keys(snapshot.elements).filter((id) => snapshot.elements[id]?.type === 'frame');
+  for (const fid of frameIds) {
+    const frame = snapshot.elements[fid];
+    if (
+      frame &&
+      frame.type === 'frame' &&
+      cx >= frame.x &&
+      cx <= frame.x + frame.width &&
+      cy >= frame.y &&
+      cy <= frame.y + frame.height
+    ) {
+      return frame;
+    }
+  }
+  return undefined;
+}
+
+export function computeBoardVotingLeaderboard(
+  snapshot: IBoardUnitData,
+  options?: { targetFrameId?: string }
+): IBoardVotingLeaderboardEntry[] {
+  const orderIds = snapshot.elementOrder.length
+    ? [...snapshot.elementOrder]
+    : Object.keys(snapshot.elements);
+  const seen = new Set<string>(orderIds);
+  for (const key of Object.keys(snapshot.elements)) {
+    if (!seen.has(key)) {
+      orderIds.push(key);
+      seen.add(key);
+    }
+  }
+
+  const effectiveFrameId = options?.targetFrameId ?? snapshot.votingSession?.targetFrameId;
+  const sessionTally = new Map<string, number>();
+  if (snapshot.votingSession) {
+    for (const votedIds of Object.values(snapshot.votingSession.votesByUser)) {
+      for (const sid of votedIds) {
+        sessionTally.set(sid, (sessionTally.get(sid) ?? 0) + 1);
+      }
+    }
+  }
+
+  const candidates: Array<{
+    sticky: IBoardStickyElement;
+    voteCount: number;
+    frameTitle: string;
+    orderIndex: number;
+  }> = [];
+
+  orderIds.forEach((id, orderIndex) => {
+    const el = snapshot.elements[id];
+    if (!el || el.type !== 'sticky' || el.hidden) return;
+    const frame = findContainingFrame(el, snapshot);
+    if (effectiveFrameId && snapshot.elements[effectiveFrameId]?.type === 'frame') {
+      if (frame?.id !== effectiveFrameId) return;
+    }
+    const voteCount = snapshot.votingSession
+      ? (sessionTally.get(el.id) ?? 0)
+      : el.votes.length;
+    candidates.push({
+      sticky: el,
+      voteCount,
+      frameTitle: frame?.title ?? '',
+      orderIndex,
+    });
+  });
+
+  candidates.sort((a, b) => {
+    if (b.voteCount !== a.voteCount) return b.voteCount - a.voteCount;
+    return a.orderIndex - b.orderIndex;
+  });
+
+  return candidates.map((item, idx) => ({
+    rank: idx + 1,
+    elementId: item.sticky.id,
+    text: item.sticky.text,
+    voteCount: item.voteCount,
+    frameTitle: item.frameTitle,
+    color: item.sticky.color,
+    ...(item.sticky.author ? { author: item.sticky.author } : {}),
+  }));
 }
 
 export const MINDMAP_BRANCH_PALETTE = [
@@ -379,6 +522,9 @@ export function createDefaultBoardElement(
         text: (partial?.text as string) ?? '双击输入便签想法...',
         color: (partial?.color as BoardStickyColor) ?? 'yellow',
         author: (partial?.author as string) ?? '协作成员',
+        ...(typeof partial?.authorId === 'string' && partial.authorId
+          ? { authorId: partial.authorId }
+          : {}),
         votes: Array.isArray(partial?.votes) ? [...(partial.votes as string[])] : [],
         tags: Array.isArray(partial?.tags) ? [...(partial.tags as string[])] : [],
         x,

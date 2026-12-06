@@ -10,12 +10,14 @@ import {
 import { SLIDE_ICON_MAP } from '../icons/slides-icons';
 import {
   AdjustSlidesZoomOperation,
+  ExportSlidesImagesOperation,
   ExportSlidesPdfOperation,
   ExportSlidesPptxOperation,
   ImportSlidesPptxOperation,
   openSlidesInspectorSidebar,
   SLIDES_INSPECTOR_COMPONENT_KEY,
   StartSlideShowOperation,
+  ToggleSlideMasterViewOperation,
   ToggleSlidesFindReplaceOperation,
   ToggleSlidesGridOperation,
   ToggleSlidesInspectorOperation,
@@ -91,8 +93,10 @@ export class SlidesUIController extends Disposable {
       ToggleSlidesGridOperation,
       ToggleSlidesSnapOperation,
       ToggleSlidesSpeakerNotesOperation,
+      ToggleSlideMasterViewOperation,
       ExportSlidesPptxOperation,
       ExportSlidesPdfOperation,
+      ExportSlidesImagesOperation,
       ImportSlidesPptxOperation,
     ];
     for (const op of operations) {

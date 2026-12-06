@@ -188,7 +188,8 @@ export type BaseViewType =
   | 'gallery'
   | 'gantt'
   | 'timeline'
-  | 'form';
+  | 'form'
+  | 'list';
 
 export type BaseFilterOperator =
   | 'is'
@@ -252,6 +253,17 @@ export interface IBaseFormFieldItem {
   label?: string;
   placeholder?: string;
   helpText?: string;
+  visibleWhenConjunction?: BaseFilterConjunction;
+  visibleWhen?: IBaseFilterRule[];
+  conditionalRequired?: boolean;
+}
+
+export type IBaseFormFieldConfig = IBaseFormFieldItem;
+
+export interface IBaseFormFieldRule {
+  visibleWhenConjunction?: BaseFilterConjunction;
+  visibleWhen?: IBaseFilterRule[];
+  conditionalRequired?: boolean;
 }
 
 export interface IBaseFormConfig {
@@ -261,6 +273,19 @@ export interface IBaseFormConfig {
   submitButtonText?: string;
   successMessage?: string;
   fields: IBaseFormFieldItem[];
+  fieldRules?: Record<string, IBaseFormFieldRule>;
+}
+
+export interface IBaseDetailSection {
+  id: string;
+  title: string;
+  collapsed?: boolean;
+  fieldIds: string[];
+}
+
+export interface IBaseDetailLayout {
+  columns?: 1 | 2;
+  sections?: IBaseDetailSection[];
 }
 
 export interface IBaseView {
@@ -296,6 +321,12 @@ export interface IBaseView {
   ganttZoom?: BaseGanttZoom;
   // Form view options
   formConfig?: IBaseFormConfig;
+  // Hierarchical List / Tree view options
+  listParentFieldId?: string;
+  listCollapsedRecordIds?: string[];
+  listBadgeFieldIds?: string[];
+  // Custom record detail drawer layout override
+  detailLayout?: IBaseDetailLayout;
 }
 
 export interface IBaseTable {
@@ -312,6 +343,7 @@ export interface IBaseTable {
   views: Record<string, IBaseView>;
   activeViewId: string;
   nextAutoNumber?: number;
+  detailLayout?: IBaseDetailLayout;
 }
 
 export type BaseDashboardChartType = 'kpi' | 'bar' | 'line' | 'pie' | 'doughnut';
@@ -337,16 +369,121 @@ export interface IBaseDashboard {
   widgets: IBaseDashboardWidget[];
 }
 
+export type BaseAutomationTriggerType =
+  | 'recordCreated'
+  | 'recordUpdated'
+  | 'fieldChanged'
+  | 'conditionMatched'
+  | 'scheduled'
+  | 'webhookReceived'
+  | 'fieldMatches';
+
+export type BaseAutomationStepType =
+  | 'updateRecord'
+  | 'createLinkedRecord'
+  | 'ifElse'
+  | 'loopRecords'
+  | 'httpWebhook'
+  | 'notify';
+
+export type BaseAutomationActionType = BaseAutomationStepType | 'webhook';
+
+export interface IBaseAutomationStep {
+  id: string;
+  type: BaseAutomationStepType;
+  name?: string;
+  /** For 'updateRecord': map of fieldId or fieldName -> static value or `{字段名}` / `=FORMULA` */
+  fieldUpdates?: Record<string, BaseCellValue>;
+  /** For 'createLinkedRecord' */
+  targetTableId?: string;
+  linkBackFieldId?: string;
+  recordCells?: Record<string, BaseCellValue>;
+  /** For 'ifElse' */
+  conditionConjunction?: BaseFilterConjunction;
+  conditions?: IBaseFilterRule[];
+  thenSteps?: IBaseAutomationStep[];
+  elseSteps?: IBaseAutomationStep[];
+  /** For 'loopRecords' */
+  loopTableId?: string;
+  loopConditionConjunction?: BaseFilterConjunction;
+  loopConditions?: IBaseFilterRule[];
+  loopSteps?: IBaseAutomationStep[];
+  /** For 'httpWebhook' */
+  webhookUrl?: string;
+  webhookMethod?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  webhookHeaders?: Record<string, string>;
+  webhookBodyTemplate?: unknown;
+  /** For 'notify' */
+  notifyChannel?: string;
+  notifyMessage?: string;
+}
+
 export interface IBaseAutomationRule {
   id: string;
   name: string;
+  description?: string;
   tableId: string;
   enabled: boolean;
-  trigger: 'recordCreated' | 'recordUpdated' | 'fieldMatches';
+  trigger: BaseAutomationTriggerType;
+  triggerFieldIds?: string[];
+  /** Backward-compatible single field trigger */
   triggerFieldId?: string;
   triggerValue?: unknown;
-  action: 'updateRecord' | 'notify' | 'webhook';
+  conditionConjunction?: BaseFilterConjunction;
+  conditions?: IBaseFilterRule[];
+  scheduleCron?: string;
+  steps?: IBaseAutomationStep[];
+  /** Backward-compatible legacy single action */
+  action?: BaseAutomationActionType;
   actionConfig?: Record<string, unknown>;
+}
+
+export interface IBaseQueuedWebhook {
+  id: string;
+  ruleId: string;
+  ruleName: string;
+  url: string;
+  method: string;
+  headers?: Record<string, string>;
+  body: unknown;
+  timestamp: string;
+}
+
+export interface IBaseAutomationRunLog {
+  id: string;
+  ruleId: string;
+  ruleName: string;
+  tableId?: string;
+  recordId?: string;
+  trigger?: BaseAutomationTriggerType | 'manual';
+  status: 'success' | 'skipped' | 'error';
+  executedSteps: number;
+  timestamp: string;
+  summary: string;
+  queuedWebhooks?: IBaseQueuedWebhook[];
+}
+
+export interface IBaseRowAccessRule {
+  id: string;
+  tableId: string;
+  roles?: string[];
+  userIds?: string[];
+  allowAllRecords?: boolean;
+  ownerFieldId?: string;
+  filterConjunction?: BaseFilterConjunction;
+  filters?: IBaseFilterRule[];
+  restrictedFieldIds?: string[];
+  maskMode?: 'mask' | 'hide';
+  maskValue?: BaseCellValue;
+}
+
+export interface IBaseSyncMapping {
+  sourceKeyField?: string;
+  targetKeyField?: string;
+  fieldMap?: Record<string, string>;
+  sourceFilters?: IBaseFilterRule[];
+  conflictStrategy?: 'latestWins' | 'sourceWins' | 'targetWins';
+  syncTimestamp?: string;
 }
 
 export interface IBaseUnitData {
@@ -363,6 +500,8 @@ export interface IBaseUnitData {
   tables: Record<string, IBaseTable>;
   dashboards?: IBaseDashboard[];
   automations?: IBaseAutomationRule[];
+  automationLogs?: IBaseAutomationRunLog[];
+  queuedWebhooks?: IBaseQueuedWebhook[];
   collaborators?: IBasePerson[];
   metadata?: Record<string, unknown>;
 }

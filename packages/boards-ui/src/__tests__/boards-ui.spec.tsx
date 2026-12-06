@@ -12,8 +12,12 @@ import { connectInjector } from '@univerjs/ui';
 import {
   BoardSelectionService,
   type BoardUnitModel,
+  CastBoardSessionVoteCommand,
   createSampleArchitectureBoardData,
   IBoardSelectionService,
+  RevealPrivateBrainstormCommand,
+  StartBoardVotingSessionCommand,
+  StartPrivateBrainstormCommand,
   UniverBoardsPlugin,
 } from '@yudaocode/univer-boards';
 import React from 'react';
@@ -21,14 +25,19 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
   BOARD_ICON_MAP,
+  BoardsDocImportModal,
   BoardsInfiniteCanvas,
   BoardsInspectorPanel,
   BoardsLeftSidebar,
   BoardsMermaidModal,
+  BoardsModalsHost,
   BoardsStatusBar,
+  BoardsVotingModal,
   ExportBoardFileOperation,
   FitBoardToScreenOperation,
+  OpenBoardDocImportModalOperation,
   OpenBoardMermaidModalOperation,
+  OpenBoardVotingModalOperation,
   SetBoardToolOperation,
   StartBoardPresentationOperation,
   UNIVER_BOARDS_UI_PLUGIN_NAME,
@@ -165,6 +174,102 @@ describe('@yudaocode/univer-boards-ui workbench plugin, SSR views, Mermaid studi
       true
     );
     expect(unit.getFramesOrdered()).toHaveLength(4);
+
+    errSpy.mockRestore();
+    univer.dispose();
+  });
+
+  it('SSR-renders Private Brainstorm privacy mask, Collaborator Follow & Spotlight pills, Voting Leaderboard modal, and PDF/PPTX Doc Tiler modal', () => {
+    const origError = console.error;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      if (typeof args[0] === 'string' && args[0].includes('useLayoutEffect does nothing on the server')) {
+        return;
+      }
+      origError(...args);
+    });
+
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverBoardsPlugin);
+
+    const injector = univer.__getInjector();
+    const commandService = injector.get(ICommandService);
+    commandService.registerCommand(OpenBoardVotingModalOperation);
+    commandService.registerCommand(OpenBoardDocImportModalOperation);
+
+    const instanceService = injector.get(IUniverInstanceService);
+    instanceService.createUnit<
+      ReturnType<typeof createSampleArchitectureBoardData>,
+      BoardUnitModel
+    >(UniverInstanceType.UNIVER_BOARD, createSampleArchitectureBoardData());
+
+    const selService = injector.get(IBoardSelectionService);
+    selService.setCurrentUserId('user-lin', '林工');
+    selService.updateRemoteCollaborator({
+      userId: 'user-chen',
+      userName: '陈工',
+      color: '#059669',
+      viewport: { panX: 160, panY: 120, zoom: 1.2 },
+    });
+
+    // 1. Private Brainstorm Mode masks non-author stickies with frosted overlay until revealed
+    expect(commandService.syncExecuteCommand(StartPrivateBrainstormCommand.id)).toBe(true);
+    const ConnectedCanvas = connectInjector(BoardsInfiniteCanvas, injector);
+    const maskedHtml = renderToStaticMarkup(React.createElement(ConnectedCanvas));
+
+    expect(maskedHtml).toContain('统一揭示');
+    expect(maskedHtml).toContain('思考输入中 · 待揭示');
+    // user-lin sees own sticky-1, while sticky-2 (user-chen) is masked
+    expect(maskedHtml).toContain('网关灰度自动化发布零故障完成');
+    expect(maskedHtml).not.toContain('大促压测慢 SQL 需提前一周巡检');
+    // Collaborator pill & Spotlight button rendered in top bar
+    expect(maskedHtml).toContain('data-testid="boards-collab-pill-user-chen"');
+    expect(maskedHtml).toContain('跟随视角');
+    expect(maskedHtml).toContain('全员聚焦我');
+
+    expect(commandService.syncExecuteCommand(RevealPrivateBrainstormCommand.id)).toBe(true);
+    const revealedHtml = renderToStaticMarkup(React.createElement(ConnectedCanvas));
+    expect(revealedHtml).toContain('大促压测慢 SQL 需提前一周巡检');
+    expect(revealedHtml).not.toContain('思考输入中 · 待揭示');
+
+    // 2. Voting Session & Leaderboard Modal SSR
+    expect(
+      commandService.syncExecuteCommand(StartBoardVotingSessionCommand.id, {
+        title: '迭代行动项限额投票',
+        maxVotesPerUser: 3,
+      })
+    ).toBe(true);
+    expect(
+      commandService.syncExecuteCommand(CastBoardSessionVoteCommand.id, {
+        elementId: 'sticky-3',
+        voterId: 'user-lin',
+      })
+    ).toBe(true);
+    expect(
+      commandService.syncExecuteCommand(OpenBoardVotingModalOperation.id, { open: true })
+    ).toBe(true);
+
+    const ConnectedVotingModal = connectInjector(BoardsVotingModal, injector);
+    const votingHtml = renderToStaticMarkup(React.createElement(ConnectedVotingModal));
+    expect(votingHtml).toContain('data-testid="boards-voting-modal"');
+    expect(votingHtml).toContain('得票排行榜汇总面板');
+    expect(votingHtml).toContain('剩余可投 2 / 3 票');
+    expect(votingHtml).toContain('定位便签');
+
+    // 3. Doc Tiler Modal & ModalsHost & LeftSidebar tab SSR
+    expect(
+      commandService.syncExecuteCommand(OpenBoardDocImportModalOperation.id, { open: true })
+    ).toBe(true);
+    const ConnectedDocModal = connectInjector(BoardsDocImportModal, injector);
+    const docHtml = renderToStaticMarkup(React.createElement(ConnectedDocModal));
+    expect(docHtml).toContain('导入 PDF / PPTX 拆页上墙工作台');
+
+    const ConnectedHost = connectInjector(BoardsModalsHost, injector);
+    const hostHtml = renderToStaticMarkup(React.createElement(ConnectedHost));
+    expect(hostHtml).toContain('data-testid="boards-voting-modal"');
+    expect(hostHtml).toContain('data-testid="boards-doc-import-modal"');
+
+    const ConnectedSidebar = connectInjector(BoardsLeftSidebar, injector);
+    expect(renderToStaticMarkup(React.createElement(ConnectedSidebar))).toContain('模板/导入');
 
     errSpy.mockRestore();
     univer.dispose();

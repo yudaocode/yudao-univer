@@ -84,6 +84,61 @@ export const BaseFormIcon = createSvgIcon(
   </>
 );
 
+export const BaseListIcon = createSvgIcon(
+  <>
+    <circle cx="3.2" cy="4" r="1" fill="currentColor" stroke="none" />
+    <path d="M5.5 4H13.5" strokeWidth="1.35" strokeLinecap="round" />
+    <path d="M3.2 5.5V12H5.5" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M3.2 8.2H5.5" strokeWidth="1.2" strokeLinecap="round" />
+    <path d="M7.2 8.2H13.5M7.2 12H13.5" strokeWidth="1.35" strokeLinecap="round" />
+  </>
+);
+
+export const BaseBoltIcon = createSvgIcon(
+  <path
+    d="M8.8 1.8L3.6 8.6H7.8L7.2 14.2L12.4 7.4H8.2L8.8 1.8Z"
+    strokeWidth="1.3"
+    strokeLinejoin="round"
+  />
+);
+
+export const BasePlayIcon = createSvgIcon(
+  <path
+    d="M4.5 3.2L12.5 8L4.5 12.8V3.2Z"
+    strokeWidth="1.35"
+    strokeLinejoin="round"
+  />
+);
+
+export const BaseEditIcon = createSvgIcon(
+  <path
+    d="M10.8 2.6L13.4 5.2L5.6 13H3V10.4L10.8 2.6Z"
+    strokeWidth="1.3"
+    strokeLinejoin="round"
+  />
+);
+
+export const BaseColumnsIcon = createSvgIcon(
+  <>
+    <rect x="2" y="2.5" width="12" height="11" rx="1.5" strokeWidth="1.3" />
+    <path d="M8 2.5V13.5" strokeWidth="1.3" />
+  </>
+);
+
+export const BaseIndentIcon = createSvgIcon(
+  <>
+    <path d="M3 3.5H13M8 7.5H13M8 11.5H13" strokeWidth="1.35" strokeLinecap="round" />
+    <path d="M2.8 6.5L5.6 9L2.8 11.5" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+  </>
+);
+
+export const BaseOutdentIcon = createSvgIcon(
+  <>
+    <path d="M3 3.5H13M8 7.5H13M8 11.5H13" strokeWidth="1.35" strokeLinecap="round" />
+    <path d="M5.6 6.5L2.8 9L5.6 11.5" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+  </>
+);
+
 export const BaseDashboardIcon = createSvgIcon(
   <>
     <rect x="2" y="2.2" width="5.3" height="4.8" rx="1" strokeWidth="1.3" />
@@ -198,6 +253,8 @@ export const BaseStarSvg: React.FC<{ filled?: boolean; onClick?: () => void }> =
 
 export const BaseViewTypeIcon: React.FC<{ type: BaseViewType | 'dashboard' }> = ({ type }) => {
   switch (type) {
+    case 'list':
+      return <BaseListIcon />;
     case 'kanban':
       return <BaseKanbanIcon />;
     case 'calendar':
@@ -314,6 +371,8 @@ export const BaseFieldTypeIcon: React.FC<{ type: BaseFieldType }> = ({ type }) =
 export const BASE_ICON_MAP: IconMap = {
   BaseTableIcon,
   BaseGridIcon,
+  BaseListIcon,
+  BaseBoltIcon,
   BaseKanbanIcon,
   BaseCalendarIcon,
   BaseGalleryIcon,

@@ -2,6 +2,8 @@ import {
   type ISlideChartElement,
   type ISlideConnectorElement,
   type ISlideElement,
+  type ISlideLayout,
+  type ISlideMediaElement,
   type ISlidePage,
   type ISlideSmartArtElement,
   type ISlideSmartArtItem,
@@ -840,17 +842,244 @@ export function renderSlideSmartArtToSvgDataUri(
 }
 
 /**
- * Renders a complete `ISlidePage` to standalone vector SVG markup (used for thumbnails, SSR, and previews).
+ * Pure-TS crisp vector SVG renderer for Slide Audio / Video media elements (used in thumbnails, SVG, and PPTX previews).
+ */
+export function renderSlideMediaToSvg(media: ISlideMediaElement, theme?: ISlideTheme): string {
+  const w = Math.max(80, Math.round(media.width || (media.type === 'video' ? 420 : 320)));
+  const h = Math.max(40, Math.round(media.height || (media.type === 'video' ? 240 : 64)));
+  const accent = theme?.colors.accent1 ?? '#2563eb';
+  const fontFamily = theme?.minorFont ?? 'PingFang SC, Microsoft YaHei, Inter, Arial, sans-serif';
+  const label = media.name || (media.type === 'video' ? '视频媒体' : '音频媒体');
+
+  if (media.type === 'video') {
+    const cx = w / 2;
+    const cy = h / 2;
+    const btnR = Math.max(14, Math.min(26, Math.min(w, h) * 0.16));
+    const triPts = `${(cx - btnR * 0.32).toFixed(1)},${(cy - btnR * 0.44).toFixed(1)} ${(cx - btnR * 0.32).toFixed(1)},${(cy + btnR * 0.44).toFixed(1)} ${(cx + btnR * 0.48).toFixed(1)},${cy.toFixed(1)}`;
+    const posterImg = media.poster
+      ? `<image href="${escapeSvgXml(media.poster)}" x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice" opacity="0.72"/>`
+      : '';
+    return [
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="${escapeSvgXml(fontFamily)}">`,
+      `<rect x="0.5" y="0.5" width="${w - 1}" height="${h - 1}" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1"/>`,
+      posterImg,
+      `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${btnR.toFixed(1)}" fill="${escapeSvgXml(accent)}" fill-opacity="0.92"/>`,
+      `<polygon points="${triPts}" fill="#ffffff"/>`,
+      `<rect x="0" y="${Math.max(0, h - 28)}" width="${w}" height="28" fill="rgba(15,23,42,0.78)"/>`,
+      `<text x="12" y="${h - 10}" font-size="11" font-weight="600" fill="#e2e8f0">${escapeSvgXml(label)}</text>`,
+      `<text x="${w - 12}" y="${h - 10}" text-anchor="end" font-size="9.5" font-weight="700" fill="#38bdf8">VIDEO</text>`,
+      `</svg>`,
+    ].join('');
+  }
+
+  // Audio bar
+  const cy = h / 2;
+  const r = Math.max(11, Math.min(18, h * 0.3));
+  const cx = 14 + r;
+  const triPts = `${(cx - r * 0.28).toFixed(1)},${(cy - r * 0.42).toFixed(1)} ${(cx - r * 0.28).toFixed(1)},${(cy + r * 0.42).toFixed(1)} ${(cx + r * 0.46).toFixed(1)},${cy.toFixed(1)}`;
+  const trackX = cx + r + 12;
+  const trackW = Math.max(24, w - trackX - 54);
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="${escapeSvgXml(fontFamily)}">`,
+    `<rect x="0.5" y="0.5" width="${w - 1}" height="${h - 1}" rx="10" fill="#1e293b" stroke="#475569" stroke-width="1"/>`,
+    `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${escapeSvgXml(accent)}"/>`,
+    `<polygon points="${triPts}" fill="#ffffff"/>`,
+    `<text x="${trackX.toFixed(1)}" y="${(cy - 4).toFixed(1)}" font-size="11" font-weight="600" fill="#f8fafc">${escapeSvgXml(label)}</text>`,
+    `<rect x="${trackX.toFixed(1)}" y="${(cy + 4).toFixed(1)}" width="${trackW.toFixed(1)}" height="4" rx="2" fill="#475569"/>`,
+    `<rect x="${trackX.toFixed(1)}" y="${(cy + 4).toFixed(1)}" width="${(trackW * 0.38).toFixed(1)}" height="4" rx="2" fill="#38bdf8"/>`,
+    `<text x="${w - 12}" y="${(cy + 4).toFixed(1)}" text-anchor="end" font-size="9.5" font-weight="700" fill="#94a3b8">AUDIO</text>`,
+    `</svg>`,
+  ].join('');
+}
+
+export function renderSlideMediaToSvgDataUri(
+  media: ISlideMediaElement,
+  theme?: ISlideTheme
+): string {
+  return svgToDataUri(renderSlideMediaToSvg(media, theme));
+}
+
+function appendSlideElementToSvg(
+  el: ISlideElement,
+  elementsMap: Record<string, ISlideElement>,
+  theme: ISlideTheme,
+  defs: string[],
+  body: string[],
+  idPrefix = ''
+): void {
+  if (!el || el.hidden) return;
+  const opacityAttr = el.opacity !== undefined && el.opacity < 1 ? ` opacity="${el.opacity}"` : '';
+  const rotCx = el.x + el.width / 2;
+  const rotCy = el.y + el.height / 2;
+  const rotTransform = el.rotation ? ` transform="rotate(${el.rotation} ${rotCx} ${rotCy})"` : '';
+  const safeId = escapeSvgXml(`${idPrefix}${el.id}`);
+
+  if (el.type === 'shape') {
+    const pathD = getShapeSvgPath(el.shapeType, el.width, el.height, el.cornerRadius ?? 8);
+    let fillAttr = escapeSvgXml(el.fillColor || theme.colors.accent1);
+    if (el.gradientFrom && el.gradientTo) {
+      const gid = `grad-${safeId}`;
+      defs.push(
+        `<linearGradient id="${gid}" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${escapeSvgXml(el.gradientFrom)}"/><stop offset="100%" stop-color="${escapeSvgXml(el.gradientTo)}"/></linearGradient>`
+      );
+      fillAttr = `url(#${gid})`;
+    }
+    const dash =
+      el.strokeDash === 'dashed'
+        ? ' stroke-dasharray="6 4"'
+        : el.strokeDash === 'dotted'
+          ? ' stroke-dasharray="2 3"'
+          : '';
+    body.push(
+      `<g transform="translate(${el.x} ${el.y})${el.rotation ? ` rotate(${el.rotation} ${el.width / 2} ${el.height / 2})` : ''}"${opacityAttr}>`,
+      `<path d="${pathD}" fill="${fillAttr}" stroke="${escapeSvgXml(el.strokeColor || 'none')}" stroke-width="${el.strokeWidth ?? 1}"${dash}/>`,
+      el.text
+        ? `<text x="${el.width / 2}" y="${el.height / 2 + (el.fontSize ?? 14) * 0.35}" text-anchor="middle" font-size="${el.fontSize ?? 14}" font-weight="${el.fontWeight ?? 'normal'}" fill="${escapeSvgXml(el.textColor || '#ffffff')}">${escapeSvgXml(el.text)}</text>`
+        : '',
+      `</g>`
+    );
+  } else if (el.type === 'connector') {
+    const geom = resolveConnectorEndpoints(el, elementsMap);
+    const markerId = `arrow-${safeId}`;
+    if (el.endArrow || el.startArrow) {
+      defs.push(
+        `<marker id="${markerId}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="${escapeSvgXml(el.strokeColor)}"/></marker>`
+      );
+    }
+    body.push(
+      `<path d="${geom.pathD}" fill="none" stroke="${escapeSvgXml(el.strokeColor)}" stroke-width="${el.strokeWidth || 2}"${el.endArrow ? ` marker-end="url(#${markerId})"` : ''}${opacityAttr}/>`
+    );
+    if (el.label) {
+      body.push(
+        `<text x="${geom.midX.toFixed(1)}" y="${(geom.midY - 6).toFixed(1)}" text-anchor="middle" font-size="11" fill="${escapeSvgXml(el.labelColor || el.strokeColor)}"${opacityAttr}>${escapeSvgXml(el.label)}</text>`
+      );
+    }
+  } else if (el.type === 'text') {
+    const fs = el.fontSize ?? 18;
+    const fw = el.fontWeight ?? 'normal';
+    let fillAttr = escapeSvgXml(el.color || theme.colors.text);
+    if (el.wordArt?.enabled) {
+      const wid = `wordart-${safeId}`;
+      defs.push(
+        `<linearGradient id="${wid}" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="${escapeSvgXml(el.wordArt.gradientFrom)}"/><stop offset="100%" stop-color="${escapeSvgXml(el.wordArt.gradientTo)}"/></linearGradient>`
+      );
+      fillAttr = `url(#${wid})`;
+    }
+    const lines = (el.text || '').split('\n');
+    const anchor = el.align === 'center' ? 'middle' : el.align === 'right' ? 'end' : 'start';
+    const tx = el.align === 'center' ? el.x + el.width / 2 : el.align === 'right' ? el.x + el.width - 8 : el.x + 8;
+    body.push(`<g${rotTransform}${opacityAttr}>`);
+    if (el.fillColor) {
+      body.push(
+        `<rect x="${el.x}" y="${el.y}" width="${el.width}" height="${el.height}" rx="${el.borderRadius ?? 4}" fill="${escapeSvgXml(el.fillColor)}" stroke="${escapeSvgXml(el.strokeColor || 'none')}" stroke-width="${el.strokeWidth ?? 0}"/>`
+      );
+    }
+    lines.forEach((line, lIdx) => {
+      const prefix = el.bullet ? (el.bullet === 'number' ? `${lIdx + 1}. ` : '• ') : '';
+      const ty = el.y + fs + 6 + lIdx * fs * (el.lineHeight ?? 1.35);
+      body.push(
+        `<text x="${tx}" y="${ty.toFixed(1)}" text-anchor="${anchor}" font-size="${fs}" font-weight="${fw}"${el.italic ? ' font-style="italic"' : ''} fill="${fillAttr}">${escapeSvgXml(prefix + line)}</text>`
+      );
+    });
+    body.push(`</g>`);
+  } else if (el.type === 'chart') {
+    const inner = renderSlideChartToSvg({ ...el, width: el.width, height: el.height }, theme)
+      .replace(/^<svg[^>]*>/, '')
+      .replace(/<\/svg>$/, '');
+    body.push(`<g transform="translate(${el.x} ${el.y})"${opacityAttr}>${inner}</g>`);
+  } else if (el.type === 'smartArt') {
+    const inner = renderSlideSmartArtToSvg({ ...el, width: el.width, height: el.height }, theme)
+      .replace(/^<svg[^>]*>/, '')
+      .replace(/<\/svg>$/, '');
+    body.push(`<g transform="translate(${el.x} ${el.y})"${opacityAttr}>${inner}</g>`);
+  } else if (el.type === 'table') {
+    body.push(`<g transform="translate(${el.x} ${el.y})"${opacityAttr}>`);
+    let curY = 0;
+    for (let r = 0; r < el.rows; r++) {
+      const rh = el.rowHeights[r] ?? el.height / Math.max(1, el.rows);
+      let curX = 0;
+      for (let c = 0; c < el.cols; c++) {
+        const cw = el.colWidths[c] ?? el.width / Math.max(1, el.cols);
+        const cell = el.cells[r]?.[c];
+        if (!cell?.mergedInto) {
+          const isHeader = el.headerRow !== false && r === 0;
+          const bgFill =
+            cell?.bg ||
+            (isHeader
+              ? el.headerBg || theme.colors.primary
+              : r % 2 === 1
+                ? el.zebraBg || '#f8fafc'
+                : '#ffffff');
+          const fgFill = cell?.color || (isHeader ? el.headerColor || '#ffffff' : theme.colors.text);
+          body.push(
+            `<rect x="${curX.toFixed(1)}" y="${curY.toFixed(1)}" width="${cw.toFixed(1)}" height="${rh.toFixed(1)}" fill="${escapeSvgXml(bgFill)}" stroke="${escapeSvgXml(el.borderColor || '#cbd5e1')}" stroke-width="0.8"/>`,
+            `<text x="${(curX + 8).toFixed(1)}" y="${(curY + rh / 2 + 4).toFixed(1)}" font-size="${cell?.fontSize ?? 11}" font-weight="${cell?.bold || isHeader ? '700' : '400'}" fill="${escapeSvgXml(fgFill)}">${escapeSvgXml(cell?.text ?? '')}</text>`
+          );
+        }
+        curX += cw;
+      }
+      curY += rh;
+    }
+    body.push(`</g>`);
+  } else if (el.type === 'image' || el.type === 'svg') {
+    if (el.src) {
+      body.push(
+        `<image href="${escapeSvgXml(el.src)}" x="${el.x}" y="${el.y}" width="${el.width}" height="${el.height}" preserveAspectRatio="${el.fit === 'cover' ? 'xMidYMid slice' : el.fit === 'fill' ? 'none' : 'xMidYMid meet'}"${opacityAttr}/>`
+      );
+    }
+  } else if (el.type === 'codeBlock') {
+    const dark = el.codeTheme !== 'light';
+    body.push(
+      `<g transform="translate(${el.x} ${el.y})"${opacityAttr}>`,
+      `<rect x="0" y="0" width="${el.width}" height="${el.height}" rx="8" fill="${dark ? '#0f172a' : '#f8fafc'}" stroke="#334155" stroke-width="1"/>`,
+      `<text x="12" y="20" font-size="10" font-weight="700" fill="#38bdf8">${escapeSvgXml(el.language.toUpperCase())}</text>`
+    );
+    el.code
+      .split('\n')
+      .slice(0, 12)
+      .forEach((ln, idx) => {
+        body.push(
+          `<text x="12" y="${38 + idx * 15}" font-family="Menlo, Monaco, Consolas, monospace" font-size="${el.fontSize ?? 11}" fill="${dark ? '#e2e8f0' : '#1e293b'}">${escapeSvgXml(ln)}</text>`
+        );
+      });
+    body.push(`</g>`);
+  } else if (el.type === 'sheetEmbed') {
+    body.push(
+      `<g transform="translate(${el.x} ${el.y})"${opacityAttr}>`,
+      `<rect x="0" y="0" width="${el.width}" height="${el.height}" rx="6" fill="#ffffff" stroke="#10b981" stroke-width="1.2"/>`,
+      `<rect x="0" y="0" width="${el.width}" height="24" rx="6" fill="${escapeSvgXml(el.accentColor || '#059669')}"/>`,
+      `<text x="10" y="16" font-size="11" font-weight="700" fill="#ffffff">${escapeSvgXml(el.title || '电子表格数据快照')}</text>`,
+      `</g>`
+    );
+  } else if (el.type === 'video' || el.type === 'audio') {
+    const inner = renderSlideMediaToSvg({ ...el, width: el.width, height: el.height }, theme)
+      .replace(/^<svg[^>]*>/, '')
+      .replace(/<\/svg>$/, '');
+    body.push(`<g transform="translate(${el.x} ${el.y})"${rotTransform}${opacityAttr}>${inner}</g>`);
+  }
+}
+
+/**
+ * Renders a complete `ISlidePage` to standalone vector SVG markup (used for thumbnails, SSR, image export, and previews).
  */
 export function renderSlidePageToSvg(
   page: ISlidePage,
-  unitData: Pick<ISlideUnitData, 'slideSize' | 'theme' | 'masters'>,
+  unitData: Pick<ISlideUnitData, 'slideSize' | 'theme' | 'masters'> & { layouts?: ISlideLayout[] },
   slideNumber?: number
 ): string {
   const w = unitData.slideSize.widthPt || 960;
   const h = unitData.slideSize.heightPt || 540;
   const theme = unitData.theme ?? SLIDE_THEME_PRESETS[0];
-  const bg = page.background ?? unitData.masters[0]?.background ?? { type: 'solid', color: theme.colors.background };
+  const matchedLayout = unitData.layouts?.find((l) => l.id === page.layoutId);
+  const master =
+    (matchedLayout
+      ? unitData.masters.find((m) => m.id === matchedLayout.masterId)
+      : undefined) ?? unitData.masters[0];
+
+  const bg =
+    page.background ??
+    matchedLayout?.background ??
+    master?.background ?? { type: 'solid', color: theme.colors.background };
 
   const defs: string[] = [];
   const body: string[] = [];
@@ -872,147 +1101,43 @@ export function renderSlidePageToSvg(
     }
   }
 
-  if (unitData.masters[0]?.accentBar) {
+  if (master?.accentBar) {
     body.push(`<rect x="0" y="0" width="${w}" height="4" fill="${escapeSvgXml(theme.colors.primary)}"/>`);
   }
 
+  // Cascade Master elements behind slide elements
+  if (master?.masterElements && master.masterElements.length > 0) {
+    const masterMap: Record<string, ISlideElement> = {};
+    for (const mEl of master.masterElements) {
+      if (mEl) masterMap[mEl.id] = mEl;
+    }
+    for (const mEl of master.masterElements) {
+      appendSlideElementToSvg(mEl, masterMap, theme, defs, body, 'master-');
+    }
+  }
+
+  // Cascade optional Layout decorative elements behind slide elements
+  if (matchedLayout?.layoutElements && matchedLayout.layoutElements.length > 0) {
+    const layoutMap: Record<string, ISlideElement> = {};
+    for (const lEl of matchedLayout.layoutElements) {
+      if (lEl) layoutMap[lEl.id] = lEl;
+    }
+    for (const lEl of matchedLayout.layoutElements) {
+      appendSlideElementToSvg(lEl, layoutMap, theme, defs, body, 'layout-');
+    }
+  }
+
+  // Render slide elements in Z-order
   for (const elId of page.elementOrder) {
     const el = page.elements[elId];
     if (!el || el.hidden) continue;
-    const opacityAttr = el.opacity !== undefined && el.opacity < 1 ? ` opacity="${el.opacity}"` : '';
-    const rotCx = el.x + el.width / 2;
-    const rotCy = el.y + el.height / 2;
-    const rotTransform = el.rotation ? ` transform="rotate(${el.rotation} ${rotCx} ${rotCy})"` : '';
+    appendSlideElementToSvg(el, page.elements, theme, defs, body);
+  }
 
-    if (el.type === 'shape') {
-      const pathD = getShapeSvgPath(el.shapeType, el.width, el.height, el.cornerRadius ?? 8);
-      let fillAttr = escapeSvgXml(el.fillColor || theme.colors.accent1);
-      if (el.gradientFrom && el.gradientTo) {
-        const gid = `grad-${escapeSvgXml(el.id)}`;
-        defs.push(
-          `<linearGradient id="${gid}" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="${escapeSvgXml(el.gradientFrom)}"/><stop offset="100%" stop-color="${escapeSvgXml(el.gradientTo)}"/></linearGradient>`
-        );
-        fillAttr = `url(#${gid})`;
-      }
-      const dash =
-        el.strokeDash === 'dashed'
-          ? ' stroke-dasharray="6 4"'
-          : el.strokeDash === 'dotted'
-            ? ' stroke-dasharray="2 3"'
-            : '';
-      body.push(
-        `<g transform="translate(${el.x} ${el.y})${el.rotation ? ` rotate(${el.rotation} ${el.width / 2} ${el.height / 2})` : ''}"${opacityAttr}>`,
-        `<path d="${pathD}" fill="${fillAttr}" stroke="${escapeSvgXml(el.strokeColor || 'none')}" stroke-width="${el.strokeWidth ?? 1}"${dash}/>`,
-        el.text
-          ? `<text x="${el.width / 2}" y="${el.height / 2 + (el.fontSize ?? 14) * 0.35}" text-anchor="middle" font-size="${el.fontSize ?? 14}" font-weight="${el.fontWeight ?? 'normal'}" fill="${escapeSvgXml(el.textColor || '#ffffff')}">${escapeSvgXml(el.text)}</text>`
-          : '',
-        `</g>`
-      );
-    } else if (el.type === 'connector') {
-      const geom = resolveConnectorEndpoints(el, page.elements);
-      const markerId = `arrow-${escapeSvgXml(el.id)}`;
-      if (el.endArrow || el.startArrow) {
-        defs.push(
-          `<marker id="${markerId}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="${escapeSvgXml(el.strokeColor)}"/></marker>`
-        );
-      }
-      body.push(
-        `<path d="${geom.pathD}" fill="none" stroke="${escapeSvgXml(el.strokeColor)}" stroke-width="${el.strokeWidth || 2}"${el.endArrow ? ` marker-end="url(#${markerId})"` : ''}${opacityAttr}/>`
-      );
-      if (el.label) {
-        body.push(
-          `<text x="${geom.midX.toFixed(1)}" y="${(geom.midY - 6).toFixed(1)}" text-anchor="middle" font-size="11" fill="${escapeSvgXml(el.labelColor || el.strokeColor)}">${escapeSvgXml(el.label)}</text>`
-        );
-      }
-    } else if (el.type === 'text') {
-      const fs = el.fontSize ?? 18;
-      const fw = el.fontWeight ?? 'normal';
-      let fillAttr = escapeSvgXml(el.color || theme.colors.text);
-      if (el.wordArt?.enabled) {
-        const wid = `wordart-${escapeSvgXml(el.id)}`;
-        defs.push(
-          `<linearGradient id="${wid}" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" stop-color="${escapeSvgXml(el.wordArt.gradientFrom)}"/><stop offset="100%" stop-color="${escapeSvgXml(el.wordArt.gradientTo)}"/></linearGradient>`
-        );
-        fillAttr = `url(#${wid})`;
-      }
-      const lines = (el.text || '').split('\n');
-      const anchor = el.align === 'center' ? 'middle' : el.align === 'right' ? 'end' : 'start';
-      const tx = el.align === 'center' ? el.x + el.width / 2 : el.align === 'right' ? el.x + el.width - 8 : el.x + 8;
-      body.push(`<g${rotTransform}${opacityAttr}>`);
-      if (el.fillColor) {
-        body.push(
-          `<rect x="${el.x}" y="${el.y}" width="${el.width}" height="${el.height}" rx="${el.borderRadius ?? 4}" fill="${escapeSvgXml(el.fillColor)}" stroke="${escapeSvgXml(el.strokeColor || 'none')}" stroke-width="${el.strokeWidth ?? 0}"/>`
-        );
-      }
-      lines.forEach((line, lIdx) => {
-        const prefix = el.bullet ? (el.bullet === 'number' ? `${lIdx + 1}. ` : '• ') : '';
-        const ty = el.y + fs + 6 + lIdx * fs * (el.lineHeight ?? 1.35);
-        body.push(
-          `<text x="${tx}" y="${ty.toFixed(1)}" text-anchor="${anchor}" font-size="${fs}" font-weight="${fw}"${el.italic ? ' font-style="italic"' : ''} fill="${fillAttr}">${escapeSvgXml(prefix + line)}</text>`
-        );
-      });
-      body.push(`</g>`);
-    } else if (el.type === 'chart') {
-      const inner = renderSlideChartToSvg({ ...el, width: el.width, height: el.height }, theme)
-        .replace(/^<svg[^>]*>/, '')
-        .replace(/<\/svg>$/, '');
-      body.push(`<g transform="translate(${el.x} ${el.y})"${opacityAttr}>${inner}</g>`);
-    } else if (el.type === 'smartArt') {
-      const inner = renderSlideSmartArtToSvg({ ...el, width: el.width, height: el.height }, theme)
-        .replace(/^<svg[^>]*>/, '')
-        .replace(/<\/svg>$/, '');
-      body.push(`<g transform="translate(${el.x} ${el.y})"${opacityAttr}>${inner}</g>`);
-    } else if (el.type === 'table') {
-      body.push(`<g transform="translate(${el.x} ${el.y})"${opacityAttr}>`);
-      let curY = 0;
-      for (let r = 0; r < el.rows; r++) {
-        const rh = el.rowHeights[r] ?? el.height / Math.max(1, el.rows);
-        let curX = 0;
-        for (let c = 0; c < el.cols; c++) {
-          const cw = el.colWidths[c] ?? el.width / Math.max(1, el.cols);
-          const cell = el.cells[r]?.[c];
-          if (!cell?.mergedInto) {
-            const isHeader = el.headerRow !== false && r === 0;
-            const bgFill = cell?.bg || (isHeader ? el.headerBg || theme.colors.primary : r % 2 === 1 ? el.zebraBg || '#f8fafc' : '#ffffff');
-            const fgFill = cell?.color || (isHeader ? el.headerColor || '#ffffff' : theme.colors.text);
-            body.push(
-              `<rect x="${curX.toFixed(1)}" y="${curY.toFixed(1)}" width="${cw.toFixed(1)}" height="${rh.toFixed(1)}" fill="${escapeSvgXml(bgFill)}" stroke="${escapeSvgXml(el.borderColor || '#cbd5e1')}" stroke-width="0.8"/>`,
-              `<text x="${(curX + 8).toFixed(1)}" y="${(curY + rh / 2 + 4).toFixed(1)}" font-size="${cell?.fontSize ?? 11}" font-weight="${cell?.bold || isHeader ? '700' : '400'}" fill="${escapeSvgXml(fgFill)}">${escapeSvgXml(cell?.text ?? '')}</text>`
-            );
-          }
-          curX += cw;
-        }
-        curY += rh;
-      }
-      body.push(`</g>`);
-    } else if (el.type === 'image' || el.type === 'svg') {
-      if (el.src) {
-        body.push(
-          `<image href="${escapeSvgXml(el.src)}" x="${el.x}" y="${el.y}" width="${el.width}" height="${el.height}" preserveAspectRatio="${el.fit === 'cover' ? 'xMidYMid slice' : el.fit === 'fill' ? 'none' : 'xMidYMid meet'}"${opacityAttr}/>`
-        );
-      }
-    } else if (el.type === 'codeBlock') {
-      const dark = el.codeTheme !== 'light';
-      body.push(
-        `<g transform="translate(${el.x} ${el.y})"${opacityAttr}>`,
-        `<rect x="0" y="0" width="${el.width}" height="${el.height}" rx="8" fill="${dark ? '#0f172a' : '#f8fafc'}" stroke="#334155" stroke-width="1"/>`,
-        `<text x="12" y="20" font-size="10" font-weight="700" fill="#38bdf8">${escapeSvgXml(el.language.toUpperCase())}</text>`
-      );
-      el.code.split('\n').slice(0, 12).forEach((ln, idx) => {
-        body.push(
-          `<text x="12" y="${38 + idx * 15}" font-family="Menlo, Monaco, Consolas, monospace" font-size="${el.fontSize ?? 11}" fill="${dark ? '#e2e8f0' : '#1e293b'}">${escapeSvgXml(ln)}</text>`
-        );
-      });
-      body.push(`</g>`);
-    } else if (el.type === 'sheetEmbed') {
-      body.push(
-        `<g transform="translate(${el.x} ${el.y})"${opacityAttr}>`,
-        `<rect x="0" y="0" width="${el.width}" height="${el.height}" rx="6" fill="#ffffff" stroke="#10b981" stroke-width="1.2"/>`,
-        `<rect x="0" y="0" width="${el.width}" height="24" rx="6" fill="${escapeSvgXml(el.accentColor || '#059669')}"/>`,
-        `<text x="10" y="16" font-size="11" font-weight="700" fill="#ffffff">${escapeSvgXml(el.title || '电子表格数据快照')}</text>`,
-        `</g>`
-      );
-    }
+  if (master?.footerText) {
+    body.push(
+      `<text x="22" y="${h - 14}" font-size="10" fill="#64748b">${escapeSvgXml(master.footerText)}</text>`
+    );
   }
 
   if (page.showSlideNumber !== false && typeof slideNumber === 'number') {

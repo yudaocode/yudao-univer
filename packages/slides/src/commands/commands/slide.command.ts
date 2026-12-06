@@ -24,11 +24,17 @@ import {
   type ISlideCodeBlockElement,
   type ISlideConnectorElement,
   type ISlideElement,
+  type ISlideElementBase,
   type ISlideImageElement,
+  type ISlideLayout,
+  type ISlideMaster,
+  type ISlideMediaElement,
   type ISlidePage,
+  type ISlidePlaceholderSlot,
   type ISlideSection,
   type ISlideShapeElement,
   type ISlideSheetEmbedElement,
+  type ISlideShowSettings,
   type ISlideSize,
   type ISlideSmartArtElement,
   type ISlideTableCell,
@@ -105,11 +111,18 @@ export function createDefaultSlideElement(
   const accent1 = theme?.colors.accent1 ?? '#2563eb';
   const accent2 = theme?.colors.accent2 ?? '#0ea5e9';
   const textColor = theme?.colors.text ?? '#0f172a';
+  const baseExtras: Pick<ISlideElementBase, 'morphName' | 'action' | 'locked' | 'hidden'> = {
+    ...(partial?.morphName ? { morphName: partial.morphName } : {}),
+    ...(partial?.action ? { action: Tools.deepClone(partial.action) } : {}),
+    ...(partial?.locked !== undefined ? { locked: partial.locked } : {}),
+    ...(partial?.hidden !== undefined ? { hidden: partial.hidden } : {}),
+  };
 
   switch (elementType) {
     case 'text': {
       const p = (partial ?? {}) as Partial<ISlideTextElement>;
       return syncTextAndParagraphs({
+        ...baseExtras,
         id,
         type: 'text',
         name: p.name ?? '文本框',
@@ -144,6 +157,7 @@ export function createDefaultSlideElement(
     case 'shape': {
       const p = (partial ?? {}) as Partial<ISlideShapeElement>;
       return {
+        ...baseExtras,
         id,
         type: 'shape',
         name: p.name ?? '几何形状',
@@ -175,6 +189,7 @@ export function createDefaultSlideElement(
       const width = p.width ?? 220;
       const height = p.height ?? 60;
       return {
+        ...baseExtras,
         id,
         type: 'connector',
         name: p.name ?? '连接线',
@@ -204,6 +219,7 @@ export function createDefaultSlideElement(
       const defaultSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><rect width="320" height="200" rx="12" fill="#eff6ff" stroke="#93c5fd" stroke-width="2"/><circle cx="96" cy="72" r="22" fill="#60a5fa"/><path d="M36 168 L118 96 L182 148 L228 112 L288 168 Z" fill="#3b82f6" opacity="0.85"/></svg>`;
       const fallbackSrc = `data:image/svg+xml;utf8,${encodeURIComponent(defaultSvg)}`;
       return {
+        ...baseExtras,
         id,
         type: elementType,
         name: p.name ?? (elementType === 'svg' ? '矢量图标' : '图片'),
@@ -239,6 +255,7 @@ export function createDefaultSlideElement(
             }))
           );
       return {
+        ...baseExtras,
         id,
         type: 'table',
         name: p.name ?? '数据表格',
@@ -262,6 +279,7 @@ export function createDefaultSlideElement(
     case 'chart': {
       const p = (partial ?? {}) as Partial<ISlideChartElement>;
       return {
+        ...baseExtras,
         id,
         type: 'chart',
         name: p.name ?? '统计图表',
@@ -290,6 +308,7 @@ export function createDefaultSlideElement(
     case 'smartArt': {
       const p = (partial ?? {}) as Partial<ISlideSmartArtElement>;
       return {
+        ...baseExtras,
         id,
         type: 'smartArt',
         name: p.name ?? '智能图示',
@@ -312,6 +331,7 @@ export function createDefaultSlideElement(
     case 'codeBlock': {
       const p = (partial ?? {}) as Partial<ISlideCodeBlockElement>;
       return {
+        ...baseExtras,
         id,
         type: 'codeBlock',
         name: p.name ?? '代码块',
@@ -331,6 +351,7 @@ export function createDefaultSlideElement(
     case 'sheetEmbed': {
       const p = (partial ?? {}) as Partial<ISlideSheetEmbedElement>;
       return {
+        ...baseExtras,
         id,
         type: 'sheetEmbed',
         name: p.name ?? '工作表引用',
@@ -349,6 +370,30 @@ export function createDefaultSlideElement(
             ],
         ...(p.sourceUnitId ? { sourceUnitId: p.sourceUnitId } : {}),
         accentColor: p.accentColor ?? '#059669',
+      };
+    }
+    case 'video':
+    case 'audio': {
+      const p = (partial ?? {}) as Partial<ISlideMediaElement>;
+      const isVideo = elementType === 'video';
+      return {
+        ...baseExtras,
+        id,
+        type: elementType,
+        name: p.name ?? (isVideo ? '视频媒体' : '音频媒体'),
+        x: p.x ?? (isVideo ? 270 : 320),
+        y: p.y ?? (isVideo ? 150 : 230),
+        width: p.width ?? (isVideo ? 420 : 320),
+        height: p.height ?? (isVideo ? 240 : 64),
+        rotation: p.rotation ?? 0,
+        opacity: p.opacity ?? 1,
+        src: p.src ?? '',
+        ...(p.poster ? { poster: p.poster } : {}),
+        autoPlay: p.autoPlay ?? false,
+        loop: p.loop ?? false,
+        muted: p.muted ?? false,
+        ...(p.startTimeSec !== undefined ? { startTimeSec: p.startTimeSec } : {}),
+        ...(p.endTimeSec !== undefined ? { endTimeSec: p.endTimeSec } : {}),
       };
     }
   }
@@ -1335,5 +1380,198 @@ export const ReplaceSlideSnapshotCommand: ICommand<IReplaceSlideSnapshotCommandP
       id: ctx.unitId,
     });
     return executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, normalized);
+  },
+};
+
+// ============================================================================
+// 5. Slide Master, Layout & Slideshow Settings Commands
+// ============================================================================
+
+export interface IUpdateSlideMasterCommandParams {
+  unitId?: string;
+  masterId?: string;
+  patch: {
+    name?: string;
+    background?: ISlideBackground;
+    accentBar?: boolean;
+    footerText?: string;
+    masterElements?: ISlideElement[];
+    theme?: Partial<ISlideTheme>;
+  };
+  propagateBackgroundToSlides?: boolean;
+}
+
+export const UpdateSlideMasterCommand: ICommand<IUpdateSlideMasterCommandParams> = {
+  id: 'slides.command.update-master',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.patch) return false;
+    const ctx = resolveSlideUnit(accessor, params.unitId);
+    if (!ctx) return false;
+    const prev = ctx.unit.save();
+    const next = Tools.deepClone(prev);
+
+    let master: ISlideMaster | undefined = params.masterId
+      ? next.masters.find((m) => m.id === params.masterId)
+      : next.masters[0];
+
+    if (!master) {
+      master = {
+        id: params.masterId || 'master-default',
+        name: '标准商务母版',
+        background: { type: 'solid', color: next.theme.colors.background },
+        accentBar: true,
+        footerText: '',
+        masterElements: [],
+      };
+      next.masters.push(master);
+    }
+
+    const prevMasterBg = prev.masters.find((m) => m.id === master!.id)?.background;
+    const prevThemeBg = prev.theme.colors.background;
+
+    if (params.patch.name !== undefined) {
+      master.name = params.patch.name;
+    }
+    if (params.patch.background !== undefined) {
+      master.background = Tools.deepClone(params.patch.background);
+    }
+    if (params.patch.accentBar !== undefined) {
+      master.accentBar = params.patch.accentBar;
+    }
+    if (params.patch.footerText !== undefined) {
+      master.footerText = params.patch.footerText;
+    }
+    if (params.patch.masterElements !== undefined) {
+      master.masterElements = params.patch.masterElements.map((el) => {
+        const cloned = Tools.deepClone(el);
+        return cloned.type === 'text' ? syncTextAndParagraphs(cloned) : cloned;
+      });
+    }
+    if (params.patch.theme) {
+      next.theme = {
+        ...next.theme,
+        ...(params.patch.theme.name !== undefined ? { name: params.patch.theme.name } : {}),
+        ...(params.patch.theme.majorFont !== undefined
+          ? { majorFont: params.patch.theme.majorFont }
+          : {}),
+        ...(params.patch.theme.minorFont !== undefined
+          ? { minorFont: params.patch.theme.minorFont }
+          : {}),
+        colors: {
+          ...next.theme.colors,
+          ...(params.patch.theme.colors ?? {}),
+        },
+      };
+    }
+
+    if (params.patch.background !== undefined && params.propagateBackgroundToSlides !== false) {
+      const oldMasterJson = prevMasterBg ? JSON.stringify(prevMasterBg) : '';
+      for (const slide of Object.values(next.slides)) {
+        const matchesOldMaster =
+          !slide.background ||
+          (oldMasterJson && JSON.stringify(slide.background) === oldMasterJson) ||
+          (slide.background.type === 'solid' && slide.background.color === prevThemeBg);
+        if (params.propagateBackgroundToSlides === true || matchesOldMaster) {
+          slide.background = Tools.deepClone(params.patch.background);
+        }
+      }
+    }
+
+    return executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
+  },
+};
+
+export interface IUpdateSlideLayoutCommandParams {
+  unitId?: string;
+  layoutId: string | SlideLayoutType;
+  patch: {
+    name?: string;
+    placeholders?: ISlidePlaceholderSlot[];
+    background?: ISlideBackground;
+    layoutElements?: ISlideElement[];
+  };
+  syncExistingSlides?: boolean;
+}
+
+export const UpdateSlideLayoutCommand: ICommand<IUpdateSlideLayoutCommandParams> = {
+  id: 'slides.command.update-layout',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.layoutId || !params.patch) return false;
+    const ctx = resolveSlideUnit(accessor, params.unitId);
+    if (!ctx) return false;
+
+    const prev = ctx.unit.save();
+    const next = Tools.deepClone(prev);
+    const layout: ISlideLayout | undefined = next.layouts.find(
+      (l) => l.id === params.layoutId || l.type === params.layoutId
+    );
+    if (!layout) return false;
+
+    if (params.patch.name !== undefined) {
+      layout.name = params.patch.name;
+    }
+    if (params.patch.background !== undefined) {
+      layout.background = Tools.deepClone(params.patch.background);
+    }
+    if (params.patch.layoutElements !== undefined) {
+      layout.layoutElements = Tools.deepClone(params.patch.layoutElements);
+    }
+    if (params.patch.placeholders !== undefined) {
+      layout.placeholders = Tools.deepClone(params.patch.placeholders);
+
+      if (params.syncExistingSlides !== false) {
+        const scaleX = (next.slideSize.widthPt || 960) / 960;
+        const scaleY = (next.slideSize.heightPt || 540) / 540;
+        const slotByRole = new Map<string, ISlidePlaceholderSlot>();
+        for (const slot of layout.placeholders) {
+          slotByRole.set(slot.role, slot);
+        }
+
+        for (const slide of Object.values(next.slides)) {
+          if (slide.layoutId !== layout.id) continue;
+          for (const elId of slide.elementOrder) {
+            const el = slide.elements[elId];
+            if (!el || !el.placeholderRole) continue;
+            const slot = slotByRole.get(el.placeholderRole);
+            if (!slot) continue;
+            el.x = Math.round(slot.x * scaleX);
+            el.y = Math.round(slot.y * scaleY);
+            el.width = Math.round(slot.width * scaleX);
+            el.height = Math.round(slot.height * scaleY);
+            if (el.type === 'text') {
+              if (slot.fontSize !== undefined) el.fontSize = slot.fontSize;
+              if (slot.align !== undefined) el.align = slot.align;
+              slide.elements[elId] = syncTextAndParagraphs(el);
+            }
+          }
+        }
+      }
+    }
+
+    return executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
+  },
+};
+
+export interface IUpdateSlideShowSettingsCommandParams {
+  unitId?: string;
+  patch: Partial<ISlideShowSettings>;
+}
+
+export const UpdateSlideShowSettingsCommand: ICommand<IUpdateSlideShowSettingsCommandParams> = {
+  id: 'slides.command.update-slideshow-settings',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.patch) return false;
+    const ctx = resolveSlideUnit(accessor, params.unitId);
+    if (!ctx) return false;
+    const prev = ctx.unit.save();
+    const next = Tools.deepClone(prev);
+    next.slideshowSettings = {
+      ...(prev.slideshowSettings ?? {}),
+      ...Tools.deepClone(params.patch),
+    };
+    return executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
   },
 };

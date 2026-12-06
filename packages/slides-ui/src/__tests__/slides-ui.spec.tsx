@@ -18,6 +18,7 @@ import {
   IUIPartsService,
 } from '@univerjs/ui';
 import {
+  AddSlideElementCommand,
   createSampleExecutiveDeckData,
   exportPptxBytes,
   ISlideSelectionService,
@@ -25,6 +26,9 @@ import {
   SetActiveSlidePageCommand,
   type SlideUnitModel,
   UniverSlidesPlugin,
+  UpdateSlideElementsCommand,
+  UpdateSlideMasterCommand,
+  UpdateSlideShowSettingsCommand,
 } from '@yudaocode/univer-slides';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -34,6 +38,7 @@ import enUS from '../locale/en-US';
 import zhCN from '../locale/zh-CN';
 import {
   AdjustSlidesZoomOperation,
+  ExportSlidesImagesOperation,
   ExportSlidesPdfOperation,
   ExportSlidesPptxOperation,
   ImportSlidesPptxOperation,
@@ -46,6 +51,7 @@ import {
   SlidesStatusBar,
   SlidesUIController,
   StartSlideShowOperation,
+  ToggleSlideMasterViewOperation,
   ToggleSlidesFindReplaceOperation,
   ToggleSlidesGridOperation,
   ToggleSlidesInspectorOperation,
@@ -271,6 +277,163 @@ describe('@yudaocode/univer-slides-ui workbench registration, SSR views & hygien
     expect(presenterHtml).toContain('激光笔');
     expect(presenterHtml).toContain('画笔批注');
     expect(presenterHtml).toContain('00:00:00');
+    expect(presenterHtml).toContain('自动轮播');
+    expect(presenterHtml).toContain('循环放映');
+
+    univer.dispose();
+  });
+
+  it('SSR-renders Master View editor, Action & Morph inspector, Audio/Video media controls, and image export operations cleanly', async () => {
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverSlidesPlugin);
+    const injector = univer.__getInjector();
+    const instanceService = injector.get(IUniverInstanceService);
+    const commandService = injector.get(ICommandService);
+    const selService = injector.get(ISlideSelectionService);
+
+    commandService.registerCommand(ToggleSlideMasterViewOperation);
+    commandService.registerCommand(ExportSlidesImagesOperation);
+
+    instanceService.createUnit<Partial<ISlideUnitData>, SlideUnitModel>(
+      UniverInstanceType.UNIVER_SLIDE,
+      createSampleExecutiveDeckData({ id: 'ssr-v16219-deck', name: '高级视图测试文稿' })
+    );
+
+    const ConnectedSorter = connectInjector(SlidesLeftSidebar, injector);
+    const ConnectedStage = connectInjector(SlidesCanvasStage, injector);
+    const ConnectedInspector = connectInjector(SlidesInspectorPanel, injector);
+    const ConnectedPresenter = connectInjector(SlidesPresenterModal, injector);
+
+    // 1. Update Master with global badge & footer and verify Stage renders Master elements behind slide
+    commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+      unitId: 'ssr-v16219-deck',
+      patch: {
+        footerText: '企业全局页脚标识',
+        masterElements: [
+          {
+            id: 'm-badge-1',
+            type: 'shape',
+            name: '全局角标',
+            shapeType: 'roundRect',
+            x: 800,
+            y: 16,
+            width: 120,
+            height: 28,
+            fillColor: '#1d4ed8',
+            strokeColor: '#60a5fa',
+            strokeWidth: 1,
+            text: 'GLOBAL-MASTER',
+          },
+        ],
+      },
+    });
+
+    const normalStageHtml = renderToStaticMarkup(React.createElement(ConnectedStage));
+    expect(normalStageHtml).toContain('GLOBAL-MASTER');
+    expect(normalStageHtml).toContain('企业全局页脚标识');
+    expect(normalStageHtml).toContain('编辑母版视图');
+    expect(normalStageHtml).toContain('导出图片');
+
+    // 2. Enter Master View & Layout View
+    await commandService.executeCommand(ToggleSlideMasterViewOperation.id, { open: true });
+    expect(selService.getState().masterViewOpen).toBe(true);
+
+    const masterSorterHtml = renderToStaticMarkup(React.createElement(ConnectedSorter));
+    expect(masterSorterHtml).toContain('母版与版式结构');
+    expect(masterSorterHtml).toContain('退出母版视图');
+    expect(masterSorterHtml).toContain('标题和内容');
+
+    const masterStageHtml = renderToStaticMarkup(React.createElement(ConnectedStage));
+    expect(masterStageHtml).toContain('母版编辑模式');
+    expect(masterStageHtml).toContain('退出母版视图');
+
+    selService.setActiveMasterTarget('master-default', 'layout-two-column');
+    const layoutStageHtml = renderToStaticMarkup(React.createElement(ConnectedStage));
+    expect(layoutStageHtml).toContain('两栏内容');
+    expect(layoutStageHtml).toContain('leftColumn');
+
+    // Exit Master View
+    await commandService.executeCommand(ToggleSlideMasterViewOperation.id, { open: false });
+    expect(selService.getState().masterViewOpen).toBe(false);
+
+    // 3. Add Video & Audio elements + configure Action & Morph on an element
+    commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+      unitId: 'ssr-v16219-deck',
+      slideId: 'slide-cover',
+      elementType: 'video',
+      element: { id: 'vid-1', name: '宣传片', src: 'https://example.com/demo.mp4' },
+    });
+    commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+      unitId: 'ssr-v16219-deck',
+      slideId: 'slide-cover',
+      elementType: 'audio',
+      element: { id: 'aud-1', name: '解说音', src: 'https://example.com/voice.mp3' },
+    });
+    commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+      unitId: 'ssr-v16219-deck',
+      slideId: 'slide-cover',
+      updates: [
+        {
+          id: 'el-cover-badge',
+          patch: {
+            morphName: '!!quarterPill',
+            action: {
+              trigger: 'click',
+              type: 'slide',
+              targetSlideId: 'slide-table',
+              tooltip: '跳转至明细页',
+            },
+          },
+        },
+      ],
+    });
+    commandService.syncExecuteCommand(UpdateSlideShowSettingsCommand.id, {
+      unitId: 'ssr-v16219-deck',
+      patch: { autoAdvanceDefaultMs: 3000, loopContinuously: true },
+    });
+
+    const mediaStageHtml = renderToStaticMarkup(React.createElement(ConnectedStage));
+    expect(mediaStageHtml).toContain('<video');
+    expect(mediaStageHtml).toContain('<audio');
+    expect(mediaStageHtml).toContain('univer-slides-action-indicator');
+
+    // Inspector: Action & Morph card + Video media card
+    selService.selectElements(['el-cover-badge']);
+    selService.setInspectorTab('element');
+    const actionInspectorHtml = renderToStaticMarkup(React.createElement(ConnectedInspector));
+    expect(actionInspectorHtml).toContain('交互动作与平滑变形 (Action &amp; Morph)');
+    expect(actionInspectorHtml).toContain('!!quarterPill');
+    expect(actionInspectorHtml).toContain('跳转到指定幻灯片');
+
+    selService.selectElements(['vid-1']);
+    const videoInspectorHtml = renderToStaticMarkup(React.createElement(ConnectedInspector));
+    expect(videoInspectorHtml).toContain('视频媒体播放配置');
+
+    // Presenter: Action hotspot + live HTML5 <video>/<audio> + active auto-advance/loop toggles
+    selService.openPresenter('fullscreen', 0);
+    const livePresenterHtml = renderToStaticMarkup(React.createElement(ConnectedPresenter));
+    expect(livePresenterHtml).toContain('univer-slides-presenter-action-hotspot');
+    expect(livePresenterHtml).toContain('<video');
+    expect(livePresenterHtml).toContain('<audio');
+    expect(livePresenterHtml).toContain('自动轮播');
+    expect(livePresenterHtml).toContain('循环放映');
+
+    // Image export operations (single PNG & batch all slides) in headless Node
+    expect(
+      await commandService.executeCommand(ExportSlidesImagesOperation.id, {
+        unitId: 'ssr-v16219-deck',
+        format: 'png',
+        scale: 2,
+      })
+    ).toBe(true);
+    expect(
+      await commandService.executeCommand(ExportSlidesImagesOperation.id, {
+        unitId: 'ssr-v16219-deck',
+        allSlides: true,
+        format: 'png',
+        scale: 2,
+      })
+    ).toBe(true);
 
     univer.dispose();
   });

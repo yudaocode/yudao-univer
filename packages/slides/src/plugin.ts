@@ -24,8 +24,11 @@ import {
   SetSlideAnimationsCommand,
   SetSlideSizeCommand,
   UpdateSlideElementsCommand,
+  UpdateSlideLayoutCommand,
+  UpdateSlideMasterCommand,
   UpdateSlidePagePropsCommand,
   UpdateSlideSectionCommand,
+  UpdateSlideShowSettingsCommand,
   UpdateSlideThemeCommand,
 } from './commands/commands/slide.command';
 import {
@@ -126,6 +129,9 @@ export class UniverSlidesPlugin extends Plugin {
       SetSlideSizeCommand,
       FindAndReplaceSlideTextCommand,
       ReplaceSlideSnapshotCommand,
+      UpdateSlideMasterCommand,
+      UpdateSlideLayoutCommand,
+      UpdateSlideShowSettingsCommand,
     ];
 
     for (const cmd of commands) {

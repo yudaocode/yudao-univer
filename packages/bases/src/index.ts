@@ -3,6 +3,8 @@ export const VERSION = '1.6.218';
 export * from './types/base-data';
 export * from './engine/base-formula-engine';
 export * from './engine/base-query-engine';
+export * from './engine/base-automation-engine';
+export * from './engine/base-sync-and-acl';
 export * from './presets/base-presets';
 export * from './models/base-unit-model';
 export * from './commands/mutations/base.mutation';

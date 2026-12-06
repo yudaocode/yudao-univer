@@ -21,6 +21,9 @@ export interface ISlideSelectionState {
   presenterSlideIndex: number;
   inspectorTab: SlideInspectorTab;
   lastFindReplaceCount: number;
+  masterViewOpen: boolean;
+  activeMasterId: string | null;
+  activeLayoutId: string | null;
 }
 
 export interface ISlideSelectionService {
@@ -43,6 +46,8 @@ export interface ISlideSelectionService {
   closePresenter(): void;
   setPresenterSlideIndex(index: number): void;
   setInspectorTab(tab: SlideInspectorTab): void;
+  setMasterViewOpen(open: boolean, target?: { masterId?: string | null; layoutId?: string | null }): void;
+  setActiveMasterTarget(masterId: string | null, layoutId?: string | null): void;
 }
 
 export const ISlideSelectionService = createIdentifier<ISlideSelectionService>(
@@ -67,6 +72,9 @@ export class SlideSelectionService extends Disposable implements ISlideSelection
     presenterSlideIndex: 0,
     inspectorTab: 'page',
     lastFindReplaceCount: 0,
+    masterViewOpen: false,
+    activeMasterId: null,
+    activeLayoutId: null,
   });
 
   readonly state$: Observable<ISlideSelectionState> = this._state$.asObservable();
@@ -183,5 +191,29 @@ export class SlideSelectionService extends Disposable implements ISlideSelection
 
   setInspectorTab(tab: SlideInspectorTab): void {
     this._patch({ inspectorTab: tab });
+  }
+
+  setMasterViewOpen(
+    open: boolean,
+    target?: { masterId?: string | null; layoutId?: string | null }
+  ): void {
+    this._patch({
+      masterViewOpen: open,
+      selectedElementIds: [],
+      editingElementId: null,
+      editingTableCell: null,
+      ...(target?.masterId !== undefined ? { activeMasterId: target.masterId } : {}),
+      ...(target?.layoutId !== undefined ? { activeLayoutId: target.layoutId } : {}),
+    });
+  }
+
+  setActiveMasterTarget(masterId: string | null, layoutId: string | null = null): void {
+    this._patch({
+      activeMasterId: masterId,
+      activeLayoutId: layoutId,
+      selectedElementIds: [],
+      editingElementId: null,
+      editingTableCell: null,
+    });
   }
 }

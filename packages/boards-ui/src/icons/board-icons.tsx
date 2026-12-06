@@ -167,6 +167,53 @@ export const BoardGridIcon = createSvgIcon(
   <path d="M2.5 5.5H13.5M2.5 10.5H13.5M5.5 2.5V13.5M10.5 2.5V13.5" />
 );
 
+export const BoardEyeOffIcon = createSvgIcon(
+  <>
+    <path d="M2.2 2.2L13.8 13.8" />
+    <path d="M6.6 6.7C6.1 7.2 6 8 6.4 8.7C6.8 9.4 7.6 9.6 8.3 9.3" />
+    <path d="M4.1 4.4C2.9 5.3 2 6.6 1.6 8C2.6 11 5.1 12.8 8 12.8C9.3 12.8 10.5 12.4 11.5 11.7M6.3 3.4C6.8 3.3 7.4 3.2 8 3.2C10.9 3.2 13.4 5 14.4 8C14 9.1 13.4 10 12.7 10.7" />
+  </>
+);
+
+export const BoardEyeRevealIcon = createSvgIcon(
+  <>
+    <path d="M1.6 8C2.7 5 5.2 3.2 8 3.2C10.8 3.2 13.3 5 14.4 8C13.3 11 10.8 12.8 8 12.8C5.2 12.8 2.7 11 1.6 8Z" />
+    <circle cx="8" cy="8" r="2.2" />
+  </>
+);
+
+export const BoardSpotlightIcon = createSvgIcon(
+  <>
+    <circle cx="8" cy="8" r="2.4" />
+    <circle cx="8" cy="8" r="5.4" strokeDasharray="2.2 2" />
+    <path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5" />
+  </>
+);
+
+export const BoardFollowIcon = createSvgIcon(
+  <>
+    <circle cx="6.2" cy="5.4" r="2.2" />
+    <path d="M2.4 13C2.4 10.9 4.1 9.4 6.2 9.4C8.3 9.4 10 10.9 10 13" />
+    <path d="M10.5 6.8H14M14 6.8L12.2 5M14 6.8L12.2 8.6" />
+  </>
+);
+
+export const BoardTrophyRankIcon = createSvgIcon(
+  <>
+    <path d="M5 2.6H11V6.8C11 8.5 9.7 9.8 8 9.8C6.3 9.8 5 8.5 5 6.8V2.6Z" />
+    <path d="M5 4H3.2C3.2 6 4 6.8 5 7M11 4H12.8C12.8 6 12 6.8 11 7" />
+    <path d="M8 9.8V12.8M5.4 12.8H10.6" />
+  </>
+);
+
+export const BoardDocUploadIcon = createSvgIcon(
+  <>
+    <path d="M4 2.2H9.8L12.8 5.2V13.8H4V2.2Z" />
+    <path d="M9.6 2.2V5.4H12.8" />
+    <path d="M8.4 11.4V7.2M8.4 7.2L6.6 9M8.4 7.2L10.2 9" />
+  </>
+);
+
 export const BOARD_ICON_MAP: IconMap = {
   BoardSelectIcon,
   BoardHandIcon,
@@ -194,4 +241,10 @@ export const BOARD_ICON_MAP: IconMap = {
   BoardAlignCenterIcon,
   BoardAlignRightIcon,
   BoardGridIcon,
+  BoardEyeOffIcon,
+  BoardEyeRevealIcon,
+  BoardSpotlightIcon,
+  BoardFollowIcon,
+  BoardTrophyRankIcon,
+  BoardDocUploadIcon,
 };

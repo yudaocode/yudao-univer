@@ -3,8 +3,10 @@ import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import {
   computeBaseDashboardWidget,
   computeBaseGanttTasks,
+  computeBaseHierarchicalList,
   type IBaseDashboardWidgetResult,
   type IBaseGanttLayoutResult,
+  type IBaseHierarchicalListResult,
   type IBaseViewQueryOverrides,
   type IBaseViewQueryResult,
   queryBaseTableView,
@@ -13,9 +15,12 @@ import { formatBaseCellValue, resolveBaseCellValue } from '../engine/base-formul
 import { createDefaultBaseUnitData } from '../presets/base-presets';
 import type {
   BaseCellValue,
+  IBaseAutomationRule,
+  IBaseAutomationRunLog,
   IBaseDashboard,
   IBaseDashboardWidget,
   IBaseField,
+  IBaseQueuedWebhook,
   IBaseRecord,
   IBaseTable,
   IBaseUnitData,
@@ -155,8 +160,20 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
     return computeBaseGanttTasks(this._snapshot, tableId, viewId);
   }
 
+  computeHierarchicalList(tableId?: string, viewId?: string): IBaseHierarchicalListResult {
+    return computeBaseHierarchicalList(this._snapshot, tableId, viewId);
+  }
+
   computeDashboardWidget(widget: IBaseDashboardWidget): IBaseDashboardWidgetResult {
     return computeBaseDashboardWidget(this._snapshot, widget);
+  }
+
+  getAutomations(): IBaseAutomationRule[] {
+    return this._snapshot.automations ?? [];
+  }
+
+  getAutomationLogs(): IBaseAutomationRunLog[] {
+    return this._snapshot.automationLogs ?? [];
   }
 
   // =========================================================================
@@ -184,6 +201,9 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
     activeTableId?: string;
     activeViewId?: string;
     workspaceMode?: 'table' | 'dashboard';
+    automations?: IBaseAutomationRule[];
+    automationLogs?: IBaseAutomationRunLog[];
+    queuedWebhooks?: IBaseQueuedWebhook[];
   }): void {
     this._snapshot.tableOrder = [...params.tableOrder];
     this._snapshot.tables = Tools.deepClone(params.tables);
@@ -195,6 +215,15 @@ export class BaseUnitModel extends UnitModel<IBaseUnitData, UniverInstanceType.U
     }
     if (params.workspaceMode !== undefined) {
       this._snapshot.workspaceMode = params.workspaceMode;
+    }
+    if (params.automations !== undefined) {
+      this._snapshot.automations = Tools.deepClone(params.automations);
+    }
+    if (params.automationLogs !== undefined) {
+      this._snapshot.automationLogs = Tools.deepClone(params.automationLogs);
+    }
+    if (params.queuedWebhooks !== undefined) {
+      this._snapshot.queuedWebhooks = Tools.deepClone(params.queuedWebhooks);
     }
     this.incrementRev();
     this._notifyChange();

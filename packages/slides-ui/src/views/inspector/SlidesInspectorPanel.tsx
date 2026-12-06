@@ -3,12 +3,15 @@ import { useDependency } from '@univerjs/ui';
 import {
   AlignSlideElementsCommand,
   compileSlidesWithDataset,
+  createDefaultSlideElement,
   DeleteSlideElementsCommand,
   extractSlideDatasetCodes,
   type ISlideAnimation,
   type ISlideChartElement,
   type ISlideConnectorElement,
   type ISlideElement,
+  type ISlideElementAction,
+  type ISlideMediaElement,
   ISlideSelectionService,
   type ISlideShapeElement,
   type ISlideSmartArtElement,
@@ -19,6 +22,8 @@ import {
   SetSlideAnimationsCommand,
   SetSlideSizeCommand,
   SLIDE_THEME_PRESETS,
+  type SlideActionTrigger,
+  type SlideActionType,
   type SlideAnimationCategory,
   type SlideAnimationEffect,
   type SlideAnimationTrigger,
@@ -31,7 +36,10 @@ import {
   type SlideSmartArtLayout,
   type SlideTransitionType,
   UpdateSlideElementsCommand,
+  UpdateSlideLayoutCommand,
+  UpdateSlideMasterCommand,
   UpdateSlidePagePropsCommand,
+  UpdateSlideShowSettingsCommand,
   UpdateSlideThemeCommand,
 } from '@yudaocode/univer-slides';
 import React, { useState } from 'react';
@@ -76,13 +84,33 @@ export const SlidesInspectorPanel: React.FC = () => {
 
   const unitId = unit.getUnitId();
   const tab = selection.inspectorTab;
-  const selectedEl: ISlideElement | null =
-    selection.selectedElementIds.length > 0
-      ? (activeSlide.elements[selection.selectedElementIds[0]] ?? null)
-      : null;
+  const isMasterMode = Boolean(selection.masterViewOpen);
+  const activeMaster =
+    snapshot.masters.find((m) => m.id === selection.activeMasterId) ?? snapshot.masters[0];
+  const activeLayout = selection.activeLayoutId
+    ? snapshot.layouts.find((l) => l.id === selection.activeLayoutId) ?? null
+    : null;
+
+  const selectedId = selection.selectedElementIds[0];
+  const selectedEl: ISlideElement | null = selectedId
+    ? isMasterMode && !activeLayout
+      ? ((activeMaster?.masterElements ?? []).find((e) => e.id === selectedId) ?? null)
+      : (activeSlide.elements[selectedId] ?? null)
+    : null;
 
   const patchElement = (patch: Partial<ISlideElement>) => {
     if (!selectedEl) return;
+    if (isMasterMode && activeMaster && !activeLayout) {
+      const nextMasterEls = (activeMaster.masterElements ?? []).map((item) =>
+        item.id === selectedEl.id ? ({ ...item, ...patch, id: item.id } as ISlideElement) : item
+      );
+      commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+        unitId,
+        masterId: activeMaster.id,
+        patch: { masterElements: nextMasterEls },
+      });
+      return;
+    }
     commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
       unitId,
       slideId: activeSlide.id,
@@ -449,6 +477,225 @@ export const SlidesInspectorPanel: React.FC = () => {
                 将当前切换效果应用到全部幻灯片
               </button>
             </div>
+
+            <div className="univer-slides-field-section">
+              <div className="univer-slides-section-heading">母版与版式全局配置 (Slide Master)</div>
+              <button
+                type="button"
+                className="univer-slides-primary-btn is-block"
+                onClick={() =>
+                  selectionService.setMasterViewOpen(!isMasterMode, {
+                    masterId: activeMaster?.id ?? 'master-default',
+                    layoutId: null,
+                  })
+                }
+              >
+                {isMasterMode ? '退出母版视图' : '进入母版可视化编辑视图'}
+              </button>
+
+              {activeMaster && (
+                <>
+                  <label className="univer-slides-field-row">
+                    <span>母版名称</span>
+                    <input
+                      className="univer-slides-input"
+                      value={activeMaster.name}
+                      onChange={(e) =>
+                        commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+                          unitId,
+                          masterId: activeMaster.id,
+                          patch: { name: e.target.value },
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label className="univer-slides-field-row">
+                    <span>全局页脚</span>
+                    <input
+                      className="univer-slides-input"
+                      placeholder="底部全局页脚文字"
+                      value={activeMaster.footerText ?? ''}
+                      onChange={(e) =>
+                        commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+                          unitId,
+                          masterId: activeMaster.id,
+                          patch: { footerText: e.target.value },
+                        })
+                      }
+                    />
+                  </label>
+
+                  <div className="univer-slides-grid-2">
+                    <label className="univer-slides-field-row">
+                      <span>母版底色</span>
+                      <input
+                        type="color"
+                        value={activeMaster.background?.color ?? snapshot.theme.colors.background}
+                        onChange={(e) =>
+                          commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+                            unitId,
+                            masterId: activeMaster.id,
+                            patch: {
+                              background: { type: 'solid', color: e.target.value },
+                            },
+                          })
+                        }
+                      />
+                    </label>
+
+                    <label className="univer-slides-checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(activeMaster.accentBar)}
+                        onChange={(e) =>
+                          commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+                            unitId,
+                            masterId: activeMaster.id,
+                            patch: { accentBar: e.target.checked },
+                          })
+                        }
+                      />
+                      <span>顶部强调条</span>
+                    </label>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="univer-slides-secondary-btn"
+                    onClick={() => {
+                      const badge = createDefaultSlideElement(
+                        'shape',
+                        {
+                          name: '母版全局徽标',
+                          shapeType: 'roundRect',
+                          x: Math.max(20, (snapshot.slideSize.widthPt || 960) - 168),
+                          y: 16,
+                          width: 144,
+                          height: 30,
+                          fillColor: snapshot.theme.colors.primary,
+                          strokeColor: snapshot.theme.colors.accent1,
+                          strokeWidth: 1,
+                          cornerRadius: 15,
+                          text: 'CONFIDENTIAL',
+                          textColor: '#ffffff',
+                          fontSize: 11,
+                          fontWeight: 'bold',
+                        } as Partial<ISlideShapeElement>,
+                        snapshot.theme
+                      );
+                      commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+                        unitId,
+                        masterId: activeMaster.id,
+                        patch: {
+                          masterElements: [...(activeMaster.masterElements ?? []), badge],
+                        },
+                      });
+                    }}
+                  >
+                    + 添加全局母版徽标元素
+                  </button>
+                </>
+              )}
+
+              {isMasterMode && activeLayout && (
+                <div className="univer-slides-layout-slots-editor">
+                  <div className="univer-slides-hint">
+                    当前版式：{activeLayout.name}（占位符 {activeLayout.placeholders.length} 个）
+                  </div>
+                  {activeLayout.placeholders.map((slot, sIdx) => (
+                    <div key={slot.id} className="univer-slides-anim-card">
+                      <div className="univer-slides-anim-target">{slot.role}</div>
+                      <div className="univer-slides-grid-2">
+                        <label className="univer-slides-field-row">
+                          <span>X</span>
+                          <input
+                            type="number"
+                            className="univer-slides-input"
+                            value={slot.x}
+                            onChange={(e) => {
+                              const nextSlots = Tools.deepClone(activeLayout.placeholders);
+                              nextSlots[sIdx].x = Number(e.target.value) || 0;
+                              commandService.syncExecuteCommand(UpdateSlideLayoutCommand.id, {
+                                unitId,
+                                layoutId: activeLayout.id,
+                                patch: { placeholders: nextSlots },
+                              });
+                            }}
+                          />
+                        </label>
+                        <label className="univer-slides-field-row">
+                          <span>Y</span>
+                          <input
+                            type="number"
+                            className="univer-slides-input"
+                            value={slot.y}
+                            onChange={(e) => {
+                              const nextSlots = Tools.deepClone(activeLayout.placeholders);
+                              nextSlots[sIdx].y = Number(e.target.value) || 0;
+                              commandService.syncExecuteCommand(UpdateSlideLayoutCommand.id, {
+                                unitId,
+                                layoutId: activeLayout.id,
+                                patch: { placeholders: nextSlots },
+                              });
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="univer-slides-field-section">
+              <div className="univer-slides-section-heading">排练自动轮播与循环放映</div>
+              <label className="univer-slides-field-row">
+                <span>全局换片(ms)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={500}
+                  placeholder="0 为手动换片"
+                  className="univer-slides-input"
+                  value={snapshot.slideshowSettings?.autoAdvanceDefaultMs ?? 0}
+                  onChange={(e) =>
+                    commandService.syncExecuteCommand(UpdateSlideShowSettingsCommand.id, {
+                      unitId,
+                      patch: { autoAdvanceDefaultMs: Number(e.target.value) || 0 },
+                    })
+                  }
+                />
+              </label>
+
+              <label className="univer-slides-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={Boolean(snapshot.slideshowSettings?.loopContinuously)}
+                  onChange={(e) =>
+                    commandService.syncExecuteCommand(UpdateSlideShowSettingsCommand.id, {
+                      unitId,
+                      patch: { loopContinuously: e.target.checked },
+                    })
+                  }
+                />
+                <span>循环放映直到按 Esc 结束</span>
+              </label>
+
+              <label className="univer-slides-checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={snapshot.slideshowSettings?.showMediaControls !== false}
+                  onChange={(e) =>
+                    commandService.syncExecuteCommand(UpdateSlideShowSettingsCommand.id, {
+                      unitId,
+                      patch: { showMediaControls: e.target.checked },
+                    })
+                  }
+                />
+                <span>放映时显示音视频控制栏</span>
+              </label>
+            </div>
           </>
         )}
 
@@ -520,13 +767,26 @@ export const SlidesInspectorPanel: React.FC = () => {
                     <button
                       type="button"
                       className="univer-slides-mini-btn is-danger"
-                      onClick={() =>
-                        commandService.syncExecuteCommand(DeleteSlideElementsCommand.id, {
-                          unitId,
-                          slideId: activeSlide.id,
-                          elementIds: [selectedEl.id],
-                        })
-                      }
+                      onClick={() => {
+                        if (isMasterMode && activeMaster && !activeLayout) {
+                          commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+                            unitId,
+                            masterId: activeMaster.id,
+                            patch: {
+                              masterElements: (activeMaster.masterElements ?? []).filter(
+                                (item) => item.id !== selectedEl.id
+                              ),
+                            },
+                          });
+                          selectionService.selectElements([]);
+                        } else {
+                          commandService.syncExecuteCommand(DeleteSlideElementsCommand.id, {
+                            unitId,
+                            slideId: activeSlide.id,
+                            elementIds: [selectedEl.id],
+                          });
+                        }
+                      }}
                     >
                       删除
                     </button>
@@ -594,6 +854,151 @@ export const SlidesInspectorPanel: React.FC = () => {
                       />
                     </label>
                   </div>
+                </div>
+
+                {/* Action & Morph Configuration Card */}
+                <div className="univer-slides-field-section">
+                  <div className="univer-slides-section-heading">交互动作与平滑变形 (Action & Morph)</div>
+
+                  <label className="univer-slides-field-row">
+                    <span>变形匹配名</span>
+                    <input
+                      className="univer-slides-input"
+                      placeholder="如 !!hero-card 或 kpi-box"
+                      value={selectedEl.morphName ?? ''}
+                      onChange={(e) =>
+                        patchElement({ morphName: e.target.value || undefined })
+                      }
+                    />
+                  </label>
+
+                  <label className="univer-slides-field-row">
+                    <span>交互动作</span>
+                    <select
+                      className="univer-slides-select"
+                      value={selectedEl.action?.type ?? 'none'}
+                      onChange={(e) => {
+                        const nextType = e.target.value as SlideActionType;
+                        if (nextType === 'none') {
+                          patchElement({ action: undefined });
+                          return;
+                        }
+                        const nextAction: ISlideElementAction = {
+                          trigger: selectedEl.action?.trigger ?? 'click',
+                          type: nextType,
+                          ...(nextType === 'slide'
+                            ? {
+                                targetSlideId:
+                                  selectedEl.action?.targetSlideId ??
+                                  snapshot.slideOrder[0],
+                              }
+                            : {}),
+                          ...(nextType === 'url'
+                            ? { url: selectedEl.action?.url ?? 'https://example.com' }
+                            : {}),
+                          ...(selectedEl.action?.tooltip
+                            ? { tooltip: selectedEl.action.tooltip }
+                            : {}),
+                        };
+                        patchElement({ action: nextAction });
+                      }}
+                    >
+                      <option value="none">无交互动作</option>
+                      <option value="nextSlide">跳至下一页 (Next Slide)</option>
+                      <option value="prevSlide">跳至上一页 (Previous Slide)</option>
+                      <option value="firstSlide">跳至第一页 (First Slide)</option>
+                      <option value="lastSlide">跳至最后一页 (Last Slide)</option>
+                      <option value="slide">跳转到指定幻灯片</option>
+                      <option value="endShow">结束放映 (End Show)</option>
+                      <option value="url">打开外部链接 (URL)</option>
+                    </select>
+                  </label>
+
+                  {selectedEl.action && selectedEl.action.type !== 'none' && (
+                    <>
+                      <label className="univer-slides-field-row">
+                        <span>触发方式</span>
+                        <select
+                          className="univer-slides-select"
+                          value={selectedEl.action.trigger}
+                          onChange={(e) =>
+                            patchElement({
+                              action: {
+                                ...selectedEl.action!,
+                                trigger: e.target.value as SlideActionTrigger,
+                              },
+                            })
+                          }
+                        >
+                          <option value="click">单击时触发 (Click)</option>
+                          <option value="hover">悬停时触发 (Hover)</option>
+                        </select>
+                      </label>
+
+                      {selectedEl.action.type === 'slide' && (
+                        <label className="univer-slides-field-row">
+                          <span>目标页面</span>
+                          <select
+                            className="univer-slides-select"
+                            value={selectedEl.action.targetSlideId ?? snapshot.slideOrder[0]}
+                            onChange={(e) =>
+                              patchElement({
+                                action: {
+                                  ...selectedEl.action!,
+                                  targetSlideId: e.target.value,
+                                },
+                              })
+                            }
+                          >
+                            {snapshot.slideOrder.map((sid, sIdx) => {
+                              const s = snapshot.slides[sid];
+                              return (
+                                <option key={sid} value={sid}>
+                                  {sIdx + 1}. {s?.title || sid}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </label>
+                      )}
+
+                      {selectedEl.action.type === 'url' && (
+                        <label className="univer-slides-field-row">
+                          <span>链接地址</span>
+                          <input
+                            className="univer-slides-input"
+                            placeholder="https://..."
+                            value={selectedEl.action.url ?? ''}
+                            onChange={(e) =>
+                              patchElement({
+                                action: {
+                                  ...selectedEl.action!,
+                                  url: e.target.value,
+                                },
+                              })
+                            }
+                          />
+                        </label>
+                      )}
+
+                      <label className="univer-slides-field-row">
+                        <span>提示文字</span>
+                        <input
+                          className="univer-slides-input"
+                          placeholder="鼠标悬停提示说明"
+                          value={selectedEl.action.tooltip ?? ''}
+                          onChange={(e) =>
+                            patchElement({
+                              action: {
+                                ...selectedEl.action!,
+                                tooltip: e.target.value || undefined,
+                              },
+                            })
+                          }
+                        />
+                      </label>
+                    </>
+                  )}
                 </div>
 
                 {selectedEl.type === 'text' && (
@@ -927,6 +1332,103 @@ export const SlidesInspectorPanel: React.FC = () => {
                         + 添加列
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {(selectedEl.type === 'video' || selectedEl.type === 'audio') && (
+                  <div className="univer-slides-field-section">
+                    <div className="univer-slides-section-heading">
+                      {selectedEl.type === 'video' ? '视频媒体播放配置' : '音频媒体播放配置'}
+                    </div>
+                    <label className="univer-slides-field-row">
+                      <span>媒体地址</span>
+                      <input
+                        className="univer-slides-input"
+                        placeholder="https://...mp4 或 data:..."
+                        value={(selectedEl as ISlideMediaElement).src}
+                        onChange={(e) =>
+                          patchElement({ src: e.target.value } as Partial<ISlideMediaElement>)
+                        }
+                      />
+                    </label>
+
+                    {selectedEl.type === 'video' && (
+                      <label className="univer-slides-field-row">
+                        <span>封面海报</span>
+                        <input
+                          className="univer-slides-input"
+                          placeholder="可选封面图片 URL"
+                          value={(selectedEl as ISlideMediaElement).poster ?? ''}
+                          onChange={(e) =>
+                            patchElement({
+                              poster: e.target.value || undefined,
+                            } as Partial<ISlideMediaElement>)
+                          }
+                        />
+                      </label>
+                    )}
+
+                    <div className="univer-slides-grid-2">
+                      <label className="univer-slides-field-row">
+                        <span>起始秒</span>
+                        <input
+                          type="number"
+                          min={0}
+                          className="univer-slides-input"
+                          value={(selectedEl as ISlideMediaElement).startTimeSec ?? 0}
+                          onChange={(e) =>
+                            patchElement({
+                              startTimeSec: Number(e.target.value) || undefined,
+                            } as Partial<ISlideMediaElement>)
+                          }
+                        />
+                      </label>
+                      <label className="univer-slides-field-row">
+                        <span>结束秒</span>
+                        <input
+                          type="number"
+                          min={0}
+                          className="univer-slides-input"
+                          value={(selectedEl as ISlideMediaElement).endTimeSec ?? 0}
+                          onChange={(e) =>
+                            patchElement({
+                              endTimeSec: Number(e.target.value) || undefined,
+                            } as Partial<ISlideMediaElement>)
+                          }
+                        />
+                      </label>
+                    </div>
+
+                    <label className="univer-slides-checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={Boolean((selectedEl as ISlideMediaElement).autoPlay)}
+                        onChange={(e) =>
+                          patchElement({ autoPlay: e.target.checked } as Partial<ISlideMediaElement>)
+                        }
+                      />
+                      <span>进入该页时自动播放</span>
+                    </label>
+                    <label className="univer-slides-checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={Boolean((selectedEl as ISlideMediaElement).loop)}
+                        onChange={(e) =>
+                          patchElement({ loop: e.target.checked } as Partial<ISlideMediaElement>)
+                        }
+                      />
+                      <span>单曲/视频循环播放</span>
+                    </label>
+                    <label className="univer-slides-checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={Boolean((selectedEl as ISlideMediaElement).muted)}
+                        onChange={(e) =>
+                          patchElement({ muted: e.target.checked } as Partial<ISlideMediaElement>)
+                        }
+                      />
+                      <span>默认静音播放</span>
+                    </label>
                   </div>
                 )}
               </>

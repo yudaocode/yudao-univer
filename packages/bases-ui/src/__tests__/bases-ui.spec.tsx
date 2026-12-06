@@ -27,6 +27,8 @@ import {
   SetActiveBaseViewCommand,
   SetBaseWorkspaceModeCommand,
   UniverBasesPlugin,
+  UpdateBaseDetailLayoutCommand,
+  UpdateBaseViewCommand,
 } from '@yudaocode/univer-bases';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -308,6 +310,130 @@ describe('@yudaocode/univer-bases-ui workbench integration, SSR rendering across
       commandService.syncExecuteCommand(LoadBasePresetOperation.id, { preset: 'crm' })
     ).toBe(true);
     expect(unit.getName()).toContain('政企客户');
+
+    errSpy.mockRestore();
+    univer.dispose();
+  });
+
+  it('renders 8th Hierarchical List View, Visual Automation Builder Modal, Conditional Form Fields & 2-Column Sectioned Record Detail Drawer via SSR', () => {
+    const origError = console.error;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      if (typeof args[0] === 'string' && args[0].includes('useLayoutEffect does nothing on the server')) {
+        return;
+      }
+      origError(...args);
+    });
+
+    const { univer, injector, commandService, selectionService } =
+      createHeadlessBasesUIHarness();
+
+    const ConnectedMain = connectInjector(BasesMainView, injector);
+    const ConnectedModals = connectInjector(BasesModalsHost, injector);
+    const ConnectedInspector = connectInjector(BasesInspectorPanel, injector);
+
+    // 1. Hierarchical List View ('list')
+    expect(
+      commandService.syncExecuteCommand(SwitchBaseViewTypeOperation.id, {
+        viewType: 'list',
+      })
+    ).toBe(true);
+    const listHtml = renderToStaticMarkup(React.createElement(ConnectedMain));
+    expect(listHtml).toContain('data-testid="bases-list-view"');
+    expect(listHtml).toContain('data-testid="bases-view-tab-list"');
+    expect(listHtml).toContain('data-testid="bases-list-row-rec_task_1"');
+    expect(listHtml).toContain('data-depth="1"');
+    expect(listHtml).toContain('data-depth="2"');
+    expect(listHtml).toContain('data-testid="bases-list-add-child-rec_task_1"');
+
+    // 2. Visual Automation Builder Modal & Inspector Controls
+    const inspectorHtml = renderToStaticMarkup(React.createElement(ConnectedInspector));
+    expect(inspectorHtml).toContain('data-testid="bases-new-automation-btn"');
+    expect(inspectorHtml).toContain('新建自动化流程');
+    expect(inspectorHtml).toContain('立即试运行');
+    expect(inspectorHtml).toContain('data-testid="bases-inspector-logs"');
+
+    selectionService.openAutomationBuilder(null);
+    const autoModalHtml = renderToStaticMarkup(React.createElement(ConnectedModals));
+    expect(autoModalHtml).toContain('data-testid="bases-automation-builder-modal"');
+    expect(autoModalHtml).toContain('data-testid="bases-auto-trigger-select"');
+    expect(autoModalHtml).toContain('If/Else 分支');
+    expect(autoModalHtml).toContain('新建关联记录');
+    expect(autoModalHtml).toContain('发送 Webhook');
+    selectionService.openModal(null);
+
+    // 3. Conditional Form Field Visibility in FormView
+    expect(
+      commandService.syncExecuteCommand(UpdateBaseViewCommand.id, {
+        unitId: 'ui-base-1',
+        tableId: 'tbl_tasks',
+        viewId: 'vw_task_form',
+        patch: {
+          formConfig: {
+            title: '条件显隐测试表单',
+            fields: [
+              { fieldId: 'fld_task_title', visible: true, required: true, label: '任务标题' },
+              { fieldId: 'fld_task_status', visible: true, required: true, label: '任务状态' },
+              {
+                fieldId: 'fld_task_email',
+                visible: true,
+                required: false,
+                conditionalRequired: true,
+                label: '代码评审通知邮箱',
+                visibleWhen: [
+                  {
+                    id: 'cond_rev',
+                    fieldId: 'fld_task_status',
+                    operator: 'is',
+                    value: '代码评审',
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      })
+    ).toBe(true);
+    expect(
+      commandService.syncExecuteCommand(SetActiveBaseViewCommand.id, {
+        unitId: 'ui-base-1',
+        tableId: 'tbl_tasks',
+        viewId: 'vw_task_form',
+      })
+    ).toBe(true);
+    const condFormHtml = renderToStaticMarkup(React.createElement(ConnectedMain));
+    expect(condFormHtml).toContain('data-testid="bases-form-field-fld_task_title"');
+    // Hidden initially because fld_task_status is empty (not '代码评审')
+    expect(condFormHtml).not.toContain('data-testid="bases-form-field-fld_task_email"');
+
+    // 4. Custom 2-Column Multi-Section Record Detail Drawer
+    expect(
+      commandService.syncExecuteCommand(UpdateBaseDetailLayoutCommand.id, {
+        unitId: 'ui-base-1',
+        tableId: 'tbl_tasks',
+        detailLayout: {
+          columns: 2,
+          sections: [
+            {
+              id: 'sec_core',
+              title: '基础任务信息分组',
+              fieldIds: ['fld_task_title', 'fld_task_status'],
+            },
+            {
+              id: 'sec_time',
+              title: '排期与核算分组',
+              fieldIds: ['fld_task_start', 'fld_task_end', 'fld_task_hours'],
+            },
+          ],
+        },
+      })
+    ).toBe(true);
+    selectionService.openRecordDrawer('rec_task_1');
+    const twoColDrawerHtml = renderToStaticMarkup(React.createElement(ConnectedMain));
+    expect(twoColDrawerHtml).toContain('data-columns="2"');
+    expect(twoColDrawerHtml).toContain('is-two-columns');
+    expect(twoColDrawerHtml).toContain('基础任务信息分组');
+    expect(twoColDrawerHtml).toContain('排期与核算分组');
+    expect(twoColDrawerHtml).toContain('data-testid="bases-detail-add-section-btn"');
 
     errSpy.mockRestore();
     univer.dispose();

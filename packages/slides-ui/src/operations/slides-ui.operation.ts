@@ -8,6 +8,9 @@ import {
 } from '@univerjs/core';
 import { ISidebarService } from '@univerjs/ui';
 import {
+  exportAllSlidesToImages,
+  exportSlidePageToDataUrl,
+  type ISlideImageExportOptions,
   ISlideIoService,
   ISlideSelectionService,
   ReplaceSlideSnapshotCommand,
@@ -133,6 +136,35 @@ export const ToggleSlidesSpeakerNotesOperation: IOperation = {
   },
 };
 
+export const ToggleSlideMasterViewOperation: IOperation<{ open?: boolean }> = {
+  id: 'slides-ui.operation.toggle-master-view',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const sel = accessor.get(ISlideSelectionService);
+    const instanceService = accessor.get(IUniverInstanceService);
+    const unit = instanceService.getCurrentUnitOfType<SlideUnitModel>(
+      UniverInstanceType.UNIVER_SLIDE
+    );
+    const nextOpen = params?.open ?? !sel.getState().masterViewOpen;
+    const defaultMasterId = unit?.getMasters()[0]?.id ?? 'master-default';
+    sel.setMasterViewOpen(nextOpen, {
+      masterId: sel.getState().activeMasterId ?? defaultMasterId,
+      layoutId: null,
+    });
+    return true;
+  },
+};
+
+export function triggerDataUrlDownload(dataUrl: string, fileName: string): void {
+  if (typeof document === 'undefined') return;
+  const a = document.createElement('a');
+  a.href = dataUrl;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
 export function triggerBrowserDownload(bytes: Uint8Array, fileName: string, mimeType: string): void {
   if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
     return;
@@ -195,6 +227,65 @@ export const ExportSlidesPdfOperation: IOperation<
     const safeName = (unit.getName() || 'presentation').replace(/[\\/:*?"<>|]/g, '_');
     const suffix = params?.handoutNotesMode ? '-讲义备注版' : '';
     triggerBrowserDownload(bytes, `${safeName}${suffix}.pdf`, 'application/pdf');
+    return true;
+  },
+};
+
+export const ExportSlidesImagesOperation: IOperation<
+  {
+    unitId?: string;
+    slideId?: string;
+    allSlides?: boolean;
+    format?: ISlideImageExportOptions['format'];
+    scale?: number;
+    quality?: number;
+  },
+  Promise<boolean>
+> = {
+  id: 'slides-ui.operation.export-images',
+  type: CommandType.OPERATION,
+  handler: async (accessor: IAccessor, params) => {
+    const instanceService = accessor.get(IUniverInstanceService);
+    const sel = accessor.get(ISlideSelectionService);
+    const unit = params?.unitId
+      ? instanceService.getUnit<SlideUnitModel>(params.unitId, UniverInstanceType.UNIVER_SLIDE)
+      : instanceService.getCurrentUnitOfType<SlideUnitModel>(UniverInstanceType.UNIVER_SLIDE);
+    if (!unit) return false;
+
+    const snapshot = unit.save();
+    const format = params?.format ?? 'png';
+    const scale = params?.scale ?? 2;
+    const safeName = (unit.getName() || 'presentation').replace(/[\\/:*?"<>|]/g, '_');
+
+    if (params?.allSlides) {
+      const items = await exportAllSlidesToImages(snapshot, {
+        format,
+        scale,
+        quality: params?.quality,
+      });
+      items.forEach((item, idx) => {
+        const ext = item.format === 'jpeg' ? 'jpg' : item.format;
+        triggerDataUrlDownload(item.dataUrl, `${safeName}-slide-${idx + 1}.${ext}`);
+      });
+      return items.length > 0;
+    }
+
+    const targetSlideId =
+      params?.slideId ?? sel.getActiveSlideId() ?? snapshot.activeSlideId ?? snapshot.slideOrder[0];
+    if (!targetSlideId || !snapshot.slides[targetSlideId]) return false;
+
+    const dataUrl = await exportSlidePageToDataUrl(snapshot, targetSlideId, {
+      format,
+      scale,
+      quality: params?.quality,
+    });
+    const ext = dataUrl.startsWith('data:image/svg')
+      ? 'svg'
+      : format === 'jpeg'
+        ? 'jpg'
+        : format;
+    const idx = Math.max(0, snapshot.slideOrder.indexOf(targetSlideId)) + 1;
+    triggerDataUrlDownload(dataUrl, `${safeName}-slide-${idx}.${ext}`);
     return true;
   },
 };

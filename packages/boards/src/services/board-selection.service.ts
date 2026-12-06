@@ -1,6 +1,14 @@
-import { createIdentifier, Disposable } from '@univerjs/core';
+import {
+  createIdentifier,
+  Disposable,
+  ICommandService,
+  IUniverInstanceService,
+  Optional,
+  UniverInstanceType,
+} from '@univerjs/core';
 import { BehaviorSubject, type Observable } from 'rxjs';
-import type { BoardShapeType, BoardStickyColor } from '../types/board-data';
+import type { BoardUnitModel } from '../models/board-unit-model';
+import type { BoardShapeType, BoardStickyColor, IBoardViewport } from '../types/board-data';
 
 export type BoardActiveTool =
   | 'select'
@@ -31,6 +39,22 @@ export interface IBoardWorkshopTimerState {
   running: boolean;
 }
 
+export interface IBoardCollaboratorPresence {
+  userId: string;
+  userName: string;
+  color: string;
+  viewport: IBoardViewport;
+  cursor?: { x: number; y: number };
+  updatedAt: number;
+}
+
+export interface IBoardSpotlightState {
+  spotlightHostId: string | null;
+  followingUserId: string | null;
+}
+
+const SET_VIEWPORT_CMD_ID = 'boards.command.set-viewport';
+
 export interface IBoardSelectionService {
   readonly selectedIds$: Observable<string[]>;
   readonly editingElementId$: Observable<string | null>;
@@ -38,8 +62,13 @@ export interface IBoardSelectionService {
   readonly activeShapeType$: Observable<BoardShapeType>;
   readonly activeStickyColor$: Observable<BoardStickyColor>;
   readonly mermaidModalOpen$: Observable<boolean>;
+  readonly votingModalOpen$: Observable<boolean>;
+  readonly docImportModalOpen$: Observable<boolean>;
   readonly presentation$: Observable<IBoardPresentationState>;
   readonly timer$: Observable<IBoardWorkshopTimerState>;
+  readonly currentUserId$: Observable<string>;
+  readonly collaborators$: Observable<IBoardCollaboratorPresence[]>;
+  readonly spotlight$: Observable<IBoardSpotlightState>;
 
   getSelectedIds(): string[];
   selectElements(ids: string[]): void;
@@ -61,11 +90,32 @@ export interface IBoardSelectionService {
   isMermaidModalOpen(): boolean;
   setMermaidModalOpen(open: boolean): void;
 
+  isVotingModalOpen(): boolean;
+  setVotingModalOpen(open: boolean): void;
+
+  isDocImportModalOpen(): boolean;
+  setDocImportModalOpen(open: boolean): void;
+
   getPresentationState(): IBoardPresentationState;
   setPresentationState(patch: Partial<IBoardPresentationState>): void;
 
   getTimerState(): IBoardWorkshopTimerState;
   setTimerState(patch: Partial<IBoardWorkshopTimerState>): void;
+
+  getCurrentUserId(): string;
+  getCurrentUserName(): string;
+  setCurrentUserId(userId: string, userName?: string): void;
+
+  getCollaborators(): IBoardCollaboratorPresence[];
+  updateRemoteCollaborator(
+    presence: Omit<IBoardCollaboratorPresence, 'updatedAt'> & { updatedAt?: number }
+  ): void;
+  removeRemoteCollaborator(userId: string): void;
+
+  getSpotlightState(): IBoardSpotlightState;
+  setFollowingUser(userId: string | null): void;
+  setSpotlightHost(hostUserId: string | null): void;
+  resolveEffectiveViewport(localViewport: IBoardViewport): IBoardViewport;
 }
 
 export const IBoardSelectionService = createIdentifier<IBoardSelectionService>(
@@ -91,6 +141,12 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
   private readonly _mermaidModalOpen$ = new BehaviorSubject<boolean>(false);
   readonly mermaidModalOpen$ = this._mermaidModalOpen$.asObservable();
 
+  private readonly _votingModalOpen$ = new BehaviorSubject<boolean>(false);
+  readonly votingModalOpen$ = this._votingModalOpen$.asObservable();
+
+  private readonly _docImportModalOpen$ = new BehaviorSubject<boolean>(false);
+  readonly docImportModalOpen$ = this._docImportModalOpen$.asObservable();
+
   private readonly _presentation$ = new BehaviorSubject<IBoardPresentationState>({
     active: false,
     frameIndex: 0,
@@ -105,6 +161,27 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
   });
   readonly timer$ = this._timer$.asObservable();
 
+  private readonly _currentUserId$ = new BehaviorSubject<string>('user-local');
+  readonly currentUserId$ = this._currentUserId$.asObservable();
+  private _currentUserName = '当前成员';
+
+  private readonly _collaborators$ = new BehaviorSubject<IBoardCollaboratorPresence[]>([]);
+  readonly collaborators$ = this._collaborators$.asObservable();
+
+  private readonly _spotlight$ = new BehaviorSubject<IBoardSpotlightState>({
+    spotlightHostId: null,
+    followingUserId: null,
+  });
+  readonly spotlight$ = this._spotlight$.asObservable();
+
+  constructor(
+    @Optional(ICommandService) private readonly _commandService?: ICommandService,
+    @Optional(IUniverInstanceService)
+    private readonly _univerInstanceService?: IUniverInstanceService
+  ) {
+    super();
+  }
+
   override dispose(): void {
     super.dispose();
     this._selectedIds$.complete();
@@ -113,8 +190,13 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
     this._activeShapeType$.complete();
     this._activeStickyColor$.complete();
     this._mermaidModalOpen$.complete();
+    this._votingModalOpen$.complete();
+    this._docImportModalOpen$.complete();
     this._presentation$.complete();
     this._timer$.complete();
+    this._currentUserId$.complete();
+    this._collaborators$.complete();
+    this._spotlight$.complete();
   }
 
   getSelectedIds(): string[] {
@@ -181,6 +263,22 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
     this._mermaidModalOpen$.next(open);
   }
 
+  isVotingModalOpen(): boolean {
+    return this._votingModalOpen$.getValue();
+  }
+
+  setVotingModalOpen(open: boolean): void {
+    this._votingModalOpen$.next(open);
+  }
+
+  isDocImportModalOpen(): boolean {
+    return this._docImportModalOpen$.getValue();
+  }
+
+  setDocImportModalOpen(open: boolean): void {
+    this._docImportModalOpen$.next(open);
+  }
+
   getPresentationState(): IBoardPresentationState {
     return { ...this._presentation$.getValue() };
   }
@@ -200,6 +298,130 @@ export class BoardSelectionService extends Disposable implements IBoardSelection
     this._timer$.next({
       ...this._timer$.getValue(),
       ...patch,
+    });
+  }
+
+  getCurrentUserId(): string {
+    return this._currentUserId$.getValue();
+  }
+
+  getCurrentUserName(): string {
+    return this._currentUserName;
+  }
+
+  setCurrentUserId(userId: string, userName?: string): void {
+    if (userName) {
+      this._currentUserName = userName;
+    }
+    this._currentUserId$.next(userId);
+    this._syncViewportToActiveLeader();
+  }
+
+  getCollaborators(): IBoardCollaboratorPresence[] {
+    return this._collaborators$.getValue().map((c) => ({
+      ...c,
+      viewport: { ...c.viewport },
+      ...(c.cursor ? { cursor: { ...c.cursor } } : {}),
+    }));
+  }
+
+  updateRemoteCollaborator(
+    presence: Omit<IBoardCollaboratorPresence, 'updatedAt'> & { updatedAt?: number }
+  ): void {
+    const normalized: IBoardCollaboratorPresence = {
+      userId: presence.userId,
+      userName: presence.userName,
+      color: presence.color,
+      viewport: { ...presence.viewport },
+      ...(presence.cursor ? { cursor: { ...presence.cursor } } : {}),
+      updatedAt: presence.updatedAt ?? Date.now(),
+    };
+
+    const current = this._collaborators$.getValue();
+    const idx = current.findIndex((item) => item.userId === normalized.userId);
+    const next =
+      idx >= 0
+        ? current.map((item, i) => (i === idx ? normalized : item))
+        : [...current, normalized];
+    this._collaborators$.next(next);
+    this._syncViewportToActiveLeader();
+  }
+
+  removeRemoteCollaborator(userId: string): void {
+    const current = this._collaborators$.getValue();
+    if (current.some((c) => c.userId === userId)) {
+      this._collaborators$.next(current.filter((c) => c.userId !== userId));
+    }
+    const spot = this._spotlight$.getValue();
+    if (spot.followingUserId === userId || spot.spotlightHostId === userId) {
+      this._spotlight$.next({
+        spotlightHostId: spot.spotlightHostId === userId ? null : spot.spotlightHostId,
+        followingUserId: spot.followingUserId === userId ? null : spot.followingUserId,
+      });
+    }
+  }
+
+  getSpotlightState(): IBoardSpotlightState {
+    return { ...this._spotlight$.getValue() };
+  }
+
+  setFollowingUser(userId: string | null): void {
+    this._spotlight$.next({
+      ...this._spotlight$.getValue(),
+      followingUserId: userId,
+    });
+    this._syncViewportToActiveLeader();
+  }
+
+  setSpotlightHost(hostUserId: string | null): void {
+    const current = this._spotlight$.getValue();
+    this._spotlight$.next({
+      spotlightHostId: hostUserId,
+      followingUserId: hostUserId ? null : current.followingUserId,
+    });
+    this._syncViewportToActiveLeader();
+  }
+
+  resolveEffectiveViewport(localViewport: IBoardViewport): IBoardViewport {
+    const leader = this._resolveActiveLeader();
+    if (leader) {
+      return { ...leader.viewport };
+    }
+    return { ...localViewport };
+  }
+
+  private _resolveActiveLeader(): IBoardCollaboratorPresence | undefined {
+    const { followingUserId, spotlightHostId } = this._spotlight$.getValue();
+    const myId = this._currentUserId$.getValue();
+    const collaborators = this._collaborators$.getValue();
+
+    if (followingUserId && followingUserId !== myId) {
+      const target = collaborators.find((c) => c.userId === followingUserId);
+      if (target) return target;
+    }
+
+    if (spotlightHostId && spotlightHostId !== myId) {
+      const host = collaborators.find((c) => c.userId === spotlightHostId);
+      if (host) return host;
+    }
+
+    return undefined;
+  }
+
+  private _syncViewportToActiveLeader(): void {
+    const leader = this._resolveActiveLeader();
+    if (!leader || !this._commandService || !this._univerInstanceService) {
+      return;
+    }
+    const activeUnit = this._univerInstanceService.getCurrentUnitOfType<BoardUnitModel>(
+      UniverInstanceType.UNIVER_BOARD
+    );
+    if (!activeUnit) {
+      return;
+    }
+    this._commandService.syncExecuteCommand(SET_VIEWPORT_CMD_ID, {
+      unitId: activeUnit.getUnitId(),
+      viewport: { ...leader.viewport },
     });
   }
 }

@@ -17,8 +17,10 @@ export {
   ExportBoardFileOperation,
   FitBoardToScreenOperation,
   type IExportBoardFileOperationParams,
+  OpenBoardDocImportModalOperation,
   openBoardInspectorSidebar,
   OpenBoardMermaidModalOperation,
+  OpenBoardVotingModalOperation,
   SetBoardToolOperation,
   StartBoardPresentationOperation,
   ToggleBoardInspectorOperation,
@@ -32,9 +34,17 @@ export { BoardsStatusBar } from './views/footer/BoardsStatusBar';
 export { BoardsInspectorPanel } from './views/inspector/BoardsInspectorPanel';
 export { BoardsLeftSidebar, type BoardsLeftTab } from './views/left-sidebar/BoardsLeftSidebar';
 export {
+  BoardsDocImportModal,
+  type IBoardsDocImportModalProps,
+} from './views/modals/BoardsDocImportModal';
+export {
   BoardsMermaidModal,
   type IBoardsMermaidModalProps,
 } from './views/modals/BoardsMermaidModal';
 export { BoardsModalsHost } from './views/modals/BoardsModalsHost';
+export {
+  BoardsVotingModal,
+  type IBoardsVotingModalProps,
+} from './views/modals/BoardsVotingModal';
 
 export const VERSION = '1.6.218';

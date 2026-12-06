@@ -10,6 +10,7 @@ import {
   UniverInstanceType,
 } from '@univerjs/core';
 import { getMindmapDescendantIds, layoutBoardMindmap } from '../../engine/mindmap-layout';
+import { importDeckOrPdfToBoardFrames } from '../../exporter/board-doc-tiler';
 import {
   type FlowchartDirection,
   parseMermaidToBoardElements,
@@ -817,7 +818,331 @@ export const UpdateBoardPropsCommand: ICommand<IUpdateBoardPropsCommandParams> =
         ...params.patch.viewport,
       };
     }
+    if (params.patch.brainstorm !== undefined) {
+      if (params.patch.brainstorm === null) {
+        delete afterSnapshot.brainstorm;
+      } else {
+        afterSnapshot.brainstorm = Tools.deepClone(params.patch.brainstorm);
+      }
+    }
+    if (params.patch.votingSession !== undefined) {
+      if (params.patch.votingSession === null) {
+        delete afterSnapshot.votingSession;
+      } else {
+        afterSnapshot.votingSession = Tools.deepClone(params.patch.votingSession);
+      }
+    }
 
     return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+// ============================================================================
+// 15. Private Brainstorming & Facilitator Timed Reveal Commands
+// ============================================================================
+
+export interface IStartPrivateBrainstormCommandParams {
+  unitId?: string;
+  hideAuthorNames?: boolean;
+  facilitatorId?: string;
+}
+
+export const StartPrivateBrainstormCommand: ICommand<IStartPrivateBrainstormCommandParams> = {
+  id: 'boards.command.start-private-brainstorm',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    const defaultFacilitator = accessor.has(IBoardSelectionService)
+      ? accessor.get(IBoardSelectionService).getCurrentUserId()
+      : undefined;
+    const facilitatorId = params?.facilitatorId ?? defaultFacilitator;
+
+    afterSnapshot.brainstorm = {
+      active: true,
+      hideAuthorNames: params?.hideAuthorNames ?? false,
+      revealed: false,
+      ...(facilitatorId ? { facilitatorId } : {}),
+    };
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+export interface IRevealPrivateBrainstormCommandParams {
+  unitId?: string;
+}
+
+export const RevealPrivateBrainstormCommand: ICommand<IRevealPrivateBrainstormCommandParams> = {
+  id: 'boards.command.reveal-private-brainstorm',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    afterSnapshot.brainstorm = {
+      ...(afterSnapshot.brainstorm ?? { active: true }),
+      revealed: true,
+    };
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+export interface IStopPrivateBrainstormCommandParams {
+  unitId?: string;
+}
+
+export const StopPrivateBrainstormCommand: ICommand<IStopPrivateBrainstormCommandParams> = {
+  id: 'boards.command.stop-private-brainstorm',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    afterSnapshot.brainstorm = {
+      ...(afterSnapshot.brainstorm ?? {}),
+      active: false,
+      revealed: true,
+    };
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+// ============================================================================
+// 16. Structured Workshop Voting Session Commands
+// ============================================================================
+
+export interface IStartBoardVotingSessionCommandParams {
+  unitId?: string;
+  id?: string;
+  title?: string;
+  maxVotesPerUser?: number;
+  allowMultiplePerSticky?: boolean;
+  targetFrameId?: string;
+  startedAt?: string;
+  resetExistingStickyVotes?: boolean;
+}
+
+export const StartBoardVotingSessionCommand: ICommand<IStartBoardVotingSessionCommandParams> = {
+  id: 'boards.command.start-voting-session',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    const maxVotesPerUser = Math.max(1, Math.floor(params?.maxVotesPerUser ?? 5));
+
+    if (params?.resetExistingStickyVotes) {
+      for (const el of Object.values(afterSnapshot.elements)) {
+        if (el.type === 'sticky') {
+          el.votes = [];
+        }
+      }
+    }
+
+    afterSnapshot.votingSession = {
+      id: params?.id || `voting-${generateRandomId(6)}`,
+      title: params?.title?.trim() || '团队方案优先级投票',
+      active: true,
+      maxVotesPerUser,
+      allowMultiplePerSticky: params?.allowMultiplePerSticky ?? true,
+      ...(params?.targetFrameId ? { targetFrameId: params.targetFrameId } : {}),
+      votesByUser: {},
+      startedAt: params?.startedAt ?? new Date().toISOString(),
+    };
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+export interface ICastBoardSessionVoteCommandParams {
+  unitId?: string;
+  elementId: string;
+  voterId?: string;
+  unvote?: boolean;
+}
+
+export const CastBoardSessionVoteCommand: ICommand<ICastBoardSessionVoteCommandParams> = {
+  id: 'boards.command.cast-session-vote',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.elementId) return false;
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    const session = afterSnapshot.votingSession;
+    if (!session || !session.active) return false;
+
+    const sticky = afterSnapshot.elements[params.elementId];
+    if (!sticky || sticky.type !== 'sticky') return false;
+
+    if (session.targetFrameId) {
+      const targetFrame = afterSnapshot.elements[session.targetFrameId];
+      if (targetFrame && targetFrame.type === 'frame') {
+        const cx = sticky.x + sticky.width / 2;
+        const cy = sticky.y + sticky.height / 2;
+        const insideFrame =
+          sticky.frameId === targetFrame.id ||
+          (cx >= targetFrame.x &&
+            cx <= targetFrame.x + targetFrame.width &&
+            cy >= targetFrame.y &&
+            cy <= targetFrame.y + targetFrame.height);
+        if (!insideFrame) return false;
+      }
+    }
+
+    const voterId =
+      params.voterId ||
+      (accessor.has(IBoardSelectionService)
+        ? accessor.get(IBoardSelectionService).getCurrentUserId()
+        : 'anonymous');
+
+    const userVotes = session.votesByUser[voterId] ?? (session.votesByUser[voterId] = []);
+
+    if (params.unvote) {
+      const lastVoteIdx = userVotes.lastIndexOf(params.elementId);
+      if (lastVoteIdx === -1) return false;
+      userVotes.splice(lastVoteIdx, 1);
+
+      for (let i = sticky.votes.length - 1; i >= 0; i -= 1) {
+        if (sticky.votes[i] === voterId || sticky.votes[i].startsWith(`${voterId}#`)) {
+          sticky.votes.splice(i, 1);
+          break;
+        }
+      }
+      return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+    }
+
+    if (userVotes.length >= session.maxVotesPerUser) {
+      return false;
+    }
+    if (session.allowMultiplePerSticky === false && userVotes.includes(params.elementId)) {
+      return false;
+    }
+
+    userVotes.push(params.elementId);
+    if (!sticky.votes.includes(voterId)) {
+      sticky.votes.push(voterId);
+    } else {
+      const countOnSticky = userVotes.filter((id) => id === params.elementId).length;
+      sticky.votes.push(`${voterId}#${countOnSticky}`);
+    }
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+export interface IEndBoardVotingSessionCommandParams {
+  unitId?: string;
+  endedAt?: string;
+}
+
+export const EndBoardVotingSessionCommand: ICommand<IEndBoardVotingSessionCommandParams> = {
+  id: 'boards.command.end-voting-session',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const unit = resolveBoardUnit(accessor, params?.unitId);
+    if (!unit) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+    if (!afterSnapshot.votingSession) return false;
+
+    afterSnapshot.votingSession = {
+      ...afterSnapshot.votingSession,
+      active: false,
+      endedAt: params?.endedAt ?? new Date().toISOString(),
+    };
+
+    return commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+  },
+};
+
+// ============================================================================
+// 17. ImportDocumentPagesToBoardCommand (PDF / PPTX Multi-Page Auto-Tile)
+// ============================================================================
+
+export interface IImportDocumentPagesToBoardCommandParams {
+  unitId?: string;
+  fileBytes: Uint8Array;
+  fileName?: string;
+  format?: 'pdf' | 'pptx';
+  originX?: number;
+  originY?: number;
+  columns?: number;
+  replaceExisting?: boolean;
+}
+
+export const ImportDocumentPagesToBoardCommand: ICommand<
+  IImportDocumentPagesToBoardCommandParams,
+  Promise<boolean>
+> = {
+  id: 'boards.command.import-document-pages',
+  type: CommandType.COMMAND,
+  handler: async (accessor, params) => {
+    if (!params?.fileBytes || params.fileBytes.length === 0) return false;
+    const unit = resolveBoardUnit(accessor, params.unitId);
+    if (!unit) return false;
+
+    const parsedElements = await importDeckOrPdfToBoardFrames(
+      params.fileBytes,
+      params.format ?? params.fileName,
+      {
+        originX: params.originX ?? 80,
+        originY: params.originY ?? 80,
+        columns: params.columns,
+      }
+    );
+    if (parsedElements.length === 0) return false;
+
+    const beforeSnapshot = unit.save();
+    const afterSnapshot = unit.save();
+
+    if (params.replaceExisting) {
+      afterSnapshot.elements = {};
+      afterSnapshot.elementOrder = [];
+      afterSnapshot.frameOrder = [];
+    }
+
+    const importedFrameIds: string[] = [];
+    for (const el of parsedElements) {
+      afterSnapshot.elements[el.id] = el;
+      afterSnapshot.elementOrder = afterSnapshot.elementOrder.filter((id) => id !== el.id);
+      if (el.type === 'frame') {
+        const firstNonFrame = afterSnapshot.elementOrder.findIndex(
+          (id) => afterSnapshot.elements[id]?.type !== 'frame'
+        );
+        if (firstNonFrame === -1) {
+          afterSnapshot.elementOrder.push(el.id);
+        } else {
+          afterSnapshot.elementOrder.splice(firstNonFrame, 0, el.id);
+        }
+        if (!afterSnapshot.frameOrder.includes(el.id)) {
+          afterSnapshot.frameOrder.push(el.id);
+        }
+        importedFrameIds.push(el.id);
+      } else {
+        afterSnapshot.elementOrder.push(el.id);
+      }
+    }
+
+    const ok = commitUndoableSnapshot(accessor, unit, beforeSnapshot, afterSnapshot);
+    if (ok && accessor.has(IBoardSelectionService) && importedFrameIds.length > 0) {
+      accessor.get(IBoardSelectionService).selectElements(importedFrameIds);
+    }
+    return ok;
   },
 };

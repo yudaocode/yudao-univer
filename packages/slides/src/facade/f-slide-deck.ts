@@ -9,6 +9,8 @@ import {
   DeleteSlideElementsCommand,
   DeleteSlidePageCommand,
   DuplicateSlidePageCommand,
+  exportAllSlidesToImages,
+  exportSlidePageToDataUrl,
   extractSlideDatasetCodes,
   FindAndReplaceSlideTextCommand,
   type ICompileSlideTemplateOptions,
@@ -16,12 +18,17 @@ import {
   type ISlideAnimation,
   type ISlideDatasetExtractionResult,
   type ISlideElement,
+  type ISlideExportedImageItem,
+  type ISlideImageExportOptions,
   ISlideIoService,
   type ISlidePage,
   type ISlidePdfExportOptions,
+  type ISlideShowSettings,
   type ISlideTheme,
   type ISlideTransition,
   type ISlideUnitData,
+  type IUpdateSlideLayoutCommandParams,
+  type IUpdateSlideMasterCommandParams,
   ReorderSlidePagesCommand,
   ReplaceSlideSnapshotCommand,
   SetActiveSlidePageCommand,
@@ -33,7 +40,10 @@ import {
   type SlideSizePreset,
   type SlideUnitModel,
   UpdateSlideElementsCommand,
+  UpdateSlideLayoutCommand,
+  UpdateSlideMasterCommand,
   UpdateSlidePagePropsCommand,
+  UpdateSlideShowSettingsCommand,
   UpdateSlideThemeCommand,
 } from '@yudaocode/univer-slides';
 
@@ -367,5 +377,53 @@ export class FSlideDeck {
   async exportPdf(options?: ISlidePdfExportOptions): Promise<Uint8Array> {
     const io = this._injector.get(ISlideIoService);
     return await io.exportPdf(this._slideModel.save(), options);
+  }
+
+  updateMaster(
+    patch: IUpdateSlideMasterCommandParams['patch'],
+    options?: { masterId?: string; propagateBackgroundToSlides?: boolean }
+  ): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+        unitId: this.getId(),
+        masterId: options?.masterId,
+        propagateBackgroundToSlides: options?.propagateBackgroundToSlides,
+        patch,
+      })
+    );
+  }
+
+  updateLayout(
+    layoutId: string | SlideLayoutType,
+    patch: IUpdateSlideLayoutCommandParams['patch'],
+    options?: { syncExistingSlides?: boolean }
+  ): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideLayoutCommand.id, {
+        unitId: this.getId(),
+        layoutId,
+        syncExistingSlides: options?.syncExistingSlides,
+        patch,
+      })
+    );
+  }
+
+  updateSlideShowSettings(patch: Partial<ISlideShowSettings>): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideShowSettingsCommand.id, {
+        unitId: this.getId(),
+        patch,
+      })
+    );
+  }
+
+  async exportSlideImage(slideId: string, options?: ISlideImageExportOptions): Promise<string> {
+    return await exportSlidePageToDataUrl(this._slideModel.save(), slideId, options);
+  }
+
+  async exportAllSlideImages(
+    options?: ISlideImageExportOptions
+  ): Promise<ISlideExportedImageItem[]> {
+    return await exportAllSlidesToImages(this._slideModel.save(), options);
   }
 }

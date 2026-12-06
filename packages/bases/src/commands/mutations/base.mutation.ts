@@ -5,7 +5,14 @@ import {
   UniverInstanceType,
 } from '@univerjs/core';
 import type { BaseUnitModel } from '../../models/base-unit-model';
-import type { IBaseDashboard, IBaseTable, IBaseUnitData } from '../../types/base-data';
+import type {
+  IBaseAutomationRule,
+  IBaseAutomationRunLog,
+  IBaseDashboard,
+  IBaseQueuedWebhook,
+  IBaseTable,
+  IBaseUnitData,
+} from '../../types/base-data';
 
 function resolveBaseUnit(
   instanceService: IUniverInstanceService,
@@ -24,6 +31,9 @@ export interface IApplyBaseTablesStateMutationParams {
   activeTableId?: string;
   activeViewId?: string;
   workspaceMode?: 'table' | 'dashboard';
+  automations?: IBaseAutomationRule[];
+  automationLogs?: IBaseAutomationRunLog[];
+  queuedWebhooks?: IBaseQueuedWebhook[];
 }
 
 export const ApplyBaseTablesStateMutation: IMutation<IApplyBaseTablesStateMutationParams> = {

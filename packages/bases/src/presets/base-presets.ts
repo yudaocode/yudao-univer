@@ -710,6 +710,7 @@ export function createSampleProjectBaseData(options?: {
     },
     viewOrder: [
       'vw_task_grid',
+      'vw_task_list',
       'vw_task_kanban',
       'vw_task_calendar',
       'vw_task_gallery',
@@ -738,6 +739,12 @@ export function createSampleProjectBaseData(options?: {
           fld_task_cost: 'sum',
           fld_task_progress: 'avg',
         },
+      },
+      vw_task_list: {
+        id: 'vw_task_list',
+        name: '列表视图',
+        type: 'list',
+        listParentFieldId: 'fld_task_deps',
       },
       vw_task_kanban: {
         id: 'vw_task_kanban',
@@ -1306,6 +1313,8 @@ export function createDefaultBaseUnitData(partial?: Partial<IBaseUnitData>): IBa
       ...(partial?.workspaceMode ? { workspaceMode: partial.workspaceMode } : {}),
       ...(partial?.dashboards ? { dashboards: Tools.deepClone(partial.dashboards) } : {}),
       ...(partial?.automations ? { automations: Tools.deepClone(partial.automations) } : {}),
+      ...(partial?.automationLogs ? { automationLogs: Tools.deepClone(partial.automationLogs) } : {}),
+      ...(partial?.queuedWebhooks ? { queuedWebhooks: Tools.deepClone(partial.queuedWebhooks) } : {}),
       ...(partial?.metadata ? { metadata: Tools.deepClone(partial.metadata) } : {}),
     };
   }
@@ -1362,6 +1371,8 @@ export function createDefaultBaseUnitData(partial?: Partial<IBaseUnitData>): IBa
     tables,
     dashboards: partial.dashboards ? Tools.deepClone(partial.dashboards) : [],
     automations: partial.automations ? Tools.deepClone(partial.automations) : [],
+    automationLogs: partial.automationLogs ? Tools.deepClone(partial.automationLogs) : [],
+    queuedWebhooks: partial.queuedWebhooks ? Tools.deepClone(partial.queuedWebhooks) : [],
     collaborators: partial.collaborators ? Tools.deepClone(partial.collaborators) : [],
     metadata: partial.metadata ? Tools.deepClone(partial.metadata) : {},
   };

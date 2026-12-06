@@ -9,15 +9,25 @@ import {
   Tools,
   UniverInstanceType,
 } from '@univerjs/core';
+import {
+  type BaseWebhookExecutor,
+  IBaseAutomationService,
+  runBaseAutomationsInPlaceSync,
+} from '../../engine/base-automation-engine';
 import { isCellValueEmpty, normalizeLinkIds } from '../../engine/base-formula-engine';
+import { isFormFieldRequired, isFormFieldVisible } from '../../engine/base-query-engine';
 import type { BaseUnitModel } from '../../models/base-unit-model';
 import {
   BASE_SELECT_PALETTE,
+  type BaseAutomationTriggerType,
   type BaseCellValue,
   type BaseFieldType,
   type BaseViewType,
+  type IBaseAutomationRule,
+  type IBaseAutomationRunLog,
   type IBaseDashboard,
   type IBaseDashboardWidget,
+  type IBaseDetailLayout,
   type IBaseField,
   type IBaseFieldConfig,
   type IBaseRecord,
@@ -52,6 +62,20 @@ function resolveUnitContext(accessor: IAccessor, explicitUnitId?: string) {
   };
 }
 
+let activeCommandAutomationDepth = 0;
+
+function resolveWebhookExecutor(accessor: IAccessor, explicit?: BaseWebhookExecutor): BaseWebhookExecutor | undefined {
+  if (explicit) return explicit;
+  try {
+    if (accessor.has(IBaseAutomationService)) {
+      return accessor.get(IBaseAutomationService).getWebhookExecutor();
+    }
+  } catch {
+    // Optional service not bound
+  }
+  return undefined;
+}
+
 function captureTablesState(unitId: string, snap: IBaseUnitData): IApplyBaseTablesStateMutationParams {
   return {
     unitId,
@@ -60,7 +84,46 @@ function captureTablesState(unitId: string, snap: IBaseUnitData): IApplyBaseTabl
     activeTableId: snap.activeTableId,
     activeViewId: snap.activeViewId,
     workspaceMode: snap.workspaceMode ?? 'table',
+    automations: Tools.deepClone(snap.automations ?? []),
+    automationLogs: Tools.deepClone(snap.automationLogs ?? []),
+    queuedWebhooks: Tools.deepClone(snap.queuedWebhooks ?? []),
   };
+}
+
+function applyAutomationsToTransitionState(
+  snap: IBaseUnitData,
+  after: IApplyBaseTablesStateMutationParams,
+  event: Parameters<typeof runBaseAutomationsInPlaceSync>[1],
+  webhookExecutor?: BaseWebhookExecutor
+): IBaseAutomationRunLog[] {
+  const workingUnit: IBaseUnitData = {
+    ...snap,
+    tableOrder: after.tableOrder,
+    tables: after.tables,
+    automations: after.automations ?? [],
+    automationLogs: after.automationLogs ?? [],
+    queuedWebhooks: after.queuedWebhooks ?? [],
+  };
+
+  activeCommandAutomationDepth += 1;
+  try {
+    const res = runBaseAutomationsInPlaceSync(
+      workingUnit,
+      {
+        ...event,
+        depth: event.depth ?? activeCommandAutomationDepth,
+      },
+      { webhookExecutor }
+    );
+    after.tables = workingUnit.tables;
+    after.tableOrder = workingUnit.tableOrder;
+    after.automations = workingUnit.automations;
+    after.automationLogs = workingUnit.automationLogs;
+    after.queuedWebhooks = workingUnit.queuedWebhooks;
+    return res.logs;
+  } finally {
+    activeCommandAutomationDepth -= 1;
+  }
 }
 
 function commitTablesTransition(
@@ -742,6 +805,20 @@ export const AddBaseRecordCommand: ICommand<IAddBaseRecordCommandParams> = {
       }
     }
 
+    if ((after.automations?.length ?? 0) > 0) {
+      applyAutomationsToTransitionState(
+        snap,
+        after,
+        {
+          trigger: 'recordCreated',
+          tableId,
+          recordId,
+          changedFieldIds: Object.keys(cleanCells),
+        },
+        resolveWebhookExecutor(accessor)
+      );
+    }
+
     const ok = commitTablesTransition(ctx, before, after);
     if (ok && params?.onCreated) params.onCreated(recordId);
     return ok;
@@ -772,6 +849,8 @@ export const UpdateBaseRecordCommand: ICommand<IUpdateBaseRecordCommandParams> =
     const after = captureTablesState(ctx.unitId, snap);
     const table = after.tables[tableId];
     const record = table.records[params.recordId];
+    const previousCells = Tools.deepClone(record.cells);
+    const changedFieldIds: string[] = [];
     const now = nowTimestamp();
 
     for (const [fid, val] of Object.entries(params.cells)) {
@@ -784,6 +863,7 @@ export const UpdateBaseRecordCommand: ICommand<IUpdateBaseRecordCommandParams> =
         const nextIds =
           field.config?.allowMultiple === false ? rawNextIds.slice(0, 1) : rawNextIds;
         record.cells[fid] = nextIds;
+        changedFieldIds.push(fid);
         syncBidirectionalLinkField(
           after.tables,
           tableId,
@@ -795,12 +875,28 @@ export const UpdateBaseRecordCommand: ICommand<IUpdateBaseRecordCommandParams> =
         );
       } else {
         record.cells[fid] = Tools.deepClone(val);
+        changedFieldIds.push(fid);
       }
     }
 
     record.lastModifiedTime = now;
     if (params.modifiedBy) {
       record.lastModifiedBy = params.modifiedBy;
+    }
+
+    if ((after.automations?.length ?? 0) > 0 && changedFieldIds.length > 0) {
+      applyAutomationsToTransitionState(
+        snap,
+        after,
+        {
+          trigger: 'recordUpdated',
+          tableId,
+          recordId: params.recordId,
+          changedFieldIds,
+          previousCells,
+        },
+        resolveWebhookExecutor(accessor)
+      );
     }
 
     return commitTablesTransition(ctx, before, after);
@@ -949,10 +1045,16 @@ export const SubmitBaseFormResponseCommand: ICommand<ISubmitBaseFormResponseComm
       (params.viewId ? table.views[params.viewId] : undefined) ??
       Object.values(table.views).find((v) => v.type === 'form');
 
-    // Validate required fields configured in formConfig
+    // Validate visible required & conditionalRequired fields configured in formConfig
+    const cleanedValues: Record<string, BaseCellValue> = { ...params.values };
     if (view?.formConfig?.fields?.length) {
       for (const item of view.formConfig.fields) {
-        if (!item.visible || !item.required) continue;
+        const visible = isFormFieldVisible(item, params.values, table, snap, view.formConfig);
+        if (!visible) {
+          delete cleanedValues[item.fieldId];
+          continue;
+        }
+        if (!isFormFieldRequired(item, params.values, table, snap, view.formConfig)) continue;
         const field = table.fields[item.fieldId];
         if (!field || isComputedBaseField(field.type)) continue;
         const v = params.values[item.fieldId];
@@ -966,7 +1068,7 @@ export const SubmitBaseFormResponseCommand: ICommand<ISubmitBaseFormResponseComm
     return ctx.commandService.syncExecuteCommand(AddBaseRecordCommand.id, {
       unitId: ctx.unitId,
       tableId,
-      cells: params.values,
+      cells: cleanedValues,
       createdBy: params.submittedBy ?? '表单提报人',
       onCreated: params.onSubmitted,
     });
@@ -1007,6 +1109,7 @@ export const AddBaseViewCommand: ICommand<IAddBaseViewCommandParams> = {
 
     const typeLabels: Record<BaseViewType, string> = {
       grid: '表格视图',
+      list: '列表视图',
       kanban: '看板视图',
       calendar: '日历视图',
       gallery: '画廊视图',
@@ -1018,12 +1121,18 @@ export const AddBaseViewCommand: ICommand<IAddBaseViewCommandParams> = {
     const allFields = table.fieldOrder.map((fid) => table.fields[fid]).filter(Boolean);
     const selectField = allFields.find((f) => f.type === 'singleSelect' || f.type === 'person');
     const dateFields = allFields.filter((f) => f.type === 'date');
+    const selfLinkField = allFields.find(
+      (f) => f.type === 'link' && f.config?.linkedTableId === tableId
+    );
 
     const newView: IBaseView = {
       ...(params.view ? Tools.deepClone(params.view) : {}),
       id: viewId,
       name: params.name?.trim() || params.view?.name || typeLabels[params.type],
       type: params.type,
+      ...(params.type === 'list' && !params.view?.listParentFieldId && selfLinkField
+        ? { listParentFieldId: selfLinkField.id }
+        : {}),
       ...(params.type === 'kanban' && !params.view?.kanbanGroupFieldId && selectField
         ? { kanbanGroupFieldId: selectField.id }
         : {}),
@@ -1402,5 +1511,184 @@ export const ReplaceBaseSnapshotCommand: ICommand<IReplaceBaseSnapshotCommandPar
       });
     }
     return Boolean(ok);
+  },
+};
+
+// ============================================================================
+// 7. Record Detail Layout & Live Multi-Step Automation Commands
+// ============================================================================
+
+export interface IUpdateBaseDetailLayoutCommandParams {
+  unitId?: string;
+  tableId?: string;
+  viewId?: string;
+  detailLayout: IBaseDetailLayout;
+}
+
+export const UpdateBaseDetailLayoutCommand: ICommand<IUpdateBaseDetailLayoutCommandParams> = {
+  id: 'bases.command.update-detail-layout',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.detailLayout) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const tableId = params.tableId || snap.activeTableId;
+    if (!snap.tables[tableId]) return false;
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    const table = after.tables[tableId];
+
+    if (params.viewId && table.views[params.viewId]) {
+      table.views[params.viewId].detailLayout = Tools.deepClone(params.detailLayout);
+    } else {
+      table.detailLayout = Tools.deepClone(params.detailLayout);
+    }
+
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+export interface ISaveBaseAutomationRuleCommandParams {
+  unitId?: string;
+  rule: Omit<IBaseAutomationRule, 'id'> & { id?: string };
+  onSaved?: (ruleId: string) => void;
+}
+
+export const SaveBaseAutomationRuleCommand: ICommand<ISaveBaseAutomationRuleCommandParams> = {
+  id: 'bases.command.save-automation-rule',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.rule?.name?.trim() || !params.rule.tableId) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    if (!snap.tables[params.rule.tableId]) return false;
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    const list = after.automations ?? [];
+    const ruleId = params.rule.id || `auto_${generateRandomId(6)}`;
+    const normalizedRule: IBaseAutomationRule = {
+      ...Tools.deepClone(params.rule),
+      id: ruleId,
+      name: params.rule.name.trim(),
+    };
+
+    const existingIdx = list.findIndex((r) => r.id === ruleId);
+    if (existingIdx >= 0) {
+      list[existingIdx] = normalizedRule;
+    } else {
+      list.push(normalizedRule);
+    }
+    after.automations = list;
+
+    const ok = commitTablesTransition(ctx, before, after);
+    if (ok && params.onSaved) params.onSaved(ruleId);
+    return ok;
+  },
+};
+
+export interface IDeleteBaseAutomationRuleCommandParams {
+  unitId?: string;
+  ruleId: string;
+}
+
+export const DeleteBaseAutomationRuleCommand: ICommand<IDeleteBaseAutomationRuleCommandParams> = {
+  id: 'bases.command.delete-automation-rule',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.ruleId) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const curList = snap.automations ?? [];
+    if (!curList.some((r) => r.id === params.ruleId)) return false;
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    after.automations = (after.automations ?? []).filter((r) => r.id !== params.ruleId);
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+export interface IToggleBaseAutomationRuleCommandParams {
+  unitId?: string;
+  ruleId: string;
+  enabled?: boolean;
+}
+
+export const ToggleBaseAutomationRuleCommand: ICommand<IToggleBaseAutomationRuleCommandParams> = {
+  id: 'bases.command.toggle-automation-rule',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.ruleId) return false;
+    const ctx = resolveUnitContext(accessor, params.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+    const curList = snap.automations ?? [];
+    if (!curList.some((r) => r.id === params.ruleId)) return false;
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+    after.automations = (after.automations ?? []).map((r) =>
+      r.id === params.ruleId
+        ? { ...r, enabled: params.enabled !== undefined ? params.enabled : !r.enabled }
+        : r
+    );
+    return commitTablesTransition(ctx, before, after);
+  },
+};
+
+export interface ITriggerBaseAutomationCommandParams {
+  unitId?: string;
+  ruleId?: string;
+  tableId?: string;
+  recordId?: string;
+  trigger?: BaseAutomationTriggerType | 'manual';
+  webhookPayload?: unknown;
+  webhookExecutor?: BaseWebhookExecutor;
+  onExecuted?: (logs: IBaseAutomationRunLog[]) => void;
+}
+
+export const TriggerBaseAutomationCommand: ICommand<ITriggerBaseAutomationCommandParams> = {
+  id: 'bases.command.trigger-automation',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveUnitContext(accessor, params?.unitId);
+    if (!ctx) return false;
+    const snap = ctx.unit.getSnapshot();
+
+    const targetRule = params?.ruleId
+      ? (snap.automations ?? []).find((r) => r.id === params.ruleId)
+      : undefined;
+    if (params?.ruleId && !targetRule) return false;
+
+    const tableId = params?.tableId || targetRule?.tableId || snap.activeTableId;
+    const table = snap.tables[tableId];
+    if (!table) return false;
+
+    const recordId = params?.recordId ?? table.recordOrder[0];
+
+    const before = captureTablesState(ctx.unitId, snap);
+    const after = captureTablesState(ctx.unitId, snap);
+
+    const logs = applyAutomationsToTransitionState(
+      snap,
+      after,
+      {
+        trigger: params?.trigger ?? 'manual',
+        ruleId: params?.ruleId,
+        tableId,
+        recordId,
+        webhookPayload: params?.webhookPayload,
+      },
+      resolveWebhookExecutor(accessor, params?.webhookExecutor)
+    );
+
+    const ok = commitTablesTransition(ctx, before, after);
+    if (ok && params?.onExecuted) params.onExecuted(logs);
+    return ok;
   },
 };

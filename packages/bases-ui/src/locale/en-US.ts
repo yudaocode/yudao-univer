@@ -7,6 +7,7 @@ const locale: typeof zhCN = {
       addField: 'Add Field',
       addTable: 'New Table',
       gridView: 'Grid View',
+      listView: 'List View',
       kanbanView: 'Kanban View',
       calendarView: 'Calendar View',
       galleryView: 'Gallery View',
@@ -29,6 +30,7 @@ const locale: typeof zhCN = {
     },
     views: {
       grid: 'Grid',
+      list: 'List',
       kanban: 'Kanban',
       calendar: 'Calendar',
       gallery: 'Gallery',

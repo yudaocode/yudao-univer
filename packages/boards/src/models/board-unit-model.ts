@@ -3,11 +3,13 @@ import { BehaviorSubject, type Observable, Subject } from 'rxjs';
 import { createDefaultBoardUnitData } from '../presets/board-presets';
 import type {
   BoardGridStyle,
+  IBoardBrainstormConfig,
   IBoardCommentPin,
   IBoardElement,
   IBoardFrameElement,
   IBoardUnitData,
   IBoardViewport,
+  IBoardVotingSession,
 } from '../types/board-data';
 
 export interface IBoardUnitPropsPatch {
@@ -18,6 +20,8 @@ export interface IBoardUnitPropsPatch {
   snapToGrid?: boolean;
   frameOrder?: string[];
   elementOrder?: string[];
+  brainstorm?: IBoardBrainstormConfig | null;
+  votingSession?: IBoardVotingSession | null;
 }
 
 export class BoardUnitModel extends UnitModel<IBoardUnitData, UniverInstanceType.UNIVER_BOARD> {
@@ -153,6 +157,14 @@ export class BoardUnitModel extends UnitModel<IBoardUnitData, UniverInstanceType
     return Tools.deepClone(this._snapshot.comments);
   }
 
+  getBrainstormConfig(): IBoardBrainstormConfig | undefined {
+    return this._snapshot.brainstorm ? Tools.deepClone(this._snapshot.brainstorm) : undefined;
+  }
+
+  getVotingSession(): IBoardVotingSession | undefined {
+    return this._snapshot.votingSession ? Tools.deepClone(this._snapshot.votingSession) : undefined;
+  }
+
   /** Internal synchronous mutators called exclusively by registered IMutation handlers */
   __applySnapshot(nextSnapshot: IBoardUnitData): void {
     const prevUnitId = this._snapshot.id;
@@ -257,6 +269,20 @@ export class BoardUnitModel extends UnitModel<IBoardUnitData, UniverInstanceType
     }
     if (patch.elementOrder !== undefined) {
       this._snapshot.elementOrder = [...patch.elementOrder];
+    }
+    if (patch.brainstorm !== undefined) {
+      if (patch.brainstorm === null) {
+        delete this._snapshot.brainstorm;
+      } else {
+        this._snapshot.brainstorm = Tools.deepClone(patch.brainstorm);
+      }
+    }
+    if (patch.votingSession !== undefined) {
+      if (patch.votingSession === null) {
+        delete this._snapshot.votingSession;
+      } else {
+        this._snapshot.votingSession = Tools.deepClone(patch.votingSession);
+      }
     }
     this.incrementRev();
     this._notifyChange();

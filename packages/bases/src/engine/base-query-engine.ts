@@ -4,8 +4,11 @@ import type {
   BaseSummaryType,
   IBaseColorRule,
   IBaseDashboardWidget,
+  IBaseDetailLayout,
   IBaseField,
   IBaseFilterRule,
+  IBaseFormConfig,
+  IBaseFormFieldItem,
   IBaseGroupRule,
   IBaseRecord,
   IBaseSortRule,
@@ -884,4 +887,300 @@ export function computeBaseGanttTasks(
     rangeStartMs: minMs,
     totalDays,
   };
+}
+
+// ============================================================================
+// Hierarchical List / Tree View Query Builder (with Cycle Protection)
+// ============================================================================
+
+export interface IBaseHierarchicalListNode {
+  recordId: string;
+  parentId: string | null;
+  depth: number;
+  title: string;
+  row: IBaseEvaluatedRow;
+  collapsed: boolean;
+  cycleDetected: boolean;
+  children: IBaseHierarchicalListNode[];
+  descendantCount: number;
+}
+
+export interface IBaseHierarchicalListResult {
+  table: IBaseTable;
+  view: IBaseView;
+  parentField: IBaseField | null;
+  roots: IBaseHierarchicalListNode[];
+  flattenedVisibleNodes: IBaseHierarchicalListNode[];
+  totalNodeCount: number;
+  maxDepth: number;
+}
+
+export function computeBaseHierarchicalList(
+  unitData: IBaseUnitData,
+  tableId?: string,
+  viewId?: string,
+  options?: {
+    parentFieldId?: string;
+    collapsedRecordIds?: string[];
+    overrides?: IBaseViewQueryOverrides;
+  }
+): IBaseHierarchicalListResult {
+  const query = queryBaseTableView(unitData, tableId, viewId, options?.overrides);
+  const { table, view, rows, allFields } = query;
+
+  const selfLinkFields = allFields.filter(
+    (f) => f.type === 'link' && f.config?.linkedTableId === table.id
+  );
+  const explicitParentId = options?.parentFieldId ?? view.listParentFieldId;
+  const preferredSelfLink =
+    (explicitParentId ? selfLinkFields.find((f) => f.id === explicitParentId) : undefined) ??
+    selfLinkFields.find(
+      (f) =>
+        f.name.includes('父') ||
+        f.name.includes('上级') ||
+        f.name.toLowerCase().includes('parent')
+    ) ??
+    selfLinkFields[0] ??
+    null;
+
+  const primaryField = table.fields[table.primaryFieldId] ?? allFields[0];
+  const collapsedSet = new Set(
+    options?.collapsedRecordIds ?? view.listCollapsedRecordIds ?? []
+  );
+
+  const rowById = new Map<string, IBaseEvaluatedRow>();
+  for (const row of rows) {
+    rowById.set(row.recordId, row);
+  }
+
+  const resolvedParentMap = new Map<string, string | null>();
+  const cycleFlags = new Map<string, boolean>();
+
+  for (const row of rows) {
+    if (!preferredSelfLink) {
+      resolvedParentMap.set(row.recordId, null);
+      cycleFlags.set(row.recordId, false);
+      continue;
+    }
+
+    const rawLinks = normalizeLinkIds(row.values[preferredSelfLink.id]);
+    const selfRef = rawLinks.includes(row.recordId);
+    const candParentId =
+      rawLinks.find((id) => id !== row.recordId && rowById.has(id)) ?? null;
+
+    if (!candParentId) {
+      resolvedParentMap.set(row.recordId, null);
+      cycleFlags.set(row.recordId, selfRef);
+      continue;
+    }
+
+    // Walk ancestor chain across already-resolved parent edges to break cycles
+    const visited = new Set<string>([row.recordId]);
+    let cur: string | null = candParentId;
+    let hasCycle = false;
+    while (cur) {
+      if (visited.has(cur)) {
+        hasCycle = true;
+        break;
+      }
+      visited.add(cur);
+      cur = resolvedParentMap.get(cur) ?? null;
+    }
+
+    if (hasCycle) {
+      resolvedParentMap.set(row.recordId, null);
+      cycleFlags.set(row.recordId, true);
+    } else {
+      resolvedParentMap.set(row.recordId, candParentId);
+      cycleFlags.set(row.recordId, selfRef);
+    }
+  }
+
+  const nodeById = new Map<string, IBaseHierarchicalListNode>();
+  for (const row of rows) {
+    const title =
+      (primaryField ? row.displayValues[primaryField.id] : '') || row.recordId;
+    nodeById.set(row.recordId, {
+      recordId: row.recordId,
+      parentId: resolvedParentMap.get(row.recordId) ?? null,
+      depth: 0,
+      title,
+      row,
+      collapsed: collapsedSet.has(row.recordId),
+      cycleDetected: Boolean(cycleFlags.get(row.recordId)),
+      children: [],
+      descendantCount: 0,
+    });
+  }
+
+  const roots: IBaseHierarchicalListNode[] = [];
+  for (const row of rows) {
+    const node = nodeById.get(row.recordId)!;
+    if (node.parentId && nodeById.has(node.parentId)) {
+      nodeById.get(node.parentId)!.children.push(node);
+    } else {
+      node.parentId = null;
+      roots.push(node);
+    }
+  }
+
+  let maxDepth = 0;
+  const flattenedVisibleNodes: IBaseHierarchicalListNode[] = [];
+
+  const finalizeTree = (
+    node: IBaseHierarchicalListNode,
+    depth: number,
+    ancestorCollapsed: boolean,
+    guard: Set<string>
+  ): number => {
+    if (guard.has(node.recordId)) return 0;
+    guard.add(node.recordId);
+    node.depth = depth;
+    if (depth > maxDepth) maxDepth = depth;
+    if (!ancestorCollapsed) {
+      flattenedVisibleNodes.push(node);
+    }
+    let desc = 0;
+    const hideKids = ancestorCollapsed || node.collapsed;
+    for (const child of node.children) {
+      desc += 1 + finalizeTree(child, depth + 1, hideKids, guard);
+    }
+    node.descendantCount = desc;
+    return desc;
+  };
+
+  const guard = new Set<string>();
+  for (const root of roots) {
+    finalizeTree(root, 0, false, guard);
+  }
+
+  return {
+    table,
+    view,
+    parentField: preferredSelfLink,
+    roots,
+    flattenedVisibleNodes,
+    totalNodeCount: nodeById.size,
+    maxDepth,
+  };
+}
+
+// ============================================================================
+// Form Conditional Field Visibility & Custom Record Detail Layout Helpers
+// ============================================================================
+
+export function isFormFieldVisible(
+  item: IBaseFormFieldItem,
+  values: Record<string, BaseCellValue>,
+  table: IBaseTable,
+  unitData: IBaseUnitData,
+  formConfig?: IBaseFormConfig
+): boolean {
+  if (!item.visible) return false;
+  const extraRule = formConfig?.fieldRules?.[item.fieldId];
+  const rules = item.visibleWhen ?? extraRule?.visibleWhen ?? [];
+  if (rules.length === 0) return true;
+
+  const conjunction: BaseFilterConjunction =
+    item.visibleWhenConjunction ?? extraRule?.visibleWhenConjunction ?? 'and';
+
+  const draftRecord: IBaseRecord = {
+    id: '__form_draft__',
+    createdTime: '',
+    lastModifiedTime: '',
+    cells: values,
+  };
+
+  const outcomes = rules.map((rule) => {
+    const refField = table.fields[rule.fieldId];
+    if (!refField) return true;
+    const rawVal = resolveBaseCellValue(unitData, table.id, draftRecord, refField);
+    const dispVal = formatBaseCellValue(unitData, table.id, refField, rawVal);
+    return matchesBaseFilterRule(rule, refField, rawVal, dispVal);
+  });
+
+  return conjunction === 'or' ? outcomes.some(Boolean) : outcomes.every(Boolean);
+}
+
+export function isFormFieldRequired(
+  item: IBaseFormFieldItem,
+  values: Record<string, BaseCellValue>,
+  table: IBaseTable,
+  unitData: IBaseUnitData,
+  formConfig?: IBaseFormConfig
+): boolean {
+  if (!isFormFieldVisible(item, values, table, unitData, formConfig)) {
+    return false;
+  }
+  const extraRule = formConfig?.fieldRules?.[item.fieldId];
+  const condReq = Boolean(item.conditionalRequired ?? extraRule?.conditionalRequired);
+  return Boolean(item.required || condReq);
+}
+
+export interface IResolvedDetailSection {
+  id: string;
+  title: string;
+  collapsed: boolean;
+  fields: IBaseField[];
+}
+
+export interface IResolvedDetailLayout {
+  columns: 1 | 2;
+  sections: IResolvedDetailSection[];
+}
+
+export function resolveBaseDetailLayout(
+  table: IBaseTable,
+  view?: IBaseView,
+  explicitLayout?: IBaseDetailLayout
+): IResolvedDetailLayout {
+  const layout = explicitLayout ?? view?.detailLayout ?? table.detailLayout;
+  const columns: 1 | 2 = layout?.columns === 2 ? 2 : 1;
+  const orderedFields = table.fieldOrder
+    .map((fid) => table.fields[fid])
+    .filter((f): f is IBaseField => Boolean(f));
+
+  if (!layout?.sections || layout.sections.length === 0) {
+    return {
+      columns,
+      sections: [
+        {
+          id: 'sec_default',
+          title: '核心字段信息',
+          collapsed: false,
+          fields: orderedFields,
+        },
+      ],
+    };
+  }
+
+  const assigned = new Set<string>();
+  const sections: IResolvedDetailSection[] = layout.sections.map((sec) => {
+    const secFields: IBaseField[] = [];
+    for (const fid of sec.fieldIds) {
+      const f = table.fields[fid];
+      if (f && !assigned.has(f.id)) {
+        assigned.add(f.id);
+        secFields.push(f);
+      }
+    }
+    return {
+      id: sec.id,
+      title: sec.title || '未命名分组',
+      collapsed: Boolean(sec.collapsed),
+      fields: secFields,
+    };
+  });
+
+  const remaining = orderedFields.filter((f) => !assigned.has(f.id));
+  if (remaining.length > 0) {
+    sections.push({
+      id: 'sec_remaining',
+      title: '其他字段',
+      collapsed: false,
+      fields: remaining,
+    });
+  }
+
+  return { columns, sections };
 }

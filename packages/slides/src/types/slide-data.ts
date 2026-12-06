@@ -170,6 +170,7 @@ export interface ISlideMaster {
   background?: ISlideBackground;
   accentBar?: boolean;
   footerText?: string;
+  masterElements?: ISlideElement[];
 }
 
 export interface ISlideLayout {
@@ -178,6 +179,8 @@ export interface ISlideLayout {
   type: SlideLayoutType;
   name: string;
   placeholders: ISlidePlaceholderSlot[];
+  background?: ISlideBackground;
+  layoutElements?: ISlideElement[];
 }
 
 export interface ISlideSection {
@@ -239,12 +242,36 @@ export type SlideElementType =
   | 'chart'
   | 'smartArt'
   | 'codeBlock'
-  | 'sheetEmbed';
+  | 'sheetEmbed'
+  | 'video'
+  | 'audio';
+
+export type SlideActionTrigger = 'click' | 'hover';
+
+export type SlideActionType =
+  | 'none'
+  | 'nextSlide'
+  | 'prevSlide'
+  | 'firstSlide'
+  | 'lastSlide'
+  | 'slide'
+  | 'endShow'
+  | 'url';
+
+export interface ISlideElementAction {
+  trigger: SlideActionTrigger;
+  type: SlideActionType;
+  targetSlideId?: string;
+  url?: string;
+  tooltip?: string;
+}
 
 export interface ISlideElementBase {
   id: string;
   type: SlideElementType;
   name?: string;
+  morphName?: string;
+  action?: ISlideElementAction;
   x: number;
   y: number;
   width: number;
@@ -490,6 +517,17 @@ export interface ISlideSheetEmbedElement extends ISlideElementBase {
   accentColor?: string;
 }
 
+export interface ISlideMediaElement extends ISlideElementBase {
+  type: 'video' | 'audio';
+  src: string;
+  poster?: string;
+  autoPlay?: boolean;
+  loop?: boolean;
+  muted?: boolean;
+  startTimeSec?: number;
+  endTimeSec?: number;
+}
+
 export type ISlideElement =
   | ISlideTextElement
   | ISlideShapeElement
@@ -499,7 +537,14 @@ export type ISlideElement =
   | ISlideChartElement
   | ISlideSmartArtElement
   | ISlideCodeBlockElement
-  | ISlideSheetEmbedElement;
+  | ISlideSheetEmbedElement
+  | ISlideMediaElement;
+
+export interface ISlideShowSettings {
+  autoAdvanceDefaultMs?: number;
+  loopContinuously?: boolean;
+  showMediaControls?: boolean;
+}
 
 export interface ISlidePage {
   id: string;
@@ -529,5 +574,6 @@ export interface ISlideUnitData {
   sections: ISlideSection[];
   slideOrder: string[];
   slides: Record<string, ISlidePage>;
+  slideshowSettings?: ISlideShowSettings;
   metadata?: Record<string, unknown>;
 }

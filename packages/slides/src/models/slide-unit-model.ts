@@ -7,6 +7,7 @@ import {
   type ISlidePage,
   type ISlideParagraph,
   type ISlideSection,
+  type ISlideShowSettings,
   type ISlideSize,
   type ISlideTextElement,
   type ISlideTheme,
@@ -413,6 +414,9 @@ export function createDefaultSlideUnitData(partial?: Partial<ISlideUnitData>): I
     sections,
     slideOrder,
     slides,
+    ...(partial?.slideshowSettings
+      ? { slideshowSettings: Tools.deepClone(partial.slideshowSettings) }
+      : {}),
     ...(partial?.metadata ? { metadata: Tools.deepClone(partial.metadata) } : {}),
   };
 }
@@ -887,6 +891,10 @@ export class SlideUnitModel extends UnitModel<ISlideUnitData, UniverInstanceType
 
   getSections(): ISlideSection[] {
     return this._snapshot.sections;
+  }
+
+  getSlideShowSettings(): ISlideShowSettings | undefined {
+    return this._snapshot.slideshowSettings;
   }
 
   getSlideOrder(): string[] {

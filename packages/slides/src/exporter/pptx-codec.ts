@@ -7,6 +7,7 @@ import {
 } from '../models/slide-unit-model';
 import {
   renderSlideChartToSvg,
+  renderSlideMediaToSvgDataUri,
   renderSlideSmartArtToSvgDataUri,
   resolveChartPalette,
   resolveConnectorEndpoints,
@@ -23,11 +24,15 @@ import {
   type ISlideChartSeries,
   type ISlideConnectorElement,
   type ISlideElement,
+  type ISlideElementAction,
   type ISlideImageElement,
+  type ISlideLayout,
+  type ISlideMaster,
   type ISlidePage,
   type ISlideParagraph,
   type ISlideSection,
   type ISlideShapeElement,
+  type ISlideShowSettings,
   type ISlideSize,
   type ISlideTableCell,
   type ISlideTableElement,
@@ -460,11 +465,15 @@ function buildTransitionXml(tr?: ISlideTransition): string {
     tr.advanceAfterMs && tr.advanceAfterMs > 0 ? ` advTm="${Math.round(tr.advanceAfterMs)}"` : '';
   const dir = tr.direction === 'right' ? 'r' : tr.direction === 'up' ? 'u' : tr.direction === 'down' ? 'd' : 'l';
 
+  if (tr.type === 'morph') {
+    return `<p:transition xmlns:p159="http://schemas.microsoft.com/office/powerpoint/2015/09/main" spd="${spd}"${advAttr}><p159:morph option="byObject"/></p:transition>`;
+  }
+
   let inner = '<p:fade/>';
   if (tr.type === 'push') inner = `<p:push dir="${dir}"/>`;
   else if (tr.type === 'wipe') inner = `<p:wipe dir="${dir}"/>`;
   else if (tr.type === 'split') inner = `<p:split orient="horz" dir="out"/>`;
-  else if (tr.type === 'zoom' || tr.type === 'morph') inner = `<p:zoom dir="in"/>`;
+  else if (tr.type === 'zoom') inner = `<p:zoom dir="in"/>`;
 
   return `<p:transition spd="${spd}"${advAttr}>${inner}</p:transition>`;
 }
@@ -598,13 +607,100 @@ export function exportPptxBytesSync(
       `<Override PartName="/ppt/slides/slide${slideNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`
     );
 
-    const slideRels: Array<{ id: string; type: string; target: string }> = [
+    const slideRels: Array<{ id: string; type: string; target: string; targetMode?: 'External' }> = [
       {
         id: 'rIdLayout1',
         type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout',
         target: '../slideLayouts/slideLayout1.xml',
       },
     ];
+    let actionCounter = 0;
+
+    const buildCNvPrTag = (
+      spId: number,
+      el: ISlideElement,
+      metaPayload?: Record<string, unknown>
+    ): string => {
+      let cNvName = el.name || el.type;
+      let mergedMeta = metaPayload ? { ...metaPayload } : undefined;
+      if (el.morphName && el.morphName.trim().length > 0) {
+        const cleanMorph = el.morphName.trim().startsWith('!!')
+          ? el.morphName.trim().slice(2).trim()
+          : el.morphName.trim();
+        if (cleanMorph) {
+          cNvName = `!!${cleanMorph}`;
+          if (el.name && el.name !== cNvName) {
+            mergedMeta = { ...(mergedMeta ?? {}), displayName: el.name };
+          }
+        }
+      }
+
+      const descrAttr = mergedMeta
+        ? ` descr="${escapeXml(encodeElementMetaDescr(mergedMeta))}"`
+        : '';
+
+      if (!el.action || el.action.type === 'none') {
+        return `<p:cNvPr id="${spId}" name="${escapeXml(cNvName)}"${descrAttr}/>`;
+      }
+
+      actionCounter += 1;
+      const actRelId = `rIdAct${actionCounter}`;
+      const hlinkRelType =
+        'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink';
+      const tooltipAttr = el.action.tooltip ? ` tooltip="${escapeXml(el.action.tooltip)}"` : '';
+      let hlinkAttrs = '';
+
+      if (
+        el.action.type === 'nextSlide' ||
+        el.action.type === 'prevSlide' ||
+        el.action.type === 'firstSlide' ||
+        el.action.type === 'lastSlide' ||
+        el.action.type === 'endShow'
+      ) {
+        const jumpToken =
+          el.action.type === 'nextSlide'
+            ? 'nextslide'
+            : el.action.type === 'prevSlide'
+              ? 'previousslide'
+              : el.action.type === 'firstSlide'
+                ? 'firstslide'
+                : el.action.type === 'lastSlide'
+                  ? 'lastslide'
+                  : 'endshow';
+        const actionUri = `ppaction://hlinkshowjump?jump=${jumpToken}`;
+        slideRels.push({
+          id: actRelId,
+          type: hlinkRelType,
+          target: actionUri,
+          targetMode: 'External',
+        });
+        hlinkAttrs = `r:id="${actRelId}" action="${actionUri}"${tooltipAttr}`;
+      } else if (el.action.type === 'slide') {
+        const targetIdx = el.action.targetSlideId
+          ? snapshot.slideOrder.indexOf(el.action.targetSlideId)
+          : 0;
+        const targetSlideNum = (targetIdx >= 0 ? targetIdx : 0) + 1;
+        slideRels.push({
+          id: actRelId,
+          type: hlinkRelType,
+          target: `slide${targetSlideNum}.xml`,
+        });
+        hlinkAttrs = `r:id="${actRelId}" action="ppaction://hlinksldjump"${tooltipAttr}`;
+      } else if (el.action.type === 'url') {
+        const extUrl = el.action.url || 'https://example.com';
+        slideRels.push({
+          id: actRelId,
+          type: hlinkRelType,
+          target: extUrl,
+          targetMode: 'External',
+        });
+        hlinkAttrs = `r:id="${actRelId}"${tooltipAttr}`;
+      }
+
+      const hoverXml =
+        el.action.trigger === 'hover' ? `<a:hlinkHover ${hlinkAttrs}/>` : '';
+      return `<p:cNvPr id="${spId}" name="${escapeXml(cNvName)}"${descrAttr}><a:hlinkClick ${hlinkAttrs}/>${hoverXml}</p:cNvPr>`;
+    };
 
     const addMedia = (src: string): string => {
       mediaCounter += 1;
@@ -656,7 +752,6 @@ export function exportPptxBytesSync(
       const extCx = Math.max(12700, ptToEmu(el.width));
       const extCy = Math.max(12700, ptToEmu(el.height));
       const rotAttr = el.rotation ? ` rot="${Math.round(el.rotation * 60000)}"` : '';
-      const nameAttr = escapeXml(el.name || el.type);
 
       if (el.type === 'text') {
         const fillXml = el.fillColor
@@ -666,22 +761,20 @@ export function exportPptxBytesSync(
           el.strokeColor && (el.strokeWidth ?? 0) > 0
             ? `<a:ln w="${ptToEmu(el.strokeWidth ?? 1)}"><a:solidFill><a:srgbClr val="${normalizeHex6(el.strokeColor, 'CBD5E1')}"/></a:solidFill></a:ln>`
             : '<a:ln><a:noFill/></a:ln>';
-        const descrAttr =
+        const textMeta =
           el.wordArt?.enabled || el.placeholderRole || el.datasetBinding
-            ? ` descr="${escapeXml(
-                encodeElementMetaDescr({
-                  kind: 'text',
-                  id: el.id,
-                  wordArt: el.wordArt,
-                  placeholderRole: el.placeholderRole,
-                  datasetBinding: el.datasetBinding,
-                })
-              )}"`
-            : '';
+            ? {
+                kind: 'text',
+                id: el.id,
+                wordArt: el.wordArt,
+                placeholderRole: el.placeholderRole,
+                datasetBinding: el.datasetBinding,
+              }
+            : undefined;
 
         spTreeItems.push(`<p:sp>
           <p:nvSpPr>
-            <p:cNvPr id="${spId}" name="${nameAttr}"${descrAttr}/>
+            ${buildCNvPrTag(spId, el, textMeta)}
             <p:cNvSpPr txBox="1"/>
             <p:nvPr/>
           </p:nvSpPr>
@@ -728,7 +821,7 @@ export function exportPptxBytesSync(
 
         spTreeItems.push(`<p:sp>
           <p:nvSpPr>
-            <p:cNvPr id="${spId}" name="${nameAttr}" descr="${escapeXml(encodeElementMetaDescr({ kind: 'shape', id: el.id, cornerRadius: el.cornerRadius }))}"/>
+            ${buildCNvPrTag(spId, el, { kind: 'shape', id: el.id, cornerRadius: el.cornerRadius })}
             <p:cNvSpPr/>
             <p:nvPr/>
           </p:nvSpPr>
@@ -770,22 +863,21 @@ export function exportPptxBytesSync(
             : el.strokeDash === 'dotted'
               ? '<a:prstDash val="sysDot"/>'
               : '';
-        const descr = encodeElementMetaDescr({
-          kind: 'connector',
-          id: el.id,
-          label: el.label,
-          labelColor: el.labelColor,
-          fromElementId: el.fromElementId,
-          toElementId: el.toElementId,
-          startX: el.startX,
-          startY: el.startY,
-          endX: el.endX,
-          endY: el.endY,
-        });
 
         spTreeItems.push(`<p:cxnSp>
           <p:nvCxnSpPr>
-            <p:cNvPr id="${spId}" name="${nameAttr}" descr="${escapeXml(descr)}"/>
+            ${buildCNvPrTag(spId, el, {
+              kind: 'connector',
+              id: el.id,
+              label: el.label,
+              labelColor: el.labelColor,
+              fromElementId: el.fromElementId,
+              toElementId: el.toElementId,
+              startX: el.startX,
+              startY: el.startY,
+              endX: el.endX,
+              endY: el.endY,
+            })}
             <p:cNvCxnSpPr>${stCxn}${endCxn}</p:cNvCxnSpPr>
             <p:nvPr/>
           </p:nvCxnSpPr>
@@ -801,16 +893,15 @@ export function exportPptxBytesSync(
       } else if (el.type === 'image' || el.type === 'svg') {
         const src = el.svgContent ? svgToDataUri(el.svgContent) : el.src;
         const rId = addMedia(src);
-        const descr = encodeElementMetaDescr({
-          kind: el.type,
-          id: el.id,
-          fit: el.fit,
-          crop: el.crop,
-          altText: el.altText,
-        });
         spTreeItems.push(`<p:pic>
           <p:nvPicPr>
-            <p:cNvPr id="${spId}" name="${nameAttr}" descr="${escapeXml(descr)}"/>
+            ${buildCNvPrTag(spId, el, {
+              kind: el.type,
+              id: el.id,
+              fit: el.fit,
+              crop: el.crop,
+              altText: el.altText,
+            })}
             <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
             <p:nvPr/>
           </p:nvPicPr>
@@ -883,20 +974,18 @@ export function exportPptxBytesSync(
           return `<a:tr h="${ptToEmu(rh)}">${cellsXml}</a:tr>`;
         }).join('');
 
-        const descr = encodeElementMetaDescr({
-          kind: 'table',
-          id: el.id,
-          headerRow: el.headerRow,
-          headerBg: el.headerBg,
-          headerColor: el.headerColor,
-          borderColor: el.borderColor,
-          zebraBg: el.zebraBg,
-          datasetLoopCode: el.datasetLoopCode,
-        });
-
         spTreeItems.push(`<p:graphicFrame>
           <p:nvGraphicFramePr>
-            <p:cNvPr id="${spId}" name="${nameAttr}" descr="${escapeXml(descr)}"/>
+            ${buildCNvPrTag(spId, el, {
+              kind: 'table',
+              id: el.id,
+              headerRow: el.headerRow,
+              headerBg: el.headerBg,
+              headerColor: el.headerColor,
+              borderColor: el.borderColor,
+              zebraBg: el.zebraBg,
+              datasetLoopCode: el.datasetLoopCode,
+            })}
             <p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr>
             <p:nvPr/>
           </p:nvGraphicFramePr>
@@ -927,19 +1016,18 @@ export function exportPptxBytesSync(
           type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart',
           target: `../charts/${chartFile}`,
         });
-        const descr = encodeElementMetaDescr({
-          kind: 'chart',
-          id: el.id,
-          datasetCode: el.datasetCode,
-          categoryField: el.categoryField,
-          valueFields: el.valueFields,
-          showGrid: el.showGrid,
-          showValues: el.showValues,
-        });
 
         spTreeItems.push(`<p:graphicFrame>
           <p:nvGraphicFramePr>
-            <p:cNvPr id="${spId}" name="${nameAttr}" descr="${escapeXml(descr)}"/>
+            ${buildCNvPrTag(spId, el, {
+              kind: 'chart',
+              id: el.id,
+              datasetCode: el.datasetCode,
+              categoryField: el.categoryField,
+              valueFields: el.valueFields,
+              showGrid: el.showGrid,
+              showValues: el.showValues,
+            })}
             <p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr>
             <p:nvPr/>
           </p:nvGraphicFramePr>
@@ -950,16 +1038,24 @@ export function exportPptxBytesSync(
             </a:graphicData>
           </a:graphic>
         </p:graphicFrame>`);
-      } else if (el.type === 'smartArt' || el.type === 'codeBlock' || el.type === 'sheetEmbed') {
+      } else if (
+        el.type === 'smartArt' ||
+        el.type === 'codeBlock' ||
+        el.type === 'sheetEmbed' ||
+        el.type === 'video' ||
+        el.type === 'audio'
+      ) {
         // Emit crisp vector SVG image for PowerPoint/Keynote + full structured metadata for lossless round-trip
         let svgDataUri: string;
         if (el.type === 'smartArt') {
           svgDataUri = renderSlideSmartArtToSvgDataUri(el, snapshot.theme);
+        } else if (el.type === 'video' || el.type === 'audio') {
+          svgDataUri = renderSlideMediaToSvgDataUri(el, snapshot.theme);
         } else if (el.type === 'codeBlock') {
           const lines = el.code.split('\n').slice(0, 12);
           const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${el.width} ${el.height}" width="${el.width}" height="${el.height}"><rect width="${el.width}" height="${el.height}" rx="8" fill="#0f172a"/>${lines.map((l, idx) => `<text x="14" y="${28 + idx * 16}" font-family="monospace" font-size="11" fill="#e2e8f0">${escapeXml(l)}</text>`).join('')}</svg>`;
           svgDataUri = svgToDataUri(svg);
-        } else {
+        } else if (el.type === 'sheetEmbed') {
           const fakeChart: ISlideChartElement = {
             id: el.id,
             type: 'chart',
@@ -976,12 +1072,13 @@ export function exportPptxBytesSync(
             })),
           };
           svgDataUri = svgToDataUri(renderSlideChartToSvg(fakeChart, snapshot.theme));
+        } else {
+          svgDataUri = renderSlideMediaToSvgDataUri(el, snapshot.theme);
         }
         const rId = addMedia(svgDataUri);
-        const descr = encodeElementMetaDescr({ kind: 'richElement', element: el });
         spTreeItems.push(`<p:pic>
           <p:nvPicPr>
-            <p:cNvPr id="${spId}" name="${nameAttr}" descr="${escapeXml(descr)}"/>
+            ${buildCNvPrTag(spId, el, { kind: 'richElement', element: el })}
             <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
             <p:nvPr/>
           </p:nvPicPr>
@@ -1065,7 +1162,7 @@ export function exportPptxBytesSync(
       name: `ppt/slides/_rels/slide${slideNum}.xml.rels`,
       content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  ${slideRels.map((r) => `<Relationship Id="${r.id}" Type="${r.type}" Target="${r.target}"/>`).join('\n  ')}
+  ${slideRels.map((r) => `<Relationship Id="${r.id}" Type="${r.type}" Target="${escapeXml(r.target)}"${r.targetMode ? ` TargetMode="${r.targetMode}"` : ''}/>`).join('\n  ')}
 </Relationships>`,
     });
   });
@@ -1149,9 +1246,10 @@ export function exportPptxBytesSync(
 </Relationships>`,
   });
 
+  const showPrXml = snapshot.slideshowSettings?.loopContinuously ? `<p:showPr loop="1"/>` : '';
   files.push({
     name: 'ppt/presProps.xml',
-    content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentationPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`,
+    content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentationPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">${showPrXml}</p:presentationPr>`,
   });
   files.push({
     name: 'ppt/viewProps.xml',
@@ -1166,6 +1264,46 @@ export function exportPptxBytesSync(
     content: buildThemeXml(snapshot.theme),
   });
 
+  // Serialize Master global elements (`masterElements` & `footerText`) + deck master/layout/show metadata into `slideMaster1.xml`
+  const primaryMaster = snapshot.masters[0];
+  const masterSpItems: string[] = [];
+  if (primaryMaster?.masterElements && primaryMaster.masterElements.length > 0) {
+    primaryMaster.masterElements.forEach((mEl, mIdx) => {
+      if (!mEl || mEl.hidden) return;
+      const mSpId = 100 + mIdx;
+      const mOffX = ptToEmu(mEl.x);
+      const mOffY = ptToEmu(mEl.y);
+      const mExtCx = Math.max(12700, ptToEmu(mEl.width));
+      const mExtCy = Math.max(12700, ptToEmu(mEl.height));
+      if (mEl.type === 'text') {
+        masterSpItems.push(`<p:sp>
+          <p:nvSpPr><p:cNvPr id="${mSpId}" name="${escapeXml(mEl.name || 'MasterText')}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+          <p:spPr><a:xfrm><a:off x="${mOffX}" y="${mOffY}"/><a:ext cx="${mExtCx}" cy="${mExtCy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>
+          ${buildTextBodyXml(mEl, snapshot.theme)}
+        </p:sp>`);
+      } else if (mEl.type === 'shape') {
+        const prst = SHAPE_TO_OOXML_PRST[mEl.shapeType] ?? 'rect';
+        masterSpItems.push(`<p:sp>
+          <p:nvSpPr><p:cNvPr id="${mSpId}" name="${escapeXml(mEl.name || 'MasterShape')}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+          <p:spPr>
+            <a:xfrm><a:off x="${mOffX}" y="${mOffY}"/><a:ext cx="${mExtCx}" cy="${mExtCy}"/></a:xfrm>
+            <a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>
+            <a:solidFill><a:srgbClr val="${normalizeHex6(mEl.fillColor, '2563EB')}"/></a:solidFill>
+          </p:spPr>
+          ${mEl.text ? `<p:txBody><a:bodyPr anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="${Math.round((mEl.fontSize ?? 14) * 100)}"/><a:t>${escapeXml(mEl.text)}</a:t></a:r></a:p></p:txBody>` : '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody>'}
+        </p:sp>`);
+      }
+    });
+  }
+
+  const masterMetaDescr = escapeXml(
+    encodeElementMetaDescr({
+      masters: snapshot.masters,
+      layouts: snapshot.layouts,
+      slideshowSettings: snapshot.slideshowSettings,
+    })
+  );
+
   files.push({
     name: 'ppt/slideMasters/slideMaster1.xml',
     content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1173,8 +1311,9 @@ export function exportPptxBytesSync(
   <p:cSld>
     <p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>
     <p:spTree>
-      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:nvGrpSpPr><p:cNvPr id="1" name="" descr="${masterMetaDescr}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
       <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+      ${masterSpItems.join('\n')}
     </p:spTree>
   </p:cSld>
   <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
@@ -1254,15 +1393,16 @@ function getAttr(tagOpen: string, attrName: string): string | undefined {
   return m ? unescapeXml(m[1]) : undefined;
 }
 
-function parseRelsXml(xml: string): Map<string, { target: string; type: string }> {
-  const map = new Map<string, { target: string; type: string }>();
+function parseRelsXml(xml: string): Map<string, { target: string; type: string; targetMode?: string }> {
+  const map = new Map<string, { target: string; type: string; targetMode?: string }>();
   const re = /<Relationship\b([^>]*)\/?>/g;
   for (const m of xml.matchAll(re)) {
     const attrs = m[1];
     const id = getAttr(attrs, 'Id');
     const target = getAttr(attrs, 'Target');
     const type = getAttr(attrs, 'Type') ?? '';
-    if (id && target) map.set(id, { target, type });
+    const targetMode = getAttr(attrs, 'TargetMode');
+    if (id && target) map.set(id, { target, type, ...(targetMode ? { targetMode } : {}) });
   }
   return map;
 }
@@ -1655,7 +1795,9 @@ function parseTransitionFromSlideXml(slideXml: string): ISlideTransition | undef
   const parseDir = (d?: string): SlideDirection | undefined =>
     d === 'r' ? 'right' : d === 'u' ? 'up' : d === 'd' ? 'down' : d === 'l' ? 'left' : undefined;
 
-  if (/<p:push\b/.test(trBlock)) {
+  if (/<p159:morph\b/.test(trBlock) || /<p:morph\b/.test(trBlock)) {
+    type = 'morph';
+  } else if (/<p:push\b/.test(trBlock)) {
     type = 'push';
     direction = parseDir(/<p:push\b[^>]*dir="([^"]+)"/.exec(trBlock)?.[1]);
   } else if (/<p:wipe\b/.test(trBlock)) {
@@ -1733,6 +1875,62 @@ function parseTimingAnimationsFromSlideXml(
   return animations;
 }
 
+function parseActionFromCNvPrBlock(
+  cNvPrBlock: string,
+  slideDir: string,
+  slideRels: Map<string, { target: string; type: string; targetMode?: string }>,
+  slideZipPathToSlideId: Map<string, string>
+): ISlideElementAction | undefined {
+  const hoverMatch = /<a:hlinkHover\b([^>]*)\/?>/.exec(cNvPrBlock);
+  const clickMatch = /<a:hlinkClick\b([^>]*)\/?>/.exec(cNvPrBlock);
+  const chosen = hoverMatch ?? clickMatch;
+  if (!chosen) return undefined;
+
+  const trigger: 'click' | 'hover' = hoverMatch ? 'hover' : 'click';
+  const attrs = chosen[1];
+  const rId = getAttr(attrs, 'r:id');
+  const actionUri = (getAttr(attrs, 'action') ?? '').trim();
+  const lowerUri = actionUri.toLowerCase();
+  const tooltip = getAttr(attrs, 'tooltip');
+  const rel = rId ? slideRels.get(rId) : undefined;
+
+  let type: ISlideElementAction['type'] = 'none';
+  let targetSlideId: string | undefined;
+  let url: string | undefined;
+
+  if (lowerUri.includes('jump=nextslide')) {
+    type = 'nextSlide';
+  } else if (lowerUri.includes('jump=previousslide')) {
+    type = 'prevSlide';
+  } else if (lowerUri.includes('jump=firstslide')) {
+    type = 'firstSlide';
+  } else if (lowerUri.includes('jump=lastslide')) {
+    type = 'lastSlide';
+  } else if (lowerUri.includes('jump=endshow')) {
+    type = 'endShow';
+  } else if (
+    lowerUri.includes('hlinksldjump') ||
+    (rel && rel.targetMode !== 'External' && /slide\d+\.xml$/i.test(rel.target))
+  ) {
+    type = 'slide';
+    if (rel) {
+      const targetZipPath = resolveZipRelativePath(slideDir, rel.target);
+      targetSlideId = slideZipPathToSlideId.get(targetZipPath);
+    }
+  } else if (rel?.target) {
+    type = 'url';
+    url = rel.target;
+  }
+
+  if (type === 'none') return undefined;
+  return {
+    trigger,
+    type,
+    ...(targetSlideId ? { targetSlideId } : {}),
+    ...(url ? { url } : {}),
+    ...(tooltip ? { tooltip } : {}),
+  };
+}
 /**
  * Synchronous Pure-TS OpenXML `.pptx` reader returning a rich editable `ISlideUnitData` snapshot.
  */
@@ -1807,6 +2005,19 @@ export function importPptxBytesSync(
   const slideOrder: string[] = [];
   const slides: Record<string, ISlidePage> = {};
   const ooxmlSldNumIdToSlideId = new Map<string, string>();
+  const slideZipPathToSlideId = new Map<string, string>();
+
+  // Pre-resolve every slide ZIP path -> slideId so internal `<a:hlinkClick>` slide jumps resolve on first pass
+  sldIdList.forEach(({ rId }, sIdx) => {
+    const rel = presRels.get(rId);
+    const slidePath = rel ? resolveZipRelativePath('ppt', rel.target) : `ppt/slides/slide${sIdx + 1}.xml`;
+    const slideXml = readText(slidePath);
+    if (!slideXml) return;
+    const nvGrpMatch = /<p:nvGrpSpPr>[\s\S]*?<p:cNvPr\b([^>]*)\/?>/.exec(slideXml);
+    const slideMeta = decodeElementMetaDescr(nvGrpMatch ? getAttr(nvGrpMatch[1], 'descr') : undefined);
+    const slideId = (slideMeta?.slideId as string) || `slide-${sIdx + 1}`;
+    slideZipPathToSlideId.set(slidePath, slideId);
+  });
 
   sldIdList.forEach(({ numId, rId }, sIdx) => {
     const rel = presRels.get(rId);
@@ -1892,13 +2103,32 @@ export function importPptxBytesSync(
     const pendingConnectorRefs: Array<{ elId: string; stSpId?: number; endSpId?: number }> = [];
 
     for (const item of tokenPositions) {
-      const cNvPrMatch = /<p:cNvPr\b([^>]*)\/?>/.exec(item.xml);
-      const cNvAttrs = cNvPrMatch?.[1] ?? '';
+      const cNvPrBlock = extractBalancedBlocks(item.xml, 'p:cNvPr')[0] ?? '';
+      const cNvAttrs = /^<p:cNvPr\b([^>]*?)(?:\/>|>)/.exec(cNvPrBlock)?.[1] ?? '';
       const spIdNum = Number(getAttr(cNvAttrs, 'id') ?? 0);
       const rawName = getAttr(cNvAttrs, 'name');
       const meta = decodeElementMetaDescr(getAttr(cNvAttrs, 'descr'));
       const box = parseXfrmBox(item.xml);
       if (!box) continue;
+
+      const parsedMorphName =
+        rawName && rawName.startsWith('!!') && rawName.length > 2
+          ? rawName.slice(2).trim()
+          : undefined;
+      const parsedAction = parseActionFromCNvPrBlock(
+        cNvPrBlock,
+        slideDir,
+        slideRels,
+        slideZipPathToSlideId
+      );
+      const resolvedDisplayName =
+        typeof meta?.displayName === 'string' && meta.displayName
+          ? meta.displayName
+          : rawName;
+      const baseActionAndMorph = {
+        ...(parsedMorphName ? { morphName: parsedMorphName } : {}),
+        ...(parsedAction ? { action: parsedAction } : {}),
+      };
 
       if (meta?.kind === 'richElement' && meta.element && typeof meta.element === 'object') {
         const restored = Tools.deepClone(meta.element as ISlideElement);
@@ -1906,6 +2136,8 @@ export function importPptxBytesSync(
         restored.y = box.y;
         restored.width = box.width;
         restored.height = box.height;
+        if (parsedMorphName) restored.morphName = parsedMorphName;
+        if (parsedAction) restored.action = parsedAction;
         elements[restored.id] = restored;
         elementOrder.push(restored.id);
         if (spIdNum) spIdToElId.set(spIdNum, restored.id);
@@ -1931,9 +2163,10 @@ export function importPptxBytesSync(
           const bodyAnchor = /<a:bodyPr\b[^>]*anchor="([^"]+)"/.exec(txBodyBlock)?.[1];
 
           const textEl: ISlideTextElement = syncTextAndParagraphs({
+            ...baseActionAndMorph,
             id: elId,
             type: 'text',
-            name: rawName || '文本框',
+            name: resolvedDisplayName || '文本框',
             x: box.x,
             y: box.y,
             width: box.width,
@@ -1973,9 +2206,10 @@ export function importPptxBytesSync(
           const strokeWidth = /<a:noFill\b/.test(lnBlock) ? 0 : lnW ? emuToPt(Number(lnW[1])) : 1;
 
           const shapeEl: ISlideShapeElement = {
+            ...baseActionAndMorph,
             id: elId,
             type: 'shape',
-            name: rawName || '形状',
+            name: resolvedDisplayName || '形状',
             shapeType: OOXML_PRST_TO_SHAPE[prstName] ?? 'rect',
             x: box.x,
             y: box.y,
@@ -2018,9 +2252,10 @@ export function importPptxBytesSync(
         const endSpId = Number(/<a:endCxn\s+id="(\d+)"/.exec(item.xml)?.[1] ?? 0);
 
         const connEl: ISlideConnectorElement = {
+          ...baseActionAndMorph,
           id: elId,
           type: 'connector',
-          name: rawName || '连接线',
+          name: resolvedDisplayName || '连接线',
           connectorType,
           x: box.x,
           y: box.y,
@@ -2050,9 +2285,10 @@ export function importPptxBytesSync(
         const rEmbed = /r:embed="([^"]+)"/.exec(item.xml)?.[1];
         const media = readMediaAsDataUrl(rEmbed);
         const imgEl: ISlideImageElement = {
+          ...baseActionAndMorph,
           id: elId,
           type: meta?.kind === 'svg' || media?.isSvg ? 'svg' : 'image',
-          name: rawName || '图片',
+          name: resolvedDisplayName || '图片',
           x: box.x,
           y: box.y,
           width: box.width,
@@ -2109,9 +2345,10 @@ export function importPptxBytesSync(
           const rows = cells.length;
           const cols = Math.max(colWidths.length, cells[0]?.length ?? 1);
           const tblEl: ISlideTableElement = {
+            ...baseActionAndMorph,
             id: elId,
             type: 'table',
-            name: rawName || '表格',
+            name: resolvedDisplayName || '表格',
             x: box.x,
             y: box.y,
             width: box.width,
@@ -2137,12 +2374,22 @@ export function importPptxBytesSync(
           const chartPath = cRel ? resolveZipRelativePath(slideDir, cRel.target) : '';
           const chartXml = chartPath ? readText(chartPath) : undefined;
           if (chartXml) {
-            const chartEl = parseChartXmlToElement(
-              chartXml,
-              { id: elId, name: rawName, x: box.x, y: box.y, width: box.width, height: box.height },
-              schemeMap,
-              meta
-            );
+            const chartEl = {
+              ...parseChartXmlToElement(
+                chartXml,
+                {
+                  id: elId,
+                  name: resolvedDisplayName,
+                  x: box.x,
+                  y: box.y,
+                  width: box.width,
+                  height: box.height,
+                },
+                schemeMap,
+                meta
+              ),
+              ...baseActionAndMorph,
+            };
             elements[chartEl.id] = chartEl;
             elementOrder.push(chartEl.id);
             if (spIdNum) spIdToElId.set(spIdNum, chartEl.id);
@@ -2181,9 +2428,14 @@ export function importPptxBytesSync(
       }
     }
 
-    const parsedTransition =
-      (slideMeta?.transition as ISlideTransition | undefined) ??
-      parseTransitionFromSlideXml(slideXml);
+    const xmlTransition = parseTransitionFromSlideXml(slideXml);
+    const metaTransition = slideMeta?.transition as ISlideTransition | undefined;
+    const parsedTransition = xmlTransition
+      ? {
+          ...xmlTransition,
+          ...(metaTransition?.durationMs ? { durationMs: metaTransition.durationMs } : {}),
+        }
+      : metaTransition;
     const parsedAnimations = Array.isArray(slideMeta?.animations)
       ? (slideMeta!.animations as ISlideAnimation[])
       : parseTimingAnimationsFromSlideXml(slideXml, spIdToElId);
@@ -2224,8 +2476,29 @@ export function importPptxBytesSync(
     }
   }
 
-  const masters = createDefaultSlideMasters(theme);
-  const layouts = createDefaultSlideLayouts(masters[0].id);
+  // Restore SlideMaster metadata (`masters`, `layouts`, `slideshowSettings`) if present
+  const masterXml = readText('ppt/slideMasters/slideMaster1.xml') ?? '';
+  const masterNvGrp = /<p:nvGrpSpPr>[\s\S]*?<p:cNvPr\b([^>]*)\/?>/.exec(masterXml);
+  const masterMeta = decodeElementMetaDescr(
+    masterNvGrp ? getAttr(masterNvGrp[1], 'descr') : undefined
+  );
+  const presPropsXml = readText('ppt/presProps.xml') ?? '';
+  const hasLoopFlag = /<p:showPr\b[^>]*loop="1"/.test(presPropsXml);
+
+  const masters: ISlideMaster[] =
+    Array.isArray(masterMeta?.masters) && masterMeta!.masters.length > 0
+      ? (masterMeta!.masters as ISlideMaster[])
+      : createDefaultSlideMasters(theme);
+  const layouts: ISlideLayout[] =
+    Array.isArray(masterMeta?.layouts) && masterMeta!.layouts.length > 0
+      ? (masterMeta!.layouts as ISlideLayout[])
+      : createDefaultSlideLayouts(masters[0].id);
+  const slideshowSettings: ISlideShowSettings | undefined =
+    masterMeta?.slideshowSettings && typeof masterMeta.slideshowSettings === 'object'
+      ? (masterMeta.slideshowSettings as ISlideShowSettings)
+      : hasLoopFlag
+        ? { loopContinuously: true }
+        : undefined;
 
   return createDefaultSlideUnitData({
     id: options?.unitId || `slide-pptx-${generateRandomId(6)}`,
@@ -2238,6 +2511,7 @@ export function importPptxBytesSync(
     ...(sections.length > 0 ? { sections } : {}),
     slideOrder,
     slides,
+    ...(slideshowSettings ? { slideshowSettings } : {}),
   });
 }
 

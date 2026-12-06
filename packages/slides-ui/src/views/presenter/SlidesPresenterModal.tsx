@@ -1,10 +1,15 @@
+import { ICommandService } from '@univerjs/core';
 import { useDependency } from '@univerjs/ui';
 import {
+  computeMorphInterpolatedSlide,
+  type ISlideElementAction,
+  type ISlideMediaElement,
   type ISlidePage,
   ISlideSelectionService,
   type ISlideUnitData,
   renderSlidePageToSvg,
   type SlidePresenterMode,
+  UpdateSlideShowSettingsCommand,
 } from '@yudaocode/univer-slides';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useActiveSlideUnit } from '../hooks/useActiveSlideUnit';
@@ -29,6 +34,7 @@ function formatElapsed(seconds: number): string {
 }
 
 export const SlidesPresenterModal: React.FC<ISlidesPresenterViewProps> = (props) => {
+  const commandService = useDependency(ICommandService);
   const selectionService = useDependency(ISlideSelectionService);
   const ctx = useActiveSlideUnit();
 
@@ -48,13 +54,37 @@ export const SlidesPresenterModal: React.FC<ISlidesPresenterViewProps> = (props)
   const [laserTrail, setLaserTrail] = useState<Array<{ x: number; y: number }>>([]);
   const [inkBySlide, setInkBySlide] = useState<Record<string, IInkStroke[]>>({});
   const [jumpGridOpen, setJumpGridOpen] = useState<boolean>(false);
+  const [morphFrameSlide, setMorphFrameSlide] = useState<ISlidePage | null>(null);
+  const [autoAdvanceEnabled, setAutoAdvanceEnabled] = useState<boolean>(() =>
+    Boolean((snapshot?.slideshowSettings?.autoAdvanceDefaultMs ?? 0) > 0)
+  );
+  const [loopContinuously, setLoopContinuously] = useState<boolean>(() =>
+    Boolean(snapshot?.slideshowSettings?.loopContinuously)
+  );
 
   const drawingStrokeRef = useRef<IInkStroke | null>(null);
   const stageBoxRef = useRef<HTMLDivElement | null>(null);
+  const morphRafRef = useRef<number | null>(null);
 
   useEffect(() => {
     setSlideIdx(props.initialIndex ?? ctx.selection.presenterSlideIndex ?? 0);
   }, [props.initialIndex, ctx.selection.presenterSlideIndex]);
+
+  useEffect(() => {
+    setAutoAdvanceEnabled(Boolean((snapshot?.slideshowSettings?.autoAdvanceDefaultMs ?? 0) > 0));
+    setLoopContinuously(Boolean(snapshot?.slideshowSettings?.loopContinuously));
+  }, [
+    snapshot?.slideshowSettings?.autoAdvanceDefaultMs,
+    snapshot?.slideshowSettings?.loopContinuously,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (morphRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(morphRafRef.current);
+      }
+    };
+  }, []);
 
   const visibleSlides: ISlidePage[] = snapshot
     ? snapshot.slideOrder
@@ -70,13 +100,69 @@ export const SlidesPresenterModal: React.FC<ISlidesPresenterViewProps> = (props)
 
   const clampedIdx = Math.max(0, Math.min(effectiveSlides.length - 1, slideIdx));
   const currentSlide = effectiveSlides[clampedIdx] ?? null;
-  const nextSlide = effectiveSlides[clampedIdx + 1] ?? null;
+  const nextSlide =
+    effectiveSlides[clampedIdx + 1] ??
+    (loopContinuously && effectiveSlides.length > 1 ? effectiveSlides[0] : null);
   const clickAnimations = (currentSlide?.animations ?? []).filter((a) => a.trigger === 'onClick');
 
   const handleClose = useCallback(() => {
+    if (morphRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(morphRafRef.current);
+      morphRafRef.current = null;
+    }
+    setMorphFrameSlide(null);
     if (props.onExit) props.onExit();
     else selectionService.closePresenter();
   }, [props, selectionService]);
+
+  const navigateToSlideIndex = useCallback(
+    (targetIdx: number, resetAnimations = true) => {
+      if (effectiveSlides.length === 0) return;
+      const bounded = Math.max(0, Math.min(effectiveSlides.length - 1, targetIdx));
+      const fromSlide = effectiveSlides[clampedIdx] ?? null;
+      const targetSlide = effectiveSlides[bounded] ?? null;
+
+      if (morphRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(morphRafRef.current);
+        morphRafRef.current = null;
+      }
+
+      const nextClickCount = (targetSlide?.animations ?? []).filter(
+        (a) => a.trigger === 'onClick'
+      ).length;
+      setSlideIdx(bounded);
+      selectionService.setPresenterSlideIndex(bounded);
+      setAnimStep(resetAnimations && nextClickCount > 0 ? 0 : 999);
+
+      if (
+        fromSlide &&
+        targetSlide &&
+        fromSlide.id !== targetSlide.id &&
+        targetSlide.transition?.type === 'morph' &&
+        typeof requestAnimationFrame === 'function' &&
+        typeof performance !== 'undefined'
+      ) {
+        const durationMs = Math.max(120, targetSlide.transition.durationMs ?? 650);
+        const startTs = performance.now();
+        setMorphFrameSlide(computeMorphInterpolatedSlide(fromSlide, targetSlide, 0));
+
+        const stepFrame = (now: number) => {
+          const progress = Math.min(1, Math.max(0, (now - startTs) / durationMs));
+          if (progress < 1) {
+            setMorphFrameSlide(computeMorphInterpolatedSlide(fromSlide, targetSlide, progress));
+            morphRafRef.current = requestAnimationFrame(stepFrame);
+          } else {
+            setMorphFrameSlide(null);
+            morphRafRef.current = null;
+          }
+        };
+        morphRafRef.current = requestAnimationFrame(stepFrame);
+      } else {
+        setMorphFrameSlide(null);
+      }
+    },
+    [clampedIdx, effectiveSlides, selectionService]
+  );
 
   const goNext = useCallback(() => {
     if (animStep < clickAnimations.length) {
@@ -84,25 +170,66 @@ export const SlidesPresenterModal: React.FC<ISlidesPresenterViewProps> = (props)
       return;
     }
     if (clampedIdx < effectiveSlides.length - 1) {
-      const nextIndex = clampedIdx + 1;
-      const nextTarget = effectiveSlides[nextIndex];
-      const nextClickCount = (nextTarget?.animations ?? []).filter(
-        (a) => a.trigger === 'onClick'
-      ).length;
-      setSlideIdx(nextIndex);
-      selectionService.setPresenterSlideIndex(nextIndex);
-      setAnimStep(nextClickCount > 0 ? 0 : 999);
+      navigateToSlideIndex(clampedIdx + 1, true);
+    } else if (loopContinuously && effectiveSlides.length > 0) {
+      navigateToSlideIndex(0, true);
     }
-  }, [animStep, clickAnimations.length, clampedIdx, effectiveSlides, selectionService]);
+  }, [
+    animStep,
+    clickAnimations.length,
+    clampedIdx,
+    effectiveSlides.length,
+    loopContinuously,
+    navigateToSlideIndex,
+  ]);
 
   const goPrev = useCallback(() => {
     if (clampedIdx > 0) {
-      const prevIndex = clampedIdx - 1;
-      setSlideIdx(prevIndex);
-      selectionService.setPresenterSlideIndex(prevIndex);
-      setAnimStep(999);
+      navigateToSlideIndex(clampedIdx - 1, false);
+    } else if (loopContinuously && effectiveSlides.length > 1) {
+      navigateToSlideIndex(effectiveSlides.length - 1, false);
     }
-  }, [clampedIdx, selectionService]);
+  }, [clampedIdx, effectiveSlides.length, loopContinuously, navigateToSlideIndex]);
+
+  const executeElementAction = useCallback(
+    (action: ISlideElementAction) => {
+      if (!action || action.type === 'none') return;
+      switch (action.type) {
+        case 'nextSlide':
+          goNext();
+          break;
+        case 'prevSlide':
+          goPrev();
+          break;
+        case 'firstSlide':
+          navigateToSlideIndex(0, false);
+          break;
+        case 'lastSlide':
+          navigateToSlideIndex(effectiveSlides.length - 1, false);
+          break;
+        case 'slide': {
+          if (action.targetSlideId) {
+            const targetPos = effectiveSlides.findIndex((s) => s.id === action.targetSlideId);
+            if (targetPos >= 0) {
+              navigateToSlideIndex(targetPos, false);
+            }
+          }
+          break;
+        }
+        case 'endShow':
+          handleClose();
+          break;
+        case 'url': {
+          const safeUrl = (action.url ?? '').trim();
+          if (/^(https?:\/\/|mailto:)/i.test(safeUrl) && typeof window !== 'undefined') {
+            window.open(safeUrl, '_blank', 'noopener,noreferrer');
+          }
+          break;
+        }
+      }
+    },
+    [effectiveSlides, goNext, goPrev, handleClose, navigateToSlideIndex]
+  );
 
   // Live Elapsed Timer
   useEffect(() => {
@@ -113,15 +240,30 @@ export const SlidesPresenterModal: React.FC<ISlidesPresenterViewProps> = (props)
     return () => clearInterval(timer);
   }, [isOpen, timerPaused]);
 
-  // Auto-advance slide when `transition.advanceAfterMs` is set
+  // Auto-advance slide honoring per-slide `transition.advanceAfterMs` or deck `slideshowSettings.autoAdvanceDefaultMs`
   useEffect(() => {
-    const advMs = currentSlide?.transition?.advanceAfterMs;
+    const perSlideMs = currentSlide?.transition?.advanceAfterMs;
+    const deckDefaultMs =
+      snapshot?.slideshowSettings?.autoAdvanceDefaultMs &&
+      snapshot.slideshowSettings.autoAdvanceDefaultMs > 0
+        ? snapshot.slideshowSettings.autoAdvanceDefaultMs
+        : 4000;
+    const advMs =
+      perSlideMs && perSlideMs > 0 ? perSlideMs : autoAdvanceEnabled ? deckDefaultMs : 0;
     if (!isOpen || timerPaused || !advMs || advMs <= 0) return;
     const t = setTimeout(() => {
       goNext();
     }, advMs);
     return () => clearTimeout(t);
-  }, [isOpen, timerPaused, currentSlide?.id, currentSlide?.transition?.advanceAfterMs, goNext]);
+  }, [
+    isOpen,
+    timerPaused,
+    currentSlide?.id,
+    currentSlide?.transition?.advanceAfterMs,
+    autoAdvanceEnabled,
+    snapshot?.slideshowSettings?.autoAdvanceDefaultMs,
+    goNext,
+  ]);
 
   // Keyboard shortcuts (`ArrowRight`, `Space`, `ArrowLeft`, `Escape`)
   useEffect(() => {
@@ -159,10 +301,47 @@ export const SlidesPresenterModal: React.FC<ISlidesPresenterViewProps> = (props)
         }
       : currentSlide;
 
-  const currentSvg = renderSlidePageToSvg(filteredSlide, snapshot, clampedIdx + 1);
+  const renderedSlide = morphFrameSlide ?? filteredSlide;
+  const currentSvg = renderSlidePageToSvg(renderedSlide, snapshot, clampedIdx + 1);
   const nextSvg = nextSlide ? renderSlidePageToSvg(nextSlide, snapshot, clampedIdx + 2) : null;
-  const transitionType = currentSlide.transition?.type ?? 'fade';
+  const transitionType = morphFrameSlide
+    ? 'none'
+    : (currentSlide.transition?.type ?? 'fade') === 'morph'
+      ? 'none'
+      : (currentSlide.transition?.type ?? 'fade');
   const currentStrokes = inkBySlide[currentSlide.id] ?? [];
+  const slideW = snapshot.slideSize.widthPt || 960;
+  const slideH = snapshot.slideSize.heightPt || 540;
+  const showMediaControls = snapshot.slideshowSettings?.showMediaControls !== false;
+
+  const toggleAutoAdvance = () => {
+    const nextVal = !autoAdvanceEnabled;
+    setAutoAdvanceEnabled(nextVal);
+    if (ctx.unit) {
+      commandService.syncExecuteCommand(UpdateSlideShowSettingsCommand.id, {
+        unitId: ctx.unit.getUnitId(),
+        patch: {
+          autoAdvanceDefaultMs: nextVal
+            ? snapshot.slideshowSettings?.autoAdvanceDefaultMs &&
+              snapshot.slideshowSettings.autoAdvanceDefaultMs > 0
+              ? snapshot.slideshowSettings.autoAdvanceDefaultMs
+              : 4000
+            : 0,
+        },
+      });
+    }
+  };
+
+  const toggleLoopPlayback = () => {
+    const nextLoop = !loopContinuously;
+    setLoopContinuously(nextLoop);
+    if (ctx.unit) {
+      commandService.syncExecuteCommand(UpdateSlideShowSettingsCommand.id, {
+        unitId: ctx.unit.getUnitId(),
+        patch: { loopContinuously: nextLoop },
+      });
+    }
+  };
 
   const getNormalizedCoords = (e: React.MouseEvent): { x: number; y: number } | null => {
     if (!stageBoxRef.current) return null;
@@ -242,6 +421,30 @@ export const SlidesPresenterModal: React.FC<ISlidesPresenterViewProps> = (props)
         </div>
 
         <div className="univer-slides-presenter-tools">
+          <button
+            type="button"
+            className={`univer-slides-presenter-btn${autoAdvanceEnabled ? ' is-active' : ''}`}
+            onClick={toggleAutoAdvance}
+          >
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor">
+              <circle cx="8" cy="8" r="5.5" strokeWidth="1.3" />
+              <path d="M6.6 5.5L10.4 8L6.6 10.5V5.5Z" fill="currentColor" stroke="none" />
+            </svg>
+            <span>自动轮播</span>
+          </button>
+
+          <button
+            type="button"
+            className={`univer-slides-presenter-btn${loopContinuously ? ' is-active' : ''}`}
+            onClick={toggleLoopPlayback}
+          >
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor">
+              <path d="M3 6.2C3.6 4.4 5.4 3.2 7.8 3.2H12.5M12.5 3.2L10.4 1.5M12.5 3.2L10.4 5" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M13 9.8C12.4 11.6 10.6 12.8 8.2 12.8H3.5M3.5 12.8L5.6 14.5M3.5 12.8L5.6 11" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span>循环放映</span>
+          </button>
+
           <button
             type="button"
             className={`univer-slides-presenter-btn${mode === 'presenter' ? ' is-active' : ''}`}
@@ -345,6 +548,95 @@ export const SlidesPresenterModal: React.FC<ISlidesPresenterViewProps> = (props)
               dangerouslySetInnerHTML={{ __html: currentSvg }}
             />
 
+            {/* Interactive Action Hotspots & Live HTML5 Video/Audio Media Overlay */}
+            {!morphFrameSlide && (
+              <div className="univer-slides-presenter-interactive-layer">
+                {filteredSlide.elementOrder.map((elId) => {
+                  const el = filteredSlide.elements[elId];
+                  if (!el || el.hidden) return null;
+                  const isMedia = el.type === 'video' || el.type === 'audio';
+                  const hasAction = Boolean(el.action && el.action.type !== 'none');
+                  if (!isMedia && !hasAction) return null;
+
+                  const posStyle: React.CSSProperties = {
+                    position: 'absolute',
+                    left: `${(el.x / slideW) * 100}%`,
+                    top: `${(el.y / slideH) * 100}%`,
+                    width: `${(el.width / slideW) * 100}%`,
+                    height: `${(el.height / slideH) * 100}%`,
+                    transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                  };
+
+                  if (isMedia) {
+                    const mediaEl = el as ISlideMediaElement;
+                    const mediaSrc =
+                      mediaEl.src &&
+                      (mediaEl.startTimeSec !== undefined || mediaEl.endTimeSec !== undefined)
+                        ? `${mediaEl.src}#t=${mediaEl.startTimeSec ?? 0}${mediaEl.endTimeSec !== undefined ? `,${mediaEl.endTimeSec}` : ''}`
+                        : mediaEl.src;
+
+                    return (
+                      <div
+                        key={`media-${el.id}`}
+                        className="univer-slides-presenter-media-slot"
+                        style={posStyle}
+                        onMouseDown={(ev) => ev.stopPropagation()}
+                        onClick={(ev) => ev.stopPropagation()}
+                      >
+                        {mediaEl.type === 'video' ? (
+                          <video
+                            controls={showMediaControls}
+                            autoPlay={mediaEl.autoPlay}
+                            loop={mediaEl.loop}
+                            muted={mediaEl.muted}
+                            poster={mediaEl.poster}
+                            src={mediaSrc || undefined}
+                            style={{ width: '100%', height: '100%', objectFit: 'contain', backgroundColor: '#0f172a' }}
+                          />
+                        ) : (
+                          <div className="univer-slides-presenter-audio-wrap">
+                            <audio
+                              controls={showMediaControls}
+                              autoPlay={mediaEl.autoPlay}
+                              loop={mediaEl.loop}
+                              muted={mediaEl.muted}
+                              src={mediaSrc || undefined}
+                              style={{ width: '100%' }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  if (hasAction && toolMode === 'pointer') {
+                    return (
+                      <div
+                        key={`act-${el.id}`}
+                        role="button"
+                        tabIndex={0}
+                        className="univer-slides-presenter-action-hotspot"
+                        title={el.action?.tooltip || ''}
+                        style={posStyle}
+                        onMouseDown={(ev) => ev.stopPropagation()}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          if (el.action) executeElementAction(el.action);
+                        }}
+                        onMouseEnter={() => {
+                          if (el.action?.trigger === 'hover') {
+                            executeElementAction(el.action);
+                          }
+                        }}
+                      />
+                    );
+                  }
+
+                  return null;
+                })}
+              </div>
+            )}
+
             {/* Live Ink & Laser Pointer SVG Overlay */}
             <svg
               className="univer-slides-ink-overlay"
@@ -395,7 +687,7 @@ export const SlidesPresenterModal: React.FC<ISlidesPresenterViewProps> = (props)
             <button
               type="button"
               className="univer-slides-presenter-btn"
-              disabled={clampedIdx <= 0}
+              disabled={clampedIdx <= 0 && !loopContinuously}
               onClick={goPrev}
             >
               上一页
@@ -409,7 +701,11 @@ export const SlidesPresenterModal: React.FC<ISlidesPresenterViewProps> = (props)
             <button
               type="button"
               className="univer-slides-presenter-btn"
-              disabled={clampedIdx >= effectiveSlides.length - 1 && animStep >= clickAnimations.length}
+              disabled={
+                !loopContinuously &&
+                clampedIdx >= effectiveSlides.length - 1 &&
+                animStep >= clickAnimations.length
+              }
               onClick={goNext}
             >
               下一页
@@ -475,9 +771,7 @@ export const SlidesPresenterModal: React.FC<ISlidesPresenterViewProps> = (props)
                 type="button"
                 className={`univer-slides-jump-item${idx === clampedIdx ? ' is-active' : ''}`}
                 onClick={() => {
-                  setSlideIdx(idx);
-                  selectionService.setPresenterSlideIndex(idx);
-                  setAnimStep(999);
+                  navigateToSlideIndex(idx, false);
                   setJumpGridOpen(false);
                 }}
               >

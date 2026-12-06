@@ -8,7 +8,8 @@ export type BaseModalType =
   | 'addField'
   | 'addView'
   | 'addWidget'
-  | 'linkPicker';
+  | 'linkPicker'
+  | 'automationBuilder';
 
 export interface ILinkPickerSession {
   tableId: string;
@@ -24,6 +25,7 @@ export interface IBaseSelectionState {
   searchQuery: string;
   activeModal: BaseModalType;
   linkPickerSession: ILinkPickerSession | null;
+  editingAutomationRuleId: string | null;
   lastToastMessage: string | null;
 }
 
@@ -37,6 +39,7 @@ export interface IBaseSelectionService {
   setSearchQuery(query: string): void;
   openModal(modal: BaseModalType): void;
   openLinkPicker(session: ILinkPickerSession | null): void;
+  openAutomationBuilder(ruleId?: string | null): void;
   notifyToast(message: string | null): void;
 }
 
@@ -51,6 +54,7 @@ export class BaseSelectionService extends Disposable implements IBaseSelectionSe
     searchQuery: '',
     activeModal: null,
     linkPickerSession: null,
+    editingAutomationRuleId: null,
     lastToastMessage: null,
   });
 
@@ -103,6 +107,7 @@ export class BaseSelectionService extends Disposable implements IBaseSelectionSe
       ...this.getState(),
       activeModal: modal,
       ...(modal !== 'linkPicker' ? { linkPickerSession: null } : {}),
+      ...(modal !== 'automationBuilder' ? { editingAutomationRuleId: null } : {}),
     });
   }
 
@@ -111,6 +116,16 @@ export class BaseSelectionService extends Disposable implements IBaseSelectionSe
       ...this.getState(),
       activeModal: session ? 'linkPicker' : null,
       linkPickerSession: session,
+      editingAutomationRuleId: null,
+    });
+  }
+
+  openAutomationBuilder(ruleId?: string | null): void {
+    this._state$.next({
+      ...this.getState(),
+      activeModal: 'automationBuilder',
+      linkPickerSession: null,
+      editingAutomationRuleId: ruleId ?? null,
     });
   }
 

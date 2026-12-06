@@ -3,10 +3,13 @@ import { useDependency } from '@univerjs/ui';
 import {
   AddSlideElementCommand,
   countSlideTextMatches,
+  createDefaultSlideElement,
   DeleteSlideElementsCommand,
   FindAndReplaceSlideTextCommand,
   getShapeSvgPath,
   type ISlideElement,
+  type ISlideMediaElement,
+  type ISlidePlaceholderSlot,
   ISlideSelectionService,
   type ISlideShapeElement,
   type ISlideTableElement,
@@ -21,10 +24,13 @@ import {
   type SlideSmartArtLayout,
   type SlideTransitionType,
   UpdateSlideElementsCommand,
+  UpdateSlideLayoutCommand,
+  UpdateSlideMasterCommand,
   UpdateSlidePagePropsCommand,
 } from '@yudaocode/univer-slides';
 import React, { useRef, useState } from 'react';
 import {
+  ExportSlidesImagesOperation,
   ExportSlidesPdfOperation,
   ExportSlidesPptxOperation,
   ImportSlidesPptxOperation,
@@ -104,7 +110,16 @@ export const SlidesCanvasStage: React.FC = () => {
   const { unit, snapshot, selection, activeSlide, activeSlideIndex } = useActiveSlideUnit();
 
   const [openMenu, setOpenMenu] = useState<
-    null | 'shape' | 'connector' | 'chart' | 'smartArt' | 'layout' | 'transition' | 'pdf'
+    | null
+    | 'shape'
+    | 'connector'
+    | 'chart'
+    | 'smartArt'
+    | 'media'
+    | 'layout'
+    | 'transition'
+    | 'pdf'
+    | 'imageExport'
   >(null);
   const [snapGuides, setSnapGuides] = useState<ISnapGuide[]>([]);
   const [findQuery, setFindQuery] = useState('');
@@ -127,10 +142,69 @@ export const SlidesCanvasStage: React.FC = () => {
   const zoom = selection.zoom || 0.85;
   const selectedSet = new Set(selection.selectedElementIds);
 
+  const isMasterMode = Boolean(selection.masterViewOpen);
+  const activeMaster =
+    snapshot.masters.find((m) => m.id === selection.activeMasterId) ?? snapshot.masters[0];
+  const activeLayout = selection.activeLayoutId
+    ? snapshot.layouts.find((l) => l.id === selection.activeLayoutId) ?? null
+    : null;
+  const slideMatchedLayout = snapshot.layouts.find((l) => l.id === activeSlide.layoutId);
+  const slideMaster =
+    (slideMatchedLayout
+      ? snapshot.masters.find((m) => m.id === slideMatchedLayout.masterId)
+      : undefined) ?? snapshot.masters[0];
+
+  const masterElementsList = (isMasterMode ? activeMaster?.masterElements : slideMaster?.masterElements) ?? [];
+  const masterElementsMap: Record<string, ISlideElement> = {};
+  for (const mEl of masterElementsList) {
+    if (mEl) masterElementsMap[mEl.id] = mEl;
+  }
+
+  const buildMediaSrcWithRange = (media: ISlideMediaElement): string => {
+    if (!media.src) return '';
+    if (media.startTimeSec !== undefined || media.endTimeSec !== undefined) {
+      const start = media.startTimeSec ?? 0;
+      const endPart = media.endTimeSec !== undefined ? `,${media.endTimeSec}` : '';
+      return `${media.src}#t=${start}${endPart}`;
+    }
+    return media.src;
+  };
+
+  const updateEditableElement = (targetId: string, patch: Partial<ISlideElement>) => {
+    if (isMasterMode && activeMaster && !activeLayout) {
+      const nextMasterEls = (activeMaster.masterElements ?? []).map((item) =>
+        item.id === targetId ? ({ ...item, ...patch, id: item.id } as ISlideElement) : item
+      );
+      commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+        unitId,
+        masterId: activeMaster.id,
+        patch: { masterElements: nextMasterEls },
+      });
+      return;
+    }
+    commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+      unitId,
+      slideId: activeSlide.id,
+      updates: [{ id: targetId, patch }],
+    });
+  };
+
   const insertElement = (
     elementType: ISlideElement['type'],
     extra?: Partial<ISlideElement>
   ) => {
+    if (isMasterMode && activeMaster && !activeLayout) {
+      const created = createDefaultSlideElement(elementType, extra, snapshot.theme);
+      const nextMasterEls = [...(activeMaster.masterElements ?? []), created];
+      commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+        unitId,
+        masterId: activeMaster.id,
+        patch: { masterElements: nextMasterEls },
+      });
+      selectionService.selectElements([created.id]);
+      setOpenMenu(null);
+      return;
+    }
     commandService.syncExecuteCommand(AddSlideElementCommand.id, {
       unitId,
       slideId: activeSlide.id,
@@ -188,14 +262,16 @@ export const SlidesCanvasStage: React.FC = () => {
 
     const startClientX = e.clientX;
     const startClientY = e.clientY;
-    const movingIds = nextSelected.filter((id) => activeSlide.elements[id] && !activeSlide.elements[id].locked);
+    const activeMap =
+      isMasterMode && !activeLayout ? masterElementsMap : activeSlide.elements;
+    const movingIds = nextSelected.filter((id) => activeMap[id] && !activeMap[id].locked);
     const initialBoxes = new Map<string, { x: number; y: number; w: number; h: number }>();
     for (const id of movingIds) {
-      const el = activeSlide.elements[id];
+      const el = activeMap[id];
       initialBoxes.set(id, { x: el.x, y: el.y, w: el.width, h: el.height });
     }
 
-    const otherElements = Object.values(activeSlide.elements).filter(
+    const otherElements = Object.values(activeMap).filter(
       (el) => !movingIds.includes(el.id) && !el.hidden
     );
 
@@ -243,6 +319,24 @@ export const SlidesCanvasStage: React.FC = () => {
 
       setSnapGuides(guides);
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+
+      if (isMasterMode && activeMaster && !activeLayout) {
+        const nextMasterEls = (activeMaster.masterElements ?? []).map((item) => {
+          const init = initialBoxes.get(item.id);
+          if (!init) return item;
+          return {
+            ...item,
+            x: Math.round(init.x + dx),
+            y: Math.round(init.y + dy),
+          };
+        });
+        commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+          unitId,
+          masterId: activeMaster.id,
+          patch: { masterElements: nextMasterEls },
+        });
+        return;
+      }
 
       commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
         unitId,
@@ -296,20 +390,11 @@ export const SlidesCanvasStage: React.FC = () => {
         ny = orig.y + (orig.h - nh);
       }
 
-      commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId,
-        slideId: activeSlide.id,
-        updates: [
-          {
-            id: el.id,
-            patch: {
-              x: Math.round(nx),
-              y: Math.round(ny),
-              width: Math.round(nw),
-              height: Math.round(nh),
-            },
-          },
-        ],
+      updateEditableElement(el.id, {
+        x: Math.round(nx),
+        y: Math.round(ny),
+        width: Math.round(nw),
+        height: Math.round(nh),
       });
     };
 
@@ -333,11 +418,7 @@ export const SlidesCanvasStage: React.FC = () => {
     const onMove = (ev: MouseEvent) => {
       const angleRad = Math.atan2(ev.clientY - centerY, ev.clientX - centerX);
       const deg = Math.round(((angleRad * 180) / Math.PI + 90 + 360) % 360);
-      commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-        unitId,
-        slideId: activeSlide.id,
-        updates: [{ id: el.id, patch: { rotation: deg } }],
-      });
+      updateEditableElement(el.id, { rotation: deg });
     };
 
     const onUp = () => {
@@ -363,11 +444,50 @@ export const SlidesCanvasStage: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
-  // Compute slide background CSS
-  const bg = activeSlide.background ?? snapshot.masters[0]?.background ?? {
-    type: 'solid',
-    color: snapshot.theme.colors.background,
+  const startLayoutSlotDrag = (e: React.MouseEvent, slot: ISlidePlaceholderSlot) => {
+    if (!activeLayout) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const orig = { x: slot.x, y: slot.y };
+
+    const onMove = (ev: MouseEvent) => {
+      const dx = (ev.clientX - startX) / zoom;
+      const dy = (ev.clientY - startY) / zoom;
+      const nextPlaceholders = activeLayout.placeholders.map((p) =>
+        p.id === slot.id
+          ? { ...p, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy) }
+          : p
+      );
+      commandService.syncExecuteCommand(UpdateSlideLayoutCommand.id, {
+        unitId,
+        layoutId: activeLayout.id,
+        patch: { placeholders: nextPlaceholders },
+      });
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
+
+  // Compute slide or master background CSS
+  const bg = isMasterMode
+    ? activeLayout?.background ??
+      activeMaster?.background ?? {
+        type: 'solid',
+        color: snapshot.theme.colors.background,
+      }
+    : activeSlide.background ??
+      slideMatchedLayout?.background ??
+      slideMaster?.background ?? {
+        type: 'solid',
+        color: snapshot.theme.colors.background,
+      };
   const slideBgStyle: React.CSSProperties =
     bg.type === 'gradient' && bg.gradientFrom && bg.gradientTo
       ? {
@@ -388,14 +508,19 @@ export const SlidesCanvasStage: React.FC = () => {
     ? countSlideTextMatches(snapshot, findQuery, { matchCase })
     : 0;
 
-  const renderElementNode = (el: ISlideElement) => {
+  const renderElementNode = (
+    el: ISlideElement,
+    options?: { readOnlyLayer?: boolean; elementsLookup?: Record<string, ISlideElement> }
+  ) => {
     if (el.hidden) return null;
-    const isSelected = selectedSet.has(el.id);
-    const isEditing = selection.editingElementId === el.id;
+    const readOnlyLayer = Boolean(options?.readOnlyLayer);
+    const elementsLookup = options?.elementsLookup ?? activeSlide.elements;
+    const isSelected = !readOnlyLayer && selectedSet.has(el.id);
+    const isEditing = !readOnlyLayer && selection.editingElementId === el.id;
 
     // Connectors span slide coordinates directly
     if (el.type === 'connector') {
-      const geom = resolveConnectorEndpoints(el, activeSlide.elements);
+      const geom = resolveConnectorEndpoints(el, elementsLookup);
       const markerId = `stage-conn-arrow-${el.id}`;
       return (
         <svg
@@ -496,13 +621,7 @@ export const SlidesCanvasStage: React.FC = () => {
               textAlign: textEl.align ?? 'left',
               color: textEl.color || snapshot.theme.colors.text,
             }}
-            onChange={(ev) =>
-              commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-                unitId,
-                slideId: activeSlide.id,
-                updates: [{ id: textEl.id, patch: { text: ev.target.value } }],
-              })
-            }
+            onChange={(ev) => updateEditableElement(textEl.id, { text: ev.target.value })}
             onBlur={() => selectionService.setEditingElement(null)}
             onKeyDown={(ev) => {
               if (ev.key === 'Escape') selectionService.setEditingElement(null);
@@ -626,13 +745,7 @@ export const SlidesCanvasStage: React.FC = () => {
                 fontWeight: shapeEl.fontWeight ?? 'bold',
                 textAlign: shapeEl.textAlign ?? 'center',
               }}
-              onChange={(ev) =>
-                commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
-                  unitId,
-                  slideId: activeSlide.id,
-                  updates: [{ id: shapeEl.id, patch: { text: ev.target.value } }],
-                })
-              }
+              onChange={(ev) => updateEditableElement(shapeEl.id, { text: ev.target.value })}
               onBlur={() => selectionService.setEditingElement(null)}
             />
           ) : (
@@ -866,25 +979,113 @@ export const SlidesCanvasStage: React.FC = () => {
           </table>
         </div>
       );
+    } else if (el.type === 'video' || el.type === 'audio') {
+      const mediaEl = el as ISlideMediaElement;
+      const resolvedSrc = buildMediaSrcWithRange(mediaEl);
+      if (mediaEl.type === 'video') {
+        content = (
+          <div
+            className="univer-slides-media-box is-video"
+            style={{
+              width: '100%',
+              height: '100%',
+              backgroundColor: '#0f172a',
+              borderRadius: '8px',
+              border: '1px solid #334155',
+              overflow: 'hidden',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
+          >
+            <video
+              controls
+              src={resolvedSrc || undefined}
+              poster={mediaEl.poster}
+              loop={mediaEl.loop}
+              muted={mediaEl.muted}
+              preload="metadata"
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'contain',
+                backgroundColor: '#0f172a',
+              }}
+            />
+          </div>
+        );
+      } else {
+        content = (
+          <div
+            className="univer-slides-media-box is-audio"
+            style={{
+              width: '100%',
+              height: '100%',
+              backgroundColor: '#1e293b',
+              color: '#f8fafc',
+              borderRadius: '10px',
+              border: '1px solid #475569',
+              padding: '6px 10px',
+              boxSizing: 'border-box',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'center',
+              gap: '4px',
+            }}
+          >
+            <div style={{ fontSize: '11px', fontWeight: 600, color: '#cbd5e1' }}>
+              {mediaEl.name || '音频媒体'}
+            </div>
+            <audio
+              controls
+              src={resolvedSrc || undefined}
+              loop={mediaEl.loop}
+              muted={mediaEl.muted}
+              preload="metadata"
+              style={{ width: '100%', height: '28px' }}
+            />
+          </div>
+        );
+      }
     }
+
+    const hasAction = Boolean(el.action && el.action.type !== 'none');
 
     return (
       <div
-        key={el.id}
-        className={`univer-slides-element-box${isSelected ? ' is-selected' : ''}`}
-        style={wrapperStyle}
-        onMouseDown={(ev) => startDragMove(ev, el)}
-        onDoubleClick={(ev) => {
-          ev.stopPropagation();
-          if (el.type === 'text' || el.type === 'shape') {
-            selectionService.selectElements([el.id]);
-            selectionService.setEditingElement(el.id);
-          }
+        key={`${readOnlyLayer ? 'master-' : ''}${el.id}`}
+        className={`univer-slides-element-box${isSelected ? ' is-selected' : ''}${readOnlyLayer ? ' is-master-readonly' : ''}`}
+        style={{
+          ...wrapperStyle,
+          ...(readOnlyLayer ? { pointerEvents: 'none', cursor: 'default' } : {}),
         }}
+        onMouseDown={readOnlyLayer ? undefined : (ev) => startDragMove(ev, el)}
+        onDoubleClick={
+          readOnlyLayer
+            ? undefined
+            : (ev) => {
+                ev.stopPropagation();
+                if (el.type === 'text' || el.type === 'shape') {
+                  selectionService.selectElements([el.id]);
+                  selectionService.setEditingElement(el.id);
+                }
+              }
+        }
       >
         {content}
 
-        {isSelected && !isEditing && !el.locked && (
+        {hasAction && !readOnlyLayer && (
+          <div
+            className="univer-slides-action-indicator"
+            title={el.action?.tooltip || `交互动作: ${el.action?.type}`}
+          >
+            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor">
+              <path d="M6.5 9.5L9.5 6.5M5.5 11.5L4.2 12.8C3.2 13.8 1.7 13.8 0.8 12.8M10.5 4.5L11.8 3.2C12.8 2.2 14.3 2.2 15.2 3.2" strokeWidth="1.5" strokeLinecap="round" />
+              <path d="M9.5 3.5H12.5V6.5" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </div>
+        )}
+
+        {isSelected && !isEditing && !el.locked && !readOnlyLayer && (
           <>
             <div
               className="univer-slides-rotate-handle"
@@ -917,10 +1118,23 @@ export const SlidesCanvasStage: React.FC = () => {
           (e.target as HTMLElement)?.tagName !== 'INPUT' &&
           (e.target as HTMLElement)?.tagName !== 'TEXTAREA'
         ) {
-          commandService.syncExecuteCommand(DeleteSlideElementsCommand.id, {
-            unitId,
-            slideId: activeSlide.id,
-          });
+          if (isMasterMode && activeMaster && !activeLayout) {
+            const delSet = new Set(selection.selectedElementIds);
+            const nextMasterEls = (activeMaster.masterElements ?? []).filter(
+              (mEl) => !delSet.has(mEl.id) || mEl.locked
+            );
+            commandService.syncExecuteCommand(UpdateSlideMasterCommand.id, {
+              unitId,
+              masterId: activeMaster.id,
+              patch: { masterElements: nextMasterEls },
+            });
+            selectionService.selectElements([]);
+          } else if (!isMasterMode) {
+            commandService.syncExecuteCommand(DeleteSlideElementsCommand.id, {
+              unitId,
+              slideId: activeSlide.id,
+            });
+          }
         }
       }}
     >
@@ -1094,6 +1308,48 @@ export const SlidesCanvasStage: React.FC = () => {
             </svg>
             <span>图片</span>
           </button>
+
+          <div className="univer-slides-dropdown-anchor">
+            <button
+              type="button"
+              className="univer-slides-tool-btn"
+              onClick={() => setOpenMenu(openMenu === 'media' ? null : 'media')}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
+                <rect x="2" y="3" width="12" height="10" rx="1.4" strokeWidth="1.3" />
+                <path d="M6.8 5.8L10.4 8L6.8 10.2V5.8Z" fill="currentColor" stroke="none" />
+              </svg>
+              <span>音视频</span>
+            </button>
+            {openMenu === 'media' && (
+              <div className="univer-slides-popover">
+                <button
+                  type="button"
+                  className="univer-slides-popover-item"
+                  onClick={() =>
+                    insertElement('video', {
+                      name: '产品演示视频',
+                      src: 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
+                    } as Partial<ISlideElement>)
+                  }
+                >
+                  插入视频媒体 (Video)
+                </button>
+                <button
+                  type="button"
+                  className="univer-slides-popover-item"
+                  onClick={() =>
+                    insertElement('audio', {
+                      name: '背景解说音频',
+                      src: 'https://interactive-examples.mdn.mozilla.net/media/cc0-audio/t-rex-roar.mp3',
+                    } as Partial<ISlideElement>)
+                  }
+                >
+                  插入音频媒体 (Audio)
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         <span className="univer-slides-toolbar-sep" />
@@ -1166,6 +1422,19 @@ export const SlidesCanvasStage: React.FC = () => {
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            className={`univer-slides-tool-btn${isMasterMode ? ' is-active' : ''}`}
+            onClick={() =>
+              selectionService.setMasterViewOpen(!isMasterMode, {
+                masterId: activeMaster?.id ?? 'master-default',
+                layoutId: null,
+              })
+            }
+          >
+            <span>{isMasterMode ? '退出母版视图' : '编辑母版视图'}</span>
+          </button>
 
           <button
             type="button"
@@ -1242,6 +1511,65 @@ export const SlidesCanvasStage: React.FC = () => {
             )}
           </div>
 
+          <div className="univer-slides-dropdown-anchor">
+            <button
+              type="button"
+              className="univer-slides-tool-btn"
+              onClick={() => setOpenMenu(openMenu === 'imageExport' ? null : 'imageExport')}
+            >
+              <span>导出图片</span>
+            </button>
+            {openMenu === 'imageExport' && (
+              <div className="univer-slides-popover">
+                <button
+                  type="button"
+                  className="univer-slides-popover-item"
+                  onClick={() => {
+                    commandService.executeCommand(ExportSlidesImagesOperation.id, {
+                      unitId,
+                      slideId: activeSlide.id,
+                      format: 'png',
+                      scale: 2,
+                    });
+                    setOpenMenu(null);
+                  }}
+                >
+                  导出当前页 PNG
+                </button>
+                <button
+                  type="button"
+                  className="univer-slides-popover-item"
+                  onClick={() => {
+                    commandService.executeCommand(ExportSlidesImagesOperation.id, {
+                      unitId,
+                      slideId: activeSlide.id,
+                      format: 'jpeg',
+                      scale: 2,
+                    });
+                    setOpenMenu(null);
+                  }}
+                >
+                  导出当前页 JPEG
+                </button>
+                <button
+                  type="button"
+                  className="univer-slides-popover-item"
+                  onClick={() => {
+                    commandService.executeCommand(ExportSlidesImagesOperation.id, {
+                      unitId,
+                      allSlides: true,
+                      format: 'png',
+                      scale: 2,
+                    });
+                    setOpenMenu(null);
+                  }}
+                >
+                  批量导出全部图片
+                </button>
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             className="univer-slides-tool-btn is-accent"
@@ -1268,6 +1596,28 @@ export const SlidesCanvasStage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Master View Mode Banner */}
+      {isMasterMode && (
+        <div className="univer-slides-master-banner">
+          <div className="univer-slides-master-banner-info">
+            <span className="univer-slides-badge is-accent">母版编辑模式</span>
+            <span>
+              当前正在编辑：
+              {activeLayout
+                ? `版式「${activeLayout.name}」占位符布局`
+                : `主母版「${activeMaster?.name ?? '默认母版'}」全局徽标与背景（修改自动级联至所有幻灯片）`}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="univer-slides-primary-btn"
+            onClick={() => selectionService.setMasterViewOpen(false)}
+          >
+            退出母版视图
+          </button>
+        </div>
+      )}
 
       {/* Floating Find & Replace Bar */}
       {selection.findReplaceOpen && (
@@ -1344,17 +1694,67 @@ export const SlidesCanvasStage: React.FC = () => {
               ...slideBgStyle,
             }}
           >
-            {snapshot.masters[0]?.accentBar && (
+            {(isMasterMode ? activeMaster?.accentBar : slideMaster?.accentBar) && (
               <div
                 className="univer-slides-master-bar"
                 style={{ backgroundColor: snapshot.theme.colors.primary }}
               />
             )}
 
-            {activeSlide.elementOrder.map((elId) => {
-              const el = activeSlide.elements[elId];
-              return el ? renderElementNode(el) : null;
-            })}
+            {/* Master View: Editing Master Elements OR Layout Placeholders */}
+            {isMasterMode ? (
+              <>
+                {activeLayout ? (
+                  <>
+                    {(activeMaster?.masterElements ?? []).map((mEl) =>
+                      renderElementNode(mEl, {
+                        readOnlyLayer: true,
+                        elementsLookup: masterElementsMap,
+                      })
+                    )}
+                    {activeLayout.placeholders.map((slot) => (
+                      <div
+                        key={slot.id}
+                        className="univer-slides-layout-slot-box"
+                        style={{
+                          position: 'absolute',
+                          left: `${Math.round((slot.x * slideW) / 960)}px`,
+                          top: `${Math.round((slot.y * slideH) / 540)}px`,
+                          width: `${Math.round((slot.width * slideW) / 960)}px`,
+                          height: `${Math.round((slot.height * slideH) / 540)}px`,
+                        }}
+                        onMouseDown={(ev) => startLayoutSlotDrag(ev, slot)}
+                      >
+                        <span className="univer-slides-layout-slot-tag">{slot.role}</span>
+                        <span>{slot.defaultText || slot.role}</span>
+                      </div>
+                    ))}
+                  </>
+                ) : (
+                  (activeMaster?.masterElements ?? []).map((mEl) =>
+                    renderElementNode(mEl, {
+                      readOnlyLayer: false,
+                      elementsLookup: masterElementsMap,
+                    })
+                  )
+                )}
+              </>
+            ) : (
+              <>
+                {/* Normal Slide View: Render Master global elements behind slide elements */}
+                {(slideMaster?.masterElements ?? []).map((mEl) =>
+                  renderElementNode(mEl, {
+                    readOnlyLayer: true,
+                    elementsLookup: masterElementsMap,
+                  })
+                )}
+
+                {activeSlide.elementOrder.map((elId) => {
+                  const el = activeSlide.elements[elId];
+                  return el ? renderElementNode(el) : null;
+                })}
+              </>
+            )}
 
             {snapGuides.map((g, idx) =>
               g.axis === 'x' ? (
@@ -1372,7 +1772,13 @@ export const SlidesCanvasStage: React.FC = () => {
               )
             )}
 
-            {activeSlide.showSlideNumber !== false && (
+            {(isMasterMode ? activeMaster?.footerText : slideMaster?.footerText) && (
+              <div className="univer-slides-master-footer">
+                {isMasterMode ? activeMaster?.footerText : slideMaster?.footerText}
+              </div>
+            )}
+
+            {!isMasterMode && activeSlide.showSlideNumber !== false && (
               <div className="univer-slides-page-number">{activeSlideIndex + 1}</div>
             )}
           </div>

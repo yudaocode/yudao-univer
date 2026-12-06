@@ -76,6 +76,8 @@
 }
 
 .yudao-boards-tour-group,
+.yudao-boards-workshop-group,
+.yudao-boards-presence-group,
 .yudao-boards-timer-group,
 .yudao-boards-export-group {
   display: flex;
@@ -84,6 +86,8 @@
   flex-shrink: 0;
 }
 
+.yudao-boards-workshop-group,
+.yudao-boards-presence-group,
 .yudao-boards-timer-group,
 .yudao-boards-export-group {
   padding-left: 8px;
@@ -1046,4 +1050,416 @@
   color: #334155;
   font-size: 12px;
   cursor: pointer;
+}
+
+/* Private Brainstorming Privacy Mask, Presence Pills, Voting Leaderboard & Document Tiler */
+.yudao-boards-top-bar {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.yudao-boards-top-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.yudao-boards-collab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px 2px 3px;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.yudao-boards-collab-pill:hover,
+.yudao-boards-collab-pill.is-following {
+  background: #eff6ff;
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+
+.yudao-boards-collab-avatar {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.yudao-boards-collab-follow-tag {
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+.yudao-boards-sticky-card.is-masked {
+  position: relative;
+  overflow: hidden;
+}
+
+.yudao-boards-sticky-privacy-mask {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.52);
+  backdrop-filter: blur(8px);
+  padding: 8px;
+  box-sizing: border-box;
+}
+
+.yudao-boards-sticky-blur-bars {
+  width: 84%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.yudao-boards-sticky-blur-bars span {
+  display: block;
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.14);
+  filter: blur(1.5px);
+}
+
+.yudao-boards-sticky-blur-bars span:last-child {
+  width: 62%;
+}
+
+.yudao-boards-sticky-mask-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.yudao-boards-remote-cursor {
+  position: absolute;
+  z-index: 15;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.yudao-boards-remote-cursor-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+}
+
+.yudao-boards-voting-dialog {
+  width: min(860px, 94vw);
+  max-height: min(680px, 88vh);
+  background: #ffffff;
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.24);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.yudao-boards-voting-config-bar {
+  padding: 12px 18px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+
+.yudao-boards-voting-setup-row {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.yudao-boards-voting-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #475569;
+}
+
+.yudao-boards-voting-field input,
+.yudao-boards-voting-field select {
+  padding: 6px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  font-size: 12px;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.yudao-boards-quota-pills {
+  display: flex;
+  gap: 5px;
+}
+
+.yudao-boards-preset-pill.is-selected {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.yudao-boards-voting-active-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: #eff6ff;
+  border: 1px solid #93c5fd;
+}
+
+.yudao-boards-voting-active-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  color: #1e3a8a;
+}
+
+.yudao-boards-quota-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.yudao-boards-voting-leaderboard {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.yudao-boards-rank-list {
+  padding: 12px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.yudao-boards-rank-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.yudao-boards-rank-row.is-top-rank {
+  border-color: #bfdbfe;
+  background: #f8fbff;
+}
+
+.yudao-boards-rank-num {
+  min-width: 28px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #64748b;
+}
+
+.yudao-boards-rank-num.is-rank-1 {
+  color: #d97706;
+}
+
+.yudao-boards-rank-num.is-rank-2 {
+  color: #2563eb;
+}
+
+.yudao-boards-rank-num.is-rank-3 {
+  color: #059669;
+}
+
+.yudao-boards-rank-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1.5px solid;
+  flex-shrink: 0;
+}
+
+.yudao-boards-rank-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.yudao-boards-rank-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.yudao-boards-rank-text {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yudao-boards-rank-frame-tag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.yudao-boards-rank-bar-track {
+  height: 7px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  overflow: hidden;
+}
+
+.yudao-boards-rank-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #3b82f6 0%, #2563eb 100%);
+  transition: width 0.2s ease;
+}
+
+.yudao-boards-rank-score {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  min-width: 44px;
+  justify-content: flex-end;
+  color: #1d4ed8;
+}
+
+.yudao-boards-rank-score strong {
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.yudao-boards-rank-score span {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.yudao-boards-rank-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.yudao-boards-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.yudao-boards-mini-btn.is-primary {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.yudao-boards-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.yudao-boards-doc-import-dialog {
+  width: min(560px, 92vw);
+  background: #ffffff;
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.24);
+  overflow: hidden;
+}
+
+.yudao-boards-doc-import-body {
+  padding: 16px 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.yudao-boards-doc-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #475569;
+}
+
+.yudao-boards-doc-options {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.yudao-boards-upload-dropzone {
+  padding: 26px 18px;
+  border: 1.8px dashed #93c5fd;
+  border-radius: 12px;
+  background: #f8fbff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  color: #1d4ed8;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.yudao-boards-upload-dropzone:hover {
+  background: #eff6ff;
+  border-color: #2563eb;
+}
+
+.yudao-boards-upload-dropzone span {
+  font-size: 11.5px;
+  color: #64748b;
 }

@@ -594,6 +594,83 @@
   pointer-events: none;
 }
 
+.univer-slides-master-footer {
+  position: absolute;
+  left: 20px;
+  bottom: 12px;
+  font-size: 11px;
+  color: #64748b;
+  pointer-events: none;
+}
+
+.univer-slides-master-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 14px;
+  background: #eff6ff;
+  border-bottom: 1px solid #93c5fd;
+  color: #1e3a8a;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.univer-slides-master-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.univer-slides-master-layout-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 2px solid #cbd5e1;
+}
+
+.univer-slides-layout-slot-box {
+  border: 1.5px dashed #3b82f6;
+  border-radius: 6px;
+  background: rgba(59, 130, 246, 0.06);
+  color: #1d4ed8;
+  padding: 8px 10px;
+  box-sizing: border-box;
+  cursor: move;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.univer-slides-layout-slot-tag {
+  align-self: flex-start;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.univer-slides-action-indicator {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: rgba(37, 99, 235, 0.9);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 6;
+}
+
 /* Speaker Notes Pane */
 .univer-slides-notes-pane {
   background: #ffffff;
@@ -1089,6 +1166,47 @@
   width: 100%;
   height: 100%;
   pointer-events: none;
+}
+
+.univer-slides-presenter-interactive-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.univer-slides-presenter-action-hotspot {
+  pointer-events: auto;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: box-shadow 0.15s ease;
+}
+
+.univer-slides-presenter-action-hotspot:hover {
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.65);
+}
+
+.univer-slides-presenter-media-slot {
+  pointer-events: auto;
+  border-radius: 6px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.univer-slides-presenter-audio-wrap {
+  width: 100%;
+  height: 100%;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
 }
 
 .univer-slides-presenter-nav {

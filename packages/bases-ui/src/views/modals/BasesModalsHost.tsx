@@ -18,6 +18,7 @@ import {
   BaseUploadIcon,
 } from '../../icons/base-icons';
 import { useActiveBaseWorkspace } from '../hooks/useActiveBaseUnit';
+import { AutomationBuilderModal } from './AutomationBuilderModal';
 
 function triggerBrowserDownload(
   content: Uint8Array | string,
@@ -331,6 +332,11 @@ export const BasesModalsHost: React.FC = () => {
         </div>
       </div>
     );
+  }
+
+  // 4. Visual Multi-Step Automation Builder Modal
+  if (selectionState.activeModal === 'automationBuilder') {
+    return <AutomationBuilderModal />;
   }
 
   return null;

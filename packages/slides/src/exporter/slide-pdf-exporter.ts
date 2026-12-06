@@ -37,6 +37,7 @@ import {
 } from '../template/slide-template-engine';
 import {
   type ISlideChartElement,
+  type ISlideElement,
   type ISlidePage,
   type ISlideSmartArtElement,
   type ISlideTheme,
@@ -556,6 +557,343 @@ function renderSmartArtOntoPdf(
   });
 }
 
+async function renderSingleElementOntoPdf(
+  page: PDFPage,
+  ctx: IPdfRenderContext,
+  el: ISlideElement,
+  elementsMap: Record<string, ISlideElement>,
+  theme: ISlideTheme,
+  tf: ISlideFrameTransform
+): Promise<void> {
+  if (!el || el.hidden) return;
+  const m = createCoordinateMapper(tf);
+
+  if (el.type === 'shape') {
+    const fillCol = parseColorRgb(el.gradientFrom || el.fillColor, parseColorRgb(theme.colors.accent1));
+    const strokeCol = el.strokeWidth > 0 ? parseColorRgb(el.strokeColor) : null;
+    if (el.shapeType === 'ellipse') {
+      page.drawEllipse({
+        x: m.x(el.x + el.width / 2),
+        y: m.y(el.y + el.height / 2),
+        xScale: m.len(el.width / 2),
+        yScale: m.len(el.height / 2),
+        color: rgb(fillCol.r, fillCol.g, fillCol.b),
+        ...(strokeCol ? { borderColor: rgb(strokeCol.r, strokeCol.g, strokeCol.b), borderWidth: m.len(el.strokeWidth) } : {}),
+      });
+    } else if (el.shapeType === 'rect' || el.shapeType === 'roundRect') {
+      page.drawRectangle({
+        x: m.x(el.x),
+        y: m.rectY(el.y, el.height),
+        width: m.len(el.width),
+        height: m.len(el.height),
+        color: rgb(fillCol.r, fillCol.g, fillCol.b),
+        ...(strokeCol ? { borderColor: rgb(strokeCol.r, strokeCol.g, strokeCol.b), borderWidth: m.len(el.strokeWidth) } : {}),
+      });
+    } else {
+      const localPts = getShapePolygonPoints(el.shapeType, el.width, el.height);
+      const pdfPts = localPts.map((p) => ({ x: m.x(el.x + p.x), y: m.y(el.y + p.y) }));
+      drawPolygonPdf(page, pdfPts, fillCol, strokeCol, m.len(el.strokeWidth));
+    }
+
+    if (el.text) {
+      const lines = el.text.split('\n');
+      const fs = el.fontSize ?? 15;
+      const totalTextH = lines.length * fs * 1.25;
+      const startY = el.y + (el.height - totalTextH) / 2 + fs * 0.9;
+      const tCol = parseColorRgb(el.textColor, { r: 1, g: 1, b: 1 });
+      lines.forEach((ln, idx) => {
+        drawSafeTextLine(
+          page,
+          ctx,
+          ln,
+          m.x(el.x + el.width / 2),
+          m.y(startY + idx * fs * 1.25),
+          m.len(fs),
+          tCol,
+          el.fontWeight === 'bold',
+          'center'
+        );
+      });
+    }
+  } else if (el.type === 'connector') {
+    const geom = resolveConnectorEndpoints(el, elementsMap);
+    const sCol = parseColorRgb(el.strokeColor, parseColorRgb(theme.colors.accent1));
+    const thick = Math.max(0.8, m.len(el.strokeWidth || 2));
+    if (el.connectorType === 'elbow') {
+      page.drawLine({ start: { x: m.x(geom.x1), y: m.y(geom.y1) }, end: { x: m.x(geom.midX), y: m.y(geom.y1) }, thickness: thick, color: rgb(sCol.r, sCol.g, sCol.b) });
+      page.drawLine({ start: { x: m.x(geom.midX), y: m.y(geom.y1) }, end: { x: m.x(geom.midX), y: m.y(geom.y2) }, thickness: thick, color: rgb(sCol.r, sCol.g, sCol.b) });
+      page.drawLine({ start: { x: m.x(geom.midX), y: m.y(geom.y2) }, end: { x: m.x(geom.x2), y: m.y(geom.y2) }, thickness: thick, color: rgb(sCol.r, sCol.g, sCol.b) });
+    } else {
+      page.drawLine({ start: { x: m.x(geom.x1), y: m.y(geom.y1) }, end: { x: m.x(geom.x2), y: m.y(geom.y2) }, thickness: thick, color: rgb(sCol.r, sCol.g, sCol.b) });
+    }
+    if (el.endArrow) {
+      const aLen = 7;
+      const a1 = geom.endAngleRad + Math.PI * 0.82;
+      const a2 = geom.endAngleRad - Math.PI * 0.82;
+      drawPolygonPdf(
+        page,
+        [
+          { x: m.x(geom.x2), y: m.y(geom.y2) },
+          { x: m.x(geom.x2 + aLen * Math.cos(a1)), y: m.y(geom.y2 + aLen * Math.sin(a1)) },
+          { x: m.x(geom.x2 + aLen * Math.cos(a2)), y: m.y(geom.y2 + aLen * Math.sin(a2)) },
+        ],
+        sCol,
+        null,
+        0
+      );
+    }
+    if (el.label) {
+      drawSafeTextLine(
+        page,
+        ctx,
+        el.label,
+        m.x(geom.midX),
+        m.y(geom.midY - 5),
+        m.len(10),
+        parseColorRgb(el.labelColor || el.strokeColor),
+        false,
+        'center'
+      );
+    }
+  } else if (el.type === 'text') {
+    if (el.fillColor) {
+      const fCol = parseColorRgb(el.fillColor, { r: 1, g: 1, b: 1 });
+      page.drawRectangle({
+        x: m.x(el.x),
+        y: m.rectY(el.y, el.height),
+        width: m.len(el.width),
+        height: m.len(el.height),
+        color: rgb(fCol.r, fCol.g, fCol.b),
+        ...(el.strokeColor && (el.strokeWidth ?? 0) > 0
+          ? {
+              borderColor: rgb(
+                parseColorRgb(el.strokeColor).r,
+                parseColorRgb(el.strokeColor).g,
+                parseColorRgb(el.strokeColor).b
+              ),
+              borderWidth: m.len(el.strokeWidth ?? 1),
+            }
+          : {}),
+      });
+    }
+
+    const fs = el.fontSize ?? 18;
+    const lh = fs * (el.lineHeight ?? 1.35);
+    const lines = (el.text || '').split('\n');
+    const pad = el.paddingPt ?? 6;
+    const totalH = lines.length * lh;
+    const startSy =
+      el.verticalAlign === 'middle'
+        ? el.y + (el.height - totalH) / 2 + fs * 0.88
+        : el.verticalAlign === 'bottom'
+          ? el.y + el.height - totalH - pad + fs * 0.88
+          : el.y + pad + fs * 0.92;
+    const textCol = parseColorRgb(
+      el.wordArt?.enabled ? el.wordArt.gradientFrom : el.color || theme.colors.text
+    );
+    const align = el.align === 'center' ? 'center' : el.align === 'right' ? 'right' : 'left';
+    const anchorX =
+      align === 'center'
+        ? el.x + el.width / 2
+        : align === 'right'
+          ? el.x + el.width - pad
+          : el.x + pad;
+    const isBold =
+      el.fontWeight === 'bold' || (typeof el.fontWeight === 'number' && el.fontWeight >= 600);
+
+    lines.forEach((line, idx) => {
+      const prefix = el.bullet ? (el.bullet === 'number' ? `${idx + 1}. ` : '• ') : '';
+      drawSafeTextLine(
+        page,
+        ctx,
+        prefix + line,
+        m.x(anchorX),
+        m.y(startSy + idx * lh),
+        m.len(fs),
+        textCol,
+        isBold,
+        align
+      );
+    });
+  } else if (el.type === 'table') {
+    const borderCol = parseColorRgb(el.borderColor || '#cbd5e1');
+    let curY = el.y;
+    for (let r = 0; r < el.rows; r++) {
+      const rh = el.rowHeights[r] ?? el.height / Math.max(1, el.rows);
+      let curX = el.x;
+      const isHeader = el.headerRow !== false && r === 0;
+      for (let c = 0; c < el.cols; c++) {
+        const cw = el.colWidths[c] ?? el.width / Math.max(1, el.cols);
+        const cell = el.cells[r]?.[c];
+        if (!cell?.mergedInto) {
+          const bgCol = parseColorRgb(
+            cell?.bg ||
+              (isHeader
+                ? el.headerBg || theme.colors.primary
+                : r % 2 === 1
+                  ? el.zebraBg || '#f8fafc'
+                  : '#ffffff')
+          );
+          const fgCol = parseColorRgb(
+            cell?.color || (isHeader ? el.headerColor || '#ffffff' : theme.colors.text)
+          );
+          page.drawRectangle({
+            x: m.x(curX),
+            y: m.rectY(curY, rh),
+            width: m.len(cw),
+            height: m.len(rh),
+            color: rgb(bgCol.r, bgCol.g, bgCol.b),
+            borderColor: rgb(borderCol.r, borderCol.g, borderCol.b),
+            borderWidth: Math.max(0.4, m.len(0.75)),
+          });
+          if (cell?.text) {
+            const cellAlign = cell.align ?? 'left';
+            const tx =
+              cellAlign === 'center'
+                ? curX + cw / 2
+                : cellAlign === 'right'
+                  ? curX + cw - 8
+                  : curX + 8;
+            const cfs = cell.fontSize ?? 11;
+            drawSafeTextLine(
+              page,
+              ctx,
+              cell.text,
+              m.x(tx),
+              m.y(curY + rh / 2 + cfs * 0.35),
+              m.len(cfs),
+              fgCol,
+              Boolean(cell.bold || isHeader),
+              cellAlign
+            );
+          }
+        }
+        curX += cw;
+      }
+      curY += rh;
+    }
+  } else if (el.type === 'chart') {
+    renderVectorChartOntoPdf(page, ctx, el, theme, tf);
+  } else if (el.type === 'smartArt') {
+    renderSmartArtOntoPdf(page, ctx, el, theme, tf);
+  } else if (el.type === 'image' && el.src.startsWith('data:image/')) {
+    try {
+      const comma = el.src.indexOf(',');
+      const header = el.src.slice(0, comma);
+      const b64 = el.src.slice(comma + 1);
+      const bytes =
+        typeof Buffer !== 'undefined'
+          ? new Uint8Array(Buffer.from(b64, 'base64'))
+          : Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+      if (header.includes('png')) {
+        const img = await ctx.pdfDoc.embedPng(bytes);
+        page.drawImage(img, {
+          x: m.x(el.x),
+          y: m.rectY(el.y, el.height),
+          width: m.len(el.width),
+          height: m.len(el.height),
+        });
+      } else if (header.includes('jpeg') || header.includes('jpg')) {
+        const img = await ctx.pdfDoc.embedJpg(bytes);
+        page.drawImage(img, {
+          x: m.x(el.x),
+          y: m.rectY(el.y, el.height),
+          width: m.len(el.width),
+          height: m.len(el.height),
+        });
+      }
+    } catch {
+      // Ignore unsupported inline image formats gracefully
+    }
+  } else if (el.type === 'codeBlock') {
+    page.drawRectangle({
+      x: m.x(el.x),
+      y: m.rectY(el.y, el.height),
+      width: m.len(el.width),
+      height: m.len(el.height),
+      color: rgb(0.06, 0.09, 0.16),
+    });
+    el.code.split('\n').slice(0, 12).forEach((ln, idx) => {
+      drawSafeTextLine(
+        page,
+        ctx,
+        ln,
+        m.x(el.x + 12),
+        m.y(el.y + 24 + idx * 15),
+        m.len(el.fontSize ?? 11),
+        { r: 0.89, g: 0.91, b: 0.94 },
+        false,
+        'left'
+      );
+    });
+  } else if (el.type === 'sheetEmbed') {
+    page.drawRectangle({
+      x: m.x(el.x),
+      y: m.rectY(el.y, el.height),
+      width: m.len(el.width),
+      height: m.len(el.height),
+      color: rgb(1, 1, 1),
+      borderColor: rgb(0.06, 0.72, 0.5),
+      borderWidth: m.len(1),
+    });
+    if (el.title) {
+      drawSafeTextLine(
+        page,
+        ctx,
+        el.title,
+        m.x(el.x + 10),
+        m.y(el.y + 18),
+        m.len(12),
+        parseColorRgb(el.accentColor || '#059669'),
+        true,
+        'left'
+      );
+    }
+  } else if (el.type === 'video' || el.type === 'audio') {
+    const accentCol = parseColorRgb(theme.colors.accent1);
+    page.drawRectangle({
+      x: m.x(el.x),
+      y: m.rectY(el.y, el.height),
+      width: m.len(el.width),
+      height: m.len(el.height),
+      color: el.type === 'video' ? rgb(0.06, 0.09, 0.16) : rgb(0.12, 0.16, 0.23),
+      borderColor: rgb(0.28, 0.33, 0.41),
+      borderWidth: Math.max(0.6, m.len(1)),
+    });
+    const cx = el.type === 'video' ? el.x + el.width / 2 : el.x + 28;
+    const cy = el.y + el.height / 2;
+    const r = el.type === 'video' ? Math.min(20, Math.min(el.width, el.height) * 0.15) : 13;
+    page.drawCircle({
+      x: m.x(cx),
+      y: m.y(cy),
+      size: m.len(r),
+      color: rgb(accentCol.r, accentCol.g, accentCol.b),
+    });
+    drawPolygonPdf(
+      page,
+      [
+        { x: m.x(cx - r * 0.3), y: m.y(cy - r * 0.42) },
+        { x: m.x(cx - r * 0.3), y: m.y(cy + r * 0.42) },
+        { x: m.x(cx + r * 0.46), y: m.y(cy) },
+      ],
+      { r: 1, g: 1, b: 1 },
+      null,
+      0
+    );
+    drawSafeTextLine(
+      page,
+      ctx,
+      el.name || (el.type === 'video' ? '视频媒体 (VIDEO)' : '音频媒体 (AUDIO)'),
+      m.x(el.type === 'video' ? el.x + 12 : cx + r + 10),
+      m.y(el.type === 'video' ? el.y + el.height - 10 : cy + 4),
+      m.len(10.5),
+      { r: 0.92, g: 0.95, b: 0.98 },
+      true,
+      'left'
+    );
+  }
+}
+
 async function renderSlideOntoPdfFrame(
   page: PDFPage,
   ctx: IPdfRenderContext,
@@ -568,9 +906,17 @@ async function renderSlideOntoPdfFrame(
   const slideW = snapshot.slideSize.widthPt || 960;
   const slideH = snapshot.slideSize.heightPt || 540;
   const theme = snapshot.theme ?? SLIDE_THEME_PRESETS[0];
+  const matchedLayout = snapshot.layouts?.find((l) => l.id === slide.layoutId);
+  const master =
+    (matchedLayout
+      ? snapshot.masters.find((ms) => ms.id === matchedLayout.masterId)
+      : undefined) ?? snapshot.masters[0];
 
   // Background
-  const bg = slide.background ?? snapshot.masters[0]?.background ?? { type: 'solid', color: theme.colors.background };
+  const bg =
+    slide.background ??
+    matchedLayout?.background ??
+    master?.background ?? { type: 'solid', color: theme.colors.background };
   if (bg.type === 'gradient' && bg.gradientFrom && bg.gradientTo) {
     const c1 = parseColorRgb(bg.gradientFrom);
     const c2 = parseColorRgb(bg.gradientTo);
@@ -597,7 +943,7 @@ async function renderSlideOntoPdfFrame(
     });
   }
 
-  if (snapshot.masters[0]?.accentBar) {
+  if (master?.accentBar) {
     const pCol = parseColorRgb(theme.colors.primary);
     page.drawRectangle({
       x: m.x(0),
@@ -608,293 +954,48 @@ async function renderSlideOntoPdfFrame(
     });
   }
 
-  // Elements in layer order
+  // Master global elements behind slide elements
+  if (master?.masterElements && master.masterElements.length > 0) {
+    const masterMap: Record<string, ISlideElement> = {};
+    for (const mEl of master.masterElements) {
+      if (mEl) masterMap[mEl.id] = mEl;
+    }
+    for (const mEl of master.masterElements) {
+      await renderSingleElementOntoPdf(page, ctx, mEl, masterMap, theme, tf);
+    }
+  }
+
+  // Optional layout elements behind slide elements
+  if (matchedLayout?.layoutElements && matchedLayout.layoutElements.length > 0) {
+    const layoutMap: Record<string, ISlideElement> = {};
+    for (const lEl of matchedLayout.layoutElements) {
+      if (lEl) layoutMap[lEl.id] = lEl;
+    }
+    for (const lEl of matchedLayout.layoutElements) {
+      await renderSingleElementOntoPdf(page, ctx, lEl, layoutMap, theme, tf);
+    }
+  }
+
+  // Slide elements in layer order
   for (const elId of slide.elementOrder) {
     const el = slide.elements[elId];
     if (!el || el.hidden) continue;
+    await renderSingleElementOntoPdf(page, ctx, el, slide.elements, theme, tf);
+  }
 
-    if (el.type === 'shape') {
-      const fillCol = parseColorRgb(el.gradientFrom || el.fillColor, parseColorRgb(theme.colors.accent1));
-      const strokeCol = el.strokeWidth > 0 ? parseColorRgb(el.strokeColor) : null;
-      if (el.shapeType === 'ellipse') {
-        page.drawEllipse({
-          x: m.x(el.x + el.width / 2),
-          y: m.y(el.y + el.height / 2),
-          xScale: m.len(el.width / 2),
-          yScale: m.len(el.height / 2),
-          color: rgb(fillCol.r, fillCol.g, fillCol.b),
-          ...(strokeCol ? { borderColor: rgb(strokeCol.r, strokeCol.g, strokeCol.b), borderWidth: m.len(el.strokeWidth) } : {}),
-        });
-      } else if (el.shapeType === 'rect' || el.shapeType === 'roundRect') {
-        page.drawRectangle({
-          x: m.x(el.x),
-          y: m.rectY(el.y, el.height),
-          width: m.len(el.width),
-          height: m.len(el.height),
-          color: rgb(fillCol.r, fillCol.g, fillCol.b),
-          ...(strokeCol ? { borderColor: rgb(strokeCol.r, strokeCol.g, strokeCol.b), borderWidth: m.len(el.strokeWidth) } : {}),
-        });
-      } else {
-        const localPts = getShapePolygonPoints(el.shapeType, el.width, el.height);
-        const pdfPts = localPts.map((p) => ({ x: m.x(el.x + p.x), y: m.y(el.y + p.y) }));
-        drawPolygonPdf(page, pdfPts, fillCol, strokeCol, m.len(el.strokeWidth));
-      }
-
-      if (el.text) {
-        const lines = el.text.split('\n');
-        const fs = el.fontSize ?? 15;
-        const totalTextH = lines.length * fs * 1.25;
-        const startY = el.y + (el.height - totalTextH) / 2 + fs * 0.9;
-        const tCol = parseColorRgb(el.textColor, { r: 1, g: 1, b: 1 });
-        lines.forEach((ln, idx) => {
-          drawSafeTextLine(
-            page,
-            ctx,
-            ln,
-            m.x(el.x + el.width / 2),
-            m.y(startY + idx * fs * 1.25),
-            m.len(fs),
-            tCol,
-            el.fontWeight === 'bold',
-            'center'
-          );
-        });
-      }
-    } else if (el.type === 'connector') {
-      const geom = resolveConnectorEndpoints(el, slide.elements);
-      const sCol = parseColorRgb(el.strokeColor, parseColorRgb(theme.colors.accent1));
-      const thick = Math.max(0.8, m.len(el.strokeWidth || 2));
-      if (el.connectorType === 'elbow') {
-        page.drawLine({ start: { x: m.x(geom.x1), y: m.y(geom.y1) }, end: { x: m.x(geom.midX), y: m.y(geom.y1) }, thickness: thick, color: rgb(sCol.r, sCol.g, sCol.b) });
-        page.drawLine({ start: { x: m.x(geom.midX), y: m.y(geom.y1) }, end: { x: m.x(geom.midX), y: m.y(geom.y2) }, thickness: thick, color: rgb(sCol.r, sCol.g, sCol.b) });
-        page.drawLine({ start: { x: m.x(geom.midX), y: m.y(geom.y2) }, end: { x: m.x(geom.x2), y: m.y(geom.y2) }, thickness: thick, color: rgb(sCol.r, sCol.g, sCol.b) });
-      } else {
-        page.drawLine({ start: { x: m.x(geom.x1), y: m.y(geom.y1) }, end: { x: m.x(geom.x2), y: m.y(geom.y2) }, thickness: thick, color: rgb(sCol.r, sCol.g, sCol.b) });
-      }
-      if (el.endArrow) {
-        const aLen = 7;
-        const a1 = geom.endAngleRad + Math.PI * 0.82;
-        const a2 = geom.endAngleRad - Math.PI * 0.82;
-        drawPolygonPdf(
-          page,
-          [
-            { x: m.x(geom.x2), y: m.y(geom.y2) },
-            { x: m.x(geom.x2 + aLen * Math.cos(a1)), y: m.y(geom.y2 + aLen * Math.sin(a1)) },
-            { x: m.x(geom.x2 + aLen * Math.cos(a2)), y: m.y(geom.y2 + aLen * Math.sin(a2)) },
-          ],
-          sCol,
-          null,
-          0
-        );
-      }
-      if (el.label) {
-        drawSafeTextLine(
-          page,
-          ctx,
-          el.label,
-          m.x(geom.midX),
-          m.y(geom.midY - 5),
-          m.len(10),
-          parseColorRgb(el.labelColor || el.strokeColor),
-          false,
-          'center'
-        );
-      }
-    } else if (el.type === 'text') {
-      if (el.fillColor) {
-        const fCol = parseColorRgb(el.fillColor, { r: 1, g: 1, b: 1 });
-        page.drawRectangle({
-          x: m.x(el.x),
-          y: m.rectY(el.y, el.height),
-          width: m.len(el.width),
-          height: m.len(el.height),
-          color: rgb(fCol.r, fCol.g, fCol.b),
-          ...(el.strokeColor && (el.strokeWidth ?? 0) > 0
-            ? {
-                borderColor: rgb(
-                  parseColorRgb(el.strokeColor).r,
-                  parseColorRgb(el.strokeColor).g,
-                  parseColorRgb(el.strokeColor).b
-                ),
-                borderWidth: m.len(el.strokeWidth ?? 1),
-              }
-            : {}),
-        });
-      }
-
-      const fs = el.fontSize ?? 18;
-      const lh = fs * (el.lineHeight ?? 1.35);
-      const lines = (el.text || '').split('\n');
-      const pad = el.paddingPt ?? 6;
-      const totalH = lines.length * lh;
-      const startSy =
-        el.verticalAlign === 'middle'
-          ? el.y + (el.height - totalH) / 2 + fs * 0.88
-          : el.verticalAlign === 'bottom'
-            ? el.y + el.height - totalH - pad + fs * 0.88
-            : el.y + pad + fs * 0.92;
-      const textCol = parseColorRgb(
-        el.wordArt?.enabled ? el.wordArt.gradientFrom : el.color || theme.colors.text
-      );
-      const align = el.align === 'center' ? 'center' : el.align === 'right' ? 'right' : 'left';
-      const anchorX =
-        align === 'center'
-          ? el.x + el.width / 2
-          : align === 'right'
-            ? el.x + el.width - pad
-            : el.x + pad;
-      const isBold =
-        el.fontWeight === 'bold' || (typeof el.fontWeight === 'number' && el.fontWeight >= 600);
-
-      lines.forEach((line, idx) => {
-        const prefix = el.bullet ? (el.bullet === 'number' ? `${idx + 1}. ` : '• ') : '';
-        drawSafeTextLine(
-          page,
-          ctx,
-          prefix + line,
-          m.x(anchorX),
-          m.y(startSy + idx * lh),
-          m.len(fs),
-          textCol,
-          isBold,
-          align
-        );
-      });
-    } else if (el.type === 'table') {
-      const borderCol = parseColorRgb(el.borderColor || '#cbd5e1');
-      let curY = el.y;
-      for (let r = 0; r < el.rows; r++) {
-        const rh = el.rowHeights[r] ?? el.height / Math.max(1, el.rows);
-        let curX = el.x;
-        const isHeader = el.headerRow !== false && r === 0;
-        for (let c = 0; c < el.cols; c++) {
-          const cw = el.colWidths[c] ?? el.width / Math.max(1, el.cols);
-          const cell = el.cells[r]?.[c];
-          if (!cell?.mergedInto) {
-            const bgCol = parseColorRgb(
-              cell?.bg ||
-                (isHeader
-                  ? el.headerBg || theme.colors.primary
-                  : r % 2 === 1
-                    ? el.zebraBg || '#f8fafc'
-                    : '#ffffff')
-            );
-            const fgCol = parseColorRgb(
-              cell?.color || (isHeader ? el.headerColor || '#ffffff' : theme.colors.text)
-            );
-            page.drawRectangle({
-              x: m.x(curX),
-              y: m.rectY(curY, rh),
-              width: m.len(cw),
-              height: m.len(rh),
-              color: rgb(bgCol.r, bgCol.g, bgCol.b),
-              borderColor: rgb(borderCol.r, borderCol.g, borderCol.b),
-              borderWidth: Math.max(0.4, m.len(0.75)),
-            });
-            if (cell?.text) {
-              const cellAlign = cell.align ?? 'left';
-              const tx =
-                cellAlign === 'center'
-                  ? curX + cw / 2
-                  : cellAlign === 'right'
-                    ? curX + cw - 8
-                    : curX + 8;
-              const cfs = cell.fontSize ?? 11;
-              drawSafeTextLine(
-                page,
-                ctx,
-                cell.text,
-                m.x(tx),
-                m.y(curY + rh / 2 + cfs * 0.35),
-                m.len(cfs),
-                fgCol,
-                Boolean(cell.bold || isHeader),
-                cellAlign
-              );
-            }
-          }
-          curX += cw;
-        }
-        curY += rh;
-      }
-    } else if (el.type === 'chart') {
-      renderVectorChartOntoPdf(page, ctx, el, theme, tf);
-    } else if (el.type === 'smartArt') {
-      renderSmartArtOntoPdf(page, ctx, el, theme, tf);
-    } else if (el.type === 'image' && el.src.startsWith('data:image/')) {
-      try {
-        const comma = el.src.indexOf(',');
-        const header = el.src.slice(0, comma);
-        const b64 = el.src.slice(comma + 1);
-        const bytes =
-          typeof Buffer !== 'undefined'
-            ? new Uint8Array(Buffer.from(b64, 'base64'))
-            : Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
-        if (header.includes('png')) {
-          const img = await ctx.pdfDoc.embedPng(bytes);
-          page.drawImage(img, {
-            x: m.x(el.x),
-            y: m.rectY(el.y, el.height),
-            width: m.len(el.width),
-            height: m.len(el.height),
-          });
-        } else if (header.includes('jpeg') || header.includes('jpg')) {
-          const img = await ctx.pdfDoc.embedJpg(bytes);
-          page.drawImage(img, {
-            x: m.x(el.x),
-            y: m.rectY(el.y, el.height),
-            width: m.len(el.width),
-            height: m.len(el.height),
-          });
-        }
-      } catch {
-        // Ignore unsupported inline image formats gracefully
-      }
-    } else if (el.type === 'codeBlock') {
-      page.drawRectangle({
-        x: m.x(el.x),
-        y: m.rectY(el.y, el.height),
-        width: m.len(el.width),
-        height: m.len(el.height),
-        color: rgb(0.06, 0.09, 0.16),
-      });
-      el.code.split('\n').slice(0, 12).forEach((ln, idx) => {
-        drawSafeTextLine(
-          page,
-          ctx,
-          ln,
-          m.x(el.x + 12),
-          m.y(el.y + 24 + idx * 15),
-          m.len(el.fontSize ?? 11),
-          { r: 0.89, g: 0.91, b: 0.94 },
-          false,
-          'left'
-        );
-      });
-    } else if (el.type === 'sheetEmbed') {
-      page.drawRectangle({
-        x: m.x(el.x),
-        y: m.rectY(el.y, el.height),
-        width: m.len(el.width),
-        height: m.len(el.height),
-        color: rgb(1, 1, 1),
-        borderColor: rgb(0.06, 0.72, 0.5),
-        borderWidth: m.len(1),
-      });
-      if (el.title) {
-        drawSafeTextLine(
-          page,
-          ctx,
-          el.title,
-          m.x(el.x + 10),
-          m.y(el.y + 18),
-          m.len(12),
-          parseColorRgb(el.accentColor || '#059669'),
-          true,
-          'left'
-        );
-      }
-    }
+  // Master footer text
+  if (master?.footerText) {
+    drawSafeTextLine(
+      page,
+      ctx,
+      master.footerText,
+      m.x(18),
+      m.y(slideH - 14),
+      m.len(9.5),
+      { r: 0.4, g: 0.45, b: 0.53 },
+      false,
+      'left'
+    );
   }
 
   // Slide number

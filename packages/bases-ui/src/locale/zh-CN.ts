@@ -5,6 +5,7 @@ const locale = {
       addField: '新增字段',
       addTable: '新建数据表',
       gridView: '表格视图',
+      listView: '列表视图',
       kanbanView: '看板视图',
       calendarView: '日历视图',
       galleryView: '画廊视图',
@@ -27,6 +28,7 @@ const locale = {
     },
     views: {
       grid: '表格',
+      list: '列表',
       kanban: '看板',
       calendar: '日历',
       gallery: '画廊',

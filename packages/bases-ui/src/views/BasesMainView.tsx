@@ -10,6 +10,7 @@ import { GanttTimelineView } from './gantt/GanttTimelineView';
 import { GridView } from './grid/GridView';
 import { useActiveBaseWorkspace } from './hooks/useActiveBaseUnit';
 import { KanbanView } from './kanban/KanbanView';
+import { ListView } from './list/ListView';
 import { BasesViewToolbar } from './toolbar/BasesViewToolbar';
 
 export const BasesMainView: React.FC = () => {
@@ -39,6 +40,8 @@ export const BasesMainView: React.FC = () => {
       return <DashboardView />;
     }
     switch (activeView.type) {
+      case 'list':
+        return <ListView query={query} />;
       case 'kanban':
         return <KanbanView query={query} />;
       case 'calendar':

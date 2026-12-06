@@ -3,11 +3,13 @@ import { useDependency } from '@univerjs/ui';
 import {
   AddSlidePageCommand,
   AddSlideSectionCommand,
+  createElementsFromLayout,
   DeleteSlidePageCommand,
   DeleteSlideSectionCommand,
   DuplicateSlidePageCommand,
   type ISlidePage,
   type ISlideSection,
+  ISlideSelectionService,
   ReorderSlidePagesCommand,
   renderSlidePageToSvg,
   SetActiveSlidePageCommand,
@@ -29,7 +31,8 @@ const LAYOUT_OPTIONS: Array<{ type: SlideLayoutType; label: string; desc: string
 
 export const SlidesLeftSidebar: React.FC = () => {
   const commandService = useDependency(ICommandService);
-  const { unit, snapshot, activeSlide } = useActiveSlideUnit();
+  const selectionService = useDependency(ISlideSelectionService);
+  const { unit, snapshot, selection, activeSlide } = useActiveSlideUnit();
 
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [editingSecId, setEditingSecId] = useState<string | null>(null);
@@ -252,6 +255,105 @@ export const SlidesLeftSidebar: React.FC = () => {
     );
   };
 
+  if (selection.masterViewOpen) {
+    const primaryMaster =
+      snapshot.masters.find((m) => m.id === selection.activeMasterId) ?? snapshot.masters[0];
+    const masterPreviewPage: ISlidePage = {
+      id: `preview-${primaryMaster?.id || 'master'}`,
+      title: primaryMaster?.name || '主母版',
+      layoutId: 'layout-blank',
+      showSlideNumber: false,
+      background: primaryMaster?.background ?? {
+        type: 'solid',
+        color: snapshot.theme.colors.background,
+      },
+      animations: [],
+      elementOrder: [],
+      elements: {},
+    };
+    const masterSvg = renderSlidePageToSvg(masterPreviewPage, snapshot);
+
+    return (
+      <div className="univer-slides-left-sidebar is-master-mode">
+        <div className="univer-slides-sorter-header">
+          <span className="univer-slides-section-title">母版与版式结构</span>
+          <button
+            type="button"
+            className="univer-slides-sec-add-btn is-active"
+            onClick={() => selectionService.setMasterViewOpen(false)}
+          >
+            <span>退出母版视图</span>
+          </button>
+        </div>
+
+        <div className="univer-slides-sorter-scroll">
+          {primaryMaster && (
+            <div className="univer-slides-section-group">
+              <div
+                className={`univer-slides-thumb-card${!selection.activeLayoutId ? ' is-active' : ''}`}
+                onClick={() => selectionService.setActiveMasterTarget(primaryMaster.id, null)}
+              >
+                <div className="univer-slides-thumb-top">
+                  <span className="univer-slides-badge is-accent">母版</span>
+                  <span className="univer-slides-thumb-title">{primaryMaster.name}</span>
+                </div>
+                <div
+                  className="univer-slides-thumb-preview"
+                  dangerouslySetInnerHTML={{ __html: masterSvg }}
+                />
+              </div>
+
+              <div className="univer-slides-master-layout-list">
+                {snapshot.layouts.map((layout, idx) => {
+                  const built = createElementsFromLayout(layout, snapshot.theme, snapshot.slideSize);
+                  const layoutPreview: ISlidePage = {
+                    id: `preview-${layout.id}`,
+                    title: layout.name,
+                    layoutId: layout.id,
+                    showSlideNumber: false,
+                    background:
+                      layout.background ??
+                      primaryMaster.background ?? {
+                        type: 'solid',
+                        color: snapshot.theme.colors.background,
+                      },
+                    animations: [],
+                    elementOrder: built.elementOrder,
+                    elements: built.elements,
+                  };
+                  const isLayoutActive = selection.activeLayoutId === layout.id;
+                  return (
+                    <div
+                      key={layout.id}
+                      className={`univer-slides-thumb-card is-layout-child${isLayoutActive ? ' is-active' : ''}`}
+                      onClick={() =>
+                        selectionService.setActiveMasterTarget(primaryMaster.id, layout.id)
+                      }
+                    >
+                      <div className="univer-slides-thumb-top">
+                        <span className="univer-slides-thumb-index">{idx + 1}</span>
+                        <span className="univer-slides-thumb-title">{layout.name}</span>
+                        <span className="univer-slides-badge is-muted">
+                          占位 {layout.placeholders.length}
+                        </span>
+                      </div>
+                      <div
+                        className="univer-slides-thumb-preview"
+                        dangerouslySetInnerHTML={{
+                          __html: renderSlidePageToSvg(layoutPreview, snapshot),
+                        }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="univer-slides-left-sidebar">
       <div className="univer-slides-sorter-header">
@@ -288,6 +390,24 @@ export const SlidesLeftSidebar: React.FC = () => {
             <path d="M2 4.2H6L7.4 5.6H14V12.5H2V4.2Z" strokeWidth="1.3" strokeLinejoin="round" />
           </svg>
           <span>章节分组</span>
+        </button>
+
+        <button
+          type="button"
+          className="univer-slides-sec-add-btn"
+          title="进入母版与版式可视化编辑视图"
+          onClick={() =>
+            selectionService.setMasterViewOpen(true, {
+              masterId: snapshot.masters[0]?.id ?? 'master-default',
+              layoutId: null,
+            })
+          }
+        >
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.4" strokeWidth="1.3" />
+            <path d="M2 6H14M6 6V13.5" strokeWidth="1.2" />
+          </svg>
+          <span>母版</span>
         </button>
       </div>
 

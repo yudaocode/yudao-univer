@@ -14,10 +14,17 @@ Relational multi-table database unit plugin (`UniverInstanceType.UNIVER_BASE`) f
     - `rollup`: Linked record aggregation (`sum`, `avg`, `min`, `max`, `count`, `countValues`, `values`).
     - `count`: Count of linked records.
     - `formula`: Pure TypeScript recursive-descent formula evaluator (`{单价} * {数量}`, `IF`, `IFS`, `SWITCH`, `ROUND`, `SUM`, `AVG`, `MIN`, `MAX`, `CONCAT`, `AND`, `OR`, `NOT`, `LEN`, `UPPER`, `LOWER`, `TODAY`, `DAYS`, etc.) with cycle protection.
-- **Query, Group, Gantt & Dashboard Engine**:
+- **Query, Hierarchical Tree, Gantt & Dashboard Engine**:
   - `queryBaseTableView(unitData, tableId, viewId)` with 10 filter operators (`and` / `or`), full-text search, multi-column sorting, multi-level hierarchical grouping, conditional row coloring, and column summary aggregations.
+  - `computeBaseHierarchicalList(unitData, tableId, viewId)` resolving self-referential `link` parent pointers into depth-indented hierarchical tree nodes with cycle protection.
+  - `isFormFieldVisible` / `isFormFieldRequired` & `resolveBaseDetailLayout` supporting conditional form field rules (`visibleWhen`, `conditionalRequired`) and multi-section 1/2-column record detail layouts (`UpdateBaseDetailLayoutCommand`).
   - `computeBaseGanttTasks(unitData, tableId, viewId)` for timeline scheduling, milestones, and predecessor-to-successor dependency edges.
   - `computeBaseDashboardWidget(unitData, widget)` for KPI, Bar, Line, Pie, and Doughnut series aggregation.
+- **Live Multi-Step Automation Trigger Engine (`base-automation-engine.ts`)**:
+  - Supports `recordCreated`, `recordUpdated`, `fieldChanged`, `conditionMatched`, `scheduled`, and `webhookReceived` triggers with filter conditions, multi-step pipelines (`updateRecord` with `{字段名}` & `=FORMULA` interpolation, `createLinkedRecord` with bidirectional linking, `ifElse`, `loopRecords`, `httpWebhook` with pluggable `webhookExecutor` or offline queue), execution audit logs (`automationLogs`), and recursion protection (`depth <= 3`).
+- **Row-Level Read Scope & Cross-Base Table Sync (`base-sync-and-acl.ts`)**:
+  - `applyBaseRowReadScope(unitData, context)` for role/owner row filtering and restricted field masking.
+  - `syncOneWayBaseTable`, `syncTwoWayBaseTables` (`lastModifiedTime` conflict resolution), and `mergeMultipleSourcesIntoBaseTable` (multi-source consolidation with deduplication).
 - **Commands & Reversible Undo/Redo**: Complete command & mutation suite integrated with `IUndoRedoService`.
 - **Browser + Node Pure-TS Codecs & Pluggable IO**:
   - `exportBaseToXlsxBytes` / `importXlsxBytesToBase`: Zero-Node-dependency OpenXML `.xlsx` multi-sheet <-> multi-table codec with styled headers, column widths, and automatic field type inference.

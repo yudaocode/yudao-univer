@@ -138,6 +138,16 @@ export const basesMenuSchema: MenuSchemaType = {
         params: { viewType: 'grid' },
       }),
     },
+    ['bases-ui.menu.view-list']: {
+      order: 1.5,
+      menuItemFactory: createMenuButton({
+        id: 'bases-ui.menu.view-list',
+        commandId: SwitchBaseViewTypeOperation.id,
+        title: 'bases.ribbon.listView',
+        icon: 'BaseListIcon',
+        params: { viewType: 'list' },
+      }),
+    },
     ['bases-ui.menu.view-kanban']: {
       order: 2,
       menuItemFactory: createMenuButton({

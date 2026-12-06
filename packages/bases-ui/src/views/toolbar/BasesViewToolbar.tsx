@@ -48,7 +48,8 @@ const FILTER_OPERATOR_OPTIONS: Array<{ value: BaseFilterOperator; label: string 
 ];
 
 const QUICK_VIEW_MODES: Array<{ type: BaseViewType | 'dashboard'; label: string }> = [
-  { type: 'grid', label: '表格' },
+  { type: 'grid', label: '表格视图' },
+  { type: 'list', label: '列表视图' },
   { type: 'kanban', label: '看板' },
   { type: 'calendar', label: '日历' },
   { type: 'gallery', label: '画廊' },
@@ -204,6 +205,7 @@ export const BasesViewToolbar: React.FC<{
                   onChange={(e) => setNewViewType(e.target.value as BaseViewType)}
                 >
                   <option value="grid">表格视图 (Grid)</option>
+                  <option value="list">列表视图 (List)</option>
                   <option value="kanban">看板视图 (Kanban)</option>
                   <option value="calendar">日历视图 (Calendar)</option>
                   <option value="gallery">画廊视图 (Gallery)</option>

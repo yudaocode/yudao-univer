@@ -10,7 +10,11 @@ import {
   type IExportBoardPptxOptions,
   type IExportBoardSvgOptions,
   type IImportCsvStickiesOptions,
+  type IImportDocTilerOptions,
   importCsvToBoardStickies,
+  importDeckOrPdfToBoardFrames,
+  importPdfBytesToBoardElements,
+  importPptxBytesToBoardElements,
 } from '../exporter';
 import {
   exportBoardToMermaid,
@@ -51,6 +55,13 @@ export interface IBoardIoService {
   exportMermaid(snapshot: IBoardUnitData, options?: IExportBoardMermaidOptions): string;
   parseMermaid(mermaidCode: string, options?: IParseMermaidOptions): IBoardElement[];
   importCsvStickies(csvText: string, options?: IImportCsvStickiesOptions): IBoardElement[];
+  importPptx(pptxBytes: Uint8Array, options?: IImportDocTilerOptions): Promise<IBoardElement[]>;
+  importPdf(pdfBytes: Uint8Array, options?: IImportDocTilerOptions): Promise<IBoardElement[]>;
+  importDocumentFrames(
+    fileBytes: Uint8Array,
+    fileNameOrFormat?: string,
+    options?: IImportDocTilerOptions
+  ): Promise<IBoardElement[]>;
 }
 
 export const IBoardIoService = createIdentifier<IBoardIoService>('yudao.boards.io-service');
@@ -146,5 +157,27 @@ export class BoardIoService extends Disposable implements IBoardIoService {
 
   importCsvStickies(csvText: string, options?: IImportCsvStickiesOptions): IBoardElement[] {
     return importCsvToBoardStickies(csvText, options);
+  }
+
+  async importPptx(
+    pptxBytes: Uint8Array,
+    options?: IImportDocTilerOptions
+  ): Promise<IBoardElement[]> {
+    return await importPptxBytesToBoardElements(pptxBytes, options);
+  }
+
+  async importPdf(
+    pdfBytes: Uint8Array,
+    options?: IImportDocTilerOptions
+  ): Promise<IBoardElement[]> {
+    return await importPdfBytesToBoardElements(pdfBytes, options);
+  }
+
+  async importDocumentFrames(
+    fileBytes: Uint8Array,
+    fileNameOrFormat?: string,
+    options?: IImportDocTilerOptions
+  ): Promise<IBoardElement[]> {
+    return await importDeckOrPdfToBoardFrames(fileBytes, fileNameOrFormat, options);
   }
 }

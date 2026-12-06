@@ -12,30 +12,43 @@ import {
   AddBaseRecordCommand,
   AddBaseTableCommand,
   AddBaseViewCommand,
+  applyBaseRowReadScope,
   type BaseCellValue,
   type BaseFieldType,
   type BaseUnitModel,
   type BaseViewType,
+  type BaseWebhookExecutor,
   computeBaseDashboardWidget,
   computeBaseGanttTasks,
+  computeBaseHierarchicalList,
+  DeleteBaseAutomationRuleCommand,
   DeleteBaseFieldCommand,
   DeleteBaseRecordsCommand,
   DeleteBaseTableCommand,
   exportBaseTableToCsv,
   exportBaseToXlsxBytes,
+  type IBaseAutomationRule,
+  type IBaseAutomationRunLog,
   type IBaseDashboardWidget,
   type IBaseDashboardWidgetResult,
+  type IBaseDetailLayout,
   type IBaseField,
   type IBaseFieldConfig,
   type IBaseGanttLayoutResult,
+  type IBaseHierarchicalListResult,
+  type IBaseRowScopeContext,
   type IBaseTable,
   type IBaseUnitData,
   type IBaseViewQueryOverrides,
   type IBaseViewQueryResult,
   ReplaceBaseSnapshotCommand,
+  SaveBaseAutomationRuleCommand,
   SetActiveBaseTableCommand,
   SetActiveBaseViewCommand,
   SubmitBaseFormResponseCommand,
+  ToggleBaseAutomationRuleCommand,
+  TriggerBaseAutomationCommand,
+  UpdateBaseDetailLayoutCommand,
   UpdateBaseFieldCommand,
   UpdateBaseRecordCommand,
   UpdateBaseTableCommand,
@@ -259,8 +272,73 @@ export class FBase {
     return computeBaseGanttTasks(this._baseModel.getSnapshot(), tableId, viewId);
   }
 
+  computeHierarchicalList(tableId?: string, viewId?: string): IBaseHierarchicalListResult {
+    return computeBaseHierarchicalList(this._baseModel.getSnapshot(), tableId, viewId);
+  }
+
   computeDashboardWidget(widget: IBaseDashboardWidget): IBaseDashboardWidgetResult {
     return computeBaseDashboardWidget(this._baseModel.getSnapshot(), widget);
+  }
+
+  updateDetailLayout(
+    detailLayout: IBaseDetailLayout,
+    options?: { tableId?: string; viewId?: string }
+  ): boolean {
+    return this._commandService.syncExecuteCommand(UpdateBaseDetailLayoutCommand.id, {
+      unitId: this.getId(),
+      tableId: options?.tableId,
+      viewId: options?.viewId,
+      detailLayout,
+    });
+  }
+
+  saveAutomationRule(rule: Omit<IBaseAutomationRule, 'id'> & { id?: string }): string | null {
+    let savedId: string | null = null;
+    const ok = this._commandService.syncExecuteCommand(SaveBaseAutomationRuleCommand.id, {
+      unitId: this.getId(),
+      rule,
+      onSaved: (rid: string) => {
+        savedId = rid;
+      },
+    });
+    return ok ? savedId : null;
+  }
+
+  deleteAutomationRule(ruleId: string): boolean {
+    return this._commandService.syncExecuteCommand(DeleteBaseAutomationRuleCommand.id, {
+      unitId: this.getId(),
+      ruleId,
+    });
+  }
+
+  toggleAutomationRule(ruleId: string, enabled?: boolean): boolean {
+    return this._commandService.syncExecuteCommand(ToggleBaseAutomationRuleCommand.id, {
+      unitId: this.getId(),
+      ruleId,
+      enabled,
+    });
+  }
+
+  triggerAutomation(params?: {
+    ruleId?: string;
+    tableId?: string;
+    recordId?: string;
+    webhookPayload?: unknown;
+    webhookExecutor?: BaseWebhookExecutor;
+  }): IBaseAutomationRunLog[] {
+    let logs: IBaseAutomationRunLog[] = [];
+    this._commandService.syncExecuteCommand(TriggerBaseAutomationCommand.id, {
+      unitId: this.getId(),
+      ...params,
+      onExecuted: (executedLogs: IBaseAutomationRunLog[]) => {
+        logs = executedLogs;
+      },
+    });
+    return logs;
+  }
+
+  applyRowReadScope(context: IBaseRowScopeContext): IBaseUnitData {
+    return applyBaseRowReadScope(this._baseModel.getSnapshot(), context);
   }
 
   submitForm(

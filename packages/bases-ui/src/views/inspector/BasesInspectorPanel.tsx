@@ -1,10 +1,24 @@
-import { UpdateBaseTableCommand } from '@yudaocode/univer-bases';
+import {
+  DeleteBaseAutomationRuleCommand,
+  type IBaseAutomationRunLog,
+  normalizeAutomationSteps,
+  ToggleBaseAutomationRuleCommand,
+  TriggerBaseAutomationCommand,
+  UpdateBaseTableCommand,
+} from '@yudaocode/univer-bases';
 import React from 'react';
-import { BaseFieldTypeIcon } from '../../icons/base-icons';
+import {
+  BaseBoltIcon,
+  BaseEditIcon,
+  BaseFieldTypeIcon,
+  BasePlayIcon,
+  BasePlusIcon,
+  BaseTrashIcon,
+} from '../../icons/base-icons';
 import { useActiveBaseWorkspace } from '../hooks/useActiveBaseUnit';
 
 export const BasesInspectorPanel: React.FC = () => {
-  const { unit, snapshot, commandService } = useActiveBaseWorkspace();
+  const { unit, snapshot, commandService, selectionService } = useActiveBaseWorkspace();
   if (!unit || !snapshot) return null;
 
   const activeTable = unit.getActiveTable();
@@ -14,6 +28,9 @@ export const BasesInspectorPanel: React.FC = () => {
   const fields = activeTable.fieldOrder
     .map((fid) => activeTable.fields[fid])
     .filter((f): f is NonNullable<typeof f> => Boolean(f));
+
+  const rules = snapshot.automations ?? [];
+  const recentLogs = [...(snapshot.automationLogs ?? [])].reverse().slice(0, 8);
 
   return (
     <div className="univer-bases-inspector" data-testid="bases-inspector-panel">
@@ -67,18 +84,144 @@ export const BasesInspectorPanel: React.FC = () => {
       </section>
 
       <section className="univer-bases-inspector__section">
-        <h4>自动化触发规则 ({snapshot.automations?.length ?? 0})</h4>
-        {(snapshot.automations ?? []).length === 0 ? (
+        <div
+          className="univer-bases-inline-flex"
+          style={{ justifyContent: 'space-between', width: '100%', marginBottom: 8 }}
+        >
+          <h4 style={{ margin: 0 }}>自动化触发规则 ({rules.length})</h4>
+          <button
+            type="button"
+            className="univer-bases-btn univer-bases-btn--primary univer-bases-btn--sm"
+            data-testid="bases-new-automation-btn"
+            onClick={() => selectionService.openAutomationBuilder(null)}
+          >
+            <BasePlusIcon />
+            <span>新建自动化流程</span>
+          </button>
+        </div>
+
+        {rules.length === 0 ? (
           <p className="univer-bases-muted-key">暂无自动化规则</p>
         ) : (
-          (snapshot.automations ?? []).map((rule) => (
-            <div key={rule.id} className="univer-bases-inspector__auto-card">
-              <strong>{rule.name}</strong>
-              <span className="univer-bases-muted-key">
-                触发器: {rule.trigger} → 动作: {rule.action}
-              </span>
-            </div>
-          ))
+          <div className="univer-bases-inspector__field-list">
+            {rules.map((rule) => {
+              const stepCount = normalizeAutomationSteps(rule).length;
+              return (
+                <div
+                  key={rule.id}
+                  className="univer-bases-inspector__auto-card"
+                  data-testid={`bases-inspector-auto-${rule.id}`}
+                >
+                  <div
+                    className="univer-bases-inline-flex"
+                    style={{ justifyContent: 'space-between', width: '100%' }}
+                  >
+                    <div className="univer-bases-inline-flex">
+                      <BaseBoltIcon />
+                      <strong>{rule.name}</strong>
+                    </div>
+                    <label className="univer-bases-checkbox-label">
+                      <input
+                        type="checkbox"
+                        checked={rule.enabled}
+                        onChange={(e) => {
+                          commandService.syncExecuteCommand(
+                            ToggleBaseAutomationRuleCommand.id,
+                            {
+                              unitId,
+                              ruleId: rule.id,
+                              enabled: e.target.checked,
+                            }
+                          );
+                        }}
+                      />
+                      <span>{rule.enabled ? '已启用' : '已停用'}</span>
+                    </label>
+                  </div>
+
+                  <span className="univer-bases-muted-key">
+                    触发器: {rule.trigger} → 共 {stepCount} 个动作步骤
+                  </span>
+
+                  <div className="univer-bases-inline-flex" style={{ marginTop: 4 }}>
+                    <button
+                      type="button"
+                      className="univer-bases-btn univer-bases-btn--outline univer-bases-btn--sm"
+                      onClick={() => selectionService.openAutomationBuilder(rule.id)}
+                    >
+                      <BaseEditIcon />
+                      <span>编辑</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="univer-bases-btn univer-bases-btn--outline univer-bases-btn--sm"
+                      onClick={() => {
+                        commandService.syncExecuteCommand(
+                          TriggerBaseAutomationCommand.id,
+                          {
+                            unitId,
+                            ruleId: rule.id,
+                            tableId: rule.tableId,
+                            onExecuted: (logs: IBaseAutomationRunLog[]) => {
+                              const latest = logs[logs.length - 1];
+                              selectionService.notifyToast(
+                                latest
+                                  ? `试运行 [${rule.name}]：${latest.summary}`
+                                  : `已触发试运行 [${rule.name}]`
+                              );
+                            },
+                          }
+                        );
+                      }}
+                    >
+                      <BasePlayIcon />
+                      <span>立即试运行</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="univer-bases-icon-btn"
+                      title="删除自动化规则"
+                      onClick={() => {
+                        commandService.syncExecuteCommand(
+                          DeleteBaseAutomationRuleCommand.id,
+                          {
+                            unitId,
+                            ruleId: rule.id,
+                          }
+                        );
+                      }}
+                    >
+                      <BaseTrashIcon />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <section className="univer-bases-inspector__section" data-testid="bases-inspector-logs">
+        <h4>执行日志 ({snapshot.automationLogs?.length ?? 0})</h4>
+        {recentLogs.length === 0 ? (
+          <p className="univer-bases-muted-key">暂无执行记录</p>
+        ) : (
+          <div className="univer-bases-inspector__field-list">
+            {recentLogs.map((log) => (
+              <div key={log.id} className="univer-bases-inspector__auto-card">
+                <div
+                  className="univer-bases-inline-flex"
+                  style={{ justifyContent: 'space-between', width: '100%' }}
+                >
+                  <strong>{log.ruleName}</strong>
+                  <span className="univer-bases-pill univer-bases-pill--neutral">
+                    {log.status} · {log.executedSteps}步
+                  </span>
+                </div>
+                <span className="univer-bases-muted-key">{log.summary}</span>
+              </div>
+            ))}
+          </div>
         )}
       </section>
     </div>

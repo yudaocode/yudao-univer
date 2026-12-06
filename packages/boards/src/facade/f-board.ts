@@ -9,7 +9,10 @@ import {
   type BoardAlignmentMode,
   type BoardElementType,
   type BoardUnitModel,
+  CastBoardSessionVoteCommand,
+  computeBoardVotingLeaderboard,
   DeleteBoardElementsCommand,
+  EndBoardVotingSessionCommand,
   exportBoardToCsv,
   exportBoardToMermaid,
   exportBoardToPdfBytes,
@@ -23,16 +26,23 @@ import {
   IBoardSelectionService,
   type IBoardUnitData,
   type IBoardViewport,
+  type IBoardVotingLeaderboardEntry,
   type IExportBoardMermaidOptions,
   type IExportBoardPdfOptions,
   type IExportBoardPptxOptions,
   type IExportBoardSvgOptions,
   type IImportCsvStickiesOptions,
+  type IImportDocTilerOptions,
   importCsvToBoardStickies,
+  ImportDocumentPagesToBoardCommand,
   ImportMermaidToBoardCommand,
   LayoutBoardMindmapCommand,
   ReplaceBoardSnapshotCommand,
+  RevealPrivateBrainstormCommand,
   SetBoardViewportCommand,
+  StartBoardVotingSessionCommand,
+  StartPrivateBrainstormCommand,
+  StopPrivateBrainstormCommand,
   UpdateBoardElementsCommand,
   VoteBoardStickyCommand,
 } from '@yudaocode/univer-boards';
@@ -242,5 +252,70 @@ export class FBoard extends FBase {
       this._injector.get(IBoardSelectionService).selectElements(ids);
     }
     return this;
+  }
+
+  startPrivateBrainstorm(options?: { hideAuthorNames?: boolean; facilitatorId?: string }): boolean {
+    return this._commandService.syncExecuteCommand(StartPrivateBrainstormCommand.id, {
+      unitId: this.getId(),
+      ...options,
+    });
+  }
+
+  revealPrivateBrainstorm(): boolean {
+    return this._commandService.syncExecuteCommand(RevealPrivateBrainstormCommand.id, {
+      unitId: this.getId(),
+    });
+  }
+
+  stopPrivateBrainstorm(): boolean {
+    return this._commandService.syncExecuteCommand(StopPrivateBrainstormCommand.id, {
+      unitId: this.getId(),
+    });
+  }
+
+  startVotingSession(options?: {
+    title?: string;
+    maxVotesPerUser?: number;
+    allowMultiplePerSticky?: boolean;
+    targetFrameId?: string;
+  }): boolean {
+    return this._commandService.syncExecuteCommand(StartBoardVotingSessionCommand.id, {
+      unitId: this.getId(),
+      ...options,
+    });
+  }
+
+  castSessionVote(elementId: string, voterId?: string, unvote?: boolean): boolean {
+    return this._commandService.syncExecuteCommand(CastBoardSessionVoteCommand.id, {
+      unitId: this.getId(),
+      elementId,
+      voterId,
+      unvote,
+    });
+  }
+
+  endVotingSession(): boolean {
+    return this._commandService.syncExecuteCommand(EndBoardVotingSessionCommand.id, {
+      unitId: this.getId(),
+    });
+  }
+
+  getVotingLeaderboard(targetFrameId?: string): IBoardVotingLeaderboardEntry[] {
+    return computeBoardVotingLeaderboard(this._model.save(), { targetFrameId });
+  }
+
+  async importDocumentPages(
+    fileBytes: Uint8Array,
+    options?: IImportDocTilerOptions & {
+      fileName?: string;
+      format?: 'pdf' | 'pptx';
+      replaceExisting?: boolean;
+    }
+  ): Promise<boolean> {
+    return await this._commandService.executeCommand(ImportDocumentPagesToBoardCommand.id, {
+      unitId: this.getId(),
+      fileBytes,
+      ...options,
+    });
   }
 }

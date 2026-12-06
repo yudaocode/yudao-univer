@@ -6,16 +6,19 @@ Core presentation unit model (`UniverInstanceType.UNIVER_SLIDE`), bidirectional 
 
 - **Presentation Unit Model (`SlideUnitModel`)**:
   - `16:9` (`960 x 540 pt`), `4:3` (`960 x 720 pt`), `A4`, and custom slide dimensions;
-  - Theme color & font schemes (`SLIDE_THEME_PRESETS`), slide masters, and 6 built-in placeholder layouts (`title`, `titleAndContent`, `sectionHeader`, `twoColumn`, `comparison`, `blank`);
-  - Collapsible slide sections (`ISlideSection`), speaker notes (`speakerNotes`), slide transitions (`fade`, `push`, `wipe`, `split`, `zoom`, `morph`), and element animations (`entrance`, `emphasis`, `exit`);
-  - Rich element model: `'text'` (paragraphs/runs, bullets, WordArt gradients & shadows), `'shape'` (16 vector geometries), `'connector'` (`straight`, `elbow`, `curved`), `'image'` / `'svg'`, `'table'`, `'chart'` (9 chart types with pure-TS vector SVG renderer), `'smartArt'` (5 diagram layouts with pure-TS vector SVG renderer), `'codeBlock'`, and `'sheetEmbed'`.
+  - Theme color & font schemes (`SLIDE_THEME_PRESETS`), editable slide masters (`ISlideMaster` with global `masterElements`, `footerText`, and `background`), and 6 built-in placeholder layouts (`title`, `titleAndContent`, `sectionHeader`, `twoColumn`, `comparison`, `blank`);
+  - Collapsible slide sections (`ISlideSection`), speaker notes (`speakerNotes`), slide transitions (`fade`, `push`, `wipe`, `split`, `zoom`, `morph`), element animations (`entrance`, `emphasis`, `exit`), interactive element actions (`ISlideElementAction`), and slideshow rehearsal settings (`ISlideShowSettings`);
+  - Rich element model: `'text'` (paragraphs/runs, bullets, WordArt gradients & shadows), `'shape'` (16 vector geometries), `'connector'` (`straight`, `elbow`, `curved`), `'image'` / `'svg'`, `'video'` / `'audio'` (`ISlideMediaElement`), `'table'`, `'chart'` (9 chart types with pure-TS vector SVG renderer), `'smartArt'` (5 diagram layouts with pure-TS vector SVG renderer), `'codeBlock'`, and `'sheetEmbed'`.
+- **Cross-Slide `Morph` Interpolation Engine**:
+  - `matchMorphSlidePairs(fromSlide, toSlide)` & `computeMorphInterpolatedSlide(fromSlide, toSlide, progress)` matching elements by explicit `morphName` (including `!!name` convention), identical `id`, or unique geometry/title signature, smoothly interpolating geometry, rotation, corner radius, font size, and RGB colors with cubic ease-in-out.
 - **Reversible Commands & Undo/Redo**:
-  - Full command suite (`AddSlidePageCommand`, `DuplicateSlidePageCommand`, `DeleteSlidePageCommand`, `ReorderSlidePagesCommand`, `UpdateSlidePagePropsCommand`, `AddSlideElementCommand`, `UpdateSlideElementsCommand`, `DeleteSlideElementsCommand`, `AlignSlideElementsCommand`, `FindAndReplaceSlideTextCommand`, etc.) integrated with `IUndoRedoService`.
+  - Full command suite (`AddSlidePageCommand`, `DuplicateSlidePageCommand`, `DeleteSlidePageCommand`, `ReorderSlidePagesCommand`, `UpdateSlidePagePropsCommand`, `UpdateSlideMasterCommand`, `UpdateSlideLayoutCommand`, `UpdateSlideShowSettingsCommand`, `AddSlideElementCommand`, `UpdateSlideElementsCommand`, `DeleteSlideElementsCommand`, `AlignSlideElementsCommand`, `FindAndReplaceSlideTextCommand`, etc.) integrated with `IUndoRedoService`.
 - **Automated Report Deck Template Engine**:
   - `extractSlideDatasetCodes(snapshot)` & `compileSlidesWithDataset(snapshot, datasets, options)` supporting `${}` scalar expressions, chart dataset bindings, and `#{}` dynamic table row expansion with automatic multi-slide pagination (`(续 2/3)`).
-- **Pure-TS Bidirectional `.pptx` OpenXML Codec & Vector PDF Exporter**:
-  - `exportPptxBytes` & `importPptxBytes`: zero Node-only dependencies, runs identically in browsers and Node.js;
-  - `exportSlidesToPdfBytes`: crisp vector PDF generation powered by `pdf-lib`, including widescreen slide export and A4 portrait Speaker Notes handout mode.
+- **Pure-TS Bidirectional `.pptx` OpenXML Codec, Vector PDF & High-DPI Image Exporters**:
+  - `exportPptxBytes` & `importPptxBytes`: zero Node-only dependencies, supporting `<a:hlinkClick>` / `.rels` action links, `!!morphName`, `<p159:morph option="byObject"/>`, slide masters, `<c:chart>`, tables, notes, and media;
+  - `exportSlidesToPdfBytes`: crisp vector PDF generation powered by `pdf-lib`, including widescreen slide export and A4 portrait Speaker Notes handout mode;
+  - `exportSlidePageToDataUrl` & `exportAllSlidesToImages`: high-DPI `PNG` / `JPEG` / `SVG` single-slide and batch image export.
 
 ## Quick Start
 

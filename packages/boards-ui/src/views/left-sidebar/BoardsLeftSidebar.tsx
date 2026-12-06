@@ -7,14 +7,16 @@ import {
   DeleteBoardElementsCommand,
   IBoardSelectionService,
   importCsvToBoardStickies,
+  ImportDocumentPagesToBoardCommand,
   ImportMermaidToBoardCommand,
   MERMAID_PRESET_TEMPLATES,
   ReplaceBoardSnapshotCommand,
   SetBoardViewportCommand,
 } from '@yudaocode/univer-boards';
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { of } from 'rxjs';
 import {
+  BoardDocUploadIcon,
   BoardEntityCardIcon,
   BoardFrameIcon,
   BoardMermaidIcon,
@@ -25,7 +27,11 @@ import {
   BoardSwimlaneIcon,
   BoardTrashIcon,
 } from '../../icons/board-icons';
-import { OpenBoardMermaidModalOperation } from '../../operations/board-ui.operation';
+import {
+  FitBoardToScreenOperation,
+  OpenBoardDocImportModalOperation,
+  OpenBoardMermaidModalOperation,
+} from '../../operations/board-ui.operation';
 
 export type BoardsLeftTab = 'frames' | 'elements' | 'templates';
 
@@ -55,6 +61,7 @@ export const BoardsLeftSidebar: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<BoardsLeftTab>('frames');
   const [csvInput, setCsvInput] = useState('text,color,author,votes\n灰度网关无损切换,green,林工,3\n补充慢查询索引巡检,yellow,陈工,2');
+  const quickDocInputRef = useRef<HTMLInputElement | null>(null);
 
   const currentSnap = snapshot ?? unit?.getSnapshot() ?? null;
   if (!currentSnap || !unit) {
@@ -106,6 +113,24 @@ export const BoardsLeftSidebar: React.FC = () => {
     }
   };
 
+  const handleQuickDocUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const ok = await commandService.executeCommand(ImportDocumentPagesToBoardCommand.id, {
+        unitId: unit.getUnitId(),
+        fileBytes: bytes,
+        fileName: file.name,
+      });
+      if (ok) {
+        commandService.syncExecuteCommand(FitBoardToScreenOperation.id);
+      }
+    } finally {
+      if (e.target) e.target.value = '';
+    }
+  };
+
   return (
     <aside className="yudao-boards-left-sidebar" data-testid="boards-left-sidebar">
       <div className="yudao-boards-sidebar-tabs">
@@ -128,7 +153,7 @@ export const BoardsLeftSidebar: React.FC = () => {
           className={activeTab === 'templates' ? 'is-active' : ''}
           onClick={() => setActiveTab('templates')}
         >
-          模板/CSV
+          模板/导入
         </button>
       </div>
 
@@ -242,6 +267,32 @@ export const BoardsLeftSidebar: React.FC = () => {
             }
           >
             <BoardMermaidIcon /> 打开 Mermaid 代码互转工作台
+          </button>
+
+          <button
+            type="button"
+            className="yudao-boards-secondary-block-btn"
+            data-testid="boards-sidebar-import-doc"
+            onClick={() =>
+              commandService.syncExecuteCommand(OpenBoardDocImportModalOperation.id, { open: true })
+            }
+          >
+            <BoardDocUploadIcon /> 导入 PDF / PPTX 拆页上墙
+          </button>
+
+          <input
+            ref={quickDocInputRef}
+            type="file"
+            accept=".pdf,.pptx,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            style={{ display: 'none' }}
+            onChange={(ev) => void handleQuickDocUpload(ev)}
+          />
+          <button
+            type="button"
+            className="yudao-boards-secondary-block-btn"
+            onClick={() => quickDocInputRef.current?.click()}
+          >
+            <BoardDocUploadIcon /> 快速选择本地 PDF / PPTX 文件
           </button>
 
           <button
