@@ -61,6 +61,7 @@ export interface IPdfSelectionService {
   readonly viewportRatio$: Observable<IPdfViewportRatio>;
   readonly previewOpen$: Observable<boolean>;
   readonly splitModalOpen$: Observable<boolean>;
+  readonly compareModalOpen$: Observable<boolean>;
   readonly findReplaceOpen$: Observable<boolean>;
   readonly searchHighlight$: Observable<IPdfSearchHighlight | null>;
   readonly scrollTarget$: Observable<IPdfScrollTarget | null>;
@@ -101,6 +102,8 @@ export interface IPdfSelectionService {
   setPreviewOpen(open: boolean): void;
   getSplitModalOpen(): boolean;
   setSplitModalOpen(open: boolean): void;
+  getCompareModalOpen(): boolean;
+  setCompareModalOpen(open: boolean): void;
   getFindReplaceOpen(): boolean;
   setFindReplaceOpen(open: boolean): void;
   getSearchHighlight(): IPdfSearchHighlight | null;
@@ -176,6 +179,9 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
   private readonly _splitModalOpen$ = new BehaviorSubject<boolean>(false);
   readonly splitModalOpen$ = this._splitModalOpen$.asObservable();
 
+  private readonly _compareModalOpen$ = new BehaviorSubject<boolean>(false);
+  readonly compareModalOpen$ = this._compareModalOpen$.asObservable();
+
   private readonly _findReplaceOpen$ = new BehaviorSubject<boolean>(false);
   readonly findReplaceOpen$ = this._findReplaceOpen$.asObservable();
 
@@ -238,6 +244,7 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
     this._viewportRatio$.complete();
     this._previewOpen$.complete();
     this._splitModalOpen$.complete();
+    this._compareModalOpen$.complete();
     this._findReplaceOpen$.complete();
     this._searchHighlight$.complete();
     this._scrollTarget$.complete();
@@ -417,6 +424,14 @@ export class PdfSelectionService extends Disposable implements IPdfSelectionServ
 
   setSplitModalOpen(open: boolean): void {
     this._splitModalOpen$.next(open);
+  }
+
+  getCompareModalOpen(): boolean {
+    return this._compareModalOpen$.getValue();
+  }
+
+  setCompareModalOpen(open: boolean): void {
+    this._compareModalOpen$.next(open);
   }
 
   getFindReplaceOpen(): boolean {

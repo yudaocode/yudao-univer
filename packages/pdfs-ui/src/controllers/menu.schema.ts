@@ -22,6 +22,7 @@ import { combineLatest, map } from 'rxjs';
 import {
   AdjustPdfZoomOperation,
   InsertPdfPresetElementOperation,
+  OpenPdfCompareModalOperation,
   OpenPdfPreviewOperation,
   OpenPdfSplitModalOperation,
   PrintPdfOperation,
@@ -451,6 +452,13 @@ export const OpenPdfSplitModalMenuFactory = createBtn({
   icon: 'PdfSplitExtractIcon',
 });
 
+export const OpenPdfCompareModalMenuFactory = createBtn({
+  id: OpenPdfCompareModalOperation.id,
+  title: 'pdfs.ribbon.comparePdf',
+  label: 'pdfs.ribbon.comparePdf',
+  icon: 'PdfCompareDiffIcon',
+});
+
 export const CropModeMenuFactory = (accessor: IAccessor): IMenuButtonItem => {
   const sel = accessor.get(IPdfSelectionService);
   const featService = accessor.get(IPdfsUIFeatureService);
@@ -573,6 +581,7 @@ export const pdfsMenuSchema: MenuSchemaType = {
     [TogglePdfInspectorOperation.id]: { order: 3, menuItemFactory: ToggleInspectorMenuFactory },
     [TogglePdfFindReplaceOperation.id]: { order: 3.5, menuItemFactory: ToggleFindReplaceMenuFactory },
     [OpenPdfSplitModalOperation.id]: { order: 3.8, menuItemFactory: OpenPdfSplitModalMenuFactory },
+    [OpenPdfCompareModalOperation.id]: { order: 3.9, menuItemFactory: OpenPdfCompareModalMenuFactory },
     [OpenPdfPreviewOperation.id]: { order: 4, menuItemFactory: OpenPdfPreviewMenuFactory },
     [PrintPdfOperation.id]: { order: 5, menuItemFactory: PrintPdfMenuFactory },
   },

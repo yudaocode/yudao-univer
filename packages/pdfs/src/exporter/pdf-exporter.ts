@@ -55,6 +55,13 @@ import {
   type IPdfmeTemplate,
 } from '../adapters/pdfme-adapter';
 import {
+  buildPdfReadingOrderTree,
+  type IPdfStructureTagNode,
+  isInteractiveFormElement,
+  normalizePdfBcp47Lang,
+  resolveHeadingLevelForText,
+} from '../diagnostics/pdf-accessibility';
+import {
   type IPdfAnnotationElement,
   type IPdfAttachment,
   type IPdfBarcodeElement,
@@ -596,6 +603,10 @@ export interface IPdfExportOptions {
   pdfACompliant?: boolean;
   /** Emits PDF/UA `/MarkInfo << /Marked true >>`, `/StructTreeRoot`, & `/Alt` element tagging */
   accessibilityTagged?: boolean;
+  /** Emits PDF/UA `/Lang`, `/MarkInfo << /Marked true >>`, `/ViewerPreferences`, & `/StructTreeRoot` tagged PDF */
+  taggedPdf?: boolean;
+  /** Primary document language tag (BCP-47, e.g. `'zh-CN'` default or `'en-US'`) when `taggedPdf` is enabled */
+  lang?: string;
   /** Compresses uncompressed streams with FlateDecode & prunes unreferenced indirect objects */
   optimizeSize?: boolean;
   /** Optional standard PDF password encryption & permission restrictions (`/Standard` RC4) */
@@ -3920,6 +3931,7 @@ interface ITaggedStructItem {
   role: string;
   altText?: string;
   title?: string;
+  elementId?: string;
 }
 
 function ensurePagePropertiesDict(pdfDoc: PDFDocument, pdfPage: PDFPage): PDFDict {
@@ -4111,6 +4123,9 @@ function attachPdfAComplianceMetadata(
 }
 
 function resolveElementStructRole(el: IPdfPageElement): string {
+  if (isInteractiveFormElement(el)) {
+    return 'Form';
+  }
   switch (el.type) {
     case PdfElementType.IMAGE:
     case PdfElementType.SVG:
@@ -4124,51 +4139,122 @@ function resolveElementStructRole(el: IPdfPageElement): string {
       return 'L';
     case PdfElementType.TEXT: {
       const fs = el.style?.fontSize ?? 12;
-      if (fs >= 18) return 'H1';
-      if (fs >= 14) return 'H2';
-      return 'P';
+      const isBold = el.style?.fontWeight === 'bold';
+      const hLevel = resolveHeadingLevelForText(fs, isBold, el.metadata);
+      return hLevel ? `H${hLevel}` : 'P';
     }
-    case PdfElementType.CHECKBOX:
-    case PdfElementType.CIRCLE_MARK:
-    case PdfElementType.RADIO_GROUP:
-    case PdfElementType.SELECT:
-    case PdfElementType.DATE_TIME:
-    case PdfElementType.SIGNATURE:
-      return 'Form';
+    case PdfElementType.ANNOTATION:
+      return 'Annot';
     default:
       return 'Div';
   }
+}
+
+function buildNestedChildStructElems(
+  pdfDoc: PDFDocument,
+  parentRef: PDFRef,
+  pageRef: PDFRef | undefined,
+  children: IPdfStructureTagNode[]
+): PDFRef[] {
+  const childRefs: PDFRef[] = [];
+  for (const child of children) {
+    const cRef = pdfDoc.context.nextRef();
+    const nestedKids =
+      child.children && child.children.length > 0
+        ? buildNestedChildStructElems(pdfDoc, cRef, pageRef, child.children)
+        : [];
+    const cDict: Record<string, any> = {
+      Type: 'StructElem',
+      S: PDFName.of(child.role),
+      P: parentRef,
+      ...(pageRef ? { Pg: pageRef } : {}),
+      ...(nestedKids.length > 0 ? { K: nestedKids } : {}),
+    };
+    if (child.altText) {
+      cDict.Alt = PDFHexString.fromText(child.altText);
+    }
+    if (child.title) {
+      cDict.T = PDFHexString.fromText(child.title);
+    }
+    if (child.text && nestedKids.length === 0) {
+      cDict.ActualText = PDFHexString.fromText(child.text);
+    }
+    pdfDoc.context.assign(cRef, pdfDoc.context.obj(cDict));
+    childRefs.push(cRef);
+  }
+  return childRefs;
 }
 
 function attachTaggedStructTreeRoot(
   pdfDoc: PDFDocument,
   snapshot: IPdfUnitData,
   items: ITaggedStructItem[],
-  totalPages: number
+  totalPages: number,
+  explicitLang?: string
 ): void {
-  pdfDoc.catalog.set(PDFName.of('Lang'), PDFString.of(snapshot.locale ? String(snapshot.locale) : 'zh-CN'));
+  const resolvedLang =
+    normalizePdfBcp47Lang(
+      explicitLang ??
+        snapshot.document?.metadata?.lang ??
+        snapshot.metadata?.lang ??
+        snapshot.locale
+    ) ?? 'zh-CN';
+
+  pdfDoc.catalog.set(PDFName.of('Lang'), PDFString.of(resolvedLang));
   pdfDoc.catalog.set(PDFName.of('MarkInfo'), pdfDoc.context.obj({ Marked: PDFBool.True }));
   pdfDoc.catalog.set(PDFName.of('ViewerPreferences'), pdfDoc.context.obj({ DisplayDocTitle: PDFBool.True }));
   if (!snapshot.metadata?.sanitized && snapshot.name) {
     pdfDoc.setTitle(snapshot.name);
   }
 
+  const readingOrderTree = buildPdfReadingOrderTree(snapshot);
+  const readingOrderByElementKey = new Map<string, { orderIdx: number; node: IPdfStructureTagNode }>();
+  readingOrderTree.forEach((node, idx) => {
+    if (node.elementId) {
+      readingOrderByElementKey.set(`${node.pageIndex}:${node.elementId}`, { orderIdx: idx, node });
+    }
+  });
+
+  // Sort items on the same page according to reading order while keeping MCID -> ParentTree exact
+  const sortedItems = [...items].sort((a, b) => {
+    if (a.pageIndex !== b.pageIndex) return a.pageIndex - b.pageIndex;
+    const ordA = a.elementId
+      ? (readingOrderByElementKey.get(`${a.pageIndex}:${a.elementId}`)?.orderIdx ?? 1e6 + a.mcid)
+      : 1e6 + a.mcid;
+    const ordB = b.elementId
+      ? (readingOrderByElementKey.get(`${b.pageIndex}:${b.elementId}`)?.orderIdx ?? 1e6 + b.mcid)
+      : 1e6 + b.mcid;
+    return ordA - ordB;
+  });
+
   const structTreeRootRef = pdfDoc.context.nextRef();
   const docElemRef = pdfDoc.context.nextRef();
   const childElemRefs: PDFRef[] = [];
   const byPageMcid = new Map<number, PDFRef[]>();
 
-  for (const item of items) {
+  for (const item of sortedItems) {
     const elemRef = pdfDoc.context.nextRef();
+    const treeNode = item.elementId
+      ? readingOrderByElementKey.get(`${item.pageIndex}:${item.elementId}`)?.node
+      : undefined;
+    const nestedChildRefs =
+      treeNode?.children && treeNode.children.length > 0
+        ? buildNestedChildStructElems(pdfDoc, elemRef, item.pageRef, treeNode.children)
+        : [];
+
     const elemDict: Record<string, any> = {
       Type: 'StructElem',
       S: PDFName.of(item.role),
       P: docElemRef,
       Pg: item.pageRef,
-      K: PDFNumber.of(item.mcid),
+      K:
+        nestedChildRefs.length > 0
+          ? [PDFNumber.of(item.mcid), ...nestedChildRefs]
+          : PDFNumber.of(item.mcid),
     };
-    if (item.altText) {
-      elemDict.Alt = PDFHexString.fromText(item.altText);
+    const effAltText = item.altText ?? treeNode?.altText;
+    if (effAltText) {
+      elemDict.Alt = PDFHexString.fromText(effAltText);
     }
     if (item.title) {
       elemDict.T = PDFHexString.fromText(item.title);
@@ -4184,12 +4270,38 @@ function attachTaggedStructTreeRoot(
     pageArr[item.mcid] = elemRef;
   }
 
+  // Also include native-span reading-order nodes when no MCID overlay elements were emitted
+  if (childElemRefs.length === 0 && readingOrderTree.length > 0) {
+    const pdfPages = pdfDoc.getPages();
+    for (const node of readingOrderTree) {
+      const spRef = pdfDoc.context.nextRef();
+      const pgRef = pdfPages[Math.min(Math.max(0, node.pageIndex), Math.max(0, pdfPages.length - 1))]?.ref;
+      const nestedKids =
+        node.children && node.children.length > 0
+          ? buildNestedChildStructElems(pdfDoc, spRef, pgRef, node.children)
+          : [];
+      const spDict: Record<string, any> = {
+        Type: 'StructElem',
+        S: PDFName.of(node.role),
+        P: docElemRef,
+        ...(pgRef ? { Pg: pgRef } : {}),
+        ...(nestedKids.length > 0 ? { K: nestedKids } : {}),
+        ...(node.altText ? { Alt: PDFHexString.fromText(node.altText) } : {}),
+        ...(node.title ? { T: PDFHexString.fromText(node.title) } : {}),
+        ...(node.text ? { ActualText: PDFHexString.fromText(node.text) } : {}),
+      };
+      pdfDoc.context.assign(spRef, pdfDoc.context.obj(spDict));
+      childElemRefs.push(spRef);
+    }
+  }
+
   pdfDoc.context.assign(
     docElemRef,
     pdfDoc.context.obj({
       Type: 'StructElem',
       S: PDFName.of('Document'),
       P: structTreeRootRef,
+      Lang: PDFString.of(resolvedLang),
       K: childElemRefs,
     })
   );
@@ -4200,6 +4312,24 @@ function attachTaggedStructTreeRoot(
     numsList.push(PDFNumber.of(p), pdfDoc.context.obj(refsForPage));
   }
   const parentTreeRef = pdfDoc.context.register(pdfDoc.context.obj({ Nums: numsList }));
+  const roleMapRef = pdfDoc.context.register(
+    pdfDoc.context.obj({
+      Document: PDFName.of('Document'),
+      H1: PDFName.of('H1'),
+      H2: PDFName.of('H2'),
+      H3: PDFName.of('H3'),
+      H4: PDFName.of('H4'),
+      P: PDFName.of('P'),
+      Table: PDFName.of('Table'),
+      TR: PDFName.of('TR'),
+      TH: PDFName.of('TH'),
+      TD: PDFName.of('TD'),
+      L: PDFName.of('L'),
+      LI: PDFName.of('LI'),
+      Figure: PDFName.of('Figure'),
+      Form: PDFName.of('Form'),
+    })
+  );
 
   pdfDoc.context.assign(
     structTreeRootRef,
@@ -4208,6 +4338,7 @@ function attachTaggedStructTreeRoot(
       K: [docElemRef],
       ParentTree: parentTreeRef,
       ParentTreeNextKey: totalPages,
+      RoleMap: roleMapRef,
     })
   );
   pdfDoc.catalog.set(PDFName.of('StructTreeRoot'), structTreeRootRef);
@@ -4418,7 +4549,12 @@ export async function exportPdfBytes(
     options?.pdfACompliant ?? snapshot.pdfACompliant ?? snapshot.metadata?.pdfACompliant
   );
   const accessibilityTagged = Boolean(
-    options?.accessibilityTagged ?? snapshot.accessibilityTagged ?? snapshot.metadata?.accessibilityTagged
+    options?.taggedPdf ??
+      options?.accessibilityTagged ??
+      snapshot.accessibilityTagged ??
+      snapshot.document?.metadata?.taggedPdf ??
+      snapshot.metadata?.taggedPdf ??
+      snapshot.metadata?.accessibilityTagged
   );
   const optimizeSize = Boolean(options?.optimizeSize);
 
@@ -5156,6 +5292,7 @@ export async function exportPdfBytes(
           role,
           altText: el.altText || (el.type === PdfElementType.IMAGE ? el.name || 'Image' : undefined),
           title: el.name,
+          elementId,
         });
       }
 
@@ -7119,7 +7256,7 @@ export async function exportPdfBytes(
 
   // Attach PDF/UA Tagged Accessibility Tree (`/MarkInfo` & `/StructTreeRoot`)
   if (accessibilityTagged) {
-    attachTaggedStructTreeRoot(pdfDoc, snapshot, taggedStructItems, totalPhysicalPages);
+    attachTaggedStructTreeRoot(pdfDoc, snapshot, taggedStructItems, totalPhysicalPages, options?.lang);
   }
 
   // Attach PDF/A-1b XMP Dublin Core `/Metadata` & sRGB `/OutputIntents`

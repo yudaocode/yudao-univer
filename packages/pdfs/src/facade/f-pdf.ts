@@ -6,13 +6,17 @@ import {
   AddPdfPageCommand,
   applyOcrToUnitPage,
   AssignPdfElementLayerCommand,
-  autoDetectFormFieldsOnPage,
+  AutoDetectPdfFormFieldsCommand,
+  autoFixPdfAccessibilityUnit,
+  buildPdfReadingOrderTree,
   comparePdfUnits,
   convertPdfBytesToDocxBytes,
   convertPdfUnitToCsv,
+  convertPdfUnitToDocxBytes,
+  convertPdfUnitToPptxBytes,
+  convertPdfUnitToXlsxBytes,
   createPdfAbortError,
   DeleteSelectedPdfElementsCommand,
-  detectFormFieldsFromPageSpans,
   DistributeSelectedPdfElementsCommand,
   exportBatchPdfBytes,
   exportCalibrationGridPdfBytes,
@@ -32,11 +36,14 @@ import {
   importFormDataFromFdf,
   importFormDataFromXfdf,
   ImportPdfSourceCommand,
+  inspectPdfAccessibility,
+  type IPdfAccessibilityReport,
   type IPdfAnnotationElement,
   type IPdfAnnotationReply,
   type IPdfAttachment,
   type IPdfAuditSealOptions,
   type IPdfAuditVerificationResult,
+  type IPdfAutoFixAccessibilityOptions,
   type IPdfBatesConfig,
   type IPdfBookmarkItem,
   type IPdfComparisonResult,
@@ -59,12 +66,16 @@ import {
   type IPdfPage,
   type IPdfPageElement,
   type IPdfPageSize,
+  type IPdfSanitizeBytesOptions,
   type IPdfSanitizeOptions,
+  type IPdfSanitizeReport,
   type IPdfSecurityPermissions,
   IPdfSelectionService,
   type IPdfSignedAuditResult,
   type IPdfSignerInfo,
+  type IPdfStructureTagNode,
   type IPdfTextStyle,
+  type IPdfToXlsxOptions,
   type IPdfUnitData,
   type IPdfUnitSignatureVerificationResult,
   type IPdfVariableValidationResult,
@@ -88,6 +99,7 @@ import {
   ReplacePdfSnapshotCommand,
   RestorePdfVersionCommand,
   RotatePdfPageCommand,
+  sanitizePdfBytes,
   sanitizePdfUnit,
   SetPdfAttachmentsCommand,
   SetPdfBatesConfigCommand,
@@ -1171,22 +1183,18 @@ export class FPdf {
   }
 
   /**
-   * Auto-detects form fields on `pageIndex` (default `0` or active page) from native text labels
-   * ending with `:` / `：` or `____` underlines (Undo/Redo-safe).
+   * Auto-detects form fields on `pageIndex` (or across all pages when omitted) from native text labels
+   * ending with `:` / `：` or `____` underlines via `AutoDetectPdfFormFieldsCommand` (Undo/Redo-safe).
    */
   autoDetectFormFields(pageIndex?: number): IPdfPageElement[] {
-    const snap = this.save();
-    const activeId = this.getActivePageId();
-    const resolvedIdx =
-      pageIndex !== undefined
-        ? pageIndex
-        : activeId
-          ? Math.max(0, snap.document.pageOrder.indexOf(activeId))
-          : 0;
-    const detected = detectFormFieldsFromPageSpans(snap, resolvedIdx);
-    if (detected.length === 0) return [];
-    const updated = autoDetectFormFieldsOnPage(snap, resolvedIdx);
-    this.loadSnapshot(updated);
+    let detected: IPdfPageElement[] = [];
+    this._commandService.syncExecuteCommand(AutoDetectPdfFormFieldsCommand.id, {
+      unitId: this.getId(),
+      ...(pageIndex !== undefined ? { pageIndex } : { scope: 'all' }),
+      onDetected: (els: IPdfPageElement[]) => {
+        detected = els;
+      },
+    });
     return detected;
   }
 
@@ -1259,6 +1267,27 @@ export class FPdf {
     return convertPdfBytesToDocxBytes(this.save());
   }
 
+  /**
+   * Synchronously converts this PDF unit into an editable `.docx` OpenXML archive (`Uint8Array`).
+   */
+  toDocxBytes(): Uint8Array {
+    return convertPdfUnitToDocxBytes(this.save());
+  }
+
+  /**
+   * Synchronously converts this PDF unit into an editable `.xlsx` OpenXML workbook archive (`Uint8Array`).
+   */
+  toXlsxBytes(options?: IPdfToXlsxOptions): Uint8Array {
+    return convertPdfUnitToXlsxBytes(this.save(), options);
+  }
+
+  /**
+   * Synchronously converts this PDF unit into an editable `.pptx` OpenXML presentation archive (`Uint8Array`).
+   */
+  toPptxBytes(): Uint8Array {
+    return convertPdfUnitToPptxBytes(this.save());
+  }
+
   exportToCsv(): string {
     return convertPdfUnitToCsv(this.save());
   }
@@ -1266,6 +1295,40 @@ export class FPdf {
   sanitize(options?: IPdfSanitizeOptions): IPdfDocumentData {
     const sanitized = sanitizePdfUnit(this.save(), options);
     this.loadSnapshot(sanitized);
+    return this.save();
+  }
+
+  /**
+   * Exports this PDF unit and strips binary-level active content (`/OpenAction`, `/AA`, `/JavaScript`,
+   * `/EmbeddedFiles`, `/Launch`) and sensitive `/Info` / `/Metadata` streams.
+   */
+  async sanitizeBytes(
+    options?: IPdfSanitizeBytesOptions
+  ): Promise<{ bytes: Uint8Array; report: IPdfSanitizeReport }> {
+    const exported = await this.exportPdf();
+    return sanitizePdfBytes(exported, options);
+  }
+
+  /**
+   * Builds the PDF/UA reading-order structure tag tree (`IPdfStructureTagNode[]`) for this document.
+   */
+  buildReadingOrderTree(): IPdfStructureTagNode[] {
+    return buildPdfReadingOrderTree(this.save());
+  }
+
+  /**
+   * Inspects this document against PDF/UA & WCAG 2.1 AA accessibility checks.
+   */
+  inspectAccessibility(): IPdfAccessibilityReport {
+    return inspectPdfAccessibility(this.save());
+  }
+
+  /**
+   * Automatically fixes accessibility issues on this document (Undo/Redo-safe) and returns the updated snapshot.
+   */
+  autoFixAccessibility(options?: IPdfAutoFixAccessibilityOptions): IPdfDocumentData {
+    const fixed = autoFixPdfAccessibilityUnit(this.save(), options);
+    this.loadSnapshot(fixed);
     return this.save();
   }
 

@@ -5,13 +5,15 @@ import {
   AddPdfElementCommand,
   AlignSelectedPdfElementsCommand,
   AssignPdfElementLayerCommand,
-  autoDetectFormFieldsOnPage,
+  AutoDetectPdfFormFieldsCommand,
+  autoFixPdfAccessibilityUnit,
   buildPdfApprovalStampSvg,
+  convertPdfUnitToDocxBytes,
   convertPdfUnitToPptxBytes,
+  convertPdfUnitToXlsxBytes,
   createPdfApprovalStampElement,
   DeletePdfAnnotationReplyCommand,
   DeleteSelectedPdfElementsCommand,
-  detectFormFieldsFromPageSpans,
   DistributeSelectedPdfElementsCommand,
   DuplicateSelectedPdfElementsCommand,
   exportFormDataToXfdf,
@@ -23,6 +25,8 @@ import {
   getDefaultDateTimeFormat,
   getPdfStandardStampPreset,
   importFormDataFromXfdf,
+  inspectPdfAccessibility,
+  type IPdfAccessibilityReport,
   type IPdfAnnotationReply,
   type IPdfBatesConfig,
   type IPdfBookmarkItem,
@@ -73,12 +77,15 @@ import {
 import React, { useState } from 'react';
 import { of } from 'rxjs';
 import {
+  UiAccessibilityIcon,
   UiAiLayoutIcon,
   UiBatesStampIcon,
   UiBookmarkIcon,
+  UiCompareDiffIcon,
   UiCropIcon,
   UiDistributeHIcon,
   UiDistributeVIcon,
+  UiDocxFileIcon,
   UiFilePdfIcon,
   UiFormIcon,
   UiLayersIcon,
@@ -91,8 +98,10 @@ import {
   UiShieldLockIcon,
   UiSplitMergeIcon,
   UiStampSealIcon,
+  UiXlsxSheetIcon,
 } from '../../icons/pdf-icons';
 import {
+  OpenPdfCompareModalOperation,
   OpenPdfSplitModalOperation,
   SetPdfInteractionModeOperation,
   SwitchPdfDisplayUnitOperation,
@@ -151,6 +160,8 @@ export const PdfInspectorPanel: React.FC = () => {
   const [stampSignerInput, setStampSignerInput] = useState('审阅组');
   const [stampDateInput, setStampDateInput] = useState(() => new Date().toISOString().slice(0, 10));
   const [stampShapeInput, setStampShapeInput] = useState<PdfApprovalStampShape>('rect');
+  const [accessibilityReport, setAccessibilityReport] = useState<IPdfAccessibilityReport | null>(null);
+  const [inspectorActionNotice, setInspectorActionNotice] = useState('');
 
   const currentSnapshot = snapshot ?? unit?.getSnapshot() ?? null;
   if (!currentSnapshot || !unit) return null;
@@ -421,7 +432,21 @@ export const PdfInspectorPanel: React.FC = () => {
 
         {features.versions && (
           <div className="univer-pdf-inspector-section">
-            <div className="univer-pdf-inspector-heading">历史版本快照 ({versions.length})</div>
+            <div className="univer-pdf-inspector-heading" style={{ justifyContent: 'space-between' }}>
+              <span>历史版本快照 ({versions.length})</span>
+              <button
+                type="button"
+                data-testid="pdf-inspector-open-compare-btn"
+                className="univer-pdf-mini-btn"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                onClick={() =>
+                  void commandService.executeCommand(OpenPdfCompareModalOperation.id, { open: true })
+                }
+              >
+                <UiCompareDiffIcon style={{ color: '#2C53F1' }} />
+                <span>文档版本比对</span>
+              </button>
+            </div>
             <div className="univer-pdf-btn-row">
               <input
                 type="text"
@@ -645,6 +670,68 @@ export const PdfInspectorPanel: React.FC = () => {
                   </div>
                 </div>
               )}
+              <div className="univer-pdf-btn-row" style={{ marginTop: 4 }}>
+                <button
+                  type="button"
+                  data-testid="pdf-inspector-export-docx-btn"
+                  className="univer-pdf-mini-btn"
+                  style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                  onClick={() => {
+                    const docxBytes = convertPdfUnitToDocxBytes(currentSnapshot);
+                    if (
+                      typeof document !== 'undefined' &&
+                      typeof URL !== 'undefined' &&
+                      typeof URL.createObjectURL === 'function'
+                    ) {
+                      const blob = new Blob([docxBytes.slice().buffer as ArrayBuffer], {
+                        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${(currentSnapshot.name || 'document').replace(/[\\/:*?"<>|]+/g, '_')}.docx`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+                    }
+                    setInspectorActionNotice('已生成可编辑 Word (.docx) 文档');
+                  }}
+                >
+                  <UiDocxFileIcon style={{ color: '#2C53F1' }} />
+                  <span>导出 Word (.docx)</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="pdf-inspector-export-xlsx-btn"
+                  className="univer-pdf-mini-btn"
+                  style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                  onClick={() => {
+                    const xlsxBytes = convertPdfUnitToXlsxBytes(currentSnapshot);
+                    if (
+                      typeof document !== 'undefined' &&
+                      typeof URL !== 'undefined' &&
+                      typeof URL.createObjectURL === 'function'
+                    ) {
+                      const blob = new Blob([xlsxBytes.slice().buffer as ArrayBuffer], {
+                        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${(currentSnapshot.name || 'workbook').replace(/[\\/:*?"<>|]+/g, '_')}.xlsx`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+                    }
+                    setInspectorActionNotice('已生成可编辑 Excel (.xlsx) 工作簿');
+                  }}
+                >
+                  <UiXlsxSheetIcon style={{ color: '#16A34A' }} />
+                  <span>导出 Excel (.xlsx)</span>
+                </button>
+              </div>
               <button
                 type="button"
                 data-testid="pdf-inspector-export-pptx-btn"
@@ -665,6 +752,7 @@ export const PdfInspectorPanel: React.FC = () => {
                     a.remove();
                     setTimeout(() => URL.revokeObjectURL(url), 10_000);
                   }
+                  setInspectorActionNotice('已生成可编辑 PPTX (.pptx) 演示文稿');
                 }}
               >
                 <UiPptxSlideIcon style={{ color: '#2C53F1' }} />
@@ -1154,31 +1242,37 @@ export const PdfInspectorPanel: React.FC = () => {
 
         {/* AcroForm Auto-Detect, Formula Recalc & XFDF Data IO */}
         {features.acroForm && (
-          <div className="univer-pdf-inspector-section">
+          <div className="univer-pdf-inspector-section" data-testid="pdf-inspector-acroform-section">
             <div className="univer-pdf-inspector-heading" style={{ justifyContent: 'flex-start', gap: 5 }}>
               <UiFormIcon style={{ color: '#4E5565' }} />
-              <span>AcroForm 识别与 XFDF 数据互通</span>
+              <span>智能表单域识别与 XFDF 数据互通</span>
             </div>
             <div className="univer-pdf-btn-row" style={{ flexWrap: 'wrap' }}>
               <button
                 type="button"
+                data-testid="pdf-inspector-auto-detect-forms-btn"
                 className="univer-pdf-mini-btn is-soft-primary"
                 onClick={() => {
-                  const pageIdx = Math.max(0, currentSnapshot.document.pageOrder.indexOf(activePageId));
-                  const detected = detectFormFieldsFromPageSpans(currentSnapshot, pageIdx);
-                  if (detected.length > 0) {
-                    const updated = autoDetectFormFieldsOnPage(currentSnapshot, pageIdx);
-                    commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
-                      unitId: unit.getUnitId(),
-                      snapshot: updated,
-                    });
-                    setReplaceNotice(`已自动识别并生成 ${detected.length} 个对齐表单域`);
+                  let detectedEls: IPdfPageElement[] = [];
+                  commandService.syncExecuteCommand(AutoDetectPdfFormFieldsCommand.id, {
+                    unitId: unit.getUnitId(),
+                    scope: 'all',
+                    onDetected: (els: IPdfPageElement[]) => {
+                      detectedEls = els;
+                    },
+                  });
+                  if (detectedEls.length > 0) {
+                    const msg = `已智能识别并生成 ${detectedEls.length} 个可填表单域`;
+                    setReplaceNotice(msg);
+                    setInspectorActionNotice(msg);
                   } else {
-                    setReplaceNotice('当前页未发现可识别的标签或下划线表单位');
+                    const msg = '未发现可识别的标签或下划线表单域';
+                    setReplaceNotice(msg);
+                    setInspectorActionNotice(msg);
                   }
                 }}
               >
-                自动识别本页表单域
+                智能识别可填表单域
               </button>
               <button
                 type="button"
@@ -1190,6 +1284,7 @@ export const PdfInspectorPanel: React.FC = () => {
                     snapshot: next,
                   });
                   setReplaceNotice('已完成表单计算公式求值更新');
+                  setInspectorActionNotice('已完成表单计算公式求值更新');
                 }}
               >
                 重算公式
@@ -1395,15 +1490,121 @@ export const PdfInspectorPanel: React.FC = () => {
           )}
         </div>
 
+        {/* PDF/UA Accessibility Inspection & Auto-Fix */}
+        <div className="univer-pdf-inspector-section" data-testid="pdf-inspector-accessibility-section">
+          <div className="univer-pdf-inspector-heading" style={{ justifyContent: 'space-between' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <UiAccessibilityIcon style={{ color: '#4E5565' }} />
+              <span>无障碍检查与自动修复 (PDF/UA)</span>
+            </span>
+            {accessibilityReport && (
+              <code
+                data-testid="pdf-inspector-accessibility-score"
+                style={{ color: accessibilityReport.compliant ? '#16A34A' : '#DC2626' }}
+              >
+                {accessibilityReport.compliant ? '合规 100%' : `${accessibilityReport.issues.length} 项待修复`}
+              </code>
+            )}
+          </div>
+          <label className="univer-pdf-checkbox-row">
+            <input
+              type="checkbox"
+              data-testid="pdf-inspector-tagged-pdf-checkbox"
+              checked={Boolean(
+                currentSnapshot.accessibilityTagged ??
+                  currentSnapshot.document?.metadata?.taggedPdf ??
+                  currentSnapshot.metadata?.taggedPdf
+              )}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                commandService.syncExecuteCommand(UpdatePdfUnitPropsCommand.id, {
+                  unitId: unit.getUnitId(),
+                  patch: {
+                    accessibilityTagged: enabled,
+                    metadata: {
+                      ...(currentSnapshot.metadata ?? {}),
+                      accessibilityTagged: enabled,
+                      taggedPdf: enabled,
+                    },
+                  },
+                });
+              }}
+            />
+            <span>导出 PDF 时嵌入标签阅读顺序树 (/StructTreeRoot)</span>
+          </label>
+          <div className="univer-pdf-btn-row">
+            <button
+              type="button"
+              data-testid="pdf-inspector-check-accessibility-btn"
+              className="univer-pdf-mini-btn"
+              style={{ flex: 1 }}
+              onClick={() => {
+                const report = inspectPdfAccessibility(currentSnapshot);
+                setAccessibilityReport(report);
+                setInspectorActionNotice(
+                  report.compliant
+                    ? 'PDF/UA 无障碍检查通过，未发现合规问题'
+                    : `无障碍检查发现 ${report.issues.length} 项待优化问题`
+                );
+              }}
+            >
+              无障碍检查
+            </button>
+            <button
+              type="button"
+              data-testid="pdf-inspector-autofix-accessibility-btn"
+              className="univer-pdf-mini-btn is-soft-primary"
+              style={{ flex: 1 }}
+              onClick={() => {
+                const fixed = autoFixPdfAccessibilityUnit(currentSnapshot);
+                commandService.syncExecuteCommand(ReplacePdfSnapshotCommand.id, {
+                  unitId: unit.getUnitId(),
+                  snapshot: fixed,
+                });
+                const verified = inspectPdfAccessibility(fixed);
+                setAccessibilityReport(verified);
+                setInspectorActionNotice('已自动补全文档语言、标题、替代文本与对比度无障碍属性');
+              }}
+            >
+              自动修复无障碍
+            </button>
+          </div>
+          {accessibilityReport && accessibilityReport.issues.length > 0 && (
+            <div
+              data-testid="pdf-inspector-accessibility-issues"
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+                maxHeight: 120,
+                overflowY: 'auto',
+                padding: '6px 8px',
+                background: '#FEF2F2',
+                border: '1px solid #FECACA',
+                borderRadius: 4,
+                fontSize: 10.5,
+                color: '#991B1B',
+              }}
+            >
+              {accessibilityReport.issues.map((issue, idx) => (
+                <div key={`${issue.code}-${idx}`}>
+                  <strong>[{issue.code}]</strong> {issue.message}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* Metadata Sanitize Action */}
         {features.sanitize && (
-          <div className="univer-pdf-inspector-section">
+          <div className="univer-pdf-inspector-section" data-testid="pdf-inspector-sanitize-section">
             <div className="univer-pdf-inspector-heading" style={{ justifyContent: 'flex-start', gap: 5 }}>
               <UiSanitizeIcon style={{ color: '#4E5565' }} />
-              <span>文档安全与隐藏元数据清理</span>
+              <span>隐私与元数据脱敏 (Sanitize)</span>
             </div>
             <button
               type="button"
+              data-testid="pdf-inspector-sanitize-btn"
               className="univer-pdf-mini-btn"
               style={{ width: '100%' }}
               onClick={() => {
@@ -1412,11 +1613,29 @@ export const PdfInspectorPanel: React.FC = () => {
                   unitId: unit.getUnitId(),
                   snapshot: cleaned,
                 });
-                setReplaceNotice('已清理隐藏元数据、审阅批注、内嵌脚本与敏感附件');
+                const msg = '已完成隐私与元数据脱敏：清理隐藏元数据、审阅批注、内嵌脚本与敏感附件';
+                setReplaceNotice(msg);
+                setInspectorActionNotice(msg);
               }}
             >
-              清理隐藏元数据与批注 (Sanitize)
+              隐私与元数据脱敏 (Sanitize)
             </button>
+          </div>
+        )}
+
+        {inspectorActionNotice && (
+          <div
+            data-testid="pdf-inspector-action-notice"
+            style={{
+              fontSize: 11,
+              color: '#2C53F1',
+              background: '#F3F5FF',
+              border: '1px solid #D2DAFA',
+              padding: '6px 8px',
+              borderRadius: 5,
+            }}
+          >
+            {inspectorActionNotice}
           </div>
         )}
 

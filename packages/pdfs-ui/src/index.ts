@@ -6,6 +6,7 @@ export {
 export {
   AdjustPdfZoomOperation,
   InsertPdfPresetElementOperation,
+  type IOpenPdfCompareModalOperationParams,
   type IOpenPdfPreviewOperationParams,
   type IOpenPdfSplitModalOperationParams,
   type IPrintPdfOperationParams,
@@ -13,6 +14,7 @@ export {
   type ITogglePdfFindReplaceOperationParams,
   type IUploadBasePdfOperationParams,
   openPdfInspectorSidebar,
+  OpenPdfCompareModalOperation,
   OpenPdfPreviewOperation,
   OpenPdfSplitModalOperation,
   PDF_INSPECTOR_COMPONENT_KEY,
@@ -99,3 +101,15 @@ export {
   PdfSplitExtractModal,
   type PdfSplitModalMode,
 } from './views/preview/PdfSplitExtractModal';
+export {
+  buildUnifiedDiffRows,
+  filterPdfComparisonDiffRows,
+  type IPdfCompareModalProps,
+  type IPdfCompareSummaryCounts,
+  type IPdfUnifiedDiffRow,
+  jumpPdfDiffItemToCanvas,
+  parseUploadedCompareSource,
+  type PdfCompareFilterTab,
+  PdfCompareModal,
+  summarizePdfComparisonResult,
+} from './views/preview/PdfCompareModal';

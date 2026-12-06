@@ -51,6 +51,7 @@ import {
   UpdatePdfPageMutation,
   UpdatePdfUnitPropsMutation,
 } from '../mutations/pdf.mutation';
+import { detectFormFieldsFromPageSpans } from '../../exporter/pdf-advanced-tools';
 
 function resolveContext(accessor: IAccessor, explicitUnitId?: string, explicitPageId?: string) {
   const instanceService = accessor.get(IUniverInstanceService);
@@ -2636,5 +2637,120 @@ export const SetPdfAnnotationReviewStatusCommand: ICommand<ISetPdfAnnotationRevi
       });
     }
     return Boolean(result);
+  },
+};
+
+export interface IAutoDetectPdfFormFieldsCommandParams {
+  unitId?: string;
+  /** Optional explicit 0-based page index */
+  pageIndex?: number;
+  /** Optional explicit page ID */
+  pageId?: string;
+  /** Detection scope (`'all'` default when neither `pageIndex` nor `pageId` is provided, or `'page'` for active page only) */
+  scope?: 'page' | 'all';
+  /** Optional callback receiving all newly detected & inserted interactive form elements */
+  onDetected?: (elements: IPdfPageElement[]) => void;
+}
+
+export const AutoDetectPdfFormFieldsCommand: ICommand<IAutoDetectPdfFormFieldsCommandParams> = {
+  id: 'pdfs.command.auto-detect-form-fields',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveContext(accessor, params?.unitId, params?.pageId);
+    if (!ctx) {
+      params?.onDetected?.([]);
+      return false;
+    }
+
+    const pageOrder = ctx.unit.getPageOrder();
+    let targetIndices: number[] = [];
+
+    if (typeof params?.pageIndex === 'number' && Number.isInteger(params.pageIndex)) {
+      if (params.pageIndex >= 0 && params.pageIndex < pageOrder.length) {
+        targetIndices = [params.pageIndex];
+      }
+    } else if (params?.pageId) {
+      const idx = pageOrder.indexOf(params.pageId);
+      if (idx >= 0) targetIndices = [idx];
+    } else if (params?.scope === 'page') {
+      const activeIdx = pageOrder.indexOf(ctx.pageId);
+      targetIndices = [activeIdx >= 0 ? activeIdx : 0];
+    } else {
+      targetIndices = pageOrder.map((_, idx) => idx);
+    }
+
+    if (targetIndices.length === 0) {
+      params?.onDetected?.([]);
+      return false;
+    }
+
+    const workingSnapshot = ctx.unit.save();
+    const detectedByPage: Array<{ pageId: string; elements: IPdfPageElement[] }> = [];
+    const allDetected: IPdfPageElement[] = [];
+
+    for (const pIdx of targetIndices) {
+      const pid = pageOrder[pIdx];
+      if (!pid) continue;
+      const detected = detectFormFieldsFromPageSpans(workingSnapshot, pIdx);
+      if (detected.length > 0) {
+        detectedByPage.push({ pageId: pid, elements: detected });
+        allDetected.push(...detected);
+        if (!workingSnapshot.editState.elementsByPage[pid]) {
+          workingSnapshot.editState.elementsByPage[pid] = {};
+        }
+        if (!workingSnapshot.editState.elementOrderByPage[pid]) {
+          workingSnapshot.editState.elementOrderByPage[pid] = [];
+        }
+        for (const el of detected) {
+          workingSnapshot.editState.elementsByPage[pid][el.id] = Tools.deepClone(el);
+          workingSnapshot.editState.elementOrderByPage[pid].push(el.id);
+        }
+      }
+    }
+
+    if (allDetected.length === 0) {
+      params?.onDetected?.([]);
+      return false;
+    }
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoMutations: Array<{ id: string; params: Record<string, unknown> }> = [];
+    const undoMutations: Array<{ id: string; params: Record<string, unknown> }> = [];
+
+    for (const group of detectedByPage) {
+      for (const el of group.elements) {
+        const addParams = {
+          unitId: ctx.unitId,
+          pageId: group.pageId,
+          element: Tools.deepClone(el),
+        };
+        commandService.syncExecuteCommand(AddPdfElementMutation.id, addParams);
+        redoMutations.push({ id: AddPdfElementMutation.id, params: addParams });
+      }
+      undoMutations.unshift({
+        id: RemovePdfElementsMutation.id,
+        params: {
+          unitId: ctx.unitId,
+          pageId: group.pageId,
+          elementIds: group.elements.map((e) => e.id),
+        },
+      });
+    }
+
+    undoRedoService.pushUndoRedo({
+      unitID: ctx.unitId,
+      undoMutations,
+      redoMutations,
+    });
+
+    const firstGroup = detectedByPage[0];
+    if (firstGroup) {
+      ctx.selectionService.setActivePage(firstGroup.pageId);
+      ctx.selectionService.selectElements(firstGroup.elements.map((e) => e.id));
+    }
+
+    params?.onDetected?.(Tools.deepClone(allDetected));
+    return true;
   },
 };

@@ -12,6 +12,7 @@ import {
   PDFName,
   PDFRawStream,
   PDFRef,
+  PDFStream,
   PDFString,
   popGraphicsState,
   pushGraphicsState,
@@ -49,6 +50,11 @@ import {
   formatPdfTableCell,
   type IPdfExportOptions,
 } from './pdf-exporter';
+import {
+  importPdfBytesToUnit,
+  type IPdfImportBytesOptions,
+  verifyAndDecryptPdfBytes,
+} from './pdf-importer';
 import { parsePdfPageRange } from './pdf-native-text';
 import {
   convertPdfBytesToPptxBytes,
@@ -56,13 +62,23 @@ import {
   PPTX_EMU_PER_PT,
   ptToPptxEmu,
 } from './pdf-to-pptx';
+import {
+  convertPdfBytesToXlsxBytes,
+  convertPdfUnitToXlsxBytes,
+  type IPdfToXlsxOptions,
+  xlsxColumnIndexToLetters,
+} from './pdf-to-xlsx';
 
 export {
   convertPdfBytesToPptxBytes,
+  convertPdfBytesToXlsxBytes,
   convertPdfUnitToPptxBytes,
+  convertPdfUnitToXlsxBytes,
+  type IPdfToXlsxOptions,
   parsePdfPageRange,
   PPTX_EMU_PER_PT,
   ptToPptxEmu,
+  xlsxColumnIndexToLetters,
 };
 
 export type IPdfWordBlock =
@@ -777,12 +793,9 @@ function escapeOpenXml(raw: string): string {
 }
 
 /**
- * Pure-TS `.docx` OpenXML ZIP archive generator from either raw `Uint8Array` PDF bytes or an `IPdfDocumentData` unit.
+ * Pure-TS synchronous `.docx` OpenXML WordprocessingML ZIP archive generator directly from an `IPdfDocumentData` unit.
  */
-export async function convertPdfBytesToDocxBytes(
-  input: Uint8Array | IPdfDocumentData
-): Promise<Uint8Array> {
-  const unit = input instanceof Uint8Array ? await importAcroFormPdfToUnit(input) : input;
+export function convertPdfUnitToDocxBytes(unit: IPdfDocumentData): Uint8Array {
   const word = convertPdfToWordStructure(unit);
   const enc = new TextEncoder();
 
@@ -790,9 +803,13 @@ export async function convertPdfBytesToDocxBytes(
   for (const blk of word.blocks) {
     if (blk.type === 'heading' || blk.type === 'paragraph') {
       const halfPt = Math.round((blk.fontSize || 11) * 2);
+      const pPr =
+        blk.type === 'heading'
+          ? `<w:pPr><w:pStyle w:val="${blk.fontSize >= 18 ? 'Heading1' : 'Heading2'}"/></w:pPr>`
+          : '';
       const rPr = `<w:rPr>${blk.bold ? '<w:b/>' : ''}<w:sz w:val="${halfPt}"/></w:rPr>`;
       bodyXmlParts.push(
-        `<w:p><w:r>${rPr}<w:t xml:space="preserve">${escapeOpenXml(blk.text)}</w:t></w:r></w:p>`
+        `<w:p>${pPr}<w:r>${rPr}<w:t xml:space="preserve">${escapeOpenXml(blk.text)}</w:t></w:r></w:p>`
       );
     } else if (blk.type === 'list') {
       blk.items.forEach((it, idx) => {
@@ -803,18 +820,24 @@ export async function convertPdfBytesToDocxBytes(
       });
     } else if (blk.type === 'table') {
       const allRows = [blk.headers, ...blk.rows];
+      const tblPr =
+        '<w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="CBD5E1"/></w:tblBorders></w:tblPr>';
       const trXml = allRows
         .map(
           (row, rIdx) =>
             `<w:tr>${row
               .map(
                 (cell) =>
-                  `<w:tc><w:p><w:r>${rIdx === 0 ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${escapeOpenXml(cell)}</w:t></w:r></w:p></w:tc>`
+                  `<w:tc>${
+                    rIdx === 0
+                      ? '<w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="F1F5F9"/></w:tcPr>'
+                      : ''
+                  }<w:p><w:r>${rIdx === 0 ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${escapeOpenXml(cell)}</w:t></w:r></w:p></w:tc>`
               )
               .join('')}</w:tr>`
         )
         .join('');
-      bodyXmlParts.push(`<w:tbl>${trXml}</w:tbl>`);
+      bodyXmlParts.push(`<w:tbl>${tblPr}${trXml}</w:tbl>`);
     } else if (blk.type === 'image') {
       bodyXmlParts.push(
         `<w:p><w:r><w:t xml:space="preserve">${escapeOpenXml(`[Image: ${blk.altText}]`)}</w:t></w:r></w:p>`
@@ -834,12 +857,29 @@ export async function convertPdfBytesToDocxBytes(
     '</w:document>',
   ].join('\n');
 
+  const stylesXml = [
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+    '  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>',
+    '  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style>',
+    '  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style>',
+    '</w:styles>',
+  ].join('\n');
+
+  const docRelsXml = [
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">',
+    '  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>',
+    '</Relationships>',
+  ].join('\n');
+
   const contentTypesXml = [
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
     '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">',
     '  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
     '  <Default Extension="xml" ContentType="application/xml"/>',
     '  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>',
+    '  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>',
     '</Types>',
   ].join('\n');
 
@@ -854,7 +894,20 @@ export async function convertPdfBytesToDocxBytes(
     { path: '[Content_Types].xml', data: enc.encode(contentTypesXml) },
     { path: '_rels/.rels', data: enc.encode(relsXml) },
     { path: 'word/document.xml', data: enc.encode(documentXml) },
+    { path: 'word/styles.xml', data: enc.encode(stylesXml) },
+    { path: 'word/_rels/document.xml.rels', data: enc.encode(docRelsXml) },
   ]);
+}
+
+/**
+ * Pure-TS `.docx` OpenXML ZIP archive generator from either raw `Uint8Array` PDF bytes or an `IPdfDocumentData` unit.
+ */
+export async function convertPdfBytesToDocxBytes(
+  input: Uint8Array | IPdfDocumentData,
+  options?: IPdfImportBytesOptions
+): Promise<Uint8Array> {
+  const unit = input instanceof Uint8Array ? await importPdfBytesToUnit(input, options) : input;
+  return convertPdfUnitToDocxBytes(unit);
 }
 
 function escapeCsvCell(val: string): string {
@@ -1149,6 +1202,410 @@ export function sanitizePdfUnit(
   return next;
 }
 
+export interface IPdfSanitizeBytesOptions {
+  /** Remove document/page/annotation `/JavaScript` trees, `/S /JavaScript` actions, and `javascript:` URIs (default `true`) */
+  removeJavaScript?: boolean;
+  /** Remove `/Names -> /EmbeddedFiles` trees, `/AF` associated files, and `/FileAttachment` annotations (default `true`) */
+  removeEmbeddedFiles?: boolean;
+  /** Remove catalog `/OpenAction`, catalog/page/annotation `/AA`, and `/Launch` / `/SubmitForm` / `/ImportData` actions (default `true`) */
+  removeActions?: boolean;
+  /** Clear document `/Info` sensitive fields, catalog/page `/Metadata` XMP streams, and `/PieceInfo` (default `true`) */
+  clearMetadata?: boolean;
+  /** Optional password when input PDF is encrypted */
+  password?: string;
+}
+
+export interface IPdfSanitizeReport {
+  removedJavaScriptCount: number;
+  removedEmbeddedFilesCount: number;
+  removedActionsCount: number;
+  clearedMetadataKeys: string[];
+  pageCount: number;
+}
+
+function decodePdfNameOrTextSafe(obj: unknown): string {
+  if (!obj) return '';
+  if (obj instanceof PDFName || obj instanceof PDFString || obj instanceof PDFHexString) {
+    return obj.decodeText();
+  }
+  return '';
+}
+
+function countPdfNameTreeEntries(doc: PDFDocument, rootDict: PDFDict): number {
+  const visited = new Set<string>();
+  let count = 0;
+
+  const walk = (node: PDFDict) => {
+    const namesArr = doc.context.lookupMaybe(node.get(PDFName.of('Names')), PDFArray);
+    if (namesArr) {
+      count += Math.floor(namesArr.size() / 2);
+    }
+    const kidsArr = doc.context.lookupMaybe(node.get(PDFName.of('Kids')), PDFArray);
+    if (kidsArr) {
+      for (let i = 0; i < kidsArr.size(); i++) {
+        const entry = kidsArr.get(i);
+        if (entry instanceof PDFRef) {
+          const refKey = `${entry.objectNumber}:${entry.generationNumber}`;
+          if (visited.has(refKey)) continue;
+          visited.add(refKey);
+        }
+        const childDict = doc.context.lookupMaybe(entry, PDFDict);
+        if (childDict) walk(childDict);
+      }
+    }
+  };
+
+  walk(rootDict);
+  return Math.max(1, count);
+}
+
+function isJsActionDict(doc: PDFDocument, actionDict: PDFDict | undefined, depth = 0): boolean {
+  if (!actionDict || depth > 8) return false;
+  const sType = decodePdfNameOrTextSafe(actionDict.get(PDFName.of('S')));
+  if (sType === 'JavaScript' || actionDict.get(PDFName.of('JS')) !== undefined) {
+    return true;
+  }
+  if (sType === 'URI') {
+    const uriVal = decodePdfNameOrTextSafe(actionDict.get(PDFName.of('URI')));
+    if (/^\s*(?:javascript|vbscript):/i.test(uriVal)) {
+      return true;
+    }
+  }
+  const nextObj = actionDict.get(PDFName.of('Next'));
+  if (nextObj) {
+    const nextDict = doc.context.lookupMaybe(nextObj, PDFDict);
+    if (nextDict && isJsActionDict(doc, nextDict, depth + 1)) return true;
+    const nextArr = doc.context.lookupMaybe(nextObj, PDFArray);
+    if (nextArr) {
+      for (let i = 0; i < nextArr.size(); i++) {
+        const subDict = doc.context.lookupMaybe(nextArr.get(i), PDFDict);
+        if (subDict && isJsActionDict(doc, subDict, depth + 1)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isActiveExecutableActionDict(doc: PDFDocument, actionDict: PDFDict | undefined): boolean {
+  if (!actionDict) return false;
+  if (isJsActionDict(doc, actionDict)) return true;
+  const sType = decodePdfNameOrTextSafe(actionDict.get(PDFName.of('S')));
+  if (
+    sType === 'Launch' ||
+    sType === 'SubmitForm' ||
+    sType === 'ImportData' ||
+    sType === 'ResetForm' ||
+    sType === 'Sound' ||
+    sType === 'Movie' ||
+    sType === 'Rendition' ||
+    sType === 'RichMediaExecute'
+  ) {
+    return true;
+  }
+  if (sType === 'URI') {
+    const uriVal = decodePdfNameOrTextSafe(actionDict.get(PDFName.of('URI')));
+    if (/^\s*(?:javascript|vbscript|data):/i.test(uriVal)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sweepUnreferencedObjects(doc: PDFDocument): void {
+  const reachable = new Set<string>();
+  const refKey = (r: PDFRef) => `${r.objectNumber}:${r.generationNumber}`;
+
+  const visit = (node: unknown) => {
+    if (!node) return;
+    if (node instanceof PDFRef) {
+      const k = refKey(node);
+      if (reachable.has(k)) return;
+      reachable.add(k);
+      visit(doc.context.lookup(node));
+      return;
+    }
+    if (node instanceof PDFDict) {
+      for (const [, val] of node.entries()) {
+        visit(val);
+      }
+      return;
+    }
+    if (node instanceof PDFArray) {
+      for (let i = 0; i < node.size(); i++) {
+        visit(node.get(i));
+      }
+      return;
+    }
+    if (node instanceof PDFRawStream || node instanceof PDFStream) {
+      visit(node.dict);
+    }
+  };
+
+  visit(doc.context.trailerInfo.Root);
+  visit(doc.context.trailerInfo.Info);
+  visit(doc.context.trailerInfo.Encrypt);
+
+  for (const [ref] of doc.context.enumerateIndirectObjects()) {
+    if (!reachable.has(refKey(ref))) {
+      doc.context.delete(ref);
+    }
+  }
+}
+
+/**
+ * Binary-level PDF sanitizer (`Uint8Array -> Uint8Array`) that inspects and removes active content
+ * (`/OpenAction`, `/AA`, `/Names -> /JavaScript`, `/Names -> /EmbeddedFiles`, `/Launch` & `/JavaScript` annotations)
+ * as well as sensitive document metadata (`/Info` fields, `/Metadata` XMP streams, and `/PieceInfo`).
+ */
+export async function sanitizePdfBytes(
+  pdfBytes: Uint8Array,
+  options?: IPdfSanitizeBytesOptions
+): Promise<{ bytes: Uint8Array; report: IPdfSanitizeReport }> {
+  const removeJavaScript = options?.removeJavaScript !== false;
+  const removeEmbeddedFiles = options?.removeEmbeddedFiles !== false;
+  const removeActions = options?.removeActions !== false;
+  const clearMetadata = options?.clearMetadata !== false;
+
+  const unlockedBytes = await verifyAndDecryptPdfBytes(pdfBytes, options?.password);
+  const doc = await PDFDocument.load(unlockedBytes, {
+    ignoreEncryption: true,
+    updateMetadata: false,
+  });
+
+  let removedJavaScriptCount = 0;
+  let removedEmbeddedFilesCount = 0;
+  let removedActionsCount = 0;
+  const clearedMetadataSet = new Set<string>();
+
+  const sanitizeAdditionalActionsDict = (ownerDict: PDFDict) => {
+    const aaRaw = ownerDict.get(PDFName.of('AA'));
+    if (aaRaw === undefined) return;
+    const aaDict = doc.context.lookupMaybe(aaRaw, PDFDict);
+    if (aaDict) {
+      const entries = Array.from(aaDict.entries());
+      let removedAnyInAa = false;
+      for (const [entryKey, entryVal] of entries) {
+        const actDict = doc.context.lookupMaybe(entryVal, PDFDict);
+        const isJs = isJsActionDict(doc, actDict);
+        if ((isJs && removeJavaScript) || removeActions) {
+          if (isJs && removeJavaScript) removedJavaScriptCount++;
+          if (removeActions) removedActionsCount++;
+          aaDict.delete(entryKey);
+          removedAnyInAa = true;
+        }
+      }
+      if (removeActions || (removedAnyInAa && Array.from(aaDict.entries()).length === 0)) {
+        if (removeActions && entries.length === 0) {
+          removedActionsCount++;
+        }
+        ownerDict.delete(PDFName.of('AA'));
+      }
+    } else if (removeActions) {
+      removedActionsCount++;
+      ownerDict.delete(PDFName.of('AA'));
+    }
+  };
+
+  // 1. Document Catalog `/OpenAction` & `/AA`
+  const openActionRaw = doc.catalog.get(PDFName.of('OpenAction'));
+  if (openActionRaw !== undefined) {
+    const openActionDict = doc.context.lookupMaybe(openActionRaw, PDFDict);
+    const isJs = isJsActionDict(doc, openActionDict);
+    if ((isJs && removeJavaScript) || removeActions) {
+      if (isJs && removeJavaScript) removedJavaScriptCount++;
+      if (removeActions) removedActionsCount++;
+      doc.catalog.delete(PDFName.of('OpenAction'));
+    }
+  }
+  sanitizeAdditionalActionsDict(doc.catalog);
+
+  // 2. Document Catalog `/Names -> /JavaScript` & `/EmbeddedFiles`
+  const namesDict = doc.context.lookupMaybe(doc.catalog.get(PDFName.of('Names')), PDFDict);
+  if (namesDict) {
+    if (removeJavaScript) {
+      const jsRaw = namesDict.get(PDFName.of('JavaScript'));
+      if (jsRaw !== undefined) {
+        const jsTree = doc.context.lookupMaybe(jsRaw, PDFDict);
+        removedJavaScriptCount += jsTree ? countPdfNameTreeEntries(doc, jsTree) : 1;
+        namesDict.delete(PDFName.of('JavaScript'));
+      }
+    }
+    if (removeEmbeddedFiles) {
+      const efRaw = namesDict.get(PDFName.of('EmbeddedFiles'));
+      if (efRaw !== undefined) {
+        const efTree = doc.context.lookupMaybe(efRaw, PDFDict);
+        removedEmbeddedFilesCount += efTree ? countPdfNameTreeEntries(doc, efTree) : 1;
+        namesDict.delete(PDFName.of('EmbeddedFiles'));
+      }
+    }
+    if (Array.from(namesDict.entries()).length === 0) {
+      doc.catalog.delete(PDFName.of('Names'));
+    }
+  }
+
+  // Direct catalog `/JavaScript` or `/AF` fallbacks
+  if (removeJavaScript && doc.catalog.get(PDFName.of('JavaScript')) !== undefined) {
+    const directJs = doc.context.lookupMaybe(doc.catalog.get(PDFName.of('JavaScript')), PDFDict);
+    removedJavaScriptCount += directJs ? countPdfNameTreeEntries(doc, directJs) : 1;
+    doc.catalog.delete(PDFName.of('JavaScript'));
+  }
+  if (removeEmbeddedFiles && doc.catalog.get(PDFName.of('AF')) !== undefined) {
+    const afArr = doc.context.lookupMaybe(doc.catalog.get(PDFName.of('AF')), PDFArray);
+    if (afArr && removedEmbeddedFilesCount === 0) {
+      removedEmbeddedFilesCount += afArr.size();
+    }
+    doc.catalog.delete(PDFName.of('AF'));
+  }
+
+  // 3. AcroForm field-level `/AA` and `/A`
+  const visitedFieldRefs = new Set<string>();
+  const sanitizeFieldTree = (fieldsArr: PDFArray | undefined) => {
+    if (!fieldsArr) return;
+    for (let i = 0; i < fieldsArr.size(); i++) {
+      const item = fieldsArr.get(i);
+      if (item instanceof PDFRef) {
+        const fk = `${item.objectNumber}:${item.generationNumber}`;
+        if (visitedFieldRefs.has(fk)) continue;
+        visitedFieldRefs.add(fk);
+      }
+      const fDict = doc.context.lookupMaybe(item, PDFDict);
+      if (!fDict) continue;
+      sanitizeAdditionalActionsDict(fDict);
+      const actRaw = fDict.get(PDFName.of('A'));
+      if (actRaw !== undefined) {
+        const actDict = doc.context.lookupMaybe(actRaw, PDFDict);
+        const isJs = isJsActionDict(doc, actDict);
+        const isExec = isActiveExecutableActionDict(doc, actDict);
+        if ((isJs && removeJavaScript) || (isExec && removeActions)) {
+          if (isJs && removeJavaScript) removedJavaScriptCount++;
+          if (removeActions) removedActionsCount++;
+          fDict.delete(PDFName.of('A'));
+        }
+      }
+      sanitizeFieldTree(doc.context.lookupMaybe(fDict.get(PDFName.of('Kids')), PDFArray));
+    }
+  };
+  const acroFormDict = doc.context.lookupMaybe(doc.catalog.get(PDFName.of('AcroForm')), PDFDict);
+  if (acroFormDict) {
+    sanitizeFieldTree(doc.context.lookupMaybe(acroFormDict.get(PDFName.of('Fields')), PDFArray));
+  }
+
+  // 4. Page-level `/AA`, `/Annots` (`/A`, `/AA`, `/FileAttachment`), `/Metadata`, & `/PieceInfo`
+  const pages = doc.getPages();
+  const visitedAnnotRefs = new Set<string>();
+
+  for (const page of pages) {
+    sanitizeAdditionalActionsDict(page.node);
+
+    const annotsArr = page.node.Annots();
+    if (annotsArr) {
+      for (let ai = annotsArr.size() - 1; ai >= 0; ai--) {
+        const annotEntry = annotsArr.get(ai);
+        if (annotEntry instanceof PDFRef) {
+          const ak = `${annotEntry.objectNumber}:${annotEntry.generationNumber}`;
+          if (visitedAnnotRefs.has(ak)) continue;
+          visitedAnnotRefs.add(ak);
+          // Skip if already sanitized as an AcroForm field widget above
+          if (visitedFieldRefs.has(ak)) continue;
+        }
+        const annotDict = doc.context.lookupMaybe(annotEntry, PDFDict);
+        if (!annotDict) continue;
+
+        const subtype = decodePdfNameOrTextSafe(annotDict.get(PDFName.of('Subtype')));
+        if (removeEmbeddedFiles && subtype === 'FileAttachment') {
+          removedEmbeddedFilesCount++;
+          annotsArr.remove(ai);
+          continue;
+        }
+
+        sanitizeAdditionalActionsDict(annotDict);
+
+        const actionRaw = annotDict.get(PDFName.of('A'));
+        if (actionRaw !== undefined) {
+          const actionDict = doc.context.lookupMaybe(actionRaw, PDFDict);
+          const isJs = isJsActionDict(doc, actionDict);
+          const isExec = isActiveExecutableActionDict(doc, actionDict);
+          if ((isJs && removeJavaScript) || (isExec && removeActions)) {
+            if (isJs && removeJavaScript) removedJavaScriptCount++;
+            if (removeActions) removedActionsCount++;
+            annotDict.delete(PDFName.of('A'));
+          }
+        }
+      }
+      if (annotsArr.size() === 0) {
+        page.node.delete(PDFName.of('Annots'));
+      }
+    }
+
+    if (clearMetadata) {
+      if (page.node.get(PDFName.of('Metadata')) !== undefined) {
+        page.node.delete(PDFName.of('Metadata'));
+        clearedMetadataSet.add('Metadata');
+      }
+      if (page.node.get(PDFName.of('PieceInfo')) !== undefined) {
+        page.node.delete(PDFName.of('PieceInfo'));
+        clearedMetadataSet.add('PieceInfo');
+      }
+    }
+  }
+
+  // 5. Document `/Info` sensitive fields + Catalog `/Metadata` XMP stream & `/PieceInfo`
+  if (clearMetadata) {
+    const sensitiveInfoKeys = [
+      'Author',
+      'Creator',
+      'Producer',
+      'Subject',
+      'Keywords',
+      'CreationDate',
+      'ModDate',
+    ];
+    const infoDict = doc.context.lookupMaybe(doc.context.trailerInfo.Info, PDFDict);
+    if (infoDict) {
+      for (const key of sensitiveInfoKeys) {
+        if (infoDict.get(PDFName.of(key)) !== undefined) {
+          infoDict.delete(PDFName.of(key));
+          clearedMetadataSet.add(key);
+        }
+      }
+      for (const [kName] of Array.from(infoDict.entries())) {
+        const kStr = kName.decodeText();
+        if (kStr !== 'Title') {
+          infoDict.delete(kName);
+          clearedMetadataSet.add(kStr);
+        }
+      }
+    }
+
+    if (doc.catalog.get(PDFName.of('Metadata')) !== undefined) {
+      doc.catalog.delete(PDFName.of('Metadata'));
+      clearedMetadataSet.add('Metadata');
+    }
+    if (doc.catalog.get(PDFName.of('PieceInfo')) !== undefined) {
+      doc.catalog.delete(PDFName.of('PieceInfo'));
+      clearedMetadataSet.add('PieceInfo');
+    }
+  }
+
+  sweepUnreferencedObjects(doc);
+
+  const sanitizedBytes = await doc.save({
+    useObjectStreams: false,
+    updateFieldAppearances: false,
+  });
+
+  return {
+    bytes: sanitizedBytes,
+    report: {
+      removedJavaScriptCount,
+      removedEmbeddedFilesCount,
+      removedActionsCount,
+      clearedMetadataKeys: Array.from(clearedMetadataSet),
+      pageCount: pages.length,
+    },
+  };
+}
+
 export interface IPdfOptimizeUnitOptions {
   deduplicateResources?: boolean;
   pruneUnusedResources?: boolean;
@@ -1236,12 +1693,12 @@ export function optimizePdfUnit(
         }
       }
     }
-    for (const resId of Object.keys(next.resourceBindings)) {
-      if (!referencedResIds.has(resId)) {
-        delete next.resourceBindings[resId];
+      for (const resId of Object.keys(next.resourceBindings)) {
+        if (!referencedResIds.has(resId)) {
+          delete next.resourceBindings[resId];
+        }
       }
     }
-  }
 
   next.rev = (next.rev || 1) + 1;
   return next;

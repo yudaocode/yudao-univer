@@ -259,6 +259,9 @@ export interface IPdfDocument {
   pageOrder: string[];
   metadata?: {
     staticSchemaElements?: IPdfPageElement[];
+    taggedPdf?: boolean;
+    lang?: string;
+    title?: string;
     [key: string]: unknown;
   };
 }
@@ -1102,6 +1105,10 @@ export interface IPdfUnitMetadata {
   pdfACompliant?: boolean;
   /** Emit PDF/UA `/MarkInfo << /Marked true >>` & `/StructTreeRoot` tagged accessibility tree */
   accessibilityTagged?: boolean;
+  /** Alias for `accessibilityTagged`: emit PDF/UA tagged structure tree */
+  taggedPdf?: boolean;
+  /** Primary document natural language tag (BCP-47, e.g. `'zh-CN'` or `'en-US'`) */
+  lang?: string;
   /** Optional threaded review comments */
   commentThreads?: IPdfCommentThread[];
   /** True after `sanitizePdfUnit` strips hidden metadata */
@@ -1141,6 +1148,8 @@ export interface IPdfUnitData {
   pdfACompliant?: boolean;
   /** Emit PDF/UA `/MarkInfo << /Marked true >>` & `/StructTreeRoot` tagged accessibility tree */
   accessibilityTagged?: boolean;
+  /** Optional in-memory saved version snapshots */
+  versions?: IPdfVersionSnapshot[];
   resourceBindings?: Record<string, IPdfResourceBinding>;
   metadata?: IPdfUnitMetadata;
 }

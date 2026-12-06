@@ -78,6 +78,23 @@ export const OpenPdfSplitModalOperation: IOperation<IOpenPdfSplitModalOperationP
   },
 };
 
+export interface IOpenPdfCompareModalOperationParams {
+  open?: boolean;
+}
+
+export const OpenPdfCompareModalOperation: IOperation<IOpenPdfCompareModalOperationParams> = {
+  id: 'pdfs-ui.operation.open-compare-modal',
+  type: CommandType.OPERATION,
+  handler: (accessor: IAccessor, params) => {
+    const selectionService = accessor.get(IPdfSelectionService);
+    selectionService.commitActiveEditing();
+    selectionService.setEditingElement(null);
+    const nextOpen = typeof params?.open === 'boolean' ? params.open : true;
+    selectionService.setCompareModalOpen(nextOpen);
+    return true;
+  },
+};
+
 export interface IOpenPdfPreviewOperationParams {
   tab?: PdfModalTabMode;
   ioModal?: IPdfIoModalConfig;

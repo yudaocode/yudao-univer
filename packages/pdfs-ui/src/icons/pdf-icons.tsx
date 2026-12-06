@@ -224,6 +224,14 @@ export const PdfCropPageIcon = createSvgIcon(
   </>
 );
 
+export const PdfCompareDiffIcon = createSvgIcon(
+  <>
+    <rect x="2" y="2.5" width="5" height="11" rx="0.9" strokeWidth="1.35" />
+    <rect x="9" y="2.5" width="5" height="11" rx="0.9" strokeWidth="1.35" />
+    <path d="M3.6 6H5.4M3.6 8.5H5.4M10.6 6H12.4M11.5 5.1V6.9M10.6 9H12.4" strokeWidth="1.25" strokeLinecap="round" />
+  </>
+);
+
 function createInlineIcon(children: React.ReactNode, size = 14): React.FC<{ style?: React.CSSProperties }> {
   return ({ style }) => (
     <svg
@@ -544,6 +552,39 @@ export const UiPptxSlideIcon = createInlineIcon(
   14
 );
 
+export const UiDocxFileIcon = createInlineIcon(
+  <>
+    <path d="M4 2H9.8L12.8 5V13.5C12.8 13.8 12.5 14 12.2 14H4C3.6 14 3.2 13.8 3.2 13.5V2.5C3.2 2.2 3.6 2 4 2Z" />
+    <path d="M9.5 2V5.2H12.8M5.4 7.6H10.6M5.4 9.8H10.6M5.4 12H8.6" />
+  </>,
+  14
+);
+
+export const UiXlsxSheetIcon = createInlineIcon(
+  <>
+    <rect x="2.2" y="2.4" width="11.6" height="11.2" rx="1.2" />
+    <path d="M2.2 6.2H13.8M2.2 9.8H13.8M6.5 2.4V13.6" />
+  </>,
+  14
+);
+
+export const UiCompareDiffIcon = createInlineIcon(
+  <>
+    <rect x="2" y="2.6" width="4.8" height="10.8" rx="0.9" />
+    <rect x="9.2" y="2.6" width="4.8" height="10.8" rx="0.9" />
+    <path d="M3.5 6.2H5.3M10.7 6.2H12.5M11.6 5.3V7.1M10.7 9.4H12.5" />
+  </>,
+  14
+);
+
+export const UiAccessibilityIcon = createInlineIcon(
+  <>
+    <circle cx="8" cy="3.4" r="1.3" />
+    <path d="M3.5 6.2H12.5M8 6.2V10.2M8 10.2L5.8 13.8M8 10.2L10.2 13.8" />
+  </>,
+  14
+);
+
 export const PDF_ICON_MAP: IconMap = {
   PdfSelectCursorIcon,
   PdfHandPanIcon,
@@ -579,4 +620,5 @@ export const PDF_ICON_MAP: IconMap = {
   PdfFindReplaceIcon,
   PdfSplitExtractIcon,
   PdfCropPageIcon,
+  PdfCompareDiffIcon,
 };
