@@ -1,3 +1,4 @@
+export * from './commands/doc-canonical-pro.command';
 export * from './commands/doc-sdt.command';
 export {
   exportDocToOdtBytes,
@@ -55,10 +56,27 @@ export {
   resolveUnderlineCssStyle,
 } from './exporter/docx-exporter';
 export {
+  ensureDocsExtCoreBootstrapped,
   type IUniverDocsExtConfig,
   UNIVER_DOCS_EXT_PLUGIN_NAME,
   UniverDocsExtPlugin,
 } from './plugin';
+export {
+  UniverDocsCalloutPlugin,
+  UniverDocsChartPlugin,
+  UniverDocsCodePlugin,
+  UniverDocsColumnPlugin,
+  UniverDocsExchangeClientPlugin,
+  UniverDocsFormulaPlugin,
+  UniverDocsLatexPlugin,
+  UniverDocsListPlugin,
+  UniverDocsQuotePlugin,
+  UniverDocsReferencePlugin,
+  UniverDocsSdtPlugin,
+  UniverDocsShapePlugin,
+  UniverDocsTablePlugin,
+  UniverDocsTocPlugin,
+} from './pro-plugins';
 export {
   auditContractRisksOffline,
   DocAiCopilotService,
@@ -280,6 +298,7 @@ export {
   findMergedMasterInTableRows,
   formatBibliographyEntry,
   formatCitationMarker,
+  generateDocTableOfAuthorities,
   getDocCitationStyleFromSnapshot,
   getDocCustomPropertiesFromSnapshot,
   getDocImageTransformFromSnapshot,

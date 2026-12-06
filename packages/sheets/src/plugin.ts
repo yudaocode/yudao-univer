@@ -1,6 +1,7 @@
 import {
   CanceledError,
   type Dependency,
+  DependentOn,
   type ICellDataForSheetInterceptor,
   type ICommandInfo,
   ICommandService,
@@ -24,6 +25,7 @@ import {
   IFunctionService,
   NumberValueObject,
   StringValueObject,
+  UniverFormulaEnginePlugin,
 } from '@univerjs/engine-formula';
 import {
   INTERCEPTOR_POINT,
@@ -194,6 +196,11 @@ import {
   setWorkbookScenarios,
   SyncSheetScenariosMutation,
 } from './utils/sheet-what-if';
+import {
+  type DateSystem,
+  ISheetsOutlineErrorService,
+  SheetsOutlineErrorService,
+} from './utils/sheet-pro-enums-and-helpers';
 
 export interface IUniverSheetsExtConfig {
   /** Optional pluggable frontend/backend XLSX, CSV, HTML, PDF, DrillDown & Fill IO adapter */
@@ -584,8 +591,13 @@ export class UniverSheetsExtPlugin extends Plugin {
       [ISheetIoService, { useClass: SheetIoService }],
       [ISheetTemplateService, { useClass: SheetTemplateService }],
       [ISheetMacroService, { useClass: SheetMacroService }],
+      [ISheetsOutlineErrorService, { useClass: SheetsOutlineErrorService }],
     ];
-    dependencies.forEach((dep) => this._injector.add(dep));
+    dependencies.forEach((dep) => {
+      if (!this._injector.has(dep[0] as any)) {
+        this._injector.add(dep);
+      }
+    });
 
     // Eagerly instantiate SheetMacroService & SheetTemplateService before registering resource hooks
     this._injector.get(ISheetMacroService);
@@ -1422,4 +1434,119 @@ export class UniverSheetsExtPlugin extends Plugin {
       bindCellContentInterceptor();
     };
   }
+}
+
+export interface IUniverSheetsPivotTablePluginConfig {
+  maxLimitItemCount?: number;
+  autoDateGroup?: boolean;
+  dateSystem?: DateSystem;
+  notExecuteFormula?: boolean;
+}
+
+export interface IUniverSheetsPrintPluginConfig {
+  enforceWatermark?: boolean;
+}
+
+export interface IUniverSheetsSlicerPluginConfig {
+  maxMemberWindowSize?: number;
+}
+
+class SheetsSubPluginBase extends Plugin {
+  constructor(
+    public readonly config: Record<string, unknown> = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSheetsExtPlugin)
+export class UniverSheetsChartPlugin extends SheetsSubPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_CHART_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtPlugin)
+export class UniverSheetsOutlinePlugin extends SheetsSubPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_OUTLINE_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtPlugin)
+export class UniverSheetsPivotTablePlugin extends Plugin {
+  static override pluginName = 'UNIVER_SHEETS_PIVOT_TABLE_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+
+  constructor(
+    public readonly config: IUniverSheetsPivotTablePluginConfig = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSheetsExtPlugin)
+export class UniverSheetsPivotChartPlugin extends SheetsSubPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_PIVOT_CHART_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtPlugin)
+export class UniverSheetsPrintPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SHEETS_PRINT_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+
+  constructor(
+    public readonly config: IUniverSheetsPrintPluginConfig = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSheetsExtPlugin)
+export class UniverSheetsShapePlugin extends SheetsSubPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_SHAPE_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtPlugin)
+export class UniverSheetsSlicerPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SHEETS_SLICER_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+
+  constructor(
+    public readonly config: IUniverSheetsSlicerPluginConfig = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSheetsExtPlugin)
+export class UniverSheetSparklinePlugin extends SheetsSubPluginBase {
+  static override pluginName = 'UNIVER_SHEET_SPARKLINE_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtPlugin)
+export class UniverRangePreprocessPlugin extends SheetsSubPluginBase {
+  static override pluginName = 'UNIVER_RANGE_PREPROCESS_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverFormulaEnginePlugin, UniverSheetsExtPlugin)
+export class UniverProFormulaEnginePlugin extends SheetsSubPluginBase {
+  static override pluginName = 'UNIVER_PRO_FORMULA_ENGINE_PLUGIN';
+}
+
+@DependentOn(UniverSheetsExtPlugin)
+export class UniverExchangeClientPlugin extends SheetsSubPluginBase {
+  static override pluginName = 'UNIVER_EXCHANGE_CLIENT_PLUGIN';
+}
+
+@DependentOn(UniverSheetsExtPlugin)
+export class UniverSheetsExchangeClientPlugin extends SheetsSubPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_EXCHANGE_CLIENT_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
 }

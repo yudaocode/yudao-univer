@@ -20,6 +20,7 @@ import type {
   ISheetProtectionConfig,
   ISheetQueryParamField,
   ISheetSlicerConfig,
+  ISheetSparklineConfig,
   ISheetTemplateMetadata,
   ISheetTimelineConfig,
   ISheetVersionSnapshot,
@@ -115,6 +116,9 @@ export interface ISheetTemplateService {
   setShapes(unitId: string, shapes: ISheetFloatingShape[]): void;
   addOrUpdateShape(unitId: string, shape: ISheetFloatingShape): void;
   removeShape(unitId: string, shapeId: string): void;
+
+  getSparklines(unitId: string, sheetId?: string): ISheetSparklineConfig[];
+  setSparklines(unitId: string, sheetId: string, sparklines: ISheetSparklineConfig[]): void;
 
   getPivotSource(unitId: string, pivotSheetId: string): ISheetPivotProvenance | undefined;
   setPivotSource(unitId: string, pivotSheetId: string, provenance: ISheetPivotProvenance): void;
@@ -595,6 +599,20 @@ export class SheetTemplateService extends Disposable implements ISheetTemplateSe
       unitId,
       this.getShapes(unitId).filter((s) => s.id !== shapeId)
     );
+  }
+
+  getSparklines(unitId: string, sheetId?: string): ISheetSparklineConfig[] {
+    const map = this.getTemplateMetadata(unitId).sparklines ?? {};
+    if (sheetId) {
+      return Tools.deepClone(map[sheetId] ?? []);
+    }
+    return Object.values(map).flatMap((arr) => (Array.isArray(arr) ? Tools.deepClone(arr) : []));
+  }
+
+  setSparklines(unitId: string, sheetId: string, sparklines: ISheetSparklineConfig[]): void {
+    const prev = this.getTemplateMetadata(unitId);
+    const nextMap = { ...(prev.sparklines ?? {}), [sheetId]: Tools.deepClone(sparklines) };
+    this.setTemplateMetadata(unitId, { ...prev, sparklines: nextMap });
   }
 
   getPivotSource(unitId: string, pivotSheetId: string): ISheetPivotProvenance | undefined {

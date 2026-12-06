@@ -1,3 +1,6 @@
+import '@univerjs/docs-ui/facade';
+
+export { InsertSdtCommand } from '@yudaocode/univer-docs';
 export { DocsExtUIController, type IUniverDocsExtUIConfig } from './controllers/docs-ui.controller';
 export { default as enUS } from './locale/en-US';
 export { default as zhCN, type IDocsUILocale } from './locale/zh-CN';
@@ -16,7 +19,36 @@ export {
   ToggleDocInspectorOperation,
   UpdateDocsUIFeaturesOperation,
 } from './operations/docs-ui.operation';
-export { UNIVER_DOCS_EXT_UI_PLUGIN_NAME, UniverDocsExtUIPlugin } from './plugin';
+export {
+  ensureDocsExtUIBootstrapped,
+  UNIVER_DOCS_EXT_UI_PLUGIN_NAME,
+  UniverDocsExtUIPlugin,
+} from './plugin';
+export {
+  UniverDocsCalloutMobileUIPlugin,
+  UniverDocsCalloutUIPlugin,
+  UniverDocsChartMobileUIPlugin,
+  UniverDocsChartUIPlugin,
+  UniverDocsCodeMobileUIPlugin,
+  UniverDocsCodeUIPlugin,
+  UniverDocsColumnMobileUIPlugin,
+  UniverDocsColumnUIPlugin,
+  UniverDocsFormulaMobileUIPlugin,
+  UniverDocsFormulaUIPlugin,
+  UniverDocsLatexMobileUIPlugin,
+  UniverDocsLatexUIPlugin,
+  UniverDocsListMobileUIPlugin,
+  UniverDocsListUIPlugin,
+  UniverDocsQuoteMobileUIPlugin,
+  UniverDocsQuoteUIPlugin,
+  UniverDocsReferenceUIPlugin,
+  UniverDocsSdtUIPlugin,
+  UniverDocsShapeMobileUIPlugin,
+  UniverDocsShapeUIPlugin,
+  UniverDocsTableMobileUIPlugin,
+  UniverDocsTableUIPlugin,
+  UniverDocsTocUIPlugin,
+} from './pro-ui-plugins';
 export {
   type DocIoModalTabKey,
   DocsUIFeatureService,

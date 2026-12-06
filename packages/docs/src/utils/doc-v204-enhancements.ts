@@ -157,6 +157,22 @@ export function spliceMultiParagraphBodySpan(
     }));
   }
 
+  if (body.columnGroups) {
+    body.columnGroups = body.columnGroups.map((cg) => ({
+      ...cg,
+      startIndex: cg.startIndex >= start + oldLen ? cg.startIndex + delta : cg.startIndex,
+      endIndex: cg.endIndex >= start ? cg.endIndex + delta : cg.endIndex,
+    }));
+  }
+
+  if (body.blockRanges) {
+    body.blockRanges = body.blockRanges.map((br) => ({
+      ...br,
+      startIndex: br.startIndex >= start + oldLen ? br.startIndex + delta : br.startIndex,
+      endIndex: br.endIndex >= start ? br.endIndex + delta : br.endIndex,
+    }));
+  }
+
   if (body.customRanges) {
     body.customRanges = body.customRanges.map((r) => {
       if (options?.targetRangeId && r.rangeId === options.targetRangeId) {

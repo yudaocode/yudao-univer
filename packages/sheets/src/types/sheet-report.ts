@@ -87,7 +87,7 @@ export const YUDAO_SHEETS_NAMED_FUNCTIONS = 'YUDAO_SHEETS_NAMED_FUNCTIONS';
 export interface ISheetSparklineConfig {
   /** Optional stable sparkline group identifier */
   groupId?: string;
-  type: 'line' | 'bar' | 'column' | 'winLoss' | 'winloss';
+  type: 'line' | 'bar' | 'column' | 'winLoss' | 'winloss' | 'pie';
   /** A1 range of numeric values, e.g. `'C6:F6'` or `'Sheet1!A1:D1'` (row refs auto-shift during vertical list expansion) */
   dataRange: string;
   /** Target cell A1 coordinate (`<xm:sqref>`), e.g. `'E1'` */
@@ -107,12 +107,26 @@ export interface ISheetSparklineConfig {
   markerColor?: string;
   /** OOXML `<x14:colorMarkers>` alias for `markerColor` */
   colorMarkers?: string;
+  colorHigh?: string;
+  colorLow?: string;
+  colorFirst?: string;
+  colorLast?: string;
+  colorAxis?: string;
   displayXAxis?: boolean;
+  displayHidden?: boolean;
   markers?: boolean;
   showHighPoint?: boolean;
   showLowPoint?: boolean;
   showFirstPoint?: boolean;
   showLastPoint?: boolean;
+  /** Sparkline line stroke width */
+  lineWidth?: number;
+  lineWeight?: number;
+  /** Sparkline theme type */
+  themeType?: string;
+  /** Extra group configuration stored via `FSparklineGroup.setConfig` */
+  groupConfig?: Record<string, unknown>;
+  proConfig?: Record<string, unknown>;
 }
 
 /** Alias for `ISheetSparklineConfig` */
@@ -508,8 +522,12 @@ export interface ISheetFloatingChart {
   sourceSheetId?: string;
   /** Marks a full-tab dedicated Chart Sheet chart */
   isChartSheet?: boolean;
+  /** Marks the primary chart created with a Chart Sheet */
+  isPrimaryChart?: boolean;
   title: string;
   chartType: SheetFloatingChartType;
+  /** Original Pro ChartTypeString when created via typed builder */
+  proChartType?: string;
   /** Category label range, e.g. `'B6:B9'` */
   categoryRange: string;
   /** Value series range, e.g. `'F6:F9'` */
@@ -577,6 +595,22 @@ export interface ISheetFloatingChart {
   radarFill?: boolean;
   /** XLSX drawing anchor kind kept for native chart round-trip (`'oneCell'` default) */
   anchorType?: 'oneCell' | 'twoCell';
+  /** Optional subtitle text or spec */
+  subtitle?: string;
+  /** Registered chart theme name */
+  theme?: string;
+  /** Chart appearance specification (background, border, font) */
+  appearance?: Record<string, unknown>;
+  /** Chart z-order index among floating elements on the worksheet */
+  zIndex?: number;
+  /** Explicit 0-based value field indices within `dataRange` */
+  valueFields?: number[];
+  /** Per-series independent category column mapping */
+  seriesToCategory?: Record<number, number[]> | { enabled: boolean; categoryName?: string } | Record<string, any>;
+  /** Full Pro builder spec / config metadata preserved across `toBuilder()` & `update()` */
+  proSpec?: Record<string, unknown>;
+  /** Thread comments attached to this chart */
+  comments?: Array<Record<string, unknown>>;
 }
 
 /** Alias for `ISheetFloatingChart` */
@@ -688,6 +722,9 @@ export interface ISheetPivotConfig {
   targetRow?: number;
   /** 0-based top-left anchor column on `targetSheetId` (default `0`) */
   targetCol?: number;
+  anchorRow?: number;
+  anchorCol?: number;
+  anchorCell?: string;
   /** Row quadrant fields (header names or 0-based column indices) */
   rowFields?: Array<string | number>;
   /** Column quadrant fields (header names or 0-based column indices) */
@@ -715,6 +752,21 @@ export interface ISheetPivotConfig {
   calculatedFields?: ISheetPivotCalculatedField[];
   /** Calculated dimension items derived from sibling dimension members, e.g. `{ fieldColumn: 'Quarter', itemName: 'H1 Total', formula: 'Q1 + Q2' }` */
   calculatedItems?: ISheetPivotCalculatedItem[];
+  /** Report layout (`'compact' | 'outline' | 'tabular'`) */
+  layout?: string;
+  /** Pivot table options (`allowMultipleFilters`, etc.) */
+  options?: Record<string, unknown>;
+  /** Date grouping mode (`'Legacy' | 'ExcelLike'`) */
+  dateGroupingMode?: string;
+  /** Value position (`'None' | 'Column' | 'Row'`) and index */
+  valuePosition?: { position: string; index: number };
+  /** Per-field custom settings, sorts, manual filters, value filters, date filters, showDataAs, groups */
+  proFieldSettings?: Record<string, Record<string, unknown>>;
+  proLayout?: string;
+  proOptions?: Record<string, unknown>;
+  proShowDataAs?: Record<string, unknown>;
+  proFilters?: Record<string, unknown>;
+  proGroupConfigs?: Record<string, unknown>;
 }
 
 export interface ISheetPivotProvenance {
@@ -740,9 +792,13 @@ export interface ISheetSlicerItemsResult {
 export interface ISheetSlicerConfig {
   id: string;
   sheetId: string;
+  sourceSheetId?: string;
+  drawingId?: string;
   title: string;
+  caption?: string;
   sourceRange: string;
   columnIndex: number;
+  fieldId?: string;
   fieldName?: string;
   selectionMode?: SheetSlicerSelectionMode;
   selectedValues?: string[];
@@ -753,8 +809,22 @@ export interface ISheetSlicerConfig {
   height: number;
   tableId?: string;
   pivotId?: string;
+  pivotChartId?: string;
   linkedPivotSheetId?: string;
   linkedChartId?: string;
+  name?: string;
+  style?: string;
+  styleName?: string;
+  showCaption?: boolean;
+  lockedPosition?: boolean;
+  rowHeight?: number;
+  startItem?: number;
+  zIndex?: number;
+  cacheId?: string;
+  cacheOptions?: Record<string, unknown>;
+  connections?: any;
+  typedSelection?: Record<string, unknown>;
+  placement?: Record<string, unknown>;
 }
 
 export type SheetTimelineGranularity = 'year' | 'quarter' | 'month' | 'day';
@@ -775,9 +845,13 @@ export interface ISheetTimelineBucket {
 export interface ISheetTimelineConfig {
   id: string;
   sheetId: string;
+  sourceSheetId?: string;
+  drawingId?: string;
   title: string;
+  caption?: string;
   sourceRange: string;
   dateColumnIndex: number;
+  fieldId?: string;
   dateFieldName?: string;
   granularity: SheetTimelineGranularity;
   startDate?: string;
@@ -787,7 +861,26 @@ export interface ISheetTimelineConfig {
   width: number;
   height: number;
   pivotId?: string;
+  pivotChartId?: string;
   linkedPivotSheetId?: string;
+  linkedChartId?: string;
+  name?: string;
+  style?: string;
+  styleName?: string;
+  selectionLevel?: SheetTimelineGranularity | string;
+  scrollPosition?: number;
+  showHeader?: boolean;
+  showHorizontalScrollbar?: boolean;
+  showSelectionLabel?: boolean;
+  showTimeLevel?: boolean;
+  useWholeDay?: boolean;
+  startSerial?: number;
+  endSerial?: number;
+  zIndex?: number;
+  cacheId?: string;
+  connections?: any;
+  dateCondition?: Record<string, unknown>;
+  placement?: Record<string, unknown>;
 }
 
 export interface ISheetOutlineGroup {
@@ -835,6 +928,22 @@ export interface ISheetFloatingShape {
   endShapeId?: string;
   /** Render arrowhead at end of line/connector (`<a:tailEnd type="triangle"/>`) */
   arrowEnd?: boolean;
+  /** Optional shape name */
+  name?: string;
+  /** Optional shape description / alt text */
+  description?: string;
+  /** Shape visibility (`true` default) */
+  visible?: boolean;
+  /** Shape selectability (`true` default) */
+  selectable?: boolean;
+  /** Floating z-order index */
+  zIndex?: number;
+  /** Rich shape data (`IBasicShapeData` / `ICxnShapeData` / `ISmartArtShapeData`) */
+  shapeData?: Record<string, unknown>;
+  /** Sheet drawing placement metadata (`Position`, `Both`, or `None`) */
+  placement?: Record<string, unknown>;
+  /** Thread comments attached to this shape */
+  comments?: Array<Record<string, unknown>>;
 }
 
 export type SheetPrintScaleMode =
@@ -1498,6 +1607,9 @@ export interface ISheetFillSubmittedEvent {
 
 export interface ISheetPrintRenderConfig {
   showGridlines?: boolean;
+  gridlines?: boolean;
+  hCentered?: boolean;
+  vCentered?: boolean;
   showPageBreakLines?: boolean;
   showPageNumbers?: boolean;
   showPageFooter?: boolean;

@@ -40,9 +40,38 @@ export type DocSdtControlKind =
   | 'cascader'
   | 'number'
   | 'repeatingSection'
+  | 'repeatingSectionItem'
+  | 'docPartObj'
   | 'picture'
   | 'group'
   | 'signature';
+
+export type InsertableSdtKind =
+  | 'richText'
+  | 'text'
+  | 'checkbox'
+  | 'date'
+  | 'dropDownList'
+  | 'comboBox'
+  | 'picture'
+  | 'group'
+  | 'repeatingSection'
+  | 'docPartObj'
+  | Exclude<DocSdtControlKind, 'repeatingSectionItem'>;
+
+export enum SdtType {
+  RICH_TEXT = 'richText',
+  TEXT = 'text',
+  CHECKBOX = 'checkbox',
+  DATE = 'date',
+  DROP_DOWN_LIST = 'dropDownList',
+  COMBO_BOX = 'comboBox',
+  PICTURE = 'picture',
+  GROUP = 'group',
+  REPEATING_SECTION = 'repeatingSection',
+  REPEATING_SECTION_ITEM = 'repeatingSectionItem',
+  DOC_PART_OBJ = 'docPartObj',
+}
 
 export type DocSdtKind = DocSdtControlKind;
 export type DocSdtType = DocSdtControlKind;
@@ -146,6 +175,19 @@ export interface IDocSdtControlSpec {
   editableRoles?: string[];
   /** Repeating section item template text when `kind === 'repeatingSection'` (supports `${field}` and `#{#list.field}`) */
   templateText?: string;
+  /** Repeating section item insertion/deletion lock (`SdtType.REPEATING_SECTION`) */
+  repeatingSection?: {
+    sectionTitle?: string;
+    doNotAllowInsertDelete?: boolean;
+  };
+  /** Convenience boolean flag mirroring `repeatingSection.doNotAllowInsertDelete` */
+  doNotAllowInsertDelete?: boolean;
+  /** Building block / Document Part metadata when `kind === 'docPartObj'` */
+  docPart?: {
+    gallery?: string;
+    category?: string;
+    unique?: boolean;
+  };
   /** Multi-option checkbox mark symbol ('check' or 'cross') */
   checkboxMarkType?: 'check' | 'cross';
   /** Option layout direction for multi-option `checkbox` / `radio` */
@@ -496,6 +538,7 @@ export interface IDocQuoteBlock {
   text: string;
   citation?: string;
   lineColor?: string;
+  borderColor?: string;
   textColor?: string;
   startIndex?: number;
   endIndex?: number;
@@ -624,21 +667,34 @@ export interface IDocEmbeddedChart {
   title: string;
   chartType: DocEmbeddedChartType;
   categories: string[];
+  labels?: string[];
   series: IDocChartSeries[];
   width?: number;
   height?: number;
+  showLegend?: boolean;
 }
 
-export type DocEmbeddedShapeKind = 'rect' | 'roundRect' | 'ellipse' | 'diamond' | 'arrow';
+export type DocEmbeddedShapeKind =
+  | 'rect'
+  | 'roundRect'
+  | 'ellipse'
+  | 'diamond'
+  | 'arrow'
+  | 'arrowRight'
+  | 'calloutBox'
+  | 'line';
 
 export interface IDocEmbeddedShape {
   id?: string;
   shapeType?: DocEmbeddedShapeKind;
   /** Alias for `shapeType` */
   kind?: DocEmbeddedShapeKind;
+  /** Alias for `shapeType` */
+  shape?: DocEmbeddedShapeKind;
   text?: string;
   fillColor?: string;
   strokeColor?: string;
+  strokeWidth?: number;
   textColor?: string;
   width?: number;
   height?: number;
@@ -978,6 +1034,8 @@ export type DocFieldType =
   | 'TITLE'
   | 'XE'
   | 'INDEX'
+  | 'TA'
+  | 'TOA'
   | 'CITATION'
   | 'BIBLIOGRAPHY';
 
@@ -1052,8 +1110,35 @@ export interface IDocTableOfFiguresItem {
   formattedLine: string;
 }
 
-export type CitationStyle = 'GBT7714' | 'APA' | 'IEEE' | 'MLA';
+export type CitationStyle =
+  | 'GBT7714'
+  | 'APA'
+  | 'IEEE'
+  | 'MLA'
+  | 'Chicago'
+  | 'Harvard'
+  | 'Vancouver'
+  | 'AMA'
+  | 'Turabian'
+  | 'Bluebook'
+  | 'OSCOLA'
+  | 'ACS';
 export type DocCitationStyle = CitationStyle;
+
+export const DOC_CITATION_STYLES: readonly CitationStyle[] = [
+  'GBT7714',
+  'APA',
+  'IEEE',
+  'MLA',
+  'Chicago',
+  'Harvard',
+  'Vancouver',
+  'AMA',
+  'Turabian',
+  'Bluebook',
+  'OSCOLA',
+  'ACS',
+] as const;
 
 export type DocCitationSourceType =
   | 'journal'
@@ -1063,11 +1148,18 @@ export type DocCitationSourceType =
   | 'standard'
   | 'thesis'
   | 'report'
-  | 'patent';
+  | 'patent'
+  | 'case'
+  | 'statute'
+  | 'regulation'
+  | 'treatise';
+
+export type DocAuthorityCategory = 'cases' | 'statutes' | 'regulations' | 'treatises' | 'other';
 
 export interface IDocCitationSource {
   id: string;
   author: string;
+  authors?: string[];
   title: string;
   year: string;
   publisher?: string;
@@ -1084,6 +1176,53 @@ export interface IDocCitationSource {
   doi?: string;
   standardNumber?: string;
   tag?: string;
+  authorityCategory?: DocAuthorityCategory;
+  shortCitation?: string;
+}
+
+export interface IDocAuthorityEntryInput {
+  id?: string;
+  shortCitation?: string;
+  longCitation: string;
+  category?: DocAuthorityCategory;
+  page?: number;
+  pages?: number[];
+}
+
+export interface IDocAuthorityEntry {
+  id: string;
+  shortCitation: string;
+  longCitation: string;
+  category: DocAuthorityCategory;
+  pages: number[];
+  pageLabel: string;
+  occurrences: number;
+}
+
+export interface IDocTableOfAuthoritiesSection {
+  category: DocAuthorityCategory;
+  heading: string;
+  entries: IDocAuthorityEntry[];
+}
+
+export interface IDocTableOfAuthoritiesOptions {
+  title?: string;
+  categories?: DocAuthorityCategory[];
+  usePassim?: boolean;
+  passimThreshold?: number;
+  entries?: IDocAuthorityEntryInput[];
+  insertIntoSnapshot?: boolean;
+  offset?: number;
+  locale?: 'zh-CN' | 'en-US';
+}
+
+export interface IDocTableOfAuthoritiesResult {
+  title: string;
+  sections: IDocTableOfAuthoritiesSection[];
+  entries: IDocAuthorityEntry[];
+  lines: string[];
+  text: string;
+  snapshot: import('@univerjs/core').IDocumentData;
 }
 
 export interface IDocMarkIndexEntrySpec {

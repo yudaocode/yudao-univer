@@ -8,6 +8,22 @@ import {
   ISheetsUIFeatureService,
   resolveSheetsUIFeatures,
   SheetsUIFeatureService,
+  UniverMobileSheetsChartUIPlugin,
+  UniverMobileSheetsOutlineUIPlugin,
+  UniverMobileSheetsPivotChartUIPlugin,
+  UniverMobileSheetsPivotTableUIPlugin,
+  UniverMobileSheetsPrintUIPlugin,
+  UniverMobileSheetsShapeUIPlugin,
+  UniverMobileSheetsSlicerUIPlugin,
+  UniverMobileSheetSparklineUIPlugin,
+  UniverSheetSparklineUIPlugin,
+  UniverSheetsChartUIPlugin,
+  UniverSheetsOutlineUIPlugin,
+  UniverSheetsPivotChartUIPlugin,
+  UniverSheetsPivotTableUIPlugin,
+  UniverSheetsPrintUIPlugin,
+  UniverSheetsShapeUIPlugin,
+  UniverSheetsSlicerUIPlugin,
   zhCN,
 } from '../index';
 
@@ -180,5 +196,30 @@ describe('@yudaocode/univer-sheets-ui multi-instance isolation & bundle hygiene'
     const overlaySrc = readFileSync(resolve(__dirname, '../views/overlay/SheetRichOverlayHost.tsx'), 'utf8');
     expect(overlaySrc).toContain('renderManagerService.created$.subscribe');
     expect(overlaySrc).toContain('unit.engine.onTransformChange$.subscribeEvent(bump)');
+  });
+
+  it('exports all canonical desktop and mobile Pro UI plugin classes', () => {
+    const uiPlugins = [
+      UniverSheetsChartUIPlugin,
+      UniverSheetsOutlineUIPlugin,
+      UniverSheetsPivotTableUIPlugin,
+      UniverSheetsPivotChartUIPlugin,
+      UniverSheetsPrintUIPlugin,
+      UniverSheetsShapeUIPlugin,
+      UniverSheetsSlicerUIPlugin,
+      UniverSheetSparklineUIPlugin,
+      UniverMobileSheetsChartUIPlugin,
+      UniverMobileSheetsOutlineUIPlugin,
+      UniverMobileSheetsPivotTableUIPlugin,
+      UniverMobileSheetsPivotChartUIPlugin,
+      UniverMobileSheetsPrintUIPlugin,
+      UniverMobileSheetsShapeUIPlugin,
+      UniverMobileSheetsSlicerUIPlugin,
+      UniverMobileSheetSparklineUIPlugin,
+    ];
+    for (const UIPluginCtor of uiPlugins) {
+      expect(typeof UIPluginCtor).toBe('function');
+      expect((UIPluginCtor as { pluginName?: string }).pluginName).toBeTruthy();
+    }
   });
 });

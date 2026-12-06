@@ -1528,8 +1528,25 @@ export { removeDocEmbedBlockFromSnapshot as removeDocEmbedBlock };
 // 4. Document Macro Variables (`registerDocMacro` & `applyDocMacros`)
 // ============================================================================
 
-const GLOBAL_MACRO_REGISTRY = new Map<string, DocMacroResolver>();
-const UNIT_MACRO_REGISTRIES = new Map<string, Map<string, DocMacroResolver>>();
+const SHARED_MACRO_REGISTRIES_KEY = Symbol.for('yudao.docs.macro.registries');
+const sharedMacroStore: {
+  global: Map<string, DocMacroResolver>;
+  units: Map<string, Map<string, DocMacroResolver>>;
+} =
+  ((globalThis as Record<symbol, unknown>)[SHARED_MACRO_REGISTRIES_KEY] as {
+    global: Map<string, DocMacroResolver>;
+    units: Map<string, Map<string, DocMacroResolver>>;
+  }) ??
+  (((globalThis as Record<symbol, unknown>)[SHARED_MACRO_REGISTRIES_KEY] = {
+    global: new Map<string, DocMacroResolver>(),
+    units: new Map<string, Map<string, DocMacroResolver>>(),
+  }) as {
+    global: Map<string, DocMacroResolver>;
+    units: Map<string, Map<string, DocMacroResolver>>;
+  });
+
+const GLOBAL_MACRO_REGISTRY = sharedMacroStore.global;
+const UNIT_MACRO_REGISTRIES = sharedMacroStore.units;
 
 export function normalizeMacroName(rawName: string): string {
   return (rawName || '').replace(/^\{\{\s*|\s*\}\}$/g, '').trim();

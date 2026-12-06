@@ -501,7 +501,7 @@ export class FEnterpriseWorkbook {
       ...Tools.deepClone(shapeConfig),
       id,
       sheetId,
-      shapeType: shapeConfig.shapeType ?? 'rect',
+      shapeType: (shapeConfig.shapeType ?? 'rect') as ISheetFloatingShape['shapeType'],
       left: shapeConfig.left ?? 120,
       top: shapeConfig.top ?? 60,
       width: shapeConfig.width ?? 160,

@@ -67,6 +67,10 @@ export interface ISyncDocAuxStateMutationParams {
   documentStyle?: Record<string, any>;
   headers?: Record<string, any>;
   footers?: Record<string, any>;
+  notes?: Record<string, any>;
+  noteSettings?: Record<string, any>;
+  lists?: Record<string, any>;
+  resources?: Array<{ id?: string; name: string; data: string }>;
   metadata?: IDocTemplateMetadata;
 }
 
@@ -95,7 +99,23 @@ export const SyncDocAuxStateMutation: IMutation<ISyncDocAuxStateMutationParams> 
     if (params.footers !== undefined) {
       snap.footers = Tools.deepClone(params.footers);
     }
-    if (params.headers !== undefined || params.footers !== undefined) {
+    if (params.notes !== undefined) {
+      snap.notes = Tools.deepClone(params.notes);
+    }
+    if (params.noteSettings !== undefined) {
+      snap.noteSettings = Tools.deepClone(params.noteSettings);
+    }
+    if (params.lists !== undefined) {
+      snap.lists = Tools.deepClone(params.lists);
+    }
+    if (params.resources !== undefined) {
+      snap.resources = Tools.deepClone(params.resources);
+    }
+    if (
+      params.headers !== undefined ||
+      params.footers !== undefined ||
+      params.notes !== undefined
+    ) {
       reinitializeDocHeaderFooterModels(docModel);
     }
     if (params.metadata !== undefined) {

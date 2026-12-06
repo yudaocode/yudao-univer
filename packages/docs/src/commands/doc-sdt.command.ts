@@ -80,7 +80,10 @@ export function reinitializeDocHeaderFooterModels(docModel: DocumentDataModel): 
   anyModel.headerModelMap?.clear?.();
   anyModel.footerModelMap?.forEach?.((m: any) => m?.dispose?.());
   anyModel.footerModelMap?.clear?.();
+  anyModel.noteModelMap?.forEach?.((m: any) => m?.dispose?.());
+  anyModel.noteModelMap?.clear?.();
   anyModel._initializeHeaderFooterModel?.();
+  anyModel._initializeNoteModels?.();
 }
 
 /**
@@ -174,7 +177,11 @@ export function syncSnapshotAuxFields(docModel: DocumentDataModel, nextSnapshot:
   if (nextSnapshot.documentStyle) {
     liveSnap.documentStyle = Tools.deepClone(nextSnapshot.documentStyle);
   }
-  if (nextSnapshot.headers !== undefined || nextSnapshot.footers !== undefined) {
+  if (
+    nextSnapshot.headers !== undefined ||
+    nextSnapshot.footers !== undefined ||
+    nextSnapshot.notes !== undefined
+  ) {
     reinitializeDocHeaderFooterModels(docModel);
   }
 }

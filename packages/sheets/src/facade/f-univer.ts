@@ -1,14 +1,20 @@
 import {
+  generateRandomId,
   type ICreateUnitOptions,
   type IDisposable,
+  type Injector,
   type IWorkbookData,
   UniverInstanceType,
   type Workbook,
 } from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
 import {
+  ExchangeFormat,
+  exportWorksheetTsv,
   type IImportExcelToFillOptions,
   type IImportExcelToFillResult,
+  importLegacyXlsToWorkbook,
+  importTsvToWorkbook,
   type ISheetAfterCompileEvent,
   type ISheetAiCopilotAdapter,
   type ISheetBeforeCompileEvent,
@@ -23,9 +29,31 @@ import {
   type ISheetReportPackage,
   type ISheetTemplateMetadata,
   ISheetTemplateService,
+  type ISnapshotBlockJson,
+  type ISnapshotBlockJsonResponse,
   type IXmlReportImportResult,
+  registerChartTheme,
+  transformSnapshotJsonToWorkbookData,
+  transformWorkbookDataToSnapshotJson,
+  triggerBrowserDownload,
 } from '@yudaocode/univer-sheets';
+import { registerFacadeInstanceForEvents } from './f-enum-event';
+import { FGenericPivotTable, type IDataFieldDataArray } from './f-generic-pivot';
 import { FEnterpriseWorkbook } from './f-sheet-ext';
+
+async function resolveFileFromInput(fileOrUrl: File | string): Promise<File | undefined> {
+  if (typeof fileOrUrl !== 'string') {
+    return fileOrUrl;
+  }
+  const url = fileOrUrl.trim();
+  if (!url) return undefined;
+  if (typeof fetch !== 'function') return undefined;
+  const resp = await fetch(url);
+  if (!resp.ok) return undefined;
+  const blob = await resp.blob();
+  const rawName = url.split('?')[0].split('#')[0].split('/').pop() || 'imported.xlsx';
+  return new File([blob], rawName, { type: blob.type || 'application/octet-stream' });
+}
 
 export interface IFUniverSheetsExtMixin {
   createEnterpriseWorkbook(
@@ -60,9 +88,45 @@ export interface IFUniverSheetsExtMixin {
   onBeforeSheetPrintOpen(callback: (event: ISheetBeforePrintOpenEvent) => void): IDisposable;
   onSheetPrintConfirmed(callback: (event: ISheetPrintEvent) => void): IDisposable;
   onSheetPrintCanceled(callback: (event: ISheetPrintEvent) => void): IDisposable;
+
+  // Pro Exchange, Chart Theme & Headless Generic Pivot Facade APIs
+  importSheetToSnapshotAsync(file: File | string): Promise<IWorkbookData | undefined>;
+  importSheetToUnitIdAsync(file: File | string): Promise<string | undefined>;
+  exportSheetBySnapshotAsync(
+    snapshot: IWorkbookData,
+    format?: ExchangeFormat | string,
+    sheetId?: string,
+    exportOptions?: Record<string, unknown>
+  ): Promise<File | undefined>;
+  exportSheetByUnitIdAsync(
+    unitId: string,
+    format?: ExchangeFormat | string,
+    sheetId?: string,
+    exportOptions?: Record<string, unknown>
+  ): Promise<File | undefined>;
+  transformWorkbookDataToSnapshotJsonAsync(
+    workbookData: IWorkbookData
+  ): Promise<ISnapshotBlockJson>;
+  transformSnapshotJsonToWorkbookDataAsync(
+    json: ISnapshotBlockJsonResponse
+  ): Promise<IWorkbookData>;
+  generatePivotTable(
+    data: IDataFieldDataArray,
+    CustomDataFieldManager?: unknown
+  ): FGenericPivotTable;
+  newGenericPivotTable(
+    data: IDataFieldDataArray,
+    CustomDataFieldManager?: unknown
+  ): FGenericPivotTable;
+  registerTheme(name: string, theme: Record<string, unknown>): void;
+  downloadFile(file: File | Blob, filename?: string, fileExt?: string): void;
 }
 
 export class FUniverSheetsExtMixin extends FUniver implements IFUniverSheetsExtMixin {
+  override _initialize(injector: Injector): void {
+    registerFacadeInstanceForEvents(injector, this);
+  }
+
   override createEnterpriseWorkbook(
     data?: Partial<IWorkbookData>,
     metadata?: ISheetTemplateMetadata,
@@ -194,6 +258,143 @@ export class FUniverSheetsExtMixin extends FUniver implements IFUniverSheetsExtM
   override onSheetPrintCanceled(callback: (event: ISheetPrintEvent) => void): IDisposable {
     const sub = this._injector.get(ISheetTemplateService).printCanceled$.subscribe(callback);
     return { dispose: () => sub.unsubscribe() };
+  }
+
+  // --- Pro Exchange, Chart Theme & Headless Generic Pivot Facade APIs ---
+
+  override async importSheetToSnapshotAsync(
+    file: File | string
+  ): Promise<IWorkbookData | undefined> {
+    const resolved = await resolveFileFromInput(file);
+    if (!resolved) return undefined;
+    const lowerName = (resolved.name || '').toLowerCase();
+    const baseName = resolved.name ? resolved.name.replace(/\.[^.]+$/, '') : 'Imported Workbook';
+
+    if (lowerName.endsWith('.tsv') || resolved.type.includes('tab-separated-values')) {
+      const text = await resolved.text();
+      return importTsvToWorkbook(text, baseName);
+    }
+    if (lowerName.endsWith('.xls') && !lowerName.endsWith('.xlsx')) {
+      const bytes = new Uint8Array(await resolved.arrayBuffer());
+      return importLegacyXlsToWorkbook(bytes, baseName);
+    }
+    const imported = await this._injector.get(ISheetIoService).importSheet(resolved);
+    if (!imported) return undefined;
+    return {
+      id: imported.id || `wb_${generateRandomId(6)}`,
+      name: imported.name || baseName,
+      appVersion: imported.appVersion || '1.6.3',
+      locale: imported.locale as any,
+      styles: imported.styles ?? {},
+      sheetOrder: imported.sheetOrder ?? Object.keys(imported.sheets ?? {}),
+      ...imported,
+      sheets: imported.sheets ?? {},
+    } as IWorkbookData;
+  }
+
+  override async importSheetToUnitIdAsync(file: File | string): Promise<string | undefined> {
+    const snapshot = await this.importSheetToSnapshotAsync(file);
+    if (!snapshot) return undefined;
+    const unitId =
+      snapshot.id && !this._univerInstanceService.getUnit(snapshot.id)
+        ? snapshot.id
+        : `wb_${generateRandomId(6)}`;
+    const model = this._univerInstanceService.createUnit<Partial<IWorkbookData>, Workbook>(
+      UniverInstanceType.UNIVER_SHEET,
+      { ...snapshot, id: unitId }
+    );
+    return model.getUnitId();
+  }
+
+  override async exportSheetBySnapshotAsync(
+    snapshot: IWorkbookData,
+    format: ExchangeFormat | string = ExchangeFormat.XLSX,
+    sheetId?: string,
+    _exportOptions?: Record<string, unknown>
+  ): Promise<File | undefined> {
+    if (!snapshot) return undefined;
+    const fmt = String(format || ExchangeFormat.XLSX).toLowerCase();
+    const baseName = (snapshot.name || 'workbook').replace(/\.[^.]+$/, '');
+
+    if (fmt === 'tsv') {
+      const targetSid = sheetId || snapshot.sheetOrder?.[0] || Object.keys(snapshot.sheets ?? {})[0];
+      const sh = targetSid ? snapshot.sheets?.[targetSid] : undefined;
+      if (!sh) return undefined;
+      const tsv = exportWorksheetTsv(sh);
+      return new File([tsv], `${baseName}.tsv`, {
+        type: 'text/tab-separated-values;charset=utf-8',
+      });
+    }
+
+    if (fmt === 'csv') {
+      const bytes = await this._injector.get(ISheetIoService).exportSheet({
+        unitId: snapshot.id || 'wb-export',
+        snapshot,
+        format: 'csv',
+        sheetId,
+      });
+      return new File([bytes as BlobPart], `${baseName}.csv`, {
+        type: 'text/csv;charset=utf-8',
+      });
+    }
+
+    const bytes = await this._injector.get(ISheetIoService).exportSheet({
+      unitId: snapshot.id || 'wb-export',
+      snapshot,
+      format: 'xlsx',
+      sheetId,
+    });
+    return new File([bytes as BlobPart], `${baseName}.xlsx`, {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+  }
+
+  override async exportSheetByUnitIdAsync(
+    unitId: string,
+    format: ExchangeFormat | string = ExchangeFormat.XLSX,
+    sheetId?: string,
+    exportOptions?: Record<string, unknown>
+  ): Promise<File | undefined> {
+    const model = this._univerInstanceService.getUnit<Workbook>(
+      unitId,
+      UniverInstanceType.UNIVER_SHEET
+    );
+    if (!model) return undefined;
+    return this.exportSheetBySnapshotAsync(model.save(), format, sheetId, exportOptions);
+  }
+
+  override async transformWorkbookDataToSnapshotJsonAsync(
+    workbookData: IWorkbookData
+  ): Promise<ISnapshotBlockJson> {
+    return transformWorkbookDataToSnapshotJson(workbookData);
+  }
+
+  override async transformSnapshotJsonToWorkbookDataAsync(
+    json: ISnapshotBlockJsonResponse
+  ): Promise<IWorkbookData> {
+    return transformSnapshotJsonToWorkbookData(json);
+  }
+
+  override generatePivotTable(
+    data: IDataFieldDataArray,
+    _CustomDataFieldManager?: unknown
+  ): FGenericPivotTable {
+    return new FGenericPivotTable(data);
+  }
+
+  override newGenericPivotTable(
+    data: IDataFieldDataArray,
+    _CustomDataFieldManager?: unknown
+  ): FGenericPivotTable {
+    return new FGenericPivotTable(data);
+  }
+
+  override registerTheme(name: string, theme: Record<string, unknown>): void {
+    registerChartTheme(name, theme);
+  }
+
+  override downloadFile(file: File | Blob, filename = 'download', fileExt?: string): void {
+    triggerBrowserDownload(file, filename, fileExt);
   }
 }
 

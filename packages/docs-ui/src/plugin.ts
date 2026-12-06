@@ -12,6 +12,36 @@ import {
 
 export const UNIVER_DOCS_EXT_UI_PLUGIN_NAME = 'YUDAO_UNIVER_DOCS_EXT_UI_PLUGIN';
 
+const bootstrappedDocsExtUIInjectors = new WeakSet<Injector>();
+
+export function ensureDocsExtUIBootstrapped(
+  injector: Injector,
+  config: Partial<IUniverDocsExtUIConfig> = {}
+): void {
+  if (bootstrappedDocsExtUIInjectors.has(injector)) {
+    return;
+  }
+  bootstrappedDocsExtUIInjectors.add(injector);
+
+  if (!injector.has(IDocsUIFeatureService)) {
+    injector.add([
+      IDocsUIFeatureService,
+      {
+        useFactory: () => new DocsUIFeatureService(config.features, config.ioModal),
+      },
+    ]);
+  }
+  if (!injector.has(DocsExtUIController)) {
+    injector.add([
+      DocsExtUIController,
+      {
+        useFactory: () => injector.createInstance(DocsExtUIController, config),
+      },
+    ]);
+  }
+  injector.get(DocsExtUIController);
+}
+
 @DependentOn(UniverDocsPlugin, UniverDocsUIPlugin, UniverDocsExtPlugin)
 export class UniverDocsExtUIPlugin extends Plugin {
   static override pluginName = UNIVER_DOCS_EXT_UI_PLUGIN_NAME;
@@ -26,19 +56,7 @@ export class UniverDocsExtUIPlugin extends Plugin {
   }
 
   override onStarting(): void {
-    this._injector.add([
-      IDocsUIFeatureService,
-      {
-        useFactory: () => new DocsUIFeatureService(this._config.features, this._config.ioModal),
-      },
-    ]);
-    this._injector.add([
-      DocsExtUIController,
-      {
-        useFactory: () => this._injector.createInstance(DocsExtUIController, this._config),
-      },
-    ]);
-    this._injector.get(DocsExtUIController);
+    ensureDocsExtUIBootstrapped(this._injector, this._config);
   }
 
   getResolvedFeatures(): IResolvedDocsUIFeatures {

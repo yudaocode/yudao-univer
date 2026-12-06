@@ -7,6 +7,7 @@ import {
   type IDocumentBody,
   type IDocumentData,
   type IParagraph,
+  type ISdtCustomRange,
   type ISdtRangeProperties,
   type ISectionBreak,
   type ITable,
@@ -1484,14 +1485,11 @@ export function buildSdtPropertiesFromSpec(
         'cascader',
         'number',
         'dateRange',
-        'repeatingSection',
-        'picture',
-        'group',
         'signature',
       ].includes(kind)
         ? kind === 'cascader'
           ? 'dropDownList'
-          : kind === 'picture' || kind === 'signature'
+          : kind === 'signature'
             ? 'picture'
             : 'text'
         : kind
@@ -1547,6 +1545,20 @@ export function buildSdtPropertiesFromSpec(
     ...(spec.validatorMessage ? { validatorMessage: spec.validatorMessage } : {}),
     ...(spec.editableRoles?.length ? { editableRoles: [...spec.editableRoles] } : {}),
     ...(spec.templateText !== undefined ? { templateText: spec.templateText } : {}),
+    ...(spec.repeatingSection || spec.doNotAllowInsertDelete !== undefined
+      ? {
+          repeatingSection: {
+            ...(spec.repeatingSection ?? {}),
+            ...(spec.doNotAllowInsertDelete !== undefined
+              ? { doNotAllowInsertDelete: spec.doNotAllowInsertDelete }
+              : {}),
+          },
+        }
+      : {}),
+    ...(spec.doNotAllowInsertDelete !== undefined
+      ? { doNotAllowInsertDelete: spec.doNotAllowInsertDelete }
+      : {}),
+    ...(spec.docPart ? { docPart: Tools.deepClone(spec.docPart) } : {}),
   };
 
   if (bindingPath) {
@@ -1779,6 +1791,17 @@ export function parseSdtRangeToResolved(
     validatorMessage,
     editableRoles,
     templateText: typeof props.templateText === 'string' ? props.templateText : undefined,
+    ...(props.repeatingSection
+      ? { repeatingSection: Tools.deepClone(props.repeatingSection) }
+      : {}),
+    ...(typeof (props.doNotAllowInsertDelete ?? props.repeatingSection?.doNotAllowInsertDelete) === 'boolean'
+      ? {
+          doNotAllowInsertDelete: Boolean(
+            props.doNotAllowInsertDelete ?? props.repeatingSection?.doNotAllowInsertDelete
+          ),
+        }
+      : {}),
+    ...(props.docPart ? { docPart: Tools.deepClone(props.docPart) } : {}),
     startIndex: range.startIndex,
     endIndex: range.endIndex,
     displayText,
@@ -1787,6 +1810,69 @@ export function parseSdtRangeToResolved(
     matchedHighlight,
     ...(segmentId ? { segmentId } : {}),
   };
+}
+
+export function isSdtContentLocked(
+  sdtOrProps:
+    | ICustomRange
+    | ISdtRangeProperties
+    | IDocResolvedSdtControl
+    | { lock?: string; properties?: { lock?: string } }
+    | null
+    | undefined
+): boolean {
+  if (!sdtOrProps || typeof sdtOrProps !== 'object') return false;
+  const rawLock =
+    'properties' in sdtOrProps && sdtOrProps.properties
+      ? sdtOrProps.properties.lock
+      : 'lock' in sdtOrProps
+        ? sdtOrProps.lock
+        : undefined;
+  return rawLock === 'contentLocked' || rawLock === 'sdtContentLocked';
+}
+
+export function isSdtWrapperLocked(
+  sdtOrProps:
+    | ICustomRange
+    | ISdtRangeProperties
+    | IDocResolvedSdtControl
+    | { lock?: string; properties?: { lock?: string } }
+    | null
+    | undefined
+): boolean {
+  if (!sdtOrProps || typeof sdtOrProps !== 'object') return false;
+  const rawLock =
+    'properties' in sdtOrProps && sdtOrProps.properties
+      ? sdtOrProps.properties.lock
+      : 'lock' in sdtOrProps
+        ? sdtOrProps.lock
+        : undefined;
+  return rawLock === 'sdtLocked' || rawLock === 'sdtContentLocked';
+}
+
+export function findSdtAtOffset(
+  snapshotOrBody: Partial<IDocumentData> | IDocumentBody | null | undefined,
+  offset: number,
+  segmentId?: string
+): ISdtCustomRange | null {
+  if (!snapshotOrBody || typeof offset !== 'number' || offset < 0) return null;
+  let body: IDocumentBody | undefined;
+  if ('dataStream' in snapshotOrBody && typeof snapshotOrBody.dataStream === 'string') {
+    body = snapshotOrBody as IDocumentBody;
+  } else {
+    const snap = snapshotOrBody as Partial<IDocumentData>;
+    body = resolveSegmentBodyInSnapshot(snap as IDocumentData, segmentId) ?? snap.body;
+  }
+  if (!body?.customRanges?.length) return null;
+
+  const hits = body.customRanges
+    .filter(
+      (r): r is ISdtCustomRange =>
+        r.rangeType === CustomRangeType.SDT && offset >= r.startIndex && offset <= r.endIndex
+    )
+    .sort((a, b) => a.endIndex - a.startIndex - (b.endIndex - b.startIndex));
+
+  return hits[0] ? Tools.deepClone(hits[0]) : null;
 }
 
 /**
@@ -2218,6 +2304,22 @@ export function spliceDocumentBodySpan(
       ...t,
       startIndex: t.startIndex >= start + oldLen ? t.startIndex + delta : t.startIndex,
       endIndex: t.endIndex > start ? t.endIndex + delta : t.endIndex,
+    }));
+  }
+
+  if (body.columnGroups) {
+    body.columnGroups = body.columnGroups.map((cg) => ({
+      ...cg,
+      startIndex: cg.startIndex >= start + oldLen ? cg.startIndex + delta : cg.startIndex,
+      endIndex: cg.endIndex >= start ? cg.endIndex + delta : cg.endIndex,
+    }));
+  }
+
+  if (body.blockRanges) {
+    body.blockRanges = body.blockRanges.map((br) => ({
+      ...br,
+      startIndex: br.startIndex >= start + oldLen ? br.startIndex + delta : br.startIndex,
+      endIndex: br.endIndex >= start ? br.endIndex + delta : br.endIndex,
     }));
   }
 

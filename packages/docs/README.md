@@ -19,7 +19,7 @@ pnpm add @yudaocode/univer-docs @yudaocode/univer-docs-ui
 ## 子路径导出
 
 - `@yudaocode/univer-docs`：核心插件、`<w:sdt>` 模型、富块与内嵌计算表引擎、模板填充与多格式 IO 编解码器
-- `@yudaocode/univer-docs/facade`：`FUniver` / `FEnterpriseDocument` / `FDocumentFormula` / `FDocumentCallout` / `FDocumentQuote` / `FDocumentCode` / `FDocumentChart` / `FDocumentLatex` / `FDocumentTable` / `FDocumentPermission` 面向对象增强 API
+- `@yudaocode/univer-docs/facade`：原型混入扩展 `FUniver` / `FDocument` / `FDocumentParagraph` / `FDocumentTextRange` / `FEnum`（涵盖 `FDocumentCallout` / `FDocumentQuote` / `FDocumentCode` / `FDocumentColumnGroup` / `FDocumentList` / `FDocumentTable` / `FDocumentFormula` / `FDocumentLatex` / `FDocumentChart` / `FDocumentPermission` 及 12 类 `CitationStyle` 引文标准）
 
 ## 文档与源码
 

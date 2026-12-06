@@ -407,6 +407,22 @@ export const QuickInsertDocSdtOperation: IOperation<{ kind: DocSdtControlKind }>
       });
     }
 
+    if (kind === 'docPartObj') {
+      return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
+        spec: {
+          kind: 'docPartObj',
+          alias: '文档部件',
+          tag: `docpart_${suffix}`,
+          lock: 'sdtLocked',
+          docPart: {
+            gallery: 'Quick Parts',
+            category: 'General',
+            unique: false,
+          },
+        },
+      });
+    }
+
     if (kind === 'number') {
       return commandService.syncExecuteCommand(InsertDocSdtCommand.id, {
         spec: {

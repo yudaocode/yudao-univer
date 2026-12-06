@@ -21,7 +21,7 @@ pnpm add @yudaocode/univer-sheets @yudaocode/univer-sheets-ui
 ## 子路径导出
 
 - `@yudaocode/univer-sheets`：核心插件、报表展开引擎、原生 `.xlsx` 透视/图表/迷你图/形状编解码器、`=QUERY` 函数与服务令牌
-- `@yudaocode/univer-sheets/facade`：`FUniver` / `FWorkbook` / `FSheetSlicer` / `FSheetTimeline` / `FChart` / `FPivotTable` / `FSheetPivotChart` / `FSparklineGroup` / `FSheetShape` 面向对象增强 API
+- `@yudaocode/univer-sheets/facade`：原型混入扩展 `FUniver` / `FWorkbook` / `FWorksheet` / `FRange` / `FFormula` / `FEnum`（含 28 类类型化图表构建器 `*ChartBuilder`、`FSheetShape` / `FConnectorShape` / `FShapeText`、51 方法 `FPivotTable` / `FGenericPivotTable` / `FSheetPivotChart`、`FSheetSlicer` / `FSheetTimeline`、`FSparklineGroup` 及区域矢量截图 `getScreenshot`）
 
 ## 文档与源码
 

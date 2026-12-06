@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsup';
 
 const BASE_EXTERNALS = ['@univerjs/core', '@univerjs/core/facade', '@univerjs/docs', 'rxjs'];
-const FACADE_EXTERNALS = [...BASE_EXTERNALS, '@yudaocode/univer-docs'];
+const FACADE_EXTERNALS = [...BASE_EXTERNALS, '@univerjs/docs/facade', '@yudaocode/univer-docs'];
 
 export default defineConfig([
   {

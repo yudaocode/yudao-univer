@@ -258,8 +258,23 @@ export {
 } from './formulas/query-function';
 export {
   type IUniverSheetsExtConfig,
+  type IUniverSheetsPivotTablePluginConfig,
+  type IUniverSheetsPrintPluginConfig,
+  type IUniverSheetsSlicerPluginConfig,
   UNIVER_SHEETS_EXT_PLUGIN_NAME,
+  UniverExchangeClientPlugin,
+  UniverProFormulaEnginePlugin,
+  UniverRangePreprocessPlugin,
+  UniverSheetsChartPlugin,
+  UniverSheetsExchangeClientPlugin,
   UniverSheetsExtPlugin,
+  UniverSheetsOutlinePlugin,
+  UniverSheetsPivotChartPlugin,
+  UniverSheetsPivotTablePlugin,
+  UniverSheetsPrintPlugin,
+  UniverSheetsShapePlugin,
+  UniverSheetsSlicerPlugin,
+  UniverSheetSparklinePlugin,
 } from './plugin';
 export {
   exportSheetFromUnit,
@@ -414,7 +429,10 @@ export {
   buildChartSheetWorksheetData,
   buildHierarchicalCategoryGroups,
   exportWorkbookChartSvg,
+  getRegisteredChartTheme,
   type ISheetChartTypeGroup,
+  normalizeChartTypeString,
+  registerChartTheme,
   renderSheetChartSvg,
   resolveSheetChartData,
   SHEET_CHART_TYPE_GROUPS,
@@ -589,3 +607,4 @@ export {
   StopSheetMacroRecordCommand,
   SyncSheetMacrosMutation,
 } from './utils/sheet-macro-recorder';
+export * from './utils/sheet-pro-enums-and-helpers';

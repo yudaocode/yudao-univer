@@ -103,6 +103,10 @@ function buildAuxParams(
     documentStyle: Tools.deepClone((snap.documentStyle as Record<string, any>) ?? {}),
     headers: Tools.deepClone(snap.headers ?? {}),
     footers: Tools.deepClone(snap.footers ?? {}),
+    notes: Tools.deepClone((snap as any).notes ?? {}),
+    noteSettings: Tools.deepClone((snap as any).noteSettings ?? {}),
+    lists: Tools.deepClone(snap.lists ?? {}),
+    resources: Tools.deepClone(snap.resources ?? []),
     metadata: Tools.deepClone(metadata),
   };
 }

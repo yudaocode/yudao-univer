@@ -126,6 +126,160 @@ export const ALL_45_SHEET_CHART_TYPES: readonly SheetFloatingChartType[] =
 export const ALL_SHEET_CHART_TYPES: readonly SheetFloatingChartType[] =
   SHEET_CHART_TYPE_GROUPS.flatMap((g) => g.options.map((o) => o.value));
 
+const GLOBAL_CHART_THEMES_KEY = '__YUDAO_SHEETS_CHART_THEMES__';
+
+function getGlobalChartThemeRegistry(): Map<string, Record<string, unknown>> {
+  const g = globalThis as Record<string, unknown>;
+  if (!(g[GLOBAL_CHART_THEMES_KEY] instanceof Map)) {
+    g[GLOBAL_CHART_THEMES_KEY] = new Map<string, Record<string, unknown>>([
+      ['default', { color: ['#2C53F1', '#4E5565', '#7D8698', '#31363F', '#D2DAFA', '#1B1C1F'] }],
+      ['univer1', { color: ['#2563EB', '#06B6D4', '#FB7185', '#FACC15', '#8B5CF6', '#38BDF8'] }],
+      ['univer2', { color: ['#1D4ED8', '#F43F5E', '#0891B2', '#EAB308', '#16A34A', '#EA580C'] }],
+      ['univer3', { color: ['#60A5FA', '#22D3EE', '#FDA4AF', '#FDBA74', '#C4B5FD', '#86EFAC'] }],
+      ['univer4', { color: ['#3B82F6', '#FB7185', '#A78BFA', '#F472B6', '#93C5FD', '#FDBA74'] }],
+      ['univer5', { color: ['#93C5FD', '#67E8F9', '#DDD6FE', '#FBCFE8', '#FED7AA', '#BBF7D0'] }],
+      ['univer6', { color: ['#2563EB', '#E11D48', '#CA8A04', '#0891B2', '#EA580C', '#7C3AED'] }],
+      ['univerGradient1', { color: ['#1E3A8A', '#1D4ED8', '#2563EB', '#3B82F6', '#60A5FA', '#93C5FD'] }],
+      ['univerGradient2', { color: ['#4C1D95', '#6D28D9', '#7C3AED', '#8B5CF6', '#A78BFA', '#C4B5FD'] }],
+      ['univerGradient3', { color: ['#881337', '#BE123C', '#E11D48', '#F43F5E', '#FB7185', '#FDA4AF'] }],
+      ['univerGradient4', { color: ['#0C4A6E', '#0369A1', '#0284C7', '#0EA5E9', '#38BDF8', '#7DD3FC'] }],
+      ['univerGradient5', { color: ['#701A75', '#A21CAF', '#C026D3', '#D946EF', '#E879F9', '#F0ABFC'] }],
+      ['univerGradient6', { color: ['#134E4A', '#0F766E', '#0D9488', '#14B8A6', '#2DD4BF', '#5EEAD4'] }],
+    ]);
+  }
+  return g[GLOBAL_CHART_THEMES_KEY] as Map<string, Record<string, unknown>>;
+}
+
+const REGISTERED_CHART_THEMES = getGlobalChartThemeRegistry();
+
+export function registerChartTheme(name: string, theme: Record<string, unknown>): void {
+  if (!name || typeof name !== 'string') return;
+  REGISTERED_CHART_THEMES.set(name.trim(), theme ?? {});
+}
+
+export function getRegisteredChartTheme(name: string | undefined): Record<string, unknown> | undefined {
+  if (!name) return undefined;
+  const trimmed = name.trim();
+  if (REGISTERED_CHART_THEMES.has(trimmed)) return REGISTERED_CHART_THEMES.get(trimmed);
+  const lower = trimmed.toLowerCase();
+  for (const [k, v] of REGISTERED_CHART_THEMES.entries()) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return undefined;
+}
+
+const CHART_TYPE_NORMALIZATION_MAP: Record<string, SheetFloatingChartType> = {
+  // Donut / Combination / WordCloud canonical aliases
+  donut: 'doughnut',
+  doughnut: 'doughnut',
+  combination: 'combo',
+  combo: 'combo',
+  wordcloud: 'wordcloud',
+  wordCloud: 'wordcloud',
+  // 3D variants
+  column3d: 'column3d',
+  column3D: 'column3d',
+  columnstacked3d: 'columnStacked3d',
+  columnStacked3D: 'columnStacked3d',
+  columnStacked3d: 'columnStacked3d',
+  columnpercentstacked3d: 'columnPercentStacked3d',
+  columnPercentStacked3D: 'columnPercentStacked3d',
+  columnPercentStacked3d: 'columnPercentStacked3d',
+  bar3d: 'bar3d',
+  bar3D: 'bar3d',
+  barstacked3d: 'barStacked3d',
+  barStacked3D: 'barStacked3d',
+  barStacked3d: 'barStacked3d',
+  barpercentstacked3d: 'barPercentStacked3d',
+  barPercentStacked3D: 'barPercentStacked3d',
+  barPercentStacked3d: 'barPercentStacked3d',
+  line3d: 'line3d',
+  line3D: 'line3d',
+  area3d: 'area3d',
+  area3D: 'area3d',
+  areastacked3d: 'areaStacked3d',
+  areaStacked3D: 'areaStacked3d',
+  areaStacked3d: 'areaStacked3d',
+  areapercentstacked3d: 'areaPercentStacked3d',
+  areaPercentStacked3D: 'areaPercentStacked3d',
+  areaPercentStacked3d: 'areaPercentStacked3d',
+  pie3d: 'pie3d',
+  pie3D: 'pie3d',
+  // 2D standard types
+  column: 'column',
+  columnstacked: 'columnStacked',
+  columnStacked: 'columnStacked',
+  columnpercentstacked: 'columnPercentStacked',
+  columnPercentStacked: 'columnPercentStacked',
+  bar: 'bar',
+  barstacked: 'barStacked',
+  barStacked: 'barStacked',
+  barpercentstacked: 'barPercentStacked',
+  barPercentStacked: 'barPercentStacked',
+  line: 'line',
+  linestacked: 'lineStacked',
+  lineStacked: 'lineStacked',
+  linepercentstacked: 'linePercentStacked',
+  linePercentStacked: 'linePercentStacked',
+  linesmooth: 'lineSmooth',
+  lineSmooth: 'lineSmooth',
+  linestackedsmooth: 'lineStackedSmooth',
+  lineStackedSmooth: 'lineStackedSmooth',
+  linepercentstackedsmooth: 'linePercentStackedSmooth',
+  linePercentStackedSmooth: 'linePercentStackedSmooth',
+  area: 'area',
+  areastacked: 'areaStacked',
+  areaStacked: 'areaStacked',
+  areapercentstacked: 'areaPercentStacked',
+  areaPercentStacked: 'areaPercentStacked',
+  pie: 'pie',
+  pieofpie: 'pieOfPie',
+  pieOfPie: 'pieOfPie',
+  barofpie: 'barOfPie',
+  barOfPie: 'barOfPie',
+  scatter: 'scatter',
+  bubble: 'bubble',
+  radar: 'radar',
+  histogram: 'histogram',
+  boxplot: 'boxplot',
+  pareto: 'pareto',
+  candlestick: 'candlestick',
+  treemap: 'treemap',
+  sunburst: 'sunburst',
+  funnel: 'funnel',
+  waterfall: 'waterfall',
+  relation: 'relation',
+  sankey: 'sankey',
+  chord: 'chord',
+  heatmap: 'heatmap',
+  gauge: 'gauge',
+  stackedbar: 'stackedBar',
+  stackedBar: 'stackedBar',
+  horizontalbar: 'horizontalBar',
+  horizontalBar: 'horizontalBar',
+  dualaxis: 'dualAxis',
+  dualAxis: 'dualAxis',
+  rose: 'rose',
+};
+
+/**
+ * Normalizes official Univer `ChartTypeString` values (such as `'donut'`, `'combination'`,
+ * `'wordCloud'`, `'Column3D'`, `'column3D'`, `'Bar3D'`, `'Line3D'`, `'Area3D'`, `'Pie3D'`, etc.)
+ * into canonical `SheetFloatingChartType` identifiers used by the SVG and OOXML engines.
+ */
+export function normalizeChartTypeString(rawType: string | undefined): SheetFloatingChartType {
+  if (!rawType || typeof rawType !== 'string') return 'column';
+  const trimmed = rawType.trim();
+  if (!trimmed) return 'column';
+  const direct = CHART_TYPE_NORMALIZATION_MAP[trimmed];
+  if (direct) return direct;
+  const camel = trimmed.charAt(0).toLowerCase() + trimmed.slice(1);
+  const byCamel = CHART_TYPE_NORMALIZATION_MAP[camel];
+  if (byCamel) return byCamel;
+  const lower = trimmed.toLowerCase();
+  return CHART_TYPE_NORMALIZATION_MAP[lower] ?? 'column';
+}
+
 const DEFAULT_NEUTRAL_BLUE_PALETTE = [
   '#2C53F1',
   '#4E5565',
@@ -328,6 +482,51 @@ export function resolveSheetChartData(
 
       series.push({ name, values });
     });
+  } else if (
+    chart.dataRange &&
+    Array.isArray(chart.valueFields) &&
+    chart.valueFields.length > 0
+  ) {
+    const parsedData = parseChartRange(chart.dataRange, baseCells);
+    const dSheet =
+      (parsedData.sheetQualifier
+        ? findSheetByIdOrName(workbookData, parsedData.sheetQualifier)
+        : undefined) ?? baseSheet;
+    const dCells = dSheet?.cellData ?? {};
+    const dRng = parsedData.range;
+    const hasHdr = chart.hasSeriesHeader !== false && dRng.endRow > dRng.startRow;
+    const startR = hasHdr ? dRng.startRow + 1 : dRng.startRow;
+    for (const vfOffset of chart.valueFields) {
+      if (chart.seriesOrientation === 'rows') {
+        const targetR = dRng.startRow + vfOffset;
+        if (targetR < dRng.startRow || targetR > dRng.endRow) continue;
+        if (plotVisibleOnly && dSheet?.rowData?.[targetR]?.hd === 1) continue;
+        const hasColHdr = chart.hasSeriesHeader !== false && dRng.endColumn > dRng.startColumn;
+        const startC = hasColHdr ? dRng.startColumn + 1 : dRng.startColumn;
+        const hdr = hasColHdr ? getCellPrimitive(dCells[targetR]?.[dRng.startColumn]) : undefined;
+        const name = hdr != null && String(hdr) !== '' ? String(hdr) : `系列${series.length + 1}`;
+        const values: number[] = [];
+        for (let c = startC; c <= dRng.endColumn; c++) {
+          if (plotVisibleOnly && dSheet?.columnData?.[c]?.hd === 1) continue;
+          const raw = Number(getCellPrimitive(dCells[targetR]?.[c]) ?? 0);
+          values.push(Number.isFinite(raw) ? raw : 0);
+        }
+        series.push({ name, values });
+      } else {
+        const targetC = dRng.startColumn + vfOffset;
+        if (targetC < dRng.startColumn || targetC > dRng.endColumn) continue;
+        if (plotVisibleOnly && dSheet?.columnData?.[targetC]?.hd === 1) continue;
+        const hdr = hasHdr ? getCellPrimitive(dCells[dRng.startRow]?.[targetC]) : undefined;
+        const name = hdr != null && String(hdr) !== '' ? String(hdr) : `系列${series.length + 1}`;
+        const values: number[] = [];
+        for (let r = startR; r <= dRng.endRow; r++) {
+          if (plotVisibleOnly && dSheet?.rowData?.[r]?.hd === 1) continue;
+          const raw = Number(getCellPrimitive(dCells[r]?.[targetC]) ?? 0);
+          values.push(Number.isFinite(raw) ? raw : 0);
+        }
+        series.push({ name, values });
+      }
+    }
   } else {
     const parsedVal = parseChartRange(chart.valueRange, baseCells);
     const valSheet =
@@ -1091,8 +1290,17 @@ export function renderSheetChartSvg(
   chart: ISheetFloatingChart,
   data: ISheetResolvedChartData
 ): string {
+  const themeObj = getRegisteredChartTheme(chart.theme);
+  const rawThemePalette = themeObj?.color ?? themeObj?.colors ?? themeObj?.palette;
+  const themeColors = Array.isArray(rawThemePalette)
+    ? (rawThemePalette as string[]).filter((c) => typeof c === 'string')
+    : undefined;
   const palette =
-    chart.palette && chart.palette.length > 0 ? chart.palette : DEFAULT_NEUTRAL_BLUE_PALETTE;
+    chart.palette && chart.palette.length > 0
+      ? chart.palette
+      : themeColors && themeColors.length > 0
+        ? themeColors
+        : DEFAULT_NEUTRAL_BLUE_PALETTE;
   const seriesList =
     data.series.length > 0 ? data.series : [{ name: '系列1', values: [0] }];
   const primaryVals = seriesList[0]?.values ?? [0];
@@ -1100,7 +1308,7 @@ export function renderSheetChartSvg(
     data.categories.length > 0
       ? data.categories
       : primaryVals.map((_, idx) => `项${idx + 1}`);
-  const cType = chart.chartType;
+  const cType = normalizeChartTypeString(chart.chartType);
   const isLogAxis = (chart.valueAxisScale ?? chart.yAxisScale) === 'log';
   const resolvedLogBase = Math.min(
     1000,
@@ -1113,7 +1321,9 @@ export function renderSheetChartSvg(
   const multiLevelAttr = mlGroups ? ' data-multi-level-categories="true"' : '';
   const threeDAttrs =
     cType.endsWith('3d') || chart.threeD ? ' data-3d="true"' : '';
-  const svgOpen = `<svg data-chart-type="${escapeSvg(cType)}"${scaleMetaAttrs}${multiLevelAttr}${threeDAttrs} viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg">`;
+  const subtitleAttr = chart.subtitle ? ` data-subtitle="${escapeSvg(chart.subtitle)}"` : '';
+  const themeAttr = chart.theme ? ` data-theme="${escapeSvg(chart.theme)}"` : '';
+  const svgOpen = `<svg data-chart-type="${escapeSvg(cType)}"${scaleMetaAttrs}${multiLevelAttr}${threeDAttrs}${subtitleAttr}${themeAttr} viewBox="0 0 260 136" xmlns="http://www.w3.org/2000/svg">`;
 
   // 1. PIE, DOUGHNUT, ROSE, PIE-OF-PIE, BAR-OF-PIE, PIE-3D
   if (

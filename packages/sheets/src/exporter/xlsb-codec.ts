@@ -2341,7 +2341,7 @@ export function importXlsbBytes(
   return {
     id: `wb-${generateRandomId(6)}`,
     name: workbookName,
-    appVersion: '1.6.301',
+    appVersion: '1.6.302',
     locale: LocaleType.ZH_CN,
     styles: {},
     sheetOrder,

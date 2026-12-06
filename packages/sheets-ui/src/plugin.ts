@@ -63,3 +63,222 @@ export class UniverSheetsExtUIPlugin extends Plugin {
     return resolveSheetsUIFeatures(this._config.features);
   }
 }
+
+export interface IUniverSheetsSubUIPluginConfig {
+  menu?: Record<string, unknown>;
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsChartUIPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SHEETS_CHART_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+
+  constructor(
+    public readonly config: IUniverSheetsSubUIPluginConfig = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsOutlineUIPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SHEETS_OUTLINE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+
+  constructor(
+    public readonly config: IUniverSheetsSubUIPluginConfig = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsPivotTableUIPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SHEETS_PIVOT_TABLE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+
+  constructor(
+    public readonly config: IUniverSheetsSubUIPluginConfig = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsPivotChartUIPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SHEETS_PIVOT_CHART_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+
+  constructor(
+    public readonly config: IUniverSheetsSubUIPluginConfig = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsPrintUIPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SHEETS_PRINT_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+
+  constructor(
+    public readonly config: IUniverSheetsSubUIPluginConfig = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsShapeUIPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SHEETS_SHAPE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+
+  constructor(
+    public readonly config: IUniverSheetsSubUIPluginConfig = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsSlicerUIPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SHEETS_SLICER_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+
+  constructor(
+    public readonly config: IUniverSheetsSubUIPluginConfig = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetSparklineUIPlugin extends Plugin {
+  static override pluginName = 'UNIVER_SHEET_SPARKLINE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+
+  constructor(
+    public readonly config: IUniverSheetsSubUIPluginConfig = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+class SheetsSubUIPluginBase extends Plugin {
+  constructor(
+    public readonly config: IUniverSheetsSubUIPluginConfig = {},
+    @Inject(Injector) protected override readonly _injector: Injector
+  ) {
+    super();
+  }
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverChartUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_CHART_UI_PLUGIN';
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverShapeEditorUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHAPE_EDITOR_UI_PLUGIN';
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverExchangeClientUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_EXCHANGE_CLIENT_UI_PLUGIN';
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsExchangeClientUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_EXCHANGE_CLIENT_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsHistoryUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_HISTORY_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsChartMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_CHART_MOBILE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsOutlineMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_OUTLINE_MOBILE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsPivotTableMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_PIVOT_TABLE_MOBILE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsPivotChartMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_PIVOT_CHART_MOBILE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsPrintMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_PRINT_MOBILE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsShapeMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_SHAPE_MOBILE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsSlicerMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_SLICER_MOBILE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetSparklineMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHEET_SPARKLINE_MOBILE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverChartMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_CHART_MOBILE_UI_PLUGIN';
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverShapeEditorMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHAPE_EDITOR_MOBILE_UI_PLUGIN';
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverExchangeClientMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_EXCHANGE_CLIENT_MOBILE_UI_PLUGIN';
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsExchangeClientMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_EXCHANGE_CLIENT_MOBILE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}
+
+@DependentOn(UniverSheetsExtUIPlugin)
+export class UniverSheetsHistoryMobileUIPlugin extends SheetsSubUIPluginBase {
+  static override pluginName = 'UNIVER_SHEETS_HISTORY_MOBILE_UI_PLUGIN';
+  static override type = UniverInstanceType.UNIVER_SHEET;
+}

@@ -2620,6 +2620,14 @@ function buildOoxmlBibliographySourcesXml(
     APA: { xsl: '\\APASixthEditionOfficeOnline.xsl', styleName: 'APA' },
     IEEE: { xsl: '\\IEEE2006OfficeOnline.xsl', styleName: 'IEEE' },
     MLA: { xsl: '\\MLASeventhEditionOfficeOnline.xsl', styleName: 'MLA' },
+    Chicago: { xsl: '\\Chicago.XSL', styleName: 'Chicago' },
+    Harvard: { xsl: '\\HarvardAnglia2008OfficeOnline.xsl', styleName: 'Harvard - Anglia' },
+    Vancouver: { xsl: '\\ISO690Nmerical.XSL', styleName: 'Vancouver' },
+    AMA: { xsl: '\\AMA.XSL', styleName: 'AMA' },
+    Turabian: { xsl: '\\Turabian.XSL', styleName: 'Turabian' },
+    Bluebook: { xsl: '\\Bluebook.XSL', styleName: 'Bluebook' },
+    OSCOLA: { xsl: '\\OSCOLA.XSL', styleName: 'OSCOLA' },
+    ACS: { xsl: '\\ACS.XSL', styleName: 'ACS' },
   };
   const { xsl, styleName } = styleMap[style] ?? styleMap.GBT7714;
 

@@ -18,12 +18,14 @@ import { exportDocToPdfBytes } from '../exporter/doc-pdf-exporter';
 import { exportDocHtmlString, exportDocxBytes } from '../exporter/docx-exporter';
 import type {
   CitationStyle,
+  DocAuthorityCategory,
   DocCaptionCategory,
   DocCaptionCategoryKey,
   DocCrossRefDisplayMode,
   DocFieldType,
   DocMailMergeBatchFormat,
   DocSmartArtLayout,
+  IDocAuthorityEntry,
   IDocBuildingBlockEntry,
   IDocCaptionEntry,
   IDocCitationSource,
@@ -34,6 +36,9 @@ import type {
   IDocMailMergeBatchResultItem,
   IDocSmartArtNode,
   IDocSmartArtSpec,
+  IDocTableOfAuthoritiesOptions,
+  IDocTableOfAuthoritiesResult,
+  IDocTableOfAuthoritiesSection,
   IDocTableOfFiguresItem,
 } from '../types/doc-sdt';
 import { encodeUtf8Base64DataUri, insertInlineDrawingIntoSnapshot } from './doc-medical-and-blocks';
@@ -1306,6 +1311,8 @@ export function parseFieldInstrString(rawInstr: string): {
     'TITLE',
     'XE',
     'INDEX',
+    'TA',
+    'TOA',
     'CITATION',
     'BIBLIOGRAPHY',
   ];
@@ -1416,9 +1423,12 @@ function evaluateSingleFieldValue(
       return `[引用:${targetKey}]`;
     }
     case 'XE':
+    case 'TA':
       return '';
     case 'INDEX':
       return '术语索引';
+    case 'TOA':
+      return 'Table of Authorities';
     case 'CITATION': {
       const tag = (instructionArgs || '').trim().split(/\s+/)[0]?.replace(/^["']|["']$/g, '') || '';
       const sources = listDocCitations(snapshot);
@@ -1428,6 +1438,8 @@ function evaluateSingleFieldValue(
     }
     case 'BIBLIOGRAPHY':
       return '参考文献';
+    default:
+      return '';
   }
 }
 
@@ -2669,10 +2681,11 @@ function hasExtendedCitationFields(source: IDocCitationSource): boolean {
   );
 }
 
-function extractInTextAuthorLabel(authorStr: string, style: 'APA' | 'MLA'): string {
+function extractInTextAuthorLabel(authorStr: string, style: CitationStyle): string {
   const raw = (authorStr ?? '').trim();
   if (!raw) return 'Anon';
 
+  const useAmpersand = style === 'APA' || style === 'Harvard';
   const hasCjk = /[\u4e00-\u9fa5]/.test(raw);
   if (hasCjk) {
     const parts = raw
@@ -2681,7 +2694,7 @@ function extractInTextAuthorLabel(authorStr: string, style: 'APA' | 'MLA'): stri
       .filter(Boolean);
     if (parts.length <= 1) return parts[0] || raw;
     if (parts.length === 2) {
-      return style === 'APA' ? `${parts[0]} & ${parts[1]}` : `${parts[0]}、${parts[1]}`;
+      return useAmpersand ? `${parts[0]} & ${parts[1]}` : `${parts[0]}、${parts[1]}`;
     }
     return `${parts[0]} 等`;
   }
@@ -2701,7 +2714,7 @@ function extractInTextAuthorLabel(authorStr: string, style: 'APA' | 'MLA'): stri
 
   if (multiBySemiOrAnd.length > 1) {
     if (multiBySemiOrAnd.length === 2) {
-      return style === 'APA'
+      return useAmpersand
         ? `${toSurname(multiBySemiOrAnd[0])} & ${toSurname(multiBySemiOrAnd[1])}`
         : `${toSurname(multiBySemiOrAnd[0])} and ${toSurname(multiBySemiOrAnd[1])}`;
     }
@@ -2759,12 +2772,37 @@ export function formatCitationMarker(
     })
     .filter((x): x is { index: number; source: IDocCitationSource } => x !== null);
 
+  const authorDateStyles = new Set<CitationStyle>([
+    'APA',
+    'MLA',
+    'Chicago',
+    'Harvard',
+    'Turabian',
+  ]);
   if (resolved.length === 0) {
-    return style === 'APA' || style === 'MLA' ? '(?)' : '[1]';
+    if (authorDateStyles.has(style)) return '(?)';
+    if (style === 'Vancouver' || style === 'ACS') return '(1)';
+    return '[1]';
   }
 
-  if (style === 'GBT7714' || style === 'IEEE') {
-    return `[${compressSortedCitationNumbers(resolved.map((r) => r.index))}]`;
+  const compressedNums = compressSortedCitationNumbers(resolved.map((r) => r.index));
+
+  if (style === 'GBT7714' || style === 'IEEE' || style === 'AMA' || style === 'OSCOLA') {
+    return `[${compressedNums}]`;
+  }
+
+  if (style === 'Vancouver' || style === 'ACS') {
+    return `(${compressedNums})`;
+  }
+
+  if (style === 'Bluebook') {
+    const parts = resolved.map(({ source }) => {
+      const shortLbl = source.shortCitation?.trim() || source.title?.trim() || extractInTextAuthorLabel(source.author, 'Bluebook');
+      const pg = options?.page !== undefined ? ` at ${options.page}` : source.pages ? `, ${source.pages}` : '';
+      const yr = source.year ? ` (${source.year})` : '';
+      return `${shortLbl}${pg}${yr}`;
+    });
+    return `(${parts.join('; ')})`;
   }
 
   if (style === 'APA') {
@@ -2773,6 +2811,26 @@ export function formatCitationMarker(
       const yr = source.year || 'n.d.';
       const pg = options?.page !== undefined ? `, p. ${options.page}` : '';
       return `${authorLbl}, ${yr}${pg}`;
+    });
+    return `(${parts.join('; ')})`;
+  }
+
+  if (style === 'Harvard') {
+    const parts = resolved.map(({ source }) => {
+      const authorLbl = extractInTextAuthorLabel(source.author, 'Harvard');
+      const yr = source.year || 'n.d.';
+      const pg = options?.page !== undefined ? `: ${options.page}` : '';
+      return `${authorLbl}, ${yr}${pg}`;
+    });
+    return `(${parts.join('; ')})`;
+  }
+
+  if (style === 'Chicago' || style === 'Turabian') {
+    const parts = resolved.map(({ source }) => {
+      const authorLbl = extractInTextAuthorLabel(source.author, style);
+      const yr = source.year || 'n.d.';
+      const pg = options?.page !== undefined ? `, ${options.page}` : '';
+      return `${authorLbl} ${yr}${pg}`;
     });
     return `(${parts.join('; ')})`;
   }
@@ -2861,6 +2919,98 @@ export function formatBibliographyEntry(
     const pubPart = publisher ? `${publisher}, ` : '';
     const pgPart = pages ? `, pp. ${pages}` : '';
     return `${author}. ${title}. ${pubPart}${year}${pgPart}.`;
+  }
+
+  if (style === 'Chicago') {
+    if (journal) {
+      const volIssue = vol ? ` ${vol}${issue ? `, no. ${issue}` : ''}` : issue ? ` no. ${issue}` : '';
+      const pgPart = pages ? `: ${pages}` : '';
+      return `${author}. ${year || 'n.d.'}. "${title}." ${journal}${volIssue}${pgPart}.`;
+    }
+    const locPub = city && publisher ? `${city}: ${publisher}` : publisher || city || '';
+    return `${author}. ${year || 'n.d.'}. ${title}.${locPub ? ` ${locPub}.` : ''}`;
+  }
+
+  if (style === 'Turabian') {
+    if (journal) {
+      const volIssue = vol ? ` ${vol}${issue ? `, no. ${issue}` : ''}` : issue ? ` no. ${issue}` : '';
+      const yrPart = year ? ` (${year})` : '';
+      const pgPart = pages ? `: ${pages}` : '';
+      return `${author}. "${title}." ${journal}${volIssue}${yrPart}${pgPart}.`;
+    }
+    const locPub = city && publisher ? `${city}: ${publisher}, ${year || 'n.d.'}` : `${publisher || city || ''}${year ? `, ${year}` : ''}`.replace(/^,\s*/, '');
+    return `${author}. ${title}.${locPub ? ` ${locPub}.` : ''}`;
+  }
+
+  if (style === 'Harvard') {
+    if (journal) {
+      const volIssue = vol ? `, ${vol}${issue ? `(${issue})` : ''}` : issue ? `(${issue})` : '';
+      const pgPart = pages ? `, pp. ${pages}` : '';
+      return `${author} (${year || 'n.d.'}) '${title}', ${journal}${volIssue}${pgPart}.`;
+    }
+    const locPub = city && publisher ? `${city}: ${publisher}` : publisher || city || '';
+    return `${author} (${year || 'n.d.'}) ${title}.${locPub ? ` ${locPub}.` : ''}`;
+  }
+
+  if (style === 'Vancouver') {
+    if (journal) {
+      const volIssue = vol ? `;${vol}${issue ? `(${issue})` : ''}` : '';
+      const pgPart = pages ? `:${pages}` : '';
+      return `${num}. ${author}. ${title}. ${journal}. ${year || 'n.d.'}${volIssue}${pgPart}.`;
+    }
+    const locPub = city && publisher ? `${city}: ${publisher}; ` : publisher ? `${publisher}; ` : '';
+    return `${num}. ${author}. ${title}. ${locPub}${year || 'n.d.'}.`;
+  }
+
+  if (style === 'AMA') {
+    const doiSuffix = doi ? ` doi:${doi.replace(/^https?:\/\/doi\.org\//i, '')}` : '';
+    if (journal) {
+      const volIssue = vol ? `;${vol}${issue ? `(${issue})` : ''}` : '';
+      const pgPart = pages ? `:${pages}` : '';
+      return `${num}. ${author}. ${title}. ${journal}. ${year || 'n.d.'}${volIssue}${pgPart}.${doiSuffix}`;
+    }
+    const pubPart = publisher ? `${publisher}; ` : '';
+    return `${num}. ${author}. ${title}. ${city ? `${city}: ` : ''}${pubPart}${year || 'n.d.'}.${doiSuffix}`;
+  }
+
+  if (style === 'Bluebook') {
+    const isCaseOrStatute =
+      source.type === 'case' ||
+      source.type === 'statute' ||
+      source.sourceType === 'case' ||
+      source.sourceType === 'statute';
+    const reporter = journal || publisher || '';
+    const volReporter = vol && reporter ? `${vol} ${reporter}` : reporter || vol || '';
+    const pgPart = pages ? ` ${pages}` : '';
+    const yrPart = year ? ` (${year})` : '';
+    if (isCaseOrStatute || !author) {
+      return `${title}${volReporter ? `, ${volReporter}` : ''}${pgPart}${yrPart}.`;
+    }
+    return `${author}, ${title}${volReporter ? `, ${volReporter}` : ''}${pgPart}${yrPart}.`;
+  }
+
+  if (style === 'OSCOLA') {
+    const authorPrefix = author ? `${author}, ` : '';
+    if (journal) {
+      const yrBracket = year ? `(${year})` : '(n.d.)';
+      const volPart = vol ? ` ${vol}` : '';
+      const pgPart = pages ? ` ${pages}` : '';
+      return `${authorPrefix}'${title}' ${yrBracket}${volPart} ${journal}${pgPart}.`;
+    }
+    const pubYear = [publisher, year].filter(Boolean).join(' ');
+    return `${authorPrefix}${title}${pubYear ? ` (${pubYear})` : ''}${pages ? ` ${pages}` : ''}.`;
+  }
+
+  if (style === 'ACS') {
+    if (journal) {
+      const yrPart = year ? ` ${year}` : '';
+      const volPart = vol ? `, ${vol}` : '';
+      const issPart = issue ? ` (${issue})` : '';
+      const pgPart = pages ? `, ${pages}` : '';
+      return `(${num}) ${author}. ${title}. ${journal}${yrPart}${volPart}${issPart}${pgPart}.`;
+    }
+    const pubCity = [publisher, city, year].filter(Boolean).join(', ');
+    return `(${num}) ${author}. ${title};${pubCity ? ` ${pubCity}` : ''}${pages ? `; pp ${pages}` : ''}.`;
   }
 
   // Default: `GBT7714` (GB/T 7714-2015)
@@ -3280,4 +3430,306 @@ export async function runMailMergeBatchOnSnapshot(
   }
 
   return results;
+}
+
+// ============================================================================
+// 6. Table of Authorities (`generateDocTableOfAuthorities`)
+// ============================================================================
+
+const AUTHORITY_CATEGORY_ORDER: readonly DocAuthorityCategory[] = [
+  'cases',
+  'statutes',
+  'regulations',
+  'treatises',
+  'other',
+];
+
+const AUTHORITY_CATEGORY_LABELS_ZH: Record<DocAuthorityCategory, string> = {
+  cases: '判例与裁判文书',
+  statutes: '法律与法规',
+  regulations: '规章与标准规范',
+  treatises: '专著与学术文献',
+  other: '其他权威引证',
+};
+
+const AUTHORITY_CATEGORY_LABELS_EN: Record<DocAuthorityCategory, string> = {
+  cases: 'Cases',
+  statutes: 'Statutes',
+  regulations: 'Regulations & Standards',
+  treatises: 'Treatises & Articles',
+  other: 'Other Authorities',
+};
+
+function inferAuthorityCategoryFromSource(source: Partial<IDocCitationSource>, rawCode?: number): DocAuthorityCategory {
+  if (source.authorityCategory && AUTHORITY_CATEGORY_ORDER.includes(source.authorityCategory)) {
+    return source.authorityCategory;
+  }
+  if (rawCode === 1) return 'cases';
+  if (rawCode === 2) return 'statutes';
+  if (rawCode === 3) return 'other';
+  if (rawCode === 4 || rawCode === 6) return 'regulations';
+  if (rawCode === 5) return 'treatises';
+
+  const t = String(source.type || source.sourceType || '').toLowerCase();
+  if (t === 'case') return 'cases';
+  if (t === 'statute') return 'statutes';
+  if (t === 'regulation' || t === 'standard' || t === 's') return 'regulations';
+  if (t === 'treatise' || t === 'book' || t === 'journal' || t === 'm' || t === 'j') return 'treatises';
+
+  const titleText = `${source.title || ''} ${source.journal || ''}`;
+  if (/\bv\.\s|\bvs\.\s|判决书|裁定书|指导案例|公报案例/i.test(titleText)) return 'cases';
+  if (/法》|民法典|刑法|公司法|U\.S\.C\.|Stat\.|Act\b/i.test(titleText)) return 'statutes';
+  if (/条例|规定|办法|标准|GB\/T|C\.F\.R\./i.test(titleText)) return 'regulations';
+  if (source.author || source.journal || source.publisher) return 'treatises';
+  return 'other';
+}
+
+function parseTaFieldInstruction(instr: string): {
+  longCitation?: string;
+  shortCitation?: string;
+  categoryCode?: number;
+} {
+  const lMatch = instr.match(/\\l\s+"([^"]+)"/i) ?? instr.match(/\\l\s+(\S+)/i);
+  const sMatch = instr.match(/\\s\s+"([^"]+)"/i) ?? instr.match(/\\s\s+(\S+)/i);
+  const cMatch = instr.match(/\\c\s+(\d+)/i);
+  return {
+    longCitation: lMatch?.[1]?.trim(),
+    shortCitation: sMatch?.[1]?.trim(),
+    categoryCode: cMatch ? Number(cMatch[1]) : undefined,
+  };
+}
+
+export function generateDocTableOfAuthorities(
+  sourceSnapshot: IDocumentData,
+  options?: IDocTableOfAuthoritiesOptions
+): IDocTableOfAuthoritiesResult {
+  const workingSnap = Tools.deepClone(sourceSnapshot);
+  const locale = options?.locale ?? (/^[A-Za-z\s]+$/.test(options?.title ?? '') && options?.title ? 'en-US' : 'zh-CN');
+  const title =
+    options?.title?.trim() || (locale === 'en-US' ? 'Table of Authorities' : '引证目录');
+  const usePassim = options?.usePassim !== false;
+  const passimThreshold = Math.max(2, options?.passimThreshold ?? 5);
+  const labels = locale === 'en-US' ? AUTHORITY_CATEGORY_LABELS_EN : AUTHORITY_CATEGORY_LABELS_ZH;
+
+  const groupedByKey = new Map<
+    string,
+    {
+      id: string;
+      shortCitation: string;
+      longCitation: string;
+      category: DocAuthorityCategory;
+      pages: Set<number>;
+      occurrences: number;
+    }
+  >();
+
+  const recordOccurrence = (
+    key: string,
+    info: {
+      id?: string;
+      shortCitation: string;
+      longCitation: string;
+      category: DocAuthorityCategory;
+      pages: number[];
+    }
+  ) => {
+    const existing = groupedByKey.get(key);
+    if (existing) {
+      info.pages.forEach((p) => existing.pages.add(Math.max(1, Math.floor(p))));
+      existing.occurrences += Math.max(1, info.pages.length);
+      return;
+    }
+    groupedByKey.set(key, {
+      id: info.id || `toa_${generateRandomId(6)}`,
+      shortCitation: info.shortCitation,
+      longCitation: info.longCitation,
+      category: info.category,
+      pages: new Set(info.pages.map((p) => Math.max(1, Math.floor(p)))),
+      occurrences: Math.max(1, info.pages.length),
+    });
+  };
+
+  // 1. Explicit `options.entries` if supplied
+  for (const item of options?.entries ?? []) {
+    if (!item?.longCitation?.trim()) continue;
+    const longCit = item.longCitation.trim();
+    const shortCit = item.shortCitation?.trim() || longCit;
+    const cat = item.category ?? inferAuthorityCategoryFromSource({ title: longCit });
+    const pages =
+      Array.isArray(item.pages) && item.pages.length > 0
+        ? item.pages
+        : [typeof item.page === 'number' ? item.page : 1];
+    recordOccurrence(`${cat}::${shortCit.toLowerCase()}`, {
+      id: item.id,
+      shortCitation: shortCit,
+      longCitation: longCit,
+      category: cat,
+      pages,
+    });
+  }
+
+  // 2. Scan `TA` fields and `citation` custom ranges in `workingSnap.body`
+  const sources = listDocCitations(workingSnap);
+  const effStyle = getDocCitationStyleFromSnapshot(workingSnap);
+  const body = workingSnap.body;
+
+  if (body) {
+    for (const cr of body.customRanges ?? []) {
+      const props = (cr.properties ?? {}) as Record<string, any>;
+      const instr = String(props.instruction ?? props.fieldInstr ?? '').trim();
+      if (/^TA\b/i.test(instr) || props.fieldType === 'TA' || props.yudaoBlockKind === 'taEntry') {
+        const parsed = parseTaFieldInstruction(instr);
+        const longCit =
+          parsed.longCitation ||
+          String(props.longCitation ?? '') ||
+          body.dataStream.slice(cr.startIndex, cr.endIndex + 1).replace(/[\r\n\u0000-\u001F]/g, '').trim();
+        if (!longCit) continue;
+        const shortCit = parsed.shortCitation || String(props.shortCitation ?? longCit);
+        const cat =
+          (props.category as DocAuthorityCategory | undefined) ??
+          inferAuthorityCategoryFromSource({ title: longCit }, parsed.categoryCode);
+        const pg = estimateDocOffsetPageNumber(workingSnap, cr.startIndex);
+        recordOccurrence(`${cat}::${shortCit.toLowerCase()}`, {
+          id: cr.rangeId,
+          shortCitation: shortCit,
+          longCitation: longCit,
+          category: cat,
+          pages: [pg],
+        });
+        continue;
+      }
+
+      if (props.yudaoBlockKind === 'citation') {
+        const cids: string[] = Array.isArray(props.citationIds)
+          ? props.citationIds
+          : props.sourceId
+            ? [String(props.sourceId)]
+            : [];
+        const pg = estimateDocOffsetPageNumber(workingSnap, cr.startIndex);
+        for (const cid of cids) {
+          const srcIdx = sources.findIndex((s) => s.id === cid || s.tag === cid);
+          if (srcIdx < 0) continue;
+          const src = sources[srcIdx]!;
+          const cat = inferAuthorityCategoryFromSource(src);
+          const formatted = formatBibliographyEntry(src, srcIdx + 1, effStyle === 'GBT7714' ? 'Bluebook' : effStyle);
+          const shortCit = src.shortCitation?.trim() || src.id || src.title;
+          recordOccurrence(`${cat}::${src.id}`, {
+            id: src.id,
+            shortCitation: shortCit,
+            longCitation: formatted,
+            category: cat,
+            pages: [pg],
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Also include any registered `citationSources` that were not yet matched inline
+  sources.forEach((src, idx) => {
+    const cat = inferAuthorityCategoryFromSource(src);
+    const key = `${cat}::${src.id}`;
+    if (!groupedByKey.has(key)) {
+      const formatted = formatBibliographyEntry(src, idx + 1, effStyle === 'GBT7714' ? 'Bluebook' : effStyle);
+      recordOccurrence(key, {
+        id: src.id,
+        shortCitation: src.shortCitation?.trim() || src.id || src.title,
+        longCitation: formatted,
+        category: cat,
+        pages: [1],
+      });
+    }
+  });
+
+  const allowedCategories = options?.categories?.length
+    ? AUTHORITY_CATEGORY_ORDER.filter((c) => options.categories!.includes(c))
+    : AUTHORITY_CATEGORY_ORDER;
+
+  const sections: IDocTableOfAuthoritiesSection[] = [];
+  const allEntries: IDocAuthorityEntry[] = [];
+  const lines: string[] = [title];
+
+  for (const cat of allowedCategories) {
+    const catItems = Array.from(groupedByKey.values())
+      .filter((item) => item.category === cat)
+      .sort((a, b) => a.longCitation.localeCompare(b.longCitation));
+    if (catItems.length === 0) continue;
+
+    const sectionEntries: IDocAuthorityEntry[] = catItems.map((item) => {
+      const sortedPages = Array.from(item.pages).sort((a, b) => a - b);
+      const pageLabel =
+        usePassim && sortedPages.length >= passimThreshold
+          ? 'passim'
+          : sortedPages.join(', ');
+      const entry: IDocAuthorityEntry = {
+        id: item.id,
+        shortCitation: item.shortCitation,
+        longCitation: item.longCitation,
+        category: item.category,
+        pages: sortedPages,
+        pageLabel,
+        occurrences: item.occurrences,
+      };
+      allEntries.push(entry);
+      return entry;
+    });
+
+    const heading = labels[cat];
+    sections.push({
+      category: cat,
+      heading,
+      entries: sectionEntries,
+    });
+    lines.push(heading);
+    for (const entry of sectionEntries) {
+      lines.push(`${entry.longCitation} .... ${entry.pageLabel}`);
+    }
+  }
+
+  if (sections.length === 0) {
+    lines.push(locale === 'en-US' ? '(No authorities cited)' : '（暂无引证条目）');
+  }
+
+  if ((options?.insertIntoSnapshot || options?.offset !== undefined) && workingSnap.body) {
+    const nextBody = workingSnap.body;
+    const toaStream = lines.join(DataStreamTreeTokenType.PARAGRAPH);
+    const insertAt = clampSafeInsertOffset(nextBody, options?.offset);
+    const sortedParas = [...(nextBody.paragraphs ?? [])].sort((a, b) => a.startIndex - b.startIndex);
+    const hostIdx = sortedParas.findIndex((p) => p.startIndex >= insertAt);
+    const hostStart = hostIdx > 0 ? sortedParas[hostIdx - 1].startIndex + 1 : 0;
+    const needsLeadingBreak = insertAt > hostStart;
+    const fullChunk =
+      (needsLeadingBreak ? DataStreamTreeTokenType.PARAGRAPH : '') +
+      toaStream +
+      DataStreamTreeTokenType.PARAGRAPH;
+    const updatedBody = spliceMultiParagraphBodySpan(nextBody, insertAt, insertAt - 1, fullChunk, {
+      textStyle: { fs: 10, cl: { rgb: '#31363F' } },
+    });
+    const toaStart = needsLeadingBreak ? insertAt + 1 : insertAt;
+    const toaEndInclusive = toaStart + toaStream.length - 1;
+    if (!updatedBody.customRanges) updatedBody.customRanges = [];
+    updatedBody.customRanges.push({
+      rangeId: `toa_${generateRandomId(6)}`,
+      rangeType: CustomRangeType.FIELD,
+      startIndex: toaStart,
+      endIndex: toaEndInclusive,
+      properties: {
+        fieldType: 'TOA',
+        instruction: 'TOA \\h',
+        yudaoBlockKind: 'tableOfAuthorities',
+        title,
+      },
+    });
+    updatedBody.customRanges.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+    workingSnap.body = updatedBody;
+  }
+
+  return {
+    title,
+    sections,
+    entries: allEntries,
+    lines,
+    text: lines.join('\n'),
+    snapshot: workingSnap,
+  };
 }

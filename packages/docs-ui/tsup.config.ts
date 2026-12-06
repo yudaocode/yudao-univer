@@ -4,13 +4,17 @@ import { defineConfig } from 'tsup';
 
 const EXTERNALS = [
   '@univerjs/core',
+  '@univerjs/core/facade',
   '@univerjs/design',
   '@univerjs/docs',
+  '@univerjs/docs/facade',
   '@univerjs/docs-ui',
+  '@univerjs/docs-ui/facade',
   '@univerjs/engine-render',
   '@univerjs/icons',
   '@univerjs/ui',
   '@yudaocode/univer-docs',
+  '@yudaocode/univer-docs/facade',
   'react',
   'react-dom',
   'react/jsx-runtime',
