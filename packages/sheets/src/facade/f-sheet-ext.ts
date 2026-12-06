@@ -5,6 +5,7 @@ import {
   Inject,
   Injector,
   type IWorkbookData,
+  Tools,
   type Workbook,
 } from '@univerjs/core';
 import {
@@ -145,9 +146,21 @@ import {
   validateSheetFillFormAsync,
   YUDAO_SHEETS_NAMED_FUNCTIONS,
   YUDAO_SHEETS_SLICERS,
+  YUDAO_SHEETS_SPARKLINES,
   YUDAO_SHEETS_TIMELINES,
 } from '@yudaocode/univer-sheets';
 
+import {
+  collectWorkbookChartsWithResourceFallback,
+  collectWorkbookPivotConfigs,
+  collectWorkbookShapesWithResourceFallback,
+  collectWorkbookSparklineGroups,
+  FPivotTable,
+  FSheetPivotChart,
+  FSheetShape,
+  FSparklineGroup,
+  type ISheetShapeInsertInput,
+} from './f-pivot-sparkline-shape';
 import {
   FChart,
   FChartBuilder,
@@ -193,6 +206,9 @@ export class FEnterpriseWorkbook {
       YUDAO_SHEETS_TIMELINES,
       YUDAO_SHEETS_NAMED_FUNCTIONS,
     ]);
+    if (meta.sparklines !== undefined) {
+      managed.add(YUDAO_SHEETS_SPARKLINES);
+    }
     const others = (internalSnap.resources ?? []).filter((r) => !managed.has(r.name));
     const next = [...others];
     if (meta.slicers && meta.slicers.length > 0) {
@@ -203,6 +219,9 @@ export class FEnterpriseWorkbook {
     }
     if (meta.namedFunctions && meta.namedFunctions.length > 0) {
       next.push({ name: YUDAO_SHEETS_NAMED_FUNCTIONS, data: JSON.stringify(meta.namedFunctions) });
+    }
+    if (meta.sparklines && Object.keys(meta.sparklines).length > 0) {
+      next.push({ name: YUDAO_SHEETS_SPARKLINES, data: JSON.stringify(meta.sparklines) });
     }
     internalSnap.resources = next;
   }
@@ -282,6 +301,30 @@ export class FEnterpriseWorkbook {
       sourceSubUnitId,
       pivotConfig,
     });
+  }
+
+  getPivotTables(subUnitId?: string): FPivotTable[] {
+    return collectWorkbookPivotConfigs(this, subUnitId).map((cfg) => new FPivotTable(this, cfg));
+  }
+
+  getPivotTableById(id: string): FPivotTable | undefined {
+    const cfg = collectWorkbookPivotConfigs(this).find(
+      (p) => p.id === id || p.targetSheetId === id
+    );
+    return cfg ? new FPivotTable(this, cfg) : undefined;
+  }
+
+  getPivotCharts(subUnitId?: string): FSheetPivotChart[] {
+    const pivotCharts = collectWorkbookChartsWithResourceFallback(this).filter((c) =>
+      Boolean(c.pivotId)
+    );
+    const filtered = subUnitId
+      ? pivotCharts.filter(
+          (c) =>
+            c.sheetId === subUnitId || c.sourceSheetId === subUnitId || c.pivotId === subUnitId
+        )
+      : pivotCharts;
+    return filtered.map((cfg) => new FSheetPivotChart(this, cfg));
   }
 
   drillDownPivotCell(pivotSheetId: string, row: number, col: number): string | null {
@@ -445,6 +488,32 @@ export class FEnterpriseWorkbook {
     });
   }
 
+  insertShape(shapeConfig: ISheetShapeInsertInput): FSheetShape {
+    const id = shapeConfig.id?.trim() || `shape_${generateRandomId(6)}`;
+    const sheetId =
+      shapeConfig.sheetId ||
+      this._workbook.getActiveSheet()?.getSheetId() ||
+      this._workbook.getSheets()[0]?.getSheetId() ||
+      '';
+    const normalized: ISheetFloatingShape = {
+      ...Tools.deepClone(shapeConfig),
+      id,
+      sheetId,
+      shapeType: shapeConfig.shapeType ?? 'rect',
+      left: shapeConfig.left ?? 120,
+      top: shapeConfig.top ?? 60,
+      width: shapeConfig.width ?? 160,
+      height: shapeConfig.height ?? 64,
+    };
+    this._commandService.syncExecuteCommand(AddOrUpdateSheetShapeCommand.id, {
+      unitId: this.getId(),
+      shape: normalized,
+    });
+    const saved =
+      collectWorkbookShapesWithResourceFallback(this).find((s) => s.id === id) ?? normalized;
+    return new FSheetShape(this, saved);
+  }
+
   removeShape(shapeId: string): boolean {
     return this._commandService.syncExecuteCommand(RemoveSheetShapeCommand.id, {
       unitId: this.getId(),
@@ -452,8 +521,19 @@ export class FEnterpriseWorkbook {
     });
   }
 
-  getShapes(sheetId?: string): ISheetFloatingShape[] {
-    return this._injector.get(ISheetTemplateService).getShapes(this.getId(), sheetId);
+  getShapes(subUnitId?: string): FSheetShape[] {
+    return collectWorkbookShapesWithResourceFallback(this, subUnitId).map(
+      (cfg) => new FSheetShape(this, cfg)
+    );
+  }
+
+  getShapeById(id: string): FSheetShape | undefined {
+    const cfg = collectWorkbookShapesWithResourceFallback(this).find((s) => s.id === id);
+    return cfg ? new FSheetShape(this, cfg) : undefined;
+  }
+
+  getSparklineGroups(subUnitId?: string): FSparklineGroup[] {
+    return collectWorkbookSparklineGroups(this, subUnitId);
   }
 
   deduplicateRows(

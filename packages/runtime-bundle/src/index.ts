@@ -112,6 +112,12 @@ export {
 export * from './worktree-manager';
 export * from './worktree-review-ui';
 export * from './history-compare';
+export {
+  attachComparisonFacade,
+  createUnitComparisonFacade,
+  FUnitComparison,
+  type IFUniverComparisonMixin,
+} from './history-compare';
 export * from './embed-manager';
 export * from './permission-engine';
 export * from './visual-inspection';

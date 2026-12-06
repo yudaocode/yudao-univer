@@ -72,6 +72,7 @@ export {
   type IUpdateSheetChartCommandParams,
   type IUpdateSheetFillTrackingMutationParams,
   type IUpdateSheetRowColHiddenMutationParams,
+  type IUpdateSheetSparklineGroupCommandParams,
   type IUpdateSheetTemplateMetadataMutationParams,
   RefreshSheetPivotCommand,
   RemoveSheetChartCommand,
@@ -100,6 +101,7 @@ export {
   UpdateSheetFillTrackingMutation,
   UpdateSheetRowColHiddenMutation,
   UpdateSheetShapeCommand,
+  UpdateSheetSparklineGroupCommand,
   UpdateSheetTemplateMetadataMutation,
 } from './commands/sheet-template.command';
 export {

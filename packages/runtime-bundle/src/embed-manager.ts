@@ -15,7 +15,12 @@ import type {
   ISlideTableElement,
   ISlideUnitData,
 } from '@yudaocode/univer-slides';
-import { deepCloneSnapshot, extractDocParagraphs } from './history-compare';
+import {
+  deepCloneSnapshot,
+  extractDocParagraphs,
+  FUnitComparison,
+  type IFUniverComparisonMixin,
+} from './history-compare';
 import type { DesignerType } from './types';
 
 export type EmbedSurfaceType =
@@ -213,7 +218,7 @@ export interface IEmbedRegistry {
   evaluateCrossUnitFormula(expression: string): number | string | boolean;
 }
 
-export interface IFUniverEmbedMixin {
+export interface IFUniverEmbedMixin extends IFUniverComparisonMixin {
   createEmbed(options: IFacadeCreateEmbedOptions): FEmbed;
   getEmbed(embedId: string): FEmbed | undefined;
   listEmbeds(hostUnitId?: string): FEmbed[];
@@ -1946,6 +1951,10 @@ export function attachEmbedFacade<T extends object>(
 
     getEmbedRegistry(): IEmbedRegistry {
       return registry;
+    },
+
+    compareUnits(unitType, beforeSnapshot, afterSnapshot) {
+      return FUnitComparison.create(unitType, beforeSnapshot, afterSnapshot);
     },
   };
 

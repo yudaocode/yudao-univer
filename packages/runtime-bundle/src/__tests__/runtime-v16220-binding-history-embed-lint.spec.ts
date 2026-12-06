@@ -38,15 +38,18 @@ import { io as browserPdfIo } from '../../browser-src/pdf';
 import { io as browserSheetsIo } from '../../browser-src/sheets';
 import { io as browserSlidesIo } from '../../browser-src/slides';
 import {
+  attachComparisonFacade,
   attachEmbedFacade,
   createEmbedRegistry,
   createHtmlDataBindingEngine,
   createRevisionHistoryStore,
   createStaticResourceCatalog,
+  createUnitComparisonFacade,
   createUniverAgentTooling,
   createVersionHistoryController,
   type DesignerType,
   EmbedBlockView,
+  FUnitComparison,
   formatStaticResourceRef,
   groupRevisionsByTimeWindow,
   inspectBoardConnectorRouteLint,
@@ -57,7 +60,7 @@ import {
   nameVersionMilestone,
   openEmbedTargetPicker,
   parseStaticResourceRef,
-   parseUnitResourceRef,
+  parseUnitResourceRef,
   renderUnitScreenshotSvg,
   resetSharedEmbedRegistry,
   resetSharedStaticResourceCatalog,
@@ -1133,6 +1136,250 @@ describe('Wave 2 Cross-Engine Infrastructure (v1.6.220)', () => {
       // sheets.ts io
       expect(typeof browserSheetsIo.encryptXlsxBytes).toBe('function');
       expect(typeof browserSheetsIo.decryptXlsxBytes).toBe('function');
+    });
+  });
+
+  describe('6. First-Class FUnitComparison Facade Across All 6 Unit Types', () => {
+    it('filters, pages, and inspects distinct scopes via FUnitComparison.create, createUnitComparisonFacade, attachComparisonFacade, and attachEmbedFacade', () => {
+      // 1. Excel: multiple worksheets (s-rev, s-cost, s-unchanged) + >100 check / limit slicing / immutability
+      const wbBefore: Partial<IWorkbookData> = {
+        id: 'wb-cmp',
+        sheetOrder: ['s-rev', 's-cost', 's-unchanged'],
+        sheets: {
+          's-rev': {
+            id: 's-rev',
+            name: 'Revenue',
+            cellData: {
+              0: { 0: { v: 'Q1' }, 1: { v: 100 }, 2: { v: 'Obsolete' } },
+            },
+          },
+          's-cost': {
+            id: 's-cost',
+            name: 'Costs',
+            cellData: {
+              0: { 0: { v: 50 } },
+            },
+          },
+          's-unchanged': {
+            id: 's-unchanged',
+            name: 'StaticSheet',
+            cellData: {
+              0: { 0: { v: 'Keep' } },
+            },
+          },
+        },
+      };
+      const wbAfter: Partial<IWorkbookData> = {
+        id: 'wb-cmp',
+        sheetOrder: ['s-rev', 's-cost', 's-unchanged'],
+        sheets: {
+          's-rev': {
+            id: 's-rev',
+            name: 'Revenue',
+            cellData: {
+              0: { 0: { v: 'Q1' }, 1: { v: 180 }, 3: { v: 'NewNote' } },
+            },
+          },
+          's-cost': {
+            id: 's-cost',
+            name: 'Costs',
+            cellData: {
+              0: { 0: { v: 50 }, 1: { v: 25 }, 2: { v: 35 } },
+            },
+          },
+          's-unchanged': {
+            id: 's-unchanged',
+            name: 'StaticSheet',
+            cellData: {
+              0: { 0: { v: 'Keep' } },
+            },
+          },
+        },
+      };
+
+      const xlCmp = FUnitComparison.create('excel', wbBefore, wbAfter);
+      expect(xlCmp).toBeInstanceOf(FUnitComparison);
+      expect(xlCmp.getUnitType()).toBe('excel');
+      expect(xlCmp.unitType).toBe('excel');
+      expect(xlCmp.getScopes()).toEqual(['s-rev', 's-cost']);
+      expect(xlCmp.getSummary()).toEqual({ added: 3, removed: 1, modified: 1, total: 5 });
+      expect(xlCmp.getSummary('s-rev')).toEqual({ added: 1, removed: 1, modified: 1, total: 3 });
+      expect(xlCmp.getSummary('s-cost')).toEqual({ added: 2, removed: 0, modified: 0, total: 2 });
+
+      expect(xlCmp.getAddedEntries()).toHaveLength(3);
+      expect(xlCmp.getAddedEntries(2)).toHaveLength(2);
+      expect(xlCmp.getAddedEntries(0)).toEqual([]);
+      expect(xlCmp.getRemovedEntries()).toHaveLength(1);
+      expect(xlCmp.getRemovedEntries()[0].beforeValue).toBe('Obsolete');
+      expect(xlCmp.getModifiedEntries()).toHaveLength(1);
+      expect(xlCmp.getModifiedEntries()[0].afterValue).toBe(180);
+
+      // Paging via query() without rerunning product algorithms even if caller mutates input snapshot afterward
+      wbAfter.sheets!['s-rev']!.cellData![0][1] = { v: 999999 };
+      const page1 = xlCmp.query({ scope: 's-rev', cursor: 0, limit: 2, detail: 'summary' });
+      expect(page1.items).toHaveLength(2);
+      expect(page1.totalCount).toBe(3);
+      expect(page1.hasMore).toBe(true);
+      expect(page1.nextCursor).toBe(2);
+      expect(page1.items[0].afterValue).toBeUndefined();
+      const page2 = xlCmp.query({ scope: 's-rev', cursor: page1.nextCursor!, limit: 2 });
+      expect(page2.items).toHaveLength(1);
+      expect(page2.hasMore).toBe(false);
+      expect(xlCmp.getModifiedEntries()[0].afterValue).toBe(180);
+
+      // 2. Word: title + paragraph + createUnitComparisonFacade helper
+      const docBefore = buildStructuredDocData({
+        id: 'doc-cmp',
+        title: 'Contract v1',
+        blocks: [
+          { kind: 'paragraph', segments: [{ text: 'Clause 1' }] },
+          { kind: 'paragraph', segments: [{ text: 'Legacy Clause 2' }] },
+        ],
+      });
+      const docAfter = buildStructuredDocData({
+        id: 'doc-cmp',
+        title: 'Contract v2',
+        blocks: [{ kind: 'paragraph', segments: [{ text: 'Clause 1 Revised' }] }],
+      });
+      const wordCmp = createUnitComparisonFacade('word', docBefore, docAfter);
+      expect(wordCmp.getUnitType()).toBe('word');
+      expect(wordCmp.getScopes()).toEqual(['title', 'paragraph']);
+      expect(wordCmp.getModifiedEntries()).toHaveLength(2);
+      expect(wordCmp.getRemovedEntries()).toHaveLength(1);
+
+      // 3. PDF: multi-page + metadata scopes via attachComparisonFacade
+      const pdfBefore = createDefaultPdfUnitData({ id: 'pdf-cmp', name: 'Spec PDF' });
+      const pdfPage1 = pdfBefore.document.pageOrder[0];
+      pdfBefore.document.pages['page-2'] = {
+        ...structuredClone(pdfBefore.document.pages[pdfPage1]),
+        id: 'page-2',
+        rotation: 0,
+      };
+      pdfBefore.document.pageOrder.push('page-2');
+
+      const pdfAfter: IPdfUnitData = structuredClone(pdfBefore);
+      const pdfTxt = createDefaultElement(PdfElementType.TEXT, {
+        id: 'el-p1',
+        content: 'Page 1 Stamp',
+      });
+      pdfAfter.editState.elementsByPage[pdfPage1] = { [pdfTxt.id]: pdfTxt };
+      pdfAfter.editState.elementOrderByPage[pdfPage1] = [pdfTxt.id];
+      pdfAfter.document.pages['page-2'].rotation = 90;
+      pdfAfter.metadata = {
+        ...pdfAfter.metadata,
+        watermarkConfig: { text: 'CONFIDENTIAL', opacity: 0.2 },
+      };
+
+      const standaloneApi = attachComparisonFacade({ hostName: 'custom-host' });
+      const pdfCmp = standaloneApi.compareUnits('pdf', pdfBefore, pdfAfter);
+      expect(pdfCmp).toBeInstanceOf(FUnitComparison);
+      expect(pdfCmp.getUnitType()).toBe('pdf');
+      expect(pdfCmp.getScopes()).toEqual([pdfPage1, 'page-2', 'metadata']);
+      expect(pdfCmp.getSummary(pdfPage1).added).toBe(1);
+      expect(pdfCmp.getSummary('page-2').modified).toBe(1);
+      expect(pdfCmp.getSummary('metadata').added).toBe(1);
+
+      // 4. Bases: distinct tableIds via attachEmbedFacade(...).compareUnits(...)
+      const baseBefore = createDefaultBaseUnitData({ id: 'base-cmp', name: 'ERP Base' });
+      const tbl1 = baseBefore.activeTableId;
+      baseBefore.tables['tbl-invoices'] = {
+        ...structuredClone(baseBefore.tables[tbl1]),
+        id: 'tbl-invoices',
+        name: 'Invoices',
+        primaryFieldId: 'fld_inv',
+        fieldOrder: ['fld_inv'],
+        fields: { fld_inv: { id: 'fld_inv', name: 'InvoiceNo', type: 'text' } },
+        recordOrder: [],
+        records: {},
+      };
+      baseBefore.tableOrder.push('tbl-invoices');
+
+      const baseAfter: IBaseUnitData = structuredClone(baseBefore);
+      baseAfter.tables[tbl1].fields.fld_priority = {
+        id: 'fld_priority',
+        name: 'Priority',
+        type: 'singleSelect',
+      };
+      baseAfter.tables[tbl1].fieldOrder.push('fld_priority');
+      baseAfter.tables['tbl-invoices'].records['rec-inv-1'] = {
+        id: 'rec-inv-1',
+        cells: { fld_inv: 'INV-2026-01' },
+        createdTime: '2026-12-06T00:00:00Z',
+        lastModifiedTime: '2026-12-06T00:00:00Z',
+      };
+      baseAfter.tables['tbl-invoices'].recordOrder.push('rec-inv-1');
+
+      const embedHostFacade = attachEmbedFacade({}, createEmbedRegistry());
+      const baseCmp = embedHostFacade.compareUnits('bases', baseBefore, baseAfter);
+      expect(baseCmp.getUnitType()).toBe('bases');
+      expect(baseCmp.getScopes()).toEqual([tbl1, 'tbl-invoices']);
+      expect(baseCmp.getAddedEntries()).toHaveLength(2);
+      expect(baseCmp.getSummary('tbl-invoices')).toEqual({
+        added: 1,
+        removed: 0,
+        modified: 0,
+        total: 1,
+      });
+
+      // 5. Slides: distinct slideIds
+      const slidesBefore = createDefaultSlideUnitData({ id: 'slides-cmp', name: 'Pitch' });
+      const firstSlideId = slidesBefore.slideOrder[0];
+      slidesBefore.slides['slide-appendix'] = {
+        id: 'slide-appendix',
+        title: 'Appendix',
+        layoutId: 'blank',
+        animations: [],
+        elementOrder: [],
+        elements: {},
+      };
+      slidesBefore.slideOrder.push('slide-appendix');
+      const slidesAfter: ISlideUnitData = structuredClone(slidesBefore);
+      slidesAfter.slides[firstSlideId].title = 'Updated Cover';
+      slidesAfter.slides['slide-appendix'].elements['el-note'] = {
+        id: 'el-note',
+        type: 'text',
+        x: 40,
+        y: 40,
+        width: 200,
+        height: 50,
+        text: 'Appendix details',
+      };
+      slidesAfter.slides['slide-appendix'].elementOrder.push('el-note');
+
+      const slidesCmp = FUnitComparison.create('slides', slidesBefore, slidesAfter);
+      expect(slidesCmp.getUnitType()).toBe('slides');
+      expect(slidesCmp.getScopes()).toEqual([firstSlideId, 'slide-appendix']);
+      expect(slidesCmp.getModifiedEntries()).toHaveLength(1);
+      expect(slidesCmp.getAddedEntries()).toHaveLength(1);
+
+      // 6. Boards: distinct frameIds
+      const boardBefore = createDefaultBoardUnitData({ id: 'board-cmp', name: 'Arch Board' });
+      const frameA = createDefaultBoardElement('frame', {
+        id: 'frame-ingestion',
+        title: 'Ingestion Zone',
+      });
+      const frameB = createDefaultBoardElement('frame', {
+        id: 'frame-serving',
+        title: 'Serving Zone',
+      });
+      boardBefore.elements = { [frameA.id]: frameA, [frameB.id]: frameB };
+      boardBefore.elementOrder = [frameA.id, frameB.id];
+
+      const boardAfter: IBoardUnitData = structuredClone(boardBefore);
+      (boardAfter.elements['frame-ingestion'] as any).title = 'Realtime Ingestion Zone';
+      const stickyInB = createDefaultBoardElement('sticky', {
+        id: 'sticky-serving-1',
+        frameId: 'frame-serving',
+        text: 'Edge cache SLA',
+      });
+      boardAfter.elements[stickyInB.id] = stickyInB;
+      boardAfter.elementOrder.push(stickyInB.id);
+
+      const boardCmp = FUnitComparison.create('boards', boardBefore, boardAfter);
+      expect(boardCmp.getUnitType()).toBe('boards');
+      expect(boardCmp.getScopes()).toEqual(['frame-ingestion', 'frame-serving']);
+      expect(boardCmp.getSummary('frame-ingestion').modified).toBe(1);
+      expect(boardCmp.getSummary('frame-serving').added).toBe(1);
     });
   });
 });

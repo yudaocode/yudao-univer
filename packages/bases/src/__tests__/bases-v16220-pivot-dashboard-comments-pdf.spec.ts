@@ -31,6 +31,7 @@ import {
   renderBasePivotChartSvg,
   ReplyBaseRecordCommentCommand,
   ResolveBaseRecordCommentCommand,
+  UpdateBaseRecordCommand,
   UniverBasesPlugin,
 } from '../index';
 import {
@@ -40,6 +41,7 @@ import {
   FBasePivotView,
   FBaseTable,
   FBaseTableField,
+  FBaseTableRange,
   FBaseTableRecord,
 } from '../facade';
 
@@ -630,6 +632,72 @@ describe('@yudaocode/univer-bases Wave 1D — Pivot View, 12-Col Dashboard 2.0, 
     const htmlStr = fBase.exportPrintHtml({ mode: 'dashboard' });
     expect(htmlStr).toContain('高管经营驾驶舱');
 
+    univer.dispose();
+  });
+
+  it('supports FBaseTableRange (getRange, getRecordIds, getFieldIds, getValues, setValues & clear)', () => {
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverBasesPlugin);
+    const univerAPI = FUniver.newAPI(univer);
+    const commandService = univer.__getInjector().get(ICommandService);
+
+    const fBase = univerAPI.createBase(
+      createSampleProjectBaseData({ id: 'range-facade-base', name: 'Range Facade 库' })
+    );
+    const projTbl = fBase.getTableById('tbl_projects')!;
+    const orderedFields = projTbl.getFields();
+    const priorityColIdx = orderedFields.findIndex((f) => f.getId() === 'fld_proj_priority');
+    expect(priorityColIdx).toBeGreaterThanOrEqual(0);
+    // fld_proj_priority, fld_proj_budget are adjacent editable fields in fieldOrder
+    expect(orderedFields[priorityColIdx + 1]?.getId()).toBe('fld_proj_budget');
+
+    const executedRecordCommands: string[] = [];
+    const sub = commandService.onCommandExecuted((cmd) => {
+      if (cmd.id === UpdateBaseRecordCommand.id) {
+        executedRecordCommands.push((cmd.params as { recordId: string }).recordId);
+      }
+    });
+
+    const range = projTbl.getRange(0, priorityColIdx, 2, 2);
+    expect(range).toBeInstanceOf(FBaseTableRange);
+    expect(range.getRowIndex()).toBe(0);
+    expect(range.getColumnIndex()).toBe(priorityColIdx);
+    expect(range.getNumRows()).toBe(2);
+    expect(range.getNumColumns()).toBe(2);
+    expect(range.getRecordIds()).toEqual(['rec_proj_1', 'rec_proj_2']);
+    expect(range.getFieldIds()).toEqual(['fld_proj_priority', 'fld_proj_budget']);
+
+    const initialValues = range.getValues();
+    expect(initialValues).toHaveLength(2);
+    expect(initialValues[0]).toEqual([5, 480000]);
+
+    // Single-cell default dimensions check
+    const singleCell = projTbl.getRange(0, 0);
+    expect(singleCell.getNumRows()).toBe(1);
+    expect(singleCell.getNumColumns()).toBe(1);
+    expect(singleCell.getValues()).toEqual([['多维关系表计算引擎 V2']]);
+
+    // setValues executes UpdateBaseRecordCommand once per row
+    expect(
+      range.setValues([
+        [4, 520000],
+        [5, 360000],
+      ])
+    ).toBe(true);
+    expect(executedRecordCommands).toEqual(['rec_proj_1', 'rec_proj_2']);
+    expect(range.getValues()).toEqual([
+      [4, 520000],
+      [5, 360000],
+    ]);
+
+    // clear() resets cells in the range to null
+    expect(range.clear()).toBe(true);
+    expect(range.getValues()).toEqual([
+      [null, null],
+      [null, null],
+    ]);
+
+    sub.dispose();
     univer.dispose();
   });
 

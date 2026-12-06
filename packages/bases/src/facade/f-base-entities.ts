@@ -731,8 +731,115 @@ export class FBasePivotView extends FBaseTableView {
 }
 
 // ============================================================================
-// 5. FBaseTable
+// 5. FBaseTableRange & FBaseTable
 // ============================================================================
+
+export class FBaseTableRange {
+  private readonly _startRow: number;
+  private readonly _startCol: number;
+  private readonly _numRows: number;
+  private readonly _numCols: number;
+
+  constructor(
+    private readonly _table: FBaseTable,
+    startRow: number,
+    startCol: number,
+    numRows: number = 1,
+    numCols: number = 1
+  ) {
+    this._startRow = Math.max(0, Math.trunc(startRow));
+    this._startCol = Math.max(0, Math.trunc(startCol));
+    this._numRows = Math.max(0, Math.trunc(numRows));
+    this._numCols = Math.max(0, Math.trunc(numCols));
+  }
+
+  getTable(): FBaseTable {
+    return this._table;
+  }
+
+  getRowIndex(): number {
+    return this._startRow;
+  }
+
+  getColumnIndex(): number {
+    return this._startCol;
+  }
+
+  getNumRows(): number {
+    return this._numRows;
+  }
+
+  getNumColumns(): number {
+    return this._numCols;
+  }
+
+  private _getOrderedRecordsSlice(): FBaseTableRecord[] {
+    if (this._numRows <= 0) return [];
+    return this._table.getRecords().slice(this._startRow, this._startRow + this._numRows);
+  }
+
+  private _getOrderedFieldsSlice(): FBaseTableField[] {
+    if (this._numCols <= 0) return [];
+    return this._table.getFields().slice(this._startCol, this._startCol + this._numCols);
+  }
+
+  getRecordIds(): string[] {
+    return this._getOrderedRecordsSlice().map((rec) => rec.getId());
+  }
+
+  getFieldIds(): string[] {
+    return this._getOrderedFieldsSlice().map((fld) => fld.getId());
+  }
+
+  getValues(): BaseCellValue[][] {
+    const records = this._getOrderedRecordsSlice();
+    const fields = this._getOrderedFieldsSlice();
+    return records.map((rec) =>
+      fields.map((fld) => {
+        const val = rec.getValue(fld.getId());
+        return val === undefined ? null : val;
+      })
+    );
+  }
+
+  setValues(matrix: BaseCellValue[][]): boolean {
+    if (!Array.isArray(matrix) || matrix.length === 0) return false;
+    const records = this._getOrderedRecordsSlice();
+    const fields = this._getOrderedFieldsSlice();
+    if (records.length === 0 || fields.length === 0) return false;
+
+    const rowLimit = Math.min(records.length, matrix.length);
+    let updatedAny = false;
+
+    for (let r = 0; r < rowLimit; r++) {
+      const rowValues = matrix[r];
+      if (!Array.isArray(rowValues)) continue;
+      const colLimit = Math.min(fields.length, rowValues.length);
+      if (colLimit <= 0) continue;
+
+      const cells: Record<string, BaseCellValue> = {};
+      for (let c = 0; c < colLimit; c++) {
+        cells[fields[c].getId()] = rowValues[c];
+      }
+
+      if (this._table.__executeUpdateRecord(records[r].getId(), cells)) {
+        updatedAny = true;
+      }
+    }
+
+    return updatedAny;
+  }
+
+  clear(): boolean {
+    const records = this._getOrderedRecordsSlice();
+    const fields = this._getOrderedFieldsSlice();
+    if (records.length === 0 || fields.length === 0) return false;
+    const nullMatrix: BaseCellValue[][] = Array.from({ length: records.length }, () =>
+      Array.from({ length: fields.length }, () => null)
+    );
+    return this.setValues(nullMatrix);
+  }
+}
 
 export class FBaseTable {
   constructor(
@@ -901,6 +1008,25 @@ export class FBaseTable {
       unitId: this._baseModel.getUnitId(),
       tableId: this._tableId,
       recordIds,
+    });
+  }
+
+  getRange(
+    startRow: number,
+    startCol: number,
+    numRows: number = 1,
+    numCols: number = 1
+  ): FBaseTableRange {
+    return new FBaseTableRange(this, startRow, startCol, numRows, numCols);
+  }
+
+  /** @internal */
+  __executeUpdateRecord(recordId: string, cells: Record<string, BaseCellValue>): boolean {
+    return this._commandService.syncExecuteCommand(UpdateBaseRecordCommand.id, {
+      unitId: this._baseModel.getUnitId(),
+      tableId: this._tableId,
+      recordId,
+      cells,
     });
   }
 

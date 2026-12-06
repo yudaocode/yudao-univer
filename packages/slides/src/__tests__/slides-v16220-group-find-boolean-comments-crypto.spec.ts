@@ -10,7 +10,16 @@ import {
 import { FUniver } from '@univerjs/core/facade';
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import '../facade';
+import {
+  FPageElement,
+  FPresentation,
+  FSlide,
+  FSlideChart,
+  FSlideDeck,
+  FSlidePage,
+  FSlideTable,
+  FSlideTableCell,
+} from '../facade';
 import {
   AddSlideCommentCommand,
   AddSlideElementCommand,
@@ -787,6 +796,114 @@ describe('@yudaocode/univer-slides Wave 1E — Group/Ungroup, Find/Replace, Shap
       | undefined;
     expect(importedNativeGroup).toBeDefined();
     expect(importedNativeGroup!.altText).toBe('Native PowerPoint Group Alt');
+
+    univer.dispose();
+  });
+
+  it('exposes Univer Pro OO Facade hierarchy (FPresentation, FSlide, FPageElement, FSlideChart, FSlideTable & FSlideTableCell)', () => {
+    const { univer, univerAPI } = createSlidesTestBed();
+
+    // 1. FPresentation & FSlide aliases
+    expect(FPresentation).toBe(FSlideDeck);
+    expect(FSlide).toBe(FSlidePage);
+
+    const presentation = univerAPI.getActivePresentation()!;
+    expect(presentation).toBeInstanceOf(FPresentation);
+    const slide = presentation.getActiveSlide()!;
+    expect(slide).toBeInstanceOf(FSlide);
+
+    // 2. Add shape, chart, and table elements & inspect via getPageElements / getPageElementById
+    const addedShape = slide.addElement('shape', {
+      id: 'el-facade-shape',
+      x: 80,
+      y: 90,
+      width: 180,
+      height: 70,
+      text: 'Facade Shape',
+    });
+    expect(addedShape?.id).toBe('el-facade-shape');
+
+    const addedChart = slide.addElement('chart', {
+      id: 'el-facade-chart',
+      x: 300,
+      y: 90,
+      width: 360,
+      height: 220,
+    });
+    expect(addedChart?.id).toBe('el-facade-chart');
+
+    const addedTable = slide.addElement('table', {
+      id: 'el-facade-table',
+      x: 80,
+      y: 330,
+      width: 480,
+      height: 160,
+      rows: 3,
+      cols: 3,
+    });
+    expect(addedTable?.id).toBe('el-facade-table');
+
+    const pageElements = slide.getPageElements();
+    expect(pageElements.length).toBeGreaterThanOrEqual(3);
+    expect(pageElements.every((el) => el instanceof FPageElement)).toBe(true);
+
+    const fShape = slide.getPageElementById('el-facade-shape')!;
+    expect(fShape).toBeInstanceOf(FPageElement);
+    expect(fShape.getId()).toBe('el-facade-shape');
+    expect(fShape.getType()).toBe('shape');
+    expect(fShape.getBounds()).toEqual({ x: 80, y: 90, width: 180, height: 70 });
+    expect(fShape.setBounds({ x: 100, y: 110, width: 210, height: 85 })).toBe(true);
+    expect(fShape.getBounds()).toEqual({ x: 100, y: 110, width: 210, height: 85 });
+    expect(fShape.setRotation(15)).toBe(true);
+    expect(fShape.getRotation()).toBe(15);
+    expect(fShape.setAltText('核心模块说明框', false)).toBe(true);
+    expect(fShape.getAltText()).toBe('核心模块说明框');
+
+    // 3. FSlideChart (extends FPageElement)
+    const fChart = slide.getChartById('el-facade-chart')!;
+    expect(fChart).toBeInstanceOf(FSlideChart);
+    expect(fChart).toBeInstanceOf(FPageElement);
+    expect(slide.getChartById('el-facade-shape')).toBeNull();
+    expect(fChart.getChartType()).toBe('column');
+    expect(fChart.setChartType('line')).toBe(true);
+    expect(fChart.getChartType()).toBe('line');
+    expect(fChart.setTitle('年度营收趋势')).toBe(true);
+    expect(fChart.getTitle()).toBe('年度营收趋势');
+    expect(
+      fChart.setSeries(
+        ['H1', 'H2'],
+        [
+          { name: '华东', values: [320, 480] },
+          { name: '华南', values: [260, 390] },
+        ]
+      )
+    ).toBe(true);
+    expect(fChart.getCategories()).toEqual(['H1', 'H2']);
+    expect(fChart.getSeries()).toHaveLength(2);
+    expect(fChart.getSeries()[0].values).toEqual([320, 480]);
+
+    // 4. FSlideTable & FSlideTableCell (extends FPageElement)
+    const fTable = slide.getTableById('el-facade-table')!;
+    expect(fTable).toBeInstanceOf(FSlideTable);
+    expect(fTable).toBeInstanceOf(FPageElement);
+    expect(slide.getTableById('el-facade-chart')).toBeNull();
+    expect(fTable.getRowCount()).toBe(3);
+    expect(fTable.getColumnCount()).toBe(3);
+
+    const cell12 = fTable.getCell(1, 2);
+    expect(cell12).toBeInstanceOf(FSlideTableCell);
+    expect(cell12.getRow()).toBe(1);
+    expect(cell12.getColumn()).toBe(2);
+    expect(cell12.setText('¥1,280万')).toBe(true);
+    expect(cell12.getText()).toBe('¥1,280万');
+
+    expect(fTable.setCellText(2, 0, '合计指标')).toBe(true);
+    expect(fTable.getCell(2, 0).getText()).toBe('合计指标');
+    expect(fTable.setCellText(9, 9, '越界')).toBe(false);
+
+    // 5. FPageElement.remove()
+    expect(fShape.remove()).toBe(true);
+    expect(slide.getPageElementById('el-facade-shape')).toBeNull();
 
     univer.dispose();
   });

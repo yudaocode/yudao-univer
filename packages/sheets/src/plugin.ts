@@ -81,6 +81,7 @@ import {
   UpdateSheetChartCommand,
   UpdateSheetFillTrackingMutation,
   UpdateSheetRowColHiddenMutation,
+  UpdateSheetSparklineGroupCommand,
   UpdateSheetTemplateMetadataMutation,
 } from './commands/sheet-template.command';
 import { QueryFormulaFunction } from './formulas/query-function';
@@ -782,6 +783,7 @@ export class UniverSheetsExtPlugin extends Plugin {
       ExpandSheetOutlineToLevelCommand,
       AddOrUpdateSheetShapeCommand,
       RemoveSheetShapeCommand,
+      UpdateSheetSparklineGroupCommand,
       UpdateSheetChartCommand,
       RemoveSheetChartCommand,
       RefreshSheetPivotCommand,

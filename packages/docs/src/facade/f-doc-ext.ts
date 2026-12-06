@@ -77,6 +77,7 @@ import {
   InsertDocTableOfContentsCommand,
   listDocBookmarks,
   listDocCallouts,
+  listDocCodeBlocks,
   listDocInlineFormulas,
   listDocQuotes,
   listDocSdtControls,
@@ -331,6 +332,18 @@ import {
   RefreshDocTermIndexCommand,
   SetDocCitationStyleCommand,
 } from '@yudaocode/univer-docs';
+import {
+  FDocumentCallout,
+  FDocumentChart,
+  FDocumentCode,
+  FDocumentColumnGroup,
+  FDocumentLatex,
+  FDocumentObjectPermission,
+  FDocumentPermission,
+  FDocumentQuote,
+  FDocumentTable,
+  FDocumentTableCell,
+} from './f-doc-blocks';
 import {
   FDocumentFormula,
   mergeLiveUniverSheetsIntoExternalContext,
@@ -2548,10 +2561,86 @@ export class FEnterpriseDoc {
       unitId: this.getId(),
     });
   }
+
+  // ---- Structured Block, Table & Permission Facade Entities ----
+
+  getCalloutEntities(): FDocumentCallout[] {
+    return listDocCallouts(this.save()).map(
+      (c) => new FDocumentCallout(c.id, this._docModel, this._commandService)
+    );
+  }
+
+  getQuoteEntities(): FDocumentQuote[] {
+    return listDocQuotes(this.save()).map(
+      (q) => new FDocumentQuote(q.id, this._docModel, this._commandService)
+    );
+  }
+
+  getCodeBlockEntities(): FDocumentCode[] {
+    return listDocCodeBlocks(this.save()).map(
+      (cb) => new FDocumentCode(cb.id, this._docModel, this._commandService)
+    );
+  }
+
+  getChartEntities(): FDocumentChart[] {
+    return listLiveDocCharts(this.save()).map(
+      (c) => new FDocumentChart(c.id, this._docModel, this._commandService)
+    );
+  }
+
+  getLatexEntities(): FDocumentLatex[] {
+    return listLiveLatexFormulas(this.save()).map(
+      (f) => new FDocumentLatex(f.id, this._docModel, this._commandService)
+    );
+  }
+
+  getColumnGroupEntity(): FDocumentColumnGroup | null {
+    const cfg = getColumnGroupConfigFromSnapshot(this.save());
+    if (!cfg) return null;
+    return new FDocumentColumnGroup(
+      `${this.getId()}_column_group`,
+      this._docModel,
+      this._commandService
+    );
+  }
+
+  getColumnGroupEntities(): FDocumentColumnGroup[] {
+    const entity = this.getColumnGroupEntity();
+    return entity ? [entity] : [];
+  }
+
+  getTableEntities(): FDocumentTable[] {
+    return listDocTables(this.save()).map(
+      (t, idx) => new FDocumentTable(t.tableId, idx, this._docModel, this._commandService)
+    );
+  }
+
+  getPermission(): FDocumentPermission {
+    return new FDocumentPermission(this._docModel, this._injector, this._commandService);
+  }
+
+  getObjectPermission(objectId: string): FDocumentObjectPermission {
+    return new FDocumentObjectPermission(
+      objectId,
+      this._docModel,
+      this._injector,
+      this._commandService
+    );
+  }
 }
 
 export {
+  FDocumentCallout,
+  FDocumentChart,
+  FDocumentCode,
+  FDocumentColumnGroup,
   FDocumentFormula,
+  FDocumentLatex,
+  FDocumentObjectPermission,
+  FDocumentPermission,
+  FDocumentQuote,
+  FDocumentTable,
+  FDocumentTableCell,
   FEnterpriseDoc as FDocumentExtMixin,
   FEnterpriseDoc as FEnterpriseDocument,
 };

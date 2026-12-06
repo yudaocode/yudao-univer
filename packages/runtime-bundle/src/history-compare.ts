@@ -123,6 +123,15 @@ export interface IPreparedUnitComparisonSession {
   readonly unitType: DesignerType;
   getSummary(scope?: string): IUnitCompareSummary;
   query(options?: IUnitComparisonQueryOptions): IUnitComparisonQueryResult;
+  getScopes?(): string[];
+}
+
+export interface IFUniverComparisonMixin {
+  compareUnits(
+    unitType: DesignerType,
+    beforeSnapshot: unknown,
+    afterSnapshot: unknown
+  ): FUnitComparison;
 }
 
 export interface ICellBlameRecord {
@@ -1639,9 +1648,40 @@ export function compareUnitSnapshots(
   };
 }
 
+function extractDiffEntryScope(entry: IUnitDiffEntry): string | undefined {
+  const loc = entry.location;
+  if (loc.sheetId) return loc.sheetId;
+  if (loc.slideId) return loc.slideId;
+  if (loc.pageId) return loc.pageId;
+  if (loc.tableId) return loc.tableId;
+  if (loc.frameId) return loc.frameId;
+  if (loc.controlId) return loc.controlId;
+  if (loc.path) {
+    const rootSegment = loc.path.split('.')[0]?.trim();
+    if (rootSegment) return rootSegment;
+  }
+  if (entry.targetType === 'paragraph' || entry.targetType === 'board-element') {
+    return entry.targetType;
+  }
+  return undefined;
+}
+
+function collectDistinctDiffScopes(entries: readonly IUnitDiffEntry[]): string[] {
+  const scopes: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const scope = extractDiffEntryScope(entry);
+    if (scope && !seen.has(scope)) {
+      seen.add(scope);
+      scopes.push(scope);
+    }
+  }
+  return scopes;
+}
+
 /**
  * Creates a bounded, paginated, and scope-filterable comparison session for large
- * `excel`, `word`, and `pdf` units so callers and agents can inspect diffs incrementally.
+ * `excel`, `word`, `pdf`, `bases`, `slides`, and `boards` units so callers and agents can inspect diffs incrementally.
  */
 export function prepareUnitComparison(
   unitType: DesignerType,
@@ -1649,7 +1689,8 @@ export function prepareUnitComparison(
   targetSnapshot: unknown
 ): IPreparedUnitComparisonSession {
   const fullComparison = compareUnitSnapshots(unitType, baseSnapshot, targetSnapshot);
-  const allEntries = fullComparison.entries;
+  const allEntries = fullComparison.entries.map((entry) => deepCloneSnapshot(entry));
+  const distinctScopes = collectDistinctDiffScopes(allEntries);
 
   return {
     unitType,
@@ -1704,7 +1745,145 @@ export function prepareUnitComparison(
         hasMore,
       };
     },
+
+    getScopes(): string[] {
+      return [...distinctScopes];
+    },
   };
+}
+
+/**
+ * First-class Facade wrapper over `prepareUnitComparison(unitType, beforeSnapshot, afterSnapshot)`:
+ * a prepared semantic comparison that can be filtered and paged without rerunning product algorithms.
+ */
+export class FUnitComparison implements IPreparedUnitComparisonSession {
+  private readonly _session: IPreparedUnitComparisonSession;
+
+  constructor(session: IPreparedUnitComparisonSession);
+  constructor(unitType: DesignerType, beforeSnapshot: unknown, afterSnapshot: unknown);
+  constructor(
+    sessionOrUnitType: IPreparedUnitComparisonSession | DesignerType,
+    beforeSnapshot?: unknown,
+    afterSnapshot?: unknown
+  ) {
+    if (typeof sessionOrUnitType === 'string') {
+      this._session = prepareUnitComparison(sessionOrUnitType, beforeSnapshot, afterSnapshot);
+    } else {
+      this._session = sessionOrUnitType;
+    }
+  }
+
+  static create(
+    unitType: DesignerType,
+    beforeSnapshot: unknown,
+    afterSnapshot: unknown
+  ): FUnitComparison {
+    return new FUnitComparison(prepareUnitComparison(unitType, beforeSnapshot, afterSnapshot));
+  }
+
+  get unitType(): DesignerType {
+    return this._session.unitType;
+  }
+
+  getUnitType(): DesignerType {
+    return this._session.unitType;
+  }
+
+  getSummary(scope?: string): IUnitCompareSummary {
+    return this._session.getSummary(scope);
+  }
+
+  query(options?: IUnitComparisonQueryOptions): IUnitComparisonQueryResult {
+    return this._session.query(options);
+  }
+
+  private _queryByChangeType(changeType: UnitDiffChangeType, limit?: number): IUnitDiffEntry[] {
+    if (limit !== undefined) {
+      if (limit === Number.POSITIVE_INFINITY) {
+        return this._session.query({
+          changeTypes: [changeType],
+          detail: 'full',
+          limit: Number.MAX_SAFE_INTEGER,
+        }).items;
+      }
+      if (!Number.isFinite(limit) || limit <= 0) {
+        return [];
+      }
+      return this._session.query({
+        changeTypes: [changeType],
+        detail: 'full',
+        limit: Math.floor(limit),
+      }).items;
+    }
+    return this._session.query({
+      changeTypes: [changeType],
+      detail: 'full',
+      limit: Number.MAX_SAFE_INTEGER,
+    }).items;
+  }
+
+  getAddedEntries(limit?: number): IUnitDiffEntry[] {
+    return this._queryByChangeType('added', limit);
+  }
+
+  getRemovedEntries(limit?: number): IUnitDiffEntry[] {
+    return this._queryByChangeType('removed', limit);
+  }
+
+  getModifiedEntries(limit?: number): IUnitDiffEntry[] {
+    return this._queryByChangeType('modified', limit);
+  }
+
+  getScopes(): string[] {
+    if (typeof this._session.getScopes === 'function') {
+      return this._session.getScopes();
+    }
+    const allSummaryEntries = this._session.query({
+      detail: 'summary',
+      limit: Number.MAX_SAFE_INTEGER,
+    }).items;
+    return collectDistinctDiffScopes(allSummaryEntries);
+  }
+
+  getSession(): IPreparedUnitComparisonSession {
+    return this._session;
+  }
+}
+
+/**
+ * Convenience factory returning a prepared `FUnitComparison` Facade instance.
+ */
+export function createUnitComparisonFacade(
+  unitType: DesignerType,
+  beforeSnapshot: unknown,
+  afterSnapshot: unknown
+): FUnitComparison {
+  return FUnitComparison.create(unitType, beforeSnapshot, afterSnapshot);
+}
+
+/**
+ * Attaches `compareUnits(unitType, beforeSnapshot, afterSnapshot): FUnitComparison`
+ * onto any `FUniver` (or compatible host facade) instance.
+ */
+export function attachComparisonFacade<T extends object>(
+  univerAPI: T
+): T & IFUniverComparisonMixin {
+  const apiRecord = univerAPI as unknown as Record<string, unknown>;
+  const mixin: IFUniverComparisonMixin = {
+    compareUnits(
+      unitType: DesignerType,
+      beforeSnapshot: unknown,
+      afterSnapshot: unknown
+    ): FUnitComparison {
+      return FUnitComparison.create(unitType, beforeSnapshot, afterSnapshot);
+    },
+  };
+  Object.assign(apiRecord, mixin);
+  return univerAPI as T & IFUniverComparisonMixin;
+}
+
+declare module '@univerjs/core/facade' {
+  interface FUniver extends IFUniverComparisonMixin {}
 }
 
 function buildCompactPatch(

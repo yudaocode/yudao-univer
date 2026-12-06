@@ -1,4 +1,16 @@
 export {
+  FDocumentCallout,
+  FDocumentChart,
+  FDocumentCode,
+  FDocumentColumnGroup,
+  FDocumentLatex,
+  FDocumentObjectPermission,
+  FDocumentPermission,
+  FDocumentQuote,
+  FDocumentTable,
+  FDocumentTableCell,
+} from './f-doc-blocks';
+export {
   FDocumentExtMixin,
   FDocumentFormula,
   FEnterpriseDoc,

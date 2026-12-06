@@ -12,16 +12,21 @@ import { describe, expect, it } from 'vitest';
 import {
   FChart,
   FChartBuilder,
+  FPivotTable,
+  FSheetPivotChart,
+  FSheetShape,
   FSheetSlicer,
   FSheetSlicerBuilder,
   FSheetTimeline,
   FSheetTimelineBuilder,
+  FSparklineGroup,
 } from '../facade';
 import {
   buildChartSheetWorksheetData,
   buildPivotTableSheetData,
   buildXlsxChartPartXmlWithResult,
   exportXlsxBytes,
+  getCellYudaoMeta,
   parseXlsxBytesToWorkbookData,
   parseXlsxChartPart,
   renderSheetChartSvg,
@@ -29,6 +34,7 @@ import {
   UniverSheetsExtPlugin,
   YUDAO_SHEETS_NAMED_FUNCTIONS,
   YUDAO_SHEETS_SLICERS,
+  YUDAO_SHEETS_SPARKLINES,
   YUDAO_SHEETS_TIMELINES,
 } from '../index';
 
@@ -638,5 +644,220 @@ describe('v1.6.220 First-Class Slicer, Timeline, Chart Facade, ChartSheet Round-
     expect(calcItemSheet.cellData?.[5]?.[2]?.v).toBe(700);
     expect(calcItemSheet.cellData?.[5]?.[3]?.v).toBe(1000);
     expect(calcItemSheet.cellData?.[5]?.[4]?.v).toBe(400);
+  });
+
+  it('5. supports FPivotTable & FSheetPivotChart Facade classes (getters, refresh, drillDown, createLinkedChart, setChartType, exportSvg & remove)', async () => {
+    const { univer, univerAPI } = createV16220Env();
+    const wb = univerAPI.createEnterpriseWorkbook(createSalesAnalyticsWorkbookData());
+
+    expect(
+      wb.generatePivotTable({
+        id: 'piv_sales_qtr',
+        name: 'Regional Quarterly Revenue',
+        sourceSheetId: 's1',
+        sourceRange: 'A1:E7',
+        targetSheetId: 's_piv_qtr',
+        rowFields: ['Region'],
+        columnFields: ['Quarter'],
+        valueFields: [{ field: 'Revenue', aggFunc: 'SUM', name: 'TotalRevenue' }],
+        withPivotChart: false,
+      })
+    ).toBe(true);
+
+    const pivots = wb.getPivotTables();
+    expect(pivots).toHaveLength(1);
+    expect(pivots[0]).toBeInstanceOf(FPivotTable);
+
+    const pivot = wb.getPivotTableById('piv_sales_qtr')!;
+    expect(pivot).toBeInstanceOf(FPivotTable);
+    expect(pivot.getId()).toBe('piv_sales_qtr');
+    expect(pivot.getConfig().name).toBe('Regional Quarterly Revenue');
+    expect(pivot.getSourceRange()).toBe('A1:E7');
+    expect(pivot.getRowFields()).toEqual(['Region']);
+    expect(pivot.getColumnFields()).toEqual(['Quarter']);
+    expect(pivot.getValueFields()).toEqual([
+      { field: 'Revenue', aggFunc: 'SUM', name: 'TotalRevenue' },
+    ]);
+
+    // Initially East Q1 (row 2, col 1) = 100
+    expect(wb.save().sheets.s_piv_qtr.cellData?.[2]?.[1]?.v).toBe(100);
+
+    // Update source cell E2 (row 1, col 4) from 100 -> 650 and refresh pivot
+    wb.getWorkbook().getSheetBySheetId('s1')!.getConfig().cellData[1][4] = {
+      v: 650,
+      t: CellValueType.NUMBER,
+    };
+    expect(pivot.refresh()).toBe(true);
+    expect(wb.save().sheets.s_piv_qtr.cellData?.[2]?.[1]?.v).toBe(650);
+
+    // Drill down into East Q1 cell (row 2, col 1) -> spawns a detail sheet with Shanghai row
+    const detailSheetId = pivot.drillDown(2, 1);
+    expect(detailSheetId).toBeTruthy();
+    const detailCells = wb.save().sheets[detailSheetId!]?.cellData ?? {};
+    expect(detailCells[0]?.[1]?.v).toBe('City');
+    expect(detailCells[1]?.[1]?.v).toBe('Shanghai');
+    expect(detailCells[1]?.[4]?.v).toBe(650);
+    expect(pivot.drillDown(35, 10)).toBeNull();
+
+    // Create linked PivotChart via FPivotTable.createLinkedChart
+    expect(wb.getPivotCharts()).toHaveLength(0);
+    const pivotChart = pivot.createLinkedChart('column');
+    expect(pivotChart).toBeInstanceOf(FSheetPivotChart);
+    expect(pivotChart.getId()).toBe('pivot_chart_piv_sales_qtr');
+    expect(pivotChart.getPivotId()).toBe('piv_sales_qtr');
+    expect(pivotChart.getChartType()).toBe('column');
+    expect(wb.getPivotCharts()).toHaveLength(1);
+    expect(wb.getPivotCharts('s_piv_qtr')).toHaveLength(1);
+
+    expect(pivotChart.setChartType('line')).toBe(true);
+    expect(pivotChart.getChartType()).toBe('line');
+
+    const chartSvg = pivotChart.exportSvg();
+    expect(chartSvg).toContain('<svg');
+    expect(chartSvg).toContain('East');
+
+    await univerAPI.undo();
+    expect(pivotChart.getChartType()).toBe('column');
+    await univerAPI.redo();
+    expect(pivotChart.getChartType()).toBe('line');
+
+    expect(pivotChart.remove()).toBe(true);
+    expect(wb.getPivotCharts()).toHaveLength(0);
+
+    univer.dispose();
+  });
+
+  it('6. supports FSparklineGroup Facade class (getSparklineGroups, getId, getType, setType, getConfigs, setColor, Undo/Redo & OOXML sync)', async () => {
+    const { univer, univerAPI } = createV16220Env();
+    const wbData = createSalesAnalyticsWorkbookData();
+    wbData.resources = [
+      {
+        name: YUDAO_SHEETS_SPARKLINES,
+        data: JSON.stringify({
+          s1: [
+            {
+              type: 'line',
+              dataRange: 'E2:E4',
+              location: 'F2',
+              colorSeries: '#2563EB',
+              markers: true,
+            },
+            {
+              type: 'line',
+              dataRange: 'E3:E5',
+              location: 'F3',
+              colorSeries: '#2563EB',
+              markers: true,
+            },
+            {
+              type: 'column',
+              dataRange: 'E4:E7',
+              location: 'F4',
+              colorSeries: '#10B981',
+            },
+          ],
+        }),
+      },
+    ];
+    const wb = univerAPI.createEnterpriseWorkbook(wbData);
+
+    const groups = wb.getSparklineGroups('s1');
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toBeInstanceOf(FSparklineGroup);
+    expect(groups[1]).toBeInstanceOf(FSparklineGroup);
+
+    const lineGroup = groups[0];
+    const colGroup = groups[1];
+    expect(lineGroup.getId()).toBe('spgrp_s1_F2_F3');
+    expect(lineGroup.getType()).toBe('line');
+    expect(lineGroup.getConfigs()).toHaveLength(2);
+    expect(colGroup.getType()).toBe('column');
+    expect(colGroup.getConfigs()).toHaveLength(1);
+
+    // Mutate sparkline group type & color via command-backed methods
+    expect(lineGroup.setType('winloss')).toBe(true);
+    expect(lineGroup.getType()).toBe('winloss');
+    expect(lineGroup.getConfigs().every((c) => c.type === 'winloss')).toBe(true);
+
+    expect(lineGroup.setColor('#DC2626')).toBe(true);
+    expect(
+      lineGroup.getConfigs().every((c) => c.color === '#DC2626' && c.colorSeries === '#DC2626')
+    ).toBe(true);
+
+    // Cell yudaoMeta.sparkline and workbook resources stay synchronized
+    const saved = wb.save();
+    expect(getCellYudaoMeta(saved.sheets.s1.cellData?.[1]?.[5])?.sparkline?.type).toBe('winloss');
+    expect(getCellYudaoMeta(saved.sheets.s1.cellData?.[2]?.[5])?.sparkline?.color).toBe('#DC2626');
+    const sheetXml = extractStoreZipEntries(exportXlsxBytes(saved))['xl/worksheets/sheet1.xml'] ?? '';
+    expect(sheetXml).toContain('type="stacked"');
+    expect(sheetXml).toContain('rgb="FFDC2626"');
+
+    // Undo / Redo restores group state cleanly
+    await univerAPI.undo();
+    expect(lineGroup.getConfigs()[0].colorSeries).toBe('#2563EB');
+    await univerAPI.undo();
+    expect(lineGroup.getType()).toBe('line');
+    await univerAPI.redo();
+    expect(lineGroup.getType()).toBe('winloss');
+
+    univer.dispose();
+  });
+
+  it('7. supports FSheetShape Facade class (insertShape, getShapes, getShapeById, getText/setText, getFormula/setFormula, setPosition, update & remove)', async () => {
+    const { univer, univerAPI } = createV16220Env();
+    const wb = univerAPI.createEnterpriseWorkbook(createSalesAnalyticsWorkbookData());
+
+    const shape = wb.insertShape({
+      id: 'shp_revenue_kpi',
+      sheetId: 's1',
+      shapeType: 'callout',
+      text: 'Revenue KPI: {value}',
+      formula: '=SUM(E2:E7)',
+      fillColor: '#EFF6FF',
+      strokeColor: '#2563EB',
+      left: 480,
+      top: 40,
+      width: 180,
+      height: 64,
+    });
+
+    expect(shape).toBeInstanceOf(FSheetShape);
+    expect(shape.getId()).toBe('shp_revenue_kpi');
+    expect(shape.getShapeType()).toBe('callout');
+    expect(shape.getText()).toBe('Revenue KPI: {value}');
+    expect(shape.getFormula()).toBe('=SUM(E2:E7)');
+    expect(shape.getDisplayText()).toBe('Revenue KPI: 14000');
+    expect(wb.getShapes('s1')).toHaveLength(1);
+    expect(wb.getShapeById('shp_revenue_kpi')?.getId()).toBe('shp_revenue_kpi');
+
+    expect(shape.setText('East Top: {value}')).toBe(true);
+    expect(shape.getText()).toBe('East Top: {value}');
+
+    expect(shape.setFormula('=E3')).toBe(true);
+    expect(shape.getFormula()).toBe('=E3');
+    expect(shape.getDisplayText()).toBe('East Top: 1000');
+
+    expect(shape.setPosition(520, 96, 220, 76)).toBe(true);
+    expect(shape.getConfig()).toMatchObject({
+      left: 520,
+      top: 96,
+      width: 220,
+      height: 76,
+    });
+
+    expect(shape.update({ shapeType: 'roundRect', rotation: 15 })).toBe(true);
+    expect(shape.getShapeType()).toBe('roundRect');
+    expect(shape.getConfig().rotation).toBe(15);
+
+    await univerAPI.undo();
+    expect(shape.getShapeType()).toBe('callout');
+    await univerAPI.redo();
+    expect(shape.getShapeType()).toBe('roundRect');
+
+    expect(shape.remove()).toBe(true);
+    expect(wb.getShapes('s1')).toHaveLength(0);
+    expect(wb.getShapeById('shp_revenue_kpi')).toBeUndefined();
+
+    univer.dispose();
   });
 });

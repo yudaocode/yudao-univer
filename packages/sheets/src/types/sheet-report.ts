@@ -85,6 +85,8 @@ export const YUDAO_SHEETS_TIMELINES = 'YUDAO_SHEETS_TIMELINES';
 export const YUDAO_SHEETS_NAMED_FUNCTIONS = 'YUDAO_SHEETS_NAMED_FUNCTIONS';
 
 export interface ISheetSparklineConfig {
+  /** Optional stable sparkline group identifier */
+  groupId?: string;
   type: 'line' | 'bar' | 'column' | 'winLoss' | 'winloss';
   /** A1 range of numeric values, e.g. `'C6:F6'` or `'Sheet1!A1:D1'` (row refs auto-shift during vertical list expansion) */
   dataRange: string;

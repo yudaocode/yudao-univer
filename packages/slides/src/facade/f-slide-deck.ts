@@ -1,4 +1,11 @@
-import { ICommandService, Inject, Injector, IUndoRedoService, IUniverInstanceService } from '@univerjs/core';
+import {
+  ICommandService,
+  Inject,
+  Injector,
+  IUndoRedoService,
+  IUniverInstanceService,
+  Tools,
+} from '@univerjs/core';
 import {
   AddSlideCommentCommand,
   AddSlideElementCommand,
@@ -26,6 +33,8 @@ import {
   type IPptxExportOptions,
   type ISlideAccessibilityInspectionResult,
   type ISlideAnimation,
+  type ISlideChartElement,
+  type ISlideChartSeries,
   type ISlideCommentThread,
   type ISlideDatasetExtractionResult,
   type ISlideDeckPermissionConfig,
@@ -40,6 +49,8 @@ import {
   type ISlidePdfExportOptions,
   type ISlideShapeElement,
   type ISlideShowSettings,
+  type ISlideTableCell,
+  type ISlideTableElement,
   type ISlideTheme,
   type ISlideTransition,
   type ISlideUnitData,
@@ -55,6 +66,7 @@ import {
   SetSlideAnimationsCommand,
   SetSlidePermissionsCommand,
   SetSlideSizeCommand,
+  type SlideChartType,
   type SlideElementAlignMode,
   type SlideElementType,
   type SlideLayoutType,
@@ -272,6 +284,265 @@ export class FSlideObjectPermission {
   }
 }
 
+export class FPageElement {
+  constructor(
+    protected readonly _model: SlideUnitModel,
+    protected readonly _commandService: ICommandService,
+    protected readonly _slideId: string,
+    protected readonly _elementId: string
+  ) {}
+
+  getId(): string {
+    return this._elementId;
+  }
+
+  getSlideId(): string {
+    return this._slideId;
+  }
+
+  getData(): ISlideElement | undefined {
+    return this._model.getElement(this._slideId, this._elementId);
+  }
+
+  getType(): SlideElementType {
+    return this.getData()?.type ?? 'shape';
+  }
+
+  getBounds(): { x: number; y: number; width: number; height: number } {
+    const el = this.getData();
+    return {
+      x: el?.x ?? 0,
+      y: el?.y ?? 0,
+      width: el?.width ?? 0,
+      height: el?.height ?? 0,
+    };
+  }
+
+  setBounds(bounds: { x?: number; y?: number; width?: number; height?: number }): boolean {
+    const patch: Partial<ISlideElement> = {};
+    if (bounds.x !== undefined) patch.x = bounds.x;
+    if (bounds.y !== undefined) patch.y = bounds.y;
+    if (bounds.width !== undefined) patch.width = bounds.width;
+    if (bounds.height !== undefined) patch.height = bounds.height;
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [{ id: this._elementId, patch }],
+      })
+    );
+  }
+
+  getRotation(): number {
+    return this.getData()?.rotation ?? 0;
+  }
+
+  setRotation(deg: number): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [{ id: this._elementId, patch: { rotation: deg } }],
+      })
+    );
+  }
+
+  getAltText(): string {
+    return this.getData()?.altText ?? '';
+  }
+
+  isDecorative(): boolean {
+    return Boolean(this.getData()?.isDecorative);
+  }
+
+  setAltText(alt: string, isDecorative?: boolean): boolean {
+    const patch: Partial<ISlideElement> = {
+      altText: alt,
+      ...(isDecorative !== undefined ? { isDecorative } : {}),
+    };
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [{ id: this._elementId, patch }],
+      })
+    );
+  }
+
+  remove(): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(DeleteSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        elementIds: [this._elementId],
+      })
+    );
+  }
+
+  getObjectPermission(): FSlideObjectPermission {
+    return new FSlideObjectPermission(
+      this._model,
+      this._commandService,
+      this._slideId,
+      this._elementId
+    );
+  }
+}
+
+export class FSlideChart extends FPageElement {
+  getChartData(): ISlideChartElement | undefined {
+    const el = this.getData();
+    return el && el.type === 'chart' ? el : undefined;
+  }
+
+  getChartType(): SlideChartType {
+    return this.getChartData()?.chartType ?? 'column';
+  }
+
+  setChartType(type: SlideChartType): boolean {
+    if (!this.getChartData()) return false;
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [
+          {
+            id: this._elementId,
+            patch: { chartType: type } as Partial<ISlideChartElement>,
+          },
+        ],
+      })
+    );
+  }
+
+  getTitle(): string {
+    return this.getChartData()?.title ?? '';
+  }
+
+  setTitle(title: string): boolean {
+    if (!this.getChartData()) return false;
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [
+          {
+            id: this._elementId,
+            patch: { title } as Partial<ISlideChartElement>,
+          },
+        ],
+      })
+    );
+  }
+
+  getCategories(): string[] {
+    return [...(this.getChartData()?.categories ?? [])];
+  }
+
+  getSeries(): ISlideChartSeries[] {
+    return Tools.deepClone(this.getChartData()?.series ?? []);
+  }
+
+  setSeries(categories: string[], series: ISlideChartSeries[]): boolean {
+    if (!this.getChartData()) return false;
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [
+          {
+            id: this._elementId,
+            patch: {
+              categories: [...categories],
+              series: Tools.deepClone(series),
+            } as Partial<ISlideChartElement>,
+          },
+        ],
+      })
+    );
+  }
+}
+
+export class FSlideTableCell {
+  constructor(
+    private readonly _table: FSlideTable,
+    private readonly _row: number,
+    private readonly _col: number
+  ) {}
+
+  getRow(): number {
+    return this._row;
+  }
+
+  getColumn(): number {
+    return this._col;
+  }
+
+  getData(): ISlideTableCell | undefined {
+    const cell = this._table.getTableData()?.cells?.[this._row]?.[this._col];
+    return cell ? Tools.deepClone(cell) : undefined;
+  }
+
+  getText(): string {
+    return this._table.getTableData()?.cells?.[this._row]?.[this._col]?.text ?? '';
+  }
+
+  setText(text: string): boolean {
+    return this._table.setCellText(this._row, this._col, text);
+  }
+}
+
+export class FSlideTable extends FPageElement {
+  getTableData(): ISlideTableElement | undefined {
+    const el = this.getData();
+    return el && el.type === 'table' ? el : undefined;
+  }
+
+  getRowCount(): number {
+    const tbl = this.getTableData();
+    return tbl ? (tbl.rows ?? tbl.cells.length) : 0;
+  }
+
+  getColumnCount(): number {
+    const tbl = this.getTableData();
+    return tbl ? (tbl.cols ?? (tbl.cells[0]?.length ?? 0)) : 0;
+  }
+
+  getCell(r: number, c: number): FSlideTableCell {
+    return new FSlideTableCell(this, r, c);
+  }
+
+  setCellText(r: number, c: number, text: string): boolean {
+    const tbl = this.getTableData();
+    if (!tbl) return false;
+    const rowCount = tbl.rows ?? tbl.cells.length;
+    const colCount = tbl.cols ?? (tbl.cells[0]?.length ?? 0);
+    if (r < 0 || c < 0 || r >= rowCount || c >= colCount) return false;
+
+    const nextCells = Tools.deepClone(tbl.cells);
+    if (!nextCells[r]) {
+      nextCells[r] = Array.from({ length: colCount }, () => ({ text: '' }));
+    }
+    nextCells[r][c] = {
+      ...(nextCells[r][c] ?? { text: '' }),
+      text,
+    };
+
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [
+          {
+            id: this._elementId,
+            patch: { cells: nextCells } as Partial<ISlideTableElement>,
+          },
+        ],
+      })
+    );
+  }
+}
+
 export class FSlidePage {
   constructor(
     private readonly _model: SlideUnitModel,
@@ -339,8 +610,42 @@ export class FSlidePage {
     );
   }
 
+  private _wrapPageElement(el: ISlideElement): FPageElement {
+    if (el.type === 'chart') {
+      return new FSlideChart(this._model, this._commandService, this._slideId, el.id);
+    }
+    if (el.type === 'table') {
+      return new FSlideTable(this._model, this._commandService, this._slideId, el.id);
+    }
+    return new FPageElement(this._model, this._commandService, this._slideId, el.id);
+  }
+
   getElements(): ISlideElement[] {
     return this._model.getSlideElementsOrdered(this._slideId);
+  }
+
+  getPageElements(): FPageElement[] {
+    return this._model
+      .getSlideElementsOrdered(this._slideId)
+      .map((el) => this._wrapPageElement(el));
+  }
+
+  getPageElementById(id: string): FPageElement | null {
+    const el = this._model.getElement(this._slideId, id);
+    if (!el) return null;
+    return this._wrapPageElement(el);
+  }
+
+  getChartById(id: string): FSlideChart | null {
+    const el = this._model.getElement(this._slideId, id);
+    if (!el || el.type !== 'chart') return null;
+    return new FSlideChart(this._model, this._commandService, this._slideId, id);
+  }
+
+  getTableById(id: string): FSlideTable | null {
+    const el = this._model.getElement(this._slideId, id);
+    if (!el || el.type !== 'table') return null;
+    return new FSlideTable(this._model, this._commandService, this._slideId, id);
   }
 
   addElement(elementType: SlideElementType, element?: Partial<ISlideElement>): ISlideElement | null {
@@ -849,3 +1154,5 @@ export class FSlideDeck {
     return await exportAllSlidesToImages(this._slideModel.save(), options);
   }
 }
+
+export { FSlideDeck as FPresentation, FSlidePage as FSlide };

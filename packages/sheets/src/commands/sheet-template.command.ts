@@ -1549,6 +1549,9 @@ function syncMetadataResourcesToWorkbookSnapshot(
     YUDAO_SHEETS_TIMELINES,
     YUDAO_SHEETS_NAMED_FUNCTIONS,
   ]);
+  if (metadata?.sparklines !== undefined) {
+    managedNames.add(YUDAO_SHEETS_SPARKLINES);
+  }
   const others = (internalSnap.resources ?? []).filter((r) => !managedNames.has(r.name));
   const nextResources = [...others];
   if (metadata?.slicers && metadata.slicers.length > 0) {
@@ -1567,6 +1570,12 @@ function syncMetadataResourcesToWorkbookSnapshot(
     nextResources.push({
       name: YUDAO_SHEETS_NAMED_FUNCTIONS,
       data: JSON.stringify(metadata.namedFunctions),
+    });
+  }
+  if (metadata?.sparklines && Object.keys(metadata.sparklines).length > 0) {
+    nextResources.push({
+      name: YUDAO_SHEETS_SPARKLINES,
+      data: JSON.stringify(metadata.sparklines),
     });
   }
   internalSnap.resources = nextResources;
@@ -2150,14 +2159,27 @@ export const DrillDownSheetPivotCellCommand: ICommand<IDrillDownSheetPivotCellCo
     }
     const unitId = workbook.getUnitId();
     const tplSvc = accessor.get(ISheetTemplateService);
-    const prov = tplSvc.getPivotSource(unitId, params.pivotSheetId);
+    let effectivePivotSheetId = params.pivotSheetId;
+    let prov = tplSvc.getPivotSource(unitId, params.pivotSheetId);
+    if (!prov) {
+      const matchedPivot = tplSvc
+        .getPivots(unitId)
+        .find((p) => p.targetSheetId === params.pivotSheetId || p.id === params.pivotSheetId);
+      if (matchedPivot?.sourceSheetId) {
+        effectivePivotSheetId = matchedPivot.targetSheetId || params.pivotSheetId;
+        prov = {
+          sourceSheetId: matchedPivot.sourceSheetId,
+          config: matchedPivot,
+        };
+      }
+    }
     if (!prov) {
       params.onResult?.(null);
       return false;
     }
 
     const srcSheet = workbook.getSheetBySheetId(prov.sourceSheetId);
-    const pivSheet = workbook.getSheetBySheetId(params.pivotSheetId);
+    const pivSheet = workbook.getSheetBySheetId(effectivePivotSheetId);
     if (!srcSheet || !pivSheet) {
       params.onResult?.(null);
       return false;
@@ -3183,5 +3205,233 @@ export const RefreshSheetPivotCommand: ICommand<IRefreshSheetPivotCommandParams>
       }
     }
     return ok;
+  },
+};
+
+export interface IUpdateSheetSparklineGroupCommandParams {
+  unitId?: string;
+  sheetId: string;
+  groupId: string;
+  memberLocations?: string[];
+  patch?: {
+    type?: 'line' | 'column' | 'winloss';
+    color?: string;
+  };
+  configs?: ISheetSparklineConfig[];
+}
+
+export const UpdateSheetSparklineGroupCommand: ICommand<IUpdateSheetSparklineGroupCommandParams> = {
+  id: 'yudao-sheets.command.update-sparkline-group',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.sheetId || !params.groupId) return false;
+    const workbook = getTargetWorkbook(accessor, params.unitId);
+    if (!workbook) return false;
+    const sheet =
+      workbook.getSheetBySheetId(params.sheetId) ??
+      workbook.getSheetBySheetName(params.sheetId) ??
+      workbook.getActiveSheet();
+    if (!sheet) return false;
+
+    const unitId = workbook.getUnitId();
+    const resolvedSheetId = sheet.getSheetId();
+    const sheetName = sheet.getName();
+    const tplSvc = accessor.get(ISheetTemplateService);
+    const prevMeta = Tools.deepClone(tplSvc.getTemplateMetadata(unitId));
+
+    const nextSparklinesMap: Record<string, ISheetSparklineConfig[]> = Tools.deepClone(
+      prevMeta.sparklines ?? {}
+    );
+
+    if (!nextSparklinesMap[resolvedSheetId]) {
+      const rawSnap = (workbook as unknown as { _snapshot?: IWorkbookData })._snapshot ?? workbook.save();
+      const sparkResEntry = rawSnap.resources?.find((r) => r.name === YUDAO_SHEETS_SPARKLINES);
+      if (sparkResEntry?.data) {
+        try {
+          const parsed = JSON.parse(sparkResEntry.data);
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              const sid = String(item?.sheetId ?? resolvedSheetId);
+              (nextSparklinesMap[sid] ??= []).push(Tools.deepClone(item));
+            }
+          } else if (parsed && typeof parsed === 'object') {
+            for (const [k, list] of Object.entries(parsed as Record<string, ISheetSparklineConfig[]>)) {
+              if (Array.isArray(list)) {
+                const targetKey = k === sheetName ? resolvedSheetId : k;
+                nextSparklinesMap[targetKey] = Tools.deepClone(list);
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed JSON
+        }
+      }
+    }
+
+    const sheetList = [...(nextSparklinesMap[resolvedSheetId] ?? [])];
+    const seenLocs = new Set(
+      sheetList
+        .map((sp) => (sp.sqref || sp.locationRef || sp.location || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+    const cellData = sheet.getConfig().cellData ?? {};
+    for (const [rk, rowObj] of Object.entries(cellData)) {
+      const r = Number(rk);
+      if (Number.isNaN(r) || !rowObj) continue;
+      for (const [ck, cell] of Object.entries(rowObj)) {
+        const c = Number(ck);
+        if (Number.isNaN(c) || !cell) continue;
+        const spMeta = getCellYudaoMeta(cell)?.sparkline;
+        if (!spMeta?.dataRange) continue;
+        const locRef = (spMeta.sqref || spMeta.locationRef || spMeta.location || cellCoordsToA1(r, c)).trim();
+        if (!seenLocs.has(locRef.toUpperCase())) {
+          seenLocs.add(locRef.toUpperCase());
+          sheetList.push({
+            ...Tools.deepClone(spMeta),
+            location: locRef,
+            locationRef: locRef,
+            sqref: locRef,
+            sheetId: resolvedSheetId,
+          });
+        }
+      }
+    }
+
+    const undoSparklinesMap: Record<string, ISheetSparklineConfig[]> = {
+      ...Tools.deepClone(nextSparklinesMap),
+      ...(sheetList.length > 0 ? { [resolvedSheetId]: Tools.deepClone(sheetList) } : {}),
+    };
+    const undoMeta: ISheetTemplateMetadata = {
+      ...prevMeta,
+      sparklines: undoSparklinesMap,
+    };
+
+    const memberLocSet = new Set(
+      (params.memberLocations ?? []).map((loc) => loc.trim().toUpperCase()).filter(Boolean)
+    );
+    const normalizedPatchType: 'line' | 'column' | 'winloss' | undefined = params.patch?.type
+      ? params.patch.type === 'column'
+        ? 'column'
+        : params.patch.type === 'winloss'
+          ? 'winloss'
+          : 'line'
+      : undefined;
+
+    let matchedAny = false;
+    const updatedForCells: ISheetSparklineConfig[] = [];
+
+    if (params.configs && params.configs.length > 0) {
+      const filtered = sheetList.filter((sp, idx) => {
+        const locKey = (sp.sqref || sp.locationRef || sp.location || `idx_${idx}`).trim().toUpperCase();
+        if (sp.groupId) return sp.groupId !== params.groupId;
+        return !memberLocSet.has(locKey);
+      });
+      for (const item of params.configs) {
+        const nextItem: ISheetSparklineConfig = {
+          ...Tools.deepClone(item),
+          groupId: params.groupId,
+          sheetId: resolvedSheetId,
+        };
+        filtered.push(nextItem);
+        updatedForCells.push(nextItem);
+      }
+      nextSparklinesMap[resolvedSheetId] = filtered;
+      matchedAny = true;
+    } else {
+      const nextList = sheetList.map((sp, idx) => {
+        const locKey = (sp.sqref || sp.locationRef || sp.location || `idx_${idx}`).trim().toUpperCase();
+        const isMatch = sp.groupId
+          ? sp.groupId === params.groupId
+          : memberLocSet.has(locKey);
+        if (!isMatch) return sp;
+        matchedAny = true;
+        const nextItem: ISheetSparklineConfig = {
+          ...Tools.deepClone(sp),
+          groupId: params.groupId,
+          sheetId: resolvedSheetId,
+          ...(normalizedPatchType ? { type: normalizedPatchType } : {}),
+          ...(params.patch?.color !== undefined
+            ? { color: params.patch.color, colorSeries: params.patch.color }
+            : {}),
+        };
+        updatedForCells.push(nextItem);
+        return nextItem;
+      });
+      if (!matchedAny) return false;
+      nextSparklinesMap[resolvedSheetId] = nextList;
+    }
+
+    const nextMeta: ISheetTemplateMetadata = {
+      ...prevMeta,
+      sparklines: nextSparklinesMap,
+    };
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoMutations: IMutationInfo[] = [
+      {
+        id: UpdateSheetTemplateMetadataMutation.id,
+        params: { unitId, metadata: Tools.deepClone(nextMeta) },
+      },
+    ];
+    const undoMutations: IMutationInfo[] = [
+      {
+        id: UpdateSheetTemplateMetadataMutation.id,
+        params: { unitId, metadata: Tools.deepClone(undoMeta) },
+      },
+    ];
+
+    if (tplSvc.getCellMetaLayout(unitId) !== 'flat' && updatedForCells.length > 0) {
+      const cellValuePatch: IObjectMatrixPrimitiveType<Nullable<ICellData>> = {};
+      let hasCellPatch = false;
+      for (const sp of updatedForCells) {
+        const rawSqref = (sp.sqref || sp.locationRef || sp.location || '').trim();
+        if (!rawSqref) continue;
+        for (const token of rawSqref.split(/\s+/).filter(Boolean)) {
+          const rng = parseA1Range(token);
+          if (!rng) continue;
+          for (let r = rng.startRow; r <= rng.endRow; r++) {
+            for (let c = rng.startColumn; c <= rng.endColumn; c++) {
+              const curCell = sheet.getCellRaw(r, c);
+              const curCustom = (curCell?.custom as Record<string, any> | undefined) ?? {};
+              const curMeta = (curCustom.yudaoMeta as Record<string, any> | undefined) ?? {};
+              cellValuePatch[r] = cellValuePatch[r] ?? {};
+              cellValuePatch[r][c] = {
+                ...Tools.deepClone(curCell ?? {}),
+                custom: {
+                  ...Tools.deepClone(curCustom),
+                  yudaoMeta: {
+                    ...Tools.deepClone(curMeta),
+                    sparkline: Tools.deepClone(sp),
+                  },
+                },
+              };
+              hasCellPatch = true;
+            }
+          }
+        }
+      }
+      if (hasCellPatch) {
+        const setParams = {
+          unitId,
+          subUnitId: resolvedSheetId,
+          cellValue: cellValuePatch,
+        };
+        const undoSetParams = SetRangeValuesUndoMutationFactory(accessor, setParams);
+        redoMutations.push({ id: SetRangeValuesMutation.id, params: setParams });
+        undoMutations.unshift({ id: SetRangeValuesMutation.id, params: undoSetParams });
+      }
+    }
+
+    const res = sequenceExecute(redoMutations, commandService);
+    if (res.result) {
+      undoRedoService.pushUndoRedo({
+        unitID: unitId,
+        undoMutations,
+        redoMutations,
+      });
+      return true;
+    }
+    return false;
   },
 };

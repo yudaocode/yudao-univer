@@ -6,6 +6,7 @@ export {
   FBasePivotView,
   FBaseTable,
   FBaseTableField,
+  FBaseTableRange,
   FBaseTableRecord,
   FBaseTableView,
 } from './f-base-entities';

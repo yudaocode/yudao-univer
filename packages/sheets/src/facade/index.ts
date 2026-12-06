@@ -1,4 +1,12 @@
 export {
+  FPivotTable,
+  FSheetPivotChart,
+  FSheetShape,
+  FSparklineGroup,
+  type ISheetShapeInsertInput,
+  type SparklineGroupType,
+} from './f-pivot-sparkline-shape';
+export {
   FEnterpriseWorkbook,
   FEnterpriseWorkbook as FWorkbook,
   FWorkbookSheetsExtMixin,

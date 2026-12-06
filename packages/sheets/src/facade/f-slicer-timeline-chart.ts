@@ -1177,3 +1177,12 @@ export class FChartBuilder {
     return new FChart(this._host, saved);
   }
 }
+
+export {
+  FPivotTable,
+  FSheetPivotChart,
+  FSheetShape,
+  FSparklineGroup,
+  type ISheetShapeInsertInput,
+  type SparklineGroupType,
+} from './f-pivot-sparkline-shape';

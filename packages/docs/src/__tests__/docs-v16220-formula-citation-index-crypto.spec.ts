@@ -1,11 +1,20 @@
-import { inflateRawSync } from 'node:zlib';
 import { LocaleType, Univer } from '@univerjs/core';
 import { FUniver } from '@univerjs/core/facade';
 import { UniverDocsPlugin } from '@univerjs/docs';
 import { UniverRenderEnginePlugin } from '@univerjs/engine-render';
 import { describe, expect, it } from 'vitest';
 import {
+  FDocumentCallout,
+  FDocumentChart,
+  FDocumentCode,
+  FDocumentColumnGroup,
   FDocumentFormula,
+  FDocumentLatex,
+  FDocumentObjectPermission,
+  FDocumentPermission,
+  FDocumentQuote,
+  FDocumentTable,
+  FDocumentTableCell,
   FEnterpriseDocument,
 } from '../facade';
 import '../facade';
@@ -22,6 +31,7 @@ import {
   formatCitationMarker,
   getLocalTodayIso,
   type IDocCitationSource,
+  inflateRawSync,
   insertBibliographyIntoSnapshot,
   insertBookmarkIntoSnapshot,
   insertCitationIntoSnapshot,
@@ -634,6 +644,237 @@ describe('Wave 1B: Live Formulas, Multi-Standard Citations, Term Index, Agile DO
     const reimported = await parseDocxBytesToDocData(docxBytes);
     const docRe = univerAPI.createEnterpriseDoc(reimported);
     expect(docRe.getDocCharts()[0]?.chartType).toBe('waterfall');
+    univer.dispose();
+  });
+
+  it('6. exercises live Facade entity wrappers for Callout, Quote, Code, Chart, LaTeX, ColumnGroup, Table/TableCell, and Permission/ObjectPermission', () => {
+    const { univer, univerAPI } = createFacadeEnv();
+
+    const doc = univerAPI.createEnterpriseDoc(
+      buildStructuredDocData({
+        id: 'doc_facade_entities',
+        title: '实体化门面综合测试',
+        blocks: [
+          { kind: 'paragraph', segments: ['第一部分：结构化块级组件与表格权限门面验证。'] },
+          {
+            kind: 'table',
+            tableId: 'tbl_metrics',
+            rows: [
+              ['模块', '得分'],
+              ['网关', '30'],
+              ['核心', '10'],
+              ['存储', '20'],
+              ['合计', '0'],
+            ],
+          },
+        ],
+      })
+    );
+
+    // 6.1 FDocumentCallout
+    doc.insertCallout({ id: 'co_1', preset: 'info', title: '[初审]', text: '请核对付款比例条款' });
+    const callouts = doc.getCalloutEntities();
+    expect(callouts.length).toBe(1);
+    const callout = callouts[0]!;
+    expect(callout).toBeInstanceOf(FDocumentCallout);
+    expect(callout.getId()).toBe('co_1');
+    expect(callout.getType()).toBe('info');
+    expect(callout.getTitle()).toBe('[初审]');
+    expect(callout.getData()?.text).toBe('请核对付款比例条款');
+    expect(callout.setTitle('[终审告警]')).toBe(true);
+    expect(callout.getTitle()).toBe('[终审告警]');
+    expect(callout.update({ preset: 'warning', text: '必须附带验收单原件' })).toBe(true);
+    expect(callout.getType()).toBe('warning');
+    expect(callout.getData()?.text).toBe('必须附带验收单原件');
+    expect(callout.delete()).toBe(true);
+    expect(callout.getData()).toBeNull();
+    expect(doc.getCalloutEntities().length).toBe(0);
+
+    // 6.2 FDocumentQuote
+    doc.insertQuote({ id: 'qt_1', text: '严谨求实，数据驱动。', citation: '质量白皮书' });
+    const quotes = doc.getQuoteEntities();
+    expect(quotes.length).toBe(1);
+    const quote = quotes[0]!;
+    expect(quote).toBeInstanceOf(FDocumentQuote);
+    expect(quote.getId()).toBe('qt_1');
+    expect(quote.getData()?.citation).toBe('质量白皮书');
+    expect(quote.update({ text: '架构演进重在契约稳定。', citation: '技术委员会纪要' })).toBe(true);
+    expect(quote.getData()?.text).toBe('架构演进重在契约稳定。');
+    expect(quote.getData()?.citation).toBe('技术委员会纪要');
+    expect(quote.delete()).toBe(true);
+    expect(quote.getData()).toBeNull();
+    expect(doc.getQuoteEntities().length).toBe(0);
+
+    // 6.3 FDocumentCode
+    expect(
+      doc.insertCodeBlock({
+        id: 'cb_1',
+        language: 'typescript',
+        code: 'const rate = 0.13;\nexport const calc = (v: number) => v * rate;',
+      })
+    ).toBe(true);
+    const codeEntities = doc.getCodeBlockEntities();
+    expect(codeEntities.length).toBe(1);
+    const codeBlock = codeEntities[0]!;
+    expect(codeBlock).toBeInstanceOf(FDocumentCode);
+    expect(codeBlock.getId()).toBe('cb_1');
+    expect(codeBlock.getLanguage()).toBe('typescript');
+    expect(codeBlock.getCode()).toContain('const rate = 0.13;');
+    expect(
+      codeBlock.update({
+        language: 'python',
+        code: 'def calc(v):\n    return round(v * 0.13, 2)',
+      })
+    ).toBe(true);
+    expect(codeBlock.getLanguage()).toBe('python');
+    expect(codeBlock.getCode()).toContain('def calc(v):');
+    expect(codeBlock.delete()).toBe(true);
+    expect(doc.getCodeBlockEntities().length).toBe(0);
+
+    // 6.4 FDocumentChart
+    doc.insertDocChart({
+      id: 'ch_ent_1',
+      title: '季度产值对比',
+      chartType: 'column',
+      categories: ['Q1', 'Q2', 'Q3'],
+      series: [{ name: '产值', values: [120, 160, 210] }],
+    });
+    const chartEntities = doc.getChartEntities();
+    expect(chartEntities.length).toBe(1);
+    const chart = chartEntities[0]!;
+    expect(chart).toBeInstanceOf(FDocumentChart);
+    expect(chart.getId()).toBe('ch_ent_1');
+    expect(chart.getChartType()).toBe('column');
+    expect(chart.getTitle()).toBe('季度产值对比');
+    expect(chart.toSvg()).toContain('<svg ');
+    expect(chart.toSvg()).toContain('data-chart-type="column"');
+    expect(chart.update({ chartType: 'funnel', title: '商机转化漏斗' })).toBe(true);
+    expect(chart.getChartType()).toBe('funnel');
+    expect(chart.getTitle()).toBe('商机转化漏斗');
+    expect(chart.toSvg()).toContain('data-funnel-stage="0"');
+    expect(chart.delete()).toBe(true);
+    expect(doc.getChartEntities().length).toBe(0);
+
+    // 6.5 FDocumentLatex
+    doc.insertLatexFormula({ id: 'ltx_ent_1', latex: '\\alpha + \\beta = \\gamma', displayMode: true });
+    const latexEntities = doc.getLatexEntities();
+    expect(latexEntities.length).toBe(1);
+    const latex = latexEntities[0]!;
+    expect(latex).toBeInstanceOf(FDocumentLatex);
+    expect(latex.getId()).toBe('ltx_ent_1');
+    expect(latex.getLatex()).toBe('\\alpha + \\beta = \\gamma');
+    expect(latex.toSvg()).toContain('<svg ');
+    expect(latex.toSvg()).toContain('data-block-kind="latex-formula"');
+    expect(latex.setLatex('\\sum_{k=1}^{n} k^2')).toBe(true);
+    expect(latex.getLatex()).toBe('\\sum_{k=1}^{n} k^2');
+    expect(latex.toSvg()).toContain('∑');
+    expect(latex.delete()).toBe(true);
+    expect(doc.getLatexEntities().length).toBe(0);
+
+    // 6.6 FDocumentColumnGroup
+    expect(doc.getColumnGroupEntity()).toBeNull();
+    expect(doc.insertColumnGroup(2, { gapPt: 20 })).toBe(true);
+    const colGroup = doc.getColumnGroupEntity()!;
+    expect(colGroup).toBeInstanceOf(FDocumentColumnGroup);
+    expect(colGroup.getId()).toContain('doc_facade_entities');
+    expect(colGroup.getColumnCount()).toBe(2);
+    expect(colGroup.update({ columnCount: 3, gapPt: 16, separatorLine: true })).toBe(true);
+    expect(colGroup.getColumnCount()).toBe(3);
+    expect(colGroup.getData()?.separatorLine).toBe(true);
+    expect(colGroup.delete()).toBe(true);
+    expect(doc.getColumnGroupEntity()).toBeNull();
+
+    // 6.7 FDocumentTable & FDocumentTableCell
+    const tables = doc.getTableEntities();
+    expect(tables.length).toBe(1);
+    const table = tables[0]!;
+    expect(table).toBeInstanceOf(FDocumentTable);
+    expect(table.getTableIndex()).toBe(0);
+    expect(table.getRowCount()).toBe(5);
+    expect(table.getColumnCount()).toBe(2);
+
+    const totalCell = table.getCell(4, 1);
+    expect(totalCell).toBeInstanceOf(FDocumentTableCell);
+    expect(totalCell.getRow()).toBe(4);
+    expect(totalCell.getColumn()).toBe(1);
+    expect(totalCell.getText()).toBe('0');
+    expect(totalCell.getFormula()).toBeUndefined();
+    expect(totalCell.setFormula('=SUM(ABOVE)')).toBe(true);
+    expect(totalCell.getFormula()).toBe('=SUM(ABOVE)');
+    expect(totalCell.getText()).toBe('60');
+
+    // Delete total row first so we can sort data rows cleanly, then test row/col insert & delete & repeatHeader
+    expect(table.deleteRow(4)).toBe(true);
+    expect(table.getRowCount()).toBe(4);
+    expect(table.sortByColumn(1, true)).toBe(true);
+    expect(table.getCell(1, 0).getText()).toBe('核心');
+    expect(table.getCell(1, 1).getText()).toBe('10');
+    expect(table.sortByColumn(1, false)).toBe(true);
+    expect(table.getCell(1, 0).getText()).toBe('网关');
+    expect(table.getCell(1, 1).getText()).toBe('30');
+
+    expect(table.insertRow(1)).toBe(true);
+    expect(table.getRowCount()).toBe(5);
+    expect(table.deleteRow(1)).toBe(true);
+    expect(table.getRowCount()).toBe(4);
+
+    expect(table.insertColumn()).toBe(true);
+    expect(table.getColumnCount()).toBe(3);
+    expect(table.deleteColumn(2)).toBe(true);
+    expect(table.getColumnCount()).toBe(2);
+
+    expect(table.setRepeatHeader(2)).toBe(true);
+    expect(table.getData()?.repeatHeaderRow).toBe(true);
+    expect(table.getData()?.headerRowCount).toBe(2);
+
+    // 6.8 FDocumentPermission & FDocumentObjectPermission
+    const perm = doc.getPermission();
+    expect(perm).toBeInstanceOf(FDocumentPermission);
+    expect(perm.isReadOnly()).toBe(false);
+
+    doc.insertDocArea({ id: 'area_biz', name: '商务条款区', text: '付款周期三十日', mode: 'edit' });
+    doc.insertDocArea({ id: 'area_seal', name: '签章锁定区', text: '法定代表人签章', mode: 'readonly' });
+    expect(perm.canEditArea('area_biz')).toBe(true);
+    expect(perm.canEditArea('area_seal')).toBe(false);
+
+    const areaObjPerm = doc.getObjectPermission('area_biz');
+    expect(areaObjPerm).toBeInstanceOf(FDocumentObjectPermission);
+    expect(areaObjPerm.isReadOnly()).toBe(false);
+    expect(areaObjPerm.setReadOnly(true)).toBe(true);
+    expect(areaObjPerm.isReadOnly()).toBe(true);
+    expect(perm.canEditArea('area_biz')).toBe(false);
+    expect(areaObjPerm.setReadOnly(false)).toBe(true);
+    expect(perm.canEditArea('area_biz')).toBe(true);
+
+    doc.insertSdtControl(
+      { id: 'sdt_party_a', kind: 'text', alias: '甲方签署人', tag: 'party_a_signer', editableRoles: ['partyA'] },
+      '待签署',
+      0
+    );
+    doc.setMode('form');
+    expect(perm.setActiveRole('partyA')).toBe(true);
+    expect(perm.getActiveRole()).toBe('partyA');
+    const sdtPerm = doc.getObjectPermission('sdt_party_a');
+    expect(sdtPerm.isReadOnly()).toBe(false);
+
+    expect(perm.setActiveRole('partyB')).toBe(true);
+    expect(sdtPerm.isReadOnly()).toBe(true);
+
+    expect(perm.setActiveRole('partyA')).toBe(true);
+    expect(sdtPerm.setReadOnly(true)).toBe(true);
+    expect(sdtPerm.isReadOnly()).toBe(true);
+    expect(sdtPerm.setReadOnly(false)).toBe(true);
+    expect(sdtPerm.isReadOnly()).toBe(false);
+
+    // Document-wide read-only switch preserves prior 'form' mode on restore
+    expect(perm.setReadOnly(true)).toBe(true);
+    expect(perm.isReadOnly()).toBe(true);
+    expect(perm.canEditArea('area_biz')).toBe(false);
+    expect(sdtPerm.isReadOnly()).toBe(true);
+    expect(perm.setReadOnly(false)).toBe(true);
+    expect(perm.isReadOnly()).toBe(false);
+    expect(doc.getMode()).toBe('form');
+
     univer.dispose();
   });
 });
