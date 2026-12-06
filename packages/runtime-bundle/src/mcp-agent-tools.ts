@@ -10,9 +10,11 @@ import {
   type BaseAutomationTriggerType,
   type BaseCellValue,
   type BaseFieldType,
+  computeBasePivotView,
   type IBaseField,
   type IBaseFieldConfig,
   type IBaseFilterRule,
+  type IBasePivotViewConfig,
   type IBaseRecord,
   type IBaseSortRule,
   type IBaseTable,
@@ -46,6 +48,10 @@ import {
   spliceDocumentBodySpan,
 } from '@yudaocode/univer-docs';
 import {
+  convertPdfUnitToCsv,
+  convertPdfUnitToDocxBytes,
+  convertPdfUnitToPptxBytes,
+  convertPdfUnitToXlsxBytes,
   createDefaultElement,
   extractPdfFormValues,
   fillPdfFormValues,
@@ -92,7 +98,13 @@ import {
   type UnitDiffChangeType,
 } from './history-compare';
 import type { DesignerType } from './types';
-import { inspectUnitVisualHealth } from './visual-inspection';
+import {
+  inspectBoardConnectorRouteLint,
+  inspectSlideGlyphInkLint,
+  inspectUnitVisualHealth,
+  type IScreenshotBounds,
+  renderUnitScreenshotSvg,
+} from './visual-inspection';
 import {
   createWorktreeManager,
   type IWorktreeManager,
@@ -1177,6 +1189,46 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
       'Creates a warm runtime instance pool with acquire/release/invalidate/disposeAll, maxIdle LRU eviction, and TTL expiration.',
     tags: ['runtime', 'pool', 'cache', 'lru', 'ttl', 'performance'],
   },
+  {
+    package: '@yudaocode/univer-runtime-bundle',
+    owner: 'RuntimeBundle',
+    name: 'renderUnitScreenshotSvg',
+    signature:
+      'renderUnitScreenshotSvg(unitType: DesignerType, snapshot: unknown, options?: IUnitScreenshotOptions): IUnitScreenshotResult',
+    description:
+      'Deterministically renders Excel, Word, PDF, Bases, Slides (single or contact sheet), and Boards (with focusBounds) to standalone SVG.',
+    tags: ['runtime', 'screenshot', 'svg', 'visual', 'contact-sheet'],
+  },
+  {
+    package: '@yudaocode/univer-runtime-bundle',
+    owner: 'RuntimeBundle',
+    name: 'inspectSlideGlyphInkLint',
+    signature:
+      'inspectSlideGlyphInkLint(deck: Partial<ISlideUnitData>, options?: ISlideGlyphInkLintOptions): ISlideGlyphInkLintReport',
+    description:
+      'Computes tight glyph-ink bounding boxes across slides and recursive groups to detect text-off-page, text-escapes-container, and text-overlaps-text.',
+    tags: ['runtime', 'slides', 'lint', 'glyph', 'visual', 'layout'],
+  },
+  {
+    package: '@yudaocode/univer-runtime-bundle',
+    owner: 'RuntimeBundle',
+    name: 'inspectBoardConnectorRouteLint',
+    signature:
+      'inspectBoardConnectorRouteLint(board: Partial<IBoardUnitData>, options?: IBoardConnectorRouteLintOptions): IBoardConnectorRouteLintReport',
+    description:
+      'Audits rendered board connector polylines for connector-crosses-element, connector-intersection, colliding-arrowheads, and conflicting-labels.',
+    tags: ['runtime', 'boards', 'connector', 'lint', 'routing', 'visual'],
+  },
+  {
+    package: '@yudaocode/univer-runtime-bundle',
+    owner: 'RuntimeBundle',
+    name: 'createHtmlDataBindingEngine',
+    signature:
+      'createHtmlDataBindingEngine(options?: IHtmlDataBindingOptions): IHtmlDataBindingEngine',
+    description:
+      'Creates a multi-unit reactive two-way HTML DOM data binding engine supporting Workbooks and Bases.',
+    tags: ['runtime', 'binding', 'html', 'reactive', 'sheets', 'bases'],
+  },
 ];
 
 export function searchUniverApiCatalog(options?: {
@@ -1853,6 +1905,86 @@ const MCP_TOOL_DEFINITIONS: IMcpToolDefinition[] = [
         previewOnly: { type: 'boolean' },
         merge: { type: 'boolean' },
         conflictStrategy: { type: 'string', enum: ['fail', 'ours', 'theirs'] },
+      },
+    },
+  },
+  {
+    name: 'univer_capture_unit_screenshot',
+    description:
+      'Deterministically render a vector SVG screenshot for any registered Excel, Word, PDF, Bases, Slides (single or contact-sheet grid), or Boards (optional focusBounds) unit.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+        sheetId: { type: 'string' },
+        rangeA1: { type: 'string' },
+        pageNumbers: { type: 'array' },
+        slideId: { type: 'string' },
+        slideIndex: { type: 'number' },
+        contactSheetColumns: { type: 'number' },
+        includeHiddenSlides: { type: 'boolean' },
+        tableId: { type: 'string' },
+        viewId: { type: 'string' },
+        mode: { type: 'string', enum: ['auto', 'grid', 'pivot', 'dashboard'] },
+        frameId: { type: 'string' },
+        elementIds: { type: 'array' },
+        focusBounds: { type: 'object' },
+      },
+    },
+  },
+  {
+    name: 'univer_lint_slide_glyph_layout',
+    description:
+      'Run tight glyph-ink layout lint on a Slides presentation to detect text-off-page, text-escapes-container, and text-overlaps-text defects.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+        slideId: { type: 'string' },
+        tolerancePt: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'univer_lint_board_connector_routes',
+    description:
+      'Run rendered polyline connector route lint on a Boards whiteboard to detect connector-crosses-element, connector-intersection, colliding-arrowheads, and conflicting-labels with focusBounds.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+        focusPadding: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'univer_convert_pdf',
+    description:
+      'Convert a registered PDF unit into standard docx, xlsx, pptx, or csv output.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId', 'format'],
+      properties: {
+        unitId: { type: 'string' },
+        format: { type: 'string', enum: ['docx', 'xlsx', 'pptx', 'csv'] },
+      },
+    },
+  },
+  {
+    name: 'univer_query_base_pivot',
+    description:
+      'Compute a multi-dimensional Base Pivot View matrix, totals, and vector chart SVG on a registered Bases unit.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+        tableId: { type: 'string' },
+        viewId: { type: 'string' },
+        pivotConfig: { type: 'object' },
       },
     },
   },
@@ -3408,6 +3540,178 @@ export function createUniverAgentTooling(
               canAutoMerge: preview.canAutoMerge,
               appliedChanges: mergeRes.appliedChanges,
               conflicts: mergeRes.conflicts,
+            });
+          }
+
+          case 'univer_capture_unit_screenshot': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit) {
+              return errResult(`Unit "${unitId}" not found.`);
+            }
+            const screenshot = renderUnitScreenshotSvg(unit.unitType, unit.snapshot, {
+              ...(typeof args.sheetId === 'string' ? { sheetId: args.sheetId } : {}),
+              ...(typeof args.rangeA1 === 'string' ? { rangeA1: args.rangeA1 } : {}),
+              ...(Array.isArray(args.pageNumbers)
+                ? { pageNumbers: args.pageNumbers.map(Number).filter(Number.isFinite) }
+                : {}),
+              ...(typeof args.slideId === 'string' ? { slideId: args.slideId } : {}),
+              ...(typeof args.slideIndex === 'number' ? { slideIndex: args.slideIndex } : {}),
+              ...(typeof args.contactSheetColumns === 'number'
+                ? { contactSheetColumns: args.contactSheetColumns }
+                : {}),
+              ...(typeof args.includeHiddenSlides === 'boolean'
+                ? { includeHiddenSlides: args.includeHiddenSlides }
+                : {}),
+              ...(typeof args.tableId === 'string' ? { tableId: args.tableId } : {}),
+              ...(typeof args.viewId === 'string' ? { viewId: args.viewId } : {}),
+              ...(typeof args.mode === 'string'
+                ? { mode: args.mode as 'auto' | 'grid' | 'pivot' | 'dashboard' }
+                : {}),
+              ...(typeof args.frameId === 'string' ? { frameId: args.frameId } : {}),
+              ...(Array.isArray(args.elementIds)
+                ? { elementIds: args.elementIds.map(String) }
+                : {}),
+              ...(args.focusBounds && typeof args.focusBounds === 'object'
+                ? { focusBounds: args.focusBounds as IScreenshotBounds }
+                : {}),
+            });
+            return okResult({
+              unitId,
+              ...screenshot,
+            });
+          }
+
+          case 'univer_lint_slide_glyph_layout': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'slides') {
+              return errResult(`Slides unit "${unitId}" not found.`);
+            }
+            const report = inspectSlideGlyphInkLint(unit.snapshot as ISlideUnitData, {
+              ...(typeof args.slideId === 'string' ? { slideId: args.slideId } : {}),
+              ...(typeof args.tolerancePt === 'number' ? { tolerancePt: args.tolerancePt } : {}),
+            });
+            return okResult({
+              unitId,
+              ...report,
+            });
+          }
+
+          case 'univer_lint_board_connector_routes': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'boards') {
+              return errResult(`Boards unit "${unitId}" not found.`);
+            }
+            const report = inspectBoardConnectorRouteLint(unit.snapshot as IBoardUnitData, {
+              ...(typeof args.focusPadding === 'number' ? { focusPadding: args.focusPadding } : {}),
+            });
+            return okResult({
+              unitId,
+              ...report,
+            });
+          }
+
+          case 'univer_convert_pdf': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'pdf') {
+              return errResult(`PDF unit "${unitId}" not found.`);
+            }
+            const format = String(args.format ?? '').toLowerCase();
+            const pdfSnap = unit.snapshot as IPdfUnitData;
+
+            const toBase64 = (bytes: Uint8Array): string => {
+              let bin = '';
+              for (let i = 0; i < bytes.length; i += 0x8000) {
+                bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+              }
+              return btoa(bin);
+            };
+
+            if (format === 'csv') {
+              const csv = convertPdfUnitToCsv(pdfSnap);
+              return okResult({
+                unitId,
+                format: 'csv',
+                mimeType: 'text/csv',
+                csv,
+                length: csv.length,
+              });
+            }
+            if (format === 'docx') {
+              const bytes = convertPdfUnitToDocxBytes(pdfSnap);
+              return okResult({
+                unitId,
+                format: 'docx',
+                mimeType:
+                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                byteLength: bytes.byteLength,
+                base64: toBase64(bytes),
+              });
+            }
+            if (format === 'xlsx') {
+              const bytes = convertPdfUnitToXlsxBytes(pdfSnap);
+              return okResult({
+                unitId,
+                format: 'xlsx',
+                mimeType:
+                  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                byteLength: bytes.byteLength,
+                base64: toBase64(bytes),
+              });
+            }
+            if (format === 'pptx') {
+              const bytes = convertPdfUnitToPptxBytes(pdfSnap);
+              return okResult({
+                unitId,
+                format: 'pptx',
+                mimeType:
+                  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                byteLength: bytes.byteLength,
+                base64: toBase64(bytes),
+              });
+            }
+            return errResult(
+              `Unsupported univer_convert_pdf format "${format}"; expected "docx", "xlsx", "pptx", or "csv".`
+            );
+          }
+
+          case 'univer_query_base_pivot': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'bases') {
+              return errResult(`Bases unit "${unitId}" not found.`);
+            }
+            const base = unit.snapshot as IBaseUnitData;
+            const table = resolveTargetBaseTable(
+              base,
+              typeof args.tableId === 'string' ? args.tableId : undefined
+            );
+            if (!table) {
+              return errResult(`Target table not found in Bases unit "${unitId}".`);
+            }
+            const pivotRes = computeBasePivotView(
+              base,
+              table.id,
+              typeof args.viewId === 'string' ? args.viewId : undefined,
+              args.pivotConfig && typeof args.pivotConfig === 'object'
+                ? { pivotConfig: args.pivotConfig as Partial<IBasePivotViewConfig> }
+                : undefined
+            );
+            return okResult({
+              unitId,
+              tableId: pivotRes.tableId,
+              viewId: pivotRes.viewId,
+              rowHeaders: deepCloneSnapshot(pivotRes.rowHeaders),
+              columnHeaders: deepCloneSnapshot(pivotRes.columnHeaders),
+              matrix: deepCloneSnapshot(pivotRes.matrix),
+              rowTotals: deepCloneSnapshot(pivotRes.rowTotals),
+              columnTotals: deepCloneSnapshot(pivotRes.columnTotals),
+              grandTotal: deepCloneSnapshot(pivotRes.grandTotal),
+              totalRecordCount: pivotRes.totalRecordCount,
+              chartSvg: pivotRes.chartSvg,
             });
           }
 

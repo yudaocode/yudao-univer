@@ -30,10 +30,13 @@ import {
   type DocExportFormat,
   combineReviewedDocuments,
   combineReviewedDocxBytes,
+  decryptDocxBytes,
   type DocInlinePlaceholderSyntax,
   type DocIoTarget,
   DocTemplateProtocolError,
   type DocTemplateProtocolErrorCode,
+  encryptDocxBytes,
+  evaluateLiveDocFormula,
   exportDocHtmlString,
   exportDocToMarkdown,
   exportDocToPdfBytes,
@@ -51,6 +54,7 @@ import {
   type IDocTemplateSummary,
   INLINE_VALUE_TOKEN_RE,
   inspectDocxExportCapabilities,
+  isEncryptedDocxBytes,
   normalizeDocDrawingsAndPluginResource,
   parseDocBindingKey,
   parseDocxBytesWithReport,
@@ -194,6 +198,11 @@ export const io = {
   parseSdtRange: parseSdtRangeToResolved,
   readTemplateMetadata: readDocTemplateMetadataFromSnapshot,
   summarizeTemplate: summarizeDocTemplate,
+  encryptDocxBytes,
+  decryptDocxBytes,
+  isEncryptedDocxBytes,
+  evaluateDocLiveFormula: evaluateLiveDocFormula,
+  evaluateLiveDocFormula,
 };
 
 function coerceBrowserDocFile(

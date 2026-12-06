@@ -10,9 +10,14 @@ import '@univerjs/ui/facade';
 import {
   type BaseIoFormat,
   applyBaseRowReadScope,
+  computeBaseDashboard,
+  computeBaseGanttTasks,
+  computeBasePivotView,
   createDefaultBaseUnitData,
   executeBaseAutomations,
+  exportBasePrintHtml,
   exportBaseTableToCsv,
+  exportBaseToPdfBytes,
   exportBaseToXlsxBytes,
   type IBaseAutomationExecutionOptions,
   type IBaseAutomationTriggerEvent,
@@ -142,6 +147,11 @@ export const io = {
   applyRowReadScope: (snapshot: IBaseUnitData, context: IBaseRowScopeContext) =>
     applyBaseRowReadScope(snapshot, context),
   syncTables: syncBaseTables,
+  exportBaseToPdfBytes,
+  exportBasePrintHtml,
+  computeBasePivotView,
+  computeBaseDashboard,
+  computeBaseGanttTasks,
 };
 
 export interface IBrowserBasesMountOptions extends ICommandGuardOptions {

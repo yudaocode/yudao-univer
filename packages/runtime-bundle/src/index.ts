@@ -119,6 +119,11 @@ export * from './mcp-agent-tools';
 export * from './collab-and-automation';
 export * from './realtime-collab';
 export * from './collab-presence-ui';
+export * from './html-data-binding';
+export * from './version-history-ui';
+export * from './embed-block-ui';
+export * from './resource-catalog';
+export * from './unit-screenshot-and-lint';
 
 /**
  * Dynamically loads only the requested engine chunk (`excel` | `word` | `pdf` | `bases` | `slides` | `boards`)

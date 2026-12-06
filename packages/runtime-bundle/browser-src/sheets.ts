@@ -41,9 +41,12 @@ import {
   ApplyImportedWorkbookDataCommand,
   BindSheetCellDatasetCommand,
   compileWorkbookWithDataset,
+  decryptXlsxBytes,
+  encryptXlsxBytes,
   exportOdsBytes,
   exportSheetPrintHtml,
   exportSheetToDocxBytes,
+  exportWorkbookChartSvg,
   exportWorkbookToLegacyXlsBytes,
   exportWorkbookToPdfBytes,
   exportWorksheetCsv,
@@ -51,6 +54,7 @@ import {
   exportXlsxBytesWithReport,
   importOdsBytes,
   inspectWorkbookExportCapabilities,
+  isEncryptedXlsxBytes,
   type IOneVariableDataTableOptions,
   type ISheetAllWorksheetsPaginationResult,
   type ISheetCellYudaoMeta,
@@ -205,6 +209,10 @@ export const io = {
   paginateAllWorksheets,
   normalizePrintConfig: normalizeWorkbookPrintConfig,
   resolveSheetPrintConfig: resolveWorksheetPrintConfig,
+  encryptXlsxBytes,
+  decryptXlsxBytes,
+  isEncryptedXlsxBytes,
+  exportWorkbookChartSvg,
 };
 
 const RESOURCE_DRAWING = 'SHEET_DRAWING_PLUGIN';

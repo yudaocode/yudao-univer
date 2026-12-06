@@ -8,8 +8,12 @@ import UIEnUS from '@univerjs/ui/locale/en-US';
 import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import '@univerjs/ui/facade';
 import {
+  BOARD_RESOURCE_STENCIL_PACKS,
+  BOARD_SCENE_TEMPLATES,
   type BoardExportFormat,
+  createBoardFromTemplate,
   createDefaultBoardUnitData,
+  exportBoardPrintHtml,
   exportBoardToCsv,
   exportBoardToMermaid,
   exportBoardToPdfBytes,
@@ -30,6 +34,8 @@ import {
   importPptxBytesToBoardElements,
   type IParseMermaidOptions,
   parseMermaidToBoardElements,
+  renderBoardLatexDataUri,
+  renderBoardLatexSvg,
   ReplaceBoardSnapshotCommand,
   UniverBoardsPlugin,
 } from '@yudaocode/univer-boards';
@@ -149,6 +155,12 @@ export const io = {
     options?: IImportDocTilerOptions
   ) => importPptxBytesToBoardElements(pptxBytes, options),
   importDeckOrPdfFrames: importDeckOrPdfToBoardFrames,
+  renderBoardLatexSvg,
+  renderBoardLatexDataUri,
+  exportBoardPrintHtml,
+  createBoardFromTemplate,
+  BOARD_RESOURCE_STENCIL_PACKS,
+  BOARD_SCENE_TEMPLATES,
 };
 
 export interface IBrowserBoardsMountOptions extends ICommandGuardOptions {

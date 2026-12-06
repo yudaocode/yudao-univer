@@ -195,6 +195,7 @@ export interface IUnitRevisionRecord<TSnapshot = unknown> {
   revision: number;
   author: string;
   label?: string;
+  isMilestone?: boolean;
   timestamp: string;
   restoredFromRevision?: number;
   hasCheckpoint: boolean;
@@ -207,6 +208,7 @@ export interface IUnitRevisionRecord<TSnapshot = unknown> {
 export interface IRevisionSubmitMeta {
   author?: string;
   label?: string;
+  isMilestone?: boolean;
   timestamp?: string;
 }
 
@@ -240,6 +242,11 @@ export interface IRevisionHistoryStore {
   getCellEditBlame(unitId: string, sheetId: string, row: number, col: number): ICellBlameRecord[];
   getLatestRevision(unitId: string): number;
   listRevisions(unitId: string): Array<Omit<IUnitRevisionRecord, 'checkpointSnapshot'>>;
+  setRevisionMilestone?(
+    unitId: string,
+    revision: number,
+    milestoneName: string
+  ): Omit<IUnitRevisionRecord, 'checkpointSnapshot'>;
 }
 
 const TRANSIENT_SHEET_KEYS = new Set([
@@ -2196,6 +2203,7 @@ export function createRevisionHistoryStore(
       revision,
       author,
       label: meta?.label,
+      ...(meta?.isMilestone !== undefined ? { isMilestone: meta.isMilestone } : {}),
       timestamp,
       restoredFromRevision,
       hasCheckpoint: shouldCheckpoint,
@@ -2330,6 +2338,28 @@ export function createRevisionHistoryStore(
       return state.revisions.map(({ checkpointSnapshot: _ckpt, ...rest }) =>
         deepCloneSnapshot(rest)
       );
+    },
+
+    setRevisionMilestone(
+      unitId: string,
+      revision: number,
+      milestoneName: string
+    ): Omit<IUnitRevisionRecord, 'checkpointSnapshot'> {
+      const state = getUnitState(unitId);
+      if (!Number.isInteger(revision) || revision < 0 || revision >= state.revisions.length) {
+        throw new Error(
+          `Revision ${revision} out of range for unit "${unitId}" (0..${state.revisions.length - 1}).`
+        );
+      }
+      const trimmed = milestoneName.trim();
+      if (!trimmed) {
+        throw new Error('Milestone name cannot be empty.');
+      }
+      const rec = state.revisions[revision];
+      rec.label = trimmed;
+      rec.isMilestone = true;
+      const { checkpointSnapshot: _ckpt, ...rest } = rec;
+      return deepCloneSnapshot(rest);
     },
   };
 }

@@ -341,6 +341,10 @@ export interface IBrowserSheetsIo {
   paginateAllWorksheets: typeof import('@yudaocode/univer-sheets').paginateAllWorksheets;
   normalizePrintConfig: typeof import('@yudaocode/univer-sheets').normalizeWorkbookPrintConfig;
   resolveSheetPrintConfig: typeof import('@yudaocode/univer-sheets').resolveWorksheetPrintConfig;
+  encryptXlsxBytes: typeof import('@yudaocode/univer-sheets').encryptXlsxBytes;
+  decryptXlsxBytes: typeof import('@yudaocode/univer-sheets').decryptXlsxBytes;
+  isEncryptedXlsxBytes: typeof import('@yudaocode/univer-sheets').isEncryptedXlsxBytes;
+  exportWorkbookChartSvg: typeof import('@yudaocode/univer-sheets').exportWorkbookChartSvg;
 }
 
 export interface IBrowserDocsIo {
@@ -361,11 +365,26 @@ export interface IBrowserDocsIo {
   parseSdtRange: typeof import('@yudaocode/univer-docs').parseSdtRangeToResolved;
   readTemplateMetadata: typeof import('@yudaocode/univer-docs').readDocTemplateMetadataFromSnapshot;
   summarizeTemplate: typeof import('@yudaocode/univer-docs').summarizeDocTemplate;
+  encryptDocxBytes: typeof import('@yudaocode/univer-docs').encryptDocxBytes;
+  decryptDocxBytes: typeof import('@yudaocode/univer-docs').decryptDocxBytes;
+  isEncryptedDocxBytes: typeof import('@yudaocode/univer-docs').isEncryptedDocxBytes;
+  evaluateDocLiveFormula: typeof import('@yudaocode/univer-docs').evaluateLiveDocFormula;
+  evaluateLiveDocFormula: typeof import('@yudaocode/univer-docs').evaluateLiveDocFormula;
 }
 
 export interface IBrowserPdfIo {
   encodePdf(snapshot: IPdfUnitData, options?: IEncodePdfFromSnapshotOptions): Promise<Uint8Array>;
   decodePdf: typeof import('../browser-src/pdf-strict-viewer').decodePdfBaseOverlay;
+  convertPdfUnitToXlsxBytes: typeof import('@yudaocode/univer-pdfs').convertPdfUnitToXlsxBytes;
+  convertPdfBytesToXlsxBytes: typeof import('@yudaocode/univer-pdfs').convertPdfBytesToXlsxBytes;
+  convertPdfUnitToDocxBytes: typeof import('@yudaocode/univer-pdfs').convertPdfUnitToDocxBytes;
+  convertPdfBytesToDocxBytes: typeof import('@yudaocode/univer-pdfs').convertPdfBytesToDocxBytes;
+  convertPdfUnitToPptxBytes: typeof import('@yudaocode/univer-pdfs').convertPdfUnitToPptxBytes;
+  convertPdfUnitToCsv: typeof import('@yudaocode/univer-pdfs').convertPdfUnitToCsv;
+  sanitizePdfBytes: typeof import('@yudaocode/univer-pdfs').sanitizePdfBytes;
+  sanitizePdfUnit: typeof import('@yudaocode/univer-pdfs').sanitizePdfUnit;
+  inspectPdfAccessibility: typeof import('@yudaocode/univer-pdfs').inspectPdfAccessibility;
+  autoFixPdfAccessibilityUnit: typeof import('@yudaocode/univer-pdfs').autoFixPdfAccessibilityUnit;
   inspectPdf(snapshot: IPdfUnitData): IPdfExportCapabilitiesReport;
   calculateTableRowCapacity: typeof import('@yudaocode/univer-pdfs').calculatePdfTableRowCapacity;
   clearFontUrlCache(): void;
@@ -389,6 +408,11 @@ export interface IBrowserBasesIo {
     csvText: string,
     options?: { id?: string; name?: string; tableId?: string; tableName?: string; delimiter?: ',' | '\t' }
   ): IBaseUnitData;
+  exportBaseToPdfBytes: typeof import('@yudaocode/univer-bases').exportBaseToPdfBytes;
+  exportBasePrintHtml: typeof import('@yudaocode/univer-bases').exportBasePrintHtml;
+  computeBasePivotView: typeof import('@yudaocode/univer-bases').computeBasePivotView;
+  computeBaseDashboard: typeof import('@yudaocode/univer-bases').computeBaseDashboard;
+  computeBaseGanttTasks: typeof import('@yudaocode/univer-bases').computeBaseGanttTasks;
 }
 
 export interface IBrowserSlidesIo {
@@ -403,6 +427,12 @@ export interface IBrowserSlidesIo {
     datasets: Record<string, unknown>,
     options?: ICompileSlideTemplateOptions
   ): ISlideUnitData;
+  mergeSlideShapes: typeof import('@yudaocode/univer-slides').mergeSlideShapes;
+  findSlideDeckText: typeof import('@yudaocode/univer-slides').findSlideDeckText;
+  renderSlidePageToSvg: typeof import('@yudaocode/univer-slides').renderSlidePageToSvg;
+  encryptPptxBytes: typeof import('@yudaocode/univer-slides').encryptPptxBytes;
+  decryptPptxBytes: typeof import('@yudaocode/univer-slides').decryptPptxBytes;
+  isEncryptedPptxBytes: typeof import('@yudaocode/univer-slides').isEncryptedPptxBytes;
 }
 
 export interface IBrowserBoardsIo {
@@ -412,6 +442,10 @@ export interface IBrowserBoardsIo {
   encodePdf(snapshot: IBoardUnitData, options?: IExportBoardPdfOptions): Promise<Uint8Array>;
   encodePptx(snapshot: IBoardUnitData, options?: IExportBoardPptxOptions): Uint8Array;
   encodeCsv(snapshot: IBoardUnitData): string;
+  renderBoardLatexSvg: typeof import('@yudaocode/univer-boards').renderBoardLatexSvg;
+  renderBoardLatexDataUri: typeof import('@yudaocode/univer-boards').renderBoardLatexDataUri;
+  exportBoardPrintHtml: typeof import('@yudaocode/univer-boards').exportBoardPrintHtml;
+  createBoardFromTemplate: typeof import('@yudaocode/univer-boards').createBoardFromTemplate;
 }
 
 /**

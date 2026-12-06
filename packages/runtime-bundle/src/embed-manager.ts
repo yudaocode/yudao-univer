@@ -1689,6 +1689,22 @@ export class FEmbed {
     return deepCloneSnapshot(this._syncRecord().resolvedPreview);
   }
 
+  getFormula(): string | undefined {
+    return this._syncRecord().formula;
+  }
+
+  getFormulaResult(): unknown {
+    const rec = this._syncRecord();
+    if (rec.formula && rec.formula.trim()) {
+      return this._registry.evaluateCrossUnitFormula(rec.formula);
+    }
+    return rec.resolvedPreview.value;
+  }
+
+  getRegistry(): IEmbedRegistry {
+    return this._registry;
+  }
+
   async loadAsync(): Promise<IRegisteredEmbedUnit> {
     const rec = this._syncRecord(true);
     return resolveOrLoadUnitInRegistry(
