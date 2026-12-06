@@ -1786,7 +1786,7 @@ export function insertCaptionIntoSnapshot(
   const numEndInclusive = numStart + numStr.length - 1;
   const crPos = lineStart + captionLine.length;
 
-  const shortToken = generateRandomId(6);
+  const shortToken = generateRandomId(6).replace(/[^A-Za-z0-9_]/g, '_');
   const captionId = `cap_${shortToken}`;
   const fieldId = `fld_seq_${shortToken}`;
   const bookmarkName = `_RefCap_${shortToken}`;
@@ -2059,7 +2059,8 @@ export function insertCrossReferenceIntoSnapshot(
     return insertDocFieldIntoSnapshot(workingSnapshot, 'REF', `${rawTarget} \\h`, insertAt);
   }
 
-  const bmName = hitCap.bookmarkName || `_RefCap_${hitCap.id.replace(/^cap_/, '')}`;
+  const bmName =
+    hitCap.bookmarkName || `_RefCap_${hitCap.id.replace(/^cap_/, '').replace(/[^A-Za-z0-9_]/g, '_')}`;
   const modeSwitch =
     displayMode === 'pageNumber' ? ' \\p \\h' : displayMode === 'fullCaption' ? ' \\f \\h' : ' \\h';
   const instrArgs = `${bmName}${modeSwitch}`;
@@ -2434,7 +2435,8 @@ export function recalculateDocCaptionsAndCrossRefs(docData: IDocumentData): IDoc
         rawCap.title !== undefined
           ? rawCap.title
           : liveFull.replace(/^[^：:]+[：:]\s*/, '').trim();
-      const bmName = rawCap.bookmarkName || `_RefCap_${capRangeId.replace(/^cap_/, '')}`;
+      const bmName =
+        rawCap.bookmarkName || `_RefCap_${capRangeId.replace(/^cap_/, '').replace(/[^A-Za-z0-9_]/g, '_')}`;
       const updatedCaption: IDocCaptionEntry = {
         id: capRangeId,
         category: norm.categoryKey,
@@ -2500,7 +2502,8 @@ export function recalculateDocCaptionsAndCrossRefs(docData: IDocumentData): IDoc
       .slice(xrRange.startIndex, xrRange.endIndex + 1)
       .replace(/[\r\n\u0000-\u001F]/g, '');
 
-    const bmName = hitCap.bookmarkName || `_RefCap_${hitCap.id.replace(/^cap_/, '')}`;
+    const bmName =
+    hitCap.bookmarkName || `_RefCap_${hitCap.id.replace(/^cap_/, '').replace(/[^A-Za-z0-9_]/g, '_')}`;
     const modeSwitch =
       displayMode === 'pageNumber' ? ' \\p \\h' : displayMode === 'fullCaption' ? ' \\f \\h' : ' \\h';
     const nextInstrArgs = `${bmName}${modeSwitch}`;

@@ -1,4 +1,39 @@
-import { CellValueType, type ICellData, type IDocumentData, type IWorkbookData, type IWorksheetData } from '@univerjs/core';
+import {
+  CellValueType,
+  generateRandomId,
+  type ICellData,
+  type IDocumentData,
+  type IWorkbookData,
+  type IWorksheetData,
+} from '@univerjs/core';
+import {
+  type BaseAutomationTriggerType,
+  type BaseCellValue,
+  type BaseFieldType,
+  type IBaseField,
+  type IBaseFieldConfig,
+  type IBaseFilterRule,
+  type IBaseRecord,
+  type IBaseSortRule,
+  type IBaseTable,
+  type IBaseUnitData,
+  isComputedBaseField,
+  queryBaseTableView,
+  runBaseAutomationsInPlaceSync,
+} from '@yudaocode/univer-bases';
+import {
+  type BoardElementType,
+  type BoardMindmapDirection,
+  computeBoardVotingLeaderboard,
+  createDefaultBoardElement,
+  detectMermaidDiagramType,
+  exportBoardToMermaid,
+  type FlowchartDirection,
+  type IBoardElement,
+  type IBoardUnitData,
+  layoutBoardMindmap,
+  parseMermaidToBoardElements,
+} from '@yudaocode/univer-boards';
 import {
   buildSdtPropertiesFromSpec,
   computeSdtVisualStyle,
@@ -33,6 +68,21 @@ import {
   evaluateSafeArithmetic,
   parseA1Range,
 } from '@yudaocode/univer-sheets';
+import {
+  compileSlidesWithDataset,
+  createDefaultSlideLayouts,
+  createElementsFromLayout,
+  findLayoutByTypeOrId,
+  type ISlideElement,
+  type ISlidePage,
+  type ISlideTextElement,
+  type ISlideTransition,
+  type ISlideUnitData,
+  SLIDE_SIZE_PRESETS,
+  SLIDE_THEME_PRESETS,
+  type SlideElementType,
+  syncTextAndParagraphs,
+} from '@yudaocode/univer-slides';
 import { createEmbedRegistry, type IEmbedRegistry } from './embed-manager';
 import {
   compareUnitSnapshots,
@@ -396,10 +446,270 @@ function applyPdfFormValuesToUnitInPlace(
   return filled;
 }
 
+export interface IBaseWorktreeRecordWrite {
+  tableId?: string;
+  recordId?: string;
+  cells: Record<string, BaseCellValue>;
+}
+
+export interface ISlideWorktreeElementWrite {
+  slideId?: string;
+  slideIndex?: number;
+  elementId?: string;
+  patch: Record<string, unknown>;
+}
+
+function resolveTargetBaseTable(
+  base: IBaseUnitData,
+  requestedTableId?: string
+): IBaseTable | undefined {
+  const tables = base.tables ?? {};
+  if (requestedTableId) {
+    return (
+      tables[requestedTableId] ??
+      Object.values(tables).find((t) => t?.id === requestedTableId || t?.name === requestedTableId)
+    );
+  }
+  const activeId = base.activeTableId || base.tableOrder?.[0] || Object.keys(tables)[0];
+  return activeId ? tables[activeId] : undefined;
+}
+
+function upsertBaseRecordInTable(
+  base: IBaseUnitData,
+  table: IBaseTable,
+  recordId: string | undefined,
+  cellsInput: Record<string, unknown>,
+  runAutomations = true
+): { recordId: string; action: 'inserted' | 'updated'; changedFieldIds: string[]; automationLogsCount: number } {
+  const now = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const existing = recordId ? table.records[recordId] : undefined;
+  const resolvedCells: Record<string, BaseCellValue> = existing ? { ...existing.cells } : {};
+  const previousCells: Record<string, BaseCellValue> = existing ? { ...existing.cells } : {};
+  const changedFieldIds: string[] = [];
+
+  for (const [k, v] of Object.entries(cellsInput)) {
+    const field =
+      table.fields[k] ?? Object.values(table.fields).find((f) => f?.name === k);
+    if (!field || isComputedBaseField(field.type)) continue;
+    resolvedCells[field.id] = v as BaseCellValue;
+    changedFieldIds.push(field.id);
+  }
+
+  let finalId: string;
+  let action: 'inserted' | 'updated';
+  if (existing) {
+    existing.cells = resolvedCells;
+    existing.lastModifiedTime = now;
+    finalId = existing.id;
+    action = 'updated';
+  } else {
+    finalId = recordId || `rec_${generateRandomId(6)}`;
+    const autoNum = table.nextAutoNumber ?? table.recordOrder.length + 1;
+    table.nextAutoNumber = autoNum + 1;
+    const created: IBaseRecord = {
+      id: finalId,
+      cells: resolvedCells,
+      createdTime: now,
+      lastModifiedTime: now,
+      autoNumber: autoNum,
+    };
+    table.records[finalId] = created;
+    if (!table.recordOrder.includes(finalId)) {
+      table.recordOrder.push(finalId);
+    }
+    action = 'inserted';
+  }
+
+  base.rev = (base.rev ?? 1) + 1;
+  let automationLogsCount = 0;
+  if (runAutomations && (base.automations?.length ?? 0) > 0) {
+    const autoRes = runBaseAutomationsInPlaceSync(base, {
+      trigger: action === 'inserted' ? 'recordCreated' : 'recordUpdated',
+      tableId: table.id,
+      recordId: finalId,
+      changedFieldIds,
+      ...(action === 'updated' ? { previousCells } : {}),
+    });
+    automationLogsCount = autoRes.logs.length;
+  }
+
+  return { recordId: finalId, action, changedFieldIds, automationLogsCount };
+}
+
+function buildDefaultSlideElement(
+  type: SlideElementType,
+  patch: Record<string, unknown>
+): ISlideElement {
+  const id = typeof patch.id === 'string' && patch.id ? patch.id : `el-${generateRandomId(6)}`;
+  const baseBox = {
+    id,
+    x: typeof patch.x === 'number' ? patch.x : 80,
+    y: typeof patch.y === 'number' ? patch.y : 120,
+    width: typeof patch.width === 'number' ? patch.width : 360,
+    height: typeof patch.height === 'number' ? patch.height : 120,
+  };
+
+  if (type === 'shape') {
+    return {
+      ...baseBox,
+      type: 'shape',
+      shapeType: 'roundRect',
+      fillColor: '#dbeafe',
+      strokeColor: '#2563eb',
+      strokeWidth: 2,
+      text: '',
+      ...(deepCloneSnapshot(patch) as Partial<ISlideElement>),
+      id,
+    } as ISlideElement;
+  }
+  if (type === 'table') {
+    return {
+      ...baseBox,
+      type: 'table',
+      rows: 2,
+      cols: 2,
+      colWidths: [180, 180],
+      rowHeights: [36, 36],
+      cells: [
+        [{ text: '列 1', bold: true }, { text: '列 2', bold: true }],
+        [{ text: '' }, { text: '' }],
+      ],
+      headerRow: true,
+      ...(deepCloneSnapshot(patch) as Partial<ISlideElement>),
+      id,
+    } as ISlideElement;
+  }
+  if (type === 'chart') {
+    return {
+      ...baseBox,
+      type: 'chart',
+      chartType: 'column',
+      categories: ['Q1', 'Q2', 'Q3', 'Q4'],
+      series: [{ name: '指标', values: [120, 160, 190, 240] }],
+      ...(deepCloneSnapshot(patch) as Partial<ISlideElement>),
+      id,
+    } as ISlideElement;
+  }
+  if (type === 'video' || type === 'audio') {
+    return {
+      ...baseBox,
+      type,
+      src: typeof patch.src === 'string' ? patch.src : '',
+      ...(deepCloneSnapshot(patch) as Partial<ISlideElement>),
+      id,
+    } as ISlideElement;
+  }
+
+  const textEl: ISlideTextElement = syncTextAndParagraphs({
+    ...baseBox,
+    type: 'text',
+    text: typeof patch.text === 'string' ? patch.text : '',
+    fontSize: typeof patch.fontSize === 'number' ? patch.fontSize : 18,
+    color: typeof patch.color === 'string' ? patch.color : '#0f172a',
+    ...(deepCloneSnapshot(patch) as Partial<ISlideTextElement>),
+    id,
+  });
+  return textEl;
+}
+
+function upsertSlideElementOnPage(
+  deck: ISlideUnitData,
+  slideIdOrIndex: string | number | undefined,
+  rawPatch: Record<string, unknown>
+): { slideId: string; elementId: string; action: 'added' | 'updated'; element: ISlideElement } {
+  const slideOrder = deck.slideOrder ?? Object.keys(deck.slides ?? {});
+  const resolvedSlideId =
+    typeof slideIdOrIndex === 'number'
+      ? slideOrder[slideIdOrIndex]
+      : typeof slideIdOrIndex === 'string' && slideIdOrIndex
+        ? slideIdOrIndex
+        : deck.activeSlideId || slideOrder[0];
+
+  const slide = resolvedSlideId ? deck.slides?.[resolvedSlideId] : undefined;
+  if (!slide || !resolvedSlideId) {
+    throw new Error(`Slide "${String(slideIdOrIndex ?? '')}" not found in deck.`);
+  }
+  slide.elements = slide.elements ?? {};
+  slide.elementOrder = slide.elementOrder ?? [];
+
+  const targetId = typeof rawPatch.id === 'string' ? rawPatch.id : undefined;
+  const existing = targetId ? slide.elements[targetId] : undefined;
+  let finalEl: ISlideElement;
+  if (existing) {
+    const merged = {
+      ...existing,
+      ...deepCloneSnapshot(rawPatch),
+      id: existing.id,
+    } as ISlideElement;
+    finalEl = merged.type === 'text' ? syncTextAndParagraphs(merged) : merged;
+  } else {
+    const elType = ((rawPatch.type as SlideElementType | undefined) ?? 'text') as SlideElementType;
+    finalEl = buildDefaultSlideElement(elType, rawPatch);
+  }
+
+  slide.elements[finalEl.id] = finalEl;
+  if (!slide.elementOrder.includes(finalEl.id)) {
+    slide.elementOrder.push(finalEl.id);
+  }
+  deck.rev = (deck.rev ?? 1) + 1;
+  return {
+    slideId: resolvedSlideId,
+    elementId: finalEl.id,
+    action: existing ? 'updated' : 'added',
+    element: deepCloneSnapshot(finalEl),
+  };
+}
+
+function upsertBoardElementsInPlace(
+  board: IBoardUnitData,
+  items: Array<Record<string, unknown>>
+): { elementIds: string[] } {
+  board.elements = board.elements ?? {};
+  board.elementOrder = board.elementOrder ?? [];
+  const elementIds: string[] = [];
+
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rawId = typeof raw.id === 'string' && raw.id ? raw.id : undefined;
+    const existing = rawId ? board.elements[rawId] : undefined;
+    let finalEl: IBoardElement;
+    if (existing) {
+      finalEl = {
+        ...existing,
+        ...deepCloneSnapshot(raw),
+        id: existing.id,
+      } as IBoardElement;
+    } else {
+      const elType = ((raw.type as BoardElementType | undefined) ?? 'sticky') as BoardElementType;
+      const defaults = createDefaultBoardElement(elType, {
+        x: typeof raw.x === 'number' ? raw.x : 120,
+        y: typeof raw.y === 'number' ? raw.y : 120,
+        ...(raw as Partial<IBoardElement>),
+      });
+      finalEl = {
+        ...defaults,
+        ...deepCloneSnapshot(raw),
+        id: rawId ?? defaults.id,
+      } as IBoardElement;
+    }
+    board.elements[finalEl.id] = finalEl;
+    if (!board.elementOrder.includes(finalEl.id)) {
+      board.elementOrder.push(finalEl.id);
+    }
+    elementIds.push(finalEl.id);
+  }
+
+  board.rev = (board.rev ?? 1) + 1;
+  return { elementIds };
+}
+
 export type UniverApiPackageName =
   | '@yudaocode/univer-sheets'
   | '@yudaocode/univer-docs'
   | '@yudaocode/univer-pdfs'
+  | '@yudaocode/univer-bases'
+  | '@yudaocode/univer-slides'
+  | '@yudaocode/univer-boards'
   | '@yudaocode/univer-runtime-bundle';
 
 export interface IUniverFacadeApiCatalogEntry {
@@ -707,6 +1017,106 @@ export const UNIVER_FACADE_API_CATALOG: ReadonlyArray<IUniverFacadeApiCatalogEnt
     description: 'Populates interactive PDF form elements by fieldKey/formFieldName and recalculates formulas.',
     tags: ['pdf', 'form', 'fill', 'values'],
   },
+  // @yudaocode/univer-bases
+  {
+    package: '@yudaocode/univer-bases',
+    owner: 'FUniver',
+    name: 'createBase',
+    signature: 'createBase(data?: Partial<IBaseUnitData>): FBase',
+    description:
+      'Creates a relational multi-dimensional table (Airtable/Notion-style Base) unit with 27 field types, 8 views, dashboards, and multi-step automations.',
+    tags: ['bases', 'airtable', 'database', 'table', 'kanban', 'gantt', 'list'],
+  },
+  {
+    package: '@yudaocode/univer-bases',
+    owner: 'Module',
+    name: 'queryBaseTableView',
+    signature:
+      'queryBaseTableView(unitData: IBaseUnitData, tableId?: string, viewId?: string, overrides?: IBaseViewQueryOverrides): IBaseViewQueryResult',
+    description:
+      'Evaluates relational links, rollups, lookups, formulas, filters, multi-sorts, group trees, and column summaries for a Base table view.',
+    tags: ['bases', 'query', 'view', 'filter', 'rollup', 'formula'],
+  },
+  {
+    package: '@yudaocode/univer-bases',
+    owner: 'Module',
+    name: 'executeBaseAutomations',
+    signature:
+      'executeBaseAutomations(unitData: IBaseUnitData, event: IBaseAutomationTriggerEvent, options?: IBaseAutomationExecutionOptions): Promise<IBaseAutomationExecutionResult>',
+    description:
+      'Executes multi-step Base automation rules (updateRecord, createLinkedRecord, ifElse, loopRecords, httpWebhook, notify) with recursion guard and execution logs.',
+    tags: ['bases', 'automation', 'workflow', 'webhook', 'trigger'],
+  },
+  {
+    package: '@yudaocode/univer-bases',
+    owner: 'Module',
+    name: 'syncBaseTables',
+    signature:
+      'syncBaseTables(sourceUnit: IBaseUnitData, sourceTableId: string, targetUnit: IBaseUnitData, targetTableId: string, mapping?: IBaseSyncMapping): { targetUnit: IBaseUnitData; inserted: number; updated: number }',
+    description:
+      'Synchronizes records across Base units (1-way, 2-way conflict-resolved, and multi-source aggregation) with field mapping.',
+    tags: ['bases', 'sync', 'cross-base', 'etl'],
+  },
+  // @yudaocode/univer-slides
+  {
+    package: '@yudaocode/univer-slides',
+    owner: 'FUniver',
+    name: 'createSlideDeck',
+    signature: 'createSlideDeck(data?: Partial<ISlideUnitData>): FSlideDeck',
+    description:
+      'Creates a 16:9/4:3/A4 presentation slide deck unit with masters, layouts, charts, SmartArt, Morph transitions, and PPTX/PDF/PNG export.',
+    tags: ['slides', 'pptx', 'presentation', 'deck', 'morph'],
+  },
+  {
+    package: '@yudaocode/univer-slides',
+    owner: 'Module',
+    name: 'compileSlidesWithDataset',
+    signature:
+      'compileSlidesWithDataset(snapshot: ISlideUnitData, datasets: Record<string, unknown>, options?: ICompileSlideTemplateOptions): ISlideUnitData',
+    description:
+      'Compiles ${...} scalar tokens, dynamic chart series, and #{...} detail tables with automatic overflow continuation slide pagination.',
+    tags: ['slides', 'dataset', 'template', 'compile', 'pagination'],
+  },
+  {
+    package: '@yudaocode/univer-slides',
+    owner: 'Module',
+    name: 'computeMorphInterpolatedSlide',
+    signature:
+      'computeMorphInterpolatedSlide(fromSlide: ISlidePage, toSlide: ISlidePage, progress: number): ISlidePage',
+    description:
+      'Computes smooth cross-slide Morph keyframe interpolation across !!morphName / element name / geometry, rotation, colors, and font sizes.',
+    tags: ['slides', 'morph', 'transition', 'animation', 'presenter'],
+  },
+  // @yudaocode/univer-boards
+  {
+    package: '@yudaocode/univer-boards',
+    owner: 'FUniver',
+    name: 'createBoard',
+    signature: 'createBoard(data?: Partial<IBoardUnitData>): FBoard',
+    description:
+      'Creates an infinite whiteboard unit supporting sticky notes, shapes, orthogonal/bezier connectors, mindmaps, bidirectional Mermaid, voting, and brainstorm reveal.',
+    tags: ['boards', 'whiteboard', 'canvas', 'mindmap', 'mermaid'],
+  },
+  {
+    package: '@yudaocode/univer-boards',
+    owner: 'Module',
+    name: 'parseMermaidToBoardElements',
+    signature:
+      'parseMermaidToBoardElements(code: string, options?: IParseMermaidOptions): { kind: MermaidDiagramKind; elements: IBoardElement[] }',
+    description:
+      'Parses Mermaid flowchart, sequenceDiagram, classDiagram, stateDiagram-v2, and mindmap syntax into positioned editable whiteboard elements.',
+    tags: ['boards', 'mermaid', 'diagram', 'flowchart', 'mindmap', 'import'],
+  },
+  {
+    package: '@yudaocode/univer-boards',
+    owner: 'Module',
+    name: 'importDeckOrPdfToBoardFrames',
+    signature:
+      'importDeckOrPdfToBoardFrames(board: IBoardUnitData, source: { type: "slides"; deck: ISlideUnitData } | { type: "pdf"; pdf: IPdfUnitData }, options?: IImportDocTilerOptions): IBoardUnitData',
+    description:
+      'Tiles multi-page Slides decks or PDF documents into organized grid frames on the infinite whiteboard canvas for workshop review.',
+    tags: ['boards', 'pdf', 'pptx', 'slides', 'tile', 'workshop'],
+  },
   // @yudaocode/univer-runtime-bundle
   {
     package: '@yudaocode/univer-runtime-bundle',
@@ -929,13 +1339,14 @@ function evaluateIntraSheetFormula(
 const MCP_TOOL_DEFINITIONS: IMcpToolDefinition[] = [
   {
     name: 'unit_list',
-    description: 'List all registered Excel, Word, and PDF units available to the agent.',
+    description:
+      'List all registered Excel, Word, PDF, Bases, Slides, and Boards units available to the agent.',
     inputSchema: {
       type: 'object',
       properties: {
         unitType: {
           type: 'string',
-          enum: ['excel', 'word', 'pdf'],
+          enum: ['excel', 'word', 'pdf', 'bases', 'slides', 'boards'],
           description: 'Optional product type filter.',
         },
       },
@@ -944,7 +1355,7 @@ const MCP_TOOL_DEFINITIONS: IMcpToolDefinition[] = [
   {
     name: 'unit_inspect_health',
     description:
-      'Inspect visual layout and formula health (formula errors, unexpanded placeholders, text clipping, unfilled required SDTs, out-of-bounds/overlapping PDF elements).',
+      'Inspect visual layout, relational integrity, and formula health across all 6 engines (Excel, Word, PDF, Bases, Slides, Boards).',
     inputSchema: {
       type: 'object',
       required: ['unitId'],
@@ -956,13 +1367,13 @@ const MCP_TOOL_DEFINITIONS: IMcpToolDefinition[] = [
   {
     name: 'unit_compare',
     description:
-      'Compare two unit snapshots (or two registered units) with optional scope and cursor pagination.',
+      'Compare two unit snapshots (or two registered units) across Excel, Word, PDF, Bases, Slides, and Boards with optional scope and cursor pagination.',
     inputSchema: {
       type: 'object',
       properties: {
         baseUnitId: { type: 'string' },
         targetUnitId: { type: 'string' },
-        unitType: { type: 'string', enum: ['excel', 'word', 'pdf'] },
+        unitType: { type: 'string', enum: ['excel', 'word', 'pdf', 'bases', 'slides', 'boards'] },
         baseSnapshot: { type: 'object' },
         targetSnapshot: { type: 'object' },
         scope: { type: 'string' },
@@ -1126,9 +1537,247 @@ const MCP_TOOL_DEFINITIONS: IMcpToolDefinition[] = [
     },
   },
   {
+    name: 'bases_list_tables',
+    description:
+      'List tables, fields, views, record counts, dashboards, and automation rules in a multi-dimensional Base unit.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'bases_add_field',
+    description:
+      'Add a new typed field (text, number, currency, singleSelect, link, lookup, rollup, formula, etc.) to a Base table.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId', 'name', 'type'],
+      properties: {
+        unitId: { type: 'string' },
+        tableId: { type: 'string' },
+        fieldId: { type: 'string' },
+        name: { type: 'string' },
+        type: { type: 'string' },
+        required: { type: 'boolean' },
+        config: { type: 'object' },
+      },
+    },
+  },
+  {
+    name: 'bases_query_records',
+    description:
+      'Query evaluated, filtered, sorted, and grouped records plus summary aggregations from a Base table/view.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+        tableId: { type: 'string' },
+        viewId: { type: 'string' },
+        searchQuery: { type: 'string' },
+        filters: { type: 'array' },
+        sorts: { type: 'array' },
+        limit: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'bases_upsert_record',
+    description:
+      'Insert a new record or update an existing record in a Base table (keyed by fieldId or field name) and run matching automations.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId', 'cells'],
+      properties: {
+        unitId: { type: 'string' },
+        tableId: { type: 'string' },
+        recordId: { type: 'string' },
+        cells: { type: 'object' },
+        runAutomations: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'bases_delete_records',
+    description: 'Delete one or more records by recordIds from a Base table.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId', 'recordIds'],
+      properties: {
+        unitId: { type: 'string' },
+        tableId: { type: 'string' },
+        recordIds: { type: 'array' },
+      },
+    },
+  },
+  {
+    name: 'bases_run_automation',
+    description:
+      'Trigger a multi-step automation rule or event on a Base unit and return execution logs and queued webhooks.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+        ruleId: { type: 'string' },
+        tableId: { type: 'string' },
+        recordId: { type: 'string' },
+        trigger: { type: 'string' },
+        webhookPayload: { type: 'object' },
+      },
+    },
+  },
+  {
+    name: 'slides_list_pages',
+    description:
+      'List slides, dimensions, theme, masters/layouts, transitions, speaker notes, and element counts in a Slides deck unit.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'slides_add_page',
+    description:
+      'Add a new slide page instantiated from a master layout to a Slides presentation unit.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+        slideId: { type: 'string' },
+        title: { type: 'string' },
+        layoutId: { type: 'string' },
+        speakerNotes: { type: 'string' },
+        transition: { type: 'object' },
+        insertIndex: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'slides_upsert_element',
+    description:
+      'Add or update a slide element (text, shape, table, chart, smartArt, codeBlock, video, audio, action, morphName) on a Slides page.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId', 'element'],
+      properties: {
+        unitId: { type: 'string' },
+        slideId: { type: 'string' },
+        slideIndex: { type: 'number' },
+        element: { type: 'object' },
+      },
+    },
+  },
+  {
+    name: 'slides_set_notes',
+    description: 'Update speaker notes and optional slide transition on a Slides page.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId', 'speakerNotes'],
+      properties: {
+        unitId: { type: 'string' },
+        slideId: { type: 'string' },
+        slideIndex: { type: 'number' },
+        speakerNotes: { type: 'string' },
+        transition: { type: 'object' },
+      },
+    },
+  },
+  {
+    name: 'slides_compile_dataset',
+    description:
+      'Compile ${...} scalar tokens, dynamic charts, and #{...} auto-paginated tables on a Slides deck unit.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId', 'datasets'],
+      properties: {
+        unitId: { type: 'string' },
+        datasets: { type: 'object' },
+        maxRowsPerSlide: { type: 'number' },
+        inPlace: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'boards_list_elements',
+    description:
+      'List infinite-canvas elements, frames, connectors, mindmap nodes, brainstorm status, and voting leaderboard on a Boards unit.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+        type: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'boards_import_mermaid',
+    description:
+      'Parse Mermaid diagram syntax (flowchart, sequenceDiagram, classDiagram, stateDiagram-v2, mindmap) into editable elements on a Boards unit.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId', 'mermaid'],
+      properties: {
+        unitId: { type: 'string' },
+        mermaid: { type: 'string' },
+        replaceExisting: { type: 'boolean' },
+        originX: { type: 'number' },
+        originY: { type: 'number' },
+      },
+    },
+  },
+  {
+    name: 'boards_export_mermaid',
+    description: 'Export a Boards unit (or selected elements) into clean Mermaid diagram syntax.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+        direction: { type: 'string', enum: ['TD', 'TB', 'LR', 'RL', 'BT'] },
+        elementIds: { type: 'array' },
+      },
+    },
+  },
+  {
+    name: 'boards_upsert_elements',
+    description:
+      'Add or update one or more whiteboard elements (sticky, shape, text, frame, connector, mindmap, table, entityCard, swimlane, chart) on a Boards unit.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId', 'elements'],
+      properties: {
+        unitId: { type: 'string' },
+        elements: { type: 'array' },
+      },
+    },
+  },
+  {
+    name: 'boards_layout_mindmap',
+    description:
+      'Auto-layout mindmap trees on a Boards unit using clean non-overlapping hierarchical spacing.',
+    inputSchema: {
+      type: 'object',
+      required: ['unitId'],
+      properties: {
+        unitId: { type: 'string' },
+        rootId: { type: 'string' },
+        direction: { type: 'string', enum: ['right', 'left', 'both'] },
+      },
+    },
+  },
+  {
     name: 'univer_find_api',
     description:
-      'Search the offline catalog of @yudaocode/univer-sheets, @yudaocode/univer-docs, @yudaocode/univer-pdfs, and @yudaocode/univer-runtime-bundle Facade & SDK APIs.',
+      'Search the offline catalog of @yudaocode/univer-sheets, docs, pdfs, bases, slides, boards, and runtime-bundle Facade & SDK APIs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1139,6 +1788,9 @@ const MCP_TOOL_DEFINITIONS: IMcpToolDefinition[] = [
             '@yudaocode/univer-sheets',
             '@yudaocode/univer-docs',
             '@yudaocode/univer-pdfs',
+            '@yudaocode/univer-bases',
+            '@yudaocode/univer-slides',
+            '@yudaocode/univer-boards',
             '@yudaocode/univer-runtime-bundle',
           ],
         },
@@ -1149,7 +1801,7 @@ const MCP_TOOL_DEFINITIONS: IMcpToolDefinition[] = [
   {
     name: 'worktree_create_and_commit',
     description:
-      'Create an isolated draft worktree from a trunk unit (or commit onto an existing worktree) without modifying trunk.',
+      'Create an isolated draft worktree from a trunk unit (or commit onto an existing worktree) across all 6 engines without modifying trunk.',
     inputSchema: {
       type: 'object',
       required: ['unitId'],
@@ -1170,6 +1822,20 @@ const MCP_TOOL_DEFINITIONS: IMcpToolDefinition[] = [
         pdfFormValues: {
           type: 'object',
           description: 'Map of PDF form fieldKey/elementId to string or boolean value.',
+        },
+        baseRecordWrites: {
+          type: 'array',
+          description:
+            'Array of { tableId?, recordId?, cells } record inserts/updates applied to a Bases worktree draft.',
+        },
+        slideElementWrites: {
+          type: 'array',
+          description:
+            'Array of { slideId?, slideIndex?, elementId?, patch } element updates applied to a Slides worktree draft.',
+        },
+        boardElementWrites: {
+          type: 'array',
+          description: 'Array of whiteboard element payloads upserted onto a Boards worktree draft.',
         },
         markReady: { type: 'boolean' },
       },
@@ -2004,6 +2670,575 @@ export function createUniverAgentTooling(
             });
           }
 
+          case 'bases_list_tables': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'bases') {
+              return errResult(`Bases unit "${unitId}" not found.`);
+            }
+            const base = unit.snapshot as IBaseUnitData;
+            const tableOrder = base.tableOrder ?? Object.keys(base.tables ?? {});
+            const tables = tableOrder
+              .map((tid) => base.tables?.[tid])
+              .filter((t): t is IBaseTable => Boolean(t))
+              .map((t) => ({
+                id: t.id,
+                name: t.name,
+                primaryFieldId: t.primaryFieldId,
+                recordCount: t.recordOrder?.length ?? Object.keys(t.records ?? {}).length,
+                fields: (t.fieldOrder ?? Object.keys(t.fields ?? {}))
+                  .map((fid) => t.fields?.[fid])
+                  .filter((f): f is IBaseField => Boolean(f))
+                  .map((f) => ({
+                    id: f.id,
+                    name: f.name,
+                    type: f.type,
+                    isPrimary: Boolean(f.isPrimary),
+                    required: Boolean(f.required),
+                    config: f.config ? deepCloneSnapshot(f.config) : undefined,
+                  })),
+                views: (t.viewOrder ?? Object.keys(t.views ?? {}))
+                  .map((vid) => t.views?.[vid])
+                  .filter(Boolean)
+                  .map((v) => ({ id: v.id, name: v.name, type: v.type })),
+              }));
+            return okResult({
+              unitId,
+              name: base.name,
+              activeTableId: base.activeTableId,
+              tableCount: tables.length,
+              tables,
+              dashboardCount: base.dashboards?.length ?? 0,
+              automationCount: base.automations?.length ?? 0,
+            });
+          }
+
+          case 'bases_add_field': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'bases') {
+              return errResult(`Bases unit "${unitId}" not found.`);
+            }
+            const fieldName = String(args.name ?? '').trim();
+            const fieldType = String(args.type ?? 'text') as BaseFieldType;
+            if (!fieldName) {
+              return errResult('bases_add_field requires a non-empty field name.');
+            }
+            const base = deepCloneSnapshot(unit.snapshot as IBaseUnitData);
+            const table = resolveTargetBaseTable(
+              base,
+              args.tableId ? String(args.tableId) : undefined
+            );
+            if (!table) {
+              return errResult(`Target table not found in Bases unit "${unitId}".`);
+            }
+            const fieldId =
+              (typeof args.fieldId === 'string' && args.fieldId.trim()) ||
+              `fld_${generateRandomId(6)}`;
+            const newField: IBaseField = {
+              id: fieldId,
+              name: fieldName,
+              type: fieldType,
+              required: Boolean(args.required),
+              ...(args.config && typeof args.config === 'object'
+                ? { config: deepCloneSnapshot(args.config as IBaseFieldConfig) }
+                : {}),
+            };
+            table.fields[fieldId] = newField;
+            if (!table.fieldOrder.includes(fieldId)) {
+              table.fieldOrder.push(fieldId);
+            }
+            base.rev = (base.rev ?? 1) + 1;
+            unit.snapshot = base;
+            syncUpdatedUnit(unit);
+            return okResult({
+              unitId,
+              tableId: table.id,
+              field: deepCloneSnapshot(newField),
+            });
+          }
+
+          case 'bases_query_records': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'bases') {
+              return errResult(`Bases unit "${unitId}" not found.`);
+            }
+            const base = unit.snapshot as IBaseUnitData;
+            const table = resolveTargetBaseTable(
+              base,
+              args.tableId ? String(args.tableId) : undefined
+            );
+            if (!table) {
+              return errResult(`Target table not found in Bases unit "${unitId}".`);
+            }
+            const q = queryBaseTableView(
+              base,
+              table.id,
+              args.viewId ? String(args.viewId) : undefined,
+              {
+                ...(args.searchQuery !== undefined ? { searchQuery: String(args.searchQuery) } : {}),
+                ...(Array.isArray(args.filters) ? { filters: args.filters as IBaseFilterRule[] } : {}),
+                ...(Array.isArray(args.sorts) ? { sorts: args.sorts as IBaseSortRule[] } : {}),
+              }
+            );
+            const limit =
+              typeof args.limit === 'number' && args.limit > 0
+                ? Math.floor(args.limit)
+                : q.rows.length;
+            const rows = q.rows.slice(0, limit).map((r) => ({
+              recordId: r.recordId,
+              values: deepCloneSnapshot(r.values),
+              displayValues: deepCloneSnapshot(r.displayValues),
+              rowColor: r.rowColor,
+            }));
+            return okResult({
+              unitId,
+              tableId: q.table.id,
+              viewId: q.view.id,
+              viewType: q.view.type,
+              totalRecordCount: q.totalRecordCount,
+              filteredRecordCount: q.filteredRecordCount,
+              fields: q.visibleFields.map((f) => ({ id: f.id, name: f.name, type: f.type })),
+              rows,
+              summaryByField: deepCloneSnapshot(q.summaryByField),
+            });
+          }
+
+          case 'bases_upsert_record': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'bases') {
+              return errResult(`Bases unit "${unitId}" not found.`);
+            }
+            const cells = args.cells as Record<string, unknown> | undefined;
+            if (!cells || typeof cells !== 'object') {
+              return errResult('bases_upsert_record requires a cells object.');
+            }
+            const base = deepCloneSnapshot(unit.snapshot as IBaseUnitData);
+            const table = resolveTargetBaseTable(
+              base,
+              args.tableId ? String(args.tableId) : undefined
+            );
+            if (!table) {
+              return errResult(`Target table not found in Bases unit "${unitId}".`);
+            }
+            const upsertRes = upsertBaseRecordInTable(
+              base,
+              table,
+              args.recordId ? String(args.recordId) : undefined,
+              cells,
+              args.runAutomations !== false
+            );
+            unit.snapshot = base;
+            syncUpdatedUnit(unit);
+            return okResult({
+              unitId,
+              tableId: table.id,
+              ...upsertRes,
+              record: deepCloneSnapshot(table.records[upsertRes.recordId]),
+            });
+          }
+
+          case 'bases_delete_records': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'bases') {
+              return errResult(`Bases unit "${unitId}" not found.`);
+            }
+            const recordIds = Array.isArray(args.recordIds) ? args.recordIds.map(String) : [];
+            if (recordIds.length === 0) {
+              return errResult('bases_delete_records requires a non-empty recordIds array.');
+            }
+            const base = deepCloneSnapshot(unit.snapshot as IBaseUnitData);
+            const table = resolveTargetBaseTable(
+              base,
+              args.tableId ? String(args.tableId) : undefined
+            );
+            if (!table) {
+              return errResult(`Target table not found in Bases unit "${unitId}".`);
+            }
+            const idSet = new Set(recordIds);
+            let deletedCount = 0;
+            for (const rid of idSet) {
+              if (table.records[rid]) {
+                delete table.records[rid];
+                deletedCount += 1;
+              }
+            }
+            table.recordOrder = table.recordOrder.filter((rid) => !idSet.has(rid));
+            base.rev = (base.rev ?? 1) + 1;
+            unit.snapshot = base;
+            syncUpdatedUnit(unit);
+            return okResult({
+              unitId,
+              tableId: table.id,
+              deletedCount,
+              remainingCount: table.recordOrder.length,
+            });
+          }
+
+          case 'bases_run_automation': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'bases') {
+              return errResult(`Bases unit "${unitId}" not found.`);
+            }
+            const base = deepCloneSnapshot(unit.snapshot as IBaseUnitData);
+            const ruleId = args.ruleId ? String(args.ruleId) : undefined;
+            const matchedRule = ruleId
+              ? base.automations?.find((r) => r.id === ruleId)
+              : base.automations?.[0];
+            const table = resolveTargetBaseTable(
+              base,
+              args.tableId ? String(args.tableId) : matchedRule?.tableId
+            );
+            if (!table) {
+              return errResult(`Target table not found for automation in "${unitId}".`);
+            }
+            const recordId = args.recordId
+              ? String(args.recordId)
+              : table.recordOrder?.[0];
+            const trigger = (args.trigger ??
+              (ruleId ? 'manual' : matchedRule?.trigger ?? 'manual')) as
+              | BaseAutomationTriggerType
+              | 'manual';
+            const execRes = runBaseAutomationsInPlaceSync(base, {
+              trigger,
+              tableId: table.id,
+              recordId,
+              ruleId,
+              webhookPayload: args.webhookPayload,
+            });
+            base.rev = (base.rev ?? 1) + 1;
+            unit.snapshot = base;
+            syncUpdatedUnit(unit);
+            return okResult({
+              unitId,
+              executedRuleIds: execRes.executedRuleIds,
+              logs: deepCloneSnapshot(execRes.logs),
+              queuedWebhooks: deepCloneSnapshot(execRes.queuedWebhooks),
+            });
+          }
+
+          case 'slides_list_pages': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'slides') {
+              return errResult(`Slides unit "${unitId}" not found.`);
+            }
+            const deck = unit.snapshot as ISlideUnitData;
+            const slideOrder = deck.slideOrder ?? Object.keys(deck.slides ?? {});
+            const slides = slideOrder
+              .map((sid, idx) => {
+                const s = deck.slides?.[sid];
+                if (!s) return null;
+                return {
+                  index: idx,
+                  id: s.id,
+                  title: s.title,
+                  layoutId: s.layoutId,
+                  hidden: Boolean(s.hidden),
+                  transition: s.transition ? deepCloneSnapshot(s.transition) : undefined,
+                  speakerNotes: s.speakerNotes ?? '',
+                  elementCount: s.elementOrder?.length ?? Object.keys(s.elements ?? {}).length,
+                };
+              })
+              .filter(Boolean);
+            return okResult({
+              unitId,
+              name: deck.name,
+              slideSize: deepCloneSnapshot(deck.slideSize),
+              themeName: deck.theme?.name,
+              masterCount: deck.masters?.length ?? 0,
+              layoutCount: deck.layouts?.length ?? 0,
+              slideCount: slides.length,
+              slides,
+            });
+          }
+
+          case 'slides_add_page': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'slides') {
+              return errResult(`Slides unit "${unitId}" not found.`);
+            }
+            const deck = deepCloneSnapshot(unit.snapshot as ISlideUnitData);
+            const layouts = deck.layouts?.length ? deck.layouts : createDefaultSlideLayouts();
+            const layout = findLayoutByTypeOrId(
+              layouts,
+              args.layoutId ? String(args.layoutId) : undefined
+            );
+            const theme = deck.theme ?? SLIDE_THEME_PRESETS[0];
+            const slideSize = deck.slideSize ?? SLIDE_SIZE_PRESETS['16:9'];
+            const built = createElementsFromLayout(layout, theme, slideSize);
+            const slideId =
+              (typeof args.slideId === 'string' && args.slideId.trim()) ||
+              `slide-${generateRandomId(6)}`;
+            const title =
+              typeof args.title === 'string' && args.title.trim()
+                ? args.title.trim()
+                : `幻灯片 ${(deck.slideOrder?.length ?? 0) + 1}`;
+            for (const el of Object.values(built.elements)) {
+              if (el.type === 'text' && el.placeholderRole === 'title' && args.title) {
+                el.text = title;
+                delete el.paragraphs;
+                built.elements[el.id] = syncTextAndParagraphs(el);
+              }
+            }
+            const newSlide: ISlidePage = {
+              id: slideId,
+              title,
+              layoutId: layout.id,
+              speakerNotes: typeof args.speakerNotes === 'string' ? args.speakerNotes : '',
+              ...(args.transition && typeof args.transition === 'object'
+                ? { transition: deepCloneSnapshot(args.transition as ISlideTransition) }
+                : {}),
+              animations: [],
+              elementOrder: built.elementOrder,
+              elements: built.elements,
+            };
+            deck.slides = deck.slides ?? {};
+            deck.slideOrder = deck.slideOrder ?? [];
+            deck.slides[slideId] = newSlide;
+            if (
+              typeof args.insertIndex === 'number' &&
+              args.insertIndex >= 0 &&
+              args.insertIndex <= deck.slideOrder.length
+            ) {
+              deck.slideOrder.splice(args.insertIndex, 0, slideId);
+            } else {
+              deck.slideOrder.push(slideId);
+            }
+            deck.activeSlideId = slideId;
+            deck.rev = (deck.rev ?? 1) + 1;
+            unit.snapshot = deck;
+            syncUpdatedUnit(unit);
+            return okResult({
+              unitId,
+              slideId,
+              slideCount: deck.slideOrder.length,
+              slide: deepCloneSnapshot(newSlide),
+            });
+          }
+
+          case 'slides_upsert_element': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'slides') {
+              return errResult(`Slides unit "${unitId}" not found.`);
+            }
+            const rawEl = args.element as Record<string, unknown> | undefined;
+            if (!rawEl || typeof rawEl !== 'object') {
+              return errResult('slides_upsert_element requires an element object.');
+            }
+            const deck = deepCloneSnapshot(unit.snapshot as ISlideUnitData);
+            const slideSelector =
+              args.slideId !== undefined
+                ? String(args.slideId)
+                : typeof args.slideIndex === 'number'
+                  ? args.slideIndex
+                  : undefined;
+            const res = upsertSlideElementOnPage(deck, slideSelector, rawEl);
+            unit.snapshot = deck;
+            syncUpdatedUnit(unit);
+            return okResult({ unitId, ...res });
+          }
+
+          case 'slides_set_notes': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'slides') {
+              return errResult(`Slides unit "${unitId}" not found.`);
+            }
+            const deck = deepCloneSnapshot(unit.snapshot as ISlideUnitData);
+            const slideOrder = deck.slideOrder ?? Object.keys(deck.slides ?? {});
+            const targetSlideId =
+              args.slideId !== undefined
+                ? String(args.slideId)
+                : typeof args.slideIndex === 'number'
+                  ? slideOrder[args.slideIndex]
+                  : deck.activeSlideId || slideOrder[0];
+            const slide = targetSlideId ? deck.slides?.[targetSlideId] : undefined;
+            if (!slide || !targetSlideId) {
+              return errResult('Target slide not found in Slides unit.');
+            }
+            slide.speakerNotes = String(args.speakerNotes ?? '');
+            if (args.transition && typeof args.transition === 'object') {
+              slide.transition = deepCloneSnapshot(args.transition as ISlideTransition);
+            }
+            deck.rev = (deck.rev ?? 1) + 1;
+            unit.snapshot = deck;
+            syncUpdatedUnit(unit);
+            return okResult({
+              unitId,
+              slideId: targetSlideId,
+              speakerNotes: slide.speakerNotes,
+              transition: slide.transition ? deepCloneSnapshot(slide.transition) : undefined,
+            });
+          }
+
+          case 'slides_compile_dataset': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'slides') {
+              return errResult(`Slides unit "${unitId}" not found.`);
+            }
+            const datasets = (args.datasets ?? {}) as Record<string, unknown>;
+            const compiled = compileSlidesWithDataset(unit.snapshot as ISlideUnitData, datasets, {
+              ...(typeof args.maxRowsPerSlide === 'number'
+                ? { maxRowsPerSlide: args.maxRowsPerSlide }
+                : {}),
+            });
+            if (args.inPlace !== false) {
+              unit.snapshot = compiled;
+              syncUpdatedUnit(unit);
+            }
+            return okResult({
+              unitId,
+              slideCount: compiled.slideOrder.length,
+              slideOrder: [...compiled.slideOrder],
+              inPlace: args.inPlace !== false,
+            });
+          }
+
+          case 'boards_list_elements': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'boards') {
+              return errResult(`Boards unit "${unitId}" not found.`);
+            }
+            const board = unit.snapshot as IBoardUnitData;
+            const typeFilter = args.type ? String(args.type) : undefined;
+            const order = board.elementOrder ?? Object.keys(board.elements ?? {});
+            const elements = order
+              .map((eid) => board.elements?.[eid])
+              .filter((el): el is IBoardElement => Boolean(el) && (!typeFilter || el.type === typeFilter))
+              .map((el) => deepCloneSnapshot(el));
+            return okResult({
+              unitId,
+              name: board.name,
+              elementCount: elements.length,
+              elements,
+              brainstorm: board.brainstorm ? deepCloneSnapshot(board.brainstorm) : undefined,
+              votingLeaderboard: board.votingSession
+                ? computeBoardVotingLeaderboard(board)
+                : [],
+            });
+          }
+
+          case 'boards_import_mermaid': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'boards') {
+              return errResult(`Boards unit "${unitId}" not found.`);
+            }
+            const code = String(args.mermaid ?? '').trim();
+            if (!code) {
+              return errResult('boards_import_mermaid requires non-empty mermaid diagram text.');
+            }
+            const parsedElements = parseMermaidToBoardElements(code, {
+              originX: typeof args.originX === 'number' ? args.originX : 100,
+              originY: typeof args.originY === 'number' ? args.originY : 100,
+            });
+            const diagramKind = detectMermaidDiagramType(code);
+            const board = deepCloneSnapshot(unit.snapshot as IBoardUnitData);
+            if (args.replaceExisting === true) {
+              board.elements = {};
+              board.elementOrder = [];
+            } else {
+              board.elements = board.elements ?? {};
+              board.elementOrder = board.elementOrder ?? [];
+            }
+            for (const el of parsedElements) {
+              board.elements[el.id] = el;
+              if (!board.elementOrder.includes(el.id)) {
+                board.elementOrder.push(el.id);
+              }
+            }
+            board.rev = (board.rev ?? 1) + 1;
+            unit.snapshot = board;
+            syncUpdatedUnit(unit);
+            return okResult({
+              unitId,
+              diagramKind,
+              importedCount: parsedElements.length,
+              elementIds: parsedElements.map((e) => e.id),
+            });
+          }
+
+          case 'boards_export_mermaid': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'boards') {
+              return errResult(`Boards unit "${unitId}" not found.`);
+            }
+            const board = unit.snapshot as IBoardUnitData;
+            const mermaid = exportBoardToMermaid(board, {
+              ...(args.direction ? { direction: String(args.direction) as FlowchartDirection } : {}),
+              ...(Array.isArray(args.elementIds)
+                ? { elementIds: args.elementIds.map(String) }
+                : {}),
+            });
+            return okResult({ unitId, mermaid });
+          }
+
+          case 'boards_upsert_elements': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'boards') {
+              return errResult(`Boards unit "${unitId}" not found.`);
+            }
+            if (!Array.isArray(args.elements) || args.elements.length === 0) {
+              return errResult('boards_upsert_elements requires a non-empty elements array.');
+            }
+            const board = deepCloneSnapshot(unit.snapshot as IBoardUnitData);
+            const { elementIds } = upsertBoardElementsInPlace(
+              board,
+              args.elements as Array<Record<string, unknown>>
+            );
+            unit.snapshot = board;
+            syncUpdatedUnit(unit);
+            return okResult({
+              unitId,
+              updatedCount: elementIds.length,
+              elementIds,
+            });
+          }
+
+          case 'boards_layout_mindmap': {
+            const unitId = String(args.unitId ?? '');
+            const unit = units.get(unitId);
+            if (!unit || unit.unitType !== 'boards') {
+              return errResult(`Boards unit "${unitId}" not found.`);
+            }
+            const board = deepCloneSnapshot(unit.snapshot as IBoardUnitData);
+            const targetRootId = args.rootId ? String(args.rootId) : undefined;
+            if (args.direction) {
+              const dir = String(args.direction) as BoardMindmapDirection;
+              for (const el of Object.values(board.elements ?? {})) {
+                if (
+                  el?.type === 'mindmap' &&
+                  !el.parentId &&
+                  (!targetRootId || el.id === targetRootId)
+                ) {
+                  el.direction = dir;
+                }
+              }
+            }
+            board.elements = layoutBoardMindmap(board.elements ?? {}, targetRootId);
+            board.rev = (board.rev ?? 1) + 1;
+            unit.snapshot = board;
+            syncUpdatedUnit(unit);
+            const mindmapCount = Object.values(board.elements).filter(
+              (el) => el?.type === 'mindmap'
+            ).length;
+            return okResult({
+              unitId,
+              mindmapNodeCount: mindmapCount,
+            });
+          }
+
           case 'univer_find_api': {
             const results = searchUniverApiCatalog({
               query: args.query ? String(args.query) : undefined,
@@ -2075,13 +3310,41 @@ export function createUniverAgentTooling(
                 args.pdfFormValues as Record<string, string | boolean>
               );
             }
+            if (Array.isArray(args.baseRecordWrites) && unit.unitType === 'bases') {
+              const baseDraft = nextDraft as IBaseUnitData;
+              for (const w of args.baseRecordWrites as IBaseWorktreeRecordWrite[]) {
+                if (!w || typeof w !== 'object' || !w.cells) continue;
+                const tbl = resolveTargetBaseTable(baseDraft, w.tableId);
+                if (tbl) {
+                  upsertBaseRecordInTable(baseDraft, tbl, w.recordId, w.cells, true);
+                }
+              }
+            }
+            if (Array.isArray(args.slideElementWrites) && unit.unitType === 'slides') {
+              const slideDraft = nextDraft as ISlideUnitData;
+              for (const w of args.slideElementWrites as ISlideWorktreeElementWrite[]) {
+                if (!w || typeof w !== 'object' || !w.patch) continue;
+                const selector = w.slideId ?? w.slideIndex;
+                const patch = w.elementId ? { ...w.patch, id: w.elementId } : w.patch;
+                upsertSlideElementOnPage(slideDraft, selector, patch);
+              }
+            }
+            if (Array.isArray(args.boardElementWrites) && unit.unitType === 'boards') {
+              upsertBoardElementsInPlace(
+                nextDraft as IBoardUnitData,
+                args.boardElementWrites as Array<Record<string, unknown>>
+              );
+            }
 
             if (
               args.snapshot ||
               args.cellWrites ||
               args.sdtValues ||
               args.pdfElementWrites ||
-              args.pdfFormValues
+              args.pdfFormValues ||
+              args.baseRecordWrites ||
+              args.slideElementWrites ||
+              args.boardElementWrites
             ) {
               wtRecord = worktreeManager.commit(
                 wtRecord.id,

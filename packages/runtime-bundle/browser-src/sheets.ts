@@ -41,6 +41,7 @@ import {
   ApplyImportedWorkbookDataCommand,
   BindSheetCellDatasetCommand,
   compileWorkbookWithDataset,
+  exportOdsBytes,
   exportSheetPrintHtml,
   exportSheetToDocxBytes,
   exportWorkbookToLegacyXlsBytes,
@@ -48,20 +49,26 @@ import {
   exportWorksheetCsv,
   exportXlsxBytes,
   exportXlsxBytesWithReport,
+  importOdsBytes,
   inspectWorkbookExportCapabilities,
+  type IOneVariableDataTableOptions,
   type ISheetAllWorksheetsPaginationResult,
   type ISheetCellYudaoMeta,
   type ISheetIoAdapter,
   type INormalizedWorkbookPrintConfig,
   ISheetIoService,
   ISheetTemplateService,
+  type ITwoVariableDataTableOptions,
   type IXlsxAnchorCell,
   type IXlsxCellAnchorPoint,
   type IXlsxExportOptions,
   type IXlsxExportReport,
   type IXlsxExportWarning,
   type IXlsxFidelityDeclaration,
+  type IXlsxImportOptions,
   type IXlsxSheetGeometry,
+  evaluateOneVariableDataTable,
+  evaluateTwoVariableDataTable,
   normalizeWorkbookPrintConfig,
   paginateAllWorksheets,
   paginateWorkbookSnapshot,
@@ -160,11 +167,30 @@ export const io = {
     exportXlsxBytes(snapshot, options),
   encodeXlsxWithReport: (snapshot: IWorkbookData, options?: IXlsxExportOptions) =>
     exportXlsxBytesWithReport(snapshot, options),
-  decodeXlsx: async (bytes: Uint8Array | ArrayBuffer, name?: string) => {
+  decodeXlsx: async (
+    bytes: Uint8Array | ArrayBuffer,
+    nameOrOptions?: string | IXlsxImportOptions
+  ) => {
     const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-    const report = await parseXlsxBytesWithReport(u8, name);
+    const name = typeof nameOrOptions === 'string' ? nameOrOptions : undefined;
+    const opts =
+      nameOrOptions && typeof nameOrOptions === 'object' ? nameOrOptions : undefined;
+    const report = await parseXlsxBytesWithReport(u8, name, opts);
     return { snapshot: report.workbookData, warnings: report.warnings ?? [] };
   },
+  encodeOds: (snapshot: IWorkbookData) => exportOdsBytes(snapshot),
+  decodeOds: (bytes: Uint8Array | ArrayBuffer) => {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    return importOdsBytes(u8);
+  },
+  evaluateOneVariableDataTable: (
+    snapshot: IWorkbookData,
+    options: IOneVariableDataTableOptions
+  ) => evaluateOneVariableDataTable(snapshot, options),
+  evaluateTwoVariableDataTable: (
+    snapshot: IWorkbookData,
+    options: ITwoVariableDataTableOptions
+  ) => evaluateTwoVariableDataTable(snapshot, options),
   inspectXlsx: (snapshot: IWorkbookData) => inspectWorkbookExportCapabilities(snapshot),
   xlsxFidelity: XLSX_FIDELITY_DECLARATION,
   encodeCsv: (snapshot: IWorkbookData) => exportWorksheetCsv(snapshot),

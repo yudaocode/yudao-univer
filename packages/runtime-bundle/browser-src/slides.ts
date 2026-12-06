@@ -9,17 +9,23 @@ import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import '@univerjs/ui/facade';
 import {
   compileSlidesWithDataset,
+  computeMorphInterpolatedSlide,
   createDefaultSlideUnitData,
+  exportAllSlidesToImages,
   exportPptxBytes,
+  exportSlidePageToDataUrl,
   exportSlidesToPdfBytes,
   type ICompileSlideTemplateOptions,
   importPptxBytes,
   type IPptxExportOptions,
   type IPptxImportOptions,
+  type ISlideImageExportOptions,
   type ISlideIoAdapter,
   ISlideIoService,
+  type ISlidePage,
   type ISlidePdfExportOptions,
   type ISlideUnitData,
+  matchMorphSlidePairs,
   ReplaceSlideSnapshotCommand,
   UNIVER_SLIDE_SCHEMA,
   UniverSlidesPlugin,
@@ -113,6 +119,19 @@ export const io = {
     datasets: Record<string, unknown>,
     options?: ICompileSlideTemplateOptions
   ): ISlideUnitData => compileSlidesWithDataset(snapshot, datasets, options),
+  encodeSlideImage: (
+    snapshot: ISlideUnitData,
+    slideId: string,
+    options?: ISlideImageExportOptions
+  ) => exportSlidePageToDataUrl(snapshot, slideId, options),
+  encodeAllSlideImages: (
+    snapshot: ISlideUnitData,
+    options?: ISlideImageExportOptions
+  ) => exportAllSlidesToImages(snapshot, options),
+  matchMorphPairs: (fromSlide: ISlidePage, toSlide: ISlidePage) =>
+    matchMorphSlidePairs(fromSlide, toSlide),
+  computeMorphSlide: (fromSlide: ISlidePage, toSlide: ISlidePage, progress: number) =>
+    computeMorphInterpolatedSlide(fromSlide, toSlide, progress),
 };
 
 export interface IBrowserSlidesMountOptions extends ICommandGuardOptions {

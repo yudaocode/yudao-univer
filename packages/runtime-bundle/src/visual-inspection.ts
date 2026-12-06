@@ -7,6 +7,20 @@ import type {
   IWorksheetData,
   Nullable,
 } from '@univerjs/core';
+import {
+  formatBaseCellValue,
+  type IBaseUnitData,
+  isCellValueEmpty,
+  isComputedBaseField,
+  resolveBaseCellValue,
+} from '@yudaocode/univer-bases';
+import {
+  type IBoardConnectorElement,
+  type IBoardElement,
+  type IBoardMindmapElement,
+  type IBoardUnitData,
+  isMindmapNodeCollapsedHidden,
+} from '@yudaocode/univer-boards';
 import { listDocSdtControls, listDocTables } from '@yudaocode/univer-docs';
 import {
   type IPdfBarcodeElement,
@@ -22,6 +36,13 @@ import {
   computeGs1Mod10CheckDigit,
   extractCellPlaceholders,
 } from '@yudaocode/univer-sheets';
+import type {
+  ISlideElement,
+  ISlideSmartArtItem,
+  ISlideTableElement,
+  ISlideTextElement,
+  ISlideUnitData,
+} from '@yudaocode/univer-slides';
 import { isSheetCellNonEmpty } from './history-compare';
 import type { DesignerType } from './types';
 
@@ -38,7 +59,9 @@ export type VisualHealthIssueCode =
   | 'DUPLICATE_FORM_FIELD_KEY'
   | 'OUT_OF_PAGE_BOUNDS'
   | 'OVERLAPPING_ELEMENTS'
-  | 'TINY_FONT_SIZE';
+  | 'TINY_FONT_SIZE'
+  | 'BROKEN_RELATIONAL_REF'
+  | 'DANGLING_CONNECTOR_REF';
 
 export interface IPdfElementAABB {
   left: number;
@@ -58,6 +81,9 @@ export interface IVisualHealthIssueLocation {
   controlId?: string;
   tableId?: string;
   pageId?: string;
+  slideId?: string;
+  viewId?: string;
+  recordId?: string;
   elementId?: string;
   otherElementId?: string;
   fieldKey?: string;
@@ -804,8 +830,470 @@ function inspectPdfHealth(pdf: Partial<IPdfUnitData>): IVisualHealthIssue[] {
   return issues;
 }
 
+function inspectBasesHealth(base: Partial<IBaseUnitData>): IVisualHealthIssue[] {
+  const issues: IVisualHealthIssue[] = [];
+  const tables = base?.tables ?? {};
+  const fullBase = base as IBaseUnitData;
+
+  for (const [tKey, table] of Object.entries(tables)) {
+    if (!table) continue;
+    const tableId = table.id ?? tKey;
+    const fields = table.fields ?? {};
+    const fieldIds = table.fieldOrder?.length ? table.fieldOrder : Object.keys(fields);
+
+    // 1. Audit relational & formula field configurations
+    for (const fid of fieldIds) {
+      const field = fields[fid];
+      if (!field) continue;
+
+      if (field.type === 'link') {
+        const linkedTableId = field.config?.linkedTableId;
+        if (!linkedTableId || !tables[linkedTableId]) {
+          issues.push({
+            code: 'BROKEN_RELATIONAL_REF',
+            severity: 'error',
+            unitType: 'bases',
+            message: `Link field "${field.name}" (${field.id}) in table "${table.name}" references missing target table "${linkedTableId ?? ''}".`,
+            location: { tableId, fieldKey: field.id },
+          });
+        } else if (
+          field.config?.symmetricFieldId &&
+          !tables[linkedTableId]?.fields?.[field.config.symmetricFieldId]
+        ) {
+          issues.push({
+            code: 'BROKEN_RELATIONAL_REF',
+            severity: 'error',
+            unitType: 'bases',
+            message: `Link field "${field.name}" (${field.id}) references missing symmetric field "${field.config.symmetricFieldId}" in table "${linkedTableId}".`,
+            location: { tableId, fieldKey: field.id },
+          });
+        }
+      } else if (field.type === 'lookup' || field.type === 'rollup' || field.type === 'count') {
+        const linkFieldId = field.config?.linkFieldId;
+        const linkField = linkFieldId ? fields[linkFieldId] : undefined;
+        if (!linkField || linkField.type !== 'link') {
+          issues.push({
+            code: 'BROKEN_RELATIONAL_REF',
+            severity: 'error',
+            unitType: 'bases',
+            message: `${field.type} field "${field.name}" (${field.id}) in table "${table.name}" references invalid or missing link field "${linkFieldId ?? ''}".`,
+            location: { tableId, fieldKey: field.id },
+          });
+        } else if (field.type !== 'count') {
+          const targetTable = linkField.config?.linkedTableId
+            ? tables[linkField.config.linkedTableId]
+            : undefined;
+          const lookupFieldId = field.config?.lookupFieldId;
+          if (!targetTable || !lookupFieldId || !targetTable.fields?.[lookupFieldId]) {
+            issues.push({
+              code: 'BROKEN_RELATIONAL_REF',
+              severity: 'error',
+              unitType: 'bases',
+              message: `${field.type} field "${field.name}" (${field.id}) in table "${table.name}" references missing target lookup field "${lookupFieldId ?? ''}".`,
+              location: { tableId, fieldKey: field.id },
+            });
+          }
+        }
+      } else if (field.type === 'formula') {
+        const expr = (field.config?.formula ?? '').trim();
+        if (!expr) {
+          issues.push({
+            code: 'FORMULA_ERROR',
+            severity: 'error',
+            unitType: 'bases',
+            message: `Formula field "${field.name}" (${field.id}) in table "${table.name}" has an empty formula expression.`,
+            location: { tableId, fieldKey: field.id },
+          });
+        } else {
+          // Check if `{FieldName}` references unknown fields in this table
+          for (const m of expr.matchAll(/\{([^{}]+)\}/g)) {
+            const refName = m[1].trim();
+            const found =
+              fields[refName] ?? Object.values(fields).find((f) => f?.name === refName);
+            if (!found) {
+              issues.push({
+                code: 'FORMULA_ERROR',
+                severity: 'error',
+                unitType: 'bases',
+                message: `Formula field "${field.name}" (${field.id}) references unknown field "{${refName}}" in table "${table.name}".`,
+                location: { tableId, fieldKey: field.id },
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Audit records: required fields, evaluated formula errors, unexpanded placeholders
+    const recordIds = table.recordOrder?.length
+      ? table.recordOrder
+      : Object.keys(table.records ?? {});
+
+    for (const rid of recordIds) {
+      const rec = table.records?.[rid];
+      if (!rec) continue;
+
+      for (const fid of fieldIds) {
+        const field = fields[fid];
+        if (!field) continue;
+
+        if (field.required && !isComputedBaseField(field.type)) {
+          const rawVal = rec.cells?.[fid];
+          const empty = field.type === 'checkbox' ? !rawVal : isCellValueEmpty(rawVal);
+          if (empty) {
+            issues.push({
+              code: 'EMPTY_REQUIRED_FIELD',
+              severity: 'error',
+              unitType: 'bases',
+              message: `Required field "${field.name}" (${field.id}) is empty in record "${rid}" of table "${table.name}".`,
+              location: { tableId, fieldKey: field.id, recordId: rid },
+            });
+          }
+        }
+
+        if (field.type === 'formula' && (field.config?.formula ?? '').trim()) {
+          const val = resolveBaseCellValue(fullBase, tableId, rec, field);
+          const disp = formatBaseCellValue(fullBase, tableId, field, val);
+          const upper = String(val ?? disp ?? '').trim().toUpperCase();
+          if (
+            upper.startsWith('#ERR') ||
+            EXCEL_FORMULA_ERRORS.some((err) => upper === err || upper.includes(err))
+          ) {
+            issues.push({
+              code: 'FORMULA_ERROR',
+              severity: 'error',
+              unitType: 'bases',
+              message: `Formula error "${val ?? disp}" in "${field.name}" on record "${rid}" of table "${table.name}".`,
+              location: { tableId, fieldKey: field.id, recordId: rid },
+            });
+          }
+        }
+
+        const rawCell = rec.cells?.[fid];
+        if (typeof rawCell === 'string') {
+          const matches = rawCell.match(PDF_PLACEHOLDER_REGEX);
+          if (matches && matches.length > 0) {
+            issues.push({
+              code: 'UNEXPANDED_PLACEHOLDER',
+              severity: 'warning',
+              unitType: 'bases',
+              message: `Unexpanded placeholder ${Array.from(new Set(matches)).join(', ')} in "${field.name}" on record "${rid}".`,
+              location: { tableId, fieldKey: field.id, recordId: rid },
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return issues;
+}
+
+function collectSlideElementStrings(el: ISlideElement): string[] {
+  const out: string[] = [];
+  if (el.type === 'text') {
+    if (el.text) out.push(el.text);
+    for (const p of el.paragraphs ?? []) {
+      for (const r of p.runs ?? []) {
+        if (r.text) out.push(r.text);
+      }
+    }
+  } else if (el.type === 'shape') {
+    if (el.text) out.push(el.text);
+  } else if (el.type === 'connector') {
+    if (el.label) out.push(el.label);
+  } else if (el.type === 'chart') {
+    if (el.title) out.push(el.title);
+  } else if (el.type === 'table') {
+    for (const row of el.cells ?? []) {
+      for (const cell of row ?? []) {
+        if (cell?.text) out.push(cell.text);
+      }
+    }
+  } else if (el.type === 'smartArt') {
+    if (el.title) out.push(el.title);
+    const walk = (items: ISlideSmartArtItem[]) => {
+      for (const item of items) {
+        if (item.title) out.push(item.title);
+        if (item.subtitle) out.push(item.subtitle);
+        if (item.children?.length) walk(item.children);
+      }
+    };
+    walk(el.items ?? []);
+  }
+  return out;
+}
+
+function inspectSlidesHealth(deck: Partial<ISlideUnitData>): IVisualHealthIssue[] {
+  const issues: IVisualHealthIssue[] = [];
+  const slideSize = deck?.slideSize ?? { preset: '16:9', widthPt: 960, heightPt: 540 };
+  const slides = deck?.slides ?? {};
+  const slideIds = deck?.slideOrder?.length ? deck.slideOrder : Object.keys(slides);
+
+  for (const slideId of slideIds) {
+    const slide = slides[slideId];
+    if (!slide || slide.hidden) continue;
+
+    const elIds = slide.elementOrder?.length
+      ? slide.elementOrder
+      : Object.keys(slide.elements ?? {});
+    const visibleEls: ISlideElement[] = [];
+
+    for (const eid of elIds) {
+      const el = slide.elements?.[eid];
+      if (!el || el.hidden) continue;
+      visibleEls.push(el);
+
+      // 1. Rotation-aware out-of-slide-bounds check
+      const aabb = computeRotatedElementAABB({
+        left: el.x,
+        top: el.y,
+        width: el.width,
+        height: el.height,
+        angle: el.rotation ?? 0,
+      });
+      if (
+        aabb.left < -0.5 ||
+        aabb.top < -0.5 ||
+        aabb.right > slideSize.widthPt + 0.5 ||
+        aabb.bottom > slideSize.heightPt + 0.5
+      ) {
+        issues.push({
+          code: 'OUT_OF_PAGE_BOUNDS',
+          severity: 'error',
+          unitType: 'slides',
+          message: `Slide element "${el.id}" AABB (${aabb.left}, ${aabb.top}, ${aabb.width}x${aabb.height}) exceeds slide "${slideId}" bounds (${slideSize.widthPt}x${slideSize.heightPt}).`,
+          location: { pageId: slideId, slideId, elementId: el.id },
+        });
+      }
+
+      // 2. Broken internal slide action jump target
+      if (el.action?.type === 'slide') {
+        const targetId = el.action.targetSlideId;
+        if (!targetId || !slides[targetId]) {
+          issues.push({
+            code: 'BROKEN_RELATIONAL_REF',
+            severity: 'error',
+            unitType: 'slides',
+            message: `Slide element "${el.id}" on slide "${slideId}" has an internal jump action to non-existent slide "${targetId ?? ''}".`,
+            location: { pageId: slideId, slideId, elementId: el.id },
+          });
+        }
+      }
+
+      // 3. Unreadable tiny font size (< 8pt on presentation slides)
+      const fontSizes: number[] = [];
+      if (el.type === 'text') {
+        const tEl = el as ISlideTextElement;
+        if (typeof tEl.fontSize === 'number') fontSizes.push(tEl.fontSize);
+        for (const p of tEl.paragraphs ?? []) {
+          for (const r of p.runs ?? []) {
+            if (typeof r.fontSize === 'number') fontSizes.push(r.fontSize);
+          }
+        }
+      } else if (el.type === 'shape' && typeof el.fontSize === 'number') {
+        fontSizes.push(el.fontSize);
+      } else if (el.type === 'table') {
+        for (const row of (el as ISlideTableElement).cells ?? []) {
+          for (const cell of row ?? []) {
+            if (typeof cell?.fontSize === 'number') fontSizes.push(cell.fontSize);
+          }
+        }
+      }
+      const tiny = fontSizes.find((sz) => sz > 0 && sz < 8);
+      if (tiny !== undefined) {
+        issues.push({
+          code: 'TINY_FONT_SIZE',
+          severity: 'warning',
+          unitType: 'slides',
+          message: `Slide element "${el.id}" on slide "${slideId}" uses tiny font size ${tiny}pt (< 8pt).`,
+          location: { pageId: slideId, slideId, elementId: el.id },
+        });
+      }
+
+      // 4. Unexpanded dataset placeholders (`${...}` / `#{...}` / `{{...}}`)
+      const foundTokens = new Set<string>();
+      for (const s of collectSlideElementStrings(el)) {
+        for (const tok of s.match(PDF_PLACEHOLDER_REGEX) ?? []) {
+          foundTokens.add(tok);
+        }
+      }
+      if (foundTokens.size > 0) {
+        issues.push({
+          code: 'UNEXPANDED_PLACEHOLDER',
+          severity: 'warning',
+          unitType: 'slides',
+          message: `Unexpanded placeholder ${Array.from(foundTokens).join(', ')} in element "${el.id}" on slide "${slideId}".`,
+          location: { pageId: slideId, slideId, elementId: el.id },
+        });
+      }
+
+      // 5. Empty slide table header cells
+      if (el.type === 'table') {
+        const tbl = el as ISlideTableElement;
+        if (tbl.headerRow !== false && tbl.cells?.[0]?.length) {
+          const hasEmptyHeader = tbl.cells[0].some(
+            (c) => !c.mergedInto && String(c.text ?? '').trim().length === 0
+          );
+          if (hasEmptyHeader) {
+            issues.push({
+              code: 'EMPTY_TABLE_HEADER',
+              severity: 'warning',
+              unitType: 'slides',
+              message: `Table "${tbl.id}" on slide "${slideId}" has one or more blank header cells.`,
+              location: { pageId: slideId, slideId, elementId: tbl.id, tableId: tbl.id },
+            });
+          }
+        }
+      }
+    }
+
+    // 6. Overlapping text / table boxes on the same slide
+    const overlapCandidates = visibleEls.filter(
+      (el) => el.type === 'text' || el.type === 'table'
+    );
+    for (let i = 0; i < overlapCandidates.length; i++) {
+      const a = overlapCandidates[i];
+      const boxA = computeRotatedElementAABB({
+        left: a.x,
+        top: a.y,
+        width: a.width,
+        height: a.height,
+        angle: a.rotation ?? 0,
+      });
+      for (let j = i + 1; j < overlapCandidates.length; j++) {
+        const b = overlapCandidates[j];
+        const boxB = computeRotatedElementAABB({
+          left: b.x,
+          top: b.y,
+          width: b.width,
+          height: b.height,
+          angle: b.rotation ?? 0,
+        });
+        const overlapX = Math.min(boxA.right, boxB.right) - Math.max(boxA.left, boxB.left);
+        const overlapY = Math.min(boxA.bottom, boxB.bottom) - Math.max(boxA.top, boxB.top);
+        if (overlapX > 1 && overlapY > 1) {
+          issues.push({
+            code: 'OVERLAPPING_ELEMENTS',
+            severity: 'warning',
+            unitType: 'slides',
+            message: `Slide elements "${a.id}" (${a.type}) and "${b.id}" (${b.type}) overlap on slide "${slideId}" by ${Math.round(overlapX * 10) / 10}x${Math.round(overlapY * 10) / 10}pt.`,
+            location: { pageId: slideId, slideId, elementId: a.id, otherElementId: b.id },
+          });
+        }
+      }
+    }
+  }
+
+  return issues;
+}
+
+function inspectBoardsHealth(board: Partial<IBoardUnitData>): IVisualHealthIssue[] {
+  const issues: IVisualHealthIssue[] = [];
+  const elements = board?.elements ?? {};
+  const elementIds = board?.elementOrder?.length ? board.elementOrder : Object.keys(elements);
+  const visibleMindmaps: IBoardMindmapElement[] = [];
+
+  for (const eid of elementIds) {
+    const el = elements[eid] as IBoardElement | undefined;
+    if (!el || el.hidden) continue;
+
+    // 1. Dangling connector endpoint references
+    if (el.type === 'connector') {
+      const conn = el as IBoardConnectorElement;
+      const fromId = conn.from?.elementId;
+      if (fromId && (!elements[fromId] || elements[fromId].hidden)) {
+        issues.push({
+          code: 'DANGLING_CONNECTOR_REF',
+          severity: 'error',
+          unitType: 'boards',
+          message: `Connector "${conn.id}" has dangling source elementId "${fromId}".`,
+          location: { elementId: conn.id, otherElementId: fromId },
+        });
+      }
+      const toId = conn.to?.elementId;
+      if (toId && (!elements[toId] || elements[toId].hidden)) {
+        issues.push({
+          code: 'DANGLING_CONNECTOR_REF',
+          severity: 'error',
+          unitType: 'boards',
+          message: `Connector "${conn.id}" has dangling target elementId "${toId}".`,
+          location: { elementId: conn.id, otherElementId: toId },
+        });
+      }
+    }
+
+    // 2. Broken mindmap parent reference or cycle
+    if (el.type === 'mindmap') {
+      const mm = el as IBoardMindmapElement;
+      if (mm.parentId) {
+        const parentEl = elements[mm.parentId];
+        if (!parentEl || parentEl.type !== 'mindmap' || mm.parentId === mm.id) {
+          issues.push({
+            code: 'BROKEN_RELATIONAL_REF',
+            severity: 'error',
+            unitType: 'boards',
+            message: `Mindmap node "${mm.id}" ("${mm.text}") has invalid or missing parentId "${mm.parentId}".`,
+            location: { elementId: mm.id, otherElementId: mm.parentId },
+          });
+        }
+      }
+      if (!isMindmapNodeCollapsedHidden(mm, elements)) {
+        visibleMindmaps.push(mm);
+      }
+    }
+
+    // 3. Unexpanded placeholders & tiny font sizes on board text-bearing elements
+    const anyEl = el as unknown as Record<string, unknown>;
+    const textVal = typeof anyEl.text === 'string' ? anyEl.text : typeof anyEl.title === 'string' ? anyEl.title : '';
+    if (textVal) {
+      const tokens = textVal.match(PDF_PLACEHOLDER_REGEX);
+      if (tokens && tokens.length > 0) {
+        issues.push({
+          code: 'UNEXPANDED_PLACEHOLDER',
+          severity: 'warning',
+          unitType: 'boards',
+          message: `Unexpanded placeholder ${Array.from(new Set(tokens)).join(', ')} in board element "${el.id}".`,
+          location: { elementId: el.id },
+        });
+      }
+    }
+    if (typeof anyEl.fontSize === 'number' && anyEl.fontSize > 0 && anyEl.fontSize < 6) {
+      issues.push({
+        code: 'TINY_FONT_SIZE',
+        severity: 'warning',
+        unitType: 'boards',
+        message: `Board element "${el.id}" uses unreadable font size ${anyEl.fontSize}px (< 6px).`,
+        location: { elementId: el.id },
+      });
+    }
+  }
+
+  // 4. Overlapping visible mindmap nodes (needs auto-layout)
+  for (let i = 0; i < visibleMindmaps.length; i++) {
+    const a = visibleMindmaps[i];
+    for (let j = i + 1; j < visibleMindmaps.length; j++) {
+      const b = visibleMindmaps[j];
+      const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+      const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+      if (overlapX > 2 && overlapY > 2) {
+        issues.push({
+          code: 'OVERLAPPING_ELEMENTS',
+          severity: 'warning',
+          unitType: 'boards',
+          message: `Mindmap nodes "${a.id}" and "${b.id}" overlap by ${Math.round(overlapX)}x${Math.round(overlapY)}px.`,
+          location: { elementId: a.id, otherElementId: b.id },
+        });
+      }
+    }
+  }
+
+  return issues;
+}
+
 /**
- * Inspects visual layout and formula health across `excel`, `word`, and `pdf` unit snapshots.
+ * Inspects visual layout, relational integrity, and formula health across all 6 suite engines
+ * (`excel`, `word`, `pdf`, `bases`, `slides`, and `boards`).
  */
 export function inspectUnitVisualHealth(
   unitType: DesignerType,
@@ -818,6 +1306,12 @@ export function inspectUnitVisualHealth(
     issues = inspectWordHealth((snapshot ?? {}) as Partial<IDocumentData>);
   } else if (unitType === 'pdf') {
     issues = inspectPdfHealth((snapshot ?? {}) as Partial<IPdfUnitData>);
+  } else if (unitType === 'bases') {
+    issues = inspectBasesHealth((snapshot ?? {}) as Partial<IBaseUnitData>);
+  } else if (unitType === 'slides') {
+    issues = inspectSlidesHealth((snapshot ?? {}) as Partial<ISlideUnitData>);
+  } else if (unitType === 'boards') {
+    issues = inspectBoardsHealth((snapshot ?? {}) as Partial<IBoardUnitData>);
   } else {
     throw new Error(`Unsupported unitType for inspectUnitVisualHealth: ${String(unitType)}`);
   }

@@ -28,6 +28,8 @@ import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import '@univerjs/ui/facade';
 import {
   type DocExportFormat,
+  combineReviewedDocuments,
+  combineReviewedDocxBytes,
   type DocInlinePlaceholderSyntax,
   type DocIoTarget,
   DocTemplateProtocolError,
@@ -184,6 +186,8 @@ export const io = {
   encodeHtml: (snapshot: IDocumentData, data?: Record<string, unknown>) =>
     exportDocHtmlString(snapshot, data),
   encodePdf: (snapshot: IDocumentData) => exportDocToPdfBytes(snapshot),
+  combineReviewedDocuments,
+  combineReviewedDocxBytes,
   INLINE_VALUE_TOKEN_RE,
   extractInlinePlaceholders: extractDocInlinePlaceholders,
   parseBindingKey: parseDocBindingKey,

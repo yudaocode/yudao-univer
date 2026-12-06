@@ -3,6 +3,8 @@ import {
   buildOverlayImportCandidateSnapshot,
   calculatePdfTableRowCapacity,
   clearPdfFontUrlCache,
+  convertPdfBytesToPptxBytes,
+  convertPdfUnitToPptxBytes,
   createDefaultPdfUnitData,
   createPdfBrowserFidelityExpectations,
   createPdfBrowserFidelitySamples,
@@ -33,6 +35,8 @@ import {
   PdfRenderError,
   type PdfTablePaginationMode,
   type PdfZebraParityMode,
+  splitPdfBytesByRanges,
+  splitPdfUnitByRanges,
   UNIVER_PDF_SCHEMA,
 } from '@yudaocode/univer-pdfs';
 import {
@@ -518,6 +522,10 @@ export async function encodePdfFromSnapshot(
 export const browserPdfIo = {
   encodePdf: encodePdfFromSnapshot,
   decodePdf: decodePdfBaseOverlay,
+  splitPdfUnit: splitPdfUnitByRanges,
+  splitPdfBytes: splitPdfBytesByRanges,
+  encodePptxFromUnit: convertPdfUnitToPptxBytes,
+  encodePptxFromPdfBytes: convertPdfBytesToPptxBytes,
   inspectPdf: (snapshot: IPdfUnitData) => inspectPdfExportCapabilities(snapshot),
   calculateTableRowCapacity: calculatePdfTableRowCapacity,
   clearFontUrlCache: clearPdfFontUrlCache,

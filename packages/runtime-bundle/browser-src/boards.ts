@@ -24,6 +24,10 @@ import {
   type IExportBoardPptxOptions,
   type IExportBoardSvgOptions,
   importCsvToBoardStickies,
+  type IImportDocTilerOptions,
+  importDeckOrPdfToBoardFrames,
+  importPdfBytesToBoardElements,
+  importPptxBytesToBoardElements,
   type IParseMermaidOptions,
   parseMermaidToBoardElements,
   ReplaceBoardSnapshotCommand,
@@ -136,6 +140,15 @@ export const io = {
     options?: IExportBoardPptxOptions
   ): Uint8Array => exportBoardToPptxBytes(snapshot, options),
   encodeCsv: (snapshot: IBoardUnitData): string => exportBoardToCsv(snapshot),
+  importPdfPages: (
+    pdfBytes: Uint8Array,
+    options?: IImportDocTilerOptions
+  ) => importPdfBytesToBoardElements(pdfBytes, options),
+  importPptxPages: (
+    pptxBytes: Uint8Array,
+    options?: IImportDocTilerOptions
+  ) => importPptxBytesToBoardElements(pptxBytes, options),
+  importDeckOrPdfFrames: importDeckOrPdfToBoardFrames,
 };
 
 export interface IBrowserBoardsMountOptions extends ICommandGuardOptions {

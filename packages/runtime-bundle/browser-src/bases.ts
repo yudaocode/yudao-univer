@@ -9,15 +9,21 @@ import UIZhCN from '@univerjs/ui/locale/zh-CN';
 import '@univerjs/ui/facade';
 import {
   type BaseIoFormat,
+  applyBaseRowReadScope,
   createDefaultBaseUnitData,
+  executeBaseAutomations,
   exportBaseTableToCsv,
   exportBaseToXlsxBytes,
+  type IBaseAutomationExecutionOptions,
+  type IBaseAutomationTriggerEvent,
   type IBaseIoAdapter,
   IBaseIoService,
+  type IBaseRowScopeContext,
   type IBaseUnitData,
   importCsvToBaseTable,
   importXlsxBytesToBase,
   ReplaceBaseSnapshotCommand,
+  syncBaseTables,
   UNIVER_BASE_SCHEMA,
   UniverBasesPlugin,
 } from '@yudaocode/univer-bases';
@@ -128,6 +134,14 @@ export const io = {
       tables: { [table.id]: table },
     });
   },
+  executeAutomations: (
+    snapshot: IBaseUnitData,
+    event: IBaseAutomationTriggerEvent,
+    options?: IBaseAutomationExecutionOptions
+  ) => executeBaseAutomations(snapshot, event, options),
+  applyRowReadScope: (snapshot: IBaseUnitData, context: IBaseRowScopeContext) =>
+    applyBaseRowReadScope(snapshot, context),
+  syncTables: syncBaseTables,
 };
 
 export interface IBrowserBasesMountOptions extends ICommandGuardOptions {

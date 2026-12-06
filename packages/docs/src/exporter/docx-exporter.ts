@@ -8695,7 +8695,8 @@ export async function parseDocxBytesWithReport(
               title: titleText,
               anchorIndex: paraStart,
               fullText: fullLineText,
-              bookmarkName: bmName || `_RefCap_${capId.replace(/^cap_/, '')}`,
+              bookmarkName:
+                bmName || `_RefCap_${capId.replace(/^cap_/, '').replace(/[^A-Za-z0-9_]/g, '_')}`,
               fieldId: seqRange.rangeId,
               startIndex: paraStart,
               endIndex: paraEndIncl,

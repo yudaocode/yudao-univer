@@ -1,4 +1,6 @@
 import type { ICellData, IDocumentData, IWorkbookData, IWorksheetData } from '@univerjs/core';
+import { type IBaseTable, type IBaseUnitData, queryBaseTableView } from '@yudaocode/univer-bases';
+import type { IBoardTableElement, IBoardUnitData } from '@yudaocode/univer-boards';
 import { listDocTables } from '@yudaocode/univer-docs';
 import type { IPdfTableElement, IPdfUnitData } from '@yudaocode/univer-pdfs';
 import {
@@ -8,12 +10,23 @@ import {
   parseA1Range,
   splitFormulaTopArgs,
 } from '@yudaocode/univer-sheets';
+import type {
+  ISlideSheetEmbedElement,
+  ISlideTableElement,
+  ISlideUnitData,
+} from '@yudaocode/univer-slides';
 import { deepCloneSnapshot, extractDocParagraphs } from './history-compare';
 import type { DesignerType } from './types';
 
-export type EmbedSurfaceType = 'doc-block' | 'sheet-float' | 'sheet-tab' | 'pdf-page';
+export type EmbedSurfaceType =
+  | 'doc-block'
+  | 'sheet-float'
+  | 'sheet-tab'
+  | 'pdf-page'
+  | 'slide-element'
+  | 'board-element';
 
-export type UnitResourceRefType = 'sheet' | 'doc' | 'pdf';
+export type UnitResourceRefType = 'sheet' | 'doc' | 'pdf' | 'bases' | 'slides' | 'boards';
 
 export interface IUnitResourceRef {
   unitId: string;
@@ -29,6 +42,17 @@ export interface IEmbedRect {
 
 export interface IPdfPageEmbedPlacement extends IEmbedRect {
   pageId: string;
+}
+
+export interface ISlideElementEmbedPlacement extends IEmbedRect {
+  slideId?: string;
+  pageId?: string;
+  elementId?: string;
+}
+
+export interface IBoardElementEmbedPlacement extends IEmbedRect {
+  frameId?: string;
+  elementId?: string;
 }
 
 export interface IDocBlockEmbedPlacement {
@@ -51,6 +75,8 @@ export interface ISheetTabEmbedPlacement {
 
 export type IEmbedPlacement =
   | IPdfPageEmbedPlacement
+  | ISlideElementEmbedPlacement
+  | IBoardElementEmbedPlacement
   | IDocBlockEmbedPlacement
   | ISheetFloatEmbedPlacement
   | ISheetTabEmbedPlacement
@@ -200,10 +226,17 @@ export interface IFUniverEmbedMixin {
 }
 
 const ALLOWED_RESOURCE_REF_KEYS = new Set(['unit', 'type']);
-const CANONICAL_RESOURCE_REF_TYPES = new Set<UnitResourceRefType>(['sheet', 'doc', 'pdf']);
+const CANONICAL_RESOURCE_REF_TYPES = new Set<UnitResourceRefType>([
+  'sheet',
+  'doc',
+  'pdf',
+  'bases',
+  'slides',
+  'boards',
+]);
 
 /**
- * Normalizes `'sheet' | 'doc' | 'pdf'` or `'excel' | 'word' | 'pdf'` into canonical `UnitResourceRefType`.
+ * Normalizes `'sheet' | 'doc' | 'pdf' | 'bases' | 'slides' | 'boards'` or `'excel' | 'word'` into canonical `UnitResourceRefType`.
  */
 export function normalizeResourceRefType(
   rawType: UnitResourceRefType | DesignerType | string
@@ -211,18 +244,24 @@ export function normalizeResourceRefType(
   if (rawType === 'sheet' || rawType === 'excel') return 'sheet';
   if (rawType === 'doc' || rawType === 'word') return 'doc';
   if (rawType === 'pdf') return 'pdf';
+  if (rawType === 'bases') return 'bases';
+  if (rawType === 'slides') return 'slides';
+  if (rawType === 'boards') return 'boards';
   throw new Error(
-    `Invalid unit resource ref type "${String(rawType)}"; expected "sheet", "doc", or "pdf".`
+    `Invalid unit resource ref type "${String(rawType)}"; expected "sheet", "doc", "pdf", "bases", "slides", or "boards".`
   );
 }
 
 /**
- * Maps canonical `UnitResourceRefType` (`'sheet' | 'doc' | 'pdf'`) to runtime `DesignerType` (`'excel' | 'word' | 'pdf'`).
+ * Maps canonical `UnitResourceRefType` to runtime `DesignerType`.
  */
 export function resourceRefTypeToDesignerType(type: UnitResourceRefType): DesignerType {
   if (type === 'sheet') return 'excel';
   if (type === 'doc') return 'word';
   if (type === 'pdf') return 'pdf';
+  if (type === 'bases') return 'bases';
+  if (type === 'slides') return 'slides';
+  if (type === 'boards') return 'boards';
   throw new Error(`Unsupported unit resource ref type: "${String(type)}".`);
 }
 
@@ -296,7 +335,7 @@ export function parseUnitResourceRef(ref: string): IUnitResourceRef {
     } else if (rawKey === 'type') {
       if (!CANONICAL_RESOURCE_REF_TYPES.has(decodedVal as UnitResourceRefType)) {
         throw new Error(
-          `Invalid unit type "${decodedVal}" in unit resource ref "${ref}"; expected "sheet", "doc", or "pdf".`
+          `Invalid unit type "${decodedVal}" in unit resource ref "${ref}"; expected "sheet", "doc", "pdf", "bases", "slides", or "boards".`
         );
       }
       parsedType = decodedVal as UnitResourceRefType;
@@ -416,6 +455,7 @@ function normalizeSurfacePlacementAndRect(
     input.host?.blockId;
   const pageId =
     (typeof rawPlacement?.pageId === 'string' ? rawPlacement.pageId : undefined) ??
+    (typeof rawPlacement?.slideId === 'string' ? rawPlacement.slideId : undefined) ??
     input.pageId ??
     input.host?.pageId;
 
@@ -489,7 +529,41 @@ function inferUnitDisplayName(unitType: DesignerType, snapshot: unknown): string
   if (unitType === 'pdf') {
     return (snapshot as Partial<IPdfUnitData>).name;
   }
+  if (unitType === 'bases') {
+    return (snapshot as Partial<IBaseUnitData>).name;
+  }
+  if (unitType === 'slides') {
+    return (snapshot as Partial<ISlideUnitData>).name;
+  }
+  if (unitType === 'boards') {
+    return (snapshot as Partial<IBoardUnitData>).name;
+  }
   return undefined;
+}
+
+function resolveBaseTableAndView(
+  base: IBaseUnitData,
+  subSpec?: string
+): { table: IBaseTable | undefined; viewId?: string } {
+  const tables = base.tables ?? {};
+  if (!subSpec || !subSpec.trim()) {
+    const tid = base.activeTableId || base.tableOrder?.[0] || Object.keys(tables)[0];
+    const tbl = tid ? tables[tid] : undefined;
+    return { table: tbl, viewId: tbl?.activeViewId || base.activeViewId };
+  }
+  const [tableToken, viewToken] = subSpec.split('::').map((s) => s.trim());
+  const tbl =
+    tables[tableToken] ??
+    Object.values(tables).find((t) => t?.id === tableToken || t?.name === tableToken);
+  if (!tbl) return { table: undefined };
+  let resolvedViewId = tbl.activeViewId;
+  if (viewToken) {
+    const matchedView =
+      tbl.views?.[viewToken] ??
+      Object.values(tbl.views ?? {}).find((v) => v?.id === viewToken || v?.name === viewToken);
+    if (matchedView) resolvedViewId = matchedView.id;
+  }
+  return { table: tbl, viewId: resolvedViewId };
 }
 
 function findWorksheetInWorkbook(
@@ -708,6 +782,112 @@ export function createEmbedRegistry(): IEmbedRegistry {
           const rawStr = rows[r]?.[c] ?? null;
           const num = rawStr !== null && String(rawStr).trim() !== '' ? Number(rawStr) : NaN;
           const val = Number.isFinite(num) ? num : rawStr;
+          rowVals.push(val);
+          flat.push(val);
+        }
+        grid.push(rowVals);
+      }
+      return { ok: true, values: grid, flatValues: flat };
+    }
+
+    if (unit.unitType === 'bases') {
+      const base = unit.snapshot as IBaseUnitData;
+      const { table, viewId } = resolveBaseTableAndView(base, ref.subName);
+      if (!table) {
+        return { ok: false, error: '#REF!' };
+      }
+      const queryRes = queryBaseTableView(base, table.id, viewId);
+      const matrix: unknown[][] = [
+        queryRes.visibleFields.map((f) => f.name),
+        ...queryRes.rows.map((row) =>
+          queryRes.visibleFields.map((f) => {
+            const v = row.values[f.id];
+            if (typeof v === 'number' || typeof v === 'boolean') return v;
+            const disp = row.displayValues[f.id] ?? '';
+            const num = disp.trim() !== '' ? Number(disp.replace(/[¥$€,\s]/g, '')) : NaN;
+            return Number.isFinite(num) ? num : disp;
+          })
+        ),
+      ];
+      const grid: unknown[][] = [];
+      const flat: unknown[] = [];
+      for (let r = parsedRange.startRow; r <= parsedRange.endRow; r++) {
+        const rowVals: unknown[] = [];
+        for (let c = parsedRange.startColumn; c <= parsedRange.endColumn; c++) {
+          const val = matrix[r]?.[c] ?? null;
+          rowVals.push(val);
+          flat.push(val);
+        }
+        grid.push(rowVals);
+      }
+      return { ok: true, values: grid, flatValues: flat };
+    }
+
+    if (unit.unitType === 'slides') {
+      const deck = unit.snapshot as ISlideUnitData;
+      let matrix: unknown[][] | null = null;
+      for (const sid of deck.slideOrder ?? Object.keys(deck.slides ?? {})) {
+        const slide = deck.slides?.[sid];
+        if (!slide) continue;
+        for (const el of Object.values(slide.elements ?? {})) {
+          const matchesSub =
+            !ref.subName || el.id === ref.subName || el.name === ref.subName || sid === ref.subName;
+          if (!matchesSub) continue;
+          if (el.type === 'table') {
+            const tbl = el as ISlideTableElement;
+            matrix = (tbl.cells ?? []).map((row) =>
+              row.map((c) => {
+                const n = c.text.trim() !== '' ? Number(c.text) : NaN;
+                return Number.isFinite(n) ? n : c.text;
+              })
+            );
+            break;
+          }
+          if (el.type === 'sheetEmbed') {
+            const emb = el as ISlideSheetEmbedElement;
+            matrix = [emb.headers, ...emb.rows];
+            break;
+          }
+        }
+        if (matrix) break;
+      }
+      if (!matrix) return { ok: false, error: '#REF!' };
+      const grid: unknown[][] = [];
+      const flat: unknown[] = [];
+      for (let r = parsedRange.startRow; r <= parsedRange.endRow; r++) {
+        const rowVals: unknown[] = [];
+        for (let c = parsedRange.startColumn; c <= parsedRange.endColumn; c++) {
+          const val = matrix[r]?.[c] ?? null;
+          rowVals.push(val);
+          flat.push(val);
+        }
+        grid.push(rowVals);
+      }
+      return { ok: true, values: grid, flatValues: flat };
+    }
+
+    if (unit.unitType === 'boards') {
+      const board = unit.snapshot as IBoardUnitData;
+      let matchedTable: IBoardTableElement | undefined;
+      for (const el of Object.values(board.elements ?? {})) {
+        if (
+          el?.type === 'table' &&
+          (!ref.subName || el.id === ref.subName || el.title === ref.subName)
+        ) {
+          matchedTable = el as IBoardTableElement;
+          break;
+        }
+      }
+      if (!matchedTable) return { ok: false, error: '#REF!' };
+      const matrix = [matchedTable.headers ?? [], ...(matchedTable.rows ?? [])];
+      const grid: unknown[][] = [];
+      const flat: unknown[] = [];
+      for (let r = parsedRange.startRow; r <= parsedRange.endRow; r++) {
+        const rowVals: unknown[] = [];
+        for (let c = parsedRange.startColumn; c <= parsedRange.endColumn; c++) {
+          const rawStr = matrix[r]?.[c] ?? null;
+          const n = rawStr !== null && String(rawStr).trim() !== '' ? Number(rawStr) : NaN;
+          const val = Number.isFinite(n) ? n : rawStr;
           rowVals.push(val);
           flat.push(val);
         }
@@ -979,6 +1159,76 @@ export function createEmbedRegistry(): IEmbedRegistry {
         count += Object.keys(pageMap ?? {}).length;
       }
       preview.elementCount = count;
+    } else if (targetUnit.unitType === 'bases') {
+      const base = targetUnit.snapshot as IBaseUnitData;
+      let subSpec = '';
+      let rangeOverride: string | undefined;
+      if (spec.displayTarget && !spec.displayTarget.trim().startsWith('=')) {
+        if (spec.displayTarget.includes('!')) {
+          const [tblPart, rPart] = spec.displayTarget.split('!');
+          subSpec = tblPart.replace(/^'|'$/g, '');
+          rangeOverride = rPart;
+        } else {
+          subSpec = spec.displayTarget;
+        }
+      }
+      const { table, viewId } = resolveBaseTableAndView(base, subSpec);
+      if (table) {
+        if (rangeOverride) {
+          const res = resolveExternalRangeValues({
+            unitKey: targetUnit.unitId,
+            subName: subSpec,
+            refPart: rangeOverride.replace(/\$/g, '').toUpperCase(),
+          });
+          if (res.ok) {
+            preview.grid = res.values;
+            if (preview.value === undefined && res.flatValues.length === 1) {
+              preview.value = res.flatValues[0];
+            }
+          }
+        } else {
+          const q = queryBaseTableView(base, table.id, viewId);
+          preview.grid = [
+            q.visibleFields.map((f) => f.name),
+            ...q.rows.slice(0, 20).map((row) =>
+              q.visibleFields.map((f) => row.values[f.id] ?? row.displayValues[f.id] ?? null)
+            ),
+          ];
+          preview.elementCount = q.filteredRecordCount;
+          preview.excerpt = `${q.table.name} (${q.view.name}): ${q.filteredRecordCount} records`;
+        }
+      }
+    } else if (targetUnit.unitType === 'slides') {
+      const deck = targetUnit.snapshot as ISlideUnitData;
+      const slideOrder = deck.slideOrder ?? Object.keys(deck.slides ?? {});
+      preview.elementCount = slideOrder.length;
+      const targetSlideId =
+        spec.displayTarget && deck.slides?.[spec.displayTarget]
+          ? spec.displayTarget
+          : slideOrder[0];
+      const slide = targetSlideId ? deck.slides?.[targetSlideId] : undefined;
+      const titles = slideOrder
+        .map((sid) => deck.slides?.[sid]?.title)
+        .filter(Boolean)
+        .join(' | ');
+      preview.excerpt = (slide?.title ? `[${slide.title}] ${titles}` : titles).slice(0, 240);
+    } else if (targetUnit.unitType === 'boards') {
+      const board = targetUnit.snapshot as IBoardUnitData;
+      const elList = Object.values(board.elements ?? {}).filter((el) => el && !el.hidden);
+      preview.elementCount = elList.length;
+      const labels = elList
+        .map((el) => {
+          const rec = el as unknown as Record<string, unknown>;
+          return typeof rec.text === 'string'
+            ? rec.text
+            : typeof rec.title === 'string'
+              ? rec.title
+              : '';
+        })
+        .filter(Boolean)
+        .slice(0, 8)
+        .join(' / ');
+      preview.excerpt = labels.slice(0, 240);
     }
 
     return preview;
@@ -1527,6 +1777,43 @@ function inferActiveHostContextFromFacade(univerAPI: Record<string, unknown>): {
     };
   }
 
+  const getActiveSlideDeck = univerAPI.getActiveSlideDeck as
+    | (() => { getId?: () => string; getActiveSlide?: () => { id?: string } | undefined } | null)
+    | undefined;
+  const activeDeck =
+    typeof getActiveSlideDeck === 'function' ? getActiveSlideDeck.call(univerAPI) : null;
+  if (activeDeck && typeof activeDeck.getId === 'function') {
+    return {
+      hostUnitId: activeDeck.getId(),
+      defaultSurface: 'slide-element',
+      defaultPageId: activeDeck.getActiveSlide?.()?.id,
+    };
+  }
+
+  const getActiveBoard = univerAPI.getActiveBoard as
+    | (() => { getId?: () => string } | null)
+    | undefined;
+  const activeBoard =
+    typeof getActiveBoard === 'function' ? getActiveBoard.call(univerAPI) : null;
+  if (activeBoard && typeof activeBoard.getId === 'function') {
+    return {
+      hostUnitId: activeBoard.getId(),
+      defaultSurface: 'board-element',
+    };
+  }
+
+  const getActiveBase = univerAPI.getActiveBase as
+    | (() => { getId?: () => string } | null)
+    | undefined;
+  const activeBase =
+    typeof getActiveBase === 'function' ? getActiveBase.call(univerAPI) : null;
+  if (activeBase && typeof activeBase.getId === 'function') {
+    return {
+      hostUnitId: activeBase.getId(),
+      defaultSurface: 'doc-block',
+    };
+  }
+
   return {};
 }
 
@@ -1563,7 +1850,9 @@ export function attachEmbedFacade<T extends object>(
       }
       const surface = options.surface ?? options.host?.surface ?? inferred.defaultSurface;
       if (!surface) {
-        throw new Error('createEmbed requires an EmbedSurfaceType ("doc-block" | "sheet-float" | "sheet-tab" | "pdf-page").');
+        throw new Error(
+          'createEmbed requires an EmbedSurfaceType ("doc-block" | "sheet-float" | "sheet-tab" | "pdf-page" | "slide-element" | "board-element").'
+        );
       }
       const record = registry.createEmbed({
         ...options,

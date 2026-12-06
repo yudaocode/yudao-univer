@@ -76,12 +76,12 @@ const handle = await loader.mountDesigner(containerEl, {
 | `docs-workbench` | `docs-workbench.js` / `docs-workbench.css` | `1` | Word 结构化控件与模板设计器工作台 |
 | `pdf` | `pdf.js` / `pdf.css` | `1` | PDF 严格只读查看器（懒加载渲染 PDF 字节或快照，零编辑 UI） |
 | `pdf-workbench` | `pdf-workbench.js` / `pdf-workbench.css` | `1` | PDF 套打与签批工作台（支持切换 `view` 预览模式） |
-| `bases` | `bases.js` / `bases.css` | `1` | Bases 多维关系表轻量查看与编辑入口（含 XLSX / CSV 编解码） |
-| `bases-workbench` | `bases-workbench.js` / `bases-workbench.css` | `1` | Bases 多维关系表全功能工作台（7 大视图、仪表盘、字段属性面板） |
-| `slides` | `slides.js` / `slides.css` | `1` | Slides 幻灯片演示查看与编辑入口（含 PPTX / PDF 导出与模板编译） |
-| `slides-workbench` | `slides-workbench.js` / `slides-workbench.css` | `1` | Slides 幻灯片设计工作台（母版、动画、SmartArt、演讲者视图） |
-| `boards` | `boards.js` / `boards.css` | `1` | Boards 无限画布白板查看与编辑入口（含 Mermaid 互转与 SVG / PDF / PPTX / CSV 导出） |
-| `boards-workbench` | `boards-workbench.js` / `boards-workbench.css` | `1` | Boards 无限画布白板协同工作台（画框放映、脑图排布、泳道与属性面板） |
+| `bases` | `bases.js` / `bases.css` | `1` | Bases 多维关系表轻量查看与编辑入口（含 XLSX / CSV 编解码、多步自动化引擎、跨库同步与行级读范围脱敏） |
+| `bases-workbench` | `bases-workbench.js` / `bases-workbench.css` | `1` | Bases 多维关系表全功能工作台（8 大视图含层级列表树、条件表单、双栏详情抽屉、自动化构建器与仪表盘） |
+| `slides` | `slides.js` / `slides.css` | `1` | Slides 幻灯片演示查看与编辑入口（含 PPTX / PDF / 高分 PNG·JPEG 导出、平滑变形插值与模板编译） |
+| `slides-workbench` | `slides-workbench.js` / `slides-workbench.css` | `1` | Slides 幻灯片设计工作台（可视化母版版式编辑、平滑变形、交互跳转、音视频媒体与自动循环排练放映） |
+| `boards` | `boards.js` / `boards.css` | `1` | Boards 无限画布白板查看与编辑入口（含 Mermaid 互转、PDF/PPTX 拆页平铺上墙与 SVG / PDF / PPTX / CSV 导出） |
+| `boards-workbench` | `boards-workbench.js` / `boards-workbench.css` | `1` | Boards 无限画布白板协同工作台（私密头脑风暴揭晓、视角跟随聚光灯、配额投票排行榜、脑图排布与属性面板） |
 
 ---
 
@@ -208,6 +208,14 @@ Vue 3 / Vben 宿主也可导入 `@yudaocode/univer-runtime-bundle/vue` 的 `crea
 - **多传输通道适配**：支持标准 WebSocket（`wsUrl` 或自定义 `webSocketFactory`）、同源多标签页 `BroadcastChannel`（`channelName`）以及内存确定性测试中枢 `createInMemoryCollabHub()`。
 - **断网离线缓存与重连自动合并**：调用 `setOffline(true)` 或网络断开期间，本地编辑自动进入离线队列缓存；恢复连接（`setOffline(false)`）后自动拉取远端最新修订号并按 `three-way-merge` 或 `last-write-wins` 策略冲刷本地队列、广播最新快照。
 - **顶部在线头像与远端光标徽章**：传入 `collab` 挂载配置或调用 `mountCollabPresenceBar(containerEl, handle, options)`，在右上角展示协作者彩色头像、远端光标位置徽章（如 `张工 · Sheet1!B4`）以及实时连接／离线缓存项数状态提示。
+
+---
+
+## 六端智能体工具集（MCP）、跨文档实时嵌入（`FEmbed`）与视觉健康巡检
+
+- **全栈六端 MCP 工具集（`createUniverAgentTooling`）**：内置覆盖 `excel`、`word`、`pdf`、`bases`（数据表/字段/记录查询增改与多步自动化触发）、`slides`（母版建页、图元编辑、备注切换与数据集编译分页）与 `boards`（Mermaid 双向互转、白板图元增改与思维导图自动排布）的结构化智能体工具集，并在 `worktree_create_and_commit` 中支持六端草稿隔离提交与三路合并。
+- **跨六端实时联动嵌入（`createEmbedRegistry` / `FEmbed`）**：支持标准 `#unit=...&type=sheet|doc|pdf|bases|slides|boards` 资源引用，支持在 `doc-block`、`sheet-float`、`sheet-tab`、`pdf-page`、`slide-element`、`board-element` 六类画布表面嵌入实时多维表视图或工作表区域，源单元变更时自动推送最新网格预览并重算跨文档公式（如 `=SUM('[crm-base]商机跟进'!B2:B20)`）。
+- **六端版式与关系健康巡检（`inspectUnitVisualHealth`）**：统一审计全部六大引擎的公式错误、未展开模板占位符、必填项留空、旋转包围盒越界、文本框重叠、多维表失效关联引用（`BROKEN_RELATIONAL_REF`）及白板悬空连接线（`DANGLING_CONNECTOR_REF`）。
 
 ---
 
