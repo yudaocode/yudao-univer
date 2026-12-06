@@ -1,7 +1,7 @@
 import { createIdentifier, Disposable } from '@univerjs/core';
 import { BehaviorSubject, type Observable } from 'rxjs';
 
-export type SlideInspectorTab = 'page' | 'element' | 'animation';
+export type SlideInspectorTab = 'page' | 'element' | 'animation' | 'comments';
 export type SlidePresenterMode = 'presenter' | 'fullscreen';
 
 export interface ISlideSelectionState {
@@ -24,6 +24,7 @@ export interface ISlideSelectionState {
   masterViewOpen: boolean;
   activeMasterId: string | null;
   activeLayoutId: string | null;
+  activeCommentId: string | null;
 }
 
 export interface ISlideSelectionService {
@@ -48,6 +49,7 @@ export interface ISlideSelectionService {
   setInspectorTab(tab: SlideInspectorTab): void;
   setMasterViewOpen(open: boolean, target?: { masterId?: string | null; layoutId?: string | null }): void;
   setActiveMasterTarget(masterId: string | null, layoutId?: string | null): void;
+  setActiveCommentId(commentId: string | null): void;
 }
 
 export const ISlideSelectionService = createIdentifier<ISlideSelectionService>(
@@ -75,6 +77,7 @@ export class SlideSelectionService extends Disposable implements ISlideSelection
     masterViewOpen: false,
     activeMasterId: null,
     activeLayoutId: null,
+    activeCommentId: null,
   });
 
   readonly state$: Observable<ISlideSelectionState> = this._state$.asObservable();
@@ -215,5 +218,9 @@ export class SlideSelectionService extends Disposable implements ISlideSelection
       editingElementId: null,
       editingTableCell: null,
     });
+  }
+
+  setActiveCommentId(commentId: string | null): void {
+    this._patch({ activeCommentId: commentId });
   }
 }

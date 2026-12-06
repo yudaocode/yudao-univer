@@ -6,6 +6,7 @@ export * from './controllers/menu.schema';
 export * from './controllers/slides-ui.controller';
 export * from './views/hooks/useActiveSlideUnit';
 export * from './views/left-sidebar/SlidesLeftSidebar';
+export * from './views/stage/SlidesFindReplaceBar';
 export * from './views/stage/SlidesCanvasStage';
 export * from './views/inspector/SlidesInspectorPanel';
 export * from './views/footer/SlidesStatusBar';

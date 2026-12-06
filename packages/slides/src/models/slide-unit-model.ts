@@ -417,6 +417,9 @@ export function createDefaultSlideUnitData(partial?: Partial<ISlideUnitData>): I
     ...(partial?.slideshowSettings
       ? { slideshowSettings: Tools.deepClone(partial.slideshowSettings) }
       : {}),
+    ...(partial?.permissions
+      ? { permissions: Tools.deepClone(partial.permissions) }
+      : {}),
     ...(partial?.metadata ? { metadata: Tools.deepClone(partial.metadata) } : {}),
   };
 }

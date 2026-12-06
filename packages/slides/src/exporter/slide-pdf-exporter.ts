@@ -30,6 +30,7 @@ import {
   getShapePolygonPoints,
   resolveChartPalette,
   resolveConnectorEndpoints,
+  resolveGroupChildrenInWorld,
 } from '../renderers/slide-vector-renderers';
 import {
   compileSlidesWithDataset,
@@ -303,7 +304,7 @@ function renderVectorChartOntoPdf(
       : [{ name: 'Series 1', values: categories.map((_, i) => (i + 1) * 20) }];
   const legendSpace = chart.showLegend !== false ? 24 : 8;
 
-  if (chart.chartType === 'pie' || chart.chartType === 'doughnut') {
+  if (chart.chartType === 'pie' || chart.chartType === 'doughnut' || chart.chartType === 'pie3d' || chart.chartType === 'sunburst') {
     const vals = categories.map((_, idx) => Math.max(0, Number(series[0]?.values[idx] ?? 0)));
     const total = vals.reduce((a, b) => a + b, 0) || 1;
     const cx = chart.x + chart.width * 0.42;
@@ -382,7 +383,7 @@ function renderVectorChartOntoPdf(
     drawSafeTextLine(page, ctx, cat, m.x(cx), m.y(plotBottom + 12), m.len(9), mutedCol, false, 'center');
   });
 
-  if (chart.chartType === 'bar') {
+  if (chart.chartType === 'bar' || chart.chartType === 'barStacked' || chart.chartType === 'bar3d') {
     const slotH = plotH / Math.max(1, categories.length);
     const barH = Math.max(4, (slotH * 0.68) / series.length);
     categories.forEach((_, cIdx) => {
@@ -402,7 +403,7 @@ function renderVectorChartOntoPdf(
     });
   } else {
     const colSeries =
-      chart.chartType === 'column'
+      chart.chartType === 'column' || chart.chartType === 'columnStacked' || chart.chartType === 'column3d' || chart.chartType === 'histogram' || chart.chartType === 'waterfall' || chart.chartType === 'funnel' || chart.chartType === 'treemap' || chart.chartType === 'heatmap' || chart.chartType === 'boxplot' || chart.chartType === 'candlestick' || chart.chartType === 'gauge' || chart.chartType === 'sankey'
         ? series.map((s, idx) => ({ s, idx }))
         : chart.chartType === 'combo'
           ? series
@@ -410,7 +411,7 @@ function renderVectorChartOntoPdf(
               .filter((x) => (x.s.seriesType ?? (x.idx === series.length - 1 && series.length > 1 ? 'line' : 'column')) === 'column')
           : [];
     const lnSeries =
-      chart.chartType === 'line' || chart.chartType === 'area' || chart.chartType === 'scatter' || chart.chartType === 'radar'
+      chart.chartType === 'line' || chart.chartType === 'area' || chart.chartType === 'scatter' || chart.chartType === 'bubble' || chart.chartType === 'radar'
         ? series.map((s, idx) => ({ s, idx }))
         : chart.chartType === 'combo'
           ? series
@@ -568,10 +569,30 @@ async function renderSingleElementOntoPdf(
   if (!el || el.hidden) return;
   const m = createCoordinateMapper(tf);
 
+  if (el.type === 'group') {
+    const worldChildren = resolveGroupChildrenInWorld(el);
+    const childMap: Record<string, ISlideElement> = {};
+    for (const ch of worldChildren) {
+      childMap[ch.id] = ch;
+    }
+    for (const ch of worldChildren) {
+      await renderSingleElementOntoPdf(page, ctx, ch, childMap, theme, tf);
+    }
+    return;
+  }
+
   if (el.type === 'shape') {
     const fillCol = parseColorRgb(el.gradientFrom || el.fillColor, parseColorRgb(theme.colors.accent1));
     const strokeCol = el.strokeWidth > 0 ? parseColorRgb(el.strokeColor) : null;
-    if (el.shapeType === 'ellipse') {
+    if (el.shapeType === 'custom' && el.customPolygons && el.customPolygons.length > 0) {
+      for (const ring of el.customPolygons) {
+        const pdfPts = ring.map((p) => ({
+          x: m.x(el.x + p.x * el.width),
+          y: m.y(el.y + p.y * el.height),
+        }));
+        drawPolygonPdf(page, pdfPts, fillCol, strokeCol, m.len(el.strokeWidth));
+      }
+    } else if (el.shapeType === 'ellipse') {
       page.drawEllipse({
         x: m.x(el.x + el.width / 2),
         y: m.y(el.y + el.height / 2),

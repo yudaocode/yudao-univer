@@ -22,9 +22,12 @@ import {
   type ISlideBackground,
   type ISlideChartElement,
   type ISlideChartSeries,
+  type ISlideCommentThread,
   type ISlideConnectorElement,
+  type ISlideDeckPermissionConfig,
   type ISlideElement,
   type ISlideElementAction,
+  type ISlideGroupElement,
   type ISlideImageElement,
   type ISlideLayout,
   type ISlideMaster,
@@ -49,8 +52,15 @@ import {
   type SlideConnectorKind,
   type SlideDirection,
   type SlideShapeKind,
+  type SlideTextWarpPreset,
   type SlideTransitionType,
 } from '../types/slide-data';
+import {
+  decryptPptxBytes,
+  encryptPptxBytes,
+  type IPptxEncryptionOptions,
+  isEncryptedPptxBytes,
+} from './pptx-encryption';
 import { type IZipFileEntry, packZipSync, unpackZipSync } from './zip-codec';
 
 export const EMU_PER_PT = 12700;
@@ -69,11 +79,16 @@ export interface IPptxExportOptions {
   templateOptions?: ICompileSlideTemplateOptions;
   /** Document author written to `docProps/core.xml` */
   author?: string;
+  /** Optional password to encrypt the exported `.pptx` inside an OLE2 `EncryptionInfo` + `EncryptedPackage` container */
+  password?: string;
+  encryptionOptions?: IPptxEncryptionOptions;
 }
 
 export interface IPptxImportOptions {
   unitId?: string;
   name?: string;
+  /** Password required when importing an encrypted `.pptx` container */
+  password?: string;
 }
 
 function escapeXml(str: string): string {
@@ -171,12 +186,47 @@ const SHAPE_TO_OOXML_PRST: Record<SlideShapeKind, string> = {
   hexagon: 'hexagon',
   octagon: 'octagon',
   star5: 'star5',
+  star: 'star5',
   rightArrow: 'rightArrow',
+  arrowRight: 'rightArrow',
   leftArrow: 'leftArrow',
   chevron: 'chevron',
   callout: 'wedgeRectCallout',
   cloud: 'cloud',
   plus: 'mathPlus',
+  custom: 'rect',
+};
+
+const TEXT_WARP_TO_OOXML: Record<Exclude<SlideTextWarpPreset, 'none'>, string> = {
+  archUp: 'textArchUp',
+  archDown: 'textArchDown',
+  wave: 'textWave1',
+  inflate: 'textInflate',
+  slantUp: 'textSlantUp',
+};
+
+const OOXML_TO_TEXT_WARP: Record<string, SlideTextWarpPreset> = {
+  textNoShape: 'none',
+  textPlain: 'none',
+  textArchUp: 'archUp',
+  textArchUpPour: 'archUp',
+  textCurveUp: 'archUp',
+  archUp: 'archUp',
+  textArchDown: 'archDown',
+  textArchDownPour: 'archDown',
+  textCurveDown: 'archDown',
+  archDown: 'archDown',
+  textWave1: 'wave',
+  textWave2: 'wave',
+  textDoubleWave1: 'wave',
+  wave: 'wave',
+  textInflate: 'inflate',
+  textInflateBottom: 'inflate',
+  textInflateTop: 'inflate',
+  inflate: 'inflate',
+  textSlantUp: 'slantUp',
+  textCanUp: 'slantUp',
+  slantUp: 'slantUp',
 };
 
 const OOXML_PRST_TO_SHAPE: Record<string, SlideShapeKind> = {
@@ -339,7 +389,9 @@ function buildChartXml(chart: ISlideChartElement, theme: ISlideTheme): string {
 
   if (ct === 'pie') {
     plotInnerXml = `<c:pieChart><c:varyColors val="1"/>${buildSerXml(series[0], 0)}</c:pieChart>`;
-  } else if (ct === 'doughnut') {
+  } else if (ct === 'pie3d') {
+    plotInnerXml = `<c:pie3DChart><c:varyColors val="1"/>${buildSerXml(series[0], 0)}</c:pie3DChart>`;
+  } else if (ct === 'doughnut' || ct === 'sunburst') {
     plotInnerXml = `<c:doughnutChart><c:varyColors val="1"/>${buildSerXml(series[0], 0)}<c:holeSize val="54"/></c:doughnutChart>`;
   } else if (ct === 'line') {
     plotInnerXml = `<c:lineChart><c:grouping val="standard"/>${series.map((s, i) => buildSerXml(s, i)).join('')}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:lineChart>${axesXml}`;
@@ -347,7 +399,7 @@ function buildChartXml(chart: ISlideChartElement, theme: ISlideTheme): string {
     plotInnerXml = `<c:areaChart><c:grouping val="standard"/>${series.map((s, i) => buildSerXml(s, i)).join('')}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:areaChart>${axesXml}`;
   } else if (ct === 'radar') {
     plotInnerXml = `<c:radarChart><c:radarStyle val="marker"/>${series.map((s, i) => buildSerXml(s, i)).join('')}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:radarChart>${axesXml}`;
-  } else if (ct === 'scatter') {
+  } else if (ct === 'scatter' || ct === 'bubble') {
     const valXAx = `<c:valAx><c:axId val="${catAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="${valAxId}"/></c:valAx>
     <c:valAx><c:axId val="${valAxId}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="${catAxId}"/></c:valAx>`;
     plotInnerXml = `<c:scatterChart><c:scatterStyle val="lineMarker"/>${series.map((s, i) => buildSerXml(s, i, true, true)).join('')}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:scatterChart>${valXAx}`;
@@ -360,10 +412,13 @@ function buildChartXml(chart: ISlideChartElement, theme: ISlideTheme): string {
       .filter((x) => (x.s.seriesType ?? (x.idx === series.length - 1 && series.length > 1 ? 'line' : 'column')) === 'line');
     plotInnerXml = `<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/>${colItems.map(({ s, idx }) => buildSerXml(s, idx)).join('')}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:barChart>
     <c:lineChart><c:grouping val="standard"/>${lineItems.map(({ s, idx }) => buildSerXml(s, idx)).join('')}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:lineChart>${axesXml}`;
+  } else if (ct === 'column3d' || ct === 'bar3d') {
+    const barDir = ct === 'bar3d' ? 'bar' : 'col';
+    plotInnerXml = `<c:bar3DChart><c:barDir val="${barDir}"/><c:grouping val="clustered"/>${series.map((s, i) => buildSerXml(s, i)).join('')}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:bar3DChart>${axesXml}`;
   } else {
-    // bar or column
-    const barDir = ct === 'bar' ? 'bar' : 'col';
-    plotInnerXml = `<c:barChart><c:barDir val="${barDir}"/><c:grouping val="clustered"/>${series.map((s, i) => buildSerXml(s, i)).join('')}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:barChart>${axesXml}`;
+    const barDir = ct === 'bar' || ct === 'barStacked' ? 'bar' : 'col';
+    const grouping = ct === 'columnStacked' || ct === 'barStacked' ? 'stacked' : 'clustered';
+    plotInnerXml = `<c:barChart><c:barDir val="${barDir}"/><c:grouping val="${grouping}"/>${series.map((s, i) => buildSerXml(s, i)).join('')}<c:axId val="${catAxId}"/><c:axId val="${valAxId}"/></c:barChart>${axesXml}`;
   }
 
   const titleXml = chart.title
@@ -450,8 +505,16 @@ function buildTextBodyXml(el: ISlideTextElement, theme: ISlideTheme): string {
     })
     .join('');
 
+  const warpXml =
+    el.textWarp && el.textWarp !== 'none'
+      ? `<a:prstTxWarp prst="${TEXT_WARP_TO_OOXML[el.textWarp]}"><a:avLst/></a:prstTxWarp>`
+      : '';
+  const bodyPrXml = warpXml
+    ? `<a:bodyPr wrap="square" lIns="${pad}" tIns="${pad}" rIns="${pad}" bIns="${pad}" anchor="${anchor}">${warpXml}</a:bodyPr>`
+    : `<a:bodyPr wrap="square" lIns="${pad}" tIns="${pad}" rIns="${pad}" bIns="${pad}" anchor="${anchor}"/>`;
+
   return `<p:txBody>
-    <a:bodyPr wrap="square" lIns="${pad}" tIns="${pad}" rIns="${pad}" bIns="${pad}" anchor="${anchor}"/>
+    ${bodyPrXml}
     <a:lstStyle/>
     ${pXml}
   </p:txBody>`;
@@ -623,6 +686,12 @@ export function exportPptxBytesSync(
     ): string => {
       let cNvName = el.name || el.type;
       let mergedMeta = metaPayload ? { ...metaPayload } : undefined;
+      if (el.isDecorative !== undefined) {
+        mergedMeta = { ...(mergedMeta ?? {}), isDecorative: el.isDecorative };
+      }
+      if (el.locked !== undefined) {
+        mergedMeta = { ...(mergedMeta ?? {}), locked: el.locked };
+      }
       if (el.morphName && el.morphName.trim().length > 0) {
         const cleanMorph = el.morphName.trim().startsWith('!!')
           ? el.morphName.trim().slice(2).trim()
@@ -635,12 +704,26 @@ export function exportPptxBytesSync(
         }
       }
 
-      const descrAttr = mergedMeta
-        ? ` descr="${escapeXml(encodeElementMetaDescr(mergedMeta))}"`
+      const hasAltText = Boolean(el.altText && el.altText.trim().length > 0);
+      const descrAttr = hasAltText
+        ? ` descr="${escapeXml(el.altText!)}"`
+        : mergedMeta
+          ? ` descr="${escapeXml(encodeElementMetaDescr(mergedMeta))}"`
+          : '';
+      const titleAttr =
+        hasAltText && mergedMeta
+          ? ` title="${escapeXml(encodeElementMetaDescr(mergedMeta))}"`
+          : '';
+
+      const decorativeExtXml = el.isDecorative
+        ? `<a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}"><adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/></a:ext></a:extLst>`
         : '';
 
       if (!el.action || el.action.type === 'none') {
-        return `<p:cNvPr id="${spId}" name="${escapeXml(cNvName)}"${descrAttr}/>`;
+        if (decorativeExtXml) {
+          return `<p:cNvPr id="${spId}" name="${escapeXml(cNvName)}"${descrAttr}${titleAttr}>${decorativeExtXml}</p:cNvPr>`;
+        }
+        return `<p:cNvPr id="${spId}" name="${escapeXml(cNvName)}"${descrAttr}${titleAttr}/>`;
       }
 
       actionCounter += 1;
@@ -699,7 +782,7 @@ export function exportPptxBytesSync(
 
       const hoverXml =
         el.action.trigger === 'hover' ? `<a:hlinkHover ${hlinkAttrs}/>` : '';
-      return `<p:cNvPr id="${spId}" name="${escapeXml(cNvName)}"${descrAttr}><a:hlinkClick ${hlinkAttrs}/>${hoverXml}</p:cNvPr>`;
+      return `<p:cNvPr id="${spId}" name="${escapeXml(cNvName)}"${descrAttr}${titleAttr}><a:hlinkClick ${hlinkAttrs}/>${hoverXml}${decorativeExtXml}</p:cNvPr>`;
     };
 
     const addMedia = (src: string): string => {
@@ -735,23 +818,67 @@ export function exportPptxBytesSync(
       }
     }
 
-    // Assign stable integer OOXML shape IDs (>= 2) so connectors and timing animations can reference them
+    // Assign stable integer OOXML shape IDs (>= 2) recursively so connectors, groups, and timing animations can reference them
     const elIdToSpId = new Map<string, number>();
-    slide.elementOrder.forEach((eid, idx) => {
-      elIdToSpId.set(eid, idx + 2);
-    });
+    let nextSpId = 2;
+    const assignSpIdsRecursive = (elList: ISlideElement[]) => {
+      for (const item of elList) {
+        if (!item) continue;
+        elIdToSpId.set(item.id, nextSpId++);
+        if (item.type === 'group' && item.children?.length) {
+          assignSpIdsRecursive(item.children);
+        }
+      }
+    };
+    assignSpIdsRecursive(
+      slide.elementOrder.map((eid) => slide.elements[eid]).filter((e): e is ISlideElement => Boolean(e))
+    );
 
-    const spTreeItems: string[] = [];
-
-    for (const elId of slide.elementOrder) {
-      const el = slide.elements[elId];
-      if (!el || el.hidden) continue;
-      const spId = elIdToSpId.get(elId) ?? 2;
+    const serializeElementNode = (
+      el: ISlideElement,
+      siblingsMap: Record<string, ISlideElement>
+    ): string | null => {
+      if (!el || el.hidden) return null;
+      const spId = elIdToSpId.get(el.id) ?? nextSpId++;
       const offX = ptToEmu(el.x);
       const offY = ptToEmu(el.y);
       const extCx = Math.max(12700, ptToEmu(el.width));
       const extCy = Math.max(12700, ptToEmu(el.height));
       const rotAttr = el.rotation ? ` rot="${Math.round(el.rotation * 60000)}"` : '';
+
+      if (el.type === 'group') {
+        const chExtW =
+          el.childExtentWidth && el.childExtentWidth > 0 ? el.childExtentWidth : el.width || 1;
+        const chExtH =
+          el.childExtentHeight && el.childExtentHeight > 0 ? el.childExtentHeight : el.height || 1;
+        const chExtCx = Math.max(12700, ptToEmu(chExtW));
+        const chExtCy = Math.max(12700, ptToEmu(chExtH));
+        const childMap: Record<string, ISlideElement> = {};
+        for (const ch of el.children ?? []) {
+          if (ch) childMap[ch.id] = ch;
+        }
+        const childrenXml = (el.children ?? [])
+          .map((ch) => serializeElementNode(ch, childMap))
+          .filter((s): s is string => Boolean(s))
+          .join('\n');
+
+        return `<p:grpSp>
+          <p:nvGrpSpPr>
+            ${buildCNvPrTag(spId, el, { kind: 'group', id: el.id })}
+            <p:cNvGrpSpPr/>
+            <p:nvPr/>
+          </p:nvGrpSpPr>
+          <p:grpSpPr>
+            <a:xfrm${rotAttr}>
+              <a:off x="${offX}" y="${offY}"/>
+              <a:ext cx="${extCx}" cy="${extCy}"/>
+              <a:chOff x="0" y="0"/>
+              <a:chExt cx="${chExtCx}" cy="${chExtCy}"/>
+            </a:xfrm>
+          </p:grpSpPr>
+          ${childrenXml}
+        </p:grpSp>`;
+      }
 
       if (el.type === 'text') {
         const fillXml = el.fillColor
@@ -762,17 +889,18 @@ export function exportPptxBytesSync(
             ? `<a:ln w="${ptToEmu(el.strokeWidth ?? 1)}"><a:solidFill><a:srgbClr val="${normalizeHex6(el.strokeColor, 'CBD5E1')}"/></a:solidFill></a:ln>`
             : '<a:ln><a:noFill/></a:ln>';
         const textMeta =
-          el.wordArt?.enabled || el.placeholderRole || el.datasetBinding
+          el.wordArt?.enabled || el.placeholderRole || el.datasetBinding || el.textWarp
             ? {
                 kind: 'text',
                 id: el.id,
                 wordArt: el.wordArt,
                 placeholderRole: el.placeholderRole,
                 datasetBinding: el.datasetBinding,
+                textWarp: el.textWarp,
               }
-            : undefined;
+            : { kind: 'text', id: el.id };
 
-        spTreeItems.push(`<p:sp>
+        return `<p:sp>
           <p:nvSpPr>
             ${buildCNvPrTag(spId, el, textMeta)}
             <p:cNvSpPr txBox="1"/>
@@ -785,9 +913,26 @@ export function exportPptxBytesSync(
             ${lnXml}
           </p:spPr>
           ${buildTextBodyXml(el, snapshot.theme)}
-        </p:sp>`);
-      } else if (el.type === 'shape') {
+        </p:sp>`;
+      }
+
+      if (el.type === 'shape') {
         const prst = SHAPE_TO_OOXML_PRST[el.shapeType] ?? 'rect';
+        const geomXml =
+          el.shapeType === 'custom' && el.customPolygons && el.customPolygons.length > 0
+            ? `<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="l" t="t" r="r" b="b"/><a:pathLst><a:path w="${extCx}" h="${extCy}">${el.customPolygons
+                .map((ring) =>
+                  ring
+                    .map(
+                      (p, pIdx) =>
+                        `${pIdx === 0 ? '<a:moveTo>' : '<a:lnTo>'}<a:pt x="${Math.round(p.x * extCx)}" y="${Math.round(p.y * extCy)}"/>${pIdx === 0 ? '</a:moveTo>' : '</a:lnTo>'}`
+                    )
+                    .concat('<a:close/>')
+                    .join('')
+                )
+                .join('')}</a:path></a:pathLst></a:custGeom>`
+            : `<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>`;
+
         const fillXml =
           el.gradientFrom && el.gradientTo
             ? `<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="${normalizeHex6(el.gradientFrom, '2563EB')}"/></a:gs><a:gs pos="100000"><a:srgbClr val="${normalizeHex6(el.gradientTo, '0EA5E9')}"/></a:gs></a:gsLst><a:lin ang="2700000" scaled="1"/></a:gradFill>`
@@ -803,9 +948,17 @@ export function exportPptxBytesSync(
             ? `<a:ln w="${ptToEmu(el.strokeWidth)}"><a:solidFill><a:srgbClr val="${normalizeHex6(el.strokeColor, '1D4ED8')}"/></a:solidFill>${dashXml}</a:ln>`
             : '<a:ln><a:noFill/></a:ln>';
 
+        const shapeWarpXml =
+          el.textWarp && el.textWarp !== 'none'
+            ? `<a:prstTxWarp prst="${TEXT_WARP_TO_OOXML[el.textWarp]}"><a:avLst/></a:prstTxWarp>`
+            : '';
+        const shapeBodyPrXml = shapeWarpXml
+          ? `<a:bodyPr wrap="square" anchor="ctr">${shapeWarpXml}</a:bodyPr>`
+          : `<a:bodyPr wrap="square" anchor="ctr"/>`;
+
         const txBodyXml = el.text
           ? `<p:txBody>
-              <a:bodyPr wrap="square" anchor="ctr"/>
+              ${shapeBodyPrXml}
               <a:lstStyle/>
               <a:p>
                 <a:pPr algn="${mapAlignToOoxml(el.textAlign ?? 'center')}"/>
@@ -817,24 +970,36 @@ export function exportPptxBytesSync(
                 </a:r>
               </a:p>
             </p:txBody>`
-          : '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody>';
+          : shapeWarpXml
+            ? `<p:txBody>${shapeBodyPrXml}<a:lstStyle/><a:p/></p:txBody>`
+            : '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody>';
 
-        spTreeItems.push(`<p:sp>
+        return `<p:sp>
           <p:nvSpPr>
-            ${buildCNvPrTag(spId, el, { kind: 'shape', id: el.id, cornerRadius: el.cornerRadius })}
+            ${buildCNvPrTag(spId, el, {
+              kind: 'shape',
+              id: el.id,
+              shapeType: el.shapeType,
+              cornerRadius: el.cornerRadius,
+              customPath: el.customPath,
+              customPolygons: el.customPolygons,
+              textWarp: el.textWarp,
+            })}
             <p:cNvSpPr/>
             <p:nvPr/>
           </p:nvSpPr>
           <p:spPr>
             <a:xfrm${rotAttr}><a:off x="${offX}" y="${offY}"/><a:ext cx="${extCx}" cy="${extCy}"/></a:xfrm>
-            <a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>
+            ${geomXml}
             ${fillXml}
             ${lnXml}
           </p:spPr>
           ${txBodyXml}
-        </p:sp>`);
-      } else if (el.type === 'connector') {
-        const geom = resolveConnectorEndpoints(el, slide.elements);
+        </p:sp>`;
+      }
+
+      if (el.type === 'connector') {
+        const geom = resolveConnectorEndpoints(el, siblingsMap);
         const minX = Math.min(geom.x1, geom.x2);
         const minY = Math.min(geom.y1, geom.y2);
         const cW = Math.max(12700, ptToEmu(Math.abs(geom.x2 - geom.x1)));
@@ -864,7 +1029,7 @@ export function exportPptxBytesSync(
               ? '<a:prstDash val="sysDot"/>'
               : '';
 
-        spTreeItems.push(`<p:cxnSp>
+        return `<p:cxnSp>
           <p:nvCxnSpPr>
             ${buildCNvPrTag(spId, el, {
               kind: 'connector',
@@ -889,11 +1054,13 @@ export function exportPptxBytesSync(
               ${dashXml}${headEnd}${tailEnd}
             </a:ln>
           </p:spPr>
-        </p:cxnSp>`);
-      } else if (el.type === 'image' || el.type === 'svg') {
+        </p:cxnSp>`;
+      }
+
+      if (el.type === 'image' || el.type === 'svg') {
         const src = el.svgContent ? svgToDataUri(el.svgContent) : el.src;
         const rId = addMedia(src);
-        spTreeItems.push(`<p:pic>
+        return `<p:pic>
           <p:nvPicPr>
             ${buildCNvPrTag(spId, el, {
               kind: el.type,
@@ -913,8 +1080,10 @@ export function exportPptxBytesSync(
             <a:xfrm${rotAttr}><a:off x="${offX}" y="${offY}"/><a:ext cx="${extCx}" cy="${extCy}"/></a:xfrm>
             <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
           </p:spPr>
-        </p:pic>`);
-      } else if (el.type === 'table') {
+        </p:pic>`;
+      }
+
+      if (el.type === 'table') {
         const gridColsXml = Array.from({ length: el.cols }, (_, c) => {
           const cw = el.colWidths[c] ?? el.width / Math.max(1, el.cols);
           return `<a:gridCol w="${ptToEmu(cw)}"/>`;
@@ -974,7 +1143,7 @@ export function exportPptxBytesSync(
           return `<a:tr h="${ptToEmu(rh)}">${cellsXml}</a:tr>`;
         }).join('');
 
-        spTreeItems.push(`<p:graphicFrame>
+        return `<p:graphicFrame>
           <p:nvGraphicFramePr>
             ${buildCNvPrTag(spId, el, {
               kind: 'table',
@@ -999,8 +1168,10 @@ export function exportPptxBytesSync(
               </a:tbl>
             </a:graphicData>
           </a:graphic>
-        </p:graphicFrame>`);
-      } else if (el.type === 'chart') {
+        </p:graphicFrame>`;
+      }
+
+      if (el.type === 'chart') {
         chartCounter += 1;
         const chartFile = `chart${chartCounter}.xml`;
         const chartRelId = `rIdChart${chartCounter}`;
@@ -1017,11 +1188,12 @@ export function exportPptxBytesSync(
           target: `../charts/${chartFile}`,
         });
 
-        spTreeItems.push(`<p:graphicFrame>
+        return `<p:graphicFrame>
           <p:nvGraphicFramePr>
             ${buildCNvPrTag(spId, el, {
               kind: 'chart',
               id: el.id,
+              chartType: el.chartType,
               datasetCode: el.datasetCode,
               categoryField: el.categoryField,
               valueFields: el.valueFields,
@@ -1037,15 +1209,16 @@ export function exportPptxBytesSync(
               <c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="${chartRelId}"/>
             </a:graphicData>
           </a:graphic>
-        </p:graphicFrame>`);
-      } else if (
+        </p:graphicFrame>`;
+      }
+
+      if (
         el.type === 'smartArt' ||
         el.type === 'codeBlock' ||
         el.type === 'sheetEmbed' ||
         el.type === 'video' ||
         el.type === 'audio'
       ) {
-        // Emit crisp vector SVG image for PowerPoint/Keynote + full structured metadata for lossless round-trip
         let svgDataUri: string;
         if (el.type === 'smartArt') {
           svgDataUri = renderSlideSmartArtToSvgDataUri(el, snapshot.theme);
@@ -1076,7 +1249,7 @@ export function exportPptxBytesSync(
           svgDataUri = renderSlideMediaToSvgDataUri(el, snapshot.theme);
         }
         const rId = addMedia(svgDataUri);
-        spTreeItems.push(`<p:pic>
+        return `<p:pic>
           <p:nvPicPr>
             ${buildCNvPrTag(spId, el, { kind: 'richElement', element: el })}
             <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
@@ -1087,8 +1260,18 @@ export function exportPptxBytesSync(
             <a:xfrm${rotAttr}><a:off x="${offX}" y="${offY}"/><a:ext cx="${extCx}" cy="${extCy}"/></a:xfrm>
             <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
           </p:spPr>
-        </p:pic>`);
+        </p:pic>`;
       }
+
+      return null;
+    };
+
+    const spTreeItems: string[] = [];
+    for (const elId of slide.elementOrder) {
+      const el = slide.elements[elId];
+      if (!el || el.hidden) continue;
+      const serialized = serializeElementNode(el, slide.elements);
+      if (serialized) spTreeItems.push(serialized);
     }
 
     // Speaker notes (`ppt/notesSlides/notesSlideN.xml`)
@@ -1139,6 +1322,8 @@ export function exportPptxBytesSync(
         showSlideNumber: slide.showSlideNumber,
         transition: slide.transition,
         animations: slide.animations,
+        comments: slide.comments,
+        readingOrder: slide.readingOrder,
       })
     );
 
@@ -1301,6 +1486,7 @@ export function exportPptxBytesSync(
       masters: snapshot.masters,
       layouts: snapshot.layouts,
       slideshowSettings: snapshot.slideshowSettings,
+      permissions: snapshot.permissions,
     })
   );
 
@@ -1373,7 +1559,11 @@ export function exportPptxBytesSync(
 </Properties>`,
   });
 
-  return packZipSync(files);
+  const plainZip = packZipSync(files);
+  if (options?.password !== undefined) {
+    return encryptPptxBytes(plainZip, options.password, options.encryptionOptions);
+  }
+  return plainZip;
 }
 
 export async function exportPptxBytes(
@@ -1678,14 +1868,29 @@ function parseChartXmlToElement(
   extraMeta?: Record<string, unknown> | null
 ): ISlideChartElement {
   const hasBar = /<c:barChart\b/.test(chartXml);
+  const hasBar3d = /<c:bar3DChart\b/.test(chartXml);
   const hasLine = /<c:lineChart\b/.test(chartXml);
   let chartType: SlideChartType = 'column';
-  if (hasBar && hasLine) {
+  if (extraMeta?.chartType && typeof extraMeta.chartType === 'string') {
+    chartType = extraMeta.chartType as SlideChartType;
+  } else if (hasBar && hasLine) {
     chartType = 'combo';
+  } else if (hasBar3d) {
+    chartType = /<c:barDir\s+val="bar"/.test(chartXml) ? 'bar3d' : 'column3d';
   } else if (hasBar) {
-    chartType = /<c:barDir\s+val="bar"/.test(chartXml) ? 'bar' : 'column';
+    const isHoriz = /<c:barDir\s+val="bar"/.test(chartXml);
+    const isStacked = /<c:grouping\s+val="(?:stacked|percentStacked)"/.test(chartXml);
+    chartType = isHoriz
+      ? isStacked
+        ? 'barStacked'
+        : 'bar'
+      : isStacked
+        ? 'columnStacked'
+        : 'column';
   } else if (hasLine) {
     chartType = 'line';
+  } else if (/<c:pie3DChart\b/.test(chartXml)) {
+    chartType = 'pie3d';
   } else if (/<c:pieChart\b/.test(chartXml)) {
     chartType = 'pie';
   } else if (/<c:doughnutChart\b/.test(chartXml)) {
@@ -1694,6 +1899,8 @@ function parseChartXmlToElement(
     chartType = 'area';
   } else if (/<c:radarChart\b/.test(chartXml)) {
     chartType = 'radar';
+  } else if (/<c:bubbleChart\b/.test(chartXml)) {
+    chartType = 'bubble';
   } else if (/<c:scatterChart\b/.test(chartXml)) {
     chartType = 'scatter';
   }
@@ -1931,6 +2138,115 @@ function parseActionFromCNvPrBlock(
     ...(tooltip ? { tooltip } : {}),
   };
 }
+type ShapeTreeTag = 'p:sp' | 'p:cxnSp' | 'p:pic' | 'p:graphicFrame' | 'p:grpSp';
+
+function extractDirectShapeTreeItems(
+  containerBlockXml: string
+): Array<{ tag: ShapeTreeTag; xml: string }> {
+  const firstGt = containerBlockXml.indexOf('>');
+  const lastLt = containerBlockXml.lastIndexOf('</');
+  const innerXml =
+    firstGt >= 0 && lastLt > firstGt
+      ? containerBlockXml.slice(firstGt + 1, lastLt)
+      : containerBlockXml;
+
+  const tags: ShapeTreeTag[] = ['p:sp', 'p:cxnSp', 'p:pic', 'p:graphicFrame', 'p:grpSp'];
+  const items: Array<{ tag: ShapeTreeTag; xml: string }> = [];
+  let cursor = 0;
+
+  while (cursor < innerXml.length) {
+    let bestPos = -1;
+    let bestTag: ShapeTreeTag | null = null;
+
+    for (const tag of tags) {
+      let searchAt = cursor;
+      while (searchAt < innerXml.length) {
+        const idx = innerXml.indexOf(`<${tag}`, searchAt);
+        if (idx < 0) break;
+        const chAfter = innerXml[idx + 1 + tag.length];
+        if (
+          chAfter === '>' ||
+          chAfter === '/' ||
+          chAfter === ' ' ||
+          chAfter === '\t' ||
+          chAfter === '\n' ||
+          chAfter === '\r'
+        ) {
+          if (bestPos < 0 || idx < bestPos) {
+            bestPos = idx;
+            bestTag = tag;
+          }
+          break;
+        }
+        searchAt = idx + 1 + tag.length;
+      }
+    }
+
+    if (bestPos < 0 || !bestTag) break;
+    const block = extractBalancedBlocks(innerXml.slice(bestPos), bestTag)[0];
+    if (!block) {
+      cursor = bestPos + bestTag.length + 2;
+      continue;
+    }
+    items.push({ tag: bestTag, xml: block });
+    cursor = bestPos + block.length;
+  }
+
+  return items;
+}
+
+function parseTextWarpFromTxBody(txBodyXml: string): SlideTextWarpPreset | undefined {
+  const m = /<a:prstTxWarp\b[^>]*prst="([^"]+)"/.exec(txBodyXml);
+  if (!m?.[1]) return undefined;
+  return OOXML_TO_TEXT_WARP[m[1]];
+}
+
+function parseCustGeomFromSpPr(
+  spPrBlock: string
+): Array<Array<{ x: number; y: number }>> | undefined {
+  const custBlock = extractBalancedBlocks(spPrBlock, 'a:custGeom')[0];
+  if (!custBlock) return undefined;
+  const pathBlocks = extractBalancedBlocks(custBlock, 'a:path');
+  const rings: Array<Array<{ x: number; y: number }>> = [];
+
+  for (const pathXml of pathBlocks) {
+    const open = /^<a:path\b([^>]*)>/.exec(pathXml)?.[1] ?? '';
+    const pw = Math.max(1, Number(getAttr(open, 'w') ?? 1));
+    const ph = Math.max(1, Number(getAttr(open, 'h') ?? 1));
+    let curRing: Array<{ x: number; y: number }> = [];
+
+    const cmdRe = /<(a:moveTo|a:lnTo|a:close)\b[^>]*>([\s\S]*?)<\/\1>|<a:close\s*\/>/g;
+    for (const m of pathXml.matchAll(cmdRe)) {
+      const cmd = m[1] ?? 'a:close';
+      if (cmd === 'a:moveTo') {
+        if (curRing.length >= 3) rings.push(curRing);
+        curRing = [];
+        const pt = /<a:pt\s+x="(-?\d+)"\s+y="(-?\d+)"/.exec(m[2] ?? '');
+        if (pt) {
+          curRing.push({
+            x: Number((Number(pt[1]) / pw).toFixed(5)),
+            y: Number((Number(pt[2]) / ph).toFixed(5)),
+          });
+        }
+      } else if (cmd === 'a:lnTo') {
+        const pt = /<a:pt\s+x="(-?\d+)"\s+y="(-?\d+)"/.exec(m[2] ?? '');
+        if (pt) {
+          curRing.push({
+            x: Number((Number(pt[1]) / pw).toFixed(5)),
+            y: Number((Number(pt[2]) / ph).toFixed(5)),
+          });
+        }
+      } else if (cmd === 'a:close') {
+        if (curRing.length >= 3) rings.push(curRing);
+        curRing = [];
+      }
+    }
+    if (curRing.length >= 3) rings.push(curRing);
+  }
+
+  return rings.length > 0 ? rings : undefined;
+}
+
 /**
  * Synchronous Pure-TS OpenXML `.pptx` reader returning a rich editable `ISlideUnitData` snapshot.
  */
@@ -1938,7 +2254,10 @@ export function importPptxBytesSync(
   pptxBytes: Uint8Array,
   options?: IPptxImportOptions
 ): ISlideUnitData {
-  const zipMap = unpackZipSync(pptxBytes);
+  const effectiveZipBytes = isEncryptedPptxBytes(pptxBytes)
+    ? decryptPptxBytes(pptxBytes, options?.password)
+    : pptxBytes;
+  const zipMap = unpackZipSync(effectiveZipBytes);
   const decoder = new TextDecoder('utf-8');
   const readText = (path: string): string | undefined => {
     const bytes = zipMap.get(path);
@@ -2083,325 +2402,437 @@ export function importPptxBytesSync(
       }
     }
 
-    // Extract top-level elements in `<p:spTree>` in exact document order
+    // Extract top-level elements in `<p:spTree>` (including recursive `<p:grpSp>`) in exact document order
     const spTreeBlock = extractBalancedBlocks(slideXml, 'p:spTree')[0] ?? '';
-    const tokenPositions: Array<{ pos: number; tag: 'p:sp' | 'p:cxnSp' | 'p:pic' | 'p:graphicFrame'; xml: string }> = [];
-    for (const tag of ['p:sp', 'p:cxnSp', 'p:pic', 'p:graphicFrame'] as const) {
-      const blocks = extractBalancedBlocks(spTreeBlock, tag);
-      let from = 0;
-      for (const b of blocks) {
-        const idx = spTreeBlock.indexOf(b, from);
-        tokenPositions.push({ pos: idx, tag, xml: b });
-        from = idx + b.length;
-      }
-    }
-    tokenPositions.sort((a, b) => a.pos - b.pos);
+    const spIdToElId = new Map<number, string>();
+    const pendingConnectorRefs: Array<{
+      conn: ISlideConnectorElement;
+      stSpId?: number;
+      endSpId?: number;
+    }> = [];
 
+    const parseShapeTreeBlockList = (
+      containerXml: string
+    ): { ordered: ISlideElement[] } => {
+      const directItems = extractDirectShapeTreeItems(containerXml);
+      const ordered: ISlideElement[] = [];
+
+      for (const item of directItems) {
+        const headerBlock =
+          item.tag === 'p:grpSp'
+            ? extractBalancedBlocks(item.xml, 'p:nvGrpSpPr')[0] ?? item.xml
+            : item.xml;
+        const cNvPrBlock = extractBalancedBlocks(headerBlock, 'p:cNvPr')[0] ?? '';
+        const cNvAttrs = /^<p:cNvPr\b([^>]*?)(?:\/>|>)/.exec(cNvPrBlock)?.[1] ?? '';
+        const spIdNum = Number(getAttr(cNvAttrs, 'id') ?? 0);
+        const rawName = getAttr(cNvAttrs, 'name');
+        const rawDescr = getAttr(cNvAttrs, 'descr');
+        const rawTitle = getAttr(cNvAttrs, 'title');
+        const meta = decodeElementMetaDescr(rawTitle) ?? decodeElementMetaDescr(rawDescr);
+
+        const parsedAltText =
+          rawDescr && !rawDescr.startsWith('univer-slide-meta:')
+            ? rawDescr
+            : typeof meta?.altText === 'string' && meta.altText
+              ? meta.altText
+              : undefined;
+        const parsedDecorative =
+          /<adec:decorative\b[^>]*val="1"/.test(cNvPrBlock) || meta?.isDecorative === true;
+        const parsedLocked = meta?.locked === true;
+
+        const boxSourceXml =
+          item.tag === 'p:grpSp'
+            ? extractBalancedBlocks(item.xml, 'p:grpSpPr')[0] ?? item.xml
+            : item.xml;
+        const box = parseXfrmBox(boxSourceXml);
+        if (!box) continue;
+
+        const parsedMorphName =
+          rawName && rawName.startsWith('!!') && rawName.length > 2
+            ? rawName.slice(2).trim()
+            : undefined;
+        const parsedAction = parseActionFromCNvPrBlock(
+          cNvPrBlock,
+          slideDir,
+          slideRels,
+          slideZipPathToSlideId
+        );
+        const resolvedDisplayName =
+          typeof meta?.displayName === 'string' && meta.displayName
+            ? meta.displayName
+            : rawName;
+        const baseActionAndMorph = {
+          ...(parsedMorphName ? { morphName: parsedMorphName } : {}),
+          ...(parsedAction ? { action: parsedAction } : {}),
+          ...(parsedAltText ? { altText: parsedAltText } : {}),
+          ...(parsedDecorative ? { isDecorative: true } : {}),
+          ...(parsedLocked ? { locked: true } : {}),
+        };
+
+        if (item.tag === 'p:grpSp') {
+          const elId = (meta?.id as string) || `grp-${generateRandomId(6)}`;
+          const grpSpPrBlock = extractBalancedBlocks(item.xml, 'p:grpSpPr')[0] ?? '';
+          const chOffMatch = /<a:chOff\s+x="(-?\d+)"\s+y="(-?\d+)"/.exec(grpSpPrBlock);
+          const chExtMatch = /<a:chExt\s+cx="(\d+)"\s+cy="(\d+)"/.exec(grpSpPrBlock);
+          const chOffX = chOffMatch ? emuToPt(Number(chOffMatch[1])) : 0;
+          const chOffY = chOffMatch ? emuToPt(Number(chOffMatch[2])) : 0;
+          const rawChExtW = chExtMatch ? emuToPt(Number(chExtMatch[1])) : box.width;
+          const rawChExtH = chExtMatch ? emuToPt(Number(chExtMatch[2])) : box.height;
+          const chExtW = rawChExtW > 0 ? rawChExtW : box.width;
+          const chExtH = rawChExtH > 0 ? rawChExtH : box.height;
+          const sx = box.width / Math.max(1, chExtW);
+          const sy = box.height / Math.max(1, chExtH);
+
+          const parsedChildRes = parseShapeTreeBlockList(item.xml);
+          const localChildren = parsedChildRes.ordered.map((ch) => {
+            const c = Tools.deepClone(ch);
+            c.x = Number(((c.x - chOffX) * sx).toFixed(2));
+            c.y = Number(((c.y - chOffY) * sy).toFixed(2));
+            c.width = Math.max(1, Number((c.width * sx).toFixed(2)));
+            c.height = Math.max(1, Number((c.height * sy).toFixed(2)));
+            if (c.type === 'connector') {
+              if (c.startX !== undefined) c.startX = Number(((c.startX - chOffX) * sx).toFixed(2));
+              if (c.startY !== undefined) c.startY = Number(((c.startY - chOffY) * sy).toFixed(2));
+              if (c.endX !== undefined) c.endX = Number(((c.endX - chOffX) * sx).toFixed(2));
+              if (c.endY !== undefined) c.endY = Number(((c.endY - chOffY) * sy).toFixed(2));
+            }
+            return c;
+          });
+
+          const groupEl: ISlideGroupElement = {
+            ...baseActionAndMorph,
+            id: elId,
+            type: 'group',
+            name: resolvedDisplayName || '组合对象',
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
+            rotation: box.rotation,
+            children: localChildren,
+            childExtentWidth: box.width,
+            childExtentHeight: box.height,
+          };
+          ordered.push(groupEl);
+          if (spIdNum) spIdToElId.set(spIdNum, elId);
+          continue;
+        }
+
+        if (meta?.kind === 'richElement' && meta.element && typeof meta.element === 'object') {
+          const restored = Tools.deepClone(meta.element as ISlideElement);
+          restored.x = box.x;
+          restored.y = box.y;
+          restored.width = box.width;
+          restored.height = box.height;
+          if (parsedMorphName) restored.morphName = parsedMorphName;
+          if (parsedAction) restored.action = parsedAction;
+          if (parsedAltText) restored.altText = parsedAltText;
+          if (parsedDecorative) restored.isDecorative = true;
+          ordered.push(restored);
+          if (spIdNum) spIdToElId.set(spIdNum, restored.id);
+          continue;
+        }
+
+        if (item.tag === 'p:sp') {
+          const isTxBox = /txBox="1"/.test(item.xml) || /<p:ph\b/.test(item.xml) || meta?.kind === 'text';
+          const spPrBlock = extractBalancedBlocks(item.xml, 'p:spPr')[0] ?? '';
+          const prstMatch = /<a:prstGeom\s+prst="([^"]+)"/.exec(spPrBlock);
+          const prstName = prstMatch?.[1] ?? 'rect';
+          const txBodyBlock = extractBalancedBlocks(item.xml, 'p:txBody')[0] ?? '';
+          const parsedTx = parseParagraphsFromTxBody(txBodyBlock, schemeMap);
+          const parsedWarp =
+            parseTextWarpFromTxBody(txBodyBlock) ??
+            (meta?.textWarp as SlideTextWarpPreset | undefined);
+          const elId = (meta?.id as string) || `el-${generateRandomId(6)}`;
+
+          if (isTxBox && meta?.kind !== 'shape') {
+            const fillHex = /<a:noFill\b/.test(spPrBlock.replace(/<a:ln[\s\S]*?<\/a:ln>/g, ''))
+              ? undefined
+              : parseFirstSrgbHex(spPrBlock.replace(/<a:ln[\s\S]*?<\/a:ln>/g, ''), schemeMap);
+            const lnBlock = extractBalancedBlocks(spPrBlock, 'a:ln')[0] ?? '';
+            const strokeHex = /<a:noFill\b/.test(lnBlock) ? undefined : parseFirstSrgbHex(lnBlock, schemeMap);
+            const lnW = /<a:ln\b[^>]*w="(\d+)"/.exec(lnBlock);
+            const bodyAnchor = /<a:bodyPr\b[^>]*anchor="([^"]+)"/.exec(txBodyBlock)?.[1];
+
+            const textEl: ISlideTextElement = syncTextAndParagraphs({
+              ...baseActionAndMorph,
+              id: elId,
+              type: 'text',
+              name: resolvedDisplayName || '文本框',
+              x: box.x,
+              y: box.y,
+              width: box.width,
+              height: box.height,
+              rotation: box.rotation,
+              text: parsedTx.text,
+              paragraphs: parsedTx.paragraphs,
+              fontFamily: parsedTx.fontFamily,
+              fontSize: parsedTx.fontSize ?? 18,
+              fontWeight: parsedTx.fontWeight ?? 'normal',
+              italic: parsedTx.italic,
+              underline: parsedTx.underline,
+              color: parsedTx.color ?? theme.colors.text,
+              align: parsedTx.align ?? 'left',
+              verticalAlign: bodyAnchor === 'ctr' ? 'middle' : bodyAnchor === 'b' ? 'bottom' : 'top',
+              bullet: parsedTx.bullet ?? false,
+              ...(fillHex ? { fillColor: fillHex } : {}),
+              ...(strokeHex ? { strokeColor: strokeHex } : {}),
+              ...(lnW ? { strokeWidth: emuToPt(Number(lnW[1])) } : {}),
+              ...(meta?.wordArt ? { wordArt: meta.wordArt as ISlideTextElement['wordArt'] } : {}),
+              ...(parsedWarp && parsedWarp !== 'none' ? { textWarp: parsedWarp } : {}),
+              ...(meta?.placeholderRole
+                ? { placeholderRole: meta.placeholderRole as ISlideTextElement['placeholderRole'] }
+                : {}),
+              ...(meta?.datasetBinding ? { datasetBinding: String(meta.datasetBinding) } : {}),
+            });
+            ordered.push(textEl);
+          } else {
+            const spPrNoLn = spPrBlock.replace(/<a:ln[\s\S]*?<\/a:ln>/g, '');
+            const gradColors = Array.from(spPrNoLn.matchAll(/<a:srgbClr\s+val="([0-9A-Fa-f]{6})"/g)).map(
+              (m) => `#${m[1].toLowerCase()}`
+            );
+            const isGrad = /<a:gradFill\b/.test(spPrNoLn) && gradColors.length >= 2;
+            const fillColor = parseFirstSrgbHex(spPrNoLn, schemeMap) ?? theme.colors.accent1;
+            const lnBlock = extractBalancedBlocks(spPrBlock, 'a:ln')[0] ?? '';
+            const strokeColor = parseFirstSrgbHex(lnBlock, schemeMap) ?? theme.colors.primary;
+            const lnW = /<a:ln\b[^>]*w="(\d+)"/.exec(lnBlock);
+            const strokeWidth = /<a:noFill\b/.test(lnBlock) ? 0 : lnW ? emuToPt(Number(lnW[1])) : 1;
+
+            const custPolys =
+              (Array.isArray(meta?.customPolygons)
+                ? (meta!.customPolygons as Array<Array<{ x: number; y: number }>>)
+                : undefined) ?? parseCustGeomFromSpPr(spPrBlock);
+            const resolvedShapeType: SlideShapeKind =
+              custPolys || meta?.shapeType === 'custom'
+                ? 'custom'
+                : (meta?.shapeType as SlideShapeKind | undefined) ??
+                  OOXML_PRST_TO_SHAPE[prstName] ??
+                  'rect';
+            const customPath =
+              typeof meta?.customPath === 'string'
+                ? meta.customPath
+                : custPolys
+                  ? custPolys
+                      .map((ring) =>
+                        ring
+                          .map(
+                            (p, idx) =>
+                              `${idx === 0 ? 'M' : 'L'} ${(p.x * box.width).toFixed(2)} ${(p.y * box.height).toFixed(2)}`
+                          )
+                          .concat('Z')
+                          .join(' ')
+                      )
+                      .join(' ')
+                  : undefined;
+
+            const shapeEl: ISlideShapeElement = {
+              ...baseActionAndMorph,
+              id: elId,
+              type: 'shape',
+              name: resolvedDisplayName || '形状',
+              shapeType: resolvedShapeType,
+              x: box.x,
+              y: box.y,
+              width: box.width,
+              height: box.height,
+              rotation: box.rotation,
+              fillColor,
+              ...(isGrad ? { gradientFrom: gradColors[0], gradientTo: gradColors[1] } : {}),
+              strokeColor,
+              strokeWidth,
+              cornerRadius: (meta?.cornerRadius as number | undefined) ?? 8,
+              ...(customPath ? { customPath } : {}),
+              ...(custPolys ? { customPolygons: custPolys } : {}),
+              ...(parsedTx.text ? { text: parsedTx.text } : {}),
+              ...(parsedTx.color ? { textColor: parsedTx.color } : {}),
+              ...(parsedTx.fontSize ? { fontSize: parsedTx.fontSize } : {}),
+              ...(parsedTx.fontWeight ? { fontWeight: parsedTx.fontWeight } : {}),
+              ...(parsedTx.align && parsedTx.align !== 'justify' ? { textAlign: parsedTx.align } : {}),
+              ...(parsedWarp && parsedWarp !== 'none' ? { textWarp: parsedWarp } : {}),
+            };
+            ordered.push(shapeEl);
+          }
+
+          if (spIdNum) spIdToElId.set(spIdNum, elId);
+        } else if (item.tag === 'p:cxnSp') {
+          const elId = (meta?.id as string) || `el-${generateRandomId(6)}`;
+          const prst = /<a:prstGeom\s+prst="([^"]+)"/.exec(item.xml)?.[1] ?? 'line';
+          const connectorType: SlideConnectorKind = prst.includes('curved')
+            ? 'curved'
+            : prst.includes('bent')
+              ? 'elbow'
+              : 'straight';
+          const lnBlock = extractBalancedBlocks(item.xml, 'a:ln')[0] ?? '';
+          const strokeColor = parseFirstSrgbHex(lnBlock, schemeMap) ?? theme.colors.accent1;
+          const lnW = /<a:ln\b[^>]*w="(\d+)"/.exec(lnBlock);
+          const startX = (meta?.startX as number | undefined) ?? (box.flipH ? box.x + box.width : box.x);
+          const startY = (meta?.startY as number | undefined) ?? (box.flipV ? box.y + box.height : box.y);
+          const endX = (meta?.endX as number | undefined) ?? (box.flipH ? box.x : box.x + box.width);
+          const endY = (meta?.endY as number | undefined) ?? (box.flipV ? box.y : box.y + box.height);
+
+          const stSpId = Number(/<a:stCxn\s+id="(\d+)"/.exec(item.xml)?.[1] ?? 0);
+          const endSpId = Number(/<a:endCxn\s+id="(\d+)"/.exec(item.xml)?.[1] ?? 0);
+
+          const connEl: ISlideConnectorElement = {
+            ...baseActionAndMorph,
+            id: elId,
+            type: 'connector',
+            name: resolvedDisplayName || '连接线',
+            connectorType,
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
+            startX,
+            startY,
+            endX,
+            endY,
+            ...(meta?.fromElementId ? { fromElementId: String(meta.fromElementId) } : {}),
+            ...(meta?.toElementId ? { toElementId: String(meta.toElementId) } : {}),
+            startArrow: /<a:headEnd\b[^>]*type="(?!none)/.test(lnBlock),
+            endArrow: /<a:tailEnd\b[^>]*type="(?!none)/.test(lnBlock),
+            strokeColor,
+            strokeWidth: lnW ? emuToPt(Number(lnW[1])) : 2,
+            ...(meta?.label ? { label: String(meta.label) } : {}),
+            ...(meta?.labelColor ? { labelColor: String(meta.labelColor) } : {}),
+          };
+          ordered.push(connEl);
+          if (spIdNum) spIdToElId.set(spIdNum, elId);
+          if (stSpId || endSpId) {
+            pendingConnectorRefs.push({
+              conn: connEl,
+              stSpId: stSpId || undefined,
+              endSpId: endSpId || undefined,
+            });
+          }
+        } else if (item.tag === 'p:pic') {
+          const elId = (meta?.id as string) || `el-${generateRandomId(6)}`;
+          const rEmbed = /r:embed="([^"]+)"/.exec(item.xml)?.[1];
+          const media = readMediaAsDataUrl(rEmbed);
+          const imgEl: ISlideImageElement = {
+            ...baseActionAndMorph,
+            id: elId,
+            type: meta?.kind === 'svg' || media?.isSvg ? 'svg' : 'image',
+            name: resolvedDisplayName || '图片',
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
+            rotation: box.rotation,
+            src: media?.dataUrl ?? '',
+            fit: (meta?.fit as ISlideImageElement['fit']) ?? 'contain',
+            ...(meta?.crop ? { crop: meta.crop as ISlideImageElement['crop'] } : {}),
+          };
+          ordered.push(imgEl);
+          if (spIdNum) spIdToElId.set(spIdNum, elId);
+        } else if (item.tag === 'p:graphicFrame') {
+          const elId = (meta?.id as string) || `el-${generateRandomId(6)}`;
+          if (/<a:tbl\b/.test(item.xml)) {
+            const tblXml = extractBalancedBlocks(item.xml, 'a:tbl')[0] ?? '';
+            const colWidths = Array.from(tblXml.matchAll(/<a:gridCol\s+w="(\d+)"/g)).map((m) =>
+              emuToPt(Number(m[1]))
+            );
+            const trBlocks = extractBalancedBlocks(tblXml, 'a:tr');
+            const rowHeights: number[] = [];
+            const cells: ISlideTableCell[][] = [];
+
+            for (const trXml of trBlocks) {
+              const hMatch = /^<a:tr\b[^>]*h="(\d+)"/.exec(trXml);
+              rowHeights.push(hMatch ? emuToPt(Number(hMatch[1])) : 36);
+              const tcBlocks = extractBalancedBlocks(trXml, 'a:tc');
+              const rowCells: ISlideTableCell[] = tcBlocks.map((tcXml) => {
+                const tcOpen = /^<a:tc\b([^>]*)>/.exec(tcXml)?.[1] ?? '';
+                const colSpan = Number(getAttr(tcOpen, 'gridSpan') ?? 1);
+                const rowSpan = Number(getAttr(tcOpen, 'rowSpan') ?? 1);
+                const txBlock = extractBalancedBlocks(tcXml, 'a:txBody')[0] ?? '';
+                const parsedTx = parseParagraphsFromTxBody(txBlock, schemeMap);
+                const tcPrBlock = extractBalancedBlocks(tcXml, 'a:tcPr')[0] ?? '';
+                const tcPrNoBorders = tcPrBlock.replace(/<a:ln[LRTB][\s\S]*?<\/a:ln[LRTB]>/g, '');
+                const bgHex = parseFirstSrgbHex(tcPrNoBorders, schemeMap);
+
+                return {
+                  text: parsedTx.text,
+                  ...(parsedTx.fontWeight === 'bold' ? { bold: true } : {}),
+                  ...(parsedTx.italic ? { italic: true } : {}),
+                  ...(parsedTx.color ? { color: parsedTx.color } : {}),
+                  ...(bgHex ? { bg: bgHex } : {}),
+                  ...(parsedTx.fontSize ? { fontSize: parsedTx.fontSize } : {}),
+                  ...(parsedTx.align && parsedTx.align !== 'justify' ? { align: parsedTx.align } : {}),
+                  ...(colSpan > 1 ? { colSpan } : {}),
+                  ...(rowSpan > 1 ? { rowSpan } : {}),
+                };
+              });
+              cells.push(rowCells);
+            }
+
+            const rows = cells.length;
+            const cols = Math.max(colWidths.length, cells[0]?.length ?? 1);
+            const tblEl: ISlideTableElement = {
+              ...baseActionAndMorph,
+              id: elId,
+              type: 'table',
+              name: resolvedDisplayName || '表格',
+              x: box.x,
+              y: box.y,
+              width: box.width,
+              height: box.height,
+              rows,
+              cols,
+              colWidths: colWidths.length === cols ? colWidths : Array.from({ length: cols }, () => box.width / cols),
+              rowHeights,
+              cells,
+              headerRow: (meta?.headerRow as boolean | undefined) ?? !/firstRow="0"/.test(tblXml),
+              ...(meta?.headerBg ? { headerBg: String(meta.headerBg) } : {}),
+              ...(meta?.headerColor ? { headerColor: String(meta.headerColor) } : {}),
+              ...(meta?.borderColor ? { borderColor: String(meta.borderColor) } : {}),
+              ...(meta?.zebraBg ? { zebraBg: String(meta.zebraBg) } : {}),
+              ...(meta?.datasetLoopCode ? { datasetLoopCode: String(meta.datasetLoopCode) } : {}),
+            };
+            ordered.push(tblEl);
+            if (spIdNum) spIdToElId.set(spIdNum, elId);
+          } else if (/<c:chart\b/.test(item.xml)) {
+            const chartRId = /<c:chart\b[^>]*r:id="([^"]+)"/.exec(item.xml)?.[1];
+            const cRel = chartRId ? slideRels.get(chartRId) : undefined;
+            const chartPath = cRel ? resolveZipRelativePath(slideDir, cRel.target) : '';
+            const chartXml = chartPath ? readText(chartPath) : undefined;
+            if (chartXml) {
+              const chartEl = {
+                ...parseChartXmlToElement(
+                  chartXml,
+                  {
+                    id: elId,
+                    name: resolvedDisplayName,
+                    x: box.x,
+                    y: box.y,
+                    width: box.width,
+                    height: box.height,
+                  },
+                  schemeMap,
+                  meta
+                ),
+                ...baseActionAndMorph,
+              };
+              ordered.push(chartEl);
+              if (spIdNum) spIdToElId.set(spIdNum, chartEl.id);
+            }
+          }
+        }
+      }
+
+      return { ordered };
+    };
+
+    const topParsed = parseShapeTreeBlockList(spTreeBlock);
     const elements: Record<string, ISlideElement> = {};
     const elementOrder: string[] = [];
-    const spIdToElId = new Map<number, string>();
-    const pendingConnectorRefs: Array<{ elId: string; stSpId?: number; endSpId?: number }> = [];
-
-    for (const item of tokenPositions) {
-      const cNvPrBlock = extractBalancedBlocks(item.xml, 'p:cNvPr')[0] ?? '';
-      const cNvAttrs = /^<p:cNvPr\b([^>]*?)(?:\/>|>)/.exec(cNvPrBlock)?.[1] ?? '';
-      const spIdNum = Number(getAttr(cNvAttrs, 'id') ?? 0);
-      const rawName = getAttr(cNvAttrs, 'name');
-      const meta = decodeElementMetaDescr(getAttr(cNvAttrs, 'descr'));
-      const box = parseXfrmBox(item.xml);
-      if (!box) continue;
-
-      const parsedMorphName =
-        rawName && rawName.startsWith('!!') && rawName.length > 2
-          ? rawName.slice(2).trim()
-          : undefined;
-      const parsedAction = parseActionFromCNvPrBlock(
-        cNvPrBlock,
-        slideDir,
-        slideRels,
-        slideZipPathToSlideId
-      );
-      const resolvedDisplayName =
-        typeof meta?.displayName === 'string' && meta.displayName
-          ? meta.displayName
-          : rawName;
-      const baseActionAndMorph = {
-        ...(parsedMorphName ? { morphName: parsedMorphName } : {}),
-        ...(parsedAction ? { action: parsedAction } : {}),
-      };
-
-      if (meta?.kind === 'richElement' && meta.element && typeof meta.element === 'object') {
-        const restored = Tools.deepClone(meta.element as ISlideElement);
-        restored.x = box.x;
-        restored.y = box.y;
-        restored.width = box.width;
-        restored.height = box.height;
-        if (parsedMorphName) restored.morphName = parsedMorphName;
-        if (parsedAction) restored.action = parsedAction;
-        elements[restored.id] = restored;
-        elementOrder.push(restored.id);
-        if (spIdNum) spIdToElId.set(spIdNum, restored.id);
-        continue;
-      }
-
-      if (item.tag === 'p:sp') {
-        const isTxBox = /txBox="1"/.test(item.xml) || /<p:ph\b/.test(item.xml) || meta?.kind === 'text';
-        const spPrBlock = extractBalancedBlocks(item.xml, 'p:spPr')[0] ?? '';
-        const prstMatch = /<a:prstGeom\s+prst="([^"]+)"/.exec(spPrBlock);
-        const prstName = prstMatch?.[1] ?? 'rect';
-        const txBodyBlock = extractBalancedBlocks(item.xml, 'p:txBody')[0] ?? '';
-        const parsedTx = parseParagraphsFromTxBody(txBodyBlock, schemeMap);
-        const elId = (meta?.id as string) || `el-${generateRandomId(6)}`;
-
-        if (isTxBox && meta?.kind !== 'shape') {
-          const fillHex = /<a:noFill\b/.test(spPrBlock.replace(/<a:ln[\s\S]*?<\/a:ln>/g, ''))
-            ? undefined
-            : parseFirstSrgbHex(spPrBlock.replace(/<a:ln[\s\S]*?<\/a:ln>/g, ''), schemeMap);
-          const lnBlock = extractBalancedBlocks(spPrBlock, 'a:ln')[0] ?? '';
-          const strokeHex = /<a:noFill\b/.test(lnBlock) ? undefined : parseFirstSrgbHex(lnBlock, schemeMap);
-          const lnW = /<a:ln\b[^>]*w="(\d+)"/.exec(lnBlock);
-          const bodyAnchor = /<a:bodyPr\b[^>]*anchor="([^"]+)"/.exec(txBodyBlock)?.[1];
-
-          const textEl: ISlideTextElement = syncTextAndParagraphs({
-            ...baseActionAndMorph,
-            id: elId,
-            type: 'text',
-            name: resolvedDisplayName || '文本框',
-            x: box.x,
-            y: box.y,
-            width: box.width,
-            height: box.height,
-            rotation: box.rotation,
-            text: parsedTx.text,
-            paragraphs: parsedTx.paragraphs,
-            fontFamily: parsedTx.fontFamily,
-            fontSize: parsedTx.fontSize ?? 18,
-            fontWeight: parsedTx.fontWeight ?? 'normal',
-            italic: parsedTx.italic,
-            underline: parsedTx.underline,
-            color: parsedTx.color ?? theme.colors.text,
-            align: parsedTx.align ?? 'left',
-            verticalAlign: bodyAnchor === 'ctr' ? 'middle' : bodyAnchor === 'b' ? 'bottom' : 'top',
-            bullet: parsedTx.bullet ?? false,
-            ...(fillHex ? { fillColor: fillHex } : {}),
-            ...(strokeHex ? { strokeColor: strokeHex } : {}),
-            ...(lnW ? { strokeWidth: emuToPt(Number(lnW[1])) } : {}),
-            ...(meta?.wordArt ? { wordArt: meta.wordArt as ISlideTextElement['wordArt'] } : {}),
-            ...(meta?.placeholderRole
-              ? { placeholderRole: meta.placeholderRole as ISlideTextElement['placeholderRole'] }
-              : {}),
-            ...(meta?.datasetBinding ? { datasetBinding: String(meta.datasetBinding) } : {}),
-          });
-          elements[elId] = textEl;
-        } else {
-          const spPrNoLn = spPrBlock.replace(/<a:ln[\s\S]*?<\/a:ln>/g, '');
-          const gradColors = Array.from(spPrNoLn.matchAll(/<a:srgbClr\s+val="([0-9A-Fa-f]{6})"/g)).map(
-            (m) => `#${m[1].toLowerCase()}`
-          );
-          const isGrad = /<a:gradFill\b/.test(spPrNoLn) && gradColors.length >= 2;
-          const fillColor = parseFirstSrgbHex(spPrNoLn, schemeMap) ?? theme.colors.accent1;
-          const lnBlock = extractBalancedBlocks(spPrBlock, 'a:ln')[0] ?? '';
-          const strokeColor = parseFirstSrgbHex(lnBlock, schemeMap) ?? theme.colors.primary;
-          const lnW = /<a:ln\b[^>]*w="(\d+)"/.exec(lnBlock);
-          const strokeWidth = /<a:noFill\b/.test(lnBlock) ? 0 : lnW ? emuToPt(Number(lnW[1])) : 1;
-
-          const shapeEl: ISlideShapeElement = {
-            ...baseActionAndMorph,
-            id: elId,
-            type: 'shape',
-            name: resolvedDisplayName || '形状',
-            shapeType: OOXML_PRST_TO_SHAPE[prstName] ?? 'rect',
-            x: box.x,
-            y: box.y,
-            width: box.width,
-            height: box.height,
-            rotation: box.rotation,
-            fillColor,
-            ...(isGrad ? { gradientFrom: gradColors[0], gradientTo: gradColors[1] } : {}),
-            strokeColor,
-            strokeWidth,
-            cornerRadius: (meta?.cornerRadius as number | undefined) ?? 8,
-            ...(parsedTx.text ? { text: parsedTx.text } : {}),
-            ...(parsedTx.color ? { textColor: parsedTx.color } : {}),
-            ...(parsedTx.fontSize ? { fontSize: parsedTx.fontSize } : {}),
-            ...(parsedTx.fontWeight ? { fontWeight: parsedTx.fontWeight } : {}),
-            ...(parsedTx.align && parsedTx.align !== 'justify' ? { textAlign: parsedTx.align } : {}),
-          };
-          elements[elId] = shapeEl;
-        }
-
-        elementOrder.push(elId);
-        if (spIdNum) spIdToElId.set(spIdNum, elId);
-      } else if (item.tag === 'p:cxnSp') {
-        const elId = (meta?.id as string) || `el-${generateRandomId(6)}`;
-        const prst = /<a:prstGeom\s+prst="([^"]+)"/.exec(item.xml)?.[1] ?? 'line';
-        const connectorType: SlideConnectorKind = prst.includes('curved')
-          ? 'curved'
-          : prst.includes('bent')
-            ? 'elbow'
-            : 'straight';
-        const lnBlock = extractBalancedBlocks(item.xml, 'a:ln')[0] ?? '';
-        const strokeColor = parseFirstSrgbHex(lnBlock, schemeMap) ?? theme.colors.accent1;
-        const lnW = /<a:ln\b[^>]*w="(\d+)"/.exec(lnBlock);
-        const startX = (meta?.startX as number | undefined) ?? (box.flipH ? box.x + box.width : box.x);
-        const startY = (meta?.startY as number | undefined) ?? (box.flipV ? box.y + box.height : box.y);
-        const endX = (meta?.endX as number | undefined) ?? (box.flipH ? box.x : box.x + box.width);
-        const endY = (meta?.endY as number | undefined) ?? (box.flipV ? box.y : box.y + box.height);
-
-        const stSpId = Number(/<a:stCxn\s+id="(\d+)"/.exec(item.xml)?.[1] ?? 0);
-        const endSpId = Number(/<a:endCxn\s+id="(\d+)"/.exec(item.xml)?.[1] ?? 0);
-
-        const connEl: ISlideConnectorElement = {
-          ...baseActionAndMorph,
-          id: elId,
-          type: 'connector',
-          name: resolvedDisplayName || '连接线',
-          connectorType,
-          x: box.x,
-          y: box.y,
-          width: box.width,
-          height: box.height,
-          startX,
-          startY,
-          endX,
-          endY,
-          ...(meta?.fromElementId ? { fromElementId: String(meta.fromElementId) } : {}),
-          ...(meta?.toElementId ? { toElementId: String(meta.toElementId) } : {}),
-          startArrow: /<a:headEnd\b[^>]*type="(?!none)/.test(lnBlock),
-          endArrow: /<a:tailEnd\b[^>]*type="(?!none)/.test(lnBlock),
-          strokeColor,
-          strokeWidth: lnW ? emuToPt(Number(lnW[1])) : 2,
-          ...(meta?.label ? { label: String(meta.label) } : {}),
-          ...(meta?.labelColor ? { labelColor: String(meta.labelColor) } : {}),
-        };
-        elements[elId] = connEl;
-        elementOrder.push(elId);
-        if (spIdNum) spIdToElId.set(spIdNum, elId);
-        if (stSpId || endSpId) {
-          pendingConnectorRefs.push({ elId, stSpId: stSpId || undefined, endSpId: endSpId || undefined });
-        }
-      } else if (item.tag === 'p:pic') {
-        const elId = (meta?.id as string) || `el-${generateRandomId(6)}`;
-        const rEmbed = /r:embed="([^"]+)"/.exec(item.xml)?.[1];
-        const media = readMediaAsDataUrl(rEmbed);
-        const imgEl: ISlideImageElement = {
-          ...baseActionAndMorph,
-          id: elId,
-          type: meta?.kind === 'svg' || media?.isSvg ? 'svg' : 'image',
-          name: resolvedDisplayName || '图片',
-          x: box.x,
-          y: box.y,
-          width: box.width,
-          height: box.height,
-          rotation: box.rotation,
-          src: media?.dataUrl ?? '',
-          fit: (meta?.fit as ISlideImageElement['fit']) ?? 'contain',
-          ...(meta?.crop ? { crop: meta.crop as ISlideImageElement['crop'] } : {}),
-          ...(meta?.altText ? { altText: String(meta.altText) } : {}),
-        };
-        elements[elId] = imgEl;
-        elementOrder.push(elId);
-        if (spIdNum) spIdToElId.set(spIdNum, elId);
-      } else if (item.tag === 'p:graphicFrame') {
-        const elId = (meta?.id as string) || `el-${generateRandomId(6)}`;
-        if (/<a:tbl\b/.test(item.xml)) {
-          const tblXml = extractBalancedBlocks(item.xml, 'a:tbl')[0] ?? '';
-          const colWidths = Array.from(tblXml.matchAll(/<a:gridCol\s+w="(\d+)"/g)).map((m) =>
-            emuToPt(Number(m[1]))
-          );
-          const trBlocks = extractBalancedBlocks(tblXml, 'a:tr');
-          const rowHeights: number[] = [];
-          const cells: ISlideTableCell[][] = [];
-
-          for (const trXml of trBlocks) {
-            const hMatch = /^<a:tr\b[^>]*h="(\d+)"/.exec(trXml);
-            rowHeights.push(hMatch ? emuToPt(Number(hMatch[1])) : 36);
-            const tcBlocks = extractBalancedBlocks(trXml, 'a:tc');
-            const rowCells: ISlideTableCell[] = tcBlocks.map((tcXml) => {
-              const tcOpen = /^<a:tc\b([^>]*)>/.exec(tcXml)?.[1] ?? '';
-              const colSpan = Number(getAttr(tcOpen, 'gridSpan') ?? 1);
-              const rowSpan = Number(getAttr(tcOpen, 'rowSpan') ?? 1);
-              const txBlock = extractBalancedBlocks(tcXml, 'a:txBody')[0] ?? '';
-              const parsedTx = parseParagraphsFromTxBody(txBlock, schemeMap);
-              const tcPrBlock = extractBalancedBlocks(tcXml, 'a:tcPr')[0] ?? '';
-              const tcPrNoBorders = tcPrBlock.replace(/<a:ln[LRTB][\s\S]*?<\/a:ln[LRTB]>/g, '');
-              const bgHex = parseFirstSrgbHex(tcPrNoBorders, schemeMap);
-
-              return {
-                text: parsedTx.text,
-                ...(parsedTx.fontWeight === 'bold' ? { bold: true } : {}),
-                ...(parsedTx.italic ? { italic: true } : {}),
-                ...(parsedTx.color ? { color: parsedTx.color } : {}),
-                ...(bgHex ? { bg: bgHex } : {}),
-                ...(parsedTx.fontSize ? { fontSize: parsedTx.fontSize } : {}),
-                ...(parsedTx.align && parsedTx.align !== 'justify' ? { align: parsedTx.align } : {}),
-                ...(colSpan > 1 ? { colSpan } : {}),
-                ...(rowSpan > 1 ? { rowSpan } : {}),
-              };
-            });
-            cells.push(rowCells);
-          }
-
-          const rows = cells.length;
-          const cols = Math.max(colWidths.length, cells[0]?.length ?? 1);
-          const tblEl: ISlideTableElement = {
-            ...baseActionAndMorph,
-            id: elId,
-            type: 'table',
-            name: resolvedDisplayName || '表格',
-            x: box.x,
-            y: box.y,
-            width: box.width,
-            height: box.height,
-            rows,
-            cols,
-            colWidths: colWidths.length === cols ? colWidths : Array.from({ length: cols }, () => box.width / cols),
-            rowHeights,
-            cells,
-            headerRow: (meta?.headerRow as boolean | undefined) ?? !/firstRow="0"/.test(tblXml),
-            ...(meta?.headerBg ? { headerBg: String(meta.headerBg) } : {}),
-            ...(meta?.headerColor ? { headerColor: String(meta.headerColor) } : {}),
-            ...(meta?.borderColor ? { borderColor: String(meta.borderColor) } : {}),
-            ...(meta?.zebraBg ? { zebraBg: String(meta.zebraBg) } : {}),
-            ...(meta?.datasetLoopCode ? { datasetLoopCode: String(meta.datasetLoopCode) } : {}),
-          };
-          elements[elId] = tblEl;
-          elementOrder.push(elId);
-          if (spIdNum) spIdToElId.set(spIdNum, elId);
-        } else if (/<c:chart\b/.test(item.xml)) {
-          const chartRId = /<c:chart\b[^>]*r:id="([^"]+)"/.exec(item.xml)?.[1];
-          const cRel = chartRId ? slideRels.get(chartRId) : undefined;
-          const chartPath = cRel ? resolveZipRelativePath(slideDir, cRel.target) : '';
-          const chartXml = chartPath ? readText(chartPath) : undefined;
-          if (chartXml) {
-            const chartEl = {
-              ...parseChartXmlToElement(
-                chartXml,
-                {
-                  id: elId,
-                  name: resolvedDisplayName,
-                  x: box.x,
-                  y: box.y,
-                  width: box.width,
-                  height: box.height,
-                },
-                schemeMap,
-                meta
-              ),
-              ...baseActionAndMorph,
-            };
-            elements[chartEl.id] = chartEl;
-            elementOrder.push(chartEl.id);
-            if (spIdNum) spIdToElId.set(spIdNum, chartEl.id);
-          }
-        }
-      }
+    for (const el of topParsed.ordered) {
+      elements[el.id] = el;
+      elementOrder.push(el.id);
     }
 
     // Resolve connector OOXML shape IDs (`stCxn`/`endCxn`) back to element IDs
     for (const ref of pendingConnectorRefs) {
-      const conn = elements[ref.elId];
-      if (!conn || conn.type !== 'connector') continue;
+      const conn = ref.conn;
       if (!conn.fromElementId && ref.stSpId && spIdToElId.has(ref.stSpId)) {
         conn.fromElementId = spIdToElId.get(ref.stSpId);
       }
@@ -2451,7 +2882,13 @@ export function importPptxBytesSync(
       ...(parsedTransition ? { transition: parsedTransition } : {}),
       animations: parsedAnimations,
       elementOrder,
+      ...(Array.isArray(slideMeta?.readingOrder)
+        ? { readingOrder: slideMeta!.readingOrder as string[] }
+        : {}),
       elements,
+      ...(Array.isArray(slideMeta?.comments)
+        ? { comments: slideMeta!.comments as ISlideCommentThread[] }
+        : {}),
     };
     slideOrder.push(slideId);
   });
@@ -2500,6 +2937,11 @@ export function importPptxBytesSync(
         ? { loopContinuously: true }
         : undefined;
 
+  const permissions: ISlideDeckPermissionConfig | undefined =
+    masterMeta?.permissions && typeof masterMeta.permissions === 'object'
+      ? (masterMeta.permissions as ISlideDeckPermissionConfig)
+      : undefined;
+
   return createDefaultSlideUnitData({
     id: options?.unitId || `slide-pptx-${generateRandomId(6)}`,
     name: deckName,
@@ -2512,6 +2954,7 @@ export function importPptxBytesSync(
     slideOrder,
     slides,
     ...(slideshowSettings ? { slideshowSettings } : {}),
+    ...(permissions ? { permissions } : {}),
   });
 }
 

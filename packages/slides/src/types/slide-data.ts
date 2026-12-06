@@ -244,7 +244,8 @@ export type SlideElementType =
   | 'codeBlock'
   | 'sheetEmbed'
   | 'video'
-  | 'audio';
+  | 'audio'
+  | 'group';
 
 export type SlideActionTrigger = 'click' | 'hover';
 
@@ -272,6 +273,8 @@ export interface ISlideElementBase {
   name?: string;
   morphName?: string;
   action?: ISlideElementAction;
+  altText?: string;
+  isDecorative?: boolean;
   x: number;
   y: number;
   width: number;
@@ -318,6 +321,14 @@ export interface ISlideWordArtStyle {
   shadowOffsetY?: number;
 }
 
+export type SlideTextWarpPreset =
+  | 'none'
+  | 'archUp'
+  | 'archDown'
+  | 'wave'
+  | 'inflate'
+  | 'slantUp';
+
 export interface ISlideTextElement extends ISlideElementBase {
   type: 'text';
   text: string;
@@ -338,6 +349,7 @@ export interface ISlideTextElement extends ISlideElementBase {
   borderRadius?: number;
   paddingPt?: number;
   wordArt?: ISlideWordArtStyle;
+  textWarp?: SlideTextWarpPreset;
 }
 
 export type SlideShapeKind =
@@ -351,12 +363,17 @@ export type SlideShapeKind =
   | 'hexagon'
   | 'octagon'
   | 'star5'
+  | 'star'
   | 'rightArrow'
+  | 'arrowRight'
   | 'leftArrow'
   | 'chevron'
   | 'callout'
   | 'cloud'
-  | 'plus';
+  | 'plus'
+  | 'custom';
+
+export type SlideShapeBooleanMode = 'union' | 'intersect' | 'subtract' | 'fragment';
 
 export interface ISlideShapeElement extends ISlideElementBase {
   type: 'shape';
@@ -368,11 +385,15 @@ export interface ISlideShapeElement extends ISlideElementBase {
   strokeWidth: number;
   strokeDash?: 'solid' | 'dashed' | 'dotted';
   cornerRadius?: number;
+  customPath?: string;
+  /** Normalized `[0..1]` polygon contours (outer + optional hole rings) for proportional resizing of merged custom shapes */
+  customPolygons?: Array<Array<{ x: number; y: number }>>;
   text?: string;
   textColor?: string;
   fontSize?: number;
   fontWeight?: 'normal' | 'bold';
   textAlign?: 'left' | 'center' | 'right';
+  textWarp?: SlideTextWarpPreset;
 }
 
 export type SlideConnectorKind = 'straight' | 'elbow' | 'curved';
@@ -442,15 +463,59 @@ export interface ISlideTableElement extends ISlideElementBase {
 }
 
 export type SlideChartType =
-  | 'bar'
   | 'column'
+  | 'columnStacked'
+  | 'column3d'
+  | 'bar'
+  | 'barStacked'
+  | 'bar3d'
   | 'line'
-  | 'pie'
-  | 'doughnut'
   | 'area'
-  | 'radar'
+  | 'pie'
+  | 'pie3d'
+  | 'doughnut'
   | 'scatter'
-  | 'combo';
+  | 'bubble'
+  | 'radar'
+  | 'combo'
+  | 'funnel'
+  | 'waterfall'
+  | 'treemap'
+  | 'sunburst'
+  | 'histogram'
+  | 'boxplot'
+  | 'sankey'
+  | 'heatmap'
+  | 'gauge'
+  | 'candlestick';
+
+export const SLIDE_CHART_TYPES: readonly SlideChartType[] = [
+  'column',
+  'columnStacked',
+  'column3d',
+  'bar',
+  'barStacked',
+  'bar3d',
+  'line',
+  'area',
+  'pie',
+  'pie3d',
+  'doughnut',
+  'scatter',
+  'bubble',
+  'radar',
+  'combo',
+  'funnel',
+  'waterfall',
+  'treemap',
+  'sunburst',
+  'histogram',
+  'boxplot',
+  'sankey',
+  'heatmap',
+  'gauge',
+  'candlestick',
+] as const;
 
 export interface ISlideChartSeries {
   name: string;
@@ -528,6 +593,16 @@ export interface ISlideMediaElement extends ISlideElementBase {
   endTimeSec?: number;
 }
 
+export interface ISlideGroupElement extends ISlideElementBase {
+  type: 'group';
+  /** Child elements stored in group-local coordinates relative to `(0, 0) .. (childExtentWidth ?? width, childExtentHeight ?? height)` */
+  children: ISlideElement[];
+  /** Reference width of child local coordinate space (mirrors OOXML `<a:chExt cx>`) for proportional scaling */
+  childExtentWidth?: number;
+  /** Reference height of child local coordinate space (mirrors OOXML `<a:chExt cy>`) for proportional scaling */
+  childExtentHeight?: number;
+}
+
 export type ISlideElement =
   | ISlideTextElement
   | ISlideShapeElement
@@ -538,7 +613,81 @@ export type ISlideElement =
   | ISlideSmartArtElement
   | ISlideCodeBlockElement
   | ISlideSheetEmbedElement
-  | ISlideMediaElement;
+  | ISlideMediaElement
+  | ISlideGroupElement;
+
+export interface ISlideCommentReply {
+  id: string;
+  author: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface ISlideCommentThread {
+  id: string;
+  x: number;
+  y: number;
+  elementId?: string;
+  author: string;
+  text: string;
+  resolved?: boolean;
+  createdAt: string;
+  replies: ISlideCommentReply[];
+}
+
+export interface ISlideDeckPermissionConfig {
+  readOnly?: boolean;
+  protectedSlideIds?: string[];
+  lockedElementIds?: string[];
+  allowedEditors?: string[];
+  currentActor?: string;
+}
+
+export type SlideFindMatchTarget = 'element' | 'tableCell' | 'smartArt' | 'notes';
+
+export interface ISlideFindOptions {
+  includeNotes?: boolean;
+  includeSpeakerNotes?: boolean;
+  matchCase?: boolean;
+  wholeWord?: boolean;
+  slideId?: string;
+}
+
+export interface ISlideFindMatch {
+  slideId: string;
+  slideIndex: number;
+  target: SlideFindMatchTarget;
+  elementId?: string;
+  groupId?: string;
+  row?: number;
+  col?: number;
+  snippet: string;
+  count: number;
+}
+
+export type SlideAccessibilityIssueSeverity = 'error' | 'warning';
+
+export type SlideAccessibilityIssueCode =
+  | 'MISSING_ALT_TEXT'
+  | 'MISSING_SLIDE_TITLE'
+  | 'DUPLICATE_SLIDE_TITLE'
+  | 'SMALL_FONT_SIZE';
+
+export interface ISlideAccessibilityIssue {
+  code: SlideAccessibilityIssueCode;
+  severity: SlideAccessibilityIssueSeverity;
+  slideId: string;
+  slideIndex: number;
+  elementId?: string;
+  message: string;
+}
+
+export interface ISlideAccessibilityInspectionResult {
+  passed: boolean;
+  score: number;
+  issues: ISlideAccessibilityIssue[];
+  readingOrderBySlide: Record<string, string[]>;
+}
 
 export interface ISlideShowSettings {
   autoAdvanceDefaultMs?: number;
@@ -557,7 +706,9 @@ export interface ISlidePage {
   transition?: ISlideTransition;
   animations: ISlideAnimation[];
   elementOrder: string[];
+  readingOrder?: string[];
   elements: Record<string, ISlideElement>;
+  comments?: ISlideCommentThread[];
 }
 
 export interface ISlideUnitData {
@@ -575,5 +726,6 @@ export interface ISlideUnitData {
   slideOrder: string[];
   slides: Record<string, ISlidePage>;
   slideshowSettings?: ISlideShowSettings;
+  permissions?: ISlideDeckPermissionConfig;
   metadata?: Record<string, unknown>;
 }

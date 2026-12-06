@@ -7,12 +7,52 @@ import {
 } from '@univerjs/core';
 import type { SlideUnitModel } from '../../models/slide-unit-model';
 import { ISlideSelectionService } from '../../services/slide-selection.service';
-import type { ISlideUnitData } from '../../types/slide-data';
+import type { ISlideDeckPermissionConfig, ISlideUnitData } from '../../types/slide-data';
+
+export function canEditSlidePresentation(
+  permissions?: ISlideDeckPermissionConfig,
+  actor?: string
+): boolean {
+  if (!permissions) return true;
+  if (permissions.readOnly) return false;
+  if (permissions.allowedEditors && permissions.allowedEditors.length > 0) {
+    const effectiveActor = actor ?? permissions.currentActor;
+    if (!effectiveActor || !permissions.allowedEditors.includes(effectiveActor)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function canEditSlidePage(
+  snapshot: ISlideUnitData,
+  slideId: string,
+  actor?: string
+): boolean {
+  if (!canEditSlidePresentation(snapshot.permissions, actor)) return false;
+  if (snapshot.permissions?.protectedSlideIds?.includes(slideId)) return false;
+  return true;
+}
+
+export function canEditSlideObject(
+  snapshot: ISlideUnitData,
+  slideId: string,
+  elementId: string,
+  actor?: string
+): boolean {
+  if (!canEditSlidePage(snapshot, slideId, actor)) return false;
+  if (snapshot.permissions?.lockedElementIds?.includes(elementId)) return false;
+  const el = snapshot.slides[slideId]?.elements[elementId];
+  if (el?.locked) return false;
+  return true;
+}
 
 export interface IApplySlideSnapshotMutationParams {
   unitId: string;
   snapshot: ISlideUnitData;
   preserveUnitId?: boolean;
+  bypassPermissionCheck?: boolean;
+  actor?: string;
 }
 
 export const ApplySlideSnapshotMutation: IMutation<IApplySlideSnapshotMutationParams> = {
@@ -26,6 +66,12 @@ export const ApplySlideSnapshotMutation: IMutation<IApplySlideSnapshotMutationPa
       UniverInstanceType.UNIVER_SLIDE
     );
     if (!unit) return false;
+    if (!params.bypassPermissionCheck) {
+      const current = unit.getSnapshot();
+      if (!canEditSlidePresentation(current.permissions, params.actor)) {
+        return false;
+      }
+    }
     unit.__replaceSnapshot(params.snapshot, params.preserveUnitId ?? true);
     if (accessor.has(ISlideSelectionService)) {
       accessor.get(ISlideSelectionService).setActiveSlide(unit.getUnitId(), unit.getActiveSlideId());

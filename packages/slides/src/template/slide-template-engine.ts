@@ -79,43 +79,48 @@ export function extractSlideDatasetCodes(snapshot: ISlideUnitData): ISlideDatase
     for (const elId of slide.elementOrder) {
       const el = slide.elements[elId];
       if (!el) continue;
-      if (el.datasetBinding) {
-        const root = el.datasetBinding.split('.')[0];
-        if (root) codeSet.add(root);
-      }
-      if (el.type === 'text') {
-        scanString(el.text);
-        for (const p of el.paragraphs ?? []) {
-          for (const r of p.runs) scanString(r.text);
+      const scanElement = (el: ISlideElement) => {
+        if (el.datasetBinding) {
+          const root = el.datasetBinding.split('.')[0];
+          if (root) codeSet.add(root);
         }
-      } else if (el.type === 'shape') {
-        scanString(el.text);
-      } else if (el.type === 'connector') {
-        scanString(el.label);
-      } else if (el.type === 'chart') {
-        scanString(el.title);
-        if (el.datasetCode) {
-          codeSet.add(el.datasetCode);
-          chartSet.add(el.datasetCode);
+        if (el.type === 'text') {
+          scanString(el.text);
+          for (const p of el.paragraphs ?? []) {
+            for (const r of p.runs) scanString(r.text);
+          }
+        } else if (el.type === 'shape') {
+          scanString(el.text);
+        } else if (el.type === 'connector') {
+          scanString(el.label);
+        } else if (el.type === 'chart') {
+          scanString(el.title);
+          if (el.datasetCode) {
+            codeSet.add(el.datasetCode);
+            chartSet.add(el.datasetCode);
+          }
+        } else if (el.type === 'smartArt') {
+          scanString(el.title);
+          scanSmartArtItems(el.items);
+        } else if (el.type === 'table') {
+          if (el.datasetLoopCode) {
+            codeSet.add(el.datasetLoopCode);
+            loopSet.add(el.datasetLoopCode);
+          }
+          for (const row of el.cells) {
+            for (const cell of row) scanString(cell.text);
+          }
+        } else if (el.type === 'sheetEmbed') {
+          scanString(el.title);
+          for (const h of el.headers) scanString(h);
+          for (const row of el.rows) {
+            for (const cell of row) scanString(String(cell));
+          }
+        } else if (el.type === 'group') {
+          for (const ch of el.children ?? []) scanElement(ch);
         }
-      } else if (el.type === 'smartArt') {
-        scanString(el.title);
-        scanSmartArtItems(el.items);
-      } else if (el.type === 'table') {
-        if (el.datasetLoopCode) {
-          codeSet.add(el.datasetLoopCode);
-          loopSet.add(el.datasetLoopCode);
-        }
-        for (const row of el.cells) {
-          for (const cell of row) scanString(cell.text);
-        }
-      } else if (el.type === 'sheetEmbed') {
-        scanString(el.title);
-        for (const h of el.headers) scanString(h);
-        for (const row of el.rows) {
-          for (const cell of row) scanString(String(cell));
-        }
-      }
+      };
+      scanElement(el);
     }
   }
 
@@ -433,6 +438,13 @@ function substituteElementScalars(
     next.headers = next.headers.map((h) => substituteScalarTokens(h, datasets, fallback));
     next.rows = next.rows.map((row) =>
       row.map((c) => (typeof c === 'string' ? substituteScalarTokens(c, datasets, fallback) : c))
+    );
+    return next;
+  }
+  if (el.type === 'group') {
+    const next = Tools.deepClone(el);
+    next.children = (next.children ?? []).map((ch) =>
+      substituteElementScalars(ch, datasets, palette, fallback)
     );
     return next;
   }

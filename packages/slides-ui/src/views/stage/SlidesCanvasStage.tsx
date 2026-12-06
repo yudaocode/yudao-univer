@@ -1,28 +1,34 @@
 import { ICommandService, Tools } from '@univerjs/core';
 import { useDependency } from '@univerjs/ui';
 import {
+  AddSlideCommentCommand,
   AddSlideElementCommand,
-  countSlideTextMatches,
   createDefaultSlideElement,
   DeleteSlideElementsCommand,
-  FindAndReplaceSlideTextCommand,
   getShapeSvgPath,
+  getTextWarpSvgPath,
+  GroupSlideElementsCommand,
   type ISlideElement,
+  type ISlideGroupElement,
   type ISlideMediaElement,
   type ISlidePlaceholderSlot,
   ISlideSelectionService,
   type ISlideShapeElement,
   type ISlideTableElement,
   type ISlideTextElement,
+  MergeSlideShapesCommand,
   renderSlideChartToSvg,
   renderSlideSmartArtToSvg,
   resolveConnectorEndpoints,
+  resolveGroupChildrenInWorld,
   type SlideChartType,
   type SlideConnectorKind,
   type SlideLayoutType,
+  type SlideShapeBooleanMode,
   type SlideShapeKind,
   type SlideSmartArtLayout,
   type SlideTransitionType,
+  UngroupSlideElementsCommand,
   UpdateSlideElementsCommand,
   UpdateSlideLayoutCommand,
   UpdateSlideMasterCommand,
@@ -38,6 +44,7 @@ import {
   ToggleSlidesInspectorOperation,
 } from '../../operations/slides-ui.operation';
 import { useActiveSlideUnit } from '../hooks/useActiveSlideUnit';
+import { SlidesFindReplaceBar } from './SlidesFindReplaceBar';
 
 const SHAPE_CHOICES: Array<{ kind: SlideShapeKind; label: string }> = [
   { kind: 'rect', label: '矩形' },
@@ -60,14 +67,37 @@ const SHAPE_CHOICES: Array<{ kind: SlideShapeKind; label: string }> = [
 
 const CHART_CHOICES: Array<{ kind: SlideChartType; label: string }> = [
   { kind: 'column', label: '簇状柱形图' },
+  { kind: 'columnStacked', label: '堆积柱形图' },
+  { kind: 'column3d', label: '三维柱形图' },
   { kind: 'bar', label: '水平条形图' },
+  { kind: 'barStacked', label: '堆积条形图' },
+  { kind: 'bar3d', label: '三维条形图' },
   { kind: 'line', label: '趋势折线图' },
+  { kind: 'area', label: '面积趋势图' },
   { kind: 'combo', label: '柱线组合图' },
   { kind: 'pie', label: '占比饼图' },
+  { kind: 'pie3d', label: '三维饼图' },
   { kind: 'doughnut', label: '环形指标图' },
-  { kind: 'area', label: '面积趋势图' },
-  { kind: 'radar', label: '多维雷达图' },
   { kind: 'scatter', label: '散点分布图' },
+  { kind: 'bubble', label: '气泡矩阵图' },
+  { kind: 'radar', label: '多维雷达图' },
+  { kind: 'funnel', label: '转化漏斗图' },
+  { kind: 'waterfall', label: '财务瀑布图' },
+  { kind: 'treemap', label: '矩形树图' },
+  { kind: 'sunburst', label: '旭日层级图' },
+  { kind: 'histogram', label: '频数直方图' },
+  { kind: 'boxplot', label: '箱线分布图' },
+  { kind: 'sankey', label: '桑基流向图' },
+  { kind: 'heatmap', label: '矩阵热力图' },
+  { kind: 'gauge', label: '环形仪表盘' },
+  { kind: 'candlestick', label: 'K线蜡烛图' },
+];
+
+const BOOLEAN_MERGE_CHOICES: Array<{ mode: SlideShapeBooleanMode; label: string }> = [
+  { mode: 'union', label: '联合 (Union)' },
+  { mode: 'intersect', label: '相交 (Intersect)' },
+  { mode: 'subtract', label: '剪除 (Subtract)' },
+  { mode: 'fragment', label: '拆分 (Fragment)' },
 ];
 
 const SMARTART_CHOICES: Array<{ kind: SlideSmartArtLayout; label: string }> = [
@@ -112,6 +142,7 @@ export const SlidesCanvasStage: React.FC = () => {
   const [openMenu, setOpenMenu] = useState<
     | null
     | 'shape'
+    | 'mergeShape'
     | 'connector'
     | 'chart'
     | 'smartArt'
@@ -122,9 +153,6 @@ export const SlidesCanvasStage: React.FC = () => {
     | 'imageExport'
   >(null);
   const [snapGuides, setSnapGuides] = useState<ISnapGuide[]>([]);
-  const [findQuery, setFindQuery] = useState('');
-  const [replaceQuery, setReplaceQuery] = useState('');
-  const [matchCase, setMatchCase] = useState(false);
 
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
@@ -504,10 +532,6 @@ export const SlidesCanvasStage: React.FC = () => {
             backgroundColor: bg.color || snapshot.theme.colors.background || '#ffffff',
           };
 
-  const matchCount = findQuery
-    ? countSlideTextMatches(snapshot, findQuery, { matchCase })
-    : 0;
-
   const renderElementNode = (
     el: ISlideElement,
     options?: { readOnlyLayer?: boolean; elementsLookup?: Record<string, ISlideElement> }
@@ -600,6 +624,7 @@ export const SlidesCanvasStage: React.FC = () => {
     if (el.type === 'text') {
       const textEl = el as ISlideTextElement;
       const isWordArt = Boolean(textEl.wordArt?.enabled);
+      const warpPathD = getTextWarpSvgPath(textEl.textWarp, textEl.width, textEl.height);
       const lines = (textEl.text || '').split('\n');
       const vJustify =
         textEl.verticalAlign === 'middle'
@@ -627,6 +652,58 @@ export const SlidesCanvasStage: React.FC = () => {
               if (ev.key === 'Escape') selectionService.setEditingElement(null);
             }}
           />
+        );
+      } else if (warpPathD) {
+        const warpPathId = `stage-text-warp-${textEl.id}`;
+        const warpGradId = `stage-wordart-grad-${textEl.id}`;
+        content = (
+          <div
+            className="univer-slides-text-box is-warped"
+            style={{
+              width: '100%',
+              height: '100%',
+              backgroundColor: textEl.fillColor || 'transparent',
+              border:
+                textEl.strokeColor && (textEl.strokeWidth ?? 0) > 0
+                  ? `${textEl.strokeWidth}px solid ${textEl.strokeColor}`
+                  : 'none',
+              borderRadius: `${textEl.borderRadius ?? 4}px`,
+              boxSizing: 'border-box',
+              overflow: 'visible',
+            }}
+          >
+            <svg
+              viewBox={`0 0 ${Math.max(16, textEl.width)} ${Math.max(16, textEl.height)}`}
+              width="100%"
+              height="100%"
+              style={{ overflow: 'visible', display: 'block' }}
+            >
+              <defs>
+                <path id={warpPathId} d={warpPathD} />
+                {isWordArt && textEl.wordArt && (
+                  <linearGradient id={warpGradId} x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor={textEl.wordArt.gradientFrom} />
+                    <stop offset="100%" stopColor={textEl.wordArt.gradientTo} />
+                  </linearGradient>
+                )}
+              </defs>
+              <text
+                fontFamily={textEl.fontFamily || snapshot.theme.minorFont}
+                fontSize={textEl.fontSize ?? 18}
+                fontWeight={textEl.fontWeight ?? 'bold'}
+                fontStyle={textEl.italic ? 'italic' : 'normal'}
+                fill={
+                  isWordArt && textEl.wordArt
+                    ? `url(#${warpGradId})`
+                    : textEl.color || snapshot.theme.colors.text
+                }
+              >
+                <textPath href={`#${warpPathId}`} startOffset="50%" textAnchor="middle">
+                  {(textEl.text || '').replace(/\s+/g, ' ')}
+                </textPath>
+              </text>
+            </svg>
+          </div>
         );
       } else {
         content = (
@@ -662,7 +739,7 @@ export const SlidesCanvasStage: React.FC = () => {
                 ? textEl.bullet === 'number'
                   ? `${lIdx + 1}. `
                   : textEl.bullet === 'square'
-                    ? '▪ '
+                    ? '- '
                     : '• '
                 : '';
               return (
@@ -695,8 +772,14 @@ export const SlidesCanvasStage: React.FC = () => {
         shapeEl.shapeType,
         shapeEl.width,
         shapeEl.height,
-        shapeEl.cornerRadius ?? 8
+        shapeEl.cornerRadius ?? 8,
+        shapeEl.customPath,
+        shapeEl.customPolygons
       );
+      const shapeWarpPathD = shapeEl.text
+        ? getTextWarpSvgPath(shapeEl.textWarp, shapeEl.width, shapeEl.height)
+        : null;
+      const shapeWarpId = `stage-shape-warp-${shapeEl.id}`;
       const gradId = `shape-grad-${shapeEl.id}`;
       content = (
         <div className="univer-slides-shape-box" style={{ width: '100%', height: '100%', position: 'relative' }}>
@@ -706,16 +789,20 @@ export const SlidesCanvasStage: React.FC = () => {
             height="100%"
             style={{ position: 'absolute', inset: 0, overflow: 'visible' }}
           >
-            {shapeEl.gradientFrom && shapeEl.gradientTo && (
+            {((shapeEl.gradientFrom && shapeEl.gradientTo) || shapeWarpPathD) && (
               <defs>
-                <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor={shapeEl.gradientFrom} />
-                  <stop offset="100%" stopColor={shapeEl.gradientTo} />
-                </linearGradient>
+                {shapeEl.gradientFrom && shapeEl.gradientTo && (
+                  <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor={shapeEl.gradientFrom} />
+                    <stop offset="100%" stopColor={shapeEl.gradientTo} />
+                  </linearGradient>
+                )}
+                {shapeWarpPathD && <path id={shapeWarpId} d={shapeWarpPathD} />}
               </defs>
             )}
             <path
               d={pathD}
+              fillRule="evenodd"
               fill={
                 shapeEl.gradientFrom && shapeEl.gradientTo
                   ? `url(#${gradId})`
@@ -731,6 +818,18 @@ export const SlidesCanvasStage: React.FC = () => {
                     : undefined
               }
             />
+            {!isEditing && shapeEl.text && shapeWarpPathD && (
+              <text
+                fontFamily={snapshot.theme.minorFont}
+                fontSize={shapeEl.fontSize ?? 15}
+                fontWeight={shapeEl.fontWeight ?? 'bold'}
+                fill={shapeEl.textColor || '#ffffff'}
+              >
+                <textPath href={`#${shapeWarpId}`} startOffset="50%" textAnchor="middle">
+                  {shapeEl.text.replace(/\s+/g, ' ')}
+                </textPath>
+              </text>
+            )}
           </svg>
           {isEditing ? (
             <textarea
@@ -749,7 +848,8 @@ export const SlidesCanvasStage: React.FC = () => {
               onBlur={() => selectionService.setEditingElement(null)}
             />
           ) : (
-            shapeEl.text && (
+            shapeEl.text &&
+            !shapeWarpPathD && (
               <div
                 style={{
                   position: 'relative',
@@ -771,6 +871,23 @@ export const SlidesCanvasStage: React.FC = () => {
                 {shapeEl.text}
               </div>
             )
+          )}
+        </div>
+      );
+    } else if (el.type === 'group') {
+      const grpEl = el as ISlideGroupElement;
+      const localChildren = resolveGroupChildrenInWorld(grpEl, { applyGroupTransform: false });
+      const groupLookup: Record<string, ISlideElement> = {};
+      for (const ch of localChildren) {
+        groupLookup[ch.id] = ch;
+      }
+      content = (
+        <div
+          className="univer-slides-group-box"
+          style={{ width: '100%', height: '100%', position: 'relative' }}
+        >
+          {localChildren.map((child) =>
+            renderElementNode(child, { readOnlyLayer: true, elementsLookup: groupLookup })
           )}
         </div>
       );
@@ -1110,6 +1227,26 @@ export const SlidesCanvasStage: React.FC = () => {
       className="univer-slides-workbench-center"
       tabIndex={0}
       onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+          e.preventDefault();
+          selectionService.setFindReplaceOpen(true);
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g' && !isMasterMode) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            commandService.syncExecuteCommand(UngroupSlideElementsCommand.id, {
+              unitId,
+              slideId: activeSlide.id,
+            });
+          } else if (selection.selectedElementIds.length >= 2) {
+            commandService.syncExecuteCommand(GroupSlideElementsCommand.id, {
+              unitId,
+              slideId: activeSlide.id,
+            });
+          }
+          return;
+        }
         if (
           (e.key === 'Delete' || e.key === 'Backspace') &&
           !selection.editingElementId &&
@@ -1247,7 +1384,7 @@ export const SlidesCanvasStage: React.FC = () => {
               <span>图表</span>
             </button>
             {openMenu === 'chart' && (
-              <div className="univer-slides-popover">
+              <div className="univer-slides-popover is-scrollable-grid">
                 {CHART_CHOICES.map((ch) => (
                   <button
                     key={ch.kind}
@@ -1425,6 +1562,76 @@ export const SlidesCanvasStage: React.FC = () => {
 
           <button
             type="button"
+            className="univer-slides-tool-btn"
+            disabled={isMasterMode || selection.selectedElementIds.length < 2}
+            title="组合选中元素 (Ctrl+G)"
+            onClick={() =>
+              commandService.syncExecuteCommand(GroupSlideElementsCommand.id, {
+                unitId,
+                slideId: activeSlide.id,
+              })
+            }
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor">
+              <rect x="2" y="2" width="5.5" height="5.5" rx="0.8" strokeWidth="1.2" />
+              <rect x="8.5" y="8.5" width="5.5" height="5.5" rx="0.8" strokeWidth="1.2" />
+              <rect x="1" y="1" width="14" height="14" rx="1.5" strokeWidth="1.1" strokeDasharray="2 1.5" />
+            </svg>
+            <span>组合</span>
+          </button>
+
+          <button
+            type="button"
+            className="univer-slides-tool-btn"
+            disabled={
+              isMasterMode ||
+              !selection.selectedElementIds.some((id) => activeSlide.elements[id]?.type === 'group')
+            }
+            title="取消组合 (Ctrl+Shift+G)"
+            onClick={() =>
+              commandService.syncExecuteCommand(UngroupSlideElementsCommand.id, {
+                unitId,
+                slideId: activeSlide.id,
+              })
+            }
+          >
+            <span>取消组合</span>
+          </button>
+
+          <div className="univer-slides-dropdown-anchor">
+            <button
+              type="button"
+              className="univer-slides-tool-btn"
+              disabled={isMasterMode || selection.selectedElementIds.length < 2}
+              onClick={() => setOpenMenu(openMenu === 'mergeShape' ? null : 'mergeShape')}
+            >
+              <span>合并形状</span>
+            </button>
+            {openMenu === 'mergeShape' && (
+              <div className="univer-slides-popover">
+                {BOOLEAN_MERGE_CHOICES.map((bm) => (
+                  <button
+                    key={bm.mode}
+                    type="button"
+                    className="univer-slides-popover-item"
+                    onClick={() => {
+                      commandService.syncExecuteCommand(MergeSlideShapesCommand.id, {
+                        unitId,
+                        slideId: activeSlide.id,
+                        mode: bm.mode,
+                      });
+                      setOpenMenu(null);
+                    }}
+                  >
+                    {bm.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
             className={`univer-slides-tool-btn${isMasterMode ? ' is-active' : ''}`}
             onClick={() =>
               selectionService.setMasterViewOpen(!isMasterMode, {
@@ -1439,9 +1646,40 @@ export const SlidesCanvasStage: React.FC = () => {
           <button
             type="button"
             className={`univer-slides-tool-btn${selection.findReplaceOpen ? ' is-active' : ''}`}
+            title="查找与替换 (Ctrl+F)"
             onClick={() => selectionService.setFindReplaceOpen(!selection.findReplaceOpen)}
           >
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor">
+              <circle cx="7" cy="7" r="4.5" strokeWidth="1.3" />
+              <path d="M10.5 10.5L14 14" strokeWidth="1.3" strokeLinecap="round" />
+            </svg>
             <span>查找替换</span>
+          </button>
+
+          <button
+            type="button"
+            className={`univer-slides-tool-btn${selection.inspectorTab === 'comments' ? ' is-active' : ''}`}
+            onClick={() => {
+              if (!isMasterMode) {
+                const targetId = selection.selectedElementIds[0];
+                commandService.syncExecuteCommand(AddSlideCommentCommand.id, {
+                  unitId,
+                  slideId: activeSlide.id,
+                  elementId: targetId,
+                  text: targetId ? '请确认此元素内容与样式' : '本页审阅批注',
+                });
+              }
+              selectionService.setInspectorTab('comments');
+            }}
+          >
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor">
+              <path
+                d="M2.5 3.5C2.5 2.95 2.95 2.5 3.5 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V9.5C13.5 10.05 13.05 10.5 12.5 10.5H6.5L3.5 13.2V10.5H3.5C2.95 10.5 2.5 10.05 2.5 9.5V3.5Z"
+                strokeWidth="1.3"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>批注</span>
           </button>
 
           <button
@@ -1619,53 +1857,13 @@ export const SlidesCanvasStage: React.FC = () => {
         </div>
       )}
 
-      {/* Floating Find & Replace Bar */}
+      {/* Collapsible Deck Find & Replace Bar */}
       {selection.findReplaceOpen && (
-        <div className="univer-slides-find-bar">
-          <input
-            className="univer-slides-input"
-            placeholder="查找幻灯片与备注中的文本..."
-            value={findQuery}
-            onChange={(e) => setFindQuery(e.target.value)}
-          />
-          <input
-            className="univer-slides-input"
-            placeholder="替换为..."
-            value={replaceQuery}
-            onChange={(e) => setReplaceQuery(e.target.value)}
-          />
-          <label className="univer-slides-checkbox-label">
-            <input
-              type="checkbox"
-              checked={matchCase}
-              onChange={(e) => setMatchCase(e.target.checked)}
-            />
-            <span>区分大小写</span>
-          </label>
-          <span className="univer-slides-find-count">匹配 {matchCount} 处</span>
-          <button
-            type="button"
-            className="univer-slides-primary-btn"
-            disabled={!findQuery || matchCount === 0}
-            onClick={() =>
-              commandService.syncExecuteCommand(FindAndReplaceSlideTextCommand.id, {
-                unitId,
-                findText: findQuery,
-                replaceText: replaceQuery,
-                matchCase,
-              })
-            }
-          >
-            全部替换
-          </button>
-          <button
-            type="button"
-            className="univer-slides-icon-btn"
-            onClick={() => selectionService.setFindReplaceOpen(false)}
-          >
-            ×
-          </button>
-        </div>
+        <SlidesFindReplaceBar
+          unitId={unitId}
+          snapshot={snapshot}
+          onClose={() => selectionService.setFindReplaceOpen(false)}
+        />
       )}
 
       {/* Center Scaled Slide Canvas Viewport */}
@@ -1752,6 +1950,49 @@ export const SlidesCanvasStage: React.FC = () => {
                 {activeSlide.elementOrder.map((elId) => {
                   const el = activeSlide.elements[elId];
                   return el ? renderElementNode(el) : null;
+                })}
+
+                {(activeSlide.comments ?? []).map((comment, cIdx) => {
+                  const anchored = comment.elementId
+                    ? activeSlide.elements[comment.elementId]
+                    : undefined;
+                  const pinX = anchored
+                    ? Math.min(slideW - 28, Math.max(6, anchored.x + anchored.width - 10))
+                    : comment.x;
+                  const pinY = anchored
+                    ? Math.max(6, anchored.y - 10)
+                    : comment.y;
+                  const isActiveComment = selection.activeCommentId === comment.id;
+                  return (
+                    <button
+                      key={comment.id}
+                      type="button"
+                      className={`univer-slides-comment-pin${isActiveComment ? ' is-active' : ''}${comment.resolved ? ' is-resolved' : ''}`}
+                      style={{
+                        left: `${pinX}px`,
+                        top: `${pinY}px`,
+                      }}
+                      title={`${comment.author}: ${comment.text}`}
+                      onMouseDown={(ev) => ev.stopPropagation()}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        selectionService.setInspectorTab('comments');
+                        selectionService.setActiveCommentId(comment.id);
+                        if (comment.elementId && activeSlide.elements[comment.elementId]) {
+                          selectionService.selectElements([comment.elementId]);
+                        }
+                      }}
+                    >
+                      <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor">
+                        <path
+                          d="M2.5 3.5H13.5V10.5H6L3 13V10.5H2.5V3.5Z"
+                          strokeWidth="1.5"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                      <span>{cIdx + 1}</span>
+                    </button>
+                  );
                 })}
               </>
             )}

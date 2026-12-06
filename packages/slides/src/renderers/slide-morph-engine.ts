@@ -139,6 +139,8 @@ function getElementDetailedSignature(el: ISlideElement): string {
       return `codeBlock:${el.language}:${(el.title || el.name || '').trim()}`;
     case 'sheetEmbed':
       return `sheetEmbed:${(el.title || el.name || '').trim()}`;
+    case 'group':
+      return `group:${el.children.length}:${(el.name || '').trim()}`;
   }
 }
 

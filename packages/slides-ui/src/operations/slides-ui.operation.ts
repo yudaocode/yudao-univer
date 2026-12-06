@@ -182,7 +182,10 @@ export function triggerBrowserDownload(bytes: Uint8Array, fileName: string, mime
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export const ExportSlidesPptxOperation: IOperation<{ unitId?: string }, Promise<boolean>> = {
+export const ExportSlidesPptxOperation: IOperation<
+  { unitId?: string; password?: string },
+  Promise<boolean>
+> = {
   id: 'slides-ui.operation.export-pptx',
   type: CommandType.OPERATION,
   handler: async (accessor: IAccessor, params) => {
@@ -192,7 +195,10 @@ export const ExportSlidesPptxOperation: IOperation<{ unitId?: string }, Promise<
       ? instanceService.getUnit<SlideUnitModel>(params.unitId, UniverInstanceType.UNIVER_SLIDE)
       : instanceService.getCurrentUnitOfType<SlideUnitModel>(UniverInstanceType.UNIVER_SLIDE);
     if (!unit) return false;
-    const bytes = await io.exportPptx(unit.save());
+    const bytes = await io.exportPptx(
+      unit.save(),
+      params?.password ? { password: params.password } : undefined
+    );
     const safeName = (unit.getName() || 'presentation').replace(/[\\/:*?"<>|]/g, '_');
     triggerBrowserDownload(
       bytes,
@@ -291,7 +297,7 @@ export const ExportSlidesImagesOperation: IOperation<
 };
 
 export const ImportSlidesPptxOperation: IOperation<
-  { file?: File; bytes?: Uint8Array; unitId?: string },
+  { file?: File; bytes?: Uint8Array; unitId?: string; password?: string },
   Promise<boolean>
 > = {
   id: 'slides-ui.operation.import-pptx',
@@ -308,7 +314,11 @@ export const ImportSlidesPptxOperation: IOperation<
     if (params?.bytes || params?.file) {
       const source = params.bytes ?? params.file!;
       const fileName = params.file ? params.file.name.replace(/\.pptx$/i, '') : undefined;
-      const imported = await io.importPptx(source, { unitId: unit.getUnitId(), name: fileName });
+      const imported = await io.importPptx(source, {
+        unitId: unit.getUnitId(),
+        name: fileName,
+        ...(params.password ? { password: params.password } : {}),
+      });
       return Boolean(
         commandService.syncExecuteCommand(ReplaceSlideSnapshotCommand.id, {
           unitId: unit.getUnitId(),

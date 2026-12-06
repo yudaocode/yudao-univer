@@ -16,15 +16,28 @@ import {
   type SlideUnitModel,
   syncTextAndParagraphs,
 } from '../../models/slide-unit-model';
+import {
+  resolveGroupChildrenInWorld,
+  scaleSlideElementRecursive,
+} from '../../renderers/slide-vector-renderers';
+import { mergeSlideShapes } from '../../renderers/slide-shape-boolean';
 import { ISlideSelectionService } from '../../services/slide-selection.service';
 import {
+  type ISlideAccessibilityInspectionResult,
+  type ISlideAccessibilityIssue,
   type ISlideAnimation,
   type ISlideBackground,
   type ISlideChartElement,
   type ISlideCodeBlockElement,
+  type ISlideCommentReply,
+  type ISlideCommentThread,
   type ISlideConnectorElement,
+  type ISlideDeckPermissionConfig,
   type ISlideElement,
   type ISlideElementBase,
+  type ISlideFindMatch,
+  type ISlideFindOptions,
+  type ISlideGroupElement,
   type ISlideImageElement,
   type ISlideLayout,
   type ISlideMaster,
@@ -37,6 +50,7 @@ import {
   type ISlideShowSettings,
   type ISlideSize,
   type ISlideSmartArtElement,
+  type ISlideSmartArtItem,
   type ISlideTableCell,
   type ISlideTableElement,
   type ISlideTextElement,
@@ -46,10 +60,14 @@ import {
   SLIDE_SIZE_PRESETS,
   type SlideElementType,
   type SlideLayoutType,
+  type SlideShapeBooleanMode,
   type SlideSizePreset,
 } from '../../types/slide-data';
 import {
   ApplySlideSnapshotMutation,
+  canEditSlideObject,
+  canEditSlidePage,
+  canEditSlidePresentation,
   SetActiveSlideMutation,
 } from '../mutations/slide.mutation';
 
@@ -111,9 +129,14 @@ export function createDefaultSlideElement(
   const accent1 = theme?.colors.accent1 ?? '#2563eb';
   const accent2 = theme?.colors.accent2 ?? '#0ea5e9';
   const textColor = theme?.colors.text ?? '#0f172a';
-  const baseExtras: Pick<ISlideElementBase, 'morphName' | 'action' | 'locked' | 'hidden'> = {
+  const baseExtras: Pick<
+    ISlideElementBase,
+    'morphName' | 'action' | 'altText' | 'isDecorative' | 'locked' | 'hidden'
+  > = {
     ...(partial?.morphName ? { morphName: partial.morphName } : {}),
     ...(partial?.action ? { action: Tools.deepClone(partial.action) } : {}),
+    ...(partial?.altText !== undefined ? { altText: partial.altText } : {}),
+    ...(partial?.isDecorative !== undefined ? { isDecorative: partial.isDecorative } : {}),
     ...(partial?.locked !== undefined ? { locked: partial.locked } : {}),
     ...(partial?.hidden !== undefined ? { hidden: partial.hidden } : {}),
   };
@@ -150,6 +173,7 @@ export function createDefaultSlideElement(
         ...(p.borderRadius !== undefined ? { borderRadius: p.borderRadius } : {}),
         ...(p.paddingPt !== undefined ? { paddingPt: p.paddingPt } : {}),
         ...(p.wordArt ? { wordArt: Tools.deepClone(p.wordArt) } : {}),
+        ...(p.textWarp ? { textWarp: p.textWarp } : {}),
         ...(p.placeholderRole ? { placeholderRole: p.placeholderRole } : {}),
         ...(p.datasetBinding ? { datasetBinding: p.datasetBinding } : {}),
       });
@@ -175,11 +199,14 @@ export function createDefaultSlideElement(
         strokeWidth: p.strokeWidth ?? 1.5,
         strokeDash: p.strokeDash ?? 'solid',
         cornerRadius: p.cornerRadius ?? 10,
+        ...(p.customPath ? { customPath: p.customPath } : {}),
+        ...(p.customPolygons ? { customPolygons: Tools.deepClone(p.customPolygons) } : {}),
         text: p.text ?? '核心模块',
         textColor: p.textColor ?? '#ffffff',
         fontSize: p.fontSize ?? 16,
         fontWeight: p.fontWeight ?? 'bold',
         textAlign: p.textAlign ?? 'center',
+        ...(p.textWarp ? { textWarp: p.textWarp } : {}),
       };
     }
     case 'connector': {
@@ -396,6 +423,26 @@ export function createDefaultSlideElement(
         ...(p.endTimeSec !== undefined ? { endTimeSec: p.endTimeSec } : {}),
       };
     }
+    case 'group': {
+      const p = (partial ?? {}) as Partial<ISlideGroupElement>;
+      const width = p.width ?? 320;
+      const height = p.height ?? 200;
+      return {
+        ...baseExtras,
+        id,
+        type: 'group',
+        name: p.name ?? '组合对象',
+        x: p.x ?? 120,
+        y: p.y ?? 120,
+        width,
+        height,
+        rotation: p.rotation ?? 0,
+        opacity: p.opacity ?? 1,
+        children: p.children ? Tools.deepClone(p.children) : [],
+        childExtentWidth: p.childExtentWidth ?? width,
+        childExtentHeight: p.childExtentHeight ?? height,
+      };
+    }
   }
 }
 
@@ -570,6 +617,7 @@ export const DeleteSlidePageCommand: ICommand<IDeleteSlidePageCommandParams> = {
 
     const targetId = resolveActiveSlideId(accessor, ctx.unit, params?.slideId);
     if (!targetId || !prev.slides[targetId]) return false;
+    if (!canEditSlidePage(prev, targetId)) return false;
 
     const next = Tools.deepClone(prev);
     const oldIdx = next.slideOrder.indexOf(targetId);
@@ -661,8 +709,12 @@ export const UpdateSlidePagePropsCommand: ICommand<IUpdateSlidePagePropsCommandP
     if (!targetSlideId) return false;
 
     const prev = ctx.unit.save();
+    if (!params.applyToAllSlides && !canEditSlidePage(prev, targetSlideId)) return false;
     const next = Tools.deepClone(prev);
-    const targetIds = params.applyToAllSlides ? next.slideOrder : [targetSlideId];
+    const targetIds = params.applyToAllSlides
+      ? next.slideOrder.filter((sid) => canEditSlidePage(prev, sid))
+      : [targetSlideId];
+    if (targetIds.length === 0) return false;
 
     for (const sid of targetIds) {
       const slide = next.slides[sid];
@@ -843,6 +895,7 @@ export const AddSlideElementCommand: ICommand<IAddSlideElementCommandParams> = {
     if (!slideId) return false;
 
     const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
     const next = Tools.deepClone(prev);
     const slide = next.slides[slideId];
     if (!slide) return false;
@@ -887,6 +940,7 @@ export const UpdateSlideElementsCommand: ICommand<IUpdateSlideElementsCommandPar
     if (!slideId) return false;
 
     const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
     const next = Tools.deepClone(prev);
     const slide = next.slides[slideId];
     if (!slide) return false;
@@ -894,7 +948,7 @@ export const UpdateSlideElementsCommand: ICommand<IUpdateSlideElementsCommandPar
     let changed = false;
     for (const upd of params.updates) {
       const existing = slide.elements[upd.id];
-      if (!existing) continue;
+      if (!existing || !canEditSlideObject(prev, slideId, upd.id)) continue;
       let merged: ISlideElement = upd.element
         ? Tools.deepClone(upd.element)
         : ({ ...existing, ...Tools.deepClone(upd.patch ?? {}), id: existing.id } as ISlideElement);
@@ -904,6 +958,22 @@ export const UpdateSlideElementsCommand: ICommand<IUpdateSlideElementsCommandPar
           delete merged.paragraphs;
         }
         merged = syncTextAndParagraphs(merged);
+      } else if (
+        merged.type === 'group' &&
+        existing.type === 'group' &&
+        !(upd.patch && 'children' in upd.patch)
+      ) {
+        const baseW = existing.childExtentWidth && existing.childExtentWidth > 0 ? existing.childExtentWidth : existing.width || 1;
+        const baseH = existing.childExtentHeight && existing.childExtentHeight > 0 ? existing.childExtentHeight : existing.height || 1;
+        const sx = Math.max(1, merged.width) / Math.max(1, baseW);
+        const sy = Math.max(1, merged.height) / Math.max(1, baseH);
+        if (Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4) {
+          merged.children = (existing.children ?? []).map((ch) =>
+            scaleSlideElementRecursive(ch, sx, sy, 0, 0)
+          );
+        }
+        merged.childExtentWidth = merged.width;
+        merged.childExtentHeight = merged.height;
       }
       slide.elements[upd.id] = merged;
       changed = true;
@@ -937,6 +1007,7 @@ export const DeleteSlideElementsCommand: ICommand<IDeleteSlideElementsCommandPar
     if (!ids.length) return false;
 
     const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
     const next = Tools.deepClone(prev);
     const slide = next.slides[slideId];
     if (!slide) return false;
@@ -944,7 +1015,7 @@ export const DeleteSlideElementsCommand: ICommand<IDeleteSlideElementsCommandPar
     const idSet = new Set(ids);
     let removedAny = false;
     for (const id of ids) {
-      if (slide.elements[id] && !slide.elements[id].locked) {
+      if (slide.elements[id] && canEditSlideObject(prev, slideId, id)) {
         delete slide.elements[id];
         removedAny = true;
       } else {
@@ -954,6 +1025,9 @@ export const DeleteSlideElementsCommand: ICommand<IDeleteSlideElementsCommandPar
     if (!removedAny) return false;
 
     slide.elementOrder = slide.elementOrder.filter((id) => !idSet.has(id));
+    if (slide.readingOrder) {
+      slide.readingOrder = slide.readingOrder.filter((id) => !idSet.has(id));
+    }
     slide.animations = (slide.animations ?? []).filter((a) => !idSet.has(a.elementId));
 
     const ok = executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
@@ -999,13 +1073,14 @@ export const AlignSlideElementsCommand: ICommand<IAlignSlideElementsCommandParam
     if (!ids.length) return false;
 
     const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
     const next = Tools.deepClone(prev);
     const slide = next.slides[slideId];
     if (!slide) return false;
 
     const targets = ids
       .map((id) => slide.elements[id])
-      .filter((el): el is ISlideElement => Boolean(el && !el.locked));
+      .filter((el): el is ISlideElement => Boolean(el && canEditSlideObject(prev, slideId, el.id)));
     if (!targets.length) return false;
 
     const slideW = next.slideSize.widthPt;
@@ -1095,6 +1170,7 @@ export const ReorderSlideElementLayerCommand: ICommand<IReorderSlideElementLayer
     if (!slideId) return false;
 
     const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
     const next = Tools.deepClone(prev);
     const slide = next.slides[slideId];
     if (!slide) return false;
@@ -1157,6 +1233,7 @@ export const SetSlideAnimationsCommand: ICommand<ISetSlideAnimationsCommandParam
     if (!slideId) return false;
 
     const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
     const next = Tools.deepClone(prev);
     const slide = next.slides[slideId];
     if (!slide) return false;
@@ -1247,6 +1324,10 @@ export const SetSlideSizeCommand: ICommand<ISetSlideSizeCommandParams> = {
           } else if (el.type === 'table') {
             el.colWidths = el.colWidths.map((w) => Math.round(w * sx));
             el.rowHeights = el.rowHeights.map((h) => Math.round(h * sy));
+          } else if (el.type === 'group') {
+            el.children = (el.children ?? []).map((ch) => scaleSlideElementRecursive(ch, sx, sy, 0, 0));
+            el.childExtentWidth = el.width;
+            el.childExtentHeight = el.height;
           }
         }
       }
@@ -1260,45 +1341,346 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function countSlideTextMatches(
+function buildSlideFindRegExp(query: string, options?: ISlideFindOptions): RegExp | null {
+  if (!query) return null;
+  const escaped = escapeRegExp(query);
+  const pattern = options?.wholeWord
+    ? `(?<![A-Za-z0-9_\\u4E00-\\u9FFF])${escaped}(?![A-Za-z0-9_\\u4E00-\\u9FFF])`
+    : escaped;
+  return new RegExp(pattern, options?.matchCase ? 'g' : 'gi');
+}
+
+function buildMatchSnippet(source: string, regex: RegExp): string {
+  const cloneRe = new RegExp(regex.source, regex.flags);
+  const m = cloneRe.exec(source);
+  if (!m) return source.slice(0, 60);
+  const start = Math.max(0, m.index - 18);
+  const end = Math.min(source.length, m.index + m[0].length + 24);
+  const prefix = start > 0 ? '...' : '';
+  const suffix = end < source.length ? '...' : '';
+  return `${prefix}${source.slice(start, end).replace(/\s+/g, ' ').trim()}${suffix}`;
+}
+
+function countSmartArtItemMatches(items: ISlideSmartArtItem[], regex: RegExp): { count: number; firstText: string } {
+  let count = 0;
+  let firstText = '';
+  const countStr = (s?: string) => {
+    if (!s) return;
+    const m = s.match(regex);
+    if (m && m.length > 0) {
+      count += m.length;
+      if (!firstText) firstText = s;
+    }
+  };
+  const walk = (list: ISlideSmartArtItem[]) => {
+    for (const item of list) {
+      countStr(item.title);
+      countStr(item.subtitle);
+      if (item.children?.length) walk(item.children);
+    }
+  };
+  walk(items);
+  return { count, firstText };
+}
+
+/**
+ * Searches across a slide presentation snapshot (text elements, shape text, connector labels,
+ * table cells, SmartArt items, code blocks, recursive group children, and speaker notes).
+ */
+export function findSlideDeckText(
   snapshot: ISlideUnitData,
   query: string,
-  options?: { matchCase?: boolean; slideId?: string }
-): number {
-  if (!query) return 0;
-  const regex = new RegExp(escapeRegExp(query), options?.matchCase ? 'g' : 'gi');
-  const countIn = (str?: string): number => (str ? (str.match(regex)?.length ?? 0) : 0);
+  options?: ISlideFindOptions
+): ISlideFindMatch[] {
+  const regex = buildSlideFindRegExp(query, options);
+  if (!regex) return [];
 
-  let total = 0;
+  const includeNotes =
+    options?.includeNotes !== undefined
+      ? options.includeNotes
+      : options?.includeSpeakerNotes !== false;
+
+  const matches: ISlideFindMatch[] = [];
   const slideIds = options?.slideId ? [options.slideId] : snapshot.slideOrder;
+
+  const scanElement = (
+    el: ISlideElement,
+    slideId: string,
+    slideIndex: number,
+    groupId?: string
+  ) => {
+    if (!el || el.hidden) return;
+    const countIn = (s?: string): number => (s ? (s.match(regex)?.length ?? 0) : 0);
+
+    if (el.type === 'text') {
+      const c = countIn(el.text);
+      if (c > 0) {
+        matches.push({
+          slideId,
+          slideIndex,
+          target: 'element',
+          elementId: el.id,
+          ...(groupId ? { groupId } : {}),
+          snippet: buildMatchSnippet(el.text, regex),
+          count: c,
+        });
+      }
+    } else if (el.type === 'shape') {
+      const c = countIn(el.text);
+      if (c > 0 && el.text) {
+        matches.push({
+          slideId,
+          slideIndex,
+          target: 'element',
+          elementId: el.id,
+          ...(groupId ? { groupId } : {}),
+          snippet: buildMatchSnippet(el.text, regex),
+          count: c,
+        });
+      }
+    } else if (el.type === 'connector') {
+      const c = countIn(el.label);
+      if (c > 0 && el.label) {
+        matches.push({
+          slideId,
+          slideIndex,
+          target: 'element',
+          elementId: el.id,
+          ...(groupId ? { groupId } : {}),
+          snippet: buildMatchSnippet(el.label, regex),
+          count: c,
+        });
+      }
+    } else if (el.type === 'codeBlock') {
+      const combined = [el.title, el.code].filter(Boolean).join('\n');
+      const c = countIn(combined);
+      if (c > 0) {
+        matches.push({
+          slideId,
+          slideIndex,
+          target: 'element',
+          elementId: el.id,
+          ...(groupId ? { groupId } : {}),
+          snippet: buildMatchSnippet(combined, regex),
+          count: c,
+        });
+      }
+    } else if (el.type === 'table') {
+      for (let r = 0; r < el.cells.length; r++) {
+        const row = el.cells[r] ?? [];
+        for (let col = 0; col < row.length; col++) {
+          const cell = row[col];
+          if (!cell || cell.mergedInto) continue;
+          const c = countIn(cell.text);
+          if (c > 0) {
+            matches.push({
+              slideId,
+              slideIndex,
+              target: 'tableCell',
+              elementId: el.id,
+              ...(groupId ? { groupId } : {}),
+              row: r,
+              col,
+              snippet: buildMatchSnippet(cell.text, regex),
+              count: c,
+            });
+          }
+        }
+      }
+    } else if (el.type === 'smartArt') {
+      const titleCount = countIn(el.title);
+      const itemsRes = countSmartArtItemMatches(el.items ?? [], regex);
+      const totalC = titleCount + itemsRes.count;
+      if (totalC > 0) {
+        const refStr = itemsRes.firstText || el.title || '';
+        matches.push({
+          slideId,
+          slideIndex,
+          target: 'smartArt',
+          elementId: el.id,
+          ...(groupId ? { groupId } : {}),
+          snippet: buildMatchSnippet(refStr, regex),
+          count: totalC,
+        });
+      }
+    } else if (el.type === 'group') {
+      for (const child of el.children ?? []) {
+        scanElement(child, slideId, slideIndex, groupId ?? el.id);
+      }
+    }
+  };
+
   for (const sid of slideIds) {
     const slide = snapshot.slides[sid];
     if (!slide) continue;
-    total += countIn(slide.title);
-    total += countIn(slide.speakerNotes);
+    const slideIndex = Math.max(0, snapshot.slideOrder.indexOf(sid));
+
     for (const elId of slide.elementOrder) {
       const el = slide.elements[elId];
-      if (!el) continue;
-      if (el.type === 'text') total += countIn(el.text);
-      else if (el.type === 'shape') total += countIn(el.text);
-      else if (el.type === 'connector') total += countIn(el.label);
-      else if (el.type === 'table') {
-        for (const row of el.cells) {
-          for (const cell of row) total += countIn(cell.text);
-        }
+      if (el) scanElement(el, sid, slideIndex);
+    }
+
+    if (includeNotes && slide.speakerNotes) {
+      const nc = slide.speakerNotes.match(regex)?.length ?? 0;
+      if (nc > 0) {
+        matches.push({
+          slideId: sid,
+          slideIndex,
+          target: 'notes',
+          snippet: buildMatchSnippet(slide.speakerNotes, regex),
+          count: nc,
+        });
       }
     }
   }
-  return total;
+
+  return matches;
 }
 
-export interface IFindAndReplaceSlideTextCommandParams {
+export interface IFindReplaceDeckResult {
+  snapshot: ISlideUnitData;
+  matches: ISlideFindMatch[];
+  replacedCount: number;
+}
+
+/**
+ * Pure deck-wide Find & Replace across text elements, shapes, connectors, table cells,
+ * SmartArt items, code blocks, recursive group children, slide titles, and speaker notes.
+ */
+export function findAndReplaceSlideDeckText(
+  rawSnapshot: ISlideUnitData,
+  query: string,
+  replaceText: string,
+  options?: ISlideFindOptions & {
+    targetElementId?: string;
+    targetNotesOnly?: boolean;
+    maxReplacements?: number;
+  }
+): IFindReplaceDeckResult {
+  const matches = findSlideDeckText(rawSnapshot, query, options);
+  const regex = buildSlideFindRegExp(query, options);
+  if (!regex) {
+    return { snapshot: Tools.deepClone(rawSnapshot), matches: [], replacedCount: 0 };
+  }
+
+  const next = Tools.deepClone(rawSnapshot);
+  const includeNotes =
+    options?.includeNotes !== undefined
+      ? options.includeNotes
+      : options?.includeSpeakerNotes !== false;
+  const maxRep = options?.maxReplacements ?? Infinity;
+
+  let replacedCount = 0;
+  const replaceIn = (str: string): string => {
+    if (!str || replacedCount >= maxRep) return str;
+    return str.replace(regex, (matched) => {
+      if (replacedCount >= maxRep) return matched;
+      replacedCount += 1;
+      return replaceText;
+    });
+  };
+
+  const replaceInSmartArtItems = (items: ISlideSmartArtItem[]) => {
+    for (const item of items) {
+      if (item.title) item.title = replaceIn(item.title);
+      if (item.subtitle) item.subtitle = replaceIn(item.subtitle);
+      if (item.children?.length) replaceInSmartArtItems(item.children);
+    }
+  };
+
+  const replaceInElement = (el: ISlideElement): ISlideElement => {
+    if (options?.targetNotesOnly) return el;
+    if (options?.targetElementId && el.id !== options.targetElementId && el.type !== 'group') {
+      return el;
+    }
+
+    if (el.type === 'text') {
+      const before = replacedCount;
+      const nextText = replaceIn(el.text);
+      if (replacedCount !== before) {
+        el.text = nextText;
+        delete el.paragraphs;
+        return syncTextAndParagraphs(el);
+      }
+      return el;
+    }
+    if (el.type === 'shape' && el.text) {
+      el.text = replaceIn(el.text);
+      return el;
+    }
+    if (el.type === 'connector' && el.label) {
+      el.label = replaceIn(el.label);
+      return el;
+    }
+    if (el.type === 'codeBlock') {
+      if (el.title) el.title = replaceIn(el.title);
+      if (el.code) el.code = replaceIn(el.code);
+      return el;
+    }
+    if (el.type === 'table') {
+      for (const row of el.cells) {
+        for (const cell of row) {
+          if (cell.text) cell.text = replaceIn(cell.text);
+        }
+      }
+      return el;
+    }
+    if (el.type === 'smartArt') {
+      if (el.title) el.title = replaceIn(el.title);
+      if (el.items) replaceInSmartArtItems(el.items);
+      return el;
+    }
+    if (el.type === 'group') {
+      el.children = (el.children ?? []).map((ch) => replaceInElement(ch));
+      return el;
+    }
+    return el;
+  };
+
+  const slideIds = options?.slideId ? [options.slideId] : next.slideOrder;
+  for (const sid of slideIds) {
+    if (!canEditSlidePage(rawSnapshot, sid)) continue;
+    const slide = next.slides[sid];
+    if (!slide) continue;
+
+    if (!options?.targetElementId && !options?.targetNotesOnly && slide.title) {
+      slide.title = replaceIn(slide.title);
+    }
+
+    for (const elId of slide.elementOrder) {
+      const el = slide.elements[elId];
+      if (!el || !canEditSlideObject(rawSnapshot, sid, elId)) continue;
+      slide.elements[elId] = replaceInElement(el);
+    }
+
+    if (
+      includeNotes &&
+      slide.speakerNotes &&
+      (!options?.targetElementId || options.targetNotesOnly)
+    ) {
+      slide.speakerNotes = replaceIn(slide.speakerNotes);
+    }
+  }
+
+  return { snapshot: next, matches, replacedCount };
+}
+
+export function countSlideTextMatches(
+  snapshot: ISlideUnitData,
+  query: string,
+  options?: ISlideFindOptions
+): number {
+  const structured = findSlideDeckText(snapshot, query, options);
+  return structured.reduce((sum, m) => sum + m.count, 0);
+}
+
+export interface IFindAndReplaceSlideTextCommandParams extends ISlideFindOptions {
   unitId?: string;
-  slideId?: string;
   findText: string;
   replaceText: string;
-  matchCase?: boolean;
-  includeSpeakerNotes?: boolean;
+  targetElementId?: string;
+  targetNotesOnly?: boolean;
+  maxReplacements?: number;
 }
 
 export const FindAndReplaceSlideTextCommand: ICommand<IFindAndReplaceSlideTextCommandParams> = {
@@ -1310,49 +1692,14 @@ export const FindAndReplaceSlideTextCommand: ICommand<IFindAndReplaceSlideTextCo
     if (!ctx) return false;
 
     const prev = ctx.unit.save();
-    const next = Tools.deepClone(prev);
-    const regex = new RegExp(escapeRegExp(params.findText), params.matchCase ? 'g' : 'gi');
+    if (!canEditSlidePresentation(prev.permissions)) return false;
 
-    let replacedCount = 0;
-    const replaceIn = (str: string): string =>
-      str.replace(regex, () => {
-        replacedCount += 1;
-        return params.replaceText;
-      });
-
-    const slideIds = params.slideId ? [params.slideId] : next.slideOrder;
-    for (const sid of slideIds) {
-      const slide = next.slides[sid];
-      if (!slide) continue;
-      if (slide.title) slide.title = replaceIn(slide.title);
-      if (params.includeSpeakerNotes !== false && slide.speakerNotes) {
-        slide.speakerNotes = replaceIn(slide.speakerNotes);
-      }
-
-      for (const elId of slide.elementOrder) {
-        const el = slide.elements[elId];
-        if (!el) continue;
-        if (el.type === 'text') {
-          const before = replacedCount;
-          const nextText = replaceIn(el.text);
-          if (replacedCount !== before) {
-            el.text = nextText;
-            delete el.paragraphs;
-            slide.elements[elId] = syncTextAndParagraphs(el);
-          }
-        } else if (el.type === 'shape' && el.text) {
-          el.text = replaceIn(el.text);
-        } else if (el.type === 'connector' && el.label) {
-          el.label = replaceIn(el.label);
-        } else if (el.type === 'table') {
-          for (const row of el.cells) {
-            for (const cell of row) {
-              if (cell.text) cell.text = replaceIn(cell.text);
-            }
-          }
-        }
-      }
-    }
+    const { snapshot: next, replacedCount } = findAndReplaceSlideDeckText(
+      prev,
+      params.findText,
+      params.replaceText,
+      params
+    );
 
     if (accessor.has(ISlideSelectionService)) {
       accessor.get(ISlideSelectionService).setLastFindReplaceCount(replacedCount);
@@ -1573,5 +1920,681 @@ export const UpdateSlideShowSettingsCommand: ICommand<IUpdateSlideShowSettingsCo
       ...Tools.deepClone(params.patch),
     };
     return executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
+  },
+};
+
+// ============================================================================
+// 6. Element Group / Ungroup & Shape Merge Boolean Commands
+// ============================================================================
+
+export interface IGroupSlideElementsCommandParams {
+  unitId?: string;
+  slideId?: string;
+  elementIds?: string[];
+  groupId?: string;
+  name?: string;
+}
+
+export const GroupSlideElementsCommand: ICommand<IGroupSlideElementsCommandParams> = {
+  id: 'slides.command.group-elements',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveSlideUnit(accessor, params?.unitId);
+    if (!ctx) return false;
+    const slideId = resolveActiveSlideId(accessor, ctx.unit, params?.slideId);
+    if (!slideId) return false;
+
+    const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
+
+    const rawIds =
+      params?.elementIds ??
+      (accessor.has(ISlideSelectionService)
+        ? accessor.get(ISlideSelectionService).getSelectedElementIds()
+        : []);
+    if (rawIds.length < 2) return false;
+
+    const next = Tools.deepClone(prev);
+    const slide = next.slides[slideId];
+    if (!slide) return false;
+
+    const requestedSet = new Set(rawIds);
+    const orderedIds = slide.elementOrder.filter(
+      (id) => requestedSet.has(id) && slide.elements[id] && canEditSlideObject(prev, slideId, id)
+    );
+    if (orderedIds.length < 2) return false;
+
+    const childSources = orderedIds.map((id) => slide.elements[id]);
+    const minX = Math.min(...childSources.map((e) => e.x));
+    const minY = Math.min(...childSources.map((e) => e.y));
+    const maxX = Math.max(...childSources.map((e) => e.x + e.width));
+    const maxY = Math.max(...childSources.map((e) => e.y + e.height));
+    const groupW = Math.max(1, Number((maxX - minX).toFixed(2)));
+    const groupH = Math.max(1, Number((maxY - minY).toFixed(2)));
+
+    const localChildren: ISlideElement[] = childSources.map((src) => {
+      const clone = Tools.deepClone(src);
+      clone.x = Number((clone.x - minX).toFixed(2));
+      clone.y = Number((clone.y - minY).toFixed(2));
+      if (clone.type === 'connector') {
+        if (clone.startX !== undefined) clone.startX = Number((clone.startX - minX).toFixed(2));
+        if (clone.startY !== undefined) clone.startY = Number((clone.startY - minY).toFixed(2));
+        if (clone.endX !== undefined) clone.endX = Number((clone.endX - minX).toFixed(2));
+        if (clone.endY !== undefined) clone.endY = Number((clone.endY - minY).toFixed(2));
+      }
+      return clone;
+    });
+
+    const groupId = params?.groupId || `grp-${generateRandomId(6)}`;
+    const groupEl: ISlideGroupElement = {
+      id: groupId,
+      type: 'group',
+      name: params?.name ?? '组合对象',
+      x: Number(minX.toFixed(2)),
+      y: Number(minY.toFixed(2)),
+      width: groupW,
+      height: groupH,
+      rotation: 0,
+      opacity: 1,
+      children: localChildren,
+      childExtentWidth: groupW,
+      childExtentHeight: groupH,
+    };
+
+    const groupedSet = new Set(orderedIds);
+    const lastIdx = slide.elementOrder.lastIndexOf(orderedIds[orderedIds.length - 1]);
+    const nextOrder: string[] = [];
+    slide.elementOrder.forEach((id, idx) => {
+      if (!groupedSet.has(id)) {
+        nextOrder.push(id);
+      } else if (idx === lastIdx) {
+        nextOrder.push(groupId);
+      }
+    });
+
+    for (const cid of orderedIds) {
+      delete slide.elements[cid];
+    }
+    slide.elements[groupId] = groupEl;
+    slide.elementOrder = nextOrder;
+    if (slide.readingOrder) {
+      const nextReading: string[] = [];
+      let inserted = false;
+      for (const id of slide.readingOrder) {
+        if (!groupedSet.has(id)) {
+          nextReading.push(id);
+        } else if (!inserted) {
+          nextReading.push(groupId);
+          inserted = true;
+        }
+      }
+      slide.readingOrder = nextReading;
+    }
+
+    const ok = executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
+    if (ok && accessor.has(ISlideSelectionService)) {
+      accessor.get(ISlideSelectionService).selectElements([groupId]);
+    }
+    return ok;
+  },
+};
+
+export interface IUngroupSlideElementsCommandParams {
+  unitId?: string;
+  slideId?: string;
+  groupId?: string;
+  elementIds?: string[];
+}
+
+export const UngroupSlideElementsCommand: ICommand<IUngroupSlideElementsCommandParams> = {
+  id: 'slides.command.ungroup-elements',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveSlideUnit(accessor, params?.unitId);
+    if (!ctx) return false;
+    const slideId = resolveActiveSlideId(accessor, ctx.unit, params?.slideId);
+    if (!slideId) return false;
+
+    const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
+
+    const candidateIds = params?.groupId
+      ? [params.groupId]
+      : params?.elementIds ??
+        (accessor.has(ISlideSelectionService)
+          ? accessor.get(ISlideSelectionService).getSelectedElementIds()
+          : []);
+    if (!candidateIds.length) return false;
+
+    const next = Tools.deepClone(prev);
+    const slide = next.slides[slideId];
+    if (!slide) return false;
+
+    const restoredAllIds: string[] = [];
+    let ungroupedAny = false;
+
+    for (const gid of candidateIds) {
+      const el = slide.elements[gid];
+      if (!el || el.type !== 'group' || !canEditSlideObject(prev, slideId, gid)) continue;
+
+      const worldChildren = resolveGroupChildrenInWorld(el);
+      delete slide.elements[gid];
+
+      const restoredForGroup: string[] = [];
+      for (const child of worldChildren) {
+        const finalId = slide.elements[child.id] ? `el-${generateRandomId(6)}` : child.id;
+        child.id = finalId;
+        slide.elements[finalId] = child;
+        restoredForGroup.push(finalId);
+        restoredAllIds.push(finalId);
+      }
+
+      const orderIdx = slide.elementOrder.indexOf(gid);
+      if (orderIdx >= 0) {
+        slide.elementOrder.splice(orderIdx, 1, ...restoredForGroup);
+      } else {
+        slide.elementOrder.push(...restoredForGroup);
+      }
+
+      if (slide.readingOrder) {
+        const rIdx = slide.readingOrder.indexOf(gid);
+        if (rIdx >= 0) {
+          slide.readingOrder.splice(rIdx, 1, ...restoredForGroup);
+        }
+      }
+
+      ungroupedAny = true;
+    }
+
+    if (!ungroupedAny) return false;
+
+    const ok = executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
+    if (ok && accessor.has(ISlideSelectionService)) {
+      accessor.get(ISlideSelectionService).selectElements(restoredAllIds);
+    }
+    return ok;
+  },
+};
+
+export interface IMergeSlideShapesCommandParams {
+  unitId?: string;
+  slideId?: string;
+  elementIds?: string[];
+  mode: SlideShapeBooleanMode;
+}
+
+export const MergeSlideShapesCommand: ICommand<IMergeSlideShapesCommandParams> = {
+  id: 'slides.command.merge-shapes',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.mode) return false;
+    const ctx = resolveSlideUnit(accessor, params.unitId);
+    if (!ctx) return false;
+    const slideId = resolveActiveSlideId(accessor, ctx.unit, params.slideId);
+    if (!slideId) return false;
+
+    const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
+
+    const rawIds =
+      params.elementIds ??
+      (accessor.has(ISlideSelectionService)
+        ? accessor.get(ISlideSelectionService).getSelectedElementIds()
+        : []);
+    if (rawIds.length < 2) return false;
+
+    const next = Tools.deepClone(prev);
+    const slide = next.slides[slideId];
+    if (!slide) return false;
+
+    const targets = rawIds
+      .map((id) => slide.elements[id])
+      .filter(
+        (el): el is ISlideElement =>
+          Boolean(
+            el &&
+              (el.type === 'shape' || el.type === 'svg') &&
+              canEditSlideObject(prev, slideId, el.id)
+          )
+      );
+    if (targets.length < 2) return false;
+
+    const mergedShapes = mergeSlideShapes(targets, params.mode, next.theme);
+    if (mergedShapes.length === 0) return false;
+
+    const removeSet = new Set(targets.map((t) => t.id));
+    const insertAnchorId = targets[targets.length - 1].id;
+    const anchorIdx = slide.elementOrder.indexOf(insertAnchorId);
+
+    for (const id of removeSet) {
+      delete slide.elements[id];
+    }
+    for (const mEl of mergedShapes) {
+      slide.elements[mEl.id] = mEl;
+    }
+
+    const newIds = mergedShapes.map((m) => m.id);
+    const filteredOrder: string[] = [];
+    let inserted = false;
+    slide.elementOrder.forEach((id, idx) => {
+      if (idx === anchorIdx && !inserted) {
+        filteredOrder.push(...newIds);
+        inserted = true;
+      }
+      if (!removeSet.has(id)) {
+        filteredOrder.push(id);
+      }
+    });
+    if (!inserted) filteredOrder.push(...newIds);
+    slide.elementOrder = filteredOrder;
+
+    if (slide.readingOrder) {
+      slide.readingOrder = slide.readingOrder.filter((id) => !removeSet.has(id)).concat(newIds);
+    }
+
+    const ok = executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
+    if (ok && accessor.has(ISlideSelectionService)) {
+      accessor.get(ISlideSelectionService).selectElements(newIds);
+    }
+    return ok;
+  },
+};
+
+// ============================================================================
+// 7. Slide & Element-Anchored Thread Comments Commands
+// ============================================================================
+
+export interface IAddSlideCommentCommandParams {
+  unitId?: string;
+  slideId?: string;
+  id?: string;
+  x?: number;
+  y?: number;
+  elementId?: string;
+  author?: string;
+  text: string;
+  createdAt?: string;
+}
+
+export const AddSlideCommentCommand: ICommand<IAddSlideCommentCommandParams> = {
+  id: 'slides.command.add-comment',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.text?.trim()) return false;
+    const ctx = resolveSlideUnit(accessor, params.unitId);
+    if (!ctx) return false;
+    const slideId = resolveActiveSlideId(accessor, ctx.unit, params.slideId);
+    if (!slideId) return false;
+
+    const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
+
+    const next = Tools.deepClone(prev);
+    const slide = next.slides[slideId];
+    if (!slide) return false;
+
+    const anchoredEl = params.elementId ? slide.elements[params.elementId] : undefined;
+    const x = params.x ?? (anchoredEl ? Math.round(anchoredEl.x + anchoredEl.width - 8) : 120);
+    const y = params.y ?? (anchoredEl ? Math.round(Math.max(8, anchoredEl.y - 8)) : 120);
+
+    const thread: ISlideCommentThread = {
+      id: params.id || `cmt-${generateRandomId(6)}`,
+      x,
+      y,
+      ...(params.elementId ? { elementId: params.elementId } : {}),
+      author: params.author?.trim() || '协作者',
+      text: params.text.trim(),
+      resolved: false,
+      createdAt: params.createdAt || new Date().toISOString(),
+      replies: [],
+    };
+
+    slide.comments = [...(slide.comments ?? []), thread];
+    const ok = executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
+    if (ok && accessor.has(ISlideSelectionService)) {
+      accessor.get(ISlideSelectionService).setActiveCommentId(thread.id);
+    }
+    return ok;
+  },
+};
+
+export interface IReplySlideCommentCommandParams {
+  unitId?: string;
+  slideId?: string;
+  commentId: string;
+  replyId?: string;
+  author?: string;
+  text: string;
+  createdAt?: string;
+}
+
+export const ReplySlideCommentCommand: ICommand<IReplySlideCommentCommandParams> = {
+  id: 'slides.command.reply-comment',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.commentId || !params.text?.trim()) return false;
+    const ctx = resolveSlideUnit(accessor, params.unitId);
+    if (!ctx) return false;
+    const slideId = resolveActiveSlideId(accessor, ctx.unit, params.slideId);
+    if (!slideId) return false;
+
+    const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
+
+    const next = Tools.deepClone(prev);
+    const slide = next.slides[slideId];
+    const thread = slide?.comments?.find((c) => c.id === params.commentId);
+    if (!thread) return false;
+
+    const reply: ISlideCommentReply = {
+      id: params.replyId || `rep-${generateRandomId(6)}`,
+      author: params.author?.trim() || '协作者',
+      text: params.text.trim(),
+      createdAt: params.createdAt || new Date().toISOString(),
+    };
+    thread.replies = [...(thread.replies ?? []), reply];
+    return executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
+  },
+};
+
+export interface IResolveSlideCommentCommandParams {
+  unitId?: string;
+  slideId?: string;
+  commentId: string;
+  resolved?: boolean;
+}
+
+export const ResolveSlideCommentCommand: ICommand<IResolveSlideCommentCommandParams> = {
+  id: 'slides.command.resolve-comment',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.commentId) return false;
+    const ctx = resolveSlideUnit(accessor, params.unitId);
+    if (!ctx) return false;
+    const slideId = resolveActiveSlideId(accessor, ctx.unit, params.slideId);
+    if (!slideId) return false;
+
+    const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
+
+    const next = Tools.deepClone(prev);
+    const slide = next.slides[slideId];
+    const thread = slide?.comments?.find((c) => c.id === params.commentId);
+    if (!thread) return false;
+
+    thread.resolved = params.resolved !== undefined ? params.resolved : true;
+    return executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
+  },
+};
+
+export interface IDeleteSlideCommentCommandParams {
+  unitId?: string;
+  slideId?: string;
+  commentId: string;
+}
+
+export const DeleteSlideCommentCommand: ICommand<IDeleteSlideCommentCommandParams> = {
+  id: 'slides.command.delete-comment',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.commentId) return false;
+    const ctx = resolveSlideUnit(accessor, params.unitId);
+    if (!ctx) return false;
+    const slideId = resolveActiveSlideId(accessor, ctx.unit, params.slideId);
+    if (!slideId) return false;
+
+    const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
+
+    const next = Tools.deepClone(prev);
+    const slide = next.slides[slideId];
+    if (!slide?.comments?.some((c) => c.id === params.commentId)) return false;
+
+    slide.comments = slide.comments.filter((c) => c.id !== params.commentId);
+    return executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
+  },
+};
+
+// ============================================================================
+// 8. Accessibility Inspection, Reading Order & Presentation Permissions
+// ============================================================================
+
+export function getSlideEffectiveReadingOrder(slide: ISlidePage): string[] {
+  const baseOrder =
+    slide.readingOrder && slide.readingOrder.length > 0
+      ? slide.readingOrder
+      : slide.elementOrder;
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const id of baseOrder) {
+    const el = slide.elements[id];
+    if (el && !el.hidden && !el.isDecorative && !seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  for (const id of slide.elementOrder) {
+    const el = slide.elements[id];
+    if (el && !el.hidden && !el.isDecorative && !seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  return result;
+}
+
+export function inspectSlideDeckAccessibility(
+  unitOrSnapshot: ISlideUnitData | SlideUnitModel
+): ISlideAccessibilityInspectionResult {
+  const snapshot: ISlideUnitData =
+    typeof (unitOrSnapshot as SlideUnitModel).save === 'function'
+      ? (unitOrSnapshot as SlideUnitModel).save()
+      : (unitOrSnapshot as ISlideUnitData);
+
+  const issues: ISlideAccessibilityIssue[] = [];
+  const readingOrderBySlide: Record<string, string[]> = {};
+  const seenTitles = new Map<string, number>();
+
+  const requiresAltTextTypes = new Set<SlideElementType>([
+    'image',
+    'svg',
+    'chart',
+    'smartArt',
+    'table',
+    'video',
+    'audio',
+    'sheetEmbed',
+  ]);
+
+  const checkElement = (el: ISlideElement, slideId: string, slideIndex: number) => {
+    if (!el || el.hidden || el.isDecorative) return;
+
+    if (el.type === 'group') {
+      for (const ch of el.children ?? []) {
+        checkElement(ch, slideId, slideIndex);
+      }
+      return;
+    }
+
+    const needsAlt =
+      requiresAltTextTypes.has(el.type) ||
+      (el.type === 'shape' && !(el as ISlideShapeElement).text?.trim());
+
+    if (needsAlt && !el.altText?.trim()) {
+      issues.push({
+        code: 'MISSING_ALT_TEXT',
+        severity: 'error',
+        slideId,
+        slideIndex,
+        elementId: el.id,
+        message: `元素「${el.name || el.type}」缺少无障碍替代文本 (altText) 且未标记为装饰性元素`,
+      });
+    }
+
+    if (el.type === 'text' && (el.fontSize ?? 18) < 10) {
+      issues.push({
+        code: 'SMALL_FONT_SIZE',
+        severity: 'warning',
+        slideId,
+        slideIndex,
+        elementId: el.id,
+        message: `文本框「${el.name || el.id}」字号小于 10pt，影响投影可读性`,
+      });
+    }
+  };
+
+  snapshot.slideOrder.forEach((slideId, slideIndex) => {
+    const slide = snapshot.slides[slideId];
+    if (!slide) return;
+
+    readingOrderBySlide[slideId] = getSlideEffectiveReadingOrder(slide);
+    if (slide.hidden) return;
+
+    const hasTitlePlaceholder = Object.values(slide.elements).some(
+      (e) => e.type === 'text' && e.placeholderRole === 'title' && e.text.trim().length > 0
+    );
+    const cleanTitle = (slide.title ?? '').trim();
+    if (!cleanTitle && !hasTitlePlaceholder) {
+      issues.push({
+        code: 'MISSING_SLIDE_TITLE',
+        severity: 'warning',
+        slideId,
+        slideIndex,
+        message: `第 ${slideIndex + 1} 页幻灯片缺少标题，屏幕阅读器难以建立目录导航`,
+      });
+    } else if (cleanTitle) {
+      if (seenTitles.has(cleanTitle)) {
+        issues.push({
+          code: 'DUPLICATE_SLIDE_TITLE',
+          severity: 'warning',
+          slideId,
+          slideIndex,
+          message: `第 ${slideIndex + 1} 页与第 ${(seenTitles.get(cleanTitle) ?? 0) + 1} 页标题重复：「${cleanTitle}」`,
+        });
+      } else {
+        seenTitles.set(cleanTitle, slideIndex);
+      }
+    }
+
+    for (const elId of slide.elementOrder) {
+      const el = slide.elements[elId];
+      if (el) checkElement(el, slideId, slideIndex);
+    }
+  });
+
+  const errorCount = issues.filter((i) => i.severity === 'error').length;
+  const warningCount = issues.filter((i) => i.severity === 'warning').length;
+  const score = Math.max(0, 100 - errorCount * 15 - warningCount * 5);
+
+  return {
+    passed: errorCount === 0,
+    score,
+    issues,
+    readingOrderBySlide,
+  };
+}
+
+export interface IReorderSlideReadingOrderCommandParams {
+  unitId?: string;
+  slideId?: string;
+  readingOrder?: string[];
+  elementId?: string;
+  direction?: 'up' | 'down';
+  toIndex?: number;
+  syncElementOrder?: boolean;
+}
+
+export const ReorderSlideReadingOrderCommand: ICommand<IReorderSlideReadingOrderCommandParams> = {
+  id: 'slides.command.reorder-reading-order',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    const ctx = resolveSlideUnit(accessor, params?.unitId);
+    if (!ctx) return false;
+    const slideId = resolveActiveSlideId(accessor, ctx.unit, params?.slideId);
+    if (!slideId) return false;
+
+    const prev = ctx.unit.save();
+    if (!canEditSlidePage(prev, slideId)) return false;
+
+    const next = Tools.deepClone(prev);
+    const slide = next.slides[slideId];
+    if (!slide) return false;
+
+    let order = [...(slide.readingOrder && slide.readingOrder.length > 0 ? slide.readingOrder : slide.elementOrder)];
+
+    if (params?.readingOrder && params.readingOrder.length > 0) {
+      order = params.readingOrder.filter((id) => Boolean(slide.elements[id]));
+      for (const id of slide.elementOrder) {
+        if (!order.includes(id)) order.push(id);
+      }
+    } else if (params?.elementId) {
+      const curIdx = order.indexOf(params.elementId);
+      if (curIdx < 0) return false;
+      const targetIdx =
+        typeof params.toIndex === 'number'
+          ? Math.max(0, Math.min(order.length - 1, params.toIndex))
+          : params.direction === 'up'
+            ? Math.max(0, curIdx - 1)
+            : Math.min(order.length - 1, curIdx + 1);
+      if (targetIdx === curIdx) return false;
+      order.splice(curIdx, 1);
+      order.splice(targetIdx, 0, params.elementId);
+    } else {
+      return false;
+    }
+
+    slide.readingOrder = order;
+    if (params?.syncElementOrder !== false) {
+      slide.elementOrder = [...order];
+    }
+
+    return executeSnapshotMutationWithUndo(accessor, ctx.unitId, prev, next);
+  },
+};
+
+export interface ISetSlidePermissionsCommandParams {
+  unitId?: string;
+  patch: Partial<ISlideDeckPermissionConfig>;
+}
+
+export const SetSlidePermissionsCommand: ICommand<ISetSlidePermissionsCommandParams> = {
+  id: 'slides.command.set-permissions',
+  type: CommandType.COMMAND,
+  handler: (accessor, params) => {
+    if (!params?.patch) return false;
+    const ctx = resolveSlideUnit(accessor, params.unitId);
+    if (!ctx) return false;
+
+    const prev = ctx.unit.save();
+    const next = Tools.deepClone(prev);
+    next.permissions = {
+      ...(prev.permissions ?? {}),
+      ...Tools.deepClone(params.patch),
+    };
+
+    const commandService = accessor.get(ICommandService);
+    const undoRedoService = accessor.get(IUndoRedoService);
+    const redoParams = {
+      unitId: ctx.unitId,
+      snapshot: next,
+      preserveUnitId: true,
+      bypassPermissionCheck: true,
+    };
+    const undoParams = {
+      unitId: ctx.unitId,
+      snapshot: prev,
+      preserveUnitId: true,
+      bypassPermissionCheck: true,
+    };
+    const ok = commandService.syncExecuteCommand(ApplySlideSnapshotMutation.id, redoParams);
+    if (ok) {
+      undoRedoService.pushUndoRedo({
+        unitID: ctx.unitId,
+        undoMutations: [{ id: ApplySlideSnapshotMutation.id, params: undoParams }],
+        redoMutations: [{ id: ApplySlideSnapshotMutation.id, params: redoParams }],
+      });
+    }
+    return Boolean(ok);
   },
 };

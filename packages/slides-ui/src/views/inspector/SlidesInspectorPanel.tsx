@@ -1,24 +1,34 @@
 import { generateRandomId, ICommandService, Tools } from '@univerjs/core';
 import { useDependency } from '@univerjs/ui';
 import {
+  AddSlideCommentCommand,
   AlignSlideElementsCommand,
   compileSlidesWithDataset,
   createDefaultSlideElement,
+  DeleteSlideCommentCommand,
   DeleteSlideElementsCommand,
   extractSlideDatasetCodes,
+  getSlideEffectiveReadingOrder,
+  GroupSlideElementsCommand,
+  inspectSlideDeckAccessibility,
   type ISlideAnimation,
   type ISlideChartElement,
   type ISlideConnectorElement,
   type ISlideElement,
   type ISlideElementAction,
+  type ISlideGroupElement,
   type ISlideMediaElement,
   ISlideSelectionService,
   type ISlideShapeElement,
   type ISlideSmartArtElement,
   type ISlideTableElement,
   type ISlideTextElement,
+  MergeSlideShapesCommand,
   ReorderSlideElementLayerCommand,
+  ReorderSlideReadingOrderCommand,
   ReplaceSlideSnapshotCommand,
+  ReplySlideCommentCommand,
+  ResolveSlideCommentCommand,
   SetSlideAnimationsCommand,
   SetSlideSizeCommand,
   SLIDE_THEME_PRESETS,
@@ -31,10 +41,13 @@ import {
   type SlideDirection,
   type SlideElementAlignMode,
   type SlideInspectorTab,
+  type SlideShapeBooleanMode,
   type SlideShapeKind,
   type SlideSizePreset,
   type SlideSmartArtLayout,
+  type SlideTextWarpPreset,
   type SlideTransitionType,
+  UngroupSlideElementsCommand,
   UpdateSlideElementsCommand,
   UpdateSlideLayoutCommand,
   UpdateSlideMasterCommand,
@@ -73,6 +86,9 @@ export const SlidesInspectorPanel: React.FC = () => {
   const [datasetJson, setDatasetJson] = useState(SAMPLE_DATASET_JSON);
   const [maxRowsInput, setMaxRowsInput] = useState(5);
   const [datasetError, setDatasetError] = useState<string | null>(null);
+  const [commentAuthor, setCommentAuthor] = useState('审阅人');
+  const [commentDraft, setCommentDraft] = useState('');
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
 
   if (!unit || !snapshot || !activeSlide) {
     return (
@@ -190,6 +206,13 @@ export const SlidesInspectorPanel: React.FC = () => {
             { key: 'page', label: '页面与母版' },
             { key: 'element', label: '元素样式与数据' },
             { key: 'animation', label: '动画时间轴' },
+            {
+              key: 'comments',
+              label:
+                (activeSlide.comments ?? []).length > 0
+                  ? `批注评论 (${(activeSlide.comments ?? []).length})`
+                  : '批注评论',
+            },
           ] as Array<{ key: SlideInspectorTab; label: string }>
         ).map((item) => (
           <button
@@ -696,6 +719,89 @@ export const SlidesInspectorPanel: React.FC = () => {
                 <span>放映时显示音视频控制栏</span>
               </label>
             </div>
+
+            {(() => {
+              const a11yReport = inspectSlideDeckAccessibility(snapshot);
+              const readingOrderIds = getSlideEffectiveReadingOrder(activeSlide);
+              const slideIssues = a11yReport.issues.filter((iss) => iss.slideId === activeSlide.id);
+              return (
+                <div className="univer-slides-field-section">
+                  <div className="univer-slides-section-heading">
+                    阅读顺序与无障碍检查 (Accessibility)
+                  </div>
+                  <div className="univer-slides-hint">
+                    全文稿无障碍评分：{a11yReport.score} / 100（
+                    {a11yReport.passed ? '无阻断项' : `本页待完善 ${slideIssues.length} 项`}）
+                  </div>
+                  {slideIssues.slice(0, 3).map((iss, idx) => (
+                    <div key={idx} className="univer-slides-a11y-issue">
+                      {iss.message}
+                    </div>
+                  ))}
+                  {readingOrderIds.length > 0 && (
+                    <div className="univer-slides-reading-list">
+                      {readingOrderIds.map((rid, rIdx) => {
+                        const rEl = activeSlide.elements[rid];
+                        if (!rEl) return null;
+                        return (
+                          <div key={rid} className="univer-slides-reading-order-row">
+                            <span className="univer-slides-thumb-index">{rIdx + 1}</span>
+                            <span
+                              className="univer-slides-reading-order-name"
+                              onClick={() => selectionService.selectElements([rid])}
+                            >
+                              {rEl.name || rEl.altText || rEl.type}
+                            </span>
+                            <button
+                              type="button"
+                              className="univer-slides-icon-btn"
+                              disabled={rIdx === 0}
+                              title="上移阅读顺序"
+                              onClick={() =>
+                                commandService.syncExecuteCommand(
+                                  ReorderSlideReadingOrderCommand.id,
+                                  {
+                                    unitId,
+                                    slideId: activeSlide.id,
+                                    elementId: rid,
+                                    direction: 'up',
+                                  }
+                                )
+                              }
+                            >
+                              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor">
+                                <path d="M4 10L8 6L12 10" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                              </svg>
+                            </button>
+                            <button
+                              type="button"
+                              className="univer-slides-icon-btn"
+                              disabled={rIdx === readingOrderIds.length - 1}
+                              title="下移阅读顺序"
+                              onClick={() =>
+                                commandService.syncExecuteCommand(
+                                  ReorderSlideReadingOrderCommand.id,
+                                  {
+                                    unitId,
+                                    slideId: activeSlide.id,
+                                    elementId: rid,
+                                    direction: 'down',
+                                  }
+                                )
+                              }
+                            >
+                              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor">
+                                <path d="M4 6L8 10L12 6" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                              </svg>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </>
         )}
 
@@ -791,7 +897,72 @@ export const SlidesInspectorPanel: React.FC = () => {
                       删除
                     </button>
                   </div>
+
+                  {!isMasterMode && (
+                    <div className="univer-slides-align-row">
+                      <button
+                        type="button"
+                        className="univer-slides-mini-btn"
+                        disabled={selection.selectedElementIds.length < 2}
+                        onClick={() =>
+                          commandService.syncExecuteCommand(GroupSlideElementsCommand.id, {
+                            unitId,
+                            slideId: activeSlide.id,
+                          })
+                        }
+                      >
+                        组合 (Group)
+                      </button>
+                      <button
+                        type="button"
+                        className="univer-slides-mini-btn"
+                        disabled={selectedEl.type !== 'group'}
+                        onClick={() =>
+                          commandService.syncExecuteCommand(UngroupSlideElementsCommand.id, {
+                            unitId,
+                            slideId: activeSlide.id,
+                            groupId: selectedEl.id,
+                          })
+                        }
+                      >
+                        取消组合 (Ungroup)
+                      </button>
+                      {(
+                        [
+                          { mode: 'union', label: '布尔联合' },
+                          { mode: 'intersect', label: '布尔相交' },
+                          { mode: 'subtract', label: '布尔剪除' },
+                          { mode: 'fragment', label: '布尔拆分' },
+                        ] as Array<{ mode: SlideShapeBooleanMode; label: string }>
+                      ).map((bm) => (
+                        <button
+                          key={bm.mode}
+                          type="button"
+                          className="univer-slides-mini-btn"
+                          disabled={selection.selectedElementIds.length < 2}
+                          onClick={() =>
+                            commandService.syncExecuteCommand(MergeSlideShapesCommand.id, {
+                              unitId,
+                              slideId: activeSlide.id,
+                              mode: bm.mode,
+                            })
+                          }
+                        >
+                          {bm.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
+
+                {selectedEl.type === 'group' && (
+                  <div className="univer-slides-field-section">
+                    <div className="univer-slides-section-heading">组合对象信息 (Group)</div>
+                    <div className="univer-slides-hint">
+                      当前组合包含 {(selectedEl as ISlideGroupElement).children.length} 个子元素；缩放组合边框时将自动按比例同步内部元素坐标与尺寸。
+                    </div>
+                  </div>
+                )}
 
                 <div className="univer-slides-field-section">
                   <div className="univer-slides-section-heading">位置与尺寸 (pt)</div>
@@ -854,6 +1025,28 @@ export const SlidesInspectorPanel: React.FC = () => {
                       />
                     </label>
                   </div>
+                </div>
+
+                {/* Accessibility Alt-Text & Decorative Flag Card */}
+                <div className="univer-slides-field-section">
+                  <div className="univer-slides-section-heading">无障碍替代文本 (Alt Text)</div>
+                  <label className="univer-slides-field-row">
+                    <span>替代描述</span>
+                    <input
+                      className="univer-slides-input"
+                      placeholder="用于屏幕阅读器及 .pptx descr 属性..."
+                      value={selectedEl.altText ?? ''}
+                      onChange={(e) => patchElement({ altText: e.target.value || undefined })}
+                    />
+                  </label>
+                  <label className="univer-slides-checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedEl.isDecorative)}
+                      onChange={(e) => patchElement({ isDecorative: e.target.checked })}
+                    />
+                    <span>标记为纯装饰性元素 (忽略无障碍朗读)</span>
+                  </label>
                 </div>
 
                 {/* Action & Morph Configuration Card */}
@@ -1081,6 +1274,26 @@ export const SlidesInspectorPanel: React.FC = () => {
                       />
                       <span>启用艺术字渐变与投影 (WordArt)</span>
                     </label>
+
+                    <label className="univer-slides-field-row">
+                      <span>艺术字弯曲</span>
+                      <select
+                        className="univer-slides-select"
+                        value={(selectedEl as ISlideTextElement).textWarp ?? 'none'}
+                        onChange={(e) =>
+                          patchElement({
+                            textWarp: e.target.value as SlideTextWarpPreset,
+                          } as Partial<ISlideTextElement>)
+                        }
+                      >
+                        <option value="none">无弯曲 (None)</option>
+                        <option value="archUp">上弯弧 (Arch Up)</option>
+                        <option value="archDown">下弯弧 (Arch Down)</option>
+                        <option value="wave">波浪形 (Wave)</option>
+                        <option value="inflate">中部凸起 (Inflate)</option>
+                        <option value="slantUp">斜向抬升 (Slant Up)</option>
+                      </select>
+                    </label>
                   </div>
                 )}
 
@@ -1105,12 +1318,15 @@ export const SlidesInspectorPanel: React.FC = () => {
                         <option value="hexagon">六边形</option>
                         <option value="octagon">八边形</option>
                         <option value="star5">五角星</option>
+                        <option value="star">标准星形</option>
                         <option value="rightArrow">右箭头</option>
+                        <option value="arrowRight">标准右箭头</option>
                         <option value="leftArrow">左箭头</option>
                         <option value="chevron">燕尾块</option>
                         <option value="callout">气泡框</option>
                         <option value="cloud">云朵框</option>
                         <option value="plus">加号</option>
+                        <option value="custom">布尔合并自定义路径</option>
                       </select>
                     </label>
                     <div className="univer-slides-grid-2">
@@ -1135,6 +1351,25 @@ export const SlidesInspectorPanel: React.FC = () => {
                         />
                       </label>
                     </div>
+                    <label className="univer-slides-field-row">
+                      <span>形状字弯曲</span>
+                      <select
+                        className="univer-slides-select"
+                        value={(selectedEl as ISlideShapeElement).textWarp ?? 'none'}
+                        onChange={(e) =>
+                          patchElement({
+                            textWarp: e.target.value as SlideTextWarpPreset,
+                          } as Partial<ISlideShapeElement>)
+                        }
+                      >
+                        <option value="none">无弯曲 (None)</option>
+                        <option value="archUp">上弯弧 (Arch Up)</option>
+                        <option value="archDown">下弯弧 (Arch Down)</option>
+                        <option value="wave">波浪形 (Wave)</option>
+                        <option value="inflate">中部凸起 (Inflate)</option>
+                        <option value="slantUp">斜向抬升 (Slant Up)</option>
+                      </select>
+                    </label>
                   </div>
                 )}
 
@@ -1167,14 +1402,30 @@ export const SlidesInspectorPanel: React.FC = () => {
                         }
                       >
                         <option value="column">簇状柱形图</option>
+                        <option value="columnStacked">堆积柱形图</option>
+                        <option value="column3d">三维柱形图</option>
                         <option value="bar">水平条形图</option>
+                        <option value="barStacked">堆积条形图</option>
+                        <option value="bar3d">三维条形图</option>
                         <option value="line">折线图</option>
+                        <option value="area">面积图</option>
                         <option value="combo">柱线组合图</option>
                         <option value="pie">饼图</option>
+                        <option value="pie3d">三维饼图</option>
                         <option value="doughnut">环形图</option>
-                        <option value="area">面积图</option>
-                        <option value="radar">雷达图</option>
                         <option value="scatter">散点图</option>
+                        <option value="bubble">气泡图</option>
+                        <option value="radar">雷达图</option>
+                        <option value="funnel">漏斗图</option>
+                        <option value="waterfall">瀑布图</option>
+                        <option value="treemap">矩形树图</option>
+                        <option value="sunburst">旭日图</option>
+                        <option value="histogram">直方图</option>
+                        <option value="boxplot">箱线图</option>
+                        <option value="sankey">桑基图</option>
+                        <option value="heatmap">热力图</option>
+                        <option value="gauge">仪表盘</option>
+                        <option value="candlestick">K线蜡烛图</option>
                       </select>
                     </label>
 
@@ -1610,6 +1861,179 @@ export const SlidesInspectorPanel: React.FC = () => {
               </div>
             )}
           </div>
+        )}
+
+        {tab === 'comments' && (
+          <>
+            <div className="univer-slides-field-section">
+              <div className="univer-slides-section-heading">新建审阅批注线程</div>
+              <div className="univer-slides-hint">
+                当前锚点：
+                {selectedEl
+                  ? `选中元素「${selectedEl.name || selectedEl.type}」`
+                  : `当前幻灯片画布（${activeSlide.title}）`}
+              </div>
+              <label className="univer-slides-field-row">
+                <span>审阅人</span>
+                <input
+                  className="univer-slides-input"
+                  value={commentAuthor}
+                  onChange={(e) => setCommentAuthor(e.target.value)}
+                />
+              </label>
+              <textarea
+                className="univer-slides-code-textarea"
+                rows={3}
+                placeholder="输入批注意见或修订建议..."
+                value={commentDraft}
+                onChange={(e) => setCommentDraft(e.target.value)}
+              />
+              <button
+                type="button"
+                className="univer-slides-primary-btn is-block"
+                disabled={!commentDraft.trim()}
+                onClick={() => {
+                  commandService.syncExecuteCommand(AddSlideCommentCommand.id, {
+                    unitId,
+                    slideId: activeSlide.id,
+                    elementId: selectedEl?.id,
+                    author: commentAuthor || '审阅人',
+                    text: commentDraft,
+                  });
+                  setCommentDraft('');
+                }}
+              >
+                发表批注
+              </button>
+            </div>
+
+            <div className="univer-slides-field-section">
+              <div className="univer-slides-section-heading">
+                本页批注讨论串 ({(activeSlide.comments ?? []).length})
+              </div>
+              {(activeSlide.comments ?? []).length === 0 ? (
+                <div className="univer-slides-hint">
+                  当前幻灯片暂无批注。可选中画布任意元素或直接在上方输入批注意见。
+                </div>
+              ) : (
+                <div className="univer-slides-comment-list">
+                  {(activeSlide.comments ?? []).map((thread, idx) => {
+                    const isFocused = selection.activeCommentId === thread.id;
+                    const anchorTarget = thread.elementId
+                      ? activeSlide.elements[thread.elementId]
+                      : undefined;
+                    const replyValue = replyDrafts[thread.id] ?? '';
+                    return (
+                      <div
+                        key={thread.id}
+                        className={`univer-slides-comment-card${isFocused ? ' is-active' : ''}${thread.resolved ? ' is-resolved' : ''}`}
+                        onClick={() => {
+                          selectionService.setActiveCommentId(thread.id);
+                          if (thread.elementId && activeSlide.elements[thread.elementId]) {
+                            selectionService.selectElements([thread.elementId]);
+                          }
+                        }}
+                      >
+                        <div className="univer-slides-comment-header">
+                          <span className="univer-slides-thumb-index">{idx + 1}</span>
+                          <strong className="univer-slides-comment-author">{thread.author}</strong>
+                          <span
+                            className={`univer-slides-badge ${thread.resolved ? 'is-emerald' : 'is-accent'}`}
+                          >
+                            {thread.resolved ? '已解决' : '待处理'}
+                          </span>
+                        </div>
+
+                        {anchorTarget && (
+                          <div className="univer-slides-comment-anchor">
+                            关联元素：{anchorTarget.name || anchorTarget.type}
+                          </div>
+                        )}
+
+                        <div className="univer-slides-comment-text">{thread.text}</div>
+
+                        {(thread.replies ?? []).length > 0 && (
+                          <div className="univer-slides-comment-replies">
+                            {thread.replies.map((rep) => (
+                              <div key={rep.id} className="univer-slides-comment-reply-item">
+                                <strong>{rep.author}：</strong>
+                                <span>{rep.text}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="univer-slides-comment-reply-box">
+                          <input
+                            className="univer-slides-input"
+                            placeholder="添加回复..."
+                            value={replyValue}
+                            onClick={(ev) => ev.stopPropagation()}
+                            onChange={(ev) =>
+                              setReplyDrafts((prev) => ({
+                                ...prev,
+                                [thread.id]: ev.target.value,
+                              }))
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="univer-slides-mini-btn"
+                            disabled={!replyValue.trim()}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              commandService.syncExecuteCommand(ReplySlideCommentCommand.id, {
+                                unitId,
+                                slideId: activeSlide.id,
+                                commentId: thread.id,
+                                author: commentAuthor || '审阅人',
+                                text: replyValue,
+                              });
+                              setReplyDrafts((prev) => ({ ...prev, [thread.id]: '' }));
+                            }}
+                          >
+                            回复
+                          </button>
+                        </div>
+
+                        <div className="univer-slides-comment-actions">
+                          <button
+                            type="button"
+                            className="univer-slides-mini-btn"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              commandService.syncExecuteCommand(ResolveSlideCommentCommand.id, {
+                                unitId,
+                                slideId: activeSlide.id,
+                                commentId: thread.id,
+                                resolved: !thread.resolved,
+                              });
+                            }}
+                          >
+                            {thread.resolved ? '重新打开' : '标记已解决'}
+                          </button>
+                          <button
+                            type="button"
+                            className="univer-slides-mini-btn is-danger"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              commandService.syncExecuteCommand(DeleteSlideCommentCommand.id, {
+                                unitId,
+                                slideId: activeSlide.id,
+                                commentId: thread.id,
+                              });
+                            }}
+                          >
+                            删除
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </>
         )}
       </div>
     </div>

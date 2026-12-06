@@ -26,9 +26,24 @@ export interface IFUniverSlidesMixin {
   getActiveSlideDeck(): FSlideDeck | null;
 
   /**
+   * Alias of `getActiveSlideDeck()` for presentation API compatibility.
+   */
+  getActivePresentation(): FSlideDeck | null;
+
+  /**
+   * Alias of `createSlideDeck()` for presentation API compatibility.
+   */
+  createPresentation(data?: Partial<ISlideUnitData>, options?: ICreateUnitOptions): FSlideDeck;
+
+  /**
    * Returns the `FSlideDeck` facade instance for `unitId`, or `null` if not found.
    */
   getSlideDeck(unitId: string): FSlideDeck | null;
+
+  /**
+   * Alias of `getSlideDeck(unitId)` for presentation API compatibility.
+   */
+  getPresentation(unitId: string): FSlideDeck | null;
 
   /**
    * Imports an OpenXML `.pptx` binary (`Uint8Array | ArrayBuffer | Blob`) into a new `FSlideDeck` unit.
@@ -92,6 +107,17 @@ export class FUniverSlidesMixin extends FUniver implements IFUniverSlidesMixin {
     return this._injector.createInstance(FSlideDeck, model);
   }
 
+  override getActivePresentation(): FSlideDeck | null {
+    return this.getActiveSlideDeck();
+  }
+
+  override createPresentation(
+    data?: Partial<ISlideUnitData>,
+    options?: ICreateUnitOptions
+  ): FSlideDeck {
+    return this.createSlideDeck(data, options);
+  }
+
   override getSlideDeck(unitId: string): FSlideDeck | null {
     const model = this._univerInstanceService.getUnit<SlideUnitModel>(
       unitId,
@@ -99,6 +125,10 @@ export class FUniverSlidesMixin extends FUniver implements IFUniverSlidesMixin {
     );
     if (!model) return null;
     return this._injector.createInstance(FSlideDeck, model);
+  }
+
+  override getPresentation(unitId: string): FSlideDeck | null {
+    return this.getSlideDeck(unitId);
   }
 
   override async importPptx(

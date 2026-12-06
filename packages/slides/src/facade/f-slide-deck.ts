@@ -1,11 +1,16 @@
 import { ICommandService, Inject, Injector, IUndoRedoService, IUniverInstanceService } from '@univerjs/core';
 import {
+  AddSlideCommentCommand,
   AddSlideElementCommand,
   AddSlidePageCommand,
   AddSlideSectionCommand,
   AlignSlideElementsCommand,
+  canEditSlideObject,
+  canEditSlidePage,
+  canEditSlidePresentation,
   compileSlidesWithDataset,
   countSlideTextMatches,
+  DeleteSlideCommentCommand,
   DeleteSlideElementsCommand,
   DeleteSlidePageCommand,
   DuplicateSlidePageCommand,
@@ -13,32 +18,50 @@ import {
   exportSlidePageToDataUrl,
   extractSlideDatasetCodes,
   FindAndReplaceSlideTextCommand,
+  findSlideDeckText,
+  getSlideEffectiveReadingOrder,
+  GroupSlideElementsCommand,
   type ICompileSlideTemplateOptions,
+  inspectSlideDeckAccessibility,
   type IPptxExportOptions,
+  type ISlideAccessibilityInspectionResult,
   type ISlideAnimation,
+  type ISlideCommentThread,
   type ISlideDatasetExtractionResult,
+  type ISlideDeckPermissionConfig,
   type ISlideElement,
   type ISlideExportedImageItem,
+  type ISlideFindMatch,
+  type ISlideFindOptions,
+  type ISlideGroupElement,
   type ISlideImageExportOptions,
   ISlideIoService,
   type ISlidePage,
   type ISlidePdfExportOptions,
+  type ISlideShapeElement,
   type ISlideShowSettings,
   type ISlideTheme,
   type ISlideTransition,
   type ISlideUnitData,
   type IUpdateSlideLayoutCommandParams,
   type IUpdateSlideMasterCommandParams,
+  MergeSlideShapesCommand,
   ReorderSlidePagesCommand,
+  ReorderSlideReadingOrderCommand,
   ReplaceSlideSnapshotCommand,
+  ReplySlideCommentCommand,
+  ResolveSlideCommentCommand,
   SetActiveSlidePageCommand,
   SetSlideAnimationsCommand,
+  SetSlidePermissionsCommand,
   SetSlideSizeCommand,
   type SlideElementAlignMode,
   type SlideElementType,
   type SlideLayoutType,
+  type SlideShapeBooleanMode,
   type SlideSizePreset,
   type SlideUnitModel,
+  UngroupSlideElementsCommand,
   UpdateSlideElementsCommand,
   UpdateSlideLayoutCommand,
   UpdateSlideMasterCommand,
@@ -46,6 +69,208 @@ import {
   UpdateSlideShowSettingsCommand,
   UpdateSlideThemeCommand,
 } from '@yudaocode/univer-slides';
+
+export class FGroup {
+  constructor(
+    private readonly _model: SlideUnitModel,
+    private readonly _commandService: ICommandService,
+    private readonly _slideId: string,
+    private readonly _groupId: string
+  ) {}
+
+  getId(): string {
+    return this._groupId;
+  }
+
+  getSlideId(): string {
+    return this._slideId;
+  }
+
+  getData(): ISlideGroupElement | undefined {
+    const el = this._model.getElement(this._slideId, this._groupId);
+    return el && el.type === 'group' ? el : undefined;
+  }
+
+  getBounds(): { x: number; y: number; width: number; height: number } {
+    const grp = this.getData();
+    return {
+      x: grp?.x ?? 0,
+      y: grp?.y ?? 0,
+      width: grp?.width ?? 0,
+      height: grp?.height ?? 0,
+    };
+  }
+
+  getChildren(): ISlideElement[] {
+    return this.getData()?.children ?? [];
+  }
+
+  setPosition(x: number, y: number): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [{ id: this._groupId, patch: { x, y } }],
+      })
+    );
+  }
+
+  moveTo(x: number, y: number): boolean {
+    return this.setPosition(x, y);
+  }
+
+  resize(width: number, height: number): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [{ id: this._groupId, patch: { width, height } }],
+      })
+    );
+  }
+
+  setBounds(bounds: { x?: number; y?: number; width?: number; height?: number }): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(UpdateSlideElementsCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        updates: [{ id: this._groupId, patch: bounds }],
+      })
+    );
+  }
+
+  ungroup(): ISlideElement[] {
+    const beforeIds = new Set(this._model.getSlide(this._slideId)?.elementOrder ?? []);
+    const ok = this._commandService.syncExecuteCommand(UngroupSlideElementsCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      groupId: this._groupId,
+    });
+    if (!ok) return [];
+    return this._model
+      .getSlideElementsOrdered(this._slideId)
+      .filter((el) => !beforeIds.has(el.id));
+  }
+}
+
+export class FPresentationPermission {
+  constructor(
+    private readonly _model: SlideUnitModel,
+    private readonly _commandService: ICommandService
+  ) {}
+
+  getConfig(): ISlideDeckPermissionConfig {
+    return this._model.save().permissions ?? {};
+  }
+
+  private _patch(patch: Partial<ISlideDeckPermissionConfig>): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(SetSlidePermissionsCommand.id, {
+        unitId: this._model.getUnitId(),
+        patch,
+      })
+    );
+  }
+
+  isReadOnly(): boolean {
+    return Boolean(this.getConfig().readOnly);
+  }
+
+  setReadOnly(readOnly: boolean): boolean {
+    return this._patch({ readOnly });
+  }
+
+  getProtectedSlideIds(): string[] {
+    return [...(this.getConfig().protectedSlideIds ?? [])];
+  }
+
+  isSlideProtected(slideId: string): boolean {
+    return Boolean(this.getConfig().protectedSlideIds?.includes(slideId));
+  }
+
+  protectSlide(slideId: string): boolean {
+    const cur = new Set(this.getConfig().protectedSlideIds ?? []);
+    cur.add(slideId);
+    return this._patch({ protectedSlideIds: Array.from(cur) });
+  }
+
+  unprotectSlide(slideId: string): boolean {
+    const next = (this.getConfig().protectedSlideIds ?? []).filter((id) => id !== slideId);
+    return this._patch({ protectedSlideIds: next });
+  }
+
+  getAllowedEditors(): string[] {
+    return [...(this.getConfig().allowedEditors ?? [])];
+  }
+
+  setAllowedEditors(allowedEditors: string[], currentActor?: string): boolean {
+    return this._patch({
+      allowedEditors: [...allowedEditors],
+      ...(currentActor !== undefined ? { currentActor } : {}),
+    });
+  }
+
+  setCurrentActor(currentActor?: string): boolean {
+    return this._patch({ currentActor });
+  }
+
+  canEdit(actor?: string): boolean {
+    return canEditSlidePresentation(this.getConfig(), actor);
+  }
+
+  canEditSlide(slideId: string, actor?: string): boolean {
+    return canEditSlidePage(this._model.save(), slideId, actor);
+  }
+}
+
+export class FSlideObjectPermission {
+  constructor(
+    private readonly _model: SlideUnitModel,
+    private readonly _commandService: ICommandService,
+    private readonly _slideId: string,
+    private readonly _elementId: string
+  ) {}
+
+  getSlideId(): string {
+    return this._slideId;
+  }
+
+  getElementId(): string {
+    return this._elementId;
+  }
+
+  isLocked(): boolean {
+    const snap = this._model.save();
+    if (snap.permissions?.lockedElementIds?.includes(this._elementId)) return true;
+    return Boolean(snap.slides[this._slideId]?.elements[this._elementId]?.locked);
+  }
+
+  setLocked(locked: boolean): boolean {
+    const snap = this._model.save();
+    const curSet = new Set(snap.permissions?.lockedElementIds ?? []);
+    if (locked) curSet.add(this._elementId);
+    else curSet.delete(this._elementId);
+
+    return Boolean(
+      this._commandService.syncExecuteCommand(SetSlidePermissionsCommand.id, {
+        unitId: this._model.getUnitId(),
+        patch: { lockedElementIds: Array.from(curSet) },
+      })
+    );
+  }
+
+  lock(): boolean {
+    return this.setLocked(true);
+  }
+
+  unlock(): boolean {
+    return this.setLocked(false);
+  }
+
+  canEdit(actor?: string): boolean {
+    return canEditSlideObject(this._model.save(), this._slideId, this._elementId, actor);
+  }
+}
 
 export class FSlidePage {
   constructor(
@@ -159,6 +384,143 @@ export class FSlidePage {
       })
     );
   }
+
+  groupElements(elementIds: string[], name?: string): FGroup | null {
+    const beforeSet = new Set(this._model.getSlide(this._slideId)?.elementOrder ?? []);
+    const ok = this._commandService.syncExecuteCommand(GroupSlideElementsCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      elementIds,
+      name,
+    });
+    if (!ok) return null;
+    const created = this._model
+      .getSlideElementsOrdered(this._slideId)
+      .find((el): el is ISlideGroupElement => el.type === 'group' && !beforeSet.has(el.id));
+    if (!created) return null;
+    return new FGroup(this._model, this._commandService, this._slideId, created.id);
+  }
+
+  ungroupElement(groupId: string): ISlideElement[] {
+    const grp = new FGroup(this._model, this._commandService, this._slideId, groupId);
+    return grp.ungroup();
+  }
+
+  getGroup(groupId: string): FGroup | null {
+    const el = this._model.getElement(this._slideId, groupId);
+    if (!el || el.type !== 'group') return null;
+    return new FGroup(this._model, this._commandService, this._slideId, groupId);
+  }
+
+  getGroups(): FGroup[] {
+    return this._model
+      .getSlideElementsOrdered(this._slideId)
+      .filter((el): el is ISlideGroupElement => el.type === 'group')
+      .map((el) => new FGroup(this._model, this._commandService, this._slideId, el.id));
+  }
+
+  mergeShapes(elementIds: string[], mode: SlideShapeBooleanMode): ISlideShapeElement[] {
+    const beforeIds = new Set(this._model.getSlide(this._slideId)?.elementOrder ?? []);
+    const ok = this._commandService.syncExecuteCommand(MergeSlideShapesCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      elementIds,
+      mode,
+    });
+    if (!ok) return [];
+    return this._model
+      .getSlideElementsOrdered(this._slideId)
+      .filter((el): el is ISlideShapeElement => el.type === 'shape' && !beforeIds.has(el.id));
+  }
+
+  getComments(): ISlideCommentThread[] {
+    return [...(this._model.getSlide(this._slideId)?.comments ?? [])];
+  }
+
+  addComment(options: {
+    text: string;
+    author?: string;
+    x?: number;
+    y?: number;
+    elementId?: string;
+    id?: string;
+  }): ISlideCommentThread | null {
+    const ok = this._commandService.syncExecuteCommand(AddSlideCommentCommand.id, {
+      unitId: this._model.getUnitId(),
+      slideId: this._slideId,
+      ...options,
+    });
+    if (!ok) return null;
+    const comments = this.getComments();
+    return comments[comments.length - 1] ?? null;
+  }
+
+  replyComment(commentId: string, text: string, author?: string): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(ReplySlideCommentCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        commentId,
+        text,
+        author,
+      })
+    );
+  }
+
+  resolveComment(commentId: string, resolved = true): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(ResolveSlideCommentCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        commentId,
+        resolved,
+      })
+    );
+  }
+
+  deleteComment(commentId: string): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(DeleteSlideCommentCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        commentId,
+      })
+    );
+  }
+
+  getReadingOrder(): string[] {
+    const slide = this._model.getSlide(this._slideId);
+    return slide ? getSlideEffectiveReadingOrder(slide) : [];
+  }
+
+  setReadingOrder(readingOrder: string[], syncElementOrder = true): boolean {
+    return Boolean(
+      this._commandService.syncExecuteCommand(ReorderSlideReadingOrderCommand.id, {
+        unitId: this._model.getUnitId(),
+        slideId: this._slideId,
+        readingOrder,
+        syncElementOrder,
+      })
+    );
+  }
+
+  isProtected(): boolean {
+    return Boolean(this._model.save().permissions?.protectedSlideIds?.includes(this._slideId));
+  }
+
+  setProtected(protectedState: boolean): boolean {
+    const perm = new FPresentationPermission(this._model, this._commandService);
+    return protectedState ? perm.protectSlide(this._slideId) : perm.unprotectSlide(this._slideId);
+  }
+
+  getObjectPermission(elementId: string): FSlideObjectPermission {
+    return new FSlideObjectPermission(
+      this._model,
+      this._commandService,
+      this._slideId,
+      elementId
+    );
+  }
 }
 
 export class FSlideDeck {
@@ -236,6 +598,10 @@ export class FSlideDeck {
     return this.getActiveSlide();
   }
 
+  appendSlide(layoutId?: string | SlideLayoutType, title?: string): FSlidePage | null {
+    return this.addSlide({ layoutId, title });
+  }
+
   duplicateSlide(slideId?: string): FSlidePage | null {
     const ok = this._commandService.syncExecuteCommand(DuplicateSlidePageCommand.id, {
       unitId: this.getId(),
@@ -284,6 +650,28 @@ export class FSlideDeck {
     );
   }
 
+  groupElements(elementIds: string[], slideId?: string, name?: string): FGroup | null {
+    const targetSlideId = slideId ?? this._slideModel.getActiveSlideId();
+    const page = this.getSlideById(targetSlideId);
+    return page ? page.groupElements(elementIds, name) : null;
+  }
+
+  ungroupElement(groupId: string, slideId?: string): ISlideElement[] {
+    const targetSlideId = slideId ?? this._slideModel.getActiveSlideId();
+    const page = this.getSlideById(targetSlideId);
+    return page ? page.ungroupElement(groupId) : [];
+  }
+
+  mergeShapes(
+    elementIds: string[],
+    mode: SlideShapeBooleanMode,
+    slideId?: string
+  ): ISlideShapeElement[] {
+    const targetSlideId = slideId ?? this._slideModel.getActiveSlideId();
+    const page = this.getSlideById(targetSlideId);
+    return page ? page.mergeShapes(elementIds, mode) : [];
+  }
+
   setTheme(theme: ISlideTheme): boolean {
     return Boolean(
       this._commandService.syncExecuteCommand(UpdateSlideThemeCommand.id, {
@@ -308,21 +696,55 @@ export class FSlideDeck {
     );
   }
 
+  findText(query: string, options?: ISlideFindOptions): ISlideFindMatch[] {
+    return findSlideDeckText(this._slideModel.save(), query, options);
+  }
+
   findAndReplace(
     findText: string,
     replaceText: string,
-    options?: { matchCase?: boolean; slideId?: string }
+    options?: ISlideFindOptions
   ): number {
     const matches = countSlideTextMatches(this._slideModel.save(), findText, options);
-    if (matches === 0) return 0;
-    this._commandService.syncExecuteCommand(FindAndReplaceSlideTextCommand.id, {
+    const titleMatches = options?.slideId
+      ? 0
+      : this._slideModel
+          .getSlidesOrdered()
+          .filter((s) => (s.title || '').toLowerCase().includes(findText.toLowerCase())).length;
+    if (matches === 0 && titleMatches === 0) return 0;
+    const ok = this._commandService.syncExecuteCommand(FindAndReplaceSlideTextCommand.id, {
       unitId: this.getId(),
       findText,
       replaceText,
-      matchCase: options?.matchCase,
-      slideId: options?.slideId,
+      ...options,
     });
-    return matches;
+    return ok ? Math.max(1, matches) : 0;
+  }
+
+  replaceText(
+    findText: string,
+    replaceText: string,
+    options?: ISlideFindOptions
+  ): number {
+    return this.findAndReplace(findText, replaceText, options);
+  }
+
+  inspectAccessibility(): ISlideAccessibilityInspectionResult {
+    return inspectSlideDeckAccessibility(this._slideModel);
+  }
+
+  getPermission(): FPresentationPermission {
+    return new FPresentationPermission(this._slideModel, this._commandService);
+  }
+
+  getObjectPermission(elementId: string, slideId?: string): FSlideObjectPermission {
+    const targetSlideId = slideId ?? this._slideModel.getActiveSlideId();
+    return new FSlideObjectPermission(
+      this._slideModel,
+      this._commandService,
+      targetSlideId,
+      elementId
+    );
   }
 
   undo(): boolean {

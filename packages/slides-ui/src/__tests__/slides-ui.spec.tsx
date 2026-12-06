@@ -18,13 +18,21 @@ import {
   IUIPartsService,
 } from '@univerjs/ui';
 import {
+  AddSlideCommentCommand,
   AddSlideElementCommand,
   createSampleExecutiveDeckData,
   exportPptxBytes,
+  GroupSlideElementsCommand,
   ISlideSelectionService,
+  type ISlideShapeElement,
+  type ISlideTextElement,
   type ISlideUnitData,
+  MergeSlideShapesCommand,
+  ReplySlideCommentCommand,
+  ResolveSlideCommentCommand,
   SetActiveSlidePageCommand,
   type SlideUnitModel,
+  UngroupSlideElementsCommand,
   UniverSlidesPlugin,
   UpdateSlideElementsCommand,
   UpdateSlideMasterCommand,
@@ -45,6 +53,7 @@ import {
   SLIDES_INSPECTOR_COMPONENT_KEY,
   SLIDES_INSPECTOR_SIDEBAR_ID,
   SlidesCanvasStage,
+  SlidesFindReplaceBar,
   SlidesInspectorPanel,
   SlidesLeftSidebar,
   SlidesPresenterModal,
@@ -432,6 +441,185 @@ describe('@yudaocode/univer-slides-ui workbench registration, SSR views & hygien
         allSlides: true,
         format: 'png',
         scale: 2,
+      })
+    ).toBe(true);
+
+    univer.dispose();
+  });
+
+  it('SSR-renders Group/Ungroup boxes, SlidesFindReplaceBar, Shape Boolean & WordArt Warp UI, Thread Comment pins & Inspector tab, and encrypted PPTX UI operations', async () => {
+    const univer = new Univer({ locale: LocaleType.ZH_CN });
+    univer.registerPlugin(UniverSlidesPlugin);
+    const injector = univer.__getInjector();
+    const instanceService = injector.get(IUniverInstanceService);
+    const commandService = injector.get(ICommandService);
+    const selService = injector.get(ISlideSelectionService);
+
+    commandService.registerCommand(ExportSlidesPptxOperation);
+    commandService.registerCommand(ImportSlidesPptxOperation);
+
+    const unit = instanceService.createUnit<Partial<ISlideUnitData>, SlideUnitModel>(
+      UniverInstanceType.UNIVER_SLIDE,
+      createSampleExecutiveDeckData({ id: 'ssr-wave1e-deck', name: 'Wave 1E UI 测试文稿' })
+    );
+
+    const ConnectedStage = connectInjector(SlidesCanvasStage, injector);
+    const ConnectedFindBar = connectInjector(SlidesFindReplaceBar, injector);
+    const ConnectedInspector = connectInjector(SlidesInspectorPanel, injector);
+
+    // 1. Add warped WordArt text + two shapes, merge shapes, and group elements
+    commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+      unitId: 'ssr-wave1e-deck',
+      slideId: 'slide-cover',
+      elementType: 'text',
+      element: {
+        id: 'ui-warp-1',
+        x: 80,
+        y: 360,
+        width: 280,
+        height: 60,
+        text: 'Curved Banner Title',
+        textWarp: 'archUp',
+      } as Partial<ISlideTextElement>,
+    });
+    commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+      unitId: 'ssr-wave1e-deck',
+      slideId: 'slide-cover',
+      elementType: 'shape',
+      element: {
+        id: 'ui-bool-1',
+        shapeType: 'rect',
+        x: 420,
+        y: 340,
+        width: 120,
+        height: 90,
+        fillColor: '#2563eb',
+      } as Partial<ISlideShapeElement>,
+    });
+    commandService.syncExecuteCommand(AddSlideElementCommand.id, {
+      unitId: 'ssr-wave1e-deck',
+      slideId: 'slide-cover',
+      elementType: 'shape',
+      element: {
+        id: 'ui-bool-2',
+        shapeType: 'ellipse',
+        x: 480,
+        y: 340,
+        width: 120,
+        height: 90,
+        fillColor: '#10b981',
+      } as Partial<ISlideShapeElement>,
+    });
+    expect(
+      commandService.syncExecuteCommand(MergeSlideShapesCommand.id, {
+        unitId: 'ssr-wave1e-deck',
+        slideId: 'slide-cover',
+        elementIds: ['ui-bool-1', 'ui-bool-2'],
+        mode: 'union',
+      })
+    ).toBe(true);
+
+    const mergedId = selService.getSelectedElementIds()[0];
+    expect(
+      commandService.syncExecuteCommand(GroupSlideElementsCommand.id, {
+        unitId: 'ssr-wave1e-deck',
+        slideId: 'slide-cover',
+        elementIds: ['ui-warp-1', mergedId],
+        groupId: 'ui-grp-1',
+      })
+    ).toBe(true);
+
+    // 2. Add thread comment + reply + open Find & Replace bar
+    expect(
+      commandService.syncExecuteCommand(AddSlideCommentCommand.id, {
+        unitId: 'ssr-wave1e-deck',
+        slideId: 'slide-cover',
+        id: 'ui-cmt-1',
+        elementId: 'ui-grp-1',
+        author: '陈产品',
+        text: '请核对封面组合标题视觉层次',
+      })
+    ).toBe(true);
+    expect(
+      commandService.syncExecuteCommand(ReplySlideCommentCommand.id, {
+        unitId: 'ssr-wave1e-deck',
+        slideId: 'slide-cover',
+        commentId: 'ui-cmt-1',
+        author: '李设计',
+        text: '已完成弧形艺术字与布尔形状合并',
+      })
+    ).toBe(true);
+    expect(
+      commandService.syncExecuteCommand(ResolveSlideCommentCommand.id, {
+        unitId: 'ssr-wave1e-deck',
+        slideId: 'slide-cover',
+        commentId: 'ui-cmt-1',
+        resolved: true,
+      })
+    ).toBe(true);
+
+    selService.setFindReplaceOpen(true);
+    const stageHtml = renderToStaticMarkup(React.createElement(ConnectedStage));
+    expect(stageHtml).toContain('univer-slides-find-bar');
+    expect(stageHtml).toContain('univer-slides-group-box');
+    expect(stageHtml).toContain('<textPath');
+    expect(stageHtml).toContain('Curved Banner Title');
+    expect(stageHtml).toContain('univer-slides-comment-pin');
+    expect(stageHtml).toContain('合并形状');
+    expect(stageHtml).toContain('取消组合');
+
+    // Standalone SlidesFindReplaceBar with initialQuery
+    const findBarHtml = renderToStaticMarkup(
+      React.createElement(ConnectedFindBar, { initialQuery: '华东大区' })
+    );
+    expect(findBarHtml).toContain('表格单元格');
+    expect(findBarHtml).toContain('全字匹配');
+    expect(findBarHtml).toContain('含备注');
+
+    // 3. Inspector: Element tab (Group info + Alt Text), Page tab (Accessibility & Reading Order), Comments tab
+    selService.selectElements(['ui-grp-1']);
+    selService.setInspectorTab('element');
+    const groupInspectorHtml = renderToStaticMarkup(React.createElement(ConnectedInspector));
+    expect(groupInspectorHtml).toContain('组合对象信息');
+    expect(groupInspectorHtml).toContain('无障碍替代文本');
+
+    // Ungroup and inspect curved text element
+    expect(
+      commandService.syncExecuteCommand(UngroupSlideElementsCommand.id, {
+        unitId: 'ssr-wave1e-deck',
+        slideId: 'slide-cover',
+        groupId: 'ui-grp-1',
+      })
+    ).toBe(true);
+    selService.selectElements(['ui-warp-1']);
+    const textWarpInspectorHtml = renderToStaticMarkup(React.createElement(ConnectedInspector));
+    expect(textWarpInspectorHtml).toContain('艺术字弯曲');
+    expect(textWarpInspectorHtml).toContain('archUp');
+
+    selService.setInspectorTab('page');
+    const pageA11yHtml = renderToStaticMarkup(React.createElement(ConnectedInspector));
+    expect(pageA11yHtml).toContain('阅读顺序与无障碍检查');
+
+    selService.setInspectorTab('comments');
+    const commentsInspectorHtml = renderToStaticMarkup(React.createElement(ConnectedInspector));
+    expect(commentsInspectorHtml).toContain('新建审阅批注线程');
+    expect(commentsInspectorHtml).toContain('请核对封面组合标题视觉层次');
+    expect(commentsInspectorHtml).toContain('已完成弧形艺术字与布尔形状合并');
+    expect(commentsInspectorHtml).toContain('已解决');
+
+    // 4. Encrypted PPTX export & import via UI operations
+    const encryptedBytes = await exportPptxBytes(unit.save(), { password: 'UiSecretPassword' });
+    expect(
+      await commandService.executeCommand(ExportSlidesPptxOperation.id, {
+        unitId: 'ssr-wave1e-deck',
+        password: 'UiSecretPassword',
+      })
+    ).toBe(true);
+    expect(
+      await commandService.executeCommand(ImportSlidesPptxOperation.id, {
+        unitId: 'ssr-wave1e-deck',
+        bytes: encryptedBytes,
+        password: 'UiSecretPassword',
       })
     ).toBe(true);
 
